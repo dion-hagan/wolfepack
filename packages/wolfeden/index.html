@@ -19439,7 +19439,8 @@ body.light {
   transition: opacity 0.12s ease, color 0.12s ease;
 }
 .fav-chip:hover .fav-chip-rm,
-.fav-chip:focus-within .fav-chip-rm { opacity: 0.9; }
+.fav-chip:focus-within .fav-chip-rm,
+.fav-chip-rm:focus-visible { opacity: 0.95; }
 .fav-chip-rm:hover { color: var(--danger); }
 
 /* Side Thread Container */
@@ -40889,6 +40890,10 @@ body.light .tr-kpi-pill {
   // --- Favorite Threads & Side View Controller & Wiring (wp-e3l.16) ---
   function saveSideThreadId(id) {
     const clean = String(id || "").trim();
+    if (state.sideThreadId !== clean) {
+      state.sideTotalItems = 0;
+      state.sideLoadedForId = "";
+    }
     state.sideThreadId = clean;
     try {
       if (clean) localStorage.setItem(SIDE_THREAD_LS_KEY, clean);
@@ -41011,9 +41016,13 @@ body.light .tr-kpi-pill {
         selectSideThread(t.id);
       });
       chip.addEventListener("keydown", function (ev) {
+        if (ev.target && ev.target.closest && ev.target.closest(".fav-chip-rm")) return;
         if (ev.key === "Enter" || ev.key === " ") {
           ev.preventDefault();
           selectSideThread(t.id);
+        } else if (ev.key === "Delete" || ev.key === "Backspace") {
+          ev.preventDefault();
+          toggleFavorite(t.id);
         } else if (ev.key === "ArrowRight" && rail.children[idx + 1]) {
           ev.preventDefault();
           rail.children[idx + 1].focus();
@@ -41089,6 +41098,8 @@ body.light .tr-kpi-pill {
     }
 
     if (lineage.archived || (lineage.missing && !state.sideMeta)) {
+      disconnectSideStream();
+      state.sideLoadedForId = "";
       const recovery = favThreads[0] || null;
       cont.innerHTML =
         '<div class="side-empty-state">' +
@@ -41111,14 +41122,19 @@ body.light .tr-kpi-pill {
       || favThreads.find(function (t) { return t.id !== state.activeId; });
     const liveRotTarget = sideSess.rotated_to ? resolveLiveShiftTarget(sideSess) : "";
     const isRotated = Boolean(sideSess.rotated_to);
-    const isBetaLocked = !isRotated && normalizeRole(sideSess.role) === "beta" && !state.sideUnlockedBeta;
+    const isDemoLocked = Boolean(state.demoMode);
+    const isBetaLocked = !isRotated && !isDemoLocked && normalizeRole(sideSess.role) === "beta" && !state.sideUnlockedBeta;
     const pendingApps = Number(sideSess.pending_approval_count || (Array.isArray(sideSess.pending_approvals) ? sideSess.pending_approvals.length : 0) || 0);
     const isRunning = String(sideSess.status || "").toLowerCase() === "running" || Boolean(state.sideReplyInFlight);
-    const composerDisabled = isRotated || isBetaLocked;
+    const composerDisabled = isDemoLocked || isRotated || isBetaLocked;
 
     // Preserve draft text & scroll position if re-rendering the same companion thread
     const prevTa = cont.querySelector(".side-composer-input");
-    const prevDraft = (prevTa && cont.dataset.renderedSideId === sideId) ? prevTa.value : "";
+    let prevDraft = (prevTa && cont.dataset.renderedSideId === sideId) ? prevTa.value : "";
+    if (!prevDraft && state.sideRestoreDraft && state.sideRestoreDraft.id === sideId) {
+      prevDraft = state.sideRestoreDraft.text;
+      state.sideRestoreDraft = null;
+    }
     const prevWasFocused = Boolean(prevTa && document.activeElement === prevTa);
     const prevStream = cont.querySelector(".side-thread-stream");
     const prevScrollTop = (prevStream && cont.dataset.renderedSideId === sideId) ? prevStream.scrollTop : null;
@@ -41166,7 +41182,7 @@ body.light .tr-kpi-pill {
         (state.sideHasUnseen ? '<button class="side-new-msg-pill" data-side-act="scroll-new" type="button">&darr; New reply</button>' : '') +
       '</div>' +
       '<form class="side-composer" data-side-form="1">' +
-        '<textarea class="side-composer-input" rows="1" placeholder="' + (composerDisabled ? 'Replies locked for this state...' : ('Quick reply to ' + esc(sideTitle) + '...')) + '"' + (composerDisabled ? ' disabled' : '') + '></textarea>' +
+        '<textarea class="side-composer-input" rows="1" placeholder="' + (isDemoLocked ? 'Demo mode — replies disabled' : (composerDisabled ? 'Replies locked for this state...' : ('Quick reply to ' + esc(sideTitle) + '...'))) + '"' + (composerDisabled ? ' disabled' : '') + '></textarea>' +
         '<button class="side-send-btn' + (isRunning ? ' is-stop' : '') + (prevDraft.trim() ? ' has-text' : '') + '" type="' + (isRunning ? 'button' : 'submit') + '"' + (composerDisabled && !isRunning ? ' disabled' : '') + '>' + (isRunning ? '&#9632; Stop' : 'Send') + '</button>' +
       '</form>';
 
@@ -41339,8 +41355,15 @@ body.light .tr-kpi-pill {
     if (!clean) {
       state.sideItems = [];
       state.sideTotalItems = 0;
+      state.sideLoadedForId = "";
       state.sideMeta = null;
       state.sideHasUnseen = false;
+      renderSideCompanionPanel();
+      return;
+    }
+    const lineageCheck = resolveSideThreadLineage(clean, state.sessions, state.archivedIds);
+    if (lineageCheck.archived) {
+      state.sideLoadedForId = "";
       renderSideCompanionPanel();
       return;
     }
@@ -41349,6 +41372,7 @@ body.light .tr-kpi-pill {
       state.sideMeta = state.activeMeta || (state.sessions || []).find(function (s) { return s.id === clean; }) || null;
       state.sideItems = (state.threadItems || []).slice();
       state.sideTotalItems = state.totalItems || state.sideItems.length;
+      state.sideLoadedForId = clean;
       state.sideHasUnseen = false;
       renderSideCompanionPanel();
       return;
@@ -41357,6 +41381,7 @@ body.light .tr-kpi-pill {
     state.sideMeta = matched || null;
     state.sideItems = [];
     state.sideTotalItems = 0;
+    state.sideLoadedForId = "";
     state.sideHasUnseen = false;
     renderSideCompanionPanel();
 
@@ -41372,6 +41397,7 @@ body.light .tr-kpi-pill {
       }
       const data = await res.json();
       if (state.sideThreadId !== clean) return;
+      state.sideLoadedForId = clean;
       consumeSideSessionPayload(clean, data, true);
       connectSideStream(clean);
     } catch (err) {
@@ -41391,15 +41417,23 @@ body.light .tr-kpi-pill {
       disconnectSideStream();
       return;
     }
+    const lineage = resolveSideThreadLineage(state.sideThreadId, state.sessions, state.archivedIds);
+    if (lineage.archived) {
+      disconnectSideStream();
+      state.sideLoadedForId = "";
+      renderSideCompanionPanel();
+      return;
+    }
     if (state.activeId && state.sideThreadId === state.activeId) {
       disconnectSideStream();
+      state.sideLoadedForId = state.sideThreadId;
       renderSideCompanionPanel();
       return;
     }
     if (state.sideLoadingForId === state.sideThreadId) {
       return;
     }
-    if (state.sideStreamForId !== state.sideThreadId || !state.sideItems.length) {
+    if (state.sideLoadedForId !== state.sideThreadId) {
       loadSideSession(state.sideThreadId);
     } else {
       connectSideStream(state.sideThreadId);
@@ -41440,19 +41474,24 @@ body.light .tr-kpi-pill {
   }
 
   async function sendSideReply(id, text) {
-    if (!id || !text || state.sideReplyInFlight) return;
+    if (!id || !text || state.sideReplyInFlight || state.demoMode) return;
     state.sideReplyInFlight = true;
+    const clientMsgId = "side-" + Date.now() + "-" + Math.random().toString(36).slice(2, 8);
+    let succeeded = false;
     renderSideCompanionPanel();
     try {
       const res = await fetch("/api/sessions/" + encodeURIComponent(id) + "/reply", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt: text }),
+        body: JSON.stringify({ message: text, client_msg_id: clientMsgId }),
       });
       if (!res.ok) {
         const d = await res.json().catch(function () { return {}; });
+        state.sideRestoreDraft = { id: id, text: text };
         if (typeof uxShowToast === "function") uxShowToast(d.error || ("Reply failed (HTTP " + res.status + ")"), { kind: "error" });
       } else {
+        succeeded = true;
+        state.sideRestoreDraft = null;
         fetchSessions();
         if (state.activeId && id === state.activeId) {
           pollActive(false);
@@ -41461,10 +41500,20 @@ body.light .tr-kpi-pill {
         }
       }
     } catch (err) {
+      state.sideRestoreDraft = { id: id, text: text };
       if (typeof uxShowToast === "function") uxShowToast("Network error sending side reply", { kind: "error" });
     } finally {
       state.sideReplyInFlight = false;
       renderSideCompanionPanel();
+      if (!succeeded) {
+        const ta = el.sideThreadContainer && el.sideThreadContainer.querySelector(".side-composer-input");
+        const sb = el.sideThreadContainer && el.sideThreadContainer.querySelector(".side-send-btn");
+        if (ta && !ta.value) {
+          ta.value = text;
+          autoGrowSideTextarea(ta);
+          if (sb) sb.classList.add("has-text");
+        }
+      }
     }
   }
 

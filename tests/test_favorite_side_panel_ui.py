@@ -520,6 +520,17 @@ class TestFavoriteSidePanelPlaywright(_HermeticE2EServerMixin, unittest.TestCase
             },
             [("assistant", "Auto-followed live shift companion content.")],
         )
+        self._write_thread(
+            "empty-side",
+            {
+                "label": "Empty Companion",
+                "display_title": "Empty Companion",
+                "role": "alpha",
+                "status": "idle",
+                "updated_at": "2026-12-21T16:06:00Z",
+            },
+            [],
+        )
         _server._invalidate_sessions_cache()
 
     def _http_get_json(self, path: str) -> dict:
@@ -530,6 +541,9 @@ class TestFavoriteSidePanelPlaywright(_HermeticE2EServerMixin, unittest.TestCase
         page_errors: list[str] = []
         console_errors: list[str] = []
         stream_requests: list[str] = []
+        session_fetches: list[str] = []
+        side_reply_bodies: list[dict] = []
+        reply_attempt = {"count": 0}
 
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
@@ -546,10 +560,39 @@ class TestFavoriteSidePanelPlaywright(_HermeticE2EServerMixin, unittest.TestCase
             )
             page.on(
                 "request",
-                lambda req: stream_requests.append(req.url)
-                if "/stream" in req.url and "/api/sessions/" in req.url
-                else None,
+                lambda req: (
+                    stream_requests.append(req.url)
+                    if "/stream" in req.url and "/api/sessions/" in req.url
+                    else (
+                        session_fetches.append(req.url)
+                        if "/api/sessions/" in req.url and "?after=0" in req.url
+                        else None
+                    )
+                ),
             )
+
+            def _handle_side_reply(route) -> None:
+                req = route.request
+                if req.method == "POST":
+                    body = json.loads(req.post_data or "{}")
+                    side_reply_bodies.append(body)
+                    reply_attempt["count"] += 1
+                    if reply_attempt["count"] == 1:
+                        route.fulfill(
+                            status=500,
+                            content_type="application/json",
+                            body=json.dumps({"error": "simulated failure"}),
+                        )
+                        return
+                    route.fulfill(
+                        status=200,
+                        content_type="application/json",
+                        body=json.dumps({"ok": True, "queued": False}),
+                    )
+                    return
+                route.continue_()
+
+            page.route("**/api/sessions/harness%3Aalpha-fav/reply", _handle_side_reply)
 
             page.goto(self.base_url, wait_until="domcontentloaded")
             page.wait_for_selector("button.session-item[data-id='harness:alpha-main']", timeout=15000)
@@ -702,6 +745,63 @@ class TestFavoriteSidePanelPlaywright(_HermeticE2EServerMixin, unittest.TestCase
                 timeout=8000,
             )
 
+            # 4b. Side composer submit regression (Must-Fix #1):
+            #     1st attempt fails (500) -> draft restored; 2nd attempt succeeds (200) -> posts { message, client_msg_id }
+            page.fill("#sideThreadContainer .side-composer-input", "Quick companion check")
+            page.click("#sideThreadContainer .side-send-btn")
+            page.wait_for_function(
+                """() => {
+                  const ta = document.querySelector('#sideThreadContainer .side-composer-input');
+                  const btn = document.querySelector('#sideThreadContainer .side-send-btn');
+                  return ta && ta.value === 'Quick companion check' && btn && !btn.classList.contains('is-stop');
+                }""",
+                timeout=8000,
+            )
+            self.assertEqual(len(side_reply_bodies), 1, f"[{theme}] first submit must POST /reply")
+            page.click("#sideThreadContainer .side-send-btn")
+            page.wait_for_function(
+                """() => {
+                  const ta = document.querySelector('#sideThreadContainer .side-composer-input');
+                  const btn = document.querySelector('#sideThreadContainer .side-send-btn');
+                  return ta && ta.value === '' && btn && !btn.classList.contains('is-stop');
+                }""",
+                timeout=8000,
+            )
+            self.assertEqual(len(side_reply_bodies), 2)
+            self.assertEqual(side_reply_bodies[1].get("message"), "Quick companion check")
+            self.assertNotIn("prompt", side_reply_bodies[1])
+            self.assertTrue(str(side_reply_bodies[1].get("client_msg_id") or "").startswith("side-"))
+
+            # 4c. Empty 0-message companion thread must NOT re-fetch on tab switch (Must-Fix #2)
+            session_fetches.clear()
+            page.locator("button.row-split-btn[data-side-open-id='harness:empty-side']").click(force=True)
+            page.wait_for_function(
+                "() => (document.getElementById('sideThreadContainer') || {}).dataset.renderedSideId === 'harness:empty-side'"
+                " && ((document.querySelector('#sideThreadContainer .side-thread-stream') || {}).textContent || '').includes('No messages yet')",
+                timeout=8000,
+            )
+            initial_empty_fetches = len([u for u in session_fetches if "empty-side" in u])
+            self.assertEqual(initial_empty_fetches, 1, f"[{theme}] empty thread should fetch once on initial load")
+            page.click("#drawerTabArtifacts")
+            page.click("#drawerTabSide")
+            page.wait_for_function(
+                "() => document.getElementById('drawerTabSide').classList.contains('active')",
+                timeout=5000,
+            )
+            after_tab_empty_fetches = len([u for u in session_fetches if "empty-side" in u])
+            self.assertEqual(
+                after_tab_empty_fetches,
+                initial_empty_fetches,
+                f"[{theme}] empty thread must NOT refetch on tab switch: {session_fetches}",
+            )
+
+            # Switch Side back to alpha-fav for Swap test
+            page.click("#sideFavRail .fav-chip[data-fav-chip-id='harness:alpha-fav']")
+            page.wait_for_function(
+                "() => (document.getElementById('sideThreadContainer') || {}).dataset.renderedSideId === 'harness:alpha-fav'",
+                timeout=8000,
+            )
+
             # 5. 50/50 Split toggle (#drawerExpandBtn) + Swap with Main (⇄ Swap)
             page.click("#drawerExpandBtn")
             page.wait_for_function(
@@ -821,6 +921,24 @@ class TestFavoriteSidePanelPlaywright(_HermeticE2EServerMixin, unittest.TestCase
                     && localStorage.getItem('wolfeden.sideThreadId') === 'harness:rot-live';
                 }""",
                 timeout=15000,
+            )
+
+            # 10. Archiving the active Side thread disconnects its SSE stream cleanly (Must-Fix #3)
+            page.evaluate(
+                """async () => {
+                  await fetch('/api/sessions/harness%3Arot-live/archive', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ archived: true }),
+                  });
+                }"""
+            )
+            page.wait_for_function(
+                """() => {
+                  const txt = (document.getElementById('sideThreadContainer') || {}).textContent || '';
+                  return txt.includes('Saved Side thread was archived or removed');
+                }""",
+                timeout=10000,
             )
 
             browser.close()

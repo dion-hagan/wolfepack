@@ -210,6 +210,45 @@ class TestFavoriteThreadsAPI(unittest.TestCase):
         self.assertEqual(res["favorite_ids"], [keep_id])
         self.assertEqual(self._read_cfg().get("favorite_ids"), [keep_id])
 
+    def test_post_session_favorite_agent_caller_and_alias_access_checks(self):
+        tid = "harness:20261221-060606-ag001"
+        foreign_alias = "harness:20261221-060606-foreign"
+        h = _FakeHandler()
+        agent_caller = {"kind": "agent", "session_id": "harness:caller"}
+
+        with mock.patch.object(h, "_resolve_caller", return_value=agent_caller):
+            # Denied on primary thread id
+            with mock.patch.object(
+                _server._session_ops,
+                "check_session_access",
+                return_value=(False, 403, {"error": "forbidden_primary"}),
+            ):
+                h._post_session_favorite(_encode_seg(tid), {"favorite": True})
+            self.assertEqual(h.last, (403, {"error": "forbidden_primary"}))
+
+            # Allowed on primary thread id, denied on foreign alias_id
+            def _allow_primary_deny_alias(_caller, sess, **_kw):
+                if sess.get("id") == foreign_alias:
+                    return (False, 403, {"error": "forbidden_alias"})
+                return (True, 200, {})
+
+            with mock.patch.object(
+                _server._session_ops,
+                "check_session_access",
+                side_effect=_allow_primary_deny_alias,
+            ):
+                h._post_session_favorite(_encode_seg(tid), {"favorite": True, "alias_ids": [foreign_alias]})
+            self.assertEqual(h.last, (403, {"error": "forbidden_alias"}))
+
+            # Allowed on primary, malformed alias_id -> 400
+            with mock.patch.object(
+                _server._session_ops,
+                "check_session_access",
+                return_value=(True, 200, {}),
+            ):
+                h._post_session_favorite(_encode_seg(tid), {"favorite": True, "alias_ids": ["bad..alias"]})
+            self.assertEqual(h.last[0], 400)
+
 
 if __name__ == "__main__":
     unittest.main()
