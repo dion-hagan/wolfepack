@@ -3506,6 +3506,18 @@ def _get_spend_guard_for_fleet():
         return _compute_spend_guard(harness_sessions=h_sess, agy_sessions=a_sess)
 
 
+def _fleet_sessions_sig():
+    """O(1) generation signature for FleetPlannerService snapshot SWR cache (M3).
+
+    Bumps immediately whenever sessions mutate (run start/finish/archive via
+    ``_invalidate_sessions_cache``) or when ``_list_sessions`` is monkeypatched,
+    without defeating the 15s fresh / 120s stale TTL during steady-state polling.
+    """
+    with _SESSIONS_CACHE_LOCK:
+        gen = _SESSIONS_CACHE_GENERATION
+    return (gen, id(_list_sessions), _sessions_env_key())
+
+
 def _get_fleet_planner():
     """Lazily build the shared FleetPlannerService, recreating it when a path changes."""
     global _FLEET_PLANNER_SERVICE
@@ -3527,6 +3539,7 @@ def _get_fleet_planner():
                     "load_projects_state": lambda: _projects.load_projects_state(),
                     "list_beads_for_project": lambda cwd: _list_beads_for_fleet(cwd),
                     "is_basalt_online": lambda: _is_basalt_online_for_fleet(),
+                    "sessions_sig": lambda: _fleet_sessions_sig(),
                 },
             )
         return _FLEET_PLANNER_SERVICE
@@ -10392,32 +10405,41 @@ def _is_boot_prewarm_disabled():
     return False
 
 
+_BOOT_PREWARM_LOCK = threading.Lock()
+_BOOT_PREWARM_THREAD = None
+
+
 def _start_boot_prewarm_thread():
     """Non-blocking background warm-up for heavy Usage/Fleet SWR caches on server boot."""
+    global _BOOT_PREWARM_THREAD
     if _is_boot_prewarm_disabled():
         return None
+    with _BOOT_PREWARM_LOCK:
+        if _BOOT_PREWARM_THREAD is not None and _BOOT_PREWARM_THREAD.is_alive():
+            return _BOOT_PREWARM_THREAD
 
-    def _prewarm_worker():
-        if _SHUTDOWN_EVENT.wait(0.5):
-            return
-        steps = (
-            lambda: _list_sessions_readonly(),
-            lambda: _get_fleet_planner().get_snapshot(demo_mode=False),
-            lambda: _get_pack_usage_analytics_cached(window="7d"),
-            lambda: _get_usage_report_cached(window="7d"),
-            lambda: _get_scaling_report_cached(window="7d"),
-        )
-        for fn in steps:
-            if _SHUTDOWN_EVENT.is_set():
+        def _prewarm_worker():
+            if _SHUTDOWN_EVENT.wait(0.5):
                 return
-            try:
-                fn()
-            except Exception:
-                pass
+            steps = (
+                lambda: _list_sessions_readonly(),
+                lambda: _get_fleet_planner().get_snapshot(demo_mode=False),
+                lambda: _get_pack_usage_analytics_cached(window="7d"),
+                lambda: _get_usage_report_cached(window="7d"),
+                lambda: _get_scaling_report_cached(window="7d"),
+            )
+            for fn in steps:
+                if _SHUTDOWN_EVENT.is_set():
+                    return
+                try:
+                    fn()
+                except Exception:
+                    pass
 
-    t = threading.Thread(target=_prewarm_worker, name="wolfeden-boot-prewarm", daemon=True)
-    t.start()
-    return t
+        t = threading.Thread(target=_prewarm_worker, name="wolfeden-boot-prewarm", daemon=True)
+        _BOOT_PREWARM_THREAD = t
+        t.start()
+        return t
 
 
 def _observed_hours_for(first_ts_epoch, now_epoch, win_hours):
@@ -21424,7 +21446,14 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/usage/scaling" and len(parts) == 3:
                 q_window = str(query.get("window", ["7d"])[0] or "7d").strip()
-                self._json(200, _scaling_telemetry.build_demo_scaling_report(window=q_window))
+                q_limit_raw = str(query.get("limit", [""])[0] or "").strip()
+                self._json(
+                    200,
+                    _scaling_telemetry.build_demo_scaling_report(
+                        window=q_window,
+                        timeline_limit=q_limit_raw or _scaling_telemetry.DEFAULT_TIMELINE_LIMIT,
+                    ),
+                )
                 return
             if path == "/api/spend-guard" and len(parts) == 2:
                 self._json(200, {

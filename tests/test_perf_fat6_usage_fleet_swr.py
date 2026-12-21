@@ -187,6 +187,98 @@ class TestSingleflightSWRCache(unittest.TestCase):
         self.assertEqual(cache.peek("b")[0], "fresh")
         self.assertEqual(cache.peek("c")[0], "fresh")
 
+    def test_force_bypasses_inflight_and_fences_pre_mutation_writer(self) -> None:
+        clock = _FakeClock(200.0)
+        cache = _swr_cache.SingleflightSWRCache(
+            fresh_ttl_s=30.0,
+            stale_ttl_s=300.0,
+            name="test-force",
+            clock=clock,
+        )
+        old_started = threading.Event()
+        old_release = threading.Event()
+
+        def slow_old() -> dict:
+            old_started.set()
+            old_release.wait(timeout=3.0)
+            return {"v": "pre_mutation"}
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            old_fut = pool.submit(cache.get_or_compute, "k", slow_old)
+            self.assertTrue(old_started.wait(timeout=2.0))
+
+            # Forced caller must NOT block on slow_old or return pre_mutation
+            forced_val = cache.get_or_compute("k", lambda: {"v": "post_mutation"}, force=True)
+            self.assertEqual(forced_val, {"v": "post_mutation"})
+
+            # Now let slow_old finish; it must NOT overwrite post_mutation in cache
+            old_release.set()
+            self.assertEqual(old_fut.result(timeout=2.0), {"v": "pre_mutation"})
+
+        state, peeked = cache.peek("k")
+        self.assertEqual(state, "fresh")
+        self.assertEqual(peeked, {"v": "post_mutation"})
+
+    def test_failing_bg_refresh_backs_off_instead_of_spawning_every_lookup(self) -> None:
+        clock = _FakeClock(300.0)
+        cache = _swr_cache.SingleflightSWRCache(
+            fresh_ttl_s=10.0,
+            stale_ttl_s=120.0,
+            bg_error_backoff_s=15.0,
+            name="test-bg-backoff",
+            clock=clock,
+        )
+        cache.seed("k", {"v": 1})
+        clock.advance(15.0)  # now stale
+
+        fail_done = threading.Event()
+        attempts = 0
+        lock = threading.Lock()
+
+        def failing_compute() -> dict:
+            nonlocal attempts
+            with lock:
+                attempts += 1
+            try:
+                raise RuntimeError("upstream down")
+            finally:
+                fail_done.set()
+
+        # First stale lookup spawns 1 bg refresh which fails
+        self.assertEqual(cache.get_or_compute("k", failing_compute), {"v": 1})
+        self.assertTrue(fail_done.wait(timeout=2.0))
+        deadline = time.monotonic() + 2.0
+        while cache.stats()["bg_inflight"] > 0 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(attempts, 1)
+        self.assertEqual(cache.stats()["bg_refreshes"], 1)
+
+        # Within 15s backoff window, repeated stale lookups must NOT spawn new threads
+        clock.advance(5.0)
+        for _ in range(5):
+            self.assertEqual(cache.get_or_compute("k", failing_compute), {"v": 1})
+        time.sleep(0.05)
+        self.assertEqual(attempts, 1)
+        self.assertEqual(cache.stats()["bg_refreshes"], 1)
+
+        # After backoff window elapses, next stale lookup retries and succeeds
+        clock.advance(12.0)
+        ok_done = threading.Event()
+
+        def recovered_compute() -> dict:
+            ok_done.set()
+            return {"v": 2}
+
+        self.assertEqual(cache.get_or_compute("k", recovered_compute), {"v": 1})
+        self.assertTrue(ok_done.wait(timeout=2.0))
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            st, val = cache.peek("k")
+            if st == "fresh" and val == {"v": 2}:
+                break
+            time.sleep(0.01)
+        self.assertEqual(cache.get_or_compute("k", recovered_compute), {"v": 2})
+
 
 class TestScalingPayloadTrimming(unittest.TestCase):
     """Verify /api/usage/scaling trims a 2,000-sample (~570KB) ring buffer to <100KB."""
@@ -454,6 +546,57 @@ class TestServerUsageAndFleetSWR(unittest.TestCase):
             svc.update_policy({"basalt_pup_cap": 3})
             svc.get_snapshot()
             self.assertEqual(compute_calls, 3)
+
+    def test_fleet_snapshot_refreshes_immediately_when_sessions_sig_changes(self) -> None:
+        clock = _FakeClock(600.0)
+        sig_state = {"gen": 1}
+        active_sessions = [[{"id": "s1", "status": "running", "tier": "pup", "model": "local-basalt"}]]
+        compute_calls = 0
+
+        def list_sessions():
+            nonlocal compute_calls
+            compute_calls += 1
+            return list(active_sessions[0])
+
+        with tempfile.TemporaryDirectory() as td:
+            svc = _fleet_planner.FleetPlannerService(
+                policy_path=pathlib.Path(td) / "policy.json",
+                audit_path=pathlib.Path(td) / "audit.jsonl",
+                adapters={
+                    "list_sessions": list_sessions,
+                    "get_spend_guard": lambda: {"ok": True},
+                    "load_projects_state": lambda: {"projects": []},
+                    "is_basalt_online": lambda: True,
+                    "sessions_sig": lambda: sig_state["gen"],
+                },
+            )
+            svc._snapshot_swr._clock = clock
+
+            snap1 = svc.get_snapshot()
+            self.assertEqual(compute_calls, 1)
+            self.assertEqual(snap1["seats"]["total"], 1)
+
+            # Steady sessions_sig -> served from fresh SWR cache (zero compute)
+            clock.advance(5.0)
+            svc.get_snapshot()
+            self.assertEqual(compute_calls, 1)
+
+            # Worker starts -> sessions_sig bumps -> immediate fresh compute
+            active_sessions[0].append({"id": "s2", "status": "running", "tier": "pup", "model": "local-basalt"})
+            sig_state["gen"] += 1
+            snap2 = svc.get_snapshot()
+            self.assertEqual(compute_calls, 2)
+            self.assertEqual(snap2["seats"]["total"], 2)
+
+    def test_demo_scaling_route_honors_limit_param(self) -> None:
+        with mock.patch.object(_server, "DEMO_MODE", True):
+            status, payload, _dt = self._get_json("/api/usage/scaling?window=30d&limit=10")
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["timeline_limit"], 10)
+        self.assertEqual(payload["timeline_count"], 10)
+        self.assertTrue(payload["timeline_downsampled"])
+        self.assertGreater(payload["timeline_total"], 10)
 
     def test_api_usage_scaling_http_swr_limit_and_size_budget(self) -> None:
         build_calls = 0

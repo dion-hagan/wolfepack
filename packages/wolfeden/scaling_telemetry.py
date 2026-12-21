@@ -1593,7 +1593,11 @@ def build_scaling_report(
     }
 
 
-def build_demo_scaling_report(window: str = "7d", now: datetime.datetime | None = None) -> dict[str, Any]:
+def build_demo_scaling_report(
+    window: str = "7d",
+    now: datetime.datetime | None = None,
+    timeline_limit: int | None = DEFAULT_TIMELINE_LIMIT,
+) -> dict[str, Any]:
     """Return a realistic synthetic scaling report for ``--demo-data`` mode."""
     win = normalize_window(window)
     now_dt = _utc_now(now)
@@ -1651,6 +1655,10 @@ def build_demo_scaling_report(window: str = "7d", now: datetime.datetime | None 
         {"label": "20+", "min_concurrency": 21, "max_concurrency": None, "runs": 0, "done_count": 0, "failed_count": 0, "stopped_count": 0, "partial_count": 0, "blocked_count": 0, "hit_max_turns_count": 0, "done_pct": None, "failed_pct": None, "stopped_pct": None, "partial_pct": None, "failed_stopped_pct": None, "blocked_pct": None, "hit_max_turns_pct": None, "median_tok_s": None, "knee_annotation": None},
     ]
 
+    eff_limit = clamp_timeline_limit(timeline_limit, default=DEFAULT_TIMELINE_LIMIT)
+    demo_summary = summarize_timeline(timeline)
+    trimmed_timeline, downsampled = downsample_timeline(timeline, eff_limit)
+
     return {
         "ok": True,
         "window": win,
@@ -1659,12 +1667,12 @@ def build_demo_scaling_report(window: str = "7d", now: datetime.datetime | None 
         "basalt_url": DEFAULT_BASALT_URL,
         "basalt_error": None,
         "latest": timeline[-1],
-        "timeline": timeline,
-        "timeline_count": len(timeline),
+        "timeline": trimmed_timeline,
+        "timeline_count": len(trimmed_timeline),
         "timeline_total": len(timeline),
-        "timeline_limit": DEFAULT_TIMELINE_LIMIT,
-        "timeline_downsampled": False,
-        "summary": summarize_timeline(timeline),
+        "timeline_limit": eff_limit,
+        "timeline_downsampled": downsampled,
+        "summary": demo_summary,
         "ring_buffer_max": DEFAULT_MAX_SAMPLES,
         "concurrency_buckets": {
             "basalt_slots": basalt_buckets,

@@ -2598,6 +2598,11 @@ body.light .inbox-viewer-btn.is-primary:hover:not(:disabled) {
 .usage-skel-bar.lg { height: 22px; width: 58%; }
 .usage-skel-bar.sm { height: 9px; width: 74%; animation-delay: 0.16s; }
 .usage-skel-bar.short { width: 42%; }
+:root[data-theme="light"] .usage-skel-bar,
+body.theme-light .usage-skel-bar,
+body.light .usage-skel-bar {
+  background: color-mix(in srgb, var(--text) 16%, transparent);
+}
 @media (prefers-reduced-motion: reduce) {
   .usage-skel-bar { animation: none; }
 }

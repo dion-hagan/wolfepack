@@ -43,6 +43,11 @@ import json
 import math
 import os
 import pathlib
+import re
+import threading
+import time
+import uuid
+from typing import Any, Callable, Sequence
 
 try:
     import swr_cache as _swr_cache
@@ -51,11 +56,6 @@ except ImportError:
 
 DEFAULT_SNAPSHOT_FRESH_TTL_S = 15.0
 DEFAULT_SNAPSHOT_STALE_TTL_S = 120.0
-import re
-import threading
-import time
-import uuid
-from typing import Any, Callable, Sequence
 
 # --- paths & constants ---------------------------------------------------------
 
@@ -4270,10 +4270,14 @@ class FleetPlannerService:
     ) -> dict[str, Any]:
         if not use_cache or self._adapter("now_fn") is not None:
             return self._compute_snapshot(project_id=project_id, demo_mode=demo_mode)
+        sessions_sig = self._safe_call(self._adapter("sessions_sig"), None)
+        demo_sig = id(self._demo_state.get("policy")) if demo_mode else 0
         cache_key = (
             str(project_id or "").strip().lower(),
             bool(demo_mode),
             self._policy_file_sig(),
+            sessions_sig,
+            demo_sig,
         )
         return self._snapshot_swr.get_or_compute(
             cache_key,

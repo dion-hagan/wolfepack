@@ -44,6 +44,7 @@ class SingleflightSWRCache:
         *,
         fresh_ttl_s: float = 30.0,
         stale_ttl_s: float = 300.0,
+        bg_error_backoff_s: float = 10.0,
         max_entries: int = 64,
         name: str = "swr",
         copy_fn: Callable[[Any], Any] | None = copy.deepcopy,
@@ -51,6 +52,7 @@ class SingleflightSWRCache:
     ) -> None:
         self._fresh_ttl_s = max(0.0, float(fresh_ttl_s))
         self._stale_ttl_s = max(self._fresh_ttl_s, float(stale_ttl_s))
+        self._bg_error_backoff_s = max(0.0, float(bg_error_backoff_s))
         self._max_entries = max(1, int(max_entries))
         self._name = str(name or "swr")
         self._copy_fn = copy_fn
@@ -61,6 +63,7 @@ class SingleflightSWRCache:
         self._entries: collections.OrderedDict[Any, tuple[float, Any]] = collections.OrderedDict()
         self._inflight: dict[Any, _InflightCall] = {}
         self._bg_inflight: dict[Any, object] = {}
+        self._bg_error_until: dict[Any, float] = {}
         self._generation = 0
         self._key_generations: dict[Any, int] = {}
 
@@ -94,8 +97,11 @@ class SingleflightSWRCache:
         def _worker() -> None:
             try:
                 fresh_val = compute_fn()
-            except Exception:
+            except BaseException:
+                err_now = self._clock()
                 with self._lock:
+                    if self._bg_error_backoff_s > 0.0 and self._gen_snapshot_locked(key) == gen_before:
+                        self._bg_error_until[key] = err_now + self._bg_error_backoff_s
                     if self._bg_inflight.get(key) is token:
                         self._bg_inflight.pop(key, None)
                 return
@@ -103,6 +109,7 @@ class SingleflightSWRCache:
             with self._lock:
                 if self._gen_snapshot_locked(key) == gen_before:
                     self._store_locked(key, fresh_val, now)
+                    self._bg_error_until.pop(key, None)
                 if self._bg_inflight.get(key) is token:
                     self._bg_inflight.pop(key, None)
 
@@ -126,7 +133,8 @@ class SingleflightSWRCache:
         eff_stale = self._stale_ttl_s if stale_ttl_s is None else max(eff_fresh, float(stale_ttl_s))
 
         bg_spawn: tuple[tuple[int, int], object] | None = None
-        stale_val: Any = _UNSET
+        fresh_raw: Any = _UNSET
+        stale_raw: Any = _UNSET
         wait_call: _InflightCall | None = None
         own_call: _InflightCall | None = None
         gen_before: tuple[int, int] = (0, 0)
@@ -141,12 +149,17 @@ class SingleflightSWRCache:
                     if age < eff_fresh:
                         self._entries.move_to_end(key)
                         self._hits_fresh += 1
-                        return self._clone(val)
-                    if age < eff_stale:
+                        fresh_raw = val
+                    elif age < eff_stale:
                         self._entries.move_to_end(key)
                         self._hits_stale += 1
-                        stale_val = self._clone(val)
-                        if key not in self._bg_inflight and key not in self._inflight:
+                        stale_raw = val
+                        backoff_until = self._bg_error_until.get(key, 0.0)
+                        if (
+                            key not in self._bg_inflight
+                            and key not in self._inflight
+                            and now >= backoff_until
+                        ):
                             token = object()
                             self._bg_inflight[key] = token
                             self._bg_refreshes += 1
@@ -154,21 +167,34 @@ class SingleflightSWRCache:
                     else:
                         self._entries.pop(key, None)
 
-            if stale_val is _UNSET:
-                existing = self._inflight.get(key)
-                if existing is not None:
-                    self._coalesced += 1
-                    wait_call = existing
-                else:
+            if fresh_raw is _UNSET and stale_raw is _UNSET:
+                if force:
+                    # A forced refresh must never join an earlier in-flight compute
+                    # that started before a mutation; fence prior writers and run fresh.
+                    self._key_generations[key] = self._key_generations.get(key, 0) + 1
+                    self._bg_error_until.pop(key, None)
                     self._misses += 1
                     own_call = _InflightCall()
                     self._inflight[key] = own_call
                     gen_before = self._gen_snapshot_locked(key)
+                else:
+                    existing = self._inflight.get(key)
+                    if existing is not None:
+                        self._coalesced += 1
+                        wait_call = existing
+                    else:
+                        self._misses += 1
+                        own_call = _InflightCall()
+                        self._inflight[key] = own_call
+                        gen_before = self._gen_snapshot_locked(key)
 
-        if stale_val is not _UNSET:
+        if fresh_raw is not _UNSET:
+            return self._clone(fresh_raw)
+
+        if stale_raw is not _UNSET:
             if bg_spawn is not None:
                 self._spawn_bg_refresh(key, compute_fn, bg_spawn[0], bg_spawn[1])
-            return stale_val
+            return self._clone(stale_raw)
 
         if wait_call is not None:
             wait_call.event.wait()
@@ -191,6 +217,7 @@ class SingleflightSWRCache:
         with self._lock:
             if self._gen_snapshot_locked(key) == gen_before:
                 self._store_locked(key, computed, finished_at)
+                self._bg_error_until.pop(key, None)
             if self._inflight.get(key) is own_call:
                 self._inflight.pop(key, None)
             own_call.result = computed
@@ -200,22 +227,29 @@ class SingleflightSWRCache:
 
     def peek(self, key: Any, *, allow_stale: bool = True) -> tuple[str, Any]:
         """Inspect cache state without triggering computation or background refresh."""
+        state = "miss"
+        raw: Any = _UNSET
         with self._lock:
             cached = self._entries.get(key)
-            if cached is None:
-                return ("miss", None)
-            stored_at, val = cached
-            age = self._clock() - stored_at
-            if age < self._fresh_ttl_s:
-                return ("fresh", self._clone(val))
-            if allow_stale and age < self._stale_ttl_s:
-                return ("stale", self._clone(val))
+            if cached is not None:
+                stored_at, val = cached
+                age = self._clock() - stored_at
+                if age < self._fresh_ttl_s:
+                    state = "fresh"
+                    raw = val
+                elif allow_stale and age < self._stale_ttl_s:
+                    state = "stale"
+                    raw = val
+        if raw is _UNSET:
             return ("miss", None)
+        return (state, self._clone(raw))
 
     def seed(self, key: Any, value: Any) -> None:
         """Directly store a pre-computed value into the cache."""
+        cloned = self._clone(value)
         with self._lock:
-            self._store_locked(key, self._clone(value), self._clock())
+            self._store_locked(key, cloned, self._clock())
+            self._bg_error_until.pop(key, None)
 
     def invalidate(self, key: Any = _UNSET) -> None:
         """Drop one key or all entries and bump generations to fence stale writers."""
@@ -224,9 +258,11 @@ class SingleflightSWRCache:
                 self._generation += 1
                 self._entries.clear()
                 self._key_generations.clear()
+                self._bg_error_until.clear()
             else:
                 self._key_generations[key] = self._key_generations.get(key, 0) + 1
                 self._entries.pop(key, None)
+                self._bg_error_until.pop(key, None)
 
     def stats(self) -> dict[str, int]:
         with self._lock:
