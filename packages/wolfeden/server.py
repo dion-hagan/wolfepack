@@ -21973,6 +21973,17 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 })
                 return
             if len(parts) == 3 and parts[:2] == ["api", "schedules"]:
+                if DEMO_MODE:
+                    self._drain_unread_body()
+                    self._json(403, {"error": "Schedules cannot be modified in demo mode"})
+                    return
+                caller = self._require_human_caller(
+                    agent_code="human_approval_required",
+                    agent_msg="Updating schedules requires Human/CEO approval",
+                    drain_body=True,
+                )
+                if caller is None:
+                    return
                 try:
                     payload = self._read_json_body()
                 except (ValueError, UnicodeDecodeError):
@@ -21990,7 +22001,15 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/janitor/config" and len(parts) == 3:
                 if DEMO_MODE:
+                    self._drain_unread_body()
                     self._json(403, {"error": "Janitor config cannot be changed in demo mode"})
+                    return
+                caller = self._require_human_caller(
+                    agent_code="human_approval_required",
+                    agent_msg="Updating janitor config requires Human/CEO approval",
+                    drain_body=True,
+                )
+                if caller is None:
                     return
                 try:
                     payload = self._read_json_body()
@@ -22372,6 +22391,15 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 })
                 return
             if len(parts) == 3 and parts[:2] == ["api", "schedules"]:
+                if DEMO_MODE:
+                    self._json(403, {"error": "Schedules cannot be deleted in demo mode"})
+                    return
+                caller = self._require_human_caller(
+                    agent_code="human_approval_required",
+                    agent_msg="Deleting schedules requires Human/CEO approval",
+                )
+                if caller is None:
+                    return
                 try:
                     _get_cron_scheduler().delete_schedule(parts[2])
                 except ValueError as exc:
@@ -22555,7 +22583,15 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
         if len(parts) == 4 and parts[:2] == ["api", "schedules"] and parts[3] == "run":
             if DEMO_MODE:
+                self._drain_unread_body()
                 self._json(403, {"error": "Schedules cannot be executed in demo mode"})
+                return
+            caller = self._require_human_caller(
+                agent_code="human_approval_required",
+                agent_msg="Triggering schedules requires Human/CEO approval",
+                drain_body=True,
+            )
+            if caller is None:
                 return
             if _restart_drain.is_draining():
                 self._json(503, _restart_drain.draining_error_payload(action="cron"))
@@ -22989,6 +23025,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if path == "/api/schedules" and len(parts) == 2:
             if DEMO_MODE:
                 self._json(403, {"error": "Schedules cannot be created in demo mode"})
+                return
+            caller = self._require_human_caller(
+                agent_code="human_approval_required",
+                agent_msg="Creating schedules requires Human/CEO approval",
+            )
+            if caller is None:
                 return
             try:
                 sched_obj = _get_cron_scheduler().create_schedule(payload)

@@ -1787,7 +1787,10 @@ class TestJanitorSchedulerApiAndUI(_JanitorTestBase):
     @staticmethod
     def _req(base, method, path, body=None):
         data = None
-        headers = {"Content-Type": "application/json"}
+        headers = {
+            "Content-Type": "application/json",
+            _srv.HUMAN_SESSION_HEADER: _srv.get_human_session_token(),
+        }
         if body is not None:
             data = json.dumps(body).encode("utf-8")
         req = urllib.request.Request(base + path, data=data, headers=headers, method=method)

@@ -340,6 +340,11 @@ class TestH9ProtectedEndpointsHttp(_HermeticGate02ServerMixin, unittest.TestCase
             ("PATCH", "/api/fleet/policy", {"max_total_active_agents": 8}),
             ("PATCH", "/api/den-lead", {"alpha_handle": "wolfe"}),
             ("POST", "/api/den-lead/launch", {}),
+            ("POST", "/api/schedules", {"name": "evil", "cron": "*/5 * * * *", "prompt": "hi"}),
+            ("PATCH", "/api/schedules/sched-1", {"enabled": True}),
+            ("DELETE", "/api/schedules/sched-1", None),
+            ("POST", "/api/schedules/sched-1/run", {}),
+            ("PATCH", "/api/janitor/config", {"enabled": True}),
         ]
         for method, path, payload in cases:
             with self.subTest(method=method, path=path):
@@ -427,9 +432,15 @@ class TestH9ProtectedEndpointsHttp(_HermeticGate02ServerMixin, unittest.TestCase
 
     def test_static_html_mints_human_token_only_for_browser_html_requests(self):
         tok = _server.get_human_session_token()
+        browser_nav_hdrs = {
+            "Accept": "text/html,application/xhtml+xml",
+            "Sec-Fetch-Mode": "navigate",
+            "Sec-Fetch-Dest": "document",
+            "Sec-Fetch-Site": "none",
+        }
 
-        # Real browser navigation (Accept: text/html) receives meta tag + HttpOnly SameSite=Strict cookie + no-store.
-        st, _, hdrs, raw = self._raw_http("GET", "/", headers={"Accept": "text/html,application/xhtml+xml"})
+        # Real browser navigation receives meta tag + HttpOnly SameSite=Strict cookie + no-store.
+        st, _, hdrs, raw = self._raw_http("GET", "/", headers=browser_nav_hdrs)
         self.assertEqual(st, 200)
         self.assertIn(f'<meta name="wolfeden-human-token" content="{tok}">', raw)
         hdr_map = {k.lower(): v for k, v in hdrs}
@@ -438,27 +449,35 @@ class TestH9ProtectedEndpointsHttp(_HermeticGate02ServerMixin, unittest.TestCase
         self.assertIn("SameSite=Strict", hdr_map.get("set-cookie", ""))
         self.assertIn("no-store", hdr_map.get("cache-control", "").lower())
 
-        # Bare curl (Accept: */*) does NOT receive the human session token or cookie.
-        st_curl, _, hdrs_curl, raw_curl = self._raw_http("GET", "/", headers={"Accept": "*/*"})
-        self.assertEqual(st_curl, 200)
-        self.assertNotIn(tok, raw_curl)
-        self.assertNotIn('<meta name="wolfeden-human-token"', raw_curl)
-        self.assertNotIn(
-            _server.HUMAN_SESSION_COOKIE_NAME,
-            {k.lower(): v for k, v in hdrs_curl}.get("set-cookie", ""),
-        )
+        # Bare curl (Accept: */*) AND curl -H 'Accept: text/html' (lacking Fetch Metadata) get NO token.
+        for label, probe_hdrs in (
+            ("bare_curl", {"Accept": "*/*"}),
+            ("curl_accept_html", {"Accept": "text/html"}),
+            ("cross_site_nav", {**browser_nav_hdrs, "Sec-Fetch-Site": "cross-site"}),
+            ("non_nav_fetch", {**browser_nav_hdrs, "Sec-Fetch-Mode": "cors"}),
+            ("dns_rebinding_host", {**browser_nav_hdrs, "Host": f"evil.example:{self.port}"}),
+            ("agent_header", {**browser_nav_hdrs, "X-WolfeDen-Role": "pup"}),
+        ):
+            with self.subTest(case=label):
+                st_p, _, hdrs_p, raw_p = self._raw_http("GET", "/", headers=probe_hdrs)
+                self.assertEqual(st_p, 200)
+                self.assertNotIn(tok, raw_p)
+                self.assertNotIn('<meta name="wolfeden-human-token"', raw_p)
+                self.assertNotIn(
+                    _server.HUMAN_SESSION_COOKIE_NAME,
+                    {k.lower(): v for k, v in hdrs_p}.get("set-cookie", ""),
+                )
 
-        # Agent-header HTML fetch NEVER receives the human session token or cookie.
-        st_ag, _, hdrs_ag, raw_ag = self._raw_http(
-            "GET", "/", headers={"Accept": "text/html", "X-WolfeDen-Role": "pup"}
-        )
-        self.assertEqual(st_ag, 200)
-        self.assertNotIn(tok, raw_ag)
-        self.assertNotIn('<meta name="wolfeden-human-token"', raw_ag)
-        self.assertNotIn(
-            _server.HUMAN_SESSION_COOKIE_NAME,
-            {k.lower(): v for k, v in hdrs_ag}.get("set-cookie", ""),
-        )
+        # Opt-in strict pairing mode suppresses auto-mint even for real browser navigations.
+        with mock.patch.dict(os.environ, {"WOLFEDEN_STRICT_HUMAN_PAIRING": "1"}, clear=False):
+            st_s, _, hdrs_s, raw_s = self._raw_http("GET", "/", headers=browser_nav_hdrs)
+            self.assertEqual(st_s, 200)
+            self.assertNotIn(tok, raw_s)
+            self.assertNotIn('<meta name="wolfeden-human-token"', raw_s)
+            self.assertNotIn(
+                _server.HUMAN_SESSION_COOKIE_NAME,
+                {k.lower(): v for k, v in hdrs_s}.get("set-cookie", ""),
+            )
 
         # Non-privileged reads remain open without auth.
         st_h, body_h, _, _ = self._raw_http("GET", "/api/health")

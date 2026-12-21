@@ -9,6 +9,7 @@ monolith decomposition. All path/config lookups go through ``srv`` (the
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import re
 import urllib.parse
@@ -106,6 +107,53 @@ def _accepts_html(headers) -> bool:
     return "text/html" in _header_lookup(headers, "Accept").lower()
 
 
+def _is_trusted_loopback_host(host_header: str) -> bool:
+    """Return True iff ``Host`` names loopback (blocks DNS-rebinding hosts)."""
+    raw = str(host_header or "").strip().lower()
+    if not raw:
+        return False
+    # Handle bracketed IPv6 like "[::1]:4100" or "[::1]"
+    if raw.startswith("["):
+        end = raw.find("]")
+        if end == -1:
+            return False
+        host_only = raw[1:end]
+        rest = raw[end + 1:]
+        if rest and (not rest.startswith(":") or not rest[1:].isdigit()):
+            return False
+        return host_only == "::1"
+    if ":" in raw:
+        host_only, port_str = raw.rsplit(":", 1)
+        if not port_str.isdigit():
+            return False
+    else:
+        host_only = raw
+    return host_only in ("127.0.0.1", "localhost")
+
+
+def _is_browser_navigation_request(headers) -> bool:
+    """True only for genuine same-origin/top-level browser document navigations.
+
+    Requires Fetch Metadata headers sent automatically by modern browsers on
+    top-level loopback/HTTPS document loads (``Sec-Fetch-Mode: navigate``,
+    ``Sec-Fetch-Dest: document``, ``Sec-Fetch-Site: none|same-origin``), which
+    rejects bare ``curl -H 'Accept: text/html'``, cross-site iframes, and
+    non-navigation ``fetch()`` calls.
+    """
+    if not _accepts_html(headers):
+        return False
+    mode = _header_lookup(headers, "Sec-Fetch-Mode").lower()
+    dest = _header_lookup(headers, "Sec-Fetch-Dest").lower()
+    site = _header_lookup(headers, "Sec-Fetch-Site").lower()
+    return mode == "navigate" and dest == "document" and site in ("none", "same-origin")
+
+
+def _strict_human_pairing_enabled() -> bool:
+    """Opt-in flag disabling automatic HTML token minting in favor of /pair."""
+    val = str(os.environ.get("WOLFEDEN_STRICT_HUMAN_PAIRING") or "").strip().lower()
+    return val in ("1", "true", "yes")
+
+
 _HUMAN_TOKEN_META_RE = re.compile(r'<meta\s+[^>]*name=["\']wolfeden-human-token["\']', re.IGNORECASE)
 
 
@@ -125,16 +173,31 @@ def _inject_human_token_meta(raw_bytes: bytes, token: str) -> bytes:
 def _serve_html_with_human_token(handler, raw_bytes: bytes, srv) -> None:
     """Serve an HTML page, attaching the human session token only to real browsers.
 
-    Agents (identified by their headers, or a non-``text/html`` Accept) get the
-    bytes unchanged; DEMO_MODE never leaks a real token.
+    Rejects:
+    - ``DEMO_MODE`` or ``WOLFEDEN_STRICT_HUMAN_PAIRING=1``
+    - Requests carrying any agent identity header
+    - Non-browser / cross-site requests lacking Fetch Metadata navigation headers
+    - Untrusted ``Host`` headers on loopback binds (DNS-rebinding defense)
     """
     headers = getattr(handler, "headers", None)
+    host_ok = True
+    try:
+        bound_host = handler._lan_hub_bound_host() if hasattr(handler, "_lan_hub_bound_host") else "127.0.0.1"
+        lan_mod = getattr(srv, "_lan_hub", None)
+        is_lan_bind = bool(lan_mod and lan_mod.is_non_loopback_bind_host(bound_host))
+        if not is_lan_bind:
+            host_ok = _is_trusted_loopback_host(_header_lookup(headers, "Host"))
+    except Exception:
+        host_ok = False
+
     attach_token = (
         not getattr(srv, "DEMO_MODE", False)
+        and not _strict_human_pairing_enabled()
         and hasattr(srv, "get_human_session_token")
         and hasattr(srv, "build_human_session_cookie_header")
         and not _request_has_agent_headers(headers)
-        and _accepts_html(headers)
+        and host_ok
+        and _is_browser_navigation_request(headers)
     )
     if attach_token:
         token = srv.get_human_session_token()
