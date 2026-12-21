@@ -3198,9 +3198,15 @@ def _load_session_for_recall(sess):
     return meta, items
 
 
-def _run_recall_reindex(force=False, max_sessions=400):
+def _run_recall_reindex(force=False, max_sessions=400, stop_event=None):
     idx = _get_recall_index()
-    return idx.reindex_all(_list_sessions, _load_session_for_recall, force=bool(force), max_sessions=max_sessions)
+    return idx.reindex_all(
+        _list_sessions,
+        _load_session_for_recall,
+        force=bool(force),
+        max_sessions=max_sessions,
+        stop_event=stop_event,
+    )
 
 
 def _recall_indexer_loop():
@@ -3208,7 +3214,7 @@ def _recall_indexer_loop():
         return
     while not (_LOOPS_STOP_EVENT.is_set() or _SHUTDOWN_EVENT.is_set()):
         try:
-            _run_recall_reindex(force=False, max_sessions=300)
+            _run_recall_reindex(force=False, max_sessions=300, stop_event=_LOOPS_STOP_EVENT)
         except Exception:
             pass
         if _LOOPS_STOP_EVENT.wait(RECALL_REINDEX_INTERVAL_SECONDS) or _SHUTDOWN_EVENT.is_set():
@@ -21848,7 +21854,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 drain_timeout_s = 5.0
             drain_timeout_s = max(0.0, min(30.0, drain_timeout_s))
             _set_backend_role("quiescing")
-            loops_stopped = _quiesce_background_services()
+            loops_stopped = _quiesce_background_services(
+                join_timeout_s=min(4.0, max(2.0, drain_timeout_s))
+            )
             try:
                 _WARM_POOL.shutdown_all()
             except Exception:

@@ -260,10 +260,38 @@ class RecallIndex:
         *,
         force: bool = False,
         max_sessions: int = 400,
+        stop_event: threading.Event | None = None,
     ) -> dict[str, Any]:
         """Incrementally index sessions discovered by WolfeDen."""
         started = time.monotonic()
+
+        def _stopped() -> bool:
+            return stop_event is not None and stop_event.is_set()
+
+        if _stopped():
+            return {
+                "ok": True,
+                "aborted": True,
+                "indexed": 0,
+                "skipped": 0,
+                "errors": 0,
+                "elapsed_ms": int((time.monotonic() - started) * 1000),
+                "total_sessions": 0,
+                "total_messages": 0,
+            }
+
         sessions = list_sessions_fn() or []
+        if _stopped():
+            return {
+                "ok": True,
+                "aborted": True,
+                "indexed": 0,
+                "skipped": 0,
+                "errors": 0,
+                "elapsed_ms": int((time.monotonic() - started) * 1000),
+                "total_sessions": 0,
+                "total_messages": 0,
+            }
         if max_sessions > 0:
             sessions = sessions[:max_sessions]
 
@@ -280,8 +308,12 @@ class RecallIndex:
         indexed = 0
         skipped = 0
         errors = 0
+        aborted = False
         seen_ids: set[str] = set()
         for sess in sessions:
+            if _stopped():
+                aborted = True
+                break
             sid = str(sess.get("id") or "").strip()
             if not sid:
                 continue
@@ -292,6 +324,9 @@ class RecallIndex:
                 continue
             try:
                 meta, items = load_items_fn(sess)
+                if _stopped():
+                    aborted = True
+                    break
                 merged_meta = dict(sess)
                 if isinstance(meta, dict):
                     merged_meta.update({k: v for k, v in meta.items() if v is not None})
@@ -303,9 +338,21 @@ class RecallIndex:
                 errors += 1
 
         elapsed_ms = int((time.monotonic() - started) * 1000)
+        if aborted:
+            return {
+                "ok": True,
+                "aborted": True,
+                "indexed": indexed,
+                "skipped": skipped,
+                "errors": errors,
+                "elapsed_ms": elapsed_ms,
+                "total_sessions": 0,
+                "total_messages": 0,
+            }
         st = self.status()
         return {
             "ok": True,
+            "aborted": False,
             "indexed": indexed,
             "skipped": skipped,
             "errors": errors,

@@ -145,7 +145,7 @@ class StandbyHandoffTests(unittest.TestCase):
                 pass
         with server._INFLIGHT_HTTP_LOCK:
             server._INFLIGHT_HTTP_COUNT = 0
-        self._tmpdir = tempfile.TemporaryDirectory(prefix="wolfeden-standby-test-")
+        self._tmpdir = tempfile.TemporaryDirectory(prefix="wolfeden-standby-test-", ignore_cleanup_errors=True)
         self.tmp = pathlib.Path(self._tmpdir.name)
         self.cfg_path = server.WOLFEDEN_CONFIG_PATH
         self._orig_cfg_text = self.cfg_path.read_text(encoding="utf-8") if self.cfg_path.exists() else None
@@ -748,8 +748,9 @@ class StandbyHandoffTests(unittest.TestCase):
         )
         self.assertEqual(build_proc.returncode, 0, f"go build failed: {build_proc.stderr}")
 
-        claude_home = self.tmp / "e2e-claude"
-        wolfepack_home = self.tmp / "e2e-wolfepack"
+        fake_home = self.tmp / "e2e-home"
+        claude_home = fake_home / ".claude"
+        wolfepack_home = fake_home / ".wolfepack"
         claude_home.mkdir(parents=True, exist_ok=True)
         wolfepack_home.mkdir(parents=True, exist_ok=True)
         (claude_home / "wolfeden.json").write_text("{}", encoding="utf-8")
@@ -759,12 +760,17 @@ class StandbyHandoffTests(unittest.TestCase):
             if k.startswith("WOLFEDEN_PROXY_"):
                 env.pop(k, None)
         env.update({
+            "HOME": str(fake_home),
+            "USERPROFILE": str(fake_home),
             "CLAUDE_HOME": str(claude_home),
             "WOLFEPACK_HOME": str(wolfepack_home),
+            "WOLFEPACK_RECALL_DB": str(claude_home / "wolfeden-recall.sqlite"),
             "WOLFEDEN_DISABLE_NGROK": "1",
             "WOLFEDEN_DISABLE_PULSE": "1",
             "WOLFEDEN_DISABLE_SCALING_POLL": "1",
             "WOLFEDEN_DISABLE_READY_QUEUE_WATCHER": "1",
+            "WOLFEDEN_DISABLE_AGY_BOOT_SWEEP": "1",
+            "WOLFEDEN_DISABLE_BOOT_PREWARM": "1",
             "WOLFEDEN_CONFIG_PATH": str(claude_home / "wolfeden.json"),
             "WOLFEPACK_PENDING_RESTART_RESUME_PATH": str(claude_home / "pending-restart-resume.json"),
             "WOLFEPACK_TASKS_LOG_DIR": str(claude_home / "wolfeden-tasks"),
@@ -914,6 +920,35 @@ class StandbyHandoffTests(unittest.TestCase):
                 proc.stdout.close()
             if proc.stderr:
                 proc.stderr.close()
+
+
+    def test_recall_indexer_aborts_promptly_on_quiesce_stop_event(self):
+        """RecallIndex.reindex_all honors stop_event so quiesce never hangs mid-reindex."""
+        from packages.wolfeden import recall as recall_mod
+
+        db_path = self.tmp / "recall-abort.sqlite"
+        idx = recall_mod.RecallIndex(db_path=db_path)
+        stop_ev = threading.Event()
+        loaded = []
+
+        sessions = [{"id": f"claude:sess-{i}", "updated": f"2026-12-21T00:00:{i:02d}Z", "title": f"S{i}"} for i in range(50)]
+
+        def _load(sess):
+            loaded.append(sess["id"])
+            if len(loaded) >= 2:
+                stop_ev.set()
+            return sess, [{"role": "user", "text": f"hello {sess['id']}"}]
+
+        res = idx.reindex_all(lambda: sessions, _load, force=True, max_sessions=50, stop_event=stop_ev)
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["aborted"])
+        self.assertLessEqual(len(loaded), 2)
+
+        # Already-set stop_event aborts before invoking list_sessions_fn.
+        called = []
+        res2 = idx.reindex_all(lambda: called.append(1) or sessions, _load, force=True, stop_event=stop_ev)
+        self.assertTrue(res2["aborted"])
+        self.assertEqual(called, [])
 
 
 if __name__ == "__main__":
