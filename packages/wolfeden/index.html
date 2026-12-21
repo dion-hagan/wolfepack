@@ -30332,8 +30332,9 @@ body.light .tr-kpi-pill {
       // programmatically scrolled to the top/bottom edge, reveal chrome cleanly.
       markProgrammaticScroll: function (durationMs) {
         const holdMs = (typeof durationMs === "number" && isFinite(durationMs) && durationMs > 80) ? durationMs : 80;
-        suppressScrollUntil = nowMs() + holdMs;
+        suppressScrollUntil = Math.max(suppressScrollUntil, nowMs() + holdMs);
         setTimeout(function () {
+          if (nowMs() < suppressScrollUntil) return;
           syncStateScrollPosition();
           const st = el.threadScroll;
           if (autoState.hidden && st) {
@@ -30620,6 +30621,7 @@ body.light .tr-kpi-pill {
 
     function clearAnchor() {
       activeAnchor = null;
+      suppressAutoClearUntil = 0;
     }
 
     function reset(reason) {
@@ -30643,22 +30645,53 @@ body.light .tr-kpi-pill {
       const pad = NEW_MSG_SCROLL_DEFAULTS.topAnchorPadPx;
       const targetTop = computeTopAnchorScrollTop(metrics, { topAnchorPadPx: pad });
       const useInstant = reducedMotion();
-      suppressAutoClearUntil = nowMs() + NEW_MSG_SCROLL_DEFAULTS.programmaticSuppressMs;
+      const scrollDist = Math.abs(targetTop - (Number(scrollEl.scrollTop) || 0));
+      const holdMs = useInstant
+        ? 120
+        : Math.min(2000, Math.max(750, Math.round(scrollDist * 0.45) + 450));
+      suppressAutoClearUntil = nowMs() + holdMs;
       if (onProgrammaticScroll) {
-        onProgrammaticScroll(useInstant ? 80 : NEW_MSG_SCROLL_DEFAULTS.programmaticSuppressMs);
+        onProgrammaticScroll(holdMs);
       }
-      activeAnchor = {
+      const anchor = {
         el: targetEl,
-        expiresAt: nowMs() + NEW_MSG_SCROLL_DEFAULTS.anchorHoldMs,
+        expiresAt: nowMs() + Math.max(NEW_MSG_SCROLL_DEFAULTS.anchorHoldMs, holdMs + 1500),
         pad: pad,
+        inFlight: !useInstant && typeof scrollEl.scrollTo === "function",
+        dirty: false,
       };
+      activeAnchor = anchor;
       batchState = stepNewMsgBatchState(batchState, { type: "click", reason: "pill-click" });
       batchStartEl = null;
       syncPillUi();
       if (!useInstant && typeof scrollEl.scrollTo === "function") {
+        let settled = false;
+        function finishSmooth() {
+          if (settled) return;
+          settled = true;
+          anchor.inFlight = false;
+          suppressAutoClearUntil = 0;
+          if (activeAnchor === anchor && anchor.dirty && nowMs() <= anchor.expiresAt && isElConnected(anchor.el)) {
+            anchor.dirty = false;
+            const m2 = measureElemMetrics(anchor.el);
+            if (m2) {
+              const desired2 = computeTopAnchorScrollTop(m2, { topAnchorPadPx: anchor.pad });
+              if (Math.abs(desired2 - scrollEl.scrollTop) >= 1) {
+                suppressAutoClearUntil = nowMs() + 120;
+                if (onProgrammaticScroll) onProgrammaticScroll(120);
+                scrollEl.scrollTop = desired2;
+              }
+            }
+          }
+        }
+        if (typeof scrollEl.addEventListener === "function") {
+          scrollEl.addEventListener("scrollend", finishSmooth, { once: true });
+        }
+        setTimeout(finishSmooth, holdMs);
         try {
           scrollEl.scrollTo({ top: targetTop, behavior: "smooth" });
         } catch (_) {
+          anchor.inFlight = false;
           scrollEl.scrollTop = targetTop;
         }
       } else {
@@ -30696,6 +30729,7 @@ body.light .tr-kpi-pill {
       }
       if (!wasActive || !batchStartEl || !isElConnected(batchStartEl)) {
         if (firstEligibleEl) batchStartEl = firstEligibleEl;
+        suppressAutoClearUntil = 0;
       }
       const startNode = resolveBatchStartEl();
       if (startNode) {
@@ -30736,6 +30770,10 @@ body.light .tr-kpi-pill {
       // 1. If the user just clicked "New message" to anchor a batch's top,
       // keep that batch's top pinned cleanly even while iframes finish sizing.
       if (activeAnchor && nowMs() <= activeAnchor.expiresAt && isElConnected(activeAnchor.el)) {
+        if (activeAnchor.inFlight) {
+          activeAnchor.dirty = true;
+          return;
+        }
         const m = measureElemMetrics(activeAnchor.el);
         if (m) {
           const desired = computeTopAnchorScrollTop(m, { topAnchorPadPx: activeAnchor.pad });
