@@ -432,8 +432,10 @@ class TestAutoDecisionSweepAndLifecycle(_HermeticLedgerMixin, unittest.TestCase)
         self.assertEqual(res["decided"], 1)
         self.assertEqual(api_calls, [])
         self.assertEqual(len(delivered), 1)
+        self.assertIn("Tier-3 api_action not auto-executed", delivered[0][1])
         stored = _task_ledger.get_commitment(rec["id"], path=self.ledger_path)
         self.assertTrue(stored["meta"]["api_action_skipped"])
+        self.assertTrue(stored["meta"]["tier3_api_action_skipped"])
         self.assertEqual(stored["meta"]["recommended_api_action_path"], "/api/fleet/apply")
 
     def test_manual_reply_cancellation_keeps_card_open_and_prevents_auto_decide(self):
@@ -568,6 +570,180 @@ class TestAutoDecisionSweepAndLifecycle(_HermeticLedgerMixin, unittest.TestCase)
         self.assertEqual(res["decided"], 0)
         self.assertEqual(delivered, [])
         self.assertEqual(_task_ledger.get_commitment(rec["id"], path=self.ledger_path)["status"], "open")
+
+    def test_m1_manual_reply_on_rotated_leaf_cancels_pre_rotation_card(self):
+        old_tid = self._make_idle_session("run-m1-old", rotated_to="harness:run-m1-leaf")
+        leaf_tid = self._make_idle_session("run-m1-leaf")
+        rec = self._capture_due_card(old_tid, card_key="m1-card", title="Rotated Cancel Test")
+
+        # Human replies to the live leaf (not old_tid): cancel must match via live leaf
+        cancelled = _task_ledger.cancel_auto_decide_for_thread(
+            leaf_tid, reason="manual_reply", srv=_server, path=self.ledger_path
+        )
+        self.assertEqual(len(cancelled), 1)
+        self.assertEqual(cancelled[0]["id"], rec["id"])
+
+        delivered = []
+        res = _server._run_auto_decide_sweep_once(
+            ledger_path=self.ledger_path,
+            deliver_fn=lambda t, txt, sender="": delivered.append((t, txt, sender)) or (True, ""),
+        )
+        self.assertEqual(res["decided"], 0)
+        self.assertEqual(delivered, [])
+
+    def test_m2_oserror_after_delivery_never_double_posts(self):
+        tid = self._make_idle_session("run-m2-oserr")
+        rec1 = self._capture_due_card(tid, card_key="m2-card-1", title="First Card", seconds_ago=900)
+        rec2 = self._capture_due_card(tid, card_key="m2-card-2", title="Second Card", seconds_ago=800)
+
+        delivered = []
+        orig_update = _task_ledger.update_commitment
+
+        def _flaky_update(cid, **kwargs):
+            # Allow claim_auto_decide (status=None), fail the post-delivery resolve on rec1
+            if cid == rec1["id"] and kwargs.get("status") == "resolved":
+                raise OSError("simulated sharing violation")
+            return orig_update(cid, **kwargs)
+
+        with mock.patch.object(_task_ledger, "update_commitment", side_effect=_flaky_update):
+            res1 = _server._run_auto_decide_sweep_once(
+                ledger_path=self.ledger_path,
+                deliver_fn=lambda t, txt, sender="": delivered.append((t, txt, sender)) or (True, ""),
+            )
+
+        # rec1 delivered once (in_flight persisted), loop did not crash and rec2 also decided!
+        self.assertEqual(len(delivered), 2)
+        self.assertEqual(res1["decided"], 1)
+        stored1 = _task_ledger.get_commitment(rec1["id"], path=self.ledger_path)
+        self.assertTrue(stored1["meta"].get("auto_decide_in_flight"))
+
+        # Second sweep must NOT re-deliver rec1 or rec2
+        res2 = _server._run_auto_decide_sweep_once(
+            ledger_path=self.ledger_path,
+            deliver_fn=lambda t, txt, sender="": delivered.append((t, txt, sender)) or (True, ""),
+        )
+        self.assertEqual(res2["decided"], 0)
+        self.assertEqual(len(delivered), 2)
+
+    def test_m3_atomic_claim_and_release_prevents_race_with_manual_reconcile(self):
+        tid = self._make_idle_session("run-m3-race")
+        rec = self._capture_due_card(tid, card_key="m3-card", title="Race Card")
+
+        # Claim succeeds once; second claim returns None
+        first_claim = _task_ledger.claim_auto_decide(rec["id"], path=self.ledger_path)
+        self.assertIsNotNone(first_claim)
+        self.assertIsNone(_task_ledger.claim_auto_decide(rec["id"], path=self.ledger_path))
+
+        # Delivery failure releases claim so a future tick can retry
+        self.assertTrue(_task_ledger.release_auto_decide_claim(rec["id"], path=self.ledger_path))
+        # Manual click reconciles the card -> claim must now return None
+        _task_ledger.reconcile_card_decision(
+            "Decision (Race Card): Proceed with A",
+            thread_id=tid,
+            path=self.ledger_path,
+        )
+        self.assertIsNone(_task_ledger.claim_auto_decide(rec["id"], path=self.ledger_path))
+
+        # Delivery failure in sweep releases claim so next sweep succeeds
+        rec_retry = self._capture_due_card(tid, card_key="m3-retry", title="Retry Card")
+        attempts = []
+
+        def _fail_once(t, txt, sender=""):
+            attempts.append(txt)
+            return (False, "transient") if len(attempts) == 1 else (True, "")
+
+        res_fail = _server._run_auto_decide_sweep_once(ledger_path=self.ledger_path, deliver_fn=_fail_once)
+        self.assertEqual(res_fail["decided"], 0)
+        res_ok = _server._run_auto_decide_sweep_once(ledger_path=self.ledger_path, deliver_fn=_fail_once)
+        self.assertEqual(res_ok["decided"], 1)
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(
+            _task_ledger.get_commitment(rec_retry["id"], path=self.ledger_path)["status"],
+            "resolved",
+        )
+
+    def test_m4_cancel_auto_decide_endpoint_resolves_clicked_and_cancels_sibling(self):
+        tid = self._make_idle_session("run-m4-api")
+        clicked = self._capture_due_card(tid, card_key="m4-clicked", title="Clicked API Card")
+        sibling = self._capture_due_card(tid, card_key="m4-sibling", title="Sibling Card")
+
+        st, body = self._http(
+            "POST",
+            "/api/commitments/cancel-auto-decide",
+            {
+                "thread_id": tid,
+                "card_key": "m4-clicked",
+                "title": "Clicked API Card",
+                "reason": "card_action",
+                "resolve_card": True,
+                "resolution": "Run Cleanup",
+            },
+        )
+        self.assertEqual(st, 200)
+        self.assertEqual(body, {"ok": True, "cancelled": 1, "resolved": 1})
+
+        self.assertEqual(
+            _task_ledger.get_commitment(clicked["id"], path=self.ledger_path)["status"],
+            "resolved",
+        )
+        sib_stored = _task_ledger.get_commitment(sibling["id"], path=self.ledger_path)
+        self.assertEqual(sib_stored["status"], "open")
+        self.assertTrue(sib_stored["meta"].get("auto_decide_cancelled"))
+        self.assertEqual(sib_stored["meta"].get("auto_decide_cancel_reason"), "card_action")
+
+        # Missing thread_id -> 400
+        st_bad, _ = self._http("POST", "/api/commitments/cancel-auto-decide", {"reason": "card_action"})
+        self.assertEqual(st_bad, 400)
+
+        # Demo mode -> 403
+        with mock.patch.object(_server, "DEMO_MODE", True):
+            st_demo, _ = self._http("POST", "/api/commitments/cancel-auto-decide", {"thread_id": tid})
+            self.assertEqual(st_demo, 403)
+
+    def test_m7_more_than_500_open_commitments_still_finds_oldest_due_card(self):
+        tid = self._make_idle_session("run-m7-many")
+        oldest = self._capture_due_card(tid, card_key="m7-oldest", title="Oldest Due Card", seconds_ago=3600)
+        # Append 510 newer non-card commitments directly so the ledger has >500 open rows
+        lines = []
+        base_ts = _future_iso(-10)
+        for i in range(510):
+            ev = {
+                "op": "record",
+                "id": f"cmt_noise_{i:04d}",
+                "kind": "bridge_memo",
+                "title": f"Memo {i}",
+                "summary": "",
+                "project_id": "proj_test",
+                "thread_id": tid,
+                "status": "open",
+                "created_at": base_ts,
+                "updated_at": base_ts,
+                "meta": {},
+            }
+            lines.append(json.dumps(ev))
+        with self.ledger_path.open("a", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+
+        due = _task_ledger.find_due_auto_decide_cards(timeout_sec=600, path=self.ledger_path)
+        self.assertEqual([r["id"] for r in due], [oldest["id"]])
+
+    def test_m8_standard_api_action_notes_action_not_auto_executed(self):
+        tid = self._make_idle_session("run-m8-std-api")
+        self._capture_due_card(
+            tid,
+            card_key="m8-std",
+            title="Run Janitor",
+            reply_text="Proceed with janitor sweep",
+            api_action={"method": "POST", "path": "/api/janitor/run", "body": {"dry_run": True}},
+        )
+        delivered = []
+        res = _server._run_auto_decide_sweep_once(
+            ledger_path=self.ledger_path,
+            deliver_fn=lambda t, txt, sender="": delivered.append((t, txt, sender)) or (True, ""),
+        )
+        self.assertEqual(res["decided"], 1)
+        self.assertIn("api_action not auto-executed", delivered[0][1])
+        self.assertNotIn("Tier-3", delivered[0][1])
 
 
 if __name__ == "__main__":

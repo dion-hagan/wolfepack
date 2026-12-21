@@ -493,25 +493,39 @@ def list_commitments(
     project_id: str | None = None,
     status: str = "open",
     kind: str | None = None,
+    kinds: Any = None,
     thread_id: str | None = None,
-    limit: int = 200,
+    limit: int | None = 200,
     path: Any = None,
 ) -> list[dict[str, Any]]:
-    """Return filtered reconciled commitments, newest first."""
+    """Return filtered reconciled commitments, newest first.
+
+    Pass ``limit=None`` to return every matching commitment without truncation.
+    """
     norm_status = str(status if status is not None else "open").strip().lower()
     if norm_status not in VALID_LIST_STATUSES:
         raise ValueError(f"invalid status: {status!r}")
 
     want_proj = str(project_id).strip() if project_id is not None else ""
     want_kind = str(kind).strip().lower().replace("-", "_") if kind is not None and str(kind).strip() else ""
+    want_kinds: set[str] = set()
+    if kinds is not None and not isinstance(kinds, (str, bytes)):
+        for k in kinds:
+            norm_k = str(k or "").strip().lower().replace("-", "_")
+            if norm_k:
+                want_kinds.add(norm_k)
     want_thread = str(thread_id).strip() if thread_id is not None else ""
 
-    try:
-        cap = int(limit)
-    except (TypeError, ValueError):
-        cap = 200
-    if cap <= 0:
-        return []
+    cap: int | None
+    if limit is None:
+        cap = None
+    else:
+        try:
+            cap = int(limit)
+        except (TypeError, ValueError):
+            cap = 200
+        if cap <= 0:
+            return []
 
     target = resolve_ledger_path(path)
     with _LEDGER_LOCK:
@@ -525,6 +539,8 @@ def list_commitments(
             continue
         if want_kind and rec.get("kind") != want_kind:
             continue
+        if want_kinds and rec.get("kind") not in want_kinds:
+            continue
         if want_thread and rec.get("thread_id") != want_thread:
             continue
         matched.append((idx, rec))
@@ -537,7 +553,8 @@ def list_commitments(
         ),
         reverse=True,
     )
-    return [copy.deepcopy(rec) for _, rec in matched[:cap]]
+    selected = matched if cap is None else matched[:cap]
+    return [copy.deepcopy(rec) for _, rec in selected]
 
 
 def update_commitment(
@@ -801,6 +818,7 @@ def reconcile_card_decision(
     card_key: str = "",
     title: str = "",
     resolution: str = "",
+    srv: Any = None,
     path: Any = None,
 ) -> list[dict[str, Any]]:
     """Resolve matching open card commitments based on a decision/reply."""
@@ -821,15 +839,22 @@ def reconcile_card_decision(
     linked_beads = extract_bead_ids(reply_str)
     final_resolution = str(resolution or "").strip() or reply_str[:240]
 
-    candidates = list_commitments(status="open", limit=500, path=path)
+    candidates = list_commitments(status="open", kinds=CARD_KINDS, limit=None, path=path)
     resolved: list[dict[str, Any]] = []
+    leaf_cache: dict[str, str] = {}
 
     for rec in candidates:
         if rec.get("kind") not in CARD_KINDS:
             continue
         if want_thread:
-            if rec.get("thread_id") != want_thread:
-                continue
+            rec_tid = str(rec.get("thread_id") or "").strip()
+            if rec_tid != want_thread:
+                if srv is None or not rec_tid:
+                    continue
+                if rec_tid not in leaf_cache:
+                    leaf_cache[rec_tid] = resolve_live_leaf_thread_id(rec_tid, srv=srv)
+                if leaf_cache[rec_tid] != want_thread:
+                    continue
             if want_proj and rec.get("project_id") and rec.get("project_id") != want_proj:
                 continue
         elif want_proj:
@@ -893,11 +918,15 @@ def format_auto_decision_reply(
     recommended_reply_text: str,
     *,
     timeout_sec: int = DEFAULT_AUTO_DECIDE_TIMEOUT_SEC,
+    api_action_skipped: bool = False,
+    api_action_path: str = "",
 ) -> str:
     """Render the decision reply posted when a card's deadline expires.
 
     The text is the *only* thing the sweep ever delivers: auto-decide never
-    performs the recommended option's ``api_action``.
+    performs the recommended option's ``api_action``. When the recommended
+    option carried an ``api_action``, the reply explicitly notes that the
+    endpoint was not executed so the receiving agent is never misled.
     """
     clean_title = str(title or "").strip()
     clean_reply = str(recommended_reply_text or "").strip()
@@ -911,6 +940,16 @@ def format_auto_decision_reply(
         age_label = f"{total // 60}m {total % 60}s"
     else:
         age_label = f"{total}s"
+    if api_action_skipped:
+        if is_tier3_or_destructive_api_action(api_action_path):
+            return (
+                f"Decision ({clean_title}): {clean_reply} "
+                f"[Auto-selected after {age_label} — Tier-3 api_action not auto-executed; confirm manually]"
+            )
+        return (
+            f"Decision ({clean_title}): {clean_reply} "
+            f"[Auto-selected after {age_label} — api_action not auto-executed; run manually if needed]"
+        )
     return f"Decision ({clean_title}): {clean_reply} [Auto-selected after {age_label}]"
 
 
@@ -956,7 +995,7 @@ def resolve_live_leaf_thread_id(thread_id: str, *, srv: Any = None) -> str:
         try:
             leaf = resolver(raw)
         except Exception:
-            leaf = None
+            return ""
     if not isinstance(leaf, dict):
         try:
             import thread_rotation  # lazy: sibling module, optional dependency
@@ -965,9 +1004,9 @@ def resolve_live_leaf_thread_id(thread_id: str, *, srv: Any = None) -> str:
         try:
             leaf = thread_rotation.resolve_live_shift_leaf(raw, srv=srv)
         except Exception:
-            return raw
+            return ""
         if not isinstance(leaf, dict):
-            return raw
+            return ""
 
     target_id = str(leaf.get("target_id") or "").strip()
     if leaf.get("is_live"):
@@ -1009,7 +1048,7 @@ def find_due_auto_decide_cards(
             now_epoch = datetime.datetime.now(datetime.timezone.utc).timestamp()
 
     due: list[dict[str, Any]] = []
-    for rec in list_commitments(status="open", limit=500, path=path):
+    for rec in list_commitments(status="open", kinds=AUTO_DECIDE_CARD_KINDS, limit=None, path=path):
         if rec.get("kind") not in AUTO_DECIDE_CARD_KINDS:
             continue
         meta = rec.get("meta")
@@ -1022,7 +1061,11 @@ def find_due_auto_decide_cards(
             or str(meta.get("recommended_label") or "").strip()
         ):
             continue
-        if meta.get("auto_decide_cancelled") or meta.get("auto_decided_at"):
+        if (
+            meta.get("auto_decide_cancelled")
+            or meta.get("auto_decided_at")
+            or meta.get("auto_decide_in_flight")
+        ):
             continue
         if not str(rec.get("thread_id") or "").strip():
             continue
@@ -1036,13 +1079,84 @@ def find_due_auto_decide_cards(
     return due
 
 
+def claim_auto_decide(
+    commitment_id: str,
+    *,
+    path: Any = None,
+) -> dict[str, Any] | None:
+    """Atomically claim an open card commitment for auto-decide delivery.
+
+    Runs under ``_LEDGER_LOCK`` so a concurrent manual reply, option click, or
+    dismiss cannot race with the sweep's delivery. Persisting
+    ``auto_decide_in_flight`` *before* delivery also prevents duplicate posts
+    if the post-delivery ledger write later fails with an ``OSError``.
+    """
+    cid = str(commitment_id or "").strip()
+    if not cid:
+        return None
+    target = resolve_ledger_path(path)
+    with _LEDGER_LOCK:
+        records = _load_reconciled_unlocked(target)
+        rec = records.get(cid)
+        if not isinstance(rec, dict) or rec.get("status") != "open":
+            return None
+        meta = rec.get("meta") if isinstance(rec.get("meta"), dict) else {}
+        if (
+            meta.get("auto_decide_cancelled")
+            or meta.get("auto_decided_at")
+            or meta.get("auto_decide_in_flight")
+        ):
+            return None
+        try:
+            return update_commitment(
+                cid,
+                meta={
+                    "auto_decide_in_flight": True,
+                    "auto_decide_claimed_at": _now_iso_utc(),
+                },
+                path=target,
+            )
+        except (LookupError, ValueError, OSError):
+            return None
+
+
+def release_auto_decide_claim(
+    commitment_id: str,
+    *,
+    path: Any = None,
+) -> bool:
+    """Release an ``auto_decide_in_flight`` claim when delivery did not succeed."""
+    cid = str(commitment_id or "").strip()
+    if not cid:
+        return False
+    target = resolve_ledger_path(path)
+    with _LEDGER_LOCK:
+        records = _load_reconciled_unlocked(target)
+        rec = records.get(cid)
+        if not isinstance(rec, dict) or rec.get("status") != "open":
+            return False
+        meta = rec.get("meta") if isinstance(rec.get("meta"), dict) else {}
+        if not meta.get("auto_decide_in_flight"):
+            return False
+        try:
+            update_commitment(cid, meta={"auto_decide_in_flight": False}, path=target)
+            return True
+        except (LookupError, ValueError, OSError):
+            return False
+
+
 def cancel_auto_decide_for_thread(
     thread_id: str,
     *,
     reason: str = "manual_reply",
+    srv: Any = None,
     path: Any = None,
 ) -> list[dict[str, Any]]:
-    """Cancel pending auto-decide for every open card on ``thread_id``.
+    """Cancel pending auto-decide for every open card targeting ``thread_id``.
+
+    When ``srv`` is provided, open cards emitted on a pre-rotation ancestor
+    whose live leaf resolves to ``thread_id`` are also cancelled so a manual
+    reply on the live leaf always cancels rotated cards.
 
     The commitment keeps ``status="open"``: a human replying is not necessarily a
     card decision (short replies like "Yes"/"No" must stay non-resolving), but the
@@ -1052,26 +1166,44 @@ def cancel_auto_decide_for_thread(
     if not want_thread:
         return []
 
+    target = resolve_ledger_path(path)
     cancelled: list[dict[str, Any]] = []
-    for rec in list_commitments(status="open", thread_id=want_thread, limit=500, path=path):
-        if rec.get("kind") not in AUTO_DECIDE_CARD_KINDS:
-            continue
-        meta = rec.get("meta") if isinstance(rec.get("meta"), dict) else {}
-        if meta.get("auto_decide_cancelled") is True:
-            continue
-        try:
-            updated = update_commitment(
-                rec["id"],
-                meta={
-                    "auto_decide_cancelled": True,
-                    "auto_decide_cancel_reason": str(reason or "manual_reply"),
-                    "auto_decide_cancelled_at": _now_iso_utc(),
-                },
-                path=path,
-            )
-        except (LookupError, ValueError):
-            continue
-        cancelled.append(updated)
+    leaf_cache: dict[str, str] = {}
+    with _LEDGER_LOCK:
+        candidates = list_commitments(
+            status="open",
+            kinds=AUTO_DECIDE_CARD_KINDS,
+            thread_id=want_thread if srv is None else None,
+            limit=None,
+            path=target,
+        )
+        for rec in candidates:
+            if rec.get("kind") not in AUTO_DECIDE_CARD_KINDS:
+                continue
+            rec_tid = str(rec.get("thread_id") or "").strip()
+            if rec_tid != want_thread:
+                if srv is None or not rec_tid:
+                    continue
+                if rec_tid not in leaf_cache:
+                    leaf_cache[rec_tid] = resolve_live_leaf_thread_id(rec_tid, srv=srv)
+                if leaf_cache[rec_tid] != want_thread:
+                    continue
+            meta = rec.get("meta") if isinstance(rec.get("meta"), dict) else {}
+            if meta.get("auto_decide_cancelled") is True:
+                continue
+            try:
+                updated = update_commitment(
+                    rec["id"],
+                    meta={
+                        "auto_decide_cancelled": True,
+                        "auto_decide_cancel_reason": str(reason or "manual_reply"),
+                        "auto_decide_cancelled_at": _now_iso_utc(),
+                    },
+                    path=target,
+                )
+            except (LookupError, ValueError, OSError):
+                continue
+            cancelled.append(updated)
     return cancelled
 
 
@@ -1634,12 +1766,84 @@ def handle_post_dismiss_card(
             card_key=card_key,
             title=title,
             resolution="dismissed",
+            srv=srv,
         )
     except (LookupError, ValueError) as exc:
         handler._json(400, {"ok": False, "error": str(exc)})
         return True
 
     handler._json(200, {"ok": True, "resolved": len(resolved)})
+    return True
+
+
+def handle_post_cancel_auto_decide(
+    handler: Any,
+    path: str,
+    parts: list[str],
+    payload: dict[str, Any],
+    *,
+    srv: Any = None,
+) -> bool:
+    """Handle ``POST /api/commitments/cancel-auto-decide``: cancel pending auto-decide on a thread.
+
+    Used when a human clicks an ``api_action``-only option (no chat reply sent)
+    so the clicked card resolves cleanly and any sibling open cards on that
+    thread have their auto-decide timer cancelled immediately.
+    """
+    if not (path == "/api/commitments/cancel-auto-decide" and len(parts) == 3):
+        return False
+
+    if srv is not None and bool(getattr(srv, "DEMO_MODE", False)):
+        handler._json(403, {"ok": False, "error": "demo_mode"})
+        return True
+
+    caller = handler._require_valid_caller()
+    if caller is None:
+        return True
+
+    data = payload if isinstance(payload, dict) else {}
+    thread_id = str(data.get("thread_id") or "").strip()
+    if not thread_id:
+        handler._json(400, {"ok": False, "error": "thread_id is required"})
+        return True
+
+    project_id = str(data.get("project_id") or "").strip()
+    if _is_project_scoped_agent(caller):
+        caller_pid = str(caller["project_id"]).strip()
+        if project_id and project_id != caller_pid:
+            handler._json(
+                403,
+                {"ok": False, "error": "cross_project_denied", "code": "cross_project_denied"},
+            )
+            return True
+        project_id = caller_pid
+
+    reason = str(data.get("reason") or "card_action").strip() or "card_action"
+    resolved_count = 0
+    if bool(data.get("resolve_card")):
+        card_key = str(data.get("card_key") or "").strip()
+        title = str(data.get("title") or "").strip()
+        resolution = str(data.get("resolution") or "decided").strip() or "decided"
+        if card_key or title:
+            try:
+                resolved = reconcile_card_decision(
+                    "",
+                    project_id=project_id,
+                    thread_id=thread_id,
+                    card_key=card_key,
+                    title=title,
+                    resolution=resolution,
+                    srv=srv,
+                )
+                resolved_count = len(resolved)
+            except (LookupError, ValueError):
+                resolved_count = 0
+
+    cancelled = cancel_auto_decide_for_thread(thread_id, reason=reason, srv=srv)
+    handler._json(
+        200,
+        {"ok": True, "cancelled": len(cancelled), "resolved": resolved_count},
+    )
     return True
 
 
@@ -1725,6 +1929,8 @@ __all__ = [
     "is_tier3_or_destructive_api_action",
     "resolve_live_leaf_thread_id",
     "find_due_auto_decide_cards",
+    "claim_auto_decide",
+    "release_auto_decide_claim",
     "cancel_auto_decide_for_thread",
     "capture_bridge_message",
     "reconcile_bridge_reply",
@@ -1737,5 +1943,6 @@ __all__ = [
     "handle_get_commitments",
     "handle_post_commitments",
     "handle_post_dismiss_card",
+    "handle_post_cancel_auto_decide",
     "handle_patch_commitments",
 ]

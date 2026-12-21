@@ -273,6 +273,7 @@ const fakeCardEl = {
     contains: (name) => cls.has(name),
   },
   getAttribute: (n) => (Object.prototype.hasOwnProperty.call(attrs, n) ? attrs[n] : null),
+  setAttribute: (n, v) => { attrs[n] = String(v); },
   removeAttribute: (n) => { delete attrs[n]; },
   querySelectorAll: (sel) => {
     if (sel === ".action-card-auto-chip") return [fakeChip];
@@ -329,19 +330,74 @@ handleActionCardAction(dismissEl, "dismiss", "", {
   assert.strictEqual(body.title, "Ship release?");
   assert.strictEqual(body.card_key, mockKey);
 
-  // 7. detectActionCardOutcomesFromItems
+  // 7. detectActionCardOutcomesFromItems (M6: automated senders + optimistic items ignored)
   const outcomes = detectActionCardOutcomesFromItems([
     { msgIndex: 0, kind: "assistant", text: "Card here", timestamp: "2026-12-21T14:00:00Z" },
     { msgIndex: 1, kind: "user", sender: "Wolfe", sender_type: "agent", text: "[Beta Completed] done", timestamp: "2026-12-21T14:01:00Z" },
-    { msgIndex: 2, kind: "user", text: "Decision (Ship release?): Ship it [Auto-selected after 10m]", timestamp: "2026-12-21T14:10:00Z" },
-    { msgIndex: 3, kind: "user", text: "Hold on, let's check docs first", timestamp: "2026-12-21T14:11:00Z" },
+    { msgIndex: 2, kind: "user", sender: "You", sender_meta: { kind: "beta_callback" }, text: "Callback text without bracket", timestamp: "2026-12-21T14:02:00Z" },
+    { msgIndex: 3, kind: "user", sender: "bridge_dispatch", text: "Cross-project handoff", timestamp: "2026-12-21T14:03:00Z" },
+    { msgIndex: 4, kind: "user", text: "[Pulse Auto-Resume] back online", timestamp: "2026-12-21T14:04:00Z" },
+    { msgIndex: 5, kind: "user", optimistic: true, text: "Unsent optimistic echo", timestamp: "2026-12-21T14:05:00Z" },
+    { msgIndex: 6, kind: "user", text: "Decision (Ship release?): Ship it [Auto-selected after 10m — api_action not auto-executed; run manually if needed]", timestamp: "2026-12-21T14:10:00Z" },
+    { msgIndex: 7, kind: "user", text: "Hold on, let's check docs first", timestamp: "2026-12-21T14:11:00Z" },
   ]);
   assert.strictEqual(outcomes.autoSelectedEvents.length, 1);
   assert.strictEqual(outcomes.autoSelectedEvents[0].titleLower, "ship release?");
   assert.strictEqual(outcomes.autoSelectedEvents[0].replyText, "Ship it");
-  assert.deepStrictEqual(outcomes.manualUserIndices, [3]);
+  assert.deepStrictEqual(outcomes.manualUserIndices, [7]);
 
-  console.log("AUTO_DECISION_CARDS_NODE_OK");
+  // 8. M4: api_action-only click (no reply_text) calls POST /api/commitments/cancel-auto-decide
+  const apiOnlyCard = {
+    id: "card_api_only",
+    title: "Clean Cache",
+    options: [
+      { id: "run", label: "Run Cleanup", api_action: { method: "POST", path: "/api/janitor/run", body: { dry_run: true } } },
+      { id: "skip", label: "Skip for Now", reply_text: "Skip cleanup for now" },
+    ],
+  };
+  const apiOnlyHtml = buildActionCardHtml({
+    rawCode: JSON.stringify(apiOnlyCard),
+    isClosed: true,
+    threadId: "t-api-1",
+    createdAtMs: nowMs,
+    nowMs,
+    autoEnabled: true,
+    timeoutSec: 600,
+  });
+  const apiOnlyKey = unescapeHtml(apiOnlyHtml.match(/data-action-card-key="([^"]*)"/)[1]);
+  const apiOnlyCls = new Set(["action-card"]);
+  const apiOnlyAttrs = {
+    "data-action-card-key": apiOnlyKey,
+    "data-action-thread-id": "t-api-1",
+    "data-action-card-title": "Clean Cache",
+  };
+  const apiOnlyEl = Object.assign({}, fakeCardEl, {
+    classList: {
+      toggle: (name, on) => { if (on) apiOnlyCls.add(name); else apiOnlyCls.delete(name); },
+      contains: (name) => apiOnlyCls.has(name),
+    },
+    getAttribute: (n) => (Object.prototype.hasOwnProperty.call(apiOnlyAttrs, n) ? apiOnlyAttrs[n] : null),
+    setAttribute: (n, v) => { apiOnlyAttrs[n] = String(v); },
+    removeAttribute: (n) => { delete apiOnlyAttrs[n]; },
+  });
+  const apiOnlyCalls = [];
+  return handleActionCardAction(apiOnlyEl, "select", "run", {
+    syncCancelAuto: true,
+    fetchImpl: async (url, init) => {
+      apiOnlyCalls.push({ url, init });
+      return { ok: true, status: 200, json: async () => ({ ok: true }), text: async () => '{"ok":true}' };
+    },
+  }).then((apiRes) => {
+    assert.strictEqual(apiRes.ok, true, JSON.stringify(apiRes));
+    assert.strictEqual(apiRes.status, "decided");
+    const cancelCall = apiOnlyCalls.find((c) => c.url === "/api/commitments/cancel-auto-decide");
+    assert.ok(cancelCall, "api_action-only click must POST /api/commitments/cancel-auto-decide");
+    const cancelBody = JSON.parse(cancelCall.init.body);
+    assert.strictEqual(cancelBody.thread_id, "t-api-1");
+    assert.strictEqual(cancelBody.resolve_card, true);
+    assert.strictEqual(cancelBody.reason, "card_action");
+    console.log("AUTO_DECISION_CARDS_NODE_OK");
+  });
 }).catch((err) => {
   console.error(err);
   process.exit(1);
@@ -661,7 +717,17 @@ class TestAutoDecisionCardsPlaywright(unittest.TestCase):
                 page.wait_for_timeout(150)
                 self.assertTrue(any(d.get("title") == "Pick banner accent" for d in dismiss_calls))
 
-                # SSE action_card_auto_decided transitions card immediately
+                # M5: clone a same-titled card stamped with a different thread_id and verify SSE only marks the matching thread
+                page.evaluate("""() => {
+                    const orig = document.querySelector('.action-card[data-action-card-title="Deploy v2 now?"]');
+                    const clone = orig.cloneNode(true);
+                    clone.setAttribute('data-action-card-key', 'ac_other_thread_same_title');
+                    clone.setAttribute('data-action-thread-id', 'harness:other-thread-99');
+                    clone.id = 'm5OtherThreadCard';
+                    orig.parentNode.appendChild(clone);
+                }""")
+
+                # SSE action_card_auto_decided transitions ONLY the matching thread's card
                 page.evaluate("""() => window.__emitSse('action_card_auto_decided', {
                     thread_id: 'harness:sess-auto-1',
                     title: 'Deploy v2 now?',
@@ -669,7 +735,10 @@ class TestAutoDecisionCardsPlaywright(unittest.TestCase):
                     recommended_label: 'Deploy Now',
                     decided_at: new Date().toISOString()
                 })""")
-                page.wait_for_function("() => { const el = document.querySelector('.action-card[data-action-card-title=\"Deploy v2 now?\"]'); return Boolean(el && el.classList.contains('is-auto-selected')); }", timeout=10000)
+                page.wait_for_function("() => { const el = document.querySelector('.action-card[data-action-thread-id=\"harness:sess-auto-1\"][data-action-card-title=\"Deploy v2 now?\"]'); return Boolean(el && el.classList.contains('is-auto-selected')); }", timeout=10000)
+                other_decided = page.evaluate("() => document.getElementById('m5OtherThreadCard').classList.contains('is-auto-selected')")
+                self.assertFalse(other_decided, "M5: SSE event for sess-auto-1 must NOT mark same-titled card in another thread")
+                page.evaluate("() => { const n = document.getElementById('m5OtherThreadCard'); if (n) n.remove(); }")
                 self.assertEqual(rec_el.locator(".action-card-auto-chip").count(), 0)
                 self.assertIn("Auto-selected: Deploy Now", rec_el.locator(".action-card-decided-banner").text_content() or "")
                 disabled_states = rec_el.locator(".action-card-opt, .action-card-btn-dismiss").evaluate_all("els => els.map(e => e.disabled)")

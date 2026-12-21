@@ -26971,7 +26971,20 @@ body.light .tr-kpi-pill {
   }
 
   const ACTION_CARD_AUTO_REPLY_RE = /^Decision\s*\((.+?)\):\s*([\s\S]+?)\s*\[Auto-selected after [^\]]+\]/i;
-  const ACTION_CARD_AUTOMATED_USER_PREFIX_RE = /^(?:\[(?:Beta Completed|Ready Queue Auto-Wake|Pulse:|Bridge|Cron|Task Recovery|WolfeDen)[^\]]*\])/i;
+  const ACTION_CARD_AUTOMATED_USER_PREFIX_RE = /^(?:\[(?:Beta Completed|Ready Queue Auto-Wake|Pulse Auto-Resume|Pulse:|Cross-Project Bridge|Bridge|Session Idle|Blocked Escalation|Cron|Task Recovery|WolfeDen)[^\]]*\])/i;
+  const ACTION_CARD_AUTOMATED_SENDERS = Object.freeze({
+    beta_callback: true,
+    bridge_dispatch: true,
+    bridge_reply: true,
+    mention_consult: true,
+    pulse_resume: true,
+    ready_queue_wake: true,
+    ready_queue_watcher: true,
+    session_idle: true,
+    blocked_escalation: true,
+    system: true,
+    auto_decide: true,
+  });
 
   function detectActionCardOutcomesFromItems(items) {
     const list = Array.isArray(items) ? items : [];
@@ -26980,6 +26993,7 @@ body.light .tr-kpi-pill {
     for (let i = 0; i < list.length; i++) {
       const item = list[i];
       if (!item || typeof item !== "object" || item.kind !== "user") continue;
+      if (item.optimistic || item.pending || item.queued) continue;
       const rawText = typeof item.text === "string" ? item.text.trim() : "";
       const m = rawText ? rawText.match(ACTION_CARD_AUTO_REPLY_RE) : null;
       if (m) {
@@ -27003,10 +27017,20 @@ body.light .tr-kpi-pill {
       const senderMeta = (item.sender_meta && typeof item.sender_meta === "object") ? item.sender_meta : null;
       const senderType = String(item.sender_type || "").trim().toLowerCase();
       const senderLabel = String(item.sender || "You").trim() || "You";
+      const senderLabelLower = senderLabel.toLowerCase();
+      const metaKindLower = senderMeta && senderMeta.kind ? String(senderMeta.kind).trim().toLowerCase() : "";
+      const metaSenderLower = senderMeta && senderMeta.sender ? String(senderMeta.sender).trim().toLowerCase() : "";
+      const isAutomatedSender = Boolean(
+        ACTION_CARD_AUTOMATED_SENDERS[senderType]
+        || ACTION_CARD_AUTOMATED_SENDERS[senderLabelLower]
+        || ACTION_CARD_AUTOMATED_SENDERS[metaKindLower]
+        || ACTION_CARD_AUTOMATED_SENDERS[metaSenderLower]
+      );
       const isAgent = Boolean(
-        (senderType && senderType !== "user")
-        || (senderMeta && (senderMeta.name || senderMeta.handle || (senderMeta.kind && senderMeta.kind !== "user")))
-        || (senderLabel !== "You" && senderLabel.toLowerCase() !== "user")
+        isAutomatedSender
+        || (senderType && senderType !== "user" && senderType !== "human")
+        || (senderMeta && (senderMeta.name || senderMeta.handle || (metaKindLower && metaKindLower !== "user" && metaKindLower !== "human")))
+        || (senderLabel !== "You" && senderLabelLower !== "user" && senderLabelLower !== "human")
       );
       if (isAgent || ACTION_CARD_AUTOMATED_USER_PREFIX_RE.test(rawText)) continue;
       manualUserIndices.push((typeof item.msgIndex === "number" && isFinite(item.msgIndex)) ? item.msgIndex : i);
@@ -27668,10 +27692,13 @@ body.light .tr-kpi-pill {
             queuedReply = true;
           } else {
             if (!fetchImpl) throw new Error("fetch is unavailable");
+            const replyBody = { message: replyText };
+            const stableCardId = _actionCardSafeStr(card.id) || _actionCardSafeStr(card.key);
+            if (stableCardId) replyBody.card_id = stableCardId;
             const replyRes = await fetchImpl("/api/sessions/" + encodeURIComponent(replyThreadId) + "/reply", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ message: replyText }),
+              body: JSON.stringify(replyBody),
             });
             const parsedReply = await _actionCardReadReplyResponse(replyRes);
             if (parsedReply.ok) {
@@ -27703,6 +27730,27 @@ body.light .tr-kpi-pill {
 
       const optionIds = selected.map(function (o) { return String(o.id); });
       const optionLabels = selected.map(function (o) { return String(o.label); });
+      const shouldSyncCancelAuto = (typeof window !== "undefined" && typeof fetch === "function") || options.syncCancelAuto === true;
+      if (apiActions.length > 0 && !shouldSendReply && shouldSyncCancelAuto && fetchImpl) {
+        const cancelTid = getActionCardThreadId(threadId);
+        if (cancelTid) {
+          try {
+            const stableCardKey = _actionCardSafeStr(card.id) || _actionCardSafeStr(card.key) || cardKey;
+            fetchImpl("/api/commitments/cancel-auto-decide", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                thread_id: cancelTid,
+                card_key: stableCardKey,
+                title: _actionCardSafeStr(card.title),
+                reason: "card_action",
+                resolve_card: true,
+                resolution: optionLabels.join(", "),
+              }),
+            }).catch(function () {});
+          } catch (_) {}
+        }
+      }
       const st = {
         status: "decided",
         optionIds: optionIds,
@@ -27716,6 +27764,30 @@ body.light .tr-kpi-pill {
       setActionCardState(cardKey, st);
       applyActionCardConfirmedDom(cardEl, st);
       _syncActionCardTwins(cardKey, st, cardEl);
+      // Engaging with any option cancels countdown chips on sibling cards in the same thread.
+      if (typeof document !== "undefined" && typeof document.querySelectorAll === "function") {
+        const activeTid = getActionCardThreadId(threadId);
+        if (activeTid) {
+          const siblingNodes = document.querySelectorAll(".action-card[data-action-card-key]");
+          for (let s = 0; s < siblingNodes.length; s++) {
+            const sib = siblingNodes[s];
+            if (!sib || sib === cardEl || !sib.getAttribute) continue;
+            const sibKey = sib.getAttribute("data-action-card-key") || "";
+            if (!sibKey || sibKey === cardKey) continue;
+            const sibTid = String(sib.getAttribute("data-action-thread-id") || "").trim()
+              || String(state.activeId || "").trim();
+            if (sibTid !== activeTid) continue;
+            const sibSt = getActionCardState(sibKey);
+            if (sibSt && (sibSt.status === "decided" || sibSt.status === "dismissed")) continue;
+            sib.setAttribute("data-action-auto-cancelled", "1");
+            const sibChip = sib.querySelector ? sib.querySelector(".action-card-auto-chip") : null;
+            if (sibChip && sibChip.parentNode) sibChip.parentNode.removeChild(sibChip);
+          }
+        }
+      }
+      if (typeof syncActionCardCountdownTimer === "function") {
+        try { syncActionCardCountdownTimer(); } catch (_) {}
+      }
       if (rotatedFlushTarget && typeof maybeFlushMessageQueue === "function") {
         try { maybeFlushMessageQueue("session:" + rotatedFlushTarget); } catch (_) {}
       }
@@ -32854,14 +32926,19 @@ body.light .tr-kpi-pill {
         if (titleEl && titleEl.textContent) cardTitleRaw = String(titleEl.textContent).trim();
       }
       const cardTitleLower = cardTitleRaw.toLowerCase();
-      if (evThread || evSourceThread) {
-        const effTid = cardTid || String(state.activeId || "").trim();
-        if (effTid && effTid !== evThread && effTid !== evSourceThread) continue;
-      }
+      const hasEvThread = Boolean(evThread || evSourceThread);
+      const effTid = cardTid || String(state.activeId || "").trim();
+      const threadMatches = Boolean(
+        hasEvThread && effTid && (effTid === evThread || effTid === evSourceThread)
+      );
+      if (cardTid && !threadMatches) continue;
+      if (hasEvThread && !threadMatches) continue;
       let stableId = "";
       if (reg && reg.card) stableId = _actionCardSafeStr(reg.card.id) || _actionCardSafeStr(reg.card.key);
       const matchesKey = Boolean(evCardKey && (evCardKey === cardKey || (stableId && evCardKey === stableId)));
-      const matchesTitle = Boolean(evTitleLower && cardTitleLower && evTitleLower === cardTitleLower);
+      const matchesTitle = Boolean(
+        threadMatches && evTitleLower && cardTitleLower && evTitleLower === cardTitleLower
+      );
       if (!matchesKey && !matchesTitle) continue;
       const resolved = _resolveActionCardOptionForAuto(cardEl, cardKey, evRecId, evRecLabel || data.reply_text || "");
       const optId = evRecId || resolved.id;
@@ -43172,6 +43249,9 @@ body.light .tr-kpi-pill {
     closeAllSlimPopovers();
     closeQuickAddDirBar();
     renderApprovalBanner(null);
+    if (typeof syncActionCardCountdownTimer === "function") {
+      try { syncActionCardCountdownTimer(0); } catch (_) {}
+    }
     disconnectStream();
     if (state.activeFetchAbort) {
       try { state.activeFetchAbort.abort(); } catch (_) {}
@@ -51823,6 +51903,9 @@ body.light .tr-kpi-pill {
     syncComposerRotatedBanner(null);
     syncComposerReadOnlyBanner(null);
     renderApprovalBanner(null);
+    if (typeof syncActionCardCountdownTimer === "function") {
+      try { syncActionCardCountdownTimer(0); } catch (_) {}
+    }
     disconnectStream();
     state.activeId = null;
     state.activeMeta = null;

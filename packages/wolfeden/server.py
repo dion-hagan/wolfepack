@@ -10688,33 +10688,56 @@ def _run_auto_decide_sweep_once(*, now=None, ledger_path=None, deliver_fn=None):
             if l_status == "running":
                 continue
 
+            has_api_action = bool(rec_meta.get("has_api_action"))
+            api_action_path = str(rec_meta.get("recommended_api_action_path") or "").strip()
+            tier3_skipped = bool(
+                has_api_action and _task_ledger.is_tier3_or_destructive_api_action(api_action_path)
+            )
             reply_text = _task_ledger.format_auto_decision_reply(
                 fresh.get("title") or "",
                 rec_meta.get("recommended_reply_text") or rec_meta.get("recommended_label") or "",
                 timeout_sec=timeout_sec,
+                api_action_skipped=has_api_action,
+                api_action_path=api_action_path,
             )
+            claimed = _task_ledger.claim_auto_decide(fresh["id"], path=ledger_path)
+            if claimed is None:
+                continue
             try:
                 delivered = deliver_fn(live_tid, reply_text, sender="auto_decide")
             except Exception:
                 delivered = (False, "delivery raised")
             ok = bool(delivered[0]) if isinstance(delivered, tuple) and delivered else bool(delivered)
             if not ok:
+                _task_ledger.release_auto_decide_claim(fresh["id"], path=ledger_path)
                 continue
 
-            try:
-                _task_ledger.update_commitment(
-                    fresh["id"],
-                    status="resolved",
-                    resolution="auto_decided",
-                    meta={
-                        "auto_decided_at": now_iso,
-                        "auto_decided_thread_id": live_tid,
-                        "auto_decided_reply": reply_text,
-                        "api_action_skipped": bool(rec_meta.get("has_api_action")),
-                    },
-                    path=ledger_path,
-                )
-            except (LookupError, ValueError):
+            resolved_ok = False
+            for _attempt in range(2):
+                try:
+                    _task_ledger.update_commitment(
+                        fresh["id"],
+                        status="resolved",
+                        resolution="auto_decided",
+                        meta={
+                            "auto_decided_at": now_iso,
+                            "auto_decided_thread_id": live_tid,
+                            "auto_decided_reply": reply_text,
+                            "auto_decide_in_flight": False,
+                            "api_action_skipped": has_api_action,
+                            "tier3_api_action_skipped": tier3_skipped,
+                        },
+                        path=ledger_path,
+                    )
+                    resolved_ok = True
+                    break
+                except (LookupError, ValueError):
+                    break
+                except OSError:
+                    continue
+            if not resolved_ok:
+                # Delivery succeeded and ``auto_decide_in_flight`` stays persisted on disk
+                # so subsequent ticks will never re-deliver this card.
                 continue
             decided += 1
 
@@ -25120,6 +25143,16 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self, path, parts, dismiss_payload, srv=sys.modules[__name__]
             )
             return
+        if path == "/api/commitments/cancel-auto-decide" and len(parts) == 3:
+            try:
+                cancel_payload = self._read_json_body()
+            except (ValueError, UnicodeDecodeError):
+                self._json(400, {"ok": False, "error": "invalid JSON body"})
+                return
+            _task_ledger.handle_post_cancel_auto_decide(
+                self, path, parts, cancel_payload, srv=sys.modules[__name__]
+            )
+            return
         if (path == "/api/task-recovery/scan" and len(parts) == 3) or (
             path == "/api/tasks/drops/scan" and len(parts) == 4
         ):
@@ -29602,6 +29635,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 })
                 return
         explicit_rot_info = None
+        canonical_req_id = ""
         immediate_rotated_to = _get_session_rotated_to(source, key, meta)
         if immediate_rotated_to:
             canonical_req_id = str(meta.get("id") or ("%s:%s" % (source, key))).strip()
@@ -29928,12 +29962,13 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 project_id=target_pid or "",
                 thread_id=str(meta.get("id") or ""),
                 card_key=str(payload.get("card_id") or payload.get("card_key") or ""),
+                srv=sys.modules[__name__],
             )
         except Exception:
             pass
         # A human typing into a thread outranks the clock: cancel any pending
-        # auto-decide for that thread (and for the pre-rotation id it came from)
-        # so a card is never answered on their behalf after they have engaged.
+        # auto-decide for that thread (and for any pre-rotation ancestor whose
+        # live leaf resolves to it) so a card is never answered behind them.
         sender_norm = str(reply_sender or "").strip().lower()
         if (
             caller.get("tier") == "human"
@@ -29941,12 +29976,18 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             and sender_norm != "auto_decide"
         ):
             orig_tid = f"{source}:{key}"
-            for cancel_tid in (str(meta.get("id") or ""), locals().get("canonical_req_id") or orig_tid):
+            seen_cancel_tids = set()
+            for cancel_tid in (str(meta.get("id") or ""), canonical_req_id or orig_tid):
                 cancel_tid = str(cancel_tid or "").strip()
-                if not cancel_tid:
+                if not cancel_tid or cancel_tid in seen_cancel_tids:
                     continue
+                seen_cancel_tids.add(cancel_tid)
                 try:
-                    _task_ledger.cancel_auto_decide_for_thread(cancel_tid, reason="manual_reply")
+                    _task_ledger.cancel_auto_decide_for_thread(
+                        cancel_tid,
+                        reason="manual_reply",
+                        srv=sys.modules[__name__],
+                    )
                 except Exception:
                     pass
         # wp-fat.3: the pre-turn Git checkpoint moved off the HTTP thread; it is
