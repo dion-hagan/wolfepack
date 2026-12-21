@@ -5153,15 +5153,16 @@ def _post_council_completion_summary(council_obj):
 _MODEL_RATES = [
     ("gemini-4-neon", (3.0, 0.15, 3.0, 15.0), "Antigravity / OR", False, False),
     ("gemini-4-carbon", (2.0, 0.10, 2.0, 10.0), "Antigravity / OR", False, False),
-    ("gemini-helium", (0.0, 0.0, 0.0, 0.0), "Antigravity", False, False),
-    ("antigravity-helium", (0.0, 0.0, 0.0, 0.0), "Antigravity", False, False),
-    ("helium", (0.0, 0.0, 0.0, 0.0), "Antigravity", False, False),
+    ("gemini-helium", (2.0, 0.10, 2.0, 10.0), "Antigravity", False, True),
+    ("antigravity-helium", (2.0, 0.10, 2.0, 10.0), "Antigravity", False, True),
+    ("helium", (2.0, 0.10, 2.0, 10.0), "Antigravity", False, True),
     ("gemini-4-argon", (2.0, 0.10, 2.0, 10.0), "Antigravity / OR", False, False),
     ("gemini-4-hydrogen", (1.5, 0.075, 1.5, 7.5), "Antigravity / OR", False, False),
     ("gemini-2.5-pro", (1.25, 0.31, 1.25, 10.0), "Antigravity / OR", False, False),
-    ("antigravity-pro", (3.0, 0.15, 3.0, 15.0), "Antigravity", False, False),
-    ("antigravity-flash-lite", (1.5, 0.075, 1.5, 7.5), "Antigravity", False, False),
-    ("antigravity", (2.0, 0.10, 2.0, 10.0), "Antigravity", False, False),
+    ("antigravity-pro", (3.0, 0.15, 3.0, 15.0), "Antigravity", False, True),
+    ("antigravity-flash-lite", (1.5, 0.075, 1.5, 7.5), "Antigravity", False, True),
+    ("antigravity-carbon", (2.0, 0.10, 2.0, 10.0), "Antigravity", False, True),
+    ("antigravity", (2.0, 0.10, 2.0, 10.0), "Antigravity", False, True),
     ("gemini", (0.75, 0.075, 0.75, 3.75), "Antigravity / OR", False, False),
     ("gpt-6.2-astra", (8.0, 0.40, 8.0, 40.0), "Codex / OR", False, False),
     ("gpt-6-astra", (10.0, 1.0, 10.0, 50.0), "Codex / OR", False, False),
@@ -5170,8 +5171,8 @@ _MODEL_RATES = [
     ("gpt-6-sol", (2.0, 0.20, 2.0, 10.0), "Codex / OR", False, False),
     ("gpt-6.1-terra", (1.0, 0.05, 1.0, 5.0), "Codex / OR", False, False),
     ("gpt-6-luna", (0.10, 0.01, 0.10, 0.50), "Codex / OR", False, False),
-    ("codex-gpt", (2.0, 0.10, 2.0, 10.0), "Codex", False, False),
-    ("codex-mini", (0.10, 0.01, 0.10, 0.50), "Codex", False, False),
+    ("codex-gpt", (2.0, 0.10, 2.0, 10.0), "Codex", False, True),
+    ("codex-mini", (0.10, 0.01, 0.10, 0.50), "Codex", False, True),
     ("gpt-5", (2.50, 0.625, 2.50, 10.0), "Codex / OR", False, False),
     ("deepseek", (0.05, 0.018, 0.05, 0.48), "OpenRouter", False, False),
     ("glm-5.3", (0.074, 0.02, 0.074, 0.24), "OpenRouter", False, False),
@@ -5202,14 +5203,16 @@ def _rate_for_model(model, resolved_model=None):
 
 def _short_model_label(model, resolved_model=None):
     raw = resolved_model or model or "unknown"
-    text = str(raw)
-    for prefix in ("OpenRouter/", "vLLM/", "vllm/", "basalt/", "Basalt/"):
-        if text.startswith(prefix):
+    text = str(raw).strip()
+    low = text.lower()
+    for prefix in ("OpenRouter/", "openrouter/", "vLLM/", "vllm/", "basalt/", "Basalt/"):
+        if low.startswith(prefix.lower()):
             text = text[len(prefix):]
+            low = text.lower()
             break
-    if text.endswith("[1m]"):
-        text = text[:-4]
-    return text
+    if len(text) >= 4 and text.lower().endswith("[1m]"):
+        text = text[:-4].strip()
+    return text.strip() or "unknown"
 
 
 def _compute_usage_stats(model, resolved_model, raw_usage, total_cost_override=None, sampled=False):
@@ -5864,7 +5867,7 @@ def _session_billing_info(entry, meta_dict=None):
 
     if src == "antigravity" or transport in ("agy_cli", "sdk"):
         return "plan", "Antigravity Plan"
-    if transport == "codex_cli":
+    if src == "codex" or transport == "codex_cli":
         return "plan", "Codex Plan"
     if src == "claude" or transport == "claude_cli":
         if _is_non_anthropic_ccr_model(eff_low) or stats_provider in ("openrouter", "antigravity / or", "codex / or"):
@@ -5880,7 +5883,74 @@ def _session_billing_info(entry, meta_dict=None):
         return ("claude_api", "Claude API") if uses_claude_credits else ("plan", "Claude Plan")
     if eff_low.startswith(("claude-", "anthropic/")):
         return ("claude_api", "Claude API") if uses_claude_credits else ("plan", "Claude Plan")
+    # Sessions without provider-specific transport metadata (legacy run logs or
+    # harness fixtures) still classify native subscription slugs as plan usage
+    # instead of falling through to OpenRouter.
+    if (
+        (not src or src == "harness")
+        and not transport
+        and not explicit_src
+        and not _is_non_anthropic_ccr_model(eff_low)
+        and "openrouter" not in stats_provider
+    ):
+        if (
+            model.lower().startswith(("antigravity", "helium"))
+            or eff_low.startswith(("antigravity", "gemini-4-", "gemini-helium", "helium"))
+            or stats_provider == "antigravity"
+        ):
+            return "plan", "Antigravity Plan"
+        if (
+            model.lower().startswith("codex")
+            or eff_low.startswith(("codex-", "gpt-6", "gpt-5-codex"))
+            or stats_provider == "codex"
+        ):
+            return "plan", "Codex Plan"
+        if eff_low.startswith(("claude-", "anthropic/")) or stats_provider == "claude sub":
+            return ("claude_api", "Claude API") if uses_claude_credits else ("plan", "Claude Plan")
     return "openrouter_api", "OpenRouter API"
+
+
+def _plan_provider_for_session(entry, billing_source=None, billing_label=None):
+    """Subscription platform ("antigravity" / "codex" / "claude") for a plan session, else None."""
+    if billing_source != "plan":
+        return None
+    ent = entry if isinstance(entry, dict) else {}
+    lbl = str(billing_label or "").lower()
+    if "antigravity" in lbl:
+        return "antigravity"
+    if "codex" in lbl:
+        return "codex"
+    if "claude" in lbl:
+        return "claude"
+    hay = " ".join(
+        str(ent.get(k) or "") for k in ("model", "resolved_model", "actual_model", "source", "transport")
+    ).lower()
+    if any(tok in hay for tok in ("antigravity", "gemini", "helium")):
+        return "antigravity"
+    if any(tok in hay for tok in ("codex", "gpt-", "openai")):
+        return "codex"
+    return "claude"
+
+
+def _live_seven_day_pct(provider_quotas, provider):
+    """Live 7-day quota percentage for a provider, or None when unavailable/invalid."""
+    if not isinstance(provider_quotas, dict):
+        return None
+    pq = provider_quotas.get(provider)
+    if not isinstance(pq, dict):
+        return None
+    val = pq.get("seven_day_pct")
+    if val is None or pq.get("error") or pq.get("source") == "unavailable":
+        return None
+    if pq.get("live_available") is False:
+        return None
+    try:
+        val = float(val)
+    except (TypeError, ValueError):
+        return None
+    if val != val or val in (float("inf"), float("-inf")) or val < 0.0:
+        return None
+    return val
 
 
 _HARNESS_USAGE_LOCK = threading.Lock()
@@ -8063,6 +8133,8 @@ def _compute_platform_cloud_usage(
         for row in by_model:
             if not isinstance(row, dict):
                 continue
+            if row.get("billing_source") in ("openrouter_api", "local"):
+                continue
             if row.get("is_local"):
                 continue
             fam = str(row.get("family") or _model_family(row.get("model") or "")).strip().lower()
@@ -8070,7 +8142,12 @@ def _compute_platform_cloud_usage(
                 continue
             if plat == "claude" and row.get("is_subscription") is False:
                 continue
-            bm_sum += max(0.0, float(row.get("est_cost_usd") or 0.0))
+            row_equiv = row.get("plan_equiv_usd")
+            if row_equiv is not None:
+                val = float(row_equiv or 0.0)
+            else:
+                val = float(row.get("est_cost_usd") or 0.0)
+            bm_sum += max(0.0, val)
         if plat == "claude":
             sum_val = max(0.0, float(summary.get("claude_api_equiv_usd") or 0.0))
         else:
@@ -9358,6 +9435,18 @@ def _is_direct_anthropic_ccr_row(provider, model, is_local):
     return True
 
 
+def _is_subscription_ccr_row(provider, model, is_local):
+    """Return True when a CCR usage row represents flat-rate subscription/OAuth usage."""
+    if is_local:
+        return False
+    prov = str(provider or "").strip().lower()
+    if any(tok in prov for tok in ("sub", "oauth", "plan", "claude-max", "claude-pro")):
+        return True
+    if prov in ("antigravity", "codex") and not str(model or "").strip().lower().startswith("openrouter/"):
+        return True
+    return False
+
+
 def _read_overage_entries_unlocked():
     if not WOLFEDEN_OVERAGE_PATH.is_file():
         return []
@@ -9449,7 +9538,15 @@ def _model_family(model_label):
     return "unknown"
 
 
-def _compute_usage_report(window="7d", harness_sessions=None):
+_BILLING_SOURCE_LABELS = {
+    "openrouter_api": "OpenRouter API",
+    "claude_api": "Claude API",
+    "plan": "Plan",
+    "local": "Local · $0",
+}
+
+
+def _compute_usage_report(window="7d", harness_sessions=None, *, provider_quotas=None):
     """Aggregate cost, tokens, cache hits, actual API overage, daily trends, and active threads."""
     now = _utcnow()
     now_epoch = now.timestamp()
@@ -9484,15 +9581,18 @@ def _compute_usage_report(window="7d", harness_sessions=None):
 
     by_model_map = {}
 
-    def ensure_bucket(model_label, provider, is_local, is_sub):
-        bucket = by_model_map.get(model_label)
+    def ensure_bucket(billing_source, model_label, provider, is_local, is_sub, billing_label=None):
+        key = (str(billing_source or "openrouter_api"), str(model_label or "").lower())
+        bucket = by_model_map.get(key)
         if bucket is None:
             bucket = {
                 "model": model_label,
+                "billing_source": key[0],
+                "billing_label": billing_label or _BILLING_SOURCE_LABELS.get(key[0], key[0]),
                 "family": _model_family(model_label),
                 "provider": provider or "Other",
-                "is_local": bool(is_local),
-                "is_subscription": bool(is_sub),
+                "is_local": key[0] == "local" or bool(is_local),
+                "is_subscription": key[0] == "plan",
                 "active_threads": 0,
                 "total_threads": 0,
                 "requests": 0,
@@ -9502,19 +9602,24 @@ def _compute_usage_report(window="7d", harness_sessions=None):
                 "output_tokens": 0,
                 "total_tokens": 0,
                 "est_cost_usd": 0.0,
+                "plan_equiv_usd": 0.0,
+                "plan_tokens": 0,
+                "plan_provider": None,
                 "any_sampled": False,
                 "first_ts_epoch": None,
             }
-            by_model_map[model_label] = bucket
+            by_model_map[key] = bucket
         return bucket
 
     def touch_ts(bucket, ts_epoch):
         if ts_epoch is not None and (bucket["first_ts_epoch"] is None or ts_epoch < bucket["first_ts_epoch"]):
             bucket["first_ts_epoch"] = ts_epoch
 
-    tot_cost = 0.0
+    tot_api_cost = 0.0
     packrun_cost = 0.0
     claude_equiv_cost = 0.0
+    agy_equiv_cost = 0.0
+    codex_equiv_cost = 0.0
     tot_inp = 0
     tot_cr = 0
     tot_cw = 0
@@ -9543,7 +9648,9 @@ def _compute_usage_report(window="7d", harness_sessions=None):
         if is_running:
             active_threads += 1
         mlabel = _short_model_label(s.get("model"), s.get("resolved_model"))
-        counts = harness_threads_by_model.setdefault(mlabel, [0, 0])
+        b_src_h, b_lbl_h = _session_billing_info(s)
+        h_key = (b_src_h, mlabel.lower())
+        counts = harness_threads_by_model.setdefault(h_key, [0, 0, mlabel, b_lbl_h])
         counts[0] += 1
         if is_running:
             counts[1] += 1
@@ -9551,7 +9658,7 @@ def _compute_usage_report(window="7d", harness_sessions=None):
     ccr_rows = _query_ccr_usage(_iso(cutoff) if cutoff is not None else None)
     if ccr_rows is not None:
         cost_source = "ccr"
-        matched_harness_labels = set()
+        matched_harness_keys = set()
         for provider, model, req_count, inp, cr, cw, out, cost_usd, min_ts_str, _max_ts_str in ccr_rows:
             model_label = _short_model_label(model, model)
             _, default_provider, is_local, is_sub = _rate_for_model(model, model)
@@ -9576,9 +9683,29 @@ def _compute_usage_report(window="7d", harness_sessions=None):
             if first_epoch is not None and (packrun_first_ts is None or first_epoch < packrun_first_ts):
                 packrun_first_ts = first_epoch
 
-            bucket = ensure_bucket(model_label, provider or default_provider, is_local, is_sub)
-            t_tot, t_act = harness_threads_by_model.get(model_label, [0, 0])
-            matched_harness_labels.add(model_label)
+            row_plan_prov = None
+            if is_local:
+                row_b_src, row_b_lbl = "local", _BILLING_SOURCE_LABELS["local"]
+            elif _is_subscription_ccr_row(provider, model, is_local):
+                row_b_src = "plan"
+                row_plan_prov = _plan_provider_for_session(
+                    {"model": model, "resolved_model": model, "provider_id": provider},
+                    "plan",
+                    "",
+                )
+                row_b_lbl = {
+                    "antigravity": "Antigravity Plan",
+                    "codex": "Codex Plan",
+                    "claude": "Claude Plan",
+                }.get(row_plan_prov, "Plan")
+            elif _is_direct_anthropic_ccr_row(provider, model, is_local):
+                row_b_src, row_b_lbl = "claude_api", _BILLING_SOURCE_LABELS["claude_api"]
+            else:
+                row_b_src, row_b_lbl = "openrouter_api", _BILLING_SOURCE_LABELS["openrouter_api"]
+            bucket = ensure_bucket(row_b_src, model_label, provider or default_provider, is_local, is_sub, row_b_lbl)
+            row_h_key = (row_b_src, model_label.lower())
+            t_tot, t_act = harness_threads_by_model.get(row_h_key, [0, 0])[:2]
+            matched_harness_keys.add(row_h_key)
             bucket["total_threads"] += t_tot
             bucket["active_threads"] += t_act
             bucket["requests"] += int(req_count or 0)
@@ -9587,12 +9714,23 @@ def _compute_usage_report(window="7d", harness_sessions=None):
             bucket["cache_write_tokens"] += cw
             bucket["output_tokens"] += out
             bucket["total_tokens"] += ttok
-            bucket["est_cost_usd"] += cost
+            if row_b_src == "plan":
+                bucket["plan_provider"] = bucket.get("plan_provider") or row_plan_prov
+                bucket["plan_equiv_usd"] += cost
+                if row_plan_prov == "claude":
+                    claude_equiv_cost += cost
+                elif row_plan_prov == "antigravity":
+                    agy_equiv_cost += cost
+                elif row_plan_prov == "codex":
+                    codex_equiv_cost += cost
+            else:
+                bucket["est_cost_usd"] += cost
+                if row_b_src in ("openrouter_api", "claude_api"):
+                    tot_api_cost += cost
+                    packrun_cost += cost
+                packrun_tokens += ttok
             touch_ts(bucket, first_epoch)
 
-            tot_cost += cost
-            packrun_cost += cost
-            packrun_tokens += ttok
             tot_inp += inp
             tot_cr += cr
             tot_cw += cw
@@ -9601,10 +9739,12 @@ def _compute_usage_report(window="7d", harness_sessions=None):
                 direct_api_usd += cost
                 direct_api_events += int(req_count or 1)
 
-        for mlabel, (t_tot, t_act) in harness_threads_by_model.items():
-            if mlabel not in matched_harness_labels:
-                _, prov, is_loc, is_sub = _rate_for_model(mlabel, mlabel)
-                bucket = ensure_bucket(mlabel, prov, is_loc, is_sub)
+        for h_key, grp in harness_threads_by_model.items():
+            if h_key not in matched_harness_keys:
+                b_src_u = h_key[0]
+                t_tot, t_act, mlabel_u, b_lbl_u = grp[0], grp[1], grp[2], grp[3]
+                _, prov, is_loc, is_sub = _rate_for_model(mlabel_u, mlabel_u)
+                bucket = ensure_bucket(b_src_u, mlabel_u, prov, is_loc, is_sub, b_lbl_u)
                 bucket["total_threads"] += t_tot
                 bucket["active_threads"] += t_act
 
@@ -9630,7 +9770,10 @@ def _compute_usage_report(window="7d", harness_sessions=None):
                     "output_tokens": d_out,
                 })["est_cost_usd"]
             slot = daily_map[day]
-            if _is_direct_anthropic_ccr_row(provider, model, is_local) and row_cost > 0:
+            if _is_subscription_ccr_row(provider, model, is_local):
+                if _model_family(model_label) == "claude":
+                    slot["claude_sub_equiv_usd"] += row_cost
+            elif _is_direct_anthropic_ccr_row(provider, model, is_local) and row_cost > 0:
                 slot["direct_api_usd"] += row_cost
                 slot["overage_events"] += int(req_count or 1)
             else:
@@ -9642,6 +9785,9 @@ def _compute_usage_report(window="7d", harness_sessions=None):
         for s, ts in harness_filtered:
             st = s.get("stats") or {}
             model_label = _short_model_label(s.get("model"), s.get("resolved_model"))
+            b_src, b_lbl = _session_billing_info(s)
+            is_plan_row = b_src == "plan"
+            plan_prov = _plan_provider_for_session(s, b_src, b_lbl) if is_plan_row else None
             inp = int(st.get("input_tokens") or 0)
             cr = int(st.get("cache_read_tokens") or 0)
             cw = int(st.get("cache_write_tokens") or 0)
@@ -9653,7 +9799,7 @@ def _compute_usage_report(window="7d", harness_sessions=None):
             if first_epoch is not None and (packrun_first_ts is None or first_epoch < packrun_first_ts):
                 packrun_first_ts = first_epoch
 
-            bucket = ensure_bucket(model_label, st.get("provider"), st.get("is_local"), st.get("is_subscription"))
+            bucket = ensure_bucket(b_src, model_label, st.get("provider"), st.get("is_local"), st.get("is_subscription"), b_lbl)
             bucket["total_threads"] += 1
             if s.get("status") == "running":
                 bucket["active_threads"] += 1
@@ -9662,12 +9808,37 @@ def _compute_usage_report(window="7d", harness_sessions=None):
             bucket["cache_write_tokens"] += cw
             bucket["output_tokens"] += out
             bucket["total_tokens"] += ttok
-            bucket["est_cost_usd"] += cost
+            plan_equiv = 0.0
+            if is_plan_row:
+                bucket["plan_provider"] = bucket.get("plan_provider") or plan_prov
+                plan_equiv = cost
+                if plan_equiv <= 0.0 and ttok > 0:
+                    plan_equiv = _compute_usage_stats(
+                        s.get("model"), s.get("resolved_model") or s.get("model"),
+                        {
+                            "input_tokens": inp,
+                            "cache_read_input_tokens": cr,
+                            "cache_creation_input_tokens": cw,
+                            "output_tokens": out,
+                        },
+                    )["est_cost_usd"]
+                bucket["plan_equiv_usd"] += plan_equiv
+            else:
+                bucket["est_cost_usd"] += cost
             touch_ts(bucket, first_epoch)
 
-            tot_cost += cost
-            packrun_cost += cost
-            packrun_tokens += ttok
+            if b_src in ("openrouter_api", "claude_api"):
+                tot_api_cost += cost
+                packrun_cost += cost
+                packrun_tokens += ttok
+            elif b_src == "local":
+                packrun_tokens += ttok
+            elif is_plan_row and plan_prov == "claude":
+                claude_equiv_cost += plan_equiv
+            elif is_plan_row and plan_prov == "antigravity":
+                agy_equiv_cost += plan_equiv
+            elif is_plan_row and plan_prov == "codex":
+                codex_equiv_cost += plan_equiv
             tot_inp += inp
             tot_cr += cr
             tot_cw += cw
@@ -9676,12 +9847,14 @@ def _compute_usage_report(window="7d", harness_sessions=None):
                 day = datetime.datetime.fromtimestamp(first_epoch, datetime.timezone.utc).strftime("%Y-%m-%d")
                 if day in daily_map:
                     slot = daily_map[day]
-                    slot["packrun_cost_usd"] += cost
-                    if not st.get("is_subscription"):
+                    if b_src in ("openrouter_api", "claude_api"):
+                        slot["packrun_cost_usd"] += cost
+                    if b_src != "plan":
                         tier = _claude_baseline_for(model_label)
                         slot["tier_equiv_usd"] += _cost_from_rates(inp, cr, cw, out, CLAUDE_API_RATES[tier])
 
     # 2) Native Claude subscription transcripts (message-timestamp filtered within window)
+    claude_transcript_sids = set()
     if _has_claude_projects_root():
         candidates = [
             (mtime, pathlib.Path(path))
@@ -9693,6 +9866,9 @@ def _compute_usage_report(window="7d", harness_sessions=None):
             entry, usage_events = _scan_claude_file_with_events(path)
             if not entry:
                 continue
+            _sid_c = str(entry.get("session_id") or "").strip()
+            if _sid_c:
+                claude_transcript_sids.add(_sid_c)
             acc, first_ev_ts = _sum_usage_records(usage_events, cutoff_epoch)
             ts = _parse_ts(entry.get("updated_at")) or _parse_ts(entry.get("started_at"))
             ts_epoch = ts.timestamp() if ts is not None else mtime
@@ -9720,7 +9896,8 @@ def _compute_usage_report(window="7d", harness_sessions=None):
             ttok = st["total_tokens"]
             cost = st["est_cost_usd"]
 
-            bucket = ensure_bucket(model_label, st["provider"], st["is_local"], st["is_subscription"])
+            b_src, b_lbl = _session_billing_info(entry)
+            bucket = ensure_bucket(b_src, model_label, st["provider"], st["is_local"], st["is_subscription"], b_lbl)
             bucket["total_threads"] += 1
             if is_running:
                 bucket["active_threads"] += 1
@@ -9729,13 +9906,19 @@ def _compute_usage_report(window="7d", harness_sessions=None):
             bucket["cache_write_tokens"] += cw
             bucket["output_tokens"] += out
             bucket["total_tokens"] += ttok
-            bucket["est_cost_usd"] += cost
+            if b_src == "plan":
+                bucket["plan_provider"] = bucket.get("plan_provider") or "claude"
+                bucket["plan_equiv_usd"] += cost
+            else:
+                bucket["est_cost_usd"] += cost
             if sampled:
                 bucket["any_sampled"] = True
             touch_ts(bucket, first_epoch)
 
-            tot_cost += cost
-            claude_equiv_cost += cost
+            if b_src == "plan":
+                claude_equiv_cost += cost
+            elif b_src in ("openrouter_api", "claude_api"):
+                tot_api_cost += cost
             tot_inp += inp
             tot_cr += cr
             tot_cw += cw
@@ -9752,6 +9935,12 @@ def _compute_usage_report(window="7d", harness_sessions=None):
                 ov_st = _compute_usage_stats(model, model, ov_acc, sampled=sampled)
                 fallback_credit_usd += ov_st["est_cost_usd"]
                 fallback_credit_events += ov_cnt
+                # If the transcript itself stayed classified as "plan", add its
+                # fallback-credit overage slice to real API cash spend here; if
+                # it was already classified "claude_api", its full cost is
+                # already in tot_api_cost above (never double-count).
+                if b_src == "plan":
+                    tot_api_cost += ov_st["est_cost_usd"]
                 for d_str, (d_inp, d_cw, d_cr, d_out, d_cnt) in ov_days.items():
                     if d_str in daily_map:
                         d_ov_st = _compute_usage_stats(model, model, {
@@ -9762,6 +9951,68 @@ def _compute_usage_report(window="7d", harness_sessions=None):
                         }, sampled=sampled)
                         daily_map[d_str]["fallback_credit_usd"] += d_ov_st["est_cost_usd"]
                         daily_map[d_str]["overage_events"] += d_cnt
+
+    # Option A fold-in (CCR branch): plan-billed harness sessions that CCR rows
+    # never saw contribute plan tokens and a hypothetical API-equivalent value
+    # here — never cash. Sessions whose model label already matched a CCR row,
+    # or whose Claude-Plan identity is covered by a native transcript already
+    # scanned in step 2, are skipped to avoid double counting. Thread counts
+    # stay with the unmatched-label loop above.
+    if ccr_rows is not None:
+        for s_f, ts_f in harness_filtered:
+            st_f = s_f.get("stats") if isinstance(s_f.get("stats"), dict) else {}
+            b_src_f, b_lbl_f = _session_billing_info(s_f)
+            if b_src_f != "plan":
+                continue
+            mlabel_f = _short_model_label(s_f.get("model"), s_f.get("resolved_model"))
+            if (b_src_f, mlabel_f.lower()) in matched_harness_keys:
+                continue
+            _sid_f = str(s_f.get("session_id") or s_f.get("id") or "").strip()
+            if b_lbl_f == "Claude Plan" and _sid_f and _sid_f in claude_transcript_sids:
+                continue
+            inp_f = int(st_f.get("input_tokens") or 0)
+            cr_f = int(st_f.get("cache_read_tokens") or 0)
+            cw_f = int(st_f.get("cache_write_tokens") or 0)
+            out_f = int(st_f.get("output_tokens") or 0)
+            tt_f = int(st_f.get("total_tokens") or (inp_f + cr_f + cw_f + out_f))
+            if tt_f <= 0:
+                continue
+            cost_f = float(st_f.get("est_cost_usd") or 0.0)
+            if cost_f <= 0.0:
+                cost_f = _compute_usage_stats(
+                    s_f.get("model"), s_f.get("resolved_model") or s_f.get("model"),
+                    {
+                        "input_tokens": inp_f,
+                        "cache_read_input_tokens": cr_f,
+                        "cache_creation_input_tokens": cw_f,
+                        "output_tokens": out_f,
+                    },
+                )["est_cost_usd"]
+            prov_f = _plan_provider_for_session(s_f, b_src_f, b_lbl_f)
+            bucket_f = ensure_bucket(
+                b_src_f, mlabel_f, st_f.get("provider") or "Other",
+                st_f.get("is_local"), st_f.get("is_subscription"), b_lbl_f,
+            )
+            bucket_f["input_tokens"] += inp_f
+            bucket_f["cache_read_tokens"] += cr_f
+            bucket_f["cache_write_tokens"] += cw_f
+            bucket_f["output_tokens"] += out_f
+            bucket_f["total_tokens"] += tt_f
+            bucket_f["plan_provider"] = bucket_f.get("plan_provider") or prov_f
+            bucket_f["plan_equiv_usd"] += cost_f
+            start_f = _parse_ts(s_f.get("started_at")) or ts_f
+            first_f = start_f.timestamp() if start_f is not None else None
+            touch_ts(bucket_f, first_f)
+            tot_inp += inp_f
+            tot_cr += cr_f
+            tot_cw += cw_f
+            tot_out += out_f
+            if prov_f == "claude":
+                claude_equiv_cost += cost_f
+            elif prov_f == "antigravity":
+                agy_equiv_cost += cost_f
+            elif prov_f == "codex":
+                codex_equiv_cost += cost_f
 
     by_model = []
     tier_equiv_offload = 0.0
@@ -9778,7 +10029,12 @@ def _compute_usage_report(window="7d", harness_sessions=None):
         obs_h = _observed_hours_for(b.pop("first_ts_epoch", None), now_epoch, win_hours)
         b["observed_days"] = round(obs_h / 24.0, 1)
         b["est_cost_usd"] = round(b["est_cost_usd"], 4)
-        b["projected_weekly_usd"] = round(b["est_cost_usd"] * (168.0 / obs_h), 2)
+        b["api_cost_usd"] = b["est_cost_usd"]
+        b["total_cost_usd"] = b["est_cost_usd"]
+        b["plan_equiv_usd"] = round(b["plan_equiv_usd"], 4)
+        b["projected_weekly_api_usd"] = round(b["est_cost_usd"] * (168.0 / obs_h), 2)
+        b["projected_weekly_plan_equiv_usd"] = round(b["plan_equiv_usd"] * (168.0 / obs_h), 2)
+        b["projected_weekly_usd"] = b["projected_weekly_api_usd"]
         if not b.get("is_subscription"):
             tier = _claude_baseline_for(b.get("model"))
             b_inp = b["input_tokens"]
@@ -9819,11 +10075,51 @@ def _compute_usage_report(window="7d", harness_sessions=None):
         by_model.append(b)
     by_model.sort(key=lambda r: (r["active_threads"], r["total_tokens"]), reverse=True)
 
+    # Plan-share pass: plan rows expose their provider, their token share of that
+    # provider's fleet-wide plan usage and (7d windows only) the live quota burn.
+    plan_tokens_by_provider = {}
+    for b in by_model:
+        if b.get("billing_source") != "plan":
+            b["plan_provider"] = None
+            b["plan_tokens"] = 0
+            b["plan_share_pct"] = None
+            b["live_plan_seven_day_pct"] = None
+            b["plan_quota_pct_est"] = None
+            continue
+        prov_b = b.get("plan_provider") or _plan_provider_for_session(
+            {"model": b.get("model"), "billing_label": b.get("billing_label")},
+            "plan",
+            b.get("billing_label"),
+        )
+        b["plan_provider"] = prov_b
+        b["plan_tokens"] = int(b.get("total_tokens") or 0)
+        plan_tokens_by_provider[prov_b] = plan_tokens_by_provider.get(prov_b, 0) + int(b["plan_tokens"])
+    pq_out_map = provider_quotas if isinstance(provider_quotas, dict) else None
+    if pq_out_map is None:
+        pq_out_map = {}
+        try:
+            pq_out_map = _fetch_all_provider_quotas()
+        except Exception:
+            pq_out_map = {}
+    for b in by_model:
+        prov_b = b.get("plan_provider")
+        if not prov_b:
+            continue
+        tok_b = int(b.get("plan_tokens") or 0)
+        prov_tot = plan_tokens_by_provider.get(prov_b, 0)
+        b["plan_share_pct"] = round((tok_b / prov_tot) * 100.0, 1) if prov_tot > 0 else None
+        live_7d = _live_seven_day_pct(pq_out_map, prov_b) if window == "7d" else None
+        b["live_plan_seven_day_pct"] = round(live_7d, 1) if live_7d is not None else None
+        b["plan_quota_pct_est"] = (
+            round(live_7d * (tok_b / prov_tot), 1) if (live_7d is not None and prov_tot > 0) else None
+        )
+
     packrun_obs_h = _observed_hours_for(packrun_first_ts, now_epoch, win_hours)
     valid_starts = [t for t in (packrun_first_ts, claude_first_ts) if t is not None]
     all_obs_h = _observed_hours_for(min(valid_starts) if valid_starts else None, now_epoch, win_hours)
     projected_weekly_packrun = round(packrun_cost * (168.0 / packrun_obs_h), 2)
-    projected_weekly_all = round(sum(b["projected_weekly_usd"] for b in by_model), 2)
+    projected_weekly_api_usd = round(sum(b["projected_weekly_api_usd"] for b in by_model), 2)
+    projected_weekly_plan_equiv_usd = round(sum(b["projected_weekly_plan_equiv_usd"] for b in by_model), 2)
 
     saved_vs_tier = max(0.0, tier_equiv_offload - packrun_cost) if tier_equiv_offload > 0 else 0.0
     saved_vs_opus = max(0.0, opus_equiv_offload - packrun_cost) if opus_equiv_offload > 0 else 0.0
@@ -9925,17 +10221,21 @@ def _compute_usage_report(window="7d", harness_sessions=None):
 
     all_in = tot_inp + tot_cr + tot_cw
     all_tokens = all_in + tot_out
-    try:
-        provider_quotas_out = _fetch_all_provider_quotas()
-    except Exception:
-        provider_quotas_out = {}
+    provider_quotas_out = pq_out_map
+    real_api_spend_usd = round(tot_api_cost, 4)
     return {
         "window": window,
         "summary": {
-            "total_cost_usd": round(tot_cost, 4),
+            "total_cost_usd": real_api_spend_usd,
+            "api_cost_usd": real_api_spend_usd,
+            "plan_equiv_usd": round(claude_equiv_cost + agy_equiv_cost + codex_equiv_cost, 4),
             "packrun_cost_usd": round(packrun_cost, 4),
             "claude_api_equiv_usd": round(claude_equiv_cost, 4),
-            "projected_weekly_usd": projected_weekly_all,
+            "antigravity_api_equiv_usd": round(agy_equiv_cost, 4),
+            "codex_api_equiv_usd": round(codex_equiv_cost, 4),
+            "projected_weekly_usd": projected_weekly_api_usd,
+            "projected_weekly_api_usd": projected_weekly_api_usd,
+            "projected_weekly_plan_equiv_usd": projected_weekly_plan_equiv_usd,
             "projected_weekly_packrun_usd": projected_weekly_packrun,
             "packrun_observed_days": round(packrun_obs_h / 24.0, 1),
             "observed_days": round(all_obs_h / 24.0, 1),
@@ -10005,6 +10305,12 @@ def _new_pack_metric_bucket():
         "output_tokens": 0,
         "total_tokens": 0,
         "total_cost_usd": 0.0,
+        "api_cost_usd": 0.0,
+        "plan_equiv_usd": 0.0,
+        "plan_tokens": 0,
+        "plan_tokens_by_provider": {},
+        "plan_equiv_by_provider": {},
+        "billing_sources": set(),
         "timed_output_tokens": 0.0,
         "timed_duration_s": 0.0,
         "timed_run_count": 0,
@@ -10017,21 +10323,65 @@ def _new_pack_metric_bucket():
     }
 
 
-def _accumulate_pack_metrics(bucket, s):
-    """Fold one session row's tokens, cost, turns, output speed and status into a bucket."""
+def _accumulate_pack_metrics(bucket, s, billing_source=None, plan_provider=None, resolved_model=None):
+    """Fold one session row's tokens, cost, turns, output speed and status into a bucket.
+
+    Option A cost split: ``api_cost_usd``/``total_cost_usd`` track real out-of-pocket
+    API cash (openrouter_api + claude_api only); subscription-plan and local sessions
+    contribute ``plan_equiv_usd`` (a hypothetical API-equivalent) and ``plan_tokens``
+    without ever inflating cash spend.
+    """
     st = s.get("stats") if isinstance(s.get("stats"), dict) else {}
     u = s.get("usage") if isinstance(s.get("usage"), dict) else {}
     inp = int(st.get("input_tokens") or 0)
     cr = int(st.get("cache_read_tokens") or 0)
     cw = int(st.get("cache_write_tokens") or 0)
     out = int(st.get("output_tokens") or 0)
+    total_tok = int(st.get("total_tokens") or (inp + cr + cw + out))
     bucket["run_count"] += 1
     bucket["input_tokens"] += inp
     bucket["cache_read_tokens"] += cr
     bucket["cache_write_tokens"] += cw
     bucket["output_tokens"] += out
-    bucket["total_tokens"] += int(st.get("total_tokens") or (inp + cr + cw + out))
-    bucket["total_cost_usd"] += 0.0 if bool(st.get("is_local")) else float(st.get("est_cost_usd") or 0.0)
+    bucket["total_tokens"] += total_tok
+
+    est = float(st.get("est_cost_usd") or 0.0)
+    is_local = bool(st.get("is_local"))
+    b_src = billing_source
+    if b_src is None:
+        b_src, _lbl_src = _session_billing_info(s)
+    if b_src in ("openrouter_api", "claude_api"):
+        cash = 0.0 if is_local else est
+        bucket["api_cost_usd"] += cash
+        bucket["total_cost_usd"] += cash
+        bucket["billing_sources"].add(b_src)
+    elif b_src == "plan":
+        equiv = 0.0 if is_local else est
+        if equiv <= 0.0 and total_tok > 0:
+            calc = _compute_usage_stats(
+                s.get("model"),
+                resolved_model if resolved_model else (s.get("resolved_model") or s.get("model")),
+                {
+                    "input_tokens": inp,
+                    "cache_read_input_tokens": cr,
+                    "cache_creation_input_tokens": cw,
+                    "output_tokens": out,
+                },
+            )
+            equiv = float(calc.get("est_cost_usd") or 0.0)
+        bucket["plan_equiv_usd"] += equiv
+        bucket["plan_tokens"] += total_tok
+        bucket["billing_sources"].add("plan")
+        if plan_provider:
+            bucket["plan_tokens_by_provider"][plan_provider] = (
+                bucket["plan_tokens_by_provider"].get(plan_provider, 0) + total_tok
+            )
+            bucket["plan_equiv_by_provider"][plan_provider] = (
+                bucket["plan_equiv_by_provider"].get(plan_provider, 0.0) + equiv
+            )
+    else:
+        # Local ($0) and any other non-cash source: no real spend, no plan credit.
+        bucket["billing_sources"].add(b_src or "local")
 
     turns = 0
     for cand in (s.get("turn_count"), u.get("num_turns"), s.get("num_turns"), st.get("turn_count"), s.get("warm_turns")):
@@ -10103,7 +10453,10 @@ def _finalize_pack_metrics(bucket):
         "cache_write_tokens": bucket["cache_write_tokens"],
         "output_tokens": bucket["output_tokens"],
         "total_tokens": bucket["total_tokens"],
-        "total_cost_usd": round(bucket["total_cost_usd"], 4),
+        "api_cost_usd": round(bucket["api_cost_usd"], 4),
+        "plan_equiv_usd": round(bucket["plan_equiv_usd"], 4),
+        "plan_tokens": int(bucket["plan_tokens"]),
+        "total_cost_usd": round(bucket["api_cost_usd"], 4),
     }
     cache_denom = bucket["input_tokens"] + bucket["cache_read_tokens"] + bucket["cache_write_tokens"]
     out["cache_hit_pct"] = (
@@ -10139,6 +10492,7 @@ def _compute_pack_usage_analytics(
     beads_by_project=None,
     links_by_project=None,
     now=None,
+    provider_quotas=None,
 ):
     """Per-Pack performance & health analytics (wp-5vu) for GET /api/usage/packs.
 
@@ -10191,9 +10545,45 @@ def _compute_pack_usage_analytics(
     except Exception:
         profiles_state = None
 
-    if sessions is None:
+    sessions_was_none = sessions is None
+    if sessions_was_none:
         sessions = _list_sessions()
     sessions = [s for s in (sessions or []) if isinstance(s, dict)]
+
+    pq_map = provider_quotas if isinstance(provider_quotas, dict) else None
+    if pq_map is None:
+        pq_map = {}
+        if provider_quotas is None and window == "7d" and sessions_was_none:
+            try:
+                pq_map = _fetch_all_provider_quotas()
+            except Exception:
+                pq_map = {}
+
+    # Fleet-wide plan-token totals (the share denominator) cover every in-window
+    # session, regardless of the active project filter.
+    fleet_plan_tokens_by_provider = {}
+    for s in sessions:
+        ts_f = _parse_ts(s.get("updated_at")) or _parse_ts(s.get("started_at"))
+        if cutoff is not None and (ts_f is None or ts_f < cutoff):
+            continue
+        b_src_f, b_lbl_f = _session_billing_info(s)
+        if b_src_f != "plan":
+            continue
+        prov_f = _plan_provider_for_session(s, b_src_f, b_lbl_f)
+        if not prov_f:
+            continue
+        st_f = s.get("stats") if isinstance(s.get("stats"), dict) else {}
+        tt_f = int(
+            st_f.get("total_tokens")
+            or (
+                int(st_f.get("input_tokens") or 0)
+                + int(st_f.get("cache_read_tokens") or 0)
+                + int(st_f.get("cache_write_tokens") or 0)
+                + int(st_f.get("output_tokens") or 0)
+            )
+        )
+        if tt_f > 0:
+            fleet_plan_tokens_by_provider[prov_f] = fleet_plan_tokens_by_provider.get(prov_f, 0) + tt_f
 
     def _stack_label(stack_id):
         sid = str(stack_id or "").strip().lower()
@@ -10259,6 +10649,8 @@ def _compute_pack_usage_analytics(
             resolved_model = str(s.get("resolved_model") or s.get("actual_model") or s.get("model") or "unknown").strip()
         model_alias = str(s.get("model") or resolved_model).strip()
         model_label = _short_model_label(s.get("model"), resolved_model)
+        b_src, b_lbl = _session_billing_info(s)
+        plan_prov = _plan_provider_for_session(s, b_src, b_lbl) if b_src == "plan" else None
 
         identity = None
         proj_packs = (
@@ -10352,11 +10744,17 @@ def _compute_pack_usage_analytics(
 
         project_id_v, project_name_v, pack_id, pack_name, model_stack_id, color_v = identity
         bucket = _pack_bucket(*identity)
-        _accumulate_pack_metrics(bucket["acc"], s)
+        _accumulate_pack_metrics(
+            bucket["acc"], s, billing_source=b_src, plan_provider=plan_prov, resolved_model=resolved_model
+        )
         sid = str(s.get("id") or "").strip()
         if sid:
             session_to_pack[sid] = pack_id
-        bd_key = (role, resolved_model)
+        # Merge duplicates across the same role + billing source + short model
+        # label (e.g. "OpenRouter/deepseek/x[1m]" folds into "deepseek/x"); the
+        # full resolved_model string is kept on the row for display and the
+        # forward-compat v3 key.
+        bd_key = (role, b_src, model_label.lower())
         bd = bucket["breakdown"].get(bd_key)
         st_s = s.get("stats") if isinstance(s.get("stats"), dict) else {}
         _, default_prov, default_local, default_sub = _rate_for_model(s.get("model"), resolved_model)
@@ -10364,15 +10762,17 @@ def _compute_pack_usage_analytics(
             default_local = False
             default_prov = "OpenRouter"
         bd_provider = str(st_s.get("provider") or default_prov or "Other")
-        bd_is_local = bool(st_s.get("is_local") if "is_local" in st_s else default_local)
-        bd_is_sub = bool(st_s.get("is_subscription") if "is_subscription" in st_s else default_sub)
         if bd is None:
             bd = bucket["breakdown"][bd_key] = {
                 "model_alias": model_alias,
                 "model_label": model_label,
+                "resolved_model": resolved_model,
                 "provider": bd_provider,
-                "is_local": bd_is_local,
-                "is_subscription": bd_is_sub,
+                "billing_source": b_src,
+                "billing_label": b_lbl,
+                "is_local": b_src == "local",
+                "is_subscription": b_src == "plan",
+                "plan_provider": plan_prov,
                 "acc": _new_pack_metric_bucket(),
             }
         else:
@@ -10380,11 +10780,11 @@ def _compute_pack_usage_analytics(
                 bd["model_alias"] = model_alias
             if not bd.get("model_label") and model_label:
                 bd["model_label"] = model_label
-            if bd_is_local:
-                bd["is_local"] = True
-            if bd_is_sub:
-                bd["is_subscription"] = True
-        _accumulate_pack_metrics(bd["acc"], s)
+            if not bd.get("resolved_model") and resolved_model:
+                bd["resolved_model"] = resolved_model
+        _accumulate_pack_metrics(
+            bd["acc"], s, billing_source=b_src, plan_provider=plan_prov, resolved_model=resolved_model
+        )
 
     # Closed-bead clear speed per Pack. Beads come from the bd CLI (or a test
     # override); thread/pack attribution comes from the link store.
@@ -10526,7 +10926,9 @@ def _compute_pack_usage_analytics(
     sum_cw = 0
     sum_out = 0
     sum_tot = 0
-    sum_cost = 0.0
+    sum_api_cost = 0.0
+    sum_plan_equiv = 0.0
+    sum_plan_tokens = 0
     sum_timed_out = 0.0
     sum_timed_dur = 0.0
     sum_tps_samples = []
@@ -10560,7 +10962,9 @@ def _compute_pack_usage_analytics(
             rec["avg_bead_clear_s"] = None
             rec["median_bead_clear_s"] = None
         breakdown_out = []
+        pack_plan_acc = {}
         for bd_key, bd in bucket["breakdown"].items():
+            bd_rm = bd.get("resolved_model") or bd_key[-1]
             br = {
                 "project_id": ident["project_id"],
                 "project_name": ident["project_name"],
@@ -10569,16 +10973,68 @@ def _compute_pack_usage_analytics(
                 "model_stack_id": ident["model_stack_id"],
                 "color": ident["color"],
                 "role": bd_key[0],
-                "resolved_model": bd_key[1],
-                "model_alias": bd.get("model_alias") or bd_key[1],
-                "model_label": bd.get("model_label") or _short_model_label(bd.get("model_alias"), bd_key[1]),
+                "resolved_model": bd_rm,
+                "model_alias": bd.get("model_alias") or bd_rm,
+                "model_label": bd.get("model_label") or _short_model_label(bd.get("model_alias"), bd_rm),
                 "provider": bd.get("provider") or "Other",
+                "billing_source": bd.get("billing_source"),
+                "billing_label": bd.get("billing_label"),
                 "is_local": bool(bd.get("is_local")),
                 "is_subscription": bool(bd.get("is_subscription")),
+                "plan_provider": bd.get("plan_provider"),
             }
             br.update(_finalize_pack_metrics(bd["acc"]))
+            bd_prov = bd.get("plan_provider")
+            bd_ptoks = int(br.get("plan_tokens") or 0)
+            if bd.get("billing_source") == "plan" and bd_prov and bd_ptoks > 0:
+                prov_tot = fleet_plan_tokens_by_provider.get(bd_prov, 0)
+                br["plan_share_pct"] = round((bd_ptoks / prov_tot) * 100.0, 1) if prov_tot > 0 else 0.0
+                live_7d = _live_seven_day_pct(pq_map, bd_prov) if window == "7d" else None
+                br["live_plan_seven_day_pct"] = round(live_7d, 1) if live_7d is not None else None
+                br["plan_quota_pct_est"] = (
+                    round(live_7d * (bd_ptoks / prov_tot), 1) if (live_7d is not None and prov_tot > 0) else None
+                )
+                pacc = pack_plan_acc.setdefault(bd_prov, {"plan_tokens": 0, "plan_equiv_usd": 0.0})
+                pacc["plan_tokens"] += bd_ptoks
+                pacc["plan_equiv_usd"] += float(bd["acc"].get("plan_equiv_by_provider", {}).get(bd_prov, 0.0))
+            else:
+                br["plan_share_pct"] = None
+                br["live_plan_seven_day_pct"] = None
+                br["plan_quota_pct_est"] = None
             breakdown_out.append(br)
-        breakdown_out.sort(key=lambda r: (ROLE_ORDER.get(r["role"], 99), -r["total_cost_usd"], -r["total_tokens"]))
+        breakdown_out.sort(
+            key=lambda r: (ROLE_ORDER.get(r["role"], 99), -r["total_cost_usd"], -r["plan_equiv_usd"], -r["total_tokens"])
+        )
+        pack_plan_out = {}
+        for prov in sorted(pack_plan_acc):
+            pacc = pack_plan_acc[prov]
+            ptoks = pacc["plan_tokens"]
+            prov_tot = fleet_plan_tokens_by_provider.get(prov, 0)
+            share = round((ptoks / prov_tot) * 100.0, 1) if prov_tot > 0 else 0.0
+            live_7d = _live_seven_day_pct(pq_map, prov) if window == "7d" else None
+            pack_plan_out[prov] = {
+                "plan_tokens": ptoks,
+                "plan_equiv_usd": round(pacc["plan_equiv_usd"], 4),
+                "plan_share_pct": share,
+                "live_plan_seven_day_pct": round(live_7d, 1) if live_7d is not None else None,
+                "plan_quota_pct_est": (
+                    round(live_7d * (ptoks / prov_tot), 1) if (live_7d is not None and prov_tot > 0) else None
+                ),
+            }
+        dominant_prov = max(pack_plan_out, key=lambda pv: pack_plan_out[pv]["plan_tokens"]) if pack_plan_out else None
+        dom = pack_plan_out.get(dominant_prov) if dominant_prov else None
+        rec["plan_provider"] = dominant_prov
+        rec["plan_providers"] = pack_plan_out
+        rec["plan_share_pct"] = dom["plan_share_pct"] if dom else None
+        rec["live_plan_seven_day_pct"] = dom["live_plan_seven_day_pct"] if dom else None
+        rec["plan_quota_pct_est"] = dom["plan_quota_pct_est"] if dom else None
+        pack_srcs = acc.get("billing_sources") or set()
+        if len(pack_srcs) == 1:
+            rec["billing_source"] = next(iter(pack_srcs))
+        elif len(pack_srcs) > 1:
+            rec["billing_source"] = "mixed"
+        else:
+            rec["billing_source"] = None
         rec["breakdown"] = breakdown_out
         packs_out.append(rec)
 
@@ -10589,7 +11045,9 @@ def _compute_pack_usage_analytics(
         sum_cw += acc["cache_write_tokens"]
         sum_out += acc["output_tokens"]
         sum_tot += acc["total_tokens"]
-        sum_cost += acc["total_cost_usd"]
+        sum_api_cost += acc["api_cost_usd"]
+        sum_plan_equiv += acc["plan_equiv_usd"]
+        sum_plan_tokens += acc["plan_tokens"]
         sum_timed_out += acc["timed_output_tokens"]
         sum_timed_dur += acc["timed_duration_s"]
         sum_tps_samples.extend(acc["explicit_tps_samples"])
@@ -10616,7 +11074,10 @@ def _compute_pack_usage_analytics(
         "pack_count": len(packs_out),
         "run_count": sum_run,
         "turn_count": sum_turn,
-        "total_cost_usd": round(sum_cost, 4),
+        "total_cost_usd": round(sum_api_cost, 4),
+        "api_cost_usd": round(sum_api_cost, 4),
+        "plan_equiv_usd": round(sum_plan_equiv, 4),
+        "plan_tokens": sum_plan_tokens,
         "input_tokens": sum_inp,
         "cached_tokens": sum_cr,
         "output_tokens": sum_out,
@@ -10675,6 +11136,13 @@ def _summarize_pack_analytics_for_usage(analytics):
             "model_stack_id": p.get("model_stack_id"),
             "color": p.get("color"),
             "total_cost_usd": p.get("total_cost_usd"),
+            "api_cost_usd": p.get("api_cost_usd"),
+            "plan_equiv_usd": p.get("plan_equiv_usd"),
+            "plan_tokens": p.get("plan_tokens"),
+            "plan_provider": p.get("plan_provider"),
+            "plan_share_pct": p.get("plan_share_pct"),
+            "plan_quota_pct_est": p.get("plan_quota_pct_est"),
+            "live_plan_seven_day_pct": p.get("live_plan_seven_day_pct"),
             "total_tokens": p.get("total_tokens"),
             "run_count": p.get("run_count"),
             "avg_output_tok_s": p.get("avg_output_tok_s"),
@@ -20001,7 +20469,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             try:
                 if isinstance(report, dict):
                     report["pack_analytics_summary"] = _summarize_pack_analytics_for_usage(
-                        _compute_pack_usage_analytics(window=window)
+                        _compute_pack_usage_analytics(window=window, provider_quotas=report.get("provider_quotas"))
                     )
             except Exception:
                 pass

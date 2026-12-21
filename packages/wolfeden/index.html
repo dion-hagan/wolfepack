@@ -9551,7 +9551,46 @@ body.light .pack-role-badge.role-reviewer { color: #7c4600; background: rgba(180
   background: rgba(180, 148, 239, 0.13);
   border: 1px solid rgba(180, 148, 239, 0.28);
 }
+/* Option A (wp-dcu.4): local + plan chips keep 4.5:1 (WCAG AA) in light theme. */
+:root[data-theme="light"] .pack-local-chip,
+body.theme-light .pack-local-chip,
+body.light .pack-local-chip { color: #5e38b0; background: rgba(94, 56, 176, 0.10); border-color: rgba(94, 56, 176, 0.32); }
+.pack-plan-chip {
+  margin-left: 6px;
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  font-weight: 600;
+  color: var(--antigravity);
+  background: rgba(149, 186, 247, 0.14);
+  border: 1px solid rgba(149, 186, 247, 0.30);
+}
+:root[data-theme="light"] .pack-plan-chip,
+body.theme-light .pack-plan-chip,
+body.light .pack-plan-chip { color: #1f4f9e; background: rgba(31, 79, 158, 0.11); border-color: rgba(31, 79, 158, 0.32); }
+.pack-cost-wrap { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.pack-plan-cost {
+  color: var(--antigravity);
+  font-weight: 600;
+  cursor: help;
+  text-decoration: underline dotted var(--border-strong);
+  text-underline-offset: 2px;
+  white-space: nowrap;
+}
+:root[data-theme="light"] .pack-plan-cost,
+body.theme-light .pack-plan-cost,
+body.light .pack-plan-cost { color: #1f4f9e; }
 .pack-muted { color: var(--dim); font-weight: 400; }
+/* iPad (768px) and small laptops: tighten table padding so the 8-column
+   pack + model tables never overflow horizontally. */
+@media (max-width: 900px) {
+  table.pack-analytics-table th, table.pack-analytics-table td { padding: 8px 8px; }
+  .pack-breakdown-table th, .pack-breakdown-table td { padding: 7px 8px; }
+  table.usage-table th, table.usage-table td { padding: 9px 10px; }
+}
 @media (max-width: 720px) {
   .pack-analytics-head { flex-direction: column; }
   .pack-analytics-controls { width: 100%; justify-content: space-between; }
@@ -38137,7 +38176,7 @@ body.light .pulse-popover {
         "</div>" +
         (multi && proj ? '<div class="pack-project-tag">' + esc(proj) + "</div>" : "") +
         '<div class="pack-card-metrics">' +
-          packCardMetric("Cost", '<span class="mono">' + esc(fmtMoney(p.total_cost_usd, false)) + "</span>") +
+          packCardMetric("Cost", renderPackCostHtml(p)) +
           packCardMetric("Output speed", tok != null ? '<span class="mono">' + esc(tok) + "</span>" : '<span class="pack-muted" title="No timing data in window">&mdash;</span>') +
           packCardMetric("Avg bead speed", beadSpeedHtml(p)) +
           packCardMetric("Pass rate", pctHtml(p.pass_rate_pct)) +
@@ -38172,7 +38211,7 @@ body.light .pulse-popover {
           (stack ? '<span class="pack-stack-chip mono">' + esc(stack) + "</span>" : "") +
           (multi && proj ? '<span class="pack-project-tag">' + esc(proj) + "</span>" : "") +
         "</td>" +
-        '<td class="mono">' + esc(fmtMoney(p.total_cost_usd, false)) + "</td>" +
+        '<td>' + renderPackCostHtml(p) + "</td>" +
         '<td class="mono">' + esc(fmtTokens(p.total_tokens)) + "</td>" +
         '<td class="mono">' + cacheHitHtml(p.cache_hit_pct) + "</td>" +
         '<td class="mono">' + tokRateHtml(p.avg_output_tok_s) + "</td>" +
@@ -38200,9 +38239,15 @@ body.light .pulse-popover {
       const label = String(r.model_label || r.model_alias || "");
       const resolved = String(r.resolved_model || "");
       const shown = label || resolved;
+      const localChip = isLocalRow(r)
+        ? '<span class="pack-local-chip mono" title="Local model &mdash; no API cost">$0 local</span>'
+        : "";
+      const planChip = isPlanRow(r)
+        ? '<span class="pack-plan-chip mono" title="' + esc(planEquivTooltip(r)) + '">Plan</span>'
+        : "";
       const modelCell = shown
         ? '<span class="pack-model-label"' + (resolved && resolved !== shown ? ' title="' + esc(resolved) + '"' : "") + ">" + esc(shown) + "</span>" +
-          (r.is_local ? '<span class="pack-local-chip mono" title="Local model &mdash; no API cost">$0 local</span>' : "")
+          localChip + planChip
         : '<span class="pack-muted">&mdash;</span>';
       const pass = pctHtml(r.pass_rate_pct);
       const block = pctHtml(r.block_rate_pct);
@@ -38214,7 +38259,7 @@ body.light .pulse-popover {
         "<td>" + roleBadge + "</td>" +
         "<td>" + modelCell + "</td>" +
         '<td class="mono">' + esc((Number(r.run_count) || 0) + " runs · " + (Number(r.turn_count) || 0) + " turns") + "</td>" +
-        '<td class="mono">' + esc(fmtMoney(r.total_cost_usd, false)) + "</td>" +
+        packBreakdownCostCell(r) +
         '<td class="mono">' + esc(fmtTokens(r.total_tokens)) + "</td>" +
         '<td class="mono">' + pctHtml(r.cache_hit_pct) + "</td>" +
         '<td class="mono">' + tokRateHtml(r.avg_output_tok_s) + "</td>" +
@@ -38227,6 +38272,171 @@ body.light .pulse-popover {
       "</tr></thead>" +
       "<tbody>" + body + "</tbody>" +
     "</table>";
+  }
+
+  // ---- Option A (wp-dcu.4): plan-billed cost display helpers ----------------
+  // Pure functions only (esc / fmtMoney / fmtTokens / formatPct + their args) so
+  // the Node test-slice runs them without a DOM. Plan rows never show a fake cash
+  // total: the API-equivalent value lives in the title tooltip and the visible
+  // cell reads the plan quota / share instead.
+
+  function isPlanRow(r) {
+    return Boolean(r && (r.billing_source === "plan" || (!r.billing_source && r.is_subscription && !r.is_local)));
+  }
+
+  function isLocalRow(r) {
+    return Boolean(r && (r.billing_source === "local" || r.is_local));
+  }
+
+  function planProviderLabel(prov, billingLabel) {
+    const lbl = String(billingLabel || "").trim();
+    if (lbl) return lbl;
+    const p = String(prov || "").toLowerCase();
+    if (p === "antigravity") return "Antigravity Plan";
+    if (p === "claude") return "Claude Plan";
+    if (p === "codex") return "Codex Plan";
+    return "Plan";
+  }
+
+  function planEquivTooltip(r) {
+    let equiv;
+    if (r && r.plan_equiv_usd != null) {
+      equiv = Number(r.plan_equiv_usd);
+    } else if (isPlanRow(r)) {
+      equiv = Number((r && r.est_cost_usd) || 0);
+    } else {
+      equiv = 0;
+    }
+    const prov = planProviderLabel(r && r.plan_provider, r && r.billing_label);
+    if (!Number.isFinite(equiv) || equiv <= 0) {
+      return "Included in " + prov;
+    }
+    const detail = [];
+    const quotaPct = r ? r.plan_quota_pct_est : null;
+    if (quotaPct != null && Number.isFinite(Number(quotaPct))) {
+      const q = formatPct(quotaPct);
+      if (q != null) detail.push("~" + q + " 7d est");
+    }
+    const sharePct = r ? r.plan_share_pct : null;
+    if (sharePct != null && Number.isFinite(Number(sharePct)) && Number(sharePct) > 0) {
+      const sh = formatPct(sharePct);
+      if (sh != null) detail.push(sh + " share");
+    }
+    let paren = prov;
+    if (detail.length) paren += " · " + detail.join(", ");
+    return "~" + fmtMoney(equiv, false) + " API equiv value (" + paren + ")";
+  }
+
+  function formatPlanRowCostText(r) {
+    if (r && r.plan_quota_pct_est != null && Number.isFinite(Number(r.plan_quota_pct_est))) {
+      const q = formatPct(r.plan_quota_pct_est);
+      return "Plan · ~" + (q != null ? q : "") + " 7d";
+    }
+    if (r && r.plan_share_pct != null && Number.isFinite(Number(r.plan_share_pct)) && Number(r.plan_share_pct) > 0) {
+      const sh = formatPct(r.plan_share_pct);
+      return "Plan · " + (sh != null ? sh : "") + " share";
+    }
+    return "Included";
+  }
+
+  function packHasPlanUsage(p) {
+    return Boolean(p && (Number(p.plan_tokens || 0) > 0 || Number(p.plan_equiv_usd || 0) > 0 || p.billing_source === "plan"));
+  }
+
+  function renderPackPlanPillHtml(p) {
+    if (!packHasPlanUsage(p)) return "";
+    let text = "Plan";
+    if (p.live_plan_seven_day_pct != null && Number.isFinite(Number(p.live_plan_seven_day_pct))) {
+      const pct = formatPct(p.live_plan_seven_day_pct);
+      text = (pct != null ? pct : "") + " 7d plan";
+    }
+    return '<span class="pack-plan-chip mono" title="' + esc(planEquivTooltip(p)) + '">' + esc(text) + "</span>";
+  }
+
+  function renderPackCostHtml(p) {
+    const apiCost = p && p.api_cost_usd != null ? p.api_cost_usd : (p ? p.total_cost_usd : 0);
+    const pill = renderPackPlanPillHtml(p);
+    const wrapTitle = packHasPlanUsage(p) ? ' title="' + esc(planEquivTooltip(p)) + '"' : "";
+    return '<span class="pack-cost-wrap"' + wrapTitle + ">" +
+      '<span class="mono">' + esc(fmtMoney(apiCost, false)) + "</span>" +
+      pill +
+      "</span>";
+  }
+
+  function packBreakdownCostCell(r) {
+    if (isPlanRow(r)) {
+      return '<td class="mono"><span class="pack-plan-cost" title="' + esc(planEquivTooltip(r)) + '">' + esc(formatPlanRowCostText(r)) + "</span></td>";
+    }
+    if (isLocalRow(r)) {
+      return '<td class="mono"><span title="Local GPU ($0.00 API spend)">$0.00</span></td>';
+    }
+    return '<td class="mono">' + esc(fmtMoney(r.api_cost_usd != null ? r.api_cost_usd : r.total_cost_usd, false)) + "</td>";
+  }
+
+  function renderUsageModelRowsHtml(rows, opts) {
+    const o = opts || {};
+    const list = Array.isArray(rows) ? rows : [];
+    if (!list.length) {
+      return '<tr><td colspan="8" style="text-align:center;color:var(--dim);padding:24px">No sessions in this window</td></tr>';
+    }
+    const copy = o.copy || { eco: "claude", planName: "Claude", tierHeader: "Claude Tier" };
+    const out = [];
+    for (const r of list) {
+      const planRow = isPlanRow(r);
+      const localRow = isLocalRow(r);
+      const tierLabel = typeof o.claudeTierFor === "function" ? o.claudeTierFor(r.model) : String(r.family || r.model || "");
+      const actualLabel = typeof o.actualModelName === "function" ? o.actualModelName(r.model) : String(r.model || "");
+      const tierBadgeCls = copy.eco === "codex" ? "badge-codex" : (copy.eco === "gemini" ? "badge-antigravity" : "badge-claude");
+      const col1 = '<td><span class="badge ' + tierBadgeCls + '" title="' + esc(copy.tierHeader + ": " + tierLabel + " (actual: " + actualLabel + ")") + '">' + esc(tierLabel) + "</span></td>";
+      let col2 = '<td><span class="badge badge-' + esc(r.family || "unknown") + '" title="' + esc(copy.tierHeader + ": " + tierLabel) + '">' + esc(actualLabel) + "</span>";
+      if (planRow) col2 += '<span class="pack-plan-chip mono" title="' + esc(planEquivTooltip(r)) + '">Plan</span>';
+      if (localRow) col2 += '<span class="pack-local-chip mono" title="Local model &mdash; no API cost">$0 local</span>';
+      col2 += "</td>";
+      const col3 = '<td style="color:var(--muted)">' + esc(r.billing_label || r.provider || "Other") + "</td>";
+      const er = !planRow && r.ecosystem_savings ? r.ecosystem_savings[copy.eco] : null;
+      const eqUsd = er ? Number(er.tier_equiv_usd || 0) : Number(r.claude_equiv_usd || 0);
+      const pctVal = er ? Number(er.savings_pct || 0) : Number(r.savings_pct || 0);
+      const baseLbl = er ? er.baseline : (r.claude_baseline || copy.planName);
+      const reqBit = r.requests > 0 ? ' <span style="color:var(--dim)">· ' + esc(r.requests) + " req</span>" : "";
+      const col4 = '<td class="mono">' + esc(r.total_threads) + (r.active_threads > 0 ? ' <span style="color:var(--ok)">(' + esc(r.active_threads) + " live)</span>" : "") + reqBit + "</td>";
+      const col5 = '<td class="mono">' + esc(fmtTokens(r.total_tokens)) + "</td>";
+      const col6 = '<td class="mono"><span class="mini-bar-bg"><span class="mini-bar-fill" style="width:' + Math.min(100, Number(r.cache_hit_pct || 0)) + '%"></span></span>' + esc(r.cache_hit_pct) + "%</td>";
+      let col7;
+      if (planRow) {
+        col7 = '<td class="mono"><span class="pack-plan-cost" title="' + esc(planEquivTooltip(r)) + '">' + esc(formatPlanRowCostText(r)) + "</span></td>";
+      } else if (localRow) {
+        const localTip = eqUsd > 0
+          ? fmtMoney(eqUsd, true) + " API equiv saved on local GPU"
+          : "Local GPU ($0.00 API spend)";
+        col7 = '<td class="mono"><span title="' + esc(localTip) + '">$0.00 (local)</span></td>';
+      } else {
+        const savHint = (!r.is_subscription && eqUsd > 0)
+          ? '<div style="font-size:11px;color:var(--ok)">-' + esc(pctVal.toFixed(0)) + "% vs " + esc(baseLbl) + "</div>"
+          : "";
+        col7 = '<td class="mono">' + esc(fmtMoney(r.api_cost_usd != null ? r.api_cost_usd : r.est_cost_usd, r.any_sampled)) + savHint + "</td>";
+      }
+      let col8;
+      if (planRow) {
+        let wkText = "Plan";
+        if (r.live_plan_seven_day_pct != null && Number.isFinite(Number(r.live_plan_seven_day_pct))) {
+          const p7 = formatPct(r.live_plan_seven_day_pct);
+          wkText = (p7 != null ? p7 : "") + " 7d live";
+        }
+        const pwEquiv = Number(r.projected_weekly_plan_equiv_usd || 0);
+        const planWeeklyTip = pwEquiv > 0
+          ? "~" + fmtMoney(pwEquiv, false) + "/wk API equiv value"
+          : "Included in plan — no separate weekly cash projection";
+        col8 = '<td class="mono" title="' + esc(planWeeklyTip) + '">' + esc(wkText) + "</td>";
+      } else if (localRow) {
+        col8 = '<td class="mono">$0.00/wk</td>';
+      } else {
+        const wkTitle = "Extrapolated from " + (r.observed_days || 1) + "d of data in this window";
+        const wkText = fmtMoney(r.projected_weekly_api_usd != null ? r.projected_weekly_api_usd : r.projected_weekly_usd, r.any_sampled) + "/wk";
+        col8 = '<td class="mono" title="' + esc(wkTitle) + '">' + esc(wkText) + "</td>";
+      }
+      out.push("<tr>" + col1 + col2 + col3 + col4 + col5 + col6 + col7 + col8 + "</tr>");
+    }
+    return out.join("");
   }
 
   function syncPackWindowPills(win) {
@@ -38277,10 +38487,16 @@ body.light .pulse-popover {
     if (el.packAnalyticsSummaryBadge) {
       const pass = formatPct(summary.pass_rate_pct);
       const runs = Number(summary.run_count) || 0;
+      const badgeCost = summary.api_cost_usd != null ? summary.api_cost_usd : summary.total_cost_usd;
       el.packAnalyticsSummaryBadge.textContent = packs.length
-        ? packs.length + (packs.length === 1 ? " pack" : " packs") + " · " + fmtMoney(summary.total_cost_usd, false) +
+        ? packs.length + (packs.length === 1 ? " pack" : " packs") + " · " + fmtMoney(badgeCost, false) +
           (runs ? " · " + runs + " runs" : "") + (pass ? " · " + pass + " pass" : "")
         : "no data in window";
+      if (Number(summary.plan_equiv_usd || 0) > 0) {
+        el.packAnalyticsSummaryBadge.title = "~" + fmtMoney(summary.plan_equiv_usd, false) + " plan API equiv value";
+      } else {
+        el.packAnalyticsSummaryBadge.title = "";
+      }
     }
     el.packAnalyticsCards.innerHTML = renderPackCardsHtml(packs, { multiProject: multiProject });
     el.packAnalyticsBody.innerHTML = renderPackTableRowsHtml(packs, {
@@ -38339,6 +38555,17 @@ body.light .pulse-popover {
     renderPackCardsHtml: renderPackCardsHtml,
     renderPackTableRowsHtml: renderPackTableRowsHtml,
     renderPackBreakdownHtml: renderPackBreakdownHtml,
+    isPlanRow: isPlanRow,
+    isLocalRow: isLocalRow,
+    formatPlanRowCostText: formatPlanRowCostText,
+    planEquivTooltip: planEquivTooltip,
+    renderPackPlanPillHtml: renderPackPlanPillHtml,
+    renderPackCostHtml: renderPackCostHtml,
+    renderUsageModelRowsHtml: renderUsageModelRowsHtml,
+  };
+
+  window._wolfedenUsageHelpers = {
+    renderUsageModelRowsHtml: renderUsageModelRowsHtml,
   };
 
   async function fetchUsage() {
@@ -38372,10 +38599,10 @@ body.light .pulse-popover {
       const copy = ecosystemCopy();
       applyEcosystemTerminology();
       const s = data.summary || {};
-      el.kpiTotalCost.textContent = fmtMoney(s.packrun_cost_usd, false);
-      el.kpiCostSub.textContent = (s.cost_source === "ccr" ? "Exact via CCR" : "Est. via packrun") + " · " + copy.equivLabel + ": " + fmtMoney(s.claude_api_equiv_usd, true);
-      el.kpiWeekly.textContent = fmtMoney(s.projected_weekly_packrun_usd, false) + "/wk";
-      el.kpiWeeklySub.textContent = "Based on " + (s.packrun_observed_days || 1) + "d observed · All equiv: " + fmtMoney(s.projected_weekly_usd, true) + "/wk";
+      el.kpiTotalCost.textContent = fmtMoney(s.api_cost_usd != null ? s.api_cost_usd : s.packrun_cost_usd, false);
+      el.kpiCostSub.textContent = (s.cost_source === "ccr" ? "Exact via CCR" : "Est. via packrun") + " · Plan equiv: " + fmtMoney(s.plan_equiv_usd != null ? s.plan_equiv_usd : s.claude_api_equiv_usd, true);
+      el.kpiWeekly.textContent = fmtMoney(s.projected_weekly_api_usd != null ? s.projected_weekly_api_usd : s.projected_weekly_packrun_usd, false) + "/wk";
+      el.kpiWeeklySub.textContent = "Based on " + (s.packrun_observed_days || 1) + "d observed · Plan equiv: " + fmtMoney(s.projected_weekly_plan_equiv_usd != null ? s.projected_weekly_plan_equiv_usd : s.projected_weekly_usd, true) + "/wk";
       el.kpiCache.textContent = (s.cache_hit_pct || 0) + "%";
       el.kpiCacheSub.textContent = fmtTokens(s.cache_read_tokens) + " cache-read / " + fmtTokens(s.total_tokens) + " total";
       el.kpiActive.textContent = String(s.active_threads || 0);
@@ -38518,39 +38745,11 @@ body.light .pulse-popover {
         el.savModelChips.innerHTML = '<span class="sav-chip">Run offloaded tasks (GLM / DeepSeek / Qwen) to see per-model savings</span>';
       }
 
-      if (!rows.length) {
-        el.usageTableBody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:var(--dim);padding:24px">No sessions in this window</td></tr>';
-        return;
-      }
-      const frag = document.createDocumentFragment();
-      for (const r of rows) {
-        const tr = document.createElement("tr");
-        const tierLabel = claudeTierFor(r.model);
-        const actualLabel = actualModelName(r.model);
-        const er = !r.is_subscription && r.ecosystem_savings ? r.ecosystem_savings[copy.eco] : null;
-        const eqUsd = er ? Number(er.tier_equiv_usd || 0) : Number(r.claude_equiv_usd || 0);
-        const pctVal = er ? Number(er.savings_pct || 0) : Number(r.savings_pct || 0);
-        const baseLbl = er ? er.baseline : (r.claude_baseline || copy.planName);
-        const costText = r.is_local ? "$0.00 (local)" : fmtMoney(r.est_cost_usd, r.any_sampled) + (r.is_subscription ? " equiv" : "");
-        const savHint = (!r.is_subscription && eqUsd > 0)
-          ? '<div style="font-size:11px;color:var(--ok)">-' + esc(pctVal.toFixed(0)) + '% vs ' + esc(baseLbl) + '</div>'
-          : '';
-        const wkText = r.is_local ? "$0.00/wk" : fmtMoney(r.projected_weekly_usd, r.any_sampled) + "/wk";
-        const reqBit = r.requests > 0 ? ' <span style="color:var(--dim)">· ' + esc(r.requests) + ' req</span>' : '';
-        const wkTitle = "Extrapolated from " + (r.observed_days || 1) + "d of data in this window";
-        const tierBadgeCls = copy.eco === "codex" ? "badge-codex" : (copy.eco === "gemini" ? "badge-antigravity" : "badge-claude");
-        tr.innerHTML =
-          '<td><span class="badge ' + tierBadgeCls + '" title="' + esc(copy.tierHeader + ": " + tierLabel + " (actual: " + actualLabel + ")") + '">' + esc(tierLabel) + '</span></td>' +
-          '<td><span class="badge badge-' + esc(r.family || "unknown") + '" title="' + esc(copy.tierHeader + ": " + tierLabel) + '">' + esc(actualLabel) + '</span></td>' +
-          '<td style="color:var(--muted)">' + esc(r.provider) + '</td>' +
-          '<td class="mono">' + esc(r.total_threads) + (r.active_threads > 0 ? ' <span style="color:var(--ok)">(' + esc(r.active_threads) + ' live)</span>' : '') + reqBit + '</td>' +
-          '<td class="mono">' + esc(fmtTokens(r.total_tokens)) + '</td>' +
-          '<td class="mono"><span class="mini-bar-bg"><span class="mini-bar-fill" style="width:' + Math.min(100, Number(r.cache_hit_pct || 0)) + '%"></span></span>' + esc(r.cache_hit_pct) + '%</td>' +
-          '<td class="mono">' + esc(costText) + savHint + '</td>' +
-          '<td class="mono" title="' + esc(wkTitle) + '">' + esc(wkText) + '</td>';
-        frag.appendChild(tr);
-      }
-      el.usageTableBody.replaceChildren(frag);
+      el.usageTableBody.innerHTML = renderUsageModelRowsHtml(rows, {
+        copy: copy,
+        claudeTierFor: claudeTierFor,
+        actualModelName: actualModelName,
+      });
     } catch (_) {}
   }
 

@@ -143,6 +143,11 @@
 - **Plain English:** How fast your pack is consuming either a subscription quota window (`%/day` of weekly plan credits) or pay-as-you-go API spend (`$/hr`).
 - **Where you see it:** Usage tab, header quota pill, Settings → `6. Quota & Low-Spend`.
 
+### Plan Usage vs. API Spend (`Plan %`, `API-only spend`, `API-equivalent value`)
+- **Plain English:** WolfeDen keeps real out-of-pocket pay-as-you-go API spend (`OpenRouter API`, direct `Claude API` overage) strictly separate from flat-rate subscription plan usage (`Antigravity Plan`, `Claude Plan`, `Codex Plan`) and `$0` local GPU runs. Plan rows show **`Plan`** with your estimated weekly quota share (`Plan · ~XX% 7d` or `Plan · XX% share`), while hypothetical **API-equivalent value** (`~$XX.XX API equiv`) stays in hover tooltips for ROI comparison rather than inflating cash totals.
+- **Where you see it:** Usage → Pack Performance & Health cards/table and the Model Breakdown table.
+- **Why it matters:** Looking at a single cash column lets you see true out-of-pocket API spend at a glance while tracking subscription plan consumption in `%` of quota.
+
 ### Runway (`Days to 100%` vs `Days to Reset`)
 - **Plain English:** At your current burn rate, how many days until you hit 100% of your plan quota compared to when the quota window resets. If `Days to 100% > Days to Reset`, you're on a safe pace.
 - **Where you see it:** Usage → Fleet Runway & Pace summary.

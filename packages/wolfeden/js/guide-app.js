@@ -307,13 +307,31 @@
       see_also: ["warm-bell", "fast-escalation"]
     },
     {
+      slug: "pack-stride",
+      term: "Pack Stride",
+      aliases: [],
+      category: "Spend, Quotas & Safety",
+      short_def: "The living equilibrium of speed and productivity where your agent fleet ships its highest sustainable rate of verified work given budget, desired pace, local hardware headroom, and human review bandwidth.",
+      where_seen: "Usage & Fleet Planner, Tasks Timeline forecasts, WIP/concurrency caps.",
+      see_also: ["burn-rate", "runway", "over-leverage-guard"]
+    },
+    {
       slug: "burn-rate",
       term: "Burn Rate",
       aliases: ["%/day", "$/hr"],
       category: "Spend, Quotas & Safety",
       short_def: "How fast your pack consumes either a subscription quota window (%/day of weekly plan credits) or pay-as-you-go API spend ($/hr).",
       where_seen: "Usage tab, header quota pill, Settings -> 6. Quota & Low-Spend.",
-      see_also: ["runway", "over-leverage-guard", "low-spend-mode-quota-guard"]
+      see_also: ["plan-usage-vs-api-spend", "runway", "over-leverage-guard", "low-spend-mode-quota-guard"]
+    },
+    {
+      slug: "plan-usage-vs-api-spend",
+      term: "Plan Usage vs. API Spend",
+      aliases: ["Plan %", "API-only spend", "API-equivalent value"],
+      category: "Spend, Quotas & Safety",
+      short_def: "Real out-of-pocket pay-as-you-go API spend (OpenRouter API, direct Claude API overage) is kept strictly separate from subscription plan usage (Antigravity, Claude, Codex) and $0 local GPU runs. Plan rows show Plan % / share in the Cost column with ~$ API-equivalent value in hover tooltips.",
+      where_seen: "Usage -> Pack Performance & Health cards/table and the Model Breakdown table.",
+      see_also: ["burn-rate", "runway", "low-spend-mode-quota-guard"]
     },
     {
       slug: "runway",
