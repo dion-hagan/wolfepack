@@ -2314,6 +2314,12 @@ func newBasaltRunEnv(t *testing.T) (string, string, string) {
 	t.Helper()
 	t.Setenv("WOLFE_LOCAL_BASALT_MAX_CONCURRENT", "")
 	t.Setenv("LOCAL_BASALT_MAX_CONCURRENT_PUPS", "")
+	t.Setenv("WOLFE_LOCAL_BASALT_MAX_BUILDERS", "")
+	t.Setenv("WOLFE_LOCAL_BASALT_MAX_REVIEWERS", "")
+	t.Setenv("WOLFE_LOCAL_VLLM_MAX_CONCURRENT", "")
+	t.Setenv("WOLFE_LOCAL_VLLM_MAX_BUILDERS", "")
+	t.Setenv("WOLFE_LOCAL_VLLM_MAX_REVIEWERS", "")
+	t.Setenv("WOLFE_VLLM_CTX_GUARDRAIL_TOKENS", "")
 	t.Setenv("WOLFEPACK_FLEET_POLICY_FILE", "")
 	t.Setenv("WOLFE_LOCAL_BASALT_SPILLOVER_MODEL", "")
 	t.Setenv("WOLFE_LOCAL_BASALT_SPILLOVER_CHAIN", "")
@@ -2323,7 +2329,10 @@ func newBasaltRunEnv(t *testing.T) (string, string, string) {
 	// Isolate real `agy` CLI discovery in legacy OpenRouter spillover tests;
 	// dedicated Helium tests inject a fake AgyBinary explicitly.
 	t.Setenv("WOLFE_AGY_DISABLE", "1")
-	return newNativeClaudeRunEnv(t)
+	tmp, runsDir, cfgPath := newNativeClaudeRunEnv(t)
+	// Isolate engine-mode state from any live ~/.wolfepack/engine-mode-state.json.
+	t.Setenv("WOLFEPACK_ENGINE_MODE_STATE_FILE", filepath.Join(tmp, "engine-mode-state.json"))
+	return tmp, runsDir, cfgPath
 }
 
 // writeRecordingCCR writes a fake CCR wrapper that appends its full argv to a

@@ -31,6 +31,7 @@ import argparse
 import datetime
 import json
 import math
+import os
 import pathlib
 import re
 import statistics
@@ -47,12 +48,17 @@ def _resolve_default_runs_dir(repo_dir: pathlib.Path = REPO_DIR) -> pathlib.Path
     if local.is_dir():
         return local
     try:
+        run_kw: dict = {
+            "capture_output": True,
+            "text": True,
+            "timeout": 5,
+            "check": False,
+        }
+        if os.name == "nt":
+            run_kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
         proc = subprocess.run(
             ["git", "-C", str(repo_dir), "rev-parse", "--git-common-dir"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
+            **run_kw,
         )
         if proc.returncode == 0 and proc.stdout.strip():
             common = pathlib.Path(proc.stdout.strip())

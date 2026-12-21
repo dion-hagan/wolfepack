@@ -820,6 +820,19 @@ function v(method, path, body) {
   assert.strictEqual(fleet.label, "Apply Fleet Policy", "fleet/apply label");
   const dryRun = v("POST", "/api/fleet/apply", { dry_run: true });
   assert.strictEqual(dryRun.ok, true, "dry_run also satisfies the fleet gate");
+  // POST /api/fleet/engine-mode (wp-vvg.3): allowed for switching local GPU engine presets.
+  [
+    { mode: "performance" },
+    { mode: "quality" },
+    { mode: "performance", dry_run: true },
+  ].forEach(function (body) {
+    const em = v("POST", "/api/fleet/engine-mode", body);
+    assert.strictEqual(em.ok, true, "engine-mode should be allowed for " + JSON.stringify(body) + ": " + JSON.stringify(em));
+    assert.strictEqual(em.label, "Switch Local GPU Engine", "engine-mode label");
+    assert.strictEqual(em.method, "POST", "engine-mode normalized method");
+    assert.strictEqual(em.path, "/api/fleet/engine-mode", "engine-mode path");
+    assert.deepStrictEqual(em.body, body, "engine-mode body forwarded");
+  });
   const norm = v("  post  ", "  /api/janitor/run  ", { dry_run: true });
   assert.strictEqual(norm.ok, true, "padded input normalizes");
   assert.strictEqual(norm.method, "POST", "method is trimmed and uppercased");
@@ -881,6 +894,12 @@ function v(method, path, body) {
     ["DELETE", "/api/beads/wp-1", "Blocked un-allowlisted API action: DELETE /api/beads/wp-1"],
     ["POST", "/api/fleet/quote", "Blocked un-allowlisted API action: POST /api/fleet/quote"],
     ["PATCH", "/api/beads/wp-1/close", "Blocked un-allowlisted API action: PATCH /api/beads/wp-1/close"],
+    // Engine-mode method, query and traversal variants (wp-vvg.3).
+    ["GET", "/api/fleet/engine-mode", "Blocked un-allowlisted API action: GET /api/fleet/engine-mode"],
+    ["PATCH", "/api/fleet/engine-mode", "Blocked un-allowlisted API action: PATCH /api/fleet/engine-mode"],
+    ["DELETE", "/api/fleet/engine-mode", "Blocked un-allowlisted API action: DELETE /api/fleet/engine-mode"],
+    ["POST", "/api/fleet/engine-mode?foo=1", "Blocked invalid characters in api_action.path"],
+    ["POST", "/api/fleet/engine-mode/../policy", "Blocked path traversal in api_action.path"],
   ];
   REJECTED_CASES.forEach(function (c) {
     const res = v(c[0], c[1]);
@@ -893,6 +912,27 @@ function v(method, path, body) {
   assert.strictEqual(v("POST", "/api/fleet/apply", {}).error, GATE, "fleet gate without confirm");
   assert.strictEqual(v("POST", "/api/fleet/apply", { confirm: false }).error, GATE, "fleet gate with false confirm");
   assert.strictEqual(v("POST", "/api/fleet/apply", { confirm: "yes" }).error, GATE, "fleet gate with string confirm");
+
+  // Engine-mode body guards (wp-vvg.3): block human-only release_hold, restart/force,
+  // timeout overrides, and invalid/missing mode values.
+  assert.strictEqual(
+    v("POST", "/api/fleet/engine-mode", { target_mode: "quality" }).ok,
+    true,
+    "target_mode alias should be allowed"
+  );
+  [
+    [{ action: "release_hold" }, "Blocked human-only action in POST /api/fleet/engine-mode api_action.body"],
+    [{ mode: "quality", action: "release_hold" }, "Blocked human-only action in POST /api/fleet/engine-mode api_action.body"],
+    [{ mode: "quality", restart_active_engine: true }, "Blocked restart_active_engine/force in POST /api/fleet/engine-mode api_action.body"],
+    [{ mode: "performance", force: true }, "Blocked restart_active_engine/force in POST /api/fleet/engine-mode api_action.body"],
+    [{ mode: "performance", drain_timeout_sec: 1 }, "Blocked timeout override in POST /api/fleet/engine-mode api_action.body"],
+    [{}, 'POST /api/fleet/engine-mode requires mode ("quality" or "performance") in api_action.body'],
+    [{ mode: "turbo" }, 'POST /api/fleet/engine-mode requires mode ("quality" or "performance") in api_action.body'],
+  ].forEach(function (c) {
+    const res = v("POST", "/api/fleet/engine-mode", c[0]);
+    assert.strictEqual(res.ok, false, "engine-mode body should be rejected: " + JSON.stringify(c[0]));
+    assert.strictEqual(res.error, c[1], "engine-mode rejection reason for " + JSON.stringify(c[0]));
+  });
 
   // c. An allowlisted api_action renders its rule label as a dashed tag; an
   //    un-allowlisted one renders no tag but the card still renders cleanly
@@ -1031,8 +1071,15 @@ clearActionCardStates();
   assert.strictEqual(replyCalls[0].url, "/api/sessions/thread%20alpha/reply", "the thread id is URL-encoded");
   assert.strictEqual(replyCalls[0].opts.method, "POST", "the reply is a POST");
   assert.strictEqual(replyCalls[0].opts.headers["Content-Type"], "application/json", "JSON content type");
-  assert.deepStrictEqual(JSON.parse(replyCalls[0].opts.body),
-    { message: "Decision (Prune now?): Yes" }, "the posted message");
+  const postedBody = JSON.parse(replyCalls[0].opts.body);
+  assert.strictEqual(postedBody.message, "Decision (Prune now?): Yes", "the posted message");
+  assert.ok(postedBody.decision_meta && typeof postedBody.decision_meta === "object", "decision_meta is included");
+  assert.strictEqual(postedBody.decision_meta.card_title, "Prune now?", "decision_meta.card_title");
+  assert.strictEqual(postedBody.decision_meta.multi_select, false, "decision_meta.multi_select");
+  assert.strictEqual(postedBody.decision_meta.auto_selected, false, "decision_meta.auto_selected");
+  assert.ok(Array.isArray(postedBody.decision_meta.options) && postedBody.decision_meta.options.length === 1,
+    "decision_meta.options has one entry");
+  assert.strictEqual(postedBody.decision_meta.options[0].label, "Yes", "decision_meta.options[0].label");
 
   // The DOM mirrors the decision: classes, banner, status, pill, disabled
   // controls; the twin re-render syncs to the same decided state.
@@ -1620,6 +1667,7 @@ class TestActionCardStaticInvariants(unittest.TestCase):
             "/api/projects/<id>/bridge/dispatch",
             "/api/projects/<id>/failover",
             "/api/fleet/apply",
+            "/api/fleet/engine-mode",
         ):
             self.assertIn(needle, self.skill, f"SKILL.md missing {needle!r}")
 

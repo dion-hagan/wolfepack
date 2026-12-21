@@ -53,6 +53,7 @@ import importlib.util
 import inspect
 import json
 import math
+import os
 import pathlib
 import re
 import shutil
@@ -571,12 +572,17 @@ def git_metadata(repo_dir: pathlib.Path) -> dict[str, Any]:
 
     def _git(*args: str) -> subprocess.CompletedProcess | None:
         try:
+            run_kw: dict[str, Any] = {
+                "cwd": str(repo_dir),
+                "capture_output": True,
+                "text": True,
+                "timeout": 15,
+            }
+            if os.name == "nt":
+                run_kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
             return subprocess.run(
                 ["git", *args],
-                cwd=str(repo_dir),
-                capture_output=True,
-                text=True,
-                timeout=15,
+                **run_kw,
             )
         except (OSError, subprocess.SubprocessError):
             return None
@@ -780,14 +786,19 @@ def _run_setup_script(workspace: pathlib.Path, setup_script: str) -> None:
     setup_path = workspace / ".bench_setup.py"
     try:
         setup_path.write_text(setup_script, encoding="utf-8", newline="\n")
+        run_kw: dict[str, Any] = {
+            "cwd": str(workspace),
+            "capture_output": True,
+            "text": True,
+            "timeout": SETUP_TIMEOUT_S,
+            "encoding": "utf-8",
+            "errors": "replace",
+        }
+        if os.name == "nt":
+            run_kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
         proc = subprocess.run(
             [sys.executable, str(setup_path)],
-            cwd=str(workspace),
-            capture_output=True,
-            text=True,
-            timeout=SETUP_TIMEOUT_S,
-            encoding="utf-8",
-            errors="replace",
+            **run_kw,
         )
         if proc.returncode != 0:
             detail = (proc.stderr or proc.stdout or "").strip()
@@ -822,14 +833,19 @@ def _check_command(
     if argv is None:
         return False, "missing or malformed 'command'"
     try:
+        run_kw: dict[str, Any] = {
+            "cwd": str(workspace),
+            "capture_output": True,
+            "text": True,
+            "timeout": CHECK_TIMEOUT_S,
+            "encoding": "utf-8",
+            "errors": "replace",
+        }
+        if os.name == "nt":
+            run_kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
         proc = subprocess.run(
             argv,
-            cwd=str(workspace),
-            capture_output=True,
-            text=True,
-            timeout=CHECK_TIMEOUT_S,
-            encoding="utf-8",
-            errors="replace",
+            **run_kw,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         return False, f"{type(exc).__name__}: {exc}"
@@ -1177,14 +1193,19 @@ def execute_frontier(prep: dict[str, Any], model: str, repo_dir: pathlib.Path) -
             output_dir=output_dir,
         )
         print(f"[frontier-harness] running: {' '.join(cmd)}", flush=True)
+        run_kw: dict[str, Any] = {
+            "cwd": str(repo_dir),
+            "capture_output": True,
+            "text": True,
+            "timeout": FRONTIER_TIMEOUT_S,
+            "encoding": "utf-8",
+            "errors": "replace",
+        }
+        if os.name == "nt":
+            run_kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
         proc = subprocess.run(
             cmd,
-            cwd=str(repo_dir),
-            capture_output=True,
-            text=True,
-            timeout=FRONTIER_TIMEOUT_S,
-            encoding="utf-8",
-            errors="replace",
+            **run_kw,
         )
         return _normalize_harbor_results(proc, output_dir, prep, model)
     finally:

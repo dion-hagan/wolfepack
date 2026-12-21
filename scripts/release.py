@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -170,12 +171,17 @@ def prepend_changelog(
 
 def get_head_sha(repo_dir: Path = REPO_DIR) -> str:
     """Return the full HEAD commit SHA of ``repo_dir``."""
+    run_kw: dict = {
+        "capture_output": True,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+    }
+    if os.name == "nt":
+        run_kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
     proc = subprocess.run(
         ["git", "-C", str(repo_dir), "rev-parse", "HEAD"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
+        **run_kw,
     )
     if proc.returncode != 0:
         detail = (proc.stderr or "").strip() or f"exit {proc.returncode}"
@@ -389,12 +395,17 @@ def format_benchmark_changelog_section(
 
 
 def _git(args: list[str]) -> tuple[int, str, str]:
+    run_kw: dict = {
+        "capture_output": True,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+    }
+    if os.name == "nt":
+        run_kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
     proc = subprocess.run(
         ["git", "-C", str(REPO_DIR), *args],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
+        **run_kw,
     )
     return proc.returncode, (proc.stdout or "").strip(), (proc.stderr or "").strip()
 
@@ -538,9 +549,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.run_bench:
             print(f"[release] Running benchmark suite '{args.run_bench}' ...")
             try:
+                bench_kw: dict = {"cwd": str(REPO_DIR)}
+                if os.name == "nt":
+                    bench_kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
                 bench_rc = subprocess.run(
                     [sys.executable, str(BENCHMARK_SCRIPT), "--suite", args.run_bench],
-                    cwd=str(REPO_DIR),
+                    **bench_kw,
                 ).returncode
             except OSError as exc:
                 print(

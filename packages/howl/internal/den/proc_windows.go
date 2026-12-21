@@ -15,16 +15,16 @@ import (
 )
 
 const createNewProcessGroup = 0x00000200
-const createNoWindow = 0x08000000
 
 func detachCmd(cmd *exec.Cmd) {
 	// No DETACHED_PROCESS here: Windows rejects it combined with
 	// CREATE_NO_WINDOW, and the detached flag is what makes console children
-	// flash a window. HideWindow + a fresh process group is enough.
+	// flash a window. Delegate to procutil.HideWindow after setting the fresh
+	// process group so HideWindow + CREATE_NO_WINDOW stay centralized.
 	cmd.SysProcAttr = &syscall.SysProcAttr{
-		CreationFlags: createNewProcessGroup | createNoWindow,
-		HideWindow:    true,
+		CreationFlags: createNewProcessGroup,
 	}
+	procutil.HideWindow(cmd)
 }
 
 func openAppBrowser(url string, port int) error {
@@ -78,20 +78,45 @@ func openAppBrowser(url string, port int) error {
 	return cmd.Start()
 }
 
-// Stop cleanly shuts down any local WolfeDen server listening on port and
-// retires the ngrok tunnel PID the server recorded, if any.
+func pidAlive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	const processQueryLimitedInfo = 0x1000
+	h, err := syscall.OpenProcess(processQueryLimitedInfo, false, uint32(pid))
+	if err != nil {
+		return false
+	}
+	defer syscall.CloseHandle(h)
+	var code uint32
+	if err := syscall.GetExitCodeProcess(h, &code); err != nil {
+		return false
+	}
+	const stillActive = 259
+	return code == stillActive
+}
+
+// Stop cleanly shuts down any local WolfeDen proxy or server listening on port
+// and retires the ngrok tunnel PID the server/proxy recorded, if any.
 func Stop(port int) error {
+	if tryGracefulProxyShutdown(port) {
+		stopNgrokFromPIDFile()
+		return nil
+	}
 	script := fmt.Sprintf(
 		"Get-NetTCPConnection -LocalPort %d -State Listen -ErrorAction SilentlyContinue | "+
 			"Select-Object -ExpandProperty OwningProcess -Unique | ForEach-Object { "+
 			"$p = Get-CimInstance Win32_Process -Filter \"ProcessId = $_\" -ErrorAction SilentlyContinue; "+
-			"if ($p -and $p.CommandLine -like '*wolfeden*server.py*') { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue } }",
+			"if ($p -and ($p.CommandLine -like '*wolfeden*server.py*' -or $p.CommandLine -like '*howl*den*serve*')) { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue } }",
 		port,
 	)
 	psCmd := exec.Command("powershell.exe", "-NoProfile", "-Command", script)
 	procutil.HideWindow(psCmd)
 	err := psCmd.Run()
 	stopNgrokFromPIDFile()
+	if ps, perr := LoadProxyState(claudeHomeDir()); perr == nil && (port <= 0 || ps.PublicPort == port) {
+		_ = os.Remove(ProxyStatePath(claudeHomeDir()))
+	}
 	return err
 }
 

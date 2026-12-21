@@ -32,7 +32,10 @@ import server as _server  # noqa: E402
 class _FakeHandler(_server.WolfeDenHandler):
     def __init__(self, path="", body_bytes=b"", headers=None):
         self.path = path
-        self.headers = dict(headers or {})
+        if headers is not None:
+            self.headers = dict(headers)
+        else:
+            self.headers = {_server.HUMAN_SESSION_HEADER: _server.get_human_session_token()}
         if body_bytes and "Content-Length" not in self.headers:
             self.headers["Content-Length"] = str(len(body_bytes))
         self.rfile = io.BytesIO(body_bytes)
@@ -88,7 +91,7 @@ class ConfigAutoCompactTests(unittest.TestCase):
 
                 ui_default = _server._get_ui_config()
                 self.assertTrue(ui_default["auto_compact_enabled"])
-                self.assertEqual(ui_default["auto_compact_threshold_pct"], 75)
+                self.assertEqual(ui_default["auto_compact_threshold_pct"], 65)
 
                 cfg_path.write_text(json.dumps({"auto_compact_threshold_pct": 10}), encoding="utf-8")
                 self.assertEqual(_server._get_ui_config()["auto_compact_threshold_pct"], 50)
@@ -97,10 +100,10 @@ class ConfigAutoCompactTests(unittest.TestCase):
                 self.assertEqual(_server._get_ui_config()["auto_compact_threshold_pct"], 95)
 
                 cfg_path.write_text(json.dumps({"auto_compact_threshold_pct": "bad"}), encoding="utf-8")
-                self.assertEqual(_server._get_ui_config()["auto_compact_threshold_pct"], 75)
+                self.assertEqual(_server._get_ui_config()["auto_compact_threshold_pct"], 65)
 
                 cfg_path.write_text(json.dumps({"auto_compact_threshold_pct": True}), encoding="utf-8")
-                self.assertEqual(_server._get_ui_config()["auto_compact_threshold_pct"], 75)
+                self.assertEqual(_server._get_ui_config()["auto_compact_threshold_pct"], 65)
 
                 for bad_payload in (
                     {"auto_compact_enabled": "yes"},
@@ -123,6 +126,51 @@ class ConfigAutoCompactTests(unittest.TestCase):
                 ui_after = _server._get_ui_config()
                 self.assertFalse(ui_after["auto_compact_enabled"])
                 self.assertEqual(ui_after["auto_compact_threshold_pct"], 80)
+
+    def test_config_sse_publish_auto_compact_and_low_spend_safety(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = pathlib.Path(tmp) / "wolfeden.json"
+            published = []
+
+            def _record_publish(event_type, payload):
+                published.append((event_type, dict(payload)))
+
+            with mock.patch.object(_server, "WOLFEDEN_CONFIG_PATH", cfg_path), \
+                 mock.patch.object(_server, "_list_sessions_readonly", return_value=[]), \
+                 mock.patch.object(_server, "_get_ui_config_spend_guard", return_value={"daily_limit_usd": 40.0, "weekly_limit_usd": 200.0, "effective_low_spend": True}), \
+                 mock.patch.object(_server, "_compute_workload_guard", return_value={}), \
+                 mock.patch.object(_server, "_get_ngrok_status", return_value={"state": "stopped"}), \
+                 mock.patch.object(_projects, "load_projects_state", return_value={"projects": [], "thread_projects": {}}), \
+                 mock.patch.object(_projects, "enrich_projects", return_value=[]), \
+                 mock.patch.object(_providers, "load_profiles_state", return_value={"profiles": []}), \
+                 mock.patch.object(_server._SIDEBAR_SSE_HUB, "publish", side_effect=_record_publish):
+
+                # 1. Updating auto_compact_threshold_pct must not emit low_spend_mode (avoids clobbering auto-switch).
+                h1 = _FakeHandler()
+                h1._post_config({"auto_compact_threshold_pct": 70})
+                self.assertEqual(h1.responses[-1][0], 200)
+                cfg_events = [p for et, p in published if et == "config"]
+                self.assertEqual(len(cfg_events), 1)
+                self.assertEqual(cfg_events[-1]["auto_compact_threshold_pct"], 70)
+                self.assertNotIn("low_spend_mode", cfg_events[-1])
+
+                # 2. Corrupt threshold on disk still publishes safely via _auto_compact_config fallback (65).
+                cfg_path.write_text(json.dumps({"auto_compact_threshold_pct": "corrupt"}), encoding="utf-8")
+                h2 = _FakeHandler()
+                h2._post_config({"auto_decide_cards": True})
+                self.assertEqual(h2.responses[-1][0], 200)
+                cfg_events = [p for et, p in published if et == "config"]
+                self.assertEqual(len(cfg_events), 2)
+                self.assertEqual(cfg_events[-1]["auto_compact_threshold_pct"], 65)
+                self.assertTrue(cfg_events[-1]["auto_decide_cards"])
+
+                # 3. Updating low_spend_mode publishes effective_low_spend (True from spend guard), not raw False.
+                h3 = _FakeHandler()
+                h3._post_config({"low_spend_mode": False})
+                self.assertEqual(h3.responses[-1][0], 200)
+                cfg_events = [p for et, p in published if et == "config"]
+                self.assertEqual(len(cfg_events), 3)
+                self.assertTrue(cfg_events[-1]["low_spend_mode"])
 
 
 class ContextResetAndNormalizationTests(unittest.TestCase):
@@ -829,7 +877,14 @@ class CompactEndpointTests(unittest.TestCase):
                  mock.patch.object(_server._WARM_POOL, "is_busy", return_value=False), \
                  mock.patch.object(_server._WARM_POOL, "stop"):
                 # Empty POST body works cleanly
-                h_empty = _FakeHandler(path="/api/sessions/harness:" + run_id + "/compact", body_bytes=b"", headers={"Content-Length": "0"})
+                h_empty = _FakeHandler(
+                    path="/api/sessions/harness:" + run_id + "/compact",
+                    body_bytes=b"",
+                    headers={
+                        "Content-Length": "0",
+                        _server.HUMAN_SESSION_HEADER: _server.get_human_session_token(),
+                    },
+                )
                 h_empty._handle_post()
                 self.assertEqual(h_empty.responses[-1][0], 200)
                 self.assertEqual(h_empty.responses[-1][1]["mode"], "in_place")

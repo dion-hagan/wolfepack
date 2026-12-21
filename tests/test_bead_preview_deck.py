@@ -107,6 +107,7 @@ CSS_COLOUR_SELECTORS = (
     ".bead-ref-code",
     ".bead-preview-deck",
     ".bead-deck-tab",
+    ".bead-deck-toggle",
     ".bead-pretty-progress-track",
     ".bead-pretty-file-chip",
 )
@@ -426,11 +427,19 @@ assertIncludes(md, "Invalid bead-cards block", "invalid text");
 ext = extractBeadRefsFromHtml(md);
 assertEq(JSON.stringify(ext.refs), "[]", "invalid fence yields no refs");
 
-// ---- Document-order merge across inline refs + fence ----
+// Document-order merge tracks inlineRefs vs fenceRefs separately (wp-fat.14).
 md = renderMarkdown('First wp-88t inline.\n\n```bead-cards\n["wp-muq","wp-p47","wp-88t"]\n```\n');
 ext = extractBeadRefsFromHtml(md);
 assertEq(JSON.stringify(ext.refs), '["wp-88t","wp-muq","wp-p47"]', "document order, fence dupes dropped");
+assertEq(JSON.stringify(ext.inlineRefs), '["wp-88t"]', "inlineRefs tracked separately");
+assertEq(JSON.stringify(ext.fenceRefs), '["wp-muq","wp-p47","wp-88t"]', "fenceRefs tracked separately");
+assertEq(ext.hasExplicitFence, true, "hasExplicitFence true when bead-cards fence present");
 assertEq(ext.selected, "wp-88t", "selected falls back to first ref in document order");
+
+const inlineOnlyExt = extractBeadRefsFromHtml(renderMarkdown('Only inline wp-88t and wp-muq here.'));
+assertEq(inlineOnlyExt.hasExplicitFence, false, "hasExplicitFence false for inline-only");
+assertEq(JSON.stringify(inlineOnlyExt.inlineRefs), '["wp-88t","wp-muq"]', "inline-only refs");
+assertEq(JSON.stringify(inlineOnlyExt.fenceRefs), '[]', "inline-only fenceRefs empty");
 
 md = renderMarkdown('```bead-cards\n{"beads":["wp-muq","wp-p47"],"selected":"wp-p47","title":"T"}\n```\n');
 ext = extractBeadRefsFromHtml(md);
@@ -549,6 +558,35 @@ deck = buildBeadPreviewDeckHtml(["wp-88t"], {
   hints: { "wp-88t": { title: longTitle } },
 });
 assertIncludes(deck, "Preview…", "tab title truncated with ellipsis");
+
+// ---- Collapsed chip bar state & toggle helpers (wp-fat.14) ----
+let collapsedSt = createBeadDeckState(["wp-88t", "wp-muq"], { expanded: false });
+assertEq(collapsedSt.expanded, false, "collapsed state honors expanded:false");
+assertEq(isBeadDeckStageVisible(collapsedSt), false, "stage hidden while collapsed and unhovered");
+let collapsedDeck = buildBeadPreviewDeckHtml(["wp-88t", "wp-muq"], { deckState: collapsedSt, source: "inline" });
+assertIncludes(collapsedDeck, "is-collapsed", "collapsed deck carries is-collapsed class");
+assertIncludes(collapsedDeck, 'data-bead-deck-collapsed="1"', "collapsed data attr");
+assertIncludes(collapsedDeck, 'data-bead-deck-source="inline"', "inline source attr");
+assertIncludes(collapsedDeck, 'data-bead-deck-toggle="1"', "toggle button present");
+assertIncludes(collapsedDeck, 'aria-expanded="false"', "toggle aria-expanded false");
+assertIncludes(collapsedDeck, 'hidden aria-hidden="true"', "stage hidden while collapsed");
+assertNotIncludes(collapsedDeck, "bead-pretty-shimmer", "no eager loading shimmer while collapsed");
+
+// Hovering a chip on a collapsed deck makes stage visible without flipping expanded.
+const hovCollapsed = beadDeckHoverEnter(collapsedSt, "wp-muq");
+assertEq(hovCollapsed.expanded, false, "hover does not permanently expand");
+assertEq(isBeadDeckStageVisible(hovCollapsed), true, "hover makes stage visible");
+const hovLeaveCollapsed = beadDeckHoverLeave(hovCollapsed, "wp-muq");
+assertEq(isBeadDeckStageVisible(hovLeaveCollapsed), false, "hover-out collapses stage back");
+
+// Selecting (clicking) or toggling expands; toggling again collapses.
+const selExpanded = beadDeckSelect(collapsedSt, "wp-muq");
+assertEq(selExpanded.expanded, true, "click select expands stage");
+assertEq(selExpanded.selectedBeadId, "wp-muq", "click pins selected bead");
+const toggledOff = beadDeckToggleExpanded(selExpanded);
+assertEq(toggledOff.expanded, false, "toggle collapses expanded deck");
+const toggledOn = beadDeckToggleExpanded(toggledOff);
+assertEq(toggledOn.expanded, true, "toggle re-expands collapsed deck");
 
 console.log("BEAD_PREVIEW_DECK_STATE_OK");
 """
@@ -1230,6 +1268,8 @@ class TestBeadPreviewDeckNodeBehavior(unittest.TestCase):
           if (p === "[data-bead-deck-tab]" && el.hasAttribute("data-bead-deck-tab")) return true;
           if (p === "[data-bead-deck-open]" && el.hasAttribute("data-bead-deck-open")) return true;
           if (p === "[data-bead-deck-retry]" && el.hasAttribute("data-bead-deck-retry")) return true;
+          if (p === "[data-bead-deck-toggle]" && el.hasAttribute("data-bead-deck-toggle")) return true;
+          if (p === ".bead-preview-deck" && el.classList.contains("bead-preview-deck")) return true;
           if (p === '[data-bead-cards-meta="1"]' && el.getAttribute("data-bead-cards-meta") === "1") return true;
           if (p === ".md" && el.classList.contains("md")) return true;
           if (p === ".msg-assistant" && el.classList.contains("msg-assistant")) return true;
@@ -1273,6 +1313,17 @@ class TestBeadPreviewDeckNodeBehavior(unittest.TestCase):
   global.openBeadShowPage = function (id, opts) { openedShowPages.push({ id: id, opts: opts }); };
   global.fetch = async function (url) {
     fetchedUrls.push(url);
+    if (url.indexOf("/api/beads/batch") !== -1) {
+      const q = (url.split("ids=")[1] || "").split("&")[0];
+      const ids = decodeURIComponent(q).split(",").filter(Boolean);
+      const beads = {};
+      const projects = {};
+      for (const bid of ids) {
+        beads[bid] = { id: bid, title: "Title for " + bid, status: "in_progress", priority: 1, description: "Summary for " + bid };
+        projects[bid] = "proj_dom_1";
+      }
+      return { ok: true, status: 200, json: async function () { return { ok: true, view: "preview", beads: beads, projects: projects, missing: [], count: ids.length }; } };
+    }
     const id = decodeURIComponent(url.split("/api/beads/")[1].split("?")[0]);
     return {
       ok: true,
@@ -1295,7 +1346,22 @@ class TestBeadPreviewDeckNodeBehavior(unittest.TestCase):
   }
 """ + "\n" + wiring_src + r"""
   clearBeadPreviewCache();
-  // Build an assistant message referencing wp-88t and wp-muq.
+  // 1. Thread-level latest-only dedupe + collapsed chip bar + 0 eager fetches (wp-fat.14):
+  //    3 consecutive assistant messages citing wp-88t (latest also cites wp-muq).
+  const msgOld1 = makeEl("div", "msg-assistant");
+  const mdOld1 = makeEl("div", "md");
+  const oldRef1 = makeEl("span", "bead-ref", { "data-bead-ref": "wp-88t" });
+  mdOld1.appendChild(oldRef1);
+  msgOld1.appendChild(mdOld1);
+  body.appendChild(msgOld1);
+
+  const msgOld2 = makeEl("div", "msg-assistant");
+  const mdOld2 = makeEl("div", "md");
+  const oldRef2 = makeEl("span", "bead-ref", { "data-bead-ref": "wp-88t" });
+  mdOld2.appendChild(oldRef2);
+  msgOld2.appendChild(mdOld2);
+  body.appendChild(msgOld2);
+
   const msg = makeEl("div", "msg-assistant");
   const md = makeEl("div", "md");
   const ref1 = makeEl("span", "bead-ref", { "data-bead-ref": "wp-88t" });
@@ -1306,36 +1372,45 @@ class TestBeadPreviewDeckNodeBehavior(unittest.TestCase):
   body.appendChild(msg);
 
   hydrateBeadPreviewDecks(document);
-  await new Promise(function (r) { setTimeout(r, 20); });
+  await new Promise(function (r) { setTimeout(r, 30); });
+
+  assertEq(fetchedUrls.length, 0, "0 eager fetches on thread load for inline refs");
+  assertEq(msgOld1.children.some(function (c) { return c.classList.contains("bead-preview-deck"); }), false, "older msg 1 deck omitted by dedupe");
+  assertEq(msgOld2.children.some(function (c) { return c.classList.contains("bead-preview-deck"); }), false, "older msg 2 deck omitted by dedupe");
 
   const deck = msg.children.find(function (c) { return c.classList.contains("bead-preview-deck"); });
-  assertEq(Boolean(deck), true, "deck mounted beneath assistant message");
+  assertEq(Boolean(deck), true, "single collapsed deck mounted beneath latest assistant message");
   assertEq(deck.getAttribute("data-bead-preview-deck"), "1", "deck data attribute set");
-  assertEq(ref1.classList.contains("is-bead-active"), true, "first ref active by default");
-  assertEq(ref1.classList.contains("is-bead-selected"), true, "first ref selected by default");
-  assertEq(ref2.classList.contains("is-bead-active"), false, "second ref not active by default");
-  assertIncludes(deck.innerHTML, "Title for wp-88t", "hydrated stage shows first bead");
-  assertIncludes(fetchedUrls[0], "/api/beads/wp-88t?project_id=proj_dom_1", "activeProjectId passed");
+  assertEq(deck.getAttribute("data-bead-deck-collapsed"), "1", "inline deck starts collapsed");
+  assertEq(deck.classList.contains("is-collapsed"), true, "inline deck has is-collapsed class");
+  assertEq(ref1.classList.contains("is-bead-active"), false, "collapsed inline ref not active before hover/click");
+  assertEq(ref2.classList.contains("is-bead-active"), false, "second ref not active before hover/click");
 
-  // Hover wp-muq -> immediately previews wp-muq; hover-out -> restores wp-88t.
+  // 2. Hover wp-muq on latest msg -> lazily expands preview & fetches after 150ms debounce; hover-out collapses back.
   dispatch("pointerover", { target: ref2, relatedTarget: null });
-  await new Promise(function (r) { setTimeout(r, 20); });
+  assertEq(deck.classList.contains("is-collapsed"), false, "hover expands collapsed deck stage");
   assertEq(ref2.classList.contains("is-bead-hovered"), true, "hovered ref gets is-bead-hovered");
   assertEq(ref2.classList.contains("is-bead-active"), true, "hovered ref gets is-bead-active");
-  assertIncludes(deck.innerHTML, "Title for wp-muq", "hover immediately previews hovered bead");
+  await new Promise(function (r) { setTimeout(r, 180); });
+  assertEq(fetchedUrls.length, 1, "hover lazily fetched wp-muq after debounce");
+  assertIncludes(fetchedUrls[0], "project_id=proj_dom_1", "activeProjectId passed");
+  assertIncludes(fetchedUrls[0], "wp-muq", "hovered bead id requested");
+  assertIncludes(deck.innerHTML, "Title for wp-muq", "hover lazily previews hovered bead");
   assertIncludes(deck.innerHTML, "Previewing", "preview mode badge shown on hover");
 
   dispatch("pointerout", { target: ref2, relatedTarget: body });
   assertEq(ref2.classList.contains("is-bead-hovered"), false, "hover-out clears is-bead-hovered");
-  assertEq(ref1.classList.contains("is-bead-active"), true, "hover-out restores selected first ref");
-  assertIncludes(deck.innerHTML, "Title for wp-88t", "hover-out restores pinned bead in stage");
+  assertEq(deck.classList.contains("is-collapsed"), true, "hover-out re-collapses unpinned deck");
 
-  // Click wp-muq -> pins wp-muq; click Open Show Page -> calls openBeadShowPage.
+  // 3. Click wp-muq -> pins & expands; click Open Show Page -> calls openBeadShowPage; toggle collapses cleanly.
   let prevented = false;
   dispatch("click", { target: ref2, preventDefault: function () { prevented = true; } });
+  await new Promise(function (r) { setTimeout(r, 20); });
   assertEq(prevented, true, "click prevented default");
+  assertEq(deck.classList.contains("is-collapsed"), false, "click expands deck");
   assertEq(ref2.classList.contains("is-bead-selected"), true, "click pins wp-muq");
   assertIncludes(deck.innerHTML, "Title for wp-muq", "stage shows pinned wp-muq");
+  assertIncludes(deck.innerHTML, "Pinned", "pinned badge shown after click");
 
   const openBtn = makeEl("button", "bead-deck-open-btn", { "data-bead-deck-open": "wp-muq" });
   deck.appendChild(openBtn);
@@ -1344,7 +1419,96 @@ class TestBeadPreviewDeckNodeBehavior(unittest.TestCase):
   assertEq(openedShowPages[0].id, "wp-muq", "Open Show Page called with pinned bead id");
   assertEq(openedShowPages[0].opts.projectId, "proj_dom_1", "Open Show Page received projectId");
 
-  // Click an inline ref OUTSIDE an assistant message (e.g. file preview modal) -> falls back to openBeadShowPage.
+  const toggleBtn = makeEl("button", "bead-deck-toggle", { "data-bead-deck-toggle": "1" });
+  deck.appendChild(toggleBtn);
+  dispatch("click", { target: toggleBtn, preventDefault: function () {} });
+  assertEq(deck.classList.contains("is-collapsed"), true, "toggle collapses pinned deck");
+
+  // 4. Older deduped inline ref still lazily previews on hover & pins on click!
+  dispatch("pointerover", { target: oldRef1, relatedTarget: null });
+  await new Promise(function (r) { setTimeout(r, 180); });
+  const oldTransientDeck = msgOld1.children.find(function (c) { return c.classList.contains("bead-preview-deck"); });
+  assertEq(Boolean(oldTransientDeck), true, "hovering older deduped ref mounts transient preview deck");
+  assertIncludes(oldTransientDeck.innerHTML, "Title for wp-88t", "older ref lazily fetches & previews wp-88t");
+  dispatch("pointerout", { target: oldRef1, relatedTarget: body });
+  assertEq(msgOld1.children.some(function (c) { return c.classList.contains("bead-preview-deck"); }), false, "hover-out removes transient deck on older msg");
+
+  dispatch("click", { target: oldRef1, preventDefault: function () {} });
+  await new Promise(function (r) { setTimeout(r, 20); });
+  const oldPinnedDeck = msgOld1.children.find(function (c) { return c.classList.contains("bead-preview-deck"); });
+  assertEq(Boolean(oldPinnedDeck), true, "clicking older deduped ref mounts pinned deck");
+  assertEq(oldPinnedDeck.classList.contains("is-collapsed"), false, "older clicked deck is expanded");
+  assertIncludes(oldPinnedDeck.innerHTML, "Title for wp-88t", "older clicked deck shows wp-88t summary");
+
+  // 5. Explicit bead-cards fence renders expanded by default & eagerly batch-fetches,
+  //    even when the same message also mentions the bead inline (no duplicate tabs).
+  const fenceMsg = makeEl("div", "msg-assistant");
+  const fenceMd = makeEl("div", "md");
+  const fenceInlineRef = makeEl("span", "bead-ref", { "data-bead-ref": "wp-fence1" });
+  const fenceMeta = makeEl("div", "bead-cards-fence-meta", {
+    "data-bead-cards-meta": "1",
+    "data-bead-cards-payload": JSON.stringify({ ok: true, refs: ["wp-fence1"], hints: {}, selected: "wp-fence1", title: "Milestone" }),
+  });
+  fenceMd.appendChild(fenceInlineRef);
+  fenceMd.appendChild(fenceMeta);
+  fenceMsg.appendChild(fenceMd);
+  body.appendChild(fenceMsg);
+  hydrateBeadPreviewDecks(document);
+  await new Promise(function (r) { setTimeout(r, 30); });
+  const fenceDeck = fenceMsg.children.find(function (c) { return c.classList.contains("bead-preview-deck"); });
+  assertEq(Boolean(fenceDeck), true, "explicit bead-cards fence mounts deck");
+  assertEq(fenceDeck.classList.contains("is-collapsed"), false, "explicit bead-cards fence starts expanded");
+  assertEq(fenceDeck.getAttribute("data-bead-deck-source"), "fence", "explicit fence source attribute set");
+  assertEq((fenceDeck.innerHTML.match(/data-bead-deck-tab="wp-fence1"/g) || []).length, 1, "shared inline + fence bead renders exactly 1 tab");
+  assertIncludes(fenceDeck.innerHTML, "Title for wp-fence1", "explicit fence eagerly hydrated via batch");
+
+  // 5b. Inline-to-fence streaming upgrade: inline-only msg starts collapsed, then upgrades
+  //     to expanded once a bead-cards fence streams in.
+  const upgMsg = makeEl("div", "msg-assistant");
+  const upgMd = makeEl("div", "md");
+  upgMd.appendChild(makeEl("span", "bead-ref", { "data-bead-ref": "wp-upg1" }));
+  upgMsg.appendChild(upgMd);
+  body.appendChild(upgMsg);
+  hydrateBeadPreviewDecks(document);
+  let upgDeck = upgMsg.children.find(function (c) { return c.classList.contains("bead-preview-deck"); });
+  assertEq(upgDeck.classList.contains("is-collapsed"), true, "starts collapsed before fence arrives");
+  upgMd.appendChild(makeEl("div", "bead-cards-fence-meta", {
+    "data-bead-cards-meta": "1",
+    "data-bead-cards-payload": JSON.stringify({ ok: true, refs: ["wp-upg1"], hints: {}, selected: "wp-upg1", title: "Upgraded" }),
+  }));
+  hydrateBeadPreviewDecks(document);
+  await new Promise(function (r) { setTimeout(r, 30); });
+  upgDeck = upgMsg.children.find(function (c) { return c.classList.contains("bead-preview-deck"); });
+  assertEq(upgDeck.classList.contains("is-collapsed"), false, "inline-to-fence upgrade expands deck");
+  assertEq(upgDeck.getAttribute("data-bead-deck-source"), "fence", "upgraded deck source becomes fence");
+
+  // 5c. Removing a hovered inline ref during re-render cleans up transient hover deck (never stuck!).
+  dispatch("pointerover", { target: oldRef2, relatedTarget: null });
+  assertEq(msgOld2.children.some(function (c) { return c.classList.contains("bead-preview-deck"); }), true, "transient hover deck mounted on msgOld2");
+  mdOld2.removeChild(oldRef2);
+  hydrateBeadPreviewDecks(document);
+  assertEq(msgOld2.children.some(function (c) { return c.classList.contains("bead-preview-deck"); }), false, "transient hover deck cleaned up when hovered ref disappears");
+
+  // 5d. Keyboard focusin on an older deduped ref lazily opens preview immediately.
+  const msgOld3 = makeEl("div", "msg-assistant");
+  const mdOld3 = makeEl("div", "md");
+  const oldRef3 = makeEl("span", "bead-ref", { "data-bead-ref": "wp-88t" });
+  mdOld3.appendChild(oldRef3);
+  msgOld3.appendChild(mdOld3);
+  body.children.unshift(msgOld3);
+  msgOld3.parentNode = body;
+  hydrateBeadPreviewDecks(document);
+  assertEq(msgOld3.children.some(function (c) { return c.classList.contains("bead-preview-deck"); }), false, "msgOld3 deduped before focus");
+  dispatch("focusin", { type: "focusin", target: oldRef3, relatedTarget: null });
+  await new Promise(function (r) { setTimeout(r, 30); });
+  const kbdDeck = msgOld3.children.find(function (c) { return c.classList.contains("bead-preview-deck"); });
+  assertEq(Boolean(kbdDeck), true, "keyboard focusin lazily mounts older deduped preview");
+  assertEq(kbdDeck.classList.contains("is-hover-preview"), true, "keyboard preview has is-hover-preview class");
+  assertIncludes(kbdDeck.innerHTML, "Title for wp-88t", "keyboard focusin hydrates older deduped ref");
+  dispatch("keydown", { key: "Escape", target: oldRef3, preventDefault: function () {} });
+  assertEq(msgOld3.children.some(function (c) { return c.classList.contains("bead-preview-deck"); }), false, "Escape dismisses transient hover preview");
+
+  // 6. Click an inline ref OUTSIDE an assistant message (e.g. file preview modal) -> falls back to openBeadShowPage.
   const modalWrap = makeEl("div", "local-file-md-view");
   const modalRef = makeEl("span", "bead-ref", { "data-bead-ref": "wp-p47" });
   modalWrap.appendChild(modalRef);

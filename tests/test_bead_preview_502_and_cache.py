@@ -479,7 +479,10 @@ class _MultiProjectBeadsHarness(unittest.TestCase):
     def _req(self, method: str, path: str, body=None, headers=None):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
         try:
-            hdrs = dict(headers or {})
+            if headers is not None:
+                hdrs = dict(headers)
+            else:
+                hdrs = {_server.HUMAN_SESSION_HEADER: _server.get_human_session_token()}
             data = None
             if body is not None:
                 data = json.dumps(body).encode("utf-8")
@@ -610,8 +613,9 @@ class TestBeadsTtlCacheAndSingleFlight(_MultiProjectBeadsHarness):
         calls_2 = self._read_bd_log()
         self.assertEqual(len(calls_2), len(calls_1), "TTL cache hit should invoke zero bd calls")
 
-        # Shorten TTL and wait for expiry -> refetches cleanly
-        with mock.patch.object(_beads_store, "BEAD_READ_CACHE_TTL_SEC", 0.05):
+        # Shorten TTL + stale window and wait for full expiry -> refetches cleanly
+        with mock.patch.object(_beads_store, "BEAD_READ_CACHE_TTL_SEC", 0.05), \
+             mock.patch.object(_beads_store, "BEAD_READ_CACHE_STALE_SEC", 0.05):
             _beads_store.clear_beads_read_cache()
             self._clear_bd_log()
             self._req("GET", f"/api/beads/wp-643?project_id={pid}")
@@ -970,17 +974,18 @@ class TestBeadPreviewDeckPlaywrightE2E(_MultiProjectBeadsHarness):
                     }"""
                 )
 
-                # Wait for initial tab (wp-643) to hydrate cleanly with live bead title
-                page.wait_for_function(
-                    """() => {
-                      const stage = document.querySelector('#wp06a4-e2e-msg .bead-deck-stage');
-                      return stage && stage.textContent.includes('Public Website Epic');
-                    }""",
-                    timeout=15000,
+                # Inline refs start collapsed with 0 eager fetches (wp-fat.14).
+                page.wait_for_selector("#wp06a4-e2e-msg .bead-preview-deck.is-collapsed", state="attached", timeout=10000)
+                page.wait_for_timeout(200)
+                self.assertEqual(
+                    [u for (u, _st) in bead_responses if "/api/beads/wp-" in u or "/api/beads/batch" in u],
+                    [],
+                    f"{theme} pass expected 0 eager bead fetches before hover",
                 )
 
-                # Hover across the remaining 3 tabs and assert each hydrates cleanly
+                # Hover across all 4 tabs and assert each lazily hydrates cleanly with HTTP 200 (zero 502s)
                 expected_titles = [
+                    ("wp-643", "Public Website Epic"),
                     ("wp-643.1", "Core layout"),
                     ("wp-643.2", "Interactive demos"),
                     ("wp-06a.4", "Fix Bead Preview Card 502s"),
@@ -991,7 +996,7 @@ class TestBeadPreviewDeckPlaywrightE2E(_MultiProjectBeadsHarness):
                     page.wait_for_function(
                         """([expected]) => {
                           const stage = document.querySelector('#wp06a4-e2e-msg .bead-deck-stage');
-                          return stage && stage.textContent.includes(expected);
+                          return stage && !stage.hidden && stage.textContent.includes(expected);
                         }""",
                         arg=[title],
                         timeout=15000,
@@ -1014,8 +1019,11 @@ class TestBeadPreviewDeckPlaywrightE2E(_MultiProjectBeadsHarness):
         # Filter expected 404 resource log from our explicit zz-404 check; zero 5xx/JS errors allowed.
         bad_console = [e for e in console_errors if "404" not in e]
         self.assertEqual(bad_console, [], f"{theme} pass had unexpected console errors: {bad_console}")
-        wp_responses = [(u, st) for (u, st) in bead_responses if "/api/beads/wp-" in u]
-        self.assertGreaterEqual(len(wp_responses), 4, f"Expected >= 4 wp-* responses, got {wp_responses}")
+        wp_responses = [
+            (u, st) for (u, st) in bead_responses
+            if "/api/beads/wp-" in u or ("/api/beads/batch" in u and "wp-" in u)
+        ]
+        self.assertGreaterEqual(len(wp_responses), 1, f"Expected >= 1 wp-* batch/preview response, got {wp_responses}")
         for url, st in wp_responses:
             self.assertEqual(st, 200, f"{theme} pass got HTTP {st} for {url}")
             # Prefix lookup routed wp-* directly to proj_wp (not projs[0] = proj_other!)

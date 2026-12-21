@@ -301,7 +301,7 @@ class ReadyQueueWatcher:
             self._stop_event.set()
             self._trigger_event.set()
         if thread is not None and thread.is_alive() and thread is not threading.current_thread():
-            thread.join(timeout=max(0.1, float(timeout)))
+            thread.join(timeout=max(0.0, float(timeout)))
         with self._lock:
             if self._thread is thread and (thread is None or not thread.is_alive()):
                 self._thread = None

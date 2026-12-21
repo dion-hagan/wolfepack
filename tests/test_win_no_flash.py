@@ -24,8 +24,10 @@ under test.
 from __future__ import annotations
 
 import ast
+import importlib.util
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -34,6 +36,8 @@ from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 WOLFEDEN_DIR = ROOT / "packages" / "wolfeden"
+SCRIPTS_DIR = ROOT / "scripts"
+HOOKS_DIR = ROOT / "hooks"
 GO_INTERNAL = ROOT / "packages" / "howl" / "internal"
 for _p in (str(WOLFEDEN_DIR), str(ROOT)):
     if _p not in sys.path:
@@ -48,6 +52,7 @@ import beads_store as _beads_store  # noqa: E402
 import checkpoints as _checkpoints  # noqa: E402
 import memory_store as _memory_store  # noqa: E402
 import pr_monitor as _pr_monitor  # noqa: E402
+import providers as _providers  # noqa: E402
 import pulse as _pulse  # noqa: E402
 import scheduler as _scheduler  # noqa: E402
 import server as _server  # noqa: E402
@@ -63,7 +68,8 @@ CREATE_NEW_PROCESS_GROUP = 0x00000200
 # ---------------------------------------------------------------------------
 
 _SUBPROCESS_FUNCS = frozenset({"run", "Popen", "call", "check_call", "check_output"})
-_FLAG_MARKERS = ("CREATE_NO_WINDOW", "_detached_flags")
+_FORBIDDEN_OS_FUNCS = frozenset({"system", "popen"})
+_FLAG_MARKERS = ("CREATE_NO_WINDOW", "_detached_flags", "win_no_flash_subprocess_kwargs")
 
 
 def _nt_test_kind(test):
@@ -110,12 +116,41 @@ def _is_subprocess_call(node):
             and f.value.id == "subprocess" and f.attr in _SUBPROCESS_FUNCS)
 
 
+def _is_forbidden_os_shell_call(node):
+    f = node.func
+    return (isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name)
+            and f.value.id == "os" and f.attr in _FORBIDDEN_OS_FUNCS)
+
+
 def _value_has_marker(value):
-    try:
-        text = ast.unparse(value)
-    except Exception:
-        text = ""
-    return any(marker in text for marker in _FLAG_MARKERS)
+    """AST-level verification that ``value`` references CREATE_NO_WINDOW,
+    _detached_flags, or win_no_flash_subprocess_kwargs as an actual symbol/call
+    (never fooled by an arbitrary string literal or unrelated substring)."""
+    for node in ast.walk(value):
+        if isinstance(node, ast.Name) and node.id in (
+            "CREATE_NO_WINDOW",
+            "_CREATE_NO_WINDOW",
+            "_detached_flags",
+            "win_no_flash_subprocess_kwargs",
+        ):
+            return True
+        if isinstance(node, ast.Attribute) and node.attr in (
+            "CREATE_NO_WINDOW",
+            "_CREATE_NO_WINDOW",
+            "_detached_flags",
+            "win_no_flash_subprocess_kwargs",
+        ):
+            return True
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "getattr"
+            and len(node.args) >= 2
+            and isinstance(node.args[1], ast.Constant)
+            and node.args[1].value == "CREATE_NO_WINDOW"
+        ):
+            return True
+    return False
 
 
 def _is_cf_subscript(target, names):
@@ -175,6 +210,12 @@ class _SubprocessAudit:
         if isinstance(node, ast.Call):
             if _is_subprocess_call(node):
                 self.check_call(node, func, posix_only)
+            elif not posix_only and _is_forbidden_os_shell_call(node):
+                fname = getattr(func, "name", "<module>")
+                self.problems.append(
+                    "%s:%d %s(): os.%s() can flash a Windows console; use subprocess with CREATE_NO_WINDOW"
+                    % (self.name, node.lineno, fname, node.func.attr)
+                )
             for child in ast.iter_child_nodes(node):
                 self.visit(child, posix_only, func)
             return
@@ -232,7 +273,8 @@ class _SubprocessAudit:
     @staticmethod
     def _func_sets_flag(func, names):
         """True when func fills one of the ``names`` dicts' creationflags entry
-        with a CREATE_NO_WINDOW-flavoured value (subscript or dict-literal)."""
+        with a CREATE_NO_WINDOW-flavoured value (subscript, dict-literal, or
+        ``<dict>.update(win_no_flash_subprocess_kwargs(...))``)."""
         for node in ast.walk(func):
             if isinstance(node, ast.Assign):
                 for tgt in node.targets:
@@ -248,23 +290,97 @@ class _SubprocessAudit:
                 if (isinstance(node.target, ast.Name) and node.target.id in names
                         and isinstance(node.value, ast.Dict) and _dict_has_cf_marker(node.value)):
                     return True
+            elif isinstance(node, ast.Call):
+                f = node.func
+                if (isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name)
+                        and f.value.id in names and f.attr == "update"
+                        and node.args and _value_has_marker(node.args[0])):
+                    return True
         return False
 
 
 class TestSubprocessCreationFlagsAudit(unittest.TestCase):
-    def test_reachable_subprocess_calls_pass_creationflags(self):
+    def _audit_dir(self, base_dir, label):
         problems = []
-        files = sorted(WOLFEDEN_DIR.glob("*.py"))
-        self.assertTrue(files, "no python files found under packages/wolfeden")
+        files = sorted(base_dir.rglob("*.py"))
+        self.assertTrue(files, "no python files found under %s" % label)
         for path in files:
+            if "__pycache__" in path.parts:
+                continue
+            rel = str(path.relative_to(ROOT)).replace("\\", "/")
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-            audit = _SubprocessAudit(path.name)
+            audit = _SubprocessAudit(rel)
             audit.scan_stmts(tree.body, False, None)
             problems.extend(audit.problems)
+        return problems
+
+    def test_reachable_subprocess_calls_pass_creationflags(self):
+        problems = []
+        problems.extend(self._audit_dir(WOLFEDEN_DIR, "packages/wolfeden"))
+        problems.extend(self._audit_dir(SCRIPTS_DIR, "scripts"))
+        problems.extend(self._audit_dir(HOOKS_DIR, "hooks"))
         self.assertEqual(
             problems, [],
             "subprocess calls that can flash a Windows console:\n  " + "\n  ".join(problems),
         )
+
+    def test_no_detached_process_globally_across_python_trees(self):
+        # Global DETACHED_PROCESS guard across packages/wolfeden/, scripts/, hooks/:
+        # DETACHED_PROCESS must never be passed to subprocess creationflags (Windows
+        # rejects DETACHED_PROCESS | CREATE_NO_WINDOW, and detached parents cause
+        # grandchild console/PowerShell popups). Only the constant definition and
+        # the explicit strip/fallback sites below are allowlisted.
+        allowed = {
+            "packages/wolfeden/providers.py:win_no_flash_subprocess_kwargs",  # explicitly strips ~_DETACHED_PROCESS
+            "packages/wolfeden/server.py:_detached_flags",  # legacy pre-3.7 fallback; runtime test below asserts CREATE_NO_WINDOW on 3.13
+            "packages/wolfeden/bg_tasks.py:<module>",  # module-level constant only
+            "packages/wolfeden/providers.py:<module>",  # module-level constant only
+            "packages/wolfeden/server.py:<module>",  # module-level constant only
+        }
+        violations = []
+        for base in (WOLFEDEN_DIR, SCRIPTS_DIR, HOOKS_DIR):
+            for path in sorted(base.rglob("*.py")):
+                if "__pycache__" in path.parts:
+                    continue
+                rel = str(path.relative_to(ROOT)).replace("\\", "/")
+                tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+                for scope_name, scope_nodes in self._iter_scopes(tree):
+                    key = f"{rel}:{scope_name}"
+                    if key in allowed:
+                        continue
+                    for node in scope_nodes:
+                        if (isinstance(node, ast.Name) and node.id in ("DETACHED_PROCESS", "_DETACHED_PROCESS")) or (
+                            isinstance(node, ast.Attribute) and node.attr in ("DETACHED_PROCESS", "_DETACHED_PROCESS")
+                        ):
+                            violations.append(f"{rel}:{getattr(node, 'lineno', '?')} {scope_name}()")
+        self.assertEqual(
+            violations,
+            [],
+            "Forbidden DETACHED_PROCESS references found:\n  " + "\n  ".join(violations),
+        )
+
+    @staticmethod
+    def _iter_scopes(tree):
+        module_nodes = []
+        for stmt in tree.body:
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                yield stmt.name, list(ast.walk(stmt))
+            elif isinstance(stmt, ast.ClassDef):
+                for item in stmt.body:
+                    if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        yield f"{stmt.name}.{item.name}", list(ast.walk(item))
+                    else:
+                        module_nodes.extend(ast.walk(item))
+            else:
+                module_nodes.extend(ast.walk(stmt))
+        yield "<module>", module_nodes
+
+    def test_server_detached_flags_never_uses_detached_process_on_windows(self):
+        with mock.patch.object(os, "name", "nt"):
+            flags = _server._detached_flags()
+        self.assertTrue(flags & CREATE_NO_WINDOW, "server._detached_flags() missing CREATE_NO_WINDOW")
+        self.assertTrue(flags & CREATE_NEW_PROCESS_GROUP)
+        self.assertFalse(flags & DETACHED_PROCESS, "server._detached_flags() must not set DETACHED_PROCESS")
 
     def test_no_detached_process_in_restart_and_spawn(self):
         # CREATE_NO_WINDOW must never be combined with DETACHED_PROCESS:
@@ -559,6 +675,152 @@ class TestMemoryStoreAndPulseNoFlash(unittest.TestCase):
         self.assertNotIn("creationflags", run.call_args.kwargs)
 
 
+class TestScriptsAndProvidersNoFlash(unittest.TestCase):
+    def _load_script_module(self, rel_path, mod_name):
+        spec = importlib.util.spec_from_file_location(mod_name, ROOT / rel_path)
+        self.assertIsNotNone(spec, rel_path)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[mod_name] = mod
+        self.addCleanup(sys.modules.pop, mod_name, None)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_providers_win_no_flash_helper_windows_and_posix(self):
+        with mock.patch.object(os, "name", "nt"):
+            kw = _providers.win_no_flash_subprocess_kwargs(
+                extra_flags=CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS
+            )
+        flags = kw.get("creationflags", 0)
+        self.assertTrue(flags & CREATE_NO_WINDOW)
+        self.assertTrue(flags & CREATE_NEW_PROCESS_GROUP)
+        self.assertFalse(flags & DETACHED_PROCESS)
+        if hasattr(subprocess, "STARTUPINFO") and hasattr(subprocess, "STARTF_USESHOWWINDOW"):
+            si = kw.get("startupinfo")
+            self.assertIsNotNone(si)
+            self.assertTrue(si.dwFlags & subprocess.STARTF_USESHOWWINDOW)
+            self.assertEqual(si.wShowWindow, getattr(subprocess, "SW_HIDE", 0))
+
+        with mock.patch.object(os, "name", "posix"):
+            self.assertEqual(_providers.win_no_flash_subprocess_kwargs(), {})
+
+    def test_scripts_update_git_windows_and_posix(self):
+        mod = self._load_script_module("scripts/update.py", "_test_update_noflash")
+        with mock.patch.object(os, "name", "nt"), mock.patch.object(subprocess, "run") as run:
+            run.return_value = mock.Mock(returncode=0, stdout="ok", stderr="")
+            rc, out, _ = mod._git(["status"])
+        self.assertEqual((rc, out), (0, "ok"))
+        self.assertEqual(run.call_args.kwargs.get("creationflags"), CREATE_NO_WINDOW)
+
+        with mock.patch.object(os, "name", "posix"), mock.patch.object(subprocess, "run") as run:
+            run.return_value = mock.Mock(returncode=0, stdout="ok", stderr="")
+            mod._git(["status"])
+        self.assertNotIn("creationflags", run.call_args.kwargs)
+
+    def test_scripts_sync_skills_windows_and_posix(self):
+        mod = self._load_script_module("scripts/sync-skills.py", "_test_sync_skills_noflash")
+        with tempfile.TemporaryDirectory(prefix="noflash-sync-") as td:
+            repo = pathlib.Path(td) / "repo"
+            repo.mkdir()
+            (repo / ".git").write_text("gitdir: ../real/.git/worktrees/repo\n", encoding="utf-8")
+            real_path_cls = type(repo)
+            with mock.patch.object(mod, "Path", real_path_cls), \
+                    mock.patch.object(os, "name", "nt"), \
+                    mock.patch.object(subprocess, "run") as run:
+                run.return_value = mock.Mock(returncode=0, stdout=str(repo / ".git") + "\n", stderr="")
+                mod.resolve_canonical_repo_root(repo)
+            self.assertEqual(run.call_args.kwargs.get("creationflags"), CREATE_NO_WINDOW)
+
+            with mock.patch.object(mod, "Path", real_path_cls), \
+                    mock.patch.object(os, "name", "posix"), \
+                    mock.patch.object(subprocess, "run") as run:
+                run.return_value = mock.Mock(returncode=0, stdout=str(repo / ".git") + "\n", stderr="")
+                mod.resolve_canonical_repo_root(repo)
+            self.assertNotIn("creationflags", run.call_args.kwargs)
+
+    def test_scripts_codeexec_run_windows_and_posix(self):
+        mod = self._load_script_module("scripts/codeexec/__init__.py", "_test_codeexec_noflash")
+        with mock.patch.object(os, "name", "nt"), mock.patch.object(subprocess, "run") as run:
+            run.return_value = mock.Mock(returncode=0, stdout="ok", stderr="")
+            mod.run(["git", "status"])
+        self.assertEqual(run.call_args.kwargs.get("creationflags"), CREATE_NO_WINDOW)
+
+        with mock.patch.object(os, "name", "posix"), mock.patch.object(subprocess, "run") as run:
+            run.return_value = mock.Mock(returncode=0, stdout="ok", stderr="")
+            mod.run(["git", "status"])
+        self.assertNotIn("creationflags", run.call_args.kwargs)
+
+    def test_scripts_retro_audit_windows_and_posix(self):
+        mod = self._load_script_module("scripts/retro-audit.py", "_test_retro_audit_noflash")
+        with tempfile.TemporaryDirectory(prefix="noflash-retro-") as td:
+            repo = pathlib.Path(td) / "wt"
+            repo.mkdir()
+            (repo / ".git").write_text("gitdir: ../real/.git/worktrees/wt\n", encoding="utf-8")
+            real_path_cls = type(repo)
+            with mock.patch.object(mod.pathlib, "Path", real_path_cls), \
+                    mock.patch.object(os, "name", "nt"), \
+                    mock.patch.object(subprocess, "run") as run:
+                run.return_value = mock.Mock(returncode=0, stdout=str(repo / ".git") + "\n", stderr="")
+                mod._resolve_default_runs_dir(repo)
+            self.assertEqual(run.call_args.kwargs.get("creationflags"), CREATE_NO_WINDOW)
+
+            with mock.patch.object(mod.pathlib, "Path", real_path_cls), \
+                    mock.patch.object(os, "name", "posix"), \
+                    mock.patch.object(subprocess, "run") as run:
+                run.return_value = mock.Mock(returncode=0, stdout=str(repo / ".git") + "\n", stderr="")
+                mod._resolve_default_runs_dir(repo)
+            self.assertNotIn("creationflags", run.call_args.kwargs)
+
+    def test_scripts_publish_wiki_windows_and_posix(self):
+        mod = self._load_script_module("scripts/publish-wiki.py", "_test_publish_wiki_noflash")
+        with mock.patch.object(os, "name", "nt"), mock.patch.object(subprocess, "run") as run:
+            run.return_value = mock.Mock(returncode=0, stdout="https://github.com/org/repo.git\n", stderr="")
+            url = mod.derive_wiki_url(ROOT)
+            mod.run_git(ROOT, "status")
+        self.assertEqual(url, "https://github.com/org/repo.wiki.git")
+        self.assertEqual(run.call_count, 2)
+        for call in run.call_args_list:
+            self.assertEqual(call.kwargs.get("creationflags"), CREATE_NO_WINDOW)
+
+        with mock.patch.object(os, "name", "posix"), mock.patch.object(subprocess, "run") as run:
+            run.return_value = mock.Mock(returncode=0, stdout="https://github.com/org/repo.git\n", stderr="")
+            mod.derive_wiki_url(ROOT)
+            mod.run_git(ROOT, "status")
+        for call in run.call_args_list:
+            self.assertNotIn("creationflags", call.kwargs)
+
+    def test_scripts_release_windows_and_posix(self):
+        mod = self._load_script_module("scripts/release.py", "_test_release_noflash")
+        with mock.patch.object(os, "name", "nt"), mock.patch.object(subprocess, "run") as run:
+            run.return_value = mock.Mock(returncode=0, stdout="deadbeef\n", stderr="")
+            self.assertEqual(mod.get_head_sha(ROOT), "deadbeef")
+            mod._git(["status"])
+        self.assertEqual(run.call_count, 2)
+        for call in run.call_args_list:
+            self.assertEqual(call.kwargs.get("creationflags"), CREATE_NO_WINDOW)
+
+        with mock.patch.object(os, "name", "posix"), mock.patch.object(subprocess, "run") as run:
+            run.return_value = mock.Mock(returncode=0, stdout="deadbeef\n", stderr="")
+            mod.get_head_sha(ROOT)
+            mod._git(["status"])
+        for call in run.call_args_list:
+            self.assertNotIn("creationflags", call.kwargs)
+
+    def test_scripts_benchmark_windows_and_posix(self):
+        mod = self._load_script_module("scripts/benchmark.py", "_test_benchmark_noflash")
+        with mock.patch.object(os, "name", "nt"), mock.patch.object(subprocess, "run") as run:
+            run.return_value = mock.Mock(returncode=0, stdout="deadbeef\n", stderr="")
+            mod.git_metadata(ROOT)
+        self.assertTrue(run.called)
+        for call in run.call_args_list:
+            self.assertEqual(call.kwargs.get("creationflags"), CREATE_NO_WINDOW)
+
+        with mock.patch.object(os, "name", "posix"), mock.patch.object(subprocess, "run") as run:
+            run.return_value = mock.Mock(returncode=0, stdout="deadbeef\n", stderr="")
+            mod.git_metadata(ROOT)
+        for call in run.call_args_list:
+            self.assertNotIn("creationflags", call.kwargs)
+
+
 # ---------------------------------------------------------------------------
 # 3. Go source guards
 # ---------------------------------------------------------------------------
@@ -572,6 +834,8 @@ class TestGoNoFlashGuards(unittest.TestCase):
         win = win_path.read_text(encoding="utf-8")
         self.assertIn("//go:build windows", win)
         self.assertIn("CreateNoWindow = 0x08000000", win)
+        self.assertIn("DetachedProcess = 0x00000008", win)
+        self.assertIn("&^= DetachedProcess", win)
         self.assertIn("func HideWindow(cmd *exec.Cmd)", win)
         other = other_path.read_text(encoding="utf-8")
         self.assertIn("//go:build !windows", other)
@@ -579,15 +843,33 @@ class TestGoNoFlashGuards(unittest.TestCase):
     def test_den_detach_cmd_has_no_detached_process(self):
         text = (GO_INTERNAL / "den" / "proc_windows.go").read_text(encoding="utf-8")
         self.assertNotIn("detachedProcess", text)
-        self.assertIn("createNewProcessGroup | createNoWindow", text)
+        self.assertIn("procutil.HideWindow(cmd)", text)
 
-    def test_console_paths_hide_window(self):
-        for rel in ("runner/runner.go", "doctor/doctor.go", "hardware/hardware.go",
-                    "updater/updater.go", "cli/harness.go", "den/proc_windows.go"):
-            path = GO_INTERNAL / rel
-            self.assertTrue(path.is_file(), rel)
-            self.assertIn("procutil.HideWindow(", path.read_text(encoding="utf-8"),
-                          "%s must hide its console windows" % rel)
+    def test_all_go_internal_exec_files_hide_window(self):
+        exec_re = re.compile(r"\bexec\.Command(?:Context)?\s*\(")
+        go_files = sorted(
+            p for p in GO_INTERNAL.rglob("*.go")
+            if not p.name.endswith("_test.go")
+            and not p.name.endswith("_unix.go")
+            and not p.name.endswith("_other.go")
+        )
+        self.assertTrue(go_files, "no Go source files found under packages/howl/internal")
+        missing = []
+        checked = 0
+        for path in go_files:
+            text = path.read_text(encoding="utf-8")
+            if not exec_re.search(text):
+                continue
+            checked += 1
+            rel = str(path.relative_to(GO_INTERNAL)).replace("\\", "/")
+            if "procutil.HideWindow(" not in text and "detachCmd(" not in text:
+                missing.append(rel)
+        self.assertGreaterEqual(checked, 9, "expected at least 9 Go files using exec.Command")
+        self.assertEqual(
+            missing,
+            [],
+            "Go files calling exec.Command without procutil.HideWindow/detachCmd: %s" % missing,
+        )
 
 
 if __name__ == "__main__":

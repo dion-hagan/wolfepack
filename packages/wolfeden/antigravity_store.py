@@ -21,6 +21,7 @@ ANTIGRAVITY_BRAIN_DIR = pathlib.Path.home() / ".gemini" / "antigravity" / "brain
 ANTIGRAVITY_CLI_BRAIN_DIR = pathlib.Path.home() / ".gemini" / "antigravity-cli" / "brain"
 _CONV_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{4,120}$")
 RUNNING_RECENT_SECONDS = 15.0
+RUNNING_STALE_SECONDS = 300.0
 DEFAULT_CONTEXT_WINDOW = 1_000_000
 
 _CACHE_LOCK = threading.Lock()
@@ -877,8 +878,12 @@ def _build_session_dict(summary, stat, parent_conv_id=None, role_hint="", now_ts
     model = summary["model"] or "antigravity-pro"
     label = summary["label"] or conv_id[:12]
     now = time.time() if now_ts is None else now_ts
-    last_status = summary["last_status"]
-    is_running = (last_status not in _DONE_STATUSES) or ((now - stat.st_mtime) <= RUNNING_RECENT_SECONDS)
+    last_status = str(summary["last_status"] or "").strip().upper()
+    mtime_age = max(0.0, now - stat.st_mtime)
+    is_running = (
+        (mtime_age <= RUNNING_RECENT_SECONDS)
+        or (last_status not in _DONE_STATUSES and mtime_age <= RUNNING_STALE_SECONDS)
+    )
 
     started_at = summary["started_at"] or _epoch_iso(stat.st_ctime)
     updated_at = summary["updated_at"] or _epoch_iso(stat.st_mtime)

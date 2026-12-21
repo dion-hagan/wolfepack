@@ -8,6 +8,20 @@ Most AI write-ups show a cherry-picked screenshot and hide the messy engineering
 
 ---
 
+## Engineering Case Studies & Benchmarks
+
+### 14 · [Benchmarked in an Afternoon: Local Model Upgrades in WolfeDen (Mistral 5 Nano vs. Qwen4)](Benchmarked-in-an-Afternoon-Local-Model-Upgrades-in-WolfeDen)
+*Local GPU & Benchmarks · 6 min read*
+
+What happens when you drop a brand-new `95.2B` (`55.15 GiB`) challenger into a single `32 GiB` RTX 5090 workbench via Basalt's `version: 2` hot-swap router? A three-layer head-to-head against `Qwen4-35B-A3B` (**`6/6` at `13.7s` median vs. `4/6` at `143.9s`**, a **`71.8×`** cold-prefill gap, and **`9.4×`** 2-slot parallel lead), a silent proxy detour caught live in router logs, and four shipped upgrades that make future local model swaps genuinely one-click.
+
+### 15 · [Measuring the Whole Machine: A Three-Layer Verification Suite](Measuring-the-Whole-Machine-A-Three-Layer-Verification-Suite)
+*Verification & Harness Engineering · 5 min read*
+
+Single-agent benchmarks test an engine on a dyno while ignoring the steering, brakes, and crew. How we built a **Three-Layer Whole-Harness Verification Suite** — pairing **Harbor `0.30.0`** multi-model A/B lift (`5/5` on Terminal-Bench 2.1 at `$0.00`, `4/5` on a FrontierHarness v1.1 slice with `93.8%` prompt caching, and **67% fewer tokens / 2.8x faster** local A/B runs) with five live multi-agent orchestration scenarios and nine zero-token red-team & skill proofs — and why watching its maiden run **fail the gate (`8/12`)** was the best catch of the week.
+
+---
+
 ## Vision & Philosophy
 
 ### 10 · [Leading the Pack: Why Multi-Agent AI Needs a Command Post, Not Another Chat Box](Leading-the-Pack-—-Why-Multi‐Agent-AI-Needs-a-Command-Post,-Not-Another-Chat-Box)

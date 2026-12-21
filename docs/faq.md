@@ -23,14 +23,24 @@
 ## 2. Speed, Local GPU & Performance
 
 ### "Why did my local RTX 5090 Pups suddenly crawl to a halt?"
-- **Quick fix:** Check how many local Basalt Pups are running simultaneously and drop your **Local Pup Cap** back to **4** in **Usage → Fleet Policy / What-If Playground**. Let overflow tasks spill to OpenRouter (`qwen4` / `deepseek` / `glm`).
+- **Quick fix:** Check how many local Basalt Pups are running simultaneously and drop your **Local Pup Cap** back to **4** in **Command → Performance → GPU / Basalt Concurrency & What-If Playground**. Let overflow tasks spill to OpenRouter (`qwen4` / `deepseek` / `glm`).
 - **Why this happens:** **Slot 2 KV Thrash** (see [Glossary: KV Thrash Risk](glossary.md#kv-thrash-risk-slot-2-kv-thrash--basalt_kv_thrash)). More than 4 concurrent Pups on a 32 GB GPU fight over the same KV-cache VRAM pool, evicting each other's context and forcing constant prompt re-reads across *all* workers.
-- **How to avoid it next time:** Keep `allow_unsafe_basalt_cap` **off** and configure a low-cost OpenRouter spillover chain (`qwen4 → deepseek → glm`, ~$0.03/task) for bursts above 4 parallel workers.
+- **How to avoid it next time:** Keep `allow_unsafe_basalt_cap` **off** and configure a low-cost OpenRouter spillover chain (`qwen4 → deepseek → glm`, ~$0.03/task) for bursts above 4 parallel workers. If you need more than 4 concurrent local Pups at all, switch engine presets instead (next question).
+
+### "When should I switch between Quality (Basalt) and Performance (vLLM), and why did a big task skip vLLM?"
+- **Quick fix:** Use the segmented **Quality (Basalt) | Performance (vLLM)** toggle in the **Tasks & Beads Cockpit** (or **Command → Performance → GPU / Basalt Concurrency**). Stay on **Quality** for deep-context work; switch to **Performance** when you want raw concurrency.
+- **Why this happens:** One 32 GB card, two mutually exclusive presets. **Quality (Basalt)** (`local-basalt`, `:8085`) gives you **256k** context at a **4-slot** safe cap with **2B+1R** recommended. **Performance (vLLM)** (`local-vllm`, `:8100`, container `packrun-vllm`) trades context for throughput: **64k** context, continuous batching (`--max-num-seqs 8`) and **5–6 concurrent Pups**. A task whose prompt + file context is estimated over the **48k context guardrail** is deliberately routed away from vLLM — it spills down `helium → qwen4 → deepseek → glm` (or advises switching back to Quality) instead of crashing into the 64k ceiling mid-run.
+- **How to avoid it next time:** Let the swap be graceful. The toggle **drains** active local Pups (`Draining → …`) before stopping Basalt, verifies ≥ 26 GiB free VRAM, starts vLLM and probes `:8100/v1/models` (`Swapping → …`), then **auto-rolls back** if the target engine fails to come up. For genuinely oversized briefs, narrow the file scope or switch back to Quality (256k) rather than nudging a task up to `47k`.
 
 ### "Why does a long chat thread start getting slow or forgetful?"
 - **Quick fix:** Click **Compact & Handoff to Fresh Thread** (or let **Auto-Rotate** trigger) once context crosses **50–60%**, or use `/clear` when reassigning an idle Beta to a new task.
 - **Why this happens:** Every turn sends the accumulated conversation through prefill, raising TTFT and diluting model attention. WolfeDen's sweet spot is **45–55% context**; auto-rotation rotates automatically after `2` compactions or `12` child runs.
 - **How to avoid it next time:** Keep Auto-Rotation enabled in Settings and use **Recall** (Memory tab / `/recall`) when you need facts from an older shift.
+
+### "Where do I see which agents are currently running vs. my spend and quotas?"
+- **Quick fix:** Open **Command → Performance** for the fleet: the **Live Agent Activity Tree** (`Running / Active / Idle / Blocked` pills with click-to-jump), the **Active Agent Threads** KPI, **GPU / Basalt Concurrency & Epic Pacing** (engine preset toggle + What-If Simulator), **Fleet Scaling & KV Thrash Telemetry**, and **Pack Performance & Health**. Open **Command → Usage** for the money: the Actual Claude API Overage hero, Live Provider Quotas, Spend/Weekly/Cache KPIs, Claude Cloud API Savings, the Daily Overage vs. Offload Savings trend, Token Offload Split, and the Model Spend table.
+- **Why this happens:** WolfeDen split the old combined Usage view into two focused pages. **Performance** answers "what is my fleet doing right now?" and **Usage** answers "what is it costing me?"—so live agent and GPU telemetry no longer bury spend numbers, and spend no longer buries telemetry. Command nav order is now **Tasks → Performance → Usage → Cron → Memory → Projects**.
+- **How to avoid it next time:** Start at **Performance** when work feels slow or stuck (activity tree, KV thrash charts, pack comparisons); start at **Usage** before touching budgets or thresholds (quotas, overage, savings, Model Spend table).
 
 ---
 
@@ -43,10 +53,25 @@
 - **Why this happens:** Two common causes: (a) **Low-Spend Mode** can remain latched after an earlier pack hit its limit even after you switch to a fresh pack with plenty of runway; (b) a standby provider (like a parked Claude subscription) may display an older OAuth snapshot until it resets.
 - **How to avoid it next time:** Keep **Auto-enable Low-Spend Mode** set to trigger only when *both* the active pack and failover packs hit their limit, and review your **Runway** (`days to 100%` vs `days to reset`) on the Usage tab before changing thresholds.
 
+### "Why did Low-Spend Mode stay on Basalt (with a Docker notice) instead of switching to vLLM?"
+- **Quick fix:** Nothing is broken — Low-Spend Mode still engaged. Start **Docker Desktop** (or bring the `packrun-vllm` container up) and re-run the swap; until then your `$0` backlog runs on Quality (Basalt) exactly as before.
+- **Why this happens:** **Auto-switch to vLLM in Low-Spend Mode** (`low_spend_auto_vllm`) is **ON** by default, so engaging Low-Spend normally drains Quality (Basalt) and swaps to Performance (vLLM) to put 5–6 concurrent `$0` Pups on the backlog. The engine swap is skipped **gracefully** when Docker or `packrun-vllm` is offline, because blocking the throttle on a GPU restart would defeat the point of Low-Spend Mode. You get a visible notice instead of a stall.
+- **How to avoid it next time:** If you never want the automatic engine shift, turn **Auto-switch to vLLM in Low-Spend Mode** off in **Settings → 6. Quota & Low-Spend** (`low_spend_auto_vllm`). Setting Docker Desktop to start with Windows makes the coupling reliable.
+
 ### "Why did a paid API fallback warning pop up when I thought I was using plan credits?"
 - **Quick fix:** Open **Settings → 4. Routing & Fallback** and inspect **When Native CLI (Plan Credits) Unavailable**. Switch it to pause/failover to another subscription pack instead of falling back to pay-as-you-go API if you want strict `$0` overage.
 - **Why this happens:** When your primary CLI hits a rate limit or auth expiry, WolfeDen warns you before routing onto a metered API key so you never get surprised by API charges.
 - **How to avoid it next time:** Configure a priority chain in **Settings → 3. Packs & Failover** (e.g., `#1 Neon → #2 Claude → #3 Local Qwen4`) with automatic failover at `90–95%`.
+
+### "How do Fleet Planner recommendations decide between Dispatch Now, Queue Until Quota Reset, and Local-Basalt Queue?"
+- **Quick fix:** Open **Command → Performance → What-If Fleet Playground** to inspect the live quote pill and guardrails: **Dispatch Now** means quota and seats have headroom, **Queue Until Quota Reset** cites the active pack's real `days_to_reset`, and **Local-Basalt Queue** means local GPU slots are full and waiting for `$0` Basalt capacity.
+- **Why this happens:** Fleet Planner forecasts directly from live pack burn telemetry (`%/day` vs `days_to_reset`), active seat counts, and the 2B/2R local-Basalt cap (including queueing large `epic`/`initiative` batches when quota headroom is tight) rather than a synthetic time-of-day discount.
+- **How to avoid it next time:** Trim concurrent Betas or route excess Builders through the `$0` local-Basalt queue whenever `Days to 100% < Days to Reset`.
+
+### "Why does my Cron watcher show `Clean (0 tokens)` (or `skipped_zero_token`), and how can I see what actually ran?"
+- **Quick fix:** Click any run row on the schedule card in the **Cron** tab to open the **Cron Run Log** modal. It shows the exact pre-flight command (`check_cmd`), exit code, scrollable stdout/stderr (with a **Copy** button), duration, any action output or rendered prompt, and an **`Open Thread →`** jump button when a run spawned or updated a thread. Click **`Show all runs (N)`** to expand up to 25 retained runs.
+- **Why this happens:** Zero-token watchers execute your local `check_cmd` first and skip waking an LLM whenever the check reports clean (`skipped_zero_token`), so you spend **0 tokens** while still verifying your repo or service on schedule.
+- **How to avoid it next time:** Nothing is broken—`Clean (0 tokens)` means your watcher checked and found no issues. If you want to verify a watcher's trigger path, click **Run Now** and inspect the Run Log modal to confirm `check_cmd` and `trigger_on` (`nonzero`, `output`, or `always`) match what your script emits.
 
 ---
 
@@ -61,6 +86,11 @@
 - **Quick fix:** Let the Den Lead route the request through that project's **Lead Alpha** via `#<project-slug>` **Bridge Inbox** (or **Direct Dispatch** if urgent).
 - **Why this happens:** **Project Sovereignty** prevents two bosses from giving conflicting orders to the same project's Betas and Pups. When a project has a live Lead Alpha Seat, the Den Lead steers through that Alpha rather than reaching around them.
 - **How to avoid it next time:** Always coordinate cross-project work through `#project` Bridge memos; reserve direct wakes for projects that currently have no live Lead Alpha.
+
+### "Why did Den Lead get `403 human_approval_required` when trying to switch between Basalt and vLLM?"
+- **Quick fix:** That is the intended default, not a bug. Den Lead should emit an allowlisted **action-card** targeting `POST /api/fleet/engine-mode`; you approve it in the banner and the swap runs under your authority.
+- **Why this happens:** Swapping the local GPU engine is a **Tier-3 Hard Wall**. It stops a running inference server, takes an exclusive `swap_hold` on the 32 GB card so both engines never load at once, drains live Pups, and can roll back. `allow_den_lead_engine_switch` in `/api/fleet/policy` defaults to **OFF**, so `/api/fleet/engine-mode` rejects every non-Human caller — Den Lead included.
+- **How to avoid it next time:** If you genuinely want the Den to change engine presets on its own, turn **Allow Den Lead Autonomous Engine Switching** ON in Settings (a Tier-3 CEO opt-in). With it ON, Den Lead may swap directly at Tier-2; with it OFF, the action-card path is the only route. Note that **Release Stuck Hold** recovery stays Human-only either way.
 
 ### "Why did a Pup stop early with a warm amber `Blocked` badge?"
 - **Quick fix:** Open the Pup's `STATUS: BLOCKED` summary, answer its 1–2 concrete questions, and resume it **in place** (`howl run --resume <session_id> --run-id <run_id>`)—or let its parent Beta handle it.
@@ -79,6 +109,26 @@
 ### "Why did my Beta thread archive and open a new one when I gave it work in another branch?"
 - **Quick fix:** Nothing was lost! Look for the fresh `0%`-context shift under the same Beta name—its previous transcript is safely archived and searchable in **Memory → Recall**.
 - **Why this happens:** WolfeDen reuses idle named Betas across git worktrees via `/clear` with `cwd`, automatically archiving the completed shift and its finished Pups so the sidebar stays clean and the new branch starts with fresh context.
+
+### "How do I save and reuse a Tasks filter/sort/group combination (like P0 grouped by Initiative)?"
+- **Quick fix:** On the **Tasks** tab, configure your desired layout, priority/pack/agent/initiative filters, search, sort order, and **Group by Initiative** toggle, then click **`+ Save View`** in the **Views** strip, enter a name (e.g., `P0 - Initiative`), choose **Project** or **Global** scope, and click **Save View**.
+- **Why this happens:** Re-applying multi-control filters after every reload or tab switch wastes time. Saved Views persist to `~/.wolfepack/beads-saved-views.json` via `/api/beads/views`, remember your active view per project across reloads, and show a **`Modified`** badge + one-click **`Update View`** button whenever you tweak filters on an active view.
+- **How to avoid it next time:** Use **Project** scope for project-specific initiative views and **Global** scope for portfolio-wide views (such as `P0 - Initiative`) you want available across every project. Use the inline edit (`✎`) and delete (`×`) buttons on any view pill to rename or clean up views without leaving the board.
+
+### "Why are routine Pulse, Beta, Bridge, or Bead status HTML cards missing from my Visual Output Inbox?"
+- **Quick fix:** Click **Show routine status** in the **Visual Output Inbox** sidebar (next to the **Curated** badge) — or pass `?include_all=1` to `/api/inbox/outputs` / `/api/inbox/artifacts` — to reveal filtered-out cards. Filtered-out cards show a `Status` pill in the list and `Routine status` in the viewer, while unread badges and peek strips stay curated.
+- **Why this happens:** The Visual Output Inbox defaults to a **curated** high-signal feed so user-requested deliverables, mockups, specs, audits, and action-required cards aren't buried under routine status rollups.
+- **How to avoid it next time:** Agents can explicitly opt a card **in** with `<!-- inbox:include -->`, `data-inbox="include"`, or fence info tags (`html inbox`, `html mockup`, `html design`, `html summary`, `html audit`, `html decision`), or opt it **out** with `<!-- inbox:exclude -->`, `data-inbox="exclude"`, or fence info tags (`html status`, `html no-inbox`, `html bead`).
+
+### "Why did an [Auto-Recovered] Bead suddenly appear in my Tasks board?"
+- **Quick fix:** Open the Bead, read its drop cause and the linked Bridge memo or source thread, confirm the work is still wanted, attach it to the right Initiative epic (`PATCH /api/beads/<id>` with `{"parent": "<epic-id>"}`), then either execute it or close it with a reason (duplicate / no longer needed).
+- **Why this happens:** The built-in **Task Recovery Watchdog** (`builtin-task-recovery`) swept Bridge logs, the commitment ledger, and shift-rotation state and found a request, decision card, or commitment that was never Bead-ed. After the grace window (`min_drop_age_minutes`, default `15`) it files an idempotent `[Auto-Recovered]` Bead so the work is not lost to a compaction or shift rotation.
+- **How to avoid it next time:** Bead committed work before your thread rotates. If a card keeps coming back with a wrong or stale owner, raise `min_drop_age_minutes` (or disable `auto_file_beads`) under `PATCH /api/task-recovery/config`. Never delete the Bead's `[recovery-key:<fingerprint>]` marker while it is open — it is what stops the next scan filing a duplicate.
+
+### "How do I check if any Bridge memos or cards were dropped across a compaction or shift rotation?"
+- **Quick fix:** Open the **Zero-Drop Health KPI** pill in the Pack Health Cockpit or the Tasks page to open the **Drop Recovery Audit Drawer**, `GET /api/task-recovery/status`, or run `python <wolfepack-path>/scripts/task-recovery-audit.py --limit 50`. A healthy pack reads `dropped_24h: 0` and `recovery_rate_pct: 100.0`. To see what a sweep *would* do without writing anything, add `--scan` (or `POST /api/task-recovery/scan` with `{"dry_run": true}`).
+- **Why this happens:** Compaction and rotation are invisible failure modes — a thread can rotate with an un-beaded commitment and nothing errors. The watchdog reconciles Bridge replies and resurfaced cards against the drops ledger, so both the audit drawer and the CLI report what was at risk, per shift, with recovery latency.
+- **How to avoid it next time:** Check the KPI before an Alpha goes idle or hands off a shift, and keep `GET /api/cockpit/health`'s `task_recovery` / `task_drops` counters in your drain pass. Every scan is zero-token, so there is no cost reason to skip the check.
 
 ---
 

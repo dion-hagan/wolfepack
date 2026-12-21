@@ -135,6 +135,7 @@ Example:
 | `POST` | `/api/projects/<id>/bridge/dispatch` | Dispatch Bridge |
 | `POST` | `/api/projects/<id>/failover` | Project Failover |
 | `POST` | `/api/fleet/apply` | Apply Fleet Policy — requires `confirm: true` (or `dry_run: true`) in `body` |
+| `POST` | `/api/fleet/engine-mode` | Switch Local GPU Engine — requires `mode: "quality"\|"performance"` in `body` (rejects `action`/`release_hold`, `restart_active_engine`/`force`, and timeout overrides) |
 
 External URLs (`http://`, `https://`, `//host`, any `scheme:`), paths outside `/api/...`, query strings/fragments/whitespace/control characters, and `..` or percent-encoded traversal (`%2e`, `%2f`, `%5c`, `%00`) are **strictly rejected** — the click shows an inline error, no fetch fires, and the buttons stay enabled. Un-allowlisted `/api/...` paths are rejected the same way, leaving all options enabled so the user can choose another option or dismiss.
 
@@ -174,19 +175,29 @@ Rules:
   `Intl.DateTimeFormat` with `timeZoneName: 'short'`, e.g.
   `new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZoneName: 'short' }).format(new Date(isoUtc))`.
 
+### Visual Output Inbox filtering & markers (`wp-e3l.19`)
+
+WolfeDen's **Visual Output Inbox** curates HTML and SVG cards by default so the unread queue stays high-signal:
+
+- **Shown by default (curated):** user-requested deliverables, mockups, design specs, audits, visuals, and action-required cards.
+- **Hidden by default:** routine Pulse, Beta, Bridge, and Bead status rollups.
+- **Explicit opt-in markers:** add `<!-- inbox:include -->` or `data-inbox="include"` inside the card, or use a fence info tag such as `html inbox`, `html mockup`, `html design`, `html summary`, `html audit`, or `html decision`.
+- **Explicit opt-out markers:** add `<!-- inbox:exclude -->` or `data-inbox="exclude"` inside the card, or use a fence info tag such as `html status`, `html no-inbox`, or `html bead`.
+- **Escape hatch:** toggle **Show routine status** in the Visual Output Inbox sidebar (or query `GET /api/inbox/outputs?include_all=1` / `/api/inbox/artifacts?include_all=1`) to inspect hidden routine cards. Unread badges and peek strips remain strictly curated even when `include_all=1` is enabled.
+
 ## 4. Fleet capacity, Sara quotes & Basalt guardrails (`/api/fleet/*`)
 
 | Route | Purpose |
 | --- | --- |
 | `GET /api/fleet/snapshot[?project_id=<id>]` | Live active seats, Betas, Basalt GPU slots (`basalt_slot_cap`), Pack quota, and project backlog summary |
 | `GET /api/fleet/pace[?betas=1..12]` | Burn-rate and quota pace projection across Packs |
-| `GET /api/fleet/policy` | Current fleet policy: `basalt_pup_cap`, `max_basalt_builders`, `max_basalt_reviewers`, `max_total_active_agents`, `builder_spillover_policy`, `allow_openrouter_spillover`, `spillover_model`, `spillover_chain`, `target_beta_cap`, `max_total_seats`, `max_pups_per_beta`, `off_peak_discount_factor`, `tight_headroom_ratio` |
+| `GET /api/fleet/policy` | Current fleet policy: `basalt_pup_cap`, `max_basalt_builders`, `max_basalt_reviewers`, `max_total_active_agents`, `builder_spillover_policy`, `allow_openrouter_spillover`, `spillover_model`, `spillover_chain`, `target_beta_cap`, `max_total_seats`, `max_pups_per_beta`, `tight_headroom_ratio` |
 | `POST /api/fleet/simulate` | Pure read-only what-if simulation (zero disk writes) |
 | `GET` / `POST /api/fleet/quote` | Stateless read-only cost & capacity quote (below) |
 | `GET /api/fleet/audit[?limit=1..200]` | Immutable JSONL audit trail of human-confirmed applies |
 | `PATCH /api/fleet/policy` / `POST /api/fleet/apply` | **Tier-3 Human/CEO only** — agents receive `403 human_approval_required` |
 
-**Sara quote (`fleet_quote.v1`).** `GET` or `POST /api/fleet/quote` returns a stateless read-only quote for Den Lead Sara, Alphas, and Humans. Request keys: `work_size`, `bead_count`, `est_pups`, `target_project`, `pack_id`, `priority`, `off_peak_eligible`, `proposed_policy_patch`, `ttl_seconds` (unknown keys are rejected). The response carries `schema_version: "fleet_quote.v1"`, `quote_id`, `quote_hash`, `policy_fingerprint`, `ttl_seconds` (default `900`), `expires_at`, `recommended_action`, `rationale`, `projected_eta_hours`, `projected_cost_usd`, `projected_quota_delta_pct`, `worker_split`, `before_vs_after`, `warnings`, `guardrails`, `sara_brief`, `dispatch_card`, and `snapshot_summary`.
+**Sara quote (`fleet_quote.v1`).** `GET` or `POST /api/fleet/quote` returns a stateless read-only quote for Den Lead Sara, Alphas, and Humans. Request keys: `work_size`, `bead_count`, `est_pups`, `target_project`, `pack_id`, `priority`, `proposed_policy_patch`, `ttl_seconds` (unknown keys are rejected; deprecated `off_peak_eligible` / `off_peak` / `off_peak_discount_factor` inputs remain type-validated for backwards compatibility and ignored with zero synthetic discount). The response carries `schema_version: "fleet_quote.v1"`, `quote_id`, `quote_hash`, `policy_fingerprint`, `ttl_seconds` (default `900`), `expires_at`, `recommended_action` (`"dispatch"` or `"queue"`), `recommended_action_label`, `queue_strategy`, `days_to_reset`, `rationale`, `projected_eta_hours`, `projected_cost_usd`, `projected_quota_delta_pct`, `worker_split`, `before_vs_after`, `warnings`, `guardrails`, `sara_brief`, `dispatch_card`, and `snapshot_summary`.
 
 **Basalt 2B/2R split (`<= 4` combined cap), 10-agent ceiling & tiered Reviewer routing.**
 
@@ -216,11 +227,11 @@ WolfeDen automatically highlights Bead IDs (`wp-88t`, `wp-4yc.2`, `bd-123`, `pro
 - **Click** (or `Enter`/`Space`) pins it; the stage's **Open Show Page** button jumps directly to `#bead=<id>` (`#beadShowView`).
 - References inside fenced code blocks, multi-token inline code spans, HTML tags, link tokens, `@mentions`, and bare URLs are never highlighted, and common technical tokens (`sha`, `api`, `css`, `v2`, model names...) sit on a stop-prefix list, so ordinary hyphenated English never lights up.
 
-**Bead Preview Deck.** When a message mentions one or more Beads, a deck panel mounts beneath it: a `Beads (n)` bar (or a custom `deckTitle`), a tab strip with one pill per reference (hover highlights the pill and matching inline refs; click pins), and a pretty summary stage. The stage lazily fetches `GET /api/beads/<id>` on first hover or pin — successes cache for 60s, not-found for 30s, errors never cache — showing a shimmer while loading and a Retry button on failure. The Bead Show page's legacy (non-PACK-SITREP) description renders with the same pretty body layout.
+**Bead Preview Deck.** When a message mentions Beads inline, WolfeDen mounts a compact 1-line **collapsed chip bar** by default (**0 eager `/api/beads/*` calls on thread load**) and applies **thread-level latest-only deduplication** — walking assistant/council turns latest-first so duplicate auto-detected chips already surfaced in a newer message are suppressed on older messages (omitting the deck when all its inline refs appear in a newer message). Every inline `[data-bead-ref]` in older messages stays hoverable and clickable to lazily open a preview right beneath that message. Hovering (or focusing) any inline ref or chip lazily expands the preview stage and fetches `GET /api/beads/<id>?view=preview` (with 60s client SWR cache, 30s not-found cache, errors never cached, shimmer while loading, and Retry on failure); clicking pins the stage open; the single-click **Expand / Collapse** button toggles the stage anytime. The Bead Show page's legacy (non-PACK-SITREP) description renders with the same pretty body layout.
 
 **Pretty body layout.** PACK-SITREP descriptions render as numbered section cards (1. MISSION, 2. ACCEPTANCE, 3. FLEET & SCOPE, 4. RISKS & BLOCKERS). Legacy descriptions render lead paragraph -> numbered scope list -> interactive acceptance checkboxes (dual-classed so the existing sitrep progress PATCH handler keeps updating the progress bar unchanged) -> the `Done when` clause. Telemetry pills show the ETA (`~18m`, `1h 20m`, plus a viewer-local landing time while the Bead is open), run/pup counts, compact token totals, cost (`$X.XX` or `$0 local`), and cycle time. Every timestamp follows the **global timezone rule** from Section 3: viewer-local `Intl.DateTimeFormat` with `timeZoneName: 'short'`; never hardcode a fixed timezone.
 
-**`bead-cards` fence.** To present a curated deck instead of scattered inline refs, emit a fenced block:
+**`bead-cards` fence.** To present a curated expanded deck for new Beads, state changes, or roadmaps instead of a collapsed inline chip bar, emit a fenced block (never suppressed by thread-level dedupe; includes a single-click Collapse/Expand toggle):
 
 ````markdown
 ```bead-cards

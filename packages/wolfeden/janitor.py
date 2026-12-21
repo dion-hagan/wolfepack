@@ -821,6 +821,19 @@ class _Tick:
             "samples_truncated": False,
             "read_only": True,
         }
+        self.agy_orphan_reaper_report: dict[str, Any] = {
+            "ok": True,
+            "dry_run": dry_run,
+            "scanned": 0,
+            "orphans_found": 0,
+            "orphans_reaped": 0,
+            "skipped_live_parent": 0,
+            "skipped_too_young": 0,
+            "skipped_protected": 0,
+            "reclaimed_mb": 0.0,
+            "reaped_pids": [],
+            "errors": [],
+        }
 
 
 class JanitorService:
@@ -1469,6 +1482,7 @@ class JanitorService:
                 ("beads_links", self._phase_beads_links),
                 ("worktrees", self._phase_worktrees),
                 ("initiatives", self._phase_initiatives),
+                ("agy_orphan_reaper", self._phase_agy_orphan_reaper),
             ):
                 try:
                     phase(tick)
@@ -1488,8 +1502,10 @@ class JanitorService:
                 "samples_truncated": bool(tick.initiatives_report.get("samples_truncated", False)),
                 "read_only": True,
             }
+            agy_reaper_report: dict[str, Any] = dict(tick.agy_orphan_reaper_report)
             phases_payload: dict[str, Any] = {
                 "initiatives": init_audit,
+                "agy_orphan_reaper": agy_reaper_report,
             }
             any_truncated = bool(tick.budget.truncated or wt_scan["truncated"])
             summary: dict[str, Any] = {
@@ -1504,6 +1520,10 @@ class JanitorService:
                 "initiatives_checked_projects": init_audit["checked_projects"],
                 "orphaned_beads_count": init_audit["orphaned_beads_count"],
                 "drifted_initiatives_count": init_audit["drifted_initiatives_count"],
+                "agy_orphan_reaper": agy_reaper_report,
+                "agy_orphans_found": int(agy_reaper_report.get("orphans_found", 0)),
+                "agy_orphans_reaped": int(agy_reaper_report.get("orphans_reaped", 0)),
+                "agy_reclaimed_mb": float(agy_reaper_report.get("reclaimed_mb", 0.0)),
                 "budget_used": tick.budget.used,
                 "truncated": any_truncated,
                 "dry_run": effective_dry_run,
@@ -1535,6 +1555,7 @@ class JanitorService:
                 "summary": summary,
                 "phases": phases_payload,
                 "initiatives": init_audit,
+                "agy_orphan_reaper": agy_reaper_report,
                 "truncated": any_truncated,
                 "budget": tick.budget.to_dict(),
                 "action_count": len(tick.actions),
@@ -1552,6 +1573,7 @@ class JanitorService:
                 "summary": summary,
                 "phases": phases_payload,
                 "initiatives": init_audit,
+                "agy_orphan_reaper": agy_reaper_report,
                 "truncated": any_truncated,
                 "actions": tick.actions,
                 "skipped": tick.skipped,
@@ -2512,6 +2534,73 @@ class JanitorService:
             "samples_truncated": samples_truncated,
             "read_only": True,
         }
+
+    # -- phase 7: dead-parent agy orphan reaper -------------------------------------------
+
+    def _phase_agy_orphan_reaper(self, tick: _Tick) -> None:
+        fn = self._adapter("sweep_agy_orphans")
+        if fn is None:
+            tick.agy_orphan_reaper_report["skipped"] = True
+            tick.agy_orphan_reaper_report["reason"] = "adapter_unavailable"
+            return
+        remaining = max(0, tick.budget.limit - tick.budget.used)
+        try:
+            try:
+                raw = fn(dry_run=tick.dry_run, max_reaps=remaining)
+            except TypeError:
+                raw = fn(dry_run=tick.dry_run)
+        except Exception as exc:
+            tick.agy_orphan_reaper_report["ok"] = False
+            tick.agy_orphan_reaper_report["errors"] = [f"{type(exc).__name__}: {exc}"]
+            return
+        if not isinstance(raw, dict):
+            tick.agy_orphan_reaper_report["ok"] = False
+            tick.agy_orphan_reaper_report["errors"] = ["invalid_reaper_result"]
+            return
+        reaped_pids = list(raw.get("reaped_pids") or ())
+        errors = list(raw.get("errors") or ())
+        report: dict[str, Any] = {
+            "ok": bool(raw.get("ok", len(errors) == 0)),
+            "dry_run": bool(raw.get("dry_run", tick.dry_run)),
+            "scanned": int(raw.get("scanned") or 0),
+            "orphans_found": int(raw.get("orphans_found") or 0),
+            "orphans_reaped": int(raw.get("orphans_reaped") or 0),
+            "skipped_live_parent": int(raw.get("skipped_live_parent") or 0),
+            "skipped_too_young": int(raw.get("skipped_too_young") or 0),
+            "skipped_protected": int(raw.get("skipped_protected") or 0),
+            "reclaimed_mb": round(float(raw.get("reclaimed_mb") or 0.0), 2),
+            "reaped_pids": reaped_pids,
+            "errors": errors,
+        }
+        tick.agy_orphan_reaper_report = report
+        if tick.dry_run and report["orphans_found"] > 0:
+            for _ in range(report["orphans_found"]):
+                if not tick.budget.try_consume():
+                    break
+            tick.actions.append({
+                "phase": "agy_orphan_reaper",
+                "action": "would_reap_agy_orphans",
+                "dry_run": True,
+                "scanned": report["scanned"],
+                "orphans_found": report["orphans_found"],
+            })
+        elif not tick.dry_run and report["orphans_reaped"] > 0:
+            for _ in range(report["orphans_reaped"]):
+                if not tick.budget.try_consume():
+                    break
+            if report["orphans_found"] > report["orphans_reaped"] and remaining <= report["orphans_reaped"]:
+                tick.budget.truncated = True
+            tick.actions.append({
+                "phase": "agy_orphan_reaper",
+                "action": "reaped_agy_orphans",
+                "dry_run": False,
+                "scanned": report["scanned"],
+                "orphans_reaped": report["orphans_reaped"],
+                "reaped_pids": reaped_pids,
+                "reclaimed_mb": report["reclaimed_mb"],
+            })
+        elif not tick.dry_run and report["orphans_found"] > 0 and remaining == 0:
+            tick.budget.truncated = True
 
 
 # Module-level helpers used by the initiatives & worktrees phases (defined

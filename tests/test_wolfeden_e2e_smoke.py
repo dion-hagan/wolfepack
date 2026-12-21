@@ -266,7 +266,7 @@ class _HermeticE2EServerMixin:
         p(
             _server,
             "_get_providers_cached",
-            lambda refresh=False: {
+            lambda refresh=False, **kw: {
                 "providers": {
                     "claude": {"id": "claude", "available": True},
                     "local-basalt": {"id": "local-basalt", "available": True},
@@ -286,6 +286,7 @@ class _HermeticE2EServerMixin:
             "WOLFEPACK_JANITOR_AUDIT_FILE": str(self.janitor_audit_path),
             "WOLFEPACK_SCHEDULES_FILE": str(self.schedules_path),
             "WOLFEPACK_SCALING_TELEMETRY_FILE": str(self.root / "scaling-telemetry.jsonl"),
+            "WOLFEPACK_BEADS_SAVED_VIEWS_FILE": str(self.root / "beads-saved-views.json"),
         }
         for key, value in env_overrides.items():
             old = os.environ.get(key)
@@ -541,9 +542,10 @@ class TestWolfedenPlaywrightE2ESmoke(_HermeticE2EServerMixin, unittest.TestCase)
             page.click("#fleetWhatIfCloseBtn")
             self._wait_drawer_closed(page)
 
-            # 3) Usage view + Scaling Telemetry SVG charts + What-If re-open.
+            # 3) Performance view + Live Activity Tree + Scaling Telemetry SVG charts + What-If re-open.
             page.click('#navTabs [data-view="command"]')
-            page.click('#commandSidebar [data-view="usage"]')
+            page.click('#commandSidebar [data-view="performance"]')
+            page.wait_for_selector("#perfActivityTreeCard", state="visible", timeout=20000)
             page.wait_for_selector("#usageFleetBody", state="visible", timeout=20000)
             page.wait_for_selector(
                 '#usageScalingCard #scalingChartTimeline svg[data-chart="timeline"]',
@@ -573,9 +575,9 @@ class TestWolfedenPlaywrightE2ESmoke(_HermeticE2EServerMixin, unittest.TestCase)
             page.click("#fleetWhatIfCloseBtn")
             self._wait_drawer_closed(page)
 
-            # 4-6) Schedules, Projects, Settings: let background fetches settle.
+            # 4-6) Usage, Schedules, Memory, Projects, Settings: let background fetches settle.
             page.click('#navTabs [data-view="command"]')
-            for view in ("schedules", "projects"):
+            for view in ("usage", "schedules", "memory", "projects"):
                 page.click(f'#commandSidebar [data-view="{view}"]')
                 page.wait_for_timeout(300)
             page.click('#navTabs [data-view="settings"]')

@@ -299,13 +299,34 @@
     return parts[parts.length - 1] || p;
   }
 
-  function buildEmptyStageHtml(hasFilters) {
-    const heading = hasFilters ? "No matching visual outputs" : "No visual outputs queued yet";
+  function formatCuratedBadge(includeAll, filteredOutCount) {
+    const n = Number.isFinite(Number(filteredOutCount))
+      ? Math.max(0, Math.floor(Number(filteredOutCount)))
+      : 0;
+    if (Boolean(includeAll)) {
+      return n > 0 ? ("All cards · +" + n + " status") : "All cards";
+    }
+    return n > 0 ? ("Curated · " + n + " hidden") : "Curated";
+  }
+
+  function buildEmptyStageHtml(hasFilters, filteredOutCount) {
+    const hiddenCount = Number.isFinite(Number(filteredOutCount))
+      ? Math.max(0, Math.floor(Number(filteredOutCount)))
+      : 0;
+    const hasHiddenRoutine = !hasFilters && hiddenCount > 0;
+    const heading = hasFilters
+      ? "No matching visual outputs"
+      : (hasHiddenRoutine ? "Only routine status cards queued" : "No visual outputs queued yet");
     const copy = hasFilters
       ? "Try clearing your search or switching the output type, read-state, or project filters."
-      : "As Alphas, Betas, and Pups emit reports and visual deliverables, they will collect here so you can inspect them without digging through chat scrollback.";
+      : (hasHiddenRoutine
+        ? "Routine status cards are hidden by default to keep this feed high-signal. Show them to inspect Pulse, Beta, Bridge, and Bead rollups."
+        : "As Alphas, Betas, and Pups emit reports and visual deliverables, they will collect here so you can inspect them without digging through chat scrollback.");
     const clearBtn = hasFilters
       ? '<button class="btn-ghost" type="button" data-inbox-action="clear-filters">Clear filters</button>'
+      : "";
+    const routineBtn = hasHiddenRoutine
+      ? '<button class="btn-ghost" type="button" data-inbox-action="toggle-include-all">Show routine status (' + hiddenCount + ")</button>"
       : "";
     return (
       '<div class="inbox-empty-card">' +
@@ -325,6 +346,7 @@
         "</div>" +
         '<div class="inbox-empty-actions">' +
           clearBtn +
+          routineBtn +
           '<button class="btn-send" type="button" data-inbox-nav="threads">Go to Threads</button>' +
           '<button class="btn-ghost" type="button" data-inbox-nav="tasks">Open Command / Tasks</button>' +
         "</div>" +
@@ -337,6 +359,8 @@
     const els = h.el && typeof h.el === "object" ? h.el : {};
     let items = [];
     let unreadCount = 0;
+    let filteredOutCount = 0;
+    let includeAll = false;
     let latestUnreadId = "";
     let selectedId = "";
     let pendingOutputId = "";
@@ -361,7 +385,7 @@
         const st = h.getState();
         if (st && typeof st === "object") return st;
       }
-      return { inboxFilter: "all", inboxUnreadOnly: false, inboxSearch: "", inboxProjectId: "", view: "threads", projects: [] };
+      return { inboxFilter: "all", inboxUnreadOnly: false, inboxIncludeAll: false, inboxSearch: "", inboxProjectId: "", view: "threads", projects: [] };
     }
 
     function hasActiveFilters(st) {
@@ -411,6 +435,19 @@
       }
     }
 
+    function syncCuratedUi(st) {
+      const stateObj = st && typeof st === "object" ? st : getState();
+      const showAll = Boolean(stateObj.inboxIncludeAll);
+      includeAll = showAll;
+      if (els.inboxCuratedBadge) {
+        els.inboxCuratedBadge.textContent = formatCuratedBadge(showAll, filteredOutCount);
+      }
+      if (els.inboxIncludeAllToggle) {
+        els.inboxIncludeAllToggle.classList.toggle("active", showAll);
+        els.inboxIncludeAllToggle.setAttribute("aria-pressed", showAll ? "true" : "false");
+      }
+    }
+
     function buildOutputsUrl(st, summaryOnly) {
       const params = [];
       const kind = String(st.inboxFilter || "all").trim().toLowerCase() || "all";
@@ -424,6 +461,9 @@
         params.push("summary_only=1");
         params.push("limit=1");
       } else {
+        if (Boolean(st.inboxIncludeAll)) {
+          params.push("include_all=1");
+        }
         params.push("limit=80");
       }
       return "/api/inbox/outputs?" + params.join("&");
@@ -477,10 +517,15 @@
       const st = getState();
       if (!items.length) {
         const filtered = hasActiveFilters(st);
-        const title = filtered ? "No matching outputs" : "Your output queue is calm";
+        const hasHiddenRoutine = !filtered && !includeAll && filteredOutCount > 0;
+        const title = filtered
+          ? "No matching outputs"
+          : (hasHiddenRoutine ? "Only routine status cards" : "Your output queue is calm");
         const msg = filtered
           ? "Adjust or clear your filters to see other deliverables in the Inbox."
-          : "HTML report cards, image renders, PDFs, and Markdown specs from your threads will appear here for quick review.";
+          : (hasHiddenRoutine
+            ? "Routine status cards are hidden by default (" + filteredOutCount + " hidden). Toggle Show routine status above to inspect them."
+            : "HTML report cards, image renders, PDFs, and Markdown specs from your threads will appear here for quick review.");
         listEl.innerHTML =
           '<div class="inbox-sidebar-empty">' +
             "<strong>" + escapeHtml(title) + "</strong>" +
@@ -511,6 +556,7 @@
             '<div class="inbox-card-top">' +
               '<span class="inbox-card-badges">' +
                 '<span class="inbox-kind-badge ' + escapeHtml(meta.cls) + '">' + escapeHtml(meta.label) + "</span>" +
+                (item.curated === false ? '<span class="inbox-status-pill">Status</span>' : "") +
                 (unread ? '<span class="inbox-unread-dot" aria-label="Unread"></span>' : "") +
               "</span>" +
               (timeStr ? '<span class="inbox-card-time">' + escapeHtml(timeStr) + "</span>" : "") +
@@ -558,12 +604,12 @@
       if (!stage) return;
       const st = getState();
       if (!items.length) {
-        stage.innerHTML = buildEmptyStageHtml(hasActiveFilters(st));
+        stage.innerHTML = buildEmptyStageHtml(hasActiveFilters(st), includeAll ? 0 : filteredOutCount);
         return;
       }
       const item = findItemById(selectedId) || items[0];
       if (!item) {
-        stage.innerHTML = buildEmptyStageHtml(hasActiveFilters(st));
+        stage.innerHTML = buildEmptyStageHtml(hasActiveFilters(st), includeAll ? 0 : filteredOutCount);
         return;
       }
       selectedId = String(item.id || "");
@@ -677,6 +723,7 @@
               '<div class="inbox-viewer-title-row">' +
                 '<span class="inbox-kind-badge ' + escapeHtml(meta.cls) + '">' + escapeHtml(meta.label) + "</span>" +
                 '<h2 class="inbox-viewer-title">' + escapeHtml(item.title || meta.fullLabel) + "</h2>" +
+                (item.curated === false ? '<span class="inbox-status-pill">Routine status</span>' : "") +
                 (unread ? '<span class="inbox-viewer-unread-pill">Unread</span>' : "") +
               "</div>" +
               (metaChips.length ? '<div class="inbox-viewer-meta">' + metaChips.join("") + "</div>" : "") +
@@ -788,12 +835,14 @@
       if (prevReviewed === target) return Promise.resolve();
 
       item.reviewed = target;
-      unreadCount = Math.max(0, unreadCount + (target ? -1 : 1));
-      if (target && latestUnreadId === String(item.id || "")) {
-        const nextUnread = pickLatestUnreadFromItems();
-        latestUnreadId = nextUnread ? String(nextUnread.id || "") : "";
-      } else if (!target && !latestUnreadId) {
-        latestUnreadId = String(item.id || "");
+      if (item.curated !== false) {
+        unreadCount = Math.max(0, unreadCount + (target ? -1 : 1));
+        if (target && latestUnreadId === String(item.id || "")) {
+          const nextUnread = pickLatestUnreadFromItems();
+          latestUnreadId = nextUnread ? String(nextUnread.id || "") : "";
+        } else if (!target && !latestUnreadId) {
+          latestUnreadId = String(item.id || "");
+        }
       }
       updateSidebarCardState(item.id, undefined, !target);
       updateViewerReviewUi(item);
@@ -883,6 +932,10 @@
           const peek = buildPeekSummary(data);
           unreadCount = peek.count;
           latestUnreadId = peek.itemId || "";
+          if (data.filtered_out_count != null && Number.isFinite(Number(data.filtered_out_count))) {
+            filteredOutCount = Math.max(0, Math.floor(Number(data.filtered_out_count)));
+          }
+          syncCuratedUi(st);
           syncChrome(peek);
           if (summaryOnly) return;
 
@@ -1023,9 +1076,11 @@
         const st = getState();
         st.inboxFilter = "all";
         st.inboxUnreadOnly = false;
+        st.inboxIncludeAll = false;
         st.inboxSearch = "";
         st.inboxProjectId = "";
       }
+      includeAll = false;
       if (els.inboxSearchInput) els.inboxSearchInput.value = "";
       if (els.inboxProjectFilter) els.inboxProjectFilter.value = "";
       if (els.inboxTypeFilters) {
@@ -1044,6 +1099,7 @@
           btns[i].setAttribute("aria-pressed", active ? "true" : "false");
         }
       }
+      syncCuratedUi({ inboxIncludeAll: false });
       refresh({ keepSelection: false, silent: false });
     }
 
@@ -1091,6 +1147,17 @@
           clearFilters();
           return;
         }
+        if (action === "toggle-include-all") {
+          if (els.inboxIncludeAllToggle && typeof els.inboxIncludeAllToggle.click === "function") {
+            els.inboxIncludeAllToggle.click();
+          } else {
+            const st = getState();
+            st.inboxIncludeAll = !Boolean(st.inboxIncludeAll);
+            syncCuratedUi(st);
+            refresh({ keepSelection: false, silent: false });
+          }
+          return;
+        }
         const item = findItemById(selectedId);
         if (!item) return;
         if (action === "toggle-review") {
@@ -1134,6 +1201,8 @@
       });
     }
 
+    syncCuratedUi(getState());
+
     return {
       refresh: refresh,
       open: open,
@@ -1154,6 +1223,7 @@
     KIND_META: KIND_META,
     getKindMeta: getKindMeta,
     formatLocalTimestamp: formatLocalTimestamp,
+    formatCuratedBadge: formatCuratedBadge,
     buildPeekSummary: buildPeekSummary,
     filterInboxItems: filterInboxItems,
     escapeHtml: escapeHtml,

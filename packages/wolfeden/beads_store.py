@@ -32,8 +32,13 @@ from typing import Any, Callable
 
 DEFAULT_BD_TIMEOUT_SEC = 15.0
 MAX_BD_TIMEOUT_SEC = 120.0
+# Cold /api/cockpit/health budget: detect (<= min(DETECT_BD_TIMEOUT_SEC, 3.0)) +
+# list (<= COCKPIT_BD_TIMEOUT_SEC) must stay under the 12s route bound.
+COCKPIT_BD_TIMEOUT_SEC = 8.0
 DETECT_BD_TIMEOUT_SEC = 5.0
+DETECT_BD_CACHE_TTL_SEC = 300.0
 BEAD_READ_CACHE_TTL_SEC = 15.0
+BEAD_READ_CACHE_STALE_SEC = 120.0
 BEAD_READ_CACHE_MAX_ENTRIES = 512
 _PREFIX_CACHE_TTL_SEC = 30.0
 
@@ -377,7 +382,7 @@ def _detect_unavailable(path: str | None, error: str) -> dict[str, Any]:
 
 
 def detect_beads_cli(bd_bin: Any = None, *, timeout: float = DETECT_BD_TIMEOUT_SEC, runner: Any = None) -> dict[str, Any]:
-    """Probe ``bd --version`` (fallback ``bd version``). Never raises."""
+    """Probe ``bd --version`` (fallback ``bd version``) with 300s caching. Never raises."""
     runner = runner or _default_runner
     try:
         timeout = validate_timeout(timeout, default=DETECT_BD_TIMEOUT_SEC)
@@ -389,6 +394,20 @@ def detect_beads_cli(bd_bin: Any = None, *, timeout: float = DETECT_BD_TIMEOUT_S
         return _detect_unavailable(None, str(exc))
     if not argv:
         return _detect_unavailable(None, "bd executable not found on PATH")
+    runner_key: Any = "default" if runner is _default_runner else ("runner", id(runner))
+    cli_key = (tuple(argv), runner_key)
+    cache_ttl = float(DETECT_BD_CACHE_TTL_SEC)
+    if cache_ttl > 0:
+        now = time.monotonic()
+        with _CACHE_LOCK:
+            cached = _CLI_DETECT_CACHE.get(cli_key)
+            if cached is not None:
+                stored_at, payload = cached
+                if (now - stored_at) < cache_ttl:
+                    hit = copy.deepcopy(payload)
+                    hit["path"] = display
+                    return hit
+                _CLI_DETECT_CACHE.pop(cli_key, None)
     last_error = "bd executable did not report a version"
     for probe in (["--version"], ["version"]):
         try:
@@ -403,13 +422,17 @@ def detect_beads_cli(bd_bin: Any = None, *, timeout: float = DETECT_BD_TIMEOUT_S
         if rc == 0:
             text = str(out or "").strip() or str(err or "").strip()
             if text:
-                return {
+                result = {
                     "available": True,
                     "path": display,
                     "version": text.splitlines()[0].strip(),
                     "error": None,
                     "install_hint": BEADS_INSTALL_HINT,
                 }
+                if cache_ttl > 0:
+                    with _CACHE_LOCK:
+                        _CLI_DETECT_CACHE[cli_key] = (time.monotonic(), copy.deepcopy(result))
+                return result
             last_error = f"bd {' '.join(probe)} exited 0 with empty output"
         else:
             snippet = (str(err or "").strip() or str(out or "").strip())[:200]
@@ -573,7 +596,10 @@ class _InFlightCall:
 
 _CACHE_LOCK = threading.Lock()
 _READ_CACHE: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
+_LIST_ID_INDEX: dict[tuple[Any, ...], dict[str, dict[str, Any]]] = {}
 _INFLIGHT: dict[tuple[Any, ...], _InFlightCall] = {}
+_BG_REFRESH_INFLIGHT: set[tuple[Any, ...]] = set()
+_CLI_DETECT_CACHE: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
 _CWD_EXEC_LOCKS: dict[str, threading.RLock] = {}
 _CWD_GENERATIONS: dict[str, int] = {}
 _GLOBAL_CACHE_GEN: int = 0
@@ -589,20 +615,93 @@ def _cwd_exec_lock(cwd_norm: str) -> threading.RLock:
         return lock
 
 
+def _is_unified_full_list_key(cache_key: tuple[Any, ...]) -> bool:
+    return (
+        len(cache_key) >= 8
+        and cache_key[0] == "list"
+        and cache_key[3] is None
+        and cache_key[4] is False
+        and cache_key[5] is None
+        and cache_key[6] is None
+        and cache_key[7] is None
+    )
+
+
+def _effective_stale_ttl() -> float:
+    return max(float(BEAD_READ_CACHE_TTL_SEC), float(BEAD_READ_CACHE_STALE_SEC))
+
+
 def _evict_expired_or_oldest_locked(now: float) -> None:
-    expired = [k for k, (exp, _val) in _READ_CACHE.items() if exp <= now]
+    max_age = _effective_stale_ttl()
+    expired = [k for k, (stored_at, _val) in _READ_CACHE.items() if (now - stored_at) >= max_age]
     for k in expired:
         _READ_CACHE.pop(k, None)
+        _LIST_ID_INDEX.pop(k, None)
     if len(_READ_CACHE) >= BEAD_READ_CACHE_MAX_ENTRIES:
         oldest_key = min(_READ_CACHE.items(), key=lambda kv: kv[1][0])[0]
         _READ_CACHE.pop(oldest_key, None)
+        _LIST_ID_INDEX.pop(oldest_key, None)
+
+
+def _store_cache_entry_locked(cache_key: tuple[Any, ...], result: dict[str, Any], now_done: float) -> None:
+    if len(_READ_CACHE) >= BEAD_READ_CACHE_MAX_ENTRIES:
+        _evict_expired_or_oldest_locked(now_done)
+    stored = copy.deepcopy(result)
+    _READ_CACHE[cache_key] = (now_done, stored)
+    if _is_unified_full_list_key(cache_key):
+        beads = stored.get("beads") if isinstance(stored, dict) else None
+        if isinstance(beads, list):
+            _LIST_ID_INDEX[cache_key] = {
+                str(b["id"]): b for b in beads if isinstance(b, dict) and b.get("id")
+            }
+        else:
+            _LIST_ID_INDEX.pop(cache_key, None)
+
+
+def _lookup_cache_swr_locked(
+    cache_key: tuple[Any, ...],
+    cwd_norm: str,
+    now: float,
+    fresh_ttl: float,
+    stale_ttl: float,
+    *,
+    require_index: bool = False,
+) -> tuple[str, Any, tuple[int, int] | None]:
+    """One SWR cache lookup; the caller must hold ``_CACHE_LOCK``.
+
+    Returns ``(state, value, bg_gen)`` where ``state`` is ``"fresh"``, ``"stale"``
+    or ``"miss"``. With ``require_index=True`` the value comes from
+    ``_LIST_ID_INDEX`` (a missing index is a plain miss, never a background
+    refresh). In the stale window a single-flight refresh generation is handed
+    back for the caller to spawn; entries past ``stale_ttl`` are evicted from
+    both caches and reported as a miss.
+    """
+    cached = _READ_CACHE.get(cache_key)
+    if cached is None:
+        return ("miss", None, None)
+    stored_at, payload = cached
+    age = now - stored_at
+    if age >= stale_ttl:
+        _READ_CACHE.pop(cache_key, None)
+        _LIST_ID_INDEX.pop(cache_key, None)
+        return ("miss", None, None)
+    value = _LIST_ID_INDEX.get(cache_key) if require_index else payload
+    if value is None:
+        return ("miss", None, None)
+    if age < fresh_ttl:
+        return ("fresh", value, None)
+    bg_gen: tuple[int, int] | None = None
+    if cache_key not in _BG_REFRESH_INFLIGHT and cache_key not in _INFLIGHT:
+        _BG_REFRESH_INFLIGHT.add(cache_key)
+        bg_gen = (_GLOBAL_CACHE_GEN, _CWD_GENERATIONS.get(cwd_norm, 0))
+    return ("stale", value, bg_gen)
 
 
 def invalidate_beads_cache(project_cwd: Any = None) -> int:
     """Invalidate cached ``list_beads`` / ``get_bead`` entries and bump generations.
 
     When ``project_cwd`` is provided, only entries for that directory are evicted;
-    when ``None``, the entire read cache and prefix cache are cleared.
+    when ``None``, the entire read cache, prefix cache, and CLI detect cache are cleared.
     Returns the number of read-cache entries evicted.
     """
     global _GLOBAL_CACHE_GEN
@@ -610,26 +709,30 @@ def invalidate_beads_cache(project_cwd: Any = None) -> int:
         if project_cwd is None:
             count = len(_READ_CACHE)
             _READ_CACHE.clear()
+            _LIST_ID_INDEX.clear()
             _PREFIX_CACHE.clear()
+            _CLI_DETECT_CACHE.clear()
             _GLOBAL_CACHE_GEN += 1
             return count
         cwd_norm = _norm_cwd_key(project_cwd)
         drop_keys = [k for k in _READ_CACHE if len(k) > 1 and k[1] == cwd_norm]
         for k in drop_keys:
             _READ_CACHE.pop(k, None)
+            _LIST_ID_INDEX.pop(k, None)
         _PREFIX_CACHE.pop(cwd_norm, None)
         _CWD_GENERATIONS[cwd_norm] = _CWD_GENERATIONS.get(cwd_norm, 0) + 1
         return len(drop_keys)
 
 
 def clear_beads_read_cache() -> int:
-    """Clear all in-process Beads read/prefix cache entries (for test isolation)."""
+    """Clear all in-process Beads read/prefix/CLI cache entries (for test isolation)."""
     return invalidate_beads_cache(None)
 
 
 def _prefix_from_cached_lists_locked(cwd_norm: str, now: float) -> str | None:
-    for key, (exp, payload) in _READ_CACHE.items():
-        if exp <= now or len(key) < 2 or key[0] != "list" or key[1] != cwd_norm:
+    max_age = _effective_stale_ttl()
+    for key, (stored_at, payload) in _READ_CACHE.items():
+        if (now - stored_at) >= max_age or len(key) < 2 or key[0] != "list" or key[1] != cwd_norm:
             continue
         beads = payload.get("beads") if isinstance(payload, dict) else None
         if not isinstance(beads, list):
@@ -759,36 +862,73 @@ class BeadsClient:
         runner_key: Any = "default" if self._runner is _default_runner else ("runner", id(self._runner))
         return (tuple(argv), runner_key)
 
+    def _spawn_bg_refresh(
+        self,
+        cache_key: tuple[Any, ...],
+        cwd_norm: str,
+        fetch_fn: Callable[[], dict[str, Any]],
+        start_gen: tuple[int, int],
+    ) -> None:
+        """Run one single-flight background SWR refresh without blocking the caller."""
+        def _worker() -> None:
+            try:
+                with _cwd_exec_lock(cwd_norm):
+                    result = fetch_fn()
+                if isinstance(result, dict) and result.get("ok"):
+                    now_done = time.monotonic()
+                    with _CACHE_LOCK:
+                        cur_gen = (_GLOBAL_CACHE_GEN, _CWD_GENERATIONS.get(cwd_norm, 0))
+                        if cur_gen == start_gen:
+                            _store_cache_entry_locked(cache_key, result, now_done)
+            except BaseException:
+                pass
+            finally:
+                with _CACHE_LOCK:
+                    _BG_REFRESH_INFLIGHT.discard(cache_key)
+
+        t = threading.Thread(target=_worker, name="beads-swr-refresh", daemon=True)
+        t.start()
+
     def _cached_read(
         self,
         cache_key: tuple[Any, ...],
         cwd_norm: str,
         fetch_fn: Callable[[], dict[str, Any]],
     ) -> dict[str, Any]:
-        """Thread-safe TTL cache + per-key single-flight coalescing + per-cwd serialization."""
-        ttl = float(BEAD_READ_CACHE_TTL_SEC)
-        if ttl <= 0:
+        """Thread-safe SWR cache (fresh=15s, stale=120s) + single-flight coalescing."""
+        fresh_ttl = float(BEAD_READ_CACHE_TTL_SEC)
+        stale_ttl = max(fresh_ttl, float(BEAD_READ_CACHE_STALE_SEC))
+        if fresh_ttl <= 0:
             with _cwd_exec_lock(cwd_norm):
                 return fetch_fn()
 
         while True:
             now = time.monotonic()
+            bg_refresh_gen: tuple[int, int] | None = None
+            stale_payload: dict[str, Any] | None = None
             with _CACHE_LOCK:
-                cached = _READ_CACHE.get(cache_key)
-                if cached is not None:
-                    expires_at, payload = cached
-                    if expires_at > now:
-                        return copy.deepcopy(payload)
-                    _READ_CACHE.pop(cache_key, None)
+                state, value, bg_refresh_gen = _lookup_cache_swr_locked(
+                    cache_key, cwd_norm, now, fresh_ttl, stale_ttl
+                )
+                if state == "fresh":
+                    return copy.deepcopy(value)
+                if state == "stale":
+                    stale_payload = copy.deepcopy(value)
 
-                inflight = _INFLIGHT.get(cache_key)
-                if inflight is None:
-                    inflight = _InFlightCall()
-                    _INFLIGHT[cache_key] = inflight
-                    start_gen = (_GLOBAL_CACHE_GEN, _CWD_GENERATIONS.get(cwd_norm, 0))
-                    is_leader = True
-                else:
-                    is_leader = False
+                if stale_payload is None:
+                    inflight = _INFLIGHT.get(cache_key)
+                    if inflight is None:
+                        inflight = _InFlightCall()
+                        _INFLIGHT[cache_key] = inflight
+                        start_gen = (_GLOBAL_CACHE_GEN, _CWD_GENERATIONS.get(cwd_norm, 0))
+                        is_leader = True
+                    else:
+                        is_leader = False
+
+            if stale_payload is not None:
+                if bg_refresh_gen is not None:
+                    self._spawn_bg_refresh(cache_key, cwd_norm, fetch_fn, bg_refresh_gen)
+                return stale_payload
 
             if not is_leader:
                 inflight.event.wait()
@@ -807,9 +947,7 @@ class BeadsClient:
                     with _CACHE_LOCK:
                         cur_gen = (_GLOBAL_CACHE_GEN, _CWD_GENERATIONS.get(cwd_norm, 0))
                         if cur_gen == start_gen:
-                            if len(_READ_CACHE) >= BEAD_READ_CACHE_MAX_ENTRIES:
-                                _evict_expired_or_oldest_locked(now_done)
-                            _READ_CACHE[cache_key] = (now_done + ttl, copy.deepcopy(result))
+                            _store_cache_entry_locked(cache_key, result, now_done)
                 return copy.deepcopy(result)
             except BaseException as exc:
                 inflight.error = exc
@@ -911,6 +1049,7 @@ class BeadsClient:
                 "error": "bd executable not found on PATH",
                 "install_hint": BEADS_INSTALL_HINT,
             }
+        is_unfiltered_full = status is None and not ready_only and assignee is None and label is None
         if ready_only:
             args = ["ready", "--json"]
         elif status is not None:
@@ -922,11 +1061,14 @@ class BeadsClient:
             args += ["--assignee", assignee]
         if label is not None:
             args += ["--label", label]
-        if limit is not None:
+        if limit is not None and not is_unfiltered_full:
             args += ["--limit", str(limit)]
 
         cwd_norm = os.path.normcase(str(cwd_path))
-        cache_key = ("list", cwd_norm, self._bin_cache_key(argv), status, ready_only, assignee, label, limit)
+        # Unify unfiltered list cache keys (limit=None, limit=500, etc.) onto ONE
+        # full-list snapshot and apply ``limit`` in memory so callers never double-fetch.
+        cache_limit = None if is_unfiltered_full else limit
+        cache_key = ("list", cwd_norm, self._bin_cache_key(argv), status, ready_only, assignee, label, cache_limit)
 
         def _fetch() -> dict[str, Any]:
             result = self._run_json(cwd_path, args)
@@ -963,7 +1105,168 @@ class BeadsClient:
             clean = [dict(item) for item in beads if isinstance(item, dict)]
             return {"ok": True, "beads": clean, "count": len(clean), "ready_only": ready_only}
 
-        return self._cached_read(cache_key, cwd_norm, _fetch)
+        out = self._cached_read(cache_key, cwd_norm, _fetch)
+        if is_unfiltered_full and limit is not None and out.get("ok"):
+            sliced = list(out.get("beads") or [])[:limit]
+            out = dict(out, beads=sliced, count=len(sliced))
+        return out
+
+    def _make_unified_list_fetcher(self, cwd_path: pathlib.Path) -> Callable[[], dict[str, Any]]:
+        def _fetch() -> dict[str, Any]:
+            result = self._run_json(cwd_path, ["list", "--json", "--all"])
+            if not result.get("ok"):
+                if result.get("code") == "bd_error" and is_no_beads_db_error(
+                    result.get("error"), result.get("stderr"), result.get("stdout")
+                ):
+                    return {
+                        "ok": True,
+                        "beads": [],
+                        "count": 0,
+                        "ready_only": False,
+                        "beads_initialized": False,
+                    }
+                return result
+            data = result.get("data")
+            beads: Any = None
+            if data is None:
+                beads = []
+            elif isinstance(data, list):
+                beads = data
+            elif isinstance(data, dict):
+                for key in ("issues", "beads"):
+                    if isinstance(data.get(key), list):
+                        beads = data[key]
+                        break
+            if beads is None:
+                return {
+                    "ok": False,
+                    "code": "invalid_json",
+                    "error": "bd list returned an unexpected JSON shape",
+                    "returncode": 0,
+                }
+            clean = [dict(item) for item in beads if isinstance(item, dict)]
+            return {"ok": True, "beads": clean, "count": len(clean), "ready_only": False}
+
+        return _fetch
+
+    def _build_preview_bead(self, row: dict[str, Any], by_id: dict[str, dict[str, Any]]) -> dict[str, Any]:
+        """Build a lightweight O(1) preview bead dict from the warm list snapshot."""
+        bead = copy.deepcopy(row)
+        bid = str(bead.get("id") or "").strip()
+        title = str(bead.get("title") or "")
+        if "short_uuid" not in bead:
+            bead["short_uuid"] = extract_short_uuid(bid)
+        if "display_name" not in bead:
+            bead["display_name"] = format_bead_display_name(title, bid)
+        parent_id = extract_parent_id(bead)
+        if parent_id and not bead.get("parent_id"):
+            bead["parent_id"] = parent_id
+        # Walk at most 8 ancestors in O(1) per hop to resolve epic_id / epic_name.
+        if not bead.get("epic_id"):
+            if extract_issue_type(bead) == "epic":
+                bead["epic_id"] = bid
+                bead["epic_name"] = clean_epic_title(title) or title
+            elif parent_id:
+                cur_id = parent_id
+                seen: set[str] = {bid}
+                for _ in range(8):
+                    if not cur_id or cur_id in seen:
+                        break
+                    seen.add(cur_id)
+                    anc = by_id.get(cur_id)
+                    if not isinstance(anc, dict):
+                        break
+                    if extract_issue_type(anc) == "epic":
+                        anc_title = str(anc.get("title") or "")
+                        bead["epic_id"] = cur_id
+                        bead["epic_name"] = clean_epic_title(anc_title) or anc_title
+                        break
+                    cur_id = extract_parent_id(anc)
+        return bead
+
+    def _get_unified_list_index(
+        self, project_cwd: Any
+    ) -> tuple[dict[str, Any] | None, dict[str, dict[str, Any]] | None]:
+        """Return ``(error_or_None, by_id_index_or_None)`` using O(1) SWR warm cache."""
+        cwd_path = validate_project_cwd(project_cwd, allowed_roots=self.allowed_roots)
+        argv, _display = resolve_bd_command(self.bd_bin)
+        if not argv:
+            return (
+                {
+                    "ok": False,
+                    "code": "bd_not_found",
+                    "error": "bd executable not found on PATH",
+                    "install_hint": BEADS_INSTALL_HINT,
+                },
+                None,
+            )
+        cwd_norm = os.path.normcase(str(cwd_path))
+        cache_key = ("list", cwd_norm, self._bin_cache_key(argv), None, False, None, None, None)
+        fresh_ttl = float(BEAD_READ_CACHE_TTL_SEC)
+        stale_ttl = max(fresh_ttl, float(BEAD_READ_CACHE_STALE_SEC))
+        if fresh_ttl > 0:
+            now = time.monotonic()
+            bg_gen: tuple[int, int] | None = None
+            hit_index: dict[str, dict[str, Any]] | None = None
+            with _CACHE_LOCK:
+                state, value, bg_gen = _lookup_cache_swr_locked(
+                    cache_key, cwd_norm, now, fresh_ttl, stale_ttl, require_index=True
+                )
+                if state in ("fresh", "stale"):
+                    hit_index = value
+            if hit_index is not None:
+                if bg_gen is not None:
+                    self._spawn_bg_refresh(cache_key, cwd_norm, self._make_unified_list_fetcher(cwd_path), bg_gen)
+                return (None, hit_index)
+
+        list_res = self.list_beads(cwd_path)
+        if not list_res.get("ok"):
+            return (list_res, None)
+        with _CACHE_LOCK:
+            indexed = _LIST_ID_INDEX.get(cache_key)
+        if indexed is None:
+            indexed = {
+                str(b["id"]): b
+                for b in (list_res.get("beads") or [])
+                if isinstance(b, dict) and b.get("id")
+            }
+        return (None, indexed)
+
+    def get_beads_preview_batch(self, project_cwd: Any, bead_ids: Any) -> dict[str, Any]:
+        """Fetch lightweight preview dicts for multiple bead IDs in O(1) from warm list cache."""
+        if not isinstance(bead_ids, (list, tuple, set)):
+            raise ValueError("bead_ids must be a list of bead IDs")
+        clean_ids: list[str] = []
+        seen: set[str] = set()
+        for raw_id in bead_ids:
+            bid = validate_bead_id(raw_id)
+            if bid not in seen:
+                seen.add(bid)
+                clean_ids.append(bid)
+        err, by_id = self._get_unified_list_index(project_cwd)
+        if err is not None:
+            return err
+        by_id = by_id or {}
+        found: dict[str, dict[str, Any]] = {}
+        missing: list[str] = []
+        for bid in clean_ids:
+            row = by_id.get(bid)
+            if isinstance(row, dict):
+                found[bid] = self._build_preview_bead(row, by_id)
+            else:
+                missing.append(bid)
+        return {"ok": True, "beads": found, "missing": missing, "count": len(found)}
+
+    def get_bead_preview(self, project_cwd: Any, bead_id: Any) -> dict[str, Any]:
+        """Fetch one lightweight preview bead dict in O(1) from warm list cache (zero bd show)."""
+        bid = validate_bead_id(bead_id)
+        batch = self.get_beads_preview_batch(project_cwd, [bid])
+        if not batch.get("ok"):
+            return batch
+        bead = (batch.get("beads") or {}).get(bid)
+        if isinstance(bead, dict):
+            return {"ok": True, "bead": bead}
+        return _bead_not_found_result(bid)
 
     def get_bead(self, project_cwd: Any, bead_id: Any) -> dict[str, Any]:
         bead_id = validate_bead_id(bead_id)
@@ -4919,16 +5222,36 @@ def _bead_dep_ids(bead: dict[str, Any]) -> list[str]:
     return ids
 
 
-def _fallback_ready_beads(all_beads: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Best-effort ready list when ``bd ready`` fails: open beads with no open dependencies."""
-    out = []
+def derive_ready_beads(all_beads: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Derive ready beads in-memory from a full bead list without spawning ``bd ready``.
+
+    A bead is ready when its status is ``open`` and every non-parent blocking
+    dependency either carries a closed status or resolves to a closed bead in
+    ``all_beads``.
+    """
+    closed_statuses = ("closed", "done", "completed", "finished")
+    closed_ids = {
+        str(b.get("id") or "").strip()
+        for b in all_beads
+        if isinstance(b, dict)
+        and b.get("id")
+        and str(b.get("status") or "").strip().lower() in closed_statuses
+    }
+    out: list[dict[str, Any]] = []
     for bead in all_beads:
+        if not isinstance(bead, dict):
+            continue
         if str(bead.get("status") or "").strip().lower() != "open":
             continue
-        if _bead_dep_ids(bead):
+        if any(dep_id not in closed_ids for dep_id in _bead_dep_ids(bead)):
             continue
         out.append(bead)
     return out
+
+
+def _fallback_ready_beads(all_beads: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Best-effort ready list when ``bd ready`` fails: open beads with no open dependencies."""
+    return derive_ready_beads(all_beads)
 
 
 def _read_archived_ids(srv: Any) -> set[str]:
@@ -4987,7 +5310,13 @@ def build_cockpit_snapshot(
     # -- live data: explicit kwargs first, then defensive srv hooks ----------------
     all_sessions = sessions if isinstance(sessions, (list, tuple)) else None
     if all_sessions is None and srv is not None:
-        all_sessions = _safe_call(lambda: srv._list_sessions(), None)
+        def _fetch_sessions() -> Any:
+            try:
+                return srv._list_sessions(copy=False)
+            except TypeError:
+                return srv._list_sessions()
+
+        all_sessions = _safe_call(_fetch_sessions, None)
     if not isinstance(all_sessions, (list, tuple)):
         all_sessions = []
     scoped_sessions = [s for s in all_sessions if isinstance(s, dict) and _session_in_project(s, project_id, project_cwd, srv)]
@@ -5038,7 +5367,9 @@ def build_cockpit_snapshot(
     if client is not None:
         beads_cli = client.detect()
     else:
-        beads_cli = detect_beads_cli(bd_bin=bd_bin)
+        # Cold route: bound the CLI probe so detect (<=3s) + list (<=timeout)
+        # stays under the 12s /api/cockpit/health budget even with a stalled bd.
+        beads_cli = detect_beads_cli(bd_bin=bd_bin, timeout=min(DETECT_BD_TIMEOUT_SEC, 3.0))
 
     dag = _empty_dag()
     if beads_cli.get("available") and project_cwd is not None:
@@ -5047,14 +5378,10 @@ def build_cockpit_snapshot(
         if not all_result.get("ok"):
             dag["error"] = str(all_result.get("error") or "bd list failed")
         else:
-            ready_result = eff_client.list_beads(project_cwd, ready_only=True)
             all_beads = list(all_result.get("beads") or [])
-            if ready_result.get("ok"):
-                ready_beads = list(ready_result.get("beads") or [])
-            else:
-                # ``bd ready`` unavailable/failed: fall back to open, unblocked beads.
-                ready_beads = _fallback_ready_beads(all_beads)
-                dag["error"] = f"bd ready failed, using open-bead fallback: {ready_result.get('error') or 'unknown'}"
+            # Derive ready beads in-memory from the cached full list instead of
+            # chaining a second synchronous ``bd ready`` subprocess.
+            ready_beads = derive_ready_beads(all_beads)
             if link_store is None and project_id:
                 try:
                     link_store = TaskLinkStore(project_id, state_dir=state_dir)
@@ -5185,6 +5512,22 @@ def build_cockpit_snapshot(
             "severity": "info",
             "message": f"bd CLI unavailable: {beads_cli.get('error') or 'not found'}. {BEADS_INSTALL_HINT}",
         })
+    task_recovery_counters: dict[str, Any] = {}
+    try:
+        import task_recovery as _task_recovery
+        task_recovery_counters = _task_recovery.get_cockpit_health_counters(
+            project_slug=proj_summary.get("slug"),
+            srv=srv,
+        )
+    except Exception:
+        task_recovery_counters = {}
+    if isinstance(task_recovery_counters, dict) and int(task_recovery_counters.get("unrecovered") or 0) > 0:
+        n_unrec = int(task_recovery_counters["unrecovered"])
+        alerts.append({
+            "code": "task_drops_unrecovered",
+            "severity": "warn",
+            "message": f"{n_unrec} unrecovered dropped task(s) detected by Task Recovery Watchdog",
+        })
     if any(a["severity"] == "critical" for a in alerts):
         health_status = "critical"
     elif any(a["severity"] == "warn" for a in alerts):
@@ -5203,6 +5546,8 @@ def build_cockpit_snapshot(
         "pack": pack,
         "pr_ci": pr_ci,
         "workload_guard": guard_out,
+        "task_recovery": task_recovery_counters,
+        "task_drops": task_recovery_counters,
         "health": {"status": health_status, "alerts": alerts},
     }
 
@@ -5210,7 +5555,9 @@ def build_cockpit_snapshot(
 __all__ = [
     "DEFAULT_BD_TIMEOUT_SEC",
     "MAX_BD_TIMEOUT_SEC",
+    "COCKPIT_BD_TIMEOUT_SEC",
     "DETECT_BD_TIMEOUT_SEC",
+    "DETECT_BD_CACHE_TTL_SEC",
     "BEADS_INSTALL_HINT",
     "LINKS_SCHEMA_VERSION",
     "LINKS_FILENAME",
@@ -5241,6 +5588,8 @@ __all__ = [
     "resolve_bd_command",
     "detect_beads_cli",
     "BEAD_READ_CACHE_TTL_SEC",
+    "BEAD_READ_CACHE_STALE_SEC",
+    "derive_ready_beads",
     "is_no_beads_db_error",
     "is_bead_not_found_error",
     "extract_bead_prefix",

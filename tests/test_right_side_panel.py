@@ -103,8 +103,9 @@ NEW_PANEL_IDS = (
     "drawerSearchResults",
 )
 
-# The 4 clean tabs in markup order: (button id, data-dtab, visible label).
+# The 5 clean tabs in markup order: (button id, data-dtab, visible label).
 DRAWER_TABS_MARKUP = (
+    ("drawerTabSide", "side", "Side"),
     ("drawerTabArtifacts", "artifacts", "Artifacts"),
     ("drawerTabSearch", "search", "Search"),
     ("drawerTabChanges", "changes", "Changes"),
@@ -279,18 +280,18 @@ class TestRightSidePanelStaticInvariants(_SourceSuite):
 
     def test_four_clean_tabs_inside_the_drawer(self):
         tabs_pos = self.drawer.index('class="drawer-tabs"')
-        self.assertEqual(self.drawer.count("data-dtab="), 4,
-                         "the tab bar must hold exactly 4 tabs")
+        self.assertEqual(self.drawer.count("data-dtab="), 5,
+                         "the tab bar must hold exactly 5 tabs")
         prev = -1
         for btn_id, dtab, label in DRAWER_TABS_MARKUP:
             pos = self.drawer.index('id="%s"' % btn_id)
             self.assertGreater(pos, tabs_pos, "%s must sit inside .drawer-tabs" % btn_id)
             self.assertGreater(pos, prev, "tab order broken at %s" % btn_id)
             prev = pos
-            self.assertRegex(self.drawer[pos:pos + 240],
-                             r'data-dtab="%s"[^>]*>\s*%s' % (re.escape(dtab), re.escape(label)))
-        # The drawer also carries the four matching tabpanel bodies.
-        for body_id in ("drawerArtifactsBody", "drawerSearchBody",
+            self.assertRegex(self.drawer[pos:pos + 280],
+                             r'data-dtab="%s"[^>]*>(?:\s*<span[^>]*>.*?</span>)?\s*%s' % (re.escape(dtab), re.escape(label)))
+        # The drawer also carries the five matching tabpanel bodies.
+        for body_id in ("drawerSideBody", "drawerArtifactsBody", "drawerSearchBody",
                         "drawerChangesBody", "drawerTerminalBody"):
             self.assertIn('id="%s"' % body_id, self.drawer)
 
@@ -655,11 +656,14 @@ assertEq(DRAWER_MAX_VIEWPORT_RATIO, 0.62);
 assertEq(DRAWER_DEFAULT_WIDTH_PX, 440);
 assertEq(DRAWER_EXPAND_RATIO, 0.5);
 assertEq(DRAWER_CODE_ARTIFACT_MIN_LINES, 10);
-assertEq(DRAWER_TABS.join(","), "artifacts,search,changes,terminal");
+assertEq(DRAWER_TABS.join(","), "side,artifacts,search,changes,terminal");
 assertEq(DRAWER_ARTIFACT_FILTERS.join(","), "all,html,code,docs,cards,images");
 assertEq(DRAWER_SEARCH_SCOPES.join(","), "all,assistant,user,tools,code");
 
 // --- normalizeDrawerTab: aliases and fallbacks -------------------------------
+assertEq(normalizeDrawerTab("side"), "side");
+assertEq(normalizeDrawerTab("companion"), "side", "companion alias");
+assertEq(normalizeDrawerTab("favorites"), "side", "favorites alias");
 assertEq(normalizeDrawerTab("artifacts"), "artifacts");
 assertEq(normalizeDrawerTab("search"), "search");
 assertEq(normalizeDrawerTab("changes"), "changes");

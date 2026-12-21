@@ -591,6 +591,8 @@ def _build_spawn_env(base_env: dict[str, str] | None = None) -> dict[str, str]:
     spins on ``OSError: [WinError 123]``), and defaults ``PYTHONUTF8=1``.
     """
     env = dict(os.environ if base_env is None else base_env)
+    for key in [k for k in env if str(k).startswith("WOLFEDEN_PROXY_")]:
+        env.pop(key, None)
     env.setdefault("PYTHON_BASIC_REPL", "1")
     env.setdefault("PYTHONUTF8", "1")
     return env

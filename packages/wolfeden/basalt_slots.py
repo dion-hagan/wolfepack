@@ -49,9 +49,22 @@ import time
 from typing import Any, Callable, Mapping
 
 __all__ = [
+    "ENGINE_MODE_QUALITY",
+    "ENGINE_MODE_PERFORMANCE",
     "DEFAULT_LOCAL_BASALT_MAX_CONCURRENT",
     "DEFAULT_LOCAL_BASALT_MAX_BUILDERS",
     "DEFAULT_LOCAL_BASALT_MAX_REVIEWERS",
+    "QUALITY_RECOMMENDED_CONCURRENT",
+    "QUALITY_RECOMMENDED_BUILDERS",
+    "QUALITY_RECOMMENDED_REVIEWERS",
+    "DEFAULT_LOCAL_VLLM_MAX_CONCURRENT",
+    "DEFAULT_LOCAL_VLLM_MAX_BUILDERS",
+    "DEFAULT_LOCAL_VLLM_MAX_REVIEWERS",
+    "VLLM_MAX_NUM_SEQS",
+    "QUALITY_CONTEXT_WINDOW",
+    "PERFORMANCE_CONTEXT_WINDOW",
+    "DEFAULT_VLLM_CONTEXT_GUARDRAIL_TOKENS",
+    "DEFAULT_TOOL_LOOP_OVERHEAD_TOKENS",
     "MAX_LOCAL_BASALT_CONCURRENT",
     "DEFAULT_SPILLOVER_MODEL",
     "DEFAULT_SPILLOVER_CHAIN",
@@ -59,34 +72,54 @@ __all__ = [
     "DEFAULT_ANTIGRAVITY_SPILLOVER_MAX_PCT",
     "SLOTS_DIRNAME",
     "SLOT_WRITE_GRACE_S",
+    "SWAP_HOLD_FILENAME",
+    "SWAP_HOLD_MAX_AGE_S",
     "SPILLOVER_REASON_CAP_REACHED",
     "SPILLOVER_REASON_BUILDER_CAP_REACHED",
     "SPILLOVER_REASON_REVIEWER_CAP_REACHED",
+    "SPILLOVER_REASON_ENGINE_SWAP_DRAINING",
+    "SPILLOVER_REASON_VLLM_CAP_REACHED",
+    "SPILLOVER_REASON_VLLM_CONTEXT_GUARDRAIL",
     "SPILLOVER_SKIP_REASON_QUOTA_EXHAUSTED",
     "SPILLOVER_SKIP_REASON_AGY_UNAVAILABLE",
     "SPILLOVER_SKIP_REASON_AUTH_EXPIRED",
     "BasaltSlotLease",
     "acquire_slot",
     "acquire_slot_detailed",
+    "clear_swap_hold",
     "default_antigravity_quota_path",
+    "default_engine_mode_state_path",
     "default_repo_root",
     "default_fleet_policy_path",
     "effective_spillover_chain",
+    "estimate_pup_context_tokens",
     "evaluate_helium_spillover_gate",
+    "evaluate_vllm_context_guardrail",
     "has_free_reviewer_slot",
     "inspect_active_slots",
     "is_basalt_model",
     "is_helium_model",
+    "is_local_gpu_model",
     "is_pid_alive",
+    "is_swap_hold_active",
+    "is_vllm_model",
     "normalize_slot_role",
+    "read_active_engine_mode",
     "read_antigravity_quota_snapshot",
     "read_local_basalt_cap_config",
+    "read_local_slot_cap_config",
+    "read_swap_hold",
+    "resolve_active_local_model",
     "resolve_antigravity_spillover_threshold",
     "select_quota_aware_spillover_chain",
+    "set_swap_hold",
     "spillover_meta_fields",
 ]
 
 # --- constants -----------------------------------------------------------------
+
+ENGINE_MODE_QUALITY = "quality"
+ENGINE_MODE_PERFORMANCE = "performance"
 
 #: Concurrent local-Basalt Pups allowed by default (the RTX 5090 Slot 2 safe cap).
 DEFAULT_LOCAL_BASALT_MAX_CONCURRENT = 4
@@ -94,6 +127,23 @@ DEFAULT_LOCAL_BASALT_MAX_CONCURRENT = 4
 DEFAULT_LOCAL_BASALT_MAX_BUILDERS = 2
 #: Default per-role cap for local-Basalt Reviewer Pups (reviewer).
 DEFAULT_LOCAL_BASALT_MAX_REVIEWERS = 2
+#: Quality preset recommended profile (2B+1R within Basalt's 4-slot safe cap).
+QUALITY_RECOMMENDED_CONCURRENT = 3
+QUALITY_RECOMMENDED_BUILDERS = 2
+QUALITY_RECOMMENDED_REVIEWERS = 1
+#: Performance (vLLM) concurrent Pup defaults (5-6 concurrent Pups within --max-num-seqs 8).
+DEFAULT_LOCAL_VLLM_MAX_CONCURRENT = 6
+DEFAULT_LOCAL_VLLM_MAX_BUILDERS = 5
+DEFAULT_LOCAL_VLLM_MAX_REVIEWERS = 2
+#: Hard vLLM continuous-batching ceiling (--max-num-seqs 8).
+VLLM_MAX_NUM_SEQS = 8
+#: Engine context windows (tokens).
+QUALITY_CONTEXT_WINDOW = 262144
+PERFORMANCE_CONTEXT_WINDOW = 65536
+#: Performance Mode (vLLM 64k) estimated-context safety-net threshold (tokens).
+DEFAULT_VLLM_CONTEXT_GUARDRAIL_TOKENS = 48000
+#: Baseline system prompt + tool-loop headroom added when estimating Pup context.
+DEFAULT_TOOL_LOOP_OVERHEAD_TOKENS = 4000
 #: Hard ceiling; anything higher is clamped down to this.
 MAX_LOCAL_BASALT_CONCURRENT = 12
 #: Default spillover model ahead of OpenRouter: Gemini 4 Helium ($0 Antigravity Plan credits).
@@ -106,6 +156,10 @@ DEFAULT_OPENROUTER_SPILLOVER_CHAIN = ("qwen4", "deepseek", "glm")
 DEFAULT_ANTIGRAVITY_SPILLOVER_MAX_PCT = 95.0
 #: Sub-directory of ``runs/`` holding the slot lock files.
 SLOTS_DIRNAME = ".local-basalt-slots"
+#: Marker file inside ``SLOTS_DIRNAME`` holding new local Pup leases during engine swaps.
+SWAP_HOLD_FILENAME = ".engine-swap-hold.json"
+#: Maximum age (seconds) for a swap hold before it is treated as stale even if its owner PID is alive.
+SWAP_HOLD_MAX_AGE_S = 900.0
 #: A lock younger than this that is empty/unparseable is mid-write, not stale.
 SLOT_WRITE_GRACE_S = 2.0
 #: ``meta.json`` value of ``spillover_reason`` when the combined cap forced the spill.
@@ -114,6 +168,12 @@ SPILLOVER_REASON_CAP_REACHED = "local_basalt_cap_reached"
 SPILLOVER_REASON_BUILDER_CAP_REACHED = "local_basalt_builder_cap_reached"
 #: ``meta.json`` value of ``spillover_reason`` when the Reviewer cap forced fallback.
 SPILLOVER_REASON_REVIEWER_CAP_REACHED = "local_basalt_reviewer_cap_reached"
+#: ``meta.json`` value of ``spillover_reason`` when a Basalt <-> vLLM swap holds new leases.
+SPILLOVER_REASON_ENGINE_SWAP_DRAINING = "local_engine_swap_draining"
+#: ``meta.json`` value of ``spillover_reason`` when Performance (vLLM) burst cap forced spill.
+SPILLOVER_REASON_VLLM_CAP_REACHED = "local_vllm_cap_reached"
+#: ``meta.json`` value of ``spillover_reason`` when the 64k vLLM context guardrail routed to spillover.
+SPILLOVER_REASON_VLLM_CONTEXT_GUARDRAIL = "vllm_context_guardrail_64k"
 #: Reasons Helium was skipped in quota-aware spillover selection.
 SPILLOVER_SKIP_REASON_QUOTA_EXHAUSTED = "antigravity_quota_exhausted"
 SPILLOVER_SKIP_REASON_AGY_UNAVAILABLE = "agy_cli_unavailable"
@@ -133,6 +193,29 @@ _FLAT_KEY_RE = re.compile(r"[A-Za-z0-9_.-]+")
 _BASALT_MODEL_NAMES = ("local-basalt", "qwen4-35b-a3b-nvfp4")
 #: Basalt model prefixes (the alias map resolves local-basalt to ``basalt/...``).
 _BASALT_MODEL_PREFIXES = ("basalt/",)
+#: vLLM model spellings & prefixes.
+_VLLM_MODEL_NAMES = ("local-vllm",)
+_VLLM_MODEL_PREFIXES = ("vllm/",)
+
+_ENGINE_MODE_ALIASES = {
+    "quality": ENGINE_MODE_QUALITY,
+    "basalt": ENGINE_MODE_QUALITY,
+    "local-basalt": ENGINE_MODE_QUALITY,
+    "performance": ENGINE_MODE_PERFORMANCE,
+    "vllm": ENGINE_MODE_PERFORMANCE,
+    "local-vllm": ENGINE_MODE_PERFORMANCE,
+}
+
+#: Text/code extensions eligible for file-size context estimation (skips binaries).
+_CTX_FILE_EXTS = (
+    ".py", ".html", ".htm", ".js", ".jsx", ".ts", ".tsx", ".go", ".md",
+    ".json", ".yaml", ".yml", ".ps1", ".css", ".txt", ".sql", ".sh", ".toml",
+)
+_CTX_TOKEN_SPLIT_RE = re.compile(r"[\s`\"'()\[\]{}<>,;]+")
+_CTX_LINE_RANGE_RE = re.compile(
+    r"^(?P<path>.+?)(?:(?::(?P<l1>\d+)(?:-(?P<l2>\d+))?)|(?:#L(?P<h1>\d+)(?:-L?(?P<h2>\d+))?))?$",
+    re.IGNORECASE,
+)
 
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _STILL_ACTIVE = 259
@@ -171,6 +254,114 @@ def is_basalt_model(model: Any) -> bool:
     if not text:
         return False
     return text in _BASALT_MODEL_NAMES or text.startswith(_BASALT_MODEL_PREFIXES)
+
+
+def is_vllm_model(model: Any) -> bool:
+    """True for an explicit or resolved local-vLLM model string (``local-vllm`` or ``vllm/...``)."""
+    if not isinstance(model, str):
+        return False
+    text = model.strip().lower()
+    if not text:
+        return False
+    return text in _VLLM_MODEL_NAMES or text.startswith(_VLLM_MODEL_PREFIXES)
+
+
+def is_local_gpu_model(model: Any) -> bool:
+    """True for either single-GPU local engine route (``local-basalt`` or ``local-vllm``)."""
+    return is_basalt_model(model) or is_vllm_model(model)
+
+
+def default_engine_mode_state_path(env: Mapping[str, str] | None = None) -> pathlib.Path:
+    """Engine mode state file path, overridable via ``WOLFEPACK_ENGINE_MODE_STATE_FILE``."""
+    environ = os.environ if env is None else env
+    raw = str(environ.get("WOLFEPACK_ENGINE_MODE_STATE_FILE", "") or "").strip()
+    if raw:
+        return pathlib.Path(raw)
+    return pathlib.Path.home() / ".wolfepack" / "engine-mode-state.json"
+
+
+def read_active_engine_mode(
+    *,
+    env: Mapping[str, str] | None = None,
+    state_path: Any = None,
+) -> tuple[str, bool]:
+    """Read active local GPU engine preset from ``engine-mode-state.json``.
+
+    Returns ``(mode, explicit)`` where ``mode`` is ``"quality"`` or
+    ``"performance"``, and ``explicit`` is ``True`` iff a valid state file was
+    present on disk. Missing/unreadable files safely default to ``("quality", False)``.
+    """
+    path = (
+        pathlib.Path(state_path)
+        if state_path is not None
+        else default_engine_mode_state_path(env=env)
+    )
+    data = _read_json_dict(path)
+    if not data:
+        return ENGINE_MODE_QUALITY, False
+    raw_mode = str(data.get("mode") or "").strip().lower()
+    resolved = _ENGINE_MODE_ALIASES.get(raw_mode)
+    if resolved:
+        return resolved, True
+    return ENGINE_MODE_QUALITY, False
+
+
+def resolve_active_local_model(
+    requested_model: Any,
+    *,
+    engine_mode: str | None = None,
+    engine_mode_explicit: bool | None = None,
+    max_concurrent: int | None = None,
+    force_model: bool = False,
+    env: Mapping[str, str] | None = None,
+    state_path: Any = None,
+) -> tuple[str, bool, str]:
+    """Dynamically flip a local GPU route to match the active engine preset.
+
+    Returns ``(effective_model, flipped, notice)``.
+    - In ``performance`` mode, ``local-basalt`` flips to ``local-vllm``.
+    - In explicitly-persisted ``quality`` mode, ``local-vllm`` flips to ``local-basalt``.
+    - ``force_model=True`` or non-local models pass through untouched.
+    """
+    req = str(requested_model or "").strip()
+    if not req or force_model or not is_local_gpu_model(req):
+        return req, False, ""
+
+    if engine_mode is None:
+        eff_mode, explicit = read_active_engine_mode(env=env, state_path=state_path)
+    else:
+        eff_mode = _ENGINE_MODE_ALIASES.get(str(engine_mode).strip().lower(), ENGINE_MODE_QUALITY)
+        explicit = True if engine_mode_explicit is None else bool(engine_mode_explicit)
+
+    if eff_mode == ENGINE_MODE_PERFORMANCE and is_basalt_model(req):
+        eff_cap = (
+            _clamp_vllm_cap(max_concurrent)
+            if max_concurrent is not None
+            else read_local_basalt_cap_config(
+                engine_mode=ENGINE_MODE_PERFORMANCE, env=env
+            )["max_concurrent"]
+        )
+        return (
+            "local-vllm",
+            True,
+            "[engine-mode] Performance (vLLM) preset is active; routing %s -> local-vllm (64k ctx, cap %d/%d seqs)."
+            % (req, eff_cap, VLLM_MAX_NUM_SEQS),
+        )
+    if eff_mode == ENGINE_MODE_QUALITY and explicit and is_vllm_model(req):
+        eff_cap = (
+            _clamp_cap(max_concurrent)
+            if max_concurrent is not None
+            else read_local_basalt_cap_config(
+                engine_mode=ENGINE_MODE_QUALITY, env=env
+            )["max_concurrent"]
+        )
+        return (
+            "local-basalt",
+            True,
+            "[engine-mode] Quality (Basalt) preset is active; routing %s -> local-basalt (256k ctx, cap %d)."
+            % (req, eff_cap),
+        )
+    return req, False, ""
 
 
 def is_helium_model(model: Any) -> bool:
@@ -418,6 +609,13 @@ def _read_flat_yaml(path: pathlib.Path) -> dict[str, str]:
 # --- cap configuration ---------------------------------------------------------
 
 
+def _clamp_vllm_cap(value: Any, default: int = DEFAULT_LOCAL_VLLM_MAX_CONCURRENT) -> int:
+    num = _coerce_cap(value)
+    if num is None:
+        num = default
+    return max(1, min(VLLM_MAX_NUM_SEQS, num))
+
+
 def read_local_basalt_cap_config(
     *,
     claude_home: Any = None,
@@ -425,37 +623,45 @@ def read_local_basalt_cap_config(
     wolfeden_cfg: Mapping[str, Any] | None = None,
     fleet_policy_cfg: Mapping[str, Any] | None = None,
     env: Mapping[str, str] | None = None,
+    engine_mode: str | None = None,
+    engine_mode_state_path: Any = None,
 ) -> dict[str, Any]:
-    """Resolve the local-Basalt cap settings, lowest precedence first.
+    """Resolve the dynamic local GPU slot cap settings, lowest precedence first.
 
-    1. Defaults: ``4`` concurrent, OpenRouter spillover on to ``qwen4`` via the
-       ``qwen4 -> deepseek -> glm`` chain (``source`` ``"default"``).
-    2. ``wolfepack.config.yaml`` — ``~/.claude/`` first, then ``<repo_root>/`` so
-       the project's file wins (``LOCAL_BASALT_MAX_CONCURRENT_PUPS`` /
-       ``max_local_basalt_pups``).
-    3. ``~/.claude/wolfeden.json`` (``local_basalt_max_concurrent_pups`` /
-       ``max_local_basalt_pups`` / ``basalt_pup_cap``).
-    4. The fleet policy file (``$WOLFEPACK_FLEET_POLICY_FILE`` or
-       ``~/.claude/wolfeden-fleet-policy.json``), which also carries
-       ``allow_openrouter_spillover``, ``spillover_model`` and
-       ``spillover_chain``.
-    5. ``WOLFE_LOCAL_BASALT_MAX_CONCURRENT``, then
-       ``LOCAL_BASALT_MAX_CONCURRENT_PUPS``.
-
-    ``source`` names the layer that supplied the effective ``max_concurrent``.
-    The injected ``*_cfg`` mappings (and ``env``/``claude_home``/``repo_root``)
-    keep this hermetic for tests; ``None`` means "read it from disk".
+    Adapts automatically to the active local GPU engine preset:
+    - ``quality`` (``local-basalt``, 256k ctx): 2B+1R recommended / 4-slot safe
+      cap + active plan spillover.
+    - ``performance`` (``local-vllm``, 64k ctx): 5-6 concurrent Pups (default 6
+      total, 5B+2R within ``--max-num-seqs 8``) + optional burst spillover.
     """
     environ: Mapping[str, str] = os.environ if env is None else env
     home = _claude_home_dir(claude_home)
     repo = pathlib.Path(repo_root) if repo_root is not None else default_repo_root()
 
+    if engine_mode is None:
+        eff_mode, mode_explicit = read_active_engine_mode(
+            env=environ, state_path=engine_mode_state_path
+        )
+    else:
+        eff_mode = _ENGINE_MODE_ALIASES.get(str(engine_mode).strip().lower(), ENGINE_MODE_QUALITY)
+        mode_explicit = True
+
+    is_perf = eff_mode == ENGINE_MODE_PERFORMANCE
+
     cfg: dict[str, Any] = {
-        "max_concurrent": DEFAULT_LOCAL_BASALT_MAX_CONCURRENT,
-        "max_builders": DEFAULT_LOCAL_BASALT_MAX_BUILDERS,
-        "max_reviewers": DEFAULT_LOCAL_BASALT_MAX_REVIEWERS,
+        "engine_mode": eff_mode,
+        "engine_mode_explicit": bool(mode_explicit),
+        "active_local_model": "local-vllm" if is_perf else "local-basalt",
+        "context_window": PERFORMANCE_CONTEXT_WINDOW if is_perf else QUALITY_CONTEXT_WINDOW,
+        "context_guardrail_tokens": DEFAULT_VLLM_CONTEXT_GUARDRAIL_TOKENS if is_perf else None,
+        "max_num_seqs": VLLM_MAX_NUM_SEQS if is_perf else None,
+        "preset_profile": "5-6 Pups (max-num-seqs 8)" if is_perf else "2B+1R",
+        "spillover_strategy": "optional_burst" if is_perf else "active_plan",
+        "max_concurrent": DEFAULT_LOCAL_VLLM_MAX_CONCURRENT if is_perf else DEFAULT_LOCAL_BASALT_MAX_CONCURRENT,
+        "max_builders": DEFAULT_LOCAL_VLLM_MAX_BUILDERS if is_perf else DEFAULT_LOCAL_BASALT_MAX_BUILDERS,
+        "max_reviewers": DEFAULT_LOCAL_VLLM_MAX_REVIEWERS if is_perf else DEFAULT_LOCAL_BASALT_MAX_REVIEWERS,
         "allow_openrouter_spillover": True,
-        "builder_spillover_policy": "queue",
+        "builder_spillover_policy": "spillover" if is_perf else "queue",
         "spillover_model": DEFAULT_SPILLOVER_MODEL,
         "spillover_chain": list(DEFAULT_SPILLOVER_CHAIN),
         "antigravity_spillover_max_pct": DEFAULT_ANTIGRAVITY_SPILLOVER_MAX_PCT,
@@ -468,56 +674,104 @@ def read_local_basalt_cap_config(
         if not fields:
             continue
         lowered = {str(key).strip().lower(): value for key, value in fields.items()}
-        for key in ("local_basalt_max_concurrent_pups", "max_local_basalt_pups"):
-            if key not in lowered:
-                continue
-            cap = _coerce_cap(lowered[key])
-            if cap is not None:
-                cfg["max_concurrent"] = _clamp_cap(cap)
-                cfg["source"] = "wolfepack.config.yaml"
-                break
-        for key in ("local_basalt_max_builders", "max_basalt_builders"):
-            if key not in lowered:
-                continue
-            cap = _coerce_cap(lowered[key])
-            if cap is not None:
-                cfg["max_builders"] = _clamp_cap(cap)
-                break
-        for key in ("local_basalt_max_reviewers", "max_basalt_reviewers"):
-            if key not in lowered:
-                continue
-            cap = _coerce_cap(lowered[key])
-            if cap is not None:
-                cfg["max_reviewers"] = _clamp_cap(cap)
-                break
+        if is_perf:
+            for key in ("local_vllm_max_concurrent_pups", "max_local_vllm_pups", "vllm_pup_cap"):
+                if key not in lowered:
+                    continue
+                cap = _coerce_cap(lowered[key])
+                if cap is not None:
+                    cfg["max_concurrent"] = _clamp_vllm_cap(cap)
+                    cfg["source"] = "wolfepack.config.yaml"
+                    break
+            for key in ("local_vllm_max_builders", "max_vllm_builders"):
+                if key not in lowered:
+                    continue
+                cap = _coerce_cap(lowered[key])
+                if cap is not None:
+                    cfg["max_builders"] = _clamp_vllm_cap(cap, DEFAULT_LOCAL_VLLM_MAX_BUILDERS)
+                    break
+            for key in ("local_vllm_max_reviewers", "max_vllm_reviewers"):
+                if key not in lowered:
+                    continue
+                cap = _coerce_cap(lowered[key])
+                if cap is not None:
+                    cfg["max_reviewers"] = _clamp_vllm_cap(cap, DEFAULT_LOCAL_VLLM_MAX_REVIEWERS)
+                    break
+        else:
+            for key in ("local_basalt_max_concurrent_pups", "max_local_basalt_pups"):
+                if key not in lowered:
+                    continue
+                cap = _coerce_cap(lowered[key])
+                if cap is not None:
+                    cfg["max_concurrent"] = _clamp_cap(cap)
+                    cfg["source"] = "wolfepack.config.yaml"
+                    break
+            for key in ("local_basalt_max_builders", "max_basalt_builders"):
+                if key not in lowered:
+                    continue
+                cap = _coerce_cap(lowered[key])
+                if cap is not None:
+                    cfg["max_builders"] = _clamp_cap(cap)
+                    break
+            for key in ("local_basalt_max_reviewers", "max_basalt_reviewers"):
+                if key not in lowered:
+                    continue
+                cap = _coerce_cap(lowered[key])
+                if cap is not None:
+                    cfg["max_reviewers"] = _clamp_cap(cap)
+                    break
 
     # 3. ~/.claude/wolfeden.json
     wolfeden = (
         wolfeden_cfg if wolfeden_cfg is not None else _read_json_dict(home / "wolfeden.json")
     )
     if isinstance(wolfeden, Mapping):
-        for key in ("local_basalt_max_concurrent_pups", "max_local_basalt_pups", "basalt_pup_cap"):
-            if key not in wolfeden:
-                continue
-            cap = _coerce_cap(wolfeden[key])
-            if cap is not None:
-                cfg["max_concurrent"] = _clamp_cap(cap)
-                cfg["source"] = "wolfeden.json"
-                break
-        for key in ("max_basalt_builders", "local_basalt_max_builders"):
-            if key not in wolfeden:
-                continue
-            cap = _coerce_cap(wolfeden[key])
-            if cap is not None:
-                cfg["max_builders"] = _clamp_cap(cap)
-                break
-        for key in ("max_basalt_reviewers", "local_basalt_max_reviewers"):
-            if key not in wolfeden:
-                continue
-            cap = _coerce_cap(wolfeden[key])
-            if cap is not None:
-                cfg["max_reviewers"] = _clamp_cap(cap)
-                break
+        if is_perf:
+            for key in ("local_vllm_max_concurrent_pups", "max_local_vllm_pups", "vllm_pup_cap"):
+                if key not in wolfeden:
+                    continue
+                cap = _coerce_cap(wolfeden[key])
+                if cap is not None:
+                    cfg["max_concurrent"] = _clamp_vllm_cap(cap)
+                    cfg["source"] = "wolfeden.json"
+                    break
+            for key in ("max_vllm_builders", "local_vllm_max_builders"):
+                if key not in wolfeden:
+                    continue
+                cap = _coerce_cap(wolfeden[key])
+                if cap is not None:
+                    cfg["max_builders"] = _clamp_vllm_cap(cap, DEFAULT_LOCAL_VLLM_MAX_BUILDERS)
+                    break
+            for key in ("max_vllm_reviewers", "local_vllm_max_reviewers"):
+                if key not in wolfeden:
+                    continue
+                cap = _coerce_cap(wolfeden[key])
+                if cap is not None:
+                    cfg["max_reviewers"] = _clamp_vllm_cap(cap, DEFAULT_LOCAL_VLLM_MAX_REVIEWERS)
+                    break
+        else:
+            for key in ("local_basalt_max_concurrent_pups", "max_local_basalt_pups", "basalt_pup_cap"):
+                if key not in wolfeden:
+                    continue
+                cap = _coerce_cap(wolfeden[key])
+                if cap is not None:
+                    cfg["max_concurrent"] = _clamp_cap(cap)
+                    cfg["source"] = "wolfeden.json"
+                    break
+            for key in ("max_basalt_builders", "local_basalt_max_builders"):
+                if key not in wolfeden:
+                    continue
+                cap = _coerce_cap(wolfeden[key])
+                if cap is not None:
+                    cfg["max_builders"] = _clamp_cap(cap)
+                    break
+            for key in ("max_basalt_reviewers", "local_basalt_max_reviewers"):
+                if key not in wolfeden:
+                    continue
+                cap = _coerce_cap(wolfeden[key])
+                if cap is not None:
+                    cfg["max_reviewers"] = _clamp_cap(cap)
+                    break
 
     # 4. Fleet policy (the only layer that also carries the spillover settings).
     policy = (
@@ -526,25 +780,40 @@ def read_local_basalt_cap_config(
         else _read_json_dict(default_fleet_policy_path(home, environ))
     )
     if isinstance(policy, Mapping) and policy:
-        if "basalt_pup_cap" in policy:
-            cap = _coerce_cap(policy["basalt_pup_cap"])
-            if cap is not None:
-                cfg["max_concurrent"] = _clamp_cap(cap)
-                cfg["source"] = "fleet_policy"
-        if "max_basalt_builders" in policy:
-            cap = _coerce_cap(policy["max_basalt_builders"])
-            if cap is not None:
-                cfg["max_builders"] = _clamp_cap(cap)
-        if "max_basalt_reviewers" in policy:
-            cap = _coerce_cap(policy["max_basalt_reviewers"])
-            if cap is not None:
-                cfg["max_reviewers"] = _clamp_cap(cap)
+        if is_perf:
+            if "vllm_pup_cap" in policy:
+                cap = _coerce_cap(policy["vllm_pup_cap"])
+                if cap is not None:
+                    cfg["max_concurrent"] = _clamp_vllm_cap(cap)
+                    cfg["source"] = "fleet_policy"
+            if "max_vllm_builders" in policy:
+                cap = _coerce_cap(policy["max_vllm_builders"])
+                if cap is not None:
+                    cfg["max_builders"] = _clamp_vllm_cap(cap, DEFAULT_LOCAL_VLLM_MAX_BUILDERS)
+            if "max_vllm_reviewers" in policy:
+                cap = _coerce_cap(policy["max_vllm_reviewers"])
+                if cap is not None:
+                    cfg["max_reviewers"] = _clamp_vllm_cap(cap, DEFAULT_LOCAL_VLLM_MAX_REVIEWERS)
+        else:
+            if "basalt_pup_cap" in policy:
+                cap = _coerce_cap(policy["basalt_pup_cap"])
+                if cap is not None:
+                    cfg["max_concurrent"] = _clamp_cap(cap)
+                    cfg["source"] = "fleet_policy"
+            if "max_basalt_builders" in policy:
+                cap = _coerce_cap(policy["max_basalt_builders"])
+                if cap is not None:
+                    cfg["max_builders"] = _clamp_cap(cap)
+            if "max_basalt_reviewers" in policy:
+                cap = _coerce_cap(policy["max_basalt_reviewers"])
+                if cap is not None:
+                    cfg["max_reviewers"] = _clamp_cap(cap)
         if "allow_openrouter_spillover" in policy:
             allow = _coerce_bool(policy["allow_openrouter_spillover"])
             if allow is not None:
                 cfg["allow_openrouter_spillover"] = allow
         bsp = policy.get("builder_spillover_policy")
-        if isinstance(bsp, str) and bsp.strip().lower() in ("queue", "spillover"):
+        if not is_perf and isinstance(bsp, str) and bsp.strip().lower() in ("queue", "spillover"):
             cfg["builder_spillover_policy"] = bsp.strip().lower()
         model = _coerce_model(policy.get("spillover_model"))
         if model:
@@ -557,22 +826,44 @@ def read_local_basalt_cap_config(
             cfg["antigravity_spillover_max_pct"] = agy_max_pct
 
     # 5. Environment variables (highest precedence).
-    for var in ("WOLFE_LOCAL_BASALT_MAX_CONCURRENT", "LOCAL_BASALT_MAX_CONCURRENT_PUPS"):
-        if var not in environ:
-            continue
-        cap = _coerce_cap(environ.get(var))
-        if cap is not None:
-            cfg["max_concurrent"] = _clamp_cap(cap)
-            cfg["source"] = "env"
-            break
-    if "WOLFE_LOCAL_BASALT_MAX_BUILDERS" in environ:
-        cap = _coerce_cap(environ.get("WOLFE_LOCAL_BASALT_MAX_BUILDERS"))
-        if cap is not None:
-            cfg["max_builders"] = _clamp_cap(cap)
-    if "WOLFE_LOCAL_BASALT_MAX_REVIEWERS" in environ:
-        cap = _coerce_cap(environ.get("WOLFE_LOCAL_BASALT_MAX_REVIEWERS"))
-        if cap is not None:
-            cfg["max_reviewers"] = _clamp_cap(cap)
+    if is_perf:
+        for var in ("WOLFE_LOCAL_VLLM_MAX_CONCURRENT", "LOCAL_VLLM_MAX_CONCURRENT_PUPS"):
+            if var not in environ:
+                continue
+            cap = _coerce_cap(environ.get(var))
+            if cap is not None:
+                cfg["max_concurrent"] = _clamp_vllm_cap(cap)
+                cfg["source"] = "env"
+                break
+        if "WOLFE_LOCAL_VLLM_MAX_BUILDERS" in environ:
+            cap = _coerce_cap(environ.get("WOLFE_LOCAL_VLLM_MAX_BUILDERS"))
+            if cap is not None:
+                cfg["max_builders"] = _clamp_vllm_cap(cap, DEFAULT_LOCAL_VLLM_MAX_BUILDERS)
+        if "WOLFE_LOCAL_VLLM_MAX_REVIEWERS" in environ:
+            cap = _coerce_cap(environ.get("WOLFE_LOCAL_VLLM_MAX_REVIEWERS"))
+            if cap is not None:
+                cfg["max_reviewers"] = _clamp_vllm_cap(cap, DEFAULT_LOCAL_VLLM_MAX_REVIEWERS)
+        if "WOLFE_VLLM_CTX_GUARDRAIL_TOKENS" in environ:
+            thr = _coerce_cap(environ.get("WOLFE_VLLM_CTX_GUARDRAIL_TOKENS"))
+            if thr is not None:
+                cfg["context_guardrail_tokens"] = max(1000, min(PERFORMANCE_CONTEXT_WINDOW, thr))
+    else:
+        for var in ("WOLFE_LOCAL_BASALT_MAX_CONCURRENT", "LOCAL_BASALT_MAX_CONCURRENT_PUPS"):
+            if var not in environ:
+                continue
+            cap = _coerce_cap(environ.get(var))
+            if cap is not None:
+                cfg["max_concurrent"] = _clamp_cap(cap)
+                cfg["source"] = "env"
+                break
+        if "WOLFE_LOCAL_BASALT_MAX_BUILDERS" in environ:
+            cap = _coerce_cap(environ.get("WOLFE_LOCAL_BASALT_MAX_BUILDERS"))
+            if cap is not None:
+                cfg["max_builders"] = _clamp_cap(cap)
+        if "WOLFE_LOCAL_BASALT_MAX_REVIEWERS" in environ:
+            cap = _coerce_cap(environ.get("WOLFE_LOCAL_BASALT_MAX_REVIEWERS"))
+            if cap is not None:
+                cfg["max_reviewers"] = _clamp_cap(cap)
     if "WOLFE_LOCAL_BASALT_SPILLOVER_MODEL" in environ:
         model = _coerce_model(environ.get("WOLFE_LOCAL_BASALT_SPILLOVER_MODEL"))
         if model:
@@ -590,6 +881,9 @@ def read_local_basalt_cap_config(
             cfg["antigravity_spillover_max_pct"] = agy_max_pct
 
     return cfg
+
+
+read_local_slot_cap_config = read_local_basalt_cap_config
 
 
 def resolve_antigravity_spillover_threshold(
@@ -995,8 +1289,18 @@ def _count_external_running_basalt_by_role(
     current_run_id: str,
     claimed_run_ids: set[str],
     pid_checker: Callable[[int], bool],
+    *,
+    include_vllm: bool | None = None,
 ) -> tuple[int, int, int]:
-    """Running Basalt ``meta.json`` files no slot lock accounts for: (total, builders, reviewers)."""
+    """Running local-GPU ``meta.json`` files no slot lock accounts for: (total, builders, reviewers).
+
+    In Quality Mode (Basalt), counts Basalt metas only (preserving legacy test
+    semantics). In Performance Mode (vLLM) or when ``include_vllm=True``, counts
+    both Basalt and vLLM metas in the shared single-GPU slot pool.
+    """
+    if include_vllm is None:
+        eff_mode, _ = read_active_engine_mode()
+        include_vllm = eff_mode == ENGINE_MODE_PERFORMANCE
     total = 0
     builders = 0
     reviewers = 0
@@ -1013,7 +1317,8 @@ def _count_external_running_basalt_by_role(
         run_id = str(data.get("run_id") or "")
         if run_id and (run_id == current_run_id or run_id in claimed_run_ids):
             continue
-        if not (is_basalt_model(data.get("model")) or is_basalt_model(data.get("resolved_model"))):
+        matcher = is_local_gpu_model if include_vllm else is_basalt_model
+        if not (matcher(data.get("model")) or matcher(data.get("resolved_model"))):
             continue
         owner_pid = _payload_pid(data)
         if owner_pid <= 0 or not pid_checker(owner_pid):
@@ -1192,6 +1497,145 @@ def _resolve_role_cap(
     return total_cap
 
 
+# --- engine swap drain/hold queue (wp-vvg.1) -----------------------------------
+
+
+def _swap_hold_path(runs_dir: Any) -> pathlib.Path:
+    return pathlib.Path(runs_dir) / SLOTS_DIRNAME / SWAP_HOLD_FILENAME
+
+
+def _parse_iso_utc_epoch(value: Any) -> float | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=datetime.timezone.utc)
+    return dt.timestamp()
+
+
+def read_swap_hold(
+    runs_dir: Any,
+    *,
+    pid_checker: Callable[[int], bool] | None = None,
+    reap_stale: bool = True,
+    max_age_s: float = SWAP_HOLD_MAX_AGE_S,
+    now_epoch: float | None = None,
+) -> dict[str, Any] | None:
+    """Return the active engine-swap hold payload, or ``None`` if no hold is live.
+
+    A hold whose owner ``pid`` is dead OR whose age exceeds ``max_age_s`` (default
+    15 minutes) is reaped automatically when ``reap_stale`` is true, so neither a
+    crashed server nor a wedged background thread can permanently block local slots.
+    """
+    checker = pid_checker or is_pid_alive
+    hold_path = _swap_hold_path(runs_dir)
+    payload = _read_lock_payload(hold_path)
+    if payload is None:
+        return None
+    if not bool(payload.get("active", True)):
+        return None
+    owner_pid = _payload_pid(payload)
+    if owner_pid > 0 and not checker(owner_pid):
+        if reap_stale:
+            _remove_file(hold_path)
+        return None
+    if max_age_s is not None and max_age_s > 0:
+        now_ts = time.time() if now_epoch is None else float(now_epoch)
+        started_ts = _parse_iso_utc_epoch(payload.get("started_at"))
+        if started_ts is None:
+            started_ts = _file_mtime(hold_path)
+        if started_ts is not None and (now_ts - started_ts) >= float(max_age_s):
+            if reap_stale:
+                _remove_file(hold_path)
+            return None
+    return {
+        "active": True,
+        "target_mode": str(payload.get("target_mode") or ""),
+        "state": str(payload.get("state") or ""),
+        "transition_id": str(payload.get("transition_id") or ""),
+        "pid": owner_pid,
+        "started_at": payload.get("started_at"),
+        "reason": str(payload.get("reason") or ""),
+    }
+
+
+def is_swap_hold_active(
+    runs_dir: Any,
+    *,
+    pid_checker: Callable[[int], bool] | None = None,
+    max_age_s: float = SWAP_HOLD_MAX_AGE_S,
+    now_epoch: float | None = None,
+) -> bool:
+    """True while an active Basalt <-> vLLM engine swap is holding new local leases."""
+    return (
+        read_swap_hold(
+            runs_dir,
+            pid_checker=pid_checker,
+            max_age_s=max_age_s,
+            now_epoch=now_epoch,
+        )
+        is not None
+    )
+
+
+def set_swap_hold(
+    runs_dir: Any,
+    *,
+    target_mode: str,
+    transition_id: str = "",
+    state: str = "",
+    pid: int | None = None,
+    reason: str = "",
+) -> dict[str, Any]:
+    """Atomically write the cross-process engine-swap hold marker in ``runs_dir``."""
+    slots_dir = pathlib.Path(runs_dir) / SLOTS_DIRNAME
+    slots_dir.mkdir(parents=True, exist_ok=True)
+    hold_path = slots_dir / SWAP_HOLD_FILENAME
+    owner_pid = os.getpid() if pid is None else int(pid)
+    payload: dict[str, Any] = {
+        "active": True,
+        "target_mode": str(target_mode or ""),
+        "state": str(state or ""),
+        "transition_id": str(transition_id or ""),
+        "pid": owner_pid,
+        "started_at": _utc_now_iso_ms(),
+        "reason": str(reason or ""),
+    }
+    tmp_path = hold_path.with_name(
+        f".{SWAP_HOLD_FILENAME}.tmp.{os.getpid()}.{threading.get_ident()}"
+    )
+    with _ACQUIRE_LOCK:
+        try:
+            with open(tmp_path, "w", encoding="utf-8", newline="\n") as fh:
+                json.dump(payload, fh, ensure_ascii=False)
+                fh.write("\n")
+            os.replace(tmp_path, hold_path)
+        except OSError:
+            _remove_file(tmp_path)
+            raise
+    return payload
+
+
+def clear_swap_hold(runs_dir: Any, *, transition_id: str = "") -> bool:
+    """Remove the engine-swap hold marker (optionally scoped to ``transition_id``)."""
+    hold_path = _swap_hold_path(runs_dir)
+    with _ACQUIRE_LOCK:
+        if transition_id:
+            payload = _read_lock_payload(hold_path)
+            if payload is None:
+                return not hold_path.exists()
+            existing_tid = str(payload.get("transition_id") or "")
+            if existing_tid and existing_tid != str(transition_id):
+                return False
+        return _remove_file(hold_path)
+
+
 def _try_acquire_once(
     slots_dir: pathlib.Path,
     runs_path: pathlib.Path,
@@ -1208,11 +1652,46 @@ def _try_acquire_once(
         try:
             active_total = 0
             active_role = 0
-            for attempt in range(_ACQUIRE_MAX_ATTEMPTS):
+            swap_hold = read_swap_hold(runs_path, pid_checker=checker, reap_stale=True)
+            if swap_hold is not None:
                 active = _scan_slot_locks(slots_dir, checker, reap_stale=True)
                 claimed = {entry["run_id"] for entry in active if entry.get("run_id")}
                 ext_total, ext_builders, ext_reviewers = _count_external_running_basalt_by_role(
                     runs_path, run_id_text, claimed, checker
+                )
+                active_total = len(active) + ext_total
+                live_builders = sum(
+                    1 for e in active if e.get("role") == "builder" or e.get("pending_write")
+                )
+                live_reviewers = sum(
+                    1 for e in active if e.get("role") == "reviewer" or e.get("pending_write")
+                )
+                if role_bucket == "builder":
+                    active_role = live_builders + ext_builders
+                elif role_bucket == "reviewer":
+                    active_role = live_reviewers + ext_reviewers
+                else:
+                    active_role = active_total
+                return {
+                    "lease": None,
+                    "acquired": False,
+                    "role_bucket": role_bucket,
+                    "active_total": active_total,
+                    "active_role": active_role,
+                    "total_cap": total_cap,
+                    "role_cap": role_cap,
+                    "denied_reason": SPILLOVER_REASON_ENGINE_SWAP_DRAINING,
+                    "swap_hold": swap_hold,
+                }
+            for attempt in range(_ACQUIRE_MAX_ATTEMPTS):
+                active = _scan_slot_locks(slots_dir, checker, reap_stale=True)
+                claimed = {entry["run_id"] for entry in active if entry.get("run_id")}
+                ext_total, ext_builders, ext_reviewers = _count_external_running_basalt_by_role(
+                    runs_path,
+                    run_id_text,
+                    claimed,
+                    checker,
+                    include_vllm=is_vllm_model(model) or None,
                 )
                 active_total = len(active) + ext_total
                 live_builders = sum(
@@ -1443,10 +1922,249 @@ def inspect_active_slots(
     )
     live_builders = sum(1 for e in active if e.get("role") == "builder")
     live_reviewers = sum(1 for e in active if e.get("role") == "reviewer")
+    swap_hold = read_swap_hold(runs_path, pid_checker=checker, reap_stale=reap_stale)
     return {
         "active_slots": active,
         "external_active_count": ext_total,
         "total_active": len(active) + ext_total,
         "active_builders": live_builders + ext_builders,
         "active_reviewers": live_reviewers + ext_reviewers,
+        "swap_hold_active": swap_hold is not None,
+        "swap_hold": swap_hold,
+    }
+
+
+# --- 64k Context Safety Net for Performance Mode (vLLM) (wp-vvg.2) -------------
+
+
+def estimate_pup_context_tokens(
+    prompt_text: Any,
+    *,
+    cwd: Any = None,
+    explicit_tokens: int | None = None,
+) -> dict[str, Any]:
+    """Deterministically estimate total Pup working context tokens (prompt + referenced files + overhead).
+
+    Purely reads ``os.stat().st_size`` on referenced text/code files inside ``cwd``
+    (never reads file contents, never walks directories, skips binaries/huge files).
+    """
+    text = str(prompt_text or "")
+    prompt_tokens = (len(text) + 3) // 4
+    overhead_tokens = DEFAULT_TOOL_LOOP_OVERHEAD_TOKENS
+    ref_files_tokens = 0
+    referenced_files: list[str] = []
+
+    base_dir: pathlib.Path | None = None
+    if cwd:
+        try:
+            cand = pathlib.Path(cwd)
+            if cand.is_dir():
+                base_dir = cand.resolve()
+        except OSError:
+            base_dir = None
+
+    seen_paths: set[str] = set()
+    for raw_tok in _CTX_TOKEN_SPLIT_RE.split(text):
+        tok = raw_tok.strip().rstrip(".:!?")
+        if not tok or len(tok) > 320 or "." not in tok:
+            continue
+        m = _CTX_LINE_RANGE_RE.match(tok)
+        if not m:
+            continue
+        rel_or_abs = (m.group("path") or "").strip()
+        if not rel_or_abs:
+            continue
+        low_path = rel_or_abs.lower()
+        if not any(low_path.endswith(ext) for ext in _CTX_FILE_EXTS):
+            continue
+        resolved: pathlib.Path | None = None
+        if base_dir is not None:
+            try:
+                p = pathlib.Path(rel_or_abs)
+                cand = p.resolve() if p.is_absolute() else (base_dir / p).resolve()
+                # Fence both relative and absolute lookups strictly inside cwd so no
+                # prompt can probe existence or size of host files outside the workspace.
+                try:
+                    cand.relative_to(base_dir)
+                except ValueError:
+                    cand = None
+                if cand is not None and cand.is_file():
+                    resolved = cand
+            except OSError:
+                resolved = None
+        if resolved is None:
+            continue
+        norm_key = str(resolved).lower()
+        if norm_key in seen_paths:
+            continue
+        seen_paths.add(norm_key)
+
+        l1 = m.group("l1") or m.group("h1")
+        l2 = m.group("l2") or m.group("h2")
+        if l1:
+            try:
+                start_ln = max(1, int(l1))
+                end_ln = max(start_ln, int(l2)) if l2 else start_ln + 40
+                est_file_tok = min(262144, (end_ln - start_ln + 1) * 15)
+            except ValueError:
+                est_file_tok = 0
+        else:
+            try:
+                size_bytes = resolved.stat().st_size
+            except OSError:
+                continue
+            if size_bytes <= 0:
+                continue
+            if size_bytes > 64 * 1024 * 1024:
+                # Oversized files (>64 MiB) always count at the per-file ceiling
+                # so a brief pointing at a giant file never reads as small.
+                est_file_tok = 262144
+            else:
+                est_file_tok = min(262144, (size_bytes + 3) // 4)
+        ref_files_tokens += est_file_tok
+        referenced_files.append(rel_or_abs)
+
+    total_tokens = prompt_tokens + ref_files_tokens + overhead_tokens
+    if isinstance(explicit_tokens, int) and not isinstance(explicit_tokens, bool) and explicit_tokens > 0:
+        total_tokens = max(total_tokens, explicit_tokens)
+
+    return {
+        "total_tokens": int(total_tokens),
+        "prompt_tokens": int(prompt_tokens),
+        "referenced_files_tokens": int(ref_files_tokens),
+        "overhead_tokens": int(overhead_tokens),
+        "referenced_files": referenced_files,
+    }
+
+
+def evaluate_vllm_context_guardrail(
+    model: Any,
+    prompt_text: Any,
+    *,
+    cwd: Any = None,
+    cfg: Mapping[str, Any] | None = None,
+    engine_mode: str | None = None,
+    low_spend_active: bool = False,
+    force_model: bool = False,
+    antigravity_quota_pct: float | None = None,
+    quota_snapshot: Mapping[str, Any] | None = None,
+    agy_available: bool | None = None,
+    low_spend_exhausted_platforms: Any = None,
+    claude_home: Any = None,
+    env: Mapping[str, str] | None = None,
+    explicit_tokens: int | None = None,
+) -> dict[str, Any]:
+    """64k Context Safety Net for Performance Mode (vLLM).
+
+    Detects oversized or monolith-referencing Pup briefs (>48k estimated context
+    tokens) when targeting ``local-vllm`` in Performance Mode:
+    - Normal mode: routes cleanly to Helium / plan spillover (or OpenRouter chain
+      when Helium is ineligible) so vLLM never truncates mid-loop.
+    - Low-Spend mode: emits a clear warning + targeted-read prompt prefix without
+      silently burning paid/plan spillover quota.
+    - Quality mode (Basalt 256k) or ``force_model=True``: never triggers.
+    """
+    req_model = str(model or "").strip()
+    eff_cfg = dict(cfg) if isinstance(cfg, Mapping) else read_local_basalt_cap_config(
+        claude_home=claude_home, env=env, engine_mode=engine_mode
+    )
+    eff_mode = (
+        _ENGINE_MODE_ALIASES.get(str(engine_mode).strip().lower(), ENGINE_MODE_QUALITY)
+        if engine_mode is not None
+        else str(eff_cfg.get("engine_mode") or ENGINE_MODE_QUALITY)
+    )
+    threshold = _coerce_cap(eff_cfg.get("context_guardrail_tokens")) or DEFAULT_VLLM_CONTEXT_GUARDRAIL_TOKENS
+    environ: Mapping[str, str] = os.environ if env is None else env
+    if "WOLFE_VLLM_CTX_GUARDRAIL_TOKENS" in environ:
+        env_thr = _coerce_cap(environ.get("WOLFE_VLLM_CTX_GUARDRAIL_TOKENS"))
+        if env_thr is not None:
+            threshold = max(1000, min(PERFORMANCE_CONTEXT_WINDOW, env_thr))
+
+    applies = (
+        not force_model
+        and (
+            is_vllm_model(req_model)
+            or (eff_mode == ENGINE_MODE_PERFORMANCE and is_local_gpu_model(req_model))
+        )
+    )
+    est = estimate_pup_context_tokens(prompt_text, cwd=cwd, explicit_tokens=explicit_tokens)
+    if not applies or est["total_tokens"] <= threshold:
+        return {
+            "triggered": False,
+            "action": "allow",
+            "estimated_tokens": est["total_tokens"],
+            "threshold_tokens": threshold,
+            "context_window": PERFORMANCE_CONTEXT_WINDOW if applies else QUALITY_CONTEXT_WINDOW,
+            "estimate": est,
+            "target_model": req_model,
+            "spillover_reason": "",
+            "spillover_chain": [],
+            "spillover_skipped": [],
+            "spillover_skip_reason": "",
+            "warning": "",
+            "prompt_prefix": "",
+        }
+
+    est_k = (est["total_tokens"] + 999) // 1000
+    thr_k = threshold // 1000
+    ref_note = ""
+    if est["referenced_files"]:
+        ref_note = " (referenced: %s)" % ", ".join(est["referenced_files"][:3])
+
+    if low_spend_active:
+        warning = (
+            f"[vllm-ctx-guardrail] WARNING (Low-Spend): Estimated Pup context ~{est_k}k tokens "
+            f"exceeds {thr_k}k Performance (vLLM 64k) safety net{ref_note}; trim file scope or "
+            "switch to Quality (Basalt 256k) to avoid mid-loop truncation."
+        )
+        prefix = (
+            "[VLLM 64K CONTEXT GUARDRAIL: Active local engine is vLLM (64k ctx). "
+            "Use targeted line ranges or source-index instead of reading entire monolith files "
+            "to avoid context truncation.]"
+        )
+        return {
+            "triggered": True,
+            "action": "warned_low_spend",
+            "estimated_tokens": est["total_tokens"],
+            "threshold_tokens": threshold,
+            "context_window": PERFORMANCE_CONTEXT_WINDOW,
+            "estimate": est,
+            "target_model": req_model,
+            "spillover_reason": "",
+            "spillover_chain": [],
+            "spillover_skipped": [],
+            "spillover_skip_reason": "",
+            "warning": warning,
+            "prompt_prefix": prefix,
+        }
+
+    sel = select_quota_aware_spillover_chain(
+        eff_cfg,
+        antigravity_quota_pct=antigravity_quota_pct,
+        quota_snapshot=quota_snapshot,
+        agy_available=agy_available,
+        low_spend_exhausted_platforms=low_spend_exhausted_platforms,
+        claude_home=claude_home,
+        env=environ,
+    )
+    target = sel["selected"]
+    warning = (
+        f"[vllm-ctx-guardrail] Estimated Pup context ~{est_k}k tokens exceeds {thr_k}k "
+        f"Performance (vLLM 64k) safety net{ref_note}; routing {req_model} -> {target} "
+        f"to prevent mid-loop truncation (chain: {' -> '.join(sel['chain'])})."
+    )
+    return {
+        "triggered": True,
+        "action": "routed_to_spillover",
+        "estimated_tokens": est["total_tokens"],
+        "threshold_tokens": threshold,
+        "context_window": PERFORMANCE_CONTEXT_WINDOW,
+        "estimate": est,
+        "target_model": target,
+        "spillover_reason": SPILLOVER_REASON_VLLM_CONTEXT_GUARDRAIL,
+        "spillover_chain": list(sel["chain"]),
+        "spillover_skipped": list(sel["skipped"]),
+        "spillover_skip_reason": str(sel["skip_reason"] or ""),
+        "warning": warning,
+        "prompt_prefix": "",
     }

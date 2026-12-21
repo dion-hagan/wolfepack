@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -142,14 +143,16 @@ def get_update_channel(channel: str | None = None) -> str:
 
 def _git(args: list[str], timeout: int = 15) -> tuple[int, str, str]:
     try:
-        proc = subprocess.run(
-            ["git", "-C", str(REPO_DIR), *args],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout,
-        )
+        run_kw: dict = {
+            "capture_output": True,
+            "text": True,
+            "encoding": "utf-8",
+            "errors": "replace",
+            "timeout": timeout,
+        }
+        if os.name == "nt":
+            run_kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        proc = subprocess.run(["git", "-C", str(REPO_DIR), *args], **run_kw)
         return proc.returncode, (proc.stdout or "").strip(), (proc.stderr or "").strip()
     except (OSError, subprocess.SubprocessError) as exc:
         return 1, "", str(exc)

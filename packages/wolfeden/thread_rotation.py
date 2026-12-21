@@ -268,7 +268,7 @@ def should_auto_rotate(
     pid_alive=False,
     is_child_busy_fn=None,
     context_pct=None,
-    auto_compact_threshold_pct=75,
+    auto_compact_threshold_pct=65,
     trigger="post_turn",
     srv=None,
 ):
@@ -340,7 +340,7 @@ def should_auto_rotate(
         return False, "", ""
 
     if trigger_code == "post_turn":
-        threshold = _safe_float(auto_compact_threshold_pct, 75.0)
+        threshold = _safe_float(auto_compact_threshold_pct, 65.0)
         pct = None if context_pct is None else _safe_float(context_pct, None)
         if pct is not None and pct >= threshold and compaction_count >= max_compactions:
             return True, "compaction_limit", format_reason_text("compaction_limit", compaction_count=compaction_count)
@@ -1449,6 +1449,20 @@ def rotate_harness_thread(
                     "cwd": new_meta.get("cwd") or "",
                     "timestamp": now,
                 },
+            )
+        except Exception:
+            pass
+
+        try:
+            import task_recovery as _task_recovery
+            _task_recovery.on_thread_rotated(
+                srv,
+                old_id=old_canonical_id,
+                new_id=new_canonical_id,
+                old_shift_number=old_shift_num,
+                new_shift_number=new_shift_num,
+                project_id=str(new_meta.get("project_id") or project_id or ""),
+                cwd=str(new_meta.get("cwd") or ""),
             )
         except Exception:
             pass

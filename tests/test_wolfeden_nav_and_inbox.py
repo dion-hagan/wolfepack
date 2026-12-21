@@ -435,9 +435,361 @@ assert.deepStrictEqual(
 
 // escapeHtml
 assert.strictEqual(inbox.escapeHtml("<script>&\\\"'"), "&lt;script&gt;&amp;&quot;&#39;");
+
+// formatCuratedBadge
+assert.strictEqual(inbox.formatCuratedBadge(false, 0), "Curated");
+assert.strictEqual(inbox.formatCuratedBadge(false, 5), "Curated \u00b7 5 hidden");
+assert.strictEqual(inbox.formatCuratedBadge(true, 0), "All cards");
+assert.strictEqual(inbox.formatCuratedBadge(true, 5), "All cards \u00b7 +5 status");
 """
         proc = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=20)
         self.assertEqual(proc.returncode, 0, f"visual-inbox.js helper test failed:\n{proc.stderr}\n{proc.stdout}")
+
+
+class TestVisualInboxCuratedFilter(unittest.TestCase):
+    """Pure hermetic unit tests for wp-e3l.19 curated inbox filter heuristics and title probes."""
+
+    TS = "2026-12-21T01:00:00Z"
+
+    def _extract_single(
+        self,
+        assistant_text: str,
+        prev_user: dict | None = None,
+        *,
+        thread_id: str = "harness:curated-unit",
+    ) -> dict:
+        items: list[dict] = []
+        if prev_user is not None:
+            items.append(prev_user)
+        items.append({"kind": "assistant", "text": assistant_text, "timestamp": self.TS})
+        extracted = _visual_inbox._extract_deliverables_from_items(items, thread_id, "", self.TS, _server)
+        self.assertEqual(len(extracted), 1, f"expected 1 extracted card, got {len(extracted)}: {extracted}")
+        return extracted[0]
+
+    def test_explicit_opt_in_and_opt_out_markers(self):
+        auto_user = {
+            "kind": "user",
+            "sender_type": "beta_callback",
+            "explicit_human": False,
+            "text": "[Beta Completed] wave finished",
+            "timestamp": self.TS,
+        }
+        human_deliverable_user = {
+            "kind": "user",
+            "sender_type": "user",
+            "explicit_human": True,
+            "text": "Show me a detailed architecture comparison mockup",
+            "timestamp": self.TS,
+        }
+
+        opt_in_cases = [
+            ("comment", "html", "<div><h2>Auto Card Comment</h2><p>Automated turn opted in via comment.</p><!-- inbox:include --></div>"),
+            ("attr", "html", '<div data-inbox="include"><h2>Auto Card Attr</h2><p>Automated turn opted in via attr.</p></div>'),
+            ("info-inbox", "html inbox", "<div><h2>Auto Card Info Inbox</h2><p>Opted in via fence info.</p></div>"),
+            ("info-mockup", "html mockup", "<div><h2>Auto Card Info Mockup</h2><p>Opted in via mockup tag.</p></div>"),
+            ("info-design", "html design", "<div><h2>Auto Card Info Design</h2><p>Opted in via design tag.</p></div>"),
+            ("info-summary", "html summary", "<div><h2>Auto Card Info Summary</h2><p>Opted in via summary tag.</p></div>"),
+            ("info-audit", "html audit", "<div><h2>Auto Card Info Audit</h2><p>Opted in via audit tag.</p></div>"),
+            ("info-decision", "html decision", "<div><h2>Auto Card Info Decision</h2><p>Opted in via decision tag.</p></div>"),
+        ]
+        for label, fence_header, body in opt_in_cases:
+            with self.subTest(opt_in=label):
+                card = self._extract_single(f"```{fence_header}\n{body}\n```", auto_user)
+                self.assertTrue(card["curated"], f"opt-in {label} should be curated")
+                self.assertEqual(card["filter_reason"], "explicit_include")
+
+        opt_out_cases = [
+            ("comment", "html", "<div><h2>Mockup Excluded Comment</h2><p>Human request opted out.</p><!-- inbox:exclude --></div>"),
+            ("attr", "html", '<div data-inbox="exclude"><h2>Mockup Excluded Attr</h2><p>Human request opted out.</p></div>'),
+            ("info-status", "html status", "<div><h2>Mockup Excluded Status</h2><p>Opted out via status tag.</p></div>"),
+            ("info-no-inbox", "html no-inbox", "<div><h2>Mockup Excluded NoInbox</h2><p>Opted out via no-inbox tag.</p></div>"),
+            ("info-bead", "html bead", "<div><h2>Mockup Excluded Bead</h2><p>Opted out via bead tag.</p></div>"),
+        ]
+        for label, fence_header, body in opt_out_cases:
+            with self.subTest(opt_out=label):
+                card = self._extract_single(f"```{fence_header}\n{body}\n```", human_deliverable_user)
+                self.assertFalse(card["curated"], f"opt-out {label} should be excluded")
+                self.assertEqual(card["filter_reason"], "explicit_exclude")
+
+        conflict_cases = [
+            ("comments", "html", "<div><!-- inbox:include --><!-- inbox:exclude --><p>Opt-out wins over opt-in comment.</p></div>"),
+            ("attrs", "html", '<div data-inbox="include"><span data-inbox="exclude">Opt-out wins over opt-in attr.</span></div>'),
+            ("info-vs-body", "html inbox", "<div><!-- inbox:exclude --><p>Body exclude wins over info include.</p></div>"),
+            ("info-vs-info", "html mockup no-inbox", "<div><h2>Conflict Info Tags</h2><p>no-inbox wins over mockup.</p></div>"),
+        ]
+        for label, fence_header, body in conflict_cases:
+            with self.subTest(conflict=label):
+                card = self._extract_single(f"```{fence_header}\n{body}\n```", human_deliverable_user)
+                self.assertFalse(card["curated"], f"opt-out must win in {label}")
+                self.assertEqual(card["filter_reason"], "explicit_exclude")
+
+    def test_curated_heuristic_excludes_routine_and_beads_includes_deliverables_and_actions(self):
+        human_deliverable = {
+            "kind": "user",
+            "sender_type": "user",
+            "explicit_human": True,
+            "text": "Give me an explainer mockup and summary for this feature",
+            "timestamp": self.TS,
+        }
+        human_ack = {
+            "kind": "user",
+            "sender_type": "user",
+            "explicit_human": True,
+            "text": "ok go ahead",
+            "timestamp": self.TS,
+        }
+
+        # Bead status cards excluded; design/explainer card exempt and included.
+        bead_cases = [
+            ("title-filed", "<div><h2>Beads Filed Today</h2><p>Created 3 follow-up items.</p></div>"),
+            ("title-closed-epic", "<div><h2>Closed Epic Rollup</h2><p>Completed milestones listed below.</p></div>"),
+            (
+                "body-3-ids",
+                "<div><h2>Worklog Snapshot</h2><p>wp-e3l.1 open, wp-e3l.2 closed, wp-e3l.3 ready for pickup.</p></div>",
+            ),
+        ]
+        for label, body in bead_cases:
+            with self.subTest(bead=label):
+                card = self._extract_single(f"```html\n{body}\n```", human_deliverable)
+                self.assertFalse(card["curated"])
+                self.assertEqual(card["filter_reason"], "bead_status")
+
+        bead_explainer = self._extract_single(
+            "```html\n<div><h2>Bead Previews Explainer</h2><p>Examples: wp-e3l.1 open, wp-e3l.2 closed, wp-e3l.3 ready.</p></div>\n```",
+            human_deliverable,
+        )
+        self.assertTrue(bead_explainer["curated"])
+        self.assertEqual(bead_explainer["filter_reason"], "human_requested")
+
+        # Routine Pulse / Beta / Bridge / scale-up / queue-drained status cards excluded.
+        routine_cases = [
+            ("pulse-sprint", "<div><h2>Pulse Sprint Checkpoint</h2><p>Window opens in 5 minutes.</p></div>"),
+            ("pulse-wind-down", "<div><h2>Pulse Wind-Down Status</h2><p>Committing WIP before lock.</p></div>"),
+            ("pulse-lock", "<div><h2>Pulse Lock Drain</h2><p>Draining active turns cleanly.</p></div>"),
+            ("beta-wave", "<div><h2>Wave 3 Completed</h2><p>All pups finished green.</p></div>"),
+            ("beta-landed", "<div><h2>Beta Landed Summary</h2><p>PR merged cleanly to main.</p></div>"),
+            ("queue-drained", "<div><h2>Ready Queue Drained</h2><p>Zero pending tasks remain.</p></div>"),
+            ("bridge-ack", "<div><h2>Bridge Ack</h2><p>Memo recorded in target inbox.</p></div>"),
+            ("bridge-dispatch", "<div><h2>Bridge Dispatch Sent</h2><p>Lead notified asynchronously.</p></div>"),
+            ("scale-up", "<div><h2>Scale-Up Heartbeat</h2><p>Pack running within guardrails.</p></div>"),
+            ("trivial-ack", "<div><h2>Task Update</h2><p>Queued and standing by for the next instruction.</p></div>"),
+            ("untitled-trivial-ack", "<div><p>Queued and standing by for the next instruction.</p></div>"),
+            ("negated-action-ack", "<div><p>Merged cleanly; no action required and standing by.</p></div>"),
+        ]
+        for label, body in routine_cases:
+            with self.subTest(routine=label):
+                card = self._extract_single(f"```html\n{body}\n```", human_deliverable)
+                self.assertFalse(card["curated"], f"routine card {label} should be excluded")
+                self.assertEqual(card["filter_reason"], "routine_status")
+
+        # Automated turns (sender_type, explicit_human=False, and envelope prefixes) excluded.
+        untagged_html = (
+            "```html\n<div><h2>Worker Output Snapshot</h2>"
+            "<p>Detailed narrative paragraph about module observations from the latest pass in the repository.</p>"
+            "</div>\n```"
+        )
+        auto_triggers = [
+            ("explicit-false", {"kind": "user", "sender_type": "user", "explicit_human": False, "text": "Run check", "timestamp": self.TS}),
+            ("beta_callback", {"kind": "user", "sender_type": "beta_callback", "explicit_human": False, "text": "child finished", "timestamp": self.TS}),
+            ("bridge_reply", {"kind": "user", "sender_type": "bridge_reply", "explicit_human": False, "text": "memo reply", "timestamp": self.TS}),
+            ("bridge_dispatch", {"kind": "user", "sender_type": "bridge_dispatch", "explicit_human": False, "text": "cross project task", "timestamp": self.TS}),
+            ("pulse_resume", {"kind": "user", "sender_type": "pulse_resume", "explicit_human": False, "text": "resume work", "timestamp": self.TS}),
+            ("cron", {"kind": "user", "sender_type": "cron", "explicit_human": False, "text": "nightly job", "timestamp": self.TS}),
+            ("system", {"kind": "user", "sender_type": "system", "explicit_human": False, "text": "notice", "timestamp": self.TS}),
+            ("env-pulse-lock", {"kind": "user", "sender_type": "user", "text": "[Pulse: LOCK DRAIN | window closing]", "timestamp": self.TS}),
+            ("env-pulse-resume", {"kind": "user", "sender_type": "user", "text": "[Pulse Auto-Resume] continuing", "timestamp": self.TS}),
+            ("env-beta-completed", {"kind": "user", "sender_type": "user", "text": "[Beta Completed] task done", "timestamp": self.TS}),
+            ("env-queue-wake", {"kind": "user", "sender_type": "user", "text": "[Ready Queue Auto-Wake] next item", "timestamp": self.TS}),
+            ("env-bridge", {"kind": "user", "sender_type": "user", "text": "[Cross-Project Bridge] from #core", "timestamp": self.TS}),
+        ]
+        for label, trigger in auto_triggers:
+            with self.subTest(automated=label):
+                card = self._extract_single(untagged_html, trigger)
+                self.assertFalse(card["curated"], f"automated trigger {label} should be excluded")
+                self.assertEqual(card["filter_reason"], "automated_turn")
+
+        # Automated turn paired with action-card / decision-card / dispatch-card -> included (action_required).
+        auto_sender = {"kind": "user", "sender_type": "beta_callback", "explicit_human": False, "text": "[Beta Completed] needs call", "timestamp": self.TS}
+        for fence_lang in ("action-card", "decision-card", "dispatch-card"):
+            with self.subTest(action_fence=fence_lang):
+                msg = (
+                    "```html\n<div><h2>Rollout Scope Decision</h2><p>Pick whether to enable in staging first.</p></div>\n```\n\n"
+                    f"```{fence_lang}\n{{\"title\":\"Approve rollout\"}}\n```"
+                )
+                card = self._extract_single(msg, auto_sender)
+                self.assertTrue(card["curated"])
+                self.assertEqual(card["filter_reason"], "action_required")
+
+        # Direct human prompt requesting deliverable -> included (human_requested).
+        for prompt in (
+            "Can you build a mockup for the inbox header?",
+            "Show me a comparison of the two caching strategies",
+            "Please run an audit of the auth flow",
+            "Give me a concise summary of the rollout",
+            "Write an explainer for the KV thrash metric",
+        ):
+            with self.subTest(prompt=prompt):
+                card = self._extract_single(
+                    "```html\n<div><h2>Requested Deliverable</h2><p>Here are the details you asked for.</p></div>\n```",
+                    {"kind": "user", "sender_type": "user", "explicit_human": True, "text": prompt, "timestamp": self.TS},
+                )
+                self.assertTrue(card["curated"])
+                self.assertEqual(card["filter_reason"], "human_requested")
+
+        # Direct human "ok go ahead" followed by untagged non-deliverable "Done" status card -> excluded.
+        done_card = self._extract_single(
+            "```html\n<div><h2>Done</h2><p>All requested edits were applied and verified cleanly in this workspace without further follow-ups needed today.</p></div>\n```",
+            human_ack,
+        )
+        self.assertFalse(done_card["curated"])
+        self.assertIn(done_card["filter_reason"], ("unrequested_status", "routine_status"))
+
+    def test_review_hardening_negation_prompt_narrowing_action_window_and_fence_scoping(self):
+        auto_sender = {
+            "kind": "user",
+            "sender_type": "beta_callback",
+            "explicit_human": False,
+            "text": "[Beta Completed] wave finished",
+            "timestamp": self.TS,
+        }
+
+        # Must-Fix 1: broadened action-required negation (prefix & suffix phrasings).
+        negated_bodies = [
+            ("without-action", "<div><h2>Deploy Note</h2><p>Shipped without action required on the staging cluster.</p></div>"),
+            ("by-nobody", "<div><h2>Weekly Digest Note</h2><p>Action required by nobody this week after automation landed.</p></div>"),
+            ("colon-none", "<div><h2>Rollout Check</h2><p>Action required: none. Everything stayed within baseline.</p></div>"),
+            ("no-further", "<div><h2>Check Complete</h2><p>No further action needed after the cache warmup finished.</p></div>"),
+        ]
+        for label, body in negated_bodies:
+            with self.subTest(negated_action=label):
+                card = self._extract_single(f"```html\n{body}\n```", auto_sender)
+                self.assertFalse(card["curated"], f"negated action phrase {label} must not be curated")
+                self.assertNotEqual(card["filter_reason"], "action_required")
+
+        # Must-Fix 5: action cue after >300 chars of preamble (even after an earlier negated phrase).
+        long_preamble = "No action required on the preliminary lint pass. " + ("Routine check output line. " * 22)
+        late_action_body = f"<div><h2>Release Gate</h2><p>{long_preamble}Your decision needed: approve production rollout.</p></div>"
+        late_card = self._extract_single(f"```html\n{late_action_body}\n```", auto_sender)
+        self.assertTrue(late_card["curated"])
+        self.assertEqual(late_card["filter_reason"], "action_required")
+
+        # Must-Fix 2 & Should-Fix 4: everyday coding prompts must not promote plain Done/status cards.
+        ordinary_prompts = [
+            "review this PR please",
+            "plan the work for tomorrow",
+            "show me the error",
+            "draw up a list of remaining items",
+            "can you audit this function",
+        ]
+        plain_done_short = "```html\n<div><h2>Done — applied the edit</h2><p>Applied the requested edit cleanly.</p></div>\n```"
+        plain_done_long = (
+            "```html\n<div><h2>Done — applied the edit</h2>"
+            "<p>Applied the requested edit across the module and verified local imports, formatting, and syntax checks cleanly with zero regressions observed in the workspace.</p>"
+            "</div>\n```"
+        )
+        for prompt in ordinary_prompts:
+            for length_label, snippet in (("short", plain_done_short), ("long", plain_done_long)):
+                with self.subTest(prompt=prompt, length=length_label):
+                    card = self._extract_single(
+                        snippet,
+                        {"kind": "user", "sender_type": "user", "explicit_human": True, "text": prompt, "timestamp": self.TS},
+                    )
+                    self.assertFalse(card["curated"], f"plain done card should stay hidden for prompt {prompt!r}")
+
+        # Must-Fix 3: action-card flag is scoped per adjacent HTML fence, not message-wide.
+        multi_fence_msg = (
+            "```html\n<div><h2>Worker Output Snapshot</h2>"
+            "<p>Unrelated background notes from the previous pass in the repository.</p></div>\n```\n\n"
+            "```html\n<div><h2>Rollout Scope Preview</h2>"
+            "<p>Staging preview paired directly with the approval card below.</p></div>\n```\n\n"
+            '```action-card\n{"title":"Approve rollout"}\n```'
+        )
+        extracted = _visual_inbox._extract_deliverables_from_items(
+            [auto_sender, {"kind": "assistant", "text": multi_fence_msg, "timestamp": self.TS}],
+            "harness:fence-scope",
+            "",
+            self.TS,
+            _server,
+        )
+        by_title = {c["title"]: c for c in extracted}
+        self.assertEqual(len(by_title), 2)
+        self.assertFalse(by_title["Worker Output Snapshot"]["curated"])
+        self.assertEqual(by_title["Worker Output Snapshot"]["filter_reason"], "automated_turn")
+        self.assertTrue(by_title["Rollout Scope Preview"]["curated"])
+        self.assertEqual(by_title["Rollout Scope Preview"]["filter_reason"], "action_required")
+
+        # Should-Fix 2 & 3: quoted info attributes & <script> string literals must not misfire explicit markers.
+        deliverable_user = {
+            "kind": "user",
+            "sender_type": "user",
+            "explicit_human": True,
+            "text": "Give me a comparison mockup",
+            "timestamp": self.TS,
+        }
+        quoted_attr_card = self._extract_single(
+            '```html title="Status of build"\n<div><h2>Architecture Comparison</h2><p>Quoted title attr has word status.</p></div>\n```',
+            deliverable_user,
+        )
+        self.assertTrue(quoted_attr_card["curated"])
+        self.assertNotEqual(quoted_attr_card["filter_reason"], "explicit_exclude")
+
+        script_marker_card = self._extract_single(
+            '```html\n<div><h2>Architecture Comparison</h2><script>const s = "<!-- inbox:exclude -->";</script><p>Marker inside script literal.</p></div>\n```',
+            deliverable_user,
+        )
+        self.assertTrue(script_marker_card["curated"])
+        self.assertNotEqual(script_marker_card["filter_reason"], "explicit_exclude")
+
+    def test_real_card_title_extraction(self):
+        cases = [
+            (
+                "inline-style",
+                "html",
+                '<div style="font-size:18px;font-weight:700">GPU Engine Comparison</div><p>Details...</p>',
+                "GPU Engine Comparison",
+            ),
+            (
+                "class-title",
+                "html",
+                '<div class="card-title">KV Thrash Audit</div><p>Body</p>',
+                "KV Thrash Audit",
+            ),
+            (
+                "role-heading",
+                "html",
+                '<div role="heading">Autocompact Math</div><p>Body</p>',
+                "Autocompact Math",
+            ),
+            (
+                "h4-heading",
+                "html",
+                "<div><h4>Saved Views Spec</h4><p>Body</p></div>",
+                "Saved Views Spec",
+            ),
+            (
+                "svg-aria-label",
+                "svg",
+                '<svg aria-label="Latency Distribution"><rect width="10" height="10"/></svg>',
+                "Latency Distribution",
+            ),
+            (
+                "svg-text",
+                "svg",
+                '<svg width="120" height="40"><text x="10" y="20">Burn Rate Curve</text></svg>',
+                "Burn Rate Curve",
+            ),
+            (
+                "skip-generic-title",
+                "html",
+                '<html><head><title>Document</title></head><body><div style="font-size:20px;font-weight:700">Release Readiness</div><p>All green.</p></body></html>',
+                "Release Readiness",
+            ),
+        ]
+        for label, lang, code, expected in cases:
+            with self.subTest(case=label):
+                title, _summary = _visual_inbox._extract_html_title_and_summary(code, lang, "")
+                self.assertEqual(title, expected)
+                self.assertNotIn(title, ("HTML Report Card", "SVG Visual"))
 
 
 class TestVisualInboxBackendAPI(_VisualInboxHermeticMixin, unittest.TestCase):
@@ -635,6 +987,141 @@ class TestVisualInboxBackendAPI(_VisualInboxHermeticMixin, unittest.TestCase):
             self.assertEqual(spy.call_count, 0, "expected mtime/size cache hit on unchanged harness files")
         self.assertEqual(second["total_count"], first["total_count"])
 
+    def test_include_all_escape_hatch_and_curated_badge_parity(self):
+        # Seed a run mixing one curated human-requested deliverable with 3 routine/excluded cards.
+        mixed_id = "inbox-mixed-curated-run-3"
+        self._write_json(
+            self.runs_dir / f"{mixed_id}.meta.json",
+            {
+                "session_id": mixed_id,
+                "agent_title": "Mixed Curated Run",
+                "role": "alpha",
+                "status": "done",
+                "model": "claude-sonnet-5-5",
+                "cwd": str(self.alpha_dir),
+                "started_at": "2026-12-20T23:00:00Z",
+                "ended_at": "2026-12-20T23:06:00Z",
+            },
+        )
+        self._write_jsonl(
+            self.runs_dir / f"{mixed_id}.events.jsonl",
+            [
+                {"type": "system", "subtype": "init", "session_id": mixed_id},
+                {
+                    "type": "harness_user",
+                    "sender": "user",
+                    "text": "Give me a comparison mockup and summary",
+                    "timestamp": "2026-12-20T23:01:00Z",
+                },
+                {
+                    "type": "assistant",
+                    "timestamp": "2026-12-20T23:02:00Z",
+                    "message": {
+                        "role": "assistant",
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": (
+                                    "```html\n<div><h2>Curated Cache Comparison</h2>"
+                                    "<p>Human-requested architecture tradeoff card.</p></div>\n```\n\n"
+                                    "```html\n<div><h2>Pulse Sprint Checkpoint</h2>"
+                                    "<p>Routine checkpoint before lock window.</p></div>\n```\n\n"
+                                    "```html\n<div><!-- inbox:exclude --><h2>Opted Out Mockup</h2>"
+                                    "<p>Explicitly hidden from default inbox.</p></div>\n```"
+                                ),
+                            }
+                        ],
+                    },
+                },
+                {
+                    "type": "harness_user",
+                    "sender": "beta_callback",
+                    "text": "[Beta Completed] wave finished",
+                    "timestamp": "2026-12-20T23:04:00Z",
+                },
+                {
+                    "type": "assistant",
+                    "timestamp": "2026-12-20T23:05:00Z",
+                    "message": {
+                        "role": "assistant",
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": (
+                                    "```html\n<div><h2>Automated Worker Snapshot</h2>"
+                                    "<p>Triggered by a background callback after the nightly pass finished.</p></div>\n```"
+                                ),
+                            }
+                        ],
+                    },
+                },
+                {"type": "result", "subtype": "success"},
+            ],
+        )
+        self._reset_inbox_caches_and_state()
+
+        st_def, default_payload = _http_json(f"{self.base_url}/api/inbox/outputs")
+        self.assertEqual(st_def, 200)
+        self.assertFalse(default_payload["include_all"])
+        self.assertGreaterEqual(default_payload["filtered_out_count"], 3)
+        self.assertEqual(
+            default_payload["all_total_count"],
+            default_payload["curated_count"] + default_payload["filtered_out_count"],
+        )
+        default_titles = {it["title"] for it in default_payload["items"]}
+        self.assertIn("Curated Cache Comparison", default_titles)
+        for hidden_title in ("Pulse Sprint Checkpoint", "Opted Out Mockup", "Automated Worker Snapshot"):
+            self.assertNotIn(hidden_title, default_titles)
+        self.assertTrue(all(it.get("curated") is True for it in default_payload["items"]))
+        self.assertEqual(default_payload["unread_count"], default_payload["curated_count"])
+
+        # Non-HTML deliverables must always be curated.
+        for it in default_payload["items"]:
+            if it["kind"] != "html":
+                self.assertTrue(it["curated"])
+
+        # Escape hatch on both /api/inbox/outputs and /api/inbox/artifacts preserves strict badge parity.
+        for endpoint in ("/api/inbox/outputs?include_all=1", "/api/inbox/artifacts?include_all=1"):
+            with self.subTest(endpoint=endpoint):
+                st_all, all_payload = _http_json(f"{self.base_url}{endpoint}")
+                self.assertEqual(st_all, 200)
+                self.assertTrue(all_payload["include_all"])
+                self.assertEqual(all_payload["unread_count"], default_payload["unread_count"])
+                self.assertEqual(all_payload["counts_by_type"], default_payload["counts_by_type"])
+                self.assertEqual(all_payload["counts_by_kind"], default_payload["counts_by_kind"])
+                self.assertEqual(all_payload["latest_unread"], default_payload["latest_unread"])
+
+                by_title = {it["title"]: it for it in all_payload["items"]}
+                self.assertTrue(by_title["Curated Cache Comparison"]["curated"])
+                self.assertFalse(by_title["Pulse Sprint Checkpoint"]["curated"])
+                self.assertEqual(by_title["Pulse Sprint Checkpoint"]["filter_reason"], "routine_status")
+                self.assertFalse(by_title["Opted Out Mockup"]["curated"])
+                self.assertEqual(by_title["Opted Out Mockup"]["filter_reason"], "explicit_exclude")
+                self.assertFalse(by_title["Automated Worker Snapshot"]["curated"])
+                self.assertEqual(by_title["Automated Worker Snapshot"]["filter_reason"], "automated_turn")
+
+        # Must-Fix 4: mark-all-read stays strictly curated even when include_all=True is sent,
+        # so routine status cards are never silently consumed and counts remain consistent.
+        expected_curated_unread = default_payload["unread_count"]
+        st_mar, mar_res = _http_json(
+            f"{self.base_url}/api/inbox/outputs/mark-all-read",
+            method="POST",
+            body={"include_all": True},
+        )
+        self.assertEqual(st_mar, 200)
+        self.assertEqual(mar_res["marked_count"], expected_curated_unread)
+        self.assertEqual(mar_res["unread_count"], 0)
+        self.assertIsNone(mar_res["latest_unread"])
+
+        st_after, after_all = _http_json(f"{self.base_url}/api/inbox/outputs?include_all=1")
+        self.assertEqual(st_after, 200)
+        self.assertEqual(after_all["unread_count"], 0)
+        after_by_title = {it["title"]: it for it in after_all["items"]}
+        self.assertTrue(after_by_title["Curated Cache Comparison"]["reviewed"])
+        self.assertFalse(after_by_title["Pulse Sprint Checkpoint"]["reviewed"])
+        self.assertFalse(after_by_title["Opted Out Mockup"]["reviewed"])
+        self.assertFalse(after_by_title["Automated Worker Snapshot"]["reviewed"])
+
 
 @unittest.skipUnless(PLAYWRIGHT_AVAILABLE, "playwright not installed")
 class TestVisualInboxPlaywrightE2E(_VisualInboxHermeticMixin, unittest.TestCase):
@@ -802,6 +1289,167 @@ class TestVisualInboxPlaywrightE2E(_VisualInboxHermeticMixin, unittest.TestCase)
                         page.click('#navTabs .nav-tab[data-page="threads"]')
                         page.wait_for_selector("#threadsSidebarPane", state="visible", timeout=10000)
                         page.wait_for_selector("#threadsInboxPeekStrip", state="hidden", timeout=10000)
+
+                        self.assertEqual(console_errors, [], f"[{theme}] console errors: {console_errors}")
+                        self.assertEqual(page_errors, [], f"[{theme}] page errors: {page_errors}")
+                        self.assertEqual(failed_requests, [], f"[{theme}] failed requests: {failed_requests}")
+                    finally:
+                        ctx.close()
+            finally:
+                browser.close()
+
+    def test_curated_toggle_and_contrast_dark_and_light(self):
+        routine_id = "inbox-routine-status-run-3"
+        self._write_json(
+            self.runs_dir / f"{routine_id}.meta.json",
+            {
+                "session_id": routine_id,
+                "agent_title": "Routine Status Run",
+                "role": "alpha",
+                "status": "done",
+                "model": "claude-sonnet-5-5",
+                "cwd": str(self.alpha_dir),
+                "started_at": "2026-12-20T23:00:00Z",
+                "ended_at": "2026-12-20T23:05:00Z",
+            },
+        )
+        self._write_jsonl(
+            self.runs_dir / f"{routine_id}.events.jsonl",
+            [
+                {"type": "system", "subtype": "init", "session_id": routine_id},
+                {
+                    "type": "harness_user",
+                    "sender": "beta_callback",
+                    "text": "[Beta Completed] wave finished",
+                    "timestamp": "2026-12-20T23:01:00Z",
+                },
+                {
+                    "type": "assistant",
+                    "timestamp": "2026-12-20T23:02:00Z",
+                    "message": {
+                        "role": "assistant",
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": (
+                                    "```html\n<div><h2>Pulse Sprint Checkpoint</h2>"
+                                    "<p>Routine checkpoint before lock window.</p></div>\n```\n\n"
+                                    "```html\n<div><h2>Automated Worker Snapshot</h2>"
+                                    "<p>Triggered by a background callback after the nightly pass finished.</p></div>\n```\n\n"
+                                    "```html\n<div><!-- inbox:exclude --><h2>Opted Out Card</h2>"
+                                    "<p>Explicitly excluded from the curated inbox.</p></div>\n```"
+                                ),
+                            }
+                        ],
+                    },
+                },
+                {"type": "result", "subtype": "success"},
+            ],
+        )
+        self._reset_inbox_caches_and_state()
+
+        _, baseline = _http_json(f"{self.base_url}/api/inbox/outputs")
+        expected_curated = baseline["unread_count"]
+        expected_hidden = baseline["filtered_out_count"]
+        self.assertGreaterEqual(expected_hidden, 3)
+
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            try:
+                for theme in ("dark", "light"):
+                    self._reset_inbox_caches_and_state()
+                    ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+                    if theme == "light":
+                        ctx.add_init_script(LIGHT_THEME_INIT_SCRIPT)
+                    page = ctx.new_page()
+                    console_errors: list[str] = []
+                    page_errors: list[str] = []
+                    failed_requests: list[str] = []
+
+                    page.on(
+                        "console",
+                        lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
+                    )
+                    page.on("pageerror", lambda err: page_errors.append(str(err)))
+                    page.on(
+                        "response",
+                        lambda resp: failed_requests.append(f"{resp.status} {resp.url}") if resp.status >= 400 else None,
+                    )
+
+                    try:
+                        page.goto(self.base_url + "/", wait_until="domcontentloaded")
+                        if theme == "light":
+                            page.evaluate(LIGHT_THEME_EVALUATE)
+
+                        page.wait_for_selector("#navTabs #inboxUnreadPill", state="visible", timeout=20000)
+                        pill = page.locator("#navTabs #inboxUnreadPill")
+                        self.assertEqual(int(pill.inner_text().strip()), expected_curated)
+
+                        # Open Inbox and verify curated default badge & toggle state.
+                        page.click('#navTabs .nav-tab[data-page="inbox"]')
+                        page.wait_for_selector("#inboxView.open", state="visible", timeout=10000)
+                        page.wait_for_selector("#inboxCuratedBadge", state="visible", timeout=10000)
+                        curated_badge = page.locator("#inboxCuratedBadge")
+                        self.assertEqual(curated_badge.get_attribute("role"), "status")
+                        self.assertEqual(curated_badge.get_attribute("aria-live"), "polite")
+                        self.assertEqual(curated_badge.inner_text().strip(), f"Curated \u00b7 {expected_hidden} hidden")
+
+                        toggle = page.locator("#inboxIncludeAllToggle")
+                        self.assertEqual(toggle.get_attribute("aria-pressed"), "false")
+                        self.assertNotIn("active", (toggle.get_attribute("class") or "").split())
+                        self.assertEqual(page.locator(".inbox-card .inbox-status-pill").count(), 0)
+                        self.assertEqual(int(pill.inner_text().strip()), expected_curated)
+
+                        # Turn on Show routine status -> routine cards appear with .inbox-status-pill, pill unchanged.
+                        toggle.click()
+                        page.wait_for_selector('#inboxIncludeAllToggle[aria-pressed="true"]', state="visible", timeout=10000)
+                        page.wait_for_selector(".inbox-card .inbox-status-pill", state="visible", timeout=10000)
+                        self.assertIn("active", (toggle.get_attribute("class") or "").split())
+                        self.assertEqual(
+                            curated_badge.inner_text().strip(),
+                            f"All cards \u00b7 +{expected_hidden} status",
+                        )
+                        self.assertGreaterEqual(page.locator(".inbox-card .inbox-status-pill").count(), 3)
+                        self.assertEqual(
+                            page.locator(".inbox-card .inbox-status-pill").first.inner_text().strip(),
+                            "Status",
+                        )
+                        self.assertEqual(int(pill.inner_text().strip()), expected_curated)
+
+                        # Select a routine card and confirm viewer shows "Routine status".
+                        page.locator(".inbox-card", has=page.locator(".inbox-status-pill")).first.click()
+                        page.wait_for_selector(".inbox-viewer .inbox-status-pill", state="visible", timeout=10000)
+                        self.assertEqual(
+                            page.locator(".inbox-viewer .inbox-status-pill").first.inner_text().strip(),
+                            "Routine status",
+                        )
+
+                        # WCAG AA contrast (>= 4.5:1) on curated badge, toggle, and status pill.
+                        ratios = page.evaluate(
+                            CONTRAST_CHECK_JS,
+                            [
+                                "#inboxCuratedBadge",
+                                "#inboxIncludeAllToggle",
+                                ".inbox-status-pill",
+                            ],
+                        )
+                        for sel in ("#inboxCuratedBadge", "#inboxIncludeAllToggle", ".inbox-status-pill"):
+                            self.assertIn(sel, ratios, f"[{theme}] missing contrast ratio for {sel}")
+                            self.assertGreaterEqual(
+                                ratios[sel],
+                                4.5,
+                                f"[{theme}] WCAG AA contrast failed for {sel}: {ratios[sel]}:1",
+                            )
+
+                        # Toggle off -> curated default restored with zero status pills.
+                        toggle.click()
+                        page.wait_for_selector('#inboxIncludeAllToggle[aria-pressed="false"]', state="visible", timeout=10000)
+                        page.wait_for_function(
+                            "() => document.querySelectorAll('.inbox-card .inbox-status-pill').length === 0",
+                            timeout=10000,
+                        )
+                        self.assertEqual(curated_badge.inner_text().strip(), f"Curated \u00b7 {expected_hidden} hidden")
+                        self.assertEqual(int(pill.inner_text().strip()), expected_curated)
 
                         self.assertEqual(console_errors, [], f"[{theme}] console errors: {console_errors}")
                         self.assertEqual(page_errors, [], f"[{theme}] page errors: {page_errors}")

@@ -25,6 +25,22 @@
       pillId: "tasksCountPill",
     }),
     Object.freeze({
+      id: "performance",
+      label: "Performance",
+      breadcrumb: "Performance",
+      subtitle: "Live activity & GPU scaling",
+      hash: "#command/performance",
+      pillId: "perfActiveCountPill",
+    }),
+    Object.freeze({
+      id: "usage",
+      label: "Usage",
+      breadcrumb: "Usage",
+      subtitle: "Spend, quotas & savings",
+      hash: "#command/usage",
+      pillId: "",
+    }),
+    Object.freeze({
       id: "schedules",
       label: "Cron",
       breadcrumb: "Cron",
@@ -39,14 +55,6 @@
       subtitle: "Rules & skill curator",
       hash: "#command/memory",
       pillId: "memoryProposalsPill",
-    }),
-    Object.freeze({
-      id: "usage",
-      label: "Usage",
-      breadcrumb: "Usage",
-      subtitle: "Spend & fleet planner",
-      hash: "#command/usage",
-      pillId: "",
     }),
     Object.freeze({
       id: "projects",
@@ -68,11 +76,13 @@
     tasks: "tasks",
     beads: "tasks",
     "bead-show": "bead-show",
+    performance: "performance",
+    perf: "performance",
+    usage: "usage",
     schedules: "schedules",
     schedule: "schedules",
     cron: "schedules",
     memory: "memory",
-    usage: "usage",
     projects: "projects",
     project: "projects",
     settings: "settings",
@@ -99,7 +109,7 @@
     const raw = String(view || "").trim().toLowerCase();
     if (raw === "inbox") return "inbox";
     if (raw === "settings") return "settings";
-    if (raw === "command" || raw === "bead-show" || isValidCommandView(raw) || raw === "cron") {
+    if (raw === "command" || raw === "bead-show" || isValidCommandView(raw) || raw === "cron" || raw === "perf") {
       return "command";
     }
     return "threads";
@@ -107,7 +117,7 @@
 
   function getCommandSubpage(view) {
     const raw = String(view || "").trim().toLowerCase();
-    const key = raw === "bead-show" ? "tasks" : (raw === "cron" ? "schedules" : raw);
+    const key = raw === "bead-show" ? "tasks" : (raw === "cron" ? "schedules" : (raw === "perf" ? "performance" : raw));
     for (let i = 0; i < COMMAND_SUBPAGES.length; i += 1) {
       if (COMMAND_SUBPAGES[i].id === key) return COMMAND_SUBPAGES[i];
     }
@@ -152,6 +162,9 @@
       if (sub === "settings") {
         return { view: "settings", page: "settings", beadId: "", outputId: "" };
       }
+      if (sub === "performance" || sub === "perf") {
+        return { view: "performance", page: "command", beadId: "", outputId: "" };
+      }
       if (sub === "cron" || sub === "schedule" || sub === "schedules") {
         return { view: "schedules", page: "command", beadId: "", outputId: "" };
       }
@@ -165,6 +178,9 @@
     }
     if (head === "tasks" || head === "beads") {
       return { view: "tasks", page: "command", beadId: "", outputId: "" };
+    }
+    if (head === "performance" || head === "perf") {
+      return { view: "performance", page: "command", beadId: "", outputId: "" };
     }
     if (head === "cron" || head === "schedules" || head === "schedule") {
       return { view: "schedules", page: "command", beadId: "", outputId: "" };

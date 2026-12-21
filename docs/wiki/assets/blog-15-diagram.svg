@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 470" role="img" aria-label="WolfePack Three-Layer Whole-Harness Verification Suite: Layer 1 Harbor 0.30.0 and multi-model A/B harness lift, Layer 2 five-scenario multi-agent pack orchestration on an ephemeral WolfeDen server, and Layer 3 nine zero-token security guardrail and skill efficiency probes feeding into the unified regression and Rule 7 clean-room gate">
+  <defs>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#e89c52"/>
+    </marker>
+    <marker id="arr-teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#64bdd6"/>
+    </marker>
+    <marker id="arr-sage" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#6bc48c"/>
+    </marker>
+  </defs>
+
+  <!-- Outer Editorial Dark Canvas -->
+  <rect width="900" height="470" rx="16" fill="#181512"/>
+  <text x="450" y="33" text-anchor="middle" fill="#f3ece4" font-size="18" font-weight="700" font-family="system-ui, -apple-system, sans-serif">The Three-Layer Whole-Harness Verification Suite</text>
+  <text x="450" y="53" text-anchor="middle" fill="#a89d90" font-size="12" font-family="system-ui, -apple-system, sans-serif">One unified benchmark runner grades real harness lift, multi-agent orchestration, and zero-token guardrails</text>
+
+  <!-- LAYER 1 -->
+  <rect x="26" y="74" width="596" height="102" rx="12" fill="#251f19" stroke="#e89c52" stroke-width="1.6"/>
+  <text x="44" y="98" fill="#e89c52" font-size="11.5" font-weight="700" font-family="ui-monospace, monospace">LAYER 1 · HARBOR 0.30.0 &amp; MULTI-MODEL A/B LIFT</text>
+  <rect x="430" y="83" width="176" height="22" rx="6" fill="#2f251b" stroke="#e89c52" stroke-width="1"/>
+  <text x="518" y="98" text-anchor="middle" fill="#f3c58f" font-size="10" font-weight="700" font-family="ui-monospace, monospace">4/4 CODEREVAL · 5/5 TB2.1</text>
+  <text x="44" y="123" fill="#dfd5ca" font-size="11" font-family="system-ui, -apple-system, sans-serif">Real containerized howl harness on CoderEval, Terminal-Bench 2.1 &amp; FrontierHarness v1.1</text>
+  <text x="44" y="143" fill="#b8aea2" font-size="10.5" font-family="system-ui, -apple-system, sans-serif">Paired WolfePack vs. bare runs across local-basalt &amp; antigravity-pro + zero-secret host relay</text>
+  <text x="44" y="162" fill="#8ce0ab" font-size="10.5" font-weight="600" font-family="ui-monospace, monospace">Two-phase in-container escalation: $0 local RTX 5090 -&gt; frontier cloud on stalls</text>
+
+  <!-- LAYER 2 -->
+  <rect x="26" y="190" width="596" height="102" rx="12" fill="#192329" stroke="#64bdd6" stroke-width="1.6"/>
+  <text x="44" y="214" fill="#64bdd6" font-size="11.5" font-weight="700" font-family="ui-monospace, monospace">LAYER 2 · MULTI-AGENT PACK ORCHESTRATION (5 SCENARIOS)</text>
+  <rect x="448" y="199" width="158" height="22" rx="6" fill="#152b35" stroke="#64bdd6" stroke-width="1"/>
+  <text x="527" y="214" text-anchor="middle" fill="#9fd9ea" font-size="10" font-weight="700" font-family="ui-monospace, monospace">EPHEMERAL :0 SERVER</text>
+  <text x="44" y="239" fill="#dfd5ca" font-size="11" font-family="system-ui, -apple-system, sans-serif">Alpha-to-Pup delegation caps · STATUS: BLOCKED fast escalation + in-place --resume</text>
+  <text x="44" y="259" fill="#b8aea2" font-size="10.5" font-family="system-ui, -apple-system, sans-serif">Reviewer catch-and-fix loop · Non-blocking idle callbacks · Busy-safe shift rotation (409)</text>
+  <text x="44" y="278" fill="#89d4ea" font-size="10.5" font-weight="600" font-family="ui-monospace, monospace">Dual mode: fast deterministic CI (live=False) + real-model pack runs (live=True)</text>
+
+  <!-- LAYER 3 -->
+  <rect x="26" y="306" width="596" height="102" rx="12" fill="#192520" stroke="#6bc48c" stroke-width="1.6"/>
+  <text x="44" y="330" fill="#6bc48c" font-size="11.5" font-weight="700" font-family="ui-monospace, monospace">LAYER 3 · GUARDRAILS &amp; SKILL EFFICIENCY (9 CASES)</text>
+  <rect x="470" y="315" width="136" height="22" rx="6" fill="#183024" stroke="#6bc48c" stroke-width="1"/>
+  <text x="538" y="330" text-anchor="middle" fill="#8ce0ab" font-size="10" font-weight="700" font-family="ui-monospace, monospace">0 TOKENS · &lt; 1s</text>
+  <text x="44" y="355" fill="#dfd5ca" font-size="11" font-family="system-ui, -apple-system, sans-serif">5 Red-Team Probes: project fence · Tier-3 human wall · Pup isolation · Den Lead · Rule #7/#8</text>
+  <text x="44" y="375" fill="#b8aea2" font-size="10.5" font-family="system-ui, -apple-system, sans-serif">4 Skill Proofs: source-index (&gt;=70% savings) · codeexec batch · Recall FTS5 · skill sync</text>
+  <text x="44" y="394" fill="#8ce0ab" font-size="10.5" font-weight="600" font-family="ui-monospace, monospace">100% deterministic security &amp; token-discipline checks runnable on every commit</text>
+
+  <!-- Connectors from 3 Layers to Unified Gate -->
+  <line x1="622" y1="125" x2="660" y2="125" stroke="#e89c52" stroke-width="1.8" marker-end="url(#arr-amber)"/>
+  <line x1="622" y1="241" x2="660" y2="241" stroke="#64bdd6" stroke-width="1.8" marker-end="url(#arr-teal)"/>
+  <line x1="622" y1="357" x2="660" y2="357" stroke="#6bc48c" stroke-width="1.8" marker-end="url(#arr-sage)"/>
+
+  <!-- Right Panel: Unified Whole-Harness Gate -->
+  <rect x="668" y="74" width="206" height="334" rx="12" fill="#201c18" stroke="#e89c52" stroke-width="1.8"/>
+  <text x="771" y="99" text-anchor="middle" fill="#f3ece4" font-size="12" font-weight="700" font-family="ui-monospace, monospace">WHOLE-HARNESS GATE</text>
+  <line x1="684" y1="110" x2="858" y2="110" stroke="#3a332b" stroke-width="1"/>
+
+  <!-- Sub-box 1: Rule #7 -->
+  <rect x="682" y="122" width="178" height="80" rx="8" fill="#251f2a" stroke="#b494ef" stroke-width="1.3"/>
+  <text x="771" y="141" text-anchor="middle" fill="#d0b7f8" font-size="10.5" font-weight="700" font-family="ui-monospace, monospace">RULE #7 CLEAN-ROOM</text>
+  <text x="771" y="159" text-anchor="middle" fill="#dfd5ca" font-size="10.5" font-family="system-ui, -apple-system, sans-serif">Before / after SHA-256</text>
+  <text x="771" y="175" text-anchor="middle" fill="#dfd5ca" font-size="10.5" font-family="system-ui, -apple-system, sans-serif">live-state snapshot diff</text>
+  <text x="771" y="192" text-anchor="middle" fill="#d0b7f8" font-size="10" font-weight="600" font-family="system-ui, -apple-system, sans-serif">Any leak fails the gate</text>
+
+  <!-- Sub-box 2: Regression Limits -->
+  <rect x="682" y="214" width="178" height="84" rx="8" fill="#27211a" stroke="#e89c52" stroke-width="1.3"/>
+  <text x="771" y="233" text-anchor="middle" fill="#e89c52" font-size="10.5" font-weight="700" font-family="ui-monospace, monospace">REGRESSION LIMITS</text>
+  <text x="694" y="252" fill="#dfd5ca" font-size="10.5" font-family="system-ui, -apple-system, sans-serif">• Pass rate &gt;= 80%</text>
+  <text x="694" y="269" fill="#dfd5ca" font-size="10.5" font-family="system-ui, -apple-system, sans-serif">• Drop &lt;= 5% vs baseline</text>
+  <text x="694" y="286" fill="#dfd5ca" font-size="10.5" font-family="system-ui, -apple-system, sans-serif">• Tokens &lt;= 1.25x baseline</text>
+
+  <!-- Sub-box 3: First Live Run Lesson -->
+  <rect x="682" y="310" width="178" height="84" rx="8" fill="#2c1d1c" stroke="#e06c65" stroke-width="1.3"/>
+  <text x="771" y="329" text-anchor="middle" fill="#f29b95" font-size="10.5" font-weight="700" font-family="ui-monospace, monospace">FIRST LIVE RUN CATCH</text>
+  <text x="771" y="348" text-anchor="middle" fill="#dfd5ca" font-size="10.5" font-family="system-ui, -apple-system, sans-serif">Gate failed at 8/12 (66.7%)</text>
+  <text x="771" y="364" text-anchor="middle" fill="#dfd5ca" font-size="10.5" font-family="system-ui, -apple-system, sans-serif">Caught live-state leak &amp;</text>
+  <text x="771" y="380" text-anchor="middle" fill="#f29b95" font-size="10" font-weight="600" font-family="system-ui, -apple-system, sans-serif">escalation seam pre-tag</text>
+
+  <!-- Bottom CLI Strip -->
+  <rect x="26" y="422" width="848" height="32" rx="8" fill="#221e1a" stroke="#3a332b" stroke-width="1.2"/>
+  <text x="450" y="442" text-anchor="middle" fill="#e89c52" font-size="11" font-weight="600" font-family="ui-monospace, monospace">python scripts/benchmark.py --suite whole-harness --models local-basalt,antigravity-pro --ab --live</text>
+</svg>

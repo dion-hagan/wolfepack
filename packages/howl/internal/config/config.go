@@ -73,6 +73,19 @@ var DefaultSpilloverChain = []string{"helium", "qwen4", "deepseek", "glm"}
 // favor of OpenRouter (qwen4 -> deepseek -> glm).
 const DefaultAntigravitySpilloverMaxPct = 95.0
 
+// Engine mode presets and local-engine capacity / context constants (wp-vvg.2).
+const (
+	EngineModeQuality                = "quality"
+	EngineModePerformance            = "performance"
+	DefaultLocalVLLMMaxConcurrent    = 6
+	DefaultLocalVLLMMaxBuilders      = 5
+	DefaultLocalVLLMMaxReviewers     = 2
+	VLLMMaxNumSeqs                   = 8
+	BasaltContextWindowTokens        = 262144
+	VLLMContextWindowTokens          = 65536
+	DefaultVLLMContextGuardrailTokens = 48000
+)
+
 // DefaultLocalBasaltMaxConcurrent is how many local-basalt Pups may run at once
 // before `howl run` queues or spills new runs over to OpenRouter. Four fits the
 // RTX 5090's Slot 2 KV cache without thrashing it (2 Builders + 2 Reviewers).
@@ -103,10 +116,11 @@ const DefaultPupDedupeWindowSeconds = 60
 // concurrent Pups than the GPU can hold.
 const MaxLocalBasaltConcurrent = 12
 
-// LocalBasaltCapConfig is the resolved local-basalt concurrency policy: how many
-// local-basalt Pups may run at once (total and per role), whether excess
-// builders queue first, whether a run that exceeds the cap spills over to
-// OpenRouter, and which models it falls back through when it does.
+// LocalBasaltCapConfig is the resolved local-engine concurrency policy: how many
+// local Pups may run at once (total and per role), whether excess builders
+// queue first, whether a run that exceeds the cap spills over, which models it
+// falls back through, and the active engine preset metadata (Quality/Basalt vs
+// Performance/vLLM).
 type LocalBasaltCapConfig struct {
 	MaxConcurrent              int
 	MaxBuilders                int
@@ -118,6 +132,13 @@ type LocalBasaltCapConfig struct {
 	SpilloverChain             []string
 	AntigravitySpilloverMaxPct float64 // quota ceiling (%) for helium spillover (default 95)
 	Source                     string  // "default", "config_yaml", "wolfeden_json", "fleet_policy", "env"
+	EngineMode                 string  // "quality" or "performance"
+	EngineModeExplicit         bool
+	ActiveLocalModel           string // "local-basalt" or "local-vllm"
+	ContextWindow              int    // 262144 (Basalt) or 65536 (vLLM)
+	ContextGuardrailTokens     int    // 0 in quality, 48000 in performance
+	MaxNumSeqs                 int    // 0 in quality, 8 in performance
+	SpilloverStrategy          string // "active_plan" in quality, "optional_burst" in performance
 }
 
 // EffectiveSpilloverChain returns the ordered, deduplicated model list a
@@ -205,12 +226,52 @@ func firstPositiveInt(raw map[string]interface{}, keys ...string) (int, bool) {
 	return 0, false
 }
 
-// ReadLocalBasaltCapConfig resolves the local-basalt concurrency policy from,
+// clampLocalVLLMCap keeps a resolved vLLM cap inside [1, VLLMMaxNumSeqs].
+func clampLocalVLLMCap(n int) (int, bool) {
+	return clampRange(n, 1, VLLMMaxNumSeqs)
+}
+
+// ReadEngineMode reads the persisted local engine preset ("quality" or
+// "performance") from paths.EngineModeStateFile (falling back to the
+// WOLFEPACK_ENGINE_MODE_STATE_FILE env var when the field is empty). Returns
+// (mode, true) only when the file exists and carries a valid mode; otherwise
+// returns (EngineModeQuality, false).
+func ReadEngineMode(paths Paths) (mode string, explicit bool) {
+	statePath := strings.TrimSpace(paths.EngineModeStateFile)
+	if statePath == "" {
+		statePath = strings.TrimSpace(os.Getenv("WOLFEPACK_ENGINE_MODE_STATE_FILE"))
+	}
+	if statePath == "" {
+		return EngineModeQuality, false
+	}
+	b, err := os.ReadFile(statePath)
+	if err != nil {
+		return EngineModeQuality, false
+	}
+	var payload struct {
+		Mode string `json:"mode"`
+	}
+	if err := json.Unmarshal(b, &payload); err != nil {
+		return EngineModeQuality, false
+	}
+	switch strings.ToLower(strings.TrimSpace(payload.Mode)) {
+	case "quality", "basalt", "local-basalt":
+		return EngineModeQuality, true
+	case "performance", "vllm", "local-vllm":
+		return EngineModePerformance, true
+	default:
+		return EngineModeQuality, false
+	}
+}
+
+// ReadLocalBasaltCapConfig resolves the local-engine concurrency policy from,
 // lowest precedence to highest: built-in defaults, wolfepack.config.yaml,
 // wolfeden.json, wolfeden-fleet-policy.json, then environment variables. An
 // invalid, non-positive or unparseable layer is ignored rather than zeroing the
 // cap, so a malformed config never silently disables the guardrail.
 func ReadLocalBasaltCapConfig(paths Paths) LocalBasaltCapConfig {
+	mode, explicit := ReadEngineMode(paths)
+
 	cfg := LocalBasaltCapConfig{
 		MaxConcurrent:              DefaultLocalBasaltMaxConcurrent,
 		MaxBuilders:                DefaultLocalBasaltMaxBuilders,
@@ -221,72 +282,129 @@ func ReadLocalBasaltCapConfig(paths Paths) LocalBasaltCapConfig {
 		SpilloverChain:             append([]string{}, DefaultSpilloverChain...),
 		AntigravitySpilloverMaxPct: DefaultAntigravitySpilloverMaxPct,
 		Source:                     "default",
+		EngineMode:                 EngineModeQuality,
+		EngineModeExplicit:         explicit,
+		ActiveLocalModel:           "local-basalt",
+		ContextWindow:              BasaltContextWindowTokens,
+		SpilloverStrategy:          "active_plan",
 	}
 
-	// 1. wolfepack.config.yaml: ~/.claude first, then the repo checkout so the
-	// project's file wins (matching config.example.yaml and basalt_slots.py).
-	yamlKeys := []string{"LOCAL_BASALT_MAX_CONCURRENT_PUPS", "max_local_basalt_pups"}
-	builderYAMLKeys := []string{"LOCAL_BASALT_MAX_BUILDERS", "max_basalt_builders"}
-	reviewerYAMLKeys := []string{"LOCAL_BASALT_MAX_REVIEWERS", "max_basalt_reviewers"}
-	yamlPaths := []string{filepath.Join(paths.ClaudeHome, "wolfepack.config.yaml")}
-	if paths.RepoRoot != "" {
-		yamlPaths = append(yamlPaths, filepath.Join(paths.RepoRoot, "wolfepack.config.yaml"))
+	if mode == EngineModePerformance {
+		cfg.EngineMode = EngineModePerformance
+		cfg.ActiveLocalModel = "local-vllm"
+		cfg.ContextWindow = VLLMContextWindowTokens
+		cfg.ContextGuardrailTokens = DefaultVLLMContextGuardrailTokens
+		cfg.MaxNumSeqs = VLLMMaxNumSeqs
+		cfg.SpilloverStrategy = "optional_burst"
+		cfg.MaxConcurrent = DefaultLocalVLLMMaxConcurrent
+		cfg.MaxBuilders = DefaultLocalVLLMMaxBuilders
+		cfg.MaxReviewers = DefaultLocalVLLMMaxReviewers
 	}
-	for _, p := range yamlPaths {
-		if n, ok := parseConfigYAMLInt(p, yamlKeys); ok {
-			if clamped, valid := clampLocalBasaltCap(n); valid {
-				cfg.MaxConcurrent = clamped
-				cfg.Source = "config_yaml"
-			}
+
+	if mode == EngineModeQuality {
+		// 1. wolfepack.config.yaml: ~/.claude first, then the repo checkout so the
+		// project's file wins (matching config.example.yaml and basalt_slots.py).
+		yamlKeys := []string{"LOCAL_BASALT_MAX_CONCURRENT_PUPS", "max_local_basalt_pups"}
+		builderYAMLKeys := []string{"LOCAL_BASALT_MAX_BUILDERS", "max_basalt_builders"}
+		reviewerYAMLKeys := []string{"LOCAL_BASALT_MAX_REVIEWERS", "max_basalt_reviewers"}
+		yamlPaths := []string{filepath.Join(paths.ClaudeHome, "wolfepack.config.yaml")}
+		if paths.RepoRoot != "" {
+			yamlPaths = append(yamlPaths, filepath.Join(paths.RepoRoot, "wolfepack.config.yaml"))
 		}
-		if n, ok := parseConfigYAMLInt(p, builderYAMLKeys); ok {
-			if clamped, valid := clampLocalBasaltCap(n); valid {
-				cfg.MaxBuilders = clamped
+		for _, p := range yamlPaths {
+			if n, ok := parseConfigYAMLInt(p, yamlKeys); ok {
+				if clamped, valid := clampLocalBasaltCap(n); valid {
+					cfg.MaxConcurrent = clamped
+					cfg.Source = "config_yaml"
+				}
 			}
-		}
-		if n, ok := parseConfigYAMLInt(p, reviewerYAMLKeys); ok {
-			if clamped, valid := clampLocalBasaltCap(n); valid {
-				cfg.MaxReviewers = clamped
+			if n, ok := parseConfigYAMLInt(p, builderYAMLKeys); ok {
+				if clamped, valid := clampLocalBasaltCap(n); valid {
+					cfg.MaxBuilders = clamped
+				}
+			}
+			if n, ok := parseConfigYAMLInt(p, reviewerYAMLKeys); ok {
+				if clamped, valid := clampLocalBasaltCap(n); valid {
+					cfg.MaxReviewers = clamped
+				}
 			}
 		}
 	}
 
 	// 2. wolfeden.json.
 	if raw, err := LoadWolfedenRaw(paths.WolfedenCfg); err == nil {
-		if n, ok := firstPositiveInt(raw, "local_basalt_max_concurrent_pups", "max_local_basalt_pups", "basalt_pup_cap"); ok {
-			if clamped, valid := clampLocalBasaltCap(n); valid {
-				cfg.MaxConcurrent = clamped
-				cfg.Source = "wolfeden_json"
+		if mode == EngineModePerformance {
+			if n, ok := firstPositiveInt(raw, "vllm_pup_cap"); ok {
+				if clamped, valid := clampLocalVLLMCap(n); valid {
+					cfg.MaxConcurrent = clamped
+					cfg.Source = "wolfeden_json"
+				}
 			}
-		}
-		if n, ok := firstPositiveInt(raw, "max_basalt_builders", "local_basalt_max_builders"); ok {
-			if clamped, valid := clampLocalBasaltCap(n); valid {
-				cfg.MaxBuilders = clamped
+			if n, ok := firstPositiveInt(raw, "max_vllm_builders"); ok {
+				if clamped, valid := clampLocalVLLMCap(n); valid {
+					cfg.MaxBuilders = clamped
+				}
 			}
-		}
-		if n, ok := firstPositiveInt(raw, "max_basalt_reviewers", "local_basalt_max_reviewers"); ok {
-			if clamped, valid := clampLocalBasaltCap(n); valid {
-				cfg.MaxReviewers = clamped
+			if n, ok := firstPositiveInt(raw, "max_vllm_reviewers"); ok {
+				if clamped, valid := clampLocalVLLMCap(n); valid {
+					cfg.MaxReviewers = clamped
+				}
+			}
+		} else {
+			if n, ok := firstPositiveInt(raw, "local_basalt_max_concurrent_pups", "max_local_basalt_pups", "basalt_pup_cap"); ok {
+				if clamped, valid := clampLocalBasaltCap(n); valid {
+					cfg.MaxConcurrent = clamped
+					cfg.Source = "wolfeden_json"
+				}
+			}
+			if n, ok := firstPositiveInt(raw, "max_basalt_builders", "local_basalt_max_builders"); ok {
+				if clamped, valid := clampLocalBasaltCap(n); valid {
+					cfg.MaxBuilders = clamped
+				}
+			}
+			if n, ok := firstPositiveInt(raw, "max_basalt_reviewers", "local_basalt_max_reviewers"); ok {
+				if clamped, valid := clampLocalBasaltCap(n); valid {
+					cfg.MaxReviewers = clamped
+				}
 			}
 		}
 	}
 
 	// 3. wolfeden-fleet-policy.json.
 	if raw, err := LoadWolfedenRaw(paths.FleetPolicyCfg); err == nil {
-		if n, ok := firstPositiveInt(raw, "basalt_pup_cap"); ok {
-			if clamped, valid := clampLocalBasaltCap(n); valid {
-				cfg.MaxConcurrent = clamped
-				cfg.Source = "fleet_policy"
+		if mode == EngineModePerformance {
+			if n, ok := firstPositiveInt(raw, "vllm_pup_cap"); ok {
+				if clamped, valid := clampLocalVLLMCap(n); valid {
+					cfg.MaxConcurrent = clamped
+					cfg.Source = "fleet_policy"
+				}
 			}
-		}
-		if n, ok := firstPositiveInt(raw, "max_basalt_builders"); ok {
-			if clamped, valid := clampLocalBasaltCap(n); valid {
-				cfg.MaxBuilders = clamped
+			if n, ok := firstPositiveInt(raw, "max_vllm_builders"); ok {
+				if clamped, valid := clampLocalVLLMCap(n); valid {
+					cfg.MaxBuilders = clamped
+				}
 			}
-		}
-		if n, ok := firstPositiveInt(raw, "max_basalt_reviewers"); ok {
-			if clamped, valid := clampLocalBasaltCap(n); valid {
-				cfg.MaxReviewers = clamped
+			if n, ok := firstPositiveInt(raw, "max_vllm_reviewers"); ok {
+				if clamped, valid := clampLocalVLLMCap(n); valid {
+					cfg.MaxReviewers = clamped
+				}
+			}
+		} else {
+			if n, ok := firstPositiveInt(raw, "basalt_pup_cap"); ok {
+				if clamped, valid := clampLocalBasaltCap(n); valid {
+					cfg.MaxConcurrent = clamped
+					cfg.Source = "fleet_policy"
+				}
+			}
+			if n, ok := firstPositiveInt(raw, "max_basalt_builders"); ok {
+				if clamped, valid := clampLocalBasaltCap(n); valid {
+					cfg.MaxBuilders = clamped
+				}
+			}
+			if n, ok := firstPositiveInt(raw, "max_basalt_reviewers"); ok {
+				if clamped, valid := clampLocalBasaltCap(n); valid {
+					cfg.MaxReviewers = clamped
+				}
 			}
 		}
 		if v, ok := raw["allow_openrouter_spillover"].(bool); ok {
@@ -318,32 +436,62 @@ func ReadLocalBasaltCapConfig(paths Paths) LocalBasaltCapConfig {
 	}
 
 	// 4. Environment variables (highest priority).
-	for _, envKey := range []string{"WOLFE_LOCAL_BASALT_MAX_CONCURRENT", "LOCAL_BASALT_MAX_CONCURRENT_PUPS"} {
-		v := strings.TrimSpace(os.Getenv(envKey))
-		if v == "" {
-			continue
-		}
-		n, err := strconv.Atoi(v)
-		if err != nil {
-			continue
-		}
-		if clamped, valid := clampLocalBasaltCap(n); valid {
-			cfg.MaxConcurrent = clamped
-			cfg.Source = "env"
-			break
-		}
-	}
-	if v := strings.TrimSpace(os.Getenv("WOLFE_LOCAL_BASALT_MAX_BUILDERS")); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			if clamped, valid := clampLocalBasaltCap(n); valid {
-				cfg.MaxBuilders = clamped
+	if mode == EngineModePerformance {
+		if v := strings.TrimSpace(os.Getenv("WOLFE_LOCAL_VLLM_MAX_CONCURRENT")); v != "" {
+			if n, err := strconv.Atoi(v); err == nil {
+				if clamped, valid := clampLocalVLLMCap(n); valid {
+					cfg.MaxConcurrent = clamped
+					cfg.Source = "env"
+				}
 			}
 		}
-	}
-	if v := strings.TrimSpace(os.Getenv("WOLFE_LOCAL_BASALT_MAX_REVIEWERS")); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
+		if v := strings.TrimSpace(os.Getenv("WOLFE_LOCAL_VLLM_MAX_BUILDERS")); v != "" {
+			if n, err := strconv.Atoi(v); err == nil {
+				if clamped, valid := clampLocalVLLMCap(n); valid {
+					cfg.MaxBuilders = clamped
+				}
+			}
+		}
+		if v := strings.TrimSpace(os.Getenv("WOLFE_LOCAL_VLLM_MAX_REVIEWERS")); v != "" {
+			if n, err := strconv.Atoi(v); err == nil {
+				if clamped, valid := clampLocalVLLMCap(n); valid {
+					cfg.MaxReviewers = clamped
+				}
+			}
+		}
+		if v := strings.TrimSpace(os.Getenv("WOLFE_VLLM_CTX_GUARDRAIL_TOKENS")); v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n >= 1000 && n <= VLLMContextWindowTokens {
+				cfg.ContextGuardrailTokens = n
+			}
+		}
+	} else {
+		for _, envKey := range []string{"WOLFE_LOCAL_BASALT_MAX_CONCURRENT", "LOCAL_BASALT_MAX_CONCURRENT_PUPS"} {
+			v := strings.TrimSpace(os.Getenv(envKey))
+			if v == "" {
+				continue
+			}
+			n, err := strconv.Atoi(v)
+			if err != nil {
+				continue
+			}
 			if clamped, valid := clampLocalBasaltCap(n); valid {
-				cfg.MaxReviewers = clamped
+				cfg.MaxConcurrent = clamped
+				cfg.Source = "env"
+				break
+			}
+		}
+		if v := strings.TrimSpace(os.Getenv("WOLFE_LOCAL_BASALT_MAX_BUILDERS")); v != "" {
+			if n, err := strconv.Atoi(v); err == nil {
+				if clamped, valid := clampLocalBasaltCap(n); valid {
+					cfg.MaxBuilders = clamped
+				}
+			}
+		}
+		if v := strings.TrimSpace(os.Getenv("WOLFE_LOCAL_BASALT_MAX_REVIEWERS")); v != "" {
+			if n, err := strconv.Atoi(v); err == nil {
+				if clamped, valid := clampLocalBasaltCap(n); valid {
+					cfg.MaxReviewers = clamped
+				}
 			}
 		}
 	}
@@ -827,6 +975,7 @@ type Paths struct {
 	ProfilesCfg         string
 	FleetPolicyCfg      string
 	AntigravityQuotaCfg string
+	EngineModeStateFile string
 	HowlInstallBin      string
 	CCRCmd              string
 	ClaudeCmd           string
@@ -869,6 +1018,11 @@ func ResolvePaths(repoOverride, claudeHomeOverride string) (Paths, error) {
 		antigravityQuotaCfg = filepath.Join(claudeHome, "wolfeden-antigravity-quota.json")
 	}
 
+	engineModeStateFile := strings.TrimSpace(os.Getenv("WOLFEPACK_ENGINE_MODE_STATE_FILE"))
+	if engineModeStateFile == "" {
+		engineModeStateFile = filepath.Join(home, ".wolfepack", "engine-mode-state.json")
+	}
+
 	binName := "howl"
 	installDir := filepath.Join(home, ".local", "bin")
 	if runtime.GOOS == "windows" {
@@ -889,6 +1043,7 @@ func ResolvePaths(repoOverride, claudeHomeOverride string) (Paths, error) {
 		ProfilesCfg:         filepath.Join(claudeHome, "wolfeden-profiles.json"),
 		FleetPolicyCfg:      fleetPolicyCfg,
 		AntigravityQuotaCfg: antigravityQuotaCfg,
+		EngineModeStateFile: engineModeStateFile,
 		HowlInstallBin:      filepath.Join(installDir, binName),
 		CCRCmd:              FindCCRBinary(),
 		ClaudeCmd:           FindClaudeBinary(),

@@ -4,10 +4,10 @@
 Zero-dependency Python 3.13 compiler that transforms `docs/wiki/*.md` and
 `docs/wiki/assets/*` directly into `site/dist/` with:
   - High-craft Mid-Century Nocturnal Editorial landing page (`/`)
-  - Complete `/blog` index + all 13 Engineering Blog posts (`/blog/<slug>`)
+  - Complete `/blog` index + all 15 Engineering Blog posts (`/blog/<slug>`)
   - Complete `/docs` index + all 9 Wiki Architecture Docs (`/docs/<slug>`)
   - `/founder` origin story: eight years of Airbnb Production Infrastructure -> ADLC
-  - All 37 self-hosted assets copied to `/assets/<file>`
+  - All 42 self-hosted assets copied to `/assets/<file>`
   - Canonical SEO (`<link rel="canonical">`, OpenGraph, Twitter cards),
     `/sitemap.xml`, `/robots.txt`, RSS `/blog/feed.xml`, and client-side
     `/search-index.json` driven by `SITE_BASE_URL` (default `https://wolfepack.dev`)
@@ -60,6 +60,8 @@ _STORY_PUBLISH_DATES: dict[str, str] = {
     "11": "2026-12-15",
     "12": "2026-12-18",
     "13": "2026-12-20",
+    "14": "2026-12-21",
+    "15": "2026-12-21",
 }
 _DEFAULT_DOC_UPDATED_DATE = "2026-12-20"
 
@@ -1250,7 +1252,7 @@ def _extract_first_paragraph(md_text: str) -> str:
 def _discover_wiki_catalog(
     wiki_dir: pathlib.Path,
 ) -> tuple[list[BlogPost], list[DocPage], dict[str, str]]:
-    """Catalog all 13 Engineering Blog posts and 9 Wiki Architecture Docs from `docs/wiki/`."""
+    """Catalog all 15 Engineering Blog posts and 9 Wiki Architecture Docs from `docs/wiki/`."""
     all_md_files = {
         normalize_wiki_key(p.stem): p
         for p in sorted(wiki_dir.glob("*.md"))
@@ -2297,7 +2299,7 @@ def _render_blog_index(
 
     search_widget = _render_search_widget(
         scope="blog",
-        placeholder="Search all 12 stories & 9 architecture docs (e.g. RTX 5090, Beads, 70ms, Council)...",
+        placeholder=f"Search all {len(posts)} stories & 9 architecture docs (e.g. RTX 5090, Beads, 70ms, Council)...",
         filter_groups=filter_groups,
     )
 
@@ -2515,6 +2517,7 @@ def _render_doc_page(
     route_map: dict[str, str],
     *,
     base_url: str = DEFAULT_SITE_BASE_URL,
+    post_count: int | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
     rendered_html, toc_items = render_markdown_with_toc(
         md_text, route_map, skip_first_h1=True
@@ -2552,10 +2555,15 @@ def _render_doc_page(
             f'<strong>{html.escape(next_doc.title)}</strong></a>'
         )
     else:
+        blog_cta = (
+            f"Read the {post_count} Engineering Blog Stories"
+            if post_count
+            else "Read the Engineering Blog Stories"
+        )
         nav_parts.append(
             '<a class="article-nav-link" href="/blog">'
             '<span class="article-nav-dir">Next Destination &rarr;</span>'
-            "<strong>Read the 12 Engineering Blog Stories</strong></a>"
+            f"<strong>{blog_cta}</strong></a>"
         )
 
     body = f"""
@@ -3152,7 +3160,7 @@ def build_site(
         shutil.rmtree(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    # Copy all wiki assets (all 37 illustrations & SVG diagrams)
+    # Copy all wiki assets (all 42 illustrations & SVG diagrams)
     assets_src = wiki_dir / "assets"
     assets_dst = out_dir / "assets"
     assets_dst.mkdir(parents=True, exist_ok=True)
@@ -3287,7 +3295,12 @@ def build_site(
     for doc in docs:
         md_text = (wiki_dir / doc.source_file).read_text(encoding="utf-8")
         html_doc, toc_items = _render_doc_page(
-            doc, docs, md_text, route_map, base_url=resolved_base_url
+            doc,
+            docs,
+            md_text,
+            route_map,
+            base_url=resolved_base_url,
+            post_count=len(posts),
         )
         _write_text(out_dir / "docs" / doc.slug / "index.html", html_doc)
         valid_routes.add(doc.route)

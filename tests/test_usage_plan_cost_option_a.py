@@ -1329,21 +1329,32 @@ class TestOptionAPlaywrightDarkAndLightUI(unittest.TestCase):
             finally:
                 cls.stack.close()
 
-    def _open_usage_view(self, page):
+    def _open_command_subview(self, page, view_id):
         page.wait_for_selector("#navTabs", timeout=15000)
-        page.evaluate("""() => {
-          const cmd = document.querySelector('#navTabs [data-view="command"]');
-          if (cmd) cmd.click();
-          const usageBtn = document.querySelector('#commandSidebar [data-view="usage"]')
-            || document.querySelector('#navTabs [data-view="usage"]')
-            || document.querySelector('[data-view="usage"]');
-          if (usageBtn) {
-            usageBtn.click();
-          } else if (window.switchView) {
-            window.switchView('usage');
-          }
-        }""")
+        page.evaluate(
+            """(viewId) => {
+              const cmd = document.querySelector('#navTabs [data-view="command"]');
+              if (cmd) cmd.click();
+              const btn = document.querySelector('#commandSidebar [data-view="' + viewId + '"]')
+                || document.querySelector('#navTabs [data-view="' + viewId + '"]')
+                || document.querySelector('[data-view="' + viewId + '"]');
+              if (btn) {
+                btn.click();
+              } else if (window._switchView) {
+                window._switchView(viewId);
+              } else if (window.switchView) {
+                window.switchView(viewId);
+              }
+            }""",
+            view_id,
+        )
         page.wait_for_timeout(300)
+
+    def _open_usage_view(self, page):
+        self._open_command_subview(page, "usage")
+
+    def _open_performance_view(self, page):
+        self._open_command_subview(page, "performance")
 
     def _run_combo(self, theme, width, height, tag):
         ctx = self._browser.new_context(viewport={"width": width, "height": height})
@@ -1364,9 +1375,11 @@ class TestOptionAPlaywrightDarkAndLightUI(unittest.TestCase):
         try:
             page.goto("http://127.0.0.1:%d/" % self.port,
                       wait_until="domcontentloaded", timeout=30000)
+            # Load both #usageView (#usageTableBody) and #performanceView (#packAnalyticsBody).
             self._open_usage_view(page)
-            page.wait_for_selector("#packAnalyticsBody .pack-row", timeout=20000)
             page.wait_for_selector("#usageTableBody tr", timeout=20000)
+            self._open_performance_view(page)
+            page.wait_for_selector("#packAnalyticsBody .pack-row", timeout=20000)
 
             if theme == "light":
                 cls_light = page.evaluate(
@@ -1426,7 +1439,20 @@ class TestOptionAPlaywrightDarkAndLightUI(unittest.TestCase):
             self.assertEqual(bd["deepseekRows"], 1,
                              "DeepSeek rows did not merge (%s)" % tag)
 
-            # -- Model breakdown table (#usageTableBody).
+            # -- WCAG AA contrast for the Option A chips on #performanceView.
+            ratios = page.evaluate(CONTRAST_JS)
+            CONTRAST_RESULTS[tag] = ratios
+            print("CONTRAST %s: %s" % (tag, json.dumps(ratios, sort_keys=True)))
+            for sel in (".pack-plan-chip", ".pack-plan-cost", ".pack-local-chip"):
+                r = ratios.get(sel)
+                self.assertIsNotNone(r, "selector %s not rendered (%s)" % (sel, tag))
+                self.assertGreaterEqual(r, 4.5,
+                                        "contrast %s in %s = %s (< 4.5)" % (sel, tag, r))
+
+            # -- Switch to #usageView for Model breakdown table (#usageTableBody).
+            self._open_usage_view(page)
+            page.wait_for_selector("#usageTableBody tr", timeout=20000)
+
             ut = page.evaluate("""() => {
               const out = { rows: 0, text: '', planCosts: [], titles: [] };
               const body = document.querySelector('#usageTableBody');
@@ -1463,16 +1489,6 @@ class TestOptionAPlaywrightDarkAndLightUI(unittest.TestCase):
                 "() => { const t = document.querySelector('#usageTableBody')"
                 ".closest('table'); return t ? t.querySelectorAll(':scope > thead > tr > th').length : -1; }")
             self.assertEqual(cols_usage, 8, "usage table columns (%s)" % tag)
-
-            # -- WCAG AA contrast for the Option A chips in this theme.
-            ratios = page.evaluate(CONTRAST_JS)
-            CONTRAST_RESULTS[tag] = ratios
-            print("CONTRAST %s: %s" % (tag, json.dumps(ratios, sort_keys=True)))
-            for sel in (".pack-plan-chip", ".pack-plan-cost", ".pack-local-chip"):
-                r = ratios.get(sel)
-                self.assertIsNotNone(r, "selector %s not rendered (%s)" % (sel, tag))
-                self.assertGreaterEqual(r, 4.5,
-                                        "contrast %s in %s = %s (< 4.5)" % (sel, tag, r))
 
             self.assertEqual(errors, [], "page errors (%s): %s" % (tag, errors[:5]))
         finally:

@@ -13,7 +13,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -758,6 +757,12 @@ type Meta struct {
 	SpilloverSkipped          []string `json:"spillover_skipped,omitempty"`
 	SpilloverSkipReason       string   `json:"spillover_skip_reason,omitempty"`
 
+	// Dynamic local engine preset & 64k context guardrail telemetry (wp-vvg.2).
+	EngineMode                string `json:"engine_mode,omitempty"`
+	ContextGuardrailAction    string `json:"context_guardrail_action,omitempty"`
+	EstimatedContextTokens    *int   `json:"estimated_context_tokens,omitempty"`
+	ContextGuardrailThreshold *int   `json:"context_guardrail_threshold,omitempty"`
+
 	// Tiered reviewer routing telemetry (wp-4yc.7): records whether a Reviewer
 	// Pup took the routine $0 local-basalt path or deep glm-pro path, and why.
 	ReviewTier        string `json:"review_tier,omitempty"`
@@ -1262,10 +1267,40 @@ func Run(opts Options) (Result, error) {
 		dec.ResolvedModel = ResolveAgyCLIModel(opts.Model, opts.Effort)
 	}
 
-	// Role-aware local-basalt concurrency cap (wp-4yc.5): 2 Builders + 2
-	// Reviewers (combined hard cap <= 4). Claim a slot before launch; if full,
-	// optionally wait up to BasaltWaitTimeout, then spill over or fail fast.
-	var basaltLease *BasaltSlotLease
+	// Dynamic local route flip (wp-vvg.2): align local-basalt <-> local-vllm
+	// requests with the active engine preset unless --force-model was passed or
+	// we are resuming an existing session bound to the original engine.
+	if !opts.ForceModel && strings.TrimSpace(opts.ResumeSessionID) == "" {
+		if capCfg.EngineMode == config.EngineModePerformance && ModelPlatform(opts.Model) == "local-basalt" {
+			origLocal := opts.Model
+			opts.Model = "local-vllm"
+			dec.Model = "local-vllm"
+			dec.ResolvedModel = ResolveModel("local-vllm")
+			if strings.Contains(reviewRouteReason, "basalt") {
+				reviewRouteReason = strings.ReplaceAll(reviewRouteReason, "basalt", "vllm")
+			}
+			maxSeqs := capCfg.MaxNumSeqs
+			if maxSeqs <= 0 {
+				maxSeqs = config.VLLMMaxNumSeqs
+			}
+			dec.Warnings = append(dec.Warnings,
+				fmt.Sprintf("[engine-mode] Performance (vLLM) preset is active; routing %s -> local-vllm (64k ctx, cap %d/%d seqs).", origLocal, capCfg.MaxConcurrent, maxSeqs))
+		} else if capCfg.EngineModeExplicit && capCfg.EngineMode == config.EngineModeQuality && ModelPlatform(opts.Model) == "local-vllm" {
+			origLocal := opts.Model
+			opts.Model = "local-basalt"
+			dec.Model = "local-basalt"
+			dec.ResolvedModel = ResolveModel("local-basalt")
+			if strings.Contains(reviewRouteReason, "vllm") {
+				reviewRouteReason = strings.ReplaceAll(reviewRouteReason, "vllm", "basalt")
+			}
+			dec.Warnings = append(dec.Warnings,
+				fmt.Sprintf("[engine-mode] Quality (Basalt) preset is active; routing %s -> local-basalt (256k ctx, cap %d).", origLocal, capCfg.MaxConcurrent))
+		}
+	}
+
+	// 64k context safety net (wp-vvg.2): estimate prompt + referenced files
+	// before claiming a local vLLM slot. Oversized runs route to Helium /
+	// spillover (or warn + tighten scope under global Low-Spend Mode).
 	var spilloverChain []string
 	var spilloverSkipped []string
 	spilloverSkipReason := ""
@@ -1274,7 +1309,45 @@ func Run(opts Options) (Result, error) {
 	spilloverReason := SpilloverReasonCapReached
 	activeAtLaunch := 0
 	basaltCap := 0
-	if ModelPlatform(opts.Model) == "local-basalt" {
+
+	cgRes := EvaluateVLLMContextGuardrail(opts.Model, promptText, opts.Cwd, capCfg, lowSpendCfg, paths, opts.ForceModel)
+	switch cgRes.Action {
+	case "routed_to_spillover":
+		spilledOver = true
+		spilloverFrom = opts.Model
+		spilloverReason = SpilloverReasonVLLMContextGuardrail
+		spilloverChain = cgRes.SpilloverChain
+		spilloverSkipped = cgRes.SpilloverSkipped
+		spilloverSkipReason = cgRes.SpilloverSkipReason
+		opts.Model = cgRes.TargetModel
+		dec.Model = opts.Model
+		if IsNativeAgyModel(opts.Model) {
+			dec.ResolvedModel = ResolveAgyCLIModel(opts.Model, opts.Effort)
+		} else {
+			dec.ResolvedModel = ResolveModel(opts.Model)
+		}
+		dec.Warnings = append(dec.Warnings, cgRes.Warning)
+	case "warned_low_spend":
+		dec.Warnings = append(dec.Warnings, cgRes.Warning)
+		if cgRes.PromptPrefix != "" && !strings.Contains(dec.PromptPrefix, cgRes.PromptPrefix) {
+			if dec.PromptPrefix != "" {
+				dec.PromptPrefix = cgRes.PromptPrefix + "\n\n" + dec.PromptPrefix
+			} else {
+				dec.PromptPrefix = cgRes.PromptPrefix
+			}
+		}
+	}
+
+	// Role-aware local GPU concurrency cap (wp-4yc.5 / wp-vvg.2): Basalt
+	// defaults to 2B+2R (cap 4); Performance/vLLM defaults to 5B+2R (cap 6/8
+	// seqs) with optional burst spillover past the cap.
+	var basaltLease *BasaltSlotLease
+	if IsLocalGPUModel(opts.Model) {
+		isVLLM := ModelPlatform(opts.Model) == "local-vllm"
+		engineLabel := "local-basalt"
+		if isVLLM {
+			engineLabel = "local-vllm"
+		}
 		waitTimeout := opts.BasaltWaitTimeout
 		if waitTimeout <= 0 && capCfg.WaitSeconds > 0 {
 			waitTimeout = time.Duration(capCfg.WaitSeconds) * time.Second
@@ -1289,20 +1362,20 @@ func Run(opts Options) (Result, error) {
 			ReviewerCap: capCfg.MaxReviewers,
 			WaitTimeout: waitTimeout,
 			OnWait: func(o BasaltSlotOutcome) {
-				roleLabel := "local-basalt"
+				roleLabel := engineLabel
 				cur, limit := o.ActiveTotal, o.TotalCap
 				if o.DeniedReason == SpilloverReasonBuilderCapReached {
-					roleLabel = "local-basalt builder"
+					roleLabel = engineLabel + " builder"
 					cur, limit = o.ActiveRole, o.RoleCap
 				} else if o.DeniedReason == SpilloverReasonReviewerCapReached {
-					roleLabel = "local-basalt reviewer"
+					roleLabel = engineLabel + " reviewer"
 					cur, limit = o.ActiveRole, o.RoleCap
 				}
-				fmt.Fprintf(os.Stderr, "%s\n", t.Gold.Render(fmt.Sprintf("[local-basalt-cap] %d/%d %s slots in use; queueing up to %s for a free $0 local-basalt slot.", cur, limit, roleLabel, waitTimeout.Round(time.Second))))
+				fmt.Fprintf(os.Stderr, "%s\n", t.Gold.Render(fmt.Sprintf("[%s-cap] %d/%d %s slots in use; queueing up to %s for a free $0 %s slot.", engineLabel, cur, limit, roleLabel, waitTimeout.Round(time.Second), engineLabel)))
 			},
 		})
 		if serr != nil {
-			return res, fmt.Errorf("failed to acquire local-basalt slot: %w", serr)
+			return res, fmt.Errorf("failed to acquire %s slot: %w", engineLabel, serr)
 		}
 		if outcome.Acquired {
 			basaltLease = outcome.Lease
@@ -1310,30 +1383,37 @@ func Run(opts Options) (Result, error) {
 			activeAtLaunch = outcome.ActiveTotal
 			basaltCap = outcome.TotalCap
 		} else {
-			spilloverReason = outcome.DeniedReason
+			rawDeniedReason := outcome.DeniedReason
+			spilloverReason = rawDeniedReason
 			if spilloverReason == "" {
 				spilloverReason = SpilloverReasonCapReached
 			}
-			slotKind := "local-basalt"
+			slotKind := engineLabel
 			activeAtLaunch = outcome.ActiveTotal
 			basaltCap = outcome.TotalCap
-			if spilloverReason == SpilloverReasonBuilderCapReached {
-				slotKind = "local-basalt builder"
+			if rawDeniedReason == SpilloverReasonBuilderCapReached {
+				slotKind = engineLabel + " builder"
 				activeAtLaunch = outcome.ActiveRole
 				basaltCap = outcome.RoleCap
-			} else if spilloverReason == SpilloverReasonReviewerCapReached {
-				slotKind = "local-basalt reviewer"
+			} else if rawDeniedReason == SpilloverReasonReviewerCapReached {
+				slotKind = engineLabel + " reviewer"
 				activeAtLaunch = outcome.ActiveRole
 				basaltCap = outcome.RoleCap
+			}
+			if isVLLM && (rawDeniedReason == "" || rawDeniedReason == SpilloverReasonCapReached || rawDeniedReason == SpilloverReasonBuilderCapReached) {
+				spilloverReason = SpilloverReasonVLLMCapReached
 			}
 			if !capCfg.AllowOpenRouterSpillover {
 				res.ExitCode = 2
 				return res, fmt.Errorf("%s concurrent cap reached (%d/%d active, reason=%s) and OpenRouter spillover is disabled in fleet policy", slotKind, activeAtLaunch, basaltCap, spilloverReason)
 			}
-			// Queue-first Builder policy (wp-4yc.5): do not silently spill excess
-			// Builders to Flash models (qwen4/deepseek/glm) unless fleet policy
-			// opts into builder_spillover_policy="spillover" or --force-model is passed.
-			if spilloverReason == SpilloverReasonBuilderCapReached &&
+			// Queue-first Builder policy (wp-4yc.5): in Quality/Basalt mode,
+			// do not silently spill excess Builders to Flash models unless fleet
+			// policy opts into builder_spillover_policy="spillover" or
+			// --force-model is passed. Performance/vLLM uses optional_burst.
+			if rawDeniedReason == SpilloverReasonBuilderCapReached &&
+				!isVLLM &&
+				capCfg.SpilloverStrategy != "optional_burst" &&
 				capCfg.BuilderSpilloverPolicy == "queue" &&
 				!opts.ForceModel {
 				res.ExitCode = 2
@@ -1370,7 +1450,7 @@ func Run(opts Options) (Result, error) {
 						detail = "agy CLI unavailable"
 					}
 					dec.Warnings = append(dec.Warnings,
-						fmt.Sprintf("[local-basalt-cap] Skipped %s spillover (%s); falling through to %s.", strings.Join(spilloverSkipped, ","), detail, strings.Join(spilloverChain, " -> ")))
+						fmt.Sprintf("[%s-cap] Skipped %s spillover (%s); falling through to %s.", engineLabel, strings.Join(spilloverSkipped, ","), detail, strings.Join(spilloverChain, " -> ")))
 				}
 				opts.Model = spilloverChain[0]
 			}
@@ -1381,7 +1461,7 @@ func Run(opts Options) (Result, error) {
 				dec.ResolvedModel = ResolveModel(opts.Model)
 			}
 			dec.Warnings = append(dec.Warnings,
-				fmt.Sprintf("[local-basalt-cap] %d/%d %s slots in use; spilling over %s -> %s (%s) (fallback chain: %s).", activeAtLaunch, basaltCap, slotKind, spilloverFrom, opts.Model, dec.ResolvedModel, strings.Join(spilloverChain, " -> ")))
+				fmt.Sprintf("[%s-cap] %d/%d %s slots in use; spilling over %s -> %s (%s) (fallback chain: %s).", engineLabel, activeAtLaunch, basaltCap, slotKind, spilloverFrom, opts.Model, dec.ResolvedModel, strings.Join(spilloverChain, " -> ")))
 		}
 	}
 
@@ -1417,15 +1497,25 @@ func Run(opts Options) (Result, error) {
 		ReviewerScopeGate: dec.LowSpendActive,
 		SessionID:         strPtrOrNil(opts.ResumeSessionID),
 		TaskHash:          ComputePupTaskHash(rawPromptText),
+		EngineMode:        capCfg.EngineMode,
+	}
+	if cgRes.Triggered {
+		meta.ContextGuardrailAction = cgRes.Action
+		estTok := cgRes.EstimatedTokens
+		thrTok := cgRes.ThresholdTokens
+		meta.EstimatedContextTokens = &estTok
+		meta.ContextGuardrailThreshold = &thrTok
 	}
 	if spilledOver {
 		meta.SpilloverFrom = spilloverFrom
 		meta.SpilloverTo = opts.Model
 		meta.SpilloverReason = spilloverReason
-		act := activeAtLaunch
-		meta.LocalBasaltActiveAtLaunch = &act
-		capVal := basaltCap
-		meta.LocalBasaltCap = &capVal
+		if basaltCap > 0 {
+			act := activeAtLaunch
+			meta.LocalBasaltActiveAtLaunch = &act
+			capVal := basaltCap
+			meta.LocalBasaltCap = &capVal
+		}
 		meta.SpilloverChainAttempted = []string{opts.Model}
 		if len(spilloverSkipped) > 0 {
 			meta.SpilloverSkipped = spilloverSkipped
@@ -1813,7 +1903,9 @@ func buildAgyCLIArgs(agyModel, permMode, resumeSessionID, promptBody string) []s
 		"--mode", mode,
 		"--output-format", "stream-json",
 	}
-	if mode != "plan" && !strings.EqualFold(strings.TrimSpace(permMode), "manual") {
+	if mode != "plan" &&
+		!strings.EqualFold(strings.TrimSpace(permMode), "manual") &&
+		!strings.EqualFold(strings.TrimSpace(permMode), "default") {
 		args = append(args, "--dangerously-skip-permissions")
 	}
 	if sid := strings.TrimSpace(resumeSessionID); sid != "" {
@@ -2326,18 +2418,7 @@ func invokeWorkerCLI(paths config.Paths, opts Options, resolvedModel, promptBody
 		cliModel = resolvedModel
 		fullArgs = append([]string{"--model", cliModel}, cliArgs...)
 	}
-	var cmd *exec.Cmd
-	if runtime.GOOS == "windows" {
-		lower := strings.ToLower(binPath)
-		// CCR ships as .cmd; a claude/agy install or test fake may be .cmd or .bat.
-		if strings.HasSuffix(lower, ".cmd") || ((nativeClaude || directAnthropic || nativeAgy) && strings.HasSuffix(lower, ".bat")) {
-			cmd = exec.Command("cmd.exe", append([]string{"/c", binPath}, fullArgs...)...)
-		} else {
-			cmd = exec.Command(binPath, fullArgs...)
-		}
-	} else {
-		cmd = exec.Command(binPath, fullArgs...)
-	}
+	cmd := buildWorkerCmd(binPath, fullArgs, nativeAgy, nativeClaude, directAnthropic)
 	if nativeAgy {
 		cmd.Env = buildAgyEnv(os.Environ())
 	} else if nativeClaude {
@@ -2400,9 +2481,6 @@ func invokeWorkerCLI(paths config.Paths, opts Options, resolvedModel, promptBody
 			})
 		}
 	}
-	// The worker CLI is a console program: never let it flash a window when
-	// howl itself runs headless (no-op outside Windows).
-	procutil.HideWindow(cmd)
 
 	cmd.Dir = opts.Cwd
 	if !nativeAgy {

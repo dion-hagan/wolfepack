@@ -80,12 +80,12 @@ EXPECTED_POLICY = {
     "max_total_active_agents": 10,
     "builder_spillover_policy": "queue",
     "allow_openrouter_spillover": True,
+    "allow_den_lead_engine_switch": False,
     "spillover_model": "helium",
     "spillover_chain": ["helium", "qwen4", "deepseek", "glm"],
     "target_beta_cap": 3,
     "max_total_seats": 15,
     "max_pups_per_beta": 2,
-    "off_peak_discount_factor": 0.85,
     "tight_headroom_ratio": 1.15,
 }
 
@@ -1245,7 +1245,7 @@ P3_POLICY = {"ok": True, "policy": dict(EXPECTED_POLICY)}
 P3_SIM = {
     "ok": True, "read_only": True, "summary": "sim ok",
     "recommended_settings": {"basalt_cap": 4, "beta_count": 3,
-                             "spillover_model": "qwen4", "off_peak": False},
+                             "spillover_model": "qwen4"},
 }
 P3_QUOTE = {
     "ok": True, "read_only": True, "schema_version": "fleet_quote.v1",

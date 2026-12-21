@@ -20,6 +20,7 @@ import argparse
 import atexit
 import base64
 import collections
+import concurrent.futures
 import copy
 import ctypes
 import datetime
@@ -47,6 +48,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+import weakref
 from http import cookies as _http_cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -75,17 +77,23 @@ import beads_store as _beads_store  # noqa: E402
 import janitor as _janitor  # noqa: E402
 import fleet_planner as _fleet_planner  # noqa: E402
 import basalt_slots as _basalt_slots  # noqa: E402
+import engine_swap as _engine_swap  # noqa: E402
 import routes_static as _routes_static  # noqa: E402
 import restart_drain as _restart_drain  # noqa: E402
 import lan_hub as _lan_hub  # noqa: E402
 import quota_calibration as _quota_cal  # noqa: E402
 import pulse as _pulse  # noqa: E402
 import scaling_telemetry as _scaling_telemetry  # noqa: E402
+import swr_cache as _swr_cache  # noqa: E402
 import guide_content as _guide_content  # noqa: E402
 import visual_inbox as _visual_inbox  # noqa: E402
 import task_ledger as _task_ledger  # noqa: E402
+import task_recovery as _task_recovery  # noqa: E402
 import ready_queue_watcher as _ready_queue_watcher  # noqa: E402
 import pup_guard as _pup_guard  # noqa: E402
+import agy_reaper as _agy_reaper  # noqa: E402
+import saved_views as _saved_views  # noqa: E402
+import perf_metrics as _perf_metrics  # noqa: E402
 ROOT = HERE.parent.parent
 PACKRUN_DIR = ROOT / "packages" / "packrun"
 RUNS_DIR = PACKRUN_DIR / "runs"
@@ -106,6 +114,10 @@ DEFAULT_SERVER_RESTART_MODE = _restart_drain.DEFAULT_SERVER_RESTART_MODE
 _reset_restart_drain_state = _restart_drain.reset_drain_state
 _PULSE_LOCK = threading.Lock()
 _PULSE_SERVICE = None
+
+
+def _reset_task_recovery_state():
+    _task_recovery._reset_task_recovery_state()
 
 
 def _reset_pulse_state():
@@ -312,11 +324,235 @@ _NGROK_PERMANENT_ERROR_MARKERS = (
 # Maps canonical "claude:..." session id -> PID spawned by WolfeDen.
 _ACTIVE_CLAUDE_PROCS = {}
 _SHUTDOWN_EVENT = threading.Event()
+_LOOPS_STOP_EVENT = threading.Event()
+_BACKEND_ROLE_LOCK = threading.RLock()
+_BACKEND_ROLE = "active"
+_BACKEND_ACTIVATED_ONCE = False
+_AUTO_RESUME_LOCK = threading.Lock()
+_AUTO_RESUME_DISPATCHED = False
+_BOOT_AUTO_RESUME_THREAD = None
+_BACKGROUND_THREADS_LOCK = threading.Lock()
+_BACKGROUND_THREADS = []
+_PROXY_MANAGED = False
+_PROXY_CTL_URL = ""
+_PROXY_TOKEN = ""
+_PUBLIC_HOST = ""
+_PUBLIC_PORT = 0
+_PROXY_NGROK_CACHE_LOCK = threading.Lock()
+_PROXY_NGROK_STATUS_CACHE = (0.0, None)
+_INFLIGHT_HTTP_LOCK = threading.Lock()
+_INFLIGHT_HTTP_COND = threading.Condition(_INFLIGHT_HTTP_LOCK)
+_INFLIGHT_HTTP_COUNT = 0
+
+
+def _strip_proxy_env(env):
+    """Remove all WOLFEDEN_PROXY_* secrets/control vars from a child env mapping."""
+    if env is None or not hasattr(env, "keys") or not hasattr(env, "pop"):
+        return env
+    for key in [k for k in list(env.keys()) if str(k).startswith("WOLFEDEN_PROXY_")]:
+        env.pop(key, None)
+    return env
+
+
+def _init_proxy_env_from_environ():
+    """Load proxy control settings into private module globals and scrub os.environ."""
+    global _PROXY_MANAGED, _PROXY_CTL_URL, _PROXY_TOKEN, _PUBLIC_HOST, _PUBLIC_PORT
+    global _PROXY_NGROK_STATUS_CACHE
+    raw_managed = str(os.environ.get("WOLFEDEN_PROXY_MANAGED") or "").strip().lower()
+    _PROXY_MANAGED = raw_managed in ("1", "true", "yes", "on")
+    _PROXY_CTL_URL = str(os.environ.get("WOLFEDEN_PROXY_CTL_URL") or "").strip().rstrip("/")
+    _PROXY_TOKEN = str(os.environ.get("WOLFEDEN_PROXY_TOKEN") or "").strip()
+    _PUBLIC_HOST = str(os.environ.get("WOLFEDEN_PUBLIC_HOST") or "").strip()
+    raw_pub_port = str(os.environ.get("WOLFEDEN_PUBLIC_PORT") or "").strip()
+    try:
+        parsed_port = int(raw_pub_port) if raw_pub_port else 0
+    except (TypeError, ValueError):
+        parsed_port = 0
+    _PUBLIC_PORT = parsed_port if parsed_port > 0 else 0
+    with _PROXY_NGROK_CACHE_LOCK:
+        _PROXY_NGROK_STATUS_CACHE = (0.0, None)
+    for key in ("WOLFEDEN_PROXY_TOKEN", "WOLFEDEN_PROXY_CTL_URL"):
+        os.environ.pop(key, None)
+    _strip_proxy_env(os.environ)
+
+
+def _get_backend_role():
+    with _BACKEND_ROLE_LOCK:
+        return _BACKEND_ROLE
+
+
+def _set_backend_role(role):
+    global _BACKEND_ROLE
+    val = str(role or "").strip().lower()
+    if val not in ("standby", "active", "quiescing", "shutting_down"):
+        raise ValueError("invalid backend role: %r" % (role,))
+    with _BACKEND_ROLE_LOCK:
+        _BACKEND_ROLE = val
+        return _BACKEND_ROLE
+
+
+def _verify_proxy_token(headers):
+    """Constant-time check of X-WolfeDen-Proxy-Token or Authorization: Bearer <tok>."""
+    expected = _PROXY_TOKEN
+    if not expected or headers is None:
+        return False
+    provided = str(headers.get("X-WolfeDen-Proxy-Token") or "").strip()
+    if not provided:
+        auth = str(headers.get("Authorization") or "").strip()
+        if auth.lower().startswith("bearer "):
+            provided = auth[7:].strip()
+    if not provided:
+        return False
+    return hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8"))
+
+
+def _track_background_thread(t):
+    if t is None:
+        return None
+    with _BACKGROUND_THREADS_LOCK:
+        _BACKGROUND_THREADS[:] = [th for th in _BACKGROUND_THREADS if th is not None and th.is_alive()]
+        if t not in _BACKGROUND_THREADS:
+            _BACKGROUND_THREADS.append(t)
+    return t
+
+
+def _has_live_background_thread(name):
+    with _BACKGROUND_THREADS_LOCK:
+        for th in _BACKGROUND_THREADS:
+            if th is not None and th.name == name and th.is_alive():
+                return True
+    return False
+
+
+def _current_boot_sha():
+    svc = _PULSE_SERVICE
+    if svc is not None:
+        return str(getattr(svc, "boot_sha", None) or "")
+    return ""
+
+
+def _write_ready_file(path_str, *, port, host, role, boot_sha, started_at):
+    """Atomically write the standby/active ready JSON file for the proxy supervisor."""
+    target = pathlib.Path(str(path_str))
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target.with_name("%s.tmp.%d" % (target.name, os.getpid()))
+    payload = {
+        "port": int(port),
+        "host": str(host),
+        "pid": int(os.getpid()),
+        "role": str(role),
+        "boot_sha": str(boot_sha or ""),
+        "started_at": str(started_at or ""),
+    }
+    tmp_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8", newline="\n")
+    os.replace(str(tmp_path), str(target))
+
+
+def _call_proxy_ctl(method, path, payload=None, timeout=5.0):
+    """Call the proxy's loopback control plane with Bearer auth."""
+    base = str(_PROXY_CTL_URL or "").strip().rstrip("/")
+    if not base:
+        raise RuntimeError("proxy control URL not configured")
+    url = base + (path if path.startswith("/") else "/" + path)
+    headers = {"Accept": "application/json"}
+    if _PROXY_TOKEN:
+        headers["Authorization"] = "Bearer " + _PROXY_TOKEN
+    data = None
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=headers, method=str(method or "GET").upper())
+    try:
+        with urllib.request.urlopen(req, timeout=float(timeout)) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            status = int(getattr(resp, "status", 200))
+    except urllib.error.HTTPError as exc:
+        raw = ""
+        try:
+            raw = exc.read().decode("utf-8", errors="replace")
+        except Exception:
+            pass
+        status = int(exc.code)
+    try:
+        parsed = json.loads(raw) if raw.strip() else {}
+    except ValueError:
+        parsed = {"raw": raw}
+    if not isinstance(parsed, dict):
+        parsed = {"data": parsed}
+    return status, parsed
+
+
+def _rollback_proxy_restart_state():
+    """Undo drain/Pulse/lock state after a failed proxy handoff or unquiesce."""
+    global _RESTART_IN_PROGRESS
+    try:
+        _restart_drain.rollback_failed_restart(sys.modules[__name__])
+    except Exception:
+        pass
+    if _PULSE_SERVICE is not None:
+        try:
+            _PULSE_SERVICE.notify_restart_failed()
+        except Exception:
+            pass
+    _RESTART_IN_PROGRESS = False
+    try:
+        if _RESTART_LOCK.locked():
+            _RESTART_LOCK.release()
+    except RuntimeError:
+        pass
+    _RESTART_COMPLETE_EVENT.set()
+
+
+def _dispatch_proxy_reload(*, reason="", drain_timeout_s=15.0, active_run_ids=None, force=False, source="api"):
+    """Delegate restart to the proxy supervisor asynchronously, rolling back on error."""
+    global _RESTART_IN_PROGRESS
+    _RESTART_IN_PROGRESS = True
+    _RESTART_COMPLETE_EVENT.clear()
+    body = {
+        "reason": str(reason or ""),
+        "drain_timeout_s": float(drain_timeout_s),
+        "active_run_ids": list(active_run_ids or []),
+        "force": bool(force),
+        "source": str(source or "api"),
+    }
+
+    def _runner():
+        try:
+            status, _resp = _call_proxy_ctl("POST", "/_ctl/reload", payload=body, timeout=10.0)
+            if status < 200 or status >= 300:
+                sys.stderr.write("WolfeDen proxy reload rejected (status=%s); rolling back\n" % status)
+                sys.stderr.flush()
+                _rollback_proxy_restart_state()
+        except Exception as exc:
+            sys.stderr.write("WolfeDen proxy reload request failed: %r; rolling back\n" % (exc,))
+            sys.stderr.flush()
+            _rollback_proxy_restart_state()
+
+    t = threading.Thread(target=_runner, name="wolfeden-proxy-reload", daemon=True)
+    t.start()
+    return t
+
+
+def _sync_proxy_ngrok():
+    """Ask the proxy supervisor to reconcile ngrok from wolfeden.json."""
+    global _PROXY_NGROK_STATUS_CACHE
+    with _PROXY_NGROK_CACHE_LOCK:
+        _PROXY_NGROK_STATUS_CACHE = (0.0, None)
+    try:
+        status, resp = _call_proxy_ctl("POST", "/_ctl/ngrok/sync", payload={}, timeout=5.0)
+        if status < 200 or status >= 300:
+            sys.stderr.write("WolfeDen proxy ngrok sync returned status=%s\n" % status)
+            sys.stderr.flush()
+        return resp
+    except Exception as exc:
+        sys.stderr.write("WolfeDen proxy ngrok sync failed: %r\n" % (exc,))
+        sys.stderr.flush()
+        return None
 
 DEFAULT_WARM_SESSIONS_ENABLED = True
 DEFAULT_WARM_IDLE_TTL_MINUTES = 20
 DEFAULT_AUTO_COMPACT_ENABLED = True
-DEFAULT_AUTO_COMPACT_THRESHOLD_PCT = 75
+DEFAULT_AUTO_COMPACT_THRESHOLD_PCT = 65
 DEFAULT_MIRROR_ANTIGRAVITY_DESKTOP = False
 CREATE_NO_WINDOW = 0x08000000
 _HARNESS_MODEL_MAP = {
@@ -407,7 +643,8 @@ _ALPHA_STANDING_RULE_NOTICE = (
     "- Direct-Alpha edits are limited to 1-2 line fixes, tiny doc/rule/memory tweaks, emergency unblock after a Beta/Pup fails twice, or starting queued unblocked work yourself while the pack is at/near its concurrency limit until active slots free up.\n"
     "- In Low-Spend Mode, Betas stay parked per spend-guard and Alpha still delegates building, testing, and exploration to Pups (deepseek / glm / local-vllm via howl run).\n"
     "- Never block your turn with schedule() timers, polling loops, or sleep loops waiting on a Beta. Dispatch or wake the Beta and end your turn immediately so the human can keep chatting with you; server-side auto-wake (notify_parent_on_done, ON by default) automatically wakes you when the Beta finishes, errors, or blocks.\n"
-    "- Respect Pack Concurrency & Burn Limits (Queue + Drain): track active Betas and Pups via GET http://127.0.0.1:4100/api/sessions against configured AGENT_LIMIT and burn-guard thresholds; do not keep spawning far over the limit. When at/near the limit and new asks arrive, queue them clearly, begin working on them yourself (scoping, design, prep, or direct implementation of unblocked work), and delegate queued items to Betas/Pups as active slots free up."
+    "- Respect Pack Concurrency & Burn Limits (Queue + Drain): track active Betas and Pups via GET http://127.0.0.1:4100/api/sessions against configured AGENT_LIMIT and burn-guard thresholds; do not keep spawning far over the limit. When at/near the limit and new asks arrive, queue them clearly, begin working on them yourself (scoping, design, prep, or direct implementation of unblocked work), and delegate queued items to Betas/Pups as active slots free up.\n"
+    "- Visible Child Audit Trail (Rule #8): never spawn headless native subagents (invoke_subagent) or raw CLIs (claude -p, agy, codex) for user-requested work; always launch tracked child threads via POST http://127.0.0.1:4100/api/runs/launch (with parent_id set to your thread id) or howl run --parent <your-thread-id> so every child nests in the sidebar and streams live."
 )
 
 
@@ -496,6 +733,28 @@ def _resolve_project_alpha_model(proj, alpha_obj, requested_model=None, *, pack=
 
 
 _DEAD_SEAT_STATUSES = ("stopped", "failed", "error", "killed", "cancelled", "canceled")
+
+# --- Auto Decision-Card Mode ------------------------------------------------------------
+# When on, an action/decision card that names a `recommended_option_id` and goes
+# unanswered past `auto_decide_timeout_sec` gets that option's *reply text* posted
+# to its thread. Auto-decide never performs an option's `api_action`.
+DEFAULT_AUTO_DECIDE_CARDS = True
+DEFAULT_AUTO_DECIDE_TIMEOUT_SEC = 600
+MIN_AUTO_DECIDE_TIMEOUT_SEC = 30
+MAX_AUTO_DECIDE_TIMEOUT_SEC = 86400
+
+
+def _clean_auto_decide_timeout_sec(raw):
+    """Clamp a stored auto-decide timeout into range, defaulting to 600s."""
+    if isinstance(raw, bool) or raw is None:
+        return DEFAULT_AUTO_DECIDE_TIMEOUT_SEC
+    try:
+        val = int(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_AUTO_DECIDE_TIMEOUT_SEC
+    if val < MIN_AUTO_DECIDE_TIMEOUT_SEC or val > MAX_AUTO_DECIDE_TIMEOUT_SEC:
+        return DEFAULT_AUTO_DECIDE_TIMEOUT_SEC
+    return val
 
 
 def _find_live_project_lead_seat(proj, *, pack_id=None):
@@ -767,7 +1026,53 @@ def _wake_failover_lead_alpha(proj, evt, *, wake_if_offline=False):
         return False, "boot_failed"
 
 
-def _enrich_projects_with_quotas(st_proj, sessions=None, *, auto_eval=False, spend_guard=None):
+_PROJECTS_QUOTA_ENRICH_FRESH_TTL_S = 5.0
+_PROJECTS_QUOTA_ENRICH_STALE_TTL_S = 30.0
+_PROJECTS_QUOTA_ENRICH_SWR = _swr_cache.SingleflightSWRCache(
+    fresh_ttl_s=_PROJECTS_QUOTA_ENRICH_FRESH_TTL_S,
+    stale_ttl_s=_PROJECTS_QUOTA_ENRICH_STALE_TTL_S,
+    max_entries=32,
+    name="projects-quotas",
+)
+
+
+def _projects_quota_cache_key(st_proj, sessions, *, auto_eval):
+    projs = st_proj.get("projects") if isinstance(st_proj, dict) else ()
+    proj_sig = tuple(
+        (
+            str(p.get("id") or ""),
+            str(p.get("updated_at") or ""),
+            str(p.get("model_stack_id") or ""),
+            str(p.get("active_pack_id") or ""),
+            len(p.get("packs") or ()),
+        )
+        for p in (projs or ())
+        if isinstance(p, dict)
+    )
+    if sessions is not None:
+        sess_sig = (
+            "explicit",
+            len(sessions),
+            tuple(
+                (str(s.get("id") or ""), str(s.get("status") or ""), str(s.get("updated_at") or ""))
+                for s in sessions[:64]
+                if isinstance(s, dict)
+            ),
+        )
+    else:
+        with _SESSIONS_CACHE_LOCK:
+            sess_sig = ("cache", _SESSIONS_CACHE_GENERATION, _SESSIONS_CACHE["ts"])
+    return (
+        proj_sig,
+        sess_sig,
+        bool(auto_eval),
+        bool(DEMO_MODE),
+        str(WOLFEDEN_CONFIG_PATH),
+        id(_build_pack_quota_context),
+    )
+
+
+def _enrich_projects_with_quotas_uncached(st_proj, sessions=None, *, auto_eval=False, spend_guard=None):
     """Enrich projects with live wp-15p quotas, failover status, and opt-in auto-failover."""
     pack_quotas, sg, profiles_by_id = _build_pack_quota_context(spend_guard=spend_guard)
     cur_state = st_proj
@@ -815,6 +1120,36 @@ def _enrich_projects_with_quotas(st_proj, sessions=None, *, auto_eval=False, spe
     return enriched
 
 
+def _enrich_projects_with_quotas(st_proj, sessions=None, *, auto_eval=False, spend_guard=None):
+    """Enrich projects with live quotas using a 5s singleflight SWR cache (wp-fat.6).
+
+    Bypasses cache when an explicit ``spend_guard`` is supplied or when
+    ``auto_eval=True`` and at least one project opts into ``auto_failover``.
+    """
+    if spend_guard is not None:
+        return _enrich_projects_with_quotas_uncached(
+            st_proj, sessions=sessions, auto_eval=auto_eval, spend_guard=spend_guard
+        )
+    if auto_eval and not DEMO_MODE and isinstance(st_proj, dict):
+        has_auto_failover = any(
+            isinstance(p, dict)
+            and isinstance(p.get("pack_policy"), dict)
+            and bool(p["pack_policy"].get("auto_failover"))
+            for p in (st_proj.get("projects") or ())
+        )
+        if has_auto_failover:
+            return _enrich_projects_with_quotas_uncached(
+                st_proj, sessions=sessions, auto_eval=True, spend_guard=None
+            )
+    cache_key = _projects_quota_cache_key(st_proj, sessions, auto_eval=auto_eval)
+    return _PROJECTS_QUOTA_ENRICH_SWR.get_or_compute(
+        cache_key,
+        lambda: _enrich_projects_with_quotas_uncached(
+            st_proj, sessions=sessions, auto_eval=auto_eval, spend_guard=None
+        ),
+    )
+
+
 def _build_den_lead_seat_preamble(den_lead, alpha_obj):
     """Short scoping preamble prepended when WolfeDen boots the Den Lead (Meta-Alpha) seat."""
     dl = den_lead if isinstance(den_lead, dict) else {}
@@ -834,6 +1169,9 @@ def _build_den_lead_seat_preamble(den_lead, alpha_obj):
         "Rules: coordinate with other projects through their Project Lead Alphas via #<slug> Bridge; "
         "direct cross-project replies are only allowed when a project has no live Lead Alpha seat; "
         "resolve Tier-2 Alpha/Beta/Pup permission prompts across non-human_only projects without touching Tier-3 human-only guardrails.",
+        "Never spawn headless native subagents (invoke_subagent) or raw CLIs for one-off auditors, researchers, or reviewers; "
+        "launch tracked read-only children via POST http://127.0.0.1:4100/api/runs/launch with parent_id=$WOLFEDEN_THREAD_ID, "
+        "permission_mode='plan', tier='pup', omitting project_id (or 'den').",
     ]
     return "\n".join(lines).replace("@", "(at)")
 
@@ -1056,6 +1394,7 @@ def _deliver_bridge_message_to_thread(
     is_bridge_reply=False,
     sender=None,
     sender_meta=None,
+    decision_meta=None,
 ):
     """Deliver one bridge envelope into a live thread. Returns ``(ok, error_text)``.
 
@@ -1131,6 +1470,7 @@ def _deliver_bridge_message_to_thread(
                     existing_conversation_id=meta.get("agy_conversation_id"),
                     sender=eff_sender,
                     sender_meta=eff_sender_meta,
+                    decision_meta=decision_meta,
                 )
                 return True, ""
             if route.get("transport") == "claude_cli" and not _WARM_POOL.is_warm("harness:%s" % key):
@@ -1156,6 +1496,7 @@ def _deliver_bridge_message_to_thread(
                         auto_close_after_turn=(not warm_on),
                         sender=eff_sender,
                         sender_meta=eff_sender_meta,
+                        decision_meta=decision_meta,
                     )
                     return True, ""
                 except RuntimeError as exc:
@@ -1202,6 +1543,7 @@ def _deliver_bridge_message_to_thread(
                     permission_mode=claude_mode,
                     sender=eff_sender,
                     sender_meta=eff_sender_meta,
+                    decision_meta=decision_meta,
                 )
                 return True, ""
             except RuntimeError as exc:
@@ -2262,6 +2604,7 @@ def _set_thread_archived(thread_id, archived, alias_ids=None, cascade=True, *, c
         cfg = _read_wolfeden_config()
         archived_ids = _clean_archived_ids(cfg.get("archived_ids"))
         pinned_ids = _clean_id_list(cfg.get("pinned_ids"))
+        favorite_ids = _clean_id_list(cfg.get("favorite_ids"))
         pinned_set = set(pinned_ids)
         if archived:
             # Drop stale alias entries first so the canonical id counts once.
@@ -2269,6 +2612,7 @@ def _set_thread_archived(thread_id, archived, alias_ids=None, cascade=True, *, c
             _append_id_capped(archived_ids, tid, limit=ARCHIVED_IDS_LIMIT)
             remove_pins = {tid} | extra_keys
             pinned_ids = [x for x in pinned_ids if x not in remove_pins]
+            favorite_ids = [x for x in favorite_ids if x not in remove_pins]
             for child in descendants:
                 try:
                     cid, c_extra = _canonical_pref_keys(child.get("id"), child.get("alias_ids"))
@@ -2292,6 +2636,7 @@ def _set_thread_archived(thread_id, archived, alias_ids=None, cascade=True, *, c
                     continue
                 archived_ids = [x for x in archived_ids if x not in c_extra]
                 _append_id_capped(archived_ids, cid, limit=ARCHIVED_IDS_LIMIT)
+                favorite_ids = [x for x in favorite_ids if x not in c_keys]
                 if cid not in cascaded_ids:
                     cascaded_ids.append(cid)
             # Garbage-collect ids that no longer point at anything live before the
@@ -2304,14 +2649,26 @@ def _set_thread_archived(thread_id, archived, alias_ids=None, cascade=True, *, c
             remove_arch = {tid} | extra_keys
             archived_ids = [x for x in archived_ids if x not in remove_arch]
         prefs_ver = _next_prefs_version(cfg)
-        _write_wolfeden_config({"archived_ids": archived_ids, "pinned_ids": pinned_ids, "prefs_version": prefs_ver})
-    _SIDEBAR_SSE_HUB.publish("prefs", {"archived_ids": archived_ids, "pinned_ids": pinned_ids, "prefs_version": prefs_ver})
+        _write_wolfeden_config({
+            "archived_ids": archived_ids,
+            "pinned_ids": pinned_ids,
+            "favorite_ids": favorite_ids,
+            "prefs_version": prefs_ver,
+        })
+    _SIDEBAR_SSE_HUB.publish("prefs", {
+        "archived_ids": archived_ids,
+        "pinned_ids": pinned_ids,
+        "favorite_ids": favorite_ids,
+        "prefs_version": prefs_ver,
+    })
     return {
         "id": tid,
         "archived": archived,
         "pinned": tid in pinned_ids,
+        "favorite": tid in favorite_ids,
         "archived_ids": archived_ids,
         "pinned_ids": pinned_ids,
+        "favorite_ids": favorite_ids,
         "prefs_version": prefs_ver,
         "cascaded_ids": cascaded_ids,
         "skipped_running_ids": skipped_running_ids,
@@ -2348,6 +2705,7 @@ def _set_threads_archived(thread_ids, archived, *, sessions=None):
         cfg = _read_wolfeden_config()
         archived_ids = _clean_archived_ids(cfg.get("archived_ids"))
         pinned_ids = _clean_id_list(cfg.get("pinned_ids"))
+        favorite_ids = _clean_id_list(cfg.get("favorite_ids"))
         if archived:
             # Drop stale alias entries first so each canonical id counts once.
             archived_ids = [x for x in archived_ids if x not in alias_keys]
@@ -2355,6 +2713,7 @@ def _set_threads_archived(thread_ids, archived, *, sessions=None):
                 _append_id_capped(archived_ids, tid, limit=ARCHIVED_IDS_LIMIT)
             remove_pins = seen | alias_keys
             pinned_ids = [x for x in pinned_ids if x not in remove_pins]
+            favorite_ids = [x for x in favorite_ids if x not in remove_pins]
             # Garbage-collect stale ids before the write: the archived batch is
             # protected and an empty session scan is a no-op.
             archived_ids = _gc_archived_ids(
@@ -2363,13 +2722,24 @@ def _set_threads_archived(thread_ids, archived, *, sessions=None):
             remove_arch = seen | alias_keys
             archived_ids = [x for x in archived_ids if x not in remove_arch]
         prefs_ver = _next_prefs_version(cfg)
-        _write_wolfeden_config({"archived_ids": archived_ids, "pinned_ids": pinned_ids, "prefs_version": prefs_ver})
-    _SIDEBAR_SSE_HUB.publish("prefs", {"archived_ids": archived_ids, "pinned_ids": pinned_ids, "prefs_version": prefs_ver})
+        _write_wolfeden_config({
+            "archived_ids": archived_ids,
+            "pinned_ids": pinned_ids,
+            "favorite_ids": favorite_ids,
+            "prefs_version": prefs_ver,
+        })
+    _SIDEBAR_SSE_HUB.publish("prefs", {
+        "archived_ids": archived_ids,
+        "pinned_ids": pinned_ids,
+        "favorite_ids": favorite_ids,
+        "prefs_version": prefs_ver,
+    })
     return {
         "archived": archived,
         "updated_ids": valid_ids,
         "archived_ids": archived_ids,
         "pinned_ids": pinned_ids,
+        "favorite_ids": favorite_ids,
         "prefs_version": prefs_ver,
     }
 
@@ -2383,6 +2753,7 @@ def _set_thread_pinned(thread_id, pinned, alias_ids=None):
         cfg = _read_wolfeden_config()
         pinned_ids = _clean_id_list(cfg.get("pinned_ids"))
         archived_ids = _clean_archived_ids(cfg.get("archived_ids"))
+        favorite_ids = _clean_id_list(cfg.get("favorite_ids"))
         if pinned:
             # Drop stale alias entries first so the canonical id counts once toward the cap.
             pinned_ids = [x for x in pinned_ids if x not in extra_keys]
@@ -2394,13 +2765,55 @@ def _set_thread_pinned(thread_id, pinned, alias_ids=None):
             pinned_ids = [x for x in pinned_ids if x not in remove_pins]
         prefs_ver = _next_prefs_version(cfg)
         _write_wolfeden_config({"pinned_ids": pinned_ids, "archived_ids": archived_ids, "prefs_version": prefs_ver})
-    _SIDEBAR_SSE_HUB.publish("prefs", {"archived_ids": archived_ids, "pinned_ids": pinned_ids, "prefs_version": prefs_ver})
+    _SIDEBAR_SSE_HUB.publish("prefs", {
+        "archived_ids": archived_ids,
+        "pinned_ids": pinned_ids,
+        "favorite_ids": favorite_ids,
+        "prefs_version": prefs_ver,
+    })
     return {
         "id": tid,
         "pinned": pinned,
         "archived": tid in archived_ids,
         "archived_ids": archived_ids,
         "pinned_ids": pinned_ids,
+        "favorite_ids": favorite_ids,
+        "prefs_version": prefs_ver,
+    }
+
+
+def _set_thread_favorite(thread_id, favorite, alias_ids=None):
+    """Atomically favorite or unfavorite one thread under _WOLFEDEN_CONFIG_LOCK."""
+    tid, extra_keys = _canonical_pref_keys(thread_id, alias_ids)
+    if not isinstance(favorite, bool):
+        raise ValueError("favorite must be a boolean")
+    with _WOLFEDEN_CONFIG_LOCK:
+        cfg = _read_wolfeden_config()
+        favorite_ids = _clean_id_list(cfg.get("favorite_ids"))
+        pinned_ids = _clean_id_list(cfg.get("pinned_ids"))
+        archived_ids = _clean_archived_ids(cfg.get("archived_ids"))
+        if favorite:
+            favorite_ids = [x for x in favorite_ids if x not in extra_keys]
+            _append_id_capped(favorite_ids, tid)
+        else:
+            remove_favs = {tid} | extra_keys
+            favorite_ids = [x for x in favorite_ids if x not in remove_favs]
+        prefs_ver = _next_prefs_version(cfg)
+        _write_wolfeden_config({"favorite_ids": favorite_ids, "prefs_version": prefs_ver})
+    _SIDEBAR_SSE_HUB.publish("prefs", {
+        "archived_ids": archived_ids,
+        "pinned_ids": pinned_ids,
+        "favorite_ids": favorite_ids,
+        "prefs_version": prefs_ver,
+    })
+    return {
+        "id": tid,
+        "favorite": favorite,
+        "archived": tid in archived_ids,
+        "pinned": tid in pinned_ids,
+        "archived_ids": archived_ids,
+        "pinned_ids": pinned_ids,
+        "favorite_ids": favorite_ids,
         "prefs_version": prefs_ver,
     }
 
@@ -2840,14 +3253,16 @@ def _run_repo_update(apply=True, only_if_enabled=False, channel=None):
 
 
 def _auto_update_loop():
-    time.sleep(5.0)
-    while True:
+    if _LOOPS_STOP_EVENT.wait(5.0) or _SHUTDOWN_EVENT.is_set():
+        return
+    while not (_LOOPS_STOP_EVENT.is_set() or _SHUTDOWN_EVENT.is_set()):
         try:
             if _read_wolfeden_config().get("auto_update"):
                 _run_repo_update(apply=True, only_if_enabled=True)
         except Exception:
             pass
-        time.sleep(AUTO_UPDATE_INTERVAL_SECONDS)
+        if _LOOPS_STOP_EVENT.wait(AUTO_UPDATE_INTERVAL_SECONDS) or _SHUTDOWN_EVENT.is_set():
+            return
 
 
 def _start_auto_update_thread():
@@ -2883,25 +3298,294 @@ def _load_session_for_recall(sess):
     return meta, items
 
 
-def _run_recall_reindex(force=False, max_sessions=400):
+def _run_recall_reindex(force=False, max_sessions=400, stop_event=None):
     idx = _get_recall_index()
-    return idx.reindex_all(_list_sessions, _load_session_for_recall, force=bool(force), max_sessions=max_sessions)
+    return idx.reindex_all(
+        _list_sessions,
+        _load_session_for_recall,
+        force=bool(force),
+        max_sessions=max_sessions,
+        stop_event=stop_event,
+    )
 
 
 def _recall_indexer_loop():
-    time.sleep(6.0)
-    while not _SHUTDOWN_EVENT.is_set():
+    if _LOOPS_STOP_EVENT.wait(6.0) or _SHUTDOWN_EVENT.is_set():
+        return
+    while not (_LOOPS_STOP_EVENT.is_set() or _SHUTDOWN_EVENT.is_set()):
         try:
-            _run_recall_reindex(force=False, max_sessions=300)
+            _run_recall_reindex(force=False, max_sessions=300, stop_event=_LOOPS_STOP_EVENT)
         except Exception:
             pass
-        _SHUTDOWN_EVENT.wait(RECALL_REINDEX_INTERVAL_SECONDS)
+        if _LOOPS_STOP_EVENT.wait(RECALL_REINDEX_INTERVAL_SECONDS) or _SHUTDOWN_EVENT.is_set():
+            return
 
 
 def _start_recall_indexer_thread():
     t = threading.Thread(target=_recall_indexer_loop, name="wolfeden-recall-indexer", daemon=True)
     t.start()
     return t
+
+
+class _RotatedTargetUnavailableError(LookupError):
+    """Raised when a schedule's target session rotated to an unavailable/dead shift."""
+
+    def __init__(self, message, original_session_id=""):
+        super().__init__(message)
+        self.original_session_id = original_session_id
+
+
+def _load_canonical_session_tuple(candidate_id):
+    """Return ``(source, key, meta)`` for a canonical session ID, or ``None`` if missing/invalid."""
+    cand = str(candidate_id or "").strip()
+    if not cand:
+        return None
+    try:
+        source, key = _decode_session_id(cand)
+        meta, _items, _total = _session_items(source, key, 0)
+        return source, key, meta
+    except (ValueError, LookupError):
+        return None
+
+
+def _follow_live_shift_leaf_tuple(source, key, meta):
+    """Follow ``rotated_to`` to the terminal live leaf and guard read-only targets."""
+    if source == "antigravity":
+        raise ValueError(
+            "Target session is a read-only Antigravity IDE transcript; "
+            "choose a resumable harness or Claude thread."
+        )
+    canonical_tid = str(meta.get("id") or ("%s:%s" % (source, key))).strip()
+    leaf = _resolve_live_shift_leaf_for_session(canonical_tid, initial_meta=meta)
+    if leaf.get("hops", 0) > 0 or _get_session_rotated_to(source, key, meta):
+        resolved_tid = str(leaf.get("target_id") or "").strip()
+        if not leaf.get("is_live") or not resolved_tid or resolved_tid == canonical_tid:
+            raise _RotatedTargetUnavailableError(
+                "rotated shift target is unavailable",
+                original_session_id=canonical_tid,
+            )
+        leaf_loaded = _load_canonical_session_tuple(resolved_tid)
+        if leaf_loaded is None:
+            raise _RotatedTargetUnavailableError(
+                "rotated shift target is unavailable",
+                original_session_id=canonical_tid,
+            )
+        source, key, meta = leaf_loaded
+        if source == "antigravity":
+            raise ValueError(
+                "Target session rotated to a read-only Antigravity IDE transcript; "
+                "choose a resumable harness or Claude thread."
+            )
+        if _get_session_rotated_to(source, key, meta):
+            raise _RotatedTargetUnavailableError(
+                "rotated shift target is not live",
+                original_session_id=canonical_tid,
+            )
+    return source, key, meta, canonical_tid
+
+
+def _resolve_schedule_target_session(raw_target):
+    """Resolve a canonical thread ID, alias, bare run ID, or bare provider UUID.
+
+    Returns ``(source, key, meta, initial_canonical_tid)`` where ``meta["id"]`` is
+    the live terminal canonical thread ID (following any ``rotated_to`` chain).
+    Raises ``_RotatedTargetUnavailableError`` if the target rotated to a dead shift,
+    or ``ValueError`` if ``raw_target`` is empty, malformed, read-only, ambiguous,
+    or cannot be matched.
+    """
+    raw = str(raw_target or "").strip()
+    if not raw:
+        raise ValueError("target_session_id is required for reply_thread schedules.")
+    if ".." in raw or any(ord(ch) < 32 for ch in raw):
+        raise ValueError("Invalid target_session_id.")
+
+    # 1. Direct canonical ID or known alias (e.g. harness:..., claude:..., antigravity:...).
+    aliased = _canonical_id_for_alias(raw)
+    if aliased != raw:
+        loaded = _load_canonical_session_tuple(aliased)
+        if loaded is not None:
+            return _follow_live_shift_leaf_tuple(*loaded)
+    loaded = _load_canonical_session_tuple(raw)
+    if loaded is not None:
+        return _follow_live_shift_leaf_tuple(*loaded)
+
+    # 2. Bare inner provider UUID / bare harness run_id (or unindexed claude:/antigravity: alias).
+    needles = [raw]
+    if ":" in raw:
+        pref, rest = raw.split(":", 1)
+        rest = rest.strip()
+        if pref in ("claude", "antigravity", "harness") and rest and rest not in needles:
+            needles.append(rest)
+
+    # 2a. Direct harness run_id lookup on disk (unambiguous by primary key).
+    for needle in needles:
+        if _ID_RE.match(needle) and ".." not in needle:
+            try:
+                mp, _ = _find_harness_files(needle)
+                if pathlib.Path(mp).is_file():
+                    direct = _load_canonical_session_tuple("harness:%s" % needle)
+                    if direct is not None:
+                        return _follow_live_shift_leaf_tuple(*direct)
+            except OSError:
+                pass
+
+    # 2b. Gather ALL matching sessions across the authoritative uncached listing
+    # (trying cached first only when unambiguous? No: always check full candidate set
+    # via _list_sessions(use_cache=False) on miss or multiple matches so cache state
+    # can never flip which run wins).
+    needle_set = set(needles)
+    prefixed_set = set()
+    for n in needles:
+        prefixed_set.add(n)
+        prefixed_set.add("claude:%s" % n)
+        prefixed_set.add("antigravity:%s" % n)
+        prefixed_set.add("harness:%s" % n)
+
+    def _session_matches(sess):
+        if not isinstance(sess, dict):
+            return False
+        for field in ("id", "run_id", "session_id", "agy_conversation_id"):
+            val = str(sess.get(field) or "").strip()
+            if val and (val in needle_set or val in prefixed_set):
+                return True
+        for ps in (sess.get("prior_session_ids") or ()):
+            if isinstance(ps, str) and ps.strip() in needle_set:
+                return True
+        for aid in (sess.get("alias_ids") or ()):
+            if isinstance(aid, str) and aid.strip() in prefixed_set:
+                return True
+        return False
+
+    candidate_ids = []
+    seen_cands = set()
+
+    # Check alias map entries first as additional candidates.
+    for needle in needles:
+        for pref_alias in (needle, "claude:%s" % needle, "antigravity:%s" % needle):
+            mapped = _canonical_id_for_alias(pref_alias)
+            if mapped != pref_alias and mapped not in seen_cands:
+                seen_cands.add(mapped)
+                candidate_ids.append(mapped)
+
+    uncached_ok = False
+    try:
+        sessions = _list_sessions(use_cache=False, copy=False)
+        uncached_ok = True
+    except Exception:
+        try:
+            sessions = _list_sessions(use_cache=True, copy=False)
+        except Exception:
+            sessions = []
+
+    for s in (sessions or []):
+        if _session_matches(s):
+            sid_s = str(s.get("id") or "").strip()
+            if sid_s and sid_s not in seen_cands:
+                seen_cands.add(sid_s)
+                candidate_ids.append(sid_s)
+
+    # 2c. Only fall back to scanning RUNS_DIR on disk if _list_sessions(use_cache=False)
+    # failed (otherwise _list_sessions already scanned RUNS_DIR in full).
+    if not uncached_ok and not candidate_ids and RUNS_DIR.is_dir():
+        try:
+            for mp in RUNS_DIR.glob("*.meta.json"):
+                try:
+                    m = json.loads(mp.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue
+                if not isinstance(m, dict):
+                    continue
+                hit = False
+                for field in ("run_id", "session_id", "agy_conversation_id"):
+                    if str(m.get(field) or "").strip() in needle_set:
+                        hit = True
+                        break
+                if not hit:
+                    for ps in (m.get("prior_session_ids") or ()):
+                        if isinstance(ps, str) and ps.strip() in needle_set:
+                            hit = True
+                            break
+                if hit:
+                    rid = str(m.get("run_id") or mp.name[: -len(".meta.json")]).strip()
+                    cand = "harness:%s" % rid if rid else ""
+                    if cand and cand not in seen_cands:
+                        seen_cands.add(cand)
+                        candidate_ids.append(cand)
+        except OSError:
+            pass
+
+    if not candidate_ids:
+        raise ValueError(
+            "Target session %r could not be resolved to a valid WolfeDen thread "
+            "(expected a canonical ID like 'harness:...' / 'claude:...' or a known session UUID)."
+            % (raw,)
+        )
+
+    # Resolve every distinct candidate to its terminal live leaf and refuse ambiguity.
+    resolved_by_leaf = {}
+    first_dead_err = None
+    first_readonly_err = None
+    for cid in candidate_ids:
+        tup = _load_canonical_session_tuple(cid)
+        if tup is None:
+            continue
+        try:
+            res = _follow_live_shift_leaf_tuple(*tup)
+        except _RotatedTargetUnavailableError as exc:
+            if first_dead_err is None:
+                first_dead_err = exc
+            continue
+        except ValueError as exc:
+            if first_readonly_err is None:
+                first_readonly_err = exc
+            continue
+        leaf_id = str(res[2].get("id") or ("%s:%s" % (res[0], res[1]))).strip()
+        if leaf_id not in resolved_by_leaf:
+            resolved_by_leaf[leaf_id] = res
+
+    # If a harness session and its underlying raw claude transcript both matched the same
+    # inner provider UUID, prefer the harness wrapper (a single logical thread).
+    if len(resolved_by_leaf) > 1:
+        harness_leaves = {k: v for k, v in resolved_by_leaf.items() if k.startswith("harness:")}
+        non_harness = {k: v for k, v in resolved_by_leaf.items() if not k.startswith("harness:")}
+        if len(harness_leaves) == 1 and non_harness:
+            # Verify the non-harness entries share the same inner session_id as the harness wrapper.
+            h_meta = next(iter(harness_leaves.values()))[2]
+            h_sids = {str(h_meta.get("session_id") or "").strip()} | {
+                str(p).strip() for p in (h_meta.get("prior_session_ids") or ()) if p
+            }
+            if all(str(v[2].get("session_id") or "").strip() in h_sids for v in non_harness.values()):
+                resolved_by_leaf = harness_leaves
+
+    if len(resolved_by_leaf) == 1:
+        return next(iter(resolved_by_leaf.values()))
+    if len(resolved_by_leaf) > 1:
+        sample = ", ".join(sorted(resolved_by_leaf.keys())[:3])
+        raise ValueError(
+            "Target session %r is ambiguous (matches multiple threads: %s); "
+            "specify the full canonical thread ID." % (raw, sample)
+        )
+    if first_dead_err is not None:
+        raise first_dead_err
+    if first_readonly_err is not None:
+        raise first_readonly_err
+    raise ValueError(
+        "Target session %r could not be resolved to a valid WolfeDen thread "
+        "(expected a canonical ID like 'harness:...' / 'claude:...' or a known session UUID)."
+        % (raw,)
+    )
+
+
+def _resolve_schedule_target_session_id(raw_target):
+    """Resolve and validate a schedule's ``target_session_id`` into a live canonical thread ID."""
+    try:
+        source, key, meta, _orig = _resolve_schedule_target_session(raw_target)
+    except _RotatedTargetUnavailableError as exc:
+        raise ValueError(
+            "Target session %r has rotated and its live target thread is unavailable."
+            % (str(raw_target or "").strip(),)
+        ) from exc
+    return str(meta.get("id") or ("%s:%s" % (source, key))).strip()
 
 
 def _run_scheduled_action(sched, check_output):
@@ -2926,36 +3610,7 @@ def _run_scheduled_action(sched, check_output):
         if not target_sid:
             return {"ok": False, "error": "target_session_id is required for reply_thread"}
         try:
-            source, key = _decode_session_id(target_sid)
-            meta, _items, _total = _session_items(source, key, 0)
-            canonical_tid = str(meta.get("id") or ("%s:%s" % (source, key))).strip()
-            leaf = _resolve_live_shift_leaf_for_session(canonical_tid, initial_meta=meta)
-            if leaf.get("hops", 0) > 0 or _get_session_rotated_to(source, key, meta):
-                resolved_tid = str(leaf.get("target_id") or "").strip()
-                if not leaf.get("is_live") or not resolved_tid or resolved_tid == canonical_tid:
-                    return {
-                        "ok": False,
-                        "error": "rotated shift target is unavailable",
-                        "code": "shift_rotated_dead",
-                        "original_session_id": canonical_tid,
-                    }
-                try:
-                    source, key = _decode_session_id(resolved_tid)
-                    meta, _items, _total = _session_items(source, key, 0)
-                except LookupError:
-                    return {
-                        "ok": False,
-                        "error": "rotated shift target is unavailable",
-                        "code": "shift_rotated_dead",
-                        "original_session_id": canonical_tid,
-                    }
-                if _get_session_rotated_to(source, key, meta):
-                    return {
-                        "ok": False,
-                        "error": "rotated shift target is not live",
-                        "code": "shift_rotated_dead",
-                        "original_session_id": canonical_tid,
-                    }
+            source, key, meta, canonical_tid = _resolve_schedule_target_session(target_sid)
             t_cwd = meta.get("cwd") or cwd
             if source == "harness":
                 mp, _ = _find_harness_files(key)
@@ -2977,7 +3632,16 @@ def _run_scheduled_action(sched, check_output):
             ret = {"ok": True, "session_id": meta["id"], "summary": "Posted scheduled update to thread"}
             if meta["id"] != canonical_tid:
                 ret["resolved_from"] = canonical_tid
+            elif target_sid != meta["id"]:
+                ret["resolved_from"] = target_sid
             return ret
+        except _RotatedTargetUnavailableError as exc:
+            return {
+                "ok": False,
+                "error": str(exc),
+                "code": "shift_rotated_dead",
+                "original_session_id": exc.original_session_id,
+            }
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
@@ -3102,6 +3766,65 @@ def _list_sessions_for_janitor(max_age_s=None):
     return _list_sessions()
 
 
+def _sweep_agy_orphans_for_janitor(*, dry_run=True, min_age_sec=None, max_reaps=None):
+    age = _agy_reaper.DEFAULT_ORPHAN_MIN_AGE_SEC if min_age_sec is None else min_age_sec
+    return _agy_reaper.sweep_dead_parent_agy_orphans(
+        min_age_sec=age,
+        dry_run=bool(dry_run),
+        max_reaps=max_reaps,
+    )
+
+
+def _start_agy_boot_sweep_thread():
+    """Run one non-blocking dead-parent agy orphan sweep on server boot."""
+    if DEMO_MODE or _agy_reaper.is_boot_sweep_disabled_by_env():
+        return None
+
+    def _boot_sweep():
+        try:
+            res = _agy_reaper.sweep_dead_parent_agy_orphans(
+                min_age_sec=_agy_reaper.DEFAULT_ORPHAN_MIN_AGE_SEC,
+                dry_run=False,
+            )
+            if res.get("orphans_found") or res.get("orphans_reaped") or res.get("errors"):
+                sys.stderr.write(
+                    "WolfeDen boot agy reaper: scanned=%d orphans=%d reaped=%d reclaimed_mb=%.2f errors=%d\n"
+                    % (
+                        int(res.get("scanned") or 0),
+                        int(res.get("orphans_found") or 0),
+                        int(res.get("orphans_reaped") or 0),
+                        float(res.get("reclaimed_mb") or 0.0),
+                        len(res.get("errors") or ()),
+                    )
+                )
+                sys.stderr.flush()
+                try:
+                    _get_janitor_service().append_audit({
+                        "run_id": "boot-agy-reaper",
+                        "trigger": "boot",
+                        "dry_run": False,
+                        "summary": {"agy_orphan_reaper": res},
+                        "actions": (
+                            [{
+                                "phase": "agy_orphan_reaper",
+                                "action": "reaped_agy_orphans",
+                                "reaped_pids": list(res.get("reaped_pids") or ()),
+                                "reclaimed_mb": float(res.get("reclaimed_mb") or 0.0),
+                            }]
+                            if res.get("orphans_reaped")
+                            else []
+                        ),
+                    })
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    t = threading.Thread(target=_boot_sweep, name="wolfeden-agy-boot-sweep", daemon=True)
+    t.start()
+    return t
+
+
 def _get_janitor_service():
     """Lazily build the shared JanitorService, recreating it when the paths change."""
     global _JANITOR_SERVICE
@@ -3142,6 +3865,7 @@ def _get_janitor_service():
                     "unread_inbox_count": _bridge.unread_inbox_count,
                     "list_beads_for_project": _list_beads_for_janitor,
                     "get_scheduler": _get_cron_scheduler,
+                    "sweep_agy_orphans": _sweep_agy_orphans_for_janitor,
                 },
             )
         return _JANITOR_SERVICE
@@ -3149,6 +3873,11 @@ def _get_janitor_service():
 
 _FLEET_PLANNER_LOCK = threading.RLock()
 _FLEET_PLANNER_SERVICE = None
+
+_ENGINE_SWAP_LOCK = threading.RLock()
+_ENGINE_SWAP_ORCHESTRATOR = None
+_LOW_SPEND_ENGINE_SYNC_LOCK = threading.Lock()
+_LOW_SPEND_ENGINE_SYNC_IN_FLIGHT = False
 
 # Basalt liveness fast probe: one 0.25s GET of the models URL behind a 10s cache.
 # The providers payload cache is only consulted while it is warm, so a cold fleet
@@ -3189,6 +3918,10 @@ def _invalidate_fleet_caches():
         _FLEET_SESSIONS_CACHE["ts"] = 0.0
         _FLEET_SESSIONS_CACHE["env_key"] = None
         _FLEET_SESSIONS_CACHE["data"] = None
+    with _FLEET_PLANNER_LOCK:
+        svc = _FLEET_PLANNER_SERVICE
+    if svc is not None and hasattr(svc, "invalidate_snapshot_cache"):
+        svc.invalidate_snapshot_cache()
 
 
 def _invalidate_beads_cache(project_cwd=None):
@@ -3200,6 +3933,14 @@ def _invalidate_beads_cache(project_cwd=None):
         else:
             norm = os.path.normcase(os.path.abspath(str(project_cwd)))
             _FLEET_BEADS_CACHE.pop(norm, None)
+
+
+def _list_sessions_readonly():
+    """Return a read-only sessions snapshot without deep-copying when supported."""
+    try:
+        return _list_sessions(copy=False)
+    except TypeError:
+        return _list_sessions()
 
 
 def _fetch_beads_for_fleet_sync(project_cwd):
@@ -3358,6 +4099,18 @@ def _get_spend_guard_for_fleet():
         return _compute_spend_guard(harness_sessions=h_sess, agy_sessions=a_sess)
 
 
+def _fleet_sessions_sig():
+    """O(1) generation signature for FleetPlannerService snapshot SWR cache (M3).
+
+    Bumps immediately whenever sessions mutate (run start/finish/archive via
+    ``_invalidate_sessions_cache``) or when ``_list_sessions`` is monkeypatched,
+    without defeating the 15s fresh / 120s stale TTL during steady-state polling.
+    """
+    with _SESSIONS_CACHE_LOCK:
+        gen = _SESSIONS_CACHE_GENERATION
+    return (gen, id(_list_sessions), _sessions_env_key())
+
+
 def _get_fleet_planner():
     """Lazily build the shared FleetPlannerService, recreating it when a path changes."""
     global _FLEET_PLANNER_SERVICE
@@ -3379,9 +4132,67 @@ def _get_fleet_planner():
                     "load_projects_state": lambda: _projects.load_projects_state(),
                     "list_beads_for_project": lambda cwd: _list_beads_for_fleet(cwd),
                     "is_basalt_online": lambda: _is_basalt_online_for_fleet(),
+                    "get_engine_mode": lambda: _get_engine_swap_orchestrator().get_status(probe_live=False, demo_mode=DEMO_MODE),
+                    "sessions_sig": lambda: _fleet_sessions_sig(),
                 },
             )
         return _FLEET_PLANNER_SERVICE
+
+
+def _on_engine_mode_changed(_new_mode=None):
+    """Invalidate provider/Basalt/fleet caches after a local GPU engine transition."""
+    _invalidate_basalt_online_cache()
+    _invalidate_fleet_caches()
+    try:
+        with _PROVIDERS_CACHE_LOCK:
+            _PROVIDERS_CACHE["ts"] = 0.0
+            _PROVIDERS_CACHE["data"] = None
+    except Exception:
+        pass
+
+
+def _on_engine_state_changed(new_state, snapshot):
+    """Broadcast live Basalt <-> vLLM swap transitions over the sidebar SSE hub."""
+    try:
+        snap = snapshot or {}
+        _SIDEBAR_SSE_HUB.publish("fleet_engine_mode_changed", {
+            "state": new_state,
+            "mode": snap.get("mode"),
+            "target_mode": snap.get("target_mode"),
+            "transition_id": snap.get("transition_id"),
+            "rolled_back": bool(snap.get("rolled_back", False)),
+            "rollback_succeeded": snap.get("rollback_succeeded"),
+            "last_error_code": snap.get("last_error_code"),
+            "last_error": snap.get("last_error"),
+        })
+    except Exception:
+        pass
+
+
+def _get_engine_swap_orchestrator():
+    """Lazily build the shared EngineSwapOrchestrator, recreating if paths change."""
+    global _ENGINE_SWAP_ORCHESTRATOR
+    with _ENGINE_SWAP_LOCK:
+        state_target = _engine_swap.default_engine_mode_state_path()
+        audit_target = _fleet_planner.default_fleet_audit_path()
+        runs_target = pathlib.Path(RUNS_DIR)
+        if (
+            _ENGINE_SWAP_ORCHESTRATOR is None
+            or getattr(_ENGINE_SWAP_ORCHESTRATOR, "_state_path_override", None) != state_target
+            or getattr(_ENGINE_SWAP_ORCHESTRATOR, "_audit_path_override", None) != audit_target
+            or getattr(_ENGINE_SWAP_ORCHESTRATOR, "_runs_dir", None) != runs_target
+        ):
+            _ENGINE_SWAP_ORCHESTRATOR = _engine_swap.EngineSwapOrchestrator(
+                repo_root=ROOT,
+                runs_dir=runs_target,
+                state_path=state_target,
+                audit_path=audit_target,
+                adapters={
+                    "on_mode_changed": _on_engine_mode_changed,
+                    "on_state_change": _on_engine_state_changed,
+                },
+            )
+        return _ENGINE_SWAP_ORCHESTRATOR
 
 
 def _run_scheduled_janitor(sched):
@@ -3444,15 +4255,31 @@ def _run_scheduled_janitor(sched):
     }
 
 
+def _get_task_recovery_service():
+    return _task_recovery.get_task_recovery_service(sys.modules[__name__])
+
+
+def _run_scheduled_task_recovery(sched):
+    return _get_task_recovery_service().run_scheduled_tick(sched)
+
+
 def _get_cron_scheduler():
     global _CRON_SCHEDULER
     with _CRON_LOCK:
         target = _scheduler.default_schedules_path()
-        if _CRON_SCHEDULER is None or _CRON_SCHEDULER.store_path != target:
+        target_logs = _scheduler.default_schedule_logs_dir(target)
+        if (
+            _CRON_SCHEDULER is None
+            or _CRON_SCHEDULER.store_path != target
+            or _CRON_SCHEDULER.logs_dir != target_logs
+        ):
             _CRON_SCHEDULER = _scheduler.CronScheduler(
                 target,
+                logs_dir=target_logs,
                 action_runner=_run_scheduled_action,
                 janitor_runner=_run_scheduled_janitor,
+                task_recovery_runner=_run_scheduled_task_recovery,
+                session_resolver=_resolve_schedule_target_session_id,
                 on_event=_on_schedule_event,
                 is_draining=_restart_drain.is_draining,
             )
@@ -3460,6 +4287,12 @@ def _get_cron_scheduler():
                 _janitor.ensure_janitor_schedule(_CRON_SCHEDULER, _get_janitor_service().get_config())
             except Exception:
                 pass  # A bad janitor config must not brick the whole scheduler.
+            try:
+                _task_recovery.ensure_task_recovery_schedule(
+                    _CRON_SCHEDULER, _get_task_recovery_service().get_config()
+                )
+            except Exception:
+                pass  # A bad task-recovery config must not brick the whole scheduler.
         return _CRON_SCHEDULER
 
 
@@ -3621,11 +4454,18 @@ def _wake_pulse_auto_resume_thread(entry, manifest):
     window = str((manifest or {}).get("pulse_window") or (manifest or {}).get("saved_at") or "recent")
     drift = int((manifest or {}).get("drift_commits") or 0)
     proj_name = str((entry or {}).get("project_name") or (entry or {}).get("project_slug") or "workspace")
+    source = str((manifest or {}).get("source") or "pulse").strip().lower()
+    if source == "pulse":
+        header = "[Pulse Auto-Resume | window: %s | drift: %d]" % (window, drift)
+        detail = "WolfeDen completed its scheduled Pulse checkpoint restart and is back online on the latest HEAD."
+    else:
+        reason = str((manifest or {}).get("reason") or "Graceful server restart").strip()
+        header = "[Pulse Auto-Resume | source: %s | saved_at: %s]" % (source or "api", window)
+        detail = "WolfeDen completed a server restart (%s) and is back online." % reason
     msg = (
-        "[Pulse Auto-Resume | window: %s | drift: %d]\n"
-        "WolfeDen completed its scheduled Pulse checkpoint restart and is back online on the latest HEAD.\n"
+        "%s\n%s\n"
         "Project: %s. Resume any paused work, check `bd ready --json` / unread inbox, and continue cleanly."
-    ) % (window, drift, proj_name)
+    ) % (header, detail, proj_name)
     item = {
         "child_id": "pulse:resume:%s" % window,
         "parent_id": tid,
@@ -3635,7 +4475,10 @@ def _wake_pulse_auto_resume_thread(entry, manifest):
         "sender": "pulse_resume",
         "status": "resumed",
     }
-    return bool(_enqueue_parent_callback(tid, item, attempt_drain=True))
+    res = _enqueue_parent_callback(tid, item, attempt_drain=True)
+    if isinstance(res, dict):
+        return bool(res.get("drained") or res.get("queued"))
+    return bool(res)
 
 
 def _trigger_pulse_server_restart(
@@ -3672,21 +4515,34 @@ def _trigger_pulse_server_restart(
         wrote_resume=wrote_resume,
         previous_pid=os.getpid(),
     )
+    use_proxy_reload = bool(_PROXY_MANAGED and _PROXY_CTL_URL)
     try:
-        _SIDEBAR_SSE_HUB.publish("server_restarting", {
+        ev_payload = {
             "pid": os.getpid(),
             "active_runs_at_restart": active_list,
             "force": bool(force),
             "source": "pulse",
-        })
+        }
+        if use_proxy_reload:
+            ev_payload["mode"] = "proxy_handoff"
+        _SIDEBAR_SSE_HUB.publish("server_restarting", ev_payload)
     except Exception:
         pass
     try:
-        _schedule_server_restart(
-            drain_timeout_s=15.0,
-            active_run_ids=active_list,
-            force=bool(force),
-        )
+        if use_proxy_reload:
+            _dispatch_proxy_reload(
+                reason=str(reason or "Pulse checkpoint restart"),
+                drain_timeout_s=15.0,
+                active_run_ids=active_list,
+                force=bool(force),
+                source="pulse",
+            )
+        else:
+            _schedule_server_restart(
+                drain_timeout_s=15.0,
+                active_run_ids=active_list,
+                force=bool(force),
+            )
     except Exception as exc:
         try:
             _restart_drain.rollback_failed_restart(sys.modules[__name__])
@@ -3737,8 +4593,190 @@ def _get_bg_tasks():
         return _BG_TASKS
 
 
+_RESTART_STALE_SESSION_SECONDS = 300.0
+_RESTART_TERMINAL_PREVIEW_KINDS = frozenset({"done", "idle"})
+
+
+def _session_last_activity_ts(session_meta, events_path=None):
+    """Most recent known activity epoch for a session (meta timestamps + events mtime)."""
+    best = None
+    if isinstance(session_meta, dict):
+        for key in ("updated_at", "turn_started_at", "started_at"):
+            dt = _parse_ts(session_meta.get(key))
+            if dt is not None:
+                ts = dt.timestamp()
+                if best is None or ts > best:
+                    best = ts
+    if events_path is not None:
+        try:
+            ev_mtime = events_path.stat().st_mtime
+            if best is None or ev_mtime > best:
+                best = ev_mtime
+        except OSError:
+            pass
+    return best
+
+
+def _is_preview_terminal_for_live_pid(session_meta, *, raw_meta=None, events_path=None, ref_now=None):
+    """True when a ``done``/``idle`` preview proves a lingering cold process is already finished.
+
+    A freshly started turn on a cold worker that still carries an older ``done``
+    preview from a prior turn (``turn_started_at > status_preview_updated_at`` and
+    recent activity within ``_RESTART_STALE_SESSION_SECONDS``) keeps blocking drain.
+    """
+    preview_kind = str((session_meta or {}).get("status_preview_kind") or "").strip().lower()
+    if preview_kind not in _RESTART_TERMINAL_PREVIEW_KINDS:
+        return False
+    now_val = time.time() if ref_now is None else float(ref_now)
+    prev_dt = _parse_ts((session_meta or {}).get("status_preview_updated_at"))
+    turn_src = raw_meta if isinstance(raw_meta, dict) and raw_meta.get("turn_started_at") else session_meta
+    turn_dt = _parse_ts((turn_src or {}).get("turn_started_at"))
+    # Agent explicitly set done/idle during or after the current turn started.
+    if prev_dt is not None and turn_dt is not None and prev_dt >= turn_dt:
+        return True
+    last_act = _session_last_activity_ts(raw_meta or session_meta, events_path=events_path)
+    if last_act is not None and (now_val - last_act) > _RESTART_STALE_SESSION_SECONDS:
+        return True
+    # No timestamps to prove a newer turn started after the terminal preview -> treat done.
+    if prev_dt is None or turn_dt is None:
+        return True
+    return False
+
+
+def _is_session_active_for_restart(session_meta, *, fast_only=False, now_ts=None):
+    """True only when ``session_meta`` has an active live execution for restart/drain.
+
+    Excludes cold/stale/completed sessions (external read-only ``antigravity:*`` IDE
+    transcripts, idle warm workers, archived/rotated threads, completed sessions, and
+    ``is_warm=False`` sessions with no live process or terminal ``done``/``idle``
+    preview / stale activity) while preserving genuinely active warm turns, in-flight
+    provider runs, and live headless ``howl``/harness or Claude child executions
+    (including long quiet turns with a live PID).
+    """
+    if not isinstance(session_meta, dict):
+        return False
+    sid = str(session_meta.get("id") or "").strip()
+    if not sid:
+        return False
+
+    # 1. Authoritative in-process live registries always reflect an in-flight turn.
+    _owner_sids = getattr(_DISPATCH_TLS, "sids", None)
+    if sid in _DISPATCHING_SESSIONS and not (_owner_sids and sid in _owner_sids):
+        return True
+    warm_info = None
+    try:
+        warm_info = _WARM_POOL.info(sid)
+    except Exception:
+        warm_info = None
+    if warm_info is not None:
+        return bool(warm_info.get("busy"))
+    with _PARENT_WAKE_LOCK:
+        if sid in _ACTIVE_PROVIDER_RUNS:
+            return True
+
+    # 2. Archived, rotated, or already-finished sessions never block restart.
+    if bool(session_meta.get("archived")) or str(session_meta.get("rotated_to") or "").strip():
+        return False
+    if _harness_has_finished_at(session_meta) or _harness_has_exit_code(session_meta):
+        return False
+
+    source = str(session_meta.get("source") or "").strip().lower()
+    status = str(session_meta.get("status") or "").strip().lower()
+    preview_kind = str(session_meta.get("status_preview_kind") or "").strip().lower()
+    is_warm_explicit_false = (session_meta.get("is_warm") is False)
+    ref_now = time.time() if now_ts is None else float(now_ts)
+
+    # 3. External read-only Antigravity IDE transcripts are not owned by WolfeDen.
+    if source == "antigravity" or sid.startswith("antigravity:"):
+        return False
+
+    # 4. Non-running sessions only count if a live Claude CLI process is attached.
+    if status != "running":
+        if sid.startswith("claude:"):
+            try:
+                return bool(_claude_active_pid(sid))
+            except Exception:
+                return False
+        return False
+
+    # 5. Harness sessions: verify live process / meta first so a live worker starting
+    #    a new turn isn't overridden by a stale prior-turn "done" preview (M2/M3).
+    if sid.startswith("harness:"):
+        if is_warm_explicit_false:
+            rid = sid.split(":", 1)[1]
+            meta_path = None
+            events_path = None
+            try:
+                meta_path, events_path = _find_harness_files(rid)
+            except Exception:
+                meta_path, events_path = None, None
+            if meta_path is not None and meta_path.is_file():
+                try:
+                    raw = json.loads(meta_path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    raw = {}
+                if isinstance(raw, dict):
+                    rec_status = _reconcile_harness_status(
+                        raw, events_path, canonical_id=sid, warm_info=None, now_ts=ref_now
+                    )
+                    if str(rec_status or "").strip().lower() != "running":
+                        return False
+                    # Verified live PID: trust long quiet turns unless preview proves
+                    # this turn already completed or lingered stale with done/idle.
+                    if _is_preview_terminal_for_live_pid(
+                        session_meta, raw_meta=raw, events_path=events_path, ref_now=ref_now
+                    ):
+                        return False
+                    return True
+            if session_meta.get("pid") is not None:
+                if not _pid_alive(session_meta.get("pid")):
+                    return False
+                if _is_preview_terminal_for_live_pid(session_meta, ref_now=ref_now):
+                    return False
+                return True
+            # Cold (is_warm=False) harness session with no meta file and no live PID:
+            # terminal preview excludes immediately; otherwise allow only spawn grace.
+            if preview_kind in _RESTART_TERMINAL_PREVIEW_KINDS:
+                return False
+            last_act = _session_last_activity_ts(session_meta)
+            if last_act is None:
+                return False
+            return (ref_now - last_act) <= RUNNING_RECENT_SECONDS
+        # Minimal synthetic session dict (e.g., unit-test mocks omitting is_warm):
+        if preview_kind in _RESTART_TERMINAL_PREVIEW_KINDS:
+            return False
+        if session_meta.get("pid") is not None and not _pid_alive(session_meta.get("pid")):
+            return False
+        return True
+
+    # 6. Native Claude CLI sessions: require live PID or very recent activity when cold.
+    if sid.startswith("claude:"):
+        try:
+            if _claude_active_pid(sid):
+                return not _is_preview_terminal_for_live_pid(session_meta, ref_now=ref_now)
+        except Exception:
+            pass
+        if preview_kind in _RESTART_TERMINAL_PREVIEW_KINDS:
+            return False
+        if is_warm_explicit_false:
+            last_act = _session_last_activity_ts(session_meta)
+            if last_act is None:
+                return False
+            return (ref_now - last_act) <= RUNNING_RECENT_SECONDS
+        return True
+
+    # 7. Unknown session source: reject terminal previews and cold stale sessions.
+    if preview_kind in _RESTART_TERMINAL_PREVIEW_KINDS:
+        return False
+    if is_warm_explicit_false:
+        last_act = _session_last_activity_ts(session_meta)
+        if last_act is None or (ref_now - last_act) > _RESTART_STALE_SESSION_SECONDS:
+            return False
+    return True
+
+
 def _collect_active_restart_runs():
-    """Ids of sessions still running plus active oneshot bg tasks (restart guard)."""
+    """Ids of sessions with live executions plus active oneshot bg tasks (restart guard)."""
     ids = []
     seen = set()
 
@@ -3759,10 +4797,10 @@ def _collect_active_restart_runs():
         if not sid:
             continue
         try:
-            busy = _is_session_busy(sid, s)
+            active = _is_session_active_for_restart(s, fast_only=False)
         except Exception:
-            busy = False
-        if str(s.get("status") or "").strip().lower() == "running" or busy:
+            active = False
+        if active:
             _add(sid)
     try:
         for tid in _get_bg_tasks().active_oneshot_ids():
@@ -4033,6 +5071,13 @@ def _execute_server_restart(*, drain_timeout_s=15.0, active_run_ids=None, force=
                 pass
         _RESTART_COMPLETE_EVENT.set()
         return
+    # Reap any WolfeDen-owned agy children only after HTTP drain and replacement
+    # verification succeed (right before exit) so graceful drain finishes first
+    # and a failed/rolled-back restart never terminates live runs.
+    try:
+        _agy_reaper.reap_tracked_agy_procs()
+    except Exception:
+        pass
     sys.stderr.write(
         "WolfeDen self-restart: spawned replacement pid=%s\n" % (getattr(proc, "pid", None),)
     )
@@ -4835,6 +5880,7 @@ def _start_ngrok(port, cfg):
 
 
 def _get_ngrok_status():
+    global _PROXY_NGROK_STATUS_CACHE
     if _is_ngrok_disabled_by_env():
         return {
             "state": "disabled",
@@ -4842,6 +5888,28 @@ def _get_ngrok_status():
             "detail": "Disabled in test/isolated environment",
             "disabled": True,
             "installed": False,
+        }
+    if _PROXY_MANAGED:
+        now_mono = time.monotonic()
+        with _PROXY_NGROK_CACHE_LOCK:
+            cached_ts, cached_val = _PROXY_NGROK_STATUS_CACHE
+            if cached_val is not None and (now_mono - cached_ts) < 2.0:
+                return dict(cached_val)
+        try:
+            status_code, resp = _call_proxy_ctl("GET", "/_ctl/ngrok/status", timeout=2.0)
+            if 200 <= status_code < 300 and isinstance(resp, dict):
+                st = dict(resp)
+                st.setdefault("installed", bool(_ngrok_binary()))
+                with _PROXY_NGROK_CACHE_LOCK:
+                    _PROXY_NGROK_STATUS_CACHE = (now_mono, dict(st))
+                return st
+        except Exception:
+            pass
+        return {
+            "state": "unknown",
+            "url": None,
+            "detail": "Proxy ngrok status unavailable",
+            "installed": bool(_ngrok_binary()),
         }
     bin_path = _ngrok_binary()
     with _NGROK_LOCK:
@@ -4985,12 +6053,15 @@ def _get_ui_config():
         "server_restart_mode": _restart_drain.normalize_restart_mode(cfg.get("server_restart_mode")),
         **_pulse.normalize_pulse_config(cfg),
         "pinned_ids": _clean_id_list(cfg.get("pinned_ids")),
+        "favorite_ids": _clean_id_list(cfg.get("favorite_ids")),
         "archived_ids": _clean_archived_ids(cfg.get("archived_ids")),
         "prefs_version": _read_prefs_version(cfg),
         "custom_titles": _clean_custom_titles(cfg.get("custom_titles")),
         "status_previews": _clean_status_previews(cfg.get("status_previews")),
         "auto_archive_pups": bool(cfg.get("auto_archive_pups", True)),
         "auto_archive_councils": bool(cfg.get("auto_archive_councils", False)),
+        "auto_decide_cards": bool(cfg.get("auto_decide_cards", DEFAULT_AUTO_DECIDE_CARDS)),
+        "auto_decide_timeout_sec": _clean_auto_decide_timeout_sec(cfg.get("auto_decide_timeout_sec")),
         "mirror_antigravity_desktop": _mirror_antigravity_desktop_enabled(cfg),
         "warm_sessions_enabled": bool(cfg.get("warm_sessions_enabled", DEFAULT_WARM_SESSIONS_ENABLED)),
         "warm_session_ttl_minutes": warm_ttl,
@@ -5002,6 +6073,7 @@ def _get_ui_config():
         "auto_rotate_max_children": auto_rotate_max_kids,
         "low_spend_mode": low_spend_on,
         "low_spend_auto_switch": bool(cfg.get("low_spend_auto_switch", True)),
+        "low_spend_auto_vllm": bool(cfg.get("low_spend_auto_vllm", True)),
         "claude_daily_limit_usd": sg["daily_limit_usd"],
         "claude_weekly_limit_usd": sg["weekly_limit_usd"],
         "antigravity_weekly_limit_usd": sg.get("antigravity_weekly_limit_usd", _weekly_limit_for_platform("antigravity", cfg=cfg)[0]),
@@ -9793,12 +10865,205 @@ def _run_rotated_shift_sweep_once():
 
 
 def _rotated_shift_sweep_loop():
-    while not _SHUTDOWN_EVENT.wait(_ROTATED_SHIFT_SWEEP_INTERVAL_SECONDS):
+    while not (_LOOPS_STOP_EVENT.wait(_ROTATED_SHIFT_SWEEP_INTERVAL_SECONDS) or _SHUTDOWN_EVENT.is_set()):
         _run_rotated_shift_sweep_once()
 
 
 def _start_rotated_shift_sweep_thread():
     t = threading.Thread(target=_rotated_shift_sweep_loop, name="wolfeden-rotated-shift-sweep", daemon=True)
+    t.start()
+    return t
+
+
+# --- Auto Decision-Card Mode: periodic sweep -------------------------------------------
+
+_AUTO_DECIDE_SWEEP_INTERVAL_SECONDS = 30.0
+_AUTO_DECIDE_SWEEP_LOCK = threading.Lock()
+
+
+def _run_auto_decide_sweep_once(*, now=None, ledger_path=None, deliver_fn=None):
+    """Auto-select the recommended option of cards that outlived their deadline.
+
+    Delivers the option's *text reply only*. The recommended option's ``api_action``
+    is deliberately never invoked here, whatever its tier, so an unattended timer can
+    never fire a state-changing endpoint on the operator's behalf.
+    """
+    if not _AUTO_DECIDE_SWEEP_LOCK.acquire(blocking=False):
+        return {"ok": True, "skipped": "busy", "decided": 0}
+    try:
+        if DEMO_MODE:
+            return {"ok": True, "skipped": "demo_mode", "decided": 0}
+
+        cfg = _read_wolfeden_config()
+        if not bool(cfg.get("auto_decide_cards", DEFAULT_AUTO_DECIDE_CARDS)):
+            return {"ok": True, "enabled": False, "decided": 0}
+
+        timeout_sec = _clean_auto_decide_timeout_sec(cfg.get("auto_decide_timeout_sec"))
+        archived_set = set(_clean_archived_ids(cfg.get("archived_ids")))
+        now_iso = _iso(_utcnow())
+
+        due = _task_ledger.find_due_auto_decide_cards(
+            timeout_sec=timeout_sec, now=now, path=ledger_path
+        )
+        if deliver_fn is None:
+            deliver_fn = _deliver_bridge_message_to_thread
+
+        decided = 0
+        for rec in due:
+            try:
+                fresh = _task_ledger.get_commitment(rec["id"], path=ledger_path)
+            except Exception:
+                continue
+            if not isinstance(fresh, dict):
+                continue
+            if fresh.get("status") != "open":
+                continue
+            rec_meta = fresh.get("meta") if isinstance(fresh.get("meta"), dict) else {}
+            if rec_meta.get("auto_decide_cancelled") or rec_meta.get("auto_decided_at"):
+                continue
+            source_thread = str(fresh.get("thread_id") or "").strip()
+            if not source_thread:
+                continue
+
+            live_tid = _task_ledger.resolve_live_leaf_thread_id(
+                source_thread, srv=sys.modules[__name__]
+            )
+            if not live_tid or live_tid in archived_set or source_thread in archived_set:
+                continue
+
+            try:
+                l_source, l_key = _decode_session_id(live_tid)
+            except ValueError:
+                continue
+            if l_source == "antigravity":
+                continue
+            try:
+                l_meta = _load_session_meta_light(l_source, l_key, need_context_pct=False)
+            except (LookupError, ValueError):
+                continue
+            if not isinstance(l_meta, dict):
+                continue
+            if l_meta.get("archived"):
+                continue
+            l_status = str(l_meta.get("status") or "").strip().lower()
+            if l_status in _DEAD_SEAT_STATUSES or l_status == "closed":
+                continue
+            # A turn already in flight: retry next tick instead of colliding.
+            if l_status == "running":
+                continue
+
+            has_api_action = bool(rec_meta.get("has_api_action"))
+            api_action_path = str(rec_meta.get("recommended_api_action_path") or "").strip()
+            tier3_skipped = bool(
+                has_api_action and _task_ledger.is_tier3_or_destructive_api_action(api_action_path)
+            )
+            reply_text = _task_ledger.format_auto_decision_reply(
+                fresh.get("title") or "",
+                rec_meta.get("recommended_reply_text") or rec_meta.get("recommended_label") or "",
+                timeout_sec=timeout_sec,
+                api_action_skipped=has_api_action,
+                api_action_path=api_action_path,
+            )
+            auto_note_match = re.search(r"\[(Auto-selected after [^\]]+)\]\s*$", reply_text)
+            auto_note = auto_note_match.group(1).strip() if auto_note_match else ""
+            auto_dm = _sanitize_decision_meta({
+                "card_title": fresh.get("title") or "",
+                "card_id": fresh.get("card_key") or "",
+                "category": rec_meta.get("category") or "decision",
+                "multi_select": False,
+                "options": [
+                    {
+                        "id": rec_meta.get("recommended_option_id") or "",
+                        "label": rec_meta.get("recommended_label")
+                        or rec_meta.get("recommended_reply_text")
+                        or "",
+                        "style": "primary",
+                        "recommended": True,
+                        "reply_text": rec_meta.get("recommended_reply_text") or "",
+                    }
+                ],
+                "auto_selected": True,
+                "auto_note": auto_note,
+                "api_action_skipped": has_api_action,
+                "tier3_api_action_skipped": tier3_skipped,
+                "raw_reply_text": reply_text,
+            })
+            claimed = _task_ledger.claim_auto_decide(fresh["id"], path=ledger_path)
+            if claimed is None:
+                continue
+            try:
+                try:
+                    delivered = deliver_fn(live_tid, reply_text, sender="auto_decide", decision_meta=auto_dm)
+                except TypeError:
+                    delivered = deliver_fn(live_tid, reply_text, sender="auto_decide")
+            except Exception:
+                delivered = (False, "delivery raised")
+            ok = bool(delivered[0]) if isinstance(delivered, tuple) and delivered else bool(delivered)
+            if not ok:
+                _task_ledger.release_auto_decide_claim(fresh["id"], path=ledger_path)
+                continue
+
+            resolved_ok = False
+            for _attempt in range(2):
+                try:
+                    _task_ledger.update_commitment(
+                        fresh["id"],
+                        status="resolved",
+                        resolution="auto_decided",
+                        meta={
+                            "auto_decided_at": now_iso,
+                            "auto_decided_thread_id": live_tid,
+                            "auto_decided_reply": reply_text,
+                            "auto_decide_in_flight": False,
+                            "api_action_skipped": has_api_action,
+                            "tier3_api_action_skipped": tier3_skipped,
+                        },
+                        path=ledger_path,
+                    )
+                    resolved_ok = True
+                    break
+                except (LookupError, ValueError):
+                    break
+                except OSError:
+                    continue
+            if not resolved_ok:
+                # Delivery succeeded and ``auto_decide_in_flight`` stays persisted on disk
+                # so subsequent ticks will never re-deliver this card.
+                continue
+            decided += 1
+
+            try:
+                _SIDEBAR_SSE_HUB.publish("action_card_auto_decided", {
+                    "thread_id": live_tid,
+                    "source_thread_id": source_thread,
+                    "commitment_id": fresh["id"],
+                    "card_key": fresh.get("card_key") or "",
+                    "title": fresh.get("title") or "",
+                    "recommended_option_id": rec_meta.get("recommended_option_id") or "",
+                    "recommended_label": rec_meta.get("recommended_label")
+                    or rec_meta.get("recommended_reply_text")
+                    or "",
+                    "reply_text": reply_text,
+                    "decided_at": now_iso,
+                })
+            except Exception:
+                pass
+
+        return {"ok": True, "enabled": True, "decided": decided, "due": len(due)}
+    finally:
+        _AUTO_DECIDE_SWEEP_LOCK.release()
+
+
+def _auto_decide_sweep_loop():
+    while not (_LOOPS_STOP_EVENT.wait(_AUTO_DECIDE_SWEEP_INTERVAL_SECONDS) or _SHUTDOWN_EVENT.is_set()):
+        try:
+            _run_auto_decide_sweep_once()
+        except Exception:
+            pass
+
+
+def _start_auto_decide_sweep_thread():
+    t = threading.Thread(target=_auto_decide_sweep_loop, name="wolfeden-auto-decide-sweep", daemon=True)
     t.start()
     return t
 
@@ -10014,6 +11279,7 @@ def _add_overage_entry(payload):
         entries.append(entry)
         entries.sort(key=lambda e: (str(e.get("date") or ""), str(e.get("created_at") or "")), reverse=True)
         _write_overage_entries_unlocked(entries)
+    _invalidate_usage_caches()
     return entry
 
 
@@ -10025,7 +11291,236 @@ def _delete_overage_entry(entry_id):
         if len(remaining) == len(entries):
             raise LookupError("overage entry not found")
         _write_overage_entries_unlocked(remaining)
+    _invalidate_usage_caches()
     return True
+
+
+_USAGE_SWR_FRESH_TTL_S = 30.0
+_USAGE_SWR_STALE_TTL_S = 300.0
+_USAGE_REPORT_SWR = _swr_cache.SingleflightSWRCache(
+    fresh_ttl_s=_USAGE_SWR_FRESH_TTL_S,
+    stale_ttl_s=_USAGE_SWR_STALE_TTL_S,
+    max_entries=32,
+    name="usage-report",
+)
+_PACK_USAGE_SWR = _swr_cache.SingleflightSWRCache(
+    fresh_ttl_s=_USAGE_SWR_FRESH_TTL_S,
+    stale_ttl_s=_USAGE_SWR_STALE_TTL_S,
+    max_entries=64,
+    name="usage-packs",
+)
+_SCALING_REPORT_SWR = _swr_cache.SingleflightSWRCache(
+    fresh_ttl_s=_USAGE_SWR_FRESH_TTL_S,
+    stale_ttl_s=_USAGE_SWR_STALE_TTL_S,
+    max_entries=32,
+    name="usage-scaling",
+)
+
+
+def _usage_cache_env_key():
+    return (
+        str(PROJECTS_DIR),
+        str(RUNS_DIR),
+        tuple(str(p) for p in (EXTRA_RUNS_DIRS or ())),
+        str(WOLFEDEN_OVERAGE_PATH),
+        str(WOLFEDEN_CONFIG_PATH),
+        bool(DEMO_MODE),
+        id(_list_sessions),
+        id(_projects.load_projects_state),
+    )
+
+
+def _normalize_usage_window(window="7d", days=""):
+    w = str(window or "").strip().lower()
+    if w in ("24h", "7d", "30d", "all"):
+        return w
+    d_raw = str(days or "").strip()
+    if d_raw:
+        try:
+            d_int = int(d_raw)
+        except ValueError:
+            d_int = 0
+        if d_int == 1:
+            return "24h"
+        if d_int == 7:
+            return "7d"
+        if d_int == 30:
+            return "30d"
+    return "7d"
+
+
+def _invalidate_usage_caches():
+    """Drop all /api/usage*, /api/usage/scaling, and project-quota SWR caches."""
+    _USAGE_REPORT_SWR.invalidate()
+    _PACK_USAGE_SWR.invalidate()
+    _SCALING_REPORT_SWR.invalidate()
+    _PROJECTS_QUOTA_ENRICH_SWR.invalidate()
+
+
+def _get_pack_usage_analytics_cached(window="7d", project_id=None, *, provider_quotas=None, force=False):
+    """Singleflight SWR wrapper around ``_compute_pack_usage_analytics`` (30s fresh / 300s stale).
+
+    Shared by both ``GET /api/usage`` (for ``pack_analytics_summary``) and
+    ``GET /api/usage/packs`` so parallel Usage-tab loads compute pack analytics
+    once instead of twice.
+    """
+    norm_win = _normalize_usage_window(window)
+    pid = str(project_id or "").strip()
+    cache_key = (norm_win, pid, _usage_cache_env_key(), id(_compute_pack_usage_analytics))
+    return _PACK_USAGE_SWR.get_or_compute(
+        cache_key,
+        lambda: _compute_pack_usage_analytics(
+            window=norm_win,
+            project_id=pid or None,
+            provider_quotas=provider_quotas,
+        ),
+        force=bool(force),
+    )
+
+
+def _build_usage_api_payload(window="7d", *, project_id="", force=False):
+    norm_win = _normalize_usage_window(window)
+    report = _compute_usage_report(norm_win)
+    # Attach a concise spend-guard summary and multi-device quota calibration
+    # diagnostics. Never call _compute_spend_guard inside _compute_usage_report
+    # itself: the guard computes usage reports, so nesting them would recurse.
+    try:
+        if isinstance(report, dict):
+            sg_full = _compute_spend_guard_stale()
+            report["spend_guard"] = _summarize_spend_guard_for_usage(sg_full)
+            cu_map = sg_full.get("cloud_usage") if isinstance(sg_full, dict) else {}
+            if isinstance(cu_map, dict):
+                report["cloud_usage"] = cu_map
+                od_sum = _quota_cal.summarize_other_device_usage(cu_map)
+                report["other_device_share_pct"] = od_sum["other_device_share_pct"]
+                report["other_device_note"] = od_sum["other_device_note"]
+                report["other_device_platform"] = od_sum["other_device_platform"]
+                report["other_device_by_platform"] = od_sum["other_device_by_platform"]
+                pqs = report.get("provider_quotas")
+                if isinstance(pqs, dict):
+                    enriched_pqs = {}
+                    for pk, pv in pqs.items():
+                        if isinstance(pv, dict):
+                            pv_copy = dict(pv)
+                            c_row = cu_map.get(pk) if isinstance(cu_map.get(pk), dict) else {}
+                            if c_row:
+                                pv_copy["other_device_share_pct"] = c_row.get("other_device_share_pct", 0.0)
+                                pv_copy["other_device_pct_points"] = c_row.get("other_device_pct_points", 0.0)
+                                pv_copy["other_device_note"] = c_row.get("other_device_note", "")
+                                pv_copy["burn_rate_pct_per_day"] = c_row.get("burn_rate_pct_per_day")
+                                pv_copy["burn_rate_source"] = c_row.get("burn_rate_source")
+                            enriched_pqs[pk] = pv_copy
+                        else:
+                            enriched_pqs[pk] = pv
+                    report["provider_quotas"] = enriched_pqs
+    except Exception:
+        pass
+    # Attach a concise per-Pack analytics summary via the shared singleflight
+    # SWR cache so parallel /api/usage + /api/usage/packs requests compute once.
+    try:
+        if isinstance(report, dict):
+            pack_data = _get_pack_usage_analytics_cached(
+                window=norm_win,
+                project_id=project_id or None,
+                provider_quotas=report.get("provider_quotas"),
+                force=force,
+            )
+            report["pack_analytics_summary"] = _summarize_pack_analytics_for_usage(pack_data)
+    except Exception:
+        pass
+    return report
+
+
+def _get_usage_report_cached(window="7d", *, days="", scope="", project_id="", force=False):
+    """Singleflight SWR wrapper for ``GET /api/usage`` (30s fresh / 300s stale)."""
+    norm_win = _normalize_usage_window(window, days=days)
+    cache_key = (
+        norm_win,
+        str(days or "").strip(),
+        str(scope or "").strip().lower(),
+        str(project_id or "").strip(),
+        _usage_cache_env_key(),
+        id(_compute_usage_report),
+        id(_compute_pack_usage_analytics),
+    )
+    return _USAGE_REPORT_SWR.get_or_compute(
+        cache_key,
+        lambda: _build_usage_api_payload(window=norm_win, project_id=project_id, force=force),
+        force=bool(force),
+    )
+
+
+def _get_scaling_report_cached(window="7d", *, limit=None, force=False):
+    """Singleflight SWR wrapper for ``GET /api/usage/scaling`` (30s fresh / 300s stale)."""
+    norm_win = _scaling_telemetry.normalize_window(window)
+    eff_limit = _scaling_telemetry.clamp_timeline_limit(limit)
+    cache_key = (
+        norm_win,
+        eff_limit,
+        _usage_cache_env_key(),
+        str(_scaling_telemetry.default_telemetry_path()),
+        id(_scaling_telemetry.build_scaling_report),
+    )
+
+    def _compute():
+        sessions = _list_sessions_for_janitor(max_age_s=15.0)
+        return _scaling_telemetry.build_scaling_report(
+            window=norm_win,
+            runs_dirs=_all_runs_dirs(),
+            sessions=sessions,
+            timeline_limit=eff_limit,
+            force_poll=bool(force),
+        )
+
+    return _SCALING_REPORT_SWR.get_or_compute(cache_key, _compute, force=bool(force))
+
+
+def _is_boot_prewarm_disabled():
+    if DEMO_MODE:
+        return True
+    raw = str(os.environ.get("WOLFEDEN_DISABLE_BOOT_PREWARM", "") or "").strip().lower()
+    if raw in ("1", "true", "yes", "on"):
+        return True
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return True
+    return False
+
+
+_BOOT_PREWARM_LOCK = threading.Lock()
+_BOOT_PREWARM_THREAD = None
+
+
+def _start_boot_prewarm_thread():
+    """Non-blocking background warm-up for heavy Usage/Fleet SWR caches on server boot."""
+    global _BOOT_PREWARM_THREAD
+    if _is_boot_prewarm_disabled():
+        return None
+    with _BOOT_PREWARM_LOCK:
+        if _BOOT_PREWARM_THREAD is not None and _BOOT_PREWARM_THREAD.is_alive():
+            return _BOOT_PREWARM_THREAD
+
+        def _prewarm_worker():
+            if _LOOPS_STOP_EVENT.wait(0.5) or _SHUTDOWN_EVENT.is_set():
+                return
+            steps = (
+                lambda: _list_sessions_readonly(),
+                lambda: _get_fleet_planner().get_snapshot(demo_mode=False),
+                lambda: _get_pack_usage_analytics_cached(window="7d"),
+                lambda: _get_usage_report_cached(window="7d"),
+                lambda: _get_scaling_report_cached(window="7d"),
+            )
+            for fn in steps:
+                if _LOOPS_STOP_EVENT.is_set() or _SHUTDOWN_EVENT.is_set():
+                    return
+                try:
+                    fn()
+                except Exception:
+                    pass
+
+        t = threading.Thread(target=_prewarm_worker, name="wolfeden-boot-prewarm", daemon=True)
+        _BOOT_PREWARM_THREAD = t
+        t.start()
+        return t
 
 
 def _observed_hours_for(first_ts_epoch, now_epoch, win_hours):
@@ -13838,8 +15333,10 @@ def _compute_spend_guard_unlocked(
     failover_recommended = bool(primary_exhausted and recommended_failover_pack is not None)
 
     # --- Low-Spend auto-trigger / auto-clear, now chain-aware ---
-    low_spend_manual = bool(cfg.get("low_spend_mode", False))
+    prev_low_spend_cfg = bool(cfg.get("low_spend_mode", False))
+    low_spend_manual = prev_low_spend_cfg
     auto_switch = bool(cfg.get("low_spend_auto_switch", True))
+    low_spend_auto_vllm = bool(cfg.get("low_spend_auto_vllm", True))
     maint_cfg = bool(cfg.get("maintenance_mode", False))
     auto_triggered = bool(cfg.get("low_spend_auto_triggered", False))
     auto_cleared = False
@@ -13875,6 +15372,7 @@ def _compute_spend_guard_unlocked(
         list(cfg.get("low_spend_exhausted_platforms") or []),
     )
     new_state_sig = (low_spend_manual, auto_triggered, low_spend_scope, exhausted_platforms)
+    cfg_write_ok = True
     if cur_state_sig != new_state_sig or (auto_cleared and bool(cfg.get("maintenance_mode", False))):
         cfg_updates = {
             "low_spend_mode": low_spend_manual,
@@ -13888,7 +15386,52 @@ def _compute_spend_guard_unlocked(
         try:
             _write_wolfeden_config(cfg_updates)
         except OSError:
-            pass
+            cfg_write_ok = False
+
+    # Auto-vLLM coupling on automatic Low-Spend entry / exit (live mode only):
+    # fires strictly after the state write-back succeeds, guarded against
+    # duplicate in-flight transitions, and invalidates the spend-guard cache
+    # once complete so both entry and exit reflect immediately.
+    if (
+        cfg_write_ok
+        and low_spend_manual != prev_low_spend_cfg
+        and low_spend_auto_vllm
+        and not DEMO_MODE
+        and usage_24h is None
+        and usage_7d is None
+        and now_epoch is None
+    ):
+        global _LOW_SPEND_ENGINE_SYNC_IN_FLIGHT
+        should_spawn_sync = False
+        with _LOW_SPEND_ENGINE_SYNC_LOCK:
+            if not _LOW_SPEND_ENGINE_SYNC_IN_FLIGHT:
+                _LOW_SPEND_ENGINE_SYNC_IN_FLIGHT = True
+                should_spawn_sync = True
+        if should_spawn_sync:
+            _entering_ls = bool(low_spend_manual)
+            def _run_low_spend_engine_sync():
+                global _LOW_SPEND_ENGINE_SYNC_IN_FLIGHT
+                try:
+                    _get_engine_swap_orchestrator().handle_low_spend_transition(
+                        entering=_entering_ls,
+                        actor="spend_guard_auto",
+                        reason=(
+                            "Auto-triggered Low-Spend Mode"
+                            if _entering_ls
+                            else "Auto-cleared Low-Spend Mode"
+                        ),
+                        wait=False,
+                        demo_mode=False,
+                    )
+                finally:
+                    with _LOW_SPEND_ENGINE_SYNC_LOCK:
+                        _LOW_SPEND_ENGINE_SYNC_IN_FLIGHT = False
+                    _invalidate_spend_guard_cache()
+            threading.Thread(
+                target=_run_low_spend_engine_sync,
+                name="wolfeden-low-spend-engine-sync",
+                daemon=True,
+            ).start()
 
     # --- Proactive failover: any capped primary platform at its threshold ---
     fo_thresh = float(failover_pol.get("threshold_pct") or 95.0)
@@ -13942,7 +15485,16 @@ def _compute_spend_guard_unlocked(
             "(git status + Must-fix / Scope-check / Verified); Qwen4/local -> read-only/tests."
         ) % (active_pack["name"], low_spend_scope, active_pack["name"])
 
+    try:
+        _eng_st_sg = _get_engine_swap_orchestrator().get_status(probe_live=False, demo_mode=DEMO_MODE)
+    except Exception:
+        _eng_st_sg = {}
+
     data = {
+        "engine_mode": _eng_st_sg.get("mode", "quality"),
+        "low_spend_auto_vllm": low_spend_auto_vllm,
+        "low_spend_engine_notice": _eng_st_sg.get("low_spend_notice"),
+        "low_spend_docker_offline_fallback": bool(_eng_st_sg.get("low_spend_docker_offline_fallback", False)),
         "quota_mode": "claude_code" if live_quota else "estimated_fallback",
         "quota_source": quota.get("source"),
         "quota_source_label": quota.get("source_label"),
@@ -14544,6 +16096,74 @@ def _sanitize_sender_meta(meta):
         clean_refs = [str(r).strip()[:240] for r in raw_refs if str(r or "").strip() and str(r).strip() != "-"][:20]
         if clean_refs:
             out["refs"] = clean_refs
+    return out
+
+
+_ALLOWED_DECISION_CATEGORIES = frozenset(("decision", "confirm", "config", "cleanup", "policy", "choice"))
+_ALLOWED_DECISION_OPTION_STYLES = frozenset(("primary", "secondary", "danger", "ghost"))
+
+
+def _sanitize_decision_meta(meta):
+    """Return a bounded, sanitized copy of action-card decision metadata, or None."""
+    if not isinstance(meta, dict):
+        return None
+    card_title = str(meta.get("card_title") or meta.get("title") or "").strip()[:240]
+    card_id = str(meta.get("card_id") or "").strip()[:120]
+    raw_cat = str(meta.get("category") or "").strip().lower()
+    category = raw_cat if raw_cat in _ALLOWED_DECISION_CATEGORIES else "decision"
+    multi_select = bool(meta.get("multi_select"))
+
+    options = []
+    raw_opts = meta.get("options")
+    if isinstance(raw_opts, list):
+        for o in raw_opts:
+            if not isinstance(o, dict):
+                continue
+            label = str(o.get("label") or "").strip()[:240]
+            reply_text = str(o.get("reply_text") or "").strip()[:600]
+            if not label and not reply_text:
+                continue
+            raw_style = str(o.get("style") or "").strip().lower()
+            opt = {
+                "id": str(o.get("id") or "").strip()[:80],
+                "label": label,
+                "style": raw_style if raw_style in _ALLOWED_DECISION_OPTION_STYLES else "secondary",
+                "recommended": bool(o.get("recommended")),
+            }
+            if reply_text:
+                opt["reply_text"] = reply_text
+            options.append(opt)
+            if len(options) >= 24:
+                break
+
+    note = str(meta.get("note") or "").strip()[:2000]
+    auto_selected = bool(meta.get("auto_selected"))
+    auto_note = str(meta.get("auto_note") or "").strip()[:240]
+    api_action_skipped = bool(meta.get("api_action_skipped"))
+    tier3_api_action_skipped = bool(meta.get("tier3_api_action_skipped"))
+    raw_reply_text = str(meta.get("raw_reply_text") or "").strip()[:4000]
+
+    if not card_title and not options and not raw_reply_text:
+        return None
+
+    out = {
+        "card_title": card_title,
+        "card_id": card_id,
+        "category": category,
+        "multi_select": multi_select,
+        "options": options,
+        "auto_selected": auto_selected,
+    }
+    if note:
+        out["note"] = note
+    if auto_note:
+        out["auto_note"] = auto_note
+    if api_action_skipped:
+        out["api_action_skipped"] = True
+    if tier3_api_action_skipped:
+        out["tier3_api_action_skipped"] = True
+    if raw_reply_text:
+        out["raw_reply_text"] = raw_reply_text
     return out
 
 
@@ -15208,14 +16828,18 @@ def _normalize_harness_event(obj):
         sender_raw = _coerce_text(obj.get("sender")).strip()
         raw_text = _coerce_text(obj.get("text"))
         stored_meta = _sanitize_sender_meta(obj.get("sender_meta"))
+        clean_dm = _sanitize_decision_meta(obj.get("decision_meta"))
         det_sender, det_text, is_inter, parsed_info = _detect_inter_agent_sender_detailed(raw_text) if raw_text else (None, raw_text, False, None)
         parsed_meta = (parsed_info or {}).get("sender_meta")
         raw_env = (parsed_info or {}).get("raw_envelope")
         parsed_refs = (parsed_info or {}).get("refs") or ((stored_meta or {}).get("refs") if stored_meta else None) or []
 
         if sender_raw == "user" and not is_inter and not stored_meta:
-            items.append({"kind": "user", "sender": "You", "sender_type": "user",
-                          "explicit_human": True, "text": raw_text, "timestamp": ts})
+            item = {"kind": "user", "sender": "You", "sender_type": "user",
+                    "explicit_human": True, "text": raw_text, "timestamp": ts}
+            if clean_dm:
+                item["decision_meta"] = clean_dm
+            items.append(item)
         elif sender_raw == "beta_callback":
             eff_meta = _merge_sender_meta(stored_meta, parsed_meta) or _sanitize_sender_meta({"name": "Beta Callback", "kind": "beta_callback"})
             eff_meta["kind"] = "beta_callback"
@@ -15232,6 +16856,8 @@ def _normalize_harness_event(obj):
                 item["raw_envelope"] = raw_env
             if parsed_refs:
                 item["refs"] = list(parsed_refs)
+            if clean_dm:
+                item["decision_meta"] = clean_dm
             items.append(item)
         elif sender_raw == "user" and (is_inter or stored_meta):
             eff_meta = _merge_sender_meta(stored_meta, parsed_meta)
@@ -15259,6 +16885,8 @@ def _normalize_harness_event(obj):
                 item["raw_envelope"] = raw_env
             if parsed_refs:
                 item["refs"] = list(parsed_refs)
+            if clean_dm:
+                item["decision_meta"] = clean_dm
             items.append(item)
         else:
             is_generic = sender_raw.lower() in ("", "orchestrator", "alpha")
@@ -15276,6 +16904,8 @@ def _normalize_harness_event(obj):
                 or (parsed_info or {}).get("sender_type")
                 or base_kind
             )
+            if sender_raw.lower() == "auto_decide":
+                eff_type = "auto_decide"
             item = {
                 "kind": "user",
                 "sender": label,
@@ -15290,6 +16920,8 @@ def _normalize_harness_event(obj):
                 item["raw_envelope"] = raw_env
             if parsed_refs:
                 item["refs"] = list(parsed_refs)
+            if clean_dm:
+                item["decision_meta"] = clean_dm
             items.append(item)
     elif kind == "harness_stderr":
         items.append({"kind": "stderr", "text": _coerce_text(obj.get("text")), "timestamp": ts})
@@ -16407,6 +18039,8 @@ def _build_continuity_prompt(source, key, new_message, max_turns=8, exclude_last
 
 _AGY_TOOL_INPUT_CAP = 4000    # chars per tool-input string kept in events.jsonl (e.g. a whole file being written)
 _AGY_TOOL_OUTPUT_CAP = 16000  # chars of tool output / error kept per result
+_AGY_POST_RESULT_GRACE_S = _agy_reaper.DEFAULT_POST_RESULT_GRACE_SEC
+_AGY_TERMINATE_GRACE_S = _agy_reaper.DEFAULT_TERMINATE_GRACE_SEC
 
 
 def _merge_agy_thinking_update(current, su):
@@ -16440,6 +18074,7 @@ def _spawn_agy_run_thread(
     fallback_prompt_text=None,
     sender="user",
     sender_meta=None,
+    decision_meta=None,
 ):
     """Run a native Antigravity (`agy -p --output-format stream-json`) turn and write WolfeDen events.jsonl."""
     agy_bin = _providers._find_agy_bin()
@@ -16477,6 +18112,9 @@ def _spawn_agy_run_thread(
     clean_sm = _sanitize_sender_meta(sender_meta)
     if clean_sm:
         ev_payload["sender_meta"] = clean_sm
+    clean_dm = _sanitize_decision_meta(decision_meta)
+    if clean_dm:
+        ev_payload["decision_meta"] = clean_dm
     with events_path.open("a", encoding="utf-8", newline="\n") as handle:
         handle.write(json.dumps(ev_payload, ensure_ascii=False) + "\n")
 
@@ -16524,6 +18162,7 @@ def _spawn_agy_run_thread(
     except BaseException:
         _providers.cleanup_pup_sandbox_home(pup_sandbox_home)
         raise
+    _agy_reaper.register_agy_proc(run_id, proc)
 
     def _write_meta(updates):
         try:
@@ -16541,6 +18180,8 @@ def _spawn_agy_run_thread(
         "status": "running",
         "pid": proc.pid,
         "transport": "agy_cli",
+        "actual_model": agy_model,
+        "resolved_model": agy_model,
         "updated_at": now,
         "finished_at": None,
         # Clear stale turn-end evidence so a follow-up turn is never read as a ghost.
@@ -16631,250 +18272,270 @@ def _spawn_agy_run_thread(
 
         try:
             if active_proc.stdout:
-                for raw_line in active_proc.stdout:
-                    line = raw_line.strip()
-                    if not line.startswith("{"):
-                        if line:
-                            _append_evt({"type": "harness_stderr", "timestamp": _iso(_utcnow()), "text": line})
-                        continue
-                    try:
-                        ev = json.loads(line)
-                    except ValueError:
-                        continue
-                    if not isinstance(ev, dict):
-                        continue
-                    ts = _iso(_utcnow())
-                    kind = ev.get("event")
-                    cid = ev.get("conversation_id")
-                    if isinstance(cid, str) and cid:
-                        conv_id = cid
-                    if kind == "init":
-                        got_init = True
-                        init_obj = ev.get("init") if isinstance(ev.get("init"), dict) else {}
-                        eff_m = str(init_obj.get("model") or agy_model)
-                        m_upd = {
-                            "billing_source": "plan",
-                            "billing_label": "Antigravity Plan",
-                            "actual_model": eff_m,
-                            "resolved_model": eff_m,
-                            "updated_at": ts,
-                        }
-                        if conv_id:
-                            m_upd["session_id"] = conv_id
-                            m_upd["agy_conversation_id"] = conv_id
-                        _write_meta(m_upd)
-                        _append_evt({"type": "system", "subtype": "init", "timestamp": ts, "session_id": conv_id, "model": eff_m, "cwd": cwd})
-                    elif kind == "step_update":
-                        su = ev.get("step_update") if isinstance(ev.get("step_update"), dict) else {}
-                        if isinstance(su.get("conversation_id"), str) and su.get("conversation_id"):
-                            conv_id = su["conversation_id"]
-                        st_type = str(su.get("step_type") or "")
-                        st_state = str(su.get("state") or "")
-                        delta = su.get("text_delta")
-                        if isinstance(su.get("usage"), dict):
-                            last_usage = _translate_usage(su["usage"])
-                        if st_type == "thinking":
-                            # Thinking deltas and snapshots never enter text_buf:
-                            # they become their own assistant "thinking" blocks,
-                            # which text_buf stays reserved for agent_response.
-                            step_idx = su.get("step_index")
-                            if step_idx is not None:
-                                t_key = (conv_id, step_idx)
-                            else:
-                                if active_unindexed_think_key is None:
-                                    active_unindexed_think_key = (conv_id, None, unindexed_think_seq)
-                                    unindexed_think_seq += 1
-                                t_key = active_unindexed_think_key
-                            if t_key in think_done and t_key in think_emitted:
-                                # Completed and emitted: a repeated DONE snapshot
-                                # must not produce a second block.
-                                pass
-                            else:
-                                _flush_pending_thinking(ts, except_key=t_key)
-                                think_bufs[t_key] = _merge_agy_thinking_update(think_bufs.get(t_key, ""), su)
-                                if st_state.upper() in ("DONE", "ERROR", "COMPLETED"):
-                                    _flush_thinking_key(t_key, ts, mark_done=True)
-                        else:
-                            if st_type or (isinstance(delta, str) and delta):
-                                # A new non-thinking step closes the active unindexed
-                                # thinking step; usage-only heartbeats (no step_type,
-                                # no delta) must not split it.
-                                _flush_pending_thinking(ts)
-                                active_unindexed_think_key = None
-                                last_emitted_unindexed_text = None
-                            if isinstance(delta, str) and delta:
-                                text_buf += delta
-                        if st_type == "tool" and st_state in ("ACTIVE", "DONE", "ERROR"):
-                            # agy emits ACTIVE when a tool starts, then DONE/ERROR; inputs live in tool_info.parameters.
-                            info = su.get("tool_info") if isinstance(su.get("tool_info"), dict) else {}
-                            step_idx = su.get("step_index")
-                            if step_idx is None:
-                                # No index: a fresh call on ACTIVE, else pair with the latest unfinished call.
-                                pending = [k for k in tool_seen if k[1] is None and k not in tool_done]
-                                step_key = pending[-1] if st_state != "ACTIVE" and pending else (conv_id, None, len(tool_seen))
-                            else:
-                                step_key = (conv_id, step_idx)
-                            tool_id = tool_seen.get(step_key)
-                            if tool_id is None:
-                                tool_id = "agy_%s_%s" % (uuid.uuid4().hex[:6], len(tool_seen))
-                                tool_seen[step_key] = tool_id
-                                params = info.get("parameters")
-                                if not isinstance(params, dict):
-                                    params = su.get("args") if isinstance(su.get("args"), dict) else {}
-                                params = {k: (_clip(v, _AGY_TOOL_INPUT_CAP) + "… (truncated)" if isinstance(v, str) and len(v) > _AGY_TOOL_INPUT_CAP else v)
-                                          for k, v in params.items()}
-                                agy_tool_name = str(su.get("tool_name") or info.get("name") or su.get("name") or "tool")
-                                _append_evt({
-                                    "type": "assistant",
-                                    "timestamp": ts,
-                                    "session_id": conv_id,
-                                    "message": {
-                                        "id": "agy_tool_%s" % uuid.uuid4().hex[:8],
-                                        "model": agy_model,
-                                        "content": [{
-                                            "type": "tool_use",
-                                            "id": tool_id,
-                                            "name": agy_tool_name,
-                                            "input": params,
-                                        }],
-                                        "usage": {"input_tokens": 0, "output_tokens": 0},
-                                    },
-                                })
-                                try:
-                                    _scan_tool_use_for_fence(
-                                        _resolve_session_project_id("harness:%s" % run_id),
-                                        "harness:%s" % run_id,
-                                        agy_tool_name,
-                                        params,
-                                        cwd=cwd,
-                                    )
-                                except Exception:
-                                    pass
-                            if st_state in ("DONE", "ERROR") and step_key not in tool_done:
-                                tool_done.add(step_key)
-                                err = info.get("error") if isinstance(info.get("error"), dict) else {}
-                                if st_state == "ERROR":
-                                    out_text = str(err.get("message") or err.get("type") or "Tool failed")
+                try:
+                    for raw_line in active_proc.stdout:
+                        line = raw_line.strip()
+                        if not line.startswith("{"):
+                            if line:
+                                _append_evt({"type": "harness_stderr", "timestamp": _iso(_utcnow()), "text": line})
+                            continue
+                        try:
+                            ev = json.loads(line)
+                        except ValueError:
+                            continue
+                        if not isinstance(ev, dict):
+                            continue
+                        ts = _iso(_utcnow())
+                        kind = ev.get("event")
+                        cid = ev.get("conversation_id")
+                        if isinstance(cid, str) and cid:
+                            conv_id = cid
+                        if kind == "init":
+                            got_init = True
+                            init_obj = ev.get("init") if isinstance(ev.get("init"), dict) else {}
+                            eff_m = str(init_obj.get("model") or agy_model)
+                            m_upd = {
+                                "billing_source": "plan",
+                                "billing_label": "Antigravity Plan",
+                                "actual_model": eff_m,
+                                "resolved_model": eff_m,
+                                "updated_at": ts,
+                            }
+                            if conv_id:
+                                m_upd["session_id"] = conv_id
+                                m_upd["agy_conversation_id"] = conv_id
+                            _write_meta(m_upd)
+                            _append_evt({"type": "system", "subtype": "init", "timestamp": ts, "session_id": conv_id, "model": eff_m, "cwd": cwd})
+                        elif kind == "step_update":
+                            su = ev.get("step_update") if isinstance(ev.get("step_update"), dict) else {}
+                            if isinstance(su.get("conversation_id"), str) and su.get("conversation_id"):
+                                conv_id = su["conversation_id"]
+                            st_type = str(su.get("step_type") or "")
+                            st_state = str(su.get("state") or "")
+                            delta = su.get("text_delta")
+                            if isinstance(su.get("usage"), dict):
+                                last_usage = _translate_usage(su["usage"])
+                            if st_type == "thinking":
+                                # Thinking deltas and snapshots never enter text_buf:
+                                # they become their own assistant "thinking" blocks,
+                                # which text_buf stays reserved for agent_response.
+                                step_idx = su.get("step_index")
+                                if step_idx is not None:
+                                    t_key = (conv_id, step_idx)
                                 else:
-                                    raw_out = info.get("output")
-                                    out_text = raw_out if isinstance(raw_out, str) else ("" if raw_out is None else json.dumps(raw_out, ensure_ascii=False))
-                                if len(out_text) > _AGY_TOOL_OUTPUT_CAP:
-                                    out_text = _clip(out_text, _AGY_TOOL_OUTPUT_CAP) + "\n… (truncated)"
-                                _append_evt({
-                                    "type": "user",
-                                    "timestamp": ts,
-                                    "session_id": conv_id,
-                                    "message": {
-                                        "role": "user",
-                                        "content": [{
-                                            "type": "tool_result",
-                                            "tool_use_id": tool_id,
-                                            "content": out_text or "(no output)",
-                                            "is_error": st_state == "ERROR",
-                                        }],
-                                    },
-                                })
-                        elif st_type == "agent_response" and st_state == "DONE":
-                            msg_txt = text_buf.strip()
-                            if msg_txt:
-                                _append_evt({
-                                    "type": "assistant",
-                                    "timestamp": ts,
-                                    "session_id": conv_id,
-                                    "message": {
-                                        "id": "agy_%s" % uuid.uuid4().hex[:8],
-                                        "model": agy_model,
-                                        "content": [{"type": "text", "text": msg_txt}],
-                                        "usage": last_usage or {"input_tokens": 0, "output_tokens": 0},
-                                    },
-                                })
-                                _capture_cards_from_assistant_text(msg_txt, thread_id="harness:%s" % run_id)
-                            text_buf = ""
-                    elif kind == "result":
-                        # Buffered thinking is emitted before the final text/result
-                        # so thought blocks always precede them in the stream.
-                        _flush_pending_thinking(ts)
-                        active_unindexed_think_key = None
-                        last_emitted_unindexed_text = None
-                        got_result = True
-                        res_obj = ev.get("result") if isinstance(ev.get("result"), dict) else {}
-                        if isinstance(res_obj.get("conversation_id"), str) and res_obj.get("conversation_id"):
-                            conv_id = res_obj["conversation_id"]
-                        r_usage = _translate_usage(res_obj.get("usage")) if isinstance(res_obj.get("usage"), dict) else (last_usage or {})
-                        r_status = str(res_obj.get("status") or "").upper()
-                        r_text = str(res_obj.get("response") or "").strip()
-                        r_err = str(res_obj.get("error") or "").strip()
-                        is_err = (r_status != "SUCCESS")
-                        if text_buf.strip() or (r_text and not last_usage):
-                            emit_txt = text_buf.strip() or r_text
-                            if emit_txt:
-                                _append_evt({
-                                    "type": "assistant",
-                                    "timestamp": ts,
-                                    "session_id": conv_id,
-                                    "message": {
-                                        "id": "agy_%s" % uuid.uuid4().hex[:8],
-                                        "model": agy_model,
-                                        "content": [{"type": "text", "text": emit_txt}],
-                                        # Never stamp the cumulative r_usage here: an assistant
-                                        # event must carry that message's own (per-step) usage.
-                                        "usage": last_usage or {"input_tokens": 0, "output_tokens": 0},
-                                    },
-                                })
-                                _capture_cards_from_assistant_text(emit_txt, thread_id="harness:%s" % run_id)
-                            text_buf = ""
-                        if is_err and r_err:
-                            _append_evt({"type": "harness_stderr", "timestamp": ts, "text": r_err})
-                        res_dur_s = float(res_obj.get("duration_seconds") or 0.0)
-                        if res_dur_s <= 0.0:
-                            res_dur_s = max(0.0, time.monotonic() - turn_t0)
-                        dur_ms = int(round(res_dur_s * 1000))
-                        _append_evt({
-                            "type": "result",
-                            "timestamp": ts,
-                            "subtype": "error" if is_err else "success",
-                            "is_error": is_err,
-                            "session_id": conv_id,
-                            "duration_ms": dur_ms,
-                            "num_turns": int(res_obj.get("num_turns") or 1),
-                            "usage": r_usage,
-                            "usage_cumulative": True,
-                            "result": r_text or r_err,
-                        })
-                        res_meta = {
-                            "status": "failed" if is_err else "done",
-                            "exit_code": 1 if is_err else 0,
-                            "updated_at": ts,
-                            "finished_at": ts,
-                            "duration_s": round(res_dur_s, 1),
-                            "turn_started_at": None,
-                            "billing_source": "plan",
-                            "billing_label": "Antigravity Plan",
-                            "actual_model": agy_model,
-                            "resolved_model": agy_model,
-                            "usage": {
-                                "usage": r_usage,
-                                "num_turns": int(res_obj.get("num_turns") or 1),
-                                "duration_ms": dur_ms,
-                                "is_error": is_err,
+                                    if active_unindexed_think_key is None:
+                                        active_unindexed_think_key = (conv_id, None, unindexed_think_seq)
+                                        unindexed_think_seq += 1
+                                    t_key = active_unindexed_think_key
+                                if t_key in think_done and t_key in think_emitted:
+                                    # Completed and emitted: a repeated DONE snapshot
+                                    # must not produce a second block.
+                                    pass
+                                else:
+                                    _flush_pending_thinking(ts, except_key=t_key)
+                                    think_bufs[t_key] = _merge_agy_thinking_update(think_bufs.get(t_key, ""), su)
+                                    if st_state.upper() in ("DONE", "ERROR", "COMPLETED"):
+                                        _flush_thinking_key(t_key, ts, mark_done=True)
+                            else:
+                                if st_type or (isinstance(delta, str) and delta):
+                                    # A new non-thinking step closes the active unindexed
+                                    # thinking step; usage-only heartbeats (no step_type,
+                                    # no delta) must not split it.
+                                    _flush_pending_thinking(ts)
+                                    active_unindexed_think_key = None
+                                    last_emitted_unindexed_text = None
+                                if isinstance(delta, str) and delta:
+                                    text_buf += delta
+                            if st_type == "tool" and st_state in ("ACTIVE", "DONE", "ERROR"):
+                                # agy emits ACTIVE when a tool starts, then DONE/ERROR; inputs live in tool_info.parameters.
+                                info = su.get("tool_info") if isinstance(su.get("tool_info"), dict) else {}
+                                step_idx = su.get("step_index")
+                                if step_idx is None:
+                                    # No index: a fresh call on ACTIVE, else pair with the latest unfinished call.
+                                    pending = [k for k in tool_seen if k[1] is None and k not in tool_done]
+                                    step_key = pending[-1] if st_state != "ACTIVE" and pending else (conv_id, None, len(tool_seen))
+                                else:
+                                    step_key = (conv_id, step_idx)
+                                tool_id = tool_seen.get(step_key)
+                                if tool_id is None:
+                                    tool_id = "agy_%s_%s" % (uuid.uuid4().hex[:6], len(tool_seen))
+                                    tool_seen[step_key] = tool_id
+                                    params = info.get("parameters")
+                                    if not isinstance(params, dict):
+                                        params = su.get("args") if isinstance(su.get("args"), dict) else {}
+                                    params = {k: (_clip(v, _AGY_TOOL_INPUT_CAP) + "… (truncated)" if isinstance(v, str) and len(v) > _AGY_TOOL_INPUT_CAP else v)
+                                              for k, v in params.items()}
+                                    agy_tool_name = str(su.get("tool_name") or info.get("name") or su.get("name") or "tool")
+                                    _append_evt({
+                                        "type": "assistant",
+                                        "timestamp": ts,
+                                        "session_id": conv_id,
+                                        "message": {
+                                            "id": "agy_tool_%s" % uuid.uuid4().hex[:8],
+                                            "model": agy_model,
+                                            "content": [{
+                                                "type": "tool_use",
+                                                "id": tool_id,
+                                                "name": agy_tool_name,
+                                                "input": params,
+                                            }],
+                                            "usage": {"input_tokens": 0, "output_tokens": 0},
+                                        },
+                                    })
+                                    try:
+                                        _scan_tool_use_for_fence(
+                                            _resolve_session_project_id("harness:%s" % run_id),
+                                            "harness:%s" % run_id,
+                                            agy_tool_name,
+                                            params,
+                                            cwd=cwd,
+                                        )
+                                    except Exception:
+                                        pass
+                                if st_state in ("DONE", "ERROR") and step_key not in tool_done:
+                                    tool_done.add(step_key)
+                                    err = info.get("error") if isinstance(info.get("error"), dict) else {}
+                                    if st_state == "ERROR":
+                                        out_text = str(err.get("message") or err.get("type") or "Tool failed")
+                                    else:
+                                        raw_out = info.get("output")
+                                        out_text = raw_out if isinstance(raw_out, str) else ("" if raw_out is None else json.dumps(raw_out, ensure_ascii=False))
+                                    if len(out_text) > _AGY_TOOL_OUTPUT_CAP:
+                                        out_text = _clip(out_text, _AGY_TOOL_OUTPUT_CAP) + "\n… (truncated)"
+                                    _append_evt({
+                                        "type": "user",
+                                        "timestamp": ts,
+                                        "session_id": conv_id,
+                                        "message": {
+                                            "role": "user",
+                                            "content": [{
+                                                "type": "tool_result",
+                                                "tool_use_id": tool_id,
+                                                "content": out_text or "(no output)",
+                                                "is_error": st_state == "ERROR",
+                                            }],
+                                        },
+                                    })
+                            elif st_type == "agent_response" and st_state == "DONE":
+                                msg_txt = text_buf.strip()
+                                if msg_txt:
+                                    _append_evt({
+                                        "type": "assistant",
+                                        "timestamp": ts,
+                                        "session_id": conv_id,
+                                        "message": {
+                                            "id": "agy_%s" % uuid.uuid4().hex[:8],
+                                            "model": agy_model,
+                                            "content": [{"type": "text", "text": msg_txt}],
+                                            "usage": last_usage or {"input_tokens": 0, "output_tokens": 0},
+                                        },
+                                    })
+                                    _capture_cards_from_assistant_text(msg_txt, thread_id="harness:%s" % run_id)
+                                text_buf = ""
+                        elif kind == "result":
+                            # Buffered thinking is emitted before the final text/result
+                            # so thought blocks always precede them in the stream.
+                            _flush_pending_thinking(ts)
+                            active_unindexed_think_key = None
+                            last_emitted_unindexed_text = None
+                            got_result = True
+                            res_obj = ev.get("result") if isinstance(ev.get("result"), dict) else {}
+                            if isinstance(res_obj.get("conversation_id"), str) and res_obj.get("conversation_id"):
+                                conv_id = res_obj["conversation_id"]
+                            r_usage = _translate_usage(res_obj.get("usage")) if isinstance(res_obj.get("usage"), dict) else (last_usage or {})
+                            r_status = str(res_obj.get("status") or "").upper()
+                            r_text = str(res_obj.get("response") or "").strip()
+                            r_err = str(res_obj.get("error") or "").strip()
+                            is_err = (r_status != "SUCCESS")
+                            if text_buf.strip() or (r_text and not last_usage):
+                                emit_txt = text_buf.strip() or r_text
+                                if emit_txt:
+                                    _append_evt({
+                                        "type": "assistant",
+                                        "timestamp": ts,
+                                        "session_id": conv_id,
+                                        "message": {
+                                            "id": "agy_%s" % uuid.uuid4().hex[:8],
+                                            "model": agy_model,
+                                            "content": [{"type": "text", "text": emit_txt}],
+                                            # Never stamp the cumulative r_usage here: an assistant
+                                            # event must carry that message's own (per-step) usage.
+                                            "usage": last_usage or {"input_tokens": 0, "output_tokens": 0},
+                                        },
+                                    })
+                                    _capture_cards_from_assistant_text(emit_txt, thread_id="harness:%s" % run_id)
+                                text_buf = ""
+                            if is_err and r_err:
+                                _append_evt({"type": "harness_stderr", "timestamp": ts, "text": r_err})
+                            res_dur_s = float(res_obj.get("duration_seconds") or 0.0)
+                            if res_dur_s <= 0.0:
+                                res_dur_s = max(0.0, time.monotonic() - turn_t0)
+                            dur_ms = int(round(res_dur_s * 1000))
+                            _append_evt({
+                                "type": "result",
+                                "timestamp": ts,
                                 "subtype": "error" if is_err else "success",
-                            },
-                        }
-                        if conv_id:
-                            res_meta["session_id"] = conv_id
-                            res_meta["agy_conversation_id"] = conv_id
-                        _write_meta(res_meta)
+                                "is_error": is_err,
+                                "session_id": conv_id,
+                                "duration_ms": dur_ms,
+                                "num_turns": int(res_obj.get("num_turns") or 1),
+                                "usage": r_usage,
+                                "usage_cumulative": True,
+                                "result": r_text or r_err,
+                            })
+                            res_meta = {
+                                "status": "failed" if is_err else "done",
+                                "exit_code": 1 if is_err else 0,
+                                "updated_at": ts,
+                                "finished_at": ts,
+                                "duration_s": round(res_dur_s, 1),
+                                "turn_started_at": None,
+                                "billing_source": "plan",
+                                "billing_label": "Antigravity Plan",
+                                "actual_model": agy_model,
+                                "resolved_model": agy_model,
+                                "usage": {
+                                    "usage": r_usage,
+                                    "num_turns": int(res_obj.get("num_turns") or 1),
+                                    "duration_ms": dur_ms,
+                                    "is_error": is_err,
+                                    "subtype": "error" if is_err else "success",
+                                },
+                            }
+                            if conv_id:
+                                res_meta["session_id"] = conv_id
+                                res_meta["agy_conversation_id"] = conv_id
+                            _write_meta(res_meta)
+                            # agy -p --output-format stream-json emits "result" as its
+                            # sole terminal turn event; breaking here ensures lingering
+                            # agy.exe processes cannot hold stdout open indefinitely.
+                            break
+                except OSError as exc:
+                    _append_evt({"type": "harness_stderr", "timestamp": _iso(_utcnow()), "text": str(exc)})
             if think_bufs:
                 # Process exited without a result event: emit buffered thinking too.
                 _flush_pending_thinking(_iso(_utcnow()))
         finally:
             stderr_txt = ""
             try:
-                if active_proc.stderr:
-                    stderr_txt = (active_proc.stderr.read() or "").strip()
-            except OSError:
-                pass
-            rc = active_proc.wait()
+                rc = _agy_reaper.finalize_agy_proc(
+                    active_proc,
+                    got_result=got_result,
+                    post_result_grace_sec=_AGY_POST_RESULT_GRACE_S,
+                    terminate_grace_sec=_AGY_TERMINATE_GRACE_S,
+                )
+            finally:
+                _agy_reaper.unregister_agy_proc(run_id, active_proc)
+            stderr_txt = _agy_reaper.read_pipe_bounded(
+                getattr(active_proc, "stderr", None),
+                timeout_sec=1.0,
+            )
+            for pipe in (getattr(active_proc, "stdout", None), getattr(active_proc, "stderr", None)):
+                if pipe is not None and callable(getattr(pipe, "close", None)):
+                    try:
+                        pipe.close()
+                    except OSError:
+                        pass
         return rc, stderr_txt, got_init, got_result, conv_id
 
     def _pump():
@@ -16901,7 +18562,13 @@ def _spawn_agy_run_thread(
                     retry_prompt = prompt_text
                 try:
                     retry_proc = _popen(_build_cmd(retry_prompt, None))
-                    _write_meta({"pid": retry_proc.pid, "updated_at": _iso(_utcnow())})
+                    _agy_reaper.register_agy_proc(run_id, retry_proc)
+                    try:
+                        _write_meta({"pid": retry_proc.pid, "updated_at": _iso(_utcnow())})
+                    except Exception:
+                        _agy_reaper.unregister_agy_proc(run_id, retry_proc)
+                        _agy_reaper.terminate_agy_proc(retry_proc, grace_sec=_AGY_TERMINATE_GRACE_S)
+                        raise
                     rc, stderr_txt, got_init, got_result, conv_id = _run_once(retry_proc, None)
                 except OSError as exc:
                     stderr_txt = str(exc)
@@ -16950,7 +18617,14 @@ def _spawn_agy_run_thread(
     cid = "harness:%s" % run_id
     with _PARENT_WAKE_LOCK:
         _ACTIVE_PROVIDER_RUNS.add(cid)
-    threading.Thread(target=_pump, daemon=True).start()
+    try:
+        threading.Thread(target=_pump, daemon=True).start()
+    except Exception:
+        with _PARENT_WAKE_LOCK:
+            _ACTIVE_PROVIDER_RUNS.discard(cid)
+        _agy_reaper.unregister_agy_proc(run_id, proc)
+        _agy_reaper.terminate_agy_proc(proc, grace_sec=_AGY_TERMINATE_GRACE_S)
+        raise
     return proc
 
 
@@ -16967,6 +18641,7 @@ def _spawn_provider_run_thread(
     new_session=False,
     sender="user",
     sender_meta=None,
+    decision_meta=None,
 ):
     """Run an Antigravity, Codex, or Claude turn asynchronously via providers adapter and log to harness JSONL."""
     meta_path = RUNS_DIR / ("%s.meta.json" % run_id)
@@ -16982,6 +18657,9 @@ def _spawn_provider_run_thread(
     clean_sm = _sanitize_sender_meta(sender_meta)
     if clean_sm:
         ev_payload["sender_meta"] = clean_sm
+    clean_dm = _sanitize_decision_meta(decision_meta)
+    if clean_dm:
+        ev_payload["decision_meta"] = clean_dm
     with events_path.open("a", encoding="utf-8", newline="\n") as handle:
         handle.write(json.dumps(ev_payload, ensure_ascii=False) + "\n")
 
@@ -17090,15 +18768,19 @@ def _find_howl_bin():
 
 def _current_wolfeden_url():
     """Return connectable local base URL for the running WolfeDen server."""
-    host = str(_SERVER_HOST or "127.0.0.1").strip()
+    if _PROXY_MANAGED and _PUBLIC_PORT > 0:
+        host = str(_PUBLIC_HOST or "127.0.0.1").strip()
+        port = int(_PUBLIC_PORT)
+    else:
+        host = str(_SERVER_HOST or "127.0.0.1").strip()
+        try:
+            port = int(_SERVER_PORT or 4100)
+        except (TypeError, ValueError):
+            port = 4100
     if host in ("", "0.0.0.0", "::", "[::]"):
         host = "127.0.0.1"
     if ":" in host and not host.startswith("["):
         host = "[%s]" % host
-    try:
-        port = int(_SERVER_PORT or 4100)
-    except (TypeError, ValueError):
-        port = 4100
     if port <= 0:
         port = 4100
     return "http://%s:%d" % (host, port)
@@ -17118,10 +18800,11 @@ def _thread_env(
 ):
     """Child-process environment that tells the agent which WolfeDen thread and server it is running in.
 
-    Human/owner credentials are always stripped, and credential-less Pup tiers are
-    additionally scrubbed of host vendor/cloud credentials (see ``providers``).
+    Proxy control vars and human/owner credentials are always stripped, and
+    credential-less Pup tiers are additionally scrubbed of host vendor/cloud
+    credentials (see ``providers``).
     """
-    env = dict(os.environ)
+    env = _strip_proxy_env(dict(os.environ))
     tid = _validate_thread_id(str(thread_id or ""))
     resolved_pid = str(project_id or "").strip()
     resolved_tier = str(tier or "").strip().lower()
@@ -17199,10 +18882,11 @@ def _thread_env(
         else:
             env.pop("WOLFEDEN_PROJECT_ID", None)
     env["WOLFEDEN_URL"] = _current_wolfeden_url()
+    env = _strip_proxy_env(env)
     env = _providers.strip_human_only_env(env)
     should_sandbox = (
         _providers.is_pup_sandbox_role(resolved_tier)
-        and not (tid.startswith("claude:") and not resolved_tier)
+        and not ((tid or "").startswith("claude:") and not resolved_tier)
     )
     if should_sandbox:
         env = _providers.scrub_pup_env(
@@ -18604,7 +20288,7 @@ class _WarmWorker:
                         pass
             self._cleanup_settings_override()
 
-    def send_turn(self, prompt_text, display_text=None, clear_pending_compaction=False, sender="user", sender_meta=None):
+    def send_turn(self, prompt_text, display_text=None, clear_pending_compaction=False, sender="user", sender_meta=None, decision_meta=None):
         with self._lock:
             if not self.is_alive():
                 raise OSError("warm worker process exited")
@@ -18624,6 +20308,9 @@ class _WarmWorker:
                 clean_sm = _sanitize_sender_meta(sender_meta)
                 if clean_sm:
                     ev_payload["sender_meta"] = clean_sm
+                clean_dm = _sanitize_decision_meta(decision_meta)
+                if clean_dm:
+                    ev_payload["decision_meta"] = clean_dm
                 self._append_harness_line(json.dumps(ev_payload, ensure_ascii=False))
                 meta_upd = {
                     "status": "running",
@@ -18750,7 +20437,7 @@ class _WarmSessionPool:
                      model="", effort="", permission_mode="acceptEdits",
                      run_id="", label="", new_session=False, display_text=None,
                      auto_close_after_turn=False, clear_pending_compaction=False, sender="user",
-                     sender_meta=None, basalt_slot_lease=None):
+                     sender_meta=None, basalt_slot_lease=None, decision_meta=None):
         self._ensure_reaper()
         eff_add_dirs = tuple(_permissions.get_effective_additional_dirs(cwd=cwd))
         eff_fp = _permissions.get_permissions_fingerprint(cwd=cwd)
@@ -18813,6 +20500,9 @@ class _WarmSessionPool:
                 clean_sm = _sanitize_sender_meta(sender_meta)
                 if clean_sm:
                     send_kw["sender_meta"] = clean_sm
+                clean_dm = _sanitize_decision_meta(decision_meta)
+                if clean_dm:
+                    send_kw["decision_meta"] = clean_dm
                 worker.send_turn(prompt_text, **send_kw)
             except Exception:
                 with self._lock:
@@ -18852,6 +20542,7 @@ class _WarmSessionPool:
 
 _WARM_POOL = _WarmSessionPool()
 atexit.register(_WARM_POOL.shutdown_all)
+atexit.register(_agy_reaper.reap_tracked_agy_procs)
 
 
 def _draft_handoff_brief(source, key):
@@ -19309,7 +21000,7 @@ def _should_notify_parent(child_meta, parent_meta, *, cfg=None):
     if _is_parent_archived(parent_meta, cfg=cfg):
         return False, "parent_archived"
     parent_role = str(parent_meta.get("role") or "").strip().lower()
-    if parent_role != "alpha" and opt is not True:
+    if parent_role not in ("alpha", "den_lead") and opt is not True:
         return False, "parent_not_alpha"
     return True, "ok"
 
@@ -19489,7 +21180,11 @@ def _deliver_parent_callback_to_thread(parent_id, message_text, *, sender="beta_
         permission_mode = str(meta.get("permission_mode") or "acceptEdits")
         effective_mode = permission_mode if permission_mode in ALLOWED_PERMISSION_MODES else "acceptEdits"
         routing_policy = _providers.sanitize_routing_policy((cfg or {}).get("routing_policy"))
-        route = _providers.resolve_execution_route(model, routing_policy=routing_policy)
+        route = (
+            _providers.resolve_execution_route(model, routing_policy=routing_policy, effort=effort)
+            if effort
+            else _providers.resolve_execution_route(model, routing_policy=routing_policy)
+        )
         eff_model = route.get("effective_model") or model
         session_id = meta.get("session_id")
         use_new_sid = not (session_id and _providers.is_valid_uuid(session_id))
@@ -19973,7 +21668,7 @@ def _scan_child_completions_and_drain_once():
 
 def _parent_wake_watcher_loop():
     """Background poll: catch children whose process died without writing a terminal status."""
-    while not _SHUTDOWN_EVENT.wait(_PARENT_WAKE_POLL_INTERVAL_SECONDS):
+    while not (_LOOPS_STOP_EVENT.wait(_PARENT_WAKE_POLL_INTERVAL_SECONDS) or _SHUTDOWN_EVENT.is_set()):
         try:
             _scan_child_completions_and_drain_once()
         except Exception:
@@ -19983,11 +21678,13 @@ def _parent_wake_watcher_loop():
 def _start_parent_wake_watcher_thread():
     """Start the parent-wake watcher daemon thread once."""
     if DEMO_MODE:
-        return
+        return None
     try:
-        threading.Thread(target=_parent_wake_watcher_loop, name="wolfeden-parent-wake", daemon=True).start()
+        t = threading.Thread(target=_parent_wake_watcher_loop, name="wolfeden-parent-wake", daemon=True)
+        t.start()
+        return t
     except Exception:
-        pass
+        return None
 
 
 def _draft_council_context(cwd="", project_id="", session_ids=None, max_chars=8000, include_git=True, include_peers=True):
@@ -20344,11 +22041,16 @@ def _execute_handoff(source, key, payload, *, sessions=None):
                 cfg_updates["status_previews"] = status_previews
                 moved_preview = dict(src_preview)
             pinned_ids = _clean_id_list(cur_cfg.get("pinned_ids"))
+            favorite_ids = _clean_id_list(cur_cfg.get("favorite_ids"))
             archived_ids = _clean_archived_ids(cur_cfg.get("archived_ids"))
             prefs_changed = False
             if src_id in pinned_ids and canonical_new not in pinned_ids:
                 _append_id_capped(pinned_ids, canonical_new)
                 cfg_updates["pinned_ids"] = pinned_ids
+                prefs_changed = True
+            if src_id in favorite_ids and canonical_new not in favorite_ids:
+                _append_id_capped(favorite_ids, canonical_new)
+                cfg_updates["favorite_ids"] = favorite_ids
                 prefs_changed = True
             if archive_old:
                 if src_id not in archived_ids:
@@ -20364,6 +22066,10 @@ def _execute_handoff(source, key, payload, *, sessions=None):
                     pinned_ids = [x for x in pinned_ids if x != src_id]
                     cfg_updates["pinned_ids"] = pinned_ids
                     prefs_changed = True
+                if src_id in favorite_ids:
+                    favorite_ids = [x for x in favorite_ids if x != src_id]
+                    cfg_updates["favorite_ids"] = favorite_ids
+                    prefs_changed = True
             if prefs_changed:
                 prefs_ver = _next_prefs_version(cur_cfg)
                 cfg_updates["prefs_version"] = prefs_ver
@@ -20373,6 +22079,7 @@ def _execute_handoff(source, key, payload, *, sessions=None):
                     prefs_snapshot = {
                         "archived_ids": archived_ids,
                         "pinned_ids": pinned_ids,
+                        "favorite_ids": favorite_ids,
                         "prefs_version": prefs_ver,
                     }
     except OSError:
@@ -20782,12 +22489,116 @@ def _redact_log_secrets(text):
 class WolfeDenHandler(BaseHTTPRequestHandler):
     server_version = "WolfeDen/1.0"
 
+    def _begin_request_timing(self):
+        self._req_start_mono = time.perf_counter()
+        self._req_status = None
+        self._req_is_sse = False
+        self._req_duration_ms = None
+        self._req_counted_inflight = False
+
+    def _begin_inflight_http(self):
+        global _INFLIGHT_HTTP_COUNT
+        if getattr(self, "_req_counted_inflight", False):
+            return
+        with _INFLIGHT_HTTP_LOCK:
+            _INFLIGHT_HTTP_COUNT += 1
+        self._req_counted_inflight = True
+
+    def _end_inflight_http(self):
+        global _INFLIGHT_HTTP_COUNT
+        if not getattr(self, "_req_counted_inflight", False):
+            return
+        self._req_counted_inflight = False
+        with _INFLIGHT_HTTP_COND:
+            _INFLIGHT_HTTP_COUNT = max(0, _INFLIGHT_HTTP_COUNT - 1)
+            if _INFLIGHT_HTTP_COUNT == 0:
+                _INFLIGHT_HTTP_COND.notify_all()
+
+    def _current_request_duration_ms(self):
+        start = getattr(self, "_req_start_mono", None)
+        if start is None:
+            return 0.0
+        return max(0.0, (time.perf_counter() - start) * 1000.0)
+
+    def _maybe_send_server_timing_header(self, extra_headers=None):
+        try:
+            raw_path = getattr(self, "path", "") or ""
+            if not _perf_metrics.is_api_path(raw_path):
+                return
+            for hdr_key in (extra_headers or {}):
+                if str(hdr_key).strip().lower() == "server-timing":
+                    return
+            dur_ms = self._current_request_duration_ms()
+            self._req_duration_ms = dur_ms
+            self.send_header("Server-Timing", _perf_metrics.format_server_timing(dur_ms))
+        except Exception:
+            pass
+
+    def _finish_request_timing(self, method):
+        try:
+            raw_path = getattr(self, "path", "") or ""
+            if not _perf_metrics.is_api_path(raw_path):
+                return
+            elapsed_ms = self._current_request_duration_ms()
+            hdr_ms = getattr(self, "_req_duration_ms", None)
+            dur_ms = max(elapsed_ms, hdr_ms) if hdr_ms is not None else elapsed_ms
+            status = getattr(self, "_req_status", None) or 0
+            is_sse = bool(getattr(self, "_req_is_sse", False))
+            rec = _perf_metrics.record_request(
+                method,
+                raw_path,
+                dur_ms,
+                status=status,
+                is_sse=is_sse,
+            )
+            if rec.get("is_slow_warn"):
+                _perf_metrics.log_slow_route(rec)
+        except Exception:
+            pass
+
+    def _send_sse_capacity_exceeded(self, retry_after_s=5):
+        retry_s = max(1, int(retry_after_s))
+        self._json(
+            503,
+            {
+                "ok": False,
+                "error": "too many concurrent event streams",
+                "retry_after": retry_s,
+            },
+            extra_headers={
+                "Retry-After": str(retry_s),
+                "Cache-Control": "no-store",
+            },
+        )
+
+    def _enter_sse_connection(self):
+        """Reserve an SSE slot (if bounded server), disable socket timeout, and mark SSE."""
+        acquire = getattr(self.server, "acquire_sse_slot", None)
+        if callable(acquire) and not acquire():
+            return False
+        self._req_is_sse = True
+        self._req_status = 200
+        self.close_connection = True
+        self._end_inflight_http()
+        try:
+            if getattr(self, "connection", None) is not None:
+                self.connection.settimeout(None)
+        except OSError:
+            pass
+        return True
+
+    def _leave_sse_connection(self):
+        release = getattr(self.server, "release_sse_slot", None)
+        if callable(release):
+            release()
+
     def log_message(self, fmt, *args):
         ts = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime())
         msg = _redact_log_secrets(fmt % args)
         sys.stderr.write("[%s] %s - %s\n" % (ts, self.address_string(), msg))
 
     def _send(self, status, body, content_type="application/json; charset=utf-8", cache_control="no-store", extra_headers=None):
+        self._req_status = status
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
@@ -20795,6 +22606,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         for hdr_key, hdr_val in (extra_headers or {}).items():
             self.send_header(str(hdr_key), str(hdr_val))
+        self._maybe_send_server_timing_header(extra_headers)
         self.end_headers()
         try:
             self.wfile.write(body)
@@ -20806,10 +22618,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
 
     def _send_not_modified(self, etag, cache_control="no-cache"):
         """Send HTTP 304 with the validating ETag and no body."""
+        self._req_status = 304
         self.send_response(304)
         self.send_header("ETag", str(etag))
         self.send_header("Cache-Control", cache_control)
         self.send_header("X-Content-Type-Options", "nosniff")
+        self._maybe_send_server_timing_header()
         self.end_headers()
 
     def _read_json_body(self, max_bytes=1_000_000):
@@ -20933,6 +22747,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         return scope, is_agent
 
     def _lan_hub_bound_host(self):
+        if _PROXY_MANAGED:
+            hdrs = getattr(self, "headers", None)
+            hdr_host = str(hdrs.get("X-WolfeDen-Public-Host") or "").strip() if hdrs is not None else ""
+            if hdr_host:
+                return hdr_host
+            return str(_PUBLIC_HOST or "127.0.0.1")
         if _lan_hub.is_non_loopback_bind_host(_SERVER_HOST):
             return str(_SERVER_HOST)
         srv = getattr(self, "server", None)
@@ -20942,6 +22762,17 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         return str(_SERVER_HOST or "127.0.0.1")
 
     def _lan_hub_bound_port(self):
+        if _PROXY_MANAGED:
+            hdrs = getattr(self, "headers", None)
+            raw_port = str(hdrs.get("X-WolfeDen-Public-Port") or "").strip() if hdrs is not None else ""
+            if raw_port:
+                try:
+                    p = int(raw_port)
+                    if p > 0:
+                        return p
+                except (TypeError, ValueError):
+                    pass
+            return int(_PUBLIC_PORT or 4100)
         srv = getattr(self, "server", None)
         addr = getattr(srv, "server_address", None)
         if isinstance(addr, (tuple, list)) and len(addr) >= 2 and addr[1]:
@@ -20952,6 +22783,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         return int(_SERVER_PORT or 4100)
 
     def _lan_hub_remote_addr(self):
+        if _PROXY_MANAGED:
+            hdrs = getattr(self, "headers", None)
+            if hdrs is None:
+                return ""
+            return str(hdrs.get("X-WolfeDen-Client-IP") or "").strip()
         ca = getattr(self, "client_address", None)
         if isinstance(ca, (tuple, list)) and len(ca) >= 1 and ca[0]:
             return str(ca[0])
@@ -20971,6 +22807,160 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return True
         caller = self._require_authenticated_caller(drain_body=True)
         return caller is not None
+
+    def _handle_internal_request(self, method, path):
+        """Serve proxy-authenticated /_internal/* lifecycle endpoints."""
+        if path == "/_internal/ready":
+            if method != "GET":
+                self._json(405, {"ok": False, "error": "method_not_allowed"})
+                return
+            role = _get_backend_role()
+            with _INFLIGHT_HTTP_LOCK:
+                inflight = _INFLIGHT_HTTP_COUNT
+            self._json(200, {
+                "ok": True,
+                "role": role,
+                "ready": role in ("standby", "active"),
+                "pid": os.getpid(),
+                "port": _SERVER_PORT,
+                "boot_sha": _current_boot_sha(),
+                "started_at": _SERVER_STARTED_AT,
+                "inflight_http": inflight,
+            })
+            return
+
+        if method != "POST":
+            self._json(405, {"ok": False, "error": "method_not_allowed"})
+            return
+
+        if path == "/_internal/promote":
+            self._drain_unread_body()
+            status, body = _promote_backend()
+            self._json(status, body)
+            return
+
+        if path == "/_internal/quiesce":
+            payload = {}
+            try:
+                raw_len = int(self.headers.get("Content-Length") or 0)
+            except (TypeError, ValueError):
+                raw_len = 0
+            if raw_len > 0:
+                try:
+                    payload = self._read_json_body()
+                except (ValueError, UnicodeDecodeError):
+                    self._json(400, {"ok": False, "error": "invalid_json"})
+                    return
+            try:
+                drain_timeout_s = float(payload.get("drain_timeout_s", 5.0))
+            except (TypeError, ValueError):
+                drain_timeout_s = 5.0
+            drain_timeout_s = max(0.0, min(120.0, drain_timeout_s))
+            overall_deadline = time.monotonic() + drain_timeout_s
+            _set_backend_role("quiescing")
+            # Cap background-service quiesce within the overall drain deadline
+            # (with at least 2.0s when drain_timeout_s >= 2.0) so quiesce never
+            # exceeds the proxy's request timeout budget.
+            svc_budget = min(4.0, drain_timeout_s) if drain_timeout_s > 0 else 0.0
+            loops_stopped = _quiesce_background_services(join_timeout_s=svc_budget)
+            try:
+                _WARM_POOL.shutdown_all()
+            except Exception:
+                pass
+            if _BG_TASKS is not None:
+                try:
+                    _BG_TASKS.shutdown_all()
+                except Exception:
+                    pass
+            with _INFLIGHT_HTTP_COND:
+                while _INFLIGHT_HTTP_COUNT > 0:
+                    remaining_wait = overall_deadline - time.monotonic()
+                    if remaining_wait <= 0:
+                        break
+                    _INFLIGHT_HTTP_COND.wait(timeout=remaining_wait)
+                remaining_inflight = _INFLIGHT_HTTP_COUNT
+            self._json(200, {
+                "ok": True,
+                "quiesced": True,
+                "loops_stopped": bool(loops_stopped),
+                "inflight_remaining": remaining_inflight,
+            })
+            return
+
+        if path == "/_internal/unquiesce":
+            self._drain_unread_body()
+            with _BACKEND_ROLE_LOCK:
+                role = _BACKEND_ROLE
+                if role != "quiescing":
+                    self._json(409, {"ok": False, "error": "not_quiescing", "role": role})
+                    return
+                _set_backend_role("active")
+            _activate_background_services(init_cfg=_read_wolfeden_config(), is_unquiesce=True)
+            _rollback_proxy_restart_state()
+            self._json(200, {"ok": True, "role": "active", "unquiesced": True})
+            return
+
+        if path == "/_internal/reload-failed":
+            self._drain_unread_body()
+            _rollback_proxy_restart_state()
+            self._json(200, {"ok": True, "rolled_back": True})
+            return
+
+        if path == "/_internal/shutdown":
+            self._drain_unread_body()
+            _set_backend_role("shutting_down")
+            _LOOPS_STOP_EVENT.set()
+            _SHUTDOWN_EVENT.set()
+            try:
+                _SIDEBAR_SSE_HUB.publish("backend_cutover", {"reason": "proxy_cutover"})
+            except Exception:
+                pass
+            _SIDEBAR_SSE_HUB.shutdown()
+            self._json(200, {"ok": True, "shutting_down": True})
+            srv_obj = _ACTIVE_SERVER
+            if srv_obj is not None:
+                def _stop_srv():
+                    time.sleep(0.05)
+                    try:
+                        srv_obj.shutdown()
+                    except Exception:
+                        pass
+                threading.Thread(target=_stop_srv, name="wolfeden-proxy-shutdown", daemon=True).start()
+            return
+
+        self._drain_unread_body()
+        self._json(404, {"ok": False, "error": "not_found"})
+
+    def _enforce_proxy_and_role_gate(self, method):
+        """Enforce proxy token auth, /_internal/* routing, role gate, and in-flight tracking."""
+        path, _parts, _query = self._route()
+        if path.startswith("/_internal/"):
+            if not (_PROXY_MANAGED or bool(_PROXY_TOKEN)) or not _verify_proxy_token(getattr(self, "headers", None)):
+                if method in ("POST", "PATCH", "PUT", "DELETE"):
+                    self._drain_unread_body()
+                self._json(403, {"ok": False, "error": "proxy_auth_required"})
+                return False
+            self._handle_internal_request(method, path)
+            return False
+        if _PROXY_MANAGED and not _verify_proxy_token(getattr(self, "headers", None)):
+            if method in ("POST", "PATCH", "PUT", "DELETE"):
+                self._drain_unread_body()
+            self._json(403, {"ok": False, "error": "proxy_auth_required"})
+            return False
+        if method == "GET" and path == "/api/health":
+            return True
+        role = _get_backend_role()
+        if role != "active":
+            if method in ("POST", "PATCH", "PUT", "DELETE"):
+                self._drain_unread_body()
+            self._json(
+                503,
+                {"ok": False, "error": "backend_" + role, "role": role},
+                extra_headers={"X-WolfeDen-Role": role},
+            )
+            return False
+        self._begin_inflight_http()
+        return True
 
     def _enforce_lan_hub_auth(self, method):
         path, _parts, _query = self._route()
@@ -21008,7 +22998,10 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         return False
 
     def do_GET(self):
+        self._begin_request_timing()
         try:
+            if not self._enforce_proxy_and_role_gate("GET"):
+                return
             if not self._enforce_lan_hub_auth("GET"):
                 return
             self._handle_get()
@@ -21020,15 +23013,55 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(500, {"error": "internal error"})
             except Exception:
                 pass
+        finally:
+            self._end_inflight_http()
+            self._finish_request_timing("GET")
+
+    def _can_read_health_metrics(self):
+        """Authorize ?metrics=1 on /api/health for loopback or authenticated LAN/tunnel callers."""
+        remote_addr = self._lan_hub_remote_addr()
+        headers = getattr(self, "headers", None)
+        cfg = _read_wolfeden_config()
+        xff = str(headers.get("X-Forwarded-For") or "").strip() if headers is not None else ""
+        if xff:
+            first_hop = xff.split(",", 1)[0].strip()
+            if first_hop and not _lan_hub.is_loopback_address(first_hop):
+                active_token, _ = _lan_hub.ensure_lan_token(cfg=cfg)
+                bearer = _lan_hub.extract_bearer_token(headers)
+                if bearer and _lan_hub.verify_pairing_token(bearer, active_token):
+                    return True
+                cookie_val = _lan_hub.extract_cookie_value(headers)
+                if cookie_val and _lan_hub.verify_session_cookie(cookie_val, active_token):
+                    return True
+                return False
+        allowed, _via = _lan_hub.is_request_authenticated(
+            remote_addr=remote_addr,
+            headers=headers,
+            cfg=cfg,
+            bound_host=self._lan_hub_bound_host(),
+        )
+        return bool(allowed)
 
     def _handle_get(self):
         path, parts, query = self._route()
         if path == "/api/health" and len(parts) == 2:
-            # Body stays {"ok": True} for existing probes; the pid/start headers
-            # let the UI notice a fresh process after a self-restart.
-            self._json(200, {"ok": True}, extra_headers={
+            # Body stays {"ok": True} for existing standalone probes; proxy-managed or
+            # non-active backends include role/pid. ?metrics=1 adds rolling telemetry.
+            role_now = _get_backend_role()
+            metrics_flag = str((query.get("metrics") or [""])[0] or "").strip().lower()
+            payload = {"ok": True}
+            if _PROXY_MANAGED or role_now != "active":
+                payload["role"] = role_now
+                payload["pid"] = os.getpid()
+            if metrics_flag in ("1", "true", "yes") and self._can_read_health_metrics():
+                payload["metrics"] = _perf_metrics.get_metrics_snapshot()
+                pool_stats_fn = getattr(self.server, "pool_stats", None)
+                if callable(pool_stats_fn):
+                    payload["server"] = pool_stats_fn()
+            self._json(200, payload, extra_headers={
                 "X-WolfeDen-Pid": str(os.getpid()),
                 "X-WolfeDen-Started-At": _SERVER_STARTED_AT,
+                "X-WolfeDen-Role": role_now,
             })
             return
         if path == "/pair" and len(parts) == 1:
@@ -21165,6 +23198,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
         if _task_ledger.handle_get_commitments(self, path, parts, query, srv=sys.modules[__name__]):
             return
+        if _task_recovery.handle_get_task_recovery(self, path, parts, query, srv=sys.modules[__name__]):
+            return
         if DEMO_MODE:
             if path == "/api/providers" and len(parts) == 2:
                 self._json(200, {
@@ -21204,6 +23239,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     "server_restart_mode": DEFAULT_SERVER_RESTART_MODE,
                     **_pulse.normalize_pulse_config({}),
                     "pinned_ids": ["claude:demo-wolfe-main"],
+                    "favorite_ids": ["claude:demo-wolfe-main"],
                     "archived_ids": [],
                     "prefs_version": 0,
                     "custom_titles": {},
@@ -21211,6 +23247,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     "auto_archive_pups": True,
                     "mirror_antigravity_desktop": False,
                     "auto_archive_councils": False,
+                    "auto_decide_cards": True,
+                    "auto_decide_timeout_sec": DEFAULT_AUTO_DECIDE_TIMEOUT_SEC,
                     "warm_sessions_enabled": True,
                     "warm_session_ttl_minutes": 20,
                     "warm_pool_count": 1,
@@ -21294,7 +23332,14 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/usage/scaling" and len(parts) == 3:
                 q_window = str(query.get("window", ["7d"])[0] or "7d").strip()
-                self._json(200, _scaling_telemetry.build_demo_scaling_report(window=q_window))
+                q_limit_raw = str(query.get("limit", [""])[0] or "").strip()
+                self._json(
+                    200,
+                    _scaling_telemetry.build_demo_scaling_report(
+                        window=q_window,
+                        timeline_limit=q_limit_raw or _scaling_telemetry.DEFAULT_TIMELINE_LIMIT,
+                    ),
+                )
                 return
             if path == "/api/spend-guard" and len(parts) == 2:
                 self._json(200, {
@@ -21862,58 +23907,33 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._send(200, body_bytes, cache_control="no-cache", extra_headers={"ETag": etag})
             return
         if path == "/api/usage" and len(parts) == 2:
-            window = query.get("window", ["7d"])[0]
-            report = _compute_usage_report(window)
-            # Attach a concise spend-guard summary and multi-device quota calibration
-            # diagnostics. Never call _compute_spend_guard inside _compute_usage_report
-            # itself: the guard computes usage reports, so nesting them would recurse.
-            try:
-                if isinstance(report, dict):
-                    sg_full = _compute_spend_guard_stale()
-                    report["spend_guard"] = _summarize_spend_guard_for_usage(sg_full)
-                    cu_map = sg_full.get("cloud_usage") if isinstance(sg_full, dict) else {}
-                    if isinstance(cu_map, dict):
-                        report["cloud_usage"] = cu_map
-                        od_sum = _quota_cal.summarize_other_device_usage(cu_map)
-                        report["other_device_share_pct"] = od_sum["other_device_share_pct"]
-                        report["other_device_note"] = od_sum["other_device_note"]
-                        report["other_device_platform"] = od_sum["other_device_platform"]
-                        report["other_device_by_platform"] = od_sum["other_device_by_platform"]
-                        pqs = report.get("provider_quotas")
-                        if isinstance(pqs, dict):
-                            enriched_pqs = {}
-                            for pk, pv in pqs.items():
-                                if isinstance(pv, dict):
-                                    pv_copy = dict(pv)
-                                    c_row = cu_map.get(pk) if isinstance(cu_map.get(pk), dict) else {}
-                                    if c_row:
-                                        pv_copy["other_device_share_pct"] = c_row.get("other_device_share_pct", 0.0)
-                                        pv_copy["other_device_pct_points"] = c_row.get("other_device_pct_points", 0.0)
-                                        pv_copy["other_device_note"] = c_row.get("other_device_note", "")
-                                        pv_copy["burn_rate_pct_per_day"] = c_row.get("burn_rate_pct_per_day")
-                                        pv_copy["burn_rate_source"] = c_row.get("burn_rate_source")
-                                    enriched_pqs[pk] = pv_copy
-                                else:
-                                    enriched_pqs[pk] = pv
-                            report["provider_quotas"] = enriched_pqs
-            except Exception:
-                pass
-            # Attach a concise per-Pack analytics summary (wp-5vu). Failures here
-            # must never break the usage report.
-            try:
-                if isinstance(report, dict):
-                    report["pack_analytics_summary"] = _summarize_pack_analytics_for_usage(
-                        _compute_pack_usage_analytics(window=window, provider_quotas=report.get("provider_quotas"))
-                    )
-            except Exception:
-                pass
+            raw_window = str(query.get("window", [""])[0] or "").strip()
+            raw_days = str(query.get("days", [""])[0] or "").strip()
+            raw_scope = str(query.get("scope", [""])[0] or "").strip()
+            raw_pid = str(query.get("project_id", [""])[0] or "").strip()
+            wants_force = str(query.get("force", ["0"])[0] or "").strip().lower() in ("1", "true", "yes", "on")
+            report = _get_usage_report_cached(
+                window=raw_window or ("7d" if not raw_days else ""),
+                days=raw_days,
+                scope=raw_scope,
+                project_id=raw_pid,
+                force=wants_force,
+            )
             self._json(200, report)
             return
         if path == "/api/usage/packs" and len(parts) == 3:
             q_window = str(query.get("window", ["7d"])[0] or "7d").strip()
             q_pid = str(query.get("project_id", [""])[0] or "").strip()
+            wants_force = str(query.get("force", ["0"])[0] or "").strip().lower() in ("1", "true", "yes", "on")
             try:
-                self._json(200, _compute_pack_usage_analytics(window=q_window, project_id=q_pid or None))
+                self._json(
+                    200,
+                    _get_pack_usage_analytics_cached(
+                        window=q_window,
+                        project_id=q_pid or None,
+                        force=wants_force,
+                    ),
+                )
             except Exception as exc:
                 self.log_message("GET /api/usage/packs failed: %r", exc)
                 try:
@@ -21923,14 +23943,13 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/usage/scaling" and len(parts) == 3:
             q_window = str(query.get("window", ["7d"])[0] or "7d").strip()
+            q_limit_raw = str(query.get("limit", [""])[0] or "").strip()
             wants_force = str(query.get("force", ["0"])[0] or "").strip().lower() in ("1", "true", "yes", "on")
             try:
-                sessions = _list_sessions_for_janitor(max_age_s=15.0)
-                payload = _scaling_telemetry.build_scaling_report(
+                payload = _get_scaling_report_cached(
                     window=q_window,
-                    runs_dirs=_all_runs_dirs(),
-                    sessions=sessions,
-                    force_poll=wants_force,
+                    limit=q_limit_raw or None,
+                    force=wants_force,
                 )
                 self._json(200, payload)
             except Exception as exc:
@@ -22072,6 +24091,36 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 "presets": _scheduler.SCHEDULE_PRESETS,
             })
             return
+        if len(parts) == 4 and parts[:2] == ["api", "schedules"] and parts[3] == "runs":
+            try:
+                sid_q = urllib.parse.unquote(parts[2])
+                data = _get_cron_scheduler().list_schedule_runs(sid_q)
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            except LookupError as exc:
+                self._json(404, {"error": str(exc)})
+                return
+            self._json(200, {"ok": True, **data})
+            return
+        if len(parts) == 5 and parts[:2] == ["api", "schedules"] and parts[3] == "runs":
+            try:
+                sid_q = urllib.parse.unquote(parts[2])
+                rid_q = urllib.parse.unquote(parts[4])
+                detail = _get_cron_scheduler().get_run_detail(sid_q, rid_q)
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            except LookupError as exc:
+                self._json(404, {"error": str(exc)})
+                return
+            self._json(200, {
+                "ok": True,
+                "schedule_id": detail.get("schedule_id", sid_q),
+                "run_id": detail.get("run_id", rid_q),
+                "run": detail,
+            })
+            return
         if path == "/api/janitor/status" and len(parts) == 3:
             try:
                 audit_limit = max(1, min(int(query.get("limit", ["20"])[0] or 20), 100))
@@ -22084,7 +24133,15 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if path == "/api/fleet/snapshot" and len(parts) == 3:
             # Pure read-only: works in demo mode, no disk writes.
             project_id = query.get("project_id", [""])[0].strip() or None
-            self._json(200, _get_fleet_planner().get_snapshot(project_id=project_id, demo_mode=DEMO_MODE))
+            wants_force = str(query.get("force", ["0"])[0] or "").strip().lower() in ("1", "true", "yes", "on")
+            self._json(
+                200,
+                _get_fleet_planner().get_snapshot(
+                    project_id=project_id,
+                    demo_mode=DEMO_MODE,
+                    force=wants_force,
+                ),
+            )
             return
         if path == "/api/fleet/pace" and len(parts) == 3:
             # Pure read-only: works in demo mode, no disk writes.
@@ -22122,6 +24179,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 except ValueError:
                     self._json(400, {"error": "%s must be an integer" % key})
                     return
+            # Deprecated (wp-e3l.27): still validated as a boolean for backwards
+            # compatibility with legacy callers, then ignored by build_fleet_quote().
             off_raw = query.get("off_peak_eligible", [""])[0].strip().lower()
             if off_raw:
                 if off_raw in ("1", "true", "yes"):
@@ -22156,6 +24215,21 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     self._json(400, {"error": "limit must be an integer between 1 and 200"})
                     return
             self._json(200, _get_fleet_planner().get_audit(limit=limit, demo_mode=DEMO_MODE))
+            return
+        if path == "/api/fleet/engine-mode" and len(parts) == 3:
+            # Read-only engine mode & swap state snapshot: works in demo mode, zero disk writes.
+            probe_raw = query.get("probe", ["1"])[0].strip().lower()
+            probe_live = probe_raw not in ("0", "false", "no", "off")
+            pol = _get_fleet_planner().get_policy(demo_mode=DEMO_MODE).get("policy") or {}
+            allow_den = bool(pol.get("allow_den_lead_engine_switch", False))
+            self._json(
+                200,
+                _get_engine_swap_orchestrator().get_status(
+                    probe_live=probe_live,
+                    allow_den_lead_engine_switch=allow_den,
+                    demo_mode=DEMO_MODE,
+                ),
+            )
             return
         if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "checkpoints":
             try:
@@ -22238,6 +24312,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 return
             self._json(200, {"ok": True, **_beads_store.detect_beads_cli()})
             return
+        if path == "/api/beads/batch" and len(parts) == 3:
+            self._handle_get_beads_batch(query)
+            return
+        if _saved_views.handle_get_views(self, path, parts, query, srv=sys.modules[__name__]):
+            return
         if path == "/api/beads" and len(parts) == 2:
             ctx = self._resolve_beads_context(
                 query.get("project_id", [""])[0],
@@ -22281,14 +24360,18 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 beads_list = res.get("beads") or []
                 history_beads = None
                 fleet_ctx = None
+                shared_t_store = None
+                shared_sessions = None
+                shared_pr_states = None
                 if enriched or pack_id:
                     epic_titles = None
                     is_filtered_list = bool(ready_only or status or assignee or label)
                     if is_filtered_list:
                         # A filtered subset can drop parent epics and closed
                         # cycle-time history needed for rolling 60d p35 ETAs.
+                        # Uses the unified full-list SWR cache key (no limit=500 mismatch).
                         try:
-                            all_res = client.list_beads(ctx["project_cwd"], limit=500)
+                            all_res = client.list_beads(ctx["project_cwd"])
                         except Exception:
                             all_res = None
                         if isinstance(all_res, dict) and all_res.get("ok"):
@@ -22314,6 +24397,21 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         fleet_ctx = _get_fleet_planner().get_eta_context(demo_mode=DEMO_MODE)
                     except Exception:
                         fleet_ctx = None
+                    if ctx["project_id"]:
+                        try:
+                            shared_t_store = _beads_store.TaskLinkStore(
+                                ctx["project_id"], state_dir=_projects._resolve_projects_dir()
+                            )
+                        except Exception:
+                            shared_t_store = None
+                        try:
+                            shared_sessions = _list_sessions_readonly()
+                        except Exception:
+                            shared_sessions = []
+                        try:
+                            shared_pr_states = _get_pr_monitor().list_bindings()
+                        except Exception:
+                            shared_pr_states = []
                     beads_list = self._enrich_beads(
                         beads_list,
                         ctx["project_id"],
@@ -22321,6 +24419,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         history_beads=history_beads,
                         what_if_betas=what_if_betas,
                         fleet_ctx=fleet_ctx,
+                        sessions=shared_sessions,
+                        pr_states=shared_pr_states,
+                        link_store=shared_t_store,
                     )
                 elif epic_id or initiative:
                     # Resolve epic/parent chains and initiative labels so the
@@ -22333,24 +24434,32 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 res_extra = {"beads": beads_list, "count": len(beads_list)}
                 if enriched:
                     link_map = {}
-                    sessions_for_summary = []
-                    pr_states_for_summary = []
+                    sessions_for_summary = shared_sessions if shared_sessions is not None else []
+                    pr_states_for_summary = shared_pr_states if shared_pr_states is not None else []
                     if ctx["project_id"]:
-                        try:
-                            t_store = _beads_store.TaskLinkStore(
-                                ctx["project_id"], state_dir=_projects._resolve_projects_dir()
-                            )
-                            link_map = t_store.get_links()
-                        except Exception:
-                            link_map = {}
-                        try:
-                            sessions_for_summary = _list_sessions()
-                        except Exception:
-                            sessions_for_summary = []
-                        try:
-                            pr_states_for_summary = _get_pr_monitor().list_bindings()
-                        except Exception:
-                            pr_states_for_summary = []
+                        if shared_t_store is not None:
+                            try:
+                                link_map = shared_t_store.get_links()
+                            except Exception:
+                                link_map = {}
+                        else:
+                            try:
+                                t_store = _beads_store.TaskLinkStore(
+                                    ctx["project_id"], state_dir=_projects._resolve_projects_dir()
+                                )
+                                link_map = t_store.get_links()
+                            except Exception:
+                                link_map = {}
+                        if shared_sessions is None:
+                            try:
+                                sessions_for_summary = _list_sessions_readonly()
+                            except Exception:
+                                sessions_for_summary = []
+                        if shared_pr_states is None:
+                            try:
+                                pr_states_for_summary = _get_pr_monitor().list_bindings()
+                            except Exception:
+                                pr_states_for_summary = []
                     res_extra["timeline_summary"] = _beads_store.build_timeline_summary(
                         beads_list,
                         all_beads=history_beads,
@@ -22377,7 +24486,10 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             if ctx is None:
                 return
             snap = _beads_store.build_cockpit_snapshot(
-                ctx["project"], srv=sys.modules[__name__], state_dir=_projects._resolve_projects_dir()
+                ctx["project"],
+                srv=sys.modules[__name__],
+                state_dir=_projects._resolve_projects_dir(),
+                timeout=_beads_store.COCKPIT_BD_TIMEOUT_SEC,
             )
             self._json(200, snap)
             return
@@ -22580,29 +24692,51 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             cursor = max(0, int(after_raw))
         except (TypeError, ValueError):
             cursor = 0
+        hdrs = getattr(self, "headers", None)
+        last_event_id_raw = str(hdrs.get("Last-Event-ID") or "").strip() if hdrs is not None else ""
+        if last_event_id_raw:
+            try:
+                lei = int(last_event_id_raw)
+                if lei >= 0 and lei > cursor:
+                    cursor = lei
+            except (TypeError, ValueError):
+                pass
         try:
             meta, items, total = _session_items(source, key, cursor)
         except LookupError:
             self._json(404, {"error": "session not found"})
             return
 
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Connection", "keep-alive")
-        self.send_header("X-Accel-Buffering", "no")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.end_headers()
-
-        def write_bytes(chunk):
-            self.wfile.write(chunk)
-            self.wfile.flush()
-
-        def send_frame(ev_name, payload):
-            frame = ("event: %s\ndata: %s\n\n" % (ev_name, json.dumps(payload, ensure_ascii=False))).encode("utf-8")
-            write_bytes(frame)
+        if not self._enter_sse_connection():
+            self._send_sse_capacity_exceeded()
+            return
 
         try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "keep-alive")
+            self.send_header("X-Accel-Buffering", "no")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self._maybe_send_server_timing_header()
+            self.end_headers()
+            # BaseHTTPRequestHandler.send_header("Connection", "keep-alive") flips
+            # close_connection back to False; force True so the SSE socket closes on exit.
+            self.close_connection = True
+
+            def write_bytes(chunk):
+                self.wfile.write(chunk)
+                self.wfile.flush()
+
+            write_bytes(b"retry: 250\n\n")
+
+            def send_frame(ev_name, payload):
+                prefix = ""
+                if ev_name == "items" and isinstance(payload, dict) and payload.get("total") is not None:
+                    prefix = "id: %d\n" % int(payload["total"])
+                frame = ("%sevent: %s\ndata: %s\n\n" % (prefix, ev_name, json.dumps(payload, ensure_ascii=False))).encode("utf-8")
+                write_bytes(frame)
+
             send_frame("items", {"meta": meta, "items": items, "total": total})
             cursor = total
             prev_status = meta.get("status")
@@ -22666,23 +24800,31 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     last_ping = time.monotonic()
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             pass
+        finally:
+            self._leave_sse_connection()
 
     def _stream_events(self):
         """Lightweight global SSE stream pushing sidebar status previews and thread prefs immediately."""
-        sub_q = _SIDEBAR_SSE_HUB.subscribe()
-        if sub_q is None:
-            self._json(503, {"error": "too many concurrent event streams"})
+        if not self._enter_sse_connection():
+            self._send_sse_capacity_exceeded()
             return
+        sub_q = None
         try:
-            self.close_connection = True
+            sub_q = _SIDEBAR_SSE_HUB.subscribe()
+            if sub_q is None:
+                self._req_is_sse = False
+                self._send_sse_capacity_exceeded()
+                return
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
             self.send_header("Connection", "keep-alive")
             self.send_header("X-Accel-Buffering", "no")
             self.send_header("X-Content-Type-Options", "nosniff")
+            self._maybe_send_server_timing_header()
             self.end_headers()
-            self.wfile.write(b": connected\n\n")
+            self.close_connection = True
+            self.wfile.write(b": connected\nretry: 250\n\n")
             self.wfile.flush()
             while not _SHUTDOWN_EVENT.is_set():
                 try:
@@ -22700,22 +24842,31 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             pass
         finally:
-            _SIDEBAR_SSE_HUB.unsubscribe(sub_q)
+            if sub_q is not None:
+                _SIDEBAR_SSE_HUB.unsubscribe(sub_q)
+            self._leave_sse_connection()
 
     def _stream_task_sse(self, snapshot, initial_out, next_off, truncated, q, unsub):
         """Stream one background task's snapshot then its output as SSE until done."""
         def _frame(event_name, payload):
             return ("event: %s\ndata: %s\n\n" % (event_name, json.dumps(payload, ensure_ascii=False))).encode("utf-8")
 
+        sse_acquired = False
         try:
-            self.close_connection = True
+            if not self._enter_sse_connection():
+                self._send_sse_capacity_exceeded()
+                return
+            sse_acquired = True
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
             self.send_header("Connection", "keep-alive")
             self.send_header("X-Accel-Buffering", "no")
             self.send_header("X-Content-Type-Options", "nosniff")
+            self._maybe_send_server_timing_header()
             self.end_headers()
+            self.close_connection = True
+            self.wfile.write(b"retry: 250\n\n")
             self.wfile.write(_frame("task", {
                 "task": snapshot,
                 "output": initial_out,
@@ -22753,6 +24904,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 unsub()
             except Exception:
                 pass
+            if sse_acquired:
+                self._leave_sse_connection()
 
     def _authorize_restart_caller(self):
         """Authorize Human/CEO or authenticated Den Lead for /api/server/restart* mutations."""
@@ -22827,6 +24980,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
         prior_drain_state = _restart_drain.get_drain_state_copy()
         wrote_resume = False
+        restart_source = (
+            "den_lead"
+            if (caller["kind"] == "agent" and str(caller.get("tier") or "").strip().lower() == "den_lead")
+            else "api"
+        )
         try:
             extra_pids = payload.get("affected_project_ids")
             saved_rec = _restart_drain.save_pending_restart_resume(
@@ -22835,6 +24993,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 extra_project_ids=extra_pids if isinstance(extra_pids, list) else None,
                 reason=str(payload.get("reason") or ""),
                 force=force,
+                extra_fields={"source": restart_source},
             )
             wrote_resume = saved_rec is not None
         except Exception:
@@ -22845,19 +25004,32 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             wrote_resume=wrote_resume,
             previous_pid=os.getpid(),
         )
+        use_proxy_reload = bool(_PROXY_MANAGED and _PROXY_CTL_URL)
         try:
-            _SIDEBAR_SSE_HUB.publish("server_restarting", {
+            ev_payload = {
                 "pid": os.getpid(),
                 "active_runs_at_restart": active_ids,
                 "force": force,
                 "drain_timeout_s": drain_timeout_s,
-            })
+            }
+            if use_proxy_reload:
+                ev_payload["mode"] = "proxy_handoff"
+            _SIDEBAR_SSE_HUB.publish("server_restarting", ev_payload)
         except Exception:
             pass
         try:
-            _schedule_server_restart(
-                drain_timeout_s=drain_timeout_s, active_run_ids=active_ids, force=force
-            )
+            if use_proxy_reload:
+                _dispatch_proxy_reload(
+                    reason=str(payload.get("reason") or ""),
+                    drain_timeout_s=drain_timeout_s,
+                    active_run_ids=active_ids,
+                    force=force,
+                    source=restart_source,
+                )
+            else:
+                _schedule_server_restart(
+                    drain_timeout_s=drain_timeout_s, active_run_ids=active_ids, force=force
+                )
         except Exception:
             try:
                 _restart_drain.rollback_failed_restart(sys.modules[__name__])
@@ -22935,7 +25107,10 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         self._json(200, res)
 
     def do_POST(self):
+        self._begin_request_timing()
         try:
+            if not self._enforce_proxy_and_role_gate("POST"):
+                return
             if not self._enforce_lan_hub_auth("POST"):
                 return
             if not self._enforce_mutation_auth("POST"):
@@ -22949,9 +25124,15 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(500, {"error": "internal error"})
             except Exception:
                 pass
+        finally:
+            self._end_inflight_http()
+            self._finish_request_timing("POST")
 
     def do_PATCH(self):
+        self._begin_request_timing()
         try:
+            if not self._enforce_proxy_and_role_gate("PATCH"):
+                return
             if not self._enforce_lan_hub_auth("PATCH"):
                 return
             if not self._enforce_mutation_auth("PATCH"):
@@ -22998,6 +25179,14 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     self._json(400, {"ok": False, "error": "invalid JSON body"})
                     return
                 _task_ledger.handle_patch_commitments(self, path, parts, cmt_payload, srv=sys.modules[__name__])
+                return
+            if path == "/api/task-recovery/config" and len(parts) == 3:
+                try:
+                    tr_payload = self._read_json_body()
+                except (ValueError, UnicodeDecodeError):
+                    self._json(400, {"ok": False, "error": "invalid JSON body"})
+                    return
+                _task_recovery.handle_patch_task_recovery(self, path, parts, tr_payload, srv=sys.modules[__name__])
                 return
             if len(parts) == 3 and parts[:2] == ["api", "sessions"]:
                 caller = self._require_authenticated_caller(drain_body=True)
@@ -23170,7 +25359,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     self._json(400, {"error": "invalid JSON body"})
                     return
                 try:
-                    sched_obj = _get_cron_scheduler().update_schedule(parts[2], payload)
+                    sched_obj = _get_cron_scheduler().update_schedule(
+                        parts[2], payload, validate_cwd=not DEMO_MODE
+                    )
                 except ValueError as exc:
                     self._json(400, {"error": str(exc)})
                     return
@@ -23244,6 +25435,14 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     return
                 self._json(200, result)
                 return
+            if len(parts) == 4 and parts[:3] == ["api", "beads", "views"]:
+                try:
+                    payload = self._read_json_body()
+                except (ValueError, UnicodeDecodeError):
+                    self._json(400, {"ok": False, "error": "invalid JSON body"})
+                    return
+                if _saved_views.handle_patch_views(self, path, parts, payload, srv=sys.modules[__name__]):
+                    return
             if len(parts) == 3 and parts[:2] == ["api", "beads"]:
                 try:
                     payload = self._read_json_body()
@@ -23329,9 +25528,15 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(500, {"error": "internal error"})
             except Exception:
                 pass
+        finally:
+            self._end_inflight_http()
+            self._finish_request_timing("PATCH")
 
     def do_PUT(self):
+        self._begin_request_timing()
         try:
+            if not self._enforce_proxy_and_role_gate("PUT"):
+                return
             if not self._enforce_lan_hub_auth("PUT"):
                 return
             if not self._enforce_mutation_auth("PUT"):
@@ -23389,9 +25594,15 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(500, {"error": "internal error"})
             except Exception:
                 pass
+        finally:
+            self._end_inflight_http()
+            self._finish_request_timing("PUT")
 
     def do_DELETE(self):
+        self._begin_request_timing()
         try:
+            if not self._enforce_proxy_and_role_gate("DELETE"):
+                return
             if not self._enforce_lan_hub_auth("DELETE"):
                 return
             if not self._enforce_mutation_auth("DELETE"):
@@ -23651,6 +25862,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     return
                 self._json(200, {"ok": True, "unbound": True, "thread_id": tid, "binding": removed})
                 return
+            if _saved_views.handle_delete_views(self, path, parts, srv=sys.modules[__name__]):
+                return
             if len(parts) == 5 and parts[:2] == ["api", "beads"] and parts[3] == "deps":
                 bead_id = urllib.parse.unquote(parts[2])
                 depends_on_id = urllib.parse.unquote(parts[4])
@@ -23705,6 +25918,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(500, {"error": "internal error"})
             except Exception:
                 pass
+        finally:
+            self._end_inflight_http()
+            self._finish_request_timing("DELETE")
 
     def _handle_post(self):
         path, parts, query = self._route()
@@ -23783,6 +25999,42 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(400, {"ok": False, "error": "invalid JSON body"})
                 return
             _task_ledger.handle_post_commitments(self, path, parts, cmt_payload, srv=sys.modules[__name__])
+            return
+        if path == "/api/commitments/dismiss-card" and len(parts) == 3:
+            try:
+                dismiss_payload = self._read_json_body()
+            except (ValueError, UnicodeDecodeError):
+                self._json(400, {"ok": False, "error": "invalid JSON body"})
+                return
+            _task_ledger.handle_post_dismiss_card(
+                self, path, parts, dismiss_payload, srv=sys.modules[__name__]
+            )
+            return
+        if path == "/api/commitments/cancel-auto-decide" and len(parts) == 3:
+            try:
+                cancel_payload = self._read_json_body()
+            except (ValueError, UnicodeDecodeError):
+                self._json(400, {"ok": False, "error": "invalid JSON body"})
+                return
+            _task_ledger.handle_post_cancel_auto_decide(
+                self, path, parts, cancel_payload, srv=sys.modules[__name__]
+            )
+            return
+        if (path == "/api/task-recovery/scan" and len(parts) == 3) or (
+            path == "/api/tasks/drops/scan" and len(parts) == 4
+        ):
+            tr_payload = {}
+            try:
+                clen = int(self.headers.get("Content-Length") or 0)
+            except (TypeError, ValueError):
+                clen = 0
+            if clen > 0:
+                try:
+                    tr_payload = self._read_json_body(max_bytes=100_000)
+                except (ValueError, UnicodeDecodeError):
+                    self._json(400, {"ok": False, "error": "invalid JSON body"})
+                    return
+            _task_recovery.handle_post_task_recovery(self, path, parts, tr_payload, srv=sys.modules[__name__])
             return
         if path == "/api/recall/reindex" and len(parts) == 3:
             try:
@@ -24067,6 +26319,184 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 except Exception:
                     pass
             self._json(200, result)
+            return
+        if path == "/api/fleet/engine-mode" and len(parts) == 3:
+            # Graceful Basalt <-> vLLM swap orchestrator (wp-vvg.1).
+            # Governance: Human/CEO allowed by default (Tier-3); opt-in CEO policy
+            # ``allow_den_lead_engine_switch`` (default false) enables direct Tier-2
+            # Den Lead switching. All other agents are rejected with 403.
+            caller = self._require_valid_caller()
+            if caller is None:
+                return
+            scope, is_agent = self._fleet_caller_scope(caller)
+            is_human = (not is_agent) and caller.get("kind") == "human"
+            is_den_lead = is_agent and (
+                scope == "den"
+                or str(caller.get("tier") or "").strip().lower() == "den_lead"
+            )
+            pol = _get_fleet_planner().get_policy(demo_mode=DEMO_MODE).get("policy") or {}
+            allow_den_lead = bool(pol.get("allow_den_lead_engine_switch", False))
+
+            if not (is_human or is_den_lead):
+                self._drain_unread_body()
+                self._json(403, {
+                    "error": "Switching local GPU engine mode requires Human/CEO approval",
+                    "code": "human_approval_required",
+                    "tier": 3,
+                    "actor_scope": scope,
+                    "allow_den_lead_engine_switch": allow_den_lead,
+                })
+                return
+
+            try:
+                body_e = self._read_json_body(max_bytes=50_000)
+            except (ValueError, UnicodeDecodeError):
+                self._json(400, {"error": "invalid JSON body"})
+                return
+            if not isinstance(body_e, dict):
+                self._json(400, {"error": "JSON object body required"})
+                return
+
+            dry_run_raw = body_e.get("dry_run", False)
+            if not isinstance(dry_run_raw, bool):
+                self._json(400, {"error": "dry_run must be a boolean"})
+                return
+            dry_run = bool(dry_run_raw)
+
+            # Same-origin CSRF guard on live mutations (M4): reject browser requests
+            # carrying a non-loopback Origin/Referer that does not match Host.
+            if not dry_run:
+                req_host = (str(self.headers.get("Host") or "").strip().lower()).split(":")[0]
+                allowed_hosts = {"127.0.0.1", "localhost", "::1", "[::1]"}
+                if req_host:
+                    allowed_hosts.add(req_host)
+                for hdr_name in ("Origin", "Referer"):
+                    hdr_val = str(self.headers.get(hdr_name) or "").strip()
+                    if not hdr_val:
+                        continue
+                    parsed_hdr = urllib.parse.urlparse(hdr_val)
+                    hdr_host = (parsed_hdr.hostname or "").strip().lower()
+                    if hdr_host not in allowed_hosts:
+                        self._json(403, {
+                            "error": f"Cross-origin engine mode mutation blocked ({hdr_name})",
+                            "code": "cross_origin_forbidden",
+                        })
+                        return
+
+            action = str(body_e.get("action") or "").strip().lower()
+            if action == "release_hold":
+                if not is_human:
+                    self._json(403, {
+                        "error": "Releasing a stuck engine swap hold requires Human/CEO approval",
+                        "code": "human_approval_required",
+                        "tier": 3,
+                        "actor_scope": scope,
+                    })
+                    return
+                reason = str(body_e.get("reason") or "").strip()[:300]
+                try:
+                    rel_res = _get_engine_swap_orchestrator().release_stuck_hold(
+                        actor="human",
+                        actor_scope="human",
+                        reason=reason,
+                        demo_mode=DEMO_MODE,
+                    )
+                except _engine_swap.EngineSwapError as exc:
+                    self._json(exc.status_code, {
+                        "ok": False,
+                        "error": exc.message,
+                        "code": exc.code,
+                        **exc.details,
+                    })
+                    return
+                self._json(200, rel_res)
+                return
+
+            wait_raw = body_e.get("wait", False)
+            if not isinstance(wait_raw, bool):
+                self._json(400, {"error": "wait must be a boolean"})
+                return
+            wait_flag = bool(wait_raw)
+
+            # M5: Require explicit Human-only ``restart_active_engine: true`` to bounce
+            # an already-active engine; plain ``force`` is not accepted over HTTP.
+            if "force" in body_e and "restart_active_engine" not in body_e:
+                self._json(400, {
+                    "error": "Use explicit restart_active_engine=true (Human/CEO only) to restart an already-active engine",
+                    "code": "restart_acknowledgement_required",
+                })
+                return
+            restart_raw = body_e.get("restart_active_engine", False)
+            if not isinstance(restart_raw, bool):
+                self._json(400, {"error": "restart_active_engine must be a boolean"})
+                return
+            force_flag = bool(restart_raw)
+            if force_flag and not is_human and not dry_run:
+                self._json(403, {
+                    "error": "Restarting the already-active GPU engine requires Human/CEO approval",
+                    "code": "human_approval_required",
+                    "tier": 3,
+                    "actor_scope": scope,
+                })
+                return
+
+            authorized_live = is_human or (is_den_lead and allow_den_lead)
+            if not dry_run and not authorized_live:
+                self._json(403, {
+                    "error": (
+                        "Den Lead autonomous engine switching is disabled in fleet policy "
+                        "(allow_den_lead_engine_switch=false); Human/CEO approval is required"
+                    ),
+                    "code": "human_approval_required",
+                    "tier": 3,
+                    "actor_scope": scope,
+                    "allow_den_lead_engine_switch": False,
+                })
+                return
+
+            target_mode = body_e.get("mode") if "mode" in body_e else body_e.get("target_mode")
+            reason = str(body_e.get("reason") or "").strip()[:300]
+            actor_name = "human" if is_human else "den_lead"
+            actor_scope = "human" if is_human else "den"
+            gov_tier = 3 if is_human else (2 if allow_den_lead else 3)
+
+            try:
+                res = _get_engine_swap_orchestrator().request_swap(
+                    target_mode,
+                    dry_run=dry_run,
+                    wait=wait_flag,
+                    actor=actor_name,
+                    actor_scope=actor_scope,
+                    governance_tier=gov_tier,
+                    reason=reason,
+                    force=force_flag,
+                    drain_timeout_s=body_e.get("drain_timeout_s"),
+                    vram_timeout_s=body_e.get("vram_timeout_s"),
+                    ready_timeout_s=body_e.get("ready_timeout_s"),
+                    min_free_vram_gib=body_e.get("min_free_vram_gib"),
+                    poll_interval_s=body_e.get("poll_interval_s"),
+                    demo_mode=DEMO_MODE,
+                )
+            except _engine_swap.EngineSwapError as exc:
+                self._json(exc.status_code, {
+                    "ok": False,
+                    "error": exc.message,
+                    "code": exc.code,
+                    **exc.details,
+                })
+                return
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            except (RuntimeError, OSError) as exc:
+                self._json(500, {"error": str(exc)})
+                return
+
+            if dry_run:
+                res["authorized_for_live_swap"] = authorized_live
+                res["allow_den_lead_engine_switch"] = allow_den_lead
+            status_code = 202 if res.get("accepted") else 200
+            self._json(status_code, res)
             return
         if len(parts) == 6 and parts[:2] == ["api", "sessions"] and parts[3] == "checkpoints" and parts[5] == "restore":
             if DEMO_MODE:
@@ -24365,7 +26795,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             if caller is None:
                 return
             try:
-                sched_obj = _get_cron_scheduler().create_schedule(payload)
+                sched_obj = _get_cron_scheduler().create_schedule(payload, validate_cwd=not DEMO_MODE)
             except ValueError as exc:
                 self._json(400, {"error": str(exc)})
                 return
@@ -25473,6 +27903,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "pin":
             self._post_session_pin(parts[2], payload)
             return
+        if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "favorite":
+            self._post_session_favorite(parts[2], payload)
+            return
         if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "preview":
             self._post_session_preview(parts[2], payload)
             return
@@ -25500,6 +27933,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(200, {"ok": True, "bound": True, "thread_id": tid, "binding": binding})
             return
         # -- Track 2: Beads mutations (thin HTTP layer over beads_store) ----------
+        if path == "/api/beads/views" and len(parts) == 3:
+            if _saved_views.handle_post_views(self, path, parts, query, payload, srv=sys.modules[__name__]):
+                return
         if path == "/api/beads" and len(parts) == 2:
             pid = payload.get("project_id") or query.get("project_id", [""])[0]
             ctx = self._resolve_beads_context(
@@ -25986,6 +28422,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         other_without_beads = []
         any_has_beads = False
 
+        bid_pfx = _beads_store.extract_bead_prefix(bead_id)
         for cand in all_ctxs:
             proj = cand["project"] or {}
             cwd = cand["project_cwd"]
@@ -25993,15 +28430,18 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             has_dir = _beads_store.has_beads_dir(cwd)
             if has_dir:
                 any_has_beads = True
+            pfx_conflicts = bool(bid_pfx and pfx and not _beads_store.bead_matches_prefix(bead_id, pfx))
             if pfx and _beads_store.bead_matches_prefix(bead_id, pfx):
                 if cand["project_id"] == hinted_pid:
                     prefix_matched.insert(0, cand)
                 else:
                     prefix_matched.append(cand)
             elif cand["project_id"] == hinted_pid:
-                hinted_other.append(cand)
+                if not pfx_conflicts:
+                    hinted_other.append(cand)
             elif has_dir:
-                other_with_beads.append(cand)
+                if not pfx_conflicts:
+                    other_with_beads.append(cand)
             else:
                 other_without_beads.append(cand)
 
@@ -26015,7 +28455,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if not (res.get("ok") and isinstance(res.get("bead"), dict)):
             return res
         try:
-            all_res = client.list_beads(ctx["project_cwd"], limit=500)
+            all_res = client.list_beads(ctx["project_cwd"])
         except Exception:
             all_res = None
         all_beads = all_res.get("beads") if isinstance(all_res, dict) and all_res.get("ok") else []
@@ -26064,17 +28504,21 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         return dict(res, bead=bead_out)
 
     def _handle_get_single_bead(self, bead_id_raw, query):
-        """Handle ``GET /api/beads/<id>`` with Human / Den Lead cross-project resolution."""
+        """Handle ``GET /api/beads/<id>`` (and fast O(1) ``?view=preview``) with cross-project resolution."""
         caller = self._require_valid_caller()
         if caller is None:
             return
-        try:
-            what_if_betas = _beads_store.validate_what_if_betas(
-                query.get("what_if_betas", [None])[0]
-            )
-        except ValueError as exc:
-            self._json(400, {"error": str(exc)})
-            return
+        view = str(query.get("view", [""])[0] or "").strip().lower()
+        is_preview = view == "preview"
+        what_if_betas = None
+        if not is_preview:
+            try:
+                what_if_betas = _beads_store.validate_what_if_betas(
+                    query.get("what_if_betas", [None])[0]
+                )
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
         tier = str(caller.get("tier") or "").strip().lower()
         allow_cross_project = (caller["kind"] == "human" or tier == "den_lead")
         raw_pid = str(query.get("project_id", [""])[0] or "").strip()
@@ -26086,14 +28530,21 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 return
             client = _beads_store.BeadsClient(allowed_roots=ctx["allowed_roots"])
             try:
-                res = client.get_bead(ctx["project_cwd"], bead_id_raw)
+                if is_preview:
+                    res = client.get_bead_preview(ctx["project_cwd"], bead_id_raw)
+                else:
+                    res = client.get_bead(ctx["project_cwd"], bead_id_raw)
             except ValueError as exc:
                 self._json(400, {"error": str(exc)})
                 return
-            res = self._enrich_single_bead_response(
-                res, ctx, client, what_if_betas=what_if_betas
-            )
-            self._send_beads_result(res, extra={"project_id": ctx["project_id"]})
+            if not is_preview:
+                res = self._enrich_single_bead_response(
+                    res, ctx, client, what_if_betas=what_if_betas
+                )
+            extra = {"project_id": ctx["project_id"]}
+            if is_preview:
+                extra["view"] = "preview"
+            self._send_beads_result(res, extra=extra)
             return
 
         # Human / Den Lead caller: validate explicit project_id / cwd fence when supplied.
@@ -26124,30 +28575,37 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             })
             return
 
-        saw_not_found = False
         infra_error = None
         infra_pid = ""
         for cand_ctx in candidates:
             client = _beads_store.BeadsClient(allowed_roots=cand_ctx["allowed_roots"])
-            res = client.get_bead(cand_ctx["project_cwd"], bead_id)
+            if is_preview:
+                res = client.get_bead_preview(cand_ctx["project_cwd"], bead_id)
+            else:
+                res = client.get_bead(cand_ctx["project_cwd"], bead_id)
             if res.get("ok") and isinstance(res.get("bead"), dict):
-                res = self._enrich_single_bead_response(
-                    res, cand_ctx, client, what_if_betas=what_if_betas
-                )
-                self._send_beads_result(res, extra={"project_id": cand_ctx["project_id"]})
+                if not is_preview:
+                    res = self._enrich_single_bead_response(
+                        res, cand_ctx, client, what_if_betas=what_if_betas
+                    )
+                extra = {"project_id": cand_ctx["project_id"]}
+                if is_preview:
+                    extra["view"] = "preview"
+                self._send_beads_result(res, extra=extra)
                 return
             code = str(res.get("code") or "")
             if code == "bd_not_found":
                 self._send_beads_result(res, extra={"project_id": cand_ctx["project_id"]})
                 return
             if code == "not_found":
-                saw_not_found = True
                 continue
             if infra_error is None:
                 infra_error = res
                 infra_pid = cand_ctx["project_id"]
 
-        if not saw_not_found and infra_error is not None:
+        # An upstream infra failure (bd_error/bd_timeout) outranks a sibling
+        # project's not_found: report 502/504 instead of a false 404.
+        if infra_error is not None:
             self._send_beads_result(infra_error, extra={"project_id": infra_pid})
             return
 
@@ -26157,6 +28615,171 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             "error": "bead_not_found",
             "message": f"bead not found: {bead_id}",
             "bead_id": bead_id,
+        })
+
+    def _handle_get_beads_batch(self, query):
+        """Handle ``GET /api/beads/batch?ids=id1,id2,...&view=preview`` in O(1) from warm list cache."""
+        caller = self._require_valid_caller()
+        if caller is None:
+            return
+        view = str(query.get("view", ["preview"])[0] or "preview").strip().lower()
+        if view not in ("preview", ""):
+            self._json(400, {"error": f"unsupported batch view: {view!r}"})
+            return
+        raw_ids_list = query.get("ids") or []
+        clean_ids = []
+        seen_ids = set()
+        for chunk in raw_ids_list:
+            for part in str(chunk or "").split(","):
+                tok = part.strip()
+                if not tok:
+                    continue
+                try:
+                    valid_id = _beads_store.validate_bead_id(tok)
+                except ValueError as exc:
+                    self._json(400, {"error": str(exc)})
+                    return
+                if valid_id not in seen_ids:
+                    seen_ids.add(valid_id)
+                    clean_ids.append(valid_id)
+        if not clean_ids:
+            self._json(400, {"error": "ids query parameter is required"})
+            return
+        if len(clean_ids) > 50:
+            self._json(400, {"error": "at most 50 bead ids may be requested per batch"})
+            return
+
+        tier = str(caller.get("tier") or "").strip().lower()
+        allow_cross_project = (caller["kind"] == "human" or tier == "den_lead")
+        raw_pid = str(query.get("project_id", [""])[0] or "").strip()
+        untrusted_cwd = query.get("project_cwd", [""])[0] or query.get("cwd", [""])[0]
+
+        if not allow_cross_project:
+            ctx = self._resolve_beads_context(raw_pid, untrusted_cwd=untrusted_cwd)
+            if ctx is None:
+                return
+            client = _beads_store.BeadsClient(allowed_roots=ctx["allowed_roots"])
+            res = client.get_beads_preview_batch(ctx["project_cwd"], clean_ids)
+            if not res.get("ok"):
+                self._send_beads_result(res, extra={"project_id": ctx["project_id"]})
+                return
+            found = res.get("beads") or {}
+            self._json(200, {
+                "ok": True,
+                "view": "preview",
+                "project_id": ctx["project_id"],
+                "beads": found,
+                "projects": {bid: ctx["project_id"] for bid in found},
+                "missing": res.get("missing") or [],
+                "errors": {},
+                "count": len(found),
+            })
+            return
+
+        hinted_ctx = None
+        if raw_pid:
+            hinted_ctx = self._resolve_beads_context(raw_pid, untrusted_cwd=untrusted_cwd)
+            if hinted_ctx is None:
+                return
+        elif untrusted_cwd and str(untrusted_cwd).strip():
+            self._json(400, {"error": "project_id is required when cwd is provided", "code": "missing_project_id"})
+            return
+
+        # Build ordered candidate list per bead ID, then query each project at most once.
+        cand_map_by_id = {
+            bid: self._build_single_bead_candidates(bid, hinted_ctx, caller)
+            for bid in clean_ids
+        }
+        found_beads = {}
+        found_projects = {}
+        remaining = set(clean_ids)
+        queried_pids = set()
+        saw_any_ok = False
+        infra_error = None
+        infra_pid = ""
+        failed_projects = {}
+
+        # Pass through candidate priority depths so prefix-matched projects run first.
+        max_depth = max((len(cands) for cands in cand_map_by_id.values()), default=0)
+        for depth in range(max_depth):
+            if not remaining:
+                break
+            by_pid_ctx = {}
+            by_pid_ids = {}
+            for bid in clean_ids:
+                if bid not in remaining:
+                    continue
+                cands = cand_map_by_id.get(bid) or []
+                if depth >= len(cands):
+                    continue
+                cand = cands[depth]
+                pid = cand["project_id"]
+                if pid in queried_pids:
+                    continue
+                by_pid_ctx[pid] = cand
+                by_pid_ids.setdefault(pid, []).append(bid)
+            for pid, batch_ids in by_pid_ids.items():
+                queried_pids.add(pid)
+                cand = by_pid_ctx[pid]
+                # Also opportunistically include any other remaining IDs that list this project.
+                extra_ids = [
+                    bid for bid in clean_ids
+                    if bid in remaining
+                    and bid not in batch_ids
+                    and any(c["project_id"] == pid for c in (cand_map_by_id.get(bid) or []))
+                ]
+                query_ids = batch_ids + extra_ids
+                client = _beads_store.BeadsClient(allowed_roots=cand["allowed_roots"])
+                res = client.get_beads_preview_batch(cand["project_cwd"], query_ids)
+                if res.get("ok"):
+                    saw_any_ok = True
+                    for bid, bead_obj in (res.get("beads") or {}).items():
+                        if bid in remaining:
+                            found_beads[bid] = bead_obj
+                            found_projects[bid] = pid
+                            remaining.discard(bid)
+                else:
+                    code = str(res.get("code") or "")
+                    if code == "bd_not_found":
+                        self._send_beads_result(res, extra={"project_id": pid})
+                        return
+                    failed_projects[pid] = {
+                        "project_id": pid,
+                        "code": code or "bd_error",
+                        "error": str(res.get("error") or code or "bd_error"),
+                        "message": str(res.get("message") or ""),
+                    }
+                    if infra_error is None:
+                        infra_error = res
+                        infra_pid = pid
+
+        if not saw_any_ok and not found_beads and infra_error is not None:
+            self._send_beads_result(infra_error, extra={"project_id": infra_pid})
+            return
+
+        missing = []
+        errors = {}
+        for bid in clean_ids:
+            if bid in found_beads:
+                continue
+            fail_info = None
+            for cand in (cand_map_by_id.get(bid) or []):
+                fp = failed_projects.get(cand["project_id"])
+                if fp is not None:
+                    fail_info = dict(fp)
+                    break
+            if fail_info is not None:
+                errors[bid] = fail_info
+            else:
+                missing.append(bid)
+        self._json(200, {
+            "ok": True,
+            "view": "preview",
+            "beads": found_beads,
+            "projects": found_projects,
+            "missing": missing,
+            "errors": errors,
+            "count": len(found_beads),
         })
 
     def _send_beads_result(self, res, *, success_status=200, extra=None):
@@ -26189,6 +28812,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         history_beads=None,
         what_if_betas=None,
         fleet_ctx=None,
+        sessions=None,
+        pr_states=None,
+        link_store=None,
     ):
         """Attach WolfeDen thread/PR linkage, self-calibrating ETAs, plus multi-pack routing & worktree hints.
 
@@ -26242,15 +28868,21 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     )
                 fallback.append(bead_copy)
             return fallback
-        store = _beads_store.TaskLinkStore(project_id, state_dir=_projects._resolve_projects_dir())
-        try:
-            sessions = _list_sessions()
-        except Exception:
-            sessions = []
-        try:
-            pr_states = _get_pr_monitor().list_bindings()
-        except Exception:
-            pr_states = []
+        store = (
+            link_store
+            if link_store is not None
+            else _beads_store.TaskLinkStore(project_id, state_dir=_projects._resolve_projects_dir())
+        )
+        if sessions is None:
+            try:
+                sessions = _list_sessions_readonly()
+            except Exception:
+                sessions = []
+        if pr_states is None:
+            try:
+                pr_states = _get_pr_monitor().list_bindings()
+            except Exception:
+                pr_states = []
         enriched = store.enrich_beads(
             beads,
             sessions=sessions,
@@ -26431,6 +29063,53 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
         except OSError as exc:
             self._json(500, {"error": "could not update pin state: %s" % exc})
+            return
+        self._json(200, {"ok": True, **res})
+
+    def _post_session_favorite(self, encoded, payload):
+        if DEMO_MODE:
+            self._json(403, {"error": "Thread favorite state cannot be modified in demo mode"})
+            return
+        caller = self._require_valid_caller()
+        if caller is None:
+            return
+        tid = _validate_thread_id(urllib.parse.unquote(encoded))
+        if not tid:
+            self._json(400, {"error": "invalid session id"})
+            return
+        favorite = payload.get("favorite")
+        if not isinstance(favorite, bool):
+            self._json(400, {"error": "favorite must be a boolean"})
+            return
+        alias_ids = payload.get("alias_ids")
+        if alias_ids is not None and (not isinstance(alias_ids, list) or not all(isinstance(x, str) for x in alias_ids)):
+            self._json(400, {"error": "alias_ids must be a list of strings"})
+            return
+        if caller["kind"] == "agent":
+            allowed_f, st_f, body_f = _session_ops.check_session_access(
+                caller, {"id": tid}, action="mutate", srv=sys.modules[__name__]
+            )
+            if not allowed_f:
+                self._json(st_f, body_f)
+                return
+            for raw_aid in alias_ids or ():
+                aid = _validate_thread_id(raw_aid)
+                if not aid:
+                    self._json(400, {"error": "invalid alias_id"})
+                    return
+                allowed_fa, st_fa, body_fa = _session_ops.check_session_access(
+                    caller, {"id": aid}, action="mutate", srv=sys.modules[__name__]
+                )
+                if not allowed_fa:
+                    self._json(st_fa, body_fa)
+                    return
+        try:
+            res = _set_thread_favorite(tid, favorite, alias_ids=alias_ids)
+        except ValueError as exc:
+            self._json(400, {"error": str(exc)})
+            return
+        except OSError as exc:
+            self._json(500, {"error": "could not update favorite state: %s" % exc})
             return
         self._json(200, {"ok": True, **res})
 
@@ -26709,17 +29388,18 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             updates["default_cwd"] = str(pathlib.Path(dc.strip()).expanduser())
         def _stale_prefs_response(cur_cfg, cur_ver):
             self._json(409, {
-                "error": "stale or missing expected_prefs_version; use /api/sessions/<id>/archive or /api/sessions/<id>/pin",
+                "error": "stale or missing expected_prefs_version; use /api/sessions/<id>/archive, /api/sessions/<id>/pin, or /api/sessions/<id>/favorite",
                 "archived_ids": _clean_archived_ids(cur_cfg.get("archived_ids")),
                 "pinned_ids": _clean_id_list(cur_cfg.get("pinned_ids")),
+                "favorite_ids": _clean_id_list(cur_cfg.get("favorite_ids")),
                 "prefs_version": cur_ver,
             })
 
         expected_ver = payload.get("expected_prefs_version")
-        has_pref_lists = "pinned_ids" in payload or "archived_ids" in payload
+        has_pref_lists = "pinned_ids" in payload or "archived_ids" in payload or "favorite_ids" in payload
         if has_pref_lists:
             # A stale tab may post a whole pref list it read long ago, silently clobbering
-            # newer archives/pins. Reject that before any side-effect (warm pool shutdown,
+            # newer archives/pins/favorites. Reject that before any side-effect (warm pool shutdown,
             # config write, SSE) unless the caller proves it saw the current version.
             cur_cfg = _read_wolfeden_config()
             cur_ver = _read_prefs_version(cur_cfg)
@@ -26731,6 +29411,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(400, {"error": "pinned_ids must be a list of strings"})
                 return
             updates["pinned_ids"] = _clean_id_list(payload["pinned_ids"])
+        if "favorite_ids" in payload:
+            if not isinstance(payload["favorite_ids"], list) or not all(isinstance(x, str) for x in payload["favorite_ids"]):
+                self._json(400, {"error": "favorite_ids must be a list of strings"})
+                return
+            updates["favorite_ids"] = _clean_id_list(payload["favorite_ids"])
         if "archived_ids" in payload:
             if not isinstance(payload["archived_ids"], list) or not all(isinstance(x, str) for x in payload["archived_ids"]):
                 self._json(400, {"error": "archived_ids must be a list of strings"})
@@ -26818,6 +29503,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
         updates.update(rot_updates)
         cur_cfg = _read_wolfeden_config()
+        prev_low_spend_flag = bool(cur_cfg.get("low_spend_mode", False))
         if "low_spend_mode" in payload:
             if not isinstance(payload["low_spend_mode"], bool):
                 self._json(400, {"error": "low_spend_mode must be a boolean"})
@@ -26837,6 +29523,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(400, {"error": "low_spend_auto_switch must be a boolean"})
                 return
             updates["low_spend_auto_switch"] = payload["low_spend_auto_switch"]
+        if "low_spend_auto_vllm" in payload:
+            if not isinstance(payload["low_spend_auto_vllm"], bool):
+                self._json(400, {"error": "low_spend_auto_vllm must be a boolean"})
+                return
+            updates["low_spend_auto_vllm"] = payload["low_spend_auto_vllm"]
         for limit_key in ("claude_daily_limit_usd", "claude_weekly_limit_usd", "antigravity_weekly_limit_usd", "codex_weekly_limit_usd"):
             if limit_key in payload:
                 if isinstance(payload[limit_key], bool):
@@ -26944,10 +29635,27 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self._json(400, {"error": str(exc)})
                 return
+        if "auto_decide_cards" in payload:
+            if not isinstance(payload["auto_decide_cards"], bool):
+                self._json(400, {"error": "auto_decide_cards must be a boolean"})
+                return
+            updates["auto_decide_cards"] = payload["auto_decide_cards"]
+        if "auto_decide_timeout_sec" in payload:
+            raw_timeout = payload["auto_decide_timeout_sec"]
+            if isinstance(raw_timeout, bool) or not isinstance(raw_timeout, int):
+                self._json(400, {"error": "auto_decide_timeout_sec must be an integer"})
+                return
+            if raw_timeout < MIN_AUTO_DECIDE_TIMEOUT_SEC or raw_timeout > MAX_AUTO_DECIDE_TIMEOUT_SEC:
+                self._json(400, {
+                    "error": "auto_decide_timeout_sec must be between %d and %d"
+                    % (MIN_AUTO_DECIDE_TIMEOUT_SEC, MAX_AUTO_DECIDE_TIMEOUT_SEC)
+                })
+                return
+            updates["auto_decide_timeout_sec"] = raw_timeout
         prefs_broadcast = None
         if updates:
             try:
-                if "pinned_ids" in updates or "archived_ids" in updates:
+                if "pinned_ids" in updates or "archived_ids" in updates or "favorite_ids" in updates:
                     stale_cfg = None
                     with _WOLFEDEN_CONFIG_LOCK:
                         cur_cfg = _read_wolfeden_config()
@@ -26965,6 +29673,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     prefs_broadcast = {
                         "archived_ids": _clean_archived_ids(saved.get("archived_ids")),
                         "pinned_ids": _clean_id_list(saved.get("pinned_ids")),
+                        "favorite_ids": _clean_id_list(saved.get("favorite_ids")),
                         "prefs_version": _read_prefs_version(saved),
                     }
                 else:
@@ -26994,24 +29703,84 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 pass
         if prefs_broadcast is not None:
             _SIDEBAR_SSE_HUB.publish("prefs", prefs_broadcast)
+        if any(
+            k in updates
+            for k in (
+                "auto_decide_cards",
+                "auto_decide_timeout_sec",
+                "auto_compact_enabled",
+                "auto_compact_threshold_pct",
+                "low_spend_mode",
+                "low_spend_auto_switch",
+            )
+        ):
+            try:
+                new_cfg = _read_wolfeden_config()
+                ac_enabled, ac_threshold = _auto_compact_config(new_cfg)
+                cfg_event = {
+                    "auto_decide_cards": bool(new_cfg.get("auto_decide_cards", DEFAULT_AUTO_DECIDE_CARDS)),
+                    "auto_decide_timeout_sec": _clean_auto_decide_timeout_sec(new_cfg.get("auto_decide_timeout_sec")),
+                    "auto_compact_enabled": ac_enabled,
+                    "auto_compact_threshold_pct": ac_threshold,
+                }
+                if "low_spend_mode" in updates or "low_spend_auto_switch" in updates:
+                    try:
+                        sg = _get_ui_config_spend_guard(new_cfg, _list_sessions_readonly())
+                        cfg_event["low_spend_mode"] = bool(sg.get("effective_low_spend", False))
+                    except Exception:
+                        cfg_event["low_spend_mode"] = bool(new_cfg.get("low_spend_mode", False))
+                _SIDEBAR_SSE_HUB.publish("config", cfg_event)
+            except Exception:
+                pass
         if any(k in updates for k in _pulse.PULSE_CONFIG_KEYS):
             try:
                 _SIDEBAR_SSE_HUB.publish("pulse_tick", _get_pulse_service().get_status())
             except Exception:
                 pass
         if ngrok_touched:
-            new_cfg = _read_wolfeden_config()
-            if new_cfg.get("ngrok_enabled"):
-                _start_ngrok(_NGROK_PORT, new_cfg)
+            if _PROXY_MANAGED:
+                _sync_proxy_ngrok()
             else:
-                _stop_ngrok()
+                new_cfg = _read_wolfeden_config()
+                if new_cfg.get("ngrok_enabled"):
+                    _start_ngrok(_NGROK_PORT, new_cfg)
+                else:
+                    _stop_ngrok()
+        engine_transition = None
+        if (
+            "low_spend_mode" in updates
+            and bool(updates["low_spend_mode"]) != prev_low_spend_flag
+            and not DEMO_MODE
+        ):
+            eff_auto_vllm = updates.get(
+                "low_spend_auto_vllm", bool(cur_cfg.get("low_spend_auto_vllm", True))
+            )
+            if eff_auto_vllm:
+                try:
+                    engine_transition = _get_engine_swap_orchestrator().handle_low_spend_transition(
+                        entering=bool(updates["low_spend_mode"]),
+                        actor="human_config",
+                        reason=(
+                            "Low-Spend Mode enabled via config"
+                            if updates["low_spend_mode"]
+                            else "Low-Spend Mode disabled via config"
+                        ),
+                        wait=bool(payload.get("wait_engine_swap", False)),
+                        demo_mode=DEMO_MODE,
+                    )
+                    _invalidate_spend_guard_cache()
+                except Exception as exc:
+                    engine_transition = {"ok": False, "error": str(exc)}
         if turned_on:
             threading.Thread(
                 target=_run_repo_update,
                 kwargs={"apply": True, "only_if_enabled": True},
                 daemon=True,
             ).start()
-        self._json(200, _get_ui_config())
+        resp_cfg = _get_ui_config()
+        if engine_transition is not None:
+            resp_cfg["engine_mode_transition"] = engine_transition
+        self._json(200, resp_cfg)
 
     def _post_update(self):
         apply_flag = True
@@ -28024,6 +30793,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 })
                 return
         explicit_rot_info = None
+        canonical_req_id = ""
         immediate_rotated_to = _get_session_rotated_to(source, key, meta)
         if immediate_rotated_to:
             canonical_req_id = str(meta.get("id") or ("%s:%s" % (source, key))).strip()
@@ -28264,7 +31034,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         eff_model = model
         if source == "harness":
             try:
-                route = _providers.resolve_execution_route(model, routing_policy=routing_pol, allow_stale=True)
+                route = (
+                    _providers.resolve_execution_route(model, routing_policy=routing_pol, allow_stale=True, effort=effort)
+                    if effort
+                    else _providers.resolve_execution_route(model, routing_policy=routing_pol, allow_stale=True)
+                )
             except TypeError:
                 route = _providers.resolve_execution_route(model, routing_policy=routing_pol)
             if route.get("blocked"):
@@ -28340,15 +31114,50 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
 
         warm_on = bool(cfg.get("warm_sessions_enabled", DEFAULT_WARM_SESSIONS_ENABLED))
         reply_sender, reply_sender_meta = _resolve_reply_sender_from_caller(caller, payload)
+        reply_decision_meta = (
+            _sanitize_decision_meta(payload.get("decision_meta"))
+            if caller.get("kind") != "agent"
+            else None
+        )
+        if reply_decision_meta:
+            reply_decision_meta["auto_selected"] = False
+            reply_decision_meta.pop("auto_note", None)
+            reply_decision_meta.pop("api_action_skipped", None)
+            reply_decision_meta.pop("tier3_api_action_skipped", None)
         try:
             _task_ledger.reconcile_card_decision(
                 message,
                 project_id=target_pid or "",
                 thread_id=str(meta.get("id") or ""),
                 card_key=str(payload.get("card_id") or payload.get("card_key") or ""),
+                srv=sys.modules[__name__],
             )
         except Exception:
             pass
+        # A human typing into a thread outranks the clock: cancel any pending
+        # auto-decide for that thread (and for any pre-rotation ancestor whose
+        # live leaf resolves to it) so a card is never answered behind them.
+        sender_norm = str(reply_sender or "").strip().lower()
+        if (
+            caller.get("tier") == "human"
+            and sender_norm not in _task_ledger.AUTOMATED_NOISE_SENDERS
+            and sender_norm != "auto_decide"
+        ):
+            orig_tid = f"{source}:{key}"
+            seen_cancel_tids = set()
+            for cancel_tid in (str(meta.get("id") or ""), canonical_req_id or orig_tid):
+                cancel_tid = str(cancel_tid or "").strip()
+                if not cancel_tid or cancel_tid in seen_cancel_tids:
+                    continue
+                seen_cancel_tids.add(cancel_tid)
+                try:
+                    _task_ledger.cancel_auto_decide_for_thread(
+                        cancel_tid,
+                        reason="manual_reply",
+                        srv=sys.modules[__name__],
+                    )
+                except Exception:
+                    pass
         # wp-fat.3: the pre-turn Git checkpoint moved off the HTTP thread; it is
         # scheduled right before the 202 is sent (never for 4xx outcomes).
 
@@ -28796,6 +31605,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                             meta_updates=agy_meta_updates,
                             sender=reply_sender,
                             sender_meta=reply_sender_meta,
+                            decision_meta=reply_decision_meta,
                         )
                     except OSError as exc:
                         return 500, {"error": "could not start agy CLI: %s" % exc}
@@ -28864,6 +31674,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                             clear_pending_compaction=bool(pending_brief),
                             sender=reply_sender,
                             sender_meta=reply_sender_meta,
+                            decision_meta=reply_decision_meta,
                         )
                         mp_wm, _ = _find_harness_files(run_id)
                         if mp_wm.is_file():
@@ -28988,6 +31799,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         permission_mode=claude_mode,
                         sender=reply_sender,
                         sender_meta=reply_sender_meta,
+                        decision_meta=reply_decision_meta,
                     )
                     _register_idle_if_needed(meta["id"], 0)
                     _launch_mentions(meta, cwd)
@@ -29241,6 +32053,32 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 if is_den_scoped and req_pid.lower() == "den":
                     # The reserved '#den' virtual slug is never written as a real project_id.
                     launch_payload["project_id"] = ""
+                den_thread_id = str(caller.get("thread_id") or "").strip()
+                den_bare_id = den_thread_id[8:] if den_thread_id.startswith("harness:") else ""
+                raw_parent_id = str(launch_payload.get("parent_id") or "").strip()
+                raw_parent_session_id = str(launch_payload.get("parent_session_id") or "").strip()
+                parent_refs = [p for p in (raw_parent_id, raw_parent_session_id) if p]
+
+                def _matches_den_parent(ref):
+                    return bool(den_thread_id) and (
+                        ref == den_thread_id or (bool(den_bare_id) and ref == den_bare_id)
+                    )
+
+                nested_under_den = all(_matches_den_parent(p) for p in parent_refs)
+
+                def _canonicalize_den_parent():
+                    if not den_thread_id:
+                        return
+                    if not parent_refs:
+                        launch_payload["parent_id"] = den_thread_id
+                        return
+                    if den_bare_id and raw_parent_id == den_bare_id:
+                        launch_payload["parent_id"] = den_thread_id
+                    if den_bare_id and raw_parent_session_id == den_bare_id:
+                        launch_payload["parent_session_id"] = den_thread_id
+                        if not raw_parent_id:
+                            launch_payload["parent_id"] = den_thread_id
+
                 if target_proj is not None:
                     proj_deleg_mode = str((target_proj.get("permission_delegation") or {}).get("mode") or "").strip().lower()
                     is_human_only_proj = (proj_deleg_mode == "human_only")
@@ -29253,16 +32091,6 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                             "project_slug": proj_slug,
                         })
                         return
-                    den_thread_id = str(caller.get("thread_id") or "").strip()
-                    parent_refs = [
-                        p
-                        for p in (
-                            str(launch_payload.get("parent_id") or "").strip(),
-                            str(launch_payload.get("parent_session_id") or "").strip(),
-                        )
-                        if p
-                    ]
-                    nested_under_den = all(bool(den_thread_id) and p == den_thread_id for p in parent_refs)
                     is_den_readonly_review = (
                         req_mode == "plan"
                         and req_tier in ("pup", "reviewer", "worker")
@@ -29275,8 +32103,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         # Read-only exception: a plan-mode reviewer/pup/worker nested under #den
                         # may overlap a live-lead project's cwd. It cannot write, so neither the
                         # direct-wake policy nor the live Lead Alpha seat guard applies.
-                        if not parent_refs and den_thread_id:
-                            launch_payload["parent_id"] = den_thread_id
+                        _canonicalize_den_parent()
                         den_readonly_review_proj = target_proj
                         den_readonly_review_role = eff_role
                     else:
@@ -29334,6 +32161,14 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                             return
                         den_direct_wake_launch_proj = target_proj
                         den_direct_wake_pack_id = eff_pack_id or ""
+                elif is_den_scoped and req_tier in ("pup", "reviewer", "worker") and den_thread_id:
+                    if parent_refs and not nested_under_den:
+                        self._json(403, {
+                            "error": "Den-scoped child launches must nest under the Den Lead thread.",
+                            "code": "invalid_den_parent",
+                        })
+                        return
+                    _canonicalize_den_parent()
         try:
             _cleaned_pid = _clean_optional_parent_ref(launch_payload.get("parent_id"), "parent_id")
             _cleaned_psid = _clean_optional_parent_ref(launch_payload.get("parent_session_id"), "parent_session_id")
@@ -29854,7 +32689,22 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
             }
     cfg = _read_wolfeden_config()
     routing_pol = _providers.sanitize_routing_policy(cfg.get("routing_policy"))
-    route = _providers.resolve_execution_route(model, routing_policy=routing_pol)
+    active_eng_mode, active_eng_explicit = _basalt_slots.read_active_engine_mode()
+    force_model_flag = bool(payload.get("force_model", False))
+    route_eng_mode = (
+        active_eng_mode
+        if (not force_model_flag and (active_eng_mode == _basalt_slots.ENGINE_MODE_PERFORMANCE or active_eng_explicit))
+        else None
+    )
+    route = (
+        _providers.resolve_execution_route(
+            model, routing_policy=routing_pol, effort=effort, engine_mode=route_eng_mode
+        )
+        if effort
+        else _providers.resolve_execution_route(
+            model, routing_policy=routing_pol, engine_mode=route_eng_mode
+        )
+    )
     if route.get("blocked"):
         return 409, {
             "error": route.get("reason") or "Routing blocked by policy.",
@@ -29886,14 +32736,75 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
     if sg_now.get("effective_low_spend") and sg_now.get("maintenance_mode") and _MAINTENANCE_NOTICE not in prompt_body:
         prompt_body = _MAINTENANCE_NOTICE + "\n\n" + prompt_body
     prompt_body = _pulse.inject_pulse_banner(prompt_body, _get_pulse_status_for_banner())
+
+    # 64k Context Safety Net for Performance Mode (vLLM) (wp-vvg.2): detect oversized /
+    # monolith Pup briefs (>48k est. ctx) and route to Helium/plan spillover (or warn
+    # without paid spillover in Low-Spend Mode) so vLLM never truncates mid-loop.
+    ctx_guard_meta = {}
+    ctx_guard_notice = ""
+    if _basalt_slots.is_vllm_model(eff_model) or (
+        active_eng_mode == _basalt_slots.ENGINE_MODE_PERFORMANCE
+        and _basalt_slots.is_local_gpu_model(eff_model)
+    ):
+        cap_cfg_cg = _basalt_slots.read_local_basalt_cap_config(repo_root=ROOT)
+        cg = _basalt_slots.evaluate_vllm_context_guardrail(
+            eff_model,
+            prompt,
+            cwd=cwd,
+            cfg=cap_cfg_cg,
+            engine_mode=active_eng_mode,
+            low_spend_active=bool(sg_now.get("effective_low_spend")),
+            force_model=force_model_flag,
+            low_spend_exhausted_platforms=sg_now.get("exhausted_platforms"),
+        )
+        if cg.get("triggered"):
+            ctx_guard_meta["context_guardrail_action"] = cg["action"]
+            ctx_guard_meta["estimated_context_tokens"] = cg["estimated_tokens"]
+            ctx_guard_meta["context_guardrail_threshold"] = cg["threshold_tokens"]
+            if cg["action"] == "routed_to_spillover":
+                orig_local_model = eff_model
+                chosen_route = None
+                chosen_target = None
+                for cand_model in (cg.get("spillover_chain") or [cg["target_model"]]):
+                    cand_route = _providers.resolve_execution_route(
+                        cand_model, routing_policy=routing_pol, effort=effort
+                    )
+                    if not cand_route.get("blocked"):
+                        chosen_route = cand_route
+                        chosen_target = cand_route.get("effective_model") or cand_model
+                        break
+                if chosen_route is not None and chosen_target:
+                    route = chosen_route
+                    eff_model = chosen_target
+                    resolved_route = route.get("resolved_route") or _HARNESS_MODEL_MAP.get(eff_model, eff_model)
+                    ctx_guard_notice = cg.get("warning") or ""
+                    ctx_guard_meta.update(_basalt_slots.spillover_meta_fields(
+                        spillover_from=orig_local_model,
+                        spillover_to=eff_model,
+                        active_at_launch=0,
+                        cap=cap_cfg_cg["max_concurrent"],
+                        reason=_basalt_slots.SPILLOVER_REASON_VLLM_CONTEXT_GUARDRAIL,
+                        chain_attempted=cg.get("spillover_chain"),
+                        skipped=cg.get("spillover_skipped"),
+                        skip_reason=cg.get("spillover_skip_reason"),
+                    ))
+            elif cg["action"] == "warned_low_spend":
+                ctx_guard_notice = cg.get("warning") or ""
+                if cg.get("prompt_prefix") and cg["prompt_prefix"] not in prompt_body:
+                    prompt_body = cg["prompt_prefix"] + "\n\n" + prompt_body
+
     now = _iso(_utcnow())
     one_line = " ".join(prompt.split())
     if len(one_line) > 60:
         one_line = one_line[:60]
+    combined_notice = " ".join(
+        part for part in (str(route.get("warning") or "").strip(), ctx_guard_notice.strip()) if part
+    )
     base_seed_meta = {
         "run_id": run_id,
         "label": label or one_line,
         "role": meta_role,
+        "engine_mode": active_eng_mode,
         "model": eff_model,
         "requested_model": model,
         "resolved_model": resolved_route,
@@ -29901,9 +32812,10 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
         "billing_source": route.get("billing_source"),
         "billing_label": route.get("billing_label"),
         "fallback_level": route.get("fallback_level", 0),
-        "fallback_notice": route.get("warning") or "",
+        "fallback_notice": combined_notice,
         "cwd": cwd,
         "permission_mode": mode,
+        **ctx_guard_meta,
         "effort": effort or None,
         "pack_id": _providers.session_pack_id({"model": model}),
         "parent_id": parent_id,
@@ -29942,7 +32854,7 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
         try:
             _spawn_agy_run_thread(
                 run_id=run_id,
-                model=model,
+                model=eff_model,
                 cwd=cwd,
                 prompt_text=prompt_body,
                 effort=effort,
@@ -29964,16 +32876,52 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
         # The cold `_launch_worker` branch below is deliberately untouched: howl/packrun
         # own their own slots via their Go/PowerShell slot managers.
         basalt_lease = None
-        if _basalt_slots.is_basalt_model(eff_model) or _basalt_slots.is_basalt_model(resolved_route):
-            cap_cfg = _basalt_slots.read_local_basalt_cap_config(repo_root=ROOT)
-            basalt_lease, active_at_launch, acquired = _basalt_slots.acquire_slot(
-                RUNS_DIR, run_id, eff_model, cap=cap_cfg["max_concurrent"]
+        needs_local_slot = (
+            _basalt_slots.is_basalt_model(eff_model)
+            or _basalt_slots.is_basalt_model(resolved_route)
+            or (
+                active_eng_mode == _basalt_slots.ENGINE_MODE_PERFORMANCE
+                and (
+                    _basalt_slots.is_vllm_model(eff_model)
+                    or _basalt_slots.is_vllm_model(resolved_route)
+                )
             )
+        )
+        if needs_local_slot:
+            cap_cfg = _basalt_slots.read_local_basalt_cap_config(repo_root=ROOT)
+            has_role_caps = ("max_builders" in cap_cfg) or ("max_reviewers" in cap_cfg)
+            slot_outcome = _basalt_slots.acquire_slot_detailed(
+                RUNS_DIR,
+                run_id,
+                eff_model,
+                role=meta_role if has_role_caps else None,
+                cap=cap_cfg["max_concurrent"],
+                builder_cap=cap_cfg.get("max_builders"),
+                reviewer_cap=cap_cfg.get("max_reviewers"),
+            )
+            basalt_lease = slot_outcome["lease"]
+            active_at_launch = slot_outcome["active_total"]
+            acquired = bool(slot_outcome["acquired"])
+            denied_reason = str(slot_outcome.get("denied_reason") or _basalt_slots.SPILLOVER_REASON_CAP_REACHED)
+            if _basalt_slots.is_vllm_model(eff_model) and denied_reason in (
+                _basalt_slots.SPILLOVER_REASON_CAP_REACHED,
+                _basalt_slots.SPILLOVER_REASON_BUILDER_CAP_REACHED,
+            ):
+                denied_reason = _basalt_slots.SPILLOVER_REASON_VLLM_CAP_REACHED
             if not acquired:
+                local_label = "local-vllm" if _basalt_slots.is_vllm_model(eff_model) else "local-basalt"
                 if not cap_cfg.get("allow_openrouter_spillover", True):
+                    if denied_reason == _basalt_slots.SPILLOVER_REASON_ENGINE_SWAP_DRAINING:
+                        return 409, {
+                            "error": "local GPU engine swap is draining/swapping; new %s leases are temporarily held." % local_label,
+                            "code": _basalt_slots.SPILLOVER_REASON_ENGINE_SWAP_DRAINING,
+                            "swap_hold": slot_outcome.get("swap_hold"),
+                            "local_basalt_active_at_launch": active_at_launch,
+                            "local_basalt_cap": cap_cfg["max_concurrent"],
+                        }
                     return 409, {
-                        "error": "local-basalt concurrent cap reached (%d/%d active) and OpenRouter spillover is disabled in fleet policy." % (active_at_launch, cap_cfg["max_concurrent"]),
-                        "code": "local_basalt_cap_reached",
+                        "error": "%s concurrent cap reached (%d/%d active) and OpenRouter spillover is disabled in fleet policy." % (local_label, active_at_launch, cap_cfg["max_concurrent"]),
+                        "code": denied_reason,
                         "local_basalt_active_at_launch": active_at_launch,
                         "local_basalt_cap": cap_cfg["max_concurrent"],
                     }
@@ -29982,10 +32930,10 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
                 spill_route = _providers.resolve_execution_route(spill_target, routing_policy=routing_pol)
                 if spill_route.get("blocked"):
                     return 409, {
-                        "error": spill_route.get("reason") or "local-basalt cap reached and OpenRouter spillover is unavailable.",
+                        "error": spill_route.get("reason") or "%s cap reached and OpenRouter spillover is unavailable." % local_label,
                         "code": "local_basalt_spillover_unavailable",
                         "spillover_from": spillover_from,
-                        "spillover_reason": "local_basalt_cap_reached",
+                        "spillover_reason": denied_reason,
                         "local_basalt_active_at_launch": active_at_launch,
                         "local_basalt_cap": cap_cfg["max_concurrent"],
                         "preflight": spill_route,
@@ -29993,8 +32941,12 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
                 route = spill_route
                 eff_model = spill_route.get("effective_model") or spill_target
                 resolved_route = spill_route.get("resolved_route") or _HARNESS_MODEL_MAP.get(eff_model, eff_model)
-                spill_notice = "[local-basalt-cap] %d/%d local-basalt slots in use; spilled over %s -> %s." % (
-                    active_at_launch, cap_cfg["max_concurrent"], spillover_from, eff_model)
+                if denied_reason == _basalt_slots.SPILLOVER_REASON_ENGINE_SWAP_DRAINING:
+                    spill_notice = "[local-engine-swap] local GPU engine swap draining; spilled over %s -> %s." % (
+                        spillover_from, eff_model)
+                else:
+                    spill_notice = "[local-basalt-cap] %d/%d local-basalt slots in use; spilled over %s -> %s." % (
+                        active_at_launch, cap_cfg["max_concurrent"], spillover_from, eff_model)
                 spill_warning = str(spill_route.get("warning") or "").strip()
                 if spill_warning:
                     spill_notice = spill_notice + " " + spill_warning
@@ -30010,6 +32962,7 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
                     spillover_to=eff_model,
                     active_at_launch=active_at_launch,
                     cap=cap_cfg["max_concurrent"],
+                    reason=denied_reason,
                     chain_attempted=_basalt_slots.effective_spillover_chain(cap_cfg),
                 ))
         RUNS_DIR.mkdir(parents=True, exist_ok=True)
@@ -30074,6 +33027,84 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
     return 202, {"ok": True, "run_id": run_id, "id": "harness:%s" % run_id, "alpha": registered_alpha, "preflight": route, "model": eff_model}
 
 
+_DEFAULT_HTTP_MAX_WORKERS = 64
+_DEFAULT_HTTP_SOCKET_TIMEOUT_S = 30.0
+
+
+def _reset_perf_metrics():
+    """Reset the rolling per-route latency tracker (used by tests/_isolation.py)."""
+    _perf_metrics.reset()
+
+
+def _resolve_http_max_workers(explicit=None):
+    raw = explicit if explicit is not None else os.environ.get("WOLFEDEN_MAX_WORKERS", "")
+    try:
+        val = int(raw) if str(raw).strip() != "" else _DEFAULT_HTTP_MAX_WORKERS
+    except (TypeError, ValueError):
+        val = _DEFAULT_HTTP_MAX_WORKERS
+    return max(1, min(256, val))
+
+
+def _resolve_http_socket_timeout(explicit=None):
+    if explicit is not None:
+        try:
+            val = float(explicit)
+        except (TypeError, ValueError):
+            return _DEFAULT_HTTP_SOCKET_TIMEOUT_S
+        return val if val > 0 else None
+    raw = os.environ.get("WOLFEDEN_SOCKET_TIMEOUT_S", "").strip()
+    if not raw:
+        return _DEFAULT_HTTP_SOCKET_TIMEOUT_S
+    try:
+        val = float(raw)
+    except ValueError:
+        return _DEFAULT_HTTP_SOCKET_TIMEOUT_S
+    return val if val > 0 else None
+
+
+def _resolve_http_max_sse_connections(max_workers, explicit=None):
+    default_cap = max(1, min(32, max_workers // 2)) if max_workers >= 2 else 1
+    raw = explicit if explicit is not None else os.environ.get("WOLFEDEN_MAX_SSE_CONNECTIONS", "")
+    try:
+        val = int(raw) if str(raw).strip() != "" else default_cap
+    except (TypeError, ValueError):
+        val = default_cap
+    return max(1, min(max_workers, val))
+
+
+class _DaemonThreadPoolExecutor(concurrent.futures.ThreadPoolExecutor):
+    """ThreadPoolExecutor whose worker threads are daemon threads and do not block interpreter exit.
+
+    Unlike the stdlib ThreadPoolExecutor, worker threads are marked ``daemon=True`` and are not
+    registered in ``concurrent.futures.thread._threads_queues``, so an in-flight slow request
+    cannot hang interpreter shutdown after ``server_close()`` calls ``shutdown(wait=False)``.
+    """
+
+    def _adjust_thread_count(self):
+        if self._idle_semaphore.acquire(timeout=0):
+            return
+
+        def weakref_cb(_, q=self._work_queue):
+            q.put(None)
+
+        num_threads = len(self._threads)
+        if num_threads < self._max_workers:
+            thread_name = "%s_%d" % (self._thread_name_prefix or self, num_threads)
+            t = threading.Thread(
+                name=thread_name,
+                target=concurrent.futures.thread._worker,
+                args=(
+                    weakref.ref(self, weakref_cb),
+                    self._work_queue,
+                    self._initializer,
+                    self._initargs,
+                ),
+                daemon=True,
+            )
+            t.start()
+            self._threads.add(t)
+
+
 class WolfeDenServer(ThreadingHTTPServer):
     allow_reuse_address = False
     daemon_threads = True
@@ -30082,11 +33113,116 @@ class WolfeDenServer(ThreadingHTTPServer):
     # intermittent 502 ERR_NGROK_8012 through the tunnel.
     request_queue_size = 128
 
+    def __init__(
+        self,
+        server_address,
+        RequestHandlerClass,
+        bind_and_activate=True,
+        *,
+        max_workers=None,
+        socket_timeout=None,
+        max_sse_connections=None,
+    ):
+        self.max_workers = _resolve_http_max_workers(max_workers)
+        self.socket_timeout = _resolve_http_socket_timeout(socket_timeout)
+        self.max_sse_connections = _resolve_http_max_sse_connections(
+            self.max_workers, explicit=max_sse_connections
+        )
+        self._pool_lock = threading.Lock()
+        self._active_requests = 0
+        self._peak_active_requests = 0
+        self._active_sse = 0
+        self._peak_active_sse = 0
+        self._rejected_requests = 0
+        self._shutting_down = False
+        self._executor = None
+        super().__init__(server_address, RequestHandlerClass, bind_and_activate=bind_and_activate)
+        self._executor = _DaemonThreadPoolExecutor(
+            max_workers=self.max_workers,
+            thread_name_prefix="wolfeden-http",
+        )
+
+    def acquire_sse_slot(self):
+        with self._pool_lock:
+            if self._shutting_down or self._active_sse >= self.max_sse_connections:
+                return False
+            self._active_sse += 1
+            if self._active_sse > self._peak_active_sse:
+                self._peak_active_sse = self._active_sse
+            return True
+
+    def release_sse_slot(self):
+        with self._pool_lock:
+            if self._active_sse > 0:
+                self._active_sse -= 1
+
+    def pool_stats(self):
+        with self._pool_lock:
+            return {
+                "max_workers": self.max_workers,
+                "active_requests": self._active_requests,
+                "peak_active_requests": self._peak_active_requests,
+                "active_sse": self._active_sse,
+                "max_sse_connections": self.max_sse_connections,
+                "peak_active_sse": self._peak_active_sse,
+                "rejected_requests": self._rejected_requests,
+                "socket_timeout_s": self.socket_timeout,
+            }
+
+    def process_request(self, request, client_address):
+        if self.socket_timeout is not None:
+            try:
+                request.settimeout(self.socket_timeout)
+            except OSError:
+                pass
+        with self._pool_lock:
+            executor = None if self._shutting_down else self._executor
+        if executor is None:
+            with self._pool_lock:
+                self._rejected_requests += 1
+            self.shutdown_request(request)
+            return
+        try:
+            executor.submit(self._run_pooled_request, request, client_address)
+        except RuntimeError:
+            with self._pool_lock:
+                self._rejected_requests += 1
+            self.shutdown_request(request)
+
+    def _run_pooled_request(self, request, client_address):
+        with self._pool_lock:
+            self._active_requests += 1
+            if self._active_requests > self._peak_active_requests:
+                self._peak_active_requests = self._active_requests
+        try:
+            self.process_request_thread(request, client_address)
+        finally:
+            with self._pool_lock:
+                if self._active_requests > 0:
+                    self._active_requests -= 1
+
+    def server_close(self):
+        with self._pool_lock:
+            self._shutting_down = True
+            executor = self._executor
+            self._executor = None
+        if executor is not None:
+            executor.shutdown(wait=False, cancel_futures=True)
+        super().server_close()
+        deadline = time.monotonic() + 0.5
+        while time.monotonic() < deadline:
+            with self._pool_lock:
+                non_sse_active = self._active_requests - self._active_sse
+            if non_sse_active <= 0:
+                break
+            time.sleep(0.01)
+
     def handle_error(self, request, client_address):
         # A client hanging up mid-request (browser navigation, ngrok retrying
-        # a dropped connection) is routine: do not flood stderr with tracebacks.
+        # a dropped connection) or timing out on a half-open socket is routine:
+        # do not flood stderr with tracebacks.
         exc = sys.exc_info()[1]
-        if isinstance(exc, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)):
+        if isinstance(exc, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError)):
             return
         if isinstance(exc, OSError) and getattr(exc, "winerror", None) in (10053, 10054):
             return
@@ -30118,10 +33254,215 @@ def _bind_wolfeden_server(host, port, *, max_attempts=10, retry_delay_s=0.25):
             time.sleep(retry_delay_s)
 
 
+def _trigger_boot_auto_resume_async():
+    """Start boot auto-resume once on a short daemon thread without blocking promote."""
+    global _AUTO_RESUME_DISPATCHED, _BOOT_AUTO_RESUME_THREAD
+    with _AUTO_RESUME_LOCK:
+        if _AUTO_RESUME_DISPATCHED:
+            return None
+        _AUTO_RESUME_DISPATCHED = True
+
+    def _runner():
+        try:
+            _pulse.run_boot_auto_resume(sys.modules[__name__])
+        except Exception:
+            pass
+
+    t = threading.Thread(target=_runner, name="wolfeden-boot-auto-resume", daemon=True)
+    with _AUTO_RESUME_LOCK:
+        _BOOT_AUTO_RESUME_THREAD = t
+    t.start()
+    return t
+
+
+def _activate_background_services(*, init_cfg=None, is_unquiesce=False, async_boot_auto_resume=False):
+    """Start all background loops and managed services symmetrically."""
+    global _BACKEND_ACTIVATED_ONCE, _AUTO_RESUME_DISPATCHED
+    _LOOPS_STOP_EVENT.clear()
+    if DEMO_MODE:
+        return
+    cfg = init_cfg if isinstance(init_cfg, dict) else _read_wolfeden_config()
+    run_once_actions = False
+    with _BACKEND_ROLE_LOCK:
+        if not _BACKEND_ACTIVATED_ONCE and not is_unquiesce:
+            _BACKEND_ACTIVATED_ONCE = True
+            run_once_actions = True
+    if run_once_actions:
+        _council.reconcile_orphaned_councils()
+        try:
+            _thread_rotation.sweep_archive_rotated_shifts(srv=sys.modules[__name__], publish_sse=False)
+        except Exception:
+            pass
+        # One-shot startup helpers run once on initial activation and are not
+        # repeating loops that gate quiesce.
+        for one_shot in (_start_agy_boot_sweep_thread, _start_boot_prewarm_thread):
+            try:
+                one_shot()
+            except Exception:
+                pass
+
+    loop_starters = (
+        ("wolfeden-rotated-shift-sweep", _start_rotated_shift_sweep_thread),
+        ("wolfeden-auto-decide-sweep", _start_auto_decide_sweep_thread),
+        ("wolfeden-auto-update", _start_auto_update_thread),
+        ("wolfeden-recall-indexer", _start_recall_indexer_thread),
+        ("wolfeden-parent-wake", _start_parent_wake_watcher_thread),
+    )
+    for name, starter in loop_starters:
+        if _has_live_background_thread(name):
+            continue
+        try:
+            t = starter()
+            if isinstance(t, threading.Thread):
+                _track_background_thread(t)
+        except Exception:
+            pass
+
+    _get_cron_scheduler().start()
+    _get_pr_monitor().start()
+    _get_pulse_service()  # capture boot_sha once on startup/activate
+    if not _pulse.is_pulse_disabled_by_env():
+        if not is_unquiesce:
+            if async_boot_auto_resume:
+                _trigger_boot_auto_resume_async()
+            else:
+                should_run = False
+                with _AUTO_RESUME_LOCK:
+                    if not _AUTO_RESUME_DISPATCHED:
+                        _AUTO_RESUME_DISPATCHED = True
+                        should_run = True
+                if should_run:
+                    try:
+                        _pulse.run_boot_auto_resume(sys.modules[__name__])
+                    except Exception:
+                        pass
+        _get_pulse_service().start()
+    if not _scaling_telemetry.is_scaling_poll_disabled_by_env():
+        _get_scaling_poller().start()
+    if not _ready_queue_watcher.is_watcher_disabled_by_env():
+        _get_ready_queue_watcher().start()
+    if (
+        not _PROXY_MANAGED
+        and _SERVER_PORT > 0
+        and cfg.get("ngrok_enabled")
+        and not _is_ngrok_disabled_by_env()
+    ):
+        _start_ngrok(_SERVER_PORT, cfg)
+
+
+def _quiesce_background_services(join_timeout_s=2.0):
+    """Stop background loops and managed services under a single shared deadline."""
+    _LOOPS_STOP_EVENT.set()
+    clean = True
+    deadline = time.monotonic() + max(0.0, float(join_timeout_s))
+    services = [
+        svc
+        for svc in (_CRON_SCHEDULER, _PR_MONITOR, _PULSE_SERVICE, _SCALING_POLLER, _READY_QUEUE_WATCHER)
+        if svc is not None
+    ]
+    # Phase 1: signal every service to stop in parallel before joining any thread
+    # so all background workers wake up and unwind concurrently.
+    for svc in services:
+        for ev_name in ("_stop_event", "_trigger_event"):
+            ev = getattr(svc, ev_name, None)
+            if ev is not None and hasattr(ev, "set"):
+                try:
+                    ev.set()
+                except Exception:
+                    pass
+
+    # Phase 2: join each managed service under the single shared deadline.
+    for svc in services:
+        rem = max(0.0, deadline - time.monotonic())
+        try:
+            try:
+                svc.stop(timeout=rem)
+            except TypeError:
+                svc.stop()
+        except Exception:
+            clean = False
+        svc_th = getattr(svc, "_thread", None)
+        if isinstance(svc_th, threading.Thread) and svc_th.is_alive():
+            clean = False
+            sys.stderr.write("WolfeDen quiesce: service thread still alive: %s\n" % (svc_th.name,))
+            sys.stderr.flush()
+
+    # Phase 3: join tracked background loop threads under the same shared deadline.
+    with _BACKGROUND_THREADS_LOCK:
+        threads = [th for th in _BACKGROUND_THREADS if th is not None]
+    me = threading.current_thread()
+    alive = []
+    for th in threads:
+        if th is me:
+            continue
+        if th.is_alive():
+            rem = deadline - time.monotonic()
+            if rem > 0:
+                th.join(timeout=rem)
+        if th.is_alive():
+            clean = False
+            alive.append(th)
+            sys.stderr.write("WolfeDen quiesce: background thread still alive: %s\n" % (th.name,))
+            sys.stderr.flush()
+    with _BACKGROUND_THREADS_LOCK:
+        _BACKGROUND_THREADS[:] = alive
+    return clean
+
+
+def _promote_backend():
+    """Transition a standby backend to active, reset caches, and start services."""
+    boot_sha = _current_boot_sha()
+    with _BACKEND_ROLE_LOCK:
+        role = _BACKEND_ROLE
+        if role == "active":
+            return 200, {
+                "ok": True,
+                "role": "active",
+                "already_active": True,
+                "pid": os.getpid(),
+                "boot_sha": boot_sha,
+            }
+        if role in ("quiescing", "shutting_down"):
+            return 409, {
+                "ok": False,
+                "error": "invalid_role_transition",
+                "role": role,
+            }
+        _reset_runtime_tokens_cache()
+        try:
+            _invalidate_sessions_cache()
+        except Exception:
+            pass
+        try:
+            _restart_drain.reset_drain_state()
+        except Exception:
+            pass
+        _set_backend_role("active")
+    _activate_background_services(
+        init_cfg=_read_wolfeden_config(),
+        is_unquiesce=False,
+        async_boot_auto_resume=True,
+    )
+    return 200, {
+        "ok": True,
+        "role": "active",
+        "already_active": False,
+        "pid": os.getpid(),
+        "boot_sha": _current_boot_sha(),
+    }
+
+
 def main(argv=None):
     global _SERVER_ARGV, _SERVER_LAUNCH_CWD, _SERVER_STARTED_AT, _ACTIVE_SERVER
+    global _BACKEND_ACTIVATED_ONCE, _AUTO_RESUME_DISPATCHED
+    _init_proxy_env_from_environ()
     _SHUTDOWN_EVENT.clear()
+    _LOOPS_STOP_EVENT.clear()
     _RESTART_COMPLETE_EVENT.clear()
+    with _BACKEND_ROLE_LOCK:
+        _BACKEND_ACTIVATED_ONCE = False
+    with _AUTO_RESUME_LOCK:
+        _AUTO_RESUME_DISPATCHED = False
     _SERVER_ARGV = list(argv) if argv is not None else list(sys.argv[1:])
     _SERVER_LAUNCH_CWD = os.getcwd()
     _SERVER_STARTED_AT = _iso(_utcnow())
@@ -30134,6 +33475,10 @@ def main(argv=None):
                         help="Default working directory pre-filled in + Send a Wolf (overrides ~/.claude/wolfeden.json)")
     parser.add_argument("--demo-data", action="store_true",
                         help="Serve synthetic public-safe demo data (for docs/screenshots/previews)")
+    parser.add_argument("--standby", action="store_true",
+                        help="Bind HTTP socket in standby role with no background loops until /_internal/promote")
+    parser.add_argument("--ready-file", default="",
+                        help="Atomically write ready JSON (port/pid/role/boot_sha) after binding")
     args = parser.parse_args(argv)
     if args.demo_data:
         global DEMO_MODE
@@ -30146,33 +33491,14 @@ def main(argv=None):
         if p.is_dir():
             EXTRA_RUNS_DIRS.append(p)
     if not DEMO_MODE:
-        _council.reconcile_orphaned_councils()
-        try:
-            _thread_rotation.sweep_archive_rotated_shifts(srv=sys.modules[__name__], publish_sse=False)
-        except Exception:
-            pass
-        _start_rotated_shift_sweep_thread()
-        _start_auto_update_thread()
-        _start_recall_indexer_thread()
-        _start_parent_wake_watcher_thread()
-        _get_cron_scheduler().start()
-        _get_pr_monitor().start()
-        _get_pulse_service()  # capture boot_sha once on startup
-        if not _pulse.is_pulse_disabled_by_env():
-            try:
-                _pulse.run_boot_auto_resume(sys.modules[__name__])
-            except Exception:
-                pass
-            _get_pulse_service().start()
-        if not _scaling_telemetry.is_scaling_poll_disabled_by_env():
-            _get_scaling_poller().start()
-        if not _ready_queue_watcher.is_watcher_disabled_by_env():
-            _get_ready_queue_watcher().start()
+        # Capture boot_sha at boot time even in --standby without starting background ticker.
+        _get_pulse_service()
     global _NGROK_PORT
     _NGROK_PORT = args.port
     init_cfg = _read_wolfeden_config()
-    effective_host = _lan_hub.effective_bind_host(init_cfg, cli_host=args.host)
-    if not DEMO_MODE and _lan_hub.is_gate_active(init_cfg, effective_host):
+    effective_host = "127.0.0.1" if _PROXY_MANAGED else _lan_hub.effective_bind_host(init_cfg, cli_host=args.host)
+    gate_host = _PUBLIC_HOST if _PROXY_MANAGED and _PUBLIC_HOST else effective_host
+    if not DEMO_MODE and _lan_hub.is_gate_active(init_cfg, gate_host):
         _lan_hub.ensure_lan_token(cfg=init_cfg)
     server = _bind_wolfeden_server(effective_host, args.port)
     global _SERVER_HOST, _SERVER_PORT
@@ -30183,10 +33509,19 @@ def main(argv=None):
     except (TypeError, ValueError):
         _SERVER_HOST = str(effective_host or "127.0.0.1")
         _SERVER_PORT = int(args.port or 4100)
-    # Start ngrok only after the port is bound: a failed bind must not leave a
-    # public tunnel (or an orphan) pointing at a server that never listens.
-    if not DEMO_MODE and init_cfg.get("ngrok_enabled") and not _is_ngrok_disabled_by_env():
-        _start_ngrok(_SERVER_PORT, init_cfg)
+    _NGROK_PORT = _SERVER_PORT
+    _set_backend_role("standby" if args.standby else "active")
+    if not args.standby:
+        _activate_background_services(init_cfg=init_cfg)
+    if args.ready_file:
+        _write_ready_file(
+            args.ready_file,
+            port=_SERVER_PORT,
+            host=_SERVER_HOST,
+            role=_get_backend_role(),
+            boot_sha=_current_boot_sha(),
+            started_at=_SERVER_STARTED_AT,
+        )
     print("WolfeDen listening on http://%s:%d" % (_SERVER_HOST, _SERVER_PORT), flush=True)
     try:
         _ACTIVE_SERVER = server
@@ -30195,6 +33530,7 @@ def main(argv=None):
         pass
     finally:
         _ACTIVE_SERVER = None
+        _LOOPS_STOP_EVENT.set()
         _SHUTDOWN_EVENT.set()
         if _CRON_SCHEDULER is not None:
             _CRON_SCHEDULER.stop()
@@ -30208,9 +33544,14 @@ def main(argv=None):
             _READY_QUEUE_WATCHER.stop()
         _SIDEBAR_SSE_HUB.shutdown()
         _WARM_POOL.shutdown_all()
+        try:
+            _agy_reaper.reap_tracked_agy_procs()
+        except Exception:
+            pass
         if _BG_TASKS is not None:
             _BG_TASKS.shutdown_all()
-        _stop_ngrok()
+        if not _PROXY_MANAGED:
+            _stop_ngrok()
         server.server_close()
         if _RESTART_IN_PROGRESS:
             # Keep the interpreter alive on the main thread while the

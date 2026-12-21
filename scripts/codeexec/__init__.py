@@ -338,16 +338,18 @@ def run(
     is truncated to ``max_chars``.
     """
     try:
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout,
-            cwd=cwd,
-            shell=isinstance(cmd, str),
-        )
+        run_kw: dict = {
+            "capture_output": True,
+            "text": True,
+            "encoding": "utf-8",
+            "errors": "replace",
+            "timeout": timeout,
+            "cwd": cwd,
+            "shell": isinstance(cmd, str),
+        }
+        if os.name == "nt":
+            run_kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        proc = subprocess.run(cmd, **run_kw)
     except subprocess.TimeoutExpired as exc:
         parts = []
         stdout_text = _as_text(exc.stdout)

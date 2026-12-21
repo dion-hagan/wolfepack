@@ -80,9 +80,10 @@ func TestLogsPathFlag(t *testing.T) {
 	home := setupLogsHome(t)
 	errP := filepath.Join(home, "wolfeden-server.err.log")
 	outP := filepath.Join(home, "wolfeden-server.log")
+	proxyP := filepath.Join(home, "wolfeden-proxy.log")
 	ngP := filepath.Join(home, "wolfeden-ngrok.log")
 	writeLogsFile(t, errP, "0123456789") // 10 bytes
-	writeLogsFile(t, outP, "abc")        // 3 bytes; ngrok stays missing
+	writeLogsFile(t, outP, "abc")        // 3 bytes; proxy & ngrok stay missing
 
 	out, err := runLogsArgs(t, "--path")
 	if err != nil {
@@ -91,6 +92,7 @@ func TestLogsPathFlag(t *testing.T) {
 	for _, want := range []string{
 		fmt.Sprintf("  [err] %s (10 bytes)", errP),
 		fmt.Sprintf("  [out] %s (3 bytes)", outP),
+		fmt.Sprintf("  [proxy] %s (missing)", proxyP),
 		fmt.Sprintf("  [ngrok] %s (missing)", ngP),
 	} {
 		if !strings.Contains(out, want) {
@@ -183,7 +185,7 @@ func TestLogsInvalidSource(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected an error for an unknown source")
 	}
-	for _, choice := range []string{"all", "server", "err", "out", "ngrok", "bridge"} {
+	for _, choice := range []string{"all", "server", "err", "out", "proxy", "ngrok", "bridge"} {
 		if !strings.Contains(err.Error(), choice) {
 			t.Errorf("error %q should mention %q", err.Error(), choice)
 		}

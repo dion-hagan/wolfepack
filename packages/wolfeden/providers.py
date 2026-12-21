@@ -57,6 +57,7 @@ DEFAULT_ROUTING_POLICY = {
 
 AGY_MODEL_MAP = {
     "antigravity-pro": "gemini-4-neon",
+    "gemini-4-neon": "gemini-4-neon",
     "antigravity-carbon": "gemini-4-carbon",
     "antigravity-helium": "gemini-helium",
     "helium": "gemini-helium",
@@ -360,7 +361,7 @@ _FAILOVER_MODEL_MAP = {
 _BUILTIN_BY_ID = {p["id"]: p for p in DEFAULT_PROFILES}
 _PROFILE_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
 _DYNAMIC_MODEL_RE = re.compile(
-    r"^(?:OpenRouter/[A-Za-z0-9._-]+/[A-Za-z0-9._:-]+(?:\[1m\])?|vLLM/[A-Za-z0-9._:-]+|basalt/[A-Za-z0-9._:-]+|Basalt/[A-Za-z0-9._:-]+|Qwen4-35B-A3B-NVFP4|qwen4-35b-a3b-nvfp4|helium|gemini-helium(?:-(?:low|medium|high|xhigh))?)$"
+    r"^(?:OpenRouter/[A-Za-z0-9._-]+/[A-Za-z0-9._:-]+(?:\[1m\])?|vLLM/[A-Za-z0-9._:-]+|basalt/[A-Za-z0-9._:-]+|Basalt/[A-Za-z0-9._:-]+|Qwen4-35B-A3B-NVFP4|qwen4-35b-a3b-nvfp4|helium|gemini-helium(?:-(?:low|medium|high|xhigh))?|gemini-4-neon(?:-(?:low|medium|high|xhigh))?)$"
 )
 
 
@@ -372,7 +373,209 @@ def is_supported_model_id(val):
     return cleaned in PROVIDER_MODELS or bool(_DYNAMIC_MODEL_RE.match(cleaned))
 _PROFILES_LOCK = threading.Lock()
 _CREATE_NO_WINDOW = 0x08000000
+_DETACHED_PROCESS = 0x00000008
 _LOCAL_PROBE_TIMEOUT_S = 0.4
+
+
+def win_no_flash_subprocess_kwargs(extra_flags=0):
+    """Return Windows subprocess kwargs that suppress console window flashes.
+
+    Sets ``CREATE_NO_WINDOW`` (explicitly stripping ``DETACHED_PROCESS`` if
+    present in ``extra_flags``, since Windows rejects the pair and detached
+    parents cause grandchild PowerShell/conhost popups) plus
+    ``STARTUPINFO(STARTF_USESHOWWINDOW, SW_HIDE)`` when available.
+    Returns ``{}`` on non-Windows platforms.
+    """
+    if os.name != "nt":
+        return {}
+    flags = (int(extra_flags or 0) & ~_DETACHED_PROCESS) | getattr(
+        subprocess, "CREATE_NO_WINDOW", _CREATE_NO_WINDOW
+    )
+    kw = {"creationflags": flags}
+    si_cls = getattr(subprocess, "STARTUPINFO", None)
+    startf = getattr(subprocess, "STARTF_USESHOWWINDOW", 0)
+    if si_cls is not None and startf:
+        si = si_cls()
+        si.dwFlags |= startf
+        si.wShowWindow = getattr(subprocess, "SW_HIDE", 0)
+        kw["startupinfo"] = si
+    return kw
+
+
+MODEL_ONBOARDING_REQUIRED_FIELDS = (
+    "id",
+    "label",
+    "provider_id",
+    "family",
+    "context_window",
+    "is_local",
+    "is_subscription",
+)
+
+# Maps route-level transport IDs returned by resolve_execution_route() onto
+# their canonical execution-level transport contract in TRANSPORT_ONBOARDING_CONTRACT.
+ROUTE_TO_EXECUTION_TRANSPORT = {
+    "claude_cli": "native",
+    "agy_cli": "agy_cli",
+    "codex_cli": "cli",
+    "local_http": "local_basalt",
+    "openrouter_ccr": "ccr",
+}
+
+TRANSPORT_ONBOARDING_CONTRACT = {
+    "native": {
+        "id": "native",
+        "standing_rules_target": "~/.claude/rules/wolfepack-standing-rules.md",
+        "no_flash_wrapper": "win_no_flash_subprocess_kwargs",
+        "permission_mode_enforced": True,
+        "strips_claudecode_env": True,
+    },
+    "agy_cli": {
+        "id": "agy_cli",
+        "standing_rules_target": "~/.gemini/config/plugins/wolfepack/rules/AGENTS.md",
+        "no_flash_wrapper": "win_no_flash_subprocess_kwargs",
+        "permission_mode_enforced": True,
+        "strips_claudecode_env": True,
+    },
+    "sdk": {
+        "id": "sdk",
+        "standing_rules_target": "~/.gemini/config/plugins/wolfepack/rules/AGENTS.md",
+        "no_flash_wrapper": "in_process_sdk",
+        "permission_mode_enforced": True,
+        "strips_claudecode_env": True,
+    },
+    "cli": {
+        "id": "cli",
+        "standing_rules_target": "~/.codex/AGENTS.md",
+        "no_flash_wrapper": "win_no_flash_subprocess_kwargs",
+        "permission_mode_enforced": True,
+        "strips_claudecode_env": True,
+    },
+    "local_basalt": {
+        "id": "local_basalt",
+        "standing_rules_target": "~/.claude/rules/wolfepack-standing-rules.md",
+        "no_flash_wrapper": "win_no_flash_subprocess_kwargs",
+        "permission_mode_enforced": True,
+        "strips_claudecode_env": True,
+    },
+    "local_basalt_http": {
+        "id": "local_basalt_http",
+        "standing_rules_target": "inline_system_prompt",
+        "no_flash_wrapper": "http_no_subprocess",
+        "permission_mode_enforced": True,
+        "strips_claudecode_env": True,
+    },
+    "ccr": {
+        "id": "ccr",
+        "standing_rules_target": "~/.claude/rules/wolfepack-standing-rules.md",
+        "no_flash_wrapper": "win_no_flash_subprocess_kwargs",
+        "permission_mode_enforced": True,
+        "strips_claudecode_env": True,
+    },
+    "openrouter": {
+        "id": "openrouter",
+        "standing_rules_target": "~/.claude/rules/wolfepack-standing-rules.md",
+        "no_flash_wrapper": "win_no_flash_subprocess_kwargs",
+        "permission_mode_enforced": True,
+        "strips_claudecode_env": True,
+    },
+}
+
+
+def _is_antigravity_model(model_id):
+    """Return True for built-in or dynamic Antigravity/Gemini native CLI models."""
+    raw = str(model_id or "").strip()
+    low = raw.lower()
+    return (
+        raw.startswith("antigravity-")
+        or low in ("helium", "gemini-helium", "gemini-4-neon")
+        or low.startswith(("gemini-helium-", "gemini-4-neon-"))
+    )
+
+
+def expected_transports_for_model(model_id):
+    """Return the non-empty tuple of registered transport IDs that serve ``model_id``."""
+    raw = str(model_id or "").strip()
+    meta = PROVIDER_MODELS.get(raw)
+    if _is_antigravity_model(raw):
+        transports = ["agy_cli", "sdk"]
+        if meta and meta.get("openrouter_model"):
+            transports.append("openrouter")
+        return tuple(transports)
+    if raw.startswith("codex-"):
+        transports = ["cli"]
+        if meta and meta.get("openrouter_model"):
+            transports.append("openrouter")
+        return tuple(transports)
+    if raw.startswith("claude-"):
+        return ("native",)
+    if _is_basalt_model(raw):
+        return ("local_basalt", "local_basalt_http")
+    if raw in ("qwen4", "deepseek", "glm", "glm-pro", "local-vllm") or raw.startswith(("OpenRouter/", "vLLM/")):
+        return ("ccr",)
+    return ()
+
+
+def validate_model_onboarding(model_id):
+    """Return a list of onboarding contract violations for ``model_id`` (empty == pass)."""
+    issues = []
+    entry = PROVIDER_MODELS.get(model_id)
+    if not isinstance(entry, dict):
+        return [f"model '{model_id}' is not registered in PROVIDER_MODELS"]
+
+    for field in MODEL_ONBOARDING_REQUIRED_FIELDS:
+        if field not in entry:
+            issues.append(f"{model_id}: missing required catalog field '{field}'")
+
+    if entry.get("id") != model_id:
+        issues.append(f"{model_id}: entry['id']={entry.get('id')!r} does not match key")
+
+    pid = entry.get("provider_id")
+    if pid not in PROVIDER_ORDER:
+        issues.append(f"{model_id}: provider_id {pid!r} not in PROVIDER_ORDER")
+
+    mapped_provider = provider_for_model(model_id)
+    if mapped_provider != pid:
+        issues.append(f"{model_id}: provider_for_model() returned {mapped_provider!r}, expected {pid!r}")
+
+    if not is_supported_model_id(model_id):
+        issues.append(f"{model_id}: rejected by is_supported_model_id()")
+
+    if not isinstance(entry.get("context_window"), int) or entry["context_window"] <= 0:
+        issues.append(f"{model_id}: context_window must be a positive int")
+
+    transports = expected_transports_for_model(model_id)
+    if not transports:
+        issues.append(f"{model_id}: has no execution transport handler in run_provider_prompt()")
+    for t_id in transports:
+        contract = TRANSPORT_ONBOARDING_CONTRACT.get(t_id)
+        if not contract:
+            issues.append(f"{model_id}: transport {t_id!r} missing from TRANSPORT_ONBOARDING_CONTRACT")
+            continue
+        if not contract.get("standing_rules_target"):
+            issues.append(f"{model_id}: transport {t_id!r} missing standing_rules_target")
+        if not contract.get("no_flash_wrapper"):
+            issues.append(f"{model_id}: transport {t_id!r} missing no_flash_wrapper")
+        if not contract.get("permission_mode_enforced"):
+            issues.append(f"{model_id}: transport {t_id!r} does not enforce permission_mode")
+
+    if pid == "antigravity":
+        if model_id not in AGY_MODEL_MAP:
+            issues.append(f"{model_id}: antigravity model missing from AGY_MODEL_MAP")
+        elif not resolve_agy_model(model_id):
+            issues.append(f"{model_id}: resolve_agy_model() returned empty slug")
+
+    return issues
+
+
+def validate_all_registered_models():
+    """Validate every model in ``PROVIDER_MODELS`` against the onboarding gate."""
+    violations = {}
+    for model_id in sorted(PROVIDER_MODELS):
+        errs = validate_model_onboarding(model_id)
+        if errs:
+            violations[model_id] = errs
+    return violations
 _VLLM_MODELS_URL = "http://127.0.0.1:8100/v1/models"
 _BASALT_DEFAULT_URL = "http://127.0.0.1:8085"
 _BASALT_MODELS_URL = f"{_BASALT_DEFAULT_URL}/v1/models"
@@ -664,8 +867,7 @@ def _run_quick_cmd(cmd, timeout=4.0):
         "errors": "replace",
         "timeout": timeout,
     }
-    if os.name == "nt":
-        kw["creationflags"] = _CREATE_NO_WINDOW
+    kw.update(win_no_flash_subprocess_kwargs())
     return subprocess.run(cmd, **kw)
 
 
@@ -1766,8 +1968,7 @@ def _run_subprocess(cmd, cwd, env, timeout, input_text=None):
         kwargs["input"] = input_text
     if cwd is not None:
         kwargs["cwd"] = str(cwd)
-    if os.name == "nt":
-        kwargs["creationflags"] = _CREATE_NO_WINDOW
+    kwargs.update(win_no_flash_subprocess_kwargs())
     return subprocess.run(cmd, **kwargs)
 
 
@@ -1789,7 +1990,7 @@ def _run_streaming_subprocess(cmd, cwd, env, timeout, input_text=None, on_event=
     if cwd is not None:
         kwargs["cwd"] = str(cwd)
     if os.name == "nt":
-        kwargs["creationflags"] = _CREATE_NO_WINDOW
+        kwargs.update(win_no_flash_subprocess_kwargs())
     else:
         kwargs["start_new_session"] = True
     proc = subprocess.Popen(cmd, **kwargs)
@@ -2287,6 +2488,8 @@ def resolve_execution_route(
     local_status=None,
     native_status=None,
     allow_stale=False,
+    effort="",
+    engine_mode=None,
 ):
     """Evaluate the 3-stage routing state machine for a requested WolfeDen model."""
     req = str(model or "qwen4").strip()
@@ -2366,32 +2569,48 @@ def resolve_execution_route(
         or req.startswith("vLLM/")
         or low_req.startswith("basalt/")
     ):
-        ok_loc, loc_detail = _local_health(req, loc)
         is_basalt_req = req == "local-basalt" or low_req == "qwen4-35b-a3b-nvfp4" or low_req.startswith("basalt/")
-        req_label = "Local Basalt ($0)" if is_basalt_req else "Local · $0"
-        if ok_loc:
-            return _finish(
-                req, req, "local_http", "local", req_label, 0,
-                steps=[{"stage": 1, "name": "Local GPU Endpoint", "status": "selected", "detail": loc_detail}],
+        norm_em = str(engine_mode or "").strip().lower()
+        preferred = req
+        flip_notice = ""
+        if norm_em in ("performance", "vllm", "local-vllm") and is_basalt_req:
+            preferred = "local-vllm"
+            flip_notice = (
+                f"[engine-mode] Performance (vLLM) preset is active; routing {req} -> local-vllm (64k ctx)."
             )
-        alts = ("local-vllm",) if is_basalt_req else ("local-basalt",)
+        elif norm_em in ("quality", "basalt", "local-basalt") and not is_basalt_req:
+            preferred = "local-basalt"
+            flip_notice = (
+                f"[engine-mode] Quality (Basalt) preset is active; routing {req} -> local-basalt (256k ctx)."
+            )
+        pref_is_basalt = preferred == "local-basalt" or preferred.lower() == "qwen4-35b-a3b-nvfp4" or preferred.lower().startswith("basalt/")
+        pref_label = "Local Basalt ($0)" if pref_is_basalt else "Local · $0"
+        ok_pref, pref_detail = _local_health(preferred, loc)
+        if ok_pref:
+            step_name = "Local GPU Endpoint (Engine Preset)" if flip_notice else "Local GPU Endpoint"
+            return _finish(
+                preferred, preferred, "local_http", "local", pref_label, 0,
+                warning=flip_notice,
+                steps=[{"stage": 1, "name": step_name, "status": "selected", "detail": pref_detail}],
+            )
+        alts = ("local-vllm",) if pref_is_basalt else ("local-basalt",)
         for alt in alts:
             ok_alt, alt_detail = _local_health(alt, loc)
             if ok_alt:
                 alt_label = "Local Basalt ($0)" if alt == "local-basalt" else "Local · $0"
                 return _finish(
                     alt, alt, "local_http", "local", alt_label, 2,
-                    warning=f"Requested {req} was unavailable ({loc_detail}); fell back to {alt} ($0).",
+                    warning=f"Requested {preferred} was unavailable ({pref_detail}); fell back to {alt} ($0).",
                     steps=[
-                        {"stage": 1, "name": "Requested Local GPU", "status": "failed", "detail": loc_detail},
+                        {"stage": 1, "name": "Requested Local GPU", "status": "failed", "detail": pref_detail},
                         {"stage": 3, "name": "Alternate Local GPU", "status": "selected", "detail": alt_detail},
                     ],
                 )
         return _finish(
-            req, req, "blocked", "blocked", "Blocked", 2,
+            preferred, preferred, "blocked", "blocked", "Blocked", 2,
             blocked=True,
-            reason=f"{req} is not reachable ({loc_detail}) and no other local GPU server is running.",
-            steps=[{"stage": 1, "name": "Local GPU Endpoint", "status": "blocked", "detail": loc_detail}],
+            reason=f"{preferred} is not reachable ({pref_detail}) and no other local GPU server is running.",
+            steps=[{"stage": 1, "name": "Local GPU Endpoint", "status": "blocked", "detail": pref_detail}],
         )
 
     if req.startswith("claude-"):
@@ -2411,17 +2630,13 @@ def resolve_execution_route(
     steps = []
     exact_or = meta.get("openrouter_model") if meta else (req if req.startswith("OpenRouter/") else None)
 
-    is_antigravity_model = (
-        req.startswith("antigravity-")
-        or req.lower() in ("helium", "gemini-helium")
-        or req.lower().startswith("gemini-helium-")
-    )
+    is_antigravity_model = _is_antigravity_model(req)
     is_native_plan_family = is_antigravity_model or req.startswith("codex-")
     if is_antigravity_model:
         a_info = cli.get("agy") or {}
         has_sdk = _has_module("google.antigravity")
         if has_sdk or (a_info.get("installed") and a_info.get("authenticated")):
-            agy_slug = resolve_agy_model(req)
+            agy_slug = resolve_agy_model(req, effort=effort)
             detail = "Python SDK" if has_sdk else f"agy CLI ({a_info.get('detail') or 'signed in'}) -> {agy_slug}"
             return _finish(
                 req, agy_slug, "agy_cli", "plan", "Antigravity Plan", 0,
@@ -2748,6 +2963,8 @@ HUMAN_ONLY_ENV_KEYS = frozenset({
     "WOLFEDEN_HUMAN_SESSION_TOKEN",
     "WOLFEDEN_LAN_TOKEN",
     "WOLFEPACK_LAN_TOKEN",
+    "WOLFEDEN_PROXY_TOKEN",
+    "WOLFEDEN_PROXY_CTL_URL",
 })
 
 # Host credentials scrubbed from a Pup/worker/reviewer env (exact-name match).
@@ -2933,7 +3150,7 @@ def _extract_basalt_alias(model):
     return raw
 
 
-def _run_basalt_http_messages(base_url, alias, prompt, timeout):
+def _run_basalt_http_messages(base_url, alias, prompt, timeout, system_prompt=None):
     """POST directly to Basalt's Anthropic-compatible ``/v1/messages`` endpoint."""
     url = f"{_normalize_basalt_base_url(base_url)}/v1/messages"
     payload = {
@@ -2941,6 +3158,8 @@ def _run_basalt_http_messages(base_url, alias, prompt, timeout):
         "max_tokens": 4096,
         "messages": [{"role": "user", "content": prompt}],
     }
+    if isinstance(system_prompt, str) and system_prompt.strip():
+        payload["system"] = system_prompt.strip()
     data = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
         url,
@@ -3177,7 +3396,7 @@ def run_provider_prompt(
                 allow_openai_key=prov == "codex",
                 allow_gemini_key=prov == "antigravity",
             )
-        if model.startswith("antigravity-") or model.lower() in ("helium", "gemini-helium") or model.lower().startswith("gemini-helium-"):
+        if _is_antigravity_model(model):
             # Sandboxed Pups never run the in-process SDK (it would inherit the
             # host process's unsandboxed environment/credentials); they always
             # execute via the subprocess CLI with the scrubbed `env`.
@@ -3201,7 +3420,7 @@ def run_provider_prompt(
                 ]
                 for extra_dir in _permissions.get_effective_additional_dirs(cwd=cwd):
                     agy_args += ["--add-dir", extra_dir]
-                if mode not in ("plan", "manual"):
+                if mode not in ("plan", "manual", "default"):
                     agy_args.append("--dangerously-skip-permissions")
                 if is_valid_uuid(session_id) and not new_session:
                     agy_args += ["--conversation", str(session_id).strip()]
@@ -3245,7 +3464,7 @@ def run_provider_prompt(
                 codex_bin = _find_codex_bin()
                 if codex_bin:
                     codex_args = ["exec", "--json"]
-                    if mode != "plan":
+                    if mode not in ("plan", "manual", "default"):
                         codex_args.append("--full-auto")
                     codex_args.append("-")
                     cmd = _wrap_cli_cmd(codex_bin, codex_args)
@@ -3272,7 +3491,12 @@ def run_provider_prompt(
             claude_exe = _find_claude_bin()
             if not claude_exe:
                 return _result(False, error="claude CLI not found")
-            claude_alias_map = {"claude-fable": "fable", "claude-opus": "opus", "claude-sonnet": "sonnet"}
+            claude_alias_map = {
+                "claude-fable": "fable",
+                "claude-opus": "opus",
+                "claude-sonnet": "sonnet",
+                "claude-haiku": "haiku",
+            }
             cli_model = claude_alias_map.get(model, model)
             cli_mode = _permissions.normalize_claude_cli_permission_mode(mode)
             gate0_policy_path = None
@@ -3361,11 +3585,14 @@ __all__ = [
     "DEFAULT_PROFILES",
     "DEFAULT_ROUTING_POLICY",
     "HUMAN_ONLY_ENV_KEYS",
+    "MODEL_ONBOARDING_REQUIRED_FIELDS",
     "PROFILES_PATH",
     "PROVIDER_MODELS",
     "PUP_SANDBOX_ROLES",
     "PUP_SCRUB_ENV_EXACT",
     "PUP_SCRUB_ENV_PREFIXES",
+    "ROUTE_TO_EXECUTION_TRANSPORT",
+    "TRANSPORT_ONBOARDING_CONTRACT",
     "VALID_EXHAUSTION_ACTIONS",
     "VALID_FAILOVERS",
     "VALID_NATIVE_UNAVAILABLE_ACTIONS",
@@ -3377,6 +3604,7 @@ __all__ = [
     "detect_providers",
     "discover_basalt_models",
     "discover_basalt_models_info",
+    "expected_transports_for_model",
     "first_enabled_pack",
     "get_available_basalt_models",
     "get_basalt_base_url",
@@ -3403,4 +3631,7 @@ __all__ = [
     "set_profile_enabled",
     "strip_human_only_env",
     "update_failover_policy",
+    "validate_all_registered_models",
+    "validate_model_onboarding",
+    "win_no_flash_subprocess_kwargs",
 ]

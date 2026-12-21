@@ -39,7 +39,7 @@ _LIVE_SNAPSHOT_TARGETS = (
 _WOLFEDEN_BACKEND_IMPORT = re.compile(
     r"^\s*(?:import|from)\s+"
     r"(?:server|projects|bridge|council|permissions|memory_store|skill_curator|"
-    r"checkpoints|recall|scheduler|recommender|providers|antigravity_store)\b",
+    r"checkpoints|recall|scheduler|recommender|providers|antigravity_store|agy_reaper)\b",
     re.MULTILINE,
 )
 

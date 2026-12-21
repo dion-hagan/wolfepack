@@ -231,14 +231,20 @@ func basaltTestPaths(t *testing.T) Paths {
 	t.Setenv("WOLFE_LOCAL_BASALT_MAX_BUILDERS", "")
 	t.Setenv("WOLFE_LOCAL_BASALT_MAX_REVIEWERS", "")
 	t.Setenv("WOLFE_LOCAL_BASALT_WAIT_SECONDS", "")
+	t.Setenv("WOLFE_LOCAL_VLLM_MAX_CONCURRENT", "")
+	t.Setenv("WOLFE_LOCAL_VLLM_MAX_BUILDERS", "")
+	t.Setenv("WOLFE_LOCAL_VLLM_MAX_REVIEWERS", "")
+	t.Setenv("WOLFE_VLLM_CTX_GUARDRAIL_TOKENS", "")
+	t.Setenv("WOLFEPACK_ENGINE_MODE_STATE_FILE", "")
 	base := t.TempDir()
 	claudeHome := filepath.Join(base, "claude")
 	return Paths{
-		HomeDir:        base,
-		ClaudeHome:     claudeHome,
-		RepoRoot:       filepath.Join(base, "repo"),
-		WolfedenCfg:    filepath.Join(claudeHome, "wolfeden.json"),
-		FleetPolicyCfg: filepath.Join(claudeHome, "wolfeden-fleet-policy.json"),
+		HomeDir:             base,
+		ClaudeHome:          claudeHome,
+		RepoRoot:            filepath.Join(base, "repo"),
+		WolfedenCfg:         filepath.Join(claudeHome, "wolfeden.json"),
+		FleetPolicyCfg:      filepath.Join(claudeHome, "wolfeden-fleet-policy.json"),
+		EngineModeStateFile: filepath.Join(base, "wolfepack", "engine-mode-state.json"),
 	}
 }
 
@@ -932,6 +938,154 @@ func TestDiscoverBasaltRouteKeysAndResolveModel(t *testing.T) {
 				t.Errorf("offline ResolveBasaltModel(%q) = (%q, %v, %v), want (%q, false, %v)",
 					tc.input, got, on, ok, tc.wantModel, tc.wantOK)
 			}
+		}
+	})
+}
+
+// --- Engine mode presets & dynamic vLLM slot caps (wp-vvg.2) ----------------
+
+func TestResolvePathsEngineModeStateFile(t *testing.T) {
+	base := t.TempDir()
+	custom := filepath.Join(base, "custom-engine-mode.json")
+	t.Setenv("WOLFEPACK_ENGINE_MODE_STATE_FILE", custom)
+	paths, err := ResolvePaths(base, filepath.Join(base, "claude"))
+	if err != nil {
+		t.Fatalf("ResolvePaths: %v", err)
+	}
+	if paths.EngineModeStateFile != custom {
+		t.Errorf("EngineModeStateFile = %q, want %q", paths.EngineModeStateFile, custom)
+	}
+
+	t.Setenv("WOLFEPACK_ENGINE_MODE_STATE_FILE", "")
+	paths2, err := ResolvePaths(base, filepath.Join(base, "claude"))
+	if err != nil {
+		t.Fatalf("ResolvePaths default: %v", err)
+	}
+	wantSuffix := filepath.Join(".wolfepack", "engine-mode-state.json")
+	if paths2.EngineModeStateFile == "" || filepath.Base(paths2.EngineModeStateFile) != "engine-mode-state.json" {
+		t.Errorf("default EngineModeStateFile = %q, want ending in %q", paths2.EngineModeStateFile, wantSuffix)
+	}
+}
+
+func TestReadEngineModeNormalization(t *testing.T) {
+	cases := []struct {
+		raw      string
+		wantMode string
+		wantExp  bool
+	}{
+		{`{"mode":"quality"}`, EngineModeQuality, true},
+		{`{"mode":" BASALT "}`, EngineModeQuality, true},
+		{`{"mode":"local-basalt"}`, EngineModeQuality, true},
+		{`{"mode":"performance"}`, EngineModePerformance, true},
+		{`{"mode":"vllm"}`, EngineModePerformance, true},
+		{`{"mode":"LOCAL-VLLM"}`, EngineModePerformance, true},
+		{`{"mode":"unknown"}`, EngineModeQuality, false},
+		{`{}`, EngineModeQuality, false},
+		{`{not-json`, EngineModeQuality, false},
+	}
+	for _, tc := range cases {
+		paths := basaltTestPaths(t)
+		writeFile(t, paths.EngineModeStateFile, tc.raw)
+		mode, exp := ReadEngineMode(paths)
+		if mode != tc.wantMode || exp != tc.wantExp {
+			t.Errorf("ReadEngineMode(%s) = (%q, %v), want (%q, %v)", tc.raw, mode, exp, tc.wantMode, tc.wantExp)
+		}
+	}
+
+	// Missing file -> quality, false.
+	paths := basaltTestPaths(t)
+	if mode, exp := ReadEngineMode(paths); mode != EngineModeQuality || exp {
+		t.Errorf("missing file ReadEngineMode = (%q, %v), want (quality, false)", mode, exp)
+	}
+
+	// Empty struct field falls back to WOLFEPACK_ENGINE_MODE_STATE_FILE env var.
+	envFile := filepath.Join(t.TempDir(), "state.json")
+	writeFile(t, envFile, `{"mode":"performance"}`)
+	t.Setenv("WOLFEPACK_ENGINE_MODE_STATE_FILE", envFile)
+	mode, exp := ReadEngineMode(Paths{})
+	if mode != EngineModePerformance || !exp {
+		t.Errorf("env fallback ReadEngineMode = (%q, %v), want (performance, true)", mode, exp)
+	}
+}
+
+func TestReadLocalBasaltCapConfigPerformanceAndQualityModes(t *testing.T) {
+	t.Run("quality default metadata", func(t *testing.T) {
+		paths := basaltTestPaths(t)
+		cfg := ReadLocalBasaltCapConfig(paths)
+		if cfg.EngineMode != EngineModeQuality || cfg.EngineModeExplicit {
+			t.Errorf("mode = %q explicit=%v, want quality false", cfg.EngineMode, cfg.EngineModeExplicit)
+		}
+		if cfg.ActiveLocalModel != "local-basalt" || cfg.ContextWindow != BasaltContextWindowTokens {
+			t.Errorf("model=%q ctx=%d, want local-basalt / 262144", cfg.ActiveLocalModel, cfg.ContextWindow)
+		}
+		if cfg.ContextGuardrailTokens != 0 || cfg.MaxNumSeqs != 0 || cfg.SpilloverStrategy != "active_plan" {
+			t.Errorf("unexpected quality fields: %+v", cfg)
+		}
+	})
+
+	t.Run("performance ignores basalt_pup_cap=4 and uses vLLM defaults 6/5/2", func(t *testing.T) {
+		paths := basaltTestPaths(t)
+		writeFile(t, paths.EngineModeStateFile, `{"mode":"performance"}`)
+		writeFile(t, filepath.Join(paths.ClaudeHome, "wolfepack.config.yaml"),
+			"LOCAL_BASALT_MAX_CONCURRENT_PUPS: 3\nLOCAL_BASALT_MAX_BUILDERS: 2\n")
+		writeFile(t, paths.FleetPolicyCfg,
+			`{"basalt_pup_cap": 4, "max_basalt_builders": 2, "max_basalt_reviewers": 1, "allow_openrouter_spillover": false, "builder_spillover_policy": "queue", "spillover_model": "deepseek"}`)
+		t.Setenv("WOLFE_LOCAL_BASALT_MAX_CONCURRENT", "2")
+
+		cfg := ReadLocalBasaltCapConfig(paths)
+		if cfg.EngineMode != EngineModePerformance || !cfg.EngineModeExplicit {
+			t.Errorf("mode = %q explicit=%v, want performance true", cfg.EngineMode, cfg.EngineModeExplicit)
+		}
+		if cfg.MaxConcurrent != DefaultLocalVLLMMaxConcurrent || cfg.MaxBuilders != DefaultLocalVLLMMaxBuilders || cfg.MaxReviewers != DefaultLocalVLLMMaxReviewers {
+			t.Errorf("vLLM caps = %d/%d/%d, want 6/5/2 (basalt caps must not clamp vLLM)", cfg.MaxConcurrent, cfg.MaxBuilders, cfg.MaxReviewers)
+		}
+		if cfg.ActiveLocalModel != "local-vllm" || cfg.ContextWindow != VLLMContextWindowTokens {
+			t.Errorf("model=%q ctx=%d, want local-vllm / 65536", cfg.ActiveLocalModel, cfg.ContextWindow)
+		}
+		if cfg.ContextGuardrailTokens != DefaultVLLMContextGuardrailTokens || cfg.MaxNumSeqs != VLLMMaxNumSeqs || cfg.SpilloverStrategy != "optional_burst" {
+			t.Errorf("unexpected performance fields: %+v", cfg)
+		}
+		// Spillover settings are still loaded from fleet_policy.
+		if cfg.AllowOpenRouterSpillover || cfg.SpilloverModel != "deepseek" {
+			t.Errorf("spillover settings not loaded: allow=%v model=%q", cfg.AllowOpenRouterSpillover, cfg.SpilloverModel)
+		}
+	})
+
+	t.Run("performance honors vllm overrides and clamps to [1, 8]", func(t *testing.T) {
+		paths := basaltTestPaths(t)
+		writeFile(t, paths.EngineModeStateFile, `{"mode":"vllm"}`)
+		writeFile(t, paths.WolfedenCfg, `{"vllm_pup_cap": 7, "max_vllm_builders": 6, "max_vllm_reviewers": 3}`)
+		cfg := ReadLocalBasaltCapConfig(paths)
+		if cfg.MaxConcurrent != 7 || cfg.MaxBuilders != 6 || cfg.MaxReviewers != 3 || cfg.Source != "wolfeden_json" {
+			t.Errorf("wolfeden vllm cfg = %+v, want 7/6/3 wolfeden_json", cfg)
+		}
+
+		writeFile(t, paths.FleetPolicyCfg, `{"vllm_pup_cap": 12, "max_vllm_builders": 9, "max_vllm_reviewers": 4}`)
+		cfg2 := ReadLocalBasaltCapConfig(paths)
+		if cfg2.MaxConcurrent != 8 || cfg2.MaxBuilders != 8 || cfg2.MaxReviewers != 4 || cfg2.Source != "fleet_policy" {
+			t.Errorf("fleet vllm clamped cfg = %+v, want 8/8/4 fleet_policy", cfg2)
+		}
+
+		t.Setenv("WOLFE_LOCAL_VLLM_MAX_CONCURRENT", "5")
+		t.Setenv("WOLFE_LOCAL_VLLM_MAX_BUILDERS", "4")
+		t.Setenv("WOLFE_LOCAL_VLLM_MAX_REVIEWERS", "2")
+		t.Setenv("WOLFE_VLLM_CTX_GUARDRAIL_TOKENS", "42000")
+		cfg3 := ReadLocalBasaltCapConfig(paths)
+		if cfg3.MaxConcurrent != 5 || cfg3.MaxBuilders != 4 || cfg3.MaxReviewers != 2 || cfg3.Source != "env" {
+			t.Errorf("env vllm cfg = %+v, want 5/4/2 env", cfg3)
+		}
+		if cfg3.ContextGuardrailTokens != 42000 {
+			t.Errorf("ContextGuardrailTokens = %d, want 42000", cfg3.ContextGuardrailTokens)
+		}
+
+		// Out-of-range guardrail env values are ignored.
+		t.Setenv("WOLFE_VLLM_CTX_GUARDRAIL_TOKENS", "500")
+		if cfg4 := ReadLocalBasaltCapConfig(paths); cfg4.ContextGuardrailTokens != DefaultVLLMContextGuardrailTokens {
+			t.Errorf("too-low guardrail = %d, want default %d", cfg4.ContextGuardrailTokens, DefaultVLLMContextGuardrailTokens)
+		}
+		t.Setenv("WOLFE_VLLM_CTX_GUARDRAIL_TOKENS", "90000")
+		if cfg5 := ReadLocalBasaltCapConfig(paths); cfg5.ContextGuardrailTokens != DefaultVLLMContextGuardrailTokens {
+			t.Errorf("too-high guardrail = %d, want default %d", cfg5.ContextGuardrailTokens, DefaultVLLMContextGuardrailTokens)
 		}
 	})
 }

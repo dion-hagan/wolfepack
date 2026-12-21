@@ -1521,7 +1521,7 @@ p code, li code, td code, .callout code, .faq-body code, .g-detail-v code, .glos
           <li><a class="toc-link" href="#feature/threads-workspace" data-route="feature/threads-workspace"><span class="toc-link-main"><span class="toc-num">02</span><span>Threads &amp; Shifts</span></span></a></li>
           <li><a class="toc-link" href="#feature/projects-bridge" data-route="feature/projects-bridge"><span class="toc-link-main"><span class="toc-num">03</span><span>Projects &amp; #bridge</span></span></a></li>
           <li><a class="toc-link" href="#feature/tasks-beads" data-route="feature/tasks-beads"><span class="toc-link-main"><span class="toc-num">04</span><span>Tasks &amp; Beads</span></span></a></li>
-          <li><a class="toc-link" href="#feature/usage-fleet" data-route="feature/usage-fleet"><span class="toc-link-main"><span class="toc-num">05</span><span>Usage &amp; Fleet</span></span></a></li>
+          <li><a class="toc-link" href="#feature/usage-fleet" data-route="feature/usage-fleet"><span class="toc-link-main"><span class="toc-num">05</span><span>Performance &amp; Usage</span></span></a></li>
           <li><a class="toc-link" href="#feature/packs-failover" data-route="feature/packs-failover"><span class="toc-link-main"><span class="toc-num">06</span><span>Stacks &amp; Failover</span></span></a></li>
           <li><a class="toc-link" href="#feature/permissions" data-route="feature/permissions"><span class="toc-link-main"><span class="toc-num">07</span><span>Permissions Fence</span></span></a></li>
           <li><a class="toc-link" href="#feature/cron-absence" data-route="feature/cron-absence"><span class="toc-link-main"><span class="toc-num">08</span><span>Cron &amp; Absence</span></span></a></li>
@@ -1664,7 +1664,7 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
 
       <div class="quick-links-grid">
         <a class="quick-link-card" href="#feature/pack-hierarchy"><strong>01 &middot; The Pack &amp; Councils</strong><span>Alphas, Betas, Pups, /init &amp; @handle</span></a>
-        <a class="quick-link-card" href="#feature/usage-fleet"><strong>05 &middot; Usage &amp; Fleet Planner</strong><span>KV thrash cap, spillover &amp; runway</span></a>
+        <a class="quick-link-card" href="#feature/usage-fleet"><strong>05 &middot; Performance &amp; Usage</strong><span>Activity tree, KV cap, spillover &amp; runway</span></a>
         <a class="quick-link-card" href="#feature/permissions"><strong>07 &middot; Permissions Fence</strong><span>Tier 1 / 2 / 3 trust boundaries</span></a>
         <a class="quick-link-card" href="#feature/packs-failover"><strong>06 &middot; Stacks &amp; Failover</strong><span>Smart Advisor, CCR &amp; fallback rules</span></a>
         <a class="quick-link-card" href="#glossary"><strong>AZ &middot; Glossary</strong><span>43 plain-English CEO &harr; Den terms</span></a>
@@ -1901,7 +1901,8 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
               <tr><td>Auto-Rotation</td><td>Settings &rarr; <code>auto_rotate_enabled</code></td><td><code>true</code></td><td><code>true | false</code></td><td>Automatically spawns a fresh 0%-context continuation shift when limits hit.</td></tr>
               <tr><td>Max Compactions</td><td>Settings &rarr; <code>max_compactions</code></td><td><code>2</code></td><td><code>1&ndash;10</code></td><td>Compactions allowed inside one thread before Shift Handoff triggers.</td></tr>
               <tr><td>Max Child Runs</td><td>Settings &rarr; <code>max_children</code></td><td><code>12</code></td><td><code>4&ndash;50</code></td><td>Nested Beta/Pup runs allowed per Alpha shift before rotating cleanly.</td></tr>
-              <tr><td>Context Sweet Spot</td><td>Thread Header Meter</td><td><code>45&ndash;55%</code></td><td>Visual guide</td><td>Recommended fill zone for manual Compact &amp; Handoff before drift begins.</td></tr>
+              <tr><td>Auto-Compact Threshold</td><td>Settings &rarr; <code>auto_compact_threshold_pct</code></td><td><code>65%</code></td><td><code>50&ndash;95%</code></td><td>Triggers in-place compaction and scales the header pill&rsquo;s color bands proportionally (nudged earlier in Low-Spend Mode).</td></tr>
+              <tr><td>Context Pill Bands</td><td>Header Context Pill (<code>#hdrContextInline</code>)</td><td><code>&lt;40 / 40&ndash;54 / &ge;55%</code></td><td>Green / Yellow / Red</td><td>Always-visible status pill (including <code>0% ctx</code> &amp; <code>Fresh ctx</code>) next to Running/Done; click for exact tokens &amp; one-click <strong>Compact now</strong>.</td></tr>
               <tr><td>Warm Stream TTL</td><td>Settings &rarr; Warm Streaming</td><td><code>20 min</code></td><td>Configurable</td><td>Idle timeout keeping active CLI subprocesses and prompt caches hot.</td></tr>
               <tr><td>Worktree Rebind</td><td><code>POST /api/sessions/&lt;id&gt;/clear</code></td><td>Manual / Alpha</td><td><code>{"cwd": "..."}</code></td><td>Archives completed Beta shift and opens a clean 0% shift in a new worktree.</td></tr>
             </tbody>
@@ -1917,7 +1918,7 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
       <div class="callout field-note">
         <span class="callout-title">5. What Has Personally Worked For Us</span>
         <ul>
-          <li><strong>Rotate at 45&ndash;55% context</strong> on active architecture threads. Waiting until 85% noticeably lowers review rigor and raises <span class="term" tabindex="0" data-term="ttft">TTFT</span>.</li>
+          <li><strong>Watch the color-coded header context pill</strong> next to Running/Done: <strong>Green (&lt;40%)</strong> is healthy, <strong>Yellow (40&ndash;54%)</strong> nudges you to compact, and <strong>Red (&ge;55%)</strong> flags imminent auto-compact at the <code>65%</code> default threshold. Click the pill for exact tokens and one-click <strong>Compact now</strong> before <span class="term" tabindex="0" data-term="ttft">TTFT</span> climbs.</li>
           <li><strong>Keep warm threads alive</strong> during active coding sprints: prompt cache hits routinely slash repeated prefix token costs by 5&ndash;10&times;.</li>
           <li><strong>Never fear an archived Beta shift</strong> after <code>/clear</code>&mdash;every prior message stays searchable inside Memory &rarr; Recall.</li>
         </ul>
@@ -2096,6 +2097,9 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
               <tr><td>Health Cockpit</td><td><code>GET /api/cockpit/health</code></td><td>Live</td><td>Pack, PR, approvals</td><td>Surfaces stale PRs, waiting approvals, and blocked items at a glance.</td></tr>
               <tr><td>Uninitialized Repos</td><td><code>beads_initialized</code></td><td>Auto-detected</td><td><code>true | false</code></td><td>Returns calm HTTP 200 notice if a repo hasn&rsquo;t run <code>bd init</code> yet.</td></tr>
               <tr><td><span class="term" tabindex="0" data-term="ready-queue-auto-wake">Ready-Queue Auto-Wake</span></td><td>Project Edit / <code>auto_drain_ready</code></td><td><code>false</code> (opt-in)</td><td><code>true | false</code>, priority <code>all | p0_p1</code>, cooldown <code>30&ndash;3600s</code> (default <code>120s</code>)</td><td>Wakes an idle Lead Alpha seat at zero tokens when ready Beads wait and quota, concurrency, and Pulse guardrails are clear; deduplicates unchanged queues and never spawns Betas/Pups directly (<code>GET /api/ready-queue-watcher/status</code>).</td></tr>
+              <tr><td><span class="term" tabindex="0" data-term="saved-views">Saved Views</span></td><td>Tasks Views strip / <code>/api/beads/views</code></td><td><code>All Tasks</code></td><td>Scope <code>project | global</code>; captures layout, filters, search, sort, &amp; group-by</td><td>Save, one-click switch, inline rename, overwrite on modify (<code>Update View</code>), and delete named filter/sort/group combinations (e.g., <code>P0 - Initiative</code>) with reload &amp; cross-tab sync.</td></tr>
+              <tr><td><span class="term" tabindex="0" data-term="zero-drop-health-kpi">Zero-Drop Health KPI</span> &amp; Audit Drawer</td><td>Pack Health Cockpit / Tasks KPI pill &rarr; <code>/api/task-recovery/status</code>, <code>/api/cockpit/health</code></td><td><code>dropped_24h: 0</code></td><td>Drops at risk, recovery rate, open drops</td><td>Opens the <strong>Drop Recovery Audit Drawer</strong>: dropped-24h, <code>recovery_rate_pct</code>, zero-drop streak, per-shift attribution, and recent drops with Bead/thread deep links.</td></tr>
+              <tr><td><span class="term" tabindex="0" data-term="auto-recovered-bead">[Auto-Recovered] Bead</span></td><td>Tasks board / <code>POST /api/task-recovery/scan</code></td><td><code>auto_file_beads: true</code></td><td>Cause: <code>bridge_unfiled | shift_rotation | unclicked_decision_card | unbeaded_commitment</code></td><td>Idempotent Bead filed by the <span class="term" tabindex="0" data-term="task-recovery-watchdog">watchdog</span> for dropped work, deduplicated by a <code>[recovery-key:&lt;fingerprint&gt;]</code> marker in its body.</td></tr>
             </tbody>
           </table>
         </div>
@@ -2111,6 +2115,9 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
         <ul>
           <li><strong>Zero orphaned Beads:</strong> Attaching every task to an Initiative epic keeps portfolio progress readable in seconds and makes closing epics effortless.</li>
           <li><strong>Check <code>bd ready --json</code> before going idle</strong> so Alphas keep draining unblocked priority work instead of waiting for manual nudges &mdash; or switch on <span class="term" tabindex="0" data-term="ready-queue-auto-wake">Ready-Queue Auto-Wake</span> and let the server do it at zero tokens.</li>
+          <li><strong>Pin recurring lenses as <span class="term" tabindex="0" data-term="saved-views">Saved Views</span>:</strong> Save a global <code>P0 - Initiative</code> view (Priority P0 + Group by Initiative) so triage takes one click from any project or device.</li>
+          <li><strong>Trust the <span class="term" tabindex="0" data-term="zero-drop-health-kpi">Zero-Drop Health KPI</span>, but triage its output:</strong> a <span class="term" tabindex="0" data-term="auto-recovered-bead">[Auto-Recovered] Bead</span> is a request to look, not proof the work is still wanted. Verify the commitment, attach it to its Initiative, then execute it or close it as duplicate.</li>
+          <li><strong>Never delete a <code>[recovery-key:&lt;fingerprint&gt;]</code> marker while its Bead is open:</strong> the marker is the dedup key that stops the <span class="term" tabindex="0" data-term="task-recovery-watchdog">Task Recovery Watchdog</span> filing a second Bead for the same drop.</li>
         </ul>
       </div>
     </section>
@@ -2124,8 +2131,8 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
           <span class="eyebrow">Feature 05 &middot; Economics &amp; GPU Safety</span>
           <span class="tag tag-emerald">Zero Surprise Bills</span>
         </div>
-        <h1>Usage, Spend Guard &amp; Fleet Planner</h1>
-        <p class="sec-summary">Measure real throughput (<span class="term" tabindex="0" data-term="tps">TPS</span>, <span class="term" tabindex="0" data-term="cache-hit">Cache Hit %</span>), forecast quota <span class="term" tabindex="0" data-term="runway">Runway</span>, protect local GPUs from <span class="term" tabindex="0" data-term="kv-thrash-risk">KV Thrash</span>, and spill overflow cleanly to OpenRouter.</p>
+        <h1>Performance, Usage &amp; Fleet Planner</h1>
+        <p class="sec-summary">Split across Command&rsquo;s dedicated <strong>Performance</strong> page (<span class="term" tabindex="0" data-term="live-agent-activity-tree">Live Agent Activity Tree</span>, <span class="term" tabindex="0" data-term="engine-mode-presets">Quality (Basalt)</span> / <span class="term" tabindex="0" data-term="engine-mode-presets">Performance (vLLM)</span> presets, <span class="term" tabindex="0" data-term="kv-thrash-risk">KV Thrash</span> telemetry, and <span class="term" tabindex="0" data-term="tps">TPS</span> / <span class="term" tabindex="0" data-term="cache-hit">Cache Hit %</span> pack analytics) and focused <strong>Usage</strong> page (actual API overage, live provider quotas, <span class="term" tabindex="0" data-term="runway">Runway</span>, savings, and spend).</p>
       </div>
 
       <div class="feat-block">
@@ -2137,8 +2144,8 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
             <p>You spawn 8 local Pups at once, Slot 2 thrashes <span class="term" tabindex="0" data-term="kv-cache">KV Cache</span> until every worker crawls, or cloud spend spikes unnoticed overnight.</p>
           </div>
           <div class="compare-card after">
-            <span class="compare-label">After (Slot Cap + Spillover + Spend Guard)</span>
-            <p>Local <span class="term" tabindex="0" data-term="slot-cap">Slot Cap</span> stops at 4 Pups, extra tasks spill to <code>qwen4 &rarr; deepseek &rarr; glm</code> (~$0.03/task), and <span class="term" tabindex="0" data-term="low-spend-mode-quota-guard">Low-Spend Mode</span> protects remaining quota.</p>
+            <span class="compare-label">After (Engine Presets + Slot Cap + Spillover + Spend Guard)</span>
+            <p>The <span class="term" tabindex="0" data-term="engine-mode-presets">Engine Mode Preset</span> picks the shape that fits the shift &mdash; <strong>Quality (Basalt)</strong> at 256k context inside a 4-Pup <span class="term" tabindex="0" data-term="slot-cap">Slot Cap</span>, or <strong>Performance (vLLM)</strong> at 64k with 5&ndash;6 concurrent Pups &mdash; extra tasks spill to <code>helium &rarr; qwen4 &rarr; deepseek &rarr; glm</code> (~$0.03/task), and <span class="term" tabindex="0" data-term="low-spend-mode-quota-guard">Low-Spend Mode</span> protects remaining quota.</p>
           </div>
         </div>
       </div>
@@ -2179,8 +2186,10 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
           <div class="diagram-caption">Cap local <span class="term" tabindex="0" data-term="basalt-vllm">Basalt</span> at 4 parallel slots to avoid <span class="term" tabindex="0" data-term="kv-thrash-risk">KV Thrash</span>; let excess tasks burst cleanly onto your OpenRouter <span class="term" tabindex="0" data-term="spillover">Spillover</span> chain.</div>
         </div>
 
+        <p><strong>One card, two <span class="term" tabindex="0" data-term="engine-mode-presets">Engine Mode Presets</span>.</strong> <em>Quality (Basalt)</em> (<code>local-basalt</code> on <code>:8085</code>) holds a <strong>256k</strong> context window with NVFP4 <code>qwen4-35b-a3b</code>, a recommended <strong>2B+1R</strong> profile inside the <strong>4-slot</strong> safe cap, and active-plan spillover. <em>Performance (vLLM)</em> (<code>local-vllm</code> on <code>:8100</code>, Docker container <code>packrun-vllm</code>) trades context for throughput: <strong>64k</strong> context, continuous batching (<code>--max-num-seqs 8</code>) and <strong>5&ndash;6 concurrent Pups</strong>, guarded by the <span class="term" tabindex="0" data-term="64k-context-guardrail">64k Context Guardrail</span> <strong>48k</strong> safety net. Because both presets want the whole 32 GB card, the Cockpit <span class="term" tabindex="0" data-term="graceful-engine-swap-swap-hold">Graceful Engine Swap</span> holds VRAM exclusively, <em>drains</em> live Pups (<code>Draining &rarr; &hellip;</code>), verifies free VRAM, starts the target engine and probes <code>:8100/v1/models</code> (<code>Swapping &rarr; &hellip;</code>) before the badge flips to <code>performance</code> &mdash; rolling back automatically if it never comes up.</p>
+
         <figure class="shot-fig">
-          <div class="shot-bar"><span class="shot-dot"></span><span class="shot-dot"></span><span class="shot-dot"></span><span>WolfeDen &middot; Usage &amp; Fleet Analytics</span></div>
+          <div class="shot-bar"><span class="shot-dot"></span><span class="shot-dot"></span><span class="shot-dot"></span><span>WolfeDen &middot; Performance, Usage &amp; Fleet Analytics</span></div>
           <img src="/assets/guide-usage.png" alt="WolfeDen Usage tab showing Cloud API savings, quota offload, and Prompt Cache hit rate" loading="lazy">
           <figcaption>Track <span class="term" tabindex="0" data-term="burn-rate">Burn Rate</span>, <span class="term" tabindex="0" data-term="runway">Runway</span>, <span class="term" tabindex="0" data-term="cache-hit">Cache Hit %</span>, and model-by-model <code>tok/s</code> across your active pack.</figcaption>
         </figure>
@@ -2192,11 +2201,16 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
           <table class="param-table">
             <thead><tr><th>Parameter</th><th>Where in UI / Key</th><th>Default</th><th>Options / Range</th><th>What It Controls</th></tr></thead>
             <tbody>
+              <tr><td>Local GPU Engine Preset</td><td>Cockpit &amp; Usage toggle &middot; <code>POST /api/fleet/engine-mode</code></td><td><code>Quality (Basalt)</code></td><td><code>quality | performance</code></td><td>Which engine owns the 32 GB card: Basalt (256k ctx, 4-slot cap, 2B+1R recommended) or vLLM (64k ctx, 5&ndash;6 Pups). Mutually exclusive &mdash; a swap drains live Pups and holds VRAM first.</td></tr>
               <tr><td>Safe Local Pup Cap</td><td><code>SAFE_BASALT_PUP_CAP</code></td><td><code>4</code></td><td><code>1&ndash;4</code> safe</td><td>Hard cap protecting 32 GB GPU VRAM from Slot 2 KV thrash.</td></tr>
               <tr><td>Unsafe Override Cap</td><td><code>MAX_UNSAFE_BASALT_PUP_CAP</code></td><td><code>12</code></td><td>Requires <code>allow_unsafe_basalt_cap</code></td><td>Allows experimental bursts &gt;4 slots with explicit warning opt-in.</td></tr>
-              <tr><td>Builder / Reviewer Split</td><td>Fleet Policy</td><td><code>2 / 2</code></td><td>Combined &le; 4</td><td>Eliminates GPU/KV contention between code writers and reviewers.</td></tr>
-              <tr><td>Spillover Chain</td><td><code>DEFAULT_SPILLOVER_CHAIN</code></td><td><code>qwen4 &rarr; deepseek &rarr; glm</code></td><td>OpenRouter slugs</td><td>Order of low-cost cloud APIs catching overflow above Slot Cap.</td></tr>
+              <tr><td>Builder / Reviewer Split</td><td>Fleet Policy</td><td><code>2 / 2</code></td><td>Combined &le; 4</td><td>Eliminates GPU/KV contention between code writers and reviewers. The Quality preset recommends <code>2B+1R</code>; Performance (vLLM) runs <code>5B+2R</code> inside <code>--max-num-seqs 8</code>.</td></tr>
+              <tr><td>64k Context Guardrail</td><td><code>howl</code> pre-flight on <code>local-vllm</code></td><td><code>48k</code> tokens</td><td><code>context_guardrail_tokens</code></td><td>Estimates prompt + file context before launch and during the run; an oversized brief spills down the chain (or advises Quality) instead of hitting vLLM's 64k ceiling.</td></tr>
+              <tr><td>Spillover Chain</td><td><code>DEFAULT_SPILLOVER_CHAIN</code></td><td><code>helium &rarr; qwen4 &rarr; deepseek &rarr; glm</code></td><td>Plan credits, then OpenRouter slugs</td><td>Order of low-cost routes catching overflow above Slot Cap. Helium rides $0 Antigravity Plan credits and is skipped once plan utilisation passes <code>95%</code>.</td></tr>
+              <tr><td>Fleet Quote Actions</td><td>Pass 2 &middot; <code>/api/fleet/quote</code></td><td><code>Dispatch Now</code></td><td><code>Dispatch Now | Queue Until Quota Reset | Local-Basalt Queue</code></td><td>Live telemetry-backed dispatch guidance using <code>days_to_reset</code> and 2B/2R Basalt capacity (no synthetic off-peak discount).</td></tr>
               <tr><td>Low-Spend Mode</td><td>Settings &rarr; <code>low_spend_mode</code></td><td>Auto + manual</td><td><code>on | off | auto</code></td><td>Parks Betas and keeps only Alpha + cheap/local Pups near limit.</td></tr>
+              <tr><td>Auto-switch to vLLM in Low-Spend</td><td>Settings &rarr; <code>low_spend_auto_vllm</code></td><td><code>ON</code></td><td><code>boolean</code></td><td><span class="term" tabindex="0" data-term="low-spend-auto-vllm-coupling">Low-Spend Auto-vLLM Coupling</span>: drains Quality (Basalt) and swaps to Performance (vLLM) when Low-Spend engages, restoring the prior mode when it turns off. Falls back to Basalt with a visible notice if Docker is offline.</td></tr>
+              <tr><td>Den Lead Autonomous Engine Switch</td><td>Settings &rarr; <code>allow_den_lead_engine_switch</code></td><td><code>OFF</code></td><td><code>boolean</code></td><td>With it off, Den Lead receives <code>403 human_approval_required</code> and must emit an allowlisted action-card for <code>POST /api/fleet/engine-mode</code>. With it on, Den Lead may swap directly at Tier-2.</td></tr>
               <tr><td>Over-Leverage Alert</td><td><code>overloadBurnRateInput</code></td><td><code>$8/hr</code></td><td>USD/hr threshold</td><td>Fires <span class="term" tabindex="0" data-term="over-leverage-guard">Over-Leverage Guard</span> warning if hourly spend spikes.</td></tr>
               <tr><td>Failover Trigger</td><td><code>failover_threshold</code></td><td><code>95%</code></td><td><code>70&ndash;99%</code></td><td>Quota % at which active pack auto-shifts to next priority pack.</td></tr>
             </tbody>
@@ -2206,14 +2220,18 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
 
       <div class="callout start-rec">
         <span class="callout-title">4. Where to Start (Our Recommendation)</span>
-        <p>Keep <code>SAFE_BASALT_PUP_CAP = 4</code> (2 Builders + 2 Reviewers), leave <code>allow_unsafe_basalt_cap</code> <strong>off</strong>, enable the <code>qwen4 &rarr; deepseek &rarr; glm</code> spillover chain, and set <code>overloadBurnRateInput</code> to match your real sprint budget (e.g., <code>$8/hr</code>).</p>
+        <p>Keep <code>SAFE_BASALT_PUP_CAP = 4</code> (2 Builders + 2 Reviewers), leave <code>allow_unsafe_basalt_cap</code> <strong>off</strong>, enable the <code>helium &rarr; qwen4 &rarr; deepseek &rarr; glm</code> spillover chain, and set <code>overloadBurnRateInput</code> to match your real sprint budget (e.g., <code>$8/hr</code>).</p>
+        <p>Then match the preset to the shift. Stay on <strong>Quality (Basalt)</strong> for deep sessions that need 100k+ tokens of context, and flip the Cockpit toggle to <strong>Performance (vLLM)</strong> when you want 5&ndash;6 concurrent Pups clearing a backlog at <code>$0</code>. Leave <code>low_spend_auto_vllm</code> <strong>ON</strong> so Low-Spend Mode makes that call for you, and keep <code>allow_den_lead_engine_switch</code> <strong>OFF</strong> until you consciously want to delegate engine swaps.</p>
       </div>
 
       <div class="callout field-note">
         <span class="callout-title">5. What Has Personally Worked For Us</span>
         <ul>
           <li><strong>4 local Pups beat 8 every time on RTX 5090.</strong> Above 4 concurrent slots, KV thrash slows <em>every</em> worker simultaneously&mdash;spilling #5+ to OpenRouter costs pennies and finishes far sooner.</li>
+          <li><strong>Click Expand (&#10530;) on any Scaling or Usage chart</strong> to inspect it in the full-screen interactive Chart Lightbox with legible &ge;12px axes, live hover/arrow-key tooltips, explicit <code>0&ndash;N</code> agent-count scale, and an inline <em>How to read this chart</em> guide.</li>
           <li><strong>Check Runway on the active pack, not parked standbys.</strong> A stale OAuth snapshot on a parked provider can look alarming even while your active pack has days of safe pace left.</li>
+          <li><strong>Trust the live quote action pill.</strong> Pass 2 quotes emit <em>Dispatch Now</em>, <em>Queue Until Quota Reset</em> (citing live <code>days_to_reset</code>), or <em>Local-Basalt Queue</em> from real burn and 2B/2R slot telemetry&mdash;never a synthetic off-peak discount.</li>
+          <li><strong>Preset the engine to the shift, not to the model.</strong> Quality (Basalt) wins whenever a task needs deep 256k context; Performance (vLLM) wins on a Low-Spend backlog where 5&ndash;6 short-context Pups clear more verified work per hour at <code>$0</code>. Let the <span class="term" tabindex="0" data-term="low-spend-auto-vllm-coupling">auto-vLLM coupling</span> absorb quota pressure and keep the Cockpit toggle for deliberate switches &mdash; and trim any brief over the <span class="term" tabindex="0" data-term="64k-context-guardrail">48k guardrail</span> before sending it to vLLM.</li>
         </ul>
       </div>
     </section>
@@ -2473,6 +2491,8 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
               <tr><td>Standing Daemon</td><td><code>IsDaemon</code></td><td><code>false</code></td><td><code>true | false</code></td><td>Marks standing watchers (e.g. morning report) to persist across tasks.</td></tr>
               <tr><td>Pulse Checkpoints</td><td><code>GET /api/pulse/status</code></td><td><code>:00/:30</code></td><td>5m wind-down, +3m grace</td><td>Skips restart if clean; holds new Pup spawns during wind-down.</td></tr>
               <tr><td>Incident Watch Loop</td><td><code>/incident-watch</code> skill</td><td>10m + morning</td><td>Read-only responder</td><td>Dispatches scout first, files Bead, builds fix, reviews, summarizes.</td></tr>
+              <tr><td><span class="term" tabindex="0" data-term="task-recovery-watchdog">Task Recovery Watchdog</span></td><td><code>builtin-task-recovery</code></td><td><code>*/15</code> (15m)</td><td><code>enabled</code>, <code>interval_minutes</code> <code>1&ndash;1440</code>, <code>min_drop_age_minutes</code></td><td>Built-in zero-token sweep that reconciles dropped Bridge memos, decision cards, and commitments, resurfaces orphaned cards, and auto-files idempotent <code>[Auto-Recovered]</code> Beads. Run it by hand with <code>python &lt;wolfepack-path&gt;/scripts/task-recovery-audit.py</code> (<code>--scan</code> dry, <code>--live</code> to write).</td></tr>
+              <tr><td><span class="term" tabindex="0" data-term="auto-decision-card-mode">Auto Decision-Card Mode</span></td><td>Message bar <strong>Auto</strong> switch / <code>auto_decide_cards</code></td><td><code>true</code> (10 min)</td><td><code>auto_decide_cards</code> (<code>true | false</code>), <code>auto_decide_timeout_sec</code> (default <code>600</code>)</td><td>When ON, unanswered <code>action-card</code> / <code>decision-card</code> blocks with a <code>recommended_option_id</code> show a live <code>Auto in &hellip;</code> countdown chip and auto-proceed with the recommended reply after the timeout (marking the card <code>Auto-selected</code>). Toggling OFF pauses countdowns (<code>Auto paused</code>) and syncs across tabs via SSE. Sending a manual reply, clicking any option, or clicking <strong>Dismiss</strong> cancels pending timers immediately. <strong>Safety guard:</strong> auto-proceed posts text only and never auto-executes any <code>api_action</code> endpoint (including Tier-3 actions), explicitly noting in the reply when an action was skipped for manual confirmation.</td></tr>
             </tbody>
           </table>
         </div>
@@ -2488,6 +2508,8 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
         <ul>
           <li><strong>Never use shell <code>sleep</code> timers.</strong> Native Schedules cost zero tokens between ticks and survive session rotation cleanly.</li>
           <li><strong>Pair Absence Mode with Low-Spend Mode + Failover</strong> so an overnight retry storm cannot chew through your entire weekly quota before breakfast.</li>
+          <li><strong>Let the built-in <span class="term" tabindex="0" data-term="task-recovery-watchdog">Task Recovery Watchdog</span> watch for the failure mode cron cannot see:</strong> work that vanished not from a flaky service but from a compaction or shift rotation. It runs every 15 minutes at zero tokens and logs <code>Clean (0 tokens)</code> when nothing is at risk &mdash; check the <span class="term" tabindex="0" data-term="zero-drop-health-kpi">Zero-Drop Health KPI</span> in your morning pass.</li>
+          <li><strong>Use the message-bar <span class="term" tabindex="0" data-term="auto-decision-card-mode">Auto</span> toggle when stepping away:</strong> routine decision cards with a recommended option auto-proceed after 10 minutes (<code>Auto-selected</code>) so packs stay unblocked, while any manual reply, option click, or <strong>Dismiss</strong> cancels pending countdowns&mdash;and <code>api_action</code> endpoints (including Tier-3 actions) are never auto-executed (the reply notes when an action was skipped for manual confirmation).</li>
         </ul>
       </div>
     </section>

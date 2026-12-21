@@ -96,15 +96,22 @@ SANDBOXED_ATTRS = (
     ("checkpoints", "DEFAULT_CHECKPOINTS_DIR", ".claude/wolfeden-checkpoints"),
     ("recall", "DEFAULT_RECALL_DB", ".claude/wolfeden-recall.sqlite"),
     ("scheduler", "DEFAULT_SCHEDULES_PATH", ".claude/wolfeden-schedules.json"),
+    ("scheduler", "DEFAULT_SCHEDULE_LOGS_DIR", ".claude/wolfeden-schedule-logs"),
     ("janitor", "DEFAULT_JANITOR_CONFIG_PATH", ".claude/wolfeden-janitor.json"),
     ("janitor", "DEFAULT_JANITOR_AUDIT_PATH", ".claude/wolfeden-janitor-audit.jsonl"),
     ("fleet_planner", "DEFAULT_FLEET_POLICY_PATH", ".claude/wolfeden-fleet-policy.json"),
     ("fleet_planner", "DEFAULT_FLEET_AUDIT_PATH", ".wolfepack/fleet-apply-audit.jsonl"),
+    ("engine_swap", "DEFAULT_ENGINE_MODE_STATE_PATH", ".wolfepack/engine-mode-state.json"),
     ("pr_monitor", "DEFAULT_PR_BINDINGS_PATH", ".claude/wolfeden-pr-bindings.json"),
     ("recommender", "_DEFAULT_CACHE_PATH", ".claude/wolfeden-openrouter-cache.json"),
     ("scaling_telemetry", "DEFAULT_TELEMETRY_PATH", ".wolfepack/scaling-telemetry.jsonl"),
     ("visual_inbox", "DEFAULT_INBOX_STATE_PATH", ".wolfepack/visual-inbox-state.json"),
     ("task_ledger", "DEFAULT_LEDGER_PATH", ".wolfepack/task-ledger.jsonl"),
+    ("saved_views", "DEFAULT_SAVED_VIEWS_PATH", ".wolfepack/beads-saved-views.json"),
+    ("task_recovery", "DEFAULT_INTAKE_PATH", ".wolfepack/task-intake.jsonl"),
+    ("task_recovery", "DEFAULT_DROPS_LEDGER_PATH", ".wolfepack/task-drops-ledger.jsonl"),
+    ("task_recovery", "DEFAULT_DROPS_SUMMARY_PATH", ".wolfepack/task-drops-summary.json"),
+    ("task_recovery", "DEFAULT_RECOVERY_CONFIG_PATH", ".wolfepack/task-recovery-config.json"),
     ("antigravity_store", "ANTIGRAVITY_BRAIN_DIR", ".gemini/antigravity/brain"),
     ("antigravity_store", "ANTIGRAVITY_CLI_BRAIN_DIR", ".gemini/antigravity-cli/brain"),
 )
@@ -119,17 +126,24 @@ _LIVE_HOME_ENV_VARS = (
     "WOLFEPACK_CHECKPOINTS_DIR",
     "WOLFEPACK_RECALL_DB",
     "WOLFEPACK_SCHEDULES_FILE",
+    "WOLFEPACK_SCHEDULE_LOGS_DIR",
     "WOLFEPACK_PR_BINDINGS_FILE",
     "WOLFEPACK_JANITOR_CONFIG_FILE",
     "WOLFEPACK_JANITOR_AUDIT_FILE",
     "WOLFEPACK_FLEET_POLICY_FILE",
     "WOLFEPACK_FLEET_AUDIT_FILE",
+    "WOLFEPACK_ENGINE_MODE_STATE_FILE",
     "WOLFEPACK_PENDING_RESTART_RESUME_PATH",
     "WOLFEPACK_LAN_TOKEN_PATH",
     "WOLFEPACK_QUOTA_HISTORY_FILE",
     "WOLFEPACK_SCALING_TELEMETRY_FILE",
     "WOLFEPACK_VISUAL_INBOX_STATE_FILE",
     "WOLFEPACK_TASK_LEDGER_PATH",
+    "WOLFEPACK_BEADS_SAVED_VIEWS_FILE",
+    "WOLFEPACK_TASK_INTAKE_PATH",
+    "WOLFEPACK_TASK_DROPS_LEDGER_PATH",
+    "WOLFEPACK_TASK_DROPS_SUMMARY_PATH",
+    "WOLFEPACK_TASK_RECOVERY_CONFIG_PATH",
     "WOLFEDEN_DATA_DIR",
     "PACKRUN_RUNS_DIR",
     "WOLFEPACK_RUNS_DIR",
@@ -160,12 +174,15 @@ _SERVER_CACHE_RESETS = (
     "_invalidate_spend_guard_cache",
     "_invalidate_basalt_online_cache",
     "_invalidate_fleet_caches",
+    "_invalidate_usage_caches",
     "_invalidate_beads_cache",
     "_invalidate_harness_usage_disk_index",
     "_reset_restart_drain_state",
     "_reset_pulse_state",
     "_reset_scaling_telemetry_state",
     "_invalidate_visual_inbox_cache",
+    "_reset_task_recovery_state",
+    "_reset_perf_metrics",
 )
 
 
@@ -194,6 +211,11 @@ def reset_server_caches() -> None:
         clear_vi = getattr(vi_mod, "clear_inbox_cache", None)
         if callable(clear_vi):
             clear_vi()
+    sv_mod = sys.modules.get("saved_views")
+    if sv_mod is not None:
+        clear_sv = getattr(sv_mod, "clear_saved_views_cache", None)
+        if callable(clear_sv):
+            clear_sv()
 
 
 def install_test_sandbox() -> pathlib.Path:
@@ -227,6 +249,10 @@ def install_test_sandbox() -> pathlib.Path:
     os.environ.setdefault("WOLFEDEN_DISABLE_NGROK", "1")
     os.environ.setdefault("WOLFEDEN_DISABLE_PULSE", "1")
     os.environ.setdefault("WOLFEDEN_DISABLE_SCALING_POLL", "1")
+    os.environ.setdefault("WOLFEDEN_DISABLE_AGY_BOOT_SWEEP", "1")
+    os.environ.setdefault("WOLFEDEN_DISABLE_AGY_HOST_SWEEP", "1")
+    os.environ.setdefault("WOLFEDEN_DISABLE_BOOT_PREWARM", "1")
+    os.environ.setdefault("WOLFEPACK_TEST_NO_LIVE_ENGINE_SWAP", "1")
 
     # --- Redirect module-level constants -------------------------------------
     loaded: dict[str, object] = {}

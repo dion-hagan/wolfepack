@@ -109,19 +109,27 @@ Applies to **ALL agents** (Alphas, Betas, and Pups) across every provider/runtim
   test fixtures remain in `~/.claude/wolfeden-projects.json`, `~/.wolfepack/projects/`, and the live UI.
 - **Never delete user-owned state:** Only remove temporary fixtures that you explicitly created.
 
-## 8. Never Spawn Invisible Raw CLI Subprocesses (Always Track in WolfeDen)
+## 8. Visible Child Audit Trail — Never Spawn Headless Subagents or Raw CLIs (Always Track in WolfeDen)
 
 Applies to **ALL agents** (Den Lead, Alphas, and Betas) across every provider/runtime:
 
-- **Never invoke raw agent CLIs (`claude -p`, `agy`, `codex`) directly in a shell subprocess** for
-  real work, research, or reviews (and never pass `--no-session-persistence` outside automated
-  benchmarks/hermetic tests). Unmanaged raw PIDs are invisible in WolfeDen's sidebar and impossible
-  for the human owner to inspect or cancel live.
-- **Always launch workers and reviewers through WolfeDen's tracked runners** so every child streams
-  live and nests cleanly beneath your thread in the sidebar:
+- **Never spawn headless/untracked native subagents (`invoke_subagent` or built-in subagent runners) or
+  raw agent CLIs (`claude -p`, `agy`, `codex`, or `--no-session-persistence`)** for any user-requested
+  work, audits, research, or reviews. Headless subagents and raw PIDs are invisible in WolfeDen's
+  sidebar, leave no UI audit trail, have no live stream, and cannot be inspected or cancelled live by
+  the human owner.
+- **Always launch one-off agents (auditors, researchers, reviewers, builders) as tracked WolfeDen child
+  threads** nested under the requesting chat (`#den`, Alpha, or Beta) so every child appears in the
+  sidebar, streams live, and fires `notify_parent_on_done`:
   - `howl run --parent "$WOLFEDEN_THREAD_ID" --role pup|reviewer ...`
   - or `POST http://127.0.0.1:4100/api/runs/launch` with `"parent_id": "$WOLFEDEN_THREAD_ID"` and
-    `"tier": "beta"|"pup"` (including native Claude Opus/Sonnet reviews).
+    `"tier": "beta"|"pup"` (including native Claude Opus/Sonnet or Antigravity Gemini 4 Neon Extra
+    High via `"model": "antigravity-pro", "effort": "xhigh"` or `"model": "gemini-4-neon-xhigh"`).
+- **From `#den` (`WOLFEDEN_SCOPE=den`):** launch read-only one-off auditors/researchers/reviewers via
+  `POST http://127.0.0.1:4100/api/runs/launch` with `"parent_id": "$WOLFEDEN_THREAD_ID"`,
+  `"permission_mode": "plan"`, `"tier": "pup"`, and omit `"project_id"` (or pass `"den"`). It nests
+  visibly under `#den`, streams live, logs `den_readonly_review` in `bridge-log.jsonl` when
+  overlapping a live-lead project cwd, and wakes `#den` via `notify_parent_on_done`.
 - **Exception:** Hermetic automated tests (`tests/_isolation.py`) and `scripts/benchmark.py` harness
   isolation (Standing Rule #7).
 
@@ -209,6 +217,34 @@ remember a standing rule or preference. Two scopes, routed explicitly:
   `<wolfepack-path>/templates/antigravity-plugin-AGENTS.md` (and any relevant skill), then run
   `python <wolfepack-path>/scripts/sync-skills.py` and `python <wolfepack-path>/scripts/sync-skills.py --check`.
 - Never commit personal habits, secrets, local paths, or private app references into repo-global defaults.
+
+## 12. Zero-Drop Compaction & Task Recovery (`task-recovery`)
+
+Applies to **ALL agents** across every provider/runtime — details in the `task-recovery` skill
+(`skills/task-recovery/SKILL.md`):
+
+- **Zero-drop shift continuity:** Alphas and Betas treat every Bridge memo (`request` /
+  `bug_report` / `handoff`), every actionable decision/dispatch card, and every active
+  commitment as **durable until it is Bead-ed or explicitly resolved**. A compaction or a shift
+  rotation must never let committed work drop silently on the floor — if you promised it, it
+  belongs in a Bead before your thread rotates.
+- **Built-in 15m zero-token watchdog (`builtin-task-recovery`, `0` LLM tokens):** the Task
+  Recovery watchdog scans Bridge logs, the commitment ledger and shift-rotation state on a
+  15-minute cron, resurfaces orphaned cards onto the live leaf thread, and auto-files
+  idempotent `[Auto-Recovered]` Beads carrying a `[recovery-key:<fingerprint>]` dedup marker.
+  Running a scan costs **zero tokens**, so there is never a reason to skip the check.
+- **Inspecting & operating:** check `GET /api/task-recovery/status` (or `GET /api/tasks/drops`
+  for open drops only), read the `task_recovery` / `task_drops` counters in
+  `GET /api/cockpit/health`, open the **Zero-Drop Health KPI** pill's
+  **Drop Recovery Audit Drawer** in WolfeDen's Pack Health Cockpit or Tasks page, or run
+  `python <wolfepack-path>/scripts/task-recovery-audit.py [--scan] [--live] [--json]`. Trigger
+  a scan with `POST /api/task-recovery/scan` (`{"dry_run": true}` first, always) and tune the
+  watchdog with `PATCH /api/task-recovery/config`.
+- **Triaging `[Auto-Recovered]` Beads:** load the `task-recovery` skill
+  (`skills/task-recovery/SKILL.md`). Verify the underlying commitment or Bridge memo, attach
+  the Bead to its matching Initiative epic, then execute it or close it as
+  duplicate/no-longer-needed. **Never delete the `[recovery-key:<fingerprint>]` marker while
+  the Bead is open** — it is the deduplication key that stops the next scan filing a double.
 
 ## Fast Escalation (No Wheel-Spinning)
 

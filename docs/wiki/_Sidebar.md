@@ -30,3 +30,5 @@
   - [11 · The Co-Evolution Mindset & Plugin Vision](The-Co‐Evolution-Mindset-—-Building-an-Agent-Studio-That-Rewrites-Itself-With-You)
   - [12 · Why WolfeDen vs. Frontier Harnesses](Why-WolfeDen-—-How-a-Multi‐Provider-Command-Post-Compares-to-Frontier-Harnesses)
   - [13 · Owning Your Own Engine: Local AI & Pack Stride](Owning-Your-Own-Engine-Local-AI-Cloud-Freedom-and-Pack-Stride)
+  - [14 · Local Model Upgrades: Mistral 5 Nano vs. Qwen4](Benchmarked-in-an-Afternoon-Local-Model-Upgrades-in-WolfeDen)
+  - [15 · Measuring the Whole Machine: 3-Layer Verification](Measuring-the-Whole-Machine-A-Three-Layer-Verification-Suite)

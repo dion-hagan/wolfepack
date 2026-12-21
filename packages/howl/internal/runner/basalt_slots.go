@@ -18,9 +18,15 @@ import (
 // Spillover/denial reason constants recorded in <run_id>.meta.json when a
 // local-basalt slot cannot be acquired or a spillover candidate is skipped.
 const (
-	SpilloverReasonCapReached         = "local_basalt_cap_reached"
-	SpilloverReasonBuilderCapReached  = "local_basalt_builder_cap_reached"
-	SpilloverReasonReviewerCapReached = "local_basalt_reviewer_cap_reached"
+	SpilloverReasonCapReached            = "local_basalt_cap_reached"
+	SpilloverReasonBuilderCapReached     = "local_basalt_builder_cap_reached"
+	SpilloverReasonReviewerCapReached    = "local_basalt_reviewer_cap_reached"
+	SpilloverReasonEngineSwapDraining    = "local_engine_swap_draining"
+	SpilloverReasonVLLMCapReached        = "local_vllm_cap_reached"
+	SpilloverReasonVLLMContextGuardrail  = "vllm_context_guardrail_64k"
+
+	swapHoldFilename = ".engine-swap-hold.json"
+	swapHoldMaxAge   = 15 * time.Minute
 
 	SpilloverSkipReasonQuotaExhausted = "antigravity_quota_exhausted"
 	SpilloverSkipReasonAgyUnavailable = "agy_cli_unavailable"
@@ -55,7 +61,14 @@ const defaultQueuePollInterval = 200 * time.Millisecond
 // exclusion uses the transient .acquire.lock file + O_EXCL slot files.
 var inProcessSlotMu sync.Mutex
 
-// LocalBasaltSlotsDir is where cross-process local-basalt slot locks live,
+// IsLocalGPUModel reports whether model targets either local single-GPU engine
+// (local-basalt or local-vllm), sharing the same slot pool on disk.
+func IsLocalGPUModel(model string) bool {
+	plat := ModelPlatform(model)
+	return plat == "local-basalt" || plat == "local-vllm"
+}
+
+// LocalBasaltSlotsDir is where cross-process local GPU slot locks live,
 // beside the run metas in the shared runs directory.
 func LocalBasaltSlotsDir(runsDir string) string {
 	return filepath.Join(runsDir, ".local-basalt-slots")
@@ -188,10 +201,12 @@ func (s slotScan) roleActive(bucket string) int {
 	}
 }
 
-// scanActiveSlots counts the live local-basalt contenders, reaping stale locks
+// scanActiveSlots counts the live local GPU contenders, reaping stale locks
 // when reapStale is true. belongTo is the run id of the caller, so its own
-// legacy meta is never counted as an external run.
-func scanActiveSlots(slotsDir, runsDir, belongTo string, reapStale bool) slotScan {
+// legacy meta is never counted as an external run. includeVLLM controls whether
+// legacy local-vllm metas count against the pool (true in Performance Mode or
+// when acquiring a local-vllm slot; false in Quality Mode to match basalt_slots.py).
+func scanActiveSlots(slotsDir, runsDir, belongTo string, reapStale, includeVLLM bool) slotScan {
 	scan := slotScan{liveRunIDs: map[string]bool{}}
 
 	if entries, err := os.ReadDir(slotsDir); err == nil {
@@ -240,17 +255,22 @@ func scanActiveSlots(slotsDir, runsDir, belongTo string, reapStale bool) slotSca
 		}
 	}
 
-	extTotal, extBuilders, extReviewers := countLegacyActiveRuns(runsDir, belongTo, scan.liveRunIDs)
+	extTotal, extBuilders, extReviewers := countLegacyActiveRuns(runsDir, belongTo, scan.liveRunIDs, includeVLLM)
 	scan.externalActive = extTotal
 	scan.externalBuilders = extBuilders
 	scan.externalReviewers = extReviewers
 	return scan
 }
 
+func activeEngineIncludesVLLM() bool {
+	mode, _ := config.ReadEngineMode(config.Paths{})
+	return mode == config.EngineModePerformance
+}
+
 // InspectLocalBasaltSlots returns the live total/builder/reviewer occupancy
 // without modifying or reaping any lock files.
 func InspectLocalBasaltSlots(runsDir, belongTo string) BasaltSlotSnapshot {
-	scan := scanActiveSlots(LocalBasaltSlotsDir(runsDir), runsDir, belongTo, false)
+	scan := scanActiveSlots(LocalBasaltSlotsDir(runsDir), runsDir, belongTo, false, activeEngineIncludesVLLM())
 	return BasaltSlotSnapshot{
 		ActiveTotal:     scan.totalActive(),
 		ActiveBuilders:  scan.liveBuilders + scan.externalBuilders,
@@ -260,9 +280,66 @@ func InspectLocalBasaltSlots(runsDir, belongTo string) BasaltSlotSnapshot {
 	}
 }
 
+type swapHoldPayload struct {
+	Active       bool   `json:"active"`
+	TargetMode   string `json:"target_mode,omitempty"`
+	State        string `json:"state,omitempty"`
+	TransitionID string `json:"transition_id,omitempty"`
+	PID          int    `json:"pid,omitempty"`
+	StartedAt    string `json:"started_at,omitempty"`
+	Reason       string `json:"reason,omitempty"`
+}
+
+// isSwapHoldActive reports whether WolfeDen's Basalt <-> vLLM swap orchestrator
+// currently holds new local Pup leases in slotsDir. Reaps stale holds owned by
+// a dead PID or older than swapHoldMaxAge when reapStale is true.
+func isSwapHoldActive(slotsDir string, reapStale bool) bool {
+	holdPath := filepath.Join(slotsDir, swapHoldFilename)
+	data, err := os.ReadFile(holdPath)
+	if err != nil {
+		return false
+	}
+	var payload swapHoldPayload
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return false
+	}
+	if !payload.Active {
+		return false
+	}
+	if payload.PID > 0 && !isPIDAlive(payload.PID) {
+		if reapStale {
+			_ = os.Remove(holdPath)
+		}
+		return false
+	}
+	var started time.Time
+	if payload.StartedAt != "" {
+		if parsed, perr := time.Parse(time.RFC3339Nano, payload.StartedAt); perr == nil {
+			started = parsed
+		} else if parsed, perr := time.Parse(time.RFC3339, payload.StartedAt); perr == nil {
+			started = parsed
+		}
+	}
+	if started.IsZero() {
+		if fi, serr := os.Stat(holdPath); serr == nil {
+			started = fi.ModTime().UTC()
+		}
+	}
+	if !started.IsZero() && time.Since(started) >= swapHoldMaxAge {
+		if reapStale {
+			_ = os.Remove(holdPath)
+		}
+		return false
+	}
+	return true
+}
+
 // HasFreeBasaltReviewerSlot reports whether a local-basalt reviewer slot is
 // currently available under totalCap and reviewerCap (without claiming one).
 func HasFreeBasaltReviewerSlot(runsDir, belongTo string, totalCap, reviewerCap int) bool {
+	if isSwapHoldActive(LocalBasaltSlotsDir(runsDir), false) {
+		return false
+	}
 	if totalCap <= 0 {
 		totalCap = config.DefaultLocalBasaltMaxConcurrent
 	}
@@ -353,10 +430,16 @@ type legacyRunMeta struct {
 // run metas but holding no slot lock, so a mixed fleet still respects both the
 // combined cap and per-role caps. A run whose id is already known from a slot
 // lock is never double-counted.
-func countLegacyActiveRuns(runsDir, belongTo string, liveRunIDs map[string]bool) (total, builders, reviewers int) {
+func countLegacyActiveRuns(runsDir, belongTo string, liveRunIDs map[string]bool, includeVLLM bool) (total, builders, reviewers int) {
 	entries, err := os.ReadDir(runsDir)
 	if err != nil {
 		return 0, 0, 0
+	}
+	matchesLocal := func(m string) bool {
+		if includeVLLM {
+			return IsLocalGPUModel(m)
+		}
+		return ModelPlatform(m) == "local-basalt"
 	}
 	for _, de := range entries {
 		name := de.Name()
@@ -374,7 +457,7 @@ func countLegacyActiveRuns(runsDir, belongTo string, liveRunIDs map[string]bool)
 		if !strings.EqualFold(strings.TrimSpace(m.Status), "running") {
 			continue
 		}
-		if ModelPlatform(m.Model) != "local-basalt" && ModelPlatform(m.ResolvedModel) != "local-basalt" {
+		if !matchesLocal(m.Model) && !matchesLocal(m.ResolvedModel) {
 			continue
 		}
 		if m.RunID == "" || m.RunID == belongTo || liveRunIDs[m.RunID] {
@@ -431,12 +514,18 @@ func tryAcquireSlotOnce(slotsDir string, req BasaltSlotRequest, roleBucket strin
 		RoleCap:    roleCap,
 	}
 
+	includeVLLM := ModelPlatform(req.Model) == "local-vllm" || activeEngineIncludesVLLM()
 	for attempt := 0; attempt < acquireAttempts; attempt++ {
-		scan := scanActiveSlots(slotsDir, req.RunsDir, req.RunID, true)
+		scan := scanActiveSlots(slotsDir, req.RunsDir, req.RunID, true, includeVLLM)
 		totalActive := scan.totalActive()
 		roleActive := scan.roleActive(roleBucket)
 		outcome.ActiveTotal = totalActive
 		outcome.ActiveRole = roleActive
+
+		if isSwapHoldActive(slotsDir, true) {
+			outcome.DeniedReason = SpilloverReasonEngineSwapDraining
+			return outcome, nil
+		}
 
 		if roleBucket == "builder" && roleActive >= roleCap {
 			outcome.DeniedReason = SpilloverReasonBuilderCapReached
@@ -501,7 +590,7 @@ func tryAcquireSlotOnce(slotsDir string, req BasaltSlotRequest, roleBucket strin
 		time.Sleep(slotRetryDelay)
 	}
 
-	final := scanActiveSlots(slotsDir, req.RunsDir, req.RunID, false)
+	final := scanActiveSlots(slotsDir, req.RunsDir, req.RunID, false, includeVLLM)
 	if ta := final.totalActive(); ta > outcome.ActiveTotal {
 		outcome.ActiveTotal = ta
 	}

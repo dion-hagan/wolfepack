@@ -45,14 +45,14 @@ _DEMO_REVIEWED: set[str] = set()
 
 _OUTPUT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _FENCE_BLOCK_RE = re.compile(
-    r"(?P<prefix>^|\n)[ \t]*(?P<ticks>`{3,})[ \t]*(?P<lang>[A-Za-z0-9_+-]*)[ \t]*[^\n]*\n(?P<body>.*?)(?:\n[ \t]*(?P=ticks)[ \t]*(?=\n|$)|[ \t]*(?P=ticks)[ \t]*(?=\n|$))",
+    r"(?P<prefix>^|\n)[ \t]*(?P<ticks>`{3,})[ \t]*(?P<lang>[A-Za-z0-9_+-]*)[ \t]*(?P<info>[^\n]*)\n(?P<body>.*?)(?:\n[ \t]*(?P=ticks)[ \t]*(?=\n|$)|[ \t]*(?P=ticks)[ \t]*(?=\n|$))",
     re.DOTALL,
 )
 _MD_HEADING_LINE_RE = re.compile(r"^[ \t]{0,3}#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$")
 _MD_H1_RE = re.compile(r"^[ \t]{0,3}#[ \t]+(.+?)[ \t]*#*[ \t]*$", re.MULTILINE)
 _HTML_TAG_CHECK_RE = re.compile(r"<[a-zA-Z]")
 _HTML_TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.DOTALL | re.IGNORECASE)
-_HTML_HEADING_RE = re.compile(r"<h([1-3])[^>]*>(.*?)</h\1>", re.DOTALL | re.IGNORECASE)
+_HTML_HEADING_RE = re.compile(r"<h([1-4])[^>]*>(.*?)</h\1>", re.DOTALL | re.IGNORECASE)
 _STYLE_SCRIPT_RE = re.compile(r"<(style|script)\b[^>]*>.*?</\1>", re.DOTALL | re.IGNORECASE)
 _TAG_STRIP_RE = re.compile(r"<[^>]+>")
 _WS_RE = re.compile(r"\s+")
@@ -66,6 +66,132 @@ _LINE_ANCHOR_RE = re.compile(r"#L?\d+(?:-L?\d+)?$", re.IGNORECASE)
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _MD_DECORATION_RE = re.compile(r"^(?:>+\s*|[-*+]\s+|\d+\.\s+)")
 
+# --- Styled-title probes (wp-e3l.19) ---------------------------------------------
+# Run over <style>/<script>-stripped code, first ~3000 chars; captures stay bounded
+# (leaf/inline text only, max 120 chars) so no pattern can backtrack catastrophically.
+_HTML_ROLE_HEADING_RE = re.compile(r"<[^>]*\srole\s*=\s*[\"']?heading[\"']?[^>]*>([^<]{3,120})", re.IGNORECASE)
+_HTML_CLASS_TITLE_RE = re.compile(
+    r"<(?:div|span|p|header|strong|caption|figcaption)(?=[^>]*\sclass\s*=\s*[\"'][^\"']*(?:title|heading|hdr)[^\"']*[\"'])[^>]*>([^<]{3,120})<",
+    re.IGNORECASE,
+)
+_HTML_STYLE_EL_RE = re.compile(r"<(div|span|p|strong|header)\b([^>]*)>([^<]{3,120})<", re.IGNORECASE)
+_HTML_ARIA_LABEL_RE = re.compile(
+    r"<(?:svg|section|article|div)\b[^>]*\saria-label\s*=\s*(?:\"([^\"]{3,120})\"|'([^']{3,120})')",
+    re.IGNORECASE,
+)
+_FONT_SIZE_RE = re.compile(r"font-size\s*:\s*([\d.]+)\s*(px|rem|em)\b", re.IGNORECASE)
+_FONT_WEIGHT_RE = re.compile(r"font-weight\s*:\s*(bold|[6-9]00)\b", re.IGNORECASE)
+_SVG_TEXT_RE = re.compile(r"<text\b[^>]*>([^<]{3,120})", re.IGNORECASE)
+_STYLED_TITLE_WINDOW = 3000
+
+# --- Curated inbox contract (wp-e3l.19) -------------------------------------------
+# Explicit markers on a fence info string or its HTML/SVG body win over every
+# heuristic; untagged HTML/SVG cards are curated from the triggering turn's context.
+_INBOX_EXCLUDE_INFO_TOKENS = frozenset({"status", "no-inbox", "bead"})
+_INBOX_INCLUDE_INFO_TOKENS = frozenset({"inbox", "mockup", "design", "summary", "audit", "decision"})
+_INBOX_EXCLUDE_COMMENT_RE = re.compile(r"<!--\s*inbox\s*:\s*exclude\s*-->", re.IGNORECASE)
+_INBOX_INCLUDE_COMMENT_RE = re.compile(r"<!--\s*inbox\s*:\s*include\s*-->", re.IGNORECASE)
+_INBOX_EXCLUDE_ATTR_RE = re.compile(r"data-inbox\s*=\s*[\"']?exclude[\"']?(?![A-Za-z0-9_-])", re.IGNORECASE)
+_INBOX_INCLUDE_ATTR_RE = re.compile(r"data-inbox\s*=\s*[\"']?include[\"']?(?![A-Za-z0-9_-])", re.IGNORECASE)
+
+_ACTION_CARD_LANGS = frozenset({"action-card", "decision-card", "dispatch-card"})
+_NON_HUMAN_SENDER_TYPES = frozenset({
+    "beta_callback", "bridge_reply", "bridge_dispatch", "pulse_resume",
+    "cron", "system", "agent", "mention_consult",
+})
+# Word boundaries sit inside each letter-ending alternative: a trailing \b after
+# the group would never match the real "[Pulse: LOCK DRAIN | ...]" envelopes
+# (pulse.py), where ":" is followed by a space. Bare "[Pulse:" is the prefix
+# convention pulse.py itself uses, so the colon variant needs no boundary.
+_AUTOMATED_PROMPT_RE = re.compile(
+    r"^\s*\[(?:Pulse(?:\s+Auto-Resume\b|\s+Lock\b|\s+Wind-Down\b|:)"
+    r"|Beta\s+Completed\b|Ready\s+Queue\s+Auto-Wake\b|Cross-Project\s+Bridge\b|Bridge\s+(?:Inbox|Dispatch|Reply)\b"
+    r"|Cron\b|Watchdog\b|Auto-Resume\b|Shift\s+Rotation\b|System\s+Notice\b)"
+    r"|^\s*This is a fresh shift automatically rotated\b",
+    re.IGNORECASE,
+)
+_BEAD_ID_RE = re.compile(r"\b(?:wp|bd|bs|wd)-[a-z0-9]{2,6}(?:\.\d+)?\b", re.IGNORECASE)
+_BEAD_STATUS_TITLE_RE = re.compile(
+    r"(?:\bbeads?\s+(?:filed|created|closed|updated|claimed|ledger|queue|backlog|status|rollup|hygiene|cleanup|list|summary|report|triage)"
+    r"|\b(?:filed|created|closed|updated|new|open|ready)\s*\d*\s*beads?"
+    r"|\bclosed[\s-]+epic"
+    r"|\b(?:epic|initiative)\s+(?:closed|rollup|status|hygiene))\b",
+    re.IGNORECASE,
+)
+_BEAD_STATUS_WORD_RE = re.compile(r"\b(?:open|closed|in_progress|ready|filed|backlog|epic)\b", re.IGNORECASE)
+_DESIGN_EXEMPT_TITLE_RE = re.compile(r"\b(?:design|mockup|explainer|comparison|guide|audit)\b", re.IGNORECASE)
+_PULSE_STATUS_TITLE_RE = re.compile(
+    r"\bpulse\s+(?:sprint|checkpoint|wind[\s-]?down|lock|drain|resume|auto[\s-]?resume|window|status|clear(?:ed)?|gate|check|countdown|heartbeat)\b"
+    r"|^(?:\d{1,2}:\d{2}\s*(?:am|pm)?\s*(?:pt|pst|pdt|utc)?\s*)?pulse\b",
+    re.IGNORECASE,
+)
+_BETA_PUP_STATUS_RE = re.compile(
+    r"\b(?:beta|pup)s?\s+(?:completed|complete|landed|merged|shipped|drained|wave|shift|status|rebound|dispatched|spawned|launched|check[\s-]?in|update|ack)\b"
+    r"|\bwave\s+\d+\s+(?:complete|completed|landed|shipped|status|update|summary)\b"
+    r"|\b(?:ready\s+)?queue\s+(?:drained|cleared|empty|status|sweep)\b",
+    re.IGNORECASE,
+)
+_BRIDGE_STATUS_RE = re.compile(
+    r"\bbridge\s+(?:ack|acknowledged|dispatch|dispatched|inbox|memo|reply|handoff|status)\b"
+    r"|\bcross[\s-]project\s+bridge\b",
+    re.IGNORECASE,
+)
+_SCALE_STATUS_RE = re.compile(
+    r"\b(?:scale[\s-]?up|heartbeat|standby|going\s+idle|idle\s+check|shift\s+(?:handoff|rotation|status|check)"
+    r"|inbox\s+(?:drained|cleared|zero)|wind[\s-]?down\s+(?:wrap|status|checkpoint)|status\s+(?:rollup|update|ping|check|ack)"
+    r"|all\s+clear|standing\s+by)\b",
+    re.IGNORECASE,
+)
+_ROUTINE_ACK_RE = re.compile(
+    r"\b(?:acked|queued|dispatched|standing\s+by|idle|merged|closed|drained|resumed)\b",
+    re.IGNORECASE,
+)
+_COMPLETION_STATUS_TITLE_RE = re.compile(
+    r"^(?:done|complete|completed|finished|applied|updated|fixed|merged|shipped|ready|ok|ack(?:ed)?|task\s+update|status(?:\s+update)?)\b",
+    re.IGNORECASE,
+)
+_ACTION_REQUIRED_RE = re.compile(
+    r"\b(?:action\s+(?:required|needed)|decision\s+(?:required|needed)|approval\s+(?:required|needed)"
+    r"|needs\s+(?:your|approval|decision)|your\s+(?:call|decision)|choose\s+an?\s+option|pick\s+an?\s+option"
+    r"|awaiting\s+approval|waiting\s+on\s+(?:ceo|user|human|owner|you))\b",
+    re.IGNORECASE,
+)
+_ACTION_NEG_PREFIX_RE = re.compile(
+    r"\b(?:no|none|not|never|zero|without|neither|nor|don['’]?t|doesn['’]?t|didn['’]?t|won['’]?t|nothing)\b"
+    r"(?:\s+(?:further|more|extra|additional|human|user|ceo|immediate|pending))?\s*$",
+    re.IGNORECASE,
+)
+_ACTION_NEG_SUFFIX_RE = re.compile(
+    r"^\s*(?:[:—–-]\s*(?:none|no|n/a|nothing|0|zero)\b|(?:by|from)\s+(?:nobody|no\s+one|none)\b"
+    r"|is\s+(?:not\s+(?:needed|required)|unnecessary)\b)",
+    re.IGNORECASE,
+)
+_ACTION_CLAUSE_BREAK_RE = re.compile(r"[.!?\n;]")
+_DELIVERABLE_REQUEST_RE = re.compile(
+    r"\b(?:mockup|mock-up|wireframe|prototype|architecture|blueprint|rfc|proposal|comparison"
+    r"|tradeoff|trade-off|matrix|diagram|flowchart|chart|graph|svg|plot|sparkline|dashboard"
+    r"|benchmark|forecast|roadmap|explainer|walkthrough|spec|specification|breakdown|digest|recap"
+    r"|summarize|visualize)\b"
+    r"|\b(?:give\s+me|write|build|create|make|generate|draft|produce|prepare|run|do)\s+"
+    r"(?:(?:a|an|the)\s+)?(?:(?:concise|quick|full|detailed|visual|brief|short)\s+)?"
+    r"(?:summary|audit|report|review|analysis|guide|plan|table|layout|visual|design|card)\b"
+    r"|\b(?:show\s+me|draw|render)\s+(?:(?:a|an|the)\s+)?"
+    r"(?:visual|chart|diagram|graph|mockup|wireframe|table|comparison|breakdown|layout|preview|summary|dashboard)\b"
+    r"|\b(?:ui/ux|ux)\s+(?:audit|review|mockup|design|deep\s+dive|spec|critique)\b",
+    re.IGNORECASE,
+)
+_DELIVERABLE_TITLE_RE = re.compile(
+    r"\b(?:mockup|wireframe|design|spec|comparison|vs|audit|explainer|guide|benchmark|report|summary"
+    r"|architecture|forecast|roadmap|diagram|chart|visual|sparkline|proposal|analysis|breakdown"
+    r"|decision|scope|math|matrix|review)\b",
+    re.IGNORECASE,
+)
+_STRUCTURAL_CARD_RE = re.compile(r"<(?:svg|table|canvas|figure)\b", re.IGNORECASE)
+_FENCE_QUOTED_ATTR_RE = re.compile(r"""[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*')""", re.IGNORECASE)
+_FENCE_TOKEN_SPLIT_RE = re.compile(r"[\s,;]+")
+_PLAIN_TEXT_WINDOW = 800
+_ACTION_TEXT_WINDOW = 8000
+
 _DEMO_ITEMS: tuple[dict[str, Any], ...] = (
     {
         "id": "demo-html-report-01",
@@ -73,6 +199,8 @@ _DEMO_ITEMS: tuple[dict[str, Any], ...] = (
         "lang": "html",
         "title": "Release Readiness Summary",
         "summary": "All core checks green across backend, frontend, and isolation suites. Zero blockers remaining for ship window.",
+        "curated": True,
+        "filter_reason": "demo",
         "project_id": "demo-acme-api",
         "project_name": "Acme API",
         "project_slug": "acme-api",
@@ -103,6 +231,8 @@ _DEMO_ITEMS: tuple[dict[str, Any], ...] = (
         "lang": "markdown",
         "title": "Visual Inbox Architecture Notes",
         "summary": "Summary of workspace-fenced deliverable extraction, deterministic IDs, and atomic review-state persistence.",
+        "curated": True,
+        "filter_reason": "demo",
         "project_id": "demo-acme-web",
         "project_name": "Acme Web",
         "project_slug": "acme-web",
@@ -393,17 +523,87 @@ def _extract_preceding_heading(text_before: str) -> str:
     return ""
 
 
+def _style_is_prominent(style: str) -> bool:
+    """True when an inline style declares a prominent font-size or font-weight."""
+    m = _FONT_SIZE_RE.search(style or "")
+    if m:
+        try:
+            value = float(m.group(1))
+        except ValueError:
+            value = 0.0
+        threshold = 15.0 if m.group(2).lower() == "px" else 1.05
+        if value >= threshold:
+            return True
+    return bool(_FONT_WEIGHT_RE.search(style or ""))
+
+
+def _extract_style_prominent_title(window: str) -> str:
+    """First prominent-styled leaf text; all-caps single-word badges only when nothing better."""
+    candidates: list[tuple[str, bool]] = []
+    for m in _HTML_STYLE_EL_RE.finditer(window):
+        if not _style_is_prominent(m.group(2) or ""):
+            continue
+        text = _strip_html_text(m.group(3), drop_code_blocks=False)
+        if not 3 <= len(text) <= 120:
+            continue
+        is_badge = text.isupper() and len(text.split()) == 1 and len(text) <= 10
+        candidates.append((text, is_badge))
+    for text, is_badge in candidates:
+        if not is_badge:
+            return text
+    for text, is_badge in candidates:
+        if len(text) >= 4:
+            return text
+    return ""
+
+
+def _extract_styled_title(window: str) -> str:
+    """Probe role=heading, title-ish classes, prominent inline styles, then aria-label."""
+    m = _HTML_ROLE_HEADING_RE.search(window)
+    if m:
+        cand = _strip_html_text(m.group(1), drop_code_blocks=False)
+        if 3 <= len(cand) <= 120:
+            return cand
+    m = _HTML_CLASS_TITLE_RE.search(window)
+    if m:
+        cand = _strip_html_text(m.group(1), drop_code_blocks=False)
+        if 3 <= len(cand) <= 120:
+            return cand
+    cand = _extract_style_prominent_title(window)
+    if cand:
+        return cand
+    m = _HTML_ARIA_LABEL_RE.search(window)
+    if m:
+        cand = _strip_html_text(m.group(1) or m.group(2) or "", drop_code_blocks=False)
+        if 3 <= len(cand) <= 120:
+            return cand
+    return ""
+
+
 def _extract_html_title_and_summary(code: str, lang: str, text_before: str) -> tuple[str, str]:
     title = ""
     tm = _HTML_TITLE_RE.search(code)
     if tm:
-        title = _strip_html_text(tm.group(1), drop_code_blocks=False)
+        cand = _strip_html_text(tm.group(1), drop_code_blocks=False)
+        if cand and cand.lower() not in ("document", "untitled"):
+            title = cand
     if not title:
         hm = _HTML_HEADING_RE.search(code)
         if hm:
-            title = _strip_html_text(hm.group(2), drop_code_blocks=False)
+            cand = _strip_html_text(hm.group(2), drop_code_blocks=False)
+            if cand:
+                title = cand
+    if not title:
+        clean_code = _STYLE_SCRIPT_RE.sub(" ", code)
+        title = _extract_styled_title(clean_code[:_STYLED_TITLE_WINDOW])
     if not title:
         title = _extract_preceding_heading(text_before)
+    if not title and lang == "svg":
+        sm = _SVG_TEXT_RE.search(code)
+        if sm:
+            cand = _strip_html_text(sm.group(1), drop_code_blocks=False)
+            if len(cand) >= 3:
+                title = cand
     if not title:
         title = "SVG Visual" if lang == "svg" else "HTML Report Card"
     title = _truncate_text(title, MAX_TITLE_LEN)
@@ -472,6 +672,140 @@ def _make_output_id(thread_id: str, kind: str, dedup_key: str) -> str:
     return hashlib.sha256(raw).hexdigest()[:16]
 
 
+def _explicit_inbox_marker(info: str, body: str) -> bool | None:
+    """Return True (include), False (exclude), or None when no explicit marker is present.
+
+    Opt-out signals win over opt-in signals. Bare fence info tokens (ignoring
+    quoted key=value attributes) and body markers outside ``<script>``/``<style>``
+    blocks (HTML comments, ``data-inbox`` attributes) are both inspected.
+    """
+    cleaned_info = _FENCE_QUOTED_ATTR_RE.sub(" ", (info or "").lower())
+    tokens = {tok for tok in _FENCE_TOKEN_SPLIT_RE.split(cleaned_info) if tok}
+    body_clean = _STYLE_SCRIPT_RE.sub("", body or "")
+    if tokens & _INBOX_EXCLUDE_INFO_TOKENS:
+        return False
+    if _INBOX_EXCLUDE_COMMENT_RE.search(body_clean) or _INBOX_EXCLUDE_ATTR_RE.search(body_clean):
+        return False
+    if tokens & _INBOX_INCLUDE_INFO_TOKENS:
+        return True
+    if _INBOX_INCLUDE_COMMENT_RE.search(body_clean) or _INBOX_INCLUDE_ATTR_RE.search(body_clean):
+        return True
+    return None
+
+
+def _trigger_kind(prev_user: dict[str, Any] | None) -> str:
+    """Classify the transcript turn that triggered an assistant message."""
+    if prev_user is None:
+        return "unknown"
+    if prev_user.get("explicit_human") is False:
+        return "automated"
+    sender = str(prev_user.get("sender_type") or "").strip().lower()
+    if sender in _NON_HUMAN_SENDER_TYPES:
+        return "automated"
+    if _AUTOMATED_PROMPT_RE.search(str(prev_user.get("text") or "")):
+        return "automated"
+    if prev_user.get("explicit_human") is True or sender in ("", "user"):
+        return "human"
+    return "automated"
+
+
+def _is_bead_status_card(title: str, plain_text: str) -> bool:
+    """Bead filing/ledger/rollup cards are routine; design/explainer cards are not."""
+    if _BEAD_STATUS_TITLE_RE.search(title or ""):
+        return True
+    if _DESIGN_EXEMPT_TITLE_RE.search(title or ""):
+        return False
+    body = plain_text or ""
+    return len(_BEAD_ID_RE.findall(body)) >= 3 and bool(_BEAD_STATUS_WORD_RE.search(body))
+
+
+_FALLBACK_TITLES = frozenset({"HTML Report Card", "SVG Visual"})
+
+
+def _is_routine_status_card(title: str, plain_text: str, code: str, action_cue: bool) -> bool:
+    """Pulse/beta/bridge/scale-up status cards, completion titles, and short acks are routine."""
+    t = "" if (title or "") in _FALLBACK_TITLES else (title or "")
+    if (
+        _PULSE_STATUS_TITLE_RE.search(t)
+        or _BETA_PUP_STATUS_RE.search(t)
+        or _BRIDGE_STATUS_RE.search(t)
+        or _SCALE_STATUS_RE.search(t)
+    ):
+        return True
+    if action_cue or _DELIVERABLE_TITLE_RE.search(t):
+        return False
+    code_l = (code or "").lower()
+    if "<svg" in code_l or "<table" in code_l:
+        return False
+    if t and _COMPLETION_STATUS_TITLE_RE.search(t):
+        return True
+    pt = plain_text or ""
+    return len(pt) < 220 and bool(_ROUTINE_ACK_RE.search(pt))
+
+
+def _prompt_requests_deliverable(prompt_text: str) -> bool:
+    return bool(_DELIVERABLE_REQUEST_RE.search(prompt_text or ""))
+
+
+def _is_deliverable_card(code: str, lang: str, title: str, summary: str) -> bool:
+    if lang == "svg" or _STRUCTURAL_CARD_RE.search(code or ""):
+        return True
+    t = "" if (title or "") in _FALLBACK_TITLES else (title or "")
+    return bool(_DELIVERABLE_TITLE_RE.search(t))
+
+
+def _has_action_required_cue(has_action_card: bool, title: str, text: str) -> bool:
+    if has_action_card:
+        return True
+    haystack = f"{title or ''}\n{text or ''}"
+    for m in _ACTION_REQUIRED_RE.finditer(haystack):
+        prefix_raw = haystack[max(0, m.start() - 40):m.start()]
+        prefix_clause = _ACTION_CLAUSE_BREAK_RE.split(prefix_raw)[-1]
+        if _ACTION_NEG_PREFIX_RE.search(prefix_clause):
+            continue
+        suffix_raw = haystack[m.end():m.end() + 36]
+        suffix_clause = _ACTION_CLAUSE_BREAK_RE.split(suffix_raw)[0]
+        if _ACTION_NEG_SUFFIX_RE.search(suffix_clause):
+            continue
+        return True
+    return False
+
+
+def _classify_untagged_html_card(
+    code: str,
+    lang: str,
+    title: str,
+    summary: str,
+    prev_user: dict[str, Any] | None,
+    has_action_card: bool,
+) -> tuple[bool, str]:
+    """Curated-default decision for an untagged HTML/SVG card.
+
+    Decision order: bead-status and routine-status exclusions first, then the
+    action-required cue, then the triggering turn (human request / deliverable
+    shape / automated turn) decides the rest.
+    """
+    full_plain_text = _strip_html_text(code)[:_ACTION_TEXT_WINDOW]
+    plain_text = full_plain_text[:_PLAIN_TEXT_WINDOW]
+    action_cue = _has_action_required_cue(has_action_card, title, full_plain_text)
+
+    if _is_bead_status_card(title, plain_text):
+        return False, "bead_status"
+    if _is_routine_status_card(title, plain_text, code, action_cue):
+        return False, "routine_status"
+
+    if action_cue:
+        return True, "action_required"
+    trigger = _trigger_kind(prev_user)
+    if trigger == "automated":
+        return False, "automated_turn"
+    if trigger == "human" and prev_user is not None and _prompt_requests_deliverable(str(prev_user.get("text") or "")):
+        return True, "human_requested"
+    if _is_deliverable_card(code, lang, title, summary):
+        return True, "deliverable_card"
+    return False, "unrequested_status"
+
+
 def _extract_deliverables_from_items(
     items: list[dict[str, Any]],
     thread_id: str,
@@ -488,8 +822,12 @@ def _extract_deliverables_from_items(
         if prev is None or entry["created_at"] > prev["created_at"]:
             by_id[oid] = entry
 
+    prev_user: dict[str, Any] | None = None
     for item in items:
         if not isinstance(item, dict):
+            continue
+        if item.get("kind") == "user":
+            prev_user = item
             continue
         if item.get("kind") != "assistant":
             continue
@@ -499,14 +837,16 @@ def _extract_deliverables_from_items(
         ts = _iso_utc(item.get("timestamp") or fallback_ts)
 
         # 1. Extract inline HTML / SVG report cards and collect non-fence ranges.
+        fence_matches = list(_FENCE_BLOCK_RE.finditer(text))
+        fence_langs = [(m.group("lang") or "").strip().lower() for m in fence_matches]
         outside_chunks: list[str] = []
         cursor = 0
-        for match in _FENCE_BLOCK_RE.finditer(text):
+        for idx, match in enumerate(fence_matches):
             before = text[cursor:match.start()]
             outside_chunks.append(before)
             cursor = match.end()
 
-            fence_lang = (match.group("lang") or "").strip().lower()
+            fence_lang = fence_langs[idx]
             if fence_lang not in ("html", "htm", "svg"):
                 continue
             body = match.group("body") or ""
@@ -516,6 +856,19 @@ def _extract_deliverables_from_items(
             lang = "svg" if fence_lang == "svg" else "html"
             html_content = _truncate_utf8_bytes(stripped_body, MAX_HTML_CONTENT_BYTES)
             title, summary = _extract_html_title_and_summary(html_content, lang, text[:match.start()])
+            marker = _explicit_inbox_marker(match.group("info") or "", stripped_body)
+            fence_has_action_card = (
+                (idx > 0 and fence_langs[idx - 1] in _ACTION_CARD_LANGS)
+                or (idx + 1 < len(fence_langs) and fence_langs[idx + 1] in _ACTION_CARD_LANGS)
+            )
+            if marker is False:
+                curated, filter_reason = False, "explicit_exclude"
+            elif marker is True:
+                curated, filter_reason = True, "explicit_include"
+            else:
+                curated, filter_reason = _classify_untagged_html_card(
+                    html_content, lang, title, summary, prev_user, fence_has_action_card
+                )
             dedup_key = hashlib.sha256(stripped_body.encode("utf-8")).hexdigest()[:24]
             oid = _make_output_id(thread_id, "html", dedup_key)
             _record({
@@ -524,6 +877,8 @@ def _extract_deliverables_from_items(
                 "lang": lang,
                 "title": title,
                 "summary": summary,
+                "curated": curated,
+                "filter_reason": filter_reason,
                 "created_at": ts,
                 "preview_url": "",
                 "html_content": html_content,
@@ -569,6 +924,8 @@ def _extract_deliverables_from_items(
                     "lang": pathlib.Path(real_target).suffix.lower().lstrip("."),
                     "title": _truncate_text(label or file_name, MAX_TITLE_LEN),
                     "summary": _truncate_text(f"{display_loc} \u00b7 Image deliverable", MAX_SUMMARY_LEN),
+                    "curated": True,
+                    "filter_reason": "deliverable_file",
                     "created_at": ts,
                     "preview_url": "/api/local-image?path=" + urllib.parse.quote(real_target, safe=""),
                     "html_content": "",
@@ -590,6 +947,8 @@ def _extract_deliverables_from_items(
                     "lang": "pdf",
                     "title": _truncate_text(label or file_name, MAX_TITLE_LEN),
                     "summary": _truncate_text(f"{display_loc} \u00b7 PDF document", MAX_SUMMARY_LEN),
+                    "curated": True,
+                    "filter_reason": "deliverable_file",
                     "created_at": ts,
                     "preview_url": "/api/local-pdf?path=" + urllib.parse.quote(real_target, safe=""),
                     "html_content": "",
@@ -615,6 +974,8 @@ def _extract_deliverables_from_items(
                     "lang": "markdown",
                     "title": _truncate_text(md_title or label or file_name, MAX_TITLE_LEN),
                     "summary": md_summary or _truncate_text(f"{display_loc} \u00b7 Markdown preview", MAX_SUMMARY_LEN),
+                    "curated": True,
+                    "filter_reason": "deliverable_file",
                     "created_at": ts,
                     "preview_url": "/api/local-file?path=" + urllib.parse.quote(real_target, safe=""),
                     "html_content": "",
@@ -885,12 +1246,16 @@ def _filter_items_for_list(
     status: str = "all",
     search: str = "",
     limit: int = DEFAULT_LIST_LIMIT,
+    include_all: bool = False,
 ) -> dict[str, Any]:
-    project_scoped = [item for item in all_items if _matches_project_filter(item, project_id)]
+    project_scoped_all = [item for item in all_items if _matches_project_filter(item, project_id)]
+    project_scoped_curated = [item for item in project_scoped_all if item.get("curated", True)]
     counts_by_type = {"html": 0, "image": 0, "pdf": 0, "markdown": 0}
     unread_count = 0
     latest_unread: dict[str, Any] | None = None
-    for item in project_scoped:
+    # Sidebar badges and the peek strip stay high-signal: counts, unread, and
+    # latest_unread come strictly from the curated pool even when include_all=1.
+    for item in project_scoped_curated:
         k = item.get("kind")
         if k in counts_by_type:
             counts_by_type[k] += 1
@@ -908,8 +1273,9 @@ def _filter_items_for_list(
         eff_limit = DEFAULT_LIST_LIMIT
     eff_limit = max(1, min(eff_limit, MAX_LIST_LIMIT))
 
+    source_pool = project_scoped_all if include_all else project_scoped_curated
     filtered: list[dict[str, Any]] = []
-    for item in project_scoped:
+    for item in source_pool:
         if kind_norm and kind_norm != "all" and item.get("kind") != kind_norm:
             continue
         if status_norm == "unread" and item.get("reviewed"):
@@ -927,6 +1293,10 @@ def _filter_items_for_list(
         "counts_by_type": counts_by_type,
         "counts_by_kind": dict(counts_by_type),
         "latest_unread": latest_unread,
+        "include_all": bool(include_all),
+        "curated_count": len(project_scoped_curated),
+        "filtered_out_count": len(project_scoped_all) - len(project_scoped_curated),
+        "all_total_count": len(project_scoped_all),
     }
 
 
@@ -938,6 +1308,7 @@ def list_inbox_outputs(
     search: str = "",
     limit: int = DEFAULT_LIST_LIMIT,
     summary_only: bool = False,
+    include_all: bool = False,
 ) -> dict[str, Any]:
     """List extracted Visual Output Inbox items with counts and filters."""
     all_items = _collect_all_items(srv)
@@ -948,6 +1319,7 @@ def list_inbox_outputs(
         status=status,
         search=search,
         limit=limit,
+        include_all=include_all,
     )
     if summary_only:
         result["items"] = []
@@ -1001,9 +1373,23 @@ def set_output_reviewed(
     }
 
 
-def mark_all_reviewed(srv: Any, project_id: str = "", kind: str = "all") -> dict[str, Any]:
-    """Mark all currently visible matching deliverables as reviewed atomically."""
-    snapshot = list_inbox_outputs(srv, project_id=project_id, kind=kind, status="unread", limit=MAX_LIST_LIMIT)
+def mark_all_reviewed(srv: Any, project_id: str = "", kind: str = "all", include_all: bool = False) -> dict[str, Any]:
+    """Mark all matching curated unread deliverables as reviewed atomically.
+
+    Unread badges and the mark-all-read action are scoped strictly to the
+    curated pool (``include_all`` is accepted for caller compatibility and
+    ignored) so routine status cards are never silently consumed and the
+    returned ``marked_count`` / ``unread_count`` stay consistent.
+    """
+    _ = include_all
+    snapshot = list_inbox_outputs(
+        srv,
+        project_id=project_id,
+        kind=kind,
+        status="unread",
+        limit=MAX_LIST_LIMIT,
+        include_all=False,
+    )
     target_ids = [item["id"] for item in snapshot["items"] if item.get("id")]
 
     marked_count = 0
@@ -1136,6 +1522,7 @@ def handle_get_inbox(handler: Any, path: str, parts: list[str], query: dict[str,
         except (TypeError, ValueError):
             limit = DEFAULT_LIST_LIMIT
         summary_only = (query.get("summary_only") or [""])[0].strip().lower() in ("1", "true", "yes")
+        include_all = (query.get("include_all") or [""])[0].strip().lower() in ("1", "true", "yes")
         payload = list_inbox_outputs(
             srv,
             project_id=project_id,
@@ -1144,6 +1531,7 @@ def handle_get_inbox(handler: Any, path: str, parts: list[str], query: dict[str,
             search=search,
             limit=limit,
             summary_only=summary_only,
+            include_all=include_all,
         )
         handler._json(200, payload)
         return True
@@ -1160,8 +1548,12 @@ def handle_post_inbox(handler: Any, path: str, parts: list[str], query: dict[str
             return True
         project_id = str(body.get("project_id") or (query.get("project_id") or [""])[0] or "")
         kind = str(body.get("kind") or body.get("type") or (query.get("kind") or query.get("type") or ["all"])[0] or "all")
+        raw_include_all = body.get("include_all")
+        if raw_include_all is None:
+            raw_include_all = (query.get("include_all") or [""])[0]
+        include_all = str(raw_include_all or "").strip().lower() in ("1", "true", "yes")
         try:
-            res = mark_all_reviewed(srv, project_id=project_id, kind=kind)
+            res = mark_all_reviewed(srv, project_id=project_id, kind=kind, include_all=include_all)
         except Exception as exc:
             handler._json(500, {"ok": False, "error": str(exc)})
             return True

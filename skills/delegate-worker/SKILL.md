@@ -7,6 +7,32 @@ description: Delegate bounded implementation, test-writing, refactoring, or code
 
 Use **`howl run`** (our cross-platform Go CLI for Linux, macOS, and Windows; falls back to `<wolfepack-path>\packages\packrun\packrun.ps1` if `howl` isn't built/installed) to offload bounded coding and research work from your Alpha (`Wolfe`) or Beta session without burning Claude API quota. All Pup runs stream live into **WolfeDen** (`http://127.0.0.1:4100`).
 
+## Visible Child Audit Trail (Standing Rule #8)
+
+**Never spawn headless/untracked native subagents (`invoke_subagent` or built-in subagent runners) or raw agent CLIs (`claude -p`, `agy`, `codex`, or `--no-session-persistence`)** for any user-requested work, research, audits, or reviews. They leave no visible thread, live stream, or cancel control in WolfeDen.
+
+Always launch one-off agents (auditors, researchers, reviewers, builders) as tracked WolfeDen child threads nested under the requesting chat (`#den`, Alpha, or Beta):
+
+- CLI: `howl run --parent "$WOLFEDEN_THREAD_ID" --role pup|reviewer ...`
+- HTTP: `POST http://127.0.0.1:4100/api/runs/launch` with `"parent_id": "$WOLFEDEN_THREAD_ID"`
+
+**`#den` / Alpha one-off tracked child launch ergonomics** (example — read-only Gemini 4 Neon Extra High; `"model": "gemini-4-neon-xhigh"` also works):
+
+```json
+{
+  "parent_id": "$WOLFEDEN_THREAD_ID",
+  "tier": "pup",
+  "permission_mode": "plan",
+  "model": "antigravity-pro",
+  "effort": "xhigh",
+  "cwd": "<repo-or-worktree-path>",
+  "label": "Read-only audit",
+  "prompt": "..."
+}
+```
+
+From `#den` (`WOLFEDEN_SCOPE=den`), omit `"project_id"` (or pass `"den"`). The child nests visibly under `#den` in the sidebar, streams live, records `den_readonly_review` in `bridge-log.jsonl` when overlapping a live-lead project cwd, and wakes the parent via `notify_parent_on_done`.
+
 ## When to Delegate vs. Keep in Opus
 
 - **Delegate to a Pup:**
