@@ -503,10 +503,23 @@ class LaunchFlagScopeTests(unittest.TestCase):
             runs_dir = tmp_path / "runs"
             runs_dir.mkdir()
             agy_meta_path, _ = _write_harness_run(runs_dir, "agy-run", cwd)
+            spawned_pump_threads = []
+            real_thread = _server.threading.Thread
+
+            def _track_thread(*args, **kwargs):
+                th = real_thread(*args, **kwargs)
+                spawned_pump_threads.append(th)
+                return th
+
             with mock.patch.object(_server, "RUNS_DIR", runs_dir), \
                  mock.patch.object(_permissions, "CLAUDE_USER_SETTINGS_PATH", user_cfg), \
                  mock.patch.object(_providers, "_find_agy_bin", return_value="agy"), \
-                 mock.patch.object(_server.subprocess, "Popen", side_effect=_fake_agy_popen):
+                 mock.patch.object(_server.subprocess, "Popen", side_effect=_fake_agy_popen), \
+                 mock.patch.object(_server.threading, "Thread", side_effect=_track_thread), \
+                 mock.patch.object(_server, "_schedule_post_turn_auto_rotate", return_value=None), \
+                 mock.patch.object(_server, "_schedule_child_done_notification", return_value=None), \
+                 mock.patch.object(_server, "_schedule_parent_queue_drain", return_value=None), \
+                 mock.patch.object(_server._session_ops, "schedule_idle_notifications", return_value=None):
                 t = _server._spawn_agy_run_thread(
                     run_id="agy-run",
                     model="antigravity-pro",
@@ -524,6 +537,8 @@ class LaunchFlagScopeTests(unittest.TestCase):
                         except (OSError, ValueError):
                             return False
                     self.assertTrue(_wait_until(_agy_done, timeout=3.0))
+                for th in spawned_pump_threads:
+                    th.join(timeout=3.0)
             self.assertEqual(len(agy_cmds), 1)
             self.assertNotIn("--permission-prompt-tool=stdio", " ".join(agy_cmds[0]))
 
