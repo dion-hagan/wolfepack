@@ -19123,6 +19123,631 @@ body.light .pulse-popover {
 /* --- End Pulse Release-Window Checkpoints (wp-4y0.7) --- */
 /* --- End Right Side Workspace Panel (wp-uu3) --- */
 
+/* --- Favorite Threads & Side View Panel (wp-e3l.16) --- */
+:root {
+  --star: #f2c14e;
+  --star-text: #f2c14e;
+  --star-soft: rgba(242, 193, 78, 0.15);
+}
+:root[data-theme="light"],
+body.theme-light,
+body.light {
+  --star: #b37400;
+  --star-text: #7a4d00;
+  --star-soft: rgba(179, 116, 0, 0.12);
+}
+
+/* Compact 5-tab bar fit at 360px+ */
+#sideDrawer .drawer-tabs { gap: 1px; }
+#sideDrawer .drawer-tab {
+  padding: 4px 6px;
+  font-size: 11px;
+  gap: 3px;
+}
+#sideDrawer .drawer-tab .tab-star { color: var(--muted); }
+#sideDrawer .drawer-tab.active .tab-star { color: var(--star); }
+.tab-alert-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--warn);
+  flex-shrink: 0;
+}
+
+/* Dual-pane focus rails: clear active-pane indicator without extra chrome */
+.thread-col:focus-within {
+  box-shadow: inset 0 2px 0 var(--claude);
+}
+#sideDrawer.side-drawer.open.is-side-tab:focus-within {
+  box-shadow: inset 0 2px 0 var(--star);
+}
+
+/* Left sidebar Favorites filter button & thread row star / split / IN SIDE controls */
+.fav-filter-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  white-space: nowrap;
+}
+.fav-filter-btn.active {
+  background: var(--star-soft);
+  color: var(--star-text);
+  border-color: var(--star);
+}
+.session-item.is-in-side {
+  border-color: var(--star);
+  background: var(--star-soft);
+}
+.in-side-tag {
+  display: inline-flex;
+  align-items: center;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--star-soft);
+  color: var(--star-text);
+  border: 1px solid var(--star);
+  flex-shrink: 0;
+  line-height: 1.25;
+}
+.row-star-btn,
+.row-split-btn,
+.hdr-star-btn {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  transition: opacity 0.12s ease, color 0.12s ease, background 0.12s ease, border-color 0.12s ease;
+}
+.row-star-btn {
+  width: 22px;
+  height: 22px;
+  font-size: 13.5px;
+  color: var(--dim);
+  opacity: 0.85;
+}
+.row-star-btn:hover {
+  background: var(--surface-2, var(--hover));
+  color: var(--star-text);
+  opacity: 1;
+}
+.row-star-btn.is-fav {
+  color: var(--star);
+  opacity: 1;
+}
+.row-split-btn {
+  width: 22px;
+  height: 22px;
+  font-size: 11.5px;
+  opacity: 0;
+}
+.session-item:hover .row-split-btn,
+.session-item:focus-within .row-split-btn,
+.session-item.is-in-side .row-split-btn {
+  opacity: 0.85;
+}
+.row-split-btn:hover {
+  background: var(--surface-2, var(--hover));
+  color: var(--text);
+  opacity: 1;
+}
+.hdr-star-btn {
+  width: 28px;
+  height: 28px;
+  font-size: 15px;
+  color: var(--muted);
+  opacity: 0.85;
+  flex-shrink: 0;
+}
+.hdr-star-btn:hover {
+  color: var(--star-text);
+  background: var(--surface);
+  border-color: var(--border);
+  opacity: 1;
+}
+.hdr-star-btn.is-fav {
+  color: var(--star);
+  background: var(--star-soft);
+  border-color: var(--star);
+  opacity: 1;
+}
+
+/* ★ Side tab body: slim single-row Favorites rail + live companion thread viewer */
+.drawer-side-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  padding: 0 !important;
+  overflow: hidden !important;
+}
+.side-fav-rail-shell {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+  flex-shrink: 0;
+}
+.side-fav-rail-shell.is-empty { display: none; }
+.side-fav-rail-shell.is-single { padding: 4px 8px; }
+.side-rail-nav-btn {
+  width: 22px;
+  height: 28px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  font-size: 14px;
+}
+.side-rail-nav-btn.visible { display: inline-flex; }
+.side-rail-nav-btn:hover:not(:disabled) { border-color: var(--claude); color: var(--text); }
+.side-rail-nav-btn:disabled { opacity: 0.4; cursor: default; }
+.side-fav-viewport {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+.side-fav-viewport.fade-left::before,
+.side-fav-viewport.fade-right::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 18px;
+  pointer-events: none;
+  z-index: 2;
+}
+.side-fav-viewport.fade-left::before {
+  left: 0;
+  background: linear-gradient(to right, var(--bg), transparent);
+}
+.side-fav-viewport.fade-right::after {
+  right: 0;
+  background: linear-gradient(to left, var(--bg), transparent);
+}
+.side-fav-rail {
+  display: flex;
+  gap: 5px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  scroll-behavior: smooth;
+}
+.side-fav-rail::-webkit-scrollbar { display: none; }
+.side-fav-filter-wrap {
+  padding: 5px 8px 0;
+  background: var(--bg);
+  flex-shrink: 0;
+}
+.side-fav-filter-input {
+  width: 100%;
+  height: 26px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 11.5px;
+}
+.side-fav-filter-input:focus {
+  outline: none;
+  border-color: var(--claude);
+}
+.fav-chip {
+  flex: 0 0 auto;
+  height: 32px;
+  max-width: 172px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+.fav-chip:hover {
+  background: var(--hover, var(--surface-2));
+  border-color: var(--border-strong, var(--border));
+}
+.fav-chip.is-active {
+  border-color: var(--star);
+  background: var(--star-soft);
+  box-shadow: inset 0 -2px 0 var(--star);
+}
+.fav-chip:focus-visible {
+  outline: 2px solid var(--claude);
+  outline-offset: -2px;
+}
+.fav-chip-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--dim);
+}
+.fav-chip-dot.is-running {
+  background: var(--ok);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 22%, transparent);
+  animation: wdSidePulse 1.8s ease-in-out infinite;
+}
+.fav-chip-dot.is-action {
+  background: var(--warn);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn) 22%, transparent);
+}
+.fav-chip-dot.is-unread {
+  background: var(--claude);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--claude) 22%, transparent);
+}
+@keyframes wdSidePulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+.fav-chip-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fav-chip-role {
+  font-size: 9px;
+  font-weight: 700;
+  text-transform: uppercase;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--surface-2, var(--bg));
+  color: var(--muted);
+  border: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.fav-chip-main-dot {
+  font-size: 9.5px;
+  color: var(--muted);
+  font-weight: 500;
+  flex-shrink: 0;
+}
+.fav-chip-rm {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 13px;
+  line-height: 1;
+  opacity: 0;
+  flex-shrink: 0;
+  transition: opacity 0.12s ease, color 0.12s ease;
+}
+.fav-chip:hover .fav-chip-rm,
+.fav-chip:focus-within .fav-chip-rm { opacity: 0.9; }
+.fav-chip-rm:hover { color: var(--danger); }
+
+/* Side Thread Container */
+.side-thread-container {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.side-thread-head {
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.side-head-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+.side-micro-lbl {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.side-head-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.side-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.side-mini-btn {
+  padding: 3px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.side-mini-btn:hover:not(:disabled) {
+  border-color: var(--claude);
+  color: var(--claude);
+}
+.side-mini-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.side-banner {
+  padding: 6px 10px;
+  font-size: 11.5px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.side-banner.info { background: var(--claude-soft, rgba(232, 156, 82, 0.14)); color: var(--text); }
+.side-banner.warn { background: var(--star-soft); color: var(--star-text); }
+.side-banner.danger { background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--text); }
+
+.side-thread-stream-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.side-thread-stream {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px 12px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 14px;
+  line-height: 1.58;
+  background: var(--bg);
+}
+.side-msg {
+  max-width: 96%;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13.5px;
+  line-height: 1.54;
+  word-break: break-word;
+}
+.side-msg.user {
+  align-self: flex-end;
+  background: var(--surface-2, var(--sidebar));
+  border-color: var(--border-strong, var(--border));
+}
+.side-msg.tool-summary {
+  padding: 5px 9px;
+  font-size: 11.5px;
+  color: var(--muted);
+  background: transparent;
+  border-style: dashed;
+}
+.side-msg-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--muted);
+  margin-bottom: 3px;
+}
+.side-msg-body p:first-child { margin-top: 0; }
+.side-msg-body p:last-child { margin-bottom: 0; }
+.side-msg-body pre {
+  overflow-x: auto;
+  padding: 7px 9px;
+  border-radius: 6px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  font-size: 12px;
+}
+.side-new-msg-pill {
+  position: absolute;
+  left: 50%;
+  bottom: 10px;
+  transform: translateX(-50%);
+  padding: 4px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--claude);
+  background: var(--surface);
+  color: var(--claude);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.28);
+  z-index: 4;
+}
+.side-empty-state {
+  padding: 28px 16px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 13px;
+  flex: 1;
+}
+.side-empty-state h4 {
+  margin: 0 0 6px;
+  color: var(--text);
+  font-size: 14px;
+}
+
+/* Compact Quick-Reply Composer in Side View */
+.side-composer {
+  padding: 8px 10px;
+  border-top: 1px solid var(--border);
+  background: var(--sidebar);
+  display: flex;
+  align-items: flex-end;
+  gap: 7px;
+  flex-shrink: 0;
+}
+.side-composer-input {
+  flex: 1;
+  min-width: 0;
+  min-height: 36px;
+  max-height: 96px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.4;
+  resize: none;
+  overflow-y: auto;
+}
+.side-composer-input:focus {
+  outline: none;
+  border-color: var(--claude);
+}
+.side-composer-input:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.side-send-btn {
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 700;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+#sideDrawer:focus-within .side-send-btn:not(:disabled),
+.side-send-btn.has-text:not(:disabled) {
+  background: var(--claude);
+  border-color: var(--claude);
+  color: #161311;
+}
+.side-send-btn.is-stop {
+  background: var(--danger) !important;
+  border-color: var(--danger) !important;
+  color: #fffdf9 !important;
+}
+.side-send-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Light-theme parity across all 3 light selectors */
+:root[data-theme="light"] .fav-chip,
+body.theme-light .fav-chip,
+body.light .fav-chip {
+  background: var(--surface);
+  color: var(--text);
+}
+:root[data-theme="light"] .fav-chip.is-active,
+body.theme-light .fav-chip.is-active,
+body.light .fav-chip.is-active {
+  background: var(--star-soft);
+  border-color: var(--star);
+}
+:root[data-theme="light"] .in-side-tag,
+body.theme-light .in-side-tag,
+body.light .in-side-tag {
+  background: var(--star-soft);
+  color: var(--star-text);
+  border-color: var(--star);
+}
+:root[data-theme="light"] #sideDrawer:focus-within .side-send-btn:not(:disabled),
+:root[data-theme="light"] .side-send-btn.has-text:not(:disabled),
+body.theme-light #sideDrawer:focus-within .side-send-btn:not(:disabled),
+body.theme-light .side-send-btn.has-text:not(:disabled),
+body.light #sideDrawer:focus-within .side-send-btn:not(:disabled),
+body.light .side-send-btn.has-text:not(:disabled) {
+  color: #fffdf9;
+}
+:root[data-theme="light"] .side-banner.warn,
+body.theme-light .side-banner.warn,
+body.light .side-banner.warn {
+  background: var(--star-soft);
+  color: var(--star-text);
+}
+:root[data-theme="light"] .side-msg,
+body.theme-light .side-msg,
+body.light .side-msg {
+  background: var(--surface);
+  color: var(--text);
+}
+:root[data-theme="light"] .side-new-msg-pill,
+body.theme-light .side-new-msg-pill,
+body.light .side-new-msg-pill {
+  background: var(--surface);
+  color: var(--claude);
+  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.14);
+}
+
+/* Narrow-viewport & mobile responsive guards: protect Main >= 280px floor */
+@media (max-width: 1100px) {
+  .thread-col { min-width: 280px; }
+  #sideDrawer.side-drawer.open { min-width: 300px; }
+  #sideDrawer.side-drawer.is-expanded { width: 48vw !important; }
+}
+@media (max-width: 860px) {
+  #sideDrawer.side-drawer.open {
+    position: absolute;
+    right: 0;
+    top: 0;
+    bottom: 0;
+    width: min(92vw, 420px) !important;
+    min-width: 0 !important;
+    max-width: 92vw !important;
+    z-index: 40;
+    box-shadow: -8px 0 24px rgba(0, 0, 0, 0.35);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fav-chip-dot.is-running { animation: none; }
+}
+/* --- End Favorite Threads & Side View Panel (wp-e3l.16) --- */
+
 /* Zero-Drop Health KPI & Drop Recovery Audit Drawer (wp-ynv.3) */
 .cockpit-strip.is-collapsed #cockpitZeroDropPill:not(.has-alert) {
   display: none;
@@ -19689,6 +20314,7 @@ body.light .tr-kpi-pill {
             <option value="claude" id="sourceFilterPrimaryOpt">Claude Code</option>
             <option value="antigravity">Antigravity (Gemini)</option>
           </select>
+          <button class="filter-toggle-btn fav-filter-btn" id="favFilterBtn" type="button" title="Show favorite threads only" aria-pressed="false">&#9733;</button>
           <button class="filter-toggle-btn" id="archiveFilterBtn" type="button" title="Toggle archived threads &amp; councils">Archived</button>
         </div>
         <div class="den-lead-card" id="denLeadCard" style="display:none" role="region" aria-label="Den Lead"></div>
@@ -19965,6 +20591,7 @@ body.light .tr-kpi-pill {
             </div>
           </div>
         </div>
+        <button class="btn-icon hdr-star-btn" id="hdrStarBtn" type="button" title="Add to Favorites (★)" aria-label="Toggle Favorite" aria-pressed="false" style="display:none">&#9734;</button>
         <button class="btn-icon hdr-search-btn" id="hdrSearchBtn" type="button" title="Find in thread (Ctrl+Shift+F)" aria-label="Find in thread" style="display:none"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7" cy="7" r="4.75"/><line x1="10.6" y1="10.6" x2="14" y2="14"/></svg></button>
         <button class="btn-ghost hdr-drawer-btn" id="hdrDrawerBtn" type="button" title="Toggle Workspace Panel (Ctrl+J)" aria-label="Toggle Workspace Panel" aria-pressed="false" style="display:none"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.75" y="2.25" width="12.5" height="11.5" rx="2"/><line x1="10" y1="2.25" x2="10" y2="13.75"/></svg><span class="hdr-drawer-label">Panel</span><span class="hdr-drawer-badge" id="hdrDrawerActivityBadge" style="display:none"></span></button>
         <button class="btn-stop" id="hdrStopBtn" type="button" style="display:none">&#9632; Stop</button>
@@ -19981,7 +20608,7 @@ body.light .tr-kpi-pill {
               </svg>
               <span id="hdrChromeAutoHideLabel">Auto-hide chrome: ON</span>
             </button>
-            <button class="row-menu-item" id="hdrPinBtn" type="button" role="menuitem" title="Pin thread" style="display:none">Pin thread</button>
+            <button class="row-menu-item" id="hdrPinBtn" type="button" role="menuitem" title="Pin to top of list" style="display:none">Pin to top of list</button>
             <button class="row-menu-item" id="hdrArchiveBtn" type="button" role="menuitem" title="Archive thread" style="display:none">Archive thread</button>
             <button class="row-menu-item" id="hdrHandoffBtn" type="button" role="menuitem" title="Fork or handoff into a fresh thread">Fork / Handoff to new thread&hellip;</button>
           </div>
@@ -20152,6 +20779,7 @@ body.light .tr-kpi-pill {
         <div class="drawer-resize-handle" id="drawerResizeHandle" role="separator" aria-orientation="vertical" aria-label="Resize workspace panel" title="Drag to resize (double-click to reset)" tabindex="0"></div>
         <div class="drawer-head">
           <div class="drawer-tabs" role="tablist" aria-label="Workspace Panel Tabs">
+            <button class="drawer-tab" id="drawerTabSide" data-dtab="side" type="button" role="tab" aria-selected="false" aria-controls="drawerSideBody" aria-label="Favorite threads side view"><span class="tab-star" aria-hidden="true">&#9733;</span> Side <span class="count-pill" id="drawerSideBadge" style="display:none;margin-left:2px">0</span><span class="tab-alert-dot" id="drawerSideActionDot" style="display:none" title="A favorite thread needs action"></span></button>
             <button class="drawer-tab" id="drawerTabArtifacts" data-dtab="artifacts" type="button" role="tab" aria-selected="false">Artifacts <span class="count-pill" id="drawerArtifactsBadge" style="display:none;margin-left:2px">0</span></button>
             <button class="drawer-tab" id="drawerTabSearch" data-dtab="search" type="button" role="tab" aria-selected="false">Search <span class="count-pill" id="drawerSearchBadge" style="display:none;margin-left:2px">0</span></button>
             <button class="drawer-tab active" id="drawerTabChanges" data-dtab="changes" type="button" role="tab" aria-selected="true">Changes <span class="count-pill" id="drawerChangesBadge" style="display:none;margin-left:2px">0</span></button>
@@ -20162,6 +20790,19 @@ body.light .tr-kpi-pill {
             <button class="btn-ghost drawer-icon-btn" id="refreshDiffBtn" type="button" title="Refresh git diff">Refresh</button>
             <button class="btn-ghost drawer-icon-btn" id="closeDrawerBtn" type="button" title="Close panel (Escape)" aria-label="Close panel">&times;</button>
           </div>
+        </div>
+        <div class="drawer-body drawer-side-body" id="drawerSideBody" data-dbody="side" role="tabpanel" style="display:none">
+          <div class="side-fav-filter-wrap" id="sideFavFilterWrap" style="display:none">
+            <input class="side-fav-filter-input" id="sideFavFilterInput" type="search" placeholder="Filter favorites..." aria-label="Filter favorite threads" autocomplete="off">
+          </div>
+          <div class="side-fav-rail-shell is-empty" id="sideFavRailShell">
+            <button class="side-rail-nav-btn" id="sideFavPrevBtn" type="button" aria-label="Scroll favorites left">&lsaquo;</button>
+            <div class="side-fav-viewport" id="sideFavViewport">
+              <div class="side-fav-rail" id="sideFavRail" role="listbox" aria-label="Favorite threads"></div>
+            </div>
+            <button class="side-rail-nav-btn" id="sideFavNextBtn" type="button" aria-label="Scroll favorites right">&rsaquo;</button>
+          </div>
+          <div class="side-thread-container" id="sideThreadContainer"></div>
         </div>
         <div class="drawer-body drawer-artifacts-body" id="drawerArtifactsBody" data-dbody="artifacts" role="tabpanel" style="display:none">
           <div class="artifacts-toolbar">
@@ -23256,7 +23897,21 @@ body.light .tr-kpi-pill {
     recentCwds: [],
     newCwdEdited: false,
     pinnedIds: new Set(),
+    favoriteIds: new Set(),
     archivedIds: new Set(),
+    showFavoritesOnly: false,
+    sideThreadId: "",
+    sideStreamSource: null,
+    sideStreamForId: null,
+    sideFetchAbort: null,
+    sideItems: [],
+    sideTotalItems: 0,
+    sideMeta: null,
+    sideUnlockedBeta: false,
+    sideHasUnseen: false,
+    sideFavFilter: "",
+    sideReplyInFlight: false,
+    sideStopInFlight: false,
     configLoaded: false,
     manualUnarchivedIds: new Set(),
     manualUnarchivedCouncils: new Set(),
@@ -23333,6 +23988,7 @@ body.light .tr-kpi-pill {
     },
     pendingArchiveOps: new Map(),
     pendingPinOps: new Map(),
+    pendingFavoriteOps: new Map(),
     prefOpSeq: 0,
     lastPrefsVersion: -1,
     eventsSource: null,
@@ -23842,10 +24498,24 @@ body.light .tr-kpi-pill {
     hdrPr: document.getElementById("hdrPr"),
     hdrSid: document.getElementById("hdrSid"),
     hdrPinBtn: document.getElementById("hdrPinBtn"),
+    hdrStarBtn: document.getElementById("hdrStarBtn"),
     hdrArchiveBtn: document.getElementById("hdrArchiveBtn"),
     hdrDrawerBtn: document.getElementById("hdrDrawerBtn"),
+    favFilterBtn: document.getElementById("favFilterBtn"),
     workspaceBody: document.getElementById("workspaceBody"),
     sideDrawer: document.getElementById("sideDrawer"),
+    drawerTabSide: document.getElementById("drawerTabSide"),
+    drawerSideBadge: document.getElementById("drawerSideBadge"),
+    drawerSideActionDot: document.getElementById("drawerSideActionDot"),
+    drawerSideBody: document.getElementById("drawerSideBody"),
+    sideFavRailShell: document.getElementById("sideFavRailShell"),
+    sideFavPrevBtn: document.getElementById("sideFavPrevBtn"),
+    sideFavViewport: document.getElementById("sideFavViewport"),
+    sideFavRail: document.getElementById("sideFavRail"),
+    sideFavNextBtn: document.getElementById("sideFavNextBtn"),
+    sideFavFilterWrap: document.getElementById("sideFavFilterWrap"),
+    sideFavFilterInput: document.getElementById("sideFavFilterInput"),
+    sideThreadContainer: document.getElementById("sideThreadContainer"),
     drawerTabChanges: document.getElementById("drawerTabChanges"),
     drawerTabTerminal: document.getElementById("drawerTabTerminal"),
     refreshDiffBtn: document.getElementById("refreshDiffBtn"),
@@ -32286,12 +32956,13 @@ body.light .tr-kpi-pill {
   const DRAWER_DEFAULT_WIDTH_PX = 440;
   const DRAWER_EXPAND_RATIO = 0.5;
   const DRAWER_CODE_ARTIFACT_MIN_LINES = 10;
-  const DRAWER_TABS = ["artifacts", "search", "changes", "terminal"];
+  const DRAWER_TABS = ["side", "artifacts", "search", "changes", "terminal"];
   const DRAWER_ARTIFACT_FILTERS = ["all", "html", "code", "docs", "cards", "images"];
   const DRAWER_SEARCH_SCOPES = ["all", "assistant", "user", "tools", "code"];
 
   function normalizeDrawerTab(tab) {
     const t = String(tab == null ? "" : tab).toLowerCase().trim();
+    if (t === "side" || t === "companion" || t === "favorites" || t === "fav") return "side";
     if (t === "search") return "search";
     if (t === "changes" || t === "diff") return "changes";
     if (t === "terminal" || t === "console" || t === "shell") return "terminal";
@@ -33415,6 +34086,151 @@ body.light .tr-kpi-pill {
     return merged;
   }
   // --- End Right Side Panel Pure Helpers (wp-uu3) ---
+
+  // --- Favorite Threads & Side View Pure Helpers (wp-e3l.16) ---
+  const SIDE_THREAD_LS_KEY = "wolfeden.sideThreadId";
+  const FAVS_LS_KEY = "wolfeden.favoriteIds";
+
+  function sessionMatchesIdOrAlias(sess, targetId) {
+    const tid = String(targetId || "").trim();
+    if (!sess || !tid) return false;
+    if (String(sess.id || "") === tid) return true;
+    const aliases = Array.isArray(sess.alias_ids) ? sess.alias_ids : [];
+    for (let i = 0; i < aliases.length; i++) {
+      if (String(aliases[i] || "") === tid) return true;
+    }
+    return false;
+  }
+
+  function resolveSideThreadLineage(savedId, sessions, archivedIdsSet) {
+    const rawId = String(savedId || "").trim();
+    if (!rawId) {
+      return { resolvedId: "", rotatedFrom: "", archived: false, missing: false, session: null };
+    }
+    const list = Array.isArray(sessions) ? sessions : [];
+    const findSess = function (tid) {
+      for (let i = 0; i < list.length; i++) {
+        if (sessionMatchesIdOrAlias(list[i], tid)) return list[i];
+      }
+      return null;
+    };
+    const isArch = function (s, tid) {
+      if (!archivedIdsSet) return false;
+      if (archivedIdsSet.has(tid)) return true;
+      if (s && archivedIdsSet.has(s.id)) return true;
+      const aliases = (s && Array.isArray(s.alias_ids)) ? s.alias_ids : [];
+      for (let i = 0; i < aliases.length; i++) {
+        if (archivedIdsSet.has(aliases[i])) return true;
+      }
+      return false;
+    };
+    const initial = findSess(rawId);
+    if (!initial) {
+      return {
+        resolvedId: rawId,
+        rotatedFrom: "",
+        archived: isArch(null, rawId),
+        missing: list.length > 0,
+        session: null,
+      };
+    }
+    let cur = initial;
+    let curId = String(cur.id || rawId);
+    const seen = new Set([rawId, curId]);
+    let rotatedFrom = "";
+    for (let hop = 0; hop < 16; hop++) {
+      const nextId = String((cur && cur.rotated_to) || "").trim();
+      if (!nextId || seen.has(nextId)) break;
+      const nextSess = findSess(nextId);
+      if (!nextSess) break;
+      if (!rotatedFrom) rotatedFrom = curId;
+      seen.add(nextId);
+      if (nextSess.id) seen.add(String(nextSess.id));
+      cur = nextSess;
+      curId = String(nextSess.id || nextId);
+    }
+    return {
+      resolvedId: curId,
+      rotatedFrom: rotatedFrom,
+      archived: isArch(cur, curId),
+      missing: false,
+      session: cur,
+    };
+  }
+
+  function computeSideSwapState(mainId, sideId, favoriteIds) {
+    const m = String(mainId || "").trim();
+    const s = String(sideId || "").trim();
+    const favCopy = Array.isArray(favoriteIds)
+      ? favoriteIds.slice()
+      : (favoriteIds && typeof favoriteIds[Symbol.iterator] === "function" ? Array.from(favoriteIds) : []);
+    if (!s) {
+      return { mainId: m, sideId: s, favoriteIds: favCopy, swapped: false };
+    }
+    return { mainId: s, sideId: m, favoriteIds: favCopy, swapped: m !== s };
+  }
+
+  function shouldShowInSideBadge(drawerOpen, drawerTab, sideThreadId, session) {
+    if (!drawerOpen) return false;
+    if (normalizeDrawerTab(drawerTab) !== "side") return false;
+    const sid = String(sideThreadId || "").trim();
+    if (!sid || !session) return false;
+    return sessionMatchesIdOrAlias(session, sid);
+  }
+
+  function shouldOpenDedicatedSideStream(drawerOpen, drawerTab, sideThreadId, mainId, view) {
+    if (!drawerOpen) return false;
+    if (normalizeDrawerTab(drawerTab) !== "side") return false;
+    if (view !== undefined && view !== "threads") return false;
+    const sid = String(sideThreadId || "").trim();
+    if (!sid) return false;
+    const mid = String(mainId || "").trim();
+    if (mid && sid === mid) return false;
+    return true;
+  }
+
+  function buildSideStreamMessages(items) {
+    const list = Array.isArray(items) ? items : [];
+    const out = [];
+    for (let i = 0; i < list.length; i++) {
+      const it = list[i];
+      if (!it || typeof it !== "object") continue;
+      const kind = String(it.kind || "").toLowerCase();
+      if (kind === "user") {
+        const sender = String((it.sender_meta && it.sender_meta.name) || it.sender || "You").trim() || "You";
+        const text = String(it.text || it.content || "").trim();
+        if (!text) continue;
+        out.push({
+          kind: "user",
+          isHuman: sender === "You" && (!it.sender_type || String(it.sender_type).toLowerCase() === "user"),
+          sender: sender,
+          text: text,
+          timestamp: it.timestamp || "",
+        });
+      } else if (kind === "assistant" || kind === "text") {
+        const text = String(it.text || it.content || "").trim();
+        if (!text) continue;
+        out.push({
+          kind: "assistant",
+          isHuman: false,
+          sender: String(it.sender || "Assistant").trim() || "Assistant",
+          text: text,
+          timestamp: it.timestamp || "",
+        });
+      } else if (kind === "tool_use") {
+        const name = String(it.name || it.tool || "tool").trim();
+        out.push({
+          kind: "tool",
+          isHuman: false,
+          sender: "Tool",
+          text: name,
+          timestamp: it.timestamp || "",
+        });
+      }
+    }
+    return out;
+  }
+  // --- End Favorite Threads & Side View Pure Helpers (wp-e3l.16) ---
 
   // --- Browser wiring for Interactive Dispatch/Queue Action Cards (wp-p64) ---
   if (typeof window !== "undefined" && typeof document !== "undefined") {
@@ -34992,7 +35808,9 @@ body.light .tr-kpi-pill {
   state.lastSeen = loadJsonStorage(LAST_SEEN_KEY, {});
   if (!state.lastSeen || typeof state.lastSeen !== "object") state.lastSeen = {};
   state.pinnedIds = new Set(loadJsonStorage(PINS_LS_KEY, []));
+  state.favoriteIds = new Set(loadJsonStorage(FAVS_LS_KEY, []));
   state.archivedIds = new Set(loadJsonStorage(ARCHIVE_LS_KEY, []));
+  try { state.sideThreadId = String(localStorage.getItem(SIDE_THREAD_LS_KEY) || "").trim(); } catch (_) {}
   state.manualUnarchivedIds = new Set(loadJsonStorage(MANUAL_UNARCHIVE_KEY, []));
   const storedCustomTitles = loadJsonStorage(CUSTOM_TITLES_LS_KEY, {});
   state.customTitles = storedCustomTitles && typeof storedCustomTitles === "object" && !Array.isArray(storedCustomTitles)
@@ -35114,6 +35932,7 @@ body.light .tr-kpi-pill {
 
   function syncThreadPrefsStorage() {
     try { localStorage.setItem(PINS_LS_KEY, JSON.stringify(Array.from(state.pinnedIds))); } catch (_) {}
+    try { localStorage.setItem(FAVS_LS_KEY, JSON.stringify(Array.from(state.favoriteIds))); } catch (_) {}
     try { localStorage.setItem(ARCHIVE_LS_KEY, JSON.stringify(Array.from(state.archivedIds))); } catch (_) {}
   }
 
@@ -35138,6 +35957,22 @@ body.light .tr-kpi-pill {
       changed = changed || prevPins.size !== nextPins.size
         || Array.from(prevPins).some(function (pid) { return !nextPins.has(pid); });
     }
+    if (Array.isArray(data.favorite_ids)) {
+      const prevFavs = new Set(state.favoriteIds);
+      const nextFavs = new Set(data.favorite_ids);
+      if (state.pendingFavoriteOps && state.pendingFavoriteOps.forEach) {
+        state.pendingFavoriteOps.forEach(function (op, tid) {
+          if (op.wanted) nextFavs.add(tid);
+          else nextFavs.delete(tid);
+          if (!op.wanted && Array.isArray(op.aliasIds)) {
+            for (const aid of op.aliasIds) nextFavs.delete(aid);
+          }
+        });
+      }
+      state.favoriteIds = nextFavs;
+      changed = changed || prevFavs.size !== nextFavs.size
+        || Array.from(prevFavs).some(function (fid) { return !nextFavs.has(fid); });
+    }
     if (Array.isArray(data.archived_ids)) {
       const prevArch = new Set(state.archivedIds);
       const nextArch = new Set(data.archived_ids);
@@ -35156,8 +35991,36 @@ body.light .tr-kpi-pill {
     if (changed) {
       if (typeof el !== "undefined" && el.sessionList) renderSidebar();
       if (state.activeMeta) updateHeader(state.activeMeta);
+      if (typeof renderSideCompanionPanel === "function") renderSideCompanionPanel();
     }
     return changed;
+  }
+
+  async function persistThreadFavorite(id, wantedFav, aliasIds, seq) {
+    try {
+      const body = { favorite: Boolean(wantedFav) };
+      if (Array.isArray(aliasIds) && aliasIds.length) body.alias_ids = aliasIds;
+      const res = await fetch("/api/sessions/" + encodeURIComponent(id) + "/favorite", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json().catch(function () { return {}; });
+      const curFav = state.pendingFavoriteOps.get(id);
+      if (curFav && curFav.seq === seq) state.pendingFavoriteOps.delete(id);
+      if (res.ok) {
+        applyServerThreadPrefs(data);
+        renderSidebar();
+        updateHeader(state.activeMeta);
+        if (typeof renderSideCompanionPanel === "function") renderSideCompanionPanel();
+      } else if (res.status !== 403) {
+        fetchConfig();
+      }
+    } catch (_) {
+      const curFav = state.pendingFavoriteOps.get(id);
+      if (curFav && curFav.seq === seq) state.pendingFavoriteOps.delete(id);
+      fetchConfig();
+    }
   }
 
   async function persistThreadPin(id, wantedPinned, aliasIds, seq) {
@@ -35302,6 +36165,34 @@ body.light .tr-kpi-pill {
       updateHeader(state.activeMeta);
     }
     if (needRefetch) fetchConfig();
+  }
+
+  function toggleFavorite(id) {
+    if (!id) return;
+    const seq = ++state.prefOpSeq;
+    const matched = (state.sessions || []).find(function (s) { return s && sessionMatchesIdOrAlias(s, id); });
+    const canonId = (matched && matched.id) || id;
+    const aliasIds = matched && Array.isArray(matched.alias_ids) ? matched.alias_ids : [];
+    const wantedFav = matched ? !isThreadFavorite(matched) : !state.favoriteIds.has(canonId);
+    if (wantedFav) {
+      state.favoriteIds.add(canonId);
+      // Only auto-populate Side View if user is actively viewing an empty ★ Side tab
+      if (!state.sideThreadId && state.drawerOpen && normalizeDrawerTab(state.drawerTab) === "side") {
+        saveSideThreadId(canonId);
+        if (typeof loadSideSession === "function") loadSideSession(canonId);
+      }
+    } else {
+      // Helium Must-Fix #6: do NOT yank active sideThreadId away mid-read!
+      state.favoriteIds.delete(canonId);
+      state.favoriteIds.delete(id);
+      for (const aid of aliasIds) state.favoriteIds.delete(aid);
+    }
+    state.pendingFavoriteOps.set(canonId, { wanted: wantedFav, seq: seq, aliasIds: aliasIds });
+    syncThreadPrefsStorage();
+    persistThreadFavorite(canonId, wantedFav, aliasIds, seq);
+    renderSidebar();
+    updateHeader(state.activeMeta);
+    if (typeof renderSideCompanionPanel === "function") renderSideCompanionPanel();
   }
 
   function togglePin(id) {
@@ -35581,10 +36472,11 @@ body.light .tr-kpi-pill {
     const btn = document.createElement("button");
     btn.type = "button";
     const isLoadingRow = Boolean(state.loadingSessionId && state.loadingSessionId === s.id);
+    const shownInSide = shouldShowInSideBadge(state.drawerOpen, state.drawerTab, state.sideThreadId, s);
     const tierNorm = normalizeSidebarTier(s.role);
     row.classList.add("tier-" + tierNorm);
     row.dataset.tier = tierNorm;
-    btn.className = "session-item tier-" + tierNorm + (s.id === state.activeId && state.view === "threads" ? " active" : "") + (isLoadingRow ? " is-loading" : "");
+    btn.className = "session-item tier-" + tierNorm + (s.id === state.activeId && state.view === "threads" ? " active" : "") + (shownInSide ? " is-in-side" : "") + (isLoadingRow ? " is-loading" : "");
     btn.dataset.id = s.id;
     btn.dataset.tier = tierNorm;
     if (o.isDenLead) {
@@ -35646,6 +36538,8 @@ body.light .tr-kpi-pill {
         : "");
     const unreadHtml = isUnread(s) ? '<span class="unread-dot" title="New activity"></span>' : "";
     const isPinned = isThreadPinned(s);
+    const isFav = isThreadFavorite(s);
+    const inSideHtml = shownInSide ? '<span class="in-side-tag" title="Open in Side View">IN SIDE</span>' : "";
     const menuOpen = state.openMenuForId === s.id;
     const prInfo = prPillData(s.pr);
     const prHtml = (prInfo && tagVisible("pr"))
@@ -35693,11 +36587,14 @@ body.light .tr-kpi-pill {
         (isLoadingRow ? '<span class="wd-spinner wd-spinner-sm session-load-spin" aria-label="Loading"></span>' : '<span class="status-dot ' + esc(s.status || "idle") + '"></span>') +
         unreadHtml +
         '<span class="session-label' + (s.uses_claude_credits ? ' claude-credits' : '') + (reusedAlpha ? '" data-reused-alpha="1' : '') + '" title="' + esc((s.uses_claude_credits ? '[Claude API credits] ' : '') + (s.label || title)) + '">' + esc(title) + '</span>' +
+        inSideHtml +
         statusPill +
         qPill +
         kidsPill +
         '<span class="row-actions">' +
-          (isPinned ? '<span class="row-pin-mark" title="Pinned">' + PIN_SVG + '</span>' : '') +
+          '<button type="button" class="row-split-btn" data-side-open-id="' + esc(s.id) + '" title="Open in Side View (or Shift+Click)" aria-label="Open ' + esc(title) + ' in Side View">&#9707;</button>' +
+          '<button type="button" class="row-star-btn' + (isFav ? ' is-fav' : '') + '" data-fav-id="' + esc(s.id) + '" title="' + (isFav ? 'Remove from Favorites' : 'Add to Favorites') + '" aria-label="' + (isFav ? 'Remove from Favorites' : 'Add to Favorites') + '" aria-pressed="' + (isFav ? 'true' : 'false') + '">' + (isFav ? '&#9733;' : '&#9734;') + '</button>' +
+          (isPinned ? '<span class="row-pin-mark" title="Pinned to top">' + PIN_SVG + '</span>' : '') +
           '<button type="button" class="row-menu-btn' + (menuOpen ? ' open' : '') + '" data-menu-id="' + esc(s.id) + '" title="Pin, rename, or archive" aria-label="Thread actions">&#8943;</button>' +
         '</span>' +
       '</div>' +
@@ -35737,6 +36634,19 @@ body.light .tr-kpi-pill {
     btn.addEventListener("click", function (ev) {
       if (ev.target.closest("a.pr-pill")) {
         ev.stopPropagation();
+        return;
+      }
+      const favBtn = ev.target.closest("[data-fav-id]");
+      if (favBtn) {
+        ev.stopPropagation();
+        toggleFavorite(s.id);
+        return;
+      }
+      const splitBtn = ev.target.closest("[data-side-open-id]");
+      if (splitBtn || ev.shiftKey) {
+        ev.stopPropagation();
+        closeRowMenu();
+        if (typeof openInSideView === "function") openInSideView(s.id);
         return;
       }
       const menuBtn = ev.target.closest("[data-menu-id]");
@@ -35817,6 +36727,13 @@ body.light .tr-kpi-pill {
     if (state.pinnedIds.has(s.id)) return true;
     const aliases = Array.isArray(s.alias_ids) ? s.alias_ids : [];
     return aliases.some(function (aid) { return state.pinnedIds.has(aid); });
+  }
+
+  function isThreadFavorite(s) {
+    if (!s) return false;
+    if (state.favoriteIds.has(s.id)) return true;
+    const aliases = Array.isArray(s.alias_ids) ? s.alias_ids : [];
+    return aliases.some(function (aid) { return state.favoriteIds.has(aid); });
   }
 
   function isThreadArchived(s) {
@@ -35910,6 +36827,8 @@ body.light .tr-kpi-pill {
       : String(s.resolved_model || s.model || "");
     const unread = typeof c.isUnreadFn === "function" ? Boolean(c.isUnreadFn(s)) : Boolean(s.unread);
     const pinned = typeof c.isPinnedFn === "function" ? Boolean(c.isPinnedFn(s)) : Boolean(s.pinned);
+    const favorite = typeof c.isFavoriteFn === "function" ? Boolean(c.isFavoriteFn(s)) : false;
+    const inSide = typeof c.isInSideFn === "function" ? Boolean(c.isInSideFn(s)) : false;
     const rel = typeof c.relTimeFn === "function" ? String(c.relTimeFn(s.updated_at) || "") : String(s.updated_at || "");
     const pr = s.pr && typeof s.pr === "object"
       ? [
@@ -35963,6 +36882,8 @@ body.light .tr-kpi-pill {
       Boolean(st.is_subscription),
       unread,
       pinned,
+      favorite,
+      inSide,
       qLen,
       pendingApprovals,
       pr,
@@ -36048,6 +36969,8 @@ body.light .tr-kpi-pill {
       displayModelFn: inp.displayModelFn,
       isUnreadFn: inp.isUnreadFn,
       isPinnedFn: inp.isPinnedFn,
+      isFavoriteFn: inp.isFavoriteFn,
+      isInSideFn: inp.isInSideFn,
       relTimeFn: inp.relTimeFn,
       archivedParentTitleFn: inp.archivedParentTitleFn,
       projectIdFn: inp.projectIdFn,
@@ -36088,6 +37011,7 @@ body.light .tr-kpi-pill {
     return JSON.stringify({
       mode: String(inp.mode || "tree"),
       showArchived: Boolean(inp.showArchived),
+      showFavoritesOnly: Boolean(inp.showFavoritesOnly),
       filter: String(inp.filter || "all"),
       roleFilter: String(inp.roleFilter || "all"),
       search: String(inp.search || ""),
@@ -36156,6 +37080,8 @@ body.light .tr-kpi-pill {
       displayModelFn: inp.displayModelFn,
       isUnreadFn: inp.isUnreadFn,
       isPinnedFn: inp.isPinnedFn,
+      isFavoriteFn: inp.isFavoriteFn,
+      isInSideFn: inp.isInSideFn,
       relTimeFn: inp.relTimeFn,
       archivedParentTitleFn: inp.archivedParentTitleFn,
       projectIdFn: inp.projectIdFn,
@@ -36253,12 +37179,20 @@ body.light .tr-kpi-pill {
     el.archiveFilterBtn.textContent = archCount > 0 ? "Archived (" + archCount + ")" : "Archived";
     el.archiveFilterBtn.classList.toggle("active", state.showArchived);
 
+    if (el.favFilterBtn) {
+      const favCount = state.sessions.filter(function (s) { return !isThreadArchived(s) && isThreadFavorite(s) && matchesPackIsolation(s); }).length;
+      el.favFilterBtn.textContent = favCount > 0 ? ("\u2605 " + favCount) : "\u2605";
+      el.favFilterBtn.classList.toggle("active", Boolean(state.showFavoritesOnly));
+      el.favFilterBtn.setAttribute("aria-pressed", state.showFavoritesOnly ? "true" : "false");
+    }
+
     const q = state.search.trim().toLowerCase();
-    const hasFilter = state.filter !== "all" || state.roleFilter !== "all" || q.length > 0;
+    const hasFilter = state.filter !== "all" || state.roleFilter !== "all" || q.length > 0 || Boolean(state.showFavoritesOnly);
     const sidebarAllById = new Map();
     for (const s of state.sessions) sidebarAllById.set(s.id, s);
 
     function matchesControls(s) {
+      if (state.showFavoritesOnly && !isThreadFavorite(s)) return false;
       if (activeProj && effectiveProjectIdFor(s, sidebarAllById) !== activeProj.id) return false;
       if (!matchesPackIsolation(s)) return false;
       if (!matchesSourceFilter(s, state.filter)) return false;
@@ -36286,6 +37220,7 @@ body.light .tr-kpi-pill {
       return {
         mode: mode,
         showArchived: state.showArchived,
+        showFavoritesOnly: Boolean(state.showFavoritesOnly),
         filter: state.filter,
         roleFilter: state.roleFilter,
         search: q,
@@ -36311,6 +37246,8 @@ body.light .tr-kpi-pill {
         displayModelFn: displayModelLabel,
         isUnreadFn: isUnread,
         isPinnedFn: isThreadPinned,
+        isFavoriteFn: isThreadFavorite,
+        isInSideFn: function (sess) { return shouldShowInSideBadge(state.drawerOpen, state.drawerTab, state.sideThreadId, sess); },
         relTimeFn: relTime,
         archivedParentTitleFn: _archivedParentTitleFor,
         projectIdFn: directProjectIdFor,
@@ -37455,9 +38392,17 @@ body.light .tr-kpi-pill {
 
     const sessForMeta = (state.sessions || []).find(function (x) { return x && x.id === meta.id; }) || meta;
     const isPinned = isThreadPinned(sessForMeta);
+    const isFav = isThreadFavorite(sessForMeta);
     const isArchived = isThreadArchived(sessForMeta);
     el.hdrDrawerBtn.style.display = "inline-flex";
     if (el.hdrSearchBtn) el.hdrSearchBtn.style.display = "inline-flex";
+    if (el.hdrStarBtn) {
+      el.hdrStarBtn.style.display = "inline-flex";
+      el.hdrStarBtn.classList.toggle("is-fav", isFav);
+      el.hdrStarBtn.innerHTML = isFav ? "&#9733;" : "&#9734;";
+      el.hdrStarBtn.title = isFav ? "Remove from Favorites" : "Add to Favorites (\u2605)";
+      el.hdrStarBtn.setAttribute("aria-pressed", isFav ? "true" : "false");
+    }
     if (el.hdrUndoBtn) {
       el.hdrUndoBtn.style.display = "inline-flex";
       if (window._refreshUndoCount && meta && meta.id) {
@@ -37506,8 +38451,8 @@ body.light .tr-kpi-pill {
     }
     el.hdrPinBtn.style.display = "inline-flex";
     el.hdrPinBtn.classList.toggle("active", isPinned);
-    el.hdrPinBtn.innerHTML = PIN_SVG + "<span>" + (isPinned ? "Unpin thread" : "Pin thread") + "</span>";
-    el.hdrPinBtn.title = isPinned ? "Unpin thread" : "Pin thread";
+    el.hdrPinBtn.innerHTML = PIN_SVG + "<span>" + (isPinned ? "Unpin from top" : "Pin to top of list") + "</span>";
+    el.hdrPinBtn.title = isPinned ? "Unpin from top of thread list" : "Pin to top of thread list";
     el.hdrArchiveBtn.style.display = "inline-flex";
     el.hdrArchiveBtn.classList.toggle("active", isArchived);
     if (el.hdrArchiveBtn.getAttribute("aria-busy") !== "true") {
@@ -38816,7 +39761,10 @@ body.light .tr-kpi-pill {
   function refreshDrawerActiveTab() {
     if (!state.drawerOpen) return;
     const tab = normalizeDrawerTab(state.drawerTab);
-    if (tab === "artifacts") {
+    if (tab === "side") {
+      if (typeof renderSideCompanionPanel === "function") renderSideCompanionPanel();
+      if (typeof syncSideStream === "function") syncSideStream();
+    } else if (tab === "artifacts") {
       renderArtifactsPanel();
     } else if (tab === "search") {
       renderSearchPanel();
@@ -38832,6 +39780,7 @@ body.light .tr-kpi-pill {
     const next = normalizeDrawerTab(tab);
     state.drawerTab = next;
     const tabBtns = [
+      [el.drawerTabSide, "side"],
       [el.drawerTabArtifacts, "artifacts"],
       [el.drawerTabSearch, "search"],
       [el.drawerTabChanges, "changes"],
@@ -38845,6 +39794,7 @@ body.light .tr-kpi-pill {
       btn.setAttribute("aria-selected", active ? "true" : "false");
     }
     const bodies = [
+      [el.drawerSideBody, "side"],
       [el.drawerArtifactsBody, "artifacts"],
       [el.drawerSearchBody, "search"],
       [el.drawerChangesBody, "changes"],
@@ -38855,20 +39805,28 @@ body.light .tr-kpi-pill {
       if (!bodyEl) continue;
       bodyEl.style.display = next === bodies[i][1] ? "flex" : "none";
     }
+    if (el.sideDrawer) el.sideDrawer.classList.toggle("is-side-tab", next === "side");
     // The git Refresh button belongs to the Changes tab only.
     if (el.refreshDiffBtn) el.refreshDiffBtn.style.display = next === "changes" ? "" : "none";
     if (el.hdrSearchBtn) el.hdrSearchBtn.classList.toggle("active", next === "search" && state.drawerOpen);
     try { localStorage.setItem(DRAWER_TAB_KEY, next); } catch (_) {}
-    if (next === "artifacts") {
-      renderArtifactsPanel();
-    } else if (next === "search") {
-      renderSearchPanel();
-    } else if (next === "changes") {
-      if (state.drawerOpen && state.activeId) fetchSessionDiff();
-    } else if (next === "terminal") {
-      renderDrawerTerminal();
-      fetchBgTasks();
+    if (next === "side") {
+      if (typeof renderSideCompanionPanel === "function") renderSideCompanionPanel();
+      if (typeof syncSideStream === "function") syncSideStream();
+    } else {
+      if (typeof disconnectSideStream === "function") disconnectSideStream();
+      if (next === "artifacts") {
+        renderArtifactsPanel();
+      } else if (next === "search") {
+        renderSearchPanel();
+      } else if (next === "changes") {
+        if (state.drawerOpen && state.activeId) fetchSessionDiff();
+      } else if (next === "terminal") {
+        renderDrawerTerminal();
+        fetchBgTasks();
+      }
     }
+    if (typeof renderSidebar === "function" && el.sessionList) renderSidebar();
     // In-chat <mark> highlights survive tab switches; they are removed only
     // when the drawer closes or the search query is cleared.
   }
@@ -38880,6 +39838,7 @@ body.light .tr-kpi-pill {
     if (!state.drawerOpen) {
       setDrawerFullscreen(false);
       clearChatSearchHighlights();
+      if (typeof disconnectSideStream === "function") disconnectSideStream();
       // Toggling the drawer shut (header button, Ctrl+J, Escape) preserves the
       // persisted document record with drawerOpen: false; only explicit Close
       // (closePersistedSidePanelDoc) or Unpin discards it.
@@ -38895,6 +39854,7 @@ body.light .tr-kpi-pill {
     }
     if (el.sideDrawer) {
       el.sideDrawer.classList.toggle("open", state.drawerOpen);
+      el.sideDrawer.classList.toggle("is-side-tab", normalizeDrawerTab(state.drawerTab) === "side");
       if (!state.drawerOpen) el.sideDrawer.style.width = "";
     }
     if (el.hdrDrawerBtn) {
@@ -38907,6 +39867,7 @@ body.light .tr-kpi-pill {
       applyDrawerWidth(state.drawerWidth, false);
       refreshDrawerActiveTab();
     }
+    if (typeof renderSidebar === "function" && el.sessionList) renderSidebar();
   }
 
   // --- Activity badge on the header Panel button + tab pills ---
@@ -39910,6 +40871,647 @@ body.light .tr-kpi-pill {
     }
   }
   // --- End Right Side Panel Controller & Wiring (wp-uu3) ---
+
+  // --- Favorite Threads & Side View Controller & Wiring (wp-e3l.16) ---
+  function saveSideThreadId(id) {
+    const clean = String(id || "").trim();
+    state.sideThreadId = clean;
+    try {
+      if (clean) localStorage.setItem(SIDE_THREAD_LS_KEY, clean);
+      else localStorage.removeItem(SIDE_THREAD_LS_KEY);
+    } catch (_) {}
+  }
+
+  function disconnectSideStream() {
+    if (state.sideStreamSource) {
+      try { state.sideStreamSource.close(); } catch (_) {}
+      state.sideStreamSource = null;
+      state.sideStreamForId = null;
+    }
+    if (state.sideFetchAbort) {
+      try { state.sideFetchAbort.abort(); } catch (_) {}
+      state.sideFetchAbort = null;
+    }
+  }
+
+  function updateSideFavRailOverflow() {
+    const rail = el.sideFavRail;
+    const vp = el.sideFavViewport;
+    const prev = el.sideFavPrevBtn;
+    const next = el.sideFavNextBtn;
+    if (!rail || !vp || !prev || !next) return;
+    const overflow = rail.scrollWidth > rail.clientWidth + 2;
+    const atStart = rail.scrollLeft <= 2;
+    const atEnd = rail.scrollLeft + rail.clientWidth >= rail.scrollWidth - 2;
+    prev.classList.toggle("visible", overflow);
+    next.classList.toggle("visible", overflow);
+    prev.disabled = atStart;
+    next.disabled = atEnd;
+    vp.classList.toggle("fade-left", overflow && !atStart);
+    vp.classList.toggle("fade-right", overflow && !atEnd);
+  }
+
+  function getOrderedFavoriteSessions() {
+    const sessions = Array.isArray(state.sessions) ? state.sessions : [];
+    const favList = [];
+    const seen = new Set();
+    // Preserve favorite_ids order first, then any alias matches
+    state.favoriteIds.forEach(function (fid) {
+      const m = sessions.find(function (s) {
+        return s && !isThreadArchived(s) && sessionMatchesIdOrAlias(s, fid);
+      });
+      if (m && !seen.has(m.id)) {
+        seen.add(m.id);
+        favList.push(m);
+      }
+    });
+    return favList;
+  }
+
+  function renderSideFavoritesRail() {
+    const favThreads = getOrderedFavoriteSessions();
+    if (el.drawerSideBadge) {
+      el.drawerSideBadge.style.display = favThreads.length > 0 ? "" : "none";
+      el.drawerSideBadge.textContent = String(favThreads.length);
+    }
+    const hasActionFav = favThreads.some(function (s) {
+      if (!s || s.id === state.activeId) return false;
+      const st = String(s.status || "").toLowerCase();
+      const pk = String(s.status_preview_kind || "").toLowerCase();
+      const apps = Number(s.pending_approval_count || (Array.isArray(s.pending_approvals) ? s.pending_approvals.length : 0) || 0);
+      return st === "blocked" || st === "needs_input" || pk === "action" || pk === "blocked" || apps > 0;
+    });
+    if (el.drawerSideActionDot) {
+      el.drawerSideActionDot.style.display = hasActionFav ? "inline-block" : "none";
+    }
+    if (el.sideFavFilterWrap) {
+      el.sideFavFilterWrap.style.display = favThreads.length >= 6 ? "" : "none";
+      if (favThreads.length < 6 && state.sideFavFilter) {
+        state.sideFavFilter = "";
+        if (el.sideFavFilterInput) el.sideFavFilterInput.value = "";
+      }
+    }
+    if (!el.sideFavRailShell || !el.sideFavRail) return;
+    const fq = String(state.sideFavFilter || "").trim().toLowerCase();
+    const visibleFavs = fq
+      ? favThreads.filter(function (s) {
+          const hay = [displayTitleFor(s), s.role || "", s.status_preview || "", s.id || ""].join(" ").toLowerCase();
+          return hay.includes(fq);
+        })
+      : favThreads;
+    el.sideFavRailShell.classList.toggle("is-empty", favThreads.length === 0);
+    el.sideFavRailShell.classList.toggle("is-single", favThreads.length === 1);
+    const rail = el.sideFavRail;
+    rail.innerHTML = "";
+    visibleFavs.forEach(function (t, idx) {
+      const isSelected = Boolean(state.sideThreadId && sessionMatchesIdOrAlias(t, state.sideThreadId));
+      const st = String(t.status || "idle").toLowerCase();
+      const pk = String(t.status_preview_kind || "").toLowerCase();
+      const apps = Number(t.pending_approval_count || (Array.isArray(t.pending_approvals) ? t.pending_approvals.length : 0) || 0);
+      let dotCls = "";
+      if (st === "running" || st === "queued") dotCls = " is-running";
+      else if (st === "blocked" || st === "needs_input" || pk === "action" || pk === "blocked" || apps > 0) dotCls = " is-action";
+      else if (isUnread(t)) dotCls = " is-unread";
+      const roleLbl = t.role ? roleDisplayName(t.role) : "";
+      const title = displayTitleFor(t);
+      const chip = document.createElement("div");
+      chip.className = "fav-chip" + (isSelected ? " is-active" : "");
+      chip.tabIndex = 0;
+      chip.setAttribute("role", "option");
+      chip.setAttribute("aria-selected", isSelected ? "true" : "false");
+      chip.dataset.favChipId = t.id;
+      chip.title = title + (roleLbl ? (" (" + roleLbl + ")") : "") + (t.status_preview ? (" \u2014 " + t.status_preview) : "");
+      chip.innerHTML =
+        '<span class="fav-chip-dot' + dotCls + '" aria-hidden="true"></span>' +
+        '<span class="fav-chip-label">' + esc(title) + '</span>' +
+        (roleLbl ? '<span class="fav-chip-role">' + esc(roleLbl) + '</span>' : '') +
+        (t.id === state.activeId ? '<span class="fav-chip-main-dot">&bull;main</span>' : '') +
+        '<button class="fav-chip-rm" type="button" title="Remove from Favorites" aria-label="Remove ' + esc(title) + ' from Favorites">&times;</button>';
+      chip.addEventListener("click", function (ev) {
+        if (ev.target.closest(".fav-chip-rm")) {
+          ev.stopPropagation();
+          toggleFavorite(t.id);
+          return;
+        }
+        selectSideThread(t.id);
+      });
+      chip.addEventListener("keydown", function (ev) {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          selectSideThread(t.id);
+        } else if (ev.key === "ArrowRight" && rail.children[idx + 1]) {
+          ev.preventDefault();
+          rail.children[idx + 1].focus();
+        } else if (ev.key === "ArrowLeft" && rail.children[idx - 1]) {
+          ev.preventDefault();
+          rail.children[idx - 1].focus();
+        }
+      });
+      rail.appendChild(chip);
+    });
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(updateSideFavRailOverflow);
+    } else {
+      updateSideFavRailOverflow();
+    }
+  }
+
+  function renderSideMessagesIntoStream(streamEl, items, meta) {
+    if (!streamEl) return;
+    const msgs = buildSideStreamMessages(items);
+    if (!msgs.length) {
+      streamEl.innerHTML = '<div class="side-empty-state" style="padding:18px 10px"><p>No messages yet in this thread.</p></div>';
+      return;
+    }
+    const recent = msgs.slice(-80);
+    const titleFallback = meta ? displayTitleFor(meta) : "Assistant";
+    streamEl.innerHTML = recent.map(function (m) {
+      if (m.kind === "tool") {
+        return '<div class="side-msg tool-summary"><span>&#9881; ' + esc(m.text) + '</span></div>';
+      }
+      const who = m.kind === "assistant" ? titleFallback : m.sender;
+      const tsStr = m.timestamp ? fmtLocalMessageTime(m.timestamp) : "";
+      const bodyHtml = m.kind === "assistant" && typeof renderMarkdown === "function"
+        ? renderMarkdown(m.text)
+        : ('<p>' + esc(m.text).replace(/\n/g, "<br>") + '</p>');
+      return '<div class="side-msg' + (m.isHuman ? ' user' : '') + '">' +
+        '<div class="side-msg-head"><strong>' + esc(who) + '</strong><span>' + esc(tsStr) + '</span></div>' +
+        '<div class="side-msg-body">' + bodyHtml + '</div>' +
+      '</div>';
+    }).join("");
+  }
+
+  function autoGrowSideTextarea(ta) {
+    if (!ta) return;
+    ta.style.height = "auto";
+    ta.style.height = Math.min(96, Math.max(36, ta.scrollHeight || 36)) + "px";
+  }
+
+  function renderSideCompanionPanel() {
+    renderSideFavoritesRail();
+    const cont = el.sideThreadContainer;
+    if (!cont) return;
+    const favThreads = getOrderedFavoriteSessions();
+
+    if (!state.sideThreadId) {
+      cont.innerHTML =
+        '<div class="side-empty-state">' +
+          '<h4>No thread open in Side View</h4>' +
+          '<p>Click <strong>&#9734;</strong> on any thread to build your Favorites strip, or hover a thread on the left and click <strong>&#9707;</strong> (<code>Shift+Click</code>) to open it right here.</p>' +
+        '</div>';
+      return;
+    }
+
+    const lineage = resolveSideThreadLineage(state.sideThreadId, state.sessions, state.archivedIds);
+    // Auto-follow shift rotation when a saved companion thread has rotated to a live child
+    if (lineage.rotatedFrom && lineage.resolvedId && lineage.resolvedId !== state.sideThreadId && !lineage.archived) {
+      saveSideThreadId(lineage.resolvedId);
+      state.sideMeta = lineage.session || state.sideMeta;
+      if (state.drawerOpen && normalizeDrawerTab(state.drawerTab) === "side") {
+        loadSideSession(lineage.resolvedId);
+        return;
+      }
+    }
+
+    if (lineage.archived || (lineage.missing && !state.sideMeta)) {
+      const recovery = favThreads[0] || null;
+      cont.innerHTML =
+        '<div class="side-empty-state">' +
+          '<h4>Saved Side thread was archived or removed</h4>' +
+          '<p>Your main thread stayed untouched. Pick another &#9733; Favorite above to continue side-by-side.</p>' +
+          (recovery ? '<button class="side-mini-btn" id="sideRecoverFavBtn" type="button">Open ' + esc(displayTitleFor(recovery)) + '</button>' : '') +
+        '</div>';
+      const rb = cont.querySelector("#sideRecoverFavBtn");
+      if (rb && recovery) {
+        rb.addEventListener("click", function () { selectSideThread(recovery.id); });
+      }
+      return;
+    }
+
+    const sideSess = lineage.session || state.sideMeta || { id: state.sideThreadId, label: state.sideThreadId };
+    const sideId = sideSess.id || state.sideThreadId;
+    const isSameAsMain = Boolean(state.activeId && sessionMatchesIdOrAlias(sideSess, state.activeId));
+    const isRemovedFav = !isThreadFavorite(sideSess);
+    const nextFav = favThreads.find(function (t) { return t.id !== state.activeId && t.id !== sideId; })
+      || favThreads.find(function (t) { return t.id !== state.activeId; });
+    const liveRotTarget = sideSess.rotated_to ? resolveLiveShiftTarget(sideSess) : "";
+    const isRotated = Boolean(sideSess.rotated_to);
+    const isBetaLocked = !isRotated && normalizeRole(sideSess.role) === "beta" && !state.sideUnlockedBeta;
+    const pendingApps = Number(sideSess.pending_approval_count || (Array.isArray(sideSess.pending_approvals) ? sideSess.pending_approvals.length : 0) || 0);
+    const isRunning = String(sideSess.status || "").toLowerCase() === "running" || Boolean(state.sideReplyInFlight);
+    const composerDisabled = isRotated || isBetaLocked;
+
+    // Preserve draft text & scroll position if re-rendering the same companion thread
+    const prevTa = cont.querySelector(".side-composer-input");
+    const prevDraft = (prevTa && cont.dataset.renderedSideId === sideId) ? prevTa.value : "";
+    const prevWasFocused = Boolean(prevTa && document.activeElement === prevTa);
+    const prevStream = cont.querySelector(".side-thread-stream");
+    const prevScrollTop = (prevStream && cont.dataset.renderedSideId === sideId) ? prevStream.scrollTop : null;
+    const prevAtBottom = prevStream
+      ? (prevStream.scrollHeight - prevStream.scrollTop - prevStream.clientHeight <= 24)
+      : true;
+
+    let bannersHtml = "";
+    if (isRemovedFav) {
+      bannersHtml += '<div class="side-banner warn"><span>Not in Favorites &mdash; still open here</span><button class="side-mini-btn" data-side-act="restar" type="button">&#9734; Save</button></div>';
+    }
+    if (isSameAsMain) {
+      bannersHtml += '<div class="side-banner info"><span>Viewing the same thread as Main</span>' +
+        (nextFav ? '<button class="side-mini-btn" data-side-act="pick-next" type="button">Pick next &#9733;</button>' : '') +
+      '</div>';
+    }
+    if (isRotated) {
+      bannersHtml += '<div class="side-banner warn"><span>&#8635; Shift rotated &mdash; replies disabled</span>' +
+        (liveRotTarget ? '<button class="side-mini-btn" data-side-act="jump-live" type="button">Jump to Live Shift &rarr;</button>' : '') +
+      '</div>';
+    }
+    if (isBetaLocked) {
+      bannersHtml += '<div class="side-banner info"><span>&#128274; Beta thread &mdash; best steered via Alpha</span><button class="side-mini-btn" data-side-act="unlock-beta" type="button">Unlock</button></div>';
+    }
+    if (pendingApps > 0) {
+      bannersHtml += '<div class="side-banner danger"><span>&#9888; ' + pendingApps + ' tool approval pending</span><button class="side-mini-btn" data-side-act="approve-main" type="button">Approve in Main &#8599;</button></div>';
+    }
+
+    const sideTitle = displayTitleFor(sideSess);
+    cont.dataset.renderedSideId = sideId;
+    cont.innerHTML =
+      '<div class="side-thread-head">' +
+        '<div class="side-head-left">' +
+          '<span class="side-micro-lbl">Side View</span>' +
+          '<span class="side-head-title" title="' + esc(sideTitle) + '">' + esc(sideTitle) + '</span>' +
+        '</div>' +
+        '<div class="side-head-actions">' +
+          '<button class="side-mini-btn" data-side-act="swap" type="button" title="Swap Main and Side threads (preserves Favorites)">&#8644; Swap</button>' +
+          '<button class="side-mini-btn" data-side-act="open-main" type="button" title="Open in Main pane"' + (isSameAsMain ? ' disabled' : '') + '>&#8599; Main</button>' +
+        '</div>' +
+      '</div>' +
+      bannersHtml +
+      '<div class="side-thread-stream-wrap">' +
+        '<div class="side-thread-stream" role="log" aria-label="Side companion thread messages"></div>' +
+        (state.sideHasUnseen ? '<button class="side-new-msg-pill" data-side-act="scroll-new" type="button">&darr; New reply</button>' : '') +
+      '</div>' +
+      '<form class="side-composer" data-side-form="1">' +
+        '<textarea class="side-composer-input" rows="1" placeholder="' + (composerDisabled ? 'Replies locked for this state...' : ('Quick reply to ' + esc(sideTitle) + '...')) + '"' + (composerDisabled ? ' disabled' : '') + '></textarea>' +
+        '<button class="side-send-btn' + (isRunning ? ' is-stop' : '') + (prevDraft.trim() ? ' has-text' : '') + '" type="' + (isRunning ? 'button' : 'submit') + '"' + (composerDisabled && !isRunning ? ' disabled' : '') + '>' + (isRunning ? '&#9632; Stop' : 'Send') + '</button>' +
+      '</form>';
+
+    const streamEl = cont.querySelector(".side-thread-stream");
+    const itemsToRender = isSameAsMain ? (state.threadItems || []) : (state.sideItems || []);
+    renderSideMessagesIntoStream(streamEl, itemsToRender, sideSess);
+    if (streamEl) {
+      if (prevScrollTop != null && !prevAtBottom) {
+        streamEl.scrollTop = prevScrollTop;
+      } else {
+        streamEl.scrollTop = streamEl.scrollHeight;
+      }
+      streamEl.addEventListener("scroll", function () {
+        if (state.sideHasUnseen && (streamEl.scrollHeight - streamEl.scrollTop - streamEl.clientHeight <= 24)) {
+          state.sideHasUnseen = false;
+          const pill = cont.querySelector(".side-new-msg-pill");
+          if (pill) pill.remove();
+        }
+      });
+    }
+
+    const ta = cont.querySelector(".side-composer-input");
+    const sendBtn = cont.querySelector(".side-send-btn");
+    if (ta) {
+      if (prevDraft) {
+        ta.value = prevDraft;
+        autoGrowSideTextarea(ta);
+      }
+      ta.addEventListener("input", function () {
+        autoGrowSideTextarea(ta);
+        if (sendBtn) sendBtn.classList.toggle("has-text", Boolean(ta.value.trim()));
+      });
+      ta.addEventListener("keydown", function (ev) {
+        if (ev.key === "Enter" && !ev.shiftKey) {
+          ev.preventDefault();
+          const form = cont.querySelector("[data-side-form]");
+          if (form && !composerDisabled && !isRunning) {
+            if (typeof form.requestSubmit === "function") form.requestSubmit();
+            else sendSideReply(sideId, ta.value);
+          }
+        }
+      });
+      if (prevWasFocused && !ta.disabled) {
+        try { ta.focus(); } catch (_) {}
+      }
+    }
+    if (isRunning && sendBtn) {
+      sendBtn.addEventListener("click", function () { stopSideSession(sideId); });
+    }
+    const form = cont.querySelector("[data-side-form]");
+    if (form) {
+      form.addEventListener("submit", function (ev) {
+        ev.preventDefault();
+        if (composerDisabled || isRunning || !ta) return;
+        const text = ta.value.trim();
+        if (!text) return;
+        ta.value = "";
+        autoGrowSideTextarea(ta);
+        if (sendBtn) sendBtn.classList.remove("has-text");
+        sendSideReply(sideId, text);
+      });
+    }
+
+    // Wire action buttons
+    const restarBtn = cont.querySelector('[data-side-act="restar"]');
+    if (restarBtn) restarBtn.addEventListener("click", function () { toggleFavorite(sideId); });
+    const pickNextBtn = cont.querySelector('[data-side-act="pick-next"]');
+    if (pickNextBtn && nextFav) pickNextBtn.addEventListener("click", function () { selectSideThread(nextFav.id); });
+    const jumpLiveBtn = cont.querySelector('[data-side-act="jump-live"]');
+    if (jumpLiveBtn && liveRotTarget) jumpLiveBtn.addEventListener("click", function () { selectSideThread(liveRotTarget); });
+    const unlockBtn = cont.querySelector('[data-side-act="unlock-beta"]');
+    if (unlockBtn) unlockBtn.addEventListener("click", function () { state.sideUnlockedBeta = true; renderSideCompanionPanel(); });
+    const approveMainBtn = cont.querySelector('[data-side-act="approve-main"]');
+    if (approveMainBtn) approveMainBtn.addEventListener("click", function () { selectSession(sideId); });
+    const scrollNewBtn = cont.querySelector('[data-side-act="scroll-new"]');
+    if (scrollNewBtn && streamEl) {
+      scrollNewBtn.addEventListener("click", function () {
+        state.sideHasUnseen = false;
+        streamEl.scrollTop = streamEl.scrollHeight;
+        scrollNewBtn.remove();
+      });
+    }
+    const swapBtn = cont.querySelector('[data-side-act="swap"]');
+    if (swapBtn) {
+      swapBtn.addEventListener("click", function () {
+        const res = computeSideSwapState(state.activeId, sideId, state.favoriteIds);
+        if (!res.swapped) return;
+        saveSideThreadId(res.sideId);
+        state.sideUnlockedBeta = false;
+        state.sideItems = [];
+        state.sideTotalItems = 0;
+        state.sideHasUnseen = false;
+        selectSession(res.mainId);
+        if (res.sideId) loadSideSession(res.sideId);
+        else renderSideCompanionPanel();
+      });
+    }
+    const openMainBtn = cont.querySelector('[data-side-act="open-main"]');
+    if (openMainBtn) {
+      openMainBtn.addEventListener("click", function () {
+        if (!isSameAsMain) selectSession(sideId);
+      });
+    }
+  }
+
+  function consumeSideSessionPayload(id, data, forceScroll) {
+    if (!data || typeof data !== "object") return;
+    if (state.sideThreadId !== id) return;
+    if (data.meta && typeof data.meta === "object") {
+      state.sideMeta = data.meta;
+    }
+    const incoming = Array.isArray(data.items) ? data.items : [];
+    const total = Number(data.total != null ? data.total : (state.sideTotalItems + incoming.length));
+    const cont = el.sideThreadContainer;
+    const prevStream = cont ? cont.querySelector(".side-thread-stream") : null;
+    const prevScrollTop = prevStream ? prevStream.scrollTop : 0;
+    const wasAtBottom = !prevStream || (prevStream.scrollHeight - prevStream.scrollTop - prevStream.clientHeight <= 24);
+
+    if (forceScroll || data.reset) {
+      state.sideItems = incoming.slice();
+      state.sideHasUnseen = false;
+    } else if (incoming.length > 0) {
+      state.sideItems = state.sideItems.concat(incoming);
+      if (!wasAtBottom) state.sideHasUnseen = true;
+    }
+    if (Number.isFinite(total) && total >= state.sideTotalItems) {
+      state.sideTotalItems = total;
+    } else {
+      state.sideTotalItems = state.sideItems.length;
+    }
+    renderSideCompanionPanel();
+    const nextStream = cont ? cont.querySelector(".side-thread-stream") : null;
+    if (nextStream) {
+      if (forceScroll || wasAtBottom) {
+        nextStream.scrollTop = nextStream.scrollHeight;
+      } else {
+        // Zero-yank: keep user's exact reading scroll position in Side View
+        nextStream.scrollTop = prevScrollTop;
+      }
+    }
+  }
+
+  function connectSideStream(id) {
+    if (!shouldOpenDedicatedSideStream(state.drawerOpen, state.drawerTab, id, state.activeId, state.view)) {
+      disconnectSideStream();
+      return;
+    }
+    if (typeof EventSource === "undefined") return;
+    if (state.sideStreamSource && state.sideStreamForId === id) return;
+    disconnectSideStream();
+    const url = "/api/sessions/" + encodeURIComponent(id) + "/stream?after=" + (state.sideTotalItems || 0);
+    const src = new EventSource(url);
+    state.sideStreamSource = src;
+    state.sideStreamForId = id;
+    src.addEventListener("items", function (ev) {
+      if (state.sideStreamSource !== src || state.sideThreadId !== id) return;
+      try {
+        const data = JSON.parse(ev.data);
+        consumeSideSessionPayload(id, data, false);
+      } catch (_) {}
+    });
+    src.onerror = function () {
+      if (state.sideStreamSource !== src) return;
+    };
+  }
+
+  async function loadSideSession(id) {
+    const clean = String(id || "").trim();
+    disconnectSideStream();
+    if (!clean) {
+      state.sideItems = [];
+      state.sideTotalItems = 0;
+      state.sideMeta = null;
+      state.sideHasUnseen = false;
+      renderSideCompanionPanel();
+      return;
+    }
+    // Reuse Main's live stream if companion matches active Main thread (zero duplicate SSE!)
+    if (state.activeId && clean === state.activeId) {
+      state.sideMeta = state.activeMeta || (state.sessions || []).find(function (s) { return s.id === clean; }) || null;
+      state.sideItems = (state.threadItems || []).slice();
+      state.sideTotalItems = state.totalItems || state.sideItems.length;
+      state.sideHasUnseen = false;
+      renderSideCompanionPanel();
+      return;
+    }
+    const matched = (state.sessions || []).find(function (s) { return s && sessionMatchesIdOrAlias(s, clean); });
+    state.sideMeta = matched || null;
+    state.sideItems = [];
+    state.sideTotalItems = 0;
+    state.sideHasUnseen = false;
+    renderSideCompanionPanel();
+
+    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    state.sideFetchAbort = ctrl;
+    try {
+      const res = await fetch("/api/sessions/" + encodeURIComponent(clean) + "?after=0", ctrl ? { signal: ctrl.signal } : {});
+      if (state.sideThreadId !== clean) return;
+      if (!res.ok) {
+        renderSideCompanionPanel();
+        return;
+      }
+      const data = await res.json();
+      if (state.sideThreadId !== clean) return;
+      consumeSideSessionPayload(clean, data, true);
+      connectSideStream(clean);
+    } catch (err) {
+      if (err && err.name === "AbortError") return;
+    } finally {
+      if (state.sideFetchAbort === ctrl) state.sideFetchAbort = null;
+    }
+  }
+
+  function syncSideStream() {
+    if (!state.drawerOpen || normalizeDrawerTab(state.drawerTab) !== "side") {
+      disconnectSideStream();
+      return;
+    }
+    if (!state.sideThreadId) {
+      disconnectSideStream();
+      return;
+    }
+    if (state.activeId && state.sideThreadId === state.activeId) {
+      disconnectSideStream();
+      renderSideCompanionPanel();
+      return;
+    }
+    if (state.sideStreamForId !== state.sideThreadId || !state.sideItems.length) {
+      loadSideSession(state.sideThreadId);
+    } else {
+      connectSideStream(state.sideThreadId);
+    }
+  }
+
+  function selectSideThread(id) {
+    const clean = String(id || "").trim();
+    if (!clean) return;
+    saveSideThreadId(clean);
+    state.sideUnlockedBeta = false;
+    state.sideHasUnseen = false;
+    if (state.drawerOpen && normalizeDrawerTab(state.drawerTab) === "side") {
+      loadSideSession(clean);
+    } else {
+      renderSideCompanionPanel();
+    }
+    if (typeof renderSidebar === "function" && el.sessionList) renderSidebar();
+  }
+
+  function openInSideView(id) {
+    const clean = String(id || "").trim();
+    if (!clean) return;
+    saveSideThreadId(clean);
+    state.sideUnlockedBeta = false;
+    state.sideHasUnseen = false;
+    setDrawerTab("side");
+    if (!state.drawerOpen) {
+      setDrawerOpen(true);
+    } else {
+      loadSideSession(clean);
+    }
+    if (typeof renderSidebar === "function" && el.sessionList) renderSidebar();
+  }
+
+  async function sendSideReply(id, text) {
+    if (!id || !text || state.sideReplyInFlight) return;
+    state.sideReplyInFlight = true;
+    renderSideCompanionPanel();
+    try {
+      const res = await fetch("/api/sessions/" + encodeURIComponent(id) + "/reply", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt: text }),
+      });
+      if (!res.ok) {
+        const d = await res.json().catch(function () { return {}; });
+        if (typeof uxShowToast === "function") uxShowToast(d.error || ("Reply failed (HTTP " + res.status + ")"), { kind: "error" });
+      } else {
+        fetchSessions();
+        if (state.activeId && id === state.activeId) {
+          pollActive(false);
+        } else {
+          connectSideStream(id);
+        }
+      }
+    } catch (err) {
+      if (typeof uxShowToast === "function") uxShowToast("Network error sending side reply", { kind: "error" });
+    } finally {
+      state.sideReplyInFlight = false;
+      renderSideCompanionPanel();
+    }
+  }
+
+  async function stopSideSession(id) {
+    if (!id || state.sideStopInFlight) return;
+    state.sideStopInFlight = true;
+    try {
+      await fetch("/api/sessions/" + encodeURIComponent(id) + "/stop", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      await fetchSessions();
+    } catch (_) {
+    } finally {
+      state.sideStopInFlight = false;
+      renderSideCompanionPanel();
+    }
+  }
+
+  function syncSidePanelAfterSessionsUpdate() {
+    renderSideFavoritesRail();
+    if (state.drawerOpen && normalizeDrawerTab(state.drawerTab) === "side") {
+      if (state.sideThreadId) {
+        const lineage = resolveSideThreadLineage(state.sideThreadId, state.sessions, state.archivedIds);
+        if (lineage.session && (!state.sideMeta || state.sideMeta.id === lineage.session.id)) {
+          state.sideMeta = lineage.session;
+        }
+      }
+      renderSideCompanionPanel();
+    }
+  }
+
+  function wireSideCompanionPanel() {
+    if (el.drawerTabSide) {
+      el.drawerTabSide.addEventListener("click", function () { setDrawerTab("side"); });
+    }
+    if (el.favFilterBtn) {
+      el.favFilterBtn.addEventListener("click", function () {
+        state.showFavoritesOnly = !state.showFavoritesOnly;
+        renderSidebar();
+      });
+    }
+    if (el.hdrStarBtn) {
+      el.hdrStarBtn.addEventListener("click", function () {
+        if (state.activeId) toggleFavorite(state.activeId);
+      });
+    }
+    if (el.sideFavPrevBtn && el.sideFavRail) {
+      el.sideFavPrevBtn.addEventListener("click", function () {
+        el.sideFavRail.scrollBy({ left: -160, behavior: "smooth" });
+      });
+    }
+    if (el.sideFavNextBtn && el.sideFavRail) {
+      el.sideFavNextBtn.addEventListener("click", function () {
+        el.sideFavRail.scrollBy({ left: 160, behavior: "smooth" });
+      });
+    }
+    if (el.sideFavRail) {
+      el.sideFavRail.addEventListener("scroll", updateSideFavRailOverflow);
+    }
+    if (el.sideFavFilterInput) {
+      el.sideFavFilterInput.addEventListener("input", function () {
+        state.sideFavFilter = el.sideFavFilterInput.value || "";
+        renderSideFavoritesRail();
+      });
+    }
+    window.addEventListener("resize", updateSideFavRailOverflow);
+    window.addEventListener("beforeunload", disconnectSideStream);
+  }
+  // --- End Favorite Threads & Side View Controller & Wiring (wp-e3l.16) ---
 
   function renderDiffHtml(diffText) {
     const lines = String(diffText || "").split("\n");
@@ -43037,7 +44639,7 @@ body.light .tr-kpi-pill {
       if (window._renderDenLeadSettings) window._renderDenLeadSettings(false);
       renderSidebar();
     }
-    if (Array.isArray(data.pinned_ids) || Array.isArray(data.archived_ids)) {
+    if (Array.isArray(data.pinned_ids) || Array.isArray(data.archived_ids) || Array.isArray(data.favorite_ids)) {
       applyServerThreadPrefs(data);
     }
     if (data.custom_titles && typeof data.custom_titles === "object" && !Array.isArray(data.custom_titles)) {
@@ -44055,6 +45657,7 @@ body.light .tr-kpi-pill {
       if (data.workload_guard) renderWorkloadGuard(data.workload_guard);
       maybeAutoArchivePups(nextSessions);
       renderSidebar();
+      if (typeof syncSidePanelAfterSessionsUpdate === "function") syncSidePanelAfterSessionsUpdate();
       renderProjectRail();
       renderProjectContextHeader();
       if (window._renderDenLeadCard) window._renderDenLeadCard();
@@ -45042,6 +46645,10 @@ body.light .tr-kpi-pill {
     if (mayHaveChangedFiles && state.drawerOpen && state.drawerTab === "changes") {
       fetchSessionDiff();
     }
+    // Mirror updates to Side View when viewing the same thread as Main (zero duplicate SSE!)
+    if (state.drawerOpen && normalizeDrawerTab(state.drawerTab) === "side" && state.sideThreadId && state.sideThreadId === state.activeId) {
+      if (typeof renderSideCompanionPanel === "function") renderSideCompanionPanel();
+    }
   }
 
   function connectStream(id) {
@@ -45114,6 +46721,9 @@ body.light .tr-kpi-pill {
     state.activeId = id;
     state.activeMeta = matched || null;
     state.totalItems = 0;
+    if (typeof syncSideStream === "function" && state.drawerOpen && normalizeDrawerTab(state.drawerTab) === "side") {
+      syncSideStream();
+    }
     state.toolCards.clear();
     state.activeWorkGroup = null;
     resetProgressDock();
@@ -48072,6 +49682,8 @@ body.light .tr-kpi-pill {
         displayModelFn: displayModelLabel,
         isUnreadFn: isUnread,
         isPinnedFn: isThreadPinned,
+        isFavoriteFn: isThreadFavorite,
+        isInSideFn: function (sess) { return shouldShowInSideBadge(state.drawerOpen, state.drawerTab, state.sideThreadId, sess); },
         relTimeFn: relTime,
         archivedParentTitleFn: _archivedParentTitleFor,
         projectIdFn: directProjectIdFor,
@@ -52485,6 +54097,7 @@ body.light .tr-kpi-pill {
   wireArtifactsPanel();
   wireSearchPanel();
   wireDrawerTerminalPanel();
+  wireSideCompanionPanel();
   if (el.hdrRestartBtn) {
     el.hdrRestartBtn.addEventListener("click", function () { handleRestartButtonClick(); });
   }
@@ -52689,6 +54302,7 @@ body.light .tr-kpi-pill {
     state.openMenuForId = s.id;
     anchorBtn.classList.add("open");
     const isPinned = isThreadPinned(s);
+    const isFav = typeof isThreadFavorite === "function" ? isThreadFavorite(s) : false;
     const isArchived = isThreadArchived(s);
     const curProjId = (state.threadProjects || {})[s.id] || "";
     const projBtns = (state.projects || []).map(function (p) {
@@ -52749,7 +54363,9 @@ body.light .tr-kpi-pill {
       moveHtml += '<button type="button" class="row-menu-item" data-row-act="reparent" data-parent-id=""><span>' + (!s.parent_id ? "&#10003; " : "") + 'Detach (top-level)</span></button>';
     }
     el.rowActionMenu.innerHTML =
-      '<button type="button" class="row-menu-item" data-row-act="pin">' + PIN_SVG + '<span>' + (isPinned ? "Unpin thread" : "Pin thread") + '</span></button>' +
+      '<button type="button" class="row-menu-item" data-row-act="favorite">' + (isFav ? '&#9733;' : '&#9734;') + '<span>' + (isFav ? "Remove from Favorites" : "Add to Favorites") + '</span></button>' +
+      '<button type="button" class="row-menu-item" data-row-act="open-in-side">&#9707;<span>Open in Side View</span></button>' +
+      '<button type="button" class="row-menu-item" data-row-act="pin">' + PIN_SVG + '<span>' + (isPinned ? "Unpin from top" : "Pin to top of list") + '</span></button>' +
       '<button type="button" class="row-menu-item" data-row-act="rename">&#9998;<span>Rename</span></button>' +
       '<button type="button" class="row-menu-item" data-row-act="archive">' + ARCHIVE_SVG + '<span>' + (isArchived ? "Unarchive thread" : "Archive thread") + '</span></button>' +
       '<div style="height:1px;background:var(--border);margin:4px 0"></div>' +
@@ -52967,6 +54583,8 @@ body.light .tr-kpi-pill {
     const sess = state.sessions.find(function (x) { return x.id === sid; }) || (state.activeMeta && state.activeMeta.id === sid ? state.activeMeta : { id: sid });
     closeRowMenu();
     if (act === "pin") togglePin(sid);
+    else if (act === "favorite") toggleFavorite(sid);
+    else if (act === "open-in-side") openInSideView(sid);
     else if (act === "archive") toggleArchive(sid);
     else if (act === "rename") openRenameModal(sess);
     else if (act === "assign-proj" && item.dataset.projId) assignThreadToProject(sid, item.dataset.projId);
