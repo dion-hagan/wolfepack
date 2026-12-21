@@ -500,6 +500,22 @@ sc.scrollTop = 2460;
 sc.dispatch("scroll");
 assert.strictEqual(pillBtn.classList.contains("visible"), false, "manual scroll into batch auto-clears pill");
 
+// 7. Intervening user_self inside an incoming payload while a prior batch is active
+//    re-anchors batchStartEl to the NEW assistant message after user_self (never stale).
+sc.scrollTop = 100;
+sc.scrollHeight = 5000;
+const msg4 = addMsgNode(14, 3400, 200);
+const msg5User = addMsgNode(15, 3650, 100);
+const msg6 = addMsgNode(16, 3800, 220);
+ctl.onIncomingItems([{ item: { kind: "assistant", text: "Old unseen" }, el: msg4, key: 14, isNewBlock: true }]);
+assert.strictEqual(ctl.getBatchStartEl(), msg4);
+ctl.onIncomingItems([
+  { item: { kind: "user", sender: "You", text: "Follow up" }, el: msg5User, key: 15, isNewBlock: true },
+  { item: { kind: "assistant", text: "New reply after user" }, el: msg6, key: 16, isNewBlock: true },
+]);
+assert.strictEqual(ctl.getBatchStartEl(), msg6, "intervening user_self must re-anchor batchStartEl to newest reply");
+assert.strictEqual(pillText.textContent, "New message");
+
 console.log("WP_E3L_18_CTL_OK");
 """
 

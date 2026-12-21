@@ -30703,8 +30703,10 @@ body.light .tr-kpi-pill {
     function onIncomingItems(incomingEntries) {
       if (!Array.isArray(incomingEntries) || !incomingEntries.length) return;
       const wasActive = batchState.active;
+      const prevBatchStartKey = batchState.batchStartKey;
       const normEntries = [];
       let firstEligibleEl = null;
+      let sawUserSelf = false;
       for (let i = 0; i < incomingEntries.length; i++) {
         const raw = incomingEntries[i];
         if (!raw) continue;
@@ -30717,6 +30719,7 @@ body.light .tr-kpi-pill {
         normEntries.push({ role: role, key: key, isNewBlock: isNewBlock });
         if (role === "user_self") {
           firstEligibleEl = null;
+          sawUserSelf = true;
         } else if (!firstEligibleEl && node && isElConnected(node) && (role === "message" || (role === "work" && isNewBlock))) {
           firstEligibleEl = node;
         }
@@ -30727,8 +30730,8 @@ body.light .tr-kpi-pill {
         syncPillUi();
         return;
       }
-      if (!wasActive || !batchStartEl || !isElConnected(batchStartEl)) {
-        if (firstEligibleEl) batchStartEl = firstEligibleEl;
+      if (sawUserSelf || !wasActive || batchState.batchStartKey !== prevBatchStartKey || !batchStartEl || !isElConnected(batchStartEl)) {
+        batchStartEl = firstEligibleEl || null;
         suppressAutoClearUntil = 0;
       }
       const startNode = resolveBatchStartEl();
@@ -30808,6 +30811,13 @@ body.light .tr-kpi-pill {
       }
     }
 
+    function onKeyScroll(ev) {
+      const k = ev && ev.key;
+      if (k === "ArrowUp" || k === "ArrowDown" || k === "PageUp" || k === "PageDown" || k === "Home" || k === "End" || k === " ") {
+        clearAnchor();
+      }
+    }
+
     function init() {
       if (inited) return;
       inited = true;
@@ -30817,6 +30827,7 @@ body.light .tr-kpi-pill {
         scrollEl.addEventListener("wheel", clearAnchor, { passive: true });
         scrollEl.addEventListener("touchstart", clearAnchor, { passive: true });
         scrollEl.addEventListener("pointerdown", clearAnchor, { passive: true });
+        scrollEl.addEventListener("keydown", onKeyScroll, { passive: true });
       }
       if (pillBtn) {
         pillBtn.addEventListener("click", function () {
