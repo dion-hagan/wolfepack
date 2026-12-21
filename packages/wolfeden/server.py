@@ -2958,15 +2958,18 @@ def _run_scheduled_action(sched, check_output):
                 mp, _ = _find_harness_files(key)
                 if mp.is_file():
                     _update_harness_meta_atomic(mp, {"updated_at": _iso(_utcnow())}, run_id=key)
-            _WARM_POOL.send_turn(
-                meta["id"],
-                prompt,
-                model=meta.get("model") or model,
-                cwd=t_cwd,
-                permission_mode=meta.get("permission_mode") or "acceptEdits",
-                session_id=meta.get("session_id"),
+            _WARM_POOL.send_message(
+                session_key=meta["id"],
                 source=source,
-                run_id=key if source == "harness" else None,
+                session_id=meta.get("session_id") or "",
+                cwd=t_cwd,
+                prompt_text=prompt,
+                model=meta.get("model") or model,
+                effort="",
+                permission_mode=meta.get("permission_mode") or "acceptEdits",
+                run_id=key if source == "harness" else "",
+                label=meta.get("label") or name,
+                sender="scheduler",
             )
             ret = {"ok": True, "session_id": meta["id"], "summary": "Posted scheduled update to thread"}
             if meta["id"] != canonical_tid:
@@ -3415,7 +3418,16 @@ def _run_scheduled_janitor(sched):
         _SIDEBAR_SSE_HUB.publish("janitor_run", {
             "run_id": res.get("run_id"),
             "dry_run": res.get("dry_run"),
-            "summary": summary_str,
+            "ok": bool(res.get("ok")),
+            "status": res.get("status") or ("ok" if res.get("ok") else "error"),
+            "summary": res.get("summary") if isinstance(res.get("summary"), dict) else summary_str,
+            "summary_text": summary_str,
+            "actions": res.get("actions"),
+            "skipped": res.get("skipped"),
+            "budget": res.get("budget"),
+            "worktrees_report": res.get("worktrees_report"),
+            "worktrees_scan": res.get("worktrees_scan"),
+            "error": err,
             "trigger": "cron",
         })
     except Exception:
@@ -23397,14 +23409,44 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(503, _restart_drain.draining_error_payload(action="cron"))
                 return
             try:
-                res = _get_cron_scheduler().execute_schedule(parts[2], manual=True)
+                clen_s = int(self.headers.get("Content-Length") or 0)
+            except (TypeError, ValueError):
+                clen_s = 0
+            body_s = {}
+            if clen_s > 0:
+                try:
+                    body_s = self._read_json_body(max_bytes=100_000)
+                except (ValueError, UnicodeDecodeError):
+                    self._json(400, {"error": "invalid JSON body"})
+                    return
+            if not isinstance(body_s, dict):
+                self._json(400, {"error": "JSON object body required"})
+                return
+            sync_q = query.get("sync")
+            if isinstance(sync_q, (list, tuple)):
+                sync_q = sync_q[0] if sync_q else ""
+            sync_mode = str(sync_q or "").strip().lower() in ("1", "true", "yes") or bool(body_s.get("sync"))
+            try:
+                if sync_mode:
+                    # Opt-in legacy path: block until the run finishes, then answer.
+                    res = _get_cron_scheduler().execute_schedule(parts[2], manual=True)
+                else:
+                    # Default: reserve + spawn, answer 202 now; SSE carries the
+                    # schedule_started -> schedule_run lifecycle to the UI.
+                    res = _get_cron_scheduler().trigger_schedule_async(parts[2], manual=True)
             except LookupError:
                 self._json(404, {"error": "schedule not found"})
+                return
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
                 return
             except Exception as exc:
                 self._json(500, {"error": str(exc)})
                 return
-            self._json(200, res)
+            if res.get("status") == "already_running":
+                self._json(409, res)
+                return
+            self._json(200 if sync_mode else 202, res)
             return
         if path == "/api/janitor/run" and len(parts) == 3:
             if DEMO_MODE:
@@ -23429,11 +23471,60 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(400, {"error": "dry_run must be a boolean"})
                 return
             overrides = body_j.get("overrides")
+            sync_q = query.get("sync")
+            if isinstance(sync_q, (list, tuple)):
+                sync_q = sync_q[0] if sync_q else ""
+            sync_mode = str(sync_q or "").strip().lower() in ("1", "true", "yes") or bool(body_j.get("sync"))
+            if sync_mode:
+                # Opt-in legacy path: block until the tick finishes, then answer.
+                try:
+                    res = _get_janitor_service().run_tick(
+                        dry_run=dry_run_arg,
+                        trigger="manual",
+                        overrides=overrides,
+                    )
+                except ValueError as exc:
+                    self._json(400, {"error": str(exc)})
+                    return
+                except Exception as exc:
+                    self._json(500, {"error": str(exc)})
+                    return
+                if res.get("status") != "already_running":
+                    try:
+                        _SIDEBAR_SSE_HUB.publish("janitor_run", {
+                            "run_id": res.get("run_id"),
+                            "dry_run": res.get("dry_run"),
+                            "trigger": "manual",
+                            "ok": bool(res.get("ok")),
+                            "status": res.get("status") or ("ok" if res.get("ok") else "error"),
+                            "summary": res.get("summary"),
+                            "actions": res.get("actions"),
+                            "skipped": res.get("skipped"),
+                            "budget": res.get("budget"),
+                            "worktrees_report": res.get("worktrees_report"),
+                            "worktrees_scan": res.get("worktrees_scan"),
+                            "error": res.get("error"),
+                        })
+                    except Exception:
+                        pass
+                status_code = 409 if res.get("status") == "already_running" else 200
+                self._json(status_code, res)
+                return
+
+            def _on_janitor_event(evt, payload):
+                try:
+                    _SIDEBAR_SSE_HUB.publish(evt, payload)
+                except Exception:
+                    pass
+
+            # Default: reserve + spawn the tick, answer 202 now; SSE carries
+            # janitor_started -> janitor_run to the UI.
             try:
-                res = _get_janitor_service().run_tick(
+                res = _get_janitor_service().trigger_tick_async(
                     dry_run=dry_run_arg,
                     trigger="manual",
                     overrides=overrides,
+                    on_event=_on_janitor_event,
                 )
             except ValueError as exc:
                 self._json(400, {"error": str(exc)})
@@ -23441,16 +23532,10 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             except Exception as exc:
                 self._json(500, {"error": str(exc)})
                 return
-            try:
-                _SIDEBAR_SSE_HUB.publish("janitor_run", {
-                    "run_id": res.get("run_id"),
-                    "dry_run": res.get("dry_run"),
-                    "summary": res.get("summary"),
-                })
-            except Exception:
-                pass
-            status_code = 409 if res.get("status") == "already_running" else 200
-            self._json(status_code, res)
+            if res.get("status") == "already_running":
+                self._json(409, res)
+                return
+            self._json(202, res)
             return
         if path == "/api/fleet/simulate" and len(parts) == 3:
             # Purely read-only what-if: works in demo mode, zero disk writes.

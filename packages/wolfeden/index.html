@@ -49497,6 +49497,34 @@ body.light .pulse-popover {
         renderPulsePill(data);
       } catch (_) {}
     });
+    // Cron + Safe Janitor async lifecycle (wp-fat.4). The run buttons disable
+    // themselves on click and stay disabled until the server says the run ended,
+    // so these four events are what unlocks them. Handlers live in section 2/2b
+    // and are attached to window; a missing handler is simply a no-op.
+    src.addEventListener("schedule_started", function (ev) {
+      try {
+        const data = JSON.parse(ev.data || "{}");
+        if (typeof window._onScheduleStarted === "function") window._onScheduleStarted(data);
+      } catch (_) {}
+    });
+    src.addEventListener("schedule_run", function (ev) {
+      try {
+        const data = JSON.parse(ev.data || "{}");
+        if (typeof window._onScheduleRun === "function") window._onScheduleRun(data);
+      } catch (_) {}
+    });
+    src.addEventListener("janitor_started", function (ev) {
+      try {
+        const data = JSON.parse(ev.data || "{}");
+        if (typeof window._onJanitorStarted === "function") window._onJanitorStarted(data);
+      } catch (_) {}
+    });
+    src.addEventListener("janitor_run", function (ev) {
+      try {
+        const data = JSON.parse(ev.data || "{}");
+        if (typeof window._onJanitorRun === "function") window._onJanitorRun(data);
+      } catch (_) {}
+    });
     src.addEventListener("server_restarting", function (ev) {
       renderServerDrainingBanner({ draining: false });
       try {
@@ -49540,6 +49568,146 @@ body.light .pulse-popover {
     const schedErr = document.getElementById("scheduleFormError");
     const schedActionType = document.getElementById("schedActionType");
     const schedCountPill = document.getElementById("schedulesCountPill");
+
+    /* Safe async wrappers (wp-fat.4). These delegate to the shared /js/async-ux.js
+     * primitives when that module is loaded and degrade cleanly when it is not, so
+     * the cron/janitor blocks below never throw and never wipe already-rendered UI.
+     * The fallbacks mirror raw fetch() semantics: they may reject, and every caller
+     * wraps the call in try/catch. */
+    function _schedApiFetch(url, opts, timeoutMs) {
+      if (typeof uxApiFetchJson === "function") return uxApiFetchJson(url, opts, timeoutMs);
+      const o = (opts && typeof opts === "object") ? opts : {};
+      return Promise.resolve().then(function () {
+        return fetch(url, o);
+      }).then(function (res) {
+        if (!res) return { ok: false, status: 0, data: null, error: "Network error", errorKind: "network" };
+        return Promise.resolve(res.json()).catch(function () { return null; }).then(function (parsed) {
+          if (!res.ok) {
+            return {
+              ok: false,
+              status: res.status || 0,
+              data: parsed,
+              error: (parsed && (parsed.error || parsed.message)) || ("HTTP " + (res.status || 0)),
+              errorKind: res.status === 404 ? "not_found" : "http",
+            };
+          }
+          return { ok: true, status: res.status || 200, data: parsed, error: "", errorKind: "" };
+        });
+      });
+    }
+    function _schedWithBusy(btn, fn, opts) {
+      if (typeof uxWithButtonBusy === "function" && btn) return uxWithButtonBusy(btn, fn, opts);
+      const o = (opts && typeof opts === "object") ? opts : {};
+      if (btn && btn.disabled) return Promise.resolve({ ok: false, skipped: true });
+      let prevDisabled = false;
+      if (btn) { try { prevDisabled = Boolean(btn.disabled); btn.disabled = true; } catch (_) {} }
+      return Promise.resolve().then(function () {
+        return fn(undefined);
+      }).then(function (res) {
+        if (btn) { try { btn.disabled = prevDisabled; } catch (_) {} }
+        if (res && typeof res === "object" && res.ok === false && !res.skipped && o.toastOnError !== false) {
+          _schedToast(res.error || ("HTTP " + (res.status || 0)), { kind: "error" });
+        }
+        return res;
+      }, function (err) {
+        if (btn) { try { btn.disabled = prevDisabled; } catch (_) {} }
+        const msg = (err && err.message) || "Request failed";
+        if (o.toastOnError !== false) _schedToast(msg, { kind: "error" });
+        return { ok: false, error: msg, thrown: true };
+      });
+    }
+    function _schedToast(msg, opts) {
+      if (typeof uxShowToast !== "function") return null;
+      try { return uxShowToast(msg, opts); } catch (_) { return null; }
+    }
+    function _schedStagedRender(container, opts) {
+      if (!container || typeof uxRenderStagedProgress !== "function") return null;
+      try { return uxRenderStagedProgress(container, opts); } catch (_) { return null; }
+    }
+    function _schedStagedUpdate(jobId, patch) {
+      if (typeof uxUpdateStagedJob !== "function") return null;
+      try { return uxUpdateStagedJob(jobId, patch); } catch (_) { return null; }
+    }
+    function _schedEnsureSpinnerStyles() {
+      if (typeof window === "undefined") return;
+      const ux = window.WolfeDenAsyncUX;
+      if (!ux || typeof ux.ensureAsyncStyles !== "function") return;
+      try { ux.ensureAsyncStyles(); } catch (_) {}
+    }
+    function _schedStagedHost(preferred) {
+      if (preferred) return preferred;
+      if (typeof uxStagedHostForView !== "function") return null;
+      try { return uxStagedHostForView(); } catch (_) { return null; }
+    }
+    function _docHidden() {
+      return typeof document !== "undefined" && document.hidden === true;
+    }
+
+    /* --- Cron async lifecycle state (wp-fat.4) --------------------------------
+     * POST /api/schedules/<id>/run answers 202 and the run finishes out of band.
+     * SSE (schedule_started -> schedule_run) drives the button back; a slow
+     * fallback poll means a dropped event can never leave a button stuck disabled. */
+    const SCHEDULE_POLL_MS = 2500;
+    const SCHEDULE_SETTLE_MS = 1500;
+    const inFlightScheduleIds = new Set();
+    const inFlightScheduleMeta = new Map();
+    let schedFallbackPollTimer = null;
+    window._inFlightScheduleIds = inFlightScheduleIds;
+
+    function _stopScheduleFallbackPoll() {
+      if (schedFallbackPollTimer == null) return;
+      try { clearInterval(schedFallbackPollTimer); } catch (_) {}
+      schedFallbackPollTimer = null;
+    }
+    function _scheduleFallbackPoll() {
+      if (schedFallbackPollTimer != null) return;
+      schedFallbackPollTimer = setInterval(function () {
+        if (_docHidden()) return;
+        if (inFlightScheduleIds.size === 0) { _stopScheduleFallbackPoll(); return; }
+        fetchSchedules({ fromPoll: true });
+      }, SCHEDULE_POLL_MS);
+    }
+    function _schedCardEl(sid) {
+      if (!schedList || typeof schedList.querySelector !== "function") return null;
+      try { return schedList.querySelector('.hermes-card[data-sched-id="' + String(sid) + '"]'); } catch (_) { return null; }
+    }
+    /* Paint (or clear) one card's Run Now button synchronously, so a click shows
+     * the spinner before the first await instead of after the response lands. */
+    function _applyScheduleCardRunningState(sid, running) {
+      const card = _schedCardEl(sid);
+      if (!card) return;
+      let btn = null;
+      try { btn = card.querySelector(".sched-run-btn"); } catch (_) { btn = null; }
+      if (btn) {
+        try {
+          if (running) {
+            _schedEnsureSpinnerStyles();
+            btn.disabled = true;
+            if (typeof btn.setAttribute === "function") btn.setAttribute("aria-busy", "true");
+            if (btn.classList) btn.classList.add("is-async-busy");
+            btn.innerHTML = '<span class="async-btn-spinner" aria-hidden="true"></span>Running...';
+          } else {
+            btn.disabled = false;
+            if (typeof btn.removeAttribute === "function") btn.removeAttribute("aria-busy");
+            if (btn.classList) btn.classList.remove("is-async-busy");
+            btn.innerHTML = "Run Now";
+          }
+        } catch (_) {}
+      }
+      let title = null;
+      try { title = card.querySelector(".hermes-card-title"); } catch (_) { title = null; }
+      if (!title || typeof title.querySelector !== "function") return;
+      let pill = null;
+      try { pill = title.querySelector(".sched-running-pill"); } catch (_) { pill = null; }
+      if (running && !pill && typeof title.insertAdjacentHTML === "function") {
+        try {
+          _schedEnsureSpinnerStyles();
+          title.insertAdjacentHTML("beforeend", '<span class="hermes-pill warn sched-running-pill"><span class="async-btn-spinner" aria-hidden="true"></span>Running</span>');
+        } catch (_) {}
+      } else if (!running && pill && pill.parentNode) {
+        try { pill.parentNode.removeChild(pill); } catch (_) {}
+      }
+    }
 
     function formatCronCadence(raw) {
       if (typeof raw !== "string") return "";
@@ -49651,15 +49819,58 @@ body.light .pulse-popover {
     }
     if (cancelNewSchedBtn) cancelNewSchedBtn.addEventListener("click", function () { if (schedFormCard) schedFormCard.style.display = "none"; });
 
-    async function fetchSchedules() {
+    async function fetchSchedules(opts) {
       if (!schedList) return;
+      const o = (opts && typeof opts === "object") ? opts : {};
       try {
-        const res = await fetch("/api/schedules");
-        if (!res.ok) return;
-        const data = await res.json();
+        const res = await _schedApiFetch("/api/schedules");
+        if (!res || !res.ok) {
+          // Never wipe a list the user can already read: leave the DOM alone and
+          // surface the failure instead of swallowing it. The very first silent
+          // load (empty list, nothing in flight) stays quiet unless it is a real
+          // HTTP error, which the user should see.
+          const status = res ? Number(res.status) || 0 : 0;
+          const initialSilent = !o.fromPoll && inFlightScheduleIds.size === 0 && !String(schedList.innerHTML || "");
+          if (!initialSilent || status >= 400) {
+            _schedToast((res && res.error) || "Could not load schedules", { kind: "error" });
+          }
+          return;
+        }
+        const data = (res.data && typeof res.data === "object") ? res.data : {};
         const schedules = Array.isArray(data.schedules) ? data.schedules : [];
         const presets = Array.isArray(data.presets) ? data.presets : [];
         const enabledCount = schedules.filter(function (s) { return s.enabled; }).length;
+        // Reconcile client-side "running" bookkeeping against the server's truth.
+        for (let si = 0; si < schedules.length; si++) {
+          const s = schedules[si] || {};
+          const sid = s.id;
+          if (!sid) continue;
+          if (s.running === true) {
+            inFlightScheduleIds.add(sid);
+            const meta = inFlightScheduleMeta.get(sid);
+            if (meta) {
+              if (!meta.startedAt) meta.startedAt = Date.now();
+            } else {
+              inFlightScheduleMeta.set(sid, { runId: null, name: s.name || sid, startedAt: Date.now() });
+            }
+          } else if (o.fromPoll && inFlightScheduleIds.has(sid)) {
+            const meta = inFlightScheduleMeta.get(sid) || { runId: null, name: s.name || sid, startedAt: 0 };
+            const runs = Array.isArray(s.runs) ? s.runs : [];
+            const seenRun = Boolean(meta.runId) && runs.some(function (r) { return r && r.run_id === meta.runId; });
+            const aged = meta.startedAt > 0 && (Date.now() - meta.startedAt) > SCHEDULE_SETTLE_MS;
+            if (seenRun || aged) {
+              inFlightScheduleIds.delete(sid);
+              inFlightScheduleMeta.delete(sid);
+              _applyScheduleCardRunningState(sid, false);
+              _schedStagedUpdate("cron-" + sid, {
+                stage: "complete",
+                detail: "Schedule run completed",
+                autoDismissOnComplete: true,
+              });
+            }
+          }
+        }
+        if (inFlightScheduleIds.size === 0) _stopScheduleFallbackPoll();
         if (schedCountPill) {
           schedCountPill.textContent = String(enabledCount);
           schedCountPill.style.display = enabledCount > 0 ? "inline-flex" : "none";
@@ -49696,6 +49907,10 @@ body.light .pulse-popover {
           schedList.innerHTML = '<div class="empty-state-card"><div><strong>No schedules yet.</strong> Pick a Quick Preset above or create an always-on zero-token watcher.</div><div class="empty-state-cta-row"><button class="btn-send" id="emptyNewScheduleBtn" data-empty-action="new-schedule" type="button">+ New Schedule</button></div></div>' + crosslinkHtml;
         } else {
           schedList.innerHTML = customSchedules.map(function (s) {
+            // A run this tab started, or one the server already has in flight,
+            // both render the card as busy so a re-render never re-enables it.
+            const isRunning = Boolean(s.running) || inFlightScheduleIds.has(s.id);
+            if (isRunning) _schedEnsureSpinnerStyles();
             const runs = Array.isArray(s.runs) ? s.runs.slice(0, 5) : [];
             const runsHtml = runs.length ? runs.map(function (r) {
               const cls = r.status === "skipped_zero_token" ? "ok" : (r.status === "ok" ? "ok" : "err");
@@ -49714,10 +49929,11 @@ body.light .pulse-popover {
               + (cadence ? '<span class="hermes-pill">' + esc(cadence) + '</span>' : '')
               + (s.builtin ? '<span class="hermes-pill">Built-in</span>' : '')
               + (s.has_zero_token_check ? '<span class="hermes-pill ok">Zero-Token Watcher</span>' : '')
+              + (isRunning ? '<span class="hermes-pill warn sched-running-pill"><span class="async-btn-spinner" aria-hidden="true"></span>Running</span>' : '')
               + '<span class="hermes-pill ' + (s.enabled ? "ok" : "warn") + '">' + (s.enabled ? "Enabled" : "Paused") + '</span>'
               + '</div>'
               + '<div style="display:flex;gap:6px;align-items:center">'
-              + '<button class="btn-ghost sched-run-btn" type="button" style="font-size:11.5px;padding:3px 9px">Run Now</button>'
+              + '<button class="btn-ghost sched-run-btn" type="button" style="font-size:11.5px;padding:3px 9px"' + (isRunning ? ' disabled aria-busy="true"' : '') + '>' + (isRunning ? '<span class="async-btn-spinner" aria-hidden="true"></span>Running...' : 'Run Now') + '</button>'
               + '<button class="btn-ghost sched-toggle-btn" type="button" style="font-size:11.5px;padding:3px 9px">' + (s.enabled ? "Pause" : "Enable") + '</button>'
               + (s.builtin ? '' : '<button class="btn-ghost sched-del-btn" type="button" style="font-size:11.5px;padding:3px 9px;color:var(--danger)">Delete</button>')
               + '</div></div>'
@@ -49735,48 +49951,100 @@ body.light .pulse-popover {
           schedList.querySelectorAll(".hermes-card[data-sched-id]").forEach(function (card) {
             const sid = card.dataset.schedId;
             const obj = customSchedules.find(function (x) { return x.id === sid; });
-            card.querySelector(".sched-run-btn").addEventListener("click", async function (ev) {
-              const btn = ev.currentTarget;
+            const runBtn = card.querySelector(".sched-run-btn");
+            if (runBtn) runBtn.addEventListener("click", async function () {
+              // Double-click guard: the server would answer 409, but the button
+              // must not even look responsive on the second click.
+              if (inFlightScheduleIds.has(sid)) return;
               const jobId = "cron-" + sid;
-              uxRenderStagedProgress(schedList, {
+              inFlightScheduleIds.add(sid);
+              inFlightScheduleMeta.set(sid, {
+                runId: null,
+                name: (obj && obj.name) ? obj.name : sid,
+                startedAt: Date.now(),
+              });
+              // Paint disabled + spinner synchronously, before the first await.
+              _applyScheduleCardRunningState(sid, true);
+              _schedStagedRender(schedList, {
                 jobId: jobId,
                 visible: true,
-                title: "Cron: " + (obj && obj.name ? obj.name : sid),
+                label: "Cron: " + ((obj && obj.name) ? obj.name : sid),
                 stage: "accepted",
                 detail: "Submitting run request...",
               });
-              await uxWithButtonBusy(btn, async function (signal) {
-                uxUpdateStagedJob(jobId, { stage: "running", detail: "Executing schedule..." });
-                const res = await uxApiFetchJson("/api/schedules/" + encodeURIComponent(sid) + "/run", {
+              let res;
+              try {
+                res = await _schedApiFetch("/api/schedules/" + encodeURIComponent(sid) + "/run", {
                   method: "POST",
+                });
+              } catch (err) {
+                res = { ok: false, status: 0, data: null, error: (err && err.message) || "Schedule run failed" };
+              }
+              const resData = (res && res.data && typeof res.data === "object") ? res.data : {};
+              if (res && (res.status === 409 || resData.status === "already_running")) {
+                // Somebody else owns this run: stay busy and let SSE / the poll settle it.
+                _scheduleFallbackPoll();
+                _schedToast("Schedule is already running", { kind: "warn" });
+                _schedStagedUpdate(jobId, { stage: "running", detail: "Already running in background..." });
+                _applyScheduleCardRunningState(sid, true);
+                return;
+              }
+              if (!res || !res.ok) {
+                inFlightScheduleIds.delete(sid);
+                inFlightScheduleMeta.delete(sid);
+                _applyScheduleCardRunningState(sid, false);
+                if (inFlightScheduleIds.size === 0) _stopScheduleFallbackPoll();
+                const msg = (res && res.error) || "Schedule run failed";
+                _schedStagedUpdate(jobId, { stage: "failed", detail: msg });
+                _schedToast(msg, { kind: "error" });
+                return;
+              }
+              if (res.status === 202 || resData.status === "running") {
+                const meta = inFlightScheduleMeta.get(sid)
+                  || { runId: null, name: (obj && obj.name) ? obj.name : sid, startedAt: Date.now() };
+                meta.runId = resData.run_id || null;
+                inFlightScheduleMeta.set(sid, meta);
+                _schedStagedUpdate(jobId, { stage: "running", detail: "Accepted — running in background..." });
+                _applyScheduleCardRunningState(sid, true);
+                _scheduleFallbackPoll();
+                // Deliberately NOT cleared here: schedule_run (SSE) or the
+                // fallback poll decides when the button unlocks.
+                return;
+              }
+              // Legacy synchronous 200: the run already finished.
+              inFlightScheduleIds.delete(sid);
+              inFlightScheduleMeta.delete(sid);
+              _applyScheduleCardRunningState(sid, false);
+              if (inFlightScheduleIds.size === 0) _stopScheduleFallbackPoll();
+              _schedStagedUpdate(jobId, { stage: "complete", detail: "Schedule run completed", autoDismissOnComplete: true });
+              await fetchSchedules();
+            });
+            const toggleBtn = card.querySelector(".sched-toggle-btn");
+            if (toggleBtn) toggleBtn.addEventListener("click", function () {
+              _schedWithBusy(toggleBtn, async function (signal) {
+                const res = await _schedApiFetch("/api/schedules/" + encodeURIComponent(sid), {
+                  method: "PATCH",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ enabled: !(obj && obj.enabled) }),
                   signal: signal,
                 });
-                if (!res.ok) {
-                  uxUpdateStagedJob(jobId, { stage: "failed", detail: res.error || "Schedule run failed" });
-                  return res;
-                }
-                if (res.status === 202 || (res.data && res.data.status === "accepted")) {
-                  uxUpdateStagedJob(jobId, { stage: "running", detail: "Accepted — running in background" });
-                } else {
-                  uxUpdateStagedJob(jobId, { stage: "complete", detail: "Schedule run completed", autoDismissOnComplete: true });
-                }
+                if (!res || !res.ok) return res || { ok: false, error: "Could not update schedule" };
                 await fetchSchedules();
                 return res;
-              }, { busyLabel: "Running...", toastOnError: true });
-            });
-            card.querySelector(".sched-toggle-btn").addEventListener("click", async function () {
-              await fetch("/api/schedules/" + encodeURIComponent(sid), {
-                method: "PATCH",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ enabled: !(obj && obj.enabled) }),
-              });
-              await fetchSchedules();
+              }, { busyLabel: (obj && obj.enabled) ? "Pausing..." : "Enabling...", toastOnError: true });
             });
             const delBtn = card.querySelector(".sched-del-btn");
-            if (delBtn) delBtn.addEventListener("click", async function () {
+            if (delBtn) delBtn.addEventListener("click", function () {
               if (!confirm("Delete schedule '" + (obj ? obj.name : sid) + "'?")) return;
-              await fetch("/api/schedules/" + encodeURIComponent(sid), { method: "DELETE" });
-              await fetchSchedules();
+              _schedWithBusy(delBtn, async function (signal) {
+                const res = await _schedApiFetch("/api/schedules/" + encodeURIComponent(sid), {
+                  method: "DELETE",
+                  signal: signal,
+                });
+                if (!res || !res.ok) return res || { ok: false, error: "Could not delete schedule" };
+                await fetchSchedules();
+                return res;
+              }, { busyLabel: "Deleting...", toastOnError: true });
             });
           });
         }
@@ -49801,37 +50069,82 @@ body.light .pulse-popover {
 
     const saveSchedBtn = document.getElementById("saveScheduleBtn");
     if (saveSchedBtn) {
-      saveSchedBtn.addEventListener("click", async function () {
-        if (schedErr) { schedErr.classList.remove("show"); schedErr.textContent = ""; }
-        const body = {
-          name: document.getElementById("schedName").value.trim(),
-          cron: document.getElementById("schedCron").value.trim(),
-          cwd: document.getElementById("schedCwd").value.trim(),
-          check_cmd: document.getElementById("schedCheckCmd").value.trim(),
-          trigger_on: document.getElementById("schedTriggerOn").value,
-          action_type: document.getElementById("schedActionType").value,
-          model: document.getElementById("schedModel").value,
-          prompt: document.getElementById("schedPrompt").value.trim(),
-          action_cmd: document.getElementById("schedActionCmd").value.trim(),
-          target_session_id: document.getElementById("schedTargetSession").value.trim(),
-        };
-        const res = await fetch("/api/schedules", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        });
-        const data = await res.json().catch(function () { return {}; });
-        if (!res.ok) {
-          if (schedErr) { schedErr.textContent = data.error || "Could not create schedule"; schedErr.classList.add("show"); }
-          return;
-        }
-        if (schedFormCard) schedFormCard.style.display = "none";
-        await fetchSchedules();
+      saveSchedBtn.addEventListener("click", function () {
+        // withButtonBusy locks the button for the whole POST, so a double click
+        // can never create two schedules.
+        _schedWithBusy(saveSchedBtn, async function (signal) {
+          if (schedErr) { schedErr.classList.remove("show"); schedErr.textContent = ""; }
+          const body = {
+            name: document.getElementById("schedName").value.trim(),
+            cron: document.getElementById("schedCron").value.trim(),
+            cwd: document.getElementById("schedCwd").value.trim(),
+            check_cmd: document.getElementById("schedCheckCmd").value.trim(),
+            trigger_on: document.getElementById("schedTriggerOn").value,
+            action_type: document.getElementById("schedActionType").value,
+            model: document.getElementById("schedModel").value,
+            prompt: document.getElementById("schedPrompt").value.trim(),
+            action_cmd: document.getElementById("schedActionCmd").value.trim(),
+            target_session_id: document.getElementById("schedTargetSession").value.trim(),
+          };
+          const res = await _schedApiFetch("/api/schedules", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+            signal: signal,
+          });
+          if (!res || !res.ok) {
+            const data = (res && res.data && typeof res.data === "object") ? res.data : {};
+            const msg = (res && res.error) || data.error || "Could not create schedule";
+            if (schedErr) { schedErr.textContent = msg; schedErr.classList.add("show"); }
+            return res || { ok: false, error: msg };
+          }
+          if (schedFormCard) schedFormCard.style.display = "none";
+          await fetchSchedules();
+          return res;
+        }, { busyLabel: "Saving...", toastOnError: true });
       });
     }
     const refreshSchedBtn = document.getElementById("refreshSchedulesBtn");
-    if (refreshSchedBtn) refreshSchedBtn.addEventListener("click", fetchSchedules);
+    if (refreshSchedBtn) refreshSchedBtn.addEventListener("click", function () { fetchSchedules(); });
     window._fetchSchedules = fetchSchedules;
+
+    /* SSE lifecycle for cron runs (wp-fat.4): the server tells us when a run
+     * starts and when it ends, so the button unlocks on the event instead of
+     * waiting out the fallback poll. */
+    window._onScheduleStarted = function (data) {
+      try {
+        const sid = data && data.schedule_id;
+        if (!sid) return;
+        inFlightScheduleIds.add(sid);
+        const prev = inFlightScheduleMeta.get(sid) || {};
+        inFlightScheduleMeta.set(sid, {
+          runId: (data && data.run_id) || prev.runId || null,
+          name: (data && data.name) || prev.name || sid,
+          startedAt: prev.startedAt || Date.now(),
+        });
+        _applyScheduleCardRunningState(sid, true);
+        _schedStagedUpdate("cron-" + sid, { stage: "running", detail: "Running schedule..." });
+        _scheduleFallbackPoll();
+      } catch (_) {}
+    };
+    window._onScheduleRun = function (data) {
+      try {
+        const sid = data && data.schedule_id;
+        if (!sid) return;
+        inFlightScheduleIds.delete(sid);
+        inFlightScheduleMeta.delete(sid);
+        if (inFlightScheduleIds.size === 0) _stopScheduleFallbackPoll();
+        _applyScheduleCardRunningState(sid, false);
+        const run = (data && data.run) || {};
+        const failed = Boolean(data && data.status === "error") || run.status === "error";
+        _schedStagedUpdate("cron-" + sid, {
+          stage: failed ? "failed" : "complete",
+          detail: run.summary || (failed ? "Schedule run failed" : "Schedule run completed"),
+          autoDismissOnComplete: !failed,
+        });
+        fetchSchedules();
+      } catch (_) {}
+    };
 
     /* --- 2b. Safe Janitor (wp-63t): status card, dry-run/live controls, config --- */
     const janitorEnabledPill = document.getElementById("janitorEnabledPill");
@@ -49853,6 +50166,79 @@ body.light .pulse-popover {
     const janitorCronHint = document.getElementById("janitorCronHint");
     let janitorEnabled = false;
 
+    /* --- Safe Janitor async lifecycle (wp-fat.4) ------------------------------
+     * POST /api/janitor/run answers 202 and the tick finishes out of band, so
+     * both run buttons stay disabled with an inline spinner until the server
+     * reports the end (SSE janitor_started / janitor_run, or the fallback poll).
+     * A 404 / network outage must still win: janitorControlsUnavailable keeps
+     * the buttons disabled when syncJanitorRunningUi() runs after recovery. */
+    const JANITOR_POLL_MS = 2500;
+    const JANITOR_SETTLE_MS = 1500;
+    const JANITOR_JOB_ID = "janitor-run";
+    const JANITOR_DRY_LABEL = "Dry Run (Preview)";
+    const JANITOR_LIVE_LABEL = "Run Live Now";
+    let janitorRunInFlight = false;
+    let janitorActiveRunId = null;
+    let janitorActiveMode = "dry"; // "dry" | "live"
+    let janitorRunStartedAt = 0;
+    let janitorFallbackPollTimer = null;
+    let janitorControlsUnavailable = false;
+
+    function _stopJanitorFallbackPoll() {
+      if (janitorFallbackPollTimer == null) return;
+      try { clearInterval(janitorFallbackPollTimer); } catch (_) {}
+      janitorFallbackPollTimer = null;
+    }
+    function _startJanitorFallbackPoll() {
+      if (janitorFallbackPollTimer != null) return;
+      janitorFallbackPollTimer = setInterval(function () {
+        if (_docHidden()) return;
+        if (!janitorRunInFlight) { _stopJanitorFallbackPoll(); return; }
+        fetchJanitorStatus({ fromPoll: true });
+      }, JANITOR_POLL_MS);
+    }
+    function syncJanitorRunningUi() {
+      const dryBtn = janitorDryRunBtn;
+      const liveBtn = janitorRunNowBtn;
+      if (janitorRunInFlight) {
+        _schedEnsureSpinnerStyles();
+        if (dryBtn) dryBtn.disabled = true;
+        if (liveBtn) liveBtn.disabled = true;
+        const active = (janitorActiveMode === "live") ? liveBtn : dryBtn;
+        const other = (janitorActiveMode === "live") ? dryBtn : liveBtn;
+        if (active) {
+          try {
+            if (typeof active.setAttribute === "function") active.setAttribute("aria-busy", "true");
+            if (active.classList) active.classList.add("is-async-busy");
+            active.innerHTML = '<span class="async-btn-spinner" aria-hidden="true"></span>'
+              + (janitorActiveMode === "live" ? "Cleaning..." : "Scanning...");
+          } catch (_) {}
+        }
+        // The idle button keeps its label but stays disabled for the whole tick.
+        if (other) {
+          try { other.textContent = (janitorActiveMode === "live") ? JANITOR_DRY_LABEL : JANITOR_LIVE_LABEL; } catch (_) {}
+        }
+        return;
+      }
+      if (janitorControlsUnavailable) return;
+      if (dryBtn) {
+        try {
+          if (typeof dryBtn.removeAttribute === "function") dryBtn.removeAttribute("aria-busy");
+          if (dryBtn.classList) dryBtn.classList.remove("is-async-busy");
+          dryBtn.textContent = JANITOR_DRY_LABEL;
+          dryBtn.disabled = false;
+        } catch (_) {}
+      }
+      if (liveBtn) {
+        try {
+          if (typeof liveBtn.removeAttribute === "function") liveBtn.removeAttribute("aria-busy");
+          if (liveBtn.classList) liveBtn.classList.remove("is-async-busy");
+          liveBtn.textContent = JANITOR_LIVE_LABEL;
+          liveBtn.disabled = false;
+        } catch (_) {}
+      }
+    }
+
     function janitorShowError(msg) {
       if (!janitorErrorBox) return;
       if (msg) {
@@ -49867,10 +50253,14 @@ body.light .pulse-popover {
       return (data && typeof data.error === "string" && data.error) ? data.error : fallback;
     }
     function setJanitorControlsDisabled(disabled) {
+      janitorControlsUnavailable = !!disabled;
       const btns = [janitorDryRunBtn, janitorRunNowBtn, janitorToggleBtn, janitorSaveConfigBtn];
       for (let i = 0; i < btns.length; i++) if (btns[i]) btns[i].disabled = !!disabled;
       const fields = [janitorCronInput, janitorMinIdleInput, janitorMinBeadDaysInput, janitorMaxItemsInput, janitorDryRunDefaultChk, janitorPruneWorktreesChk];
       for (let i = 0; i < fields.length; i++) if (fields[i]) fields[i].disabled = !!disabled;
+      // A status refresh must not re-enable the run buttons while a tick is
+      // still in flight: hand the pair back to the running-state painter.
+      if (!disabled && janitorRunInFlight) syncJanitorRunningUi();
     }
     function renderJanitorStatusError(statusCode, detail) {
       const detailTxt = detail ? String(detail) : "";
@@ -50028,126 +50418,163 @@ body.light .pulse-popover {
       janitorPreviewBox.style.display = 'block';
     }
 
-    async function fetchJanitorStatus() {
+    async function fetchJanitorStatus(opts) {
+      const o = (opts && typeof opts === "object") ? opts : {};
       try {
-        const res = await fetch("/api/janitor/status?limit=10");
-        if (!res.ok) {
-          const errData = await res.json().catch(function () { return {}; });
-          renderJanitorStatusError(res.status, errData && errData.error ? errData.error : ("HTTP " + res.status));
+        const res = await _schedApiFetch("/api/janitor/status?limit=10");
+        if (!res || !res.ok) {
+          const status = res ? Number(res.status) || 0 : 0;
+          const errData = (res && res.data && typeof res.data === "object") ? res.data : {};
+          renderJanitorStatusError(status, errData && errData.error ? errData.error : ("HTTP " + status));
           return;
         }
-        const data = await res.json().catch(function () { return {}; });
+        const data = (res.data && typeof res.data === "object") ? res.data : {};
         janitorShowError("");
         setJanitorControlsDisabled(false);
         renderJanitorStatus(data);
+        // The server is the source of truth for "is a tick running": adopt its
+        // state, and let a poll retire our own in-flight flag once the run is
+        // gone (matched by run_id, or aged out so a lost event cannot stick).
+        if (data.running === true) {
+          janitorRunInFlight = true;
+          if (data.active_run_id) janitorActiveRunId = data.active_run_id;
+          _startJanitorFallbackPoll();
+        } else if (janitorRunInFlight && o.fromPoll) {
+          const last = data.last_run || null;
+          const matched = Boolean(last && janitorActiveRunId && last.run_id === janitorActiveRunId);
+          const aged = janitorRunStartedAt > 0 && (Date.now() - janitorRunStartedAt) > JANITOR_SETTLE_MS;
+          if (matched || aged) {
+            janitorRunInFlight = false;
+            janitorActiveRunId = null;
+            _stopJanitorFallbackPoll();
+            const failed = Boolean(
+              last && (last.ok === false || last.error || last.status === "error" || last.status === "safety_build_failed")
+            );
+            _schedStagedUpdate(JANITOR_JOB_ID, {
+              stage: failed ? "failed" : "complete",
+              detail: (failed && last && last.error) ? String(last.error) : (failed ? "Safe Janitor pass failed" : "Safe Janitor pass complete"),
+              autoDismissOnComplete: !failed,
+            });
+          }
+        }
+        syncJanitorRunningUi();
       } catch (err) {
         renderJanitorStatusError(0, err && err.message ? err.message : "Network error");
       }
     }
 
+    /* One entry point for both run buttons: it owns the in-flight flag, the
+     * spinner paint and every branch of the 202 / 409 / sync-200 lifecycle, so
+     * dry and live can never drift apart. */
+    async function _janitorStartRun(isLive) {
+      if (janitorRunInFlight) return; // double-click guard
+      janitorRunInFlight = true;
+      janitorActiveMode = isLive ? "live" : "dry";
+      janitorActiveRunId = null;
+      janitorRunStartedAt = Date.now();
+      // Paint disabled + spinner synchronously, before the first await.
+      syncJanitorRunningUi();
+      const jCard = _schedStagedHost(document.getElementById("janitorCard"));
+      _schedStagedRender(jCard, {
+        jobId: JANITOR_JOB_ID,
+        visible: true,
+        label: isLive ? "Safe Janitor (Live Cleanup)" : "Safe Janitor (Dry Run)",
+        stage: "accepted",
+        detail: isLive ? "Queueing cleanup pass..." : "Queueing dry run...",
+      });
+      const runBody = isLive ? { dry_run: false } : { dry_run: true };
+      let res;
+      try {
+        res = await _schedApiFetch("/api/janitor/run", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(runBody),
+        });
+      } catch (err) {
+        res = { ok: false, status: 0, data: null, error: (err && err.message) || "Janitor run failed" };
+      }
+      const data = (res && res.data && typeof res.data === "object") ? res.data : {};
+      if (res && (res.status === 409 || data.status === "already_running")) {
+        // A tick — ours or the cron's — already holds the lock: stay busy and
+        // let SSE / the fallback poll settle it.
+        syncJanitorRunningUi();
+        _startJanitorFallbackPoll();
+        _schedToast("Safe Janitor is already running", { kind: "warn" });
+        _schedStagedUpdate(JANITOR_JOB_ID, { stage: "running", detail: "Already running in background..." });
+        return;
+      }
+      if (!res || !res.ok) {
+        janitorRunInFlight = false;
+        janitorActiveRunId = null;
+        syncJanitorRunningUi();
+        const msg = (res && res.error) || janitorErrMsg(data, isLive ? "Janitor run failed" : "Janitor dry run failed");
+        janitorShowError(msg);
+        _schedToast(msg, { kind: "error" });
+        _schedStagedUpdate(JANITOR_JOB_ID, { stage: "failed", detail: msg });
+        return;
+      }
+      janitorShowError("");
+      if (res.status === 202 || data.status === "running") {
+        janitorActiveRunId = data.run_id || null;
+        _schedStagedUpdate(JANITOR_JOB_ID, {
+          stage: "running",
+          detail: isLive ? "Running live cleanup in background..." : "Scanning workspace hygiene in background...",
+        });
+        syncJanitorRunningUi();
+        _startJanitorFallbackPoll();
+        // Deliberately NOT cleared here: janitor_run (SSE) or the fallback poll
+        // decides when the buttons unlock.
+        return;
+      }
+      // Legacy synchronous 200: the tick already finished.
+      janitorRunInFlight = false;
+      janitorActiveRunId = null;
+      syncJanitorRunningUi();
+      renderJanitorRunResult(data);
+      _schedStagedUpdate(JANITOR_JOB_ID, { stage: "complete", detail: "Complete", autoDismissOnComplete: true });
+      await fetchJanitorStatus();
+      await fetchSchedules();
+    }
+
     if (janitorDryRunBtn) {
       janitorDryRunBtn.addEventListener("click", async function () {
-        const jCard = document.getElementById("janitorCard") || uxStagedHostForView();
-        uxRenderStagedProgress(jCard, {
-          jobId: "janitor-dry-run",
-          visible: true,
-          title: "Safe Janitor (Dry Run)",
-          stage: "accepted",
-          detail: "Queueing dry run...",
-        });
-        await uxWithButtonBusy(janitorDryRunBtn, async function (signal) {
-          uxUpdateStagedJob("janitor-dry-run", { stage: "running", detail: "Scanning workspace hygiene..." });
-          const res = await uxApiFetchJson("/api/janitor/run", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ dry_run: true }),
-            signal: signal,
-          });
-          const data = (res.data && typeof res.data === "object") ? res.data : {};
-          if (!res.ok) {
-            const msg = res.error || janitorErrMsg(data, "Janitor dry run failed");
-            janitorShowError(msg);
-            uxUpdateStagedJob("janitor-dry-run", { stage: "failed", detail: msg });
-            return { ok: false, error: msg };
-          }
-          janitorShowError("");
-          renderJanitorRunResult(data);
-          uxUpdateStagedJob("janitor-dry-run", {
-            stage: res.status === 202 ? "running" : "complete",
-            detail: res.status === 202 ? "Running in background..." : "Dry run complete",
-            autoDismissOnComplete: true,
-          });
-          await fetchJanitorStatus();
-          await fetchSchedules();
-          return res;
-        }, { busyLabel: "Scanning...", toastOnError: true });
+        await _janitorStartRun(false);
       });
     }
 
     if (janitorRunNowBtn) {
       janitorRunNowBtn.addEventListener("click", async function () {
         if (!confirm("Run the Safe Janitor now? This performs a live cleanup pass using the current settings.")) return;
-        const jCard = document.getElementById("janitorCard") || uxStagedHostForView();
-        uxRenderStagedProgress(jCard, {
-          jobId: "janitor-live-run",
-          visible: true,
-          title: "Safe Janitor (Live Cleanup)",
-          stage: "accepted",
-          detail: "Queueing cleanup pass...",
-        });
-        await uxWithButtonBusy(janitorRunNowBtn, async function (signal) {
-          uxUpdateStagedJob("janitor-live-run", { stage: "running", detail: "Running live cleanup pass..." });
-          const res = await uxApiFetchJson("/api/janitor/run", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ dry_run: false }),
-            signal: signal,
-          });
-          const data = (res.data && typeof res.data === "object") ? res.data : {};
-          if (!res.ok) {
-            const msg = res.error || janitorErrMsg(data, "Janitor run failed");
-            janitorShowError(msg);
-            uxUpdateStagedJob("janitor-live-run", { stage: "failed", detail: msg });
-            return { ok: false, error: msg };
-          }
-          janitorShowError("");
-          renderJanitorRunResult(data);
-          uxUpdateStagedJob("janitor-live-run", {
-            stage: res.status === 202 ? "running" : "complete",
-            detail: res.status === 202 ? "Running in background..." : "Live cleanup complete",
-            autoDismissOnComplete: true,
-          });
-          await fetchJanitorStatus();
-          await fetchSchedules();
-          return res;
-        }, { busyLabel: "Cleaning...", toastOnError: true });
+        await _janitorStartRun(true);
       });
     }
 
     if (janitorToggleBtn) {
-      janitorToggleBtn.addEventListener("click", async function () {
-        janitorToggleBtn.disabled = true;
-        try {
-          const res = await fetch("/api/janitor/config", {
+      janitorToggleBtn.addEventListener("click", function () {
+        // withButtonBusy locks the button for the whole PATCH, so a double click
+        // can never fire two config writes.
+        _schedWithBusy(janitorToggleBtn, async function (signal) {
+          const res = await _schedApiFetch("/api/janitor/config", {
             method: "PATCH",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ enabled: !janitorEnabled }),
+            signal: signal,
           });
-          const data = await res.json().catch(function () { return {}; });
-          if (!res.ok) janitorShowError(janitorErrMsg(data, "Could not change the janitor schedule state"));
-          else janitorShowError("");
+          const data = (res && res.data && typeof res.data === "object") ? res.data : {};
+          if (!res || !res.ok) {
+            janitorShowError(janitorErrMsg(data, "Could not change the janitor schedule state"));
+            return res || { ok: false, error: "Janitor toggle request failed" };
+          }
+          janitorShowError("");
           await fetchJanitorStatus();
           await fetchSchedules();
-        } catch (_) {
-          janitorShowError("Janitor toggle request failed");
-        } finally {
-          janitorToggleBtn.disabled = false;
-        }
+          return res;
+        }, { busyLabel: janitorEnabled ? "Pausing..." : "Enabling...", toastOnError: true });
       });
     }
 
     if (janitorSaveConfigBtn) {
-      janitorSaveConfigBtn.addEventListener("click", async function () {
+      janitorSaveConfigBtn.addEventListener("click", function () {
         janitorShowError("");
         const body = {};
         const cronVal = janitorCronInput ? janitorCronInput.value.trim() : "";
@@ -50160,26 +50587,59 @@ body.light .pulse-popover {
         if (maxVal !== "" && isFinite(Number(maxVal))) body.max_items_per_tick = Number(maxVal);
         if (janitorDryRunDefaultChk) body.dry_run_default = !!janitorDryRunDefaultChk.checked;
         if (janitorPruneWorktreesChk) body.prune_merged_worktrees = !!janitorPruneWorktreesChk.checked;
-        janitorSaveConfigBtn.disabled = true;
-        try {
-          const res = await fetch("/api/janitor/config", {
+        _schedWithBusy(janitorSaveConfigBtn, async function (signal) {
+          const res = await _schedApiFetch("/api/janitor/config", {
             method: "PATCH",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(body),
+            signal: signal,
           });
-          const data = await res.json().catch(function () { return {}; });
-          if (!res.ok) janitorShowError(janitorErrMsg(data, "Could not save janitor settings"));
-          else {
-            await fetchJanitorStatus();
-            await fetchSchedules();
+          const data = (res && res.data && typeof res.data === "object") ? res.data : {};
+          if (!res || !res.ok) {
+            janitorShowError(janitorErrMsg(data, "Could not save janitor settings"));
+            return res || { ok: false, error: "Janitor save request failed" };
           }
-        } catch (_) {
-          janitorShowError("Janitor save request failed");
-        } finally {
-          janitorSaveConfigBtn.disabled = false;
-        }
+          await fetchJanitorStatus();
+          await fetchSchedules();
+          return res;
+        }, { busyLabel: "Saving...", toastOnError: true });
       });
     }
+
+    /* SSE lifecycle for Safe Janitor ticks (wp-fat.4): janitor_started locks the
+     * pair, janitor_run unlocks them and repaints the preview box. */
+    window._onJanitorStarted = function (data) {
+      try {
+        janitorRunInFlight = true;
+        janitorActiveRunId = (data && data.run_id) || janitorActiveRunId;
+        janitorActiveMode = (data && data.dry_run === false) ? "live" : "dry";
+        janitorRunStartedAt = Date.now();
+        syncJanitorRunningUi();
+        _startJanitorFallbackPoll();
+        _schedStagedUpdate(JANITOR_JOB_ID, { stage: "running", detail: "Running Safe Janitor pass..." });
+      } catch (_) {}
+    };
+    window._onJanitorRun = function (data) {
+      try {
+        janitorRunInFlight = false;
+        janitorActiveRunId = null;
+        _stopJanitorFallbackPoll();
+        syncJanitorRunningUi();
+        if (data && ((data.summary && typeof data.summary === "object") || Array.isArray(data.actions))) {
+          renderJanitorRunResult(data);
+        }
+        const failed = Boolean(
+          data && (data.ok === false || data.status === "error" || data.status === "safety_build_failed")
+        );
+        _schedStagedUpdate(JANITOR_JOB_ID, {
+          stage: failed ? "failed" : "complete",
+          detail: (data && data.error) ? String(data.error) : (failed ? "Safe Janitor pass failed" : "Safe Janitor pass complete"),
+          autoDismissOnComplete: !failed,
+        });
+        fetchJanitorStatus();
+        fetchSchedules();
+      } catch (_) {}
+    };
 
     fetchJanitorStatus();
     if (refreshSchedBtn) refreshSchedBtn.addEventListener("click", function () { fetchJanitorStatus(); });

@@ -485,7 +485,7 @@ class WolfedenHttpIntegrationTests(unittest.TestCase):
                 self.assertEqual(code, 201)
                 sid = created["schedule"]["id"]
 
-                code, run_res = self._req(base, "POST", f"/api/schedules/{sid}/run", {})
+                code, run_res = self._req(base, "POST", f"/api/schedules/{sid}/run?sync=1", {})
                 self.assertEqual(code, 200)
                 self.assertEqual(run_res["run"]["status"], "skipped_zero_token")
 
