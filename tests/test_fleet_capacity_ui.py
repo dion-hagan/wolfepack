@@ -220,7 +220,6 @@ SIM_RICH = {
         "days_to_reset": 3.9,
         "projected_clear_quota_delta_pct": 0.3,
         "projected_horizon_quota_delta_pct": 0.31,
-        "off_peak": False,
         "has_quota_cap": True,
     },
     "warnings": [
@@ -230,7 +229,7 @@ SIM_RICH = {
     "bottlenecks": [],
     "recommended_settings": {
         "basalt_cap": 4, "beta_count": 3, "allow_openrouter_spillover": True,
-        "spillover_model": "qwen4", "off_peak": False,
+        "spillover_model": "qwen4",
         "rationale": "Keep Basalt at the safe 4-slot cap and let overflow ride spillover.",
     },
     "summary": "Clearing 12 bead(s) with 3 Beta(s) and 6 effective Pup(s) takes ~1.41 h.",
@@ -245,7 +244,6 @@ QUOTE_RICH = {
     "target_project": "proj_alpha",
     "pack_id": "neon",
     "priority": 2,
-    "off_peak_eligible": True,
     "recommended_action": "dispatch",
     "rationale": "Dispatch now: 12 bead(s) with ~6 Pup(s) fits current capacity.",
     "projected_eta_hours": 1.41,
@@ -269,7 +267,6 @@ POLICY_RICH = {
         "target_beta_cap": 3,
         "max_total_seats": 15,
         "max_pups_per_beta": 2,
-        "off_peak_discount_factor": 0.85,
         "tight_headroom_ratio": 1.15,
     },
 }
@@ -454,11 +451,12 @@ const fs = require("fs");
 const simForm = {
   beta_count: 3, total_pups: 6, basalt_cap: 4,
   allow_openrouter_spillover: true, spillover_model: "qwen4",
-  off_peak: false, bead_count: 12, pack_id: "neon", project_id: "proj_alpha",
+  bead_count: 12, pack_id: "neon", project_id: "proj_alpha",
   basalt_online: true, avg_hours_per_bead: 0.65, horizon_hours: 24,
   work_size: "epic",               // unknown key, must be dropped
   priority: 2,                     // unknown key, must be dropped
   est_pups: 9,                     // unknown key, must be dropped
+  off_peak: true,                  // deprecated key, must be dropped
   toString: "hostile",
 };
 const simPayload = buildFleetSimulatePayload(simForm);
@@ -467,6 +465,7 @@ assert.ok(!("target_epics" in simPayload), "custom mode must not send target_epi
 assert.ok(!("work_size" in simPayload));
 assert.ok(!("priority" in simPayload));
 assert.ok(!("est_pups" in simPayload));
+assert.ok(!("off_peak" in simPayload), "deprecated off_peak must not be emitted");
 
 const epicForm = Object.assign({}, simForm, {
   target_epic_id: "epic-1", bead_count: 999,
@@ -477,12 +476,14 @@ assert.ok(!("bead_count" in epicPayload), "epic mode must not send bead_count");
 
 const quoteForm = {
   work_size: "EPIC", bead_count: 12, est_pups: 6, priority: 2,
-  off_peak_eligible: true, target_project: "proj_alpha", pack_id: "neon",
+  target_project: "proj_alpha", pack_id: "neon",
+  off_peak_eligible: true,
   junk_key: "dropped",
 };
 const quotePayload = buildFleetQuotePayload(quoteForm);
 assert.strictEqual(quotePayload.work_size, "epic");
 assert.ok(!("junk_key" in quotePayload));
+assert.ok(!("off_peak_eligible" in quotePayload), "deprecated off_peak_eligible must not be emitted");
 // invalid work size falls back to "task"
 assert.strictEqual(buildFleetQuotePayload({work_size: "bogus"}).work_size, "task");
 assert.strictEqual(buildFleetQuotePayload({}).work_size, "task");
@@ -600,17 +601,23 @@ class TestFleetUiStaticAndSyntax(unittest.TestCase):
         for cid in (
             "fleetWhatIfCloseBtn", "fleetWhatIfReadOnlyBanner", "fleetSimPack",
             "fleetSimBetas", "fleetSimTotalPups", "fleetSimBasaltCap",
-            "fleetSimSpilloverToggle", "fleetSimSpilloverModel", "fleetSimOffPeak",
+            "fleetSimSpilloverToggle", "fleetSimSpilloverModel",
             "fleetSimEpicSelect", "fleetSimBeadCount", "fleetSimSpilloverBadge",
             "fleetSimBasaltWarn", "fleetWhatIfPass1Results",
         ):
             self.assertIn('id="%s"' % cid, html, "missing drawer id: %s" % cid)
         # Every Pass 2 control id exists.
         for cid in (
-            "fleetQuoteWorkSize", "fleetQuotePriority", "fleetQuoteOffPeakEligible",
+            "fleetQuoteWorkSize", "fleetQuotePriority",
             "fleetQuoteRefreshBtn", "fleetWhatIfPass2Results",
         ):
             self.assertIn('id="%s"' % cid, html, "missing pass-2 id: %s" % cid)
+        # Synthetic off-peak controls, CSS, and labels must stay removed.
+        for removed in (
+            "fleetSimOffPeak", "fleetQuoteOffPeakEligible",
+            "Schedule Off-Peak", "act-off-peak",
+        ):
+            self.assertNotIn(removed, html, "synthetic off-peak artifact remained: %s" % removed)
         # The read-only preview badge names the confirm phase and its read-only promise.
         banner = html[html.index('id="fleetWhatIfReadOnlyBanner"'):]
         banner = banner[:banner.index("</div>")]
@@ -735,7 +742,7 @@ class TestFleetUiPureHelpersAndRenderers(unittest.TestCase):
         sim_payload = {
             "beta_count": 3, "total_pups": 6, "basalt_cap": 4,
             "allow_openrouter_spillover": True, "spillover_model": "qwen4",
-            "off_peak": False, "bead_count": 12,
+            "bead_count": 12,
             "pack_id": "neon", "project_id": "proj_alpha",
             "basalt_online": True, "avg_hours_per_bead": 0.65, "horizon_hours": 24,
         }
@@ -743,7 +750,7 @@ class TestFleetUiPureHelpersAndRenderers(unittest.TestCase):
         epic_payload.pop("bead_count")
         quote_payload = {
             "work_size": "epic", "bead_count": 12, "est_pups": 6,
-            "priority": 2, "off_peak_eligible": True,
+            "priority": 2,
             "target_project": "proj_alpha", "pack_id": "neon",
         }
         for payload in (sim_payload, epic_payload):
@@ -1026,15 +1033,26 @@ assert.ok(html.includes("basalt_pup_cap"), html);
 assert.ok(html.includes("spillover_chain"), html);
 assert.ok(html.includes("qwen4 → deepseek → glm"), html);
 
-// action pill variants
-for (const [action, label] of [
-  ["dispatch", "Dispatch Now"], ["off_peak", "Schedule Off-Peak"], ["queue", "Queue"],
+// action pill variants (telemetry-backed; no synthetic off-peak)
+for (const variant of [
+  {recommended_action: "dispatch", label: "Dispatch Now", cls: "act-dispatch"},
+  {recommended_action: "queue", queue_strategy: "quota_reset",
+   recommended_action_label: "Queue Until Quota Reset (~3.2d)",
+   label: "Queue Until Quota Reset (~3.2d)", cls: "act-queue"},
+  {recommended_action: "queue", queue_strategy: "local_basalt",
+   recommended_action_label: "Local-Basalt Queue",
+   label: "Local-Basalt Queue", cls: "act-local-queue"},
 ]) {
   const q = JSON.parse(JSON.stringify(RICH_QUOTE));
-  q.recommended_action = action;
+  q.recommended_action = variant.recommended_action;
+  if (variant.queue_strategy) q.queue_strategy = variant.queue_strategy;
+  if (variant.recommended_action_label) q.recommended_action_label = variant.recommended_action_label;
   html = renderWhatIfPass2Html(q, RICH_POLICY, RICH_SIM);
-  assert.ok(html.includes(label), action);
+  assert.ok(html.includes(variant.label), variant.label);
+  assert.ok(html.includes(variant.cls), variant.cls);
 }
+assert.ok(!html.includes("Schedule Off-Peak"), "no Schedule Off-Peak label");
+assert.ok(!html.includes("act-off-peak"), "no act-off-peak class");
 // guardrails render
 assert.ok(html.includes("basalt_spillover_active"), html);
 
@@ -1621,7 +1639,6 @@ const ctrl = createFleetWhatIfController({
   assert.strictEqual(st.form.basalt_cap, rec.basalt_cap);
   assert.strictEqual(st.form.beta_count, rec.beta_count);
   assert.strictEqual(st.form.spillover_model, rec.spillover_model);
-  assert.strictEqual(st.form.off_peak, rec.off_peak);
   for (const c of calls) {
     assert.ok(c.method === "GET" || c.method === "POST", "read-only violation: " + c.method);
     assert.ok(!c.url.includes("/api/fleet/policy") || c.method === "GET",
@@ -1794,23 +1811,22 @@ class TestFleetPlannerEndToEndDemoModeContract(unittest.TestCase):
         ui_scenarios = [
             {"beta_count": 3, "total_pups": 6, "basalt_cap": 4,
              "allow_openrouter_spillover": True, "spillover_model": "qwen4",
-             "off_peak": False, "bead_count": 8, "pack_id": "neon",
+             "bead_count": 8, "pack_id": "neon",
              "project_id": "proj_alpha", "basalt_online": True,
              "avg_hours_per_bead": 0.65, "horizon_hours": 24},
             {"beta_count": 3, "total_pups": 6, "basalt_cap": 4,
              "allow_openrouter_spillover": True, "spillover_model": "qwen4",
-             "off_peak": True, "target_epics": ["epic-1"],
+             "target_epics": ["epic-1"],
              "pack_id": "neon", "project_id": "proj_alpha", "basalt_online": True},
             {"beta_count": 0, "total_pups": 0, "basalt_cap": 4,
              "allow_openrouter_spillover": False, "spillover_model": "glm",
-             "off_peak": False, "bead_count": 0},
+             "bead_count": 0},
         ]
         ui_quotes = [
             {"work_size": "epic", "bead_count": 8, "est_pups": 6, "priority": 2,
-             "off_peak_eligible": True, "target_project": "proj_alpha",
+             "target_project": "proj_alpha",
              "pack_id": "neon"},
-            {"work_size": "initiative", "est_pups": 9, "priority": 0,
-             "off_peak_eligible": False},
+            {"work_size": "initiative", "est_pups": 9, "priority": 0},
         ]
         for scen in ui_scenarios:
             self.assertFalse(set(scen) - fp._SCENARIO_KEYS,
@@ -1826,7 +1842,7 @@ class TestFleetPlannerEndToEndDemoModeContract(unittest.TestCase):
             res = svc.quote(json.loads(json.dumps(req)))
             self.assertIs(res["ok"], True, "quote failed: %r" % req)
             self.assertIs(res["read_only"], True)
-            self.assertIn(res["recommended_action"], ("dispatch", "off_peak", "queue"))
+            self.assertIn(res["recommended_action"], ("dispatch", "queue"))
 
         # Sim + quote results from the service render as valid HTML in every pane.
         sim = svc.simulate(json.loads(json.dumps(ui_scenarios[0])))
@@ -1843,7 +1859,7 @@ class TestFleetPlannerEndToEndDemoModeContract(unittest.TestCase):
             "ok": True, "read_only": True,
             **{k: quote[k] for k in (
                 "work_size", "bead_count", "est_pups", "target_project", "pack_id",
-                "priority", "off_peak_eligible", "recommended_action", "rationale",
+                "priority", "recommended_action", "rationale",
                 "projected_eta_hours", "projected_cost_usd",
                 "projected_quota_delta_pct", "worker_split", "guardrails_triggered",
             )},

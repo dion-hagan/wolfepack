@@ -349,7 +349,17 @@
       category: "Spend, Quotas & Safety",
       short_def: "At your current burn rate, how many days until you hit 100% of plan quota compared to when the quota window resets. If Days to 100% > Days to Reset, you're on a safe pace.",
       where_seen: "Usage -> Fleet Runway & Pace summary.",
-      see_also: ["burn-rate", "pack-failover"]
+      see_also: ["burn-rate", "pack-failover", "fleet-quote-actions"]
+    },
+    {
+      slug: "fleet-quote-actions",
+      term: "Fleet Quote Actions",
+      aliases: ["Dispatch Now", "Queue Until Quota Reset", "Local-Basalt Queue"],
+      category: "Spend, Quotas & Safety",
+      short_def: "The three real, telemetry-backed recommendations emitted by the Fleet What-If Playground and /api/fleet/quote: Dispatch Now when quota and seat capacity are healthy; Queue Until Quota Reset (citing live days_to_reset) when quota pace is overshooting, exhausted, or tight for large work (epic/initiative); and Local-Basalt Queue when local GPU slots or queue-first Builder caps are full without cloud spillover.",
+      where_seen: "Usage & Tasks -> What-If Fleet Playground (Pass 2 · Quote Preview), Dispatch Cards, and /api/fleet/quote.",
+      why_matters: "Every recommendation reflects live burn rate, days_to_reset, and local 2B/2R GPU occupancy with zero synthetic off-peak discounts.",
+      see_also: ["runway", "slot-cap", "spillover"]
     },
     {
       slug: "pack-failover",

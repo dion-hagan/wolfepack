@@ -2168,6 +2168,7 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
               <tr><td>Unsafe Override Cap</td><td><code>MAX_UNSAFE_BASALT_PUP_CAP</code></td><td><code>12</code></td><td>Requires <code>allow_unsafe_basalt_cap</code></td><td>Allows experimental bursts &gt;4 slots with explicit warning opt-in.</td></tr>
               <tr><td>Builder / Reviewer Split</td><td>Fleet Policy</td><td><code>2 / 2</code></td><td>Combined &le; 4</td><td>Eliminates GPU/KV contention between code writers and reviewers.</td></tr>
               <tr><td>Spillover Chain</td><td><code>DEFAULT_SPILLOVER_CHAIN</code></td><td><code>qwen4 &rarr; deepseek &rarr; glm</code></td><td>OpenRouter slugs</td><td>Order of low-cost cloud APIs catching overflow above Slot Cap.</td></tr>
+              <tr><td>Fleet Quote Actions</td><td>Pass 2 &middot; <code>/api/fleet/quote</code></td><td><code>Dispatch Now</code></td><td><code>Dispatch Now | Queue Until Quota Reset | Local-Basalt Queue</code></td><td>Live telemetry-backed dispatch guidance using <code>days_to_reset</code> and 2B/2R Basalt capacity (no synthetic off-peak discount).</td></tr>
               <tr><td>Low-Spend Mode</td><td>Settings &rarr; <code>low_spend_mode</code></td><td>Auto + manual</td><td><code>on | off | auto</code></td><td>Parks Betas and keeps only Alpha + cheap/local Pups near limit.</td></tr>
               <tr><td>Over-Leverage Alert</td><td><code>overloadBurnRateInput</code></td><td><code>$8/hr</code></td><td>USD/hr threshold</td><td>Fires <span class="term" tabindex="0" data-term="over-leverage-guard">Over-Leverage Guard</span> warning if hourly spend spikes.</td></tr>
               <tr><td>Failover Trigger</td><td><code>failover_threshold</code></td><td><code>95%</code></td><td><code>70&ndash;99%</code></td><td>Quota % at which active pack auto-shifts to next priority pack.</td></tr>
@@ -2186,6 +2187,7 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
         <ul>
           <li><strong>4 local Pups beat 8 every time on RTX 5090.</strong> Above 4 concurrent slots, KV thrash slows <em>every</em> worker simultaneously&mdash;spilling #5+ to OpenRouter costs pennies and finishes far sooner.</li>
           <li><strong>Check Runway on the active pack, not parked standbys.</strong> A stale OAuth snapshot on a parked provider can look alarming even while your active pack has days of safe pace left.</li>
+          <li><strong>Trust the live quote action pill.</strong> Pass 2 quotes emit <em>Dispatch Now</em>, <em>Queue Until Quota Reset</em> (citing live <code>days_to_reset</code>), or <em>Local-Basalt Queue</em> from real burn and 2B/2R slot telemetry&mdash;never a synthetic off-peak discount.</li>
         </ul>
       </div>
     </section>

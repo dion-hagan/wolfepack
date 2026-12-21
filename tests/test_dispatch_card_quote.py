@@ -5,7 +5,7 @@ Covers:
 1. Backend unit tests for ``fleet_planner.build_fleet_quote()``:
    - ``"queue"`` rationale includes projected ETA, spillover cost + a glm-pro
      review note that never contradicts guaranteed vs upper-bound review cash,
-     and projected quota delta % (matching ``"dispatch"`` and ``"off_peak"``).
+     and projected quota delta % (matching ``"dispatch"``).
    - Compact ``dispatch_cost_estimate`` summary object on ``fleet_quote.v1``
      responses (exact documented key set): ``plan_quota_delta_pct``,
      ``api_cash_usd``, ``review_cash_usd_est``, ``review_cash_max_usd``,
@@ -218,7 +218,7 @@ class TestBuildFleetQuoteDispatchEstimate(unittest.TestCase):
         )
 
     def test_queue_rationale_includes_eta_spillover_review_note_and_quota_delta(self) -> None:
-        # Overshooting + off_peak_eligible=False triggers recommended_action == "queue".
+        # Overshooting quota alone triggers recommended_action == "queue" (legacy off_peak_eligible is ignored).
         q = self._quote(
             {
                 "work_size": "feature",

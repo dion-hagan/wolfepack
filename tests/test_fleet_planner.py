@@ -12,10 +12,11 @@ Covers, per the Pup brief, seven areas:
 4. ``TestLiveFleetSnapshot`` -- session filtering, seat/worker counts and
    labels, per-project bead aggregation, project filtering, purity.
 5. ``TestTwoPassWhatIfSimulation`` -- Pass 1 capacity math, Pass 2 quota
-   runway, zero-backlog / zero-Beta stalls, KV-thrash penalty, failover and
-   off-peak toggles, strict input validation.
-6. ``TestStatelessFleetQuote`` -- determinism, dispatch / off-peak / queue
-   recommendation and every guardrail code.
+   runway, zero-backlog / zero-Beta stalls, KV-thrash penalty, failover,
+   zero-discount parity (the legacy ``off_peak`` toggle is validated then
+   ignored, wp-e3l.27), strict input validation.
+6. ``TestStatelessFleetQuote`` -- determinism, dispatch / queue recommendation
+   and every guardrail code.
 7. ``TestFleetHttpApiIntegration`` -- all five ``/api/fleet/*`` routes against
    a real ``WolfeDenServer`` on an ephemeral port with mocked read-only
    adapters, including DEMO_MODE behaviour.
@@ -73,7 +74,6 @@ EXPECTED_POLICY = {
     "target_beta_cap": 3,
     "max_total_seats": 15,
     "max_pups_per_beta": 2,
-    "off_peak_discount_factor": 0.85,
     "tight_headroom_ratio": 1.15,
 }
 
@@ -300,13 +300,64 @@ class TestFleetPolicyAndIsolation(_FleetTestBase):
         clean, warnings = fp.validate_policy_patch({
             "spillover_model": "OpenRouter/meta-llama/llama-4-maverick",
             "spillover_chain": ["qwen4", "deepseek"],
-            "off_peak_discount_factor": 0.9,
             "tight_headroom_ratio": 1.2,
         })
         self.assertEqual(clean["spillover_model"], "OpenRouter/meta-llama/llama-4-maverick")
         self.assertEqual(clean["spillover_chain"], ["qwen4", "deepseek"])
-        self.assertEqual(clean["off_peak_discount_factor"], 0.9)
+        self.assertEqual(clean["tight_headroom_ratio"], 1.2)
         self.assertEqual(warnings, [])
+
+    def test_deprecated_off_peak_key_is_validated_but_ignored(self):
+        # wp-e3l.27: off_peak_discount_factor is deprecated. A legacy patch
+        # carrying it is still accepted (backwards-safe) with an info warning,
+        # but never lands in the clean patch and is never persisted.
+        clean, warnings = fp.validate_policy_patch({"off_peak_discount_factor": 0.9})
+        self.assertEqual(clean, {})
+        self.assertNotIn("off_peak_discount_factor", clean)
+        self.assertEqual(len(warnings), 1)
+        self.assertEqual(warnings[0]["code"], "deprecated_policy_key")
+        self.assertEqual(warnings[0]["severity"], "info")
+        self.assertIn("deprecated and ignored", warnings[0]["message"])
+        # Malformed legacy values still raise ValueError (NaN, Inf, non-number,
+        # out of range).
+        for bad in (float("nan"), float("inf"), "abc", 0.4, 1.1):
+            with self.assertRaises(ValueError, msg=f"expected ValueError for {bad!r}"):
+                fp.validate_policy_patch({"off_peak_discount_factor": bad})
+        # The deprecated key never changes the quote hash: a patch carrying it
+        # hashes identically to the empty patch.
+        pol = fp.get_fleet_policy(self.tmp / "missing.json")
+        self.assertEqual(
+            fp.compute_policy_quote_hash(pol, {"off_peak_discount_factor": 0.9}),
+            fp.compute_policy_quote_hash(pol, {}),
+        )
+        # An apply carrying the legacy key succeeds but persists nothing.
+        res = fp.update_fleet_policy({"off_peak_discount_factor": 0.9}, self.policy_path)
+        self.assertTrue(res["ok"])
+        self.assertNotIn("off_peak_discount_factor", res["policy"])
+        self.assertEqual(_codes(res["warnings"]), ["deprecated_policy_key"])
+        on_disk = json.loads(self.policy_path.read_text(encoding="utf-8"))
+        self.assertNotIn("off_peak_discount_factor", on_disk)
+        self.assertEqual(on_disk, EXPECTED_POLICY)
+
+    def test_legacy_policy_file_with_off_peak_key_is_ignored(self):
+        # A pre-wp-e3l.27 on-disk policy file carrying the deprecated key loads
+        # cleanly: the key is dropped and the rest normalizes as usual.
+        legacy = self.tmp / "legacy-policy.json"
+        legacy.write_text(
+            json.dumps({
+                "basalt_pup_cap": 4,
+                "off_peak_discount_factor": 0.85,
+                "tight_headroom_ratio": 1.2,
+            }),
+            encoding="utf-8",
+        )
+        pol = fp.get_fleet_policy(legacy)
+        self.assertNotIn("off_peak_discount_factor", pol)
+        self.assertEqual(pol["tight_headroom_ratio"], 1.2)
+        self.assertEqual(
+            {k: v for k, v in pol.items() if k != "tight_headroom_ratio"},
+            {k: v for k, v in EXPECTED_POLICY.items() if k != "tight_headroom_ratio"},
+        )
 
     def test_corrupt_or_missing_policy_file_degrades_to_defaults(self):
         missing = self.tmp / "missing.json"
@@ -755,7 +806,10 @@ class TestTwoPassWhatIfSimulation(unittest.TestCase):
         self.assertEqual(p2["projected_burn_pct_per_day"], 28.5)
         self.assertEqual(p2["projected_days_to_100pct"], 3.51)
         self.assertEqual(p2["projected_pace_status"], "sustainable")
-        self.assertIs(p2["off_peak"], False)
+        self.assertNotIn("off_peak", p2)
+        self.assertNotIn("off_peak_factor", p2)
+        self.assertNotIn("off_peak", res["scenario"])
+        self.assertNotIn("off_peak", res["recommended_settings"])
         rec = res["recommended_settings"]
         self.assertEqual(rec["basalt_cap"], 4)
         self.assertEqual(rec["beta_count"], 3)
@@ -850,34 +904,31 @@ class TestTwoPassWhatIfSimulation(unittest.TestCase):
         self.assertEqual(crit[0]["severity"], "critical")
         self.assertIn("chain_exhausted", _codes(res_dead["bottlenecks"]))
 
-    def test_off_peak_discount_lowers_burn_and_extends_runway(self):
+    def test_simulate_has_no_fabricated_off_peak_discount_and_ignores_legacy_flag(self):
         pace = fp.compute_fleet_pace(
             spend_guard=_neon_guard(), sessions=_agy_betas(4),
             policy=None, now_epoch=NOW,
         )
         base = {"beta_count": 3, "pups_per_beta": 2, "bead_count": 12}
-        normal = fp.simulate_fleet_scenario(
+        omitted = fp.simulate_fleet_scenario(base, pace=pace, now_epoch=NOW)
+        off_false = fp.simulate_fleet_scenario(
             {**base, "off_peak": False}, pace=pace, now_epoch=NOW
         )
-        off = fp.simulate_fleet_scenario(
+        off_true = fp.simulate_fleet_scenario(
             {**base, "off_peak": True}, pace=pace, now_epoch=NOW
         )
-        pn = normal["pass2_quota_runway"]
-        po = off["pass2_quota_runway"]
-        self.assertEqual(pn["per_beta_burn_pct_per_day"], 7.05)  # 28.2 / 4 Betas
-        self.assertEqual(pn["off_peak_factor"], 1.0)
-        self.assertEqual(po["off_peak_factor"], 0.85)
-        self.assertEqual(pn["projected_burn_pct_per_day"], 21.15)  # 7.05 * 3
-        self.assertAlmostEqual(po["projected_burn_pct_per_day"],
-                               pn["projected_burn_pct_per_day"] * 0.85, delta=0.01)
-        self.assertLess(po["projected_burn_pct_per_day"],
-                        pn["projected_burn_pct_per_day"])
-        self.assertEqual(pn["projected_days_to_100pct"], 3.24)
-        self.assertEqual(po["projected_days_to_100pct"], 3.81)
-        self.assertGreater(po["projected_days_to_100pct"],
-                           pn["projected_days_to_100pct"])
-        self.assertEqual(pn["projected_pace_status"], "overshooting")
-        self.assertEqual(po["projected_pace_status"], "overshooting")
+        for res in (omitted, off_false, off_true):
+            p2 = res["pass2_quota_runway"]
+            self.assertEqual(p2["per_beta_burn_pct_per_day"], 7.05)  # 28.2 / 4 Betas
+            self.assertEqual(p2["projected_burn_pct_per_day"], 21.15)  # 7.05 * 3 (zero 0.85 discount)
+            self.assertEqual(p2["projected_days_to_100pct"], 3.24)
+            self.assertEqual(p2["projected_pace_status"], "overshooting")
+            self.assertNotIn("off_peak", p2)
+            self.assertNotIn("off_peak_factor", p2)
+            self.assertNotIn("off_peak", res["scenario"])
+            self.assertNotIn("off_peak", res["recommended_settings"])
+        self.assertEqual(omitted, off_false)
+        self.assertEqual(omitted, off_true)
 
     def test_invalid_inputs_raise_value_error(self):
         bad = [
@@ -891,6 +942,7 @@ class TestTwoPassWhatIfSimulation(unittest.TestCase):
             {"spillover_model": "llama-99b-ultra"},
             {"spillover_model": 42},
             {"allow_openrouter_spillover": "yes"},
+            {"off_peak": "yes"},
             {"total_pups": 4, "desired_pups": 6},
             {"mystery_key": 1},
         ]
@@ -953,6 +1005,8 @@ class TestStatelessFleetQuote(_FleetTestBase):
             sessions, _healthy_guard(),
         )
         self.assertEqual(res["recommended_action"], "dispatch")
+        self.assertEqual(res["recommended_action_label"], "Dispatch Now")
+        self.assertIsNone(res["queue_strategy"])
         self.assertIs(res["read_only"], True)
         self.assertGreater(res["projected_eta_hours"], 0)
         self.assertEqual(res["guardrails_triggered"], [])
@@ -1013,29 +1067,42 @@ class TestStatelessFleetQuote(_FleetTestBase):
         self.assertIn("basalt_spillover_active", codes)
         self.assertEqual(codes["basalt_spillover_active"]["severity"], "info")
 
-    def test_overshooting_quota_off_peak_or_queue(self):
+    def test_overshooting_quota_queues_until_quota_reset_ignoring_legacy_off_peak_flag(self):
         sessions = [
             _session("thr-a", "alpha", provider_id="claude"),
         ] + _agy_betas(4)
         guard = _neon_guard()
-        res_off = self._quote(
+        res_default = self._quote(
+            {"work_size": "task", "est_pups": 2, "bead_count": 2},
+            sessions, guard,
+        )
+        res_true = self._quote(
             {"work_size": "task", "est_pups": 2, "bead_count": 2,
              "off_peak_eligible": True},
             sessions, guard,
         )
-        self.assertEqual(res_off["recommended_action"], "off_peak")
-        self.assertEqual(
-            {g["code"] for g in res_off["guardrails_triggered"]},
-            {"quota_overshooting"},
-        )
-        self.assertIn("quota pace is overshooting", res_off["rationale"])
-        res_queue = self._quote(
+        res_false = self._quote(
             {"work_size": "task", "est_pups": 2, "bead_count": 2,
              "off_peak_eligible": False},
             sessions, guard,
         )
-        self.assertEqual(res_queue["recommended_action"], "queue")
-        self.assertIn("not off-peak eligible", res_queue["rationale"])
+        for res in (res_default, res_true, res_false):
+            self.assertEqual(res["recommended_action"], "queue")
+            self.assertEqual(res["queue_strategy"], "quota_reset")
+            self.assertIn("Queue Until Quota Reset", res["recommended_action_label"])
+            self.assertIn("3.88", res["recommended_action_label"])
+            self.assertEqual(res["days_to_reset"], 3.88)
+            self.assertEqual(res["snapshot_summary"]["days_to_reset"], 3.88)
+            self.assertNotIn("off_peak_eligible", res)
+            self.assertEqual(
+                {g["code"] for g in res["guardrails_triggered"]},
+                {"quota_overshooting"},
+            )
+            self.assertIn("quota pace is overshooting", res["rationale"])
+            self.assertIn("day(s) to reset", res["rationale"])
+            self.assertNotIn("off-peak", res["rationale"].lower())
+        self.assertEqual(res_default, res_true)
+        self.assertEqual(res_default, res_false)
 
     def test_seats_at_cap_queues_without_false_chain_claims(self):
         # 14/15 seats already active; an epic (+4 Pups, +2 Betas) blows the cap.
@@ -1053,6 +1120,8 @@ class TestStatelessFleetQuote(_FleetTestBase):
         self.assertEqual(len(sessions), 14)
         res = self._quote({"work_size": "epic"}, sessions, _healthy_guard())
         self.assertEqual(res["recommended_action"], "queue")
+        self.assertEqual(res["queue_strategy"], "capacity")
+        self.assertEqual(res["recommended_action_label"], "Queue")
         codes = {g["code"] for g in res["guardrails_triggered"]}
         self.assertEqual(codes, {"seats_at_cap"})
         self.assertIn("seat cap", res["rationale"])
@@ -1075,6 +1144,8 @@ class TestStatelessFleetQuote(_FleetTestBase):
             {"work_size": "task", "est_pups": 1, "bead_count": 1}, sessions, guard
         )
         self.assertEqual(res["recommended_action"], "queue")
+        self.assertEqual(res["queue_strategy"], "quota_reset")
+        self.assertEqual(res["recommended_action_label"], "Queue Until Quota Reset")
         codes = {g["code"] for g in res["guardrails_triggered"]}
         self.assertIn("chain_exhausted", codes)
         self.assertIn("primary_pack_exhausted", codes)
@@ -1094,10 +1165,121 @@ class TestStatelessFleetQuote(_FleetTestBase):
             sessions, _healthy_guard(), policy=policy,
         )
         self.assertEqual(res["recommended_action"], "queue")
+        self.assertEqual(res["queue_strategy"], "local_basalt")
+        self.assertEqual(res["recommended_action_label"], "Local-Basalt Queue")
         codes = {g["code"] for g in res["guardrails_triggered"]}
         self.assertEqual(codes, {"basalt_slots_full_no_spillover"})
         self.assertIn("Basalt slots are full and spillover is disabled",
                       res["rationale"])
+
+    def test_days_to_reset_sanitizes_zero_negative_none_and_nan(self):
+        sessions = [_session("thr-a", "alpha", provider_id="antigravity")] + _agy_betas(2)
+        for bad_days in (None, 0, 0.0, -2.5, float("nan")):
+            guard = {
+                "priority_chain": [
+                    _chain_entry("neon", "antigravity", active=True,
+                                 used_pct=100.0, exhausted=True, days_to_reset=None),
+                ],
+                "effective_low_spend": False,
+            }
+            snap = fp.build_fleet_snapshot(
+                sessions=sessions, spend_guard=guard, projects=None, now_epoch=NOW
+            )
+            pace = snap["pace"]
+            pace["packs"][0]["days_to_reset"] = bad_days
+            res = fp.build_fleet_quote(
+                {"work_size": "task", "est_pups": 1, "bead_count": 1},
+                snapshot=snap, pace=pace, policy=None, now_epoch=NOW,
+            )
+            self.assertEqual(res["recommended_action"], "queue", msg=f"bad_days={bad_days!r}")
+            self.assertEqual(res["queue_strategy"], "quota_reset", msg=f"bad_days={bad_days!r}")
+            self.assertIsNone(res["days_to_reset"], msg=f"bad_days={bad_days!r}")
+            self.assertIsNone(res["snapshot_summary"]["days_to_reset"], msg=f"bad_days={bad_days!r}")
+            self.assertEqual(res["recommended_action_label"], "Queue Until Quota Reset")
+
+    def test_quota_tight_large_work_queues_until_quota_reset(self):
+        # 50% used, 10%/day burn -> 5.0 days to 100% vs 4.8 days to reset -> ratio 1.04 < 1.15 -> tight!
+        sessions = [_session("thr-a", "alpha", provider_id="claude"),
+                    _session("beta-1", "beta", provider_id="claude")]
+        guard = {
+            "priority_chain": [
+                _chain_entry("claude-main", "claude", active=True,
+                             used_pct=50.0, burn=10.0, days_to_reset=4.8),
+            ],
+            "effective_low_spend": False,
+        }
+        res = self._quote({"work_size": "epic"}, sessions, guard)
+        self.assertEqual(res["recommended_action"], "queue")
+        self.assertEqual(res["queue_strategy"], "quota_reset")
+        self.assertIn("Queue Until Quota Reset", res["recommended_action_label"])
+        self.assertEqual(res["days_to_reset"], 4.8)
+        self.assertIn("4.8", res["recommended_action_label"])
+        self.assertIn("quota headroom is tight for large work", res["rationale"])
+
+    def test_low_spend_epic_with_basalt_offline_queues_as_capacity_not_local_basalt(self):
+        sessions = [_session("thr-a", "alpha", provider_id="claude")]
+        guard = dict(_healthy_guard(), effective_low_spend=True)
+        snap = fp.build_fleet_snapshot(
+            sessions=sessions, spend_guard=guard, projects=None,
+            basalt_online=False, now_epoch=NOW,
+        )
+        res = fp.build_fleet_quote(
+            {"work_size": "epic"},
+            snapshot=snap, pace=snap["pace"], policy=None, now_epoch=NOW,
+        )
+        self.assertEqual(res["recommended_action"], "queue")
+        self.assertEqual(res["queue_strategy"], "capacity")
+        self.assertEqual(res["recommended_action_label"], "Queue")
+        self.assertEqual(res["worker_split"]["basalt_pups"], 0)
+        self.assertIn("Low-Spend Mode is active for large work", res["rationale"])
+
+    def test_days_to_reset_sanitized_for_zero_negative_and_none(self):
+        sessions = [_session("thr-a", "alpha", provider_id="antigravity")] + _agy_betas(4)
+        for bad_days in (0, 0.0, -2.5, None):
+            guard = {
+                "priority_chain": [
+                    _chain_entry(
+                        "neon", "antigravity", active=True,
+                        used_pct=96.0, burn=28.2, days_to_reset=bad_days,
+                    ),
+                ],
+                "effective_low_spend": False,
+            }
+            snap = fp.build_fleet_snapshot(
+                sessions=sessions, spend_guard=guard, projects=None, now_epoch=NOW,
+            )
+            # Also force the exact bad value on pace/pack directly so fallback is exercised.
+            pace = snap["pace"]
+            for pack in pace.get("packs", []):
+                pack["days_to_reset"] = bad_days
+            res = fp.build_fleet_quote(
+                {"work_size": "task", "est_pups": 1, "bead_count": 1},
+                snapshot=snap, pace=pace, policy=None, now_epoch=NOW,
+            )
+            self.assertEqual(res["recommended_action"], "queue", f"bad_days={bad_days}")
+            self.assertEqual(res["queue_strategy"], "quota_reset", f"bad_days={bad_days}")
+            self.assertEqual(res["recommended_action_label"], "Queue Until Quota Reset", f"bad_days={bad_days}")
+            self.assertIsNone(res["days_to_reset"], f"bad_days={bad_days}")
+            self.assertIsNone(res["snapshot_summary"]["days_to_reset"], f"bad_days={bad_days}")
+            self.assertNotIn("(~", res["recommended_action_label"])
+
+    def test_quota_tight_large_work_queues_until_quota_reset(self):
+        sessions = [_session("thr-a", "alpha", provider_id="claude")]
+        # Used 50%, burn 10%/day -> 5.0 days to 100% vs 4.6 days to reset (ratio ~1.09 < 1.15 tight).
+        guard = {
+            "priority_chain": [
+                _chain_entry("claude-main", "claude", active=True,
+                             used_pct=50.0, burn=10.0, days_to_reset=4.6),
+            ],
+            "effective_low_spend": False,
+        }
+        res = self._quote({"work_size": "epic"}, sessions, guard)
+        self.assertEqual(res["recommended_action"], "queue")
+        self.assertEqual(res["queue_strategy"], "quota_reset")
+        self.assertEqual(res["recommended_action_label"], "Queue Until Quota Reset (~4.6d)")
+        self.assertEqual(res["days_to_reset"], 4.6)
+        self.assertIn("quota_tight", {g["code"] for g in res["guardrails_triggered"]})
+        self.assertIn("quota headroom is tight for large work", res["rationale"])
 
     def test_invalid_requests_raise_value_error(self):
         bad = [
@@ -1354,13 +1536,15 @@ class TestFleetHttpApiIntegration(_FleetTestBase):
 
     def test_quote_endpoint(self):
         base = self._start_server()
-        # Feature (+2 pups, +1 beta = 9 <= 10 ceiling): overshooting quota + off-peak eligible -> off_peak.
+        # Feature (+2 pups, +1 beta = 9 <= 10 ceiling): overshooting quota -> queue until quota reset.
         code, data = self._req(base, "POST", "/api/fleet/quote",
                                {"work_size": "feature"})
         self.assertEqual(code, 200)
         self.assertIs(data["read_only"], True)
         self.assertEqual(data["work_size"], "feature")
-        self.assertEqual(data["recommended_action"], "off_peak")
+        self.assertEqual(data["recommended_action"], "queue")
+        self.assertEqual(data["queue_strategy"], "quota_reset")
+        self.assertIn("Queue Until Quota Reset", data["recommended_action_label"])
         codes = {g["code"] for g in data["guardrails_triggered"]}
         self.assertIn("quota_overshooting", codes)
         self.assertIn("basalt_builder_queue_first", codes)

@@ -16,7 +16,7 @@ roster and the bead backlog:
   (coordination efficiency, KV-thrash penalty, ETA, spillover cost) and Pass 2
   quota runway (projected burn, pace status, failover).
 - :func:`build_fleet_quote` answers "what does adding this work item cost?"
-  with guardrails and a queue / off-peak / dispatch recommendation.
+  with guardrails and a dispatch / queue recommendation.
 - :class:`FleetPlannerService` wires the pure functions to injected WolfeDen
   adapters (sessions, spend guard, projects, beads, Basalt liveness), the same
   shape as :class:`janitor.JanitorService`.
@@ -120,12 +120,16 @@ DEFAULT_FLEET_POLICY: dict[str, Any] = {
     "target_beta_cap": 3,
     "max_total_seats": 15,
     "max_pups_per_beta": 2,
-    "off_peak_discount_factor": 0.85,
     "tight_headroom_ratio": 1.15,
 }
 
 # Control keys a patch may carry that are gates only and are never persisted.
 _POLICY_CONTROL_KEYS = ("allow_unsafe_basalt_cap",)
+
+# Legacy keys still validated for backwards-safe patches (so old clients get a
+# clear error on malformed values) but never persisted or used: the planner has
+# no synthetic off-peak discount (wp-e3l.27).
+_DEPRECATED_POLICY_KEYS = ("off_peak_discount_factor",)
 
 WORK_SIZE_DEFAULTS: dict[str, dict[str, int]] = {
     "quick_fix": {"bead_count": 1, "est_pups": 1, "est_betas": 1},
@@ -490,7 +494,7 @@ def validate_policy_patch(patch: Any) -> tuple[dict[str, Any], list[dict[str, An
     """
     if not isinstance(patch, dict):
         raise ValueError("policy patch must be a dict")
-    known = set(DEFAULT_FLEET_POLICY) | set(_POLICY_CONTROL_KEYS)
+    known = set(DEFAULT_FLEET_POLICY) | set(_POLICY_CONTROL_KEYS) | set(_DEPRECATED_POLICY_KEYS)
     unknown = [str(k) for k in patch if k not in known]
     if unknown:
         raise ValueError(f"unknown policy keys: {', '.join(sorted(unknown))}")
@@ -558,9 +562,19 @@ def validate_policy_patch(patch: Any) -> tuple[dict[str, Any], list[dict[str, An
     if "max_pups_per_beta" in patch:
         out["max_pups_per_beta"] = _validate_int_range(patch["max_pups_per_beta"], "max_pups_per_beta", 1, 6)
     if "off_peak_discount_factor" in patch:
-        out["off_peak_discount_factor"] = _validate_float_range(
+        # Deprecated (wp-e3l.27): still validated so malformed legacy values keep
+        # raising ValueError, but never persisted and never used in any math.
+        _validate_float_range(
             patch["off_peak_discount_factor"], "off_peak_discount_factor", 0.5, 1.0
         )
+        warnings.append({
+            "code": "deprecated_policy_key",
+            "severity": "info",
+            "message": (
+                "off_peak_discount_factor is deprecated and ignored: Fleet Planner uses "
+                "live burn telemetry with no synthetic off-peak discount."
+            ),
+        })
     if "tight_headroom_ratio" in patch:
         out["tight_headroom_ratio"] = _validate_float_range(
             patch["tight_headroom_ratio"], "tight_headroom_ratio", 1.01, 2.0
@@ -623,15 +637,15 @@ def normalize_policy(raw: Any) -> dict[str, Any]:
             )
     except ValueError:
         pass
-    for key, lo, hi in (
-        ("off_peak_discount_factor", 0.5, 1.0),
-        ("tight_headroom_ratio", 1.01, 2.0),
-    ):
-        try:
-            if key in raw:
-                cfg[key] = _validate_float_range(raw[key], key, lo, hi)
-        except ValueError:
-            pass
+    # Deprecated keys (``off_peak_discount_factor``) are intentionally absent:
+    # legacy disk files carrying them are safely ignored and never returned.
+    try:
+        if "tight_headroom_ratio" in raw:
+            cfg["tight_headroom_ratio"] = _validate_float_range(
+                raw["tight_headroom_ratio"], "tight_headroom_ratio", 1.01, 2.0
+            )
+    except ValueError:
+        pass
     return cfg
 
 
@@ -733,7 +747,7 @@ def compute_policy_quote_hash(
     canonical_patch: dict[str, Any] = {}
     if isinstance(proposed_patch, dict):
         for key, value in proposed_patch.items():
-            if key in _POLICY_CONTROL_KEYS or key == _BASALT_CAP_ALIAS:
+            if key in _POLICY_CONTROL_KEYS or key in _DEPRECATED_POLICY_KEYS or key == _BASALT_CAP_ALIAS:
                 continue
             canonical_patch[str(key)] = value
     canonical = {
@@ -808,7 +822,7 @@ def _normalize_proposed_patch_for_quote(raw_patch: Any) -> tuple[dict[str, Any],
         else:
             patch[k] = value
 
-    known = set(DEFAULT_FLEET_POLICY) | set(_POLICY_CONTROL_KEYS)
+    known = set(DEFAULT_FLEET_POLICY) | set(_POLICY_CONTROL_KEYS) | set(_DEPRECATED_POLICY_KEYS)
     unknown = sorted(str(k) for k in patch if k not in known)
     if unknown:
         raise ValueError(f"unknown policy keys: {', '.join(unknown)}")
@@ -927,7 +941,9 @@ def _normalize_proposed_patch_for_quote(raw_patch: Any) -> tuple[dict[str, Any],
             patch["max_pups_per_beta"], "max_pups_per_beta", 1, 6
         )
     if "off_peak_discount_factor" in patch:
-        clean["off_peak_discount_factor"] = _validate_float_range(
+        # Deprecated (wp-e3l.27): validated for backwards safety but never
+        # included in ``clean``, so it can never change quote_hash/changed_keys.
+        _validate_float_range(
             patch["off_peak_discount_factor"], "off_peak_discount_factor", 0.5, 1.0
         )
     if "tight_headroom_ratio" in patch:
@@ -1422,7 +1438,7 @@ def _evaluate_pack(
             f"{name} burns out in ~{days_to_100} day(s) but the window resets in "
             f"~{days_to_reset if days_to_reset is not None else '?'} day(s): cut Betas from "
             f"{ref_betas} to {recommended_beta_cap} (conservative {conservative_beta_cap}) "
-            "or shift work off-peak."
+            "or queue non-urgent work until the quota window resets."
         )
     elif pace_status == "tight":
         recommendation = (
@@ -1560,7 +1576,7 @@ def compute_fleet_pace(
             "severity": "warn",
             "message": (
                 f"Primary pack '{active_pack.get('name') or active_pack_id}' burns out before its "
-                "quota window resets: trim Betas or shift work off-peak."
+                "quota window resets: trim Betas or queue work until the quota window resets."
             ),
         })
     elif active_eval["pace_status"] == "tight":
@@ -2627,7 +2643,10 @@ def simulate_fleet_scenario(
     else:
         horizon_hours = _scenario_float(scen["horizon_hours"], "horizon_hours", 1.0, 720.0)
 
-    off_peak = _scenario_bool(scen["off_peak"], "off_peak") if scen.get("off_peak") is not None else False
+    if scen.get("off_peak") is not None:
+        # Legacy scenario toggle (wp-e3l.27): still validated so invalid types keep
+        # raising ValueError, then completely ignored — no off-peak discount exists.
+        _scenario_bool(scen["off_peak"], "off_peak")
 
     if scen.get("basalt_online") is None:
         workers_section = snap.get("workers") if isinstance(snap, dict) else None
@@ -2831,10 +2850,8 @@ def simulate_fleet_scenario(
         hint = _model_platform_hint(beta_model) if beta_model else ""
         per_beta_burn = DEFAULT_BETA_BURN_PCT_PER_DAY.get(hint or platform, 0.0)
 
-    off_peak_factor = (
-        _coerce_float(pol.get("off_peak_discount_factor"), 0.85, 0.5, 1.0) if off_peak else 1.0
-    )
-    projected_burn = round(per_beta_burn * beta_count * off_peak_factor, 2)
+    # No off-peak discount: projected burn is live telemetry, full rate (wp-e3l.27).
+    projected_burn = round(per_beta_burn * beta_count, 2)
     horizon_delta = round(projected_burn * (horizon_hours / 24.0), 2)
     clear_delta = (
         round(projected_burn * (estimated_clear_hours / 24.0), 2)
@@ -2904,8 +2921,6 @@ def simulate_fleet_scenario(
         "reference_beta_count": ref_pack_betas,
         "per_beta_burn_pct_per_day": round(per_beta_burn, 2),
         "beta_model": beta_model,
-        "off_peak": off_peak,
-        "off_peak_factor": round(off_peak_factor, 2),
         "projected_burn_pct_per_day": projected_burn,
         "projected_horizon_quota_delta_pct": horizon_delta,
         "projected_clear_quota_delta_pct": clear_delta,
@@ -3016,10 +3031,6 @@ def simulate_fleet_scenario(
         if _is_valid_spillover_model(pol.get("spillover_model"))
         else (pol_chain[0] if pol_chain else "helium")
     )
-    recommend_off_peak = bool(
-        will_exhaust_before_reset
-        or selected_pack.get("pace_status") in ("tight", "overshooting", "exhausted")
-    )
     recommended_settings = {
         "basalt_cap": SAFE_BASALT_PUP_CAP,
         "max_basalt_builders": SAFE_BASALT_BUILDERS_CAP,
@@ -3029,7 +3040,6 @@ def simulate_fleet_scenario(
         "beta_count": safe_beta,
         "allow_openrouter_spillover": True,
         "spillover_model": rec_spillover_model,
-        "off_peak": recommend_off_peak,
         "rationale": (
             f"Keep Basalt at {SAFE_BASALT_BUILDERS_CAP} Builders + {SAFE_BASALT_REVIEWERS_CAP} Reviewers "
             f"(hard cap {SAFE_BASALT_PUP_CAP}, no RTX 5090 Slot 2 KV thrash) within the "
@@ -3071,7 +3081,6 @@ def simulate_fleet_scenario(
         "pack_stack": pack_key or None,
         "beta_model": beta_model,
         "horizon_hours": horizon_hours,
-        "off_peak": off_peak,
         "basalt_online": basalt_online,
         "project_id": project_id,
     }
@@ -3251,11 +3260,11 @@ def build_fleet_quote(
     target_project = str(req.get("target_project") or "").strip() or None
     pack_id = str(req.get("pack_id") or "").strip() or None
     priority = _scenario_int(req["priority"], "priority", 0, 4) if req.get("priority") is not None else 2
-    off_peak_eligible = (
+    if req.get("off_peak_eligible") is not None:
+        # Legacy request field (wp-e3l.27): still validated so malformed values keep
+        # raising ValueError (400 at the HTTP layer), then completely ignored — it
+        # never feeds recommended_action, quote_id_payload or any output field.
         _scenario_bool(req["off_peak_eligible"], "off_peak_eligible")
-        if req.get("off_peak_eligible") is not None
-        else True
-    )
 
     if not isinstance(snapshot, dict):
         snapshot = build_fleet_snapshot(
@@ -3321,7 +3330,6 @@ def build_fleet_quote(
             "spillover_model": spillover_model,
             "basalt_online": basalt_online,
             "pack_id": pack_id or "",
-            "off_peak": False,
         },
         snapshot=snapshot,
         pace=pace,
@@ -3449,50 +3457,99 @@ def build_fleet_quote(
 
     active_pace_status = str((primary_entry or {}).get("pace_status") or "")
     projected_status = str(pass2.get("projected_pace_status") or "")
+    # Live quota-reset horizon (days) from the simulation, falling back to the
+    # active pack entry; drives the "queue until quota resets (~Nd)" guidance
+    # (wp-e3l.27 replaced the fabricated off-peak discount with real telemetry).
+    def _sanitize_positive_days(val: Any) -> float | None:
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            f = float(val)
+            if math.isfinite(f) and f > 0:
+                return round(f, 2) if f >= 0.01 else round(f, 4)
+        return None
+
+    days_to_reset = _sanitize_positive_days(pass2.get("days_to_reset"))
+    if days_to_reset is None:
+        days_to_reset = _sanitize_positive_days((primary_entry or {}).get("days_to_reset"))
+
+    def _reset_days_positive() -> bool:
+        return days_to_reset is not None and days_to_reset > 0
+
+    def reset_days_str() -> str:
+        """Short day count for messages; "" when there is no positive horizon."""
+        if not _reset_days_positive():
+            return ""
+        assert days_to_reset is not None
+        if days_to_reset < 0.01:
+            return "<0.01"
+        return f"{days_to_reset:.2f}".rstrip("0").rstrip(".")
+
     quota_overshooting = (
         active_pace_status in ("overshooting", "exhausted")
         or projected_status in ("overshooting", "exhausted")
     )
     if quota_overshooting:
+        _rd = reset_days_str()
+        _reset_note = f": queue until quota resets (~{_rd} day(s))" if _rd else ": queue until quota resets"
         _add(
             "quota_overshooting",
             "warn",
             f"Quota pace is overshooting (active: {active_pace_status or 'unknown'}, projected "
-            f"with this batch: {projected_status or 'unknown'}): prefer off-peak or queue.",
+            f"with this batch: {projected_status or 'unknown'}){_reset_note}.",
         )
     quota_tight = active_pace_status == "tight" or projected_status == "tight"
     if quota_tight and not quota_overshooting:
         severity = "warn" if work_size in ("epic", "initiative") else "info"
+        _rd = reset_days_str()
+        _reset_note = f" until quota resets (~{_rd} day(s))" if _rd else " until quota resets"
         _add(
             "quota_tight",
             severity,
             f"Quota headroom is tight (active: {active_pace_status or 'unknown'}, projected: "
-            f"{projected_status or 'unknown'}): keep large work off-peak.",
+            f"{projected_status or 'unknown'}): queue large work{_reset_note} "
+            "or route excess Builders to local-Basalt queue.",
         )
 
     # --- recommended action -------------------------------------------------------------
+    # Only "dispatch" or "queue" (wp-e3l.27 removed the fabricated "off_peak"
+    # action; quota pressure now queues until the live quota window resets).
     codes = {str(g.get("code")) for g in guardrails}
     large_work = work_size in ("epic", "initiative")
-    if (
+    quota_queue_trigger = (
         "chain_exhausted" in codes
-        or "seats_at_cap" in codes
+        or "quota_overshooting" in codes
+        or (primary_exhausted and not failover_available)
+        or ("quota_tight" in codes and large_work)
+    )
+    capacity_queue_trigger = (
+        "seats_at_cap" in codes
         or "active_agents_ceiling_exceeded" in codes
         or "basalt_slots_full_no_spillover" in codes
         or (low_spend_active and large_work)
-        or ("quota_overshooting" in codes and not off_peak_eligible)
-    ):
+    )
+    if quota_queue_trigger or capacity_queue_trigger:
         recommended_action = "queue"
-    elif (
-        (
-            "quota_overshooting" in codes
-            or (primary_exhausted and not failover_available)
-            or ("quota_tight" in codes and large_work)
-        )
-        and off_peak_eligible
-    ):
-        recommended_action = "off_peak"
     else:
         recommended_action = "dispatch"
+
+    queue_strategy: str | None = None
+    if recommended_action == "dispatch":
+        recommended_action_label = "Dispatch Now"
+    elif quota_queue_trigger:
+        _rd = reset_days_str()
+        recommended_action_label = (
+            f"Queue Until Quota Reset (~{_rd}d)" if _rd else "Queue Until Quota Reset"
+        )
+        queue_strategy = "quota_reset"
+    elif basalt_online and (
+        "basalt_slots_full_no_spillover" in codes
+        or "basalt_builder_queue_first" in codes
+        or (low_spend_active and large_work)
+    ):
+        recommended_action_label = "Local-Basalt Queue"
+        queue_strategy = "local_basalt"
+    else:
+        recommended_action_label = "Queue"
+        queue_strategy = "capacity"
 
     eta_txt = (
         f"~{projected_eta_hours} h"
@@ -3522,8 +3579,19 @@ def build_fleet_quote(
         review_cash_max_usd = round(float(glm_pro_review_cost), 4)
 
     if recommended_action == "queue":
+        _rd = reset_days_str()
+        _reset_note = f" (~{_rd} day(s) to reset)" if _rd else ""
         reasons = [
             "the quota chain is exhausted" if "chain_exhausted" in codes else "",
+            "the primary pack is exhausted with no healthy failover"
+            if (primary_exhausted and not failover_available and "chain_exhausted" not in codes)
+            else "",
+            f"quota pace is overshooting{_reset_note}"
+            if "quota_overshooting" in codes
+            else "",
+            f"quota headroom is tight for large work{_reset_note}"
+            if ("quota_tight" in codes and large_work)
+            else "",
             "the seat cap would be exceeded" if "seats_at_cap" in codes else "",
             f"the {max_total_active_agents}-agent workstation ceiling would be exceeded"
             if "active_agents_ceiling_exceeded" in codes
@@ -3533,9 +3601,6 @@ def build_fleet_quote(
             else "",
             "Low-Spend Mode is active for large work"
             if (low_spend_active and large_work)
-            else "",
-            "quota pace is overshooting and this work is not off-peak eligible"
-            if ("quota_overshooting" in codes and not off_peak_eligible)
             else "",
         ]
         if review_cash_usd_est > 0:
@@ -3549,19 +3614,6 @@ def build_fleet_quote(
             + "; ".join(r for r in reasons if r)
             + f". If dispatched now: ETA {eta_txt}, ~${projected_cost_usd:.4f} spillover{review_note}, "
             + f"+{projected_quota_delta_pct:.2f}% quota over the batch."
-        )
-    elif recommended_action == "off_peak":
-        reasons = []
-        if "quota_overshooting" in codes:
-            reasons.append("quota pace is overshooting")
-        if primary_exhausted and not failover_available:
-            reasons.append("the primary pack is exhausted with no healthy failover")
-        if "quota_tight" in codes and large_work:
-            reasons.append("quota headroom is tight for large work")
-        rationale = (
-            f"Schedule this {work_size} off-peak ({'; '.join(reasons) or 'quota pressure'}); "
-            f"batch ETA {eta_txt}, ~${projected_cost_usd:.4f} spillover, "
-            f"+{projected_quota_delta_pct:.2f}% quota over the batch."
         )
     else:
         rationale = (
@@ -3599,7 +3651,6 @@ def build_fleet_quote(
                 "spillover_model": after_pol["spillover_model"],
                 "basalt_online": basalt_online,
                 "pack_id": pack_id or "",
-                "off_peak": False,
             },
             snapshot=snapshot,
             pace=pace,
@@ -3634,7 +3685,6 @@ def build_fleet_quote(
         "target_project": target_project,
         "pack_id": pack_id,
         "priority": priority,
-        "off_peak_eligible": off_peak_eligible,
         "generated_at": _utc_now_iso(now),
         "ttl_seconds": ttl_seconds,
     }
@@ -3780,6 +3830,8 @@ def build_fleet_quote(
         "headline": headline,
         "summary": rationale,
         "recommended_action": recommended_action,
+        "recommended_action_label": recommended_action_label,
+        "queue_strategy": queue_strategy,
         "eta_hours": projected_eta_hours,
         "basalt_slots": {
             "active": active_basalt_pups,
@@ -3822,6 +3874,7 @@ def build_fleet_quote(
     dispatch_card = {
         "title": headline,
         "badge": recommended_action,
+        "action_label": recommended_action_label,
         "read_only": True,
         "metrics": dispatch_metrics,
         "warnings": [str(w.get("message") or "") for w in warnings if w.get("message")],
@@ -3846,8 +3899,10 @@ def build_fleet_quote(
         "target_project": target_project,
         "pack_id": pack_id,
         "priority": priority,
-        "off_peak_eligible": off_peak_eligible,
         "recommended_action": recommended_action,
+        "recommended_action_label": recommended_action_label,
+        "queue_strategy": queue_strategy,
+        "days_to_reset": days_to_reset,
         "rationale": rationale,
         "projected_eta_hours": projected_eta_hours,
         "projected_cost_usd": round(float(projected_cost_usd), 4),
@@ -3869,6 +3924,7 @@ def build_fleet_quote(
             "low_spend_active": low_spend_active,
             "active_pack_id": pace.get("active_pack_id"),
             "pace_status": active_pace_status or None,
+            "days_to_reset": days_to_reset,
             "generated_at": _utc_now_iso(now),
         },
     }

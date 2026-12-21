@@ -190,13 +190,13 @@ WolfeDen's **Visual Output Inbox** curates HTML and SVG cards by default so the 
 | --- | --- |
 | `GET /api/fleet/snapshot[?project_id=<id>]` | Live active seats, Betas, Basalt GPU slots (`basalt_slot_cap`), Pack quota, and project backlog summary |
 | `GET /api/fleet/pace[?betas=1..12]` | Burn-rate and quota pace projection across Packs |
-| `GET /api/fleet/policy` | Current fleet policy: `basalt_pup_cap`, `max_basalt_builders`, `max_basalt_reviewers`, `max_total_active_agents`, `builder_spillover_policy`, `allow_openrouter_spillover`, `spillover_model`, `spillover_chain`, `target_beta_cap`, `max_total_seats`, `max_pups_per_beta`, `off_peak_discount_factor`, `tight_headroom_ratio` |
+| `GET /api/fleet/policy` | Current fleet policy: `basalt_pup_cap`, `max_basalt_builders`, `max_basalt_reviewers`, `max_total_active_agents`, `builder_spillover_policy`, `allow_openrouter_spillover`, `spillover_model`, `spillover_chain`, `target_beta_cap`, `max_total_seats`, `max_pups_per_beta`, `tight_headroom_ratio` |
 | `POST /api/fleet/simulate` | Pure read-only what-if simulation (zero disk writes) |
 | `GET` / `POST /api/fleet/quote` | Stateless read-only cost & capacity quote (below) |
 | `GET /api/fleet/audit[?limit=1..200]` | Immutable JSONL audit trail of human-confirmed applies |
 | `PATCH /api/fleet/policy` / `POST /api/fleet/apply` | **Tier-3 Human/CEO only** — agents receive `403 human_approval_required` |
 
-**Sara quote (`fleet_quote.v1`).** `GET` or `POST /api/fleet/quote` returns a stateless read-only quote for Den Lead Sara, Alphas, and Humans. Request keys: `work_size`, `bead_count`, `est_pups`, `target_project`, `pack_id`, `priority`, `off_peak_eligible`, `proposed_policy_patch`, `ttl_seconds` (unknown keys are rejected). The response carries `schema_version: "fleet_quote.v1"`, `quote_id`, `quote_hash`, `policy_fingerprint`, `ttl_seconds` (default `900`), `expires_at`, `recommended_action`, `rationale`, `projected_eta_hours`, `projected_cost_usd`, `projected_quota_delta_pct`, `worker_split`, `before_vs_after`, `warnings`, `guardrails`, `sara_brief`, `dispatch_card`, and `snapshot_summary`.
+**Sara quote (`fleet_quote.v1`).** `GET` or `POST /api/fleet/quote` returns a stateless read-only quote for Den Lead Sara, Alphas, and Humans. Request keys: `work_size`, `bead_count`, `est_pups`, `target_project`, `pack_id`, `priority`, `proposed_policy_patch`, `ttl_seconds` (unknown keys are rejected; deprecated `off_peak_eligible` / `off_peak` / `off_peak_discount_factor` inputs remain type-validated for backwards compatibility and ignored with zero synthetic discount). The response carries `schema_version: "fleet_quote.v1"`, `quote_id`, `quote_hash`, `policy_fingerprint`, `ttl_seconds` (default `900`), `expires_at`, `recommended_action` (`"dispatch"` or `"queue"`), `recommended_action_label`, `queue_strategy`, `days_to_reset`, `rationale`, `projected_eta_hours`, `projected_cost_usd`, `projected_quota_delta_pct`, `worker_split`, `before_vs_after`, `warnings`, `guardrails`, `sara_brief`, `dispatch_card`, and `snapshot_summary`.
 
 **Basalt 2B/2R split (`<= 4` combined cap), 10-agent ceiling & tiered Reviewer routing.**
 

@@ -22683,6 +22683,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 except ValueError:
                     self._json(400, {"error": "%s must be an integer" % key})
                     return
+            # Deprecated (wp-e3l.27): still validated as a boolean for backwards
+            # compatibility with legacy callers, then ignored by build_fleet_quote().
             off_raw = query.get("off_peak_eligible", [""])[0].strip().lower()
             if off_raw:
                 if off_raw in ("1", "true", "yes"):

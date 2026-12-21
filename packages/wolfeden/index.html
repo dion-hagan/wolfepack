@@ -15409,7 +15409,7 @@ body.light .bead-show-pill.in-review {
   white-space: nowrap;
 }
 .fleet-quote-action-pill.act-dispatch { color: #7cc98d; border-color: rgba(124, 201, 141, 0.45); background: rgba(124, 201, 141, 0.10); }
-.fleet-quote-action-pill.act-off-peak { color: #f6c48a; border-color: rgba(232, 156, 82, 0.45); background: rgba(232, 156, 82, 0.12); }
+.fleet-quote-action-pill.act-local-queue { color: #f6c48a; border-color: rgba(232, 156, 82, 0.45); background: rgba(232, 156, 82, 0.12); }
 .fleet-quote-action-pill.act-queue { color: #f08a7a; border-color: rgba(240, 138, 122, 0.45); background: rgba(240, 138, 122, 0.12); }
 .fleet-quote-rationale { font-size: 11.5px; line-height: 1.55; color: #d8c4b2; }
 .fleet-quote-metrics { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -15790,9 +15790,9 @@ body.light .fleet-quote-action-pill { color: #4a3b2e; border-color: rgba(107, 92
 :root[data-theme="light"] .fleet-quote-action-pill.act-dispatch,
 body.theme-light .fleet-quote-action-pill.act-dispatch,
 body.light .fleet-quote-action-pill.act-dispatch { color: #1f7a3d; border-color: rgba(31, 122, 61, 0.42); background: rgba(31, 122, 61, 0.10); }
-:root[data-theme="light"] .fleet-quote-action-pill.act-off-peak,
-body.theme-light .fleet-quote-action-pill.act-off-peak,
-body.light .fleet-quote-action-pill.act-off-peak { color: #8a4a0e; border-color: rgba(180, 106, 30, 0.45); background: rgba(180, 106, 30, 0.12); }
+:root[data-theme="light"] .fleet-quote-action-pill.act-local-queue,
+body.theme-light .fleet-quote-action-pill.act-local-queue,
+body.light .fleet-quote-action-pill.act-local-queue { color: #8a4a0e; border-color: rgba(180, 106, 30, 0.45); background: rgba(180, 106, 30, 0.12); }
 :root[data-theme="light"] .fleet-quote-action-pill.act-queue,
 body.theme-light .fleet-quote-action-pill.act-queue,
 body.light .fleet-quote-action-pill.act-queue { color: #b3352a; border-color: rgba(179, 53, 42, 0.42); background: rgba(179, 53, 42, 0.10); }
@@ -21994,13 +21994,6 @@ body.light .tr-kpi-pill {
           </div>
 
           <div class="fleet-control">
-            <div class="fleet-toggle-row">
-              <input type="checkbox" id="fleetSimOffPeak">
-              <label for="fleetSimOffPeak">Simulate off-peak window</label>
-            </div>
-          </div>
-
-          <div class="fleet-control">
             <div class="fleet-control-head">
               <label for="fleetSimEpicSelect">Epic pacing target</label>
             </div>
@@ -22058,12 +22051,6 @@ body.light .tr-kpi-pill {
             </select>
           </div>
 
-          <div class="fleet-control">
-            <div class="fleet-toggle-row">
-              <input type="checkbox" id="fleetQuoteOffPeakEligible" checked>
-              <label for="fleetQuoteOffPeakEligible">Off-peak eligible</label>
-            </div>
-          </div>
         </div>
 
         <div class="fleet-drawer-actions">
@@ -25647,7 +25634,7 @@ body.light .tr-kpi-pill {
       _formatDispatchQuoteEta(etaHours, true),
     ].join(" · ");
     const recRaw = _dispatchCardSafeStr(q.recommended_action).toLowerCase();
-    const recommendedAction = (recRaw === "dispatch" || recRaw === "queue" || recRaw === "off_peak") ? recRaw : "";
+    const recommendedAction = (recRaw === "dispatch" || recRaw === "queue") ? recRaw : "";
     return {
       ok: true,
       planQuotaDeltaPct: Math.max(0, planQuotaDeltaPct),
@@ -58567,7 +58554,7 @@ body.light .tr-kpi-pill {
   const FLEET_SCENARIO_KEYS = [
     "beta_count", "pups_per_beta", "total_pups", "basalt_cap",
     "allow_openrouter_spillover", "spillover_model", "bead_count", "target_epics",
-    "avg_hours_per_bead", "pack_id", "off_peak", "basalt_online", "project_id",
+    "avg_hours_per_bead", "pack_id", "basalt_online", "project_id",
     "horizon_hours",
   ];
 
@@ -58586,7 +58573,6 @@ body.light .tr-kpi-pill {
 
     payload.allow_openrouter_spillover = src.allow_openrouter_spillover !== false;
     payload.spillover_model = fleetSafeStr(src.spillover_model).trim() || FLEET_DEFAULT_SPILLOVER_MODEL;
-    payload.off_peak = src.off_peak === true;
 
     const epicId = fleetSafeStr(src.target_epic_id).trim();
     if (epicId) {
@@ -58616,7 +58602,7 @@ body.light .tr-kpi-pill {
     return out;
   }
 
-  const FLEET_QUOTE_KEYS = ["work_size", "bead_count", "est_pups", "target_project", "pack_id", "priority", "off_peak_eligible"];
+  const FLEET_QUOTE_KEYS = ["work_size", "bead_count", "est_pups", "target_project", "pack_id", "priority"];
 
   function buildFleetQuotePayload(formState) {
     const src = (formState && typeof formState === "object") ? formState : {};
@@ -58629,7 +58615,6 @@ body.light .tr-kpi-pill {
     payload.bead_count = Math.max(0, Math.min(100000, Math.round(fleetSafeNum(src.bead_count, 0))));
     payload.est_pups = Math.max(0, Math.min(48, Math.round(fleetSafeNum(src.est_pups, 0))));
     payload.priority = Math.max(0, Math.min(4, Math.round(fleetSafeNum(src.priority, 2))));
-    payload.off_peak_eligible = src.off_peak_eligible !== false;
 
     const targetProject = fleetSafeStr(src.target_project).trim();
     if (targetProject) payload.target_project = targetProject;
@@ -59146,7 +59131,6 @@ body.light .tr-kpi-pill {
         + '<span class="fleet-chip"><span class="fleet-chip-k">Basalt cap</span><span class="fleet-chip-v">' + esc(fleetSafeNum(rec.basalt_cap, FLEET_SAFE_BASALT_CAP)) + "</span></span>"
         + '<span class="fleet-chip"><span class="fleet-chip-k">Betas</span><span class="fleet-chip-v">' + esc(fleetSafeNum(rec.beta_count, 0)) + "</span></span>"
         + '<span class="fleet-chip"><span class="fleet-chip-k">Spillover</span><span class="fleet-chip-v">' + esc((rec.allow_openrouter_spillover !== false ? "on " : "off ") + fleetSafeStr(rec.spillover_model || "qwen4")) + "</span></span>"
-        + '<span class="fleet-chip"><span class="fleet-chip-k">Off-peak</span><span class="fleet-chip-v">' + esc(rec.off_peak ? "yes" : "no") + "</span></span>"
         + "</div>"
         + (rec.rationale ? '<div class="fleet-quote-rationale">' + esc(fleetSafeStr(rec.rationale)) + "</div>" : "")
         + "</div>");
@@ -59177,8 +59161,16 @@ body.light .tr-kpi-pill {
     const q = qHead;
     if (q && q.ok !== false && !q.error) {
       const action = fleetSafeStr(q.recommended_action).toLowerCase();
-      const actCls = action === "dispatch" ? "act-dispatch" : (action === "off_peak" ? "act-off-peak" : "act-queue");
-      const actLabel = action === "dispatch" ? "Dispatch Now" : (action === "off_peak" ? "Schedule Off-Peak" : "Queue");
+      const strategy = fleetSafeStr(q.queue_strategy).toLowerCase();
+      const explicitLabel = fleetSafeStr(q.recommended_action_label).trim();
+      const actCls = action === "dispatch"
+        ? "act-dispatch"
+        : (strategy === "local_basalt" ? "act-local-queue" : "act-queue");
+      const actLabel = explicitLabel || (action === "dispatch"
+        ? "Dispatch Now"
+        : (strategy === "local_basalt"
+          ? "Local-Basalt Queue"
+          : (strategy === "quota_reset" ? "Queue Until Quota Reset" : "Queue")));
       out.push('<div class="fleet-quote-metrics">'
         + '<span class="fleet-quote-action-pill ' + actCls + '">' + esc(actLabel) + "</span></div>");
 
@@ -59274,7 +59266,6 @@ body.light .tr-kpi-pill {
         ["target_beta_cap", fleetSafeNum(pol.target_beta_cap, 0)],
         ["max_total_seats", fleetSafeNum(pol.max_total_seats, 0)],
         ["max_pups_per_beta", fleetSafeNum(pol.max_pups_per_beta, 0)],
-        ["off_peak_discount_factor", fleetSafeNum(pol.off_peak_discount_factor, 0)],
         ["tight_headroom_ratio", fleetSafeNum(pol.tight_headroom_ratio, 0)],
       ];
       out.push('<div class="fleet-kpi-label">Read-Only Policy Inspection</div>'
@@ -59453,7 +59444,8 @@ body.light .tr-kpi-pill {
     const rec = (s.recommended_settings && typeof s.recommended_settings === "object") ? s.recommended_settings : {};
     const lines = [];
     lines.push("WolfeDen Fleet Dispatch Quote (read-only preview)");
-    lines.push("Action: " + (fleetSafeStr(q.recommended_action) || "n/a"));
+    const actionDisp = fleetSafeStr(q.recommended_action_label).trim() || fleetSafeStr(q.recommended_action) || "n/a";
+    lines.push("Action: " + actionDisp);
     lines.push("Work size: " + (fleetSafeStr(q.work_size) || "n/a"));
     lines.push("Beads: " + fleetSafeNum(q.bead_count, 0));
     lines.push("Estimated Pups: " + fleetSafeNum(q.est_pups, 0));
@@ -59472,8 +59464,7 @@ body.light .tr-kpi-pill {
     if (rec && Object.keys(rec).length) {
       lines.push("Recommended mix: basalt_cap=" + fleetSafeNum(rec.basalt_cap, FLEET_SAFE_BASALT_CAP)
         + ", betas=" + fleetSafeNum(rec.beta_count, 0)
-        + ", spillover=" + fleetSafeStr(rec.spillover_model || "qwen4")
-        + ", off_peak=" + (rec.off_peak ? "yes" : "no"));
+        + ", spillover=" + fleetSafeStr(rec.spillover_model || "qwen4"));
     }
     lines.push("Note: read-only preview — no live settings or jobs were modified.");
     return lines.join("\n");
@@ -59610,11 +59601,9 @@ body.light .tr-kpi-pill {
           allow_openrouter_spillover: true,
           spillover_model: FLEET_DEFAULT_SPILLOVER_MODEL,
           basalt_online: true,
-          off_peak: false,
           bead_count: 0,
           work_size: "task",
           priority: 2,
-          off_peak_eligible: true,
         };
         _recomputeSpillover();
         st.contextLabel = epicIdSeed
@@ -59676,11 +59665,9 @@ body.light .tr-kpi-pill {
           allow_openrouter_spillover: pol.allow_openrouter_spillover !== false,
           spillover_model: fleetSafeStr(pol.spillover_model).trim() || FLEET_DEFAULT_SPILLOVER_MODEL,
           basalt_online: basaltOnline,
-          off_peak: false,
           bead_count: beadCount,
           work_size: workSize,
           priority: 2,
-          off_peak_eligible: true,
         };
         _recomputeSpillover();
 
@@ -59745,7 +59732,6 @@ body.light .tr-kpi-pill {
           beta_count: Math.round(_num(st.snapshot && st.snapshot.seats && st.snapshot.seats.active_betas, st.form.beta_count)),
           total_pups: Math.round(_num(st.snapshot && st.snapshot.seats && st.snapshot.seats.active_pups, st.form.total_pups)),
           basalt_cap: Math.round(_num(st.snapshot && st.snapshot.workers && st.snapshot.workers.basalt_slot_cap, st.form.basalt_cap)),
-          off_peak: false,
         });
 
         const [sim, baseline] = await Promise.all([
@@ -59781,7 +59767,6 @@ body.light .tr-kpi-pill {
         bead_count: st.form.bead_count,
         est_pups: st.form.total_pups,
         priority: st.form.priority,
-        off_peak_eligible: st.form.off_peak_eligible,
         target_project: st.form.project_id,
         pack_id: st.form.pack_id,
         proposed_policy_patch: diffInfo.changedKeys.length ? diffInfo.patch : undefined,
@@ -59803,7 +59788,6 @@ body.light .tr-kpi-pill {
       if (typeof rec.allow_openrouter_spillover === "boolean") patch.allow_openrouter_spillover = rec.allow_openrouter_spillover;
       const m = fleetSafeStr(rec.spillover_model).trim();
       if (m) patch.spillover_model = m;
-      if (typeof rec.off_peak === "boolean") patch.off_peak = rec.off_peak;
       return updateForm(patch, { immediate: true });
     }
 
@@ -60042,8 +60026,6 @@ body.light .tr-kpi-pill {
       const has = Array.prototype.some.call(spModel.options, function (o) { return o.value === form.spillover_model; });
       if (has) spModel.value = form.spillover_model;
     }
-    const offPeak = document.getElementById("fleetSimOffPeak");
-    if (offPeak) offPeak.checked = form.off_peak === true;
 
     const beadCount = document.getElementById("fleetSimBeadCount");
     if (beadCount && String(beadCount.value) !== String(form.bead_count)) beadCount.value = String(form.bead_count);
@@ -60108,8 +60090,6 @@ body.light .tr-kpi-pill {
     if (ws && fleetSafeStr(form.work_size) && ws.value !== form.work_size) ws.value = form.work_size;
     const pri = document.getElementById("fleetQuotePriority");
     if (pri && String(pri.value) !== String(form.priority)) pri.value = String(form.priority);
-    const ope = document.getElementById("fleetQuoteOffPeakEligible");
-    if (ope) ope.checked = form.off_peak_eligible !== false;
 
     const ctxPill = document.getElementById("fleetWhatIfContextPill");
     if (ctxPill) ctxPill.textContent = fleetSafeStr(state.contextLabel) || "Live Fleet";
@@ -60360,10 +60340,6 @@ body.light .tr-kpi-pill {
   if (fleetSpillModel) fleetSpillModel.addEventListener("change", function () {
     fleetWhatIfCtrl.updateForm({ spillover_model: fleetSpillModel.value });
   });
-  const fleetOffPeak = document.getElementById("fleetSimOffPeak");
-  if (fleetOffPeak) fleetOffPeak.addEventListener("change", function () {
-    fleetWhatIfCtrl.updateForm({ off_peak: fleetOffPeak.checked });
-  });
   const fleetEpicSel = document.getElementById("fleetSimEpicSelect");
   if (fleetEpicSel) fleetEpicSel.addEventListener("change", function () {
     const eid = fleetEpicSel.value;
@@ -60395,10 +60371,6 @@ body.light .tr-kpi-pill {
   const fleetPriority = document.getElementById("fleetQuotePriority");
   if (fleetPriority) fleetPriority.addEventListener("change", function () {
     fleetWhatIfCtrl.updateForm({ priority: Math.round(fleetSafeNum(fleetPriority.value, 2)) }, { immediate: true });
-  });
-  const fleetOffPeakEligible = document.getElementById("fleetQuoteOffPeakEligible");
-  if (fleetOffPeakEligible) fleetOffPeakEligible.addEventListener("change", function () {
-    fleetWhatIfCtrl.updateForm({ off_peak_eligible: fleetOffPeakEligible.checked }, { immediate: true });
   });
 
   // Phase 3 (wp-4yc.4): delegated apply-flow controls. The unsafe-cap ack

@@ -162,6 +162,11 @@
 - **Plain English:** At your current burn rate, how many days until you hit 100% of your plan quota compared to when the quota window resets. If `Days to 100% > Days to Reset`, you're on a safe pace.
 - **Where you see it:** Usage → Fleet Runway & Pace summary.
 
+### Fleet Quote Actions (`Dispatch Now` / `Queue Until Quota Reset` / `Local-Basalt Queue`)
+- **Plain English:** The three real, telemetry-backed recommendations emitted by the Fleet What-If Playground and `/api/fleet/quote`: **Dispatch Now** when quota and seat capacity are healthy; **Queue Until Quota Reset** (citing live `days_to_reset`) when quota pace is overshooting, exhausted, or tight for large work (`epic`/`initiative`); and **Local-Basalt Queue** when local GPU slots or queue-first Builder caps are full without cloud spillover.
+- **Where you see it:** Usage & Tasks → What-If Fleet Playground (`Pass 2 · Quote Preview`), Dispatch Cards, and `/api/fleet/quote`.
+- **Why it matters:** Every recommendation reflects live burn rate, `days_to_reset`, and local 2B/2R GPU occupancy with zero synthetic off-peak discounts.
+
 ### Pack Failover (Automatic Failover)
 - **Plain English:** Automatically switching your active Model Stack down your priority list (e.g., `#1 Claude → #2 Neon → #3 Local/OpenRouter`) when a provider approaches its quota trigger (default e.g. `95%`), keeping work moving with `$0` surprise overage.
 - **Where you see it:** Settings → `3. Packs & Failover`.
