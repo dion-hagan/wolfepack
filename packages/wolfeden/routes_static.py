@@ -8,13 +8,20 @@ monolith decomposition. All path/config lookups go through ``srv`` (the
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import pathlib
 import re
+import socket
 import urllib.parse
 
 _SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_DNS_HOSTNAME_RE = re.compile(
+    r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"
+)
+_ACTIVE_NGROK_STATES = frozenset({"running", "starting", "online"})
+_FAILED_NGROK_STATES = frozenset({"error", "blocked"})
 
 # Headers that mark a request as agent-originated rather than a human browser.
 _AGENT_HEADER_NAMES = ("authorization", "x-wolfeden-thread-id", "x-wolfeden-role", "x-wolfeden-actor")
@@ -107,45 +114,190 @@ def _accepts_html(headers) -> bool:
     return "text/html" in _header_lookup(headers, "Accept").lower()
 
 
-def _is_trusted_loopback_host(host_header: str) -> bool:
-    """Return True iff ``Host`` names loopback (blocks DNS-rebinding hosts)."""
+def _extract_host_without_port(host_header: str) -> str | None:
+    """Extract lowercase hostname from a ``Host`` header, stripping optional ``:port``."""
     raw = str(host_header or "").strip().lower()
-    if not raw:
-        return False
+    if not raw or any(ch in raw for ch in (" ", "\t", "\r", "\n", "/", "\\", "@", "?", "#", "*")):
+        return None
     # Handle bracketed IPv6 like "[::1]:4100" or "[::1]"
     if raw.startswith("["):
         end = raw.find("]")
         if end == -1:
-            return False
+            return None
         host_only = raw[1:end]
         rest = raw[end + 1:]
-        if rest and (not rest.startswith(":") or not rest[1:].isdigit()):
-            return False
-        return host_only == "::1"
+        if rest:
+            if not rest.startswith(":") or not rest[1:].isdigit():
+                return None
+            port = int(rest[1:])
+            if port < 1 or port > 65535:
+                return None
+        return host_only or None
     if ":" in raw:
         host_only, port_str = raw.rsplit(":", 1)
-        if not port_str.isdigit():
-            return False
+        if ":" in host_only or not port_str.isdigit():
+            return None
+        port = int(port_str)
+        if port < 1 or port > 65535:
+            return None
     else:
         host_only = raw
-    return host_only in ("127.0.0.1", "localhost")
+    return host_only or None
 
 
-def _is_browser_navigation_request(headers) -> bool:
-    """True only for genuine same-origin/top-level browser document navigations.
+def _is_valid_external_dns_hostname(host: str | None) -> bool:
+    """True iff *host* is a valid non-loopback, non-IP, non-wildcard DNS hostname."""
+    if not host or len(host) > 253:
+        return False
+    if host == "localhost" or host.endswith(".localhost"):
+        return False
+    if not _DNS_HOSTNAME_RE.fullmatch(host):
+        return False
+    try:
+        ipaddress.ip_address(host)
+        return False
+    except ValueError:
+        return True
+
+
+def _normalize_trusted_ngrok_hostname(raw: str) -> str | None:
+    """Normalize a configured ``ngrok_domain`` or active tunnel URL to a strict DNS hostname."""
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    if "://" in text:
+        try:
+            parsed = urllib.parse.urlparse(text)
+        except ValueError:
+            return None
+        if parsed.scheme.lower() not in ("https", "http"):
+            return None
+        if parsed.username is not None or parsed.password is not None:
+            return None
+        host = str(parsed.hostname or "").strip().lower()
+    else:
+        host = _extract_host_without_port(text)
+    if not _is_valid_external_dns_hostname(host):
+        return None
+    return host
+
+
+def _read_ngrok_status_dict(srv) -> dict | None:
+    """Return the authoritative ngrok status dict from ``srv``, or ``None`` if unavailable."""
+    get_status = getattr(srv, "_get_ngrok_status", None)
+    if callable(get_status):
+        try:
+            st = get_status()
+        except Exception:
+            return None
+        return st if isinstance(st, dict) else None
+    raw_status = getattr(srv, "_NGROK_STATUS", None)
+    return raw_status if isinstance(raw_status, dict) else None
+
+
+def _trusted_ngrok_hosts(srv) -> set[str]:
+    """Return exact trusted ngrok hostnames from config (when enabled) and/or active tunnel status.
+
+    Never wildcard-trusts ``*.ngrok.io`` or arbitrary ``Host`` headers.
+    """
+    hosts: set[str] = set()
+    read_cfg = getattr(srv, "_read_wolfeden_config", None)
+    if callable(read_cfg):
+        try:
+            cfg = read_cfg()
+        except Exception:
+            cfg = {}
+        if isinstance(cfg, dict) and bool(cfg.get("ngrok_enabled", False)):
+            cfg_host = _normalize_trusted_ngrok_hostname(cfg.get("ngrok_domain") or "")
+            if cfg_host:
+                hosts.add(cfg_host)
+
+    status_obj = _read_ngrok_status_dict(srv)
+    if isinstance(status_obj, dict):
+        state = str(status_obj.get("state") or "").strip().lower()
+        if state in _ACTIVE_NGROK_STATES:
+            live_host = _normalize_trusted_ngrok_hostname(status_obj.get("url") or "")
+            if live_host:
+                hosts.add(live_host)
+    return hosts
+
+
+def _is_trusted_ngrok_host(host_header: str, srv) -> bool:
+    """Return True iff ``Host`` exactly matches a configured-enabled or active ngrok hostname."""
+    req_host = _extract_host_without_port(host_header)
+    if not _is_valid_external_dns_hostname(req_host):
+        return False
+    return req_host in _trusted_ngrok_hosts(srv)
+
+
+def _ngrok_status_failed(srv) -> bool:
+    """True when the authoritative ngrok status explicitly reports error/blocked."""
+    status_obj = _read_ngrok_status_dict(srv)
+    if not isinstance(status_obj, dict):
+        return False
+    state = str(status_obj.get("state") or "").strip().lower()
+    return state in _FAILED_NGROK_STATES
+
+
+def _is_trusted_lan_host(host_header: str, bound_host: str, lan_mod) -> bool:
+    """Return True when ``Host`` names this host's explicit bind address, LAN IP, or hostname."""
+    host_only = _extract_host_without_port(host_header)
+    if not host_only:
+        return False
+    norm_bound = str(bound_host or "").strip().lower()
+    if norm_bound.startswith("[") and norm_bound.endswith("]"):
+        norm_bound = norm_bound[1:-1]
+    if norm_bound and norm_bound not in ("0.0.0.0", "::", "*") and host_only == norm_bound:
+        return True
+    discover = getattr(lan_mod, "discover_lan_ips", None)
+    if callable(discover):
+        try:
+            lan_ips = {str(ip).strip().lower() for ip in (discover() or []) if ip}
+        except Exception:
+            lan_ips = set()
+        if host_only in lan_ips:
+            return True
+    try:
+        local_name = str(socket.gethostname() or "").strip().lower()
+    except OSError:
+        local_name = ""
+    if local_name and host_only in (local_name, f"{local_name}.local"):
+        return True
+    return False
+
+
+def _is_trusted_loopback_host(host_header: str) -> bool:
+    """Return True iff ``Host`` names loopback (blocks DNS-rebinding hosts)."""
+    host_only = _extract_host_without_port(host_header)
+    return host_only in ("127.0.0.1", "localhost", "::1")
+
+
+def _is_browser_navigation_request(headers, *, allow_cross_site: bool = False) -> bool:
+    """True only for genuine top-level browser document navigations.
 
     Requires Fetch Metadata headers sent automatically by modern browsers on
     top-level loopback/HTTPS document loads (``Sec-Fetch-Mode: navigate``,
     ``Sec-Fetch-Dest: document``, ``Sec-Fetch-Site: none|same-origin``), which
     rejects bare ``curl -H 'Accept: text/html'``, cross-site iframes, and
     non-navigation ``fetch()`` calls.
+
+    When ``allow_cross_site=True`` (strictly reserved for trusted active/configured
+    ngrok HTTPS hosts), also permits ``Sec-Fetch-Site: cross-site`` / ``same-site``
+    so initial OAuth IdP redirects (e.g. Google/GitHub/ngrok OAuth) mint the human
+    session token on the first landing document load.
     """
     if not _accepts_html(headers):
         return False
     mode = _header_lookup(headers, "Sec-Fetch-Mode").lower()
     dest = _header_lookup(headers, "Sec-Fetch-Dest").lower()
     site = _header_lookup(headers, "Sec-Fetch-Site").lower()
-    return mode == "navigate" and dest == "document" and site in ("none", "same-origin")
+    if mode != "navigate" or dest != "document":
+        return False
+    if site in ("none", "same-origin"):
+        return True
+    if allow_cross_site and site in ("cross-site", "same-site"):
+        return True
+    return False
 
 
 def _strict_human_pairing_enabled() -> bool:
@@ -177,19 +329,45 @@ def _serve_html_with_human_token(handler, raw_bytes: bytes, srv) -> None:
     - ``DEMO_MODE`` or ``WOLFEDEN_STRICT_HUMAN_PAIRING=1``
     - Requests carrying any agent identity header
     - Non-browser / cross-site requests lacking Fetch Metadata navigation headers
+      (cross-site top-level document navigations are permitted ONLY on a trusted
+      active/configured ngrok host over HTTPS for OAuth redirects)
     - Untrusted ``Host`` headers on loopback binds (DNS-rebinding defense)
     """
     headers = getattr(handler, "headers", None)
-    host_ok = True
+    host_hdr = _header_lookup(headers, "Host")
+    is_https = _header_lookup(headers, "X-Forwarded-Proto").lower() == "https"
+    is_trusted_ngrok = False
+    host_ok = False
     try:
+        is_trusted_ngrok = _is_trusted_ngrok_host(host_hdr, srv)
         bound_host = handler._lan_hub_bound_host() if hasattr(handler, "_lan_hub_bound_host") else "127.0.0.1"
         lan_mod = getattr(srv, "_lan_hub", None)
         is_lan_bind = bool(lan_mod and lan_mod.is_non_loopback_bind_host(bound_host))
         if not is_lan_bind:
-            host_ok = _is_trusted_loopback_host(_header_lookup(headers, "Host"))
+            host_ok = _is_trusted_loopback_host(host_hdr) or is_trusted_ngrok
+        else:
+            remote_addr = handler._lan_hub_remote_addr() if hasattr(handler, "_lan_hub_remote_addr") else ""
+            is_loopback_remote = (
+                not remote_addr
+                or (lan_mod is not None and lan_mod.is_loopback_address(remote_addr))
+            )
+            if is_loopback_remote:
+                # Loopback connections bypass the LAN pairing gate, so keep
+                # strict Host validation (blocks local DNS rebinding on 0.0.0.0 binds).
+                host_ok = (
+                    _is_trusted_loopback_host(host_hdr)
+                    or is_trusted_ngrok
+                    or _is_trusted_lan_host(host_hdr, bound_host, lan_mod)
+                )
+            else:
+                # Non-loopback clients have already passed _enforce_lan_hub_auth
+                # (256-bit LAN pairing token/cookie); allow LAN IP / MagicDNS / mDNS.
+                host_ok = True
     except Exception:
         host_ok = False
+        is_trusted_ngrok = False
 
+    allow_cross_site = bool(is_trusted_ngrok and is_https and not _ngrok_status_failed(srv))
     attach_token = (
         not getattr(srv, "DEMO_MODE", False)
         and not _strict_human_pairing_enabled()
@@ -197,12 +375,11 @@ def _serve_html_with_human_token(handler, raw_bytes: bytes, srv) -> None:
         and hasattr(srv, "build_human_session_cookie_header")
         and not _request_has_agent_headers(headers)
         and host_ok
-        and _is_browser_navigation_request(headers)
+        and _is_browser_navigation_request(headers, allow_cross_site=allow_cross_site)
     )
     if attach_token:
         token = srv.get_human_session_token()
         out_bytes = _inject_human_token_meta(raw_bytes, token)
-        is_https = _header_lookup(headers, "X-Forwarded-Proto").lower() == "https"
         cookie_hdr = srv.build_human_session_cookie_header(secure=is_https)
         handler._send(
             200,

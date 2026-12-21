@@ -22,14 +22,33 @@
 })();
 </script>
 <script>
-/* Attach the per-process WolfeDen Human Session Token to same-origin /api/ requests. */
+/* Attach the per-process WolfeDen Human Session Token to same-origin /api/ requests,
+   and perform a single loop-guarded reload if a server restart / Pulse swap invalidates it. */
 (function () {
   try {
     var origFetch = window.fetch;
     if (typeof origFetch !== "function") return;
+    var RELOAD_GUARD_KEY = "wolfeden_human_token_reload_ts";
+    var RELOAD_COOLDOWN_MS = 30000;
+    var reloadScheduled = false;
     function getHumanToken() {
       var m = document.querySelector('meta[name="wolfeden-human-token"]');
       return m ? (m.getAttribute("content") || "").trim() : "";
+    }
+    function triggerStaleTokenReload() {
+      if (reloadScheduled) return;
+      try {
+        if (!window.sessionStorage) return;
+        var now = Date.now();
+        var lastRaw = window.sessionStorage.getItem(RELOAD_GUARD_KEY);
+        var lastTs = lastRaw ? parseInt(lastRaw, 10) : 0;
+        if (lastTs && !isNaN(lastTs) && (now - lastTs) < RELOAD_COOLDOWN_MS) {
+          return;
+        }
+        reloadScheduled = true;
+        window.sessionStorage.setItem(RELOAD_GUARD_KEY, String(now));
+        window.location.reload();
+      } catch (e) { /* restricted storage: fail closed without looping */ }
     }
     window.fetch = function (input, init) {
       try {
@@ -41,11 +60,25 @@
             if (parsed.origin === window.location.origin && parsed.pathname.indexOf("/api/") === 0) {
               var nextInit = init ? Object.assign({}, init) : {};
               var hdrs = new Headers(nextInit.headers || (input && typeof input !== "string" && input.headers ? input.headers : undefined));
+              var attachedHumanToken = false;
               if (!hdrs.has("X-WolfeDen-Human-Token") && !hdrs.has("Authorization")) {
                 hdrs.set("X-WolfeDen-Human-Token", tok);
+                attachedHumanToken = true;
               }
               nextInit.headers = hdrs;
-              return origFetch.call(this, input, nextInit);
+              var reqPromise = origFetch.call(this, input, nextInit);
+              if (attachedHumanToken && reqPromise && typeof reqPromise.then === "function") {
+                reqPromise.then(function (resp) {
+                  if (resp && resp.status === 401 && typeof resp.clone === "function") {
+                    resp.clone().json().then(function (body) {
+                      if (body && body.code === "invalid_thread_token") {
+                        triggerStaleTokenReload();
+                      }
+                    }, function () {});
+                  }
+                }, function () {});
+              }
+              return reqPromise;
             }
           }
         }

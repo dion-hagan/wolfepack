@@ -28611,6 +28611,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         caller = self._require_valid_caller()
         if caller is None:
             return None
+        if caller.get("kind") == "unauthenticated":
+            self._json(401, {
+                "error": "Human session token or authenticated agent Bearer token required",
+                "code": "human_auth_required",
+            })
+            return None
         if mutate:
             if DEMO_MODE:
                 self._json(403, {"error": "Beads cannot be modified in demo mode", "code": "demo_mode"})
@@ -28841,6 +28847,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         caller = self._require_valid_caller()
         if caller is None:
             return
+        if caller.get("kind") == "unauthenticated":
+            self._json(401, {
+                "error": "Human session token or authenticated agent Bearer token required",
+                "code": "human_auth_required",
+            })
+            return
         view = str(query.get("view", [""])[0] or "").strip().lower()
         is_preview = view == "preview"
         what_if_betas = None
@@ -28954,6 +28966,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         """Handle ``GET /api/beads/batch?ids=id1,id2,...&view=preview`` in O(1) from warm list cache."""
         caller = self._require_valid_caller()
         if caller is None:
+            return
+        if caller.get("kind") == "unauthenticated":
+            self._json(401, {
+                "error": "Human session token or authenticated agent Bearer token required",
+                "code": "human_auth_required",
+            })
             return
         view = str(query.get("view", ["preview"])[0] or "preview").strip().lower()
         if view not in ("preview", ""):

@@ -274,7 +274,7 @@ class TestNgrokConfigHttpIsolation(unittest.TestCase):
     def _req(self, method: str, path: str, body=None):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
         try:
-            headers = {}
+            headers = {_server.HUMAN_SESSION_HEADER: _server.get_human_session_token()}
             payload = None
             if body is not None:
                 payload = json.dumps(body).encode("utf-8")
