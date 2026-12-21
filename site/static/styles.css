@@ -1946,7 +1946,7 @@ details[open] > .toc-summary .toc-chevron {
 }
 
 [data-theme="light"] .creed-card code,
-[data-theme="light"] .prose code {
+[data-theme="light"] .prose :not(pre) > code {
   color: var(--accent-strong);
 }
 

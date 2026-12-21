@@ -606,7 +606,7 @@ def _assert_founder_page_contract(page: Any, label: str) -> None:
             "el => window.getComputedStyle(el).color"
         )
         assert code_color == "rgb(147, 70, 10)", (
-            f"{label}: light-theme .creed-card code must use --accent-strong (AA 5.70:1), got {code_color!r}"
+            f"{label}: light-theme .creed-card code must use --accent-strong (AA 5.23:1), got {code_color!r}"
         )
 
 
@@ -697,6 +697,12 @@ def test_playwright_blog_docs_e2e_full_matrix(
                     page.goto(f"{base}/docs/getting-started", wait_until="networkidle")
                     assert page.locator("html").get_attribute("data-theme") == "light"
                     _assert_no_broken_images_or_overflow(page, f"{vp_name}-docs-light")
+                    pre_code_color = page.locator(".prose pre code").first.evaluate(
+                        "el => window.getComputedStyle(el).color"
+                    )
+                    assert pre_code_color == "rgb(243, 236, 228)", (
+                        f"{vp_name}-docs-light: fenced code block must keep light text on #14120f, got {pre_code_color!r}"
+                    )
 
                     copy_btn = page.locator("[data-copy-code]").first
                     assert copy_btn.count() == 1
