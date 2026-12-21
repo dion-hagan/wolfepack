@@ -14,18 +14,22 @@ import (
 
 	"github.com/dion-hagan/wolfepack/packages/howl/internal/config"
 	"github.com/dion-hagan/wolfepack/packages/howl/internal/hardware"
+	"github.com/dion-hagan/wolfepack/packages/howl/internal/installer"
 	"github.com/dion-hagan/wolfepack/packages/howl/internal/procutil"
 	"github.com/dion-hagan/wolfepack/packages/howl/internal/theme"
 )
 
 // ToolCheck captures a CLI binary availability check.
 type ToolCheck struct {
-	Name     string `json:"name"`
-	Label    string `json:"label"`
-	OK       bool   `json:"ok"`
-	Required bool   `json:"required"`
-	Detail   string `json:"detail"`
-	Path     string `json:"path,omitempty"`
+	Name       string `json:"name"`
+	Label      string `json:"label"`
+	OK         bool   `json:"ok"`
+	Required   bool   `json:"required"`
+	Detail     string `json:"detail"`
+	Path       string `json:"path,omitempty"`
+	InstallCmd string `json:"install_cmd,omitempty"`
+	SetupCmd   string `json:"setup_cmd,omitempty"`
+	VerifyCmd  string `json:"verify_cmd,omitempty"`
 }
 
 // ServiceCheck captures a live HTTP port health probe.
@@ -44,6 +48,7 @@ type Report struct {
 	ClaudeHome                string         `json:"claude_home"`
 	DefaultCwd                string         `json:"default_cwd"`
 	Hardware                  hardware.Specs `json:"hardware"`
+	PackageManagers           []string       `json:"package_managers,omitempty"`
 	Tools                     []ToolCheck    `json:"tools"`
 	Services                  []ServiceCheck `json:"services"`
 	CCRFounds                 bool           `json:"ccr_found"`
@@ -247,6 +252,20 @@ func Run(paths config.Paths) Report {
 	}
 	rep.Tools = append(rep.Tools, ghAuth)
 
+	// Optional: Claude Code Router (ccr) — needed for OpenRouter/vLLM Pups.
+	ccrDetail := "not detected (needed for OpenRouter/vLLM Pups)"
+	if rep.CCRFounds {
+		ccrDetail = "detected"
+	}
+	rep.Tools = append(rep.Tools, ToolCheck{
+		Name:     "ccr",
+		Label:    "Claude Code Router",
+		OK:       rep.CCRFounds,
+		Required: false,
+		Detail:   ccrDetail,
+		Path:     paths.CCRCmd,
+	})
+
 	// Probe local HTTP services.
 	svcSpecs := []struct {
 		name        string
@@ -272,7 +291,24 @@ func Run(paths config.Paths) Report {
 		})
 	}
 
+	EnrichToolPlans(&rep, installer.DefaultHostEnv())
+
 	return rep
+}
+
+// EnrichToolPlans populates rep.PackageManagers and each ToolCheck's
+// install_cmd, setup_cmd, and verify_cmd metadata using env.
+func EnrichToolPlans(rep *Report, env installer.HostEnv) {
+	if rep == nil {
+		return
+	}
+	rep.PackageManagers = installer.DetectPackageManagers(env)
+	for i := range rep.Tools {
+		plan := installer.ResolveToolPlan(env, rep.Tools[i].Name)
+		rep.Tools[i].InstallCmd = plan.InstallCmd
+		rep.Tools[i].SetupCmd = plan.SetupCmd
+		rep.Tools[i].VerifyCmd = plan.VerifyCmd
+	}
 }
 
 // Render formats a cozy Lipgloss diagnostic view for humans.
@@ -294,14 +330,11 @@ func Render(t *theme.Theme, rep Report) string {
 			kind = "ok"
 		} else if tc.Required {
 			kind = "missing"
+		} else if tc.Name == "ccr" {
+			kind = "warn"
 		}
 		sysLines = append(sysLines, fmt.Sprintf("  %s %-22s %s", t.Badge(kind, ""), tc.Label, t.Muted.Render(tc.Detail)))
 	}
-	ccrKind, ccrTxt := "warn", "not detected (needed for OpenRouter/vLLM Pups)"
-	if rep.CCRFounds {
-		ccrKind, ccrTxt = "ok", "detected"
-	}
-	sysLines = append(sysLines, fmt.Sprintf("  %s %-22s %s", t.Badge(ccrKind, ""), "Claude Code Router", t.Muted.Render(ccrTxt)))
 
 	skillKind, skillTxt := "pending", "run: howl install"
 	if rep.SkillInstalled {

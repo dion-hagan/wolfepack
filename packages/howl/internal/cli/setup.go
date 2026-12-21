@@ -49,6 +49,8 @@ func newSetupCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&opts.Glossary, "glossary", false, "Print Jargon Decoder cards only")
 	cmd.Flags().BoolVar(&opts.Recommend, "recommend", false, "Run hardware/budget Smart Pack Advisor")
 	cmd.Flags().BoolVar(&opts.SkipInstall, "skip-install", false, "Skip copying rules/skills (useful with --agent)")
+	cmd.Flags().BoolVar(&opts.AutoInstall, "auto-install", false, "Automatically install missing external dependencies without prompting")
+	cmd.Flags().BoolVar(&opts.NoInstall, "no-install", false, "Skip installing external dependencies")
 	cmd.Flags().StringVar(&opts.DefaultProvider, "default-provider", "", "Set primary pack provider (claude, neon, codex, hybrid)")
 	cmd.Flags().StringVar(&opts.AddProvider, "add-provider", "", "Add a provider to an existing setup without replacing default")
 	cmd.Flags().StringVar(&opts.DefaultCwd, "default-cwd", "", "Default parent projects directory")

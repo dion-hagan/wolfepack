@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -32,6 +33,8 @@ type Options struct {
 	Glossary        bool
 	Recommend       bool
 	SkipInstall     bool
+	AutoInstall     bool
+	NoInstall       bool
 	DefaultProvider string
 	AddProvider     string
 	DefaultCwd      string
@@ -49,20 +52,118 @@ type Options struct {
 	WolfepackDir string // WolfePack state dir (default <home>/.wolfepack)
 	MemoryDir    string // bounded memory dir (default <WolfepackDir>/memory)
 	HowlBin      string // howl binary install target (default paths.HowlInstallBin)
+
+	// Optional I/O and runner hooks for hermetic testing (nil uses real OS defaults).
+	Stdin             io.Reader
+	Stdout            io.Writer
+	Stderr            io.Writer
+	HostEnv           *installer.HostEnv
+	InteractiveRunner func(ctx context.Context, dir, bin string, args []string, stdin io.Reader, stdout, stderr io.Writer) error
+	VerifyRunner      func(ctx context.Context, dir, bin string, args []string) (bool, string)
+	DoctorRunner      func(paths config.Paths) doctor.Report
+}
+
+func (o Options) stdin() io.Reader {
+	if o.Stdin != nil {
+		return o.Stdin
+	}
+	return os.Stdin
+}
+
+func (o Options) stdout() io.Writer {
+	if o.Stdout != nil {
+		return o.Stdout
+	}
+	return os.Stdout
+}
+
+func (o Options) stderr() io.Writer {
+	if o.Stderr != nil {
+		return o.Stderr
+	}
+	return os.Stderr
+}
+
+func (o Options) hostEnv() installer.HostEnv {
+	if o.HostEnv != nil {
+		return *o.HostEnv
+	}
+	return installer.DefaultHostEnv()
+}
+
+func (o Options) runDoctor(paths config.Paths) doctor.Report {
+	var rep doctor.Report
+	if o.DoctorRunner != nil {
+		rep = o.DoctorRunner(paths)
+	} else {
+		rep = doctor.Run(paths)
+	}
+	if o.HostEnv != nil {
+		doctor.EnrichToolPlans(&rep, *o.HostEnv)
+	}
+	return rep
+}
+
+func (o Options) interactiveRunner() func(ctx context.Context, dir, bin string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	if o.InteractiveRunner != nil {
+		return o.InteractiveRunner
+	}
+	return defaultInteractiveRunner
+}
+
+func (o Options) verifyRunner() func(ctx context.Context, dir, bin string, args []string) (bool, string) {
+	if o.VerifyRunner != nil {
+		return o.VerifyRunner
+	}
+	return defaultVerifyRunner
+}
+
+func defaultInteractiveRunner(ctx context.Context, dir, bin string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.Dir = dir
+	cmd.Stdin = stdin
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	return cmd.Run()
+}
+
+func defaultVerifyRunner(ctx context.Context, dir, bin string, args []string) (bool, string) {
+	vctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(vctx, bin, args...)
+	cmd.Dir = dir
+	procutil.HideWindow(cmd)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	err := cmd.Run()
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	first := ""
+	for _, ln := range lines {
+		ln = strings.TrimSpace(ln)
+		if ln != "" {
+			first = ln
+			break
+		}
+	}
+	return err == nil, first
 }
 
 // AgentOutput is the structured machine-readable response for `howl setup --agent`.
 type AgentOutput struct {
-	Mode                string                      `json:"mode"`
-	DryRun              bool                        `json:"dry_run"`
-	Ready               bool                        `json:"ready"`
-	HowlVersion         string                      `json:"howl_version,omitempty"`
-	Doctor              doctor.Report               `json:"environment"`
-	RecommendedPack     hardware.PackRecommendation `json:"recommended_pack"`
-	StepsApplied        []string                    `json:"steps_applied"`
-	BootstrapSteps      []BootstrapStep             `json:"bootstrap_steps,omitempty"`
-	InstallActions      []installer.ItemAction      `json:"install_actions,omitempty"`
-	UserActionsRequired []string                    `json:"user_actions_required"`
+	Mode                string                       `json:"mode"`
+	DryRun              bool                         `json:"dry_run"`
+	Ready               bool                         `json:"ready"`
+	HowlVersion         string                       `json:"howl_version,omitempty"`
+	Doctor              doctor.Report                `json:"environment"`
+	PackageManagers     []string                     `json:"package_managers,omitempty"`
+	RecommendedPack     hardware.PackRecommendation  `json:"recommended_pack"`
+	StepsApplied        []string                     `json:"steps_applied"`
+	DependencyInstalls  []installer.DepInstallResult `json:"dependency_installs,omitempty"`
+	WalkthroughSteps    []WalkthroughStepResult      `json:"walkthrough_steps,omitempty"`
+	BootstrapSteps      []BootstrapStep              `json:"bootstrap_steps,omitempty"`
+	InstallActions      []installer.ItemAction       `json:"install_actions,omitempty"`
+	UserActionsRequired []string                     `json:"user_actions_required"`
 }
 
 // BootstrapStep records one item of the unified first-run bootstrap checklist.
@@ -109,6 +210,9 @@ func RenderGlossary(t *theme.Theme) string {
 
 // Run executes `howl setup` in agent, check, glossary, recommend, demo, or interactive cozy mode.
 func Run(opts Options, howlVer string) (AgentOutput, int, error) {
+	if opts.AutoInstall && opts.NoInstall {
+		return AgentOutput{}, 1, fmt.Errorf("cannot combine --auto-install and --no-install")
+	}
 	paths, err := config.ResolvePaths(opts.RepoRoot, opts.ClaudeHome)
 	if err != nil {
 		return AgentOutput{}, 1, err
@@ -149,14 +253,32 @@ func Run(opts Options, howlVer string) (AgentOutput, int, error) {
 
 	// Agent-native mode: apply automated steps cleanly and emit structured JSON.
 	if opts.Agent {
-		rep := doctor.Run(paths)
+		rep := opts.runDoctor(paths)
 		out := AgentOutput{
 			Mode:            "agent",
 			DryRun:          opts.DryRun,
 			HowlVersion:     howlVer,
 			Doctor:          rep,
+			PackageManagers: rep.PackageManagers,
 			RecommendedPack: rec,
 			StepsApplied:    []string{},
+		}
+
+		if opts.AutoInstall && !opts.NoInstall {
+			depResults, anyInstalled := InstallMissingDependencies(context.Background(), t, opts, opts.hostEnv(), rep, nil, io.Discard)
+			out.DependencyInstalls = depResults
+			for _, r := range depResults {
+				out.StepsApplied = append(out.StepsApplied, fmt.Sprintf("dep %s: %s — %s", r.Tool, r.Status, r.Detail))
+			}
+			if anyInstalled && !opts.DryRun {
+				if opts.HostEnv == nil {
+					paths.CCRCmd = config.FindCCRBinary()
+					paths.ClaudeCmd = config.FindClaudeBinary()
+				}
+				rep = opts.runDoctor(paths)
+				out.Doctor = rep
+				out.PackageManagers = rep.PackageManagers
+			}
 		}
 
 		if !opts.SkipInstall {
@@ -201,8 +323,9 @@ func Run(opts Options, howlVer string) (AgentOutput, int, error) {
 
 		// Re-run doctor if changes were written.
 		if !opts.DryRun {
-			rep = doctor.Run(paths)
+			rep = opts.runDoctor(paths)
 			out.Doctor = rep
+			out.PackageManagers = rep.PackageManagers
 		}
 		out.UserActionsRequired = computeUserActions(paths, rep)
 		out.Ready = len(out.UserActionsRequired) == 0 && rep.MissingRequiredCount == 0
@@ -217,11 +340,13 @@ func Run(opts Options, howlVer string) (AgentOutput, int, error) {
 }
 
 func runCozyWalkthrough(t *theme.Theme, paths config.Paths, env bootstrapEnv, opts Options, hw hardware.Specs, rec hardware.PackRecommendation) (AgentOutput, int, error) {
-	reader := bufio.NewReader(os.Stdin)
+	out := opts.stdout()
+	errOut := opts.stderr()
+	reader := bufio.NewReader(opts.stdin())
 
 	// Act 1: Welcome
-	fmt.Println(t.Banner("Let's cozy up WolfePack & WolfeDen on this machine"))
-	fmt.Println(t.Box("ACT 1 // WELCOME TO THE DEN", []string{
+	fmt.Fprintln(out, t.Banner("Let's cozy up WolfePack & WolfeDen on this machine"))
+	fmt.Fprintln(out, t.Box("ACT 1 // WELCOME TO THE DEN", []string{
 		"Normally, chatting with an AI is like texting one busy engineer.",
 		"WolfePack sets up a cozy crew: Alpha leads & merges, Betas own",
 		"domain areas, and cheap/local Pups execute loops via `howl run`.",
@@ -229,21 +354,21 @@ func runCozyWalkthrough(t *theme.Theme, paths config.Paths, env bootstrapEnv, op
 		"Hooks & starter presets merge into ~/.claude/settings.json —",
 		"your own keys are never clobbered. Safe & idempotent.",
 	}, theme.ColorAmber))
-	fmt.Println()
+	fmt.Fprintln(out)
 
 	// Act 2: Architecture & Jargon
-	fmt.Println(t.Box("ACT 2 // HOW THE PACK FITS TOGETHER", []string{
+	fmt.Fprintln(out, t.Box("ACT 2 // HOW THE PACK FITS TOGETHER", []string{
 		"  [YOU] --> Alpha (Wolfe / Opus) -- plans, reviews, merges",
 		"               |--> Betas (Domain leads)",
 		"               +--> Pups (`howl run` -> Qwen4 (OpenRouter) / DeepSeek / GLM-5.4)",
 		"                      \\-> Live threads in WolfeDen (http://127.0.0.1:4100)",
 	}, theme.ColorCyan))
-	fmt.Println()
+	fmt.Fprintln(out)
 
 	// Act 3: Preflight + Smart Pack Advisor
-	rep := doctor.Run(paths)
-	fmt.Println(doctor.Render(t, rep))
-	fmt.Println(t.Box("ACT 3 // SMART PACK RECOMMENDATION", []string{
+	rep := opts.runDoctor(paths)
+	fmt.Fprintln(out, doctor.Render(t, rep))
+	fmt.Fprintln(out, t.Box("ACT 3 // SMART PACK RECOMMENDATION", []string{
 		fmt.Sprintf("  Detected Hardware : %s (%d CPU cores)", hw.GPUName, hw.CPUCores),
 		fmt.Sprintf("  Recommended Pack  : %s", t.Bold.Render(rec.Headline)),
 		fmt.Sprintf("  Alpha             : %s", rec.Slots["alpha"]),
@@ -251,7 +376,24 @@ func runCozyWalkthrough(t *theme.Theme, paths config.Paths, env bootstrapEnv, op
 		fmt.Sprintf("  Reviewer          : %s", rec.Slots["reviewer"]),
 		fmt.Sprintf("  Scout             : %s", rec.Slots["scout"]),
 	}, theme.ColorGold))
-	fmt.Println()
+	fmt.Fprintln(out)
+
+	var steps []string
+	var depResults []installer.DepInstallResult
+	if !opts.NoInstall {
+		var anyInstalled bool
+		depResults, anyInstalled = InstallMissingDependencies(context.Background(), t, opts, opts.hostEnv(), rep, reader, out)
+		for _, r := range depResults {
+			steps = append(steps, fmt.Sprintf("dep %s: %s — %s", r.Tool, r.Status, r.Detail))
+		}
+		if anyInstalled && !opts.DryRun {
+			if opts.HostEnv == nil {
+				paths.CCRCmd = config.FindCCRBinary()
+				paths.ClaudeCmd = config.FindClaudeBinary()
+			}
+			rep = opts.runDoctor(paths)
+		}
+	}
 
 	// Act 4: Workspace & Provider preferences
 	projDir := opts.DefaultCwd
@@ -259,15 +401,14 @@ func runCozyWalkthrough(t *theme.Theme, paths config.Paths, env bootstrapEnv, op
 		projDir = config.DetectDefaultProjectsDir(paths)
 	}
 	if !opts.Demo {
-		fmt.Printf("%s Default projects directory [%s]: ", t.Amber.Render("?"), projDir)
+		fmt.Fprintf(out, "%s Default projects directory [%s]: ", t.Amber.Render("?"), projDir)
 		if line, err := reader.ReadString('\n'); err == nil && strings.TrimSpace(line) != "" {
 			projDir = strings.TrimSpace(line)
 		}
 	}
-	var steps []string
 	if msg, err := saveDefaultCwd(paths, projDir, opts.DryRun); err == nil {
 		steps = append(steps, msg)
-		fmt.Println("  " + t.Badge("ok", msg))
+		fmt.Fprintln(out, "  "+t.Badge("ok", msg))
 	}
 
 	prov := opts.DefaultProvider
@@ -276,7 +417,7 @@ func runCozyWalkthrough(t *theme.Theme, paths config.Paths, env bootstrapEnv, op
 		prov = opts.AddProvider
 		addOnly = true
 	} else if prov == "" && !opts.Demo {
-		fmt.Printf("%s Primary pack ecosystem (claude / neon / codex / hybrid) [claude]: ", t.Amber.Render("?"))
+		fmt.Fprintf(out, "%s Primary pack ecosystem (claude / neon / codex / hybrid) [claude]: ", t.Amber.Render("?"))
 		if line, err := reader.ReadString('\n'); err == nil && strings.TrimSpace(line) != "" {
 			prov = strings.TrimSpace(line)
 		} else {
@@ -287,12 +428,12 @@ func runCozyWalkthrough(t *theme.Theme, paths config.Paths, env bootstrapEnv, op
 	}
 	if msg, err := configureProvider(paths, prov, addOnly, opts.DryRun); err == nil {
 		steps = append(steps, msg)
-		fmt.Println("  " + t.Badge("ok", msg))
+		fmt.Fprintln(out, "  "+t.Badge("ok", msg))
 	}
 
 	ch := opts.Channel
 	if ch == "" && !opts.Demo {
-		fmt.Printf("%s Update channel (stable / beta / latest) [stable]: ", t.Amber.Render("?"))
+		fmt.Fprintf(out, "%s Update channel (stable / beta / latest) [stable]: ", t.Amber.Render("?"))
 		if line, err := reader.ReadString('\n'); err == nil && strings.TrimSpace(line) != "" {
 			ch = strings.TrimSpace(line)
 		} else {
@@ -308,8 +449,8 @@ func runCozyWalkthrough(t *theme.Theme, paths config.Paths, env bootstrapEnv, op
 	// Act 5: Unified first-run bootstrap (skills, checks, hooks, presets, memory)
 	var bootSteps []BootstrapStep
 	if !opts.SkipInstall {
-		fmt.Println()
-		fmt.Println(t.Amber.Render("Act 4 // First-run bootstrap: skills, hooks, presets & checks..."))
+		fmt.Fprintln(out)
+		fmt.Fprintln(out, t.Amber.Render("Act 4 // First-run bootstrap: skills, hooks, presets & checks..."))
 		boot, _, err := runBootstrap(paths, env, opts)
 		if err != nil {
 			return AgentOutput{}, 1, err
@@ -325,17 +466,29 @@ func runCozyWalkthrough(t *theme.Theme, paths config.Paths, env bootstrapEnv, op
 			case "skipped":
 				kind = "optional"
 			}
-			fmt.Println("  " + t.Badge(kind, fmt.Sprintf("%-34s %s", s.Name, t.Muted.Render(s.Status+" — "+s.Detail))))
+			fmt.Fprintln(out, "  "+t.Badge(kind, fmt.Sprintf("%-34s %s", s.Name, t.Muted.Render(s.Status+" — "+s.Detail))))
 			if s.Hint != "" {
-				fmt.Println("     " + t.Gold.Render("hint: "+s.Hint))
+				fmt.Fprintln(out, "     "+t.Gold.Render("hint: "+s.Hint))
 			}
 			steps = append(steps, fmt.Sprintf("bootstrap %s: %s — %s", s.Name, s.Status, s.Detail))
 		}
 	}
 
+	// Act 5b: Guided interactive sign-in & initialization walkthrough
+	var walkResults []WalkthroughStepResult
+	if !opts.Demo {
+		walkResults = RunInteractiveWalkthrough(context.Background(), t, opts, paths, projDir, rep, reader, out)
+		for _, w := range walkResults {
+			steps = append(steps, fmt.Sprintf("walkthrough %s: %s — %s", w.Name, w.Status, w.Detail))
+		}
+		if !opts.DryRun {
+			rep = opts.runDoctor(paths)
+		}
+	}
+
 	// Act 6: Finish & Offer WolfeDen
-	actions := computeUserActions(paths, doctor.Run(paths))
-	fmt.Println()
+	actions := computeUserActions(paths, rep)
+	fmt.Fprintln(out)
 	summaryLines := []string{
 		fmt.Sprintf("  %s `howl doctor`   — check your pack & live services anytime", t.Cyan.Render("1.")),
 		fmt.Sprintf("  %s `howl den open` — launch WolfeDen UI at http://127.0.0.1:4100", t.Cyan.Render("2.")),
@@ -349,15 +502,15 @@ func runCozyWalkthrough(t *theme.Theme, paths config.Paths, env bootstrapEnv, op
 	} else {
 		summaryLines = append(summaryLines, "---", t.Emerald.Render("Everything looks ready to roll!"))
 	}
-	fmt.Println(t.Box("SETUP COMPLETE // BY THE FIRESIDE", summaryLines, theme.ColorEmerald))
+	fmt.Fprintln(out, t.Box("SETUP COMPLETE // BY THE FIRESIDE", summaryLines, theme.ColorEmerald))
 
 	if !opts.Demo && !opts.DryRun {
-		fmt.Printf("\n%s Launch WolfeDen UI now (`howl den open`)? [Y/n]: ", t.Amber.Render("?"))
+		fmt.Fprintf(out, "\n%s Launch WolfeDen UI now (`howl den open`)? [Y/n]: ", t.Amber.Render("?"))
 		if line, err := reader.ReadString('\n'); err == nil {
 			ans := strings.ToLower(strings.TrimSpace(line))
 			if ans == "" || ans == "y" || ans == "yes" {
 				if _, err := den.Open(paths, "127.0.0.1", config.DefaultPort, projDir); err != nil {
-					fmt.Fprintln(os.Stderr, t.Gold.Render("Note: "+err.Error()))
+					fmt.Fprintln(errOut, t.Gold.Render("Note: "+err.Error()))
 				}
 			}
 		}
@@ -368,8 +521,11 @@ func runCozyWalkthrough(t *theme.Theme, paths config.Paths, env bootstrapEnv, op
 		DryRun:              opts.DryRun,
 		Ready:               len(actions) == 0,
 		Doctor:              rep,
+		PackageManagers:     rep.PackageManagers,
 		RecommendedPack:     rec,
 		StepsApplied:        steps,
+		DependencyInstalls:  depResults,
+		WalkthroughSteps:    walkResults,
 		BootstrapSteps:      bootSteps,
 		UserActionsRequired: actions,
 	}, 0, nil
