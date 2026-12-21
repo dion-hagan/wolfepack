@@ -268,7 +268,7 @@ def should_auto_rotate(
     pid_alive=False,
     is_child_busy_fn=None,
     context_pct=None,
-    auto_compact_threshold_pct=75,
+    auto_compact_threshold_pct=65,
     trigger="post_turn",
     srv=None,
 ):
@@ -340,7 +340,7 @@ def should_auto_rotate(
         return False, "", ""
 
     if trigger_code == "post_turn":
-        threshold = _safe_float(auto_compact_threshold_pct, 75.0)
+        threshold = _safe_float(auto_compact_threshold_pct, 65.0)
         pct = None if context_pct is None else _safe_float(context_pct, None)
         if pct is not None and pct >= threshold and compaction_count >= max_compactions:
             return True, "compaction_limit", format_reason_text("compaction_limit", compaction_count=compaction_count)

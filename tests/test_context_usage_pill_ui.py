@@ -287,12 +287,36 @@ assert.strictEqual(freshState.visible, true);
 assert.strictEqual(freshState.band, "fresh");
 assert.strictEqual(freshState.label, "Fresh ctx");
 
-// Boundary values at default 65%
-assert.strictEqual(classifyContextPillState({ ctxPct: 39.9, ctxWin: 200000 }).band, "ok");
+// Boundary values at default 65% (band matches displayed rounded percentage)
+const b394 = classifyContextPillState({ ctxPct: 39.4, ctxWin: 200000 });
+assert.strictEqual(b394.band, "ok");
+assert.strictEqual(b394.label, "39% ctx");
+const b395 = classifyContextPillState({ ctxPct: 39.5, ctxWin: 200000 });
+assert.strictEqual(b395.band, "warn");
+assert.strictEqual(b395.label, "40% ctx");
+const b399 = classifyContextPillState({ ctxPct: 39.9, ctxWin: 200000 });
+assert.strictEqual(b399.band, "warn");
+assert.strictEqual(b399.label, "40% ctx");
 assert.strictEqual(classifyContextPillState({ ctxPct: 40, ctxWin: 200000 }).band, "warn");
-assert.strictEqual(classifyContextPillState({ ctxPct: 54.9, ctxWin: 200000 }).band, "warn");
+const b544 = classifyContextPillState({ ctxPct: 54.4, ctxWin: 200000 });
+assert.strictEqual(b544.band, "warn");
+assert.strictEqual(b544.label, "54% ctx");
+const b545 = classifyContextPillState({ ctxPct: 54.5, ctxWin: 200000 });
+assert.strictEqual(b545.band, "danger");
+assert.strictEqual(b545.label, "55% ctx");
+const b549 = classifyContextPillState({ ctxPct: 54.9, ctxWin: 200000 });
+assert.strictEqual(b549.band, "danger");
+assert.strictEqual(b549.label, "55% ctx");
 assert.strictEqual(classifyContextPillState({ ctxPct: 55, ctxWin: 200000 }).band, "danger");
 assert.strictEqual(classifyContextPillState({ ctxPct: 65, ctxWin: 200000 }).band, "danger");
+
+// Sub-10% rounding boundary and >=100% overflow
+const b996 = classifyContextPillState({ ctxPct: 9.96, ctxWin: 200000 });
+assert.strictEqual(b996.band, "ok");
+assert.strictEqual(b996.label, "10% ctx");
+const bOver = classifyContextPillState({ ctxUsed: 210000, ctxWin: 200000 });
+assert.strictEqual(bOver.band, "danger");
+assert.strictEqual(bOver.label, "105% ctx");
 
 // Tooltip habit cues
 const greenState = classifyContextPillState({ ctxPct: 25, ctxUsed: 50000, ctxWin: 200000, autoCompactEnabled: true });
@@ -622,7 +646,7 @@ class TestContextUsagePillPlaywright(unittest.TestCase):
                 self.assertIn("Auto-compact at 65%", title_green)
                 _assert_contrast("#hdrContextInline", "25% green pill")
 
-                # 1c. Yellow (47%, 94,000 / 200,000, running)
+                # 1c. Yellow (47%, 94,000 / 200,000, running) — also verify disabled Compact button + Escape focus return
                 _select_thread("harness:ctx-yellow")
                 page.wait_for_function("() => document.getElementById('hdrContextInline').textContent.trim() === '47% ctx'")
                 self.assertEqual(pill.get_attribute("data-ctx-band"), "warn")
@@ -631,6 +655,25 @@ class TestContextUsagePillPlaywright(unittest.TestCase):
                 self.assertRegex(title_yellow, r"(?i)compact now")
                 self.assertIn("running", (page.locator("#hdrStatusText").text_content() or "").lower())
                 _assert_contrast("#hdrContextInline", "47% yellow pill")
+
+                popover = page.locator("#hdrTelemetryPopover")
+                compact_btn = page.locator("#hdrTelemetryCompactBtn")
+                pill.click()
+                popover.wait_for(state="visible", timeout=5000)
+                self.assertTrue(compact_btn.is_visible())
+                self.assertTrue(compact_btn.is_disabled())
+                self.assertEqual((compact_btn.text_content() or "").strip(), "Compact")
+                self.assertIn("Wait for current turn to finish", compact_btn.get_attribute("title") or "")
+                page.keyboard.press("Escape")
+                page.wait_for_function("() => !document.getElementById('hdrTelemetryPopover').classList.contains('open')", timeout=5000)
+                self.assertEqual(pill.get_attribute("aria-expanded"), "false")
+                self.assertEqual(page.evaluate("() => document.activeElement && document.activeElement.id"), "hdrContextInline")
+
+                # Re-open and verify click-outside dismissal
+                pill.click()
+                popover.wait_for(state="visible", timeout=5000)
+                page.locator("#hdrTitle").click()
+                page.wait_for_function("() => !document.getElementById('hdrTelemetryPopover').classList.contains('open')", timeout=5000)
 
                 # 1d. Fresh ctx
                 _select_thread("harness:ctx-fresh")
@@ -662,7 +705,6 @@ class TestContextUsagePillPlaywright(unittest.TestCase):
                 )
 
                 # 3. Click #hdrContextInline -> Telemetry Popover & One-Click Compact
-                popover = page.locator("#hdrTelemetryPopover")
                 pill.click()
                 popover.wait_for(state="visible", timeout=5000)
                 self.assertIn("open", (popover.get_attribute("class") or "").split())
@@ -671,7 +713,6 @@ class TestContextUsagePillPlaywright(unittest.TestCase):
 
                 hint = page.locator("#hdrTelemetryCtxHint")
                 self.assertIn("116,000 / 200,000", hint.text_content() or "")
-                compact_btn = page.locator("#hdrTelemetryCompactBtn")
                 self.assertTrue(compact_btn.is_visible())
                 self.assertTrue(compact_btn.is_enabled())
                 self.assertIn("danger", (compact_btn.get_attribute("class") or "").split())

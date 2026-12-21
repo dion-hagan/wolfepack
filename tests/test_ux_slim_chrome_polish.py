@@ -291,18 +291,26 @@ assert.strictEqual(greenLow.band, "ok");
 assert.strictEqual(greenLow.label, "7.5% ctx");
 assert.ok(greenLow.title.includes("15,000 / 200,000 tokens"));
 
-const greenEdge = classifyContextPillState({ ctxUsed: 79800, ctxWin: 200000, ctxPct: 39.9 });
+const greenEdge = classifyContextPillState({ ctxUsed: 78800, ctxWin: 200000, ctxPct: 39.4 });
 assert.strictEqual(greenEdge.band, "ok");
-assert.strictEqual(greenEdge.label, "40% ctx");
+assert.strictEqual(greenEdge.label, "39% ctx");
+
+const yellowRounded = classifyContextPillState({ ctxUsed: 79800, ctxWin: 200000, ctxPct: 39.9 });
+assert.strictEqual(yellowRounded.band, "warn");
+assert.strictEqual(yellowRounded.label, "40% ctx");
 
 const yellowStart = classifyContextPillState({ ctxUsed: 80000, ctxWin: 200000, ctxPct: 40 });
 assert.strictEqual(yellowStart.band, "warn");
 assert.strictEqual(yellowStart.cssClass, "warn");
 assert.strictEqual(yellowStart.label, "40% ctx");
 
-const yellowEnd = classifyContextPillState({ ctxUsed: 109800, ctxWin: 200000, ctxPct: 54.9 });
+const yellowEnd = classifyContextPillState({ ctxUsed: 108800, ctxWin: 200000, ctxPct: 54.4 });
 assert.strictEqual(yellowEnd.band, "warn");
-assert.strictEqual(yellowEnd.label, "55% ctx");
+assert.strictEqual(yellowEnd.label, "54% ctx");
+
+const redRounded = classifyContextPillState({ ctxUsed: 109800, ctxWin: 200000, ctxPct: 54.9 });
+assert.strictEqual(redRounded.band, "danger");
+assert.strictEqual(redRounded.label, "55% ctx");
 
 const redStart = classifyContextPillState({ ctxUsed: 110000, ctxWin: 200000, ctxPct: 55 });
 assert.strictEqual(redStart.band, "danger");

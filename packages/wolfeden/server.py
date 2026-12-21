@@ -551,7 +551,7 @@ def _sync_proxy_ngrok():
 DEFAULT_WARM_SESSIONS_ENABLED = True
 DEFAULT_WARM_IDLE_TTL_MINUTES = 20
 DEFAULT_AUTO_COMPACT_ENABLED = True
-DEFAULT_AUTO_COMPACT_THRESHOLD_PCT = 75
+DEFAULT_AUTO_COMPACT_THRESHOLD_PCT = 65
 DEFAULT_MIRROR_ANTIGRAVITY_DESKTOP = False
 CREATE_NO_WINDOW = 0x08000000
 _HARNESS_MODEL_MAP = {
@@ -28871,17 +28871,25 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 "auto_compact_enabled",
                 "auto_compact_threshold_pct",
                 "low_spend_mode",
+                "low_spend_auto_switch",
             )
         ):
             try:
                 new_cfg = _read_wolfeden_config()
-                _SIDEBAR_SSE_HUB.publish("config", {
+                ac_enabled, ac_threshold = _auto_compact_config(new_cfg)
+                cfg_event = {
                     "auto_decide_cards": bool(new_cfg.get("auto_decide_cards", DEFAULT_AUTO_DECIDE_CARDS)),
                     "auto_decide_timeout_sec": _clean_auto_decide_timeout_sec(new_cfg.get("auto_decide_timeout_sec")),
-                    "auto_compact_enabled": bool(new_cfg.get("auto_compact_enabled", True)),
-                    "auto_compact_threshold_pct": int(new_cfg.get("auto_compact_threshold_pct", DEFAULT_AUTO_COMPACT_THRESHOLD_PCT)),
-                    "low_spend_mode": bool(new_cfg.get("low_spend_mode", False)),
-                })
+                    "auto_compact_enabled": ac_enabled,
+                    "auto_compact_threshold_pct": ac_threshold,
+                }
+                if "low_spend_mode" in updates or "low_spend_auto_switch" in updates:
+                    try:
+                        sg = _get_ui_config_spend_guard(new_cfg, _list_sessions_readonly())
+                        cfg_event["low_spend_mode"] = bool(sg.get("effective_low_spend", False))
+                    except Exception:
+                        cfg_event["low_spend_mode"] = bool(new_cfg.get("low_spend_mode", False))
+                _SIDEBAR_SSE_HUB.publish("config", cfg_event)
             except Exception:
                 pass
         if any(k in updates for k in _pulse.PULSE_CONFIG_KEYS):

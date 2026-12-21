@@ -20987,7 +20987,7 @@ body.light .tr-kpi-pill {
               </label>
               <div id="autoCompactThresholdWrap" style="display:inline-flex;align-items:center;gap:8px">
                 <label class="mono" for="autoCompactThresholdInput" style="color:var(--dim)">Auto-compact threshold (%):</label>
-                <input id="autoCompactThresholdInput" type="number" min="50" max="95" step="5" value="75" style="width:64px;background:var(--surface);border:1px solid var(--border);border-radius:7px;padding:3px 7px;font-size:12px;color:var(--text)">
+                <input id="autoCompactThresholdInput" type="number" min="50" max="95" step="5" value="65" style="width:64px;background:var(--surface);border:1px solid var(--border);border-radius:7px;padding:3px 7px;font-size:12px;color:var(--text)">
               </div>
             </div>
             <div style="font-size:11.5px;color:var(--muted);padding-left:22px">Automatically rotates managed WolfeDen threads into a fresh backend context at the threshold, keeping all history in the same chat. Native Claude threads use the 1-click Compact button.</div>
@@ -31106,8 +31106,9 @@ body.light .tr-kpi-pill {
     }
 
     if (win > 0) {
-      const band = pct >= thr.redAt ? "danger" : (pct >= thr.yellowAt ? "warn" : "ok");
-      const pctText = pct <= 0 ? "0" : pct.toFixed(pct >= 10 ? 0 : 1);
+      const displayPct = pct <= 0 ? 0 : (pct >= 10 ? Math.round(pct) : Number(pct.toFixed(1)));
+      const band = displayPct >= thr.redAt ? "danger" : (displayPct >= thr.yellowAt ? "warn" : "ok");
+      const pctText = displayPct <= 0 ? "0" : (displayPct >= 10 ? String(Math.round(displayPct)) : displayPct.toFixed(1));
       const cue = band === "danger"
         ? (autoCompactOn
           ? "Imminent auto-compact threshold \u2014 compact now for a clean handoff."
@@ -31303,12 +31304,14 @@ body.light .tr-kpi-pill {
   // --- UX Slim Chrome Popovers & Wiring (wp-m74) ---
   const slimPopovers = {
     telemetryOpen: false,
+    telemetryTrigger: null,
     attachOpen: false,
     cwdOpen: false,
   };
 
   function closeTelemetryPopover() {
     slimPopovers.telemetryOpen = false;
+    slimPopovers.telemetryTrigger = null;
     if (el.hdrTelemetryPopover) el.hdrTelemetryPopover.classList.remove("open");
     if (el.hdrStatus) el.hdrStatus.setAttribute("aria-expanded", "false");
     if (el.hdrContextInline) el.hdrContextInline.setAttribute("aria-expanded", "false");
@@ -31333,7 +31336,7 @@ body.light .tr-kpi-pill {
     if (except !== "cwd") closeCwdPopover();
   }
 
-  function toggleTelemetryPopover() {
+  function toggleTelemetryPopover(triggerEl) {
     if (!el.hdrTelemetryPopover || !el.hdrStatus) return;
     if (slimPopovers.telemetryOpen) {
       closeTelemetryPopover();
@@ -31341,6 +31344,7 @@ body.light .tr-kpi-pill {
     }
     closeAllSlimPopovers("telemetry");
     slimPopovers.telemetryOpen = true;
+    slimPopovers.telemetryTrigger = triggerEl || el.hdrStatus;
     el.hdrTelemetryPopover.classList.add("open");
     el.hdrStatus.setAttribute("aria-expanded", "true");
     if (el.hdrContextInline) el.hdrContextInline.setAttribute("aria-expanded", "true");
@@ -31446,13 +31450,13 @@ body.light .tr-kpi-pill {
     if (el.hdrStatus) {
       el.hdrStatus.addEventListener("click", function (ev) {
         ev.stopPropagation();
-        toggleTelemetryPopover();
+        toggleTelemetryPopover(el.hdrStatus);
       });
     }
     if (el.hdrContextInline) {
       el.hdrContextInline.addEventListener("click", function (ev) {
         ev.stopPropagation();
-        toggleTelemetryPopover();
+        toggleTelemetryPopover(el.hdrContextInline);
       });
     }
     if (el.composerAttachBtn) {
@@ -31504,7 +31508,11 @@ body.light .tr-kpi-pill {
     });
     document.addEventListener("keydown", function (ev) {
       if (ev.key === "Escape" && (slimPopovers.telemetryOpen || slimPopovers.attachOpen || slimPopovers.cwdOpen)) {
+        const returnFocusEl = slimPopovers.telemetryOpen ? slimPopovers.telemetryTrigger : null;
         closeAllSlimPopovers();
+        if (returnFocusEl && typeof returnFocusEl.focus === "function") {
+          try { returnFocusEl.focus(); } catch (_) {}
+        }
       }
     });
     window.addEventListener("resize", function () {
@@ -36787,7 +36795,7 @@ body.light .tr-kpi-pill {
         el.hdrContextInline.className = "metric-chip ctx hdr-ctx-inline " + ctxInfo.cssClass;
         el.hdrContextInline.dataset.ctxBand = ctxInfo.band;
         el.hdrContextInline.title = ctxInfo.title;
-        el.hdrContextInline.setAttribute("aria-label", ctxInfo.label + " \u2014 " + ctxInfo.title);
+        el.hdrContextInline.setAttribute("aria-label", ctxInfo.title);
       } else {
         el.hdrContextInline.style.display = "none";
         delete el.hdrContextInline.dataset.ctxBand;
