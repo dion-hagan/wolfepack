@@ -4682,6 +4682,115 @@ body.light .cloud-meter-chip.is-danger {
   padding: 11px 16px;
   box-shadow: 0 2px 12px rgba(0, 0, 0, 0.22);
 }
+/* Optimistic composer bubbles (wp-fat.3): instant "You" echo while POST /reply is in flight */
+.msg-user.msg-optimistic {
+  border-style: dashed;
+  border-color: rgba(232, 156, 82, 0.42);
+  background: linear-gradient(180deg, rgba(45, 38, 33, 0.94), rgba(38, 32, 27, 0.94));
+  transition: border-color 0.18s ease, background 0.18s ease, box-shadow 0.18s ease;
+}
+.msg-user.msg-optimistic[data-optimistic-status="queued"] {
+  border-style: solid;
+  border-color: rgba(232, 184, 92, 0.48);
+}
+.msg-user.msg-optimistic[data-optimistic-status="sent"] {
+  border-style: solid;
+  border-color: rgba(107, 196, 140, 0.45);
+}
+.msg-user.msg-optimistic[data-optimistic-status="failed"],
+.msg-user.msg-optimistic[data-optimistic-status="timeout"] {
+  border-style: solid;
+  border-color: rgba(228, 116, 112, 0.58);
+  box-shadow: 0 2px 14px rgba(228, 116, 112, 0.16);
+}
+.msg-opt-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+.msg-opt-status .wd-spinner { border-top-color: currentColor; }
+.msg-opt-status.is-sending { color: #f6c48a; background: rgba(232, 156, 82, 0.13); border-color: rgba(232, 156, 82, 0.38); }
+.msg-opt-status.is-queued { color: #e8b85c; background: rgba(232, 184, 92, 0.13); border-color: rgba(232, 184, 92, 0.38); }
+.msg-opt-status.is-sent { color: #6bc48c; background: rgba(107, 196, 140, 0.13); border-color: rgba(107, 196, 140, 0.38); }
+.msg-opt-status.is-failed,
+.msg-opt-status.is-timeout { color: #e47470; background: rgba(228, 116, 112, 0.14); border-color: rgba(228, 116, 112, 0.42); }
+.msg-opt-error-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 9px;
+  padding-top: 8px;
+  border-top: 1px dashed rgba(228, 116, 112, 0.38);
+  font-size: 11.5px;
+}
+.msg-opt-error-text { flex: 1 1 160px; min-width: 0; color: var(--danger); }
+.msg-opt-error-actions { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.msg-opt-retry-btn { font-size: 11px; padding: 3px 10px; }
+.msg-opt-restore-btn { font-size: 11px; padding: 3px 10px; }
+/* Light-theme parity for the optimistic composer UI (contrast >= 4.5:1 on parchment) */
+:root[data-theme="light"] .msg-user.msg-optimistic,
+body.theme-light .msg-user.msg-optimistic,
+body.light .msg-user.msg-optimistic {
+  background: var(--surface);
+  box-shadow: 0 2px 10px rgba(36, 27, 21, 0.10);
+  border-color: rgba(154, 75, 11, 0.45);
+}
+:root[data-theme="light"] .msg-user.msg-optimistic[data-optimistic-status="sent"],
+body.theme-light .msg-user.msg-optimistic[data-optimistic-status="sent"],
+body.light .msg-user.msg-optimistic[data-optimistic-status="sent"] {
+  border-color: rgba(22, 101, 58, 0.45);
+}
+:root[data-theme="light"] .msg-user.msg-optimistic[data-optimistic-status="failed"],
+body.theme-light .msg-user.msg-optimistic[data-optimistic-status="failed"],
+body.light .msg-user.msg-optimistic[data-optimistic-status="failed"],
+:root[data-theme="light"] .msg-user.msg-optimistic[data-optimistic-status="timeout"],
+body.theme-light .msg-user.msg-optimistic[data-optimistic-status="timeout"],
+body.light .msg-user.msg-optimistic[data-optimistic-status="timeout"] {
+  border-color: rgba(173, 45, 40, 0.55);
+  box-shadow: 0 2px 10px rgba(173, 45, 40, 0.12);
+}
+:root[data-theme="light"] .msg-opt-status.is-sending,
+body.theme-light .msg-opt-status.is-sending,
+body.light .msg-opt-status.is-sending {
+  color: #8a4208; background: rgba(154, 75, 11, 0.10); border-color: rgba(154, 75, 11, 0.38);
+}
+:root[data-theme="light"] .msg-opt-status.is-queued,
+body.theme-light .msg-opt-status.is-queued,
+body.light .msg-opt-status.is-queued {
+  color: #855606; background: rgba(133, 86, 6, 0.10); border-color: rgba(133, 86, 6, 0.38);
+}
+:root[data-theme="light"] .msg-opt-status.is-sent,
+body.theme-light .msg-opt-status.is-sent,
+body.light .msg-opt-status.is-sent {
+  color: #16653a; background: rgba(22, 101, 58, 0.10); border-color: rgba(22, 101, 58, 0.38);
+}
+:root[data-theme="light"] .msg-opt-status.is-failed,
+body.theme-light .msg-opt-status.is-failed,
+body.light .msg-opt-status.is-failed,
+:root[data-theme="light"] .msg-opt-status.is-timeout,
+body.theme-light .msg-opt-status.is-timeout,
+body.light .msg-opt-status.is-timeout {
+  color: #ad2d28; background: rgba(173, 45, 40, 0.10); border-color: rgba(173, 45, 40, 0.40);
+}
+:root[data-theme="light"] .msg-opt-error-bar,
+body.theme-light .msg-opt-error-bar,
+body.light .msg-opt-error-bar {
+  border-top-color: rgba(173, 45, 40, 0.35);
+}
+:root[data-theme="light"] .msg-opt-error-text,
+body.theme-light .msg-opt-error-text,
+body.light .msg-opt-error-text {
+  color: #ad2d28;
+}
 .msg-agent {
   align-self: stretch;
   min-width: 0;
@@ -7995,6 +8104,60 @@ details.work-step > summary:hover {
   background: linear-gradient(180deg, #4a3726, #35271b);
   color: #f6c48a;
   border: 1px solid rgba(232, 156, 82, 0.48);
+}
+/* Unmistakable in-flight send state (wp-fat.3): spinner + "Sending…", never a dead-looking button */
+.btn-send.is-sending {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  opacity: 1;
+  cursor: progress;
+}
+.btn-send.is-sending .wd-spinner {
+  border-color: rgba(26, 20, 15, 0.28);
+  border-top-color: #1a140f;
+}
+:root[data-theme="light"] .btn-send.is-sending .wd-spinner,
+body.theme-light .btn-send.is-sending .wd-spinner,
+body.light .btn-send.is-sending .wd-spinner {
+  border-color: rgba(255, 253, 249, 0.30);
+  border-top-color: #fffdf9;
+}
+/* Queue-bar dispatch state (wp-fat.3) */
+.queued-dispatch-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(232, 156, 82, 0.40);
+  background: rgba(232, 156, 82, 0.10);
+  color: #f6c48a;
+  font-size: 10px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.queued-fail-tag {
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(228, 116, 112, 0.45);
+  background: rgba(228, 116, 112, 0.12);
+  color: #e47470;
+  font-size: 10px;
+  font-weight: 650;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+:root[data-theme="light"] .queued-dispatch-badge,
+body.theme-light .queued-dispatch-badge,
+body.light .queued-dispatch-badge {
+  color: #8a4208; background: rgba(154, 75, 11, 0.10); border-color: rgba(154, 75, 11, 0.38);
+}
+:root[data-theme="light"] .queued-fail-tag,
+body.theme-light .queued-fail-tag,
+body.light .queued-fail-tag {
+  color: #ad2d28; background: rgba(173, 45, 40, 0.10); border-color: rgba(173, 45, 40, 0.40);
 }
 .queued-bar {
   display: flex;
@@ -20707,6 +20870,10 @@ body.light .pulse-popover {
     loadingSessionId: null,
     sessionCache: new Map(),
     replyInFlight: false,
+    // wp-fat.3: optimistic reply state — keyed by session id, each entry carries a per-submit client_msg_id.
+    optimisticReplies: {},
+    // wp-fat.3: last submitted (sessionId, message, clientMsgId, at) — dedupes rapid double-submit races.
+    lastSubmittedGuard: null,
     stopInFlight: false,
     controlsSyncedFor: null,
     lastPermModeSyncId: "",
@@ -20873,9 +21040,25 @@ body.light .pulse-popover {
     if (ux && typeof ux.apiFetchJson === "function") {
       return ux.apiFetchJson(url, opts, timeoutMs);
     }
-    const o = opts && typeof opts === "object" ? opts : {};
+    const o = opts && typeof opts === "object" ? Object.assign({}, opts) : {};
     const f = typeof o.fetchImpl === "function" ? o.fetchImpl : fetch;
+    const effTimeout = (typeof timeoutMs === "number" && isFinite(timeoutMs) && timeoutMs > 0)
+      ? timeoutMs
+      : ((typeof o.timeoutMs === "number" && isFinite(o.timeoutMs) && o.timeoutMs > 0) ? o.timeoutMs : 0);
+    let ctrl = null;
+    let timer = null;
+    let didTimeout = false;
+    if (effTimeout > 0 && !o.signal && typeof AbortController === "function") {
+      ctrl = new AbortController();
+      o.signal = ctrl.signal;
+      timer = setTimeout(function () {
+        didTimeout = true;
+        try { ctrl.abort(); } catch (_) {}
+      }, effTimeout);
+    }
+    const clearT = function () { if (timer !== null) { clearTimeout(timer); timer = null; } };
     return f(url, o).then(function (res) {
+      clearT();
       if (!res) return { ok: false, status: 0, data: null, error: "Network error", errorKind: "network", timedOut: false, aborted: false };
       return res.json().catch(function () { return null; }).then(function (parsed) {
         if (!res.ok) {
@@ -20884,10 +21067,234 @@ body.light .pulse-popover {
         return { ok: true, status: res.status || 200, data: parsed, error: "", errorKind: "", timedOut: false, aborted: false };
       });
     }, function (err) {
+      clearT();
       const ab = Boolean(err && err.name === "AbortError");
-      return { ok: false, status: 0, data: null, error: (err && err.message) || "Network error", errorKind: ab ? "aborted" : "network", timedOut: false, aborted: ab };
+      return {
+        ok: false,
+        status: 0,
+        data: null,
+        error: didTimeout ? ("Request timed out after " + effTimeout + "ms") : ((err && err.message) || "Network error"),
+        errorKind: didTimeout ? "timeout" : (ab ? "aborted" : "network"),
+        timedOut: didTimeout,
+        aborted: ab && !didTimeout,
+      };
     });
   }
+  /* ===== wp-fat.3: optimistic composer replies (per-submit client_msg_id) ===== */
+  function generateClientMsgId() {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+      try { return crypto.randomUUID(); } catch (_) {}
+    }
+    return "cmsg_" + Date.now() + "_" + Math.random().toString(16).slice(2, 10);
+  }
+  function optimisticAttrEscape(value) {
+    return String(value == null ? "" : value).replace(/["\\]/g, function (c) { return "\\" + c; });
+  }
+  function normalizeMsgForMatch(text) {
+    return String(text == null ? "" : text).replace(/\s+/g, " ").trim();
+  }
+  function findOptimisticEntry(sessionId, clientMsgId) {
+    const list = Array.isArray(state.optimisticReplies[sessionId]) ? state.optimisticReplies[sessionId] : null;
+    if (!list) return null;
+    const mid = String(clientMsgId || "");
+    for (const e of list) { if (e && e.clientMsgId === mid) return e; }
+    return null;
+  }
+  function findOptimisticEntryAnywhere(clientMsgId) {
+    const direct = findOptimisticEntry(state.activeId, clientMsgId);
+    if (direct) return direct;
+    for (const key in state.optimisticReplies) {
+      const found = findOptimisticEntry(key, clientMsgId);
+      if (found) return found;
+    }
+    return null;
+  }
+  function optimisticStatusBadgeHtml(status) {
+    if (status === "queued") return '<span class="msg-opt-status is-queued">Queued</span>';
+    if (status === "sent") return '<span class="msg-opt-status is-sent">Sent</span>';
+    if (status === "failed") return '<span class="msg-opt-status is-failed">Failed</span>';
+    if (status === "timeout") return '<span class="msg-opt-status is-timeout">Timed out</span>';
+    return '<span class="msg-opt-status is-sending"><span class="wd-spinner wd-spinner-sm" aria-hidden="true"></span> Sending…</span>';
+  }
+  function optimisticErrorBarHtml(entry) {
+    const mid = optimisticAttrEscape(entry && entry.clientMsgId);
+    const errText = esc((entry && entry.errorText) || "Failed to send reply");
+    return '<div class="msg-opt-error-bar">'
+      + '<span class="msg-opt-error-text">' + errText + '</span>'
+      + '<span class="msg-opt-error-actions">'
+      + '<button type="button" class="btn-send msg-opt-retry-btn" data-opt-retry="' + mid + '">Retry</button>'
+      + '<button type="button" class="btn-ghost msg-opt-restore-btn" data-opt-restore="' + mid + '">Restore to input</button>'
+      + '</span></div>';
+  }
+  function upsertOptimisticBubbleEl(entry) {
+    if (!entry || !el.threadInner) return null;
+    const sessionId = String(entry.sessionId || "");
+    // The optimistic bubble only ever lives in the DOM of its own thread.
+    if (sessionId && sessionId !== String(state.activeId || "")) return null;
+    const clientMsgId = String(entry.clientMsgId || "");
+    if (!clientMsgId) return null;
+    const status = String(entry.status || "sending");
+    const sig = status + "|" + ((status === "failed" || status === "timeout") ? String(entry.errorText || "") : "");
+    let node = el.threadInner.querySelector('.msg-optimistic[data-client-msg-id="' + optimisticAttrEscape(clientMsgId) + '"]');
+    if (!node) {
+      node = document.createElement("div");
+      node.className = "msg-user msg-optimistic";
+      node.setAttribute("data-client-msg-id", clientMsgId);
+      el.threadInner.appendChild(node);
+    }
+    if (node.dataset.optSig === sig && node.getAttribute("data-optimistic-status") === status) return node;
+    node.dataset.optSig = sig;
+    node.setAttribute("data-optimistic-status", status);
+    node.innerHTML =
+      '<div class="msg-role">'
+      + '<span class="msg-role-left"><span class="msg-sender-name">You</span></span>'
+      + '<span class="msg-role-right">' + optimisticStatusBadgeHtml(status) + '</span>'
+      + '</div>'
+      + renderMarkdown(entry.message || "")
+      + ((status === "failed" || status === "timeout") ? optimisticErrorBarHtml(entry) : "");
+    return node;
+  }
+  // Back-compat alias requested by the bead.
+  function renderOptimisticUserBubble(entry) {
+    return upsertOptimisticBubbleEl(entry);
+  }
+  function upsertOptimisticEntry(sessionId, data) {
+    const sid = String(sessionId || "");
+    if (!sid || !data || !data.clientMsgId) return null;
+    let list = Array.isArray(state.optimisticReplies[sid]) ? state.optimisticReplies[sid] : null;
+    if (!list) { list = []; state.optimisticReplies[sid] = list; }
+    let entry = null;
+    for (const e of list) { if (e && e.clientMsgId === data.clientMsgId) { entry = e; break; } }
+    if (!entry) { entry = { clientMsgId: data.clientMsgId }; list.push(entry); }
+    Object.assign(entry, data, { sessionId: sid, clientMsgId: data.clientMsgId });
+    upsertOptimisticBubbleEl(entry);
+    return entry;
+  }
+  function setOptimisticStatus(sessionId, clientMsgId, status, errorText) {
+    const entry = findOptimisticEntry(sessionId, clientMsgId);
+    if (!entry) return null;
+    entry.status = String(status || "sending");
+    if (errorText != null) entry.errorText = String(errorText);
+    upsertOptimisticBubbleEl(entry);
+    return entry;
+  }
+  function removeOptimisticBubbleEl(clientMsgId) {
+    if (!el.threadInner) return;
+    const nodes = el.threadInner.querySelectorAll('.msg-optimistic[data-client-msg-id="' + optimisticAttrEscape(clientMsgId) + '"]');
+    for (const n of Array.prototype.slice.call(nodes)) {
+      if (n && n.parentNode) n.parentNode.removeChild(n);
+    }
+  }
+  function removeOptimisticEntry(sessionId, clientMsgId) {
+    const sid = String(sessionId || "");
+    const mid = String(clientMsgId || "");
+    const list = Array.isArray(state.optimisticReplies[sid]) ? state.optimisticReplies[sid] : null;
+    if (list) {
+      for (let i = list.length - 1; i >= 0; i--) {
+        if (list[i] && list[i].clientMsgId === mid) list.splice(i, 1);
+      }
+      if (!list.length) delete state.optimisticReplies[sid];
+    }
+    removeOptimisticBubbleEl(mid);
+  }
+  // Called from consumeSessionPayload after new server items are appended: drop optimistic
+  // bubbles whose real echo has arrived, then re-render whatever is still in flight.
+  function reconcileOptimisticReplies(sessionId, newItems) {
+    const sid = String(sessionId || state.activeId || "");
+    if (!sid || !el.threadInner) return;
+    const list = Array.isArray(state.optimisticReplies[sid]) ? state.optimisticReplies[sid] : null;
+    if (!list || !list.length) return;
+    const serverUserTexts = [];
+    for (const item of (Array.isArray(newItems) ? newItems : [])) {
+      if (item && item.kind === "user") serverUserTexts.push(normalizeMsgForMatch(item.text || ""));
+    }
+    for (let i = list.length - 1; i >= 0; i--) {
+      const entry = list[i];
+      if (!entry) continue;
+      const st = String(entry.status || "");
+      if (st !== "sending" && st !== "sent" && st !== "queued") continue;
+      let remove = false;
+      if (serverUserTexts.length) {
+        const norm = normalizeMsgForMatch(entry.message || "");
+        const normRaw = normalizeMsgForMatch(entry.rawMsg || "");
+        if ((norm && serverUserTexts.indexOf(norm) >= 0) || (normRaw && serverUserTexts.indexOf(normRaw) >= 0)) remove = true;
+        else if (st === "sent") remove = true; // a "sent" bubble is stale once the server echoed anything
+      }
+      if (remove) {
+        list.splice(i, 1);
+        removeOptimisticBubbleEl(entry.clientMsgId);
+      }
+    }
+    if (!list.length) { delete state.optimisticReplies[sid]; return; }
+    // Remaining in-flight bubbles stay rendered at the bottom (thread reselects clear threadInner).
+    for (const entry of list) upsertOptimisticBubbleEl(entry);
+  }
+  async function retryOptimisticReply(sessionId, clientMsgId) {
+    const mid = String(clientMsgId || "");
+    if (!mid) return "error";
+    const entry = findOptimisticEntry(sessionId, mid) || findOptimisticEntryAnywhere(mid);
+    if (!entry) return "error";
+    const st = String(entry.status || "");
+    if (st !== "failed" && st !== "timeout") return "error";
+    if (state.replyInFlight) return "sending"; // another send is in flight — keep this bubble retryable
+    const retryOpts = {
+      clientMsgId: entry.clientMsgId, // exact same id → server-side idempotency replays or dedupes
+      model: entry.model || "",
+      effort: entry.effort || "",
+      permission_mode: entry.permission_mode || "",
+      cwd: entry.cwd || "",
+      rawMsg: entry.rawMsg != null ? entry.rawMsg : "",
+      attachments: Array.isArray(entry.attachments) ? entry.attachments.slice() : [],
+    };
+    // sendReply flips the entry back to "sending" before the POST and owns the outcome.
+    return sendReply(false, false, entry.message || retryOpts.rawMsg, retryOpts);
+  }
+  function restoreOptimisticToInput(sessionId, clientMsgId) {
+    const mid = String(clientMsgId || "");
+    if (!mid) return false;
+    const entry = findOptimisticEntry(sessionId, mid) || findOptimisticEntryAnywhere(mid);
+    if (!entry) return false;
+    const text = entry.rawMsg != null && String(entry.rawMsg).length > 0
+      ? String(entry.rawMsg)
+      : String(entry.message || "");
+    if (el.replyInput) {
+      el.replyInput.value = text;
+      el.replyInput.style.height = "auto";
+      el.replyInput.style.height = Math.min(el.replyInput.scrollHeight, 160) + "px";
+      el.replyInput.focus();
+    }
+    if (Array.isArray(entry.attachments) && entry.attachments.length) {
+      state.attachments = entry.attachments.slice();
+      renderAttachmentBar();
+    }
+    removeOptimisticEntry(entry.sessionId || String(sessionId || state.activeId || ""), entry.clientMsgId);
+    // Refresh the composer action state so the button matches the restored draft.
+    if (state.activeCouncil) {
+      const cRun = state.activeCouncil.status === "running";
+      syncComposerActionMorph({
+        isStreaming: cRun,
+        isSending: Boolean(state.replyInFlight),
+        canStop: cRun,
+        canReply: true,
+        bridgeActive: Boolean(composerBridge.active),
+        bridgeMode: composerBridge.mode,
+        stopInFlight: Boolean(state.stopInFlight),
+      });
+    } else if (state.activeMeta) {
+      const m = state.activeMeta;
+      syncComposerActionMorph({
+        isStreaming: m.status === "running",
+        isSending: Boolean(state.replyInFlight),
+        canStop: Boolean(m.status === "running" && m.can_stop),
+        canReply: Boolean(m.can_reply),
+        bridgeActive: Boolean(composerBridge.active),
+        bridgeMode: composerBridge.mode,
+        stopInFlight: Boolean(state.stopInFlight),
+      });
+    }
+    return true;
+  }
+  /* ===== end wp-fat.3 optimistic helpers ===== */
   function uxWithButtonBusy(btnEl, fn, opts) {
     const ux = getAsyncUX();
     if (ux && typeof ux.withButtonBusy === "function" && btnEl) {
@@ -27288,6 +27695,7 @@ body.light .pulse-popover {
     const hasDraft = Boolean(o.hasDraft);
     const bridgeActive = Boolean(o.bridgeActive);
     const bridgeMode = String(o.bridgeMode || "inbox");
+    const isSending = Boolean(o.isSending);
     if (bridgeActive) {
       return {
         mode: "bridge",
@@ -27296,6 +27704,32 @@ body.light .pulse-popover {
         sendLabel: bridgeMode === "dispatch" ? "Dispatch" : "Send Memo",
         isQueueMode: false,
         morphToStop: false,
+        isSending: false,
+      };
+    }
+    // wp-fat.3: a POST /reply is in flight. With no draft the button morphs into an
+    // unmistakable disabled "Sending…" spinner state so a second click can never
+    // double-queue; with a draft it stays queueable.
+    if (isSending && !hasDraft) {
+      return {
+        mode: "sending",
+        showStop: Boolean(isStreaming && canStop),
+        showSend: true,
+        sendLabel: "Sending…",
+        isQueueMode: false,
+        morphToStop: false,
+        isSending: true,
+      };
+    }
+    if (isSending && hasDraft) {
+      return {
+        mode: canStop ? "queue-and-stop" : "queue",
+        showStop: Boolean(canStop),
+        showSend: true,
+        sendLabel: canReply ? "Queue" : "Send",
+        isQueueMode: canReply,
+        morphToStop: false,
+        isSending: false,
       };
     }
     if (isStreaming && canStop && !hasDraft) {
@@ -27306,6 +27740,7 @@ body.light .pulse-popover {
         sendLabel: "Queue",
         isQueueMode: true,
         morphToStop: true,
+        isSending: false,
       };
     }
     if (isStreaming && canStop && hasDraft) {
@@ -27316,6 +27751,7 @@ body.light .pulse-popover {
         sendLabel: "Queue",
         isQueueMode: true,
         morphToStop: false,
+        isSending: false,
       };
     }
     if (isStreaming && !canStop) {
@@ -27326,6 +27762,7 @@ body.light .pulse-popover {
         sendLabel: canReply ? "Queue" : "Send",
         isQueueMode: canReply,
         morphToStop: false,
+        isSending: false,
       };
     }
     return {
@@ -27335,6 +27772,7 @@ body.light .pulse-popover {
       sendLabel: "Send",
       isQueueMode: false,
       morphToStop: false,
+      isSending: false,
     };
   }
 
@@ -27476,8 +27914,24 @@ body.light .pulse-popover {
     }
     if (el.replySend) {
       el.replySend.style.display = act.showSend ? "inline-flex" : "none";
-      el.replySend.textContent = act.sendLabel;
-      el.replySend.classList.toggle("queue-mode", act.isQueueMode);
+      if (act.isSending) {
+        // wp-fat.3: unmistakable in-flight state — spinner + "Sending…", locked so a
+        // second click/Enter cannot re-submit while the POST /reply is pending.
+        el.replySend.classList.remove("queue-mode");
+        el.replySend.classList.add("is-sending");
+        el.replySend.disabled = true;
+        el.replySend.setAttribute("aria-busy", "true");
+        el.replySend.innerHTML = '<span class="wd-spinner wd-spinner-sm" aria-hidden="true"></span> ' + esc(act.sendLabel);
+      } else {
+        el.replySend.classList.remove("is-sending");
+        el.replySend.removeAttribute("aria-busy");
+        el.replySend.textContent = act.sendLabel;
+        el.replySend.classList.toggle("queue-mode", act.isQueueMode);
+        // Release the "Sending…" lockout. Bridge mode keeps the button usable
+        // regardless; canReply ownership stays with the callers (updateHeader /
+        // council render), which re-assert disabled on their own schedules.
+        if (!merged.bridgeActive) el.replySend.disabled = !merged.canReply;
+      }
     }
     return act;
   }
@@ -32116,7 +32570,8 @@ body.light .pulse-popover {
     if (el.attachImgBtn) el.attachImgBtn.disabled = !canReply;
     if (el.composerMobileImgBtn) el.composerMobileImgBtn.disabled = !canReply;
     syncComposerActionMorph({
-      isStreaming: busy,
+      isStreaming: status === "running",
+      isSending: Boolean(state.replyInFlight),
       canStop: Boolean(status === "running" && meta.can_stop),
       canReply: canReply,
       bridgeActive: Boolean(composerBridge.active) && !isRotatedShift && !isDirectGuardLocked,
@@ -32140,6 +32595,9 @@ body.light .pulse-popover {
           : "Replies unavailable (missing session_id or working directory).";
         el.composerStatus.textContent = "Read-only session";
       }
+    } else if (state.replyInFlight && status !== "running") {
+      el.replyInput.placeholder = "Sending message — type to queue a follow-up...";
+      el.composerStatus.textContent = "Sending\u2026 · Type a new message to queue a follow-up";
     } else if (busy) {
       el.replyInput.placeholder = "Agent is working — type to queue a follow-up message...";
       el.composerStatus.textContent = "Enter to queue · Auto-sends when agent finishes";
@@ -39287,6 +39745,9 @@ body.light .pulse-popover {
         mayHaveChangedFiles = true;
       }
     }
+    if (state.activeId) {
+      reconcileOptimisticReplies(state.activeId, freshItems);
+    }
     if (state.activeWorkGroup && state.activeMeta && state.activeMeta.status !== "running") {
       state.activeWorkGroup.settledStopped = true;
       updateWorkGroupSummary(state.activeWorkGroup);
@@ -39522,7 +39983,8 @@ body.light .pulse-popover {
     const list = (key && state.view === "threads" && Array.isArray((state.messageQueues || {})[key]))
       ? state.messageQueues[key]
       : [];
-    if (!list.length) {
+    const dispatching = Boolean(key && state.flushingQueueKeys.has(key));
+    if (!list.length && !dispatching) {
       el.queuedMessagesBar.style.display = "none";
       el.queuedMessagesBar.innerHTML = "";
       return;
@@ -39530,8 +39992,11 @@ body.light .pulse-popover {
     const busy = isCurrentTargetBusy();
     const rowsHtml = list.map(function (item, idx) {
       const oneLine = String(item.rawMsg || item.message || "").replace(/\s+/g, " ").trim() || "(attachment)";
+      const failTag = item.dispatchFailed
+        ? '<span class="queued-fail-tag" title="' + esc(item.lastError || "Failed to send") + '">Failed</span>'
+        : "";
       const sendNowBtn = !busy
-        ? '<button type="button" class="btn-ghost" data-q-send-now="' + idx + '" style="font-size:10.5px;padding:1px 6px">Send Now</button>'
+        ? '<button type="button" class="btn-ghost" data-q-send-now="' + idx + '" style="font-size:10.5px;padding:1px 6px">' + (item.dispatchFailed ? "Retry Now" : "Send Now") + '</button>'
         : "";
       const upBtn = idx > 0
         ? '<button type="button" class="btn-ghost" data-q-up="' + idx + '" style="font-size:10.5px;padding:1px 5px" title="Move up">&uarr;</button>'
@@ -39539,17 +40004,24 @@ body.light .pulse-popover {
       return '<div class="queued-item">'
         + '<span class="queued-idx">#' + (idx + 1) + '</span>'
         + '<span class="queued-text" title="' + esc(item.message || "") + '">' + esc(oneLine) + '</span>'
+        + failTag
         + '<span class="queued-actions">'
         + sendNowBtn + upBtn
         + '<button type="button" class="btn-ghost" data-q-edit="' + idx + '" style="font-size:10.5px;padding:1px 6px">Edit</button>'
         + '<button type="button" class="btn-ghost" data-q-remove="' + idx + '" style="font-size:10.5px;padding:1px 6px;color:var(--danger)" title="Remove">&times;</button>'
         + '</span></div>';
     }).join("");
+    const dispatchBadge = dispatching
+      ? ' <span class="queued-dispatch-badge"><span class="wd-spinner wd-spinner-sm" aria-hidden="true"></span> Dispatching\u2026</span>'
+      : "";
+    const statusLabel = dispatching
+      ? "Dispatching next queued message"
+      : (busy ? "Will auto-send when agent finishes" : "Ready to dispatch");
     el.queuedMessagesBar.innerHTML =
       '<div class="queued-head">'
-      + '<span>Queued (' + list.length + ') &middot; ' + (busy ? "Will auto-send when agent finishes" : "Ready to dispatch") + '</span>'
-      + '<button type="button" class="btn-ghost" data-q-clear="1" style="font-size:10.5px;padding:1px 6px">Clear all</button>'
-      + '</div><div class="queued-list">' + rowsHtml + '</div>';
+      + '<span>Queued (' + list.length + ') &middot; ' + statusLabel + dispatchBadge + '</span>'
+      + (list.length ? '<button type="button" class="btn-ghost" data-q-clear="1" style="font-size:10.5px;padding:1px 6px">Clear all</button>' : '')
+      + '</div>' + (rowsHtml ? ('<div class="queued-list">' + rowsHtml + '</div>') : '');
     el.queuedMessagesBar.style.display = "flex";
   }
 
@@ -39562,15 +40034,25 @@ body.light .pulse-popover {
     const msg = attLines.length ? (attLines.join("\n") + (rawMsg ? "\n\n" + rawMsg : "")) : rawMsg;
     if (!msg) return false;
     const list = Array.isArray(state.messageQueues[key]) ? state.messageQueues[key].slice() : [];
+    const nowMs = Date.now();
+    // wp-fat.3: guard against rapid accidental double-enqueue of identical text (< 1000ms).
+    if (list.length > 0) {
+      const prev = list[list.length - 1];
+      if (prev && prev.message === msg && (nowMs - Number(prev.enqueuedAtMs || 0)) < 1000) {
+        return false;
+      }
+    }
     list.push({
-      id: "q_" + Date.now() + "_" + Math.random().toString(16).slice(2, 6),
+      id: "q_" + nowMs + "_" + Math.random().toString(16).slice(2, 6),
+      client_msg_id: generateClientMsgId(),
+      enqueuedAtMs: nowMs,
       rawMsg: rawMsg,
       attachments: hasOverride ? [] : state.attachments.slice(),
       message: msg,
       model: el.replyModel ? el.replyModel.value : "",
       effort: el.replyEffort ? el.replyEffort.value : "",
       permission_mode: el.replyPermMode ? el.replyPermMode.value : "",
-      createdAt: new Date().toISOString(),
+      createdAt: new Date(nowMs).toISOString(),
     });
     state.messageQueues[key] = list;
     saveMessageQueues();
@@ -39588,6 +40070,11 @@ body.light .pulse-popover {
 
   async function dispatchQueuedSessionMessage(sessionId, item) {
     const activeTarget = state.activeId === sessionId && !state.activeCouncilId;
+    if (item && !item.client_msg_id) {
+      item.client_msg_id = (typeof generateClientMsgId === "function")
+        ? generateClientMsgId()
+        : ("cmsg_" + Date.now() + "_" + Math.random().toString(16).slice(2, 10));
+    }
     if (activeTarget) {
       el.replyError.classList.remove("show");
       el.replyError.textContent = "";
@@ -39599,16 +40086,28 @@ body.light .pulse-popover {
         message: item.message,
         model: item.model || "",
         effort: item.effort || "",
+        client_msg_id: item.client_msg_id,
       };
       if (item.permission_mode) queuedBody.permission_mode = item.permission_mode;
-      const res = await fetch("/api/sessions/" + encodeURIComponent(sessionId) + "/reply", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(queuedBody),
-      });
-      const data = await res.json().catch(function () { return {}; });
-      if (!res.ok) {
-        if (res.status === 409 && data && data.code === "shift_rotated") {
+      const _doFetchJson = typeof uxApiFetchJson === "function"
+        ? uxApiFetchJson
+        : async function (url, opts) {
+          const r = await fetch(url, opts);
+          const d = await r.json().catch(function () { return {}; });
+          return { ok: Boolean(r && r.ok), status: (r && r.status) || 0, data: d, error: (d && d.error) || "", timedOut: false };
+        };
+      const resObj = await _doFetchJson(
+        "/api/sessions/" + encodeURIComponent(sessionId) + "/reply",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(queuedBody),
+        },
+        10000
+      );
+      const data = (resObj && resObj.data && typeof resObj.data === "object") ? resObj.data : {};
+      if (!resObj.ok) {
+        if (resObj.status === 409 && data && data.code === "shift_rotated") {
           const liveTarget = String(data.live_target_id || data.rotated_to || "").trim();
           if (liveTarget && liveTarget !== sessionId) {
             const oldKey = "session:" + sessionId;
@@ -39631,15 +40130,22 @@ body.light .pulse-popover {
             return true;
           }
         }
-        if (_actionCardIsBusyResponse(res.status, data, data && (data.error || data.message))) {
+        if (_actionCardIsBusyResponse(resObj.status, data, data && (data.error || data.message))) {
           return false;
         }
+        const errMsg = resObj.timedOut
+          ? "Queued reply timed out (>10s) — click Retry Now to send safely"
+          : (data.error || resObj.error || ("Failed to send queued reply (HTTP " + resObj.status + ")"));
+        item.dispatchFailed = true;
+        item.lastError = errMsg;
         if (activeTarget) {
-          el.replyError.textContent = data.error || ("Failed to send queued reply (HTTP " + res.status + ")");
+          el.replyError.textContent = errMsg;
           el.replyError.classList.add("show");
         }
         return false;
       }
+      delete item.dispatchFailed;
+      delete item.lastError;
       if (item && item.cardKey && typeof markActionCardQueueDispatched === "function") {
         markActionCardQueueDispatched(item.cardKey);
       }
@@ -39665,8 +40171,10 @@ body.light .pulse-popover {
       }
       return true;
     } catch (err) {
+      item.dispatchFailed = true;
+      item.lastError = "Network error sending queued reply: " + (err && err.message ? err.message : String(err));
       if (activeTarget) {
-        el.replyError.textContent = "Network error sending queued reply: " + err.message;
+        el.replyError.textContent = item.lastError;
         el.replyError.classList.add("show");
       }
       return false;
@@ -39715,16 +40223,25 @@ body.light .pulse-popover {
     }
   }
 
-  async function maybeFlushMessageQueue(key) {
+  async function maybeFlushMessageQueue(key, opts) {
     if (!key || state.flushingQueueKeys.has(key)) return;
     const queue = state.messageQueues[key];
     if (!Array.isArray(queue) || !queue.length) return;
+    const userInitiated = Boolean(opts && opts.userInitiated);
+    if (!userInitiated && queue[0] && queue[0].dispatchFailed) {
+      // Prevent endless auto-retry loops on hard errors; user can click Retry Now / Edit / Remove.
+      return;
+    }
     const item = queue.shift();
+    if (userInitiated && item) {
+      delete item.dispatchFailed;
+      delete item.lastError;
+    }
     if (!queue.length) delete state.messageQueues[key];
     saveMessageQueues();
+    state.flushingQueueKeys.add(key);
     renderQueuedMessagesBar();
     renderSidebar();
-    state.flushingQueueKeys.add(key);
     let ok = false;
     try {
       if (key.startsWith("council:")) {
@@ -39738,10 +40255,10 @@ body.light .pulse-popover {
         cur.unshift(item);
         state.messageQueues[key] = cur;
         saveMessageQueues();
-        renderQueuedMessagesBar();
-        renderSidebar();
       }
       state.flushingQueueKeys.delete(key);
+      renderQueuedMessagesBar();
+      renderSidebar();
     }
   }
 
@@ -39812,29 +40329,50 @@ body.light .pulse-popover {
           state.messageQueues[key] = list;
           saveMessageQueues();
         }
-        maybeFlushMessageQueue(key);
+        maybeFlushMessageQueue(key, { userInitiated: true });
       }
     });
   }
 
   async function sendReply(forceApi, confirmApiFallback, overrideMessage) {
-    if (composerBridge.active && !overrideMessage) {
+    const retryOpts = (arguments.length > 3 && arguments[3] && typeof arguments[3] === "object") ? arguments[3] : null;
+    if (composerBridge.active && !overrideMessage && !retryOpts) {
       return sendComposerBridgeMessage();
     }
     if (state.activeCouncilId) {
       await sendCouncilMessage();
       return "sent";
     }
+    const _genMid = typeof generateClientMsgId === "function"
+      ? generateClientMsgId
+      : function () { return "cmsg_" + Date.now() + "_" + Math.random().toString(16).slice(2, 10); };
+    const _findOpt = typeof findOptimisticEntry === "function" ? findOptimisticEntry : function () { return null; };
+    const _upsertOpt = typeof upsertOptimisticEntry === "function" ? upsertOptimisticEntry : function () { return null; };
+    const _setOpt = typeof setOptimisticStatus === "function" ? setOptimisticStatus : function () { return null; };
+    const _removeOpt = typeof removeOptimisticEntry === "function" ? removeOptimisticEntry : function () {};
+    const _renderAtt = typeof renderAttachmentBar === "function" ? renderAttachmentBar : function () {};
+    const _doFetchJson = typeof uxApiFetchJson === "function"
+      ? uxApiFetchJson
+      : async function (url, opts) {
+        const r = await fetch(url, opts);
+        const d = await r.json().catch(function () { return {}; });
+        return { ok: Boolean(r && r.ok), status: (r && r.status) || 0, data: d, error: (d && d.error) || "", timedOut: false };
+      };
+    const isRetry = Boolean(retryOpts && retryOpts.clientMsgId);
     const hasOverride = typeof overrideMessage === "string" && overrideMessage.trim().length > 0;
     const rawMsg = hasOverride ? overrideMessage.trim() : el.replyInput.value.trim();
-    if (!hasOverride && /^\/undo(?:\s|$)/i.test(rawMsg)) {
+    if (!isRetry && state.replyInFlight && !rawMsg) {
+      return "sending";
+    }
+    if (!hasOverride && !isRetry && /^\/undo(?:\s|$)/i.test(rawMsg)) {
       el.replyInput.value = "";
       if (window._openUndoModal) window._openUndoModal(state.activeId);
       return "sent";
     }
-    const attLines = hasOverride ? [] : state.attachments.map(function (a) { return "[Attached image: " + a.path + "]"; });
+    const attLines = (hasOverride || isRetry) ? [] : state.attachments.map(function (a) { return "[Attached image: " + a.path + "]"; });
     const msg = attLines.length ? (attLines.join("\n") + (rawMsg ? "\n\n" + rawMsg : "")) : rawMsg;
-    if (!msg || !state.activeId) return "error";
+    const targetSid = state.activeId;
+    if (!msg || !targetSid) return "error";
     if (state.activeMeta && state.activeMeta.rotated_to) {
       syncComposerRotatedBanner(state.activeMeta);
       const liveTargetLocal = resolveLiveShiftTarget(state.activeMeta);
@@ -39849,40 +40387,96 @@ body.light .pulse-popover {
       return "readonly";
     }
     if (chatChromeAutoHide) chatChromeAutoHide.reveal("message-submit");
-    if (forceApi !== true && confirmApiFallback !== true && (isCurrentTargetBusy() || state.replyInFlight)) {
+    // wp-fat.3: block accidental rapid duplicate submit of the exact same in-flight message
+    // (never double-queue on double-click / double-Enter).
+    if (!isRetry && forceApi !== true && confirmApiFallback !== true && state.lastSubmittedGuard) {
+      const g = state.lastSubmittedGuard;
+      const gEntry = g.clientMsgId ? _findOpt(g.sessionId, g.clientMsgId) : null;
+      const stillActive = Boolean(state.replyInFlight || (gEntry && gEntry.status === "sending"));
+      if (stillActive && g.sessionId === targetSid && g.message === msg && (Date.now() - g.at) < 1500) {
+        return "deduped";
+      }
+    }
+    if (!isRetry && forceApi !== true && confirmApiFallback !== true && (isCurrentTargetBusy() || state.replyInFlight)) {
       return enqueueActiveMessage(hasOverride ? rawMsg : undefined) ? "queued" : "error";
     }
-    if (state.replyInFlight) return "error";
+    if (state.replyInFlight) return "sending";
+
+    const clientMsgId = isRetry ? String(retryOpts.clientMsgId) : _genMid();
+    const draftRaw = isRetry ? (retryOpts.rawMsg != null ? String(retryOpts.rawMsg) : rawMsg) : rawMsg;
+    const draftAttachments = isRetry
+      ? (Array.isArray(retryOpts.attachments) ? retryOpts.attachments.slice() : [])
+      : (hasOverride ? [] : state.attachments.slice());
+    const reqModelVal = isRetry ? (retryOpts.model != null ? retryOpts.model : (el.replyModel ? el.replyModel.value : "")) : (el.replyModel ? el.replyModel.value : "");
+    const reqEffortVal = isRetry ? (retryOpts.effort != null ? retryOpts.effort : (el.replyEffort ? el.replyEffort.value : "")) : (el.replyEffort ? el.replyEffort.value : "");
+    const reqPermVal = isRetry ? (retryOpts.permission_mode != null ? retryOpts.permission_mode : (el.replyPermMode ? el.replyPermMode.value : "")) : (el.replyPermMode ? el.replyPermMode.value : "");
+    const reqCwdVal = isRetry ? (retryOpts.cwd != null ? retryOpts.cwd : (el.replyCwd ? el.replyCwd.value.trim() : "")) : (el.replyCwd ? el.replyCwd.value.trim() : "");
+
+    // Clear composer BEFORE the await so a rapid 2nd Enter/click can never re-read & double-queue the same draft.
+    if (!hasOverride && !isRetry) {
+      el.replyInput.value = "";
+      el.replyInput.style.height = "auto";
+      state.attachments = [];
+      _renderAtt();
+    }
+    state.lastSubmittedGuard = {
+      sessionId: targetSid,
+      message: msg,
+      clientMsgId: clientMsgId,
+      at: Date.now(),
+    };
     el.replyError.classList.remove("show");
     el.replyError.textContent = "";
+
+    // Immediately (<16ms) show the optimistic user bubble with spinner.
+    _upsertOpt(targetSid, {
+      clientMsgId: clientMsgId,
+      message: msg,
+      rawMsg: draftRaw,
+      attachments: draftAttachments,
+      model: reqModelVal,
+      effort: reqEffortVal,
+      permission_mode: reqPermVal,
+      cwd: reqCwdVal,
+      status: "sending",
+      errorText: "",
+      createdAt: new Date().toISOString(),
+    });
+    if (el.threadScroll) {
+      if (chatChromeAutoHide) chatChromeAutoHide.markProgrammaticScroll();
+      el.threadScroll.scrollTop = el.threadScroll.scrollHeight;
+    }
+
     state.replyInFlight = true;
     updateHeader(state.activeMeta);
     let outcome = "error";
     try {
       const bodyPayload = {
         message: msg,
-        model: el.replyModel.value,
-        effort: el.replyEffort.value,
+        model: reqModelVal,
+        effort: reqEffortVal,
+        client_msg_id: clientMsgId,
       };
-      if (el.replyPermMode && el.replyPermMode.value) {
-        bodyPayload.permission_mode = el.replyPermMode.value;
-      }
-      if (el.replyCwd && el.replyCwd.value.trim()) {
-        bodyPayload.cwd = el.replyCwd.value.trim();
-      }
+      if (reqPermVal) bodyPayload.permission_mode = reqPermVal;
+      if (reqCwdVal) bodyPayload.cwd = reqCwdVal;
       if (forceApi === true) bodyPayload.force_api = true;
       if (confirmApiFallback === true) bodyPayload.confirm_api_fallback = true;
-      const res = await fetch("/api/sessions/" + encodeURIComponent(state.activeId) + "/reply", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(bodyPayload),
-      });
-      const data = await res.json().catch(function () { return {}; });
-      if (!res.ok) {
-        if (res.status === 409 && data && data.code === "shift_rotated") {
+      const resObj = await _doFetchJson(
+        "/api/sessions/" + encodeURIComponent(targetSid) + "/reply",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(bodyPayload),
+        },
+        10000
+      );
+      const data = (resObj && resObj.data && typeof resObj.data === "object") ? resObj.data : {};
+      if (!resObj.ok) {
+        if (resObj.status === 409 && data && data.code === "shift_rotated") {
+          _removeOpt(targetSid, clientMsgId);
           const liveTarget = String(data.live_target_id || data.rotated_to || "").trim();
-          const preservedDraft = hasOverride ? rawMsg : (el.replyInput ? el.replyInput.value : "");
-          if (state.activeMeta && state.activeMeta.id === state.activeId) {
+          const preservedDraft = draftRaw;
+          if (state.activeMeta && state.activeMeta.id === targetSid) {
             state.activeMeta.rotated_to = data.rotated_to || liveTarget || state.activeMeta.rotated_to;
             if (liveTarget) state.activeMeta.live_target_id = liveTarget;
             state.activeMeta.can_reply = false;
@@ -39907,14 +40501,31 @@ body.light .pulse-popover {
           outcome = "rotated";
           return outcome;
         }
-        if (res.status === 409 && data && data.code === "API_FALLBACK_CONFIRM_REQUIRED") {
+        if (resObj.status === 409 && data && data.code === "API_FALLBACK_CONFIRM_REQUIRED") {
+          _removeOpt(targetSid, clientMsgId);
+          if (!hasOverride && !isRetry && el.replyInput && !el.replyInput.value.trim()) {
+            el.replyInput.value = draftRaw;
+          }
+          const confirmRetryOpts = {
+            clientMsgId: clientMsgId,
+            model: reqModelVal,
+            effort: reqEffortVal,
+            permission_mode: reqPermVal,
+            cwd: reqCwdVal,
+            rawMsg: draftRaw,
+            attachments: draftAttachments,
+          };
           openApiFallbackModal(data.preflight, data.error, function () {
-            sendReply(forceApi === true, true, hasOverride ? rawMsg : undefined);
+            sendReply(forceApi === true, true, msg, confirmRetryOpts);
           });
           outcome = "confirm";
           return outcome;
         }
-        if (res.status === 409 && data && data.failover_blocked) {
+        if (resObj.status === 409 && data && data.failover_blocked) {
+          _removeOpt(targetSid, clientMsgId);
+          if (!hasOverride && !isRetry && el.replyInput && !el.replyInput.value.trim()) {
+            el.replyInput.value = draftRaw;
+          }
           const fo = data.failover || {};
           const parts = ['<span>' + esc(data.error || "Failover is active; Claude turns are blocked.") + '</span>'];
           if (fo.handoff_session_id) {
@@ -39924,18 +40535,25 @@ body.light .pulse-popover {
             parts.push(' <button class="btn-ghost" type="button" data-force-api-reply="1" style="font-size:11px;padding:2px 8px;margin-left:6px;border-color:var(--danger);color:#f5b9b6">Continue on API Anyway</button>');
           }
           el.replyError.innerHTML = parts.join("");
-        } else {
-          el.replyError.textContent = data.error || ("Failed to send reply (HTTP " + res.status + ")");
+          el.replyError.classList.add("show");
+          outcome = "error";
+          return outcome;
         }
+        const failStatus = resObj.timedOut ? "timeout" : "failed";
+        const failText = resObj.timedOut
+          ? "Request timed out (>10s) — click Retry (idempotent) or Restore to input"
+          : (data.error || resObj.error || ("Failed to send reply (HTTP " + resObj.status + ")"));
+        _setOpt(targetSid, clientMsgId, failStatus, failText);
+        el.replyError.textContent = failText;
         el.replyError.classList.add("show");
         outcome = "error";
       } else {
         outcome = "sent";
-        if (!hasOverride) {
-          el.replyInput.value = "";
-          el.replyInput.style.height = "auto";
-          state.attachments = [];
-          renderAttachmentBar();
+        const rotatedTarget = data.rotated_to || (data.id && data.id !== targetSid ? data.id : null);
+        if (rotatedTarget) {
+          _removeOpt(targetSid, clientMsgId);
+        } else {
+          _setOpt(targetSid, clientMsgId, data.queued ? "queued" : "sent", "");
         }
         if (Array.isArray(data.consulted_alphas) && data.consulted_alphas.length) {
           el.composerStatus.textContent = "Sent · Consulted @" + data.consulted_alphas.join(", @") + " in Council";
@@ -39949,7 +40567,6 @@ body.light .pulse-popover {
         } else if (data.preflight && data.preflight.warning) {
           el.composerStatus.textContent = "⚠ " + data.preflight.warning;
         }
-        const rotatedTarget = data.rotated_to || (data.id && data.id !== state.activeId ? data.id : null);
         if (rotatedTarget) {
           await fetchSessions();
           await selectSession(rotatedTarget);
@@ -39958,7 +40575,9 @@ body.light .pulse-popover {
         }
       }
     } catch (err) {
-      el.replyError.textContent = "Network error sending reply: " + err.message;
+      const errText = "Network error sending reply: " + (err && err.message ? err.message : String(err));
+      _setOpt(targetSid, clientMsgId, "failed", errText);
+      el.replyError.textContent = errText;
       el.replyError.classList.add("show");
       outcome = "error";
     } finally {
@@ -44407,7 +45026,8 @@ body.light .pulse-popover {
     if (state.activeCouncil) {
       const cRun = state.activeCouncil.status === "running";
       syncComposerActionMorph({
-        isStreaming: cRun || Boolean(state.replyInFlight),
+        isStreaming: cRun,
+        isSending: Boolean(state.replyInFlight),
         canStop: cRun,
         canReply: true,
         bridgeActive: Boolean(composerBridge.active),
@@ -44416,9 +45036,9 @@ body.light .pulse-popover {
       });
     } else if (state.activeMeta) {
       const m = state.activeMeta;
-      const busy = m.status === "running" || Boolean(state.replyInFlight);
       syncComposerActionMorph({
-        isStreaming: busy,
+        isStreaming: m.status === "running",
+        isSending: Boolean(state.replyInFlight),
         canStop: Boolean(m.status === "running" && m.can_stop),
         canReply: Boolean(m.can_reply),
         bridgeActive: Boolean(composerBridge.active),
@@ -47713,7 +48333,8 @@ body.light .pulse-popover {
     el.replyInput.disabled = false;
     el.replySend.disabled = false;
     syncComposerActionMorph({
-      isStreaming: running || Boolean(state.replyInFlight),
+      isStreaming: running,
+      isSending: Boolean(state.replyInFlight),
       canStop: running,
       canReply: true,
       bridgeActive: Boolean(composerBridge.active),
@@ -47879,30 +48500,38 @@ body.light .pulse-popover {
     const msg = (el.replyInput.value || "").trim();
     if (!msg || !state.activeCouncilId) return;
     if (chatChromeAutoHide) chatChromeAutoHide.reveal("message-submit");
+    if (state.replyInFlight) return;
     if (isCurrentTargetBusy()) {
       enqueueActiveMessage();
       return;
     }
-    if (state.replyInFlight) return;
+    const draftCopy = el.replyInput.value;
+    el.replyInput.value = "";
+    el.replyInput.style.height = "auto";
     state.replyInFlight = true;
     el.replyError.classList.remove("show");
+    if (state.activeCouncil) renderCouncilThread(state.activeCouncil);
     try {
-      const res = await fetch("/api/councils/" + encodeURIComponent(state.activeCouncilId) + "/message", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: msg }),
-      });
-      const data = await res.json().catch(function () { return {}; });
-      if (!res.ok) {
-        el.replyError.textContent = data.error || ("HTTP " + res.status);
+      const resObj = await uxApiFetchJson(
+        "/api/councils/" + encodeURIComponent(state.activeCouncilId) + "/message",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ message: msg }),
+        },
+        10000
+      );
+      const data = (resObj && resObj.data && typeof resObj.data === "object") ? resObj.data : {};
+      if (!resObj.ok) {
+        if (!el.replyInput.value.trim()) el.replyInput.value = draftCopy;
+        el.replyError.textContent = data.error || resObj.error || ("HTTP " + resObj.status);
         el.replyError.classList.add("show");
         return;
       }
-      el.replyInput.value = "";
-      el.replyInput.style.height = "auto";
       if (data.council) renderCouncilThread(data.council);
       await fetchCouncils();
     } catch (err) {
+      if (!el.replyInput.value.trim()) el.replyInput.value = draftCopy;
       el.replyError.textContent = err.message;
       el.replyError.classList.add("show");
     } finally {
@@ -47912,6 +48541,18 @@ body.light .pulse-popover {
   }
   if (el.threadInner) {
     el.threadInner.addEventListener("click", async function (ev) {
+      const optRetryBtn = ev.target.closest("[data-opt-retry]");
+      if (optRetryBtn && optRetryBtn.dataset.optRetry) {
+        ev.preventDefault();
+        await retryOptimisticReply(state.activeId, optRetryBtn.dataset.optRetry);
+        return;
+      }
+      const optRestoreBtn = ev.target.closest("[data-opt-restore]");
+      if (optRestoreBtn && optRestoreBtn.dataset.optRestore) {
+        ev.preventDefault();
+        restoreOptimisticToInput(state.activeId, optRestoreBtn.dataset.optRestore);
+        return;
+      }
       const sBtn = ev.target.closest("[data-stop-council]");
       if (sBtn && state.activeCouncilId) {
         sBtn.disabled = true;
@@ -48751,6 +49392,35 @@ body.light .pulse-popover {
             selectSession(data.new_id);
           }
         });
+      } catch (_) {}
+    });
+    src.addEventListener("reply_stage", function (ev) {
+      try {
+        const data = JSON.parse(ev.data || "{}");
+        if (!data || !data.session_id) return;
+        const isCurrent = data.session_id === state.activeId || (data.rotated_from && data.rotated_from === state.activeId);
+        if (!isCurrent) return;
+        const stg = String(data.stage || "");
+        if (stg === "mentions_done" && Array.isArray(data.consulted_alphas) && data.consulted_alphas.length) {
+          if (el.composerStatus) {
+            el.composerStatus.textContent = "Sent · Consulted @" + data.consulted_alphas.join(", @") + " in Council";
+          }
+          fetchCouncils();
+        } else if (stg === "rotated") {
+          const rotDest = String(data.rotated_to || data.new_id || data.session_id || "").trim();
+          if (rotDest) {
+            fetchSessions().then(function () {
+              if (data.rotated_from && data.rotated_from === state.activeId && rotDest !== state.activeId) {
+                selectSession(rotDest);
+              }
+            }).catch(function () {});
+          }
+        } else if (stg === "dispatch_error" && data.error) {
+          if (el.replyError) {
+            el.replyError.textContent = "Background dispatch error: " + String(data.error);
+            el.replyError.classList.add("show");
+          }
+        }
       } catch (_) {}
     });
     src.addEventListener("escalation", function () {

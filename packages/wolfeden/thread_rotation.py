@@ -170,6 +170,8 @@ def _has_stored_parent_link(session, srv):
     """
     if bool(session.get("parent_is_fallback")):
         return False
+    if "_stored_parent_verified" in session:
+        return bool(session["_stored_parent_verified"])
     if srv is None or str(session.get("source") or "").strip().lower() != "harness":
         return True
     run_id = str(session.get("run_id") or "").strip()
@@ -1073,6 +1075,8 @@ def rotate_harness_thread(
     new_cwd=None,
     display_title=None,
     label=None,
+    enriched_meta=None,
+    skip_result_enrich=False,
 ):
     """Retire ``harness:<run_id>`` and start a fresh shift that inherits its identity.
 
@@ -1145,10 +1149,13 @@ def rotate_harness_thread(
         if warm_busy or running_alive:
             return {"ok": False, "rotated": False, "skipped": "running"}
 
-        try:
-            enriched = srv._enrich_harness_entry(meta_dict, run_id)
-        except Exception:
-            enriched = dict(meta_dict)
+        if enriched_meta is not None:
+            enriched = enriched_meta
+        else:
+            try:
+                enriched = srv._enrich_harness_entry(meta_dict, run_id)
+            except Exception:
+                enriched = dict(meta_dict)
         if not is_rotatable_role(enriched) or not is_rotatable_role(meta_dict):
             return {"ok": False, "rotated": False, "skipped": "ineligible_role"}
 
@@ -1446,10 +1453,13 @@ def rotate_harness_thread(
         except Exception:
             pass
 
-        try:
-            new_meta_enriched = srv._enrich_harness_entry(new_meta, new_run_id)
-        except Exception:
+        if skip_result_enrich:
             new_meta_enriched = dict(new_meta)
+        else:
+            try:
+                new_meta_enriched = srv._enrich_harness_entry(new_meta, new_run_id)
+            except Exception:
+                new_meta_enriched = dict(new_meta)
 
         return {
             "ok": True,
@@ -1893,7 +1903,59 @@ def resolve_active_shift_target(run_id, *, srv, max_hops=16):
     return target, leaf.get("reason_code"), leaf.get("reason_text")
 
 
-def prepare_reply_rotation(run_id, *, srv, cfg=None, allow_already_rotated=False):
+def _list_harness_sessions_light(srv, canonical_id_pre=""):
+    """Fast cached-or-meta-only harness session listing for rotation checks (wp-fat.3)."""
+    peek_fn = getattr(srv, "_peek_cached_sessions_readonly", None)
+    if callable(peek_fn):
+        try:
+            peeked = peek_fn()
+            if peeked and (
+                not canonical_id_pre
+                or any(isinstance(s, dict) and s.get("id") == canonical_id_pre for s in peeked)
+            ):
+                return peeked
+        except Exception:
+            pass
+    light_list = []
+    try:
+        runs_dirs = [getattr(srv, "RUNS_DIR", None)] + list(getattr(srv, "EXTRA_RUNS_DIRS", ()) or ())
+        seen_rids = set()
+        for rdir in runs_dirs:
+            if not rdir:
+                continue
+            rpath = pathlib.Path(rdir)
+            if not rpath.is_dir():
+                continue
+            for mp in rpath.glob("*.meta.json"):
+                rid = mp.name[:-len(".meta.json")]
+                if not rid or rid in seen_rids:
+                    continue
+                seen_rids.add(rid)
+                d = _read_meta_json(mp)
+                if not d:
+                    continue
+                r_id = str(d.get("run_id") or rid)
+                entry = dict(d)
+                entry["id"] = "harness:%s" % r_id
+                entry["run_id"] = r_id
+                entry["source"] = "harness"
+                entry["parent_is_fallback"] = False
+                entry["_stored_parent_verified"] = bool(
+                    str(d.get("parent_id") or "").strip() or str(d.get("parent_session_id") or "").strip()
+                )
+                light_list.append(entry)
+        return light_list
+    except Exception:
+        try:
+            return srv._list_sessions_readonly()
+        except Exception:
+            try:
+                return srv._list_sessions()
+            except Exception:
+                return []
+
+
+def prepare_reply_rotation(run_id, *, srv, cfg=None, allow_already_rotated=False, enriched_meta=None, on_rotation_start=None):
     """Decide, before dispatch, whether a reply should land on a newer shift.
 
     Returns ``(target_run_id, rotation_info_or_None)``. When ``run_id`` already
@@ -1942,14 +2004,17 @@ def prepare_reply_rotation(run_id, *, srv, cfg=None, allow_already_rotated=False
                 "reason_text": leaf.get("reason_text"),
             }
 
-        try:
-            enriched = srv._enrich_harness_entry(raw_meta, key)
-        except Exception:
-            enriched = dict(raw_meta)
-        try:
-            sessions = srv._list_sessions()
-        except Exception:
-            sessions = []
+        if enriched_meta is not None:
+            # wp-fat.3: the reply path hands over its cheap meta read; skip the
+            # full enrichment (disk index + live usage + git branch probe).
+            enriched = enriched_meta
+        else:
+            try:
+                enriched = srv._enrich_harness_entry(raw_meta, key)
+            except Exception:
+                enriched = dict(raw_meta)
+        canonical_id_pre = "harness:%s" % key
+        sessions = _list_harness_sessions_light(srv, canonical_id_pre=canonical_id_pre)
         try:
             is_busy = bool(srv._WARM_POOL.is_busy("harness:%s" % key))
         except Exception:
@@ -1974,9 +2039,20 @@ def prepare_reply_rotation(run_id, *, srv, cfg=None, allow_already_rotated=False
         if not eligible:
             return run_id, None
 
+        if callable(on_rotation_start):
+            try:
+                on_rotation_start()
+            except Exception:
+                pass
         try:
             res = rotate_harness_thread(
-                key, srv=srv, reason=reason_code, reason_text=reason_text, sessions=sessions
+                key,
+                srv=srv,
+                reason=reason_code,
+                reason_text=reason_text,
+                sessions=sessions,
+                enriched_meta=enriched,
+                skip_result_enrich=True,
             )
         except (OSError, LookupError, RuntimeError):
             return run_id, None
@@ -2063,7 +2139,13 @@ def maybe_post_turn_auto_rotate(run_id, *, srv):
             return None
         try:
             res = rotate_harness_thread(
-                key, srv=srv, reason=reason_code, reason_text=reason_text, sessions=sessions
+                key,
+                srv=srv,
+                reason=reason_code,
+                reason_text=reason_text,
+                sessions=sessions,
+                enriched_meta=enriched,
+                skip_result_enrich=True,
             )
         except (OSError, LookupError, RuntimeError):
             return None

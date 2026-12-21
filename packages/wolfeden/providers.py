@@ -646,6 +646,8 @@ def resolve_agy_model(model, effort=""):
 _CLI_PROBE_LOCK = threading.Lock()
 _CLI_PROBE_CACHE = {"at": 0.0, "data": None}
 _CLI_PROBE_TTL_S = 60.0
+_CLI_PROBE_REFRESH_LOCK = threading.Lock()
+_CLI_PROBE_REFRESHING = False
 
 
 def invalidate_cli_probe_cache():
@@ -667,12 +669,93 @@ def _run_quick_cmd(cmd, timeout=4.0):
     return subprocess.run(cmd, **kw)
 
 
-def probe_native_cli_status(force=False):
-    """Probe installed status and auth state of claude, agy, and codex CLIs (60s TTL)."""
+def _cli_presence_snapshot():
+    """Zero-subprocess snapshot: binary presence only, auth left unverified (None)."""
+    claude_bin = _find_claude_bin()
+    agy_bin = _find_agy_bin()
+    codex_bin = _find_codex_bin()
+    codex_auth = None
+    if codex_bin:
+        try:
+            codex_auth = (pathlib.Path.home() / ".codex" / "auth.json").is_file()
+        except OSError:
+            codex_auth = None
+    codex_detail = "codex CLI not installed"
+    if codex_bin:
+        codex_detail = "Installed (%s)" % ("auth found" if codex_auth else "check `codex login`")
+    return {
+        "claude": {
+            "id": "claude",
+            "name": "Claude CLI (claude)",
+            "installed": bool(claude_bin),
+            "authenticated": None,
+            "bin_path": claude_bin or "",
+            "version": "",
+            "detail": claude_bin if claude_bin else "claude CLI not found",
+        },
+        "agy": {
+            "id": "agy",
+            "name": "Antigravity CLI (agy)",
+            "installed": bool(agy_bin),
+            "authenticated": None,
+            "bin_path": agy_bin or "",
+            "version": "",
+            "detail": agy_bin or "agy CLI not installed",
+        },
+        "codex": {
+            "id": "codex",
+            "name": "Codex CLI (codex)",
+            "installed": bool(codex_bin),
+            "authenticated": codex_auth,
+            "bin_path": codex_bin or "",
+            "version": "",
+            "detail": codex_detail,
+        },
+    }
+
+
+def _kick_cli_probe_refresh():
+    """Start at most one background full CLI probe (coalesced)."""
+    global _CLI_PROBE_REFRESHING
+    with _CLI_PROBE_REFRESH_LOCK:
+        if _CLI_PROBE_REFRESHING:
+            return
+        _CLI_PROBE_REFRESHING = True
+
+    def _refresh():
+        global _CLI_PROBE_REFRESHING
+        try:
+            try:
+                probe_native_cli_status(force=True)
+            except Exception:
+                pass
+        finally:
+            with _CLI_PROBE_REFRESH_LOCK:
+                _CLI_PROBE_REFRESHING = False
+
+    threading.Thread(target=_refresh, name="cli-probe-refresh", daemon=True).start()
+
+
+def probe_native_cli_status(force=False, allow_stale=False):
+    """Probe installed status and auth state of claude, agy, and codex CLIs (60s TTL).
+
+    ``allow_stale=True`` (reply preflight) never blocks on subprocesses: a
+    cached probe is served even when expired while one coalesced background
+    refresh runs; a cold cache degrades to a binary-presence-only snapshot.
+    """
     now = time.monotonic()
     with _CLI_PROBE_LOCK:
-        if not force and _CLI_PROBE_CACHE["data"] is not None and (now - _CLI_PROBE_CACHE["at"]) < _CLI_PROBE_TTL_S:
-            return copy.deepcopy(_CLI_PROBE_CACHE["data"])
+        cached_data = _CLI_PROBE_CACHE["data"]
+        cached_at = _CLI_PROBE_CACHE["at"]
+    if allow_stale and not force:
+        if cached_data is not None:
+            if (now - cached_at) >= _CLI_PROBE_TTL_S:
+                _kick_cli_probe_refresh()
+            return copy.deepcopy(cached_data)
+        _kick_cli_probe_refresh()
+        return _cli_presence_snapshot()
+    if not force and cached_data is not None and (now - cached_at) < _CLI_PROBE_TTL_S:
+        return copy.deepcopy(cached_data)
 
     claude_bin = _find_claude_bin()
     claude_ver = ""
@@ -2136,19 +2219,97 @@ def _local_health(route, local_status):
     return False, "Not a local route"
 
 
+_LOCAL_PROVIDERS_CACHE_LOCK = threading.Lock()
+_LOCAL_PROVIDERS_CACHE = {"at": 0.0, "data": None}
+_LOCAL_PROVIDERS_CACHE_TTL_S = 15.0
+_LOCAL_PROVIDERS_REFRESHING = False
+
+
+def _store_local_providers_cache(data):
+    with _LOCAL_PROVIDERS_CACHE_LOCK:
+        _LOCAL_PROVIDERS_CACHE["at"] = time.monotonic()
+        _LOCAL_PROVIDERS_CACHE["data"] = data
+
+
+def _start_local_providers_refresh():
+    """Kick one coalesced background ``detect_providers(probe_local=True)`` refresh."""
+    global _LOCAL_PROVIDERS_REFRESHING
+    with _LOCAL_PROVIDERS_CACHE_LOCK:
+        if _LOCAL_PROVIDERS_REFRESHING:
+            return
+        _LOCAL_PROVIDERS_REFRESHING = True
+
+    def _refresh():
+        global _LOCAL_PROVIDERS_REFRESHING
+        try:
+            fresh = detect_providers(probe_local=True)
+            if isinstance(fresh, dict):
+                _store_local_providers_cache(fresh)
+        except Exception:
+            pass
+        finally:
+            with _LOCAL_PROVIDERS_CACHE_LOCK:
+                _LOCAL_PROVIDERS_REFRESHING = False
+
+    threading.Thread(target=_refresh, name="local-providers-refresh", daemon=True).start()
+
+
+def _local_providers_snapshot():
+    """Cached local-endpoint status for route preflight (15s TTL, never blocks twice).
+
+    A fresh cache is served as-is; an expired cache is served immediately while
+    one coalesced background refresh runs; a cold cache pays the probe once
+    synchronously so first-call local routing keeps its exact current semantics.
+    """
+    now = time.monotonic()
+    with _LOCAL_PROVIDERS_CACHE_LOCK:
+        data = _LOCAL_PROVIDERS_CACHE["data"]
+        if data is not None and (now - _LOCAL_PROVIDERS_CACHE["at"]) < _LOCAL_PROVIDERS_CACHE_TTL_S:
+            return data
+        cold = data is None
+    if cold:
+        try:
+            fresh = detect_providers(probe_local=True)
+        except Exception:
+            fresh = None
+        if isinstance(fresh, dict):
+            _store_local_providers_cache(fresh)
+            return fresh
+        return {}
+    _start_local_providers_refresh()
+    return data
+
+
 def resolve_execution_route(
     model,
     routing_policy=None,
     ccr_status=None,
     local_status=None,
     native_status=None,
+    allow_stale=False,
 ):
     """Evaluate the 3-stage routing state machine for a requested WolfeDen model."""
     req = str(model or "qwen4").strip()
     pol = sanitize_routing_policy(routing_policy)
-    cli = native_status if isinstance(native_status, dict) else probe_native_cli_status(force=False)
+    if allow_stale:
+        cli = native_status if isinstance(native_status, dict) else probe_native_cli_status(force=False, allow_stale=True)
+    else:
+        cli = native_status if isinstance(native_status, dict) else probe_native_cli_status(force=False)
     ccr = ccr_status if isinstance(ccr_status, dict) else _load_ccr_status_safe()
-    loc = local_status if isinstance(local_status, dict) else detect_providers(probe_local=True)
+    low_req = req.lower()
+    needs_local = (
+        req in ("local-vllm", "local-basalt")
+        or low_req == "qwen4-35b-a3b-nvfp4"
+        or req.startswith("vLLM/")
+        or low_req.startswith("basalt/")
+    )
+    if isinstance(local_status, dict):
+        loc = local_status
+    elif needs_local:
+        loc = _local_providers_snapshot()
+    else:
+        # Non-local models never pay for a local endpoint probe (wp-fat.3).
+        loc = {}
     meta = PROVIDER_MODELS.get(req) or {}
 
     def _finish(

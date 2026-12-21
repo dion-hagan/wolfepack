@@ -1968,6 +1968,17 @@ class _SidebarSseHub:
 
 _SIDEBAR_SSE_HUB = _SidebarSseHub()
 
+
+def _emit_reply_stage_event(session_id, stage, **extra):
+    """Best-effort SSE progress tick for the reply dispatch pipeline (wp-fat.3)."""
+    try:
+        _SIDEBAR_SSE_HUB.publish(
+            "reply_stage",
+            {"session_id": session_id, "stage": stage, "ts": _iso(_utcnow()), **extra},
+        )
+    except Exception:
+        pass
+
 # --- archived-ids policy ---------------------------------------------------------------
 # archived_ids keeps every entry: staleness is garbage-collected against the live
 # session scan (_gc_archived_ids) instead of a FIFO cap, so a long-lived install never
@@ -3566,11 +3577,22 @@ def _notify_ready_queue_watcher(project_id, *, reason="bead_event"):
         return None
 
 
-def _get_pulse_status_for_banner():
+def _get_pulse_status_for_banner(*, cached_only=False):
     """Best-effort Pulse status snapshot for concise agent prompt banners."""
     if DEMO_MODE:
         return None
     try:
+        if cached_only:
+            svc = _PULSE_SERVICE
+            if svc is None:
+                # Warm PulseController off the HTTP path so cold replies never
+                # pay a synchronous git rev-parse subprocess.
+                try:
+                    threading.Thread(target=_get_pulse_service, name="pulse-lazy-init", daemon=True).start()
+                except Exception:
+                    pass
+                return None
+            return svc.get_status(include_active_count=False)
         return _get_pulse_service().get_status(include_active_count=False)
     except Exception:
         return None
@@ -4025,14 +4047,57 @@ def _schedule_server_restart(*, delay_s=0.4, drain_timeout_s=15.0, active_run_id
     return timer
 
 
+_ORIGINAL_CAPTURE_CHECKPOINT = _checkpoints.capture_checkpoint
+
+
 def _capture_turn_checkpoint_safe(session_id, cwd, prompt_preview=""):
     """Best-effort pre-turn Git plumbing checkpoint (never blocks or fails a turn)."""
     if DEMO_MODE or not session_id or not cwd:
+        return None
+    if _checkpoints.capture_checkpoint is _ORIGINAL_CAPTURE_CHECKPOINT and _find_git_info(cwd)[0] is None:
         return None
     try:
         return _checkpoints.capture_checkpoint(session_id, cwd, prompt_preview=prompt_preview)
     except Exception:
         return None
+
+
+# --- reply idempotency & background dispatch (wp-fat.3) ---------------------------------------
+_REPLY_IDEMPOTENCY_LOCK = threading.Lock()
+_REPLY_IDEMPOTENCY_CACHE = {}  # (canonical_session_id, client_msg_id) -> entry dict
+_REPLY_IDEMPOTENCY_TTL_S = 120.0
+_REPLY_IDEMPOTENCY_MAX_ENTRIES = 2048
+_REPLY_INLINE_BUDGET_S = 0.12  # shared inline join deadline (< 150ms fast-reply budget)
+_DISPATCHING_LOCK = threading.Lock()
+_DISPATCHING_SESSIONS = set()
+_DISPATCH_TLS = threading.local()
+
+
+def _reset_reply_idempotency_cache():
+    """Clear the reply idempotency cache (tests / admin)."""
+    with _REPLY_IDEMPOTENCY_LOCK:
+        _REPLY_IDEMPOTENCY_CACHE.clear()
+
+
+def _schedule_reply_checkpoint_bg(target_sid, target_cwd, prompt_preview=""):
+    """Run the pre-turn Git checkpoint off the HTTP thread (wp-fat.3).
+
+    Only ever scheduled for an accepted reply (right before its 202), never for
+    409/400/401/403 outcomes. The checkpoint stays best-effort: failures are
+    swallowed by ``_capture_turn_checkpoint_safe``.
+    """
+    def _worker():
+        try:
+            # Resolved at call time so test patches of _capture_turn_checkpoint_safe apply.
+            _capture_turn_checkpoint_safe(target_sid, target_cwd, prompt_preview=prompt_preview)
+            _emit_reply_stage_event(target_sid, "checkpoint_done")
+        except Exception:
+            pass
+
+    try:
+        threading.Thread(target=_worker, name="reply-checkpoint", daemon=True).start()
+    except Exception:
+        pass
 
 
 def _get_default_cwd():
@@ -13542,6 +13607,23 @@ def _compute_spend_guard(
             compute_lock.release()
 
 
+def _compute_spend_guard_stale(cfg=None):
+    """Never-block spend-guard snapshot for hot request paths (wp-fat.3).
+
+    Prefers ``allow_stale=True`` (warm 15s cache, stale-tolerant cold path with
+    async refresh); falls back to the plain call when a test double does not
+    accept the keyword.
+    """
+    try:
+        if cfg is None:
+            return _compute_spend_guard(allow_stale=True)
+        return _compute_spend_guard(cfg=cfg, allow_stale=True)
+    except TypeError:
+        if cfg is None:
+            return _compute_spend_guard()
+        return _compute_spend_guard(cfg=cfg)
+
+
 def _compute_spend_guard_unlocked(
     *,
     cfg,
@@ -15442,11 +15524,11 @@ def _load_harness_items_cached(events_path):
     return list(result_items)
 
 
-def _session_items(source, key, after):
+def _session_items(source, key, after, *, populate_name_map=True):
     """Return (meta, items[after:], total) for a session."""
-    if not _SESSION_NAME_MAP:
+    if populate_name_map and not _SESSION_NAME_MAP:
         try:
-            _list_sessions()
+            _list_sessions_readonly()
         except Exception:
             pass
     if source == "harness":
@@ -15520,7 +15602,7 @@ def _session_items(source, key, after):
             meta["status_preview_kind"] = ""
             meta["status_preview_updated_at"] = None
             meta["status_preview_is_fallback"] = False
-    sg = _compute_spend_guard(cfg=cfg)
+    sg = _compute_spend_guard_stale(cfg=cfg)
     if not meta.get("provider_id"):
         meta["provider_id"] = _provider_for_session(meta)
     meta["uses_claude_credits"] = bool(
@@ -15613,6 +15695,181 @@ def _session_items(source, key, after):
     meta["pending_approval_count"] = len(pending_approvals)
 
     return meta, items[after:], total
+
+
+_ORIGINAL_SESSION_ITEMS = _session_items
+
+
+def _load_session_meta_light(source, key, *, need_context_pct=False):
+    """Cheap meta-only session read for reply preflight (wp-fat.3).
+
+    Never parses the full JSONL transcript: harness reads ``.meta.json`` plus at
+    most a cached 64KB tail for context stats; claude reuses the cached listing
+    row or the head+tail bounded scan. When ``_session_items`` has been
+    monkeypatched (tests), delegate to the stub so existing mocks keep working.
+    """
+    if _session_items is not _ORIGINAL_SESSION_ITEMS:
+        return _session_items(source, key, 0)[0]
+    src = str(source or "").strip().lower()
+    if src == "claude":
+        target_id = "claude:%s" % key
+        try:
+            cached_rows = _peek_cached_sessions_readonly()
+        except Exception:
+            cached_rows = None
+        if isinstance(cached_rows, list):
+            for row in cached_rows:
+                if isinstance(row, dict) and str(row.get("id") or "") == target_id:
+                    return dict(row)
+        path = _resolve_claude_path(key)
+        meta = _scan_claude_file(path) if path else None
+        if not isinstance(meta, dict):
+            raise LookupError("session not found")
+        return meta
+    meta_path, events_path = _find_harness_files(key)
+    try:
+        raw = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise LookupError("run not found") from None
+    if not isinstance(raw, dict):
+        raise LookupError("run not found")
+    run_id = str(raw.get("run_id") or key)
+    canonical_id = "harness:%s" % run_id
+    warm_info = _WARM_POOL.info(canonical_id)
+    status = _reconcile_harness_status(raw, events_path, canonical_id=canonical_id, warm_info=warm_info)
+    has_pending_compaction = bool(str(raw.get("pending_compaction_summary") or "").strip())
+    try:
+        compaction_count = int(raw.get("compaction_count") or 0)
+    except (TypeError, ValueError):
+        compaction_count = 0
+    try:
+        shift_number = int(raw.get("shift_number") or 1)
+    except (TypeError, ValueError):
+        shift_number = 1
+    label = _coerce_text(raw.get("label")) or run_id
+    custom_title = ""
+    try:
+        titles = _clean_custom_titles((_read_wolfeden_config() or {}).get("custom_titles"))
+        if isinstance(titles, dict):
+            for tkey in (canonical_id, run_id):
+                cand = titles.get(tkey)
+                if isinstance(cand, str) and cand.strip():
+                    custom_title = cand.strip()
+                    break
+    except Exception:
+        custom_title = ""
+    stats = {}
+    if need_context_pct and not has_pending_compaction:
+        ctx_used = _harness_context_tokens(events_path)
+        if ctx_used is None and compaction_count == 0:
+            usage_wrap = raw.get("usage") if isinstance(raw.get("usage"), dict) else {}
+            last_u = usage_wrap.get("usage") if isinstance(usage_wrap.get("usage"), dict) else None
+            if isinstance(last_u, dict):
+                ctx_used = (
+                    int(last_u.get("input_tokens") or 0)
+                    + int(last_u.get("cache_creation_input_tokens") or 0)
+                    + int(last_u.get("cache_read_input_tokens") or 0)
+                    + int(last_u.get("output_tokens") or 0)
+                )
+        if ctx_used is None:
+            ctx_used = 0
+        _attach_context_stats(stats, raw.get("model"), raw.get("resolved_model"), ctx_used)
+    out = dict(raw)
+    out.update({
+        "id": canonical_id,
+        "run_id": run_id,
+        "source": "harness",
+        "session_id": raw.get("session_id") or None,
+        "agy_conversation_id": raw.get("agy_conversation_id") or None,
+        "cwd": raw.get("cwd") or None,
+        "model": raw.get("model"),
+        "resolved_model": raw.get("resolved_model"),
+        "actual_model": (str(raw.get("actual_model") or "").strip() or None),
+        "label": label,
+        "display_title": custom_title or label,
+        "role": raw.get("role"),
+        "status": status,
+        "permission_mode": raw.get("permission_mode"),
+        "parent_id": raw.get("parent_id"),
+        "parent_session_id": raw.get("parent_session_id"),
+        "project_id": raw.get("project_id") or None,
+        "pack_id": (raw.get("pack_id").strip() if isinstance(raw.get("pack_id"), str) and raw.get("pack_id").strip() else None),
+        "alias_ids": raw.get("alias_ids"),
+        "rotated_to": (str(raw.get("rotated_to") or "").strip() or None),
+        "rotated_from": raw.get("rotated_from") or None,
+        "rotation_reason": raw.get("rotation_reason") or None,
+        "rotation_reason_text": raw.get("rotation_reason_text") or None,
+        "has_pending_compaction": has_pending_compaction,
+        "compaction_count": compaction_count,
+        "alpha_handle": raw.get("alpha_handle") or None,
+        "transport": str(raw.get("transport") or ""),
+        "stats": stats,
+        "pid": raw.get("pid"),
+        "shift_number": shift_number,
+    })
+    return out
+
+
+def _load_recent_chat_turns_tail(source, key, max_turns=8, max_bytes=131072):
+    """Last ``max_turns`` user/assistant chat turns, read from the file tail only (wp-fat.3).
+
+    Returns ``[{"kind": "user"|"assistant", "text": ...}, ...]``; multi-MB
+    transcripts are never read from byte 0. When ``_session_items`` has been
+    monkeypatched (tests), fall back to its items so mocks keep working.
+    """
+    if _session_items is not _ORIGINAL_SESSION_ITEMS:
+        try:
+            raw_items = _session_items(source, key, 0)[1]
+        except Exception:
+            raw_items = []
+        recent = [
+            it for it in (raw_items or [])
+            if isinstance(it, dict) and it.get("kind") in ("user", "assistant") and it.get("text")
+        ]
+    else:
+        recent = []
+        src = str(source or "").strip().lower()
+        try:
+            if src == "claude":
+                path = _resolve_claude_path(key)
+                tail = _tail_bytes(path, max_bytes) if path else b""
+                for obj in _iter_json_lines(tail):
+                    obj_type = obj.get("type")
+                    msg = obj.get("message")
+                    if obj_type == "user" and not obj.get("isMeta") and not obj.get("isCompactSummary") and isinstance(msg, dict):
+                        txt = _user_text_of(msg)
+                        if isinstance(txt, str) and txt.strip():
+                            recent.append({"kind": "user", "text": txt})
+                    elif obj_type == "assistant" and isinstance(msg, dict):
+                        txt = _assistant_text_of(msg)
+                        if isinstance(txt, str) and txt.strip():
+                            recent.append({"kind": "assistant", "text": txt})
+            else:
+                _meta_path, events_path = _find_harness_files(key)
+                tail = _tail_bytes(events_path, max_bytes)
+                for obj in _iter_json_lines(tail):
+                    obj_type = str(obj.get("type") or "")
+                    if obj_type == "harness_user":
+                        txt = obj.get("text")
+                        if isinstance(txt, str) and txt.strip():
+                            recent.append({"kind": "user", "text": txt})
+                    elif obj_type == "assistant":
+                        msg = obj.get("message")
+                        if isinstance(msg, dict):
+                            chunks = []
+                            for block in (msg.get("content") or []):
+                                if isinstance(block, dict) and block.get("type") == "text" and block.get("text"):
+                                    chunks.append(str(block["text"]))
+                            txt = "\n".join(chunks).strip()
+                            if txt:
+                                recent.append({"kind": "assistant", "text": txt})
+        except (OSError, ValueError, LookupError):
+            recent = []
+    recent = recent[-max_turns:]
+    return [
+        it for it in recent
+        if not str(it.get("text") or "").strip().startswith("Previous turns for continuity:")
+    ]
 
 
 MAX_PARSE_BYTES = 6291456
@@ -16105,17 +16362,27 @@ def _new_run_id():
     return "%s-%s" % (stamp, uuid.uuid4().hex[:6])
 
 
-def _build_continuity_prompt(source, key, new_message, max_turns=8):
+def _build_continuity_prompt(source, key, new_message, max_turns=8, exclude_last_user_text=""):
     """Build a compact transcript recap when migrating an existing thread to a fresh CLI conversation."""
     recent_ctx = []
     try:
-        items = _session_items(source, key, 0)[1]
+        items = _load_recent_chat_turns_tail(source, key, max_turns=max_turns)
     except Exception:
         items = []
-    for it in items[-max_turns:]:
+    _items = list(items or [])
+    for _idx, it in enumerate(_items):
         if it.get("kind") in ("user", "assistant") and it.get("text"):
             txt_it = str(it["text"]).strip()
             if txt_it.startswith("Previous turns for continuity:"):
+                continue
+            if (
+                exclude_last_user_text
+                and _idx == len(_items) - 1
+                and it.get("kind") == "user"
+                and txt_it == str(exclude_last_user_text).strip()
+            ):
+                # wp-fat.3: the lazy retry build sees the just-appended echo of this
+                # very message; drop it so the recap matches the pre-spawn build.
                 continue
             recent_ctx.append("%s: %s" % (it["kind"].upper(), _clip(txt_it, 600)))
     if recent_ctx and not str(new_message or "").startswith("Previous turns for continuity:"):
@@ -16590,7 +16857,19 @@ def _spawn_agy_run_thread(
                     "timestamp": _iso(_utcnow()),
                     "text": "Previous agy conversation not found; starting a fresh native agy conversation with recent context...",
                 })
-                retry_prompt = fallback_prompt_text or prompt_text
+                retry_prompt = fallback_prompt_text
+                if not retry_prompt and first_conv:
+                    # wp-fat.3: the reply path defers the continuity build until the resume
+                    # actually fails; this runs on the agy pump thread, off the HTTP path.
+                    try:
+                        retry_prompt = _build_continuity_prompt(
+                            "harness", run_id, prompt_text, max_turns=8,
+                            exclude_last_user_text=(display_text if display_text is not None else prompt_text),
+                        )
+                    except Exception:
+                        retry_prompt = ""
+                if not retry_prompt:
+                    retry_prompt = prompt_text
                 try:
                     retry_proc = _popen(_build_cmd(retry_prompt, None))
                     _write_meta({"pid": retry_proc.pid, "updated_at": _iso(_utcnow())})
@@ -18390,7 +18669,10 @@ def _capture_cards_from_assistant_text(text, *, thread_id="", project_id=""):
 
 def _build_compaction_brief(source, key, note="", *, max_chars=None):
     """Build a deterministic zero-token continuity brief from turns since the latest compaction."""
-    meta, items, _total = _session_items(source, key, 0)
+    try:
+        meta, items, _total = _session_items(source, key, 0, populate_name_map=False)
+    except TypeError:
+        meta, items, _total = _session_items(source, key, 0)
     canonical_tid = str(meta.get("id") or ("%s:%s" % (source, key))).strip()
     project_id = str(_resolve_session_project_id(meta) or "").strip()
     last_comp_idx = -1
@@ -18407,7 +18689,9 @@ def _build_compaction_brief(source, key, note="", *, max_chars=None):
     cwd = meta.get("cwd") or ""
     branch = _git_branch_for(cwd)[1] if cwd else ""
     git_short = ""
-    if cwd and pathlib.Path(cwd).is_dir():
+    # wp-fat.3: spawning git costs 30-60ms on Windows; outside a repo `git status`
+    # only ever fails, so a cheap parent walk decides before any subprocess runs.
+    if cwd and pathlib.Path(cwd).is_dir() and _find_git_info(cwd)[0] is not None:
         try:
             sub_kw = {
                 "cwd": cwd,
@@ -18830,6 +19114,12 @@ def _is_session_busy(session_id, session_meta=None, *, fast_only=False):
     sid = str(session_id or "").strip()
     if not sid:
         return False
+    # wp-fat.3: a reply is mid-dispatch on another HTTP thread -> treat as busy so
+    # a duplicate send cannot double-spawn. The dispatching thread itself is exempt
+    # (per-thread owner set) so its own in-branch busy checks still work.
+    _owner_sids = getattr(_DISPATCH_TLS, "sids", None)
+    if sid in _DISPATCHING_SESSIONS and not (_owner_sids and sid in _owner_sids):
+        return True
     try:
         if _WARM_POOL.is_busy(sid):
             return True
@@ -19657,7 +19947,7 @@ def _execute_handoff(source, key, payload, *, sessions=None):
         label = "%s (cont.)" % base_title[:48]
     archive_old = bool(payload.get("archive_old", False))
 
-    sg_now = _compute_spend_guard()
+    sg_now = _compute_spend_guard_stale()
     prompt_body = summary
     if sg_now.get("effective_low_spend") and sg_now.get("maintenance_mode") and _MAINTENANCE_NOTICE not in prompt_body:
         prompt_body = _MAINTENANCE_NOTICE + "\n\n" + prompt_body
@@ -21265,7 +21555,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             # itself: the guard computes usage reports, so nesting them would recurse.
             try:
                 if isinstance(report, dict):
-                    sg_full = _compute_spend_guard()
+                    sg_full = _compute_spend_guard_stale()
                     report["spend_guard"] = _summarize_spend_guard_for_usage(sg_full)
                     cu_map = sg_full.get("cloud_usage") if isinstance(sg_full, dict) else {}
                     if isinstance(cu_map, dict):
@@ -26835,6 +27125,141 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if not isinstance(message, str) or not message.strip():
             self._json(400, {"error": "message is required"})
             return
+        raw_client_msg_id = payload.get("client_msg_id")
+        client_msg_id = None
+        if raw_client_msg_id is not None:
+            if not isinstance(raw_client_msg_id, str):
+                self._json(400, {"error": "client_msg_id must be a string"})
+                return
+            client_msg_id = raw_client_msg_id.strip()[:128]
+            if not client_msg_id:
+                client_msg_id = None
+        try:
+            source, key = _decode_session_id(encoded)
+        except ValueError:
+            self._json(400, {"error": "invalid session id"})
+            return
+        if source == "antigravity":
+            self._json(409, {
+                "error": "Antigravity IDE transcripts are read-only here; reply directly in Antigravity IDE or start a new Neon thread via + New Agent."
+            })
+            return
+        # wp-fat.3: (session_id, client_msg_id) idempotency gate. A duplicate send
+        # of an accepted message replays its recorded 202 (deduplicated) without
+        # re-enqueueing or re-spawning; an in-flight duplicate waits briefly for
+        # the first send's result, then replays it or proceeds as a fresh send.
+        idem_key = None
+        idem_entry = None
+        idem_sid = ""
+        if client_msg_id:
+            idem_sid = "%s:%s" % (source, key)
+            idem_key = (idem_sid, client_msg_id)
+            dedup_body = None
+            wait_event = None
+            with _REPLY_IDEMPOTENCY_LOCK:
+                now_m = time.monotonic()
+                for stale_k in [
+                    k for k, e in _REPLY_IDEMPOTENCY_CACHE.items()
+                    if not e.get("in_flight") and (now_m - float(e.get("ts") or 0.0)) >= _REPLY_IDEMPOTENCY_TTL_S
+                ]:
+                    _REPLY_IDEMPOTENCY_CACHE.pop(stale_k, None)
+                idem_entry = _REPLY_IDEMPOTENCY_CACHE.get(idem_key)
+                in_flight = bool(idem_entry is not None and idem_entry.get("in_flight"))
+                fresh = bool(
+                    idem_entry is not None
+                    and not in_flight
+                    and idem_entry.get("status") == 202
+                    and (now_m - float(idem_entry.get("ts") or 0.0)) < _REPLY_IDEMPOTENCY_TTL_S
+                )
+                if in_flight:
+                    wait_event = idem_entry.get("event")
+                elif fresh:
+                    dedup_body = dict(idem_entry.get("body") or {})
+                    dedup_body["deduplicated"] = True
+                    idem_entry = None
+                else:
+                    idem_entry = None  # expired residue -> treat as a cache miss
+            if dedup_body is not None:
+                self._json(202, dedup_body)
+                return
+            if wait_event is not None:
+                wait_event.wait(timeout=10.0)
+                with _REPLY_IDEMPOTENCY_LOCK:
+                    cur = _REPLY_IDEMPOTENCY_CACHE.get(idem_key)
+                    if (
+                        cur is not None
+                        and not cur.get("in_flight")
+                        and cur.get("status") == 202
+                        and (time.monotonic() - float(cur.get("ts") or 0.0)) < _REPLY_IDEMPOTENCY_TTL_S
+                    ):
+                        dedup_body = dict(cur.get("body") or {})
+                        dedup_body["deduplicated"] = True
+                    else:
+                        dedup_body = None
+                        idem_entry = None
+                if dedup_body is not None:
+                    self._json(202, dedup_body)
+                    return
+            if idem_entry is None:
+                with _REPLY_IDEMPOTENCY_LOCK:
+                    idem_entry = {
+                        "in_flight": True,
+                        "event": threading.Event(),
+                        "ts": time.monotonic(),
+                        "status": None,
+                        "body": None,
+                    }
+                    _REPLY_IDEMPOTENCY_CACHE[idem_key] = idem_entry
+                    if len(_REPLY_IDEMPOTENCY_CACHE) > _REPLY_IDEMPOTENCY_MAX_ENTRIES:
+                        done_keys = sorted(
+                            (float(e.get("ts") or 0.0), k)
+                            for k, e in _REPLY_IDEMPOTENCY_CACHE.items()
+                            if not e.get("in_flight") and k != idem_key
+                        )
+                        overflow = len(_REPLY_IDEMPOTENCY_CACHE) - _REPLY_IDEMPOTENCY_MAX_ENTRIES
+                        for _sk in [k for _ts, k in done_keys[:overflow]]:
+                            _ev_old = _REPLY_IDEMPOTENCY_CACHE.pop(_sk, None)
+                            if _ev_old:
+                                _sen = _ev_old.get("event")
+                                if _sen is not None:
+                                    _sen.set()
+                        if len(_REPLY_IDEMPOTENCY_CACHE) > _REPLY_IDEMPOTENCY_MAX_ENTRIES:
+                            _oldest_k = min(
+                                ((float(e.get("ts") or 0.0), k) for k, e in _REPLY_IDEMPOTENCY_CACHE.items() if k != idem_key),
+                                default=(0.0, None),
+                            )[1]
+                            if _oldest_k:
+                                _ev_old2 = _REPLY_IDEMPOTENCY_CACHE.pop(_oldest_k, None)
+                                if _ev_old2:
+                                    _sen2 = _ev_old2.get("event")
+                                    if _sen2 is not None:
+                                        _sen2.set()
+        self._reply_idem_ctx = (idem_sid, client_msg_id, idem_entry)
+        try:
+            # Bound through the class: minimal test stand-ins copy _post_reply onto
+            # a plain object that does not inherit WolfeDenHandler (wp-fat.3).
+            WolfeDenHandler._post_reply_impl(self, encoded, payload)
+        finally:
+            self._reply_idem_ctx = None
+            if idem_key and idem_entry is not None:
+                with _REPLY_IDEMPOTENCY_LOCK:
+                    cur = _REPLY_IDEMPOTENCY_CACHE.get(idem_key)
+                    if cur is idem_entry and cur.get("in_flight"):
+                        # A 4xx/5xx/raised outcome must never be cached as a
+                        # deduplicated result; drop the placeholder and wake waiters.
+                        _REPLY_IDEMPOTENCY_CACHE.pop(idem_key, None)
+                    _ev = (cur if cur is not None else idem_entry).get("event")
+                    if _ev is not None:
+                        _ev.set()
+
+    def _post_reply_impl(self, encoded, payload):
+        caller = self._require_valid_caller()
+        if caller is None:
+            return
+        message = payload.get("message")
+        if not isinstance(message, str) or not message.strip():
+            self._json(400, {"error": "message is required"})
+            return
         req_model = str(payload.get("model") or "").strip()
         effort = str(payload.get("effort") or "").strip()
         if effort not in ALLOWED_EFFORTS:
@@ -26886,7 +27311,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             })
             return
         try:
-            meta, _items, _total = _session_items(source, key, 0)
+            meta = _load_session_meta_light(source, key, need_context_pct=True)
         except LookupError:
             self._json(404, {"error": "session not found"})
             return
@@ -26962,7 +27387,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 })
                 return
             try:
-                meta, _items, _total = _session_items(source, key, 0)
+                meta = _load_session_meta_light(source, key, need_context_pct=True)
             except LookupError:
                 self._json(409, {
                     "ok": False,
@@ -27128,7 +27553,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(400, {"error": "invalid model"})
                 return
             model = req_model or meta.get("model") or "claude-opus"
-        sg_now = _compute_spend_guard()
+        sg_now = _compute_spend_guard_stale()
         act_fo = (sg_now.get("failover_policy") or {}).get("active_failover")
         is_claude_turn = (source == "claude") or (source == "harness" and str(model).startswith("claude-"))
         exhausted_stop = bool(act_fo and act_fo.get("exhausted") and act_fo.get("action") == "handoff_and_stop")
@@ -27158,7 +27583,10 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         route = None
         eff_model = model
         if source == "harness":
-            route = _providers.resolve_execution_route(model, routing_policy=routing_pol)
+            try:
+                route = _providers.resolve_execution_route(model, routing_policy=routing_pol, allow_stale=True)
+            except TypeError:
+                route = _providers.resolve_execution_route(model, routing_policy=routing_pol)
             if route.get("blocked"):
                 self._json(409, {"error": route.get("reason") or "Routing blocked by policy", "code": "ROUTING_BLOCKED", "preflight": route})
                 return
@@ -27171,7 +27599,10 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 return
             eff_model = route.get("effective_model") or model
             if route.get("transport") == "claude_cli" and not _WARM_POOL.is_warm("harness:%s" % key):
-                auth_res = _session_ops.check_claude_cli_auth(srv=sys.modules[__name__])
+                try:
+                    auth_res = _session_ops.check_claude_cli_auth(allow_stale=True, srv=sys.modules[__name__])
+                except TypeError:
+                    auth_res = _session_ops.check_claude_cli_auth(srv=sys.modules[__name__])
                 if not auth_res.get("ok"):
                     self._json(401, {
                         "error": auth_res.get("error") or "Claude CLI is not authenticated",
@@ -27183,7 +27614,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         msg_body = message
         if sg_now.get("effective_low_spend") and sg_now.get("maintenance_mode") and _MAINTENANCE_NOTICE not in msg_body:
             msg_body = _MAINTENANCE_NOTICE + "\n\n" + msg_body
-        msg_body = _pulse.inject_pulse_banner(msg_body, _get_pulse_status_for_banner())
+        try:
+            _pulse_snap = _get_pulse_status_for_banner(cached_only=True)
+        except TypeError:
+            _pulse_snap = _get_pulse_status_for_banner()
+        msg_body = _pulse.inject_pulse_banner(msg_body, _pulse_snap)
 
         # Only a project's Lead Alpha (or Den Lead for #den) pays for the cross-project inbox hint.
         if target_pid:
@@ -27234,21 +27669,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             )
         except Exception:
             pass
-        _capture_turn_checkpoint_safe(meta.get("id"), cwd, prompt_preview=message)
-
-        def _run_post_reply_mentions(target_meta, target_cwd):
-            m_res = self._trigger_alpha_mentions_detailed(
-                message,
-                target_meta,
-                target_cwd,
-                caller=caller,
-                allow_mention_consult=raw_allow_mention,
-            )
-            return {
-                "consulted_alphas": m_res["consulted"],
-                "consult_council_ids": m_res["council_ids"],
-                "consult_live_threads": m_res["live_threads"],
-            }
+        # wp-fat.3: the pre-turn Git checkpoint moved off the HTTP thread; it is
+        # scheduled right before the 202 is sent (never for 4xx outcomes).
 
         idle_extra = (
             {"notify_when_idle": True, "notify_target_thread_id": notify_target_id}
@@ -27265,109 +27687,297 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     turn_seq=turn_seq_val,
                 )
 
-        if source == "harness":
-            key, rot_info = _thread_rotation.prepare_reply_rotation(
-                key,
-                srv=sys.modules[__name__],
-                cfg=cfg,
-                allow_already_rotated=follow_rotation,
+        def _mentions_needed():
+            # 0ms fast path: mirrors _trigger_alpha_mentions_detailed's early exits.
+            if raw_allow_mention is False:
+                return False
+            if caller.get("kind") == "agent" and raw_allow_mention is not True:
+                return False
+            try:
+                return bool(_council.extract_alpha_mentions(message))
+            except Exception:
+                return False
+
+        def _mentions_result(target_meta, target_cwd):
+            if not _mentions_needed():
+                return {"consulted_alphas": [], "consult_council_ids": [], "consult_live_threads": []}
+            m_res = self._trigger_alpha_mentions_detailed(
+                message,
+                target_meta,
+                target_cwd,
+                caller=caller,
+                allow_mention_consult=raw_allow_mention,
             )
-            if rot_info and rot_info.get("already_rotated"):
-                self._json(409, {
-                    "ok": False,
-                    "error": "This shift has rotated to a newer thread.",
-                    "code": "shift_rotated",
-                    "rotated_to": rot_info.get("rotated_to"),
-                    "live_target_id": rot_info.get("live_target_id"),
-                    "hops": int(rot_info.get("hops") or 0),
-                })
-                return
-            if not rot_info and explicit_rot_info:
-                rot_info = explicit_rot_info
-            elif rot_info and explicit_rot_info:
-                rot_info = dict(rot_info)
-                rot_info["rotated_from"] = explicit_rot_info["rotated_from"]
-            if rot_info:
+            return {
+                "consulted_alphas": m_res["consulted"],
+                "consult_council_ids": m_res["council_ids"],
+                "consult_live_threads": m_res["live_threads"],
+            }
+
+        def _send_reply_202(body_dict):
+            """Send the reply's 202 and record it in the idempotency cache (wp-fat.3)."""
+            ctx = getattr(self, "_reply_idem_ctx", None) or ("", None, None)
+            idem_sid_c, client_msg_id_c, idem_entry_c = ctx
+            if client_msg_id_c:
+                body_dict = dict(body_dict)
+                if "client_msg_id" not in body_dict:
+                    body_dict["client_msg_id"] = client_msg_id_c
+                with _REPLY_IDEMPOTENCY_LOCK:
+                    ev = idem_entry_c.get("event") if idem_entry_c else None
+                    _REPLY_IDEMPOTENCY_CACHE[(idem_sid_c, client_msg_id_c)] = {
+                        "in_flight": False,
+                        "event": ev,
+                        "ts": time.monotonic(),
+                        "status": 202,
+                        "body": dict(body_dict),
+                    }
+                    if ev is not None:
+                        ev.set()
+            self._json(202, body_dict)
+
+        def _mark_dispatch_error_meta(sid, exc):
+            """Record a post-response dispatch failure on the run's .meta.json (wp-fat.3)."""
+            try:
+                rid = sid.split(":", 1)[1] if ":" in sid else sid
+                mp_de, _ = _find_harness_files(rid)
+                if not mp_de.is_file():
+                    return
+                now_de = _iso(_utcnow())
+
+                def _upd(cur):
+                    out = dict(cur) if isinstance(cur, dict) else {}
+                    out["last_dispatch_error"] = str(exc)[:500]
+                    out["last_dispatch_error_at"] = now_de
+                    out["updated_at"] = now_de
+                    return out
+
+                _update_harness_meta_atomic(mp_de, _upd, run_id=rid)
+            except Exception:
+                pass
+
+        _idem_ctx = getattr(self, "_reply_idem_ctx", None) or ("", None, None)
+        client_msg_id = _idem_ctx[1]
+        canonical_pre = str(meta.get("id") or ("%s:%s" % (source, key))).strip()
+        if canonical_pre and canonical_pre in _DISPATCHING_SESSIONS:
+            self._json(409, {
+                "error": "Session is currently running; wait for the turn to finish",
+                "code": "session_busy",
+            })
+            return
+
+        req_deadline = time.monotonic() + _REPLY_INLINE_BUDGET_S
+        _dispatch_box = {
+            "done": threading.Event(),
+            "status": None,
+            "body": None,
+            "exc": None,
+            "mentions_box": None,
+            "pending_answered": False,
+            "rotating": False,
+        }
+        _dispatch_sid = canonical_pre
+        _orig_key = key
+        _has_mentions_to_run = _mentions_needed()
+
+        def _launch_mentions(target_meta, target_cwd):
+            if not _has_mentions_to_run:
+                return None
+            m_box = {"done": threading.Event(), "res": None}
+            _dispatch_box["mentions_box"] = m_box
+
+            def _pump_mentions():
+                _DISPATCH_TLS.sids = {_dispatch_sid}
                 try:
-                    meta, _items, _total = _session_items(source, key, 0)
-                    session_id = meta.get("session_id")
-                    cwd = req_cwd or meta.get("cwd") or cwd
-                    new_target_pid = _resolve_session_project_id(meta)
-                    if caller["tier"] in ("beta", "pup"):
-                        c_pid_post = caller.get("project_id") or ""
-                        if not c_pid_post or new_target_pid != c_pid_post:
-                            self._json(403, {
-                                "error": "cross_project_denied: cannot reply to a thread in another project",
-                                "code": "cross_project_denied",
-                            })
-                            return
-                    elif caller["tier"] == "alpha":
-                        c_pid_post_a = str(caller.get("project_id") or "").strip()
-                        if (c_pid_post_a and new_target_pid != c_pid_post_a) or (not c_pid_post_a and new_target_pid):
-                            self._json(403, {
-                                "error": "cross_project_denied: cannot reply to a thread in another project",
-                                "code": "cross_project_denied",
-                            })
-                            return
-                except LookupError:
+                    m_box["res"] = _mentions_result(target_meta, target_cwd)
+                    _emit_reply_stage_event(
+                        str((target_meta or {}).get("id") or _dispatch_sid),
+                        "mentions_done",
+                        consulted_alphas=m_box["res"].get("consulted_alphas") or [],
+                        consult_council_ids=m_box["res"].get("consult_council_ids") or [],
+                        consult_live_threads=m_box["res"].get("consult_live_threads") or [],
+                    )
+                except Exception:
                     pass
-            with _meta_lock_for(key):
-                auto_compacted = False
-                ac_enabled, ac_threshold = _auto_compact_config(cfg)
-                mp_ac, _ = _find_harness_files(key)
-                raw_meta_disk = {}
-                if mp_ac.is_file():
+                finally:
+                    _DISPATCH_TLS.sids = None
+                    m_box["done"].set()
+
+            try:
+                threading.Thread(target=_pump_mentions, name="reply-mentions", daemon=True).start()
+            except Exception:
+                m_box["done"].set()
+            return m_box
+
+        def _wait_mentions(m_box):
+            if m_box is None:
+                return None
+            remaining = max(0.0, req_deadline - time.monotonic())
+            if remaining > 0.0:
+                m_box["done"].wait(timeout=remaining)
+            if m_box["done"].is_set() and isinstance(m_box.get("res"), dict):
+                return m_box["res"]
+            return None
+
+        def _dispatch_worker():
+            _DISPATCH_TLS.sids = {_dispatch_sid}
+            try:
+                status, body = _dispatch_body()
+                _dispatch_box["status"] = status
+                _dispatch_box["body"] = body
+                if status == 202:
+                    _emit_reply_stage_event(_dispatch_sid, "dispatched")
+            except BaseException as exc:
+                _dispatch_box["exc"] = exc
+                if _dispatch_box["pending_answered"]:
+                    _emit_reply_stage_event(_dispatch_sid, "dispatch_error", error=str(exc))
+                    if isinstance(exc, OSError) and source == "harness":
+                        _mark_dispatch_error_meta(_dispatch_sid, exc)
+            finally:
+                _DISPATCH_TLS.sids = None
+                with _DISPATCHING_LOCK:
+                    _DISPATCHING_SESSIONS.discard(_dispatch_sid)
+                _dispatch_box["done"].set()
+
+        def _dispatch_body():
+            nonlocal key, meta, session_id, cwd
+
+            if source == "harness":
+                try:
+                    key, rot_info = _thread_rotation.prepare_reply_rotation(
+                        key,
+                        srv=sys.modules[__name__],
+                        cfg=cfg,
+                        allow_already_rotated=follow_rotation,
+                        enriched_meta=meta,
+                        on_rotation_start=lambda: _dispatch_box.__setitem__("rotating", True),
+                    )
+                except TypeError:
+                    key, rot_info = _thread_rotation.prepare_reply_rotation(
+                        key,
+                        srv=sys.modules[__name__],
+                        cfg=cfg,
+                        allow_already_rotated=follow_rotation,
+                    )
+                if rot_info and rot_info.get("already_rotated"):
+                    return 409, {
+                        "ok": False,
+                        "error": "This shift has rotated to a newer thread.",
+                        "code": "shift_rotated",
+                        "rotated_to": rot_info.get("rotated_to"),
+                        "live_target_id": rot_info.get("live_target_id"),
+                        "hops": int(rot_info.get("hops") or 0),
+                    }
+                if not rot_info and explicit_rot_info:
+                    rot_info = explicit_rot_info
+                elif rot_info and explicit_rot_info:
+                    rot_info = dict(rot_info)
+                    rot_info["rotated_from"] = explicit_rot_info["rotated_from"]
+                if rot_info:
                     try:
-                        loaded_m = json.loads(mp_ac.read_text(encoding="utf-8"))
-                        if isinstance(loaded_m, dict):
-                            raw_meta_disk = loaded_m
-                    except (OSError, ValueError):
-                        raw_meta_disk = {}
-                already_pending = bool(
-                    meta.get("has_pending_compaction")
-                    or str(raw_meta_disk.get("pending_compaction_summary") or "").strip()
-                )
-                is_busy_now = (
-                    _WARM_POOL.is_busy("harness:%s" % key)
-                    or meta.get("status") == "running"
-                    or (raw_meta_disk.get("status") == "running" and _pid_alive(raw_meta_disk.get("pid")))
-                )
-                ctx_pct_now = float((meta.get("stats") or {}).get("context_pct") or 0.0)
-                if (
-                    ac_enabled
-                    and cwd
-                    and pathlib.Path(cwd).is_dir()
-                    and not is_busy_now
-                    and not already_pending
-                    and ctx_pct_now >= float(ac_threshold)
-                ):
-                    try:
-                        rot_elig, rot_code, rot_text = _thread_rotation.should_auto_rotate(
-                            meta,
-                            raw_meta_disk=raw_meta_disk,
-                            sessions=_list_sessions(),
-                            cfg=cfg,
-                            demo_mode=DEMO_MODE,
-                            is_busy=is_busy_now,
-                            pid_alive=_pid_alive(raw_meta_disk.get("pid")),
-                            is_child_busy_fn=_WARM_POOL.is_busy,
-                            context_pct=ctx_pct_now,
-                            auto_compact_threshold_pct=ac_threshold,
-                            trigger="auto_compact",
-                            srv=sys.modules[__name__],
-                        )
-                        if rot_elig:
-                            rot_res = _rotate_harness_thread(key, reason=rot_code, reason_text=rot_text)
-                            if rot_res.get("ok") and rot_res.get("new_run_id"):
-                                rot_info = {
-                                    "rotated_from": rot_res.get("old_id") or ("harness:%s" % key),
-                                    "rotated_to": rot_res.get("new_id"),
-                                    "rotation_reason": rot_res.get("reason_text") or rot_text,
+                        meta = _load_session_meta_light(source, key, need_context_pct=True)
+                        session_id = meta.get("session_id")
+                        cwd = req_cwd or meta.get("cwd") or cwd
+                        new_target_pid = _resolve_session_project_id(meta)
+                        if caller["tier"] in ("beta", "pup"):
+                            c_pid_post = caller.get("project_id") or ""
+                            if not c_pid_post or new_target_pid != c_pid_post:
+                                return 403, {
+                                    "error": "cross_project_denied: cannot reply to a thread in another project",
+                                    "code": "cross_project_denied",
                                 }
-                                key = rot_res["new_run_id"]
-                                meta, _items, _total = _session_items(source, key, 0)
+                        elif caller["tier"] == "alpha":
+                            c_pid_post_a = str(caller.get("project_id") or "").strip()
+                            if (c_pid_post_a and new_target_pid != c_pid_post_a) or (not c_pid_post_a and new_target_pid):
+                                return 403, {
+                                    "error": "cross_project_denied: cannot reply to a thread in another project",
+                                    "code": "cross_project_denied",
+                                }
+                    except LookupError:
+                        pass
+                with _meta_lock_for(key):
+                    auto_compacted = False
+                    ac_enabled, ac_threshold = _auto_compact_config(cfg)
+                    mp_ac, _ = _find_harness_files(key)
+                    raw_meta_disk = {}
+                    if mp_ac.is_file():
+                        try:
+                            loaded_m = json.loads(mp_ac.read_text(encoding="utf-8"))
+                            if isinstance(loaded_m, dict):
+                                raw_meta_disk = loaded_m
+                        except (OSError, ValueError):
+                            raw_meta_disk = {}
+                    already_pending = bool(
+                        meta.get("has_pending_compaction")
+                        or str(raw_meta_disk.get("pending_compaction_summary") or "").strip()
+                    )
+                    is_busy_now = (
+                        _WARM_POOL.is_busy("harness:%s" % key)
+                        or meta.get("status") == "running"
+                        or (raw_meta_disk.get("status") == "running" and _pid_alive(raw_meta_disk.get("pid")))
+                    )
+                    ctx_pct_now = float((meta.get("stats") or {}).get("context_pct") or 0.0)
+                    if (
+                        ac_enabled
+                        and cwd
+                        and pathlib.Path(cwd).is_dir()
+                        and not is_busy_now
+                        and not already_pending
+                        and ctx_pct_now >= float(ac_threshold)
+                    ):
+                        try:
+                            _ac_sessions = _thread_rotation._list_harness_sessions_light(
+                                sys.modules[__name__], canonical_id_pre=("harness:%s" % key)
+                            )
+                            rot_elig, rot_code, rot_text = _thread_rotation.should_auto_rotate(
+                                meta,
+                                raw_meta_disk=raw_meta_disk,
+                                sessions=_ac_sessions,
+                                cfg=cfg,
+                                demo_mode=DEMO_MODE,
+                                is_busy=is_busy_now,
+                                pid_alive=_pid_alive(raw_meta_disk.get("pid")),
+                                is_child_busy_fn=_WARM_POOL.is_busy,
+                                context_pct=ctx_pct_now,
+                                auto_compact_threshold_pct=ac_threshold,
+                                trigger="auto_compact",
+                                srv=sys.modules[__name__],
+                            )
+                            if rot_elig:
+                                _dispatch_box["rotating"] = True
+                                try:
+                                    rot_res = _rotate_harness_thread(
+                                        key, reason=rot_code, reason_text=rot_text, sessions=_ac_sessions
+                                    )
+                                except TypeError:
+                                    rot_res = _rotate_harness_thread(key, reason=rot_code, reason_text=rot_text)
+                                if rot_res.get("ok") and rot_res.get("new_run_id"):
+                                    rot_info = {
+                                        "rotated_from": rot_res.get("old_id") or ("harness:%s" % key),
+                                        "rotated_to": rot_res.get("new_id"),
+                                        "rotation_reason": rot_res.get("reason_text") or rot_text,
+                                    }
+                                    key = rot_res["new_run_id"]
+                                    _emit_reply_stage_event(
+                                        "harness:%s" % key, "rotated",
+                                        rotated_from=rot_info.get("rotated_from"),
+                                        rotated_to="harness:%s" % key,
+                                    )
+                                    meta = _load_session_meta_light(source, key)
+                                    session_id = meta.get("session_id")
+                                    mp_ac, _ = _find_harness_files(key)
+                                    if mp_ac.is_file():
+                                        try:
+                                            loaded_m = json.loads(mp_ac.read_text(encoding="utf-8"))
+                                            if isinstance(loaded_m, dict):
+                                                raw_meta_disk = loaded_m
+                                        except (OSError, ValueError):
+                                            pass
+                            else:
+                                _compact_harness_session(key, trigger="auto")
+                                auto_compacted = True
+                                _emit_reply_stage_event("harness:%s" % key, "compacted")
+                                meta = _load_session_meta_light(source, key)
                                 session_id = meta.get("session_id")
-                                mp_ac, _ = _find_harness_files(key)
                                 if mp_ac.is_file():
                                     try:
                                         loaded_m = json.loads(mp_ac.read_text(encoding="utf-8"))
@@ -27375,20 +27985,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                                             raw_meta_disk = loaded_m
                                     except (OSError, ValueError):
                                         pass
-                        else:
-                            _compact_harness_session(key, trigger="auto")
-                            auto_compacted = True
-                            meta, _items, _total = _session_items(source, key, 0)
-                            session_id = meta.get("session_id")
-                            if mp_ac.is_file():
-                                try:
-                                    loaded_m = json.loads(mp_ac.read_text(encoding="utf-8"))
-                                    if isinstance(loaded_m, dict):
-                                        raw_meta_disk = loaded_m
-                                except (OSError, ValueError):
-                                    pass
-                    except (OSError, RuntimeError, LookupError):
-                        pass
+                        except (OSError, RuntimeError, LookupError):
+                            pass
                 pending_brief = str(raw_meta_disk.get("pending_compaction_summary") or "").strip()
                 rot_payload = dict(rot_info) if rot_info else {}
 
@@ -27443,9 +28041,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     use_new_sid = True
                     session_id = str(uuid.uuid4())
                     recent_ctx = []
-                    for it in _session_items(source, key, 0)[1][-6:]:
-                        if it.get("kind") in ("user", "assistant") and it.get("text"):
-                            txt_it = str(it["text"]).strip()
+                    for it in _load_recent_chat_turns_tail(source, key, max_turns=6):
+                        txt_it = str(it.get("text") or "").strip()
+                        if it.get("kind") in ("user", "assistant") and txt_it:
                             if txt_it.startswith("Previous turns for continuity:"):
                                 continue
                             recent_ctx.append("%s: %s" % (it["kind"].upper(), _clip(txt_it, 400)))
@@ -27472,11 +28070,10 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     mode = effective_mode
                     run_id = key
                     if _is_session_busy("harness:%s" % run_id, meta):
-                        self._json(409, {
+                        return 409, {
                             "error": "Session is currently running; wait for the turn to finish",
                             "code": "session_busy",
-                        })
-                        return
+                        }
                     if pending_brief:
                         existing_cid = None
                         send_prompt = prompt_to_send
@@ -27487,8 +28084,14 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                             if _providers.is_valid_uuid(meta.get("agy_conversation_id"))
                             else None
                         )
-                        fallback_prompt = _build_continuity_prompt(source, key, msg_body, max_turns=8)
-                        send_prompt = msg_body if existing_cid else fallback_prompt
+                        if existing_cid:
+                            # wp-fat.3: defer the continuity build; the agy pump thread
+                            # builds it only if resuming this conversation actually fails.
+                            fallback_prompt = None
+                            send_prompt = msg_body
+                        else:
+                            fallback_prompt = _build_continuity_prompt(source, key, msg_body, max_turns=8)
+                            send_prompt = fallback_prompt
                     _WARM_POOL.stop("harness:%s" % run_id)
                     agy_meta_updates = {
                         "cwd": cwd,
@@ -27515,27 +28118,24 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                             sender_meta=reply_sender_meta,
                         )
                     except OSError as exc:
-                        self._json(500, {"error": "could not start agy CLI: %s" % exc})
-                        return
+                        return 500, {"error": "could not start agy CLI: %s" % exc}
                     if turn_start_meta["notify_armed"]:
                         with _PARENT_WAKE_LOCK:
                             _OBSERVED_RUNNING_CHILDREN.add(run_id)
                     if pending_brief:
                         _clear_pending_compaction_summary(run_id)
                     _register_idle_if_needed("harness:%s" % run_id, next_turn_seq)
-                    mention_extra = _run_post_reply_mentions(meta, cwd)
-                    self._json(202, {
+                    _launch_mentions(meta, cwd)
+                    return 202, {
                         "ok": True,
                         "run_id": run_id,
                         "id": "harness:%s" % run_id,
                         "warm": False,
                         "auto_compacted": auto_compacted,
                         "preflight": route,
-                        **mention_extra,
                         **idle_extra,
                         **rot_payload,
-                    })
-                    return
+                    }
 
                 if route:
                     mp_rt, _ = _find_harness_files(key)
@@ -27562,11 +28162,10 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         run_id = key
                         if use_new_sid:
                             if _is_session_busy("harness:%s" % run_id, meta):
-                                self._json(409, {
+                                return 409, {
                                     "error": "Session is currently running; wait for the turn to finish",
                                     "code": "session_busy",
-                                })
-                                return
+                                }
                             _WARM_POOL.stop("harness:%s" % run_id)
                         _WARM_POOL.send_message(
                             session_key="harness:%s" % run_id,
@@ -27595,33 +28194,28 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         if pending_brief:
                             _clear_pending_compaction_summary(run_id)
                         _register_idle_if_needed("harness:%s" % run_id, next_turn_seq)
-                        mention_extra = _run_post_reply_mentions(meta, cwd)
-                        self._json(202, {
+                        _launch_mentions(meta, cwd)
+                        return 202, {
                             "ok": True,
                             "run_id": run_id,
                             "id": "harness:%s" % run_id,
                             "warm": bool(warm_on),
                             "auto_compacted": auto_compacted,
                             "preflight": route,
-                            **mention_extra,
                             **idle_extra,
                             **rot_payload,
-                        })
-                        return
+                        }
                     except RuntimeError as exc:
-                        self._json(409, {"error": str(exc)})
-                        return
+                        return 409, {"error": str(exc)}
                     except OSError as exc:
                         if use_new_sid:
-                            self._json(500, {"error": "could not start worker: %s" % exc})
-                            return
+                            return 500, {"error": "could not start worker: %s" % exc}
 
                 if _is_session_busy("harness:%s" % key, meta):
-                    self._json(409, {
+                    return 409, {
                         "error": "Session is currently running; wait for the turn to finish",
                         "code": "session_busy",
-                    })
-                    return
+                    }
 
                 task_file = _write_temp_text(prompt_to_send)
                 try:
@@ -27663,119 +28257,197 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         with _PARENT_WAKE_LOCK:
                             _OBSERVED_RUNNING_CHILDREN.add(run_id)
                     _register_idle_if_needed("harness:%s" % run_id, next_turn_seq)
-                    mention_extra = _run_post_reply_mentions(meta, cwd)
-                    self._json(202, {
+                    _launch_mentions(meta, cwd)
+                    return 202, {
                         "ok": True,
                         "run_id": run_id,
                         "id": "harness:%s" % run_id,
                         "warm": False,
                         "auto_compacted": auto_compacted,
                         "preflight": route,
-                        **mention_extra,
                         **idle_extra,
                         **rot_payload,
-                    })
+                    }
                 except OSError as exc:
                     try:
                         os.unlink(task_file)
                     except OSError:
                         pass
-                    self._json(500, {"error": "could not start worker: %s" % exc})
-                return
+                    return 500, {"error": "could not start worker: %s" % exc}
 
-        claude_mode = req_mode or meta.get("permission_mode") or "acceptEdits"
-        if claude_mode not in ALLOWED_PERMISSION_MODES:
-            claude_mode = "acceptEdits"
+            claude_mode = req_mode or meta.get("permission_mode") or "acceptEdits"
+            if claude_mode not in ALLOWED_PERMISSION_MODES:
+                claude_mode = "acceptEdits"
 
-        if not _WARM_POOL.is_warm(meta["id"]):
-            if _claude_active_pid(meta["id"]):
-                self._json(409, {
-                    "error": "Session is currently running; wait for the turn to finish",
-                    "code": "session_busy",
-                })
-                return
-            auth_res = _session_ops.check_claude_cli_auth(srv=sys.modules[__name__])
-            if not auth_res.get("ok"):
-                self._json(401, {
-                    "error": auth_res.get("error") or "Claude CLI is not authenticated",
-                    "code": auth_res.get("code") or "auth_required",
-                    "action": auth_res.get("action") or "Run `claude auth login`",
-                })
-                return
-        if warm_on:
+            if not _WARM_POOL.is_warm(meta["id"]):
+                if _claude_active_pid(meta["id"]):
+                    return 409, {
+                        "error": "Session is currently running; wait for the turn to finish",
+                        "code": "session_busy",
+                    }
+                try:
+                    auth_res = _session_ops.check_claude_cli_auth(allow_stale=True, srv=sys.modules[__name__])
+                except TypeError:
+                    auth_res = _session_ops.check_claude_cli_auth(srv=sys.modules[__name__])
+                if not auth_res.get("ok"):
+                    return 401, {
+                        "error": auth_res.get("error") or "Claude CLI is not authenticated",
+                        "code": auth_res.get("code") or "auth_required",
+                        "action": auth_res.get("action") or "Run `claude auth login`",
+                    }
+            if warm_on:
+                try:
+                    _WARM_POOL.send_message(
+                        session_key=meta["id"],
+                        source="claude",
+                        session_id=session_id,
+                        cwd=cwd,
+                        prompt_text=msg_body,
+                        model=req_model,
+                        effort=effort,
+                        permission_mode=claude_mode,
+                        sender=reply_sender,
+                        sender_meta=reply_sender_meta,
+                    )
+                    _register_idle_if_needed(meta["id"], 0)
+                    _launch_mentions(meta, cwd)
+                    return 202, {
+                        "ok": True,
+                        "warm": True,
+                        **idle_extra,
+                    }
+                except RuntimeError as exc:
+                    return 409, {"error": str(exc)}
+                except OSError:
+                    pass
+
+            task_file = _write_temp_text(msg_body)
             try:
-                _WARM_POOL.send_message(
-                    session_key=meta["id"],
-                    source="claude",
-                    session_id=session_id,
-                    cwd=cwd,
-                    prompt_text=msg_body,
-                    model=req_model,
-                    effort=effort,
-                    permission_mode=claude_mode,
-                    sender=reply_sender,
-                    sender_meta=reply_sender_meta,
-                )
+                proc = _spawn_claude_reply(session_id, cwd, task_file, model=req_model, effort=effort, permission_mode=claude_mode, thread_id=meta["id"])
+                _ACTIVE_CLAUDE_PROCS[meta["id"]] = proc.pid
+                _invalidate_sessions_cache(keep_stale=True)
                 _register_idle_if_needed(meta["id"], 0)
-                mention_extra = _run_post_reply_mentions(meta, cwd)
-                self._json(202, {
+                if notify_when_idle and isinstance(proc, subprocess.Popen):
+                    _cid_watch = meta["id"]
+                    _pid_watch = proc.pid
+
+                    def _watch_cold_claude_exit():
+                        try:
+                            proc.wait()
+                        except Exception:
+                            pass
+                        try:
+                            if _ACTIVE_CLAUDE_PROCS.get(_cid_watch) == _pid_watch:
+                                _ACTIVE_CLAUDE_PROCS.pop(_cid_watch, None)
+                        except Exception:
+                            pass
+                        try:
+                            _session_ops.fire_idle_waiters(
+                                _cid_watch, status_override="idle", srv=sys.modules[__name__]
+                            )
+                        except Exception:
+                            pass
+
+                    threading.Thread(
+                        target=_watch_cold_claude_exit,
+                        name="wolfeden-claude-cold-idle",
+                        daemon=True,
+                    ).start()
+                _launch_mentions(meta, cwd)
+                return 202, {
                     "ok": True,
-                    "warm": True,
-                    **mention_extra,
+                    "warm": False,
                     **idle_extra,
-                })
-                return
-            except RuntimeError as exc:
-                self._json(409, {"error": str(exc)})
-                return
-            except OSError:
-                pass
+                }
+            except OSError as exc:
+                try:
+                    os.unlink(task_file)
+                except OSError:
+                    pass
+                return 500, {"error": "could not start worker: %s" % exc}
+            return 500, {"error": "reply dispatch did not complete"}
 
-        task_file = _write_temp_text(msg_body)
+        with _DISPATCHING_LOCK:
+            _DISPATCHING_SESSIONS.add(_dispatch_sid)
+        _emit_reply_stage_event(_dispatch_sid, "accepted", client_msg_id=client_msg_id)
+        t_dispatch = threading.Thread(target=_dispatch_worker, name="reply-dispatch", daemon=True)
         try:
-            proc = _spawn_claude_reply(session_id, cwd, task_file, model=req_model, effort=effort, permission_mode=claude_mode, thread_id=meta["id"])
-            _ACTIVE_CLAUDE_PROCS[meta["id"]] = proc.pid
-            _invalidate_sessions_cache(keep_stale=True)
-            _register_idle_if_needed(meta["id"], 0)
-            if notify_when_idle and isinstance(proc, subprocess.Popen):
-                _cid_watch = meta["id"]
-                _pid_watch = proc.pid
-
-                def _watch_cold_claude_exit():
-                    try:
-                        proc.wait()
-                    except Exception:
-                        pass
-                    try:
-                        if _ACTIVE_CLAUDE_PROCS.get(_cid_watch) == _pid_watch:
-                            _ACTIVE_CLAUDE_PROCS.pop(_cid_watch, None)
-                    except Exception:
-                        pass
-                    try:
-                        _session_ops.fire_idle_waiters(
-                            _cid_watch, status_override="idle", srv=sys.modules[__name__]
-                        )
-                    except Exception:
-                        pass
-
-                threading.Thread(
-                    target=_watch_cold_claude_exit,
-                    name="wolfeden-claude-cold-idle",
-                    daemon=True,
-                ).start()
-            mention_extra = _run_post_reply_mentions(meta, cwd)
-            self._json(202, {
+            t_dispatch.start()
+        except Exception:
+            with _DISPATCHING_LOCK:
+                _DISPATCHING_SESSIONS.discard(_dispatch_sid)
+            raise
+        t_dispatch.join(timeout=max(0.005, req_deadline - time.monotonic()))
+        if t_dispatch.is_alive() and _dispatch_box.get("rotating"):
+            # Pre-reply shift rotation is a rare local JSON handoff that can
+            # briefly cross 120ms under Windows disk/AV load; grant a short
+            # bounded grace so callers receive rotated_to cleanly.
+            t_dispatch.join(timeout=0.12)
+        if not t_dispatch.is_alive():
+            if _dispatch_box["exc"] is not None:
+                raise _dispatch_box["exc"]
+            _status = _dispatch_box["status"]
+            _body = dict(_dispatch_box["body"] or {})
+            if _status == 202:
+                if not _has_mentions_to_run:
+                    _body.setdefault("consulted_alphas", [])
+                    _body.setdefault("consult_council_ids", [])
+                    _body.setdefault("consult_live_threads", [])
+                else:
+                    _m_res = _wait_mentions(_dispatch_box.get("mentions_box"))
+                    if _m_res is not None:
+                        _body.update(_m_res)
+                    else:
+                        _body.update({
+                            "consulted_alphas": [],
+                            "consult_council_ids": [],
+                            "consult_live_threads": [],
+                            "mentions_pending": True,
+                        })
+                _schedule_reply_checkpoint_bg(_dispatch_sid, cwd, prompt_preview=message)
+                _send_reply_202(_body)
+            else:
+                self._json(_status, _body)
+        else:
+            # Over the inline budget: answer optimistically. The worker keeps running
+            # and its SSE stage events plus durable meta writes tell the UI when the
+            # turn really starts.
+            _pend_body = {
                 "ok": True,
-                "warm": False,
-                **mention_extra,
+                "run_id": _orig_key,
+                "id": canonical_pre,
+                "warm": bool(warm_on),
+                "preflight": route,
+                "dispatch_pending": True,
+                "consulted_alphas": [],
+                "consult_council_ids": [],
+                "consult_live_threads": [],
+                **({"mentions_pending": True} if _has_mentions_to_run else {}),
                 **idle_extra,
-            })
-        except OSError as exc:
-            try:
-                os.unlink(task_file)
-            except OSError:
-                pass
-            self._json(500, {"error": "could not start worker: %s" % exc})
+            }
+            if explicit_rot_info:
+                _pend_body.update(explicit_rot_info)
+            if source == "harness":
+                try:
+                    _mp_pd, _ = _find_harness_files(_orig_key)
+                    if _mp_pd.is_file():
+                        _now_pd = _iso(_utcnow())
+
+                        def _mark_pending(cur):
+                            out = dict(cur) if isinstance(cur, dict) else {}
+                            if str(out.get("status") or "") != "running":
+                                out["status"] = "running"
+                            if not str(out.get("turn_started_at") or "").strip():
+                                out["turn_started_at"] = _now_pd
+                                out["updated_at"] = _now_pd
+                            return out
+
+                        _update_harness_meta_atomic(_mp_pd, _mark_pending, run_id=_orig_key)
+                except OSError:
+                    pass
+            _dispatch_box["pending_answered"] = True
+            _schedule_reply_checkpoint_bg(canonical_pre, cwd, prompt_preview=message)
+            _send_reply_202(_pend_body)
 
     def _post_launch(self, payload):
         caller = self._require_valid_caller()
@@ -28488,7 +29160,7 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
             )
             prompt = init_note + prompt
 
-    sg_now = _compute_spend_guard()
+    sg_now = _compute_spend_guard_stale()
     act_fo = (sg_now.get("failover_policy") or {}).get("active_failover")
     if not payload.get("force_api") and act_fo:
         exhausted_stop = bool(act_fo.get("exhausted") and act_fo.get("action") == "handoff_and_stop")
