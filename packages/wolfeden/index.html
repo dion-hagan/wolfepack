@@ -30370,7 +30370,6 @@ body.light .tr-kpi-pill {
     visibleIntoViewportPx: 40,
     bottomClearTolerancePx: 16,
     anchorHoldMs: 3000,
-    programmaticSuppressMs: 480,
   });
 
   function classifyIncomingScrollItem(item) {
@@ -30541,13 +30540,16 @@ body.light .tr-kpi-pill {
     const pillBtn = cfg && cfg.pillBtn ? cfg.pillBtn : null;
     const pillTextEl = cfg && cfg.pillTextEl ? cfg.pillTextEl : null;
     const pillCountEl = cfg && cfg.pillCountEl ? cfg.pillCountEl : null;
+    const keyTarget = (cfg && cfg.keyTarget)
+      ? cfg.keyTarget
+      : (typeof document !== "undefined" ? document : scrollEl);
     const onProgrammaticScroll = cfg && typeof cfg.onProgrammaticScroll === "function"
       ? cfg.onProgrammaticScroll
       : null;
 
     let batchState = createNewMsgBatchState();
     let batchStartEl = null;
-    let activeAnchor = null; // { el, expiresAt, pad }
+    let activeAnchor = null; // { el, expiresAt, pad, inFlight, dirty, cleanupSmooth }
     let suppressAutoClearUntil = 0;
     let inited = false;
 
@@ -30612,6 +30614,9 @@ body.light .tr-kpi-pill {
           pillCountEl.hidden = true;
         }
       }
+      if (!show && typeof document !== "undefined" && document.activeElement === pillBtn && typeof pillBtn.blur === "function") {
+        try { pillBtn.blur(); } catch (_) {}
+      }
       pillBtn.classList.toggle("visible", show);
       pillBtn.setAttribute("aria-hidden", show ? "false" : "true");
       pillBtn.setAttribute("tabindex", show ? "0" : "-1");
@@ -30620,6 +30625,9 @@ body.light .tr-kpi-pill {
     }
 
     function clearAnchor() {
+      if (activeAnchor && typeof activeAnchor.cleanupSmooth === "function") {
+        try { activeAnchor.cleanupSmooth(); } catch (_) {}
+      }
       activeAnchor = null;
       suppressAutoClearUntil = 0;
     }
@@ -30642,6 +30650,7 @@ body.light .tr-kpi-pill {
         reset("click-no-metrics");
         return false;
       }
+      clearAnchor();
       const pad = NEW_MSG_SCROLL_DEFAULTS.topAnchorPadPx;
       const targetTop = computeTopAnchorScrollTop(metrics, { topAnchorPadPx: pad });
       const useInstant = reducedMotion();
@@ -30659,6 +30668,7 @@ body.light .tr-kpi-pill {
         pad: pad,
         inFlight: !useInstant && typeof scrollEl.scrollTo === "function",
         dirty: false,
+        cleanupSmooth: null,
       };
       activeAnchor = anchor;
       batchState = stepNewMsgBatchState(batchState, { type: "click", reason: "pill-click" });
@@ -30666,12 +30676,25 @@ body.light .tr-kpi-pill {
       syncPillUi();
       if (!useInstant && typeof scrollEl.scrollTo === "function") {
         let settled = false;
+        let smoothTimer = null;
+        function cleanupSmooth() {
+          if (smoothTimer !== null) {
+            clearTimeout(smoothTimer);
+            smoothTimer = null;
+          }
+          if (typeof scrollEl.removeEventListener === "function") {
+            scrollEl.removeEventListener("scrollend", finishSmooth);
+          }
+          anchor.cleanupSmooth = null;
+        }
         function finishSmooth() {
           if (settled) return;
           settled = true;
+          cleanupSmooth();
           anchor.inFlight = false;
+          if (activeAnchor !== anchor) return;
           suppressAutoClearUntil = 0;
-          if (activeAnchor === anchor && anchor.dirty && nowMs() <= anchor.expiresAt && isElConnected(anchor.el)) {
+          if (anchor.dirty && nowMs() <= anchor.expiresAt && isElConnected(anchor.el)) {
             anchor.dirty = false;
             const m2 = measureElemMetrics(anchor.el);
             if (m2) {
@@ -30684,13 +30707,15 @@ body.light .tr-kpi-pill {
             }
           }
         }
+        anchor.cleanupSmooth = cleanupSmooth;
         if (typeof scrollEl.addEventListener === "function") {
           scrollEl.addEventListener("scrollend", finishSmooth, { once: true });
         }
-        setTimeout(finishSmooth, holdMs);
+        smoothTimer = setTimeout(finishSmooth, holdMs);
         try {
           scrollEl.scrollTo({ top: targetTop, behavior: "smooth" });
         } catch (_) {
+          cleanupSmooth();
           anchor.inFlight = false;
           scrollEl.scrollTop = targetTop;
         }
@@ -30812,10 +30837,22 @@ body.light .tr-kpi-pill {
     }
 
     function onKeyScroll(ev) {
+      if (!activeAnchor) return;
+      const tgt = ev && ev.target;
+      if (tgt) {
+        const tag = String(tgt.tagName || "").toUpperCase();
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || tgt.isContentEditable) {
+          return;
+        }
+      }
       const k = ev && ev.key;
       if (k === "ArrowUp" || k === "ArrowDown" || k === "PageUp" || k === "PageDown" || k === "Home" || k === "End" || k === " ") {
         clearAnchor();
       }
+    }
+
+    function onPillClick() {
+      jumpToBatchTop();
     }
 
     function init() {
@@ -30827,18 +30864,40 @@ body.light .tr-kpi-pill {
         scrollEl.addEventListener("wheel", clearAnchor, { passive: true });
         scrollEl.addEventListener("touchstart", clearAnchor, { passive: true });
         scrollEl.addEventListener("pointerdown", clearAnchor, { passive: true });
-        scrollEl.addEventListener("keydown", onKeyScroll, { passive: true });
+      }
+      if (keyTarget && typeof keyTarget.addEventListener === "function") {
+        keyTarget.addEventListener("keydown", onKeyScroll, { passive: true });
       }
       if (pillBtn) {
-        pillBtn.addEventListener("click", function () {
-          jumpToBatchTop();
-        });
+        pillBtn.addEventListener("click", onPillClick);
       }
       syncPillUi();
     }
 
+    function destroy() {
+      if (!inited) return;
+      inited = false;
+      clearAnchor();
+      if (scrollEl) {
+        if (scrollEl.__wdNewMsgScroll === api) delete scrollEl.__wdNewMsgScroll;
+        if (typeof scrollEl.removeEventListener === "function") {
+          scrollEl.removeEventListener("scroll", onScroll);
+          scrollEl.removeEventListener("wheel", clearAnchor);
+          scrollEl.removeEventListener("touchstart", clearAnchor);
+          scrollEl.removeEventListener("pointerdown", clearAnchor);
+        }
+      }
+      if (keyTarget && typeof keyTarget.removeEventListener === "function") {
+        keyTarget.removeEventListener("keydown", onKeyScroll);
+      }
+      if (pillBtn && typeof pillBtn.removeEventListener === "function") {
+        pillBtn.removeEventListener("click", onPillClick);
+      }
+    }
+
     const api = {
       init: init,
+      destroy: destroy,
       clear: reset,
       onIncomingItems: onIncomingItems,
       jumpToBatchTop: jumpToBatchTop,
@@ -38257,6 +38316,7 @@ body.light .tr-kpi-pill {
       node = node.parentElement;
     }
     if (target.tagName === "DETAILS" && !target.open) target.open = true;
+    if (newMsgScroll) newMsgScroll.clearAnchor();
     try {
       target.scrollIntoView({ behavior: "smooth", block: "center" });
     } catch (_) {
@@ -38449,6 +38509,7 @@ body.light .tr-kpi-pill {
         if (anc.tagName === "DETAILS" && !anc.open) anc.open = true;
         anc = anc.parentElement;
       }
+      if (newMsgScroll) newMsgScroll.clearAnchor();
       try {
         currentHit.el.scrollIntoView({ behavior: "smooth", block: "center" });
       } catch (_) {
@@ -40019,6 +40080,7 @@ body.light .tr-kpi-pill {
         if (groups.length) {
           const last = groups[groups.length - 1];
           last.open = true;
+          if (newMsgScroll) newMsgScroll.clearAnchor();
           last.scrollIntoView({ behavior: "smooth", block: "nearest" });
         }
       });
@@ -52569,7 +52631,7 @@ body.light .tr-kpi-pill {
       }
       if (!hadPrevSig && sc) {
         if (newMsgScroll) newMsgScroll.clear("council-load");
-        if (chatChromeAutoHide) chatChromeAutoHide.markProgrammaticScroll();
+        if (chatChromeAutoHide) chatChromeAutoHide.markProgrammaticScroll(80);
         sc.scrollTop = sc.scrollHeight;
       } else if (sc) {
         if (sc.scrollTop !== prevScrollTop) sc.scrollTop = prevScrollTop;

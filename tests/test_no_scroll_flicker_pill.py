@@ -353,13 +353,20 @@ function makeMockEl(opts) {
       if (!listeners[type]) listeners[type] = [];
       listeners[type].push(fn);
     },
+    removeEventListener(type, fn) {
+      if (!listeners[type]) return;
+      listeners[type] = listeners[type].filter((f) => f !== fn);
+    },
+    _listenerCount(type) {
+      return (listeners[type] || []).length;
+    },
     dispatch(type, ev) {
-      for (const fn of (listeners[type] || [])) fn(ev || {});
+      for (const fn of (listeners[type] || []).slice()) fn(ev || {});
     },
     scrollTo(arg) {
       node._lastScrollTo = arg;
       if (arg && typeof arg.top === "number") node.scrollTop = arg.top;
-      node.dispatch("scrollend");
+      if (!node._deferScrollEnd) node.dispatch("scrollend");
     },
   };
   return node;
@@ -391,6 +398,7 @@ function addMsgNode(idx, docTop, height) {
 const pillBtn = makeMockEl();
 const pillText = makeMockEl();
 const pillCount = makeMockEl();
+const docMock = makeMockEl();
 const progCalls = [];
 
 const ctl = createNewMessageScrollController({
@@ -399,6 +407,7 @@ const ctl = createNewMessageScrollController({
   pillBtn: pillBtn,
   pillTextEl: pillText,
   pillCountEl: pillCount,
+  keyTarget: docMock,
   onProgrammaticScroll: (ms) => progCalls.push(ms),
 });
 ctl.init();
@@ -515,6 +524,74 @@ ctl.onIncomingItems([
 ]);
 assert.strictEqual(ctl.getBatchStartEl(), msg6, "intervening user_self must re-anchor batchStartEl to newest reply");
 assert.strictEqual(pillText.textContent, "New message");
+
+// 8. Keyboard scroll on document (keyTarget) clears post-click anchor even when
+//    #threadScroll has no tabindex/focus, while ignoring typing in TEXTAREA/INPUT.
+pillBtn.dispatch("click");
+assert.strictEqual(sc.scrollTop, 3784, "click anchors msg6 top (3800 - 16 = 3784)");
+// Typing Space in composer textarea must NOT cancel active anchor
+docMock.dispatch("keydown", { key: " ", target: { tagName: "TEXTAREA" } });
+msg6._docTop = 3860;
+sc.scrollHeight = 5100;
+ctl.onEmbeddedResize({
+  prevScrollTop: 3784,
+  prevHeight: 100,
+  nextHeight: 160,
+  prevScRect: { top: 80, bottom: 680 },
+  prevIframeRect: { top: -200, bottom: -100 },
+});
+assert.strictEqual(sc.scrollTop, 3844, "typing in TEXTAREA keeps active post-click anchor");
+// Pressing PageDown on document.body DOES cancel active anchor
+docMock.dispatch("keydown", { key: "PageDown", target: { tagName: "BODY" } });
+msg6._docTop = 3960;
+ctl.onEmbeddedResize({
+  prevScrollTop: 3844,
+  prevHeight: 160,
+  nextHeight: 260,
+  prevScRect: { top: 80, bottom: 680 },
+  prevIframeRect: { top: 4100, bottom: 4260 },
+});
+assert.strictEqual(sc.scrollTop, 3844, "PageDown on document clears anchor so resize keeps user scrollTop");
+
+// 9. Council-style innerHTML re-render detaches batchStartEl -> controller recovers via data-msg-index
+__now += 1000;
+sc.scrollTop = 100;
+sc.scrollHeight = 5600;
+const councilOld = addMsgNode(17, 4200, 200);
+ctl.onIncomingItems([{ item: { kind: "assistant", text: "Council turn" }, el: councilOld, key: 17, isNewBlock: true }]);
+assert.strictEqual(ctl.getBatchStartEl(), councilOld);
+// Simulate innerHTML replacement
+councilOld.isConnected = false;
+innerChildren.splice(innerChildren.indexOf(councilOld), 1);
+const councilFresh = addMsgNode(17, 4200, 200);
+assert.strictEqual(ctl.getBatchStartEl(), councilFresh, "detached node recovers via data-msg-index re-query");
+pillBtn.dispatch("click");
+assert.strictEqual(sc.scrollTop, 4184, "click after council innerHTML re-render anchors fresh node top");
+
+// 10. Second-click race cleans up first scrollend listener/timer + destroy() detaches all listeners
+__now += 1000;
+sc._deferScrollEnd = true;
+sc.scrollTop = 100;
+sc.scrollHeight = 6400;
+const race1 = addMsgNode(18, 4600, 200);
+const race2 = addMsgNode(19, 5400, 200);
+ctl.onIncomingItems([{ item: { kind: "assistant", text: "Batch A" }, el: race1, key: 18, isNewBlock: true }]);
+pillBtn.dispatch("click");
+assert.strictEqual(sc._listenerCount("scrollend"), 1, "first smooth scroll attaches 1 scrollend listener");
+ctl.onIncomingItems([{ item: { kind: "assistant", text: "Batch B" }, el: race2, key: 19, isNewBlock: true }]);
+assert.strictEqual(pillBtn.classList.contains("visible"), true, "offscreen Batch B shows pill during click 1");
+pillBtn.dispatch("click");
+assert.strictEqual(sc._listenerCount("scrollend"), 1, "second click cleans up first scrollend listener (no leak/race)");
+assert.strictEqual(sc.scrollTop, 5384, "second click anchors Batch B top");
+sc._deferScrollEnd = false;
+sc.dispatch("scrollend");
+assert.strictEqual(sc._listenerCount("scrollend"), 0, "scrollend settles and cleans up listener");
+
+ctl.destroy();
+assert.strictEqual(sc.__wdNewMsgScroll, undefined, "destroy removes scrollEl handle");
+assert.strictEqual(docMock._listenerCount("keydown"), 0, "destroy removes keyTarget listener");
+assert.strictEqual(sc._listenerCount("scroll"), 0, "destroy removes scrollEl listeners");
+assert.strictEqual(pillBtn._listenerCount("click"), 0, "destroy removes pillBtn click listener");
 
 console.log("WP_E3L_18_CTL_OK");
 """
