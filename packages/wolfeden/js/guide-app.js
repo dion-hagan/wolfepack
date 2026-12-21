@@ -30,7 +30,18 @@
     { route: "feature/threads-workspace", group: "Core Features", num: "02", shortTitle: "Threads & Shifts", title: "Threads, Warm Shifts & Workspace Panel" },
     { route: "feature/projects-bridge", group: "Core Features", num: "03", shortTitle: "Projects & #bridge", title: "Projects as Business Units, #bridge & Den Lead" },
     { route: "feature/tasks-beads", group: "Core Features", num: "04", shortTitle: "Tasks & Beads", title: "Tasks & Beads Cockpit" },
-    { route: "feature/usage-fleet", group: "Core Features", num: "05", shortTitle: "Usage & Fleet", title: "Usage, Spend Guard & Fleet Planner" },
+    /* Command nav order (wp-e3l.10): Tasks -> Performance -> Usage -> Cron -> Memory -> Projects.
+     * The dedicated Performance page (#performanceView / #command/performance) owns the fleet's live
+     * work: the Live Agent Activity Tree (Running / Active / Idle / Blocked pills + click-to-jump),
+     * the Active Agent Threads KPI, GPU / Basalt Concurrency & Epic Pacing (#usageFleetPanel, engine
+     * preset toggle + What-If Simulator), Fleet Scaling & KV Thrash Telemetry (#usageScalingCard,
+     * Chart Lightbox), and Pack Performance & Health (#packAnalyticsCard).
+     * The focused Usage page (#usageView / #command/usage) owns the money: overage hero, provider
+     * quotas, spend/weekly/cache KPIs, Claude Cloud API savings, overage-vs-offload trend, token
+     * offload split, and the Model Spend table.
+     * route stays "feature/usage-fleet" so existing #feature/... links and data-term anchors keep
+     * resolving; only the display title changed to name both pages. */
+    { route: "feature/usage-fleet", group: "Core Features", num: "05", shortTitle: "Performance & Usage", title: "Performance, Usage & Fleet Planner" },
     { route: "feature/packs-failover", group: "Core Features", num: "06", shortTitle: "Stacks & Failover", title: "Model Stacks, Pack Failover & CCR" },
     { route: "feature/permissions", group: "Core Features", num: "07", shortTitle: "Permissions Fence", title: "Permissions & Tier 1 / 2 / 3 Safety Fence" },
     { route: "feature/cron-absence", group: "Core Features", num: "08", shortTitle: "Cron & Absence", title: "Cron Watchers & Absence Mode" },
@@ -59,7 +70,7 @@
     "lan-hub": "feature/remote-updates"
   };
 
-  /* Embedded offline fallback snapshot of docs/glossary.md (all 43 canonical terms).
+  /* Embedded offline fallback snapshot of docs/glossary.md (all 60 canonical terms).
    * When served from WolfeDen, GET /api/guide/content hydrates fresh data live.
    */
   var FALLBACK_GLOSSARY = [
@@ -69,7 +80,7 @@
       aliases: ["KV"],
       category: "Inference & GPU Metrics",
       short_def: "Short-term working memory stored in GPU VRAM (or provider memory) holding intermediate attention math so the model does not re-read the entire prompt on every new token.",
-      where_seen: "Usage & Fleet Planner, Basalt local-slot diagnostics, and Pack Analytics (Cache Hit %).",
+      where_seen: "Performance & Fleet Planner, Basalt local-slot diagnostics, and Pack Performance & Health (Cache Hit %).",
       why_matters: "A warm KV cache makes replies start in milliseconds and keeps token costs tiny. Evicting it forces slow, expensive re-computation.",
       see_also: ["kv-thrash-risk", "cache-hit", "ttft"]
     },
@@ -79,7 +90,7 @@
       aliases: ["Slot 2 KV Thrash", "basalt_kv_thrash"],
       category: "Inference & GPU Metrics",
       short_def: "When too many parallel local workers fight over the same GPU VRAM KV-cache pool, evicting each other's context and causing constant prompt re-reads across every running worker.",
-      where_seen: "Usage -> Fleet Scaling & KV Thrash Telemetry charts (click Expand (⤢) or any chart frame for the full-screen Chart Lightbox with tooltips & 0-N agent scale), What-If Fleet Playground, and Basalt Pup cap warnings.",
+      where_seen: "Performance -> Fleet Scaling & KV Thrash Telemetry charts (click Expand (⤢) or any chart frame for the full-screen Chart Lightbox with tooltips & 0-N agent scale), What-If Fleet Playground, and Basalt local Pup cap warnings.",
       rule_of_thumb: "On a 32 GB RTX 5090 running Qwen4 via Basalt, the safe cap is 4 concurrent local Pups (SAFE_BASALT_PUP_CAP = 4). Spill overflow to OpenRouter instead. Unavailable KV Hit % / tok/s display — while active agent counts stay plotted.",
       see_also: ["kv-cache", "slot-cap", "spillover"]
     },
@@ -89,7 +100,7 @@
       aliases: ["tok/s", "Tokens per Second"],
       category: "Inference & GPU Metrics",
       short_def: "How fast a model generates output, measured in tokens per second (~1 token is roughly 3/4 of an English word, so 80 tok/s is ~60 words/second).",
-      where_seen: "Usage -> Pack Analytics table (tok/s column), live turn decode footers.",
+      where_seen: "Performance -> Pack Performance & Health table (tok/s column), live turn decode footers (142 tok/s · 4.2s decode).",
       rule_of_thumb: "Above 40-60 tok/s feels snappy for interactive Alpha chat; 25-50 tok/s is plenty for background Pups writing code and running tests.",
       see_also: ["prefill-vs-decode", "ttft"]
     },
@@ -119,7 +130,7 @@
       aliases: ["Prompt Cache Hit"],
       category: "Inference & GPU Metrics",
       short_def: "Percentage of input tokens served straight from the provider's or local GPU's cached prefix instead of being re-processed at full price and latency.",
-      where_seen: "Usage -> Pack Analytics (cache hit %).",
+      where_seen: "Performance -> Pack Performance & Health (cache hit %).",
       why_matters: "High cache hit % (often 70-95% on warm threads) slashes cloud token spend by up to 5-10x and keeps multi-turn Alpha sessions responsive.",
       see_also: ["kv-cache", "warm-thread"]
     },
@@ -167,8 +178,18 @@
       aliases: ["Local Pup Cap"],
       category: "Inference & GPU Metrics",
       short_def: "The maximum number of concurrent local GPU requests (slots) WolfeDen schedules onto Basalt before spilling extra work to cloud APIs.",
-      where_seen: "Usage -> Fleet Policy & What-If Playground (SAFE_BASALT_PUP_CAP = 4).",
+      where_seen: "Performance -> GPU / Basalt Concurrency & What-If Playground (SAFE_BASALT_PUP_CAP = 4).",
       see_also: ["kv-thrash-risk", "spillover", "basalt-vllm"]
+    },
+    {
+      slug: "performance-page",
+      term: "Performance Page",
+      aliases: ["#performanceView"],
+      category: "Inference & GPU Metrics",
+      short_def: "The dedicated WolfeDen page for watching the fleet work—who is running, how hard the GPU is working, and how your packs perform.",
+      where_seen: "Command sidebar -> Performance (#command/performance), between Tasks and Usage (command nav order: Tasks -> Performance -> Usage -> Cron -> Memory -> Projects).",
+      why_matters: "It answers \"what is my fleet doing right now?\" in one glance while Usage answers \"what is it costing me?\"—splitting the old combined view keeps live GPU/KV telemetry from burying spend numbers, and spend from burying telemetry.",
+      see_also: ["live-agent-activity-tree", "basalt-vllm", "den-lead", "tps"]
     },
     {
       slug: "agent-operations-harness",
@@ -222,6 +243,16 @@
       category: "Pack Hierarchy & Roles",
       short_def: "Specialized bounded roles: a Reviewer audits a PR/diff against specs and tests; a Scout does cheap, read-only codebase research and returns a compact summary to protect Alpha context.",
       see_also: ["pup", "alpha", "model-stack-pack-profile"]
+    },
+    {
+      slug: "live-agent-activity-tree",
+      term: "Live Agent Activity Tree",
+      aliases: ["Activity Tree"],
+      category: "Pack Hierarchy & Roles",
+      short_def: "The hierarchical lineage tree at the top of the Performance page: every live thread from Den Lead / Project -> Lead Alpha -> Betas -> Pups & Reviewers, each with a Running / Active / Idle / Blocked status pill and per-status counts.",
+      where_seen: "Performance page (#performanceView -> #command/performance), above the Active Agent Threads KPI and the GPU / Basalt Concurrency panels; click any node to jump straight into that thread.",
+      why_matters: "It turns \"who is doing what right now?\" into a 2-second scan of the whole Den, and click-to-jump nodes replace digging through the sidebar to find one specific Pup or Reviewer.",
+      see_also: ["performance-page", "den-lead", "alpha", "pup"]
     },
     {
       slug: "project-pack",
@@ -321,7 +352,7 @@
       aliases: [],
       category: "Spend, Quotas & Safety",
       short_def: "The living equilibrium of speed and productivity where your agent fleet ships its highest sustainable rate of verified work given budget, desired pace, local hardware headroom, and human review bandwidth.",
-      where_seen: "Usage & Fleet Planner, Tasks Timeline forecasts, WIP/concurrency caps.",
+      where_seen: "Performance & Fleet Planner, Tasks Timeline forecasts, WIP/concurrency caps.",
       see_also: ["burn-rate", "runway", "over-leverage-guard"]
     },
     {
@@ -339,7 +370,7 @@
       aliases: ["Plan %", "API-only spend", "API-equivalent value"],
       category: "Spend, Quotas & Safety",
       short_def: "Real out-of-pocket pay-as-you-go API spend (OpenRouter API, direct Claude API overage) is kept strictly separate from subscription plan usage (Antigravity, Claude, Codex) and $0 local GPU runs. Plan rows show Plan % / share in the Cost column with ~$ API-equivalent value in hover tooltips.",
-      where_seen: "Usage -> Pack Performance & Health cards/table and the Model Breakdown table.",
+      where_seen: "Performance -> Pack Performance & Health cards/table and Usage -> Model Spend table.",
       see_also: ["burn-rate", "runway", "low-spend-mode-quota-guard"]
     },
     {
@@ -357,7 +388,7 @@
       aliases: ["Dispatch Now", "Queue Until Quota Reset", "Local-Basalt Queue"],
       category: "Spend, Quotas & Safety",
       short_def: "The three real, telemetry-backed recommendations emitted by the Fleet What-If Playground and /api/fleet/quote: Dispatch Now when quota and seat capacity are healthy; Queue Until Quota Reset (citing live days_to_reset) when quota pace is overshooting, exhausted, or tight for large work (epic/initiative); and Local-Basalt Queue when local GPU slots or queue-first Builder caps are full without cloud spillover.",
-      where_seen: "Usage & Tasks -> What-If Fleet Playground (Pass 2 · Quote Preview), Dispatch Cards, and /api/fleet/quote.",
+      where_seen: "Performance & Tasks -> What-If Fleet Playground (Pass 2 · Quote Preview), Dispatch Cards, and /api/fleet/quote.",
       why_matters: "Every recommendation reflects live burn rate, days_to_reset, and local 2B/2R GPU occupancy with zero synthetic off-peak discounts.",
       see_also: ["runway", "slot-cap", "spillover"]
     },
@@ -376,7 +407,7 @@
       aliases: ["Spillover Chain"],
       category: "Spend, Quotas & Safety",
       short_def: "Routing overflow Pup tasks to low-cost cloud APIs (qwen4 -> deepseek -> glm via OpenRouter) once your local GPU hits its safe Pup slot cap (4), avoiding KV thrash.",
-      where_seen: "Usage -> Fleet Policy (DEFAULT_SPILLOVER_CHAIN).",
+      where_seen: "Performance -> GPU / Basalt Concurrency (DEFAULT_SPILLOVER_CHAIN).",
       see_also: ["slot-cap", "kv-thrash-risk", "pack-failover"]
     },
     {
@@ -572,7 +603,7 @@
       aliases: ["Quality Basalt", "Performance vLLM"],
       category: "Harness & Workflow Primitives",
       short_def: "Two mutually exclusive local RTX 5090 GPU presets: Quality (Basalt on :8085, 256k context, 2B+1R / safe <=4 slots) for deep context and Performance (vLLM on :8100, 64k context, continuous batching, 5–6 concurrent Pups / 5B+2R within --max-num-seqs 8) for high-throughput parallel batches.",
-      where_seen: "Tasks & Beads Cockpit, Usage / Fleet panel segmented toggle, GET/POST /api/fleet/engine-mode.",
+      where_seen: "Tasks & Beads Cockpit, Performance -> GPU / Basalt Concurrency panel segmented toggle, GET/POST /api/fleet/engine-mode.",
       see_also: ["basalt-vllm", "graceful-engine-swap-swap-hold", "64k-context-guardrail"]
     },
     {
@@ -581,7 +612,7 @@
       aliases: ["/api/fleet/engine-mode"],
       category: "Harness & Workflow Primitives",
       short_def: "The VRAM-safe state machine that drains in-flight local Pups, holds an exclusive swap_hold lock so Basalt and vLLM never double-load 32 GB VRAM, verifies free VRAM (>=26-28 GiB), starts and probes the target engine, and rolls back automatically on failure.",
-      where_seen: "Cockpit & Usage live transition badge (Draining / Swapping), POST /api/fleet/engine-mode (allowlisted for action-cards).",
+      where_seen: "Cockpit & Performance live transition badge (Draining / Swapping), POST /api/fleet/engine-mode (allowlisted for action-cards).",
       see_also: ["engine-mode-presets", "low-spend-auto-vllm-coupling", "vram-oom"]
     },
     {
@@ -615,9 +646,17 @@
       slug: "local-rtx-5090-pups-crawled-to-a-halt",
       category: "Speed, Local GPU & Performance",
       question: "Why did my local RTX 5090 Pups suddenly crawl to a halt?",
-      quick_fix: "Check how many local Basalt Pups are running simultaneously and drop your **Local Pup Cap** back to **4** in **Usage → Fleet Policy / What-If Playground**. Let overflow tasks spill to OpenRouter (`qwen4` / `deepseek` / `glm`).",
+      quick_fix: "Check how many local Basalt Pups are running simultaneously and drop your **Local Pup Cap** back to **4** in **Command → Performance → GPU / Basalt Concurrency & What-If Playground**. Let overflow tasks spill to OpenRouter (`qwen4` / `deepseek` / `glm`).",
       answer_md: "**Why this happens:** **Slot 2 KV Thrash** (see [Glossary: KV Thrash Risk](glossary.md#kv-thrash-risk)). More than 4 concurrent Pups on a 32 GB GPU fight over the same KV-cache VRAM pool, evicting each other's context and forcing constant prompt re-reads across *all* workers.\n\n**How to avoid it next time:** Keep `allow_unsafe_basalt_cap` **off** and configure a low-cost OpenRouter spillover chain (`qwen4 → deepseek → glm`, ~$0.03/task) for bursts above 4 parallel workers.",
       tags: ["gpu", "basalt", "kv-thrash"]
+    },
+    {
+      slug: "where-do-i-see-which-agents-are-currently-running-vs-my-spend",
+      category: "Speed, Local GPU & Performance",
+      question: "Where do I see which agents are currently running vs. my spend and quotas?",
+      quick_fix: "Open **Command → Performance** for the fleet: the **Live Agent Activity Tree** (`Running / Active / Idle / Blocked` pills with click-to-jump), the **Active Agent Threads** KPI, **GPU / Basalt Concurrency & Epic Pacing** (engine preset toggle + What-If Simulator), **Fleet Scaling & KV Thrash Telemetry**, and **Pack Performance & Health**. Open **Command → Usage** for the money: the Actual Claude API Overage hero, Live Provider Quotas, Spend/Weekly/Cache KPIs, Claude Cloud API Savings, the Daily Overage vs. Offload Savings trend, Token Offload Split, and the Model Spend table.",
+      answer_md: "**Why this happens:** WolfeDen split the old combined Usage view into two focused pages. **Performance** answers \"what is my fleet doing right now?\" and **Usage** answers \"what is it costing me?\"—so live agent and GPU telemetry no longer bury spend numbers, and spend no longer buries telemetry. Command nav order is now **Tasks → Performance → Usage → Cron → Memory → Projects**.\n\n**How to avoid it next time:** Start at **Performance** when work feels slow or stuck (activity tree, KV thrash charts, pack comparisons); start at **Usage** before touching budgets or thresholds (quotas, overage, savings, Model Spend table).",
+      tags: ["performance", "usage", "navigation"]
     },
     {
       slug: "long-chat-thread-slow-or-forgetful",

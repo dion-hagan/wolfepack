@@ -510,13 +510,12 @@ class TestChartLightboxPlaywright(unittest.TestCase):
                 }}"""
             )
 
-            # Open Command -> Usage view
+            # Open Command -> Performance view (hosts #usageScalingCard)
             page.click('#navTabs [data-view="command"]', timeout=15000)
-            page.click('#commandSidebar [data-view="usage"]', timeout=15000)
+            page.click('#commandSidebar [data-view="performance"]', timeout=15000)
 
             page.wait_for_selector('#usageScalingCard #scalingChartTimeline svg[data-chart="timeline"]', state="visible", timeout=20000)
             page.wait_for_selector('#usageScalingCard #scalingChartConcurrency svg[data-chart="concurrency"]', state="visible", timeout=20000)
-            page.wait_for_selector("#dailyTrendExpandBtn", state="visible", timeout=15000)
 
             # 1. Expand KV Thrash & Throughput Timeline via Expand (⤢) button
             tl_expand_btn = page.locator('#usageScalingCard [data-chart-expand="timeline"]')
@@ -646,7 +645,9 @@ class TestChartLightboxPlaywright(unittest.TestCase):
             page.mouse.click(modal_box["x"] + 4, modal_box["y"] + 4)
             page.wait_for_selector("#chartLightboxModal.open", state="detached", timeout=5000)
 
-            # 3. Expand Daily Overage vs. Offload Savings Trend via Expand button
+            # 3. Switch to Command -> Usage and expand Daily Overage vs. Offload Savings Trend via Expand button
+            page.click('#commandSidebar [data-view="usage"]', timeout=15000)
+            page.wait_for_selector("#dailyTrendExpandBtn", state="visible", timeout=15000)
             page.locator("#dailyTrendExpandBtn").click()
             page.wait_for_selector("#chartLightboxModal.open", state="visible", timeout=10000)
             page.wait_for_selector('#chartLightboxStage svg[data-chart="daily_trend"]', state="visible")
@@ -664,7 +665,9 @@ class TestChartLightboxPlaywright(unittest.TestCase):
             focused_id = page.evaluate("() => document.activeElement && document.activeElement.id")
             self.assertEqual(focused_id, "dailyTrendExpandBtn")
 
-            # 4. Unavailable KV Hit % / Decode tok/s state surfaces cleanly inline & in modal
+            # 4. Return to Performance view: Unavailable KV Hit % / Decode tok/s state surfaces cleanly inline & in modal
+            page.click('#commandSidebar [data-view="performance"]', timeout=15000)
+            page.wait_for_selector("#usageScalingCard #scalingRefreshBtn", state="visible", timeout=15000)
             scaling_mode["current"] = scaling_unavail
             page.locator("#usageScalingCard #scalingRefreshBtn").click()
             page.wait_for_selector('#usageScalingCard [data-scaling-unavailable="true"]', state="visible", timeout=10000)
@@ -677,20 +680,22 @@ class TestChartLightboxPlaywright(unittest.TestCase):
             page.keyboard.press("Escape")
             page.wait_for_selector("#chartLightboxModal.open", state="detached", timeout=5000)
 
-            # 5. Coordinate with wp-e3l.10: works when mounted inside #performanceView
+            # 5. Native #performanceView mount + auxiliary mountTo() both open the lightbox cleanly
+            self.assertTrue(
+                page.evaluate("() => Boolean(document.querySelector('#performanceView #usageScalingCard'))"),
+                f"[{theme}] expected #usageScalingCard natively inside #performanceView",
+            )
             page.evaluate(
                 """() => {
-                  let pv = document.getElementById('performanceView');
-                  if (!pv) {
-                    pv = document.createElement('section');
-                    pv.id = 'performanceView';
-                    const card = document.createElement('div');
+                  const pv = document.getElementById('performanceView');
+                  let card = document.getElementById('performanceScalingCard');
+                  if (!card) {
+                    card = document.createElement('div');
                     card.id = 'performanceScalingCard';
                     card.className = 'split-card scaling-charts-card';
-                    pv.appendChild(card);
-                    document.body.appendChild(pv);
+                    pv.querySelector('.usage-inner').appendChild(card);
                   }
-                  window.WolfeDenScalingCharts.mountTo(document.getElementById('performanceScalingCard'));
+                  window.WolfeDenScalingCharts.mountTo(card);
                 }"""
             )
             page.wait_for_selector('#performanceScalingCard [data-chart-expand="timeline"]', state="visible", timeout=10000)

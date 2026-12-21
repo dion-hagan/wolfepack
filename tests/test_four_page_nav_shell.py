@@ -149,12 +149,14 @@ const assert = require("assert");
 assert.deepStrictEqual(Array.from(shell.TOP_PAGES), ["threads", "inbox", "command", "settings"]);
 assert.deepStrictEqual(
   Array.from(shell.COMMAND_VIEW_IDS),
-  ["tasks", "schedules", "memory", "usage", "projects"]
+  ["tasks", "performance", "usage", "schedules", "memory", "projects"]
 );
 
 // normalizeViewName + resolvePageForView
 assert.strictEqual(shell.normalizeViewName("command", ""), "tasks");
 assert.strictEqual(shell.normalizeViewName("command", "memory"), "memory");
+assert.strictEqual(shell.normalizeViewName("command", "performance"), "performance");
+assert.strictEqual(shell.normalizeViewName("perf", "tasks"), "performance");
 assert.strictEqual(shell.normalizeViewName("cron", "tasks"), "schedules");
 assert.strictEqual(shell.normalizeViewName("beads", "usage"), "tasks");
 assert.strictEqual(shell.normalizeViewName("inbox", "usage"), "inbox");
@@ -165,6 +167,8 @@ assert.strictEqual(shell.resolvePageForView("inbox"), "inbox");
 assert.strictEqual(shell.resolvePageForView("command"), "command");
 assert.strictEqual(shell.resolvePageForView("tasks"), "command");
 assert.strictEqual(shell.resolvePageForView("bead-show"), "command");
+assert.strictEqual(shell.resolvePageForView("performance"), "command");
+assert.strictEqual(shell.resolvePageForView("perf"), "command");
 assert.strictEqual(shell.resolvePageForView("schedules"), "command");
 assert.strictEqual(shell.resolvePageForView("cron"), "command");
 assert.strictEqual(shell.resolvePageForView("memory"), "command");
@@ -178,6 +182,15 @@ assert.deepStrictEqual(shell.parseShellHashRoute("#bead=wp-dop.1"), {{
 }});
 assert.deepStrictEqual(shell.parseShellHashRoute("#tasks"), {{
   view: "tasks", page: "command", beadId: "", outputId: ""
+}});
+assert.deepStrictEqual(shell.parseShellHashRoute("#performance"), {{
+  view: "performance", page: "command", beadId: "", outputId: ""
+}});
+assert.deepStrictEqual(shell.parseShellHashRoute("#perf"), {{
+  view: "performance", page: "command", beadId: "", outputId: ""
+}});
+assert.deepStrictEqual(shell.parseShellHashRoute("#command/performance"), {{
+  view: "performance", page: "command", beadId: "", outputId: ""
 }});
 assert.deepStrictEqual(shell.parseShellHashRoute("#usage"), {{
   view: "usage", page: "command", beadId: "", outputId: ""
@@ -464,11 +477,21 @@ class TestFourPageNavShellPlaywright(_HermeticE2EServerMixin, unittest.TestCase)
                         self.assertFalse(page.locator("#inboxSidebarPane").is_visible())
                         self.assertFalse(page.locator("#settingsSidebarPane").is_visible())
 
+                        nav_order = page.evaluate(
+                            """() => Array.from(document.querySelectorAll('#commandSidebar [data-command-view]')).map(b => b.dataset.commandView)"""
+                        )
+                        self.assertEqual(
+                            nav_order,
+                            ["tasks", "performance", "usage", "schedules", "memory", "projects"],
+                            f"[{theme}] unexpected Command nav order: {nav_order}",
+                        )
+
                         subpages = [
                             ("tasks", "#tasksView", "Tasks"),
+                            ("performance", "#performanceView", "Performance"),
+                            ("usage", "#usageView", "Usage"),
                             ("schedules", "#schedulesView", "Cron"),
                             ("memory", "#memoryView", "Memory"),
-                            ("usage", "#usageView", "Usage"),
                             ("projects", "#projectsView", "Projects"),
                         ]
                         for view_id, view_sel, crumb_title in subpages:

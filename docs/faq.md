@@ -23,12 +23,12 @@
 ## 2. Speed, Local GPU & Performance
 
 ### "Why did my local RTX 5090 Pups suddenly crawl to a halt?"
-- **Quick fix:** Check how many local Basalt Pups are running simultaneously and drop your **Local Pup Cap** back to **4** in **Usage → Fleet Policy / What-If Playground**. Let overflow tasks spill to OpenRouter (`qwen4` / `deepseek` / `glm`).
+- **Quick fix:** Check how many local Basalt Pups are running simultaneously and drop your **Local Pup Cap** back to **4** in **Command → Performance → GPU / Basalt Concurrency & What-If Playground**. Let overflow tasks spill to OpenRouter (`qwen4` / `deepseek` / `glm`).
 - **Why this happens:** **Slot 2 KV Thrash** (see [Glossary: KV Thrash Risk](glossary.md#kv-thrash-risk-slot-2-kv-thrash--basalt_kv_thrash)). More than 4 concurrent Pups on a 32 GB GPU fight over the same KV-cache VRAM pool, evicting each other's context and forcing constant prompt re-reads across *all* workers.
 - **How to avoid it next time:** Keep `allow_unsafe_basalt_cap` **off** and configure a low-cost OpenRouter spillover chain (`qwen4 → deepseek → glm`, ~$0.03/task) for bursts above 4 parallel workers. If you need more than 4 concurrent local Pups at all, switch engine presets instead (next question).
 
 ### "When should I switch between Quality (Basalt) and Performance (vLLM), and why did a big task skip vLLM?"
-- **Quick fix:** Use the segmented **Quality (Basalt) | Performance (vLLM)** toggle in the **Tasks & Beads Cockpit** (or **Usage / Fleet Panel**). Stay on **Quality** for deep-context work; switch to **Performance** when you want raw concurrency.
+- **Quick fix:** Use the segmented **Quality (Basalt) | Performance (vLLM)** toggle in the **Tasks & Beads Cockpit** (or **Command → Performance → GPU / Basalt Concurrency**). Stay on **Quality** for deep-context work; switch to **Performance** when you want raw concurrency.
 - **Why this happens:** One 32 GB card, two mutually exclusive presets. **Quality (Basalt)** (`local-basalt`, `:8085`) gives you **256k** context at a **4-slot** safe cap with **2B+1R** recommended. **Performance (vLLM)** (`local-vllm`, `:8100`, container `packrun-vllm`) trades context for throughput: **64k** context, continuous batching (`--max-num-seqs 8`) and **5–6 concurrent Pups**. A task whose prompt + file context is estimated over the **48k context guardrail** is deliberately routed away from vLLM — it spills down `helium → qwen4 → deepseek → glm` (or advises switching back to Quality) instead of crashing into the 64k ceiling mid-run.
 - **How to avoid it next time:** Let the swap be graceful. The toggle **drains** active local Pups (`Draining → …`) before stopping Basalt, verifies ≥ 26 GiB free VRAM, starts vLLM and probes `:8100/v1/models` (`Swapping → …`), then **auto-rolls back** if the target engine fails to come up. For genuinely oversized briefs, narrow the file scope or switch back to Quality (256k) rather than nudging a task up to `47k`.
 
@@ -36,6 +36,11 @@
 - **Quick fix:** Click **Compact & Handoff to Fresh Thread** (or let **Auto-Rotate** trigger) once context crosses **50–60%**, or use `/clear` when reassigning an idle Beta to a new task.
 - **Why this happens:** Every turn sends the accumulated conversation through prefill, raising TTFT and diluting model attention. WolfeDen's sweet spot is **45–55% context**; auto-rotation rotates automatically after `2` compactions or `12` child runs.
 - **How to avoid it next time:** Keep Auto-Rotation enabled in Settings and use **Recall** (Memory tab / `/recall`) when you need facts from an older shift.
+
+### "Where do I see which agents are currently running vs. my spend and quotas?"
+- **Quick fix:** Open **Command → Performance** for the fleet: the **Live Agent Activity Tree** (`Running / Active / Idle / Blocked` pills with click-to-jump), the **Active Agent Threads** KPI, **GPU / Basalt Concurrency & Epic Pacing** (engine preset toggle + What-If Simulator), **Fleet Scaling & KV Thrash Telemetry**, and **Pack Performance & Health**. Open **Command → Usage** for the money: the Actual Claude API Overage hero, Live Provider Quotas, Spend/Weekly/Cache KPIs, Claude Cloud API Savings, the Daily Overage vs. Offload Savings trend, Token Offload Split, and the Model Spend table.
+- **Why this happens:** WolfeDen split the old combined Usage view into two focused pages. **Performance** answers "what is my fleet doing right now?" and **Usage** answers "what is it costing me?"—so live agent and GPU telemetry no longer bury spend numbers, and spend no longer buries telemetry. Command nav order is now **Tasks → Performance → Usage → Cron → Memory → Projects**.
+- **How to avoid it next time:** Start at **Performance** when work feels slow or stuck (activity tree, KV thrash charts, pack comparisons); start at **Usage** before touching budgets or thresholds (quotas, overage, savings, Model Spend table).
 
 ---
 
@@ -59,7 +64,7 @@
 - **How to avoid it next time:** Configure a priority chain in **Settings → 3. Packs & Failover** (e.g., `#1 Neon → #2 Claude → #3 Local Qwen4`) with automatic failover at `90–95%`.
 
 ### "How do Fleet Planner recommendations decide between Dispatch Now, Queue Until Quota Reset, and Local-Basalt Queue?"
-- **Quick fix:** Open **Usage → What-If Fleet Playground** to inspect the live quote pill and guardrails: **Dispatch Now** means quota and seats have headroom, **Queue Until Quota Reset** cites the active pack's real `days_to_reset`, and **Local-Basalt Queue** means local GPU slots are full and waiting for `$0` Basalt capacity.
+- **Quick fix:** Open **Command → Performance → What-If Fleet Playground** to inspect the live quote pill and guardrails: **Dispatch Now** means quota and seats have headroom, **Queue Until Quota Reset** cites the active pack's real `days_to_reset`, and **Local-Basalt Queue** means local GPU slots are full and waiting for `$0` Basalt capacity.
 - **Why this happens:** Fleet Planner forecasts directly from live pack burn telemetry (`%/day` vs `days_to_reset`), active seat counts, and the 2B/2R local-Basalt cap (including queueing large `epic`/`initiative` batches when quota headroom is tight) rather than a synthetic time-of-day discount.
 - **How to avoid it next time:** Trim concurrent Betas or route excess Builders through the `$0` local-Basalt queue whenever `Days to 100% < Days to Reset`.
 

@@ -10198,6 +10198,335 @@ body.light .mode-toggle-models {
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
 }
+.kpi-grid.kpi-grid-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.perf-head-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+/* Live Agent Activity Tree on #performanceView (wp-e3l.10) */
+.perf-activity-card {
+  gap: 12px;
+}
+.pat-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 13px 15px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+.pat-hero.is-quiet {
+  border-color: var(--ctx-ok-border);
+  background: var(--ctx-ok-bg);
+}
+.pat-hero.is-live {
+  border-color: var(--ctx-ok-border);
+  background: var(--surface-2);
+}
+.pat-hero[data-activity-state="blocked"] {
+  border-color: var(--ctx-warn-border);
+  background: var(--ctx-warn-bg);
+}
+.pat-hero-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 260px;
+}
+.pat-hero-headline {
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--text);
+  line-height: 1.3;
+}
+.pat-hero.is-quiet .pat-hero-headline {
+  color: var(--ctx-ok-fg);
+}
+.pat-hero[data-activity-state="blocked"] .pat-hero-headline {
+  color: var(--ctx-warn-fg);
+}
+.pat-hero-subtext {
+  font-size: 12px;
+  color: var(--muted);
+}
+.pat-filters {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.pat-filter-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.pat-filter-pill:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+  background: var(--hover);
+}
+.pat-filter-pill.is-active {
+  color: var(--text);
+  border-color: var(--claude);
+  background: var(--elevated);
+}
+.pat-filter-pill[data-activity-status="running"].is-active {
+  color: var(--ctx-ok-fg);
+  border-color: var(--ctx-ok-border);
+  background: var(--ctx-ok-bg);
+}
+.pat-filter-pill[data-activity-status="blocked"].is-active {
+  color: var(--ctx-danger-fg);
+  border-color: var(--ctx-danger-border);
+  background: var(--ctx-danger-bg);
+}
+.pat-pill-count {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text);
+}
+.pat-tree {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.pat-group {
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: var(--bg);
+  overflow: hidden;
+}
+.pat-group-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text);
+}
+.pat-group-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pat-group-crown {
+  font-size: 12.5px;
+  flex-shrink: 0;
+}
+.pat-group-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--claude);
+  flex-shrink: 0;
+}
+.pat-group-counts {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--muted);
+  font-weight: 600;
+}
+.pat-branch {
+  list-style: none;
+  margin: 0;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.pat-children {
+  margin-left: 18px;
+  padding: 2px 0 2px 10px;
+  border-left: 1.5px solid var(--border);
+}
+.pat-children > .pat-branch {
+  padding: 2px 0 2px 2px;
+}
+.pat-node {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.pat-agent-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+.pat-agent-row:hover {
+  background: var(--hover);
+  border-color: var(--border-strong);
+}
+.pat-agent-row.is-context-only {
+  opacity: 0.78;
+}
+.pat-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--muted);
+}
+.pat-status-dot.status-running { background: var(--ctx-ok-fg); }
+.pat-status-dot.status-active { background: var(--deepseek); }
+.pat-status-dot.status-blocked { background: var(--ctx-danger-fg); }
+.pat-status-dot.status-idle { background: var(--dim); }
+.pat-role-badge {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  flex-shrink: 0;
+}
+.pat-role-badge.role-den_lead { color: var(--claude); border-color: var(--border-strong); }
+.pat-role-badge.role-alpha { color: var(--claude); }
+.pat-role-badge.role-beta { color: var(--antigravity); }
+.pat-role-badge.role-reviewer { color: var(--qwen); }
+.pat-role-badge.role-pup { color: var(--deepseek); }
+.pat-agent-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 340px;
+}
+.pat-agent-model {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+.pat-agent-preview {
+  font-size: 11.5px;
+  color: var(--muted);
+  min-width: 0;
+  flex: 1 1 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pat-row-right {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.pat-status-pill {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--muted);
+}
+.pat-status-pill.status-running {
+  color: var(--ctx-ok-fg);
+  background: var(--ctx-ok-bg);
+  border-color: var(--ctx-ok-border);
+}
+.pat-status-pill.status-active {
+  color: var(--text);
+  background: var(--elevated);
+  border-color: var(--border-strong);
+}
+.pat-status-pill.status-blocked {
+  color: var(--ctx-danger-fg);
+  background: var(--ctx-danger-bg);
+  border-color: var(--ctx-danger-border);
+}
+.pat-status-pill.status-idle {
+  color: var(--muted);
+  background: var(--surface-2);
+  border-color: var(--border);
+}
+.pat-agent-age {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+.pat-open-cue {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--claude);
+}
+.pat-empty {
+  padding: 16px 14px;
+  border-radius: 10px;
+  border: 1px dashed var(--border);
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 12.5px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.pat-empty-msg {
+  color: var(--muted);
+}
+.pat-reset-filter-btn {
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.pat-reset-filter-btn:hover { background: var(--hover); }
+@media (max-width: 680px) {
+  .pat-agent-row { gap: 6px; }
+  .pat-row-right { width: 100%; justify-content: flex-end; }
+  .pat-children { margin-left: 10px; padding-left: 8px; }
+}
 .kpi-card {
   background: var(--surface);
   border: 1px solid var(--border);
@@ -11336,7 +11665,8 @@ body.light .pack-plan-cost { color: #1f4f9e; }
 .approval-status.err { color: var(--danger); }
 
 @media (max-width: 900px) {
-  .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .kpi-grid,
+  .kpi-grid.kpi-grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 820px) {
   .app,
@@ -20618,7 +20948,7 @@ body.light .tr-kpi-pill {
     <div class="sidebar-pane command-sidebar-pane" id="commandSidebarPane" data-sidebar-page="command" hidden>
       <div class="command-sidebar-header">
         <h2 class="sidebar-pane-title">Command</h2>
-        <p class="sidebar-pane-sub">Tasks, watchers, memory, spend &amp; projects</p>
+        <p class="sidebar-pane-sub">Tasks, performance, spend, watchers, memory &amp; projects</p>
       </div>
       <nav class="command-nav" id="commandSidebar" aria-label="Command sections">
         <button class="command-nav-item active" type="button" data-view="tasks" data-command-view="tasks" aria-current="page">
@@ -20630,6 +20960,25 @@ body.light .tr-kpi-pill {
             <span class="command-nav-sub">Beads cockpit &amp; Kanban</span>
           </span>
           <span class="count-pill" id="tasksCountPill" style="display:none">0</span>
+        </button>
+        <button class="command-nav-item" type="button" data-view="performance" data-command-view="performance">
+          <span class="command-nav-icon" aria-hidden="true">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="1.5 9.5 4.5 9.5 6.5 4 9.5 12 11.5 7.5 14.5 7.5"/></svg>
+          </span>
+          <span class="command-nav-copy">
+            <span class="command-nav-label">Performance</span>
+            <span class="command-nav-sub">Live activity &amp; GPU scaling</span>
+          </span>
+          <span class="count-pill" id="perfActiveCountPill" style="display:none">0</span>
+        </button>
+        <button class="command-nav-item" type="button" data-view="usage" data-command-view="usage">
+          <span class="command-nav-icon" aria-hidden="true">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="2 12 5.5 8 8.5 10 14 4"/><line x1="2" y1="13.8" x2="14" y2="13.8"/></svg>
+          </span>
+          <span class="command-nav-copy">
+            <span class="command-nav-label">Usage</span>
+            <span class="command-nav-sub">Spend, quotas &amp; savings</span>
+          </span>
         </button>
         <button class="command-nav-item" type="button" data-view="schedules" data-command-view="schedules">
           <span class="command-nav-icon" aria-hidden="true">
@@ -20650,15 +20999,6 @@ body.light .tr-kpi-pill {
             <span class="command-nav-sub">Rules &amp; skill curator</span>
           </span>
           <span class="count-pill" id="memoryProposalsPill" style="display:none">0</span>
-        </button>
-        <button class="command-nav-item" type="button" data-view="usage" data-command-view="usage">
-          <span class="command-nav-icon" aria-hidden="true">
-            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="2 12 5.5 8 8.5 10 14 4"/><line x1="2" y1="13.8" x2="14" y2="13.8"/></svg>
-          </span>
-          <span class="command-nav-copy">
-            <span class="command-nav-label">Usage</span>
-            <span class="command-nav-sub">Spend &amp; fleet planner</span>
-          </span>
         </button>
         <button class="command-nav-item" type="button" data-view="projects" data-command-view="projects">
           <span class="command-nav-icon" aria-hidden="true">
@@ -21405,165 +21745,70 @@ body.light .tr-kpi-pill {
       </div>
     </section>
 
-    <section class="usage-view" id="usageView">
+    <section class="usage-view performance-view" id="performanceView">
       <div class="usage-inner">
-        <nav class="command-breadcrumb" data-command-breadcrumb="usage" aria-label="Breadcrumb">
+        <nav class="command-breadcrumb" data-command-breadcrumb="performance" aria-label="Breadcrumb">
           <span class="command-breadcrumb-trail">
             <span class="command-breadcrumb-root">Command</span>
             <span class="command-breadcrumb-sep" aria-hidden="true">/</span>
-            <span class="command-breadcrumb-current">Usage</span>
+            <span class="command-breadcrumb-current">Performance</span>
           </span>
           <span class="command-breadcrumb-actions">
             <button class="command-crumb-btn" type="button" data-command-back="threads">&#8592; Threads</button>
             <button class="command-crumb-btn" type="button" data-command-back="settings">Settings</button>
           </span>
         </nav>
-        <div class="usage-head">
+        <div class="usage-head perf-head">
           <div>
-            <h1>Pack Usage &amp; Spend</h1>
-            <p>At-a-glance cost, cache efficiency, and active agent load across every model.</p>
+            <h1>Pack Performance &amp; Live Activity</h1>
+            <p>Live agent hierarchy, local GPU engine scaling, KV thrash telemetry, and pack throughput.</p>
           </div>
-          <div class="win-pills" id="winPills">
-            <button class="win-btn" data-win="24h">24h</button>
-            <button class="win-btn active" data-win="7d">7d</button>
-            <button class="win-btn" data-win="30d">30d</button>
-            <button class="win-btn" data-win="all">All</button>
+          <div class="perf-head-controls">
+            <div class="win-pills" id="perfWinPills">
+              <button class="win-btn" data-win="24h" type="button">24h</button>
+              <button class="win-btn active" data-win="7d" type="button">7d</button>
+              <button class="win-btn" data-win="30d" type="button">30d</button>
+              <button class="win-btn" data-win="all" type="button">All</button>
+            </div>
+            <button class="btn-ghost" id="perfRefreshBtn" type="button" style="font-size:12px;padding:5px 11px">Refresh</button>
           </div>
         </div>
 
-        <div class="usage-loading-skeleton" id="usageLoadingSkeleton" aria-busy="true" aria-live="polite">
-          <div class="usage-skel-banner">
-            <span id="usageLoadingSkeletonLabel">Scanning usage metrics &amp; live provider quotas&hellip;</span>
-            <span class="mono" style="font-size:11px;color:var(--muted)">SWR cache warming</span>
+        <div class="split-card perf-activity-card" id="perfActivityTreeCard">
+          <div class="split-head">
+            <span><strong>Live Agent Activity Tree</strong> (Den Lead / Project &rarr; Lead Alpha &rarr; Betas &rarr; Pups &amp; Reviewers)</span>
+            <span class="mono" id="perfActivityUpdatedAt" style="font-size:11px;color:var(--muted)">Live</span>
           </div>
-          <div class="usage-skel-grid" aria-hidden="true">
-            <div class="usage-skel-card">
-              <div class="usage-skel-bar short"></div>
-              <div class="usage-skel-bar lg"></div>
-              <div class="usage-skel-bar sm"></div>
-            </div>
-            <div class="usage-skel-card">
-              <div class="usage-skel-bar short"></div>
-              <div class="usage-skel-bar lg"></div>
-              <div class="usage-skel-bar sm"></div>
-            </div>
-            <div class="usage-skel-card">
-              <div class="usage-skel-bar short"></div>
-              <div class="usage-skel-bar lg"></div>
-              <div class="usage-skel-bar sm"></div>
-            </div>
-            <div class="usage-skel-card">
-              <div class="usage-skel-bar short"></div>
-              <div class="usage-skel-bar lg"></div>
-              <div class="usage-skel-bar sm"></div>
+          <div id="perfActivityTreeBody">
+            <div class="pat-hero is-quiet" id="perfActivityHero" data-activity-state="quiet">
+              <div class="pat-hero-text">
+                <div class="pat-hero-headline">All quiet &mdash; 0 agents running</div>
+                <div class="pat-hero-subtext">Scanning live agent hierarchy&hellip;</div>
+              </div>
             </div>
           </div>
         </div>
 
-        <div class="overage-hero winning" id="overageHeroCard">
-          <div class="overage-hero-top">
-            <div>
-              <div class="overage-title" id="overageHeroTitle">$0.00 Actual Claude API Overage</div>
-              <div class="overage-stats" id="overageHeroSub">Target: keep real Claude API extra-usage at $0.00 by offloading to OpenRouter &amp; local GPUs.</div>
-            </div>
-            <button class="btn-ghost" id="openOverageModalBtn" type="button" style="font-size:12px;padding:5px 11px">+ Log API Overage</button>
-          </div>
-          <div class="overage-stats" id="overageHeroPills"></div>
-          <div class="overage-log-row" id="overageEntriesRow" style="display:none"></div>
-        </div>
-
-        <div class="split-card provider-quota-card" id="providerQuotaCard">
-          <div class="pq-card-head">
-            <div>
-              <div class="pq-card-head-title">Live Provider Quotas</div>
-              <div class="pq-card-head-sub">Claude Code, Antigravity / Gemini &amp; Codex / GPT usage windows straight from each provider&rsquo;s live source &mdash; never estimated.</div>
-            </div>
-            <button class="btn-ghost" id="usageRefreshQuotaBtn" type="button" style="font-size:12px;padding:5px 11px">Refresh Quotas</button>
-          </div>
-          <div class="pq-other-device-banner" id="usageOtherDeviceBanner" style="display:none"></div>
-          <div class="provider-quota-grid" id="usageProviderQuotaGrid"></div>
-        </div>
-
-        <div class="kpi-grid">
-          <div class="kpi-card">
-            <div class="kpi-label">API Spend (packrun / CCR)</div>
-            <div class="kpi-val ember" id="kpiTotalCost">$0.00</div>
-            <div class="kpi-sub" id="kpiCostSub">packrun $0.00 · Claude sub equiv $0.00</div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-label">Projected Weekly Spend</div>
-            <div class="kpi-val" id="kpiWeekly">$0.00</div>
-            <div class="kpi-sub" id="kpiWeeklySub">packrun ~$0.00/wk</div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-label">Prompt Cache Hit Rate</div>
-            <div class="kpi-val sage" id="kpiCache">0%</div>
-            <div class="kpi-sub" id="kpiCacheSub">0 cache-read tokens</div>
-          </div>
+        <div class="kpi-grid perf-kpi-grid" id="perfKpiGrid">
           <div class="kpi-card">
             <div class="kpi-label">Active Agent Threads</div>
             <div class="kpi-val" id="kpiActive">0</div>
             <div class="kpi-sub" id="kpiActiveSub">0 total in window</div>
           </div>
-        </div>
-
-        <div class="split-card savings-card" id="savingsCard">
-          <div class="savings-head">
-            <span id="savingsCardTitle"><strong>Claude Cloud API Savings</strong> (packrun OpenRouter + Local vs. Anthropic API)</span>
-            <span class="savings-badge" id="savHeadline">—</span>
+          <div class="kpi-card">
+            <div class="kpi-label">Running Now</div>
+            <div class="kpi-val sage" id="perfKpiRunning">0</div>
+            <div class="kpi-sub" id="perfKpiRunningSub">All quiet</div>
           </div>
-          <div class="bar-list">
-            <div class="bar-row">
-              <div class="bar-label-row">
-                <span>Actual packrun spend</span>
-                <span class="mono" id="barActualVal">$0.00</span>
-              </div>
-              <div class="bar-track"><div class="bar-fill bar-actual" id="barActualFill" style="width:0%"></div></div>
-            </div>
-            <div class="bar-row">
-              <div class="bar-label-row">
-                <span id="barTierLabel">Tier-matched Claude API (GLM-5.4 &rarr; Opus 5.5, Flash/Qwen &rarr; Sonnet 5.5)</span>
-                <span class="mono" id="barTierVal">$0.00</span>
-              </div>
-              <div class="bar-track"><div class="bar-fill bar-tier" id="barTierFill" style="width:0%"></div></div>
-            </div>
-            <div class="bar-row">
-              <div class="bar-label-row">
-                <span id="barOpusLabel">All-Opus 5.5 Cloud API baseline</span>
-                <span class="mono" id="barOpusVal">$0.00</span>
-              </div>
-              <div class="bar-track"><div class="bar-fill bar-opus" id="barOpusFill" style="width:0%"></div></div>
-            </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Blocked / Waiting</div>
+            <div class="kpi-val ember" id="perfKpiBlocked">0</div>
+            <div class="kpi-sub" id="perfKpiBlockedSub">No blockers</div>
           </div>
-          <div class="savings-chips" id="savModelChips"></div>
-          <div class="savings-meta">
-            <span id="savQuotaText">Claude Ultra quota offloaded: —</span>
-            <span class="mono" id="savWeeklyText">Projected weekly savings: —</span>
-          </div>
-        </div>
-
-        <div class="split-card" id="dailyTrendCard">
-          <div class="split-head">
-            <span><strong>Daily Overage vs. Offload Savings Trend</strong> (<span id="trendDaysLabel">7d</span>)</span>
-            <span class="trend-head-right">
-              <span class="mono" style="font-size:11px;color:var(--muted)">
-                <span style="color:var(--ok)">&#9632; Saved</span> &nbsp;
-                <span style="color:var(--danger)" id="trendOverageLegend">&#9632; Actual Claude API Overage</span>
-              </span>
-              <button type="button" class="chart-expand-btn" id="dailyTrendExpandBtn" data-chart-expand="daily_trend" aria-label="Expand Daily Overage vs Offload Savings Trend" title="Expand chart (⤢)"><span class="chart-expand-glyph" aria-hidden="true">&#10530;</span><span>Expand</span></button>
-            </span>
-          </div>
-          <div class="trend-chart chart-frame-expandable" id="dailyTrendChart" title="Click to expand Daily Overage vs Offload Savings Trend"></div>
-        </div>
-
-        <div class="split-card">
-          <div class="split-head">
-            <span id="splitCardTitle"><strong>Token Offload Split</strong> (packrun OpenRouter + Local vs. Claude)</span>
-            <span class="mono" id="splitPctLabel">0% offloaded</span>
-          </div>
-          <div class="split-bar">
-            <div class="split-packrun" id="splitPackrun" style="width:0%"></div>
-            <div class="split-claude" id="splitClaude" style="width:0%"></div>
+          <div class="kpi-card">
+            <div class="kpi-label">Local GPU Slots</div>
+            <div class="kpi-val" id="perfKpiGpuSlots">&mdash;</div>
+            <div class="kpi-sub" id="perfKpiGpuSlotsSub">Checking local engine&hellip;</div>
           </div>
         </div>
 
@@ -21628,6 +21873,165 @@ body.light .tr-kpi-pill {
               </thead>
               <tbody id="packAnalyticsBody"></tbody>
             </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="usage-view" id="usageView">
+      <div class="usage-inner">
+        <nav class="command-breadcrumb" data-command-breadcrumb="usage" aria-label="Breadcrumb">
+          <span class="command-breadcrumb-trail">
+            <span class="command-breadcrumb-root">Command</span>
+            <span class="command-breadcrumb-sep" aria-hidden="true">/</span>
+            <span class="command-breadcrumb-current">Usage</span>
+          </span>
+          <span class="command-breadcrumb-actions">
+            <button class="command-crumb-btn" type="button" data-command-back="threads">&#8592; Threads</button>
+            <button class="command-crumb-btn" type="button" data-command-back="settings">Settings</button>
+          </span>
+        </nav>
+        <div class="usage-head">
+          <div>
+            <h1>Pack Usage &amp; Spend</h1>
+            <p>At-a-glance spend, live provider quotas, cache efficiency, and cloud savings across every model.</p>
+          </div>
+          <div class="win-pills" id="winPills">
+            <button class="win-btn" data-win="24h">24h</button>
+            <button class="win-btn active" data-win="7d">7d</button>
+            <button class="win-btn" data-win="30d">30d</button>
+            <button class="win-btn" data-win="all">All</button>
+          </div>
+        </div>
+
+        <div class="usage-loading-skeleton" id="usageLoadingSkeleton" aria-busy="true" aria-live="polite">
+          <div class="usage-skel-banner">
+            <span id="usageLoadingSkeletonLabel">Scanning usage metrics &amp; live provider quotas&hellip;</span>
+            <span class="mono" style="font-size:11px;color:var(--muted)">SWR cache warming</span>
+          </div>
+          <div class="usage-skel-grid" aria-hidden="true">
+            <div class="usage-skel-card">
+              <div class="usage-skel-bar short"></div>
+              <div class="usage-skel-bar lg"></div>
+              <div class="usage-skel-bar sm"></div>
+            </div>
+            <div class="usage-skel-card">
+              <div class="usage-skel-bar short"></div>
+              <div class="usage-skel-bar lg"></div>
+              <div class="usage-skel-bar sm"></div>
+            </div>
+            <div class="usage-skel-card">
+              <div class="usage-skel-bar short"></div>
+              <div class="usage-skel-bar lg"></div>
+              <div class="usage-skel-bar sm"></div>
+            </div>
+            <div class="usage-skel-card">
+              <div class="usage-skel-bar short"></div>
+              <div class="usage-skel-bar lg"></div>
+              <div class="usage-skel-bar sm"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="overage-hero winning" id="overageHeroCard">
+          <div class="overage-hero-top">
+            <div>
+              <div class="overage-title" id="overageHeroTitle">$0.00 Actual Claude API Overage</div>
+              <div class="overage-stats" id="overageHeroSub">Target: keep real Claude API extra-usage at $0.00 by offloading to OpenRouter &amp; local GPUs.</div>
+            </div>
+            <button class="btn-ghost" id="openOverageModalBtn" type="button" style="font-size:12px;padding:5px 11px">+ Log API Overage</button>
+          </div>
+          <div class="overage-stats" id="overageHeroPills"></div>
+          <div class="overage-log-row" id="overageEntriesRow" style="display:none"></div>
+        </div>
+
+        <div class="split-card provider-quota-card" id="providerQuotaCard">
+          <div class="pq-card-head">
+            <div>
+              <div class="pq-card-head-title">Live Provider Quotas</div>
+              <div class="pq-card-head-sub">Claude Code, Antigravity / Gemini &amp; Codex / GPT usage windows straight from each provider&rsquo;s live source &mdash; never estimated.</div>
+            </div>
+            <button class="btn-ghost" id="usageRefreshQuotaBtn" type="button" style="font-size:12px;padding:5px 11px">Refresh Quotas</button>
+          </div>
+          <div class="pq-other-device-banner" id="usageOtherDeviceBanner" style="display:none"></div>
+          <div class="provider-quota-grid" id="usageProviderQuotaGrid"></div>
+        </div>
+
+        <div class="kpi-grid kpi-grid-3">
+          <div class="kpi-card">
+            <div class="kpi-label">API Spend (packrun / CCR)</div>
+            <div class="kpi-val ember" id="kpiTotalCost">$0.00</div>
+            <div class="kpi-sub" id="kpiCostSub">packrun $0.00 · Claude sub equiv $0.00</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Projected Weekly Spend</div>
+            <div class="kpi-val" id="kpiWeekly">$0.00</div>
+            <div class="kpi-sub" id="kpiWeeklySub">packrun ~$0.00/wk</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Prompt Cache Hit Rate</div>
+            <div class="kpi-val sage" id="kpiCache">0%</div>
+            <div class="kpi-sub" id="kpiCacheSub">0 cache-read tokens</div>
+          </div>
+        </div>
+
+        <div class="split-card savings-card" id="savingsCard">
+          <div class="savings-head">
+            <span id="savingsCardTitle"><strong>Claude Cloud API Savings</strong> (packrun OpenRouter + Local vs. Anthropic API)</span>
+            <span class="savings-badge" id="savHeadline">—</span>
+          </div>
+          <div class="bar-list">
+            <div class="bar-row">
+              <div class="bar-label-row">
+                <span>Actual packrun spend</span>
+                <span class="mono" id="barActualVal">$0.00</span>
+              </div>
+              <div class="bar-track"><div class="bar-fill bar-actual" id="barActualFill" style="width:0%"></div></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar-label-row">
+                <span id="barTierLabel">Tier-matched Claude API (GLM-5.4 &rarr; Opus 5.5, Flash/Qwen &rarr; Sonnet 5.5)</span>
+                <span class="mono" id="barTierVal">$0.00</span>
+              </div>
+              <div class="bar-track"><div class="bar-fill bar-tier" id="barTierFill" style="width:0%"></div></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar-label-row">
+                <span id="barOpusLabel">All-Opus 5.5 Cloud API baseline</span>
+                <span class="mono" id="barOpusVal">$0.00</span>
+              </div>
+              <div class="bar-track"><div class="bar-fill bar-opus" id="barOpusFill" style="width:0%"></div></div>
+            </div>
+          </div>
+          <div class="savings-chips" id="savModelChips"></div>
+          <div class="savings-meta">
+            <span id="savQuotaText">Claude Ultra quota offloaded: —</span>
+            <span class="mono" id="savWeeklyText">Projected weekly savings: —</span>
+          </div>
+        </div>
+
+        <div class="split-card" id="dailyTrendCard">
+          <div class="split-head">
+            <span><strong>Daily Overage vs. Offload Savings Trend</strong> (<span id="trendDaysLabel">7d</span>)</span>
+            <span class="trend-head-right">
+              <span class="mono" style="font-size:11px;color:var(--muted)">
+                <span style="color:var(--ok)">&#9632; Saved</span> &nbsp;
+                <span style="color:var(--danger)" id="trendOverageLegend">&#9632; Actual Claude API Overage</span>
+              </span>
+              <button type="button" class="chart-expand-btn" id="dailyTrendExpandBtn" data-chart-expand="daily_trend" aria-label="Expand Daily Overage vs Offload Savings Trend" title="Expand chart (⤢)"><span class="chart-expand-glyph" aria-hidden="true">&#10530;</span><span>Expand</span></button>
+            </span>
+          </div>
+          <div class="trend-chart chart-frame-expandable" id="dailyTrendChart" title="Click to expand Daily Overage vs Offload Savings Trend"></div>
+        </div>
+
+        <div class="split-card">
+          <div class="split-head">
+            <span id="splitCardTitle"><strong>Token Offload Split</strong> (packrun OpenRouter + Local vs. Claude)</span>
+            <span class="mono" id="splitPctLabel">0% offloaded</span>
+          </div>
+          <div class="split-bar">
+            <div class="split-packrun" id="splitPackrun" style="width:0%"></div>
+            <div class="split-claude" id="splitClaude" style="width:0%"></div>
           </div>
         </div>
 
@@ -24016,6 +24420,7 @@ body.light .tr-kpi-pill {
 <script src="/js/chart-lightbox.js"></script>
 <script src="/js/scaling-charts.js"></script>
 <script src="/js/four-page-shell.js"></script>
+<script src="/js/performance-activity-tree.js"></script>
 <script src="/js/visual-inbox.js"></script>
 <script src="/js/beads-timeline.js"></script>
 <script src="/js/beads-initiatives-bar.js"></script>
@@ -24913,6 +25318,19 @@ body.light .tr-kpi-pill {
     chatChromePill: document.getElementById("chatChromePill"),
     chatChromeShowBtn: document.getElementById("chatChromeShowBtn"),
     chatChromeComposeBtn: document.getElementById("chatChromeComposeBtn"),
+    performanceView: document.getElementById("performanceView"),
+    perfActiveCountPill: document.getElementById("perfActiveCountPill"),
+    perfWinPills: document.getElementById("perfWinPills"),
+    perfRefreshBtn: document.getElementById("perfRefreshBtn"),
+    perfActivityTreeCard: document.getElementById("perfActivityTreeCard"),
+    perfActivityTreeBody: document.getElementById("perfActivityTreeBody"),
+    perfActivityUpdatedAt: document.getElementById("perfActivityUpdatedAt"),
+    perfKpiRunning: document.getElementById("perfKpiRunning"),
+    perfKpiRunningSub: document.getElementById("perfKpiRunningSub"),
+    perfKpiBlocked: document.getElementById("perfKpiBlocked"),
+    perfKpiBlockedSub: document.getElementById("perfKpiBlockedSub"),
+    perfKpiGpuSlots: document.getElementById("perfKpiGpuSlots"),
+    perfKpiGpuSlotsSub: document.getElementById("perfKpiGpuSlotsSub"),
     usageView: document.getElementById("usageView"),
     tasksView: document.getElementById("tasksView"),
     beadShowView: document.getElementById("beadShowView"),
@@ -36211,9 +36629,9 @@ body.light .tr-kpi-pill {
       : (rawView === "command" ? (state.lastCommandView || "tasks") : (rawView === "cron" ? "schedules" : rawView));
     const activePage = shellApi
       ? shellApi.resolvePageForView(resolvedView)
-      : (resolvedView === "inbox" ? "inbox" : (resolvedView === "settings" ? "settings" : (["tasks", "bead-show", "schedules", "memory", "usage", "projects"].indexOf(resolvedView) >= 0 ? "command" : "threads")));
+      : (resolvedView === "inbox" ? "inbox" : (resolvedView === "settings" ? "settings" : (["tasks", "bead-show", "performance", "usage", "schedules", "memory", "projects"].indexOf(resolvedView) >= 0 ? "command" : "threads")));
 
-    if (shellApi ? shellApi.isValidCommandView(resolvedView) : ["tasks", "schedules", "memory", "usage", "projects"].indexOf(resolvedView) >= 0) {
+    if (shellApi ? shellApi.isValidCommandView(resolvedView) : ["tasks", "performance", "usage", "schedules", "memory", "projects"].indexOf(resolvedView) >= 0) {
       state.lastCommandView = resolvedView;
     }
 
@@ -36248,15 +36666,17 @@ body.light .tr-kpi-pill {
     }
     const isInbox = resolvedView === "inbox";
     const isTasks = resolvedView === "tasks";
+    const isPerformance = resolvedView === "performance";
     const isProjects = resolvedView === "projects";
     const isUsage = resolvedView === "usage";
     const isSettings = resolvedView === "settings";
     const isSchedules = resolvedView === "schedules";
     const isMemory = resolvedView === "memory";
     const isBeadShow = resolvedView === "bead-show";
-    const isThreads = !isInbox && !isTasks && !isProjects && !isUsage && !isSettings && !isSchedules && !isMemory && !isBeadShow;
+    const isThreads = !isInbox && !isTasks && !isPerformance && !isProjects && !isUsage && !isSettings && !isSchedules && !isMemory && !isBeadShow;
     if (el.inboxView) el.inboxView.classList.toggle("open", isInbox);
     el.tasksView.classList.toggle("open", isTasks);
+    if (el.performanceView) el.performanceView.classList.toggle("open", isPerformance);
     if (el.beadShowView) el.beadShowView.classList.toggle("open", isBeadShow);
     if (el.projectsView) el.projectsView.classList.toggle("open", isProjects);
     if (el.schedulesView) el.schedulesView.classList.toggle("open", isSchedules);
@@ -36284,6 +36704,9 @@ body.light .tr-kpi-pill {
       fetchTasks();
       if (window._onTasksViewOpened) window._onTasksViewOpened();
       if (window._loadEngineModeStatus) window._loadEngineModeStatus({ probe: true });
+    } else if (isPerformance) {
+      fetchConfig();
+      fetchPerformance();
     } else if (isProjects) {
       fetchProjects();
     } else if (isSchedules) {
@@ -36296,7 +36719,6 @@ body.light .tr-kpi-pill {
     } else if (isUsage) {
       fetchConfig();
       fetchUsage();
-      if (window._loadEngineModeStatus) window._loadEngineModeStatus({ probe: true });
     } else if (isSettings) {
       syncSettingsView();
       updateSettingsNavScrollSpy();
@@ -37748,6 +38170,9 @@ body.light .tr-kpi-pill {
   function renderSidebar() {
     updateHearth();
     updateWindowTitle();
+    if (typeof syncPerformanceActivityTree === "function") {
+      try { syncPerformanceActivityTree(); } catch (_) {}
+    }
     const openProjCount = (state.projects || []).filter(function (p) { return p.status === "active" || p.status === "paused"; }).length;
     if (el.projectsCountPill) {
       el.projectsCountPill.style.display = openProjCount > 0 ? "inline-block" : "none";
@@ -46763,7 +47188,7 @@ body.light .tr-kpi-pill {
   }
 
   function syncPackWindowPills(win) {
-    for (const group of [el.winPills, el.packAnalyticsWinPills]) {
+    for (const group of [el.winPills, el.perfWinPills, el.packAnalyticsWinPills]) {
       if (!group) continue;
       for (const b of group.querySelectorAll(".win-btn")) {
         b.classList.toggle("active", (b.dataset.win || "7d") === win);
@@ -46908,6 +47333,89 @@ body.light .tr-kpi-pill {
     setUsageColdSkeleton: setUsageColdSkeleton,
   };
 
+  function syncPerformanceActivityTree(forceRender) {
+    const api = window.WolfeDenActivityTree || null;
+    if (!api) return null;
+    const allById = new Map();
+    for (const s of (state.sessions || [])) {
+      if (s && s.id) allById.set(s.id, s);
+    }
+    const tree = api.buildActivityTree(
+      state.sessions || [],
+      state.projects || [],
+      state.denLead || null,
+      {
+        isArchivedFn: isThreadArchived,
+        displayTitleFn: displayTitleFor,
+        modelLabelFn: displayModelLabel,
+        projectIdForFn: function (s) { return effectiveProjectIdFor(s, allById); },
+      }
+    );
+    const counts = (tree && tree.counts) ? tree.counts : { all: 0, running: 0, active: 0, idle: 0, blocked: 0 };
+    if (el.perfActiveCountPill) {
+      const liveBadge = counts.running > 0 ? counts.running : 0;
+      el.perfActiveCountPill.style.display = liveBadge > 0 ? "inline-block" : "none";
+      el.perfActiveCountPill.textContent = String(liveBadge);
+    }
+    if (el.perfKpiRunning) {
+      el.perfKpiRunning.textContent = String(counts.running || 0);
+    }
+    if (el.perfKpiRunningSub) {
+      el.perfKpiRunningSub.textContent = counts.running > 0
+        ? (counts.active + " active · " + counts.idle + " idle")
+        : "All quiet · " + counts.all + " resting";
+    }
+    if (el.perfKpiBlocked) {
+      el.perfKpiBlocked.textContent = String(counts.blocked || 0);
+    }
+    if (el.perfKpiBlockedSub) {
+      el.perfKpiBlockedSub.textContent = counts.blocked > 0
+        ? "Needs attention or approval"
+        : "No blockers";
+    }
+    if (!state.usageHasLoaded && el.kpiActive && el.kpiActiveSub) {
+      const liveActive = (counts.running || 0) + (counts.active || 0);
+      el.kpiActive.textContent = String(liveActive);
+      el.kpiActiveSub.textContent = counts.all + " live non-archived threads";
+    }
+    if ((forceRender || state.view === "performance") && el.perfActivityTreeBody) {
+      const activeFilter = state.perfActivityFilter || "all";
+      el.perfActivityTreeBody.innerHTML = api.renderActivityTreeHtml(tree, {
+        filter: activeFilter,
+        esc: esc,
+      });
+      if (el.perfActivityUpdatedAt) {
+        const tsLabel = api.formatLocalTimestamp ? api.formatLocalTimestamp(Date.now()) : "";
+        el.perfActivityUpdatedAt.textContent = tsLabel ? ("Updated " + tsLabel) : "Live";
+      }
+    }
+    return tree;
+  }
+
+  async function fetchPerformance() {
+    const win = state.usageWindow || "7d";
+    syncPackWindowPills(win);
+    syncPerformanceActivityTree(true);
+    if (typeof fetchSessions === "function") fetchSessions({ silent: true });
+    fetchPackAnalytics();
+    if (window._fetchUsageFleetPanel) window._fetchUsageFleetPanel();
+    if (window.WolfeDenScalingCharts) window.WolfeDenScalingCharts.refresh(win);
+    if (window._loadEngineModeStatus) window._loadEngineModeStatus({ probe: true });
+    if (!state.usageHasLoaded) {
+      try {
+        const res = await uxApiFetchJson("/api/usage?window=" + encodeURIComponent(win), { cache: "no-store" });
+        if (res && res.ok && res.data && res.data.summary) {
+          const s = res.data.summary;
+          if (el.kpiActive) el.kpiActive.textContent = String(s.active_threads || 0);
+          if (el.kpiActiveSub) el.kpiActiveSub.textContent = (s.total_threads || 0) + " threads in " + win + " window";
+        }
+      } catch (_) {}
+    }
+  }
+
+  window._syncPerformanceActivityTree = syncPerformanceActivityTree;
+  window._fetchPerformance = fetchPerformance;
+
   async function fetchUsage() {
     const ticket = usageLoader.next();
     const usageWindowAtStart = state.usageWindow;
@@ -46918,9 +47426,6 @@ body.light .tr-kpi-pill {
       setUsageColdSkeleton(true, usageWindowAtStart);
     }
     try {
-      fetchPackAnalytics();
-      if (window._fetchUsageFleetPanel) window._fetchUsageFleetPanel();
-      if (window.WolfeDenScalingCharts) window.WolfeDenScalingCharts.refresh(usageWindowAtStart);
       const res = await uxApiFetchJson("/api/usage?window=" + encodeURIComponent(usageWindowAtStart), {
         cache: "no-store",
         signal: ticket.signal,
@@ -48463,13 +48968,46 @@ body.light .tr-kpi-pill {
     fetchUsage();
   });
 
+  if (el.perfWinPills) {
+    el.perfWinPills.addEventListener("click", function (ev) {
+      const btn = ev.target.closest(".win-btn");
+      if (!btn) return;
+      state.usageWindow = btn.dataset.win || "7d";
+      syncPackWindowPills(state.usageWindow);
+      fetchPerformance();
+    });
+  }
+
+  if (el.perfRefreshBtn) {
+    el.perfRefreshBtn.addEventListener("click", function () {
+      fetchPerformance();
+    });
+  }
+
+  if (el.perfActivityTreeCard) {
+    el.perfActivityTreeCard.addEventListener("click", function (ev) {
+      const filterBtn = ev.target.closest("[data-activity-filter]");
+      if (filterBtn) {
+        state.perfActivityFilter = filterBtn.getAttribute("data-activity-filter") || "all";
+        syncPerformanceActivityTree(true);
+        return;
+      }
+      const threadBtn = ev.target.closest("[data-activity-thread-id]");
+      if (threadBtn) {
+        const tid = threadBtn.getAttribute("data-activity-thread-id");
+        if (tid) selectSession(tid);
+      }
+    });
+  }
+
   if (el.packAnalyticsWinPills) {
     el.packAnalyticsWinPills.addEventListener("click", function (ev) {
       const btn = ev.target.closest(".win-btn");
       if (!btn) return;
       state.usageWindow = btn.dataset.win || "7d";
       syncPackWindowPills(state.usageWindow);
-      fetchUsage();
+      if (state.view === "performance") fetchPerformance();
+      else fetchUsage();
     });
   }
 
@@ -52488,11 +53026,12 @@ body.light .tr-kpi-pill {
       { group: "Actions", label: "Find in Current Thread (Workspace Search)", sub: "Ctrl+Shift+F", run: function () { if (state.activeId || state.activeCouncilId) { switchView("threads"); openDrawerSearch(true); } else if (window._openRecallModal) { window._openRecallModal(); } } },
       { group: "Actions", label: "Cross-Session Recall Search (FTS5)", sub: "Ctrl+Shift+F (outside thread)", run: function () { if (window._openRecallModal) window._openRecallModal(); } },
       { group: "Actions", label: "Switch to Visual Output Inbox", sub: "View", run: function () { switchView("inbox"); } },
-      { group: "Actions", label: "Switch to Projects", sub: "View", run: function () { switchView("projects"); } },
+      { group: "Actions", label: "Switch to Tasks Kanban", sub: "View", run: function () { switchView("tasks"); } },
+      { group: "Actions", label: "Switch to Performance & Live Agent Activity", sub: "View", run: function () { switchView("performance"); } },
+      { group: "Actions", label: "Switch to Usage & Savings", sub: "View", run: function () { switchView("usage"); } },
       { group: "Actions", label: "Switch to Cron Schedules & Watchers", sub: "View", run: function () { switchView("schedules"); } },
       { group: "Actions", label: "Switch to Bounded Memory & Skill Curator", sub: "View", run: function () { switchView("memory"); } },
-      { group: "Actions", label: "Switch to Tasks Kanban", sub: "View", run: function () { switchView("tasks"); } },
-      { group: "Actions", label: "Switch to Usage & Savings", sub: "View", run: function () { switchView("usage"); } },
+      { group: "Actions", label: "Switch to Projects", sub: "View", run: function () { switchView("projects"); } },
       { group: "Actions", label: "Switch to Settings", sub: "View", run: function () { switchView("settings"); } },
       { group: "Actions", label: "Switch to Threads", sub: "View", run: function () { switchView("threads"); } },
       { group: "Actions", label: "Cycle Model Naming Mode (Claude / Codex / Gemini / Actual)", sub: "Settings", run: function () {
@@ -65811,6 +66350,20 @@ body.light .tr-kpi-pill {
 
       const body = document.getElementById("usageFleetBody");
       if (body) body.innerHTML = renderUsageFleetPanelHtml(snapErr || snap, pace, {});
+      if (el.perfKpiGpuSlots && el.perfKpiGpuSlotsSub) {
+        if (snap && snap.workers) {
+          const w = snap.workers;
+          const isPerf = String(w.engine_mode || "").toLowerCase() === "performance";
+          const liveLocal = Math.max(0, Math.round(fleetSafeNum(isPerf ? (w.active_vllm_pups != null ? w.active_vllm_pups : w.active_basalt_pups) : w.active_basalt_pups, 0)));
+          const localCap = Math.max(0, Math.round(fleetSafeNum(w.basalt_slot_cap, FLEET_SAFE_BASALT_CAP)));
+          el.perfKpiGpuSlots.textContent = liveLocal + "/" + localCap;
+          el.perfKpiGpuSlotsSub.textContent = (isPerf ? "Performance (vLLM)" : "Quality (Basalt)")
+            + (w.kv_thrash_risk ? " · KV thrash risk" : (w.basalt_online === false ? " · offline" : " · online"));
+        } else {
+          el.perfKpiGpuSlots.textContent = "\u2014";
+          el.perfKpiGpuSlotsSub.textContent = "Fleet telemetry unavailable";
+        }
+      }
       return snapErr ? null : snap;
     } finally {
       ticket.finish();

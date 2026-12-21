@@ -1033,8 +1033,8 @@ class TestCockpitEngineTogglePlaywright(_HermeticE2EServerMixin, unittest.TestCa
                 f"[{theme}] Performance badge WCAG AA contrast failed: {p_contrast}",
             )
 
-            # 3. Switch to Usage / Fleet view (#usageFleetEngineBar) and verify mirrored state + Release Hold
-            page.click('button.command-nav-item[data-command-view="usage"]')
+            # 3. Switch to Performance / Fleet view (#usageFleetEngineBar) and verify mirrored state + Release Hold
+            page.click('button.command-nav-item[data-command-view="performance"]')
             page.wait_for_selector('#usageFleetEngineBar [data-engine-preset-btn="performance"]', timeout=10000)
             usage_info = page.evaluate(
                 """() => ({

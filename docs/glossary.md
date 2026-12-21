@@ -12,17 +12,17 @@
 
 ### KV Cache (`KV`)
 - **Plain English:** Short-term working memory stored in GPU VRAM (or provider memory) holding the intermediate attention math for every token already read in a conversation, so the model does not have to re-read the entire prompt from scratch on every new word it generates.
-- **Where you see it:** Usage & Fleet Planner, Basalt local-slot diagnostics, and Pack Analytics (`Cache Hit %`).
+- **Where you see it:** Performance & Fleet Planner, Basalt local-slot diagnostics, and Pack Performance & Health (`Cache Hit %`).
 - **Why it matters:** A warm KV cache makes replies start in milliseconds and keeps token costs tiny. Evicting it forces slow, expensive re-computation.
 
 ### KV Thrash Risk (`Slot 2 KV Thrash` / `basalt_kv_thrash`)
 - **Plain English:** What happens when too many parallel local workers fight over the same GPU VRAM KV-cache pool at once—each worker evicts another worker's cached context, forcing the GPU to repeatedly re-read prompts instead of generating code. Throughput collapses across *every* running worker.
-- **Where you see it:** Usage → Fleet Scaling & KV Thrash Telemetry charts (click **Expand (`⤢`)** or any chart frame for the full-screen interactive Chart Lightbox with hover/keyboard tooltips, explicit `0–N` agent-count scale, and `"How to read this chart"` guide), What-If Fleet Playground (`fleet_planner.py`), and Basalt local Pup cap warnings.
+- **Where you see it:** Performance → Fleet Scaling & KV Thrash Telemetry charts (click **Expand (`⤢`)** or any chart frame for the full-screen interactive Chart Lightbox with hover/keyboard tooltips, explicit `0–N` agent-count scale, and `"How to read this chart"` guide), What-If Fleet Playground (`fleet_planner.py`), and Basalt local Pup cap warnings.
 - **Rule of thumb:** On a 32 GB RTX 5090 running Qwen4 via Basalt, the safe cap is **4 concurrent local Pups** (`SAFE_BASALT_PUP_CAP = 4`). Above 4 (up to `MAX_UNSAFE_BASALT_PUP_CAP = 12` only with explicit override), KV thrash degrades every active Pup—spill overflow to OpenRouter instead. When Basalt is offline or idle, KV Hit % and Decode tok/s clearly display `— unavailable` while active agent counts remain plotted.
 
 ### TPS (`tok/s` — Tokens per Second)
 - **Plain English:** How fast a model generates output, measured in tokens per second (~1 token ≈ ¾ of an English word, so `80 tok/s` is roughly 60 words/second).
-- **Where you see it:** Usage → Pack Analytics table (`tok/s` column), live turn decode footers (`142 tok/s · 4.2s decode`).
+- **Where you see it:** Performance → Pack Performance & Health table (`tok/s` column), live turn decode footers (`142 tok/s · 4.2s decode`).
 - **Rule of thumb:** Anything above `40–60 tok/s` feels snappy for interactive Alpha chat; `25–50 tok/s` is plenty for background Pups writing code and running tests.
 
 ### Prefill vs. Decode
@@ -37,7 +37,7 @@
 
 ### Cache Hit % (`Prompt Cache Hit`)
 - **Plain English:** The percentage of input tokens served straight from the provider's or local GPU's cached prefix instead of being re-processed at full price and latency.
-- **Where you see it:** Usage → Pack Analytics (`cache hit %`).
+- **Where you see it:** Performance → Pack Performance & Health (`cache hit %`).
 - **Why it matters:** High cache hit % (often 70–95% on warm threads) slashes cloud token spend by up to 5–10× and keeps multi-turn Alpha sessions responsive.
 
 ### Context Window (`ctx` / `Context %`)
@@ -60,7 +60,7 @@
 
 ### Slot Cap (`Local Pup Cap`)
 - **Plain English:** The maximum number of concurrent local GPU requests (slots) WolfeDen will schedule onto Basalt before spilling extra work to cloud APIs.
-- **Where you see it:** Usage → Fleet Policy & What-If Playground (`SAFE_BASALT_PUP_CAP = 4`).
+- **Where you see it:** Performance → GPU / Basalt Concurrency & What-If Playground (`SAFE_BASALT_PUP_CAP = 4`).
 - **Note:** The cap is per engine preset. Quality (Basalt) is safe at **4** concurrent slots; Performance (vLLM) raises it to **5–6** because continuous batching shares the KV pool differently.
 
 ### 64k Context Guardrail (`vLLM 48k` Safety Net)
@@ -68,6 +68,11 @@
 - **Where you see it:** `howl run` pre-flight when the active engine is `local-vllm`, live context during a vLLM turn, and `meta.json` `spillover_reason: vllm_context_guardrail_64k`.
 - **What happens instead:** The oversized task spills down the active plan chain (`helium → qwen4 → deepseek → glm`), or the brief advises switching to Quality (Basalt), which holds **256k** context.
 - **Rule of thumb:** `48k` is a safety net, not a budget. Only Performance (vLLM) is capped at 64k; Quality (Basalt) runs 256k with no guardrail. Trim file scope or switch presets rather than nudging a brief up to `47k`.
+
+### Performance Page (`#performanceView`)
+- **Plain English:** The dedicated WolfeDen page for watching the fleet *work*—who is running, how hard the GPU is working, and how your packs perform. It stacks the **Live Agent Activity Tree** at the top, the **Active Agent Threads** KPI, **GPU / Basalt Concurrency & Epic Pacing** (segmented Quality (Basalt) | Performance (vLLM) engine preset toggle + What-If Simulator), **Fleet Scaling & KV Thrash Telemetry** (expandable full-screen Chart Lightbox), and **Pack Performance & Health** (packs compared by cost, tokens, cache hit %, `tok/s`, Bead clear speed, and pass/block rates). Spend, quotas, overage, savings, and the Model Spend table stay next door on the focused **Usage** page (`#usageView`).
+- **Where you see it:** Command sidebar → **Performance** (`#command/performance`), between **Tasks** and **Usage** (command nav order: Tasks → Performance → Usage → Cron → Memory → Projects).
+- **Why it matters:** It answers "what is my fleet doing right now?" in one glance while **Usage** answers "what is it costing me?"—splitting the old combined view keeps live GPU/KV telemetry from burying spend numbers, and spend from burying telemetry.
 
 ---
 
@@ -95,6 +100,11 @@
 
 ### Reviewer & Scout
 - **Plain English:** Specialized bounded roles: a **Reviewer** audits a PR/diff against specs and tests; a **Scout** does cheap, read-only codebase research and returns a compact summary so Alphas don't burn frontier context on raw greps.
+
+### Live Agent Activity Tree (`Activity Tree`)
+- **Plain English:** The hierarchical lineage tree at the top of the **Performance** page: every live thread from Den Lead / Project → Lead Alpha → Betas → Pups & Reviewers, each with a `Running / Active / Idle / Blocked` status pill and per-status counts. When nothing is running it reads the calm **"All quiet — 0 agents running"** hero with filter pills instead of a wall of status.
+- **Where you see it:** Performance page (`#performanceView` → `#command/performance`), above the Active Agent Threads KPI and the GPU / Basalt Concurrency panels; click any node to jump straight into that thread.
+- **Why it matters:** It turns "who is doing what right now?" into a 2-second scan of the whole Den, and click-to-jump nodes replace digging through the sidebar to find one specific Pup or Reviewer.
 
 ---
 
@@ -153,7 +163,7 @@
 
 ### Pack Stride
 - **Plain English:** WolfePack's coined term for the **homeostasis of speed and productivity** — the living equilibrium where your agent fleet ships its highest sustainable rate of clean, verified work given your real vector of constraints (budget, desired pace, local hardware headroom, and human review bandwidth).
-- **Where you see it:** Usage & Fleet Planner, Tasks Timeline forecasts, WIP/concurrency caps, and the *Owning Your Own Engine* engineering blog post.
+- **Where you see it:** Performance & Fleet Planner, Tasks Timeline forecasts, WIP/concurrency caps, and the *Owning Your Own Engine* engineering blog post.
 - **Why it matters:** Below Pack Stride, great ideas sit idle in single chat tabs. Above Pack Stride, local memory thrashes, tasks drop on the floor, and buggy code sneaks in. Inside Pack Stride, every idea is captured safely in Beads while the pack pulls only what it can finish cleanly on honest timelines.
 
 ### Burn Rate (`%/day` or `$/hr`)
@@ -162,7 +172,7 @@
 
 ### Plan Usage vs. API Spend (`Plan %`, `API-only spend`, `API-equivalent value`)
 - **Plain English:** WolfeDen keeps real out-of-pocket pay-as-you-go API spend (`OpenRouter API`, direct `Claude API` overage) strictly separate from flat-rate subscription plan usage (`Antigravity Plan`, `Claude Plan`, `Codex Plan`) and `$0` local GPU runs. Plan rows show **`Plan`** with your estimated weekly quota share (`Plan · ~XX% 7d` or `Plan · XX% share`), while hypothetical **API-equivalent value** (`~$XX.XX API equiv`) stays in hover tooltips for ROI comparison rather than inflating cash totals.
-- **Where you see it:** Usage → Pack Performance & Health cards/table and the Model Breakdown table.
+- **Where you see it:** Performance → Pack Performance & Health cards/table and Usage → Model Spend table.
 - **Why it matters:** Looking at a single cash column lets you see true out-of-pocket API spend at a glance while tracking subscription plan consumption in `%` of quota.
 
 ### Runway (`Days to 100%` vs `Days to Reset`)
@@ -171,7 +181,7 @@
 
 ### Fleet Quote Actions (`Dispatch Now` / `Queue Until Quota Reset` / `Local-Basalt Queue`)
 - **Plain English:** The three real, telemetry-backed recommendations emitted by the Fleet What-If Playground and `/api/fleet/quote`: **Dispatch Now** when quota and seat capacity are healthy; **Queue Until Quota Reset** (citing live `days_to_reset`) when quota pace is overshooting, exhausted, or tight for large work (`epic`/`initiative`); and **Local-Basalt Queue** when local GPU slots or queue-first Builder caps are full without cloud spillover.
-- **Where you see it:** Usage & Tasks → What-If Fleet Playground (`Pass 2 · Quote Preview`), Dispatch Cards, and `/api/fleet/quote`.
+- **Where you see it:** Performance & Tasks → What-If Fleet Playground (`Pass 2 · Quote Preview`), Dispatch Cards, and `/api/fleet/quote`.
 - **Why it matters:** Every recommendation reflects live burn rate, `days_to_reset`, and local 2B/2R GPU occupancy with zero synthetic off-peak discounts.
 
 ### Pack Failover (Automatic Failover)
@@ -180,7 +190,7 @@
 
 ### Spillover (Spillover Chain)
 - **Plain English:** Routing overflow Pup tasks to low-cost cloud APIs (`qwen4 → deepseek → glm` via OpenRouter) once your local GPU hits its safe Pup slot cap (`4`), so work scales smoothly without triggering KV thrash.
-- **Where you see it:** Usage → Fleet Policy (`DEFAULT_SPILLOVER_CHAIN`).
+- **Where you see it:** Performance → GPU / Basalt Concurrency (`DEFAULT_SPILLOVER_CHAIN`).
 
 ### Low-Spend Mode & Quota Guard (`Spend Guard`)
 - **Plain English:** An automatic or manual throttle that parks Betas and routes only the Alpha gate + cheap/local Pups whenever cloud quotas are nearly exhausted, preventing surprise overage bills.
@@ -229,18 +239,18 @@
 
 ### Basalt & vLLM (Local GPU Runners)
 - **Plain English:** The two local OpenAI-compatible inference servers that run open-weight models like `qwen4-35b-a3b` directly on your PC's GPU for `$0/token`. **Basalt** (`local-basalt`, `:8085`) is WolfePack's default multi-slot runner tuned for very long context; **vLLM** (`local-vllm`, `:8100`, Docker container `packrun-vllm`) is the high-throughput runner using continuous batching (`--max-num-seqs 8`).
-- **Where you see it:** Settings → `9. CCR & Providers`, `howl run` local dispatch, and the Cockpit **Quality (Basalt) | Performance (vLLM)** engine toggle.
+- **Where you see it:** Settings → `9. CCR & Providers`, `howl run` local dispatch, and the Cockpit & Performance **Quality (Basalt) | Performance (vLLM)** engine toggle.
 - **Rule of thumb:** Only one runs at a time. Both want the whole 32 GB card, so WolfeDen swaps between them rather than loading both.
 
 ### Engine Mode Presets (Quality Basalt / Performance vLLM)
 - **Plain English:** The two mutually exclusive local GPU configurations WolfeDen can put your card into. **Quality (Basalt)** is the default: **256k** context, NVFP4 `qwen4-35b-a3b`, recommended **2B+1R** (2 Builders + 1 Reviewer) inside a hard **4-slot** safe cap, with active-plan spillover (`helium → qwen4 → deepseek → glm`). **Performance (vLLM)** trades context for throughput: **64k** context with continuous batching, **5–6 concurrent Pups** (default 5B+2R inside `--max-num-seqs 8`), and a **48k** context safety net.
-- **Where you see it:** Tasks & Beads Cockpit and Usage / Fleet Panel as a segmented **Quality (Basalt) | Performance (vLLM)** toggle with a live transition badge, `GET`/`POST /api/fleet/engine-mode`, and `engine_swap.py` `ENGINE_PRESETS`.
+- **Where you see it:** Tasks & Beads Cockpit and Performance → GPU / Basalt Concurrency panel as a segmented **Quality (Basalt) | Performance (vLLM)** toggle with a live transition badge, `GET`/`POST /api/fleet/engine-mode`, and `engine_swap.py` `ENGINE_PRESETS`.
 - **Why it matters:** One card, two completely different jobs. Deep-context refactor sessions want 256k and few slots; a Low-Spend backlog wants 5–6 short-context Pups grinding at `$0`.
 - **Don't confuse with:** Cloud model tiers. Both presets are `$0` local silicon — the preset changes *how* the GPU is used, not what you pay.
 
 ### Graceful Engine Swap & Swap Hold (`/api/fleet/engine-mode`)
 - **Plain English:** The orchestrator that moves your GPU between the two presets without losing work or VRAM. It takes an exclusive **`swap_hold`** so both 32 GB engines never load at once, **drains** active local Pups (`draining_to_performance` / `draining_to_quality`), stops the current engine, verifies at least **26 GiB free VRAM** (28 GiB recommended), starts the target engine, and probes `:8100/v1/models` (or `:8085`) until ready — landing in `performance` or `quality`.
-- **Where you see it:** `GET`/`POST /api/fleet/engine-mode`, the Cockpit segmented toggle and its `Draining → …` / `Swapping → …` transition badge, `~/.wolfepack/engine-mode-state.json`, and the immutable Fleet audit log.
+- **Where you see it:** `GET`/`POST /api/fleet/engine-mode`, the Cockpit & Performance segmented toggle and its `Draining → …` / `Swapping → …` transition badge, `~/.wolfepack/engine-mode-state.json`, and the immutable Fleet audit log.
 - **Safety:** If the target engine fails to start, the swap **auto-rolls back** to the previous preset. A hold orphaned by a crash is cleared by the human-only **Release Stuck Hold** recovery (holds expire after `900s`).
 - **Who may switch:** The Human CEO by default. Den Lead gets `403 human_approval_required` unless `allow_den_lead_engine_switch` is turned ON in `/api/fleet/policy`, after which Den Lead may swap directly at Tier-2 or emit an allowlisted `action-card` targeting `POST /api/fleet/engine-mode`.
 
