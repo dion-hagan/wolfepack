@@ -107,6 +107,10 @@ SANDBOXED_ATTRS = (
     ("visual_inbox", "DEFAULT_INBOX_STATE_PATH", ".wolfepack/visual-inbox-state.json"),
     ("task_ledger", "DEFAULT_LEDGER_PATH", ".wolfepack/task-ledger.jsonl"),
     ("saved_views", "DEFAULT_SAVED_VIEWS_PATH", ".wolfepack/beads-saved-views.json"),
+    ("task_recovery", "DEFAULT_INTAKE_PATH", ".wolfepack/task-intake.jsonl"),
+    ("task_recovery", "DEFAULT_DROPS_LEDGER_PATH", ".wolfepack/task-drops-ledger.jsonl"),
+    ("task_recovery", "DEFAULT_DROPS_SUMMARY_PATH", ".wolfepack/task-drops-summary.json"),
+    ("task_recovery", "DEFAULT_RECOVERY_CONFIG_PATH", ".wolfepack/task-recovery-config.json"),
     ("antigravity_store", "ANTIGRAVITY_BRAIN_DIR", ".gemini/antigravity/brain"),
     ("antigravity_store", "ANTIGRAVITY_CLI_BRAIN_DIR", ".gemini/antigravity-cli/brain"),
 )
@@ -134,6 +138,10 @@ _LIVE_HOME_ENV_VARS = (
     "WOLFEPACK_VISUAL_INBOX_STATE_FILE",
     "WOLFEPACK_TASK_LEDGER_PATH",
     "WOLFEPACK_BEADS_SAVED_VIEWS_FILE",
+    "WOLFEPACK_TASK_INTAKE_PATH",
+    "WOLFEPACK_TASK_DROPS_LEDGER_PATH",
+    "WOLFEPACK_TASK_DROPS_SUMMARY_PATH",
+    "WOLFEPACK_TASK_RECOVERY_CONFIG_PATH",
     "WOLFEDEN_DATA_DIR",
     "PACKRUN_RUNS_DIR",
     "WOLFEPACK_RUNS_DIR",
@@ -170,6 +178,7 @@ _SERVER_CACHE_RESETS = (
     "_reset_pulse_state",
     "_reset_scaling_telemetry_state",
     "_invalidate_visual_inbox_cache",
+    "_reset_task_recovery_state",
 )
 
 

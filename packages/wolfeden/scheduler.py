@@ -26,7 +26,7 @@ DEFAULT_SCHEDULES_PATH = pathlib.Path.home() / ".claude" / "wolfeden-schedules.j
 DEFAULT_SCHEDULE_LOGS_DIR = pathlib.Path.home() / ".claude" / "wolfeden-schedule-logs"
 MAX_RUN_HISTORY = 25
 ALLOWED_TRIGGER_ON = ("nonzero", "output", "always")
-ALLOWED_ACTION_TYPES = ("run_pup", "command", "reply_thread", "janitor")
+ALLOWED_ACTION_TYPES = ("run_pup", "command", "reply_thread", "janitor", "task_recovery")
 
 CRON_ALIASES = {
     "@hourly": "0 * * * *",
@@ -250,15 +250,20 @@ def _build_run_reason(
     check_returncode: Any = None,
     error: str = "",
     summary: str = "",
+    action_type: str = "",
 ) -> str:
     """One plain-English sentence explaining why a run ended the way it did."""
     if status == "skipped_zero_token":
+        if action_type == "task_recovery":
+            return "Zero-token task recovery scan clean (0 unrecovered drops); 0 LLM tokens spent."
         if trigger_on == "output":
             return "Pre-flight check produced no output; skipped LLM run so 0 tokens were spent."
         return "Pre-flight check exited 0 (clean); skipped LLM run so 0 tokens were spent."
     if status == "paused_draining":
         return "Paused because WolfeDen is draining for a Pulse restart."
     if status == "ok":
+        if action_type == "task_recovery":
+            return "Zero-token task recovery scan completed (0 LLM tokens spent)."
         if check_cmd:
             if trigger_on == "nonzero":
                 return f"Pre-flight check exited {check_returncode}; triggered action completed successfully."
@@ -327,6 +332,7 @@ class CronScheduler:
         *,
         action_runner: Callable[[dict[str, Any], str], dict[str, Any]] | None = None,
         janitor_runner: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+        task_recovery_runner: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
         on_event: Callable[[str, dict[str, Any]], None] | None = None,
         is_draining: Callable[[], bool] | None = None,
         tick_seconds: float = 15.0,
@@ -336,6 +342,7 @@ class CronScheduler:
         self.logs_dir = pathlib.Path(logs_dir) if logs_dir else default_schedule_logs_dir(self.store_path)
         self.action_runner = action_runner
         self.janitor_runner = janitor_runner
+        self.task_recovery_runner = task_recovery_runner
         self.on_event = on_event
         self.is_draining = is_draining
         self.tick_seconds = max(1.0, float(tick_seconds))
@@ -364,7 +371,10 @@ class CronScheduler:
         out = dict(item)
         out["next_run_at"] = next_run_iso(out.get("cron", "")) if out.get("enabled", True) else None
         out["running"] = out.get("id") in self._in_flight
-        out["has_zero_token_check"] = bool((out.get("check_cmd") or "").strip())
+        out["has_zero_token_check"] = (
+            bool((out.get("check_cmd") or "").strip())
+            or out.get("action_type") == "task_recovery"
+        )
         return out
 
     # -- sidecar run logs -----------------------------------------------------
@@ -940,6 +950,7 @@ class CronScheduler:
 
                 slim_extra: dict[str, Any] = {}
                 res: dict[str, Any] = {}
+                action_zero_token_skip = False
                 if action_type == "command":
                     res = _run_shell_cmd(
                         sched.get("action_cmd") or "",
@@ -961,6 +972,28 @@ class CronScheduler:
                     run_log["child_run_id"] = res.get("run_id") or None
                     if "dry_run" in res:
                         slim_extra["dry_run"] = bool(res.get("dry_run"))
+                    if res.get("error"):
+                        run_log["error"] = _clip_text(res.get("error"), 4_000)
+                elif action_type == "task_recovery" and self.task_recovery_runner is not None:
+                    res = self.task_recovery_runner(sched_for_run) or {}
+                    if res.get("ok", True) and (
+                        res.get("status") == "skipped_zero_token" or bool(res.get("clean"))
+                    ):
+                        status = "skipped_zero_token"
+                        action_zero_token_skip = True
+                        summary = str(
+                            res.get("summary") or "Clean (0 tokens): 0 unrecovered task drops."
+                        )[:300]
+                    else:
+                        status = "ok" if res.get("ok", True) else "error"
+                        summary = str(
+                            res.get("summary")
+                            or res.get("error")
+                            or "Task recovery scan completed (0 tokens)"
+                        )[:300]
+                    run_log["child_run_id"] = res.get("scan_id") or res.get("run_id") or None
+                    if res.get("output"):
+                        run_log["output"] = _clip_text(res.get("output"), 20_000, keep_tail=True)
                     if res.get("error"):
                         run_log["error"] = _clip_text(res.get("error"), 4_000)
                 elif self.action_runner is not None:
@@ -988,6 +1021,7 @@ class CronScheduler:
                     check_returncode=run_log["check_returncode"],
                     error=error_text,
                     summary=summary,
+                    action_type=action_type,
                 )
                 finished_iso = _utc_now_iso()
                 elapsed_ms = int((time.monotonic() - started) * 1000)
@@ -1025,12 +1059,16 @@ class CronScheduler:
                     sid,
                     run_rec,
                     minute_key=minute_key,
-                    skipped_zero_token=False,
+                    skipped_zero_token=action_zero_token_skip,
                     run_log=run_log,
                     count_run=status != "paused_draining",
                 )
                 final_run_rec = run_rec
-                result = {"ok": status == "ok", "schedule_id": sid, "run": run_rec}
+                result = {
+                    "ok": status in ("ok", "skipped_zero_token"),
+                    "schedule_id": sid,
+                    "run": run_rec,
+                }
         except Exception as exc:
             # Unexpected failure in the check or the action: still record + emit so
             # SSE clients never spin forever on a run that died silently.

@@ -1453,6 +1453,20 @@ def rotate_harness_thread(
         except Exception:
             pass
 
+        try:
+            import task_recovery as _task_recovery
+            _task_recovery.on_thread_rotated(
+                srv,
+                old_id=old_canonical_id,
+                new_id=new_canonical_id,
+                old_shift_number=old_shift_num,
+                new_shift_number=new_shift_num,
+                project_id=str(new_meta.get("project_id") or project_id or ""),
+                cwd=str(new_meta.get("cwd") or ""),
+            )
+        except Exception:
+            pass
+
         if skip_result_enrich:
             new_meta_enriched = dict(new_meta)
         else:

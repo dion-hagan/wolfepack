@@ -83,6 +83,7 @@ import swr_cache as _swr_cache  # noqa: E402
 import guide_content as _guide_content  # noqa: E402
 import visual_inbox as _visual_inbox  # noqa: E402
 import task_ledger as _task_ledger  # noqa: E402
+import task_recovery as _task_recovery  # noqa: E402
 import ready_queue_watcher as _ready_queue_watcher  # noqa: E402
 import pup_guard as _pup_guard  # noqa: E402
 import agy_reaper as _agy_reaper  # noqa: E402
@@ -107,6 +108,10 @@ DEFAULT_SERVER_RESTART_MODE = _restart_drain.DEFAULT_SERVER_RESTART_MODE
 _reset_restart_drain_state = _restart_drain.reset_drain_state
 _PULSE_LOCK = threading.Lock()
 _PULSE_SERVICE = None
+
+
+def _reset_task_recovery_state():
+    _task_recovery._reset_task_recovery_state()
 
 
 def _reset_pulse_state():
@@ -3605,6 +3610,14 @@ def _run_scheduled_janitor(sched):
     }
 
 
+def _get_task_recovery_service():
+    return _task_recovery.get_task_recovery_service(sys.modules[__name__])
+
+
+def _run_scheduled_task_recovery(sched):
+    return _get_task_recovery_service().run_scheduled_tick(sched)
+
+
 def _get_cron_scheduler():
     global _CRON_SCHEDULER
     with _CRON_LOCK:
@@ -3620,6 +3633,7 @@ def _get_cron_scheduler():
                 logs_dir=target_logs,
                 action_runner=_run_scheduled_action,
                 janitor_runner=_run_scheduled_janitor,
+                task_recovery_runner=_run_scheduled_task_recovery,
                 on_event=_on_schedule_event,
                 is_draining=_restart_drain.is_draining,
             )
@@ -3627,6 +3641,12 @@ def _get_cron_scheduler():
                 _janitor.ensure_janitor_schedule(_CRON_SCHEDULER, _get_janitor_service().get_config())
             except Exception:
                 pass  # A bad janitor config must not brick the whole scheduler.
+            try:
+                _task_recovery.ensure_task_recovery_schedule(
+                    _CRON_SCHEDULER, _get_task_recovery_service().get_config()
+                )
+            except Exception:
+                pass  # A bad task-recovery config must not brick the whole scheduler.
         return _CRON_SCHEDULER
 
 
@@ -21317,6 +21337,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
         if _task_ledger.handle_get_commitments(self, path, parts, query, srv=sys.modules[__name__]):
             return
+        if _task_recovery.handle_get_task_recovery(self, path, parts, query, srv=sys.modules[__name__]):
+            return
         if DEMO_MODE:
             if path == "/api/providers" and len(parts) == 2:
                 self._json(200, {
@@ -23197,6 +23219,14 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     return
                 _task_ledger.handle_patch_commitments(self, path, parts, cmt_payload, srv=sys.modules[__name__])
                 return
+            if path == "/api/task-recovery/config" and len(parts) == 3:
+                try:
+                    tr_payload = self._read_json_body()
+                except (ValueError, UnicodeDecodeError):
+                    self._json(400, {"ok": False, "error": "invalid JSON body"})
+                    return
+                _task_recovery.handle_patch_task_recovery(self, path, parts, tr_payload, srv=sys.modules[__name__])
+                return
             if len(parts) == 3 and parts[:2] == ["api", "sessions"]:
                 caller = self._require_valid_caller()
                 if caller is None:
@@ -23895,6 +23925,22 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(400, {"ok": False, "error": "invalid JSON body"})
                 return
             _task_ledger.handle_post_commitments(self, path, parts, cmt_payload, srv=sys.modules[__name__])
+            return
+        if (path == "/api/task-recovery/scan" and len(parts) == 3) or (
+            path == "/api/tasks/drops/scan" and len(parts) == 4
+        ):
+            tr_payload = {}
+            try:
+                clen = int(self.headers.get("Content-Length") or 0)
+            except (TypeError, ValueError):
+                clen = 0
+            if clen > 0:
+                try:
+                    tr_payload = self._read_json_body(max_bytes=100_000)
+                except (ValueError, UnicodeDecodeError):
+                    self._json(400, {"ok": False, "error": "invalid JSON body"})
+                    return
+            _task_recovery.handle_post_task_recovery(self, path, parts, tr_payload, srv=sys.modules[__name__])
             return
         if path == "/api/recall/reindex" and len(parts) == 3:
             try:

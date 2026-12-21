@@ -5512,6 +5512,22 @@ def build_cockpit_snapshot(
             "severity": "info",
             "message": f"bd CLI unavailable: {beads_cli.get('error') or 'not found'}. {BEADS_INSTALL_HINT}",
         })
+    task_recovery_counters: dict[str, Any] = {}
+    try:
+        import task_recovery as _task_recovery
+        task_recovery_counters = _task_recovery.get_cockpit_health_counters(
+            project_slug=proj_summary.get("slug"),
+            srv=srv,
+        )
+    except Exception:
+        task_recovery_counters = {}
+    if isinstance(task_recovery_counters, dict) and int(task_recovery_counters.get("unrecovered") or 0) > 0:
+        n_unrec = int(task_recovery_counters["unrecovered"])
+        alerts.append({
+            "code": "task_drops_unrecovered",
+            "severity": "warn",
+            "message": f"{n_unrec} unrecovered dropped task(s) detected by Task Recovery Watchdog",
+        })
     if any(a["severity"] == "critical" for a in alerts):
         health_status = "critical"
     elif any(a["severity"] == "warn" for a in alerts):
@@ -5530,6 +5546,8 @@ def build_cockpit_snapshot(
         "pack": pack,
         "pr_ci": pr_ci,
         "workload_guard": guard_out,
+        "task_recovery": task_recovery_counters,
+        "task_drops": task_recovery_counters,
         "health": {"status": health_status, "alerts": alerts},
     }
 
