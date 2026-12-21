@@ -971,17 +971,18 @@ class TestBeadPreviewDeckPlaywrightE2E(_MultiProjectBeadsHarness):
                     }"""
                 )
 
-                # Wait for initial tab (wp-643) to hydrate cleanly with live bead title
-                page.wait_for_function(
-                    """() => {
-                      const stage = document.querySelector('#wp06a4-e2e-msg .bead-deck-stage');
-                      return stage && stage.textContent.includes('Public Website Epic');
-                    }""",
-                    timeout=15000,
+                # Inline refs start collapsed with 0 eager fetches (wp-fat.14).
+                page.wait_for_selector("#wp06a4-e2e-msg .bead-preview-deck.is-collapsed", state="attached", timeout=10000)
+                page.wait_for_timeout(200)
+                self.assertEqual(
+                    [u for (u, _st) in bead_responses if "/api/beads/wp-" in u or "/api/beads/batch" in u],
+                    [],
+                    f"{theme} pass expected 0 eager bead fetches before hover",
                 )
 
-                # Hover across the remaining 3 tabs and assert each hydrates cleanly
+                # Hover across all 4 tabs and assert each lazily hydrates cleanly with HTTP 200 (zero 502s)
                 expected_titles = [
+                    ("wp-643", "Public Website Epic"),
                     ("wp-643.1", "Core layout"),
                     ("wp-643.2", "Interactive demos"),
                     ("wp-06a.4", "Fix Bead Preview Card 502s"),
@@ -992,7 +993,7 @@ class TestBeadPreviewDeckPlaywrightE2E(_MultiProjectBeadsHarness):
                     page.wait_for_function(
                         """([expected]) => {
                           const stage = document.querySelector('#wp06a4-e2e-msg .bead-deck-stage');
-                          return stage && stage.textContent.includes(expected);
+                          return stage && !stage.hidden && stage.textContent.includes(expected);
                         }""",
                         arg=[title],
                         timeout=15000,

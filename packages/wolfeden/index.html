@@ -7060,15 +7060,35 @@ body.light .action-card-invalid-note { color: #64748b; }
   border: 1px solid var(--border); border-radius: 12px;
   background: var(--surface); overflow: hidden;
 }
+.bead-preview-deck.is-collapsed {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px;
+  padding: 5px 10px;
+  background: var(--surface-2);
+}
+.bead-preview-deck.is-collapsed .bead-deck-bar { display: contents; }
+.bead-preview-deck.is-collapsed .bead-deck-bar-left { order: 1; }
+.bead-preview-deck.is-collapsed .bead-deck-tabs { order: 2; padding: 0; }
+.bead-preview-deck.is-collapsed .bead-deck-bar-right { order: 3; margin-left: auto; }
+.bead-preview-deck.is-collapsed .bead-deck-stage { display: none; }
 .bead-deck-bar {
   display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
   padding: 6px 12px;
   border-bottom: 1px solid var(--border); background: var(--surface-2);
 }
 .bead-deck-bar-left { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
+.bead-deck-bar-right { display: flex; align-items: center; gap: 8px; flex: none; margin-left: auto; }
 .bead-deck-bar-title { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted); white-space: nowrap; }
 .bead-deck-bar-hint { font-size: 11px; color: var(--dim); }
-.bead-deck-tabs { display: flex; flex-wrap: wrap; gap: 5px; }
+.bead-deck-toggle {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 11px; font-weight: 600; color: var(--muted);
+  background: transparent; border: 1px solid var(--border); border-radius: 7px;
+  padding: 1px 8px; cursor: pointer; white-space: nowrap;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+.bead-deck-toggle:hover { border-color: var(--border-strong); color: var(--text); background: rgba(232, 156, 82, 0.08); }
+.bead-deck-toggle:focus-visible { outline: 2px solid var(--claude); outline-offset: 1px; }
+.bead-deck-tabs { display: flex; flex-wrap: wrap; gap: 5px; padding: 6px 12px; }
 .bead-deck-tab {
   display: inline-flex; align-items: center; gap: 6px;
   font-family: var(--font-mono); font-size: 11.5px; color: var(--muted);
@@ -7285,6 +7305,9 @@ body.light .bead-cards-meta-invalid strong { color: #b91c1c; }
 :root[data-theme="light"] .bead-preview-deck,
 body.theme-light .bead-preview-deck,
 body.light .bead-preview-deck { border-color: #e3d9c8; background: #fffcf7; }
+:root[data-theme="light"] .bead-preview-deck.is-collapsed,
+body.theme-light .bead-preview-deck.is-collapsed,
+body.light .bead-preview-deck.is-collapsed { background: #f6efe3; }
 :root[data-theme="light"] .bead-deck-bar,
 body.theme-light .bead-deck-bar,
 body.light .bead-deck-bar { border-bottom-color: #e3d9c8; background: #f6efe3; }
@@ -7294,6 +7317,15 @@ body.light .bead-deck-bar-title { color: #6f6252; }
 :root[data-theme="light"] .bead-deck-bar-hint,
 body.theme-light .bead-deck-bar-hint,
 body.light .bead-deck-bar-hint { color: #5c4f42; }
+:root[data-theme="light"] .bead-deck-toggle,
+body.theme-light .bead-deck-toggle,
+body.light .bead-deck-toggle { color: #6f6252; border-color: #d3c6ae; }
+:root[data-theme="light"] .bead-deck-toggle:hover,
+body.theme-light .bead-deck-toggle:hover,
+body.light .bead-deck-toggle:hover { border-color: #a35a12; color: #2b2118; background: rgba(180, 83, 9, 0.08); }
+:root[data-theme="light"] .bead-deck-toggle:focus-visible,
+body.theme-light .bead-deck-toggle:focus-visible,
+body.light .bead-deck-toggle:focus-visible { outline-color: #a35a12; }
 :root[data-theme="light"] .bead-deck-tab,
 body.theme-light .bead-deck-tab,
 body.light .bead-deck-tab { color: #6f6252; border-color: #e3d9c8; }
@@ -27485,13 +27517,23 @@ body.light .tr-kpi-pill {
   function extractBeadRefsFromHtml(html) {
     const src = String(html == null ? "" : html);
     const refs = [];
+    const inlineRefs = [];
+    const fenceRefs = [];
     const hints = {};
     const seen = {};
+    const seenInline = {};
+    const seenFence = {};
     let selected = "";
     let deckTitle = "";
-    const pushRef = function (id) {
+    const pushRef = function (id, source) {
       const s = String(id == null ? "" : id).trim();
-      if (!s || seen[s]) return;
+      if (!s) return;
+      if (source === "fence") {
+        if (!seenFence[s]) { seenFence[s] = 1; fenceRefs.push(s); }
+      } else {
+        if (!seenInline[s]) { seenInline[s] = 1; inlineRefs.push(s); }
+      }
+      if (seen[s]) return;
       seen[s] = 1;
       refs.push(s);
     };
@@ -27499,7 +27541,7 @@ body.light .tr-kpi-pill {
     let m;
     while ((m = attrRe.exec(src)) !== null) {
       if (m[1] === "data-bead-ref") {
-        pushRef(prettyDecodeHtmlAttrValue(m[2]));
+        pushRef(prettyDecodeHtmlAttrValue(m[2]), "inline");
         continue;
       }
       let parsed;
@@ -27510,7 +27552,7 @@ body.light .tr-kpi-pill {
       }
       if (!parsed || typeof parsed !== "object" || parsed.ok === false) continue;
       if (Array.isArray(parsed.refs)) {
-        for (const r of parsed.refs) pushRef(r);
+        for (const r of parsed.refs) pushRef(r, "fence");
       }
       if (parsed.hints && typeof parsed.hints === "object" && !Array.isArray(parsed.hints)) {
         for (const k of Object.keys(parsed.hints)) {
@@ -27522,7 +27564,15 @@ body.light .tr-kpi-pill {
     }
     if (selected && !seen[selected]) selected = "";
     if (!selected) selected = refs.length ? refs[0] : "";
-    return { refs: refs, hints: hints, selected: selected, deckTitle: deckTitle };
+    return {
+      refs: refs,
+      inlineRefs: inlineRefs,
+      fenceRefs: fenceRefs,
+      hasExplicitFence: fenceRefs.length > 0,
+      hints: hints,
+      selected: selected,
+      deckTitle: deckTitle,
+    };
   }
 
   function beadDeckDedupeRefs(refs) {
@@ -27545,7 +27595,13 @@ body.light .tr-kpi-pill {
     let selected = "";
     if (init && clean.indexOf(init) !== -1) selected = init;
     else if (clean.length) selected = clean[0];
-    return { refs: clean, selectedBeadId: selected, hoveredBeadId: null };
+    const expanded = o.expanded === undefined ? true : Boolean(o.expanded);
+    return { refs: clean, selectedBeadId: selected, hoveredBeadId: null, expanded: expanded };
+  }
+
+  function isBeadDeckStageVisible(st) {
+    if (!st) return false;
+    return Boolean(st.expanded !== false || st.hoveredBeadId);
   }
 
   function getBeadDeckActiveId(st) {
@@ -27555,18 +27611,51 @@ body.light .tr-kpi-pill {
 
   function beadDeckHoverEnter(st, beadId) {
     if (!st || !beadId || st.refs.indexOf(beadId) === -1) return st;
-    return { refs: st.refs.slice(), selectedBeadId: st.selectedBeadId, hoveredBeadId: beadId };
+    return {
+      refs: st.refs.slice(),
+      selectedBeadId: st.selectedBeadId,
+      hoveredBeadId: beadId,
+      expanded: st.expanded !== false,
+    };
   }
 
   function beadDeckHoverLeave(st, beadId) {
     if (!st) return st;
     if (beadId && st.hoveredBeadId && st.hoveredBeadId !== beadId) return st;
-    return { refs: st.refs.slice(), selectedBeadId: st.selectedBeadId, hoveredBeadId: null };
+    return {
+      refs: st.refs.slice(),
+      selectedBeadId: st.selectedBeadId,
+      hoveredBeadId: null,
+      expanded: st.expanded !== false,
+    };
   }
 
-  function beadDeckSelect(st, beadId) {
+  function beadDeckSelect(st, beadId, opts) {
     if (!st || !beadId || st.refs.indexOf(beadId) === -1) return st;
-    return { refs: st.refs.slice(), selectedBeadId: beadId, hoveredBeadId: st.hoveredBeadId };
+    const o = opts && typeof opts === "object" ? opts : {};
+    const nextExpanded = o.expand !== undefined ? Boolean(o.expand) : true;
+    return {
+      refs: st.refs.slice(),
+      selectedBeadId: beadId,
+      hoveredBeadId: st.hoveredBeadId,
+      expanded: nextExpanded,
+    };
+  }
+
+  function beadDeckSetExpanded(st, expanded) {
+    if (!st) return st;
+    const nextExp = Boolean(expanded);
+    return {
+      refs: st.refs.slice(),
+      selectedBeadId: st.selectedBeadId,
+      hoveredBeadId: nextExp ? st.hoveredBeadId : null,
+      expanded: nextExp,
+    };
+  }
+
+  function beadDeckToggleExpanded(st) {
+    if (!st) return st;
+    return beadDeckSetExpanded(st, st.expanded === false);
   }
 
   function beadDeckSyncRefs(st, nextRefs, opts) {
@@ -27581,7 +27670,8 @@ body.light .tr-kpi-pill {
     }
     let hovered = st.hoveredBeadId;
     if (hovered && clean.indexOf(hovered) === -1) hovered = null;
-    return { refs: clean, selectedBeadId: selected, hoveredBeadId: hovered };
+    const expanded = o.expanded !== undefined ? Boolean(o.expanded) : (st.expanded !== false);
+    return { refs: clean, selectedBeadId: selected, hoveredBeadId: hovered, expanded: expanded };
   }
 
   const BEAD_PREVIEW_CACHE_TTL_MS = 60000;
@@ -28494,16 +28584,21 @@ body.light .tr-kpi-pill {
     if (!clean.length) return "";
     const st = o.deckState && Array.isArray(o.deckState.refs)
       ? o.deckState
-      : createBeadDeckState(clean, o.initialSelected ? { initialSelected: o.initialSelected } : {});
+      : createBeadDeckState(clean, {
+          initialSelected: o.initialSelected || undefined,
+          expanded: o.expanded,
+        });
+    const stageVisible = isBeadDeckStageVisible(st);
+    const isExpanded = st.expanded !== false;
     const activeId = getBeadDeckActiveId(st);
     const hints = o.hints && typeof o.hints === "object" ? o.hints : {};
     const fetched = o.fetched && typeof o.fetched === "object" ? o.fetched : {};
     const label = String(o.deckTitle == null ? "" : o.deckTitle).trim() || ("Beads (" + clean.length + ")");
-    const modeBadge = (st.hoveredBeadId && st.hoveredBeadId !== st.selectedBeadId) ? "previewing" : "pinned";
+    const modeBadge = (st.hoveredBeadId && (!isExpanded || st.hoveredBeadId !== st.selectedBeadId)) ? "previewing" : "pinned";
     let tabs = "";
     for (const id of clean) {
-      const isSel = st.selectedBeadId === id;
-      const isActive = activeId === id;
+      const isSel = stageVisible && isExpanded && st.selectedBeadId === id;
+      const isActive = stageVisible && activeId === id;
       const isHov = st.hoveredBeadId === id;
       const hint = hints[id] && typeof hints[id] === "object" ? hints[id] : null;
       const entry = fetched[id] && typeof fetched[id] === "object" ? fetched[id] : null;
@@ -28512,26 +28607,36 @@ body.light .tr-kpi-pill {
       else if (hint && hint.title) snip = beadDeckTruncate(String(hint.title), 64);
       tabs += '<button type="button" class="bead-deck-tab' + (isSel ? " is-selected" : "") + (isActive ? " is-active" : "") + (isHov ? " is-hovered" : "") + '" role="tab" aria-selected="' + (isActive ? "true" : "false") + '" data-bead-deck-tab="' + esc(id) + '"><span class="bead-deck-tab-dot"></span><span class="bead-deck-tab-id">' + esc(id) + '</span><span class="bead-deck-tab-title">' + esc(snip) + "</span></button>";
     }
-    const summaryOpts = {
-      beadId: activeId,
-      hint: hints[activeId] && typeof hints[activeId] === "object" ? hints[activeId] : null,
-      modeBadge: modeBadge,
-      showOpenButton: o.showOpenButton !== false,
-      locale: o.locale,
-      timeZone: o.timeZone,
-    };
-    const entry = fetched[activeId] && typeof fetched[activeId] === "object" ? fetched[activeId] : null;
-    if (entry) {
-      summaryOpts.status = entry.status === "ok" || entry.status === "not_found" || entry.status === "error" ? entry.status : "error";
-      summaryOpts.error = entry.error || "";
-    } else {
-      summaryOpts.status = "loading";
+    let stageHtml = "";
+    if (stageVisible) {
+      const summaryOpts = {
+        beadId: activeId,
+        hint: hints[activeId] && typeof hints[activeId] === "object" ? hints[activeId] : null,
+        modeBadge: modeBadge,
+        showOpenButton: o.showOpenButton !== false,
+        locale: o.locale,
+        timeZone: o.timeZone,
+      };
+      const entry = fetched[activeId] && typeof fetched[activeId] === "object" ? fetched[activeId] : null;
+      if (entry) {
+        summaryOpts.status = entry.status === "ok" || entry.status === "not_found" || entry.status === "error" ? entry.status : "error";
+        summaryOpts.error = entry.error || "";
+      } else {
+        summaryOpts.status = "loading";
+      }
+      const beadForSummary = entry && entry.bead && typeof entry.bead === "object" ? entry.bead : null;
+      stageHtml = renderPrettyBeadSummaryHtml(beadForSummary, summaryOpts);
     }
-    const beadForSummary = entry && entry.bead && typeof entry.bead === "object" ? entry.bead : null;
-    let html = '<div class="bead-deck-bar"><div class="bead-deck-bar-left"><span class="bead-deck-bar-title">' + esc(label) + '</span></div><span class="bead-deck-bar-hint">Hover to preview · Click to pin</span></div>';
+    const hintText = stageVisible ? "Hover to preview · Click to pin" : "Hover or click to preview";
+    const toggleLabel = isExpanded ? "Collapse ▴" : (stageVisible ? "Pin ▾" : "Expand ▾");
+    const toggleAriaLabel = isExpanded ? "Collapse bead preview" : "Expand bead preview";
+    let html = '<div class="bead-deck-bar"><div class="bead-deck-bar-left"><span class="bead-deck-bar-title">' + esc(label) + '</span></div><div class="bead-deck-bar-right"><span class="bead-deck-bar-hint">' + esc(hintText) + '</span><button type="button" class="bead-deck-toggle" data-bead-deck-toggle="1" aria-expanded="' + (isExpanded ? "true" : "false") + '" aria-label="' + esc(toggleAriaLabel) + '">' + esc(toggleLabel) + "</button></div></div>";
     html += '<div class="bead-deck-tabs" role="tablist">' + tabs + "</div>";
-    html += '<div class="bead-deck-stage" role="tabpanel">' + renderPrettyBeadSummaryHtml(beadForSummary, summaryOpts) + "</div>";
-    return o.innerOnly ? html : ('<div class="bead-preview-deck" data-bead-preview-deck="1">' + html + "</div>");
+    html += '<div class="bead-deck-stage" role="tabpanel"' + (stageVisible ? "" : ' hidden aria-hidden="true"') + ">" + stageHtml + "</div>";
+    if (o.innerOnly) return html;
+    const deckCls = "bead-preview-deck" + (stageVisible ? (isExpanded ? "" : " is-hover-preview") : " is-collapsed");
+    const sourceAttr = o.source ? (' data-bead-deck-source="' + esc(String(o.source)) + '"') : "";
+    return '<div class="' + deckCls + '" data-bead-preview-deck="1" data-bead-deck-collapsed="' + (stageVisible ? "0" : "1") + '"' + sourceAttr + ">" + html + "</div>";
   }
   // --- End Native Inline Bead Ref Highlighting & Preview Deck helpers (wp-88t) ---
 
@@ -31162,6 +31267,7 @@ body.light .tr-kpi-pill {
   // helpers above; DOM writes happen only here, after load.
 
   const beadDeckControllers = new WeakMap();
+  const beadDeckOnDemandRefs = new WeakMap();
   const beadDeckActiveAborts = new Set();
   let beadDeckHydrateQueued = false;
   let beadDeckHoverTimer = null;
@@ -31252,21 +31358,30 @@ body.light .tr-kpi-pill {
 
   function syncBeadDeckInlineClasses(msgEl, ctrl) {
     if (!msgEl || !ctrl) return;
-    const activeId = getBeadDeckActiveId(ctrl.deckState);
+    const stageVisible = isBeadDeckStageVisible(ctrl.deckState);
+    const isExpanded = ctrl.deckState.expanded !== false;
+    const activeId = stageVisible ? getBeadDeckActiveId(ctrl.deckState) : "";
     const hoveredId = String(ctrl.deckState.hoveredBeadId || "");
-    const pinnedId = String(ctrl.deckState.selectedBeadId || "");
+    const pinnedId = (stageVisible && isExpanded) ? String(ctrl.deckState.selectedBeadId || "") : "";
     const refEls = msgEl.querySelectorAll("[data-bead-ref]");
     for (let i = 0; i < refEls.length; i++) {
       const rid = String(refEls[i].getAttribute("data-bead-ref") || "").trim();
-      refEls[i].classList.toggle("is-bead-active", rid === activeId);
+      refEls[i].classList.toggle("is-bead-active", !!activeId && rid === activeId);
       refEls[i].classList.toggle("is-bead-hovered", !!hoveredId && rid === hoveredId);
-      refEls[i].classList.toggle("is-bead-selected", rid === pinnedId && !hoveredId);
+      refEls[i].classList.toggle("is-bead-selected", !!pinnedId && rid === pinnedId && !hoveredId);
     }
   }
 
   function syncBeadDeckDom(msgEl, deckEl, ctrl, forceRebuild) {
     if (!msgEl || !deckEl || !ctrl) return;
     syncBeadDeckInlineClasses(msgEl, ctrl);
+    const st = ctrl.deckState;
+    const stageVisible = isBeadDeckStageVisible(st);
+    const isExpanded = st.expanded !== false;
+    deckEl.classList.toggle("is-collapsed", !stageVisible);
+    deckEl.classList.toggle("is-hover-preview", stageVisible && !isExpanded);
+    deckEl.setAttribute("data-bead-deck-collapsed", stageVisible ? "0" : "1");
+    deckEl.setAttribute("data-bead-deck-source", ctrl.hasExplicitFence ? "fence" : "inline");
     const stageEl = !forceRebuild && deckEl.querySelector ? deckEl.querySelector(".bead-deck-stage") : null;
     const tabsEl = !forceRebuild && deckEl.querySelector ? deckEl.querySelector(".bead-deck-tabs") : null;
     if (!stageEl || !tabsEl) {
@@ -31275,19 +31390,31 @@ body.light .tr-kpi-pill {
         hints: ctrl.hints,
         fetched: ctrl.fetched,
         deckTitle: ctrl.deckTitle,
+        source: ctrl.hasExplicitFence ? "fence" : "inline",
         innerOnly: true,
       });
       return;
     }
-    // Update tabs in-place so pointer hover and keyboard focus are never lost.
-    const st = ctrl.deckState;
+    // Update bar controls and tabs in-place so pointer hover and keyboard focus are never lost.
+    const hintEl = deckEl.querySelector ? deckEl.querySelector(".bead-deck-bar-hint") : null;
+    if (hintEl) {
+      const nextHint = stageVisible ? "Hover to preview · Click to pin" : "Hover or click to preview";
+      if (hintEl.textContent !== nextHint) hintEl.textContent = nextHint;
+    }
+    const toggleBtn = deckEl.querySelector ? deckEl.querySelector("[data-bead-deck-toggle]") : null;
+    if (toggleBtn) {
+      const nextToggleText = isExpanded ? "Collapse ▴" : (stageVisible ? "Pin ▾" : "Expand ▾");
+      if (toggleBtn.textContent !== nextToggleText) toggleBtn.textContent = nextToggleText;
+      toggleBtn.setAttribute("aria-expanded", isExpanded ? "true" : "false");
+      toggleBtn.setAttribute("aria-label", isExpanded ? "Collapse bead preview" : "Expand bead preview");
+    }
     const activeId = getBeadDeckActiveId(st);
     const tabBtns = tabsEl.querySelectorAll("[data-bead-deck-tab]");
     for (let i = 0; i < tabBtns.length; i++) {
       const btn = tabBtns[i];
       const id = String(btn.getAttribute("data-bead-deck-tab") || "").trim();
-      const isSel = st.selectedBeadId === id;
-      const isActive = activeId === id;
+      const isSel = stageVisible && isExpanded && st.selectedBeadId === id;
+      const isActive = stageVisible && activeId === id;
       const isHov = st.hoveredBeadId === id;
       btn.classList.toggle("is-selected", isSel);
       btn.classList.toggle("is-active", isActive);
@@ -31303,11 +31430,19 @@ body.light .tr-kpi-pill {
         if (titleSpan.textContent !== snip) titleSpan.textContent = snip;
       }
     }
+    if (!stageVisible) {
+      stageEl.hidden = true;
+      stageEl.setAttribute("aria-hidden", "true");
+      if (stageEl.innerHTML !== "") stageEl.innerHTML = "";
+      return;
+    }
+    stageEl.hidden = false;
+    stageEl.removeAttribute("aria-hidden");
     const activeEntry = ctrl.fetched[activeId] && typeof ctrl.fetched[activeId] === "object" ? ctrl.fetched[activeId] : null;
     const summaryOpts = {
       beadId: activeId,
       hint: ctrl.hints[activeId] && typeof ctrl.hints[activeId] === "object" ? ctrl.hints[activeId] : null,
-      modeBadge: (st.hoveredBeadId && st.hoveredBeadId !== st.selectedBeadId) ? "previewing" : "pinned",
+      modeBadge: (st.hoveredBeadId && (!isExpanded || st.hoveredBeadId !== st.selectedBeadId)) ? "previewing" : "pinned",
       showOpenButton: true,
     };
     if (activeEntry) {
@@ -31425,13 +31560,23 @@ body.light .tr-kpi-pill {
 
   function collectBeadDeckRefsFromRoot(msgEl) {
     const refs = [];
+    const inlineRefs = [];
+    const fenceRefs = [];
     const seen = {};
+    const seenInline = {};
+    const seenFence = {};
     const hints = {};
     let selected = "";
     let deckTitle = "";
-    const pushRef = function (id) {
+    const pushRef = function (id, source) {
       const s = String(id == null ? "" : id).trim();
-      if (!s || seen[s]) return;
+      if (!s) return;
+      if (source === "fence") {
+        if (!seenFence[s]) { seenFence[s] = 1; fenceRefs.push(s); }
+      } else {
+        if (!seenInline[s]) { seenInline[s] = 1; inlineRefs.push(s); }
+      }
+      if (seen[s]) return;
       seen[s] = 1;
       refs.push(s);
     };
@@ -31442,7 +31587,7 @@ body.light .tr-kpi-pill {
       for (let j = 0; j < nodes.length; j++) {
         const node = nodes[j];
         if (node.hasAttribute && node.hasAttribute("data-bead-ref")) {
-          pushRef(node.getAttribute("data-bead-ref"));
+          pushRef(node.getAttribute("data-bead-ref"), "inline");
           continue;
         }
         let parsed = null;
@@ -31451,7 +31596,7 @@ body.light .tr-kpi-pill {
         } catch (_) { parsed = null; }
         if (!parsed || typeof parsed !== "object" || parsed.ok === false) continue;
         if (Array.isArray(parsed.refs)) {
-          for (const r of parsed.refs) pushRef(r);
+          for (const r of parsed.refs) pushRef(r, "fence");
         }
         if (parsed.hints && typeof parsed.hints === "object" && !Array.isArray(parsed.hints)) {
           for (const k of Object.keys(parsed.hints)) {
@@ -31462,40 +31607,68 @@ body.light .tr-kpi-pill {
         if (!deckTitle && typeof parsed.title === "string" && parsed.title.trim()) deckTitle = parsed.title.trim();
       }
     }
-    return { refs: refs, hints: hints, selected: selected, deckTitle: deckTitle };
+    return {
+      refs: refs,
+      inlineRefs: inlineRefs,
+      fenceRefs: fenceRefs,
+      hasExplicitFence: fenceRefs.length > 0,
+      hints: hints,
+      selected: selected,
+      deckTitle: deckTitle,
+    };
   }
 
-  function hydrateOneBeadDeckRoot(msgEl) {
+  function hydrateOneBeadDeckRoot(msgEl, opts) {
     if (!msgEl || !msgEl.querySelectorAll) return;
+    const o = opts && typeof opts === "object" ? opts : {};
     let deckEl = null;
     const childCount = msgEl.children ? msgEl.children.length : 0;
     for (let i = 0; i < childCount; i++) {
       const child = msgEl.children[i];
       if (child.classList && child.classList.contains("bead-preview-deck")) { deckEl = child; break; }
     }
-    const collected = collectBeadDeckRefsFromRoot(msgEl);
-    const refs = collected.refs;
+    const collected = o.collected || collectBeadDeckRefsFromRoot(msgEl);
+    const refs = Array.isArray(o.effectiveRefs) ? o.effectiveRefs : collected.refs;
+    const prevCtrl = beadDeckControllers.get(msgEl);
+    // Preserve an active transient hover deck on an older deduped message until pointer leaves.
     if (!refs.length) {
+      if (prevCtrl && prevCtrl._transientHover && prevCtrl.deckState && prevCtrl.deckState.hoveredBeadId && deckEl && msgEl.contains(deckEl)) {
+        syncBeadDeckInlineClasses(msgEl, prevCtrl);
+        return;
+      }
       if (deckEl && deckEl.parentNode) deckEl.parentNode.removeChild(deckEl);
       beadDeckControllers.delete(msgEl);
       msgEl.removeAttribute("data-bead-deck-sig");
       return;
     }
-    const sig = refs.join(",");
-    const prevCtrl = beadDeckControllers.get(msgEl);
+    const hasExplicitFence = Boolean(collected.hasExplicitFence);
+    const sig = refs.join(",") + "|" + (hasExplicitFence ? "fence" : "inline");
     const prevSig = String(msgEl.getAttribute("data-bead-deck-sig") || "");
     const deckMounted = !!deckEl && msgEl.contains(deckEl);
-    if (prevCtrl && prevSig === sig && prevCtrl.refs.join(",") === sig && deckMounted) {
+    // Preserve an active transient hover preview on a partial older deck while pointer is hovered.
+    if (prevCtrl && prevCtrl._transientAddedRef && prevCtrl.deckState && prevCtrl.deckState.hoveredBeadId === prevCtrl._transientAddedRef && deckMounted) {
+      syncBeadDeckInlineClasses(msgEl, prevCtrl);
+      return prevCtrl;
+    }
+    if (prevCtrl && !prevCtrl._transientHover && prevSig === sig && prevCtrl.refs.join(",") === refs.join(",") && deckMounted) {
       // Refs unchanged and deck still mounted: re-apply inline highlight classes
       // only (attribute mutations — the childList observer below cannot loop).
       syncBeadDeckInlineClasses(msgEl, prevCtrl);
-      return;
+      return prevCtrl;
     }
     let deckState;
     if (prevCtrl && prevCtrl.deckState) {
-      deckState = beadDeckSyncRefs(prevCtrl.deckState, refs, collected.selected ? { initialSelected: collected.selected } : {});
+      const syncOpts = collected.selected ? { initialSelected: collected.selected } : {};
+      // Upgrade an auto-collapsed deck to expanded if an explicit bead-cards fence just streamed in.
+      if (hasExplicitFence && !prevCtrl.hasExplicitFence && !prevCtrl._userToggled) {
+        syncOpts.expanded = true;
+      }
+      deckState = beadDeckSyncRefs(prevCtrl.deckState, refs, syncOpts);
     } else {
-      deckState = createBeadDeckState(refs, collected.selected ? { initialSelected: collected.selected } : {});
+      deckState = createBeadDeckState(refs, {
+        initialSelected: collected.selected || undefined,
+        expanded: hasExplicitFence,
+      });
     }
     if (!deckEl) {
       deckEl = document.createElement("div");
@@ -31507,10 +31680,18 @@ body.light .tr-kpi-pill {
       root: msgEl,
       deckEl: deckEl,
       refs: refs,
+      allRefs: collected.refs,
+      inlineRefs: collected.inlineRefs,
+      fenceRefs: collected.fenceRefs,
+      hasExplicitFence: hasExplicitFence,
       deckState: deckState,
       hints: collected.hints,
       deckTitle: collected.deckTitle,
       fetched: (prevCtrl && prevCtrl.fetched) ? Object.assign({}, prevCtrl.fetched) : {},
+      _batchHydrated: Boolean(prevCtrl && prevCtrl._batchHydrated),
+      _userToggled: Boolean(prevCtrl && prevCtrl._userToggled),
+      _transientHover: false,
+      _transientAddedRef: null,
     };
     // Warm tab title snippets from the 60s client SWR cache without any network call.
     for (const rid of refs) {
@@ -31537,7 +31718,7 @@ body.light .tr-kpi-pill {
           const target = entry.target;
           try { beadDeckIntersectionObs.unobserve(target); } catch (_) {}
           const ctrl = beadDeckControllers.get(target);
-          if (ctrl && !ctrl._batchHydrated) {
+          if (ctrl && !ctrl._batchHydrated && (ctrl.hasExplicitFence || isBeadDeckStageVisible(ctrl.deckState))) {
             ctrl._batchHydrated = true;
             readyCtrls.push(ctrl);
           }
@@ -31553,17 +31734,37 @@ body.light .tr-kpi-pill {
   function hydrateBeadPreviewDecks(rootEl) {
     const scope = rootEl || (typeof document !== "undefined" ? document : null);
     if (!scope || !scope.querySelectorAll) return;
-    const mounted = [];
+    const msgNodes = [];
     if (scope.nodeType === 1 && scope.classList && (scope.classList.contains("msg-assistant") || (scope.classList.contains("council-turn") && !scope.classList.contains("user")))) {
-      try {
-        const c = hydrateOneBeadDeckRoot(scope);
-        if (c) mounted.push(c);
-      } catch (_) {}
+      msgNodes.push(scope);
     }
     const nodes = scope.querySelectorAll(".msg-assistant, .council-turn:not(.user)");
     for (let i = 0; i < nodes.length; i++) {
+      if (msgNodes.indexOf(nodes[i]) === -1) msgNodes.push(nodes[i]);
+    }
+    if (!msgNodes.length) return;
+    // Thread-level latest-only dedupe: walk messages latest-first and suppress
+    // duplicate auto-detected inline chips already surfaced in a newer message.
+    // Explicit bead-cards fences and user-pinned on-demand refs are never suppressed.
+    const seenNewerRefs = new Set();
+    const mounted = [];
+    for (let i = msgNodes.length - 1; i >= 0; i--) {
+      const msgEl = msgNodes[i];
       try {
-        const c = hydrateOneBeadDeckRoot(nodes[i]);
+        const collected = collectBeadDeckRefsFromRoot(msgEl);
+        const fenceSet = new Set(collected.fenceRefs || []);
+        const onDemand = beadDeckOnDemandRefs.get(msgEl);
+        const effectiveRefs = [];
+        for (let j = 0; j < collected.refs.length; j++) {
+          const rid = collected.refs[j];
+          if (fenceSet.has(rid) || (onDemand && onDemand.has(rid)) || !seenNewerRefs.has(rid)) {
+            effectiveRefs.push(rid);
+          }
+        }
+        for (let j = 0; j < collected.refs.length; j++) {
+          seenNewerRefs.add(collected.refs[j]);
+        }
+        const c = hydrateOneBeadDeckRoot(msgEl, { collected: collected, effectiveRefs: effectiveRefs });
         if (c) mounted.push(c);
       } catch (_) {}
     }
@@ -31571,6 +31772,9 @@ body.light .tr-kpi-pill {
     const obs = _getBeadDeckIntersectionObserver();
     const immediate = [];
     for (const ctrl of mounted) {
+      // Zero eager Bead fetches on thread load for collapsed auto-detected inline chip bars!
+      // Only explicit bead-cards fences (or decks already expanded) eagerly batch-hydrate.
+      if (!ctrl.hasExplicitFence && !isBeadDeckStageVisible(ctrl.deckState)) continue;
       if (ctrl._batchHydrated) continue;
       const hasUncached = ctrl.refs.some(function (rid) {
         const cur = ctrl.fetched[rid];
@@ -31602,6 +31806,78 @@ body.light .tr-kpi-pill {
     if (immediate.length) hydrateBeadDeckBatchForControllers(immediate);
   }
 
+  function ensureBeadDeckControllerForInteraction(msgEl, beadId, opts) {
+    if (!msgEl || !beadId) return null;
+    const o = opts && typeof opts === "object" ? opts : {};
+    let ctrl = beadDeckControllers.get(msgEl) || null;
+    if (o.pin) {
+      let onDemand = beadDeckOnDemandRefs.get(msgEl);
+      if (!onDemand) {
+        onDemand = new Set();
+        beadDeckOnDemandRefs.set(msgEl, onDemand);
+      }
+      onDemand.add(beadId);
+    }
+    if (ctrl && ctrl.refs.indexOf(beadId) !== -1) {
+      if (o.pin) {
+        ctrl._transientHover = false;
+        ctrl._transientAddedRef = null;
+      }
+      return ctrl;
+    }
+    const collected = collectBeadDeckRefsFromRoot(msgEl);
+    if (ctrl) {
+      // Partial deck already mounted on this older message; lazily include the deduped ref.
+      const baseRefs = (ctrl._transientAddedRef && Array.isArray(ctrl._baseRefs)) ? ctrl._baseRefs.slice() : ctrl.refs.slice();
+      const nextRefs = baseRefs.indexOf(beadId) === -1 ? baseRefs.concat([beadId]) : baseRefs;
+      if (!o.pin) {
+        ctrl._transientAddedRef = baseRefs.indexOf(beadId) === -1 ? beadId : null;
+        ctrl._baseRefs = baseRefs.indexOf(beadId) === -1 ? baseRefs : null;
+      } else {
+        ctrl._transientAddedRef = null;
+        ctrl._baseRefs = null;
+      }
+      ctrl.refs = nextRefs;
+      ctrl.deckState = beadDeckSyncRefs(ctrl.deckState, nextRefs, {});
+      if (!ctrl.fetched[beadId]) {
+        const cached = getBeadPreviewCachedEntry(beadId, { projectId: beadDeckCurrentProjectId(beadId), allowStale: true });
+        if (cached) ctrl.fetched[beadId] = cached;
+      }
+      msgEl.setAttribute("data-bead-deck-sig", nextRefs.join(",") + "|" + (ctrl.hasExplicitFence ? "fence" : "inline"));
+      renderBeadDeckController(ctrl, true);
+      return ctrl;
+    }
+    // Older message had its auto-mounted deck omitted by thread-level dedupe: mount on demand!
+    const deckEl = document.createElement("div");
+    deckEl.className = "bead-preview-deck";
+    deckEl.setAttribute("data-bead-preview-deck", "1");
+    msgEl.appendChild(deckEl);
+    const refs = [beadId];
+    ctrl = {
+      root: msgEl,
+      deckEl: deckEl,
+      refs: refs,
+      allRefs: collected.refs,
+      inlineRefs: collected.inlineRefs,
+      fenceRefs: collected.fenceRefs,
+      hasExplicitFence: Boolean(collected.hasExplicitFence),
+      deckState: createBeadDeckState(refs, { initialSelected: beadId, expanded: Boolean(o.pin) }),
+      hints: collected.hints,
+      deckTitle: collected.deckTitle,
+      fetched: {},
+      _batchHydrated: false,
+      _userToggled: Boolean(o.pin),
+      _transientHover: !o.pin,
+      _transientAddedRef: null,
+    };
+    const cached = getBeadPreviewCachedEntry(beadId, { projectId: beadDeckCurrentProjectId(beadId), allowStale: true });
+    if (cached) ctrl.fetched[beadId] = cached;
+    beadDeckControllers.set(msgEl, ctrl);
+    msgEl.setAttribute("data-bead-deck-sig", refs.join(",") + "|inline");
+    renderBeadDeckController(ctrl, true);
+    return ctrl;
+  }
+
   function scheduleBeadDeckHydration() {
     if (beadDeckHydrateQueued) return;
     beadDeckHydrateQueued = true;
@@ -31626,7 +31902,7 @@ body.light .tr-kpi-pill {
     if (!beadId) return;
     const msgEl = beadDeckFindMsgRoot(hostEl);
     if (!msgEl) return;
-    const ctrl = beadDeckControllers.get(msgEl);
+    const ctrl = ensureBeadDeckControllerForInteraction(msgEl, beadId, { pin: false });
     if (!ctrl || ctrl.refs.indexOf(beadId) === -1) return;
     if (ctrl.deckState.hoveredBeadId === beadId) return;
     ctrl.deckState = beadDeckHoverEnter(ctrl.deckState, beadId);
@@ -31659,21 +31935,10 @@ body.light .tr-kpi-pill {
     }
   }
 
-  function beadDeckLeaveFromEvent(ev) {
-    const t = ev && ev.target;
-    if (!t || !t.closest) return;
-    const refEl = t.closest("[data-bead-ref]");
-    const tabEl = refEl ? null : t.closest("[data-bead-deck-tab]");
-    const hostEl = refEl || tabEl;
-    if (!hostEl) return;
-    const rt = ev.relatedTarget;
-    if (rt && rt.nodeType === 1 && hostEl.contains(rt)) return;
-    const beadId = String((refEl ? refEl.getAttribute("data-bead-ref") : tabEl.getAttribute("data-bead-deck-tab")) || "").trim();
-    if (!beadId) return;
-    const msgEl = beadDeckFindMsgRoot(hostEl);
-    if (!msgEl) return;
-    const ctrl = beadDeckControllers.get(msgEl);
-    if (!ctrl || ctrl.deckState.hoveredBeadId !== beadId) return;
+  function beadDeckFinishHoverLeave(msgEl, ctrl, beadId) {
+    if (!ctrl) return;
+    if (beadId && ctrl.deckState.hoveredBeadId !== beadId) return;
+    if (!ctrl.deckState.hoveredBeadId) return;
     if (beadDeckHoverTimer) {
       clearTimeout(beadDeckHoverTimer);
       beadDeckHoverTimer = null;
@@ -31683,7 +31948,50 @@ body.light .tr-kpi-pill {
       beadDeckHoverAbort = null;
     }
     ctrl.deckState = beadDeckHoverLeave(ctrl.deckState, beadId);
+    if (ctrl._transientHover && ctrl.deckState.expanded === false) {
+      if (ctrl.deckEl && ctrl.deckEl.parentNode) ctrl.deckEl.parentNode.removeChild(ctrl.deckEl);
+      beadDeckControllers.delete(msgEl);
+      msgEl.removeAttribute("data-bead-deck-sig");
+      syncBeadDeckInlineClasses(msgEl, ctrl);
+      return;
+    }
+    if (ctrl._transientAddedRef && ctrl.deckState.expanded === false && Array.isArray(ctrl._baseRefs)) {
+      ctrl.refs = ctrl._baseRefs.slice();
+      ctrl._transientAddedRef = null;
+      ctrl._baseRefs = null;
+      ctrl.deckState = beadDeckSyncRefs(ctrl.deckState, ctrl.refs, {});
+      msgEl.setAttribute("data-bead-deck-sig", ctrl.refs.join(",") + "|" + (ctrl.hasExplicitFence ? "fence" : "inline"));
+      renderBeadDeckController(ctrl, true);
+      return;
+    }
     renderBeadDeckController(ctrl);
+  }
+
+  function beadDeckLeaveFromEvent(ev) {
+    const t = ev && ev.target;
+    if (!t || !t.closest) return;
+    const refEl = t.closest("[data-bead-ref]");
+    const tabEl = refEl ? null : t.closest("[data-bead-deck-tab]");
+    const deckHost = (!refEl && !tabEl) ? t.closest(".bead-preview-deck") : null;
+    const hostEl = refEl || tabEl || deckHost;
+    if (!hostEl) return;
+    const rt = ev.relatedTarget;
+    if (rt && rt.nodeType === 1 && hostEl.contains(rt)) return;
+    const msgEl = beadDeckFindMsgRoot(hostEl);
+    if (!msgEl) return;
+    const ctrl = beadDeckControllers.get(msgEl);
+    if (!ctrl || !ctrl.deckState.hoveredBeadId) return;
+    // Allow moving pointer smoothly between a chip/tab and the expanded hover preview stage.
+    if (rt && rt.nodeType === 1 && ctrl.deckEl && ctrl.deckEl.contains(rt)) {
+      const rtTab = rt.closest ? rt.closest("[data-bead-deck-tab]") : null;
+      if (!rtTab || String(rtTab.getAttribute("data-bead-deck-tab") || "").trim() === ctrl.deckState.hoveredBeadId) {
+        return;
+      }
+    }
+    const beadId = refEl
+      ? String(refEl.getAttribute("data-bead-ref") || "").trim()
+      : (tabEl ? String(tabEl.getAttribute("data-bead-deck-tab") || "").trim() : ctrl.deckState.hoveredBeadId);
+    beadDeckFinishHoverLeave(msgEl, ctrl, beadId);
   }
 
   function beadDeckPinFromElement(hostEl, beadId) {
@@ -31696,10 +32004,19 @@ body.light .tr-kpi-pill {
       }
       return;
     }
-    const ctrl = beadDeckControllers.get(msgEl);
+    const ctrl = ensureBeadDeckControllerForInteraction(msgEl, id, { pin: true });
     if (!ctrl || ctrl.refs.indexOf(id) === -1) return;
-    if (ctrl.deckState.selectedBeadId !== id) {
-      ctrl.deckState = beadDeckSelect(ctrl.deckState, id);
+    ctrl._userToggled = true;
+    ctrl._transientHover = false;
+    ctrl._transientAddedRef = null;
+    ctrl._baseRefs = null;
+    const needsRender = ctrl.deckState.selectedBeadId !== id || ctrl.deckState.expanded === false;
+    if (needsRender) {
+      ctrl.deckState = beadDeckSelect(ctrl.deckState, id, { expand: true });
+      if (!ctrl.fetched[id]) {
+        const cached = getBeadPreviewCachedEntry(id, { projectId: beadDeckCurrentProjectId(id), allowStale: true });
+        if (cached) ctrl.fetched[id] = cached;
+      }
       renderBeadDeckController(ctrl);
     }
     ensureBeadPreviewFetch(ctrl, id);
@@ -31727,6 +32044,42 @@ body.light .tr-kpi-pill {
     document.addEventListener("click", function (ev) {
       const t = ev && ev.target;
       if (!t || !t.closest) return;
+      const toggleBtn = t.closest("[data-bead-deck-toggle]");
+      if (toggleBtn) {
+        ev.preventDefault();
+        const msgEl = beadDeckFindMsgRoot(toggleBtn);
+        const ctrl = msgEl ? beadDeckControllers.get(msgEl) : null;
+        if (!ctrl) return;
+        ctrl._userToggled = true;
+        ctrl._transientHover = false;
+        ctrl._transientAddedRef = null;
+        ctrl._baseRefs = null;
+        const nextExpanded = ctrl.deckState.expanded === false;
+        if (nextExpanded && ctrl.deckState.hoveredBeadId) {
+          ctrl.deckState = beadDeckSelect(ctrl.deckState, ctrl.deckState.hoveredBeadId, { expand: true });
+        } else {
+          ctrl.deckState = beadDeckSetExpanded(ctrl.deckState, nextExpanded);
+        }
+        if (nextExpanded && Array.isArray(ctrl.refs) && ctrl.refs.length) {
+          let onDemand = beadDeckOnDemandRefs.get(msgEl);
+          if (!onDemand) {
+            onDemand = new Set();
+            beadDeckOnDemandRefs.set(msgEl, onDemand);
+          }
+          for (const rid of ctrl.refs) onDemand.add(rid);
+        }
+        renderBeadDeckController(ctrl);
+        if (nextExpanded) {
+          if (ctrl.refs.length > 1) {
+            ctrl._batchHydrated = true;
+            hydrateBeadDeckBatchForControllers([ctrl]);
+          } else {
+            const aid = getBeadDeckActiveId(ctrl.deckState);
+            if (aid) ensureBeadPreviewFetch(ctrl, aid);
+          }
+        }
+        return;
+      }
       const openBtn = t.closest("[data-bead-deck-open]");
       if (openBtn) {
         ev.preventDefault();

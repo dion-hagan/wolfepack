@@ -975,11 +975,18 @@ class TestFat5PlaywrightBatchHydration(_Fat5BeadsHarness):
                           msg.id = 'fat5-deck-msg';
                           const md = document.createElement('div');
                           md.className = 'md';
-                          md.innerHTML =
-                            'Tracking '
-                            + '<span class="bead-ref" data-bead-ref="wp-fat">wp-fat</span>, '
-                            + '<span class="bead-ref" data-bead-ref="wp-fat.5">wp-fat.5</span>, '
-                            + '<span class="bead-ref" data-bead-ref="wp-open-ready">wp-open-ready</span>.';
+                          const payload = JSON.stringify({
+                            ok: true,
+                            refs: ['wp-fat', 'wp-fat.5', 'wp-open-ready'],
+                            hints: {},
+                            selected: 'wp-fat',
+                            title: 'Performance Roadmap',
+                          });
+                          const meta = document.createElement('div');
+                          meta.className = 'bead-cards-fence-meta';
+                          meta.setAttribute('data-bead-cards-meta', '1');
+                          meta.setAttribute('data-bead-cards-payload', payload);
+                          md.appendChild(meta);
                           msg.appendChild(md);
                           host.appendChild(msg);
                         }"""
