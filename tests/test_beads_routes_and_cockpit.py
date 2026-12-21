@@ -217,7 +217,10 @@ class _BeadsRoutesHarness(unittest.TestCase):
     def _req(self, method, path, body=None, headers=None):
         conn = http.client.HTTPConnection("127.0.0.1", self.httpd.server_address[1], timeout=15)
         try:
-            hdrs = dict(headers or {})
+            if headers is None:
+                hdrs = {_server.HUMAN_SESSION_HEADER: _server.get_human_session_token()}
+            else:
+                hdrs = dict(headers)
             data = None
             if body is not None:
                 data = json.dumps(body).encode("utf-8")
@@ -725,6 +728,21 @@ class TestCockpitHealthEndpoint(_BeadsRoutesHarness):
 
 
 class TestBeadsFencingAndAuth(_BeadsRoutesHarness):
+    def test_unauthenticated_callers_get_401_human_auth_required(self):
+        pid_a = self._pid(self.proj_a)
+        q = self._q(project_id=pid_a)
+        for method, path, payload in (
+            ("GET", "/api/beads?" + q, None),
+            ("GET", "/api/beads/bd-0001?" + q, None),
+            ("GET", "/api/beads/batch?ids=bd-0001", None),
+            ("GET", "/api/cockpit/health?" + q, None),
+            ("POST", "/api/beads", {"project_id": pid_a, "title": "x"}),
+        ):
+            with self.subTest(method=method, path=path):
+                status, body = self._req(method, path, payload, headers={})
+                self.assertEqual(status, 401, body)
+                self.assertEqual(body["code"], "human_auth_required")
+
     def test_invalid_bearer_token_gets_401(self):
         hdrs = self._auth("deadbeef" * 8)
         pid_a = self._pid(self.proj_a)

@@ -653,6 +653,24 @@ def _emit_views_event(srv: Any, action: str, view: dict[str, Any] | None = None)
         pass
 
 
+def _require_authenticated_views_caller(handler: Any) -> dict[str, Any] | None:
+    """Return an authenticated caller (human or Bearer agent), or send 401 and return None."""
+    caller = handler._require_valid_caller()
+    if caller is None:
+        return None
+    if caller.get("kind") == "unauthenticated":
+        handler._json(
+            401,
+            {
+                "ok": False,
+                "code": "human_auth_required",
+                "error": "Human session token or authenticated agent Bearer token required",
+            },
+        )
+        return None
+    return caller
+
+
 def _require_mutation_tier(handler: Any, caller: dict[str, Any]) -> bool:
     """Reject read-only agent tiers (Pup, Den Lead) before mutating saved views."""
     if caller["kind"] == "human":
@@ -697,7 +715,7 @@ def handle_get_views(
     """Handle ``GET /api/beads/views?project_id=<id>``."""
     if path != "/api/beads/views" or len(parts) != 3:
         return False
-    caller = handler._require_valid_caller()
+    caller = _require_authenticated_views_caller(handler)
     if caller is None:
         return True
     project_id = str((query.get("project_id") or [""])[0] or "").strip()
@@ -732,7 +750,7 @@ def handle_post_views(
     """Handle ``POST /api/beads/views``."""
     if path != "/api/beads/views" or len(parts) != 3:
         return False
-    caller = handler._require_valid_caller()
+    caller = _require_authenticated_views_caller(handler)
     if caller is None:
         return True
     if not _require_mutation_tier(handler, caller):
@@ -812,7 +830,7 @@ def handle_patch_views(
     """Handle ``PATCH /api/beads/views/<id>``."""
     if len(parts) != 4 or parts[:3] != ["api", "beads", "views"]:
         return False
-    caller = handler._require_valid_caller()
+    caller = _require_authenticated_views_caller(handler)
     if caller is None:
         return True
     if not _require_mutation_tier(handler, caller):
@@ -928,7 +946,7 @@ def handle_delete_views(
     """Handle ``DELETE /api/beads/views/<id>``."""
     if len(parts) != 4 or parts[:3] != ["api", "beads", "views"]:
         return False
-    caller = handler._require_valid_caller()
+    caller = _require_authenticated_views_caller(handler)
     if caller is None:
         return True
     if not _require_mutation_tier(handler, caller):

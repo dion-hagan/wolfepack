@@ -592,6 +592,228 @@ class TestH9ProtectedEndpointsHttp(_HermeticGate02ServerMixin, unittest.TestCase
         st_p, _, _, _ = self._raw_http("GET", "/api/projects")
         self.assertEqual(st_p, 200)
 
+    def test_ngrok_trusted_host_and_oauth_redirect_mint_human_token(self):
+        tok = _server.get_human_session_token()
+        pid = self.proj["id"]
+        cfg = json.loads(self.config_path.read_text(encoding="utf-8"))
+        cfg.update({"ngrok_enabled": True, "ngrok_domain": "wolfepack.ngrok.io"})
+        self.config_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+
+        base_nav = {
+            "Accept": "text/html,application/xhtml+xml",
+            "Sec-Fetch-Mode": "navigate",
+            "Sec-Fetch-Dest": "document",
+        }
+
+        # 1. Trusted configured ngrok host with Sec-Fetch-Site: none AND cross-site (OAuth redirect)
+        #    over HTTPS mints meta token + Secure HttpOnly SameSite=Strict cookie.
+        for label, host_val, site_val in (
+            ("ngrok_none_nav", "wolfepack.ngrok.io", "none"),
+            ("ngrok_same_origin_nav", "wolfepack.ngrok.io", "same-origin"),
+            ("ngrok_oauth_cross_site_nav", "wolfepack.ngrok.io", "cross-site"),
+            ("ngrok_case_and_port", "WolfePack.Ngrok.IO:443", "cross-site"),
+        ):
+            with self.subTest(case=label):
+                hdrs_in = {
+                    **base_nav,
+                    "Host": host_val,
+                    "Sec-Fetch-Site": site_val,
+                    "X-Forwarded-Proto": "https",
+                }
+                st, _, resp_hdrs, raw = self._raw_http("GET", "/", headers=hdrs_in)
+                self.assertEqual(st, 200)
+                self.assertIn(f'<meta name="wolfeden-human-token" content="{tok}">', raw)
+                hmap = {k.lower(): v for k, v in resp_hdrs}
+                cookie_hdr = hmap.get("set-cookie", "")
+                self.assertIn(_server.HUMAN_SESSION_COOKIE_NAME + "=", cookie_hdr)
+                self.assertIn("HttpOnly", cookie_hdr)
+                self.assertIn("SameSite=Strict", cookie_hdr)
+                self.assertIn("Path=/", cookie_hdr)
+                self.assertIn("Secure", cookie_hdr)
+                self.assertIn("no-store", hmap.get("cache-control", "").lower())
+
+        # Verify the minted meta token & cookie authorize /api/beads, /api/beads/views,
+        # /api/cockpit/health, /api/approvals, and /api/projects/<id>/bridge/inbox.
+        cookie_pair = _server.build_human_session_cookie_header(secure=True).split(";", 1)[0]
+        with mock.patch.object(
+            _beads_store.BeadsClient,
+            "list_beads",
+            lambda *a, **kw: {"ok": True, "beads": [], "count": 0, "beads_initialized": True},
+        ):
+            for auth_label, auth_hdrs in (
+                ("meta_header", {_server.HUMAN_SESSION_HEADER: tok}),
+                ("session_cookie", {"Cookie": cookie_pair}),
+            ):
+                for ep in (
+                    f"/api/beads?project_id={pid}",
+                    f"/api/beads/views?project_id={pid}",
+                    f"/api/cockpit/health?project_id={pid}",
+                    "/api/approvals",
+                    f"/api/projects/{pid}/bridge/inbox",
+                ):
+                    with self.subTest(auth=auth_label, endpoint=ep):
+                        st_ep, body_ep, _, _ = self._raw_http(
+                            "GET",
+                            ep,
+                            headers={"Host": "wolfepack.ngrok.io", "X-Forwarded-Proto": "https", **auth_hdrs},
+                        )
+                        self.assertEqual(st_ep, 200, f"{auth_label} {ep} -> {st_ep}: {body_ep}")
+
+        # 2. Live active ephemeral ngrok URL (from _get_ngrok_status) is trusted;
+        #    a stale _NGROK_STATUS global when WOLFEDEN_DISABLE_NGROK=1 is NOT trusted.
+        ephemeral_hdrs = {
+            **base_nav,
+            "Host": "ephemeral-abc123.ngrok-free.app",
+            "Sec-Fetch-Site": "cross-site",
+            "X-Forwarded-Proto": "https",
+        }
+        with mock.patch.object(
+            _server,
+            "_get_ngrok_status",
+            return_value={"state": "running", "url": "https://ephemeral-abc123.ngrok-free.app"},
+        ):
+            st_e, _, hdrs_e, raw_e = self._raw_http("GET", "/", headers=ephemeral_hdrs)
+            self.assertEqual(st_e, 200)
+            self.assertIn(f'<meta name="wolfeden-human-token" content="{tok}">', raw_e)
+            self.assertIn("Secure", {k.lower(): v for k, v in hdrs_e}.get("set-cookie", ""))
+
+        with mock.patch.dict(
+            _server._NGROK_STATUS,
+            {"state": "online", "url": "https://ephemeral-abc123.ngrok-free.app"},
+            clear=False,
+        ):
+            st_stale, _, hdrs_stale, raw_stale = self._raw_http("GET", "/", headers=ephemeral_hdrs)
+            self.assertEqual(st_stale, 200)
+            self.assertNotIn(tok, raw_stale)
+            self.assertNotIn(
+                _server.HUMAN_SESSION_COOKIE_NAME,
+                {k.lower(): v for k, v in hdrs_stale}.get("set-cookie", ""),
+            )
+
+        # 3. Unconfigured/attacker hosts, trailing-dot host, non-HTTPS cross-site,
+        #    non-document fetches, loopback cross-site, and agent headers STILL get NO token/cookie.
+        for label, probe_hdrs in (
+            ("evil_host", {**base_nav, "Host": "evil.example", "Sec-Fetch-Site": "none", "X-Forwarded-Proto": "https"}),
+            ("other_ngrok_host", {**base_nav, "Host": "other.ngrok.io", "Sec-Fetch-Site": "none", "X-Forwarded-Proto": "https"}),
+            ("trailing_dot_host", {**base_nav, "Host": "wolfepack.ngrok.io.", "Sec-Fetch-Site": "none", "X-Forwarded-Proto": "https"}),
+            ("subdomain_spoof", {**base_nav, "Host": "sub.wolfepack.ngrok.io", "Sec-Fetch-Site": "cross-site", "X-Forwarded-Proto": "https"}),
+            ("suffix_spoof", {**base_nav, "Host": "wolfepack.ngrok.io.evil.example", "Sec-Fetch-Site": "cross-site", "X-Forwarded-Proto": "https"}),
+            ("ngrok_cross_site_no_https", {**base_nav, "Host": "wolfepack.ngrok.io", "Sec-Fetch-Site": "cross-site"}),
+            ("ngrok_cross_site_cors", {**base_nav, "Host": "wolfepack.ngrok.io", "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "cors", "X-Forwarded-Proto": "https"}),
+            ("ngrok_cross_site_iframe", {**base_nav, "Host": "wolfepack.ngrok.io", "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Dest": "iframe", "X-Forwarded-Proto": "https"}),
+            ("loopback_cross_site_even_with_xfp", {**base_nav, "Host": f"127.0.0.1:{self.port}", "Sec-Fetch-Site": "cross-site", "X-Forwarded-Proto": "https"}),
+            ("ngrok_agent_role", {**base_nav, "Host": "wolfepack.ngrok.io", "Sec-Fetch-Site": "cross-site", "X-Forwarded-Proto": "https", "X-WolfeDen-Role": "pup"}),
+            ("ngrok_agent_thread", {**base_nav, "Host": "wolfepack.ngrok.io", "Sec-Fetch-Site": "none", "X-Forwarded-Proto": "https", "X-WolfeDen-Thread-Id": "harness:pup-1"}),
+            ("ngrok_agent_auth", {**base_nav, "Host": "wolfepack.ngrok.io", "Sec-Fetch-Site": "none", "X-Forwarded-Proto": "https", "Authorization": "Bearer any"}),
+        ):
+            with self.subTest(rejected=label):
+                st_p, _, hdrs_p, raw_p = self._raw_http("GET", "/", headers=probe_hdrs)
+                self.assertEqual(st_p, 200)
+                self.assertNotIn(tok, raw_p)
+                self.assertNotIn('<meta name="wolfeden-human-token"', raw_p)
+                self.assertNotIn(
+                    _server.HUMAN_SESSION_COOKIE_NAME,
+                    {k.lower(): v for k, v in hdrs_p}.get("set-cookie", ""),
+                )
+
+        # 3b. Error/blocked ngrok status suppresses cross-site mint; non-dict status fails safely.
+        valid_ngrok_hdrs = {
+            **base_nav,
+            "Host": "wolfepack.ngrok.io",
+            "Sec-Fetch-Site": "cross-site",
+            "X-Forwarded-Proto": "https",
+        }
+        with mock.patch.object(_server, "_get_ngrok_status", return_value={"state": "error", "url": None}):
+            st_err, _, hdrs_err, raw_err = self._raw_http("GET", "/", headers=valid_ngrok_hdrs)
+            self.assertEqual(st_err, 200)
+            self.assertNotIn(tok, raw_err)
+            self.assertNotIn(_server.HUMAN_SESSION_COOKIE_NAME, {k.lower(): v for k, v in hdrs_err}.get("set-cookie", ""))
+        with mock.patch.object(_server, "_get_ngrok_status", return_value="not-a-dict"):
+            st_nd, _, _, raw_nd = self._raw_http("GET", "/", headers=valid_ngrok_hdrs)
+            self.assertEqual(st_nd, 200)
+            self.assertIn(f'<meta name="wolfeden-human-token" content="{tok}">', raw_nd)
+
+        # 3c. LAN-bound server (0.0.0.0) still blocks loopback DNS-rebinding Host: evil.example,
+        #     while allowing loopback and trusted ngrok hosts.
+        with mock.patch.object(_server.WolfeDenHandler, "_lan_hub_bound_host", return_value="0.0.0.0"):
+            st_lan_evil, _, hdrs_lan_evil, raw_lan_evil = self._raw_http(
+                "GET",
+                "/",
+                headers={**base_nav, "Host": "evil.example", "Sec-Fetch-Site": "none"},
+            )
+            self.assertEqual(st_lan_evil, 200)
+            self.assertNotIn(tok, raw_lan_evil)
+            self.assertNotIn(_server.HUMAN_SESSION_COOKIE_NAME, {k.lower(): v for k, v in hdrs_lan_evil}.get("set-cookie", ""))
+
+            st_lan_ng, _, _, raw_lan_ng = self._raw_http("GET", "/", headers=valid_ngrok_hdrs)
+            self.assertEqual(st_lan_ng, 200)
+            self.assertIn(f'<meta name="wolfeden-human-token" content="{tok}">', raw_lan_ng)
+
+        # 3d. Misconfigured ngrok_domain=localhost/127.0.0.1 NEVER unlocks loopback cross-site mint.
+        for bad_domain in ("localhost", "127.0.0.1"):
+            cfg_bad = dict(cfg)
+            cfg_bad.update({"ngrok_enabled": True, "ngrok_domain": bad_domain})
+            self.config_path.write_text(json.dumps(cfg_bad, indent=2) + "\n", encoding="utf-8")
+            st_bd, _, hdrs_bd, raw_bd = self._raw_http(
+                "GET",
+                "/",
+                headers={
+                    **base_nav,
+                    "Host": f"{bad_domain}:{self.port}",
+                    "Sec-Fetch-Site": "cross-site",
+                    "X-Forwarded-Proto": "https",
+                },
+            )
+            self.assertEqual(st_bd, 200)
+            self.assertNotIn(tok, raw_bd)
+            self.assertNotIn(_server.HUMAN_SESSION_COOKIE_NAME, {k.lower(): v for k, v in hdrs_bd}.get("set-cookie", ""))
+        self.config_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+
+        # 4. DEMO_MODE and WOLFEDEN_STRICT_HUMAN_PAIRING=1 still block minting over ngrok.
+        with mock.patch.object(_server, "DEMO_MODE", True):
+            st_d, _, hdrs_d, raw_d = self._raw_http("GET", "/", headers=valid_ngrok_hdrs)
+            self.assertEqual(st_d, 200)
+            self.assertNotIn(tok, raw_d)
+            self.assertNotIn(_server.HUMAN_SESSION_COOKIE_NAME, {k.lower(): v for k, v in hdrs_d}.get("set-cookie", ""))
+
+        with mock.patch.dict(os.environ, {"WOLFEDEN_STRICT_HUMAN_PAIRING": "1"}, clear=False):
+            st_sp, _, hdrs_sp, raw_sp = self._raw_http("GET", "/", headers=valid_ngrok_hdrs)
+            self.assertEqual(st_sp, 200)
+            self.assertNotIn(tok, raw_sp)
+            self.assertNotIn(_server.HUMAN_SESSION_COOKIE_NAME, {k.lower(): v for k, v in hdrs_sp}.get("set-cookie", ""))
+
+        # 5. Disabling ngrok_enabled revokes trust for configured ngrok_domain immediately.
+        cfg["ngrok_enabled"] = False
+        self.config_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+        st_off, _, hdrs_off, raw_off = self._raw_http("GET", "/", headers=valid_ngrok_hdrs)
+        self.assertEqual(st_off, 200)
+        self.assertNotIn(tok, raw_off)
+        self.assertNotIn('<meta name="wolfeden-human-token"', raw_off)
+        self.assertNotIn(_server.HUMAN_SESSION_COOKIE_NAME, {k.lower(): v for k, v in hdrs_off}.get("set-cookie", ""))
+
+    def test_unauthenticated_beads_and_views_return_401_not_403(self):
+        pid = self.proj["id"]
+        for path in (
+            f"/api/beads?project_id={pid}",
+            f"/api/beads/wp-1?project_id={pid}",
+            "/api/beads/batch?ids=wp-1",
+            f"/api/beads/views?project_id={pid}",
+            f"/api/cockpit/health?project_id={pid}",
+        ):
+            with self.subTest(path=path):
+                st, body, _, _ = self._raw_http("GET", path)
+                self.assertEqual(st, 401, f"GET {path} returned {st}: {body}")
+                self.assertEqual(body.get("code"), "human_auth_required")
+
+        # Authenticated project-less (orphan) agent STILL gets 403 cross_project_denied.
+        orphan_tok = _server._issue_thread_token("harness:orphan-agent-1", project_id="", tier="pup")
+        orphan_hdr = {"Authorization": f"Bearer {orphan_tok}"}
+        for path in (f"/api/beads?project_id={pid}", f"/api/beads/views?project_id={pid}"):
+            with self.subTest(orphan=path):
+                st_o, body_o, _, _ = self._raw_http("GET", path, headers=orphan_hdr)
+                self.assertEqual(st_o, 403, f"orphan GET {path} returned {st_o}: {body_o}")
+                self.assertEqual(body_o.get("code"), "cross_project_denied")
+
 
 @unittest.skipUnless(PLAYWRIGHT_AVAILABLE, "playwright not installed")
 class TestH9PlaywrightBrowserAuthSmoke(_HermeticGate02ServerMixin, unittest.TestCase):
@@ -659,6 +881,60 @@ class TestH9PlaywrightBrowserAuthSmoke(_HermeticGate02ServerMixin, unittest.Test
                 self.assertEqual(page_errors, [])
                 self.assertEqual(console_errors, [])
                 self.assertEqual(auth_failures, [])
+            finally:
+                browser.close()
+
+    def test_stale_human_token_triggers_single_loop_guarded_reload(self):
+        base = f"http://127.0.0.1:{self.port}"
+        live_tok = _server.get_human_session_token()
+
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            try:
+                ctx = browser.new_context()
+                page = ctx.new_page()
+                page.goto(base + "/", wait_until="domcontentloaded", timeout=30000)
+                page.wait_for_timeout(400)
+
+                # Simulate an open tab left behind after a server restart / Pulse swap:
+                # mutate the meta token to a stale value and trigger a protected /api/ call.
+                with page.expect_navigation(wait_until="domcontentloaded", timeout=10000):
+                    page.evaluate(
+                        """() => {
+                            const m = document.querySelector('meta[name="wolfeden-human-token"]');
+                            if (m) m.setAttribute('content', 'stale-old-process-token');
+                            fetch('/api/approvals').catch(() => {});
+                        }"""
+                    )
+                page.wait_for_timeout(300)
+
+                # After auto-reload, page has the live server token and guard timestamp set.
+                recovered = page.evaluate(
+                    """() => {
+                        const m = document.querySelector('meta[name="wolfeden-human-token"]');
+                        return {
+                            tok: m ? m.getAttribute('content') : '',
+                            guard: window.sessionStorage.getItem('wolfeden_human_token_reload_ts') || '',
+                        };
+                    }"""
+                )
+                self.assertEqual(recovered["tok"], live_tok)
+                self.assertTrue(recovered["guard"].isdigit())
+
+                # Loop guard: another stale-token 401 within 30s must NOT reload again.
+                reloads = []
+                page.on("framenavigated", lambda frame: reloads.append(frame.url) if frame == page.main_frame else None)
+                status_after = page.evaluate(
+                    """async () => {
+                        const m = document.querySelector('meta[name="wolfeden-human-token"]');
+                        if (m) m.setAttribute('content', 'stale-second-attempt');
+                        const r = await fetch('/api/approvals');
+                        return r.status;
+                    }"""
+                )
+                page.wait_for_timeout(500)
+                self.assertEqual(status_after, 401)
+                self.assertEqual(reloads, [], f"Loop guard failed; unexpected reloads: {reloads}")
             finally:
                 browser.close()
 
