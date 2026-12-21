@@ -551,6 +551,31 @@ class TestReadyQueueWatcherGuardrails(unittest.TestCase):
         self.assertEqual(res2["status"]["last_nudged_signature"], [])
         self.assertIsNone(res2["status"]["last_wake_at"])
 
+    def test_wake_thread_dedupe_key_is_deterministic_per_signature(self) -> None:
+        captured: list[dict] = []
+
+        def _fake_enq(tid, item, *, attempt_drain=True):
+            captured.append(dict(item))
+            return {"queued": 0, "drained": 1}
+
+        with (
+            mock.patch.object(_server, "_is_session_busy", return_value=False),
+            mock.patch.object(_server, "_enqueue_parent_callback", side_effect=_fake_enq),
+        ):
+            _server._wake_thread_for_ready_queue(
+                "harness:lead-1",
+                "[Ready Queue Auto-Wake]",
+                meta={"project_id": "proj_demo", "signature": ["wp-10", "wp-11"]},
+            )
+            _server._wake_thread_for_ready_queue(
+                "harness:lead-1",
+                "[Ready Queue Auto-Wake]",
+                meta={"project_id": "proj_demo", "signature": ["wp-10", "wp-11"]},
+            )
+        self.assertEqual(len(captured), 2)
+        self.assertEqual(captured[0]["finished_at"], "ready_queue:wp-10,wp-11")
+        self.assertEqual(captured[0]["finished_at"], captured[1]["finished_at"])
+
 
 # ---------------------------------------------------------------------------
 # 2. Hermetic HTTP API & Bead-trigger integration tests
@@ -820,7 +845,9 @@ class TestAutoWakeProjectSchemaAndAPI(_HermeticWatcherHTTPMixin, unittest.TestCa
 # ---------------------------------------------------------------------------
 
 
-_WCAG_CONTRAST_JS = """(el) => {
+_WCAG_CONTRAST_JS = """() => {
+  const el = document.getElementById("projAutoWakeBadge");
+  if (!el || !el.isConnected) return null;
   function parseRgb(str) {
     const m = String(str || "").match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)(?:,\\s*([\\d.]+))?\\)/);
     if (!m) return [0, 0, 0, 0];
@@ -857,12 +884,14 @@ _WCAG_CONTRAST_JS = """(el) => {
     });
     return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
   }
-  const fg = parseRgb(getComputedStyle(el).color);
+  const style = getComputedStyle(el);
+  if (!style.color || !style.backgroundColor) return null;
+  const fg = parseRgb(style.color);
   const bg = effectiveBg(el);
   const l1 = relLum(blend(fg, bg));
   const l2 = relLum(bg);
   const ratio = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
-  return { ratio: Number(ratio.toFixed(2)), fg: getComputedStyle(el).color, bg: getComputedStyle(el).backgroundColor };
+  return { ratio: Number(ratio.toFixed(2)), fg: style.color, bg: style.backgroundColor };
 }"""
 
 
@@ -966,21 +995,34 @@ class TestAutoWakePlaywrightUI(_HermeticWatcherHTTPMixin, unittest.TestCase):
             self.assertIn("Cooldown: 90s", tooltip)
             self.assertIn("Last wake:", tooltip)
 
-            # Dark mode WCAG AA contrast >= 4.5.
-            dark_metrics = badge.evaluate(_WCAG_CONTRAST_JS)
+            # Dark mode WCAG AA contrast >= 4.5 (query live DOM atomically to avoid innerHTML refresh races).
+            page.wait_for_function(
+                "() => { const el = document.getElementById('projAutoWakeBadge'); "
+                "return Boolean(el && el.isConnected && getComputedStyle(el).color); }"
+            )
+            dark_metrics = page.evaluate(_WCAG_CONTRAST_JS)
+            self.assertIsNotNone(dark_metrics)
             self.assertGreaterEqual(
                 dark_metrics["ratio"],
                 4.5,
                 f"Dark mode Auto-Wake badge contrast below WCAG AA: {dark_metrics}",
             )
 
-            # Switch to Light theme and verify WCAG AA contrast >= 4.5.
+            # Switch to Light theme and wait for light-theme styles to apply before measuring contrast.
             page.evaluate(
                 "() => { document.documentElement.setAttribute('data-theme', 'light'); "
                 "document.documentElement.classList.add('theme-light'); "
                 "document.body.classList.add('theme-light'); }"
             )
-            light_metrics = badge.evaluate(_WCAG_CONTRAST_JS)
+            page.wait_for_function(
+                "(darkFg) => { const el = document.getElementById('projAutoWakeBadge'); "
+                "if (!el || !el.isConnected) return false; "
+                "const fg = getComputedStyle(el).color; "
+                "return Boolean(fg && fg !== darkFg); }",
+                arg=dark_metrics["fg"],
+            )
+            light_metrics = page.evaluate(_WCAG_CONTRAST_JS)
+            self.assertIsNotNone(light_metrics)
             self.assertGreaterEqual(
                 light_metrics["ratio"],
                 4.5,

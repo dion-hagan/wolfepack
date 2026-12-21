@@ -3420,7 +3420,7 @@ def _wake_thread_for_ready_queue(thread_id, message, meta=None):
         "child_id": "ready_queue:%s" % project_id,
         "parent_id": thread_id,
         "turn_seq": 0,
-        "finished_at": "ready_queue:%s:%s" % (sig_str, _iso(_utcnow())),
+        "finished_at": "ready_queue:%s" % sig_str,
         "message": message,
         "sender": "ready_queue_watcher",
         "status": "ready",
