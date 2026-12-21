@@ -39,8 +39,9 @@ python <wolfepack-path>/scripts/task-recovery-audit.py --json
 # Scan first, report the delta (dry-run: zero disk writes, zero tokens)
 python <wolfepack-path>/scripts/task-recovery-audit.py --scan --json
 
-# Live sweep (persists the ledger, may auto-file [Auto-Recovered] Beads)
-python <wolfepack-path>/scripts/task-recovery-audit.py --live
+# Live sweep (persists the ledger, may auto-file [Auto-Recovered] Beads;
+# pass --yes when writing default ~/.wolfepack paths locally, or prefer --url)
+python <wolfepack-path>/scripts/task-recovery-audit.py --live --yes
 
 # Narrow to one project / limit recent rows
 python <wolfepack-path>/scripts/task-recovery-audit.py --project <slug-or-id> --limit 50
@@ -49,11 +50,14 @@ python <wolfepack-path>/scripts/task-recovery-audit.py --project <slug-or-id> --
 python <wolfepack-path>/scripts/task-recovery-audit.py --url http://127.0.0.1:4100 --scan
 ```
 
-Flags: `--json` (clean JSON, no banner), `--scan` (dry-run sweep first; the default
-unless `--live`), `--live` (real sweep, `dry_run=false`), `--limit N` (recent-drop
-rows, 1..500, default 25), `--project <slug-or-id>` (display filter / scan scope),
-`--min-age-minutes FLOAT` (override the watchdog's `min_drop_age_minutes`),
-`--url BASE_URL` (HTTP mode), plus `--ledger/--summary/--config/--intake PATH`
+Flags: `--json` (clean JSON, no banner), `--scan` (run a dry-run sweep before
+reporting; default mode is read-only status with no scan), `--live` (real sweep,
+`dry_run=false`, implies `--scan`; requires `--yes` when writing default
+`~/.wolfepack` paths locally), `--yes` / `-y` (confirm local `--live` writes to
+default `~/.wolfepack` paths), `--limit N` (recent-drop rows, 1..500, default 25),
+`--project <slug-or-id>` (display filter / scan scope), `--min-age-minutes FLOAT`
+(override the watchdog's `min_drop_age_minutes`), `--url BASE_URL` (HTTP mode,
+`http://` or `https://` without `?`/`#`), plus `--ledger/--summary/--config/--intake PATH`
 explicit local-path overrides. Exit codes: `0` success, `2` bad arguments,
 `1` runtime/HTTP error. An empty or missing ledger is healthy: `dropped_24h: 0`,
 `recovery_rate_pct: 100.0`.

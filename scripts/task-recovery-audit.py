@@ -30,6 +30,7 @@ import math
 import pathlib
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -97,6 +98,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="run a LIVE recovery scan (dry_run=False; implies --scan)",
     )
     parser.add_argument(
+        "--yes",
+        "-y",
+        action="store_true",
+        help=(
+            "confirm writing to the default ~/.wolfepack ledger in local --live mode "
+            "(when no path override or --url is set)"
+        ),
+    )
+    parser.add_argument(
         "--limit",
         type=int,
         default=DEFAULT_LIMIT,
@@ -134,6 +144,24 @@ def _resolve_mode(args: argparse.Namespace) -> tuple[str, bool]:
     return MODE_STATUS, True
 
 
+def _default_local_live_targets(args: argparse.Namespace) -> list[tuple[str, pathlib.Path]]:
+    """Return any resolved write targets that still point at the shared ~/.wolfepack defaults."""
+    candidates = (
+        ("ledger", tr.resolve_drops_ledger_path(args.ledger), tr.DEFAULT_DROPS_LEDGER_PATH),
+        ("summary", tr.resolve_drops_summary_path(args.summary), tr.DEFAULT_DROPS_SUMMARY_PATH),
+        ("intake", tr.resolve_intake_path(args.intake), tr.DEFAULT_INTAKE_PATH),
+    )
+    hits: list[tuple[str, pathlib.Path]] = []
+    for label, resolved, default_path in candidates:
+        try:
+            same = resolved.resolve() == default_path.resolve()
+        except OSError:
+            same = resolved == default_path
+        if same:
+            hits.append((label, resolved))
+    return hits
+
+
 def _validate(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     args.limit = max(MIN_LIMIT, min(MAX_LIMIT, int(args.limit)))
     if args.min_age_minutes is not None:
@@ -144,9 +172,26 @@ def _validate(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 f"{MIN_AGE_MINUTES} and {MAX_AGE_MINUTES}"
             )
     if args.url:
-        args.url = args.url.strip().rstrip("/")
-        if not args.url:
+        raw_url = args.url.strip()
+        if not raw_url:
             parser.error("--url must not be empty")
+        parsed = urllib.parse.urlsplit(raw_url)
+        if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+            parser.error("--url must be an http:// or https:// URL with a host")
+        if parsed.query or parsed.fragment or "?" in raw_url or "#" in raw_url:
+            parser.error("--url must not contain query parameters (?) or fragments (#)")
+        args.url = raw_url.rstrip("/")
+    elif args.live and not args.yes:
+        default_hits = _default_local_live_targets(args)
+        if default_hits:
+            paths_desc = ", ".join(f"{label}={path}" for label, path in default_hits)
+            parser.error(
+                f"--live in local mode would write the shared default watchdog path(s) "
+                f"({paths_desc}), which are not cross-process locked against a running "
+                "WolfeDen server. Pass --yes to confirm local writes, use "
+                "--url http://127.0.0.1:4100 --live to scan through the server, or override "
+                "paths via --ledger/--summary/--intake / WOLFEPACK_TASK_* env vars."
+            )
     return 0
 
 

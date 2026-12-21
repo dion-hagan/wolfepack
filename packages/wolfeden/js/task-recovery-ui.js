@@ -26,6 +26,7 @@
   const SEV_OK = "ok";
   const SEV_WARN = "warn";
   const SEV_DANGER = "danger";
+  const SEV_UNKNOWN = "unknown";
 
   const INTERVAL_OPTIONS = [5, 15, 30, 60];
 
@@ -257,6 +258,8 @@
     opener: null,
     statusData: null,
     statusSeq: 0,
+    projectId: "",
+    projectSlug: "",
     scanInFlight: false,
     configInFlight: false,
     escapeHandler: null,
@@ -295,11 +298,35 @@
 
   function applyPillState(pill, severity, hasAlert) {
     if (!pill || !pill.classList) return;
-    pill.classList.remove("state-ok", "state-warn", "state-danger");
+    pill.classList.remove("state-ok", "state-warn", "state-danger", "state-unknown");
     pill.classList.add("state-" + severity);
     if (pill.id === "cockpitZeroDropPill") {
       if (hasAlert) pill.classList.add("has-alert");
       else pill.classList.remove("has-alert");
+    }
+  }
+
+  function renderPillsUnknown(reason) {
+    const e = els();
+    const detail = reason ? " (" + String(reason) + ")" : "";
+    const tip = "Zero-Drop Health: status unavailable" + detail + " — click to retry.";
+    if (e.cockpitZeroDropPill) {
+      e.cockpitZeroDropPill.textContent = "Zero-Drop: \u2014";
+      applyPillState(e.cockpitZeroDropPill, SEV_UNKNOWN, false);
+      e.cockpitZeroDropPill.title = tip;
+      e.cockpitZeroDropPill.setAttribute("aria-label", tip);
+    }
+    if (e.tasksZeroDropMetrics) {
+      e.tasksZeroDropMetrics.textContent = "Status unavailable";
+    }
+    if (e.tasksZeroDropPill) {
+      applyPillState(e.tasksZeroDropPill, SEV_UNKNOWN, false);
+      e.tasksZeroDropPill.title = tip;
+      e.tasksZeroDropPill.setAttribute("aria-label", tip);
+    }
+    if (e.trDrawerHealthBadge) {
+      e.trDrawerHealthBadge.className = "tr-health-badge state-unknown";
+      e.trDrawerHealthBadge.textContent = "Status Unavailable";
     }
   }
 
@@ -333,8 +360,22 @@
       const block = (snap.task_recovery && typeof snap.task_recovery === "object")
         ? snap.task_recovery
         : ((snap.task_drops && typeof snap.task_drops === "object") ? snap.task_drops : null);
+      const projObj = (snap.project && typeof snap.project === "object") ? snap.project : null;
+      const nextPid = (projObj && projObj.id) ? String(projObj.id).trim() : "";
+      const nextSlug = ((projObj && projObj.slug) ? String(projObj.slug).trim() : "")
+        || ((block && typeof block.project_slug === "string") ? block.project_slug.trim() : "");
+      const scopeChanged = (nextPid !== ctl.projectId) || (nextSlug !== ctl.projectSlug);
+      ctl.projectId = nextPid;
+      ctl.projectSlug = nextSlug;
       if (!block) return;
+      // Bump statusSeq so any earlier in-flight status fetch for a different scope
+      // cannot overwrite the freshly scoped cockpit pills.
+      ctl.statusSeq += 1;
       renderPills(block);
+      const drawer = els().taskRecoveryDrawer || byId("taskRecoveryDrawer");
+      if (scopeChanged && drawer && drawer.classList && drawer.classList.contains("open")) {
+        loadStatus(50);
+      }
     } catch (_) { /* best-effort hook */ }
   }
 
@@ -501,7 +542,7 @@
       if (d.beadId) chips.push('<span class="tr-chip tr-chip-bead tr-mono">' + escHtml(d.beadId) + '</span>');
       if (d.recoveryMode) chips.push('<span class="tr-chip">' + escHtml(d.recoveryMode) + '</span>');
       if (recovered) chips.push('<span class="tr-drop-rec-time">recovered ' + escHtml(recovered) + '</span>');
-      return '<div class="tr-drop-row" data-drop-id="' + escHtml(d.id) + '">'
+      return '<div class="tr-drop-row"' + (d.id ? ' data-drop-id="' + escHtml(d.id) + '"' : '') + '>'
         + '<div class="tr-drop-row-top">'
         + '<span class="tr-status-badge ' + statusCls + '">' + escHtml(d.status) + '</span>'
         + '<span class="tr-cause-badge">' + escHtml(formatCauseLabel(d.cause)) + '</span>'
@@ -521,12 +562,18 @@
     showErrorState(null);
   }
 
-  async function loadStatus(limit) {
+  async function loadStatus(limit, opts) {
     if (!domReady() || typeof fetch !== "function") return;
     const want = Math.max(1, Math.min(500, Math.round(toNum(limit, 50))));
+    const o = (opts && typeof opts === "object") ? opts : {};
+    const projId = (o.projectId !== undefined) ? String(o.projectId || "").trim() : ctl.projectId;
+    const projSlug = (o.projectSlug !== undefined) ? String(o.projectSlug || "").trim() : ctl.projectSlug;
+    let url = STATUS_ENDPOINT + "?limit=" + want;
+    if (projId) url += "&project_id=" + encodeURIComponent(projId);
+    if (projSlug) url += "&project_slug=" + encodeURIComponent(projSlug);
     const seq = ++ctl.statusSeq;
     try {
-      const res = await fetch(STATUS_ENDPOINT + "?limit=" + want, {
+      const res = await fetch(url, {
         cache: "no-store",
         headers: { "Accept": "application/json" },
       });
@@ -542,7 +589,9 @@
       renderDrawer(k, data);
     } catch (err) {
       if (seq !== ctl.statusSeq) return;
-      showErrorState("Could not load recovery status — " + ((err && err.message) || "network error"));
+      const reason = (err && err.message) || "network error";
+      renderPillsUnknown(reason);
+      showErrorState("Could not load recovery status — " + reason);
     }
   }
 
@@ -643,7 +692,6 @@
     if (!ctl.escapeHandler) {
       ctl.escapeHandler = function (ev) {
         if (ev && (ev.key === "Escape" || ev.key === "Esc")) {
-          ev.stopPropagation();
           closeDrawer();
         }
       };

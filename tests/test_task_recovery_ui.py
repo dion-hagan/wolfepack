@@ -312,6 +312,139 @@ class TestTaskRecoveryUIPlaywright(_HermeticE2EServerMixin, unittest.TestCase):
     def test_playwright_light_theme_kpi_and_drawer(self) -> None:
         self._run_theme_flow(light=True)
 
+    def test_two_project_scope_pill_and_drawer_match(self) -> None:
+        """Pill and drawer share the exact active project scope across two projects."""
+        # Replace ledger with 1 open drop ONLY in project "other" ("proj_other");
+        # project "smoke" ("proj_smoke") has zero drops.
+        two_proj_rows = [
+            {
+                "id": "drop_other_only",
+                "dedup_key": "bridge:brg_other_only",
+                "status": "open",
+                "drop_cause": "bridge_unfiled",
+                "summary": "Unfiled handoff belonging exclusively to other project",
+                "project_slug": "other",
+                "project_id": "proj_other",
+                "source_thread_id": "harness:other-shift3",
+                "source_shift": 3,
+                "origin_at": _iso_hours_ago(2.0),
+                "detected_at": _iso_hours_ago(1.8),
+            }
+        ]
+        _task_recovery.save_drops_ledger(two_proj_rows, self._ledger_path)
+
+        # Verify HTTP /api/task-recovery/status filters by project_id / project_slug.
+        with urllib.request.urlopen(
+            f"{self.base_url}/api/task-recovery/status?limit=20&project_slug=smoke", timeout=5
+        ) as resp:
+            smoke_data = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(smoke_data["ok"])
+            self.assertEqual(smoke_data["dropped_24h"], 0)
+            self.assertEqual(smoke_data["active_at_risk_count"], 0)
+            self.assertEqual(smoke_data["recent_drops"], [])
+
+        with urllib.request.urlopen(
+            f"{self.base_url}/api/task-recovery/status?limit=20&project_id=proj_other", timeout=5
+        ) as resp:
+            other_data = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(other_data["ok"])
+            self.assertEqual(other_data["dropped_24h"], 1)
+            self.assertEqual(other_data["active_at_risk_count"], 1)
+            self.assertEqual(len(other_data["recent_drops"]), 1)
+
+        if not PLAYWRIGHT_AVAILABLE:
+            return
+
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(headless=True)
+            context = browser.new_context(viewport={"width": 1366, "height": 900})
+            page = context.new_page()
+            try:
+                page.goto(self.base_url + "/", wait_until="domcontentloaded", timeout=30000)
+                page.wait_for_function("() => Boolean(window.WolfeTaskRecoveryUI)", timeout=15000)
+
+                # Scope cockpit to clean project "smoke" while "other" has an open drop.
+                page.evaluate("""() => {
+                    window.WolfeTaskRecoveryUI.updateFromCockpit({
+                        project: { id: "proj_smoke", slug: "smoke" },
+                        task_recovery: {
+                            project_slug: "smoke",
+                            dropped_24h: 0,
+                            recovery_rate_pct: 100.0,
+                            zero_drop_streak_hours: 12.0,
+                            active_at_risk_count: 0,
+                            unrecovered: 0,
+                            enabled: true
+                        }
+                    });
+                }""")
+                self.assertIn("state-ok", page.locator("#cockpitZeroDropPill").get_attribute("class") or "")
+                self.assertIn("state-ok", page.locator("#tasksZeroDropPill").get_attribute("class") or "")
+
+                # Open drawer: must fetch scoped to "smoke" and agree with the clean pill.
+                page.evaluate("() => window.WolfeTaskRecoveryUI.openDrawer()")
+                page.wait_for_function(
+                    '() => (document.getElementById("trRecentDropsList")?.textContent || "").includes("Zero dropped tasks")',
+                    timeout=10000,
+                )
+                self.assertIn("Zero-Drop Healthy", page.locator("#trDrawerHealthBadge").inner_text())
+                self.assertNotIn("exclusively to other project", page.locator("#trRecentDropsList").inner_text())
+
+                # Switch scope to "other": both pill and open drawer must switch to danger and show the drop.
+                page.evaluate("""() => {
+                    window.WolfeTaskRecoveryUI.updateFromCockpit({
+                        project: { id: "proj_other", slug: "other" },
+                        task_recovery: {
+                            project_slug: "other",
+                            dropped_24h: 1,
+                            recovery_rate_pct: 0.0,
+                            zero_drop_streak_hours: 0.0,
+                            active_at_risk_count: 1,
+                            unrecovered: 1,
+                            enabled: true
+                        }
+                    });
+                }""")
+                page.wait_for_function(
+                    '() => (document.getElementById("trRecentDropsList")?.textContent || "").includes("exclusively to other project")',
+                    timeout=10000,
+                )
+                self.assertIn("state-danger", page.locator("#cockpitZeroDropPill").get_attribute("class") or "")
+                self.assertIn("has-alert", page.locator("#cockpitZeroDropPill").get_attribute("class") or "")
+                self.assertIn("At-Risk Drops Open", page.locator("#trDrawerHealthBadge").inner_text())
+            finally:
+                browser.close()
+
+    def test_failed_status_load_marks_pills_unknown(self) -> None:
+        """A failing /api/task-recovery/status response must never leave pills in state-ok."""
+        if not PLAYWRIGHT_AVAILABLE:
+            self.skipTest("playwright not installed")
+
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(headless=True)
+            context = browser.new_context(viewport={"width": 1366, "height": 900})
+            page = context.new_page()
+            # Fail both status and cockpit health so pills cannot fall back to stale healthy state.
+            page.route("**/api/task-recovery/status*", lambda route: route.fulfill(status=503, body='{"ok":false,"error":"unavailable"}', content_type="application/json"))
+            page.route("**/api/cockpit/health*", lambda route: route.fulfill(status=503, body='{"ok":false,"error":"unavailable"}', content_type="application/json"))
+            try:
+                page.goto(self.base_url + "/", wait_until="domcontentloaded", timeout=30000)
+                page.wait_for_function("() => Boolean(window.WolfeTaskRecoveryUI)", timeout=15000)
+                page.wait_for_function(
+                    '() => !document.getElementById("trDrawerError")?.hidden',
+                    timeout=10000,
+                )
+                cockpit_cls = page.locator("#cockpitZeroDropPill").get_attribute("class") or ""
+                tasks_cls = page.locator("#tasksZeroDropPill").get_attribute("class") or ""
+                self.assertIn("state-unknown", cockpit_cls)
+                self.assertNotIn("state-ok", cockpit_cls)
+                self.assertIn("state-unknown", tasks_cls)
+                self.assertNotIn("state-ok", tasks_cls)
+                self.assertEqual(page.locator("#cockpitZeroDropPill").inner_text().strip(), "Zero-Drop: \u2014")
+                self.assertEqual(page.locator("#tasksZeroDropMetrics").inner_text().strip(), "Status unavailable")
+            finally:
+                browser.close()
+
 
 if __name__ == "__main__":
     unittest.main()

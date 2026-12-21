@@ -1434,7 +1434,61 @@ class TaskRecoveryService:
 
     # -- status (read-only) --------------------------------------------------
 
-    def get_status(self, *, limit: int = DEFAULT_STATUS_LIMIT, scheduler: Any = None) -> dict[str, Any]:
+    def _resolve_project_match_sets(
+        self,
+        project_id: str | None,
+        project_slug: str | None,
+    ) -> tuple[set[str], set[str]]:
+        want_pid = str(project_id or "").strip()
+        want_slug = str(project_slug or "").strip().lower()
+        if not want_pid and not want_slug:
+            return set(), set()
+        match_ids: set[str] = set()
+        match_slugs: set[str] = set()
+        if want_pid:
+            match_ids.add(want_pid)
+            match_slugs.add(want_pid.lower())
+        if want_slug:
+            match_slugs.add(want_slug)
+            match_ids.add(want_slug)
+        for proj in self._list_projects():
+            if not isinstance(proj, dict):
+                continue
+            pid = str(proj.get("id") or "").strip()
+            pslug = str(proj.get("slug") or "").strip().lower()
+            pname = str(proj.get("name") or "").strip().lower()
+            if (pid and pid in match_ids) or (pslug and pslug in match_slugs) or (pname and pname in match_slugs):
+                if pid:
+                    match_ids.add(pid)
+                    match_slugs.add(pid.lower())
+                if pslug:
+                    match_slugs.add(pslug)
+                    match_ids.add(pslug)
+        return match_ids, match_slugs
+
+    @staticmethod
+    def _row_in_project_scope(
+        row: dict[str, Any],
+        match_ids: set[str],
+        match_slugs: set[str],
+    ) -> bool:
+        if not match_ids and not match_slugs:
+            return True
+        pid = str(row.get("project_id") or "").strip()
+        pslug = str(row.get("project_slug") or "").strip().lower()
+        return (
+            (bool(pid) and (pid in match_ids or pid.lower() in match_slugs))
+            or (bool(pslug) and (pslug in match_slugs or pslug in match_ids))
+        )
+
+    def get_status(
+        self,
+        *,
+        limit: int = DEFAULT_STATUS_LIMIT,
+        scheduler: Any = None,
+        project_id: str | None = None,
+        project_slug: str | None = None,
+    ) -> dict[str, Any]:
         """Read-only dashboard snapshot. Never writes a file or mutates state."""
         try:
             cap = int(limit)
@@ -1453,8 +1507,15 @@ class TaskRecoveryService:
             if isinstance(cached_cards, list):
                 orphaned = [item for item in cached_cards if isinstance(item, dict)]
 
+        match_ids, match_slugs = self._resolve_project_match_sets(project_id, project_slug)
+        scoped = bool(match_ids or match_slugs)
+        if scoped:
+            rows = [r for r in rows if self._row_in_project_scope(r, match_ids, match_slugs)]
+            orphaned = [c for c in orphaned if self._row_in_project_scope(c, match_ids, match_slugs)]
+            intake_rows = [r for r in intake_rows if self._row_in_project_scope(r, match_ids, match_slugs)]
+
         intake_count = len(intake_rows)
-        if not intake_count:
+        if not intake_count and not scoped:
             try:
                 intake_count = int(cached.get("intake_count") or 0)
             except (TypeError, ValueError):
@@ -2641,19 +2702,27 @@ def handle_get_task_recovery(
         return True
 
     limit = _status_limit_from_query(query)
+    want_proj = str((query.get("project_id") or [""])[0] or "").strip()
+    want_slug = str((query.get("project_slug") or [""])[0] or "").strip().lower()
     service = get_task_recovery_service(srv)
     is_demo = srv is not None and bool(getattr(srv, "DEMO_MODE", False))
     sched = None if is_demo else _default_scheduler(srv)
     try:
-        status = service.get_status(limit=limit, scheduler=sched)
+        if path == "/api/task-recovery/status":
+            status = service.get_status(
+                limit=limit,
+                scheduler=sched,
+                project_id=want_proj or None,
+                project_slug=want_slug or None,
+            )
+        else:
+            status = service.get_status(limit=limit, scheduler=sched)
     except Exception as exc:
         handler._json(500, {"ok": False, "error": f"{type(exc).__name__}: {exc}"})
         return True
 
     if path == "/api/tasks/drops":
         wanted = str((query.get("status") or ["open"])[0] or "open").strip().lower()
-        want_proj = str((query.get("project_id") or [""])[0] or "").strip()
-        want_slug = str((query.get("project_slug") or [""])[0] or "").strip().lower()
         drops = status["recent_drops"]
         if wanted not in ("", "all"):
             drops = [row for row in drops if _row_status(row) == wanted]

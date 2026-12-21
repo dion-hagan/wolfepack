@@ -488,6 +488,32 @@ class TestAuditCliErrors(_CliTestCase):
         self.assertEqual(res.returncode, 1)
         self.assertIn("error", res.stderr.lower())
 
+    def test_url_rejects_bad_schemes_query_and_fragment(self) -> None:
+        for bad_url in (
+            "file:///etc/passwd",
+            "ftp://127.0.0.1:4100",
+            "http://127.0.0.1:4100?foo=bar",
+            "http://127.0.0.1:4100#section",
+            "http://",
+        ):
+            res = self._run_cli("--url", bad_url)
+            self.assertEqual(res.returncode, 2, f"expected exit 2 for {bad_url!r}, got {res.returncode}: {res.stderr}")
+
+    def test_live_default_paths_require_yes_confirmation(self) -> None:
+        # Strip WOLFEPACK_TASK_* env overrides so the CLI resolves to default ~/.wolfepack paths.
+        env = self._env()
+        for key in (
+            "WOLFEPACK_TASK_DROPS_LEDGER_PATH",
+            "WOLFEPACK_TASK_DROPS_SUMMARY_PATH",
+            "WOLFEPACK_TASK_RECOVERY_CONFIG_PATH",
+            "WOLFEPACK_TASK_INTAKE_PATH",
+        ):
+            env.pop(key, None)
+        res = self._run_cli("--live", env=env)
+        self.assertEqual(res.returncode, 2, f"expected exit 2 without --yes, got {res.returncode}: {res.stderr}")
+        self.assertIn("--yes", res.stderr)
+        self.assertIn("ledger=", res.stderr)
+
 
 # ---------------------------------------------------------------------------
 # 6. Skill artifact
