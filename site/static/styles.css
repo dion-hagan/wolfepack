@@ -507,6 +507,98 @@ a:hover {
   font-weight: 600;
 }
 
+/* Landing hero card link (wp-643.4): the whole card is one accessible link to Post 10.
+   /founder keeps the plain, non-interactive .hero-frame styling above. */
+.hero-frame-link {
+  display: block;
+  text-decoration: none;
+  color: inherit;
+  border-radius: var(--radius-lg);
+}
+
+.hero-frame-link .hero-frame,
+.hero-frame-link .hero-frame-media,
+.hero-frame-link .hero-frame-media img {
+  transition: transform 200ms ease, border-color 200ms ease, background-color 200ms ease;
+}
+
+.hero-frame-link:hover .hero-frame,
+.hero-frame-link:focus-visible .hero-frame {
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+  transform: translateY(-2px);
+}
+
+.hero-frame-link:hover .hero-frame-media,
+.hero-frame-link:focus-visible .hero-frame-media {
+  border-color: var(--border-strong);
+}
+
+.hero-frame-link:hover .hero-frame-media img,
+.hero-frame-link:focus-visible .hero-frame-media img {
+  transform: scale(1.015);
+}
+
+.hero-frame-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+  border-radius: var(--radius-lg);
+}
+
+.hero-frame-link:hover .hero-frame-title,
+.hero-frame-link:focus-visible .hero-frame-title {
+  color: var(--accent-strong);
+  text-decoration: underline;
+}
+
+.hero-frame-link:hover .hero-frame-cta,
+.hero-frame-link:focus-visible .hero-frame-cta {
+  color: var(--accent-strong);
+  transform: translateX(2px);
+}
+
+.hero-frame-caption--story {
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 8px;
+  padding: 14px 6px 6px;
+  font-family: var(--font-sans);
+}
+
+.hero-frame-title {
+  font-family: var(--font-display);
+  font-size: 1.02rem;
+  font-weight: 600;
+  line-height: 1.32;
+  color: var(--text);
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 3px;
+  transition: color 140ms ease;
+}
+
+.hero-frame-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+}
+
+.hero-frame-eyebrow {
+  color: var(--muted);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.hero-frame-cta {
+  color: var(--accent);
+  font-weight: 600;
+  transition: color 140ms ease, transform 140ms ease;
+}
+
 /* Benchmarks Strip */
 .benchmarks-section {
   padding: 24px 0 64px;

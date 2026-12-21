@@ -1,8 +1,11 @@
-"""Hermetic unit, integration, and Playwright E2E tests for WolfePack public site (`wp-643.1`/`wp-643.3`).
+"""Hermetic unit, integration, and Playwright E2E tests for WolfePack public site (`wp-643.1`/`wp-643.3`/`wp-643.4`).
 
 Covers:
   - `site/build.py`: cataloging 13 blog posts + 9 docs + 37 assets, manifest schema,
     0 missing assets, 0 broken internal links, 0 GitHub repo / raw URL leaks, 0 external CDN assets.
+  - Landing hero card (`wp-643.4`): `a.hero-frame-link` resolves Post 10 dynamically (with a
+    canonical title/route fallback), wraps `figure.hero-frame`, nests zero interactive elements,
+    and navigates to the Post 10 article on click across all viewports.
   - `/founder` origin story page (`wp-643.3`): route published in the manifest, landing-page
     Founder teaser band ordered before `#early-access`, and the page's Airbnb Production
     Infrastructure -> ADLC narrative, 5-row comparison table, 3-pillar creed, and the single
@@ -31,6 +34,7 @@ import sys
 import threading
 import urllib.error
 import urllib.request
+from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any
 
@@ -66,6 +70,9 @@ EXTERNAL_CDN_RE = re.compile(
 POST_13_SLUG = "owning-your-own-engine-local-ai-cloud-freedom-and-pack-stride"
 POST_13_ROUTE = f"/blog/{POST_13_SLUG}"
 POST_13_PUBLISHED_DATE = "2026-12-20"
+POST_10_SLUG = "leading-the-pack-why-multi-agent-ai-needs-a-command-post-not-another-chat-box"
+POST_10_ROUTE = f"/blog/{POST_10_SLUG}"
+POST_10_TITLE = "Leading the Pack: Why Multi-Agent AI Needs a Command Post, Not Another Chat Box"
 FOUNDER_ROUTE = "/founder"
 # The only external <a href> allowed anywhere on the compiled site (and only on /founder).
 FORBES_FOUNDER_ARTICLE_URL = (
@@ -253,6 +260,108 @@ def test_build_pipeline_catalog_assets_and_zero_leaks(built_dist: pathlib.Path) 
     assert 'rel="noopener noreferrer"' in forbes_tag, (
         f'Forbes link must carry rel="noopener noreferrer": {forbes_tag}'
     )
+
+
+class _HeroFrameLinkParser(HTMLParser):
+    """Capture the landing hero card link (`a.hero-frame-link`) from rendered HTML.
+
+    Records the link href, whether it wraps `figure.hero-frame`, its visible text,
+    and any nested `<a>`/`<button>` elements (which must stay at zero so the whole
+    card is a single accessible link).
+    """
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.found = False
+        self.href: str | None = None
+        self.wraps_hero_figure = False
+        self.text = ""
+        self.nested_interactive: list[str] = []
+        self._open = False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attrs_map = dict(attrs)
+        classes = (attrs_map.get("class") or "").split()
+        if not self._open:
+            if tag == "a" and "hero-frame-link" in classes:
+                self._open = True
+                self.found = True
+                self.href = attrs_map.get("href")
+            return
+        if tag in ("a", "button"):
+            self.nested_interactive.append(tag)
+        elif tag == "figure" and "hero-frame" in classes:
+            self.wraps_hero_figure = True
+
+    def handle_endtag(self, tag: str) -> None:
+        if self._open and tag == "a":
+            self._open = False
+
+    def handle_data(self, data: str) -> None:
+        if self._open:
+            self.text += data
+
+
+def _parse_hero_link(html_text: str) -> _HeroFrameLinkParser:
+    parser = _HeroFrameLinkParser()
+    parser.feed(html_text)
+    parser.close()
+    return parser
+
+
+def test_landing_hero_card_links_to_post_10_and_fallback(built_dist: pathlib.Path) -> None:
+    # 1. Built landing page: the hero card is one link to the real Post 10 route,
+    #    carries the Post 10 title, and has no nested interactive elements.
+    landing_html = (built_dist / "index.html").read_text(encoding="utf-8")
+    parser = _parse_hero_link(landing_html)
+    assert parser.found, "landing page must expose exactly one a.hero-frame-link"
+    assert parser.href == POST_10_ROUTE
+    assert parser.wraps_hero_figure, "hero link must wrap figure.hero-frame"
+    assert parser.nested_interactive == [], (
+        f"hero card must not nest interactive elements, found: {parser.nested_interactive}"
+    )
+    assert POST_10_TITLE in parser.text
+    assert "WolfeDen Command Post · Multi-Pack Studio" not in parser.text
+    assert "63 local runs · $0.00 spent" not in parser.text
+
+    # 2. Dynamic resolution: a catalog Post 10 with a distinct title/route wins.
+    custom_p10 = site_build.BlogPost(
+        number="10",
+        slug="custom-hero-ten",
+        route="/blog/custom-hero-ten",
+        title="Custom Hero Ten Title",
+        section="Engineering Stories",
+        category="Engineering",
+        reading_time="5 min read",
+        summary="Custom summary for the hero resolution test.",
+        hero_image="/assets/blog-index-hero.jpg",
+        diagram_image="",
+        source_file="Custom-Hero-Ten.md",
+    )
+    custom_parser = _parse_hero_link(site_build._render_landing_page([custom_p10], []))
+    assert custom_parser.found
+    assert custom_parser.href == "/blog/custom-hero-ten"
+    assert "Custom Hero Ten Title" in custom_parser.text
+
+    # 3. Fallback: no Post 10 in the catalog -> canonical Post 10 title + route.
+    non_10_post = site_build.BlogPost(
+        number="13",
+        slug="some-other-post",
+        route="/blog/some-other-post",
+        title="Some Other Post",
+        section="Engineering Stories",
+        category="Engineering",
+        reading_time="5 min read",
+        summary="Another summary.",
+        hero_image="/assets/blog-index-hero.jpg",
+        diagram_image="",
+        source_file="Some-Other-Post.md",
+    )
+    for posts in ([], [non_10_post]):
+        fallback = _parse_hero_link(site_build._render_landing_page(posts, []))
+        assert fallback.found
+        assert fallback.href == POST_10_ROUTE
+        assert POST_10_TITLE in fallback.text
 
 
 # ---------------------------------------------------------------------------
@@ -695,6 +804,16 @@ def test_playwright_e2e_themes_viewports_and_waitlist(
                     )
                     assert overflow <= 1, f"{vp_name}: horizontal overflow {overflow}px"
 
+                    # Hero card is one visible link to Post 10 carrying its title (wp-643.4)
+                    hero_link = page.locator("a.hero-frame-link")
+                    assert hero_link.count() == 1, f"{vp_name}: expected exactly one hero-frame-link"
+                    assert hero_link.is_visible(), f"{vp_name}: hero-frame-link must be visible"
+                    assert hero_link.get_attribute("href") == POST_10_ROUTE
+                    assert hero_link.locator("figure.hero-frame").count() == 1
+                    assert POST_10_TITLE in hero_link.inner_text(), (
+                        f"{vp_name}: hero card must show the Post 10 title"
+                    )
+
                     # Toggle to Light theme & verify persistence across reload
                     page.click("[data-theme-toggle]")
                     assert page.locator("html").get_attribute("data-theme") == "light"
@@ -741,6 +860,14 @@ def test_playwright_e2e_themes_viewports_and_waitlist(
                         assert page.locator("table.founder-comparison-table tbody tr").count() == 5
                         assert page.locator(".creed-card").count() == 3
                         assert page.locator("a[href='/#early-access']").count() >= 1
+
+                        # Hero card click navigates to the Post 10 article (wp-643.4)
+                        page.goto(f"{base}/", wait_until="networkidle")
+                        hero_link = page.locator("a.hero-frame-link")
+                        hero_link.scroll_into_view_if_needed()
+                        hero_link.click()
+                        page.wait_for_url(f"**{POST_10_ROUTE}", timeout=5000)
+                        assert POST_10_TITLE in page.locator("h1").first.inner_text()
 
                     assert console_errors == [], f"{vp_name}: console errors: {console_errors}"
                     assert page_errors == [], f"{vp_name}: page errors: {page_errors}"

@@ -1602,9 +1602,24 @@ def _render_search_widget(
     """
 
 
+# Canonical Post 10 identity for the landing hero card, used when a catalog render
+# (e.g. hermetic test renders) has no Post 10 to resolve dynamically.
+_DEFAULT_HERO_POST_TITLE = (
+    "Leading the Pack: Why Multi-Agent AI Needs a Command Post, Not Another Chat Box"
+)
+_DEFAULT_HERO_POST_ROUTE = (
+    "/blog/leading-the-pack-why-multi-agent-ai-needs-a-command-post-not-another-chat-box"
+)
+
+
 def _render_landing_page(
     posts: list[BlogPost], docs: list[DocPage], *, base_url: str = DEFAULT_SITE_BASE_URL
 ) -> str:
+    # The hero card always features Post 10; resolve it from the catalog when present.
+    hero_post = next((p for p in posts if str(p.number) == "10"), None)
+    hero_post_title = hero_post.title if hero_post is not None else _DEFAULT_HERO_POST_TITLE
+    hero_post_route = hero_post.route if hero_post is not None else _DEFAULT_HERO_POST_ROUTE
+
     # Curate 6 signature stories covering vision, local GPU, speed, context savings, and business units
     featured_numbers = ("10", "12", "06", "02", "01", "03")
     post_by_num = {p.number: p for p in posts}
@@ -1669,15 +1684,20 @@ def _render_landing_page(
           </div>
           <p class="hero-note">Early Access only &middot; Local-first studio &middot; Tier-3 secrets &amp; deploys strictly Human CEO</p>
         </div>
-        <figure class="hero-frame">
-          <div class="hero-frame-media">
-            <img src="/assets/blog-index-hero.jpg" alt="Mid-century editorial illustration of Sara the Den Lead drafting multi-agent architectural blueprints in a nocturnal studio" width="1280" height="720" fetchpriority="high">
-          </div>
-          <figcaption class="hero-frame-caption">
-            <span>WolfeDen Command Post &middot; Multi-Pack Studio</span>
-            <span class="caption-badge">63 local runs &middot; $0.00 spent</span>
-          </figcaption>
-        </figure>
+        <a class="hero-frame-link" href="{html.escape(hero_post_route, quote=True)}">
+          <figure class="hero-frame">
+            <div class="hero-frame-media">
+              <img src="/assets/blog-index-hero.jpg" alt="Mid-century editorial illustration of Sara the Den Lead drafting multi-agent architectural blueprints in a nocturnal studio" width="1280" height="720" fetchpriority="high">
+            </div>
+            <figcaption class="hero-frame-caption hero-frame-caption--story">
+              <span class="hero-frame-title">{html.escape(hero_post_title)}</span>
+              <span class="hero-frame-meta">
+                <span class="hero-frame-eyebrow">Featured Essay</span>
+                <span class="hero-frame-cta">Read essay &rarr;</span>
+              </span>
+            </figcaption>
+          </figure>
+        </a>
       </div>
     </section>
 
