@@ -425,7 +425,7 @@ func writeGate0IsolatedSettings(repoRoot, cwd, projectID string) (settingsPath s
 			"root_cwd":       strings.TrimSpace(cwd),
 			"isolation_mode": "write_fenced",
 			"permission_delegation": map[string]interface{}{
-				"presets": []string{"git-local", "python-dev", "go-dev", "web-deno-node"},
+				"presets": []string{"git-readonly", "python-dev", "go-dev", "web-deno-node"},
 			},
 		}
 		if policyPath, err = writeGate0TempJSON("howl-gate0-policy-", policy); err != nil {
@@ -1983,24 +1983,36 @@ func invokeWorkerCLI(paths config.Paths, opts Options, resolvedModel, promptBody
 	} else if directAnthropic {
 		cmd.Env = buildDirectAnthropicEnv(os.Environ())
 	}
-	// Gate 0 (wp-h9q.1 / H2): the PreToolUse hook resolves the project fence
-	// from WOLFEDEN_PROJECT_ID, so always stamp an explicit opts.ProjectID
-	// into the child environment after filtering out any empty or stale
-	// inherited WOLFEDEN_PROJECT_ID= entry (case-insensitive, as Windows env
-	// keys are).
-	if pid := strings.TrimSpace(opts.ProjectID); pid != "" {
+	// Gate 0 (wp-h9q.1 / H2 & H3): stamp WOLFEDEN_PROJECT_ID (when known) and
+	// WOLFEDEN_ROLE (defaulting to "pup" for headless howl launches) into child
+	// env, replacing any stale/empty inherited values case-insensitively so the
+	// PreToolUse hook enforces Pup-scoped presets even on projects with git-local.
+	{
+		pid := strings.TrimSpace(opts.ProjectID)
+		roleVal := strings.ToLower(strings.TrimSpace(opts.Role))
+		if roleVal == "" {
+			roleVal = "pup"
+		}
 		env := cmd.Env
 		if env == nil {
 			env = os.Environ()
 		}
-		filtered := make([]string, 0, len(env)+1)
+		filtered := make([]string, 0, len(env)+2)
 		for _, kv := range env {
-			if i := strings.Index(kv, "="); i > 0 && strings.EqualFold(kv[:i], "WOLFEDEN_PROJECT_ID") {
-				continue
+			if i := strings.Index(kv, "="); i > 0 {
+				key := kv[:i]
+				if (pid != "" && strings.EqualFold(key, "WOLFEDEN_PROJECT_ID")) ||
+					strings.EqualFold(key, "WOLFEDEN_ROLE") {
+					continue
+				}
 			}
 			filtered = append(filtered, kv)
 		}
-		cmd.Env = append(filtered, "WOLFEDEN_PROJECT_ID="+pid)
+		if pid != "" {
+			filtered = append(filtered, "WOLFEDEN_PROJECT_ID="+pid)
+		}
+		filtered = append(filtered, "WOLFEDEN_ROLE="+roleVal)
+		cmd.Env = filtered
 	}
 	// The worker CLI is a console program: never let it flash a window when
 	// howl itself runs headless (no-op outside Windows).

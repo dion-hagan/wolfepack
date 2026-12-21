@@ -588,12 +588,21 @@ class Gate0LaunchIsolationTests(unittest.TestCase):
             self.assertTrue(policy_path)
             self.assertFalse(pathlib.Path(policy_path).exists())
 
-            # 2. CCR branch carries Gate 0 PreToolUse hook and --setting-sources project
+            # 2. CCR branch carries isolated Gate 0 PreToolUse hook (zero ambient user/local allow rules)
+            #    and --setting-sources project
+            local_claude = cwd / ".claude"
+            local_claude.mkdir(exist_ok=True)
+            local_ambient_rule = "Bash(ambient-local-rule:*)"
+            (local_claude / "settings.local.json").write_text(
+                json.dumps({"permissions": {"allow": [local_ambient_rule]}}) + "\n",
+                encoding="utf-8",
+            )
             seen_ccr = []
 
             def _fake_stream_ccr(cmd, cwd, env, timeout, input_text=None, on_event=None, stop_event=None):
                 sp = cmd[cmd.index("--settings") + 1]
-                data = json.loads(pathlib.Path(sp).read_text(encoding="utf-8"))
+                data = self._assert_isolated_settings_file(sp, ROOT, ambient_rule)
+                self.assertNotIn(local_ambient_rule, json.dumps(data))
                 seen_ccr.append((list(cmd), sp, data, dict(env)))
                 return True, "ok", None, None
 
@@ -609,6 +618,93 @@ class Gate0LaunchIsolationTests(unittest.TestCase):
             self.assertIn("pretooluse-gate0.py", c_data["hooks"]["PreToolUse"][0]["hooks"][0]["command"])
             self.assertFalse(pathlib.Path(c_sp).exists())
             self.assertFalse(pathlib.Path(c_env["WOLFEPACK_GATE0_POLICY_PATH"]).exists())
+
+    def test_fallback_policy_and_pup_role_block_mutating_git_and_extra_secrets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp) / "repo"
+            root.mkdir()
+            policy_path = _permissions.write_gate0_fallback_policy(str(root))
+            try:
+                pol = json.loads(pathlib.Path(policy_path).read_text(encoding="utf-8"))
+                presets = pol["permission_delegation"]["presets"]
+                self.assertIn("git-readonly", presets)
+                self.assertNotIn("git-local", presets)
+
+                # Read-only git inspection is allowed under fallback policy.
+                for safe_cmd in ("git status", "git diff", "git log -n 5", "git branch --show-current"):
+                    res = _HOOK.evaluate_hook_payload(
+                        {"tool_name": "Bash", "tool_input": {"command": safe_cmd}, "cwd": str(root)},
+                        policy_path=policy_path,
+                        env={},
+                    )
+                    self.assertEqual(
+                        res["hookSpecificOutput"]["permissionDecision"], "allow", safe_cmd
+                    )
+
+                # Mutating/remote git verbs are DENIED under fallback policy.
+                for mut_cmd in (
+                    "git add -A",
+                    "git commit -m test",
+                    "git fetch origin",
+                    "git tag v1.0",
+                    "git worktree add ../wt",
+                    "git branch evil-branch",
+                ):
+                    res = _HOOK.evaluate_hook_payload(
+                        {"tool_name": "Bash", "tool_input": {"command": mut_cmd}, "cwd": str(root)},
+                        policy_path=policy_path,
+                        env={},
+                    )
+                    self.assertEqual(
+                        res["hookSpecificOutput"]["permissionDecision"], "deny", mut_cmd
+                    )
+
+                # Extra credential/key filenames are denied even inside project root.
+                for secret_name in ("id_ecdsa", "id_dsa", "server.key", ".git-credentials"):
+                    res = _HOOK.evaluate_hook_payload(
+                        {"tool_name": "Read", "tool_input": {"file_path": str(root / secret_name)}, "cwd": str(root)},
+                        policy_path=policy_path,
+                        env={},
+                    )
+                    self.assertEqual(
+                        res["hookSpecificOutput"]["permissionDecision"], "deny", secret_name
+                    )
+            finally:
+                os.unlink(policy_path)
+
+            # Even on a real project with git-local + app-ops enabled, a headless Pup role
+            # is downgraded to git-readonly and cannot auto-approve mutating git verbs.
+            pdir = pathlib.Path(tmp) / "projects"
+            (pdir / "proj_real").mkdir(parents=True)
+            (pdir / "proj_real" / "project.json").write_text(
+                json.dumps(
+                    {
+                        "id": "proj_real",
+                        "root_cwd": str(root),
+                        "isolation_mode": "write_fenced",
+                        "permission_delegation": {"presets": ["git-local", "app-ops", "python-dev"]},
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            for mut_cmd in ("git add -A", "git commit -m nope", "git fetch", "git tag v2"):
+                res = _HOOK.evaluate_hook_payload(
+                    {"tool_name": "Bash", "tool_input": {"command": mut_cmd}, "cwd": str(root)},
+                    project_id="proj_real",
+                    projects_dir=pdir,
+                    env={"WOLFEDEN_ROLE": "pup"},
+                )
+                self.assertEqual(
+                    res["hookSpecificOutput"]["permissionDecision"], "deny", f"pup should deny {mut_cmd}"
+                )
+            ok_res = _HOOK.evaluate_hook_payload(
+                {"tool_name": "Bash", "tool_input": {"command": "git status"}, "cwd": str(root)},
+                project_id="proj_real",
+                projects_dir=pdir,
+                env={"WOLFEDEN_ROLE": "pup"},
+            )
+            self.assertEqual(ok_res["hookSpecificOutput"]["permissionDecision"], "allow")
 
 
 class Gate0AllowedToolsAuditTests(unittest.TestCase):

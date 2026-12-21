@@ -55,7 +55,7 @@ _ENV_GLOB_SECRET_RE = re.compile(
 
 # Matches well-known credential / private-key filenames as whole path segments.
 _CREDENTIAL_SECRET_RE = re.compile(
-    r"(?:^|[/\\*(\"'\s,=:;|&<>])(?:\.?credentials(?:\.json)?|secrets\.json|\.netrc|\.npmrc|id_rsa|id_ed25519|[^\s/\\*(\"',=:;|&<>()]+\.(?:pem|p12|pfx))(?:$|[/\\*)\"'\s,;:|&<>=])",
+    r"(?:^|[/\\*(\"'\s,=:;|&<>])(?:\.?credentials(?:\.json)?|\.git-credentials|secrets\.json|\.netrc|\.npmrc|id_rsa|id_ed25519|id_ecdsa|id_dsa|[^\s/\\*(\"',=:;|&<>()]+\.(?:pem|p12|pfx|key))(?:$|[/\\*)\"'\s,;:|&<>=])",
     re.IGNORECASE,
 )
 
@@ -169,6 +169,19 @@ _SAFE_PROJECT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 #: Human-readable catalog of the Tier 1 project presets. All but ``app-ops``
 #: are auto-detectable; ``app-ops`` is opt-in only (never auto-detected).
 PROJECT_PERMISSION_PRESETS = {
+    "git-readonly": {
+        "label": "Git (read-only)",
+        "description": "Read-only git inspection subcommands (status, diff, log, show, rev-parse, branch --show-current/--list) inside the project fence.",
+        "samples": [
+            "Bash(git status:*)",
+            "Bash(git diff:*)",
+            "Bash(git log:*)",
+            "Bash(git show:*)",
+            "Bash(git rev-parse:*)",
+            "Bash(git branch --show-current:*)",
+        ],
+        "detect": [],
+    },
     "git-local": {
         "label": "Git (local)",
         "description": "Read-only and local-commit git subcommands inside the project fence.",
@@ -300,6 +313,18 @@ _CLOUD_MUTATION_PATTERNS = (
     re.compile(r"(?:^|[\s|;&])gh\s+(?:repo\s+delete|secret\s+(?:set|delete|remove)|pr\s+merge|release\s+(?:create|delete|edit)|api\s+[^\s]*\s*(?:-X|--method)\s*(?:POST|PUT|PATCH|DELETE))", re.IGNORECASE),
 )
 
+_GIT_READONLY_SUBCOMMANDS = frozenset(
+    {
+        "status", "diff", "log", "show", "rev-parse", "rev-list",
+        "ls-files", "grep", "describe", "check-ignore", "symbolic-ref",
+    }
+)
+_GIT_READONLY_BRANCH_FLAGS = frozenset(
+    {
+        "--show-current", "--list", "-l", "-a", "--all",
+        "-r", "--remotes", "-v", "-vv", "--verbose", "--no-color",
+    }
+)
 _GIT_SAFE_SUBCOMMANDS = frozenset(
     {
         "status", "diff", "log", "branch", "show", "rev-parse", "add", "commit",
@@ -1002,7 +1027,7 @@ def write_gate0_fallback_policy(cwd, extra_dirs=None, presets=None) -> str:
         "extra_dirs": list(extra_dirs or []),
         "permission_delegation": {
             "presets": list(
-                presets or ("git-local", "python-dev", "go-dev", "web-deno-node")
+                presets or ("git-readonly", "python-dev", "go-dev", "web-deno-node")
             )
         },
     }
@@ -2722,6 +2747,59 @@ def _git_worktree_add_path(args: list[str]) -> str:
     return ""
 
 
+def _preset_match_git_readonly(parsed_segments, *, project=None, cwd=None) -> bool:
+    """Match strictly read-only git inspection subcommands (no add/commit/fetch/tag/worktree add)."""
+    effective = [p for _i, p in _iter_effective_segments(parsed_segments)]
+    if not effective:
+        return False
+    for _exe_base, exe_stem, tokens in effective:
+        if exe_stem != "git":
+            return False
+        if _ops_git_has_unsafe_global_flags(tokens):
+            return False
+        sub, sub_args, global_dirs = _parse_git_subcommand(tokens)
+        if not sub or sub in _GIT_DANGEROUS_SUBCOMMANDS:
+            return False
+        if project is not None:
+            for gdir in global_dirs:
+                if not evaluate_project_path_fence(project, gdir, is_write=False, cwd=cwd)["allowed"]:
+                    return False
+        joined_args = " ".join(str(t) for t in sub_args)
+        if _GIT_DANGEROUS_FLAGS_RE.search(joined_args):
+            return False
+        for raw_arg in sub_args:
+            low_arg = str(raw_arg).strip().lower()
+            if low_arg in _OPS_GIT_FORBIDDEN_SUB_FLAGS or any(
+                low_arg.startswith(f + "=") for f in _OPS_GIT_FORBIDDEN_SUB_FLAGS
+            ):
+                return False
+        if sub in _GIT_READONLY_SUBCOMMANDS:
+            continue
+        if sub == "branch":
+            for arg in sub_args:
+                low_a = str(arg).strip().lower()
+                if not low_a:
+                    continue
+                if low_a in _GIT_READONLY_BRANCH_FLAGS or low_a.startswith("--format="):
+                    continue
+                return False
+            continue
+        if sub == "stash":
+            if len(sub_args) == 1 and str(sub_args[0]).strip().lower() == "list":
+                continue
+            return False
+        if sub == "worktree":
+            if len(sub_args) == 1 and str(sub_args[0]).strip().lower() == "list":
+                continue
+            return False
+        if sub == "tag":
+            if sub_args and str(sub_args[0]).strip().lower() in ("-l", "--list"):
+                continue
+            return False
+        return False
+    return True
+
+
 def _preset_match_git_local(parsed_segments, *, project=None, cwd=None) -> bool:
     effective = [p for _i, p in _iter_effective_segments(parsed_segments)]
     if not effective:
@@ -3138,6 +3216,7 @@ def _preset_match_app_ops(parsed_segments, *, project=None, cwd=None) -> bool:
 
 
 _PRESET_MATCHERS = {
+    "git-readonly": _preset_match_git_readonly,
     "git-local": _preset_match_git_local,
     "python-dev": _preset_match_python_dev,
     "web-deno-node": _preset_match_web_deno_node,
@@ -3151,7 +3230,7 @@ def _match_enabled_preset(parsed_segments, presets, *, project=None, cwd=None) -
     """Return the first enabled preset that matches every segment, else ''."""
     if not parsed_segments:
         return ""
-    for name in ("git-local", "python-dev", "web-deno-node", "go-dev", "shell-inspect", "app-ops"):
+    for name in ("git-readonly", "git-local", "python-dev", "web-deno-node", "go-dev", "shell-inspect", "app-ops"):
         if name not in presets:
             continue
         matcher = _PRESET_MATCHERS.get(name)

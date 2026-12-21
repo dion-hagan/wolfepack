@@ -60,6 +60,7 @@ _PATH_KEYS = (
     "AbsolutePath",
 )
 _NESTED_PATH_LIST_KEYS = ("edits", "paths", "files", "targets")
+_PUP_ROLES = frozenset({"pup", "reviewer", "worker"})
 
 DEFAULT_TIMEOUT_S = 5.0
 
@@ -242,6 +243,47 @@ def _check_all_paths_in_fence(
     return True, ""
 
 
+def _apply_role_preset_restrictions(
+    project: dict[str, Any], env: dict[str, str]
+) -> dict[str, Any]:
+    """Downgrade mutating presets (git-local, app-ops) for headless Pup/Reviewer roles."""
+    role = str(
+        env.get("WOLFEDEN_ROLE")
+        or env.get("WOLFEDEN_TIER")
+        or env.get("WOLFEPACK_AGENT_ROLE")
+        or ""
+    ).strip().lower()
+    if role not in _PUP_ROLES:
+        return project
+    delegation = project.get("permission_delegation")
+    if not isinstance(delegation, dict):
+        return project
+    raw_presets = delegation.get("presets")
+    if not isinstance(raw_presets, (list, tuple)):
+        return project
+    restricted: list[str] = []
+    changed = False
+    for raw in raw_presets:
+        name = str(raw or "").strip()
+        if name == "git-local":
+            changed = True
+            if "git-readonly" not in restricted:
+                restricted.append("git-readonly")
+            continue
+        if name == "app-ops":
+            changed = True
+            continue
+        if name and name not in restricted:
+            restricted.append(name)
+    if not changed:
+        return project
+    proj_copy = dict(project)
+    del_copy = dict(delegation)
+    del_copy["presets"] = restricted
+    proj_copy["permission_delegation"] = del_copy
+    return proj_copy
+
+
 def _evaluate_core(
     payload: Any,
     *,
@@ -289,6 +331,7 @@ def _evaluate_core(
     )
     if project is None:
         return _deny(policy_err or "missing or unreadable project policy")
+    project = _apply_role_preset_restrictions(project, env)
 
     payload_cwd = payload.get("cwd")
     if cwd is not None and str(cwd).strip():

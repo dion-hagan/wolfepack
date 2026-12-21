@@ -4342,6 +4342,23 @@ func TestRunInjectsGate0SettingsAndSettingSourcesProject(t *testing.T) {
 		if policy["root_cwd"] != cwdDir || policy["isolation_mode"] != "write_fenced" {
 			t.Errorf("unexpected fallback policy during native claude run: %v", policy)
 		}
+		if delObj, ok := policy["permission_delegation"].(map[string]interface{}); ok {
+			if rawPresets, ok := delObj["presets"].([]interface{}); ok {
+				hasReadOnly := false
+				for _, p := range rawPresets {
+					ps, _ := p.(string)
+					if ps == "git-local" {
+						t.Errorf("fallback policy must not grant mutating preset git-local: %v", rawPresets)
+					}
+					if ps == "git-readonly" {
+						hasReadOnly = true
+					}
+				}
+				if !hasReadOnly {
+					t.Errorf("expected fallback policy to include git-readonly: %v", rawPresets)
+				}
+			}
+		}
 
 		if _, err := os.Stat(settingsPath); !os.IsNotExist(err) {
 			t.Errorf("expected temp settings file %q deleted after Run returned, err=%v", settingsPath, err)

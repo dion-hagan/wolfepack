@@ -2250,8 +2250,13 @@ def resolve_execution_route(
     )
 
 
-def build_ccr_settings_override(resolved_model, env=None, cwd=None):
-    """Write a temp settings JSON file with CCR model env vars plus merged permissions & deny rules."""
+def build_ccr_settings_override(resolved_model, env=None, cwd=None, *, isolated=False, policy_path=None):
+    """Write a temp settings JSON file with CCR model env vars plus Gate 0 PreToolUse hook.
+
+    When ``isolated=True`` (used by ``_run_ccr_turn``), builds a minimal isolated
+    Gate 0 settings file without merging ambient ``~/.claude/settings.json`` or
+    ``<cwd>/.claude/settings.local.json`` allow rules.
+    """
     env_map = {
         "ANTHROPIC_MODEL": resolved_model,
         "CCR_CLAUDE_CODE_MODEL": resolved_model,
@@ -2260,6 +2265,10 @@ def build_ccr_settings_override(resolved_model, env=None, cwd=None):
     if isinstance(env, dict):
         env.update(env_map)
     try:
+        if isolated:
+            return _permissions.write_isolated_gate0_settings(
+                base_env=env_map, cwd=cwd, policy_path=policy_path
+            )
         return _permissions.write_temp_permissions_settings(
             base_env=env_map, cwd=cwd, include_gate0_hook=True
         )
@@ -2307,7 +2316,9 @@ def _run_ccr_turn(
                 env["WOLFEPACK_GATE0_POLICY_PATH"] = gate0_policy_path
             except OSError:
                 gate0_policy_path = None
-        override_path = build_ccr_settings_override(resolved_model, env, cwd=cwd)
+        override_path = build_ccr_settings_override(
+            resolved_model, env, cwd=cwd, isolated=True, policy_path=gate0_policy_path
+        )
         cli_args = [
             "--model",
             resolved_model,
