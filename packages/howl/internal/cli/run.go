@@ -52,7 +52,7 @@ func newRunCmd() *cobra.Command {
 				if strings.EqualFold(strings.TrimSpace(opts.Role), "reviewer") {
 					effForTurns, _ = runner.ResolveReviewerDefaults(opts.Model, opts.Role, opts.Effort, opts.ForceModel)
 				}
-				opts.MaxTurns = runner.ResolveRunMaxTurns(opts.MaxTurns, opts.MaxTurnsExplicit, effForTurns, opts.Role, opts.Model)
+				opts.MaxTurns = runner.ResolveRunMaxTurnsWithMode(opts.MaxTurns, opts.MaxTurnsExplicit, effForTurns, opts.Role, opts.Model, opts.PermissionMode)
 			}
 			if len(allowedTools) > 0 {
 				opts.AllowedTools = allowedTools
@@ -100,7 +100,7 @@ func newRunCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&opts.ForceModel, "force-model", false, "Bypass Low-Spend / Maintenance / reviewer-effort routing guardrails")
 	cmd.Flags().BoolVar(&opts.AllowDuplicate, "allow-duplicate", false, "Bypass the duplicate-Pup storm guard (human override)")
 	cmd.Flags().BoolVar(&opts.Force, "force", false, "Bypass max_pups_per_beta, duplicate-Pup, and local runs/-scoped max_total_active_agents storm guards (human override)")
-	cmd.Flags().IntVar(&opts.MaxTurns, "max-turns", runner.DefaultMaxTurns, "Maximum tool-use turns before wrap-up summary (25 for glm-pro reviewers, 50 when --effort max elsewhere)")
+	cmd.Flags().IntVar(&opts.MaxTurns, "max-turns", runner.DefaultMaxTurns, "Maximum tool-use turns before wrap-up summary (80 for local-basalt builders, 25 for glm-pro reviewers, 50 when --effort max elsewhere; hard ceiling 120)")
 	cmd.Flags().StringSliceVar(&allowedTools, "allowed-tools", nil, "Override default allowed tools list")
 	cmd.Flags().StringSliceVar(&extraAllowedTools, "extra-allowed-tools", nil, "Additional allowed tools appended to defaults (unlike --allowed-tools which replaces defaults)")
 	cmd.Flags().Bool("help-models", false, "List built-in Pup model aliases")

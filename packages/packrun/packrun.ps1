@@ -1132,8 +1132,19 @@ if ((($Role -as [string]).Trim().ToLower()) -eq "reviewer") {
     } elseif (-not $maxTurnsExplicitlySet -and $Effort -eq "max") {
         $MaxTurns = 50
     }
-} elseif (-not $maxTurnsExplicitlySet -and $Effort -eq "max") {
-    $MaxTurns = 50
+} elseif (-not $maxTurnsExplicitlySet) {
+    $roleLowTurn = ($Role -as [string]).Trim().ToLower()
+    $permLowTurn = ($PermissionMode -as [string]).Trim().ToLower()
+    if ((Test-IsBasaltModel -ModelName $Model) -and $permLowTurn -ne "plan" -and $roleLowTurn -in @("", "pup", "worker", "builder")) {
+        $MaxTurns = 80
+    } elseif ($Effort -eq "max") {
+        $MaxTurns = 50
+    }
+}
+if ($MaxTurns -le 0) {
+    $MaxTurns = 30
+} elseif ($MaxTurns -gt 120) {
+    $MaxTurns = 120
 }
 $ProjectId = if ($ProjectId) { $ProjectId.Trim() } else { "" }
 if (-not $ProjectId -and $env:WOLFEDEN_PROJECT_ID) {
@@ -1152,6 +1163,7 @@ $meta = [ordered]@{
     project_id        = $(if ($ProjectId) { $ProjectId } else { $null })
     role              = $(if ($Role) { $Role } else { $null })
     effort            = $(if ($Effort) { $Effort } else { $null })
+    max_turns         = $MaxTurns
     status            = "running"
     pid               = $PID
     started_at        = $startStamp

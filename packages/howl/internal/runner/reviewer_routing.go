@@ -128,24 +128,12 @@ func ResolveReviewerDefaults(model, role, effort string, forceModel bool) (resol
 	return effort, nil
 }
 
-// ResolveRunMaxTurns picks the turn budget for one run, keeping glm-pro
-// reviewers at 25 turns by default (never letting ResolveMaxTurns bump them to
-// 50) while preserving explicit --max-turns overrides and existing behavior for
-// every other role/model.
+// ResolveRunMaxTurns picks the turn budget for one run, delegating to
+// ResolveRunMaxTurnsWithMode with an empty permission mode (keeping glm-pro
+// reviewers at 25, local-basalt builders at 80, local-basalt reviewers at 50,
+// and explicit --max-turns overrides clamped to MaxTurnsHardCeiling).
 func ResolveRunMaxTurns(maxTurns int, maxTurnsExplicit bool, effort, role, model string) int {
-	if maxTurnsExplicit {
-		if maxTurns <= 0 {
-			return DefaultMaxTurns
-		}
-		return maxTurns
-	}
-	if strings.EqualFold(strings.TrimSpace(role), "reviewer") && IsGLMProModel(model) {
-		if maxTurns <= 0 || maxTurns == DefaultMaxTurns || maxTurns == DefaultMaxTurnsEffortMax {
-			return DefaultReviewerGLMProMaxTurns
-		}
-		return maxTurns
-	}
-	return ResolveMaxTurns(maxTurns, maxTurnsExplicit, effort)
+	return ResolveRunMaxTurnsWithMode(maxTurns, maxTurnsExplicit, effort, role, model, "")
 }
 
 func isHighRiskReviewPath(path string) bool {

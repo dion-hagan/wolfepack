@@ -655,19 +655,20 @@ const (
 )
 
 // ResolveMaxTurns picks the turn budget for one run. An explicit value (the
-// CLI flag was passed, or a direct caller set MaxTurnsExplicit) always wins,
-// including an explicit default. Without one, a non-default struct value from
-// a direct Go caller is preserved, --effort max raises the budget to
+// CLI flag was passed, or a direct caller set MaxTurnsExplicit) wins up to
+// MaxTurnsHardCeiling, including an explicit default. Without one, a
+// non-default struct value from a direct Go caller is preserved (clamped to
+// MaxTurnsHardCeiling), --effort max raises the budget to
 // DefaultMaxTurnsEffortMax, and everything else gets DefaultMaxTurns.
 func ResolveMaxTurns(maxTurns int, maxTurnsExplicit bool, effort string) int {
 	if maxTurnsExplicit {
 		if maxTurns <= 0 {
 			return DefaultMaxTurns
 		}
-		return maxTurns
+		return ClampMaxTurns(maxTurns)
 	}
 	if maxTurns > 0 && maxTurns != DefaultMaxTurns {
-		return maxTurns
+		return ClampMaxTurns(maxTurns)
 	}
 	if strings.EqualFold(strings.TrimSpace(effort), "max") {
 		return DefaultMaxTurnsEffortMax
@@ -743,6 +744,7 @@ type Meta struct {
 	ReviewerScopeGate bool                   `json:"reviewer_scope_gate"`
 	SessionID         *string                `json:"session_id"`
 	Usage             map[string]interface{} `json:"usage"`
+	MaxTurns          int                    `json:"max_turns,omitempty"`
 	HitMaxTurns       bool                   `json:"hit_max_turns,omitempty"`
 	BlockerSummary    string                 `json:"blocker_summary,omitempty"`
 
@@ -1280,7 +1282,7 @@ func Run(opts Options) (Result, error) {
 	if len(effortWarnings) > 0 {
 		dec.Warnings = append(dec.Warnings, effortWarnings...)
 	}
-	opts.MaxTurns = ResolveRunMaxTurns(opts.MaxTurns, opts.MaxTurnsExplicit, opts.Effort, opts.Role, opts.Model)
+	opts.MaxTurns = ResolveRunMaxTurnsWithMode(opts.MaxTurns, opts.MaxTurnsExplicit, opts.Effort, opts.Role, opts.Model, opts.PermissionMode)
 	if IsNativeAgyModel(opts.Model) {
 		dec.ResolvedModel = ResolveAgyCLIModel(opts.Model, opts.Effort)
 	}
@@ -1314,6 +1316,7 @@ func Run(opts Options) (Result, error) {
 			dec.Warnings = append(dec.Warnings,
 				fmt.Sprintf("[engine-mode] Quality (Basalt) preset is active; routing %s -> local-basalt (256k ctx, cap %d).", origLocal, capCfg.MaxConcurrent))
 		}
+		opts.MaxTurns = ResolveRunMaxTurnsWithMode(opts.MaxTurns, opts.MaxTurnsExplicit, opts.Effort, opts.Role, opts.Model, opts.PermissionMode)
 	}
 
 	// 64k context safety net (wp-vvg.2): estimate prompt + referenced files
@@ -1338,6 +1341,7 @@ func Run(opts Options) (Result, error) {
 		spilloverSkipped = cgRes.SpilloverSkipped
 		spilloverSkipReason = cgRes.SpilloverSkipReason
 		opts.Model = cgRes.TargetModel
+		opts.MaxTurns = ResolveRunMaxTurnsWithMode(opts.MaxTurns, opts.MaxTurnsExplicit, opts.Effort, opts.Role, opts.Model, opts.PermissionMode)
 		dec.Model = opts.Model
 		if IsNativeAgyModel(opts.Model) {
 			dec.ResolvedModel = ResolveAgyCLIModel(opts.Model, opts.Effort)
@@ -1455,7 +1459,7 @@ func Run(opts Options) (Result, error) {
 				resolvedEff, effWarns := ResolveReviewerDefaults(opts.Model, opts.Role, opts.Effort, opts.ForceModel)
 				opts.Effort = resolvedEff
 				dec.Warnings = append(dec.Warnings, effWarns...)
-				opts.MaxTurns = ResolveRunMaxTurns(opts.MaxTurns, opts.MaxTurnsExplicit, opts.Effort, opts.Role, opts.Model)
+				opts.MaxTurns = ResolveRunMaxTurnsWithMode(opts.MaxTurns, opts.MaxTurnsExplicit, opts.Effort, opts.Role, opts.Model, opts.PermissionMode)
 			} else {
 				rawChain := capCfg.EffectiveSpilloverChain()
 				var gate HeliumSpilloverGateResult
@@ -1471,6 +1475,7 @@ func Run(opts Options) (Result, error) {
 						fmt.Sprintf("[%s-cap] Skipped %s spillover (%s); falling through to %s.", engineLabel, strings.Join(spilloverSkipped, ","), detail, strings.Join(spilloverChain, " -> ")))
 				}
 				opts.Model = spilloverChain[0]
+				opts.MaxTurns = ResolveRunMaxTurnsWithMode(opts.MaxTurns, opts.MaxTurnsExplicit, opts.Effort, opts.Role, opts.Model, opts.PermissionMode)
 			}
 			dec.Model = opts.Model
 			if IsNativeAgyModel(opts.Model) {
@@ -1486,6 +1491,7 @@ func Run(opts Options) (Result, error) {
 	if dec.PromptPrefix != "" && !strings.Contains(promptText, "LOW-SPEND") && !strings.Contains(promptText, "INCIDENT-WATCH ONLY") {
 		promptText = dec.PromptPrefix + "\n\n" + promptText
 	}
+	promptText = ApplyTurnBudgetPacingHint(promptText, opts.PermissionMode, opts.Role, opts.ResumeSessionID, opts.MaxTurns)
 	promptText = applyHeadlessGuardrail(promptText, opts.PermissionMode, opts.ResumeSessionID)
 
 	opts.ProjectID = strings.TrimSpace(opts.ProjectID)
@@ -1514,6 +1520,7 @@ func Run(opts Options) (Result, error) {
 		MaintenanceMode:   dec.Maintenance,
 		ReviewerScopeGate: dec.LowSpendActive,
 		SessionID:         strPtrOrNil(opts.ResumeSessionID),
+		MaxTurns:          opts.MaxTurns,
 		TaskHash:          ComputePupTaskHash(rawPromptText),
 		EngineMode:        capCfg.EngineMode,
 	}

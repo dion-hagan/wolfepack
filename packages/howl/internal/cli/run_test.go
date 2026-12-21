@@ -148,6 +148,13 @@ func TestRunFlagMaxTurnsEffortMaxDefaultAndOverride(t *testing.T) {
 		{"an explicit default beats max effort", []string{"--task", "t", "--effort", "max", "--max-turns", "30"}, 30, true},
 		{"an explicit lower value is kept", []string{"--task", "t", "--effort", "max", "--max-turns", "20"}, 20, true},
 		{"an explicit higher value is kept", []string{"--task", "t", "--effort", "max", "--max-turns", "75"}, 75, true},
+		{"an explicit value above hard ceiling is clamped to 120", []string{"--task", "t", "--max-turns", "250"}, 120, true},
+		{"local-basalt builder defaults to 80 turns", []string{"--model", "local-basalt", "--role", "pup", "--task", "t"}, 80, false},
+		{"local-basalt builder with --effort max defaults to 80 turns", []string{"--model", "local-basalt", "--role", "pup", "--effort", "max", "--task", "t"}, 80, false},
+		{"local-basalt plan explorer stays at 30 turns", []string{"--model", "local-basalt", "--role", "pup", "--permission-mode", "plan", "--task", "t"}, 30, false},
+		{"local-basalt plan explorer with --effort max stays at 50 turns", []string{"--model", "local-basalt", "--role", "pup", "--permission-mode", "plan", "--effort", "max", "--task", "t"}, 50, false},
+		{"local-basalt reviewer stays at 50 turns", []string{"--model", "local-basalt", "--role", "reviewer", "--permission-mode", "plan", "--task", "t"}, 50, false},
+		{"local-basalt builder explicit --max-turns wins", []string{"--model", "local-basalt", "--role", "pup", "--max-turns", "45", "--task", "t"}, 45, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

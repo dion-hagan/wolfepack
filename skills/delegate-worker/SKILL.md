@@ -140,15 +140,19 @@ howl run \
 
 ## Turn budgets, allowed tools & live progress
 
-**Recommended `--max-turns` defaults.** Size the budget to the role, not to the card's ambition:
+**Recommended `--max-turns` defaults.** Size the budget to the role and model, not to the card's ambition:
 
 | Role | Permission mode | `--max-turns` |
 | --- | --- | --- |
-| Builder Pup (edits code, runs tests) | `acceptEdits` | **40–45** |
+| Builder Pup (`local-basalt`, edits code + runs tests) | `acceptEdits` | **80** (auto-default; hard ceiling **120** — omit `--max-turns` instead of capping at 40–45) |
+| Builder Pup (cloud: `qwen4` / `helium` / `glm` / `deepseek`) | `acceptEdits` | **40–50** (auto-default **30**, or **50** with `--effort max`) |
 | Reviewer Pup (`glm-pro`, `--effort medium`) | `plan` | **25** (auto-default) |
 | Reviewer Pup (`local-basalt`, `--effort max`) | `plan` | **50** (auto-default with `--effort max`; pass `--max-turns 25` to tighten) |
+| Read-only Explorer Pup (`local-basalt` / `local-vllm`) | `plan` | **20–30** (auto-default **30**, or **50** with `--effort max`) |
 
-A Builder Pup under 40 turns tends to stop mid-edit on a multi-file change; a `glm-pro` Reviewer Pup over 25 turns or at `--effort max` tends to overthink and hit `partial`. For `--role reviewer` on `glm-pro`, `howl run` defaults empty `--effort` to **`medium`**, defaults `--max-turns` to **`25`**, and clamps `--effort max -> medium` (with a stderr warning) unless `--force-model` is passed; explicit `--effort high` is allowed for deep security audits. Elsewhere, the harness default is **30 turns**, and `--max-turns` automatically bumps to **50** when `--effort max` is set — unless you pass `--max-turns` explicitly on the CLI, in which case that value always wins.
+- **`local-basalt` Builder Pup default & pacing:** Local RTX 5090 Basalt runs cost `$0` and have a 256k context window, and Qwen4-35B-A3B at `--effort max` routinely needs **50–75 turns** to read, edit, run tests, fix a failure, and verify a 1–3 file brief cleanly. `howl run` therefore auto-defaults non-reviewer, non-`plan` `local-basalt` Builder Pups to **80 turns** (and injects a `[TURN-BUDGET PACING]` hint for fresh non-`plan` runs). **Do not pass `--max-turns 40` or `--max-turns 45` on `local-basalt` Builders** — leave `--max-turns` omitted so the 80-turn default applies (and automatically drops back to 30/50 if a run spills over to cloud or `local-vllm`). Explicit `--max-turns` values always win up to the **120-turn hard safety ceiling** (`>120` is clamped to `120`), and the **2-failed-attempt `STATUS: BLOCKED`** fast-escalation guardrail remains strictly in effect so stuck Pups still stop early instead of burning turns.
+- **Reviewer & cloud defaults:** A `glm-pro` Reviewer Pup over 25 turns or at `--effort max` tends to overthink and hit `partial`. For `--role reviewer` on `glm-pro`, `howl run` defaults empty `--effort` to **`medium`**, defaults `--max-turns` to **`25`**, and clamps `--effort max -> medium` (with a stderr warning) unless `--force-model` is passed; explicit `--effort high` is allowed for deep security audits. For `local-basalt` Reviewers (`--role reviewer`), `--effort` defaults to **`max`** and `--max-turns` stays **`50`**. Elsewhere (cloud models, `local-vllm`, and `plan`-mode explorers), the harness default is **30 turns**, automatically bumping to **50** when `--effort max` is set — unless `--max-turns` is passed explicitly on the CLI (clamped to the 120-turn ceiling).
+- **Resume pacing on late `partial` runs:** If a `local-basalt` Builder Pup still hits `partial` after finishing most edits (for example, mid-verification), **`--resume <session-id> --run-id <run-id>`** with a concise continuation brief ("finish running `<test cmd>` and summarize results") rather than abandoning the local GPU run for a paid cloud model. Keep the brief anchored to exact file paths + line numbers so fresh discovery finishes inside the first ~15 turns.
 
 **Default allowed tools.** `howl run` (and the `packrun.ps1` fallback) pre-approve safe read/test/lint/build/git-read commands so a Pup never stalls on a permission prompt mid-task:
 

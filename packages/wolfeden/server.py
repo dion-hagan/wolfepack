@@ -19443,10 +19443,70 @@ def _cold_worker_permission_mode(mode):
     return "acceptEdits"
 
 
-def _launch_worker(model, cwd, permission_mode, run_id, label, task_file, resume_session_id="", effort="", role="", parent_session_id="", sender="user", sender_meta=None):
+DEFAULT_RUN_MAX_TURNS = 30
+DEFAULT_RUN_MAX_TURNS_EFFORT_MAX = 50
+DEFAULT_REVIEWER_GLM_PRO_MAX_TURNS = 25
+DEFAULT_BASALT_BUILDER_MAX_TURNS = 80
+MAX_RUN_TURNS_HARD_CEILING = 120
+
+
+def _is_glm_pro_model(model):
+    m = str(model or "").strip().lower()
+    return m == "glm-pro" or m == "openrouter/z-ai/glm-5.4" or m.startswith("openrouter/z-ai/glm-5.4[")
+
+
+_BUILDER_PUP_ROLES = ("", "pup", "worker", "builder")
+
+
+def _is_basalt_builder_run(role, model, permission_mode):
+    if not _basalt_slots.is_basalt_model(model):
+        return False
+    if str(permission_mode or "").strip().lower() == "plan":
+        return False
+    return str(role or "").strip().lower() in _BUILDER_PUP_ROLES
+
+
+def _clamp_run_max_turns(value):
+    return min(int(value), MAX_RUN_TURNS_HARD_CEILING)
+
+
+def _resolve_run_max_turns(max_turns=None, *, effort="", role="", model="", permission_mode="acceptEdits"):
+    """Resolve turn budget for a run matching howl's ResolveRunMaxTurnsWithMode (wp-vvg.5)."""
+    if max_turns is not None:
+        val = int(max_turns)
+        if val <= 0:
+            return DEFAULT_RUN_MAX_TURNS
+        return _clamp_run_max_turns(val)
+    role_low = str(role or "").strip().lower()
+    eff_low = str(effort or "").strip().lower()
+    if role_low == "reviewer":
+        if _is_glm_pro_model(model):
+            return DEFAULT_REVIEWER_GLM_PRO_MAX_TURNS
+        if _basalt_slots.is_basalt_model(model) and (eff_low == "" or eff_low == "max"):
+            return DEFAULT_RUN_MAX_TURNS_EFFORT_MAX
+    if _is_basalt_builder_run(role, model, permission_mode):
+        return DEFAULT_BASALT_BUILDER_MAX_TURNS
+    if eff_low == "max":
+        return DEFAULT_RUN_MAX_TURNS_EFFORT_MAX
+    return DEFAULT_RUN_MAX_TURNS
+
+
+def _parse_optional_max_turns(raw_value):
+    """Parse an optional API ``max_turns`` integer, clamping to MAX_RUN_TURNS_HARD_CEILING."""
+    if raw_value is None or raw_value == "":
+        return None
+    if isinstance(raw_value, bool) or not isinstance(raw_value, int):
+        raise ValueError("max_turns must be a positive integer")
+    if raw_value <= 0:
+        raise ValueError("max_turns must be a positive integer")
+    return _clamp_run_max_turns(raw_value)
+
+
+def _launch_worker(model, cwd, permission_mode, run_id, label, task_file, resume_session_id="", effort="", role="", parent_session_id="", sender="user", sender_meta=None, max_turns=None):
     env = _thread_env("harness:%s" % run_id, tier=role or None)
     cold_mode = _cold_worker_permission_mode(permission_mode)
     parent_ref = _safe_optional_parent_ref(parent_session_id) or ""
+    clamped_max_turns = _clamp_run_max_turns(max_turns) if (isinstance(max_turns, int) and not isinstance(max_turns, bool) and max_turns > 0) else None
     howl_bin = _find_howl_bin()
     if howl_bin:
         args = [
@@ -19467,6 +19527,8 @@ def _launch_worker(model, cwd, permission_mode, run_id, label, task_file, resume
             args += ["--resume", resume_session_id]
         if effort:
             args += ["--effort", effort]
+        if clamped_max_turns is not None:
+            args += ["--max-turns", str(clamped_max_turns)]
         if parent_ref:
             args.append("--parent=" + parent_ref)
         return _spawn_detached(args, cwd=cwd, env=env)
@@ -19488,6 +19550,8 @@ def _launch_worker(model, cwd, permission_mode, run_id, label, task_file, resume
         args += ["-ResumeSessionId", resume_session_id]
     if effort:
         args += ["-Effort", effort]
+    if clamped_max_turns is not None:
+        args += ["-MaxTurns", str(clamped_max_turns)]
     if parent_ref:
         args += ["-ParentSessionId", parent_ref]
     return _spawn_detached(args, cwd=cwd, env=env)
@@ -32885,6 +32949,10 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
         return 400, {"error": "invalid permission_mode"}
     if effort not in ALLOWED_EFFORTS:
         return 400, {"error": "invalid effort"}
+    try:
+        explicit_max_turns = _parse_optional_max_turns(payload.get("max_turns"))
+    except ValueError as exc:
+        return 400, {"error": str(exc)}
     if not isinstance(prompt, str) or not prompt.strip():
         return 400, {"error": "prompt is required"}
     if not isinstance(cwd, str) or not pathlib.Path(cwd).is_dir():
@@ -33069,6 +33137,13 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
     combined_notice = " ".join(
         part for part in (str(route.get("warning") or "").strip(), ctx_guard_notice.strip()) if part
     )
+    resolved_max_turns = _resolve_run_max_turns(
+        explicit_max_turns,
+        effort=effort,
+        role=meta_role,
+        model=eff_model,
+        permission_mode=mode,
+    )
     base_seed_meta = {
         "run_id": run_id,
         "label": label or one_line,
@@ -33086,6 +33161,7 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
         "permission_mode": mode,
         **ctx_guard_meta,
         "effort": effort or None,
+        "max_turns": resolved_max_turns,
         "pack_id": _providers.session_pack_id({"model": model}),
         "parent_id": parent_id,
         "parent_session_id": parent_session_id,
@@ -33221,6 +33297,13 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
                     spill_notice = spill_notice + " " + spill_warning
                 base_seed_meta["model"] = eff_model
                 base_seed_meta["resolved_model"] = resolved_route
+                base_seed_meta["max_turns"] = _resolve_run_max_turns(
+                    explicit_max_turns,
+                    effort=effort,
+                    role=meta_role,
+                    model=eff_model,
+                    permission_mode=mode,
+                )
                 base_seed_meta["transport"] = route.get("transport")
                 base_seed_meta["billing_source"] = route.get("billing_source")
                 base_seed_meta["billing_label"] = route.get("billing_label")
@@ -33277,6 +33360,7 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
             effort=effort,
             role=meta_role,
             parent_session_id=(parent_id or parent_session_id or ""),
+            max_turns=explicit_max_turns,
         )
         RUNS_DIR.mkdir(parents=True, exist_ok=True)
         base_seed_meta["pid"] = proc.pid
