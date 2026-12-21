@@ -299,6 +299,15 @@
       see_also: ["alpha", "beta", "warm-thread"]
     },
     {
+      slug: "ready-queue-auto-wake",
+      term: "Ready-Queue Auto-Wake",
+      aliases: ["auto_drain_ready"],
+      category: "Multi-Agent Coordination",
+      short_def: "Opt-in, zero-token server-side watcher: checks a project's ready Beads queue on changes and periodic sweeps, and nudges the idle Lead Alpha seat when unblocked work waits and guardrails are green.",
+      where_seen: "Project Edit modal, Pack Bar Auto-Wake pill, GET /api/ready-queue-watcher/status.",
+      see_also: ["bead", "warm-bell", "alpha"]
+    },
+    {
       slug: "sidebar-preview",
       term: "Sidebar Preview",
       aliases: ["thread-preview"],

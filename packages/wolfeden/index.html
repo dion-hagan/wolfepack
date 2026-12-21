@@ -239,6 +239,23 @@ body.light .fleet-pace-pill.tone-green {
   border-color: rgba(22, 94, 46, 0.42);
   background: rgba(22, 94, 46, 0.10);
 }
+:root[data-theme="light"] .proj-autowake-badge,
+body.theme-light .proj-autowake-badge,
+body.light .proj-autowake-badge {
+  color: #175c34;
+  background: #e3f5ea;
+  border-color: #2e7d4f;
+}
+:root[data-theme="light"] .proj-autowake-badge.is-paused,
+:root[data-theme="light"] .proj-autowake-badge.is-cooldown,
+body.theme-light .proj-autowake-badge.is-paused,
+body.theme-light .proj-autowake-badge.is-cooldown,
+body.light .proj-autowake-badge.is-paused,
+body.light .proj-autowake-badge.is-cooldown {
+  color: #7a4208;
+  background: #fdf1df;
+  border-color: #b06518;
+}
 :root[data-theme="light"] #drawerTerminalBody .term-viewer,
 :root[data-theme="light"] #drawerTerminalBody .term-shell-bar,
 body.theme-light #drawerTerminalBody .term-viewer,
@@ -790,6 +807,37 @@ select option:checked, select option:hover {
   color: #6bc48c;
   background: rgba(107, 196, 140, 0.1);
 }
+/* Ready-Queue Auto-Wake live badge (wp-bl9.1) */
+.proj-autowake-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid rgba(107, 196, 140, 0.5);
+  background: rgba(107, 196, 140, 0.14);
+  color: #8ee0ab;
+  border-radius: 999px;
+  padding: 3px 9px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.proj-autowake-badge:hover { border-color: rgba(107, 196, 140, 0.7); }
+.proj-autowake-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+.proj-autowake-badge.is-paused,
+.proj-autowake-badge.is-cooldown {
+  border-color: rgba(232, 156, 82, 0.5);
+  background: rgba(232, 156, 82, 0.14);
+  color: #f6c48a;
+}
+.proj-autowake-badge.is-paused:hover,
+.proj-autowake-badge.is-cooldown:hover { border-color: rgba(232, 156, 82, 0.7); }
 
 /* Live Quota Failover Banner (wp-x0m) */
 .proj-failover-banner {
@@ -882,6 +930,24 @@ select option:checked, select option:hover {
   border-radius: 8px;
   background: var(--surface);
   font-size: 12px;
+}
+.pm-autowake-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  font-size: 12px;
+}
+.pm-autowake-help {
+  margin-top: 6px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--dim);
 }
 
 /* Project modal (M4) */
@@ -19944,6 +20010,27 @@ body.light .pulse-popover {
           <input id="pmFailoverThresholdInput" type="number" min="50" max="100" value="90" style="width:68px;padding:3px 6px">
         </label>
       </div>
+    </div>
+    <div class="field">
+      <label>Ready-Queue Auto-Wake</label>
+      <div class="pm-autowake-row">
+        <label style="display:inline-flex;align-items:center;gap:6px;margin:0;cursor:pointer;color:var(--text)">
+          <input id="pmAutoDrainReadyToggle" type="checkbox" style="width:auto;accent-color:var(--claude)">
+          <span>Auto-Wake on Ready Beads</span>
+        </label>
+        <label style="display:inline-flex;align-items:center;gap:6px;margin:0;color:var(--muted)">
+          <span>Priority</span>
+          <select id="pmAutoDrainMinPrioritySelect" style="width:auto;padding:3px 6px">
+            <option value="all">All Ready</option>
+            <option value="p0_p1">P0&#8211;P1 Only</option>
+          </select>
+        </label>
+        <label style="display:inline-flex;align-items:center;gap:6px;margin:0;color:var(--muted)">
+          <span>Cooldown (sec)</span>
+          <input id="pmAutoDrainCooldownInput" type="number" min="30" max="3600" value="120" style="width:76px;padding:3px 6px">
+        </label>
+      </div>
+      <div class="pm-autowake-help">Wakes the idle Lead Alpha seat at zero LLM tokens when unblocked ready Beads appear (never spawns Betas/Pups directly).</div>
     </div>
     <div class="modal-actions">
       <button class="btn-ghost" id="openMergeProjectsBtn" type="button" style="margin-right:auto;display:none">Merge Projects…</button>
@@ -40186,6 +40273,64 @@ body.light .pulse-popover {
     } catch (_) {}
   }
 
+  // Ready-Queue Auto-Wake badge helpers (wp-bl9.1)
+  function formatAutoWakeLocalTime(isoStr) {
+    if (!isoStr) return "";
+    const d = new Date(isoStr);
+    if (isNaN(d.getTime())) return "";
+    try {
+      return new Intl.DateTimeFormat(undefined, {
+        month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
+      }).format(d);
+    } catch (_) {
+      return d.toLocaleString();
+    }
+  }
+
+  const AUTO_WAKE_PAUSE_REASONS = [
+    "pulse_wind_down", "pulse_lock_drain", "pulse_restarting",
+    "server_draining", "quota_pressure", "maintenance_mode",
+  ];
+
+  function humanizeAutoWakeSkipReason(reason) {
+    const known = {
+      cooldown_active: "cooldown active",
+      pulse_wind_down: "Pulse wind-down",
+      pulse_lock_drain: "Pulse lock drain",
+      pulse_restarting: "Pulse restarting",
+      server_draining: "server draining",
+      quota_pressure: "quota pressure",
+      maintenance_mode: "maintenance mode",
+    };
+    if (known[reason]) return known[reason];
+    return String(reason || "").replace(/_/g, " ");
+  }
+
+  function buildAutoWakeBadgeInfo(proj) {
+    const w = (proj && proj.ready_queue_watcher && typeof proj.ready_queue_watcher === "object")
+      ? proj.ready_queue_watcher : {};
+    const prio = proj.auto_drain_min_priority === "p0_p1" ? "p0_p1" : "all";
+    const label = prio === "p0_p1" ? "Auto-Wake ON · P0–P1" : "Auto-Wake ON";
+    const skip = String(w.skip_reason || "");
+    let stateCls = "is-active";
+    if (proj.status !== "active" || AUTO_WAKE_PAUSE_REASONS.indexOf(skip) >= 0) {
+      stateCls = "is-paused";
+    } else if (skip === "cooldown_active") {
+      stateCls = "is-cooldown";
+    }
+    const parts = [];
+    parts.push("Filter: " + (prio === "p0_p1" ? "P0–P1 Only" : "All Ready"));
+    const cdSec = Number(proj.auto_drain_cooldown_sec);
+    parts.push("Cooldown: " + (Number.isNaN(cdSec) ? 120 : cdSec) + "s");
+    const lastWake = formatAutoWakeLocalTime(w.last_wake_at);
+    parts.push("Last wake: " + (lastWake || "Never"));
+    const nextEligible = formatAutoWakeLocalTime(w.next_eligible_at);
+    if (nextEligible) parts.push("Next eligible: " + nextEligible);
+    if (skip) parts.push("Skipping: " + humanizeAutoWakeSkipReason(skip));
+    if (proj.status !== "active") parts.push("Project not active");
+    return { label: label, stateCls: stateCls, tooltip: parts.join(" · ") };
+  }
+
   function renderProjectPackBar() {
     const bar = document.getElementById("projectPackBar");
     if (!bar) return;
@@ -40251,9 +40396,19 @@ body.light .pulse-popover {
       ? '<button class="btn-ghost" type="button" data-open-merge-modal="1" style="font-size:11px;padding:3px 9px" title="Consolidate duplicate projects into Packs">Merge…</button>'
       : "";
 
+    const awInfo = activeProj.auto_drain_ready ? buildAutoWakeBadgeInfo(activeProj) : null;
+    const autoWakeBtn = awInfo
+      ? '<button class="proj-autowake-badge ' + awInfo.stateCls + '" id="projAutoWakeBadge" type="button" data-open-autowake-settings="1"'
+          + ' aria-label="Ready-Queue Auto-Wake is on. Open project settings"'
+          + ' title="' + esc(awInfo.tooltip) + '">'
+          + '<span class="proj-autowake-dot" aria-hidden="true"></span>'
+          + '<span>' + esc(awInfo.label) + '</span>'
+        + '</button>'
+      : "";
+
     bar.innerHTML =
       '<div class="proj-pack-tabs">' + allTab + packTabs + addBtn + '</div>'
-      + '<div class="proj-policy-group">' + policyControls + mergeBtn + '</div>';
+      + '<div class="proj-policy-group">' + autoWakeBtn + policyControls + mergeBtn + '</div>';
     bar.style.display = "flex";
     wireProjectPackBarEvents();
   }
@@ -40274,6 +40429,12 @@ body.light .pulse-popover {
       if (mergeBtn) {
         const p = getActiveProject();
         if (p) openMergeProjectsModal(p);
+        return;
+      }
+      const awBtn = ev.target.closest("[data-open-autowake-settings]");
+      if (awBtn) {
+        const p = getActiveProject();
+        if (p) openProjectModal(p);
         return;
       }
       const moveBtn = ev.target.closest("[data-move-pack-id]");
@@ -41078,6 +41239,12 @@ body.light .pulse-popover {
     if (autoFoEl) autoFoEl.checked = Boolean(pol.auto_failover);
     const thrEl = document.getElementById("pmFailoverThresholdInput");
     if (thrEl) thrEl.value = String(pol.failover_quota_pct != null ? pol.failover_quota_pct : 90);
+    const awToggleEl = document.getElementById("pmAutoDrainReadyToggle");
+    if (awToggleEl) awToggleEl.checked = Boolean(p.auto_drain_ready);
+    const awPrioEl = document.getElementById("pmAutoDrainMinPrioritySelect");
+    if (awPrioEl) awPrioEl.value = p.auto_drain_min_priority === "p0_p1" ? "p0_p1" : "all";
+    const awCooldownEl = document.getElementById("pmAutoDrainCooldownInput");
+    if (awCooldownEl) awCooldownEl.value = String(p.auto_drain_cooldown_sec != null ? p.auto_drain_cooldown_sec : 120);
     const mergeBtn = document.getElementById("openMergeProjectsBtn");
     if (mergeBtn) {
       mergeBtn.style.display = (projOrNull && (state.projects || []).length >= 2) ? "" : "none";
@@ -41139,6 +41306,16 @@ body.light .pulse-popover {
         auto_failover: Boolean(autoFoEl && autoFoEl.checked),
         failover_quota_pct: Number.isNaN(thrVal) ? 90 : thrVal,
       });
+    }
+    const awToggle = document.getElementById("pmAutoDrainReadyToggle");
+    const awPrio = document.getElementById("pmAutoDrainMinPrioritySelect");
+    const awCooldown = document.getElementById("pmAutoDrainCooldownInput");
+    if (awToggle || awPrio || awCooldown) {
+      const rawCd = Number((awCooldown && awCooldown.value) || 120);
+      const clampedCooldown = Number.isNaN(rawCd) ? 120 : Math.max(30, Math.min(3600, Math.round(rawCd)));
+      payload.auto_drain_ready = Boolean(awToggle && awToggle.checked);
+      payload.auto_drain_min_priority = (awPrio && awPrio.value === "p0_p1") ? "p0_p1" : "all";
+      payload.auto_drain_cooldown_sec = clampedCooldown;
     }
     if (projectModalEditingId) {
       // Always send slug on edit: the backend normalizes it, auto-regenerates a

@@ -81,6 +81,7 @@ import pulse as _pulse  # noqa: E402
 import scaling_telemetry as _scaling_telemetry  # noqa: E402
 import guide_content as _guide_content  # noqa: E402
 import visual_inbox as _visual_inbox  # noqa: E402
+import ready_queue_watcher as _ready_queue_watcher  # noqa: E402
 ROOT = HERE.parent.parent
 PACKRUN_DIR = ROOT / "packages" / "packrun"
 RUNS_DIR = PACKRUN_DIR / "runs"
@@ -786,13 +787,25 @@ def _enrich_projects_with_quotas(st_proj, sessions=None, *, auto_eval=False, spe
                 except Exception:
                     pass
     sess_list = sessions if sessions is not None else _list_sessions()
-    return _projects.enrich_projects(
+    enriched = _projects.enrich_projects(
         cur_state,
         sess_list,
         pack_quotas=pack_quotas,
         spend_guard=sg,
         profiles_by_id=profiles_by_id,
     )
+    # Attach live Ready-Queue Auto-Wake status (best-effort; never breaks /api/projects).
+    if not DEMO_MODE:
+        for proj in enriched:
+            if not isinstance(proj, dict) or not proj.get("id"):
+                continue
+            try:
+                proj["ready_queue_watcher"] = _get_ready_queue_watcher().get_project_status(
+                    proj["id"], project=proj
+                )
+            except Exception:
+                proj["ready_queue_watcher"] = None
+    return enriched
 
 
 def _build_den_lead_seat_preamble(den_lead, alpha_obj):
@@ -3383,6 +3396,81 @@ def _get_pulse_service():
         if _PULSE_SERVICE is None:
             _PULSE_SERVICE = _pulse.PulseController(sys.modules[__name__])
         return _PULSE_SERVICE
+
+
+_READY_QUEUE_WATCHER = None
+_READY_QUEUE_WATCHER_LOCK = threading.Lock()
+
+
+def _wake_thread_for_ready_queue(thread_id, message, meta=None):
+    """Non-blocking Ready-Queue Auto-Wake: deliver immediately to an idle Lead Alpha seat.
+
+    The watcher never spawns Betas or Pups; it only hands the ready-queue nudge
+    back to the seat that already owns the project. If the seat turned busy right
+    at delivery time, skip cleanly without queueing a stale nudge so the next
+    watcher sweep retries with fresh queue state.
+    """
+    if _is_session_busy(thread_id):
+        return {"queued": 0, "drained": 0, "reason": "parent_busy"}
+    meta = meta or {}
+    project_id = str(meta.get("project_id") or "")
+    sig = meta.get("signature") or []
+    sig_str = ",".join(str(s) for s in sig) if isinstance(sig, (list, tuple)) else str(sig)
+    item = {
+        "child_id": "ready_queue:%s" % project_id,
+        "parent_id": thread_id,
+        "turn_seq": 0,
+        "finished_at": "ready_queue:%s:%s" % (sig_str, _iso(_utcnow())),
+        "message": message,
+        "sender": "ready_queue_watcher",
+        "status": "ready",
+    }
+    return _enqueue_parent_callback(thread_id, item, attempt_drain=True)
+
+
+def _on_ready_queue_watcher_event(event_type, payload):
+    try:
+        _SIDEBAR_SSE_HUB.publish(event_type, payload)
+    except Exception:
+        pass
+
+
+def _get_ready_queue_watcher():
+    """Return the process-wide ReadyQueueWatcher singleton."""
+    global _READY_QUEUE_WATCHER
+    with _READY_QUEUE_WATCHER_LOCK:
+        if _READY_QUEUE_WATCHER is None:
+            _READY_QUEUE_WATCHER = _ready_queue_watcher.ReadyQueueWatcher(
+                sys.modules[__name__],
+                wake_fn=_wake_thread_for_ready_queue,
+                on_event=_on_ready_queue_watcher_event,
+            )
+        return _READY_QUEUE_WATCHER
+
+
+def _reset_ready_queue_watcher_state():
+    """Stop and drop the singleton ReadyQueueWatcher (hermetic test reset)."""
+    global _READY_QUEUE_WATCHER
+    with _READY_QUEUE_WATCHER_LOCK:
+        old = _READY_QUEUE_WATCHER
+        _READY_QUEUE_WATCHER = None
+    if old is not None:
+        try:
+            old.stop(timeout=0.5)
+        except Exception:
+            pass
+
+
+def _notify_ready_queue_watcher(project_id, *, reason="bead_event"):
+    """Best-effort async nudge after a Bead mutation (never raises, never blocks)."""
+    if DEMO_MODE or _ready_queue_watcher.is_watcher_disabled_by_env():
+        return None
+    try:
+        return _get_ready_queue_watcher().trigger_project_check(
+            project_id, reason=reason, async_run=True
+        )
+    except Exception:
+        return None
 
 
 def _get_pulse_status_for_banner():
@@ -13758,6 +13846,8 @@ def _resolve_agent_sender_label(raw_sender, name_map=None):
             return str(a.get("name") or cand)
     if low == "system":
         return "System"
+    if low == "ready_queue_watcher":
+        return "Ready Queue"
     if "/task-" in raw:
         base = raw.split("/task-", 1)[0]
         for key in (base, f"antigravity:{base}", f"harness:{base}"):
@@ -13772,6 +13862,7 @@ _ALLOWED_INTER_AGENT_KINDS = frozenset({
     "bridge_reply",
     "beta_callback",
     "mention_consult",
+    "ready_queue_watcher",
     "agent",
 })
 
@@ -13903,6 +13994,7 @@ def _resolve_agent_sender_profile(
                 "bridge_reply": "Bridge Reply",
                 "beta_callback": "Beta Callback",
                 "mention_consult": "Alpha Consult",
+                "ready_queue_watcher": "Ready Queue",
             }.get(kind, "Agent")
     if not resolved_handle and cand_handle and re.match(r"^[a-z0-9][a-z0-9_-]{0,23}$", cand_handle):
         if cand_handle not in ("alpha", "beta", "pup", "reviewer", "orchestrator", "system", "user",
@@ -19743,6 +19835,19 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 return
             self._json(200, _get_pulse_service().get_status())
             return
+        if path == "/api/ready-queue-watcher/status" and len(parts) == 3:
+            if DEMO_MODE:
+                self._json(200, {
+                    "ok": True,
+                    "running": False,
+                    "sweep_interval_sec": _ready_queue_watcher.DEFAULT_SWEEP_INTERVAL_SEC,
+                    "last_sweep_at": None,
+                    "projects": {},
+                })
+                return
+            pid_filter = str(query.get("project_id", [""])[0] or "").strip()
+            self._json(200, _get_ready_queue_watcher().get_status(project_id=pid_filter or None))
+            return
         if path == "/api/guide/content" and len(parts) == 3:
             payload = _guide_content.get_guide_content(
                 glossary_path=DOCS_DIR / "glossary.md",
@@ -21823,6 +21928,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         return
                 if res.get("ok"):
                     _invalidate_beads_cache(ctx["project_cwd"])
+                    _notify_ready_queue_watcher(ctx["project_id"], reason="bead_updated")
                 self._send_beads_result(res, extra={"project_id": ctx["project_id"]})
                 return
             self._json(404, {"error": "not found"})
@@ -23749,6 +23855,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         return
             if res.get("ok"):
                 _invalidate_beads_cache(ctx["project_cwd"])
+                _notify_ready_queue_watcher(ctx["project_id"], reason="bead_created")
             self._send_beads_result(res, success_status=201, extra={"project_id": ctx["project_id"]})
             return
         if path == "/api/beads/sync-prs" and len(parts) == 3:
@@ -23834,6 +23941,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 except (OSError, ValueError):
                     pass
                 _invalidate_beads_cache(ctx["project_cwd"])
+                _notify_ready_queue_watcher(ctx["project_id"], reason="bead_closed")
             self._send_beads_result(res, extra={"project_id": ctx["project_id"]})
             return
         if len(parts) == 4 and parts[:2] == ["api", "beads"] and parts[3] == "claim":
@@ -27886,6 +27994,8 @@ def main(argv=None):
             _get_pulse_service().start()
         if not _scaling_telemetry.is_scaling_poll_disabled_by_env():
             _get_scaling_poller().start()
+        if not _ready_queue_watcher.is_watcher_disabled_by_env():
+            _get_ready_queue_watcher().start()
     global _NGROK_PORT
     _NGROK_PORT = args.port
     init_cfg = _read_wolfeden_config()
@@ -27922,6 +28032,8 @@ def main(argv=None):
             _PULSE_SERVICE.stop()
         if _SCALING_POLLER is not None:
             _SCALING_POLLER.stop()
+        if _READY_QUEUE_WATCHER is not None:
+            _READY_QUEUE_WATCHER.stop()
         _SIDEBAR_SSE_HUB.shutdown()
         _WARM_POOL.shutdown_all()
         if _BG_TASKS is not None:

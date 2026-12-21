@@ -127,6 +127,11 @@
 ### Warm Bell (`notify_when_idle` / `notify_parent_on_done`)
 - **Plain English:** Zero-token server-side notifications: Alphas dispatch Betas fire-and-forget and end their turn immediately; WolfeDen automatically wakes Alpha with a structured `[Beta Completed]` callback the instant the Beta finishes or blocks.
 
+### Ready-Queue Auto-Wake (`auto_drain_ready`)
+- **Plain English:** An opt-in, zero-token server-side watcher that checks a project's ready Beads queue (`bd ready --json`) on Bead changes and periodic sweeps, and sends a compact `[Ready Queue Auto-Wake]` nudge to the project's **idle Lead Alpha seat** when unblocked work is waiting and capacity/quota/Pulse guardrails are all green.
+- **Where you see it:** Project Edit modal (`Auto-Wake on Ready Beads`), Pack Bar live status pill (`Auto-Wake ON`), and `GET /api/ready-queue-watcher/status`.
+- **Why it matters:** Prevents a project from stalling silently once 0 Betas are running, while preserving Lead Alpha Sovereignty (the watcher never spawns Betas or Pups directly) and avoiding wake loops via cooldowns and ready-queue signature deduplication.
+
 ### Sidebar Preview (`thread-preview`)
 - **Plain English:** The live, single-line iMessage-style status subtitle under every thread in WolfeDen (`Working:`, `Action needed:`, `Blocked:`, `Done:`) so the CEO can scan the entire Den in 2 seconds without opening threads.
 
