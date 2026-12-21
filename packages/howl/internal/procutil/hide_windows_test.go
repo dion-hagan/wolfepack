@@ -52,3 +52,25 @@ func TestHideWindowIdempotent(t *testing.T) {
 		t.Errorf("second call changed CreationFlags: %#x -> %#x", first, cmd.SysProcAttr.CreationFlags)
 	}
 }
+
+func TestHideWindowStripsDetachedProcess(t *testing.T) {
+	const createNewProcessGroup = 0x00000200
+	cmd := exec.Command("powershell.exe", "-NoProfile", "-Command", "echo ok")
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		CreationFlags: createNewProcessGroup | DetachedProcess,
+	}
+	HideWindow(cmd)
+	attr := cmd.SysProcAttr
+	if !attr.HideWindow {
+		t.Error("HideWindow flag not set")
+	}
+	if attr.CreationFlags&DetachedProcess != 0 {
+		t.Errorf("DETACHED_PROCESS must be stripped: got %#x", attr.CreationFlags)
+	}
+	if attr.CreationFlags&CreateNoWindow == 0 {
+		t.Errorf("CREATE_NO_WINDOW missing: got %#x", attr.CreationFlags)
+	}
+	if attr.CreationFlags&createNewProcessGroup == 0 {
+		t.Errorf("CREATE_NEW_PROCESS_GROUP lost: got %#x", attr.CreationFlags)
+	}
+}

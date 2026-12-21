@@ -209,12 +209,17 @@ def resolve_canonical_repo_root(repo_dir: Path) -> Path:
     if not (resolved / ".git").exists():
         return resolved
     try:
+        run_kw: dict = {
+            "capture_output": True,
+            "text": True,
+            "check": False,
+            "timeout": 5,
+        }
+        if os.name == "nt":
+            run_kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
         proc = subprocess.run(
             ["git", "-C", str(resolved), "rev-parse", "--git-common-dir"],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=5,
+            **run_kw,
         )
     except (OSError, subprocess.SubprocessError):
         return resolved

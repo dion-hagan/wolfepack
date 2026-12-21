@@ -13,7 +13,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -1635,7 +1634,9 @@ func buildAgyCLIArgs(agyModel, permMode, resumeSessionID, promptBody string) []s
 		"--mode", mode,
 		"--output-format", "stream-json",
 	}
-	if mode != "plan" && !strings.EqualFold(strings.TrimSpace(permMode), "manual") {
+	if mode != "plan" &&
+		!strings.EqualFold(strings.TrimSpace(permMode), "manual") &&
+		!strings.EqualFold(strings.TrimSpace(permMode), "default") {
 		args = append(args, "--dangerously-skip-permissions")
 	}
 	if sid := strings.TrimSpace(resumeSessionID); sid != "" {
@@ -1817,18 +1818,7 @@ func invokeWorkerCLI(paths config.Paths, opts Options, resolvedModel, promptBody
 		cliModel = resolvedModel
 		fullArgs = append([]string{"--model", cliModel}, cliArgs...)
 	}
-	var cmd *exec.Cmd
-	if runtime.GOOS == "windows" {
-		lower := strings.ToLower(binPath)
-		// CCR ships as .cmd; a claude/agy install or test fake may be .cmd or .bat.
-		if strings.HasSuffix(lower, ".cmd") || ((nativeClaude || directAnthropic || nativeAgy) && strings.HasSuffix(lower, ".bat")) {
-			cmd = exec.Command("cmd.exe", append([]string{"/c", binPath}, fullArgs...)...)
-		} else {
-			cmd = exec.Command(binPath, fullArgs...)
-		}
-	} else {
-		cmd = exec.Command(binPath, fullArgs...)
-	}
+	cmd := buildWorkerCmd(binPath, fullArgs, nativeAgy, nativeClaude, directAnthropic)
 	if nativeAgy {
 		cmd.Env = buildAgyEnv(os.Environ())
 	} else if nativeClaude {
@@ -1836,9 +1826,6 @@ func invokeWorkerCLI(paths config.Paths, opts Options, resolvedModel, promptBody
 	} else if directAnthropic {
 		cmd.Env = buildDirectAnthropicEnv(os.Environ())
 	}
-	// The worker CLI is a console program: never let it flash a window when
-	// howl itself runs headless (no-op outside Windows).
-	procutil.HideWindow(cmd)
 
 	cmd.Dir = opts.Cwd
 	if !nativeAgy {

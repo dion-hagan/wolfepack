@@ -41,11 +41,16 @@ def repo_root() -> Path:
 
 
 def derive_wiki_url(root: Path) -> str:
+    run_kw: dict = {
+        "capture_output": True,
+        "text": True,
+        "check": True,
+    }
+    if os.name == "nt":
+        run_kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
     proc = subprocess.run(
         ["git", "-C", str(root), "remote", "get-url", "origin"],
-        capture_output=True,
-        text=True,
-        check=True,
+        **run_kw,
     )
     url = proc.stdout.strip()
     if url.endswith(".git"):
@@ -145,13 +150,18 @@ def mirror_tree(src: Path, dst: Path, raw_wiki_base: str = "") -> None:
 
 
 def run_git(cwd: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+    run_kw: dict = {
+        "capture_output": True,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "check": check,
+    }
+    if os.name == "nt":
+        run_kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
     return subprocess.run(
         ["git", "-C", str(cwd), *args],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=check,
+        **run_kw,
     )
 
 
@@ -180,12 +190,17 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory(prefix="wolfepack-wiki-publish-") as tmp:
         clone_dir = Path(tmp) / "wiki"
+        clone_kw: dict = {
+            "capture_output": True,
+            "text": True,
+            "encoding": "utf-8",
+            "errors": "replace",
+        }
+        if os.name == "nt":
+            clone_kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
         proc = subprocess.run(
             ["git", "clone", "--no-checkout", "--depth", "1", wiki_url, str(clone_dir)],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
+            **clone_kw,
         )
         if proc.returncode != 0:
             print(

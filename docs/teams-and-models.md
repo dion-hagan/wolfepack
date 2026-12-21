@@ -78,6 +78,16 @@ WolfeDen routes each tier (**Alpha**, **Beta**, **Pup**, **Reviewer**, **Scout**
 - **Fast Escalation (`STATUS: BLOCKED`):** Pups stop immediately after 2 failed attempts or missing info and emit `STATUS: BLOCKED` so the Beta answers and resumes the same session (`howl run --resume`) instead of burning tokens wheel-spinning.
 - **Harness Engineering Flywheel (`/retro`):** Run `/retro` (`scripts/retro-audit.py`) after each milestone cohort to classify Pup friction and tighten harness rules rather than reflexively downgrading local models.
 
+## New Model & Transport Onboarding Checklist
+
+Every newly added model alias or CLI/HTTP transport MUST satisfy the shared WolfePack onboarding gate before merging (enforced automatically by `tests/test_model_onboarding_gate.py`, `tests/test_win_no_flash.py`, `packages/howl/internal/runner/onboarding_test.go`, and `packages/howl/internal/procutil/audit_test.go`):
+
+1. **Catalog & Route Registration:** Register the model in `packages/wolfeden/providers.py` (`PROVIDER_MODELS`, `provider_for_model`, `is_supported_model_id`, and `AGY_MODEL_MAP` for Antigravity models) AND `packages/howl/internal/config/config.go` (`BuiltinRouteKeys`), `packages/howl/internal/runner/runner.go` (`ModelPlatform`), and `packages/howl/internal/runner/onboarding.go` (`ModelTransport`, `TransportContracts`).
+2. **Standing Rules & Guidelines Inheritance:** Map the transport in `TRANSPORT_ONBOARDING_CONTRACT` (`providers.py`) and `TransportContracts` (`onboarding.go`) to its canonical standing-rules target (`scripts/sync-skills.py` fanout for `claude` / `antigravity` / `codex`, or inline system prompt for direct HTTP), and ensure `howl` runs inherit `applyHeadlessGuardrail` + `ApplyScopedGuardrails`.
+3. **Windows No-Flash Subprocess Suppression:** Route every Python subprocess spawn through `win_no_flash_subprocess_kwargs()` (`CREATE_NO_WINDOW` + `STARTUPINFO(STARTF_USESHOWWINDOW, SW_HIDE)`, never `DETACHED_PROCESS`) and every Go `exec.Command` / `exec.CommandContext` through `procutil.HideWindow(cmd)` (using `cmd.exe /d /c` for `.cmd`/`.bat` wrappers). Never leave a parent process detached (`DETACHED_PROCESS`), or grandchild shells (`powershell.exe` under `agy.exe`) will flash visible console windows.
+4. **Permission-Mode & Cap Enforcement:** Honor `plan`, `manual`, and `default` without escalating to auto-approve (`--dangerously-skip-permissions` on `agy`, `--full-auto` on `codex`), strip `CLAUDECODE` from child environments, and verify Basalt/fleet caps and quota-aware spillover gates apply cleanly.
+5. **Binary Freshness on Windows:** Whenever Go runner or `procutil` changes land on `main`, rebuild and reinstall `%LOCALAPPDATA%\wolfepack\bin\howl.exe` so live Pup runs do not execute a stale pre-fix binary.
+
 ## Reviews by risk
 
 Reviewers are read-only background agents. Pick the case before starting; when unsure, take the

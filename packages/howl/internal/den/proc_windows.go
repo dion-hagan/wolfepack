@@ -15,16 +15,16 @@ import (
 )
 
 const createNewProcessGroup = 0x00000200
-const createNoWindow = 0x08000000
 
 func detachCmd(cmd *exec.Cmd) {
 	// No DETACHED_PROCESS here: Windows rejects it combined with
 	// CREATE_NO_WINDOW, and the detached flag is what makes console children
-	// flash a window. HideWindow + a fresh process group is enough.
+	// flash a window. Delegate to procutil.HideWindow after setting the fresh
+	// process group so HideWindow + CREATE_NO_WINDOW stay centralized.
 	cmd.SysProcAttr = &syscall.SysProcAttr{
-		CreationFlags: createNewProcessGroup | createNoWindow,
-		HideWindow:    true,
+		CreationFlags: createNewProcessGroup,
 	}
+	procutil.HideWindow(cmd)
 }
 
 func openAppBrowser(url string, port int) error {
