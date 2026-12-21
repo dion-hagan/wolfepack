@@ -688,7 +688,18 @@ class Gate0LaunchIsolationTests(unittest.TestCase):
                 + "\n",
                 encoding="utf-8",
             )
-            for mut_cmd in ("git add -A", "git commit -m nope", "git fetch", "git tag v2"):
+            for mut_cmd in (
+                "git add -A",
+                "git commit -m nope",
+                "git fetch",
+                "git tag v2",
+                "git tag -l -a evil",
+                "git diff --output=outside.txt",
+                "git log -o outside.txt",
+                "git show --output=outside.txt",
+                "git diff --ext-diff",
+                "git show --textconv",
+            ):
                 res = _HOOK.evaluate_hook_payload(
                     {"tool_name": "Bash", "tool_input": {"command": mut_cmd}, "cwd": str(root)},
                     project_id="proj_real",

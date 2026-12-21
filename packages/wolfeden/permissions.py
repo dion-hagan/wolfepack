@@ -2768,9 +2768,18 @@ def _preset_match_git_readonly(parsed_segments, *, project=None, cwd=None) -> bo
         if _GIT_DANGEROUS_FLAGS_RE.search(joined_args):
             return False
         for raw_arg in sub_args:
-            low_arg = str(raw_arg).strip().lower()
+            arg_str = str(raw_arg).strip()
+            low_arg = arg_str.lower()
             if low_arg in _OPS_GIT_FORBIDDEN_SUB_FLAGS or any(
                 low_arg.startswith(f + "=") for f in _OPS_GIT_FORBIDDEN_SUB_FLAGS
+            ):
+                return False
+            # Reject file-writing or external-program flags on read-only git subcommands
+            # (e.g. `git diff --output=...`, `git log -o ...`, `git show --ext-diff`).
+            if (
+                low_arg in ("--output", "-o", "--ext-diff", "--textconv")
+                or low_arg.startswith("--output=")
+                or (arg_str.startswith("-o") and len(arg_str) > 2)
             ):
                 return False
         if sub in _GIT_READONLY_SUBCOMMANDS:
@@ -2793,7 +2802,7 @@ def _preset_match_git_readonly(parsed_segments, *, project=None, cwd=None) -> bo
                 continue
             return False
         if sub == "tag":
-            if sub_args and str(sub_args[0]).strip().lower() in ("-l", "--list"):
+            if len(sub_args) == 1 and str(sub_args[0]).strip().lower() in ("-l", "--list"):
                 continue
             return False
         return False
