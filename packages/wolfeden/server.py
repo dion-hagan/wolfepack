@@ -20,6 +20,7 @@ import argparse
 import atexit
 import base64
 import collections
+import concurrent.futures
 import copy
 import ctypes
 import datetime
@@ -88,6 +89,7 @@ import ready_queue_watcher as _ready_queue_watcher  # noqa: E402
 import pup_guard as _pup_guard  # noqa: E402
 import agy_reaper as _agy_reaper  # noqa: E402
 import saved_views as _saved_views  # noqa: E402
+import perf_metrics as _perf_metrics  # noqa: E402
 ROOT = HERE.parent.parent
 PACKRUN_DIR = ROOT / "packages" / "packrun"
 RUNS_DIR = PACKRUN_DIR / "runs"
@@ -21002,12 +21004,81 @@ def _redact_log_secrets(text):
 class WolfeDenHandler(BaseHTTPRequestHandler):
     server_version = "WolfeDen/1.0"
 
+    def setup(self):
+        srv_timeout = getattr(self.server, "socket_timeout", None)
+        if self.timeout is None and srv_timeout is not None:
+            self.timeout = srv_timeout
+        super().setup()
+
+    def _begin_request_timing(self):
+        self._req_start_mono = time.perf_counter()
+        self._req_status = None
+        self._req_is_sse = False
+        self._req_duration_ms = None
+
+    def _current_request_duration_ms(self):
+        start = getattr(self, "_req_start_mono", None)
+        if start is None:
+            return 0.0
+        return max(0.0, (time.perf_counter() - start) * 1000.0)
+
+    def _maybe_send_server_timing_header(self, extra_headers=None):
+        raw_path = getattr(self, "path", "") or ""
+        if not _perf_metrics.is_api_path(raw_path):
+            return
+        for hdr_key in (extra_headers or {}):
+            if str(hdr_key).strip().lower() == "server-timing":
+                return
+        dur_ms = self._current_request_duration_ms()
+        self._req_duration_ms = dur_ms
+        self.send_header("Server-Timing", _perf_metrics.format_server_timing(dur_ms))
+
+    def _finish_request_timing(self, method):
+        raw_path = getattr(self, "path", "") or ""
+        if not _perf_metrics.is_api_path(raw_path):
+            return
+        elapsed_ms = self._current_request_duration_ms()
+        hdr_ms = getattr(self, "_req_duration_ms", None)
+        dur_ms = max(elapsed_ms, hdr_ms) if hdr_ms is not None else elapsed_ms
+        status = getattr(self, "_req_status", None) or 0
+        is_sse = bool(getattr(self, "_req_is_sse", False))
+        rec = _perf_metrics.record_request(
+            method,
+            raw_path,
+            dur_ms,
+            status=status,
+            is_sse=is_sse,
+        )
+        if rec.get("is_slow_warn"):
+            _perf_metrics.log_slow_route(rec)
+
+    def _enter_sse_connection(self):
+        """Reserve an SSE slot (if bounded server), disable socket timeout, and mark SSE."""
+        acquire = getattr(self.server, "acquire_sse_slot", None)
+        if callable(acquire) and not acquire():
+            return False
+        self._req_is_sse = True
+        self._req_status = 200
+        self.close_connection = True
+        try:
+            if getattr(self, "connection", None) is not None:
+                self.connection.settimeout(None)
+        except OSError:
+            pass
+        return True
+
+    def _leave_sse_connection(self):
+        release = getattr(self.server, "release_sse_slot", None)
+        if callable(release):
+            release()
+
     def log_message(self, fmt, *args):
         ts = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime())
         msg = _redact_log_secrets(fmt % args)
         sys.stderr.write("[%s] %s - %s\n" % (ts, self.address_string(), msg))
 
     def _send(self, status, body, content_type="application/json; charset=utf-8", cache_control="no-store", extra_headers=None):
+        self._req_status = status
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
@@ -21015,6 +21086,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         for hdr_key, hdr_val in (extra_headers or {}).items():
             self.send_header(str(hdr_key), str(hdr_val))
+        self._maybe_send_server_timing_header(extra_headers)
         self.end_headers()
         try:
             self.wfile.write(body)
@@ -21026,10 +21098,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
 
     def _send_not_modified(self, etag, cache_control="no-cache"):
         """Send HTTP 304 with the validating ETag and no body."""
+        self._req_status = 304
         self.send_response(304)
         self.send_header("ETag", str(etag))
         self.send_header("Cache-Control", cache_control)
         self.send_header("X-Content-Type-Options", "nosniff")
+        self._maybe_send_server_timing_header()
         self.end_headers()
 
     def _read_json_body(self, max_bytes=1_000_000):
@@ -21180,6 +21254,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         return False
 
     def do_GET(self):
+        self._begin_request_timing()
         try:
             if not self._enforce_lan_hub_auth("GET"):
                 return
@@ -21192,13 +21267,23 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(500, {"error": "internal error"})
             except Exception:
                 pass
+        finally:
+            self._finish_request_timing("GET")
 
     def _handle_get(self):
         path, parts, query = self._route()
         if path == "/api/health" and len(parts) == 2:
-            # Body stays {"ok": True} for existing probes; the pid/start headers
-            # let the UI notice a fresh process after a self-restart.
-            self._json(200, {"ok": True}, extra_headers={
+            # Body stays {"ok": True} for existing probes; ?metrics=1 adds rolling
+            # per-route latency & pool telemetry; pid/start headers let the UI
+            # notice a fresh process after a self-restart.
+            metrics_flag = str((query.get("metrics") or [""])[0] or "").strip().lower()
+            payload = {"ok": True}
+            if metrics_flag in ("1", "true", "yes"):
+                payload["metrics"] = _perf_metrics.get_metrics_snapshot()
+                pool_stats_fn = getattr(self.server, "pool_stats", None)
+                if callable(pool_stats_fn):
+                    payload["server"] = pool_stats_fn()
+            self._json(200, payload, extra_headers={
                 "X-WolfeDen-Pid": str(os.getpid()),
                 "X-WolfeDen-Started-At": _SERVER_STARTED_AT,
             })
@@ -22817,23 +22902,28 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(404, {"error": "session not found"})
             return
 
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Connection", "keep-alive")
-        self.send_header("X-Accel-Buffering", "no")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.end_headers()
-
-        def write_bytes(chunk):
-            self.wfile.write(chunk)
-            self.wfile.flush()
-
-        def send_frame(ev_name, payload):
-            frame = ("event: %s\ndata: %s\n\n" % (ev_name, json.dumps(payload, ensure_ascii=False))).encode("utf-8")
-            write_bytes(frame)
+        if not self._enter_sse_connection():
+            self._json(503, {"error": "too many concurrent event streams"})
+            return
 
         try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "keep-alive")
+            self.send_header("X-Accel-Buffering", "no")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self._maybe_send_server_timing_header()
+            self.end_headers()
+
+            def write_bytes(chunk):
+                self.wfile.write(chunk)
+                self.wfile.flush()
+
+            def send_frame(ev_name, payload):
+                frame = ("event: %s\ndata: %s\n\n" % (ev_name, json.dumps(payload, ensure_ascii=False))).encode("utf-8")
+                write_bytes(frame)
+
             send_frame("items", {"meta": meta, "items": items, "total": total})
             cursor = total
             prev_status = meta.get("status")
@@ -22897,21 +22987,28 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     last_ping = time.monotonic()
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             pass
+        finally:
+            self._leave_sse_connection()
 
     def _stream_events(self):
         """Lightweight global SSE stream pushing sidebar status previews and thread prefs immediately."""
-        sub_q = _SIDEBAR_SSE_HUB.subscribe()
-        if sub_q is None:
+        if not self._enter_sse_connection():
             self._json(503, {"error": "too many concurrent event streams"})
             return
+        sub_q = None
         try:
-            self.close_connection = True
+            sub_q = _SIDEBAR_SSE_HUB.subscribe()
+            if sub_q is None:
+                self._req_is_sse = False
+                self._json(503, {"error": "too many concurrent event streams"})
+                return
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
             self.send_header("Connection", "keep-alive")
             self.send_header("X-Accel-Buffering", "no")
             self.send_header("X-Content-Type-Options", "nosniff")
+            self._maybe_send_server_timing_header()
             self.end_headers()
             self.wfile.write(b": connected\n\n")
             self.wfile.flush()
@@ -22931,21 +23028,28 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             pass
         finally:
-            _SIDEBAR_SSE_HUB.unsubscribe(sub_q)
+            if sub_q is not None:
+                _SIDEBAR_SSE_HUB.unsubscribe(sub_q)
+            self._leave_sse_connection()
 
     def _stream_task_sse(self, snapshot, initial_out, next_off, truncated, q, unsub):
         """Stream one background task's snapshot then its output as SSE until done."""
         def _frame(event_name, payload):
             return ("event: %s\ndata: %s\n\n" % (event_name, json.dumps(payload, ensure_ascii=False))).encode("utf-8")
 
+        sse_acquired = False
         try:
-            self.close_connection = True
+            if not self._enter_sse_connection():
+                self._json(503, {"error": "too many concurrent event streams"})
+                return
+            sse_acquired = True
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
             self.send_header("Connection", "keep-alive")
             self.send_header("X-Accel-Buffering", "no")
             self.send_header("X-Content-Type-Options", "nosniff")
+            self._maybe_send_server_timing_header()
             self.end_headers()
             self.wfile.write(_frame("task", {
                 "task": snapshot,
@@ -22984,6 +23088,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 unsub()
             except Exception:
                 pass
+            if sse_acquired:
+                self._leave_sse_connection()
 
     def _authorize_restart_caller(self):
         """Authorize Human/CEO or authenticated Den Lead for /api/server/restart* mutations."""
@@ -23166,6 +23272,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         self._json(200, res)
 
     def do_POST(self):
+        self._begin_request_timing()
         try:
             if not self._enforce_lan_hub_auth("POST"):
                 return
@@ -23178,8 +23285,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(500, {"error": "internal error"})
             except Exception:
                 pass
+        finally:
+            self._finish_request_timing("POST")
 
     def do_PATCH(self):
+        self._begin_request_timing()
         try:
             if not self._enforce_lan_hub_auth("PATCH"):
                 return
@@ -23530,8 +23640,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(500, {"error": "internal error"})
             except Exception:
                 pass
+        finally:
+            self._finish_request_timing("PATCH")
 
     def do_PUT(self):
+        self._begin_request_timing()
         try:
             if not self._enforce_lan_hub_auth("PUT"):
                 return
@@ -23585,8 +23698,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(500, {"error": "internal error"})
             except Exception:
                 pass
+        finally:
+            self._finish_request_timing("PUT")
 
     def do_DELETE(self):
+        self._begin_request_timing()
         try:
             if not self._enforce_lan_hub_auth("DELETE"):
                 return
@@ -23861,6 +23977,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(500, {"error": "internal error"})
             except Exception:
                 pass
+        finally:
+            self._finish_request_timing("DELETE")
 
     def _handle_post(self):
         path, parts, query = self._route()
@@ -30251,6 +30369,41 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
     return 202, {"ok": True, "run_id": run_id, "id": "harness:%s" % run_id, "alpha": registered_alpha, "preflight": route, "model": eff_model}
 
 
+_DEFAULT_HTTP_MAX_WORKERS = 64
+_DEFAULT_HTTP_SOCKET_TIMEOUT_S = 30.0
+
+
+def _reset_perf_metrics():
+    """Reset the rolling per-route latency tracker (used by tests/_isolation.py)."""
+    _perf_metrics.reset()
+
+
+def _resolve_http_max_workers(explicit=None):
+    raw = explicit if explicit is not None else os.environ.get("WOLFEDEN_MAX_WORKERS", "")
+    try:
+        val = int(raw) if str(raw).strip() != "" else _DEFAULT_HTTP_MAX_WORKERS
+    except (TypeError, ValueError):
+        val = _DEFAULT_HTTP_MAX_WORKERS
+    return max(1, min(256, val))
+
+
+def _resolve_http_socket_timeout(explicit=None):
+    if explicit is not None:
+        try:
+            val = float(explicit)
+        except (TypeError, ValueError):
+            return _DEFAULT_HTTP_SOCKET_TIMEOUT_S
+        return val if val > 0 else None
+    raw = os.environ.get("WOLFEDEN_SOCKET_TIMEOUT_S", "").strip()
+    if not raw:
+        return _DEFAULT_HTTP_SOCKET_TIMEOUT_S
+    try:
+        val = float(raw)
+    except ValueError:
+        return _DEFAULT_HTTP_SOCKET_TIMEOUT_S
+    return val if val > 0 else None
+
+
 class WolfeDenServer(ThreadingHTTPServer):
     allow_reuse_address = False
     daemon_threads = True
@@ -30259,11 +30412,117 @@ class WolfeDenServer(ThreadingHTTPServer):
     # intermittent 502 ERR_NGROK_8012 through the tunnel.
     request_queue_size = 128
 
+    def __init__(
+        self,
+        server_address,
+        RequestHandlerClass,
+        bind_and_activate=True,
+        *,
+        max_workers=None,
+        socket_timeout=None,
+        max_sse_connections=None,
+    ):
+        self.max_workers = _resolve_http_max_workers(max_workers)
+        self.socket_timeout = _resolve_http_socket_timeout(socket_timeout)
+        if max_sse_connections is not None:
+            self.max_sse_connections = max(1, min(self.max_workers, int(max_sse_connections)))
+        else:
+            self.max_sse_connections = max(1, min(32, self.max_workers // 2)) if self.max_workers >= 2 else 1
+        self._pool_lock = threading.Lock()
+        self._active_requests = 0
+        self._peak_active_requests = 0
+        self._active_sse = 0
+        self._peak_active_sse = 0
+        self._rejected_requests = 0
+        self._shutting_down = False
+        self._executor = None
+        super().__init__(server_address, RequestHandlerClass, bind_and_activate=bind_and_activate)
+        self._executor = concurrent.futures.ThreadPoolExecutor(
+            max_workers=self.max_workers,
+            thread_name_prefix="wolfeden-http",
+        )
+
+    def acquire_sse_slot(self):
+        with self._pool_lock:
+            if self._shutting_down or self._active_sse >= self.max_sse_connections:
+                return False
+            self._active_sse += 1
+            if self._active_sse > self._peak_active_sse:
+                self._peak_active_sse = self._active_sse
+            return True
+
+    def release_sse_slot(self):
+        with self._pool_lock:
+            if self._active_sse > 0:
+                self._active_sse -= 1
+
+    def pool_stats(self):
+        with self._pool_lock:
+            return {
+                "max_workers": self.max_workers,
+                "active_requests": self._active_requests,
+                "peak_active_requests": self._peak_active_requests,
+                "active_sse": self._active_sse,
+                "max_sse_connections": self.max_sse_connections,
+                "peak_active_sse": self._peak_active_sse,
+                "rejected_requests": self._rejected_requests,
+                "socket_timeout_s": self.socket_timeout,
+            }
+
+    def process_request(self, request, client_address):
+        if self.socket_timeout is not None:
+            try:
+                request.settimeout(self.socket_timeout)
+            except OSError:
+                pass
+        with self._pool_lock:
+            executor = None if self._shutting_down else self._executor
+        if executor is None:
+            with self._pool_lock:
+                self._rejected_requests += 1
+            self.shutdown_request(request)
+            return
+        try:
+            executor.submit(self._run_pooled_request, request, client_address)
+        except RuntimeError:
+            with self._pool_lock:
+                self._rejected_requests += 1
+            self.shutdown_request(request)
+
+    def _run_pooled_request(self, request, client_address):
+        with self._pool_lock:
+            self._active_requests += 1
+            if self._active_requests > self._peak_active_requests:
+                self._peak_active_requests = self._active_requests
+        try:
+            self.process_request_thread(request, client_address)
+        finally:
+            with self._pool_lock:
+                if self._active_requests > 0:
+                    self._active_requests -= 1
+
+    def server_close(self):
+        with self._pool_lock:
+            self._shutting_down = True
+            executor = self._executor
+            self._executor = None
+        if executor is not None:
+            executor.shutdown(wait=False, cancel_futures=True)
+        super().server_close()
+        deadline = time.monotonic() + 0.5
+        while time.monotonic() < deadline:
+            with self._pool_lock:
+                non_sse_active = self._active_requests - self._active_sse
+            if non_sse_active <= 0:
+                break
+            time.sleep(0.01)
+
     def handle_error(self, request, client_address):
         # A client hanging up mid-request (browser navigation, ngrok retrying
-        # a dropped connection) is routine: do not flood stderr with tracebacks.
+        # a dropped connection) or timing out on a half-open socket is routine:
+        # do not flood stderr with tracebacks.
         exc = sys.exc_info()[1]
-        if isinstance(exc, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)):
+        if isinstance(exc, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError)):
             return
         if isinstance(exc, OSError) and getattr(exc, "winerror", None) in (10053, 10054):
             return
