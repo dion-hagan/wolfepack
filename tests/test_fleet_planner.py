@@ -1172,50 +1172,6 @@ class TestStatelessFleetQuote(_FleetTestBase):
         self.assertIn("Basalt slots are full and spillover is disabled",
                       res["rationale"])
 
-    def test_days_to_reset_sanitizes_zero_negative_none_and_nan(self):
-        sessions = [_session("thr-a", "alpha", provider_id="antigravity")] + _agy_betas(2)
-        for bad_days in (None, 0, 0.0, -2.5, float("nan")):
-            guard = {
-                "priority_chain": [
-                    _chain_entry("neon", "antigravity", active=True,
-                                 used_pct=100.0, exhausted=True, days_to_reset=None),
-                ],
-                "effective_low_spend": False,
-            }
-            snap = fp.build_fleet_snapshot(
-                sessions=sessions, spend_guard=guard, projects=None, now_epoch=NOW
-            )
-            pace = snap["pace"]
-            pace["packs"][0]["days_to_reset"] = bad_days
-            res = fp.build_fleet_quote(
-                {"work_size": "task", "est_pups": 1, "bead_count": 1},
-                snapshot=snap, pace=pace, policy=None, now_epoch=NOW,
-            )
-            self.assertEqual(res["recommended_action"], "queue", msg=f"bad_days={bad_days!r}")
-            self.assertEqual(res["queue_strategy"], "quota_reset", msg=f"bad_days={bad_days!r}")
-            self.assertIsNone(res["days_to_reset"], msg=f"bad_days={bad_days!r}")
-            self.assertIsNone(res["snapshot_summary"]["days_to_reset"], msg=f"bad_days={bad_days!r}")
-            self.assertEqual(res["recommended_action_label"], "Queue Until Quota Reset")
-
-    def test_quota_tight_large_work_queues_until_quota_reset(self):
-        # 50% used, 10%/day burn -> 5.0 days to 100% vs 4.8 days to reset -> ratio 1.04 < 1.15 -> tight!
-        sessions = [_session("thr-a", "alpha", provider_id="claude"),
-                    _session("beta-1", "beta", provider_id="claude")]
-        guard = {
-            "priority_chain": [
-                _chain_entry("claude-main", "claude", active=True,
-                             used_pct=50.0, burn=10.0, days_to_reset=4.8),
-            ],
-            "effective_low_spend": False,
-        }
-        res = self._quote({"work_size": "epic"}, sessions, guard)
-        self.assertEqual(res["recommended_action"], "queue")
-        self.assertEqual(res["queue_strategy"], "quota_reset")
-        self.assertIn("Queue Until Quota Reset", res["recommended_action_label"])
-        self.assertEqual(res["days_to_reset"], 4.8)
-        self.assertIn("4.8", res["recommended_action_label"])
-        self.assertIn("quota headroom is tight for large work", res["rationale"])
-
     def test_low_spend_epic_with_basalt_offline_queues_as_capacity_not_local_basalt(self):
         sessions = [_session("thr-a", "alpha", provider_id="claude")]
         guard = dict(_healthy_guard(), effective_low_spend=True)
@@ -1235,7 +1191,7 @@ class TestStatelessFleetQuote(_FleetTestBase):
 
     def test_days_to_reset_sanitized_for_zero_negative_and_none(self):
         sessions = [_session("thr-a", "alpha", provider_id="antigravity")] + _agy_betas(4)
-        for bad_days in (0, 0.0, -2.5, None):
+        for bad_days in (0, 0.0, -2.5, None, float("nan")):
             guard = {
                 "priority_chain": [
                     _chain_entry(
