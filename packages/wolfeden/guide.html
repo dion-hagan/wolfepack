@@ -2098,7 +2098,7 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
           <span class="tag tag-emerald">Zero Surprise Bills</span>
         </div>
         <h1>Usage, Spend Guard &amp; Fleet Planner</h1>
-        <p class="sec-summary">Measure real throughput (<span class="term" tabindex="0" data-term="tps">TPS</span>, <span class="term" tabindex="0" data-term="cache-hit">Cache Hit %</span>), forecast quota <span class="term" tabindex="0" data-term="runway">Runway</span>, protect local GPUs from <span class="term" tabindex="0" data-term="kv-thrash-risk">KV Thrash</span>, and spill overflow cleanly to OpenRouter.</p>
+        <p class="sec-summary">Measure real throughput (<span class="term" tabindex="0" data-term="tps">TPS</span>, <span class="term" tabindex="0" data-term="cache-hit">Cache Hit %</span>), forecast quota <span class="term" tabindex="0" data-term="runway">Runway</span>, protect local GPUs from <span class="term" tabindex="0" data-term="kv-thrash-risk">KV Thrash</span>, spill overflow cleanly to OpenRouter, and swap the whole card between <span class="term" tabindex="0" data-term="engine-mode-presets">Quality (Basalt)</span> and <span class="term" tabindex="0" data-term="engine-mode-presets">Performance (vLLM)</span> without dropping a running Pup.</p>
       </div>
 
       <div class="feat-block">
@@ -2110,8 +2110,8 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
             <p>You spawn 8 local Pups at once, Slot 2 thrashes <span class="term" tabindex="0" data-term="kv-cache">KV Cache</span> until every worker crawls, or cloud spend spikes unnoticed overnight.</p>
           </div>
           <div class="compare-card after">
-            <span class="compare-label">After (Slot Cap + Spillover + Spend Guard)</span>
-            <p>Local <span class="term" tabindex="0" data-term="slot-cap">Slot Cap</span> stops at 4 Pups, extra tasks spill to <code>qwen4 &rarr; deepseek &rarr; glm</code> (~$0.03/task), and <span class="term" tabindex="0" data-term="low-spend-mode-quota-guard">Low-Spend Mode</span> protects remaining quota.</p>
+            <span class="compare-label">After (Engine Presets + Slot Cap + Spillover + Spend Guard)</span>
+            <p>The <span class="term" tabindex="0" data-term="engine-mode-presets">Engine Mode Preset</span> picks the shape that fits the shift &mdash; <strong>Quality (Basalt)</strong> at 256k context inside a 4-Pup <span class="term" tabindex="0" data-term="slot-cap">Slot Cap</span>, or <strong>Performance (vLLM)</strong> at 64k with 5&ndash;6 concurrent Pups &mdash; extra tasks spill to <code>helium &rarr; qwen4 &rarr; deepseek &rarr; glm</code> (~$0.03/task), and <span class="term" tabindex="0" data-term="low-spend-mode-quota-guard">Low-Spend Mode</span> protects remaining quota.</p>
           </div>
         </div>
       </div>
@@ -2152,6 +2152,8 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
           <div class="diagram-caption">Cap local <span class="term" tabindex="0" data-term="basalt-vllm">Basalt</span> at 4 parallel slots to avoid <span class="term" tabindex="0" data-term="kv-thrash-risk">KV Thrash</span>; let excess tasks burst cleanly onto your OpenRouter <span class="term" tabindex="0" data-term="spillover">Spillover</span> chain.</div>
         </div>
 
+        <p><strong>One card, two <span class="term" tabindex="0" data-term="engine-mode-presets">Engine Mode Presets</span>.</strong> <em>Quality (Basalt)</em> (<code>local-basalt</code> on <code>:8085</code>) holds a <strong>256k</strong> context window with NVFP4 <code>qwen4-35b-a3b</code>, a recommended <strong>2B+1R</strong> profile inside the <strong>4-slot</strong> safe cap, and active-plan spillover. <em>Performance (vLLM)</em> (<code>local-vllm</code> on <code>:8100</code>, Docker container <code>packrun-vllm</code>) trades context for throughput: <strong>64k</strong> context, continuous batching (<code>--max-num-seqs 8</code>) and <strong>5&ndash;6 concurrent Pups</strong>, guarded by the <span class="term" tabindex="0" data-term="64k-context-guardrail">64k Context Guardrail</span> <strong>48k</strong> safety net. Because both presets want the whole 32 GB card, the Cockpit <span class="term" tabindex="0" data-term="graceful-engine-swap-swap-hold">Graceful Engine Swap</span> holds VRAM exclusively, <em>drains</em> live Pups (<code>Draining &rarr; &hellip;</code>), verifies free VRAM, starts the target engine and probes <code>:8100/v1/models</code> (<code>Swapping &rarr; &hellip;</code>) before the badge flips to <code>performance</code> &mdash; rolling back automatically if it never comes up.</p>
+
         <figure class="shot-fig">
           <div class="shot-bar"><span class="shot-dot"></span><span class="shot-dot"></span><span class="shot-dot"></span><span>WolfeDen &middot; Usage &amp; Fleet Analytics</span></div>
           <img src="/assets/guide-usage.png" alt="WolfeDen Usage tab showing Cloud API savings, quota offload, and Prompt Cache hit rate" loading="lazy">
@@ -2165,12 +2167,16 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
           <table class="param-table">
             <thead><tr><th>Parameter</th><th>Where in UI / Key</th><th>Default</th><th>Options / Range</th><th>What It Controls</th></tr></thead>
             <tbody>
+              <tr><td>Local GPU Engine Preset</td><td>Cockpit &amp; Usage toggle &middot; <code>POST /api/fleet/engine-mode</code></td><td><code>Quality (Basalt)</code></td><td><code>quality | performance</code></td><td>Which engine owns the 32 GB card: Basalt (256k ctx, 4-slot cap, 2B+1R recommended) or vLLM (64k ctx, 5&ndash;6 Pups). Mutually exclusive &mdash; a swap drains live Pups and holds VRAM first.</td></tr>
               <tr><td>Safe Local Pup Cap</td><td><code>SAFE_BASALT_PUP_CAP</code></td><td><code>4</code></td><td><code>1&ndash;4</code> safe</td><td>Hard cap protecting 32 GB GPU VRAM from Slot 2 KV thrash.</td></tr>
               <tr><td>Unsafe Override Cap</td><td><code>MAX_UNSAFE_BASALT_PUP_CAP</code></td><td><code>12</code></td><td>Requires <code>allow_unsafe_basalt_cap</code></td><td>Allows experimental bursts &gt;4 slots with explicit warning opt-in.</td></tr>
-              <tr><td>Builder / Reviewer Split</td><td>Fleet Policy</td><td><code>2 / 2</code></td><td>Combined &le; 4</td><td>Eliminates GPU/KV contention between code writers and reviewers.</td></tr>
-              <tr><td>Spillover Chain</td><td><code>DEFAULT_SPILLOVER_CHAIN</code></td><td><code>qwen4 &rarr; deepseek &rarr; glm</code></td><td>OpenRouter slugs</td><td>Order of low-cost cloud APIs catching overflow above Slot Cap.</td></tr>
+              <tr><td>Builder / Reviewer Split</td><td>Fleet Policy</td><td><code>2 / 2</code></td><td>Combined &le; 4</td><td>Eliminates GPU/KV contention between code writers and reviewers. The Quality preset recommends <code>2B+1R</code>; Performance (vLLM) runs <code>5B+2R</code> inside <code>--max-num-seqs 8</code>.</td></tr>
+              <tr><td>64k Context Guardrail</td><td><code>howl</code> pre-flight on <code>local-vllm</code></td><td><code>48k</code> tokens</td><td><code>context_guardrail_tokens</code></td><td>Estimates prompt + file context before launch and during the run; an oversized brief spills down the chain (or advises Quality) instead of hitting vLLM's 64k ceiling.</td></tr>
+              <tr><td>Spillover Chain</td><td><code>DEFAULT_SPILLOVER_CHAIN</code></td><td><code>helium &rarr; qwen4 &rarr; deepseek &rarr; glm</code></td><td>Plan credits, then OpenRouter slugs</td><td>Order of low-cost routes catching overflow above Slot Cap. Helium rides $0 Antigravity Plan credits and is skipped once plan utilisation passes <code>95%</code>.</td></tr>
               <tr><td>Fleet Quote Actions</td><td>Pass 2 &middot; <code>/api/fleet/quote</code></td><td><code>Dispatch Now</code></td><td><code>Dispatch Now | Queue Until Quota Reset | Local-Basalt Queue</code></td><td>Live telemetry-backed dispatch guidance using <code>days_to_reset</code> and 2B/2R Basalt capacity (no synthetic off-peak discount).</td></tr>
               <tr><td>Low-Spend Mode</td><td>Settings &rarr; <code>low_spend_mode</code></td><td>Auto + manual</td><td><code>on | off | auto</code></td><td>Parks Betas and keeps only Alpha + cheap/local Pups near limit.</td></tr>
+              <tr><td>Auto-switch to vLLM in Low-Spend</td><td>Settings &rarr; <code>low_spend_auto_vllm</code></td><td><code>ON</code></td><td><code>boolean</code></td><td><span class="term" tabindex="0" data-term="low-spend-auto-vllm-coupling">Low-Spend Auto-vLLM Coupling</span>: drains Quality (Basalt) and swaps to Performance (vLLM) when Low-Spend engages, restoring the prior mode when it turns off. Falls back to Basalt with a visible notice if Docker is offline.</td></tr>
+              <tr><td>Den Lead Autonomous Engine Switch</td><td>Settings &rarr; <code>allow_den_lead_engine_switch</code></td><td><code>OFF</code></td><td><code>boolean</code></td><td>With it off, Den Lead receives <code>403 human_approval_required</code> and must emit an allowlisted action-card for <code>POST /api/fleet/engine-mode</code>. With it on, Den Lead may swap directly at Tier-2.</td></tr>
               <tr><td>Over-Leverage Alert</td><td><code>overloadBurnRateInput</code></td><td><code>$8/hr</code></td><td>USD/hr threshold</td><td>Fires <span class="term" tabindex="0" data-term="over-leverage-guard">Over-Leverage Guard</span> warning if hourly spend spikes.</td></tr>
               <tr><td>Failover Trigger</td><td><code>failover_threshold</code></td><td><code>95%</code></td><td><code>70&ndash;99%</code></td><td>Quota % at which active pack auto-shifts to next priority pack.</td></tr>
             </tbody>
@@ -2180,7 +2186,8 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
 
       <div class="callout start-rec">
         <span class="callout-title">4. Where to Start (Our Recommendation)</span>
-        <p>Keep <code>SAFE_BASALT_PUP_CAP = 4</code> (2 Builders + 2 Reviewers), leave <code>allow_unsafe_basalt_cap</code> <strong>off</strong>, enable the <code>qwen4 &rarr; deepseek &rarr; glm</code> spillover chain, and set <code>overloadBurnRateInput</code> to match your real sprint budget (e.g., <code>$8/hr</code>).</p>
+        <p>Keep <code>SAFE_BASALT_PUP_CAP = 4</code> (2 Builders + 2 Reviewers), leave <code>allow_unsafe_basalt_cap</code> <strong>off</strong>, enable the <code>helium &rarr; qwen4 &rarr; deepseek &rarr; glm</code> spillover chain, and set <code>overloadBurnRateInput</code> to match your real sprint budget (e.g., <code>$8/hr</code>).</p>
+        <p>Then match the preset to the shift. Stay on <strong>Quality (Basalt)</strong> for deep sessions that need 100k+ tokens of context, and flip the Cockpit toggle to <strong>Performance (vLLM)</strong> when you want 5&ndash;6 concurrent Pups clearing a backlog at <code>$0</code>. Leave <code>low_spend_auto_vllm</code> <strong>ON</strong> so Low-Spend Mode makes that call for you, and keep <code>allow_den_lead_engine_switch</code> <strong>OFF</strong> until you consciously want to delegate engine swaps.</p>
       </div>
 
       <div class="callout field-note">
@@ -2189,6 +2196,7 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
           <li><strong>4 local Pups beat 8 every time on RTX 5090.</strong> Above 4 concurrent slots, KV thrash slows <em>every</em> worker simultaneously&mdash;spilling #5+ to OpenRouter costs pennies and finishes far sooner.</li>
           <li><strong>Check Runway on the active pack, not parked standbys.</strong> A stale OAuth snapshot on a parked provider can look alarming even while your active pack has days of safe pace left.</li>
           <li><strong>Trust the live quote action pill.</strong> Pass 2 quotes emit <em>Dispatch Now</em>, <em>Queue Until Quota Reset</em> (citing live <code>days_to_reset</code>), or <em>Local-Basalt Queue</em> from real burn and 2B/2R slot telemetry&mdash;never a synthetic off-peak discount.</li>
+          <li><strong>Preset the engine to the shift, not to the model.</strong> Quality (Basalt) wins whenever a task needs deep 256k context; Performance (vLLM) wins on a Low-Spend backlog where 5&ndash;6 short-context Pups clear more verified work per hour at <code>$0</code>. Let the <span class="term" tabindex="0" data-term="low-spend-auto-vllm-coupling">auto-vLLM coupling</span> absorb quota pressure and keep the Cockpit toggle for deliberate switches &mdash; and trim any brief over the <span class="term" tabindex="0" data-term="64k-context-guardrail">48k guardrail</span> before sending it to vLLM.</li>
         </ul>
       </div>
     </section>

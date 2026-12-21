@@ -820,6 +820,19 @@ function v(method, path, body) {
   assert.strictEqual(fleet.label, "Apply Fleet Policy", "fleet/apply label");
   const dryRun = v("POST", "/api/fleet/apply", { dry_run: true });
   assert.strictEqual(dryRun.ok, true, "dry_run also satisfies the fleet gate");
+  // POST /api/fleet/engine-mode (wp-vvg.3): allowed for switching local GPU engine presets.
+  [
+    { mode: "performance" },
+    { mode: "quality" },
+    { mode: "performance", dry_run: true },
+  ].forEach(function (body) {
+    const em = v("POST", "/api/fleet/engine-mode", body);
+    assert.strictEqual(em.ok, true, "engine-mode should be allowed for " + JSON.stringify(body) + ": " + JSON.stringify(em));
+    assert.strictEqual(em.label, "Switch Local GPU Engine", "engine-mode label");
+    assert.strictEqual(em.method, "POST", "engine-mode normalized method");
+    assert.strictEqual(em.path, "/api/fleet/engine-mode", "engine-mode path");
+    assert.deepStrictEqual(em.body, body, "engine-mode body forwarded");
+  });
   const norm = v("  post  ", "  /api/janitor/run  ", { dry_run: true });
   assert.strictEqual(norm.ok, true, "padded input normalizes");
   assert.strictEqual(norm.method, "POST", "method is trimmed and uppercased");
@@ -881,6 +894,12 @@ function v(method, path, body) {
     ["DELETE", "/api/beads/wp-1", "Blocked un-allowlisted API action: DELETE /api/beads/wp-1"],
     ["POST", "/api/fleet/quote", "Blocked un-allowlisted API action: POST /api/fleet/quote"],
     ["PATCH", "/api/beads/wp-1/close", "Blocked un-allowlisted API action: PATCH /api/beads/wp-1/close"],
+    // Engine-mode method, query and traversal variants (wp-vvg.3).
+    ["GET", "/api/fleet/engine-mode", "Blocked un-allowlisted API action: GET /api/fleet/engine-mode"],
+    ["PATCH", "/api/fleet/engine-mode", "Blocked un-allowlisted API action: PATCH /api/fleet/engine-mode"],
+    ["DELETE", "/api/fleet/engine-mode", "Blocked un-allowlisted API action: DELETE /api/fleet/engine-mode"],
+    ["POST", "/api/fleet/engine-mode?foo=1", "Blocked invalid characters in api_action.path"],
+    ["POST", "/api/fleet/engine-mode/../policy", "Blocked path traversal in api_action.path"],
   ];
   REJECTED_CASES.forEach(function (c) {
     const res = v(c[0], c[1]);
@@ -1620,6 +1639,7 @@ class TestActionCardStaticInvariants(unittest.TestCase):
             "/api/projects/<id>/bridge/dispatch",
             "/api/projects/<id>/failover",
             "/api/fleet/apply",
+            "/api/fleet/engine-mode",
         ):
             self.assertIn(needle, self.skill, f"SKILL.md missing {needle!r}")
 

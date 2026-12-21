@@ -16111,6 +16111,343 @@ body.light .fleet-audit-row .fleet-policy-v { color: #8a4a0e; }
 }
 /* End Fleet Capacity Phase 2 UI (wp-4yc.3) */
 
+/* Local GPU Engine Preset Toggle (wp-vvg.3) */
+.engine-preset-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 12px;
+  margin-bottom: 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+}
+.engine-preset-bar.is-compact {
+  padding: 7px 11px;
+  margin-top: -2px;
+  margin-bottom: 10px;
+}
+.engine-preset-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.engine-preset-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.engine-preset-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.engine-preset-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+}
+.engine-preset-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.25;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.engine-preset-btn:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--surface-2);
+}
+.engine-preset-btn:focus-visible {
+  outline: 2px solid var(--claude);
+  outline-offset: 2px;
+}
+.engine-preset-btn.is-active.is-quality {
+  color: #f6cfa2;
+  background: rgba(232, 156, 82, 0.20);
+  border-color: rgba(232, 156, 82, 0.52);
+}
+.engine-preset-btn.is-active.is-performance {
+  color: #b8ecc9;
+  background: rgba(107, 196, 140, 0.20);
+  border-color: rgba(107, 196, 140, 0.52);
+}
+.engine-preset-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.58;
+}
+.engine-preset-btn.is-active:disabled {
+  opacity: 0.85;
+}
+.engine-preset-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.engine-transition-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.3;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  white-space: nowrap;
+}
+.engine-transition-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+.engine-transition-badge.tone-quality {
+  color: #f6cfa2;
+  background: rgba(232, 156, 82, 0.14);
+  border-color: rgba(232, 156, 82, 0.45);
+}
+.engine-transition-badge.tone-performance {
+  color: #b8ecc9;
+  background: rgba(107, 196, 140, 0.14);
+  border-color: rgba(107, 196, 140, 0.45);
+}
+.engine-transition-badge.tone-transition {
+  color: #f9dda0;
+  background: rgba(232, 184, 92, 0.16);
+  border-color: rgba(232, 184, 92, 0.50);
+}
+.engine-transition-badge.tone-transition .engine-transition-dot {
+  animation: engineTransitionPulse 1.15s ease-in-out infinite;
+}
+.engine-transition-badge.tone-warn {
+  color: #f9dda0;
+  background: rgba(232, 184, 92, 0.15);
+  border-color: rgba(232, 184, 92, 0.48);
+}
+.engine-transition-badge.tone-danger {
+  color: #f9b4b1;
+  background: rgba(228, 116, 112, 0.16);
+  border-color: rgba(228, 116, 112, 0.50);
+}
+.engine-transition-badge.tone-muted {
+  color: #c9bfb3;
+  background: var(--surface-2);
+  border-color: var(--border);
+}
+@keyframes engineTransitionPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.35; transform: scale(0.78); }
+}
+.engine-preset-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+.engine-preset-meta-sep {
+  color: var(--dim);
+}
+.engine-preset-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 5px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+.engine-preset-notice.is-warn {
+  color: #f9dda0;
+  background: rgba(232, 184, 92, 0.12);
+  border-color: rgba(232, 184, 92, 0.40);
+}
+.engine-preset-notice.is-error {
+  color: #f9b4b1;
+  background: rgba(228, 116, 112, 0.13);
+  border-color: rgba(228, 116, 112, 0.44);
+}
+.engine-preset-notice.is-info {
+  color: #d6cbbd;
+  background: var(--surface-2);
+  border-color: var(--border-strong);
+}
+.engine-release-hold-btn {
+  appearance: none;
+  border: 1px solid rgba(228, 116, 112, 0.55);
+  background: rgba(228, 116, 112, 0.15);
+  color: #f9b4b1;
+  border-radius: 7px;
+  padding: 3px 9px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.engine-release-hold-btn:hover:not(:disabled) {
+  background: rgba(228, 116, 112, 0.25);
+}
+.engine-release-hold-btn:focus-visible {
+  outline: 2px solid var(--danger);
+  outline-offset: 2px;
+}
+.engine-release-hold-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+/* Light-theme WCAG AA parity */
+:root[data-theme="light"] .engine-preset-bar,
+body.theme-light .engine-preset-bar,
+body.light .engine-preset-bar {
+  background: #fdfaf3;
+  border-color: #d6c8b4;
+  color: #241b15;
+}
+:root[data-theme="light"] .engine-preset-label,
+body.theme-light .engine-preset-label,
+body.light .engine-preset-label {
+  color: #57493a;
+}
+:root[data-theme="light"] .engine-preset-seg,
+body.theme-light .engine-preset-seg,
+body.light .engine-preset-seg {
+  background: #efe6d6;
+  border-color: #bca88e;
+}
+:root[data-theme="light"] .engine-preset-btn,
+body.theme-light .engine-preset-btn,
+body.light .engine-preset-btn {
+  color: #4e3f32;
+}
+:root[data-theme="light"] .engine-preset-btn:hover:not(:disabled),
+body.theme-light .engine-preset-btn:hover:not(:disabled),
+body.light .engine-preset-btn:hover:not(:disabled) {
+  color: #241b15;
+  background: #e5dac7;
+}
+:root[data-theme="light"] .engine-preset-btn.is-active.is-quality,
+body.theme-light .engine-preset-btn.is-active.is-quality,
+body.light .engine-preset-btn.is-active.is-quality {
+  color: #6f3404;
+  background: rgba(154, 75, 11, 0.16);
+  border-color: rgba(154, 75, 11, 0.52);
+}
+:root[data-theme="light"] .engine-preset-btn.is-active.is-performance,
+body.theme-light .engine-preset-btn.is-active.is-performance,
+body.light .engine-preset-btn.is-active.is-performance {
+  color: #0f4c2b;
+  background: rgba(22, 101, 58, 0.15);
+  border-color: rgba(22, 101, 58, 0.48);
+}
+:root[data-theme="light"] .engine-transition-badge.tone-quality,
+body.theme-light .engine-transition-badge.tone-quality,
+body.light .engine-transition-badge.tone-quality {
+  color: #6f3404;
+  background: rgba(154, 75, 11, 0.12);
+  border-color: rgba(154, 75, 11, 0.42);
+}
+:root[data-theme="light"] .engine-transition-badge.tone-performance,
+body.theme-light .engine-transition-badge.tone-performance,
+body.light .engine-transition-badge.tone-performance {
+  color: #0f4c2b;
+  background: rgba(22, 101, 58, 0.12);
+  border-color: rgba(22, 101, 58, 0.40);
+}
+:root[data-theme="light"] .engine-transition-badge.tone-transition,
+body.theme-light .engine-transition-badge.tone-transition,
+body.light .engine-transition-badge.tone-transition,
+:root[data-theme="light"] .engine-transition-badge.tone-warn,
+body.theme-light .engine-transition-badge.tone-warn,
+body.light .engine-transition-badge.tone-warn {
+  color: #664104;
+  background: rgba(133, 86, 6, 0.12);
+  border-color: rgba(133, 86, 6, 0.42);
+}
+:root[data-theme="light"] .engine-transition-badge.tone-danger,
+body.theme-light .engine-transition-badge.tone-danger,
+body.light .engine-transition-badge.tone-danger {
+  color: #831d19;
+  background: rgba(173, 45, 40, 0.11);
+  border-color: rgba(173, 45, 40, 0.42);
+}
+:root[data-theme="light"] .engine-transition-badge.tone-muted,
+body.theme-light .engine-transition-badge.tone-muted,
+body.light .engine-transition-badge.tone-muted {
+  color: #4e3f32;
+  background: #efe6d6;
+  border-color: #c9b8a1;
+}
+:root[data-theme="light"] .engine-preset-meta,
+body.theme-light .engine-preset-meta,
+body.light .engine-preset-meta {
+  color: #57493a;
+}
+:root[data-theme="light"] .engine-preset-notice.is-warn,
+body.theme-light .engine-preset-notice.is-warn,
+body.light .engine-preset-notice.is-warn {
+  color: #664104;
+  background: rgba(133, 86, 6, 0.10);
+  border-color: rgba(133, 86, 6, 0.36);
+}
+:root[data-theme="light"] .engine-preset-notice.is-error,
+body.theme-light .engine-preset-notice.is-error,
+body.light .engine-preset-notice.is-error {
+  color: #831d19;
+  background: rgba(173, 45, 40, 0.10);
+  border-color: rgba(173, 45, 40, 0.38);
+}
+:root[data-theme="light"] .engine-preset-notice.is-info,
+body.theme-light .engine-preset-notice.is-info,
+body.light .engine-preset-notice.is-info {
+  color: #4a3b2e;
+  background: #efe6d6;
+  border-color: #c9b8a1;
+}
+:root[data-theme="light"] .engine-release-hold-btn,
+body.theme-light .engine-release-hold-btn,
+body.light .engine-release-hold-btn {
+  color: #831d19;
+  background: rgba(173, 45, 40, 0.10);
+  border-color: rgba(173, 45, 40, 0.45);
+}
+:root[data-theme="light"] .engine-release-hold-btn:hover:not(:disabled),
+body.theme-light .engine-release-hold-btn:hover:not(:disabled),
+body.light .engine-release-hold-btn:hover:not(:disabled) {
+  background: rgba(173, 45, 40, 0.18);
+}
+/* End Local GPU Engine Preset Toggle (wp-vvg.3) */
+
 /* --- UX Slim Chrome & Sidebar Tonal Polish (wp-m74) --- */
 :root {
   /* 3-zone warm tonal stepping (dark mode) */
@@ -19934,6 +20271,8 @@ body.light .tr-kpi-pill {
         <button class="fleet-whatif-btn" id="beadsFleetWhatIfBtn" type="button" data-open-fleet-whatif="beads">What-If Playground</button>
       </div>
 
+      <div class="engine-preset-bar is-compact" id="cockpitEngineBar" data-engine-preset-mount="cockpit" aria-label="Local GPU Engine Preset"></div>
+
       <div class="beads-init-bar" id="beadsInitiativeBar" data-collapsed="false">
         <div class="beads-init-header" id="beadsInitHeader">
           <button
@@ -20262,6 +20601,7 @@ body.light .tr-kpi-pill {
               <button class="fleet-whatif-btn" id="usageFleetWhatIfBtn" type="button" data-open-fleet-whatif="usage">Simulate / What-If</button>
             </div>
           </div>
+          <div class="engine-preset-bar" id="usageFleetEngineBar" data-engine-preset-mount="usage" aria-label="Local GPU Engine Preset"></div>
           <div class="fleet-usage-body" id="usageFleetBody">
             <div class="fleet-empty-state">Loading live GPU concurrency &amp; Epic pacing&hellip;</div>
           </div>
@@ -20845,6 +21185,20 @@ body.light .tr-kpi-pill {
               <span id="lowSpendAutoLabel">Auto-enable Low-Spend Mode when the active pack and all failover packs reach 100%</span>
             </label>
             <span class="mono" style="color:var(--dim)">Alerts at 95%</span>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap" data-setting-row="low-spend-auto-vllm" data-keywords="low spend auto vllm performance local gpu preset engine switch">
+            <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--text)">
+              <input type="checkbox" id="lowSpendAutoVllmToggle" style="accent-color:var(--ok);cursor:pointer" checked>
+              <span id="lowSpendAutoVllmLabel">Auto-switch to vLLM in Low-Spend Mode</span>
+            </label>
+            <span class="mono" style="color:var(--dim)">64k &middot; 5&ndash;6 Pups (default ON)</span>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap" data-setting-row="allow-den-lead-engine-switch" data-keywords="den lead autonomous engine switch basalt vllm tier 2 fleet policy">
+            <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--text)">
+              <input type="checkbox" id="allowDenLeadEngineSwitchToggle" style="accent-color:var(--warn);cursor:pointer">
+              <span id="allowDenLeadEngineSwitchLabel">Allow Den Lead Autonomous Engine Switching</span>
+            </label>
+            <span class="mono" style="color:var(--dim)">Tier-2 opt-in (default OFF)</span>
           </div>
           <div style="display:grid;grid-template-columns:1fr 1fr auto;gap:8px;align-items:end" data-setting-row="spend-fallback-caps" data-keywords="offline fallback 24h 7d cap daily weekly limit usd claude">
             <div class="field">
@@ -23756,6 +24110,8 @@ body.light .tr-kpi-pill {
     lowSpendToggle: document.getElementById("lowSpendToggle"),
     lowSpendToggleLabel: document.getElementById("lowSpendToggleLabel"),
     lowSpendAutoToggle: document.getElementById("lowSpendAutoToggle"),
+    lowSpendAutoVllmToggle: document.getElementById("lowSpendAutoVllmToggle"),
+    allowDenLeadEngineSwitchToggle: document.getElementById("allowDenLeadEngineSwitchToggle"),
     dailyLimitInput: document.getElementById("dailyLimitInput"),
     weeklyLimitInput: document.getElementById("weeklyLimitInput"),
     saveSpendLimitsBtn: document.getElementById("saveSpendLimitsBtn"),
@@ -26824,6 +27180,7 @@ body.light .tr-kpi-pill {
     { method: "POST", pattern: /^\/api\/projects\/[A-Za-z0-9._-]{1,128}\/bridge\/dispatch$/, label: "Dispatch Bridge" },
     { method: "POST", pattern: /^\/api\/projects\/[A-Za-z0-9._-]{1,128}\/failover$/, label: "Project Failover" },
     { method: "POST", pattern: /^\/api\/fleet\/apply$/, label: "Apply Fleet Policy", requireHumanConfirmFlag: true },
+    { method: "POST", pattern: /^\/api\/fleet\/engine-mode$/, label: "Switch Local GPU Engine" },
   ];
 
   // Last built card per key, so actions never depend on re-parsing attributes.
@@ -34109,6 +34466,7 @@ body.light .tr-kpi-pill {
     } else if (isTasks) {
       fetchTasks();
       if (window._onTasksViewOpened) window._onTasksViewOpened();
+      if (window._loadEngineModeStatus) window._loadEngineModeStatus({ probe: true });
     } else if (isProjects) {
       fetchProjects();
     } else if (isSchedules) {
@@ -34121,6 +34479,7 @@ body.light .tr-kpi-pill {
     } else if (isUsage) {
       fetchConfig();
       fetchUsage();
+      if (window._loadEngineModeStatus) window._loadEngineModeStatus({ probe: true });
     } else if (isSettings) {
       syncSettingsView();
       updateSettingsNavScrollSpy();
@@ -34129,6 +34488,7 @@ body.light .tr-kpi-pill {
       loadPermissionsPanel();
       if (window._renderDenLeadSettings) window._renderDenLeadSettings(true);
       if (window._fetchCcrStatus) window._fetchCcrStatus();
+      if (window._loadFleetEnginePolicyToggle) window._loadFleetEnginePolicyToggle();
       if (window._fetchAdvisorHardware) window._fetchAdvisorHardware();
     } else if (state.activeCouncilId) {
       pollActiveCouncil();
@@ -41937,6 +42297,10 @@ body.light .tr-kpi-pill {
     const maintOn = Boolean(lowOn && sg.maintenance_mode);
     if (el.lowSpendToggle) el.lowSpendToggle.checked = lowOn;
     if (el.lowSpendAutoToggle && sg.auto_switch != null) el.lowSpendAutoToggle.checked = Boolean(sg.auto_switch);
+    if (el.lowSpendAutoVllmToggle) {
+      const vllmVal = sg.low_spend_auto_vllm;
+      el.lowSpendAutoVllmToggle.checked = (vllmVal !== undefined && vllmVal !== null) ? Boolean(vllmVal) : true;
+    }
     if (el.dailyLimitInput && document.activeElement !== el.dailyLimitInput) el.dailyLimitInput.value = String(dLim);
     if (el.weeklyLimitInput && document.activeElement !== el.weeklyLimitInput) el.weeklyLimitInput.value = String(wLim);
     if (el.antigravityWeeklyLimitInput && document.activeElement !== el.antigravityWeeklyLimitInput) {
@@ -42273,6 +42637,10 @@ body.light .tr-kpi-pill {
       el.mirrorAntigravityDesktopToggle.checked = Boolean(state.mirrorAntigravityDesktop);
     }
     if (state.councils.length) maybeAutoArchiveCouncils(state.councils);
+    if (el.lowSpendAutoVllmToggle) {
+      const cfgVllm = data.low_spend_auto_vllm;
+      el.lowSpendAutoVllmToggle.checked = (cfgVllm !== undefined && cfgVllm !== null) ? Boolean(cfgVllm) : true;
+    }
     if (el.warmSessionsToggle && data.warm_sessions_enabled != null) {
       el.warmSessionsToggle.checked = Boolean(data.warm_sessions_enabled);
     }
@@ -52348,6 +52716,44 @@ body.light .tr-kpi-pill {
       postSpendConfig({ low_spend_auto_switch: el.lowSpendAutoToggle.checked });
     });
   }
+  if (el.lowSpendAutoVllmToggle) {
+    el.lowSpendAutoVllmToggle.addEventListener("change", function () {
+      postSpendConfig({ low_spend_auto_vllm: el.lowSpendAutoVllmToggle.checked });
+    });
+  }
+  if (el.allowDenLeadEngineSwitchToggle) {
+    el.allowDenLeadEngineSwitchToggle.addEventListener("change", async function () {
+      const checked = Boolean(el.allowDenLeadEngineSwitchToggle.checked);
+      el.allowDenLeadEngineSwitchToggle.disabled = true;
+      try {
+        const res = await fetch("/api/fleet/policy", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ allow_den_lead_engine_switch: checked }),
+        });
+        let data = null;
+        try { data = await res.json(); } catch (_) { data = null; }
+        if (!res.ok) {
+          el.allowDenLeadEngineSwitchToggle.checked = !checked;
+          const errMsg = (data && (data.error || data.message))
+            ? String(data.error || data.message)
+            : ("Could not update fleet policy (HTTP " + res.status + ")");
+          if (typeof uxShowToast === "function") uxShowToast(errMsg, { kind: "warn" });
+          return;
+        }
+        if (data && data.policy && typeof data.policy.allow_den_lead_engine_switch === "boolean") {
+          el.allowDenLeadEngineSwitchToggle.checked = data.policy.allow_den_lead_engine_switch;
+        }
+        if (window._loadEngineModeStatus) window._loadEngineModeStatus({ probe: false });
+      } catch (err) {
+        el.allowDenLeadEngineSwitchToggle.checked = !checked;
+        const msg = (err && err.message) ? String(err.message) : "Network error updating fleet policy";
+        if (typeof uxShowToast === "function") uxShowToast(msg, { kind: "warn" });
+      } finally {
+        el.allowDenLeadEngineSwitchToggle.disabled = false;
+      }
+    });
+  }
   if (el.maintenanceModeToggle) {
     el.maintenanceModeToggle.addEventListener("change", function () {
       postSpendConfig({ maintenance_mode: el.maintenanceModeToggle.checked });
@@ -53961,6 +54367,12 @@ body.light .tr-kpi-pill {
       if (window._beadsSavedViews && typeof window._beadsSavedViews.handleSseUpdate === "function") {
         window._beadsSavedViews.handleSseUpdate();
       }
+    });
+    src.addEventListener("fleet_engine_mode_changed", function (ev) {
+      try {
+        const data = JSON.parse(ev.data || "{}");
+        if (window._onEngineModeSseEvent) window._onEngineModeSseEvent(data);
+      } catch (_) {}
     });
     src.addEventListener("reply_stage", function (ev) {
       try {
@@ -62712,6 +63124,526 @@ body.light .tr-kpi-pill {
     if (reasonInput) fleetWhatIfCtrl.setApplyReason(reasonInput.value);
   });
   // --- End Browser wiring for Fleet Capacity Phase 2 UI (wp-4yc.3) ---
+
+  // --- Local GPU Engine Preset Toggle helpers (wp-vvg.3) ---
+  // DOM-free pure helpers, renderer, and controller (safe for Node extraction with only esc()).
+  const ENGINE_MODE_STATES = [
+    "quality",
+    "performance",
+    "draining_to_performance",
+    "swapping_to_performance",
+    "draining_to_quality",
+    "swapping_to_quality",
+  ];
+  const ENGINE_MODE_TRANSITION_STATES = new Set([
+    "draining_to_performance",
+    "swapping_to_performance",
+    "draining_to_quality",
+    "swapping_to_quality",
+  ]);
+  const ENGINE_MODE_POLL_INTERVAL_MS = 1500;
+
+  function isEngineModeTransitionState(stateName) {
+    return ENGINE_MODE_TRANSITION_STATES.has(String(stateName || "").trim().toLowerCase());
+  }
+
+  function _engineModeLabel(mode) {
+    return String(mode || "").toLowerCase() === "performance"
+      ? "Performance (vLLM)"
+      : "Quality (Basalt)";
+  }
+
+  function _engineModeFormatGib(val) {
+    const n = Number(val);
+    if (!Number.isFinite(n) || n < 0) return "";
+    return n.toFixed(1);
+  }
+
+  function buildEngineModeViewModel(status, uiState) {
+    const st = (status && typeof status === "object") ? status : null;
+    const ui = (uiState && typeof uiState === "object") ? uiState : {};
+    const modeRaw = st ? String(st.mode || "").trim().toLowerCase() : "quality";
+    const mode = modeRaw === "performance" ? "performance" : "quality";
+    const stateRaw = st ? String(st.state || mode).trim().toLowerCase() : mode;
+    const state = ENGINE_MODE_STATES.indexOf(stateRaw) >= 0 ? stateRaw : mode;
+    const inTransition = Boolean((st && st.in_transition === true) || isEngineModeTransitionState(state));
+    let targetMode = "";
+    if (st && (st.target_mode === "performance" || st.target_mode === "quality")) {
+      targetMode = st.target_mode;
+    } else if (state.endsWith("_to_performance")) {
+      targetMode = "performance";
+    } else if (state.endsWith("_to_quality")) {
+      targetMode = "quality";
+    }
+    const demoMode = Boolean(st && st.demo_mode === true);
+    const submitting = Boolean(ui.submitting);
+    const busy = Boolean(inTransition || submitting);
+    const inFlightPups = st ? Math.max(0, Math.round(Number(st.in_flight_local_pups || 0) || 0)) : 0;
+    const swapHoldActive = Boolean(st && st.swap_hold_active === true);
+    const live = (st && st.live_health && typeof st.live_health === "object") ? st.live_health : null;
+    const activeOffline = Boolean(
+      st && !inTransition && live && (
+        (mode === "quality" && live.basalt_online === false) ||
+        (mode === "performance" && live.vllm_online === false)
+      )
+    );
+
+    let badgeTone = mode === "performance" ? "performance" : "quality";
+    let badgeText = mode === "performance"
+      ? "Performance · vLLM (:8100)"
+      : "Quality · Basalt (:8085)";
+
+    if (!st) {
+      if (ui.error) {
+        badgeTone = "danger";
+        badgeText = "Engine status unavailable";
+      } else {
+        badgeTone = "muted";
+        badgeText = "Checking local GPU engine…";
+      }
+    } else if (inTransition) {
+      badgeTone = "transition";
+      const destLabel = targetMode === "performance" ? "Performance (vLLM)" : "Quality (Basalt)";
+      if (state.startsWith("draining_")) {
+        badgeText = inFlightPups > 0
+          ? ("Draining → " + destLabel + "… (" + inFlightPups + " Pup" + (inFlightPups === 1 ? "" : "s") + ")")
+          : ("Draining → " + destLabel + "…");
+      } else {
+        badgeText = "Swapping → " + destLabel + "…";
+      }
+    } else if (submitting) {
+      badgeTone = "transition";
+      const pendingLabel = ui.pendingMode === "performance" ? "Performance (vLLM)" : "Quality (Basalt)";
+      badgeText = "Starting switch → " + pendingLabel + "…";
+    } else if (activeOffline) {
+      badgeTone = "warn";
+      badgeText = mode === "performance" ? "vLLM offline (:8100)" : "Basalt offline (:8085)";
+    } else if (swapHoldActive) {
+      badgeTone = "danger";
+      badgeText = "Swap hold active";
+    }
+
+    const slotsSummary = mode === "performance"
+      ? "64k ctx · 5–6 Pups (48k guard)"
+      : "256k ctx · 2B+1R (safe ≤4)";
+
+    let vramText = "";
+    const freeGib = st ? _engineModeFormatGib(st.vram_free_gib) : "";
+    const totalGib = st ? _engineModeFormatGib(st.vram_total_gib) : "";
+    if (freeGib && totalGib) {
+      vramText = freeGib + " / " + totalGib + " GiB VRAM";
+    } else if (freeGib) {
+      vramText = freeGib + " GiB VRAM free";
+    }
+
+    let noticeText = "";
+    let noticeKind = "info";
+    if (ui.error) {
+      noticeText = String(ui.error);
+      noticeKind = "error";
+    } else if (st && st.last_error) {
+      noticeText = String(st.last_error);
+      if (st.rolled_back === true) {
+        noticeText += st.rollback_succeeded === false ? " · Rollback failed" : " · Rolled back";
+      }
+      noticeKind = st.last_error_code === "hold_released_by_human" ? "info" : "error";
+    } else if (st && st.low_spend_notice) {
+      noticeText = String(st.low_spend_notice);
+      noticeKind = "warn";
+    }
+
+    const canReleaseHold = Boolean(swapHoldActive && !inTransition && !demoMode);
+    const controlsDisabled = Boolean(busy || demoMode);
+
+    return {
+      hasStatus: Boolean(st),
+      mode: mode,
+      state: state,
+      inTransition: inTransition,
+      targetMode: targetMode,
+      busy: busy,
+      submitting: submitting,
+      demoMode: demoMode,
+      inFlightPups: inFlightPups,
+      swapHoldActive: swapHoldActive,
+      activeOffline: activeOffline,
+      badgeTone: badgeTone,
+      badgeText: badgeText,
+      slotsSummary: slotsSummary,
+      vramText: vramText,
+      noticeText: noticeText,
+      noticeKind: noticeKind,
+      canReleaseHold: canReleaseHold,
+      qualityDisabled: controlsDisabled,
+      performanceDisabled: controlsDisabled,
+    };
+  }
+
+  function renderEnginePresetBarHtml(status, uiState, opts) {
+    const vm = buildEngineModeViewModel(status, uiState);
+    const compact = Boolean(opts && opts.compact);
+    const qualityActive = vm.mode === "quality";
+    const perfActive = vm.mode === "performance";
+    const metaParts = [esc(vm.slotsSummary)];
+    if (vm.vramText) metaParts.push(esc(vm.vramText));
+    if (vm.inTransition && vm.inFlightPups > 0) {
+      metaParts.push(esc(vm.inFlightPups + " in-flight Pup" + (vm.inFlightPups === 1 ? "" : "s")));
+    }
+    if (vm.demoMode) metaParts.push("Read-only demo");
+
+    const noticeHtml = vm.noticeText
+      ? '<div class="engine-preset-notice is-' + esc(vm.noticeKind) + '" data-engine-preset-notice="1">' +
+          '<span>' + esc(vm.noticeText) + '</span>' +
+          (vm.canReleaseHold
+            ? '<button type="button" class="engine-release-hold-btn" data-engine-release-hold="1"' +
+                (vm.submitting ? ' disabled' : '') + '>Release Stuck Hold</button>'
+            : '') +
+        '</div>'
+      : (vm.canReleaseHold
+        ? '<div class="engine-preset-notice is-warn" data-engine-preset-notice="1">' +
+            '<span>A local GPU swap hold is currently blocking new Pup leases.</span>' +
+            '<button type="button" class="engine-release-hold-btn" data-engine-release-hold="1"' +
+              (vm.submitting ? ' disabled' : '') + '>Release Stuck Hold</button>' +
+          '</div>'
+        : '');
+
+    return (
+      '<div class="engine-preset-row">' +
+        '<div class="engine-preset-left">' +
+          (compact ? '<span class="engine-preset-label">GPU Preset</span>' : '<span class="engine-preset-label">Local GPU Engine</span>') +
+          '<div class="engine-preset-seg" role="group" aria-label="Local GPU engine preset">' +
+            '<button type="button" class="engine-preset-btn is-quality' + (qualityActive ? ' is-active' : '') + '"' +
+              ' data-engine-preset-btn="quality"' +
+              ' aria-pressed="' + (qualityActive ? 'true' : 'false') + '"' +
+              (vm.qualityDisabled ? ' disabled' : '') +
+              ' title="Basalt NVFP4 on :8085 (256k context, 2B+1R)">Quality (Basalt)</button>' +
+            '<button type="button" class="engine-preset-btn is-performance' + (perfActive ? ' is-active' : '') + '"' +
+              ' data-engine-preset-btn="performance"' +
+              ' aria-pressed="' + (perfActive ? 'true' : 'false') + '"' +
+              (vm.performanceDisabled ? ' disabled' : '') +
+              ' title="vLLM on :8100 (64k context, 5–6 concurrent Pups)">Performance (vLLM)</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="engine-preset-right">' +
+          '<span class="engine-transition-badge tone-' + esc(vm.badgeTone) + '" data-engine-transition-badge="1" role="status" aria-live="polite">' +
+            '<span class="engine-transition-dot" aria-hidden="true"></span>' +
+            '<span>' + esc(vm.badgeText) + '</span>' +
+          '</span>' +
+          '<span class="engine-preset-meta">' + metaParts.join('<span class="engine-preset-meta-sep" aria-hidden="true">&middot;</span>') + '</span>' +
+        '</div>' +
+      '</div>' +
+      noticeHtml
+    );
+  }
+
+  function createEngineModeController(deps) {
+    const d = deps && typeof deps === "object" ? deps : {};
+    const fetchImpl = d.fetchImpl;
+    const setTimeoutImpl = d.setTimeoutImpl || setTimeout;
+    const clearTimeoutImpl = d.clearTimeoutImpl || clearTimeout;
+    const pollMs = Math.max(200, Number(d.pollMs || ENGINE_MODE_POLL_INTERVAL_MS) || ENGINE_MODE_POLL_INTERVAL_MS);
+    const onStateChange = typeof d.onStateChange === "function" ? d.onStateChange : function () {};
+    const onSteadyTransition = typeof d.onSteadyTransition === "function" ? d.onSteadyTransition : function () {};
+
+    let status = null;
+    let loading = false;
+    let submitting = false;
+    let pendingMode = "";
+    let error = "";
+    let pollTimer = null;
+    let destroyed = false;
+    let wasInTransition = false;
+
+    function snapshot() {
+      return {
+        status: status,
+        loading: loading,
+        submitting: submitting,
+        pendingMode: pendingMode,
+        error: error,
+      };
+    }
+
+    function notify() {
+      if (destroyed) return;
+      onStateChange(snapshot());
+    }
+
+    function stopPolling() {
+      if (pollTimer !== null) {
+        clearTimeoutImpl(pollTimer);
+        pollTimer = null;
+      }
+    }
+
+    function schedulePollIfNeeded() {
+      if (destroyed) return;
+      const inTrans = Boolean(status && (status.in_transition === true || isEngineModeTransitionState(status.state)));
+      if (!inTrans) {
+        stopPolling();
+        return;
+      }
+      if (pollTimer !== null) return;
+      pollTimer = setTimeoutImpl(function () {
+        pollTimer = null;
+        if (destroyed) return;
+        loadStatus({ probe: true });
+      }, pollMs);
+    }
+
+    function applyStatusPayload(nextStatus, fromSse) {
+      if (!nextStatus || typeof nextStatus !== "object") return;
+      const prevInTrans = wasInTransition;
+      const merged = fromSse && status ? Object.assign({}, status, nextStatus) : nextStatus;
+      const nextState = String(merged.state || merged.mode || "quality").trim().toLowerCase();
+      const nextInTrans = Boolean(merged.in_transition === true || isEngineModeTransitionState(nextState));
+      merged.state = nextState;
+      merged.in_transition = nextInTrans;
+      if (merged.mode !== "performance" && merged.mode !== "quality") {
+        merged.mode = nextState === "performance" ? "performance" : (status && status.mode ? status.mode : "quality");
+      }
+      status = merged;
+      wasInTransition = nextInTrans;
+      if (fromSse && prevInTrans && !nextInTrans) {
+        submitting = false;
+        pendingMode = "";
+        onSteadyTransition(merged);
+      } else if (!fromSse && prevInTrans && !nextInTrans) {
+        onSteadyTransition(merged);
+      }
+      schedulePollIfNeeded();
+      notify();
+    }
+
+    async function loadStatus(opts) {
+      if (destroyed || typeof fetchImpl !== "function") return null;
+      const probe = !(opts && opts.probe === false);
+      loading = true;
+      notify();
+      try {
+        const res = await fetchImpl("/api/fleet/engine-mode?probe=" + (probe ? "1" : "0"), {
+          method: "GET",
+          cache: "no-store",
+        });
+        let data = null;
+        try { data = await res.json(); } catch (_) { data = null; }
+        if (!res.ok) {
+          error = (data && (data.error || data.message))
+            ? String(data.error || data.message)
+            : ("Could not read engine status (HTTP " + res.status + ")");
+          return null;
+        }
+        error = "";
+        applyStatusPayload(data, false);
+        return data;
+      } catch (err) {
+        error = (err && err.message) ? String(err.message) : "Network error loading engine status";
+        return null;
+      } finally {
+        loading = false;
+        notify();
+      }
+    }
+
+    async function requestModeSwitch(targetMode) {
+      if (destroyed || typeof fetchImpl !== "function") return null;
+      const target = String(targetMode || "").trim().toLowerCase();
+      if (target !== "quality" && target !== "performance") return null;
+      const curInTrans = Boolean(status && (status.in_transition === true || isEngineModeTransitionState(status.state)));
+      if (submitting || curInTrans) return null;
+      if (status && status.demo_mode === true) return null;
+      const vm = buildEngineModeViewModel(status, snapshot());
+      if (status && vm.mode === target && !vm.activeOffline) return null;
+
+      submitting = true;
+      pendingMode = target;
+      error = "";
+      notify();
+      try {
+        const res = await fetchImpl("/api/fleet/engine-mode", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            mode: target,
+            wait: false,
+            reason: "cockpit_ui_toggle",
+          }),
+        });
+        let data = null;
+        try { data = await res.json(); } catch (_) { data = null; }
+        if (!res.ok) {
+          error = (data && (data.error || data.message))
+            ? String(data.error || data.message)
+            : ("Engine switch failed (HTTP " + res.status + ")");
+          return null;
+        }
+        error = "";
+        if (data && typeof data === "object") {
+          const nextInTrans = Boolean(
+            data.accepted === true ||
+            data.in_transition === true ||
+            isEngineModeTransitionState(data.state)
+          );
+          const merged = Object.assign({}, status || {}, data, {
+            in_transition: nextInTrans,
+          });
+          applyStatusPayload(merged, false);
+        }
+        return data;
+      } catch (err) {
+        error = (err && err.message) ? String(err.message) : "Network error switching engine";
+        return null;
+      } finally {
+        submitting = false;
+        pendingMode = "";
+        notify();
+      }
+    }
+
+    async function releaseHold() {
+      if (destroyed || typeof fetchImpl !== "function" || submitting) return null;
+      submitting = true;
+      error = "";
+      notify();
+      try {
+        const res = await fetchImpl("/api/fleet/engine-mode", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "release_hold",
+            reason: "cockpit_ui_release",
+          }),
+        });
+        let data = null;
+        try { data = await res.json(); } catch (_) { data = null; }
+        if (!res.ok) {
+          error = (data && (data.error || data.message))
+            ? String(data.error || data.message)
+            : ("Could not release swap hold (HTTP " + res.status + ")");
+          return null;
+        }
+        error = "";
+        if (data && typeof data === "object") {
+          applyStatusPayload(Object.assign({}, status || {}, data, { in_transition: false }), false);
+        }
+        return data;
+      } catch (err) {
+        error = (err && err.message) ? String(err.message) : "Network error releasing swap hold";
+        return null;
+      } finally {
+        submitting = false;
+        notify();
+      }
+    }
+
+    function applySseEvent(evData) {
+      if (destroyed || !evData || typeof evData !== "object") return;
+      const evState = String(evData.state || "").trim().toLowerCase();
+      const evInTrans = isEngineModeTransitionState(evState);
+      const patch = Object.assign({}, evData, {
+        state: evState || (status ? status.state : "quality"),
+        in_transition: evInTrans,
+      });
+      if (!evInTrans && evData.last_error == null) {
+        patch.target_mode = null;
+      }
+      applyStatusPayload(patch, true);
+      if (!evInTrans) {
+        loadStatus({ probe: true });
+      }
+    }
+
+    function destroy() {
+      destroyed = true;
+      stopPolling();
+    }
+
+    return {
+      getState: snapshot,
+      loadStatus: loadStatus,
+      requestModeSwitch: requestModeSwitch,
+      releaseHold: releaseHold,
+      applySseEvent: applySseEvent,
+      destroy: destroy,
+    };
+  }
+  // --- End Local GPU Engine Preset Toggle helpers (wp-vvg.3) ---
+
+  // --- Browser wiring for Local GPU Engine Preset Toggle (wp-vvg.3) ---
+  window._wolfedenEngineModeUiHelpers = {
+    ENGINE_MODE_STATES: ENGINE_MODE_STATES,
+    isEngineModeTransitionState: isEngineModeTransitionState,
+    buildEngineModeViewModel: buildEngineModeViewModel,
+    renderEnginePresetBarHtml: renderEnginePresetBarHtml,
+    createEngineModeController: createEngineModeController,
+  };
+
+  function renderEnginePresetMounts(ctrlState) {
+    const st = ctrlState ? ctrlState.status : null;
+    const ui = ctrlState || {};
+    const cockpitEl = document.getElementById("cockpitEngineBar");
+    if (cockpitEl) {
+      cockpitEl.innerHTML = renderEnginePresetBarHtml(st, ui, { compact: true });
+    }
+    const usageEl = document.getElementById("usageFleetEngineBar");
+    if (usageEl) {
+      usageEl.innerHTML = renderEnginePresetBarHtml(st, ui, { compact: false });
+    }
+  }
+
+  const engineModeCtrl = createEngineModeController({
+    fetchImpl: function (url, init) { return window.fetch(url, init); },
+    pollMs: ENGINE_MODE_POLL_INTERVAL_MS,
+    onStateChange: renderEnginePresetMounts,
+    onSteadyTransition: function () {
+      fetchBeadsFleetStrip();
+      fetchUsageFleetPanel();
+    },
+  });
+
+  async function loadFleetEnginePolicyToggle() {
+    if (!el.allowDenLeadEngineSwitchToggle) return null;
+    try {
+      const res = await fetch("/api/fleet/policy", { cache: "no-store" });
+      if (!res.ok) return null;
+      const data = await res.json();
+      const pol = (data && data.policy && typeof data.policy === "object") ? data.policy : {};
+      el.allowDenLeadEngineSwitchToggle.checked = Boolean(pol.allow_den_lead_engine_switch);
+      return pol;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  window._loadEngineModeStatus = function (opts) {
+    return engineModeCtrl.loadStatus(opts || { probe: true });
+  };
+  window._onEngineModeSseEvent = function (data) {
+    return engineModeCtrl.applySseEvent(data);
+  };
+  window._loadFleetEnginePolicyToggle = loadFleetEnginePolicyToggle;
+
+  document.addEventListener("click", function (ev) {
+    const target = ev.target;
+    if (!target || typeof target.closest !== "function") return;
+    const presetBtn = target.closest("[data-engine-preset-btn]");
+    if (presetBtn) {
+      const mode = presetBtn.getAttribute("data-engine-preset-btn");
+      if (mode) engineModeCtrl.requestModeSwitch(mode);
+      return;
+    }
+    const relBtn = target.closest("[data-engine-release-hold]");
+    if (relBtn) {
+      engineModeCtrl.releaseHold();
+    }
+  });
+
+  renderEnginePresetMounts(engineModeCtrl.getState());
+  setTimeout(function () {
+    engineModeCtrl.loadStatus({ probe: false });
+    loadFleetEnginePolicyToggle();
+  }, 260);
+  // --- End Browser wiring for Local GPU Engine Preset Toggle (wp-vvg.3) ---
 
   wireCockpitAndBeads();
 

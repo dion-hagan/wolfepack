@@ -25,7 +25,12 @@
 ### "Why did my local RTX 5090 Pups suddenly crawl to a halt?"
 - **Quick fix:** Check how many local Basalt Pups are running simultaneously and drop your **Local Pup Cap** back to **4** in **Usage → Fleet Policy / What-If Playground**. Let overflow tasks spill to OpenRouter (`qwen4` / `deepseek` / `glm`).
 - **Why this happens:** **Slot 2 KV Thrash** (see [Glossary: KV Thrash Risk](glossary.md#kv-thrash-risk-slot-2-kv-thrash--basalt_kv_thrash)). More than 4 concurrent Pups on a 32 GB GPU fight over the same KV-cache VRAM pool, evicting each other's context and forcing constant prompt re-reads across *all* workers.
-- **How to avoid it next time:** Keep `allow_unsafe_basalt_cap` **off** and configure a low-cost OpenRouter spillover chain (`qwen4 → deepseek → glm`, ~$0.03/task) for bursts above 4 parallel workers.
+- **How to avoid it next time:** Keep `allow_unsafe_basalt_cap` **off** and configure a low-cost OpenRouter spillover chain (`qwen4 → deepseek → glm`, ~$0.03/task) for bursts above 4 parallel workers. If you need more than 4 concurrent local Pups at all, switch engine presets instead (next question).
+
+### "When should I switch between Quality (Basalt) and Performance (vLLM), and why did a big task skip vLLM?"
+- **Quick fix:** Use the segmented **Quality (Basalt) | Performance (vLLM)** toggle in the **Tasks & Beads Cockpit** (or **Usage / Fleet Panel**). Stay on **Quality** for deep-context work; switch to **Performance** when you want raw concurrency.
+- **Why this happens:** One 32 GB card, two mutually exclusive presets. **Quality (Basalt)** (`local-basalt`, `:8085`) gives you **256k** context at a **4-slot** safe cap with **2B+1R** recommended. **Performance (vLLM)** (`local-vllm`, `:8100`, container `packrun-vllm`) trades context for throughput: **64k** context, continuous batching (`--max-num-seqs 8`) and **5–6 concurrent Pups**. A task whose prompt + file context is estimated over the **48k context guardrail** is deliberately routed away from vLLM — it spills down `helium → qwen4 → deepseek → glm` (or advises switching back to Quality) instead of crashing into the 64k ceiling mid-run.
+- **How to avoid it next time:** Let the swap be graceful. The toggle **drains** active local Pups (`Draining → …`) before stopping Basalt, verifies ≥ 26 GiB free VRAM, starts vLLM and probes `:8100/v1/models` (`Swapping → …`), then **auto-rolls back** if the target engine fails to come up. For genuinely oversized briefs, narrow the file scope or switch back to Quality (256k) rather than nudging a task up to `47k`.
 
 ### "Why does a long chat thread start getting slow or forgetful?"
 - **Quick fix:** Click **Compact & Handoff to Fresh Thread** (or let **Auto-Rotate** trigger) once context crosses **50–60%**, or use `/clear` when reassigning an idle Beta to a new task.
@@ -42,6 +47,11 @@
   2. Open **Settings → 6. Quota & Low-Spend**: toggle **Low-Spend Mode** off if it stayed latched after switching packs, and adjust **Burn Alert ($/hr)** or Over-Leverage thresholds to match your actual sprint budget.
 - **Why this happens:** Two common causes: (a) **Low-Spend Mode** can remain latched after an earlier pack hit its limit even after you switch to a fresh pack with plenty of runway; (b) a standby provider (like a parked Claude subscription) may display an older OAuth snapshot until it resets.
 - **How to avoid it next time:** Keep **Auto-enable Low-Spend Mode** set to trigger only when *both* the active pack and failover packs hit their limit, and review your **Runway** (`days to 100%` vs `days to reset`) on the Usage tab before changing thresholds.
+
+### "Why did Low-Spend Mode stay on Basalt (with a Docker notice) instead of switching to vLLM?"
+- **Quick fix:** Nothing is broken — Low-Spend Mode still engaged. Start **Docker Desktop** (or bring the `packrun-vllm` container up) and re-run the swap; until then your `$0` backlog runs on Quality (Basalt) exactly as before.
+- **Why this happens:** **Auto-switch to vLLM in Low-Spend Mode** (`low_spend_auto_vllm`) is **ON** by default, so engaging Low-Spend normally drains Quality (Basalt) and swaps to Performance (vLLM) to put 5–6 concurrent `$0` Pups on the backlog. The engine swap is skipped **gracefully** when Docker or `packrun-vllm` is offline, because blocking the throttle on a GPU restart would defeat the point of Low-Spend Mode. You get a visible notice instead of a stall.
+- **How to avoid it next time:** If you never want the automatic engine shift, turn **Auto-switch to vLLM in Low-Spend Mode** off in **Settings → 6. Quota & Low-Spend** (`low_spend_auto_vllm`). Setting Docker Desktop to start with Windows makes the coupling reliable.
 
 ### "Why did a paid API fallback warning pop up when I thought I was using plan credits?"
 - **Quick fix:** Open **Settings → 4. Routing & Fallback** and inspect **When Native CLI (Plan Credits) Unavailable**. Switch it to pause/failover to another subscription pack instead of falling back to pay-as-you-go API if you want strict `$0` overage.
@@ -71,6 +81,11 @@
 - **Quick fix:** Let the Den Lead route the request through that project's **Lead Alpha** via `#<project-slug>` **Bridge Inbox** (or **Direct Dispatch** if urgent).
 - **Why this happens:** **Project Sovereignty** prevents two bosses from giving conflicting orders to the same project's Betas and Pups. When a project has a live Lead Alpha Seat, the Den Lead steers through that Alpha rather than reaching around them.
 - **How to avoid it next time:** Always coordinate cross-project work through `#project` Bridge memos; reserve direct wakes for projects that currently have no live Lead Alpha.
+
+### "Why did Den Lead get `403 human_approval_required` when trying to switch between Basalt and vLLM?"
+- **Quick fix:** That is the intended default, not a bug. Den Lead should emit an allowlisted **action-card** targeting `POST /api/fleet/engine-mode`; you approve it in the banner and the swap runs under your authority.
+- **Why this happens:** Swapping the local GPU engine is a **Tier-3 Hard Wall**. It stops a running inference server, takes an exclusive `swap_hold` on the 32 GB card so both engines never load at once, drains live Pups, and can roll back. `allow_den_lead_engine_switch` in `/api/fleet/policy` defaults to **OFF**, so `/api/fleet/engine-mode` rejects every non-Human caller — Den Lead included.
+- **How to avoid it next time:** If you genuinely want the Den to change engine presets on its own, turn **Allow Den Lead Autonomous Engine Switching** ON in Settings (a Tier-3 CEO opt-in). With it ON, Den Lead may swap directly at Tier-2; with it OFF, the action-card path is the only route. Note that **Release Stuck Hold** recovery stays Human-only either way.
 
 ### "Why did a Pup stop early with a warm amber `Blocked` badge?"
 - **Quick fix:** Open the Pup's `STATUS: BLOCKED` summary, answer its 1–2 concrete questions, and resume it **in place** (`howl run --resume <session_id> --run-id <run_id>`)—or let its parent Beta handle it.

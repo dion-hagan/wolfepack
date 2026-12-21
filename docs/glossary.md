@@ -61,6 +61,13 @@
 ### Slot Cap (`Local Pup Cap`)
 - **Plain English:** The maximum number of concurrent local GPU requests (slots) WolfeDen will schedule onto Basalt before spilling extra work to cloud APIs.
 - **Where you see it:** Usage → Fleet Policy & What-If Playground (`SAFE_BASALT_PUP_CAP = 4`).
+- **Note:** The cap is per engine preset. Quality (Basalt) is safe at **4** concurrent slots; Performance (vLLM) raises it to **5–6** because continuous batching shares the KV pool differently.
+
+### 64k Context Guardrail (`vLLM 48k` Safety Net)
+- **Plain English:** A pre-flight token estimate that stops Performance (vLLM) Pups from crashing into the 64k context ceiling. `howl` estimates prompt + file context (plus a `4k` tool-loop overhead allowance) before launching on `local-vllm`, and monitors live context during the run; anything estimated over the **`48k` safety net** is routed away cleanly instead of dying mid-generation.
+- **Where you see it:** `howl run` pre-flight when the active engine is `local-vllm`, live context during a vLLM turn, and `meta.json` `spillover_reason: vllm_context_guardrail_64k`.
+- **What happens instead:** The oversized task spills down the active plan chain (`helium → qwen4 → deepseek → glm`), or the brief advises switching to Quality (Basalt), which holds **256k** context.
+- **Rule of thumb:** `48k` is a safety net, not a budget. Only Performance (vLLM) is capped at 64k; Quality (Basalt) runs 256k with no guardrail. Trim file scope or switch presets rather than nudging a brief up to `47k`.
 
 ---
 
@@ -178,6 +185,15 @@
 ### Low-Spend Mode & Quota Guard (`Spend Guard`)
 - **Plain English:** An automatic or manual throttle that parks Betas and routes only the Alpha gate + cheap/local Pups whenever cloud quotas are nearly exhausted, preventing surprise overage bills.
 - **Where you see it:** Top warning banner, Settings → `6. Quota & Low-Spend`.
+- **Engine coupling (default ON):** With `low_spend_auto_vllm` enabled, engaging Low-Spend Mode also shifts the local GPU from Quality (Basalt) to Performance (vLLM) so 5–6 `$0` Pups absorb the backlog while frontier Betas stay parked. Turning Low-Spend off restores the prior engine mode.
+- **Docker offline:** If Docker Desktop or the `packrun-vllm` container is unavailable, the swap is skipped gracefully — Low-Spend Mode still engages on Quality (Basalt) with a visible notice instead of blocking the throttle.
+
+### Low-Spend Auto-vLLM Coupling (`low_spend_auto_vllm`)
+- **Plain English:** The setting that ties Low-Spend Mode to the local GPU engine preset. When **ON** (the default), Low-Spend Mode drains Quality (Basalt) and swaps to Performance (vLLM) so the backlog moves onto 5–6 concurrent `$0` local Pups instead of burning plan quota; when Low-Spend turns off, the previous mode is restored.
+- **Where you see it:** Settings → `6. Quota & Low-Spend` (`low_spend_auto_vllm`, default **ON**), `GET`/`PATCH /api/config`, and the Low-Spend engage/disengage path in the server.
+- **Why it matters:** Parking Betas alone only stops the bleeding. Coupling the swap to Low-Spend means the work that *would* have gone to a paid API keeps running on owned silicon at `$0/token`.
+- **Fallback:** If Docker or `packrun-vllm` is offline, the engine stays on Quality (Basalt) and Low-Spend Mode still engages with a visible notice — the throttle never blocks on a GPU swap.
+- **Don't confuse with:** The manual Cockpit toggle. Auto-coupling reacts to quota pressure; the **Quality (Basalt) | Performance (vLLM)** switch in the Tasks & Beads Cockpit is a human choice you can make at any time.
 
 ### Over-Leverage Guard (`Burn-Rate Guard`)
 - **Plain English:** A safety warning that fires if too many parallel agents (WIP), bursts, dropped tasks, or hourly API spend exceed your configured thresholds (`Burn Alert $/hr`).
@@ -212,7 +228,21 @@
 - **Where you see it:** Memory tab → Cross-Session Transcript Recall, `/recall` skill.
 
 ### Basalt & vLLM (Local GPU Runners)
-- **Plain English:** Local OpenAI-compatible inference servers that run open-weight models like `qwen4-35b-a3b` directly on your PC's GPU for `$0/token` (Basalt is WolfePack's primary multi-slot local runner; vLLM is used for high-throughput serving/scouting).
+- **Plain English:** The two local OpenAI-compatible inference servers that run open-weight models like `qwen4-35b-a3b` directly on your PC's GPU for `$0/token`. **Basalt** (`local-basalt`, `:8085`) is WolfePack's default multi-slot runner tuned for very long context; **vLLM** (`local-vllm`, `:8100`, Docker container `packrun-vllm`) is the high-throughput runner using continuous batching (`--max-num-seqs 8`).
+- **Where you see it:** Settings → `9. CCR & Providers`, `howl run` local dispatch, and the Cockpit **Quality (Basalt) | Performance (vLLM)** engine toggle.
+- **Rule of thumb:** Only one runs at a time. Both want the whole 32 GB card, so WolfeDen swaps between them rather than loading both.
+
+### Engine Mode Presets (Quality Basalt / Performance vLLM)
+- **Plain English:** The two mutually exclusive local GPU configurations WolfeDen can put your card into. **Quality (Basalt)** is the default: **256k** context, NVFP4 `qwen4-35b-a3b`, recommended **2B+1R** (2 Builders + 1 Reviewer) inside a hard **4-slot** safe cap, with active-plan spillover (`helium → qwen4 → deepseek → glm`). **Performance (vLLM)** trades context for throughput: **64k** context with continuous batching, **5–6 concurrent Pups** (default 5B+2R inside `--max-num-seqs 8`), and a **48k** context safety net.
+- **Where you see it:** Tasks & Beads Cockpit and Usage / Fleet Panel as a segmented **Quality (Basalt) | Performance (vLLM)** toggle with a live transition badge, `GET`/`POST /api/fleet/engine-mode`, and `engine_swap.py` `ENGINE_PRESETS`.
+- **Why it matters:** One card, two completely different jobs. Deep-context refactor sessions want 256k and few slots; a Low-Spend backlog wants 5–6 short-context Pups grinding at `$0`.
+- **Don't confuse with:** Cloud model tiers. Both presets are `$0` local silicon — the preset changes *how* the GPU is used, not what you pay.
+
+### Graceful Engine Swap & Swap Hold (`/api/fleet/engine-mode`)
+- **Plain English:** The orchestrator that moves your GPU between the two presets without losing work or VRAM. It takes an exclusive **`swap_hold`** so both 32 GB engines never load at once, **drains** active local Pups (`draining_to_performance` / `draining_to_quality`), stops the current engine, verifies at least **26 GiB free VRAM** (28 GiB recommended), starts the target engine, and probes `:8100/v1/models` (or `:8085`) until ready — landing in `performance` or `quality`.
+- **Where you see it:** `GET`/`POST /api/fleet/engine-mode`, the Cockpit segmented toggle and its `Draining → …` / `Swapping → …` transition badge, `~/.wolfepack/engine-mode-state.json`, and the immutable Fleet audit log.
+- **Safety:** If the target engine fails to start, the swap **auto-rolls back** to the previous preset. A hold orphaned by a crash is cleared by the human-only **Release Stuck Hold** recovery (holds expire after `900s`).
+- **Who may switch:** The Human CEO by default. Den Lead gets `403 human_approval_required` unless `allow_den_lead_engine_switch` is turned ON in `/api/fleet/policy`, after which Den Lead may swap directly at Tier-2 or emit an allowlisted `action-card` targeting `POST /api/fleet/engine-mode`.
 
 ### CCR (Claude Code Router)
 - **Plain English:** A local API gateway managed by WolfeDen that lets Claude-compatible CLI runners talk seamlessly to OpenRouter, local Basalt/vLLM, or custom providers using isolated profiles without touching your primary Claude subscription.

@@ -540,6 +540,51 @@
       see_also: ["sidebar-preview", "turn-checkpoint"]
     },
     {
+      slug: "64k-context-guardrail",
+      term: "64k Context Guardrail",
+      aliases: ["vLLM 48k Safety Net"],
+      category: "Inference & GPU Metrics",
+      short_def: "A pre-launch and live context safety net in howl that checks whether a Pup task will stay safely inside Performance (vLLM)'s 64k context window (warning/escalating above ~48k tokens instead of crashing into the 64k ceiling).",
+      where_seen: "howl run routing telemetry, Pup status/warnings when Performance (vLLM) is active.",
+      see_also: ["engine-mode-presets", "context-window", "basalt-vllm"]
+    },
+    {
+      slug: "low-spend-auto-vllm-coupling",
+      term: "Low-Spend Auto-vLLM Coupling",
+      aliases: ["low_spend_auto_vllm"],
+      category: "Spend, Quotas & Safety",
+      short_def: "Automatic coupling (default ON) that switches the local GPU from Quality (Basalt) to Performance (vLLM, 5–6 concurrent Pups) when Low-Spend Mode engages and restores the prior preset when Low-Spend turns off—falling back gracefully to Basalt with a visible notice if Docker is offline.",
+      where_seen: "Settings -> 6. Quota & Low-Spend (Auto-switch to vLLM in Low-Spend Mode), GET/POST /api/config.",
+      see_also: ["low-spend-mode-quota-guard", "engine-mode-presets", "graceful-engine-swap-swap-hold"]
+    },
+    {
+      slug: "auto-decision-card-mode",
+      term: "Auto Decision-Card Mode",
+      aliases: ["Auto toggle", "auto_decide_cards"],
+      category: "Harness & Workflow Primitives",
+      short_def: "Optional message-bar toggle that lets unanswered action-card / decision-card prompts auto-select the recommended option after a countdown (default 10 minutes) while you are away.",
+      where_seen: "Chat message bar Auto toggle, GET/POST /api/config (auto_decide_cards, auto_decide_timeout_sec).",
+      see_also: ["absence-mode-cron-watchers", "tier-1-tier-2-tier-3-permissions"]
+    },
+    {
+      slug: "engine-mode-presets",
+      term: "Engine Mode Presets",
+      aliases: ["Quality Basalt", "Performance vLLM"],
+      category: "Harness & Workflow Primitives",
+      short_def: "Two mutually exclusive local RTX 5090 GPU presets: Quality (Basalt on :8085, 256k context, 2B+1R / safe <=4 slots) for deep context and Performance (vLLM on :8100, 64k context, continuous batching, 5–6 concurrent Pups / 5B+2R within --max-num-seqs 8) for high-throughput parallel batches.",
+      where_seen: "Tasks & Beads Cockpit, Usage / Fleet panel segmented toggle, GET/POST /api/fleet/engine-mode.",
+      see_also: ["basalt-vllm", "graceful-engine-swap-swap-hold", "64k-context-guardrail"]
+    },
+    {
+      slug: "graceful-engine-swap-swap-hold",
+      term: "Graceful Engine Swap & Swap Hold",
+      aliases: ["/api/fleet/engine-mode"],
+      category: "Harness & Workflow Primitives",
+      short_def: "The VRAM-safe state machine that drains in-flight local Pups, holds an exclusive swap_hold lock so Basalt and vLLM never double-load 32 GB VRAM, verifies free VRAM (>=26-28 GiB), starts and probes the target engine, and rolls back automatically on failure.",
+      where_seen: "Cockpit & Usage live transition badge (Draining / Swapping), POST /api/fleet/engine-mode (allowlisted for action-cards).",
+      see_also: ["engine-mode-presets", "low-spend-auto-vllm-coupling", "vram-oom"]
+    },
+    {
       slug: "turn-checkpoint",
       term: "Turn Checkpoint",
       aliases: ["/undo"],

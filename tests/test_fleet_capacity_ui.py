@@ -670,9 +670,10 @@ class TestFleetUiStaticAndSyntax(unittest.TestCase):
         self.assertIn('"/api/fleet/simulate"', html[h0:w1])
         self.assertIn('"/api/fleet/quote"', html[h0:w1])
         for url in ('"/api/fleet/simulate"', '"/api/fleet/quote"', '"/api/fleet/snapshot"', '"/api/fleet/policy"'):
-            # every fleet route is fetched with method GET or POST, never PATCH/PUT/DELETE
-            for m in re.finditer(re.escape(url), html):
-                ctx = html[max(0, m.start() - 200):m.end() + 200]
+            # Every fleet route inside the wp-4yc.3 What-If block is fetched with GET or POST, never PATCH/PUT/DELETE
+            # (Settings -> allow_den_lead_engine_switch uses PATCH /api/fleet/policy in the wp-vvg.3 block).
+            for m in re.finditer(re.escape(url), fleet_code):
+                ctx = fleet_code[max(0, m.start() - 200):m.end() + 200]
                 self.assertNotIn('"PATCH"', ctx)
                 self.assertNotIn('"PUT"', ctx)
                 self.assertNotIn('"DELETE"', ctx)
