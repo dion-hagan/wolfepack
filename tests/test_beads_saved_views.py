@@ -56,6 +56,7 @@ install_test_sandbox()
 
 import beads_store as _beads_store  # noqa: E402
 import fleet_planner as _fleet_planner  # noqa: E402
+import projects as _projects  # noqa: E402
 import saved_views as _saved_views  # noqa: E402
 import server as _server  # noqa: E402
 from tests.test_beads_timeline_ui import (  # noqa: E402
@@ -184,6 +185,7 @@ class _SavedViewsHermeticMixin(_HermeticE2EServerMixin):
         for key, value in (
             ("WOLFEPACK_BD_BIN", str(self.fake_bd_path)),
             ("FAKE_BD_DATA_FILE", str(self.fake_bd_data_path)),
+            ("WOLFEPACK_BEADS_SAVED_VIEWS_FILE", str(self.views_store_path)),
         ):
             old = os.environ.get(key)
 
@@ -233,11 +235,22 @@ class _SavedViewsHermeticMixin(_HermeticE2EServerMixin):
         _beads_store.clear_beads_read_cache()
         super().tearDown()
 
-    def _api(self, method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
+    def _api(
+        self,
+        method: str,
+        path: str,
+        body: dict | None = None,
+        *,
+        headers: dict[str, str] | None = None,
+    ) -> tuple[int, dict]:
         data = None if body is None else json.dumps(body).encode("utf-8")
-        headers = {"Content-Type": "application/json"} if data is not None else {}
+        req_headers: dict[str, str] = {}
+        if data is not None:
+            req_headers["Content-Type"] = "application/json"
+        if headers:
+            req_headers.update(headers)
         req = urllib.request.Request(
-            f"{self.base_url}{path}", data=data, headers=headers, method=method
+            f"{self.base_url}{path}", data=data, headers=req_headers, method=method
         )
         try:
             with urllib.request.urlopen(req, timeout=15) as resp:
@@ -254,6 +267,217 @@ class TestSavedViewsBackendAPI(_SavedViewsHermeticMixin, unittest.TestCase):
             is_under_live_home_state(_saved_views.DEFAULT_SAVED_VIEWS_PATH),
             "DEFAULT_SAVED_VIEWS_PATH must be redirected out of live ~/.wolfepack/",
         )
+        env_path = os.environ.get(_saved_views.ENV_SAVED_VIEWS_FILE, "")
+        self.assertTrue(env_path, f"{_saved_views.ENV_SAVED_VIEWS_FILE} must be set in test env")
+        self.assertFalse(
+            is_under_live_home_state(env_path),
+            f"{_saved_views.ENV_SAVED_VIEWS_FILE} must be redirected out of live ~/.wolfepack/",
+        )
+
+    def test_caller_fencing_pup_den_lead_and_project_scope(self):
+        den_lead_path = self.root / ".wolfepack" / "den-lead.json"
+        self.assertFalse(is_under_live_home_state(den_lead_path))
+        self._patch(_projects, "DEN_LEAD_PATH", den_lead_path)
+        _projects.update_den_lead(
+            {"alpha_handle": "sara", "thread_id": "harness:den-lead"},
+            den_lead_path=den_lead_path,
+        )
+
+        def _auth(
+            thread_id: str,
+            *,
+            project_id: str | None,
+            tier: str,
+            alpha_handle: str | None = None,
+        ) -> dict[str, str]:
+            tok = _server._issue_thread_token(
+                thread_id, project_id=project_id, tier=tier, alpha_handle=alpha_handle
+            )
+            return {"Authorization": f"Bearer {tok}"}
+
+        pup_hdrs = _auth("harness:pup-a", project_id="proj-a", tier="pup")
+        den_hdrs = _auth(
+            "harness:den-lead", project_id=None, tier="den_lead", alpha_handle="sara"
+        )
+        alpha_a_hdrs = _auth("harness:alpha-a", project_id="proj-a", tier="alpha")
+        orphan_hdrs = _auth("harness:alpha-orphan", project_id="", tier="alpha")
+
+        # Seed as human: proj-a, proj-b, and global views
+        st, created_a = self._api(
+            "POST",
+            "/api/beads/views",
+            {"name": "Proj A View", "scope": "project", "project_id": "proj-a"},
+        )
+        self.assertEqual(st, 201, created_a)
+        v_a_id = created_a["view"]["id"]
+
+        st, created_b = self._api(
+            "POST",
+            "/api/beads/views",
+            {"name": "Proj B View", "scope": "project", "project_id": "proj-b"},
+        )
+        self.assertEqual(st, 201, created_b)
+        v_b_id = created_b["view"]["id"]
+
+        st, created_g = self._api(
+            "POST",
+            "/api/beads/views",
+            {"name": "Global View", "scope": "global"},
+        )
+        self.assertEqual(st, 201, created_g)
+        v_g_id = created_g["view"]["id"]
+
+        # Pup: read-only inside own project (+ global), fenced elsewhere
+        st, body = self._api(
+            "POST",
+            "/api/beads/views",
+            {"name": "Pup Try", "scope": "project", "project_id": "proj-a"},
+            headers=pup_hdrs,
+        )
+        self.assertEqual(st, 403, body)
+        self.assertEqual(body.get("code"), "pup_forbidden")
+
+        st, body = self._api(
+            "PATCH", f"/api/beads/views/{v_a_id}", {"name": "Pup Patch"}, headers=pup_hdrs
+        )
+        self.assertEqual(st, 403, body)
+        self.assertEqual(body.get("code"), "pup_forbidden")
+
+        st, body = self._api("DELETE", f"/api/beads/views/{v_a_id}", headers=pup_hdrs)
+        self.assertEqual(st, 403, body)
+        self.assertEqual(body.get("code"), "pup_forbidden")
+
+        st, body = self._api("GET", "/api/beads/views?project_id=proj-a", headers=pup_hdrs)
+        self.assertEqual(st, 200, body)
+        pup_ids = {v["id"] for v in body["views"]}
+        self.assertEqual(pup_ids, {v_a_id, v_g_id})
+
+        st, body = self._api("GET", "/api/beads/views?project_id=proj-b", headers=pup_hdrs)
+        self.assertEqual(st, 403, body)
+        self.assertEqual(body.get("code"), "cross_project_denied")
+
+        st, body = self._api("GET", "/api/beads/views?include_all=1", headers=pup_hdrs)
+        self.assertEqual(st, 403, body)
+        self.assertEqual(body.get("code"), "cross_project_denied")
+
+        # Den Lead: read-all, zero mutations
+        st, body = self._api("GET", "/api/beads/views?include_all=1", headers=den_hdrs)
+        self.assertEqual(st, 200, body)
+        self.assertEqual({v["id"] for v in body["views"]}, {v_a_id, v_b_id, v_g_id})
+
+        st, body = self._api(
+            "POST",
+            "/api/beads/views",
+            {"name": "Den Try", "scope": "global"},
+            headers=den_hdrs,
+        )
+        self.assertEqual(st, 403, body)
+        self.assertEqual(body.get("code"), "den_lead_read_only")
+
+        st, body = self._api(
+            "PATCH", f"/api/beads/views/{v_a_id}", {"name": "Den Patch"}, headers=den_hdrs
+        )
+        self.assertEqual(st, 403, body)
+        self.assertEqual(body.get("code"), "den_lead_read_only")
+
+        st, body = self._api("DELETE", f"/api/beads/views/{v_a_id}", headers=den_hdrs)
+        self.assertEqual(st, 403, body)
+        self.assertEqual(body.get("code"), "den_lead_read_only")
+
+        # Project-A Alpha: denied on global and proj-b, allowed inside proj-a
+        st, body = self._api(
+            "POST",
+            "/api/beads/views",
+            {"name": "Alpha Global", "scope": "global"},
+            headers=alpha_a_hdrs,
+        )
+        self.assertEqual(st, 403, body)
+        self.assertEqual(body.get("code"), "cross_project_denied")
+
+        st, body = self._api(
+            "POST",
+            "/api/beads/views",
+            {"name": "Alpha Proj B", "scope": "project", "project_id": "proj-b"},
+            headers=alpha_a_hdrs,
+        )
+        self.assertEqual(st, 403, body)
+        self.assertEqual(body.get("code"), "cross_project_denied")
+
+        st, body = self._api(
+            "PATCH", f"/api/beads/views/{v_b_id}", {"name": "Cross Patch"}, headers=alpha_a_hdrs
+        )
+        self.assertEqual(st, 403, body)
+        self.assertEqual(body.get("code"), "cross_project_denied")
+
+        st, body = self._api(
+            "PATCH", f"/api/beads/views/{v_g_id}", {"name": "Global Patch"}, headers=alpha_a_hdrs
+        )
+        self.assertEqual(st, 403, body)
+        self.assertEqual(body.get("code"), "cross_project_denied")
+
+        st, body = self._api("DELETE", f"/api/beads/views/{v_b_id}", headers=alpha_a_hdrs)
+        self.assertEqual(st, 403, body)
+        self.assertEqual(body.get("code"), "cross_project_denied")
+
+        st, body = self._api("DELETE", f"/api/beads/views/{v_g_id}", headers=alpha_a_hdrs)
+        self.assertEqual(st, 403, body)
+        self.assertEqual(body.get("code"), "cross_project_denied")
+
+        st, body = self._api("GET", "/api/beads/views?project_id=proj-b", headers=alpha_a_hdrs)
+        self.assertEqual(st, 403, body)
+        self.assertEqual(body.get("code"), "cross_project_denied")
+
+        st, body = self._api("GET", "/api/beads/views?include_all=1", headers=alpha_a_hdrs)
+        self.assertEqual(st, 403, body)
+        self.assertEqual(body.get("code"), "cross_project_denied")
+
+        # Alpha-A creates, fails to re-scope, renames, and deletes its own proj-a view
+        st, body = self._api(
+            "POST",
+            "/api/beads/views",
+            {"name": "Alpha Own View"},
+            headers=alpha_a_hdrs,
+        )
+        self.assertEqual(st, 201, body)
+        own_id = body["view"]["id"]
+        self.assertEqual(body["view"]["scope"], "project")
+        self.assertEqual(body["view"]["project_id"], "proj-a")
+
+        st, body = self._api(
+            "PATCH", f"/api/beads/views/{own_id}", {"scope": "global"}, headers=alpha_a_hdrs
+        )
+        self.assertEqual(st, 403, body)
+        self.assertEqual(body.get("code"), "cross_project_denied")
+
+        st, body = self._api(
+            "PATCH", f"/api/beads/views/{own_id}", {"project_id": "proj-b"}, headers=alpha_a_hdrs
+        )
+        self.assertEqual(st, 403, body)
+        self.assertEqual(body.get("code"), "cross_project_denied")
+
+        st, body = self._api(
+            "PATCH", f"/api/beads/views/{own_id}", {"name": "Alpha Own Renamed"}, headers=alpha_a_hdrs
+        )
+        self.assertEqual(st, 200, body)
+        self.assertEqual(body["view"]["name"], "Alpha Own Renamed")
+
+        st, body = self._api("DELETE", f"/api/beads/views/{own_id}", headers=alpha_a_hdrs)
+        self.assertEqual(st, 200, body)
+        self.assertTrue(body["deleted"])
+
+        # Orphan agent (project_id=""): denied on reads and writes
+        st, body = self._api("GET", "/api/beads/views?project_id=proj-a", headers=orphan_hdrs)
+        self.assertEqual(st, 403, body)
+        self.assertEqual(body.get("code"), "cross_project_denied")
+
+        st, body = self._api(
+            "POST",
+            "/api/beads/views",
+            {"name": "Orphan View"},
+            headers=orphan_hdrs,
+        )
+        self.assertEqual(st, 403, body)
+        self.assertEqual(body.get("code"), "cross_project_denied")
 
     def test_crud_scope_isolation_atomic_persistence_and_latency(self):
         st, data = self._api("GET", "/api/beads/views?project_id=proj-a")
@@ -583,7 +807,8 @@ class TestSavedViewsPlaywrightE2E(_SavedViewsHermeticMixin, unittest.TestCase):
             page.add_init_script(
                 f"try {{ localStorage.setItem('wolfeden_theme', {json.dumps(theme)}); }} catch (_) {{}}"
             )
-            page.goto(self.base_url, wait_until="domcontentloaded", timeout=30000)
+            page.goto(self.base_url, wait_until="load", timeout=30000)
+            page.wait_for_selector("#sessionList", state="visible", timeout=20000)
 
             def _open_tasks():
                 page.evaluate(
@@ -724,7 +949,8 @@ class TestSavedViewsPlaywrightE2E(_SavedViewsHermeticMixin, unittest.TestCase):
             )
 
             # 6. Reload persistence
-            page.reload(wait_until="domcontentloaded", timeout=30000)
+            page.reload(wait_until="load", timeout=30000)
+            page.wait_for_selector("#sessionList", state="visible", timeout=20000)
             _open_tasks()
             page.wait_for_selector(
                 '#beadsSavedViewsList .beads-sv-pill.active:has-text("P0 - Alpha Focus")',

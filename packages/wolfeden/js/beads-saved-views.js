@@ -254,6 +254,7 @@
     let views = [];
     let activeViewId = "";
     let renamingViewId = "";
+    let shouldAutoSelectRename = false;
     let confirmDeleteId = "";
     let saveScope = "project";
     let fetchSeq = 0;
@@ -406,6 +407,25 @@
 
     function renderPills() {
       if (!listEl) return;
+      let savedFocus = null;
+      const activeEl = typeof document !== "undefined" ? document.activeElement : null;
+      if (activeEl && typeof listEl.contains === "function" && listEl.contains(activeEl)) {
+        if (activeEl.id === "beadsInlineRenameInput") {
+          savedFocus = {
+            kind: "rename-input",
+            value: activeEl.value,
+            selStart: activeEl.selectionStart,
+            selEnd: activeEl.selectionEnd,
+          };
+        } else if (typeof activeEl.getAttribute === "function" && activeEl.getAttribute("data-sv-action")) {
+          savedFocus = {
+            kind: "action",
+            action: activeEl.getAttribute("data-sv-action"),
+            viewId: activeEl.getAttribute("data-view-id") || "",
+          };
+        }
+      }
+
       const activeValid = Boolean(activeViewId && findView(activeViewId));
       let html =
         '<button type="button" class="beads-sv-pill beads-sv-default-pill' + (!activeValid ? " active" : "") + '"' +
@@ -459,10 +479,34 @@
       if (renamingViewId) {
         const inp = document.getElementById("beadsInlineRenameInput");
         if (inp) {
-          try {
-            inp.focus();
-            inp.select();
-          } catch (_) {}
+          if (savedFocus && savedFocus.kind === "rename-input" && !shouldAutoSelectRename) {
+            try {
+              inp.value = savedFocus.value;
+              inp.focus();
+              if (typeof savedFocus.selStart === "number" && typeof savedFocus.selEnd === "number") {
+                inp.setSelectionRange(savedFocus.selStart, savedFocus.selEnd);
+              }
+            } catch (_) {}
+          } else if (shouldAutoSelectRename) {
+            shouldAutoSelectRename = false;
+            try {
+              inp.focus();
+              inp.select();
+            } catch (_) {}
+          }
+        }
+      } else {
+        shouldAutoSelectRename = false;
+        if (savedFocus && savedFocus.kind === "action" && typeof listEl.querySelectorAll === "function") {
+          const match = Array.from(listEl.querySelectorAll("[data-sv-action]")).find(function (el) {
+            return (
+              el.getAttribute("data-sv-action") === savedFocus.action &&
+              (el.getAttribute("data-view-id") || "") === savedFocus.viewId
+            );
+          });
+          if (match && typeof match.focus === "function") {
+            try { match.focus(); } catch (_) {}
+          }
         }
       }
     }
@@ -731,6 +775,7 @@
           setSavePopoverOpen(false);
           confirmDeleteId = "";
           renamingViewId = vid;
+          shouldAutoSelectRename = true;
           renderPills();
         } else if (action === "rename-confirm") {
           ev.stopPropagation();

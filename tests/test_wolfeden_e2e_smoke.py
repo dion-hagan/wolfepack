@@ -266,7 +266,7 @@ class _HermeticE2EServerMixin:
         p(
             _server,
             "_get_providers_cached",
-            lambda refresh=False: {
+            lambda refresh=False, **kw: {
                 "providers": {
                     "claude": {"id": "claude", "available": True},
                     "local-basalt": {"id": "local-basalt", "available": True},
@@ -286,6 +286,7 @@ class _HermeticE2EServerMixin:
             "WOLFEPACK_JANITOR_AUDIT_FILE": str(self.janitor_audit_path),
             "WOLFEPACK_SCHEDULES_FILE": str(self.schedules_path),
             "WOLFEPACK_SCALING_TELEMETRY_FILE": str(self.root / "scaling-telemetry.jsonl"),
+            "WOLFEPACK_BEADS_SAVED_VIEWS_FILE": str(self.root / "beads-saved-views.json"),
         }
         for key, value in env_overrides.items():
             old = os.environ.get(key)

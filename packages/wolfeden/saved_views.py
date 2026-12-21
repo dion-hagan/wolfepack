@@ -116,6 +116,7 @@ def reset_demo_views() -> None:
 
 
 def _default_demo_views() -> list[dict[str, Any]]:
+    now = _utc_now_iso()
     return [
         {
             "id": "bv_demo_p0_init",
@@ -129,8 +130,8 @@ def _default_demo_views() -> list[dict[str, Any]]:
                 "sort_by": "priority",
                 "sort_dir": "asc",
             }),
-            "created_at": "2026-12-20T18:00:00Z",
-            "updated_at": "2026-12-20T18:00:00Z",
+            "created_at": now,
+            "updated_at": now,
         },
     ]
 
@@ -506,6 +507,22 @@ def list_views(
     return _filter_views_for_project(views, project_id=project_id, include_all=include_all)
 
 
+def get_view(
+    view_id: Any,
+    *,
+    path: pathlib.Path | str | None = None,
+) -> dict[str, Any]:
+    """Return a single saved view by ID, or raise ``SavedViewNotFoundError``."""
+    vid = validate_view_id(view_id)
+    target = _resolve_store_path(path)
+    with _STORE_LOCK:
+        views = _load_views_locked(target)
+        for v in views:
+            if v["id"] == vid:
+                return copy.deepcopy(v)
+    raise SavedViewNotFoundError(f"saved view not found: {vid}")
+
+
 def create_view(
     name: Any,
     *,
@@ -636,6 +653,40 @@ def _emit_views_event(srv: Any, action: str, view: dict[str, Any] | None = None)
         pass
 
 
+def _require_mutation_tier(handler: Any, caller: dict[str, Any]) -> bool:
+    """Reject read-only agent tiers (Pup, Den Lead) before mutating saved views."""
+    if caller["kind"] == "human":
+        return True
+    tier = str(caller.get("tier") or "").strip().lower()
+    if tier == "pup":
+        handler._json(403, {"ok": False, "code": "pup_forbidden", "error": "Pups have read-only access to saved views"})
+        return False
+    if tier == "den_lead":
+        handler._json(403, {"ok": False, "code": "den_lead_read_only", "error": "Den Lead has read-only access to saved views"})
+        return False
+    return True
+
+
+def _require_mutation_allowed(
+    handler: Any,
+    caller: dict[str, Any],
+    *,
+    scope: str,
+    project_id: str,
+    srv: Any = None,
+) -> bool:
+    """Enforce caller tier and project fencing for saved view mutations."""
+    if not _require_mutation_tier(handler, caller):
+        return False
+    if caller["kind"] == "human":
+        return True
+    caller_pid = str(caller.get("project_id") or "").strip()
+    if not caller_pid or scope != "project" or project_id != caller_pid:
+        handler._json(403, {"ok": False, "code": "cross_project_denied", "error": "cross_project_denied"})
+        return False
+    return True
+
+
 def handle_get_views(
     handler: Any,
     path: str,
@@ -651,6 +702,14 @@ def handle_get_views(
         return True
     project_id = str((query.get("project_id") or [""])[0] or "").strip()
     include_all = str((query.get("include_all") or [""])[0] or "").strip().lower() in ("1", "true", "yes")
+    if caller["kind"] != "human":
+        tier = str(caller.get("tier") or "").strip().lower()
+        if tier != "den_lead":
+            caller_pid = str(caller.get("project_id") or "").strip()
+            if not caller_pid or include_all or (project_id and project_id != caller_pid):
+                handler._json(403, {"ok": False, "code": "cross_project_denied", "error": "cross_project_denied"})
+                return True
+            project_id = caller_pid
     if getattr(srv, "DEMO_MODE", False):
         with _DEMO_LOCK:
             views = _filter_views_for_project(
@@ -676,6 +735,11 @@ def handle_post_views(
     caller = handler._require_valid_caller()
     if caller is None:
         return True
+    if not _require_mutation_tier(handler, caller):
+        return True
+    if caller["kind"] != "human" and not str(caller.get("project_id") or "").strip():
+        handler._json(403, {"ok": False, "code": "cross_project_denied", "error": "cross_project_denied"})
+        return True
     if not isinstance(payload, dict):
         handler._json(400, {"ok": False, "error": "JSON object body required"})
         return True
@@ -686,12 +750,25 @@ def handle_post_views(
         q_pid = str((query.get("project_id") or [""])[0] or "").strip()
         if q_pid:
             project_id = q_pid
+    if caller["kind"] != "human":
+        if scope is None:
+            scope = "project"
+        if project_id is None and str(scope).strip().lower() == "project":
+            project_id = str(caller.get("project_id") or "").strip()
     state = payload.get("state")
+
+    try:
+        clean_scope, clean_pid = normalize_scope_and_project(scope, project_id)
+    except SavedViewError as exc:
+        handler._json(400, {"ok": False, "error": str(exc)})
+        return True
+
+    if not _require_mutation_allowed(handler, caller, scope=clean_scope, project_id=clean_pid, srv=srv):
+        return True
 
     try:
         if getattr(srv, "DEMO_MODE", False):
             clean_name = normalize_name(name)
-            clean_scope, clean_pid = normalize_scope_and_project(scope, project_id)
             clean_state = normalize_state(state)
             now = _utc_now_iso()
             with _DEMO_LOCK:
@@ -712,7 +789,7 @@ def handle_post_views(
                 demo_list.append(created)
                 created = copy.deepcopy(created)
         else:
-            created = create_view(name, scope=scope, project_id=project_id, state=state)
+            created = create_view(name, scope=clean_scope, project_id=clean_pid, state=state)
     except DuplicateSavedViewError as exc:
         handler._json(409, {"ok": False, "code": "duplicate_view_name", "error": str(exc)})
         return True
@@ -738,6 +815,8 @@ def handle_patch_views(
     caller = handler._require_valid_caller()
     if caller is None:
         return True
+    if not _require_mutation_tier(handler, caller):
+        return True
     if not isinstance(payload, dict):
         handler._json(400, {"ok": False, "error": "JSON object body required"})
         return True
@@ -746,10 +825,48 @@ def handle_patch_views(
     state_arg = payload["state"] if "state" in payload else _UNSET
     scope_arg = payload["scope"] if "scope" in payload else _UNSET
     pid_arg = payload["project_id"] if "project_id" in payload else _UNSET
+    is_demo = bool(getattr(srv, "DEMO_MODE", False))
 
     try:
-        if getattr(srv, "DEMO_MODE", False):
+        if is_demo:
             vid = validate_view_id(view_id)
+            with _DEMO_LOCK:
+                demo_list = _get_demo_views_locked()
+                found = next((v for v in demo_list if v["id"] == vid), None)
+                if found is None:
+                    raise SavedViewNotFoundError(f"saved view not found: {vid}")
+                existing = copy.deepcopy(found)
+        else:
+            existing = get_view(view_id)
+    except SavedViewNotFoundError as exc:
+        handler._json(404, {"ok": False, "error": str(exc)})
+        return True
+    except SavedViewError as exc:
+        handler._json(400, {"ok": False, "error": str(exc)})
+        return True
+
+    if not _require_mutation_allowed(
+        handler, caller, scope=existing["scope"], project_id=existing["project_id"], srv=srv
+    ):
+        return True
+
+    if scope_arg is not _UNSET or pid_arg is not _UNSET:
+        try:
+            target_scope, target_pid = normalize_scope_and_project(
+                existing["scope"] if scope_arg is _UNSET else scope_arg,
+                existing["project_id"] if pid_arg is _UNSET else pid_arg,
+            )
+        except SavedViewError as exc:
+            handler._json(400, {"ok": False, "error": str(exc)})
+            return True
+        if not _require_mutation_allowed(
+            handler, caller, scope=target_scope, project_id=target_pid, srv=srv
+        ):
+            return True
+
+    try:
+        if is_demo:
+            vid = existing["id"]
             if name_arg is _UNSET and state_arg is _UNSET and scope_arg is _UNSET and pid_arg is _UNSET:
                 raise SavedViewError("at least one of name, state, scope, or project_id is required")
             with _DEMO_LOCK:
@@ -814,10 +931,36 @@ def handle_delete_views(
     caller = handler._require_valid_caller()
     if caller is None:
         return True
+    if not _require_mutation_tier(handler, caller):
+        return True
     view_id = urllib.parse.unquote(parts[3])
+    is_demo = bool(getattr(srv, "DEMO_MODE", False))
     try:
-        if getattr(srv, "DEMO_MODE", False):
+        if is_demo:
             vid = validate_view_id(view_id)
+            with _DEMO_LOCK:
+                demo_list = _get_demo_views_locked()
+                found = next((v for v in demo_list if v["id"] == vid), None)
+                if found is None:
+                    raise SavedViewNotFoundError(f"saved view not found: {vid}")
+                existing = copy.deepcopy(found)
+        else:
+            existing = get_view(view_id)
+    except SavedViewNotFoundError as exc:
+        handler._json(404, {"ok": False, "error": str(exc)})
+        return True
+    except SavedViewError as exc:
+        handler._json(400, {"ok": False, "error": str(exc)})
+        return True
+
+    if not _require_mutation_allowed(
+        handler, caller, scope=existing["scope"], project_id=existing["project_id"], srv=srv
+    ):
+        return True
+
+    try:
+        if is_demo:
+            vid = existing["id"]
             with _DEMO_LOCK:
                 demo_list = _get_demo_views_locked()
                 idx = next((i for i, v in enumerate(demo_list) if v["id"] == vid), -1)

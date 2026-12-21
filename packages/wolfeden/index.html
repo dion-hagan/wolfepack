@@ -53051,9 +53051,6 @@ body.light .pulse-popover {
     packFilter: "",
     agentFilter: "",
     priorityFilter: "",
-    statusFilter: "",
-    typeFilter: "",
-    labelFilter: "",
     search: "",
     groupByInitiative: false,
     closedCollapsed: false,
@@ -53996,22 +53993,6 @@ body.light .pulse-popover {
       }
       if (cockpit.priorityFilter !== "") {
         if (beadPriorityDigit(b) !== String(cockpit.priorityFilter)) return false;
-      }
-      if (cockpit.statusFilter) {
-        const bStatus = String(b.status || "open").trim().toLowerCase();
-        if (cockpit.statusFilter === "ready") {
-          if (bStatus !== "open" || (Array.isArray(b.blocked_by) && b.blocked_by.length > 0)) return false;
-        } else if (bStatus !== cockpit.statusFilter) {
-          return false;
-        }
-      }
-      if (cockpit.typeFilter) {
-        if (itype !== cockpit.typeFilter) return false;
-      }
-      if (cockpit.labelFilter) {
-        const needleLbl = cockpit.labelFilter.toLowerCase();
-        const lbls = Array.isArray(b.labels) ? b.labels.map(function (x) { return String(x || "").toLowerCase(); }) : [];
-        if (lbls.indexOf(needleLbl) < 0) return false;
       }
       if (q) {
         const pk = resolveBeadPack(b);
@@ -55607,9 +55588,6 @@ body.light .pulse-popover {
     if (st.priorityFilter !== "" && st.priorityFilter !== undefined && st.priorityFilter !== null) {
       chips.push({ key: "priority", k: "Priority", v: lab.priority || ("P" + String(st.priorityFilter)) });
     }
-    if (st.statusFilter) chips.push({ key: "status", k: "Status", v: String(st.statusFilter) });
-    if (st.typeFilter) chips.push({ key: "type", k: "Type", v: String(st.typeFilter) });
-    if (st.labelFilter) chips.push({ key: "label", k: "Label", v: String(st.labelFilter) });
     if (st.groupByInitiative && st.layout !== "agents") {
       chips.push({ key: "group", k: "View", v: "Grouped by initiative" });
     }
@@ -55837,9 +55815,6 @@ body.light .pulse-popover {
       cockpit.packFilter = "";
       cockpit.agentFilter = "";
       cockpit.priorityFilter = "";
-      cockpit.statusFilter = "";
-      cockpit.typeFilter = "";
-      cockpit.labelFilter = "";
       cockpit.groupByInitiative = false;
       const rsPk = $cid("beadsPackFilter");
       if (rsPk) rsPk.value = "";
@@ -55870,15 +55845,6 @@ body.light .pulse-popover {
         cockpit.priorityFilter = "";
         const selPri = $cid("beadsPriorityFilter");
         if (selPri) selPri.value = "";
-      }
-      if (which === "all" || which === "status") {
-        cockpit.statusFilter = "";
-      }
-      if (which === "all" || which === "type") {
-        cockpit.typeFilter = "";
-      }
-      if (which === "all" || which === "label") {
-        cockpit.labelFilter = "";
       }
       if (which === "all" || which === "group") {
         cockpit.groupByInitiative = false;
@@ -56006,10 +55972,10 @@ body.light .pulse-popover {
           const s = normalizeBeadSort(cockpit.sort);
           return {
             view_mode: cockpit.layout,
-            status: cockpit.statusFilter || "",
+            status: "",
             priority: cockpit.priorityFilter || "",
-            type: cockpit.typeFilter || "",
-            label: cockpit.labelFilter || "",
+            type: "",
+            label: "",
             initiative: cockpit.epicFilter || "all",
             pack: cockpit.packFilter || "",
             agent: cockpit.agentFilter || "",
@@ -56039,10 +56005,7 @@ body.light .pulse-popover {
           saveBeadsLayoutPref(st.view_mode);
           cockpit.sort = { key: st.sort_by, dir: st.sort_dir };
           saveBeadSortPref(cockpit.sort);
-          cockpit.statusFilter = st.status;
           cockpit.priorityFilter = st.priority;
-          cockpit.typeFilter = st.type;
-          cockpit.labelFilter = st.label;
           cockpit.epicFilter = st.initiative || "all";
           cockpit.packFilter = st.pack;
           cockpit.agentFilter = st.agent;
@@ -56058,6 +56021,10 @@ body.light .pulse-popover {
           const agSelEl = $cid("beadsAgentFilter");
           if (agSelEl && Array.from(agSelEl.options || []).some(function (o) { return o.value === cockpit.agentFilter; })) {
             agSelEl.value = cockpit.agentFilter;
+          }
+          const initSelEl = $cid("beadsInitQuickSelect");
+          if (initSelEl && Array.from(initSelEl.options || []).some(function (o) { return o.value === cockpit.epicFilter; })) {
+            initSelEl.value = cockpit.epicFilter;
           }
           const searchEl = $cid("beadsSearchInput");
           if (searchEl) searchEl.value = cockpit.search;
