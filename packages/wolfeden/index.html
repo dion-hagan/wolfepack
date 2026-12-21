@@ -11671,8 +11671,23 @@ button.cockpit-pill:hover { border-color: var(--border-strong); color: var(--tex
   background: rgba(232, 156, 82, 0.12);
   font-weight: 600;
 }
-/* Initiative / Epic filter & rollup strip (Spec 5.4) */
-.beads-init-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex-shrink: 0; }
+/* Initiative / Epic filter & rollup strip (Spec 5.4; collapsible + quick-switcher wp-bl9.2) */
+.beads-init-bar { display: flex; flex-direction: column; gap: 8px; flex-shrink: 0; max-width: 100%; min-width: 0; box-sizing: border-box; }
+.beads-init-bar.is-collapsed { gap: 0; }
+.beads-init-header { display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; min-width: 0; width: 100%; box-sizing: border-box; }
+.beads-init-collapse-btn { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 6px 10px; border-radius: 9px; font-size: 12px; font-weight: 600; white-space: nowrap; flex-shrink: 0; cursor: pointer; }
+.beads-init-chevron { flex-shrink: 0; transition: transform 0.2s ease; }
+.beads-init-bar.is-collapsed .beads-init-chevron { transform: rotate(-90deg); }
+.beads-init-count-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 18px; padding: 0 6px; border-radius: 999px; font-family: var(--mono); font-size: 10.5px; font-weight: 700; line-height: 1; }
+.beads-init-quick-wrap { flex: 1 1 180px; min-width: 0; max-width: 420px; display: flex; align-items: center; }
+.beads-init-bar:not(.is-collapsed) .beads-init-quick-wrap { display: none; }
+.beads-init-quick-select { width: 100%; min-width: 0; max-width: 100%; min-height: 36px; padding: 6px 26px 6px 10px; border-radius: 9px; font-size: 12.5px; font-weight: 500; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; cursor: pointer; }
+.beads-init-body { display: grid; grid-template-rows: 1fr; opacity: 1; visibility: visible; transition: grid-template-rows 0.22s ease, opacity 0.18s ease, visibility 0s linear 0s; }
+.beads-init-body-inner { overflow: hidden; min-height: 0; min-width: 0; }
+.beads-init-bar.is-collapsed .beads-init-body { grid-template-rows: 0fr; opacity: 0; visibility: hidden; pointer-events: none; transition: grid-template-rows 0.22s ease, opacity 0.18s ease, visibility 0s linear 0.22s; }
+.beads-init-collapse-btn:focus-visible,
+.beads-init-quick-select:focus-visible,
+.beads-new-init-btn:focus-visible { outline: 2px solid var(--tk-burnt, var(--claude)); outline-offset: 2px; }
 .beads-init-pills { display: flex; align-items: stretch; gap: 7px; flex-wrap: wrap; min-width: 0; flex: 1; }
 .beads-init-pill {
   border: 1px solid var(--border);
@@ -11700,7 +11715,7 @@ button.cockpit-pill:hover { border-color: var(--border-strong); color: var(--tex
 .beads-init-progress-fill { display: block; height: 100%; border-radius: 999px; background: var(--ok); transition: width 0.25s ease; }
 .beads-init-agents { color: var(--deepseek); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 160px; }
 .beads-init-blocked { color: #f5b9b6; border: 1px solid rgba(228, 116, 112, 0.45); border-radius: 999px; padding: 0 6px; flex-shrink: 0; }
-.beads-new-init-btn { flex-shrink: 0; font-size: 11.5px; padding: 5px 10px; }
+.beads-new-init-btn { margin-left: auto; flex-shrink: 0; min-height: 36px; font-size: 11.5px; padding: 6px 10px; white-space: nowrap; }
 .beads-init-summary {
   display: flex;
   align-items: center;
@@ -12915,19 +12930,50 @@ body.light #tasksView {
   box-shadow: 0 0 0 2px var(--tk-burnt-soft);
 }
 /* Initiative strip */
-#tasksView .beads-init-pill { background: var(--tk-well); border-color: var(--tk-border); color: var(--tk-text); }
+#tasksView .beads-init-pill { background: var(--tk-card); border-color: var(--tk-border); color: var(--tk-text); }
 #tasksView .beads-init-pill:hover { border-color: var(--tk-border-strong); }
 #tasksView .beads-init-pill.active { border-color: var(--tk-burnt-border); background: var(--tk-burnt-soft); }
 #tasksView .beads-init-pill-name { color: var(--tk-cream); }
 #tasksView .beads-init-pill-id { color: var(--tk-dim); }
 #tasksView .beads-init-pill-meta { color: var(--tk-muted); }
-#tasksView .beads-init-progress { background: var(--tk-card); }
+#tasksView .beads-init-progress { background: var(--tk-well); }
 #tasksView .beads-init-progress-fill { background: linear-gradient(90deg, var(--tk-forest-border), var(--tk-forest-fg)); }
 #tasksView .beads-init-blocked { color: var(--tk-oxblood-fg); border-color: var(--tk-oxblood-border); background: var(--tk-oxblood-bg); }
 #tasksView .beads-init-summary { border-color: var(--tk-burnt-border); background: var(--tk-burnt-soft); color: var(--tk-text); }
 #tasksView .beads-init-summary-meta { color: var(--tk-muted); }
 #tasksView .beads-init-group { background: var(--tk-well); border-color: var(--tk-border); }
 #tasksView .beads-init-group-count { background: var(--tk-card); border-color: var(--tk-border); color: var(--tk-muted); }
+/* Collapsible initiative bar (wp-bl9.2) — dark + light via the shared --tk-* tokens */
+#tasksView .beads-init-bar { background: var(--tk-well); border: 1px solid var(--tk-border); border-radius: 12px; padding: 8px 10px; }
+#tasksView .beads-init-bar.is-collapsed { padding: 6px 8px; }
+#tasksView .beads-init-collapse-btn { background: var(--tk-card); border: 1px solid var(--tk-border); color: var(--tk-cream); }
+#tasksView .beads-init-collapse-btn:hover { border-color: var(--tk-border-strong); background: var(--tk-card-hover); color: var(--tk-cream); }
+#tasksView .beads-init-count-badge { background: var(--tk-well); border: 1px solid var(--tk-border-strong); color: var(--tk-text); }
+#tasksView .beads-init-quick-select { background: var(--tk-card); border: 1px solid var(--tk-border); color: var(--tk-text); }
+#tasksView .beads-init-quick-select.has-active-filter { border-color: var(--tk-burnt-border); }
+#tasksView .beads-new-init-btn { background: var(--tk-card); border: 1px solid var(--tk-border); color: var(--tk-text); }
+#tasksView .beads-new-init-btn:hover { border-color: var(--tk-border-strong); background: var(--tk-card-hover); color: var(--tk-cream); }
+/* Initiative bar touch targets: iPad and below (wp-bl9.2) */
+@media (max-width: 1180px) {
+  #tasksView .beads-init-collapse-btn,
+  #tasksView .beads-init-quick-select,
+  #tasksView .beads-new-init-btn { min-height: 44px; }
+  #tasksView .beads-init-collapse-btn { padding: 8px 11px; }
+  #tasksView .beads-init-quick-select { padding: 8px 28px 8px 11px; font-size: 13px; }
+  #tasksView .beads-new-init-btn { padding: 8px 11px; }
+  #tasksView .beads-init-quick-wrap { max-width: none; }
+}
+@media (max-width: 540px) {
+  #tasksView .beads-init-header { gap: 6px; }
+  #tasksView .beads-init-collapse-btn { padding: 8px 8px; gap: 5px; font-size: 11.5px; }
+  #tasksView .beads-init-quick-select { padding: 8px 22px 8px 8px; font-size: 12px; }
+  #tasksView .beads-new-init-btn { padding: 8px 9px; font-size: 11.5px; }
+  #tasksView .beads-new-init-suffix { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .beads-init-chevron,
+  .beads-init-body { transition: none !important; }
+}
 /* Kanban board */
 #tasksView .beads-empty { color: var(--tk-dim); border-color: var(--tk-border); }
 #tasksView .beads-kanban-col { background: var(--tk-well); border-color: var(--tk-border); }
@@ -17973,9 +18019,40 @@ body.light .pulse-popover {
         <button class="fleet-whatif-btn" id="beadsFleetWhatIfBtn" type="button" data-open-fleet-whatif="beads">What-If Playground</button>
       </div>
 
-      <div class="beads-init-bar" id="beadsInitiativeBar">
-        <div class="beads-init-pills" id="beadsInitPills"></div>
-        <button class="beads-toggle-btn beads-new-init-btn" id="openNewInitiativeBtn" type="button" title="File a new initiative (epic) bead">+ New Initiative</button>
+      <div class="beads-init-bar" id="beadsInitiativeBar" data-collapsed="false">
+        <div class="beads-init-header" id="beadsInitHeader">
+          <button
+            class="beads-toggle-btn beads-init-collapse-btn"
+            id="beadsInitCollapseBtn"
+            type="button"
+            aria-expanded="true"
+            aria-controls="beadsInitCollapsibleBody"
+            aria-label="Collapse initiatives bar"
+            title="Collapse initiatives bar"
+          >
+            <svg class="beads-init-chevron" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M4.25 6.25L8 10L11.75 6.25" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <span class="beads-init-header-label">Initiatives</span>
+            <span class="beads-init-count-badge" id="beadsInitCountBadge" title="Initiatives">0</span>
+          </button>
+          <div class="beads-init-quick-wrap" id="beadsInitQuickWrap">
+            <select
+              class="filter-select beads-init-quick-select"
+              id="beadsInitQuickSelect"
+              aria-label="Quick-switch initiative"
+              title="Switch active initiative filter"
+            >
+              <option value="all">All Initiatives (0 beads)</option>
+            </select>
+          </div>
+          <button class="beads-toggle-btn beads-new-init-btn" id="openNewInitiativeBtn" type="button" aria-label="New Initiative" title="File a new initiative (epic) bead">+ New<span class="beads-new-init-suffix"> Initiative</span></button>
+        </div>
+        <div class="beads-init-body" id="beadsInitCollapsibleBody" aria-hidden="false">
+          <div class="beads-init-body-inner">
+            <div class="beads-init-pills" id="beadsInitPills"></div>
+          </div>
+        </div>
       </div>
       <div id="beadsActiveInitSummary"></div>
 
@@ -20530,6 +20607,7 @@ body.light .pulse-popover {
 <script src="/js/four-page-shell.js"></script>
 <script src="/js/visual-inbox.js"></script>
 <script src="/js/beads-timeline.js"></script>
+<script src="/js/beads-initiatives-bar.js"></script>
 <script>
 (function () {
   const QUEUE_LS_KEY = "wolfeden_msg_queues_v1";
@@ -49522,6 +49600,65 @@ body.light .pulse-popover {
     }
   }
 
+  // --- Collapsible initiative bar (wp-bl9.2): pure helpers live in
+  // /js/beads-initiatives-bar.js (window.WolfeDenInitiativesBar); the wrappers
+  // below delegate to it and keep safe inline fallbacks if the module is absent.
+  const BEADS_INIT_COLLAPSED_LS_KEY = "wolfeden.initiativesBarCollapsed";
+  const BEADS_INIT_AUTO_COLLAPSE_MAX_WIDTH = 1180;
+  function loadInitiativesCollapseOverride() {
+    if (window.WolfeDenInitiativesBar && typeof window.WolfeDenInitiativesBar.readCollapseOverride === "function") {
+      return window.WolfeDenInitiativesBar.readCollapseOverride();
+    }
+    try {
+      const raw = localStorage.getItem(BEADS_INIT_COLLAPSED_LS_KEY);
+      if (raw === "1") return true;
+      if (raw === "0") return false;
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+  function saveInitiativesCollapseOverride(collapsed) {
+    if (window.WolfeDenInitiativesBar && typeof window.WolfeDenInitiativesBar.writeCollapseOverride === "function") {
+      return window.WolfeDenInitiativesBar.writeCollapseOverride(collapsed);
+    }
+    try {
+      localStorage.setItem(BEADS_INIT_COLLAPSED_LS_KEY, collapsed ? "1" : "0");
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+  function resolveInitiativesBarCollapsed(override) {
+    if (window.WolfeDenInitiativesBar && typeof window.WolfeDenInitiativesBar.resolveCollapsed === "function") {
+      return window.WolfeDenInitiativesBar.resolveCollapsed(window.innerWidth, override);
+    }
+    if (override === true) return true;
+    if (override === false) return false;
+    const w = Number(window.innerWidth);
+    return (Number.isFinite(w) && w > 0) ? (w <= BEADS_INIT_AUTO_COLLAPSE_MAX_WIDTH) : false;
+  }
+  function syncInitiativeBarCollapsedUi() {
+    const collapsed = Boolean(cockpit.initiativesCollapsed);
+    const barEl = $cid("beadsInitiativeBar");
+    if (barEl) {
+      barEl.classList.toggle("is-collapsed", collapsed);
+      barEl.setAttribute("data-collapsed", collapsed ? "true" : "false");
+    }
+    const btnEl = $cid("beadsInitCollapseBtn");
+    if (btnEl) {
+      btnEl.setAttribute("aria-expanded", collapsed ? "false" : "true");
+      const label = collapsed ? "Expand initiatives bar" : "Collapse initiatives bar";
+      btnEl.setAttribute("aria-label", label);
+      btnEl.setAttribute("title", label);
+    }
+    const bodyEl = $cid("beadsInitCollapsibleBody");
+    if (bodyEl) {
+      bodyEl.setAttribute("aria-hidden", collapsed ? "true" : "false");
+      if ("inert" in bodyEl) bodyEl.inert = collapsed;
+    }
+  }
+
   const cockpit = {
     snapshot: null,
     bdBannerDismissed: (function () {
@@ -49534,6 +49671,8 @@ body.light .pulse-popover {
     beadsFetchSeq: 0,
     sort: loadBeadSortPref(),
     epicFilter: "all",
+    initiativesCollapseOverride: loadInitiativesCollapseOverride(),
+    initiativesCollapsed: resolveInitiativesBarCollapsed(loadInitiativesCollapseOverride()),
     packFilter: "",
     agentFilter: "",
     priorityFilter: "",
@@ -50246,6 +50385,60 @@ body.light .pulse-popover {
     const summaryEl = $cid("beadsActiveInitSummary");
     if (!pillsEl) return;
     const info = collectInitiatives(items);
+    // Quick-switcher options + stale-filter normalization (wp-bl9.2): a filter
+    // from a previous project that no longer exists falls back to "all".
+    let quickOpts;
+    if (window.WolfeDenInitiativesBar && typeof window.WolfeDenInitiativesBar.buildQuickSwitcherOptions === "function") {
+      quickOpts = window.WolfeDenInitiativesBar.buildQuickSwitcherOptions(info, BEADS_MID_DOT);
+    } else {
+      quickOpts = [{ value: "all", label: "All Initiatives (" + info.totalTasks + " beads)" }];
+      for (const ep of info.epics) {
+        let meta = ep.closed + "/" + ep.total + " " + BEADS_MID_DOT + " " + ep.pct + "%";
+        if (ep.blocked > 0) meta += " " + BEADS_MID_DOT + " " + ep.blocked + " blocked";
+        quickOpts.push({ value: String(ep.id || ""), label: String(ep.name || ep.id || "Initiative") + " (" + meta + ")" });
+      }
+      quickOpts.push({
+        value: "standalone",
+        label: "Standalone (" + Number(info.standaloneActiveCount || 0) + " active " + BEADS_MID_DOT + " " + Number(info.standaloneCount || 0) + ")",
+      });
+    }
+    const curFilter = String(cockpit.epicFilter || "all");
+    cockpit.epicFilter = (window.WolfeDenInitiativesBar && typeof window.WolfeDenInitiativesBar.resolveEffectiveFilter === "function")
+      ? window.WolfeDenInitiativesBar.resolveEffectiveFilter(curFilter, quickOpts)
+      : (quickOpts.some(function (o) { return o && o.value === curFilter; }) ? curFilter : "all");
+    const badgeEl = $cid("beadsInitCountBadge");
+    if (badgeEl) {
+      let activeCount = 0;
+      if (window.WolfeDenInitiativesBar && typeof window.WolfeDenInitiativesBar.countActiveInitiatives === "function") {
+        activeCount = window.WolfeDenInitiativesBar.countActiveInitiatives(info.epics);
+      } else {
+        for (const ep of info.epics) {
+          const epTotal = Number(ep.total || 0);
+          const epClosed = Number(ep.closed || 0);
+          if (epTotal > 0) {
+            if (epClosed < epTotal) activeCount += 1;
+          } else if (String((ep.bead && ep.bead.status) || "open").toLowerCase() !== "closed") {
+            activeCount += 1;
+          }
+        }
+      }
+      badgeEl.textContent = String(info.epics.length);
+      badgeEl.title = activeCount + " active " + BEADS_MID_DOT + " " + info.epics.length + " initiatives";
+    }
+    const quickSel = $cid("beadsInitQuickSelect");
+    if (quickSel) {
+      let quickHtml = "";
+      for (const opt of quickOpts) {
+        quickHtml += '<option value="' + esc(opt.value) + '">' + esc(opt.label) + "</option>";
+      }
+      if (quickSel.dataset.optionsHtml !== quickHtml) {
+        quickSel.innerHTML = quickHtml;
+        quickSel.dataset.optionsHtml = quickHtml;
+      }
+      quickSel.value = cockpit.epicFilter;
+      quickSel.classList.toggle("has-active-filter", cockpit.epicFilter !== "all");
+    }
+    syncInitiativeBarCollapsedUi();
     const parts = [];
     parts.push(
       '<button type="button" class="beads-init-pill' + (cockpit.epicFilter === "all" ? " active" : "") + '" data-epic-filter="all">'
@@ -52087,6 +52280,33 @@ body.light .pulse-popover {
       if (!pill) return;
       cockpit.epicFilter = String(pill.getAttribute("data-epic-filter") || "all");
       renderUnifiedBeadsCockpit();
+    });
+    // Collapsible initiative bar controls (wp-bl9.2)
+    syncInitiativeBarCollapsedUi();
+    const initCollapseBtn = $cid("beadsInitCollapseBtn");
+    if (initCollapseBtn) initCollapseBtn.addEventListener("click", function () {
+      const next = !cockpit.initiativesCollapsed;
+      cockpit.initiativesCollapsed = next;
+      cockpit.initiativesCollapseOverride = next;
+      saveInitiativesCollapseOverride(next);
+      syncInitiativeBarCollapsedUi();
+    });
+    const initQuickSel = $cid("beadsInitQuickSelect");
+    if (initQuickSel) initQuickSel.addEventListener("change", function () {
+      cockpit.epicFilter = String(initQuickSel.value || "all");
+      renderUnifiedBeadsCockpit();
+    });
+    // Viewport-smart auto-collapse (wp-bl9.2): a saved override always wins;
+    // without one the bar follows the <=1180px iPad-and-below breakpoint.
+    window.addEventListener("resize", function () {
+      const override = loadInitiativesCollapseOverride();
+      cockpit.initiativesCollapseOverride = override;
+      if (override !== null) return;
+      const next = resolveInitiativesBarCollapsed(null);
+      if (next !== cockpit.initiativesCollapsed) {
+        cockpit.initiativesCollapsed = next;
+        syncInitiativeBarCollapsedUi();
+      }
     });
     const initSummary = $cid("beadsActiveInitSummary");
     if (initSummary) initSummary.addEventListener("click", function (ev) {
