@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 420" role="img" aria-label="Plain-English kitchen diagram explaining reading the recipe, cooking the dish, shared counter space, and why overcrowding hurts food quality">
+  <rect width="900" height="420" rx="16" fill="#181512"/>
+
+  <!-- Header -->
+  <text x="36" y="42" fill="#f3ece4" font-family="system-ui, -apple-system, sans-serif" font-size="18" font-weight="700">Why a Crowded Kitchen Ruins the Meal</text>
+  <text x="36" y="64" fill="#a89d90" font-family="system-ui, -apple-system, sans-serif" font-size="12">Every AI answer has two steps — and both depend on leaving enough clean counter space to think</text>
+  <line x1="36" y1="80" x2="864" y2="80" stroke="#2d2721" stroke-width="1"/>
+
+  <!-- Top Row: Two Steps of Every Answer -->
+  <rect x="36" y="96" width="396" height="96" rx="12" fill="#201c18" stroke="#64bdd6" stroke-width="1.2"/>
+  <text x="56" y="122" fill="#64bdd6" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="700">Step 1: Reading the Recipe (Prep)</text>
+  <text x="56" y="144" fill="#dfd5ca" font-family="system-ui, -apple-system, sans-serif" font-size="11.5">The helper reads your instructions and open files</text>
+  <text x="56" y="164" fill="#dfd5ca" font-family="system-ui, -apple-system, sans-serif" font-size="11.5">before writing a single word back. Keep notes tidy</text>
+  <text x="56" y="180" fill="#a89d90" font-family="system-ui, -apple-system, sans-serif" font-size="10.5">so prep finishes in a blink instead of a full minute.</text>
+
+  <!-- Arrow -->
+  <line x1="438" y1="144" x2="462" y2="144" stroke="#e89c52" stroke-width="2.5"/>
+  <polygon points="462,138 474,144 462,150" fill="#e89c52"/>
+
+  <rect x="478" y="96" width="386" height="96" rx="12" fill="#201c18" stroke="#e89c52" stroke-width="1.2"/>
+  <text x="498" y="122" fill="#e89c52" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="700">Step 2: Cooking the Dish (Writing)</text>
+  <text x="498" y="144" fill="#dfd5ca" font-family="system-ui, -apple-system, sans-serif" font-size="11.5">Now the helper writes the answer word by word,</text>
+  <text x="498" y="164" fill="#dfd5ca" font-family="system-ui, -apple-system, sans-serif" font-size="11.5">glancing back at its prepared notes on the counter</text>
+  <text x="498" y="180" fill="#a89d90" font-family="system-ui, -apple-system, sans-serif" font-size="10.5">instead of re-reading the entire cookbook every second.</text>
+
+  <!-- Bottom Row: Roomy Counter vs Crowded Counter -->
+  <rect x="36" y="212" width="404" height="184" rx="12" fill="#192522" stroke="#6bc48c" stroke-width="1.5"/>
+  <text x="56" y="238" fill="#8ce0ab" font-family="system-ui, -apple-system, sans-serif" font-size="13.5" font-weight="700">Roomy Counter (Warm Notes)</text>
+  <text x="56" y="258" fill="#a89d90" font-family="system-ui, -apple-system, sans-serif" font-size="11">Right-sized helpers sharing space politely</text>
+
+  <!-- Visual bar: spacious stations -->
+  <rect x="56" y="274" width="166" height="32" rx="6" fill="#223b31" stroke="#6bc48c" stroke-width="1"/>
+  <text x="139" y="294" text-anchor="middle" fill="#f3ece4" font-family="system-ui, -apple-system, sans-serif" font-size="11" font-weight="600">Chef 1 Station</text>
+  <rect x="234" y="274" width="166" height="32" rx="6" fill="#223b31" stroke="#6bc48c" stroke-width="1"/>
+  <text x="317" y="294" text-anchor="middle" fill="#f3ece4" font-family="system-ui, -apple-system, sans-serif" font-size="11" font-weight="600">Chef 2 Station</text>
+
+  <text x="56" y="330" fill="#f3ece4" font-family="system-ui, -apple-system, sans-serif" font-size="11.5">• Notes stay laid out on the counter</text>
+  <text x="56" y="352" fill="#f3ece4" font-family="system-ui, -apple-system, sans-serif" font-size="11.5">• Full thinking time goes into careful code</text>
+  <text x="56" y="374" fill="#8ce0ab" font-family="system-ui, -apple-system, sans-serif" font-size="11.5" font-weight="600">Outcome: Fast replies AND cleaner, tested dishes</text>
+
+  <rect x="460" y="212" width="404" height="184" rx="12" fill="#261c1b" stroke="#e06c65" stroke-width="1.5"/>
+  <text x="480" y="238" fill="#f29b95" font-family="system-ui, -apple-system, sans-serif" font-size="13.5" font-weight="700">Crowded Cutting Board (Thrashing)</text>
+  <text x="480" y="258" fill="#d2a39f" font-family="system-ui, -apple-system, sans-serif" font-size="11">Too many cooks fighting over the same small table</text>
+
+  <!-- Visual bar: crammed stations -->
+  <rect x="480" y="274" width="60" height="32" rx="5" fill="#3a2220" stroke="#e06c65" stroke-width="1"/>
+  <text x="510" y="294" text-anchor="middle" fill="#f29b95" font-family="system-ui, -apple-system, sans-serif" font-size="10">C1</text>
+  <rect x="544" y="274" width="60" height="32" rx="5" fill="#3a2220" stroke="#e06c65" stroke-width="1"/>
+  <text x="574" y="294" text-anchor="middle" fill="#f29b95" font-family="system-ui, -apple-system, sans-serif" font-size="10">C2</text>
+  <rect x="608" y="274" width="60" height="32" rx="5" fill="#3a2220" stroke="#e06c65" stroke-width="1"/>
+  <text x="638" y="294" text-anchor="middle" fill="#f29b95" font-family="system-ui, -apple-system, sans-serif" font-size="10">C3</text>
+  <rect x="672" y="274" width="60" height="32" rx="5" fill="#3a2220" stroke="#e06c65" stroke-width="1"/>
+  <text x="702" y="294" text-anchor="middle" fill="#f29b95" font-family="system-ui, -apple-system, sans-serif" font-size="10">C4</text>
+  <rect x="736" y="274" width="108" height="32" rx="5" fill="#462220" stroke="#e06c65" stroke-width="1"/>
+  <text x="790" y="294" text-anchor="middle" fill="#f3ece4" font-family="system-ui, -apple-system, sans-serif" font-size="10" font-weight="700">Wiped &amp; Redone!</text>
+
+  <text x="480" y="330" fill="#dfd5ca" font-family="system-ui, -apple-system, sans-serif" font-size="11.5">• Each cook knocks another's notes onto the floor</text>
+  <text x="480" y="352" fill="#dfd5ca" font-family="system-ui, -apple-system, sans-serif" font-size="11.5">• Everyone re-reads from page one, running out of clock</text>
+  <text x="480" y="374" fill="#f29b95" font-family="system-ui, -apple-system, sans-serif" font-size="11.5" font-weight="600">Outcome: Rushed shortcuts, timeouts &amp; half-baked bugs</text>
+</svg>

@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 450" role="img" aria-label="Finding Your Pack Stride: balancing speed, budget, machine headroom, and human review capacity between stalling too slow and redlining into dropped tasks and buggy code">
+  <rect width="900" height="450" rx="16" fill="#181512"/>
+
+  <!-- Header -->
+  <text x="36" y="44" fill="#f3ece4" font-family="system-ui, -apple-system, sans-serif" font-size="18" font-weight="700">Finding Your Pack Stride</text>
+  <text x="36" y="66" fill="#a89d90" font-family="system-ui, -apple-system, sans-serif" font-size="12">Maximum real progress happens in the calm middle — where your ideas, your machine, and your attention stay in balance</text>
+  <line x1="36" y1="82" x2="864" y2="82" stroke="#2d2721" stroke-width="1"/>
+
+  <!-- Top Balance Ribbon (3 Operating Zones) -->
+  <rect x="36" y="98" width="254" height="196" rx="12" fill="#201c18" stroke="#3a332b" stroke-width="1.2"/>
+  <rect x="36" y="98" width="254" height="6" rx="3" fill="#a89d90"/>
+  <text x="54" y="128" fill="#dfd5ca" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="700">1. Under-Paced (Stalled)</text>
+  <text x="54" y="148" fill="#a89d90" font-family="system-ui, -apple-system, sans-serif" font-size="11">One chat box, waiting turn by turn</text>
+  <line x1="54" y1="160" x2="272" y2="160" stroke="#2d2721" stroke-width="1"/>
+  <text x="54" y="182" fill="#dfd5ca" font-family="system-ui, -apple-system, sans-serif" font-size="11">• Good ideas sit trapped in notes</text>
+  <text x="54" y="204" fill="#dfd5ca" font-family="system-ui, -apple-system, sans-serif" font-size="11">• Local hardware sits completely idle</text>
+  <text x="54" y="226" fill="#dfd5ca" font-family="system-ui, -apple-system, sans-serif" font-size="11">• You babysit every small step</text>
+  <rect x="54" y="248" width="218" height="30" rx="8" fill="#27221d" stroke="#3a332b" stroke-width="1"/>
+  <text x="163" y="267" text-anchor="middle" fill="#a89d90" font-family="system-ui, -apple-system, sans-serif" font-size="11" font-weight="600">Low stress · Slow momentum</text>
+
+  <!-- Center Sweet Spot: Pack Stride -->
+  <rect x="308" y="94" width="284" height="204" rx="12" fill="#192522" stroke="#6bc48c" stroke-width="2"/>
+  <rect x="308" y="94" width="284" height="7" rx="3" fill="#6bc48c"/>
+  <rect x="498" y="110" width="80" height="20" rx="10" fill="#192c23" stroke="#6bc48c" stroke-width="1"/>
+  <text x="538" y="124" text-anchor="middle" fill="#8ce0ab" font-family="system-ui, -apple-system, sans-serif" font-size="10" font-weight="700">SWEET SPOT</text>
+  <text x="326" y="126" fill="#f3ece4" font-family="system-ui, -apple-system, sans-serif" font-size="14" font-weight="700">2. Pack Stride</text>
+  <text x="326" y="146" fill="#8ce0ab" font-family="system-ui, -apple-system, sans-serif" font-size="11">Sustainable homeostasis all day</text>
+  <line x1="326" y1="158" x2="574" y2="158" stroke="#284237" stroke-width="1"/>
+  <text x="326" y="180" fill="#f3ece4" font-family="system-ui, -apple-system, sans-serif" font-size="11">• Every idea lands in a clean queue</text>
+  <text x="326" y="202" fill="#f3ece4" font-family="system-ui, -apple-system, sans-serif" font-size="11">• Local machine hums without crowding</text>
+  <text x="326" y="224" fill="#f3ece4" font-family="system-ui, -apple-system, sans-serif" font-size="11">• Cloud specialists step in only when needed</text>
+  <rect x="326" y="248" width="248" height="32" rx="8" fill="#192c23" stroke="#6bc48c" stroke-width="1"/>
+  <text x="450" y="268" text-anchor="middle" fill="#8ce0ab" font-family="system-ui, -apple-system, sans-serif" font-size="11.5" font-weight="700">Honest dates · Clean merges · Zero chaos</text>
+
+  <!-- Right Zone: Redlining -->
+  <rect x="610" y="98" width="254" height="196" rx="12" fill="#261c1b" stroke="#e06c65" stroke-width="1.2"/>
+  <rect x="610" y="98" width="254" height="6" rx="3" fill="#e06c65"/>
+  <text x="628" y="128" fill="#f29b95" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="700">3. Overdrive (Redlining)</text>
+  <text x="628" y="148" fill="#d2a39f" font-family="system-ui, -apple-system, sans-serif" font-size="11">Firing ten ideas at once without limits</text>
+  <line x1="628" y1="160" x2="846" y2="160" stroke="#422a28" stroke-width="1"/>
+  <text x="628" y="182" fill="#dfd5ca" font-family="system-ui, -apple-system, sans-serif" font-size="11">• Tasks silently drop on the floor</text>
+  <text x="628" y="204" fill="#dfd5ca" font-family="system-ui, -apple-system, sans-serif" font-size="11">• Crowded memory ruins code quality</text>
+  <text x="628" y="226" fill="#dfd5ca" font-family="system-ui, -apple-system, sans-serif" font-size="11">• Reviews slip and buggy work ships</text>
+  <rect x="628" y="248" width="218" height="30" rx="8" fill="#321e1d" stroke="#e06c65" stroke-width="1"/>
+  <text x="737" y="267" text-anchor="middle" fill="#f29b95" font-family="system-ui, -apple-system, sans-serif" font-size="11" font-weight="600">High noise · Cleanup tax tomorrow</text>
+
+  <!-- Bottom Bar: The Four Inputs That Shape Pack Stride -->
+  <rect x="36" y="316" width="828" height="110" rx="12" fill="#201c18" stroke="#e89c52" stroke-width="1.2"/>
+  <text x="56" y="340" fill="#e89c52" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="700">THE FOUR INPUTS WOLFEDEN BALANCES AUTOMATICALLY</text>
+
+  <rect x="56" y="354" width="186" height="56" rx="8" fill="#181512" stroke="#3a332b" stroke-width="1"/>
+  <text x="70" y="375" fill="#64bdd6" font-family="system-ui, -apple-system, sans-serif" font-size="11.5" font-weight="700">Your Budget</text>
+  <text x="70" y="395" fill="#d2c8bc" font-family="system-ui, -apple-system, sans-serif" font-size="10.5">Free local first, cloud by choice</text>
+
+  <rect x="256" y="354" width="186" height="56" rx="8" fill="#181512" stroke="#3a332b" stroke-width="1"/>
+  <text x="270" y="375" fill="#e89c52" font-family="system-ui, -apple-system, sans-serif" font-size="11.5" font-weight="700">Your Machine</text>
+  <text x="270" y="395" fill="#d2c8bc" font-family="system-ui, -apple-system, sans-serif" font-size="10.5">Phone, laptop, or desktop box</text>
+
+  <rect x="456" y="354" width="186" height="56" rx="8" fill="#181512" stroke="#3a332b" stroke-width="1"/>
+  <text x="470" y="375" fill="#6bc48c" font-family="system-ui, -apple-system, sans-serif" font-size="11.5" font-weight="700">Real Speed</text>
+  <text x="470" y="395" fill="#d2c8bc" font-family="system-ui, -apple-system, sans-serif" font-size="10.5">Fast enough to stay accurate</text>
+
+  <rect x="656" y="354" width="188" height="56" rx="8" fill="#181512" stroke="#3a332b" stroke-width="1"/>
+  <text x="670" y="375" fill="#f3ece4" font-family="system-ui, -apple-system, sans-serif" font-size="11.5" font-weight="700">Your Attention</text>
+  <text x="670" y="395" fill="#d2c8bc" font-family="system-ui, -apple-system, sans-serif" font-size="10.5">Only what you can cleanly review</text>
+</svg>
