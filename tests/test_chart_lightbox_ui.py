@@ -571,20 +571,43 @@ class TestChartLightboxPlaywright(unittest.TestCase):
             # WCAG AA contrast checks (>= 4.5:1) in BOTH Dark & Light themes
             for pair in (
                 {"fg": "#chartLightboxTitle", "bg": ".chart-lightbox-dialog"},
+                {"fg": "#chartLightboxCloseBtn", "bg": "#chartLightboxCloseBtn"},
                 {"fg": "#chartLightboxStage .scaling-tooltip .scaling-tt-head", "bg": "#chartLightboxStage .scaling-tooltip"},
+                {"fg": "#chartLightboxStage .scaling-tooltip .scaling-tt-k", "bg": "#chartLightboxStage .scaling-tooltip"},
             ):
                 contrast = page.evaluate(_wcag_contrast_js(), pair)
                 self.assertTrue(contrast["ok"], f"[{theme}] contrast eval failed: {contrast}")
                 self.assertGreaterEqual(contrast["ratio"], 4.5, f"[{theme}] WCAG AA failed for {pair}: {contrast}")
+
+            # Verify zero duplicate tooltip IDs, scroll lock, and Shift+Tab focus trap
+            trap_info = page.evaluate(
+                """() => {
+                  const dupTooltips = document.querySelectorAll('#chartLightboxTooltip').length;
+                  const bodyOverflow = document.body.style.overflow;
+                  return { dupTooltips, bodyOverflow };
+                }"""
+            )
+            self.assertEqual(trap_info["dupTooltips"], 0, "must not emit duplicate #chartLightboxTooltip IDs")
+            self.assertEqual(trap_info["bodyOverflow"], "hidden", "modal open must lock body scroll")
+            page.locator("#chartLightboxCloseBtn").focus()
+            page.keyboard.press("Shift+Tab")
+            stayed_inside = page.evaluate(
+                """() => {
+                  const dlg = document.querySelector('#chartLightboxModal .chart-lightbox-dialog');
+                  return Boolean(dlg && dlg.contains(document.activeElement));
+                }"""
+            )
+            self.assertTrue(stayed_inside, f"[{theme}] Shift+Tab escaped chart lightbox focus trap")
 
             # Keyboard focus navigation on stage
             page.locator("#chartLightboxStage").focus()
             page.keyboard.press("ArrowLeft")
             self.assertTrue(page.locator("#chartLightboxStage .scaling-tooltip.visible").is_visible())
 
-            # Close via Escape and verify focus returns to trigger button
+            # Close via Escape and verify focus returns to trigger button + scroll lock cleared
             page.keyboard.press("Escape")
             page.wait_for_selector("#chartLightboxModal.open", state="detached", timeout=5000)
+            self.assertEqual(page.evaluate("() => document.body.style.overflow"), "")
             focused_expand = page.evaluate(
                 """() => document.activeElement && document.activeElement.getAttribute('data-chart-expand')"""
             )
@@ -673,6 +696,17 @@ class TestChartLightboxPlaywright(unittest.TestCase):
             page.wait_for_selector('#performanceScalingCard [data-chart-expand="timeline"]', state="visible", timeout=10000)
             page.locator('#performanceScalingCard [data-chart-expand="timeline"]').click()
             page.wait_for_selector("#chartLightboxModal.open", state="visible", timeout=10000)
+            page.keyboard.press("Escape")
+            page.wait_for_selector("#chartLightboxModal.open", state="detached", timeout=5000)
+
+            # 6. Narrow viewport (390x844) layout fits cleanly without horizontal overflow
+            page.set_viewport_size({"width": 390, "height": 844})
+            page.evaluate("() => { const r = document.getElementById('appRoot'); if (r) r.classList.add('sidebar-collapsed'); }")
+            page.locator('#usageScalingCard [data-chart-expand="timeline"]').click()
+            page.wait_for_selector("#chartLightboxModal.open", state="visible", timeout=10000)
+            narrow_box = page.locator("#chartLightboxModal .chart-lightbox-dialog").bounding_box()
+            self.assertIsNotNone(narrow_box)
+            self.assertLessEqual(narrow_box["width"], 390, f"[{theme}] narrow modal overflowed viewport: {narrow_box}")
             page.keyboard.press("Escape")
             page.wait_for_selector("#chartLightboxModal.open", state="detached", timeout=5000)
 

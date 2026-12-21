@@ -232,6 +232,16 @@
       "body.light .chart-expand-btn:hover {",
       "  background: #eef2f6; border-color: #94a3b8; color: #0f172a;",
       "}",
+      ":root[data-theme='light'] .chart-lightbox-dialog .img-lightbox-close,",
+      "body.theme-light .chart-lightbox-dialog .img-lightbox-close,",
+      "body.light .chart-lightbox-dialog .img-lightbox-close {",
+      "  background: #f1f5f9; border-color: #cbd5e1; color: #0f172a;",
+      "}",
+      ":root[data-theme='light'] .chart-lightbox-dialog .img-lightbox-close:hover,",
+      "body.theme-light .chart-lightbox-dialog .img-lightbox-close:hover,",
+      "body.light .chart-lightbox-dialog .img-lightbox-close:hover {",
+      "  background: #e2e8f0; border-color: #94a3b8; color: #0f172a;",
+      "}",
       "@media (max-width: 720px) {",
       "  .modal-backdrop.chart-lightbox-backdrop { padding: 8px; }",
       "  .chart-lightbox-dialog { width: 96vw; height: 92vh; padding: 10px 12px; }",
@@ -240,49 +250,9 @@
     document.head.appendChild(style);
   }
 
-  function ensureModalElement() {
-    if (typeof document === "undefined" || !document.body) return null;
-    let modal = document.getElementById(MODAL_ID);
-    if (modal) return modal;
-    modal = document.createElement("div");
-    modal.id = MODAL_ID;
-    modal.className = "modal-backdrop chart-lightbox-backdrop";
-    modal.setAttribute("role", "dialog");
-    modal.setAttribute("aria-modal", "true");
-    modal.setAttribute("aria-labelledby", "chartLightboxTitle");
-    modal.innerHTML =
-      '<div class="chart-lightbox-dialog">'
-      + '<div class="chart-lightbox-toolbar">'
-      + '<div class="chart-lightbox-title-wrap">'
-      + '<h2 class="chart-lightbox-title" id="chartLightboxTitle">Expanded Chart</h2>'
-      + '<div class="chart-lightbox-subtitle" id="chartLightboxSubtitle"></div>'
-      + "</div>"
-      + '<div class="chart-lightbox-actions">'
-      + '<div class="chart-lightbox-controls" id="chartLightboxControls"></div>'
-      + '<button class="img-lightbox-close" id="chartLightboxCloseBtn" type="button" aria-label="Close expanded chart">&times;</button>'
-      + "</div>"
-      + "</div>"
-      + '<div class="chart-lightbox-meta" id="chartLightboxMeta">'
-      + '<div class="chart-lightbox-pills" id="chartLightboxPills"></div>'
-      + '<div class="chart-lightbox-legend" id="chartLightboxLegend"></div>'
-      + '<div class="chart-lightbox-notice" id="chartLightboxNotice" style="display:none"></div>'
-      + "</div>"
-      + '<div class="chart-lightbox-stage" id="chartLightboxStage" tabindex="0" aria-label="Interactive expanded chart. Hover or use Left and Right arrow keys to inspect values.">'
-      + '<div class="chart-lightbox-tooltip" id="chartLightboxTooltip" role="tooltip"></div>'
-      + "</div>"
-      + '<div class="chart-lightbox-footer">'
-      + '<div class="chart-lightbox-foot-row">'
-      + '<span id="chartLightboxFootMeta"></span>'
-      + '<span class="chart-kbd-hint">Hover or &larr;/&rarr; keys to inspect &middot; Esc to close</span>'
-      + "</div>"
-      + '<details class="chart-lightbox-guide" id="chartLightboxGuide">'
-      + "<summary>How to read this chart</summary>"
-      + '<div class="chart-lightbox-guide-body" id="chartLightboxGuideBody"></div>'
-      + "</details>"
-      + "</div>"
-      + "</div>";
-    document.body.appendChild(modal);
-    return modal;
+  function getModalElement() {
+    if (typeof document === "undefined") return null;
+    return document.getElementById(MODAL_ID);
   }
 
   const lightboxState = {
@@ -290,9 +260,25 @@
     activeConfig: null,
     triggerEl: null,
     returnFocusSelector: "",
+    prevBodyOverflow: "",
     wired: false,
     cleanupStage: null,
   };
+
+  function getFocusableIn(rootEl) {
+    if (!rootEl || typeof rootEl.querySelectorAll !== "function") return [];
+    const nodes = rootEl.querySelectorAll(
+      'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])'
+    );
+    const visible = [];
+    for (let i = 0; i < nodes.length; i++) {
+      const el = nodes[i];
+      if (el.offsetParent !== null || el === document.activeElement) {
+        visible.push(el);
+      }
+    }
+    return visible;
+  }
 
   function wireModalChrome(modal) {
     if (!modal || lightboxState.wired) return;
@@ -317,20 +303,29 @@
       });
     }
 
-    if (typeof document !== "undefined") {
-      document.addEventListener("keydown", function (ev) {
-        if (!lightboxState.open) return;
-        if (ev.key === "Escape") {
+    // Focus trap inside modal dialog while open (Tab / Shift+Tab).
+    // Escape is handled once by index.html's unified global keydown handler.
+    modal.addEventListener("keydown", function (ev) {
+      if (!lightboxState.open || ev.key !== "Tab") return;
+      const dialog = modal.querySelector(".chart-lightbox-dialog") || modal;
+      const focusables = getFocusableIn(dialog);
+      if (!focusables.length) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (ev.shiftKey) {
+        if (document.activeElement === first || !dialog.contains(document.activeElement)) {
           ev.preventDefault();
-          ev.stopPropagation();
-          close();
+          last.focus();
         }
-      }, true);
-    }
+      } else if (document.activeElement === last || !dialog.contains(document.activeElement)) {
+        ev.preventDefault();
+        first.focus();
+      }
+    });
   }
 
   function renderActiveConfig() {
-    const modal = ensureModalElement();
+    const modal = getModalElement();
     const cfg = lightboxState.activeConfig;
     if (!modal || !cfg) return;
 
@@ -390,7 +385,7 @@
         built = resolved.renderSvg({ expanded: true });
       }
       const svgMarkup = built && typeof built === "object" ? String(built.svg || "") : String(built || "");
-      stageEl.innerHTML = svgMarkup + '<div class="scaling-tooltip chart-lightbox-tooltip" id="chartLightboxTooltip" role="tooltip"></div>';
+      stageEl.innerHTML = svgMarkup + '<div class="scaling-tooltip chart-lightbox-tooltip" role="tooltip"></div>';
       if (typeof resolved.wireInteractive === "function") {
         const cleanup = resolved.wireInteractive(stageEl, built);
         if (typeof cleanup === "function") lightboxState.cleanupStage = cleanup;
@@ -402,10 +397,14 @@
     if (typeof document === "undefined") return false;
     if (!config || typeof config !== "object") return false;
     ensureStyles();
-    const modal = ensureModalElement();
+    const modal = getModalElement();
     if (!modal) return false;
     wireModalChrome(modal);
 
+    if (!lightboxState.open && document.body) {
+      lightboxState.prevBodyOverflow = document.body.style.overflow;
+      document.body.style.overflow = "hidden";
+    }
     lightboxState.triggerEl = config.triggerEl || document.activeElement || null;
     lightboxState.returnFocusSelector = String(config.returnFocusSelector || "");
     lightboxState.activeConfig = config;
@@ -431,10 +430,14 @@
 
   function close() {
     if (typeof document === "undefined") return false;
-    const modal = document.getElementById(MODAL_ID);
+    const modal = getModalElement();
     const wasOpen = lightboxState.open || Boolean(modal && modal.classList.contains("open"));
     lightboxState.open = false;
     lightboxState.activeConfig = null;
+    if (wasOpen && document.body) {
+      document.body.style.overflow = lightboxState.prevBodyOverflow || "";
+      lightboxState.prevBodyOverflow = "";
+    }
     if (typeof lightboxState.cleanupStage === "function") {
       try { lightboxState.cleanupStage(); } catch (_) {}
       lightboxState.cleanupStage = null;

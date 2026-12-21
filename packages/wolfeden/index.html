@@ -22807,9 +22807,7 @@ body.light .tr-kpi-pill {
       <div class="chart-lightbox-legend" id="chartLightboxLegend"></div>
       <div class="chart-lightbox-notice" id="chartLightboxNotice" style="display:none"></div>
     </div>
-    <div class="chart-lightbox-stage" id="chartLightboxStage" tabindex="0" aria-label="Interactive expanded chart. Hover or use Left and Right arrow keys to inspect values.">
-      <div class="chart-lightbox-tooltip" id="chartLightboxTooltip" role="tooltip"></div>
-    </div>
+    <div class="chart-lightbox-stage" id="chartLightboxStage" tabindex="0" aria-label="Interactive expanded chart. Hover or use Left and Right arrow keys to inspect values."></div>
     <div class="chart-lightbox-footer">
       <div class="chart-lightbox-foot-row">
         <span id="chartLightboxFootMeta"></span>
@@ -53087,10 +53085,10 @@ body.light .tr-kpi-pill {
       return;
     }
     if (ev.key === "Escape") {
-      if (window.WolfeDenChartLightbox && window.WolfeDenChartLightbox.isOpen()) { window.WolfeDenChartLightbox.close(); return; }
       if (el.imgLightboxModal && el.imgLightboxModal.classList.contains("open")) { closeImgLightbox(); return; }
       if (el.htmlReportModal && el.htmlReportModal.classList.contains("open")) { closeHtmlReportModal(); return; }
       if (el.localFileModal && el.localFileModal.classList.contains("open")) { closeLocalFileModal(); return; }
+      if (window.WolfeDenChartLightbox && window.WolfeDenChartLightbox.isOpen()) { window.WolfeDenChartLightbox.close(); return; }
       if (state.hdrMoreOpen) { closeHdrMoreMenu(); return; }
       if (state.openMenuForId) { closeRowMenu(); return; }
       if (el.restartChoiceModal && el.restartChoiceModal.classList.contains("open")) { closeRestartChoiceModal(); return; }
