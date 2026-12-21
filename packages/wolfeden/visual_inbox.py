@@ -146,18 +146,38 @@ _ROUTINE_ACK_RE = re.compile(
     r"\b(?:acked|queued|dispatched|standing\s+by|idle|merged|closed|drained|resumed)\b",
     re.IGNORECASE,
 )
-_ACTION_REQUIRED_RE = re.compile(
-    r"(?:(?<!\bno\s)(?<!\bzero\s)\b(?:action\s+(?:required|needed)|decision\s+(?:required|needed)|approval\s+(?:required|needed))"
-    r"|\bneeds\s+(?:your|approval|decision)|\byour\s+(?:call|decision)|\bchoose\s+an?\s+option|\bpick\s+an?\s+option"
-    r"|\bawaiting\s+approval|\bwaiting\s+on\s+(?:dion|ceo|user|human))\b",
+_COMPLETION_STATUS_TITLE_RE = re.compile(
+    r"^(?:done|complete|completed|finished|applied|updated|fixed|merged|shipped|ready|ok|ack(?:ed)?|task\s+update|status(?:\s+update)?)\b",
     re.IGNORECASE,
 )
+_ACTION_REQUIRED_RE = re.compile(
+    r"\b(?:action\s+(?:required|needed)|decision\s+(?:required|needed)|approval\s+(?:required|needed)"
+    r"|needs\s+(?:your|approval|decision)|your\s+(?:call|decision)|choose\s+an?\s+option|pick\s+an?\s+option"
+    r"|awaiting\s+approval|waiting\s+on\s+(?:ceo|user|human|owner|you))\b",
+    re.IGNORECASE,
+)
+_ACTION_NEG_PREFIX_RE = re.compile(
+    r"\b(?:no|none|not|never|zero|without|neither|nor|don['’]?t|doesn['’]?t|didn['’]?t|won['’]?t|nothing)\b"
+    r"(?:\s+(?:further|more|extra|additional|human|user|ceo|immediate|pending))?\s*$",
+    re.IGNORECASE,
+)
+_ACTION_NEG_SUFFIX_RE = re.compile(
+    r"^\s*(?:[:—–-]\s*(?:none|no|n/a|nothing|0|zero)\b|(?:by|from)\s+(?:nobody|no\s+one|none)\b"
+    r"|is\s+(?:not\s+(?:needed|required)|unnecessary)\b)",
+    re.IGNORECASE,
+)
+_ACTION_CLAUSE_BREAK_RE = re.compile(r"[.!?\n;]")
 _DELIVERABLE_REQUEST_RE = re.compile(
-    r"\b(?:summary|summarize|recap|digest|mockup|mock-up|wireframe|prototype|design|spec|specification"
-    r"|architecture|blueprint|rfc|proposal|comparison|compare|vs|versus|tradeoff|trade-off|matrix"
-    r"|visual|visualize|diagram|flowchart|chart|graph|svg|plot|audit|review|report|benchmark|eval"
-    r"|analysis|analyze|breakdown|explainer|explain|walkthrough|guide|math|forecast|roadmap|plan"
-    r"|table|dashboard|preview|show\s+me|draw|render|layout|ux|ui/ux)\b",
+    r"\b(?:mockup|mock-up|wireframe|prototype|architecture|blueprint|rfc|proposal|comparison"
+    r"|tradeoff|trade-off|matrix|diagram|flowchart|chart|graph|svg|plot|sparkline|dashboard"
+    r"|benchmark|forecast|roadmap|explainer|walkthrough|spec|specification|breakdown|digest|recap"
+    r"|summarize|visualize)\b"
+    r"|\b(?:give\s+me|write|build|create|make|generate|draft|produce|prepare|run|do)\s+"
+    r"(?:(?:a|an|the)\s+)?(?:(?:concise|quick|full|detailed|visual|brief|short)\s+)?"
+    r"(?:summary|audit|report|review|analysis|guide|plan|table|layout|visual|design|card)\b"
+    r"|\b(?:show\s+me|draw|render)\s+(?:(?:a|an|the)\s+)?"
+    r"(?:visual|chart|diagram|graph|mockup|wireframe|table|comparison|breakdown|layout|preview|summary|dashboard)\b"
+    r"|\b(?:ui/ux|ux)\s+(?:audit|review|mockup|design|deep\s+dive|spec|critique)\b",
     re.IGNORECASE,
 )
 _DELIVERABLE_TITLE_RE = re.compile(
@@ -167,8 +187,10 @@ _DELIVERABLE_TITLE_RE = re.compile(
     re.IGNORECASE,
 )
 _STRUCTURAL_CARD_RE = re.compile(r"<(?:svg|table|canvas|figure)\b", re.IGNORECASE)
+_FENCE_QUOTED_ATTR_RE = re.compile(r"""[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*')""", re.IGNORECASE)
+_FENCE_TOKEN_SPLIT_RE = re.compile(r"[\s,;]+")
 _PLAIN_TEXT_WINDOW = 800
-_ACTION_LEAD_WINDOW = 300
+_ACTION_TEXT_WINDOW = 8000
 
 _DEMO_ITEMS: tuple[dict[str, Any], ...] = (
     {
@@ -653,18 +675,20 @@ def _make_output_id(thread_id: str, kind: str, dedup_key: str) -> str:
 def _explicit_inbox_marker(info: str, body: str) -> bool | None:
     """Return True (include), False (exclude), or None when no explicit marker is present.
 
-    Opt-out signals win over opt-in signals. Fence info tokens and body markers
-    (HTML comments, ``data-inbox`` attributes) are both inspected.
+    Opt-out signals win over opt-in signals. Bare fence info tokens (ignoring
+    quoted key=value attributes) and body markers outside ``<script>``/``<style>``
+    blocks (HTML comments, ``data-inbox`` attributes) are both inspected.
     """
-    tokens = {tok for tok in (info or "").lower().split() if tok}
-    body_l = body or ""
+    cleaned_info = _FENCE_QUOTED_ATTR_RE.sub(" ", (info or "").lower())
+    tokens = {tok for tok in _FENCE_TOKEN_SPLIT_RE.split(cleaned_info) if tok}
+    body_clean = _STYLE_SCRIPT_RE.sub("", body or "")
     if tokens & _INBOX_EXCLUDE_INFO_TOKENS:
         return False
-    if _INBOX_EXCLUDE_COMMENT_RE.search(body_l) or _INBOX_EXCLUDE_ATTR_RE.search(body_l):
+    if _INBOX_EXCLUDE_COMMENT_RE.search(body_clean) or _INBOX_EXCLUDE_ATTR_RE.search(body_clean):
         return False
     if tokens & _INBOX_INCLUDE_INFO_TOKENS:
         return True
-    if _INBOX_INCLUDE_COMMENT_RE.search(body_l) or _INBOX_INCLUDE_ATTR_RE.search(body_l):
+    if _INBOX_INCLUDE_COMMENT_RE.search(body_clean) or _INBOX_INCLUDE_ATTR_RE.search(body_clean):
         return True
     return None
 
@@ -699,7 +723,7 @@ _FALLBACK_TITLES = frozenset({"HTML Report Card", "SVG Visual"})
 
 
 def _is_routine_status_card(title: str, plain_text: str, code: str, action_cue: bool) -> bool:
-    """Pulse/beta/bridge/scale-up status cards and short trivial acks are routine."""
+    """Pulse/beta/bridge/scale-up status cards, completion titles, and short acks are routine."""
     t = "" if (title or "") in _FALLBACK_TITLES else (title or "")
     if (
         _PULSE_STATUS_TITLE_RE.search(t)
@@ -708,13 +732,15 @@ def _is_routine_status_card(title: str, plain_text: str, code: str, action_cue: 
         or _SCALE_STATUS_RE.search(t)
     ):
         return True
-    pt = plain_text or ""
-    if len(pt) >= 140 or not _ROUTINE_ACK_RE.search(pt):
+    if action_cue or _DELIVERABLE_TITLE_RE.search(t):
         return False
     code_l = (code or "").lower()
     if "<svg" in code_l or "<table" in code_l:
         return False
-    return not _DELIVERABLE_TITLE_RE.search(t) and not action_cue
+    if t and _COMPLETION_STATUS_TITLE_RE.search(t):
+        return True
+    pt = plain_text or ""
+    return len(pt) < 220 and bool(_ROUTINE_ACK_RE.search(pt))
 
 
 def _prompt_requests_deliverable(prompt_text: str) -> bool:
@@ -728,10 +754,21 @@ def _is_deliverable_card(code: str, lang: str, title: str, summary: str) -> bool
     return bool(_DELIVERABLE_TITLE_RE.search(t))
 
 
-def _has_action_required_cue(has_action_card: bool, title: str, lead_text: str) -> bool:
+def _has_action_required_cue(has_action_card: bool, title: str, text: str) -> bool:
     if has_action_card:
         return True
-    return bool(_ACTION_REQUIRED_RE.search(f"{title or ''}\n{lead_text or ''}"))
+    haystack = f"{title or ''}\n{text or ''}"
+    for m in _ACTION_REQUIRED_RE.finditer(haystack):
+        prefix_raw = haystack[max(0, m.start() - 40):m.start()]
+        prefix_clause = _ACTION_CLAUSE_BREAK_RE.split(prefix_raw)[-1]
+        if _ACTION_NEG_PREFIX_RE.search(prefix_clause):
+            continue
+        suffix_raw = haystack[m.end():m.end() + 36]
+        suffix_clause = _ACTION_CLAUSE_BREAK_RE.split(suffix_raw)[0]
+        if _ACTION_NEG_SUFFIX_RE.search(suffix_clause):
+            continue
+        return True
+    return False
 
 
 def _classify_untagged_html_card(
@@ -748,8 +785,9 @@ def _classify_untagged_html_card(
     action-required cue, then the triggering turn (human request / deliverable
     shape / automated turn) decides the rest.
     """
-    plain_text = _strip_html_text(code)[:_PLAIN_TEXT_WINDOW]
-    action_cue = _has_action_required_cue(has_action_card, title, plain_text[:_ACTION_LEAD_WINDOW])
+    full_plain_text = _strip_html_text(code)[:_ACTION_TEXT_WINDOW]
+    plain_text = full_plain_text[:_PLAIN_TEXT_WINDOW]
+    action_cue = _has_action_required_cue(has_action_card, title, full_plain_text)
 
     if _is_bead_status_card(title, plain_text):
         return False, "bead_status"
@@ -800,17 +838,15 @@ def _extract_deliverables_from_items(
 
         # 1. Extract inline HTML / SVG report cards and collect non-fence ranges.
         fence_matches = list(_FENCE_BLOCK_RE.finditer(text))
-        has_action_card = any(
-            (m.group("lang") or "").strip().lower() in _ACTION_CARD_LANGS for m in fence_matches
-        )
+        fence_langs = [(m.group("lang") or "").strip().lower() for m in fence_matches]
         outside_chunks: list[str] = []
         cursor = 0
-        for match in fence_matches:
+        for idx, match in enumerate(fence_matches):
             before = text[cursor:match.start()]
             outside_chunks.append(before)
             cursor = match.end()
 
-            fence_lang = (match.group("lang") or "").strip().lower()
+            fence_lang = fence_langs[idx]
             if fence_lang not in ("html", "htm", "svg"):
                 continue
             body = match.group("body") or ""
@@ -821,13 +857,17 @@ def _extract_deliverables_from_items(
             html_content = _truncate_utf8_bytes(stripped_body, MAX_HTML_CONTENT_BYTES)
             title, summary = _extract_html_title_and_summary(html_content, lang, text[:match.start()])
             marker = _explicit_inbox_marker(match.group("info") or "", stripped_body)
+            fence_has_action_card = (
+                (idx > 0 and fence_langs[idx - 1] in _ACTION_CARD_LANGS)
+                or (idx + 1 < len(fence_langs) and fence_langs[idx + 1] in _ACTION_CARD_LANGS)
+            )
             if marker is False:
                 curated, filter_reason = False, "explicit_exclude"
             elif marker is True:
                 curated, filter_reason = True, "explicit_include"
             else:
                 curated, filter_reason = _classify_untagged_html_card(
-                    html_content, lang, title, summary, prev_user, has_action_card
+                    html_content, lang, title, summary, prev_user, fence_has_action_card
                 )
             dedup_key = hashlib.sha256(stripped_body.encode("utf-8")).hexdigest()[:24]
             oid = _make_output_id(thread_id, "html", dedup_key)
@@ -1334,19 +1374,21 @@ def set_output_reviewed(
 
 
 def mark_all_reviewed(srv: Any, project_id: str = "", kind: str = "all", include_all: bool = False) -> dict[str, Any]:
-    """Mark all currently visible matching deliverables as reviewed atomically.
+    """Mark all matching curated unread deliverables as reviewed atomically.
 
-    With ``include_all`` the snapshot also covers curated-filtered items; the
-    returned ``unread_count`` / ``latest_unread`` always reflect the curated
-    default pool so sidebar badges stay high-signal.
+    Unread badges and the mark-all-read action are scoped strictly to the
+    curated pool (``include_all`` is accepted for caller compatibility and
+    ignored) so routine status cards are never silently consumed and the
+    returned ``marked_count`` / ``unread_count`` stay consistent.
     """
+    _ = include_all
     snapshot = list_inbox_outputs(
         srv,
         project_id=project_id,
         kind=kind,
         status="unread",
         limit=MAX_LIST_LIMIT,
-        include_all=include_all,
+        include_all=False,
     )
     target_ids = [item["id"] for item in snapshot["items"] if item.get("id")]
 

@@ -1031,7 +1031,6 @@
       const body = {
         project_id: String(st.inboxProjectId || "").trim(),
         kind: String(st.inboxFilter || "all").trim().toLowerCase() || "all",
-        include_all: Boolean(st.inboxIncludeAll),
       };
       const run = function (signal) {
         markAllInFlight = true;

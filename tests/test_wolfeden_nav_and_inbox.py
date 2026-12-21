@@ -644,6 +644,102 @@ class TestVisualInboxCuratedFilter(unittest.TestCase):
         self.assertFalse(done_card["curated"])
         self.assertIn(done_card["filter_reason"], ("unrequested_status", "routine_status"))
 
+    def test_review_hardening_negation_prompt_narrowing_action_window_and_fence_scoping(self):
+        auto_sender = {
+            "kind": "user",
+            "sender_type": "beta_callback",
+            "explicit_human": False,
+            "text": "[Beta Completed] wave finished",
+            "timestamp": self.TS,
+        }
+
+        # Must-Fix 1: broadened action-required negation (prefix & suffix phrasings).
+        negated_bodies = [
+            ("without-action", "<div><h2>Deploy Note</h2><p>Shipped without action required on the staging cluster.</p></div>"),
+            ("by-nobody", "<div><h2>Weekly Digest Note</h2><p>Action required by nobody this week after automation landed.</p></div>"),
+            ("colon-none", "<div><h2>Rollout Check</h2><p>Action required: none. Everything stayed within baseline.</p></div>"),
+            ("no-further", "<div><h2>Check Complete</h2><p>No further action needed after the cache warmup finished.</p></div>"),
+        ]
+        for label, body in negated_bodies:
+            with self.subTest(negated_action=label):
+                card = self._extract_single(f"```html\n{body}\n```", auto_sender)
+                self.assertFalse(card["curated"], f"negated action phrase {label} must not be curated")
+                self.assertNotEqual(card["filter_reason"], "action_required")
+
+        # Must-Fix 5: action cue after >300 chars of preamble (even after an earlier negated phrase).
+        long_preamble = "No action required on the preliminary lint pass. " + ("Routine check output line. " * 22)
+        late_action_body = f"<div><h2>Release Gate</h2><p>{long_preamble}Your decision needed: approve production rollout.</p></div>"
+        late_card = self._extract_single(f"```html\n{late_action_body}\n```", auto_sender)
+        self.assertTrue(late_card["curated"])
+        self.assertEqual(late_card["filter_reason"], "action_required")
+
+        # Must-Fix 2 & Should-Fix 4: everyday coding prompts must not promote plain Done/status cards.
+        ordinary_prompts = [
+            "review this PR please",
+            "plan the work for tomorrow",
+            "show me the error",
+            "draw up a list of remaining items",
+            "can you audit this function",
+        ]
+        plain_done_short = "```html\n<div><h2>Done — applied the edit</h2><p>Applied the requested edit cleanly.</p></div>\n```"
+        plain_done_long = (
+            "```html\n<div><h2>Done — applied the edit</h2>"
+            "<p>Applied the requested edit across the module and verified local imports, formatting, and syntax checks cleanly with zero regressions observed in the workspace.</p>"
+            "</div>\n```"
+        )
+        for prompt in ordinary_prompts:
+            for length_label, snippet in (("short", plain_done_short), ("long", plain_done_long)):
+                with self.subTest(prompt=prompt, length=length_label):
+                    card = self._extract_single(
+                        snippet,
+                        {"kind": "user", "sender_type": "user", "explicit_human": True, "text": prompt, "timestamp": self.TS},
+                    )
+                    self.assertFalse(card["curated"], f"plain done card should stay hidden for prompt {prompt!r}")
+
+        # Must-Fix 3: action-card flag is scoped per adjacent HTML fence, not message-wide.
+        multi_fence_msg = (
+            "```html\n<div><h2>Worker Output Snapshot</h2>"
+            "<p>Unrelated background notes from the previous pass in the repository.</p></div>\n```\n\n"
+            "```html\n<div><h2>Rollout Scope Preview</h2>"
+            "<p>Staging preview paired directly with the approval card below.</p></div>\n```\n\n"
+            '```action-card\n{"title":"Approve rollout"}\n```'
+        )
+        extracted = _visual_inbox._extract_deliverables_from_items(
+            [auto_sender, {"kind": "assistant", "text": multi_fence_msg, "timestamp": self.TS}],
+            "harness:fence-scope",
+            "",
+            self.TS,
+            _server,
+        )
+        by_title = {c["title"]: c for c in extracted}
+        self.assertEqual(len(by_title), 2)
+        self.assertFalse(by_title["Worker Output Snapshot"]["curated"])
+        self.assertEqual(by_title["Worker Output Snapshot"]["filter_reason"], "automated_turn")
+        self.assertTrue(by_title["Rollout Scope Preview"]["curated"])
+        self.assertEqual(by_title["Rollout Scope Preview"]["filter_reason"], "action_required")
+
+        # Should-Fix 2 & 3: quoted info attributes & <script> string literals must not misfire explicit markers.
+        deliverable_user = {
+            "kind": "user",
+            "sender_type": "user",
+            "explicit_human": True,
+            "text": "Give me a comparison mockup",
+            "timestamp": self.TS,
+        }
+        quoted_attr_card = self._extract_single(
+            '```html title="Status of build"\n<div><h2>Architecture Comparison</h2><p>Quoted title attr has word status.</p></div>\n```',
+            deliverable_user,
+        )
+        self.assertTrue(quoted_attr_card["curated"])
+        self.assertNotEqual(quoted_attr_card["filter_reason"], "explicit_exclude")
+
+        script_marker_card = self._extract_single(
+            '```html\n<div><h2>Architecture Comparison</h2><script>const s = "<!-- inbox:exclude -->";</script><p>Marker inside script literal.</p></div>\n```',
+            deliverable_user,
+        )
+        self.assertTrue(script_marker_card["curated"])
+        self.assertNotEqual(script_marker_card["filter_reason"], "explicit_exclude")
+
     def test_real_card_title_extraction(self):
         cases = [
             (
@@ -1004,6 +1100,28 @@ class TestVisualInboxBackendAPI(_VisualInboxHermeticMixin, unittest.TestCase):
                 self.assertFalse(by_title["Automated Worker Snapshot"]["curated"])
                 self.assertEqual(by_title["Automated Worker Snapshot"]["filter_reason"], "automated_turn")
 
+        # Must-Fix 4: mark-all-read stays strictly curated even when include_all=True is sent,
+        # so routine status cards are never silently consumed and counts remain consistent.
+        expected_curated_unread = default_payload["unread_count"]
+        st_mar, mar_res = _http_json(
+            f"{self.base_url}/api/inbox/outputs/mark-all-read",
+            method="POST",
+            body={"include_all": True},
+        )
+        self.assertEqual(st_mar, 200)
+        self.assertEqual(mar_res["marked_count"], expected_curated_unread)
+        self.assertEqual(mar_res["unread_count"], 0)
+        self.assertIsNone(mar_res["latest_unread"])
+
+        st_after, after_all = _http_json(f"{self.base_url}/api/inbox/outputs?include_all=1")
+        self.assertEqual(st_after, 200)
+        self.assertEqual(after_all["unread_count"], 0)
+        after_by_title = {it["title"]: it for it in after_all["items"]}
+        self.assertTrue(after_by_title["Curated Cache Comparison"]["reviewed"])
+        self.assertFalse(after_by_title["Pulse Sprint Checkpoint"]["reviewed"])
+        self.assertFalse(after_by_title["Opted Out Mockup"]["reviewed"])
+        self.assertFalse(after_by_title["Automated Worker Snapshot"]["reviewed"])
+
 
 @unittest.skipUnless(PLAYWRIGHT_AVAILABLE, "playwright not installed")
 class TestVisualInboxPlaywrightE2E(_VisualInboxHermeticMixin, unittest.TestCase):
@@ -1272,6 +1390,8 @@ class TestVisualInboxPlaywrightE2E(_VisualInboxHermeticMixin, unittest.TestCase)
                         page.wait_for_selector("#inboxView.open", state="visible", timeout=10000)
                         page.wait_for_selector("#inboxCuratedBadge", state="visible", timeout=10000)
                         curated_badge = page.locator("#inboxCuratedBadge")
+                        self.assertEqual(curated_badge.get_attribute("role"), "status")
+                        self.assertEqual(curated_badge.get_attribute("aria-live"), "polite")
                         self.assertEqual(curated_badge.inner_text().strip(), f"Curated \u00b7 {expected_hidden} hidden")
 
                         toggle = page.locator("#inboxIncludeAllToggle")
