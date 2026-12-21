@@ -33,6 +33,8 @@ class _FakeHandler(_server.WolfeDenHandler):
     def __init__(self, path="", body_bytes=b"", headers=None):
         self.path = path
         self.headers = dict(headers or {})
+        if headers is None:
+            self.headers.setdefault(_server.HUMAN_SESSION_HEADER, _server.get_human_session_token())
         if body_bytes and "Content-Length" not in self.headers:
             self.headers["Content-Length"] = str(len(body_bytes))
         self.rfile = io.BytesIO(body_bytes)
