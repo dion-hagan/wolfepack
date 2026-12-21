@@ -16282,16 +16282,17 @@ body.light .composer-sse-badge {
 }
 .drawer-search-head {
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  align-items: stretch;
   gap: 6px;
   padding: 8px 10px;
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
-  flex-wrap: wrap;
 }
 .drawer-search-input-wrap {
-  flex: 1;
-  min-width: 120px;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   gap: 4px;
@@ -16356,8 +16357,7 @@ body.light .composer-sse-badge {
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 6px 10px;
-  border-bottom: 1px solid var(--border);
+  padding: 0;
   flex-shrink: 0;
   flex-wrap: wrap;
 }
@@ -16520,10 +16520,7 @@ body.theme-light .artifact-stage-head,
 body.light .artifact-stage-head,
 :root[data-theme="light"] .drawer-search-head,
 body.theme-light .drawer-search-head,
-body.light .drawer-search-head,
-:root[data-theme="light"] .drawer-search-scopes,
-body.theme-light .drawer-search-scopes,
-body.light .drawer-search-scopes { border-bottom-color: rgba(15, 23, 42, 0.10); }
+body.light .drawer-search-head { border-bottom-color: rgba(15, 23, 42, 0.10); }
 :root[data-theme="light"] .drawer-tabs,
 body.theme-light .drawer-tabs,
 body.light .drawer-tabs {
@@ -53063,24 +53060,30 @@ body.light .pulse-popover {
         .replace(/\n+$/, "");
     };
     let dossierInner = "";
-    if (parsed.preamble) dossierInner += '<div class="sitrep-section-body sitrep-preamble">' + esc(parsed.preamble) + "</div>";
-    if (parsed.structured) {
-      dossierInner += beadShowSectionBlock("1. MISSION", parsed.sections.mission, null, null);
-      dossierInner += beadShowSectionBlock("2. ACCEPTANCE", proseOf(parsed.sections.acceptance), parsed.checklist, parsed);
-      dossierInner += beadShowSectionBlock("3. FLEET & SCOPE", parsed.sections.fleet, null, null);
-      dossierInner += beadShowSectionBlock("4. RISKS & BLOCKERS", parsed.sections.risks, null, null);
-    } else if (typeof renderPrettyBeadBodyHtml === "function") {
+    if (typeof renderPrettyBeadBodyHtml === "function") {
+      // Route both structured PACK-SITREP and plain beads through the pretty
+      // body renderer (owns the sitrep preamble, section cards, inline code,
+      // file/label chips, and interactive acceptance checkboxes).
       dossierInner += '<div class="bead-show-pretty-legacy">'
         + renderPrettyBeadBodyHtml(bead.description, {
           labels: bead.labels,
           interactiveCheckboxes: true,
-          parsed: parsed,
         })
         + "</div>";
     } else {
-      dossierInner += beadShowSectionBlock("Description", proseOf(bead.description), parsed.checklist.length ? parsed.checklist : null, parsed);
+      if (parsed.structured && parsed.preamble) {
+        dossierInner += '<div class="sitrep-section-body sitrep-preamble">' + esc(parsed.preamble) + "</div>";
+      }
+      if (parsed.structured) {
+        dossierInner += beadShowSectionBlock("1. MISSION", parsed.sections.mission, null, null);
+        dossierInner += beadShowSectionBlock("2. ACCEPTANCE", proseOf(parsed.sections.acceptance), parsed.checklist, parsed);
+        dossierInner += beadShowSectionBlock("3. FLEET & SCOPE", parsed.sections.fleet, null, null);
+        dossierInner += beadShowSectionBlock("4. RISKS & BLOCKERS", parsed.sections.risks, null, null);
+      } else {
+        dossierInner += beadShowSectionBlock("Description", proseOf(bead.description), parsed.checklist.length ? parsed.checklist : null, parsed);
+      }
     }
-    const dossierCard = '<div class="bead-show-card"><div class="bead-show-card-head">PACK-SITREP' + (parsed.structured ? "" : " " + BEAD_SITREP_MID_DOT + " legacy description") + "</div>" + dossierInner + "</div>";
+    const dossierCard = '<div class="bead-show-card"><div class="bead-show-card-head">' + (parsed.structured ? "PACK-SITREP" : "Description") + "</div>" + dossierInner + "</div>";
     // Dependency chips
     const deps = beadBlockingDeps(bead, byId);
     const dependents = beadShowDependents(bead, byId);
