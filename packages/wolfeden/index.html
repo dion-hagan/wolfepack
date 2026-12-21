@@ -19724,13 +19724,20 @@ body.light .side-new-msg-pill {
   box-shadow: 0 3px 10px rgba(15, 23, 42, 0.14);
 }
 
-/* Narrow-viewport & mobile responsive guards: protect Main >= 280px floor */
-@media (max-width: 1100px) {
+/* Narrow-viewport & mobile responsive guards: protect Main >= 280px floor & prevent horizontal overflow */
+@media (max-width: 1180px) {
   .thread-col { min-width: 280px; }
-  #sideDrawer.side-drawer.open { min-width: 300px; }
-  #sideDrawer.side-drawer.is-expanded { width: 48vw !important; }
+  #sideDrawer.side-drawer.open {
+    min-width: 280px;
+    max-width: 52%;
+    width: min(var(--drawer-width, 360px), 52%) !important;
+  }
+  #sideDrawer.side-drawer.is-expanded {
+    max-width: 54%;
+    width: 54% !important;
+  }
 }
-@media (max-width: 860px) {
+@media (max-width: 960px) {
   #sideDrawer.side-drawer.open {
     position: absolute;
     right: 0;
@@ -35668,8 +35675,12 @@ body.light .tr-kpi-pill {
     }
     if (!isThreads) {
       disconnectStream();
-    } else if (state.activeId && !state.activeCouncilId) {
-      connectStream(state.activeId);
+      if (typeof disconnectSideStream === "function") disconnectSideStream();
+    } else {
+      if (state.activeId && !state.activeCouncilId) {
+        connectStream(state.activeId);
+      }
+      if (typeof syncSideStream === "function") syncSideStream();
     }
     if (isInbox) {
       populateInboxProjectFilter();
@@ -35733,6 +35744,9 @@ body.light .tr-kpi-pill {
     state.userClearedActive = true;
     state.activeId = null;
     state.activeMeta = null;
+    if (typeof syncSideStream === "function" && state.drawerOpen && normalizeDrawerTab(state.drawerTab) === "side") {
+      syncSideStream();
+    }
     renderApprovalBanner(null);
     state.totalItems = 0;
     state.toolCards.clear();
@@ -40892,6 +40906,7 @@ body.light .tr-kpi-pill {
       try { state.sideFetchAbort.abort(); } catch (_) {}
       state.sideFetchAbort = null;
     }
+    state.sideLoadingForId = null;
   }
 
   function updateSideFavRailOverflow() {
@@ -41244,9 +41259,9 @@ body.light .tr-kpi-pill {
         state.sideItems = [];
         state.sideTotalItems = 0;
         state.sideHasUnseen = false;
+        disconnectSideStream();
         selectSession(res.mainId);
-        if (res.sideId) loadSideSession(res.sideId);
-        else renderSideCompanionPanel();
+        if (!res.sideId) renderSideCompanionPanel();
       });
     }
     const openMainBtn = cont.querySelector('[data-side-act="open-main"]');
@@ -41347,6 +41362,7 @@ body.light .tr-kpi-pill {
 
     const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
     state.sideFetchAbort = ctrl;
+    state.sideLoadingForId = clean;
     try {
       const res = await fetch("/api/sessions/" + encodeURIComponent(clean) + "?after=0", ctrl ? { signal: ctrl.signal } : {});
       if (state.sideThreadId !== clean) return;
@@ -41362,6 +41378,7 @@ body.light .tr-kpi-pill {
       if (err && err.name === "AbortError") return;
     } finally {
       if (state.sideFetchAbort === ctrl) state.sideFetchAbort = null;
+      if (state.sideLoadingForId === clean) state.sideLoadingForId = null;
     }
   }
 
@@ -41377,6 +41394,9 @@ body.light .tr-kpi-pill {
     if (state.activeId && state.sideThreadId === state.activeId) {
       disconnectSideStream();
       renderSideCompanionPanel();
+      return;
+    }
+    if (state.sideLoadingForId === state.sideThreadId) {
       return;
     }
     if (state.sideStreamForId !== state.sideThreadId || !state.sideItems.length) {
@@ -41403,14 +41423,18 @@ body.light .tr-kpi-pill {
   function openInSideView(id) {
     const clean = String(id || "").trim();
     if (!clean) return;
+    const changed = state.sideThreadId !== clean;
     saveSideThreadId(clean);
     state.sideUnlockedBeta = false;
     state.sideHasUnseen = false;
+    if (changed) {
+      state.sideItems = [];
+      state.sideTotalItems = 0;
+      disconnectSideStream();
+    }
     setDrawerTab("side");
     if (!state.drawerOpen) {
       setDrawerOpen(true);
-    } else {
-      loadSideSession(clean);
     }
     if (typeof renderSidebar === "function" && el.sessionList) renderSidebar();
   }
@@ -46721,9 +46745,6 @@ body.light .tr-kpi-pill {
     state.activeId = id;
     state.activeMeta = matched || null;
     state.totalItems = 0;
-    if (typeof syncSideStream === "function" && state.drawerOpen && normalizeDrawerTab(state.drawerTab) === "side") {
-      syncSideStream();
-    }
     state.toolCards.clear();
     state.activeWorkGroup = null;
     resetProgressDock();
@@ -46745,6 +46766,9 @@ body.light .tr-kpi-pill {
       state.panelArtifacts = [];
       state.panelArtifactIdx = 0;
       refreshThreadArtifacts(false);
+    }
+    if (typeof syncSideStream === "function" && state.drawerOpen && normalizeDrawerTab(state.drawerTab) === "side") {
+      syncSideStream();
     }
     renderDrawerTerminal();
     markSeen(id, matched && matched.updated_at);
@@ -55534,6 +55558,9 @@ body.light .tr-kpi-pill {
     disconnectStream();
     state.activeId = null;
     state.activeMeta = null;
+    if (typeof syncSideStream === "function" && state.drawerOpen && normalizeDrawerTab(state.drawerTab) === "side") {
+      syncSideStream();
+    }
     resetProgressDock();
     state.activeCouncilId = cid;
     state.lastCouncilSig = "";
