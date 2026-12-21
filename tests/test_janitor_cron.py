@@ -1959,7 +1959,7 @@ class TestJanitorSchedulerApiAndUI(_JanitorTestBase):
         seed.write_text("x\n", encoding="utf-8", newline="\n")
         _touch(seed, self.old)
         # dry run
-        code, res = self._req(base, "POST", "/api/janitor/run", {"dry_run": True})
+        code, res = self._req(base, "POST", "/api/janitor/run?sync=1", {"dry_run": True})
         self.assertEqual(code, 200)
         self.assertTrue(res["ok"])
         self.assertTrue(res["dry_run"])
@@ -1968,20 +1968,20 @@ class TestJanitorSchedulerApiAndUI(_JanitorTestBase):
         self.assertTrue(seed.exists())
         self.assertEqual(len(_read_lines(self.janitor_audit_path)), 1)
         # live run
-        code, res = self._req(base, "POST", "/api/janitor/run", {"dry_run": False})
+        code, res = self._req(base, "POST", "/api/janitor/run?sync=1", {"dry_run": False})
         self.assertEqual(code, 200)
         self.assertFalse(res["dry_run"])
         self.assertIn("pruned_task_log", [a.get("action") for a in res["actions"]])
         self.assertFalse(seed.exists())
         self.assertEqual(len(_read_lines(self.janitor_audit_path)), 2)
         # empty body falls back to dry_run_default (True)
-        code, res = self._req(base, "POST", "/api/janitor/run", {})
+        code, res = self._req(base, "POST", "/api/janitor/run?sync=1", {})
         self.assertEqual(code, 200)
         self.assertTrue(res["dry_run"])
         self.assertEqual(len(_read_lines(self.janitor_audit_path)), 3)
         # overrides reach the tick budget
         code, res = self._req(
-            base, "POST", "/api/janitor/run", {"dry_run": True, "overrides": {"max_items_per_tick": 3}}
+            base, "POST", "/api/janitor/run?sync=1", {"dry_run": True, "overrides": {"max_items_per_tick": 3}}
         )
         self.assertEqual(code, 200)
         self.assertEqual(res["budget"]["limit"], 3)

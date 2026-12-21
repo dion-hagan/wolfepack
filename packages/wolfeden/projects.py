@@ -70,6 +70,14 @@ DEFAULT_PACK_POLICY = {
     "failover_quota_pct": 90,
     "routing": "priority_or_label",
 }
+#: Per-project Ready-Queue Auto-Wake (wp-bl9.1): opt-in background watcher that
+#: nudges an idle Lead Alpha when its project's ``bd ready`` queue changes.
+DEFAULT_AUTO_DRAIN_READY = False
+DEFAULT_AUTO_DRAIN_MIN_PRIORITY = "all"
+ALLOWED_AUTO_DRAIN_MIN_PRIORITIES = ("all", "p0_p1")
+DEFAULT_AUTO_DRAIN_COOLDOWN_SEC = 120
+MIN_AUTO_DRAIN_COOLDOWN_SEC = 30
+MAX_AUTO_DRAIN_COOLDOWN_SEC = 3600
 DEFAULT_PROJECT_COLORS = (
     "#e89c52",
     "#5bc0eb",
@@ -94,6 +102,9 @@ PROTECTED_PROJECT_FIELDS = (
     "bridge_policy",
     "pending_stack_proposal",
     "permission_delegation",
+    "auto_drain_ready",
+    "auto_drain_min_priority",
+    "auto_drain_cooldown_sec",
     "id",
     "version",
     "slug",
@@ -369,6 +380,52 @@ def _normalize_color(val, fallback="#e89c52") -> str:
     if raw.startswith("#") and len(raw) in (4, 7):
         return raw
     return fallback
+
+
+def _normalize_auto_drain_ready(val, *, strict=False) -> bool:
+    """Coerce the per-project Ready-Queue Auto-Wake opt-in flag (default off)."""
+    if val is None:
+        return DEFAULT_AUTO_DRAIN_READY
+    if strict and not isinstance(val, bool):
+        raise ValueError("auto_drain_ready must be a boolean")
+    return _coerce_bool(val, DEFAULT_AUTO_DRAIN_READY)
+
+
+def _normalize_auto_drain_min_priority(val, *, strict=False) -> str:
+    """Coerce the Ready-Queue Auto-Wake priority floor to a known token."""
+    if val is None or str(val).strip() == "":
+        return DEFAULT_AUTO_DRAIN_MIN_PRIORITY
+    token = str(val).strip().lower()
+    if token in ALLOWED_AUTO_DRAIN_MIN_PRIORITIES:
+        return token
+    if strict:
+        raise ValueError(
+            f"Invalid auto_drain_min_priority '{val}'; expected one of {ALLOWED_AUTO_DRAIN_MIN_PRIORITIES}"
+        )
+    return DEFAULT_AUTO_DRAIN_MIN_PRIORITY
+
+
+def _normalize_auto_drain_cooldown_sec(val, *, strict=False) -> int:
+    """Coerce the Ready-Queue Auto-Wake cooldown, clamped to ``30..3600`` seconds.
+
+    Out-of-range integers clamp rather than raise (even under ``strict``) so
+    ``PATCH /api/projects/<id>`` persists a usable value instead of a 400.
+    """
+    if val is None or val == "":
+        return DEFAULT_AUTO_DRAIN_COOLDOWN_SEC
+    if strict and (isinstance(val, bool) or isinstance(val, float)):
+        raise ValueError("auto_drain_cooldown_sec must be an integer")
+    try:
+        num = int(val)
+    except (TypeError, ValueError):
+        if strict:
+            raise ValueError("auto_drain_cooldown_sec must be an integer") from None
+        return DEFAULT_AUTO_DRAIN_COOLDOWN_SEC
+    if num < MIN_AUTO_DRAIN_COOLDOWN_SEC:
+        return MIN_AUTO_DRAIN_COOLDOWN_SEC
+    if num > MAX_AUTO_DRAIN_COOLDOWN_SEC:
+        return MAX_AUTO_DRAIN_COOLDOWN_SEC
+    return num
 
 
 def _normalize_isolation_mode(val, *, strict=False) -> str:
@@ -1182,6 +1239,14 @@ def _normalize_project_record(
         strict=strict,
     )
 
+    auto_drain_ready = _normalize_auto_drain_ready(item.get("auto_drain_ready"), strict=strict)
+    auto_drain_min_priority = _normalize_auto_drain_min_priority(
+        item.get("auto_drain_min_priority"), strict=strict
+    )
+    auto_drain_cooldown_sec = _normalize_auto_drain_cooldown_sec(
+        item.get("auto_drain_cooldown_sec"), strict=strict
+    )
+
     created_at = _clean_str(item.get("created_at") or _now_iso(), 48)
     updated_at = _clean_str(item.get("updated_at") or created_at, 48)
 
@@ -1286,6 +1351,9 @@ def _normalize_project_record(
         "ops_health_hosts": ops_health_hosts,
         "bridge_policy": bridge_policy,
         "permission_delegation": permission_delegation,
+        "auto_drain_ready": auto_drain_ready,
+        "auto_drain_min_priority": auto_drain_min_priority,
+        "auto_drain_cooldown_sec": auto_drain_cooldown_sec,
         "packs": packs,
         "pack_policy": pack_policy,
         "primary_pack_id": primary_pack_id,

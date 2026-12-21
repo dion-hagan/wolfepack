@@ -50,6 +50,9 @@ RECALL_CHILD_INDEX_LIMIT = 20
 # Hard character budget for the session-start context block injected into a fresh
 # shift's first prompt. Small on purpose: it rides on every rotation.
 SESSION_CONTEXT_MAX_CHARS = 1500
+# Expanded context budget used specifically on fresh-shift rotation so the
+# larger standing-rules excerpt survives intact alongside role/PR facts.
+ROTATION_SESSION_CONTEXT_MAX_CHARS = 2800
 
 
 def get_auto_rotate_config(cfg=None):
@@ -167,6 +170,8 @@ def _has_stored_parent_link(session, srv):
     """
     if bool(session.get("parent_is_fallback")):
         return False
+    if "_stored_parent_verified" in session:
+        return bool(session["_stored_parent_verified"])
     if srv is None or str(session.get("source") or "").strip().lower() != "harness":
         return True
     run_id = str(session.get("run_id") or "").strip()
@@ -365,8 +370,15 @@ def _safe_float(raw, default):
 # --- handoff formatting -------------------------------------------------------
 
 
-def build_rotation_handoff_brief(base_brief, old_id, old_shift_number=1):
-    """Append a one-line pointer to the archived shift and its Recall history."""
+def build_rotation_handoff_brief(
+    base_brief,
+    old_id,
+    old_shift_number=1,
+    *,
+    anchor_block="",
+    max_chars=None,
+):
+    """Append an archived-shift Recall pointer and preserve any Zero-Drop Anchor."""
     text = "" if base_brief is None else str(base_brief)
     try:
         shift = int(old_shift_number)
@@ -374,11 +386,49 @@ def build_rotation_handoff_brief(base_brief, old_id, old_shift_number=1):
         shift = 1
     if shift < 1:
         shift = 1
-    text += (
+    footer = (
         "\n\n---\nArchived shift #%d: `%s` — search full prior history anytime via WolfeDen Recall (`/recall`)."
         % (shift, str(old_id or ""))
     )
-    return text
+    anchor_heading = "## Live Task & Queue State (Zero-Drop Anchor)"
+    clean_anchor = str(anchor_block or "").strip()
+
+    if anchor_heading in text:
+        idx = text.index(anchor_heading)
+        body_part = text[:idx].rstrip() + footer
+        anchor_part = text[idx:].strip()
+    else:
+        body_part = text.rstrip() + footer
+        anchor_part = clean_anchor
+
+    if not anchor_part:
+        if max_chars is None:
+            return body_part
+        try:
+            limit = int(max_chars)
+        except (TypeError, ValueError):
+            return body_part
+        return _clip(body_part, limit)
+
+    try:
+        import task_ledger
+        return task_ledger.apply_budget_preserving_anchor(
+            body_part, anchor_part, max_chars=max_chars
+        )
+    except Exception:
+        if max_chars is None:
+            return (body_part.rstrip() + "\n\n" + anchor_part) if body_part.strip() else anchor_part
+        try:
+            limit = int(max_chars)
+        except (TypeError, ValueError):
+            return (body_part.rstrip() + "\n\n" + anchor_part) if body_part.strip() else anchor_part
+        combined = (body_part.rstrip() + "\n\n" + anchor_part) if body_part.strip() else anchor_part
+        if len(combined) <= limit:
+            return combined
+        room = limit - len(anchor_part) - 2
+        if room < 20:
+            return anchor_part
+        return body_part[: room - 3].rstrip() + "...\n\n" + anchor_part
 
 
 # --- session-start context injection ------------------------------------------
@@ -402,7 +452,7 @@ MERGE_QUEUE_CANDIDATES = (
 _CONTEXT_TAIL_LINES = 5
 _CONTEXT_TAIL_MAX_CHARS = 350
 _CONTEXT_ROLE_MAX_CHARS = 450
-_CONTEXT_RULES_MAX_CHARS = 550
+_CONTEXT_RULES_MAX_CHARS = 1600
 _CONTEXT_READ_MAX_BYTES = 16384
 
 # Fallback secret-file guard, used when ``permissions`` cannot be imported. Matches
@@ -1025,6 +1075,8 @@ def rotate_harness_thread(
     new_cwd=None,
     display_title=None,
     label=None,
+    enriched_meta=None,
+    skip_result_enrich=False,
 ):
     """Retire ``harness:<run_id>`` and start a fresh shift that inherits its identity.
 
@@ -1097,10 +1149,13 @@ def rotate_harness_thread(
         if warm_busy or running_alive:
             return {"ok": False, "rotated": False, "skipped": "running"}
 
-        try:
-            enriched = srv._enrich_harness_entry(meta_dict, run_id)
-        except Exception:
-            enriched = dict(meta_dict)
+        if enriched_meta is not None:
+            enriched = enriched_meta
+        else:
+            try:
+                enriched = srv._enrich_harness_entry(meta_dict, run_id)
+            except Exception:
+                enriched = dict(meta_dict)
         if not is_rotatable_role(enriched) or not is_rotatable_role(meta_dict):
             return {"ok": False, "rotated": False, "skipped": "ineligible_role"}
 
@@ -1159,13 +1214,31 @@ def rotate_harness_thread(
             is_den_lead_thread = False
         project_id = "" if is_den_lead_thread else _resolve_project_id(srv, old_canonical_id, old_aliases, meta_dict)
         base_brief = srv._build_compaction_brief("harness", run_id, note=note)
-        handoff_brief = build_rotation_handoff_brief(base_brief, old_canonical_id, old_shift_num)
+        anchor_block = ""
+        if "## Live Task & Queue State (Zero-Drop Anchor)" not in str(base_brief or ""):
+            try:
+                import task_ledger
+                anchor_block = task_ledger.collect_live_anchor_for_session(
+                    srv=srv,
+                    project_id=project_id,
+                    cwd=target_cwd,
+                    thread_id=old_canonical_id,
+                )
+            except Exception:
+                anchor_block = ""
+        handoff_brief = build_rotation_handoff_brief(
+            base_brief,
+            old_canonical_id,
+            old_shift_num,
+            anchor_block=anchor_block,
+        )
         handoff_brief = inject_session_start_context(
             handoff_brief,
             cwd=target_cwd,
             project_id=project_id,
             thread_id=old_canonical_id,
             srv=srv,
+            max_chars=ROTATION_SESSION_CONTEXT_MAX_CHARS,
         )
         handoff_brief = srv._strip_nul_bytes(handoff_brief)
 
@@ -1380,10 +1453,13 @@ def rotate_harness_thread(
         except Exception:
             pass
 
-        try:
-            new_meta_enriched = srv._enrich_harness_entry(new_meta, new_run_id)
-        except Exception:
+        if skip_result_enrich:
             new_meta_enriched = dict(new_meta)
+        else:
+            try:
+                new_meta_enriched = srv._enrich_harness_entry(new_meta, new_run_id)
+            except Exception:
+                new_meta_enriched = dict(new_meta)
 
         return {
             "ok": True,
@@ -1827,7 +1903,59 @@ def resolve_active_shift_target(run_id, *, srv, max_hops=16):
     return target, leaf.get("reason_code"), leaf.get("reason_text")
 
 
-def prepare_reply_rotation(run_id, *, srv, cfg=None, allow_already_rotated=False):
+def _list_harness_sessions_light(srv, canonical_id_pre=""):
+    """Fast cached-or-meta-only harness session listing for rotation checks (wp-fat.3)."""
+    peek_fn = getattr(srv, "_peek_cached_sessions_readonly", None)
+    if callable(peek_fn):
+        try:
+            peeked = peek_fn()
+            if peeked and (
+                not canonical_id_pre
+                or any(isinstance(s, dict) and s.get("id") == canonical_id_pre for s in peeked)
+            ):
+                return peeked
+        except Exception:
+            pass
+    light_list = []
+    try:
+        runs_dirs = [getattr(srv, "RUNS_DIR", None)] + list(getattr(srv, "EXTRA_RUNS_DIRS", ()) or ())
+        seen_rids = set()
+        for rdir in runs_dirs:
+            if not rdir:
+                continue
+            rpath = pathlib.Path(rdir)
+            if not rpath.is_dir():
+                continue
+            for mp in rpath.glob("*.meta.json"):
+                rid = mp.name[:-len(".meta.json")]
+                if not rid or rid in seen_rids:
+                    continue
+                seen_rids.add(rid)
+                d = _read_meta_json(mp)
+                if not d:
+                    continue
+                r_id = str(d.get("run_id") or rid)
+                entry = dict(d)
+                entry["id"] = "harness:%s" % r_id
+                entry["run_id"] = r_id
+                entry["source"] = "harness"
+                entry["parent_is_fallback"] = False
+                entry["_stored_parent_verified"] = bool(
+                    str(d.get("parent_id") or "").strip() or str(d.get("parent_session_id") or "").strip()
+                )
+                light_list.append(entry)
+        return light_list
+    except Exception:
+        try:
+            return srv._list_sessions_readonly()
+        except Exception:
+            try:
+                return srv._list_sessions()
+            except Exception:
+                return []
+
+
+def prepare_reply_rotation(run_id, *, srv, cfg=None, allow_already_rotated=False, enriched_meta=None, on_rotation_start=None):
     """Decide, before dispatch, whether a reply should land on a newer shift.
 
     Returns ``(target_run_id, rotation_info_or_None)``. When ``run_id`` already
@@ -1876,14 +2004,17 @@ def prepare_reply_rotation(run_id, *, srv, cfg=None, allow_already_rotated=False
                 "reason_text": leaf.get("reason_text"),
             }
 
-        try:
-            enriched = srv._enrich_harness_entry(raw_meta, key)
-        except Exception:
-            enriched = dict(raw_meta)
-        try:
-            sessions = srv._list_sessions()
-        except Exception:
-            sessions = []
+        if enriched_meta is not None:
+            # wp-fat.3: the reply path hands over its cheap meta read; skip the
+            # full enrichment (disk index + live usage + git branch probe).
+            enriched = enriched_meta
+        else:
+            try:
+                enriched = srv._enrich_harness_entry(raw_meta, key)
+            except Exception:
+                enriched = dict(raw_meta)
+        canonical_id_pre = "harness:%s" % key
+        sessions = _list_harness_sessions_light(srv, canonical_id_pre=canonical_id_pre)
         try:
             is_busy = bool(srv._WARM_POOL.is_busy("harness:%s" % key))
         except Exception:
@@ -1908,9 +2039,20 @@ def prepare_reply_rotation(run_id, *, srv, cfg=None, allow_already_rotated=False
         if not eligible:
             return run_id, None
 
+        if callable(on_rotation_start):
+            try:
+                on_rotation_start()
+            except Exception:
+                pass
         try:
             res = rotate_harness_thread(
-                key, srv=srv, reason=reason_code, reason_text=reason_text, sessions=sessions
+                key,
+                srv=srv,
+                reason=reason_code,
+                reason_text=reason_text,
+                sessions=sessions,
+                enriched_meta=enriched,
+                skip_result_enrich=True,
             )
         except (OSError, LookupError, RuntimeError):
             return run_id, None
@@ -1997,7 +2139,13 @@ def maybe_post_turn_auto_rotate(run_id, *, srv):
             return None
         try:
             res = rotate_harness_thread(
-                key, srv=srv, reason=reason_code, reason_text=reason_text, sessions=sessions
+                key,
+                srv=srv,
+                reason=reason_code,
+                reason_text=reason_text,
+                sessions=sessions,
+                enriched_meta=enriched,
+                skip_result_enrich=True,
             )
         except (OSError, LookupError, RuntimeError):
             return None

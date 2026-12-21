@@ -838,6 +838,8 @@ class JanitorService:
         self._adapters: dict[str, Any] = dict(adapters) if isinstance(adapters, dict) else {}
         self._run_lock = threading.Lock()
         self._last_run: dict[str, Any] | None = None
+        self._active_run_id: str | None = None
+        self._active_dry_run: bool | None = None
 
     # -- paths & adapters ----------------------------------------------------------
 
@@ -1011,6 +1013,7 @@ class JanitorService:
             "cron": cfg["cron"],
             "dry_run_default": cfg["dry_run_default"],
             "running": self._run_lock.locked(),
+            "active_run_id": self._active_run_id,
             "last_run": self._last_run,
             "recent_audit": self.read_recent_audit(limit=audit_limit),
             "config_path": str(self._config_path()),
@@ -1272,6 +1275,140 @@ class JanitorService:
     ) -> dict[str, Any]:
         """Run one bounded janitor pass. Non-blocking: a second call while busy
         returns ``{"ok": False, "status": "already_running"}``."""
+        cfg, effective_dry_run = self._prepare_tick_config(dry_run=dry_run, overrides=overrides)
+        if not self._run_lock.acquire(blocking=False):
+            return {"ok": False, "status": "already_running", "error": "already_running", "dry_run": effective_dry_run}
+        started = time.time()
+        run_id = f"janitor-{uuid.uuid4().hex[:12]}"
+        return self._run_tick_locked(
+            cfg=cfg,
+            effective_dry_run=effective_dry_run,
+            trigger=trigger,
+            now_ts=now_ts,
+            run_id=run_id,
+            started=started,
+        )
+
+    def trigger_tick_async(
+        self,
+        *,
+        dry_run: bool | None = None,
+        trigger: str = "manual",
+        now_ts: float | None = None,
+        overrides: dict[str, Any] | None = None,
+        on_event: Callable[[str, dict[str, Any]], None] | None = None,
+    ) -> dict[str, Any]:
+        """Reserve and spawn a janitor tick on a daemon thread; returns immediately.
+
+        Emits ``janitor_started`` before returning and ``janitor_run`` when the tick
+        finishes (both best-effort through ``on_event``). Invalid ``overrides`` still
+        raise ``ValueError`` synchronously so callers can answer 400 at once. A second
+        call while a tick holds the lock gets ``{"ok": False, "status": "already_running"}``.
+        """
+        cfg, effective_dry_run = self._prepare_tick_config(dry_run=dry_run, overrides=overrides)
+        if not self._run_lock.acquire(blocking=False):
+            return {"ok": False, "status": "already_running", "error": "already_running", "dry_run": effective_dry_run}
+        started = time.time()
+        started_iso = _utc_now_iso(started)
+        run_id = f"janitor-{uuid.uuid4().hex[:12]}"
+        self._active_run_id = run_id
+        self._active_dry_run = effective_dry_run
+        if callable(on_event):
+            try:
+                on_event(
+                    "janitor_started",
+                    {
+                        "run_id": run_id,
+                        "dry_run": effective_dry_run,
+                        "trigger": str(trigger or "manual"),
+                        "status": "running",
+                        "ts": started_iso,
+                    },
+                )
+            except Exception:
+                pass
+
+        def _worker() -> None:
+            try:
+                res = self._run_tick_locked(
+                    cfg=cfg,
+                    effective_dry_run=effective_dry_run,
+                    trigger=trigger,
+                    now_ts=now_ts,
+                    run_id=run_id,
+                    started=started,
+                )
+            except Exception as exc:
+                res = {
+                    "ok": False,
+                    "run_id": run_id,
+                    "dry_run": effective_dry_run,
+                    "trigger": str(trigger or "manual"),
+                    "status": "error",
+                    "error": f"{type(exc).__name__}: {exc}",
+                }
+            if callable(on_event):
+                try:
+                    on_event(
+                        "janitor_run",
+                        {
+                            "run_id": run_id,
+                            "dry_run": effective_dry_run,
+                            "trigger": str(trigger or "manual"),
+                            "ok": bool(res.get("ok")),
+                            "status": res.get("status") or ("ok" if res.get("ok") else "error"),
+                            "summary": res.get("summary"),
+                            "actions": res.get("actions"),
+                            "skipped": res.get("skipped"),
+                            "budget": res.get("budget"),
+                            "worktrees_report": res.get("worktrees_report"),
+                            "worktrees_scan": res.get("worktrees_scan"),
+                            "error": res.get("error"),
+                        },
+                    )
+                except Exception:
+                    pass
+
+        t = threading.Thread(target=_worker, name=f"wolfeden-janitor-{run_id}", daemon=True)
+        try:
+            t.start()
+        except Exception as exc:
+            self._active_run_id = None
+            self._active_dry_run = None
+            self._run_lock.release()
+            if callable(on_event):
+                try:
+                    on_event(
+                        "janitor_run",
+                        {
+                            "run_id": run_id,
+                            "dry_run": effective_dry_run,
+                            "trigger": str(trigger or "manual"),
+                            "ok": False,
+                            "status": "error",
+                            "error": f"{type(exc).__name__}: {exc}",
+                        },
+                    )
+                except Exception:
+                    pass
+            raise
+        return {
+            "ok": True,
+            "run_id": run_id,
+            "status": "running",
+            "dry_run": effective_dry_run,
+            "trigger": str(trigger or "manual"),
+            "started_at": started_iso,
+        }
+
+    def _prepare_tick_config(
+        self,
+        *,
+        dry_run: bool | None = None,
+        overrides: dict[str, Any] | None = None,
+    ) -> tuple[dict[str, Any], bool]:
+        """Resolve cfg + effective dry_run before the run lock is touched, so invalid
+        overrides raise ``ValueError`` synchronously (HTTP 400 stays immediate)."""
         cfg = self.get_config()
         if overrides:
             if not isinstance(overrides, dict):
@@ -1281,13 +1418,25 @@ class JanitorService:
             effective_dry_run = bool(cfg["dry_run_default"])
         else:
             effective_dry_run = bool(dry_run)
-        if not self._run_lock.acquire(blocking=False):
-            return {"ok": False, "status": "already_running", "dry_run": effective_dry_run}
+        return cfg, effective_dry_run
+
+    def _run_tick_locked(
+        self,
+        *,
+        cfg: dict[str, Any],
+        effective_dry_run: bool,
+        trigger: str,
+        now_ts: float | None,
+        run_id: str,
+        started: float,
+    ) -> dict[str, Any]:
+        """Run the full tick. The caller must already hold ``self._run_lock``; this
+        method owns clearing the active-run state and releasing the lock in ``finally``."""
+        self._active_run_id = run_id
+        self._active_dry_run = effective_dry_run
         try:
-            started = time.time()
             now = float(now_ts) if now_ts is not None else started
             started_iso = _utc_now_iso(started)
-            run_id = f"janitor-{uuid.uuid4().hex[:12]}"
             sessions_raw = self._safe_call(self._adapter("list_sessions"), [])
             sessions = [s for s in sessions_raw if isinstance(s, dict)] if isinstance(sessions_raw, list) else []
             try:
@@ -1412,6 +1561,8 @@ class JanitorService:
                 "audit_logged": True,
             }
         finally:
+            self._active_run_id = None
+            self._active_dry_run = None
             self._run_lock.release()
 
     # -- phase 1: threads --------------------------------------------------------------------

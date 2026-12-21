@@ -1163,6 +1163,7 @@ def search_sessions(query_params, *, caller, srv):
 
 _CLAUDE_AUTH_CACHE_LOCK = threading.Lock()
 _CLAUDE_AUTH_CACHE = {"ts": 0.0, "res": None}
+_CLAUDE_AUTH_REFRESHING = False
 
 _AUTH_FALLBACK_OK_KEYWORDS = ("logged in", "authenticated")
 _AUTH_FALLBACK_FAIL_KEYWORDS = (
@@ -1200,8 +1201,45 @@ def is_auth_error_text(text):
     return False
 
 
-def check_claude_cli_auth(*, force=False, srv=None):
-    """Preflight the Claude CLI's auth state via `claude auth status` (cached 30s)."""
+def _kick_claude_auth_refresh(srv):
+    """Start at most one background `claude auth status` probe (coalesced)."""
+    global _CLAUDE_AUTH_REFRESHING
+    with _CLAUDE_AUTH_CACHE_LOCK:
+        if _CLAUDE_AUTH_REFRESHING:
+            return
+        _CLAUDE_AUTH_REFRESHING = True
+
+    def _refresh():
+        global _CLAUDE_AUTH_REFRESHING
+        try:
+            try:
+                check_claude_cli_auth(force=True, srv=srv)
+            except Exception:
+                pass
+        finally:
+            with _CLAUDE_AUTH_CACHE_LOCK:
+                _CLAUDE_AUTH_REFRESHING = False
+
+    threading.Thread(target=_refresh, name="claude-auth-refresh", daemon=True).start()
+
+
+def check_claude_cli_auth(*, force=False, allow_stale=False, srv=None):
+    """Preflight the Claude CLI's auth state via `claude auth status` (cached 30s).
+
+    ``allow_stale=True`` (reply preflight) never blocks on the subprocess: an
+    expired cache entry is served immediately while one coalesced background
+    refresh runs, and a cold cache returns an optimistic deferred verdict.
+    """
+    if allow_stale and not force:
+        with _CLAUDE_AUTH_CACHE_LOCK:
+            cached = _CLAUDE_AUTH_CACHE["res"]
+            fresh = cached is not None and (time.time() - _CLAUDE_AUTH_CACHE["ts"]) < CLAUDE_AUTH_CACHE_TTL_S
+        if cached is not None:
+            if not fresh:
+                _kick_claude_auth_refresh(srv)
+            return dict(cached)
+        _kick_claude_auth_refresh(srv)
+        return {"ok": True, "authenticated": None, "detail": "auth_check_deferred"}
     if not force:
         with _CLAUDE_AUTH_CACHE_LOCK:
             cached = _CLAUDE_AUTH_CACHE["res"]

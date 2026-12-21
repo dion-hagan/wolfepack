@@ -2326,3 +2326,943 @@ details[open] > .toc-summary .toc-chevron {
     margin-bottom: 4px;
   }
 }
+
+
+/* ============================================================================
+ * Concepts Hub (`/docs/concepts`), 16 Concept Pages & 6 Interactive Visuals
+ * Mid-Century Nocturnal Dark + Warm Parchment Light · WCAG AA · Zero CDNs
+ * ============================================================================ */
+
+.search-result-badge.is-concept {
+  color: var(--rose);
+}
+
+/* Concepts Callout Banner on /docs */
+.concepts-hub-callout {
+  padding: 28px 0 8px;
+}
+
+.concepts-callout-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 24px;
+  align-items: center;
+  padding: 28px 32px;
+  border-radius: var(--radius-lg);
+  background: linear-gradient(135deg, var(--surface) 0%, var(--bg-elevated) 100%);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-md);
+}
+
+.concepts-callout-panel .section-title {
+  font-size: clamp(1.35rem, 2.2vw, 1.85rem);
+  margin-bottom: 8px;
+}
+
+.concepts-callout-panel .section-lead {
+  font-size: 0.96rem;
+}
+
+/* Orientation Chips on /docs/concepts */
+.concepts-orientation-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 20px;
+}
+
+.orientation-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 7px 13px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text-soft);
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  text-decoration: none;
+  transition: border-color 140ms ease, color 140ms ease, background-color 140ms ease;
+}
+
+.orientation-chip:hover {
+  border-color: var(--border-strong);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* Concepts 4-Card Grid */
+.concepts-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+}
+
+.concept-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 22px 24px;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  text-decoration: none;
+  color: inherit;
+  transition: transform 150ms ease, border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
+}
+
+.concept-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+  box-shadow: var(--shadow-md);
+}
+
+.concept-card-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.concept-num {
+  color: var(--muted);
+}
+
+.concept-visual-pill {
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--teal-soft);
+  color: var(--teal);
+  font-weight: 600;
+}
+
+.concept-visual-pill.is-interactive {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.concept-card h3 {
+  font-family: var(--font-display);
+  font-size: 1.32rem;
+  line-height: 1.24;
+  margin: 0;
+  color: var(--text);
+}
+
+.concept-card p {
+  margin: 0;
+  font-size: 0.93rem;
+  color: var(--text-soft);
+  flex: 1 0 auto;
+}
+
+.concept-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 10px;
+  margin-top: 4px;
+  border-top: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  color: var(--muted);
+}
+
+.concept-read-time {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* Concept Page Banner & Quick-Jump Section Pills */
+.meta-pill-interactive {
+  background: var(--accent-soft);
+  border-color: var(--border-strong);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.concept-quickjump {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 20px;
+}
+
+.quickjump-label {
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  margin-right: 4px;
+}
+
+.quickjump-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text-soft);
+  font-size: 0.82rem;
+  font-weight: 500;
+  text-decoration: none;
+  transition: border-color 140ms ease, color 140ms ease, background-color 140ms ease;
+}
+
+.quickjump-pill:hover {
+  border-color: var(--border-strong);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* Grouped 4-Section Concept Sidebar */
+.sidebar-hub-link {
+  display: block;
+  margin-top: 10px;
+  margin-bottom: 12px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  border: 1px solid var(--border-strong);
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.sidebar-hub-link:hover {
+  color: var(--accent-strong);
+  background: var(--surface-hover);
+}
+
+.concept-sidebar {
+  max-height: calc(100vh - 112px);
+  overflow-y: auto;
+}
+
+.concept-sidebar-group {
+  margin-top: 14px;
+}
+
+.concept-sidebar-group-title {
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--muted);
+  font-weight: 600;
+  padding: 0 10px 4px;
+}
+
+.concept-sidebar-group ul {
+  margin-top: 2px;
+}
+
+/* At-a-Glance Strip */
+.concept-glance-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0 0 28px;
+}
+
+.concept-glance-item {
+  padding: 14px 16px;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.concept-glance-item dt {
+  font-family: var(--font-mono);
+  font-size: 0.69rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin: 0 0 4px;
+}
+
+.concept-glance-item dd {
+  margin: 0;
+  font-weight: 600;
+  font-size: 0.92rem;
+  color: var(--text);
+}
+
+/* Related Concepts Deck */
+.related-concepts-block {
+  margin-top: 28px;
+  padding-top: 24px;
+  border-top: 1px solid var(--border);
+}
+
+.related-concepts-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.related-concept-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 15px 17px;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  text-decoration: none;
+  color: var(--text-soft);
+  font-size: 0.86rem;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.related-concept-card:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+}
+
+.related-concept-group {
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--accent);
+}
+
+.related-concept-card strong {
+  font-family: var(--font-display);
+  font-size: 1.05rem;
+  color: var(--text);
+}
+
+.related-reading-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.related-reading-label {
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  color: var(--muted);
+}
+
+.related-reading-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--teal);
+  font-size: 0.84rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.related-reading-pill:hover {
+  border-color: var(--teal);
+  background: var(--teal-soft);
+}
+
+/* ============================================================================
+ * Interactive Zero-CDN Simulators & Theme-Aware Editorial SVGs
+ * ============================================================================ */
+
+.concept-sim {
+  margin: 24px 0 28px;
+  padding: 22px 24px;
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-md);
+}
+
+.concept-sim-head {
+  margin-bottom: 16px;
+}
+
+.concept-sim-kicker {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent);
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.concept-sim-title {
+  font-family: var(--font-display);
+  font-size: 1.32rem;
+  margin: 0 0 6px;
+  color: var(--text);
+}
+
+.concept-sim-sub {
+  margin: 0;
+  font-size: 0.92rem;
+  color: var(--muted);
+}
+
+.sim-controls-row {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.sim-controls-two {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.sim-slider-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sim-control-label {
+  font-size: 0.88rem;
+  color: var(--text-soft);
+}
+
+.sim-control-label strong {
+  font-family: var(--font-mono);
+  color: var(--accent);
+}
+
+.sim-range {
+  width: 100%;
+  accent-color: var(--accent);
+  cursor: pointer;
+  min-height: 28px;
+}
+
+.sim-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.mb-sm {
+  margin-bottom: 14px;
+}
+
+.sim-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 7px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-inset);
+  color: var(--text-soft);
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  font-weight: 500;
+  cursor: pointer;
+  min-height: 34px;
+  transition: border-color 130ms ease, background-color 130ms ease, color 130ms ease;
+}
+
+.sim-pill-btn:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.sim-pill-btn.is-active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 700;
+}
+
+.sim-state-btn.is-state-closed {
+  border-color: var(--sage);
+  color: var(--sage);
+}
+
+.sim-state-btn.is-state-in_progress {
+  border-color: var(--teal);
+  color: var(--teal);
+}
+
+.sim-state-btn.is-state-blocked {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.sim-svg-wrap,
+.concept-svg-scroll {
+  margin: 14px 0;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  border-radius: var(--radius-md);
+}
+
+.concept-svg-scroll {
+  margin: 0;
+}
+
+.sim-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.sim-stat {
+  padding: 11px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-inset);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.sim-stat-label {
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.sim-stat-val {
+  font-size: 0.92rem;
+  color: var(--text);
+  line-height: 1.35;
+}
+
+.sim-stat-val.is-safe {
+  color: var(--sage);
+}
+
+.sim-stat-val.is-warn {
+  color: var(--accent);
+}
+
+.sim-stat-val.is-danger {
+  color: var(--danger);
+}
+
+.sim-callout {
+  margin-top: 14px;
+  padding: 12px 15px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-inset);
+  font-size: 0.89rem;
+  color: var(--text-soft);
+}
+
+.sim-callout.is-safe {
+  border-color: var(--sage);
+  background: var(--sage-soft);
+  color: var(--text);
+}
+
+.sim-callout.is-warn {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.sim-callout.is-danger {
+  border-color: var(--danger);
+  background: var(--danger-soft);
+  color: var(--text);
+}
+
+.sim-inspector {
+  margin-top: 14px;
+  padding: 16px;
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+}
+
+.sim-inspector-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.sim-inspector-title {
+  font-family: var(--font-display);
+  font-size: 1.24rem;
+  margin: 2px 0 0;
+  color: var(--text);
+}
+
+.sim-svg-node {
+  cursor: pointer;
+}
+
+/* Theme-Aware Editorial & Simulator SVG Primitives */
+.concept-diagram-figure {
+  background: transparent;
+  padding: 0;
+  border: 0;
+}
+
+[data-theme="light"] .prose figure.concept-diagram-figure {
+  background: transparent;
+  border: 0;
+}
+
+.concept-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.csvg-bg {
+  fill: var(--surface-inset);
+  stroke: var(--border);
+  stroke-width: 1.2;
+}
+
+.csvg-strip {
+  fill: var(--bg-elevated);
+  stroke: var(--border);
+  stroke-width: 1;
+}
+
+.csvg-card {
+  fill: var(--surface);
+  stroke: var(--border);
+  stroke-width: 1.2;
+}
+
+.csvg-card-accent {
+  fill: var(--surface);
+  stroke: var(--accent);
+  stroke-width: 1.8;
+}
+
+.csvg-card-teal {
+  fill: var(--surface);
+  stroke: var(--teal);
+  stroke-width: 1.6;
+}
+
+.csvg-card-sage {
+  fill: var(--surface);
+  stroke: var(--sage);
+  stroke-width: 1.6;
+}
+
+.csvg-card-rose {
+  fill: var(--surface);
+  stroke: var(--danger);
+  stroke-width: 1.8;
+}
+
+.csvg-zone-muted {
+  fill: var(--bg-elevated);
+  stroke: var(--border);
+  stroke-width: 1;
+}
+
+.csvg-zone-sage {
+  fill: var(--sage-soft);
+  stroke: var(--sage);
+  stroke-width: 1.1;
+}
+
+.csvg-zone-rose {
+  fill: var(--danger-soft);
+  stroke: var(--danger);
+  stroke-width: 1.1;
+}
+
+.csvg-fill-sage {
+  fill: var(--sage);
+}
+
+.csvg-fill-accent {
+  fill: var(--accent);
+}
+
+.csvg-fill-teal {
+  fill: var(--teal);
+}
+
+.csvg-fill-rose {
+  fill: var(--danger);
+}
+
+.sim-bar-safe {
+  fill: var(--sage);
+  opacity: 0.72;
+}
+
+.sim-bar-warn {
+  fill: var(--accent);
+  opacity: 0.78;
+}
+
+.sim-bar-danger {
+  fill: var(--danger);
+  opacity: 0.76;
+}
+
+.sim-bar-safe.is-selected,
+.sim-bar-warn.is-selected,
+.sim-bar-danger.is-selected {
+  opacity: 1;
+  stroke: var(--text);
+  stroke-width: 2;
+}
+
+.csvg-line-soft {
+  stroke: var(--muted);
+  stroke-width: 1.4;
+  opacity: 0.55;
+}
+
+.csvg-line-accent {
+  stroke: var(--accent);
+  stroke-width: 2.2;
+}
+
+.csvg-line-teal {
+  stroke: var(--teal);
+  stroke-width: 2;
+}
+
+.csvg-line-sage {
+  stroke: var(--sage);
+  stroke-width: 2;
+}
+
+.csvg-curve-accent {
+  stroke: var(--accent);
+  stroke-width: 3.2;
+  stroke-linecap: round;
+}
+
+.csvg-dot-sage {
+  fill: var(--sage);
+  stroke: var(--surface);
+  stroke-width: 2;
+}
+
+.csvg-dot-accent {
+  fill: var(--accent);
+  stroke: var(--surface);
+  stroke-width: 2;
+}
+
+.csvg-kicker {
+  fill: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.csvg-tag-accent {
+  fill: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.csvg-tag-teal {
+  fill: var(--teal);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.csvg-tag-sage {
+  fill: var(--sage);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.csvg-tag-rose {
+  fill: var(--danger);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.csvg-tag-muted {
+  fill: var(--text-soft);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.csvg-label {
+  fill: var(--text);
+  font-family: var(--font-display);
+  font-size: 14.5px;
+  font-weight: 700;
+}
+
+.csvg-label-accent {
+  fill: var(--accent);
+  font-family: var(--font-display);
+  font-size: 14.5px;
+  font-weight: 700;
+}
+
+.csvg-muted {
+  fill: var(--text-soft);
+  font-family: var(--font-sans);
+  font-size: 12px;
+}
+
+.csvg-mono {
+  fill: var(--text-soft);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+.csvg-bar-ink {
+  fill: var(--accent-ink);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+/* Warm Parchment Light-Theme WCAG AA (>= 4.5:1) Contrast Overrides for Concepts */
+[data-theme="light"] .concept-banner .section-kicker,
+[data-theme="light"] .concept-group-section .section-kicker,
+[data-theme="light"] .concepts-hub-callout .section-kicker,
+[data-theme="light"] .concept-sim-kicker,
+[data-theme="light"] .concept-read-time,
+[data-theme="light"] .related-concept-group,
+[data-theme="light"] .sim-control-label strong,
+[data-theme="light"] .sim-stat-val.is-warn,
+[data-theme="light"] .sidebar-hub-link,
+[data-theme="light"] .meta-pill-interactive,
+[data-theme="light"] .concept-visual-pill.is-interactive,
+[data-theme="light"] .concept-sidebar a:hover,
+[data-theme="light"] .concept-sidebar a[aria-current="page"] {
+  color: var(--accent-strong);
+}
+
+[data-theme="light"] .concept-visual-pill,
+[data-theme="light"] .related-reading-pill {
+  color: #12586c;
+}
+
+[data-theme="light"] .sim-stat-val.is-safe,
+[data-theme="light"] .sim-state-btn.is-state-closed {
+  color: #155733;
+}
+
+[data-theme="light"] .sim-stat-val.is-danger,
+[data-theme="light"] .sim-state-btn.is-state-blocked {
+  color: #9e2019;
+}
+
+[data-theme="light"] .sim-pill-btn.is-active {
+  background: var(--accent-strong);
+  border-color: var(--accent-strong);
+  color: #fcf9f2;
+}
+
+[data-theme="light"] .csvg-kicker,
+[data-theme="light"] .csvg-tag-accent,
+[data-theme="light"] .csvg-label-accent {
+  fill: var(--accent-strong);
+}
+
+[data-theme="light"] .csvg-tag-sage {
+  fill: #155733;
+}
+
+[data-theme="light"] .csvg-tag-teal {
+  fill: #12586c;
+}
+
+[data-theme="light"] .csvg-tag-rose {
+  fill: #9e2019;
+}
+
+[data-theme="light"] .csvg-muted,
+[data-theme="light"] .csvg-mono,
+[data-theme="light"] .csvg-tag-muted {
+  fill: #2f2720;
+}
+
+[data-theme="light"] .csvg-fill-accent,
+[data-theme="light"] .sim-bar-warn {
+  fill: #93460a;
+}
+
+[data-theme="light"] .csvg-fill-sage,
+[data-theme="light"] .sim-bar-safe {
+  fill: #155733;
+}
+
+[data-theme="light"] .csvg-fill-teal {
+  fill: #12586c;
+}
+
+[data-theme="light"] .csvg-fill-rose,
+[data-theme="light"] .sim-bar-danger {
+  fill: #9e2019;
+}
+
+[data-theme="light"] .csvg-bar-ink {
+  fill: #fcf9f2;
+}
+
+/* Responsive adjustments for Concepts Hub, Sidebar, and Simulators */
+@media (max-width: 1024px) {
+  .concept-sidebar {
+    max-height: none;
+    overflow-y: visible;
+  }
+  .concepts-callout-panel {
+    grid-template-columns: 1fr;
+    gap: 16px;
+  }
+}
+
+@media (max-width: 720px) {
+  .concepts-grid,
+  .concept-glance-grid,
+  .related-concepts-grid,
+  .sim-controls-two,
+  .sim-stats-grid {
+    grid-template-columns: 1fr;
+  }
+  .concept-sim {
+    padding: 16px;
+  }
+  .concepts-callout-panel {
+    padding: 20px;
+  }
+  .concept-svg {
+    min-width: 660px;
+  }
+}

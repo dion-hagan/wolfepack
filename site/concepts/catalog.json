@@ -1,0 +1,382 @@
+{
+  "groups": [
+    {
+      "key": "pack-hierarchy",
+      "title": "Pack Hierarchy",
+      "kicker": "Chain of Command",
+      "description": "Four distinct agent roles—from portfolio-wide chief of staff down to $0 local workers—so frontier intelligence steers strategy while fast workers grind code."
+    },
+    {
+      "key": "workspaces",
+      "title": "Workspaces",
+      "kicker": "Four-Page Command Post",
+      "description": "How WolfeDen organizes live chats, visual deliverables, operational controls, and git-native task graphs into one calm studio."
+    },
+    {
+      "key": "observability-cadence",
+      "title": "Observability & Cadence",
+      "kicker": "Telemetry & Rhythm",
+      "description": "Keep local GPUs out of KV thrash, forecast subscription runway before you spend it, and ship on calm clock-aligned rhythms."
+    },
+    {
+      "key": "companion-core-concepts",
+      "title": "Companion Core Concepts",
+      "kicker": "Isolation, Safety & Craft",
+      "description": "Write-fenced repositories, 3-tier permission walls, synced cross-provider playbooks, and zero-clone peer reviews."
+    }
+  ],
+  "concepts": [
+    {
+      "order": 1,
+      "slug": "den-lead",
+      "title": "Den Lead",
+      "group_key": "pack-hierarchy",
+      "group": "Pack Hierarchy",
+      "summary": "Your portfolio-wide chief of staff with read visibility across every project, routing priorities through Project Alphas without micromanaging.",
+      "visual_kind": "interactive",
+      "visual_id": "pack-hierarchy",
+      "visual_focus": "den-lead",
+      "visual_label": "Pack Hierarchy Explorer",
+      "glance": [
+        {"label": "Role", "value": "Level 4 Chief of Staff"},
+        {"label": "Scope", "value": "Portfolio-wide read + #bridge"},
+        {"label": "Hard Limit", "value": "Never bypasses a live Project Alpha"}
+      ],
+      "related_concepts": ["alpha", "project-packs-bridge", "permissions-guardrails", "inbox"],
+      "related_reading": [
+        {"title": "The Pack Model", "route": "/docs/the-pack-model"},
+        {"title": "Projects as Business Units", "route": "/docs/projects-as-business-units"}
+      ]
+    },
+    {
+      "order": 2,
+      "slug": "alpha",
+      "title": "Alpha",
+      "group_key": "pack-hierarchy",
+      "group": "Pack Hierarchy",
+      "summary": "A project's technical VP: designs architecture, delegates execution to Betas and Pups, reviews diffs, and guards main.",
+      "visual_kind": "interactive",
+      "visual_id": "pack-hierarchy",
+      "visual_focus": "alpha",
+      "visual_label": "Pack Hierarchy Explorer",
+      "glance": [
+        {"label": "Role", "value": "Project Technical Lead"},
+        {"label": "Budget", "value": "Frontier brain (~10–15% of tokens)"},
+        {"label": "Standing Rule", "value": "Delegates multi-file builds"}
+      ],
+      "related_concepts": ["den-lead", "beta", "council", "tasks-beads"],
+      "related_reading": [
+        {"title": "Alphas and The Council", "route": "/docs/alphas-and-the-council"},
+        {"title": "Leading the Pack", "route": "/blog/leading-the-pack-why-multi-agent-ai-needs-a-command-post-not-another-chat-box"}
+      ]
+    },
+    {
+      "order": 3,
+      "slug": "beta",
+      "title": "Beta",
+      "group_key": "pack-hierarchy",
+      "group": "Pack Hierarchy",
+      "summary": "A domain engineering manager who owns an isolated git worktree, orchestrates Pups, runs verification, and rings Alpha automatically when done.",
+      "visual_kind": "interactive",
+      "visual_id": "pack-hierarchy",
+      "visual_focus": "beta",
+      "visual_label": "Pack Hierarchy Explorer",
+      "glance": [
+        {"label": "Role", "value": "Worktree & Feature Manager"},
+        {"label": "Isolation", "value": "Dedicated git worktree branch"},
+        {"label": "Reuse", "value": "Rebound cleanly via /clear + cwd"}
+      ],
+      "related_concepts": ["alpha", "pup", "threads", "pack-sprint"],
+      "related_reading": [
+        {"title": "Zero-Token Agent Coordination", "route": "/blog/zero-token-agent-coordination-warm-bells-live-terminals-and-graceful-self-restart"},
+        {"title": "Conversations and Shift Handoffs", "route": "/docs/conversations-and-shift-handoffs"}
+      ]
+    },
+    {
+      "order": 4,
+      "slug": "pup",
+      "title": "Pup",
+      "group_key": "pack-hierarchy",
+      "group": "Pack Hierarchy",
+      "summary": "A bounded, single-task specialist contractor running on $0 local GPUs or low-cost cloud APIs that executes tight briefs and stops early if stuck.",
+      "visual_kind": "interactive",
+      "visual_id": "pack-hierarchy",
+      "visual_focus": "pup",
+      "visual_label": "Pack Hierarchy Explorer",
+      "glance": [
+        {"label": "Role", "value": "Bounded Worker / Reviewer / Scout"},
+        {"label": "Cost", "value": "$0 local GPU or low-cost Flash"},
+        {"label": "Safety Rule", "value": "2-strike STATUS: BLOCKED escalation"}
+      ],
+      "related_concepts": ["beta", "performance", "simulations", "permissions-guardrails"],
+      "related_reading": [
+        {"title": "Making Pups First-Class Citizens", "route": "/blog/making-pups-first-class-citizens-clean-rooms-calm-focus-and-fearless-archiving"},
+        {"title": "Teaching a $0 RTX 5090 to Punch Above Its Weight", "route": "/blog/teaching-a-0-dollar-rtx-5090-to-punch-above-its-weight"}
+      ]
+    },
+    {
+      "order": 5,
+      "slug": "command",
+      "title": "Command",
+      "group_key": "workspaces",
+      "group": "Workspaces",
+      "summary": "The unified operations wing inside WolfeDen's 4-page shell—bringing Tasks, Cron watchers, Memory recall, Usage telemetry, and Settings into one clean rail.",
+      "visual_kind": "diagram",
+      "visual_id": "command-shell",
+      "visual_focus": "",
+      "visual_label": "4-Page Shell Diagram",
+      "glance": [
+        {"label": "Workspace", "value": "Operations Hub (1 of 4 top pages)"},
+        {"label": "Surfaces", "value": "Tasks · Cron · Memory · Usage"},
+        {"label": "Design Goal", "value": "Zero stranded sidebars or tab wrap"}
+      ],
+      "related_concepts": ["threads", "inbox", "tasks-beads", "performance"],
+      "related_reading": [
+        {"title": "Day-to-Day Operations", "route": "/docs/day-to-day-operations"},
+        {"title": "From 13 Seconds to 70ms", "route": "/blog/from-13-seconds-to-70ms-the-day-our-remote-dashboard-froze-solid"}
+      ]
+    },
+    {
+      "order": 6,
+      "slug": "threads",
+      "title": "Threads",
+      "group_key": "workspaces",
+      "group": "Workspaces",
+      "summary": "Warm, long-lived agent conversations with live sidebar previews, context-window meters, automatic compaction, and clean 0% shift rotations.",
+      "visual_kind": "diagram",
+      "visual_id": "threads-lifecycle",
+      "visual_focus": "",
+      "visual_label": "Thread Lifecycle Diagram",
+      "glance": [
+        {"label": "Sweet Spot", "value": "45–55% context utilization"},
+        {"label": "Scan Signal", "value": "1-line iMessage-style sidebar preview"},
+        {"label": "Continuity", "value": "Auto-rotate fresh 0% shift + handoff"}
+      ],
+      "related_concepts": ["command", "inbox", "beta", "pulse"],
+      "related_reading": [
+        {"title": "Conversations and Shift Handoffs", "route": "/docs/conversations-and-shift-handoffs"},
+        {"title": "Cutting Context Bloat by 96%", "route": "/blog/cutting-context-bloat-by-96-percent-teaching-ai-agents-to-read-the-table-of-contents-first"}
+      ]
+    },
+    {
+      "order": 7,
+      "slug": "inbox",
+      "title": "Inbox",
+      "group_key": "workspaces",
+      "group": "Workspaces",
+      "summary": "Your calm, scannable review queue for human-facing visual deliverables—sandboxed HTML report cards, images, PDFs, and Markdown specs—with one-click Jump to Thread.",
+      "visual_kind": "diagram",
+      "visual_id": "inbox-pipeline",
+      "visual_focus": "",
+      "visual_label": "Visual Inbox Diagram",
+      "glance": [
+        {"label": "Captures", "value": "HTML Cards · Images · PDFs · Markdown"},
+        {"label": "Security", "value": "Sandboxed iframe + workspace fence"},
+        {"label": "Workflow", "value": "Review calmly, then jump to source"}
+      ],
+      "related_concepts": ["threads", "command", "den-lead", "project-packs-bridge"],
+      "related_reading": [
+        {"title": "Day-to-Day Operations", "route": "/docs/day-to-day-operations"},
+        {"title": "Harness Architecture", "route": "/docs/harness-architecture"}
+      ]
+    },
+    {
+      "order": 8,
+      "slug": "tasks-beads",
+      "title": "Tasks / Beads",
+      "group_key": "workspaces",
+      "group": "Workspaces",
+      "summary": "Git-native, dependency-aware task tickets grouped under Initiatives so every agent sees what is ready, what is blocked, and what ships next—right beside the code.",
+      "visual_kind": "interactive",
+      "visual_id": "bead-dag",
+      "visual_focus": "",
+      "visual_label": "Bead DAG State Flow",
+      "glance": [
+        {"label": "Lifecycle", "value": "open → in_progress → blocked → closed"},
+        {"label": "Hierarchy", "value": "Every Bead attaches to an Initiative"},
+        {"label": "Storage", "value": "Git-native next to your repo"}
+      ],
+      "related_concepts": ["command", "alpha", "pack-sprint", "project-packs-bridge"],
+      "related_reading": [
+        {"title": "Git-Native Task Graphs and the Health Cockpit", "route": "/blog/git-native-task-graphs-and-the-health-cockpit"},
+        {"title": "Getting Started", "route": "/docs/getting-started"}
+      ]
+    },
+    {
+      "order": 9,
+      "slug": "performance",
+      "title": "Performance",
+      "group_key": "observability-cadence",
+      "group": "Observability & Cadence",
+      "summary": "Real-time GPU and provider telemetry—tok/s decode speed, prompt cache hit %, KV-cache pressure, and the 2B/2R local cap that keeps hardware fast instead of thrashing.",
+      "visual_kind": "interactive",
+      "visual_id": "kv-thrash",
+      "visual_focus": "",
+      "visual_label": "KV Thrash Simulator",
+      "glance": [
+        {"label": "Safe Local Cap", "value": "≤ 4 Basalt slots (2B + 2R split)"},
+        {"label": "Key Signals", "value": "tok/s · Cache Hit % · KV Pressure"},
+        {"label": "Golden Rule", "value": "Spill overflow past 4 to cloud Flash"}
+      ],
+      "related_concepts": ["simulations", "pup", "pack-sprint", "command"],
+      "related_reading": [
+        {"title": "Teaching a $0 RTX 5090 to Punch Above Its Weight", "route": "/blog/teaching-a-0-dollar-rtx-5090-to-punch-above-its-weight"},
+        {"title": "Near-100% Uptime at Low Cost", "route": "/docs/near-100-uptime-at-low-cost"}
+      ]
+    },
+    {
+      "order": 10,
+      "slug": "simulations",
+      "title": "Simulations",
+      "group_key": "observability-cadence",
+      "group": "Observability & Cadence",
+      "summary": "What-if fleet runway planning before you scale up: test Beta counts, local GPU offload shares, and spillover mixes to confirm your quota outlasts the weekly reset.",
+      "visual_kind": "interactive",
+      "visual_id": "fleet-runway",
+      "visual_focus": "",
+      "visual_label": "What-If Fleet Runway Slider",
+      "glance": [
+        {"label": "Core Question", "value": "Days to 100% > Days to Reset?"},
+        {"label": "Separation", "value": "Plan Quota % vs API Cash $"},
+        {"label": "Guardrail", "value": "Low-Spend & automatic failover"}
+      ],
+      "related_concepts": ["performance", "pack-sprint", "pup", "command"],
+      "related_reading": [
+        {"title": "Near-100% Uptime at Low Cost", "route": "/docs/near-100-uptime-at-low-cost"},
+        {"title": "Owning Your Own Engine", "route": "/blog/owning-your-own-engine-local-ai-cloud-freedom-and-pack-stride"}
+      ]
+    },
+    {
+      "order": 11,
+      "slug": "pulse",
+      "title": "Pulse",
+      "group_key": "observability-cadence",
+      "group": "Observability & Cadence",
+      "summary": "Clock-aligned :00/:30 release checkpoints that let WolfeDen restart cleanly onto fresh code in 7.4 seconds—with a 5-minute wind-down, 3-minute grace, and automatic resume.",
+      "visual_kind": "interactive",
+      "visual_id": "pulse-window",
+      "visual_focus": "",
+      "visual_label": "Pulse Window Scrubber",
+      "glance": [
+        {"label": "Cadence", "value": ":00 / :30 clock-aligned windows"},
+        {"label": "Phases", "value": "Sprint → -5m Wind-Down → +3m Grace"},
+        {"label": "Zero Waste", "value": "Skip-if-clean + 7.4s auto-resume"}
+      ],
+      "related_concepts": ["pack-sprint", "threads", "beta", "tasks-beads"],
+      "related_reading": [
+        {"title": "Zero-Token Agent Coordination", "route": "/blog/zero-token-agent-coordination-warm-bells-live-terminals-and-graceful-self-restart"},
+        {"title": "The Co-Evolution Mindset", "route": "/blog/the-co-evolution-mindset-building-an-agent-studio-that-rewrites-itself-with-you"}
+      ]
+    },
+    {
+      "order": 12,
+      "slug": "pack-sprint",
+      "title": "Pack Sprint",
+      "group_key": "observability-cadence",
+      "group": "Observability & Cadence",
+      "summary": "Operating inside Pack Stride—the sustainable homeostasis where parallel work, local GPU headroom, and human review velocity ship clean verified code without chaos.",
+      "visual_kind": "diagram",
+      "visual_id": "pack-sprint-stride",
+      "visual_focus": "",
+      "visual_label": "Pack Stride Curve",
+      "glance": [
+        {"label": "Philosophy", "value": "Homeostasis of speed & quality"},
+        {"label": "Ceiling", "value": "2–3 Betas · ≤4 Basalt · ≤10 total"},
+        {"label": "Evidence Gate", "value": "Unit + E2E + read-only Reviewer"}
+      ],
+      "related_concepts": ["pulse", "simulations", "performance", "tasks-beads"],
+      "related_reading": [
+        {"title": "Owning Your Own Engine", "route": "/blog/owning-your-own-engine-local-ai-cloud-freedom-and-pack-stride"},
+        {"title": "Gating Releases with Evidence", "route": "/blog/gating-releases-with-evidence-two-test-tracks-and-a-clean-room-arch"}
+      ]
+    },
+    {
+      "order": 13,
+      "slug": "project-packs-bridge",
+      "title": "Project Packs & Bridge",
+      "group_key": "companion-core-concepts",
+      "group": "Companion Core Concepts",
+      "summary": "Each repository runs as an isolated, write-fenced business unit with its own Alpha and backlog, coordinating across projects through audited #bridge memos and urgent dispatches.",
+      "visual_kind": "diagram",
+      "visual_id": "project-packs-bridge",
+      "visual_focus": "",
+      "visual_label": "Project Packs & Bridge Diagram",
+      "glance": [
+        {"label": "Isolation", "value": "Write-fenced root_cwd + own stack"},
+        {"label": "Default Link", "value": "Async #bridge Inbox (~50 tokens)"},
+        {"label": "Loop Guard", "value": "Max 2 hops + 30s cooldown"}
+      ],
+      "related_concepts": ["den-lead", "alpha", "permissions-guardrails", "council"],
+      "related_reading": [
+        {"title": "Projects as Business Units", "route": "/docs/projects-as-business-units"},
+        {"title": "Running AI Swarms Like Autonomous Business Units", "route": "/blog/running-ai-swarms-like-autonomous-business-units"}
+      ]
+    },
+    {
+      "order": 14,
+      "slug": "permissions-guardrails",
+      "title": "Permissions & Guardrails",
+      "group_key": "companion-core-concepts",
+      "group": "Companion Core Concepts",
+      "summary": "A three-ring mechanical trust fence: Tier 1 safe reads auto-run, Tier 2 project commands delegate to Betas/Alphas, and Tier 3 secrets, deploys, and billing stay locked to the Human CEO.",
+      "visual_kind": "interactive",
+      "visual_id": "permission-router",
+      "visual_focus": "",
+      "visual_label": "3-Tier Permission Router",
+      "glance": [
+        {"label": "Tier 1", "value": "Safe reads & tests auto-allowed"},
+        {"label": "Tier 2", "value": "Project-safe writes delegated"},
+        {"label": "Tier 3", "value": "Strictly Human CEO (HTTP 403)"}
+      ],
+      "related_concepts": ["project-packs-bridge", "den-lead", "skills-standing-rules", "pup"],
+      "related_reading": [
+        {"title": "Harness Architecture", "route": "/docs/harness-architecture"},
+        {"title": "Founder Story", "route": "/founder"}
+      ]
+    },
+    {
+      "order": 15,
+      "slug": "skills-standing-rules",
+      "title": "Skills & Standing Rules",
+      "group_key": "companion-core-concepts",
+      "group": "Companion Core Concepts",
+      "summary": "Reusable playbooks (SKILL.md) and persistent dated preferences (RULES.md) authored once and synced mechanically across Claude Code, Antigravity, and Codex.",
+      "visual_kind": "diagram",
+      "visual_id": "skills-rules-fanout",
+      "visual_focus": "",
+      "visual_label": "Skills & Rules Sync Diagram",
+      "glance": [
+        {"label": "Skills", "value": "Versioned SKILL.md playbooks"},
+        {"label": "Standing Rules", "value": "User-local + opt-in repo defaults"},
+        {"label": "Sync", "value": "1 command fans out to all providers"}
+      ],
+      "related_concepts": ["permissions-guardrails", "alpha", "threads", "council"],
+      "related_reading": [
+        {"title": "Why WolfeDen", "route": "/blog/why-wolfeden-how-a-multi-provider-command-post-compares-to-frontier-harnesses"},
+        {"title": "Getting Started", "route": "/docs/getting-started"}
+      ]
+    },
+    {
+      "order": 16,
+      "slug": "council",
+      "title": "Council",
+      "group_key": "companion-core-concepts",
+      "group": "Companion Core Concepts",
+      "summary": "Summon peer Alphas via @handle for a bounded, read-only second opinion inside your current project—getting diverse model perspectives with zero ghost-clone token burn.",
+      "visual_kind": "diagram",
+      "visual_id": "council-consult",
+      "visual_focus": "",
+      "visual_label": "Read-Only Council Diagram",
+      "glance": [
+        {"label": "Trigger", "value": "@handle mention or Council modal"},
+        {"label": "Safety", "value": "Strictly read-only advisory turn"},
+        {"label": "Efficiency", "value": "Zero cold ghost-clone duplication"}
+      ],
+      "related_concepts": ["alpha", "project-packs-bridge", "skills-standing-rules", "den-lead"],
+      "related_reading": [
+        {"title": "Killing Ghost-Clone Token Burn", "route": "/blog/killing-ghost-clone-token-burn-read-only-councils-and-live-mention-routing"},
+        {"title": "Alphas and The Council", "route": "/docs/alphas-and-the-council"}
+      ]
+    }
+  ]
+}

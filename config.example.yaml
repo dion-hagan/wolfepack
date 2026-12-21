@@ -57,6 +57,18 @@ AGENT_LIMIT: 3
 # (protects RTX 5090 Slot 2 KV cache; env override: WOLFE_LOCAL_BASALT_MAX_CONCURRENT).
 LOCAL_BASALT_MAX_CONCURRENT_PUPS: 4
 
+# Maximum concurrent active Builder Pups per parent Beta (distinct reviewer role excluded;
+# fleet policy key: max_pups_per_beta; env override: WOLFE_MAX_PUPS_PER_BETA).
+MAX_PUPS_PER_BETA: 2
+
+# Workstation-wide active agent ceiling for Pup spawns (fleet policy key: max_total_active_agents;
+# env override: WOLFE_MAX_TOTAL_ACTIVE_AGENTS). WolfeDen server counts all live sessions
+# (Claude + Antigravity + runs/); local `howl run` checks active runs recorded in runs/.
+MAX_TOTAL_ACTIVE_AGENTS: 10
+
+# Duplicate-Pup storm dedupe window in seconds (env override: WOLFE_PUP_DEDUPE_WINDOW_S).
+PUP_DEDUPE_WINDOW_S: 60
+
 # A diff this long or longer counts as "big" for review by risk.
 BIG_DIFF_LINES: 500
 

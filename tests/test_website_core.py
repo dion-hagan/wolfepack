@@ -91,6 +91,7 @@ def built_dist(tmp_path_factory: pytest.TempPathFactory) -> pathlib.Path:
     )
     assert len(result.posts) == 13
     assert len(result.docs) == 9
+    assert len(result.concepts) == 16
     assert len(result.assets) == 37
     return out_dir
 
@@ -153,14 +154,18 @@ def test_build_pipeline_catalog_assets_and_zero_leaks(built_dist: pathlib.Path) 
 
     assert manifest["counts"]["posts"] == 13
     assert manifest["counts"]["docs"] == 9
+    assert manifest["counts"]["concepts"] == 16
     assert manifest["counts"]["assets"] == 37
     assert len(manifest["posts"]) == 13
     assert len(manifest["docs"]) == 9
+    assert len(manifest["concepts"]) == 16
     assert len(manifest["assets"]) == 37
 
-    # /founder is a first-class published route in the manifest
+    # /founder and /docs/concepts are first-class published routes in the manifest
     assert manifest["routes"]["founder"] == FOUNDER_ROUTE
+    assert manifest["routes"]["concepts"] == "/docs/concepts"
     assert (built_dist / "founder" / "index.html").is_file()
+    assert (built_dist / "docs" / "concepts" / "index.html").is_file()
 
     # Every wiki asset must be copied to dist/assets/
     wiki_assets = sorted(p.name for p in (WIKI_DIR / "assets").iterdir() if p.is_file())
@@ -364,6 +369,18 @@ def test_landing_hero_card_links_to_post_10_and_fallback(built_dist: pathlib.Pat
         assert POST_10_TITLE in fallback.text
 
 
+def test_landing_featured_stories_leads_with_post_13(built_dist: pathlib.Path) -> None:
+    landing_html = (built_dist / "index.html").read_text(encoding="utf-8")
+    stories_start = landing_html.index('aria-labelledby="blog-heading"')
+    stories_end = landing_html.index("</section>", stories_start)
+    stories_section = landing_html[stories_start:stories_end]
+    cards = re.findall(r'<article class="story-card">.*?</article>', stories_section, flags=re.S)
+    assert len(cards) == 6, f"expected 6 Featured Stories cards, got {len(cards)}"
+    assert POST_13_ROUTE in cards[0], "Post 13 must lead the Featured Stories grid"
+    assert "Owning Your Own Engine" in cards[0]
+    assert "13 ·" in cards[0]
+
+
 # ---------------------------------------------------------------------------
 # 2. HTTP Server, static routes, gzip, headers, waitlist & export API
 # ---------------------------------------------------------------------------
@@ -415,10 +432,12 @@ def test_server_healthz_static_gzip_headers_and_all_routes(
         static_routes = [
             "/blog",
             "/docs",
+            "/docs/concepts",
             "/founder",
             "/manifest.json",
             "/static/styles.css",
             "/static/app.js",
+            "/static/concepts.js",
         ]
         for route in static_routes:
             st, _, _ = _http_request(f"{base}{route}")
@@ -429,6 +448,9 @@ def test_server_healthz_static_gzip_headers_and_all_routes(
         for doc in manifest["docs"]:
             st, _, _ = _http_request(f"{base}{doc['route']}")
             assert st == 200, f"Expected 200 for {doc['route']}, got {st}"
+        for concept in manifest["concepts"]:
+            st, _, _ = _http_request(f"{base}{concept['route']}")
+            assert st == 200, f"Expected 200 for {concept['route']}, got {st}"
         for asset in manifest["assets"]:
             st, hdrs, _ = _http_request(f"{base}{asset}", method="HEAD")
             assert st == 200, f"Expected 200 for {asset}, got {st}"

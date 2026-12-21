@@ -2095,6 +2095,7 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
               <tr><td>Entity Links</td><td><code>POST /api/beads/&lt;id&gt;/links</code></td><td><code>[]</code></td><td>Branch, PR, Thread ID</td><td>Shows clickable live PR/thread badges directly on the card.</td></tr>
               <tr><td>Health Cockpit</td><td><code>GET /api/cockpit/health</code></td><td>Live</td><td>Pack, PR, approvals</td><td>Surfaces stale PRs, waiting approvals, and blocked items at a glance.</td></tr>
               <tr><td>Uninitialized Repos</td><td><code>beads_initialized</code></td><td>Auto-detected</td><td><code>true | false</code></td><td>Returns calm HTTP 200 notice if a repo hasn&rsquo;t run <code>bd init</code> yet.</td></tr>
+              <tr><td><span class="term" tabindex="0" data-term="ready-queue-auto-wake">Ready-Queue Auto-Wake</span></td><td>Project Edit / <code>auto_drain_ready</code></td><td><code>false</code> (opt-in)</td><td><code>true | false</code>, priority <code>all | p0_p1</code>, cooldown <code>30&ndash;3600s</code> (default <code>120s</code>)</td><td>Wakes an idle Lead Alpha seat at zero tokens when ready Beads wait and quota, concurrency, and Pulse guardrails are clear; deduplicates unchanged queues and never spawns Betas/Pups directly (<code>GET /api/ready-queue-watcher/status</code>).</td></tr>
             </tbody>
           </table>
         </div>
@@ -2109,7 +2110,7 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
         <span class="callout-title">5. What Has Personally Worked For Us</span>
         <ul>
           <li><strong>Zero orphaned Beads:</strong> Attaching every task to an Initiative epic keeps portfolio progress readable in seconds and makes closing epics effortless.</li>
-          <li><strong>Check <code>bd ready --json</code> before going idle</strong> so Alphas keep draining unblocked priority work instead of waiting for manual nudges.</li>
+          <li><strong>Check <code>bd ready --json</code> before going idle</strong> so Alphas keep draining unblocked priority work instead of waiting for manual nudges &mdash; or switch on <span class="term" tabindex="0" data-term="ready-queue-auto-wake">Ready-Queue Auto-Wake</span> and let the server do it at zero tokens.</li>
         </ul>
       </div>
     </section>

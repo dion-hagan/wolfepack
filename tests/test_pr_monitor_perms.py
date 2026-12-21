@@ -701,10 +701,14 @@ class TestPRMonitorHttp(_PRTestBase):
     def _path(self, thread_id=THREAD_ID):
         return "/api/sessions/%s/pr" % urllib.parse.quote(thread_id, safe="")
 
-    def _req(self, method, path, body=None, timeout=10):
+    def _req(self, method, path, body=None, timeout=10, headers=None):
         data = json.dumps(body).encode("utf-8") if body is not None else None
-        headers = {"Content-Type": "application/json"} if data is not None else {}
-        req = urllib.request.Request(self.base + path, data=data, headers=headers, method=method)
+        req_headers = dict(headers) if headers is not None else {}
+        if data is not None:
+            req_headers.setdefault("Content-Type", "application/json")
+        if method in ("POST", "PATCH", "PUT", "DELETE") and headers is None:
+            req_headers.setdefault(_server.HUMAN_SESSION_HEADER, _server.get_human_session_token())
+        req = urllib.request.Request(self.base + path, data=data, headers=req_headers, method=method)
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return resp.status, json.loads(resp.read().decode("utf-8"))
@@ -2045,7 +2049,7 @@ class AuditSecurityHardeningTests(unittest.TestCase):
                     self.assertEqual(body.get("code"), "cross_project_denied")
 
                 # Non-bool auto_fix over HTTP returns 400.
-                code, body = _call("POST", f"/api/sessions/{enc_a}/pr", {"repo": REPO, "pr_number": 7, "auto_fix": "false"})
+                code, body = _call("POST", f"/api/sessions/{enc_a}/pr", {"repo": REPO, "pr_number": 7, "auto_fix": "false"}, token=tok_beta_a)
                 self.assertEqual(code, 400, body)
             finally:
                 httpd.shutdown()

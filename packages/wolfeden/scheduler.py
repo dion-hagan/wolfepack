@@ -505,7 +505,7 @@ class CronScheduler:
         sid = _safe_id(schedule_id)
         with self._lock:
             if sid in self._in_flight:
-                return {"ok": False, "status": "already_running", "schedule_id": sid}
+                return {"ok": False, "status": "already_running", "error": "already_running", "schedule_id": sid}
             sched = None
             for it in self._load_all():
                 if it.get("id") == sid:
@@ -515,9 +515,142 @@ class CronScheduler:
                 raise LookupError(f"Schedule {sid} not found")
             self._in_flight.add(sid)
 
-        started = time.monotonic()
         run_id = f"run-{uuid.uuid4().hex[:8]}"
         started_iso = _utc_now_iso()
+        if self.on_event:
+            try:
+                self.on_event(
+                    "schedule_started",
+                    {
+                        "schedule_id": sid,
+                        "name": sched.get("name"),
+                        "run_id": run_id,
+                        "status": "running",
+                        "manual": manual,
+                        "ts": started_iso,
+                    },
+                )
+            except Exception:
+                pass
+        return self._run_schedule_body(sid, sched, run_id, started_iso, manual=manual, minute_key=minute_key)
+
+    def trigger_schedule_async(
+        self,
+        schedule_id: str,
+        *,
+        manual: bool = True,
+        minute_key: str = "",
+    ) -> dict[str, Any]:
+        """Reserve and spawn a schedule run on a daemon thread; returns immediately.
+
+        Emits ``schedule_started`` before returning; the worker thread emits
+        ``schedule_run`` when the run finishes, so SSE clients see both ends of the
+        lifecycle. ``LookupError`` (unknown schedule) and ``ValueError`` (bad id)
+        raise synchronously. A second call while the schedule runs gets
+        ``{"ok": False, "status": "already_running"}``.
+        """
+        if not manual and self.is_draining is not None:
+            try:
+                if self.is_draining():
+                    return {"ok": False, "status": "paused_draining", "schedule_id": _safe_id(schedule_id)}
+            except Exception:
+                pass
+        sid = _safe_id(schedule_id)
+        with self._lock:
+            if sid in self._in_flight:
+                return {"ok": False, "status": "already_running", "error": "already_running", "schedule_id": sid}
+            sched = None
+            for it in self._load_all():
+                if it.get("id") == sid:
+                    sched = dict(it)
+                    break
+            if sched is None:
+                raise LookupError(f"Schedule {sid} not found")
+            self._in_flight.add(sid)
+
+        run_id = f"run-{uuid.uuid4().hex[:8]}"
+        started_iso = _utc_now_iso()
+        if self.on_event:
+            try:
+                self.on_event(
+                    "schedule_started",
+                    {
+                        "schedule_id": sid,
+                        "name": sched.get("name"),
+                        "run_id": run_id,
+                        "status": "running",
+                        "manual": manual,
+                        "ts": started_iso,
+                    },
+                )
+            except Exception:
+                pass
+        t = threading.Thread(
+            target=self._run_schedule_body,
+            args=(sid, sched, run_id, started_iso),
+            kwargs={"manual": manual, "minute_key": minute_key},
+            name=f"wolfeden-cron-{sid}",
+            daemon=True,
+        )
+        try:
+            t.start()
+        except Exception as exc:
+            with self._lock:
+                self._in_flight.discard(sid)
+            if self.on_event:
+                try:
+                    self.on_event(
+                        "schedule_run",
+                        {
+                            "schedule_id": sid,
+                            "name": sched.get("name"),
+                            "run_id": run_id,
+                            "status": "error",
+                            "run": {
+                                "run_id": run_id,
+                                "started_at": started_iso,
+                                "finished_at": _utc_now_iso(),
+                                "manual": manual,
+                                "status": "error",
+                                "summary": str(exc)[:300],
+                                "error": str(exc),
+                                "elapsed_ms": 0,
+                            },
+                        },
+                    )
+                except Exception:
+                    pass
+            raise
+        return {
+            "ok": True,
+            "schedule_id": sid,
+            "run_id": run_id,
+            "status": "running",
+            "started_at": started_iso,
+            "manual": manual,
+        }
+
+    def _run_schedule_body(
+        self,
+        sid: str,
+        sched: dict[str, Any],
+        run_id: str,
+        started_iso: str,
+        *,
+        manual: bool = False,
+        minute_key: str = "",
+    ) -> dict[str, Any]:
+        """Execute one reserved schedule run end-to-end.
+
+        Assumes ``sid`` is already in ``self._in_flight`` and always discards it in
+        ``finally`` under the lock. Every completion path records a run and emits
+        ``schedule_run`` — including ``skipped_zero_token`` — so SSE clients never
+        hang on a run that finished (or died) out of band.
+        """
+        started = time.monotonic()
+        final_run_rec: dict[str, Any] | None = None
+        result: dict[str, Any] | None = None
+
         try:
             check_cmd = (sched.get("check_cmd") or "").strip()
             trigger_on = (sched.get("trigger_on") or "nonzero").strip().lower()
@@ -547,60 +680,92 @@ class CronScheduler:
                     "elapsed_ms": int((time.monotonic() - started) * 1000),
                 }
                 self._record_run(sid, run_rec, minute_key=minute_key, skipped_zero_token=True)
-                return {"ok": True, "schedule_id": sid, "run": run_rec}
-
-            # Triggered — dispatch action!
-            action_type = (sched.get("action_type") or "run_pup").strip().lower()
-            rendered_prompt = (sched.get("prompt") or "").replace(
-                "{check_output}", check_output or "(no output)"
-            )
-            sched_for_run = dict(sched)
-            sched_for_run["rendered_prompt"] = rendered_prompt
-
-            if action_type == "command":
-                res = _run_shell_cmd(
-                    sched.get("action_cmd") or "",
-                    sched.get("cwd") or "",
-                    sched.get("timeout_sec") or 60,
-                )
-                status = "ok" if res["ok"] else "error"
-                summary = (res["output"] or f"Exit code {res['returncode']}")[:300]
-                extra = {"returncode": res["returncode"], "output": res["output"][-1500:]}
-            elif action_type == "janitor" and self.janitor_runner is not None:
-                res = self.janitor_runner(sched_for_run) or {}
-                status = "ok" if res.get("ok", True) else "error"
-                summary = str(res.get("summary") or res.get("error") or "Janitor tick completed")[:300]
-                extra = {k: v for k, v in res.items() if k in ("run_id", "dry_run", "error")}
-            elif self.action_runner is not None:
-                res = self.action_runner(sched_for_run, check_output) or {}
-                status = "ok" if res.get("ok", True) else "error"
-                summary = str(res.get("summary") or res.get("error") or "Dispatched")[:300]
-                extra = {k: v for k, v in res.items() if k in ("session_id", "run_id", "error")}
+                final_run_rec = run_rec
+                result = {"ok": True, "schedule_id": sid, "run": run_rec}
             else:
-                status = "ok"
-                summary = "Triggered (no action_runner attached)"
-                extra = {}
+                # Triggered — dispatch action!
+                action_type = (sched.get("action_type") or "run_pup").strip().lower()
+                rendered_prompt = (sched.get("prompt") or "").replace(
+                    "{check_output}", check_output or "(no output)"
+                )
+                sched_for_run = dict(sched)
+                sched_for_run["rendered_prompt"] = rendered_prompt
 
-            run_rec = {
+                if action_type == "command":
+                    res = _run_shell_cmd(
+                        sched.get("action_cmd") or "",
+                        sched.get("cwd") or "",
+                        sched.get("timeout_sec") or 60,
+                    )
+                    status = "ok" if res["ok"] else "error"
+                    summary = (res["output"] or f"Exit code {res['returncode']}")[:300]
+                    extra = {"returncode": res["returncode"], "output": res["output"][-1500:]}
+                elif action_type == "janitor" and self.janitor_runner is not None:
+                    res = self.janitor_runner(sched_for_run) or {}
+                    status = "ok" if res.get("ok", True) else "error"
+                    summary = str(res.get("summary") or res.get("error") or "Janitor tick completed")[:300]
+                    extra = {k: v for k, v in res.items() if k in ("run_id", "dry_run", "error")}
+                elif self.action_runner is not None:
+                    res = self.action_runner(sched_for_run, check_output) or {}
+                    status = "ok" if res.get("ok", True) else "error"
+                    summary = str(res.get("summary") or res.get("error") or "Dispatched")[:300]
+                    extra = {k: v for k, v in res.items() if k in ("session_id", "run_id", "error")}
+                else:
+                    status = "ok"
+                    summary = "Triggered (no action_runner attached)"
+                    extra = {}
+
+                run_rec = {
+                    "run_id": run_id,
+                    "started_at": started_iso,
+                    "finished_at": _utc_now_iso(),
+                    "manual": manual,
+                    "status": status,
+                    "summary": summary,
+                    "elapsed_ms": int((time.monotonic() - started) * 1000),
+                    **extra,
+                }
+                self._record_run(sid, run_rec, minute_key=minute_key, skipped_zero_token=False)
+                final_run_rec = run_rec
+                result = {"ok": status == "ok", "schedule_id": sid, "run": run_rec}
+        except Exception as exc:
+            # Unexpected failure in the check or the action: still record + emit so
+            # SSE clients never spin forever on a run that died silently.
+            err_rec = {
                 "run_id": run_id,
                 "started_at": started_iso,
                 "finished_at": _utc_now_iso(),
                 "manual": manual,
-                "status": status,
-                "summary": summary,
+                "status": "error",
+                "summary": str(exc)[:300],
+                "error": str(exc),
                 "elapsed_ms": int((time.monotonic() - started) * 1000),
-                **extra,
             }
-            self._record_run(sid, run_rec, minute_key=minute_key, skipped_zero_token=False)
-            if self.on_event:
-                try:
-                    self.on_event("schedule_run", {"schedule_id": sid, "name": sched.get("name"), "run": run_rec})
-                except Exception:
-                    pass
-            return {"ok": status == "ok", "schedule_id": sid, "run": run_rec}
+            try:
+                self._record_run(sid, err_rec, minute_key=minute_key, skipped_zero_token=False)
+            except Exception:
+                pass
+            final_run_rec = err_rec
+            result = {"ok": False, "schedule_id": sid, "run": err_rec}
         finally:
             with self._lock:
                 self._in_flight.discard(sid)
+
+        if final_run_rec is not None and self.on_event:
+            try:
+                self.on_event(
+                    "schedule_run",
+                    {
+                        "schedule_id": sid,
+                        "name": sched.get("name"),
+                        "run_id": run_id,
+                        "status": final_run_rec["status"],
+                        "run": final_run_rec,
+                    },
+                )
+            except Exception:
+                pass
+        return result or {"ok": False, "schedule_id": sid, "run": final_run_rec}
 
     def _record_run(
         self,
@@ -664,13 +829,12 @@ class CronScheduler:
 
         for sid in due_ids:
             if async_dispatch:
-                t = threading.Thread(
-                    target=self.execute_schedule,
-                    args=(sid,),
-                    kwargs={"manual": False, "minute_key": minute_key},
-                    daemon=True,
-                )
-                t.start()
+                try:
+                    # Reserves _in_flight + emits schedule_started -> schedule_run,
+                    # exactly like a manual run, but returns immediately.
+                    self.trigger_schedule_async(sid, manual=False, minute_key=minute_key)
+                except LookupError:
+                    continue  # Schedule deleted between the due-scan and dispatch.
             else:
                 self.execute_schedule(sid, manual=False, minute_key=minute_key)
         return due_ids

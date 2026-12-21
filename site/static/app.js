@@ -447,6 +447,9 @@
         if (entry.type === "doc") {
           badgeClass += " is-doc";
           badgePrefix = "Doc · ";
+        } else if (entry.type === "concept") {
+          badgeClass += " is-concept";
+          badgePrefix = "Concept · ";
         } else if (entry.type === "page") {
           badgeClass += " is-page";
           badgePrefix = "Page · ";

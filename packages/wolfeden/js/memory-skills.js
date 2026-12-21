@@ -24,6 +24,114 @@
     return Math.max(1, Math.ceil((chars + words) / 2.0));
   }
 
+  /* --- Shared async-UX adapter (wp-fat.7) ------------------------------
+   * Prefers window.WolfeDenAsyncUX (/js/async-ux.js) when it is loaded and
+   * degrades to plain fetch with the same structured result contract when it
+   * is not, so this view keeps working standalone. None of these helpers
+   * throw: every failure resolves to a structured result.
+   * ------------------------------------------------------------------- */
+  function asyncUX() {
+    const g = (typeof window !== "undefined" && window) ? window : (typeof globalThis !== "undefined" ? globalThis : null);
+    return (g && g.WolfeDenAsyncUX) || null;
+  }
+
+  function fetchJson(url, opts, timeoutMs) {
+    const ux = asyncUX();
+    if (ux && typeof ux.apiFetchJson === "function") return ux.apiFetchJson(url, opts, timeoutMs);
+    const init = opts && typeof opts === "object" ? opts : {};
+    if (typeof fetch !== "function") {
+      return Promise.resolve({ ok: false, status: 0, data: null, error: "Network error — unable to reach WolfeDen server.", errorKind: "network", timedOut: false, aborted: false });
+    }
+    return Promise.resolve().then(function () { return fetch(url, init); }).then(function (res) {
+      if (res.status === 204) return { ok: true, status: res.status, data: {}, error: "", errorKind: "", timedOut: false, aborted: false };
+      return res.text().then(function (text) {
+        let parsed = null;
+        const trimmed = String(text || "").trim();
+        if (trimmed) { try { parsed = JSON.parse(trimmed); } catch (_) { parsed = null; } }
+        if (res.ok) {
+          if (!trimmed) return { ok: true, status: res.status, data: {}, error: "", errorKind: "", timedOut: false, aborted: false };
+          if (parsed === null) return { ok: false, status: res.status, data: null, error: "Invalid JSON response from server.", errorKind: "parse", timedOut: false, aborted: false };
+          return { ok: true, status: res.status, data: parsed, error: "", errorKind: "", timedOut: false, aborted: false };
+        }
+        return {
+          ok: false,
+          status: res.status,
+          data: parsed,
+          error: (parsed && (parsed.error || parsed.message)) || ("HTTP " + res.status),
+          errorKind: res.status === 404 ? "not_found" : "http",
+          code: (parsed && parsed.code) || "",
+          timedOut: false,
+          aborted: false,
+        };
+      }, function () {
+        return { ok: false, status: 0, data: null, error: "Network error — unable to reach WolfeDen server.", errorKind: "network", timedOut: false, aborted: false };
+      });
+    }).catch(function (err) {
+      if (init.signal && init.signal.aborted) return { ok: false, status: 0, data: null, error: "Request cancelled", errorKind: "aborted", timedOut: false, aborted: true };
+      return { ok: false, status: 0, data: null, error: (err && err.message) || "Network error — unable to reach WolfeDen server.", errorKind: "network", timedOut: false, aborted: false };
+    });
+  }
+
+  function buttonBusy(el, fn, opts) {
+    const ux = asyncUX();
+    if (ux && typeof ux.withButtonBusy === "function") return ux.withButtonBusy(el, fn, opts);
+    if (!el || typeof fn !== "function") return Promise.resolve({ ok: false, skipped: true });
+    if (typeof el.getAttribute === "function" && el.getAttribute("aria-busy") === "true") return Promise.resolve({ ok: false, skipped: true });
+    const prevDisabled = Boolean(el.disabled);
+    el.disabled = true;
+    if (typeof el.setAttribute === "function") el.setAttribute("aria-busy", "true");
+    return Promise.resolve().then(function () { return fn(undefined); }).then(function (res) {
+      el.disabled = prevDisabled;
+      if (typeof el.removeAttribute === "function") el.removeAttribute("aria-busy");
+      return res;
+    }, function (err) {
+      el.disabled = prevDisabled;
+      if (typeof el.removeAttribute === "function") el.removeAttribute("aria-busy");
+      return { ok: false, error: String((err && err.message) || err || "Action failed"), errorKind: "throw", thrown: true, skipped: false };
+    });
+  }
+
+  function makeLoader(name) {
+    const ux = asyncUX();
+    if (ux && typeof ux.createMonotonicLoader === "function") return ux.createMonotonicLoader(name);
+    let seq = 0;
+    let activeAc = null;
+    function safeAbort() {
+      if (activeAc) { try { activeAc.abort(); } catch (_) {} }
+      activeAc = null;
+    }
+    return {
+      name: String(name == null ? "loader" : name),
+      next: function () {
+        safeAbort();
+        seq += 1;
+        const mySeq = seq;
+        const ac = (typeof AbortController === "function") ? new AbortController() : null;
+        const myAc = ac;
+        activeAc = ac;
+        return {
+          seq: mySeq,
+          signal: ac ? ac.signal : undefined,
+          isCurrent: function () { return mySeq === seq; },
+          finish: function () { if (mySeq === seq && activeAc === myAc) activeAc = null; },
+        };
+      },
+      abort: function () { safeAbort(); seq += 1; },
+      isCurrent: function (s) { return s === seq; },
+      inFlight: function () { return activeAc !== null; },
+      currentSeq: function () { return seq; },
+    };
+  }
+
+  function showErrToast(msg) {
+    const text = String(msg == null ? "" : msg);
+    if (!text) return;
+    const ux = asyncUX();
+    if (ux && typeof ux.showAsyncToast === "function") { ux.showAsyncToast(text, { kind: "error" }); return; }
+    if (typeof alert === "function") { try { alert(text); } catch (_) {} return; }
+    if (typeof console !== "undefined" && typeof console.warn === "function") console.warn("[wolfeden] " + text);
+  }
+
   function initMemorySkills(deps) {
     const opts = deps || {};
     const esc = typeof opts.esc === "function" ? opts.esc : defaultEsc;
@@ -43,6 +151,10 @@
     const memTabPill = document.getElementById("memoryProposalsPill");
     const auditContainer = document.getElementById("skillAuditContainer");
     const skillSyncPill = document.getElementById("skillSyncStatusPill");
+
+    // Monotonic loader: a rapid refresh/tab switch supersedes (and aborts) the
+    // in-flight load so a slow stale response can never clobber newer data.
+    const memLoader = makeLoader("memorySkills");
 
     function updateLiveMeter(editorEl, budgetEl, pillEl, meterEl) {
       if (!editorEl || !budgetEl || !pillEl || !meterEl) return;
@@ -83,34 +195,46 @@
       if (memErr) { memErr.classList.remove("show"); memErr.textContent = ""; }
       const content = kind === "user" ? userMemEd.value : packMemEd.value;
       const budget = Number(kind === "user" ? userBudgetIn.value : packBudgetIn.value) || (kind === "user" ? 500 : 800);
-      const res = await fetch("/api/memory", {
+      // apiFetchJson never rejects: timeouts/HTTP errors arrive as structured
+      // results, so a hung save surfaces a message instead of a silent stall.
+      const res = await fetchJson("/api/memory", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ kind: kind, content: content, budget: budget, force: Boolean(force), auto_sync: true }),
       });
-      const data = await res.json().catch(function () { return {}; });
+      const data = res.data && typeof res.data === "object" ? res.data : {};
       if (!res.ok) {
         if (res.status === 422 && data.code === "BUDGET_EXCEEDED") {
           if (confirm(data.error + "\n\nSave over budget anyway?")) {
             return saveMemDoc(kind, true);
           }
         }
-        if (memErr) { memErr.textContent = data.error || "Save failed"; memErr.classList.add("show"); }
+        if (memErr) { memErr.textContent = res.error || "Save failed"; memErr.classList.add("show"); }
         return;
       }
       renderMemoryState(data);
     }
 
     async function fetchMemoryAndSkills() {
+      const ticket = memLoader.next();
       try {
         const [mRes, pRes, aRes] = await Promise.all([
-          fetch("/api/memory"),
-          fetch("/api/skills/proposals?status=pending"),
-          fetch("/api/skills/audit"),
+          fetchJson("/api/memory"),
+          fetchJson("/api/skills/proposals?status=pending"),
+          fetchJson("/api/skills/audit"),
         ]);
-        if (mRes.ok) renderMemoryState(await mRes.json());
+        ticket.finish();
+        // A newer refresh superseded this one: never paint stale data.
+        if (!ticket.isCurrent()) return;
+        let firstError = "";
+        if (mRes.ok) {
+          renderMemoryState(mRes.data);
+        } else if (!mRes.aborted) {
+          if (memErr) { memErr.textContent = mRes.error || "Could not load memory"; memErr.classList.add("show"); }
+          firstError = mRes.error || "Could not load memory";
+        }
         if (pRes.ok) {
-          const pData = await pRes.json();
+          const pData = pRes.data && typeof pRes.data === "object" ? pRes.data : {};
           const props = Array.isArray(pData.proposals) ? pData.proposals : [];
           if (proposalsBadge) {
             proposalsBadge.textContent = props.length + " pending";
@@ -142,38 +266,46 @@
               proposalsList.querySelectorAll(".hermes-card[data-prop-id]").forEach(function (card) {
                 const pid = card.dataset.propId;
                 const ed = card.querySelector(".prop-content-ed");
-                card.querySelector(".prop-approve-btn").addEventListener("click", async function (ev) {
+                card.querySelector(".prop-approve-btn").addEventListener("click", function (ev) {
                   const btn = ev.currentTarget;
-                  btn.disabled = true;
-                  btn.textContent = "Syncing...";
-                  const res = await fetch("/api/skills/proposals/" + encodeURIComponent(pid) + "/approve", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ content: ed.value, sync: true }),
-                  });
-                  const d = await res.json().catch(function () { return {}; });
-                  if (!res.ok) {
-                    alert(d.error || "Approval failed");
-                    btn.disabled = false;
-                    btn.textContent = "Approve & Sync";
-                    return;
-                  }
-                  await fetchMemoryAndSkills();
+                  // withButtonBusy: rapid double-clicks cannot double-POST, and
+                  // the busy label/disabled state restore themselves in finally.
+                  buttonBusy(btn, async function () {
+                    const res = await fetchJson("/api/skills/proposals/" + encodeURIComponent(pid) + "/approve", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ content: ed.value, sync: true }),
+                    });
+                    if (!res.ok) {
+                      if (!res.aborted) showErrToast(res.error || "Approval failed");
+                      return;
+                    }
+                    await fetchMemoryAndSkills();
+                  }, { busyLabel: "Syncing..." });
                 });
-                card.querySelector(".prop-reject-btn").addEventListener("click", async function () {
-                  await fetch("/api/skills/proposals/" + encodeURIComponent(pid) + "/reject", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ reason: "Rejected in WolfeDen" }),
-                  });
-                  await fetchMemoryAndSkills();
+                card.querySelector(".prop-reject-btn").addEventListener("click", function (ev) {
+                  const btn = ev.currentTarget;
+                  buttonBusy(btn, async function () {
+                    const res = await fetchJson("/api/skills/proposals/" + encodeURIComponent(pid) + "/reject", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ reason: "Rejected in WolfeDen" }),
+                    });
+                    if (!res.ok) {
+                      if (!res.aborted) showErrToast(res.error || "Rejection failed");
+                      return;
+                    }
+                    await fetchMemoryAndSkills();
+                  }, { busyLabel: "Rejecting..." });
                 });
               });
             }
           }
+        } else if (!pRes.aborted) {
+          if (!firstError) firstError = pRes.error || "Could not load skill proposals";
         }
         if (aRes.ok && auditContainer) {
-          const a = await aRes.json();
+          const a = aRes.data && typeof aRes.data === "object" ? aRes.data : {};
           if (skillSyncPill) {
             skillSyncPill.textContent = a.in_sync ? "All Providers In Sync" : "Sync Drift Detected";
             skillSyncPill.className = "hermes-pill " + (a.in_sync ? "ok" : "warn");
@@ -189,8 +321,15 @@
               + '</tr>';
           }).join("");
           auditContainer.innerHTML = '<table class="skill-audit-table"><thead><tr><th>Skill</th><th>Health</th><th>Transcript Mentions</th><th>Age</th><th>Notes</th></tr></thead><tbody>' + rows + '</tbody></table>';
+        } else if (!aRes.ok && !aRes.aborted && !firstError) {
+          firstError = aRes.error || "Could not load skill audit";
         }
-      } catch (_) {}
+        if (firstError) showErrToast(firstError);
+      } catch (err) {
+        // Render-level failure: surface it — the old silent `catch (_) {}`
+        // hid every error from the operator (removed in wp-fat.7).
+        showErrToast((err && err.message) || "Could not refresh memory & skills");
+      }
     }
 
     const saveUserBtn = document.getElementById("saveUserMemBtn");
@@ -198,14 +337,21 @@
     const syncMemBtn = document.getElementById("syncMemoryBtn");
     const refreshMemBtn = document.getElementById("refreshMemoryBtn");
     const refreshAuditBtn = document.getElementById("refreshSkillAuditBtn");
-    if (saveUserBtn) saveUserBtn.addEventListener("click", function () { saveMemDoc("user", false); });
-    if (savePackBtn) savePackBtn.addEventListener("click", function () { saveMemDoc("memory", false); });
-    if (syncMemBtn) syncMemBtn.addEventListener("click", async function () {
-      syncMemBtn.disabled = true;
-      try {
-        await fetch("/api/memory/sync", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    if (saveUserBtn) saveUserBtn.addEventListener("click", function () {
+      buttonBusy(saveUserBtn, function () { return saveMemDoc("user", false); }, { busyLabel: "Saving..." });
+    });
+    if (savePackBtn) savePackBtn.addEventListener("click", function () {
+      buttonBusy(savePackBtn, function () { return saveMemDoc("memory", false); }, { busyLabel: "Saving..." });
+    });
+    if (syncMemBtn) syncMemBtn.addEventListener("click", function () {
+      buttonBusy(syncMemBtn, async function () {
+        const res = await fetchJson("/api/memory/sync", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+        if (!res.ok) {
+          if (!res.aborted) showErrToast(res.error || "Memory sync failed");
+          return;
+        }
         await fetchMemoryAndSkills();
-      } finally { syncMemBtn.disabled = false; }
+      }, { busyLabel: "Syncing..." });
     });
     if (refreshMemBtn) refreshMemBtn.addEventListener("click", fetchMemoryAndSkills);
     if (refreshAuditBtn) refreshAuditBtn.addEventListener("click", fetchMemoryAndSkills);
@@ -221,26 +367,30 @@
       propForm.style.display = "none";
     });
     if (submitPropBtn) {
-      submitPropBtn.addEventListener("click", async function () {
-        const res = await fetch("/api/skills/proposals", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            name: document.getElementById("propSkillName").value.trim(),
-            description: document.getElementById("propSkillDesc").value.trim(),
-            reason: document.getElementById("propSkillReason").value.trim(),
-            content: document.getElementById("propSkillBody").value,
-            proposed_by: "user",
-          }),
-        });
-        const d = await res.json().catch(function () { return {}; });
-        if (!res.ok) { alert(d.error || "Could not create proposal"); return; }
-        if (propForm) propForm.style.display = "none";
-        document.getElementById("propSkillName").value = "";
-        document.getElementById("propSkillDesc").value = "";
-        document.getElementById("propSkillReason").value = "";
-        document.getElementById("propSkillBody").value = "";
-        await fetchMemoryAndSkills();
+      submitPropBtn.addEventListener("click", function () {
+        buttonBusy(submitPropBtn, async function () {
+          const res = await fetchJson("/api/skills/proposals", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              name: document.getElementById("propSkillName").value.trim(),
+              description: document.getElementById("propSkillDesc").value.trim(),
+              reason: document.getElementById("propSkillReason").value.trim(),
+              content: document.getElementById("propSkillBody").value,
+              proposed_by: "user",
+            }),
+          });
+          if (!res.ok) {
+            if (!res.aborted) showErrToast(res.error || "Could not create proposal");
+            return;
+          }
+          if (propForm) propForm.style.display = "none";
+          document.getElementById("propSkillName").value = "";
+          document.getElementById("propSkillDesc").value = "";
+          document.getElementById("propSkillReason").value = "";
+          document.getElementById("propSkillBody").value = "";
+          await fetchMemoryAndSkills();
+        }, { busyLabel: "Proposing..." });
       });
     }
 

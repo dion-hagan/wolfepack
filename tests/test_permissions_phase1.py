@@ -30,7 +30,10 @@ import server as _server  # noqa: E402
 class _FakeHandler(_server.WolfeDenHandler):
     def __init__(self, path="", body_bytes=b"", headers=None):
         self.path = path
-        self.headers = dict(headers or {})
+        if headers is None:
+            self.headers = {_server.HUMAN_SESSION_HEADER: _server.get_human_session_token()}
+        else:
+            self.headers = dict(headers)
         if body_bytes and "Content-Length" not in self.headers:
             self.headers["Content-Length"] = str(len(body_bytes))
         self.rfile = io.BytesIO(body_bytes)
@@ -440,29 +443,31 @@ class ProviderAndWorkerPlumbingTests(unittest.TestCase):
                 self.assertIn("--add-dir", c_cmd)
                 self.assertEqual(c_cmd[c_cmd.index("--add-dir") + 1], norm_extra)
 
-                # 2. Local Basalt (CCR route): passes --settings with merged perms & cleans up temp file + --add-dir
+                # 2. Local Basalt (direct route): passes isolated Gate 0 --settings, cleans up temp file, plumbs --add-dir
                 captured_basalt = []
 
                 def fake_stream_basalt(cmd, cwd, env, timeout, input_text=None, on_event=None, stop_event=None):
                     settings_path = cmd[cmd.index("--settings") + 1]
                     settings_json = json.loads(pathlib.Path(settings_path).read_text(encoding="utf-8"))
-                    captured_basalt.append((list(cmd), settings_path, settings_json))
+                    captured_basalt.append((list(cmd), dict(env), settings_path, settings_json))
                     return True, "ok", None, None
 
-                with mock.patch.object(_providers, "_find_ccr_wrapper", return_value="/fake/ccr"), \
+                with mock.patch.object(_providers, "discover_basalt_models_info", return_value={"online": True, "models": ["qwen4-35b-a3b"]}), \
+                     mock.patch.object(_providers, "_find_claude_bin", return_value="claude"), \
                      mock.patch.object(_providers, "_run_streaming_subprocess", side_effect=fake_stream_basalt):
                     _providers.run_provider_prompt(
                         "local-basalt", "hi", str(cwd_dir), permission_mode="auto", on_event=lambda _e: None
                     )
-                o_cmd, o_settings_path, o_settings_json = captured_basalt[0]
-                self.assertEqual(o_cmd[o_cmd.index("--model") + 1], "basalt/qwen4-35b-a3b")
+                o_cmd, o_env, o_settings_path, o_settings_json = captured_basalt[0]
+                self.assertEqual(o_cmd[o_cmd.index("--model") + 1], "qwen4-35b-a3b")
                 self.assertEqual(o_cmd[o_cmd.index("--permission-mode") + 1], "auto")
+                self.assertEqual(o_cmd[o_cmd.index("--setting-sources") + 1], "project")
                 self.assertIn("--add-dir", o_cmd)
                 self.assertEqual(o_cmd[o_cmd.index("--add-dir") + 1], norm_extra)
-                self.assertIn("Bash(git diff:*)", o_settings_json["permissions"]["allow"])
+                self.assertNotIn("Bash(git diff:*)", o_settings_json["permissions"].get("allow") or [])
                 self.assertIn("Read(//**/.env)", o_settings_json["permissions"]["deny"])
                 self.assertNotIn("LEAK_CHECK", json.dumps(o_settings_json))
-                self.assertEqual(o_settings_json["env"]["ANTHROPIC_MODEL"], "basalt/qwen4-35b-a3b")
+                self.assertEqual(o_env["ANTHROPIC_MODEL"], "qwen4-35b-a3b")
                 self.assertFalse(pathlib.Path(o_settings_path).exists())
 
                 # 3. CCR (deepseek): passes --settings + --add-dir + cleans up temp file
@@ -1264,7 +1269,7 @@ class SecurityAndRuntimeHardeningTests(unittest.TestCase):
 
             with mock.patch.object(_providers, "_find_ccr_wrapper", return_value="/fake/ccr"), \
                  mock.patch.object(_providers, "build_ccr_settings_override", side_effect=_track_override), \
-                 mock.patch.object(_permissions, "get_effective_additional_dirs", side_effect=[[], RuntimeError("boom")]):
+                 mock.patch.object(_permissions, "get_effective_additional_dirs", side_effect=RuntimeError("boom")):
                 with self.assertRaises(RuntimeError):
                     _providers._run_ccr_turn("OpenRouter/deepseek/deepseek-v4.1-flash[1m]", "hi", str(tmp_path), "", "acceptEdits", 10, {})
             self.assertEqual(len(created_paths), 1)

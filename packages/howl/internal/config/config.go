@@ -2,11 +2,15 @@ package config
 
 import (
 	"encoding/json"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 )
 
 // DefaultPort is the default WolfeDen HTTP server port.
@@ -85,6 +89,14 @@ const DefaultLocalBasaltMaxReviewers = 2
 // DefaultMaxTotalActiveAgents is the workstation-wide active agent ceiling
 // (Alphas + 2-3 Betas + Pups + Reviewers) above which Stopped% rises sharply.
 const DefaultMaxTotalActiveAgents = 10
+
+// DefaultMaxPupsPerBeta caps concurrent active Builder Pups spawned under one
+// parent Beta so runaway retry loops cannot storm the host.
+const DefaultMaxPupsPerBeta = 2
+
+// DefaultPupDedupeWindowSeconds is the dedupe window for identical Pup spawns
+// under the same parent.
+const DefaultPupDedupeWindowSeconds = 60
 
 // MaxLocalBasaltConcurrent is the hard ceiling a resolved cap is clamped to, so
 // a typo in a config file can never hand the local Basalt server more
@@ -366,29 +378,422 @@ func ReadLocalBasaltCapConfig(paths Paths) LocalBasaltCapConfig {
 	return cfg
 }
 
-// BasaltBaseURL resolves the Basalt server root: WOLFEPACK_BASALT_URL, then
-// BASALT_URL, then DefaultBasaltURL. Trailing whitespace, "/" and "/v1" are
-// stripped so callers can append their own path (mirrors providers.py's
-// get_basalt_base_url, so the Go CLI and WolfeDen probe the same endpoint).
-func BasaltBaseURL() string {
-	base := strings.TrimSpace(os.Getenv("WOLFEPACK_BASALT_URL"))
-	if base == "" {
-		base = strings.TrimSpace(os.Getenv("BASALT_URL"))
+// PupGuardConfig holds the resolved per-Beta Pup concurrency cap, fleet-wide
+// active agent ceiling, and duplicate-Pup storm dedupe window (wp-dcu.8).
+type PupGuardConfig struct {
+	MaxPupsPerBeta       int
+	MaxTotalActiveAgents int
+	DedupeWindowSeconds  int
+	Source               string // "default", "config_yaml", "wolfeden_json", "fleet_policy", "env"
+}
+
+func clampRange(n, lo, hi int) (int, bool) {
+	if n < lo {
+		return 0, false
 	}
+	if n > hi {
+		n = hi
+	}
+	return n, true
+}
+
+// ReadPupGuardConfig resolves Pup storm-guard limits from, lowest precedence to
+// highest: built-in defaults, wolfepack.config.yaml, wolfeden.json,
+// wolfeden-fleet-policy.json (respecting WOLFEPACK_FLEET_POLICY_FILE), then
+// environment variables (WOLFE_MAX_PUPS_PER_BETA, WOLFE_MAX_TOTAL_ACTIVE_AGENTS,
+// WOLFE_PUP_DEDUPE_WINDOW_S).
+func ReadPupGuardConfig(paths Paths) PupGuardConfig {
+	cfg := PupGuardConfig{
+		MaxPupsPerBeta:       DefaultMaxPupsPerBeta,
+		MaxTotalActiveAgents: DefaultMaxTotalActiveAgents,
+		DedupeWindowSeconds:  DefaultPupDedupeWindowSeconds,
+		Source:               "default",
+	}
+
+	yamlPaths := []string{filepath.Join(paths.ClaudeHome, "wolfepack.config.yaml")}
+	if paths.RepoRoot != "" {
+		yamlPaths = append(yamlPaths, filepath.Join(paths.RepoRoot, "wolfepack.config.yaml"))
+	}
+	for _, p := range yamlPaths {
+		if n, ok := parseConfigYAMLInt(p, []string{"MAX_PUPS_PER_BETA", "max_pups_per_beta"}); ok {
+			if clamped, valid := clampRange(n, 1, 50); valid {
+				cfg.MaxPupsPerBeta = clamped
+				cfg.Source = "config_yaml"
+			}
+		}
+		if n, ok := parseConfigYAMLInt(p, []string{"MAX_TOTAL_ACTIVE_AGENTS", "max_total_active_agents"}); ok {
+			if clamped, valid := clampRange(n, 1, 200); valid {
+				cfg.MaxTotalActiveAgents = clamped
+			}
+		}
+		if n, ok := parseConfigYAMLInt(p, []string{"PUP_DEDUPE_WINDOW_S", "pup_dedupe_window_s"}); ok {
+			if clamped, valid := clampRange(n, 0, 3600); valid {
+				cfg.DedupeWindowSeconds = clamped
+			}
+		}
+	}
+
+	if raw, err := LoadWolfedenRaw(paths.WolfedenCfg); err == nil {
+		if n, ok := firstPositiveInt(raw, "max_pups_per_beta"); ok {
+			if clamped, valid := clampRange(n, 1, 50); valid {
+				cfg.MaxPupsPerBeta = clamped
+				cfg.Source = "wolfeden_json"
+			}
+		}
+		if n, ok := firstPositiveInt(raw, "max_total_active_agents"); ok {
+			if clamped, valid := clampRange(n, 1, 200); valid {
+				cfg.MaxTotalActiveAgents = clamped
+			}
+		}
+		if n, ok := firstPositiveInt(raw, "pup_dedupe_window_s"); ok {
+			if clamped, valid := clampRange(n, 0, 3600); valid {
+				cfg.DedupeWindowSeconds = clamped
+			}
+		}
+	}
+
+	if raw, err := LoadWolfedenRaw(paths.FleetPolicyCfg); err == nil {
+		if n, ok := firstPositiveInt(raw, "max_pups_per_beta"); ok {
+			if clamped, valid := clampRange(n, 1, 50); valid {
+				cfg.MaxPupsPerBeta = clamped
+				cfg.Source = "fleet_policy"
+			}
+		}
+		if n, ok := firstPositiveInt(raw, "max_total_active_agents"); ok {
+			if clamped, valid := clampRange(n, 1, 200); valid {
+				cfg.MaxTotalActiveAgents = clamped
+			}
+		}
+		if v, ok := raw["pup_dedupe_window_s"].(float64); ok && v >= 0 && v == float64(int(v)) {
+			if clamped, valid := clampRange(int(v), 0, 3600); valid {
+				cfg.DedupeWindowSeconds = clamped
+			}
+		}
+	}
+
+	if v := strings.TrimSpace(os.Getenv("WOLFE_MAX_PUPS_PER_BETA")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			if clamped, valid := clampRange(n, 1, 50); valid {
+				cfg.MaxPupsPerBeta = clamped
+				cfg.Source = "env"
+			}
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("WOLFE_MAX_TOTAL_ACTIVE_AGENTS")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			if clamped, valid := clampRange(n, 1, 200); valid {
+				cfg.MaxTotalActiveAgents = clamped
+			}
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("WOLFE_PUP_DEDUPE_WINDOW_S")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			if n > 3600 {
+				n = 3600
+			}
+			cfg.DedupeWindowSeconds = n
+		}
+	}
+
+	return cfg
+}
+
+// DefaultBasaltDiscoveryTimeout is the hard upper bound for probing Basalt's
+// /v1/models endpoint so model discovery never blocks CLI or runner paths.
+const DefaultBasaltDiscoveryTimeout = 1500 * time.Millisecond
+
+// DefaultBasaltDiscoveryTTL controls how long DiscoverBasaltModelsCached reuses
+// a discovered model list for the same Basalt /v1/models URL.
+const DefaultBasaltDiscoveryTTL = 20 * time.Second
+
+// DefaultBasaltStaticModels is the offline fallback list returned when Basalt
+// is unreachable, times out, returns non-2xx, or serves invalid JSON.
+var DefaultBasaltStaticModels = []string{"qwen4-35b-a3b"}
+
+// BasaltDiscoveryResult describes a live or cached /v1/models probe against
+// the local Basalt server.
+type BasaltDiscoveryResult struct {
+	BaseURL   string
+	ModelsURL string
+	Models    []string
+	Online    bool
+	FromCache bool
+	Fallback  bool
+	Err       string
+}
+
+type basaltModelsCacheEntry struct {
+	modelsURL string
+	at        time.Time
+	result    BasaltDiscoveryResult
+}
+
+var (
+	basaltModelsCacheMu sync.Mutex
+	basaltModelsCache   basaltModelsCacheEntry
+)
+
+var basaltOfflineStaticModels = []string{"qwen4-35b-a3b", "Qwen4-35B-A3B-NVFP4"}
+
+// InvalidateBasaltModelsCache clears the TTL cache used by
+// DiscoverBasaltModelsCached.
+func InvalidateBasaltModelsCache() {
+	basaltModelsCacheMu.Lock()
+	basaltModelsCache = basaltModelsCacheEntry{}
+	basaltModelsCacheMu.Unlock()
+}
+
+func cloneBasaltDiscoveryResult(r BasaltDiscoveryResult) BasaltDiscoveryResult {
+	out := r
+	if r.Models != nil {
+		out.Models = append([]string(nil), r.Models...)
+	}
+	return out
+}
+
+func normalizeBasaltBaseURL(raw string) string {
+	base := strings.TrimSpace(raw)
 	base = strings.TrimRight(base, "/")
 	if strings.HasSuffix(strings.ToLower(base), "/v1") {
-		base = base[:len(base)-3]
-	}
-	if base == "" {
-		return DefaultBasaltURL
+		base = strings.TrimRight(base[:len(base)-3], "/")
 	}
 	return base
+}
+
+// BasaltBaseURL resolves the Basalt server root: WOLFEPACK_BASALT_URL, then
+// BASALT_BASE_URL, then BASALT_URL, then DefaultBasaltURL. Trailing whitespace,
+// "/" and "/v1" are stripped so callers can append their own path (mirrors
+// providers.py's get_basalt_base_url, so the Go CLI and WolfeDen probe the
+// same endpoint).
+func BasaltBaseURL() string {
+	for _, envKey := range []string{"WOLFEPACK_BASALT_URL", "BASALT_BASE_URL", "BASALT_URL"} {
+		if base := normalizeBasaltBaseURL(os.Getenv(envKey)); base != "" {
+			return base
+		}
+	}
+	return DefaultBasaltURL
 }
 
 // BasaltModelsURL is the Basalt OpenAI-compatible models endpoint used as the
 // `howl doctor` health probe.
 func BasaltModelsURL() string {
 	return BasaltBaseURL() + "/v1/models"
+}
+
+// DiscoverBasaltModels queries baseURL/v1/models (or BasaltBaseURL() when
+// baseURL is blank) with a timeout capped at DefaultBasaltDiscoveryTimeout.
+// On network, timeout, HTTP status, or JSON errors it falls back to a fresh
+// copy of DefaultBasaltStaticModels with Online=false and Fallback=true.
+func DiscoverBasaltModels(baseURL string, timeout time.Duration) BasaltDiscoveryResult {
+	root := normalizeBasaltBaseURL(baseURL)
+	if root == "" {
+		root = BasaltBaseURL()
+	}
+	modelsURL := root + "/v1/models"
+
+	effTimeout := timeout
+	if effTimeout <= 0 || effTimeout > DefaultBasaltDiscoveryTimeout {
+		effTimeout = DefaultBasaltDiscoveryTimeout
+	}
+
+	fallback := func(errMsg string) BasaltDiscoveryResult {
+		return BasaltDiscoveryResult{
+			BaseURL:   root,
+			ModelsURL: modelsURL,
+			Models:    append([]string(nil), DefaultBasaltStaticModels...),
+			Online:    false,
+			Fallback:  true,
+			Err:       errMsg,
+		}
+	}
+
+	req, err := http.NewRequest(http.MethodGet, modelsURL, nil)
+	if err != nil {
+		return fallback(err.Error())
+	}
+	req.Header.Set("Accept", "application/json")
+
+	client := &http.Client{Timeout: effTimeout}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fallback(err.Error())
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return fallback(err.Error())
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fallback("HTTP " + strconv.Itoa(resp.StatusCode))
+	}
+
+	var payload struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+		Models []json.RawMessage `json:"models"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return fallback(err.Error())
+	}
+
+	seen := map[string]bool{}
+	var models []string
+	add := func(raw string) {
+		id := strings.TrimSpace(raw)
+		if id == "" || seen[id] {
+			return
+		}
+		seen[id] = true
+		models = append(models, id)
+	}
+	for _, item := range payload.Data {
+		add(item.ID)
+	}
+	for _, raw := range payload.Models {
+		var s string
+		if err := json.Unmarshal(raw, &s); err == nil {
+			add(s)
+			continue
+		}
+		var obj struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(raw, &obj); err == nil {
+			add(obj.ID)
+		}
+	}
+
+	return BasaltDiscoveryResult{
+		BaseURL:   root,
+		ModelsURL: modelsURL,
+		Models:    models,
+		Online:    true,
+		Fallback:  false,
+	}
+}
+
+// DiscoverBasaltModelsCached returns a cached /v1/models discovery result for
+// BasaltBaseURL() while it is younger than DefaultBasaltDiscoveryTTL, or
+// refreshes it when force is true, the URL changed, or the cache expired.
+func DiscoverBasaltModelsCached(force bool, timeout time.Duration) BasaltDiscoveryResult {
+	root := BasaltBaseURL()
+	modelsURL := root + "/v1/models"
+
+	if !force {
+		basaltModelsCacheMu.Lock()
+		if basaltModelsCache.modelsURL == modelsURL &&
+			!basaltModelsCache.at.IsZero() &&
+			time.Since(basaltModelsCache.at) < DefaultBasaltDiscoveryTTL {
+			cached := cloneBasaltDiscoveryResult(basaltModelsCache.result)
+			basaltModelsCacheMu.Unlock()
+			cached.FromCache = true
+			return cached
+		}
+		basaltModelsCacheMu.Unlock()
+	}
+
+	res := DiscoverBasaltModels(root, timeout)
+	res.FromCache = false
+	basaltModelsCacheMu.Lock()
+	basaltModelsCache = basaltModelsCacheEntry{
+		modelsURL: modelsURL,
+		at:        time.Now(),
+		result:    cloneBasaltDiscoveryResult(res),
+	}
+	basaltModelsCacheMu.Unlock()
+	return cloneBasaltDiscoveryResult(res)
+}
+
+func matchBasaltModel(alias string, candidates []string) (string, bool) {
+	for _, c := range candidates {
+		if c == alias {
+			return c, true
+		}
+	}
+	for _, c := range candidates {
+		if strings.EqualFold(c, alias) {
+			return c, true
+		}
+	}
+	return "", false
+}
+
+// DiscoverBasaltRouteKeys builds a fresh map of route keys for Basalt models
+// served at baseURL without mutating BuiltinRouteKeys.
+func DiscoverBasaltRouteKeys(baseURL string, timeout time.Duration) (map[string]string, bool) {
+	res := DiscoverBasaltModels(baseURL, timeout)
+	models := res.Models
+	if len(models) == 0 {
+		models = DefaultBasaltStaticModels
+	}
+
+	routes := make(map[string]string, len(models)*2+1)
+	if matched, found := matchBasaltModel("qwen4-35b-a3b", models); found {
+		routes["local-basalt"] = "basalt/" + matched
+	} else if len(models) > 0 {
+		routes["local-basalt"] = "basalt/" + models[0]
+	} else {
+		routes["local-basalt"] = BuiltinRouteKeys["local-basalt"]
+	}
+
+	for _, m := range models {
+		routes[m] = "basalt/" + m
+		routes["basalt/"+m] = "basalt/" + m
+	}
+	return routes, res.Online
+}
+
+// ResolveBasaltModel resolves "local-basalt", "basalt/<alias>", or a bare live
+// model ID against Basalt's /v1/models endpoint.
+func ResolveBasaltModel(model string, baseURL string, timeout time.Duration) (resolved string, online bool, ok bool) {
+	m := strings.TrimSpace(model)
+	res := DiscoverBasaltModels(baseURL, timeout)
+	if m == "" {
+		return "", res.Online, false
+	}
+
+	if strings.EqualFold(m, "local-basalt") {
+		if res.Online && len(res.Models) > 0 {
+			if matched, found := matchBasaltModel("qwen4-35b-a3b", res.Models); found {
+				return "basalt/" + matched, true, true
+			}
+			return "basalt/" + res.Models[0], true, true
+		}
+		return "basalt/qwen4-35b-a3b", res.Online, true
+	}
+
+	if len(m) > len("basalt/") && strings.EqualFold(m[:len("basalt/")], "basalt/") {
+		alias := strings.TrimSpace(m[len("basalt/"):])
+		if alias == "" {
+			return "", res.Online, false
+		}
+		if res.Online {
+			if len(res.Models) > 0 {
+				if matched, found := matchBasaltModel(alias, res.Models); found {
+					return "basalt/" + matched, true, true
+				}
+				return "", true, false
+			}
+			if matched, found := matchBasaltModel(alias, basaltOfflineStaticModels); found {
+				return "basalt/" + matched, true, true
+			}
+			return "", true, false
+		}
+		if matched, found := matchBasaltModel(alias, basaltOfflineStaticModels); found {
+			return "basalt/" + matched, false, true
+		}
+		return "", false, false
+	}
+
+	if res.Online && len(res.Models) > 0 {
+		if matched, found := matchBasaltModel(m, res.Models); found {
+			return "basalt/" + matched, true, true
+		}
+	}
+
+	return "", res.Online, false
 }
 
 // SupportedProviders matches setup.py's primary ecosystems.

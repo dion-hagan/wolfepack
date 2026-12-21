@@ -82,6 +82,9 @@ class _FakeReplyHandler:
     def _require_valid_caller(self):
         return self._caller
 
+    def _require_authenticated_caller(self, drain_body=False):
+        return self._caller
+
     def _json(self, status, obj):
         self.responses.append((status, obj))
 
@@ -348,7 +351,10 @@ class ReplyEndpointRotatedGuardTests(unittest.TestCase):
                     "POST",
                     f"/api/sessions/{enc_id}/reply",
                     body=json.dumps({"message": "Stale tab reply"}),
-                    headers={"Content-Type": "application/json"},
+                    headers={
+                        "Content-Type": "application/json",
+                        _server.HUMAN_SESSION_HEADER: _server.get_human_session_token(),
+                    },
                 )
                 resp = conn.getresponse()
                 data = json.loads(resp.read().decode("utf-8"))
@@ -591,6 +597,13 @@ class AutoArchiveSweepTests(unittest.TestCase):
                 self.assertEqual(by_id["harness:norm-old"]["live_target_id"], "harness:norm-live")
                 self.assertFalse(by_id["harness:norm-old"]["can_reply"])
                 self.assertTrue(by_id["harness:norm-live"]["can_reply"])
+
+                # The read path annotates rotated shifts read-only: it must never
+                # mutate wolfeden.json. Auto-archive lives on the background sweep.
+                saved_before = json.loads(cfg_path.read_text(encoding="utf-8"))
+                self.assertEqual(saved_before["archived_ids"], [])
+
+                _server._run_rotated_shift_sweep_once()
 
                 saved = json.loads(cfg_path.read_text(encoding="utf-8"))
                 self.assertIn("harness:norm-old", saved["archived_ids"])

@@ -273,6 +273,23 @@ body.light .fleet-pace-pill.tone-green {
   border-color: rgba(22, 94, 46, 0.42);
   background: rgba(22, 94, 46, 0.10);
 }
+:root[data-theme="light"] .proj-autowake-badge,
+body.theme-light .proj-autowake-badge,
+body.light .proj-autowake-badge {
+  color: #175c34;
+  background: #e3f5ea;
+  border-color: #2e7d4f;
+}
+:root[data-theme="light"] .proj-autowake-badge.is-paused,
+:root[data-theme="light"] .proj-autowake-badge.is-cooldown,
+body.theme-light .proj-autowake-badge.is-paused,
+body.theme-light .proj-autowake-badge.is-cooldown,
+body.light .proj-autowake-badge.is-paused,
+body.light .proj-autowake-badge.is-cooldown {
+  color: #7a4208;
+  background: #fdf1df;
+  border-color: #b06518;
+}
 :root[data-theme="light"] #drawerTerminalBody .term-viewer,
 :root[data-theme="light"] #drawerTerminalBody .term-shell-bar,
 body.theme-light #drawerTerminalBody .term-viewer,
@@ -824,6 +841,37 @@ select option:checked, select option:hover {
   color: #6bc48c;
   background: rgba(107, 196, 140, 0.1);
 }
+/* Ready-Queue Auto-Wake live badge (wp-bl9.1) */
+.proj-autowake-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid rgba(107, 196, 140, 0.5);
+  background: rgba(107, 196, 140, 0.14);
+  color: #8ee0ab;
+  border-radius: 999px;
+  padding: 3px 9px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.proj-autowake-badge:hover { border-color: rgba(107, 196, 140, 0.7); }
+.proj-autowake-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+.proj-autowake-badge.is-paused,
+.proj-autowake-badge.is-cooldown {
+  border-color: rgba(232, 156, 82, 0.5);
+  background: rgba(232, 156, 82, 0.14);
+  color: #f6c48a;
+}
+.proj-autowake-badge.is-paused:hover,
+.proj-autowake-badge.is-cooldown:hover { border-color: rgba(232, 156, 82, 0.7); }
 
 /* Live Quota Failover Banner (wp-x0m) */
 .proj-failover-banner {
@@ -916,6 +964,24 @@ select option:checked, select option:hover {
   border-radius: 8px;
   background: var(--surface);
   font-size: 12px;
+}
+.pm-autowake-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  font-size: 12px;
+}
+.pm-autowake-help {
+  margin-top: 6px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--dim);
 }
 
 /* Project modal (M4) */
@@ -4650,6 +4716,115 @@ body.light .cloud-meter-chip.is-danger {
   padding: 11px 16px;
   box-shadow: 0 2px 12px rgba(0, 0, 0, 0.22);
 }
+/* Optimistic composer bubbles (wp-fat.3): instant "You" echo while POST /reply is in flight */
+.msg-user.msg-optimistic {
+  border-style: dashed;
+  border-color: rgba(232, 156, 82, 0.42);
+  background: linear-gradient(180deg, rgba(45, 38, 33, 0.94), rgba(38, 32, 27, 0.94));
+  transition: border-color 0.18s ease, background 0.18s ease, box-shadow 0.18s ease;
+}
+.msg-user.msg-optimistic[data-optimistic-status="queued"] {
+  border-style: solid;
+  border-color: rgba(232, 184, 92, 0.48);
+}
+.msg-user.msg-optimistic[data-optimistic-status="sent"] {
+  border-style: solid;
+  border-color: rgba(107, 196, 140, 0.45);
+}
+.msg-user.msg-optimistic[data-optimistic-status="failed"],
+.msg-user.msg-optimistic[data-optimistic-status="timeout"] {
+  border-style: solid;
+  border-color: rgba(228, 116, 112, 0.58);
+  box-shadow: 0 2px 14px rgba(228, 116, 112, 0.16);
+}
+.msg-opt-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+.msg-opt-status .wd-spinner { border-top-color: currentColor; }
+.msg-opt-status.is-sending { color: #f6c48a; background: rgba(232, 156, 82, 0.13); border-color: rgba(232, 156, 82, 0.38); }
+.msg-opt-status.is-queued { color: #e8b85c; background: rgba(232, 184, 92, 0.13); border-color: rgba(232, 184, 92, 0.38); }
+.msg-opt-status.is-sent { color: #6bc48c; background: rgba(107, 196, 140, 0.13); border-color: rgba(107, 196, 140, 0.38); }
+.msg-opt-status.is-failed,
+.msg-opt-status.is-timeout { color: #e47470; background: rgba(228, 116, 112, 0.14); border-color: rgba(228, 116, 112, 0.42); }
+.msg-opt-error-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 9px;
+  padding-top: 8px;
+  border-top: 1px dashed rgba(228, 116, 112, 0.38);
+  font-size: 11.5px;
+}
+.msg-opt-error-text { flex: 1 1 160px; min-width: 0; color: var(--danger); }
+.msg-opt-error-actions { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.msg-opt-retry-btn { font-size: 11px; padding: 3px 10px; }
+.msg-opt-restore-btn { font-size: 11px; padding: 3px 10px; }
+/* Light-theme parity for the optimistic composer UI (contrast >= 4.5:1 on parchment) */
+:root[data-theme="light"] .msg-user.msg-optimistic,
+body.theme-light .msg-user.msg-optimistic,
+body.light .msg-user.msg-optimistic {
+  background: var(--surface);
+  box-shadow: 0 2px 10px rgba(36, 27, 21, 0.10);
+  border-color: rgba(154, 75, 11, 0.45);
+}
+:root[data-theme="light"] .msg-user.msg-optimistic[data-optimistic-status="sent"],
+body.theme-light .msg-user.msg-optimistic[data-optimistic-status="sent"],
+body.light .msg-user.msg-optimistic[data-optimistic-status="sent"] {
+  border-color: rgba(22, 101, 58, 0.45);
+}
+:root[data-theme="light"] .msg-user.msg-optimistic[data-optimistic-status="failed"],
+body.theme-light .msg-user.msg-optimistic[data-optimistic-status="failed"],
+body.light .msg-user.msg-optimistic[data-optimistic-status="failed"],
+:root[data-theme="light"] .msg-user.msg-optimistic[data-optimistic-status="timeout"],
+body.theme-light .msg-user.msg-optimistic[data-optimistic-status="timeout"],
+body.light .msg-user.msg-optimistic[data-optimistic-status="timeout"] {
+  border-color: rgba(173, 45, 40, 0.55);
+  box-shadow: 0 2px 10px rgba(173, 45, 40, 0.12);
+}
+:root[data-theme="light"] .msg-opt-status.is-sending,
+body.theme-light .msg-opt-status.is-sending,
+body.light .msg-opt-status.is-sending {
+  color: #8a4208; background: rgba(154, 75, 11, 0.10); border-color: rgba(154, 75, 11, 0.38);
+}
+:root[data-theme="light"] .msg-opt-status.is-queued,
+body.theme-light .msg-opt-status.is-queued,
+body.light .msg-opt-status.is-queued {
+  color: #855606; background: rgba(133, 86, 6, 0.10); border-color: rgba(133, 86, 6, 0.38);
+}
+:root[data-theme="light"] .msg-opt-status.is-sent,
+body.theme-light .msg-opt-status.is-sent,
+body.light .msg-opt-status.is-sent {
+  color: #16653a; background: rgba(22, 101, 58, 0.10); border-color: rgba(22, 101, 58, 0.38);
+}
+:root[data-theme="light"] .msg-opt-status.is-failed,
+body.theme-light .msg-opt-status.is-failed,
+body.light .msg-opt-status.is-failed,
+:root[data-theme="light"] .msg-opt-status.is-timeout,
+body.theme-light .msg-opt-status.is-timeout,
+body.light .msg-opt-status.is-timeout {
+  color: #ad2d28; background: rgba(173, 45, 40, 0.10); border-color: rgba(173, 45, 40, 0.40);
+}
+:root[data-theme="light"] .msg-opt-error-bar,
+body.theme-light .msg-opt-error-bar,
+body.light .msg-opt-error-bar {
+  border-top-color: rgba(173, 45, 40, 0.35);
+}
+:root[data-theme="light"] .msg-opt-error-text,
+body.theme-light .msg-opt-error-text,
+body.light .msg-opt-error-text {
+  color: #ad2d28;
+}
 .msg-agent {
   align-self: stretch;
   min-width: 0;
@@ -7963,6 +8138,60 @@ details.work-step > summary:hover {
   background: linear-gradient(180deg, #4a3726, #35271b);
   color: #f6c48a;
   border: 1px solid rgba(232, 156, 82, 0.48);
+}
+/* Unmistakable in-flight send state (wp-fat.3): spinner + "Sending…", never a dead-looking button */
+.btn-send.is-sending {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  opacity: 1;
+  cursor: progress;
+}
+.btn-send.is-sending .wd-spinner {
+  border-color: rgba(26, 20, 15, 0.28);
+  border-top-color: #1a140f;
+}
+:root[data-theme="light"] .btn-send.is-sending .wd-spinner,
+body.theme-light .btn-send.is-sending .wd-spinner,
+body.light .btn-send.is-sending .wd-spinner {
+  border-color: rgba(255, 253, 249, 0.30);
+  border-top-color: #fffdf9;
+}
+/* Queue-bar dispatch state (wp-fat.3) */
+.queued-dispatch-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(232, 156, 82, 0.40);
+  background: rgba(232, 156, 82, 0.10);
+  color: #f6c48a;
+  font-size: 10px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.queued-fail-tag {
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(228, 116, 112, 0.45);
+  background: rgba(228, 116, 112, 0.12);
+  color: #e47470;
+  font-size: 10px;
+  font-weight: 650;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+:root[data-theme="light"] .queued-dispatch-badge,
+body.theme-light .queued-dispatch-badge,
+body.light .queued-dispatch-badge {
+  color: #8a4208; background: rgba(154, 75, 11, 0.10); border-color: rgba(154, 75, 11, 0.38);
+}
+:root[data-theme="light"] .queued-fail-tag,
+body.theme-light .queued-fail-tag,
+body.light .queued-fail-tag {
+  color: #ad2d28; background: rgba(173, 45, 40, 0.10); border-color: rgba(173, 45, 40, 0.40);
 }
 .queued-bar {
   display: flex;
@@ -11639,8 +11868,23 @@ button.cockpit-pill:hover { border-color: var(--border-strong); color: var(--tex
   background: rgba(232, 156, 82, 0.12);
   font-weight: 600;
 }
-/* Initiative / Epic filter & rollup strip (Spec 5.4) */
-.beads-init-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex-shrink: 0; }
+/* Initiative / Epic filter & rollup strip (Spec 5.4; collapsible + quick-switcher wp-bl9.2) */
+.beads-init-bar { display: flex; flex-direction: column; gap: 8px; flex-shrink: 0; max-width: 100%; min-width: 0; box-sizing: border-box; }
+.beads-init-bar.is-collapsed { gap: 0; }
+.beads-init-header { display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; min-width: 0; width: 100%; box-sizing: border-box; }
+.beads-init-collapse-btn { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 6px 10px; border-radius: 9px; font-size: 12px; font-weight: 600; white-space: nowrap; flex-shrink: 0; cursor: pointer; }
+.beads-init-chevron { flex-shrink: 0; transition: transform 0.2s ease; }
+.beads-init-bar.is-collapsed .beads-init-chevron { transform: rotate(-90deg); }
+.beads-init-count-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 18px; padding: 0 6px; border-radius: 999px; font-family: var(--mono); font-size: 10.5px; font-weight: 700; line-height: 1; }
+.beads-init-quick-wrap { flex: 1 1 180px; min-width: 0; max-width: 420px; display: flex; align-items: center; }
+.beads-init-bar:not(.is-collapsed) .beads-init-quick-wrap { display: none; }
+.beads-init-quick-select { width: 100%; min-width: 0; max-width: 100%; min-height: 36px; padding: 6px 26px 6px 10px; border-radius: 9px; font-size: 12.5px; font-weight: 500; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; cursor: pointer; }
+.beads-init-body { display: grid; grid-template-rows: 1fr; opacity: 1; visibility: visible; transition: grid-template-rows 0.22s ease, opacity 0.18s ease, visibility 0s linear 0s; }
+.beads-init-body-inner { overflow: hidden; min-height: 0; min-width: 0; }
+.beads-init-bar.is-collapsed .beads-init-body { grid-template-rows: 0fr; opacity: 0; visibility: hidden; pointer-events: none; transition: grid-template-rows 0.22s ease, opacity 0.18s ease, visibility 0s linear 0.22s; }
+.beads-init-collapse-btn:focus-visible,
+.beads-init-quick-select:focus-visible,
+.beads-new-init-btn:focus-visible { outline: 2px solid var(--tk-burnt, var(--claude)); outline-offset: 2px; }
 .beads-init-pills { display: flex; align-items: stretch; gap: 7px; flex-wrap: wrap; min-width: 0; flex: 1; }
 .beads-init-pill {
   border: 1px solid var(--border);
@@ -11668,7 +11912,7 @@ button.cockpit-pill:hover { border-color: var(--border-strong); color: var(--tex
 .beads-init-progress-fill { display: block; height: 100%; border-radius: 999px; background: var(--ok); transition: width 0.25s ease; }
 .beads-init-agents { color: var(--deepseek); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 160px; }
 .beads-init-blocked { color: #f5b9b6; border: 1px solid rgba(228, 116, 112, 0.45); border-radius: 999px; padding: 0 6px; flex-shrink: 0; }
-.beads-new-init-btn { flex-shrink: 0; font-size: 11.5px; padding: 5px 10px; }
+.beads-new-init-btn { margin-left: auto; flex-shrink: 0; min-height: 36px; font-size: 11.5px; padding: 6px 10px; white-space: nowrap; }
 .beads-init-summary {
   display: flex;
   align-items: center;
@@ -12883,19 +13127,50 @@ body.light #tasksView {
   box-shadow: 0 0 0 2px var(--tk-burnt-soft);
 }
 /* Initiative strip */
-#tasksView .beads-init-pill { background: var(--tk-well); border-color: var(--tk-border); color: var(--tk-text); }
+#tasksView .beads-init-pill { background: var(--tk-card); border-color: var(--tk-border); color: var(--tk-text); }
 #tasksView .beads-init-pill:hover { border-color: var(--tk-border-strong); }
 #tasksView .beads-init-pill.active { border-color: var(--tk-burnt-border); background: var(--tk-burnt-soft); }
 #tasksView .beads-init-pill-name { color: var(--tk-cream); }
 #tasksView .beads-init-pill-id { color: var(--tk-dim); }
 #tasksView .beads-init-pill-meta { color: var(--tk-muted); }
-#tasksView .beads-init-progress { background: var(--tk-card); }
+#tasksView .beads-init-progress { background: var(--tk-well); }
 #tasksView .beads-init-progress-fill { background: linear-gradient(90deg, var(--tk-forest-border), var(--tk-forest-fg)); }
 #tasksView .beads-init-blocked { color: var(--tk-oxblood-fg); border-color: var(--tk-oxblood-border); background: var(--tk-oxblood-bg); }
 #tasksView .beads-init-summary { border-color: var(--tk-burnt-border); background: var(--tk-burnt-soft); color: var(--tk-text); }
 #tasksView .beads-init-summary-meta { color: var(--tk-muted); }
 #tasksView .beads-init-group { background: var(--tk-well); border-color: var(--tk-border); }
 #tasksView .beads-init-group-count { background: var(--tk-card); border-color: var(--tk-border); color: var(--tk-muted); }
+/* Collapsible initiative bar (wp-bl9.2) — dark + light via the shared --tk-* tokens */
+#tasksView .beads-init-bar { background: var(--tk-well); border: 1px solid var(--tk-border); border-radius: 12px; padding: 8px 10px; }
+#tasksView .beads-init-bar.is-collapsed { padding: 6px 8px; }
+#tasksView .beads-init-collapse-btn { background: var(--tk-card); border: 1px solid var(--tk-border); color: var(--tk-cream); }
+#tasksView .beads-init-collapse-btn:hover { border-color: var(--tk-border-strong); background: var(--tk-card-hover); color: var(--tk-cream); }
+#tasksView .beads-init-count-badge { background: var(--tk-well); border: 1px solid var(--tk-border-strong); color: var(--tk-text); }
+#tasksView .beads-init-quick-select { background: var(--tk-card); border: 1px solid var(--tk-border); color: var(--tk-text); }
+#tasksView .beads-init-quick-select.has-active-filter { border-color: var(--tk-burnt-border); }
+#tasksView .beads-new-init-btn { background: var(--tk-card); border: 1px solid var(--tk-border); color: var(--tk-text); }
+#tasksView .beads-new-init-btn:hover { border-color: var(--tk-border-strong); background: var(--tk-card-hover); color: var(--tk-cream); }
+/* Initiative bar touch targets: iPad and below (wp-bl9.2) */
+@media (max-width: 1180px) {
+  #tasksView .beads-init-collapse-btn,
+  #tasksView .beads-init-quick-select,
+  #tasksView .beads-new-init-btn { min-height: 44px; }
+  #tasksView .beads-init-collapse-btn { padding: 8px 11px; }
+  #tasksView .beads-init-quick-select { padding: 8px 28px 8px 11px; font-size: 13px; }
+  #tasksView .beads-new-init-btn { padding: 8px 11px; }
+  #tasksView .beads-init-quick-wrap { max-width: none; }
+}
+@media (max-width: 540px) {
+  #tasksView .beads-init-header { gap: 6px; }
+  #tasksView .beads-init-collapse-btn { padding: 8px 8px; gap: 5px; font-size: 11.5px; }
+  #tasksView .beads-init-quick-select { padding: 8px 22px 8px 8px; font-size: 12px; }
+  #tasksView .beads-new-init-btn { padding: 8px 9px; font-size: 11.5px; }
+  #tasksView .beads-new-init-suffix { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .beads-init-chevron,
+  .beads-init-body { transition: none !important; }
+}
 /* Kanban board */
 #tasksView .beads-empty { color: var(--tk-dim); border-color: var(--tk-border); }
 #tasksView .beads-kanban-col { background: var(--tk-well); border-color: var(--tk-border); }
@@ -16204,16 +16479,17 @@ body.light .composer-sse-badge {
 }
 .drawer-search-head {
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  align-items: stretch;
   gap: 6px;
   padding: 8px 10px;
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
-  flex-wrap: wrap;
 }
 .drawer-search-input-wrap {
-  flex: 1;
-  min-width: 120px;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   gap: 4px;
@@ -16278,8 +16554,7 @@ body.light .composer-sse-badge {
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 6px 10px;
-  border-bottom: 1px solid var(--border);
+  padding: 0;
   flex-shrink: 0;
   flex-wrap: wrap;
 }
@@ -16442,10 +16717,7 @@ body.theme-light .artifact-stage-head,
 body.light .artifact-stage-head,
 :root[data-theme="light"] .drawer-search-head,
 body.theme-light .drawer-search-head,
-body.light .drawer-search-head,
-:root[data-theme="light"] .drawer-search-scopes,
-body.theme-light .drawer-search-scopes,
-body.light .drawer-search-scopes { border-bottom-color: rgba(15, 23, 42, 0.10); }
+body.light .drawer-search-head { border-bottom-color: rgba(15, 23, 42, 0.10); }
 :root[data-theme="light"] .drawer-tabs,
 body.theme-light .drawer-tabs,
 body.light .drawer-tabs {
@@ -17941,9 +18213,40 @@ body.light .pulse-popover {
         <button class="fleet-whatif-btn" id="beadsFleetWhatIfBtn" type="button" data-open-fleet-whatif="beads">What-If Playground</button>
       </div>
 
-      <div class="beads-init-bar" id="beadsInitiativeBar">
-        <div class="beads-init-pills" id="beadsInitPills"></div>
-        <button class="beads-toggle-btn beads-new-init-btn" id="openNewInitiativeBtn" type="button" title="File a new initiative (epic) bead">+ New Initiative</button>
+      <div class="beads-init-bar" id="beadsInitiativeBar" data-collapsed="false">
+        <div class="beads-init-header" id="beadsInitHeader">
+          <button
+            class="beads-toggle-btn beads-init-collapse-btn"
+            id="beadsInitCollapseBtn"
+            type="button"
+            aria-expanded="true"
+            aria-controls="beadsInitCollapsibleBody"
+            aria-label="Collapse initiatives bar"
+            title="Collapse initiatives bar"
+          >
+            <svg class="beads-init-chevron" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M4.25 6.25L8 10L11.75 6.25" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <span class="beads-init-header-label">Initiatives</span>
+            <span class="beads-init-count-badge" id="beadsInitCountBadge" title="Initiatives">0</span>
+          </button>
+          <div class="beads-init-quick-wrap" id="beadsInitQuickWrap">
+            <select
+              class="filter-select beads-init-quick-select"
+              id="beadsInitQuickSelect"
+              aria-label="Quick-switch initiative"
+              title="Switch active initiative filter"
+            >
+              <option value="all">All Initiatives (0 beads)</option>
+            </select>
+          </div>
+          <button class="beads-toggle-btn beads-new-init-btn" id="openNewInitiativeBtn" type="button" aria-label="New Initiative" title="File a new initiative (epic) bead">+ New<span class="beads-new-init-suffix"> Initiative</span></button>
+        </div>
+        <div class="beads-init-body" id="beadsInitCollapsibleBody" aria-hidden="false">
+          <div class="beads-init-body-inner">
+            <div class="beads-init-pills" id="beadsInitPills"></div>
+          </div>
+        </div>
       </div>
       <div id="beadsActiveInitSummary"></div>
 
@@ -19979,6 +20282,27 @@ body.light .pulse-popover {
         </label>
       </div>
     </div>
+    <div class="field">
+      <label>Ready-Queue Auto-Wake</label>
+      <div class="pm-autowake-row">
+        <label style="display:inline-flex;align-items:center;gap:6px;margin:0;cursor:pointer;color:var(--text)">
+          <input id="pmAutoDrainReadyToggle" type="checkbox" style="width:auto;accent-color:var(--claude)">
+          <span>Auto-Wake on Ready Beads</span>
+        </label>
+        <label style="display:inline-flex;align-items:center;gap:6px;margin:0;color:var(--muted)">
+          <span>Priority</span>
+          <select id="pmAutoDrainMinPrioritySelect" style="width:auto;padding:3px 6px">
+            <option value="all">All Ready</option>
+            <option value="p0_p1">P0&#8211;P1 Only</option>
+          </select>
+        </label>
+        <label style="display:inline-flex;align-items:center;gap:6px;margin:0;color:var(--muted)">
+          <span>Cooldown (sec)</span>
+          <input id="pmAutoDrainCooldownInput" type="number" min="30" max="3600" value="120" style="width:76px;padding:3px 6px">
+        </label>
+      </div>
+      <div class="pm-autowake-help">Checks ready Beads at zero LLM tokens and wakes the idle Lead Alpha seat when unblocked work appears (never spawns Betas/Pups directly).</div>
+    </div>
     <div class="modal-actions">
       <button class="btn-ghost" id="openMergeProjectsBtn" type="button" style="margin-right:auto;display:none">Merge Projects…</button>
       <button class="btn-ghost" id="cancelProjectModalBtn" type="button">Cancel</button>
@@ -20471,12 +20795,14 @@ body.light .pulse-popover {
 </div>
 <!-- End Fleet Capacity Phase 2 UI (wp-4yc.3) -->
 
+<script src="/js/async-ux.js"></script>
 <script src="/js/recall-modal.js"></script>
 <script src="/js/memory-skills.js"></script>
 <script src="/js/scaling-charts.js"></script>
 <script src="/js/four-page-shell.js"></script>
 <script src="/js/visual-inbox.js"></script>
 <script src="/js/beads-timeline.js"></script>
+<script src="/js/beads-initiatives-bar.js"></script>
 <script>
 (function () {
   const QUEUE_LS_KEY = "wolfeden_msg_queues_v1";
@@ -20578,6 +20904,10 @@ body.light .pulse-popover {
     loadingSessionId: null,
     sessionCache: new Map(),
     replyInFlight: false,
+    // wp-fat.3: optimistic reply state — keyed by session id, each entry carries a per-submit client_msg_id.
+    optimisticReplies: {},
+    // wp-fat.3: last submitted (sessionId, message, clientMsgId, at) — dedupes rapid double-submit races.
+    lastSubmittedGuard: null,
     stopInFlight: false,
     controlsSyncedFor: null,
     lastPermModeSyncId: "",
@@ -20703,7 +21033,373 @@ body.light .pulse-popover {
       "codex-gpt": "Opus",
       "codex-mini": "Sonnet",
     },
+    sidebarSseConnected: false,
+    archiveInFlight: new Set(),
+    approvalsInFlight: false,
+    pulseInFlight: false,
+    projectsInFlight: false,
+    cockpitHealthInFlight: false,
+    _lastSessionsPollAt: 0,
+    _pollDirtyWhileHidden: false,
+    _lastConfigRefreshAt: 0,
+    _pollDiag: {
+      ticks: 0,
+      skippedHidden: 0,
+      sessionsPolls: 0,
+      projectsPolls: 0,
+      cockpitPolls: 0,
+      configPolls: 0,
+      approvalsPolls: 0,
+    },
   };
+
+  window._wolfedenPollDiag = state._pollDiag;
+  window._wolfedenGetPollState = function () {
+    return {
+      sseConnected: Boolean(state.sseConnected),
+      sidebarSseConnected: Boolean(state.sidebarSseConnected),
+      view: state.view,
+      configLoaded: Boolean(state.configLoaded),
+      showArchived: Boolean(state.showArchived),
+      pollDirtyWhileHidden: Boolean(state._pollDirtyWhileHidden),
+      lastSessionsPollAt: state._lastSessionsPollAt || 0,
+    };
+  };
+
+  function getAsyncUX() {
+    return (typeof window !== "undefined" && window.WolfeDenAsyncUX) ? window.WolfeDenAsyncUX : null;
+  }
+  function uxApiFetchJson(url, opts, timeoutMs) {
+    const ux = getAsyncUX();
+    if (ux && typeof ux.apiFetchJson === "function") {
+      return ux.apiFetchJson(url, opts, timeoutMs);
+    }
+    const o = opts && typeof opts === "object" ? Object.assign({}, opts) : {};
+    const f = typeof o.fetchImpl === "function" ? o.fetchImpl : fetch;
+    const effTimeout = (typeof timeoutMs === "number" && isFinite(timeoutMs) && timeoutMs > 0)
+      ? timeoutMs
+      : ((typeof o.timeoutMs === "number" && isFinite(o.timeoutMs) && o.timeoutMs > 0) ? o.timeoutMs : 0);
+    let ctrl = null;
+    let timer = null;
+    let didTimeout = false;
+    if (effTimeout > 0 && !o.signal && typeof AbortController === "function") {
+      ctrl = new AbortController();
+      o.signal = ctrl.signal;
+      timer = setTimeout(function () {
+        didTimeout = true;
+        try { ctrl.abort(); } catch (_) {}
+      }, effTimeout);
+    }
+    const clearT = function () { if (timer !== null) { clearTimeout(timer); timer = null; } };
+    return f(url, o).then(function (res) {
+      clearT();
+      if (!res) return { ok: false, status: 0, data: null, error: "Network error", errorKind: "network", timedOut: false, aborted: false };
+      return res.json().catch(function () { return null; }).then(function (parsed) {
+        if (!res.ok) {
+          return { ok: false, status: res.status || 0, data: parsed, error: (parsed && (parsed.error || parsed.message)) || ("HTTP " + (res.status || 0)), errorKind: res.status === 404 ? "not_found" : "http", timedOut: false, aborted: false };
+        }
+        return { ok: true, status: res.status || 200, data: parsed, error: "", errorKind: "", timedOut: false, aborted: false };
+      });
+    }, function (err) {
+      clearT();
+      const ab = Boolean(err && err.name === "AbortError");
+      return {
+        ok: false,
+        status: 0,
+        data: null,
+        error: didTimeout ? ("Request timed out after " + effTimeout + "ms") : ((err && err.message) || "Network error"),
+        errorKind: didTimeout ? "timeout" : (ab ? "aborted" : "network"),
+        timedOut: didTimeout,
+        aborted: ab && !didTimeout,
+      };
+    });
+  }
+  /* ===== wp-fat.3: optimistic composer replies (per-submit client_msg_id) ===== */
+  function generateClientMsgId() {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+      try { return crypto.randomUUID(); } catch (_) {}
+    }
+    return "cmsg_" + Date.now() + "_" + Math.random().toString(16).slice(2, 10);
+  }
+  function optimisticAttrEscape(value) {
+    return String(value == null ? "" : value).replace(/["\\]/g, function (c) { return "\\" + c; });
+  }
+  function normalizeMsgForMatch(text) {
+    return String(text == null ? "" : text).replace(/\s+/g, " ").trim();
+  }
+  function findOptimisticEntry(sessionId, clientMsgId) {
+    const list = Array.isArray(state.optimisticReplies[sessionId]) ? state.optimisticReplies[sessionId] : null;
+    if (!list) return null;
+    const mid = String(clientMsgId || "");
+    for (const e of list) { if (e && e.clientMsgId === mid) return e; }
+    return null;
+  }
+  function findOptimisticEntryAnywhere(clientMsgId) {
+    const direct = findOptimisticEntry(state.activeId, clientMsgId);
+    if (direct) return direct;
+    for (const key in state.optimisticReplies) {
+      const found = findOptimisticEntry(key, clientMsgId);
+      if (found) return found;
+    }
+    return null;
+  }
+  function optimisticStatusBadgeHtml(status) {
+    if (status === "queued") return '<span class="msg-opt-status is-queued">Queued</span>';
+    if (status === "sent") return '<span class="msg-opt-status is-sent">Sent</span>';
+    if (status === "failed") return '<span class="msg-opt-status is-failed">Failed</span>';
+    if (status === "timeout") return '<span class="msg-opt-status is-timeout">Timed out</span>';
+    return '<span class="msg-opt-status is-sending"><span class="wd-spinner wd-spinner-sm" aria-hidden="true"></span> Sending…</span>';
+  }
+  function optimisticErrorBarHtml(entry) {
+    const mid = optimisticAttrEscape(entry && entry.clientMsgId);
+    const errText = esc((entry && entry.errorText) || "Failed to send reply");
+    return '<div class="msg-opt-error-bar">'
+      + '<span class="msg-opt-error-text">' + errText + '</span>'
+      + '<span class="msg-opt-error-actions">'
+      + '<button type="button" class="btn-send msg-opt-retry-btn" data-opt-retry="' + mid + '">Retry</button>'
+      + '<button type="button" class="btn-ghost msg-opt-restore-btn" data-opt-restore="' + mid + '">Restore to input</button>'
+      + '</span></div>';
+  }
+  function upsertOptimisticBubbleEl(entry) {
+    if (!entry || !el.threadInner) return null;
+    const sessionId = String(entry.sessionId || "");
+    // The optimistic bubble only ever lives in the DOM of its own thread.
+    if (sessionId && sessionId !== String(state.activeId || "")) return null;
+    const clientMsgId = String(entry.clientMsgId || "");
+    if (!clientMsgId) return null;
+    const status = String(entry.status || "sending");
+    const sig = status + "|" + ((status === "failed" || status === "timeout") ? String(entry.errorText || "") : "");
+    let node = el.threadInner.querySelector('.msg-optimistic[data-client-msg-id="' + optimisticAttrEscape(clientMsgId) + '"]');
+    if (!node) {
+      node = document.createElement("div");
+      node.className = "msg-user msg-optimistic";
+      node.setAttribute("data-client-msg-id", clientMsgId);
+      el.threadInner.appendChild(node);
+    }
+    if (node.dataset.optSig === sig && node.getAttribute("data-optimistic-status") === status) return node;
+    node.dataset.optSig = sig;
+    node.setAttribute("data-optimistic-status", status);
+    node.innerHTML =
+      '<div class="msg-role">'
+      + '<span class="msg-role-left"><span class="msg-sender-name">You</span></span>'
+      + '<span class="msg-role-right">' + optimisticStatusBadgeHtml(status) + '</span>'
+      + '</div>'
+      + renderMarkdown(entry.message || "")
+      + ((status === "failed" || status === "timeout") ? optimisticErrorBarHtml(entry) : "");
+    return node;
+  }
+  // Back-compat alias requested by the bead.
+  function renderOptimisticUserBubble(entry) {
+    return upsertOptimisticBubbleEl(entry);
+  }
+  function upsertOptimisticEntry(sessionId, data) {
+    const sid = String(sessionId || "");
+    if (!sid || !data || !data.clientMsgId) return null;
+    let list = Array.isArray(state.optimisticReplies[sid]) ? state.optimisticReplies[sid] : null;
+    if (!list) { list = []; state.optimisticReplies[sid] = list; }
+    let entry = null;
+    for (const e of list) { if (e && e.clientMsgId === data.clientMsgId) { entry = e; break; } }
+    if (!entry) { entry = { clientMsgId: data.clientMsgId }; list.push(entry); }
+    Object.assign(entry, data, { sessionId: sid, clientMsgId: data.clientMsgId });
+    upsertOptimisticBubbleEl(entry);
+    return entry;
+  }
+  function setOptimisticStatus(sessionId, clientMsgId, status, errorText) {
+    const entry = findOptimisticEntry(sessionId, clientMsgId);
+    if (!entry) return null;
+    entry.status = String(status || "sending");
+    if (errorText != null) entry.errorText = String(errorText);
+    upsertOptimisticBubbleEl(entry);
+    return entry;
+  }
+  function removeOptimisticBubbleEl(clientMsgId) {
+    if (!el.threadInner) return;
+    const nodes = el.threadInner.querySelectorAll('.msg-optimistic[data-client-msg-id="' + optimisticAttrEscape(clientMsgId) + '"]');
+    for (const n of Array.prototype.slice.call(nodes)) {
+      if (n && n.parentNode) n.parentNode.removeChild(n);
+    }
+  }
+  function removeOptimisticEntry(sessionId, clientMsgId) {
+    const sid = String(sessionId || "");
+    const mid = String(clientMsgId || "");
+    const list = Array.isArray(state.optimisticReplies[sid]) ? state.optimisticReplies[sid] : null;
+    if (list) {
+      for (let i = list.length - 1; i >= 0; i--) {
+        if (list[i] && list[i].clientMsgId === mid) list.splice(i, 1);
+      }
+      if (!list.length) delete state.optimisticReplies[sid];
+    }
+    removeOptimisticBubbleEl(mid);
+  }
+  // Called from consumeSessionPayload after new server items are appended: drop optimistic
+  // bubbles whose real echo has arrived, then re-render whatever is still in flight.
+  function reconcileOptimisticReplies(sessionId, newItems) {
+    const sid = String(sessionId || state.activeId || "");
+    if (!sid || !el.threadInner) return;
+    const list = Array.isArray(state.optimisticReplies[sid]) ? state.optimisticReplies[sid] : null;
+    if (!list || !list.length) return;
+    const serverUserTexts = [];
+    for (const item of (Array.isArray(newItems) ? newItems : [])) {
+      if (item && item.kind === "user") serverUserTexts.push(normalizeMsgForMatch(item.text || ""));
+    }
+    for (let i = list.length - 1; i >= 0; i--) {
+      const entry = list[i];
+      if (!entry) continue;
+      const st = String(entry.status || "");
+      if (st !== "sending" && st !== "sent" && st !== "queued") continue;
+      let remove = false;
+      if (serverUserTexts.length) {
+        const norm = normalizeMsgForMatch(entry.message || "");
+        const normRaw = normalizeMsgForMatch(entry.rawMsg || "");
+        if ((norm && serverUserTexts.indexOf(norm) >= 0) || (normRaw && serverUserTexts.indexOf(normRaw) >= 0)) remove = true;
+        else if (st === "sent") remove = true; // a "sent" bubble is stale once the server echoed anything
+      }
+      if (remove) {
+        list.splice(i, 1);
+        removeOptimisticBubbleEl(entry.clientMsgId);
+      }
+    }
+    if (!list.length) { delete state.optimisticReplies[sid]; return; }
+    // Remaining in-flight bubbles stay rendered at the bottom (thread reselects clear threadInner).
+    for (const entry of list) upsertOptimisticBubbleEl(entry);
+  }
+  async function retryOptimisticReply(sessionId, clientMsgId) {
+    const mid = String(clientMsgId || "");
+    if (!mid) return "error";
+    const entry = findOptimisticEntry(sessionId, mid) || findOptimisticEntryAnywhere(mid);
+    if (!entry) return "error";
+    const st = String(entry.status || "");
+    if (st !== "failed" && st !== "timeout") return "error";
+    if (state.replyInFlight) return "sending"; // another send is in flight — keep this bubble retryable
+    const retryOpts = {
+      clientMsgId: entry.clientMsgId, // exact same id → server-side idempotency replays or dedupes
+      model: entry.model || "",
+      effort: entry.effort || "",
+      permission_mode: entry.permission_mode || "",
+      cwd: entry.cwd || "",
+      rawMsg: entry.rawMsg != null ? entry.rawMsg : "",
+      attachments: Array.isArray(entry.attachments) ? entry.attachments.slice() : [],
+    };
+    // sendReply flips the entry back to "sending" before the POST and owns the outcome.
+    return sendReply(false, false, entry.message || retryOpts.rawMsg, retryOpts);
+  }
+  function restoreOptimisticToInput(sessionId, clientMsgId) {
+    const mid = String(clientMsgId || "");
+    if (!mid) return false;
+    const entry = findOptimisticEntry(sessionId, mid) || findOptimisticEntryAnywhere(mid);
+    if (!entry) return false;
+    const text = entry.rawMsg != null && String(entry.rawMsg).length > 0
+      ? String(entry.rawMsg)
+      : String(entry.message || "");
+    if (el.replyInput) {
+      el.replyInput.value = text;
+      el.replyInput.style.height = "auto";
+      el.replyInput.style.height = Math.min(el.replyInput.scrollHeight, 160) + "px";
+      el.replyInput.focus();
+    }
+    if (Array.isArray(entry.attachments) && entry.attachments.length) {
+      state.attachments = entry.attachments.slice();
+      renderAttachmentBar();
+    }
+    removeOptimisticEntry(entry.sessionId || String(sessionId || state.activeId || ""), entry.clientMsgId);
+    // Refresh the composer action state so the button matches the restored draft.
+    if (state.activeCouncil) {
+      const cRun = state.activeCouncil.status === "running";
+      syncComposerActionMorph({
+        isStreaming: cRun,
+        isSending: Boolean(state.replyInFlight),
+        canStop: cRun,
+        canReply: true,
+        bridgeActive: Boolean(composerBridge.active),
+        bridgeMode: composerBridge.mode,
+        stopInFlight: Boolean(state.stopInFlight),
+      });
+    } else if (state.activeMeta) {
+      const m = state.activeMeta;
+      syncComposerActionMorph({
+        isStreaming: m.status === "running",
+        isSending: Boolean(state.replyInFlight),
+        canStop: Boolean(m.status === "running" && m.can_stop),
+        canReply: Boolean(m.can_reply),
+        bridgeActive: Boolean(composerBridge.active),
+        bridgeMode: composerBridge.mode,
+        stopInFlight: Boolean(state.stopInFlight),
+      });
+    }
+    return true;
+  }
+  /* ===== end wp-fat.3 optimistic helpers ===== */
+  function uxWithButtonBusy(btnEl, fn, opts) {
+    const ux = getAsyncUX();
+    if (ux && typeof ux.withButtonBusy === "function" && btnEl) {
+      return ux.withButtonBusy(btnEl, fn, opts);
+    }
+    return Promise.resolve().then(function () { return fn(undefined); });
+  }
+  function uxCreateMonotonicLoader(name) {
+    const ux = getAsyncUX();
+    if (ux && typeof ux.createMonotonicLoader === "function") {
+      return ux.createMonotonicLoader(name);
+    }
+    let seq = 0;
+    return {
+      next: function () {
+        const cur = ++seq;
+        return { seq: cur, signal: undefined, isCurrent: function () { return cur === seq; }, finish: function () {} };
+      },
+      abort: function () { seq += 1; },
+      isCurrent: function (s) { return s === seq; },
+      inFlight: function () { return false; },
+      currentSeq: function () { return seq; },
+    };
+  }
+  function uxShowToast(message, opts) {
+    const ux = getAsyncUX();
+    if (ux && typeof ux.showAsyncToast === "function") {
+      return ux.showAsyncToast(message, opts);
+    }
+    return null;
+  }
+  function uxRenderStatusBanner(containerEl, opts) {
+    const ux = getAsyncUX();
+    if (ux && typeof ux.renderAsyncStatusBanner === "function") {
+      return ux.renderAsyncStatusBanner(containerEl, opts);
+    }
+    return null;
+  }
+  function uxRenderStagedProgress(containerEl, opts) {
+    const ux = getAsyncUX();
+    if (ux && typeof ux.renderStagedProgressBanner === "function") {
+      return ux.renderStagedProgressBanner(containerEl, opts);
+    }
+    return null;
+  }
+  function uxUpdateStagedJob(jobId, patch) {
+    const ux = getAsyncUX();
+    if (ux && typeof ux.updateStagedJob === "function") {
+      return ux.updateStagedJob(jobId, patch);
+    }
+    return null;
+  }
+  function uxSetHeaderLoading(headerEl, isLoading) {
+    const ux = getAsyncUX();
+    if (ux && typeof ux.setHeaderLoading === "function") {
+      ux.setHeaderLoading(headerEl, isLoading);
+    }
+  }
+  function uxStagedHostForView() {
+    if (state.view === "threads" && el.threadView) return el.threadView;
+    if (state.view === "tasks") return document.getElementById("tasksView") || document.body;
+    if (state.view === "settings") return document.getElementById("settingsView") || document.body;
+    return el.main || document.body;
+  }
+
+  const usageLoader = uxCreateMonotonicLoader("usage");
+  const beadsLoader = uxCreateMonotonicLoader("beads");
+  const beadShowLoader = uxCreateMonotonicLoader("beadShow");
+  const projectsLoader = uxCreateMonotonicLoader("projects");
+  const cockpitHealthLoader = uxCreateMonotonicLoader("cockpitHealth");
+  const sessionsLoader = uxCreateMonotonicLoader("sessions");
 
   const msgRawText = new WeakMap();
   const COPY_ICON_SVG = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M3.5 10.5H3a1.5 1.5 0 0 1-1.5-1.5V3A1.5 1.5 0 0 1 3 1.5h6A1.5 1.5 0 0 1 10.5 3v.5"/></svg>';
@@ -23621,14 +24317,19 @@ body.light .pulse-popover {
     // Strict synchronous double-click guard: claim before any await.
     dispatchCardInFlight.add(cardKey);
     cardEl.setAttribute("data-dispatch-inflight", "1");
+    cardEl.setAttribute("aria-busy", "true");
     const btns = cardEl.querySelectorAll(".dispatch-card-btn");
-    for (let i = 0; i < btns.length; i++) btns[i].disabled = true;
+    for (let i = 0; i < btns.length; i++) {
+      btns[i].disabled = true;
+      btns[i].setAttribute("aria-busy", "true");
+    }
     const statusEl = cardEl.querySelector(".dispatch-card-status");
     const errorEl = cardEl.querySelector(".dispatch-card-error");
     if (statusEl) statusEl.textContent = action === "dispatch" ? "Dispatching…" : "Queueing…";
     if (errorEl) errorEl.textContent = "";
 
     const fetchImpl = options.fetchImpl || ((typeof fetch === "function") ? fetch : null);
+    let _dcTimeout = null;
     try {
       if (!fetchImpl) throw new Error("fetch is unavailable");
       const reg = dispatchCardRegistry.get(cardKey);
@@ -23662,11 +24363,19 @@ body.light .pulse-popover {
 
       const url = "/api/projects/" + encodeURIComponent(targetProject)
         + (action === "dispatch" ? "/bridge/dispatch" : "/bridge/inbox");
-      const res = await fetchImpl(url, {
+      const reqInit = {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(bodyObj),
-      });
+      };
+      if (typeof AbortController === "function" && !options.fetchImpl) {
+        const dcAc = new AbortController();
+        const ux = (typeof window !== "undefined" && window.WolfeDenAsyncUX) ? window.WolfeDenAsyncUX : null;
+        const ms = ux && typeof ux.getDefaultTimeouts === "function" ? ux.getDefaultTimeouts().writeMs : 15000;
+        if (ms > 0) _dcTimeout = setTimeout(function () { try { dcAc.abort(); } catch (_) {} }, ms);
+        reqInit.signal = dcAc.signal;
+      }
+      const res = await fetchImpl(url, reqInit);
       if (res && res.ok) {
         let data = null;
         try { data = await res.json(); } catch (_) { data = null; }
@@ -23751,6 +24460,10 @@ body.light .pulse-popover {
       if (errorEl) errorEl.textContent = errMsg;
       return { ok: false, error: errMsg };
     } finally {
+      if (_dcTimeout) clearTimeout(_dcTimeout);
+      cardEl.removeAttribute("aria-busy");
+      const allBtns = cardEl.querySelectorAll(".dispatch-card-btn");
+      for (let i = 0; i < allBtns.length; i++) allBtns[i].removeAttribute("aria-busy");
       dispatchCardInFlight.delete(cardKey);
     }
   }
@@ -24681,9 +25394,13 @@ body.light .pulse-popover {
     // Strict synchronous double-click guard: claim before any await.
     actionCardInFlight.add(cardKey);
     cardEl.setAttribute("data-action-inflight", "1");
+    cardEl.setAttribute("aria-busy", "true");
     if (typeof cardEl.querySelectorAll === "function") {
       const controls = cardEl.querySelectorAll(".action-card-opt, .action-card-btn, .action-card-checkbox, .action-card-note-input");
-      for (let i = 0; i < controls.length; i++) controls[i].disabled = true;
+      for (let i = 0; i < controls.length; i++) {
+        controls[i].disabled = true;
+        if (typeof controls[i].setAttribute === "function") controls[i].setAttribute("aria-busy", "true");
+      }
     }
     let statusEl = null;
     let errorEl = null;
@@ -24700,11 +25417,25 @@ body.light .pulse-popover {
       if (apiActions.length > 0 && !fetchImpl) throw new Error("fetch is unavailable");
       for (let i = 0; i < apiActions.length; i++) {
         const v = apiActions[i];
-        const res = await fetchImpl(v.path, {
+        let acTimer = null;
+        const reqInit = {
           method: v.method,
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(v.body),
-        });
+        };
+        if (typeof AbortController === "function" && !options.fetchImpl) {
+          const ac = new AbortController();
+          const ux = (typeof window !== "undefined" && window.WolfeDenAsyncUX) ? window.WolfeDenAsyncUX : null;
+          const ms = ux && typeof ux.getDefaultTimeouts === "function" ? ux.getDefaultTimeouts().writeMs : 15000;
+          if (ms > 0) acTimer = setTimeout(function () { try { ac.abort(); } catch (_) {} }, ms);
+          reqInit.signal = ac.signal;
+        }
+        let res;
+        try {
+          res = await fetchImpl(v.path, reqInit);
+        } finally {
+          if (acTimer !== null) clearTimeout(acTimer);
+        }
         const errMsg = await _actionCardReadErrorResponse(res);
         if (errMsg) {
           throw new Error(apiActions.length > 1 ? v.label + ": " + errMsg : errMsg);
@@ -24817,6 +25548,13 @@ body.light .pulse-popover {
       if (errorEl) errorEl.textContent = errMsg;
       return { ok: false, error: errMsg };
     } finally {
+      cardEl.removeAttribute("aria-busy");
+      if (typeof cardEl.querySelectorAll === "function") {
+        const allControls = cardEl.querySelectorAll(".action-card-opt, .action-card-btn, .action-card-checkbox, .action-card-note-input");
+        for (let i = 0; i < allControls.length; i++) {
+          if (typeof allControls[i].removeAttribute === "function") allControls[i].removeAttribute("aria-busy");
+        }
+      }
       actionCardInFlight.delete(cardKey);
     }
   }
@@ -26991,6 +27729,7 @@ body.light .pulse-popover {
     const hasDraft = Boolean(o.hasDraft);
     const bridgeActive = Boolean(o.bridgeActive);
     const bridgeMode = String(o.bridgeMode || "inbox");
+    const isSending = Boolean(o.isSending);
     if (bridgeActive) {
       return {
         mode: "bridge",
@@ -26999,6 +27738,32 @@ body.light .pulse-popover {
         sendLabel: bridgeMode === "dispatch" ? "Dispatch" : "Send Memo",
         isQueueMode: false,
         morphToStop: false,
+        isSending: false,
+      };
+    }
+    // wp-fat.3: a POST /reply is in flight. With no draft the button morphs into an
+    // unmistakable disabled "Sending…" spinner state so a second click can never
+    // double-queue; with a draft it stays queueable.
+    if (isSending && !hasDraft) {
+      return {
+        mode: "sending",
+        showStop: Boolean(isStreaming && canStop),
+        showSend: true,
+        sendLabel: "Sending…",
+        isQueueMode: false,
+        morphToStop: false,
+        isSending: true,
+      };
+    }
+    if (isSending && hasDraft) {
+      return {
+        mode: canStop ? "queue-and-stop" : "queue",
+        showStop: Boolean(canStop),
+        showSend: true,
+        sendLabel: canReply ? "Queue" : "Send",
+        isQueueMode: canReply,
+        morphToStop: false,
+        isSending: false,
       };
     }
     if (isStreaming && canStop && !hasDraft) {
@@ -27009,6 +27774,7 @@ body.light .pulse-popover {
         sendLabel: "Queue",
         isQueueMode: true,
         morphToStop: true,
+        isSending: false,
       };
     }
     if (isStreaming && canStop && hasDraft) {
@@ -27019,6 +27785,7 @@ body.light .pulse-popover {
         sendLabel: "Queue",
         isQueueMode: true,
         morphToStop: false,
+        isSending: false,
       };
     }
     if (isStreaming && !canStop) {
@@ -27029,6 +27796,7 @@ body.light .pulse-popover {
         sendLabel: canReply ? "Queue" : "Send",
         isQueueMode: canReply,
         morphToStop: false,
+        isSending: false,
       };
     }
     return {
@@ -27038,6 +27806,7 @@ body.light .pulse-popover {
       sendLabel: "Send",
       isQueueMode: false,
       morphToStop: false,
+      isSending: false,
     };
   }
 
@@ -27179,8 +27948,24 @@ body.light .pulse-popover {
     }
     if (el.replySend) {
       el.replySend.style.display = act.showSend ? "inline-flex" : "none";
-      el.replySend.textContent = act.sendLabel;
-      el.replySend.classList.toggle("queue-mode", act.isQueueMode);
+      if (act.isSending) {
+        // wp-fat.3: unmistakable in-flight state — spinner + "Sending…", locked so a
+        // second click/Enter cannot re-submit while the POST /reply is pending.
+        el.replySend.classList.remove("queue-mode");
+        el.replySend.classList.add("is-sending");
+        el.replySend.disabled = true;
+        el.replySend.setAttribute("aria-busy", "true");
+        el.replySend.innerHTML = '<span class="wd-spinner wd-spinner-sm" aria-hidden="true"></span> ' + esc(act.sendLabel);
+      } else {
+        el.replySend.classList.remove("is-sending");
+        el.replySend.removeAttribute("aria-busy");
+        el.replySend.textContent = act.sendLabel;
+        el.replySend.classList.toggle("queue-mode", act.isQueueMode);
+        // Release the "Sending…" lockout. Bridge mode keeps the button usable
+        // regardless; canReply ownership stays with the callers (updateHeader /
+        // council render), which re-assert disabled on their own schedules.
+        if (!merged.bridgeActive) el.replySend.disabled = !merged.canReply;
+      }
     }
     return act;
   }
@@ -29364,46 +30149,70 @@ body.light .pulse-popover {
     }
   }
 
-  async function persistThreadArchive(id, wantedArchived, aliasIds, seq, cascade, cascadedIds) {
+  async function persistThreadArchive(id, wantedArchived, aliasIds, seq, cascade, cascadedIds, signal) {
+    const clearPending = function () {
+      const curArch = state.pendingArchiveOps.get(id);
+      if (curArch && curArch.seq === seq) state.pendingArchiveOps.delete(id);
+      const curPin = state.pendingPinOps.get(id);
+      if (curPin && curPin.seq === seq) state.pendingPinOps.delete(id);
+      if (Array.isArray(cascadedIds)) {
+        for (const cid of cascadedIds) {
+          const cArch = state.pendingArchiveOps.get(cid);
+          if (cArch && cArch.seq === seq) state.pendingArchiveOps.delete(cid);
+        }
+      }
+    };
+    const inFlightSet = state.archiveInFlight || (state.archiveInFlight = new Set());
+    inFlightSet.add(id);
     try {
       const body = { archived: Boolean(wantedArchived) };
       if (Array.isArray(aliasIds) && aliasIds.length) body.alias_ids = aliasIds;
       if (typeof cascade === "boolean") body.cascade = cascade;
-      const res = await fetch("/api/sessions/" + encodeURIComponent(id) + "/archive", {
+      const url = "/api/sessions/" + encodeURIComponent(id) + "/archive";
+      const reqInit = {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
-      });
-      const data = await res.json().catch(function () { return {}; });
-      const curArch = state.pendingArchiveOps.get(id);
-      if (curArch && curArch.seq === seq) state.pendingArchiveOps.delete(id);
-      const curPin = state.pendingPinOps.get(id);
-      if (curPin && curPin.seq === seq) state.pendingPinOps.delete(id);
-      if (Array.isArray(cascadedIds)) {
-        for (const cid of cascadedIds) {
-          const cArch = state.pendingArchiveOps.get(cid);
-          if (cArch && cArch.seq === seq) state.pendingArchiveOps.delete(cid);
-        }
+      };
+      if (signal) reqInit.signal = signal;
+      let resOk = false;
+      let resStatus = 0;
+      let data = {};
+      let errMsg = "";
+      if (typeof uxApiFetchJson === "function") {
+        const out = await uxApiFetchJson(url, reqInit);
+        resOk = Boolean(out && out.ok);
+        resStatus = (out && out.status) || 0;
+        data = (out && out.data && typeof out.data === "object") ? out.data : {};
+        errMsg = (out && out.error) || "";
+      } else {
+        const res = await fetch(url, reqInit);
+        data = await res.json().catch(function () { return {}; });
+        resOk = Boolean(res && res.ok);
+        resStatus = (res && res.status) || 0;
+        errMsg = (data && (data.error || data.message)) || ("HTTP " + resStatus);
       }
-      if (res.ok) {
+      clearPending();
+      if (resOk) {
         applyServerThreadPrefs(data);
         renderSidebar();
         updateHeader(state.activeMeta);
-      } else if (res.status !== 403) {
+        return { ok: true, status: resStatus, data: data };
+      }
+      if (resStatus !== 403) {
         fetchConfig();
       }
-    } catch (_) {
-      const curArch = state.pendingArchiveOps.get(id);
-      if (curArch && curArch.seq === seq) state.pendingArchiveOps.delete(id);
-      const curPin = state.pendingPinOps.get(id);
-      if (curPin && curPin.seq === seq) state.pendingPinOps.delete(id);
-      if (Array.isArray(cascadedIds)) {
-        for (const cid of cascadedIds) {
-          const cArch = state.pendingArchiveOps.get(cid);
-          if (cArch && cArch.seq === seq) state.pendingArchiveOps.delete(cid);
-        }
-      }
+      const msg = errMsg || (wantedArchived ? "Could not archive thread" : "Could not restore thread");
+      if (typeof uxShowToast === "function") uxShowToast(msg, { kind: "error" });
+      return { ok: false, status: resStatus, error: msg };
+    } catch (err) {
+      clearPending();
       fetchConfig();
+      const msg = (err && err.message) || (wantedArchived ? "Could not archive thread" : "Could not restore thread");
+      if (typeof uxShowToast === "function") uxShowToast(msg, { kind: "error" });
+      return { ok: false, status: 0, error: msg };
+    } finally {
+      inFlightSet.delete(id);
     }
   }
 
@@ -29531,8 +30340,10 @@ body.light .pulse-popover {
     return eligible;
   }
 
-  function toggleArchive(id) {
+  function toggleArchive(id, triggerBtn) {
     if (!id) return;
+    const inFlightSet = state.archiveInFlight || (state.archiveInFlight = new Set());
+    if (inFlightSet.has(id)) return;
     const seq = ++state.prefOpSeq;
     const matched = (state.sessions || []).find(function (s) { return s && s.id === id; });
     const aliasIds = matched && Array.isArray(matched.alias_ids) ? matched.alias_ids : [];
@@ -29562,7 +30373,16 @@ body.light .pulse-popover {
     state.pendingArchiveOps.set(id, { wanted: wantedArchived, seq: seq, aliasIds: aliasIds });
     try { localStorage.setItem(MANUAL_UNARCHIVE_KEY, JSON.stringify(Array.from(state.manualUnarchivedIds))); } catch (_) {}
     syncThreadPrefsStorage();
-    persistThreadArchive(id, wantedArchived, aliasIds, seq, Boolean(wantedArchived), cascadedIds);
+    const btn = triggerBtn || (typeof el !== "undefined" && el && state.activeId === id ? el.hdrArchiveBtn : null);
+    if (btn && typeof uxWithButtonBusy === "function") {
+      uxWithButtonBusy(btn, function (signal) {
+        return persistThreadArchive(id, wantedArchived, aliasIds, seq, Boolean(wantedArchived), cascadedIds, signal);
+      }, { busyLabel: wantedArchived ? "Archiving..." : "Restoring...", toastOnError: false }).then(function () {
+        if (typeof updateHeader === "function") updateHeader(state.activeMeta);
+      });
+    } else {
+      persistThreadArchive(id, wantedArchived, aliasIds, seq, Boolean(wantedArchived), cascadedIds);
+    }
     renderSidebar();
     updateHeader(state.activeMeta);
   }
@@ -31406,15 +32226,15 @@ body.light .pulse-popover {
       try {
         const url = "/api/sessions/" + encodeURIComponent(reqSessionId)
           + "/approvals/" + encodeURIComponent(reqId);
-        const res = await fetch(url, {
+        const res = await uxApiFetchJson(url, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
         });
-        const data = await res.json().catch(function () { return {}; });
+        const data = (res.data && typeof res.data === "object") ? res.data : {};
         if (!res.ok) {
           statusLine.className = "approval-status err";
-          statusLine.textContent = stripAnsi(data.error || ("Decision failed (HTTP " + res.status + ")"));
+          statusLine.textContent = stripAnsi(res.error || data.error || ("Decision failed (HTTP " + res.status + ")"));
           if (res.status === 404 || res.status === 409) {
             keepDisabled = true;
             if (state.approvalBannerHeadKey === headKey) {
@@ -31634,7 +32454,9 @@ body.light .pulse-popover {
     el.hdrPinBtn.title = isPinned ? "Unpin thread" : "Pin thread";
     el.hdrArchiveBtn.style.display = "inline-flex";
     el.hdrArchiveBtn.classList.toggle("active", isArchived);
-    el.hdrArchiveBtn.innerHTML = ARCHIVE_SVG + "<span>" + (isArchived ? "Unarchive thread" : "Archive thread") + "</span>";
+    if (el.hdrArchiveBtn.getAttribute("aria-busy") !== "true") {
+      el.hdrArchiveBtn.innerHTML = ARCHIVE_SVG + "<span>" + (isArchived ? "Unarchive thread" : "Archive thread") + "</span>";
+    }
     el.hdrArchiveBtn.title = isArchived ? "Unarchive thread" : "Archive thread";
 
     if (meta.session_id) {
@@ -31782,7 +32604,8 @@ body.light .pulse-popover {
     if (el.attachImgBtn) el.attachImgBtn.disabled = !canReply;
     if (el.composerMobileImgBtn) el.composerMobileImgBtn.disabled = !canReply;
     syncComposerActionMorph({
-      isStreaming: busy,
+      isStreaming: status === "running",
+      isSending: Boolean(state.replyInFlight),
       canStop: Boolean(status === "running" && meta.can_stop),
       canReply: canReply,
       bridgeActive: Boolean(composerBridge.active) && !isRotatedShift && !isDirectGuardLocked,
@@ -31806,6 +32629,9 @@ body.light .pulse-popover {
           : "Replies unavailable (missing session_id or working directory).";
         el.composerStatus.textContent = "Read-only session";
       }
+    } else if (state.replyInFlight && status !== "running") {
+      el.replyInput.placeholder = "Sending message — type to queue a follow-up...";
+      el.composerStatus.textContent = "Sending\u2026 · Type a new message to queue a follow-up";
     } else if (busy) {
       el.replyInput.placeholder = "Agent is working — type to queue a follow-up message...";
       el.composerStatus.textContent = "Enter to queue · Auto-sends when agent finishes";
@@ -37548,45 +38374,51 @@ body.light .pulse-popover {
 
   async function requestGracefulServerRestart(reason) {
     const btn = el.hdrRestartBtn;
-    if (btn) btn.disabled = true;
-    try {
-      const bodyObj = reason ? { reason: String(reason) } : {};
-      const res = await fetch("/api/server/restart/graceful", {
+    const bodyObj = reason ? { reason: String(reason) } : {};
+    return uxWithButtonBusy(btn, async function (signal) {
+      const res = await uxApiFetchJson("/api/server/restart/graceful", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(bodyObj),
+        signal: signal,
       });
-      let data = null;
-      try { data = await res.json(); } catch (_) { data = null; }
+      const data = (res.data && typeof res.data === "object") ? res.data : null;
       if (res.ok && data) {
         closeRestartChoiceModal();
         renderServerDrainingBanner(data);
-        return;
+        uxRenderStagedProgress(uxStagedHostForView(), {
+          jobId: "server-drain",
+          visible: true,
+          title: "Graceful Server Drain",
+          stage: "running",
+          detail: "Pausing new runs and waiting for active turns to finish before restart...",
+        });
+        return { ok: true, data: data };
       }
-      const msg = String((data && (data.error || data.message)) || ("HTTP " + res.status));
+      const msg = res.error || ("HTTP " + res.status);
       console.error("WolfeDen graceful restart request failed:", msg);
       showSidebarReconnectError("restart", msg.slice(0, 48));
       setTimeout(function () { clearSidebarReconnectError("restart"); }, 5000);
-    } catch (err) {
-      console.error("WolfeDen graceful restart request threw:", err);
-      showSidebarReconnectError("restart", "offline");
-      setTimeout(function () { clearSidebarReconnectError("restart"); }, 5000);
-    } finally {
-      if (btn && !state.serverRestarting) btn.disabled = false;
-    }
+      return { ok: false, error: msg };
+    }, { busyLabel: "Draining...", toastOnError: true });
   }
 
   async function cancelServerDrain() {
-    try {
-      const res = await fetch("/api/server/restart/cancel-drain", {
+    const cancelBtn = document.getElementById("serverDrainingCancelBtn");
+    return uxWithButtonBusy(cancelBtn, async function (signal) {
+      const res = await uxApiFetchJson("/api/server/restart/cancel-drain", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: "{}",
+        signal: signal,
       });
       if (res.ok) {
         renderServerDrainingBanner({ draining: false });
+        uxUpdateStagedJob("server-drain", { visible: false });
+        return { ok: true };
       }
-    } catch (_) {}
+      return { ok: false, error: res.error || "Could not cancel server drain" };
+    }, { busyLabel: "Cancelling...", toastOnError: true });
   }
 
   function handleRestartButtonClick() {
@@ -37708,70 +38540,82 @@ body.light .pulse-popover {
   }
 
   async function fetchPulseStatus() {
+    if (state.pulseInFlight) return null;
+    state.pulseInFlight = true;
     try {
-      const res = await fetch("/api/pulse/status", { cache: "no-store" });
-      if (!res.ok) return null;
-      const data = await res.json();
-      renderPulsePill(data);
-      return data;
-    } catch (_) {
-      return null;
+      const res = await uxApiFetchJson("/api/pulse/status", { cache: "no-store" });
+      if (!res.ok || !res.data) return null;
+      renderPulsePill(res.data);
+      return res.data;
+    } finally {
+      state.pulseInFlight = false;
     }
   }
 
   async function skipNextPulseWindow() {
-    if (el.pulseSkipBtn) el.pulseSkipBtn.disabled = true;
-    try {
-      const res = await fetch("/api/pulse/skip", {
+    let latestPulse = null;
+    await uxWithButtonBusy(el.pulseSkipBtn, async function (signal) {
+      const res = await uxApiFetchJson("/api/pulse/skip", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: "{}",
+        signal: signal,
       });
-      if (res.ok) {
-        const data = await res.json();
-        renderPulsePill(data);
+      if (res.ok && res.data) {
+        latestPulse = res.data;
+        return { ok: true, data: res.data };
       }
-    } catch (_) {
-    } finally {
-      if (el.pulseSkipBtn) el.pulseSkipBtn.disabled = false;
-    }
+      return { ok: false, error: res.error || "Could not skip next Pulse window" };
+    }, { busyLabel: "Skipping...", toastOnError: true });
+    if (latestPulse) renderPulsePill(latestPulse);
   }
 
   async function triggerPulseNow() {
-    if (el.pulseTriggerBtn) el.pulseTriggerBtn.disabled = true;
-    try {
+    let latestPulse = null;
+    await uxWithButtonBusy(el.pulseTriggerBtn, async function (signal) {
       const st = state.pulseStatus || {};
       const force = !(Number(st.drift_commits || 0) > 0);
-      const res = await fetch("/api/pulse/trigger", {
+      const res = await uxApiFetchJson("/api/pulse/trigger", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ force: force }),
+        signal: signal,
       });
-      if (res.ok) {
-        const data = await res.json();
-        renderPulsePill(data);
-        if (data && data.drain) renderServerDrainingBanner(data.drain);
+      if (res.ok && res.data) {
+        latestPulse = res.data;
+        if (res.data.drain) {
+          renderServerDrainingBanner(res.data.drain);
+          uxRenderStagedProgress(uxStagedHostForView(), {
+            jobId: "server-drain",
+            visible: true,
+            title: "Pulse Release Window",
+            stage: "running",
+            detail: "Draining active threads before server checkpoint...",
+          });
+        }
         closePulsePopover();
+        return { ok: true, data: res.data };
       }
-    } catch (_) {
-    } finally {
-      if (el.pulseTriggerBtn) el.pulseTriggerBtn.disabled = false;
-    }
+      return { ok: false, error: res.error || "Could not trigger Pulse window" };
+    }, { busyLabel: "Triggering...", toastOnError: true });
+    if (latestPulse) renderPulsePill(latestPulse);
   }
 
   async function savePulseConfigPatch(patch) {
-    try {
-      const res = await fetch("/api/config", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(patch),
-      });
-      if (res.ok) {
-        const cfg = await res.json();
-        applyConfigPayload(cfg);
-        fetchPulseStatus();
-      }
-    } catch (_) {}
+    const res = await uxApiFetchJson("/api/config", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    });
+    if (res.ok && res.data) {
+      applyConfigPayload(res.data);
+      fetchPulseStatus();
+      return { ok: true, data: res.data };
+    }
+    if (!res.aborted) {
+      uxShowToast(res.error || "Could not save Pulse setting", { kind: "error" });
+    }
+    return res;
   }
 
   window._wolfedenPulseHelpers = {
@@ -37861,6 +38705,11 @@ body.light .pulse-popover {
     if (el.hdrRestartBtn) el.hdrRestartBtn.disabled = false;
     clearSidebarReconnectError("restart");
     reconnectSidebarEvents();
+    uxUpdateStagedJob("server-restart", {
+      stage: "complete",
+      detail: "WolfeDen server reconnected.",
+      autoDismissOnComplete: true,
+    });
     Promise.resolve()
       .then(function () { return fetchConfig(); })
       .then(function () { return fetchSessions(); })
@@ -37890,6 +38739,10 @@ body.light .pulse-popover {
 
     const poll = async function () {
       if (Date.now() - startedAt > RESTART_POLL_TIMEOUT_MS) {
+        uxUpdateStagedJob("server-restart", {
+          stage: "failed",
+          detail: "Server reconnect timed out — reload page to verify.",
+        });
         finishRestartReconnect();
         return;
       }
@@ -37921,35 +38774,39 @@ body.light .pulse-popover {
 
   async function requestServerRestart(force) {
     const btn = el.hdrRestartBtn;
-    if (btn) btn.disabled = true;
-    try {
-      const res = await fetch("/api/server/restart", {
+    return uxWithButtonBusy(btn, async function (signal) {
+      const res = await uxApiFetchJson("/api/server/restart", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ force: Boolean(force), drain_timeout_s: 15 }),
+        signal: signal,
       });
-      let data = null;
-      try { data = await res.json(); } catch (_) { data = null; }
+      const data = (res.data && typeof res.data === "object") ? res.data : null;
       if (res.status === 409) {
         openRestartModal(data && data.active_run_ids);
-        return;
+        return { ok: true, conflict: true };
       }
       if (res.ok) {
         closeRestartModal();
+        uxRenderStagedProgress(uxStagedHostForView(), {
+          jobId: "server-restart",
+          visible: true,
+          title: "Server Restart",
+          stage: res.status === 202 ? "accepted" : "running",
+          detail: "Restarting WolfeDen server and waiting for reconnect...",
+          autoDismissOnComplete: true,
+        });
         beginRestartReconnectFlow(data && data.pid ? data.pid : null);
-        return;
+        return { ok: true, keepDisabled: Boolean(state.serverRestarting) };
       }
-      const msg = String((data && (data.error || data.message)) || ("HTTP " + res.status));
+      const msg = res.error || ("HTTP " + res.status);
       console.error("WolfeDen restart request failed:", msg);
       showSidebarReconnectError("restart", msg.slice(0, 48));
       setTimeout(function () { clearSidebarReconnectError("restart"); }, 5000);
-    } catch (err) {
-      console.error("WolfeDen restart request threw:", err);
-      showSidebarReconnectError("restart", "offline");
-      setTimeout(function () { clearSidebarReconnectError("restart"); }, 5000);
-    } finally {
-      if (btn && !state.serverRestarting) btn.disabled = false;
-    }
+      return { ok: false, error: msg };
+    }, { busyLabel: "Restarting...", toastOnError: true }).finally(function () {
+      if (btn && state.serverRestarting) btn.disabled = true;
+    });
   }
 
   const sidebarReconnectRetryBtnEl = document.getElementById("sidebarReconnectRetryBtn");
@@ -37970,17 +38827,19 @@ body.light .pulse-popover {
   async function fetchConfig() {
     if (state.configInFlight) return;
     state.configInFlight = true;
+    state._pollDiag.configPolls += 1;
     try {
-      const res = await fetch("/api/config");
+      const res = await uxApiFetchJson("/api/config", { cache: "no-store" });
       if (!res.ok) {
-        showSidebarReconnectError("config", "HTTP " + res.status);
-        if (res.status === 502 || res.status === 503 || res.status === 504) {
+        showSidebarReconnectError("config", res.timedOut ? "timeout" : (res.status ? ("HTTP " + res.status) : "offline"));
+        if (!res.status || res.status === 502 || res.status === 503 || res.status === 504) {
           scheduleSidebarReconnectRetry("config", fetchConfig);
         }
         return;
       }
-      const data = await res.json();
+      const data = res.data || {};
       state.configLoaded = true;
+      state._lastConfigRefreshAt = Date.now();
       clearSidebarReconnectRetry("config");
       clearSidebarReconnectError("config");
       applyConfigPayload(data);
@@ -37992,19 +38851,26 @@ body.light .pulse-popover {
     }
   }
 
-  async function fetchSessions() {
-    if (state.sessionsInFlight) return;
+  async function fetchSessions(opts) {
+    const force = Boolean(opts && opts.force);
+    if (state.sessionsInFlight && !force) return;
     state.sessionsInFlight = true;
+    const ticket = sessionsLoader.next();
+    state._lastSessionsPollAt = Date.now();
+    state._pollDiag.sessionsPolls += 1;
     try {
-      const res = await fetch("/api/sessions");
+      const sessionsUrl = state.showArchived ? "/api/sessions" : "/api/sessions?include_archived=0";
+      const res = await uxApiFetchJson(sessionsUrl, { cache: "no-store", signal: ticket.signal });
+      if (!ticket.isCurrent()) return;
       if (!res.ok) {
-        showSidebarReconnectError("sessions", "HTTP " + res.status);
-        if (res.status === 502 || res.status === 503 || res.status === 504) {
+        if (res.aborted) return;
+        showSidebarReconnectError("sessions", res.timedOut ? "timeout" : (res.status ? ("HTTP " + res.status) : "offline"));
+        if (!res.status || res.status === 502 || res.status === 503 || res.status === 504) {
           scheduleSidebarReconnectRetry("sessions", fetchSessions);
         }
         return;
       }
-      const data = await res.json();
+      const data = res.data || {};
       clearSidebarReconnectRetry("sessions");
       clearSidebarReconnectError("sessions");
       const nextSessions = Array.isArray(data.sessions) ? data.sessions : [];
@@ -38056,7 +38922,6 @@ body.light .pulse-popover {
       renderProjectContextHeader();
       if (window._renderDenLeadCard) window._renderDenLeadCard();
       if (window._renderDenLeadSettings) window._renderDenLeadSettings(false);
-      if (window._fetchGlobalApprovals) window._fetchGlobalApprovals();
       if (state.serverDrainState && state.serverDrainState.draining) fetchRestartStatus();
       for (const s of nextSessions) {
         if (s.status !== "running" && s.can_reply && ((state.messageQueues || {})["session:" + s.id] || []).length) {
@@ -38068,10 +38933,12 @@ body.light .pulse-popover {
         if (firstVisible) await selectSession(firstVisible.id);
       }
     } catch (err) {
+      if (!ticket.isCurrent()) return;
       showSidebarReconnectError("sessions", (err && err.name === "AbortError") ? "timeout" : "offline");
       scheduleSidebarReconnectRetry("sessions", fetchSessions);
     } finally {
-      state.sessionsInFlight = false;
+      ticket.finish();
+      if (ticket.isCurrent()) state.sessionsInFlight = false;
     }
   }
 
@@ -38603,13 +39470,35 @@ body.light .pulse-popover {
   };
 
   async function fetchUsage() {
+    const ticket = usageLoader.next();
+    const usageWindowAtStart = state.usageWindow;
+    const usageHead = el.usageView ? el.usageView.querySelector(".usage-head") : null;
+    const usageInner = el.usageView ? el.usageView.querySelector(".usage-inner") : null;
+    uxSetHeaderLoading(usageHead, true);
     try {
       fetchPackAnalytics();
       if (window._fetchUsageFleetPanel) window._fetchUsageFleetPanel();
-      if (window.WolfeDenScalingCharts) window.WolfeDenScalingCharts.refresh(state.usageWindow);
-      const res = await fetch("/api/usage?window=" + encodeURIComponent(state.usageWindow));
-      if (!res.ok) return;
-      const data = await res.json();
+      if (window.WolfeDenScalingCharts) window.WolfeDenScalingCharts.refresh(usageWindowAtStart);
+      const res = await uxApiFetchJson("/api/usage?window=" + encodeURIComponent(usageWindowAtStart), {
+        cache: "no-store",
+        signal: ticket.signal,
+      });
+      if (!ticket.isCurrent()) return;
+      if (!res.ok) {
+        if (!res.aborted) {
+          uxRenderStatusBanner(usageInner, {
+            id: "usage-load",
+            visible: true,
+            kind: res.timedOut ? "warn" : "error",
+            title: res.timedOut ? "Usage load timed out" : "Could not refresh usage",
+            message: res.error || "Showing last loaded usage metrics.",
+            onRetry: function () { fetchUsage(); },
+          });
+        }
+        return;
+      }
+      uxRenderStatusBanner(usageInner, { id: "usage-load", visible: false });
+      const data = res.data || {};
       // Live provider quotas (wp-15p): prefer this payload, fall back to the
       // cached spend-guard snapshot; missing sources render as Unavailable.
       const pqData = data.provider_quotas
@@ -38784,7 +39673,21 @@ body.light .pulse-popover {
         claudeTierFor: claudeTierFor,
         actualModelName: actualModelName,
       });
-    } catch (_) {}
+    } catch (err) {
+      if (ticket.isCurrent()) {
+        uxRenderStatusBanner(usageInner, {
+          id: "usage-load",
+          visible: true,
+          kind: "error",
+          title: "Could not render usage",
+          message: (err && err.message) || "Unexpected error loading usage.",
+          onRetry: function () { fetchUsage(); },
+        });
+      }
+    } finally {
+      ticket.finish();
+      if (ticket.isCurrent()) uxSetHeaderLoading(usageHead, false);
+    }
   }
 
   function disconnectStream() {
@@ -38875,6 +39778,9 @@ body.light .pulse-popover {
       if (item.kind === "tool_use" || item.kind === "tool_result") {
         mayHaveChangedFiles = true;
       }
+    }
+    if (state.activeId) {
+      reconcileOptimisticReplies(state.activeId, freshItems);
     }
     if (state.activeWorkGroup && state.activeMeta && state.activeMeta.status !== "running") {
       state.activeWorkGroup.settledStopped = true;
@@ -39111,7 +40017,8 @@ body.light .pulse-popover {
     const list = (key && state.view === "threads" && Array.isArray((state.messageQueues || {})[key]))
       ? state.messageQueues[key]
       : [];
-    if (!list.length) {
+    const dispatching = Boolean(key && state.flushingQueueKeys.has(key));
+    if (!list.length && !dispatching) {
       el.queuedMessagesBar.style.display = "none";
       el.queuedMessagesBar.innerHTML = "";
       return;
@@ -39119,8 +40026,11 @@ body.light .pulse-popover {
     const busy = isCurrentTargetBusy();
     const rowsHtml = list.map(function (item, idx) {
       const oneLine = String(item.rawMsg || item.message || "").replace(/\s+/g, " ").trim() || "(attachment)";
+      const failTag = item.dispatchFailed
+        ? '<span class="queued-fail-tag" title="' + esc(item.lastError || "Failed to send") + '">Failed</span>'
+        : "";
       const sendNowBtn = !busy
-        ? '<button type="button" class="btn-ghost" data-q-send-now="' + idx + '" style="font-size:10.5px;padding:1px 6px">Send Now</button>'
+        ? '<button type="button" class="btn-ghost" data-q-send-now="' + idx + '" style="font-size:10.5px;padding:1px 6px">' + (item.dispatchFailed ? "Retry Now" : "Send Now") + '</button>'
         : "";
       const upBtn = idx > 0
         ? '<button type="button" class="btn-ghost" data-q-up="' + idx + '" style="font-size:10.5px;padding:1px 5px" title="Move up">&uarr;</button>'
@@ -39128,17 +40038,24 @@ body.light .pulse-popover {
       return '<div class="queued-item">'
         + '<span class="queued-idx">#' + (idx + 1) + '</span>'
         + '<span class="queued-text" title="' + esc(item.message || "") + '">' + esc(oneLine) + '</span>'
+        + failTag
         + '<span class="queued-actions">'
         + sendNowBtn + upBtn
         + '<button type="button" class="btn-ghost" data-q-edit="' + idx + '" style="font-size:10.5px;padding:1px 6px">Edit</button>'
         + '<button type="button" class="btn-ghost" data-q-remove="' + idx + '" style="font-size:10.5px;padding:1px 6px;color:var(--danger)" title="Remove">&times;</button>'
         + '</span></div>';
     }).join("");
+    const dispatchBadge = dispatching
+      ? ' <span class="queued-dispatch-badge"><span class="wd-spinner wd-spinner-sm" aria-hidden="true"></span> Dispatching\u2026</span>'
+      : "";
+    const statusLabel = dispatching
+      ? "Dispatching next queued message"
+      : (busy ? "Will auto-send when agent finishes" : "Ready to dispatch");
     el.queuedMessagesBar.innerHTML =
       '<div class="queued-head">'
-      + '<span>Queued (' + list.length + ') &middot; ' + (busy ? "Will auto-send when agent finishes" : "Ready to dispatch") + '</span>'
-      + '<button type="button" class="btn-ghost" data-q-clear="1" style="font-size:10.5px;padding:1px 6px">Clear all</button>'
-      + '</div><div class="queued-list">' + rowsHtml + '</div>';
+      + '<span>Queued (' + list.length + ') &middot; ' + statusLabel + dispatchBadge + '</span>'
+      + (list.length ? '<button type="button" class="btn-ghost" data-q-clear="1" style="font-size:10.5px;padding:1px 6px">Clear all</button>' : '')
+      + '</div>' + (rowsHtml ? ('<div class="queued-list">' + rowsHtml + '</div>') : '');
     el.queuedMessagesBar.style.display = "flex";
   }
 
@@ -39151,15 +40068,25 @@ body.light .pulse-popover {
     const msg = attLines.length ? (attLines.join("\n") + (rawMsg ? "\n\n" + rawMsg : "")) : rawMsg;
     if (!msg) return false;
     const list = Array.isArray(state.messageQueues[key]) ? state.messageQueues[key].slice() : [];
+    const nowMs = Date.now();
+    // wp-fat.3: guard against rapid accidental double-enqueue of identical text (< 1000ms).
+    if (list.length > 0) {
+      const prev = list[list.length - 1];
+      if (prev && prev.message === msg && (nowMs - Number(prev.enqueuedAtMs || 0)) < 1000) {
+        return false;
+      }
+    }
     list.push({
-      id: "q_" + Date.now() + "_" + Math.random().toString(16).slice(2, 6),
+      id: "q_" + nowMs + "_" + Math.random().toString(16).slice(2, 6),
+      client_msg_id: generateClientMsgId(),
+      enqueuedAtMs: nowMs,
       rawMsg: rawMsg,
       attachments: hasOverride ? [] : state.attachments.slice(),
       message: msg,
       model: el.replyModel ? el.replyModel.value : "",
       effort: el.replyEffort ? el.replyEffort.value : "",
       permission_mode: el.replyPermMode ? el.replyPermMode.value : "",
-      createdAt: new Date().toISOString(),
+      createdAt: new Date(nowMs).toISOString(),
     });
     state.messageQueues[key] = list;
     saveMessageQueues();
@@ -39177,6 +40104,11 @@ body.light .pulse-popover {
 
   async function dispatchQueuedSessionMessage(sessionId, item) {
     const activeTarget = state.activeId === sessionId && !state.activeCouncilId;
+    if (item && !item.client_msg_id) {
+      item.client_msg_id = (typeof generateClientMsgId === "function")
+        ? generateClientMsgId()
+        : ("cmsg_" + Date.now() + "_" + Math.random().toString(16).slice(2, 10));
+    }
     if (activeTarget) {
       el.replyError.classList.remove("show");
       el.replyError.textContent = "";
@@ -39188,16 +40120,28 @@ body.light .pulse-popover {
         message: item.message,
         model: item.model || "",
         effort: item.effort || "",
+        client_msg_id: item.client_msg_id,
       };
       if (item.permission_mode) queuedBody.permission_mode = item.permission_mode;
-      const res = await fetch("/api/sessions/" + encodeURIComponent(sessionId) + "/reply", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(queuedBody),
-      });
-      const data = await res.json().catch(function () { return {}; });
-      if (!res.ok) {
-        if (res.status === 409 && data && data.code === "shift_rotated") {
+      const _doFetchJson = typeof uxApiFetchJson === "function"
+        ? uxApiFetchJson
+        : async function (url, opts) {
+          const r = await fetch(url, opts);
+          const d = await r.json().catch(function () { return {}; });
+          return { ok: Boolean(r && r.ok), status: (r && r.status) || 0, data: d, error: (d && d.error) || "", timedOut: false };
+        };
+      const resObj = await _doFetchJson(
+        "/api/sessions/" + encodeURIComponent(sessionId) + "/reply",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(queuedBody),
+        },
+        10000
+      );
+      const data = (resObj && resObj.data && typeof resObj.data === "object") ? resObj.data : {};
+      if (!resObj.ok) {
+        if (resObj.status === 409 && data && data.code === "shift_rotated") {
           const liveTarget = String(data.live_target_id || data.rotated_to || "").trim();
           if (liveTarget && liveTarget !== sessionId) {
             const oldKey = "session:" + sessionId;
@@ -39220,15 +40164,22 @@ body.light .pulse-popover {
             return true;
           }
         }
-        if (_actionCardIsBusyResponse(res.status, data, data && (data.error || data.message))) {
+        if (_actionCardIsBusyResponse(resObj.status, data, data && (data.error || data.message))) {
           return false;
         }
+        const errMsg = resObj.timedOut
+          ? "Queued reply timed out (>10s) — click Retry Now to send safely"
+          : (data.error || resObj.error || ("Failed to send queued reply (HTTP " + resObj.status + ")"));
+        item.dispatchFailed = true;
+        item.lastError = errMsg;
         if (activeTarget) {
-          el.replyError.textContent = data.error || ("Failed to send queued reply (HTTP " + res.status + ")");
+          el.replyError.textContent = errMsg;
           el.replyError.classList.add("show");
         }
         return false;
       }
+      delete item.dispatchFailed;
+      delete item.lastError;
       if (item && item.cardKey && typeof markActionCardQueueDispatched === "function") {
         markActionCardQueueDispatched(item.cardKey);
       }
@@ -39254,8 +40205,10 @@ body.light .pulse-popover {
       }
       return true;
     } catch (err) {
+      item.dispatchFailed = true;
+      item.lastError = "Network error sending queued reply: " + (err && err.message ? err.message : String(err));
       if (activeTarget) {
-        el.replyError.textContent = "Network error sending queued reply: " + err.message;
+        el.replyError.textContent = item.lastError;
         el.replyError.classList.add("show");
       }
       return false;
@@ -39304,16 +40257,25 @@ body.light .pulse-popover {
     }
   }
 
-  async function maybeFlushMessageQueue(key) {
+  async function maybeFlushMessageQueue(key, opts) {
     if (!key || state.flushingQueueKeys.has(key)) return;
     const queue = state.messageQueues[key];
     if (!Array.isArray(queue) || !queue.length) return;
+    const userInitiated = Boolean(opts && opts.userInitiated);
+    if (!userInitiated && queue[0] && queue[0].dispatchFailed) {
+      // Prevent endless auto-retry loops on hard errors; user can click Retry Now / Edit / Remove.
+      return;
+    }
     const item = queue.shift();
+    if (userInitiated && item) {
+      delete item.dispatchFailed;
+      delete item.lastError;
+    }
     if (!queue.length) delete state.messageQueues[key];
     saveMessageQueues();
+    state.flushingQueueKeys.add(key);
     renderQueuedMessagesBar();
     renderSidebar();
-    state.flushingQueueKeys.add(key);
     let ok = false;
     try {
       if (key.startsWith("council:")) {
@@ -39327,10 +40289,10 @@ body.light .pulse-popover {
         cur.unshift(item);
         state.messageQueues[key] = cur;
         saveMessageQueues();
-        renderQueuedMessagesBar();
-        renderSidebar();
       }
       state.flushingQueueKeys.delete(key);
+      renderQueuedMessagesBar();
+      renderSidebar();
     }
   }
 
@@ -39401,29 +40363,50 @@ body.light .pulse-popover {
           state.messageQueues[key] = list;
           saveMessageQueues();
         }
-        maybeFlushMessageQueue(key);
+        maybeFlushMessageQueue(key, { userInitiated: true });
       }
     });
   }
 
   async function sendReply(forceApi, confirmApiFallback, overrideMessage) {
-    if (composerBridge.active && !overrideMessage) {
+    const retryOpts = (arguments.length > 3 && arguments[3] && typeof arguments[3] === "object") ? arguments[3] : null;
+    if (composerBridge.active && !overrideMessage && !retryOpts) {
       return sendComposerBridgeMessage();
     }
     if (state.activeCouncilId) {
       await sendCouncilMessage();
       return "sent";
     }
+    const _genMid = typeof generateClientMsgId === "function"
+      ? generateClientMsgId
+      : function () { return "cmsg_" + Date.now() + "_" + Math.random().toString(16).slice(2, 10); };
+    const _findOpt = typeof findOptimisticEntry === "function" ? findOptimisticEntry : function () { return null; };
+    const _upsertOpt = typeof upsertOptimisticEntry === "function" ? upsertOptimisticEntry : function () { return null; };
+    const _setOpt = typeof setOptimisticStatus === "function" ? setOptimisticStatus : function () { return null; };
+    const _removeOpt = typeof removeOptimisticEntry === "function" ? removeOptimisticEntry : function () {};
+    const _renderAtt = typeof renderAttachmentBar === "function" ? renderAttachmentBar : function () {};
+    const _doFetchJson = typeof uxApiFetchJson === "function"
+      ? uxApiFetchJson
+      : async function (url, opts) {
+        const r = await fetch(url, opts);
+        const d = await r.json().catch(function () { return {}; });
+        return { ok: Boolean(r && r.ok), status: (r && r.status) || 0, data: d, error: (d && d.error) || "", timedOut: false };
+      };
+    const isRetry = Boolean(retryOpts && retryOpts.clientMsgId);
     const hasOverride = typeof overrideMessage === "string" && overrideMessage.trim().length > 0;
     const rawMsg = hasOverride ? overrideMessage.trim() : el.replyInput.value.trim();
-    if (!hasOverride && /^\/undo(?:\s|$)/i.test(rawMsg)) {
+    if (!isRetry && state.replyInFlight && !rawMsg) {
+      return "sending";
+    }
+    if (!hasOverride && !isRetry && /^\/undo(?:\s|$)/i.test(rawMsg)) {
       el.replyInput.value = "";
       if (window._openUndoModal) window._openUndoModal(state.activeId);
       return "sent";
     }
-    const attLines = hasOverride ? [] : state.attachments.map(function (a) { return "[Attached image: " + a.path + "]"; });
+    const attLines = (hasOverride || isRetry) ? [] : state.attachments.map(function (a) { return "[Attached image: " + a.path + "]"; });
     const msg = attLines.length ? (attLines.join("\n") + (rawMsg ? "\n\n" + rawMsg : "")) : rawMsg;
-    if (!msg || !state.activeId) return "error";
+    const targetSid = state.activeId;
+    if (!msg || !targetSid) return "error";
     if (state.activeMeta && state.activeMeta.rotated_to) {
       syncComposerRotatedBanner(state.activeMeta);
       const liveTargetLocal = resolveLiveShiftTarget(state.activeMeta);
@@ -39438,40 +40421,96 @@ body.light .pulse-popover {
       return "readonly";
     }
     if (chatChromeAutoHide) chatChromeAutoHide.reveal("message-submit");
-    if (forceApi !== true && confirmApiFallback !== true && (isCurrentTargetBusy() || state.replyInFlight)) {
+    // wp-fat.3: block accidental rapid duplicate submit of the exact same in-flight message
+    // (never double-queue on double-click / double-Enter).
+    if (!isRetry && forceApi !== true && confirmApiFallback !== true && state.lastSubmittedGuard) {
+      const g = state.lastSubmittedGuard;
+      const gEntry = g.clientMsgId ? _findOpt(g.sessionId, g.clientMsgId) : null;
+      const stillActive = Boolean(state.replyInFlight || (gEntry && gEntry.status === "sending"));
+      if (stillActive && g.sessionId === targetSid && g.message === msg && (Date.now() - g.at) < 1500) {
+        return "deduped";
+      }
+    }
+    if (!isRetry && forceApi !== true && confirmApiFallback !== true && (isCurrentTargetBusy() || state.replyInFlight)) {
       return enqueueActiveMessage(hasOverride ? rawMsg : undefined) ? "queued" : "error";
     }
-    if (state.replyInFlight) return "error";
+    if (state.replyInFlight) return "sending";
+
+    const clientMsgId = isRetry ? String(retryOpts.clientMsgId) : _genMid();
+    const draftRaw = isRetry ? (retryOpts.rawMsg != null ? String(retryOpts.rawMsg) : rawMsg) : rawMsg;
+    const draftAttachments = isRetry
+      ? (Array.isArray(retryOpts.attachments) ? retryOpts.attachments.slice() : [])
+      : (hasOverride ? [] : state.attachments.slice());
+    const reqModelVal = isRetry ? (retryOpts.model != null ? retryOpts.model : (el.replyModel ? el.replyModel.value : "")) : (el.replyModel ? el.replyModel.value : "");
+    const reqEffortVal = isRetry ? (retryOpts.effort != null ? retryOpts.effort : (el.replyEffort ? el.replyEffort.value : "")) : (el.replyEffort ? el.replyEffort.value : "");
+    const reqPermVal = isRetry ? (retryOpts.permission_mode != null ? retryOpts.permission_mode : (el.replyPermMode ? el.replyPermMode.value : "")) : (el.replyPermMode ? el.replyPermMode.value : "");
+    const reqCwdVal = isRetry ? (retryOpts.cwd != null ? retryOpts.cwd : (el.replyCwd ? el.replyCwd.value.trim() : "")) : (el.replyCwd ? el.replyCwd.value.trim() : "");
+
+    // Clear composer BEFORE the await so a rapid 2nd Enter/click can never re-read & double-queue the same draft.
+    if (!hasOverride && !isRetry) {
+      el.replyInput.value = "";
+      el.replyInput.style.height = "auto";
+      state.attachments = [];
+      _renderAtt();
+    }
+    state.lastSubmittedGuard = {
+      sessionId: targetSid,
+      message: msg,
+      clientMsgId: clientMsgId,
+      at: Date.now(),
+    };
     el.replyError.classList.remove("show");
     el.replyError.textContent = "";
+
+    // Immediately (<16ms) show the optimistic user bubble with spinner.
+    _upsertOpt(targetSid, {
+      clientMsgId: clientMsgId,
+      message: msg,
+      rawMsg: draftRaw,
+      attachments: draftAttachments,
+      model: reqModelVal,
+      effort: reqEffortVal,
+      permission_mode: reqPermVal,
+      cwd: reqCwdVal,
+      status: "sending",
+      errorText: "",
+      createdAt: new Date().toISOString(),
+    });
+    if (el.threadScroll) {
+      if (chatChromeAutoHide) chatChromeAutoHide.markProgrammaticScroll();
+      el.threadScroll.scrollTop = el.threadScroll.scrollHeight;
+    }
+
     state.replyInFlight = true;
     updateHeader(state.activeMeta);
     let outcome = "error";
     try {
       const bodyPayload = {
         message: msg,
-        model: el.replyModel.value,
-        effort: el.replyEffort.value,
+        model: reqModelVal,
+        effort: reqEffortVal,
+        client_msg_id: clientMsgId,
       };
-      if (el.replyPermMode && el.replyPermMode.value) {
-        bodyPayload.permission_mode = el.replyPermMode.value;
-      }
-      if (el.replyCwd && el.replyCwd.value.trim()) {
-        bodyPayload.cwd = el.replyCwd.value.trim();
-      }
+      if (reqPermVal) bodyPayload.permission_mode = reqPermVal;
+      if (reqCwdVal) bodyPayload.cwd = reqCwdVal;
       if (forceApi === true) bodyPayload.force_api = true;
       if (confirmApiFallback === true) bodyPayload.confirm_api_fallback = true;
-      const res = await fetch("/api/sessions/" + encodeURIComponent(state.activeId) + "/reply", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(bodyPayload),
-      });
-      const data = await res.json().catch(function () { return {}; });
-      if (!res.ok) {
-        if (res.status === 409 && data && data.code === "shift_rotated") {
+      const resObj = await _doFetchJson(
+        "/api/sessions/" + encodeURIComponent(targetSid) + "/reply",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(bodyPayload),
+        },
+        10000
+      );
+      const data = (resObj && resObj.data && typeof resObj.data === "object") ? resObj.data : {};
+      if (!resObj.ok) {
+        if (resObj.status === 409 && data && data.code === "shift_rotated") {
+          _removeOpt(targetSid, clientMsgId);
           const liveTarget = String(data.live_target_id || data.rotated_to || "").trim();
-          const preservedDraft = hasOverride ? rawMsg : (el.replyInput ? el.replyInput.value : "");
-          if (state.activeMeta && state.activeMeta.id === state.activeId) {
+          const preservedDraft = draftRaw;
+          if (state.activeMeta && state.activeMeta.id === targetSid) {
             state.activeMeta.rotated_to = data.rotated_to || liveTarget || state.activeMeta.rotated_to;
             if (liveTarget) state.activeMeta.live_target_id = liveTarget;
             state.activeMeta.can_reply = false;
@@ -39496,14 +40535,31 @@ body.light .pulse-popover {
           outcome = "rotated";
           return outcome;
         }
-        if (res.status === 409 && data && data.code === "API_FALLBACK_CONFIRM_REQUIRED") {
+        if (resObj.status === 409 && data && data.code === "API_FALLBACK_CONFIRM_REQUIRED") {
+          _removeOpt(targetSid, clientMsgId);
+          if (!hasOverride && !isRetry && el.replyInput && !el.replyInput.value.trim()) {
+            el.replyInput.value = draftRaw;
+          }
+          const confirmRetryOpts = {
+            clientMsgId: clientMsgId,
+            model: reqModelVal,
+            effort: reqEffortVal,
+            permission_mode: reqPermVal,
+            cwd: reqCwdVal,
+            rawMsg: draftRaw,
+            attachments: draftAttachments,
+          };
           openApiFallbackModal(data.preflight, data.error, function () {
-            sendReply(forceApi === true, true, hasOverride ? rawMsg : undefined);
+            sendReply(forceApi === true, true, msg, confirmRetryOpts);
           });
           outcome = "confirm";
           return outcome;
         }
-        if (res.status === 409 && data && data.failover_blocked) {
+        if (resObj.status === 409 && data && data.failover_blocked) {
+          _removeOpt(targetSid, clientMsgId);
+          if (!hasOverride && !isRetry && el.replyInput && !el.replyInput.value.trim()) {
+            el.replyInput.value = draftRaw;
+          }
           const fo = data.failover || {};
           const parts = ['<span>' + esc(data.error || "Failover is active; Claude turns are blocked.") + '</span>'];
           if (fo.handoff_session_id) {
@@ -39513,18 +40569,25 @@ body.light .pulse-popover {
             parts.push(' <button class="btn-ghost" type="button" data-force-api-reply="1" style="font-size:11px;padding:2px 8px;margin-left:6px;border-color:var(--danger);color:#f5b9b6">Continue on API Anyway</button>');
           }
           el.replyError.innerHTML = parts.join("");
-        } else {
-          el.replyError.textContent = data.error || ("Failed to send reply (HTTP " + res.status + ")");
+          el.replyError.classList.add("show");
+          outcome = "error";
+          return outcome;
         }
+        const failStatus = resObj.timedOut ? "timeout" : "failed";
+        const failText = resObj.timedOut
+          ? "Request timed out (>10s) — click Retry (idempotent) or Restore to input"
+          : (data.error || resObj.error || ("Failed to send reply (HTTP " + resObj.status + ")"));
+        _setOpt(targetSid, clientMsgId, failStatus, failText);
+        el.replyError.textContent = failText;
         el.replyError.classList.add("show");
         outcome = "error";
       } else {
         outcome = "sent";
-        if (!hasOverride) {
-          el.replyInput.value = "";
-          el.replyInput.style.height = "auto";
-          state.attachments = [];
-          renderAttachmentBar();
+        const rotatedTarget = data.rotated_to || (data.id && data.id !== targetSid ? data.id : null);
+        if (rotatedTarget) {
+          _removeOpt(targetSid, clientMsgId);
+        } else {
+          _setOpt(targetSid, clientMsgId, data.queued ? "queued" : "sent", "");
         }
         if (Array.isArray(data.consulted_alphas) && data.consulted_alphas.length) {
           el.composerStatus.textContent = "Sent · Consulted @" + data.consulted_alphas.join(", @") + " in Council";
@@ -39538,7 +40601,6 @@ body.light .pulse-popover {
         } else if (data.preflight && data.preflight.warning) {
           el.composerStatus.textContent = "⚠ " + data.preflight.warning;
         }
-        const rotatedTarget = data.rotated_to || (data.id && data.id !== state.activeId ? data.id : null);
         if (rotatedTarget) {
           await fetchSessions();
           await selectSession(rotatedTarget);
@@ -39547,7 +40609,9 @@ body.light .pulse-popover {
         }
       }
     } catch (err) {
-      el.replyError.textContent = "Network error sending reply: " + err.message;
+      const errText = "Network error sending reply: " + (err && err.message ? err.message : String(err));
+      _setOpt(targetSid, clientMsgId, "failed", errText);
+      el.replyError.textContent = errText;
       el.replyError.classList.add("show");
       outcome = "error";
     } finally {
@@ -39920,12 +40984,33 @@ body.light .pulse-popover {
   }
 
   async function fetchProjects() {
+    if (state.projectsInFlight) return;
+    state.projectsInFlight = true;
+    const ticket = projectsLoader.next();
+    state._pollDiag.projectsPolls += 1;
+    const projContainer = document.getElementById("projectsView") || document.getElementById("projectDetailView");
     try {
-      const res = await fetch("/api/projects");
-      if (!res.ok) return;
-      const data = await res.json();
-      applyProjectsPayload(data);
-    } catch (_) {}
+      const res = await uxApiFetchJson("/api/projects", { cache: "no-store", signal: ticket.signal });
+      if (!ticket.isCurrent()) return;
+      if (!res.ok) {
+        if (!res.aborted && state.view === "projects" && projContainer) {
+          uxRenderStatusBanner(projContainer, {
+            id: "projects-load",
+            visible: true,
+            kind: res.timedOut ? "warn" : "error",
+            title: res.timedOut ? "Projects load timed out" : "Could not refresh projects",
+            message: res.error || "Showing last loaded projects.",
+            onRetry: function () { fetchProjects(); },
+          });
+        }
+        return;
+      }
+      if (projContainer) uxRenderStatusBanner(projContainer, { id: "projects-load", visible: false });
+      applyProjectsPayload(res.data || {});
+    } finally {
+      ticket.finish();
+      state.projectsInFlight = false;
+    }
     if (window._fetchDenLead) window._fetchDenLead();
     if (window._fetchGlobalApprovals) window._fetchGlobalApprovals();
   }
@@ -40220,6 +41305,64 @@ body.light .pulse-popover {
     } catch (_) {}
   }
 
+  // Ready-Queue Auto-Wake badge helpers (wp-bl9.1)
+  function formatAutoWakeLocalTime(isoStr) {
+    if (!isoStr) return "";
+    const d = new Date(isoStr);
+    if (isNaN(d.getTime())) return "";
+    try {
+      return new Intl.DateTimeFormat(undefined, {
+        month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
+      }).format(d);
+    } catch (_) {
+      return d.toLocaleString();
+    }
+  }
+
+  const AUTO_WAKE_PAUSE_REASONS = [
+    "pulse_wind_down", "pulse_lock_drain", "pulse_restarting",
+    "server_draining", "quota_pressure", "maintenance_mode",
+  ];
+
+  function humanizeAutoWakeSkipReason(reason) {
+    const known = {
+      cooldown_active: "cooldown active",
+      pulse_wind_down: "Pulse wind-down",
+      pulse_lock_drain: "Pulse lock drain",
+      pulse_restarting: "Pulse restarting",
+      server_draining: "server draining",
+      quota_pressure: "quota pressure",
+      maintenance_mode: "maintenance mode",
+    };
+    if (known[reason]) return known[reason];
+    return String(reason || "").replace(/_/g, " ");
+  }
+
+  function buildAutoWakeBadgeInfo(proj) {
+    const w = (proj && proj.ready_queue_watcher && typeof proj.ready_queue_watcher === "object")
+      ? proj.ready_queue_watcher : {};
+    const prio = proj.auto_drain_min_priority === "p0_p1" ? "p0_p1" : "all";
+    const label = prio === "p0_p1" ? "Auto-Wake ON · P0–P1" : "Auto-Wake ON";
+    const skip = String(w.skip_reason || "");
+    let stateCls = "is-active";
+    if (proj.status !== "active" || AUTO_WAKE_PAUSE_REASONS.indexOf(skip) >= 0) {
+      stateCls = "is-paused";
+    } else if (skip === "cooldown_active") {
+      stateCls = "is-cooldown";
+    }
+    const parts = [];
+    parts.push("Filter: " + (prio === "p0_p1" ? "P0–P1 Only" : "All Ready"));
+    const cdSec = Number(proj.auto_drain_cooldown_sec);
+    parts.push("Cooldown: " + (Number.isNaN(cdSec) ? 120 : cdSec) + "s");
+    const lastWake = formatAutoWakeLocalTime(w.last_wake_at);
+    parts.push("Last wake: " + (lastWake || "Never"));
+    const nextEligible = formatAutoWakeLocalTime(w.next_eligible_at);
+    if (nextEligible) parts.push("Next eligible: " + nextEligible);
+    if (skip) parts.push("Skipping: " + humanizeAutoWakeSkipReason(skip));
+    if (proj.status !== "active") parts.push("Project not active");
+    return { label: label, stateCls: stateCls, tooltip: parts.join(" · ") };
+  }
+
   function renderProjectPackBar() {
     const bar = document.getElementById("projectPackBar");
     if (!bar) return;
@@ -40285,9 +41428,19 @@ body.light .pulse-popover {
       ? '<button class="btn-ghost" type="button" data-open-merge-modal="1" style="font-size:11px;padding:3px 9px" title="Consolidate duplicate projects into Packs">Merge…</button>'
       : "";
 
+    const awInfo = activeProj.auto_drain_ready ? buildAutoWakeBadgeInfo(activeProj) : null;
+    const autoWakeBtn = awInfo
+      ? '<button class="proj-autowake-badge ' + awInfo.stateCls + '" id="projAutoWakeBadge" type="button" data-open-autowake-settings="1"'
+          + ' aria-label="Ready-Queue Auto-Wake is on. Open project settings"'
+          + ' title="' + esc(awInfo.tooltip) + '">'
+          + '<span class="proj-autowake-dot" aria-hidden="true"></span>'
+          + '<span>' + esc(awInfo.label) + '</span>'
+        + '</button>'
+      : "";
+
     bar.innerHTML =
       '<div class="proj-pack-tabs">' + allTab + packTabs + addBtn + '</div>'
-      + '<div class="proj-policy-group">' + policyControls + mergeBtn + '</div>';
+      + '<div class="proj-policy-group">' + autoWakeBtn + policyControls + mergeBtn + '</div>';
     bar.style.display = "flex";
     wireProjectPackBarEvents();
   }
@@ -40308,6 +41461,12 @@ body.light .pulse-popover {
       if (mergeBtn) {
         const p = getActiveProject();
         if (p) openMergeProjectsModal(p);
+        return;
+      }
+      const awBtn = ev.target.closest("[data-open-autowake-settings]");
+      if (awBtn) {
+        const p = getActiveProject();
+        if (p) openProjectModal(p);
         return;
       }
       const moveBtn = ev.target.closest("[data-move-pack-id]");
@@ -41112,6 +42271,12 @@ body.light .pulse-popover {
     if (autoFoEl) autoFoEl.checked = Boolean(pol.auto_failover);
     const thrEl = document.getElementById("pmFailoverThresholdInput");
     if (thrEl) thrEl.value = String(pol.failover_quota_pct != null ? pol.failover_quota_pct : 90);
+    const awToggleEl = document.getElementById("pmAutoDrainReadyToggle");
+    if (awToggleEl) awToggleEl.checked = Boolean(p.auto_drain_ready);
+    const awPrioEl = document.getElementById("pmAutoDrainMinPrioritySelect");
+    if (awPrioEl) awPrioEl.value = p.auto_drain_min_priority === "p0_p1" ? "p0_p1" : "all";
+    const awCooldownEl = document.getElementById("pmAutoDrainCooldownInput");
+    if (awCooldownEl) awCooldownEl.value = String(p.auto_drain_cooldown_sec != null ? p.auto_drain_cooldown_sec : 120);
     const mergeBtn = document.getElementById("openMergeProjectsBtn");
     if (mergeBtn) {
       mergeBtn.style.display = (projOrNull && (state.projects || []).length >= 2) ? "" : "none";
@@ -41173,6 +42338,16 @@ body.light .pulse-popover {
         auto_failover: Boolean(autoFoEl && autoFoEl.checked),
         failover_quota_pct: Number.isNaN(thrVal) ? 90 : thrVal,
       });
+    }
+    const awToggle = document.getElementById("pmAutoDrainReadyToggle");
+    const awPrio = document.getElementById("pmAutoDrainMinPrioritySelect");
+    const awCooldown = document.getElementById("pmAutoDrainCooldownInput");
+    if (awToggle || awPrio || awCooldown) {
+      const rawCd = Number((awCooldown && awCooldown.value) || 120);
+      const clampedCooldown = Number.isNaN(rawCd) ? 120 : Math.max(30, Math.min(3600, Math.round(rawCd)));
+      payload.auto_drain_ready = Boolean(awToggle && awToggle.checked);
+      payload.auto_drain_min_priority = (awPrio && awPrio.value === "p0_p1") ? "p0_p1" : "all";
+      payload.auto_drain_cooldown_sec = clampedCooldown;
     }
     if (projectModalEditingId) {
       // Always send slug on edit: the backend normalizes it, auto-regenerates a
@@ -41307,18 +42482,22 @@ body.light .pulse-popover {
   }
 
   async function fetchGlobalApprovals() {
+    if (state.approvalsInFlight) return;
+    state.approvalsInFlight = true;
+    state._pollDiag.approvalsPolls += 1;
     try {
-      const res = await fetch("/api/approvals");
-      if (!res.ok) return;
-      const data = await res.json();
-      state.globalApprovals = Array.isArray(data.approvals) ? data.approvals : [];
+      const res = await uxApiFetchJson("/api/approvals", { cache: "no-store" });
+      if (!res.ok || !res.data) return;
+      state.globalApprovals = Array.isArray(res.data.approvals) ? res.data.approvals : [];
       renderProjectRail();
       renderDenLeadCard();
       const drawer = document.getElementById("globalApprovalsDrawer");
       if (drawer && drawer.classList.contains("open")) {
         renderGlobalApprovalsDrawer();
       }
-    } catch (_) {}
+    } finally {
+      state.approvalsInFlight = false;
+    }
   }
 
   // --- Den Lead Deduplication Helpers (wp-nf3) ---
@@ -42021,17 +43200,24 @@ body.light .pulse-popover {
           if (sk) await selectSession(sk);
           return;
         }
-        btn.disabled = true;
-        try {
-          await fetch("/api/sessions/" + encodeURIComponent(sk) + "/approvals/" + encodeURIComponent(rid), {
+        await uxWithButtonBusy(btn, async function (signal) {
+          const res = await uxApiFetchJson("/api/sessions/" + encodeURIComponent(sk) + "/approvals/" + encodeURIComponent(rid), {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ action: act }),
+            signal: signal,
           });
+          if (!res.ok) {
+            return { ok: false, error: res.error || "Approval decision failed" };
+          }
           await fetchGlobalApprovals();
-        } finally {
-          btn.disabled = false;
-        }
+          return { ok: true, data: res.data };
+        }, {
+          lockContainer: row,
+          lockSelector: "button, [data-ga-action]",
+          busyLabel: act === "deny" ? "Denying..." : "Approving...",
+          toastOnError: true,
+        });
       });
     }
   }
@@ -43665,7 +44851,7 @@ body.light .pulse-popover {
       toggleCouncilArchive(state.activeCouncilId, !state.activeCouncil.archived);
       return;
     }
-    if (state.activeId) toggleArchive(state.activeId);
+    if (state.activeId) toggleArchive(state.activeId, el.hdrArchiveBtn);
   });
 
   el.notifyToggleBtn.addEventListener("click", async function () {
@@ -43874,7 +45060,8 @@ body.light .pulse-popover {
     if (state.activeCouncil) {
       const cRun = state.activeCouncil.status === "running";
       syncComposerActionMorph({
-        isStreaming: cRun || Boolean(state.replyInFlight),
+        isStreaming: cRun,
+        isSending: Boolean(state.replyInFlight),
         canStop: cRun,
         canReply: true,
         bridgeActive: Boolean(composerBridge.active),
@@ -43883,9 +45070,9 @@ body.light .pulse-popover {
       });
     } else if (state.activeMeta) {
       const m = state.activeMeta;
-      const busy = m.status === "running" || Boolean(state.replyInFlight);
       syncComposerActionMorph({
-        isStreaming: busy,
+        isStreaming: m.status === "running",
+        isSending: Boolean(state.replyInFlight),
         canStop: Boolean(m.status === "running" && m.can_stop),
         canReply: Boolean(m.can_reply),
         bridgeActive: Boolean(composerBridge.active),
@@ -44404,37 +45591,57 @@ body.light .pulse-popover {
     }
     state.compactInFlight = true;
     updateHeader(state.activeMeta);
+    const jobId = "compact-" + reqId;
+    const stagedHost = uxStagedHostForView();
+    uxRenderStagedProgress(stagedHost, {
+      jobId: jobId,
+      visible: true,
+      title: "Context Compaction",
+      stage: "accepted",
+      detail: "Starting compaction for thread...",
+    });
     try {
-      const res = await fetch("/api/sessions/" + encodeURIComponent(reqId) + "/compact", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: "{}",
-      });
-      const data = await res.json().catch(function () { return {}; });
-      if (!res.ok) {
-        if (state.activeId === reqId && el.replyError) {
-          el.replyError.textContent = data.error || ("Compact failed (HTTP " + res.status + ")");
-          el.replyError.classList.add("show");
+      await uxWithButtonBusy(el.hdrCompactBtn, async function (signal) {
+        uxUpdateStagedJob(jobId, { stage: "running", detail: "Compacting conversation context..." });
+        const res = await uxApiFetchJson("/api/sessions/" + encodeURIComponent(reqId) + "/compact", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+          signal: signal,
+        });
+        const data = (res.data && typeof res.data === "object") ? res.data : {};
+        if (!res.ok) {
+          const msg = res.error || data.error || ("Compact failed (HTTP " + res.status + ")");
+          if (state.activeId === reqId && el.replyError) {
+            el.replyError.textContent = msg;
+            el.replyError.classList.add("show");
+          }
+          uxUpdateStagedJob(jobId, { stage: "failed", detail: msg });
+          return { ok: false, error: msg };
         }
-        return;
-      }
-      if (data.meta && state.activeId === reqId) {
-        state.activeMeta = data.meta;
-      }
-      if (state.activeId === reqId && el.composerStatus) {
-        el.composerStatus.textContent = data.mode === "native_slash_compact"
-          ? "Native /compact started in this thread"
-          : "Context compacted in place — next reply starts fresh";
-      }
-      if (state.activeId === reqId) {
-        await pollActive(true);
-      }
-      await fetchSessions();
-    } catch (err) {
-      if (state.activeId === reqId && el.replyError) {
-        el.replyError.textContent = "Network error compacting session: " + err.message;
-        el.replyError.classList.add("show");
-      }
+        if (data.meta && state.activeId === reqId) {
+          state.activeMeta = data.meta;
+        }
+        if (state.activeId === reqId && el.composerStatus) {
+          el.composerStatus.textContent = data.mode === "native_slash_compact"
+            ? "Native /compact started in this thread"
+            : "Context compacted in place — next reply starts fresh";
+        }
+        if (res.status === 202 || data.status === "accepted") {
+          uxUpdateStagedJob(jobId, { stage: "running", detail: "Compaction queued — awaiting rotation..." });
+        } else {
+          uxUpdateStagedJob(jobId, {
+            stage: "complete",
+            detail: data.mode === "native_slash_compact" ? "Native /compact started" : "Context compacted",
+            autoDismissOnComplete: true,
+          });
+        }
+        if (state.activeId === reqId) {
+          await pollActive(true);
+        }
+        await fetchSessions();
+        return { ok: true, data: data };
+      }, { busyLabel: "Compacting...", toastOnError: true });
     } finally {
       state.compactInFlight = false;
       updateHeader(state.activeMeta);
@@ -46981,6 +48188,18 @@ body.light .pulse-popover {
       markSeen(state.activeId, state.activeMeta.updated_at);
       renderSidebar();
     }
+    if (!document.hidden && state._pollDirtyWhileHidden) {
+      state._pollDirtyWhileHidden = false;
+      fetchSessions();
+      if (state.view === "usage") fetchUsage();
+      else if (state.view === "tasks") {
+        fetchTasks();
+        if (window._fetchCockpitHealth) window._fetchCockpitHealth();
+        if (window._fetchBeadsList) window._fetchBeadsList();
+      } else if (state.view === "projects") {
+        fetchProjects();
+      }
+    }
   });
 
   try {
@@ -47148,7 +48367,8 @@ body.light .pulse-popover {
     el.replyInput.disabled = false;
     el.replySend.disabled = false;
     syncComposerActionMorph({
-      isStreaming: running || Boolean(state.replyInFlight),
+      isStreaming: running,
+      isSending: Boolean(state.replyInFlight),
       canStop: running,
       canReply: true,
       bridgeActive: Boolean(composerBridge.active),
@@ -47314,30 +48534,38 @@ body.light .pulse-popover {
     const msg = (el.replyInput.value || "").trim();
     if (!msg || !state.activeCouncilId) return;
     if (chatChromeAutoHide) chatChromeAutoHide.reveal("message-submit");
+    if (state.replyInFlight) return;
     if (isCurrentTargetBusy()) {
       enqueueActiveMessage();
       return;
     }
-    if (state.replyInFlight) return;
+    const draftCopy = el.replyInput.value;
+    el.replyInput.value = "";
+    el.replyInput.style.height = "auto";
     state.replyInFlight = true;
     el.replyError.classList.remove("show");
+    if (state.activeCouncil) renderCouncilThread(state.activeCouncil);
     try {
-      const res = await fetch("/api/councils/" + encodeURIComponent(state.activeCouncilId) + "/message", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: msg }),
-      });
-      const data = await res.json().catch(function () { return {}; });
-      if (!res.ok) {
-        el.replyError.textContent = data.error || ("HTTP " + res.status);
+      const resObj = await uxApiFetchJson(
+        "/api/councils/" + encodeURIComponent(state.activeCouncilId) + "/message",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ message: msg }),
+        },
+        10000
+      );
+      const data = (resObj && resObj.data && typeof resObj.data === "object") ? resObj.data : {};
+      if (!resObj.ok) {
+        if (!el.replyInput.value.trim()) el.replyInput.value = draftCopy;
+        el.replyError.textContent = data.error || resObj.error || ("HTTP " + resObj.status);
         el.replyError.classList.add("show");
         return;
       }
-      el.replyInput.value = "";
-      el.replyInput.style.height = "auto";
       if (data.council) renderCouncilThread(data.council);
       await fetchCouncils();
     } catch (err) {
+      if (!el.replyInput.value.trim()) el.replyInput.value = draftCopy;
       el.replyError.textContent = err.message;
       el.replyError.classList.add("show");
     } finally {
@@ -47347,6 +48575,18 @@ body.light .pulse-popover {
   }
   if (el.threadInner) {
     el.threadInner.addEventListener("click", async function (ev) {
+      const optRetryBtn = ev.target.closest("[data-opt-retry]");
+      if (optRetryBtn && optRetryBtn.dataset.optRetry) {
+        ev.preventDefault();
+        await retryOptimisticReply(state.activeId, optRetryBtn.dataset.optRetry);
+        return;
+      }
+      const optRestoreBtn = ev.target.closest("[data-opt-restore]");
+      if (optRestoreBtn && optRestoreBtn.dataset.optRestore) {
+        ev.preventDefault();
+        restoreOptimisticToInput(state.activeId, optRestoreBtn.dataset.optRestore);
+        return;
+      }
       const sBtn = ev.target.closest("[data-stop-council]");
       if (sBtn && state.activeCouncilId) {
         sBtn.disabled = true;
@@ -48112,6 +49352,12 @@ body.light .pulse-popover {
     if (typeof EventSource === "undefined" || state.eventsSource) return;
     const src = new EventSource("/api/events");
     state.eventsSource = src;
+    src.onopen = function () {
+      state.sidebarSseConnected = true;
+    };
+    src.onerror = function () {
+      state.sidebarSseConnected = false;
+    };
     src.addEventListener("preview", function (ev) {
       try {
         const data = JSON.parse(ev.data);
@@ -48167,12 +49413,48 @@ body.light .pulse-popover {
         }
         const detail = bits.length ? (" (" + bits.join(" · ") + ")") : "";
         showRotationToast(title + " rotated to a fresh shift" + detail, data.new_id);
+        if (data.old_id) {
+          uxUpdateStagedJob("compact-" + String(data.old_id), {
+            stage: "complete",
+            detail: "Rotated to fresh shift" + detail,
+            autoDismissOnComplete: true,
+          });
+        }
         const wasViewingOld = Boolean(data.old_id && state.activeId === data.old_id);
         Promise.resolve(fetchSessions()).then(function () {
           if (wasViewingOld && state.activeId === data.old_id && data.new_id) {
             selectSession(data.new_id);
           }
         });
+      } catch (_) {}
+    });
+    src.addEventListener("reply_stage", function (ev) {
+      try {
+        const data = JSON.parse(ev.data || "{}");
+        if (!data || !data.session_id) return;
+        const isCurrent = data.session_id === state.activeId || (data.rotated_from && data.rotated_from === state.activeId);
+        if (!isCurrent) return;
+        const stg = String(data.stage || "");
+        if (stg === "mentions_done" && Array.isArray(data.consulted_alphas) && data.consulted_alphas.length) {
+          if (el.composerStatus) {
+            el.composerStatus.textContent = "Sent · Consulted @" + data.consulted_alphas.join(", @") + " in Council";
+          }
+          fetchCouncils();
+        } else if (stg === "rotated") {
+          const rotDest = String(data.rotated_to || data.new_id || data.session_id || "").trim();
+          if (rotDest) {
+            fetchSessions().then(function () {
+              if (data.rotated_from && data.rotated_from === state.activeId && rotDest !== state.activeId) {
+                selectSession(rotDest);
+              }
+            }).catch(function () {});
+          }
+        } else if (stg === "dispatch_error" && data.error) {
+          if (el.replyError) {
+            el.replyError.textContent = "Background dispatch error: " + String(data.error);
+            el.replyError.classList.add("show");
+          }
+        }
       } catch (_) {}
     });
     src.addEventListener("escalation", function () {
@@ -48206,6 +49488,35 @@ body.light .pulse-popover {
       try {
         const data = JSON.parse(ev.data || "{}");
         renderServerDrainingBanner(data);
+        if (data && data.draining) {
+          uxUpdateStagedJob("server-drain", { stage: "running", detail: "Draining active agents before restart..." });
+        } else {
+          uxUpdateStagedJob("server-drain", { stage: "complete", detail: "Drain complete", autoDismissOnComplete: true });
+        }
+      } catch (_) {}
+    });
+    src.addEventListener("async_job", function (ev) {
+      try {
+        const data = JSON.parse(ev.data || "{}");
+        if (data && data.job_id) {
+          uxUpdateStagedJob(String(data.job_id), {
+            stage: data.stage || data.status || "running",
+            detail: data.detail || data.message || "",
+            autoDismissOnComplete: true,
+          });
+        }
+      } catch (_) {}
+    });
+    src.addEventListener("job_progress", function (ev) {
+      try {
+        const data = JSON.parse(ev.data || "{}");
+        if (data && data.job_id) {
+          uxUpdateStagedJob(String(data.job_id), {
+            stage: data.stage || data.status || "running",
+            detail: data.detail || data.message || "",
+            autoDismissOnComplete: true,
+          });
+        }
       } catch (_) {}
     });
     src.addEventListener("pulse_tick", function (ev) {
@@ -48218,6 +49529,34 @@ body.light .pulse-popover {
       try {
         const data = JSON.parse(ev.data || "{}");
         renderPulsePill(data);
+      } catch (_) {}
+    });
+    // Cron + Safe Janitor async lifecycle (wp-fat.4). The run buttons disable
+    // themselves on click and stay disabled until the server says the run ended,
+    // so these four events are what unlocks them. Handlers live in section 2/2b
+    // and are attached to window; a missing handler is simply a no-op.
+    src.addEventListener("schedule_started", function (ev) {
+      try {
+        const data = JSON.parse(ev.data || "{}");
+        if (typeof window._onScheduleStarted === "function") window._onScheduleStarted(data);
+      } catch (_) {}
+    });
+    src.addEventListener("schedule_run", function (ev) {
+      try {
+        const data = JSON.parse(ev.data || "{}");
+        if (typeof window._onScheduleRun === "function") window._onScheduleRun(data);
+      } catch (_) {}
+    });
+    src.addEventListener("janitor_started", function (ev) {
+      try {
+        const data = JSON.parse(ev.data || "{}");
+        if (typeof window._onJanitorStarted === "function") window._onJanitorStarted(data);
+      } catch (_) {}
+    });
+    src.addEventListener("janitor_run", function (ev) {
+      try {
+        const data = JSON.parse(ev.data || "{}");
+        if (typeof window._onJanitorRun === "function") window._onJanitorRun(data);
       } catch (_) {}
     });
     src.addEventListener("server_restarting", function (ev) {
@@ -48263,6 +49602,146 @@ body.light .pulse-popover {
     const schedErr = document.getElementById("scheduleFormError");
     const schedActionType = document.getElementById("schedActionType");
     const schedCountPill = document.getElementById("schedulesCountPill");
+
+    /* Safe async wrappers (wp-fat.4). These delegate to the shared /js/async-ux.js
+     * primitives when that module is loaded and degrade cleanly when it is not, so
+     * the cron/janitor blocks below never throw and never wipe already-rendered UI.
+     * The fallbacks mirror raw fetch() semantics: they may reject, and every caller
+     * wraps the call in try/catch. */
+    function _schedApiFetch(url, opts, timeoutMs) {
+      if (typeof uxApiFetchJson === "function") return uxApiFetchJson(url, opts, timeoutMs);
+      const o = (opts && typeof opts === "object") ? opts : {};
+      return Promise.resolve().then(function () {
+        return fetch(url, o);
+      }).then(function (res) {
+        if (!res) return { ok: false, status: 0, data: null, error: "Network error", errorKind: "network" };
+        return Promise.resolve(res.json()).catch(function () { return null; }).then(function (parsed) {
+          if (!res.ok) {
+            return {
+              ok: false,
+              status: res.status || 0,
+              data: parsed,
+              error: (parsed && (parsed.error || parsed.message)) || ("HTTP " + (res.status || 0)),
+              errorKind: res.status === 404 ? "not_found" : "http",
+            };
+          }
+          return { ok: true, status: res.status || 200, data: parsed, error: "", errorKind: "" };
+        });
+      });
+    }
+    function _schedWithBusy(btn, fn, opts) {
+      if (typeof uxWithButtonBusy === "function" && btn) return uxWithButtonBusy(btn, fn, opts);
+      const o = (opts && typeof opts === "object") ? opts : {};
+      if (btn && btn.disabled) return Promise.resolve({ ok: false, skipped: true });
+      let prevDisabled = false;
+      if (btn) { try { prevDisabled = Boolean(btn.disabled); btn.disabled = true; } catch (_) {} }
+      return Promise.resolve().then(function () {
+        return fn(undefined);
+      }).then(function (res) {
+        if (btn) { try { btn.disabled = prevDisabled; } catch (_) {} }
+        if (res && typeof res === "object" && res.ok === false && !res.skipped && o.toastOnError !== false) {
+          _schedToast(res.error || ("HTTP " + (res.status || 0)), { kind: "error" });
+        }
+        return res;
+      }, function (err) {
+        if (btn) { try { btn.disabled = prevDisabled; } catch (_) {} }
+        const msg = (err && err.message) || "Request failed";
+        if (o.toastOnError !== false) _schedToast(msg, { kind: "error" });
+        return { ok: false, error: msg, thrown: true };
+      });
+    }
+    function _schedToast(msg, opts) {
+      if (typeof uxShowToast !== "function") return null;
+      try { return uxShowToast(msg, opts); } catch (_) { return null; }
+    }
+    function _schedStagedRender(container, opts) {
+      if (!container || typeof uxRenderStagedProgress !== "function") return null;
+      try { return uxRenderStagedProgress(container, opts); } catch (_) { return null; }
+    }
+    function _schedStagedUpdate(jobId, patch) {
+      if (typeof uxUpdateStagedJob !== "function") return null;
+      try { return uxUpdateStagedJob(jobId, patch); } catch (_) { return null; }
+    }
+    function _schedEnsureSpinnerStyles() {
+      if (typeof window === "undefined") return;
+      const ux = window.WolfeDenAsyncUX;
+      if (!ux || typeof ux.ensureAsyncStyles !== "function") return;
+      try { ux.ensureAsyncStyles(); } catch (_) {}
+    }
+    function _schedStagedHost(preferred) {
+      if (preferred) return preferred;
+      if (typeof uxStagedHostForView !== "function") return null;
+      try { return uxStagedHostForView(); } catch (_) { return null; }
+    }
+    function _docHidden() {
+      return typeof document !== "undefined" && document.hidden === true;
+    }
+
+    /* --- Cron async lifecycle state (wp-fat.4) --------------------------------
+     * POST /api/schedules/<id>/run answers 202 and the run finishes out of band.
+     * SSE (schedule_started -> schedule_run) drives the button back; a slow
+     * fallback poll means a dropped event can never leave a button stuck disabled. */
+    const SCHEDULE_POLL_MS = 2500;
+    const SCHEDULE_SETTLE_MS = 1500;
+    const inFlightScheduleIds = new Set();
+    const inFlightScheduleMeta = new Map();
+    let schedFallbackPollTimer = null;
+    window._inFlightScheduleIds = inFlightScheduleIds;
+
+    function _stopScheduleFallbackPoll() {
+      if (schedFallbackPollTimer == null) return;
+      try { clearInterval(schedFallbackPollTimer); } catch (_) {}
+      schedFallbackPollTimer = null;
+    }
+    function _scheduleFallbackPoll() {
+      if (schedFallbackPollTimer != null) return;
+      schedFallbackPollTimer = setInterval(function () {
+        if (_docHidden()) return;
+        if (inFlightScheduleIds.size === 0) { _stopScheduleFallbackPoll(); return; }
+        fetchSchedules({ fromPoll: true });
+      }, SCHEDULE_POLL_MS);
+    }
+    function _schedCardEl(sid) {
+      if (!schedList || typeof schedList.querySelector !== "function") return null;
+      try { return schedList.querySelector('.hermes-card[data-sched-id="' + String(sid) + '"]'); } catch (_) { return null; }
+    }
+    /* Paint (or clear) one card's Run Now button synchronously, so a click shows
+     * the spinner before the first await instead of after the response lands. */
+    function _applyScheduleCardRunningState(sid, running) {
+      const card = _schedCardEl(sid);
+      if (!card) return;
+      let btn = null;
+      try { btn = card.querySelector(".sched-run-btn"); } catch (_) { btn = null; }
+      if (btn) {
+        try {
+          if (running) {
+            _schedEnsureSpinnerStyles();
+            btn.disabled = true;
+            if (typeof btn.setAttribute === "function") btn.setAttribute("aria-busy", "true");
+            if (btn.classList) btn.classList.add("is-async-busy");
+            btn.innerHTML = '<span class="async-btn-spinner" aria-hidden="true"></span>Running...';
+          } else {
+            btn.disabled = false;
+            if (typeof btn.removeAttribute === "function") btn.removeAttribute("aria-busy");
+            if (btn.classList) btn.classList.remove("is-async-busy");
+            btn.innerHTML = "Run Now";
+          }
+        } catch (_) {}
+      }
+      let title = null;
+      try { title = card.querySelector(".hermes-card-title"); } catch (_) { title = null; }
+      if (!title || typeof title.querySelector !== "function") return;
+      let pill = null;
+      try { pill = title.querySelector(".sched-running-pill"); } catch (_) { pill = null; }
+      if (running && !pill && typeof title.insertAdjacentHTML === "function") {
+        try {
+          _schedEnsureSpinnerStyles();
+          title.insertAdjacentHTML("beforeend", '<span class="hermes-pill warn sched-running-pill"><span class="async-btn-spinner" aria-hidden="true"></span>Running</span>');
+        } catch (_) {}
+      } else if (!running && pill && pill.parentNode) {
+        try { pill.parentNode.removeChild(pill); } catch (_) {}
+      }
+    }
 
     function formatCronCadence(raw) {
       if (typeof raw !== "string") return "";
@@ -48374,15 +49853,58 @@ body.light .pulse-popover {
     }
     if (cancelNewSchedBtn) cancelNewSchedBtn.addEventListener("click", function () { if (schedFormCard) schedFormCard.style.display = "none"; });
 
-    async function fetchSchedules() {
+    async function fetchSchedules(opts) {
       if (!schedList) return;
+      const o = (opts && typeof opts === "object") ? opts : {};
       try {
-        const res = await fetch("/api/schedules");
-        if (!res.ok) return;
-        const data = await res.json();
+        const res = await _schedApiFetch("/api/schedules");
+        if (!res || !res.ok) {
+          // Never wipe a list the user can already read: leave the DOM alone and
+          // surface the failure instead of swallowing it. The very first silent
+          // load (empty list, nothing in flight) stays quiet unless it is a real
+          // HTTP error, which the user should see.
+          const status = res ? Number(res.status) || 0 : 0;
+          const initialSilent = !o.fromPoll && inFlightScheduleIds.size === 0 && !String(schedList.innerHTML || "");
+          if (!initialSilent || status >= 400) {
+            _schedToast((res && res.error) || "Could not load schedules", { kind: "error" });
+          }
+          return;
+        }
+        const data = (res.data && typeof res.data === "object") ? res.data : {};
         const schedules = Array.isArray(data.schedules) ? data.schedules : [];
         const presets = Array.isArray(data.presets) ? data.presets : [];
         const enabledCount = schedules.filter(function (s) { return s.enabled; }).length;
+        // Reconcile client-side "running" bookkeeping against the server's truth.
+        for (let si = 0; si < schedules.length; si++) {
+          const s = schedules[si] || {};
+          const sid = s.id;
+          if (!sid) continue;
+          if (s.running === true) {
+            inFlightScheduleIds.add(sid);
+            const meta = inFlightScheduleMeta.get(sid);
+            if (meta) {
+              if (!meta.startedAt) meta.startedAt = Date.now();
+            } else {
+              inFlightScheduleMeta.set(sid, { runId: null, name: s.name || sid, startedAt: Date.now() });
+            }
+          } else if (o.fromPoll && inFlightScheduleIds.has(sid)) {
+            const meta = inFlightScheduleMeta.get(sid) || { runId: null, name: s.name || sid, startedAt: 0 };
+            const runs = Array.isArray(s.runs) ? s.runs : [];
+            const seenRun = Boolean(meta.runId) && runs.some(function (r) { return r && r.run_id === meta.runId; });
+            const aged = meta.startedAt > 0 && (Date.now() - meta.startedAt) > SCHEDULE_SETTLE_MS;
+            if (seenRun || aged) {
+              inFlightScheduleIds.delete(sid);
+              inFlightScheduleMeta.delete(sid);
+              _applyScheduleCardRunningState(sid, false);
+              _schedStagedUpdate("cron-" + sid, {
+                stage: "complete",
+                detail: "Schedule run completed",
+                autoDismissOnComplete: true,
+              });
+            }
+          }
+        }
+        if (inFlightScheduleIds.size === 0) _stopScheduleFallbackPoll();
         if (schedCountPill) {
           schedCountPill.textContent = String(enabledCount);
           schedCountPill.style.display = enabledCount > 0 ? "inline-flex" : "none";
@@ -48419,6 +49941,10 @@ body.light .pulse-popover {
           schedList.innerHTML = '<div class="empty-state-card"><div><strong>No schedules yet.</strong> Pick a Quick Preset above or create an always-on zero-token watcher.</div><div class="empty-state-cta-row"><button class="btn-send" id="emptyNewScheduleBtn" data-empty-action="new-schedule" type="button">+ New Schedule</button></div></div>' + crosslinkHtml;
         } else {
           schedList.innerHTML = customSchedules.map(function (s) {
+            // A run this tab started, or one the server already has in flight,
+            // both render the card as busy so a re-render never re-enables it.
+            const isRunning = Boolean(s.running) || inFlightScheduleIds.has(s.id);
+            if (isRunning) _schedEnsureSpinnerStyles();
             const runs = Array.isArray(s.runs) ? s.runs.slice(0, 5) : [];
             const runsHtml = runs.length ? runs.map(function (r) {
               const cls = r.status === "skipped_zero_token" ? "ok" : (r.status === "ok" ? "ok" : "err");
@@ -48437,10 +49963,11 @@ body.light .pulse-popover {
               + (cadence ? '<span class="hermes-pill">' + esc(cadence) + '</span>' : '')
               + (s.builtin ? '<span class="hermes-pill">Built-in</span>' : '')
               + (s.has_zero_token_check ? '<span class="hermes-pill ok">Zero-Token Watcher</span>' : '')
+              + (isRunning ? '<span class="hermes-pill warn sched-running-pill"><span class="async-btn-spinner" aria-hidden="true"></span>Running</span>' : '')
               + '<span class="hermes-pill ' + (s.enabled ? "ok" : "warn") + '">' + (s.enabled ? "Enabled" : "Paused") + '</span>'
               + '</div>'
               + '<div style="display:flex;gap:6px;align-items:center">'
-              + '<button class="btn-ghost sched-run-btn" type="button" style="font-size:11.5px;padding:3px 9px">Run Now</button>'
+              + '<button class="btn-ghost sched-run-btn" type="button" style="font-size:11.5px;padding:3px 9px"' + (isRunning ? ' disabled aria-busy="true"' : '') + '>' + (isRunning ? '<span class="async-btn-spinner" aria-hidden="true"></span>Running...' : 'Run Now') + '</button>'
               + '<button class="btn-ghost sched-toggle-btn" type="button" style="font-size:11.5px;padding:3px 9px">' + (s.enabled ? "Pause" : "Enable") + '</button>'
               + (s.builtin ? '' : '<button class="btn-ghost sched-del-btn" type="button" style="font-size:11.5px;padding:3px 9px;color:var(--danger)">Delete</button>')
               + '</div></div>'
@@ -48458,31 +49985,100 @@ body.light .pulse-popover {
           schedList.querySelectorAll(".hermes-card[data-sched-id]").forEach(function (card) {
             const sid = card.dataset.schedId;
             const obj = customSchedules.find(function (x) { return x.id === sid; });
-            card.querySelector(".sched-run-btn").addEventListener("click", async function (ev) {
-              const btn = ev.currentTarget;
-              btn.disabled = true;
-              btn.textContent = "Running...";
-              try {
-                await fetch("/api/schedules/" + encodeURIComponent(sid) + "/run", { method: "POST" });
-                await fetchSchedules();
-              } finally {
-                btn.disabled = false;
-                btn.textContent = "Run Now";
-              }
-            });
-            card.querySelector(".sched-toggle-btn").addEventListener("click", async function () {
-              await fetch("/api/schedules/" + encodeURIComponent(sid), {
-                method: "PATCH",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ enabled: !(obj && obj.enabled) }),
+            const runBtn = card.querySelector(".sched-run-btn");
+            if (runBtn) runBtn.addEventListener("click", async function () {
+              // Double-click guard: the server would answer 409, but the button
+              // must not even look responsive on the second click.
+              if (inFlightScheduleIds.has(sid)) return;
+              const jobId = "cron-" + sid;
+              inFlightScheduleIds.add(sid);
+              inFlightScheduleMeta.set(sid, {
+                runId: null,
+                name: (obj && obj.name) ? obj.name : sid,
+                startedAt: Date.now(),
               });
+              // Paint disabled + spinner synchronously, before the first await.
+              _applyScheduleCardRunningState(sid, true);
+              _schedStagedRender(schedList, {
+                jobId: jobId,
+                visible: true,
+                label: "Cron: " + ((obj && obj.name) ? obj.name : sid),
+                stage: "accepted",
+                detail: "Submitting run request...",
+              });
+              let res;
+              try {
+                res = await _schedApiFetch("/api/schedules/" + encodeURIComponent(sid) + "/run", {
+                  method: "POST",
+                });
+              } catch (err) {
+                res = { ok: false, status: 0, data: null, error: (err && err.message) || "Schedule run failed" };
+              }
+              const resData = (res && res.data && typeof res.data === "object") ? res.data : {};
+              if (res && (res.status === 409 || resData.status === "already_running")) {
+                // Somebody else owns this run: stay busy and let SSE / the poll settle it.
+                _scheduleFallbackPoll();
+                _schedToast("Schedule is already running", { kind: "warn" });
+                _schedStagedUpdate(jobId, { stage: "running", detail: "Already running in background..." });
+                _applyScheduleCardRunningState(sid, true);
+                return;
+              }
+              if (!res || !res.ok) {
+                inFlightScheduleIds.delete(sid);
+                inFlightScheduleMeta.delete(sid);
+                _applyScheduleCardRunningState(sid, false);
+                if (inFlightScheduleIds.size === 0) _stopScheduleFallbackPoll();
+                const msg = (res && res.error) || "Schedule run failed";
+                _schedStagedUpdate(jobId, { stage: "failed", detail: msg });
+                _schedToast(msg, { kind: "error" });
+                return;
+              }
+              if (res.status === 202 || resData.status === "running") {
+                const meta = inFlightScheduleMeta.get(sid)
+                  || { runId: null, name: (obj && obj.name) ? obj.name : sid, startedAt: Date.now() };
+                meta.runId = resData.run_id || null;
+                inFlightScheduleMeta.set(sid, meta);
+                _schedStagedUpdate(jobId, { stage: "running", detail: "Accepted — running in background..." });
+                _applyScheduleCardRunningState(sid, true);
+                _scheduleFallbackPoll();
+                // Deliberately NOT cleared here: schedule_run (SSE) or the
+                // fallback poll decides when the button unlocks.
+                return;
+              }
+              // Legacy synchronous 200: the run already finished.
+              inFlightScheduleIds.delete(sid);
+              inFlightScheduleMeta.delete(sid);
+              _applyScheduleCardRunningState(sid, false);
+              if (inFlightScheduleIds.size === 0) _stopScheduleFallbackPoll();
+              _schedStagedUpdate(jobId, { stage: "complete", detail: "Schedule run completed", autoDismissOnComplete: true });
               await fetchSchedules();
+            });
+            const toggleBtn = card.querySelector(".sched-toggle-btn");
+            if (toggleBtn) toggleBtn.addEventListener("click", function () {
+              _schedWithBusy(toggleBtn, async function (signal) {
+                const res = await _schedApiFetch("/api/schedules/" + encodeURIComponent(sid), {
+                  method: "PATCH",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ enabled: !(obj && obj.enabled) }),
+                  signal: signal,
+                });
+                if (!res || !res.ok) return res || { ok: false, error: "Could not update schedule" };
+                await fetchSchedules();
+                return res;
+              }, { busyLabel: (obj && obj.enabled) ? "Pausing..." : "Enabling...", toastOnError: true });
             });
             const delBtn = card.querySelector(".sched-del-btn");
-            if (delBtn) delBtn.addEventListener("click", async function () {
+            if (delBtn) delBtn.addEventListener("click", function () {
               if (!confirm("Delete schedule '" + (obj ? obj.name : sid) + "'?")) return;
-              await fetch("/api/schedules/" + encodeURIComponent(sid), { method: "DELETE" });
-              await fetchSchedules();
+              _schedWithBusy(delBtn, async function (signal) {
+                const res = await _schedApiFetch("/api/schedules/" + encodeURIComponent(sid), {
+                  method: "DELETE",
+                  signal: signal,
+                });
+                if (!res || !res.ok) return res || { ok: false, error: "Could not delete schedule" };
+                await fetchSchedules();
+                return res;
+              }, { busyLabel: "Deleting...", toastOnError: true });
             });
           });
         }
@@ -48507,37 +50103,82 @@ body.light .pulse-popover {
 
     const saveSchedBtn = document.getElementById("saveScheduleBtn");
     if (saveSchedBtn) {
-      saveSchedBtn.addEventListener("click", async function () {
-        if (schedErr) { schedErr.classList.remove("show"); schedErr.textContent = ""; }
-        const body = {
-          name: document.getElementById("schedName").value.trim(),
-          cron: document.getElementById("schedCron").value.trim(),
-          cwd: document.getElementById("schedCwd").value.trim(),
-          check_cmd: document.getElementById("schedCheckCmd").value.trim(),
-          trigger_on: document.getElementById("schedTriggerOn").value,
-          action_type: document.getElementById("schedActionType").value,
-          model: document.getElementById("schedModel").value,
-          prompt: document.getElementById("schedPrompt").value.trim(),
-          action_cmd: document.getElementById("schedActionCmd").value.trim(),
-          target_session_id: document.getElementById("schedTargetSession").value.trim(),
-        };
-        const res = await fetch("/api/schedules", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        });
-        const data = await res.json().catch(function () { return {}; });
-        if (!res.ok) {
-          if (schedErr) { schedErr.textContent = data.error || "Could not create schedule"; schedErr.classList.add("show"); }
-          return;
-        }
-        if (schedFormCard) schedFormCard.style.display = "none";
-        await fetchSchedules();
+      saveSchedBtn.addEventListener("click", function () {
+        // withButtonBusy locks the button for the whole POST, so a double click
+        // can never create two schedules.
+        _schedWithBusy(saveSchedBtn, async function (signal) {
+          if (schedErr) { schedErr.classList.remove("show"); schedErr.textContent = ""; }
+          const body = {
+            name: document.getElementById("schedName").value.trim(),
+            cron: document.getElementById("schedCron").value.trim(),
+            cwd: document.getElementById("schedCwd").value.trim(),
+            check_cmd: document.getElementById("schedCheckCmd").value.trim(),
+            trigger_on: document.getElementById("schedTriggerOn").value,
+            action_type: document.getElementById("schedActionType").value,
+            model: document.getElementById("schedModel").value,
+            prompt: document.getElementById("schedPrompt").value.trim(),
+            action_cmd: document.getElementById("schedActionCmd").value.trim(),
+            target_session_id: document.getElementById("schedTargetSession").value.trim(),
+          };
+          const res = await _schedApiFetch("/api/schedules", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+            signal: signal,
+          });
+          if (!res || !res.ok) {
+            const data = (res && res.data && typeof res.data === "object") ? res.data : {};
+            const msg = (res && res.error) || data.error || "Could not create schedule";
+            if (schedErr) { schedErr.textContent = msg; schedErr.classList.add("show"); }
+            return res || { ok: false, error: msg };
+          }
+          if (schedFormCard) schedFormCard.style.display = "none";
+          await fetchSchedules();
+          return res;
+        }, { busyLabel: "Saving...", toastOnError: true });
       });
     }
     const refreshSchedBtn = document.getElementById("refreshSchedulesBtn");
-    if (refreshSchedBtn) refreshSchedBtn.addEventListener("click", fetchSchedules);
+    if (refreshSchedBtn) refreshSchedBtn.addEventListener("click", function () { fetchSchedules(); });
     window._fetchSchedules = fetchSchedules;
+
+    /* SSE lifecycle for cron runs (wp-fat.4): the server tells us when a run
+     * starts and when it ends, so the button unlocks on the event instead of
+     * waiting out the fallback poll. */
+    window._onScheduleStarted = function (data) {
+      try {
+        const sid = data && data.schedule_id;
+        if (!sid) return;
+        inFlightScheduleIds.add(sid);
+        const prev = inFlightScheduleMeta.get(sid) || {};
+        inFlightScheduleMeta.set(sid, {
+          runId: (data && data.run_id) || prev.runId || null,
+          name: (data && data.name) || prev.name || sid,
+          startedAt: prev.startedAt || Date.now(),
+        });
+        _applyScheduleCardRunningState(sid, true);
+        _schedStagedUpdate("cron-" + sid, { stage: "running", detail: "Running schedule..." });
+        _scheduleFallbackPoll();
+      } catch (_) {}
+    };
+    window._onScheduleRun = function (data) {
+      try {
+        const sid = data && data.schedule_id;
+        if (!sid) return;
+        inFlightScheduleIds.delete(sid);
+        inFlightScheduleMeta.delete(sid);
+        if (inFlightScheduleIds.size === 0) _stopScheduleFallbackPoll();
+        _applyScheduleCardRunningState(sid, false);
+        const run = (data && data.run) || {};
+        const failed = Boolean(data && data.status === "error") || run.status === "error";
+        _schedStagedUpdate("cron-" + sid, {
+          stage: failed ? "failed" : "complete",
+          detail: run.summary || (failed ? "Schedule run failed" : "Schedule run completed"),
+          autoDismissOnComplete: !failed,
+        });
+        fetchSchedules();
+      } catch (_) {}
+    };
 
     /* --- 2b. Safe Janitor (wp-63t): status card, dry-run/live controls, config --- */
     const janitorEnabledPill = document.getElementById("janitorEnabledPill");
@@ -48559,6 +50200,79 @@ body.light .pulse-popover {
     const janitorCronHint = document.getElementById("janitorCronHint");
     let janitorEnabled = false;
 
+    /* --- Safe Janitor async lifecycle (wp-fat.4) ------------------------------
+     * POST /api/janitor/run answers 202 and the tick finishes out of band, so
+     * both run buttons stay disabled with an inline spinner until the server
+     * reports the end (SSE janitor_started / janitor_run, or the fallback poll).
+     * A 404 / network outage must still win: janitorControlsUnavailable keeps
+     * the buttons disabled when syncJanitorRunningUi() runs after recovery. */
+    const JANITOR_POLL_MS = 2500;
+    const JANITOR_SETTLE_MS = 1500;
+    const JANITOR_JOB_ID = "janitor-run";
+    const JANITOR_DRY_LABEL = "Dry Run (Preview)";
+    const JANITOR_LIVE_LABEL = "Run Live Now";
+    let janitorRunInFlight = false;
+    let janitorActiveRunId = null;
+    let janitorActiveMode = "dry"; // "dry" | "live"
+    let janitorRunStartedAt = 0;
+    let janitorFallbackPollTimer = null;
+    let janitorControlsUnavailable = false;
+
+    function _stopJanitorFallbackPoll() {
+      if (janitorFallbackPollTimer == null) return;
+      try { clearInterval(janitorFallbackPollTimer); } catch (_) {}
+      janitorFallbackPollTimer = null;
+    }
+    function _startJanitorFallbackPoll() {
+      if (janitorFallbackPollTimer != null) return;
+      janitorFallbackPollTimer = setInterval(function () {
+        if (_docHidden()) return;
+        if (!janitorRunInFlight) { _stopJanitorFallbackPoll(); return; }
+        fetchJanitorStatus({ fromPoll: true });
+      }, JANITOR_POLL_MS);
+    }
+    function syncJanitorRunningUi() {
+      const dryBtn = janitorDryRunBtn;
+      const liveBtn = janitorRunNowBtn;
+      if (janitorRunInFlight) {
+        _schedEnsureSpinnerStyles();
+        if (dryBtn) dryBtn.disabled = true;
+        if (liveBtn) liveBtn.disabled = true;
+        const active = (janitorActiveMode === "live") ? liveBtn : dryBtn;
+        const other = (janitorActiveMode === "live") ? dryBtn : liveBtn;
+        if (active) {
+          try {
+            if (typeof active.setAttribute === "function") active.setAttribute("aria-busy", "true");
+            if (active.classList) active.classList.add("is-async-busy");
+            active.innerHTML = '<span class="async-btn-spinner" aria-hidden="true"></span>'
+              + (janitorActiveMode === "live" ? "Cleaning..." : "Scanning...");
+          } catch (_) {}
+        }
+        // The idle button keeps its label but stays disabled for the whole tick.
+        if (other) {
+          try { other.textContent = (janitorActiveMode === "live") ? JANITOR_DRY_LABEL : JANITOR_LIVE_LABEL; } catch (_) {}
+        }
+        return;
+      }
+      if (janitorControlsUnavailable) return;
+      if (dryBtn) {
+        try {
+          if (typeof dryBtn.removeAttribute === "function") dryBtn.removeAttribute("aria-busy");
+          if (dryBtn.classList) dryBtn.classList.remove("is-async-busy");
+          dryBtn.textContent = JANITOR_DRY_LABEL;
+          dryBtn.disabled = false;
+        } catch (_) {}
+      }
+      if (liveBtn) {
+        try {
+          if (typeof liveBtn.removeAttribute === "function") liveBtn.removeAttribute("aria-busy");
+          if (liveBtn.classList) liveBtn.classList.remove("is-async-busy");
+          liveBtn.textContent = JANITOR_LIVE_LABEL;
+          liveBtn.disabled = false;
+        } catch (_) {}
+      }
+    }
+
     function janitorShowError(msg) {
       if (!janitorErrorBox) return;
       if (msg) {
@@ -48573,10 +50287,14 @@ body.light .pulse-popover {
       return (data && typeof data.error === "string" && data.error) ? data.error : fallback;
     }
     function setJanitorControlsDisabled(disabled) {
+      janitorControlsUnavailable = !!disabled;
       const btns = [janitorDryRunBtn, janitorRunNowBtn, janitorToggleBtn, janitorSaveConfigBtn];
       for (let i = 0; i < btns.length; i++) if (btns[i]) btns[i].disabled = !!disabled;
       const fields = [janitorCronInput, janitorMinIdleInput, janitorMinBeadDaysInput, janitorMaxItemsInput, janitorDryRunDefaultChk, janitorPruneWorktreesChk];
       for (let i = 0; i < fields.length; i++) if (fields[i]) fields[i].disabled = !!disabled;
+      // A status refresh must not re-enable the run buttons while a tick is
+      // still in flight: hand the pair back to the running-state painter.
+      if (!disabled && janitorRunInFlight) syncJanitorRunningUi();
     }
     function renderJanitorStatusError(statusCode, detail) {
       const detailTxt = detail ? String(detail) : "";
@@ -48734,92 +50452,163 @@ body.light .pulse-popover {
       janitorPreviewBox.style.display = 'block';
     }
 
-    async function fetchJanitorStatus() {
+    async function fetchJanitorStatus(opts) {
+      const o = (opts && typeof opts === "object") ? opts : {};
       try {
-        const res = await fetch("/api/janitor/status?limit=10");
-        if (!res.ok) {
-          const errData = await res.json().catch(function () { return {}; });
-          renderJanitorStatusError(res.status, errData && errData.error ? errData.error : ("HTTP " + res.status));
+        const res = await _schedApiFetch("/api/janitor/status?limit=10");
+        if (!res || !res.ok) {
+          const status = res ? Number(res.status) || 0 : 0;
+          const errData = (res && res.data && typeof res.data === "object") ? res.data : {};
+          renderJanitorStatusError(status, errData && errData.error ? errData.error : ("HTTP " + status));
           return;
         }
-        const data = await res.json().catch(function () { return {}; });
+        const data = (res.data && typeof res.data === "object") ? res.data : {};
         janitorShowError("");
         setJanitorControlsDisabled(false);
         renderJanitorStatus(data);
+        // The server is the source of truth for "is a tick running": adopt its
+        // state, and let a poll retire our own in-flight flag once the run is
+        // gone (matched by run_id, or aged out so a lost event cannot stick).
+        if (data.running === true) {
+          janitorRunInFlight = true;
+          if (data.active_run_id) janitorActiveRunId = data.active_run_id;
+          _startJanitorFallbackPoll();
+        } else if (janitorRunInFlight && o.fromPoll) {
+          const last = data.last_run || null;
+          const matched = Boolean(last && janitorActiveRunId && last.run_id === janitorActiveRunId);
+          const aged = janitorRunStartedAt > 0 && (Date.now() - janitorRunStartedAt) > JANITOR_SETTLE_MS;
+          if (matched || aged) {
+            janitorRunInFlight = false;
+            janitorActiveRunId = null;
+            _stopJanitorFallbackPoll();
+            const failed = Boolean(
+              last && (last.ok === false || last.error || last.status === "error" || last.status === "safety_build_failed")
+            );
+            _schedStagedUpdate(JANITOR_JOB_ID, {
+              stage: failed ? "failed" : "complete",
+              detail: (failed && last && last.error) ? String(last.error) : (failed ? "Safe Janitor pass failed" : "Safe Janitor pass complete"),
+              autoDismissOnComplete: !failed,
+            });
+          }
+        }
+        syncJanitorRunningUi();
       } catch (err) {
         renderJanitorStatusError(0, err && err.message ? err.message : "Network error");
       }
     }
 
+    /* One entry point for both run buttons: it owns the in-flight flag, the
+     * spinner paint and every branch of the 202 / 409 / sync-200 lifecycle, so
+     * dry and live can never drift apart. */
+    async function _janitorStartRun(isLive) {
+      if (janitorRunInFlight) return; // double-click guard
+      janitorRunInFlight = true;
+      janitorActiveMode = isLive ? "live" : "dry";
+      janitorActiveRunId = null;
+      janitorRunStartedAt = Date.now();
+      // Paint disabled + spinner synchronously, before the first await.
+      syncJanitorRunningUi();
+      const jCard = _schedStagedHost(document.getElementById("janitorCard"));
+      _schedStagedRender(jCard, {
+        jobId: JANITOR_JOB_ID,
+        visible: true,
+        label: isLive ? "Safe Janitor (Live Cleanup)" : "Safe Janitor (Dry Run)",
+        stage: "accepted",
+        detail: isLive ? "Queueing cleanup pass..." : "Queueing dry run...",
+      });
+      const runBody = isLive ? { dry_run: false } : { dry_run: true };
+      let res;
+      try {
+        res = await _schedApiFetch("/api/janitor/run", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(runBody),
+        });
+      } catch (err) {
+        res = { ok: false, status: 0, data: null, error: (err && err.message) || "Janitor run failed" };
+      }
+      const data = (res && res.data && typeof res.data === "object") ? res.data : {};
+      if (res && (res.status === 409 || data.status === "already_running")) {
+        // A tick — ours or the cron's — already holds the lock: stay busy and
+        // let SSE / the fallback poll settle it.
+        syncJanitorRunningUi();
+        _startJanitorFallbackPoll();
+        _schedToast("Safe Janitor is already running", { kind: "warn" });
+        _schedStagedUpdate(JANITOR_JOB_ID, { stage: "running", detail: "Already running in background..." });
+        return;
+      }
+      if (!res || !res.ok) {
+        janitorRunInFlight = false;
+        janitorActiveRunId = null;
+        syncJanitorRunningUi();
+        const msg = (res && res.error) || janitorErrMsg(data, isLive ? "Janitor run failed" : "Janitor dry run failed");
+        janitorShowError(msg);
+        _schedToast(msg, { kind: "error" });
+        _schedStagedUpdate(JANITOR_JOB_ID, { stage: "failed", detail: msg });
+        return;
+      }
+      janitorShowError("");
+      if (res.status === 202 || data.status === "running") {
+        janitorActiveRunId = data.run_id || null;
+        _schedStagedUpdate(JANITOR_JOB_ID, {
+          stage: "running",
+          detail: isLive ? "Running live cleanup in background..." : "Scanning workspace hygiene in background...",
+        });
+        syncJanitorRunningUi();
+        _startJanitorFallbackPoll();
+        // Deliberately NOT cleared here: janitor_run (SSE) or the fallback poll
+        // decides when the buttons unlock.
+        return;
+      }
+      // Legacy synchronous 200: the tick already finished.
+      janitorRunInFlight = false;
+      janitorActiveRunId = null;
+      syncJanitorRunningUi();
+      renderJanitorRunResult(data);
+      _schedStagedUpdate(JANITOR_JOB_ID, { stage: "complete", detail: "Complete", autoDismissOnComplete: true });
+      await fetchJanitorStatus();
+      await fetchSchedules();
+    }
+
     if (janitorDryRunBtn) {
       janitorDryRunBtn.addEventListener("click", async function () {
-        janitorDryRunBtn.disabled = true;
-        try {
-          const res = await fetch("/api/janitor/run", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ dry_run: true }),
-          });
-          const data = await res.json().catch(function () { return {}; });
-          if (!res.ok) janitorShowError(janitorErrMsg(data, "Janitor dry run failed"));
-          else { janitorShowError(""); renderJanitorRunResult(data); }
-          await fetchJanitorStatus();
-          await fetchSchedules();
-        } catch (_) {
-          janitorShowError("Janitor dry run request failed");
-        } finally {
-          janitorDryRunBtn.disabled = false;
-        }
+        await _janitorStartRun(false);
       });
     }
 
     if (janitorRunNowBtn) {
       janitorRunNowBtn.addEventListener("click", async function () {
         if (!confirm("Run the Safe Janitor now? This performs a live cleanup pass using the current settings.")) return;
-        janitorRunNowBtn.disabled = true;
-        try {
-          const res = await fetch("/api/janitor/run", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ dry_run: false }),
-          });
-          const data = await res.json().catch(function () { return {}; });
-          if (!res.ok) janitorShowError(janitorErrMsg(data, "Janitor run failed"));
-          else { janitorShowError(""); renderJanitorRunResult(data); }
-          await fetchJanitorStatus();
-          await fetchSchedules();
-        } catch (_) {
-          janitorShowError("Janitor run request failed");
-        } finally {
-          janitorRunNowBtn.disabled = false;
-        }
+        await _janitorStartRun(true);
       });
     }
 
     if (janitorToggleBtn) {
-      janitorToggleBtn.addEventListener("click", async function () {
-        janitorToggleBtn.disabled = true;
-        try {
-          const res = await fetch("/api/janitor/config", {
+      janitorToggleBtn.addEventListener("click", function () {
+        // withButtonBusy locks the button for the whole PATCH, so a double click
+        // can never fire two config writes.
+        _schedWithBusy(janitorToggleBtn, async function (signal) {
+          const res = await _schedApiFetch("/api/janitor/config", {
             method: "PATCH",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ enabled: !janitorEnabled }),
+            signal: signal,
           });
-          const data = await res.json().catch(function () { return {}; });
-          if (!res.ok) janitorShowError(janitorErrMsg(data, "Could not change the janitor schedule state"));
-          else janitorShowError("");
+          const data = (res && res.data && typeof res.data === "object") ? res.data : {};
+          if (!res || !res.ok) {
+            janitorShowError(janitorErrMsg(data, "Could not change the janitor schedule state"));
+            return res || { ok: false, error: "Janitor toggle request failed" };
+          }
+          janitorShowError("");
           await fetchJanitorStatus();
           await fetchSchedules();
-        } catch (_) {
-          janitorShowError("Janitor toggle request failed");
-        } finally {
-          janitorToggleBtn.disabled = false;
-        }
+          return res;
+        }, { busyLabel: janitorEnabled ? "Pausing..." : "Enabling...", toastOnError: true });
       });
     }
 
     if (janitorSaveConfigBtn) {
-      janitorSaveConfigBtn.addEventListener("click", async function () {
+      janitorSaveConfigBtn.addEventListener("click", function () {
         janitorShowError("");
         const body = {};
         const cronVal = janitorCronInput ? janitorCronInput.value.trim() : "";
@@ -48832,26 +50621,59 @@ body.light .pulse-popover {
         if (maxVal !== "" && isFinite(Number(maxVal))) body.max_items_per_tick = Number(maxVal);
         if (janitorDryRunDefaultChk) body.dry_run_default = !!janitorDryRunDefaultChk.checked;
         if (janitorPruneWorktreesChk) body.prune_merged_worktrees = !!janitorPruneWorktreesChk.checked;
-        janitorSaveConfigBtn.disabled = true;
-        try {
-          const res = await fetch("/api/janitor/config", {
+        _schedWithBusy(janitorSaveConfigBtn, async function (signal) {
+          const res = await _schedApiFetch("/api/janitor/config", {
             method: "PATCH",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(body),
+            signal: signal,
           });
-          const data = await res.json().catch(function () { return {}; });
-          if (!res.ok) janitorShowError(janitorErrMsg(data, "Could not save janitor settings"));
-          else {
-            await fetchJanitorStatus();
-            await fetchSchedules();
+          const data = (res && res.data && typeof res.data === "object") ? res.data : {};
+          if (!res || !res.ok) {
+            janitorShowError(janitorErrMsg(data, "Could not save janitor settings"));
+            return res || { ok: false, error: "Janitor save request failed" };
           }
-        } catch (_) {
-          janitorShowError("Janitor save request failed");
-        } finally {
-          janitorSaveConfigBtn.disabled = false;
-        }
+          await fetchJanitorStatus();
+          await fetchSchedules();
+          return res;
+        }, { busyLabel: "Saving...", toastOnError: true });
       });
     }
+
+    /* SSE lifecycle for Safe Janitor ticks (wp-fat.4): janitor_started locks the
+     * pair, janitor_run unlocks them and repaints the preview box. */
+    window._onJanitorStarted = function (data) {
+      try {
+        janitorRunInFlight = true;
+        janitorActiveRunId = (data && data.run_id) || janitorActiveRunId;
+        janitorActiveMode = (data && data.dry_run === false) ? "live" : "dry";
+        janitorRunStartedAt = Date.now();
+        syncJanitorRunningUi();
+        _startJanitorFallbackPoll();
+        _schedStagedUpdate(JANITOR_JOB_ID, { stage: "running", detail: "Running Safe Janitor pass..." });
+      } catch (_) {}
+    };
+    window._onJanitorRun = function (data) {
+      try {
+        janitorRunInFlight = false;
+        janitorActiveRunId = null;
+        _stopJanitorFallbackPoll();
+        syncJanitorRunningUi();
+        if (data && ((data.summary && typeof data.summary === "object") || Array.isArray(data.actions))) {
+          renderJanitorRunResult(data);
+        }
+        const failed = Boolean(
+          data && (data.ok === false || data.status === "error" || data.status === "safety_build_failed")
+        );
+        _schedStagedUpdate(JANITOR_JOB_ID, {
+          stage: failed ? "failed" : "complete",
+          detail: (data && data.error) ? String(data.error) : (failed ? "Safe Janitor pass failed" : "Safe Janitor pass complete"),
+          autoDismissOnComplete: !failed,
+        });
+        fetchJanitorStatus();
+        fetchSchedules();
+      } catch (_) {}
+    };
 
     fetchJanitorStatus();
     if (refreshSchedBtn) refreshSchedBtn.addEventListener("click", function () { fetchJanitorStatus(); });
@@ -49379,6 +51201,65 @@ body.light .pulse-popover {
     }
   }
 
+  // --- Collapsible initiative bar (wp-bl9.2): pure helpers live in
+  // /js/beads-initiatives-bar.js (window.WolfeDenInitiativesBar); the wrappers
+  // below delegate to it and keep safe inline fallbacks if the module is absent.
+  const BEADS_INIT_COLLAPSED_LS_KEY = "wolfeden.initiativesBarCollapsed";
+  const BEADS_INIT_AUTO_COLLAPSE_MAX_WIDTH = 1180;
+  function loadInitiativesCollapseOverride() {
+    if (window.WolfeDenInitiativesBar && typeof window.WolfeDenInitiativesBar.readCollapseOverride === "function") {
+      return window.WolfeDenInitiativesBar.readCollapseOverride();
+    }
+    try {
+      const raw = localStorage.getItem(BEADS_INIT_COLLAPSED_LS_KEY);
+      if (raw === "1") return true;
+      if (raw === "0") return false;
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+  function saveInitiativesCollapseOverride(collapsed) {
+    if (window.WolfeDenInitiativesBar && typeof window.WolfeDenInitiativesBar.writeCollapseOverride === "function") {
+      return window.WolfeDenInitiativesBar.writeCollapseOverride(collapsed);
+    }
+    try {
+      localStorage.setItem(BEADS_INIT_COLLAPSED_LS_KEY, collapsed ? "1" : "0");
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+  function resolveInitiativesBarCollapsed(override) {
+    if (window.WolfeDenInitiativesBar && typeof window.WolfeDenInitiativesBar.resolveCollapsed === "function") {
+      return window.WolfeDenInitiativesBar.resolveCollapsed(window.innerWidth, override);
+    }
+    if (override === true) return true;
+    if (override === false) return false;
+    const w = Number(window.innerWidth);
+    return (Number.isFinite(w) && w > 0) ? (w <= BEADS_INIT_AUTO_COLLAPSE_MAX_WIDTH) : false;
+  }
+  function syncInitiativeBarCollapsedUi() {
+    const collapsed = Boolean(cockpit.initiativesCollapsed);
+    const barEl = $cid("beadsInitiativeBar");
+    if (barEl) {
+      barEl.classList.toggle("is-collapsed", collapsed);
+      barEl.setAttribute("data-collapsed", collapsed ? "true" : "false");
+    }
+    const btnEl = $cid("beadsInitCollapseBtn");
+    if (btnEl) {
+      btnEl.setAttribute("aria-expanded", collapsed ? "false" : "true");
+      const label = collapsed ? "Expand initiatives bar" : "Collapse initiatives bar";
+      btnEl.setAttribute("aria-label", label);
+      btnEl.setAttribute("title", label);
+    }
+    const bodyEl = $cid("beadsInitCollapsibleBody");
+    if (bodyEl) {
+      bodyEl.setAttribute("aria-hidden", collapsed ? "true" : "false");
+      if ("inert" in bodyEl) bodyEl.inert = collapsed;
+    }
+  }
+
   const cockpit = {
     snapshot: null,
     bdBannerDismissed: (function () {
@@ -49391,6 +51272,8 @@ body.light .pulse-popover {
     beadsFetchSeq: 0,
     sort: loadBeadSortPref(),
     epicFilter: "all",
+    initiativesCollapseOverride: loadInitiativesCollapseOverride(),
+    initiativesCollapsed: resolveInitiativesBarCollapsed(loadInitiativesCollapseOverride()),
     packFilter: "",
     agentFilter: "",
     priorityFilter: "",
@@ -49697,16 +51580,27 @@ body.light .pulse-popover {
   }
 
   async function fetchCockpitHealth() {
+    if (state.cockpitHealthInFlight) return;
+    state.cockpitHealthInFlight = true;
+    state._pollDiag.cockpitPolls += 1;
+    const ticket = cockpitHealthLoader.next();
     try {
       const params = new URLSearchParams();
       if (state.activeProjectId) params.set("project_id", String(state.activeProjectId));
       const qs = params.toString();
-      const res = await fetch("/api/cockpit/health" + (qs ? "?" + qs : ""), { cache: "no-store" });
-      const data = await res.json().catch(function () { return null; });
+      const res = await uxApiFetchJson("/api/cockpit/health" + (qs ? "?" + qs : ""), {
+        cache: "no-store",
+        signal: ticket.signal,
+      });
+      if (!ticket.isCurrent() || res.aborted) return;
+      const data = res.data;
       if (!res.ok || !data || data.ok !== true) return;
       cockpit.snapshot = data;
       renderCockpitStrip(data);
-    } catch (_) { /* server unreachable: keep the last rendered strip */ }
+    } catch (_) { /* server unreachable: keep the last rendered strip */ } finally {
+      ticket.finish();
+      state.cockpitHealthInFlight = false;
+    }
   }
 
   function beadPriorityDigit(bead) {
@@ -50103,6 +51997,60 @@ body.light .pulse-popover {
     const summaryEl = $cid("beadsActiveInitSummary");
     if (!pillsEl) return;
     const info = collectInitiatives(items);
+    // Quick-switcher options + stale-filter normalization (wp-bl9.2): a filter
+    // from a previous project that no longer exists falls back to "all".
+    let quickOpts;
+    if (window.WolfeDenInitiativesBar && typeof window.WolfeDenInitiativesBar.buildQuickSwitcherOptions === "function") {
+      quickOpts = window.WolfeDenInitiativesBar.buildQuickSwitcherOptions(info, BEADS_MID_DOT);
+    } else {
+      quickOpts = [{ value: "all", label: "All Initiatives (" + info.totalTasks + " beads)" }];
+      for (const ep of info.epics) {
+        let meta = ep.closed + "/" + ep.total + " " + BEADS_MID_DOT + " " + ep.pct + "%";
+        if (ep.blocked > 0) meta += " " + BEADS_MID_DOT + " " + ep.blocked + " blocked";
+        quickOpts.push({ value: String(ep.id || ""), label: String(ep.name || ep.id || "Initiative") + " (" + meta + ")" });
+      }
+      quickOpts.push({
+        value: "standalone",
+        label: "Standalone (" + Number(info.standaloneActiveCount || 0) + " active " + BEADS_MID_DOT + " " + Number(info.standaloneCount || 0) + ")",
+      });
+    }
+    const curFilter = String(cockpit.epicFilter || "all");
+    cockpit.epicFilter = (window.WolfeDenInitiativesBar && typeof window.WolfeDenInitiativesBar.resolveEffectiveFilter === "function")
+      ? window.WolfeDenInitiativesBar.resolveEffectiveFilter(curFilter, quickOpts)
+      : (quickOpts.some(function (o) { return o && o.value === curFilter; }) ? curFilter : "all");
+    const badgeEl = $cid("beadsInitCountBadge");
+    if (badgeEl) {
+      let activeCount = 0;
+      if (window.WolfeDenInitiativesBar && typeof window.WolfeDenInitiativesBar.countActiveInitiatives === "function") {
+        activeCount = window.WolfeDenInitiativesBar.countActiveInitiatives(info.epics);
+      } else {
+        for (const ep of info.epics) {
+          const epTotal = Number(ep.total || 0);
+          const epClosed = Number(ep.closed || 0);
+          if (epTotal > 0) {
+            if (epClosed < epTotal) activeCount += 1;
+          } else if (String((ep.bead && ep.bead.status) || "open").toLowerCase() !== "closed") {
+            activeCount += 1;
+          }
+        }
+      }
+      badgeEl.textContent = String(info.epics.length);
+      badgeEl.title = activeCount + " active " + BEADS_MID_DOT + " " + info.epics.length + " initiatives";
+    }
+    const quickSel = $cid("beadsInitQuickSelect");
+    if (quickSel) {
+      let quickHtml = "";
+      for (const opt of quickOpts) {
+        quickHtml += '<option value="' + esc(opt.value) + '">' + esc(opt.label) + "</option>";
+      }
+      if (quickSel.dataset.optionsHtml !== quickHtml) {
+        quickSel.innerHTML = quickHtml;
+        quickSel.dataset.optionsHtml = quickHtml;
+      }
+      quickSel.value = cockpit.epicFilter;
+      quickSel.classList.toggle("has-active-filter", cockpit.epicFilter !== "all");
+    }
+    syncInitiativeBarCollapsedUi();
     const parts = [];
     parts.push(
       '<button type="button" class="beads-init-pill' + (cockpit.epicFilter === "all" ? " active" : "") + '" data-epic-filter="all">'
@@ -51088,110 +53036,140 @@ body.light .pulse-popover {
   }
 
   async function fetchBeadsList(opts) {
-    const reqSeq = (cockpit.beadsFetchSeq = (cockpit.beadsFetchSeq || 0) + 1);
+    const ticket = beadsLoader.next();
+    const reqSeq = (cockpit.beadsFetchSeq = ticket.seq);
+    const beadsHost = $cid("tasksView") || $cid("beadsViewport");
+    const beadsHeader = beadsHost ? (beadsHost.querySelector(".beads-toolbar") || beadsHost.querySelector(".tasks-head")) : null;
+    uxSetHeaderLoading(beadsHeader, true);
     syncBeadsProjectSelect();
     const pid = resolveBeadsProjectId();
     cockpit.beadsProjectId = pid;
     const projs = (Array.isArray(state.projects) ? state.projects : []).filter(function (p) { return p && p.id; });
     const epicParam = opts && opts.epicId ? String(opts.epicId) : "";
 
-    if (pid === BEADS_ALL_PROJECTS) {
-      if (!projs.length) {
-        cockpit.beadsItems = [];
-        cockpit.timelineSummary = null;
-        updateTasksCountPillFromBeads([]);
-        renderUnifiedBeadsCockpit();
-        beadNotice("Create or select a project to load its beads DAG.");
+    try {
+      if (pid === BEADS_ALL_PROJECTS) {
+        if (!projs.length) {
+          cockpit.beadsItems = [];
+          cockpit.timelineSummary = null;
+          updateTasksCountPillFromBeads([]);
+          renderUnifiedBeadsCockpit();
+          beadNotice("Create or select a project to load its beads DAG.");
+          return;
+        }
+        const results = await Promise.all(projs.map(async function (p) {
+          try {
+            const params = new URLSearchParams();
+            params.set("project_id", String(p.id));
+            params.set("enriched", "1");
+            if (cockpit.whatIfBetas != null) params.set("what_if_betas", String(cockpit.whatIfBetas));
+            if (epicParam) params.set("epic_id", epicParam);
+            const res = await uxApiFetchJson("/api/beads?" + params.toString(), { cache: "no-store", signal: ticket.signal });
+            const data = res.data;
+            if (!res.ok || !data || data.ok !== true) {
+              return { ok: false, status: res.status, data: data, error: res.error, timedOut: res.timedOut, aborted: res.aborted, project: p };
+            }
+            const rows = (Array.isArray(data.beads) ? data.beads : []).map(function (b) {
+              return Object.assign({}, b, {
+                _project_id: String(p.id),
+                _project_name: String(p.name || p.slug || p.id),
+              });
+            });
+            return {
+              ok: true,
+              beads: rows,
+              timelineSummary: data.timeline_summary && typeof data.timeline_summary === "object" ? data.timeline_summary : null,
+              project: p,
+            };
+          } catch (err) {
+            return { ok: false, error: err && err.message ? err.message : String(err), project: p };
+          }
+        }));
+        if (!ticket.isCurrent() || reqSeq !== cockpit.beadsFetchSeq) return;
+        const merged = [];
+        const summaries = [];
+        let anyOk = false;
+        let anyTimedOut = false;
+        let firstErr = "";
+        let bdMissingHint = "";
+        for (const r of results) {
+          if (r.ok) {
+            anyOk = true;
+            for (const b of r.beads) merged.push(b);
+            if (r.timelineSummary) summaries.push(r.timelineSummary);
+          } else if (r.status === 503 && r.data && r.data.code === "bd_not_found") {
+            bdMissingHint = r.data.install_hint || "";
+          } else if (!r.aborted) {
+            if (r.timedOut) anyTimedOut = true;
+            if (!firstErr && r.error) firstErr = r.error;
+          }
+        }
+        if (anyOk) {
+          cockpit.beadsItems = merged;
+          cockpit.timelineSummary = (window.WolfeDenBeadsTimeline && typeof window.WolfeDenBeadsTimeline.mergeTimelineSummaries === "function")
+            ? window.WolfeDenBeadsTimeline.mergeTimelineSummaries(summaries, merged)
+            : (summaries.length ? summaries[0] : null);
+          updateTasksCountPillFromBeads(merged);
+          syncToolbarFilterOptions(merged);
+          beadNotice("");
+          uxRenderStatusBanner(beadsHost, { id: "beads-load", visible: false });
+          renderUnifiedBeadsCockpit();
+        } else if (bdMissingHint) {
+          cockpit.beadsItems = [];
+          cockpit.timelineSummary = null;
+          updateTasksCountPillFromBeads([]);
+          beadNotice("<strong>Beads CLI (<code>bd</code>) not detected on the server.</strong> "
+            + esc(bdMissingHint)
+            + " Live pack, PR/CI &amp; approval telemetry stay active in the health strip.");
+          uxRenderStatusBanner(beadsHost, { id: "beads-load", visible: false });
+          renderUnifiedBeadsCockpit();
+        } else {
+          // Keep stale beads visible while surfacing timeout/retry banner.
+          uxRenderStatusBanner(beadsHost, {
+            id: "beads-load",
+            visible: true,
+            title: anyTimedOut ? "Beads board timed out" : "Could not load beads",
+            message: firstErr || "Could not load beads for configured projects.",
+            onRetry: function () { fetchBeadsList(opts); },
+          });
+        }
         return;
       }
-      const results = await Promise.all(projs.map(async function (p) {
-        try {
-          const params = new URLSearchParams();
-          params.set("project_id", String(p.id));
-          params.set("enriched", "1");
-          if (cockpit.whatIfBetas != null) params.set("what_if_betas", String(cockpit.whatIfBetas));
-          if (epicParam) params.set("epic_id", epicParam);
-          const res = await fetch("/api/beads?" + params.toString(), { cache: "no-store" });
-          const data = await res.json().catch(function () { return null; });
-          if (!res.ok || !data || data.ok !== true) {
-            return { ok: false, status: res.status, data: data, project: p };
-          }
-          const rows = (Array.isArray(data.beads) ? data.beads : []).map(function (b) {
-            return Object.assign({}, b, {
-              _project_id: String(p.id),
-              _project_name: String(p.name || p.slug || p.id),
-            });
-          });
-          return {
-            ok: true,
-            beads: rows,
-            timelineSummary: data.timeline_summary && typeof data.timeline_summary === "object" ? data.timeline_summary : null,
-            project: p,
-          };
-        } catch (err) {
-          return { ok: false, error: err && err.message ? err.message : String(err), project: p };
-        }
-      }));
-      if (reqSeq !== cockpit.beadsFetchSeq) return;
-      const merged = [];
-      const summaries = [];
-      let anyOk = false;
-      let bdMissingHint = "";
-      for (const r of results) {
-        if (r.ok) {
-          anyOk = true;
-          for (const b of r.beads) merged.push(b);
-          if (r.timelineSummary) summaries.push(r.timelineSummary);
-        } else if (r.status === 503 && r.data && r.data.code === "bd_not_found") {
-          bdMissingHint = r.data.install_hint || "";
-        }
-      }
-      cockpit.beadsItems = merged;
-      cockpit.timelineSummary = (window.WolfeDenBeadsTimeline && typeof window.WolfeDenBeadsTimeline.mergeTimelineSummaries === "function")
-        ? window.WolfeDenBeadsTimeline.mergeTimelineSummaries(summaries, merged)
-        : (summaries.length ? summaries[0] : null);
-      updateTasksCountPillFromBeads(merged);
-      syncToolbarFilterOptions(merged);
-      if (!anyOk && bdMissingHint) {
-        beadNotice("<strong>Beads CLI (<code>bd</code>) not detected on the server.</strong> "
-          + esc(bdMissingHint)
-          + " Live pack, PR/CI &amp; approval telemetry stay active in the health strip.");
-      } else if (!anyOk) {
-        beadNotice("Could not load beads for configured projects.", "error");
-      } else {
-        beadNotice("");
-      }
-      renderUnifiedBeadsCockpit();
-      return;
-    }
 
-    const params = new URLSearchParams();
-    params.set("project_id", pid);
-    params.set("enriched", "1");
-    if (cockpit.whatIfBetas != null) params.set("what_if_betas", String(cockpit.whatIfBetas));
-    if (epicParam) params.set("epic_id", epicParam);
-    try {
-      const res = await fetch("/api/beads?" + params.toString(), { cache: "no-store" });
-      const data = await res.json().catch(function () { return null; });
-      if (reqSeq !== cockpit.beadsFetchSeq) return;
+      const params = new URLSearchParams();
+      params.set("project_id", pid);
+      params.set("enriched", "1");
+      if (cockpit.whatIfBetas != null) params.set("what_if_betas", String(cockpit.whatIfBetas));
+      if (epicParam) params.set("epic_id", epicParam);
+      const res = await uxApiFetchJson("/api/beads?" + params.toString(), { cache: "no-store", signal: ticket.signal });
+      const data = res.data;
+      if (!ticket.isCurrent() || reqSeq !== cockpit.beadsFetchSeq || res.aborted) return;
       if (res.status === 503 && data && data.code === "bd_not_found") {
         cockpit.beadsItems = [];
         cockpit.timelineSummary = null;
         updateTasksCountPillFromBeads([]);
         renderUnifiedBeadsCockpit();
+        uxRenderStatusBanner(beadsHost, { id: "beads-load", visible: false });
         beadNotice("<strong>Beads CLI (<code>bd</code>) not detected on the server.</strong> "
           + esc(data.install_hint || "Install the bd CLI to enable the DAG board.")
           + " Live pack, PR/CI &amp; approval telemetry stay active in the health strip.");
         return;
       }
       if (!res.ok || !data || data.ok !== true) {
-        cockpit.beadsItems = [];
-        cockpit.timelineSummary = null;
-        updateTasksCountPillFromBeads([]);
-        renderUnifiedBeadsCockpit();
-        beadNotice("Could not load beads: " + esc((data && data.error) || ("HTTP " + res.status)), "error");
+        const msg = res.error || (data && data.error) || ("HTTP " + res.status);
+        uxRenderStatusBanner(beadsHost, {
+          id: "beads-load",
+          visible: true,
+          title: res.timedOut ? "Beads board timed out" : "Could not load beads",
+          message: msg,
+          onRetry: function () { fetchBeadsList(opts); },
+        });
+        if (!Array.isArray(cockpit.beadsItems) || !cockpit.beadsItems.length) {
+          beadNotice("Could not load beads: " + esc(msg), "error");
+        }
         return;
       }
+      uxRenderStatusBanner(beadsHost, { id: "beads-load", visible: false });
       const proj = projectObjById(pid);
       const pName = proj ? String(proj.name || proj.slug || pid) : pid;
       cockpit.beadsItems = (Array.isArray(data.beads) ? data.beads : []).map(function (b) {
@@ -51209,11 +53187,18 @@ body.light .pulse-popover {
       syncToolbarFilterOptions(cockpit.beadsItems);
       renderUnifiedBeadsCockpit();
     } catch (err) {
-      if (reqSeq !== cockpit.beadsFetchSeq) return;
-      cockpit.beadsItems = [];
-      cockpit.timelineSummary = null;
-      renderUnifiedBeadsCockpit();
-      beadNotice("Network error loading beads: " + esc(err && err.message ? err.message : String(err)), "error");
+      if (!ticket.isCurrent() || reqSeq !== cockpit.beadsFetchSeq) return;
+      const msg = err && err.message ? err.message : String(err);
+      uxRenderStatusBanner(beadsHost, {
+        id: "beads-load",
+        visible: true,
+        title: "Could not load beads",
+        message: msg,
+        onRetry: function () { fetchBeadsList(opts); },
+      });
+    } finally {
+      ticket.finish();
+      if (ticket.isCurrent()) uxSetHeaderLoading(beadsHeader, false);
     }
   }
 
@@ -51944,6 +53929,33 @@ body.light .pulse-popover {
       if (!pill) return;
       cockpit.epicFilter = String(pill.getAttribute("data-epic-filter") || "all");
       renderUnifiedBeadsCockpit();
+    });
+    // Collapsible initiative bar controls (wp-bl9.2)
+    syncInitiativeBarCollapsedUi();
+    const initCollapseBtn = $cid("beadsInitCollapseBtn");
+    if (initCollapseBtn) initCollapseBtn.addEventListener("click", function () {
+      const next = !cockpit.initiativesCollapsed;
+      cockpit.initiativesCollapsed = next;
+      cockpit.initiativesCollapseOverride = next;
+      saveInitiativesCollapseOverride(next);
+      syncInitiativeBarCollapsedUi();
+    });
+    const initQuickSel = $cid("beadsInitQuickSelect");
+    if (initQuickSel) initQuickSel.addEventListener("change", function () {
+      cockpit.epicFilter = String(initQuickSel.value || "all");
+      renderUnifiedBeadsCockpit();
+    });
+    // Viewport-smart auto-collapse (wp-bl9.2): a saved override always wins;
+    // without one the bar follows the <=1180px iPad-and-below breakpoint.
+    window.addEventListener("resize", function () {
+      const override = loadInitiativesCollapseOverride();
+      cockpit.initiativesCollapseOverride = override;
+      if (override !== null) return;
+      const next = resolveInitiativesBarCollapsed(null);
+      if (next !== cockpit.initiativesCollapsed) {
+        cockpit.initiativesCollapsed = next;
+        syncInitiativeBarCollapsedUi();
+      }
     });
     const initSummary = $cid("beadsActiveInitSummary");
     if (initSummary) initSummary.addEventListener("click", function (ev) {
@@ -52700,24 +54712,30 @@ body.light .pulse-popover {
         .replace(/\n+$/, "");
     };
     let dossierInner = "";
-    if (parsed.preamble) dossierInner += '<div class="sitrep-section-body sitrep-preamble">' + esc(parsed.preamble) + "</div>";
-    if (parsed.structured) {
-      dossierInner += beadShowSectionBlock("1. MISSION", parsed.sections.mission, null, null);
-      dossierInner += beadShowSectionBlock("2. ACCEPTANCE", proseOf(parsed.sections.acceptance), parsed.checklist, parsed);
-      dossierInner += beadShowSectionBlock("3. FLEET & SCOPE", parsed.sections.fleet, null, null);
-      dossierInner += beadShowSectionBlock("4. RISKS & BLOCKERS", parsed.sections.risks, null, null);
-    } else if (typeof renderPrettyBeadBodyHtml === "function") {
+    if (typeof renderPrettyBeadBodyHtml === "function") {
+      // Route both structured PACK-SITREP and plain beads through the pretty
+      // body renderer (owns the sitrep preamble, section cards, inline code,
+      // file/label chips, and interactive acceptance checkboxes).
       dossierInner += '<div class="bead-show-pretty-legacy">'
         + renderPrettyBeadBodyHtml(bead.description, {
           labels: bead.labels,
           interactiveCheckboxes: true,
-          parsed: parsed,
         })
         + "</div>";
     } else {
-      dossierInner += beadShowSectionBlock("Description", proseOf(bead.description), parsed.checklist.length ? parsed.checklist : null, parsed);
+      if (parsed.structured && parsed.preamble) {
+        dossierInner += '<div class="sitrep-section-body sitrep-preamble">' + esc(parsed.preamble) + "</div>";
+      }
+      if (parsed.structured) {
+        dossierInner += beadShowSectionBlock("1. MISSION", parsed.sections.mission, null, null);
+        dossierInner += beadShowSectionBlock("2. ACCEPTANCE", proseOf(parsed.sections.acceptance), parsed.checklist, parsed);
+        dossierInner += beadShowSectionBlock("3. FLEET & SCOPE", parsed.sections.fleet, null, null);
+        dossierInner += beadShowSectionBlock("4. RISKS & BLOCKERS", parsed.sections.risks, null, null);
+      } else {
+        dossierInner += beadShowSectionBlock("Description", proseOf(bead.description), parsed.checklist.length ? parsed.checklist : null, parsed);
+      }
     }
-    const dossierCard = '<div class="bead-show-card"><div class="bead-show-card-head">PACK-SITREP' + (parsed.structured ? "" : " " + BEAD_SITREP_MID_DOT + " legacy description") + "</div>" + dossierInner + "</div>";
+    const dossierCard = '<div class="bead-show-card"><div class="bead-show-card-head">' + (parsed.structured ? "PACK-SITREP" : "Description") + "</div>" + dossierInner + "</div>";
     // Dependency chips
     const deps = beadBlockingDeps(bead, byId);
     const dependents = beadShowDependents(bead, byId);
@@ -52955,6 +54973,8 @@ body.light .pulse-popover {
     const options = opts || {};
     const bid = String(beadId == null ? "" : beadId).trim();
     if (!bid) return;
+    // Monotonic token + AbortController fixes A -> B -> A clobbering races.
+    const ticket = beadShowLoader.next();
     const pid = beadShowResolveProjectId(bid, options);
     cockpit.activeShowBeadId = bid;
     cockpit.activeShowProjectId = pid;
@@ -52962,6 +54982,10 @@ body.light .pulse-popover {
     const cached = (cockpit.beadsItems || []).find(function (b) { return b && String(b.id) === bid; }) || null;
     cockpit.activeShowBead = cached ? Object.assign({}, cached) : null;
     cockpit.showLoading = true;
+    const showShell = $cid("beadShowView") ? ($cid("beadShowView").querySelector(".bead-show-shell") || $cid("beadShowView")) : null;
+    const showTopbar = showShell ? showShell.querySelector(".bead-show-topbar") : null;
+    uxSetHeaderLoading(showTopbar, true);
+    uxRenderStatusBanner(showShell, { id: "bead-show-load", visible: false });
     renderBeadShowPage();
     if (!options.skipHash) {
       const want = "#bead=" + encodeURIComponent(bid);
@@ -52970,11 +54994,30 @@ body.light .pulse-popover {
     switchView("bead-show");
     try {
       const qs = pid ? "?project_id=" + encodeURIComponent(pid) : "";
-      const res = await fetch("/api/beads/" + encodeURIComponent(bid) + qs, { cache: "no-store" });
-      const data = await res.json().catch(function () { return null; });
-      if (cockpit.activeShowBeadId !== bid) return;
+      const res = await uxApiFetchJson("/api/beads/" + encodeURIComponent(bid) + qs, {
+        cache: "no-store",
+        signal: ticket.signal,
+      });
+      if (!ticket.isCurrent() || cockpit.activeShowBeadId !== bid) return;
+      if (res.aborted) {
+        cockpit.showLoading = false;
+        renderBeadShowPage();
+        return;
+      }
+      const data = res.data;
       if (!res.ok || !data || data.ok === false || !data.bead || typeof data.bead !== "object") {
-        throw new Error((data && data.error) || ("HTTP " + res.status));
+        const msg = res.error || (data && data.error) || ("HTTP " + res.status);
+        cockpit.showLoading = false;
+        if (!cockpit.activeShowBead) cockpit.showError = msg;
+        uxRenderStatusBanner(showShell, {
+          id: "bead-show-load",
+          visible: true,
+          title: res.timedOut ? "Bead load timed out" : "Could not load bead",
+          message: msg,
+          onRetry: function () { openBeadShowPage(bid, { projectId: pid, skipHash: true }); },
+        });
+        renderBeadShowPage();
+        return;
       }
       const live = data.bead;
       if (!live.id) live.id = bid;
@@ -52985,21 +55028,39 @@ body.light .pulse-popover {
       }
       cockpit.activeShowBead = live;
       cockpit.showLoading = false;
+      uxRenderStatusBanner(showShell, { id: "bead-show-load", visible: false });
     } catch (err) {
-      if (cockpit.activeShowBeadId !== bid) return;
+      if (!ticket.isCurrent() || cockpit.activeShowBeadId !== bid) return;
+      const msg = String((err && err.message) || err);
       cockpit.showLoading = false;
-      if (!cockpit.activeShowBead) cockpit.showError = String((err && err.message) || err);
+      if (!cockpit.activeShowBead) cockpit.showError = msg;
+      uxRenderStatusBanner(showShell, {
+        id: "bead-show-load",
+        visible: true,
+        title: "Could not load bead",
+        message: msg,
+        onRetry: function () { openBeadShowPage(bid, { projectId: pid, skipHash: true }); },
+      });
+    } finally {
+      ticket.finish();
+      if (ticket.isCurrent()) {
+        cockpit.showLoading = false;
+        uxSetHeaderLoading(showTopbar, false);
+      }
     }
-    renderBeadShowPage();
+    if (ticket.isCurrent() && cockpit.activeShowBeadId === bid) renderBeadShowPage();
   }
 
   function closeBeadShowPage(opts) {
     const options = opts || {};
+    beadShowLoader.abort();
     cockpit.activeShowBeadId = "";
     cockpit.activeShowProjectId = "";
     cockpit.activeShowBead = null;
     cockpit.showLoading = false;
     cockpit.showError = "";
+    const showShell = $cid("beadShowView") ? ($cid("beadShowView").querySelector(".bead-show-shell") || $cid("beadShowView")) : null;
+    uxRenderStatusBanner(showShell, { id: "bead-show-load", visible: false });
     let h = "";
     try { h = String(window.location.hash || ""); } catch (_) {}
     if (h.indexOf("#bead=") === 0) {
@@ -53310,6 +55371,33 @@ body.light .pulse-popover {
     const schedule = (typeof o.scheduleTimer === "function") ? o.scheduleTimer : setTimeout;
     const clear = (typeof o.clearTimer === "function") ? o.clearTimer : clearTimeout;
     const baseInit = (init && typeof init === "object") ? init : {};
+    if (typeof window !== "undefined" && window.WolfeDenAsyncUX && typeof window.WolfeDenAsyncUX.apiFetchJson === "function") {
+      const r = await window.WolfeDenAsyncUX.apiFetchJson(url, Object.assign({}, baseInit, {
+        fetchImpl: fetchImpl,
+        scheduleTimer: schedule,
+        clearTimer: clear,
+      }), timeoutMs);
+      if (r.ok) {
+        if (!r.data || typeof r.data !== "object") {
+          return { ok: false, status: r.status || 200, errorKind: "error", error: "Invalid JSON response from server." };
+        }
+        return r.data;
+      }
+      if (r.timedOut || r.aborted) {
+        return { ok: false, status: 0, errorKind: "timeout", error: "Fleet Capacity request timed out. Check server health and retry." };
+      }
+      const parsed = (r.data && typeof r.data === "object") ? r.data : null;
+      const bodyErr = fleetSafeStr((parsed && parsed.error) || r.error).trim();
+      const stale = r.status === 404 || fleetIsNotFoundText(bodyErr);
+      return {
+        ok: false,
+        status: r.status || 0,
+        errorKind: stale ? "stale_server" : "error",
+        error: stale ? FLEET_STALE_SERVER_MSG : (bodyErr || ("Request failed (HTTP " + (r.status || 0) + ").")),
+        code: fleetSafeStr((parsed && parsed.code) || r.code),
+        expected_quote_hash: fleetSafeStr(parsed && parsed.expected_quote_hash) || undefined,
+      };
+    }
     let timer = null;
     let timedOut = false;
     try {
@@ -55504,8 +57592,18 @@ body.light .pulse-popover {
   fetchConfig().then(function () {
     fetchSessions();
     state.pollTimer = setInterval(function () {
+      state._pollDiag.ticks += 1;
+      if (typeof document !== "undefined" && document.hidden) {
+        state._pollDirtyWhileHidden = true;
+        state._pollDiag.skippedHidden += 1;
+        return;
+      }
       if (!state.configLoaded) fetchConfig();
-      fetchSessions();
+      const sseLive = Boolean(state.sidebarSseConnected || state.sseConnected);
+      const sessionsIntervalMs = sseLive ? 15000 : 3600;
+      if ((Date.now() - (state._lastSessionsPollAt || 0)) >= sessionsIntervalMs) {
+        fetchSessions();
+      }
       if (state.activeCouncilId) pollActiveCouncil();
       else if (!state.sseConnected) pollActive(false);
       if (state.view === "threads" && !state.activeCouncilId && state.activeMeta && state.activeMeta.status === "running") {
@@ -55513,13 +57611,12 @@ body.light .pulse-popover {
       }
       state.usagePollTick = (state.usagePollTick + 1) % 10;
       if (state.usagePollTick === 0) {
-        fetchConfig();
         fetchProjects();
+        fetchGlobalApprovals();
         fetchCouncils();
         if (state.view === "usage") fetchUsage();
         if (state.view === "tasks") fetchTasks();
-        if (state.view === "projects") fetchProjects();
-        if (window._fetchCockpitHealth) window._fetchCockpitHealth();
+        if (state.view === "tasks" && window._fetchCockpitHealth) window._fetchCockpitHealth();
         fetchPulseStatus();
         if (window._refreshVisualInbox) window._refreshVisualInbox();
         if (state.view === "tasks" && window._fetchBeadsList) window._fetchBeadsList();

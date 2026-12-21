@@ -104,6 +104,7 @@ SANDBOXED_ATTRS = (
     ("recommender", "_DEFAULT_CACHE_PATH", ".claude/wolfeden-openrouter-cache.json"),
     ("scaling_telemetry", "DEFAULT_TELEMETRY_PATH", ".wolfepack/scaling-telemetry.jsonl"),
     ("visual_inbox", "DEFAULT_INBOX_STATE_PATH", ".wolfepack/visual-inbox-state.json"),
+    ("task_ledger", "DEFAULT_LEDGER_PATH", ".wolfepack/task-ledger.jsonl"),
     ("antigravity_store", "ANTIGRAVITY_BRAIN_DIR", ".gemini/antigravity/brain"),
     ("antigravity_store", "ANTIGRAVITY_CLI_BRAIN_DIR", ".gemini/antigravity-cli/brain"),
 )
@@ -128,6 +129,7 @@ _LIVE_HOME_ENV_VARS = (
     "WOLFEPACK_QUOTA_HISTORY_FILE",
     "WOLFEPACK_SCALING_TELEMETRY_FILE",
     "WOLFEPACK_VISUAL_INBOX_STATE_FILE",
+    "WOLFEPACK_TASK_LEDGER_PATH",
     "WOLFEDEN_DATA_DIR",
     "PACKRUN_RUNS_DIR",
     "WOLFEPACK_RUNS_DIR",

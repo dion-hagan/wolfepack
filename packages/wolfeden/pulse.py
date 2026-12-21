@@ -517,7 +517,15 @@ class PulseController:
         ) or None
         self._cached_drift: int = 0
         self._cached_head_sha: str | None = self._boot_sha
-        self._drift_checked_mono: float = 0.0
+        # Seed the drift clock when the real git environment is in play so HTTP
+        # threads never block on a synchronous git call: get_drift_commits
+        # serves the boot-sha cache and refreshes in the background. With an
+        # injected drift_provider (tests) stay at 0.0 so the cheap provider
+        # path runs synchronously as before.
+        self._drift_checked_mono: float = (
+            time.monotonic() if (self._drift_provider is None and self._boot_sha is not None) else 0.0
+        )
+        self._drift_refresh_inflight: bool = False
 
         cfg = self._read_pulse_config()
         boot_now = self._now_fn()
@@ -547,9 +555,38 @@ class PulseController:
             raw = {}
         return normalize_pulse_config(raw)
 
-    def get_drift_commits(self, *, force_refresh: bool = False) -> tuple[int, str | None]:
-        """Return ``(drift_commits, head_sha)`` using a short TTL cache."""
+    def _spawn_drift_refresh(self) -> None:
+        def _runner() -> None:
+            try:
+                head_sha = detect_git_head(self._repo_dir)
+                if self._boot_sha and head_sha and head_sha == self._boot_sha:
+                    drift = 0
+                else:
+                    drift = count_git_drift(self._repo_dir, self._boot_sha)
+                with self._lock:
+                    self._cached_drift = drift
+                    self._cached_head_sha = head_sha
+                    self._drift_checked_mono = time.monotonic()
+            finally:
+                with self._lock:
+                    self._drift_refresh_inflight = False
+
+        threading.Thread(
+            target=_runner,
+            name="wolfeden-pulse-drift",
+            daemon=True,
+        ).start()
+
+    def get_drift_commits(self, *, force_refresh: bool = False, allow_sync: bool = True) -> tuple[int, str | None]:
+        """Return ``(drift_commits, head_sha)`` using a short TTL cache.
+
+        HTTP threads pass ``allow_sync=False``: they never block on a
+        synchronous git drift computation — the cached value is served and a
+        background refresh is spawned instead.
+        """
         now_mono = time.monotonic()
+        cached: tuple[int, str | None] | None = None
+        start_async = False
         with self._lock:
             if (
                 not force_refresh
@@ -557,6 +594,24 @@ class PulseController:
                 and (now_mono - self._drift_checked_mono) < self._drift_cache_ttl_s
             ):
                 return self._cached_drift, self._cached_head_sha
+            if (
+                not force_refresh
+                and self._drift_provider is None
+                and (self._drift_checked_mono > 0.0 or not allow_sync)
+            ):
+                cached = (self._cached_drift, self._cached_head_sha)
+                if not self._drift_refresh_inflight:
+                    self._drift_refresh_inflight = True
+                    start_async = True
+
+        if cached is not None:
+            if start_async:
+                try:
+                    self._spawn_drift_refresh()
+                except Exception:
+                    with self._lock:
+                        self._drift_refresh_inflight = False
+            return cached
 
         if self._drift_provider is not None:
             try:
@@ -587,10 +642,29 @@ class PulseController:
         except Exception:
             pass
 
-    def _active_runs_snapshot(self) -> dict[str, Any]:
+    def _active_runs_snapshot(self, *, use_cache: bool = True) -> dict[str, Any]:
         try:
-            den_ids = _restart_drain.get_den_lead_thread_ids(self._srv)
-            return _restart_drain.collect_active_runs_snapshot(self._srv, exclude_thread_ids=den_ids)
+            if use_cache:
+                try:
+                    sessions = self._srv._list_sessions(copy=False)
+                except TypeError:
+                    sessions = self._srv._list_sessions()
+            else:
+                try:
+                    sessions = self._srv._list_sessions(use_cache=False)
+                except TypeError:
+                    sessions = self._srv._list_sessions()
+        except Exception:
+            sessions = []
+        sessions = sessions if isinstance(sessions, list) else []
+        try:
+            den_ids = _restart_drain.get_den_lead_thread_ids(self._srv, sessions=sessions)
+            return _restart_drain.collect_active_runs_snapshot(
+                self._srv,
+                exclude_thread_ids=den_ids,
+                use_cache=use_cache,
+                sessions=sessions,
+            )
         except Exception:
             return {"active_count": 0, "active_runs": [], "affected_project_ids": [], "affected_projects": []}
 
@@ -692,8 +766,8 @@ class PulseController:
         """Return full JSON-serializable Pulse status snapshot."""
         dt = now or self._now_fn()
         cfg = self._read_pulse_config()
-        drift, head_sha = self.get_drift_commits(force_refresh=force_refresh_drift)
-        active_count = self._active_runs_snapshot()["active_count"] if include_active_count else 0
+        drift, head_sha = self.get_drift_commits(force_refresh=force_refresh_drift, allow_sync=force_refresh_drift)
+        active_count = self._active_runs_snapshot(use_cache=True)["active_count"] if include_active_count else 0
         with self._lock:
             return self._compute_status_locked(dt, cfg, drift, head_sha, active_count=active_count)
 

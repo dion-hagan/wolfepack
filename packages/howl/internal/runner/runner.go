@@ -694,6 +694,8 @@ type Options struct {
 	Effort            string
 	ReviewTier        string
 	ForceModel        bool
+	AllowDuplicate    bool
+	Force             bool
 	MaxTurns          int
 	MaxTurnsExplicit  bool
 	BasaltWaitTimeout time.Duration
@@ -760,6 +762,9 @@ type Meta struct {
 	// Pup took the routine $0 local-basalt path or deep glm-pro path, and why.
 	ReviewTier        string `json:"review_tier,omitempty"`
 	ReviewRouteReason string `json:"review_route_reason,omitempty"`
+
+	// TaskHash is the normalized prompt hash used by the Pup spawn storm guard (wp-dcu.8).
+	TaskHash string `json:"task_hash,omitempty"`
 }
 
 // Result captures the final outcome of a Pup run.
@@ -1140,6 +1145,9 @@ func Run(opts Options) (Result, error) {
 	}
 	res.RunID = opts.RunID
 
+	rawPromptText := promptText
+	rawLabel := strings.TrimSpace(opts.Label)
+
 	if opts.Label == "" {
 		oneLine := strings.Join(strings.Fields(promptText), " ")
 		if len(oneLine) > 60 {
@@ -1191,6 +1199,28 @@ func Run(opts Options) (Result, error) {
 				}
 			}
 		}
+	}
+
+	pupGuardCfg := config.ReadPupGuardConfig(paths)
+	pupGuardLease, gerr := AcquirePupGuard(PupGuardRequest{
+		RunsDir:              paths.RunsDir,
+		RunID:                opts.RunID,
+		ParentID:             opts.ParentSessionID,
+		Role:                 opts.Role,
+		Label:                rawLabel,
+		Prompt:               rawPromptText,
+		MaxPupsPerBeta:       pupGuardCfg.MaxPupsPerBeta,
+		MaxTotalActiveAgents: pupGuardCfg.MaxTotalActiveAgents,
+		DedupeWindow:         time.Duration(pupGuardCfg.DedupeWindowSeconds) * time.Second,
+		AllowDuplicate:       opts.AllowDuplicate,
+		Force:                opts.Force,
+	})
+	if gerr != nil {
+		res.ExitCode = 2
+		return res, gerr
+	}
+	if pupGuardLease != nil {
+		defer pupGuardLease.Release()
 	}
 
 	capCfg := config.ReadLocalBasaltCapConfig(paths)
@@ -1386,6 +1416,7 @@ func Run(opts Options) (Result, error) {
 		MaintenanceMode:   dec.Maintenance,
 		ReviewerScopeGate: dec.LowSpendActive,
 		SessionID:         strPtrOrNil(opts.ResumeSessionID),
+		TaskHash:          ComputePupTaskHash(rawPromptText),
 	}
 	if spilledOver {
 		meta.SpilloverFrom = spilloverFrom

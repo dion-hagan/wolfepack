@@ -372,8 +372,11 @@ class WolfedenHttpIntegrationTests(unittest.TestCase):
         import urllib.error
         import urllib.request
 
+        import server as _srv
         data = json.dumps(body).encode("utf-8") if body is not None else None
         headers = {"Content-Type": "application/json"} if data is not None else {}
+        if method in ("POST", "PATCH", "PUT", "DELETE"):
+            headers[_srv.HUMAN_SESSION_HEADER] = _srv.get_human_session_token()
         req = urllib.request.Request(base_url + path, data=data, headers=headers, method=method)
         try:
             with urllib.request.urlopen(req, timeout=10) as resp:
@@ -485,7 +488,7 @@ class WolfedenHttpIntegrationTests(unittest.TestCase):
                 self.assertEqual(code, 201)
                 sid = created["schedule"]["id"]
 
-                code, run_res = self._req(base, "POST", f"/api/schedules/{sid}/run", {})
+                code, run_res = self._req(base, "POST", f"/api/schedules/{sid}/run?sync=1", {})
                 self.assertEqual(code, 200)
                 self.assertEqual(run_res["run"]["status"], "skipped_zero_token")
 
