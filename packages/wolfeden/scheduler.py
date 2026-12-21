@@ -108,19 +108,54 @@ def _atomic_write_json(path: pathlib.Path, data: Any) -> None:
     os.replace(tmp, path)
 
 
-def _parse_cron_field(field: str, min_val: int, max_val: int, *, allow_seven_as_zero: bool = False) -> set[int]:
+def _is_ascii_digits(val: str) -> bool:
+    return bool(val) and val.isascii() and val.isdigit()
+
+
+def _format_step_span_error(step: int, min_val: int, max_val: int, field_name: str) -> str:
+    label = field_name or f"field ({min_val}-{max_val})"
+    if field_name == "minute" or (min_val == 0 and max_val == 59):
+        if step == 60:
+            suggestion = "use '0 * * * *' for every hour"
+        elif step > 60 and step % 60 == 0 and (step // 60) <= 23:
+            hrs = step // 60
+            suggestion = f"use the hour field instead (e.g. '0 */{hrs} * * *' for every {hrs} hours)"
+        else:
+            suggestion = "use the hour field instead (e.g. '0 */3 * * *' for every 3 hours)"
+        return f"Invalid cron step '/{step}' in minute field (0-59): step exceeds field span; {suggestion}."
+    if field_name == "hour" or (min_val == 0 and max_val == 23):
+        return (
+            f"Invalid cron step '/{step}' in hour field (0-23): step exceeds field span; "
+            "use the day-of-month or day-of-week field instead (e.g. '0 9 */2 * *')."
+        )
+    return (
+        f"Invalid cron step '/{step}' in {label} field ({min_val}-{max_val}): "
+        f"step must be <= {max_val - min_val}."
+    )
+
+
+def _parse_cron_field(
+    field: str,
+    min_val: int,
+    max_val: int,
+    *,
+    allow_seven_as_zero: bool = False,
+    field_name: str = "",
+) -> set[int]:
     field = (field or "").strip()
     if not field:
         raise ValueError("Empty cron field")
+    field_span = max_val - min_val
     values: set[int] = set()
     for part in field.split(","):
         part = part.strip()
         if not part:
             raise ValueError(f"Empty list item in cron field {field!r}")
+        has_step = "/" in part
         step = 1
-        if "/" in part:
+        if has_step:
             base, step_s = part.split("/", 1)
-            if not step_s.isdigit() or int(step_s) <= 0:
+            if not _is_ascii_digits(step_s) or int(step_s) <= 0:
                 raise ValueError(f"Invalid step {step_s!r} in cron field {field!r}")
             step = int(step_s)
         else:
@@ -130,11 +165,11 @@ def _parse_cron_field(field: str, min_val: int, max_val: int, *, allow_seven_as_
             start, end = min_val, max_val
         elif "-" in base:
             s_a, s_b = base.split("-", 1)
-            if not (s_a.isdigit() and s_b.isdigit()):
+            if not (_is_ascii_digits(s_a) and _is_ascii_digits(s_b)):
                 raise ValueError(f"Invalid range {base!r} in cron field {field!r}")
             start, end = int(s_a), int(s_b)
         else:
-            if not base.isdigit():
+            if not _is_ascii_digits(base):
                 raise ValueError(f"Invalid token {base!r} in cron field {field!r}")
             start = end = int(base)
 
@@ -143,6 +178,22 @@ def _parse_cron_field(field: str, min_val: int, max_val: int, *, allow_seven_as_
         upper_bound = 7 if allow_seven_as_zero else max_val
         if start < min_val or end > upper_bound or start > end:
             raise ValueError(f"Out-of-range value {base!r} for bounds {min_val}-{max_val}")
+
+        if has_step:
+            if step > field_span:
+                raise ValueError(_format_step_span_error(step, min_val, max_val, field_name))
+            if "-" in base and end > start and step > (end - start):
+                label = field_name or f"field ({min_val}-{max_val})"
+                raise ValueError(
+                    f"Invalid cron step '/{step}' for range {base!r} in {label} field: "
+                    f"step exceeds range span ({end - start})."
+                )
+            if base != "*" and "-" not in base and step > 1:
+                label = field_name or f"field ({min_val}-{max_val})"
+                raise ValueError(
+                    f"Invalid cron step '/{step}' on single value {base!r} in {label} field: "
+                    f"use a range (e.g. '{base}-{max_val}/{step}') or '*/{step}'."
+                )
 
         for v in range(start, end + 1, step):
             if allow_seven_as_zero and v == 7:
@@ -164,12 +215,28 @@ def parse_cron(expr: str) -> tuple[set[int], set[int], set[int], set[int], set[i
         raise ValueError(
             f"Cron expression must have 5 fields (min hour dom month dow), got {len(parts)}: {expr!r}"
         )
-    minutes = _parse_cron_field(parts[0], 0, 59)
-    hours = _parse_cron_field(parts[1], 0, 23)
-    doms = _parse_cron_field(parts[2], 1, 31)
-    months = _parse_cron_field(parts[3], 1, 12)
-    dows = _parse_cron_field(parts[4], 0, 6, allow_seven_as_zero=True)
+    minutes = _parse_cron_field(parts[0], 0, 59, field_name="minute")
+    hours = _parse_cron_field(parts[1], 0, 23, field_name="hour")
+    doms = _parse_cron_field(parts[2], 1, 31, field_name="day-of-month")
+    months = _parse_cron_field(parts[3], 1, 12, field_name="month")
+    dows = _parse_cron_field(parts[4], 0, 6, allow_seven_as_zero=True, field_name="day-of-week")
     return minutes, hours, doms, months, dows
+
+
+def _validate_cwd(cwd: Any) -> str:
+    raw = str(cwd or "").strip()
+    if not raw:
+        return ""
+    try:
+        target = pathlib.Path(raw).expanduser()
+        exists = target.is_dir()
+    except OSError:
+        exists = False
+    if not exists:
+        raise ValueError(
+            f"Working directory (cwd) does not exist or is not a directory: {raw!r}"
+        )
+    return str(target)
 
 
 def cron_matches(expr: str, dt: datetime.datetime) -> bool:
@@ -276,7 +343,14 @@ def _build_run_reason(
 
 def _run_shell_cmd(cmd: str, cwd: str, timeout_sec: int = 30) -> dict[str, Any]:
     started = time.monotonic()
-    work_dir = cwd if (cwd and pathlib.Path(cwd).is_dir()) else None
+    work_dir: str | None = None
+    if cwd:
+        try:
+            expanded = pathlib.Path(cwd).expanduser()
+            if expanded.is_dir():
+                work_dir = str(expanded)
+        except OSError:
+            work_dir = None
     try:
         run_kw: dict[str, Any] = {
             "cwd": work_dir,
@@ -333,6 +407,7 @@ class CronScheduler:
         action_runner: Callable[[dict[str, Any], str], dict[str, Any]] | None = None,
         janitor_runner: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
         task_recovery_runner: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+        session_resolver: Callable[[str], str] | None = None,
         on_event: Callable[[str, dict[str, Any]], None] | None = None,
         is_draining: Callable[[], bool] | None = None,
         tick_seconds: float = 15.0,
@@ -343,6 +418,7 @@ class CronScheduler:
         self.action_runner = action_runner
         self.janitor_runner = janitor_runner
         self.task_recovery_runner = task_recovery_runner
+        self.session_resolver = session_resolver
         self.on_event = on_event
         self.is_draining = is_draining
         self.tick_seconds = max(1.0, float(tick_seconds))
@@ -428,7 +504,20 @@ class CronScheduler:
                     return self._enrich(it)
         raise LookupError(f"Schedule {sid} not found")
 
-    def create_schedule(self, payload: dict[str, Any]) -> dict[str, Any]:
+    def _resolve_target_session_id(self, raw_target: Any) -> str:
+        target_sid = str(raw_target or "").strip()
+        if not target_sid:
+            raise ValueError("target_session_id is required for reply_thread schedules.")
+        if self.session_resolver is not None:
+            resolved = str(self.session_resolver(target_sid) or "").strip()
+            if not resolved:
+                raise ValueError(
+                    f"Target session {target_sid!r} could not be resolved to a valid WolfeDen thread."
+                )
+            return resolved
+        return target_sid
+
+    def create_schedule(self, payload: dict[str, Any], *, validate_cwd: bool = True) -> dict[str, Any]:
         name = str(payload.get("name") or "").strip()
         if not name:
             raise ValueError("Schedule name is required.")
@@ -450,6 +539,14 @@ class CronScheduler:
         if action_type == "command" and not action_cmd:
             raise ValueError("action_cmd is required for command schedules.")
 
+        cwd_val = str(payload.get("cwd") or "").strip()
+        if validate_cwd:
+            cwd_val = _validate_cwd(cwd_val)
+
+        target_sid = str(payload.get("target_session_id") or "").strip()
+        if action_type == "reply_thread":
+            target_sid = self._resolve_target_session_id(target_sid)
+
         now = _utc_now_iso()
         rec: dict[str, Any] = {
             "id": f"sched-{uuid.uuid4().hex[:10]}",
@@ -457,14 +554,14 @@ class CronScheduler:
             "cron": CRON_ALIASES.get(cron_expr.lower(), cron_expr),
             "enabled": bool(payload.get("enabled", True)),
             "builtin": bool(payload.get("builtin", False)),
-            "cwd": str(payload.get("cwd") or "").strip(),
+            "cwd": cwd_val,
             "check_cmd": str(payload.get("check_cmd") or "").strip(),
             "trigger_on": trigger_on,
             "action_type": action_type,
             "model": str(payload.get("model") or "deepseek").strip(),
             "prompt": prompt,
             "action_cmd": action_cmd,
-            "target_session_id": str(payload.get("target_session_id") or "").strip(),
+            "target_session_id": target_sid,
             "timeout_sec": max(5, min(int(payload.get("timeout_sec") or 60), 600)),
             "created_at": now,
             "updated_at": now,
@@ -531,8 +628,72 @@ class CronScheduler:
             self._save_all(items)
             return self._enrich(rec)
 
-    def update_schedule(self, schedule_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    def update_schedule(
+        self,
+        schedule_id: str,
+        payload: dict[str, Any],
+        *,
+        validate_cwd: bool = True,
+    ) -> dict[str, Any]:
         sid = _safe_id(schedule_id)
+        # Validate payload fields and resolve target_session_id OUTSIDE self._lock
+        # so slow session/filesystem lookups never block the scheduler tick loop.
+        pre_name: str | None = None
+        if "name" in payload:
+            n = str(payload["name"] or "").strip()
+            if not n:
+                raise ValueError("Schedule name cannot be empty.")
+            pre_name = n[:120]
+        pre_cron: str | None = None
+        if "cron" in payload:
+            c = str(payload["cron"] or "").strip()
+            parse_cron(c)
+            pre_cron = CRON_ALIASES.get(c.lower(), c)
+        pre_cwd: str | None = None
+        if "cwd" in payload:
+            cwd_val = str(payload["cwd"] or "").strip()
+            if validate_cwd:
+                cwd_val = _validate_cwd(cwd_val)
+            pre_cwd = cwd_val
+        pre_trigger_on: str | None = None
+        if "trigger_on" in payload:
+            t = str(payload["trigger_on"] or "").strip().lower()
+            if t not in ALLOWED_TRIGGER_ON:
+                raise ValueError(f"trigger_on must be one of {ALLOWED_TRIGGER_ON}")
+            pre_trigger_on = t
+        pre_action_type: str | None = None
+        if "action_type" in payload:
+            a = str(payload["action_type"] or "").strip().lower()
+            if a not in ALLOWED_ACTION_TYPES:
+                raise ValueError(f"action_type must be one of {ALLOWED_ACTION_TYPES}")
+            pre_action_type = a
+
+        # Snapshot current action_type/target_session_id under lock, then resolve outside lock.
+        with self._lock:
+            snap = None
+            for it in self._load_all():
+                if it.get("id") == sid:
+                    snap = dict(it)
+                    break
+            if snap is None:
+                raise LookupError(f"Schedule {sid} not found")
+
+        eff_action_type = (
+            pre_action_type
+            if pre_action_type is not None
+            else str(snap.get("action_type") or "run_pup").strip().lower()
+        )
+        resolved_target_sid: str | None = None
+        if eff_action_type == "reply_thread" and (
+            "target_session_id" in payload or "action_type" in payload
+        ):
+            raw_target = (
+                payload["target_session_id"]
+                if "target_session_id" in payload
+                else snap.get("target_session_id")
+            )
+            resolved_target_sid = self._resolve_target_session_id(raw_target)
+
         with self._lock:
             items = self._load_all()
             target = None
@@ -543,43 +704,37 @@ class CronScheduler:
             if target is None:
                 raise LookupError(f"Schedule {sid} not found")
 
-            if "name" in payload:
-                n = str(payload["name"] or "").strip()
-                if not n:
-                    raise ValueError("Schedule name cannot be empty.")
-                target["name"] = n[:120]
-            if "cron" in payload:
-                c = str(payload["cron"] or "").strip()
-                parse_cron(c)
-                target["cron"] = CRON_ALIASES.get(c.lower(), c)
+            updated = dict(target)
+            if pre_name is not None:
+                updated["name"] = pre_name
+            if pre_cron is not None:
+                updated["cron"] = pre_cron
             if "enabled" in payload:
-                target["enabled"] = bool(payload["enabled"])
-            if "cwd" in payload:
-                target["cwd"] = str(payload["cwd"] or "").strip()
+                updated["enabled"] = bool(payload["enabled"])
+            if pre_cwd is not None:
+                updated["cwd"] = pre_cwd
             if "check_cmd" in payload:
-                target["check_cmd"] = str(payload["check_cmd"] or "").strip()
-            if "trigger_on" in payload:
-                t = str(payload["trigger_on"] or "").strip().lower()
-                if t not in ALLOWED_TRIGGER_ON:
-                    raise ValueError(f"trigger_on must be one of {ALLOWED_TRIGGER_ON}")
-                target["trigger_on"] = t
-            if "action_type" in payload:
-                a = str(payload["action_type"] or "").strip().lower()
-                if a not in ALLOWED_ACTION_TYPES:
-                    raise ValueError(f"action_type must be one of {ALLOWED_ACTION_TYPES}")
-                target["action_type"] = a
+                updated["check_cmd"] = str(payload["check_cmd"] or "").strip()
+            if pre_trigger_on is not None:
+                updated["trigger_on"] = pre_trigger_on
+            if pre_action_type is not None:
+                updated["action_type"] = pre_action_type
             if "model" in payload:
-                target["model"] = str(payload["model"] or "deepseek").strip()
+                updated["model"] = str(payload["model"] or "deepseek").strip()
             if "prompt" in payload:
-                target["prompt"] = str(payload["prompt"] or "").strip()
+                updated["prompt"] = str(payload["prompt"] or "").strip()
             if "action_cmd" in payload:
-                target["action_cmd"] = str(payload["action_cmd"] or "").strip()
-            if "target_session_id" in payload:
-                target["target_session_id"] = str(payload["target_session_id"] or "").strip()
+                updated["action_cmd"] = str(payload["action_cmd"] or "").strip()
+            if resolved_target_sid is not None:
+                updated["target_session_id"] = resolved_target_sid
+            elif "target_session_id" in payload:
+                updated["target_session_id"] = str(payload["target_session_id"] or "").strip()
             if "timeout_sec" in payload:
-                target["timeout_sec"] = max(5, min(int(payload["timeout_sec"] or 60), 600))
+                updated["timeout_sec"] = max(5, min(int(payload["timeout_sec"] or 60), 600))
 
-            target["updated_at"] = _utc_now_iso()
+            updated["updated_at"] = _utc_now_iso()
+            target.clear()
+            target.update(updated)
             self._save_all(items)
             return self._enrich(target)
 

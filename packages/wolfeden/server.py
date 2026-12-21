@@ -2988,6 +2988,267 @@ def _start_recall_indexer_thread():
     return t
 
 
+class _RotatedTargetUnavailableError(LookupError):
+    """Raised when a schedule's target session rotated to an unavailable/dead shift."""
+
+    def __init__(self, message, original_session_id=""):
+        super().__init__(message)
+        self.original_session_id = original_session_id
+
+
+def _load_canonical_session_tuple(candidate_id):
+    """Return ``(source, key, meta)`` for a canonical session ID, or ``None`` if missing/invalid."""
+    cand = str(candidate_id or "").strip()
+    if not cand:
+        return None
+    try:
+        source, key = _decode_session_id(cand)
+        meta, _items, _total = _session_items(source, key, 0)
+        return source, key, meta
+    except (ValueError, LookupError):
+        return None
+
+
+def _follow_live_shift_leaf_tuple(source, key, meta):
+    """Follow ``rotated_to`` to the terminal live leaf and guard read-only targets."""
+    if source == "antigravity":
+        raise ValueError(
+            "Target session is a read-only Antigravity IDE transcript; "
+            "choose a resumable harness or Claude thread."
+        )
+    canonical_tid = str(meta.get("id") or ("%s:%s" % (source, key))).strip()
+    leaf = _resolve_live_shift_leaf_for_session(canonical_tid, initial_meta=meta)
+    if leaf.get("hops", 0) > 0 or _get_session_rotated_to(source, key, meta):
+        resolved_tid = str(leaf.get("target_id") or "").strip()
+        if not leaf.get("is_live") or not resolved_tid or resolved_tid == canonical_tid:
+            raise _RotatedTargetUnavailableError(
+                "rotated shift target is unavailable",
+                original_session_id=canonical_tid,
+            )
+        leaf_loaded = _load_canonical_session_tuple(resolved_tid)
+        if leaf_loaded is None:
+            raise _RotatedTargetUnavailableError(
+                "rotated shift target is unavailable",
+                original_session_id=canonical_tid,
+            )
+        source, key, meta = leaf_loaded
+        if source == "antigravity":
+            raise ValueError(
+                "Target session rotated to a read-only Antigravity IDE transcript; "
+                "choose a resumable harness or Claude thread."
+            )
+        if _get_session_rotated_to(source, key, meta):
+            raise _RotatedTargetUnavailableError(
+                "rotated shift target is not live",
+                original_session_id=canonical_tid,
+            )
+    return source, key, meta, canonical_tid
+
+
+def _resolve_schedule_target_session(raw_target):
+    """Resolve a canonical thread ID, alias, bare run ID, or bare provider UUID.
+
+    Returns ``(source, key, meta, initial_canonical_tid)`` where ``meta["id"]`` is
+    the live terminal canonical thread ID (following any ``rotated_to`` chain).
+    Raises ``_RotatedTargetUnavailableError`` if the target rotated to a dead shift,
+    or ``ValueError`` if ``raw_target`` is empty, malformed, read-only, ambiguous,
+    or cannot be matched.
+    """
+    raw = str(raw_target or "").strip()
+    if not raw:
+        raise ValueError("target_session_id is required for reply_thread schedules.")
+    if ".." in raw or any(ord(ch) < 32 for ch in raw):
+        raise ValueError("Invalid target_session_id.")
+
+    # 1. Direct canonical ID or known alias (e.g. harness:..., claude:..., antigravity:...).
+    aliased = _canonical_id_for_alias(raw)
+    if aliased != raw:
+        loaded = _load_canonical_session_tuple(aliased)
+        if loaded is not None:
+            return _follow_live_shift_leaf_tuple(*loaded)
+    loaded = _load_canonical_session_tuple(raw)
+    if loaded is not None:
+        return _follow_live_shift_leaf_tuple(*loaded)
+
+    # 2. Bare inner provider UUID / bare harness run_id (or unindexed claude:/antigravity: alias).
+    needles = [raw]
+    if ":" in raw:
+        pref, rest = raw.split(":", 1)
+        rest = rest.strip()
+        if pref in ("claude", "antigravity", "harness") and rest and rest not in needles:
+            needles.append(rest)
+
+    # 2a. Direct harness run_id lookup on disk (unambiguous by primary key).
+    for needle in needles:
+        if _ID_RE.match(needle) and ".." not in needle:
+            try:
+                mp, _ = _find_harness_files(needle)
+                if pathlib.Path(mp).is_file():
+                    direct = _load_canonical_session_tuple("harness:%s" % needle)
+                    if direct is not None:
+                        return _follow_live_shift_leaf_tuple(*direct)
+            except OSError:
+                pass
+
+    # 2b. Gather ALL matching sessions across the authoritative uncached listing
+    # (trying cached first only when unambiguous? No: always check full candidate set
+    # via _list_sessions(use_cache=False) on miss or multiple matches so cache state
+    # can never flip which run wins).
+    needle_set = set(needles)
+    prefixed_set = set()
+    for n in needles:
+        prefixed_set.add(n)
+        prefixed_set.add("claude:%s" % n)
+        prefixed_set.add("antigravity:%s" % n)
+        prefixed_set.add("harness:%s" % n)
+
+    def _session_matches(sess):
+        if not isinstance(sess, dict):
+            return False
+        for field in ("id", "run_id", "session_id", "agy_conversation_id"):
+            val = str(sess.get(field) or "").strip()
+            if val and (val in needle_set or val in prefixed_set):
+                return True
+        for ps in (sess.get("prior_session_ids") or ()):
+            if isinstance(ps, str) and ps.strip() in needle_set:
+                return True
+        for aid in (sess.get("alias_ids") or ()):
+            if isinstance(aid, str) and aid.strip() in prefixed_set:
+                return True
+        return False
+
+    candidate_ids = []
+    seen_cands = set()
+
+    # Check alias map entries first as additional candidates.
+    for needle in needles:
+        for pref_alias in (needle, "claude:%s" % needle, "antigravity:%s" % needle):
+            mapped = _canonical_id_for_alias(pref_alias)
+            if mapped != pref_alias and mapped not in seen_cands:
+                seen_cands.add(mapped)
+                candidate_ids.append(mapped)
+
+    uncached_ok = False
+    try:
+        sessions = _list_sessions(use_cache=False, copy=False)
+        uncached_ok = True
+    except Exception:
+        try:
+            sessions = _list_sessions(use_cache=True, copy=False)
+        except Exception:
+            sessions = []
+
+    for s in (sessions or []):
+        if _session_matches(s):
+            sid_s = str(s.get("id") or "").strip()
+            if sid_s and sid_s not in seen_cands:
+                seen_cands.add(sid_s)
+                candidate_ids.append(sid_s)
+
+    # 2c. Only fall back to scanning RUNS_DIR on disk if _list_sessions(use_cache=False)
+    # failed (otherwise _list_sessions already scanned RUNS_DIR in full).
+    if not uncached_ok and not candidate_ids and RUNS_DIR.is_dir():
+        try:
+            for mp in RUNS_DIR.glob("*.meta.json"):
+                try:
+                    m = json.loads(mp.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue
+                if not isinstance(m, dict):
+                    continue
+                hit = False
+                for field in ("run_id", "session_id", "agy_conversation_id"):
+                    if str(m.get(field) or "").strip() in needle_set:
+                        hit = True
+                        break
+                if not hit:
+                    for ps in (m.get("prior_session_ids") or ()):
+                        if isinstance(ps, str) and ps.strip() in needle_set:
+                            hit = True
+                            break
+                if hit:
+                    rid = str(m.get("run_id") or mp.name[: -len(".meta.json")]).strip()
+                    cand = "harness:%s" % rid if rid else ""
+                    if cand and cand not in seen_cands:
+                        seen_cands.add(cand)
+                        candidate_ids.append(cand)
+        except OSError:
+            pass
+
+    if not candidate_ids:
+        raise ValueError(
+            "Target session %r could not be resolved to a valid WolfeDen thread "
+            "(expected a canonical ID like 'harness:...' / 'claude:...' or a known session UUID)."
+            % (raw,)
+        )
+
+    # Resolve every distinct candidate to its terminal live leaf and refuse ambiguity.
+    resolved_by_leaf = {}
+    first_dead_err = None
+    first_readonly_err = None
+    for cid in candidate_ids:
+        tup = _load_canonical_session_tuple(cid)
+        if tup is None:
+            continue
+        try:
+            res = _follow_live_shift_leaf_tuple(*tup)
+        except _RotatedTargetUnavailableError as exc:
+            if first_dead_err is None:
+                first_dead_err = exc
+            continue
+        except ValueError as exc:
+            if first_readonly_err is None:
+                first_readonly_err = exc
+            continue
+        leaf_id = str(res[2].get("id") or ("%s:%s" % (res[0], res[1]))).strip()
+        if leaf_id not in resolved_by_leaf:
+            resolved_by_leaf[leaf_id] = res
+
+    # If a harness session and its underlying raw claude transcript both matched the same
+    # inner provider UUID, prefer the harness wrapper (a single logical thread).
+    if len(resolved_by_leaf) > 1:
+        harness_leaves = {k: v for k, v in resolved_by_leaf.items() if k.startswith("harness:")}
+        non_harness = {k: v for k, v in resolved_by_leaf.items() if not k.startswith("harness:")}
+        if len(harness_leaves) == 1 and non_harness:
+            # Verify the non-harness entries share the same inner session_id as the harness wrapper.
+            h_meta = next(iter(harness_leaves.values()))[2]
+            h_sids = {str(h_meta.get("session_id") or "").strip()} | {
+                str(p).strip() for p in (h_meta.get("prior_session_ids") or ()) if p
+            }
+            if all(str(v[2].get("session_id") or "").strip() in h_sids for v in non_harness.values()):
+                resolved_by_leaf = harness_leaves
+
+    if len(resolved_by_leaf) == 1:
+        return next(iter(resolved_by_leaf.values()))
+    if len(resolved_by_leaf) > 1:
+        sample = ", ".join(sorted(resolved_by_leaf.keys())[:3])
+        raise ValueError(
+            "Target session %r is ambiguous (matches multiple threads: %s); "
+            "specify the full canonical thread ID." % (raw, sample)
+        )
+    if first_dead_err is not None:
+        raise first_dead_err
+    if first_readonly_err is not None:
+        raise first_readonly_err
+    raise ValueError(
+        "Target session %r could not be resolved to a valid WolfeDen thread "
+        "(expected a canonical ID like 'harness:...' / 'claude:...' or a known session UUID)."
+        % (raw,)
+    )
+
+
+def _resolve_schedule_target_session_id(raw_target):
+    """Resolve and validate a schedule's ``target_session_id`` into a live canonical thread ID."""
+    try:
+        source, key, meta, _orig = _resolve_schedule_target_session(raw_target)
+    except _RotatedTargetUnavailableError as exc:
+        raise ValueError(
+            "Target session %r has rotated and its live target thread is unavailable."
+            % (str(raw_target or "").strip(),)
+        ) from exc
+    return str(meta.get("id") or ("%s:%s" % (source, key))).strip()
+
+
 def _run_scheduled_action(sched, check_output):
     """Dispatch a triggered cron schedule action inside WolfeDen."""
     if _restart_drain.is_draining():
@@ -3010,36 +3271,7 @@ def _run_scheduled_action(sched, check_output):
         if not target_sid:
             return {"ok": False, "error": "target_session_id is required for reply_thread"}
         try:
-            source, key = _decode_session_id(target_sid)
-            meta, _items, _total = _session_items(source, key, 0)
-            canonical_tid = str(meta.get("id") or ("%s:%s" % (source, key))).strip()
-            leaf = _resolve_live_shift_leaf_for_session(canonical_tid, initial_meta=meta)
-            if leaf.get("hops", 0) > 0 or _get_session_rotated_to(source, key, meta):
-                resolved_tid = str(leaf.get("target_id") or "").strip()
-                if not leaf.get("is_live") or not resolved_tid or resolved_tid == canonical_tid:
-                    return {
-                        "ok": False,
-                        "error": "rotated shift target is unavailable",
-                        "code": "shift_rotated_dead",
-                        "original_session_id": canonical_tid,
-                    }
-                try:
-                    source, key = _decode_session_id(resolved_tid)
-                    meta, _items, _total = _session_items(source, key, 0)
-                except LookupError:
-                    return {
-                        "ok": False,
-                        "error": "rotated shift target is unavailable",
-                        "code": "shift_rotated_dead",
-                        "original_session_id": canonical_tid,
-                    }
-                if _get_session_rotated_to(source, key, meta):
-                    return {
-                        "ok": False,
-                        "error": "rotated shift target is not live",
-                        "code": "shift_rotated_dead",
-                        "original_session_id": canonical_tid,
-                    }
+            source, key, meta, canonical_tid = _resolve_schedule_target_session(target_sid)
             t_cwd = meta.get("cwd") or cwd
             if source == "harness":
                 mp, _ = _find_harness_files(key)
@@ -3061,7 +3293,16 @@ def _run_scheduled_action(sched, check_output):
             ret = {"ok": True, "session_id": meta["id"], "summary": "Posted scheduled update to thread"}
             if meta["id"] != canonical_tid:
                 ret["resolved_from"] = canonical_tid
+            elif target_sid != meta["id"]:
+                ret["resolved_from"] = target_sid
             return ret
+        except _RotatedTargetUnavailableError as exc:
+            return {
+                "ok": False,
+                "error": str(exc),
+                "code": "shift_rotated_dead",
+                "original_session_id": exc.original_session_id,
+            }
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
@@ -3637,6 +3878,7 @@ def _get_cron_scheduler():
                 action_runner=_run_scheduled_action,
                 janitor_runner=_run_scheduled_janitor,
                 task_recovery_runner=_run_scheduled_task_recovery,
+                session_resolver=_resolve_schedule_target_session_id,
                 on_event=_on_schedule_event,
                 is_draining=_restart_drain.is_draining,
             )
@@ -23526,7 +23768,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     self._json(400, {"error": "invalid JSON body"})
                     return
                 try:
-                    sched_obj = _get_cron_scheduler().update_schedule(parts[2], payload)
+                    sched_obj = _get_cron_scheduler().update_schedule(
+                        parts[2], payload, validate_cwd=not DEMO_MODE
+                    )
                 except ValueError as exc:
                     self._json(400, {"error": str(exc)})
                     return
@@ -24640,7 +24884,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(403, {"error": "Schedules cannot be created in demo mode"})
                 return
             try:
-                sched_obj = _get_cron_scheduler().create_schedule(payload)
+                sched_obj = _get_cron_scheduler().create_schedule(payload, validate_cwd=not DEMO_MODE)
             except ValueError as exc:
                 self._json(400, {"error": str(exc)})
                 return

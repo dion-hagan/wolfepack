@@ -11220,6 +11220,31 @@ body.light .pack-plan-cost { color: #1f4f9e; }
 .janitor-subsection:first-of-type { padding-top: 4px; border-top: none; }
 .janitor-subhead { font-size: 11px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
 .janitor-cron-hint { font-size: 11px; color: var(--claude); font-weight: 500; margin-top: 2px; min-height: 15px; }
+.janitor-cron-hint.is-invalid { color: var(--danger, #f07b6e); font-weight: 600; }
+.sched-thread-picker { position: relative; display: flex; flex-direction: column; gap: 4px; }
+.sched-thread-picker-menu {
+  position: absolute; top: calc(100% + 2px); left: 0; right: 0; z-index: 40;
+  max-height: 220px; overflow-y: auto; display: none; flex-direction: column; gap: 2px;
+  padding: 4px; border-radius: 8px; border: 1px solid var(--border);
+  background: var(--surface); box-shadow: 0 10px 26px rgba(0, 0, 0, .35);
+}
+.sched-thread-picker-menu.open { display: flex; }
+.sched-thread-picker-item {
+  width: 100%; text-align: left; border: 1px solid transparent; border-radius: 6px;
+  background: transparent; color: var(--text); padding: 6px 8px; cursor: pointer;
+  display: flex; flex-direction: column; gap: 2px; font-family: inherit;
+}
+.sched-thread-picker-item:hover,
+.sched-thread-picker-item.active,
+.sched-thread-picker-item:focus-visible {
+  background: var(--surface-2); border-color: var(--claude); outline: none;
+}
+.sched-thread-picker-top { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; font-weight: 600; color: var(--text); }
+.sched-thread-picker-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11px; color: var(--muted); }
+.sched-thread-picker-id { font-family: var(--mono); font-size: 10.5px; color: var(--muted); word-break: break-all; }
+.sched-thread-picker-empty { font-size: 11.5px; color: var(--muted); padding: 6px 8px; }
+.sched-thread-picker-hint { font-size: 11px; color: var(--muted); min-height: 15px; }
+.sched-thread-picker-hint.is-match { color: var(--ok, #6fd396); font-weight: 500; }
 .janitor-btn-primary {
   background: linear-gradient(180deg, #86d7a5, #58b37c);
   color: #0e1a13; border: none; border-radius: 9px; font-weight: 700; cursor: pointer; flex-shrink: 0;
@@ -11255,6 +11280,12 @@ body.light .janitor-btn-caution:hover { background: rgba(217, 130, 15, .18); }
 body.light .janitor-status-stale { color: #b42318; }
 :root[data-theme="light"] .janitor-cron-hint,
 body.light .janitor-cron-hint { color: #9a5210; }
+:root[data-theme="light"] .janitor-cron-hint.is-invalid,
+body.light .janitor-cron-hint.is-invalid { color: #b42318; }
+:root[data-theme="light"] .sched-thread-picker-menu,
+body.light .sched-thread-picker-menu { box-shadow: 0 10px 24px rgba(15, 23, 42, .14); }
+:root[data-theme="light"] .sched-thread-picker-hint.is-match,
+body.light .sched-thread-picker-hint.is-match { color: #166534; }
 :root[data-theme="light"] .sched-janitor-crosslink,
 body.light .sched-janitor-crosslink { background: var(--surface-2); border-color: var(--border); }
 :root[data-theme="light"] #schedulesView .hermes-pill.ok,
@@ -20404,8 +20435,13 @@ body.light .pulse-popover {
             <label class="field" id="schedActionCmdWrap" style="display:none"><span>Action Command</span>
               <input id="schedActionCmd" type="text" placeholder="python scripts/nightly.py">
             </label>
-            <label class="field" id="schedTargetSessionWrap" style="display:none"><span>Target Session ID</span>
-              <input id="schedTargetSession" type="text" placeholder="harness:... or claude:...">
+            <label class="field" id="schedTargetSessionWrap" style="display:none"><span>Target Session ID (search live thread or paste canonical ID / UUID)</span>
+              <div class="sched-thread-picker" id="schedTargetSessionPicker">
+                <input id="schedTargetSession" type="text" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="schedTargetSessionMenu" autocomplete="off" placeholder="Search live thread by name, role, project — or paste harness:... / UUID">
+                <datalist id="schedTargetSessionList"></datalist>
+                <div class="sched-thread-picker-menu" id="schedTargetSessionMenu" role="listbox" aria-label="Live threads"></div>
+              </div>
+              <span class="sched-thread-picker-hint" id="schedTargetSessionHint"></span>
             </label>
             <div style="display:flex;justify-content:flex-end;gap:8px">
               <button class="btn-send" id="saveScheduleBtn" type="button">Save Schedule</button>
@@ -51388,6 +51424,77 @@ body.light .pulse-popover {
       }
     }
 
+    function _validateCronPartBounds(fieldStr, minVal, maxVal, fieldName, allowSeven) {
+      const upper = allowSeven ? 7 : maxVal;
+      const span = maxVal - minVal;
+      const parts = String(fieldStr || "").split(",");
+      for (let i = 0; i < parts.length; i++) {
+        const part = parts[i].trim();
+        if (!part) return "Invalid cron: empty item in " + fieldName + " field";
+        const slashIdx = part.indexOf("/");
+        let base = part;
+        let hasStep = false;
+        let step = 1;
+        if (slashIdx !== -1) {
+          hasStep = true;
+          base = part.slice(0, slashIdx);
+          const stepStr = part.slice(slashIdx + 1);
+          if (!/^\d+$/.test(stepStr) || Number(stepStr) <= 0) {
+            return "Invalid cron: bad step '/" + stepStr + "' in " + fieldName + " field";
+          }
+          step = Number(stepStr);
+        }
+        let start = minVal;
+        let end = maxVal;
+        if (base === "*") {
+          start = minVal;
+          end = maxVal;
+        } else if (base.indexOf("-") !== -1) {
+          const segs = base.split("-");
+          if (segs.length !== 2 || !/^\d+$/.test(segs[0]) || !/^\d+$/.test(segs[1])) {
+            return "Invalid cron: bad range '" + base + "' in " + fieldName + " field";
+          }
+          start = Number(segs[0]);
+          end = Number(segs[1]);
+        } else if (/^\d+$/.test(base)) {
+          start = end = Number(base);
+        } else {
+          return "Invalid cron: bad token '" + base + "' in " + fieldName + " field";
+        }
+        if (allowSeven && start === 7 && end === 7) {
+          start = end = 0;
+        }
+        if (start < minVal || end > upper || start > end) {
+          return "Invalid cron: " + fieldName + " value '" + base + "' out of range (" + minVal + "-" + maxVal + ")";
+        }
+        if (hasStep) {
+          if (step > span) {
+            if (fieldName === "minute") {
+              if (step === 60) {
+                return "Invalid cron: minute step /60 exceeds 0-59 (use 0 * * * * for every hour)";
+              }
+              if (step > 60 && step % 60 === 0 && (step / 60) <= 23) {
+                const hrs = step / 60;
+                return "Invalid cron: minute step /" + step + " exceeds 0-59 (use 0 */" + hrs + " * * * for every " + hrs + " hours)";
+              }
+              return "Invalid cron: minute step /" + step + " exceeds 0-59 (use the hour field, e.g. 0 */3 * * *)";
+            }
+            if (fieldName === "hour") {
+              return "Invalid cron: hour step /" + step + " exceeds 0-23 (use day-of-month or day-of-week instead)";
+            }
+            return "Invalid cron: " + fieldName + " step /" + step + " exceeds " + minVal + "-" + maxVal + " span";
+          }
+          if (base.indexOf("-") !== -1 && end > start && step > (end - start)) {
+            return "Invalid cron: " + fieldName + " step /" + step + " exceeds range '" + base + "'";
+          }
+          if (base !== "*" && base.indexOf("-") === -1 && step > 1) {
+            return "Invalid cron: " + fieldName + " step /" + step + " on single value '" + base + "'";
+          }
+        }
+      }
+      return "";
+    }
+
     function formatCronCadence(raw) {
       if (typeof raw !== "string") return "";
       let expr = raw.trim();
@@ -51404,6 +51511,13 @@ body.light .pulse-popover {
       if (aliases[expr.toLowerCase()]) expr = aliases[expr.toLowerCase()];
       const fields = expr.split(/\s+/);
       if (fields.length !== 5) return "";
+      const boundsErr =
+        _validateCronPartBounds(fields[0], 0, 59, "minute", false)
+        || _validateCronPartBounds(fields[1], 0, 23, "hour", false)
+        || _validateCronPartBounds(fields[2], 1, 31, "day-of-month", false)
+        || _validateCronPartBounds(fields[3], 1, 12, "month", false)
+        || _validateCronPartBounds(fields[4], 0, 6, "day-of-week", true);
+      if (boundsErr) return boundsErr;
       const parseField = function (f) {
         if (f === "*") return null;
         const m = f.match(/^\*\/(\d+)$/);
@@ -51453,6 +51567,17 @@ body.light .pulse-popover {
       return "Custom schedule (" + raw.trim() + ")";
     }
     window._formatCronCadence = formatCronCadence;
+
+    function _applyCronHint(hintEl, rawCron) {
+      if (!hintEl) return "";
+      const txt = formatCronCadence(rawCron);
+      hintEl.textContent = txt;
+      if (hintEl.classList) {
+        if (txt.indexOf("Invalid cron:") === 0) hintEl.classList.add("is-invalid");
+        else hintEl.classList.remove("is-invalid");
+      }
+      return txt;
+    }
 
     function formatScheduleLocalTime(isoStr, opts) {
       const o = opts || {};
@@ -51812,6 +51937,235 @@ body.light .pulse-popover {
       });
     }
 
+    let _schedTargetPickerSessions = [];
+    let _schedTargetActiveIdx = -1;
+
+    function _schedSessionDisplayLabel(s) {
+      if (!s || typeof s !== "object") return "";
+      return String(s.display_title || s.label || s.title || s.id || "").trim();
+    }
+
+    function _schedSessionProjectLabel(s) {
+      if (!s || typeof s !== "object") return "";
+      const direct = String(s.project_name || s.project_slug || s.project || "").trim();
+      if (direct) return direct;
+      const cwd = String(s.cwd || "").trim().replace(/[\\/]+$/, "");
+      if (!cwd) return "";
+      const parts = cwd.split(/[\\/]/);
+      return parts[parts.length - 1] || "";
+    }
+
+    function _filterScheduleTargetSessions(query, sessions) {
+      const list = Array.isArray(sessions) ? sessions : [];
+      const q = String(query || "").trim().toLowerCase();
+      const filtered = list.filter(function (s) {
+        if (!s || typeof s !== "object" || !s.id) return false;
+        if (s.source === "antigravity" || String(s.id).indexOf("antigravity:") === 0) return false;
+        if (s.rotated_to) return false;
+        if (s.archived && !q) return false;
+        if (!q) return true;
+        const fields = [
+          s.id,
+          s.run_id,
+          s.session_id,
+          s.agy_conversation_id,
+          s.display_title,
+          s.label,
+          s.role,
+          s.project_name,
+          s.project_slug,
+          s.cwd,
+        ];
+        if (Array.isArray(s.prior_session_ids)) fields.push.apply(fields, s.prior_session_ids);
+        if (Array.isArray(s.alias_ids)) fields.push.apply(fields, s.alias_ids);
+        return fields.some(function (f) { return f && String(f).toLowerCase().indexOf(q) !== -1; });
+      });
+      filtered.sort(function (a, b) {
+        const aLive = (a.status === "running" || a.status === "idle") && !a.archived ? 0 : 1;
+        const bLive = (b.status === "running" || b.status === "idle") && !b.archived ? 0 : 1;
+        if (aLive !== bLive) return aLive - bLive;
+        const aRole = (a.role === "alpha" || a.role === "den_lead") ? 0 : (a.role === "beta" ? 1 : 2);
+        const bRole = (b.role === "alpha" || b.role === "den_lead") ? 0 : (b.role === "beta" ? 1 : 2);
+        if (aRole !== bRole) return aRole - bRole;
+        return String(b.updated_at || b.started_at || "").localeCompare(String(a.updated_at || a.started_at || ""));
+      });
+      return filtered.slice(0, 30);
+    }
+    window._filterScheduleTargetSessions = _filterScheduleTargetSessions;
+
+    function _updateScheduleTargetHint(val, sessions) {
+      const hintEl = document.getElementById("schedTargetSessionHint");
+      if (!hintEl) return;
+      const raw = String(val || "").trim();
+      if (!raw) {
+        hintEl.textContent = "Select a live thread from the list or paste a canonical ID / session UUID.";
+        if (hintEl.classList) hintEl.classList.remove("is-match");
+        return;
+      }
+      const list = Array.isArray(sessions) ? sessions : [];
+      const exact = list.find(function (s) { return s && s.id === raw; });
+      if (exact) {
+        const lbl = _schedSessionDisplayLabel(exact);
+        const role = exact.role ? " · " + exact.role : "";
+        const proj = _schedSessionProjectLabel(exact);
+        if (exact.rotated_to) {
+          hintEl.textContent = "Rotated shift (" + lbl + ") — will auto-resolve to live leaf on save.";
+          if (hintEl.classList) hintEl.classList.remove("is-match");
+          return;
+        }
+        hintEl.textContent = "Target: " + lbl + role + (proj ? " · " + proj : "");
+        if (hintEl.classList) hintEl.classList.add("is-match");
+        return;
+      }
+      const byUuid = list.find(function (s) {
+        if (!s || !s.id) return false;
+        if (s.session_id === raw || s.agy_conversation_id === raw || s.run_id === raw) return true;
+        if (Array.isArray(s.prior_session_ids) && s.prior_session_ids.indexOf(raw) !== -1) return true;
+        return false;
+      });
+      if (byUuid) {
+        hintEl.textContent = "Matches " + _schedSessionDisplayLabel(byUuid) + " (" + byUuid.id + ") — will auto-resolve on save.";
+        if (hintEl.classList) hintEl.classList.add("is-match");
+        return;
+      }
+      hintEl.textContent = "Manual ID/UUID — will be validated & resolved on save.";
+      if (hintEl.classList) hintEl.classList.remove("is-match");
+    }
+
+    function _renderScheduleTargetPickerMenu(openMenu) {
+      const inputEl = document.getElementById("schedTargetSession");
+      const menuEl = document.getElementById("schedTargetSessionMenu");
+      const listEl = document.getElementById("schedTargetSessionList");
+      const sourceList = (typeof state !== "undefined" && state && Array.isArray(state.sessions) && state.sessions.length)
+        ? state.sessions
+        : _schedTargetPickerSessions;
+      const q = inputEl ? inputEl.value : "";
+      const items = _filterScheduleTargetSessions(q, sourceList);
+      if (listEl) {
+        listEl.innerHTML = items.map(function (s) {
+          const lbl = _schedSessionDisplayLabel(s);
+          const role = s.role ? " [" + s.role + "]" : "";
+          const proj = _schedSessionProjectLabel(s);
+          return '<option value="' + esc(s.id) + '" label="' + esc(lbl + role + (proj ? " · " + proj : "")) + '"></option>';
+        }).join("");
+      }
+      _updateScheduleTargetHint(q, sourceList);
+      if (!menuEl) return items;
+      if (!items.length) {
+        menuEl.innerHTML = '<div class="sched-thread-picker-empty">No matching live threads — paste a canonical ID or session UUID to resolve on save.</div>';
+      } else {
+        menuEl.innerHTML = items.map(function (s, idx) {
+          const lbl = _schedSessionDisplayLabel(s);
+          const role = String(s.role || "").trim();
+          const proj = _schedSessionProjectLabel(s);
+          const status = String(s.status || "").trim();
+          return '<button type="button" id="schedTargetOpt-' + idx + '" class="sched-thread-picker-item' + (idx === _schedTargetActiveIdx ? ' active' : '') + '" role="option" aria-selected="' + (idx === _schedTargetActiveIdx ? 'true' : 'false') + '" data-target-id="' + esc(s.id) + '" data-idx="' + idx + '">'
+            + '<span class="sched-thread-picker-top"><span>' + esc(lbl) + '</span>'
+            + (role ? '<span class="hermes-pill">' + esc(role) + '</span>' : '')
+            + (status === "running" ? '<span class="hermes-pill ok">live</span>' : '')
+            + '</span>'
+            + '<span class="sched-thread-picker-meta">'
+            + (proj ? '<span>' + esc(proj) + '</span>' : '')
+            + '<span class="sched-thread-picker-id">' + esc(s.id) + '</span>'
+            + '</span>'
+            + '</button>';
+        }).join("");
+        menuEl.querySelectorAll("button.sched-thread-picker-item[data-target-id]").forEach(function (btn) {
+          btn.addEventListener("mousedown", function (ev) {
+            if (ev && typeof ev.preventDefault === "function") ev.preventDefault();
+            if (inputEl) {
+              inputEl.value = btn.dataset.targetId || "";
+              if (typeof inputEl.setAttribute === "function") {
+                inputEl.setAttribute("aria-expanded", "false");
+                inputEl.removeAttribute("aria-activedescendant");
+              }
+            }
+            _schedTargetActiveIdx = -1;
+            if (menuEl.classList) menuEl.classList.remove("open");
+            _updateScheduleTargetHint(inputEl ? inputEl.value : "", sourceList);
+          });
+        });
+      }
+      if (openMenu && menuEl.classList) {
+        menuEl.classList.add("open");
+        if (inputEl && typeof inputEl.setAttribute === "function") {
+          inputEl.setAttribute("aria-expanded", "true");
+          if (_schedTargetActiveIdx >= 0) inputEl.setAttribute("aria-activedescendant", "schedTargetOpt-" + _schedTargetActiveIdx);
+          else inputEl.removeAttribute("aria-activedescendant");
+        }
+        if (_schedTargetActiveIdx >= 0 && typeof menuEl.querySelector === "function") {
+          const activeBtn = menuEl.querySelector("#schedTargetOpt-" + _schedTargetActiveIdx);
+          if (activeBtn && typeof activeBtn.scrollIntoView === "function") {
+            try { activeBtn.scrollIntoView({ block: "nearest" }); } catch (_) {}
+          }
+        }
+      }
+      return items;
+    }
+
+    async function populateScheduleTargetPicker(opts) {
+      const o = (opts && typeof opts === "object") ? opts : {};
+      const hasState = typeof state !== "undefined" && state && Array.isArray(state.sessions) && state.sessions.length > 0;
+      if (hasState) {
+        _schedTargetPickerSessions = state.sessions;
+      } else if (o.forceFetch || !_schedTargetPickerSessions.length) {
+        try {
+          const res = await _schedApiFetch("/api/sessions");
+          const data = (res && res.data && typeof res.data === "object") ? res.data : {};
+          if (Array.isArray(data.sessions)) _schedTargetPickerSessions = data.sessions;
+        } catch (_) {}
+      }
+      return _renderScheduleTargetPickerMenu(Boolean(o.openMenu));
+    }
+    window._populateScheduleTargetPicker = populateScheduleTargetPicker;
+
+    (function wireScheduleTargetPicker() {
+      const inputEl = document.getElementById("schedTargetSession");
+      const menuEl = document.getElementById("schedTargetSessionMenu");
+      if (!inputEl || inputEl.dataset.pickerWired) return;
+      inputEl.dataset.pickerWired = "1";
+      inputEl.addEventListener("focus", function () {
+        _schedTargetActiveIdx = -1;
+        populateScheduleTargetPicker({ openMenu: true });
+      });
+      inputEl.addEventListener("input", function () {
+        _schedTargetActiveIdx = -1;
+        _renderScheduleTargetPickerMenu(true);
+      });
+      inputEl.addEventListener("keydown", function (ev) {
+        if (!menuEl || !menuEl.classList || !menuEl.classList.contains("open")) return;
+        const btns = Array.from(menuEl.querySelectorAll("button.sched-thread-picker-item[data-target-id]") || []);
+        if (ev.key === "Escape") {
+          menuEl.classList.remove("open");
+          return;
+        }
+        if (!btns.length) return;
+        if (ev.key === "ArrowDown") {
+          ev.preventDefault();
+          _schedTargetActiveIdx = (_schedTargetActiveIdx + 1) % btns.length;
+          _renderScheduleTargetPickerMenu(true);
+        } else if (ev.key === "ArrowUp") {
+          ev.preventDefault();
+          _schedTargetActiveIdx = (_schedTargetActiveIdx <= 0 ? btns.length - 1 : _schedTargetActiveIdx - 1);
+          _renderScheduleTargetPickerMenu(true);
+        } else if (ev.key === "Enter" && _schedTargetActiveIdx >= 0 && btns[_schedTargetActiveIdx]) {
+          ev.preventDefault();
+          inputEl.value = btns[_schedTargetActiveIdx].dataset.targetId || "";
+          _schedTargetActiveIdx = -1;
+          menuEl.classList.remove("open");
+          const sourceList = (typeof state !== "undefined" && state && Array.isArray(state.sessions) && state.sessions.length)
+            ? state.sessions
+            : _schedTargetPickerSessions;
+          _updateScheduleTargetHint(inputEl.value, sourceList);
+        }
+      });
+      inputEl.addEventListener("blur", function () {
+        setTimeout(function () {
+          if (menuEl && menuEl.classList) menuEl.classList.remove("open");
+        }, 120);
+      });
+    })();
+
     function updateScheduleActionFields() {
       const val = schedActionType ? schedActionType.value : "run_pup";
       const pWrap = document.getElementById("schedPromptWrap");
@@ -51820,6 +52174,7 @@ body.light .pulse-popover {
       if (pWrap) pWrap.style.display = val === "command" ? "none" : "flex";
       if (cWrap) cWrap.style.display = val === "command" ? "flex" : "none";
       if (tWrap) tWrap.style.display = val === "reply_thread" ? "flex" : "none";
+      if (val === "reply_thread") populateScheduleTargetPicker({ openMenu: false });
     }
     if (schedActionType) schedActionType.addEventListener("change", updateScheduleActionFields);
 
@@ -51905,7 +52260,7 @@ body.light .pulse-popover {
               document.getElementById("schedName").value = p.name || "";
               document.getElementById("schedCron").value = p.cron || "*/10 * * * *";
               const schedCronHintEl = document.getElementById("schedCronHint");
-              if (schedCronHintEl) schedCronHintEl.textContent = formatCronCadence(p.cron || "*/10 * * * *");
+              if (schedCronHintEl) _applyCronHint(schedCronHintEl, p.cron || "*/10 * * * *");
               document.getElementById("schedCwd").value = state.defaultCwd || "";
               document.getElementById("schedCheckCmd").value = p.check_cmd || "";
               document.getElementById("schedTriggerOn").value = p.trigger_on || "nonzero";
@@ -51953,12 +52308,13 @@ body.light .pulse-popover {
                 + '</button>'
               : "";
             const cadence = formatCronCadence(typeof s.cron === "string" ? s.cron : "");
+            const cadenceInvalid = cadence.indexOf("Invalid cron:") === 0;
             return '<div class="hermes-card" data-sched-id="' + esc(s.id) + '">'
               + '<div class="hermes-card-head">'
               + '<div class="hermes-card-title">'
               + '<span>' + esc(s.name) + '</span>'
               + '<span class="hermes-pill">' + esc(s.cron) + '</span>'
-              + (cadence ? '<span class="hermes-pill">' + esc(cadence) + '</span>' : '')
+              + (cadence ? '<span class="hermes-pill' + (cadenceInvalid ? ' err' : '') + '">' + esc(cadence) + '</span>' : '')
               + (s.builtin ? '<span class="hermes-pill">Built-in</span>' : '')
               + (s.has_zero_token_check ? '<span class="hermes-pill ok">Zero-Token Watcher</span>' : '')
               + (isRunning ? '<span class="hermes-pill warn sched-running-pill"><span class="async-btn-spinner" aria-hidden="true"></span>Running</span>' : '')
@@ -52107,9 +52463,9 @@ body.light .pulse-popover {
         if (schedCronEl && schedCronHint && !schedCronEl.dataset.cadenceWired) {
           schedCronEl.dataset.cadenceWired = "1";
           schedCronEl.addEventListener("input", function () {
-            schedCronHint.textContent = formatCronCadence(schedCronEl.value);
+            _applyCronHint(schedCronHint, schedCronEl.value);
           });
-          schedCronHint.textContent = formatCronCadence(schedCronEl.value);
+          _applyCronHint(schedCronHint, schedCronEl.value);
         }
       } catch (_) {}
     }
@@ -52374,7 +52730,7 @@ body.light .pulse-popover {
       janitorSetInput(janitorMinIdleInput, cfg.min_idle_hours);
       janitorSetInput(janitorMinBeadDaysInput, cfg.min_closed_bead_days);
       janitorSetInput(janitorMaxItemsInput, cfg.max_items_per_tick);
-      if (janitorCronHint) janitorCronHint.textContent = formatCronCadence(typeof cfg.cron === "string" ? cfg.cron : "");
+      if (janitorCronHint) _applyCronHint(janitorCronHint, typeof cfg.cron === "string" ? cfg.cron : "");
       if (janitorDryRunDefaultChk && document.activeElement !== janitorDryRunDefaultChk) janitorDryRunDefaultChk.checked = dryDefault;
       if (janitorPruneWorktreesChk && document.activeElement !== janitorPruneWorktreesChk) janitorPruneWorktreesChk.checked = !!cfg.prune_merged_worktrees;
       const nextRunRaw = (data.schedule && data.schedule.next_run_at) || data.next_run_at || "paused";
@@ -52411,7 +52767,7 @@ body.light .pulse-popover {
 
     if (janitorCronInput && janitorCronHint) {
       janitorCronInput.addEventListener("input", function () {
-        janitorCronHint.textContent = formatCronCadence(janitorCronInput.value);
+        _applyCronHint(janitorCronHint, janitorCronInput.value);
       });
     }
 
