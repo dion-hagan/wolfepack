@@ -505,16 +505,17 @@ class TestPerformancePagePlaywright(_HermeticE2EServerMixin, unittest.TestCase):
                             "threads",
                         )
 
-                        # Command Palette entry navigates to Performance
+                        # Command Palette entry navigates to Performance (switch payload to quiet
+                        # before clicking so the async /api/sessions refresh doesn't overwrite quiet state)
                         page.click("#openCmdPalette")
                         page.wait_for_selector("#cmdModal.open", timeout=5000)
                         page.fill("#cmdInput", "Performance")
                         page.wait_for_selector("#cmdList .cmd-item", timeout=5000)
+                        sessions_mode["payload"] = quiet_sessions_payload
                         page.click("#cmdList .cmd-item")
                         page.wait_for_selector("#performanceView.open", timeout=10000)
 
                         # Quiet state ("All quiet — 0 agents running") + filter pills + AA contrast
-                        sessions_mode["payload"] = quiet_sessions_payload
                         page.evaluate(
                             """(payload) => {
                               const api = window.WolfeDenActivityTree;
