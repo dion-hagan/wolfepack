@@ -55,6 +55,14 @@ PREVIEW_BASE = "https://preview.ondigitalocean.app"
 FOUNDER_ROUTE = "/founder"
 POST_13_ROUTE = "/blog/owning-your-own-engine-local-ai-cloud-freedom-and-pack-stride"
 POST_14_ROUTE = "/blog/benchmarked-in-an-afternoon-local-model-upgrades-in-wolfeden"
+POST_15_ROUTE = "/blog/measuring-the-whole-machine-a-three-layer-verification-suite"
+# Derive expected catalog counts from docs/wiki so parallel blog posts stay green.
+EXPECTED_POST_COUNT = len(
+    re.findall(r"^###\s+\d+\s+·\s+\[", (WIKI_DIR / "Blog.md").read_text(encoding="utf-8"), re.M)
+)
+EXPECTED_ASSET_COUNT = sum(1 for p in (WIKI_DIR / "assets").iterdir() if p.is_file())
+assert EXPECTED_POST_COUNT >= 15
+assert EXPECTED_ASSET_COUNT >= 42
 # The ONLY external <a href> permitted anywhere on the compiled site, and only on /founder.
 FORBES_FOUNDER_ARTICLE_URL = (
     "https://www.forbes.com/councils/forbestechcouncil/2026/12/10/"
@@ -194,10 +202,10 @@ def default_built_dist(tmp_path_factory: pytest.TempPathFactory) -> pathlib.Path
         out_dir=out_dir,
     )
     assert result.base_url == DEFAULT_CANONICAL_BASE
-    assert len(result.posts) == 14
+    assert len(result.posts) == EXPECTED_POST_COUNT
     assert len(result.docs) == 9
     assert len(result.concepts) == 16
-    assert len(result.assets) == 39
+    assert len(result.assets) == EXPECTED_ASSET_COUNT
     return out_dir
 
 
@@ -213,10 +221,10 @@ def test_all_pages_assets_seo_links_and_zero_404s(
     try:
         manifest = json.loads((default_built_dist / "manifest.json").read_text(encoding="utf-8"))
         assert manifest["base_url"] == DEFAULT_CANONICAL_BASE
-        assert manifest["counts"]["posts"] == 14
+        assert manifest["counts"]["posts"] == EXPECTED_POST_COUNT
         assert manifest["counts"]["docs"] == 9
         assert manifest["counts"]["concepts"] == 16
-        assert manifest["counts"]["assets"] == 39
+        assert manifest["counts"]["assets"] == EXPECTED_ASSET_COUNT
         assert manifest["routes"]["founder"] == FOUNDER_ROUTE
         assert manifest["routes"]["concepts"] == "/docs/concepts"
 
@@ -226,7 +234,7 @@ def test_all_pages_assets_seo_links_and_zero_404s(
         health = json.loads(body.decode("utf-8"))
         assert health["ok"] is True
         assert health["base_url"] == DEFAULT_CANONICAL_BASE
-        assert health["posts"] == 14
+        assert health["posts"] == EXPECTED_POST_COUNT
         assert health["docs"] == 9
 
         # /robots.txt
@@ -258,11 +266,12 @@ def test_all_pages_assets_seo_links_and_zero_404s(
             f"{DEFAULT_CANONICAL_BASE}/" if r == "/" else f"{DEFAULT_CANONICAL_BASE}{r}"
             for r in expected_routes
         ]
-        assert len(locs) == 44
+        assert len(locs) == 5 + EXPECTED_POST_COUNT + 9 + 16
         assert set(locs) == set(expected_locs)
         assert f"{DEFAULT_CANONICAL_BASE}{FOUNDER_ROUTE}" in locs
         assert f"{DEFAULT_CANONICAL_BASE}/docs/concepts" in locs
         assert f"{DEFAULT_CANONICAL_BASE}{POST_14_ROUTE}" in locs
+        assert f"{DEFAULT_CANONICAL_BASE}{POST_15_ROUTE}" in locs
 
         # /blog/feed.xml (RSS 2.0)
         st, hdrs, body = _http_get(f"{base}/blog/feed.xml")
@@ -272,7 +281,7 @@ def test_all_pages_assets_seo_links_and_zero_404s(
         assert not FORBIDDEN_GITHUB_RE.search(feed_xml)
         feed_root = ET.fromstring(feed_xml)
         items = feed_root.findall("./channel/item")
-        assert len(items) == 14
+        assert len(items) == EXPECTED_POST_COUNT
         feed_links = {item.findtext("link") for item in items}
         expected_post_links = {
             f"{DEFAULT_CANONICAL_BASE}{p['route']}" for p in manifest["posts"]
@@ -284,8 +293,8 @@ def test_all_pages_assets_seo_links_and_zero_404s(
         assert st == 200
         assert "application/json" in hdrs.get("content-type", "")
         search_idx = json.loads(body.decode("utf-8"))
-        assert search_idx["count"] == 41
-        assert sum(1 for e in search_idx["entries"] if e["type"] == "blog") == 14
+        assert search_idx["count"] == EXPECTED_POST_COUNT + 9 + 16 + 2
+        assert sum(1 for e in search_idx["entries"] if e["type"] == "blog") == EXPECTED_POST_COUNT
         assert sum(1 for e in search_idx["entries"] if e["type"] == "doc") == 9
         assert sum(1 for e in search_idx["entries"] if e["type"] == "concept") == 16
         assert sum(1 for e in search_idx["entries"] if e["type"] == "page") == 2
@@ -295,8 +304,8 @@ def test_all_pages_assets_seo_links_and_zero_404s(
         assert not FORBIDDEN_GITHUB_RE.search(body.decode("utf-8"))
         assert not _FORBIDDEN_PRIVATE_RE.search(body.decode("utf-8"))
 
-        # ALL 39 bundled assets return HTTP 200
-        assert len(manifest["assets"]) == 39
+        # ALL bundled assets return HTTP 200
+        assert len(manifest["assets"]) == EXPECTED_ASSET_COUNT
         for asset_url in manifest["assets"]:
             st, _, _ = _http_get(f"{base}{asset_url}", method="HEAD")
             assert st == 200, f"Asset 404/error: {asset_url} -> {st}"
@@ -753,7 +762,7 @@ def test_playwright_blog_docs_e2e_full_matrix(
                         page.goto(f"{base}/blog", wait_until="networkidle")
                         page.click("[data-theme-toggle]")
                         assert page.locator("html").get_attribute("data-theme") == "dark"
-                        assert page.locator(".story-card").count() == 14
+                        assert page.locator(".story-card").count() == EXPECTED_POST_COUNT
                         _assert_no_broken_images_or_overflow(page, "desktop-blog-index")
 
                         # Instant search across blog & docs
@@ -771,17 +780,17 @@ def test_playwright_blog_docs_e2e_full_matrix(
                         assert story_06["route"] in result_hrefs
                         assert POST_14_ROUTE in result_hrefs
 
-                        # Clear search restores the full 14-story catalog
+                        # Clear search restores the full story catalog
                         page.click("[data-search-clear]")
                         assert page.locator("[data-search-results]").is_hidden()
-                        assert page.locator(".story-card:visible").count() == 14
+                        assert page.locator(".story-card:visible").count() == EXPECTED_POST_COUNT
 
                         # Series filter pill filters cleanly
                         page.locator("[data-filter-pill]").nth(1).click()
                         visible_after_filter = page.locator(".story-card:visible").count()
-                        assert 1 <= visible_after_filter < 14
+                        assert 1 <= visible_after_filter < EXPECTED_POST_COUNT
                         page.locator('[data-filter-pill="all"]').click()
-                        assert page.locator(".story-card:visible").count() == 14
+                        assert page.locator(".story-card:visible").count() == EXPECTED_POST_COUNT
 
                         # /founder surfaces in instant search with its Page · Founder badge
                         page.locator("[data-site-search]").fill("Spinnaker")

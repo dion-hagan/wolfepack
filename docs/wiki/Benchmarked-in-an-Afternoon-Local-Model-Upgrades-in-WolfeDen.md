@@ -95,4 +95,4 @@ Our verdict is simple: **keep `Qwen4-35B-A3B` as the default `$0` workhorse on `
 
 ---
 
-[← Previous: Owning Your Own Engine](Owning-Your-Own-Engine-Local-AI-Cloud-Freedom-and-Pack-Stride) · [Engineering Blog Index](Blog)
+[← Previous: Owning Your Own Engine](Owning-Your-Own-Engine-Local-AI-Cloud-Freedom-and-Pack-Stride) · [Engineering Blog Index](Blog) · [Next: Measuring the Whole Machine →](Measuring-the-Whole-Machine-A-Three-Layer-Verification-Suite)
