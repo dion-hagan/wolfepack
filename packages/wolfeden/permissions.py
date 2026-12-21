@@ -2213,24 +2213,29 @@ def _parse_git_subcommand(tokens: list[str]) -> tuple[str, list[str], list[str]]
     return sub, toks[idx + 1:], global_dirs
 
 
-#: Ops / cloud / SaaS CLIs whose every invocation is Tier 3 (human-only), never Tier 1.
+#: Ops / cloud / secrets / GitOps / PaaS CLIs whose every invocation is Tier 3 (human-only).
 _OPS_CLOUD_TIER3_EXES = frozenset({
     "kubectl", "terraform", "aws", "gcloud", "az", "flyctl", "fly", "heroku", "railway",
     "pulumi", "helm", "eksctl", "stripe", "vercel", "wrangler", "supabase",
+    "vault", "sops", "age", "doppler", "bw", "lpass",
+    "glab", "lab", "netlify", "render", "scaleway", "oci", "ibmcloud", "linode", "linode-cli",
+    "ansible", "ansible-playbook", "cdk", "sam", "serverless", "sls",
+    "flux", "argocd", "nomad", "consul", "rancher", "istioctl", "linkerd",
+    "k3s", "minikube", "kind", "vagrant", "sentry-cli", "datadog", "twilio", "caprover",
 })
 
-#: ``gh`` subcommand verb pairs that are always destructive and therefore always Tier 3.
-_GH_DESTRUCTIVE_SUBCOMMANDS = {
-    ("repo", "delete"), ("repo", "edit"), ("repo", "archive"), ("repo", "rename"), ("repo", "transfer"),
-    ("secret", "set"), ("secret", "delete"), ("secret", "remove"),
-    ("variable", "set"), ("variable", "delete"), ("variable", "remove"),
-    ("release", "create"), ("release", "delete"), ("release", "edit"), ("release", "upload"),
-    ("workflow", "run"), ("workflow", "disable"), ("workflow", "enable"),
-    ("pr", "close"), ("pr", "ready"), ("pr", "reopen"),
-    ("issue", "delete"), ("issue", "close"), ("issue", "create"), ("issue", "edit"),
-    ("ssh-key", "add"), ("ssh-key", "delete"),
-    ("gpg-key", "add"), ("gpg-key", "delete"),
-}
+#: Strict read-only ``gh`` subcommands exempt from default-deny Tier 3 (everything else is Tier 3
+#: except the opt-in ``app-ops`` safe ``gh pr merge --match-head-commit <sha>`` exemption).
+_GH_READONLY_SUBCOMMANDS = frozenset({
+    ("pr", "view"), ("pr", "list"), ("pr", "checks"), ("pr", "diff"), ("pr", "status"),
+    ("issue", "view"), ("issue", "list"), ("issue", "status"),
+    ("repo", "view"), ("repo", "list"),
+    ("run", "view"), ("run", "list"), ("run", "watch"),
+    ("workflow", "view"), ("workflow", "list"),
+    ("release", "view"), ("release", "list"),
+    ("label", "list"),
+})
+_GH_READONLY_TOPLEVEL = frozenset({"status", "version", "--version", "--help", "-h"})
 
 #: ``gh api`` flags that turn a read into a mutation.
 _GH_API_WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
@@ -2242,10 +2247,10 @@ _GIT_WRITE_SUBCOMMANDS = frozenset({
     "reset", "clean", "apply", "am", "mv", "rm", "stash",
 })
 
-#: WolfeDen's local ops port (and its URL env vars) in any shell segment.
+#: WolfeDen's local ops port (any host/loopback spelling) and URL env vars in any shell segment.
 _WOLFEDEN_4100_RE = re.compile(
-    r"(?:(?:127\.0\.0\.1|localhost|\[::1\]|::1|0\.0\.0\.0|host\.docker\.internal):4100\b"
-    r"|:4100(?:/|\b|$)|\$WOLFEDEN_URL\b|\$\{WOLFEDEN_URL\}|%WOLFEDEN_URL%)",
+    r"(?::\s*4100(?:/|\b|$)|\bport\s*[:=]\s*4100\b"
+    r"|\$\{?WOLFEDEN_[A-Z0-9_]*URL\}?|%WOLFEDEN_[A-Z0-9_]*URL%)",
     re.IGNORECASE,
 )
 _WOLFEDEN_HTTP_GENERIC_RE = re.compile(
@@ -2836,13 +2841,34 @@ def _eval_segment_shell_reasons(
     if exe_stem in ("admin", "admin.py"):
         reasons.append("ops/admin CLI 'admin.py' requires human approval")
     elif exe_stem in _PYTHON_EXES:
-        for tok in eff_tokens[1:]:
-            if str(tok).startswith("-"):
+        admin_hit = False
+        idx_py = 1
+        while idx_py < len(eff_tokens):
+            tok = str(eff_tokens[idx_py])
+            if tok == "-m" and idx_py + 1 < len(eff_tokens):
+                mod_name = str(eff_tokens[idx_py + 1]).strip().lower()
+                if mod_name == "admin" or mod_name.endswith(".admin"):
+                    admin_hit = True
+                    break
+                idx_py += 2
                 continue
-            base = pathlib.PurePath(str(tok).replace("\\", "/")).name.lower()
+            if tok == "-c" and idx_py + 1 < len(eff_tokens):
+                code_str = str(eff_tokens[idx_py + 1])
+                if re.search(r"\badmin(?:\.py)?\b", code_str, re.IGNORECASE):
+                    admin_hit = True
+                    break
+                idx_py += 2
+                continue
+            if tok.startswith("-"):
+                idx_py += 1
+                continue
+            base = pathlib.PurePath(tok.replace("\\", "/")).name.lower()
             if base == "admin.py":
-                reasons.append("ops/admin CLI 'admin.py' requires human approval")
+                admin_hit = True
                 break
+            idx_py += 1
+        if admin_hit:
+            reasons.append("ops/admin CLI 'admin.py' requires human approval")
 
     # doctl: every invocation is Tier 3 except read-only ``doctl apps get|list-deployments|logs``
     # under the app-ops preset.
@@ -2856,15 +2882,18 @@ def _eval_segment_shell_reasons(
         if not doctl_read_ok:
             reasons.append("ops/cloud CLI 'doctl' requires human approval")
 
-    # gh: safe ``pr merge --match-head-commit <sha>`` stays delegatable under app-ops; every
-    # other gh mutation (including destructive subcommands and mutating ``gh api``) is Tier 3.
+    # gh: default-deny Tier 3 for every invocation except the explicit read-only allow-list
+    # (plus read-only ``gh api`` and the opt-in ``app-ops`` safe ``gh pr merge`` exemption).
     if exe_stem == "gh" and len(eff_tokens) >= 3 and eff_tokens[1].lower() == "pr" and eff_tokens[2].lower() == "merge":
         lows = [str(t).strip().lower() for t in eff_tokens]
         if any(
-            low in ("--admin", "--auto") or low.startswith("--admin=") or low.startswith("--auto=")
+            low in ("--admin", "--auto", "--delete-branch", "-d")
+            or low.startswith("--admin=")
+            or low.startswith("--auto=")
+            or low.startswith("--delete-branch=")
             for low in lows
         ):
-            reasons.append("gh pr merge --admin/--auto requires human approval")
+            reasons.append("gh pr merge --admin/--auto/--delete-branch requires human approval")
         elif _project_has_preset(project, "app-ops") and _is_safe_gh_pr_merge_segment(eff_tokens):
             pass  # allow-listed safe merge under app-ops
         elif not _is_safe_gh_pr_merge_segment(eff_tokens):
@@ -2873,10 +2902,15 @@ def _eval_segment_shell_reasons(
             reasons.append("gh pr merge requires human approval (cloud or production mutation)")
     elif exe_stem == "gh":
         lows = [str(t).strip().lower() for t in eff_tokens]
-        gh_destructive = len(lows) >= 3 and (lows[1], lows[2]) in _GH_DESTRUCTIVE_SUBCOMMANDS
-        gh_api_write = _is_gh_api_write_segment(eff_tokens)
-        if gh_destructive or gh_api_write:
-            reasons.append("destructive gh command requires human approval")
+        top = lows[1] if len(lows) >= 2 else ""
+        sub_gh = lows[2] if len(lows) >= 3 else ""
+        gh_readonly_ok = (
+            (top in _GH_READONLY_TOPLEVEL)
+            or ((top, sub_gh) in _GH_READONLY_SUBCOMMANDS)
+            or (top == "api" and not _is_gh_api_write_segment(eff_tokens))
+        )
+        if not gh_readonly_ok:
+            reasons.append("destructive or mutating gh command requires human approval")
 
     # git guardrails: push to main/force/hard-reset/clean, stash, and -C writes outside the fence.
     if exe_stem == "git":

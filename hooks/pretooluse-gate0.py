@@ -337,6 +337,9 @@ _RE_KNOWN_SECRET_PREFIX = re.compile(
 _RE_SECRET_KV = re.compile(
     r"""(?i)\b([A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|APIKEY|AUTH_KEY|PRIVATE_KEY))\s*=\s*['"]?([^\s'",;&|]+)['"]?"""
 )
+_RE_CLI_PASSWORD_FLAG = re.compile(
+    r"""(?i)(--(?:password|passwd|token|api-key|secret))(\s+|=\s*)(['"]?)([^\s'",;&|]+)\3"""
+)
 _RE_URL_CREDENTIALS = re.compile(r"https?://[^/\s:@]+:[^/\s@]+@")
 
 
@@ -347,6 +350,7 @@ def _redact_secret_string(text: str) -> str:
     s = _RE_SENSITIVE_HEADER.sub(r"\1: " + _REDACTED, s)
     s = _RE_KNOWN_SECRET_PREFIX.sub(_REDACTED, s)
     s = _RE_SECRET_KV.sub(r"\1=" + _REDACTED, s)
+    s = _RE_CLI_PASSWORD_FLAG.sub(r"\1\2" + _REDACTED, s)
     s = _RE_URL_CREDENTIALS.sub("https://" + _REDACTED + "@", s)
     if len(s) > _REDACT_MAX_STRING_LEN:
         s = s[:_REDACT_MAX_STRING_LEN] + "...[truncated]"
