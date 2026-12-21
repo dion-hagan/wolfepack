@@ -1393,6 +1393,7 @@ def _deliver_bridge_message_to_thread(
     is_bridge_reply=False,
     sender=None,
     sender_meta=None,
+    decision_meta=None,
 ):
     """Deliver one bridge envelope into a live thread. Returns ``(ok, error_text)``.
 
@@ -1468,6 +1469,7 @@ def _deliver_bridge_message_to_thread(
                     existing_conversation_id=meta.get("agy_conversation_id"),
                     sender=eff_sender,
                     sender_meta=eff_sender_meta,
+                    decision_meta=decision_meta,
                 )
                 return True, ""
             if route.get("transport") == "claude_cli" and not _WARM_POOL.is_warm("harness:%s" % key):
@@ -1493,6 +1495,7 @@ def _deliver_bridge_message_to_thread(
                         auto_close_after_turn=(not warm_on),
                         sender=eff_sender,
                         sender_meta=eff_sender_meta,
+                        decision_meta=decision_meta,
                     )
                     return True, ""
                 except RuntimeError as exc:
@@ -1539,6 +1542,7 @@ def _deliver_bridge_message_to_thread(
                     permission_mode=claude_mode,
                     sender=eff_sender,
                     sender_meta=eff_sender_meta,
+                    decision_meta=decision_meta,
                 )
                 return True, ""
             except RuntimeError as exc:
@@ -10958,11 +10962,38 @@ def _run_auto_decide_sweep_once(*, now=None, ledger_path=None, deliver_fn=None):
                 api_action_skipped=has_api_action,
                 api_action_path=api_action_path,
             )
+            auto_note_match = re.search(r"\[(Auto-selected after [^\]]+)\]\s*$", reply_text)
+            auto_note = auto_note_match.group(1).strip() if auto_note_match else ""
+            auto_dm = _sanitize_decision_meta({
+                "card_title": fresh.get("title") or "",
+                "card_id": fresh.get("card_key") or "",
+                "category": rec_meta.get("category") or "decision",
+                "multi_select": False,
+                "options": [
+                    {
+                        "id": rec_meta.get("recommended_option_id") or "",
+                        "label": rec_meta.get("recommended_label")
+                        or rec_meta.get("recommended_reply_text")
+                        or "",
+                        "style": "primary",
+                        "recommended": True,
+                        "reply_text": rec_meta.get("recommended_reply_text") or "",
+                    }
+                ],
+                "auto_selected": True,
+                "auto_note": auto_note,
+                "api_action_skipped": has_api_action,
+                "tier3_api_action_skipped": tier3_skipped,
+                "raw_reply_text": reply_text,
+            })
             claimed = _task_ledger.claim_auto_decide(fresh["id"], path=ledger_path)
             if claimed is None:
                 continue
             try:
-                delivered = deliver_fn(live_tid, reply_text, sender="auto_decide")
+                try:
+                    delivered = deliver_fn(live_tid, reply_text, sender="auto_decide", decision_meta=auto_dm)
+                except TypeError:
+                    delivered = deliver_fn(live_tid, reply_text, sender="auto_decide")
             except Exception:
                 delivered = (False, "delivery raised")
             ok = bool(delivered[0]) if isinstance(delivered, tuple) and delivered else bool(delivered)
@@ -16066,6 +16097,74 @@ def _sanitize_sender_meta(meta):
     return out
 
 
+_ALLOWED_DECISION_CATEGORIES = frozenset(("decision", "confirm", "config", "cleanup", "policy", "choice"))
+_ALLOWED_DECISION_OPTION_STYLES = frozenset(("primary", "secondary", "danger", "ghost"))
+
+
+def _sanitize_decision_meta(meta):
+    """Return a bounded, sanitized copy of action-card decision metadata, or None."""
+    if not isinstance(meta, dict):
+        return None
+    card_title = str(meta.get("card_title") or meta.get("title") or "").strip()[:240]
+    card_id = str(meta.get("card_id") or "").strip()[:120]
+    raw_cat = str(meta.get("category") or "").strip().lower()
+    category = raw_cat if raw_cat in _ALLOWED_DECISION_CATEGORIES else "decision"
+    multi_select = bool(meta.get("multi_select"))
+
+    options = []
+    raw_opts = meta.get("options")
+    if isinstance(raw_opts, list):
+        for o in raw_opts:
+            if not isinstance(o, dict):
+                continue
+            label = str(o.get("label") or "").strip()[:240]
+            reply_text = str(o.get("reply_text") or "").strip()[:600]
+            if not label and not reply_text:
+                continue
+            raw_style = str(o.get("style") or "").strip().lower()
+            opt = {
+                "id": str(o.get("id") or "").strip()[:80],
+                "label": label,
+                "style": raw_style if raw_style in _ALLOWED_DECISION_OPTION_STYLES else "secondary",
+                "recommended": bool(o.get("recommended")),
+            }
+            if reply_text:
+                opt["reply_text"] = reply_text
+            options.append(opt)
+            if len(options) >= 24:
+                break
+
+    note = str(meta.get("note") or "").strip()[:2000]
+    auto_selected = bool(meta.get("auto_selected"))
+    auto_note = str(meta.get("auto_note") or "").strip()[:240]
+    api_action_skipped = bool(meta.get("api_action_skipped"))
+    tier3_api_action_skipped = bool(meta.get("tier3_api_action_skipped"))
+    raw_reply_text = str(meta.get("raw_reply_text") or "").strip()[:4000]
+
+    if not card_title and not options and not raw_reply_text:
+        return None
+
+    out = {
+        "card_title": card_title,
+        "card_id": card_id,
+        "category": category,
+        "multi_select": multi_select,
+        "options": options,
+        "auto_selected": auto_selected,
+    }
+    if note:
+        out["note"] = note
+    if auto_note:
+        out["auto_note"] = auto_note
+    if api_action_skipped:
+        out["api_action_skipped"] = True
+    if tier3_api_action_skipped:
+        out["tier3_api_action_skipped"] = True
+    if raw_reply_text:
+        out["raw_reply_text"] = raw_reply_text
+    return out
+
+
 def _lookup_alpha_profile(handle_or_name):
     """Return the matching Alpha registry entry (or None) without raising."""
     cand = str(handle_or_name or "").strip().lstrip("@")
@@ -16727,14 +16826,18 @@ def _normalize_harness_event(obj):
         sender_raw = _coerce_text(obj.get("sender")).strip()
         raw_text = _coerce_text(obj.get("text"))
         stored_meta = _sanitize_sender_meta(obj.get("sender_meta"))
+        clean_dm = _sanitize_decision_meta(obj.get("decision_meta"))
         det_sender, det_text, is_inter, parsed_info = _detect_inter_agent_sender_detailed(raw_text) if raw_text else (None, raw_text, False, None)
         parsed_meta = (parsed_info or {}).get("sender_meta")
         raw_env = (parsed_info or {}).get("raw_envelope")
         parsed_refs = (parsed_info or {}).get("refs") or ((stored_meta or {}).get("refs") if stored_meta else None) or []
 
         if sender_raw == "user" and not is_inter and not stored_meta:
-            items.append({"kind": "user", "sender": "You", "sender_type": "user",
-                          "explicit_human": True, "text": raw_text, "timestamp": ts})
+            item = {"kind": "user", "sender": "You", "sender_type": "user",
+                    "explicit_human": True, "text": raw_text, "timestamp": ts}
+            if clean_dm:
+                item["decision_meta"] = clean_dm
+            items.append(item)
         elif sender_raw == "beta_callback":
             eff_meta = _merge_sender_meta(stored_meta, parsed_meta) or _sanitize_sender_meta({"name": "Beta Callback", "kind": "beta_callback"})
             eff_meta["kind"] = "beta_callback"
@@ -16751,6 +16854,8 @@ def _normalize_harness_event(obj):
                 item["raw_envelope"] = raw_env
             if parsed_refs:
                 item["refs"] = list(parsed_refs)
+            if clean_dm:
+                item["decision_meta"] = clean_dm
             items.append(item)
         elif sender_raw == "user" and (is_inter or stored_meta):
             eff_meta = _merge_sender_meta(stored_meta, parsed_meta)
@@ -16778,6 +16883,8 @@ def _normalize_harness_event(obj):
                 item["raw_envelope"] = raw_env
             if parsed_refs:
                 item["refs"] = list(parsed_refs)
+            if clean_dm:
+                item["decision_meta"] = clean_dm
             items.append(item)
         else:
             is_generic = sender_raw.lower() in ("", "orchestrator", "alpha")
@@ -16795,6 +16902,8 @@ def _normalize_harness_event(obj):
                 or (parsed_info or {}).get("sender_type")
                 or base_kind
             )
+            if sender_raw.lower() == "auto_decide":
+                eff_type = "auto_decide"
             item = {
                 "kind": "user",
                 "sender": label,
@@ -16809,6 +16918,8 @@ def _normalize_harness_event(obj):
                 item["raw_envelope"] = raw_env
             if parsed_refs:
                 item["refs"] = list(parsed_refs)
+            if clean_dm:
+                item["decision_meta"] = clean_dm
             items.append(item)
     elif kind == "harness_stderr":
         items.append({"kind": "stderr", "text": _coerce_text(obj.get("text")), "timestamp": ts})
@@ -17961,6 +18072,7 @@ def _spawn_agy_run_thread(
     fallback_prompt_text=None,
     sender="user",
     sender_meta=None,
+    decision_meta=None,
 ):
     """Run a native Antigravity (`agy -p --output-format stream-json`) turn and write WolfeDen events.jsonl."""
     agy_bin = _providers._find_agy_bin()
@@ -17988,6 +18100,9 @@ def _spawn_agy_run_thread(
     clean_sm = _sanitize_sender_meta(sender_meta)
     if clean_sm:
         ev_payload["sender_meta"] = clean_sm
+    clean_dm = _sanitize_decision_meta(decision_meta)
+    if clean_dm:
+        ev_payload["decision_meta"] = clean_dm
     with events_path.open("a", encoding="utf-8", newline="\n") as handle:
         handle.write(json.dumps(ev_payload, ensure_ascii=False) + "\n")
 
@@ -18509,6 +18624,7 @@ def _spawn_provider_run_thread(
     new_session=False,
     sender="user",
     sender_meta=None,
+    decision_meta=None,
 ):
     """Run an Antigravity, Codex, or Claude turn asynchronously via providers adapter and log to harness JSONL."""
     meta_path = RUNS_DIR / ("%s.meta.json" % run_id)
@@ -18524,6 +18640,9 @@ def _spawn_provider_run_thread(
     clean_sm = _sanitize_sender_meta(sender_meta)
     if clean_sm:
         ev_payload["sender_meta"] = clean_sm
+    clean_dm = _sanitize_decision_meta(decision_meta)
+    if clean_dm:
+        ev_payload["decision_meta"] = clean_dm
     with events_path.open("a", encoding="utf-8", newline="\n") as handle:
         handle.write(json.dumps(ev_payload, ensure_ascii=False) + "\n")
 
@@ -19922,7 +20041,7 @@ class _WarmWorker:
                         pass
             self._cleanup_settings_override()
 
-    def send_turn(self, prompt_text, display_text=None, clear_pending_compaction=False, sender="user", sender_meta=None):
+    def send_turn(self, prompt_text, display_text=None, clear_pending_compaction=False, sender="user", sender_meta=None, decision_meta=None):
         with self._lock:
             if not self.is_alive():
                 raise OSError("warm worker process exited")
@@ -19942,6 +20061,9 @@ class _WarmWorker:
                 clean_sm = _sanitize_sender_meta(sender_meta)
                 if clean_sm:
                     ev_payload["sender_meta"] = clean_sm
+                clean_dm = _sanitize_decision_meta(decision_meta)
+                if clean_dm:
+                    ev_payload["decision_meta"] = clean_dm
                 self._append_harness_line(json.dumps(ev_payload, ensure_ascii=False))
                 meta_upd = {
                     "status": "running",
@@ -20061,7 +20183,7 @@ class _WarmSessionPool:
                      model="", effort="", permission_mode="acceptEdits",
                      run_id="", label="", new_session=False, display_text=None,
                      auto_close_after_turn=False, clear_pending_compaction=False, sender="user",
-                     sender_meta=None, basalt_slot_lease=None):
+                     sender_meta=None, basalt_slot_lease=None, decision_meta=None):
         self._ensure_reaper()
         eff_add_dirs = tuple(_permissions.get_effective_additional_dirs(cwd=cwd))
         eff_fp = _permissions.get_permissions_fingerprint(cwd=cwd)
@@ -20124,6 +20246,9 @@ class _WarmSessionPool:
                 clean_sm = _sanitize_sender_meta(sender_meta)
                 if clean_sm:
                     send_kw["sender_meta"] = clean_sm
+                clean_dm = _sanitize_decision_meta(decision_meta)
+                if clean_dm:
+                    send_kw["decision_meta"] = clean_dm
                 worker.send_turn(prompt_text, **send_kw)
             except Exception:
                 with self._lock:
@@ -30393,6 +30518,16 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
 
         warm_on = bool(cfg.get("warm_sessions_enabled", DEFAULT_WARM_SESSIONS_ENABLED))
         reply_sender, reply_sender_meta = _resolve_reply_sender_from_caller(caller, payload)
+        reply_decision_meta = (
+            _sanitize_decision_meta(payload.get("decision_meta"))
+            if caller.get("kind") != "agent"
+            else None
+        )
+        if reply_decision_meta:
+            reply_decision_meta["auto_selected"] = False
+            reply_decision_meta.pop("auto_note", None)
+            reply_decision_meta.pop("api_action_skipped", None)
+            reply_decision_meta.pop("tier3_api_action_skipped", None)
         try:
             _task_ledger.reconcile_card_decision(
                 message,
@@ -30874,6 +31009,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                             meta_updates=agy_meta_updates,
                             sender=reply_sender,
                             sender_meta=reply_sender_meta,
+                            decision_meta=reply_decision_meta,
                         )
                     except OSError as exc:
                         return 500, {"error": "could not start agy CLI: %s" % exc}
@@ -30942,6 +31078,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                             clear_pending_compaction=bool(pending_brief),
                             sender=reply_sender,
                             sender_meta=reply_sender_meta,
+                            decision_meta=reply_decision_meta,
                         )
                         mp_wm, _ = _find_harness_files(run_id)
                         if mp_wm.is_file():
@@ -31066,6 +31203,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         permission_mode=claude_mode,
                         sender=reply_sender,
                         sender_meta=reply_sender_meta,
+                        decision_meta=reply_decision_meta,
                     )
                     _register_idle_if_needed(meta["id"], 0)
                     _launch_mentions(meta, cwd)

@@ -1071,8 +1071,15 @@ clearActionCardStates();
   assert.strictEqual(replyCalls[0].url, "/api/sessions/thread%20alpha/reply", "the thread id is URL-encoded");
   assert.strictEqual(replyCalls[0].opts.method, "POST", "the reply is a POST");
   assert.strictEqual(replyCalls[0].opts.headers["Content-Type"], "application/json", "JSON content type");
-  assert.deepStrictEqual(JSON.parse(replyCalls[0].opts.body),
-    { message: "Decision (Prune now?): Yes" }, "the posted message");
+  const postedBody = JSON.parse(replyCalls[0].opts.body);
+  assert.strictEqual(postedBody.message, "Decision (Prune now?): Yes", "the posted message");
+  assert.ok(postedBody.decision_meta && typeof postedBody.decision_meta === "object", "decision_meta is included");
+  assert.strictEqual(postedBody.decision_meta.card_title, "Prune now?", "decision_meta.card_title");
+  assert.strictEqual(postedBody.decision_meta.multi_select, false, "decision_meta.multi_select");
+  assert.strictEqual(postedBody.decision_meta.auto_selected, false, "decision_meta.auto_selected");
+  assert.ok(Array.isArray(postedBody.decision_meta.options) && postedBody.decision_meta.options.length === 1,
+    "decision_meta.options has one entry");
+  assert.strictEqual(postedBody.decision_meta.options[0].label, "Yes", "decision_meta.options[0].label");
 
   // The DOM mirrors the decision: classes, banner, status, pill, disabled
   // controls; the twin re-render syncs to the same decided state.
