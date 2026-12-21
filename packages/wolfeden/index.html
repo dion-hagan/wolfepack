@@ -22053,10 +22053,10 @@ body.light {
                   <th class="pack-sortable-th" data-pack-sort="total_cost_usd" title="Sort by cost">Cost<span class="pack-sort-arrow"></span></th>
                   <th class="pack-sortable-th" data-pack-sort="total_tokens" title="Sort by tokens">Tokens<span class="pack-sort-arrow"></span></th>
                   <th class="pack-sortable-th" data-pack-sort="cache_hit_pct" title="Sort by cache hit rate">Cache Hit %<span class="pack-sort-arrow"></span></th>
-                  <th class="pack-sortable-th" data-pack-sort="avg_output_tok_s" title="Sort by output speed">tok/s<button type="button" class="help-tip-btn" data-help-tip="usage.tok_s" aria-label="Help: Output Speed (tok/s)" aria-expanded="false">?</button><span class="pack-sort-arrow"></span></th>
+                  <th class="pack-sortable-th" data-pack-sort="avg_output_tok_s" title="Sort by output speed">tok/s<button type="button" class="help-tip-btn" data-help-tip="usage.tok_s" title="" aria-label="Help: Output Speed (tok/s)" aria-expanded="false">?</button><span class="pack-sort-arrow"></span></th>
                   <th class="pack-sortable-th" data-pack-sort="avg_bead_clear_s" title="Sort by average bead clear time">Avg Bead Speed<span class="pack-sort-arrow"></span></th>
-                  <th class="pack-sortable-th" data-pack-sort="pass_rate_pct" title="Sort by pass rate">Pass Rate<button type="button" class="help-tip-btn" data-help-tip="usage.pass_rate" aria-label="Help: Pass Rate" aria-expanded="false">?</button><span class="pack-sort-arrow"></span></th>
-                  <th class="pack-sortable-th" data-pack-sort="block_rate_pct" title="Sort by block rate">Block Rate<button type="button" class="help-tip-btn" data-help-tip="usage.block_rate" aria-label="Help: Block Rate" aria-expanded="false">?</button><span class="pack-sort-arrow"></span></th>
+                  <th class="pack-sortable-th" data-pack-sort="pass_rate_pct" title="Sort by pass rate">Pass Rate<button type="button" class="help-tip-btn" data-help-tip="usage.pass_rate" title="" aria-label="Help: Pass Rate" aria-expanded="false">?</button><span class="pack-sort-arrow"></span></th>
+                  <th class="pack-sortable-th" data-pack-sort="block_rate_pct" title="Sort by block rate">Block Rate<button type="button" class="help-tip-btn" data-help-tip="usage.block_rate" title="" aria-label="Help: Block Rate" aria-expanded="false">?</button><span class="pack-sort-arrow"></span></th>
                 </tr>
               </thead>
               <tbody id="packAnalyticsBody"></tbody>
@@ -22940,15 +22940,18 @@ body.light {
               </label>
             </div>
             <div class="pulse-settings-grid">
-              <label class="pulse-settings-field mono" for="pulseIntervalInput">Interval (min): <button type="button" class="help-tip-btn" data-help-tip="settings.pulse_interval" aria-label="Help: Pulse Interval (min)" aria-expanded="false">?</button>
+              <div class="pulse-settings-field mono">
+                <span class="help-label-row"><label for="pulseIntervalInput">Interval (min):</label><button type="button" class="help-tip-btn" data-help-tip="settings.pulse_interval" aria-label="Help: Pulse Interval (min)" aria-expanded="false">?</button></span>
                 <input id="pulseIntervalInput" class="pulse-settings-input" type="number" min="10" max="60" step="5" value="30">
-              </label>
-              <label class="pulse-settings-field mono" for="pulseWindDownInput">Wind-down (min): <button type="button" class="help-tip-btn" data-help-tip="settings.pulse_wind_down" aria-label="Help: Pulse Wind-Down (min)" aria-expanded="false">?</button>
+              </div>
+              <div class="pulse-settings-field mono">
+                <span class="help-label-row"><label for="pulseWindDownInput">Wind-down (min):</label><button type="button" class="help-tip-btn" data-help-tip="settings.pulse_wind_down" aria-label="Help: Pulse Wind-Down (min)" aria-expanded="false">?</button></span>
                 <input id="pulseWindDownInput" class="pulse-settings-input" type="number" min="1" max="15" step="1" value="5">
-              </label>
-              <label class="pulse-settings-field mono" for="pulseGraceInput">Soft grace (sec): <button type="button" class="help-tip-btn" data-help-tip="settings.pulse_soft_grace" aria-label="Help: Pulse Soft Grace (sec)" aria-expanded="false">?</button>
+              </div>
+              <div class="pulse-settings-field mono">
+                <span class="help-label-row"><label for="pulseGraceInput">Soft grace (sec):</label><button type="button" class="help-tip-btn" data-help-tip="settings.pulse_soft_grace" aria-label="Help: Pulse Soft Grace (sec)" aria-expanded="false">?</button></span>
                 <input id="pulseGraceInput" class="pulse-settings-input" type="number" min="30" max="600" step="30" value="180">
-              </label>
+              </div>
             </div>
             <div style="font-size:11.5px;color:var(--muted);padding-left:22px">Aligns release windows to the clock (e.g. :00/:30), warns agents during wind-down, drains gracefully at lock, and auto-resumes Lead Alphas on boot.</div>
           </div>
@@ -49236,6 +49239,7 @@ body.light {
 
   if (el.packAnalyticsTableWrap) {
     el.packAnalyticsTableWrap.addEventListener("click", function (ev) {
+      if (ev.target && typeof ev.target.closest === "function" && ev.target.closest(".help-tip-btn")) return;
       const th = ev.target.closest(".pack-sortable-th");
       if (!th || !th.dataset.packSort) return;
       const key = th.dataset.packSort;
@@ -67906,7 +67910,8 @@ body.light {
     pinned: false,
     triggerEl: null,
     key: "",
-    hideTimer: null
+    hideTimer: null,
+    suppressFocusEl: null
   };
   const _HELP_TIP_SELECTOR = ".help-tip-btn[data-help-tip], .help-tip-btn[data-help-body]";
 
@@ -68021,6 +68026,8 @@ body.light {
     _clearHelpHideTimer();
     const pop = _getHelpPopoverEl();
     const prevTrigger = _helpTipState.triggerEl;
+    const activeEl = (typeof document !== "undefined") ? document.activeElement : null;
+    const focusWasInsidePop = Boolean(pop && activeEl && pop.contains(activeEl));
     if (pop) {
       pop.classList.remove("is-open");
       pop.setAttribute("aria-hidden", "true");
@@ -68030,8 +68037,10 @@ body.light {
     _helpTipState.pinned = false;
     _helpTipState.triggerEl = null;
     _helpTipState.key = "";
-    if (opts && opts.restoreFocus && prevTrigger && prevTrigger.isConnected && typeof prevTrigger.focus === "function") {
+    if (opts && opts.restoreFocus && focusWasInsidePop && prevTrigger && prevTrigger.isConnected && typeof prevTrigger.focus === "function") {
+      _helpTipState.suppressFocusEl = prevTrigger;
       try { prevTrigger.focus(); } catch (_) {}
+      finally { _helpTipState.suppressFocusEl = null; }
     }
   }
 
@@ -68068,7 +68077,7 @@ body.light {
 
     document.addEventListener("focusin", function (ev) {
       const btn = _matchHelpTrigger(ev.target);
-      if (!btn) return;
+      if (!btn || _helpTipState.suppressFocusEl === btn) return;
       _clearHelpHideTimer();
       openHelpPopover(btn, { pin: _helpTipState.pinned && _helpTipState.triggerEl === btn });
     });
@@ -68089,17 +68098,19 @@ body.light {
       if (!btn) return;
       ev.preventDefault();
       ev.stopPropagation();
+      ev.stopImmediatePropagation();
       if (_helpTipState.open && _helpTipState.pinned && _helpTipState.triggerEl === btn) {
         closeHelpPopover();
       } else {
         openHelpPopover(btn, { pin: true });
       }
-    });
+    }, true);
 
     document.addEventListener("keydown", function (ev) {
       if (ev.key === "Escape" && _helpTipState.open) {
         ev.preventDefault();
         ev.stopPropagation();
+        ev.stopImmediatePropagation();
         closeHelpPopover({ restoreFocus: true });
       }
     }, true);
