@@ -717,7 +717,7 @@ class Gate0LaunchIsolationTests(unittest.TestCase):
             )
             self.assertEqual(ok_res["hookSpecificOutput"]["permissionDecision"], "allow")
 
-            # File-writing / external-diff flags on read-only git subcommands must be denied.
+            # File-writing, ref-mutating, or external-program flags on read-only git subcommands must be denied.
             for sneaky_git in (
                 "git diff --output=/tmp/evil.patch",
                 "git log --output=/tmp/evil.log",
@@ -725,6 +725,13 @@ class Gate0LaunchIsolationTests(unittest.TestCase):
                 "git log -o /tmp/evil.log",
                 "git diff --ext-diff",
                 "git show --textconv HEAD:README.md",
+                "git symbolic-ref HEAD refs/heads/other",
+                "git symbolic-ref -d refs/heads/x",
+                "git grep -O sh pattern",
+                "git grep -Osh pattern",
+                "git grep --open-files-in-pager pattern",
+                "git grep --open-files-in-pager=sh pattern",
+                "git grep --textconv pattern",
             ):
                 res = _HOOK.evaluate_hook_payload(
                     {"tool_name": "Bash", "tool_input": {"command": sneaky_git}, "cwd": str(root)},

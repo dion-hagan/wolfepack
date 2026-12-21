@@ -316,7 +316,7 @@ _CLOUD_MUTATION_PATTERNS = (
 _GIT_READONLY_SUBCOMMANDS = frozenset(
     {
         "status", "diff", "log", "show", "rev-parse", "rev-list",
-        "ls-files", "grep", "describe", "check-ignore", "symbolic-ref",
+        "ls-files", "grep", "describe", "check-ignore",
     }
 )
 _GIT_READONLY_BRANCH_FLAGS = frozenset(
@@ -2775,11 +2775,15 @@ def _preset_match_git_readonly(parsed_segments, *, project=None, cwd=None) -> bo
             ):
                 return False
             # Reject file-writing or external-program flags on read-only git subcommands
-            # (e.g. `git diff --output=...`, `git log -o ...`, `git show --ext-diff`).
+            # (e.g. `git diff --output=...`, `git log -o ...`, `git show --ext-diff`,
+            # `git grep -O ...`, `git grep --open-files-in-pager=...`).
             if (
-                low_arg in ("--output", "-o", "--ext-diff", "--textconv")
+                low_arg in ("--output", "-o", "--ext-diff", "--textconv", "--open-files-in-pager")
+                or arg_str == "-O"
                 or low_arg.startswith("--output=")
+                or low_arg.startswith("--open-files-in-pager=")
                 or (arg_str.startswith("-o") and len(arg_str) > 2)
+                or (arg_str.startswith("-O") and len(arg_str) > 2)
             ):
                 return False
         if sub in _GIT_READONLY_SUBCOMMANDS:
