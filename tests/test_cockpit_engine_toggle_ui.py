@@ -192,7 +192,7 @@ class TestCockpitEngineToggleStatic(unittest.TestCase):
         self.assertIn('src.addEventListener("fleet_engine_mode_changed"', html)
         self.assertIn("window._onEngineModeSseEvent", html)
         self.assertIn(
-            '{ method: "POST", pattern: /^\\/api\\/fleet\\/engine-mode$/, label: "Switch Local GPU Engine" }',
+            '{ method: "POST", pattern: /^\\/api\\/fleet\\/engine-mode$/, label: "Switch Local GPU Engine", validateEngineModeBody: true }',
             html,
         )
         # Helper exports.
@@ -358,6 +358,14 @@ assert.strictEqual(isEngineModeTransitionState(null), false);
   }, {});
   assert.strictEqual(vmNotice.noticeKind, "warn");
   assert.strictEqual(vmNotice.noticeText, "Docker Desktop offline; staying on Basalt.");
+
+  const vmRel = buildEngineModeViewModel({
+    mode: "performance",
+    state: "performance",
+    swap_hold_active: true,
+  }, { submitting: true, pendingAction: "release_hold", pendingMode: "" });
+  assert.strictEqual(vmRel.badgeTone, "transition");
+  assert.strictEqual(vmRel.badgeText, "Releasing swap hold…");
 }
 
 // 3. renderEnginePresetBarHtml & XSS escaping audit
@@ -494,18 +502,137 @@ assert.strictEqual(isEngineModeTransitionState(null), false);
   assert.strictEqual(calls.length, beforeSseSteadyCalls + 1, "SSE steady triggers probe refresh");
   assert.strictEqual(calls[calls.length - 1].url, "/api/fleet/engine-mode?probe=1");
 
-  // Release hold POSTs { action: "release_hold" }
+  // Release hold POSTs { action: "release_hold" }, clears stale last_error even when
+  // server response omits error fields (mirroring engine_swap.py:962-971), and refreshes status.
+  ctl.applySseEvent({
+    state: "performance",
+    mode: "performance",
+    swap_hold_active: true,
+    last_error: "Old swap error",
+    rolled_back: true,
+  });
+  await new Promise((r) => setImmediate(r));
   postStatus = 200;
   nextPostPayload = {
     ok: true,
-    mode: "quality",
-    state: "quality",
+    mode: "performance",
+    state: "performance",
     swap_hold_active: false,
-    last_error_code: "hold_released_by_human",
+  };
+  nextGetPayload = {
+    mode: "performance",
+    state: "performance",
+    swap_hold_active: false,
+    in_transition: false,
+    last_error: null,
   };
   await ctl.releaseHold();
-  assert.strictEqual(calls[calls.length - 1].body.action, "release_hold");
+  await new Promise((r) => setImmediate(r));
+  assert.ok(calls.some((c) => c.method === "POST" && c.body && c.body.action === "release_hold"));
   assert.strictEqual(ctl.getState().status.swap_hold_active, false);
+  assert.strictEqual(ctl.getState().status.last_error, null, "stale last_error cleared after releaseHold");
+
+  // Active offline restart sends restart_active_engine: true
+  nextGetPayload = {
+    mode: "quality",
+    state: "quality",
+    in_transition: false,
+    live_health: { basalt_online: false, vllm_online: false },
+  };
+  await ctl.loadStatus({ probe: true });
+  postStatus = 202;
+  nextPostPayload = {
+    ok: true,
+    accepted: true,
+    mode: "quality",
+    state: "swapping_to_quality",
+    target_mode: "quality",
+    in_transition: true,
+  };
+  await ctl.requestModeSwitch("quality");
+  const restartCall = calls[calls.length - 1];
+  assert.strictEqual(restartCall.method, "POST");
+  assert.strictEqual(restartCall.body.mode, "quality");
+  assert.strictEqual(restartCall.body.restart_active_engine, true, "activeOffline click must request restart_active_engine");
+
+  // Regression tests for Must-Fix #1 (poll continues after transient GET error)
+  // and Must-Fix #2 (stale GET / late POST 202 cannot overwrite newer SSE state).
+  {
+    let raceTimers = [];
+    let raceTimerId = 1;
+    let resolveSlowGet = null;
+    let resolveSlowPost = null;
+    let getFailOnce = true;
+    let raceGetPayload = { mode: "performance", state: "performance", in_transition: false };
+
+    const rctl = createEngineModeController({
+      pollMs: 1000,
+      setTimeoutImpl: function (fn, ms) {
+        const id = raceTimerId++;
+        raceTimers.push({ id, fn, ms, cleared: false });
+        return id;
+      },
+      clearTimeoutImpl: function (id) {
+        raceTimers.forEach(function (t) { if (t.id === id) t.cleared = true; });
+      },
+      fetchImpl: function (url, init) {
+        if (init.method === "GET") {
+          if (url.includes("probe=0")) {
+            return new Promise((resolve) => { resolveSlowGet = resolve; });
+          }
+          if (getFailOnce) {
+            getFailOnce = false;
+            return Promise.resolve({ ok: false, status: 503, json: async () => ({ error: "transient" }) });
+          }
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => raceGetPayload,
+          });
+        }
+        return new Promise((resolve) => { resolveSlowPost = resolve; });
+      },
+    });
+
+    // Start slow initial GET, then SSE pushes transition -> slow GET resolves late and MUST be ignored
+    const slowGetPromise = rctl.loadStatus({ probe: false });
+    rctl.applySseEvent({ state: "draining_to_performance", mode: "quality", target_mode: "performance" });
+    resolveSlowGet({ ok: true, status: 200, json: async () => ({ mode: "quality", state: "quality", in_transition: false }) });
+    await slowGetPromise;
+    assert.strictEqual(rctl.getState().status.in_transition, true, "stale GET must not overwrite SSE transition");
+
+    // Transient poll failure must STILL reschedule poll (with backoff) instead of stopping permanently
+    const poll1 = raceTimers.find((t) => !t.cleared);
+    assert.ok(poll1, "poll 1 scheduled");
+    poll1.cleared = true;
+    poll1.fn();
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    const poll2 = raceTimers.find((t) => !t.cleared);
+    assert.ok(poll2, "poll must continue after transient 503 GET error");
+    assert.strictEqual(poll2.ms, 2000, "backoff applied after transient poll failure");
+
+    // Settle steady so we can test late POST 202 vs faster SSE steady
+    poll2.cleared = true;
+    poll2.fn();
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    assert.strictEqual(rctl.getState().status.in_transition, false);
+
+    // Start POST switch; SSE settles to quality BEFORE POST 202 returns -> 202 must NOT regress to in_transition
+    raceGetPayload = { mode: "quality", state: "quality", in_transition: false };
+    const postPromise = rctl.requestModeSwitch("quality");
+    rctl.applySseEvent({ state: "quality", mode: "quality" });
+    resolveSlowPost({
+      ok: true,
+      status: 202,
+      json: async () => ({ ok: true, accepted: true, mode: "performance", state: "draining_to_quality", in_transition: true }),
+    });
+    await postPromise;
+    assert.strictEqual(rctl.getState().status.in_transition, false, "late POST 202 must not regress newer SSE steady state");
+    assert.strictEqual(rctl.getState().status.mode, "quality");
+    rctl.destroy();
+  }
 
   // destroy stops future notifications and clears pending timers
   ctl.applySseEvent({ state: "swapping_to_performance", mode: "quality", target_mode: "performance" });
@@ -718,12 +845,18 @@ class TestCockpitEngineTogglePlaywright(_HermeticE2EServerMixin, unittest.TestCa
                 engine_posts.append(body)
                 if body.get("action") == "release_hold":
                     engine_state["swap_hold_active"] = False
-                    engine_state["last_error"] = "Swap hold cleared"
+                    engine_state["last_error"] = None
                     engine_state["last_error_code"] = "hold_released_by_human"
+                    # Mirror real engine_swap.py:962-971 payload (does NOT return last_error fields)
                     route.fulfill(
                         status=200,
                         content_type="application/json",
-                        body=json.dumps(engine_state),
+                        body=json.dumps({
+                            "ok": True,
+                            "mode": engine_state["mode"],
+                            "state": engine_state["state"],
+                            "swap_hold_active": False,
+                        }),
                     )
                     return
 
@@ -924,9 +1057,35 @@ class TestCockpitEngineTogglePlaywright(_HermeticE2EServerMixin, unittest.TestCa
                 })"""
             )
             page.wait_for_selector('#usageFleetEngineBar [data-engine-release-hold="1"]', timeout=5000)
+            hold_contrast = page.evaluate(
+                "() => {\n"
+                + _JS_CONTRAST_FN
+                + """
+                  const notice = document.querySelector('#usageFleetEngineBar [data-engine-preset-notice]');
+                  const relBtn = document.querySelector('#usageFleetEngineBar [data-engine-release-hold="1"]');
+                  return {
+                    noticeContrast: computeEffectiveContrast(notice),
+                    relBtnContrast: computeEffectiveContrast(relBtn),
+                  };
+                }"""
+            )
+            self.assertGreaterEqual(
+                hold_contrast["noticeContrast"],
+                4.5,
+                f"[{theme}] notice WCAG AA contrast failed: {hold_contrast}",
+            )
+            self.assertGreaterEqual(
+                hold_contrast["relBtnContrast"],
+                4.5,
+                f"[{theme}] Release Stuck Hold button WCAG AA contrast failed: {hold_contrast}",
+            )
             page.click('#usageFleetEngineBar [data-engine-release-hold="1"]')
             page.wait_for_function(
-                "() => !document.querySelector('#usageFleetEngineBar [data-engine-release-hold]')",
+                """() => {
+                  const hasBtn = Boolean(document.querySelector('#usageFleetEngineBar [data-engine-release-hold]'));
+                  const txt = (document.querySelector('#usageFleetEngineBar [data-engine-preset-notice]') || {}).textContent || '';
+                  return !hasBtn && !txt.includes('Simulated stuck hold');
+                }""",
                 timeout=5000,
             )
             self.assertTrue(

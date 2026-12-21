@@ -913,6 +913,27 @@ function v(method, path, body) {
   assert.strictEqual(v("POST", "/api/fleet/apply", { confirm: false }).error, GATE, "fleet gate with false confirm");
   assert.strictEqual(v("POST", "/api/fleet/apply", { confirm: "yes" }).error, GATE, "fleet gate with string confirm");
 
+  // Engine-mode body guards (wp-vvg.3): block human-only release_hold, restart/force,
+  // timeout overrides, and invalid/missing mode values.
+  assert.strictEqual(
+    v("POST", "/api/fleet/engine-mode", { target_mode: "quality" }).ok,
+    true,
+    "target_mode alias should be allowed"
+  );
+  [
+    [{ action: "release_hold" }, "Blocked human-only action in POST /api/fleet/engine-mode api_action.body"],
+    [{ mode: "quality", action: "release_hold" }, "Blocked human-only action in POST /api/fleet/engine-mode api_action.body"],
+    [{ mode: "quality", restart_active_engine: true }, "Blocked restart_active_engine/force in POST /api/fleet/engine-mode api_action.body"],
+    [{ mode: "performance", force: true }, "Blocked restart_active_engine/force in POST /api/fleet/engine-mode api_action.body"],
+    [{ mode: "performance", drain_timeout_sec: 1 }, "Blocked timeout override in POST /api/fleet/engine-mode api_action.body"],
+    [{}, 'POST /api/fleet/engine-mode requires mode ("quality" or "performance") in api_action.body'],
+    [{ mode: "turbo" }, 'POST /api/fleet/engine-mode requires mode ("quality" or "performance") in api_action.body'],
+  ].forEach(function (c) {
+    const res = v("POST", "/api/fleet/engine-mode", c[0]);
+    assert.strictEqual(res.ok, false, "engine-mode body should be rejected: " + JSON.stringify(c[0]));
+    assert.strictEqual(res.error, c[1], "engine-mode rejection reason for " + JSON.stringify(c[0]));
+  });
+
   // c. An allowlisted api_action renders its rule label as a dashed tag; an
   //    un-allowlisted one renders no tag but the card still renders cleanly
   //    (the rejection happens at click time).

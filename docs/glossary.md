@@ -190,7 +190,7 @@
 
 ### Low-Spend Auto-vLLM Coupling (`low_spend_auto_vllm`)
 - **Plain English:** The setting that ties Low-Spend Mode to the local GPU engine preset. When **ON** (the default), Low-Spend Mode drains Quality (Basalt) and swaps to Performance (vLLM) so the backlog moves onto 5–6 concurrent `$0` local Pups instead of burning plan quota; when Low-Spend turns off, the previous mode is restored.
-- **Where you see it:** Settings → `6. Quota & Low-Spend` (`low_spend_auto_vllm`, default **ON**), `GET`/`PATCH /api/config`, and the Low-Spend engage/disengage path in the server.
+- **Where you see it:** Settings → `6. Quota & Low-Spend` (`low_spend_auto_vllm`, default **ON**), `GET`/`POST /api/config`, and the Low-Spend engage/disengage path in the server.
 - **Why it matters:** Parking Betas alone only stops the bleeding. Coupling the swap to Low-Spend means the work that *would* have gone to a paid API keeps running on owned silicon at `$0/token`.
 - **Fallback:** If Docker or `packrun-vllm` is offline, the engine stays on Quality (Basalt) and Low-Spend Mode still engages with a visible notice — the throttle never blocks on a GPU swap.
 - **Don't confuse with:** The manual Cockpit toggle. Auto-coupling reacts to quota pressure; the **Quality (Basalt) | Performance (vLLM)** switch in the Tasks & Beads Cockpit is a human choice you can make at any time.

@@ -135,7 +135,7 @@ Example:
 | `POST` | `/api/projects/<id>/bridge/dispatch` | Dispatch Bridge |
 | `POST` | `/api/projects/<id>/failover` | Project Failover |
 | `POST` | `/api/fleet/apply` | Apply Fleet Policy — requires `confirm: true` (or `dry_run: true`) in `body` |
-| `POST` | `/api/fleet/engine-mode` | Switch Local GPU Engine |
+| `POST` | `/api/fleet/engine-mode` | Switch Local GPU Engine — requires `mode: "quality"\|"performance"` in `body` (rejects `action`/`release_hold`, `restart_active_engine`/`force`, and timeout overrides) |
 
 External URLs (`http://`, `https://`, `//host`, any `scheme:`), paths outside `/api/...`, query strings/fragments/whitespace/control characters, and `..` or percent-encoded traversal (`%2e`, `%2f`, `%5c`, `%00`) are **strictly rejected** — the click shows an inline error, no fetch fires, and the buttons stay enabled. Un-allowlisted `/api/...` paths are rejected the same way, leaving all options enabled so the user can choose another option or dismiss.
 

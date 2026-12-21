@@ -27180,7 +27180,7 @@ body.light .tr-kpi-pill {
     { method: "POST", pattern: /^\/api\/projects\/[A-Za-z0-9._-]{1,128}\/bridge\/dispatch$/, label: "Dispatch Bridge" },
     { method: "POST", pattern: /^\/api\/projects\/[A-Za-z0-9._-]{1,128}\/failover$/, label: "Project Failover" },
     { method: "POST", pattern: /^\/api\/fleet\/apply$/, label: "Apply Fleet Policy", requireHumanConfirmFlag: true },
-    { method: "POST", pattern: /^\/api\/fleet\/engine-mode$/, label: "Switch Local GPU Engine" },
+    { method: "POST", pattern: /^\/api\/fleet\/engine-mode$/, label: "Switch Local GPU Engine", validateEngineModeBody: true },
   ];
 
   // Last built card per key, so actions never depend on re-parsing attributes.
@@ -27350,6 +27350,26 @@ body.light .tr-kpi-pill {
     }
     if (matchedRule.requireHumanConfirmFlag && body.confirm !== true && body.dry_run !== true) {
       return { ok: false, error: "POST /api/fleet/apply requires confirm: true (or dry_run: true) in api_action.body" };
+    }
+    if (matchedRule.validateEngineModeBody) {
+      if (body.action !== undefined && body.action !== null && String(body.action).trim() !== "") {
+        return { ok: false, error: "Blocked human-only action in POST /api/fleet/engine-mode api_action.body" };
+      }
+      if (body.restart_active_engine || body.force) {
+        return { ok: false, error: "Blocked restart_active_engine/force in POST /api/fleet/engine-mode api_action.body" };
+      }
+      if (
+        body.drain_timeout_sec !== undefined ||
+        body.startup_timeout_sec !== undefined ||
+        body.vram_timeout_sec !== undefined
+      ) {
+        return { ok: false, error: "Blocked timeout override in POST /api/fleet/engine-mode api_action.body" };
+      }
+      const rawTargetMode = body.mode !== undefined && body.mode !== null ? body.mode : body.target_mode;
+      const normTargetMode = typeof rawTargetMode === "string" ? rawTargetMode.trim().toLowerCase() : "";
+      if (normTargetMode !== "quality" && normTargetMode !== "performance") {
+        return { ok: false, error: 'POST /api/fleet/engine-mode requires mode ("quality" or "performance") in api_action.body' };
+      }
     }
     return {
       ok: true,
@@ -42297,9 +42317,8 @@ body.light .tr-kpi-pill {
     const maintOn = Boolean(lowOn && sg.maintenance_mode);
     if (el.lowSpendToggle) el.lowSpendToggle.checked = lowOn;
     if (el.lowSpendAutoToggle && sg.auto_switch != null) el.lowSpendAutoToggle.checked = Boolean(sg.auto_switch);
-    if (el.lowSpendAutoVllmToggle) {
-      const vllmVal = sg.low_spend_auto_vllm;
-      el.lowSpendAutoVllmToggle.checked = (vllmVal !== undefined && vllmVal !== null) ? Boolean(vllmVal) : true;
+    if (el.lowSpendAutoVllmToggle && sg.low_spend_auto_vllm != null) {
+      el.lowSpendAutoVllmToggle.checked = Boolean(sg.low_spend_auto_vllm);
     }
     if (el.dailyLimitInput && document.activeElement !== el.dailyLimitInput) el.dailyLimitInput.value = String(dLim);
     if (el.weeklyLimitInput && document.activeElement !== el.weeklyLimitInput) el.weeklyLimitInput.value = String(wLim);
@@ -42517,8 +42536,24 @@ body.light .tr-kpi-pill {
         const data = await res.json();
         applyConfigPayload(data);
         await fetchSessions();
+        return { ok: true, data: data };
       }
-    } catch (_) {}
+      let errData = null;
+      try { errData = await res.json(); } catch (_) { errData = null; }
+      return {
+        ok: false,
+        status: res.status,
+        error: (errData && (errData.error || errData.message))
+          ? String(errData.error || errData.message)
+          : ("Could not update spend config (HTTP " + res.status + ")"),
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        status: 0,
+        error: (err && err.message) ? String(err.message) : "Network error updating spend config",
+      };
+    }
   }
 
   function applyConfigPayload(data) {
@@ -42672,6 +42707,7 @@ body.light .tr-kpi-pill {
     renderSpendGuard(data.spend_guard || {
       effective_low_spend: Boolean(data.low_spend_mode),
       auto_switch: data.low_spend_auto_switch !== false,
+      low_spend_auto_vllm: data.low_spend_auto_vllm !== false,
       daily_limit_usd: data.claude_daily_limit_usd != null ? data.claude_daily_limit_usd : 40,
       weekly_limit_usd: data.claude_weekly_limit_usd != null ? data.claude_weekly_limit_usd : 200,
       antigravity_weekly_limit_usd: data.antigravity_weekly_limit_usd != null ? data.antigravity_weekly_limit_usd : 500,
@@ -52717,14 +52753,27 @@ body.light .tr-kpi-pill {
     });
   }
   if (el.lowSpendAutoVllmToggle) {
-    el.lowSpendAutoVllmToggle.addEventListener("change", function () {
-      postSpendConfig({ low_spend_auto_vllm: el.lowSpendAutoVllmToggle.checked });
+    el.lowSpendAutoVllmToggle.addEventListener("change", async function () {
+      const checked = Boolean(el.lowSpendAutoVllmToggle.checked);
+      el.lowSpendAutoVllmToggle.disabled = true;
+      try {
+        const result = await postSpendConfig({ low_spend_auto_vllm: checked });
+        if (!result || !result.ok) {
+          el.lowSpendAutoVllmToggle.checked = !checked;
+          const errMsg = (result && result.error) ? result.error : "Could not update Auto-switch to vLLM setting";
+          if (typeof uxShowToast === "function") uxShowToast(errMsg, { kind: "warn" });
+        }
+      } finally {
+        el.lowSpendAutoVllmToggle.disabled = false;
+      }
     });
   }
   if (el.allowDenLeadEngineSwitchToggle) {
     el.allowDenLeadEngineSwitchToggle.addEventListener("change", async function () {
       const checked = Boolean(el.allowDenLeadEngineSwitchToggle.checked);
       el.allowDenLeadEngineSwitchToggle.disabled = true;
+      window._fleetPolicyPatchInFlight = true;
+      window._fleetPolicyPatchEpoch = (window._fleetPolicyPatchEpoch || 0) + 1;
       try {
         const res = await fetch("/api/fleet/policy", {
           method: "PATCH",
@@ -52750,6 +52799,7 @@ body.light .tr-kpi-pill {
         const msg = (err && err.message) ? String(err.message) : "Network error updating fleet policy";
         if (typeof uxShowToast === "function") uxShowToast(msg, { kind: "warn" });
       } finally {
+        window._fleetPolicyPatchInFlight = false;
         el.allowDenLeadEngineSwitchToggle.disabled = false;
       }
     });
@@ -63213,8 +63263,12 @@ body.light .tr-kpi-pill {
       }
     } else if (submitting) {
       badgeTone = "transition";
-      const pendingLabel = ui.pendingMode === "performance" ? "Performance (vLLM)" : "Quality (Basalt)";
-      badgeText = "Starting switch → " + pendingLabel + "…";
+      if (ui.pendingAction === "release_hold") {
+        badgeText = "Releasing swap hold…";
+      } else {
+        const pendingLabel = ui.pendingMode === "performance" ? "Performance (vLLM)" : "Quality (Basalt)";
+        badgeText = "Starting switch → " + pendingLabel + "…";
+      }
     } else if (activeOffline) {
       badgeTone = "warn";
       badgeText = mode === "performance" ? "vLLM offline (:8100)" : "Basalt offline (:8085)";
@@ -63349,10 +63403,14 @@ body.light .tr-kpi-pill {
     let loading = false;
     let submitting = false;
     let pendingMode = "";
+    let pendingAction = "";
     let error = "";
     let pollTimer = null;
     let destroyed = false;
     let wasInTransition = false;
+    let loadSeq = 0;
+    let mutationEpoch = 0;
+    let consecutivePollErrors = 0;
 
     function snapshot() {
       return {
@@ -63360,6 +63418,7 @@ body.light .tr-kpi-pill {
         loading: loading,
         submitting: submitting,
         pendingMode: pendingMode,
+        pendingAction: pendingAction,
         error: error,
       };
     }
@@ -63380,15 +63439,18 @@ body.light .tr-kpi-pill {
       if (destroyed) return;
       const inTrans = Boolean(status && (status.in_transition === true || isEngineModeTransitionState(status.state)));
       if (!inTrans) {
+        consecutivePollErrors = 0;
         stopPolling();
         return;
       }
       if (pollTimer !== null) return;
+      const backoffFactor = Math.min(4, Math.pow(2, Math.max(0, consecutivePollErrors)));
+      const delayMs = pollMs * backoffFactor;
       pollTimer = setTimeoutImpl(function () {
         pollTimer = null;
         if (destroyed) return;
         loadStatus({ probe: true });
-      }, pollMs);
+      }, delayMs);
     }
 
     function applyStatusPayload(nextStatus, fromSse) {
@@ -63404,9 +63466,11 @@ body.light .tr-kpi-pill {
       }
       status = merged;
       wasInTransition = nextInTrans;
+      consecutivePollErrors = 0;
       if (fromSse && prevInTrans && !nextInTrans) {
         submitting = false;
         pendingMode = "";
+        pendingAction = "";
         onSteadyTransition(merged);
       } else if (!fromSse && prevInTrans && !nextInTrans) {
         onSteadyTransition(merged);
@@ -63418,6 +63482,8 @@ body.light .tr-kpi-pill {
     async function loadStatus(opts) {
       if (destroyed || typeof fetchImpl !== "function") return null;
       const probe = !(opts && opts.probe === false);
+      const mySeq = ++loadSeq;
+      const myEpoch = mutationEpoch;
       loading = true;
       notify();
       try {
@@ -63427,7 +63493,11 @@ body.light .tr-kpi-pill {
         });
         let data = null;
         try { data = await res.json(); } catch (_) { data = null; }
+        if (destroyed || myEpoch !== mutationEpoch || mySeq !== loadSeq) {
+          return null;
+        }
         if (!res.ok) {
+          consecutivePollErrors += 1;
           error = (data && (data.error || data.message))
             ? String(data.error || data.message)
             : ("Could not read engine status (HTTP " + res.status + ")");
@@ -63437,10 +63507,17 @@ body.light .tr-kpi-pill {
         applyStatusPayload(data, false);
         return data;
       } catch (err) {
+        if (destroyed || myEpoch !== mutationEpoch || mySeq !== loadSeq) {
+          return null;
+        }
+        consecutivePollErrors += 1;
         error = (err && err.message) ? String(err.message) : "Network error loading engine status";
         return null;
       } finally {
-        loading = false;
+        if (mySeq === loadSeq) {
+          loading = false;
+        }
+        schedulePollIfNeeded();
         notify();
       }
     }
@@ -63454,23 +63531,32 @@ body.light .tr-kpi-pill {
       if (status && status.demo_mode === true) return null;
       const vm = buildEngineModeViewModel(status, snapshot());
       if (status && vm.mode === target && !vm.activeOffline) return null;
+      const isRestartOffline = Boolean(status && vm.mode === target && vm.activeOffline);
 
       submitting = true;
       pendingMode = target;
+      pendingAction = "switch";
       error = "";
+      const startEpoch = ++mutationEpoch;
+      loadSeq += 1;
       notify();
       try {
+        const reqBody = {
+          mode: target,
+          wait: false,
+          reason: "cockpit_ui_toggle",
+        };
+        if (isRestartOffline) {
+          reqBody.restart_active_engine = true;
+        }
         const res = await fetchImpl("/api/fleet/engine-mode", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            mode: target,
-            wait: false,
-            reason: "cockpit_ui_toggle",
-          }),
+          body: JSON.stringify(reqBody),
         });
         let data = null;
         try { data = await res.json(); } catch (_) { data = null; }
+        if (destroyed) return null;
         if (!res.ok) {
           error = (data && (data.error || data.message))
             ? String(data.error || data.message)
@@ -63479,15 +63565,23 @@ body.light .tr-kpi-pill {
         }
         error = "";
         if (data && typeof data === "object") {
-          const nextInTrans = Boolean(
-            data.accepted === true ||
-            data.in_transition === true ||
-            isEngineModeTransitionState(data.state)
-          );
-          const merged = Object.assign({}, status || {}, data, {
-            in_transition: nextInTrans,
-          });
-          applyStatusPayload(merged, false);
+          // If SSE already delivered newer state while POST was in flight, do not
+          // regress status back to an older HTTP 202 snapshot.
+          const sseAdvanced = mutationEpoch !== startEpoch;
+          if (!sseAdvanced) {
+            mutationEpoch += 1;
+            const nextInTrans = Boolean(
+              data.accepted === true ||
+              data.in_transition === true ||
+              isEngineModeTransitionState(data.state)
+            );
+            const merged = Object.assign({}, status || {}, data, {
+              in_transition: nextInTrans,
+            });
+            applyStatusPayload(merged, false);
+          } else {
+            schedulePollIfNeeded();
+          }
         }
         return data;
       } catch (err) {
@@ -63496,6 +63590,7 @@ body.light .tr-kpi-pill {
       } finally {
         submitting = false;
         pendingMode = "";
+        pendingAction = "";
         notify();
       }
     }
@@ -63503,7 +63598,11 @@ body.light .tr-kpi-pill {
     async function releaseHold() {
       if (destroyed || typeof fetchImpl !== "function" || submitting) return null;
       submitting = true;
+      pendingMode = "";
+      pendingAction = "release_hold";
       error = "";
+      mutationEpoch += 1;
+      loadSeq += 1;
       notify();
       try {
         const res = await fetchImpl("/api/fleet/engine-mode", {
@@ -63516,6 +63615,7 @@ body.light .tr-kpi-pill {
         });
         let data = null;
         try { data = await res.json(); } catch (_) { data = null; }
+        if (destroyed) return null;
         if (!res.ok) {
           error = (data && (data.error || data.message))
             ? String(data.error || data.message)
@@ -63523,21 +63623,35 @@ body.light .tr-kpi-pill {
           return null;
         }
         error = "";
+        mutationEpoch += 1;
         if (data && typeof data === "object") {
-          applyStatusPayload(Object.assign({}, status || {}, data, { in_transition: false }), false);
+          const cleared = Object.assign({}, status || {}, data, {
+            swap_hold_active: false,
+            in_transition: false,
+            rolled_back: false,
+            rollback_succeeded: null,
+            last_error: data.last_error !== undefined ? data.last_error : null,
+            last_error_code: data.last_error_code !== undefined ? data.last_error_code : "hold_released_by_human",
+          });
+          applyStatusPayload(cleared, false);
         }
+        loadStatus({ probe: false });
         return data;
       } catch (err) {
         error = (err && err.message) ? String(err.message) : "Network error releasing swap hold";
         return null;
       } finally {
         submitting = false;
+        pendingMode = "";
+        pendingAction = "";
         notify();
       }
     }
 
     function applySseEvent(evData) {
       if (destroyed || !evData || typeof evData !== "object") return;
+      mutationEpoch += 1;
+      loadSeq += 1;
       const evState = String(evData.state || "").trim().toLowerCase();
       const evInTrans = isEngineModeTransitionState(evState);
       const patch = Object.assign({}, evData, {
@@ -63578,16 +63692,27 @@ body.light .tr-kpi-pill {
     createEngineModeController: createEngineModeController,
   };
 
+  let _lastCockpitEngineHtml = "";
+  let _lastUsageEngineHtml = "";
+
   function renderEnginePresetMounts(ctrlState) {
     const st = ctrlState ? ctrlState.status : null;
     const ui = ctrlState || {};
     const cockpitEl = document.getElementById("cockpitEngineBar");
     if (cockpitEl) {
-      cockpitEl.innerHTML = renderEnginePresetBarHtml(st, ui, { compact: true });
+      const nextCockpitHtml = renderEnginePresetBarHtml(st, ui, { compact: true });
+      if (nextCockpitHtml !== _lastCockpitEngineHtml) {
+        _lastCockpitEngineHtml = nextCockpitHtml;
+        cockpitEl.innerHTML = nextCockpitHtml;
+      }
     }
     const usageEl = document.getElementById("usageFleetEngineBar");
     if (usageEl) {
-      usageEl.innerHTML = renderEnginePresetBarHtml(st, ui, { compact: false });
+      const nextUsageHtml = renderEnginePresetBarHtml(st, ui, { compact: false });
+      if (nextUsageHtml !== _lastUsageEngineHtml) {
+        _lastUsageEngineHtml = nextUsageHtml;
+        usageEl.innerHTML = nextUsageHtml;
+      }
     }
   }
 
@@ -63603,10 +63728,14 @@ body.light .tr-kpi-pill {
 
   async function loadFleetEnginePolicyToggle() {
     if (!el.allowDenLeadEngineSwitchToggle) return null;
+    const myPatchEpoch = window._fleetPolicyPatchEpoch || 0;
     try {
       const res = await fetch("/api/fleet/policy", { cache: "no-store" });
       if (!res.ok) return null;
       const data = await res.json();
+      if (window._fleetPolicyPatchInFlight || (window._fleetPolicyPatchEpoch || 0) !== myPatchEpoch) {
+        return null;
+      }
       const pol = (data && data.policy && typeof data.policy === "object") ? data.policy : {};
       el.allowDenLeadEngineSwitchToggle.checked = Boolean(pol.allow_den_lead_engine_switch);
       return pol;
