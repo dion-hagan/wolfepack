@@ -20801,6 +20801,194 @@ body.light .tr-kpi-pill {
   color: var(--text);
 }
 /* End Zero-Drop Health KPI & Drop Recovery Audit Drawer (wp-ynv.3) */
+/* --- Reusable ? Help Popover Tooltips (wp-e3l.28) --- */
+:root {
+  --help-tip-bg: #1e1915;
+  --help-tip-border: rgba(232, 156, 82, 0.44);
+  --help-tip-title: #f6c48a;
+  --help-tip-text: #f3ece2;
+  --help-tip-muted: #c7bbb0;
+  --help-tip-tag-bg: rgba(232, 156, 82, 0.14);
+  --help-tip-tag-fg: #f6c48a;
+  --help-tip-shadow: 0 12px 30px rgba(0, 0, 0, 0.58);
+  --help-btn-bg: rgba(255, 255, 255, 0.06);
+  --help-btn-border: #5a4d41;
+  --help-btn-fg: #d6cac0;
+  --help-btn-hover-bg: rgba(232, 156, 82, 0.20);
+  --help-btn-hover-border: #e89c52;
+  --help-btn-hover-fg: #f8d2a2;
+}
+:root[data-theme="light"],
+body.theme-light,
+body.light {
+  --help-tip-bg: #fffdf9;
+  --help-tip-border: rgba(154, 75, 11, 0.44);
+  --help-tip-title: #7c3a06;
+  --help-tip-text: #241b15;
+  --help-tip-muted: #524436;
+  --help-tip-tag-bg: rgba(154, 75, 11, 0.11);
+  --help-tip-tag-fg: #7c3a06;
+  --help-tip-shadow: 0 10px 26px rgba(36, 27, 21, 0.18);
+  --help-btn-bg: rgba(36, 27, 21, 0.06);
+  --help-btn-border: #a89378;
+  --help-btn-fg: #3e3125;
+  --help-btn-hover-bg: rgba(154, 75, 11, 0.15);
+  --help-btn-hover-border: #9a4b0b;
+  --help-btn-hover-fg: #6b3105;
+}
+.help-tip-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  min-width: 17px;
+  border-radius: 999px;
+  padding: 0;
+  margin-left: 5px;
+  background: var(--help-btn-bg);
+  border: 1px solid var(--help-btn-border);
+  color: var(--help-btn-fg);
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+  vertical-align: middle;
+  text-transform: none;
+  letter-spacing: normal;
+  transition: background 0.14s, border-color 0.14s, color 0.14s;
+}
+.help-tip-btn:hover,
+.help-tip-btn.is-open {
+  background: var(--help-btn-hover-bg);
+  border-color: var(--help-btn-hover-border);
+  color: var(--help-btn-hover-fg);
+}
+.help-tip-btn:focus-visible {
+  outline: 2px solid var(--claude);
+  outline-offset: 2px;
+}
+@media (pointer: coarse) {
+  .help-tip-btn {
+    position: relative;
+    width: 18px;
+    height: 18px;
+    min-width: 18px;
+  }
+  .help-tip-btn::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 32px;
+    height: 32px;
+    transform: translate(-50%, -50%);
+  }
+}
+.help-label-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  vertical-align: middle;
+}
+.help-label-row > label {
+  margin-bottom: 0;
+}
+.field > .help-label-row,
+.profile-editor-grid .help-label-row,
+.failover-policy-grid .help-label-row,
+.overload-grid .help-label-row,
+.den-lead-settings-grid .help-label-row {
+  margin-bottom: 4px;
+}
+.profile-editor-grid .help-label-row > label,
+.failover-policy-grid .help-label-row > label,
+.overload-grid .help-label-row > label,
+.den-lead-settings-grid .help-label-row > label {
+  display: inline;
+  margin-bottom: 0;
+}
+.help-tip-popover {
+  position: fixed;
+  z-index: 1400;
+  display: none;
+  min-width: 220px;
+  max-width: min(330px, calc(100vw - 24px));
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--help-tip-bg);
+  border: 1px solid var(--help-tip-border);
+  box-shadow: var(--help-tip-shadow);
+  color: var(--help-tip-text);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.48;
+  text-transform: none;
+  letter-spacing: normal;
+  text-align: left;
+  overflow-wrap: break-word;
+}
+.help-tip-popover.is-open {
+  display: block;
+}
+.help-tip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+}
+.help-tip-title {
+  font-weight: 700;
+  font-size: 12.5px;
+  color: var(--help-tip-title);
+}
+.help-tip-surface {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--help-tip-tag-bg);
+  color: var(--help-tip-tag-fg);
+  flex-shrink: 0;
+}
+.help-tip-body {
+  color: var(--help-tip-text);
+  margin: 0;
+}
+.help-tip-meta {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--help-tip-muted);
+}
+.help-tip-arrow {
+  position: absolute;
+  left: var(--arrow-x, 50%);
+  width: 8px;
+  height: 8px;
+  background: var(--help-tip-bg);
+  transform: translateX(-50%) rotate(45deg);
+  pointer-events: none;
+}
+.help-tip-popover[data-placement="top"] .help-tip-arrow {
+  bottom: -5px;
+  border-right: 1px solid var(--help-tip-border);
+  border-bottom: 1px solid var(--help-tip-border);
+}
+.help-tip-popover[data-placement="bottom"] .help-tip-arrow {
+  top: -5px;
+  border-left: 1px solid var(--help-tip-border);
+  border-top: 1px solid var(--help-tip-border);
+}
+/* --- End Reusable ? Help Popover Tooltips (wp-e3l.28) --- */
 </style>
 </head>
 <body>
@@ -21816,10 +22004,10 @@ body.light .tr-kpi-pill {
           <div class="fleet-usage-head">
             <div class="fleet-usage-head-main">
               <div class="fleet-usage-title-row">
-                <span class="fleet-usage-title">GPU / Basalt Concurrency &amp; Epic Pacing</span>
+                <span class="fleet-usage-title">GPU / Basalt Concurrency &amp; Epic Pacing <button type="button" class="help-tip-btn" data-help-tip="usage.gpu_basalt_concurrency" aria-label="Help: GPU / Basalt Concurrency" aria-expanded="false">?</button></span>
                 <span class="fleet-status-pill" id="usageFleetStatusPill">loading&hellip;</span>
               </div>
-              <div class="fleet-usage-sub">RTX 5090 Slot 2 local-basalt Pup slots (safe cap &le;4, Pup #5+ spills to OpenRouter qwen4) and active Epic pacing vs. quota reset windows.</div>
+              <div class="fleet-usage-sub">RTX 5090 Slot 2 local-basalt Pup slots (safe cap &le;4, Pup #5+ spills to OpenRouter qwen4) and active Epic pacing vs. quota reset windows. <span class="help-label-row" style="white-space:nowrap">KV Thrash <button type="button" class="help-tip-btn" data-help-tip="usage.kv_thrash" aria-label="Help: KV Thrash Risk" aria-expanded="false">?</button></span></div>
             </div>
             <div class="fleet-usage-actions">
               <button class="fleet-whatif-btn" id="usageFleetWhatIfBtn" type="button" data-open-fleet-whatif="usage">Simulate / What-If</button>
@@ -21865,10 +22053,10 @@ body.light .tr-kpi-pill {
                   <th class="pack-sortable-th" data-pack-sort="total_cost_usd" title="Sort by cost">Cost<span class="pack-sort-arrow"></span></th>
                   <th class="pack-sortable-th" data-pack-sort="total_tokens" title="Sort by tokens">Tokens<span class="pack-sort-arrow"></span></th>
                   <th class="pack-sortable-th" data-pack-sort="cache_hit_pct" title="Sort by cache hit rate">Cache Hit %<span class="pack-sort-arrow"></span></th>
-                  <th class="pack-sortable-th" data-pack-sort="avg_output_tok_s" title="Sort by output speed">tok/s<span class="pack-sort-arrow"></span></th>
+                  <th class="pack-sortable-th" data-pack-sort="avg_output_tok_s" title="Sort by output speed">tok/s<button type="button" class="help-tip-btn" data-help-tip="usage.tok_s" aria-label="Help: Output Speed (tok/s)" aria-expanded="false">?</button><span class="pack-sort-arrow"></span></th>
                   <th class="pack-sortable-th" data-pack-sort="avg_bead_clear_s" title="Sort by average bead clear time">Avg Bead Speed<span class="pack-sort-arrow"></span></th>
-                  <th class="pack-sortable-th" data-pack-sort="pass_rate_pct" title="Sort by pass rate">Pass Rate<span class="pack-sort-arrow"></span></th>
-                  <th class="pack-sortable-th" data-pack-sort="block_rate_pct" title="Sort by block rate">Block Rate<span class="pack-sort-arrow"></span></th>
+                  <th class="pack-sortable-th" data-pack-sort="pass_rate_pct" title="Sort by pass rate">Pass Rate<button type="button" class="help-tip-btn" data-help-tip="usage.pass_rate" aria-label="Help: Pass Rate" aria-expanded="false">?</button><span class="pack-sort-arrow"></span></th>
+                  <th class="pack-sortable-th" data-pack-sort="block_rate_pct" title="Sort by block rate">Block Rate<button type="button" class="help-tip-btn" data-help-tip="usage.block_rate" aria-label="Help: Block Rate" aria-expanded="false">?</button><span class="pack-sort-arrow"></span></th>
                 </tr>
               </thead>
               <tbody id="packAnalyticsBody"></tbody>
@@ -21969,7 +22157,7 @@ body.light .tr-kpi-pill {
             <div class="kpi-sub" id="kpiWeeklySub">packrun ~$0.00/wk</div>
           </div>
           <div class="kpi-card">
-            <div class="kpi-label">Prompt Cache Hit Rate</div>
+            <div class="kpi-label"><span class="help-label-row">Prompt Cache Hit Rate <button type="button" class="help-tip-btn" data-help-tip="usage.prompt_cache_hit" aria-label="Help: Prompt Cache Hit Rate" aria-expanded="false">?</button></span></div>
             <div class="kpi-val sage" id="kpiCache">0%</div>
             <div class="kpi-sub" id="kpiCacheSub">0 cache-read tokens</div>
           </div>
@@ -21990,7 +22178,7 @@ body.light .tr-kpi-pill {
             </div>
             <div class="bar-row">
               <div class="bar-label-row">
-                <span id="barTierLabel">Tier-matched Claude API (GLM-5.4 &rarr; Opus 5.5, Flash/Qwen &rarr; Sonnet 5.5)</span>
+                <span class="help-label-row"><span id="barTierLabel">Tier-matched Claude API (GLM-5.4 &rarr; Opus 5.5, Flash/Qwen &rarr; Sonnet 5.5)</span><button type="button" class="help-tip-btn" data-help-tip="usage.tier_matched_claude_api" aria-label="Help: Tier-Matched Claude API Baseline" aria-expanded="false">?</button></span>
                 <span class="mono" id="barTierVal">$0.00</span>
               </div>
               <div class="bar-track"><div class="bar-fill bar-tier" id="barTierFill" style="width:0%"></div></div>
@@ -22026,7 +22214,7 @@ body.light .tr-kpi-pill {
 
         <div class="split-card">
           <div class="split-head">
-            <span id="splitCardTitle"><strong>Token Offload Split</strong> (packrun OpenRouter + Local vs. Claude)</span>
+            <span class="help-label-row"><span id="splitCardTitle"><strong>Token Offload Split</strong> (packrun OpenRouter + Local vs. Claude)</span><button type="button" class="help-tip-btn" data-help-tip="usage.token_offload_split" aria-label="Help: Token Offload Split" aria-expanded="false">?</button></span>
             <span class="mono" id="splitPctLabel">0% offloaded</span>
           </div>
           <div class="split-bar">
@@ -22095,7 +22283,7 @@ body.light .tr-kpi-pill {
               <select id="dlModelStackSelect"><option value="claude">Claude Pack</option></select>
             </div>
             <div data-setting-row="dl-direct-wake" data-keywords="den lead direct wake policy sovereignty">
-              <label for="dlDirectWakeSelect">Direct-Wake Policy</label>
+              <span class="help-label-row"><label for="dlDirectWakeSelect">Direct-Wake Policy</label><button type="button" class="help-tip-btn" data-help-tip="settings.direct_wake" aria-label="Help: Direct-Wake Policy" aria-expanded="false">?</button></span>
               <select id="dlDirectWakeSelect">
                 <option value="only_when_no_live_lead">Only when project has no live Lead Alpha (recommended)</option>
                 <option value="never">Never wake other projects directly</option>
@@ -22104,7 +22292,7 @@ body.light .tr-kpi-pill {
           </div>
           <div style="margin-top:10px;display:flex;align-items:center;gap:8px" data-setting-row="dl-solve-perms" data-keywords="den lead tier-2 permissions approval solver">
             <input type="checkbox" id="dlSolvePermsCheck" checked>
-            <label for="dlSolvePermsCheck" style="margin:0;font-size:12.5px;color:var(--text)">Allow Den Lead to resolve cross-project Tier-2 permissions for Alphas (Tier-3 &amp; human_only stay CEO-only)</label>
+            <span class="help-label-row"><label for="dlSolvePermsCheck" style="margin:0;font-size:12.5px;color:var(--text)">Allow Den Lead to resolve cross-project Tier-2 permissions for Alphas (Tier-3 &amp; human_only stay CEO-only)</label><button type="button" class="help-tip-btn" data-help-tip="settings.tier2_vs_tier3" aria-label="Help: Tier-2 vs Tier-3 Permissions" aria-expanded="false">?</button></span>
           </div>
           <div style="margin-top:12px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
             <button class="btn-send" id="dlSaveBtn" type="button">Save Den Lead</button>
@@ -22258,11 +22446,11 @@ body.light .tr-kpi-pill {
             </div>
             <div class="failover-policy-grid">
               <div>
-                <label for="failoverThresholdInput">Failover Trigger (% quota)</label>
+                <span class="help-label-row"><label for="failoverThresholdInput">Failover Trigger (% quota)</label><button type="button" class="help-tip-btn" data-help-tip="settings.failover_trigger" aria-label="Help: Failover Trigger (% quota)" aria-expanded="false">?</button></span>
                 <input id="failoverThresholdInput" type="number" min="50" max="99" value="95" title="Fires before 100% so handoff finishes on disk with $0 Claude API overage">
               </div>
               <div>
-                <label for="failoverExhaustionSelect">When Last Enabled Pack Hits Limit</label>
+                <span class="help-label-row"><label for="failoverExhaustionSelect">When Last Enabled Pack Hits Limit</label><button type="button" class="help-tip-btn" data-help-tip="settings.failover_exhaustion" aria-label="Help: Last Enabled Pack Exhausted" aria-expanded="false">?</button></span>
                 <select id="failoverExhaustionSelect">
                   <option value="handoff_and_stop">Save Handoff Brief &amp; Pause Work ($0 overage)</option>
                   <option value="continue_api">Continue Working on Cloud API Credits</option>
@@ -22383,7 +22571,7 @@ body.light .tr-kpi-pill {
         <div class="settings-card" id="sec-routing">
           <div class="settings-card-head">
             <div>
-              <h2>Routing &amp; Fallback State Machine</h2>
+              <h2>Routing &amp; Fallback State Machine <button type="button" class="help-tip-btn" data-help-tip="settings.routing_state_machine" aria-label="Help: Routing &amp; Fallback State Machine" aria-expanded="false">?</button></h2>
               <p class="settings-card-sub">Configure how WolfeDen runs plan subscriptions (Claude / Antigravity / Codex) vs. paid OpenRouter API and closest working fallbacks so you never get silently billed.</p>
             </div>
             <div style="display:flex;gap:8px;align-items:center">
@@ -22416,7 +22604,7 @@ body.light .tr-kpi-pill {
           </div>
           <div class="profile-editor-grid">
             <div data-setting-row="routing-native-unavailable" data-keywords="routing native cli unavailable openrouter api fallback confirm block">
-              <label for="routingNativeUnavailableSelect">When Native CLI (Plan Credits) Unavailable</label>
+              <span class="help-label-row"><label for="routingNativeUnavailableSelect">When Native CLI (Plan Credits) Unavailable</label><button type="button" class="help-tip-btn" data-help-tip="settings.routing_native_unavailable" aria-label="Help: When Native CLI Unavailable" aria-expanded="false">?</button></span>
               <select id="routingNativeUnavailableSelect">
                 <option value="confirm_openrouter">Confirm before using OpenRouter API (Recommended)</option>
                 <option value="warn_and_openrouter">Auto-fallback to OpenRouter API + Loud Banner Warning</option>
@@ -22424,7 +22612,7 @@ body.light .tr-kpi-pill {
               </select>
             </div>
             <div data-setting-row="routing-or-failure" data-keywords="routing openrouter failure fallback closest local gpu fail stop">
-              <label for="routingOrFailureSelect">When OpenRouter Exact Model Fails</label>
+              <span class="help-label-row"><label for="routingOrFailureSelect">When OpenRouter Exact Model Fails</label><button type="button" class="help-tip-btn" data-help-tip="settings.routing_or_failure" aria-label="Help: When OpenRouter Exact Model Fails" aria-expanded="false">?</button></span>
               <select id="routingOrFailureSelect">
                 <option value="fallback_closest_or">Fallback to Closest Working OpenRouter / Local Model</option>
                 <option value="fallback_local">Fallback to Local GPU ($0) Only</option>
@@ -22585,22 +22773,22 @@ body.light .tr-kpi-pill {
           </div>
           <div style="display:grid;grid-template-columns:1fr 1fr auto;gap:8px;align-items:end" data-setting-row="spend-fallback-caps" data-keywords="offline fallback 24h 7d cap daily weekly limit usd claude">
             <div class="field">
-              <label for="dailyLimitInput">Offline Fallback 24h Cap ($ equiv, 0=off)</label>
+              <span class="help-label-row"><label for="dailyLimitInput">Offline Fallback 24h Cap ($ equiv, 0=off)</label><button type="button" class="help-tip-btn" data-help-tip="settings.offline_fallback_24h" aria-label="Help: Offline Fallback 24h Cap" aria-expanded="false">?</button></span>
               <input id="dailyLimitInput" type="number" min="0" max="100000" step="1">
             </div>
             <div class="field">
-              <label for="weeklyLimitInput">Offline Fallback 7d Cap ($ equiv, 0=off)</label>
+              <span class="help-label-row"><label for="weeklyLimitInput">Offline Fallback 7d Cap ($ equiv, 0=off)</label><button type="button" class="help-tip-btn" data-help-tip="settings.offline_fallback_7d" aria-label="Help: Offline Fallback 7d Cap" aria-expanded="false">?</button></span>
               <input id="weeklyLimitInput" type="number" min="0" max="100000" step="5">
             </div>
             <button class="btn-ghost" id="saveSpendLimitsBtn" type="button" style="font-size:12px;padding:6px 12px;height:33px">Save Fallback</button>
           </div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:end" data-setting-row="provider-weekly-caps" data-keywords="antigravity codex weekly 7d cap limit usd">
             <div class="field">
-              <label for="antigravityWeeklyLimitInput">Antigravity Est. 7d Cap ($ equiv)</label>
+              <span class="help-label-row"><label for="antigravityWeeklyLimitInput">Antigravity Est. 7d Cap ($ equiv)</label><button type="button" class="help-tip-btn" data-help-tip="settings.est_7d_cap" aria-label="Help: Provider Est. 7d Cap" aria-expanded="false">?</button></span>
               <input id="antigravityWeeklyLimitInput" type="number" min="1" max="100000" step="25">
             </div>
             <div class="field">
-              <label for="codexWeeklyLimitInput">Codex Est. 7d Cap ($ equiv)</label>
+              <span class="help-label-row"><label for="codexWeeklyLimitInput">Codex Est. 7d Cap ($ equiv)</label><button type="button" class="help-tip-btn" data-help-tip="settings.est_7d_cap" aria-label="Help: Provider Est. 7d Cap" aria-expanded="false">?</button></span>
               <input id="codexWeeklyLimitInput" type="number" min="1" max="100000" step="25">
             </div>
           </div>
@@ -22617,19 +22805,19 @@ body.light .tr-kpi-pill {
             </div>
             <div class="overload-grid">
               <div>
-                <label for="overloadMaxRunningInput">Max Running Agents</label>
+                <span class="help-label-row"><label for="overloadMaxRunningInput">Max Running Agents</label><button type="button" class="help-tip-btn" data-help-tip="settings.max_running_agents" aria-label="Help: Max Running Agents" aria-expanded="false">?</button></span>
                 <input id="overloadMaxRunningInput" type="number" min="1" max="50" step="1" value="6">
               </div>
               <div>
-                <label for="overloadMaxWipInput">Max In-Progress Tasks</label>
+                <span class="help-label-row"><label for="overloadMaxWipInput">Max In-Progress Tasks</label><button type="button" class="help-tip-btn" data-help-tip="settings.max_wip_tasks" aria-label="Help: Max In-Progress Tasks" aria-expanded="false">?</button></span>
                 <input id="overloadMaxWipInput" type="number" min="1" max="50" step="1" value="6">
               </div>
               <div>
-                <label for="overloadBurstInput">10m Launch Burst Limit</label>
+                <span class="help-label-row"><label for="overloadBurstInput">10m Launch Burst Limit</label><button type="button" class="help-tip-btn" data-help-tip="settings.launch_burst_limit" aria-label="Help: 10m Launch Burst Limit" aria-expanded="false">?</button></span>
                 <input id="overloadBurstInput" type="number" min="1" max="30" step="1" value="4">
               </div>
               <div>
-                <label for="overloadBurnRateInput">Burn Alert ($/hr)</label>
+                <span class="help-label-row"><label for="overloadBurnRateInput">Burn Alert ($/hr)</label><button type="button" class="help-tip-btn" data-help-tip="settings.burn_rate_alert" aria-label="Help: Burn Alert ($/hr)" aria-expanded="false">?</button></span>
                 <input id="overloadBurnRateInput" type="number" min="0" max="500" step="0.5" value="8">
               </div>
             </div>
@@ -22723,7 +22911,7 @@ body.light .tr-kpi-pill {
                 <span>Auto-compact long threads</span>
               </label>
               <div id="autoCompactThresholdWrap" style="display:inline-flex;align-items:center;gap:8px">
-                <label class="mono" for="autoCompactThresholdInput" style="color:var(--dim)">Auto-compact threshold (%):</label>
+                <span class="help-label-row"><label class="mono" for="autoCompactThresholdInput" style="color:var(--dim)">Auto-compact threshold (%):</label><button type="button" class="help-tip-btn" data-help-tip="settings.auto_compact_threshold" aria-label="Help: Auto-Compact Threshold (%)" aria-expanded="false">?</button></span>
                 <input id="autoCompactThresholdInput" type="number" min="50" max="95" step="5" value="65" style="width:64px;background:var(--surface);border:1px solid var(--border);border-radius:7px;padding:3px 7px;font-size:12px;color:var(--text)">
               </div>
             </div>
@@ -22752,13 +22940,13 @@ body.light .tr-kpi-pill {
               </label>
             </div>
             <div class="pulse-settings-grid">
-              <label class="pulse-settings-field mono" for="pulseIntervalInput">Interval (min):
+              <label class="pulse-settings-field mono" for="pulseIntervalInput">Interval (min): <button type="button" class="help-tip-btn" data-help-tip="settings.pulse_interval" aria-label="Help: Pulse Interval (min)" aria-expanded="false">?</button>
                 <input id="pulseIntervalInput" class="pulse-settings-input" type="number" min="10" max="60" step="5" value="30">
               </label>
-              <label class="pulse-settings-field mono" for="pulseWindDownInput">Wind-down (min):
+              <label class="pulse-settings-field mono" for="pulseWindDownInput">Wind-down (min): <button type="button" class="help-tip-btn" data-help-tip="settings.pulse_wind_down" aria-label="Help: Pulse Wind-Down (min)" aria-expanded="false">?</button>
                 <input id="pulseWindDownInput" class="pulse-settings-input" type="number" min="1" max="15" step="1" value="5">
               </label>
-              <label class="pulse-settings-field mono" for="pulseGraceInput">Soft grace (sec):
+              <label class="pulse-settings-field mono" for="pulseGraceInput">Soft grace (sec): <button type="button" class="help-tip-btn" data-help-tip="settings.pulse_soft_grace" aria-label="Help: Pulse Soft Grace (sec)" aria-expanded="false">?</button>
                 <input id="pulseGraceInput" class="pulse-settings-input" type="number" min="30" max="600" step="30" value="180">
               </label>
             </div>
@@ -22918,7 +23106,7 @@ body.light .tr-kpi-pill {
           </div>
           <div style="display:grid;grid-template-columns:1fr auto;gap:8px;align-items:end;margin-top:8px" data-setting-row="lan-hub-bind" data-keywords="lan hub tailscale bind host wifi loopback enable">
             <div class="field">
-              <label for="lanHubHostInput">LAN Bind Host (default <code>0.0.0.0</code>, or a specific LAN / Tailscale IP)</label>
+              <span class="help-label-row"><label for="lanHubHostInput">LAN Bind Host (default <code>0.0.0.0</code>, or a specific LAN / Tailscale IP)</label><button type="button" class="help-tip-btn" data-help-tip="settings.lan_bind_host" aria-label="Help: LAN Bind Host" aria-expanded="false">?</button></span>
               <input id="lanHubHostInput" type="text" placeholder="0.0.0.0" value="0.0.0.0">
             </div>
             <div style="display:flex;align-items:center;gap:8px;padding-bottom:2px">
@@ -22975,11 +23163,11 @@ body.light .tr-kpi-pill {
           </div>
           <div style="display:grid;grid-template-columns:1fr 160px 1fr;gap:8px;margin-bottom:10px" data-setting-row="ngrok-domain-oauth" data-keywords="ngrok remote access static domain oauth gate allowed email tunnel">
             <div class="field">
-              <label for="ngrokDomainInput">Static Domain (optional)</label>
+              <span class="help-label-row"><label for="ngrokDomainInput">Static Domain (optional)</label><button type="button" class="help-tip-btn" data-help-tip="settings.ngrok_static_domain" aria-label="Help: ngrok Static Domain" aria-expanded="false">?</button></span>
               <input id="ngrokDomainInput" type="text" placeholder="your-name.ngrok-free.app">
             </div>
             <div class="field">
-              <label for="ngrokOAuthProvider">OAuth Gate</label>
+              <span class="help-label-row"><label for="ngrokOAuthProvider">OAuth Gate</label><button type="button" class="help-tip-btn" data-help-tip="settings.ngrok_oauth_gate" aria-label="Help: ngrok OAuth Gate" aria-expanded="false">?</button></span>
               <select id="ngrokOAuthProvider">
                 <option value="google">Google OAuth</option>
                 <option value="github">GitHub OAuth</option>
@@ -23075,6 +23263,7 @@ body.light .tr-kpi-pill {
               <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
                 <button class="btn-send janitor-btn-primary" id="janitorDryRunBtn" type="button" style="font-size:12px;padding:4px 10px" title="Preview cleanup safely without modifying anything">Dry Run (Preview)</button>
                 <button class="btn-ghost janitor-btn-caution" id="janitorRunNowBtn" type="button" style="font-size:12px;padding:4px 10px" title="Perform a live cleanup pass using current settings">Run Live Now</button>
+                <button type="button" class="help-tip-btn" data-help-tip="cron.manual_run_now" aria-label="Help: Manual Run Now / Dry Run" aria-expanded="false">?</button>
                 <button class="btn-ghost" id="janitorToggleBtn" type="button" style="font-size:12px;padding:4px 10px">Enable</button>
               </div>
             </div>
@@ -23083,7 +23272,7 @@ body.light .tr-kpi-pill {
             <div class="janitor-subsection">
               <div class="janitor-subhead">Schedule &amp; Thresholds</div>
               <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px;align-items:end">
-                <label class="field"><span>Cron</span><input id="janitorCronInput" type="text" placeholder="15 */6 * * *"><span class="janitor-cron-hint" id="janitorCronHint"></span></label>
+                <div class="field"><span class="help-label-row"><label for="janitorCronInput">Cron</label><button type="button" class="help-tip-btn" data-help-tip="cron.schedule_jitter_exact" aria-label="Help: 5-Field Cron &amp; Local Time" aria-expanded="false">?</button></span><input id="janitorCronInput" type="text" placeholder="15 */6 * * *"><span class="janitor-cron-hint" id="janitorCronHint"></span></div>
                 <label class="field"><span>Min Idle Hours</span><input id="janitorMinIdleInput" type="number" min="0" max="8760" step="1"></label>
                 <label class="field"><span>Closed Bead Days</span><input id="janitorMinBeadDaysInput" type="number" min="0" max="3650" step="1"></label>
                 <label class="field"><span>Max Items / Tick</span><input id="janitorMaxItemsInput" type="number" min="1" max="500" step="1"></label>
@@ -23093,7 +23282,7 @@ body.light .tr-kpi-pill {
               <div class="janitor-subhead">Safety Mode &amp; Guardrails</div>
               <div style="font-size:11.5px;color:var(--muted)">Scheduled ticks stay dry-run by default; a live pass only happens when you press <strong style="color:var(--text)">Run Live Now</strong>.</div>
               <div style="display:flex;gap:14px;align-items:center;justify-content:space-between;flex-wrap:wrap;font-size:12px">
-                <label style="display:flex;align-items:center;gap:6px;color:var(--muted)"><input type="checkbox" id="janitorDryRunDefaultChk"> Scheduled ticks dry-run only</label>
+                <span class="help-label-row" style="color:var(--muted)"><input type="checkbox" id="janitorDryRunDefaultChk"><label for="janitorDryRunDefaultChk">Scheduled ticks dry-run only</label><button type="button" class="help-tip-btn" data-help-tip="cron.janitor_dry_run" aria-label="Help: Scheduled Dry-Run Mode" aria-expanded="false">?</button></span>
                 <label style="display:flex;align-items:center;gap:6px;color:var(--muted)"><input type="checkbox" id="janitorPruneWorktreesChk"> Prune clean &amp; merged worktrees (off = report only)</label>
                 <button class="btn-ghost" id="janitorSaveConfigBtn" type="button" style="font-size:12px;padding:4px 10px">Save Settings</button>
               </div>
@@ -23124,7 +23313,7 @@ body.light .tr-kpi-pill {
         </div>
         <div class="sched-section" id="schedSectionCustom">
           <div class="sched-section-head">
-            <h3 class="sched-section-title">Custom Cron Schedules</h3>
+            <h3 class="sched-section-title">Custom Cron Schedules <button type="button" class="help-tip-btn" data-help-tip="cron.manual_run_now" aria-label="Help: Manual Run Now / Dry Run" aria-expanded="false">?</button></h3>
             <p class="sched-section-sub">User-defined recurring jobs and zero-token watchers, managed independently from Safe Janitor above.</p>
           </div>
           <div class="hermes-card" id="newScheduleFormCard" style="display:none;margin-bottom:16px">
@@ -23135,15 +23324,15 @@ body.light .tr-kpi-pill {
             <div class="error-banner" id="scheduleFormError"></div>
             <div class="sched-form-grid">
               <label class="field"><span>Name</span><input id="schedName" type="text" placeholder="Incident Watch"></label>
-              <label class="field"><span>Cron (5-field local time)</span><input id="schedCron" type="text" placeholder="*/10 * * * *" value="*/10 * * * *"><span class="janitor-cron-hint" id="schedCronHint"></span></label>
+              <div class="field"><span class="help-label-row"><label for="schedCron">Cron (5-field local time)</label><button type="button" class="help-tip-btn" data-help-tip="cron.schedule_jitter_exact" aria-label="Help: 5-Field Cron &amp; Local Time" aria-expanded="false">?</button></span><input id="schedCron" type="text" placeholder="*/10 * * * *" value="*/10 * * * *"><span class="janitor-cron-hint" id="schedCronHint"></span></div>
               <label class="field"><span>Working Directory (CWD)</span><input id="schedCwd" type="text" placeholder="C:\code\acme-app"></label>
-              <label class="field"><span>Action Type</span>
+              <div class="field"><span class="help-label-row"><label for="schedActionType">Action Type</label><button type="button" class="help-tip-btn" data-help-tip="cron.action_type" aria-label="Help: Schedule Action Type" aria-expanded="false">?</button></span>
                 <select id="schedActionType" class="ctrl-select">
                   <option value="run_pup">Launch isolated Pup</option>
                   <option value="command">Run shell command</option>
                   <option value="reply_thread">Post into existing thread</option>
                 </select>
-              </label>
+              </div>
               <label class="field"><span>Model (for Pup)</span>
                 <select id="schedModel" class="ctrl-select">
                   <option value="deepseek">deepseek (budget)</option>
@@ -23155,17 +23344,17 @@ body.light .tr-kpi-pill {
                   <option value="antigravity-flash">antigravity-flash</option>
                 </select>
               </label>
-              <label class="field"><span>Trigger On</span>
+              <div class="field"><span class="help-label-row"><label for="schedTriggerOn">Trigger On</label><button type="button" class="help-tip-btn" data-help-tip="cron.zero_token_skip" aria-label="Help: Zero-Token Skips" aria-expanded="false">?</button></span>
                 <select id="schedTriggerOn" class="ctrl-select">
                   <option value="nonzero">Zero-token check exits non-zero</option>
                   <option value="output">Zero-token check prints output</option>
                   <option value="always">Always run on schedule</option>
                 </select>
-              </label>
+              </div>
             </div>
-            <label class="field"><span>Optional Zero-Token Pre-Flight Check Command (<code>check_cmd</code>)</span>
+            <div class="field"><span class="help-label-row"><label for="schedCheckCmd">Optional Zero-Token Pre-Flight Check Command (<code>check_cmd</code>)</label><button type="button" class="help-tip-btn" data-help-tip="cron.check_cmd" aria-label="Help: Pre-Flight check_cmd" aria-expanded="false">?</button></span>
               <input id="schedCheckCmd" type="text" placeholder="Leave empty to always trigger, or e.g. python scripts/check_alerts.py">
-            </label>
+            </div>
             <label class="field" id="schedPromptWrap"><span>Prompt (supports <code>{check_output}</code>)</span>
               <textarea id="schedPrompt" rows="3" placeholder="Investigate the alert output and summarize root cause..."></textarea>
             </label>
@@ -24231,7 +24420,7 @@ body.light .tr-kpi-pill {
 
           <div class="fleet-control">
             <div class="fleet-control-head">
-              <label for="fleetSimBetas">Beta leads</label>
+              <span class="help-label-row"><label for="fleetSimBetas">Beta leads</label><button type="button" class="help-tip-btn" data-help-tip="fleet.beta_leads" aria-label="Help: Beta Leads" aria-expanded="false">?</button></span>
               <span class="fleet-chip-v" id="fleetSimBetasVal">3</span>
             </div>
             <div class="fleet-stepper-row">
@@ -24243,7 +24432,7 @@ body.light .tr-kpi-pill {
 
           <div class="fleet-control">
             <div class="fleet-control-head">
-              <label for="fleetSimTotalPups">Total Pups</label>
+              <span class="help-label-row"><label for="fleetSimTotalPups">Total Pups</label><button type="button" class="help-tip-btn" data-help-tip="fleet.total_pups" aria-label="Help: Total Pups" aria-expanded="false">?</button></span>
               <span class="fleet-chip-v" id="fleetSimTotalPupsVal">4</span>
               <span class="fleet-spillover-badge" id="fleetSimSpilloverBadge" style="display:none"></span>
             </div>
@@ -24256,7 +24445,7 @@ body.light .tr-kpi-pill {
 
           <div class="fleet-control">
             <div class="fleet-control-head">
-              <label for="fleetSimBasaltCap">Local-basalt safe cap</label>
+              <span class="help-label-row"><label for="fleetSimBasaltCap">Local-basalt safe cap</label><button type="button" class="help-tip-btn" data-help-tip="fleet.basalt_cap" aria-label="Help: Local-Basalt Safe Cap" aria-expanded="false">?</button></span>
               <span class="fleet-chip-v" id="fleetSimBasaltCapVal">4</span>
               <span class="fleet-warning-item sev-warn" id="fleetSimBasaltWarn" style="display:none"></span>
             </div>
@@ -24270,7 +24459,7 @@ body.light .tr-kpi-pill {
           <div class="fleet-control">
             <div class="fleet-toggle-row">
               <input type="checkbox" id="fleetSimSpilloverToggle" checked>
-              <label for="fleetSimSpilloverToggle">Spill Pup #5+ (Helium -&gt; OpenRouter)</label>
+              <span class="help-label-row"><label for="fleetSimSpilloverToggle">Spill Pup #5+ (Helium -&gt; OpenRouter)</label><button type="button" class="help-tip-btn" data-help-tip="fleet.spillover_chain" aria-label="Help: Spillover Chain" aria-expanded="false">?</button></span>
             </div>
             <select id="fleetSimSpilloverModel">
               <option value="helium" selected>helium (Gemini 4 Helium · $0 Plan)</option>
@@ -24283,7 +24472,7 @@ body.light .tr-kpi-pill {
 
           <div class="fleet-control">
             <div class="fleet-control-head">
-              <label for="fleetSimEpicSelect">Epic pacing target</label>
+              <span class="help-label-row"><label for="fleetSimEpicSelect">Epic pacing target</label><button type="button" class="help-tip-btn" data-help-tip="fleet.epic_pacing" aria-label="Help: Epic Pacing Target" aria-expanded="false">?</button></span>
             </div>
             <select id="fleetSimEpicSelect">
               <option value="">Active Backlog / Custom Beads</option>
@@ -24309,13 +24498,13 @@ body.light .tr-kpi-pill {
       <!-- Pass 2: quote preview & policy -->
       <section class="fleet-pass-card" id="fleetWhatIfPass2Section">
         <div class="fleet-pass-head">
-          <span class="fleet-pass-tag">Pass 2 &middot; Quote Preview &amp; Policy</span>
+          <span class="fleet-pass-tag">Pass 2 &middot; Quote Preview &amp; Policy <button type="button" class="help-tip-btn" data-help-tip="fleet.quota_pace_headroom" aria-label="Help: Reset-Window Safety &amp; Headroom" aria-expanded="false">?</button></span>
         </div>
 
         <div class="fleet-controls-grid">
           <div class="fleet-control">
             <div class="fleet-control-head">
-              <label for="fleetQuoteWorkSize">Work size</label>
+              <span class="help-label-row"><label for="fleetQuoteWorkSize">Work size</label><button type="button" class="help-tip-btn" data-help-tip="fleet.work_size_priority" aria-label="Help: Work Size &amp; Priority" aria-expanded="false">?</button></span>
             </div>
             <select id="fleetQuoteWorkSize">
               <option value="quick_fix">quick_fix</option>
@@ -24328,7 +24517,7 @@ body.light .tr-kpi-pill {
 
           <div class="fleet-control">
             <div class="fleet-control-head">
-              <label for="fleetQuotePriority">Priority</label>
+              <span class="help-label-row"><label for="fleetQuotePriority">Priority</label><button type="button" class="help-tip-btn" data-help-tip="fleet.work_size_priority" aria-label="Help: Work Size &amp; Priority" aria-expanded="false">?</button></span>
             </div>
             <select id="fleetQuotePriority">
               <option value="0">0 &middot; lowest</option>
@@ -24418,6 +24607,15 @@ body.light .tr-kpi-pill {
 <script src="/js/recall-modal.js"></script>
 <script src="/js/memory-skills.js"></script>
 <script src="/js/chart-lightbox.js"></script>
+<div class="help-tip-popover" id="wolfedenHelpPopover" role="tooltip" aria-hidden="true" data-placement="top">
+  <span class="help-tip-arrow" aria-hidden="true"></span>
+  <div class="help-tip-head">
+    <span class="help-tip-title" id="wolfedenHelpPopoverTitle"></span>
+    <span class="help-tip-surface" id="wolfedenHelpPopoverSurface"></span>
+  </div>
+  <p class="help-tip-body" id="wolfedenHelpPopoverBody"></p>
+  <div class="help-tip-meta" id="wolfedenHelpPopoverMeta" style="display:none"></div>
+</div>
 <script src="/js/scaling-charts.js"></script>
 <script src="/js/four-page-shell.js"></script>
 <script src="/js/performance-activity-tree.js"></script>
@@ -59021,13 +59219,14 @@ body.light .tr-kpi-pill {
               + '</div>'
               + '<div style="display:flex;gap:6px;align-items:center">'
               + '<button class="btn-ghost sched-run-btn" type="button" style="font-size:11.5px;padding:3px 9px"' + (isRunning ? ' disabled aria-busy="true"' : '') + '>' + (isRunning ? '<span class="async-btn-spinner" aria-hidden="true"></span>Running...' : 'Run Now') + '</button>'
+              + (typeof renderHelpTipButtonHtml === "function" ? renderHelpTipButtonHtml("cron.manual_run_now") : '')
               + '<button class="btn-ghost sched-toggle-btn" type="button" style="font-size:11.5px;padding:3px 9px">' + (s.enabled ? "Pause" : "Enable") + '</button>'
               + (s.builtin ? '' : '<button class="btn-ghost sched-del-btn" type="button" style="font-size:11.5px;padding:3px 9px;color:var(--danger)">Delete</button>')
               + '</div></div>'
               + '<div style="display:flex;gap:12px;flex-wrap:wrap;font-size:12px;color:var(--muted)">'
               + '<span>Action: <strong style="color:var(--text)">' + esc(s.action_type) + (s.action_type === "run_pup" ? " (" + esc(s.model) + ")" : "") + '</strong></span>'
               + '<span>Next: <strong style="color:var(--text)">' + esc(formatScheduleLocalTime(s.next_run_at)) + '</strong></span>'
-              + '<span>0-Token Skips: <strong style="color:var(--ok)">' + esc(String(s.zero_token_skips || 0)) + '</strong></span>'
+              + '<span class="help-label-row">0-Token Skips: <strong style="color:var(--ok)">' + esc(String(s.zero_token_skips || 0)) + '</strong>' + (typeof renderHelpTipButtonHtml === "function" ? renderHelpTipButtonHtml("cron.zero_token_skip") : '') + '</span>'
               + '<span>Triggered: <strong style="color:var(--text)">' + esc(String(s.triggered_runs || 0)) + '</strong></span>'
               + '</div>'
               + (s.check_cmd ? '<div style="font-size:11.5px;font-family:var(--mono);color:var(--muted);background:var(--bg);padding:5px 8px;border-radius:6px;border:1px solid var(--border)">check (' + esc(s.trigger_on) + '): ' + esc(s.check_cmd) + '</div>' : '')
@@ -65070,7 +65269,7 @@ body.light .tr-kpi-pill {
       ? '<span class="fleet-status-pill tone-green">online</span>'
       : '<span class="fleet-status-pill tone-red">offline</span>';
     const slotHead = '<div class="fleet-subcard-head">'
-      + '<span class="fleet-subcard-title">RTX 5090 Slot 2 · Local-Basalt Concurrency</span>'
+      + '<span class="fleet-subcard-title">RTX 5090 Slot 2 · Local-Basalt Concurrency ' + (typeof renderHelpTipButtonHtml === "function" ? renderHelpTipButtonHtml("usage.gpu_basalt_concurrency") : "") + '</span>'
       + '<span class="fleet-status-pill tone-' + (kvThrash ? "red" : "green") + '">'
       + esc(activeBasalt + " / " + basaltCap + " slots") + "</span>"
       + onlineBadge
@@ -65092,7 +65291,7 @@ body.light .tr-kpi-pill {
       : "Pup #" + (FLEET_SAFE_BASALT_CAP + 1) + "+ spills from the local Basalt slots to OpenRouter "
         + spillModel + ". Live spillover: " + Math.max(activeSpill, spillPups)
         + (queuedPups > 0 ? " (" + queuedPups + " queued — spillover disabled)" : "") + ".";
-    sub1.push('<div class="' + spillCls + '">' + esc(spillMsg) + "</div>");
+    sub1.push('<div class="' + spillCls + '">' + esc(spillMsg) + (typeof renderHelpTipButtonHtml === "function" ? " " + renderHelpTipButtonHtml("usage.kv_thrash") : "") + "</div>");
     sub1.push('<div class="fleet-chain-pills">' + spillChain.map(function (m, i) {
       return '<span class="fleet-chain-pill' + (i === 0 ? " is-active" : "") + '">' + esc(fleetSafeStr(m)) + "</span>";
     }).join("") + "</div>");
@@ -65175,8 +65374,8 @@ body.light .tr-kpi-pill {
     return '<div class="fleet-usage-grid">' + subcard1 + subcard2 + "</div>";
   }
 
-  function fleetKpiBox(label, beforeAfter, delta, deltaTone) {
-    return '<div class="fleet-kpi-box"><span class="fleet-kpi-label">' + esc(label) + "</span>"
+  function fleetKpiBox(label, beforeAfter, delta, deltaTone, labelSuffixHtml) {
+    return '<div class="fleet-kpi-box"><span class="fleet-kpi-label">' + esc(label) + (labelSuffixHtml || "") + "</span>"
       + '<span class="fleet-kpi-before-after">' + esc(beforeAfter) + "</span>"
       + (delta ? '<span class="fleet-kpi-delta tone-' + (deltaTone || "muted") + '">' + esc(delta) + "</span>" : "")
       + "</div>";
@@ -65249,7 +65448,8 @@ body.light .tr-kpi-pill {
         bph.toFixed(2) + " beads/h" + (etaDelta ? " · " + etaDelta : ""), etaTone)
       + fleetKpiBox("Quota Impact", curBurn.toFixed(2) + "%/d → " + projBurn.toFixed(2) + "%/d",
         "+" + clearDelta.toFixed(2) + "% batch · +" + horizonDelta.toFixed(2) + "% 24h", burnTone)
-      + fleetKpiBox("Reset-Window Safety", safetyText, safetyMeta.label, safetyMeta.tone)
+      + fleetKpiBox("Reset-Window Safety", safetyText, safetyMeta.label, safetyMeta.tone,
+        (typeof renderHelpTipButtonHtml === "function" ? renderHelpTipButtonHtml("fleet.quota_pace_headroom") : ""))
       + fleetKpiBox("OpenRouter Spillover Cost", "$0.00 local Basalt · " + formatFleetUsd(spillUsd),
         spillBeads.toFixed(1) + " beads on " + fleetSafeStr(ws.spillover_model || "qwen4"), spillUsd > 0 ? "amber" : "green")
       + "</div>");
@@ -65439,7 +65639,10 @@ body.light .tr-kpi-pill {
       ];
       out.push('<div class="fleet-kpi-label">Read-Only Policy Inspection</div>'
         + '<div class="fleet-policy-grid">' + rows.map(function (r) {
-        return '<div class="fleet-policy-row"><span class="fleet-policy-k">' + esc(r[0]) + "</span>"
+        const keyExtra = (r[0] === "tight_headroom_ratio" && typeof renderHelpTipButtonHtml === "function")
+          ? renderHelpTipButtonHtml("fleet.quota_pace_headroom")
+          : "";
+        return '<div class="fleet-policy-row"><span class="fleet-policy-k">' + esc(r[0]) + keyExtra + "</span>"
           + '<span class="fleet-policy-v">' + esc(r[1]) + "</span></div>";
       }).join("") + "</div>");
     }
@@ -67346,6 +67549,587 @@ body.light .tr-kpi-pill {
     window._refreshVisualInbox = function () { return visualInboxController.refresh({ silent: true }); };
     window._openLatestInboxOutput = function (opts) { return visualInboxController.openLatestUnread(opts); };
   }
+
+  // --- Reusable ? Help Popover Pure Helpers (wp-e3l.28) ---
+  function _helpTipEsc(v) {
+    return String(v == null ? "" : v)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  const HELP_TOOLTIP_CATALOG = Object.freeze({
+    // Surface 1: Settings
+    "settings.direct_wake": {
+      title: "Direct-Wake Policy",
+      surface: "Settings",
+      body: "Controls whether the Den Lead may wake Pups or send tasks directly into a project that already has a live Lead Alpha.",
+      meta: "Recommended: Only when project has no live Lead Alpha."
+    },
+    "settings.tier2_vs_tier3": {
+      title: "Tier-2 vs Tier-3 Permissions",
+      surface: "Settings",
+      body: "Tier-2 actions (routine cross-project coordination and safe workspace approvals) can be resolved by the Den Lead. Tier-3 and human_only actions (destructive commands, secrets, billing, or live policy changes) always require explicit human approval.",
+      meta: "Uncheck to route Tier-2 approvals to you too."
+    },
+    "settings.failover_trigger": {
+      title: "Failover Trigger (% quota)",
+      surface: "Settings",
+      body: "Quota utilization percentage that initiates automatic handoff to the next enabled pack in your priority order so in-flight work finishes cleanly before hitting 100%.",
+      meta: "Range: 50–99%. Lower values leave more safety buffer for handoff briefs."
+    },
+    "settings.failover_exhaustion": {
+      title: "Last Enabled Pack Exhausted",
+      surface: "Settings",
+      body: "Chooses what WolfeDen does when every enabled pack in your failover chain reaches its limit: either save a handoff brief and pause work at $0 overage, or continue on paid Cloud API credits.",
+      meta: "Default: Save Handoff Brief & Pause Work."
+    },
+    "settings.routing_state_machine": {
+      title: "Routing & Fallback State Machine",
+      surface: "Settings",
+      body: "Three-stage execution order: Stage 1 uses native subscription CLIs (claude, agy, codex), Stage 2 falls back to the exact model via OpenRouter/CCR, and Stage 3 uses the closest healthy model in your fallback chain.",
+      meta: "Prevents silent paid API billing when a native CLI is missing or logged out."
+    },
+    "settings.routing_native_unavailable": {
+      title: "When Native CLI Unavailable",
+      surface: "Settings",
+      body: "Decides how WolfeDen responds if a plan CLI is missing, unauthenticated, or offline. You can ask for confirmation before spending OpenRouter credits, auto-fallback with a loud warning banner, or block paid API fallback entirely.",
+      meta: "Recommended: Confirm before using OpenRouter API."
+    },
+    "settings.routing_or_failure": {
+      title: "When OpenRouter Exact Model Fails",
+      surface: "Settings",
+      body: "Controls rescue behavior if the requested OpenRouter slug fails (rate limit, missing key, or outage): substitute the closest healthy fallback, restrict rescue to $0 local GPU models, or fail and stop without substituting.",
+      meta: "Check the mismatch warning toggle to stay informed on substitutions."
+    },
+    "settings.offline_fallback_24h": {
+      title: "Offline Fallback 24h Cap",
+      surface: "Settings",
+      body: "Estimated 24-hour API-equivalent spending cap used only when live provider quota polling is unavailable or offline. Set to 0 to disable this fallback threshold.",
+      meta: "Does not affect live provider quota readings when online."
+    },
+    "settings.offline_fallback_7d": {
+      title: "Offline Fallback 7d Cap",
+      surface: "Settings",
+      body: "Estimated 7-day API-equivalent spending cap used only when live provider quota telemetry is unavailable. Set to 0 to disable.",
+      meta: "Acts as a backup safety rail for weekly plan budgets."
+    },
+    "settings.est_7d_cap": {
+      title: "Provider Est. 7d Cap",
+      surface: "Settings",
+      body: "Estimated weekly API-equivalent budget used as a fallback denominator for Antigravity or Codex utilization bars when a provider does not return an exact live percentage.",
+      meta: "Live percentages always take precedence over offline fallback caps."
+    },
+    "settings.max_running_agents": {
+      title: "Max Running Agents",
+      surface: "Settings",
+      body: "Soft ceiling for concurrently active agent threads across the workspace. Exceeding this threshold triggers the Over-Leverage guard warning.",
+      meta: "Does not kill running agents; warns before spawning more load."
+    },
+    "settings.max_wip_tasks": {
+      title: "Max In-Progress Tasks",
+      surface: "Settings",
+      body: "Maximum number of beads/tasks recommended in active progress at the same time before the guard flags excessive WIP.",
+      meta: "Keeping WIP bounded reduces stalled reviews and context churn."
+    },
+    "settings.launch_burst_limit": {
+      title: "10m Launch Burst Limit",
+      surface: "Settings",
+      body: "Maximum number of agent launches allowed inside a rolling 10-minute window before the Over-Leverage guard alerts you to a spawn spike.",
+      meta: "Helps catch accidental loops or overly eager fan-outs."
+    },
+    "settings.burn_rate_alert": {
+      title: "Burn Alert ($/hr)",
+      surface: "Settings",
+      body: "Hourly API spend rate that triggers a burn-rate warning banner. Set to 0 to disable hourly spend alerts.",
+      meta: "Monitors fast-burning paid sessions before daily caps hit."
+    },
+    "settings.auto_compact_threshold": {
+      title: "Auto-Compact Threshold (%)",
+      surface: "Settings",
+      body: "Context fill percentage at which managed WolfeDen threads automatically rotate into a fresh backend session while preserving full visible chat history.",
+      meta: "Native Claude threads continue to use the manual Compact action."
+    },
+    "settings.pulse_interval": {
+      title: "Pulse Interval (min)",
+      surface: "Settings",
+      body: "Clock-aligned cadence (e.g. every 30 minutes at :00/:30) for Pulse release-window checkpoints that drain, restart if drifted, and resume Lead Alphas.",
+      meta: "Range: 10–60 min. Enable 'Skip if clean' to avoid unnecessary restarts."
+    },
+    "settings.pulse_wind_down": {
+      title: "Pulse Wind-Down (min)",
+      surface: "Settings",
+      body: "Warning window immediately before a Pulse lock. Active agents receive a wind-down notice to wrap up work and flush checkpoints before drain begins.",
+      meta: "Range: 1–15 min. Must be shorter than the Pulse interval."
+    },
+    "settings.pulse_soft_grace": {
+      title: "Pulse Soft Grace (sec)",
+      surface: "Settings",
+      body: "Extra seconds granted after the Pulse lock starts for nearly finished turns to complete gracefully before forcing a restart handoff.",
+      meta: "Range: 30–600 sec."
+    },
+    "settings.lan_bind_host": {
+      title: "LAN Bind Host",
+      surface: "Settings",
+      body: "Network interface WolfeDen binds to in LAN Hub Mode. Use 0.0.0.0 to accept LAN/Tailscale connections on all interfaces, or enter a specific private IP to restrict exposure.",
+      meta: "Requires a server restart to take effect. Loopback stays frictionless."
+    },
+    "settings.ngrok_static_domain": {
+      title: "ngrok Static Domain",
+      surface: "Settings",
+      body: "Optional reserved ngrok hostname (for example your-name.ngrok-free.app) so your remote phone or laptop bookmark stays stable across restarts.",
+      meta: "Leave blank to receive a random ephemeral ngrok URL."
+    },
+    "settings.ngrok_oauth_gate": {
+      title: "ngrok OAuth Gate",
+      surface: "Settings",
+      body: "Identity provider enforced at the ngrok edge before traffic reaches WolfeDen. Pair with Allowed Email so only your account can open the remote tunnel.",
+      meta: "Selecting 'None (unsafe)' exposes the server without edge login."
+    },
+
+    // Surface 2: Usage / Performance
+    "usage.prompt_cache_hit": {
+      title: "Prompt Cache Hit Rate",
+      surface: "Usage",
+      body: "Share of input tokens served from provider prompt cache instead of being re-processed at full token price. Higher percentages indicate warmer sessions and lower cost/latency.",
+      meta: "Calculated across the selected usage window."
+    },
+    "usage.tier_matched_claude_api": {
+      title: "Tier-Matched Claude API Baseline",
+      surface: "Usage",
+      body: "Estimated cost if the same workload had run directly on matching Anthropic API tiers (flagship models to Opus, mid/fast models to Sonnet) instead of packrun, OpenRouter, or local GPUs.",
+      meta: "Used to measure realistic offload savings without overstating flagship prices."
+    },
+    "usage.token_offload_split": {
+      title: "Token Offload Split",
+      surface: "Usage",
+      body: "Proportion of total tokens handled by offloaded routes (OpenRouter and local GPUs) versus direct Claude subscription/API traffic.",
+      meta: "Higher offload % preserves Claude weekly quota for high-leverage work."
+    },
+    "usage.gpu_basalt_concurrency": {
+      title: "GPU / Basalt Concurrency",
+      surface: "Usage",
+      body: "Tracks active Pups occupying RTX 5090 Slot 2 local-basalt slots. The safe cap keeps KV cache resident in VRAM; Pup #5+ spills to OpenRouter or Helium.",
+      meta: "Use Simulate / What-If to preview spillover before scaling up."
+    },
+    "usage.kv_thrash": {
+      title: "KV Thrash Risk",
+      surface: "Usage",
+      body: "Occurs when too many concurrent local-basalt Pups compete for GPU VRAM, forcing KV cache eviction and recomputation. Throughput drops sharply and latency spikes.",
+      meta: "Keep active Basalt Pups at or below safe cap (4) to avoid thrashing."
+    },
+    "usage.tok_s": {
+      title: "Output Speed (tok/s)",
+      surface: "Usage",
+      body: "Average generated output tokens per second for each pack or Role × Model slice inside the selected window.",
+      meta: "Click column header to sort; compare local GPU vs cloud latency."
+    },
+    "usage.pass_rate": {
+      title: "Pass Rate",
+      surface: "Usage",
+      body: "Percentage of completed tasks or runs for this slice that finished cleanly without failing checks or requiring rework.",
+      meta: "Balance Pass Rate against Cost and Avg Bead Speed."
+    },
+    "usage.block_rate": {
+      title: "Block Rate",
+      surface: "Usage",
+      body: "Percentage of tasks in this slice that became blocked waiting on missing context, dependencies, failed verification, or human escalation.",
+      meta: "High block rates often signal unclear specs or underpowered model tier."
+    },
+
+    // Surface 3: Fleet What-If
+    "fleet.beta_leads": {
+      title: "Beta Leads",
+      surface: "Fleet",
+      body: "Simulated number of parallel Beta lead agents coordinating slices of work and reviewing Pup output.",
+      meta: "Read-only simulation parameter — live fleet counts are unchanged."
+    },
+    "fleet.total_pups": {
+      title: "Total Pups",
+      surface: "Fleet",
+      body: "Total concurrent worker Pups modeled in Pass 1. Pups up to the local-basalt cap run on local GPU; overflow Pups spill over or queue depending on your spillover setting.",
+      meta: "Watch the spillover badge to spot overflow above the safe cap."
+    },
+    "fleet.basalt_cap": {
+      title: "Local-Basalt Safe Cap",
+      surface: "Fleet",
+      body: "Maximum concurrent Pups assigned to RTX 5090 local-basalt slots before spilling over. Setting above 4 increases KV thrash risk and reduces effective tokens/sec.",
+      meta: "Safe default: 4 slots."
+    },
+    "fleet.spillover_chain": {
+      title: "Spillover Chain",
+      surface: "Fleet",
+      body: "When enabled, Pups beyond the local-basalt cap automatically spill to your selected overflow model (for example Helium on plan credits or OpenRouter) instead of waiting in queue.",
+      meta: "Disabling spillover keeps GPU spend $0 but queues excess Pups."
+    },
+    "fleet.epic_pacing": {
+      title: "Epic Pacing Target",
+      surface: "Fleet",
+      body: "Scopes the simulation ETA and quota burn calculation to a specific open Epic's remaining beads, or uses the custom Bead count below when set to Active Backlog.",
+      meta: "Helps verify whether an Epic finishes before quota reset."
+    },
+    "fleet.quota_pace_headroom": {
+      title: "Reset-Window Safety & Headroom",
+      surface: "Fleet",
+      body: "Compares projected days until 100% quota exhaustion against days until your reset window. tight_headroom_ratio defines the minimum safety buffer before quotes recommend queueing or slowing down.",
+      meta: "Higher headroom lowers the risk of hitting limits mid-Epic."
+    },
+    "fleet.work_size_priority": {
+      title: "Work Size & Priority",
+      surface: "Fleet",
+      body: "Inputs to the stateless Pass 2 quote preview: work size estimates expected bead/Pup footprint, while priority determines urgency when comparing immediate dispatch vs queueing until reset.",
+      meta: "Quotes are read-only previews; applying policy requires confirmation."
+    },
+
+    // Surface 4: Cron
+    "cron.schedule_jitter_exact": {
+      title: "5-Field Cron & Local Time",
+      surface: "Cron",
+      body: "Standard 5-field cron expression (minute hour day-of-month month day-of-week) evaluated in your server's local timezone. Non-exact ticks may use minor scheduling jitter to avoid launch spikes unless exact timing is required.",
+      meta: "Example: 15 */6 * * * runs every 6 hours at :15."
+    },
+    "cron.check_cmd": {
+      title: "Pre-Flight check_cmd",
+      surface: "Cron",
+      body: "Optional lightweight shell command run before waking an agent. When it does not match Trigger On, WolfeDen logs a 0-token skip instead of launching a model.",
+      meta: "Output from check_cmd is injected into {check_output} in your prompt."
+    },
+    "cron.zero_token_skip": {
+      title: "Zero-Token Skips",
+      surface: "Cron",
+      body: "Count of scheduled ticks where the pre-flight check_cmd decided no action was needed, avoiding any LLM call or token spend.",
+      meta: "Controlled by Trigger On (non-zero exit, printed output, or always)."
+    },
+    "cron.manual_run_now": {
+      title: "Manual Run Now / Dry Run",
+      surface: "Cron",
+      body: "Triggers the job immediately outside its cron cadence. Safe Janitor offers Dry Run to preview candidates safely and Run Live Now to execute cleanup with current thresholds.",
+      meta: "Manual runs are tagged separately from scheduled Cron ticks in run logs."
+    },
+    "cron.janitor_dry_run": {
+      title: "Scheduled Dry-Run Mode",
+      surface: "Cron",
+      body: "When checked, automated Safe Janitor cron ticks only preview what would be cleaned and write audit logs without deleting or archiving anything.",
+      meta: "Leave enabled until you are confident in your idle/age thresholds."
+    },
+    "cron.action_type": {
+      title: "Schedule Action Type",
+      surface: "Cron",
+      body: "Selects what runs when a cron schedule triggers: launch an isolated Pup thread, execute a shell command directly, or post a follow-up message into an existing live thread.",
+      meta: "Use 'Run shell command' for deterministic scripts that need no LLM."
+    }
+  });
+
+  function resolveHelpTooltipContent(key, fallbackAttrs) {
+    const k = String(key || "").trim();
+    const entry = (k && Object.prototype.hasOwnProperty.call(HELP_TOOLTIP_CATALOG, k))
+      ? HELP_TOOLTIP_CATALOG[k]
+      : null;
+    const fb = (fallbackAttrs && typeof fallbackAttrs === "object") ? fallbackAttrs : {};
+    if (entry && String(entry.body || "").trim()) {
+      return {
+        key: k,
+        title: String(entry.title || fb.title || "Help"),
+        surface: String(entry.surface || fb.surface || ""),
+        body: String(entry.body),
+        meta: String(entry.meta || fb.meta || "")
+      };
+    }
+    const fbBody = String(fb.body || "").trim();
+    if (!fbBody) return null;
+    return {
+      key: k,
+      title: String(fb.title || "Help"),
+      surface: String(fb.surface || ""),
+      body: fbBody,
+      meta: String(fb.meta || "")
+    };
+  }
+
+  function computeHelpPopoverPosition(anchorRect, popoverSize, viewport, opts) {
+    const a = anchorRect || { top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 };
+    const p = popoverSize || { width: 260, height: 100 };
+    const v = viewport || { width: 1024, height: 768 };
+    const o = (opts && typeof opts === "object") ? opts : {};
+    const gap = Number.isFinite(o.gap) ? o.gap : 8;
+    const margin = Number.isFinite(o.margin) ? o.margin : 12;
+    const spaceAbove = a.top - margin;
+    const spaceBelow = v.height - a.bottom - margin;
+    let placement = "top";
+    if (o.preferredPlacement === "bottom") {
+      if (spaceBelow >= p.height + gap) placement = "bottom";
+      else if (spaceAbove >= p.height + gap) placement = "top";
+      else placement = spaceBelow >= spaceAbove ? "bottom" : "top";
+    } else {
+      if (spaceAbove >= p.height + gap) placement = "top";
+      else if (spaceBelow >= p.height + gap) placement = "bottom";
+      else placement = spaceAbove >= spaceBelow ? "top" : "bottom";
+    }
+    const rawTop = placement === "top"
+      ? (a.top - p.height - gap)
+      : (a.bottom + gap);
+    const maxTop = Math.max(margin, v.height - p.height - margin);
+    const top = Math.max(margin, Math.min(maxTop, rawTop));
+    const anchorCenterX = a.left + (a.width / 2);
+    const rawLeft = anchorCenterX - (p.width / 2);
+    const maxLeft = Math.max(margin, v.width - p.width - margin);
+    const left = Math.max(margin, Math.min(maxLeft, rawLeft));
+    const arrowLeft = Math.max(14, Math.min(Math.max(14, p.width - 14), anchorCenterX - left));
+    return {
+      top: Math.round(top),
+      left: Math.round(left),
+      placement: placement,
+      arrowLeft: Math.round(arrowLeft)
+    };
+  }
+
+  function renderHelpTipButtonHtml(key, opts) {
+    const k = String(key || "").trim();
+    const o = (opts && typeof opts === "object") ? opts : {};
+    const entry = (k && Object.prototype.hasOwnProperty.call(HELP_TOOLTIP_CATALOG, k))
+      ? HELP_TOOLTIP_CATALOG[k]
+      : null;
+    const label = String(o.label || (entry && entry.title) || k || "Help");
+    return '<button type="button" class="help-tip-btn" data-help-tip="'
+      + _helpTipEsc(k)
+      + '" aria-label="Help: '
+      + _helpTipEsc(label)
+      + '" aria-expanded="false">?</button>';
+  }
+  // --- End Reusable ? Help Popover Pure Helpers (wp-e3l.28) ---
+
+  // --- Reusable ? Help Popover Controller (wp-e3l.28) ---
+  const _helpTipState = {
+    open: false,
+    pinned: false,
+    triggerEl: null,
+    key: "",
+    hideTimer: null
+  };
+  const _HELP_TIP_SELECTOR = ".help-tip-btn[data-help-tip], .help-tip-btn[data-help-body]";
+
+  function _getHelpPopoverEl() {
+    return (typeof document !== "undefined") ? document.getElementById("wolfedenHelpPopover") : null;
+  }
+
+  function _clearHelpHideTimer() {
+    if (_helpTipState.hideTimer) {
+      clearTimeout(_helpTipState.hideTimer);
+      _helpTipState.hideTimer = null;
+    }
+  }
+
+  function _scheduleHelpHide() {
+    _clearHelpHideTimer();
+    _helpTipState.hideTimer = setTimeout(function () {
+      if (!_helpTipState.pinned) closeHelpPopover();
+    }, 140);
+  }
+
+  function _clearHelpTriggerAttrs(btn) {
+    if (!btn) return;
+    btn.classList.remove("is-open");
+    btn.setAttribute("aria-expanded", "false");
+    btn.removeAttribute("aria-describedby");
+  }
+
+  function repositionHelpPopover() {
+    if (!_helpTipState.open || !_helpTipState.triggerEl) return false;
+    const pop = _getHelpPopoverEl();
+    if (!pop) return false;
+    const btn = _helpTipState.triggerEl;
+    if (!btn.isConnected) {
+      closeHelpPopover();
+      return false;
+    }
+    const aRect = btn.getBoundingClientRect();
+    const vw = window.innerWidth || (document.documentElement && document.documentElement.clientWidth) || 1024;
+    const vh = window.innerHeight || (document.documentElement && document.documentElement.clientHeight) || 768;
+    if (aRect.width === 0 && aRect.height === 0) {
+      closeHelpPopover();
+      return false;
+    }
+    if (aRect.bottom < 0 || aRect.top > vh || aRect.right < 0 || aRect.left > vw) {
+      closeHelpPopover();
+      return false;
+    }
+    const pRect = pop.getBoundingClientRect();
+    const pos = computeHelpPopoverPosition(
+      aRect,
+      { width: pRect.width || 260, height: pRect.height || 100 },
+      { width: vw, height: vh },
+      { gap: 8, margin: 12, preferredPlacement: "top" }
+    );
+    pop.style.top = pos.top + "px";
+    pop.style.left = pos.left + "px";
+    pop.setAttribute("data-placement", pos.placement);
+    pop.style.setProperty("--arrow-x", pos.arrowLeft + "px");
+    return true;
+  }
+
+  function openHelpPopover(btn, opts) {
+    if (!btn || typeof btn.getAttribute !== "function") return false;
+    const pop = _getHelpPopoverEl();
+    if (!pop) return false;
+    const key = btn.getAttribute("data-help-tip") || "";
+    const content = resolveHelpTooltipContent(key, {
+      title: btn.getAttribute("data-help-title") || "",
+      surface: btn.getAttribute("data-help-surface") || "",
+      body: btn.getAttribute("data-help-body") || "",
+      meta: btn.getAttribute("data-help-meta") || ""
+    });
+    if (!content) return false;
+
+    _clearHelpHideTimer();
+    const pin = Boolean(opts && opts.pin);
+    if (_helpTipState.triggerEl && _helpTipState.triggerEl !== btn) {
+      _clearHelpTriggerAttrs(_helpTipState.triggerEl);
+    }
+
+    const titleEl = document.getElementById("wolfedenHelpPopoverTitle");
+    const surfaceEl = document.getElementById("wolfedenHelpPopoverSurface");
+    const bodyEl = document.getElementById("wolfedenHelpPopoverBody");
+    const metaEl = document.getElementById("wolfedenHelpPopoverMeta");
+    if (titleEl) titleEl.textContent = content.title;
+    if (surfaceEl) {
+      surfaceEl.textContent = content.surface;
+      surfaceEl.style.display = content.surface ? "" : "none";
+    }
+    if (bodyEl) bodyEl.textContent = content.body;
+    if (metaEl) {
+      metaEl.textContent = content.meta;
+      metaEl.style.display = content.meta ? "" : "none";
+    }
+
+    pop.classList.add("is-open");
+    pop.setAttribute("aria-hidden", "false");
+    btn.classList.add("is-open");
+    btn.setAttribute("aria-expanded", "true");
+    btn.setAttribute("aria-describedby", "wolfedenHelpPopover");
+
+    _helpTipState.open = true;
+    _helpTipState.pinned = pin || (_helpTipState.pinned && _helpTipState.triggerEl === btn);
+    _helpTipState.triggerEl = btn;
+    _helpTipState.key = content.key;
+    repositionHelpPopover();
+    return true;
+  }
+
+  function closeHelpPopover(opts) {
+    _clearHelpHideTimer();
+    const pop = _getHelpPopoverEl();
+    const prevTrigger = _helpTipState.triggerEl;
+    if (pop) {
+      pop.classList.remove("is-open");
+      pop.setAttribute("aria-hidden", "true");
+    }
+    _clearHelpTriggerAttrs(prevTrigger);
+    _helpTipState.open = false;
+    _helpTipState.pinned = false;
+    _helpTipState.triggerEl = null;
+    _helpTipState.key = "";
+    if (opts && opts.restoreFocus && prevTrigger && prevTrigger.isConnected && typeof prevTrigger.focus === "function") {
+      try { prevTrigger.focus(); } catch (_) {}
+    }
+  }
+
+  function _matchHelpTrigger(target) {
+    return (target && typeof target.closest === "function") ? target.closest(_HELP_TIP_SELECTOR) : null;
+  }
+
+  if (typeof document !== "undefined") {
+    document.addEventListener("pointerover", function (ev) {
+      if (ev.pointerType === "touch") return;
+      const btn = _matchHelpTrigger(ev.target);
+      if (btn) {
+        _clearHelpHideTimer();
+        openHelpPopover(btn, { pin: _helpTipState.pinned && _helpTipState.triggerEl === btn });
+        return;
+      }
+      if (ev.target && typeof ev.target.closest === "function" && ev.target.closest("#wolfedenHelpPopover")) {
+        _clearHelpHideTimer();
+      }
+    });
+
+    document.addEventListener("pointerout", function (ev) {
+      if (ev.pointerType === "touch" || _helpTipState.pinned || !_helpTipState.open) return;
+      const btn = _matchHelpTrigger(ev.target);
+      const inPop = ev.target && typeof ev.target.closest === "function" && ev.target.closest("#wolfedenHelpPopover");
+      if (!btn && !inPop) return;
+      const rel = ev.relatedTarget;
+      if (_matchHelpTrigger(rel) || (rel && typeof rel.closest === "function" && rel.closest("#wolfedenHelpPopover"))) {
+        _clearHelpHideTimer();
+        return;
+      }
+      _scheduleHelpHide();
+    });
+
+    document.addEventListener("focusin", function (ev) {
+      const btn = _matchHelpTrigger(ev.target);
+      if (!btn) return;
+      _clearHelpHideTimer();
+      openHelpPopover(btn, { pin: _helpTipState.pinned && _helpTipState.triggerEl === btn });
+    });
+
+    document.addEventListener("focusout", function (ev) {
+      if (_helpTipState.pinned || !_helpTipState.open) return;
+      const btn = _matchHelpTrigger(ev.target);
+      if (!btn) return;
+      const rel = ev.relatedTarget;
+      if (_matchHelpTrigger(rel) || (rel && typeof rel.closest === "function" && rel.closest("#wolfedenHelpPopover"))) {
+        return;
+      }
+      closeHelpPopover();
+    });
+
+    document.addEventListener("click", function (ev) {
+      const btn = _matchHelpTrigger(ev.target);
+      if (!btn) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (_helpTipState.open && _helpTipState.pinned && _helpTipState.triggerEl === btn) {
+        closeHelpPopover();
+      } else {
+        openHelpPopover(btn, { pin: true });
+      }
+    });
+
+    document.addEventListener("keydown", function (ev) {
+      if (ev.key === "Escape" && _helpTipState.open) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeHelpPopover({ restoreFocus: true });
+      }
+    }, true);
+
+    document.addEventListener("pointerdown", function (ev) {
+      if (!_helpTipState.open) return;
+      const target = ev.target;
+      if (_matchHelpTrigger(target)) return;
+      if (target && typeof target.closest === "function" && target.closest("#wolfedenHelpPopover")) return;
+      closeHelpPopover();
+    }, true);
+  }
+
+  if (typeof window !== "undefined") {
+    window.addEventListener("scroll", function () {
+      if (_helpTipState.open) repositionHelpPopover();
+    }, true);
+    window.addEventListener("resize", function () {
+      if (_helpTipState.open) repositionHelpPopover();
+    });
+    window.WolfeDenHelpPopover = {
+      open: openHelpPopover,
+      close: closeHelpPopover,
+      reposition: repositionHelpPopover,
+      getCatalog: function () { return HELP_TOOLTIP_CATALOG; },
+      computePosition: computeHelpPopoverPosition,
+      renderButtonHtml: renderHelpTipButtonHtml
+    };
+  }
+  // --- End Reusable ? Help Popover Controller (wp-e3l.28) ---
 
   updateNotifyButton();
   connectSidebarEvents();
