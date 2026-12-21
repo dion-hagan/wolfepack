@@ -45,9 +45,9 @@ func TestResolveRunMaxTurnsWithModeBasaltBuilderVsCloudAndReviewer(t *testing.T)
 		{"local-vllm builder empty effort stays 30", DefaultMaxTurns, false, "", "pup", "local-vllm", "acceptEdits", DefaultMaxTurns},
 		{"local-vllm builder max effort stays 50", DefaultMaxTurns, false, "max", "pup", "local-vllm", "acceptEdits", DefaultMaxTurnsEffortMax},
 
-		// glm-pro Reviewer stays at 25 even if caller passed 80 non-explicitly.
-		{"glm-pro reviewer stays 25", DefaultMaxTurns, false, "medium", "reviewer", "glm-pro", "plan", DefaultReviewerGLMProMaxTurns},
-		{"glm-pro reviewer drops auto 80 to 25", DefaultBasaltBuilderMaxTurns, false, "max", "reviewer", "glm-pro", "plan", DefaultReviewerGLMProMaxTurns},
+		// glm-pro Reviewer stays at 12 even if caller passed 80 non-explicitly.
+		{"glm-pro reviewer stays 12", DefaultMaxTurns, false, "medium", "reviewer", "glm-pro", "plan", DefaultReviewerGLMProMaxTurns},
+		{"glm-pro reviewer drops auto 80 to 12", DefaultBasaltBuilderMaxTurns, false, "max", "reviewer", "glm-pro", "plan", DefaultReviewerGLMProMaxTurns},
 
 		// Spillover / engine-flip downgrade: non-explicit 80 drops back when model leaves local-basalt.
 		{"spilled to qwen4 empty effort drops 80 to 30", DefaultBasaltBuilderMaxTurns, false, "", "pup", "qwen4", "acceptEdits", DefaultMaxTurns},

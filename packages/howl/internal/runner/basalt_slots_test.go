@@ -320,9 +320,12 @@ func TestRunRoleAwareBuilderAndReviewerCaps(t *testing.T) {
 		}
 	})
 
-	t.Run("3rd reviewer spills to glm-pro with medium effort and local_basalt_reviewer_cap_reached", func(t *testing.T) {
+	t.Run("3rd reviewer spills to $0 helium (never glm-pro) with medium effort and local_basalt_reviewer_cap_reached", func(t *testing.T) {
 		tmp, runsDir, cfgPath := newBasaltRunEnv(t)
+		t.Setenv("WOLFE_AGY_DISABLE", "")
+		t.Setenv("WOLFE_ANTIGRAVITY_QUOTA_PCT", "40")
 		fakeCCR, recordPath := writeRecordingCCR(t, tmp)
+		fakeAgy, agyRecord := writeFakeAgy(t, tmp, false)
 
 		for i := 1; i <= 2; i++ {
 			o, err := AcquireLocalBasaltSlotWithRole(BasaltSlotRequest{
@@ -346,23 +349,71 @@ func TestRunRoleAwareBuilderAndReviewerCaps(t *testing.T) {
 			ClaudeHome:     filepath.Dir(cfgPath),
 			WolfedenCfg:    cfgPath,
 			CCRBinary:      fakeCCR,
+			AgyBinary:      fakeAgy,
 		})
 		if err != nil {
 			t.Fatalf("Run failed: %v", err)
 		}
-		models := recordedModels(t, recordPath)
-		if len(models) != 1 || models[0] != "OpenRouter/z-ai/glm-5.4" {
-			t.Fatalf("models = %v, want [OpenRouter/z-ai/glm-5.4]", models)
+		if _, statErr := os.Stat(recordPath); statErr == nil {
+			t.Fatalf("CCR/OpenRouter must not be called when reviewer spills to $0 helium")
+		}
+		if _, statErr := os.Stat(agyRecord); statErr != nil {
+			t.Fatalf("fake agy was not invoked for helium reviewer spillover: %v", statErr)
 		}
 		loaded := readMeta(t, res.MetaPath)
+		if loaded.Model != "helium" || loaded.SpilloverTo != "helium" {
+			t.Errorf("model=%q spillover_to=%q, want helium / helium", loaded.Model, loaded.SpilloverTo)
+		}
 		if loaded.SpilloverReason != SpilloverReasonReviewerCapReached {
 			t.Errorf("spillover_reason = %q, want %q", loaded.SpilloverReason, SpilloverReasonReviewerCapReached)
 		}
 		if loaded.Effort == nil || *loaded.Effort != "medium" {
 			t.Errorf("effort = %v, want medium", loaded.Effort)
 		}
-		if loaded.ReviewTier != "deep" || !strings.Contains(loaded.ReviewRouteReason, "basalt_reviewer_slots_full") {
-			t.Errorf("review telemetry = tier:%q reason:%q, want deep / *basalt_reviewer_slots_full*", loaded.ReviewTier, loaded.ReviewRouteReason)
+		if loaded.MaxTurns != DefaultMaxTurns {
+			t.Errorf("max_turns = %d, want %d for helium medium spillover", loaded.MaxTurns, DefaultMaxTurns)
+		}
+		if loaded.ReviewTier != "routine" || !strings.Contains(loaded.ReviewRouteReason, "basalt_reviewer_slots_full_helium") {
+			t.Errorf("review telemetry = tier:%q reason:%q, want routine / *basalt_reviewer_slots_full_helium*", loaded.ReviewTier, loaded.ReviewRouteReason)
+		}
+	})
+
+	t.Run("3rd reviewer fails closed (exit 2, never paid glm-pro) when agy helium is unavailable", func(t *testing.T) {
+		tmp, runsDir, cfgPath := newBasaltRunEnv(t)
+		t.Setenv("WOLFE_AGY_DISABLE", "1")
+		fakeCCR, recordPath := writeRecordingCCR(t, tmp)
+
+		for i := 1; i <= 2; i++ {
+			o, err := AcquireLocalBasaltSlotWithRole(BasaltSlotRequest{
+				RunsDir: runsDir, RunID: fmt.Sprintf("held-r-noagy-%d", i), Model: "local-basalt", Role: "reviewer",
+				TotalCap: 4, BuilderCap: 2, ReviewerCap: 2,
+			})
+			if err != nil || !o.Acquired {
+				t.Fatalf("pre-hold reviewer %d failed: %+v %v", i, o, err)
+			}
+			t.Cleanup(o.Lease.Release)
+		}
+
+		res, err := Run(Options{
+			Model:          "local-basalt",
+			Role:           "reviewer",
+			PermissionMode: "plan",
+			Task:           "third reviewer no agy",
+			Cwd:            tmp,
+			RunID:          "run-third-reviewer-no-agy",
+			RunsDir:        runsDir,
+			ClaudeHome:     filepath.Dir(cfgPath),
+			WolfedenCfg:    cfgPath,
+			CCRBinary:      fakeCCR,
+		})
+		if err == nil || res.ExitCode != 2 {
+			t.Fatalf("expected exit code 2 fail-closed error, got res=%+v err=%v", res, err)
+		}
+		if !strings.Contains(err.Error(), "helium reviewer spillover is unavailable") {
+			t.Errorf("unexpected error: %v", err)
+		}
+		if _, statErr := os.Stat(recordPath); statErr == nil {
+			t.Fatalf("CCR/OpenRouter must not be called when helium spillover is unavailable")
 		}
 	})
 }

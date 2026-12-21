@@ -43,7 +43,7 @@ func IsBasaltBuilderRun(role, model, permMode string) bool {
 // roles, models, and permission modes:
 //   - Explicit --max-turns always wins (clamped to MaxTurnsHardCeiling; <=0
 //     falls back to DefaultMaxTurns).
-//   - glm-pro reviewers default to DefaultReviewerGLMProMaxTurns (25).
+//   - glm-pro reviewers default to DefaultReviewerGLMProMaxTurns (12).
 //   - local-basalt non-reviewer, non-plan Builder Pups default to
 //     DefaultBasaltBuilderMaxTurns (80).
 //   - All other runs (cloud, local-vllm, reviewers, plan explorers) follow

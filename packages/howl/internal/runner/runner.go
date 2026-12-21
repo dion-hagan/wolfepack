@@ -1250,15 +1250,23 @@ func Run(opts Options) (Result, error) {
 
 	capCfg := config.ReadLocalBasaltCapConfig(paths)
 
-	// Smart reviewer tiering (wp-4yc.7): route routine small diffs to $0
-	// local-basalt (--effort max) when a Basalt reviewer slot is free, and
-	// deep/high-risk diffs to glm-pro (--effort medium, --max-turns 25).
+	// Smart reviewer tiering (wp-4yc.7 / wp-vvg.8): route routine/P1/P2/P3
+	// diffs to $0 local-basalt (--effort max) with $0 helium spillover when
+	// Basalt 2R slots are full; reserve glm-pro (--effort medium, --max-turns
+	// 12) strictly for P0/security/auth/billing/migrations.
 	reviewRoute := SelectReviewerRoute(opts, paths.RunsDir, capCfg, promptText)
 	opts.Model = reviewRoute.Model
 	reviewTier := reviewRoute.ReviewTier
 	reviewRouteReason := reviewRoute.ReviewRouteReason
 
 	lowSpendCfg := config.ReadLowSpendConfig(paths.WolfedenCfg)
+	if strings.HasSuffix(reviewRouteReason, "_slots_full_helium") && IsHeliumModel(opts.Model) {
+		gate := EvaluateHeliumSpilloverGate(paths, capCfg, lowSpendCfg)
+		if !gate.Eligible {
+			res.ExitCode = 2
+			return res, fmt.Errorf("local-basalt reviewer slots are full and $0 helium reviewer spillover is unavailable (%s); pass --basalt-wait <sec> to queue for a free $0 local-basalt reviewer slot, or --model glm-pro for a deep paid review", gate.Reason)
+		}
+	}
 	dec, err := ApplyScopedGuardrails(opts.Model, opts.PermissionMode, opts.Role, opts.Label, opts.ModelExplicit && !reviewRoute.AutoSelected, opts.ForceModel, lowSpendCfg)
 	if err != nil {
 		return res, err
@@ -1425,42 +1433,55 @@ func Run(opts Options) (Result, error) {
 			if isVLLM && (rawDeniedReason == "" || rawDeniedReason == SpilloverReasonCapReached || rawDeniedReason == SpilloverReasonBuilderCapReached) {
 				spilloverReason = SpilloverReasonVLLMCapReached
 			}
-			if !capCfg.AllowOpenRouterSpillover {
-				res.ExitCode = 2
-				return res, fmt.Errorf("%s concurrent cap reached (%d/%d active, reason=%s) and OpenRouter spillover is disabled in fleet policy", slotKind, activeAtLaunch, basaltCap, spilloverReason)
-			}
-			// Queue-first Builder policy (wp-4yc.5): in Quality/Basalt mode,
-			// do not silently spill excess Builders to Flash models unless fleet
-			// policy opts into builder_spillover_policy="spillover" or
-			// --force-model is passed. Performance/vLLM uses optional_burst.
-			if rawDeniedReason == SpilloverReasonBuilderCapReached &&
-				!isVLLM &&
-				capCfg.SpilloverStrategy != "optional_burst" &&
-				capCfg.BuilderSpilloverPolicy == "queue" &&
-				!opts.ForceModel {
-				res.ExitCode = 2
-				return res, fmt.Errorf("%s concurrent cap reached (%d/%d active, reason=%s): builder_spillover_policy=queue blocks Flash spillover — pass --basalt-wait <sec> to queue for a free $0 local-basalt slot, or pass --force-model / set builder_spillover_policy=spillover", slotKind, activeAtLaunch, basaltCap, spilloverReason)
-			}
-			spilledOver = true
-			spilloverFrom = opts.Model
 			if strings.EqualFold(strings.TrimSpace(opts.Role), "reviewer") {
-				spilloverChain = []string{"glm-pro"}
-				opts.Model = "glm-pro"
-				reviewTier = "deep"
-				if spilloverReason == SpilloverReasonReviewerCapReached {
-					reviewRouteReason = "routine_diff_basalt_reviewer_slots_full"
-				} else {
-					reviewRouteReason = "routine_diff_basalt_slots_full"
+				// Never spill routine local-basalt reviews to paid glm-pro (wp-vvg.8):
+				// spill to $0 helium (native agy). If agy/Antigravity is unavailable
+				// or exhausted, refuse with exit code 2 instead of spending OpenRouter cash.
+				gate := EvaluateHeliumSpilloverGate(paths, capCfg, lowSpendCfg)
+				if !gate.Eligible {
+					res.ExitCode = 2
+					return res, fmt.Errorf("%s concurrent cap reached (%d/%d active, reason=%s) and $0 helium reviewer spillover is unavailable (%s); pass --basalt-wait <sec> to queue for a free $0 local-basalt reviewer slot, or --model glm-pro for a deep paid review", slotKind, activeAtLaunch, basaltCap, spilloverReason, gate.Reason)
 				}
-				// Re-apply glm-pro reviewer effort/max-turns defaults after fallback.
+				spilledOver = true
+				spilloverFrom = opts.Model
+				spilloverChain = []string{"helium"}
+				opts.Model = "helium"
+				reviewTier = "routine"
+				if spilloverReason == SpilloverReasonReviewerCapReached {
+					reviewRouteReason = "routine_diff_basalt_reviewer_slots_full_helium"
+				} else {
+					reviewRouteReason = "routine_diff_basalt_slots_full_helium"
+				}
+				// Re-apply helium reviewer effort/max-turns defaults after spillover.
 				if effortWasEmpty {
 					opts.Effort = ""
 				}
 				resolvedEff, effWarns := ResolveReviewerDefaults(opts.Model, opts.Role, opts.Effort, opts.ForceModel)
 				opts.Effort = resolvedEff
 				dec.Warnings = append(dec.Warnings, effWarns...)
+				if !opts.MaxTurnsExplicit && opts.MaxTurns == DefaultMaxTurnsEffortMax {
+					opts.MaxTurns = DefaultMaxTurns
+				}
 				opts.MaxTurns = ResolveRunMaxTurnsWithMode(opts.MaxTurns, opts.MaxTurnsExplicit, opts.Effort, opts.Role, opts.Model, opts.PermissionMode)
 			} else {
+				if !capCfg.AllowOpenRouterSpillover {
+					res.ExitCode = 2
+					return res, fmt.Errorf("%s concurrent cap reached (%d/%d active, reason=%s) and OpenRouter spillover is disabled in fleet policy", slotKind, activeAtLaunch, basaltCap, spilloverReason)
+				}
+				// Queue-first Builder policy (wp-4yc.5): in Quality/Basalt mode,
+				// do not silently spill excess Builders to Flash models unless fleet
+				// policy opts into builder_spillover_policy="spillover" or
+				// --force-model is passed. Performance/vLLM uses optional_burst.
+				if rawDeniedReason == SpilloverReasonBuilderCapReached &&
+					!isVLLM &&
+					capCfg.SpilloverStrategy != "optional_burst" &&
+					capCfg.BuilderSpilloverPolicy == "queue" &&
+					!opts.ForceModel {
+					res.ExitCode = 2
+					return res, fmt.Errorf("%s concurrent cap reached (%d/%d active, reason=%s): builder_spillover_policy=queue blocks Flash spillover — pass --basalt-wait <sec> to queue for a free $0 local-basalt slot, or pass --force-model / set builder_spillover_policy=spillover", slotKind, activeAtLaunch, basaltCap, spilloverReason)
+				}
+				spilledOver = true
+				spilloverFrom = opts.Model
 				rawChain := capCfg.EffectiveSpilloverChain()
 				var gate HeliumSpilloverGateResult
 				spilloverChain, spilloverSkipped, spilloverSkipReason, gate = SelectQuotaAwareSpilloverChain(rawChain, paths, capCfg, lowSpendCfg)

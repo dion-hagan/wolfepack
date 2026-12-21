@@ -92,12 +92,12 @@ class TestResolveRunMaxTurns(unittest.TestCase):
         for model in ("glm-pro", "OpenRouter/z-ai/glm-5.4"):
             self.assertEqual(
                 _server._resolve_run_max_turns(None, effort="medium", role="reviewer", model=model, permission_mode="plan"),
-                25,
+                12,
                 model,
             )
             self.assertEqual(
                 _server._resolve_run_max_turns(None, effort="max", role="reviewer", model=model, permission_mode="plan"),
-                25,
+                12,
                 model,
             )
 

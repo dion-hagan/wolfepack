@@ -317,21 +317,31 @@ class TestBuildFleetQuoteDispatchEstimate(unittest.TestCase):
                 self.assertEqual(est["total_cash_max_usd"], 0.12)
                 self.assertIn("$0 cash (up to ~$0.12 review)", est["display_label"])
 
-    def test_p0_p1_priority_guarantees_glm_pro_review_cash(self) -> None:
-        # High-risk (P0/P1) work always gets the deep glm-pro reviewer, so the
-        # review cost is guaranteed cash even with a free Basalt reviewer slot.
-        for priority in (0, 1):
-            with self.subTest(priority=priority):
-                q = self._quote(
-                    {"work_size": "task", "bead_count": 1, "est_pups": 1, "priority": priority}
-                )
-                est = q["dispatch_cost_estimate"]
-                self.assertEqual(est["review_model"], "glm-pro")
-                self.assertEqual(est["review_cash_usd_est"], 0.12)
-                self.assertEqual(est["review_cash_max_usd"], 0.12)
-                self.assertEqual(est["total_cash_usd_est"], 0.12)
-                self.assertEqual(est["total_cash_max_usd"], 0.12)
-                self.assertIn("~$0.12 cash (glm-pro review)", est["display_label"])
+    def test_p0_priority_guarantees_glm_pro_and_p1_stays_auto_zero_est(self) -> None:
+        # Under wp-vvg.8, strictly P0 guarantees paid glm-pro review cash;
+        # P1/P2/P3 stay on $0 local-basalt / $0 helium spillover with glm-pro
+        # only as an upper bound if the diff touches security/auth/billing/migrations.
+        q_p0 = self._quote(
+            {"work_size": "task", "bead_count": 1, "est_pups": 1, "priority": 0}
+        )
+        est_p0 = q_p0["dispatch_cost_estimate"]
+        self.assertEqual(est_p0["review_model"], "glm-pro")
+        self.assertEqual(est_p0["review_cash_usd_est"], 0.12)
+        self.assertEqual(est_p0["review_cash_max_usd"], 0.12)
+        self.assertEqual(est_p0["total_cash_usd_est"], 0.12)
+        self.assertEqual(est_p0["total_cash_max_usd"], 0.12)
+        self.assertIn("~$0.12 cash (glm-pro review)", est_p0["display_label"])
+
+        q_p1 = self._quote(
+            {"work_size": "task", "bead_count": 1, "est_pups": 1, "priority": 1}
+        )
+        est_p1 = q_p1["dispatch_cost_estimate"]
+        self.assertEqual(est_p1["review_model"], "auto")
+        self.assertEqual(est_p1["review_cash_usd_est"], 0.0)
+        self.assertEqual(est_p1["review_cash_max_usd"], 0.12)
+        self.assertEqual(est_p1["total_cash_usd_est"], 0.0)
+        self.assertEqual(est_p1["total_cash_max_usd"], 0.12)
+        self.assertIn("$0 cash (up to ~$0.12 review)", est_p1["display_label"])
 
     def test_plan_vs_cash_separation_helium_vs_openrouter_vs_deep_review(self) -> None:
         # Fill all 4 Basalt slots so new Pups spill over cleanly.
@@ -343,8 +353,9 @@ class TestBuildFleetQuoteDispatchEstimate(unittest.TestCase):
             _session("pup-r2", "reviewer", provider_id="local-basalt", model="local-basalt"),
         ]
 
-        # 1) Helium spillover (Antigravity subscription plan): $0 API spillover cash,
-        #    deep glm-pro review cash ($0.12) because Basalt reviewers are full.
+        # 1) Helium spillover (Antigravity subscription plan): $0 API spillover cash
+        #    and $0 guaranteed review cash for routine P2 work (routine reviews spill
+        #    to $0 helium when Basalt 2R slots are full, never paid glm-pro).
         q_helium = self._quote(
             {"work_size": "feature", "bead_count": 3, "est_pups": 2},
             sessions=busy_sessions,
@@ -353,20 +364,19 @@ class TestBuildFleetQuoteDispatchEstimate(unittest.TestCase):
         est_h = q_helium["dispatch_cost_estimate"]
         self.assertEqual(est_h["worker_summary"], "2 Helium Pups")
         self.assertEqual(est_h["api_cash_usd"], 0.0)
-        # All Basalt reviewer slots are full -> the deep glm-pro review is
-        # guaranteed cash, so estimate and upper bound are equal.
-        self.assertEqual(est_h["review_model"], "glm-pro")
-        self.assertEqual(est_h["review_cash_usd_est"], 0.12)
+        self.assertEqual(est_h["review_model"], "auto")
+        self.assertEqual(est_h["review_cash_usd_est"], 0.0)
         self.assertEqual(est_h["review_cash_max_usd"], 0.12)
-        self.assertEqual(est_h["total_cash_usd_est"], 0.12)
+        self.assertEqual(est_h["total_cash_usd_est"], 0.0)
         self.assertEqual(est_h["total_cash_max_usd"], 0.12)
         self.assertTrue(est_h["spillover_uses_plan_quota"])
         self.assertIn("plan quota", est_h["display_label"])
-        self.assertIn("~$0.12 cash (glm-pro review)", est_h["display_label"])
+        self.assertIn("$0 cash (up to ~$0.12 review)", est_h["display_label"])
 
-        # 2) OpenRouter spillover (deepseek): paid API spillover cash > 0 + glm-pro review cash.
+        # 2) OpenRouter spillover (deepseek) on P0 work: paid API spillover cash > 0
+        #    + guaranteed deep glm-pro review cash ($0.12).
         q_or = self._quote(
-            {"work_size": "feature", "bead_count": 4, "est_pups": 2},
+            {"work_size": "feature", "bead_count": 4, "est_pups": 2, "priority": 0},
             sessions=busy_sessions,
             policy={"spillover_model": "deepseek", "allow_openrouter_spillover": True},
         )
@@ -390,8 +400,9 @@ class TestBuildFleetQuoteDispatchEstimate(unittest.TestCase):
         self.assertIn(f"~${est_or['total_cash_usd_est']:.2f} cash", est_or["display_label"])
 
         # 3) Spillover disabled while Basalt is full -> queued Pups, stalled ETA.
+        #    P0 still bills guaranteed glm-pro review cash; routine P2 stays $0 est.
         q_stalled = self._quote(
-            {"work_size": "task", "bead_count": 2, "est_pups": 2},
+            {"work_size": "task", "bead_count": 2, "est_pups": 2, "priority": 0},
             sessions=busy_sessions,
             policy={"allow_openrouter_spillover": False},
         )
@@ -403,8 +414,7 @@ class TestBuildFleetQuoteDispatchEstimate(unittest.TestCase):
         # not waiting by choice, the ETA simply could not be projected.
         self.assertIn("ETA unknown", est_s["display_label"])
         self.assertNotIn("ETA queued", est_s["display_label"])
-        # Reviewers full -> guaranteed glm-pro, quoted as billed cash in the
-        # queue rationale (no "optional" contradiction).
+        # P0 -> guaranteed glm-pro, quoted as billed cash in the queue rationale.
         self.assertEqual(est_s["review_model"], "glm-pro")
         self.assertEqual(est_s["review_cash_usd_est"], 0.12)
         self.assertIn("+ ~$0.12 glm-pro review", q_stalled["rationale"])

@@ -355,15 +355,15 @@ func TestRunFlagReviewerGLMProDefaultsAndTiering(t *testing.T) {
 		wantExplicitMT bool
 	}{
 		{
-			name:      "glm-pro reviewer defaults max-turns to 25",
+			name:      "glm-pro reviewer defaults max-turns to 12",
 			args:      []string{"--model", "glm-pro", "--role", "reviewer", "--permission-mode", "plan", "--task", "review"},
-			wantTurns: 25,
+			wantTurns: 12,
 			wantModel: "glm-pro",
 		},
 		{
-			name:      "glm-pro reviewer with --effort max stays at 25 (not bumped to 50)",
+			name:      "glm-pro reviewer with --effort max stays at 12 (not bumped to 50)",
 			args:      []string{"--model", "glm-pro", "--role", "reviewer", "--effort", "max", "--task", "review"},
-			wantTurns: 25,
+			wantTurns: 12,
 			wantModel: "glm-pro",
 		},
 		{

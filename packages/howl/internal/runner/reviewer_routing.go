@@ -14,11 +14,9 @@ import (
 	"github.com/dion-hagan/wolfepack/packages/howl/internal/procutil"
 )
 
-// Reviewer tiering & GLM-5.4 budget defaults (wp-4yc.7).
+// Reviewer tiering & GLM-5.4 budget defaults (wp-4yc.7 / wp-vvg.8).
 const (
-	DefaultReviewerGLMProMaxTurns = 25
-	RoutineReviewMaxFiles         = 3
-	RoutineReviewMaxLOC           = 250
+	DefaultReviewerGLMProMaxTurns = 12
 )
 
 var validReviewTiers = map[string]bool{
@@ -29,8 +27,10 @@ var validReviewTiers = map[string]bool{
 }
 
 // highRiskKeywordRe matches priority/domain tokens in a Reviewer's label or
-// task brief that always require deep glm-pro review instead of local-basalt.
-var highRiskKeywordRe = regexp.MustCompile(`(?i)\b(p0|p1|security|auth|oauth|billing|payment|payments|stripe|migration|migrations|escalation|escalate|incident|secret|secrets|credential|credentials|cve|exploit|rbac|tier-?3)\b`)
+// task brief that always require deep glm-pro review instead of $0
+// local-basalt / helium. Strictly limited to P0 and security/auth/billing/
+// migration domains so routine P1/P2/P3 reviews stay $0.
+var highRiskKeywordRe = regexp.MustCompile(`(?i)\b(p0|security|auth|oauth|billing|payment|payments|stripe|migration|migrations|secret|secrets|credential|credentials|cve|rbac|tier-?3)\b`)
 
 // highRiskPathTokens are lowercased slash-normalized path fragments that always
 // route a Reviewer to deep glm-pro review.
@@ -42,22 +42,12 @@ var highRiskPathTokens = []string{
 	"payment",
 	"stripe",
 	"migration",
-	"schema",
 	"secret",
-	"crypto",
+	"credential",
+	"cve",
 	"rbac",
-	"permission",
-	"deploy",
-	".github/workflows/",
-	"dockerfile",
-	"core/",
-	"server.py",
-	"fleet_planner.py",
-	"basalt_slots.go",
-	"basalt_slots.py",
-	"runner.go",
-	"providers.py",
-	"config.go",
+	"tier-3",
+	"tier3",
 }
 
 // ReviewDiffStats summarizes a git diff for smart reviewer tiering.
@@ -130,7 +120,7 @@ func ResolveReviewerDefaults(model, role, effort string, forceModel bool) (resol
 
 // ResolveRunMaxTurns picks the turn budget for one run, delegating to
 // ResolveRunMaxTurnsWithMode with an empty permission mode (keeping glm-pro
-// reviewers at 25, local-basalt builders at 80, local-basalt reviewers at 50,
+// reviewers at 12, local-basalt builders at 80, local-basalt reviewers at 50,
 // and explicit --max-turns overrides clamped to MaxTurnsHardCeiling).
 func ResolveRunMaxTurns(maxTurns int, maxTurnsExplicit bool, effort, role, model string) int {
 	return ResolveRunMaxTurnsWithMode(maxTurns, maxTurnsExplicit, effort, role, model, "")
@@ -152,6 +142,18 @@ func isHighRiskReviewPath(path string) bool {
 		if strings.Contains(tok, ".") {
 			if base == tok || strings.HasSuffix(norm, "/"+tok) {
 				return true
+			}
+			continue
+		}
+		if strings.Contains(tok, "-") {
+			for _, seg := range strings.Split(norm, "/") {
+				for _, part := range strings.FieldsFunc(seg, func(r rune) bool {
+					return r == '_' || r == '.'
+				}) {
+					if part == tok || part == tok+"s" {
+						return true
+					}
+				}
 			}
 			continue
 		}
@@ -181,8 +183,11 @@ type ReviewerRouteResult struct {
 }
 
 // SelectReviewerRoute decides whether a Reviewer Pup runs on $0 local-basalt
-// (routine) or glm-pro (deep), based on --review-tier, --model auto, git diff
-// size/paths, label/task keywords, and live Basalt reviewer slot availability.
+// (routine, spilling to $0 helium when Basalt 2R slots are full) or glm-pro
+// (deep, strictly for P0/security/auth/billing/migrations), based on
+// --review-tier, --model auto, changed paths, label/task keywords, and live
+// Basalt reviewer slot availability. Routine/P1/P2/P3 diffs NEVER spill to
+// paid glm-pro.
 func SelectReviewerRoute(opts Options, runsDir string, capCfg config.LocalBasaltCapConfig, taskText string) ReviewerRouteResult {
 	res := ReviewerRouteResult{Model: opts.Model}
 	if !strings.EqualFold(strings.TrimSpace(opts.Role), "reviewer") {
@@ -211,11 +216,11 @@ func SelectReviewerRoute(opts Options, runsDir string, capCfg config.LocalBasalt
 			res.AutoSelected = true
 			return res
 		}
-		res.Model = "glm-pro"
-		res.ReviewTier = "deep"
-		res.ReviewRouteReason = "explicit_routine_basalt_reviewer_slots_full"
+		res.Model = "helium"
+		res.ReviewTier = "routine"
+		res.ReviewRouteReason = "explicit_routine_basalt_reviewer_slots_full_helium"
 		res.AutoSelected = true
-		res.Warnings = append(res.Warnings, "[reviewer-tier] Requested routine local-basalt review, but Basalt reviewer slots are full; routing to glm-pro (--effort medium, --max-turns 25).")
+		res.Warnings = append(res.Warnings, "[reviewer-tier] Requested routine local-basalt review, but Basalt reviewer slots are full; spilling over to $0 helium (native agy, --effort medium).")
 		return res
 	}
 
@@ -226,6 +231,9 @@ func SelectReviewerRoute(opts Options, runsDir string, capCfg config.LocalBasalt
 		} else if ModelPlatform(opts.Model) == "local-basalt" {
 			res.ReviewTier = "routine"
 			res.ReviewRouteReason = "explicit_model_local_basalt"
+		} else if IsHeliumModel(opts.Model) {
+			res.ReviewTier = "routine"
+			res.ReviewRouteReason = "explicit_model_helium"
 		} else if IsNativeClaudeModel(opts.Model) {
 			res.ReviewTier = "deep"
 			res.ReviewRouteReason = "explicit_model_native_claude"
@@ -233,8 +241,11 @@ func SelectReviewerRoute(opts Options, runsDir string, capCfg config.LocalBasalt
 		return res
 	}
 
-	// Smart auto tiering: default to deep glm-pro on any high-risk signal or
-	// missing diff; route routine small diffs to $0 local-basalt when free.
+	// Smart auto tiering (wp-vvg.8): escalate to paid glm-pro strictly on P0 or
+	// security/auth/billing/migration keywords or paths. All routine/P1/P2/P3
+	// diffs (regardless of file count or LOC) route to $0 local-basalt
+	// (--effort max), spilling to $0 helium (native agy) when Basalt 2R slots
+	// are full.
 	res.AutoSelected = true
 	if kw := matchHighRiskKeyword(opts.Label, taskText); kw != "" {
 		res.Model = "glm-pro"
@@ -244,55 +255,31 @@ func SelectReviewerRoute(opts Options, runsDir string, capCfg config.LocalBasalt
 	}
 
 	diff := inspectReviewDiff(opts.Cwd)
-	if diff.Err != nil {
-		res.Model = "glm-pro"
-		res.ReviewTier = "deep"
-		res.ReviewRouteReason = "git_diff_unavailable"
-		return res
-	}
-	if len(diff.Files) == 0 {
-		res.Model = "glm-pro"
-		res.ReviewTier = "deep"
-		res.ReviewRouteReason = "no_git_diff_detected"
-		return res
-	}
-	if diff.HasBinary {
-		res.Model = "glm-pro"
-		res.ReviewTier = "deep"
-		res.ReviewRouteReason = "binary_diff"
-		return res
-	}
-	if len(diff.Files) > RoutineReviewMaxFiles {
-		res.Model = "glm-pro"
-		res.ReviewTier = "deep"
-		res.ReviewRouteReason = fmt.Sprintf("diff_files_exceeds_%d:%d", RoutineReviewMaxFiles, len(diff.Files))
-		return res
-	}
-	if diff.TotalLOC() > RoutineReviewMaxLOC {
-		res.Model = "glm-pro"
-		res.ReviewTier = "deep"
-		res.ReviewRouteReason = fmt.Sprintf("diff_loc_exceeds_%d:%d", RoutineReviewMaxLOC, diff.TotalLOC())
-		return res
-	}
-	for _, f := range diff.Files {
-		if isHighRiskReviewPath(f) {
-			res.Model = "glm-pro"
-			res.ReviewTier = "deep"
-			res.ReviewRouteReason = "high_risk_path:" + filepath.ToSlash(f)
-			return res
+	if diff.Err == nil {
+		for _, f := range diff.Files {
+			if isHighRiskReviewPath(f) {
+				res.Model = "glm-pro"
+				res.ReviewTier = "deep"
+				res.ReviewRouteReason = "high_risk_path:" + filepath.ToSlash(f)
+				return res
+			}
 		}
 	}
 
 	if HasFreeBasaltReviewerSlot(runsDir, opts.RunID, capCfg.MaxConcurrent, capCfg.MaxReviewers) {
 		res.Model = "local-basalt"
 		res.ReviewTier = "routine"
-		res.ReviewRouteReason = fmt.Sprintf("routine_diff_basalt_free:%df_%dloc", len(diff.Files), diff.TotalLOC())
+		if diff.Err != nil {
+			res.ReviewRouteReason = "routine_diff_basalt_free:git_unavailable"
+		} else {
+			res.ReviewRouteReason = fmt.Sprintf("routine_diff_basalt_free:%df_%dloc", len(diff.Files), diff.TotalLOC())
+		}
 		return res
 	}
-	res.Model = "glm-pro"
-	res.ReviewTier = "deep"
-	res.ReviewRouteReason = "routine_diff_basalt_reviewer_slots_full"
-	res.Warnings = append(res.Warnings, fmt.Sprintf("[reviewer-tier] Routine diff (%d file(s), %d LOC) qualifies for $0 local-basalt, but Basalt reviewer slots are full; routing to glm-pro (--effort medium, --max-turns 25).", len(diff.Files), diff.TotalLOC()))
+	res.Model = "helium"
+	res.ReviewTier = "routine"
+	res.ReviewRouteReason = "routine_diff_basalt_reviewer_slots_full_helium"
+	res.Warnings = append(res.Warnings, fmt.Sprintf("[reviewer-tier] Routine diff (%d file(s), %d LOC) qualifies for $0 local-basalt, but Basalt reviewer slots are full; spilling over to $0 helium (native agy, --effort medium).", len(diff.Files), diff.TotalLOC()))
 	return res
 }
 

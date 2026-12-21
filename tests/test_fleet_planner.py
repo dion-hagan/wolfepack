@@ -1737,14 +1737,18 @@ class TestRetro2BasaltSplitCeilingAndTieredReviewers(_FleetTestBase):
 
         rr = snap["workers"]["reviewer_routing"]
         self.assertEqual(rr["routine_model"], "local-basalt")
+        self.assertEqual(rr["routine_spillover_model"], "helium")
         self.assertEqual(rr["routine_est_cost_usd"], 0.0)
         self.assertEqual(rr["deep_model"], "glm-pro")
         self.assertEqual(rr["deep_effort"], "medium")
-        self.assertEqual(rr["deep_max_turns"], 25)
+        self.assertEqual(rr["deep_max_turns"], 12)
         self.assertEqual(rr["deep_est_cost_usd"], fp.MODEL_COST_USD_PER_PUP_TASK["glm-pro"])
         self.assertGreater(fp.MODEL_COST_USD_PER_PUP_TASK["glm-pro"], 0.08)
         self.assertIn("local-basalt", rr["note"])
+        self.assertIn("helium", rr["note"])
         self.assertIn("glm-pro", rr["note"])
+        self.assertEqual(fp.REVIEWER_ROUTING_PRIORS["routine"]["spillover_model"], "helium")
+        self.assertEqual(fp.REVIEWER_ROUTING_PRIORS["deep"]["max_turns"], 12)
 
     def test_quote_enforces_10_agent_ceiling_and_surfaces_queue_first_and_tiered_reviewers(self):
         # 8 active agents + feature (+2 pups, +1 beta = +3 -> 11 > 10 ceiling, <= 15 seats).
@@ -1773,8 +1777,9 @@ class TestRetro2BasaltSplitCeilingAndTieredReviewers(_FleetTestBase):
         self.assertIn("basalt_builder_queue_first", codes)
         self.assertIn("10-agent workstation ceiling", quote["rationale"])
         self.assertIn("Reviewer routing:", quote["sara_brief"]["markdown"])
+        self.assertEqual(quote["sara_brief"]["reviewer_routing"]["routine_spillover_model"], "helium")
         self.assertEqual(quote["sara_brief"]["reviewer_routing"]["deep_effort"], "medium")
-        self.assertEqual(quote["sara_brief"]["reviewer_routing"]["deep_max_turns"], 25)
+        self.assertEqual(quote["sara_brief"]["reviewer_routing"]["deep_max_turns"], 12)
         metric_labels = [m["label"] for m in quote["dispatch_card"]["metrics"]]
         self.assertIn("Reviewer tiering", metric_labels)
 

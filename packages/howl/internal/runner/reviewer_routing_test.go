@@ -12,7 +12,7 @@ import (
 )
 
 func TestResolveReviewerDefaultsAndMaxTurns(t *testing.T) {
-	t.Run("glm-pro reviewer defaults empty effort to medium and max-turns to 25", func(t *testing.T) {
+	t.Run("glm-pro reviewer defaults empty effort to medium and max-turns to 12", func(t *testing.T) {
 		for _, model := range []string{"glm-pro", "OpenRouter/z-ai/glm-5.4"} {
 			eff, warns := ResolveReviewerDefaults(model, "reviewer", "", false)
 			if eff != "medium" {
@@ -22,13 +22,13 @@ func TestResolveReviewerDefaultsAndMaxTurns(t *testing.T) {
 				t.Errorf("%s: unexpected warnings: %v", model, warns)
 			}
 			turns := ResolveRunMaxTurns(DefaultMaxTurns, false, eff, "reviewer", model)
-			if turns != 25 {
-				t.Errorf("%s: maxTurns = %d, want 25", model, turns)
+			if turns != 12 {
+				t.Errorf("%s: maxTurns = %d, want 12", model, turns)
 			}
-			// Even if caller passed 50 (non-explicit), glm-pro reviewer drops to 25.
+			// Even if caller passed 50 (non-explicit), glm-pro reviewer drops to 12.
 			turns50 := ResolveRunMaxTurns(DefaultMaxTurnsEffortMax, false, "max", "reviewer", model)
-			if turns50 != 25 {
-				t.Errorf("%s: non-explicit 50 maxTurns = %d, want 25", model, turns50)
+			if turns50 != 12 {
+				t.Errorf("%s: non-explicit 50 maxTurns = %d, want 12", model, turns50)
 			}
 			// Explicit --max-turns wins.
 			turnsExp := ResolveRunMaxTurns(40, true, eff, "reviewer", model)
@@ -128,7 +128,7 @@ func TestSelectReviewerRouteTiering(t *testing.T) {
 		}
 	})
 
-	t.Run("routine diff falls back to glm-pro when Basalt reviewer slots are full", func(t *testing.T) {
+	t.Run("routine diff spills to $0 helium (never glm-pro) when Basalt reviewer slots are full", func(t *testing.T) {
 		_, runsDir, _ := newBasaltRunEnv(t)
 		for i := 1; i <= 2; i++ {
 			o, err := AcquireLocalBasaltSlotWithRole(BasaltSlotRequest{
@@ -141,23 +141,104 @@ func TestSelectReviewerRouteTiering(t *testing.T) {
 			t.Cleanup(o.Lease.Release)
 		}
 		withMockDiff(t, ReviewDiffStats{
-			Files:      []string{"README.md"},
-			AddedLines: 10,
+			Files:      []string{"README.md", "packages/wolfeden/server.py", "packages/howl/internal/runner/runner.go", "a.go"},
+			AddedLines: 400,
 			Source:     "working_tree",
 		})
 
 		got := SelectReviewerRoute(Options{
-			Model: "auto", Role: "reviewer", Label: "P3 README typo",
-		}, runsDir, capCfg, "Review typo fix")
-		if got.Model != "glm-pro" || got.ReviewTier != "deep" {
-			t.Fatalf("got = %+v, want glm-pro / deep", got)
+			Model: "auto", Role: "reviewer", Label: "P1 large refactor across server.py and runner.go",
+		}, runsDir, capCfg, "Review P1 incident follow-up")
+		if got.Model != "helium" || got.ReviewTier != "routine" {
+			t.Fatalf("got = %+v, want helium / routine", got)
 		}
-		if got.ReviewRouteReason != "routine_diff_basalt_reviewer_slots_full" {
-			t.Errorf("reason = %q, want routine_diff_basalt_reviewer_slots_full", got.ReviewRouteReason)
+		if got.ReviewRouteReason != "routine_diff_basalt_reviewer_slots_full_helium" {
+			t.Errorf("reason = %q, want routine_diff_basalt_reviewer_slots_full_helium", got.ReviewRouteReason)
+		}
+
+		// Explicit --review-tier routine also spills to $0 helium, never glm-pro.
+		gotExplicit := SelectReviewerRoute(Options{
+			Model: "auto", Role: "reviewer", ReviewTier: "routine", Label: "Routine check",
+		}, runsDir, capCfg, "Routine check")
+		if gotExplicit.Model != "helium" || gotExplicit.ReviewTier != "routine" {
+			t.Fatalf("explicit routine got = %+v, want helium / routine", gotExplicit)
+		}
+		if gotExplicit.ReviewRouteReason != "explicit_routine_basalt_reviewer_slots_full_helium" {
+			t.Errorf("explicit routine reason = %q, want explicit_routine_basalt_reviewer_slots_full_helium", gotExplicit.ReviewRouteReason)
 		}
 	})
 
-	t.Run("high-risk paths, sizes, binary diffs and P0/P1 keywords route to deep glm-pro", func(t *testing.T) {
+	t.Run("routine/P1/P2/P3, large diffs, and non-security core files stay on $0 local-basalt", func(t *testing.T) {
+		_, runsDir, _ := newBasaltRunEnv(t)
+		cases := []struct {
+			name  string
+			label string
+			task  string
+			diff  ReviewDiffStats
+		}{
+			{
+				name:  "P1 label keyword stays routine",
+				label: "Review P1 bead wp-vvg.8",
+				diff:  ReviewDiffStats{Files: []string{"README.md"}, AddedLines: 5},
+			},
+			{
+				name:  "escalation and incident keywords stay routine",
+				label: "Incident escalation follow-up",
+				task:  "Review incident escalation cleanup",
+				diff:  ReviewDiffStats{Files: []string{"docs/notes.md"}, AddedLines: 20},
+			},
+			{
+				name: "more than 3 files stays routine",
+				diff: ReviewDiffStats{Files: []string{"a.txt", "b.txt", "c.txt", "d.txt", "e.txt"}, AddedLines: 40},
+			},
+			{
+				name: "more than 250 LOC stays routine",
+				diff: ReviewDiffStats{Files: []string{"a.go"}, AddedLines: 300, DeletedLines: 150},
+			},
+			{
+				name: "removed non-security core paths stay routine",
+				diff: ReviewDiffStats{
+					Files: []string{
+						"core/engine.py",
+						"packages/wolfeden/server.py",
+						"packages/wolfeden/fleet_planner.py",
+						"packages/wolfeden/basalt_slots.py",
+						"packages/wolfeden/providers.py",
+						"packages/howl/internal/runner/basalt_slots.go",
+						"packages/howl/internal/runner/runner.go",
+						"packages/howl/internal/config/config.go",
+					},
+					AddedLines:   420,
+					DeletedLines: 110,
+				},
+			},
+			{
+				name: "binary diff stays routine",
+				diff: ReviewDiffStats{Files: []string{"assets/logo.png"}, HasBinary: true},
+			},
+			{
+				name: "empty diff stays routine",
+				diff: ReviewDiffStats{Files: nil},
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				withMockDiff(t, tc.diff)
+				got := SelectReviewerRoute(Options{
+					Model: "auto", Role: "reviewer", Label: tc.label, ReviewTier: "auto",
+				}, runsDir, capCfg, tc.task)
+				if got.Model != "local-basalt" || got.ReviewTier != "routine" {
+					t.Fatalf("got = %+v, want local-basalt / routine", got)
+				}
+				if !strings.HasPrefix(got.ReviewRouteReason, "routine_diff_basalt_free:") {
+					t.Errorf("reason = %q, want routine_diff_basalt_free:*", got.ReviewRouteReason)
+				}
+			})
+		}
+	})
+
+	t.Run("strict P0/security/auth/billing/migration keywords and paths route to deep glm-pro", func(t *testing.T) {
 		_, runsDir, _ := newBasaltRunEnv(t)
 		cases := []struct {
 			name       string
@@ -167,10 +248,10 @@ func TestSelectReviewerRouteTiering(t *testing.T) {
 			wantReason string
 		}{
 			{
-				name:       "P1 label keyword",
-				label:      "Review P1 bead wp-4yc.7",
+				name:       "P0 label keyword",
+				label:      "Review P0 bead wp-vvg.7",
 				diff:       ReviewDiffStats{Files: []string{"README.md"}, AddedLines: 5},
-				wantReason: "high_risk_keyword:p1",
+				wantReason: "high_risk_keyword:p0",
 			},
 			{
 				name:       "security task keyword",
@@ -179,14 +260,16 @@ func TestSelectReviewerRouteTiering(t *testing.T) {
 				wantReason: "high_risk_keyword:security",
 			},
 			{
-				name:       "more than 3 files",
-				diff:       ReviewDiffStats{Files: []string{"a.txt", "b.txt", "c.txt", "d.txt"}, AddedLines: 20},
-				wantReason: "diff_files_exceeds_3:4",
+				name:       "tier-3 keyword",
+				label:      "Tier-3 policy mutation review",
+				diff:       ReviewDiffStats{Files: []string{"README.md"}, AddedLines: 5},
+				wantReason: "high_risk_keyword:tier-3",
 			},
 			{
-				name:       "more than 250 LOC",
-				diff:       ReviewDiffStats{Files: []string{"a.go"}, AddedLines: 180, DeletedLines: 80},
-				wantReason: "diff_loc_exceeds_250:260",
+				name:       "cve keyword",
+				task:       "Patch CVE regression",
+				diff:       ReviewDiffStats{Files: []string{"README.md"}, AddedLines: 5},
+				wantReason: "high_risk_keyword:cve",
 			},
 			{
 				name:       "auth path",
@@ -194,24 +277,34 @@ func TestSelectReviewerRouteTiering(t *testing.T) {
 				wantReason: "high_risk_path:pkg/auth/session.go",
 			},
 			{
+				name:       "oauth path",
+				diff:       ReviewDiffStats{Files: []string{"pkg/oauth_callback.py"}, AddedLines: 15},
+				wantReason: "high_risk_path:pkg/oauth_callback.py",
+			},
+			{
+				name:       "billing/stripe path",
+				diff:       ReviewDiffStats{Files: []string{"billing/stripe_webhook.py"}, AddedLines: 15},
+				wantReason: "high_risk_path:billing/stripe_webhook.py",
+			},
+			{
 				name:       "migration path",
 				diff:       ReviewDiffStats{Files: []string{"migrations/0042_add_idx.sql"}, AddedLines: 10},
 				wantReason: "high_risk_path:migrations/0042_add_idx.sql",
 			},
 			{
-				name:       "core runner.go path",
-				diff:       ReviewDiffStats{Files: []string{"packages/howl/internal/runner/runner.go"}, AddedLines: 12},
-				wantReason: "high_risk_path:packages/howl/internal/runner/runner.go",
+				name:       "credentials path",
+				diff:       ReviewDiffStats{Files: []string{"pkg/credentials/vault.go"}, AddedLines: 10},
+				wantReason: "high_risk_path:pkg/credentials/vault.go",
 			},
 			{
-				name:       "binary diff",
-				diff:       ReviewDiffStats{Files: []string{"assets/logo.png"}, HasBinary: true},
-				wantReason: "binary_diff",
+				name:       "rbac path",
+				diff:       ReviewDiffStats{Files: []string{"pkg/rbac/policy.go"}, AddedLines: 10},
+				wantReason: "high_risk_path:pkg/rbac/policy.go",
 			},
 			{
-				name:       "empty diff",
-				diff:       ReviewDiffStats{Files: nil},
-				wantReason: "no_git_diff_detected",
+				name:       "tier-3 path",
+				diff:       ReviewDiffStats{Files: []string{"pkg/tier-3/apply.py"}, AddedLines: 10},
+				wantReason: "high_risk_path:pkg/tier-3/apply.py",
 			},
 		}
 
@@ -256,7 +349,7 @@ func TestRunSmartReviewerRoutingAndArgVerification(t *testing.T) {
 		return scriptPath, argsFile
 	}
 
-	t.Run("glm-pro reviewer clamps max->medium and passes --max-turns 25", func(t *testing.T) {
+	t.Run("glm-pro reviewer clamps max->medium and passes --max-turns 12", func(t *testing.T) {
 		tmp, runsDir, cfgPath := newBasaltRunEnv(t)
 		fakeCCR, argsFile := writeArgRecordingCCR(t, tmp)
 
@@ -286,8 +379,8 @@ func TestRunSmartReviewerRoutingAndArgVerification(t *testing.T) {
 		if !strings.Contains(argsStr, "--effort medium") {
 			t.Errorf("CLI args missing --effort medium: %s", argsStr)
 		}
-		if !strings.Contains(argsStr, "--max-turns 25") {
-			t.Errorf("CLI args missing --max-turns 25: %s", argsStr)
+		if !strings.Contains(argsStr, "--max-turns 12") {
+			t.Errorf("CLI args missing --max-turns 12: %s", argsStr)
 		}
 		loaded := readMeta(t, res.MetaPath)
 		if loaded.Effort == nil || *loaded.Effort != "medium" {
@@ -366,6 +459,65 @@ func TestRunSmartReviewerRoutingAndArgVerification(t *testing.T) {
 		}
 		if loaded.ReviewTier != "routine" || !strings.HasPrefix(loaded.ReviewRouteReason, "routine_diff_basalt_free:") {
 			t.Errorf("meta review telemetry = (%q, %q), want (routine, routine_diff_basalt_free:*)", loaded.ReviewTier, loaded.ReviewRouteReason)
+		}
+	})
+
+	t.Run("auto reviewer fails closed (exit 2, never glm-pro) when Basalt 2R slots full and agy disabled or quota exhausted", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			disable   string
+			quotaPct  string
+			wantInErr string
+		}{
+			{"agy disabled", "1", "", SpilloverSkipReasonAgyUnavailable},
+			{"antigravity quota exhausted", "", "97", SpilloverSkipReasonQuotaExhausted},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				tmp, runsDir, cfgPath := newBasaltRunEnv(t)
+				t.Setenv("WOLFE_AGY_DISABLE", tc.disable)
+				t.Setenv("WOLFE_ANTIGRAVITY_QUOTA_PCT", tc.quotaPct)
+				fakeCCR, argsFile := writeArgRecordingCCR(t, tmp)
+				fakeAgy, _ := writeFakeAgy(t, tmp, false)
+
+				for i := 1; i <= 2; i++ {
+					o, err := AcquireLocalBasaltSlotWithRole(BasaltSlotRequest{
+						RunsDir: runsDir, RunID: "auto-busy-r-" + string(rune('0'+i)), Model: "local-basalt", Role: "reviewer",
+						TotalCap: 4, BuilderCap: 2, ReviewerCap: 2,
+					})
+					if err != nil || !o.Acquired {
+						t.Fatalf("pre-hold reviewer %d failed: %+v %v", i, o, err)
+					}
+					t.Cleanup(o.Lease.Release)
+				}
+
+				opts := Options{
+					Model:          "auto",
+					Role:           "reviewer",
+					ReviewTier:     "auto",
+					PermissionMode: "plan",
+					Label:          "P1 routine docs check",
+					Task:           "Review docs tweak",
+					Cwd:            tmp,
+					RunID:          "run-auto-fail-closed",
+					RunsDir:        runsDir,
+					ClaudeHome:     filepath.Dir(cfgPath),
+					WolfedenCfg:    cfgPath,
+					CCRBinary:      fakeCCR,
+				}
+				if tc.disable == "" {
+					opts.AgyBinary = fakeAgy
+				}
+				res, err := Run(opts)
+				if err == nil || res.ExitCode != 2 {
+					t.Fatalf("expected exit code 2 fail-closed error, got res=%+v err=%v", res, err)
+				}
+				if !strings.Contains(err.Error(), tc.wantInErr) {
+					t.Errorf("error = %q, want substring %q", err.Error(), tc.wantInErr)
+				}
+				if _, statErr := os.Stat(argsFile); statErr == nil {
+					t.Fatalf("CCR/OpenRouter must never be invoked when auto reviewer helium spillover is unavailable")
+				}
+			})
 		}
 	})
 }

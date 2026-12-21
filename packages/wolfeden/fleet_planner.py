@@ -150,8 +150,8 @@ WORK_SIZE_DEFAULTS: dict[str, dict[str, int]] = {
 # Transparent pricing priors, USD per Pup task. Local runtimes are $0; custom
 # ``OpenRouter/<provider>/<model>`` strings fall back to DEFAULT_SPILLOVER_COST.
 # ``glm-pro`` is calibrated to real OpenRouter GLM-5.4 pricing (~$0.60/1M in,
-# ~$2.20/1M out) running at the --effort medium --max-turns 25 reviewer default
-# (~70% below --effort max overthinking runs).
+# ~$2.20/1M out) running at the --effort medium --max-turns 12 reviewer default
+# (reserved strictly for P0/security/auth/billing/migrations).
 MODEL_COST_USD_PER_PUP_TASK: dict[str, float] = {
     "local-basalt": 0.0,
     "local-vllm": 0.0,
@@ -165,23 +165,26 @@ MODEL_COST_USD_PER_PUP_TASK: dict[str, float] = {
 }
 DEFAULT_SPILLOVER_COST_USD = 0.03
 
-# Tiered Reviewer routing priors (wp-4yc.7): routine small diffs route to $0
-# local-basalt (--effort max) when a Basalt reviewer slot is free; deep /
-# high-risk diffs route to glm-pro (--effort medium, --max-turns 25).
+# Tiered Reviewer routing priors (wp-4yc.7 / wp-vvg.8): routine/P1/P2/P3 diffs
+# route to $0 local-basalt (--effort max) and spill to $0 helium (native agy)
+# when Basalt 2R slots are full; paid glm-pro (--effort medium, --max-turns 12)
+# is reserved strictly for P0/security/auth/billing/migrations.
 REVIEWER_ROUTING_PRIORS: dict[str, dict[str, Any]] = {
     "routine": {
         "model": "local-basalt",
+        "spillover_model": "helium",
         "effort": "max",
+        "spillover_effort": "medium",
         "max_turns": 50,
         "est_cost_usd": 0.0,
-        "criteria": "<=3 files, <=250 LOC, non-security/core, P2/P3, Basalt reviewer slot free",
+        "criteria": "routine/P1/P2/P3 diffs (any size/LOC) -> $0 local-basalt (--effort max), spilling to $0 helium (native agy) when Basalt 2R slots are full",
     },
     "deep": {
         "model": "glm-pro",
         "effort": "medium",
-        "max_turns": 25,
+        "max_turns": 12,
         "est_cost_usd": MODEL_COST_USD_PER_PUP_TASK["glm-pro"],
-        "criteria": "P0/P1, security/auth/billing/migrations/core paths, >3 files or >250 LOC, or Basalt reviewer slots full",
+        "criteria": "strictly P0, security, auth, oauth, billing, payment, stripe, migration, secret, credential, cve, rbac, or tier-3",
     },
 }
 
@@ -2376,18 +2379,20 @@ def build_fleet_snapshot(
     glm_pro_cost = _cost_per_pup_task("glm-pro")
     reviewer_routing = {
         "routine_model": "local-basalt",
+        "routine_spillover_model": "helium",
         "routine_effort": "max",
         "routine_est_cost_usd": 0.0,
         "deep_model": "glm-pro",
         "deep_effort": "medium",
-        "deep_max_turns": 25,
+        "deep_max_turns": 12,
         "deep_est_cost_usd": glm_pro_cost,
         "basalt_reviewers_available": basalt_reviewers_available,
         "max_basalt_reviewers": max_basalt_reviewers,
         "note": (
-            f"Tiered reviewers: routine diffs (<=3 files, <=250 LOC) -> $0 local-basalt "
-            f"(--effort max, {basalt_reviewers_available}/{max_basalt_reviewers} free); "
-            f"deep/high-risk diffs -> glm-pro (--effort medium, --max-turns 25, ~${glm_pro_cost:.2f}/review)."
+            f"Tiered reviewers: routine/P1/P2/P3 diffs -> $0 local-basalt "
+            f"(--effort max, {basalt_reviewers_available}/{max_basalt_reviewers} free) "
+            f"with $0 helium spillover; P0/security/auth/billing/migrations -> "
+            f"glm-pro (--effort medium, --max-turns 12, ~${glm_pro_cost:.2f}/review)."
         ),
     }
 
@@ -2464,7 +2469,7 @@ def build_fleet_snapshot(
             "severity": "warn",
             "message": (
                 f"{active_basalt_reviewers} live local-Basalt Reviewers exceed the {max_basalt_reviewers}-Reviewer "
-                "budget; route overflow reviews to glm-pro (--effort medium, --max-turns 25)."
+                "budget; spill overflow routine reviews to $0 helium (native agy) and reserve glm-pro (--effort medium, --max-turns 12) strictly for P0/security/auth/billing/migrations."
             ),
         })
     if active_agents_ceiling_exceeded:
@@ -3148,7 +3153,7 @@ def simulate_fleet_scenario(
             f"{DEFAULT_MAX_TOTAL_ACTIVE_AGENTS}-agent ceiling, queue excess Builders for $0 local-basalt "
             f"rather than spilling big edits to Flash, run {safe_beta} Beta(s) on "
             f"'{selected_pack.get('pack_name')}' ({selected_pack.get('pace_status')} pace), and route "
-            "routine reviews to $0 local-basalt vs deep reviews to glm-pro (--effort medium, --max-turns 25)."
+            "routine/P1/P2/P3 reviews to $0 local-basalt (spilling to $0 helium) and reserve glm-pro (--effort medium, --max-turns 12) strictly for P0/security/auth/billing/migrations."
             if not stalled
             else f"Fix the stall first ({beta_count} Beta(s), {effective_pups} effective Pup(s)), then keep Basalt at 2B/2R (cap {SAFE_BASALT_PUP_CAP}) and queue excess Builders."
         ),
@@ -3662,16 +3667,15 @@ def build_fleet_quote(
         0, min(max_basalt_reviewers - active_basalt_reviewers, max(0, basalt_cap - active_basalt_pups))
     )
     glm_pro_review_cost = _cost_per_pup_task("glm-pro")
-    # Mirror the real reviewer router (howl reviewer_routing.go): a routine diff
-    # gets the free local-basalt reviewer, a deep/high-risk diff or no free
-    # Basalt reviewer slot guarantees glm-pro. The future diff size is unknown
-    # at quote time, so only guaranteed deep review is billed as cash; the
-    # diff-dependent auto routing reports a $0 estimate with an upper bound.
+    # Mirror the real reviewer router (howl reviewer_routing.go, wp-vvg.8):
+    # routine/P1/P2/P3 diffs route to $0 local-basalt and spill to $0 helium
+    # when Basalt 2R slots are full; only P0 or security/auth/billing/migration
+    # diffs escalate to paid glm-pro (--effort medium, --max-turns 12).
     if bead_count <= 0:
         review_model = "none"
         review_cash_usd_est = 0.0
         review_cash_max_usd = 0.0
-    elif priority < 2 or not basalt_online or basalt_reviewers_free <= 0:
+    elif priority == 0:
         review_model = "glm-pro"
         review_cash_usd_est = round(float(glm_pro_review_cost), 4)
         review_cash_max_usd = review_cash_usd_est
@@ -3882,18 +3886,19 @@ def build_fleet_quote(
         )
     reviewer_routing_summary = {
         "routine_model": "local-basalt",
+        "routine_spillover_model": "helium",
         "routine_effort": "max",
         "routine_est_cost_usd": 0.0,
         "deep_model": "glm-pro",
         "deep_effort": "medium",
-        "deep_max_turns": 25,
+        "deep_max_turns": 12,
         "deep_est_cost_usd": glm_pro_review_cost,
         "basalt_reviewers_available": basalt_reviewers_free,
         "max_basalt_reviewers": max_basalt_reviewers,
         "note": (
-            f"Routine diffs (<=3 files, <=250 LOC) -> $0 local-basalt (--effort max, "
-            f"{basalt_reviewers_free}/{max_basalt_reviewers} free); deep/high-risk diffs -> "
-            f"glm-pro (--effort medium, --max-turns 25, ~${glm_pro_review_cost:.2f}/review)."
+            f"Routine/P1/P2/P3 diffs -> $0 local-basalt (--effort max, "
+            f"{basalt_reviewers_free}/{max_basalt_reviewers} free) with $0 helium spillover; "
+            f"P0/security/auth/billing/migrations -> glm-pro (--effort medium, --max-turns 12, ~${glm_pro_review_cost:.2f}/review)."
         ),
     }
 
@@ -3969,7 +3974,7 @@ def build_fleet_quote(
         {"label": "Spillover cost", "value": f"~${projected_cost_usd:.4f}"},
         {"label": "Quota delta", "value": f"+{projected_quota_delta_pct:.2f}%"},
         {"label": "Basalt slots", "value": f"{active_basalt_pups}/{basalt_cap} ({active_basalt_builders}/{max_basalt_builders}B · {active_basalt_reviewers}/{max_basalt_reviewers}R)"},
-        {"label": "Reviewer tiering", "value": f"routine: local-basalt ($0) · deep: glm-pro medium (~${glm_pro_review_cost:.2f})"},
+        {"label": "Reviewer tiering", "value": f"routine: local-basalt/helium ($0) · deep (P0/sec): glm-pro 12t (~${glm_pro_review_cost:.2f})"},
     ]
     if has_policy_changes:
         dispatch_metrics.append({"label": "Policy changes", "value": ", ".join(changed_keys)})

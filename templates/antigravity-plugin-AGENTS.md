@@ -181,14 +181,16 @@ skill (`skills/wolfeden-cards-and-fleet/SKILL.md`):
   defaults. Keep backend API timestamps strictly ISO-8601 UTC (`Z`), and format every UI timestamp, ETA,
   and landing time in the user's browser local timezone via `Intl.DateTimeFormat` (with
   `timeZoneName: 'short'`).
-- **Fleet guardrails (Retro #2 2B/2R split & tiered reviewers):** Split `local-basalt` into
+- **Fleet guardrails (Retro #2 2B/2R split & $0-first tiered reviewers):** Split `local-basalt` into
   **`max_basalt_builders = 2`** + **`max_basalt_reviewers = 2`** (combined hard cap **`<= 4`**;
   zero GPU/KV contention between Builders and Reviewers), and respect the **`max_total_active_agents = 10`**
   workstation ceiling (2–3 Betas max; queue excess Builders for `$0 local-basalt` rather than spilling
   big monolith edits to cloud Flash). Use **tiered Reviewer routing** (`--role reviewer --permission-mode plan --review-tier auto`):
-  routine diffs (`<= 3` files, `<= 250` LOC, non-security/core, P2/P3) route to **`$0 local-basalt` (`--effort max`)**
-  when a Basalt reviewer slot is free, while deep/high-risk diffs route to **`glm-pro` (`OpenRouter/z-ai/glm-5.4`)**
-  at **`--effort medium --max-turns 25`** (never `--effort max` on `glm-pro` unless `--force-model`;
+  routine/P1/P2/P3 diffs (any size or LOC) route to **`$0 local-basalt` (`--effort max`)**, spilling to
+  **`$0 helium` (native `agy`, `--effort medium`)** when Basalt 2R slots are full (**never** spilling
+  routine reviews to paid `glm-pro`). Paid **`glm-pro` (`OpenRouter/z-ai/glm-5.4`)** is reserved strictly for
+  **`P0` / `security` / `auth` / `oauth` / `billing` / `payment` / `stripe` / `migration` / `secret` / `credential` / `cve` / `rbac` / `tier-3`**
+  at **`--effort medium --max-turns 12`** (never `--effort max` on `glm-pro` unless `--force-model`;
   allow explicit `--effort high` for deep security audits). Inspect capacity via `/api/fleet/snapshot`
   and stateless `fleet_quote.v1` quotes from `/api/fleet/quote`. `/api/fleet/apply` and
   `PATCH /api/fleet/policy` are Tier-3 Human/CEO only — agents get `403 human_approval_required`; never attempt them.
