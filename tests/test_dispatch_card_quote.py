@@ -3,13 +3,18 @@
 
 Covers:
 1. Backend unit tests for ``fleet_planner.build_fleet_quote()``:
-   - ``"queue"`` rationale includes projected ETA, spillover cost + optional
-     ``glm-pro`` review note, and projected quota delta % (matching ``"dispatch"``
-     and ``"off_peak"``).
+   - ``"queue"`` rationale includes projected ETA, spillover cost + a glm-pro
+     review note that never contradicts guaranteed vs upper-bound review cash,
+     and projected quota delta % (matching ``"dispatch"`` and ``"off_peak"``).
    - Compact ``dispatch_cost_estimate`` summary object on ``fleet_quote.v1``
-     responses (preserving all existing keys): ``plan_quota_delta_pct``,
-     ``api_cash_usd``, ``review_cash_usd_est``, ``total_cash_usd_est``,
-     ``eta_hours``, ``worker_summary``, and ``display_label``.
+     responses (exact documented key set): ``plan_quota_delta_pct``,
+     ``api_cash_usd``, ``review_cash_usd_est``, ``review_cash_max_usd``,
+     ``total_cash_usd_est``, ``total_cash_max_usd``, ``eta_hours``,
+     ``worker_summary``, and ``display_label``.
+   - Review tier mirrors the real reviewer router (priority + free Basalt
+     reviewer slot), never ``work_size``: P2 work with a free slot gets the
+     ``auto`` tier ($0 guaranteed, glm-pro only as an upper bound), while
+     P0/P1 or no free slot guarantees ``glm-pro`` review cash.
    - Strict ``wp-dcu.4`` Plan % vs ``$`` cash separation across local Basalt
      (``$0``), Antigravity Helium Plan (``$0`` API cash, plan quota %),
      OpenRouter spillover (paid API cash), and routine vs deep ``glm-pro``
@@ -20,14 +25,17 @@ Covers:
 3. Node.js unit tests over verbatim code extracted from
    ``packages/wolfeden/index.html``: syntax check (``node --check``), cache key
    normalization, request coalescing + TTL, graceful fallback on failure, XSS
-   escaping, rough cost chip rendering, and Queue-recommended ``If Dispatch Now:``
-   strip + inline button hint toggling.
+   escaping, rough cost chip rendering, Queue-recommended ``If Dispatch Now:``
+   strip + inline button hint toggling, upper-bound review cash formatting,
+   ``ETA unknown`` for stalled ETAs, a bounded quote cache, and confirmed/
+   dismissed cards skipping quote hydration (real ``esc()`` extracted from the
+   page, not a stub).
 4. Playwright Chromium Dark + Light E2E against a live ephemeral server:
    non-blocking hydration of ``/api/fleet/quote`` alongside
    ``/api/fleet/snapshot``, visible rough cost chips on all dispatch cards,
    highlighted ``If Dispatch Now:`` strip + inline button hint on Queue-recommended
-   cards only, WCAG AA contrast (``>= 4.5``) in Dark & Light modes, and zero
-   console/page errors.
+   cards only, WCAG AA contrast (``>= 4.5``) across every quote-row element in
+   Dark & Light modes, and zero console/page errors.
 """
 from __future__ import annotations
 
@@ -226,7 +234,11 @@ class TestBuildFleetQuoteDispatchEstimate(unittest.TestCase):
         self.assertIn("If dispatched now:", rat)
         self.assertIn(f"ETA ~{q['projected_eta_hours']} h", rat)
         self.assertIn(f"~${q['projected_cost_usd']:.4f} spillover", rat)
-        self.assertIn("glm-pro", rat)
+        # P2 work with a free Basalt reviewer slot: the routine-vs-deep call is
+        # the future diff's, so the note quotes the glm-pro upper bound and
+        # never calls the review "optional" (neither guaranteed nor free).
+        self.assertIn("(+ up to ~$0.12 if glm-pro review)", rat)
+        self.assertNotIn("optional", rat.lower())
         self.assertIn(f"+{q['projected_quota_delta_pct']:.2f}% quota over the batch", rat)
 
     def test_preserves_fleet_quote_v1_keys_and_exposes_dispatch_cost_estimate(self) -> None:
@@ -252,27 +264,74 @@ class TestBuildFleetQuoteDispatchEstimate(unittest.TestCase):
             self.assertIn(key, q, f"missing expected fleet_quote.v1 key: {key}")
 
         est = q["dispatch_cost_estimate"]
-        for key in (
-            "plan_quota_delta_pct",
-            "api_cash_usd",
-            "review_cash_usd_est",
-            "total_cash_usd_est",
-            "eta_hours",
-            "worker_summary",
-            "display_label",
-        ):
-            self.assertIn(key, est, f"missing dispatch_cost_estimate key: {key}")
+        # Exact documented key set: the review-upper-bound additions are
+        # additive, so the set must match exactly — no silent renames.
+        self.assertEqual(
+            set(est.keys()),
+            {
+                "plan_quota_delta_pct",
+                "plan_platform",
+                "plan_has_quota_cap",
+                "api_cash_usd",
+                "review_cash_usd_est",
+                "review_cash_max_usd",
+                "total_cash_usd_est",
+                "total_cash_max_usd",
+                "review_model",
+                "eta_hours",
+                "worker_summary",
+                "spillover_uses_plan_quota",
+                "display_label",
+            },
+            "dispatch_cost_estimate key set drifted from the documented contract",
+        )
 
-        # Routine P2 task on free Basalt slots: $0 API cash, $0 local-basalt review.
+        # Routine P2 task on free Basalt slots: $0 API cash, auto review tier —
+        # $0 guaranteed now, the glm-pro review only as an upper bound.
         self.assertEqual(est["api_cash_usd"], 0.0)
         self.assertEqual(est["review_cash_usd_est"], 0.0)
+        self.assertEqual(est["review_cash_max_usd"], 0.12)
         self.assertEqual(est["total_cash_usd_est"], 0.0)
-        self.assertEqual(est["review_model"], "local-basalt")
+        self.assertEqual(est["total_cash_max_usd"], 0.12)
+        self.assertEqual(est["review_model"], "auto")
         self.assertEqual(est["worker_summary"], "2 Basalt Pups ($0)")
         self.assertGreater(est["plan_quota_delta_pct"], 0.0)
         self.assertIn("plan quota", est["display_label"])
-        self.assertIn("$0 cash", est["display_label"])
+        self.assertIn("$0 cash (up to ~$0.12 review)", est["display_label"])
         self.assertIn("ETA", est["display_label"])
+
+    def test_work_size_does_not_decide_review_tier_with_free_basalt_reviewer(self) -> None:
+        # The real reviewer router picks routine-vs-deep from the future diff
+        # shape, which the quote cannot know. With P2 priority (the default)
+        # and a free Basalt reviewer slot, task AND feature both get the auto
+        # tier: $0 guaranteed cash, glm-pro only as an upper bound — work_size
+        # must not falsely charge ~$0.12.
+        for work_size in ("task", "feature"):
+            with self.subTest(work_size=work_size):
+                q = self._quote({"work_size": work_size, "bead_count": 2, "est_pups": 2})
+                est = q["dispatch_cost_estimate"]
+                self.assertEqual(est["review_model"], "auto")
+                self.assertEqual(est["review_cash_usd_est"], 0.0)
+                self.assertEqual(est["review_cash_max_usd"], 0.12)
+                self.assertEqual(est["total_cash_usd_est"], 0.0)
+                self.assertEqual(est["total_cash_max_usd"], 0.12)
+                self.assertIn("$0 cash (up to ~$0.12 review)", est["display_label"])
+
+    def test_p0_p1_priority_guarantees_glm_pro_review_cash(self) -> None:
+        # High-risk (P0/P1) work always gets the deep glm-pro reviewer, so the
+        # review cost is guaranteed cash even with a free Basalt reviewer slot.
+        for priority in (0, 1):
+            with self.subTest(priority=priority):
+                q = self._quote(
+                    {"work_size": "task", "bead_count": 1, "est_pups": 1, "priority": priority}
+                )
+                est = q["dispatch_cost_estimate"]
+                self.assertEqual(est["review_model"], "glm-pro")
+                self.assertEqual(est["review_cash_usd_est"], 0.12)
+                self.assertEqual(est["review_cash_max_usd"], 0.12)
+                self.assertEqual(est["total_cash_usd_est"], 0.12)
+                self.assertEqual(est["total_cash_max_usd"], 0.12)
+                self.assertIn("~$0.12 cash (glm-pro review)", est["display_label"])
 
     def test_plan_vs_cash_separation_helium_vs_openrouter_vs_deep_review(self) -> None:
         # Fill all 4 Basalt slots so new Pups spill over cleanly.
@@ -294,11 +353,16 @@ class TestBuildFleetQuoteDispatchEstimate(unittest.TestCase):
         est_h = q_helium["dispatch_cost_estimate"]
         self.assertEqual(est_h["worker_summary"], "2 Helium Pups")
         self.assertEqual(est_h["api_cash_usd"], 0.0)
+        # All Basalt reviewer slots are full -> the deep glm-pro review is
+        # guaranteed cash, so estimate and upper bound are equal.
+        self.assertEqual(est_h["review_model"], "glm-pro")
         self.assertEqual(est_h["review_cash_usd_est"], 0.12)
+        self.assertEqual(est_h["review_cash_max_usd"], 0.12)
         self.assertEqual(est_h["total_cash_usd_est"], 0.12)
+        self.assertEqual(est_h["total_cash_max_usd"], 0.12)
         self.assertTrue(est_h["spillover_uses_plan_quota"])
         self.assertIn("plan quota", est_h["display_label"])
-        self.assertIn("~$0.12 cash (review)", est_h["display_label"])
+        self.assertIn("~$0.12 cash (glm-pro review)", est_h["display_label"])
 
         # 2) OpenRouter spillover (deepseek): paid API spillover cash > 0 + glm-pro review cash.
         q_or = self._quote(
@@ -309,9 +373,16 @@ class TestBuildFleetQuoteDispatchEstimate(unittest.TestCase):
         est_or = q_or["dispatch_cost_estimate"]
         self.assertEqual(est_or["worker_summary"], "2 OpenRouter Pups")
         self.assertGreater(est_or["api_cash_usd"], 0.0)
+        self.assertEqual(est_or["review_model"], "glm-pro")
         self.assertEqual(est_or["review_cash_usd_est"], 0.12)
+        self.assertEqual(est_or["review_cash_max_usd"], 0.12)
         self.assertAlmostEqual(
             est_or["total_cash_usd_est"],
+            round(est_or["api_cash_usd"] + 0.12, 4),
+            places=4,
+        )
+        self.assertAlmostEqual(
+            est_or["total_cash_max_usd"],
             round(est_or["api_cash_usd"] + 0.12, 4),
             places=4,
         )
@@ -328,7 +399,16 @@ class TestBuildFleetQuoteDispatchEstimate(unittest.TestCase):
         self.assertEqual(q_stalled["recommended_action"], "queue")
         self.assertEqual(est_s["worker_summary"], "2 queued Pups")
         self.assertIsNone(est_s["eta_hours"])
-        self.assertIn("ETA queued", est_s["display_label"])
+        # A stalled projection reads "unknown", never "queued" — the work is
+        # not waiting by choice, the ETA simply could not be projected.
+        self.assertIn("ETA unknown", est_s["display_label"])
+        self.assertNotIn("ETA queued", est_s["display_label"])
+        # Reviewers full -> guaranteed glm-pro, quoted as billed cash in the
+        # queue rationale (no "optional" contradiction).
+        self.assertEqual(est_s["review_model"], "glm-pro")
+        self.assertEqual(est_s["review_cash_usd_est"], 0.12)
+        self.assertIn("+ ~$0.12 glm-pro review", q_stalled["rationale"])
+        self.assertNotIn("optional", q_stalled["rationale"].lower())
         self.assertIn("If dispatched now: ETA unknown (stalled)", q_stalled["rationale"])
 
         # Zero state writes occurred.
@@ -396,6 +476,9 @@ class TestDispatchQuoteHttpApi(unittest.TestCase):
         self.assertIn("plan_quota_delta_pct", est)
         self.assertIn("api_cash_usd", est)
         self.assertIn("review_cash_usd_est", est)
+        self.assertIn("review_cash_max_usd", est)
+        self.assertIn("total_cash_usd_est", est)
+        self.assertIn("total_cash_max_usd", est)
         self.assertIn("eta_hours", est)
         self.assertIn("worker_summary", est)
         self.assertIn("display_label", est)
@@ -437,11 +520,13 @@ assert.notStrictEqual(
       plan_quota_delta_pct: 1.8,
       api_cash_usd: 0.0,
       review_cash_usd_est: 0.12,
+      review_cash_max_usd: 0.12,
       total_cash_usd_est: 0.12,
+      total_cash_max_usd: 0.12,
       review_model: "glm-pro",
       eta_hours: 1.3,
       worker_summary: "2 Helium Pups",
-      display_label: "+1.8% plan quota · ~$0.12 cash (review) · ~1.3h ETA",
+      display_label: "+1.8% plan quota · ~$0.12 cash (glm-pro review) · ~1.3h ETA",
     },
   };
   const countingFetch = function (url, init) {
@@ -463,7 +548,7 @@ assert.notStrictEqual(
   assert.strictEqual(calls, 1, "simultaneous identical quote requests must coalesce");
   assert.deepStrictEqual(lastBody, params);
   assert.strictEqual(r1.ok, true);
-  assert.strictEqual(r1.displayLabel, "+1.8% plan quota · ~$0.12 cash (review) · ~1.3h ETA");
+  assert.strictEqual(r1.displayLabel, "+1.8% plan quota · ~$0.12 cash (glm-pro review) · ~1.3h ETA");
   assert.strictEqual(r1.workerSummary, "2 Helium Pups");
   assert.strictEqual(r2.buttonHint, "+1.8% plan · ~$0.12 · ~1.3h");
 
@@ -548,11 +633,136 @@ assert.notStrictEqual(
 
   const qDom = makeQuoteDom("queue");
   applyDispatchQuoteToCardDom(qDom.cardEl, r1, "queue");
-  assert.ok(qDom.quoteSlot.innerHTML.indexOf("+1.8% plan quota · ~$0.12 cash (review) · ~1.3h ETA") !== -1);
+  assert.ok(qDom.quoteSlot.innerHTML.indexOf("+1.8% plan quota · ~$0.12 cash (glm-pro review) · ~1.3h ETA") !== -1);
   assert.strictEqual(qDom.overrideStrip.hidden, false, "queue card shows If Dispatch Now strip");
   assert.ok(qDom.overrideStrip.innerHTML.indexOf("If Dispatch Now:") !== -1);
   assert.ok(qDom.overrideStrip.innerHTML.indexOf("2 Helium Pups") !== -1);
   assert.strictEqual(qDom.btnHint.textContent, "(+1.8% plan · ~$0.12 · ~1.3h)");
+
+  // 5) _formatDispatchQuoteCash: review upper-bound tiers, api-only spillover,
+  //    and the legacy 3-arg form (third arg = shortMode, max defaults to est).
+  assert.strictEqual(_formatDispatchQuoteCash(0, 0, 0.12, false), "$0 cash (up to ~$0.12 review)");
+  assert.strictEqual(_formatDispatchQuoteCash(0, 0, 0.12, true), "$0–$0.12");
+  assert.strictEqual(_formatDispatchQuoteCash(0.05, 0, 0.12, false), "~$0.05 cash (+up to ~$0.12 review)");
+  assert.strictEqual(_formatDispatchQuoteCash(0.05, 0, 0.12, true), "~$0.05–$0.17");
+  assert.strictEqual(_formatDispatchQuoteCash(0, 0.12, 0.12, false), "~$0.12 cash (glm-pro review)");
+  assert.strictEqual(_formatDispatchQuoteCash(0.05, 0.12, 0.12, false), "~$0.17 cash");
+  // Legacy 3-arg calls keep working: third arg is the shortMode boolean.
+  assert.strictEqual(_formatDispatchQuoteCash(0, 0.12, true), "~$0.12");
+  assert.strictEqual(_formatDispatchQuoteCash(0, 0.12, false), "~$0.12 cash (glm-pro review)");
+  // No review tier at all (bead_count <= 0): plain $0.
+  assert.strictEqual(_formatDispatchQuoteCash(0, 0, true), "$0");
+  assert.strictEqual(_formatDispatchQuoteCash(0, 0, false), "$0 cash");
+
+  // 6) ETA unknown for null/undefined projections — never "ETA queued".
+  assert.strictEqual(_formatDispatchQuoteEta(null, false), "ETA unknown");
+  assert.strictEqual(_formatDispatchQuoteEta(null, true), "ETA unknown");
+  assert.strictEqual(_formatDispatchQuoteEta(undefined, true), "ETA unknown");
+
+  // Auto review tier (P2 + free Basalt reviewer): $0 guaranteed, glm-pro as
+  // an upper bound, unknown ETA.
+  const autoTierEst = normalizeDispatchQuoteEstimate({
+    ok: true,
+    recommended_action: "queue",
+    dispatch_cost_estimate: {
+      plan_quota_delta_pct: 1.2,
+      api_cash_usd: 0.05,
+      review_cash_usd_est: 0.0,
+      review_cash_max_usd: 0.12,
+      total_cash_usd_est: 0.05,
+      total_cash_max_usd: 0.17,
+      review_model: "auto",
+      eta_hours: null,
+      worker_summary: "1 Basalt Pup ($0) + 1 OpenRouter Pup",
+    },
+  });
+  assert.strictEqual(autoTierEst.reviewCashMaxUsd, 0.12);
+  assert.strictEqual(autoTierEst.totalCashMaxUsd, 0.17);
+  assert.strictEqual(autoTierEst.displayLabel, "+1.2% plan quota · ~$0.05 cash (+up to ~$0.12 review) · ETA unknown");
+  assert.strictEqual(autoTierEst.buttonHint, "+1.2% plan · ~$0.05–$0.17 · ETA unknown");
+
+  // Legacy payload without the max keys: upper bound falls back to the
+  // estimated review cash, so nothing regresses for old cached responses.
+  const legacyEst = normalizeDispatchQuoteEstimate({
+    ok: true,
+    recommended_action: "queue",
+    dispatch_cost_estimate: {
+      plan_quota_delta_pct: 0.4,
+      api_cash_usd: 0.0,
+      review_cash_usd_est: 0.12,
+      total_cash_usd_est: 0.12,
+      review_model: "glm-pro",
+      eta_hours: null,
+      worker_summary: "2 Basalt Pups ($0)",
+    },
+  });
+  assert.strictEqual(legacyEst.reviewCashMaxUsd, 0.12);
+  assert.strictEqual(legacyEst.totalCashMaxUsd, 0.12);
+  assert.ok(legacyEst.displayLabel.indexOf("~$0.12 cash (glm-pro review) · ETA unknown") !== -1);
+
+  // 7) Cache size cap: flooding past DISPATCH_CARD_QUOTE_MAX_ENTRIES evicts
+  //    the oldest entries instead of growing without bound.
+  clearDispatchCardQuoteCache();
+  const okFetch = function () {
+    return Promise.resolve({
+      ok: true,
+      status: 200,
+      json: async function () { return mockQuoteResp; },
+    });
+  };
+  for (let i = 0; i < DISPATCH_CARD_QUOTE_MAX_ENTRIES + 10; i++) {
+    await fetchDispatchQuoteEstimate(
+      { work_size: "task", bead_count: i, est_pups: 1, target_project: "cap" },
+      { fetchImpl: okFetch, nowMs: 9000 }
+    );
+  }
+  assert.ok(
+    dispatchCardQuoteCache.size <= DISPATCH_CARD_QUOTE_MAX_ENTRIES,
+    "quote cache must respect the entry cap"
+  );
+  assert.strictEqual(dispatchCardQuoteCache.size, DISPATCH_CARD_QUOTE_MAX_ENTRIES, "quote cache fills to the cap");
+  // Oldest entry (bead_count 0) was evicted; the newest survived.
+  assert.strictEqual(
+    dispatchCardQuoteCache.has(buildDispatchQuoteCacheKey({ work_size: "task", bead_count: 0, est_pups: 1, target_project: "cap" })),
+    false,
+    "oldest quote cache entry must be evicted at the cap"
+  );
+  assert.ok(
+    dispatchCardQuoteCache.has(buildDispatchQuoteCacheKey({ work_size: "task", bead_count: DISPATCH_CARD_QUOTE_MAX_ENTRIES + 9, est_pups: 1, target_project: "cap" })),
+    "newest quote cache entry must survive"
+  );
+
+  // 8) Confirmed/dismissed cards: no quote row, no loading placeholder, and
+  //    marked hydrated so hydrateDispatchCards never fetches a quote for them.
+  clearDispatchCardStates();
+  clearDispatchCardQuoteCache();
+  const stateCard = {
+    target_project: "wolfepack",
+    target_alpha: "@torin",
+    work_size: "task",
+    bead_count: 1,
+    est_pups: 1,
+    title: "State probe card",
+    summary: "Pending confirmation.",
+    recommended_action: "dispatch",
+    rationale: "Slots open.",
+    payload: { subject: "State probe", body: "body" },
+  };
+  const stateRaw = JSON.stringify(stateCard);
+  const pendingHtml = buildDispatchCardHtml({ rawCode: stateRaw });
+  assert.ok(pendingHtml.indexOf("Estimating dispatch cost…") !== -1, "pending card shows the loading placeholder");
+  assert.strictEqual(pendingHtml.indexOf('data-quote-hydrated="1"'), -1, "pending card is not marked hydrated");
+  const stateKey = computeDispatchCardKey(parseDispatchCardJson(stateRaw).card, stateRaw);
+  setDispatchCardState(stateKey, { status: "dispatched", bridgeId: "br-1" });
+  const confirmedHtml = buildDispatchCardHtml({ rawCode: stateRaw });
+  assert.ok(confirmedHtml.indexOf("is-confirmed") !== -1, "confirmed card carries the is-confirmed class");
+  assert.ok(confirmedHtml.indexOf('data-quote-hydrated="1"') !== -1, "confirmed card is marked hydrated");
+  assert.strictEqual(confirmedHtml.indexOf("Estimating dispatch cost…"), -1, "confirmed card shows no loading placeholder");
+  setDispatchCardState(stateKey, { status: "dismissed", bridgeId: "" });
+  const dismissedHtml = buildDispatchCardHtml({ rawCode: stateRaw });
+  assert.ok(dismissedHtml.indexOf("is-dismissed") !== -1, "dismissed card carries the is-dismissed class");
+  assert.ok(dismissedHtml.indexOf('data-quote-hydrated="1"') !== -1, "dismissed card is marked hydrated");
+  assert.strictEqual(dismissedHtml.indexOf("Estimating dispatch cost…"), -1, "dismissed card shows no loading placeholder");
 
   console.log("DISPATCH_CARD_QUOTE_NODE_OK");
 })().catch(function (err) {
@@ -594,15 +804,22 @@ class TestDispatchCardQuoteFrontendNode(unittest.TestCase):
         i_start = js.index(start_marker)
         i_end = js.index(end_marker) + len(end_marker)
         block = js[i_start:i_end]
-        esc_stub = (
-            'function esc(s) { return String(s == null ? "" : s)'
-            '.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")'
-            '.replace(/"/g, "&quot;").replace(/\'/g, "&#39;"); }\n'
-        )
+        # Use the real esc() from index.html rather than a hand-written stub:
+        # the quote-row XSS assertions must exercise the shipped escaping.
+        esc_match = re.search(r"function esc\(str\) \{.*?\n  \}", html, re.S)
+        self.assertIsNotNone(esc_match, "real esc() helper not found in index.html")
+        esc_src = esc_match.group(0)
         with tempfile.TemporaryDirectory(prefix="wolfepack-dc-node-") as tmp:
             script = pathlib.Path(tmp) / "run_quote_helpers.js"
-            script.write_text(esc_stub + block + "\n" + _JS_QUOTE_TESTS, encoding="utf-8", newline="\n")
-            proc = subprocess.run([node, str(script)], capture_output=True, text=True, timeout=20)
+            script.write_text(esc_src + "\n" + block + "\n" + _JS_QUOTE_TESTS, encoding="utf-8", newline="\n")
+            proc = subprocess.run(
+                [node, str(script)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=20,
+            )
             self.assertEqual(
                 proc.returncode,
                 0,
@@ -907,10 +1124,14 @@ class TestDispatchCardQuotePlaywrightE2E(unittest.TestCase):
                     return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
                   }
                   const card2 = document.querySelectorAll('.dispatch-card')[1];
+                  const pick = function (sel) { return card2.querySelector(sel); };
                   return {
-                    overrideBadge: ratio(card2.querySelector('.dispatch-card-override-badge')),
-                    overrideText: ratio(card2.querySelector('.dispatch-card-override-text')),
-                    costValue: ratio(card2.querySelector('.dispatch-card-cost-v')),
+                    overrideBadge: ratio(pick('.dispatch-card-override-badge')),
+                    overrideText: ratio(pick('.dispatch-card-override-text')),
+                    costKey: ratio(pick('.dispatch-card-cost-k')),
+                    costValue: ratio(pick('.dispatch-card-cost-v')),
+                    workerCostValue: ratio(pick('.dispatch-card-cost-chip-workers .dispatch-card-cost-v')),
+                    btnHint: ratio(pick('.dispatch-card-btn-hint')),
                   };
                 }"""
             )

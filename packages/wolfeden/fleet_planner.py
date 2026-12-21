@@ -3096,6 +3096,7 @@ def _build_dispatch_cost_estimate(
     projected_quota_delta_pct: float,
     projected_cost_usd: float,
     review_cash_usd_est: float,
+    review_cash_max_usd: float = 0.0,
     review_model: str,
     projected_eta_hours: float | None,
     worker_split: dict[str, Any],
@@ -3111,7 +3112,9 @@ def _build_dispatch_cost_estimate(
     plan_pct = round(max(0.0, float(projected_quota_delta_pct)), 2)
     api_cash = round(max(0.0, float(projected_cost_usd)), 4)
     review_cash = round(max(0.0, float(review_cash_usd_est)), 4)
+    review_cash_max = round(max(review_cash, float(review_cash_max_usd)), 4)
     total_cash = round(api_cash + review_cash, 4)
+    total_cash_max = round(api_cash + review_cash_max, 4)
 
     basalt_pups = _coerce_int(worker_split.get("basalt_pups"), 0, 0)
     spillover_pups = _coerce_int(worker_split.get("spillover_pups"), 0, 0)
@@ -3140,15 +3143,26 @@ def _build_dispatch_cost_estimate(
     else:
         plan_part = f"+{plan_pct:.0f}% plan quota"
 
-    if total_cash <= 0.0:
+    if review_cash > 0.0:
+        amt = f"{total_cash:.3f}" if total_cash < 0.01 else f"{total_cash:.2f}"
+        suffix = " (glm-pro review)" if api_cash <= 0.0 else ""
+        cash_part = f"~${amt} cash{suffix}"
+    elif review_cash_max > 0.0:
+        rev_max_amt = f"{review_cash_max:.3f}" if review_cash_max < 0.01 else f"{review_cash_max:.2f}"
+        if api_cash <= 0.0:
+            cash_part = f"$0 cash (up to ~${rev_max_amt} review)"
+        else:
+            api_amt = f"{api_cash:.3f}" if api_cash < 0.01 else f"{api_cash:.2f}"
+            cash_part = f"~${api_amt} cash (+up to ~${rev_max_amt} review)"
+    elif total_cash <= 0.0:
         cash_part = "$0 cash"
     else:
-        amt = f"{total_cash:.3f}" if total_cash < 0.01 else f"{total_cash:.2f}"
-        suffix = " (review)" if api_cash <= 0.0 and review_cash > 0.0 else ""
-        cash_part = f"~${amt} cash{suffix}"
+        # No review tier at all (bead_count <= 0): spillover cash only.
+        api_amt = f"{api_cash:.3f}" if api_cash < 0.01 else f"{api_cash:.2f}"
+        cash_part = f"~${api_amt} cash"
 
     if not isinstance(projected_eta_hours, (int, float)):
-        eta_part = "ETA queued"
+        eta_part = "ETA unknown"
     elif projected_eta_hours <= 0.0:
         eta_part = "~0m ETA"
     elif projected_eta_hours < 1.0:
@@ -3164,7 +3178,9 @@ def _build_dispatch_cost_estimate(
         "plan_has_quota_cap": bool(plan_has_quota_cap),
         "api_cash_usd": api_cash,
         "review_cash_usd_est": review_cash,
+        "review_cash_max_usd": review_cash_max,
         "total_cash_usd_est": total_cash,
+        "total_cash_max_usd": total_cash_max,
         "review_model": str(review_model or "none"),
         "eta_hours": projected_eta_hours,
         "worker_summary": worker_summary,
@@ -3479,20 +3495,23 @@ def build_fleet_quote(
         0, min(max_basalt_reviewers - active_basalt_reviewers, max(0, basalt_cap - active_basalt_pups))
     )
     glm_pro_review_cost = _cost_per_pup_task("glm-pro")
+    # Mirror the real reviewer router (howl reviewer_routing.go): a routine diff
+    # gets the free local-basalt reviewer, a deep/high-risk diff or no free
+    # Basalt reviewer slot guarantees glm-pro. The future diff size is unknown
+    # at quote time, so only guaranteed deep review is billed as cash; the
+    # diff-dependent auto routing reports a $0 estimate with an upper bound.
     if bead_count <= 0:
         review_model = "none"
         review_cash_usd_est = 0.0
-    elif (
-        priority >= 2
-        and work_size in ("quick_fix", "task")
-        and basalt_online
-        and basalt_reviewers_free > 0
-    ):
-        review_model = "local-basalt"
-        review_cash_usd_est = 0.0
-    else:
+        review_cash_max_usd = 0.0
+    elif priority < 2 or not basalt_online or basalt_reviewers_free <= 0:
         review_model = "glm-pro"
         review_cash_usd_est = round(float(glm_pro_review_cost), 4)
+        review_cash_max_usd = review_cash_usd_est
+    else:
+        review_model = "auto"
+        review_cash_usd_est = 0.0
+        review_cash_max_usd = round(float(glm_pro_review_cost), 4)
 
     if recommended_action == "queue":
         reasons = [
@@ -3511,11 +3530,12 @@ def build_fleet_quote(
             if ("quota_overshooting" in codes and not off_peak_eligible)
             else "",
         ]
-        review_note = (
-            f" + ~${review_cash_usd_est:.2f} optional glm-pro review"
-            if review_cash_usd_est > 0
-            else f" (optional glm-pro deep review ~${glm_pro_review_cost:.2f})"
-        )
+        if review_cash_usd_est > 0:
+            review_note = f" + ~${review_cash_usd_est:.2f} glm-pro review"
+        elif review_cash_max_usd > 0:
+            review_note = f" (+ up to ~${review_cash_max_usd:.2f} if glm-pro review)"
+        else:
+            review_note = ""
         rationale = (
             f"Queue this {work_size} ({bead_count} bead(s), ~{est_pups} Pup(s)): "
             + "; ".join(r for r in reasons if r)
@@ -3721,6 +3741,7 @@ def build_fleet_quote(
         projected_quota_delta_pct=projected_quota_delta_pct,
         projected_cost_usd=projected_cost_usd,
         review_cash_usd_est=review_cash_usd_est,
+        review_cash_max_usd=review_cash_max_usd,
         review_model=review_model,
         projected_eta_hours=projected_eta_hours,
         worker_split=worker_split,
