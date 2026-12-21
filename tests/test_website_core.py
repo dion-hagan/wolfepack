@@ -364,6 +364,18 @@ def test_landing_hero_card_links_to_post_10_and_fallback(built_dist: pathlib.Pat
         assert POST_10_TITLE in fallback.text
 
 
+def test_landing_featured_stories_leads_with_post_13(built_dist: pathlib.Path) -> None:
+    landing_html = (built_dist / "index.html").read_text(encoding="utf-8")
+    stories_start = landing_html.index('aria-labelledby="blog-heading"')
+    stories_end = landing_html.index("</section>", stories_start)
+    stories_section = landing_html[stories_start:stories_end]
+    cards = re.findall(r'<article class="story-card">.*?</article>', stories_section, flags=re.S)
+    assert len(cards) == 6, f"expected 6 Featured Stories cards, got {len(cards)}"
+    assert POST_13_ROUTE in cards[0], "Post 13 must lead the Featured Stories grid"
+    assert "Owning Your Own Engine" in cards[0]
+    assert "13 ·" in cards[0]
+
+
 # ---------------------------------------------------------------------------
 # 2. HTTP Server, static routes, gzip, headers, waitlist & export API
 # ---------------------------------------------------------------------------

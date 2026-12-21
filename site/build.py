@@ -1620,8 +1620,8 @@ def _render_landing_page(
     hero_post_title = hero_post.title if hero_post is not None else _DEFAULT_HERO_POST_TITLE
     hero_post_route = hero_post.route if hero_post is not None else _DEFAULT_HERO_POST_ROUTE
 
-    # Curate 6 signature stories covering vision, local GPU, speed, context savings, and business units
-    featured_numbers = ("10", "12", "06", "02", "01", "03")
+    # Curate 6 signature stories covering local sovereignty, vision, local GPU, speed, and context savings
+    featured_numbers = ("13", "10", "12", "06", "02", "01")
     post_by_num = {p.number: p for p in posts}
     featured_posts = [post_by_num[n] for n in featured_numbers if n in post_by_num]
     if len(featured_posts) < 6:
