@@ -368,19 +368,55 @@ def collect_auto_resume_threads(
         if not pid:
             continue
         proj = projects_by_id.get(pid) or {}
-        lead_tid = str(proj.get("lead_thread_id") or "").strip()
-        if not lead_tid or lead_tid in seen_tids:
-            continue
-        seen_tids.add(lead_tid)
-        out.append({
-            "project_id": pid,
-            "project_slug": str(proj.get("slug") or item.get("slug") or ""),
-            "project_name": str(proj.get("name") or item.get("name") or pid),
-            "lead_thread_id": lead_tid,
-            "lead_alpha_handle": str(proj.get("lead_alpha_handle") or ""),
-            "active_run_ids": list(item.get("active_run_ids") or []),
-            "role": "alpha",
-        })
+        primary_tid = str(proj.get("lead_thread_id") or "").strip()
+        primary_handle = str(proj.get("lead_alpha_handle") or "")
+        active_rids = [str(r or "").strip() for r in (item.get("active_run_ids") or []) if str(r or "").strip()]
+
+        # For v3 multi-pack projects, prefer the Pack(s) whose threads were active;
+        # unmapped active runs belong to the primary Pack (matching projects.py),
+        # so also include the primary Lead whenever any active run is unmapped.
+        candidates: list[tuple[str, str]] = []
+        packs = proj.get("packs") if isinstance(proj.get("packs"), list) else []
+        thread_packs = proj.get("thread_packs") if isinstance(proj.get("thread_packs"), dict) else {}
+        has_unmapped_run = False
+        if packs and active_rids and thread_packs:
+            packs_by_id = {
+                str(pk.get("id") or "").strip(): pk
+                for pk in packs
+                if isinstance(pk, dict) and str(pk.get("id") or "").strip()
+            }
+            for rid in active_rids:
+                pk_id = str(thread_packs.get(rid) or "").strip()
+                pk = packs_by_id.get(pk_id) if pk_id else None
+                pk_tid = str(pk.get("lead_thread_id") or "").strip() if isinstance(pk, dict) else ""
+                if pk_tid:
+                    candidates.append((pk_tid, str(pk.get("lead_alpha_handle") or primary_handle)))
+                else:
+                    has_unmapped_run = True
+        if not candidates or has_unmapped_run:
+            if primary_tid:
+                candidates.append((primary_tid, primary_handle))
+            elif packs:
+                for pk in packs:
+                    if isinstance(pk, dict):
+                        pk_tid = str(pk.get("lead_thread_id") or "").strip()
+                        if pk_tid:
+                            candidates.append((pk_tid, str(pk.get("lead_alpha_handle") or primary_handle)))
+                            break
+
+        for lead_tid, lead_handle in candidates:
+            if not lead_tid or lead_tid in seen_tids:
+                continue
+            seen_tids.add(lead_tid)
+            out.append({
+                "project_id": pid,
+                "project_slug": str(proj.get("slug") or item.get("slug") or ""),
+                "project_name": str(proj.get("name") or item.get("name") or pid),
+                "lead_thread_id": lead_tid,
+                "lead_alpha_handle": lead_handle,
+                "active_run_ids": list(active_rids),
+                "role": "alpha",
+            })
 
     # Also include live Den Lead seat when configured so portfolio coordination resumes.
     try:
@@ -406,48 +442,106 @@ def run_boot_auto_resume(
     srv: Any,
     *,
     wake_lead_fn: Callable[[dict[str, Any], dict[str, Any]], bool] | None = None,
+    max_retries: int = 3,
 ) -> dict[str, Any]:
-    """Consume a pending Pulse auto-resume manifest once on boot and wake listed Leads.
+    """Consume a pending auto-resume manifest on boot and wake listed Leads safely.
 
     Marks ``auto_resume_consumed = True`` atomically BEFORE dispatching wakes so a
-    second call or crash during boot can never double-wake Lead Alphas, while keeping
-    ``pending-restart-resume.json`` intact for the UI post-restart banner until dismissed.
+    concurrent call or crash during boot cannot double-wake Lead Alphas, while
+    keeping ``pending-restart-resume.json`` intact for the UI post-restart banner
+    until dismissed. If any wake fails or raises, persists already-woken Lead IDs
+    and rolls back ``auto_resume_consumed = False`` (up to ``max_retries``) so
+    only the failed Leads retry without double-waking already-woken or active ones.
     """
     rec = _restart_drain.load_pending_restart_resume(srv)
     if not isinstance(rec, dict):
-        return {"ran": False, "already_consumed": False, "woken": [], "errors": []}
+        return {"ran": False, "already_consumed": False, "woken": [], "skipped": [], "errors": [], "rolled_back": False}
     if rec.get("auto_resume_consumed"):
-        return {"ran": False, "already_consumed": True, "woken": [], "errors": []}
+        return {"ran": False, "already_consumed": True, "woken": [], "skipped": [], "errors": [], "rolled_back": False}
     threads = rec.get("auto_resume_threads")
     if not isinstance(threads, list) or not threads:
-        return {"ran": False, "already_consumed": False, "woken": [], "errors": []}
+        return {"ran": False, "already_consumed": False, "woken": [], "skipped": [], "errors": [], "rolled_back": False}
 
     updated = _restart_drain.mark_pending_restart_resume_consumed(srv)
     if updated is None:
-        return {"ran": False, "already_consumed": True, "woken": [], "errors": []}
+        return {"ran": False, "already_consumed": True, "woken": [], "skipped": [], "errors": [], "rolled_back": False}
 
     wake_fn = wake_lead_fn or getattr(srv, "_wake_pulse_auto_resume_thread", None)
+    if not callable(wake_fn):
+        errors = [{"thread_id": "", "error": "wake_lead_fn unavailable"}]
+        rb = _restart_drain.rollback_pending_restart_resume_consumed(
+            srv, woken_ids=[], errors=errors, max_retries=max_retries
+        )
+        return {
+            "ran": False,
+            "already_consumed": False,
+            "woken": [],
+            "skipped": [],
+            "errors": errors,
+            "rolled_back": bool(isinstance(rb, dict) and not rb.get("auto_resume_consumed")),
+            "retry_count": int((rb or {}).get("auto_resume_retry_count") or 0),
+            "pulse_window": updated.get("pulse_window"),
+        }
+
+    is_busy_fn = getattr(srv, "_is_session_busy", None)
+    already_woken: set[str] = {
+        str(x).strip() for x in (updated.get("auto_resume_woken_ids") or []) if str(x or "").strip()
+    }
+    seen_tids: set[str] = set()
     woken: list[str] = []
+    skipped: list[str] = []
     errors: list[dict[str, str]] = []
+
     for entry in threads:
         if not isinstance(entry, dict):
             continue
         tid = str(entry.get("lead_thread_id") or "").strip()
         if not tid:
             continue
-        if not callable(wake_fn):
+        if tid in seen_tids or tid in already_woken:
+            skipped.append(tid)
             continue
+        seen_tids.add(tid)
+        if callable(is_busy_fn):
+            try:
+                if bool(is_busy_fn(tid)):
+                    skipped.append(tid)
+                    continue
+            except Exception:
+                pass
         try:
             ok = bool(wake_fn(entry, updated))
             if ok:
                 woken.append(tid)
+                already_woken.add(tid)
+            else:
+                errors.append({"thread_id": tid, "error": "wake returned False"})
         except Exception as exc:
             errors.append({"thread_id": tid, "error": str(exc)})
+
+    rolled_back = False
+    retry_count = int(updated.get("auto_resume_retry_count") or 0)
+    if errors:
+        rb = _restart_drain.rollback_pending_restart_resume_consumed(
+            srv,
+            woken_ids=woken,
+            errors=errors,
+            max_retries=max_retries,
+        )
+        rolled_back = bool(isinstance(rb, dict) and not rb.get("auto_resume_consumed"))
+        if isinstance(rb, dict):
+            retry_count = int(rb.get("auto_resume_retry_count") or retry_count)
+    elif woken or updated.get("auto_resume_errors"):
+        _restart_drain.record_pending_restart_resume_woken(srv, woken_ids=woken)
+
     return {
         "ran": True,
         "already_consumed": False,
         "woken": woken,
+        "skipped": skipped,
         "errors": errors,
+        "rolled_back": rolled_back,
+        "retry_count": retry_count,
         "pulse_window": updated.get("pulse_window"),
     }
 

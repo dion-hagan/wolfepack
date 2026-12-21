@@ -653,8 +653,24 @@ def build_drain_status(srv: Any, *, include_config: bool = True) -> dict[str, An
     )
     if st["draining"]:
         with _DRAIN_LOCK:
-            _DRAIN_STATE["affected_project_ids"] = list(merged_ids)
-            _DRAIN_STATE["affected_projects"] = copy.deepcopy(merged_projs)
+            if _DRAIN_STATE.get("draining"):
+                merged_ids, merged_projs = _merge_affected_projects(
+                    _DRAIN_STATE.get("affected_projects") or [],
+                    snap["affected_projects"],
+                )
+                _DRAIN_STATE["affected_project_ids"] = list(merged_ids)
+                _DRAIN_STATE["affected_projects"] = copy.deepcopy(merged_projs)
+            else:
+                merged_ids = snap["affected_project_ids"]
+                merged_projs = snap["affected_projects"]
+                st.update({
+                    "draining": False,
+                    "started_at": None,
+                    "mode": None,
+                    "reason": "",
+                    "bridge_id": None,
+                    "den_lead_thread_id": None,
+                })
     else:
         merged_ids = snap["affected_project_ids"]
         merged_projs = snap["affected_projects"]
@@ -826,8 +842,12 @@ def save_pending_restart_resume(
     """Persist ``pending-restart-resume.json`` before executing a server restart.
 
     Captures projects affected during graceful drain and/or still active at the
-    moment of restart. Returns the persisted payload (or ``None`` when neither
-    graceful drain nor affected projects/active runs/reason were present).
+    moment of restart. Populates ``auto_resume_threads`` (via
+    ``pulse.collect_auto_resume_threads``) and ``auto_resume_consumed = False``
+    whenever restarting from an active graceful drain or with affected projects
+    and ``extra_fields`` did not already provide ``auto_resume_threads``.
+    Returns the persisted payload (or ``None`` when neither graceful drain nor
+    affected projects/active runs/reason were present).
     """
     with _DRAIN_LOCK:
         was_draining = bool(_DRAIN_STATE.get("draining"))
@@ -836,8 +856,45 @@ def save_pending_restart_resume(
         drain_projects = copy.deepcopy(_DRAIN_STATE.get("affected_projects") or [])
 
     sessions = _read_sessions_cached(srv)
-    snap = collect_active_runs_snapshot(srv, use_cache=True, sessions=sessions)
-    projects_by_id, _tp = _projects_index_by_id(srv)
+    den_ids = get_den_lead_thread_ids(srv, sessions=sessions)
+    snap = collect_active_runs_snapshot(
+        srv,
+        exclude_thread_ids=den_ids or None,
+        use_cache=True,
+        sessions=sessions,
+    )
+    projects_by_id, thread_projects = _projects_index_by_id(srv)
+
+    active_ids_clean = [str(x).strip() for x in (active_run_ids or []) if str(x or "").strip()]
+    sessions_by_id: dict[str, dict[str, Any]] = {}
+    for s in sessions:
+        if isinstance(s, dict):
+            sid = str(s.get("id") or "").strip()
+            if sid:
+                sessions_by_id[sid] = s
+
+    active_run_projs: list[dict[str, Any]] = []
+    for rid in active_ids_clean:
+        if rid in den_ids:
+            continue
+        pid = ""
+        sess = sessions_by_id.get(rid)
+        if sess is not None:
+            try:
+                pid = str(srv._resolve_session_project_id(sess, thread_projects=thread_projects) or "").strip()
+            except Exception:
+                pid = str(sess.get("project_id") or thread_projects.get(rid) or "").strip()
+        else:
+            pid = str(thread_projects.get(rid) or "").strip()
+        if not pid:
+            continue
+        p_obj = projects_by_id.get(pid) or {}
+        active_run_projs.append({
+            "id": pid,
+            "slug": str(p_obj.get("slug") or ""),
+            "name": str(p_obj.get("name") or pid),
+            "active_run_ids": [rid],
+        })
 
     extra_projs: list[dict[str, Any]] = []
     for raw_pid in extra_project_ids or []:
@@ -853,14 +910,14 @@ def save_pending_restart_resume(
         })
 
     merged_ids, merged_projs = _merge_affected_projects(drain_projects, snap["affected_projects"])
+    merged_ids, merged_projs = _merge_affected_projects(merged_projs, active_run_projs)
     merged_ids, merged_projs = _merge_affected_projects(merged_projs, extra_projs)
     final_reason = str(reason or "").strip()[:300] or drain_reason
-    active_ids_clean = [str(x).strip() for x in (active_run_ids or []) if str(x or "").strip()]
 
     if not (was_draining or merged_ids or active_ids_clean or final_reason):
         return None
 
-    record = {
+    record: dict[str, Any] = {
         "saved_at": utc_now_iso(),
         "previous_pid": os.getpid(),
         "mode": "graceful" if was_draining else "immediate",
@@ -871,10 +928,29 @@ def save_pending_restart_resume(
         "affected_projects": merged_projs,
         "active_runs_at_restart": active_ids_clean,
     }
+    has_explicit_auto_resume = (
+        isinstance(extra_fields, dict) and "auto_resume_threads" in extra_fields
+    )
+    if not has_explicit_auto_resume and (was_draining or merged_projs):
+        pulse_mod = getattr(srv, "_pulse", None)
+        if pulse_mod is None:
+            try:
+                import pulse as pulse_mod
+            except Exception:
+                pulse_mod = None
+        collect_fn = getattr(pulse_mod, "collect_auto_resume_threads", None)
+        if callable(collect_fn):
+            try:
+                record["auto_resume_threads"] = collect_fn(srv, merged_projs)
+                record["auto_resume_consumed"] = False
+            except Exception:
+                pass
     if isinstance(extra_fields, dict):
         for k, v in extra_fields.items():
-            if k not in record or k in ("mode", "reason"):
+            if k not in record or k in ("mode", "reason", "auto_resume_threads", "auto_resume_consumed"):
                 record[k] = copy.deepcopy(v)
+    if "auto_resume_threads" in record and "auto_resume_consumed" not in record:
+        record["auto_resume_consumed"] = False
     target = resolve_pending_resume_path(srv)
     _atomic_write_json(target, record)
     return record
@@ -894,6 +970,82 @@ def mark_pending_restart_resume_consumed(srv: Any = None) -> dict[str, Any] | No
         updated["auto_resume_consumed"] = True
         updated["auto_resume_consumed_at"] = utc_now_iso()
         target = resolve_pending_resume_path(srv)
+        _atomic_write_json(target, updated)
+        return updated
+
+
+def _dedupe_str_ids(existing: Any, added: list[str] | None) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for src in (existing if isinstance(existing, list) else [], added or []):
+        for raw in src:
+            s = str(raw or "").strip()
+            if s and s not in seen:
+                seen.add(s)
+                out.append(s)
+    return out
+
+
+def record_pending_restart_resume_woken(
+    srv: Any = None,
+    *,
+    woken_ids: list[str] | None = None,
+) -> dict[str, Any] | None:
+    """Persist successfully woken Lead IDs and clear transient retry errors."""
+    with _DRAIN_LOCK:
+        target = resolve_pending_resume_path(srv)
+        if not target.is_file():
+            return None
+        rec = load_pending_restart_resume(srv)
+        if not isinstance(rec, dict):
+            return None
+        updated = copy.deepcopy(rec)
+        merged_woken = _dedupe_str_ids(updated.get("auto_resume_woken_ids"), woken_ids)
+        if merged_woken:
+            updated["auto_resume_woken_ids"] = merged_woken
+        updated.pop("auto_resume_errors", None)
+        updated.pop("auto_resume_exhausted", None)
+        _atomic_write_json(target, updated)
+        return updated
+
+
+def rollback_pending_restart_resume_consumed(
+    srv: Any = None,
+    *,
+    woken_ids: list[str] | None = None,
+    errors: list[dict[str, str]] | None = None,
+    max_retries: int = 3,
+) -> dict[str, Any] | None:
+    """Roll back ``auto_resume_consumed`` after wake failures so remaining Leads can retry.
+
+    Preserves ``auto_resume_woken_ids`` so Leads already woken before a partial
+    failure are never double-woken on retry, increments ``auto_resume_retry_count``,
+    and stops rolling back once ``retry_count >= max_retries``. Never resurrects a
+    dismissed ``pending-restart-resume.json``.
+    """
+    cap = max(1, int(max_retries))
+    with _DRAIN_LOCK:
+        target = resolve_pending_resume_path(srv)
+        if not target.is_file():
+            return None
+        rec = load_pending_restart_resume(srv)
+        if not isinstance(rec, dict):
+            return None
+        updated = copy.deepcopy(rec)
+        merged_woken = _dedupe_str_ids(updated.get("auto_resume_woken_ids"), woken_ids)
+        if merged_woken:
+            updated["auto_resume_woken_ids"] = merged_woken
+        retry_count = int(updated.get("auto_resume_retry_count") or 0) + 1
+        updated["auto_resume_retry_count"] = retry_count
+        updated["auto_resume_last_error_at"] = utc_now_iso()
+        updated["auto_resume_errors"] = copy.deepcopy(list(errors or []))
+        if retry_count < cap:
+            updated["auto_resume_consumed"] = False
+            updated.pop("auto_resume_consumed_at", None)
+            updated["auto_resume_exhausted"] = False
+        else:
+            updated["auto_resume_consumed"] = True
+            updated["auto_resume_exhausted"] = True
         _atomic_write_json(target, updated)
         return updated
 

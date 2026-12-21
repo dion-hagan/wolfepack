@@ -3632,11 +3632,18 @@ def _wake_pulse_auto_resume_thread(entry, manifest):
     window = str((manifest or {}).get("pulse_window") or (manifest or {}).get("saved_at") or "recent")
     drift = int((manifest or {}).get("drift_commits") or 0)
     proj_name = str((entry or {}).get("project_name") or (entry or {}).get("project_slug") or "workspace")
+    source = str((manifest or {}).get("source") or "pulse").strip().lower()
+    if source == "pulse":
+        header = "[Pulse Auto-Resume | window: %s | drift: %d]" % (window, drift)
+        detail = "WolfeDen completed its scheduled Pulse checkpoint restart and is back online on the latest HEAD."
+    else:
+        reason = str((manifest or {}).get("reason") or "Graceful server restart").strip()
+        header = "[Pulse Auto-Resume | source: %s | saved_at: %s]" % (source or "api", window)
+        detail = "WolfeDen completed a server restart (%s) and is back online." % reason
     msg = (
-        "[Pulse Auto-Resume | window: %s | drift: %d]\n"
-        "WolfeDen completed its scheduled Pulse checkpoint restart and is back online on the latest HEAD.\n"
+        "%s\n%s\n"
         "Project: %s. Resume any paused work, check `bd ready --json` / unread inbox, and continue cleanly."
-    ) % (window, drift, proj_name)
+    ) % (header, detail, proj_name)
     item = {
         "child_id": "pulse:resume:%s" % window,
         "parent_id": tid,
@@ -3646,7 +3653,10 @@ def _wake_pulse_auto_resume_thread(entry, manifest):
         "sender": "pulse_resume",
         "status": "resumed",
     }
-    return bool(_enqueue_parent_callback(tid, item, attempt_drain=True))
+    res = _enqueue_parent_callback(tid, item, attempt_drain=True)
+    if isinstance(res, dict):
+        return bool(res.get("drained") or res.get("queued"))
+    return bool(res)
 
 
 def _trigger_pulse_server_restart(
@@ -22599,6 +22609,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
         prior_drain_state = _restart_drain.get_drain_state_copy()
         wrote_resume = False
+        restart_source = (
+            "den_lead"
+            if (caller["kind"] == "agent" and str(caller.get("tier") or "").strip().lower() == "den_lead")
+            else "api"
+        )
         try:
             extra_pids = payload.get("affected_project_ids")
             saved_rec = _restart_drain.save_pending_restart_resume(
@@ -22607,6 +22622,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 extra_project_ids=extra_pids if isinstance(extra_pids, list) else None,
                 reason=str(payload.get("reason") or ""),
                 force=force,
+                extra_fields={"source": restart_source},
             )
             wrote_resume = saved_rec is not None
         except Exception:
