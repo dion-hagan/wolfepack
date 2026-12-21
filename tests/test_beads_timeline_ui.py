@@ -866,6 +866,75 @@ class TestBeadsTimelinePlaywrightE2E(_TimelineHermeticMixin, unittest.TestCase):
                                 f"[{theme}] expected enriched=1 & what_if_betas=3 request, got {dec_reqs}",
                             )
 
+                            # Out-of-order stepper guard: clicking "+" twice (3 -> 4 -> 5) while the
+                            # what_if_betas=4 response lands AFTER what_if_betas=5 must NOT overwrite
+                            # the 5-Beta forecast with stale 4-Beta data.
+                            page.evaluate(
+                                """() => {
+                                    window.__origFetchForSeqTest = window.fetch.bind(window);
+                                    window.__releaseStale4 = null;
+                                    window.__stale4Released = false;
+                                    window.__saw5Done = false;
+                                    window.fetch = function(input, init) {
+                                        const url = typeof input === 'string' ? input : (input && input.url) || '';
+                                        if (url.includes('/api/beads') && url.includes('what_if_betas=4')) {
+                                            return window.__origFetchForSeqTest(input, init).then(async (resp) => {
+                                                const body = await resp.json();
+                                                if (body && body.timeline_summary) {
+                                                    body.timeline_summary.total_pull_forward_min = 999;
+                                                }
+                                                await new Promise((resolve) => { window.__releaseStale4 = resolve; });
+                                                window.__stale4Released = true;
+                                                return new Response(JSON.stringify(body), {
+                                                    status: resp.status,
+                                                    headers: { 'Content-Type': 'application/json' },
+                                                });
+                                            });
+                                        }
+                                        if (url.includes('/api/beads') && url.includes('what_if_betas=5')) {
+                                            return window.__origFetchForSeqTest(input, init).then((resp) => {
+                                                window.__saw5Done = true;
+                                                return resp;
+                                            });
+                                        }
+                                        return window.__origFetchForSeqTest(input, init);
+                                    };
+                                }"""
+                            )
+                            try:
+                                page.click("#beadsWhatIfIncBtn")
+                                page.click("#beadsWhatIfIncBtn")
+                                page.wait_for_function(
+                                    "() => window.__saw5Done === true && typeof window.__releaseStale4 === 'function'",
+                                    timeout=10000,
+                                )
+                                page.wait_for_function(
+                                    "() => document.getElementById('beadsWhatIfValue')?.textContent.trim() === '5 Betas'",
+                                    timeout=10000,
+                                )
+                                page.evaluate("() => { if (window.__releaseStale4) window.__releaseStale4(); }")
+                                page.wait_for_function("() => window.__stale4Released === true", timeout=5000)
+                                page.wait_for_timeout(150)
+                                self.assertEqual(
+                                    page.locator("#beadsWhatIfValue").inner_text().strip(),
+                                    "5 Betas",
+                                )
+                                delta_after_stale = page.locator("#beadsTimelineTotalDelta").inner_text().strip()
+                                self.assertNotIn(
+                                    "16h 39m",
+                                    delta_after_stale,
+                                    f"stale 4-Beta sentinel leaked into DOM: {delta_after_stale}",
+                                )
+                            finally:
+                                page.evaluate(
+                                    """() => {
+                                        if (window.__origFetchForSeqTest) {
+                                            window.fetch = window.__origFetchForSeqTest;
+                                            delete window.__origFetchForSeqTest;
+                                        }
+                                    }"""
+                                )
+
                             # Active row click -> #bead=wp-t-1 & #beadShowView visible -> Back returns to Tasks.
                             page.click('tr.btl-row[data-bead-id="wp-t-1"]')
                             page.wait_for_function(

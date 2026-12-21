@@ -49155,6 +49155,7 @@ body.light .pulse-popover {
     whatIfBetas: null,
     timelineSummary: null,
     timelineClosedExpanded: false,
+    beadsFetchSeq: 0,
     sort: loadBeadSortPref(),
     epicFilter: "all",
     packFilter: "",
@@ -50784,6 +50785,7 @@ body.light .pulse-popover {
       },
       onStepWhatIf: function (nextBetas) {
         cockpit.whatIfBetas = nextBetas;
+        renderUnifiedBeadsCockpit();
         fetchBeadsList();
       },
       onOpenBead: function (beadId, projectId) {
@@ -50853,6 +50855,7 @@ body.light .pulse-popover {
   }
 
   async function fetchBeadsList(opts) {
+    const reqSeq = (cockpit.beadsFetchSeq = (cockpit.beadsFetchSeq || 0) + 1);
     syncBeadsProjectSelect();
     const pid = resolveBeadsProjectId();
     cockpit.beadsProjectId = pid;
@@ -50896,6 +50899,7 @@ body.light .pulse-popover {
           return { ok: false, error: err && err.message ? err.message : String(err), project: p };
         }
       }));
+      if (reqSeq !== cockpit.beadsFetchSeq) return;
       const merged = [];
       const summaries = [];
       let anyOk = false;
@@ -50936,6 +50940,7 @@ body.light .pulse-popover {
     try {
       const res = await fetch("/api/beads?" + params.toString(), { cache: "no-store" });
       const data = await res.json().catch(function () { return null; });
+      if (reqSeq !== cockpit.beadsFetchSeq) return;
       if (res.status === 503 && data && data.code === "bd_not_found") {
         cockpit.beadsItems = [];
         cockpit.timelineSummary = null;
@@ -50971,6 +50976,7 @@ body.light .pulse-popover {
       syncToolbarFilterOptions(cockpit.beadsItems);
       renderUnifiedBeadsCockpit();
     } catch (err) {
+      if (reqSeq !== cockpit.beadsFetchSeq) return;
       cockpit.beadsItems = [];
       cockpit.timelineSummary = null;
       renderUnifiedBeadsCockpit();
