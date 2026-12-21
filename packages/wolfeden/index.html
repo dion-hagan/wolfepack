@@ -17478,6 +17478,92 @@ body.light .composer-sse-badge {
 }
 /* --- End UX Slim Chrome & Sidebar Tonal Polish (wp-m74) --- */
 
+/* --- Auto-Expand Chat Composer (wp-e3l.11) --- */
+.composer-wrap {
+  flex-shrink: 0;
+}
+.composer-box {
+  flex-shrink: 0;
+}
+.composer-controls.composer-toolbar {
+  flex-shrink: 0;
+}
+.composer-box textarea {
+  flex: 0 0 auto;
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 24px;
+  max-height: var(--composer-max-height, min(36vh, 260px));
+  padding: 0;
+  overflow-y: hidden;
+  overflow-x: hidden;
+  resize: none;
+  scroll-behavior: smooth;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.24) transparent;
+  transition: height 110ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.composer-box textarea:focus-visible {
+  outline: none;
+}
+.composer-box textarea.is-capped {
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+}
+.composer-box textarea::-webkit-scrollbar {
+  width: 6px;
+}
+.composer-box textarea::-webkit-scrollbar-track {
+  background: transparent;
+}
+.composer-box textarea::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.22);
+  border-radius: 999px;
+}
+.composer-box textarea::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.36);
+}
+:root[data-theme="light"] .composer-box:focus-within,
+body.theme-light .composer-box:focus-within,
+body.light .composer-box:focus-within {
+  border-color: rgba(154, 75, 11, 0.56);
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.11), 0 0 0 1px rgba(154, 75, 11, 0.18);
+}
+:root[data-theme="light"] .composer-box textarea,
+body.theme-light .composer-box textarea,
+body.light .composer-box textarea {
+  color: var(--text);
+  scrollbar-color: rgba(36, 27, 21, 0.26) transparent;
+}
+:root[data-theme="light"] .composer-box textarea::placeholder,
+body.theme-light .composer-box textarea::placeholder,
+body.light .composer-box textarea::placeholder {
+  color: var(--dim);
+}
+:root[data-theme="light"] .composer-box textarea::-webkit-scrollbar-thumb,
+body.theme-light .composer-box textarea::-webkit-scrollbar-thumb,
+body.light .composer-box textarea::-webkit-scrollbar-thumb {
+  background: rgba(36, 27, 21, 0.24);
+}
+:root[data-theme="light"] .composer-box textarea::-webkit-scrollbar-thumb:hover,
+body.theme-light .composer-box textarea::-webkit-scrollbar-thumb:hover,
+body.light .composer-box textarea::-webkit-scrollbar-thumb:hover {
+  background: rgba(36, 27, 21, 0.40);
+}
+@media (max-width: 640px) {
+  .composer-box {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .composer-box textarea {
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto;
+  }
+}
+/* --- End Auto-Expand Chat Composer (wp-e3l.11) --- */
+
 /* --- Right Side Workspace Panel (wp-uu3) --- */
 
 /* Panel shell: a resizable, collapsible right-side workspace panel
@@ -23541,8 +23627,12 @@ body.light .tr-kpi-pill {
       : String(entry.message || "");
     if (el.replyInput) {
       el.replyInput.value = text;
-      el.replyInput.style.height = "auto";
-      el.replyInput.style.height = Math.min(el.replyInput.scrollHeight, 160) + "px";
+      if (typeof composerAutoExpand !== "undefined" && composerAutoExpand) {
+        composerAutoExpand.sync({ instant: true, reason: "edit-optimistic" });
+      } else {
+        el.replyInput.style.height = "auto";
+        el.replyInput.style.height = Math.min(el.replyInput.scrollHeight, 160) + "px";
+      }
       el.replyInput.focus();
     }
     if (Array.isArray(entry.attachments) && entry.attachments.length) {
@@ -31455,6 +31545,255 @@ body.light .tr-kpi-pill {
   });
   // --- End No-Yank Scroll & New Message Batch Controller (wp-e3l.18) ---
 
+  // --- Auto-Expand Chat Composer Helpers (wp-e3l.11) ---
+  // Pure state/math helpers (100% DOM-free) so Node unit tests can extract and
+  // execute this block verbatim without browser globals.
+  const COMPOSER_MIN_HEIGHT_PX = 24;
+  const COMPOSER_MAX_HEIGHT_DESKTOP_PX = 260;
+  const COMPOSER_MAX_HEIGHT_MOBILE_PX = 200;
+  const COMPOSER_MAX_HEIGHT_MIN_DESKTOP_PX = 140;
+  const COMPOSER_MAX_HEIGHT_MIN_MOBILE_PX = 120;
+  const COMPOSER_VIEWPORT_RATIO = 0.36;
+  const COMPOSER_COMPACT_RATIO = 0.32;
+
+  function computeComposerMaxHeight(viewportHeight, viewportWidth) {
+    const vh = (typeof viewportHeight === "number" && Number.isFinite(viewportHeight) && viewportHeight > 0) ? viewportHeight : 900;
+    const vw = (typeof viewportWidth === "number" && Number.isFinite(viewportWidth) && viewportWidth > 0) ? viewportWidth : 1280;
+    const isMobile = vw <= 640 || vh <= 500;
+    const ratio = vh <= 700 ? COMPOSER_COMPACT_RATIO : COMPOSER_VIEWPORT_RATIO;
+    const minCap = isMobile ? COMPOSER_MAX_HEIGHT_MIN_MOBILE_PX : COMPOSER_MAX_HEIGHT_MIN_DESKTOP_PX;
+    const maxCap = isMobile ? COMPOSER_MAX_HEIGHT_MOBILE_PX : COMPOSER_MAX_HEIGHT_DESKTOP_PX;
+    return Math.max(minCap, Math.min(maxCap, Math.round(vh * ratio)));
+  }
+
+  function computeComposerLayoutState(params) {
+    const p = (params && typeof params === "object") ? params : {};
+    const minH = Math.max(16, Math.round(Number(p.minHeight) > 0 ? Number(p.minHeight) : COMPOSER_MIN_HEIGHT_PX));
+    const maxH = Math.max(minH, Math.round(Number(p.maxHeight) > 0 ? Number(p.maxHeight) : COMPOSER_MAX_HEIGHT_DESKTOP_PX));
+    const prevH = (typeof p.prevHeight === "number" && Number.isFinite(p.prevHeight) && p.prevHeight > 0) ? Math.round(p.prevHeight) : minH;
+    const rawVal = typeof p.value === "string" ? p.value : "";
+    if (rawVal.length === 0) {
+      return { height: minH, maxHeight: maxH, overflowY: "hidden", clamped: false, expanded: false, changed: prevH !== minH };
+    }
+    const rawScroll = Math.ceil(Number(p.scrollHeight) || 0);
+    const target = rawScroll <= 0 ? minH : Math.max(minH, Math.min(rawScroll, maxH));
+    const clamped = rawScroll > maxH;
+    const expanded = target > minH;
+    const overflowY = clamped ? "auto" : "hidden";
+    return { height: target, maxHeight: maxH, overflowY: overflowY, clamped: clamped, expanded: expanded, changed: target !== prevH };
+  }
+  // --- End Auto-Expand Chat Composer Helpers (wp-e3l.11) ---
+
+  // --- Auto-Expand Chat Composer Controller (wp-e3l.11) ---
+  // DOM controller: drives textarea#replyInput upward auto-expansion with a
+  // viewport-aware cap, zero scroll flicker, and instant compact reset. All
+  // external dependencies are injectable so this also runs in Node
+  // simulated-DOM tests.
+  function createComposerAutoExpandController(opts) {
+    const o = (opts && typeof opts === "object") ? opts : {};
+    const textarea = o.textarea || null;
+    const composerBox = o.composerBox || null;
+    const composerWrap = o.composerWrap || null;
+    const getViewport = typeof o.getViewport === "function" ? o.getViewport : function () {
+      const w = (typeof window !== "undefined" && typeof window.innerWidth === "number") ? window.innerWidth : 1280;
+      const h = (typeof window !== "undefined" && typeof window.innerHeight === "number") ? window.innerHeight : 900;
+      return { width: w, height: h };
+    };
+    const prefersReducedMotion = typeof o.prefersReducedMotion === "function" ? o.prefersReducedMotion : function () {
+      try {
+        return (typeof window !== "undefined" && typeof window.matchMedia === "function")
+          ? Boolean(window.matchMedia("(prefers-reduced-motion: reduce)").matches)
+          : false;
+      } catch (_) {
+        return false;
+      }
+    };
+    const ResizeObserverCtor = o.ResizeObserverCtor || (typeof ResizeObserver !== "undefined" ? ResizeObserver : null);
+    const addWindowListener = typeof o.addWindowListener === "function" ? o.addWindowListener : function (fn) {
+      if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+        window.addEventListener("resize", fn);
+      }
+    };
+    const requestFrame = typeof o.requestFrame === "function" ? o.requestFrame : function (fn) {
+      if (typeof requestAnimationFrame === "function") return requestAnimationFrame(fn);
+      return setTimeout(fn, 16);
+    };
+
+    let currentHeight = 0;
+    let clamped = false;
+    let expanded = false;
+    let maxHeight = 0;
+    let lastBoxWidth = 0;
+    let attached = false;
+    let resizePending = false;
+
+    function sync(syncOpts) {
+      if (!textarea) return null;
+      const viewport = getViewport() || { width: 1280, height: 900 };
+      const nextMax = computeComposerMaxHeight(viewport.height, viewport.width);
+      if (typeof textarea.style.setProperty === "function" && nextMax !== maxHeight) {
+        textarea.style.setProperty("--composer-max-height", nextMax + "px");
+      }
+      const minHeight = COMPOSER_MIN_HEIGHT_PX;
+      const val = typeof textarea.value === "string" ? textarea.value : "";
+      const instant = Boolean((syncOpts && syncOpts.instant) || prefersReducedMotion());
+      let next;
+      if (val.length === 0) {
+        next = computeComposerLayoutState({ value: "", scrollHeight: minHeight, minHeight: minHeight, maxHeight: nextMax, prevHeight: currentHeight });
+        textarea.style.transition = "none";
+        textarea.style.height = next.height + "px";
+        textarea.style.overflowY = "hidden";
+        textarea.scrollTop = 0;
+        void textarea.offsetHeight;
+        textarea.style.transition = "";
+      } else {
+        const prevScrollTop = Number(textarea.scrollTop) || 0;
+        const prevH = currentHeight || minHeight;
+        textarea.style.transition = "none";
+        textarea.style.height = "0px";
+        const rawScrollHeight = Number(textarea.scrollHeight) || 0;
+        next = computeComposerLayoutState({ value: val, scrollHeight: rawScrollHeight, minHeight: minHeight, maxHeight: nextMax, prevHeight: prevH });
+        if (!next.changed || instant) {
+          textarea.style.height = next.height + "px";
+          textarea.style.overflowY = next.overflowY;
+          textarea.scrollTop = next.clamped ? prevScrollTop : 0;
+          void textarea.offsetHeight;
+          textarea.style.transition = "";
+        } else {
+          textarea.style.height = prevH + "px";
+          void textarea.offsetHeight;
+          textarea.style.transition = "";
+          textarea.style.height = next.height + "px";
+          textarea.style.overflowY = next.overflowY;
+          textarea.scrollTop = next.clamped ? prevScrollTop : 0;
+        }
+      }
+      if (textarea.classList) {
+        textarea.classList.toggle("is-capped", next.clamped);
+      }
+      if (textarea.dataset) {
+        textarea.dataset.composerExpanded = next.expanded ? "1" : "0";
+        textarea.dataset.composerCapped = next.clamped ? "1" : "0";
+      }
+      if (composerBox && composerBox.classList) {
+        composerBox.classList.toggle("is-composer-expanded", next.expanded);
+        composerBox.classList.toggle("is-composer-capped", next.clamped);
+      }
+      currentHeight = next.height;
+      clamped = next.clamped;
+      expanded = next.expanded;
+      maxHeight = next.maxHeight;
+      return next;
+    }
+
+    function reset(resetOpts) {
+      if (!textarea) return null;
+      if (resetOpts && resetOpts.clearValue) {
+        textarea.value = "";
+      }
+      const res = sync({ instant: true, reason: (resetOpts && resetOpts.reason) || "reset" });
+      textarea.scrollTop = 0;
+      return res;
+    }
+
+    function getState() {
+      return { height: currentHeight, maxHeight: maxHeight, clamped: clamped, expanded: expanded };
+    }
+
+    function onWindowResize() {
+      if (resizePending) return;
+      resizePending = true;
+      requestFrame(function () {
+        resizePending = false;
+        sync({ instant: true, reason: "window-resize" });
+      });
+    }
+
+    function attach() {
+      if (attached) return api;
+      attached = true;
+      addWindowListener(onWindowResize);
+      if (composerBox && typeof composerBox.getBoundingClientRect === "function") {
+        lastBoxWidth = composerBox.getBoundingClientRect().width || 0;
+      }
+      if (ResizeObserverCtor && composerBox) {
+        try {
+          const ro = new ResizeObserverCtor(function (entries) {
+            for (let i = 0; i < entries.length; i++) {
+              const entry = entries[i];
+              const w = entry && entry.contentRect ? entry.contentRect.width : 0;
+              if (Math.abs(w - lastBoxWidth) >= 1) {
+                lastBoxWidth = w;
+                sync({ instant: true, reason: "box-width-resize" });
+              }
+            }
+          });
+          ro.observe(composerBox);
+        } catch (_) {}
+      }
+      sync({ instant: true, reason: "init" });
+      return api;
+    }
+
+    const api = {
+      sync: sync,
+      reset: reset,
+      getState: getState,
+      attach: attach,
+    };
+    return api;
+  }
+
+  const composerAutoExpand = createComposerAutoExpandController({
+    textarea: el.replyInput,
+    composerBox: el.composerBox,
+    composerWrap: el.composerWrap,
+  }).attach();
+  if (typeof window !== "undefined") window._wolfedenComposerAutoExpand = composerAutoExpand;
+
+  function composerDraftKeyFor(sessionId, councilId) {
+    if (councilId) return "council:" + councilId;
+    if (sessionId) return "session:" + sessionId;
+    return "";
+  }
+
+  function saveComposerDraftForKey(key) {
+    if (!key || !el.replyInput) return;
+    if (!state.composerDrafts) state.composerDrafts = Object.create(null);
+    const raw = String(el.replyInput.value || "");
+    if (raw.length > 0) state.composerDrafts[key] = raw;
+    else delete state.composerDrafts[key];
+  }
+
+  function clearComposerDraftForKey(key) {
+    if (!key || !state.composerDrafts) return;
+    delete state.composerDrafts[key];
+  }
+
+  function switchComposerDraft(prevKey, nextKey, reason) {
+    saveComposerDraftForKey(prevKey);
+    const restored = (nextKey && state.composerDrafts && typeof state.composerDrafts[nextKey] === "string")
+      ? state.composerDrafts[nextKey]
+      : "";
+    if (restored) {
+      if (el.replyInput) el.replyInput.value = restored;
+      if (typeof composerAutoExpand !== "undefined" && composerAutoExpand) {
+        composerAutoExpand.sync({ instant: true, reason: (reason || "switch") + "-restore" });
+      } else if (el.replyInput) {
+        el.replyInput.style.height = "auto";
+        el.replyInput.style.height = Math.min(el.replyInput.scrollHeight, COMPOSER_MAX_HEIGHT_DESKTOP_PX) + "px";
+      }
+    } else {
+      if (typeof composerAutoExpand !== "undefined" && composerAutoExpand) {
+        composerAutoExpand.reset({ clearValue: true, reason: reason || "switch" });
+      } else if (el.replyInput) {
+        el.replyInput.value = "";
+        el.replyInput.style.height = "auto";
+      }
+    }
+  }
+  // --- End Auto-Expand Chat Composer Controller (wp-e3l.11) ---
+
   // --- UX Slim Chrome Pure Helpers (wp-m74) ---
   const CTX_BAND_BASE_COMPACT_PCT = 65;
   const CTX_BAND_BASE_YELLOW_PCT = 40;
@@ -36561,10 +36900,25 @@ body.light .tr-kpi-pill {
     if (!known) {
       try { await fetchSessions(); } catch (_) {}
     }
+    const prevDraftKey = (typeof composerDraftKeyFor === "function")
+      ? composerDraftKeyFor(state.activeId, state.activeCouncilId)
+      : "";
+    if (prevDraftKey && typeof clearComposerDraftForKey === "function") {
+      clearComposerDraftForKey(prevDraftKey);
+    }
+    if (el.replyInput && draft && prevDraftKey && prevDraftKey !== ("session:" + tid)) {
+      el.replyInput.value = "";
+    }
     switchView("threads");
     await selectSession(tid);
     if (el.replyInput && draft) {
       el.replyInput.value = draft;
+      if (typeof saveComposerDraftForKey === "function") {
+        saveComposerDraftForKey("session:" + tid);
+      }
+      if (typeof composerAutoExpand !== "undefined" && composerAutoExpand) {
+        composerAutoExpand.sync({ instant: true, reason: "live-shift-restore" });
+      }
       el.replyInput.focus();
     }
   }
@@ -42481,8 +42835,12 @@ body.light .tr-kpi-pill {
       await selectSession(targetAlpha.id);
       if (el.replyInput) {
         el.replyInput.value = brief;
-        el.replyInput.style.height = "auto";
-        el.replyInput.style.height = Math.min(180, el.replyInput.scrollHeight) + "px";
+        if (typeof composerAutoExpand !== "undefined" && composerAutoExpand) {
+          composerAutoExpand.sync({ instant: true, reason: "brief-insert" });
+        } else {
+          el.replyInput.style.height = "auto";
+          el.replyInput.style.height = Math.min(180, el.replyInput.scrollHeight) + "px";
+        }
         el.replyInput.focus();
       }
     } else {
@@ -44735,6 +45093,20 @@ body.light .tr-kpi-pill {
     }
     const prevActiveId = state.activeId;
     const prevActiveMeta = state.activeMeta;
+    if (prevActiveId !== id || Boolean(state.activeCouncilId)) {
+      if (typeof switchComposerDraft === "function") {
+        switchComposerDraft(
+          composerDraftKeyFor(prevActiveId, state.activeCouncilId),
+          composerDraftKeyFor(id, null),
+          "thread-switch"
+        );
+      } else if (typeof composerAutoExpand !== "undefined" && composerAutoExpand) {
+        composerAutoExpand.reset({ clearValue: true, reason: "thread-switch" });
+      } else if (el.replyInput) {
+        el.replyInput.value = "";
+        el.replyInput.style.height = "auto";
+      }
+    }
     const matched = state.sessions.find(function (s) { return s.id === id; });
     state.activeCouncilId = null;
     state.activeCouncil = null;
@@ -44953,8 +45325,15 @@ body.light .tr-kpi-pill {
     state.messageQueues[key] = list;
     saveMessageQueues();
     if (!hasOverride) {
-      el.replyInput.value = "";
-      el.replyInput.style.height = "auto";
+      if (typeof clearComposerDraftForKey === "function") {
+        clearComposerDraftForKey(composerDraftKeyFor(state.activeId, state.activeCouncilId));
+      }
+      if (typeof composerAutoExpand !== "undefined" && composerAutoExpand) {
+        composerAutoExpand.reset({ clearValue: true, reason: "enqueue" });
+      } else if (el.replyInput) {
+        el.replyInput.value = "";
+        el.replyInput.style.height = "auto";
+      }
       state.attachments = [];
       renderAttachmentBar();
     }
@@ -45208,8 +45587,12 @@ body.light .tr-kpi-pill {
             state.attachments = picked.attachments.slice();
             renderAttachmentBar();
           }
-          el.replyInput.style.height = "auto";
-          el.replyInput.style.height = Math.min(el.replyInput.scrollHeight, 160) + "px";
+          if (typeof composerAutoExpand !== "undefined" && composerAutoExpand) {
+            composerAutoExpand.sync({ instant: true, reason: "queue-edit" });
+          } else {
+            el.replyInput.style.height = "auto";
+            el.replyInput.style.height = Math.min(el.replyInput.scrollHeight, 160) + "px";
+          }
           el.replyInput.focus();
           renderQueuedMessagesBar();
           renderSidebar();
@@ -45261,7 +45644,15 @@ body.light .tr-kpi-pill {
       return "sending";
     }
     if (!hasOverride && !isRetry && /^\/undo(?:\s|$)/i.test(rawMsg)) {
-      el.replyInput.value = "";
+      if (typeof clearComposerDraftForKey === "function") {
+        clearComposerDraftForKey(composerDraftKeyFor(state.activeId, state.activeCouncilId));
+      }
+      if (typeof composerAutoExpand !== "undefined" && composerAutoExpand) {
+        composerAutoExpand.reset({ clearValue: true, reason: "undo-cmd" });
+      } else if (el.replyInput) {
+        el.replyInput.value = "";
+        el.replyInput.style.height = "auto";
+      }
       if (window._openUndoModal) window._openUndoModal(state.activeId);
       return "sent";
     }
@@ -45310,8 +45701,15 @@ body.light .tr-kpi-pill {
 
     // Clear composer BEFORE the await so a rapid 2nd Enter/click can never re-read & double-queue the same draft.
     if (!hasOverride && !isRetry) {
-      el.replyInput.value = "";
-      el.replyInput.style.height = "auto";
+      if (typeof clearComposerDraftForKey === "function") {
+        clearComposerDraftForKey(composerDraftKeyFor(targetSid, null));
+      }
+      if (typeof composerAutoExpand !== "undefined" && composerAutoExpand) {
+        composerAutoExpand.reset({ clearValue: true, reason: "send" });
+      } else if (el.replyInput) {
+        el.replyInput.value = "";
+        el.replyInput.style.height = "auto";
+      }
       state.attachments = [];
       _renderAtt();
     }
@@ -45402,6 +45800,12 @@ body.light .tr-kpi-pill {
           _removeOpt(targetSid, clientMsgId);
           if (!hasOverride && !isRetry && el.replyInput && !el.replyInput.value.trim()) {
             el.replyInput.value = draftRaw;
+            if (typeof composerAutoExpand !== "undefined" && composerAutoExpand) {
+              composerAutoExpand.sync({ instant: true, reason: "restore-draft" });
+            } else {
+              el.replyInput.style.height = "auto";
+              el.replyInput.style.height = Math.min(el.replyInput.scrollHeight, 260) + "px";
+            }
           }
           const confirmRetryOpts = {
             clientMsgId: clientMsgId,
@@ -45422,6 +45826,12 @@ body.light .tr-kpi-pill {
           _removeOpt(targetSid, clientMsgId);
           if (!hasOverride && !isRetry && el.replyInput && !el.replyInput.value.trim()) {
             el.replyInput.value = draftRaw;
+            if (typeof composerAutoExpand !== "undefined" && composerAutoExpand) {
+              composerAutoExpand.sync({ instant: true, reason: "restore-draft" });
+            } else {
+              el.replyInput.style.height = "auto";
+              el.replyInput.style.height = Math.min(el.replyInput.scrollHeight, 260) + "px";
+            }
           }
           const fo = data.failover || {};
           const parts = ['<span>' + esc(data.error || "Failover is active; Claude turns are blocked.") + '</span>'];
@@ -49334,6 +49744,9 @@ body.light .tr-kpi-pill {
       const before = text.slice(0, composerAc.startIdx);
       const after = text.slice(composerAc.endIdx);
       input.value = before + item.token + " " + after;
+      if (typeof composerAutoExpand !== "undefined" && composerAutoExpand) {
+        composerAutoExpand.sync({ reason: "autocomplete" });
+      }
       const caret = (before + item.token + " ").length;
       input.focus();
       try { input.setSelectionRange(caret, caret); } catch (_) {}
@@ -49345,6 +49758,9 @@ body.light .tr-kpi-pill {
     const before = text.slice(0, composerAc.startIdx);
     const after = text.slice(composerAc.endIdx);
     input.value = (before + after).replace(/\s{2,}/g, " ");
+    if (typeof composerAutoExpand !== "undefined" && composerAutoExpand) {
+      composerAutoExpand.sync({ reason: "autocomplete" });
+    }
     closeComposerAc();
     openComposerBridgeStrip(item.project);
   }
@@ -49380,8 +49796,15 @@ body.light .tr-kpi-pill {
         el.replyError.classList.add("show");
         return "error";
       }
-      el.replyInput.value = "";
-      el.replyInput.style.height = "auto";
+      if (typeof clearComposerDraftForKey === "function") {
+        clearComposerDraftForKey(composerDraftKeyFor(state.activeId, state.activeCouncilId));
+      }
+      if (typeof composerAutoExpand !== "undefined" && composerAutoExpand) {
+        composerAutoExpand.reset({ clearValue: true, reason: "bridge-send" });
+      } else if (el.replyInput) {
+        el.replyInput.value = "";
+        el.replyInput.style.height = "auto";
+      }
       const sentMode = composerBridgeModeLabel(composerBridge.mode) || composerBridge.mode;
       const sentSlug = composerBridge.slug || composerBridgeSlugSent(data);
       closeComposerBridgeStrip();
@@ -49926,8 +50349,12 @@ body.light .tr-kpi-pill {
   el.composerStopBtn.addEventListener("click", stopActiveSession);
 
   el.replyInput.addEventListener("input", function () {
-    el.replyInput.style.height = "auto";
-    el.replyInput.style.height = Math.min(el.replyInput.scrollHeight, 160) + "px";
+    if (typeof composerAutoExpand !== "undefined" && composerAutoExpand) {
+      composerAutoExpand.sync({ reason: "input" });
+    } else if (el.replyInput) {
+      el.replyInput.style.height = "auto";
+      el.replyInput.style.height = Math.min(el.replyInput.scrollHeight, 160) + "px";
+    }
     updateComposerAcOnInput();
     if (state.activeCouncil) {
       const cRun = state.activeCouncil.status === "running";
@@ -53189,6 +53616,9 @@ body.light .tr-kpi-pill {
       const tag = "@" + btn.dataset.mention + " ";
       const cur = el.replyInput.value || "";
       el.replyInput.value = cur && !cur.endsWith(" ") ? (cur + " " + tag) : (cur + tag);
+      if (typeof composerAutoExpand !== "undefined" && composerAutoExpand) {
+        composerAutoExpand.sync({ reason: "mention-chip" });
+      }
       el.replyInput.focus();
     });
   }
@@ -53459,6 +53889,20 @@ body.light .tr-kpi-pill {
 
   async function selectCouncil(cid) {
     if (!cid) return;
+    if (state.activeCouncilId !== cid || Boolean(state.activeId)) {
+      if (typeof switchComposerDraft === "function") {
+        switchComposerDraft(
+          composerDraftKeyFor(state.activeId, state.activeCouncilId),
+          composerDraftKeyFor(null, cid),
+          "council-switch"
+        );
+      } else if (typeof composerAutoExpand !== "undefined" && composerAutoExpand) {
+        composerAutoExpand.reset({ clearValue: true, reason: "council-switch" });
+      } else if (el.replyInput) {
+        el.replyInput.value = "";
+        el.replyInput.style.height = "auto";
+      }
+    }
     if (chatChromeAutoHide) chatChromeAutoHide.reset("council-switch");
     if (newMsgScroll) newMsgScroll.clear("council-switch");
     closeAllSlimPopovers();
@@ -53514,8 +53958,15 @@ body.light .tr-kpi-pill {
       return;
     }
     const draftCopy = el.replyInput.value;
-    el.replyInput.value = "";
-    el.replyInput.style.height = "auto";
+    if (typeof clearComposerDraftForKey === "function") {
+      clearComposerDraftForKey(composerDraftKeyFor(null, state.activeCouncilId));
+    }
+    if (typeof composerAutoExpand !== "undefined" && composerAutoExpand) {
+      composerAutoExpand.reset({ clearValue: true, reason: "council-send" });
+    } else if (el.replyInput) {
+      el.replyInput.value = "";
+      el.replyInput.style.height = "auto";
+    }
     state.replyInFlight = true;
     el.replyError.classList.remove("show");
     if (state.activeCouncil) renderCouncilThread(state.activeCouncil);
@@ -53531,7 +53982,12 @@ body.light .tr-kpi-pill {
       );
       const data = (resObj && resObj.data && typeof resObj.data === "object") ? resObj.data : {};
       if (!resObj.ok) {
-        if (!el.replyInput.value.trim()) el.replyInput.value = draftCopy;
+        if (!el.replyInput.value.trim()) {
+          el.replyInput.value = draftCopy;
+          if (typeof composerAutoExpand !== "undefined" && composerAutoExpand) {
+            composerAutoExpand.sync({ instant: true, reason: "council-restore" });
+          }
+        }
         el.replyError.textContent = data.error || resObj.error || ("HTTP " + resObj.status);
         el.replyError.classList.add("show");
         return;
@@ -53539,7 +53995,12 @@ body.light .tr-kpi-pill {
       if (data.council) renderCouncilThread(data.council);
       await fetchCouncils();
     } catch (err) {
-      if (!el.replyInput.value.trim()) el.replyInput.value = draftCopy;
+      if (!el.replyInput.value.trim()) {
+        el.replyInput.value = draftCopy;
+        if (typeof composerAutoExpand !== "undefined" && composerAutoExpand) {
+          composerAutoExpand.sync({ instant: true, reason: "council-restore" });
+        }
+      }
       el.replyError.textContent = err.message;
       el.replyError.classList.add("show");
     } finally {
