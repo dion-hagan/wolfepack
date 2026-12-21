@@ -2298,7 +2298,7 @@ def _render_blog_index(
 
     search_widget = _render_search_widget(
         scope="blog",
-        placeholder="Search all 12 stories & 9 architecture docs (e.g. RTX 5090, Beads, 70ms, Council)...",
+        placeholder=f"Search all {len(posts)} stories & 9 architecture docs (e.g. RTX 5090, Beads, 70ms, Council)...",
         filter_groups=filter_groups,
     )
 
@@ -2516,6 +2516,7 @@ def _render_doc_page(
     route_map: dict[str, str],
     *,
     base_url: str = DEFAULT_SITE_BASE_URL,
+    post_count: int | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
     rendered_html, toc_items = render_markdown_with_toc(
         md_text, route_map, skip_first_h1=True
@@ -2553,10 +2554,15 @@ def _render_doc_page(
             f'<strong>{html.escape(next_doc.title)}</strong></a>'
         )
     else:
+        blog_cta = (
+            f"Read the {post_count} Engineering Blog Stories"
+            if post_count
+            else "Read the Engineering Blog Stories"
+        )
         nav_parts.append(
             '<a class="article-nav-link" href="/blog">'
             '<span class="article-nav-dir">Next Destination &rarr;</span>'
-            "<strong>Read the 12 Engineering Blog Stories</strong></a>"
+            f"<strong>{blog_cta}</strong></a>"
         )
 
     body = f"""
@@ -3288,7 +3294,12 @@ def build_site(
     for doc in docs:
         md_text = (wiki_dir / doc.source_file).read_text(encoding="utf-8")
         html_doc, toc_items = _render_doc_page(
-            doc, docs, md_text, route_map, base_url=resolved_base_url
+            doc,
+            docs,
+            md_text,
+            route_map,
+            base_url=resolved_base_url,
+            post_count=len(posts),
         )
         _write_text(out_dir / "docs" / doc.slug / "index.html", html_doc)
         valid_routes.add(doc.route)

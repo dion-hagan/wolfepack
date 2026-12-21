@@ -28,7 +28,7 @@ Then came the moment every harness engineer should tattoo on their monitor.
 
 We kicked off the live six-task `coder-eval` suite against `basalt/mistral-5-nano`. Two minutes and five seconds later, the scoreboard flashed green: **`6/6` PASS**.
 
-Wait a second. **Two minutes flat** for six multi-turn coding tasks on a `55.15 GiB` model spilling past `32 GiB` of VRAM? That felt way too fast.
+Wait a second. **Just over two minutes** for six multi-turn coding tasks on a `55.15 GiB` model spilling past `32 GiB` of VRAM? That felt way too fast.
 
 One glance at Basalt's live router log blew the lid off the mystery: **zero requests had touched `127.0.0.1:8085`.** Not a single token. Because our runner still hopped through a legacy local proxy whose Basalt provider table hardcoded `qwen4-35b-a3b`, any unfamiliar local model alias quietly fell through to the proxy's default cloud route — while our local-alias billing rule still stamped the ledger `$0.00`!
 
@@ -41,7 +41,7 @@ Before running the verified direct `coder-eval`, we tuned Mistral 5 Nano across 
 1. **Wall 1 — Prompt-Path VRAM OOM:** Default auto-allocation packed `250` of `512` experts per layer (`26.9 GiB`) into VRAM, leaving only `1,145 MiB` free. Short prompts flew at **`158.0 tok/s`** (with a **`223.6 tok/s`** post-think answer burst and `85%` draft acceptance). The instant a `31.8K`-token agent prompt arrived, however, the prompt scratch buffer ran **`2,221 MiB`** short and OOM'd.
 2. **Wall 2 — Host RAM Safety Guard:** Raising the VRAM reserve to `4 GiB` pushed more experts into system RAM, dropping free host RAM to **`1,383 MiB`** — below Basalt's `2,048 MiB` safety floor — while acting as a hard ceiling that blocked elastic KV-cache growth on `33.7K`-token prompts.
 
-Pinning **`220` experts per layer in VRAM** (`24.1 GiB`) and capping CUDA-pinned resident RAM at **`20 GiB`** (`21.5 GiB` pinned) solved both walls in one stroke: **zero VRAM OOMs, zero RAM-low aborts, `90–93%` VRAM expert hit rate**, and only `0.4–1.4%` NVMe SSD spill across full `33.7K+` coding-agent sessions.
+Pinning **`220` experts per layer in VRAM** (`24.1 GiB`) and capping CUDA-pinned resident weight RAM at **`20 GiB`** (settling at `21.5 GiB` total pinned with KV and runtime buffers) solved both walls in one stroke: **zero VRAM OOMs, zero RAM-low aborts, `90–93%` VRAM expert hit rate**, and only `0.5–1.4%` NVMe SSD spill across full `33.7K+` coding-agent sessions.
 
 ## Three Layers of Truth: Where Physics Won
 
@@ -84,8 +84,8 @@ Instead of shrugging off the rough edges we hit, we turned all four findings str
 
 1. **Direct native Basalt routing:** `basalt/*` models now talk straight to Basalt's native Anthropic `/v1/messages` API — permanently eliminating the silent cloud fallback bug and cutting out an entire proxy hop.
 2. **Live `/v1/models` auto-discovery:** WolfeDen and `howl` now probe the running Basalt router with a fast, cached discovery call (plus clean offline fallback) instead of hardcoding `qwen4-35b-a3b`.
-3. **First-class v2 router & memory tuning flags:** Our local Basalt launcher now accepts v2 multi-model router configs, `fp8` KV cache, explicit VRAM expert counts, and resident RAM caps directly.
-4. **Zero-edit model overrides:** Setting `WOLFE_BASALT_MODEL` — or pointing at any live alias on the router — now works seamlessly end-to-end across CLI runners and the cockpit.
+3. **First-class v2 router & memory tuning flags:** Our local Basalt launcher now accepts v2 multi-model router configs, `fp8` KV cache, tier VRAM diagnostics, and explicit resident VRAM budget caps directly, while Basalt's router JSON carries per-model expert and RAM limits.
+4. **Zero-edit model & endpoint overrides:** Passing any live alias on the router (`--model basalt/<alias>` or a bare alias resolved from `/v1/models`) and overriding the server endpoint via `WOLFEPACK_BASALT_URL` now work seamlessly end-to-end across CLI runners and the cockpit.
 
 ## What Surprised Us Most
 
