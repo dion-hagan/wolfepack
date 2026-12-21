@@ -83,6 +83,7 @@ import guide_content as _guide_content  # noqa: E402
 import visual_inbox as _visual_inbox  # noqa: E402
 import task_ledger as _task_ledger  # noqa: E402
 import ready_queue_watcher as _ready_queue_watcher  # noqa: E402
+import pup_guard as _pup_guard  # noqa: E402
 ROOT = HERE.parent.parent
 PACKRUN_DIR = ROOT / "packages" / "packrun"
 RUNS_DIR = PACKRUN_DIR / "runs"
@@ -27740,7 +27741,41 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                             return
                         den_direct_wake_launch_proj = target_proj
                         den_direct_wake_pack_id = eff_pack_id or ""
-        status, resp = _execute_launch(launch_payload)
+        try:
+            _cleaned_pid = _clean_optional_parent_ref(launch_payload.get("parent_id"), "parent_id")
+            _cleaned_psid = _clean_optional_parent_ref(launch_payload.get("parent_session_id"), "parent_session_id")
+        except ValueError as exc:
+            self._json(400, {"error": str(exc)})
+            return
+        if "parent_id" in launch_payload or _cleaned_pid is not None:
+            launch_payload["parent_id"] = _cleaned_pid
+        if "parent_session_id" in launch_payload or _cleaned_psid is not None:
+            launch_payload["parent_session_id"] = _cleaned_psid
+        _caller_scope, _is_agent_caller = self._fleet_caller_scope(caller)
+        _is_human_caller = (caller.get("kind") == "human") and (not _is_agent_caller)
+        _guard_status, _guard_body, _pup_guard_res = _pup_guard.check_and_reserve_pup_launch(
+            launch_payload,
+            runs_dir=RUNS_DIR,
+            sessions_loader=lambda: _list_sessions(use_cache=True),
+            is_human=_is_human_caller,
+        )
+        if _guard_status is not None:
+            self._json(_guard_status, _guard_body)
+            return
+        try:
+            status, resp = _execute_launch(launch_payload)
+        except Exception:
+            if _pup_guard_res:
+                _pup_guard.release_pup_launch(_pup_guard_res, runs_dir=RUNS_DIR)
+            raise
+        if status == 202 and _pup_guard_res:
+            _pup_guard.confirm_pup_launch(
+                _pup_guard_res,
+                run_id=str(resp.get("run_id") or ""),
+                runs_dir=RUNS_DIR,
+            )
+        elif _pup_guard_res:
+            _pup_guard.release_pup_launch(_pup_guard_res, runs_dir=RUNS_DIR)
         if status == 202 and den_readonly_review_proj is not None:
             try:
                 _record_den_readonly_review(

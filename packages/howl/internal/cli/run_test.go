@@ -419,6 +419,41 @@ func TestRunFlagReviewerGLMProDefaultsAndTiering(t *testing.T) {
 	}
 }
 
+func TestRunFlagStormGuardEscapeHatches(t *testing.T) {
+	cases := []struct {
+		name           string
+		args           []string
+		wantAllowDup   bool
+		wantForce      bool
+	}{
+		{"default enforced", []string{"--task", "t"}, false, false},
+		{"allow-duplicate flag", []string{"--task", "t", "--allow-duplicate"}, true, false},
+		{"force flag", []string{"--task", "t", "--force"}, false, true},
+		{"both flags", []string{"--task", "t", "--allow-duplicate", "--force"}, true, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			captured := captureRunOpts(t)
+			cmd := newRunCmd()
+			cmd.SetArgs(tc.args)
+			cmd.SetOut(&bytes.Buffer{})
+			cmd.SetErr(&bytes.Buffer{})
+			if err := cmd.Execute(); err != nil {
+				var exitErr *ExitError
+				if !errors.As(err, &exitErr) {
+					t.Fatalf("unexpected error: %v", err)
+				}
+			}
+			if captured.AllowDuplicate != tc.wantAllowDup {
+				t.Errorf("AllowDuplicate = %v, want %v", captured.AllowDuplicate, tc.wantAllowDup)
+			}
+			if captured.Force != tc.wantForce {
+				t.Errorf("Force = %v, want %v", captured.Force, tc.wantForce)
+			}
+		})
+	}
+}
+
 func sameStrings(got, want []string) bool {
 	if len(got) != len(want) {
 		return false

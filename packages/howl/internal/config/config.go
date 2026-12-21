@@ -90,6 +90,14 @@ const DefaultLocalBasaltMaxReviewers = 2
 // (Alphas + 2-3 Betas + Pups + Reviewers) above which Stopped% rises sharply.
 const DefaultMaxTotalActiveAgents = 10
 
+// DefaultMaxPupsPerBeta caps concurrent active Builder Pups spawned under one
+// parent Beta so runaway retry loops cannot storm the host.
+const DefaultMaxPupsPerBeta = 2
+
+// DefaultPupDedupeWindowSeconds is the dedupe window for identical Pup spawns
+// under the same parent.
+const DefaultPupDedupeWindowSeconds = 60
+
 // MaxLocalBasaltConcurrent is the hard ceiling a resolved cap is clamped to, so
 // a typo in a config file can never hand the local Basalt server more
 // concurrent Pups than the GPU can hold.
@@ -364,6 +372,126 @@ func ReadLocalBasaltCapConfig(paths Paths) LocalBasaltCapConfig {
 	if v := strings.TrimSpace(os.Getenv("ANTIGRAVITY_SPILLOVER_MAX_PCT")); v != "" {
 		if pct, err := strconv.ParseFloat(v, 64); err == nil && pct >= 1 && pct <= 100 {
 			cfg.AntigravitySpilloverMaxPct = pct
+		}
+	}
+
+	return cfg
+}
+
+// PupGuardConfig holds the resolved per-Beta Pup concurrency cap, fleet-wide
+// active agent ceiling, and duplicate-Pup storm dedupe window (wp-dcu.8).
+type PupGuardConfig struct {
+	MaxPupsPerBeta       int
+	MaxTotalActiveAgents int
+	DedupeWindowSeconds  int
+	Source               string // "default", "config_yaml", "wolfeden_json", "fleet_policy", "env"
+}
+
+func clampRange(n, lo, hi int) (int, bool) {
+	if n < lo {
+		return 0, false
+	}
+	if n > hi {
+		n = hi
+	}
+	return n, true
+}
+
+// ReadPupGuardConfig resolves Pup storm-guard limits from, lowest precedence to
+// highest: built-in defaults, wolfepack.config.yaml, wolfeden.json,
+// wolfeden-fleet-policy.json (respecting WOLFEPACK_FLEET_POLICY_FILE), then
+// environment variables (WOLFE_MAX_PUPS_PER_BETA, WOLFE_MAX_TOTAL_ACTIVE_AGENTS,
+// WOLFE_PUP_DEDUPE_WINDOW_S).
+func ReadPupGuardConfig(paths Paths) PupGuardConfig {
+	cfg := PupGuardConfig{
+		MaxPupsPerBeta:       DefaultMaxPupsPerBeta,
+		MaxTotalActiveAgents: DefaultMaxTotalActiveAgents,
+		DedupeWindowSeconds:  DefaultPupDedupeWindowSeconds,
+		Source:               "default",
+	}
+
+	yamlPaths := []string{filepath.Join(paths.ClaudeHome, "wolfepack.config.yaml")}
+	if paths.RepoRoot != "" {
+		yamlPaths = append(yamlPaths, filepath.Join(paths.RepoRoot, "wolfepack.config.yaml"))
+	}
+	for _, p := range yamlPaths {
+		if n, ok := parseConfigYAMLInt(p, []string{"MAX_PUPS_PER_BETA", "max_pups_per_beta"}); ok {
+			if clamped, valid := clampRange(n, 1, 50); valid {
+				cfg.MaxPupsPerBeta = clamped
+				cfg.Source = "config_yaml"
+			}
+		}
+		if n, ok := parseConfigYAMLInt(p, []string{"MAX_TOTAL_ACTIVE_AGENTS", "max_total_active_agents"}); ok {
+			if clamped, valid := clampRange(n, 1, 200); valid {
+				cfg.MaxTotalActiveAgents = clamped
+			}
+		}
+		if n, ok := parseConfigYAMLInt(p, []string{"PUP_DEDUPE_WINDOW_S", "pup_dedupe_window_s"}); ok {
+			if clamped, valid := clampRange(n, 0, 3600); valid {
+				cfg.DedupeWindowSeconds = clamped
+			}
+		}
+	}
+
+	if raw, err := LoadWolfedenRaw(paths.WolfedenCfg); err == nil {
+		if n, ok := firstPositiveInt(raw, "max_pups_per_beta"); ok {
+			if clamped, valid := clampRange(n, 1, 50); valid {
+				cfg.MaxPupsPerBeta = clamped
+				cfg.Source = "wolfeden_json"
+			}
+		}
+		if n, ok := firstPositiveInt(raw, "max_total_active_agents"); ok {
+			if clamped, valid := clampRange(n, 1, 200); valid {
+				cfg.MaxTotalActiveAgents = clamped
+			}
+		}
+		if n, ok := firstPositiveInt(raw, "pup_dedupe_window_s"); ok {
+			if clamped, valid := clampRange(n, 0, 3600); valid {
+				cfg.DedupeWindowSeconds = clamped
+			}
+		}
+	}
+
+	if raw, err := LoadWolfedenRaw(paths.FleetPolicyCfg); err == nil {
+		if n, ok := firstPositiveInt(raw, "max_pups_per_beta"); ok {
+			if clamped, valid := clampRange(n, 1, 50); valid {
+				cfg.MaxPupsPerBeta = clamped
+				cfg.Source = "fleet_policy"
+			}
+		}
+		if n, ok := firstPositiveInt(raw, "max_total_active_agents"); ok {
+			if clamped, valid := clampRange(n, 1, 200); valid {
+				cfg.MaxTotalActiveAgents = clamped
+			}
+		}
+		if v, ok := raw["pup_dedupe_window_s"].(float64); ok && v >= 0 && v == float64(int(v)) {
+			if clamped, valid := clampRange(int(v), 0, 3600); valid {
+				cfg.DedupeWindowSeconds = clamped
+			}
+		}
+	}
+
+	if v := strings.TrimSpace(os.Getenv("WOLFE_MAX_PUPS_PER_BETA")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			if clamped, valid := clampRange(n, 1, 50); valid {
+				cfg.MaxPupsPerBeta = clamped
+				cfg.Source = "env"
+			}
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("WOLFE_MAX_TOTAL_ACTIVE_AGENTS")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			if clamped, valid := clampRange(n, 1, 200); valid {
+				cfg.MaxTotalActiveAgents = clamped
+			}
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("WOLFE_PUP_DEDUPE_WINDOW_S")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			if n > 3600 {
+				n = 3600
+			}
+			cfg.DedupeWindowSeconds = n
 		}
 	}
 
