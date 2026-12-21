@@ -419,8 +419,8 @@
       if (statusEl) {
         statusEl.textContent =
           scored.length === 1
-            ? '1 match across blog & docs for "' + query + '"'
-            : scored.length + ' matches across blog & docs for "' + query + '"';
+            ? '1 match across blog, docs & pages for "' + query + '"'
+            : scored.length + ' matches across blog, docs & pages for "' + query + '"';
       }
 
       if (!scored.length) {

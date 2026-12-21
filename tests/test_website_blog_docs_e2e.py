@@ -601,6 +601,13 @@ def _assert_founder_page_contract(page: Any, label: str) -> None:
     assert reading.locator("a[href='/#early-access']").count() == 1, (
         f"{label}: missing /#early-access CTA inside .further-reading-card"
     )
+    if page.locator("html").get_attribute("data-theme") == "light":
+        code_color = page.locator(".creed-card code").first.evaluate(
+            "el => window.getComputedStyle(el).color"
+        )
+        assert code_color == "rgb(147, 70, 10)", (
+            f"{label}: light-theme .creed-card code must use --accent-strong (AA 5.70:1), got {code_color!r}"
+        )
 
 
 def test_playwright_blog_docs_e2e_full_matrix(

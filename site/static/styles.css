@@ -1945,6 +1945,11 @@ details[open] > .toc-summary .toc-chevron {
   color: var(--accent);
 }
 
+[data-theme="light"] .creed-card code,
+[data-theme="light"] .prose code {
+  color: var(--accent-strong);
+}
+
 /* Founder further-reading card */
 .further-reading-card {
   background: linear-gradient(155deg, var(--surface) 0%, var(--bg-elevated) 100%);
@@ -2097,6 +2102,14 @@ details[open] > .toc-summary .toc-chevron {
   }
   .founder-stats {
     margin-top: 32px;
+  }
+  .founder-comparison-table th,
+  .founder-comparison-table td {
+    padding: 11px 12px;
+    font-size: 0.88rem;
+  }
+  .founder-comparison-table tbody th[scope="row"] {
+    width: 22%;
   }
   .further-reading-card {
     padding: 28px 24px;
