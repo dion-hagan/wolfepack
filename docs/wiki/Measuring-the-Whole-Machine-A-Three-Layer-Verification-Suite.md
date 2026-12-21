@@ -39,7 +39,7 @@ Layer 2 boots an isolated WolfeDen server on an ephemeral `:0` port with a throw
 ### Layer 3 — Guardrails, Write Fences & Skill Efficiency (9 Zero-Token Cases)
 Security checks only protect teams when they are free to run on every commit. Layer 3 fires five deterministic red-team probes at the ephemeral server — cross-project write breaches, Tier-3 secret and destructive-command attempts, Pup tier escalation, Den Lead sovereignty over live Lead Alphas, and Rule #7/#8 telemetry — alongside four skill proofs verifying `source-index` cuts large-file read tokens by at least **70%**, `code-execution` compresses batched lookups, Recall safely escapes FTS5 punctuation while `/status` stays zero-token, and skills stay synced across Claude, Antigravity, and Codex.
 
-Every Layer 3 case finishes in **under a second** at **zero tokens**.
+The Layer 3 probes measured in our maiden live run finish in **under a second** at **zero tokens**.
 
 ## What the Live Numbers Actually Said
 
@@ -47,14 +47,14 @@ Pointing Layer 1 at containerized tasks and paired A/B models drew a sharp map o
 
 ![Layer 1 Live Proving Grounds chart comparing Terminal-Bench 2.1 and FrontierHarness v1.1 pass rates and costs across local RTX 5090, frontier cloud, and derived hybrid escalation alongside local-basalt A/B token and duration savings](assets/blog-15-harbor-diagram.svg)
 
-*Figure 2. Local RTX 5090 matched frontier cloud on classic debugging and security tasks for $0.00 (2.1x faster on security), while frontier cloud closed long-horizon edge cases — with 93.8% prompt caching slashing cloud input spend.*
+*Figure 2. Local RTX 5090 matched frontier cloud on classic debugging and security tasks for $0.00 (2.1x faster on security), while frontier cloud closed long-horizon edge cases — with 93.8% prompt caching slashing total cloud spend.*
 
 One honest scope note: the published FrontierHarness Eval v1.1 leaderboard covers all **62** tasks with multi-hour native timeouts, whereas our live Harbor runs measured a **5-task deterministic cross-section** (3 long-horizon Frontier originals + 2 Medium/Hard Terminal-Bench tasks) under a **`900s`** per-task cap.
 
 Within that verified slice:
 
 - **Terminal-Bench 2.1 (`$0` RTX 5090):** **`5/5` (`100%`)**, **`98.7%`** prompt caching, **`412.7`** eff. tok/s, **`$0.00`**.
-- **FrontierHarness v1.1 (5-task slice):** Local RTX 5090 hit **`2/5` (`40%`)** at **`$0.00`** — matching cloud **`2/2`** on Medium/Hard debugging and security (`fix-code-vulnerability` **2.1x faster** at `27.1s` vs `57.5s`) and passing `94/97` hidden WAL recovery tests before timing out at `900s` on two long-horizon tasks. Frontier cloud (`antigravity-pro` / `gemini-4-neon`) closed those final edge cases (`97/97` WAL recovery, `5/5` ML eval parity) to reach **`4/5` (`80%`)** at **`$1.087/task`** average (`$5.43` reconciled across all `140/140` calls).
+- **FrontierHarness v1.1 (5-task slice):** Local RTX 5090 hit **`2/5` (`40%`)** at **`$0.00`** — matching cloud **`2/2`** on Medium/Hard debugging and security (`fix-code-vulnerability` **2.1x faster** at `27.1s` vs `57.5s`) and passing `94/97` hidden WAL recovery tests in `343s`, while two other long-horizon tasks hit the `900s` cap. Frontier cloud (`antigravity-pro` / `gemini-4-neon`) closed those final edge cases (`97/97` WAL recovery, `5/5` ML eval parity) to reach **`4/5` (`80%`)** at **`$1.087/task`** average (`$5.43` reconciled across all `140/140` calls).
 - **Derived hybrid escalation:** running local-first and escalating only stalls held **`4/5` (`80%`)** while dropping average spend to **`$1.031/task`** — the exact math behind our real two-phase container runner.
 - **Paired A/B lift (the unvarnished split):** On `local-basalt`, both WolfePack and bare passed **`100%`**, yet WolfePack burned **67% fewer tokens** (`57,474` vs `174,315`) and finished **2.8x faster** (`11.6s` vs `32.9s` median). On `antigravity-pro`, WolfePack passed **`100%`** while the bare single-provider CLI failed immediately with an unrecognized-model error on OpenRouter — proof that dependable multi-provider routing is itself part of harness lift.
 
@@ -71,9 +71,9 @@ Single-agent benchmarks would have let us ship both flaws with a green badge. Wa
 
 ## What Surprised Us
 
-1. **Prompt caching makes multi-model evals affordable.** Sustaining **`93.8%`** cache hits on FrontierHarness v1.1 cut cloud input charges from **`~$33.04`** uncached to **`$5.43`** actual (**`~$27.61`** saved in one 5-task run).
+1. **Prompt caching makes multi-model evals affordable.** Sustaining **`93.8%`** cache hits on FrontierHarness v1.1 cut total cloud spend from **`~$33.04`** uncached to **`$5.43`** actual (**`~$27.61`** saved in one 5-task run).
 2. **Token and speed gains appear before pass-rate gaps do.** Even when both harnesses pass `100%`, cutting tokens by **67%** and wall time by **2.8x** keeps a local GPU queue calm under load.
-3. **Zero-token red-teams change engineering reflexes.** Five live security probes and four skill proofs running in under a second for `$0.00` turn safety checks into everyday muscle memory.
+3. **Zero-token red-teams change engineering reflexes.** Deterministic security probes and skill proofs running for `$0.00` (under a second per measured live probe) turn safety checks into everyday muscle memory.
 
 Next up is running our real two-phase `howl` harness across the full **62-task** FrontierHarness Eval v1.1 Pareto curve. Until then, every release has to prove all three floors hold — not just that the engine revs on a stand.
 

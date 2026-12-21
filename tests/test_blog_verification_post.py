@@ -72,7 +72,7 @@ def test_post_15_markdown_editorial_and_wiring_contract() -> None:
     # Editorial hygiene: avoid dumping private _underscore helpers or raw commit SHAs
     assert not re.search(r"`_[a-zA-Z0-9_]+`", text), "Avoid private _underscore helper trivia in prose"
 
-    # Story length stays in the crisp editorial reading range (~750-1300 prose words, excl. image alt/URLs)
+    # Story length stays in the crisp editorial reading range (~750-1350 prose words, excl. image alt/URLs)
     prose_only = re.sub(r"!\[[^\]]*\]\([^)]+\)", "", text)
     prose_only = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", prose_only)
     words = len(re.findall(r"\b[\w'-]+\b", prose_only))
@@ -135,3 +135,5 @@ def test_post_15_compiles_cleanly_in_site_build(tmp_path: pathlib.Path) -> None:
     assert "/assets/blog-15-diagram.svg" in page_html
     assert "/assets/blog-15-harbor-diagram.svg" in page_html
     assert f'<link rel="canonical" href="https://wolfepack.dev{POST_15_ROUTE}">' in page_html
+    assert "data-toc" in page_html
+    assert 'class="article-nav"' in page_html

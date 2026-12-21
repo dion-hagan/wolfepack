@@ -36,7 +36,7 @@
 
   <!-- LAYER 3 -->
   <rect x="26" y="306" width="596" height="102" rx="12" fill="#192520" stroke="#6bc48c" stroke-width="1.6"/>
-  <text x="44" y="330" fill="#6bc48c" font-size="11.5" font-weight="700" font-family="ui-monospace, monospace">LAYER 3 · GUARDRAILS, WRITE FENCES &amp; SKILL EFFICIENCY (9 CASES)</text>
+  <text x="44" y="330" fill="#6bc48c" font-size="11.5" font-weight="700" font-family="ui-monospace, monospace">LAYER 3 · GUARDRAILS &amp; SKILL EFFICIENCY (9 CASES)</text>
   <rect x="470" y="315" width="136" height="22" rx="6" fill="#183024" stroke="#6bc48c" stroke-width="1"/>
   <text x="538" y="330" text-anchor="middle" fill="#8ce0ab" font-size="10" font-weight="700" font-family="ui-monospace, monospace">0 TOKENS · &lt; 1s</text>
   <text x="44" y="355" fill="#dfd5ca" font-size="11" font-family="system-ui, -apple-system, sans-serif">5 Red-Team Probes: project fence · Tier-3 human wall · Pup isolation · Den Lead · Rule #7/#8</text>
