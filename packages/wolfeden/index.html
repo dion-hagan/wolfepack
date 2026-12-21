@@ -20569,12 +20569,15 @@ body.light .tr-kpi-pill {
         <div class="split-card" id="dailyTrendCard">
           <div class="split-head">
             <span><strong>Daily Overage vs. Offload Savings Trend</strong> (<span id="trendDaysLabel">7d</span>)</span>
-            <span class="mono" style="font-size:11px;color:var(--muted)">
-              <span style="color:var(--ok)">&#9632; Saved</span> &nbsp;
-              <span style="color:var(--danger)" id="trendOverageLegend">&#9632; Actual Claude API Overage</span>
+            <span class="trend-head-right">
+              <span class="mono" style="font-size:11px;color:var(--muted)">
+                <span style="color:var(--ok)">&#9632; Saved</span> &nbsp;
+                <span style="color:var(--danger)" id="trendOverageLegend">&#9632; Actual Claude API Overage</span>
+              </span>
+              <button type="button" class="chart-expand-btn" id="dailyTrendExpandBtn" data-chart-expand="daily_trend" aria-label="Expand Daily Overage vs Offload Savings Trend" title="Expand chart (⤢)"><span class="chart-expand-glyph" aria-hidden="true">&#10530;</span><span>Expand</span></button>
             </span>
           </div>
-          <div class="trend-chart" id="dailyTrendChart"></div>
+          <div class="trend-chart chart-frame-expandable" id="dailyTrendChart" title="Click to expand Daily Overage vs Offload Savings Trend"></div>
         </div>
 
         <div class="split-card">
@@ -22786,6 +22789,40 @@ body.light .tr-kpi-pill {
   </div>
 </div>
 
+<!-- Shared expandable full-screen chart lightbox modal (wp-e3l.14) -->
+<div class="modal-backdrop chart-lightbox-backdrop" id="chartLightboxModal" role="dialog" aria-modal="true" aria-labelledby="chartLightboxTitle">
+  <div class="chart-lightbox-dialog">
+    <div class="chart-lightbox-toolbar">
+      <div class="chart-lightbox-title-wrap">
+        <h2 class="chart-lightbox-title" id="chartLightboxTitle">Expanded Chart</h2>
+        <div class="chart-lightbox-subtitle" id="chartLightboxSubtitle"></div>
+      </div>
+      <div class="chart-lightbox-actions">
+        <div class="chart-lightbox-controls" id="chartLightboxControls"></div>
+        <button class="img-lightbox-close" id="chartLightboxCloseBtn" type="button" aria-label="Close expanded chart">&times;</button>
+      </div>
+    </div>
+    <div class="chart-lightbox-meta" id="chartLightboxMeta">
+      <div class="chart-lightbox-pills" id="chartLightboxPills"></div>
+      <div class="chart-lightbox-legend" id="chartLightboxLegend"></div>
+      <div class="chart-lightbox-notice" id="chartLightboxNotice" style="display:none"></div>
+    </div>
+    <div class="chart-lightbox-stage" id="chartLightboxStage" tabindex="0" aria-label="Interactive expanded chart. Hover or use Left and Right arrow keys to inspect values.">
+      <div class="chart-lightbox-tooltip" id="chartLightboxTooltip" role="tooltip"></div>
+    </div>
+    <div class="chart-lightbox-footer">
+      <div class="chart-lightbox-foot-row">
+        <span id="chartLightboxFootMeta"></span>
+        <span class="chart-kbd-hint">Hover or &larr;/&rarr; keys to inspect &middot; Esc to close</span>
+      </div>
+      <details class="chart-lightbox-guide" id="chartLightboxGuide">
+        <summary>How to read this chart</summary>
+        <div class="chart-lightbox-guide-body" id="chartLightboxGuideBody"></div>
+      </details>
+    </div>
+  </div>
+</div>
+
 <!-- Fleet Capacity Phase 2 UI: shared slide-over What-If Playground (wp-4yc.3) -->
 <div class="fleet-drawer-backdrop" id="fleetWhatIfDrawer" role="dialog" aria-modal="true" aria-labelledby="fleetWhatIfTitle" aria-hidden="true">
   <aside class="fleet-drawer-panel">
@@ -23002,6 +23039,7 @@ body.light .tr-kpi-pill {
 <script src="/js/async-ux.js"></script>
 <script src="/js/recall-modal.js"></script>
 <script src="/js/memory-skills.js"></script>
+<script src="/js/chart-lightbox.js"></script>
 <script src="/js/scaling-charts.js"></script>
 <script src="/js/four-page-shell.js"></script>
 <script src="/js/visual-inbox.js"></script>
@@ -44353,6 +44391,8 @@ body.light .tr-kpi-pill {
       }
 
       const trend = Array.isArray(data.daily_trend) ? data.daily_trend : [];
+      state.latestDailyTrend = trend;
+      state.latestOverageTitle = copy.overageTitle;
       if (el.trendDaysLabel) el.trendDaysLabel.textContent = trend.length + "d";
       if (el.dailyTrendChart) {
         if (!trend.length) {
@@ -44376,6 +44416,27 @@ body.light .tr-kpi-pill {
               '<span class="trend-lbl">' + (showLbl ? esc(d.date.slice(5)) : '') + '</span>' +
             '</div>';
           }).join("");
+        }
+        if (!el.dailyTrendChart.dataset.lightboxWired) {
+          el.dailyTrendChart.dataset.lightboxWired = "1";
+          const openDailyTrend = function (trigger) {
+            if (!window.WolfeDenChartLightbox) return;
+            window.WolfeDenChartLightbox.openDailyTrendLightbox(state.latestDailyTrend || [], {
+              overageTitle: state.latestOverageTitle || "Actual Claude API Overage",
+              windowLabel: (state.latestDailyTrend || []).length + "d",
+              triggerEl: trigger || document.getElementById("dailyTrendExpandBtn"),
+              returnFocusSelector: "#dailyTrendExpandBtn",
+            });
+          };
+          el.dailyTrendChart.addEventListener("click", function () { openDailyTrend(el.dailyTrendChart); });
+          const expandTrendBtn = document.getElementById("dailyTrendExpandBtn");
+          if (expandTrendBtn && !expandTrendBtn.dataset.lightboxWired) {
+            expandTrendBtn.dataset.lightboxWired = "1";
+            expandTrendBtn.addEventListener("click", function (ev) {
+              ev.stopPropagation();
+              openDailyTrend(expandTrendBtn);
+            });
+          }
         }
       }
 
@@ -53026,6 +53087,7 @@ body.light .tr-kpi-pill {
       return;
     }
     if (ev.key === "Escape") {
+      if (window.WolfeDenChartLightbox && window.WolfeDenChartLightbox.isOpen()) { window.WolfeDenChartLightbox.close(); return; }
       if (el.imgLightboxModal && el.imgLightboxModal.classList.contains("open")) { closeImgLightbox(); return; }
       if (el.htmlReportModal && el.htmlReportModal.classList.contains("open")) { closeHtmlReportModal(); return; }
       if (el.localFileModal && el.localFileModal.classList.contains("open")) { closeLocalFileModal(); return; }

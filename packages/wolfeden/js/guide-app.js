@@ -79,8 +79,8 @@
       aliases: ["Slot 2 KV Thrash", "basalt_kv_thrash"],
       category: "Inference & GPU Metrics",
       short_def: "When too many parallel local workers fight over the same GPU VRAM KV-cache pool, evicting each other's context and causing constant prompt re-reads across every running worker.",
-      where_seen: "Usage -> What-If Fleet Playground (fleet_planner.py), Basalt local Pup cap warnings.",
-      rule_of_thumb: "On a 32 GB RTX 5090 running Qwen4 via Basalt, the safe cap is 4 concurrent local Pups (SAFE_BASALT_PUP_CAP = 4). Spill overflow to OpenRouter instead.",
+      where_seen: "Usage -> Fleet Scaling & KV Thrash Telemetry charts (click Expand (⤢) or any chart frame for the full-screen Chart Lightbox with tooltips & 0-N agent scale), What-If Fleet Playground, and Basalt Pup cap warnings.",
+      rule_of_thumb: "On a 32 GB RTX 5090 running Qwen4 via Basalt, the safe cap is 4 concurrent local Pups (SAFE_BASALT_PUP_CAP = 4). Spill overflow to OpenRouter instead. Unavailable KV Hit % / tok/s display — while active agent counts stay plotted.",
       see_also: ["kv-cache", "slot-cap", "spillover"]
     },
     {

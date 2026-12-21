@@ -17,8 +17,8 @@
 
 ### KV Thrash Risk (`Slot 2 KV Thrash` / `basalt_kv_thrash`)
 - **Plain English:** What happens when too many parallel local workers fight over the same GPU VRAM KV-cache pool at once—each worker evicts another worker's cached context, forcing the GPU to repeatedly re-read prompts instead of generating code. Throughput collapses across *every* running worker.
-- **Where you see it:** Usage → What-If Fleet Playground (`fleet_planner.py`), Basalt local Pup cap warnings.
-- **Rule of thumb:** On a 32 GB RTX 5090 running Qwen4 via Basalt, the safe cap is **4 concurrent local Pups** (`SAFE_BASALT_PUP_CAP = 4`). Above 4 (up to `MAX_UNSAFE_BASALT_PUP_CAP = 12` only with explicit override), KV thrash degrades every active Pup—spill overflow to OpenRouter instead.
+- **Where you see it:** Usage → Fleet Scaling & KV Thrash Telemetry charts (click **Expand (`⤢`)** or any chart frame for the full-screen interactive Chart Lightbox with hover/keyboard tooltips, explicit `0–N` agent-count scale, and `"How to read this chart"` guide), What-If Fleet Playground (`fleet_planner.py`), and Basalt local Pup cap warnings.
+- **Rule of thumb:** On a 32 GB RTX 5090 running Qwen4 via Basalt, the safe cap is **4 concurrent local Pups** (`SAFE_BASALT_PUP_CAP = 4`). Above 4 (up to `MAX_UNSAFE_BASALT_PUP_CAP = 12` only with explicit override), KV thrash degrades every active Pup—spill overflow to OpenRouter instead. When Basalt is offline or idle, KV Hit % and Decode tok/s clearly display `— unavailable` while active agent counts remain plotted.
 
 ### TPS (`tok/s` — Tokens per Second)
 - **Plain English:** How fast a model generates output, measured in tokens per second (~1 token ≈ ¾ of an English word, so `80 tok/s` is roughly 60 words/second).
