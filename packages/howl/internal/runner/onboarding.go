@@ -112,9 +112,9 @@ func ValidateModelOnboarding(model string) error {
 	if !contract.EnforcesCapAndGuardrails {
 		return fmt.Errorf("transport %q does not enforce cap/low-spend guardrails", transport)
 	}
-	// Native agy models must resolve to an explicit gemini-helium-* slug.
+	// Native agy models must resolve to an explicit gemini-helium-* or gemini-4-neon-* slug.
 	if transport == "agy_cli" {
-		if slug := ResolveAgyCLIModel(model, "high"); !strings.HasPrefix(slug, "gemini-helium-") {
+		if slug := ResolveAgyCLIModel(model, "high"); !isQualifiedAgySlug(slug) {
 			return fmt.Errorf("native agy model %q resolved to unexpected agy slug %q", model, slug)
 		}
 	}

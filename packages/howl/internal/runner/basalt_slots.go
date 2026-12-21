@@ -680,6 +680,19 @@ func IsHeliumModel(model string) bool {
 	return m == "helium" || m == "gemini-helium" || m == "antigravity-helium" || strings.HasPrefix(m, "gemini-helium-")
 }
 
+// IsNeonModel reports whether model names Gemini 4 Neon (antigravity-pro or any
+// gemini-4-neon alias / effort-qualified agy model slug). Explicit OpenRouter
+// routes (e.g. OpenRouter/google/gemini-4-neon) return false.
+func IsNeonModel(model string) bool {
+	m := strings.ToLower(strings.TrimSpace(model))
+	switch m {
+	case "antigravity-pro", "gemini-4-neon",
+		"gemini-4-neon-low", "gemini-4-neon-medium", "gemini-4-neon-high", "gemini-4-neon-xhigh":
+		return true
+	}
+	return false
+}
+
 // AntigravityQuotaSnapshot is the subset of ~/.claude/wolfeden-antigravity-quota.json
 // inspected by the quota-aware Helium spillover gate.
 type AntigravityQuotaSnapshot struct {
@@ -849,17 +862,18 @@ func EvaluateHeliumSpilloverGate(paths config.Paths, capCfg config.LocalBasaltCa
 }
 
 // SelectQuotaAwareSpilloverChain filters a spillover chain with the Antigravity
-// quota & CLI gate so exhausted/unavailable Helium falls through cleanly to
-// OpenRouter (qwen4 -> deepseek -> glm) without failing hard.
+// quota & CLI gate so exhausted/unavailable native Antigravity models (Helium
+// or Neon) fall through cleanly to OpenRouter (qwen4 -> deepseek -> glm)
+// without failing hard.
 func SelectQuotaAwareSpilloverChain(chain []string, paths config.Paths, capCfg config.LocalBasaltCapConfig, lowSpend config.LowSpendConfig) (selectedChain []string, skipped []string, skipReason string, gate HeliumSpilloverGateResult) {
-	hasHelium := false
+	hasNativeAgy := false
 	for _, m := range chain {
-		if IsHeliumModel(m) {
-			hasHelium = true
+		if IsNativeAgyModel(m) {
+			hasNativeAgy = true
 			break
 		}
 	}
-	if !hasHelium {
+	if !hasNativeAgy {
 		return chain, nil, "", HeliumSpilloverGateResult{Eligible: true}
 	}
 	gate = EvaluateHeliumSpilloverGate(paths, capCfg, lowSpend)
@@ -867,7 +881,7 @@ func SelectQuotaAwareSpilloverChain(chain []string, paths config.Paths, capCfg c
 		return chain, nil, "", gate
 	}
 	for _, m := range chain {
-		if IsHeliumModel(m) {
+		if IsNativeAgyModel(m) {
 			skipped = append(skipped, m)
 		} else {
 			selectedChain = append(selectedChain, m)

@@ -805,21 +805,35 @@ func ResolveModel(model string) string {
 	return model
 }
 
-// IsNativeAgyModel reports whether model targets the native Antigravity CLI
-// (`agy`) directly (Gemini 4 Helium aliases/variants) with zero CCR/OpenRouter
-// dependency.
-func IsNativeAgyModel(model string) bool {
-	return IsHeliumModel(model)
+// isQualifiedAgySlug reports whether model is already an effort-qualified
+// native `agy --model` identifier (`gemini-helium-*` or `gemini-4-neon-*` with
+// an explicit low|medium|high|xhigh tier suffix).
+func isQualifiedAgySlug(model string) bool {
+	m := strings.ToLower(strings.TrimSpace(model))
+	for _, base := range []string{"gemini-helium", "gemini-4-neon"} {
+		for _, suffix := range []string{"-low", "-medium", "-high", "-xhigh"} {
+			if m == base+suffix {
+				return true
+			}
+		}
+	}
+	return false
 }
 
-// ResolveAgyCLIModel maps a Gemini 4 Helium alias + effort onto the exact
-// `agy --model` identifier (`gemini-helium-low|medium|high|xhigh`).
+// IsNativeAgyModel reports whether model targets the native Antigravity CLI
+// (`agy`) directly (Gemini 4 Helium and Gemini 4 Neon aliases/variants) with
+// zero CCR/OpenRouter dependency.
+func IsNativeAgyModel(model string) bool {
+	return IsHeliumModel(model) || IsNeonModel(model)
+}
+
+// ResolveAgyCLIModel maps a native Antigravity alias (Gemini 4 Helium or
+// Gemini 4 Neon) + effort onto the exact `agy --model` identifier
+// (`gemini-helium-low|medium|high|xhigh` or `gemini-4-neon-low|medium|high|xhigh`).
 func ResolveAgyCLIModel(model, effort string) string {
 	m := strings.ToLower(strings.TrimSpace(model))
-	for _, suffix := range []string{"-low", "-medium", "-high", "-xhigh"} {
-		if strings.HasPrefix(m, "gemini-helium") && strings.HasSuffix(m, suffix) {
-			return m
-		}
+	if isQualifiedAgySlug(m) {
+		return m
 	}
 	tier := "high"
 	switch strings.ToLower(strings.TrimSpace(effort)) {
@@ -829,6 +843,9 @@ func ResolveAgyCLIModel(model, effort string) string {
 		tier = "medium"
 	case "xhigh", "max":
 		tier = "xhigh"
+	}
+	if IsNeonModel(m) {
+		return "gemini-4-neon-" + tier
 	}
 	return "gemini-helium-" + tier
 }
@@ -2357,8 +2374,8 @@ func hasPupScrubEnvPrefix(upperKey string) bool {
 }
 
 func invokeWorkerCLI(paths config.Paths, opts Options, resolvedModel, promptBody string, cliArgs []string, metaPath, eventsPath string, meta *Meta, state *streamState) int {
-	// Native Antigravity (Gemini 4 Helium) runs the native `agy` CLI directly
-	// with zero CCR or OpenRouter dependency.
+	// Native Antigravity (Gemini 4 Helium & Gemini 4 Neon) runs the native
+	// `agy` CLI directly with zero CCR or OpenRouter dependency.
 	nativeAgy := IsNativeAgyModel(opts.Model) || IsNativeAgyModel(resolvedModel)
 	// Native Claude aliases run the real `claude` CLI directly: never the CCR
 	// wrapper, and never with CCR's proxy environment inherited.
@@ -2372,13 +2389,13 @@ func invokeWorkerCLI(paths config.Paths, opts Options, resolvedModel, promptBody
 	if nativeAgy {
 		binPath = paths.AgyCmd
 		if binPath == "" {
-			errMsg := "agy CLI not found on PATH. Install Antigravity CLI (`agy`) before using --model helium|gemini-helium|antigravity-helium."
+			errMsg := "agy CLI not found on PATH. Install Antigravity CLI (`agy`) before using --model helium|gemini-helium|antigravity-helium|antigravity-pro|gemini-4-neon."
 			_ = appendStderrEvent(eventsPath, errMsg)
 			state.recordStderrLine(errMsg)
 			fmt.Fprintln(os.Stderr, errMsg)
 			return 2
 		}
-		if IsNativeAgyModel(resolvedModel) && strings.HasPrefix(strings.ToLower(strings.TrimSpace(resolvedModel)), "gemini-helium-") {
+		if isQualifiedAgySlug(resolvedModel) {
 			cliModel = strings.ToLower(strings.TrimSpace(resolvedModel))
 		} else {
 			cliModel = ResolveAgyCLIModel(opts.Model, opts.Effort)

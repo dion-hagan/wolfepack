@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1088,4 +1089,28 @@ func TestReadLocalBasaltCapConfigPerformanceAndQualityModes(t *testing.T) {
 			t.Errorf("too-high guardrail = %d, want default %d", cfg5.ContextGuardrailTokens, DefaultVLLMContextGuardrailTokens)
 		}
 	})
+}
+
+func TestBuiltinRouteKeysAntigravityProNativeAgy(t *testing.T) {
+	want := map[string]string{
+		"antigravity-pro":     "gemini-4-neon-high",
+		"gemini-4-neon":       "gemini-4-neon-high",
+		"gemini-4-neon-low":   "gemini-4-neon-low",
+		"gemini-4-neon-medium": "gemini-4-neon-medium",
+		"gemini-4-neon-high":  "gemini-4-neon-high",
+		"gemini-4-neon-xhigh": "gemini-4-neon-xhigh",
+	}
+	for key, expected := range want {
+		got, ok := BuiltinRouteKeys[key]
+		if !ok {
+			t.Errorf("BuiltinRouteKeys missing %q", key)
+			continue
+		}
+		if got != expected {
+			t.Errorf("BuiltinRouteKeys[%q] = %q, want %q", key, got, expected)
+		}
+		if strings.HasPrefix(strings.ToLower(got), "openrouter/") {
+			t.Errorf("BuiltinRouteKeys[%q] = %q must never route via OpenRouter cash billing", key, got)
+		}
+	}
 }

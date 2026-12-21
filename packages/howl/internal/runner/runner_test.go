@@ -21,7 +21,9 @@ func TestResolveModel2026Frontier(t *testing.T) {
 		"deepseek":                 "OpenRouter/deepseek/deepseek-v4.1-flash[1m]",
 		"glm":                      "OpenRouter/z-ai/glm-5.3-flash[1m]",
 		"glm-pro":                  "OpenRouter/z-ai/glm-5.4",
-		"antigravity-pro":          "OpenRouter/google/gemini-4-neon",
+		"antigravity-pro":          "gemini-4-neon-high",
+		"gemini-4-neon":            "gemini-4-neon-high",
+		"gemini-4-neon-xhigh":      "gemini-4-neon-xhigh",
 		"antigravity-flash":        "OpenRouter/google/gemini-4-argon",
 		"antigravity-flash-lite":   "OpenRouter/google/gemini-4-hydrogen",
 		"codex-gpt":                "OpenRouter/openai/gpt-6.2-sol",
@@ -3766,6 +3768,220 @@ func TestRunHeliumNativeAgyCLIAndStreamJSON(t *testing.T) {
 		}
 		if res.ExitCode != 0 {
 			t.Errorf("exit=%d, want 0", res.ExitCode)
+		}
+	})
+}
+
+func TestNeonModelResolutionAndNativeAgyRouting(t *testing.T) {
+	validAliases := []string{
+		"antigravity-pro",
+		"gemini-4-neon",
+		"gemini-4-neon-low",
+		"gemini-4-neon-medium",
+		"gemini-4-neon-high",
+		"gemini-4-neon-xhigh",
+	}
+	for _, alias := range validAliases {
+		if !IsValidModel(alias) {
+			t.Errorf("IsValidModel(%q) = false, want true", alias)
+		}
+		if !IsNeonModel(alias) {
+			t.Errorf("IsNeonModel(%q) = false, want true", alias)
+		}
+		if !IsNativeAgyModel(alias) {
+			t.Errorf("IsNativeAgyModel(%q) = false, want true", alias)
+		}
+		if got := ModelPlatform(alias); got != "antigravity" {
+			t.Errorf("ModelPlatform(%q) = %q, want antigravity", alias, got)
+		}
+		if got := ModelTransport(alias, false); got != "agy_cli" {
+			t.Errorf("ModelTransport(%q, false) = %q, want agy_cli", alias, got)
+		}
+		if got := ModelTransport(alias, true); got != "agy_cli" {
+			t.Errorf("ModelTransport(%q, true) = %q, want agy_cli", alias, got)
+		}
+		if resolved := ResolveModel(alias); strings.HasPrefix(strings.ToLower(resolved), "openrouter/") {
+			t.Errorf("ResolveModel(%q) = %q must never resolve to OpenRouter", alias, resolved)
+		}
+	}
+
+	// Explicit OpenRouter route and malformed neon suffixes must not be treated as native agy.
+	for _, nonNative := range []string{"OpenRouter/google/gemini-4-neon", "gemini-4-neon-bogus", "gemini-4-neon-max", "gemini-4-neon-"} {
+		if IsNeonModel(nonNative) {
+			t.Errorf("IsNeonModel(%q) = true, want false", nonNative)
+		}
+		if IsNativeAgyModel(nonNative) {
+			t.Errorf("IsNativeAgyModel(%q) = true, want false", nonNative)
+		}
+	}
+	for _, invalid := range []string{"gemini-4-neon-bogus", "gemini-4-neon-max", "gemini-4-neon-"} {
+		if IsValidModel(invalid) {
+			t.Errorf("IsValidModel(%q) = true, want false", invalid)
+		}
+	}
+
+	cases := []struct {
+		model, effort, want string
+	}{
+		{"antigravity-pro", "", "gemini-4-neon-high"},
+		{"antigravity-pro", "low", "gemini-4-neon-low"},
+		{"antigravity-pro", "medium", "gemini-4-neon-medium"},
+		{"antigravity-pro", "high", "gemini-4-neon-high"},
+		{"antigravity-pro", "xhigh", "gemini-4-neon-xhigh"},
+		{"antigravity-pro", "max", "gemini-4-neon-xhigh"},
+		{"gemini-4-neon", "", "gemini-4-neon-high"},
+		{"gemini-4-neon", "low", "gemini-4-neon-low"},
+		{"gemini-4-neon", "medium", "gemini-4-neon-medium"},
+		{"gemini-4-neon", "xhigh", "gemini-4-neon-xhigh"},
+		{"gemini-4-neon", "max", "gemini-4-neon-xhigh"},
+		{"gemini-4-neon-low", "high", "gemini-4-neon-low"},
+		{"gemini-4-neon-medium", "xhigh", "gemini-4-neon-medium"},
+		{"gemini-4-neon-xhigh", "low", "gemini-4-neon-xhigh"},
+		{"GEMINI-4-NEON-XHIGH", "", "gemini-4-neon-xhigh"},
+	}
+	for _, tc := range cases {
+		if got := ResolveAgyCLIModel(tc.model, tc.effort); got != tc.want {
+			t.Errorf("ResolveAgyCLIModel(%q, %q) = %q, want %q", tc.model, tc.effort, got, tc.want)
+		}
+	}
+
+	eff, warns := ResolveReviewerDefaults("antigravity-pro", "reviewer", "", false)
+	if eff != "medium" || len(warns) != 0 {
+		t.Errorf("ResolveReviewerDefaults(antigravity-pro, reviewer, '') = (%q, %v), want (medium, nil)", eff, warns)
+	}
+
+	// Quota-aware spillover gate must skip antigravity-pro when agy CLI is unavailable.
+	selected, skipped, reason, _ := SelectQuotaAwareSpilloverChain(
+		[]string{"antigravity-pro", "qwen4"},
+		config.Paths{AgyCmd: ""},
+		config.LocalBasaltCapConfig{AntigravitySpilloverMaxPct: 95},
+		config.LowSpendConfig{},
+	)
+	if reason != SpilloverSkipReasonAgyUnavailable || len(skipped) != 1 || skipped[0] != "antigravity-pro" || len(selected) != 1 || selected[0] != "qwen4" {
+		t.Errorf("SelectQuotaAwareSpilloverChain(no agy) = (selected=%v, skipped=%v, reason=%q), want ([qwen4], [antigravity-pro], %q)",
+			selected, skipped, reason, SpilloverSkipReasonAgyUnavailable)
+	}
+}
+
+func TestRunAntigravityProNativeAgyCLIZeroOpenRouterBilling(t *testing.T) {
+	t.Run("antigravity-pro executes via native agy CLI with zero CCR/OpenRouter billing", func(t *testing.T) {
+		tmp, runsDir, cfgPath := newBasaltRunEnv(t)
+		fakeAgy, agyRecord := writeFakeAgy(t, tmp, false)
+		poisonCCR, ccrMarker := writePoisonCCR(t, tmp)
+
+		res, err := Run(Options{
+			Model:          "antigravity-pro",
+			Effort:         "xhigh",
+			Task:           "run native neon task",
+			Cwd:            tmp,
+			RunID:          "run-neon-pro-xhigh",
+			Role:           "pup",
+			PermissionMode: "acceptEdits",
+			RunsDir:        runsDir,
+			ClaudeHome:     filepath.Dir(cfgPath),
+			WolfedenCfg:    cfgPath,
+			AgyBinary:      fakeAgy,
+			CCRBinary:      poisonCCR,
+		})
+		if err != nil {
+			t.Fatalf("Run failed: %v", err)
+		}
+		if res.ExitCode != 0 {
+			t.Fatalf("exit=%d output=%q, want 0", res.ExitCode, res.OutputText)
+		}
+		if _, err := os.Stat(ccrMarker); err == nil {
+			t.Fatal("CCR/OpenRouter wrapper must NEVER be invoked for antigravity-pro")
+		}
+
+		rawArgs, err := os.ReadFile(agyRecord)
+		if err != nil {
+			t.Fatalf("fake agy was not invoked: %v", err)
+		}
+		argStr := string(rawArgs)
+		for _, want := range []string{"--model gemini-4-neon-xhigh", "--mode accept-edits", "--output-format stream-json", "--dangerously-skip-permissions"} {
+			if !strings.Contains(argStr, want) {
+				t.Errorf("agy argv missing %q: %s", want, argStr)
+			}
+		}
+
+		loaded := readMeta(t, res.MetaPath)
+		if loaded.Model != "antigravity-pro" || loaded.Transport != "agy_cli" {
+			t.Errorf("model=%q transport=%q, want antigravity-pro / agy_cli", loaded.Model, loaded.Transport)
+		}
+		if loaded.BillingSource != "plan" || loaded.BillingLabel != "Antigravity Plan" {
+			t.Errorf("billing = (%q, %q), want (plan, Antigravity Plan)", loaded.BillingSource, loaded.BillingLabel)
+		}
+		if cost, ok := loaded.Usage["total_cost_usd"].(float64); ok && cost != 0 {
+			t.Errorf("expected zero OpenRouter billing for antigravity-pro, got total_cost_usd=%v", cost)
+		}
+	})
+
+	t.Run("explicit gemini-4-neon-low slug preserves tier and runs plan-mode reviewer via native agy", func(t *testing.T) {
+		tmp, runsDir, cfgPath := newBasaltRunEnv(t)
+		fakeAgy, agyRecord := writeFakeAgy(t, tmp, false)
+		poisonCCR, ccrMarker := writePoisonCCR(t, tmp)
+
+		res, err := Run(Options{
+			Model:          "gemini-4-neon-low",
+			Effort:         "high",
+			Task:           "review diff with neon low",
+			Cwd:            tmp,
+			RunID:          "run-neon-low-reviewer",
+			Role:           "reviewer",
+			PermissionMode: "plan",
+			RunsDir:        runsDir,
+			ClaudeHome:     filepath.Dir(cfgPath),
+			WolfedenCfg:    cfgPath,
+			AgyBinary:      fakeAgy,
+			CCRBinary:      poisonCCR,
+		})
+		if err != nil {
+			t.Fatalf("Run failed: %v", err)
+		}
+		if _, err := os.Stat(ccrMarker); err == nil {
+			t.Fatal("CCR/OpenRouter wrapper must NEVER be invoked for gemini-4-neon-low")
+		}
+		rawArgs, err := os.ReadFile(agyRecord)
+		if err != nil {
+			t.Fatalf("fake agy was not invoked: %v", err)
+		}
+		argStr := string(rawArgs)
+		if !strings.Contains(argStr, "--model gemini-4-neon-low") {
+			t.Errorf("expected explicit slug --model gemini-4-neon-low, got: %s", argStr)
+		}
+		if !strings.Contains(argStr, "--mode plan") || strings.Contains(argStr, "--dangerously-skip-permissions") {
+			t.Errorf("plan mode reviewer flags invalid: %s", argStr)
+		}
+		if res.ExitCode != 0 {
+			t.Errorf("exit=%d, want 0", res.ExitCode)
+		}
+	})
+
+	t.Run("missing agy binary fails closed instead of falling back to OpenRouter", func(t *testing.T) {
+		tmp, runsDir, cfgPath := newBasaltRunEnv(t)
+		t.Setenv("WOLFE_AGY_DISABLE", "1")
+		poisonCCR, ccrMarker := writePoisonCCR(t, tmp)
+
+		res, err := Run(Options{
+			Model:          "antigravity-pro",
+			Task:           "must not leak to openrouter when agy missing",
+			Cwd:            tmp,
+			RunID:          "run-neon-no-agy",
+			Role:           "pup",
+			PermissionMode: "acceptEdits",
+			RunsDir:        runsDir,
+			ClaudeHome:     filepath.Dir(cfgPath),
+			WolfedenCfg:    cfgPath,
+			CCRBinary:      poisonCCR,
+		})
+		if err == nil {
+			t.Fatalf("expected Run error when agy CLI unavailable, got nil")
+		}
+		if res.ExitCode != 2 {
+			t.Errorf("exit=%d, want 2 when agy CLI unavailable", res.ExitCode)
+		}
+		if _, err := os.Stat(ccrMarker); err == nil {
+			t.Fatal("missing agy binary must fail closed, NEVER fall back to OpenRouter/CCR")
 		}
 	})
 }
