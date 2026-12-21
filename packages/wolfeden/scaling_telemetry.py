@@ -39,6 +39,8 @@ from typing import Any, Callable
 DEFAULT_BASALT_URL = "http://127.0.0.1:8085"
 DEFAULT_TELEMETRY_PATH = pathlib.Path.home() / ".wolfepack" / "scaling-telemetry.jsonl"
 DEFAULT_MAX_SAMPLES = 2000
+DEFAULT_TIMELINE_LIMIT = 180
+MAX_TIMELINE_LIMIT = 300
 MAX_POLL_TIMEOUT_S = 1.5
 DEFAULT_POLL_TIMEOUT_S = 0.6
 DEFAULT_POLL_INTERVAL_S = 30.0
@@ -1427,6 +1429,100 @@ def compute_concurrency_buckets(
 # Full /api/usage/scaling report builder
 # ---------------------------------------------------------------------------
 
+def clamp_timeline_limit(limit: Any, default: int = DEFAULT_TIMELINE_LIMIT) -> int:
+    """Normalize a requested timeline point limit into ``[1, MAX_TIMELINE_LIMIT]``."""
+    if limit is None or limit == "":
+        return max(1, min(MAX_TIMELINE_LIMIT, int(default)))
+    try:
+        parsed = int(limit)
+    except (TypeError, ValueError):
+        return max(1, min(MAX_TIMELINE_LIMIT, int(default)))
+    if parsed <= 0:
+        return max(1, min(MAX_TIMELINE_LIMIT, int(default)))
+    return max(1, min(MAX_TIMELINE_LIMIT, parsed))
+
+
+def summarize_timeline(samples: list[dict[str, Any]]) -> dict[str, Any]:
+    """Compute aggregate summary metrics over the full raw window before downsampling."""
+    rows = [r for r in (samples or ()) if isinstance(r, dict)]
+    kv_vals = [v for r in rows if (v := _opt_float(r.get("kv_hit_rate_pct"))) is not None]
+    tok_vals = [v for r in rows if (v := _opt_float(r.get("decode_tok_s"))) is not None and v >= 0]
+    ev_sum = sum(max(0, _opt_int(r.get("evictions_delta")) or 0) for r in rows)
+    off_sum = sum(max(0, _opt_int(r.get("cpu_offload_delta")) or 0) for r in rows)
+    peak_basalt = max((_opt_int(r.get("active_basalt_agents")) or 0 for r in rows), default=0)
+    peak_total = max((_opt_int(r.get("active_total_agents")) or 0 for r in rows), default=0)
+    return {
+        "samples_in_window": len(rows),
+        "avg_kv_hit_rate_pct": _round_opt(sum(kv_vals) / len(kv_vals), 1) if kv_vals else None,
+        "min_kv_hit_rate_pct": _round_opt(min(kv_vals), 1) if kv_vals else None,
+        "avg_decode_tok_s": _round_opt(sum(tok_vals) / len(tok_vals), 1) if tok_vals else None,
+        "total_evictions_delta": int(ev_sum),
+        "total_cpu_offload_delta": int(off_sum),
+        "peak_basalt_agents": int(peak_basalt),
+        "peak_total_agents": int(peak_total),
+    }
+
+
+def downsample_timeline(
+    samples: list[dict[str, Any]],
+    limit: int = DEFAULT_TIMELINE_LIMIT,
+) -> tuple[list[dict[str, Any]], bool]:
+    """Bound timeline length while preserving endpoints and KV-thrash spikes.
+
+    Always retains the first and last samples verbatim. Interior samples are
+    partitioned into ``limit - 2`` buckets; each bucket selects the sample with
+    the largest eviction/CPU-offload spike (falling back to the bucket midpoint)
+    and rolls up the bucket's ``evictions_delta`` and ``cpu_offload_delta`` so
+    no thrash spike disappears when downsampling a 2,000-sample ring buffer to
+    ``<100 KB``.
+    """
+    if not samples:
+        return [], False
+    cap = max(1, int(limit))
+    n = len(samples)
+    if n <= cap:
+        return list(samples), False
+    if cap == 1:
+        return [dict(samples[-1])], True
+    if cap == 2:
+        return [dict(samples[0]), dict(samples[-1])], True
+
+    out: list[dict[str, Any]] = [dict(samples[0])]
+    interior = samples[1:-1]
+    buckets = cap - 2
+    m = len(interior)
+    for bi in range(buckets):
+        lo = (bi * m) // buckets
+        hi = ((bi + 1) * m) // buckets
+        if hi <= lo:
+            hi = min(m, lo + 1)
+        chunk = interior[lo:hi]
+        if not chunk:
+            continue
+        mid_idx = len(chunk) // 2
+        best_idx = mid_idx
+        best_score = (-1, -1, 0)
+        ev_sum = 0
+        off_sum = 0
+        for idx, row in enumerate(chunk):
+            ev = max(0, _opt_int(row.get("evictions_delta")) or 0)
+            off = max(0, _opt_int(row.get("cpu_offload_delta")) or 0)
+            q_pre = max(0, _opt_int(row.get("queued_or_preempted")) or 0)
+            ev_sum += ev
+            off_sum += off
+            spike = ev + off
+            score = (spike, q_pre, -abs(idx - mid_idx))
+            if spike > 0 and score > best_score:
+                best_score = score
+                best_idx = idx
+        rep = dict(chunk[best_idx])
+        rep["evictions_delta"] = ev_sum
+        rep["cpu_offload_delta"] = off_sum
+        out.append(rep)
+    out.append(dict(samples[-1]))
+    return out, True
+
+
 def build_scaling_report(
     *,
     window: str = "7d",
@@ -1437,6 +1533,7 @@ def build_scaling_report(
     timeout_s: float = DEFAULT_POLL_TIMEOUT_S,
     http_get: Callable[[str, float], tuple[int, str]] | None = None,
     max_samples: int = DEFAULT_MAX_SAMPLES,
+    timeline_limit: int | None = DEFAULT_TIMELINE_LIMIT,
     force_poll: bool = False,
     now: datetime.datetime | None = None,
 ) -> dict[str, Any]:
@@ -1471,7 +1568,10 @@ def build_scaling_report(
                 _POLL_CACHE["ts"] = time.monotonic()
                 _POLL_CACHE["sample"] = dict(latest)
 
-    timeline = load_samples(path=telemetry_path, window=win, now=now_dt, max_samples=max_samples)
+    raw_timeline = load_samples(path=telemetry_path, window=win, now=now_dt, max_samples=max_samples)
+    eff_limit = clamp_timeline_limit(timeline_limit, default=DEFAULT_TIMELINE_LIMIT)
+    summary = summarize_timeline(raw_timeline)
+    timeline, downsampled = downsample_timeline(raw_timeline, eff_limit)
     buckets = compute_concurrency_buckets(runs_dirs, window=win, now=now_dt)
 
     return {
@@ -1484,6 +1584,10 @@ def build_scaling_report(
         "latest": latest,
         "timeline": timeline,
         "timeline_count": len(timeline),
+        "timeline_total": len(raw_timeline),
+        "timeline_limit": eff_limit,
+        "timeline_downsampled": downsampled,
+        "summary": summary,
         "ring_buffer_max": int(max_samples),
         "concurrency_buckets": buckets,
     }
@@ -1557,6 +1661,10 @@ def build_demo_scaling_report(window: str = "7d", now: datetime.datetime | None 
         "latest": timeline[-1],
         "timeline": timeline,
         "timeline_count": len(timeline),
+        "timeline_total": len(timeline),
+        "timeline_limit": DEFAULT_TIMELINE_LIMIT,
+        "timeline_downsampled": False,
+        "summary": summarize_timeline(timeline),
         "ring_buffer_max": DEFAULT_MAX_SAMPLES,
         "concurrency_buckets": {
             "basalt_slots": basalt_buckets,

@@ -79,6 +79,7 @@ import lan_hub as _lan_hub  # noqa: E402
 import quota_calibration as _quota_cal  # noqa: E402
 import pulse as _pulse  # noqa: E402
 import scaling_telemetry as _scaling_telemetry  # noqa: E402
+import swr_cache as _swr_cache  # noqa: E402
 import guide_content as _guide_content  # noqa: E402
 import visual_inbox as _visual_inbox  # noqa: E402
 import task_ledger as _task_ledger  # noqa: E402
@@ -767,7 +768,53 @@ def _wake_failover_lead_alpha(proj, evt, *, wake_if_offline=False):
         return False, "boot_failed"
 
 
-def _enrich_projects_with_quotas(st_proj, sessions=None, *, auto_eval=False, spend_guard=None):
+_PROJECTS_QUOTA_ENRICH_FRESH_TTL_S = 5.0
+_PROJECTS_QUOTA_ENRICH_STALE_TTL_S = 30.0
+_PROJECTS_QUOTA_ENRICH_SWR = _swr_cache.SingleflightSWRCache(
+    fresh_ttl_s=_PROJECTS_QUOTA_ENRICH_FRESH_TTL_S,
+    stale_ttl_s=_PROJECTS_QUOTA_ENRICH_STALE_TTL_S,
+    max_entries=32,
+    name="projects-quotas",
+)
+
+
+def _projects_quota_cache_key(st_proj, sessions, *, auto_eval):
+    projs = st_proj.get("projects") if isinstance(st_proj, dict) else ()
+    proj_sig = tuple(
+        (
+            str(p.get("id") or ""),
+            str(p.get("updated_at") or ""),
+            str(p.get("model_stack_id") or ""),
+            str(p.get("active_pack_id") or ""),
+            len(p.get("packs") or ()),
+        )
+        for p in (projs or ())
+        if isinstance(p, dict)
+    )
+    if sessions is not None:
+        sess_sig = (
+            "explicit",
+            len(sessions),
+            tuple(
+                (str(s.get("id") or ""), str(s.get("status") or ""), str(s.get("updated_at") or ""))
+                for s in sessions[:64]
+                if isinstance(s, dict)
+            ),
+        )
+    else:
+        with _SESSIONS_CACHE_LOCK:
+            sess_sig = ("cache", _SESSIONS_CACHE_GENERATION, _SESSIONS_CACHE["ts"])
+    return (
+        proj_sig,
+        sess_sig,
+        bool(auto_eval),
+        bool(DEMO_MODE),
+        str(WOLFEDEN_CONFIG_PATH),
+        id(_build_pack_quota_context),
+    )
+
+
+def _enrich_projects_with_quotas_uncached(st_proj, sessions=None, *, auto_eval=False, spend_guard=None):
     """Enrich projects with live wp-15p quotas, failover status, and opt-in auto-failover."""
     pack_quotas, sg, profiles_by_id = _build_pack_quota_context(spend_guard=spend_guard)
     cur_state = st_proj
@@ -813,6 +860,36 @@ def _enrich_projects_with_quotas(st_proj, sessions=None, *, auto_eval=False, spe
             except Exception:
                 proj["ready_queue_watcher"] = None
     return enriched
+
+
+def _enrich_projects_with_quotas(st_proj, sessions=None, *, auto_eval=False, spend_guard=None):
+    """Enrich projects with live quotas using a 5s singleflight SWR cache (wp-fat.6).
+
+    Bypasses cache when an explicit ``spend_guard`` is supplied or when
+    ``auto_eval=True`` and at least one project opts into ``auto_failover``.
+    """
+    if spend_guard is not None:
+        return _enrich_projects_with_quotas_uncached(
+            st_proj, sessions=sessions, auto_eval=auto_eval, spend_guard=spend_guard
+        )
+    if auto_eval and not DEMO_MODE and isinstance(st_proj, dict):
+        has_auto_failover = any(
+            isinstance(p, dict)
+            and isinstance(p.get("pack_policy"), dict)
+            and bool(p["pack_policy"].get("auto_failover"))
+            for p in (st_proj.get("projects") or ())
+        )
+        if has_auto_failover:
+            return _enrich_projects_with_quotas_uncached(
+                st_proj, sessions=sessions, auto_eval=True, spend_guard=None
+            )
+    cache_key = _projects_quota_cache_key(st_proj, sessions, auto_eval=auto_eval)
+    return _PROJECTS_QUOTA_ENRICH_SWR.get_or_compute(
+        cache_key,
+        lambda: _enrich_projects_with_quotas_uncached(
+            st_proj, sessions=sessions, auto_eval=auto_eval, spend_guard=None
+        ),
+    )
 
 
 def _build_den_lead_seat_preamble(den_lead, alpha_obj):
@@ -3248,6 +3325,10 @@ def _invalidate_fleet_caches():
         _FLEET_SESSIONS_CACHE["ts"] = 0.0
         _FLEET_SESSIONS_CACHE["env_key"] = None
         _FLEET_SESSIONS_CACHE["data"] = None
+    with _FLEET_PLANNER_LOCK:
+        svc = _FLEET_PLANNER_SERVICE
+    if svc is not None and hasattr(svc, "invalidate_snapshot_cache"):
+        svc.invalidate_snapshot_cache()
 
 
 def _invalidate_beads_cache(project_cwd=None):
@@ -10104,6 +10185,7 @@ def _add_overage_entry(payload):
         entries.append(entry)
         entries.sort(key=lambda e: (str(e.get("date") or ""), str(e.get("created_at") or "")), reverse=True)
         _write_overage_entries_unlocked(entries)
+    _invalidate_usage_caches()
     return entry
 
 
@@ -10115,7 +10197,227 @@ def _delete_overage_entry(entry_id):
         if len(remaining) == len(entries):
             raise LookupError("overage entry not found")
         _write_overage_entries_unlocked(remaining)
+    _invalidate_usage_caches()
     return True
+
+
+_USAGE_SWR_FRESH_TTL_S = 30.0
+_USAGE_SWR_STALE_TTL_S = 300.0
+_USAGE_REPORT_SWR = _swr_cache.SingleflightSWRCache(
+    fresh_ttl_s=_USAGE_SWR_FRESH_TTL_S,
+    stale_ttl_s=_USAGE_SWR_STALE_TTL_S,
+    max_entries=32,
+    name="usage-report",
+)
+_PACK_USAGE_SWR = _swr_cache.SingleflightSWRCache(
+    fresh_ttl_s=_USAGE_SWR_FRESH_TTL_S,
+    stale_ttl_s=_USAGE_SWR_STALE_TTL_S,
+    max_entries=64,
+    name="usage-packs",
+)
+_SCALING_REPORT_SWR = _swr_cache.SingleflightSWRCache(
+    fresh_ttl_s=_USAGE_SWR_FRESH_TTL_S,
+    stale_ttl_s=_USAGE_SWR_STALE_TTL_S,
+    max_entries=32,
+    name="usage-scaling",
+)
+
+
+def _usage_cache_env_key():
+    return (
+        str(PROJECTS_DIR),
+        str(RUNS_DIR),
+        tuple(str(p) for p in (EXTRA_RUNS_DIRS or ())),
+        str(WOLFEDEN_OVERAGE_PATH),
+        str(WOLFEDEN_CONFIG_PATH),
+        bool(DEMO_MODE),
+        id(_list_sessions),
+        id(_projects.load_projects_state),
+    )
+
+
+def _normalize_usage_window(window="7d", days=""):
+    w = str(window or "").strip().lower()
+    if w in ("24h", "7d", "30d", "all"):
+        return w
+    d_raw = str(days or "").strip()
+    if d_raw:
+        try:
+            d_int = int(d_raw)
+        except ValueError:
+            d_int = 0
+        if d_int == 1:
+            return "24h"
+        if d_int == 7:
+            return "7d"
+        if d_int == 30:
+            return "30d"
+    return "7d"
+
+
+def _invalidate_usage_caches():
+    """Drop all /api/usage*, /api/usage/scaling, and project-quota SWR caches."""
+    _USAGE_REPORT_SWR.invalidate()
+    _PACK_USAGE_SWR.invalidate()
+    _SCALING_REPORT_SWR.invalidate()
+    _PROJECTS_QUOTA_ENRICH_SWR.invalidate()
+
+
+def _get_pack_usage_analytics_cached(window="7d", project_id=None, *, provider_quotas=None, force=False):
+    """Singleflight SWR wrapper around ``_compute_pack_usage_analytics`` (30s fresh / 300s stale).
+
+    Shared by both ``GET /api/usage`` (for ``pack_analytics_summary``) and
+    ``GET /api/usage/packs`` so parallel Usage-tab loads compute pack analytics
+    once instead of twice.
+    """
+    norm_win = _normalize_usage_window(window)
+    pid = str(project_id or "").strip()
+    cache_key = (norm_win, pid, _usage_cache_env_key(), id(_compute_pack_usage_analytics))
+    return _PACK_USAGE_SWR.get_or_compute(
+        cache_key,
+        lambda: _compute_pack_usage_analytics(
+            window=norm_win,
+            project_id=pid or None,
+            provider_quotas=provider_quotas,
+        ),
+        force=bool(force),
+    )
+
+
+def _build_usage_api_payload(window="7d", *, project_id="", force=False):
+    norm_win = _normalize_usage_window(window)
+    report = _compute_usage_report(norm_win)
+    # Attach a concise spend-guard summary and multi-device quota calibration
+    # diagnostics. Never call _compute_spend_guard inside _compute_usage_report
+    # itself: the guard computes usage reports, so nesting them would recurse.
+    try:
+        if isinstance(report, dict):
+            sg_full = _compute_spend_guard_stale()
+            report["spend_guard"] = _summarize_spend_guard_for_usage(sg_full)
+            cu_map = sg_full.get("cloud_usage") if isinstance(sg_full, dict) else {}
+            if isinstance(cu_map, dict):
+                report["cloud_usage"] = cu_map
+                od_sum = _quota_cal.summarize_other_device_usage(cu_map)
+                report["other_device_share_pct"] = od_sum["other_device_share_pct"]
+                report["other_device_note"] = od_sum["other_device_note"]
+                report["other_device_platform"] = od_sum["other_device_platform"]
+                report["other_device_by_platform"] = od_sum["other_device_by_platform"]
+                pqs = report.get("provider_quotas")
+                if isinstance(pqs, dict):
+                    enriched_pqs = {}
+                    for pk, pv in pqs.items():
+                        if isinstance(pv, dict):
+                            pv_copy = dict(pv)
+                            c_row = cu_map.get(pk) if isinstance(cu_map.get(pk), dict) else {}
+                            if c_row:
+                                pv_copy["other_device_share_pct"] = c_row.get("other_device_share_pct", 0.0)
+                                pv_copy["other_device_pct_points"] = c_row.get("other_device_pct_points", 0.0)
+                                pv_copy["other_device_note"] = c_row.get("other_device_note", "")
+                                pv_copy["burn_rate_pct_per_day"] = c_row.get("burn_rate_pct_per_day")
+                                pv_copy["burn_rate_source"] = c_row.get("burn_rate_source")
+                            enriched_pqs[pk] = pv_copy
+                        else:
+                            enriched_pqs[pk] = pv
+                    report["provider_quotas"] = enriched_pqs
+    except Exception:
+        pass
+    # Attach a concise per-Pack analytics summary via the shared singleflight
+    # SWR cache so parallel /api/usage + /api/usage/packs requests compute once.
+    try:
+        if isinstance(report, dict):
+            pack_data = _get_pack_usage_analytics_cached(
+                window=norm_win,
+                project_id=project_id or None,
+                provider_quotas=report.get("provider_quotas"),
+                force=force,
+            )
+            report["pack_analytics_summary"] = _summarize_pack_analytics_for_usage(pack_data)
+    except Exception:
+        pass
+    return report
+
+
+def _get_usage_report_cached(window="7d", *, days="", scope="", project_id="", force=False):
+    """Singleflight SWR wrapper for ``GET /api/usage`` (30s fresh / 300s stale)."""
+    norm_win = _normalize_usage_window(window, days=days)
+    cache_key = (
+        norm_win,
+        str(days or "").strip(),
+        str(scope or "").strip().lower(),
+        str(project_id or "").strip(),
+        _usage_cache_env_key(),
+        id(_compute_usage_report),
+        id(_compute_pack_usage_analytics),
+    )
+    return _USAGE_REPORT_SWR.get_or_compute(
+        cache_key,
+        lambda: _build_usage_api_payload(window=norm_win, project_id=project_id, force=force),
+        force=bool(force),
+    )
+
+
+def _get_scaling_report_cached(window="7d", *, limit=None, force=False):
+    """Singleflight SWR wrapper for ``GET /api/usage/scaling`` (30s fresh / 300s stale)."""
+    norm_win = _scaling_telemetry.normalize_window(window)
+    eff_limit = _scaling_telemetry.clamp_timeline_limit(limit)
+    cache_key = (
+        norm_win,
+        eff_limit,
+        _usage_cache_env_key(),
+        str(_scaling_telemetry.default_telemetry_path()),
+        id(_scaling_telemetry.build_scaling_report),
+    )
+
+    def _compute():
+        sessions = _list_sessions_for_janitor(max_age_s=15.0)
+        return _scaling_telemetry.build_scaling_report(
+            window=norm_win,
+            runs_dirs=_all_runs_dirs(),
+            sessions=sessions,
+            timeline_limit=eff_limit,
+            force_poll=bool(force),
+        )
+
+    return _SCALING_REPORT_SWR.get_or_compute(cache_key, _compute, force=bool(force))
+
+
+def _is_boot_prewarm_disabled():
+    if DEMO_MODE:
+        return True
+    raw = str(os.environ.get("WOLFEDEN_DISABLE_BOOT_PREWARM", "") or "").strip().lower()
+    if raw in ("1", "true", "yes", "on"):
+        return True
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return True
+    return False
+
+
+def _start_boot_prewarm_thread():
+    """Non-blocking background warm-up for heavy Usage/Fleet SWR caches on server boot."""
+    if _is_boot_prewarm_disabled():
+        return None
+
+    def _prewarm_worker():
+        if _SHUTDOWN_EVENT.wait(0.5):
+            return
+        steps = (
+            lambda: _list_sessions_readonly(),
+            lambda: _get_fleet_planner().get_snapshot(demo_mode=False),
+            lambda: _get_pack_usage_analytics_cached(window="7d"),
+            lambda: _get_usage_report_cached(window="7d"),
+            lambda: _get_scaling_report_cached(window="7d"),
+        )
+        for fn in steps:
+            if _SHUTDOWN_EVENT.is_set():
+                return
+            try:
+                fn()
+            except Exception:
+                pass
+
+    t = threading.Thread(target=_prewarm_worker, name="wolfeden-boot-prewarm", daemon=True)
+    t.start()
+    return t
 
 
 def _observed_hours_for(first_ts_epoch, now_epoch, win_hours):
@@ -21690,58 +21992,33 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._send(200, body_bytes, cache_control="no-cache", extra_headers={"ETag": etag})
             return
         if path == "/api/usage" and len(parts) == 2:
-            window = query.get("window", ["7d"])[0]
-            report = _compute_usage_report(window)
-            # Attach a concise spend-guard summary and multi-device quota calibration
-            # diagnostics. Never call _compute_spend_guard inside _compute_usage_report
-            # itself: the guard computes usage reports, so nesting them would recurse.
-            try:
-                if isinstance(report, dict):
-                    sg_full = _compute_spend_guard_stale()
-                    report["spend_guard"] = _summarize_spend_guard_for_usage(sg_full)
-                    cu_map = sg_full.get("cloud_usage") if isinstance(sg_full, dict) else {}
-                    if isinstance(cu_map, dict):
-                        report["cloud_usage"] = cu_map
-                        od_sum = _quota_cal.summarize_other_device_usage(cu_map)
-                        report["other_device_share_pct"] = od_sum["other_device_share_pct"]
-                        report["other_device_note"] = od_sum["other_device_note"]
-                        report["other_device_platform"] = od_sum["other_device_platform"]
-                        report["other_device_by_platform"] = od_sum["other_device_by_platform"]
-                        pqs = report.get("provider_quotas")
-                        if isinstance(pqs, dict):
-                            enriched_pqs = {}
-                            for pk, pv in pqs.items():
-                                if isinstance(pv, dict):
-                                    pv_copy = dict(pv)
-                                    c_row = cu_map.get(pk) if isinstance(cu_map.get(pk), dict) else {}
-                                    if c_row:
-                                        pv_copy["other_device_share_pct"] = c_row.get("other_device_share_pct", 0.0)
-                                        pv_copy["other_device_pct_points"] = c_row.get("other_device_pct_points", 0.0)
-                                        pv_copy["other_device_note"] = c_row.get("other_device_note", "")
-                                        pv_copy["burn_rate_pct_per_day"] = c_row.get("burn_rate_pct_per_day")
-                                        pv_copy["burn_rate_source"] = c_row.get("burn_rate_source")
-                                    enriched_pqs[pk] = pv_copy
-                                else:
-                                    enriched_pqs[pk] = pv
-                            report["provider_quotas"] = enriched_pqs
-            except Exception:
-                pass
-            # Attach a concise per-Pack analytics summary (wp-5vu). Failures here
-            # must never break the usage report.
-            try:
-                if isinstance(report, dict):
-                    report["pack_analytics_summary"] = _summarize_pack_analytics_for_usage(
-                        _compute_pack_usage_analytics(window=window, provider_quotas=report.get("provider_quotas"))
-                    )
-            except Exception:
-                pass
+            raw_window = str(query.get("window", [""])[0] or "").strip()
+            raw_days = str(query.get("days", [""])[0] or "").strip()
+            raw_scope = str(query.get("scope", [""])[0] or "").strip()
+            raw_pid = str(query.get("project_id", [""])[0] or "").strip()
+            wants_force = str(query.get("force", ["0"])[0] or "").strip().lower() in ("1", "true", "yes", "on")
+            report = _get_usage_report_cached(
+                window=raw_window or ("7d" if not raw_days else ""),
+                days=raw_days,
+                scope=raw_scope,
+                project_id=raw_pid,
+                force=wants_force,
+            )
             self._json(200, report)
             return
         if path == "/api/usage/packs" and len(parts) == 3:
             q_window = str(query.get("window", ["7d"])[0] or "7d").strip()
             q_pid = str(query.get("project_id", [""])[0] or "").strip()
+            wants_force = str(query.get("force", ["0"])[0] or "").strip().lower() in ("1", "true", "yes", "on")
             try:
-                self._json(200, _compute_pack_usage_analytics(window=q_window, project_id=q_pid or None))
+                self._json(
+                    200,
+                    _get_pack_usage_analytics_cached(
+                        window=q_window,
+                        project_id=q_pid or None,
+                        force=wants_force,
+                    ),
+                )
             except Exception as exc:
                 self.log_message("GET /api/usage/packs failed: %r", exc)
                 try:
@@ -21751,14 +22028,13 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/usage/scaling" and len(parts) == 3:
             q_window = str(query.get("window", ["7d"])[0] or "7d").strip()
+            q_limit_raw = str(query.get("limit", [""])[0] or "").strip()
             wants_force = str(query.get("force", ["0"])[0] or "").strip().lower() in ("1", "true", "yes", "on")
             try:
-                sessions = _list_sessions_for_janitor(max_age_s=15.0)
-                payload = _scaling_telemetry.build_scaling_report(
+                payload = _get_scaling_report_cached(
                     window=q_window,
-                    runs_dirs=_all_runs_dirs(),
-                    sessions=sessions,
-                    force_poll=wants_force,
+                    limit=q_limit_raw or None,
+                    force=wants_force,
                 )
                 self._json(200, payload)
             except Exception as exc:
@@ -21942,7 +22218,15 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if path == "/api/fleet/snapshot" and len(parts) == 3:
             # Pure read-only: works in demo mode, no disk writes.
             project_id = query.get("project_id", [""])[0].strip() or None
-            self._json(200, _get_fleet_planner().get_snapshot(project_id=project_id, demo_mode=DEMO_MODE))
+            wants_force = str(query.get("force", ["0"])[0] or "").strip().lower() in ("1", "true", "yes", "on")
+            self._json(
+                200,
+                _get_fleet_planner().get_snapshot(
+                    project_id=project_id,
+                    demo_mode=DEMO_MODE,
+                    force=wants_force,
+                ),
+            )
             return
         if path == "/api/fleet/pace" and len(parts) == 3:
             # Pure read-only: works in demo mode, no disk writes.
@@ -29987,6 +30271,7 @@ def main(argv=None):
             _get_scaling_poller().start()
         if not _ready_queue_watcher.is_watcher_disabled_by_env():
             _get_ready_queue_watcher().start()
+        _start_boot_prewarm_thread()
     global _NGROK_PORT
     _NGROK_PORT = args.port
     init_cfg = _read_wolfeden_config()

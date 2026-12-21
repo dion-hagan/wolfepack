@@ -610,8 +610,8 @@
     axisMode: "basalt_slots",
     data: null,
     inFlight: false,
-    pendingWindow: null,
-    pendingForce: false,
+    reqSeq: 0,
+    abortController: null,
     timelineMeta: null,
     concurrencyMeta: null,
   };
@@ -861,7 +861,11 @@
       + '<div class="scaling-tooltip" role="tooltip"></div>'
       + "</div>"
       + '<div class="scaling-panel-foot">'
-      + "<span>" + esc(String(timeline.length)) + " sample" + (timeline.length === 1 ? "" : "s") + " in ring buffer (cap " + esc(String(data.ring_buffer_max || 2000)) + ")</span>"
+      + "<span>"
+      + (data.timeline_downsampled && Number(data.timeline_total) > timeline.length
+        ? (esc(String(timeline.length)) + " pts from " + esc(String(data.timeline_total)) + " samples (cap " + esc(String(data.ring_buffer_max || 2000)) + ")")
+        : (esc(String(timeline.length)) + " sample" + (timeline.length === 1 ? "" : "s") + " in ring buffer (cap " + esc(String(data.ring_buffer_max || 2000)) + ")"))
+      + "</span>"
       + "<span>Updated: " + esc(formatLocalTimestamp(data.generated_at)) + "</span>"
       + "</div>"
       + "</div>"
@@ -950,23 +954,30 @@
     controllerState.container = container;
     ensureStyles();
 
-    if (controllerState.inFlight) {
-      controllerState.pendingWindow = reqWin;
-      controllerState.pendingForce = controllerState.pendingForce || force;
-      return;
+    // Monotonic sequence + AbortController guard (wp-fat.6): rapid 24h/7d/30d
+    // switches abort superseded fetches and never overwrite with stale responses.
+    const seq = ++controllerState.reqSeq;
+    if (controllerState.abortController) {
+      try { controllerState.abortController.abort(); } catch (_) {}
+      controllerState.abortController = null;
     }
+    const ac = (typeof AbortController === "function") ? new AbortController() : null;
+    controllerState.abortController = ac;
     controllerState.inFlight = true;
-    controllerState.pendingWindow = null;
-    controllerState.pendingForce = false;
 
     try {
       let url = "/api/usage/scaling?window=" + encodeURIComponent(reqWin);
       if (force) url += "&force=1";
-      const res = await fetch(url);
+      const fetchInit = ac ? { cache: "no-store", signal: ac.signal } : { cache: "no-store" };
+      const res = await fetch(url, fetchInit);
+      if (seq !== controllerState.reqSeq) return;
       if (!res.ok) throw new Error("HTTP " + res.status);
       const data = await res.json();
+      if (seq !== controllerState.reqSeq) return;
       controllerState.data = data;
     } catch (err) {
+      if (seq !== controllerState.reqSeq) return;
+      if (err && err.name === "AbortError") return;
       if (!controllerState.data) {
         controllerState.data = {
           ok: false,
@@ -982,17 +993,13 @@
         };
       }
     } finally {
-      controllerState.inFlight = false;
-    }
-
-    mountCurrent();
-
-    if (controllerState.pendingWindow && (controllerState.pendingWindow !== reqWin || controllerState.pendingForce)) {
-      const nextWin = controllerState.pendingWindow;
-      const nextForce = controllerState.pendingForce;
-      controllerState.pendingWindow = null;
-      controllerState.pendingForce = false;
-      refresh(nextWin, { force: nextForce });
+      if (seq === controllerState.reqSeq) {
+        controllerState.inFlight = false;
+        if (controllerState.abortController === ac) {
+          controllerState.abortController = null;
+        }
+        mountCurrent();
+      }
     }
   }
 

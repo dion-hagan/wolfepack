@@ -43,6 +43,14 @@ import json
 import math
 import os
 import pathlib
+
+try:
+    import swr_cache as _swr_cache
+except ImportError:
+    from packages.wolfeden import swr_cache as _swr_cache  # type: ignore
+
+DEFAULT_SNAPSHOT_FRESH_TTL_S = 15.0
+DEFAULT_SNAPSHOT_STALE_TTL_S = 120.0
 import re
 import threading
 import time
@@ -4109,6 +4117,25 @@ class FleetPlannerService:
         self._lock = threading.RLock()
         # Demo Mode keeps an in-memory policy + audit trail; zero disk writes.
         self._demo_state: dict[str, Any] = {"policy": None, "audit": []}
+        # Singleflight SWR cache for get_snapshot (wp-fat.6: fresh=15s, stale=120s).
+        self._snapshot_swr = _swr_cache.SingleflightSWRCache(
+            fresh_ttl_s=DEFAULT_SNAPSHOT_FRESH_TTL_S,
+            stale_ttl_s=DEFAULT_SNAPSHOT_STALE_TTL_S,
+            max_entries=32,
+            name="fleet-snapshot",
+        )
+
+    def invalidate_snapshot_cache(self) -> None:
+        """Drop cached fleet snapshots and fence any in-flight SWR refresh."""
+        self._snapshot_swr.invalidate()
+
+    def _policy_file_sig(self) -> tuple[str, int, int]:
+        p = self._policy_path()
+        try:
+            st = os.stat(p)
+            return (str(p), int(st.st_mtime_ns), int(st.st_size))
+        except OSError:
+            return (str(p), 0, 0)
 
     def _policy_path(self) -> pathlib.Path:
         return self._policy_path_override or default_fleet_policy_path()
@@ -4173,7 +4200,9 @@ class FleetPlannerService:
 
     def update_policy(self, patch: Any) -> dict[str, Any]:
         with self._lock:
-            return update_fleet_policy(patch, self._policy_path())
+            res = update_fleet_policy(patch, self._policy_path())
+            self.invalidate_snapshot_cache()
+            return res
 
     def get_pace(
         self, *, current_betas_override: int | None = None, demo_mode: bool = False
@@ -4195,7 +4224,7 @@ class FleetPlannerService:
             now_epoch=self._now_epoch(),
         )
 
-    def get_snapshot(self, *, project_id: str | None = None, demo_mode: bool = False) -> dict[str, Any]:
+    def _compute_snapshot(self, *, project_id: str | None = None, demo_mode: bool = False) -> dict[str, Any]:
         state = self._safe_call(self._adapter("load_projects_state"), {})
         state = state if isinstance(state, dict) else {}
         projects = state.get("projects") if isinstance(state.get("projects"), list) else []
@@ -4229,6 +4258,27 @@ class FleetPlannerService:
             policy=self._policy(demo_mode=demo_mode),
             project_id=project_id,
             now_epoch=self._now_epoch(),
+        )
+
+    def get_snapshot(
+        self,
+        *,
+        project_id: str | None = None,
+        demo_mode: bool = False,
+        force: bool = False,
+        use_cache: bool = True,
+    ) -> dict[str, Any]:
+        if not use_cache or self._adapter("now_fn") is not None:
+            return self._compute_snapshot(project_id=project_id, demo_mode=demo_mode)
+        cache_key = (
+            str(project_id or "").strip().lower(),
+            bool(demo_mode),
+            self._policy_file_sig(),
+        )
+        return self._snapshot_swr.get_or_compute(
+            cache_key,
+            lambda: self._compute_snapshot(project_id=project_id, demo_mode=demo_mode),
+            force=bool(force),
         )
 
     def simulate(self, scenario: dict[str, Any] | None = None, *, demo_mode: bool = False) -> dict[str, Any]:
@@ -4276,7 +4326,7 @@ class FleetPlannerService:
     ) -> dict[str, Any]:
         """Tier-3 human-confirmed fleet apply (delegates to :func:`apply_fleet_policy`)."""
         with self._lock:
-            return apply_fleet_policy(
+            res = apply_fleet_policy(
                 request,
                 policy_path=self._policy_path(),
                 audit_path=self._audit_path(),
@@ -4285,6 +4335,9 @@ class FleetPlannerService:
                 demo_mode=demo_mode,
                 demo_state=self._demo_state if demo_mode else None,
             )
+            if isinstance(res, dict) and res.get("applied"):
+                self.invalidate_snapshot_cache()
+            return res
 
     def get_audit(self, *, limit: int = 20, demo_mode: bool = False) -> dict[str, Any]:
         """Read-only fleet apply audit trail (Demo Mode reads the in-memory log)."""

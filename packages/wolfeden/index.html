@@ -2555,6 +2555,60 @@ body.light .inbox-viewer-btn.is-primary:hover:not(:disabled) {
   animation: wd-pulse 1.3s ease-in-out infinite;
 }
 .thread-loading-skeleton .skel-line.short { width: 62%; }
+.usage-loading-skeleton {
+  display: none;
+  flex-direction: column;
+  gap: 14px;
+  margin-bottom: 16px;
+}
+.usage-loading-skeleton.visible { display: flex; }
+.usage-skel-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--muted);
+}
+.usage-skel-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+@media (max-width: 960px) { .usage-skel-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.usage-skel-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+.usage-skel-bar {
+  height: 11px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+  animation: wd-pulse 1.3s ease-in-out infinite;
+}
+.usage-skel-bar.lg { height: 22px; width: 58%; }
+.usage-skel-bar.sm { height: 9px; width: 74%; animation-delay: 0.16s; }
+.usage-skel-bar.short { width: 42%; }
+@media (prefers-reduced-motion: reduce) {
+  .usage-skel-bar { animation: none; }
+}
+.usage-inner.is-cold-loading > .overage-hero,
+.usage-inner.is-cold-loading > .provider-quota-card,
+.usage-inner.is-cold-loading > .kpi-grid,
+.usage-inner.is-cold-loading > .savings-card,
+.usage-inner.is-cold-loading > #dailyTrendCard {
+  opacity: 0.42;
+  transition: opacity 0.16s ease;
+}
 .session-item.is-loading .session-load-spin { margin-left: 2px; }
 .thread-load-error {
   display: flex;
@@ -18930,6 +18984,35 @@ body.light .pulse-popover {
           </div>
         </div>
 
+        <div class="usage-loading-skeleton" id="usageLoadingSkeleton" aria-busy="true" aria-live="polite">
+          <div class="usage-skel-banner">
+            <span id="usageLoadingSkeletonLabel">Scanning usage metrics &amp; live provider quotas&hellip;</span>
+            <span class="mono" style="font-size:11px;color:var(--muted)">SWR cache warming</span>
+          </div>
+          <div class="usage-skel-grid" aria-hidden="true">
+            <div class="usage-skel-card">
+              <div class="usage-skel-bar short"></div>
+              <div class="usage-skel-bar lg"></div>
+              <div class="usage-skel-bar sm"></div>
+            </div>
+            <div class="usage-skel-card">
+              <div class="usage-skel-bar short"></div>
+              <div class="usage-skel-bar lg"></div>
+              <div class="usage-skel-bar sm"></div>
+            </div>
+            <div class="usage-skel-card">
+              <div class="usage-skel-bar short"></div>
+              <div class="usage-skel-bar lg"></div>
+              <div class="usage-skel-bar sm"></div>
+            </div>
+            <div class="usage-skel-card">
+              <div class="usage-skel-bar short"></div>
+              <div class="usage-skel-bar lg"></div>
+              <div class="usage-skel-bar sm"></div>
+            </div>
+          </div>
+        </div>
+
         <div class="overage-hero winning" id="overageHeroCard">
           <div class="overage-hero-top">
             <div>
@@ -21407,6 +21490,7 @@ body.light .pulse-popover {
     inboxSearch: "",
     inboxProjectId: "",
     usageWindow: "7d",
+    usageHasLoaded: false,
     packAnalytics: null,
     packAnalyticsExpanded: {},
     packAnalyticsSortKey: "total_cost_usd",
@@ -21978,6 +22062,8 @@ body.light .pulse-popover {
   }
 
   const usageLoader = uxCreateMonotonicLoader("usage");
+  const packAnalyticsLoader = uxCreateMonotonicLoader("packAnalytics");
+  const usageFleetLoader = uxCreateMonotonicLoader("usageFleet");
   const beadsLoader = uxCreateMonotonicLoader("beads");
   const beadShowLoader = uxCreateMonotonicLoader("beadShow");
   const projectsLoader = uxCreateMonotonicLoader("projects");
@@ -40803,39 +40889,39 @@ body.light .pulse-popover {
 
   async function fetchPackAnalytics() {
     if (!el.packAnalyticsCards) return;
-    if (state.packAnalyticsInFlight) {
-      state.packAnalyticsPending = true;
-      return;
-    }
-    state.packAnalyticsInFlight = true;
-    state.packAnalyticsPending = false;
+    const ticket = packAnalyticsLoader.next();
     const reqWin = state.usageWindow;
     const reqProj = state.packAnalyticsProject;
+    state.packAnalyticsInFlight = true;
     try {
       let url = "/api/usage/packs?window=" + encodeURIComponent(reqWin);
       if (reqProj) {
         url += "&project_id=" + encodeURIComponent(reqProj);
       }
-      const res = await fetch(url);
-      if (!res.ok) throw new Error("pack analytics HTTP " + res.status);
-      const data = await res.json();
+      const res = await uxApiFetchJson(url, {
+        cache: "no-store",
+        signal: ticket.signal,
+      });
+      if (!ticket.isCurrent()) return;
+      if (!res.ok) {
+        if (res.aborted) return;
+        throw new Error(res.error || ("pack analytics HTTP " + (res.status || 0)));
+      }
       if (reqWin === state.usageWindow && reqProj === state.packAnalyticsProject) {
-        state.packAnalytics = data;
-      } else {
-        state.packAnalyticsPending = true;
+        state.packAnalytics = res.data || null;
       }
     } catch (_) {
+      if (!ticket.isCurrent()) return;
       const stale = state.packAnalytics;
       if (!stale || stale.window !== state.usageWindow || String(stale.project_id || "") !== state.packAnalyticsProject) {
         state.packAnalytics = null;
       }
     } finally {
-      state.packAnalyticsInFlight = false;
-    }
-    renderPackAnalytics();
-    if (state.packAnalyticsPending) {
-      state.packAnalyticsPending = false;
-      fetchPackAnalytics();
+      ticket.finish();
+      if (ticket.isCurrent()) {
+        state.packAnalyticsInFlight = false;
+        renderPackAnalytics();
+      }
     }
   }
 
@@ -40857,8 +40943,25 @@ body.light .pulse-popover {
     renderUsageModelRowsHtml: renderUsageModelRowsHtml,
   };
 
+  function setUsageColdSkeleton(visible, windowName) {
+    const skel = document.getElementById("usageLoadingSkeleton");
+    const usageInner = el.usageView ? el.usageView.querySelector(".usage-inner") : null;
+    if (skel) {
+      skel.classList.toggle("visible", Boolean(visible));
+      const lbl = document.getElementById("usageLoadingSkeletonLabel");
+      if (lbl && visible) {
+        lbl.textContent = "Scanning " + String(windowName || state.usageWindow || "7d")
+          + " usage metrics & live provider quotas\u2026";
+      }
+    }
+    if (usageInner) {
+      usageInner.classList.toggle("is-cold-loading", Boolean(visible));
+    }
+  }
+
   window._wolfedenUsageHelpers = {
     renderUsageModelRowsHtml: renderUsageModelRowsHtml,
+    setUsageColdSkeleton: setUsageColdSkeleton,
   };
 
   async function fetchUsage() {
@@ -40867,6 +40970,9 @@ body.light .pulse-popover {
     const usageHead = el.usageView ? el.usageView.querySelector(".usage-head") : null;
     const usageInner = el.usageView ? el.usageView.querySelector(".usage-inner") : null;
     uxSetHeaderLoading(usageHead, true);
+    if (!state.usageHasLoaded) {
+      setUsageColdSkeleton(true, usageWindowAtStart);
+    }
     try {
       fetchPackAnalytics();
       if (window._fetchUsageFleetPanel) window._fetchUsageFleetPanel();
@@ -40878,6 +40984,7 @@ body.light .pulse-popover {
       if (!ticket.isCurrent()) return;
       if (!res.ok) {
         if (!res.aborted) {
+          setUsageColdSkeleton(false, usageWindowAtStart);
           uxRenderStatusBanner(usageInner, {
             id: "usage-load",
             visible: true,
@@ -40889,6 +40996,8 @@ body.light .pulse-popover {
         }
         return;
       }
+      state.usageHasLoaded = true;
+      setUsageColdSkeleton(false, usageWindowAtStart);
       uxRenderStatusBanner(usageInner, { id: "usage-load", visible: false });
       const data = res.data || {};
       // Live provider quotas (wp-15p): prefer this payload, fall back to the
@@ -41078,7 +41187,10 @@ body.light .pulse-popover {
       }
     } finally {
       ticket.finish();
-      if (ticket.isCurrent()) uxSetHeaderLoading(usageHead, false);
+      if (ticket.isCurrent()) {
+        uxSetHeaderLoading(usageHead, false);
+        setUsageColdSkeleton(false, usageWindowAtStart);
+      }
     }
   }
 
@@ -59036,46 +59148,52 @@ body.light .pulse-popover {
   }
 
   async function fetchUsageFleetPanel() {
+    const ticket = usageFleetLoader.next();
     const pid = state.packAnalyticsProject ? String(state.packAnalyticsProject) : "";
     const snapUrl = "/api/fleet/snapshot" + (pid ? "?project_id=" + encodeURIComponent(pid) : "");
-    // wp-atk: same bounded fetch as the strip; the pill and panel surface the
-    // failure class (stale server / timeout) instead of a bare "unavailable".
+    // wp-atk / wp-fat.6: bounded fetch with AbortController + monotonic guard so
+    // rapid window/project switches never overwrite with stale responses.
     const fleetOpts = { timeoutMs: FLEET_FETCH_TIMEOUT_MS };
-    const [snapRes, paceRes] = await Promise.all([
-      fleetFetchJson(window.fetch, snapUrl, { cache: "no-store" }, fleetOpts),
-      fleetFetchJson(window.fetch, "/api/fleet/pace", { cache: "no-store" }, fleetOpts),
-    ]);
-    const snapErr = fleetTransportError(snapRes);
-    let snap = null;
-    if (!snapErr && snapRes !== null && snapRes !== undefined) snap = snapRes;
-    const paceErr = fleetTransportError(paceRes);
-    let pace = null;
-    if (!paceErr && paceRes !== null && paceRes !== undefined) pace = paceRes;
-    if (snap) {
-      fleetSnapshotCache = snap;
-      fleetSnapshotCacheProjectId = pid;
-    }
-    if (pace) fleetPaceCache = pace;
+    try {
+      const [snapRes, paceRes] = await Promise.all([
+        fleetFetchJson(window.fetch, snapUrl, { cache: "no-store", signal: ticket.signal }, fleetOpts),
+        fleetFetchJson(window.fetch, "/api/fleet/pace", { cache: "no-store", signal: ticket.signal }, fleetOpts),
+      ]);
+      if (!ticket.isCurrent()) return null;
+      const snapErr = fleetTransportError(snapRes);
+      let snap = null;
+      if (!snapErr && snapRes !== null && snapRes !== undefined) snap = snapRes;
+      const paceErr = fleetTransportError(paceRes);
+      let pace = null;
+      if (!paceErr && paceRes !== null && paceRes !== undefined) pace = paceRes;
+      if (snap) {
+        fleetSnapshotCache = snap;
+        fleetSnapshotCacheProjectId = pid;
+      }
+      if (pace) fleetPaceCache = pace;
 
-    const pill = document.getElementById("usageFleetStatusPill");
-    if (pill) {
-      const workers = (snap && snap.workers) ? snap.workers : {};
-      const quota = (snap && snap.quota) ? snap.quota : {};
-      const meta = fleetPaceMeta(quota.pace_status);
-      const liveBasalt = Math.max(0, Math.round(fleetSafeNum(workers.active_basalt_pups, 0)));
-      const basaltCap = Math.max(0, Math.round(fleetSafeNum(workers.basalt_slot_cap, FLEET_SAFE_BASALT_CAP)));
-      const kv = workers.kv_thrash_risk === true || liveBasalt > FLEET_SAFE_BASALT_CAP || liveBasalt > basaltCap;
-      const errKind = snapErr ? fleetSafeStr(snapErr.errorKind) : "";
-      pill.className = "fleet-status-pill tone-" + (kv ? "red" : (snap ? meta.tone : (errKind === "stale_server" ? "red" : (errKind === "timeout" ? "amber" : "muted"))));
-      pill.textContent = snap
-        ? (liveBasalt + "/" + basaltCap + " · " + (kv ? "KV thrash" : meta.label))
-        : (errKind === "stale_server" ? "restart required"
-          : (errKind === "timeout" ? "timed out" : "unavailable"));
-    }
+      const pill = document.getElementById("usageFleetStatusPill");
+      if (pill) {
+        const workers = (snap && snap.workers) ? snap.workers : {};
+        const quota = (snap && snap.quota) ? snap.quota : {};
+        const meta = fleetPaceMeta(quota.pace_status);
+        const liveBasalt = Math.max(0, Math.round(fleetSafeNum(workers.active_basalt_pups, 0)));
+        const basaltCap = Math.max(0, Math.round(fleetSafeNum(workers.basalt_slot_cap, FLEET_SAFE_BASALT_CAP)));
+        const kv = workers.kv_thrash_risk === true || liveBasalt > FLEET_SAFE_BASALT_CAP || liveBasalt > basaltCap;
+        const errKind = snapErr ? fleetSafeStr(snapErr.errorKind) : "";
+        pill.className = "fleet-status-pill tone-" + (kv ? "red" : (snap ? meta.tone : (errKind === "stale_server" ? "red" : (errKind === "timeout" ? "amber" : "muted"))));
+        pill.textContent = snap
+          ? (liveBasalt + "/" + basaltCap + " · " + (kv ? "KV thrash" : meta.label))
+          : (errKind === "stale_server" ? "restart required"
+            : (errKind === "timeout" ? "timed out" : "unavailable"));
+      }
 
-    const body = document.getElementById("usageFleetBody");
-    if (body) body.innerHTML = renderUsageFleetPanelHtml(snapErr || snap, pace, {});
-    return snapErr ? null : snap;
+      const body = document.getElementById("usageFleetBody");
+      if (body) body.innerHTML = renderUsageFleetPanelHtml(snapErr || snap, pace, {});
+      return snapErr ? null : snap;
+    } finally {
+      ticket.finish();
+    }
   }
 
   window._fetchBeadsFleetStrip = fetchBeadsFleetStrip;

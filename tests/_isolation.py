@@ -163,6 +163,7 @@ _SERVER_CACHE_RESETS = (
     "_invalidate_spend_guard_cache",
     "_invalidate_basalt_online_cache",
     "_invalidate_fleet_caches",
+    "_invalidate_usage_caches",
     "_invalidate_beads_cache",
     "_invalidate_harness_usage_disk_index",
     "_reset_restart_drain_state",
@@ -237,6 +238,7 @@ def install_test_sandbox() -> pathlib.Path:
     os.environ.setdefault("WOLFEDEN_DISABLE_SCALING_POLL", "1")
     os.environ.setdefault("WOLFEDEN_DISABLE_AGY_BOOT_SWEEP", "1")
     os.environ.setdefault("WOLFEDEN_DISABLE_AGY_HOST_SWEEP", "1")
+    os.environ.setdefault("WOLFEDEN_DISABLE_BOOT_PREWARM", "1")
 
     # --- Redirect module-level constants -------------------------------------
     loaded: dict[str, object] = {}
