@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 _HERE = pathlib.Path(__file__).resolve().parent
@@ -2795,12 +2796,68 @@ def resolve_execution_route(
     )
 
 
-def build_ccr_settings_override(resolved_model, env=None, cwd=None, *, isolated=False, policy_path=None):
+def _validate_ccr_api_key_helper(raw, expected_bin_dir):
+    """Validate that *raw* names a real CCR apiKeyHelper inside *expected_bin_dir*."""
+    s = str(raw or "").strip()
+    if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
+        s = s[1:-1].strip()
+    if not s or any(ch in s for ch in '&|;<>`$()%!\r\n"\''):
+        return None
+    cand = pathlib.Path(s)
+    if not cand.is_absolute():
+        return None
+    want_bin = pathlib.Path(expected_bin_dir)
+    if os.path.normcase(str(cand.parent)) != os.path.normcase(str(want_bin)):
+        return None
+    if not cand.name.lower().startswith("ccr-claude-code-api-key"):
+        return None
+    try:
+        if not cand.is_file():
+            return None
+        real_parent = os.path.normcase(str(cand.resolve().parent))
+        real_bin = os.path.normcase(str(want_bin.resolve()))
+        if real_parent != real_bin:
+            return None
+    except OSError:
+        return None
+    return f'"{cand}"'
+
+
+def _resolve_ccr_api_key_helper(wrapper_path):
+    """Resolve and validate the local CCR apiKeyHelper for a CCR wrapper binary."""
+    if not wrapper_path:
+        return None
+    wp = pathlib.Path(str(wrapper_path).strip())
+    prefix = "ccr-claude-code-wrapper-"
+    if not wp.name.lower().startswith(prefix):
+        return None
+    rest = wp.name[len(prefix):]
+    if not rest:
+        return None
+    bin_dir = wp.parent
+    ccr_root = bin_dir.parent
+    profile = pathlib.Path(rest).stem
+    if profile and ".." not in profile and "/" not in profile and "\\" not in profile:
+        settings_file = ccr_root / "profiles" / profile / "claude" / "settings.json"
+        try:
+            data = json.loads(settings_file.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data.get("apiKeyHelper"):
+                valid = _validate_ccr_api_key_helper(data["apiKeyHelper"], bin_dir)
+                if valid:
+                    return valid
+        except (OSError, ValueError):
+            pass
+    sibling = bin_dir / f"ccr-claude-code-api-key-{rest}"
+    return _validate_ccr_api_key_helper(str(sibling), bin_dir)
+
+
+def build_ccr_settings_override(resolved_model, env=None, cwd=None, *, isolated=False, policy_path=None, wrapper_path=None):
     """Write a temp settings JSON file with CCR model env vars plus Gate 0 PreToolUse hook.
 
     When ``isolated=True`` (used by ``_run_ccr_turn``), builds a minimal isolated
     Gate 0 settings file without merging ambient ``~/.claude/settings.json`` or
-    ``<cwd>/.claude/settings.local.json`` allow rules.
+    ``<cwd>/.claude/settings.local.json`` allow rules, preserving only CCR's
+    validated local ``apiKeyHelper`` when available.
     """
     env_map = {
         "ANTHROPIC_MODEL": resolved_model,
@@ -2811,8 +2868,9 @@ def build_ccr_settings_override(resolved_model, env=None, cwd=None, *, isolated=
         env.update(env_map)
     try:
         if isolated:
+            api_key_helper = _resolve_ccr_api_key_helper(wrapper_path)
             return _permissions.write_isolated_gate0_settings(
-                base_env=env_map, cwd=cwd, policy_path=policy_path
+                base_env=env_map, cwd=cwd, policy_path=policy_path, api_key_helper=api_key_helper
             )
         return _permissions.write_temp_permissions_settings(
             base_env=env_map, cwd=cwd, include_gate0_hook=True
@@ -2862,7 +2920,7 @@ def _run_ccr_turn(
             except OSError:
                 gate0_policy_path = None
         override_path = build_ccr_settings_override(
-            resolved_model, env, cwd=cwd, isolated=True, policy_path=gate0_policy_path
+            resolved_model, env, cwd=cwd, isolated=True, policy_path=gate0_policy_path, wrapper_path=wrapper
         )
         cli_args = [
             "--model",
@@ -3051,6 +3109,13 @@ def create_pup_sandbox_home(run_id=None):
             pass
     except OSError:
         pass
+    # Minimal credential-less onboarding state so Claude CLI skips interactive
+    # /login onboarding prompts inside the isolated sandbox home.
+    try:
+        with open(os.path.join(root, ".claude.json"), "w", encoding="utf-8", newline="\n") as fh:
+            fh.write('{"hasCompletedOnboarding":true}\n')
+    except OSError:
+        pass
     return pathlib.Path(root)
 
 
@@ -3064,11 +3129,50 @@ def cleanup_pup_sandbox_home(sandbox_home):
     shutil.rmtree(str(sandbox_home), ignore_errors=True)
 
 
+def _is_loopback_anthropic_base_url(env):
+    """Return True when *env* sets ANTHROPIC_BASE_URL to a loopback HTTP(S) URL.
+
+    If duplicate case-variant ANTHROPIC_BASE_URL keys exist, every value must
+    be a valid loopback URL (fail-closed against first-wins vs last-wins drift).
+    """
+    found = False
+    for k, v in (env or {}).items():
+        if str(k).upper() != "ANTHROPIC_BASE_URL":
+            continue
+        found = True
+        base_url = str(v or "").strip()
+        if not base_url:
+            return False
+        try:
+            parsed = urllib.parse.urlparse(base_url)
+        except ValueError:
+            return False
+        if parsed.scheme.lower() not in ("http", "https") or parsed.username or parsed.password:
+            return False
+        host = (parsed.hostname or "").lower()
+        if host not in ("127.0.0.1", "localhost", "::1"):
+            return False
+    return found
+
+
+def ensure_gate0_host_paths_before_sandbox(env):
+    """Preserve real host WOLFEPACK_PROJECTS_DIR & H8 audit log before sandboxing HOME."""
+    out = dict(env or {})
+    keys_upper = {str(k).upper(): str(v or "").strip() for k, v in out.items()}
+    host_home = pathlib.Path.home()
+    if not keys_upper.get("WOLFEPACK_PROJECTS_DIR"):
+        out["WOLFEPACK_PROJECTS_DIR"] = str(host_home / ".wolfepack" / "projects")
+    if not keys_upper.get("WOLFEDEN_GATE0_AUDIT_LOG") and not keys_upper.get("WOLFEPACK_GATE0_AUDIT_LOG"):
+        out["WOLFEDEN_GATE0_AUDIT_LOG"] = str(host_home / ".wolfepack" / "gate0-tool-audit.jsonl")
+    return out
+
+
 def scrub_pup_env(
     env,
     *,
     sandbox_home=None,
     allow_anthropic_auth=False,
+    allow_local_ccr_auth_token=False,
     allow_openrouter_key=False,
     allow_openai_key=False,
     allow_gemini_key=False,
@@ -3092,6 +3196,7 @@ def scrub_pup_env(
     if allow_gemini_key:
         allowed_upper.add("GEMINI_API_KEY")
         allowed_upper.add("GOOGLE_API_KEY")
+    keep_local_ccr_token = bool(allow_local_ccr_auth_token) and _is_loopback_anthropic_base_url(env)
 
     sandboxed = sandbox_home is not None
     home_keys_upper = {
@@ -3104,6 +3209,11 @@ def scrub_pup_env(
         ku = str(k).upper()
         # Human/owner tokens are never allowed for a Pup.
         if ku in HUMAN_ONLY_ENV_KEYS:
+            continue
+        if ku == "ANTHROPIC_AUTH_TOKEN" and ku not in allowed_upper:
+            val_s = str(v or "").strip()
+            if keep_local_ccr_token and val_s and not val_s.lower().startswith("sk-ant-"):
+                out[k] = v
             continue
         # Credentials scrubbed unless explicitly re-allowed for this provider.
         if ku not in allowed_upper and (
@@ -3389,10 +3499,12 @@ def run_provider_prompt(
         if is_pup_sandbox_role(eff_role):
             prov = provider_for_model(model)
             pup_sandbox_home = create_pup_sandbox_home()
+            env = ensure_gate0_host_paths_before_sandbox(env)
             env = scrub_pup_env(
                 env,
                 sandbox_home=pup_sandbox_home,
                 allow_anthropic_auth=prov == "claude",
+                allow_local_ccr_auth_token=prov not in ("claude", "codex", "antigravity"),
                 allow_openai_key=prov == "codex",
                 allow_gemini_key=prov == "antigravity",
             )

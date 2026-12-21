@@ -5090,3 +5090,394 @@ func TestRunPupSubprocessReceivesScrubbedEnvAndSandboxHome(t *testing.T) {
 		t.Errorf("sandbox home %q must be cleaned up after Run returned, stat err=%v", observedHome, err)
 	}
 }
+
+// --- wp-h9q.4: CCR local proxy auth preservation & validation tests -----------
+
+func TestScrubPupEnvLocalCCRAuthToken(t *testing.T) {
+	baseHost := []string{
+		`PATH=C:\Windows\system32`,
+		`ANTHROPIC_API_KEY=sk-ant-real-host-api-key`,
+		`OPENROUTER_API_KEY=sk-or-real-host-key`,
+		`OPENAI_API_KEY=sk-openai-real-host-key`,
+		`GH_TOKEN=ghp_real_host_token`,
+		`AWS_SECRET_ACCESS_KEY=aws-real-host-secret`,
+		`WOLFEDEN_HUMAN_TOKEN=human-session-secret`,
+	}
+
+	t.Run("loopback_base_url_preserves_only_local_ccr_auth_token", func(t *testing.T) {
+		for _, baseURL := range []string{
+			"http://127.0.0.1:3456",
+			"http://localhost:3456",
+			"http://[::1]:3456",
+			"https://127.0.0.1:8443/v1",
+		} {
+			env := append(append([]string(nil), baseHost...),
+				"ANTHROPIC_BASE_URL="+baseURL,
+				"ANTHROPIC_AUTH_TOKEN=ccr-profile-local-proxy-token",
+			)
+			got := ScrubPupEnv(env, PupSandboxOptions{AllowLocalCCRAuthToken: true})
+			val, count := findEnvEntry(got, "ANTHROPIC_AUTH_TOKEN")
+			if count != 1 || val != "ccr-profile-local-proxy-token" {
+				t.Errorf("baseURL=%q: expected local ANTHROPIC_AUTH_TOKEN preserved, got count=%d val=%q", baseURL, count, val)
+			}
+			for _, forbidden := range []string{
+				"ANTHROPIC_API_KEY",
+				"OPENROUTER_API_KEY",
+				"OPENAI_API_KEY",
+				"GH_TOKEN",
+				"AWS_SECRET_ACCESS_KEY",
+				"WOLFEDEN_HUMAN_TOKEN",
+			} {
+				if _, c := findEnvEntry(got, forbidden); c != 0 {
+					t.Errorf("baseURL=%q: AllowLocalCCRAuthToken leaked %s", baseURL, forbidden)
+				}
+			}
+		}
+	})
+
+	t.Run("rejects_real_anthropic_sk_ant_prefix_even_on_loopback", func(t *testing.T) {
+		env := append(append([]string(nil), baseHost...),
+			"ANTHROPIC_BASE_URL=http://127.0.0.1:3456",
+			"ANTHROPIC_AUTH_TOKEN=sk-ant-oat01-real-oauth-secret",
+		)
+		got := ScrubPupEnv(env, PupSandboxOptions{AllowLocalCCRAuthToken: true})
+		if v, c := findEnvEntry(got, "ANTHROPIC_AUTH_TOKEN"); c != 0 {
+			t.Errorf("real sk-ant- token must never pass AllowLocalCCRAuthToken, got %q", v)
+		}
+		if v, c := findEnvEntry(got, "ANTHROPIC_API_KEY"); c != 0 {
+			t.Errorf("ANTHROPIC_API_KEY must stay scrubbed, got %q", v)
+		}
+	})
+
+	t.Run("non_loopback_or_missing_base_url_strips_auth_token", func(t *testing.T) {
+		for _, baseURL := range []string{
+			"",
+			"https://api.anthropic.com",
+			"http://127.0.0.1.evil.example:3456",
+			"http://localhost.evil.example:3456",
+			"http://user:pass@127.0.0.1:3456",
+			"http://0.0.0.0:3456",
+			"file:///127.0.0.1",
+		} {
+			env := append(append([]string(nil), baseHost...),
+				"ANTHROPIC_AUTH_TOKEN=ccr-profile-local-proxy-token",
+			)
+			if baseURL != "" {
+				env = append(env, "ANTHROPIC_BASE_URL="+baseURL)
+			}
+			got := ScrubPupEnv(env, PupSandboxOptions{AllowLocalCCRAuthToken: true})
+			if v, c := findEnvEntry(got, "ANTHROPIC_AUTH_TOKEN"); c != 0 {
+				t.Errorf("baseURL=%q: non-loopback must strip ANTHROPIC_AUTH_TOKEN, got %q", baseURL, v)
+			}
+		}
+	})
+
+	t.Run("default_false_strips_even_on_loopback", func(t *testing.T) {
+		env := append(append([]string(nil), baseHost...),
+			"ANTHROPIC_BASE_URL=http://127.0.0.1:3456",
+			"ANTHROPIC_AUTH_TOKEN=ccr-profile-local-proxy-token",
+		)
+		got := ScrubPupEnv(env, PupSandboxOptions{})
+		if v, c := findEnvEntry(got, "ANTHROPIC_AUTH_TOKEN"); c != 0 {
+			t.Errorf("default ScrubPupEnv must strip ANTHROPIC_AUTH_TOKEN, got %q", v)
+		}
+	})
+}
+
+func TestPreparePupSandboxHomeIncludesCredentialLessOnboarding(t *testing.T) {
+	sb, err := PreparePupSandboxHome("ccr-onboard")
+	if err != nil {
+		t.Fatalf("PreparePupSandboxHome: %v", err)
+	}
+	defer os.RemoveAll(sb)
+
+	raw, err := os.ReadFile(filepath.Join(sb, ".claude.json"))
+	if err != nil {
+		t.Fatalf("expected .claude.json in sandbox home: %v", err)
+	}
+	var parsed map[string]interface{}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		t.Fatalf("invalid .claude.json: %v", err)
+	}
+	if len(parsed) != 1 || parsed["hasCompletedOnboarding"] != true {
+		t.Fatalf("expected only hasCompletedOnboarding=true in .claude.json, got %#v", parsed)
+	}
+}
+
+func TestResolveCCRAPIKeyHelperAndGate0Settings(t *testing.T) {
+	tmp := t.TempDir()
+	ccrRoot := filepath.Join(tmp, "claude-code-router")
+	binDir := filepath.Join(ccrRoot, "bin")
+	profDir := filepath.Join(ccrRoot, "profiles", "claude-code", "claude")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(profDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	ext := ""
+	if runtime.GOOS == "windows" {
+		ext = ".cmd"
+	}
+	wrapperPath := filepath.Join(binDir, "ccr-claude-code-wrapper-claude-code"+ext)
+	helperPath := filepath.Join(binDir, "ccr-claude-code-api-key-claude-code"+ext)
+	if err := os.WriteFile(wrapperPath, []byte("@echo off\r\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(helperPath, []byte("@echo off\r\necho ccr-local-token\r\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Sibling fallback when settings.json does not exist yet.
+	gotFallback := ResolveCCRAPIKeyHelper(wrapperPath)
+	wantQuoted := `"` + helperPath + `"`
+	if gotFallback != wantQuoted {
+		t.Errorf("sibling fallback = %q, want %q", gotFallback, wantQuoted)
+	}
+
+	// 2. Valid settings.json apiKeyHelper is accepted and quoted.
+	settingsFile := filepath.Join(profDir, "settings.json")
+	cfgBytes, _ := json.Marshal(map[string]interface{}{"apiKeyHelper": wantQuoted})
+	if err := os.WriteFile(settingsFile, cfgBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := ResolveCCRAPIKeyHelper(wrapperPath); got != wantQuoted {
+		t.Errorf("valid settings.json helper = %q, want %q", got, wantQuoted)
+	}
+
+	// 3. Reject shell metacharacters, path traversal, and non-ccr helper names.
+	outsideHelper := filepath.Join(tmp, "ccr-claude-code-api-key-claude-code"+ext)
+	_ = os.WriteFile(outsideHelper, []byte("evil"), 0o755)
+	otherBinFile := filepath.Join(binDir, "evil-helper"+ext)
+	_ = os.WriteFile(otherBinFile, []byte("evil"), 0o755)
+	for _, bad := range []string{
+		helperPath + " & calc.exe",
+		helperPath + " | whoami",
+		`$(whoami)`,
+		outsideHelper,
+		otherBinFile,
+	} {
+		if v := validateCCRAPIKeyHelperCandidate(bad, binDir); v != "" {
+			t.Errorf("validateCCRAPIKeyHelperCandidate(%q) = %q, want empty rejection", bad, v)
+		}
+	}
+
+	// 4. Non-wrapper binary returns empty.
+	if got := ResolveCCRAPIKeyHelper(filepath.Join(binDir, "ccr"+ext)); got != "" {
+		t.Errorf("non-wrapper ccr returned %q, want empty", got)
+	}
+
+	// 5. BuildGate0SettingsWithCCRAuth carries apiKeyHelper ONLY when provided.
+	withHelper := BuildGate0SettingsWithCCRAuth("/repo/hooks/pretooluse-gate0.py", "", "", wantQuoted)
+	if withHelper["apiKeyHelper"] != wantQuoted {
+		t.Errorf("BuildGate0SettingsWithCCRAuth apiKeyHelper = %v, want %q", withHelper["apiKeyHelper"], wantQuoted)
+	}
+	withoutHelper := BuildGate0Settings("/repo/hooks/pretooluse-gate0.py", "", "")
+	if _, exists := withoutHelper["apiKeyHelper"]; exists {
+		t.Errorf("BuildGate0Settings must not set apiKeyHelper by default")
+	}
+}
+
+func TestRunCCRPupPreservesLocalCCRAuthAndScrubsHostSecrets(t *testing.T) {
+	resultLine := `{"type":"result","subtype":"success","session_id":"sess-ccr-pup","result":"ok","num_turns":1,"duration_ms":10,"usage":{"input_tokens":1,"output_tokens":1}}`
+
+	// Helper writing a fake CCR wrapper that records env vars and the --settings file contents.
+	writeCCRFake := func(t *testing.T, wrapperPath, envRecord, settingsRecord string) {
+		t.Helper()
+		var b strings.Builder
+		if runtime.GOOS == "windows" {
+			b.WriteString("@echo off\r\n")
+			for _, name := range []string{
+				"ANTHROPIC_BASE_URL",
+				"ANTHROPIC_AUTH_TOKEN",
+				"ANTHROPIC_API_KEY",
+				"OPENROUTER_API_KEY",
+				"GH_TOKEN",
+				"AWS_SECRET_ACCESS_KEY",
+				"WOLFEDEN_HUMAN_TOKEN",
+				"HOME",
+			} {
+				b.WriteString(">> \"" + envRecord + "\" echo ENV_" + name + ":[%" + name + "%]\r\n")
+			}
+			b.WriteString(":loop\r\n")
+			b.WriteString("if \"%~1\"==\"\" goto done\r\n")
+			b.WriteString("if \"%~1\"==\"--settings\" (\r\n")
+			b.WriteString("  copy /y \"%~2\" \"" + settingsRecord + "\" >nul\r\n")
+			b.WriteString("  shift\r\n")
+			b.WriteString(")\r\n")
+			b.WriteString("shift\r\n")
+			b.WriteString("goto loop\r\n")
+			b.WriteString(":done\r\n")
+			b.WriteString("echo " + resultLine + "\r\n")
+		} else {
+			b.WriteString("#!/bin/sh\n{\n")
+			for _, name := range []string{
+				"ANTHROPIC_BASE_URL",
+				"ANTHROPIC_AUTH_TOKEN",
+				"ANTHROPIC_API_KEY",
+				"OPENROUTER_API_KEY",
+				"GH_TOKEN",
+				"AWS_SECRET_ACCESS_KEY",
+				"WOLFEDEN_HUMAN_TOKEN",
+				"HOME",
+			} {
+				b.WriteString("printf 'ENV_" + name + ":[%s]\\n' \"$" + name + "\"\n")
+			}
+			b.WriteString("} >> \"" + envRecord + "\"\n")
+			b.WriteString("while [ $# -gt 0 ]; do\n  if [ \"$1\" = \"--settings\" ]; then\n    cp \"$2\" \"" + settingsRecord + "\"\n    shift\n  fi\n  shift\ndone\n")
+			b.WriteString("printf '%s\\n' '" + resultLine + "'\n")
+		}
+		if err := os.WriteFile(wrapperPath, []byte(b.String()), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	ext := ""
+	if runtime.GOOS == "windows" {
+		ext = ".cmd"
+	}
+
+	t.Run("ccr_models_receive_local_ccr_auth_and_apiKeyHelper_with_host_secrets_scrubbed", func(t *testing.T) {
+		tmp, runsDir, cfgPath := newNativeClaudeRunEnv(t)
+		cwdDir := filepath.Join(tmp, "worktree")
+		if err := os.MkdirAll(cwdDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		ccrBinDir := filepath.Join(tmp, "claude-code-router", "bin")
+		if err := os.MkdirAll(ccrBinDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		wrapperPath := filepath.Join(ccrBinDir, "ccr-claude-code-wrapper-claude-code"+ext)
+		helperPath := filepath.Join(ccrBinDir, "ccr-claude-code-api-key-claude-code"+ext)
+		if err := os.WriteFile(helperPath, []byte("@echo off\r\necho ccr-local-token\r\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		t.Setenv("HOWL_DIRECT_ANTHROPIC", "")
+		t.Setenv("ANTHROPIC_BASE_URL", "http://127.0.0.1:3456")
+		t.Setenv("ANTHROPIC_AUTH_TOKEN", "ccr-local-loopback-token")
+		t.Setenv("ANTHROPIC_API_KEY", "sk-ant-host-secret-must-be-scrubbed")
+		t.Setenv("OPENROUTER_API_KEY", "sk-or-host-secret")
+		t.Setenv("GH_TOKEN", "ghp_host_secret")
+		t.Setenv("AWS_SECRET_ACCESS_KEY", "aws_host_secret")
+		t.Setenv("WOLFEDEN_HUMAN_TOKEN", "human_host_secret")
+
+		for _, model := range []string{"local-basalt", "qwen4", "deepseek", "glm", "glm-pro"} {
+			envRec := filepath.Join(tmp, "env-"+model+".txt")
+			setRec := filepath.Join(tmp, "settings-"+model+".json")
+			writeCCRFake(t, wrapperPath, envRec, setRec)
+
+			res, err := Run(Options{
+				Model:          model,
+				Task:           "ccr auth check " + model,
+				Cwd:            cwdDir,
+				RunID:          "run-ccr-auth-" + model,
+				ProjectID:      "proj_ccr_auth",
+				Role:           "pup",
+				PermissionMode: "acceptEdits",
+				RunsDir:        runsDir,
+				WolfedenCfg:    cfgPath,
+				CCRBinary:      wrapperPath,
+			})
+			if err != nil || res.ExitCode != 0 {
+				t.Fatalf("model=%s Run failed: exit=%d err=%v", model, res.ExitCode, err)
+			}
+
+			obs := parsePupSandboxObserved(t, envRec)
+			if obs["ANTHROPIC_BASE_URL"] != "http://127.0.0.1:3456" {
+				t.Errorf("model=%s ANTHROPIC_BASE_URL = %q, want http://127.0.0.1:3456", model, obs["ANTHROPIC_BASE_URL"])
+			}
+			if obs["ANTHROPIC_AUTH_TOKEN"] != "ccr-local-loopback-token" {
+				t.Errorf("model=%s ANTHROPIC_AUTH_TOKEN = %q, want ccr-local-loopback-token", model, obs["ANTHROPIC_AUTH_TOKEN"])
+			}
+			for _, scrubbed := range []string{"ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "GH_TOKEN", "AWS_SECRET_ACCESS_KEY", "WOLFEDEN_HUMAN_TOKEN"} {
+				if obs[scrubbed] != "" {
+					t.Errorf("model=%s leaked host secret %s=%q", model, scrubbed, obs[scrubbed])
+				}
+			}
+
+			rawSettings, err := os.ReadFile(setRec)
+			if err != nil {
+				t.Fatalf("model=%s read captured Gate 0 settings: %v", model, err)
+			}
+			var parsed map[string]interface{}
+			if err := json.Unmarshal(rawSettings, &parsed); err != nil {
+				t.Fatalf("model=%s parse Gate 0 settings: %v", model, err)
+			}
+			wantHelper := `"` + helperPath + `"`
+			if parsed["apiKeyHelper"] != wantHelper {
+				t.Errorf("model=%s Gate 0 settings apiKeyHelper = %v, want %q", model, parsed["apiKeyHelper"], wantHelper)
+			}
+		}
+	})
+
+	t.Run("non_loopback_base_url_never_passes_auth_token_to_ccr_pup", func(t *testing.T) {
+		tmp, runsDir, cfgPath := newNativeClaudeRunEnv(t)
+		cwdDir := filepath.Join(tmp, "worktree")
+		if err := os.MkdirAll(cwdDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		wrapperPath := filepath.Join(tmp, "fake-ccr"+ext)
+		envRec := filepath.Join(tmp, "env-remote.txt")
+		setRec := filepath.Join(tmp, "settings-remote.json")
+		writeCCRFake(t, wrapperPath, envRec, setRec)
+
+		t.Setenv("HOWL_DIRECT_ANTHROPIC", "")
+		t.Setenv("ANTHROPIC_BASE_URL", "https://remote-proxy.example.com")
+		t.Setenv("ANTHROPIC_AUTH_TOKEN", "remote-secret-token")
+		t.Setenv("ANTHROPIC_API_KEY", "sk-ant-remote-key")
+
+		res, err := Run(Options{
+			Model:          "deepseek",
+			Task:           "remote base url check",
+			Cwd:            cwdDir,
+			RunID:          "run-ccr-remote",
+			ProjectID:      "proj_ccr_remote",
+			Role:           "pup",
+			PermissionMode: "acceptEdits",
+			RunsDir:        runsDir,
+			WolfedenCfg:    cfgPath,
+			CCRBinary:      wrapperPath,
+		})
+		if err != nil || res.ExitCode != 0 {
+			t.Fatalf("Run failed: exit=%d err=%v", res.ExitCode, err)
+		}
+		obs := parsePupSandboxObserved(t, envRec)
+		if obs["ANTHROPIC_AUTH_TOKEN"] != "" {
+			t.Errorf("non-loopback ANTHROPIC_BASE_URL leaked ANTHROPIC_AUTH_TOKEN=%q", obs["ANTHROPIC_AUTH_TOKEN"])
+		}
+		if obs["ANTHROPIC_API_KEY"] != "" {
+			t.Errorf("non-loopback ANTHROPIC_BASE_URL leaked ANTHROPIC_API_KEY=%q", obs["ANTHROPIC_API_KEY"])
+		}
+	})
+}
+
+func TestEnsureGate0HostPathsBeforeSandbox(t *testing.T) {
+	hostHome, err := os.UserHomeDir()
+	if err != nil || hostHome == "" {
+		t.Skip("no UserHomeDir available")
+	}
+	wantProjects := filepath.Join(hostHome, ".wolfepack", "projects")
+	wantAudit := filepath.Join(hostHome, ".wolfepack", "gate0-tool-audit.jsonl")
+
+	got := ensureGate0HostPathsBeforeSandbox([]string{"PATH=/usr/bin"})
+	if v, c := findEnvEntry(got, "WOLFEPACK_PROJECTS_DIR"); c != 1 || v != wantProjects {
+		t.Errorf("WOLFEPACK_PROJECTS_DIR = (%q, %d), want (%q, 1)", v, c, wantProjects)
+	}
+	if v, c := findEnvEntry(got, "WOLFEDEN_GATE0_AUDIT_LOG"); c != 1 || v != wantAudit {
+		t.Errorf("WOLFEDEN_GATE0_AUDIT_LOG = (%q, %d), want (%q, 1)", v, c, wantAudit)
+	}
+
+	// Explicit caller overrides must be respected and never duplicated.
+	custom := ensureGate0HostPathsBeforeSandbox([]string{
+		"WOLFEPACK_PROJECTS_DIR=/custom/projects",
+		"WOLFEPACK_GATE0_AUDIT_LOG=/custom/audit.jsonl",
+	})
+	if v, c := findEnvEntry(custom, "WOLFEPACK_PROJECTS_DIR"); c != 1 || v != "/custom/projects" {
+		t.Errorf("custom WOLFEPACK_PROJECTS_DIR = (%q, %d), want (/custom/projects, 1)", v, c)
+	}
+	if _, c := findEnvEntry(custom, "WOLFEDEN_GATE0_AUDIT_LOG"); c != 0 {
+		t.Errorf("expected no duplicate WOLFEDEN_GATE0_AUDIT_LOG when WOLFEPACK_GATE0_AUDIT_LOG is set, got %d", c)
+	}
+}

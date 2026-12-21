@@ -9,10 +9,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -337,6 +339,15 @@ func ResolveGate0HookPath(repoRoot string) string {
 // works on Windows and POSIX alike. policyPath (when non-empty) is handed to
 // the hook through WOLFEPACK_GATE0_POLICY_PATH.
 func BuildGate0Settings(hookPath, pythonExe, policyPath string) map[string]interface{} {
+	return BuildGate0SettingsWithCCRAuth(hookPath, pythonExe, policyPath, "")
+}
+
+// BuildGate0SettingsWithCCRAuth builds the isolated Gate 0 settings object and,
+// when ccrAPIKeyHelper is non-empty, attaches ONLY CCR's validated local
+// apiKeyHelper command so CCR-wrapped runs (which clear ANTHROPIC_AUTH_TOKEN
+// and run under --setting-sources project) can still authenticate against the
+// local 127.0.0.1 CCR proxy without loading ambient user settings.
+func BuildGate0SettingsWithCCRAuth(hookPath, pythonExe, policyPath, ccrAPIKeyHelper string) map[string]interface{} {
 	if strings.TrimSpace(pythonExe) == "" {
 		pythonExe = "python"
 	}
@@ -370,7 +381,106 @@ func BuildGate0Settings(hookPath, pythonExe, policyPath string) map[string]inter
 			"WOLFEPACK_GATE0_POLICY_PATH": filepath.ToSlash(strings.TrimSpace(policyPath)),
 		}
 	}
+	if helper := strings.TrimSpace(ccrAPIKeyHelper); helper != "" {
+		settings["apiKeyHelper"] = helper
+	}
 	return settings
+}
+
+// validateCCRAPIKeyHelperCandidate verifies that raw names a real CCR local
+// profile apiKeyHelper file residing directly inside expectedBinDir, with no
+// shell metacharacters or symlink escapes. Returns the quoted helper command
+// string matching CCR's own settings.json format, or "" on any rejection.
+func validateCCRAPIKeyHelperCandidate(raw, expectedBinDir string) string {
+	s := strings.TrimSpace(raw)
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+		s = strings.TrimSpace(s[1 : len(s)-1])
+	}
+	if s == "" {
+		return ""
+	}
+	if strings.ContainsAny(s, "&|;<>`$()%!\r\n\"'") {
+		return ""
+	}
+	cleaned := filepath.Clean(s)
+	if !filepath.IsAbs(cleaned) {
+		return ""
+	}
+	wantBin := filepath.Clean(expectedBinDir)
+	sameDir := func(a, b string) bool {
+		if runtime.GOOS == "windows" {
+			return strings.EqualFold(a, b)
+		}
+		return a == b
+	}
+	if !sameDir(filepath.Dir(cleaned), wantBin) {
+		return ""
+	}
+	base := strings.ToLower(filepath.Base(cleaned))
+	if !strings.HasPrefix(base, "ccr-claude-code-api-key") {
+		return ""
+	}
+	info, err := os.Stat(cleaned)
+	if err != nil || info.IsDir() {
+		return ""
+	}
+	// Resolve symlinks fail-closed to ensure the helper cannot point outside CCR's bin dir.
+	realHelper, err := filepath.EvalSymlinks(cleaned)
+	if err != nil {
+		return ""
+	}
+	realBin, err := filepath.EvalSymlinks(wantBin)
+	if err != nil {
+		return ""
+	}
+	if !sameDir(filepath.Dir(filepath.Clean(realHelper)), filepath.Clean(realBin)) {
+		return ""
+	}
+	return fmt.Sprintf("\"%s\"", cleaned)
+}
+
+// ResolveCCRAPIKeyHelper locates and validates the local CCR profile
+// apiKeyHelper associated with a CCR wrapper binary (e.g.
+// `<ccrRoot>/bin/ccr-claude-code-wrapper-<profile>.cmd`). Returns "" when
+// ccrCmd is not a CCR wrapper or when no validated local helper exists.
+func ResolveCCRAPIKeyHelper(ccrCmd string) string {
+	cmdPath := strings.TrimSpace(ccrCmd)
+	if cmdPath == "" {
+		return ""
+	}
+	cleanedCmd := filepath.Clean(cmdPath)
+	base := filepath.Base(cleanedCmd)
+	lowerBase := strings.ToLower(base)
+	const wrapperPrefix = "ccr-claude-code-wrapper-"
+	if !strings.HasPrefix(lowerBase, wrapperPrefix) {
+		return ""
+	}
+	rest := base[len(wrapperPrefix):]
+	if rest == "" {
+		return ""
+	}
+	binDir := filepath.Dir(cleanedCmd)
+	ccrRoot := filepath.Dir(binDir)
+	profile := strings.TrimSuffix(rest, filepath.Ext(rest))
+
+	// 1. Prefer the profile's own settings.json apiKeyHelper if present and valid.
+	if profile != "" && !strings.Contains(profile, "..") && !strings.ContainsAny(profile, `/\`) {
+		settingsFile := filepath.Join(ccrRoot, "profiles", profile, "claude", "settings.json")
+		if rawBytes, err := os.ReadFile(settingsFile); err == nil {
+			var parsed struct {
+				APIKeyHelper string `json:"apiKeyHelper"`
+			}
+			if json.Unmarshal(rawBytes, &parsed) == nil && strings.TrimSpace(parsed.APIKeyHelper) != "" {
+				if valid := validateCCRAPIKeyHelperCandidate(parsed.APIKeyHelper, binDir); valid != "" {
+					return valid
+				}
+			}
+		}
+	}
+
+	// 2. Fallback to the direct sibling helper next to the CCR wrapper binary.
+	sibling := filepath.Join(binDir, "ccr-claude-code-api-key-"+rest)
+	return validateCCRAPIKeyHelperCandidate(sibling, binDir)
 }
 
 // writeGate0TempJSON marshals payload to a fresh `prefix*.json` file directly
@@ -405,6 +515,10 @@ func writeGate0TempJSON(prefix string, payload interface{}) (string, error) {
 // into the temp dir after the run, and the files are never placed inside the
 // run's cwd or any git working tree.
 func writeGate0IsolatedSettings(repoRoot, cwd, projectID string) (settingsPath string, cleanup func(), err error) {
+	return writeGate0IsolatedSettingsWithCCRAuth(repoRoot, cwd, projectID, "")
+}
+
+func writeGate0IsolatedSettingsWithCCRAuth(repoRoot, cwd, projectID, ccrAPIKeyHelper string) (settingsPath string, cleanup func(), err error) {
 	none := func() {}
 	var policyPath string
 	cleanup = func() {
@@ -433,7 +547,7 @@ func writeGate0IsolatedSettings(repoRoot, cwd, projectID string) (settingsPath s
 		}
 	}
 
-	settings := BuildGate0Settings(ResolveGate0HookPath(repoRoot), "", policyPath)
+	settings := BuildGate0SettingsWithCCRAuth(ResolveGate0HookPath(repoRoot), "", policyPath, ccrAPIKeyHelper)
 	if settingsPath, err = writeGate0TempJSON("howl-gate0-settings-", settings); err != nil {
 		cleanup()
 		return "", none, err
@@ -1610,9 +1724,16 @@ func Run(opts Options) (Result, error) {
 	// Gate 0 (wp-h9q.1 / H2): every Pup launch carries the fail-closed
 	// PreToolUse hook through an isolated generated settings file (never the
 	// ambient ~/.claude/settings.json), and --setting-sources project keeps
-	// ambient settings sources from re-widening the tool surface. The temp
-	// files die with the run via cleanupGate0.
-	gate0SettingsPath, cleanupGate0, err := writeGate0IsolatedSettings(paths.RepoRoot, opts.Cwd, opts.ProjectID)
+	// ambient settings sources from re-widening the tool surface. For CCR
+	// runs (wp-h9q.4), carry ONLY CCR's validated local apiKeyHelper so the
+	// wrapper can authenticate to the loopback CCR proxy without loading user
+	// settings. The temp files die with the run via cleanupGate0.
+	ccrAPIKeyHelper := ""
+	isPureNativeAgy := !spilledOver && (IsNativeAgyModel(opts.Model) || IsNativeAgyModel(dec.ResolvedModel))
+	if !isPureNativeAgy && !IsNativeClaudeModel(opts.Model) && !IsNativeClaudeModel(dec.ResolvedModel) && !isDirectAnthropicMode(os.Environ()) {
+		ccrAPIKeyHelper = ResolveCCRAPIKeyHelper(paths.CCRCmd)
+	}
+	gate0SettingsPath, cleanupGate0, err := writeGate0IsolatedSettingsWithCCRAuth(paths.RepoRoot, opts.Cwd, opts.ProjectID, ccrAPIKeyHelper)
 	if err != nil {
 		return res, fmt.Errorf("failed to create Gate 0 settings: %w", err)
 	}
@@ -2239,6 +2360,12 @@ type PupSandboxOptions struct {
 	// HumanOnlyEnvKeys token.
 	AllowAnthropicAuth bool
 
+	// AllowLocalCCRAuthToken keeps ONLY ANTHROPIC_AUTH_TOKEN (never
+	// ANTHROPIC_API_KEY or real sk-ant-* Anthropic keys) when the environment
+	// also sets ANTHROPIC_BASE_URL to a loopback host (127.0.0.1, localhost,
+	// or ::1). Used for CCR children talking to the local CCR proxy.
+	AllowLocalCCRAuthToken bool
+
 	// AllowOpenRouterKey keeps OPENROUTER_API_KEY for a child that must call
 	// OpenRouter directly. The CCR wrapper reads its key from CCR's own
 	// config (absolute paths baked into the wrapper), so ordinary runs leave
@@ -2281,6 +2408,12 @@ func PreparePupSandboxHome(runID string) (string, error) {
 	// ScrubPupEnv appends stops any credential prompt hanging the run.
 	if err := os.WriteFile(filepath.Join(home, ".gitconfig"), nil, 0o600); err != nil {
 		return "", fail(".gitconfig", err)
+	}
+	// Minimal credential-less onboarding state so Claude CLI running inside
+	// the isolated sandbox home skips interactive /login prompts when using a
+	// local CCR proxy token or apiKeyHelper. Contains zero credentials.
+	if err := os.WriteFile(filepath.Join(home, ".claude.json"), []byte("{\"hasCompletedOnboarding\":true}\n"), 0o600); err != nil {
+		return "", fail(".claude.json", err)
 	}
 	return home, nil
 }
@@ -2328,6 +2461,100 @@ func StripHumanOnlyEnv(environ []string) []string {
 	return out
 }
 
+// isLoopbackAnthropicBaseURL reports whether environ sets ANTHROPIC_BASE_URL
+// to a plain loopback HTTP(S) URL (127.0.0.1, localhost, or ::1) with no
+// embedded userinfo. If duplicate ANTHROPIC_BASE_URL entries exist, EVERY one
+// must be loopback (eliminating first-wins vs last-wins ambiguity).
+func isLoopbackAnthropicBaseURL(environ []string) bool {
+	found := false
+	for _, kv := range environ {
+		i := strings.Index(kv, "=")
+		if i <= 0 || !strings.EqualFold(kv[:i], "ANTHROPIC_BASE_URL") {
+			continue
+		}
+		found = true
+		baseURL := strings.TrimSpace(kv[i+1:])
+		if baseURL == "" {
+			return false
+		}
+		u, err := url.Parse(baseURL)
+		if err != nil || u.User != nil {
+			return false
+		}
+		scheme := strings.ToLower(u.Scheme)
+		if scheme != "http" && scheme != "https" {
+			return false
+		}
+		switch strings.ToLower(u.Hostname()) {
+		case "127.0.0.1", "localhost", "::1":
+		default:
+			return false
+		}
+	}
+	return found
+}
+
+// isLikelyRealAnthropicKey reports whether val carries Anthropic's real API
+// or OAuth token prefix (sk-ant-), which must never slip through local CCR
+// proxy token preservation.
+func isLikelyRealAnthropicKey(val string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(val)), "sk-ant-")
+}
+
+// ensureGate0HostPathsBeforeSandbox stamps WOLFEPACK_PROJECTS_DIR and
+// WOLFEDEN_GATE0_AUDIT_LOG from the real host home (when not already set by
+// the caller) BEFORE ScrubPupEnv redirects HOME/USERPROFILE into the
+// per-run SandboxHome. Without this, hooks/pretooluse-gate0.py inside a
+// sandboxed Pup looks for <sandboxHome>/.wolfepack/projects/<id>/project.json
+// (denying every tool call) and drops H8 audit telemetry into the ephemeral
+// sandbox dir.
+func ensureGate0HostPathsBeforeSandbox(environ []string) []string {
+	hasProjectsDir := false
+	hasAuditLog := false
+	for _, kv := range environ {
+		i := strings.Index(kv, "=")
+		if i <= 0 {
+			continue
+		}
+		key := kv[:i]
+		val := strings.TrimSpace(kv[i+1:])
+		if val == "" {
+			continue
+		}
+		if strings.EqualFold(key, "WOLFEPACK_PROJECTS_DIR") {
+			hasProjectsDir = true
+		} else if strings.EqualFold(key, "WOLFEDEN_GATE0_AUDIT_LOG") || strings.EqualFold(key, "WOLFEPACK_GATE0_AUDIT_LOG") {
+			hasAuditLog = true
+		}
+	}
+	if hasProjectsDir && hasAuditLog {
+		return environ
+	}
+	hostHome, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(hostHome) == "" {
+		return environ
+	}
+	out := make([]string, 0, len(environ)+2)
+	for _, kv := range environ {
+		if i := strings.Index(kv, "="); i > 0 {
+			key := kv[:i]
+			val := strings.TrimSpace(kv[i+1:])
+			if val == "" && ((!hasProjectsDir && strings.EqualFold(key, "WOLFEPACK_PROJECTS_DIR")) ||
+				(!hasAuditLog && (strings.EqualFold(key, "WOLFEDEN_GATE0_AUDIT_LOG") || strings.EqualFold(key, "WOLFEPACK_GATE0_AUDIT_LOG")))) {
+				continue
+			}
+		}
+		out = append(out, kv)
+	}
+	if !hasProjectsDir {
+		out = append(out, "WOLFEPACK_PROJECTS_DIR="+filepath.Join(hostHome, ".wolfepack", "projects"))
+	}
+	if !hasAuditLog {
+		out = append(out, "WOLFEDEN_GATE0_AUDIT_LOG="+filepath.Join(hostHome, ".wolfepack", "gate0-tool-audit.jsonl"))
+	}
+	return out
+}
+
 // ScrubPupEnv returns a copy of environ hardened for a credential-less Pup
 // child: every PupScrubEnvExact / PupScrubEnvPrefixes credential is removed
 // (case-insensitively), the HumanOnlyEnvKeys tokens are removed whatever the
@@ -2338,6 +2565,7 @@ func StripHumanOnlyEnv(environ []string) []string {
 func ScrubPupEnv(environ []string, opts PupSandboxOptions) []string {
 	out := make([]string, 0, len(environ))
 	home := strings.TrimSpace(opts.SandboxHome)
+	keepLocalCCRToken := opts.AllowLocalCCRAuthToken && isLoopbackAnthropicBaseURL(environ)
 	for _, kv := range environ {
 		i := strings.Index(kv, "=")
 		if i <= 0 {
@@ -2352,6 +2580,11 @@ func ScrubPupEnv(environ []string, opts PupSandboxOptions) []string {
 		if _, ok := PupScrubEnvExact[upper]; ok {
 			if opts.AllowAnthropicAuth && (upper == "ANTHROPIC_API_KEY" || upper == "ANTHROPIC_AUTH_TOKEN") {
 				out = append(out, kv)
+			} else if keepLocalCCRToken && upper == "ANTHROPIC_AUTH_TOKEN" {
+				val := strings.TrimSpace(kv[i+1:])
+				if val != "" && !isLikelyRealAnthropicKey(val) {
+					out = append(out, kv)
+				}
 			}
 			if opts.AllowOpenRouterKey && upper == "OPENROUTER_API_KEY" {
 				out = append(out, kv)
@@ -2522,9 +2755,12 @@ func invokeWorkerCLI(paths config.Paths, opts Options, resolvedModel, promptBody
 				return 2
 			}
 			defer os.RemoveAll(sandboxHome)
+			cmd.Env = ensureGate0HostPathsBeforeSandbox(cmd.Env)
+			isCCR := !nativeAgy && !nativeClaude && !directAnthropic
 			cmd.Env = ScrubPupEnv(cmd.Env, PupSandboxOptions{
-				SandboxHome:        sandboxHome,
-				AllowAnthropicAuth: directAnthropic || nativeClaude,
+				SandboxHome:            sandboxHome,
+				AllowAnthropicAuth:     directAnthropic || nativeClaude,
+				AllowLocalCCRAuthToken: isCCR,
 			})
 		}
 	}

@@ -1010,6 +1010,7 @@ def build_isolated_gate0_settings(
     python_exe=None,
     policy_path=None,
     timeout=10,
+    api_key_helper=None,
 ) -> dict:
     """Build minimal isolated Gate 0 settings JSON without ambient user allow rules."""
     del cwd  # Reserved for caller symmetry; never merges ambient project/user allow rules.
@@ -1030,6 +1031,8 @@ def build_isolated_gate0_settings(
         env_map["WOLFEPACK_GATE0_POLICY_PATH"] = str(policy_path)
     if env_map:
         payload["env"] = env_map
+    if api_key_helper and str(api_key_helper).strip():
+        payload["apiKeyHelper"] = str(api_key_helper).strip()
     return payload
 
 
@@ -1065,6 +1068,7 @@ def write_isolated_gate0_settings(
     python_exe=None,
     policy_path=None,
     timeout=10,
+    api_key_helper=None,
 ) -> str:
     """Write isolated Gate 0 settings JSON to a system temp file and return its path."""
     payload = build_isolated_gate0_settings(
@@ -1074,6 +1078,7 @@ def write_isolated_gate0_settings(
         python_exe=python_exe,
         policy_path=policy_path,
         timeout=timeout,
+        api_key_helper=api_key_helper,
     )
     fd, tmp_name = tempfile.mkstemp(prefix="wolfeden-gate0-settings-", suffix=".json")
     try:

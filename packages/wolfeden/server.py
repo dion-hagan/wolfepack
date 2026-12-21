@@ -19419,7 +19419,7 @@ def _scan_tool_use_for_fence(project_id, thread_id, tool_name, tool_input, *, cw
     fence = _permissions.evaluate_project_path_fence(proj, target, is_write=is_write, cwd=cwd)
     if fence.get("allowed"):
         return None
-    return _projects.append_fence_event(
+    ev = _projects.append_fence_event(
         pid,
         {
             "thread_id": str(thread_id or ""),
@@ -19431,6 +19431,8 @@ def _scan_tool_use_for_fence(project_id, thread_id, tool_name, tool_input, *, cw
         },
         projects_dir=_projects._resolve_projects_dir(),
     )
+    _PROJECTS_QUOTA_ENRICH_SWR.invalidate()
+    return ev
 
 
 def _cold_worker_permission_mode(mode):
@@ -20083,7 +20085,11 @@ class _WarmWorker:
     def start(self):
         claude_exe = _find_claude_exe()
         allow_anthropic_auth = self.source == "claude" or self.model.startswith("claude-")
-        env = _thread_env(self.session_key, allow_anthropic_auth=allow_anthropic_auth)
+        allow_local_ccr_auth = not allow_anthropic_auth
+        env = _thread_env(
+            self.session_key,
+            allow_anthropic_auth=allow_anthropic_auth,
+        )
         env.pop("CLAUDECODE", None)
         should_sandbox = (
             _providers.is_pup_sandbox_role(env.get("WOLFEDEN_TIER"))
@@ -20092,10 +20098,12 @@ class _WarmWorker:
         try:
             if should_sandbox:
                 self._pup_sandbox_home = _providers.create_pup_sandbox_home(self.run_id)
+                env = _providers.ensure_gate0_host_paths_before_sandbox(env)
                 env = _providers.scrub_pup_env(
                     env,
                     sandbox_home=self._pup_sandbox_home,
                     allow_anthropic_auth=allow_anthropic_auth,
+                    allow_local_ccr_auth_token=allow_local_ccr_auth,
                 )
             stream_flags = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
 
@@ -20145,10 +20153,12 @@ class _WarmWorker:
             try:
                 if not str(env.get("WOLFEDEN_PROJECT_ID") or "").strip() and self.cwd:
                     gate0_policy_path = _permissions.write_gate0_fallback_policy(self.cwd)
+                ccr_api_key_helper = _providers._resolve_ccr_api_key_helper(wrapper) if wrapper else None
                 override_path = _permissions.write_isolated_gate0_settings(
                     base_env=ccr_env_map,
                     cwd=self.cwd,
                     policy_path=gate0_policy_path,
+                    api_key_helper=ccr_api_key_helper,
                 )
                 self._gate0_policy_path = gate0_policy_path
                 self._settings_override_path = override_path
@@ -27924,6 +27934,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             except LookupError:
                 self._json(404, {"error": "project not found"})
                 return
+            _PROJECTS_QUOTA_ENRICH_SWR.invalidate()
             self._json(200, res)
             return
         if len(parts) == 5 and parts[:2] == ["api", "projects"] and parts[3:] == ["permissions", "rules"]:

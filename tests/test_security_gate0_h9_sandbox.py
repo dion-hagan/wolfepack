@@ -917,6 +917,55 @@ class TestPythonPupCredentialLessSandbox(unittest.TestCase):
             # Sandbox home must be removed after run_provider_prompt returns.
             self.assertFalse(sb_home.exists())
 
+    def test_local_ccr_auth_token_and_api_key_helper_isolation(self):
+        sb = _providers.create_pup_sandbox_home("ccr-py-unit")
+        try:
+            # Credential-less onboarding file exists inside SandboxHome.
+            cj = sb / ".claude.json"
+            self.assertTrue(cj.is_file())
+            self.assertEqual(json.loads(cj.read_text(encoding="utf-8")), {"hasCompletedOnboarding": True})
+
+            base = {
+                "PATH": "/usr/bin",
+                "ANTHROPIC_BASE_URL": "http://127.0.0.1:3456",
+                "ANTHROPIC_AUTH_TOKEN": "ccr-profile-local-token",
+                "ANTHROPIC_API_KEY": "sk-ant-real-host-key",
+                "OPENROUTER_API_KEY": "sk-or-real-key",
+                "GH_TOKEN": "ghp_real",
+                "WOLFEDEN_HUMAN_TOKEN": "human-secret",
+            }
+            cleaned = _providers.scrub_pup_env(base, sandbox_home=sb, allow_local_ccr_auth_token=True)
+            self.assertEqual(cleaned.get("ANTHROPIC_AUTH_TOKEN"), "ccr-profile-local-token")
+            for forbidden in ("ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "GH_TOKEN", "WOLFEDEN_HUMAN_TOKEN"):
+                self.assertNotIn(forbidden, cleaned)
+
+            # Real sk-ant-* prefix is rejected even on loopback.
+            real_tok = dict(base, ANTHROPIC_AUTH_TOKEN="sk-ant-oat01-secret")
+            cleaned_real = _providers.scrub_pup_env(real_tok, sandbox_home=sb, allow_local_ccr_auth_token=True)
+            self.assertNotIn("ANTHROPIC_AUTH_TOKEN", cleaned_real)
+
+            # Non-loopback URL strips ANTHROPIC_AUTH_TOKEN.
+            remote = dict(base, ANTHROPIC_BASE_URL="https://api.anthropic.com")
+            cleaned_remote = _providers.scrub_pup_env(remote, sandbox_home=sb, allow_local_ccr_auth_token=True)
+            self.assertNotIn("ANTHROPIC_AUTH_TOKEN", cleaned_remote)
+
+            # CCR apiKeyHelper validation: accepts helper in CCR bin/, rejects shell metachars & traversal.
+            with tempfile.TemporaryDirectory() as tmp:
+                ccr_root = pathlib.Path(tmp) / "claude-code-router"
+                bin_dir = ccr_root / "bin"
+                bin_dir.mkdir(parents=True)
+                wrapper = bin_dir / "ccr-claude-code-wrapper-claude-code.cmd"
+                helper = bin_dir / "ccr-claude-code-api-key-claude-code.cmd"
+                wrapper.write_text("@echo off\n", encoding="utf-8")
+                helper.write_text("@echo off\necho tok\n", encoding="utf-8")
+                self.assertEqual(_providers._resolve_ccr_api_key_helper(str(wrapper)), f'"{helper}"')
+                self.assertIsNone(_providers._validate_ccr_api_key_helper(f"{helper} & whoami", bin_dir))
+                outside = pathlib.Path(tmp) / "ccr-claude-code-api-key-claude-code.cmd"
+                outside.write_text("evil\n", encoding="utf-8")
+                self.assertIsNone(_providers._validate_ccr_api_key_helper(str(outside), bin_dir))
+        finally:
+            _providers.cleanup_pup_sandbox_home(sb)
+
 
 if __name__ == "__main__":
     unittest.main()
