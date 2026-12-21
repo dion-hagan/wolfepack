@@ -8794,6 +8794,120 @@ body.light .chat-chrome-pill-sep { background: rgba(15, 23, 42, 0.18); }
 }
 /* --- End Chat Chrome Auto-Hide (wp-obl) --- */
 
+/* --- No-Yank Scroll & New Message Batch Indicator (wp-e3l.18) --- */
+.thread-scroll {
+  overflow-anchor: none;
+}
+.new-msg-pill-anchor {
+  position: relative;
+  height: 0;
+  overflow: visible;
+  z-index: 16;
+  pointer-events: none;
+  flex-shrink: 0;
+}
+.new-msg-pill {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 13px 6px 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(232, 156, 82, 0.65);
+  background: rgba(38, 29, 22, 0.96);
+  backdrop-filter: blur(12px);
+  color: #fff7ee;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: 0.01em;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(232, 156, 82, 0.16);
+  cursor: pointer;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  visibility: hidden;
+  transform: translate(-50%, 10px) scale(0.96);
+  transition: opacity 180ms cubic-bezier(0.22, 1, 0.36, 1), transform 180ms cubic-bezier(0.22, 1, 0.36, 1), visibility 180ms linear, bottom 240ms cubic-bezier(0.22, 1, 0.36, 1), background-color 140ms ease, border-color 140ms ease;
+}
+.new-msg-pill.visible {
+  opacity: 1;
+  pointer-events: auto;
+  visibility: visible;
+  transform: translate(-50%, 0) scale(1);
+}
+.new-msg-pill.visible:hover {
+  background: rgba(52, 39, 29, 0.98);
+  border-color: rgba(246, 196, 138, 0.9);
+  transform: translate(-50%, -1px) scale(1);
+}
+.new-msg-pill:focus-visible {
+  outline: 2px solid var(--claude);
+  outline-offset: 2px;
+}
+.new-msg-pill-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #f6c48a;
+  font-size: 13px;
+  line-height: 1;
+}
+.new-msg-pill-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #e89c52;
+  color: #1b140e;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+.new-msg-pill-count[hidden] {
+  display: none;
+}
+.main.chat-chrome-hidden .new-msg-pill {
+  bottom: 62px;
+}
+:root[data-theme="light"] .new-msg-pill,
+body.theme-light .new-msg-pill,
+body.light .new-msg-pill {
+  background: rgba(255, 250, 242, 0.98);
+  border-color: rgba(154, 52, 18, 0.48);
+  color: #7c2d12;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.16), 0 0 0 1px rgba(154, 52, 18, 0.08);
+}
+:root[data-theme="light"] .new-msg-pill.visible:hover,
+body.theme-light .new-msg-pill.visible:hover,
+body.light .new-msg-pill.visible:hover {
+  background: #fff4e4;
+  border-color: rgba(154, 52, 18, 0.78);
+}
+:root[data-theme="light"] .new-msg-pill-icon,
+body.theme-light .new-msg-pill-icon,
+body.light .new-msg-pill-icon {
+  color: #9a3412;
+}
+:root[data-theme="light"] .new-msg-pill-count,
+body.theme-light .new-msg-pill-count,
+body.light .new-msg-pill-count {
+  background: #9a3412;
+  color: #ffffff;
+}
+@media (prefers-reduced-motion: reduce) {
+  .new-msg-pill {
+    transition-duration: 0.01ms !important;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+/* --- End No-Yank Scroll & New Message Batch Indicator (wp-e3l.18) --- */
+
 /* Projects View & Sidebar Project Groups */
 .projects-view {
   display: none;
@@ -19356,6 +19470,13 @@ body.light .tr-kpi-pill {
       </div>
       <div class="thread-progress-dock" id="threadProgressDock" style="display:none"></div>
     </div>
+    <div class="new-msg-pill-anchor" id="newMsgPillAnchor">
+      <button type="button" class="new-msg-pill" id="newMsgPillBtn" aria-hidden="true" tabindex="-1" aria-label="Jump to new message" title="Jump to top of newest message batch">
+        <span class="new-msg-pill-icon" aria-hidden="true">&#8595;</span>
+        <span class="new-msg-pill-text" id="newMsgPillText">New message</span>
+        <span class="new-msg-pill-count" id="newMsgPillCount" hidden>1</span>
+      </button>
+    </div>
 
     <div class="composer-wrap" id="composerWrap">
       <div class="composer-inner">
@@ -23243,6 +23364,10 @@ body.light .tr-kpi-pill {
     threadScroll: document.getElementById("threadScroll"),
     threadInner: document.getElementById("threadInner"),
     threadProgressDock: document.getElementById("threadProgressDock"),
+    newMsgPillAnchor: document.getElementById("newMsgPillAnchor"),
+    newMsgPillBtn: document.getElementById("newMsgPillBtn"),
+    newMsgPillText: document.getElementById("newMsgPillText"),
+    newMsgPillCount: document.getElementById("newMsgPillCount"),
     composerWrap: document.getElementById("composerWrap"),
     mainPane: document.querySelector("main.main"),
     hdrChromeAutoHideBtn: document.getElementById("hdrChromeAutoHideBtn"),
@@ -25219,7 +25344,29 @@ body.light .tr-kpi-pill {
       // The expanded modal's height is CSS-managed (flex stage); never clamp it.
       if (iframe.hasAttribute("data-report-expanded")) return;
       const clamped = Math.min(Math.max(Math.ceil(h), HTML_REPORT_MIN_HEIGHT), HTML_REPORT_MAX_HEIGHT);
+      const sc = (typeof iframe.closest === "function") ? iframe.closest(".thread-scroll") : null;
+      const prevScrollTop = sc && typeof sc.scrollTop === "number" ? sc.scrollTop : null;
+      const prevHeight = (typeof iframe.offsetHeight === "number" && iframe.offsetHeight > 0)
+        ? iframe.offsetHeight
+        : (parseFloat(iframe.style.height) || HTML_REPORT_DEFAULT_HEIGHT);
+      const prevScRect = sc && typeof sc.getBoundingClientRect === "function" ? sc.getBoundingClientRect() : null;
+      const prevIframeRect = typeof iframe.getBoundingClientRect === "function" ? iframe.getBoundingClientRect() : null;
       iframe.style.height = clamped + "px";
+      if (sc && prevScrollTop != null) {
+        const ctl = sc.__wdNewMsgScroll || null;
+        if (ctl && typeof ctl.onEmbeddedResize === "function") {
+          ctl.onEmbeddedResize({
+            iframe: iframe,
+            prevScrollTop: prevScrollTop,
+            prevHeight: prevHeight,
+            nextHeight: clamped,
+            prevScRect: prevScRect,
+            prevIframeRect: prevIframeRect,
+          });
+        } else if (prevScRect && prevIframeRect && prevIframeRect.top >= prevScRect.top - 1) {
+          if (sc.scrollTop !== prevScrollTop) sc.scrollTop = prevScrollTop;
+        }
+      }
       return;
     }
   }
@@ -30183,8 +30330,9 @@ body.light .tr-kpi-pill {
       // re-sync the machine once the browser has processed the jump, so an
       // auto-scroll never accumulates into a hide. If a hidden thread was
       // programmatically scrolled to the top/bottom edge, reveal chrome cleanly.
-      markProgrammaticScroll: function () {
-        suppressScrollUntil = nowMs() + 80;
+      markProgrammaticScroll: function (durationMs) {
+        const holdMs = (typeof durationMs === "number" && isFinite(durationMs) && durationMs > 80) ? durationMs : 80;
+        suppressScrollUntil = nowMs() + holdMs;
         setTimeout(function () {
           syncStateScrollPosition();
           const st = el.threadScroll;
@@ -30201,7 +30349,7 @@ body.light .tr-kpi-pill {
               reconcile(false);
             }
           }
-        }, 100);
+        }, holdMs + 20);
       },
       isEnabled: function () { return Boolean(autoState.enabled); },
       isHidden: function () { return Boolean(autoState.hidden); },
@@ -30211,6 +30359,460 @@ body.light .tr-kpi-pill {
     return api;
   })();
   // --- End Chat Chrome Auto-Hide Controller (wp-obl) ---
+
+  // --- No-Yank Scroll & New Message Batch State Machine (wp-e3l.18) ---
+  // Pure, DOM-free state machine tracking the newest unseen incoming message
+  // batch so incoming SSE/polled messages NEVER yank scrollTop. Shared by
+  // #threadScroll and reusable by future pinned side-panel threads (wp-e3l.16).
+  const NEW_MSG_SCROLL_DEFAULTS = Object.freeze({
+    topAnchorPadPx: 16,
+    visibleIntoViewportPx: 40,
+    bottomClearTolerancePx: 16,
+    anchorHoldMs: 3000,
+    programmaticSuppressMs: 480,
+  });
+
+  function classifyIncomingScrollItem(item) {
+    if (!item || typeof item !== "object") return "ignore";
+    const kind = String(item.kind || "").trim().toLowerCase();
+    if (kind === "assistant") return "message";
+    if (kind === "compaction") return "message";
+    if (kind === "thinking" || kind === "tool_use" || kind === "tool_result") return "work";
+    if (kind === "system_result") {
+      return (item.is_error || (typeof item.text === "string" && item.text.trim().length > 0))
+        ? "message"
+        : "meta";
+    }
+    if (kind === "user") {
+      const senderMeta = (item.sender_meta && typeof item.sender_meta === "object") ? item.sender_meta : null;
+      const senderType = String(item.sender_type || "").trim().toLowerCase();
+      const senderLabel = String(item.sender || "You").trim() || "You";
+      const isAgent = Boolean(
+        (senderType && senderType !== "user") ||
+        (senderMeta && (senderMeta.name || senderMeta.handle || (senderMeta.kind && senderMeta.kind !== "user"))) ||
+        (senderLabel !== "You" && senderLabel.toLowerCase() !== "user")
+      );
+      return isAgent ? "message" : "user_self";
+    }
+    return "ignore";
+  }
+
+  function createNewMsgBatchState() {
+    return {
+      active: false,
+      batchStartKey: null,
+      messageCount: 0,
+      hasWork: false,
+      dismissedBy: null,
+    };
+  }
+
+  function getNewMsgDisplayCount(s) {
+    if (!s || !s.active) return 0;
+    return Math.max(1, Number(s.messageCount) || 0);
+  }
+
+  function formatNewMsgPillLabel(s) {
+    const n = getNewMsgDisplayCount(s);
+    if (n <= 0) return { text: "New message", count: 0, ariaLabel: "Jump to new message" };
+    if (n === 1) return { text: "New message", count: 1, ariaLabel: "Jump to new message" };
+    return { text: "New messages", count: n, ariaLabel: "Jump to " + n + " new messages" };
+  }
+
+  function isBatchStartViewed(metrics, opts) {
+    if (!metrics || typeof metrics !== "object") return false;
+    const cfg = opts || NEW_MSG_SCROLL_DEFAULTS;
+    const scrollTop = Number(metrics.scrollTop);
+    const clientHeight = Number(metrics.clientHeight);
+    const scrollHeight = Number(metrics.scrollHeight);
+    const elemTop = Number(metrics.elemTop);
+    const elemHeight = Number(metrics.elemHeight);
+    if (!isFinite(scrollTop) || !isFinite(clientHeight) || !isFinite(scrollHeight) || !isFinite(elemTop)) {
+      return false;
+    }
+    const maxScroll = Math.max(0, scrollHeight - clientHeight);
+    const viewportBottom = scrollTop + clientHeight;
+    const safeH = isFinite(elemHeight) && elemHeight > 0 ? elemHeight : 0;
+    const elemBottom = elemTop + safeH;
+    // If there is no vertical overflow and the entire element fits in the viewport,
+    // it is already fully visible without scrolling.
+    if (maxScroll <= 2 && elemTop >= scrollTop - 2 && elemBottom <= viewportBottom + 2) {
+      return true;
+    }
+    const bottomTol = cfg.bottomClearTolerancePx != null ? cfg.bottomClearTolerancePx : 16;
+    if (maxScroll > 0 && (maxScroll - scrollTop) <= bottomTol && elemTop < viewportBottom - 8) {
+      return true;
+    }
+    const minVisible = Math.min(
+      cfg.visibleIntoViewportPx != null ? cfg.visibleIntoViewportPx : 40,
+      safeH > 0 ? Math.max(16, Math.round(safeH * 0.5)) : 40
+    );
+    return elemTop <= (viewportBottom - minVisible) && elemTop >= (scrollTop - 4);
+  }
+
+  function computeTopAnchorScrollTop(metrics, opts) {
+    if (!metrics || typeof metrics !== "object") return 0;
+    const cfg = opts || NEW_MSG_SCROLL_DEFAULTS;
+    const scrollTop = Number(metrics.scrollTop) || 0;
+    const scrollHeight = Number(metrics.scrollHeight) || 0;
+    const clientHeight = Number(metrics.clientHeight) || 0;
+    const elemOffsetFromViewportTop = Number(metrics.elemOffsetFromViewportTop) || 0;
+    const pad = typeof metrics.topPadPx === "number" && isFinite(metrics.topPadPx)
+      ? metrics.topPadPx
+      : (cfg.topAnchorPadPx != null ? cfg.topAnchorPadPx : 16);
+    const rawTarget = scrollTop + elemOffsetFromViewportTop - pad;
+    const maxScroll = Math.max(0, scrollHeight - clientHeight);
+    return Math.max(0, Math.min(maxScroll, Math.round(rawTarget)));
+  }
+
+  function stepNewMsgBatchState(prevState, event) {
+    const s = prevState || createNewMsgBatchState();
+    const ev = event || {};
+    if (ev.type === "reset" || ev.type === "click" || ev.type === "viewed") {
+      return {
+        active: false,
+        batchStartKey: null,
+        messageCount: 0,
+        hasWork: false,
+        dismissedBy: ev.reason || ev.type,
+      };
+    }
+    if (ev.type !== "incoming") return s;
+    const entries = Array.isArray(ev.entries) ? ev.entries : [];
+    if (!entries.length) return s;
+
+    let active = Boolean(s.active);
+    let batchStartKey = s.batchStartKey;
+    let messageCount = Number(s.messageCount) || 0;
+    let hasWork = Boolean(s.hasWork);
+
+    for (let i = 0; i < entries.length; i++) {
+      const ent = entries[i];
+      if (!ent) continue;
+      const role = ent.role || classifyIncomingScrollItem(ent.item);
+      if (role === "user_self") {
+        active = false;
+        batchStartKey = null;
+        messageCount = 0;
+        hasWork = false;
+        continue;
+      }
+      if (role === "message") {
+        if (!active) {
+          active = true;
+          batchStartKey = ent.key != null ? ent.key : null;
+          messageCount = 1;
+          hasWork = false;
+        } else {
+          if (batchStartKey == null && ent.key != null) batchStartKey = ent.key;
+          messageCount += 1;
+        }
+      } else if (role === "work") {
+        if (!active && ent.isNewBlock) {
+          active = true;
+          batchStartKey = ent.key != null ? ent.key : null;
+          messageCount = 0;
+          hasWork = true;
+        } else if (active) {
+          hasWork = true;
+        }
+      }
+    }
+    return {
+      active: active,
+      batchStartKey: active ? batchStartKey : null,
+      messageCount: active ? messageCount : 0,
+      hasWork: active ? hasWork : false,
+      dismissedBy: active ? null : s.dismissedBy,
+    };
+  }
+  // --- End No-Yank Scroll & New Message Batch State Machine (wp-e3l.18) ---
+
+  // --- No-Yank Scroll & New Message Batch Controller (wp-e3l.18) ---
+  // Reusable DOM controller for #threadScroll (and future pinned side-panel
+  // threads in wp-e3l.16). Preserves user viewport on incoming items, renders
+  // the floating clickable New message pill, anchors TOP of batch to TOP of
+  // viewport on click, auto-clears when scrolled into view, and guards against
+  // asynchronous iframe height-resize scroll shifts.
+  function createNewMessageScrollController(cfg) {
+    const scrollEl = cfg && cfg.scrollEl ? cfg.scrollEl : null;
+    const innerEl = cfg && cfg.innerEl ? cfg.innerEl : null;
+    const pillBtn = cfg && cfg.pillBtn ? cfg.pillBtn : null;
+    const pillTextEl = cfg && cfg.pillTextEl ? cfg.pillTextEl : null;
+    const pillCountEl = cfg && cfg.pillCountEl ? cfg.pillCountEl : null;
+    const onProgrammaticScroll = cfg && typeof cfg.onProgrammaticScroll === "function"
+      ? cfg.onProgrammaticScroll
+      : null;
+
+    let batchState = createNewMsgBatchState();
+    let batchStartEl = null;
+    let activeAnchor = null; // { el, expiresAt, pad }
+    let suppressAutoClearUntil = 0;
+    let inited = false;
+
+    function nowMs() { return Date.now(); }
+
+    function reducedMotion() {
+      try {
+        return Boolean(typeof window !== "undefined" && window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+      } catch (_) {
+        return false;
+      }
+    }
+
+    function isElConnected(node) {
+      if (!node) return false;
+      if (typeof node.isConnected === "boolean") return node.isConnected;
+      if (innerEl && typeof innerEl.contains === "function") return innerEl.contains(node);
+      return true;
+    }
+
+    function resolveBatchStartEl() {
+      if (batchStartEl && isElConnected(batchStartEl)) return batchStartEl;
+      if (batchState.batchStartKey != null && innerEl && typeof innerEl.querySelector === "function") {
+        const found = innerEl.querySelector('[data-msg-index="' + String(batchState.batchStartKey) + '"]');
+        if (found) {
+          batchStartEl = found;
+          return found;
+        }
+      }
+      return null;
+    }
+
+    function measureElemMetrics(targetEl) {
+      if (!scrollEl || !targetEl) return null;
+      if (typeof scrollEl.getBoundingClientRect !== "function" || typeof targetEl.getBoundingClientRect !== "function") {
+        return null;
+      }
+      const scRect = scrollEl.getBoundingClientRect();
+      const elRect = targetEl.getBoundingClientRect();
+      const elemOffsetFromViewportTop = elRect.top - scRect.top;
+      return {
+        scrollTop: scrollEl.scrollTop,
+        scrollHeight: scrollEl.scrollHeight,
+        clientHeight: scrollEl.clientHeight,
+        elemTop: scrollEl.scrollTop + elemOffsetFromViewportTop,
+        elemHeight: elRect.height || targetEl.offsetHeight || 0,
+        elemOffsetFromViewportTop: elemOffsetFromViewportTop,
+      };
+    }
+
+    function syncPillUi() {
+      if (!pillBtn) return;
+      const show = Boolean(batchState.active && resolveBatchStartEl());
+      const lbl = formatNewMsgPillLabel(batchState);
+      if (pillTextEl) pillTextEl.textContent = lbl.text;
+      if (pillCountEl) {
+        if (lbl.count > 1) {
+          pillCountEl.textContent = String(lbl.count);
+          pillCountEl.hidden = false;
+        } else {
+          pillCountEl.textContent = String(Math.max(1, lbl.count));
+          pillCountEl.hidden = true;
+        }
+      }
+      pillBtn.classList.toggle("visible", show);
+      pillBtn.setAttribute("aria-hidden", show ? "false" : "true");
+      pillBtn.setAttribute("tabindex", show ? "0" : "-1");
+      pillBtn.setAttribute("aria-label", lbl.ariaLabel);
+      pillBtn.setAttribute("data-unread-count", String(lbl.count));
+    }
+
+    function clearAnchor() {
+      activeAnchor = null;
+    }
+
+    function reset(reason) {
+      batchState = stepNewMsgBatchState(batchState, { type: "reset", reason: reason || "reset" });
+      batchStartEl = null;
+      clearAnchor();
+      syncPillUi();
+    }
+
+    function jumpToBatchTop() {
+      const targetEl = resolveBatchStartEl();
+      if (!scrollEl || !targetEl) {
+        reset("click-missing");
+        return false;
+      }
+      const metrics = measureElemMetrics(targetEl);
+      if (!metrics) {
+        reset("click-no-metrics");
+        return false;
+      }
+      const pad = NEW_MSG_SCROLL_DEFAULTS.topAnchorPadPx;
+      const targetTop = computeTopAnchorScrollTop(metrics, { topAnchorPadPx: pad });
+      const useInstant = reducedMotion();
+      suppressAutoClearUntil = nowMs() + NEW_MSG_SCROLL_DEFAULTS.programmaticSuppressMs;
+      if (onProgrammaticScroll) {
+        onProgrammaticScroll(useInstant ? 80 : NEW_MSG_SCROLL_DEFAULTS.programmaticSuppressMs);
+      }
+      activeAnchor = {
+        el: targetEl,
+        expiresAt: nowMs() + NEW_MSG_SCROLL_DEFAULTS.anchorHoldMs,
+        pad: pad,
+      };
+      batchState = stepNewMsgBatchState(batchState, { type: "click", reason: "pill-click" });
+      batchStartEl = null;
+      syncPillUi();
+      if (!useInstant && typeof scrollEl.scrollTo === "function") {
+        try {
+          scrollEl.scrollTo({ top: targetTop, behavior: "smooth" });
+        } catch (_) {
+          scrollEl.scrollTop = targetTop;
+        }
+      } else {
+        scrollEl.scrollTop = targetTop;
+      }
+      return true;
+    }
+
+    function onIncomingItems(incomingEntries) {
+      if (!Array.isArray(incomingEntries) || !incomingEntries.length) return;
+      const wasActive = batchState.active;
+      const normEntries = [];
+      let firstEligibleEl = null;
+      for (let i = 0; i < incomingEntries.length; i++) {
+        const raw = incomingEntries[i];
+        if (!raw) continue;
+        const role = raw.role || classifyIncomingScrollItem(raw.item);
+        const node = raw.el || null;
+        const key = raw.key != null
+          ? raw.key
+          : (node && typeof node.getAttribute === "function" ? node.getAttribute("data-msg-index") : null);
+        const isNewBlock = raw.isNewBlock !== undefined ? Boolean(raw.isNewBlock) : Boolean(node);
+        normEntries.push({ role: role, key: key, isNewBlock: isNewBlock });
+        if (role === "user_self") {
+          firstEligibleEl = null;
+        } else if (!firstEligibleEl && node && isElConnected(node) && (role === "message" || (role === "work" && isNewBlock))) {
+          firstEligibleEl = node;
+        }
+      }
+      batchState = stepNewMsgBatchState(batchState, { type: "incoming", entries: normEntries });
+      if (!batchState.active) {
+        batchStartEl = null;
+        syncPillUi();
+        return;
+      }
+      if (!wasActive || !batchStartEl || !isElConnected(batchStartEl)) {
+        if (firstEligibleEl) batchStartEl = firstEligibleEl;
+      }
+      const startNode = resolveBatchStartEl();
+      if (startNode) {
+        const metrics = measureElemMetrics(startNode);
+        if (metrics && isBatchStartViewed(metrics, NEW_MSG_SCROLL_DEFAULTS)) {
+          batchState = stepNewMsgBatchState(batchState, { type: "viewed", reason: "already-in-view" });
+          batchStartEl = null;
+        }
+      }
+      syncPillUi();
+    }
+
+    function onScroll() {
+      if (!batchState.active || !scrollEl) return;
+      if (nowMs() < suppressAutoClearUntil) return;
+      const targetEl = resolveBatchStartEl();
+      if (!targetEl) {
+        reset("detached");
+        return;
+      }
+      const metrics = measureElemMetrics(targetEl);
+      if (metrics && isBatchStartViewed(metrics, NEW_MSG_SCROLL_DEFAULTS)) {
+        batchState = stepNewMsgBatchState(batchState, { type: "viewed", reason: "manual-scroll" });
+        batchStartEl = null;
+        syncPillUi();
+      }
+    }
+
+    function onEmbeddedResize(info) {
+      if (!scrollEl || !info) return;
+      const prevScrollTop = Number(info.prevScrollTop);
+      const prevHeight = Number(info.prevHeight);
+      const nextHeight = Number(info.nextHeight);
+      const prevScRect = info.prevScRect;
+      const prevIframeRect = info.prevIframeRect;
+      const deltaH = (isFinite(nextHeight) && isFinite(prevHeight)) ? (nextHeight - prevHeight) : 0;
+
+      // 1. If the user just clicked "New message" to anchor a batch's top,
+      // keep that batch's top pinned cleanly even while iframes finish sizing.
+      if (activeAnchor && nowMs() <= activeAnchor.expiresAt && isElConnected(activeAnchor.el)) {
+        const m = measureElemMetrics(activeAnchor.el);
+        if (m) {
+          const desired = computeTopAnchorScrollTop(m, { topAnchorPadPx: activeAnchor.pad });
+          if (Math.abs(desired - scrollEl.scrollTop) >= 1) {
+            suppressAutoClearUntil = nowMs() + 120;
+            if (onProgrammaticScroll) onProgrammaticScroll(120);
+            scrollEl.scrollTop = desired;
+          }
+          return;
+        }
+      } else if (activeAnchor && nowMs() > activeAnchor.expiresAt) {
+        activeAnchor = null;
+      }
+
+      // 2. If the resized iframe is strictly ABOVE the visible viewport,
+      // compensate scrollTop by deltaH so the currently viewed content stays put.
+      if (prevScRect && prevIframeRect && prevIframeRect.bottom <= prevScRect.top + 1 && deltaH !== 0) {
+        const maxScroll = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+        const compensated = Math.max(0, Math.min(maxScroll, Math.round(prevScrollTop + deltaH)));
+        if (scrollEl.scrollTop !== compensated) {
+          suppressAutoClearUntil = nowMs() + 100;
+          if (onProgrammaticScroll) onProgrammaticScroll(100);
+          scrollEl.scrollTop = compensated;
+        }
+        return;
+      }
+
+      // 3. Otherwise (below or intersecting the viewport), preserve scrollTop
+      // strictly so async iframe growth never shifts or yanks the viewport.
+      if (isFinite(prevScrollTop) && scrollEl.scrollTop !== prevScrollTop) {
+        scrollEl.scrollTop = prevScrollTop;
+      }
+    }
+
+    function init() {
+      if (inited) return;
+      inited = true;
+      if (scrollEl) {
+        scrollEl.__wdNewMsgScroll = api;
+        scrollEl.addEventListener("scroll", onScroll, { passive: true });
+        scrollEl.addEventListener("wheel", clearAnchor, { passive: true });
+        scrollEl.addEventListener("touchstart", clearAnchor, { passive: true });
+        scrollEl.addEventListener("pointerdown", clearAnchor, { passive: true });
+      }
+      if (pillBtn) {
+        pillBtn.addEventListener("click", function () {
+          jumpToBatchTop();
+        });
+      }
+      syncPillUi();
+    }
+
+    const api = {
+      init: init,
+      clear: reset,
+      onIncomingItems: onIncomingItems,
+      jumpToBatchTop: jumpToBatchTop,
+      onEmbeddedResize: onEmbeddedResize,
+      clearAnchor: clearAnchor,
+      getState: function () { return batchState; },
+      getBatchStartEl: resolveBatchStartEl,
+      isVisible: function () { return Boolean(batchState.active && resolveBatchStartEl()); },
+    };
+    return api;
+  }
+
+  const newMsgScroll = createNewMessageScrollController({
+    scrollEl: el.threadScroll,
+    innerEl: el.threadInner,
+    pillBtn: el.newMsgPillBtn,
+    pillTextEl: el.newMsgPillText,
+    pillCountEl: el.newMsgPillCount,
+    onProgrammaticScroll: function (ms) {
+      if (chatChromeAutoHide) chatChromeAutoHide.markProgrammaticScroll(ms);
+    },
+  });
+  // --- End No-Yank Scroll & New Message Batch Controller (wp-e3l.18) ---
 
   // --- UX Slim Chrome Pure Helpers (wp-m74) ---
   const UX_SLIM_CHROME_CTX_INLINE_THRESHOLD_PCT = 60;
@@ -33116,6 +33718,7 @@ body.light .tr-kpi-pill {
       }
     }
     if (chatChromeAutoHide) chatChromeAutoHide.reset("view-switch");
+    if (newMsgScroll) newMsgScroll.clear("view-switch");
     closeAllSlimPopovers();
     syncShellSidebarPanes(activePage);
     if (el.navTabs) {
@@ -33215,6 +33818,7 @@ body.light .tr-kpi-pill {
 
   function showDenWelcome() {
     if (chatChromeAutoHide) chatChromeAutoHide.reset("welcome");
+    if (newMsgScroll) newMsgScroll.clear("welcome");
     disconnectStream();
     state.userClearedActive = true;
     state.activeId = null;
@@ -43115,7 +43719,7 @@ body.light .tr-kpi-pill {
     const isFromCache = Boolean(opts && opts.fromCache);
     const loadingEl = el.threadInner.querySelector(".thread-loading-state, .thread-load-error");
     if (loadingEl) loadingEl.remove();
-    const stick = forceScroll || isNearBottom();
+    const prevScrollTop = el.threadScroll ? el.threadScroll.scrollTop : 0;
     state.activeMeta = data.meta || null;
     if (!isFromCache && state.activeId && state.loadingSessionId === state.activeId) {
       state.loadingSessionId = null;
@@ -43154,10 +43758,27 @@ body.light .tr-kpi-pill {
     const skipCount = Math.max(0, state.totalItems - startIdx);
     const freshItems = skipCount > 0 ? items.slice(skipCount) : items;
     let mayHaveChangedFiles = false;
+    const incomingBatchEntries = [];
     for (const item of freshItems) {
+      const prevChildCount = el.threadInner.children.length;
+      const prevWorkGroupEl = state.activeWorkGroup ? state.activeWorkGroup.rootEl : null;
+      const msgIdxBefore = state.threadItems.length;
       appendItem(item);
       if (item.kind === "tool_use" || item.kind === "tool_result") {
         mayHaveChangedFiles = true;
+      }
+      if (!forceScroll) {
+        const addedNode = el.threadInner.children.length > prevChildCount
+          ? el.threadInner.children[el.threadInner.children.length - 1]
+          : null;
+        const currWorkGroupEl = state.activeWorkGroup ? state.activeWorkGroup.rootEl : null;
+        const createdNewWorkGroup = Boolean(currWorkGroupEl && currWorkGroupEl !== prevWorkGroupEl);
+        incomingBatchEntries.push({
+          item: item,
+          el: addedNode || (createdNewWorkGroup ? currWorkGroupEl : null),
+          key: msgIdxBefore,
+          isNewBlock: Boolean(addedNode || createdNewWorkGroup),
+        });
       }
     }
     if (state.activeId) {
@@ -43205,9 +43826,17 @@ body.light .tr-kpi-pill {
         runDrawerSearch({ keepScroll: true });
       }
     }
-    if (stick && (forceScroll || freshItems.length > 0)) {
+    if (forceScroll) {
+      if (newMsgScroll) newMsgScroll.clear("force-scroll");
       if (chatChromeAutoHide) chatChromeAutoHide.markProgrammaticScroll();
       el.threadScroll.scrollTop = el.threadScroll.scrollHeight;
+    } else if (freshItems.length > 0) {
+      if (el.threadScroll && el.threadScroll.scrollTop !== prevScrollTop) {
+        el.threadScroll.scrollTop = prevScrollTop;
+      }
+      if (newMsgScroll) {
+        newMsgScroll.onIncomingItems(incomingBatchEntries);
+      }
     }
     if (mayHaveChangedFiles && state.drawerOpen && state.drawerTab === "changes") {
       fetchSessionDiff();
@@ -43246,6 +43875,7 @@ body.light .tr-kpi-pill {
   async function selectSession(id) {
     if (!id) return;
     if (chatChromeAutoHide) chatChromeAutoHide.reset("thread-switch");
+    if (newMsgScroll) newMsgScroll.clear("thread-switch");
     closeAllSlimPopovers();
     closeQuickAddDirBar();
     renderApprovalBanner(null);
@@ -43866,6 +44496,7 @@ body.light .tr-kpi-pill {
       createdAt: new Date().toISOString(),
     });
     if (el.threadScroll) {
+      if (newMsgScroll) newMsgScroll.clear("user-send");
       if (chatChromeAutoHide) chatChromeAutoHide.markProgrammaticScroll();
       el.threadScroll.scrollTop = el.threadScroll.scrollHeight;
     }
@@ -51080,6 +51711,7 @@ body.light .tr-kpi-pill {
   });
   el.sessionList.addEventListener("scroll", closeRowMenu);
   if (chatChromeAutoHide) chatChromeAutoHide.init();
+  if (newMsgScroll) newMsgScroll.init();
   el.closeRenameModal.addEventListener("click", closeRenameModal);
   el.cancelRenameBtn.addEventListener("click", closeRenameModal);
   el.renameModal.addEventListener("click", function (ev) {
@@ -51793,7 +52425,9 @@ body.light .tr-kpi-pill {
     const sig = councilRenderSig(c);
     if (sig !== state.lastCouncilSig) {
       const sc = el.threadScroll;
-      const nearBottom = !sc || (sc.scrollHeight - sc.scrollTop - sc.clientHeight) <= 150;
+      const hadPrevSig = Boolean(state.lastCouncilSig);
+      const prevScrollTop = sc ? sc.scrollTop : 0;
+      const prevTurnCount = Array.isArray(state.threadItems) ? state.threadItems.length : 0;
       state.lastCouncilSig = sig;
       const turns = Array.isArray(c.turns) ? c.turns : [];
       const alphaColorMap = {};
@@ -51884,9 +52518,26 @@ body.light .tr-kpi-pill {
       if (state.panelSearchQuery && state.drawerOpen && state.drawerTab === "search") {
         runDrawerSearch({ keepScroll: true });
       }
-      if (nearBottom && sc) {
+      if (!hadPrevSig && sc) {
+        if (newMsgScroll) newMsgScroll.clear("council-load");
         if (chatChromeAutoHide) chatChromeAutoHide.markProgrammaticScroll();
         sc.scrollTop = sc.scrollHeight;
+      } else if (sc) {
+        if (sc.scrollTop !== prevScrollTop) sc.scrollTop = prevScrollTop;
+        if (turns.length > prevTurnCount && newMsgScroll) {
+          const newCouncilEntries = [];
+          for (let ti = prevTurnCount; ti < turns.length; ti++) {
+            const tObj = turns[ti];
+            const turnNode = el.threadInner.querySelector('.council-turn[data-msg-index="' + ti + '"]');
+            newCouncilEntries.push({
+              item: { kind: tObj && tObj.speaker_type === "user" ? "user" : "assistant", sender: tObj && tObj.speaker_type === "user" ? "You" : (tObj && tObj.speaker || "Alpha") },
+              el: turnNode,
+              key: ti,
+              isNewBlock: Boolean(turnNode),
+            });
+          }
+          newMsgScroll.onIncomingItems(newCouncilEntries);
+        }
       }
     }
 
@@ -51898,6 +52549,7 @@ body.light .tr-kpi-pill {
   async function selectCouncil(cid) {
     if (!cid) return;
     if (chatChromeAutoHide) chatChromeAutoHide.reset("council-switch");
+    if (newMsgScroll) newMsgScroll.clear("council-switch");
     closeAllSlimPopovers();
     closeQuickAddDirBar();
     syncComposerRotatedBanner(null);
@@ -51944,6 +52596,7 @@ body.light .tr-kpi-pill {
     const msg = (el.replyInput.value || "").trim();
     if (!msg || !state.activeCouncilId) return;
     if (chatChromeAutoHide) chatChromeAutoHide.reveal("message-submit");
+    if (newMsgScroll) newMsgScroll.clear("user-send");
     if (state.replyInFlight) return;
     if (isCurrentTargetBusy()) {
       enqueueActiveMessage();
