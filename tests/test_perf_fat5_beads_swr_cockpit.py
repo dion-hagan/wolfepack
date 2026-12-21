@@ -644,6 +644,73 @@ class TestFastPreviewBatchAndCockpitHealth(_Fat5BeadsHarness):
                 f"SWR /api/cockpit/health must respond <250ms even with 600ms bd delay, took {dt_ms:.1f}ms",
             )
 
+    def test_cross_project_batch_partial_failure_returns_errors_not_missing(self) -> None:
+        _beads_store.clear_beads_read_cache()
+        orig_run_json = _beads_store.BeadsClient._run_json
+        wp_norm = os.path.normcase(str(self.repo_wp.resolve()))
+
+        def _flaky_run_json(client_self, project_cwd, args, *, timeout=None):
+            cwd_norm = os.path.normcase(str(pathlib.Path(project_cwd).resolve()))
+            if cwd_norm == wp_norm and args[:1] == ["list"]:
+                return {
+                    "ok": False,
+                    "code": "bd_error",
+                    "error": "simulated dolt lock timeout",
+                    "returncode": 1,
+                    "stderr": "dolt lock timeout",
+                    "stdout": "",
+                }
+            return orig_run_json(client_self, project_cwd, args, timeout=timeout)
+
+        with mock.patch.object(_beads_store.BeadsClient, "_run_json", _flaky_run_json):
+            st, body = self._req("GET", "/api/beads/batch?ids=wp-fat.5,oa-101,zz-999&view=preview")
+        self.assertEqual(st, 200, body)
+        self.assertTrue(body.get("ok"))
+        self.assertIn("oa-101", body.get("beads") or {})
+        self.assertNotIn("wp-fat.5", body.get("missing") or [], "failing project ID must NEVER be reported missing")
+        self.assertIn("zz-999", body.get("missing") or [])
+        errors = body.get("errors") or {}
+        self.assertIn("wp-fat.5", errors, body)
+        self.assertEqual(errors["wp-fat.5"].get("code"), "bd_error")
+        self.assertEqual(errors["wp-fat.5"].get("project_id"), self.proj_wp["id"])
+
+    def test_cold_cockpit_health_timeout_bound_degrades_gracefully(self) -> None:
+        _beads_store.clear_beads_read_cache()
+        self.assertLessEqual(_beads_store.COCKPIT_BD_TIMEOUT_SEC, 8.0)
+        self.assertLessEqual(
+            min(_beads_store.DETECT_BD_TIMEOUT_SEC, 3.0) + _beads_store.COCKPIT_BD_TIMEOUT_SEC,
+            11.0,
+        )
+
+        recorded_detect_timeouts: list[float] = []
+
+        def _spy_detect(bd_bin=None, *, timeout=_beads_store.DETECT_BD_TIMEOUT_SEC, runner=None):
+            recorded_detect_timeouts.append(float(timeout))
+            return {"available": False, "error": "spy-offline"}
+
+        with mock.patch.object(_beads_store, "detect_beads_cli", _spy_detect):
+            _beads_store.build_cockpit_snapshot(self.proj_wp)
+        self.assertEqual(len(recorded_detect_timeouts), 1)
+        self.assertLessEqual(recorded_detect_timeouts[0], 3.0)
+
+        def _stalling_runner(argv, cwd, timeout):
+            if any(tok in ("--version", "version") for tok in argv):
+                return (0, "bd version 1.4.0", "")
+            raise subprocess.TimeoutExpired(argv, timeout)
+
+        client = _beads_store.BeadsClient(
+            bd_bin=["fake-bd"],
+            runner=_stalling_runner,
+            timeout=_beads_store.COCKPIT_BD_TIMEOUT_SEC,
+        )
+        t0 = time.perf_counter()
+        snap = _beads_store.build_cockpit_snapshot(self.proj_wp, client=client)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        self.assertTrue(snap.get("ok"))
+        self.assertFalse(snap["dag"]["available"])
+        self.assertIn("timed out", str(snap["dag"].get("error") or "").lower())
+        self.assertLess(elapsed_ms, 12000.0)
+
 
 class TestFrontendBeadPreviewBatchAndDebounce(unittest.TestCase):
     @unittest.skipUnless(NODE, "node is not installed")
@@ -747,6 +814,126 @@ function assertEq(a, b, msg) {{ if (a !== b) throw new Error(msg + ": got " + JS
             proc = _run_node(p, pathlib.Path(tmp))
         self.assertEqual(proc.returncode, 0, f"Node test failed:\n{proc.stdout}\n{proc.stderr}")
         self.assertIn("FAT5_FRONTEND_UNIT_OK", proc.stdout)
+
+    @unittest.skipUnless(NODE, "node is not installed")
+    def test_frontend_batch_partial_errors_abort_and_stale_refresh_via_node(self) -> None:
+        html = INDEX_HTML.read_text(encoding="utf-8")
+        m_start = html.index("// --- Native Inline Bead Ref Highlighting")
+        m_end = html.index("// --- End Native Inline Bead Ref Highlighting")
+        pure_src = html[m_start:m_end]
+        h_start = html.index("  function hydrateBeadDeckBatchForControllers(ctrls) {")
+        h_end = html.index("  function collectBeadDeckRefsFromRoot(msgEl) {")
+        hydrate_src = html[h_start:h_end]
+
+        js = f"""
+function esc(s) {{ return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"); }}
+function assertEq(a, b, msg) {{ if (a !== b) throw new Error(msg + ": got " + JSON.stringify(a) + " expected " + JSON.stringify(b)); }}
+{pure_src}
+const beadDeckActiveAborts = new Set();
+function beadDeckCurrentProjectId() {{ return ""; }}
+function renderBeadDeckController() {{}}
+{hydrate_src}
+
+(async function () {{
+  // 1. Partial batch errors must NOT be cached as not_found; Retry re-fetches and succeeds
+  clearBeadPreviewCache();
+  let batchCalls = 0;
+  const flakyBatchFetch = async function () {{
+    batchCalls += 1;
+    if (batchCalls === 1) {{
+      return {{
+        ok: true,
+        status: 200,
+        json: async () => ({{
+          ok: true,
+          view: "preview",
+          beads: {{ "oa-1": {{ id: "oa-1", title: "Healthy", status: "open" }} }},
+          projects: {{ "oa-1": "proj_oa" }},
+          missing: ["zz-404"],
+          errors: {{ "wp-err1": {{ project_id: "proj_wp", code: "bd_error", error: "dolt lock timeout" }} }},
+          count: 1,
+        }}),
+      }};
+    }}
+    return {{
+      ok: true,
+      status: 200,
+      json: async () => ({{
+        ok: true,
+        view: "preview",
+        beads: {{ "wp-err1": {{ id: "wp-err1", title: "Recovered", status: "in_progress" }} }},
+        projects: {{ "wp-err1": "proj_wp" }},
+        missing: [],
+        errors: {{}},
+        count: 1,
+      }}),
+    }};
+  }};
+  const r1 = await fetchBeadPreviewBatch(["oa-1", "wp-err1", "zz-404"], {{ fetchImpl: flakyBatchFetch }});
+  assertEq(r1["oa-1"].status, "ok", "healthy bead ok");
+  assertEq(r1["zz-404"].status, "not_found", "truly missing bead not_found");
+  assertEq(r1["wp-err1"].status, "error", "errored bead maps to error");
+  assertEq(r1["wp-err1"].error, "dolt lock timeout", "errored bead keeps message");
+  assertEq(getBeadPreviewCachedEntry("wp-err1", {{}}), null, "errored bead is NOT cached");
+  assertEq(getBeadPreviewCachedEntry("zz-404", {{}}).status, "not_found", "missing bead IS cached not_found");
+
+  // Second call re-fetches wp-err1 only (oa-1 and zz-404 hit cache) and recovers!
+  const r2 = await fetchBeadPreviewBatch(["oa-1", "wp-err1", "zz-404"], {{ fetchImpl: flakyBatchFetch }});
+  assertEq(batchCalls, 2, "second call re-fetched errored ID");
+  assertEq(r2["wp-err1"].status, "ok", "errored bead recovered on retry");
+
+  // 2. isBeadPreviewEntryFresh enforces 60s ok TTL & 30s not_found TTL
+  const t0 = 1000000;
+  assertEq(isBeadPreviewEntryFresh({{ status: "ok", fetchedAt: t0 }}, t0 + 30000), true, "ok fresh at 30s");
+  assertEq(isBeadPreviewEntryFresh({{ status: "ok", fetchedAt: t0 }}, t0 + 65000), false, "ok stale at 65s");
+  assertEq(isBeadPreviewEntryFresh({{ status: "ok", stale: true, fetchedAt: t0 }}, t0 + 1000), false, "stale flag is not fresh");
+  assertEq(isBeadPreviewEntryFresh({{ status: "not_found", fetchedAt: t0 }}, t0 + 25000), true, "not_found fresh at 25s");
+  assertEq(isBeadPreviewEntryFresh({{ status: "not_found", fetchedAt: t0 }}, t0 + 35000), false, "not_found expired at 35s");
+  assertEq(isBeadPreviewEntryFresh({{ status: "error", fetchedAt: t0 }}, t0 + 100), false, "error never fresh");
+
+  // 3. Aborted hydrateBeadDeckBatchForControllers resets ctrl._batchHydrated = false
+  clearBeadPreviewCache();
+  const origFetch = globalThis.fetch;
+  try {{
+    globalThis.fetch = function (_url, init) {{
+      return new Promise((_resolve, reject) => {{
+        if (init && init.signal) {{
+          init.signal.addEventListener("abort", () => {{
+            const e = new Error("Aborted");
+            e.name = "AbortError";
+            reject(e);
+          }});
+        }}
+      }});
+    }};
+    const ctrl = {{
+      root: {{ contains: () => true }},
+      deckEl: {{}},
+      refs: ["wp-abort-batch"],
+      fetched: {{}},
+      _batchHydrated: true,
+    }};
+    hydrateBeadDeckBatchForControllers([ctrl]);
+    for (const ac of Array.from(beadDeckActiveAborts)) ac.abort();
+    await new Promise((r) => setTimeout(r, 30));
+    assertEq(ctrl._batchHydrated, false, "aborted batch resets _batchHydrated");
+    assertEq(ctrl.fetched["wp-abort-batch"], undefined, "aborted entry not stored on ctrl");
+  }} finally {{
+    globalThis.fetch = origFetch;
+  }}
+
+  console.log("FAT5_REVIEW_FIXES_NODE_OK");
+}})().catch((err) => {{
+  console.error(err && err.stack ? err.stack : String(err));
+  process.exit(1);
+}});
+"""
+        with tempfile.TemporaryDirectory(prefix="wp-fat5-node-fix-") as tmp:
+            p = pathlib.Path(tmp) / "test_fat5_fixes.js"
+            p.write_text(js, encoding="utf-8", newline="\n")
+            proc = _run_node(p, pathlib.Path(tmp))
+        self.assertEqual(proc.returncode, 0, f"Node fix test failed:\n{proc.stdout}\n{proc.stderr}")
+        self.assertIn("FAT5_REVIEW_FIXES_NODE_OK", proc.stdout)
 
 
 @unittest.skipUnless(PLAYWRIGHT_AVAILABLE, "playwright is not installed")

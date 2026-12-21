@@ -25936,6 +25936,15 @@ body.light .pulse-popover {
     return null;
   }
 
+  function isBeadPreviewEntryFresh(entry, nowMs) {
+    if (!entry || typeof entry !== "object" || entry.stale || entry.aborted) return false;
+    const now = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+    const age = now - Number(entry.fetchedAt || 0);
+    if (entry.status === "ok") return age <= BEAD_PREVIEW_CACHE_TTL_MS;
+    if (entry.status === "not_found") return age <= BEAD_PREVIEW_NOT_FOUND_TTL_MS;
+    return false;
+  }
+
   function _makeBeadFetchAbort(extSignal, timeoutMs) {
     const ms = timeoutMs === 0 ? 0 : (Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0 ? Number(timeoutMs) : BEAD_PREVIEW_FETCH_TIMEOUT_MS);
     let ctrl = null;
@@ -26118,6 +26127,7 @@ body.light .pulse-popover {
         }
         const beadsMap = data.beads || {};
         const projMap = (data.projects && typeof data.projects === "object") ? data.projects : {};
+        const errorsMap = (data.errors && typeof data.errors === "object" && !Array.isArray(data.errors)) ? data.errors : {};
         const missingSet = new Set(Array.isArray(data.missing) ? data.missing.map(String) : []);
         const tsNow = Date.now();
         for (const id of chunk) {
@@ -26130,6 +26140,13 @@ body.light .pulse-popover {
               beadPreviewCache.set(getBeadPreviewCacheKey(id, resolvedPid), entry);
             }
             results[id] = entry;
+          } else if (Object.prototype.hasOwnProperty.call(errorsMap, id)) {
+            const errObj = errorsMap[id];
+            const errMsg = (errObj && typeof errObj === "object")
+              ? (errObj.message || errObj.error || errObj.code || "Unavailable")
+              : (errObj || "Unavailable");
+            // Never cache transient per-ID/project errors as not_found so Retry re-fetches.
+            results[id] = { status: "error", bead: null, error: String(errMsg), fetchedAt: tsNow };
           } else if (missingSet.has(id)) {
             const entry = { status: "not_found", bead: null, error: "Bead not found", fetchedAt: tsNow };
             beadPreviewCache.set(key, entry);
@@ -29614,7 +29631,7 @@ body.light .pulse-popover {
     if (!ctrl || !beadId) return;
     const o = opts && typeof opts === "object" ? opts : {};
     const existing = ctrl.fetched[beadId];
-    if (existing && !existing.stale && !o.forceRefresh) return;
+    if (existing && isBeadPreviewEntryFresh(existing) && !o.forceRefresh) return;
     const pid = beadDeckCurrentProjectId(beadId);
     const ac = typeof AbortController === "function" ? new AbortController() : null;
     if (o.isHover) {
@@ -29657,7 +29674,7 @@ body.light .pulse-popover {
       if (!ctrl || !Array.isArray(ctrl.refs) || !ctrl.refs.length) continue;
       for (const rid of ctrl.refs) {
         const cur = ctrl.fetched[rid];
-        if (cur && !cur.stale) continue;
+        if (cur && isBeadPreviewEntryFresh(cur)) continue;
         const pid = beadDeckCurrentProjectId(rid);
         let g = groups.get(pid);
         if (!g) {
@@ -29685,17 +29702,25 @@ body.light .pulse-popover {
         for (const ctrl of g.ctrls) {
           if (!ctrl || !ctrl.deckEl || !ctrl.root || !ctrl.root.contains(ctrl.deckEl)) continue;
           let changed = false;
+          let sawAbort = false;
           for (const rid of ctrl.refs) {
             const entry = batchMap[rid];
-            if (entry && !entry.aborted) {
+            if (!entry) continue;
+            if (entry.aborted) {
+              sawAbort = true;
+            } else {
               ctrl.fetched[rid] = entry;
               changed = true;
             }
           }
+          if (sawAbort) ctrl._batchHydrated = false;
           if (changed) renderBeadDeckController(ctrl);
         }
       }).catch(function () {
         if (ac) beadDeckActiveAborts.delete(ac);
+        for (const ctrl of g.ctrls) {
+          if (ctrl) ctrl._batchHydrated = false;
+        }
       });
     }
   }
@@ -29851,7 +29876,7 @@ body.light .pulse-popover {
       if (ctrl._batchHydrated) continue;
       const hasUncached = ctrl.refs.some(function (rid) {
         const cur = ctrl.fetched[rid];
-        return !cur || cur.stale;
+        return !isBeadPreviewEntryFresh(cur);
       });
       if (!hasUncached) {
         ctrl._batchHydrated = true;
@@ -29922,7 +29947,7 @@ body.light .pulse-popover {
       beadDeckHoverAbort = null;
     }
     const cur = ctrl.fetched[beadId];
-    if (cur && !cur.stale) return;
+    if (cur && isBeadPreviewEntryFresh(cur)) return;
     const evType = String((ev && ev.type) || "");
     if (evType === "focusin") {
       ensureBeadPreviewFetch(ctrl, beadId, { isHover: true });

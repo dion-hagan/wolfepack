@@ -22152,7 +22152,10 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             if ctx is None:
                 return
             snap = _beads_store.build_cockpit_snapshot(
-                ctx["project"], srv=sys.modules[__name__], state_dir=_projects._resolve_projects_dir()
+                ctx["project"],
+                srv=sys.modules[__name__],
+                state_dir=_projects._resolve_projects_dir(),
+                timeout=_beads_store.COCKPIT_BD_TIMEOUT_SEC,
             )
             self._json(200, snap)
             return
@@ -25648,7 +25651,6 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             })
             return
 
-        saw_not_found = False
         infra_error = None
         infra_pid = ""
         for cand_ctx in candidates:
@@ -25672,13 +25674,14 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._send_beads_result(res, extra={"project_id": cand_ctx["project_id"]})
                 return
             if code == "not_found":
-                saw_not_found = True
                 continue
             if infra_error is None:
                 infra_error = res
                 infra_pid = cand_ctx["project_id"]
 
-        if not saw_not_found and infra_error is not None:
+        # An upstream infra failure (bd_error/bd_timeout) outranks a sibling
+        # project's not_found: report 502/504 instead of a false 404.
+        if infra_error is not None:
             self._send_beads_result(infra_error, extra={"project_id": infra_pid})
             return
 
@@ -25744,6 +25747,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 "beads": found,
                 "projects": {bid: ctx["project_id"] for bid in found},
                 "missing": res.get("missing") or [],
+                "errors": {},
                 "count": len(found),
             })
             return
@@ -25769,6 +25773,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         saw_any_ok = False
         infra_error = None
         infra_pid = ""
+        failed_projects = {}
 
         # Pass through candidate priority depths so prefix-matched projects run first.
         max_depth = max((len(cands) for cands in cand_map_by_id.values()), default=0)
@@ -25814,6 +25819,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     if code == "bd_not_found":
                         self._send_beads_result(res, extra={"project_id": pid})
                         return
+                    failed_projects[pid] = {
+                        "project_id": pid,
+                        "code": code or "bd_error",
+                        "error": str(res.get("error") or code or "bd_error"),
+                        "message": str(res.get("message") or ""),
+                    }
                     if infra_error is None:
                         infra_error = res
                         infra_pid = pid
@@ -25822,13 +25833,28 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._send_beads_result(infra_error, extra={"project_id": infra_pid})
             return
 
-        missing = [bid for bid in clean_ids if bid not in found_beads]
+        missing = []
+        errors = {}
+        for bid in clean_ids:
+            if bid in found_beads:
+                continue
+            fail_info = None
+            for cand in (cand_map_by_id.get(bid) or []):
+                fp = failed_projects.get(cand["project_id"])
+                if fp is not None:
+                    fail_info = dict(fp)
+                    break
+            if fail_info is not None:
+                errors[bid] = fail_info
+            else:
+                missing.append(bid)
         self._json(200, {
             "ok": True,
             "view": "preview",
             "beads": found_beads,
             "projects": found_projects,
             "missing": missing,
+            "errors": errors,
             "count": len(found_beads),
         })
 

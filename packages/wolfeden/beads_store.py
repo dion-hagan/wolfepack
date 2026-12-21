@@ -32,6 +32,9 @@ from typing import Any, Callable
 
 DEFAULT_BD_TIMEOUT_SEC = 15.0
 MAX_BD_TIMEOUT_SEC = 120.0
+# Cold /api/cockpit/health budget: detect (<= min(DETECT_BD_TIMEOUT_SEC, 3.0)) +
+# list (<= COCKPIT_BD_TIMEOUT_SEC) must stay under the 12s route bound.
+COCKPIT_BD_TIMEOUT_SEC = 8.0
 DETECT_BD_TIMEOUT_SEC = 5.0
 DETECT_BD_CACHE_TTL_SEC = 300.0
 BEAD_READ_CACHE_TTL_SEC = 15.0
@@ -655,6 +658,45 @@ def _store_cache_entry_locked(cache_key: tuple[Any, ...], result: dict[str, Any]
             _LIST_ID_INDEX.pop(cache_key, None)
 
 
+def _lookup_cache_swr_locked(
+    cache_key: tuple[Any, ...],
+    cwd_norm: str,
+    now: float,
+    fresh_ttl: float,
+    stale_ttl: float,
+    *,
+    require_index: bool = False,
+) -> tuple[str, Any, tuple[int, int] | None]:
+    """One SWR cache lookup; the caller must hold ``_CACHE_LOCK``.
+
+    Returns ``(state, value, bg_gen)`` where ``state`` is ``"fresh"``, ``"stale"``
+    or ``"miss"``. With ``require_index=True`` the value comes from
+    ``_LIST_ID_INDEX`` (a missing index is a plain miss, never a background
+    refresh). In the stale window a single-flight refresh generation is handed
+    back for the caller to spawn; entries past ``stale_ttl`` are evicted from
+    both caches and reported as a miss.
+    """
+    cached = _READ_CACHE.get(cache_key)
+    if cached is None:
+        return ("miss", None, None)
+    stored_at, payload = cached
+    age = now - stored_at
+    if age >= stale_ttl:
+        _READ_CACHE.pop(cache_key, None)
+        _LIST_ID_INDEX.pop(cache_key, None)
+        return ("miss", None, None)
+    value = _LIST_ID_INDEX.get(cache_key) if require_index else payload
+    if value is None:
+        return ("miss", None, None)
+    if age < fresh_ttl:
+        return ("fresh", value, None)
+    bg_gen: tuple[int, int] | None = None
+    if cache_key not in _BG_REFRESH_INFLIGHT and cache_key not in _INFLIGHT:
+        _BG_REFRESH_INFLIGHT.add(cache_key)
+        bg_gen = (_GLOBAL_CACHE_GEN, _CWD_GENERATIONS.get(cwd_norm, 0))
+    return ("stale", value, bg_gen)
+
+
 def invalidate_beads_cache(project_cwd: Any = None) -> int:
     """Invalidate cached ``list_beads`` / ``get_bead`` entries and bump generations.
 
@@ -865,20 +907,13 @@ class BeadsClient:
             bg_refresh_gen: tuple[int, int] | None = None
             stale_payload: dict[str, Any] | None = None
             with _CACHE_LOCK:
-                cached = _READ_CACHE.get(cache_key)
-                if cached is not None:
-                    stored_at, payload = cached
-                    age = now - stored_at
-                    if age < fresh_ttl:
-                        return copy.deepcopy(payload)
-                    if age < stale_ttl:
-                        stale_payload = copy.deepcopy(payload)
-                        if cache_key not in _BG_REFRESH_INFLIGHT and cache_key not in _INFLIGHT:
-                            _BG_REFRESH_INFLIGHT.add(cache_key)
-                            bg_refresh_gen = (_GLOBAL_CACHE_GEN, _CWD_GENERATIONS.get(cwd_norm, 0))
-                    else:
-                        _READ_CACHE.pop(cache_key, None)
-                        _LIST_ID_INDEX.pop(cache_key, None)
+                state, value, bg_refresh_gen = _lookup_cache_swr_locked(
+                    cache_key, cwd_norm, now, fresh_ttl, stale_ttl
+                )
+                if state == "fresh":
+                    return copy.deepcopy(value)
+                if state == "stale":
+                    stale_payload = copy.deepcopy(value)
 
                 if stale_payload is None:
                     inflight = _INFLIGHT.get(cache_key)
@@ -1174,17 +1209,11 @@ class BeadsClient:
             bg_gen: tuple[int, int] | None = None
             hit_index: dict[str, dict[str, Any]] | None = None
             with _CACHE_LOCK:
-                cached = _READ_CACHE.get(cache_key)
-                if cached is not None:
-                    stored_at, _payload = cached
-                    age = now - stored_at
-                    if age < fresh_ttl:
-                        hit_index = _LIST_ID_INDEX.get(cache_key)
-                    elif age < stale_ttl:
-                        hit_index = _LIST_ID_INDEX.get(cache_key)
-                        if hit_index is not None and cache_key not in _BG_REFRESH_INFLIGHT and cache_key not in _INFLIGHT:
-                            _BG_REFRESH_INFLIGHT.add(cache_key)
-                            bg_gen = (_GLOBAL_CACHE_GEN, _CWD_GENERATIONS.get(cwd_norm, 0))
+                state, value, bg_gen = _lookup_cache_swr_locked(
+                    cache_key, cwd_norm, now, fresh_ttl, stale_ttl, require_index=True
+                )
+                if state in ("fresh", "stale"):
+                    hit_index = value
             if hit_index is not None:
                 if bg_gen is not None:
                     self._spawn_bg_refresh(cache_key, cwd_norm, self._make_unified_list_fetcher(cwd_path), bg_gen)
@@ -5338,7 +5367,9 @@ def build_cockpit_snapshot(
     if client is not None:
         beads_cli = client.detect()
     else:
-        beads_cli = detect_beads_cli(bd_bin=bd_bin)
+        # Cold route: bound the CLI probe so detect (<=3s) + list (<=timeout)
+        # stays under the 12s /api/cockpit/health budget even with a stalled bd.
+        beads_cli = detect_beads_cli(bd_bin=bd_bin, timeout=min(DETECT_BD_TIMEOUT_SEC, 3.0))
 
     dag = _empty_dag()
     if beads_cli.get("available") and project_cwd is not None:
@@ -5506,6 +5537,7 @@ def build_cockpit_snapshot(
 __all__ = [
     "DEFAULT_BD_TIMEOUT_SEC",
     "MAX_BD_TIMEOUT_SEC",
+    "COCKPIT_BD_TIMEOUT_SEC",
     "DETECT_BD_TIMEOUT_SEC",
     "DETECT_BD_CACHE_TTL_SEC",
     "BEADS_INSTALL_HINT",
