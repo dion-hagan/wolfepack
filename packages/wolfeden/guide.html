@@ -1867,7 +1867,8 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
               <tr><td>Auto-Rotation</td><td>Settings &rarr; <code>auto_rotate_enabled</code></td><td><code>true</code></td><td><code>true | false</code></td><td>Automatically spawns a fresh 0%-context continuation shift when limits hit.</td></tr>
               <tr><td>Max Compactions</td><td>Settings &rarr; <code>max_compactions</code></td><td><code>2</code></td><td><code>1&ndash;10</code></td><td>Compactions allowed inside one thread before Shift Handoff triggers.</td></tr>
               <tr><td>Max Child Runs</td><td>Settings &rarr; <code>max_children</code></td><td><code>12</code></td><td><code>4&ndash;50</code></td><td>Nested Beta/Pup runs allowed per Alpha shift before rotating cleanly.</td></tr>
-              <tr><td>Context Sweet Spot</td><td>Thread Header Meter</td><td><code>45&ndash;55%</code></td><td>Visual guide</td><td>Recommended fill zone for manual Compact &amp; Handoff before drift begins.</td></tr>
+              <tr><td>Auto-Compact Threshold</td><td>Settings &rarr; <code>auto_compact_threshold_pct</code></td><td><code>65%</code></td><td><code>50&ndash;95%</code></td><td>Triggers in-place compaction and scales the header pill&rsquo;s color bands proportionally (nudged earlier in Low-Spend Mode).</td></tr>
+              <tr><td>Context Pill Bands</td><td>Header Context Pill (<code>#hdrContextInline</code>)</td><td><code>&lt;40 / 40&ndash;54 / &ge;55%</code></td><td>Green / Yellow / Red</td><td>Always-visible status pill (including <code>0% ctx</code> &amp; <code>Fresh ctx</code>) next to Running/Done; click for exact tokens &amp; one-click <strong>Compact now</strong>.</td></tr>
               <tr><td>Warm Stream TTL</td><td>Settings &rarr; Warm Streaming</td><td><code>20 min</code></td><td>Configurable</td><td>Idle timeout keeping active CLI subprocesses and prompt caches hot.</td></tr>
               <tr><td>Worktree Rebind</td><td><code>POST /api/sessions/&lt;id&gt;/clear</code></td><td>Manual / Alpha</td><td><code>{"cwd": "..."}</code></td><td>Archives completed Beta shift and opens a clean 0% shift in a new worktree.</td></tr>
             </tbody>
@@ -1883,7 +1884,7 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
       <div class="callout field-note">
         <span class="callout-title">5. What Has Personally Worked For Us</span>
         <ul>
-          <li><strong>Rotate at 45&ndash;55% context</strong> on active architecture threads. Waiting until 85% noticeably lowers review rigor and raises <span class="term" tabindex="0" data-term="ttft">TTFT</span>.</li>
+          <li><strong>Watch the color-coded header context pill</strong> next to Running/Done: <strong>Green (&lt;40%)</strong> is healthy, <strong>Yellow (40&ndash;54%)</strong> nudges you to compact, and <strong>Red (&ge;55%)</strong> flags imminent auto-compact at the <code>65%</code> default threshold. Click the pill for exact tokens and one-click <strong>Compact now</strong> before <span class="term" tabindex="0" data-term="ttft">TTFT</span> climbs.</li>
           <li><strong>Keep warm threads alive</strong> during active coding sprints: prompt cache hits routinely slash repeated prefix token costs by 5&ndash;10&times;.</li>
           <li><strong>Never fear an archived Beta shift</strong> after <code>/clear</code>&mdash;every prior message stays searchable inside Memory &rarr; Recall.</li>
         </ul>

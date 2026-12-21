@@ -210,45 +210,130 @@ const assert = require("assert");
 '''
 
 _JS_CTX_PCT = r'''
-// --- wp-m74 HELPERS: shouldShowInlineContextPct ---
-assert.strictEqual(UX_SLIM_CHROME_CTX_INLINE_THRESHOLD_PCT, 60);
+// --- wp-e3l.13 HELPERS: formatExactTokenCount, computeContextBandThresholds, classifyContextPillState ---
+assert.strictEqual(CTX_BAND_BASE_COMPACT_PCT, 65);
+assert.strictEqual(CTX_BAND_BASE_YELLOW_PCT, 40);
+assert.strictEqual(CTX_BAND_BASE_RED_PCT, 55);
 
-// The default threshold is 60: exactly 60 stays hidden, anything above shows.
-assert.strictEqual(shouldShowInlineContextPct(60), false, "60 is not > 60");
-assert.strictEqual(shouldShowInlineContextPct(60.1), true);
-assert.strictEqual(shouldShowInlineContextPct(61), true);
-assert.strictEqual(shouldShowInlineContextPct(75), true);
-assert.strictEqual(shouldShowInlineContextPct(95), true);
-assert.strictEqual(shouldShowInlineContextPct(100), true);
+// Exact token formatting.
+assert.strictEqual(formatExactTokenCount(0), "0");
+assert.strictEqual(formatExactTokenCount(-10), "0");
+assert.strictEqual(formatExactTokenCount(NaN), "0");
+assert.strictEqual(formatExactTokenCount(950), "950");
+assert.strictEqual(formatExactTokenCount(12345), "12,345");
+assert.strictEqual(formatExactTokenCount(200000), "200,000");
+assert.strictEqual(formatExactTokenCount(1234567), "1,234,567");
 
-// At or below the threshold, and every non-finite input, stays hidden.
-assert.strictEqual(shouldShowInlineContextPct(59.9), false);
-assert.strictEqual(shouldShowInlineContextPct(0), false);
-assert.strictEqual(shouldShowInlineContextPct(-5), false);
-assert.strictEqual(shouldShowInlineContextPct(NaN), false);
-assert.strictEqual(shouldShowInlineContextPct(Infinity), false);
-assert.strictEqual(shouldShowInlineContextPct(null), false, "Number(null) is 0");
-assert.strictEqual(shouldShowInlineContextPct(undefined), false);
-assert.strictEqual(shouldShowInlineContextPct("nope"), false, "NaN coerces to false");
-assert.strictEqual(shouldShowInlineContextPct({}), false);
+// Default thresholds at 65% (normal vs Low-Spend).
+assert.deepStrictEqual(computeContextBandThresholds(65, false), {
+  compactAt: 65, yellowAt: 40, redAt: 55, lowSpend: false,
+});
+assert.deepStrictEqual(computeContextBandThresholds(undefined, false), {
+  compactAt: 65, yellowAt: 40, redAt: 55, lowSpend: false,
+});
+assert.deepStrictEqual(computeContextBandThresholds(65, true), {
+  compactAt: 65, yellowAt: 35, redAt: 50, lowSpend: true,
+});
 
-// Numeric strings coerce through Number().
-assert.strictEqual(shouldShowInlineContextPct("75"), true);
-assert.strictEqual(shouldShowInlineContextPct("40"), false);
+// Proportional scaling across clamped custom thresholds (50, 75, 80, 95) + Low-Spend.
+assert.deepStrictEqual(computeContextBandThresholds(50, false), {
+  compactAt: 50, yellowAt: 31, redAt: 42, lowSpend: false,
+});
+assert.deepStrictEqual(computeContextBandThresholds(75, false), {
+  compactAt: 75, yellowAt: 46, redAt: 63, lowSpend: false,
+});
+assert.deepStrictEqual(computeContextBandThresholds(80, false), {
+  compactAt: 80, yellowAt: 49, redAt: 68, lowSpend: false,
+});
+assert.deepStrictEqual(computeContextBandThresholds(95, false), {
+  compactAt: 95, yellowAt: 58, redAt: 80, lowSpend: false,
+});
+assert.deepStrictEqual(computeContextBandThresholds(30, false), {
+  compactAt: 50, yellowAt: 31, redAt: 42, lowSpend: false,
+});
+assert.deepStrictEqual(computeContextBandThresholds(120, false), {
+  compactAt: 95, yellowAt: 58, redAt: 80, lowSpend: false,
+});
+assert.deepStrictEqual(computeContextBandThresholds(50, true), {
+  compactAt: 50, yellowAt: 26, redAt: 37, lowSpend: true,
+});
+assert.deepStrictEqual(computeContextBandThresholds(80, true), {
+  compactAt: 80, yellowAt: 44, redAt: 63, lowSpend: true,
+});
 
-// A custom threshold replaces the default, both ways round.
-assert.strictEqual(shouldShowInlineContextPct(50, 40), true);
-assert.strictEqual(shouldShowInlineContextPct(50, 60), false);
-assert.strictEqual(shouldShowInlineContextPct(30, 25), true);
-assert.strictEqual(shouldShowInlineContextPct(0, 0), false, "0 is not > 0");
-// A non-finite custom threshold falls back to the 60 default.
-assert.strictEqual(shouldShowInlineContextPct(65, "nope"), true);
-assert.strictEqual(shouldShowInlineContextPct(50, "nope"), false);
-// A finite custom threshold is taken literally: Number(null) is 0, so the
-// limit becomes 0 and every positive pct shows.
-assert.strictEqual(shouldShowInlineContextPct(50, null), true);
-assert.strictEqual(shouldShowInlineContextPct(5, null), true);
-assert.strictEqual(shouldShowInlineContextPct(0, null), false);
+// Always visible at 0% when ctxWin > 0.
+const zero = classifyContextPillState({ ctxUsed: 0, ctxWin: 200000, ctxPct: 0 });
+assert.strictEqual(zero.visible, true);
+assert.strictEqual(zero.band, "ok");
+assert.strictEqual(zero.cssClass, "ok");
+assert.strictEqual(zero.label, "0% ctx");
+assert.ok(zero.title.includes("0 / 200,000 tokens"));
+assert.ok(zero.popoverHint.includes("0 / 200,000 tok"));
+assert.ok(zero.popoverHint.includes("Auto-compact at 65%"));
+
+// Fresh ctx post-compaction when hasPendingCompaction && used === 0.
+const fresh = classifyContextPillState({ ctxUsed: 0, ctxWin: 200000, hasPendingCompaction: true });
+assert.strictEqual(fresh.visible, true);
+assert.strictEqual(fresh.band, "fresh");
+assert.strictEqual(fresh.cssClass, "fresh");
+assert.strictEqual(fresh.label, "Fresh ctx");
+assert.ok(fresh.title.includes("0 / 200,000 tokens"));
+assert.ok(fresh.popoverHint.includes("Fresh ctx"));
+
+const freshNoWin = classifyContextPillState({ ctxUsed: 0, ctxWin: 0, hasPendingCompaction: true });
+assert.strictEqual(freshNoWin.visible, true);
+assert.strictEqual(freshNoWin.band, "fresh");
+assert.ok(freshNoWin.title.includes("0 tokens"));
+
+// Green (<40%), Yellow (40-54%), Red (>=55%) at default 65%.
+const greenLow = classifyContextPillState({ ctxUsed: 15000, ctxWin: 200000, ctxPct: 7.5 });
+assert.strictEqual(greenLow.band, "ok");
+assert.strictEqual(greenLow.label, "7.5% ctx");
+assert.ok(greenLow.title.includes("15,000 / 200,000 tokens"));
+
+const greenEdge = classifyContextPillState({ ctxUsed: 79800, ctxWin: 200000, ctxPct: 39.9 });
+assert.strictEqual(greenEdge.band, "ok");
+assert.strictEqual(greenEdge.label, "40% ctx");
+
+const yellowStart = classifyContextPillState({ ctxUsed: 80000, ctxWin: 200000, ctxPct: 40 });
+assert.strictEqual(yellowStart.band, "warn");
+assert.strictEqual(yellowStart.cssClass, "warn");
+assert.strictEqual(yellowStart.label, "40% ctx");
+
+const yellowEnd = classifyContextPillState({ ctxUsed: 109800, ctxWin: 200000, ctxPct: 54.9 });
+assert.strictEqual(yellowEnd.band, "warn");
+assert.strictEqual(yellowEnd.label, "55% ctx");
+
+const redStart = classifyContextPillState({ ctxUsed: 110000, ctxWin: 200000, ctxPct: 55 });
+assert.strictEqual(redStart.band, "danger");
+assert.strictEqual(redStart.cssClass, "danger");
+assert.strictEqual(redStart.label, "55% ctx");
+
+// Low-Spend nudges yellow/red down by 5 points (35/50 at default 65%).
+const lsWarn = classifyContextPillState({ ctxUsed: 70000, ctxWin: 200000, ctxPct: 35, lowSpend: true });
+assert.strictEqual(lsWarn.band, "warn");
+assert.ok(lsWarn.popoverHint.includes("(Low-Spend)"));
+const lsDanger = classifyContextPillState({ ctxUsed: 100000, ctxWin: 200000, ctxPct: 50, lowSpend: true });
+assert.strictEqual(lsDanger.band, "danger");
+
+// Auto-compact off note.
+const acOff = classifyContextPillState({ ctxUsed: 120000, ctxWin: 200000, autoCompactEnabled: false });
+assert.strictEqual(acOff.band, "danger");
+assert.ok(acOff.title.includes("Auto-compact off (threshold 65%)"));
+
+// Custom threshold scaling inside classifyContextPillState (80 -> 49/68).
+const customOk = classifyContextPillState({ ctxUsed: 96000, ctxWin: 200000, ctxPct: 48, autoCompactThresholdPct: 80 });
+assert.strictEqual(customOk.band, "ok");
+const customWarn = classifyContextPillState({ ctxUsed: 98000, ctxWin: 200000, ctxPct: 49, autoCompactThresholdPct: 80 });
+assert.strictEqual(customWarn.band, "warn");
+const customDanger = classifyContextPillState({ ctxUsed: 136000, ctxWin: 200000, ctxPct: 68, autoCompactThresholdPct: 80 });
+assert.strictEqual(customDanger.band, "danger");
+
+// Hidden when no window size and no pending compaction.
+const hidden = classifyContextPillState({ ctxUsed: 0, ctxWin: 0 });
+assert.strictEqual(hidden.visible, false);
+assert.strictEqual(hidden.band, "none");
+assert.strictEqual(hidden.label, "");
 
 console.log("HELPERS_CTX_PCT_OK");
 '''
@@ -1344,13 +1429,17 @@ class TestUxSlimChromeStaticInvariants(_SourceSuite):
 
     def test_pure_helper_block_defines_every_helper(self):
         for name in (
-            "shouldShowInlineContextPct", "shouldShowInlinePrPill", "classifyCockpitStripState",
-            "classifySseBadgeState", "computeComposerActionState", "formatCwdChipLabel",
+            "formatExactTokenCount", "computeContextBandThresholds",
+            "classifyContextPillState", "shouldShowInlinePrPill",
+            "classifyCockpitStripState", "classifySseBadgeState",
+            "computeComposerActionState", "formatCwdChipLabel",
             "normalizeSidebarTier",
         ):
             with self.subTest(helper=name):
                 self.assertRegex(self.helpers, r"function %s\(" % re.escape(name))
-        self.assertIn("UX_SLIM_CHROME_CTX_INLINE_THRESHOLD_PCT = 60", self.helpers)
+        self.assertIn("CTX_BAND_BASE_COMPACT_PCT = 65", self.helpers)
+        self.assertIn("CTX_BAND_BASE_YELLOW_PCT = 40", self.helpers)
+        self.assertIn("CTX_BAND_BASE_RED_PCT = 55", self.helpers)
 
     # -- preserved DOM ids ---------------------------------------------------
 
@@ -1752,7 +1841,7 @@ class TestUxSlimChromePureHelpersNodeExecution(_SourceSuite, _NodeSuite):
         _SourceSuite.setUpClass.__func__(cls)
         cls.prefix = (_JS_ASSERT_PRELUDE, cls.helpers)
 
-    def test_should_show_inline_context_pct(self):
+    def test_classify_context_pill_state(self):
         self._run_js(self.prefix, _JS_CTX_PCT, "HELPERS_CTX_PCT_OK", "wp_m74_ctx_pct.js")
 
     def test_should_show_inline_pr_pill(self):

@@ -28863,12 +28863,24 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 pass
         if prefs_broadcast is not None:
             _SIDEBAR_SSE_HUB.publish("prefs", prefs_broadcast)
-        if "auto_decide_cards" in updates or "auto_decide_timeout_sec" in updates:
+        if any(
+            k in updates
+            for k in (
+                "auto_decide_cards",
+                "auto_decide_timeout_sec",
+                "auto_compact_enabled",
+                "auto_compact_threshold_pct",
+                "low_spend_mode",
+            )
+        ):
             try:
                 new_cfg = _read_wolfeden_config()
                 _SIDEBAR_SSE_HUB.publish("config", {
                     "auto_decide_cards": bool(new_cfg.get("auto_decide_cards", DEFAULT_AUTO_DECIDE_CARDS)),
                     "auto_decide_timeout_sec": _clean_auto_decide_timeout_sec(new_cfg.get("auto_decide_timeout_sec")),
+                    "auto_compact_enabled": bool(new_cfg.get("auto_compact_enabled", True)),
+                    "auto_compact_threshold_pct": int(new_cfg.get("auto_compact_threshold_pct", DEFAULT_AUTO_COMPACT_THRESHOLD_PCT)),
+                    "low_spend_mode": bool(new_cfg.get("low_spend_mode", False)),
                 })
             except Exception:
                 pass

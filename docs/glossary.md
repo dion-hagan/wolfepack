@@ -42,8 +42,8 @@
 
 ### Context Window (`ctx` / `Context %`)
 - **Plain English:** The total working memory budget (in tokens) a single thread can hold at once—system instructions, tool results, code snippets, and chat history combined.
-- **Where you see it:** Thread header meter (`Context %`), Settings → Thread Rotation, and Basalt slot configs (`ctx`).
-- **Rule of thumb:** Quality peaks around **45–55% context** and degrades as threads bloat past 70–80%. Rotate shifts cleanly before a thread gets sluggish.
+- **Where you see it:** Always-visible color-coded header context pill (`#hdrContextInline`) next to the Running/Done status bar (including `0% ctx` and `Fresh ctx` post-compaction), Settings → Thread Rotation, and Basalt slot configs (`ctx`). Click the pill to open the telemetry popover with exact token counts and a one-click **Compact now** button.
+- **Rule of thumb:** At the `65%` default auto-compact threshold, the pill shows **Green (`<40%`)** healthy headroom, **Yellow (`40–54%`)** compact nudge, and **Red (`>=55%`)** imminent auto-compact—proportionally scaled when `auto_compact_threshold_pct` is customized (and nudged slightly earlier in Low-Spend Mode). Rotate or compact cleanly before a thread gets sluggish.
 
 ### Quantization (`NVFP4`, `FP8`, `GGUF`, `Q4_K_M`)
 - **Plain English:** Compressing a model's weights from 16-bit numbers into smaller 4-bit or 8-bit formats so a large model fits in local GPU VRAM and runs much faster with minimal quality loss.

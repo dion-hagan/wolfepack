@@ -129,8 +129,8 @@
       aliases: ["ctx", "Context %"],
       category: "Inference & GPU Metrics",
       short_def: "The total working memory budget (in tokens) a single thread can hold at once—system instructions, tool results, code snippets, and chat history combined.",
-      where_seen: "Thread header meter (Context %), Settings -> Thread Rotation, and Basalt slot configs.",
-      rule_of_thumb: "Quality peaks around 45-55% context and degrades as threads bloat past 70-80%. Rotate shifts cleanly before a thread gets sluggish.",
+      where_seen: "Always-visible color-coded header context pill (#hdrContextInline) next to the Running/Done status bar (including 0% ctx and Fresh ctx post-compaction), Settings -> Thread Rotation, and Basalt slot configs. Click the pill for exact token counts and one-click Compact now.",
+      rule_of_thumb: "At the 65% default auto-compact threshold: Green (<40%) healthy, Yellow (40-54%) compact nudge, Red (>=55%) imminent auto-compact—proportionally scaled when auto_compact_threshold_pct is customized (and nudged slightly earlier in Low-Spend Mode).",
       see_also: ["context-compaction-vs-shift-handoff-vs-clear", "warm-thread"]
     },
     {

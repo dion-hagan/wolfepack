@@ -45,6 +45,15 @@
   --danger: #e47470;
   --ok: #6bc48c;
   --warn: #e8b85c;
+  --ctx-ok-fg: var(--ok);
+  --ctx-ok-bg: rgba(107, 196, 140, 0.14);
+  --ctx-ok-border: rgba(107, 196, 140, 0.40);
+  --ctx-warn-fg: var(--warn);
+  --ctx-warn-bg: rgba(232, 184, 92, 0.14);
+  --ctx-warn-border: rgba(232, 184, 92, 0.45);
+  --ctx-danger-fg: #f5b9b6;
+  --ctx-danger-bg: rgba(228, 116, 112, 0.18);
+  --ctx-danger-border: rgba(228, 116, 112, 0.54);
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-mono: ui-monospace, "Cascadia Code", Consolas, "SF Mono", Menlo, monospace;
   --mono: var(--font-mono);
@@ -76,6 +85,15 @@ body.light {
   --danger: #ad2d28;
   --ok: #16653a;
   --warn: #855606;
+  --ctx-ok-fg: #145c34;
+  --ctx-ok-bg: rgba(22, 101, 58, 0.11);
+  --ctx-ok-border: rgba(22, 101, 58, 0.38);
+  --ctx-warn-fg: #7a4c03;
+  --ctx-warn-bg: rgba(133, 86, 6, 0.12);
+  --ctx-warn-border: rgba(133, 86, 6, 0.42);
+  --ctx-danger-fg: #9c231e;
+  --ctx-danger-bg: rgba(173, 45, 40, 0.11);
+  --ctx-danger-border: rgba(173, 45, 40, 0.42);
 }
 
 * { box-sizing: border-box; }
@@ -4485,20 +4503,21 @@ body.light .cloud-meter-chip.is-danger {
   background: var(--surface);
   font-weight: 600;
 }
+.metric-chip.ctx.ok,
+.metric-chip.ctx.fresh {
+  color: var(--ctx-ok-fg);
+  border-color: var(--ctx-ok-border);
+  background: var(--ctx-ok-bg);
+}
 .metric-chip.ctx.warn {
-  color: var(--warn);
-  border-color: rgba(232, 184, 92, 0.42);
-  background: rgba(232, 184, 92, 0.12);
+  color: var(--ctx-warn-fg);
+  border-color: var(--ctx-warn-border);
+  background: var(--ctx-warn-bg);
 }
 .metric-chip.ctx.danger {
-  color: #f5b9b6;
-  border-color: rgba(228, 116, 112, 0.52);
-  background: rgba(228, 116, 112, 0.16);
-}
-.metric-chip.ctx.fresh {
-  color: var(--emerald);
-  border-color: rgba(107, 196, 140, 0.36);
-  background: rgba(107, 196, 140, 0.11);
+  color: var(--ctx-danger-fg);
+  border-color: var(--ctx-danger-border);
+  background: var(--ctx-danger-bg);
 }
 .hdr-compact-btn {
   display: inline-flex;
@@ -11324,6 +11343,12 @@ body.light .pack-plan-cost { color: #1f4f9e; }
     font-size: 11.5px;
     white-space: nowrap;
   }
+  .header .hdr-ctx-inline {
+    white-space: nowrap;
+    min-height: 28px;
+    padding: 3px 8px;
+    font-size: 11px;
+  }
   .header #hdrBilling,
   .header #hdrCost,
   .header #hdrContext,
@@ -16275,8 +16300,82 @@ body.light {
   gap: 6px;
 }
 .hdr-ctx-inline {
-  padding: 2px 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
   font-size: 11px;
+  font-family: inherit;
+  line-height: 1.3;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: border-color 0.14s, background 0.14s, filter 0.14s;
+}
+.hdr-ctx-inline::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+.hdr-ctx-inline:hover,
+.hdr-ctx-inline[aria-expanded="true"] {
+  filter: brightness(1.08);
+}
+.hdr-telemetry-footer {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 7px;
+  margin-top: 2px;
+  border-top: 1px solid var(--border);
+}
+.hdr-telemetry-ctx-hint {
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.35;
+  min-width: 0;
+}
+.hdr-telemetry-compact-btn {
+  flex-shrink: 0;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  transition: background 0.14s, border-color 0.14s, color 0.14s;
+  white-space: nowrap;
+}
+.hdr-telemetry-compact-btn:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: var(--claude);
+}
+.hdr-telemetry-compact-btn.warn {
+  color: var(--ctx-warn-fg);
+  background: var(--ctx-warn-bg);
+  border-color: var(--ctx-warn-border);
+}
+.hdr-telemetry-compact-btn.danger {
+  color: var(--ctx-danger-fg);
+  background: var(--ctx-danger-bg);
+  border-color: var(--ctx-danger-border);
+}
+.hdr-telemetry-compact-btn.is-fresh {
+  color: var(--ctx-ok-fg);
+  background: var(--ctx-ok-bg);
+  border-color: var(--ctx-ok-border);
+}
+.hdr-telemetry-compact-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 .hdr-drawer-btn {
   font-size: 11.5px;
@@ -16315,7 +16414,7 @@ body.light {
   right: 0;
   z-index: 65;
   min-width: 280px;
-  max-width: min(390px, 92vw);
+  max-width: min(390px, calc(100vw - 24px));
   padding: 10px 12px;
   border-radius: 12px;
   background: var(--elevated);
@@ -16825,6 +16924,14 @@ body.light .hdr-model-pill-group {
   background: rgba(15, 23, 42, 0.04);
   border-color: rgba(15, 23, 42, 0.10);
 }
+:root[data-theme="light"] .hdr-ctx-inline:hover,
+body.theme-light .hdr-ctx-inline:hover,
+body.light .hdr-ctx-inline:hover,
+:root[data-theme="light"] .hdr-ctx-inline[aria-expanded="true"],
+body.theme-light .hdr-ctx-inline[aria-expanded="true"],
+body.light .hdr-ctx-inline[aria-expanded="true"] {
+  filter: brightness(0.95);
+}
 :root[data-theme="light"] .hdr-telemetry-popover,
 body.theme-light .hdr-telemetry-popover,
 body.light .hdr-telemetry-popover,
@@ -16994,9 +17101,15 @@ body.light .composer-sse-badge {
     flex-wrap: wrap;
     justify-content: flex-end;
   }
+  .hdr-status-wrap {
+    position: static;
+  }
   .hdr-telemetry-popover {
-    right: 0;
-    max-width: calc(100vw - 24px);
+    left: 12px;
+    right: 12px;
+    top: calc(100% + 6px);
+    min-width: 0;
+    max-width: none;
   }
 }
 @media (max-width: 640px) {
@@ -19409,8 +19522,8 @@ body.light .tr-kpi-pill {
         </div>
       </div>
       <div class="header-right">
-        <span class="metric-chip ctx hdr-ctx-inline" id="hdrContextInline" style="display:none"></span>
         <a class="pr-pill" id="hdrPr" target="_blank" rel="noopener noreferrer" style="display:none"></a>
+        <button class="metric-chip ctx hdr-ctx-inline" id="hdrContextInline" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="hdrTelemetryPopover" style="display:none"></button>
         <div class="hdr-status-wrap" id="hdrStatusWrap">
           <button class="status-pill hdr-telemetry-trigger" id="hdrStatus" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="hdrTelemetryPopover"><span class="status-dot" id="hdrDot"></span><span id="hdrStatusText"></span><span class="hdr-telemetry-caret" aria-hidden="true">&#9662;</span></button>
           <div class="hdr-telemetry-popover" id="hdrTelemetryPopover" role="dialog" aria-label="Thread telemetry">
@@ -19423,6 +19536,10 @@ body.light .tr-kpi-pill {
             <span class="metric-chip speed" id="hdrTokRate" style="display:none"></span>
             <span class="metric-chip warm" id="hdrWarm" style="display:none"></span>
             <button class="copy-sid" id="hdrSid" title="Copy session ID"></button>
+            <div class="hdr-telemetry-footer" id="hdrTelemetryFooter" style="display:none">
+              <span class="hdr-telemetry-ctx-hint" id="hdrTelemetryCtxHint"></span>
+              <button class="hdr-telemetry-compact-btn" id="hdrTelemetryCompactBtn" type="button" style="display:none" title="Compact context in place — keeps this same thread">Compact now</button>
+            </div>
           </div>
         </div>
         <button class="btn-icon hdr-search-btn" id="hdrSearchBtn" type="button" title="Find in thread (Ctrl+Shift+F)" aria-label="Find in thread" style="display:none"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7" cy="7" r="4.75"/><line x1="10.6" y1="10.6" x2="14" y2="14"/></svg></button>
@@ -22674,7 +22791,7 @@ body.light .tr-kpi-pill {
     lastActiveProjectBarSig: null,
     lastDenLeadCardSig: null,
     autoCompactEnabled: true,
-    autoCompactThresholdPct: 75,
+    autoCompactThresholdPct: 65,
     compactInFlight: false,
     hdrMoreOpen: false,
     showArchived: false,
@@ -23737,6 +23854,9 @@ body.light .tr-kpi-pill {
     hdrContextInline: document.getElementById("hdrContextInline"),
     hdrStatusWrap: document.getElementById("hdrStatusWrap"),
     hdrTelemetryPopover: document.getElementById("hdrTelemetryPopover"),
+    hdrTelemetryFooter: document.getElementById("hdrTelemetryFooter"),
+    hdrTelemetryCtxHint: document.getElementById("hdrTelemetryCtxHint"),
+    hdrTelemetryCompactBtn: document.getElementById("hdrTelemetryCompactBtn"),
     composerAttachWrap: document.getElementById("composerAttachWrap"),
     composerAttachBtn: document.getElementById("composerAttachBtn"),
     composerAttachPopover: document.getElementById("composerAttachPopover"),
@@ -30923,14 +31043,107 @@ body.light .tr-kpi-pill {
   // --- End No-Yank Scroll & New Message Batch Controller (wp-e3l.18) ---
 
   // --- UX Slim Chrome Pure Helpers (wp-m74) ---
-  const UX_SLIM_CHROME_CTX_INLINE_THRESHOLD_PCT = 60;
+  const CTX_BAND_BASE_COMPACT_PCT = 65;
+  const CTX_BAND_BASE_YELLOW_PCT = 40;
+  const CTX_BAND_BASE_RED_PCT = 55;
 
-  function shouldShowInlineContextPct(ctxPct, thresholdPct) {
-    const pct = Number(ctxPct);
-    const limit = Number.isFinite(Number(thresholdPct))
-      ? Number(thresholdPct)
-      : UX_SLIM_CHROME_CTX_INLINE_THRESHOLD_PCT;
-    return Number.isFinite(pct) && pct > limit;
+  function formatExactTokenCount(n) {
+    const num = Number(n);
+    if (!Number.isFinite(num) || num <= 0) return "0";
+    return String(Math.round(num)).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  }
+
+  function computeContextBandThresholds(autoCompactThresholdPct, lowSpend) {
+    const raw = Number(autoCompactThresholdPct);
+    const compactAt = Math.max(
+      50,
+      Math.min(95, Number.isFinite(raw) && raw > 0 ? Math.round(raw) : CTX_BAND_BASE_COMPACT_PCT)
+    );
+    const scale = compactAt / CTX_BAND_BASE_COMPACT_PCT;
+    let yellowAt = Math.round(CTX_BAND_BASE_YELLOW_PCT * scale);
+    let redAt = Math.round(CTX_BAND_BASE_RED_PCT * scale);
+    const isLowSpend = Boolean(lowSpend);
+    if (isLowSpend) {
+      yellowAt = Math.max(20, yellowAt - 5);
+      redAt = Math.max(yellowAt + 10, redAt - 5);
+    }
+    redAt = Math.min(compactAt, Math.max(yellowAt + 5, redAt));
+    yellowAt = Math.max(10, Math.min(redAt - 5, yellowAt));
+    return { compactAt: compactAt, yellowAt: yellowAt, redAt: redAt, lowSpend: isLowSpend };
+  }
+
+  function classifyContextPillState(opts) {
+    const o = opts && typeof opts === "object" ? opts : {};
+    const autoCompactOn = o.autoCompactEnabled !== false;
+    const thr = computeContextBandThresholds(o.autoCompactThresholdPct, o.lowSpend);
+    const usedRaw = Number(o.ctxUsed);
+    const winRaw = Number(o.ctxWin);
+    const used = Number.isFinite(usedRaw) && usedRaw > 0 ? Math.round(usedRaw) : 0;
+    const win = Number.isFinite(winRaw) && winRaw > 0 ? Math.round(winRaw) : 0;
+    const rawPct = Number(o.ctxPct);
+    const pct = Number.isFinite(rawPct) && rawPct > 0
+      ? rawPct
+      : (used > 0 && win > 0 ? (used / win) * 100 : 0);
+    const thresholdNote = autoCompactOn
+      ? ("Auto-compact at " + thr.compactAt + "%" + (thr.lowSpend ? " (Low-Spend)" : ""))
+      : ("Auto-compact off (threshold " + thr.compactAt + "%)");
+
+    if (Boolean(o.hasPendingCompaction) && used === 0) {
+      const tokPart = win > 0 ? ("0 / " + formatExactTokenCount(win) + " tokens") : "0 tokens";
+      return {
+        visible: true,
+        band: "fresh",
+        cssClass: "fresh",
+        label: "Fresh ctx",
+        title: "Fresh context (" + tokPart + ") \u00b7 " + thresholdNote + " \u2014 next reply starts with a fresh context window; click for telemetry & Compact.",
+        popoverHint: "Fresh ctx \u00b7 " + thresholdNote,
+        compactAt: thr.compactAt,
+        yellowAt: thr.yellowAt,
+        redAt: thr.redAt,
+        autoCompactEnabled: autoCompactOn,
+        lowSpend: thr.lowSpend,
+      };
+    }
+
+    if (win > 0) {
+      const band = pct >= thr.redAt ? "danger" : (pct >= thr.yellowAt ? "warn" : "ok");
+      const pctText = pct <= 0 ? "0" : pct.toFixed(pct >= 10 ? 0 : 1);
+      const cue = band === "danger"
+        ? (autoCompactOn
+          ? "Imminent auto-compact threshold \u2014 compact now for a clean handoff."
+          : "High context usage \u2014 compact now to prevent quality degradation.")
+        : (band === "warn"
+          ? "Good time to compact now to keep responses sharp and fast."
+          : "Healthy context \u2014 plenty of headroom.");
+      const tokStr = formatExactTokenCount(used) + " / " + formatExactTokenCount(win);
+      return {
+        visible: true,
+        band: band,
+        cssClass: band,
+        label: pctText + "% ctx",
+        title: tokStr + " tokens (" + pctText + "%) \u00b7 " + thresholdNote + " \u00b7 " + cue + " Click for telemetry & Compact.",
+        popoverHint: tokStr + " tok \u00b7 " + thresholdNote,
+        compactAt: thr.compactAt,
+        yellowAt: thr.yellowAt,
+        redAt: thr.redAt,
+        autoCompactEnabled: autoCompactOn,
+        lowSpend: thr.lowSpend,
+      };
+    }
+
+    return {
+      visible: false,
+      band: "none",
+      cssClass: "",
+      label: "",
+      title: "",
+      popoverHint: "",
+      compactAt: thr.compactAt,
+      yellowAt: thr.yellowAt,
+      redAt: thr.redAt,
+      autoCompactEnabled: autoCompactOn,
+      lowSpend: thr.lowSpend,
+    };
   }
 
   function shouldShowInlinePrPill(meta, prTagVisible) {
@@ -31098,6 +31311,7 @@ body.light .tr-kpi-pill {
     slimPopovers.telemetryOpen = false;
     if (el.hdrTelemetryPopover) el.hdrTelemetryPopover.classList.remove("open");
     if (el.hdrStatus) el.hdrStatus.setAttribute("aria-expanded", "false");
+    if (el.hdrContextInline) el.hdrContextInline.setAttribute("aria-expanded", "false");
   }
 
   function closeAttachPopover() {
@@ -31129,6 +31343,7 @@ body.light .tr-kpi-pill {
     slimPopovers.telemetryOpen = true;
     el.hdrTelemetryPopover.classList.add("open");
     el.hdrStatus.setAttribute("aria-expanded", "true");
+    if (el.hdrContextInline) el.hdrContextInline.setAttribute("aria-expanded", "true");
     if (chatChromeAutoHide && chatChromeAutoHide.notifyGuard) chatChromeAutoHide.notifyGuard();
   }
 
@@ -31234,6 +31449,12 @@ body.light .tr-kpi-pill {
         toggleTelemetryPopover();
       });
     }
+    if (el.hdrContextInline) {
+      el.hdrContextInline.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        toggleTelemetryPopover();
+      });
+    }
     if (el.composerAttachBtn) {
       el.composerAttachBtn.addEventListener("click", function (ev) {
         ev.stopPropagation();
@@ -31270,7 +31491,9 @@ body.light .tr-kpi-pill {
     }
     document.addEventListener("click", function (ev) {
       if (slimPopovers.telemetryOpen) {
-        if (!(el.hdrStatusWrap && el.hdrStatusWrap.contains(ev.target))) closeTelemetryPopover();
+        const inStatus = Boolean(el.hdrStatusWrap && el.hdrStatusWrap.contains(ev.target));
+        const inCtx = Boolean(el.hdrContextInline && el.hdrContextInline.contains(ev.target));
+        if (!inStatus && !inCtx) closeTelemetryPopover();
       }
       if (slimPopovers.attachOpen) {
         if (!(el.composerAttachWrap && el.composerAttachWrap.contains(ev.target))) closeAttachPopover();
@@ -36467,12 +36690,12 @@ body.light .tr-kpi-pill {
     el.hdrDrawerBtn.setAttribute("aria-pressed", state.drawerOpen ? "true" : "false");
     if (typeof updateDrawerActivityBadge === "function") updateDrawerActivityBadge();
     const canCompact = Boolean(meta.cwd && meta.source !== "antigravity" && (meta.source !== "claude" || meta.session_id));
+    const isRunning = meta.status === "running" || state.replyInFlight;
+    const isFresh = Boolean(meta.has_pending_compaction);
+    const isNativeClaude = meta.source === "claude";
     if (el.hdrCompactBtn) {
       if (canCompact) {
         el.hdrCompactBtn.style.display = "inline-flex";
-        const isRunning = meta.status === "running" || state.replyInFlight;
-        const isFresh = Boolean(meta.has_pending_compaction);
-        const isNativeClaude = meta.source === "claude";
         el.hdrCompactBtn.classList.toggle("is-fresh", isFresh && !state.compactInFlight && !isRunning);
         if (state.compactInFlight) {
           el.hdrCompactBtn.disabled = true;
@@ -36536,37 +36759,74 @@ body.light .tr-kpi-pill {
     const ctxPct = Number(st.context_pct || 0);
     const ctxUsed = Number(st.context_used_tokens || 0);
     const ctxWin = Number(st.context_window_tokens || 0);
+    const ctxInfo = classifyContextPillState({
+      ctxPct: ctxPct,
+      ctxUsed: ctxUsed,
+      ctxWin: ctxWin,
+      hasPendingCompaction: Boolean(meta.has_pending_compaction),
+      autoCompactThresholdPct: state.autoCompactThresholdPct,
+      autoCompactEnabled: state.autoCompactEnabled !== false,
+      lowSpend: Boolean(state.spendGuard && state.spendGuard.effective_low_spend),
+    });
     if (el.hdrContext) {
-      const compactAt = Math.max(50, Math.min(95, Number(state.autoCompactThresholdPct || 75)));
-      const autoCompactOn = state.autoCompactEnabled !== false;
-      if (meta.has_pending_compaction && ctxUsed === 0) {
+      if (ctxInfo.visible) {
         el.hdrContext.style.display = "inline-flex";
-        el.hdrContext.textContent = "Fresh ctx";
-        el.hdrContext.className = "metric-chip ctx fresh";
-        el.hdrContext.title = "Context compacted in place — next reply starts with a fresh window";
-      } else if (ctxUsed > 0 && ctxWin > 0) {
-        el.hdrContext.style.display = "inline-flex";
-        el.hdrContext.textContent = ctxPct.toFixed(ctxPct >= 10 ? 0 : 1) + "% ctx";
-        const lowOn = Boolean(state.spendGuard && state.spendGuard.effective_low_spend);
-        const warnAt = lowOn ? 45 : 55;
-        el.hdrContext.className = "metric-chip ctx" + (ctxPct >= compactAt ? " danger" : (ctxPct >= warnAt ? " warn" : ""));
-        const compactHint = autoCompactOn
-          ? (" — Auto-compacts at " + compactAt + "% · click Compact to rotate in place")
-          : " — Auto-compact off · click Compact to rotate in place";
-        el.hdrContext.title = fmtTokens(ctxUsed) + " / " + fmtTokens(ctxWin) + " context used" + (ctxPct >= warnAt ? compactHint : "");
+        el.hdrContext.textContent = ctxInfo.label;
+        el.hdrContext.className = "metric-chip ctx " + ctxInfo.cssClass;
+        el.hdrContext.dataset.ctxBand = ctxInfo.band;
+        el.hdrContext.title = ctxInfo.title;
       } else {
         el.hdrContext.style.display = "none";
+        delete el.hdrContext.dataset.ctxBand;
       }
     }
     if (el.hdrContextInline) {
-      if (ctxUsed > 0 && ctxWin > 0 && shouldShowInlineContextPct(ctxPct)) {
-        const compactAt = Math.max(50, Math.min(95, Number(state.autoCompactThresholdPct || 75)));
+      if (ctxInfo.visible) {
         el.hdrContextInline.style.display = "inline-flex";
-        el.hdrContextInline.textContent = ctxPct.toFixed(ctxPct >= 10 ? 0 : 1) + "% ctx";
-        el.hdrContextInline.className = "metric-chip ctx hdr-ctx-inline" + (ctxPct >= compactAt ? " danger" : " warn");
-        el.hdrContextInline.title = el.hdrContext ? el.hdrContext.title : (ctxPct.toFixed(0) + "% context used");
+        el.hdrContextInline.textContent = ctxInfo.label;
+        el.hdrContextInline.className = "metric-chip ctx hdr-ctx-inline " + ctxInfo.cssClass;
+        el.hdrContextInline.dataset.ctxBand = ctxInfo.band;
+        el.hdrContextInline.title = ctxInfo.title;
+        el.hdrContextInline.setAttribute("aria-label", ctxInfo.label + " \u2014 " + ctxInfo.title);
       } else {
         el.hdrContextInline.style.display = "none";
+        delete el.hdrContextInline.dataset.ctxBand;
+      }
+    }
+    if (el.hdrTelemetryFooter) {
+      el.hdrTelemetryFooter.style.display = (ctxInfo.visible || canCompact) ? "flex" : "none";
+    }
+    if (el.hdrTelemetryCtxHint) {
+      el.hdrTelemetryCtxHint.textContent = ctxInfo.visible ? ctxInfo.popoverHint : "";
+    }
+    if (el.hdrTelemetryCompactBtn) {
+      if (canCompact) {
+        el.hdrTelemetryCompactBtn.style.display = "inline-flex";
+        const toneClass = (isFresh && !state.compactInFlight && !isRunning)
+          ? " is-fresh"
+          : (ctxInfo.band === "danger" ? " danger" : (ctxInfo.band === "warn" ? " warn" : ""));
+        el.hdrTelemetryCompactBtn.className = "hdr-telemetry-compact-btn" + toneClass;
+        if (state.compactInFlight) {
+          el.hdrTelemetryCompactBtn.disabled = true;
+          el.hdrTelemetryCompactBtn.textContent = "Compacting...";
+          el.hdrTelemetryCompactBtn.title = "Compacting context in place...";
+        } else if (isRunning) {
+          el.hdrTelemetryCompactBtn.disabled = true;
+          el.hdrTelemetryCompactBtn.textContent = "Compact";
+          el.hdrTelemetryCompactBtn.title = "Wait for current turn to finish";
+        } else if (isFresh) {
+          el.hdrTelemetryCompactBtn.disabled = true;
+          el.hdrTelemetryCompactBtn.textContent = "Fresh";
+          el.hdrTelemetryCompactBtn.title = "Fresh context ready for your next message";
+        } else {
+          el.hdrTelemetryCompactBtn.disabled = false;
+          el.hdrTelemetryCompactBtn.textContent = "Compact now";
+          el.hdrTelemetryCompactBtn.title = isNativeClaude
+            ? "Run native Claude /compact in this thread"
+            : "Compact context in place — keeps this same thread";
+        }
+      } else {
+        el.hdrTelemetryCompactBtn.style.display = "none";
       }
     }
     const cMode = sessionCostMode(meta);
@@ -42018,7 +42278,7 @@ body.light .tr-kpi-pill {
       state.autoCompactEnabled = data.auto_compact_enabled;
     }
     if (data.auto_compact_threshold_pct != null) {
-      const pct = Math.max(50, Math.min(95, Math.round(Number(data.auto_compact_threshold_pct) || 75)));
+      const pct = Math.max(50, Math.min(95, Math.round(Number(data.auto_compact_threshold_pct) || 65)));
       state.autoCompactThresholdPct = pct;
     }
     if (el.autoCompactToggle) {
@@ -42046,6 +42306,7 @@ body.light .tr-kpi-pill {
       state.packProfiles.failover_policy = data.spend_guard.failover_policy;
       renderFailoverPolicy();
     }
+    if (state.activeMeta) updateHeader(state.activeMeta);
     if (data.workload_guard) renderWorkloadGuard(data.workload_guard);
     if (data.model_aliases && typeof data.model_aliases === "object") {
       state.modelAliases = Object.assign({}, DEFAULT_MODEL_ALIASES, data.model_aliases);
@@ -49669,7 +49930,7 @@ body.light .tr-kpi-pill {
   }
   if (el.autoCompactThresholdInput) {
     el.autoCompactThresholdInput.addEventListener("change", function () {
-      const pct = Math.max(50, Math.min(95, Math.round(Number(el.autoCompactThresholdInput.value) || 75)));
+      const pct = Math.max(50, Math.min(95, Math.round(Number(el.autoCompactThresholdInput.value) || 65)));
       el.autoCompactThresholdInput.value = String(pct);
       state.autoCompactThresholdPct = pct;
       if (state.activeMeta) updateHeader(state.activeMeta);
@@ -49725,6 +49986,7 @@ body.light .tr-kpi-pill {
     const reqId = state.activeId;
     if (!reqId || state.compactInFlight) return;
     closeHdrMoreMenu();
+    closeTelemetryPopover();
     if (el.replyError) {
       el.replyError.classList.remove("show");
       el.replyError.textContent = "";
@@ -49790,6 +50052,12 @@ body.light .tr-kpi-pill {
 
   if (el.hdrCompactBtn) {
     el.hdrCompactBtn.addEventListener("click", runInPlaceCompact);
+  }
+  if (el.hdrTelemetryCompactBtn) {
+    el.hdrTelemetryCompactBtn.addEventListener("click", function (ev) {
+      ev.stopPropagation();
+      runInPlaceCompact();
+    });
   }
 
   function closeHandoffModal() {
@@ -52499,8 +52767,16 @@ body.light .tr-kpi-pill {
     el.hdrArchiveBtn.innerHTML = ARCHIVE_SVG + "<span>" + (c.archived ? "Unarchive council" : "Archive council") + "</span>";
     el.hdrArchiveBtn.title = c.archived ? "Unarchive council" : "Archive council";
     el.hdrWarm.style.display = "none";
-    if (el.hdrContext) el.hdrContext.style.display = "none";
-    if (el.hdrContextInline) el.hdrContextInline.style.display = "none";
+    if (el.hdrContext) {
+      el.hdrContext.style.display = "none";
+      delete el.hdrContext.dataset.ctxBand;
+    }
+    if (el.hdrContextInline) {
+      el.hdrContextInline.style.display = "none";
+      delete el.hdrContextInline.dataset.ctxBand;
+    }
+    if (el.hdrTelemetryFooter) el.hdrTelemetryFooter.style.display = "none";
+    if (el.hdrTelemetryCompactBtn) el.hdrTelemetryCompactBtn.style.display = "none";
     el.hdrCost.style.display = "none";
     el.hdrCache.style.display = "none";
     el.hdrTokens.style.display = "none";
@@ -53592,6 +53868,7 @@ body.light .tr-kpi-pill {
         const data = JSON.parse(ev.data || "{}");
         if (!data || typeof data !== "object") return;
         let changed = false;
+        let ctxChanged = false;
         if (typeof data.auto_decide_cards === "boolean") {
           state.autoDecideCards = data.auto_decide_cards;
           changed = true;
@@ -53603,9 +53880,37 @@ body.light .tr-kpi-pill {
             changed = true;
           }
         }
+        if (typeof data.auto_compact_enabled === "boolean") {
+          state.autoCompactEnabled = data.auto_compact_enabled;
+          if (el.autoCompactToggle) el.autoCompactToggle.checked = state.autoCompactEnabled;
+          if (el.autoCompactThresholdInput) el.autoCompactThresholdInput.disabled = !state.autoCompactEnabled;
+          if (el.autoCompactThresholdWrap) el.autoCompactThresholdWrap.style.opacity = state.autoCompactEnabled ? "1" : "0.5";
+          ctxChanged = true;
+        }
+        if (data.auto_compact_threshold_pct !== undefined && data.auto_compact_threshold_pct !== null) {
+          const rawPct = Number(data.auto_compact_threshold_pct);
+          if (isFinite(rawPct) && rawPct > 0) {
+            const pct = Math.max(50, Math.min(95, Math.round(rawPct)));
+            state.autoCompactThresholdPct = pct;
+            if (el.autoCompactThresholdInput && document.activeElement !== el.autoCompactThresholdInput) {
+              el.autoCompactThresholdInput.value = String(pct);
+            }
+            ctxChanged = true;
+          }
+        }
+        if (data.spend_guard && typeof data.spend_guard === "object") {
+          state.spendGuard = Object.assign({}, state.spendGuard || {}, data.spend_guard);
+          ctxChanged = true;
+        } else if (typeof data.low_spend_mode === "boolean") {
+          state.spendGuard = Object.assign({}, state.spendGuard || {}, { effective_low_spend: data.low_spend_mode });
+          ctxChanged = true;
+        }
         if (changed) {
           syncAutoDecideToggleUi();
           refreshActionCardAutoCountdowns();
+        }
+        if (ctxChanged && state.activeMeta) {
+          updateHeader(state.activeMeta);
         }
       } catch (_) {}
     });
