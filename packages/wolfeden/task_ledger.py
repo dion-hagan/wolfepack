@@ -1,0 +1,1408 @@
+#!/usr/bin/env python3
+"""Zero-Drop Compaction Recovery commitment ledger and brief-hardening helpers.
+
+Stores un-beaded commitments (action cards, decision cards, dispatch cards,
+un-beaded Bridge memos/dispatches, and explicit commitments) in an append-only,
+reconcilable JSONL ledger so compaction and fresh-shift rotation never drop
+pending decisions or active obligations.
+
+Also provides pure compaction-hardening helpers used by ``server.py`` and
+``thread_rotation.py``: automated-noise filtering, HTML/SVG boilerplate
+stripping, single-level prior-summary flattening, live Zero-Drop Anchor
+collection/rendering, and anchor-preserving budget truncation.
+
+Stdlib only. Never imports ``server`` (passed lazily as ``srv``). LF endings.
+All timestamps are strictly ISO-8601 UTC ending in ``Z``.
+"""
+from __future__ import annotations
+
+import copy
+import datetime
+import hashlib
+import html
+import json
+import os
+import pathlib
+import re
+import threading
+import urllib.parse
+import uuid
+from typing import Any
+
+# ---------------------------------------------------------------------------
+# Storage & schema constants
+# ---------------------------------------------------------------------------
+
+DEFAULT_LEDGER_PATH = pathlib.Path.home() / ".wolfepack" / "task-ledger.jsonl"
+LEDGER_PATH_ENV = "WOLFEPACK_TASK_LEDGER_PATH"
+
+VALID_KINDS = frozenset({
+    "action_card",
+    "decision_card",
+    "dispatch_card",
+    "bridge_memo",
+    "bridge_dispatch",
+    "commitment",
+})
+CARD_KINDS = frozenset({"action_card", "decision_card", "dispatch_card"})
+VALID_STATUSES = frozenset({"open", "resolved"})
+VALID_LIST_STATUSES = frozenset({"open", "resolved", "all"})
+RESOLVED_BRIDGE_STATUSES = frozenset({"done", "resolved", "replied", "dismissed", "closed"})
+
+ZERO_DROP_ANCHOR_HEADING = "## Live Task & Queue State (Zero-Drop Anchor)"
+UNBEADED_COMMITMENTS_HEADING = "## Active Un-Beaded Commitments & Pending Cards"
+
+AUTOMATED_NOISE_PREFIXES = (
+    "[Pulse Auto-Resume",
+    "[Cross-Project Bridge",
+    "[Beta Completed]",
+    "[Ready Queue Auto-Wake]",
+    "[Session Idle]",
+    "[Blocked Escalation]",
+)
+AUTOMATED_NOISE_SENDERS = frozenset({
+    "beta_callback",
+    "bridge_dispatch",
+    "bridge_reply",
+    "mention_consult",
+    "pulse_resume",
+    "ready_queue_wake",
+    "ready_queue_watcher",
+    "session_idle",
+    "blocked_escalation",
+    "system",
+})
+
+_LEDGER_LOCK = threading.RLock()
+
+# ---------------------------------------------------------------------------
+# Regexes for Bead ID extraction, cards, and markup stripping
+# ---------------------------------------------------------------------------
+
+_BEAD_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9_-])"
+    r"("
+    r"wp-[a-z0-9]{2,8}(?:\.[0-9]+)*"
+    r"|[a-z]{2,4}-[a-z0-9]{2,6}\.[0-9]+(?:\.[0-9]+)*"
+    r"|[a-z]{2,4}-[0-9][a-z0-9]{1,7}"
+    r"|[a-z]{2,3}-[a-z0-9]{3}"
+    r")"
+    r"(?![A-Za-z0-9_-])",
+    re.IGNORECASE,
+)
+
+_EXCLUDED_BEAD_PREFIXES = frozenset({
+    "utf",
+    "iso",
+    "sha",
+    "md5",
+    "tls",
+    "ssl",
+    "http",
+    "brg",
+    "cmt",
+    "proj",
+    "prj",
+    "rfc",
+    "cve",
+    "non",
+    "pre",
+    "auto",
+    "zero",
+    "one",
+    "dry",
+    "read",
+    "post",
+})
+
+_EXCLUDED_BEAD_TOKENS = frozenset({
+    "in-use",
+    "no-op",
+    "re-run",
+    "co-op",
+    "up-to",
+    "by-id",
+    "on-it",
+    "to-do",
+    "ad-hoc",
+    "go-to",
+    "as-is",
+    "at-all",
+    "do-not",
+    "re-use",
+    "re-add",
+    "re-set",
+    "re-try",
+    "re-map",
+    "re-tag",
+    "de-dup",
+    "to-fix",
+    "to-run",
+    "to-add",
+    "to-set",
+    "to-use",
+    "to-try",
+    "to-log",
+    "to-map",
+    "up-set",
+    "at-end",
+    "at-top",
+    "by-key",
+    "by-tag",
+    "by-ref",
+    "no-ids",
+    "no-key",
+    "no-log",
+    "no-ref",
+    "in-out",
+    "on-off",
+    "add-on",
+    "fix-it",
+    "fix-up",
+    "get-it",
+    "set-up",
+    "put-in",
+    "log-in",
+    "log-id",
+    "run-id",
+    "job-id",
+    "req-id",
+    "msg-id",
+    "err-id",
+    "row-id",
+    "col-id",
+    "tab-id",
+    "doc-id",
+    "key-id",
+    "ref-id",
+    "src-id",
+    "dst-id",
+    "tmp-id",
+    "old-id",
+    "new-id",
+    "bad-id",
+    "own-id",
+    "git-id",
+    "use-it",
+    "use-id",
+    "api-key",
+    "api-url",
+    "api-v1",
+    "api-v2",
+    "en-us",
+    "en-gb",
+    "en-au",
+    "fr-fr",
+    "de-de",
+    "es-es",
+    "ja-jp",
+    "zh-cn",
+    "pt-br",
+    "ui-kit",
+    "ci-cd",
+    "os-env",
+    "db-url",
+    "go-mod",
+    "go-sum",
+    "py-doc",
+    "js-doc",
+    "ts-doc",
+    "md-doc",
+    "all-ok",
+    "not-ok",
+    "is-set",
+    "id-map",
+    "for-all",
+    "for-now",
+})
+
+_CARD_FENCE_RE = re.compile(
+    r"(?:^|\n)[ \t]*(`{3,})[ \t]*(action-card|decision-card|dispatch-card)[ \t]*\r?\n"
+    r"(.*?)"
+    r"\r?\n[ \t]*\1[ \t]*(?=\r?\n|$)",
+    re.DOTALL | re.IGNORECASE,
+)
+
+_DECISION_REPLY_RE = re.compile(r"decision\s*\(([^)]+)\)\s*:", re.IGNORECASE)
+_DISMISS_REPLY_RE = re.compile(r"^\s*dismiss(?:ed)?\b", re.IGNORECASE)
+_NOTE_SPLIT_RE = re.compile(r"\r?\n[ \t]*note\s*:", re.IGNORECASE)
+
+_STYLE_SCRIPT_RE = re.compile(r"<(style|script)\b[^>]*>.*?</\1>", re.DOTALL | re.IGNORECASE)
+_CLOSED_MARKUP_FENCE_RE = re.compile(
+    r"(?m)^[ \t]*(`{3,})[ \t]*(?:html|svg)\b[^\n]*\r?\n.*?^[ \t]*\1[ \t]*\r?$",
+    re.DOTALL | re.IGNORECASE,
+)
+_UNCLOSED_MARKUP_FENCE_RE = re.compile(
+    r"(?m)^[ \t]*`{3,}[ \t]*(?:html|svg)\b[^\n]*\r?\n.*\Z",
+    re.DOTALL | re.IGNORECASE,
+)
+_TAG_STRIP_RE = re.compile(r"<[^>]+>")
+_MULTI_BLANK_RE = re.compile(r"\n{3,}")
+_HORIZONTAL_WS_RE = re.compile(r"[ \t]+")
+_PRIOR_SUMMARY_HEADING_RE = re.compile(r"^#{1,6}[ \t]+prior compaction summary\b", re.IGNORECASE)
+_COMPACTED_META_RE = re.compile(
+    r"^-\s+(?:thread|role|working directory|project|generated|shift|compactions?)\s*:",
+    re.IGNORECASE,
+)
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+def _now_iso_utc() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def resolve_ledger_path(path: Any = None) -> pathlib.Path:
+    """Resolve the JSONL ledger path: explicit arg, env var, or default."""
+    if path is not None and str(path).strip():
+        return pathlib.Path(str(path).strip())
+    env_val = os.environ.get(LEDGER_PATH_ENV, "").strip()
+    if env_val:
+        return pathlib.Path(env_val)
+    return DEFAULT_LEDGER_PATH
+
+
+def _normalize_kind(kind: Any, *, default: str = "commitment") -> str:
+    raw = str(kind or "").strip().lower().replace("-", "_")
+    if not raw:
+        return default
+    return raw if raw in VALID_KINDS else default
+
+
+def _normalize_bead_ids(bead_id: Any = "", bead_ids: Any = None) -> tuple[str, list[str]]:
+    primary = str(bead_id or "").strip()
+    merged: list[str] = []
+    seen: set[str] = set()
+
+    def _add(val: Any) -> None:
+        tok = str(val or "").strip()
+        if tok and tok not in seen:
+            seen.add(tok)
+            merged.append(tok)
+
+    if primary:
+        _add(primary)
+    if isinstance(bead_ids, str):
+        _add(bead_ids)
+    elif isinstance(bead_ids, (list, tuple, set)):
+        for item in bead_ids:
+            _add(item)
+    if not primary and merged:
+        primary = merged[0]
+    return primary, merged
+
+
+def _append_event_unlocked(target: pathlib.Path, event: dict[str, Any]) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    line = json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n"
+    with target.open("a", encoding="utf-8", newline="\n") as fh:
+        fh.write(line)
+        fh.flush()
+
+
+def _load_reconciled_unlocked(target: pathlib.Path) -> dict[str, dict[str, Any]]:
+    records: dict[str, dict[str, Any]] = {}
+    if not target.is_file():
+        return records
+    try:
+        with target.open("r", encoding="utf-8", errors="replace") as fh:
+            for raw_line in fh:
+                line = raw_line.strip()
+                if not line:
+                    continue
+                try:
+                    ev = json.loads(line)
+                except (ValueError, TypeError):
+                    continue
+                if not isinstance(ev, dict):
+                    continue
+                op = str(ev.get("op") or "").strip().lower()
+                cid = str(ev.get("id") or "").strip()
+                if not cid:
+                    continue
+                if op == "create":
+                    primary_bead, bead_list = _normalize_bead_ids(
+                        ev.get("bead_id"), ev.get("bead_ids")
+                    )
+                    records[cid] = {
+                        "id": cid,
+                        "kind": _normalize_kind(ev.get("kind")),
+                        "status": str(ev.get("status") or "open").strip().lower()
+                        if str(ev.get("status") or "").strip().lower() in VALID_STATUSES
+                        else "open",
+                        "title": str(ev.get("title") or "").strip(),
+                        "summary": str(ev.get("summary") or "").strip(),
+                        "project_id": str(ev.get("project_id") or "").strip(),
+                        "thread_id": str(ev.get("thread_id") or "").strip(),
+                        "source_id": str(ev.get("source_id") or "").strip(),
+                        "card_key": str(ev.get("card_key") or "").strip(),
+                        "bridge_id": str(ev.get("bridge_id") or "").strip(),
+                        "bead_id": primary_bead,
+                        "bead_ids": bead_list,
+                        "resolution": str(ev.get("resolution") or "").strip(),
+                        "created_at": str(ev.get("created_at") or ""),
+                        "updated_at": str(ev.get("updated_at") or ev.get("created_at") or ""),
+                        "resolved_at": ev.get("resolved_at"),
+                        "meta": copy.deepcopy(ev.get("meta")) if isinstance(ev.get("meta"), dict) else {},
+                    }
+                elif op == "update" and cid in records:
+                    rec = records[cid]
+                    for key, val in ev.items():
+                        if key in ("op", "id"):
+                            continue
+                        if key == "meta" and isinstance(val, dict):
+                            rec["meta"] = copy.deepcopy(val)
+                        elif key == "bead_ids" and isinstance(val, list):
+                            rec["bead_ids"] = [str(x).strip() for x in val if str(x).strip()]
+                        else:
+                            rec[key] = val
+    except OSError:
+        return records
+    return records
+
+
+def _is_project_scoped_agent(caller: Any) -> bool:
+    if not isinstance(caller, dict):
+        return False
+    if caller.get("kind") != "agent":
+        return False
+    tier = str(caller.get("tier") or "").strip().lower()
+    if tier not in ("alpha", "beta", "pup"):
+        return False
+    return bool(str(caller.get("project_id") or "").strip())
+
+
+# ---------------------------------------------------------------------------
+# Core Ledger CRUD
+# ---------------------------------------------------------------------------
+
+
+def record_commitment(
+    *,
+    title: str,
+    kind: str = "commitment",
+    summary: str = "",
+    project_id: str = "",
+    thread_id: str = "",
+    source_id: str = "",
+    card_key: str = "",
+    bridge_id: str = "",
+    bead_id: str = "",
+    bead_ids: Any = None,
+    meta: dict[str, Any] | None = None,
+    path: Any = None,
+) -> dict[str, Any]:
+    """Append a new open commitment, or return an existing matching one."""
+    clean_title = str(title if title is not None else "").strip()
+    if not clean_title:
+        raise ValueError("title is required")
+
+    norm_kind = _normalize_kind(kind)
+    clean_summary = str(summary or "").strip()
+    clean_project_id = str(project_id or "").strip()
+    clean_thread_id = str(thread_id or "").strip()
+    clean_source_id = str(source_id or "").strip()
+    clean_card_key = str(card_key or "").strip()
+    clean_bridge_id = str(bridge_id or "").strip()
+    primary_bead, bead_list = _normalize_bead_ids(bead_id, bead_ids)
+    clean_meta = copy.deepcopy(meta) if isinstance(meta, dict) else {}
+
+    target = resolve_ledger_path(path)
+    with _LEDGER_LOCK:
+        records = _load_reconciled_unlocked(target)
+        for existing in records.values():
+            if existing.get("kind") != norm_kind:
+                continue
+            if clean_bridge_id and existing.get("bridge_id") == clean_bridge_id:
+                return copy.deepcopy(existing)
+            if (
+                clean_card_key
+                and existing.get("card_key") == clean_card_key
+                and existing.get("thread_id", "") == clean_thread_id
+            ):
+                return copy.deepcopy(existing)
+            if clean_source_id and existing.get("source_id") == clean_source_id:
+                return copy.deepcopy(existing)
+
+        cmt_id = "cmt_" + uuid.uuid4().hex[:10]
+        while cmt_id in records:
+            cmt_id = "cmt_" + uuid.uuid4().hex[:10]
+
+        now = _now_iso_utc()
+        event: dict[str, Any] = {
+            "op": "create",
+            "id": cmt_id,
+            "kind": norm_kind,
+            "status": "open",
+            "title": clean_title,
+            "summary": clean_summary,
+            "project_id": clean_project_id,
+            "thread_id": clean_thread_id,
+            "source_id": clean_source_id,
+            "card_key": clean_card_key,
+            "bridge_id": clean_bridge_id,
+            "bead_id": primary_bead,
+            "bead_ids": bead_list,
+            "resolution": "",
+            "created_at": now,
+            "updated_at": now,
+            "resolved_at": None,
+            "meta": clean_meta,
+        }
+        _append_event_unlocked(target, event)
+        rec = {k: v for k, v in event.items() if k != "op"}
+        return copy.deepcopy(rec)
+
+
+def get_commitment(commitment_id: str, *, path: Any = None) -> dict[str, Any] | None:
+    """Return a single reconciled commitment record by ID, or ``None``."""
+    cid = str(commitment_id or "").strip()
+    if not cid:
+        return None
+    target = resolve_ledger_path(path)
+    with _LEDGER_LOCK:
+        records = _load_reconciled_unlocked(target)
+        rec = records.get(cid)
+        return copy.deepcopy(rec) if rec is not None else None
+
+
+def list_commitments(
+    *,
+    project_id: str | None = None,
+    status: str = "open",
+    kind: str | None = None,
+    thread_id: str | None = None,
+    limit: int = 200,
+    path: Any = None,
+) -> list[dict[str, Any]]:
+    """Return filtered reconciled commitments, newest first."""
+    norm_status = str(status if status is not None else "open").strip().lower()
+    if norm_status not in VALID_LIST_STATUSES:
+        raise ValueError(f"invalid status: {status!r}")
+
+    want_proj = str(project_id).strip() if project_id is not None else ""
+    want_kind = str(kind).strip().lower().replace("-", "_") if kind is not None and str(kind).strip() else ""
+    want_thread = str(thread_id).strip() if thread_id is not None else ""
+
+    try:
+        cap = int(limit)
+    except (TypeError, ValueError):
+        cap = 200
+    if cap <= 0:
+        return []
+
+    target = resolve_ledger_path(path)
+    with _LEDGER_LOCK:
+        records = _load_reconciled_unlocked(target)
+
+    matched: list[tuple[int, dict[str, Any]]] = []
+    for idx, rec in enumerate(records.values()):
+        if norm_status != "all" and rec.get("status") != norm_status:
+            continue
+        if want_proj and rec.get("project_id") != want_proj:
+            continue
+        if want_kind and rec.get("kind") != want_kind:
+            continue
+        if want_thread and rec.get("thread_id") != want_thread:
+            continue
+        matched.append((idx, rec))
+
+    matched.sort(
+        key=lambda pair: (
+            str(pair[1].get("updated_at") or ""),
+            str(pair[1].get("created_at") or ""),
+            pair[0],
+        ),
+        reverse=True,
+    )
+    return [copy.deepcopy(rec) for _, rec in matched[:cap]]
+
+
+def update_commitment(
+    commitment_id: str,
+    *,
+    status: str | None = None,
+    bead_id: str | None = None,
+    bead_ids: Any = None,
+    resolution: str | None = None,
+    summary: str | None = None,
+    title: str | None = None,
+    path: Any = None,
+) -> dict[str, Any]:
+    """Append an update event to an existing commitment and return the merged record."""
+    cid = str(commitment_id or "").strip()
+    target = resolve_ledger_path(path)
+
+    with _LEDGER_LOCK:
+        records = _load_reconciled_unlocked(target)
+        rec = records.get(cid)
+        if rec is None:
+            raise LookupError("commitment not found")
+
+        changes: dict[str, Any] = {}
+        now = _now_iso_utc()
+
+        if status is not None:
+            norm_status = str(status).strip().lower()
+            if norm_status not in VALID_STATUSES:
+                raise ValueError(f"invalid status: {status!r}")
+            changes["status"] = norm_status
+            changes["resolved_at"] = now if norm_status == "resolved" else None
+
+        if bead_id is not None or bead_ids is not None:
+            existing_list = rec.get("bead_ids") if isinstance(rec.get("bead_ids"), list) else []
+            existing_primary = str(rec.get("bead_id") or "").strip()
+            new_primary = str(bead_id or "").strip() if bead_id is not None else ""
+            _, merged_list = _normalize_bead_ids(
+                new_primary or existing_primary,
+                list(existing_list) + (
+                    [bead_ids]
+                    if isinstance(bead_ids, str)
+                    else list(bead_ids)
+                    if isinstance(bead_ids, (list, tuple, set))
+                    else []
+                ),
+            )
+            changes["bead_ids"] = merged_list
+            if new_primary:
+                changes["bead_id"] = new_primary
+            elif existing_primary:
+                changes["bead_id"] = existing_primary
+            elif merged_list:
+                changes["bead_id"] = merged_list[0]
+            else:
+                changes["bead_id"] = ""
+
+        if resolution is not None:
+            changes["resolution"] = str(resolution).strip()
+
+        if summary is not None:
+            changes["summary"] = str(summary).strip()
+
+        if title is not None:
+            clean_title = str(title).strip()
+            if not clean_title:
+                raise ValueError("title must not be empty")
+            changes["title"] = clean_title
+
+        changes["updated_at"] = now
+        event: dict[str, Any] = {"op": "update", "id": cid, **changes}
+        _append_event_unlocked(target, event)
+
+        updated = copy.deepcopy(rec)
+        updated.update(copy.deepcopy(changes))
+        return updated
+
+
+# ---------------------------------------------------------------------------
+# Card & Bridge auto-capture and reconciliation
+# ---------------------------------------------------------------------------
+
+
+def extract_bead_ids(text_or_refs: Any) -> list[str]:
+    """Extract deduplicated Bead IDs from text or an iterable of strings."""
+    if text_or_refs is None:
+        return []
+    chunks: list[str]
+    if isinstance(text_or_refs, str):
+        chunks = [text_or_refs]
+    elif isinstance(text_or_refs, (list, tuple, set)):
+        chunks = [str(item) for item in text_or_refs if item is not None]
+    else:
+        chunks = [str(text_or_refs)]
+
+    found: list[str] = []
+    seen: set[str] = set()
+    for chunk in chunks:
+        for match in _BEAD_TOKEN_RE.finditer(chunk):
+            token = match.group(1).lower()
+            prefix = token.split("-", 1)[0]
+            if prefix in _EXCLUDED_BEAD_PREFIXES:
+                continue
+            base_token = token.split(".", 1)[0]
+            if token in _EXCLUDED_BEAD_TOKENS or base_token in _EXCLUDED_BEAD_TOKENS:
+                continue
+            if token not in seen:
+                seen.add(token)
+                found.append(token)
+    return found
+
+
+def extract_cards_from_text(text: str) -> list[dict[str, Any]]:
+    """Parse fenced action-card, decision-card, and dispatch-card JSON blocks."""
+    raw_text = "" if text is None else str(text)
+    if not raw_text:
+        return []
+
+    cards: list[dict[str, Any]] = []
+    for match in _CARD_FENCE_RE.finditer(raw_text):
+        kind = match.group(2).lower().replace("-", "_")
+        body = match.group(3).strip()
+        if not body:
+            continue
+        try:
+            data = json.loads(body)
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(data, dict):
+            continue
+
+        payload = data.get("payload") if isinstance(data.get("payload"), dict) else {}
+        if kind == "dispatch_card":
+            title = str(data.get("title") or payload.get("subject") or data.get("subject") or "").strip()
+            summary = str(data.get("summary") or data.get("description") or payload.get("body") or "").strip()
+        else:
+            title = str(data.get("title") or "").strip()
+            summary = str(data.get("summary") or data.get("description") or data.get("prompt") or "").strip()
+        if not title:
+            continue
+
+        card_key = str(data.get("id") or data.get("key") or data.get("card_key") or "").strip()
+        if not card_key:
+            card_key = hashlib.sha256(f"{kind}:{title.lower()}".encode("utf-8")).hexdigest()[:12]
+
+        option_replies: list[str] = []
+        seen_replies: set[str] = set()
+
+        def _add_reply(val: Any) -> None:
+            s = str(val or "").strip()
+            if s and s not in seen_replies:
+                seen_replies.add(s)
+                option_replies.append(s)
+
+        options = data.get("options")
+        if isinstance(options, list):
+            for opt in options:
+                if isinstance(opt, dict):
+                    # Store explicit reply_text only (never bare option labels like
+                    # "Yes"/"No"); label clicks post "Decision (<title>): <label>".
+                    _add_reply(opt.get("reply_text"))
+        if isinstance(data.get("reply_text"), str):
+            _add_reply(data.get("reply_text"))
+
+        cards.append({
+            "kind": kind,
+            "title": title,
+            "summary": summary,
+            "card_key": card_key,
+            "option_replies": option_replies,
+            "raw": data,
+        })
+    return cards
+
+
+def capture_emitted_cards(
+    text: str,
+    *,
+    project_id: str = "",
+    thread_id: str = "",
+    path: Any = None,
+) -> list[dict[str, Any]]:
+    """Record every valid fenced card found in ``text`` into the ledger."""
+    recorded: list[dict[str, Any]] = []
+    for card in extract_cards_from_text(text):
+        rec = record_commitment(
+            title=card["title"],
+            kind=card["kind"],
+            summary=card["summary"],
+            project_id=project_id,
+            thread_id=thread_id,
+            card_key=card["card_key"],
+            bead_ids=extract_bead_ids(f"{card['title']} {card['summary']}"),
+            meta={"option_replies": list(card["option_replies"])},
+            path=path,
+        )
+        recorded.append(rec)
+    return recorded
+
+
+def reconcile_card_decision(
+    reply_text: str = "",
+    *,
+    project_id: str = "",
+    thread_id: str = "",
+    card_key: str = "",
+    title: str = "",
+    resolution: str = "",
+    path: Any = None,
+) -> list[dict[str, Any]]:
+    """Resolve matching open card commitments based on a decision/reply."""
+    reply_str = str(reply_text or "").strip()
+    reply_lower = reply_str.lower()
+    reply_prefix = _NOTE_SPLIT_RE.split(reply_str, maxsplit=1)[0].strip().lower()
+    want_key = str(card_key or "").strip()
+    want_title = str(title or "").strip().lower()
+    want_proj = str(project_id or "").strip()
+    want_thread = str(thread_id or "").strip()
+
+    decision_titles = {
+        m.group(1).strip().lower()
+        for m in _DECISION_REPLY_RE.finditer(reply_str)
+        if m.group(1).strip()
+    }
+    is_dismiss = bool(_DISMISS_REPLY_RE.match(reply_str))
+    linked_beads = extract_bead_ids(reply_str)
+    final_resolution = str(resolution or "").strip() or reply_str[:240]
+
+    candidates = list_commitments(status="open", limit=500, path=path)
+    resolved: list[dict[str, Any]] = []
+
+    for rec in candidates:
+        if rec.get("kind") not in CARD_KINDS:
+            continue
+        if want_thread:
+            if rec.get("thread_id") != want_thread:
+                continue
+            if want_proj and rec.get("project_id") and rec.get("project_id") != want_proj:
+                continue
+        elif want_proj:
+            if rec.get("project_id") != want_proj:
+                continue
+
+        rec_title = str(rec.get("title") or "").strip()
+        rec_title_lower = rec_title.lower()
+        option_replies = (
+            rec.get("meta", {}).get("option_replies", [])
+            if isinstance(rec.get("meta"), dict)
+            else []
+        )
+
+        matched = False
+        if want_key and (want_key == rec.get("card_key") or want_key == rec.get("id")):
+            matched = True
+        elif want_title and rec_title_lower == want_title:
+            matched = True
+        elif rec_title_lower and rec_title_lower in decision_titles:
+            matched = True
+        elif reply_str and option_replies:
+            for opt in option_replies:
+                opt_norm = str(opt or "").strip().lower()
+                # Require a specific explicit reply_text (>= 12 chars and multi-word)
+                # so short conversational replies like "No" or "Yes" cannot close a card.
+                if (
+                    opt_norm
+                    and len(opt_norm) >= 12
+                    and " " in opt_norm
+                    and (reply_lower == opt_norm or reply_prefix == opt_norm)
+                ):
+                    matched = True
+                    break
+        if not matched and is_dismiss and rec_title_lower and rec_title_lower in reply_lower:
+            matched = True
+
+        if matched:
+            updated = update_commitment(
+                rec["id"],
+                status="resolved",
+                bead_ids=linked_beads or None,
+                resolution=final_resolution,
+                path=path,
+            )
+            resolved.append(updated)
+
+    return resolved
+
+
+def capture_bridge_message(record: dict[str, Any], *, path: Any = None) -> dict[str, Any] | None:
+    """Record an un-beaded Bridge memo/dispatch; return ``None`` if already beaded."""
+    if not isinstance(record, dict):
+        return None
+    bridge_id = str(record.get("id") or "").strip()
+    if not bridge_id:
+        return None
+
+    _, explicit_beads = _normalize_bead_ids("", record.get("bead_ids"))
+    ref_beads = extract_bead_ids(record.get("refs") or [])
+    subject = str(record.get("subject") or "").strip()
+    subj_beads = extract_bead_ids(subject)
+    if explicit_beads or ref_beads or subj_beads:
+        return None
+
+    mode = str(record.get("mode") or "inbox").strip().lower()
+    kind = "bridge_dispatch" if mode == "dispatch" else "bridge_memo"
+    meta: dict[str, Any] = {}
+    if record.get("from_project_name"):
+        meta["from_project_name"] = str(record.get("from_project_name")).strip()
+    if record.get("from_alpha_handle"):
+        meta["from_alpha_handle"] = str(record.get("from_alpha_handle")).strip()
+
+    return record_commitment(
+        title=subject or "Bridge memo",
+        kind=kind,
+        summary=str(record.get("body") or "").strip(),
+        project_id=str(record.get("to_project_id") or "").strip(),
+        thread_id=str(record.get("to_thread_id") or "").strip(),
+        source_id=bridge_id,
+        bridge_id=bridge_id,
+        meta=meta,
+        path=path,
+    )
+
+
+def reconcile_bridge_reply(
+    bridge_id: str,
+    *,
+    reply_text: str = "",
+    status: str = "",
+    bead_ids: Any = None,
+    project_id: str = "",
+    path: Any = None,
+) -> list[dict[str, Any]]:
+    """Resolve open Bridge commitments when a reply links Beads or completes them."""
+    bid = str(bridge_id or "").strip()
+    if not bid:
+        return []
+
+    _, explicit_beads = _normalize_bead_ids("", bead_ids)
+    extracted_beads = extract_bead_ids(reply_text)
+    _, linked_beads = _normalize_bead_ids("", explicit_beads + extracted_beads)
+    norm_status = str(status or "").strip().lower()
+
+    if not linked_beads and norm_status not in RESOLVED_BRIDGE_STATUSES:
+        return []
+
+    candidates = list_commitments(
+        project_id=str(project_id).strip() if project_id else None,
+        status="open",
+        limit=500,
+        path=path,
+    )
+    resolution = str(reply_text or status or "replied").strip()[:240]
+    updated_records: list[dict[str, Any]] = []
+    for rec in candidates:
+        if rec.get("bridge_id") == bid or rec.get("source_id") == bid:
+            updated = update_commitment(
+                rec["id"],
+                status="resolved",
+                bead_ids=linked_beads or None,
+                resolution=resolution,
+                path=path,
+            )
+            updated_records.append(updated)
+    return updated_records
+
+
+# ---------------------------------------------------------------------------
+# Compaction brief hardening helpers
+# ---------------------------------------------------------------------------
+
+
+def is_automated_noise_turn(item_or_text: Any, *, sender: str | None = None) -> bool:
+    """Return ``True`` for automated wake/callback turns rather than human turns."""
+    candidates: list[Any] = []
+    explicit_human = False
+    if isinstance(item_or_text, dict):
+        explicit_human = item_or_text.get("explicit_human") is True
+        if sender is not None:
+            candidates.append(sender)
+        candidates.append(item_or_text.get("sender_type"))
+        candidates.append(item_or_text.get("sender"))
+        text = str(item_or_text.get("text") or item_or_text.get("content") or "")
+    else:
+        if sender is not None:
+            candidates.append(sender)
+        text = str(item_or_text or "")
+
+    for cand in candidates:
+        norm_sender = str(cand or "").strip().lower()
+        if norm_sender in AUTOMATED_NOISE_SENDERS:
+            return True
+
+    if explicit_human:
+        return False
+
+    stripped_lower = text.lstrip().lower()
+    return any(stripped_lower.startswith(prefix.lower()) for prefix in AUTOMATED_NOISE_PREFIXES)
+
+
+def strip_markup_boilerplate(text: str) -> str:
+    """Remove HTML/SVG fenced blocks and style/script tags, preserving plain text."""
+    raw = "" if text is None else str(text)
+    if not raw.strip():
+        return ""
+
+    cleaned = _STYLE_SCRIPT_RE.sub("", raw)
+    cleaned = _CLOSED_MARKUP_FENCE_RE.sub("", cleaned)
+    cleaned = _UNCLOSED_MARKUP_FENCE_RE.sub("", cleaned)
+    cleaned = _MULTI_BLANK_RE.sub("\n\n", cleaned).strip()
+    if cleaned:
+        return cleaned
+
+    # Fallback for pure-HTML/SVG responses so their text summary is not lost.
+    fallback = re.sub(r"(?m)^[ \t]*`{3,}[^\n]*$", "", raw)
+    fallback = _STYLE_SCRIPT_RE.sub(" ", fallback)
+    fallback = _TAG_STRIP_RE.sub(" ", fallback)
+    fallback = html.unescape(fallback)
+    lines = [_HORIZONTAL_WS_RE.sub(" ", ln).strip() for ln in fallback.replace("\r\n", "\n").splitlines()]
+    fallback = "\n".join(ln for ln in lines if ln)
+    return _MULTI_BLANK_RE.sub("\n\n", fallback).strip()
+
+
+def flatten_prior_compaction_summary(raw_summary: str, *, max_chars: int = 600) -> str:
+    """Strip headers, metadata bullets, and stale anchors; flatten nested summaries."""
+    raw = "" if raw_summary is None else str(raw_summary)
+    if not raw.strip():
+        return ""
+
+    lines = raw.replace("\r\n", "\n").splitlines()
+    out_lines: list[str] = []
+    in_header_meta = True
+    skip_section = False
+
+    anchor_lower = ZERO_DROP_ANCHOR_HEADING.lower()
+    cmt_lower = UNBEADED_COMMITMENTS_HEADING.lower()
+
+    for line in lines:
+        stripped = line.strip()
+        stripped_lower = stripped.lower()
+
+        if in_header_meta:
+            if not stripped:
+                continue
+            if stripped_lower.startswith("# compacted context"):
+                continue
+            if _COMPACTED_META_RE.match(stripped):
+                continue
+            in_header_meta = False
+
+        if stripped_lower.startswith(anchor_lower) or stripped_lower.startswith(cmt_lower):
+            skip_section = True
+            continue
+
+        if skip_section:
+            if not stripped or stripped.startswith("- "):
+                continue
+            if stripped == "---":
+                skip_section = False
+                continue
+            # Any non-bullet, non-blank line (another heading or trailing prose)
+            # terminates the skipped anchor section and is kept normally.
+            skip_section = False
+            if _PRIOR_SUMMARY_HEADING_RE.match(stripped):
+                continue
+            out_lines.append(line)
+            continue
+
+        if _PRIOR_SUMMARY_HEADING_RE.match(stripped):
+            continue
+
+        out_lines.append(line)
+
+    result = _MULTI_BLANK_RE.sub("\n\n", "\n".join(out_lines)).strip()
+    try:
+        limit = int(max_chars)
+    except (TypeError, ValueError):
+        limit = 600
+    if limit <= 0:
+        return ""
+    if len(result) <= limit:
+        return result
+    if limit <= 3:
+        return result[:limit]
+    return result[: limit - 3].rstrip() + "..."
+
+
+def build_zero_drop_anchor(
+    *,
+    open_beads: Any = None,
+    unread_inbox: Any = None,
+    open_commitments: Any = None,
+) -> str:
+    """Render both Zero-Drop Anchor markdown sections from live snapshot lists."""
+    anchor_lines = [ZERO_DROP_ANCHOR_HEADING]
+
+    beads_list = list(open_beads) if isinstance(open_beads, (list, tuple)) else []
+    if beads_list:
+        for bead in beads_list[:15]:
+            if not isinstance(bead, dict):
+                continue
+            status = str(bead.get("status") or "open").strip()
+            pri = bead.get("priority")
+            pri_str = f"P{pri}" if pri is not None and str(pri).strip() != "" else "P?"
+            bid = str(bead.get("id") or "?").strip()
+            title = str(bead.get("title") or "").strip()
+            anchor_lines.append(f"- [{status}|{pri_str}] {bid}: {title}")
+    else:
+        anchor_lines.append("- Beads: none open")
+
+    inbox_list = list(unread_inbox) if isinstance(unread_inbox, (list, tuple)) else []
+    if inbox_list:
+        for msg in inbox_list[:10]:
+            if not isinstance(msg, dict):
+                continue
+            mode = str(msg.get("mode") or "inbox").strip()
+            mid = str(msg.get("id") or "?").strip()
+            sender = str(
+                msg.get("from_alpha_handle")
+                or msg.get("from_project_name")
+                or msg.get("from_project_id")
+                or "unknown"
+            ).strip()
+            subject = str(msg.get("subject") or "").strip()
+            anchor_lines.append(f"- [{mode}] {mid} ({sender}): {subject}")
+    else:
+        anchor_lines.append("- Unread Bridge Inbox: 0")
+
+    cmt_lines = [UNBEADED_COMMITMENTS_HEADING]
+    cmt_list = list(open_commitments) if isinstance(open_commitments, (list, tuple)) else []
+    rendered_cmts = 0
+    for cmt in cmt_list[:15]:
+        if not isinstance(cmt, dict):
+            continue
+        ckind = str(cmt.get("kind") or "commitment").strip()
+        cid = str(cmt.get("id") or "?").strip()
+        ctitle = str(cmt.get("title") or "").strip()
+        extras: list[str] = []
+        if cmt.get("thread_id"):
+            extras.append(f"thread={cmt['thread_id']}")
+        if cmt.get("bridge_id"):
+            extras.append(f"bridge={cmt['bridge_id']}")
+        elif cmt.get("card_key"):
+            extras.append(f"card={cmt['card_key']}")
+        suffix = f" ({', '.join(extras)})" if extras else ""
+        cmt_lines.append(f"- [{ckind}] {cid}: {ctitle}{suffix}")
+        rendered_cmts += 1
+    if rendered_cmts == 0:
+        cmt_lines.append("- None")
+
+    return "\n".join(anchor_lines) + "\n\n" + "\n".join(cmt_lines)
+
+
+def apply_budget_preserving_anchor(
+    body_text: str,
+    anchor_text: str,
+    *,
+    max_chars: int | None = None,
+) -> str:
+    """Combine body and anchor, clipping only ``body_text`` when over budget.
+
+    Zero-Drop guarantee: ``anchor_text`` is never clipped, even if ``anchor_text``
+    alone exceeds ``max_chars`` (in which case ``body_text`` is dropped and
+    ``anchor_text`` is returned intact).
+    """
+    body = "" if body_text is None else str(body_text).rstrip()
+    anchor = "" if anchor_text is None else str(anchor_text).strip()
+
+    if not anchor:
+        if max_chars is None:
+            return body
+        try:
+            limit = int(max_chars)
+        except (TypeError, ValueError):
+            return body
+        if limit <= 0:
+            return ""
+        if len(body) <= limit:
+            return body
+        return (body[: limit - 3].rstrip() + "...") if limit > 3 else body[:limit]
+
+    if not body:
+        return anchor
+
+    combined = body + "\n\n" + anchor
+    if max_chars is None:
+        return combined
+    try:
+        limit = int(max_chars)
+    except (TypeError, ValueError):
+        return combined
+    if len(combined) <= limit:
+        return combined
+
+    room = limit - len(anchor) - 2
+    if room < 20:
+        return anchor
+    clipped_body = body[: room - 3].rstrip() + "..."
+    return clipped_body + "\n\n" + anchor
+
+
+def collect_live_anchor_for_session(
+    *,
+    srv: Any = None,
+    project_id: str = "",
+    cwd: str = "",
+    thread_id: str = "",
+    ledger_path: Any = None,
+) -> str:
+    """Fail-open zero-token collector for the live Zero-Drop Anchor block."""
+    pid = str(project_id or "").strip()
+    target_cwd = str(cwd or "").strip()
+    tid = str(thread_id or "").strip()
+
+    if not target_cwd and pid and srv is not None:
+        try:
+            projects_mod = getattr(srv, "_projects", None)
+            if projects_mod is not None:
+                proj = projects_mod.get_project(pid) or {}
+                target_cwd = str(proj.get("root_cwd") or "").strip()
+        except Exception:
+            target_cwd = ""
+
+    open_beads: list[dict[str, Any]] = []
+    if target_cwd:
+        try:
+            import beads_store
+
+            if beads_store.has_beads_dir(target_cwd):
+                raw_beads = None
+                fleet_fn = getattr(srv, "_list_beads_for_fleet", None) if srv is not None else None
+                if callable(fleet_fn):
+                    raw_beads = fleet_fn(target_cwd)
+                else:
+                    client = beads_store.BeadsClient(allowed_roots=[target_cwd], timeout=2.0)
+                    res = client.list_beads(target_cwd)
+                    if isinstance(res, dict) and res.get("ok"):
+                        raw_beads = res.get("beads")
+                if isinstance(raw_beads, list):
+                    open_beads = [
+                        b
+                        for b in raw_beads
+                        if isinstance(b, dict)
+                        and str(b.get("status") or "").strip().lower() in ("open", "in_progress", "blocked")
+                    ]
+        except Exception:
+            open_beads = []
+
+    unread_inbox: list[dict[str, Any]] = []
+    if pid:
+        try:
+            bridge_mod = getattr(srv, "_bridge", None) if srv is not None else None
+            if bridge_mod is None:
+                import bridge as bridge_mod
+            items = bridge_mod.list_inbox(pid, status="unread", limit=10)
+            if isinstance(items, list):
+                unread_inbox = [m for m in items if isinstance(m, dict)]
+        except Exception:
+            unread_inbox = []
+
+    open_commitments: list[dict[str, Any]] = []
+    try:
+        merged_cmts: dict[str, dict[str, Any]] = {}
+        if pid:
+            for rec in list_commitments(project_id=pid, status="open", path=ledger_path):
+                merged_cmts[rec["id"]] = rec
+            if tid:
+                for rec in list_commitments(status="open", thread_id=tid, path=ledger_path):
+                    if not rec.get("project_id") or rec.get("project_id") == pid:
+                        merged_cmts[rec["id"]] = rec
+        elif tid:
+            for rec in list_commitments(status="open", thread_id=tid, path=ledger_path):
+                merged_cmts[rec["id"]] = rec
+        else:
+            for rec in list_commitments(status="open", path=ledger_path):
+                merged_cmts[rec["id"]] = rec
+        open_commitments = list(merged_cmts.values())
+    except Exception:
+        open_commitments = []
+
+    return build_zero_drop_anchor(
+        open_beads=open_beads,
+        unread_inbox=unread_inbox,
+        open_commitments=open_commitments,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Thin HTTP handler helpers (delegated from server.py)
+# ---------------------------------------------------------------------------
+
+
+def handle_get_commitments(
+    handler: Any,
+    path: str,
+    parts: list[str],
+    query: dict[str, list[str]],
+    *,
+    srv: Any = None,
+) -> bool:
+    """Handle ``GET /api/commitments``."""
+    del srv
+    if not (path == "/api/commitments" and len(parts) == 2):
+        return False
+
+    caller = handler._require_valid_caller()
+    if caller is None:
+        return True
+
+    project_id = str((query.get("project_id") or [""])[0] or "").strip()
+    status = str((query.get("status") or ["open"])[0] or "open").strip()
+    kind = str((query.get("kind") or [""])[0] or "").strip()
+    thread_id = str((query.get("thread_id") or [""])[0] or "").strip()
+    raw_limit = (query.get("limit") or ["200"])[0]
+    try:
+        limit = int(raw_limit)
+    except (TypeError, ValueError):
+        limit = 200
+
+    if _is_project_scoped_agent(caller):
+        caller_pid = str(caller["project_id"]).strip()
+        if project_id and project_id != caller_pid:
+            handler._json(
+                403,
+                {"ok": False, "error": "cross_project_denied", "code": "cross_project_denied"},
+            )
+            return True
+        project_id = caller_pid
+
+    try:
+        items = list_commitments(
+            project_id=project_id or None,
+            status=status,
+            kind=kind or None,
+            thread_id=thread_id or None,
+            limit=limit,
+        )
+    except ValueError as exc:
+        handler._json(400, {"ok": False, "error": str(exc)})
+        return True
+
+    handler._json(200, {"ok": True, "commitments": items, "count": len(items)})
+    return True
+
+
+def handle_post_commitments(
+    handler: Any,
+    path: str,
+    parts: list[str],
+    payload: dict[str, Any],
+    *,
+    srv: Any = None,
+) -> bool:
+    """Handle ``POST /api/commitments``."""
+    if not (path == "/api/commitments" and len(parts) == 2):
+        return False
+
+    if srv is not None and bool(getattr(srv, "DEMO_MODE", False)):
+        handler._json(403, {"ok": False, "error": "demo_mode"})
+        return True
+
+    caller = handler._require_valid_caller()
+    if caller is None:
+        return True
+
+    data = payload if isinstance(payload, dict) else {}
+    project_id = str(data.get("project_id") or "").strip()
+
+    if _is_project_scoped_agent(caller):
+        caller_pid = str(caller["project_id"]).strip()
+        if project_id and project_id != caller_pid:
+            handler._json(
+                403,
+                {"ok": False, "error": "cross_project_denied", "code": "cross_project_denied"},
+            )
+            return True
+        project_id = caller_pid
+
+    try:
+        rec = record_commitment(
+            title=data.get("title", ""),
+            kind=data.get("kind", "commitment"),
+            summary=data.get("summary", ""),
+            project_id=project_id,
+            thread_id=data.get("thread_id", ""),
+            source_id=data.get("source_id", ""),
+            card_key=data.get("card_key", ""),
+            bridge_id=data.get("bridge_id", ""),
+            bead_id=data.get("bead_id", ""),
+            bead_ids=data.get("bead_ids"),
+            meta=data.get("meta") if isinstance(data.get("meta"), dict) else None,
+        )
+    except ValueError as exc:
+        handler._json(400, {"ok": False, "error": str(exc)})
+        return True
+
+    handler._json(201, {"ok": True, "commitment": rec})
+    return True
+
+
+def handle_patch_commitments(
+    handler: Any,
+    path: str,
+    parts: list[str],
+    payload: dict[str, Any],
+    *,
+    srv: Any = None,
+) -> bool:
+    """Handle ``PATCH /api/commitments/<id>``."""
+    del path
+    if not (len(parts) == 3 and parts[:2] == ["api", "commitments"]):
+        return False
+
+    if srv is not None and bool(getattr(srv, "DEMO_MODE", False)):
+        handler._json(403, {"ok": False, "error": "demo_mode"})
+        return True
+
+    caller = handler._require_valid_caller()
+    if caller is None:
+        return True
+
+    commitment_id = urllib.parse.unquote(parts[2]).strip()
+    if _is_project_scoped_agent(caller):
+        existing = get_commitment(commitment_id)
+        if existing is None:
+            handler._json(404, {"ok": False, "error": "commitment not found"})
+            return True
+        caller_pid = str(caller["project_id"]).strip()
+        if str(existing.get("project_id") or "").strip() != caller_pid:
+            handler._json(
+                403,
+                {"ok": False, "error": "cross_project_denied", "code": "cross_project_denied"},
+            )
+            return True
+
+    data = payload if isinstance(payload, dict) else {}
+    try:
+        rec = update_commitment(
+            commitment_id,
+            status=data.get("status") if "status" in data else None,
+            bead_id=data.get("bead_id") if "bead_id" in data else None,
+            bead_ids=data.get("bead_ids") if "bead_ids" in data else None,
+            resolution=data.get("resolution") if "resolution" in data else None,
+            summary=data.get("summary") if "summary" in data else None,
+            title=data.get("title") if "title" in data else None,
+        )
+    except LookupError as exc:
+        handler._json(404, {"ok": False, "error": str(exc)})
+        return True
+    except ValueError as exc:
+        handler._json(400, {"ok": False, "error": str(exc)})
+        return True
+
+    handler._json(200, {"ok": True, "commitment": rec})
+    return True
+
+
+__all__ = [
+    "DEFAULT_LEDGER_PATH",
+    "LEDGER_PATH_ENV",
+    "VALID_KINDS",
+    "CARD_KINDS",
+    "VALID_STATUSES",
+    "ZERO_DROP_ANCHOR_HEADING",
+    "UNBEADED_COMMITMENTS_HEADING",
+    "AUTOMATED_NOISE_PREFIXES",
+    "AUTOMATED_NOISE_SENDERS",
+    "resolve_ledger_path",
+    "record_commitment",
+    "get_commitment",
+    "list_commitments",
+    "update_commitment",
+    "extract_bead_ids",
+    "extract_cards_from_text",
+    "capture_emitted_cards",
+    "reconcile_card_decision",
+    "capture_bridge_message",
+    "reconcile_bridge_reply",
+    "is_automated_noise_turn",
+    "strip_markup_boilerplate",
+    "flatten_prior_compaction_summary",
+    "build_zero_drop_anchor",
+    "apply_budget_preserving_anchor",
+    "collect_live_anchor_for_session",
+    "handle_get_commitments",
+    "handle_post_commitments",
+    "handle_patch_commitments",
+]

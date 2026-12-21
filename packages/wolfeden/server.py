@@ -81,6 +81,7 @@ import pulse as _pulse  # noqa: E402
 import scaling_telemetry as _scaling_telemetry  # noqa: E402
 import guide_content as _guide_content  # noqa: E402
 import visual_inbox as _visual_inbox  # noqa: E402
+import task_ledger as _task_ledger  # noqa: E402
 import ready_queue_watcher as _ready_queue_watcher  # noqa: E402
 ROOT = HERE.parent.parent
 PACKRUN_DIR = ROOT / "packages" / "packrun"
@@ -2903,6 +2904,34 @@ def _run_scheduled_action(sched, check_output):
         try:
             source, key = _decode_session_id(target_sid)
             meta, _items, _total = _session_items(source, key, 0)
+            canonical_tid = str(meta.get("id") or ("%s:%s" % (source, key))).strip()
+            leaf = _resolve_live_shift_leaf_for_session(canonical_tid, initial_meta=meta)
+            if leaf.get("hops", 0) > 0 or _get_session_rotated_to(source, key, meta):
+                resolved_tid = str(leaf.get("target_id") or "").strip()
+                if not leaf.get("is_live") or not resolved_tid or resolved_tid == canonical_tid:
+                    return {
+                        "ok": False,
+                        "error": "rotated shift target is unavailable",
+                        "code": "shift_rotated_dead",
+                        "original_session_id": canonical_tid,
+                    }
+                try:
+                    source, key = _decode_session_id(resolved_tid)
+                    meta, _items, _total = _session_items(source, key, 0)
+                except LookupError:
+                    return {
+                        "ok": False,
+                        "error": "rotated shift target is unavailable",
+                        "code": "shift_rotated_dead",
+                        "original_session_id": canonical_tid,
+                    }
+                if _get_session_rotated_to(source, key, meta):
+                    return {
+                        "ok": False,
+                        "error": "rotated shift target is not live",
+                        "code": "shift_rotated_dead",
+                        "original_session_id": canonical_tid,
+                    }
             t_cwd = meta.get("cwd") or cwd
             if source == "harness":
                 mp, _ = _find_harness_files(key)
@@ -2918,7 +2947,10 @@ def _run_scheduled_action(sched, check_output):
                 source=source,
                 run_id=key if source == "harness" else None,
             )
-            return {"ok": True, "session_id": meta["id"], "summary": "Posted scheduled update to thread"}
+            ret = {"ok": True, "session_id": meta["id"], "summary": "Posted scheduled update to thread"}
+            if meta["id"] != canonical_tid:
+                ret["resolved_from"] = canonical_tid
+            return ret
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
@@ -15972,6 +16004,7 @@ def _spawn_agy_run_thread(
                                         "usage": last_usage or {"input_tokens": 0, "output_tokens": 0},
                                     },
                                 })
+                                _capture_cards_from_assistant_text(msg_txt, thread_id="harness:%s" % run_id)
                             text_buf = ""
                     elif kind == "result":
                         # Buffered thinking is emitted before the final text/result
@@ -16004,6 +16037,7 @@ def _spawn_agy_run_thread(
                                         "usage": last_usage or {"input_tokens": 0, "output_tokens": 0},
                                     },
                                 })
+                                _capture_cards_from_assistant_text(emit_txt, thread_id="harness:%s" % run_id)
                             text_buf = ""
                         if is_err and r_err:
                             _append_evt({"type": "harness_stderr", "timestamp": ts, "text": r_err})
@@ -17418,7 +17452,23 @@ class _WarmWorker:
                             self.session_id = ev_sid
                             if self.source == "harness":
                                 self._update_harness_meta({"session_id": ev_sid, "updated_at": _iso(_utcnow())})
+                        if ev.get("type") == "assistant":
+                            msg_obj = ev.get("message")
+                            if isinstance(msg_obj, dict):
+                                txt_parts = [
+                                    str(b.get("text") or "")
+                                    for b in (msg_obj.get("content") or [])
+                                    if isinstance(b, dict) and b.get("type") == "text" and b.get("text")
+                                ]
+                                if txt_parts:
+                                    _capture_cards_from_assistant_text(
+                                        "\n".join(txt_parts),
+                                        thread_id=self.session_key,
+                                    )
                         if ev.get("type") == "result":
+                            res_text_cap = ev.get("result")
+                            if isinstance(res_text_cap, str) and res_text_cap.strip() and not ev.get("is_error"):
+                                _capture_cards_from_assistant_text(res_text_cap, thread_id=self.session_key)
                             if ev.get("is_error") and _session_ops.is_auth_error_text(str(ev.get("result") or "")):
                                 _session_ops.reset_claude_auth_cache()
                             _APPROVALS.clear_session(self.session_key, worker_id=self.worker_id)
@@ -17820,15 +17870,37 @@ def _draft_handoff_brief(source, key):
     }
 
 
-def _build_compaction_brief(source, key, note=""):
+def _capture_cards_from_assistant_text(text, *, thread_id="", project_id=""):
+    """Fail-open helper to auto-capture fenced action/decision/dispatch cards."""
+    if not text:
+        return []
+    try:
+        raw = str(text)
+        if "card" not in raw.lower():
+            return []
+        eff_tid = str(thread_id or "").strip()
+        eff_pid = str(project_id or "").strip()
+        if not eff_pid and eff_tid:
+            eff_pid = str(_resolve_session_project_id(eff_tid) or "").strip()
+        return _task_ledger.capture_emitted_cards(raw, project_id=eff_pid, thread_id=eff_tid)
+    except Exception:
+        return []
+
+
+def _build_compaction_brief(source, key, note="", *, max_chars=None):
     """Build a deterministic zero-token continuity brief from turns since the latest compaction."""
     meta, items, _total = _session_items(source, key, 0)
+    canonical_tid = str(meta.get("id") or ("%s:%s" % (source, key))).strip()
+    project_id = str(_resolve_session_project_id(meta) or "").strip()
     last_comp_idx = -1
     prior_summary = ""
     for idx, item in enumerate(items):
         if item.get("kind") == "compaction":
             last_comp_idx = idx
-            prior_summary = _clip(str(item.get("summary") or "").strip(), 600)
+            prior_summary = _task_ledger.flatten_prior_compaction_summary(
+                str(item.get("summary") or "").strip(),
+                max_chars=600,
+            )
     scan_items = items[last_comp_idx + 1:] if last_comp_idx >= 0 else items
 
     cwd = meta.get("cwd") or ""
@@ -17855,22 +17927,32 @@ def _build_compaction_brief(source, key, note=""):
 
     user_msgs = []
     assistant_msgs = []
+    noise_count = 0
     for item in scan_items:
         kind = item.get("kind")
         txt = str(item.get("text") or "").strip()
         if not txt:
             continue
         if kind == "user":
+            if _task_ledger.is_automated_noise_turn(item) or _task_ledger.is_automated_noise_turn(
+                item, sender=item.get("sender_type")
+            ):
+                noise_count += 1
+                continue
             user_msgs.append(_clip(" ".join(txt.split()), 400))
         elif kind == "assistant":
             assistant_msgs.append(txt)
+            _capture_cards_from_assistant_text(txt, thread_id=canonical_tid, project_id=project_id)
 
-    recent_users = user_msgs[-4:]
+    recent_users = user_msgs[-8:]
     recent_assts = assistant_msgs[-3:]
     clipped_assts = []
     for i, txt in enumerate(recent_assts):
+        cleaned = _task_ledger.strip_markup_boilerplate(txt)
+        if not cleaned:
+            continue
         cap = 1200 if i == len(recent_assts) - 1 else 800
-        clipped_assts.append(_clip(txt, cap))
+        clipped_assts.append(_clip(cleaned, cap))
 
     title = meta.get("display_title") or meta.get("label") or meta.get("id") or key
     role = str(meta.get("role") or "").strip()
@@ -17900,7 +17982,18 @@ def _build_compaction_brief(source, key, note=""):
                 parts.append("### Latest Response\n%s" % am)
             else:
                 parts.append("- %s" % am)
-    return _strip_nul_bytes("\n".join(parts))
+    anchor_text = _task_ledger.collect_live_anchor_for_session(
+        srv=sys.modules[__name__],
+        project_id=project_id,
+        cwd=cwd,
+        thread_id=canonical_tid,
+    )
+    combined = _task_ledger.apply_budget_preserving_anchor(
+        "\n".join(parts),
+        anchor_text,
+        max_chars=max_chars,
+    )
+    return _strip_nul_bytes(combined)
 
 
 def _clear_pending_compaction_summary(run_id):
@@ -19868,6 +19961,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
         if _visual_inbox.handle_get_inbox(self, path, parts, query, srv=sys.modules[__name__]):
             return
+        if _task_ledger.handle_get_commitments(self, path, parts, query, srv=sys.modules[__name__]):
+            return
         if DEMO_MODE:
             if path == "/api/providers" and len(parts) == 2:
                 self._json(200, {
@@ -21645,6 +21740,14 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     return
                 self._json(200, {"ok": True, "task": task})
                 return
+            if len(parts) == 3 and parts[:2] == ["api", "commitments"]:
+                try:
+                    cmt_payload = self._read_json_body()
+                except (ValueError, UnicodeDecodeError):
+                    self._json(400, {"ok": False, "error": "invalid JSON body"})
+                    return
+                _task_ledger.handle_patch_commitments(self, path, parts, cmt_payload, srv=sys.modules[__name__])
+                return
             if len(parts) == 3 and parts[:2] == ["api", "sessions"]:
                 caller = self._require_valid_caller()
                 if caller is None:
@@ -22325,6 +22428,14 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._post_update()
             return
         if _visual_inbox.handle_post_inbox(self, path, parts, query, srv=sys.modules[__name__]):
+            return
+        if path == "/api/commitments" and len(parts) == 2:
+            try:
+                cmt_payload = self._read_json_body()
+            except (ValueError, UnicodeDecodeError):
+                self._json(400, {"ok": False, "error": "invalid JSON body"})
+                return
+            _task_ledger.handle_post_commitments(self, path, parts, cmt_payload, srv=sys.modules[__name__])
             return
         if path == "/api/recall/reindex" and len(parts) == 3:
             try:
@@ -26484,6 +26595,15 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
 
         warm_on = bool(cfg.get("warm_sessions_enabled", DEFAULT_WARM_SESSIONS_ENABLED))
         reply_sender, reply_sender_meta = _resolve_reply_sender_from_caller(caller, payload)
+        try:
+            _task_ledger.reconcile_card_decision(
+                message,
+                project_id=target_pid or "",
+                thread_id=str(meta.get("id") or ""),
+                card_key=str(payload.get("card_id") or payload.get("card_key") or ""),
+            )
+        except Exception:
+            pass
         _capture_turn_checkpoint_safe(meta.get("id"), cwd, prompt_preview=message)
 
         def _run_post_reply_mentions(target_meta, target_cwd):
@@ -27363,6 +27483,16 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         except ValueError as exc:
             self._json(400, {"error": str(exc)})
             return
+        try:
+            _task_ledger.capture_bridge_message(rec)
+            _task_ledger.reconcile_card_decision(
+                title=rec.get("subject") or "",
+                project_id=sender.get("from_project_id") or "",
+                thread_id=sender.get("from_thread_id") or "",
+                resolution="Queued to inbox (%s)" % rec.get("id", ""),
+            )
+        except Exception:
+            pass
         # An inbox memo is async by design: it never wakes or boots the target Alpha.
         self._json(201, {
             "ok": True,
@@ -27478,6 +27608,17 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(400, {"error": str(exc)})
             return
 
+        try:
+            _task_ledger.capture_bridge_message(rec)
+            _task_ledger.reconcile_card_decision(
+                title=rec.get("subject") or "",
+                project_id=sender.get("from_project_id") or "",
+                thread_id=sender.get("from_thread_id") or "",
+                resolution="Dispatched (%s)" % rec.get("id", ""),
+            )
+        except Exception:
+            pass
+
         if seat_booted:
             # The boot prompt already carried the envelope.
             delivered, delivery_err = True, ""
@@ -27536,6 +27677,20 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         except ValueError as exc:
             self._json(400, {"error": str(exc)})
             return
+
+        try:
+            raw_bids = payload.get("bead_ids")
+            if not raw_bids and payload.get("bead_id"):
+                raw_bids = [payload.get("bead_id")]
+            _task_ledger.reconcile_bridge_reply(
+                bridge_id,
+                reply_text=str(payload.get("reply") or ""),
+                status=str(payload.get("status") or rec.get("status") or ""),
+                bead_ids=raw_bids,
+                project_id=target_proj["id"],
+            )
+        except Exception:
+            pass
 
         reply_supplied = isinstance(payload.get("reply"), str) and bool(payload.get("reply").strip())
         reply_delivered = False

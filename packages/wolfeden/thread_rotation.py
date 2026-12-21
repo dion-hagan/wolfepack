@@ -50,6 +50,9 @@ RECALL_CHILD_INDEX_LIMIT = 20
 # Hard character budget for the session-start context block injected into a fresh
 # shift's first prompt. Small on purpose: it rides on every rotation.
 SESSION_CONTEXT_MAX_CHARS = 1500
+# Expanded context budget used specifically on fresh-shift rotation so the
+# larger standing-rules excerpt survives intact alongside role/PR facts.
+ROTATION_SESSION_CONTEXT_MAX_CHARS = 2800
 
 
 def get_auto_rotate_config(cfg=None):
@@ -365,8 +368,15 @@ def _safe_float(raw, default):
 # --- handoff formatting -------------------------------------------------------
 
 
-def build_rotation_handoff_brief(base_brief, old_id, old_shift_number=1):
-    """Append a one-line pointer to the archived shift and its Recall history."""
+def build_rotation_handoff_brief(
+    base_brief,
+    old_id,
+    old_shift_number=1,
+    *,
+    anchor_block="",
+    max_chars=None,
+):
+    """Append an archived-shift Recall pointer and preserve any Zero-Drop Anchor."""
     text = "" if base_brief is None else str(base_brief)
     try:
         shift = int(old_shift_number)
@@ -374,11 +384,49 @@ def build_rotation_handoff_brief(base_brief, old_id, old_shift_number=1):
         shift = 1
     if shift < 1:
         shift = 1
-    text += (
+    footer = (
         "\n\n---\nArchived shift #%d: `%s` — search full prior history anytime via WolfeDen Recall (`/recall`)."
         % (shift, str(old_id or ""))
     )
-    return text
+    anchor_heading = "## Live Task & Queue State (Zero-Drop Anchor)"
+    clean_anchor = str(anchor_block or "").strip()
+
+    if anchor_heading in text:
+        idx = text.index(anchor_heading)
+        body_part = text[:idx].rstrip() + footer
+        anchor_part = text[idx:].strip()
+    else:
+        body_part = text.rstrip() + footer
+        anchor_part = clean_anchor
+
+    if not anchor_part:
+        if max_chars is None:
+            return body_part
+        try:
+            limit = int(max_chars)
+        except (TypeError, ValueError):
+            return body_part
+        return _clip(body_part, limit)
+
+    try:
+        import task_ledger
+        return task_ledger.apply_budget_preserving_anchor(
+            body_part, anchor_part, max_chars=max_chars
+        )
+    except Exception:
+        if max_chars is None:
+            return (body_part.rstrip() + "\n\n" + anchor_part) if body_part.strip() else anchor_part
+        try:
+            limit = int(max_chars)
+        except (TypeError, ValueError):
+            return (body_part.rstrip() + "\n\n" + anchor_part) if body_part.strip() else anchor_part
+        combined = (body_part.rstrip() + "\n\n" + anchor_part) if body_part.strip() else anchor_part
+        if len(combined) <= limit:
+            return combined
+        room = limit - len(anchor_part) - 2
+        if room < 20:
+            return anchor_part
+        return body_part[: room - 3].rstrip() + "...\n\n" + anchor_part
 
 
 # --- session-start context injection ------------------------------------------
@@ -402,7 +450,7 @@ MERGE_QUEUE_CANDIDATES = (
 _CONTEXT_TAIL_LINES = 5
 _CONTEXT_TAIL_MAX_CHARS = 350
 _CONTEXT_ROLE_MAX_CHARS = 450
-_CONTEXT_RULES_MAX_CHARS = 550
+_CONTEXT_RULES_MAX_CHARS = 1600
 _CONTEXT_READ_MAX_BYTES = 16384
 
 # Fallback secret-file guard, used when ``permissions`` cannot be imported. Matches
@@ -1159,13 +1207,31 @@ def rotate_harness_thread(
             is_den_lead_thread = False
         project_id = "" if is_den_lead_thread else _resolve_project_id(srv, old_canonical_id, old_aliases, meta_dict)
         base_brief = srv._build_compaction_brief("harness", run_id, note=note)
-        handoff_brief = build_rotation_handoff_brief(base_brief, old_canonical_id, old_shift_num)
+        anchor_block = ""
+        if "## Live Task & Queue State (Zero-Drop Anchor)" not in str(base_brief or ""):
+            try:
+                import task_ledger
+                anchor_block = task_ledger.collect_live_anchor_for_session(
+                    srv=srv,
+                    project_id=project_id,
+                    cwd=target_cwd,
+                    thread_id=old_canonical_id,
+                )
+            except Exception:
+                anchor_block = ""
+        handoff_brief = build_rotation_handoff_brief(
+            base_brief,
+            old_canonical_id,
+            old_shift_num,
+            anchor_block=anchor_block,
+        )
         handoff_brief = inject_session_start_context(
             handoff_brief,
             cwd=target_cwd,
             project_id=project_id,
             thread_id=old_canonical_id,
             srv=srv,
+            max_chars=ROTATION_SESSION_CONTEXT_MAX_CHARS,
         )
         handoff_brief = srv._strip_nul_bytes(handoff_brief)
 
