@@ -2113,7 +2113,7 @@ def _project_has_preset(project, preset_name: str) -> bool:
 
 
 _GH_PR_MERGE_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
-_GH_PR_MERGE_FORBIDDEN = ("--admin", "--auto")
+_GH_PR_MERGE_FORBIDDEN = ("--admin", "--auto", "--delete-branch", "-d")
 
 
 def _is_safe_gh_pr_merge_segment(tokens: list[str]) -> bool:

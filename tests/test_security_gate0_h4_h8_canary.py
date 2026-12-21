@@ -587,6 +587,10 @@ class TestH6OpsCloudGh(_Gate03Fixture):
         "gh repo delete acme-org/acme-app --yes",
         "gh secret set API_KEY",
         "gh api repos/acme-org/acme-app/issues -X POST",
+        "gh api repos/acme-org/acme-app/issues -XPATCH",
+        "gh api repos/acme-org/acme-app/issues --method=PUT",
+        "gh api repos/acme-org/acme-app/issues -F title=x",
+        "gh api repos/acme-org/acme-app/issues --input body.json",
     )
 
     def test_ops_admin_cloud_cli_tier3(self) -> None:
@@ -600,6 +604,12 @@ class TestH6OpsCloudGh(_Gate03Fixture):
             with self.subTest(cmd=cmd):
                 res = self._evaluate({"command": cmd}, project=self.plain_project)
                 self._assert_tier3(res, cmd)
+
+    def test_gh_readonly_not_tier3(self) -> None:
+        for cmd in ("gh pr view 42", "gh pr checks 42", "gh pr list"):
+            with self.subTest(cmd=cmd):
+                res = self._evaluate({"command": cmd}, project=self.plain_project)
+                self.assertNotEqual(res["tier"], 3, f"read-only gh should not be Tier 3: {cmd}: {res}")
 
 
 class TestH7WorktreeStashApi(_Gate03Fixture):
