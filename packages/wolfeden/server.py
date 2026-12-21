@@ -336,10 +336,10 @@ _HARNESS_ALLOWED_TOOLS = (
     "Read", "Edit", "Write", "Glob", "Grep",
     "Bash(python -m unittest *)", "Bash(python -m pytest *)", "Bash(pytest *)",
     "Bash(python scripts/check.py *)", "Bash(ruff *)", "Bash(deno task *)",
-    "Bash(curl *)", "Bash(git status*)", "Bash(git diff*)",
+    "Bash(git status*)", "Bash(git diff*)",
     "PowerShell(python -m unittest *)", "PowerShell(python -m pytest *)", "PowerShell(pytest *)",
     "PowerShell(python scripts/check.py *)", "PowerShell(ruff *)", "PowerShell(deno task *)",
-    "PowerShell(Invoke-RestMethod *)", "PowerShell(git status*)", "PowerShell(git diff*)",
+    "PowerShell(git status*)", "PowerShell(git diff*)",
 )
 
 MAX_UPLOAD_BYTES = 8 * 1024 * 1024
@@ -16496,25 +16496,61 @@ def _ps_quote(value):
 
 def _spawn_claude_reply(session_id, cwd, task_file, model="", effort="", permission_mode="acceptEdits", thread_id=None):
     cli_mode = _permissions.normalize_claude_cli_permission_mode(permission_mode)
-    extra_flags = ""
+    canonical_tid = thread_id or ("claude:%s" % session_id)
+    env = _thread_env(canonical_tid)
+    gate0_policy_path = None
+    settings_path = None
+    try:
+        if not str(env.get("WOLFEDEN_PROJECT_ID") or "").strip() and cwd:
+            gate0_policy_path = _permissions.write_gate0_fallback_policy(cwd)
+        settings_path = _permissions.write_isolated_gate0_settings(
+            cwd=cwd, policy_path=gate0_policy_path
+        )
+    except Exception:
+        for _tmp_path in (settings_path, gate0_policy_path):
+            if _tmp_path:
+                try:
+                    os.unlink(_tmp_path)
+                except OSError:
+                    pass
+        raise
+    extra_flags = (
+        " --settings " + _ps_quote(settings_path)
+        + " --setting-sources project"
+    )
     if model:
         extra_flags += " --model " + _ps_quote(model)
     if effort:
         extra_flags += " --effort " + _ps_quote(effort)
     for extra_dir in _permissions.get_effective_additional_dirs(cwd=cwd):
         extra_flags += " --add-dir " + _ps_quote(extra_dir)
+    cleanup_paths = [task_file, settings_path]
+    if gate0_policy_path:
+        cleanup_paths.append(gate0_policy_path)
+    cleanup_stmts = "; ".join(
+        "Remove-Item -LiteralPath %s -Force -ErrorAction SilentlyContinue" % _ps_quote(p)
+        for p in cleanup_paths
+    )
     script = (
         "$ErrorActionPreference = 'Continue'; "
         "try { [System.IO.File]::ReadAllText(%s, [System.Text.Encoding]::UTF8) | claude --resume %s%s -p "
         "--permission-mode %s --output-format stream-json --verbose | Out-Null } "
-        "catch { } finally { Remove-Item -LiteralPath %s -Force -ErrorAction SilentlyContinue }"
-    ) % (_ps_quote(task_file), _ps_quote(session_id), extra_flags, _ps_quote(cli_mode), _ps_quote(task_file))
-    canonical_tid = thread_id or ("claude:%s" % session_id)
-    proc = _spawn_detached(
-        ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
-        cwd=cwd,
-        env=_thread_env(canonical_tid),
-    )
+        "catch { } finally { %s }"
+    ) % (_ps_quote(task_file), _ps_quote(session_id), extra_flags, _ps_quote(cli_mode), cleanup_stmts)
+    try:
+        proc = _spawn_detached(
+            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
+            cwd=cwd,
+            env=env,
+        )
+    except Exception:
+        for _tmp_path in (settings_path, gate0_policy_path):
+            if _tmp_path:
+                try:
+                    os.unlink(_tmp_path)
+                except OSError:
+                    pass
+        raise
     _invalidate_sessions_cache()
     return proc
 
@@ -16874,6 +16910,7 @@ class _WarmWorker:
         self._closing = False
         self._lock = threading.Lock()
         self._settings_override_path = None
+        self._gate0_policy_path = None
         self._basalt_slot_lease = None
         self._meta_path = (RUNS_DIR / ("%s.meta.json" % self.run_id)) if self.source == "harness" and self.run_id else None
         self._events_path = (RUNS_DIR / ("%s.events.jsonl" % self.run_id)) if self.source == "harness" and self.run_id else None
@@ -16896,11 +16933,14 @@ class _WarmWorker:
         with self._lock:
             path = self._settings_override_path
             self._settings_override_path = None
-        if path:
-            try:
-                os.unlink(path)
-            except OSError:
-                pass
+            policy_path = self._gate0_policy_path
+            self._gate0_policy_path = None
+            for _tmp_path in (path, policy_path):
+                if _tmp_path:
+                    try:
+                        os.unlink(_tmp_path)
+                    except OSError:
+                        pass
 
     def set_basalt_slot_lease(self, lease):
         prev = None
@@ -16972,8 +17012,53 @@ class _WarmWorker:
             else []
         )
 
+        ccr_env_map = None
+        resolved = None
+        wrapper = None
+        if self.source != "claude" and not self.model.startswith("claude-"):
+            wrapper = _find_ccr_wrapper()
+            if wrapper is None:
+                raise OSError("CCR wrapper not found")
+            if self.model.startswith(("OpenRouter/", "vLLM/", "basalt/", "Basalt/")):
+                resolved = self.model
+            elif self.model.lower() == "qwen4-35b-a3b-nvfp4":
+                resolved = f"basalt/{self.model}"
+            else:
+                resolved = _HARNESS_MODEL_MAP.get(self.model, _HARNESS_MODEL_MAP["deepseek"])
+            ccr_env_map = {
+                "ANTHROPIC_MODEL": resolved,
+                "CCR_CLAUDE_CODE_MODEL": resolved,
+                "CODEXL_CLAUDE_CODE_MODEL": resolved,
+            }
+            env.update(ccr_env_map)
+
+        gate0_policy_path = None
+        override_path = None
+        try:
+            if not str(env.get("WOLFEDEN_PROJECT_ID") or "").strip() and self.cwd:
+                gate0_policy_path = _permissions.write_gate0_fallback_policy(self.cwd)
+            override_path = _permissions.write_isolated_gate0_settings(
+                base_env=ccr_env_map,
+                cwd=self.cwd,
+                policy_path=gate0_policy_path,
+            )
+            self._gate0_policy_path = gate0_policy_path
+            self._settings_override_path = override_path
+        except Exception:
+            for _tmp_path in (override_path, gate0_policy_path):
+                if _tmp_path:
+                    try:
+                        os.unlink(_tmp_path)
+                    except OSError:
+                        pass
+            raise
+        gate0_flags = ["--settings", override_path, "--setting-sources", "project"]
+
         if self.source == "claude":
-            cmd = [claude_exe] + stream_flags + ["--permission-mode", cli_mode] + prompt_tool_flags + add_dir_flags
+            cmd = (
+                [claude_exe] + stream_flags + ["--permission-mode", cli_mode]
+                + prompt_tool_flags + gate0_flags + add_dir_flags
+            )
             if self.new_session:
                 cmd += ["--session-id", self.session_id]
             else:
@@ -16996,19 +17081,8 @@ class _WarmWorker:
             if self.model.startswith("claude-"):
                 claude_alias_map = {"claude-fable": "fable", "claude-opus": "opus", "claude-sonnet": "sonnet"}
                 cli_model = claude_alias_map.get(self.model, "opus")
-                cmd = [claude_exe, "--model", cli_model] + cli_args
+                cmd = [claude_exe, "--model", cli_model] + gate0_flags + cli_args
             else:
-                wrapper = _find_ccr_wrapper()
-                if wrapper is None:
-                    raise OSError("CCR wrapper not found")
-                if self.model.startswith(("OpenRouter/", "vLLM/", "basalt/", "Basalt/")):
-                    resolved = self.model
-                elif self.model.lower() == "qwen4-35b-a3b-nvfp4":
-                    resolved = f"basalt/{self.model}"
-                else:
-                    resolved = _HARNESS_MODEL_MAP.get(self.model, _HARNESS_MODEL_MAP["deepseek"])
-                override_path = _providers.build_ccr_settings_override(resolved, env, cwd=self.cwd)
-                self._settings_override_path = override_path
                 # Keep CCR's stdio stream clean for stream-json + --permission-prompt-tool=stdio
                 # control_request/control_response frames (never hijack stdin or inject remote text).
                 env["CCR_REMOTE_SYNC_ENABLED"] = "0"
@@ -17017,11 +17091,10 @@ class _WarmWorker:
                 env["CODEXL_REMOTE_SYNC_INJECT_STDIN"] = "0"
                 env["CCR_BOT_GATEWAY_ENABLED"] = "false"
                 env["CODEXL_BOT_GATEWAY_ENABLED"] = "false"
-                extra_settings = ["--settings", override_path] if override_path else []
                 if os.name == "nt":
-                    cmd = ["cmd.exe", "/d", "/c", str(wrapper), "--model", resolved] + extra_settings + cli_args
+                    cmd = ["cmd.exe", "/d", "/c", str(wrapper), "--model", resolved] + gate0_flags + cli_args
                 else:
-                    cmd = [str(wrapper), "--model", resolved] + extra_settings + cli_args
+                    cmd = [str(wrapper), "--model", resolved] + gate0_flags + cli_args
 
         kwargs = {
             "stdin": subprocess.PIPE,

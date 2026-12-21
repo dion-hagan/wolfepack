@@ -1396,8 +1396,8 @@ _UUID_RE = re.compile(
 
 _PROVIDER_ALLOWED_TOOLS = (
     "Read", "Edit", "Write", "Glob", "Grep",
-    "Bash(curl *)", "Bash(git status*)", "Bash(git diff*)",
-    "PowerShell(Invoke-RestMethod *)", "PowerShell(git status*)", "PowerShell(git diff*)",
+    "Bash(git status*)", "Bash(git diff*)",
+    "PowerShell(git status*)", "PowerShell(git diff*)",
 )
 _UNSET = object()
 
@@ -2260,7 +2260,9 @@ def build_ccr_settings_override(resolved_model, env=None, cwd=None):
     if isinstance(env, dict):
         env.update(env_map)
     try:
-        return _permissions.write_temp_permissions_settings(base_env=env_map, cwd=cwd)
+        return _permissions.write_temp_permissions_settings(
+            base_env=env_map, cwd=cwd, include_gate0_hook=True
+        )
     except OSError:
         return None
 
@@ -2296,8 +2298,16 @@ def _run_ccr_turn(
     env["CODEXL_REMOTE_SYNC_INJECT_STDIN"] = "0"
     env["CCR_BOT_GATEWAY_ENABLED"] = "false"
     env["CODEXL_BOT_GATEWAY_ENABLED"] = "false"
-    override_path = build_ccr_settings_override(resolved_model, env, cwd=cwd)
+    gate0_policy_path = None
+    override_path = None
     try:
+        if not str(env.get("WOLFEDEN_PROJECT_ID") or "").strip() and cwd:
+            try:
+                gate0_policy_path = _permissions.write_gate0_fallback_policy(cwd)
+                env["WOLFEPACK_GATE0_POLICY_PATH"] = gate0_policy_path
+            except OSError:
+                gate0_policy_path = None
+        override_path = build_ccr_settings_override(resolved_model, env, cwd=cwd)
         cli_args = [
             "--model",
             resolved_model,
@@ -2306,6 +2316,8 @@ def _run_ccr_turn(
             mode,
             "--output-format",
             "stream-json" if streaming else "json",
+            "--setting-sources",
+            "project",
         ]
         if override_path:
             cli_args += ["--settings", override_path]
@@ -2331,11 +2343,12 @@ def _run_ccr_turn(
             return _run_streaming_subprocess(cmd, cwd, env, sub_timeout, input_text=prompt, on_event=on_event, stop_event=stop_event), None
         return _run_subprocess(cmd, cwd, env, sub_timeout, input_text=prompt), None
     finally:
-        if override_path:
-            try:
-                os.unlink(override_path)
-            except OSError:
-                pass
+        for _tmp_path in (override_path, gate0_policy_path):
+            if _tmp_path:
+                try:
+                    os.unlink(_tmp_path)
+                except OSError:
+                    pass
 
 
 def _try_antigravity_sdk(model, prompt, cwd, timeout):
@@ -2525,30 +2538,49 @@ def run_provider_prompt(
             claude_alias_map = {"claude-fable": "fable", "claude-opus": "opus", "claude-sonnet": "sonnet"}
             cli_model = claude_alias_map.get(model, model)
             cli_mode = _permissions.normalize_claude_cli_permission_mode(mode)
-            cmd = [
-                claude_exe,
-                "-p",
-                "--permission-mode",
-                cli_mode,
-                "--output-format",
-                "stream-json" if streaming else "json",
-                "--model",
-                cli_model,
-            ]
-            for extra_dir in _permissions.get_effective_additional_dirs(cwd=cwd):
-                cmd += ["--add-dir", extra_dir]
-            if streaming:
-                cmd.append("--verbose")
-            if is_valid_uuid(session_id):
-                cmd += ["--session-id" if new_session else "--resume", session_id.strip()]
-            elif ephemeral:
-                cmd.append("--no-session-persistence")
-            if effort:
-                cmd += ["--effort", effort]
-            if cli_mode != "plan" and eff_tools:
-                cmd += ["--allowedTools", ",".join(eff_tools)]
-            ok, text, err, sid = _run_claude_like(cmd, prompt)
-            return _result(ok, text=text, transport="native", error=err, sid=sid)
+            gate0_policy_path = None
+            gate0_settings_path = None
+            try:
+                if not str(env.get("WOLFEDEN_PROJECT_ID") or "").strip() and cwd:
+                    gate0_policy_path = _permissions.write_gate0_fallback_policy(cwd)
+                gate0_settings_path = _permissions.write_isolated_gate0_settings(
+                    cwd=cwd, policy_path=gate0_policy_path
+                )
+                cmd = [
+                    claude_exe,
+                    "-p",
+                    "--permission-mode",
+                    cli_mode,
+                    "--output-format",
+                    "stream-json" if streaming else "json",
+                    "--model",
+                    cli_model,
+                    "--settings",
+                    gate0_settings_path,
+                    "--setting-sources",
+                    "project",
+                ]
+                for extra_dir in _permissions.get_effective_additional_dirs(cwd=cwd):
+                    cmd += ["--add-dir", extra_dir]
+                if streaming:
+                    cmd.append("--verbose")
+                if is_valid_uuid(session_id):
+                    cmd += ["--session-id" if new_session else "--resume", session_id.strip()]
+                elif ephemeral:
+                    cmd.append("--no-session-persistence")
+                if effort:
+                    cmd += ["--effort", effort]
+                if cli_mode != "plan" and eff_tools:
+                    cmd += ["--allowedTools", ",".join(eff_tools)]
+                ok, text, err, sid = _run_claude_like(cmd, prompt)
+                return _result(ok, text=text, transport="native", error=err, sid=sid)
+            finally:
+                for _tmp_path in (gate0_settings_path, gate0_policy_path):
+                    if _tmp_path:
+                        try:
+                            os.unlink(_tmp_path)
+                        except OSError:
+                            pass
 
         if (
             model in ("qwen4", "deepseek", "glm", "glm-pro", "local-vllm", "local-basalt")

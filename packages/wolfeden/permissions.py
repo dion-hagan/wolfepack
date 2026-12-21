@@ -17,6 +17,7 @@ import os
 import pathlib
 import re
 import shlex
+import sys
 import tempfile
 import threading
 import unicodedata
@@ -27,6 +28,7 @@ CLAUDE_USER_SETTINGS_PATH = pathlib.Path.home() / ".claude" / "settings.json"
 AGY_USER_SETTINGS_PATH = pathlib.Path.home() / ".gemini" / "antigravity-cli" / "settings.json"
 
 PROTECTED_DENY_PATTERNS = ("Read(//**/.env)", "Read(//**/staging.env)")
+GATE0_HOOK_FILENAME = "pretooluse-gate0.py"
 VALID_SCOPES = ("user", "project")
 VALID_TARGETS = ("claude", "agy")
 
@@ -932,9 +934,139 @@ def get_permissions_fingerprint(cwd=None, user_path=None) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:24]
 
 
-def write_temp_permissions_settings(base_env=None, cwd=None, user_path=None) -> str:
+def resolve_gate0_hook_path(repo_root=None) -> pathlib.Path:
+    """Resolve ``<repo_root>/hooks/pretooluse-gate0.py``."""
+    base = (
+        pathlib.Path(repo_root)
+        if repo_root is not None
+        else pathlib.Path(__file__).resolve().parent.parent.parent
+    )
+    return base / "hooks" / GATE0_HOOK_FILENAME
+
+
+def build_gate0_hook_config(hook_path=None, python_exe=None, timeout=10) -> dict:
+    """Return Claude Code ``hooks`` config enforcing the Gate 0 PreToolUse hook."""
+    py = str(python_exe or sys.executable).replace("\\", "/")
+    hp = str(hook_path or resolve_gate0_hook_path()).replace("\\", "/")
+    return {
+        "PreToolUse": [
+            {
+                "matcher": ".*",
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": f'"{py}" "{hp}"',
+                        "timeout": int(timeout),
+                    }
+                ],
+            }
+        ]
+    }
+
+
+def build_isolated_gate0_settings(
+    base_env=None,
+    cwd=None,
+    hook_path=None,
+    python_exe=None,
+    policy_path=None,
+    timeout=10,
+) -> dict:
+    """Build minimal isolated Gate 0 settings JSON without ambient user allow rules."""
+    del cwd  # Reserved for caller symmetry; never merges ambient project/user allow rules.
+    payload = {
+        "permissions": {
+            "deny": list(PROTECTED_DENY_PATTERNS),
+        },
+        "hooks": build_gate0_hook_config(
+            hook_path=hook_path,
+            python_exe=python_exe,
+            timeout=timeout,
+        ),
+    }
+    env_map = {}
+    if base_env:
+        env_map.update(dict(base_env))
+    if policy_path:
+        env_map["WOLFEPACK_GATE0_POLICY_PATH"] = str(policy_path)
+    if env_map:
+        payload["env"] = env_map
+    return payload
+
+
+def write_gate0_fallback_policy(cwd, extra_dirs=None, presets=None) -> str:
+    """Write a temp Gate 0 fallback policy JSON scoped to ``cwd`` and return its path."""
+    payload = {
+        "root_cwd": str(cwd),
+        "isolation_mode": "write_fenced",
+        "extra_dirs": list(extra_dirs or []),
+        "permission_delegation": {
+            "presets": list(
+                presets or ("git-local", "python-dev", "go-dev", "web-deno-node")
+            )
+        },
+    }
+    fd, tmp_name = tempfile.mkstemp(prefix="wolfeden-gate0-policy-", suffix=".json")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
+        return tmp_name
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def write_isolated_gate0_settings(
+    base_env=None,
+    cwd=None,
+    hook_path=None,
+    python_exe=None,
+    policy_path=None,
+    timeout=10,
+) -> str:
+    """Write isolated Gate 0 settings JSON to a system temp file and return its path."""
+    payload = build_isolated_gate0_settings(
+        base_env=base_env,
+        cwd=cwd,
+        hook_path=hook_path,
+        python_exe=python_exe,
+        policy_path=policy_path,
+        timeout=timeout,
+    )
+    fd, tmp_name = tempfile.mkstemp(prefix="wolfeden-gate0-settings-", suffix=".json")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
+        return tmp_name
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def write_temp_permissions_settings(
+    base_env=None,
+    cwd=None,
+    user_path=None,
+    *,
+    include_gate0_hook=False,
+    hook_path=None,
+    python_exe=None,
+    timeout=10,
+) -> str:
     """Write merged permissions settings to a temp UTF-8 LF JSON file and return its path."""
     payload = build_merged_permissions_settings(base_env=base_env, cwd=cwd, user_path=user_path)
+    if include_gate0_hook:
+        payload["hooks"] = build_gate0_hook_config(
+            hook_path=hook_path,
+            python_exe=python_exe,
+            timeout=timeout,
+        )
     fd, tmp_name = tempfile.mkstemp(prefix="wolfeden-settings-", suffix=".json")
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
@@ -3352,6 +3484,7 @@ __all__ = [
     "ALLOWED_PERMISSION_MODES",
     "CLAUDE_CLI_PERMISSION_MODES",
     "CLAUDE_USER_SETTINGS_PATH",
+    "GATE0_HOOK_FILENAME",
     "MAX_DIR_LEN",
     "MAX_PROJECT_PERMISSION_AUDIT",
     "MAX_RULE_LEN",
@@ -3362,6 +3495,8 @@ __all__ = [
     "VALID_TARGETS",
     "add_permission",
     "add_project_permission_rule",
+    "build_gate0_hook_config",
+    "build_isolated_gate0_settings",
     "build_merged_permissions_settings",
     "can_agent_approve_project_request",
     "evaluate_project_path_fence",
@@ -3377,10 +3512,13 @@ __all__ = [
     "project_permissions_path",
     "record_project_permission_audit",
     "remove_permission",
+    "resolve_gate0_hook_path",
     "revoke_project_permission_rule",
     "strip_ansi",
     "suggest_denial_fix",
     "validate_directory",
     "validate_rule",
+    "write_gate0_fallback_policy",
+    "write_isolated_gate0_settings",
     "write_temp_permissions_settings",
 ]

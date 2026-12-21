@@ -558,14 +558,25 @@ func TestDefaultAllowedToolsIncludesSafeExcludesDestructive(t *testing.T) {
 	}
 
 	safeCommands := []string{
-		"python scripts/*",
-		"python scripts\\*",
-		"python -m *",
-		"python -B -m *",
-		"python -B scripts/*",
-		"python -B scripts\\*",
-		"python -B .wolfepack-tmp/*",
-		"python -B .wolfepack-tmp\\*",
+		"python -m unittest *",
+		"python -m pytest *",
+		"python -m ruff *",
+		"python -m mypy*",
+		"python -m py_compile *",
+		"python -B -m unittest *",
+		"python -B -m pytest *",
+		"python -B -m ruff *",
+		"python -B -m mypy*",
+		"python -B -m py_compile *",
+		"pytest *",
+		"ruff *",
+		"mypy *",
+		"python scripts/check.py *",
+		"python -B scripts/check.py *",
+		"python scripts/source-index.py *",
+		"python -B scripts/source-index.py *",
+		"python scripts/set-preview.py *",
+		"python -B scripts/set-preview.py *",
 		"go test *",
 		"go vet *",
 		"go build *",
@@ -573,6 +584,9 @@ func TestDefaultAllowedToolsIncludesSafeExcludesDestructive(t *testing.T) {
 		"go -C * test *",
 		"go -C * vet *",
 		"go -C * build *",
+		"deno task *",
+		"git status*",
+		"git diff*",
 		"git -C * status*",
 		"git -C * diff*",
 		"git --no-pager status*",
@@ -586,8 +600,6 @@ func TestDefaultAllowedToolsIncludesSafeExcludesDestructive(t *testing.T) {
 		"gofmt -l *",
 		"gofmt -d *",
 		"go fmt *",
-		"python -m mypy*",
-		"mypy *",
 		"git rev-parse *",
 		"git -C * rev-parse *",
 		"git rev-list *",
@@ -598,8 +610,6 @@ func TestDefaultAllowedToolsIncludesSafeExcludesDestructive(t *testing.T) {
 		"git -C * branch --list*",
 		"git ls-files*",
 		"git -C * ls-files*",
-		"python .wolfepack-tmp/*",
-		"python .wolfepack-tmp\\*",
 	}
 	for _, prefix := range []string{"Bash(", "PowerShell("} {
 		for _, cmd := range safeCommands {
@@ -616,12 +626,9 @@ func TestDefaultAllowedToolsIncludesSafeExcludesDestructive(t *testing.T) {
 		}
 	}
 
-	// Every rule must be granted on both shells. The HTTP pair is the one
-	// legitimate exception: PowerShell reaches HTTP via Invoke-RestMethod.
+	// Gate 0 (H3): every shell rule in DefaultAllowedTools must be mirrored
+	// across Bash and PowerShell with no HTTP exceptions.
 	for _, tool := range DefaultAllowedTools {
-		if _, ok := shellRuleTwins[tool]; ok {
-			continue
-		}
 		twin := mirrorShellRule(tool)
 		if twin == "" {
 			continue
@@ -630,35 +637,47 @@ func TestDefaultAllowedToolsIncludesSafeExcludesDestructive(t *testing.T) {
 			t.Errorf("rule %q has no other-shell twin %q", tool, twin)
 		}
 	}
-	if !have["Bash(curl *)"] || !have["PowerShell(Invoke-RestMethod *)"] {
-		t.Errorf("expected the HTTP pair Bash(curl *) + PowerShell(Invoke-RestMethod *)")
-	}
-	if have["Bash(Invoke-RestMethod *)"] || have["PowerShell(curl *)"] {
-		t.Errorf("the HTTP pair must not be cross-spelled nonsense")
-	}
 
 	// Every default rule must pass ValidateAllowedTools without error.
 	if err := ValidateAllowedTools(DefaultAllowedTools); err != nil {
 		t.Errorf("DefaultAllowedTools failed validation: %v", err)
 	}
 
-	destructive := []string{
+	disallowedShellPatterns := []string{
 		"git push*", "git reset*", "git clean*", "git commit*", "git merge*", "git fetch*",
 		"git -C * push*", "git -C * reset*", "git -C * commit*", "git branch -D *",
-		"rm *", "python -c *",
+		"rm *",
+		"curl *",
+		"Invoke-RestMethod *",
+		"python -m *",
+		"python -B -m *",
+		"python scripts/*",
+		"python scripts\\*",
+		"python -B scripts/*",
+		"python -B scripts\\*",
+		"python .wolfepack-tmp/*",
+		"python .wolfepack-tmp\\*",
+		"python -B .wolfepack-tmp/*",
+		"python -B .wolfepack-tmp\\*",
+		"python *",
+		"python:*",
+		"python3 *",
+		"python -c *",
 	}
-	for _, cmd := range destructive {
+	for _, cmd := range disallowedShellPatterns {
 		for _, prefix := range []string{"Bash(", "PowerShell("} {
 			if have[prefix+cmd+")"] {
-				t.Errorf("DefaultAllowedTools must not pre-approve destructive rule %q", prefix+cmd+")")
+				t.Errorf("DefaultAllowedTools must not pre-approve disallowed rule %q", prefix+cmd+")")
 			}
 		}
 	}
 
-	// No pattern may smuggle a destructive verb in behind a wildcard or a flag.
+	// No pattern may smuggle a destructive verb, remote HTTP command, broad
+	// python wildcard, or inline python -c in behind a wildcard or a flag.
 	for _, tool := range DefaultAllowedTools {
 		inner := strings.TrimSuffix(strings.TrimPrefix(tool, "Bash("), ")")
 		inner = strings.TrimSuffix(strings.TrimPrefix(inner, "PowerShell("), ")")
+		lower := strings.ToLower(inner)
 		for _, verb := range []string{"push", "reset", "clean", "commit", "merge", "fetch"} {
 			if strings.Contains(inner, "git "+verb) || strings.Contains(inner, " "+verb) && strings.HasPrefix(inner, "git ") {
 				t.Errorf("destructive verb %q found in allowed rule %q", verb, tool)
@@ -666,6 +685,15 @@ func TestDefaultAllowedToolsIncludesSafeExcludesDestructive(t *testing.T) {
 		}
 		if strings.HasPrefix(inner, "rm ") || inner == "rm" {
 			t.Errorf("rm found in allowed rule %q", tool)
+		}
+		if strings.Contains(lower, "curl") {
+			t.Errorf("curl must not appear in DefaultAllowedTools: %q", tool)
+		}
+		if strings.Contains(lower, "invoke-restmethod") {
+			t.Errorf("Invoke-RestMethod must not appear in DefaultAllowedTools: %q", tool)
+		}
+		if strings.Contains(lower, "python3") {
+			t.Errorf("python3 wildcard must not appear in DefaultAllowedTools: %q", tool)
 		}
 		// python -c runs arbitrary code and must never be pre-approved.
 		if strings.HasPrefix(inner, "python -c") || strings.Contains(inner, " -c") && strings.HasPrefix(inner, "python") {
@@ -691,6 +719,7 @@ func TestValidateAllowedToolsRejectsBlockedAndAllowsReadOnly(t *testing.T) {
 		"Bash(git -C * branch --list*)",
 		"Bash(git -C * ls-files*)",
 		"PowerShell(git -C * ls-files*)",
+		"Bash(python -m pytest *)",
 		"Bash(python -B -m pytest *)",
 		"Bash(python -B scripts/*)",
 		"Bash(python -B .wolfepack-tmp/*)",
@@ -729,6 +758,12 @@ func TestValidateAllowedToolsRejectsBlockedAndAllowsReadOnly(t *testing.T) {
 		{"Bash(py *)", ".wolfepack-tmp/"},
 		{"Bash(python -*)", ".wolfepack-tmp/"},
 		{"Bash(python -B *)", ".wolfepack-tmp/"},
+		{"Bash(python -m *)", "python -m *"},
+		{"Bash(python -B -m *)", "python -m *"},
+		{"Bash(python3 -m *)", "python -m *"},
+		{"Bash(python -m:*)", "python -m *"},
+		{"PowerShell(python -m *)", "python -m *"},
+		{"Bash(py -m *)", "python -m *"},
 		{"Bash(python -c *)", ".wolfepack-tmp/"},
 		{"PowerShell(python -c *)", ".wolfepack-tmp/"},
 		{"Bash(python3 -c *)", ".wolfepack-tmp/"},
@@ -3849,6 +3884,470 @@ func TestRunLocalBasaltSpilloverQuotaAwareHelium(t *testing.T) {
 		}
 		if !sameStrings(loaded.SpilloverChainAttempted, []string{"helium", "qwen4"}) {
 			t.Errorf("spillover_chain_attempted = %v, want [helium qwen4]", loaded.SpilloverChainAttempted)
+		}
+	})
+}
+
+// --- Gate 0 (wp-h9q.1 / H2 + H3): isolated hook settings & env propagation ---
+
+func isInsideDir(path, dir string) bool {
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return false
+	}
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(absDir, absPath)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+func assertGate0SettingsJSON(t *testing.T, data []byte, wantPolicyPresent bool) string {
+	t.Helper()
+	var parsed map[string]interface{}
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		t.Fatalf("Gate 0 settings JSON failed to parse: %v\nraw: %s", err, string(data))
+	}
+
+	perms, ok := parsed["permissions"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("Gate 0 settings missing permissions object: %v", parsed)
+	}
+	if _, hasAllow := perms["allow"]; hasAllow {
+		t.Errorf("Gate 0 settings must not include permissions.allow, got %v", perms["allow"])
+	}
+	denyRaw, ok := perms["deny"].([]interface{})
+	if !ok {
+		t.Fatalf("Gate 0 settings missing permissions.deny array: %v", perms)
+	}
+	deny := make([]string, 0, len(denyRaw))
+	for _, entry := range denyRaw {
+		if s, ok := entry.(string); ok {
+			deny = append(deny, s)
+		}
+	}
+	for _, want := range []string{"Read(//**/.env)", "Read(//**/staging.env)"} {
+		if !contains(deny, want) {
+			t.Errorf("Gate 0 permissions.deny = %v, missing %q", deny, want)
+		}
+	}
+
+	hooks, ok := parsed["hooks"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("Gate 0 settings missing hooks object: %v", parsed)
+	}
+	preRaw, ok := hooks["PreToolUse"].([]interface{})
+	if !ok || len(preRaw) == 0 {
+		t.Fatalf("Gate 0 settings missing hooks.PreToolUse entries: %v", hooks)
+	}
+	foundHook := false
+	for _, entryRaw := range preRaw {
+		entry, ok := entryRaw.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if entry["matcher"] != ".*" {
+			t.Errorf("PreToolUse matcher = %v, want %q", entry["matcher"], ".*")
+		}
+		innerRaw, ok := entry["hooks"].([]interface{})
+		if !ok {
+			continue
+		}
+		for _, hRaw := range innerRaw {
+			h, ok := hRaw.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			cmd, _ := h["command"].(string)
+			timeout, _ := h["timeout"].(float64)
+			if h["type"] == "command" && strings.Contains(cmd, "pretooluse-gate0.py") && timeout == 10 {
+				foundHook = true
+			}
+		}
+	}
+	if !foundHook {
+		t.Errorf("Gate 0 hooks.PreToolUse missing command hook referencing pretooluse-gate0.py with timeout 10: %v", preRaw)
+	}
+
+	env, hasEnv := parsed["env"].(map[string]interface{})
+	if wantPolicyPresent {
+		if !hasEnv {
+			t.Fatalf("Gate 0 settings missing env.WOLFEPACK_GATE0_POLICY_PATH: %v", parsed)
+		}
+		policyPath, _ := env["WOLFEPACK_GATE0_POLICY_PATH"].(string)
+		if strings.TrimSpace(policyPath) == "" {
+			t.Fatalf("Gate 0 env.WOLFEPACK_GATE0_POLICY_PATH must be non-empty: %v", env)
+		}
+		return policyPath
+	}
+	if hasEnv {
+		if val, ok := env["WOLFEPACK_GATE0_POLICY_PATH"]; ok {
+			t.Errorf("Gate 0 settings must omit env.WOLFEPACK_GATE0_POLICY_PATH when no policy path is provided, got %v", val)
+		}
+	}
+	return ""
+}
+
+func TestGate0SettingsPayloadAndTempIsolation(t *testing.T) {
+	t.Run("ResolveGate0HookPath resolves repo root and empty fallback", func(t *testing.T) {
+		root := filepath.Join(t.TempDir(), "wolfepack")
+		gotRoot := ResolveGate0HookPath(root)
+		wantRoot := filepath.Join(root, "hooks", "pretooluse-gate0.py")
+		if gotRoot != wantRoot {
+			t.Errorf("ResolveGate0HookPath(%q) = %q, want %q", root, gotRoot, wantRoot)
+		}
+		wantFallback := filepath.Join("hooks", "pretooluse-gate0.py")
+		for _, empty := range []string{"", "   "} {
+			if got := ResolveGate0HookPath(empty); got != wantFallback {
+				t.Errorf("ResolveGate0HookPath(%q) = %q, want %q", empty, got, wantFallback)
+			}
+		}
+	})
+
+	t.Run("BuildGate0Settings carries deny rules, PreToolUse hook, and optional policy env", func(t *testing.T) {
+		hookPath := filepath.Join("C:", "repo", "hooks", "pretooluse-gate0.py")
+		policyPath := filepath.Join("C:", "temp", "howl-gate0-policy-123.json")
+
+		withPolicy := BuildGate0Settings(hookPath, "", policyPath)
+		data, err := json.Marshal(withPolicy)
+		if err != nil {
+			t.Fatalf("marshal withPolicy: %v", err)
+		}
+		gotPolicy := assertGate0SettingsJSON(t, data, true)
+		if gotPolicy != filepath.ToSlash(policyPath) {
+			t.Errorf("WOLFEPACK_GATE0_POLICY_PATH = %q, want %q", gotPolicy, filepath.ToSlash(policyPath))
+		}
+
+		withoutPolicy := BuildGate0Settings(hookPath, "", "")
+		dataNoPolicy, err := json.Marshal(withoutPolicy)
+		if err != nil {
+			t.Fatalf("marshal withoutPolicy: %v", err)
+		}
+		assertGate0SettingsJSON(t, dataNoPolicy, false)
+	})
+
+	t.Run("writeGate0IsolatedSettings writes under TempDir only and cleans up", func(t *testing.T) {
+		tempDir := os.TempDir()
+		cwdDir := filepath.Join(t.TempDir(), "worktree")
+		if err := os.MkdirAll(cwdDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		repoRoot := filepath.Join(t.TempDir(), "repo")
+
+		// Without projectID: writes settings AND fallback policy in os.TempDir(), never cwd.
+		settingsPath, cleanup, err := writeGate0IsolatedSettings(repoRoot, cwdDir, "")
+		if err != nil {
+			t.Fatalf("writeGate0IsolatedSettings(no project): %v", err)
+		}
+		if !isInsideDir(settingsPath, tempDir) {
+			t.Errorf("settingsPath %q is not inside os.TempDir() %q", settingsPath, tempDir)
+		}
+		if isInsideDir(settingsPath, cwdDir) {
+			t.Errorf("settingsPath %q must never be inside cwd %q", settingsPath, cwdDir)
+		}
+		rawSettings, err := os.ReadFile(settingsPath)
+		if err != nil {
+			t.Fatalf("read settingsPath: %v", err)
+		}
+		policyPath := assertGate0SettingsJSON(t, rawSettings, true)
+		if !isInsideDir(filepath.FromSlash(policyPath), tempDir) {
+			t.Errorf("policyPath %q is not inside os.TempDir() %q", policyPath, tempDir)
+		}
+		if isInsideDir(filepath.FromSlash(policyPath), cwdDir) {
+			t.Errorf("policyPath %q must never be inside cwd %q", policyPath, cwdDir)
+		}
+		rawPolicy, err := os.ReadFile(filepath.FromSlash(policyPath))
+		if err != nil {
+			t.Fatalf("read policyPath: %v", err)
+		}
+		var policy map[string]interface{}
+		if err := json.Unmarshal(rawPolicy, &policy); err != nil {
+			t.Fatalf("parse policy JSON: %v", err)
+		}
+		if policy["root_cwd"] != cwdDir || policy["isolation_mode"] != "write_fenced" {
+			t.Errorf("unexpected fallback policy: %v", policy)
+		}
+		cleanup()
+		if _, err := os.Stat(settingsPath); !os.IsNotExist(err) {
+			t.Errorf("expected settingsPath %q deleted after cleanup(), err=%v", settingsPath, err)
+		}
+		if _, err := os.Stat(filepath.FromSlash(policyPath)); !os.IsNotExist(err) {
+			t.Errorf("expected policyPath %q deleted after cleanup(), err=%v", policyPath, err)
+		}
+
+		// With projectID: writes settings only, no fallback policy, omits policy env.
+		settingsWithProj, cleanupProj, err := writeGate0IsolatedSettings(repoRoot, cwdDir, "proj_gate0_1")
+		if err != nil {
+			t.Fatalf("writeGate0IsolatedSettings(with project): %v", err)
+		}
+		if !isInsideDir(settingsWithProj, tempDir) {
+			t.Errorf("settingsWithProj %q is not inside os.TempDir() %q", settingsWithProj, tempDir)
+		}
+		if isInsideDir(settingsWithProj, cwdDir) {
+			t.Errorf("settingsWithProj %q must never be inside cwd %q", settingsWithProj, cwdDir)
+		}
+		rawWithProj, err := os.ReadFile(settingsWithProj)
+		if err != nil {
+			t.Fatalf("read settingsWithProj: %v", err)
+		}
+		assertGate0SettingsJSON(t, rawWithProj, false)
+		cleanupProj()
+		if _, err := os.Stat(settingsWithProj); !os.IsNotExist(err) {
+			t.Errorf("expected settingsWithProj %q deleted after cleanup(), err=%v", settingsWithProj, err)
+		}
+	})
+}
+
+func writeFakeGate0CLI(t *testing.T, dir, prefix, resultLine string) (cliPath, recordPath, settingsCopyPath, policyCopyPath string) {
+	t.Helper()
+	recordPath = filepath.Join(dir, prefix+"-observed.txt")
+	settingsCopyPath = filepath.Join(dir, prefix+"-settings-copy.json")
+	policyCopyPath = filepath.Join(dir, prefix+"-policy-copy.json")
+	if runtime.GOOS == "windows" {
+		cliPath = filepath.Join(dir, prefix+".cmd")
+		body := "@echo off\r\n" +
+			"setlocal EnableDelayedExpansion\r\n" +
+			">> \"" + recordPath + "\" echo ENVPROJECT:[%WOLFEDEN_PROJECT_ID%]\r\n" +
+			":loop\r\n" +
+			"if \"%~1\"==\"\" goto done\r\n" +
+			">> \"" + recordPath + "\" echo ARG:%~1\r\n" +
+			"if \"%~1\"==\"--settings\" (\r\n" +
+			"  set \"SP=%~2\"\r\n" +
+			"  if exist \"!SP!\" copy /y \"!SP!\" \"" + settingsCopyPath + "\" >nul\r\n" +
+			")\r\n" +
+			"shift\r\n" +
+			"goto loop\r\n" +
+			":done\r\n" +
+			"if exist \"" + settingsCopyPath + "\" (\r\n" +
+			"  for /f \"usebackq tokens=1,* delims=:\" %%A in (\"" + settingsCopyPath + "\") do (\r\n" +
+			"    if not \"%%A\"==\"\" (\r\n" +
+			"      echo %%A | findstr /C:\"WOLFEPACK_GATE0_POLICY_PATH\" >nul\r\n" +
+			"      if not errorlevel 1 (\r\n" +
+			"        set \"PP=%%B\"\r\n" +
+			"        set \"PP=!PP:~1!\"\r\n" +
+			"        set \"PP=!PP:\"=!\"\r\n" +
+			"        set \"PP=!PP:/=\\!\"\r\n" +
+			"        if exist \"!PP!\" copy /y \"!PP!\" \"" + policyCopyPath + "\" >nul\r\n" +
+			"      )\r\n" +
+			"    )\r\n" +
+			"  )\r\n" +
+			")\r\n" +
+			"echo " + resultLine + "\r\n"
+		if err := os.WriteFile(cliPath, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return cliPath, recordPath, settingsCopyPath, policyCopyPath
+	}
+	cliPath = filepath.Join(dir, prefix+".sh")
+	body := "#!/bin/sh\n" +
+		"{\n" +
+		"printf 'ENVPROJECT:[%s]\\n' \"$WOLFEDEN_PROJECT_ID\"\n" +
+		"prev=\"\"\n" +
+		"for arg in \"$@\"; do\n" +
+		"  printf 'ARG:%s\\n' \"$arg\"\n" +
+		"  if [ \"$prev\" = \"--settings\" ] && [ -f \"$arg\" ]; then\n" +
+		"    cp \"$arg\" \"" + settingsCopyPath + "\"\n" +
+		"    pp=$(sed -n 's/.*\"WOLFEPACK_GATE0_POLICY_PATH\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p' \"$arg\")\n" +
+		"    if [ -n \"$pp\" ] && [ -f \"$pp\" ]; then\n" +
+		"      cp \"$pp\" \"" + policyCopyPath + "\"\n" +
+		"    fi\n" +
+		"  fi\n" +
+		"  prev=\"$arg\"\n" +
+		"done\n" +
+		"} >> \"" + recordPath + "\"\n" +
+		"printf '%s\\n' '" + resultLine + "'\n"
+	if err := os.WriteFile(cliPath, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return cliPath, recordPath, settingsCopyPath, policyCopyPath
+}
+
+func parseGate0Observed(t *testing.T, recordPath string) (argv []string, envProject string) {
+	t.Helper()
+	raw, err := os.ReadFile(recordPath)
+	if err != nil {
+		t.Fatalf("read fake CLI observation %q: %v", recordPath, err)
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimRight(line, "\r")
+		if rest, ok := strings.CutPrefix(line, "ARG:"); ok {
+			argv = append(argv, rest)
+		} else if rest, ok := strings.CutPrefix(line, "ENVPROJECT:"); ok {
+			envProject = strings.TrimSpace(rest)
+		}
+	}
+	if len(argv) == 0 {
+		t.Fatalf("fake CLI recorded no ARG lines: %s", string(raw))
+	}
+	return argv, envProject
+}
+
+func argValue(argv []string, flag string) (string, bool) {
+	for i := 0; i < len(argv)-1; i++ {
+		if argv[i] == flag {
+			return argv[i+1], true
+		}
+	}
+	return "", false
+}
+
+func TestRunInjectsGate0SettingsAndSettingSourcesProject(t *testing.T) {
+	resultLine := `{"type":"result","subtype":"success","session_id":"sess-gate0-test","result":"ok","num_turns":1,"duration_ms":10,"usage":{"input_tokens":1,"output_tokens":1}}`
+
+	t.Run("CCR_route_with_ProjectID_injects_settings_project_sources_and_overrides_stale_env", func(t *testing.T) {
+		tmp, runsDir, cfgPath := newNativeClaudeRunEnv(t)
+		cwdDir := filepath.Join(tmp, "worktree")
+		if err := os.MkdirAll(cwdDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("WOLFEDEN_PROJECT_ID", "proj_stale_inherited")
+
+		fakeCCR, recordPath, settingsCopyPath, policyCopyPath := writeFakeGate0CLI(t, tmp, "fake-gate0-ccr", resultLine)
+		res, err := Run(Options{
+			Model:          "deepseek",
+			Task:           "gate0 ccr check",
+			Cwd:            cwdDir,
+			RunID:          "run-gate0-ccr",
+			ProjectID:      "proj_gate0_ccr",
+			Role:           "pup",
+			PermissionMode: "acceptEdits",
+			RunsDir:        runsDir,
+			WolfedenCfg:    cfgPath,
+			CCRBinary:      fakeCCR,
+		})
+		if err != nil {
+			t.Fatalf("Run failed: %v", err)
+		}
+		if res.ExitCode != 0 {
+			t.Fatalf("expected exit code 0, got %d", res.ExitCode)
+		}
+
+		argv, envProject := parseGate0Observed(t, recordPath)
+		if envProject != "[proj_gate0_ccr]" {
+			t.Errorf("child WOLFEDEN_PROJECT_ID = %q, want %q", envProject, "[proj_gate0_ccr]")
+		}
+		if !argValueEquals(argv, "--setting-sources", "project") {
+			t.Errorf("expected --setting-sources project in argv: %v", argv)
+		}
+		settingsPath, ok := argValue(argv, "--settings")
+		if !ok || settingsPath == "" {
+			t.Fatalf("expected --settings <path> in argv: %v", argv)
+		}
+		if !isInsideDir(settingsPath, os.TempDir()) || isInsideDir(settingsPath, cwdDir) {
+			t.Errorf("settings path %q must be inside os.TempDir() and outside cwd %q", settingsPath, cwdDir)
+		}
+		if _, err := os.Stat(settingsPath); !os.IsNotExist(err) {
+			t.Errorf("expected temp settings file %q deleted after Run returned, err=%v", settingsPath, err)
+		}
+
+		copiedSettings, err := os.ReadFile(settingsCopyPath)
+		if err != nil {
+			t.Fatalf("settings file did not exist during CLI execution: %v", err)
+		}
+		assertGate0SettingsJSON(t, copiedSettings, false)
+		if _, err := os.Stat(policyCopyPath); !os.IsNotExist(err) {
+			t.Errorf("unexpected fallback policy file when ProjectID is set")
+		}
+
+		allowedRaw, ok := argValue(argv, "--allowedTools")
+		if !ok || allowedRaw == "" {
+			t.Fatalf("expected --allowedTools in argv: %v", argv)
+		}
+		allowedLower := strings.ToLower(allowedRaw)
+		for _, forbidden := range []string{
+			"curl",
+			"invoke-restmethod",
+			"python -m *",
+			"python -b -m *",
+			"python scripts/*",
+			"python scripts\\*",
+			"python -b scripts/*",
+			"python -b scripts\\*",
+			"python .wolfepack-tmp/*",
+			"python .wolfepack-tmp\\*",
+			"python -b .wolfepack-tmp/*",
+			"python -b .wolfepack-tmp\\*",
+			"python *",
+			"python:*",
+			"python3 *",
+			"python -c *",
+		} {
+			if strings.Contains(allowedLower, forbidden) {
+				t.Errorf("--allowedTools contains forbidden pattern %q: %s", forbidden, allowedRaw)
+			}
+		}
+	})
+
+	t.Run("native_claude_without_ProjectID_injects_cwd_policy_and_cleans_up", func(t *testing.T) {
+		tmp, runsDir, cfgPath := newNativeClaudeRunEnv(t)
+		cwdDir := filepath.Join(tmp, "worktree")
+		if err := os.MkdirAll(cwdDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("WOLFEDEN_PROJECT_ID", "")
+
+		fakeClaude, recordPath, settingsCopyPath, policyCopyPath := writeFakeGate0CLI(t, tmp, "fake-gate0-claude", resultLine)
+		poisonCCR, ccrMarker := writePoisonCCR(t, tmp)
+		res, err := Run(Options{
+			Model:          "claude-sonnet",
+			Task:           "gate0 native claude check",
+			Cwd:            cwdDir,
+			RunID:          "run-gate0-claude",
+			Role:           "pup",
+			PermissionMode: "acceptEdits",
+			RunsDir:        runsDir,
+			WolfedenCfg:    cfgPath,
+			ClaudeBinary:   fakeClaude,
+			CCRBinary:      poisonCCR,
+		})
+		if err != nil {
+			t.Fatalf("Run failed: %v", err)
+		}
+		if res.ExitCode != 0 {
+			t.Fatalf("expected exit code 0, got %d", res.ExitCode)
+		}
+		if _, err := os.Stat(ccrMarker); err == nil {
+			t.Fatal("poison CCR wrapper must not be invoked on claude-sonnet route")
+		}
+
+		argv, _ := parseGate0Observed(t, recordPath)
+		if !argValueEquals(argv, "--setting-sources", "project") {
+			t.Errorf("expected --setting-sources project in argv: %v", argv)
+		}
+		settingsPath, ok := argValue(argv, "--settings")
+		if !ok || settingsPath == "" {
+			t.Fatalf("expected --settings <path> in argv: %v", argv)
+		}
+		copiedSettings, err := os.ReadFile(settingsCopyPath)
+		if err != nil {
+			t.Fatalf("settings file did not exist during native claude execution: %v", err)
+		}
+		policyPath := assertGate0SettingsJSON(t, copiedSettings, true)
+		if !isInsideDir(filepath.FromSlash(policyPath), os.TempDir()) || isInsideDir(filepath.FromSlash(policyPath), cwdDir) {
+			t.Errorf("policy path %q must be inside os.TempDir() and outside cwd %q", policyPath, cwdDir)
+		}
+
+		copiedPolicy, err := os.ReadFile(policyCopyPath)
+		if err != nil {
+			t.Fatalf("fallback policy file %q did not exist during native claude execution: %v", policyPath, err)
+		}
+		var policy map[string]interface{}
+		if err := json.Unmarshal(copiedPolicy, &policy); err != nil {
+			t.Fatalf("parse copied fallback policy: %v", err)
+		}
+		if policy["root_cwd"] != cwdDir || policy["isolation_mode"] != "write_fenced" {
+			t.Errorf("unexpected fallback policy during native claude run: %v", policy)
+		}
+
+		if _, err := os.Stat(settingsPath); !os.IsNotExist(err) {
+			t.Errorf("expected temp settings file %q deleted after Run returned, err=%v", settingsPath, err)
+		}
+		if _, err := os.Stat(filepath.FromSlash(policyPath)); !os.IsNotExist(err) {
+			t.Errorf("expected temp policy file %q deleted after Run returned, err=%v", policyPath, err)
 		}
 	})
 }

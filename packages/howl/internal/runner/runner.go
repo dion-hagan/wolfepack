@@ -27,21 +27,34 @@ import (
 // here writes to a remote or deletes: destructive or remote-mutating verbs
 // (git push/reset/clean/commit/merge, rm, ...) stay out on purpose, because a
 // headless Pup must never be handed them for free. Each pattern is granted on
-// both shells; the HTTP pair is separate because Bash and PowerShell spell it
-// differently.
+// both shells.
+//
+// Gate 0 (wp-h9q.1 / H3): remote-HTTP rules (curl / Invoke-RestMethod) and
+// every broad python wildcard (`python -m *`, `python scripts/*`,
+// `python .wolfepack-tmp/*`, ...) are gone. The free surface is only
+// explicitly bounded test/lint/compile/inspection commands: a python rule
+// names the exact module or script it allows, so `python -m <anything>` can
+// never ride a wildcard into a Pup's auto-approval.
 var safeShellPatterns = []string{
 	"python -m unittest *",
 	"python -m pytest *",
+	"python -m ruff *",
+	"python -m mypy*",
+	"python -m py_compile *",
+	"python -B -m unittest *",
+	"python -B -m pytest *",
+	"python -B -m ruff *",
+	"python -B -m mypy*",
+	"python -B -m py_compile *",
 	"pytest *",
+	"ruff *",
+	"mypy *",
 	"python scripts/check.py *",
-	"python scripts/*",
-	"python scripts\\*",
-	"python -m *",
-	"python -B -m *",
-	"python -B scripts/*",
-	"python -B scripts\\*",
-	"python -B .wolfepack-tmp/*",
-	"python -B .wolfepack-tmp\\*",
+	"python -B scripts/check.py *",
+	"python scripts/source-index.py *",
+	"python -B scripts/source-index.py *",
+	"python scripts/set-preview.py *",
+	"python -B scripts/set-preview.py *",
 	"go test *",
 	"go vet *",
 	"go build *",
@@ -49,7 +62,6 @@ var safeShellPatterns = []string{
 	"go -C * test *",
 	"go -C * vet *",
 	"go -C * build *",
-	"ruff *",
 	"deno task *",
 	"git status*",
 	"git diff*",
@@ -66,8 +78,6 @@ var safeShellPatterns = []string{
 	"gofmt -l *",
 	"gofmt -d *",
 	"go fmt *",
-	"python -m mypy*",
-	"mypy *",
 	"git rev-parse *",
 	"git -C * rev-parse *",
 	"git rev-list *",
@@ -78,11 +88,13 @@ var safeShellPatterns = []string{
 	"git -C * branch --list*",
 	"git ls-files*",
 	"git -C * ls-files*",
-	"python .wolfepack-tmp/*",
-	"python .wolfepack-tmp\\*",
 }
 
-// DefaultAllowedTools mirrors packrun.ps1's pre-approved read/edit/test/git tools.
+// DefaultAllowedTools mirrors packrun.ps1's pre-approved read/edit/test/git
+// tools. Gate 0 (wp-h9q.1 / H3) keeps the free surface to explicitly bounded
+// local commands only: no remote HTTP (curl / Invoke-RestMethod) and no broad
+// python wildcards. A Pup that genuinely needs HTTP gets it from a human via
+// --extra-allowed-tools, never for free.
 var DefaultAllowedTools = buildDefaultAllowedTools()
 
 func buildDefaultAllowedTools() []string {
@@ -90,11 +102,15 @@ func buildDefaultAllowedTools() []string {
 	for _, pattern := range safeShellPatterns {
 		tools = append(tools, "Bash("+pattern+")", "PowerShell("+pattern+")")
 	}
-	return append(tools, "Bash(curl *)", "PowerShell(Invoke-RestMethod *)")
+	return tools
 }
 
 // shellRuleTwins lists the rules whose other-shell spelling is not a straight
 // prefix swap: PowerShell reaches HTTP through Invoke-RestMethod, not curl.
+// Gate 0 (wp-h9q.1 / H3) keeps these rules out of the defaults; the twins only
+// apply when a caller explicitly grants an HTTP rule via --extra-allowed-tools,
+// so mirroring still spells it sanely on the other shell instead of emitting
+// the nonsense cross-spelling (PowerShell(curl *)).
 var shellRuleTwins = map[string]string{
 	"Bash(curl *)":                    "PowerShell(Invoke-RestMethod *)",
 	"PowerShell(Invoke-RestMethod *)": "Bash(curl *)",
@@ -169,6 +185,13 @@ var (
 	// `python *`, `python:*`, `python -*`, `python -B *`, `python3 *`, `py *`)
 	// that would implicitly allow inline `python -c` execution.
 	blockedBroadPythonRe = regexp.MustCompile(`(?i)^(?:python(?:3(?:\.\d+)?)?|py)(?:\.exe)?(?:\s+-[BuIEsvqO]+)*(?:\s*(?:-?\*+|:?\*+))?$`)
+	// blockedBroadPythonModuleRe matches blanket `python -m *` module wildcards
+	// (`python -m *`, `python -B -m *`, `python3 -m *`, `python -m:*`, `py -m *`)
+	// that would let a Pup import and execute any installed module for free.
+	// Gate 0 (wp-h9q.1 / H3): only explicitly named modules with their
+	// arguments (`python -m pytest *`, `python -m py_compile *`, ...) stay
+	// allowed.
+	blockedBroadPythonModuleRe = regexp.MustCompile(`(?i)^(?:python(?:3(?:\.\d+)?)?|py)(?:\.exe)?(?:\s+-[BuIEsvqO]+)*\s+-m(?:\s*(?:\*+|:?\*+))?$`)
 	// blockedPythonInlineRe matches inline `python -c` / `python3 -c` / `py -c`
 	// (including preceding flags like `-B -c` or attached `-Bc`) and heredoc
 	// `python - <<` invocations, which bypass file-based review and trip the
@@ -198,10 +221,11 @@ func unwrapShellTool(tool string) string {
 }
 
 // ValidateAllowedToolPattern rejects shell allowlist entries that weaken
-// Tier-3 boundaries (blanket wildcards, bare git/python wildcards, inline
-// `python -c` / heredocs, compound shell chaining, mutating/remote git verbs,
-// or destructive delete commands) and guides callers toward safe
-// workspace-local `.wolfepack-tmp/*.py` scripts or single commands.
+// Tier-3 boundaries (blanket wildcards, bare git/python wildcards, blanket
+// `python -m *` module wildcards, inline `python -c` / heredocs, compound
+// shell chaining, mutating/remote git verbs, or destructive delete commands)
+// and guides callers toward safe explicitly bounded commands or single
+// scripts.
 func ValidateAllowedToolPattern(tool string) error {
 	inner := unwrapShellTool(tool)
 	if inner == "" {
@@ -222,6 +246,12 @@ func ValidateAllowedToolPattern(tool string) error {
 	if blockedPythonInlineRe.MatchString(inner) || blockedBroadPythonRe.MatchString(inner) {
 		return fmt.Errorf(
 			"blocked allowed-tool pattern %q: inline `python -c` / heredoc and blanket `python *` grants are disallowed; write a script under `.wolfepack-tmp/<name>.py` and run `python .wolfepack-tmp/<name>.py` instead",
+			tool,
+		)
+	}
+	if blockedBroadPythonModuleRe.MatchString(inner) {
+		return fmt.Errorf(
+			"blocked allowed-tool pattern %q: blanket `python -m *` module wildcards are disallowed (Gate 0); name the explicit module and arguments instead, e.g. `python -m pytest *` or `python -m py_compile *`",
 			tool,
 		)
 	}
@@ -279,6 +309,137 @@ func buildWrapUpArgs(sessionID, effort string) []string {
 		args = append(args, "--effort", effort)
 	}
 	return args
+}
+
+// --- Gate 0 (wp-h9q.1 / H2): fail-closed PreToolUse hook injection ---------
+
+// gate0HookRelPath is the repo-relative path of the fail-closed PreToolUse
+// hook every Pup launch must carry. The hook itself is the Python side of
+// wp-h9q.1 (hooks/pretooluse-gate0.py); the Go side only ever points
+// --settings at it.
+const gate0HookRelPath = "pretooluse-gate0.py"
+
+// ResolveGate0HookPath returns the Gate 0 hook path for a repo root. An empty
+// root (no wolfepack checkout found) falls back to the repo-relative spelling
+// so the settings JSON still names the hook consistently.
+func ResolveGate0HookPath(repoRoot string) string {
+	if strings.TrimSpace(repoRoot) != "" {
+		return filepath.Join(repoRoot, "hooks", gate0HookRelPath)
+	}
+	return filepath.Join("hooks", gate0HookRelPath)
+}
+
+// BuildGate0Settings builds the minimal isolated settings object a Pup run
+// passes via --settings. It is deliberately NOT merged with any ambient
+// ~/.claude/settings.json: the only rules it carries are the deny entries
+// protecting secret files and the one PreToolUse hook that enforces Gate 0.
+// pythonExe defaults to "python" when empty; both it and hookPath are
+// forward-slash normalized inside their double quotes so the command string
+// works on Windows and POSIX alike. policyPath (when non-empty) is handed to
+// the hook through WOLFEPACK_GATE0_POLICY_PATH.
+func BuildGate0Settings(hookPath, pythonExe, policyPath string) map[string]interface{} {
+	if strings.TrimSpace(pythonExe) == "" {
+		pythonExe = "python"
+	}
+	command := fmt.Sprintf("\"%s\" \"%s\"",
+		filepath.ToSlash(strings.TrimSpace(pythonExe)),
+		filepath.ToSlash(strings.TrimSpace(hookPath)))
+	settings := map[string]interface{}{
+		"permissions": map[string]interface{}{
+			"deny": []string{
+				"Read(//**/.env)",
+				"Read(//**/staging.env)",
+			},
+		},
+		"hooks": map[string]interface{}{
+			"PreToolUse": []map[string]interface{}{
+				{
+					"matcher": ".*",
+					"hooks": []map[string]interface{}{
+						{
+							"type":    "command",
+							"command": command,
+							"timeout": 10,
+						},
+					},
+				},
+			},
+		},
+	}
+	if strings.TrimSpace(policyPath) != "" {
+		settings["env"] = map[string]interface{}{
+			"WOLFEPACK_GATE0_POLICY_PATH": filepath.ToSlash(strings.TrimSpace(policyPath)),
+		}
+	}
+	return settings
+}
+
+// writeGate0TempJSON marshals payload to a fresh `prefix*.json` file directly
+// under os.TempDir() — never inside a git working tree — and returns its path.
+func writeGate0TempJSON(prefix string, payload interface{}) (string, error) {
+	f, err := os.CreateTemp("", prefix+"*.json")
+	if err != nil {
+		return "", fmt.Errorf("failed to create Gate 0 temp file %s*.json: %w", prefix, err)
+	}
+	data, err := json.MarshalIndent(payload, "", "  ")
+	if err != nil {
+		f.Close()
+		os.Remove(f.Name())
+		return "", fmt.Errorf("failed to serialize Gate 0 temp JSON: %w", err)
+	}
+	if _, err := f.Write(append(data, '\n')); err != nil {
+		f.Close()
+		os.Remove(f.Name())
+		return "", fmt.Errorf("failed to write Gate 0 temp JSON: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(f.Name())
+		return "", fmt.Errorf("failed to close Gate 0 temp JSON: %w", err)
+	}
+	return f.Name(), nil
+}
+
+// writeGate0IsolatedSettings writes the Gate 0 settings JSON (and, when no
+// project ID is known, a fallback write-fence policy JSON for the hook) to
+// temp files under os.TempDir() and returns the settings path plus a cleanup
+// func that removes both. The caller defers cleanupGate0() so nothing leaks
+// into the temp dir after the run, and the files are never placed inside the
+// run's cwd or any git working tree.
+func writeGate0IsolatedSettings(repoRoot, cwd, projectID string) (settingsPath string, cleanup func(), err error) {
+	none := func() {}
+	var policyPath string
+	cleanup = func() {
+		if settingsPath != "" {
+			_ = os.Remove(settingsPath)
+		}
+		if policyPath != "" {
+			_ = os.Remove(policyPath)
+		}
+	}
+
+	// Without a project the hook cannot resolve a project manifest, so hand it
+	// a minimal write-fence policy anchored at the run's cwd instead.
+	if strings.TrimSpace(projectID) == "" && strings.TrimSpace(cwd) != "" {
+		policy := map[string]interface{}{
+			"id":             "howl-cwd-fence",
+			"root_cwd":       strings.TrimSpace(cwd),
+			"isolation_mode": "write_fenced",
+			"permission_delegation": map[string]interface{}{
+				"presets": []string{"git-local", "python-dev", "go-dev", "web-deno-node"},
+			},
+		}
+		if policyPath, err = writeGate0TempJSON("howl-gate0-policy-", policy); err != nil {
+			cleanup()
+			return "", none, err
+		}
+	}
+
+	settings := BuildGate0Settings(ResolveGate0HookPath(repoRoot), "", policyPath)
+	if settingsPath, err = writeGate0TempJSON("howl-gate0-settings-", settings); err != nil {
+		cleanup()
+		return "", none, err
+	}
+	return settingsPath, cleanup, nil
 }
 
 // resolveFinalStatus maps the run outcome onto meta.status. A MaxTurns run
@@ -1279,6 +1440,17 @@ func Run(opts Options) (Result, error) {
 		_ = appendStderrEvent(eventsPath, w)
 	}
 
+	// Gate 0 (wp-h9q.1 / H2): every Pup launch carries the fail-closed
+	// PreToolUse hook through an isolated generated settings file (never the
+	// ambient ~/.claude/settings.json), and --setting-sources project keeps
+	// ambient settings sources from re-widening the tool surface. The temp
+	// files die with the run via cleanupGate0.
+	gate0SettingsPath, cleanupGate0, err := writeGate0IsolatedSettings(paths.RepoRoot, opts.Cwd, opts.ProjectID)
+	if err != nil {
+		return res, fmt.Errorf("failed to create Gate 0 settings: %w", err)
+	}
+	defer cleanupGate0()
+
 	claudeArgs := []string{
 		"-p",
 		"--permission-mode", opts.PermissionMode,
@@ -1301,6 +1473,9 @@ func Run(opts Options) (Result, error) {
 	if opts.PermissionMode != "plan" && len(opts.AllowedTools) > 0 {
 		claudeArgs = append(claudeArgs, "--allowedTools", strings.Join(opts.AllowedTools, ","))
 	}
+	// Gate 0 (H2): the hook travels with every launch; --setting-sources
+	// project stops ambient settings from re-widening the tool surface.
+	claudeArgs = append(claudeArgs, "--settings", gate0SettingsPath, "--setting-sources", "project")
 
 	tag := dec.ResolvedModel
 	fmt.Fprintf(os.Stderr, "%s\n", t.Cyan.Render(fmt.Sprintf("[howl] model=%s mode=%s cwd=%s", tag, opts.PermissionMode, opts.Cwd)))
@@ -1387,6 +1562,9 @@ func Run(opts Options) (Result, error) {
 		if meta.SessionID != nil && *meta.SessionID != "" {
 			wrapAttempted = true
 			wrapArgs := buildWrapUpArgs(*meta.SessionID, opts.Effort)
+			// Gate 0 (H2): the wrap-up call is a Pup launch too — it must carry
+			// the fail-closed hook and stay off ambient settings sources.
+			wrapArgs = append(wrapArgs, "--settings", gate0SettingsPath, "--setting-sources", "project")
 			wrapPrompt := fmt.Sprintf("You reached your turn limit (%d turns). Without calling any more tools, write a concise final report: (1) what you completed, (2) files modified, (3) test/check results so far, and (4) anything still unfinished.", opts.MaxTurns)
 			wrapExitCode = invokeWorkerCLI(paths, opts, dec.ResolvedModel, wrapPrompt, wrapArgs, metaPath, eventsPath, &meta, state)
 		}
@@ -1804,6 +1982,25 @@ func invokeWorkerCLI(paths config.Paths, opts Options, resolvedModel, promptBody
 		cmd.Env = buildNativeClaudeEnv(os.Environ())
 	} else if directAnthropic {
 		cmd.Env = buildDirectAnthropicEnv(os.Environ())
+	}
+	// Gate 0 (wp-h9q.1 / H2): the PreToolUse hook resolves the project fence
+	// from WOLFEDEN_PROJECT_ID, so always stamp an explicit opts.ProjectID
+	// into the child environment after filtering out any empty or stale
+	// inherited WOLFEDEN_PROJECT_ID= entry (case-insensitive, as Windows env
+	// keys are).
+	if pid := strings.TrimSpace(opts.ProjectID); pid != "" {
+		env := cmd.Env
+		if env == nil {
+			env = os.Environ()
+		}
+		filtered := make([]string, 0, len(env)+1)
+		for _, kv := range env {
+			if i := strings.Index(kv, "="); i > 0 && strings.EqualFold(kv[:i], "WOLFEDEN_PROJECT_ID") {
+				continue
+			}
+			filtered = append(filtered, kv)
+		}
+		cmd.Env = append(filtered, "WOLFEDEN_PROJECT_ID="+pid)
 	}
 	// The worker CLI is a console program: never let it flash a window when
 	// howl itself runs headless (no-op outside Windows).
