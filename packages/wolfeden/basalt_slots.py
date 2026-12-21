@@ -59,15 +59,19 @@ __all__ = [
     "DEFAULT_ANTIGRAVITY_SPILLOVER_MAX_PCT",
     "SLOTS_DIRNAME",
     "SLOT_WRITE_GRACE_S",
+    "SWAP_HOLD_FILENAME",
+    "SWAP_HOLD_MAX_AGE_S",
     "SPILLOVER_REASON_CAP_REACHED",
     "SPILLOVER_REASON_BUILDER_CAP_REACHED",
     "SPILLOVER_REASON_REVIEWER_CAP_REACHED",
+    "SPILLOVER_REASON_ENGINE_SWAP_DRAINING",
     "SPILLOVER_SKIP_REASON_QUOTA_EXHAUSTED",
     "SPILLOVER_SKIP_REASON_AGY_UNAVAILABLE",
     "SPILLOVER_SKIP_REASON_AUTH_EXPIRED",
     "BasaltSlotLease",
     "acquire_slot",
     "acquire_slot_detailed",
+    "clear_swap_hold",
     "default_antigravity_quota_path",
     "default_repo_root",
     "default_fleet_policy_path",
@@ -78,11 +82,14 @@ __all__ = [
     "is_basalt_model",
     "is_helium_model",
     "is_pid_alive",
+    "is_swap_hold_active",
     "normalize_slot_role",
     "read_antigravity_quota_snapshot",
     "read_local_basalt_cap_config",
+    "read_swap_hold",
     "resolve_antigravity_spillover_threshold",
     "select_quota_aware_spillover_chain",
+    "set_swap_hold",
     "spillover_meta_fields",
 ]
 
@@ -106,6 +113,10 @@ DEFAULT_OPENROUTER_SPILLOVER_CHAIN = ("qwen4", "deepseek", "glm")
 DEFAULT_ANTIGRAVITY_SPILLOVER_MAX_PCT = 95.0
 #: Sub-directory of ``runs/`` holding the slot lock files.
 SLOTS_DIRNAME = ".local-basalt-slots"
+#: Marker file inside ``SLOTS_DIRNAME`` holding new local Pup leases during engine swaps.
+SWAP_HOLD_FILENAME = ".engine-swap-hold.json"
+#: Maximum age (seconds) for a swap hold before it is treated as stale even if its owner PID is alive.
+SWAP_HOLD_MAX_AGE_S = 900.0
 #: A lock younger than this that is empty/unparseable is mid-write, not stale.
 SLOT_WRITE_GRACE_S = 2.0
 #: ``meta.json`` value of ``spillover_reason`` when the combined cap forced the spill.
@@ -114,6 +125,8 @@ SPILLOVER_REASON_CAP_REACHED = "local_basalt_cap_reached"
 SPILLOVER_REASON_BUILDER_CAP_REACHED = "local_basalt_builder_cap_reached"
 #: ``meta.json`` value of ``spillover_reason`` when the Reviewer cap forced fallback.
 SPILLOVER_REASON_REVIEWER_CAP_REACHED = "local_basalt_reviewer_cap_reached"
+#: ``meta.json`` value of ``spillover_reason`` when a Basalt <-> vLLM swap holds new leases.
+SPILLOVER_REASON_ENGINE_SWAP_DRAINING = "local_engine_swap_draining"
 #: Reasons Helium was skipped in quota-aware spillover selection.
 SPILLOVER_SKIP_REASON_QUOTA_EXHAUSTED = "antigravity_quota_exhausted"
 SPILLOVER_SKIP_REASON_AGY_UNAVAILABLE = "agy_cli_unavailable"
@@ -1192,6 +1205,145 @@ def _resolve_role_cap(
     return total_cap
 
 
+# --- engine swap drain/hold queue (wp-vvg.1) -----------------------------------
+
+
+def _swap_hold_path(runs_dir: Any) -> pathlib.Path:
+    return pathlib.Path(runs_dir) / SLOTS_DIRNAME / SWAP_HOLD_FILENAME
+
+
+def _parse_iso_utc_epoch(value: Any) -> float | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=datetime.timezone.utc)
+    return dt.timestamp()
+
+
+def read_swap_hold(
+    runs_dir: Any,
+    *,
+    pid_checker: Callable[[int], bool] | None = None,
+    reap_stale: bool = True,
+    max_age_s: float = SWAP_HOLD_MAX_AGE_S,
+    now_epoch: float | None = None,
+) -> dict[str, Any] | None:
+    """Return the active engine-swap hold payload, or ``None`` if no hold is live.
+
+    A hold whose owner ``pid`` is dead OR whose age exceeds ``max_age_s`` (default
+    15 minutes) is reaped automatically when ``reap_stale`` is true, so neither a
+    crashed server nor a wedged background thread can permanently block local slots.
+    """
+    checker = pid_checker or is_pid_alive
+    hold_path = _swap_hold_path(runs_dir)
+    payload = _read_lock_payload(hold_path)
+    if payload is None:
+        return None
+    if not bool(payload.get("active", True)):
+        return None
+    owner_pid = _payload_pid(payload)
+    if owner_pid > 0 and not checker(owner_pid):
+        if reap_stale:
+            _remove_file(hold_path)
+        return None
+    if max_age_s is not None and max_age_s > 0:
+        now_ts = time.time() if now_epoch is None else float(now_epoch)
+        started_ts = _parse_iso_utc_epoch(payload.get("started_at"))
+        if started_ts is None:
+            started_ts = _file_mtime(hold_path)
+        if started_ts is not None and (now_ts - started_ts) >= float(max_age_s):
+            if reap_stale:
+                _remove_file(hold_path)
+            return None
+    return {
+        "active": True,
+        "target_mode": str(payload.get("target_mode") or ""),
+        "state": str(payload.get("state") or ""),
+        "transition_id": str(payload.get("transition_id") or ""),
+        "pid": owner_pid,
+        "started_at": payload.get("started_at"),
+        "reason": str(payload.get("reason") or ""),
+    }
+
+
+def is_swap_hold_active(
+    runs_dir: Any,
+    *,
+    pid_checker: Callable[[int], bool] | None = None,
+    max_age_s: float = SWAP_HOLD_MAX_AGE_S,
+    now_epoch: float | None = None,
+) -> bool:
+    """True while an active Basalt <-> vLLM engine swap is holding new local leases."""
+    return (
+        read_swap_hold(
+            runs_dir,
+            pid_checker=pid_checker,
+            max_age_s=max_age_s,
+            now_epoch=now_epoch,
+        )
+        is not None
+    )
+
+
+def set_swap_hold(
+    runs_dir: Any,
+    *,
+    target_mode: str,
+    transition_id: str = "",
+    state: str = "",
+    pid: int | None = None,
+    reason: str = "",
+) -> dict[str, Any]:
+    """Atomically write the cross-process engine-swap hold marker in ``runs_dir``."""
+    slots_dir = pathlib.Path(runs_dir) / SLOTS_DIRNAME
+    slots_dir.mkdir(parents=True, exist_ok=True)
+    hold_path = slots_dir / SWAP_HOLD_FILENAME
+    owner_pid = os.getpid() if pid is None else int(pid)
+    payload: dict[str, Any] = {
+        "active": True,
+        "target_mode": str(target_mode or ""),
+        "state": str(state or ""),
+        "transition_id": str(transition_id or ""),
+        "pid": owner_pid,
+        "started_at": _utc_now_iso_ms(),
+        "reason": str(reason or ""),
+    }
+    tmp_path = hold_path.with_name(
+        f".{SWAP_HOLD_FILENAME}.tmp.{os.getpid()}.{threading.get_ident()}"
+    )
+    with _ACQUIRE_LOCK:
+        try:
+            with open(tmp_path, "w", encoding="utf-8", newline="\n") as fh:
+                json.dump(payload, fh, ensure_ascii=False)
+                fh.write("\n")
+            os.replace(tmp_path, hold_path)
+        except OSError:
+            _remove_file(tmp_path)
+            raise
+    return payload
+
+
+def clear_swap_hold(runs_dir: Any, *, transition_id: str = "") -> bool:
+    """Remove the engine-swap hold marker (optionally scoped to ``transition_id``)."""
+    hold_path = _swap_hold_path(runs_dir)
+    with _ACQUIRE_LOCK:
+        if transition_id:
+            payload = _read_lock_payload(hold_path)
+            if payload is None:
+                return not hold_path.exists()
+            existing_tid = str(payload.get("transition_id") or "")
+            if existing_tid and existing_tid != str(transition_id):
+                return False
+        return _remove_file(hold_path)
+
+
 def _try_acquire_once(
     slots_dir: pathlib.Path,
     runs_path: pathlib.Path,
@@ -1208,6 +1360,37 @@ def _try_acquire_once(
         try:
             active_total = 0
             active_role = 0
+            swap_hold = read_swap_hold(runs_path, pid_checker=checker, reap_stale=True)
+            if swap_hold is not None:
+                active = _scan_slot_locks(slots_dir, checker, reap_stale=True)
+                claimed = {entry["run_id"] for entry in active if entry.get("run_id")}
+                ext_total, ext_builders, ext_reviewers = _count_external_running_basalt_by_role(
+                    runs_path, run_id_text, claimed, checker
+                )
+                active_total = len(active) + ext_total
+                live_builders = sum(
+                    1 for e in active if e.get("role") == "builder" or e.get("pending_write")
+                )
+                live_reviewers = sum(
+                    1 for e in active if e.get("role") == "reviewer" or e.get("pending_write")
+                )
+                if role_bucket == "builder":
+                    active_role = live_builders + ext_builders
+                elif role_bucket == "reviewer":
+                    active_role = live_reviewers + ext_reviewers
+                else:
+                    active_role = active_total
+                return {
+                    "lease": None,
+                    "acquired": False,
+                    "role_bucket": role_bucket,
+                    "active_total": active_total,
+                    "active_role": active_role,
+                    "total_cap": total_cap,
+                    "role_cap": role_cap,
+                    "denied_reason": SPILLOVER_REASON_ENGINE_SWAP_DRAINING,
+                    "swap_hold": swap_hold,
+                }
             for attempt in range(_ACQUIRE_MAX_ATTEMPTS):
                 active = _scan_slot_locks(slots_dir, checker, reap_stale=True)
                 claimed = {entry["run_id"] for entry in active if entry.get("run_id")}
@@ -1443,10 +1626,13 @@ def inspect_active_slots(
     )
     live_builders = sum(1 for e in active if e.get("role") == "builder")
     live_reviewers = sum(1 for e in active if e.get("role") == "reviewer")
+    swap_hold = read_swap_hold(runs_path, pid_checker=checker, reap_stale=reap_stale)
     return {
         "active_slots": active,
         "external_active_count": ext_total,
         "total_active": len(active) + ext_total,
         "active_builders": live_builders + ext_builders,
         "active_reviewers": live_reviewers + ext_reviewers,
+        "swap_hold_active": swap_hold is not None,
+        "swap_hold": swap_hold,
     }

@@ -80,6 +80,7 @@ EXPECTED_POLICY = {
     "max_total_active_agents": 10,
     "builder_spillover_policy": "queue",
     "allow_openrouter_spillover": True,
+    "allow_den_lead_engine_switch": False,
     "spillover_model": "helium",
     "spillover_chain": ["helium", "qwen4", "deepseek", "glm"],
     "target_beta_cap": 3,

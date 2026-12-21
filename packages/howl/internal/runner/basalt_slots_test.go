@@ -365,3 +365,62 @@ func TestRunRoleAwareBuilderAndReviewerCaps(t *testing.T) {
 		}
 	})
 }
+
+func TestSwapHoldBlocksHowlSlotAcquisitionAndReapsStale(t *testing.T) {
+	runsDir := t.TempDir()
+	slotsDir := LocalBasaltSlotsDir(runsDir)
+	if err := os.MkdirAll(slotsDir, 0o755); err != nil {
+		t.Fatalf("mkdir slots: %v", err)
+	}
+	holdPath := filepath.Join(slotsDir, swapHoldFilename)
+	payload := fmt.Sprintf(
+		`{"active":true,"target_mode":"performance","state":"draining_to_performance","transition_id":"swap_go_test","pid":%d,"started_at":%q}`,
+		os.Getpid(),
+		time.Now().UTC().Format(time.RFC3339Nano),
+	)
+	if err := os.WriteFile(holdPath, []byte(payload+"\n"), 0o644); err != nil {
+		t.Fatalf("write hold: %v", err)
+	}
+
+	if HasFreeBasaltReviewerSlot(runsDir, "", 4, 2) {
+		t.Fatalf("HasFreeBasaltReviewerSlot = true while swap hold active, want false")
+	}
+
+	out, err := AcquireLocalBasaltSlotWithRole(BasaltSlotRequest{
+		RunsDir:  runsDir,
+		RunID:    "run-go-blocked",
+		Model:    "local-basalt",
+		Role:     "pup",
+		TotalCap: 4,
+	})
+	if err != nil {
+		t.Fatalf("AcquireLocalBasaltSlotWithRole error: %v", err)
+	}
+	if out.Acquired {
+		t.Fatalf("acquired = true under active swap hold, want false")
+	}
+	if out.DeniedReason != SpilloverReasonEngineSwapDraining {
+		t.Fatalf("denied_reason = %q, want %q", out.DeniedReason, SpilloverReasonEngineSwapDraining)
+	}
+
+	// Expired hold (>15m old) with live PID is automatically reaped so slots never wedge.
+	expired := fmt.Sprintf(
+		`{"active":true,"target_mode":"performance","state":"draining_to_performance","transition_id":"swap_old","pid":%d,"started_at":%q}`,
+		os.Getpid(),
+		time.Now().UTC().Add(-20*time.Minute).Format(time.RFC3339Nano),
+	)
+	if err := os.WriteFile(holdPath, []byte(expired+"\n"), 0o644); err != nil {
+		t.Fatalf("write expired hold: %v", err)
+	}
+	out2, err := AcquireLocalBasaltSlotWithRole(BasaltSlotRequest{
+		RunsDir:  runsDir,
+		RunID:    "run-go-after-expiry",
+		Model:    "local-basalt",
+		Role:     "pup",
+		TotalCap: 4,
+	})
+	if err != nil || !out2.Acquired {
+		t.Fatalf("acquire after expired hold = (%+v, %v), want acquired", out2, err)
+	}
+	out2.Lease.Release()
+}

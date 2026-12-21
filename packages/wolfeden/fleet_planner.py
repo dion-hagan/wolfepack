@@ -115,6 +115,7 @@ DEFAULT_FLEET_POLICY: dict[str, Any] = {
     "max_total_active_agents": DEFAULT_MAX_TOTAL_ACTIVE_AGENTS,
     "builder_spillover_policy": "queue",
     "allow_openrouter_spillover": True,
+    "allow_den_lead_engine_switch": False,
     "spillover_model": "helium",
     "spillover_chain": list(DEFAULT_SPILLOVER_CHAIN),
     "target_beta_cap": 3,
@@ -551,6 +552,10 @@ def validate_policy_patch(patch: Any) -> tuple[dict[str, Any], list[dict[str, An
         out["allow_openrouter_spillover"] = _validate_bool(
             patch["allow_openrouter_spillover"], "allow_openrouter_spillover"
         )
+    if "allow_den_lead_engine_switch" in patch:
+        out["allow_den_lead_engine_switch"] = _validate_bool(
+            patch["allow_den_lead_engine_switch"], "allow_den_lead_engine_switch"
+        )
     if "spillover_model" in patch:
         out["spillover_model"] = _validate_spillover_model(patch["spillover_model"], "spillover_model")
     if "spillover_chain" in patch:
@@ -604,6 +609,13 @@ def normalize_policy(raw: Any) -> dict[str, Any]:
         if "allow_openrouter_spillover" in raw:
             cfg["allow_openrouter_spillover"] = _validate_bool(
                 raw["allow_openrouter_spillover"], "allow_openrouter_spillover"
+            )
+    except ValueError:
+        pass
+    try:
+        if "allow_den_lead_engine_switch" in raw:
+            cfg["allow_den_lead_engine_switch"] = _validate_bool(
+                raw["allow_den_lead_engine_switch"], "allow_den_lead_engine_switch"
             )
     except ValueError:
         pass

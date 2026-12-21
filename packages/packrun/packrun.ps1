@@ -530,6 +530,38 @@ function Enter-BasaltClaimLock {
     }
 }
 
+function Test-BasaltSwapHoldActive {
+    param([string]$SlotsDir, [switch]$ReapStale)
+    $holdPath = Join-Path $SlotsDir ".engine-swap-hold.json"
+    if (-not (Test-Path -LiteralPath $holdPath -PathType Leaf)) { return $false }
+    $entry = $null
+    try {
+        $raw = Get-Content -LiteralPath $holdPath -Raw -Encoding UTF8
+        if ($raw -and $raw.Trim()) { $entry = $raw | ConvertFrom-Json }
+    } catch { return $false }
+    if (-not $entry) { return $false }
+    if ($entry.PSObject.Properties["active"] -and (-not [bool]$entry.active)) { return $false }
+    if ($entry.PSObject.Properties["pid"]) {
+        $ownerPid = 0
+        if ([int]::TryParse([string]$entry.pid, [ref]$ownerPid) -and $ownerPid -gt 0 -and (-not (Test-PidAlive -TargetPid $ownerPid))) {
+            if ($ReapStale) { Remove-Item -LiteralPath $holdPath -Force -ErrorAction SilentlyContinue }
+            return $false
+        }
+    }
+    $startedUtc = $null
+    if ($entry.PSObject.Properties["started_at"] -and $entry.started_at) {
+        try { $startedUtc = [DateTime]::Parse([string]$entry.started_at).ToUniversalTime() } catch { $startedUtc = $null }
+    }
+    if (-not $startedUtc) {
+        try { $startedUtc = (Get-Item -LiteralPath $holdPath).LastWriteTimeUtc } catch { $startedUtc = $null }
+    }
+    if ($startedUtc -and ([DateTime]::UtcNow - $startedUtc).TotalSeconds -ge 900.0) {
+        if ($ReapStale) { Remove-Item -LiteralPath $holdPath -Force -ErrorAction SilentlyContinue }
+        return $false
+    }
+    return $true
+}
+
 function Acquire-LocalBasaltSlot {
     param(
         [string]$RunsDir,
@@ -642,6 +674,11 @@ function Acquire-LocalBasaltSlot {
                 $lastActive = $totalActive
                 $lastRoleActive = $roleActive
 
+                if (Test-BasaltSwapHoldActive -SlotsDir $slotsDir -ReapStale) {
+                    $res = @{ Acquired = $false; LeasePath = $null; Slot = 0; ActiveAtLaunch = $totalActive; EffectiveCap = $Cap; DeniedReason = "local_engine_swap_draining" }
+                    break
+                }
+
                 if ($roleBucket -eq "builder" -and $roleActive -ge $roleCap) {
                     $res = @{ Acquired = $false; LeasePath = $null; Slot = 0; ActiveAtLaunch = $roleActive; EffectiveCap = $roleCap; DeniedReason = "local_basalt_builder_cap_reached" }
                     break
@@ -701,6 +738,7 @@ function Acquire-LocalBasaltSlot {
 function Test-FreeBasaltReviewerSlot {
     param([string]$RunsDir, [int]$TotalCap, [int]$ReviewerCap)
     $slotsDir = Join-Path $RunsDir ".local-basalt-slots"
+    if (Test-BasaltSwapHoldActive -SlotsDir $slotsDir) { return $false }
     $totalActive = 0
     $revActive = 0
     if (Test-Path -LiteralPath $slotsDir) {

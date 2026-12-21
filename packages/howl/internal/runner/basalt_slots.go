@@ -21,6 +21,10 @@ const (
 	SpilloverReasonCapReached         = "local_basalt_cap_reached"
 	SpilloverReasonBuilderCapReached  = "local_basalt_builder_cap_reached"
 	SpilloverReasonReviewerCapReached = "local_basalt_reviewer_cap_reached"
+	SpilloverReasonEngineSwapDraining = "local_engine_swap_draining"
+
+	swapHoldFilename = ".engine-swap-hold.json"
+	swapHoldMaxAge   = 15 * time.Minute
 
 	SpilloverSkipReasonQuotaExhausted = "antigravity_quota_exhausted"
 	SpilloverSkipReasonAgyUnavailable = "agy_cli_unavailable"
@@ -260,9 +264,66 @@ func InspectLocalBasaltSlots(runsDir, belongTo string) BasaltSlotSnapshot {
 	}
 }
 
+type swapHoldPayload struct {
+	Active       bool   `json:"active"`
+	TargetMode   string `json:"target_mode,omitempty"`
+	State        string `json:"state,omitempty"`
+	TransitionID string `json:"transition_id,omitempty"`
+	PID          int    `json:"pid,omitempty"`
+	StartedAt    string `json:"started_at,omitempty"`
+	Reason       string `json:"reason,omitempty"`
+}
+
+// isSwapHoldActive reports whether WolfeDen's Basalt <-> vLLM swap orchestrator
+// currently holds new local Pup leases in slotsDir. Reaps stale holds owned by
+// a dead PID or older than swapHoldMaxAge when reapStale is true.
+func isSwapHoldActive(slotsDir string, reapStale bool) bool {
+	holdPath := filepath.Join(slotsDir, swapHoldFilename)
+	data, err := os.ReadFile(holdPath)
+	if err != nil {
+		return false
+	}
+	var payload swapHoldPayload
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return false
+	}
+	if !payload.Active {
+		return false
+	}
+	if payload.PID > 0 && !isPIDAlive(payload.PID) {
+		if reapStale {
+			_ = os.Remove(holdPath)
+		}
+		return false
+	}
+	var started time.Time
+	if payload.StartedAt != "" {
+		if parsed, perr := time.Parse(time.RFC3339Nano, payload.StartedAt); perr == nil {
+			started = parsed
+		} else if parsed, perr := time.Parse(time.RFC3339, payload.StartedAt); perr == nil {
+			started = parsed
+		}
+	}
+	if started.IsZero() {
+		if fi, serr := os.Stat(holdPath); serr == nil {
+			started = fi.ModTime().UTC()
+		}
+	}
+	if !started.IsZero() && time.Since(started) >= swapHoldMaxAge {
+		if reapStale {
+			_ = os.Remove(holdPath)
+		}
+		return false
+	}
+	return true
+}
+
 // HasFreeBasaltReviewerSlot reports whether a local-basalt reviewer slot is
 // currently available under totalCap and reviewerCap (without claiming one).
 func HasFreeBasaltReviewerSlot(runsDir, belongTo string, totalCap, reviewerCap int) bool {
+	if isSwapHoldActive(LocalBasaltSlotsDir(runsDir), false) {
+		return false
+	}
 	if totalCap <= 0 {
 		totalCap = config.DefaultLocalBasaltMaxConcurrent
 	}
@@ -437,6 +498,11 @@ func tryAcquireSlotOnce(slotsDir string, req BasaltSlotRequest, roleBucket strin
 		roleActive := scan.roleActive(roleBucket)
 		outcome.ActiveTotal = totalActive
 		outcome.ActiveRole = roleActive
+
+		if isSwapHoldActive(slotsDir, true) {
+			outcome.DeniedReason = SpilloverReasonEngineSwapDraining
+			return outcome, nil
+		}
 
 		if roleBucket == "builder" && roleActive >= roleCap {
 			outcome.DeniedReason = SpilloverReasonBuilderCapReached

@@ -76,6 +76,7 @@ import beads_store as _beads_store  # noqa: E402
 import janitor as _janitor  # noqa: E402
 import fleet_planner as _fleet_planner  # noqa: E402
 import basalt_slots as _basalt_slots  # noqa: E402
+import engine_swap as _engine_swap  # noqa: E402
 import routes_static as _routes_static  # noqa: E402
 import restart_drain as _restart_drain  # noqa: E402
 import lan_hub as _lan_hub  # noqa: E402
@@ -3774,6 +3775,9 @@ def _get_janitor_service():
 _FLEET_PLANNER_LOCK = threading.RLock()
 _FLEET_PLANNER_SERVICE = None
 
+_ENGINE_SWAP_LOCK = threading.RLock()
+_ENGINE_SWAP_ORCHESTRATOR = None
+
 # Basalt liveness fast probe: one 0.25s GET of the models URL behind a 10s cache.
 # The providers payload cache is only consulted while it is warm, so a cold fleet
 # poll never triggers the heavy local provider detection chain.
@@ -4031,6 +4035,62 @@ def _get_fleet_planner():
                 },
             )
         return _FLEET_PLANNER_SERVICE
+
+
+def _on_engine_mode_changed(_new_mode=None):
+    """Invalidate provider/Basalt/fleet caches after a local GPU engine transition."""
+    _invalidate_basalt_online_cache()
+    _invalidate_fleet_caches()
+    try:
+        with _PROVIDERS_CACHE_LOCK:
+            _PROVIDERS_CACHE["ts"] = 0.0
+            _PROVIDERS_CACHE["data"] = None
+    except Exception:
+        pass
+
+
+def _on_engine_state_changed(new_state, snapshot):
+    """Broadcast live Basalt <-> vLLM swap transitions over the sidebar SSE hub."""
+    try:
+        snap = snapshot or {}
+        _SIDEBAR_SSE_HUB.publish("fleet_engine_mode_changed", {
+            "state": new_state,
+            "mode": snap.get("mode"),
+            "target_mode": snap.get("target_mode"),
+            "transition_id": snap.get("transition_id"),
+            "rolled_back": bool(snap.get("rolled_back", False)),
+            "rollback_succeeded": snap.get("rollback_succeeded"),
+            "last_error_code": snap.get("last_error_code"),
+            "last_error": snap.get("last_error"),
+        })
+    except Exception:
+        pass
+
+
+def _get_engine_swap_orchestrator():
+    """Lazily build the shared EngineSwapOrchestrator, recreating if paths change."""
+    global _ENGINE_SWAP_ORCHESTRATOR
+    with _ENGINE_SWAP_LOCK:
+        state_target = _engine_swap.default_engine_mode_state_path()
+        audit_target = _fleet_planner.default_fleet_audit_path()
+        runs_target = pathlib.Path(RUNS_DIR)
+        if (
+            _ENGINE_SWAP_ORCHESTRATOR is None
+            or getattr(_ENGINE_SWAP_ORCHESTRATOR, "_state_path_override", None) != state_target
+            or getattr(_ENGINE_SWAP_ORCHESTRATOR, "_audit_path_override", None) != audit_target
+            or getattr(_ENGINE_SWAP_ORCHESTRATOR, "_runs_dir", None) != runs_target
+        ):
+            _ENGINE_SWAP_ORCHESTRATOR = _engine_swap.EngineSwapOrchestrator(
+                repo_root=ROOT,
+                runs_dir=runs_target,
+                state_path=state_target,
+                audit_path=audit_target,
+                adapters={
+                    "on_mode_changed": _on_engine_mode_changed,
+                    "on_state_change": _on_engine_state_changed,
+                },
+            )
+        return _ENGINE_SWAP_ORCHESTRATOR
 
 
 def _run_scheduled_janitor(sched):
@@ -23210,6 +23270,21 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     return
             self._json(200, _get_fleet_planner().get_audit(limit=limit, demo_mode=DEMO_MODE))
             return
+        if path == "/api/fleet/engine-mode" and len(parts) == 3:
+            # Read-only engine mode & swap state snapshot: works in demo mode, zero disk writes.
+            probe_raw = query.get("probe", ["1"])[0].strip().lower()
+            probe_live = probe_raw not in ("0", "false", "no", "off")
+            pol = _get_fleet_planner().get_policy(demo_mode=DEMO_MODE).get("policy") or {}
+            allow_den = bool(pol.get("allow_den_lead_engine_switch", False))
+            self._json(
+                200,
+                _get_engine_swap_orchestrator().get_status(
+                    probe_live=probe_live,
+                    allow_den_lead_engine_switch=allow_den,
+                    demo_mode=DEMO_MODE,
+                ),
+            )
+            return
         if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "checkpoints":
             try:
                 source, key = _decode_session_id(parts[2])
@@ -25153,6 +25228,184 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 except Exception:
                     pass
             self._json(200, result)
+            return
+        if path == "/api/fleet/engine-mode" and len(parts) == 3:
+            # Graceful Basalt <-> vLLM swap orchestrator (wp-vvg.1).
+            # Governance: Human/CEO allowed by default (Tier-3); opt-in CEO policy
+            # ``allow_den_lead_engine_switch`` (default false) enables direct Tier-2
+            # Den Lead switching. All other agents are rejected with 403.
+            caller = self._require_valid_caller()
+            if caller is None:
+                return
+            scope, is_agent = self._fleet_caller_scope(caller)
+            is_human = (not is_agent) and caller.get("kind") == "human"
+            is_den_lead = is_agent and (
+                scope == "den"
+                or str(caller.get("tier") or "").strip().lower() == "den_lead"
+            )
+            pol = _get_fleet_planner().get_policy(demo_mode=DEMO_MODE).get("policy") or {}
+            allow_den_lead = bool(pol.get("allow_den_lead_engine_switch", False))
+
+            if not (is_human or is_den_lead):
+                self._drain_unread_body()
+                self._json(403, {
+                    "error": "Switching local GPU engine mode requires Human/CEO approval",
+                    "code": "human_approval_required",
+                    "tier": 3,
+                    "actor_scope": scope,
+                    "allow_den_lead_engine_switch": allow_den_lead,
+                })
+                return
+
+            try:
+                body_e = self._read_json_body(max_bytes=50_000)
+            except (ValueError, UnicodeDecodeError):
+                self._json(400, {"error": "invalid JSON body"})
+                return
+            if not isinstance(body_e, dict):
+                self._json(400, {"error": "JSON object body required"})
+                return
+
+            dry_run_raw = body_e.get("dry_run", False)
+            if not isinstance(dry_run_raw, bool):
+                self._json(400, {"error": "dry_run must be a boolean"})
+                return
+            dry_run = bool(dry_run_raw)
+
+            # Same-origin CSRF guard on live mutations (M4): reject browser requests
+            # carrying a non-loopback Origin/Referer that does not match Host.
+            if not dry_run:
+                req_host = (str(self.headers.get("Host") or "").strip().lower()).split(":")[0]
+                allowed_hosts = {"127.0.0.1", "localhost", "::1", "[::1]"}
+                if req_host:
+                    allowed_hosts.add(req_host)
+                for hdr_name in ("Origin", "Referer"):
+                    hdr_val = str(self.headers.get(hdr_name) or "").strip()
+                    if not hdr_val:
+                        continue
+                    parsed_hdr = urllib.parse.urlparse(hdr_val)
+                    hdr_host = (parsed_hdr.hostname or "").strip().lower()
+                    if hdr_host not in allowed_hosts:
+                        self._json(403, {
+                            "error": f"Cross-origin engine mode mutation blocked ({hdr_name})",
+                            "code": "cross_origin_forbidden",
+                        })
+                        return
+
+            action = str(body_e.get("action") or "").strip().lower()
+            if action == "release_hold":
+                if not is_human:
+                    self._json(403, {
+                        "error": "Releasing a stuck engine swap hold requires Human/CEO approval",
+                        "code": "human_approval_required",
+                        "tier": 3,
+                        "actor_scope": scope,
+                    })
+                    return
+                reason = str(body_e.get("reason") or "").strip()[:300]
+                try:
+                    rel_res = _get_engine_swap_orchestrator().release_stuck_hold(
+                        actor="human",
+                        actor_scope="human",
+                        reason=reason,
+                        demo_mode=DEMO_MODE,
+                    )
+                except _engine_swap.EngineSwapError as exc:
+                    self._json(exc.status_code, {
+                        "ok": False,
+                        "error": exc.message,
+                        "code": exc.code,
+                        **exc.details,
+                    })
+                    return
+                self._json(200, rel_res)
+                return
+
+            wait_raw = body_e.get("wait", False)
+            if not isinstance(wait_raw, bool):
+                self._json(400, {"error": "wait must be a boolean"})
+                return
+            wait_flag = bool(wait_raw)
+
+            # M5: Require explicit Human-only ``restart_active_engine: true`` to bounce
+            # an already-active engine; plain ``force`` is not accepted over HTTP.
+            if "force" in body_e and "restart_active_engine" not in body_e:
+                self._json(400, {
+                    "error": "Use explicit restart_active_engine=true (Human/CEO only) to restart an already-active engine",
+                    "code": "restart_acknowledgement_required",
+                })
+                return
+            restart_raw = body_e.get("restart_active_engine", False)
+            if not isinstance(restart_raw, bool):
+                self._json(400, {"error": "restart_active_engine must be a boolean"})
+                return
+            force_flag = bool(restart_raw)
+            if force_flag and not is_human and not dry_run:
+                self._json(403, {
+                    "error": "Restarting the already-active GPU engine requires Human/CEO approval",
+                    "code": "human_approval_required",
+                    "tier": 3,
+                    "actor_scope": scope,
+                })
+                return
+
+            authorized_live = is_human or (is_den_lead and allow_den_lead)
+            if not dry_run and not authorized_live:
+                self._json(403, {
+                    "error": (
+                        "Den Lead autonomous engine switching is disabled in fleet policy "
+                        "(allow_den_lead_engine_switch=false); Human/CEO approval is required"
+                    ),
+                    "code": "human_approval_required",
+                    "tier": 3,
+                    "actor_scope": scope,
+                    "allow_den_lead_engine_switch": False,
+                })
+                return
+
+            target_mode = body_e.get("mode") if "mode" in body_e else body_e.get("target_mode")
+            reason = str(body_e.get("reason") or "").strip()[:300]
+            actor_name = "human" if is_human else "den_lead"
+            actor_scope = "human" if is_human else "den"
+            gov_tier = 3 if is_human else (2 if allow_den_lead else 3)
+
+            try:
+                res = _get_engine_swap_orchestrator().request_swap(
+                    target_mode,
+                    dry_run=dry_run,
+                    wait=wait_flag,
+                    actor=actor_name,
+                    actor_scope=actor_scope,
+                    governance_tier=gov_tier,
+                    reason=reason,
+                    force=force_flag,
+                    drain_timeout_s=body_e.get("drain_timeout_s"),
+                    vram_timeout_s=body_e.get("vram_timeout_s"),
+                    ready_timeout_s=body_e.get("ready_timeout_s"),
+                    min_free_vram_gib=body_e.get("min_free_vram_gib"),
+                    poll_interval_s=body_e.get("poll_interval_s"),
+                    demo_mode=DEMO_MODE,
+                )
+            except _engine_swap.EngineSwapError as exc:
+                self._json(exc.status_code, {
+                    "ok": False,
+                    "error": exc.message,
+                    "code": exc.code,
+                    **exc.details,
+                })
+                return
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            except (RuntimeError, OSError) as exc:
+                self._json(500, {"error": str(exc)})
+                return
+
+            if dry_run:
+                res["authorized_for_live_swap"] = authorized_live
+                res["allow_den_lead_engine_switch"] = allow_den_lead
+            status_code = 202 if res.get("accepted") else 200
+            self._json(status_code, res)
             return
         if len(parts) == 6 and parts[:2] == ["api", "sessions"] and parts[3] == "checkpoints" and parts[5] == "restore":
             if DEMO_MODE:
@@ -31117,11 +31370,23 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
         basalt_lease = None
         if _basalt_slots.is_basalt_model(eff_model) or _basalt_slots.is_basalt_model(resolved_route):
             cap_cfg = _basalt_slots.read_local_basalt_cap_config(repo_root=ROOT)
-            basalt_lease, active_at_launch, acquired = _basalt_slots.acquire_slot(
+            slot_outcome = _basalt_slots.acquire_slot_detailed(
                 RUNS_DIR, run_id, eff_model, cap=cap_cfg["max_concurrent"]
             )
+            basalt_lease = slot_outcome["lease"]
+            active_at_launch = slot_outcome["active_total"]
+            acquired = bool(slot_outcome["acquired"])
+            denied_reason = str(slot_outcome.get("denied_reason") or _basalt_slots.SPILLOVER_REASON_CAP_REACHED)
             if not acquired:
                 if not cap_cfg.get("allow_openrouter_spillover", True):
+                    if denied_reason == _basalt_slots.SPILLOVER_REASON_ENGINE_SWAP_DRAINING:
+                        return 409, {
+                            "error": "local GPU engine swap is draining/swapping; new local-basalt leases are temporarily held.",
+                            "code": _basalt_slots.SPILLOVER_REASON_ENGINE_SWAP_DRAINING,
+                            "swap_hold": slot_outcome.get("swap_hold"),
+                            "local_basalt_active_at_launch": active_at_launch,
+                            "local_basalt_cap": cap_cfg["max_concurrent"],
+                        }
                     return 409, {
                         "error": "local-basalt concurrent cap reached (%d/%d active) and OpenRouter spillover is disabled in fleet policy." % (active_at_launch, cap_cfg["max_concurrent"]),
                         "code": "local_basalt_cap_reached",
@@ -31136,7 +31401,7 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
                         "error": spill_route.get("reason") or "local-basalt cap reached and OpenRouter spillover is unavailable.",
                         "code": "local_basalt_spillover_unavailable",
                         "spillover_from": spillover_from,
-                        "spillover_reason": "local_basalt_cap_reached",
+                        "spillover_reason": denied_reason,
                         "local_basalt_active_at_launch": active_at_launch,
                         "local_basalt_cap": cap_cfg["max_concurrent"],
                         "preflight": spill_route,
@@ -31144,8 +31409,12 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
                 route = spill_route
                 eff_model = spill_route.get("effective_model") or spill_target
                 resolved_route = spill_route.get("resolved_route") or _HARNESS_MODEL_MAP.get(eff_model, eff_model)
-                spill_notice = "[local-basalt-cap] %d/%d local-basalt slots in use; spilled over %s -> %s." % (
-                    active_at_launch, cap_cfg["max_concurrent"], spillover_from, eff_model)
+                if denied_reason == _basalt_slots.SPILLOVER_REASON_ENGINE_SWAP_DRAINING:
+                    spill_notice = "[local-engine-swap] local GPU engine swap draining; spilled over %s -> %s." % (
+                        spillover_from, eff_model)
+                else:
+                    spill_notice = "[local-basalt-cap] %d/%d local-basalt slots in use; spilled over %s -> %s." % (
+                        active_at_launch, cap_cfg["max_concurrent"], spillover_from, eff_model)
                 spill_warning = str(spill_route.get("warning") or "").strip()
                 if spill_warning:
                     spill_notice = spill_notice + " " + spill_warning
@@ -31161,6 +31430,7 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
                     spillover_to=eff_model,
                     active_at_launch=active_at_launch,
                     cap=cap_cfg["max_concurrent"],
+                    reason=denied_reason,
                     chain_attempted=_basalt_slots.effective_spillover_chain(cap_cfg),
                 ))
         RUNS_DIR.mkdir(parents=True, exist_ok=True)
