@@ -1,10 +1,14 @@
 package config
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // writeFile is a tiny hermetic helper: t.Fatal on any failure.
@@ -588,6 +592,346 @@ func TestReadLocalBasaltRoleCapsAndQueueDefaults(t *testing.T) {
 		cfgEnv := ReadLocalBasaltCapConfig(paths)
 		if cfgEnv.MaxBuilders != 1 || cfgEnv.MaxReviewers != 3 || cfgEnv.WaitSeconds != 12 {
 			t.Errorf("env override cfg = %+v, want 1B/3R wait=12", cfgEnv)
+		}
+	})
+}
+
+// --- Dynamic Basalt /v1/models discovery ------------------------------------
+
+func TestBasaltBaseURLEnvPrecedence(t *testing.T) {
+	t.Setenv("WOLFEPACK_BASALT_URL", "")
+	t.Setenv("BASALT_BASE_URL", "")
+	t.Setenv("BASALT_URL", "")
+
+	if got := BasaltBaseURL(); got != DefaultBasaltURL {
+		t.Errorf("default BasaltBaseURL() = %q, want %q", got, DefaultBasaltURL)
+	}
+	if got := BasaltModelsURL(); got != DefaultBasaltURL+"/v1/models" {
+		t.Errorf("default BasaltModelsURL() = %q, want %q", got, DefaultBasaltURL+"/v1/models")
+	}
+
+	t.Setenv("BASALT_URL", "  http://127.0.0.1:9003/V1/  ")
+	if got := BasaltBaseURL(); got != "http://127.0.0.1:9003" {
+		t.Errorf("BASALT_URL BasaltBaseURL() = %q, want http://127.0.0.1:9003", got)
+	}
+
+	t.Setenv("BASALT_BASE_URL", "http://127.0.0.1:9002/v1///")
+	if got := BasaltBaseURL(); got != "http://127.0.0.1:9002" {
+		t.Errorf("BASALT_BASE_URL BasaltBaseURL() = %q, want http://127.0.0.1:9002", got)
+	}
+
+	t.Setenv("WOLFEPACK_BASALT_URL", "http://127.0.0.1:9001//v1/")
+	if got := BasaltBaseURL(); got != "http://127.0.0.1:9001" {
+		t.Errorf("WOLFEPACK_BASALT_URL BasaltBaseURL() = %q, want http://127.0.0.1:9001", got)
+	}
+	if got := BasaltModelsURL(); got != "http://127.0.0.1:9001/v1/models" {
+		t.Errorf("WOLFEPACK_BASALT_URL BasaltModelsURL() = %q, want http://127.0.0.1:9001/v1/models", got)
+	}
+
+	// Whitespace-only or root-only values fall through to the next env var.
+	t.Setenv("WOLFEPACK_BASALT_URL", "   ")
+	if got := BasaltBaseURL(); got != "http://127.0.0.1:9002" {
+		t.Errorf("blank WOLFEPACK_BASALT_URL fell through to %q, want http://127.0.0.1:9002", got)
+	}
+}
+
+func TestDiscoverBasaltModelsLive(t *testing.T) {
+	t.Run("OpenAI data list with duplicates and whitespace", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/v1/models" {
+				t.Errorf("unexpected path: %q", r.URL.Path)
+			}
+			if got := r.Header.Get("Accept"); got != "application/json" {
+				t.Errorf("Accept header = %q, want application/json", got)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[{"id":"qwen4-35b-a3b"},{"id":"  "},{"id":" mistral-5-nano "},{"id":"qwen4-35b-a3b"},{"id":"Mistral-5-Nano"}]}`))
+		}))
+		defer srv.Close()
+
+		res := DiscoverBasaltModels(srv.URL+"/v1/", 0)
+		want := []string{"qwen4-35b-a3b", "mistral-5-nano", "Mistral-5-Nano"}
+		if !res.Online || res.Fallback || res.Err != "" {
+			t.Fatalf("unexpected status: %+v", res)
+		}
+		if res.BaseURL != srv.URL || res.ModelsURL != srv.URL+"/v1/models" {
+			t.Errorf("URLs = (%q, %q), want (%q, %q)", res.BaseURL, res.ModelsURL, srv.URL, srv.URL+"/v1/models")
+		}
+		if !reflect.DeepEqual(res.Models, want) {
+			t.Errorf("Models = %v, want %v", res.Models, want)
+		}
+	})
+
+	t.Run("alternate models string list", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"models":["qwen4-35b-a3b"," mistral-5-nano ","","mistral-5-nano"]}`))
+		}))
+		defer srv.Close()
+
+		res := DiscoverBasaltModels(srv.URL, 0)
+		want := []string{"qwen4-35b-a3b", "mistral-5-nano"}
+		if !res.Online || res.Fallback || !reflect.DeepEqual(res.Models, want) {
+			t.Errorf("res = %+v, want Online=true Fallback=false Models=%v", res, want)
+		}
+	})
+
+	t.Run("alternate models object list", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"models":[{"id":"alpha"},{"id":"beta"},{"id":"alpha"}]}`))
+		}))
+		defer srv.Close()
+
+		res := DiscoverBasaltModels(srv.URL, 0)
+		want := []string{"alpha", "beta"}
+		if !res.Online || res.Fallback || !reflect.DeepEqual(res.Models, want) {
+			t.Errorf("res = %+v, want Online=true Fallback=false Models=%v", res, want)
+		}
+	})
+
+	t.Run("empty valid JSON list stays online with nil models", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[]}`))
+		}))
+		defer srv.Close()
+
+		res := DiscoverBasaltModels(srv.URL, 0)
+		if !res.Online || res.Fallback || res.Models != nil {
+			t.Errorf("res = %+v, want Online=true Fallback=false Models=nil", res)
+		}
+	})
+}
+
+func TestDiscoverBasaltModelsCached(t *testing.T) {
+	t.Cleanup(InvalidateBasaltModelsCache)
+	InvalidateBasaltModelsCache()
+
+	var hits1 atomic.Int32
+	srv1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits1.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"id":"qwen4-35b-a3b"},{"id":"mistral-5-nano"}]}`))
+	}))
+	defer srv1.Close()
+
+	var hits2 atomic.Int32
+	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits2.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"id":"other-model"}]}`))
+	}))
+	defer srv2.Close()
+
+	t.Setenv("WOLFEPACK_BASALT_URL", srv1.URL)
+	t.Setenv("BASALT_BASE_URL", "")
+	t.Setenv("BASALT_URL", "")
+
+	res1 := DiscoverBasaltModelsCached(false, 0)
+	if res1.FromCache || !res1.Online || hits1.Load() != 1 {
+		t.Fatalf("first fetch = %+v, hits1=%d; want FromCache=false Online=true hits=1", res1, hits1.Load())
+	}
+	// Mutating caller copy must not corrupt cached result.
+	res1.Models[0] = "mutated"
+
+	res2 := DiscoverBasaltModelsCached(false, 0)
+	if !res2.FromCache || !res2.Online || hits1.Load() != 1 {
+		t.Errorf("cached fetch = %+v, hits1=%d; want FromCache=true Online=true hits=1", res2, hits1.Load())
+	}
+	if !reflect.DeepEqual(res2.Models, []string{"qwen4-35b-a3b", "mistral-5-nano"}) {
+		t.Errorf("cached models mutated: %v", res2.Models)
+	}
+
+	res3 := DiscoverBasaltModelsCached(true, 0)
+	if res3.FromCache || hits1.Load() != 2 {
+		t.Errorf("force refresh = %+v, hits1=%d; want FromCache=false hits=2", res3, hits1.Load())
+	}
+
+	InvalidateBasaltModelsCache()
+	res4 := DiscoverBasaltModelsCached(false, 0)
+	if res4.FromCache || hits1.Load() != 3 {
+		t.Errorf("post-invalidate fetch = %+v, hits1=%d; want FromCache=false hits=3", res4, hits1.Load())
+	}
+
+	t.Setenv("WOLFEPACK_BASALT_URL", srv2.URL)
+	res5 := DiscoverBasaltModelsCached(false, 0)
+	if res5.FromCache || hits1.Load() != 3 || hits2.Load() != 1 {
+		t.Errorf("URL-change fetch = %+v, hits1=%d hits2=%d; want FromCache=false hits1=3 hits2=1", res5, hits1.Load(), hits2.Load())
+	}
+	if !reflect.DeepEqual(res5.Models, []string{"other-model"}) {
+		t.Errorf("res5.Models = %v, want [other-model]", res5.Models)
+	}
+}
+
+func TestDiscoverBasaltModelsOfflineAndTimeoutFallback(t *testing.T) {
+	wantFallback := []string{"qwen4-35b-a3b"}
+
+	t.Run("connection refused", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+		closedURL := srv.URL
+		srv.Close()
+
+		res := DiscoverBasaltModels(closedURL, 0)
+		if res.Online || !res.Fallback || res.Err == "" {
+			t.Errorf("res = %+v, want Online=false Fallback=true non-empty Err", res)
+		}
+		if !reflect.DeepEqual(res.Models, wantFallback) {
+			t.Errorf("Models = %v, want %v", res.Models, wantFallback)
+		}
+		res.Models[0] = "tampered"
+		if DefaultBasaltStaticModels[0] != "qwen4-35b-a3b" {
+			t.Errorf("DefaultBasaltStaticModels was mutated: %v", DefaultBasaltStaticModels)
+		}
+	})
+
+	t.Run("HTTP 500", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "boom", http.StatusInternalServerError)
+		}))
+		defer srv.Close()
+
+		res := DiscoverBasaltModels(srv.URL, 0)
+		if res.Online || !res.Fallback || res.Err == "" || !reflect.DeepEqual(res.Models, wantFallback) {
+			t.Errorf("res = %+v, want fallback %v", res, wantFallback)
+		}
+	})
+
+	t.Run("malformed JSON", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{not-json`))
+		}))
+		defer srv.Close()
+
+		res := DiscoverBasaltModels(srv.URL, 0)
+		if res.Online || !res.Fallback || res.Err == "" || !reflect.DeepEqual(res.Models, wantFallback) {
+			t.Errorf("res = %+v, want fallback %v", res, wantFallback)
+		}
+	})
+
+	t.Run("timeout", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-time.After(800 * time.Millisecond):
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"data":[{"id":"too-late"}]}`))
+			case <-r.Context().Done():
+			}
+		}))
+		defer srv.Close()
+
+		start := time.Now()
+		res := DiscoverBasaltModels(srv.URL, 120*time.Millisecond)
+		elapsed := time.Since(start)
+		if elapsed >= 500*time.Millisecond {
+			t.Errorf("timeout took %v, want < 500ms", elapsed)
+		}
+		if res.Online || !res.Fallback || res.Err == "" || !reflect.DeepEqual(res.Models, wantFallback) {
+			t.Errorf("res = %+v, want fallback %v", res, wantFallback)
+		}
+	})
+}
+
+func TestDiscoverBasaltRouteKeysAndResolveModel(t *testing.T) {
+	t.Run("online with qwen4 and mistral", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[{"id":"qwen4-35b-a3b"},{"id":"mistral-5-nano"}]}`))
+		}))
+		defer srv.Close()
+
+		routes, online := DiscoverBasaltRouteKeys(srv.URL, 0)
+		if !online {
+			t.Fatal("DiscoverBasaltRouteKeys online = false, want true")
+		}
+		if routes["local-basalt"] != "basalt/qwen4-35b-a3b" {
+			t.Errorf("routes[local-basalt] = %q, want basalt/qwen4-35b-a3b", routes["local-basalt"])
+		}
+		if routes["mistral-5-nano"] != "basalt/mistral-5-nano" {
+			t.Errorf("routes[mistral-5-nano] = %q, want basalt/mistral-5-nano", routes["mistral-5-nano"])
+		}
+		if routes["basalt/mistral-5-nano"] != "basalt/mistral-5-nano" {
+			t.Errorf("routes[basalt/mistral-5-nano] = %q, want basalt/mistral-5-nano", routes["basalt/mistral-5-nano"])
+		}
+		if _, leaked := BuiltinRouteKeys["mistral-5-nano"]; leaked {
+			t.Error("BuiltinRouteKeys must not be mutated by DiscoverBasaltRouteKeys")
+		}
+
+		cases := []struct {
+			input      string
+			wantModel  string
+			wantOnline bool
+			wantOK     bool
+		}{
+			{"basalt/mistral-5-nano", "basalt/mistral-5-nano", true, true},
+			{"Basalt/MISTRAL-5-NANO", "basalt/mistral-5-nano", true, true},
+			{"mistral-5-nano", "basalt/mistral-5-nano", true, true},
+			{"local-basalt", "basalt/qwen4-35b-a3b", true, true},
+			{"  basalt/qwen4-35b-a3b  ", "basalt/qwen4-35b-a3b", true, true},
+			{"basalt/not-served", "", true, false},
+			{"qwen4", "", true, false},
+			{"helium", "", true, false},
+			{"", "", true, false},
+		}
+		for _, tc := range cases {
+			got, on, ok := ResolveBasaltModel(tc.input, srv.URL, 0)
+			if got != tc.wantModel || on != tc.wantOnline || ok != tc.wantOK {
+				t.Errorf("ResolveBasaltModel(%q) = (%q, %v, %v), want (%q, %v, %v)",
+					tc.input, got, on, ok, tc.wantModel, tc.wantOnline, tc.wantOK)
+			}
+		}
+	})
+
+	t.Run("online without default qwen4 uses first model for local-basalt", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[{"id":"custom-model"}]}`))
+		}))
+		defer srv.Close()
+
+		routes, online := DiscoverBasaltRouteKeys(srv.URL, 0)
+		if !online || routes["local-basalt"] != "basalt/custom-model" {
+			t.Errorf("routes = %v (online=%v), want local-basalt -> basalt/custom-model", routes, online)
+		}
+		got, on, ok := ResolveBasaltModel("local-basalt", srv.URL, 0)
+		if got != "basalt/custom-model" || !on || !ok {
+			t.Errorf("ResolveBasaltModel(local-basalt) = (%q, %v, %v), want (basalt/custom-model, true, true)", got, on, ok)
+		}
+	})
+
+	t.Run("offline fallback", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+		closedURL := srv.URL
+		srv.Close()
+
+		routes, online := DiscoverBasaltRouteKeys(closedURL, 0)
+		if online {
+			t.Error("offline DiscoverBasaltRouteKeys online = true, want false")
+		}
+		if routes["local-basalt"] != "basalt/qwen4-35b-a3b" || routes["qwen4-35b-a3b"] != "basalt/qwen4-35b-a3b" {
+			t.Errorf("offline routes = %v", routes)
+		}
+
+		cases := []struct {
+			input     string
+			wantModel string
+			wantOK    bool
+		}{
+			{"local-basalt", "basalt/qwen4-35b-a3b", true},
+			{"basalt/qwen4-35b-a3b", "basalt/qwen4-35b-a3b", true},
+			{"basalt/qwen4-35b-a3b-nvfp4", "basalt/Qwen4-35B-A3B-NVFP4", true},
+			{"basalt/Qwen4-35B-A3B-NVFP4", "basalt/Qwen4-35B-A3B-NVFP4", true},
+			{"basalt/mistral-5-nano", "", false},
+			{"mistral-5-nano", "", false},
+			{"qwen4", "", false},
+		}
+		for _, tc := range cases {
+			got, on, ok := ResolveBasaltModel(tc.input, closedURL, 0)
+			if got != tc.wantModel || on || ok != tc.wantOK {
+				t.Errorf("offline ResolveBasaltModel(%q) = (%q, %v, %v), want (%q, false, %v)",
+					tc.input, got, on, ok, tc.wantModel, tc.wantOK)
+			}
 		}
 	})
 }

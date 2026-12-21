@@ -3,16 +3,24 @@
   Launch Basalt v0.9.0 serving Qwen4-35B-A3B-NVFP4 on the RTX 5090.
 
 .DESCRIPTION
-  Starts Basalt serving E:\Basalt\models\Qwen4-35B-A3B-NVFP4.basalt on the local
-  GPU (NVIDIA RTX 5090, Blackwell sm_120). Once up, the endpoint exposes BOTH
-  OpenAI-compatible routes (/v1/chat/completions, /v1/models) AND native
-  Anthropic routes (/v1/messages, /v1/messages/count_tokens), plus /health, on
-  http://<Host>:<Port> - the model the WolfeDen UI wires up as "local-basalt".
+  Starts Basalt serving either a single model file (default:
+  E:\Basalt\models\Qwen4-35B-A3B-NVFP4.basalt) or a Basalt v2 multi-model router
+  JSON (-ConfigPath) on the local GPU (NVIDIA RTX 5090, Blackwell sm_120). Once
+  up, the endpoint exposes BOTH OpenAI-compatible routes (/v1/chat/completions,
+  /v1/models) AND native Anthropic routes (/v1/messages,
+  /v1/messages/count_tokens), plus /health, on http://<Host>:<Port> - the model
+  the WolfeDen UI wires up as "local-basalt".
 
   Recommended RTX 5090 flags:
-    --kv int8        8-bit KV cache (default here). Use -KvFormat nvfp4 to run
-                     KV in NVFP4 with all experts resident in VRAM, which allows
-                     up to 1M context; fp16 is the plain fallback.
+    --kv int8        8-bit KV cache (default here). Use -KvFormat fp8 (or -Fp8)
+                     for FP8 KV cache, -KvFormat nvfp4 for NVFP4 KV cache with
+                     all experts resident in VRAM (up to 1M context), or fp16.
+    --config         Basalt v2 multi-model router JSON path (-ConfigPath).
+                     Defines per-model aliases, so --alias is omitted unless
+                     -Alias is passed explicitly.
+    --diag-tier-vram Emit tier VRAM diagnostics (-DiagTierVram).
+    --resident-budget-gib
+                     Cap resident VRAM budget in GiB (-ResidentBudgetGib).
     --max-context    Default 262144 tokens (the value WolfeDen advertises).
                      Raise to 1048576 when running nvfp4 KV.
     --ple-io ram     Locks the 10.7 GiB prompt-lookup n-gram table in system RAM
@@ -23,15 +31,17 @@
                      setup). -Drafter mtp uses the model's MTP head instead;
                      -Drafter off passes --spec 0 to disable speculation.
 
-  Preflight checks (skipped with -SkipPreflight): binary present, model file
-  present, free VRAM (warns under 28 GiB free - e.g. when the vLLM container on
-  :8100 still holds VRAM), cuBLAS 13 DLLs, and whether the port is already
-  listening. -DryRun prints the exact command and exits without launching.
+  Preflight checks (skipped with -SkipPreflight): binary present, model file or
+  router config present, free VRAM (warns under 28 GiB free - e.g. when the vLLM
+  container on :8100 still holds VRAM), cuBLAS 13 DLLs, and whether the port is
+  already listening. -DryRun prints the exact command and exits without
+  launching.
 
 .EXAMPLE
   .\scripts\start-basalt.ps1 -DryRun          # print command, launch nothing
   .\scripts\start-basalt.ps1                  # defaults: 127.0.0.1:8085, int8 KV, 256k ctx
   .\scripts\start-basalt.ps1 -KvFormat nvfp4 -MaxContext 1048576
+  .\scripts\start-basalt.ps1 -ConfigPath E:\Basalt\models\wolfepack-router.json -Fp8 -DiagTierVram -ResidentBudgetGib 24.5
   .\scripts\start-basalt.ps1 -Host 0.0.0.0 -Port 8085
 
 .NOTES
@@ -51,11 +61,24 @@ param(
 
     [string]$ModelPath = "E:\Basalt\models\Qwen4-35B-A3B-NVFP4.basalt",
 
+    # Basalt v2 multi-model router JSON path (overrides single-model $ModelPath).
+    [string]$ConfigPath = "",
+
     [string]$BasaltBin = "E:\Basalt\basalt-v0.9.0-windows-x64\bin\basalt.exe",
 
-    # KV cache format: int8 (default), nvfp4 (all experts in VRAM, up to 1M ctx), or fp16.
-    [ValidateSet("int8", "nvfp4", "fp16")]
+    # KV cache format: int8 (default), fp8, nvfp4 (all experts in VRAM, up to 1M ctx), or fp16.
+    [Alias("KvCacheQuant", "KvQuant")]
+    [ValidateSet("int8", "fp8", "nvfp4", "fp16")]
     [string]$KvFormat = "int8",
+
+    # Shorthand switch for FP8 KV cache (--kv fp8).
+    [switch]$Fp8,
+
+    # Emit tier VRAM diagnostic output (--diag-tier-vram).
+    [switch]$DiagTierVram,
+
+    # Resident VRAM budget cap in GiB (--resident-budget-gib); 0 omits the flag.
+    [double]$ResidentBudgetGib = 0,
 
     # Prompt-lookup n-gram table I/O: ram (locks 10.7 GiB, fastest) or direct (NVMe, no RAM lock).
     [ValidateSet("ram", "direct")]
@@ -103,7 +126,13 @@ if (-not $SkipPreflight) {
         exit 1
     }
 
-    if (-not (Test-Path -LiteralPath $ModelPath -PathType Leaf)) {
+    if (-not [string]::IsNullOrWhiteSpace($ConfigPath)) {
+        if (-not (Test-Path -LiteralPath $ConfigPath -PathType Leaf)) {
+            Write-Warn "ERROR: router config not found at: $ConfigPath"
+            Write-Host "Provide a valid Basalt v2 router JSON via -ConfigPath <path>."
+            exit 1
+        }
+    } elseif (-not (Test-Path -LiteralPath $ModelPath -PathType Leaf)) {
         Write-Warn "ERROR: model not found at: $ModelPath"
         Write-Host "Download Qwen4-35B-A3B-NVFP4.basalt or pass -ModelPath <path>."
         exit 1
@@ -185,17 +214,48 @@ if (-not $SkipPreflight) {
 # ---------------------------------------------------------------------------
 # Build the exact command line
 # ---------------------------------------------------------------------------
-$basaltArgs = @(
-    "serve",
-    $ModelPath,
-    "--host", $BindHost,
-    "--port", "$Port",
-    "--alias", $Alias,
-    "--kv", $KvFormat,
-    "--max-context", "$MaxContext",
-    "--ple-io", $PleIo,
-    "--max-running", "$MaxRunning"
-)
+$effectiveKv = if ($Fp8) { "fp8" } else { $KvFormat }
+
+if (-not [string]::IsNullOrWhiteSpace($ConfigPath)) {
+    $basaltArgs = @(
+        "serve",
+        "--config", $ConfigPath,
+        "--host", $BindHost,
+        "--port", "$Port"
+    )
+    if ($PSBoundParameters.ContainsKey("Alias")) {
+        $basaltArgs += @("--alias", $Alias)
+    }
+    $basaltArgs += @(
+        "--kv", $effectiveKv,
+        "--max-context", "$MaxContext",
+        "--ple-io", $PleIo,
+        "--max-running", "$MaxRunning"
+    )
+} else {
+    $basaltArgs = @(
+        "serve",
+        $ModelPath,
+        "--host", $BindHost,
+        "--port", "$Port",
+        "--alias", $Alias,
+        "--kv", $effectiveKv,
+        "--max-context", "$MaxContext",
+        "--ple-io", $PleIo,
+        "--max-running", "$MaxRunning"
+    )
+}
+if ($DiagTierVram) {
+    $basaltArgs += "--diag-tier-vram"
+}
+if ($ResidentBudgetGib -gt 0) {
+    $budgetText = [string]::Format(
+        [System.Globalization.CultureInfo]::InvariantCulture,
+        "{0:0.##}",
+        $ResidentBudgetGib
+    )
+    $basaltArgs += @("--resident-budget-gib", $budgetText)
+}
 if ($Drafter -eq "mtp") {
     $basaltArgs += @("--drafter", "mtp")
 }

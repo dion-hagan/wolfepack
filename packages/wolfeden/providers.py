@@ -381,24 +381,185 @@ _BASALT_MODELS_URL = f"{_BASALT_DEFAULT_URL}/v1/models"
 # /v1/messages/count_tokens) on the same port.
 
 
-def get_basalt_base_url():
-    """Return the Basalt server root URL (env override, trailing / and /v1 stripped)."""
-    base = (
-        os.environ.get("WOLFEPACK_BASALT_URL")
-        or os.environ.get("BASALT_URL")
-        or _BASALT_DEFAULT_URL
-    ).strip()
-    base = base.rstrip("/")
+def _normalize_basalt_base_url(raw):
+    """Normalize a Basalt server root URL (trailing / and /v1 stripped)."""
+    base = str(raw or "").strip().rstrip("/")
     if base.lower().endswith("/v1"):
         base = base[:-3]
     return base or _BASALT_DEFAULT_URL
 
 
+def get_basalt_base_url():
+    """Return the Basalt server root URL (env override, trailing / and /v1 stripped)."""
+    raw = (
+        os.environ.get("WOLFEPACK_BASALT_URL")
+        or os.environ.get("BASALT_BASE_URL")
+        or os.environ.get("BASALT_URL")
+        or _BASALT_DEFAULT_URL
+    )
+    return _normalize_basalt_base_url(raw)
+
+
 def get_basalt_models_url():
     """Return the Basalt models endpoint; env override wins over the module default."""
-    if os.environ.get("WOLFEPACK_BASALT_URL") or os.environ.get("BASALT_URL"):
+    if (
+        os.environ.get("WOLFEPACK_BASALT_URL")
+        or os.environ.get("BASALT_BASE_URL")
+        or os.environ.get("BASALT_URL")
+    ):
         return f"{get_basalt_base_url()}/v1/models"
     return _BASALT_MODELS_URL
+
+
+_BASALT_DISCOVERY_LOCK = threading.Lock()
+_BASALT_DISCOVERY_CACHE = {"url": None, "at": 0.0, "info": None}
+_BASALT_DISCOVERY_TTL_S = 20.0
+_BASALT_DISCOVERY_TIMEOUT_S = 1.5
+_BASALT_STATIC_DEFAULT_MODELS = ("qwen4-35b-a3b",)
+_LAST_PROBED_MODELS = {}
+
+
+def _parse_basalt_model_ids(parsed):
+    """Extract stripped, deduplicated model IDs from a /v1/models JSON object."""
+    if not isinstance(parsed, dict):
+        return []
+    items = parsed.get("data") if "data" in parsed else parsed.get("models")
+    if not isinstance(items, list):
+        return []
+    out = []
+    seen = set()
+    for item in items:
+        mid = item.get("id") if isinstance(item, dict) else item
+        if not isinstance(mid, str):
+            continue
+        cleaned = mid.strip()
+        if not cleaned or cleaned in seen:
+            continue
+        seen.add(cleaned)
+        out.append(cleaned)
+    return out
+
+
+def _copy_basalt_discovery_info(info, from_cache=None):
+    copied = dict(info)
+    copied["models"] = list(info.get("models") or [])
+    copied["routes"] = list(info.get("routes") or [])
+    if from_cache is not None:
+        copied["from_cache"] = bool(from_cache)
+    return copied
+
+
+def invalidate_basalt_models_cache():
+    """Clear the cached Basalt /v1/models discovery snapshot."""
+    with _BASALT_DISCOVERY_LOCK:
+        _BASALT_DISCOVERY_CACHE["url"] = None
+        _BASALT_DISCOVERY_CACHE["at"] = 0.0
+        _BASALT_DISCOVERY_CACHE["info"] = None
+        _LAST_PROBED_MODELS.clear()
+
+
+def discover_basalt_models_info(force=False, timeout=_BASALT_DISCOVERY_TIMEOUT_S, base_url=None):
+    """Probe Basalt /v1/models with a short timeout and TTL cache, falling back offline."""
+    root = _normalize_basalt_base_url(base_url) if base_url else get_basalt_base_url()
+    models_url = f"{root}/v1/models"
+    try:
+        eff_timeout = float(timeout)
+    except (TypeError, ValueError):
+        eff_timeout = _BASALT_DISCOVERY_TIMEOUT_S
+    if eff_timeout <= 0 or eff_timeout > _BASALT_DISCOVERY_TIMEOUT_S:
+        eff_timeout = _BASALT_DISCOVERY_TIMEOUT_S
+
+    now = time.monotonic()
+    if not force:
+        with _BASALT_DISCOVERY_LOCK:
+            cached = _BASALT_DISCOVERY_CACHE["info"]
+            if (
+                cached is not None
+                and _BASALT_DISCOVERY_CACHE["url"] == models_url
+                and (now - _BASALT_DISCOVERY_CACHE["at"]) < _BASALT_DISCOVERY_TTL_S
+            ):
+                return _copy_basalt_discovery_info(cached, from_cache=True)
+
+    req = urllib.request.Request(models_url, method="GET", headers={"Accept": "application/json"})
+    info = None
+    timed_out = False
+    try:
+        with urllib.request.urlopen(req, timeout=eff_timeout) as resp:
+            status = getattr(resp, "status", 200)
+            body = resp.read(262144).decode("utf-8", errors="replace")
+            if status < 200 or status >= 300:
+                raise urllib.error.HTTPError(models_url, status, f"HTTP {status}", None, None)
+            parsed = json.loads(body) if body.strip() else None
+            if not isinstance(parsed, dict):
+                raise ValueError("Invalid /v1/models JSON payload")
+            models_list = _parse_basalt_model_ids(parsed)
+            info = {
+                "online": True,
+                "url": models_url,
+                "base_url": root,
+                "models": models_list,
+                "routes": [f"basalt/{m}" for m in models_list],
+                "from_cache": False,
+                "fallback": False,
+                "error": None,
+            }
+    except (urllib.error.URLError, OSError, ValueError, TimeoutError) as exc:
+        timed_out = isinstance(exc, TimeoutError) or (
+            isinstance(exc, urllib.error.URLError)
+            and isinstance(getattr(exc, "reason", None), TimeoutError)
+        )
+        fallback_models = list(_BASALT_STATIC_DEFAULT_MODELS)
+        info = {
+            "online": False,
+            "url": models_url,
+            "base_url": root,
+            "models": fallback_models,
+            "routes": [f"basalt/{m}" for m in fallback_models],
+            "from_cache": False,
+            "fallback": True,
+            "error": str(exc),
+        }
+
+    if not timed_out:
+        with _BASALT_DISCOVERY_LOCK:
+            _BASALT_DISCOVERY_CACHE["url"] = models_url
+            _BASALT_DISCOVERY_CACHE["at"] = time.monotonic()
+            _BASALT_DISCOVERY_CACHE["info"] = _copy_basalt_discovery_info(info, from_cache=False)
+            if info["online"]:
+                _LAST_PROBED_MODELS[models_url] = list(info["models"])
+    return _copy_basalt_discovery_info(info, from_cache=False)
+
+
+def discover_basalt_models(force=False, timeout=_BASALT_DISCOVERY_TIMEOUT_S, base_url=None):
+    """Return discovered Basalt model IDs, or static default IDs when offline or empty."""
+    info = discover_basalt_models_info(force=force, timeout=timeout, base_url=base_url)
+    models_list = info.get("models") or []
+    return list(models_list) if models_list else list(_BASALT_STATIC_DEFAULT_MODELS)
+
+
+def get_available_basalt_models(force=False, timeout=_BASALT_DISCOVERY_TIMEOUT_S, base_url=None):
+    """Return catalog metadata for ``local-basalt`` plus each discovered/fallback alias."""
+    info = discover_basalt_models_info(force=force, timeout=timeout, base_url=base_url)
+    models = {"local-basalt": copy.deepcopy(PROVIDER_MODELS["local-basalt"])}
+    discovered = bool(info.get("online"))
+    for alias in info.get("models") or []:
+        route_id = f"basalt/{alias}"
+        models[route_id] = {
+            "id": route_id,
+            "alias": alias,
+            "label": f"Local Basalt ({alias})",
+            "provider_id": "local-basalt",
+            "family": "qwen" if "qwen" in alias.lower() else "local",
+            "openrouter_model": route_id,
+            "context_window": 262_144,
+            "is_local": True,
+            "is_subscription": False,
+            "billing_source": "local",
+            "billing_label": "Local Basalt ($0)",
+            "supports_anthropic_api": True,
+            "discovered": discovered,
+        }
+    return models
 
 
 def _find_claude_bin():
@@ -637,6 +798,9 @@ def _probe_http_json(url, timeout=_LOCAL_PROBE_TIMEOUT_S):
             except ValueError:
                 parsed = {}
             if isinstance(parsed, dict):
+                model_ids = _parse_basalt_model_ids(parsed)
+                with _BASALT_DISCOVERY_LOCK:
+                    _LAST_PROBED_MODELS[url] = list(model_ids)
                 items = parsed.get("data") if "data" in parsed else parsed.get("models")
                 if isinstance(items, list):
                     return True, f"Listening ({len(items)} models)"
@@ -705,6 +869,21 @@ def detect_providers(probe_local=True):
         basalt_url = get_basalt_models_url()
         basalt_ok, basalt_detail = False, "Local probe skipped"
 
+    basalt_entry = {
+        "id": "local-basalt",
+        "name": PROVIDER_LABELS["local-basalt"],
+        "url": basalt_url,
+        "available": basalt_ok,
+        "native_available": basalt_ok,
+        "fallback_available": False,
+        "supports_anthropic_api": True,
+        "transport": "http" if basalt_ok else "unavailable",
+        "detail": basalt_detail,
+    }
+    if basalt_ok:
+        with _BASALT_DISCOVERY_LOCK:
+            basalt_entry["models"] = list(_LAST_PROBED_MODELS.get(basalt_url, []))
+
     return {
         "claude": {
             "id": "claude",
@@ -751,17 +930,7 @@ def detect_providers(probe_local=True):
             "transport": "http" if vllm_ok else "unavailable",
             "detail": vllm_detail,
         },
-        "local-basalt": {
-            "id": "local-basalt",
-            "name": PROVIDER_LABELS["local-basalt"],
-            "url": basalt_url,
-            "available": basalt_ok,
-            "native_available": basalt_ok,
-            "fallback_available": False,
-            "supports_anthropic_api": True,
-            "transport": "http" if basalt_ok else "unavailable",
-            "detail": basalt_detail,
-        },
+        "local-basalt": basalt_entry,
     }
 
 
@@ -2378,6 +2547,174 @@ def _try_antigravity_sdk(model, prompt, cwd, timeout):
     return True, str(out or ""), None
 
 
+def _is_basalt_model(model):
+    """Return True when ``model`` targets the local Basalt runtime."""
+    low = str(model or "").strip().lower()
+    return low == "local-basalt" or low == "qwen4-35b-a3b-nvfp4" or low.startswith("basalt/")
+
+
+def _extract_basalt_alias(model):
+    """Extract the model alias to send to Basalt's local endpoint."""
+    raw = str(model or "").strip()
+    low = raw.lower()
+    if low == "local-basalt":
+        return _BASALT_STATIC_DEFAULT_MODELS[0]
+    if low.startswith("basalt/"):
+        return raw[7:].strip()
+    return raw
+
+
+def _run_basalt_http_messages(base_url, alias, prompt, timeout):
+    """POST directly to Basalt's Anthropic-compatible ``/v1/messages`` endpoint."""
+    url = f"{_normalize_basalt_base_url(base_url)}/v1/messages"
+    payload = {
+        "model": alias,
+        "max_tokens": 4096,
+        "messages": [{"role": "user", "content": prompt}],
+    }
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=data,
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "anthropic-version": "2023-06-01",
+            "x-api-key": "basalt-local",
+        },
+    )
+    urlopen_kwargs = {}
+    if timeout is not None and timeout > 0:
+        urlopen_kwargs["timeout"] = timeout
+    try:
+        with urllib.request.urlopen(req, **urlopen_kwargs) as resp:
+            status = getattr(resp, "status", 200)
+            body = resp.read().decode("utf-8", errors="replace")
+            if status < 200 or status >= 300:
+                return False, "", f"HTTP {status}: {body[:300].strip()}", None
+            parsed = json.loads(body) if body.strip() else {}
+            text = ""
+            if isinstance(parsed, dict) and isinstance(parsed.get("content"), list):
+                parts = [
+                    block.get("text")
+                    for block in parsed["content"]
+                    if isinstance(block, dict)
+                    and block.get("type") == "text"
+                    and isinstance(block.get("text"), str)
+                ]
+                text = "".join(parts)
+            if not text and isinstance(parsed, dict):
+                text = _extract_text_from_json_obj(parsed) or ""
+            return True, text, None, None
+    except urllib.error.HTTPError as exc:
+        try:
+            err_body = exc.read().decode("utf-8", errors="replace").strip()
+        except Exception:
+            err_body = ""
+        detail = f"HTTP {exc.code}" + (f": {err_body[:300]}" if err_body else "")
+        return False, "", detail, None
+    except (urllib.error.URLError, OSError, ValueError, TimeoutError) as exc:
+        return False, "", str(exc), None
+
+
+def _run_basalt_turn(
+    model,
+    prompt,
+    cwd,
+    effort,
+    mode,
+    sub_timeout,
+    env,
+    session_id=None,
+    new_session=False,
+    ephemeral=False,
+    on_event=None,
+    stop_event=None,
+    eff_tools=_PROVIDER_ALLOWED_TOOLS,
+):
+    """Run a turn directly against local Basalt, refusing any cloud CCR fallback."""
+    base_url = get_basalt_base_url()
+    requested_alias = _extract_basalt_alias(model)
+    info = discover_basalt_models_info(force=False, base_url=base_url)
+    if not info.get("online"):
+        return (
+            False,
+            "",
+            f"Local Basalt server at {base_url} is offline/unreachable ({info.get('error')}); refusing to fall back to cloud CCR/API for '{model}'.",
+            None,
+            "local_basalt",
+        )
+
+    available = info.get("models") or []
+    target_alias = requested_alias
+    if available:
+        if requested_alias in available:
+            target_alias = requested_alias
+        else:
+            ci_match = next((m for m in available if m.lower() == requested_alias.lower()), None)
+            if ci_match is not None:
+                target_alias = ci_match
+            elif str(model or "").strip().lower() == "local-basalt":
+                target_alias = available[0]
+            else:
+                return (
+                    False,
+                    "",
+                    f"Model '{requested_alias}' is not served by Local Basalt at {base_url} (available: {', '.join(available)}); refusing to fall back to cloud CCR/API.",
+                    None,
+                    "local_basalt",
+                )
+
+    claude_exe = _find_claude_bin()
+    if claude_exe:
+        streaming = on_event is not None or stop_event is not None
+        cli_mode = _permissions.normalize_claude_cli_permission_mode(mode)
+        basalt_env = dict(env)
+        basalt_env["ANTHROPIC_BASE_URL"] = base_url
+        basalt_env["ANTHROPIC_AUTH_TOKEN"] = "basalt-local"
+        basalt_env["ANTHROPIC_API_KEY"] = "basalt-local"
+        basalt_env["ANTHROPIC_MODEL"] = target_alias
+        basalt_env["ANTHROPIC_DEFAULT_SONNET_MODEL"] = target_alias
+        basalt_env["ANTHROPIC_DEFAULT_OPUS_MODEL"] = target_alias
+        basalt_env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] = target_alias
+        basalt_env.pop("CCR_CLAUDE_CODE_MODEL", None)
+        basalt_env.pop("CODEXL_CLAUDE_CODE_MODEL", None)
+        cmd = [
+            claude_exe,
+            "-p",
+            "--permission-mode",
+            cli_mode,
+            "--output-format",
+            "stream-json" if streaming else "json",
+            "--model",
+            target_alias,
+        ]
+        for extra_dir in _permissions.get_effective_additional_dirs(cwd=cwd):
+            cmd += ["--add-dir", extra_dir]
+        if streaming:
+            cmd.append("--verbose")
+        if is_valid_uuid(session_id):
+            cmd += ["--session-id" if new_session else "--resume", session_id.strip()]
+        elif ephemeral:
+            cmd.append("--no-session-persistence")
+        if effort:
+            cmd += ["--effort", effort]
+        if cli_mode != "plan" and eff_tools:
+            cmd += ["--allowedTools", ",".join(eff_tools)]
+        if streaming:
+            ok, text, err, sid = _run_streaming_subprocess(
+                cmd, cwd, basalt_env, sub_timeout, input_text=prompt, on_event=on_event, stop_event=stop_event
+            )
+        else:
+            proc = _run_subprocess(cmd, cwd, basalt_env, sub_timeout, input_text=prompt)
+            ok, text, err, sid = _parse_json_cli_output(proc.stdout, proc.stderr, proc.returncode)
+        return ok, text, err, sid, "local_basalt"
+
+    ok, text, err, sid = _run_basalt_http_messages(base_url, target_alias, prompt, sub_timeout)
+    return ok, text, err, sid, "local_basalt_http"
+
+
 def run_provider_prompt(
     model,
     prompt,
@@ -2550,16 +2887,19 @@ def run_provider_prompt(
             ok, text, err, sid = _run_claude_like(cmd, prompt)
             return _result(ok, text=text, transport="native", error=err, sid=sid)
 
+        if _is_basalt_model(model):
+            ok, text, err, sid, transport = _run_basalt_turn(
+                model, prompt, cwd, effort, mode, sub_timeout, env,
+                session_id=session_id, new_session=new_session, ephemeral=ephemeral,
+                on_event=on_event, stop_event=stop_event, eff_tools=eff_tools,
+            )
+            return _result(ok, text=text, transport=transport, error=err, sid=sid)
+
         if (
-            model in ("qwen4", "deepseek", "glm", "glm-pro", "local-vllm", "local-basalt")
+            model in ("qwen4", "deepseek", "glm", "glm-pro", "local-vllm")
             or model.startswith(("OpenRouter/", "vLLM/"))
-            or model.lower().startswith("basalt/")
-            or model.lower() == "qwen4-35b-a3b-nvfp4"
         ):
             resolved = meta["openrouter_model"] if meta else model
-            if resolved == model and model.lower() == "qwen4-35b-a3b-nvfp4":
-                # Normalize the NVFP4 alias onto its Basalt route when not a built-in model.
-                resolved = f"basalt/{model}"
             out_obj, wrap_err = _run_ccr_turn(
                 resolved, prompt, cwd, effort, mode, sub_timeout, env,
                 session_id=session_id, new_session=new_session, ephemeral=ephemeral,
@@ -2595,10 +2935,14 @@ __all__ = [
     "build_ccr_settings_override",
     "delete_profile",
     "detect_providers",
+    "discover_basalt_models",
+    "discover_basalt_models_info",
     "first_enabled_pack",
+    "get_available_basalt_models",
     "get_basalt_base_url",
     "get_basalt_models_url",
     "get_cloud_fallback_chain",
+    "invalidate_basalt_models_cache",
     "invalidate_cli_probe_cache",
     "is_valid_uuid",
     "load_profiles_state",
