@@ -57,6 +57,7 @@ DEFAULT_ROUTING_POLICY = {
 
 AGY_MODEL_MAP = {
     "antigravity-pro": "gemini-4-neon",
+    "gemini-4-neon": "gemini-4-neon",
     "antigravity-carbon": "gemini-4-carbon",
     "antigravity-helium": "gemini-helium",
     "helium": "gemini-helium",
@@ -360,7 +361,7 @@ _FAILOVER_MODEL_MAP = {
 _BUILTIN_BY_ID = {p["id"]: p for p in DEFAULT_PROFILES}
 _PROFILE_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
 _DYNAMIC_MODEL_RE = re.compile(
-    r"^(?:OpenRouter/[A-Za-z0-9._-]+/[A-Za-z0-9._:-]+(?:\[1m\])?|vLLM/[A-Za-z0-9._:-]+|basalt/[A-Za-z0-9._:-]+|Basalt/[A-Za-z0-9._:-]+|Qwen4-35B-A3B-NVFP4|qwen4-35b-a3b-nvfp4|helium|gemini-helium(?:-(?:low|medium|high|xhigh))?)$"
+    r"^(?:OpenRouter/[A-Za-z0-9._-]+/[A-Za-z0-9._:-]+(?:\[1m\])?|vLLM/[A-Za-z0-9._:-]+|basalt/[A-Za-z0-9._:-]+|Basalt/[A-Za-z0-9._:-]+|Qwen4-35B-A3B-NVFP4|qwen4-35b-a3b-nvfp4|helium|gemini-helium(?:-(?:low|medium|high|xhigh))?|gemini-4-neon(?:-(?:low|medium|high|xhigh))?)$"
 )
 
 
@@ -481,12 +482,22 @@ TRANSPORT_ONBOARDING_CONTRACT = {
 }
 
 
+def _is_antigravity_model(model_id):
+    """Return True for built-in or dynamic Antigravity/Gemini native CLI models."""
+    raw = str(model_id or "").strip()
+    low = raw.lower()
+    return (
+        raw.startswith("antigravity-")
+        or low in ("helium", "gemini-helium", "gemini-4-neon")
+        or low.startswith(("gemini-helium-", "gemini-4-neon-"))
+    )
+
+
 def expected_transports_for_model(model_id):
     """Return the non-empty tuple of registered transport IDs that serve ``model_id``."""
     raw = str(model_id or "").strip()
-    low = raw.lower()
     meta = PROVIDER_MODELS.get(raw)
-    if raw.startswith("antigravity-") or low in ("helium", "gemini-helium") or low.startswith("gemini-helium-"):
+    if _is_antigravity_model(raw):
         transports = ["agy_cli", "sdk"]
         if meta and meta.get("openrouter_model"):
             transports.append("openrouter")
@@ -2477,6 +2488,7 @@ def resolve_execution_route(
     local_status=None,
     native_status=None,
     allow_stale=False,
+    effort="",
 ):
     """Evaluate the 3-stage routing state machine for a requested WolfeDen model."""
     req = str(model or "qwen4").strip()
@@ -2601,17 +2613,13 @@ def resolve_execution_route(
     steps = []
     exact_or = meta.get("openrouter_model") if meta else (req if req.startswith("OpenRouter/") else None)
 
-    is_antigravity_model = (
-        req.startswith("antigravity-")
-        or req.lower() in ("helium", "gemini-helium")
-        or req.lower().startswith("gemini-helium-")
-    )
+    is_antigravity_model = _is_antigravity_model(req)
     is_native_plan_family = is_antigravity_model or req.startswith("codex-")
     if is_antigravity_model:
         a_info = cli.get("agy") or {}
         has_sdk = _has_module("google.antigravity")
         if has_sdk or (a_info.get("installed") and a_info.get("authenticated")):
-            agy_slug = resolve_agy_model(req)
+            agy_slug = resolve_agy_model(req, effort=effort)
             detail = "Python SDK" if has_sdk else f"agy CLI ({a_info.get('detail') or 'signed in'}) -> {agy_slug}"
             return _finish(
                 req, agy_slug, "agy_cli", "plan", "Antigravity Plan", 0,
@@ -3124,7 +3132,7 @@ def run_provider_prompt(
     meta = PROVIDER_MODELS.get(model)
 
     try:
-        if model.startswith("antigravity-") or model.lower() in ("helium", "gemini-helium") or model.lower().startswith("gemini-helium-"):
+        if _is_antigravity_model(model):
             sdk_res = _try_antigravity_sdk(model, prompt, cwd, sub_timeout) if not is_valid_uuid(session_id) else None
             if sdk_res is not None:
                 ok, text, err = sdk_res

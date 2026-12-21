@@ -416,7 +416,8 @@ _ALPHA_STANDING_RULE_NOTICE = (
     "- Direct-Alpha edits are limited to 1-2 line fixes, tiny doc/rule/memory tweaks, emergency unblock after a Beta/Pup fails twice, or starting queued unblocked work yourself while the pack is at/near its concurrency limit until active slots free up.\n"
     "- In Low-Spend Mode, Betas stay parked per spend-guard and Alpha still delegates building, testing, and exploration to Pups (deepseek / glm / local-vllm via howl run).\n"
     "- Never block your turn with schedule() timers, polling loops, or sleep loops waiting on a Beta. Dispatch or wake the Beta and end your turn immediately so the human can keep chatting with you; server-side auto-wake (notify_parent_on_done, ON by default) automatically wakes you when the Beta finishes, errors, or blocks.\n"
-    "- Respect Pack Concurrency & Burn Limits (Queue + Drain): track active Betas and Pups via GET http://127.0.0.1:4100/api/sessions against configured AGENT_LIMIT and burn-guard thresholds; do not keep spawning far over the limit. When at/near the limit and new asks arrive, queue them clearly, begin working on them yourself (scoping, design, prep, or direct implementation of unblocked work), and delegate queued items to Betas/Pups as active slots free up."
+    "- Respect Pack Concurrency & Burn Limits (Queue + Drain): track active Betas and Pups via GET http://127.0.0.1:4100/api/sessions against configured AGENT_LIMIT and burn-guard thresholds; do not keep spawning far over the limit. When at/near the limit and new asks arrive, queue them clearly, begin working on them yourself (scoping, design, prep, or direct implementation of unblocked work), and delegate queued items to Betas/Pups as active slots free up.\n"
+    "- Visible Child Audit Trail (Rule #8): never spawn headless native subagents (invoke_subagent) or raw CLIs (claude -p, agy, codex) for user-requested work; always launch tracked child threads via POST http://127.0.0.1:4100/api/runs/launch (with parent_id set to your thread id) or howl run --parent <your-thread-id> so every child nests in the sidebar and streams live."
 )
 
 
@@ -919,6 +920,9 @@ def _build_den_lead_seat_preamble(den_lead, alpha_obj):
         "Rules: coordinate with other projects through their Project Lead Alphas via #<slug> Bridge; "
         "direct cross-project replies are only allowed when a project has no live Lead Alpha seat; "
         "resolve Tier-2 Alpha/Beta/Pup permission prompts across non-human_only projects without touching Tier-3 human-only guardrails.",
+        "Never spawn headless native subagents (invoke_subagent) or raw CLIs for one-off auditors, researchers, or reviewers; "
+        "launch tracked read-only children via POST http://127.0.0.1:4100/api/runs/launch with parent_id=$WOLFEDEN_THREAD_ID, "
+        "permission_mode='plan', tier='pup', omitting project_id (or 'den').",
     ]
     return "\n".join(lines).replace("@", "(at)")
 
@@ -17209,6 +17213,8 @@ def _spawn_agy_run_thread(
         "status": "running",
         "pid": proc.pid,
         "transport": "agy_cli",
+        "actual_model": agy_model,
+        "resolved_model": agy_model,
         "updated_at": now,
         "finished_at": None,
         # Clear stale turn-end evidence so a follow-up turn is never read as a ghost.
@@ -19774,7 +19780,7 @@ def _should_notify_parent(child_meta, parent_meta, *, cfg=None):
     if _is_parent_archived(parent_meta, cfg=cfg):
         return False, "parent_archived"
     parent_role = str(parent_meta.get("role") or "").strip().lower()
-    if parent_role != "alpha" and opt is not True:
+    if parent_role not in ("alpha", "den_lead") and opt is not True:
         return False, "parent_not_alpha"
     return True, "ok"
 
@@ -19954,7 +19960,11 @@ def _deliver_parent_callback_to_thread(parent_id, message_text, *, sender="beta_
         permission_mode = str(meta.get("permission_mode") or "acceptEdits")
         effective_mode = permission_mode if permission_mode in ALLOWED_PERMISSION_MODES else "acceptEdits"
         routing_policy = _providers.sanitize_routing_policy((cfg or {}).get("routing_policy"))
-        route = _providers.resolve_execution_route(model, routing_policy=routing_policy)
+        route = (
+            _providers.resolve_execution_route(model, routing_policy=routing_policy, effort=effort)
+            if effort
+            else _providers.resolve_execution_route(model, routing_policy=routing_policy)
+        )
         eff_model = route.get("effective_model") or model
         session_id = meta.get("session_id")
         use_new_sid = not (session_id and _providers.is_valid_uuid(session_id))
@@ -28846,7 +28856,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         eff_model = model
         if source == "harness":
             try:
-                route = _providers.resolve_execution_route(model, routing_policy=routing_pol, allow_stale=True)
+                route = (
+                    _providers.resolve_execution_route(model, routing_policy=routing_pol, allow_stale=True, effort=effort)
+                    if effort
+                    else _providers.resolve_execution_route(model, routing_policy=routing_pol, allow_stale=True)
+                )
             except TypeError:
                 route = _providers.resolve_execution_route(model, routing_policy=routing_pol)
             if route.get("blocked"):
@@ -29823,6 +29837,32 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 if is_den_scoped and req_pid.lower() == "den":
                     # The reserved '#den' virtual slug is never written as a real project_id.
                     launch_payload["project_id"] = ""
+                den_thread_id = str(caller.get("thread_id") or "").strip()
+                den_bare_id = den_thread_id[8:] if den_thread_id.startswith("harness:") else ""
+                raw_parent_id = str(launch_payload.get("parent_id") or "").strip()
+                raw_parent_session_id = str(launch_payload.get("parent_session_id") or "").strip()
+                parent_refs = [p for p in (raw_parent_id, raw_parent_session_id) if p]
+
+                def _matches_den_parent(ref):
+                    return bool(den_thread_id) and (
+                        ref == den_thread_id or (bool(den_bare_id) and ref == den_bare_id)
+                    )
+
+                nested_under_den = all(_matches_den_parent(p) for p in parent_refs)
+
+                def _canonicalize_den_parent():
+                    if not den_thread_id:
+                        return
+                    if not parent_refs:
+                        launch_payload["parent_id"] = den_thread_id
+                        return
+                    if den_bare_id and raw_parent_id == den_bare_id:
+                        launch_payload["parent_id"] = den_thread_id
+                    if den_bare_id and raw_parent_session_id == den_bare_id:
+                        launch_payload["parent_session_id"] = den_thread_id
+                        if not raw_parent_id:
+                            launch_payload["parent_id"] = den_thread_id
+
                 if target_proj is not None:
                     proj_deleg_mode = str((target_proj.get("permission_delegation") or {}).get("mode") or "").strip().lower()
                     is_human_only_proj = (proj_deleg_mode == "human_only")
@@ -29835,16 +29875,6 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                             "project_slug": proj_slug,
                         })
                         return
-                    den_thread_id = str(caller.get("thread_id") or "").strip()
-                    parent_refs = [
-                        p
-                        for p in (
-                            str(launch_payload.get("parent_id") or "").strip(),
-                            str(launch_payload.get("parent_session_id") or "").strip(),
-                        )
-                        if p
-                    ]
-                    nested_under_den = all(bool(den_thread_id) and p == den_thread_id for p in parent_refs)
                     is_den_readonly_review = (
                         req_mode == "plan"
                         and req_tier in ("pup", "reviewer", "worker")
@@ -29857,8 +29887,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         # Read-only exception: a plan-mode reviewer/pup/worker nested under #den
                         # may overlap a live-lead project's cwd. It cannot write, so neither the
                         # direct-wake policy nor the live Lead Alpha seat guard applies.
-                        if not parent_refs and den_thread_id:
-                            launch_payload["parent_id"] = den_thread_id
+                        _canonicalize_den_parent()
                         den_readonly_review_proj = target_proj
                         den_readonly_review_role = eff_role
                     else:
@@ -29916,6 +29945,14 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                             return
                         den_direct_wake_launch_proj = target_proj
                         den_direct_wake_pack_id = eff_pack_id or ""
+                elif is_den_scoped and req_tier in ("pup", "reviewer", "worker") and den_thread_id:
+                    if parent_refs and not nested_under_den:
+                        self._json(403, {
+                            "error": "Den-scoped child launches must nest under the Den Lead thread.",
+                            "code": "invalid_den_parent",
+                        })
+                        return
+                    _canonicalize_den_parent()
         try:
             _cleaned_pid = _clean_optional_parent_ref(launch_payload.get("parent_id"), "parent_id")
             _cleaned_psid = _clean_optional_parent_ref(launch_payload.get("parent_session_id"), "parent_session_id")
@@ -30436,7 +30473,11 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
             }
     cfg = _read_wolfeden_config()
     routing_pol = _providers.sanitize_routing_policy(cfg.get("routing_policy"))
-    route = _providers.resolve_execution_route(model, routing_policy=routing_pol)
+    route = (
+        _providers.resolve_execution_route(model, routing_policy=routing_pol, effort=effort)
+        if effort
+        else _providers.resolve_execution_route(model, routing_policy=routing_pol)
+    )
     if route.get("blocked"):
         return 409, {
             "error": route.get("reason") or "Routing blocked by policy.",
