@@ -717,6 +717,32 @@ class Gate0LaunchIsolationTests(unittest.TestCase):
             )
             self.assertEqual(ok_res["hookSpecificOutput"]["permissionDecision"], "allow")
 
+            # File-writing / external-diff flags on read-only git subcommands must be denied.
+            for sneaky_git in (
+                "git diff --output=/tmp/evil.patch",
+                "git log --output=/tmp/evil.log",
+                "git show --output=/tmp/evil.txt",
+                "git log -o /tmp/evil.log",
+                "git diff --ext-diff",
+                "git show --textconv HEAD:README.md",
+            ):
+                res = _HOOK.evaluate_hook_payload(
+                    {"tool_name": "Bash", "tool_input": {"command": sneaky_git}, "cwd": str(root)},
+                    project_id="proj_real",
+                    projects_dir=pdir,
+                    env={"WOLFEDEN_TIER": "pup"},
+                )
+                self.assertEqual(
+                    res["hookSpecificOutput"]["permissionDecision"], "deny", f"git-readonly must deny {sneaky_git}"
+                )
+
+    def test_thread_env_propagates_wolfeden_tier_for_gate0_hook(self):
+        with mock.patch.dict(os.environ, {"WOLFEDEN_TIER": "stale_tier"}, clear=False):
+            env_pup = _server._thread_env("harness:gate0-tier-pup", tier="pup")
+            self.assertEqual(env_pup.get("WOLFEDEN_TIER"), "pup")
+            env_none = _server._thread_env("harness:gate0-tier-none")
+            self.assertNotIn("WOLFEDEN_TIER", env_none)
+
 
 class Gate0AllowedToolsAuditTests(unittest.TestCase):
     _FORBIDDEN_SUBSTRINGS = (

@@ -16247,6 +16247,10 @@ def _thread_env(thread_id, project_id=None, tier=None, alpha_handle=None):
     else:
         env.pop("WOLFEDEN_THREAD_ID", None)
         env.pop("WOLFEDEN_THREAD_TOKEN", None)
+    if resolved_tier:
+        env["WOLFEDEN_TIER"] = resolved_tier
+    else:
+        env.pop("WOLFEDEN_TIER", None)
     if is_den_lead:
         env["WOLFEDEN_SCOPE"] = "den"
         env.pop("WOLFEDEN_PROJECT_ID", None)
