@@ -3445,9 +3445,15 @@ def _get_cron_scheduler():
     global _CRON_SCHEDULER
     with _CRON_LOCK:
         target = _scheduler.default_schedules_path()
-        if _CRON_SCHEDULER is None or _CRON_SCHEDULER.store_path != target:
+        target_logs = _scheduler.default_schedule_logs_dir(target)
+        if (
+            _CRON_SCHEDULER is None
+            or _CRON_SCHEDULER.store_path != target
+            or _CRON_SCHEDULER.logs_dir != target_logs
+        ):
             _CRON_SCHEDULER = _scheduler.CronScheduler(
                 target,
+                logs_dir=target_logs,
                 action_runner=_run_scheduled_action,
                 janitor_runner=_run_scheduled_janitor,
                 on_event=_on_schedule_event,
@@ -21768,6 +21774,36 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(200, {
                 "schedules": sched.list_schedules(),
                 "presets": _scheduler.SCHEDULE_PRESETS,
+            })
+            return
+        if len(parts) == 4 and parts[:2] == ["api", "schedules"] and parts[3] == "runs":
+            try:
+                sid_q = urllib.parse.unquote(parts[2])
+                data = _get_cron_scheduler().list_schedule_runs(sid_q)
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            except LookupError as exc:
+                self._json(404, {"error": str(exc)})
+                return
+            self._json(200, {"ok": True, **data})
+            return
+        if len(parts) == 5 and parts[:2] == ["api", "schedules"] and parts[3] == "runs":
+            try:
+                sid_q = urllib.parse.unquote(parts[2])
+                rid_q = urllib.parse.unquote(parts[4])
+                detail = _get_cron_scheduler().get_run_detail(sid_q, rid_q)
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            except LookupError as exc:
+                self._json(404, {"error": str(exc)})
+                return
+            self._json(200, {
+                "ok": True,
+                "schedule_id": detail.get("schedule_id", sid_q),
+                "run_id": detail.get("run_id", rid_q),
+                "run": detail,
             })
             return
         if path == "/api/janitor/status" and len(parts) == 3:

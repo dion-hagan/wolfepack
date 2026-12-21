@@ -10996,6 +10996,67 @@ body.light #schedulesView .hermes-pill.ok { color: #166534; border-color: rgba(2
 body.light #schedulesView .hermes-pill.warn { color: #92400e; border-color: rgba(146, 64, 14, .35); background: rgba(180, 83, 9, .1); }
 :root[data-theme="light"] #schedulesView .hermes-pill.err,
 body.light #schedulesView .hermes-pill.err { color: #991b1b; border-color: rgba(153, 27, 27, .35); background: rgba(185, 28, 28, .1); }
+
+/* --- Run-history rows: clickable, keyboard-accessible buttons (wp-e3l.20) ---
+ * The Janitor preview still renders a plain <div class="sched-run-row">, so the
+ * base rule above stays; button.sched-run-row layers on the affordances a
+ * native button needs (full-width hit area, inherits type/colour, focus ring). */
+button.sched-run-row {
+  width: 100%; text-align: left; cursor: pointer; font-family: inherit; color: inherit;
+  transition: border-color .15s, background .15s;
+}
+button.sched-run-row:hover { border-color: var(--claude); background: var(--surface-2); }
+button.sched-run-row:focus-visible { outline: 2px solid var(--claude); outline-offset: 1px; }
+.sched-run-row .hermes-pill { flex-shrink: 0; }
+.sched-run-summary { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.sched-run-tag {
+  flex-shrink: 0; font-size: 10px; font-weight: 600; letter-spacing: .03em; text-transform: uppercase;
+  color: var(--muted); border: 1px solid var(--border); border-radius: 999px; padding: 1px 6px; background: var(--surface-2);
+}
+.sched-run-dur, .sched-run-time { flex-shrink: 0; color: var(--muted); font-variant-numeric: tabular-nums; }
+.sched-run-chevron { flex-shrink: 0; color: var(--muted); font-size: 13px; line-height: 1; }
+.sched-show-all-btn { align-self: flex-start; font-size: 11.5px; padding: 3px 9px; }
+
+/* --- Cron Run Log modal (wp-e3l.20): theme-safe via CSS variables only --- */
+.sched-log-body { display: flex; flex-direction: column; gap: 12px; max-height: 66vh; overflow-y: auto; padding-right: 2px; }
+.sched-log-status-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.sched-log-raw-code {
+  font-family: var(--mono); font-size: 11.5px; color: var(--muted);
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px; padding: 2px 7px;
+}
+.sched-log-reason { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--text); }
+.sched-log-section { display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--border); padding-top: 10px; }
+.sched-log-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.sched-log-section-title { font-size: 11px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+.sched-log-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 6px 14px; }
+.sched-log-field { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.sched-log-field-label { font-size: 10.5px; font-weight: 600; letter-spacing: .03em; text-transform: uppercase; color: var(--muted); }
+.sched-log-field-value { font-size: 12.5px; color: var(--text); word-break: break-word; }
+.sched-log-field-value code { font-family: var(--mono); font-size: 11.5px; }
+.sched-log-cmd {
+  font-family: var(--mono); font-size: 11.5px; color: var(--text); background: var(--bg);
+  border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px; word-break: break-all;
+}
+.sched-log-pre {
+  margin: 0; font-family: var(--mono); font-size: 11.5px; line-height: 1.45; color: var(--text);
+  background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px;
+  max-height: 260px; overflow: auto; white-space: pre-wrap; word-break: break-word;
+}
+.sched-log-pre.is-error { border-color: rgba(240, 123, 110, .45); background: rgba(240, 123, 110, .07); }
+.sched-log-details { border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+.sched-log-details > summary {
+  cursor: pointer; padding: 8px 11px; font-size: 12px; font-weight: 600; color: var(--text); list-style: revert;
+}
+.sched-log-details-body { display: flex; flex-direction: column; gap: 8px; padding: 0 11px 11px 11px; }
+.sched-log-copy-btn { align-self: flex-start; font-size: 11.5px; padding: 3px 9px; }
+:root[data-theme="light"] #schedRunLogModal .hermes-pill.ok,
+body.light #schedRunLogModal .hermes-pill.ok { color: #166534; border-color: rgba(22, 101, 52, .3); background: rgba(22, 101, 52, .08); }
+:root[data-theme="light"] #schedRunLogModal .hermes-pill.warn,
+body.light #schedRunLogModal .hermes-pill.warn { color: #92400e; border-color: rgba(146, 64, 14, .35); background: rgba(180, 83, 9, .1); }
+:root[data-theme="light"] #schedRunLogModal .hermes-pill.err,
+body.light #schedRunLogModal .hermes-pill.err { color: #991b1b; border-color: rgba(153, 27, 27, .35); background: rgba(185, 28, 28, .1); }
+:root[data-theme="light"] #schedRunLogModal .sched-log-pre.is-error,
+body.light #schedRunLogModal .sched-log-pre.is-error { border-color: rgba(153, 27, 27, .35); background: rgba(185, 28, 28, .07); }
 .cp-item {
   padding: 9px 11px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface);
   cursor: pointer; display: flex; flex-direction: column; gap: 4px;
@@ -19753,6 +19814,19 @@ body.light .pulse-popover {
         <div style="font-size:12.5px;color:var(--muted)">Select a checkpoint on the left to inspect changes since that turn.</div>
       </div>
     </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="schedRunLogModal" role="dialog" aria-modal="true" aria-labelledby="schedRunLogTitle">
+  <div class="modal" style="max-width:820px">
+    <div class="modal-head">
+      <h3 id="schedRunLogTitle">Cron Run Log</h3>
+      <div style="display:flex;gap:8px;align-items:center">
+        <button class="btn-send" id="schedRunLogOpenThreadBtn" type="button" style="display:none;font-size:12px;padding:4px 10px">Open Thread &#8594;</button>
+        <button class="btn-ghost" id="closeSchedRunLogModal" type="button">Close</button>
+      </div>
+    </div>
+    <div id="schedRunLogBody" class="sched-log-body"></div>
   </div>
 </div>
 
@@ -48130,6 +48204,12 @@ body.light .pulse-popover {
       if (recallM && recallM.classList.contains("open")) { recallM.classList.remove("open"); return; }
       const undoM = document.getElementById("undoModal");
       if (undoM && undoM.classList.contains("open")) { undoM.classList.remove("open"); return; }
+      const schedLogM = document.getElementById("schedRunLogModal");
+      if (schedLogM && schedLogM.classList.contains("open")) {
+        if (typeof window._closeSchedRunLogModal === "function") window._closeSchedRunLogModal();
+        else schedLogM.classList.remove("open");
+        return;
+      }
       const apiFbM = document.getElementById("apiFallbackModal");
       if (apiFbM && apiFbM.classList.contains("open")) { closeApiFallbackModal(); return; }
       const addPackM = document.getElementById("addPackModal");
@@ -49794,6 +49874,345 @@ body.light .pulse-popover {
     }
     window._formatScheduleLocalTime = formatScheduleLocalTime;
 
+    /* Human-readable status labels (wp-e3l.20). Raw slugs such as
+     * "skipped_zero_token" mean nothing to a reader, so every surface renders
+     * this label instead and keeps the slug in a tooltip / data attribute. */
+    function formatScheduleStatusMeta(status) {
+      const raw = String(status || "");
+      if (raw === "skipped_zero_token") {
+        return {
+          label: "Clean (0 tokens)",
+          cls: "ok",
+          tooltip: "Pre-flight check found nothing actionable; skipped LLM run so 0 tokens were spent.",
+          raw: "skipped_zero_token",
+        };
+      }
+      if (raw === "ok") {
+        return {
+          label: "Triggered · OK",
+          cls: "ok",
+          tooltip: "Pre-flight check triggered (or always-run fired) and the action completed successfully.",
+          raw: "ok",
+        };
+      }
+      if (raw === "error") {
+        return {
+          label: "Failed",
+          cls: "err",
+          tooltip: "Schedule run failed — click to inspect diagnostic logs.",
+          raw: "error",
+        };
+      }
+      if (raw === "paused_draining") {
+        return {
+          label: "Paused (Pulse drain)",
+          cls: "warn",
+          tooltip: "Run paused while WolfeDen drained for a Pulse restart.",
+          raw: "paused_draining",
+        };
+      }
+      return { label: raw || "Unknown", cls: "", tooltip: "", raw: raw };
+    }
+    window._formatScheduleStatusMeta = formatScheduleStatusMeta;
+
+    /* Compact elapsed-time label: "842ms", "3.4s", "2m 5s". */
+    function formatDurationMs(ms) {
+      if (ms === null || ms === undefined || Number.isNaN(Number(ms))) return "";
+      const n = Math.max(0, Math.round(Number(ms)));
+      if (n < 1000) return n + "ms";
+      if (n < 60000) return (n / 1000).toFixed(n < 10000 ? 1 : 0) + "s";
+      return Math.floor(n / 60000) + "m " + Math.round((n % 60000) / 1000) + "s";
+    }
+    window._formatDurationMs = formatDurationMs;
+    const MAX_RUN_HISTORY = 25;
+    const DEFAULT_VISIBLE_RUNS = 5;
+    // Which schedule cards the reader expanded. Survives re-renders and polls.
+    const expandedScheduleRunIds = new Set();
+
+    /* --- Cron Run Log modal (wp-e3l.20) ---------------------------------------
+     * One shared modal for every run: full pre-flight capture, action output and
+     * a jump to the spawned thread. Strictly read-only and esc()-escaped. */
+    const schedRunLogModal = document.getElementById("schedRunLogModal");
+    const schedRunLogBody = document.getElementById("schedRunLogBody");
+    const schedRunLogOpenThreadBtn = document.getElementById("schedRunLogOpenThreadBtn");
+    const closeSchedRunLogBtn = document.getElementById("closeSchedRunLogModal");
+    let schedRunLogTrigger = null;   // the row button that opened it (focus restore)
+    let schedRunLogTriggerRef = null; // { schedId, runId } fallback if DOM re-rendered
+    let schedRunLogFetchSeq = 0;     // guards against a slow fetch landing late
+
+    function closeSchedRunLogModal() {
+      if (!schedRunLogModal) return;
+      schedRunLogModal.classList.remove("open");
+      schedRunLogFetchSeq += 1;
+      if (schedRunLogOpenThreadBtn) {
+        schedRunLogOpenThreadBtn.style.display = "none";
+        delete schedRunLogOpenThreadBtn.dataset.sessionId;
+      }
+      // Hand focus back to the row that opened the modal (re-query if SSE re-rendered).
+      let trigger = schedRunLogTrigger;
+      const ref = schedRunLogTriggerRef;
+      schedRunLogTrigger = null;
+      schedRunLogTriggerRef = null;
+      if ((!trigger || !trigger.isConnected) && ref && schedList) {
+        try {
+          trigger = schedList.querySelector(
+            'button.sched-run-row[data-sched-id="' + CSS.escape(ref.schedId) + '"][data-run-id="' + CSS.escape(ref.runId) + '"]'
+          );
+        } catch (_) {
+          trigger = null;
+        }
+      }
+      if (trigger && typeof trigger.focus === "function") {
+        try { trigger.focus(); } catch (_) {}
+      }
+    }
+    window._closeSchedRunLogModal = closeSchedRunLogModal;
+
+    /* Clipboard with a textarea fallback for older/insecure contexts. */
+    function _schedLogCopy(text, btn) {
+      const payload = String(text === null || text === undefined ? "" : text);
+      const done = function () {
+        if (!btn) return;
+        const prev = btn.textContent;
+        btn.textContent = "Copied!";
+        try { setTimeout(function () { btn.textContent = prev; }, 1200); } catch (_) {}
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(payload).then(done, function () { _schedLogCopyFallback(payload, done); });
+        return;
+      }
+      _schedLogCopyFallback(payload, done);
+    }
+    function _schedLogCopyFallback(text, done) {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.setAttribute("readonly", "readonly");
+        ta.style.position = "fixed";
+        ta.style.top = "-1000px";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+        done();
+      } catch (_) {}
+    }
+
+    function _schedLogField(label, value, isCode) {
+      const v = (value === null || value === undefined || value === "") ? "—" : String(value);
+      return '<div class="sched-log-field">'
+        + '<span class="sched-log-field-label">' + esc(label) + '</span>'
+        + '<span class="sched-log-field-value">' + (isCode ? '<code>' + esc(v) + '</code>' : esc(v)) + '</span>'
+        + '</div>';
+    }
+
+    function _schedLogSection(title, copyText, bodyHtml) {
+      const copyBtn = copyText
+        ? '<button type="button" class="btn-ghost sched-log-copy-btn" data-copy-kind="' + esc(title) + '">Copy</button>'
+        : "";
+      return '<div class="sched-log-section">'
+        + '<div class="sched-log-section-head">'
+        + '<span class="sched-log-section-title">' + esc(title) + '</span>'
+        + copyBtn
+        + '</div>'
+        + bodyHtml
+        + '</div>';
+    }
+
+    function _renderSchedRunLog(run) {
+      const r = (run && typeof run === "object") ? run : {};
+      const titleEl = document.getElementById("schedRunLogTitle");
+      if (titleEl) {
+        const sName = r.schedule_name ? String(r.schedule_name) : "";
+        titleEl.textContent = sName ? (sName + " \u2014 Run Log") : "Cron Run Log";
+      }
+      const meta = formatScheduleStatusMeta(r.status);
+      const parts = [];
+
+      /* 1. Status + plain-English reason. */
+      parts.push('<div class="sched-log-status-row">'
+        + '<span class="hermes-pill ' + esc(meta.cls) + '" title="' + esc(meta.tooltip) + '" data-raw-status="' + esc(meta.raw) + '">' + esc(meta.label) + '</span>'
+        + '<code class="sched-log-raw-code">' + esc(meta.raw || "unknown") + '</code>'
+        + '</div>');
+      parts.push('<p class="sched-log-reason">' + esc(r.reason || meta.tooltip || "No explanation recorded for this run.") + '</p>');
+      if (r.summary) parts.push('<p class="sched-log-reason">' + esc(r.summary) + '</p>');
+
+      /* 2. Metadata grid. */
+      const duration = formatDurationMs(r.elapsed_ms);
+      let grid = _schedLogField("Started", formatScheduleLocalTime(r.started_at))
+        + _schedLogField("Finished", formatScheduleLocalTime(r.finished_at))
+        + _schedLogField("Duration", duration || "—")
+        + _schedLogField("Trigger", r.manual ? "Manual" : "Cron")
+        + _schedLogField("Action Type", r.action_type || "—", true)
+        + _schedLogField("Run ID", r.run_id || "—", true);
+      if (r.child_run_id) grid += _schedLogField("Child Run ID", r.child_run_id, true);
+      parts.push('<div class="sched-log-section"><span class="sched-log-section-title">Run Details</span><div class="sched-log-grid">' + grid + '</div></div>');
+
+      /* 3. Pre-flight check capture. */
+      const hasCheck = Boolean(r.check_cmd) || Boolean(r.check_output) || Boolean(r.check_stdout)
+        || Boolean(r.check_stderr) || r.check_returncode !== null && r.check_returncode !== undefined;
+      if (hasCheck) {
+        let chkHead = '<div class="sched-log-grid">'
+          + _schedLogField("Trigger On", r.trigger_on || "—", true)
+          + '<div class="sched-log-field"><span class="sched-log-field-label">Exit Code</span><span class="sched-log-field-value"><span class="hermes-pill ' + (Number(r.check_returncode) === 0 ? "ok" : "err") + '">Exit ' + esc(String(r.check_returncode === null || r.check_returncode === undefined ? "?" : r.check_returncode)) + '</span>'
+          + (r.check_timed_out ? ' <span class="hermes-pill warn">Timed out</span>' : '') + '</span></div>'
+          + '</div>';
+        let chkBody = "";
+        if (r.check_cmd) chkBody += '<code class="sched-log-cmd">' + esc(r.check_cmd) + '</code>';
+        const hasSplit = Boolean(r.check_stdout) || Boolean(r.check_stderr);
+        let checkCopy = "";
+        if (hasSplit) {
+          if (r.check_stdout) {
+            chkBody += '<div class="sched-log-field-label">stdout</div><pre class="sched-log-pre">' + esc(r.check_stdout) + '</pre>';
+            checkCopy += r.check_stdout;
+          }
+          if (r.check_stderr) {
+            chkBody += '<div class="sched-log-field-label">stderr</div><pre class="sched-log-pre is-error">' + esc(r.check_stderr) + '</pre>';
+            checkCopy += (checkCopy ? "\n" : "") + r.check_stderr;
+          }
+        } else if (r.check_output) {
+          chkBody += '<pre class="sched-log-pre">' + esc(r.check_output) + '</pre>';
+          checkCopy = String(r.check_output);
+        } else {
+          chkBody += '<pre class="sched-log-pre">(no output)</pre>';
+        }
+        parts.push(_schedLogSection("Pre-Flight Check", checkCopy, chkHead + chkBody));
+      }
+
+      /* 4. Action output / error. */
+      const hasAction = Boolean(r.action_cmd) || Boolean(r.output) || Boolean(r.action_stdout)
+        || Boolean(r.action_stderr) || Boolean(r.error)
+        || r.action_returncode !== null && r.action_returncode !== undefined;
+      if (hasAction) {
+        let actBody = "";
+        if (r.action_cmd) actBody += '<code class="sched-log-cmd">' + esc(r.action_cmd) + '</code>';
+        if (r.action_returncode !== null && r.action_returncode !== undefined) {
+          actBody += '<div class="sched-log-grid"><div class="sched-log-field"><span class="sched-log-field-label">Exit Code</span>'
+            + '<span class="sched-log-field-value"><span class="hermes-pill ' + (Number(r.action_returncode) === 0 ? "ok" : "err") + '">Exit ' + esc(String(r.action_returncode)) + '</span></span></div></div>';
+        }
+        let actCopy = "";
+        if (r.error) {
+          actBody += '<pre class="sched-log-pre is-error">' + esc(r.error) + '</pre>';
+          actCopy = String(r.error);
+        }
+        const hasSplitAct = Boolean(r.action_stdout) || Boolean(r.action_stderr);
+        if (hasSplitAct) {
+          if (r.action_stdout) {
+            actBody += '<div class="sched-log-field-label">stdout</div><pre class="sched-log-pre">' + esc(r.action_stdout) + '</pre>';
+            actCopy += (actCopy ? "\n" : "") + r.action_stdout;
+          }
+          if (r.action_stderr) {
+            actBody += '<div class="sched-log-field-label">stderr</div><pre class="sched-log-pre is-error">' + esc(r.action_stderr) + '</pre>';
+            actCopy += (actCopy ? "\n" : "") + r.action_stderr;
+          }
+        } else if (r.output) {
+          actBody += '<pre class="sched-log-pre">' + esc(r.output) + '</pre>';
+          actCopy += (actCopy ? "\n" : "") + r.output;
+        }
+        parts.push(_schedLogSection("Action Output", actCopy, actBody));
+      }
+
+      /* 5. Rendered prompt, collapsed by default. */
+      if (r.rendered_prompt) {
+        parts.push('<details class="sched-log-details">'
+          + '<summary>Rendered Prompt</summary>'
+          + '<div class="sched-log-details-body">'
+          + '<button type="button" class="btn-ghost sched-log-copy-btn" data-copy-kind="Rendered Prompt">Copy Prompt</button>'
+          + '<pre class="sched-log-pre">' + esc(r.rendered_prompt) + '</pre>'
+          + '</div></details>');
+      }
+
+      if (r.legacy_summary_only) {
+        parts.push('<p class="sched-log-reason" style="color:var(--muted)">This run predates full run logs, so only its summary survived. Newer runs keep the complete pre-flight capture.</p>');
+      }
+
+      if (schedRunLogBody) {
+        schedRunLogBody.innerHTML = parts.join("");
+        // One delegated handler per render keeps copy buttons simple; the
+        // payload recompute mirrors the section builders exactly.
+        schedRunLogBody.querySelectorAll(".sched-log-copy-btn").forEach(function (btn) {
+          btn.addEventListener("click", function () {
+            const kind = btn.dataset.copyKind;
+            let text = "";
+            if (kind === "Rendered Prompt") {
+              text = r.rendered_prompt || "";
+            } else if (kind === "Pre-Flight Check") {
+              if (r.check_stdout || r.check_stderr) {
+                text = [r.check_stdout, r.check_stderr].filter(Boolean).join("\n");
+              } else {
+                text = String(r.check_output || "");
+              }
+            } else {
+              let act = r.error ? String(r.error) : "";
+              if (r.action_stdout || r.action_stderr) {
+                act += (act ? "\n" : "") + [r.action_stdout, r.action_stderr].filter(Boolean).join("\n");
+              } else if (r.output) {
+                act += (act ? "\n" : "") + r.output;
+              }
+              text = act;
+            }
+            _schedLogCopy(text, btn);
+          });
+        });
+        schedRunLogBody.scrollTop = 0;
+      }
+
+      /* 6. "Open Thread ->" only when the run actually spawned/landed on one. */
+      if (schedRunLogOpenThreadBtn) {
+        const sid = r.session_id ? String(r.session_id) : "";
+        if (sid) {
+          schedRunLogOpenThreadBtn.dataset.sessionId = sid;
+          schedRunLogOpenThreadBtn.style.display = "inline-flex";
+        } else {
+          schedRunLogOpenThreadBtn.style.display = "none";
+          delete schedRunLogOpenThreadBtn.dataset.sessionId;
+        }
+      }
+    }
+
+    async function openSchedRunLog(schedId, runId, triggerBtn) {
+      if (!schedRunLogModal || !schedRunLogBody) return;
+      schedRunLogTrigger = triggerBtn || null;
+      schedRunLogTriggerRef = (schedId && runId) ? { schedId: String(schedId), runId: String(runId) } : null;
+      schedRunLogModal.classList.add("open");
+      if (schedRunLogOpenThreadBtn) schedRunLogOpenThreadBtn.style.display = "none";
+      schedRunLogBody.innerHTML = '<div style="font-size:12px;color:var(--muted)">Loading run log...</div>';
+      const seq = ++schedRunLogFetchSeq;
+      const logUrl = "/api/schedules/" + encodeURIComponent(schedId) + "/runs/" + encodeURIComponent(runId);
+      let res = null;
+      try {
+        res = await _schedApiFetch(logUrl);
+      } catch (err) {
+        res = { ok: false, error: (err && err.message) || "Could not load run log" };
+      }
+      // A close (or a newer open) while this was in flight wins.
+      if (seq !== schedRunLogFetchSeq || !schedRunLogModal.classList.contains("open")) return;
+      if (!res || !res.ok) {
+        const msg = (res && res.error) || "Could not load run log";
+        schedRunLogBody.innerHTML = '<div class="error-banner show">' + esc(msg) + '</div>';
+        return;
+      }
+      const data = (res.data && typeof res.data === "object") ? res.data : {};
+      _renderSchedRunLog(data.run || data);
+    }
+    window._openSchedRunLog = openSchedRunLog;
+
+    if (closeSchedRunLogBtn) closeSchedRunLogBtn.addEventListener("click", closeSchedRunLogModal);
+    if (schedRunLogModal) {
+      schedRunLogModal.addEventListener("click", function (ev) {
+        if (ev.target === schedRunLogModal) closeSchedRunLogModal();
+      });
+    }
+    if (schedRunLogOpenThreadBtn) {
+      schedRunLogOpenThreadBtn.addEventListener("click", function () {
+        const sid = schedRunLogOpenThreadBtn.dataset.sessionId || "";
+        if (!sid) return;
+        closeSchedRunLogModal();
+        if (typeof switchView === "function") switchView("threads");
+        if (typeof selectSession === "function") selectSession(sid);
+      });
+    }
+
     function updateScheduleActionFields() {
       const val = schedActionType ? schedActionType.value : "run_pup";
       const pWrap = document.getElementById("schedPromptWrap");
@@ -49911,15 +50330,29 @@ body.light .pulse-popover {
             // both render the card as busy so a re-render never re-enables it.
             const isRunning = Boolean(s.running) || inFlightScheduleIds.has(s.id);
             if (isRunning) _schedEnsureSpinnerStyles();
-            const runs = Array.isArray(s.runs) ? s.runs.slice(0, 5) : [];
-            const runsHtml = runs.length ? runs.map(function (r) {
-              const cls = r.status === "skipped_zero_token" ? "ok" : (r.status === "ok" ? "ok" : "err");
-              return '<div class="sched-run-row">'
-                + '<span class="hermes-pill ' + cls + '">' + esc(r.status) + '</span>'
-                + '<span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text)">' + esc(r.summary || "") + '</span>'
-                + '<span style="color:var(--muted)">' + esc(r.finished_at ? formatScheduleLocalTime(r.finished_at) : "") + '</span>'
-                + '</div>';
+            // Show the newest 5 by default; expanding reveals the whole 25-run history.
+            const allRuns = Array.isArray(s.runs) ? s.runs.slice(0, MAX_RUN_HISTORY) : [];
+            const isExpanded = expandedScheduleRunIds.has(s.id);
+            const visibleRuns = isExpanded ? allRuns : allRuns.slice(0, DEFAULT_VISIBLE_RUNS);
+            const runsHtml = visibleRuns.length ? visibleRuns.map(function (r) {
+              const meta = formatScheduleStatusMeta(r.status);
+              const dur = formatDurationMs(r.elapsed_ms);
+              const when = r.finished_at || r.started_at;
+              return '<button type="button" class="sched-run-row" data-sched-id="' + esc(s.id) + '" data-run-id="' + esc(r.run_id) + '"'
+                + ' aria-label="Open run log: ' + esc(meta.label) + '">'
+                + '<span class="hermes-pill ' + esc(meta.cls) + '" title="' + esc(meta.tooltip) + '" data-raw-status="' + esc(r.status) + '">' + esc(meta.label) + '</span>'
+                + '<span class="sched-run-summary">' + esc(r.summary || "") + '</span>'
+                + '<span class="sched-run-tag">' + (r.manual ? "Manual" : "Cron") + '</span>'
+                + (r.elapsed_ms !== null && r.elapsed_ms !== undefined ? '<span class="sched-run-dur">' + esc(dur) + '</span>' : '')
+                + '<span class="sched-run-time">' + esc(formatScheduleLocalTime(when)) + '</span>'
+                + '<span class="sched-run-chevron" aria-hidden="true">&#8250;</span>'
+                + '</button>';
             }).join("") : '<div style="font-size:11.5px;color:var(--muted)">No runs recorded yet.</div>';
+            const showAllBtn = allRuns.length > DEFAULT_VISIBLE_RUNS
+              ? '<button type="button" class="btn-ghost sched-show-all-btn" data-sched-id="' + esc(s.id) + '">'
+                + (isExpanded ? "Show fewer runs" : "Show all runs (" + allRuns.length + ")")
+                + '</button>'
+              : "";
             const cadence = formatCronCadence(typeof s.cron === "string" ? s.cron : "");
             return '<div class="hermes-card" data-sched-id="' + esc(s.id) + '">'
               + '<div class="hermes-card-head">'
@@ -49944,7 +50377,7 @@ body.light .pulse-popover {
               + '<span>Triggered: <strong style="color:var(--text)">' + esc(String(s.triggered_runs || 0)) + '</strong></span>'
               + '</div>'
               + (s.check_cmd ? '<div style="font-size:11.5px;font-family:var(--mono);color:var(--muted);background:var(--bg);padding:5px 8px;border-radius:6px;border:1px solid var(--border)">check (' + esc(s.trigger_on) + '): ' + esc(s.check_cmd) + '</div>' : '')
-              + '<div style="display:flex;flex-direction:column;gap:4px">' + runsHtml + '</div>'
+              + '<div style="display:flex;flex-direction:column;gap:4px">' + runsHtml + showAllBtn + '</div>'
               + '</div>';
           }).join("") + crosslinkHtml;
 
@@ -50046,6 +50479,21 @@ body.light .pulse-popover {
                 return res;
               }, { busyLabel: "Deleting...", toastOnError: true });
             });
+            // Every run row is a real <button>, so Enter/Space open the log natively.
+            card.querySelectorAll("button.sched-run-row[data-run-id]").forEach(function (row) {
+              row.addEventListener("click", function () {
+                openSchedRunLog(row.dataset.schedId || sid, row.dataset.runId || "", row);
+              });
+            });
+            const showAllBtnEl = card.querySelector(".sched-show-all-btn");
+            if (showAllBtnEl) {
+              showAllBtnEl.addEventListener("click", function () {
+                if (expandedScheduleRunIds.has(sid)) expandedScheduleRunIds.delete(sid);
+                else expandedScheduleRunIds.add(sid);
+                // Refetch /api/schedules so the card repaints with the updated expand state.
+                fetchSchedules();
+              });
+            }
           });
         }
         const jumpBtn = schedList.querySelector(".sched-jump-janitor-btn");

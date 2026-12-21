@@ -15,6 +15,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -22,6 +23,7 @@ import uuid
 from typing import Any, Callable
 
 DEFAULT_SCHEDULES_PATH = pathlib.Path.home() / ".claude" / "wolfeden-schedules.json"
+DEFAULT_SCHEDULE_LOGS_DIR = pathlib.Path.home() / ".claude" / "wolfeden-schedule-logs"
 MAX_RUN_HISTORY = 25
 ALLOWED_TRIGGER_ON = ("nonzero", "output", "always")
 ALLOWED_ACTION_TYPES = ("run_pup", "command", "reply_thread", "janitor")
@@ -77,6 +79,18 @@ def default_schedules_path() -> pathlib.Path:
     if override:
         return pathlib.Path(override).expanduser()
     return DEFAULT_SCHEDULES_PATH
+
+
+def default_schedule_logs_dir(store_path: pathlib.Path | None = None) -> pathlib.Path:
+    """Resolve the sidecar run-log directory, isolated next to a custom store."""
+    override = os.environ.get("WOLFEPACK_SCHEDULE_LOGS_DIR", "").strip()
+    if override:
+        return pathlib.Path(override).expanduser()
+    if store_path is not None:
+        store = pathlib.Path(store_path)
+        if store != DEFAULT_SCHEDULES_PATH:
+            return store.parent / f"{store.stem}-logs"
+    return DEFAULT_SCHEDULE_LOGS_DIR
 
 
 def _utc_now_iso() -> str:
@@ -202,10 +216,57 @@ def next_run_iso(expr: str, after: datetime.datetime | None = None, *, max_looka
 
 
 def _safe_id(val: str) -> str:
-    clean = re.sub(r"[^A-Za-z0-9_-]", "", (val or "").strip())
-    if not clean or len(clean) > 80:
+    raw = str(val or "").strip()
+    if not raw or len(raw) > 80 or not re.fullmatch(r"[A-Za-z0-9_-]+", raw):
         raise ValueError("Invalid schedule id")
-    return clean
+    return raw
+
+
+def _safe_run_id(val: str) -> str:
+    raw = str(val or "").strip()
+    if not raw or len(raw) > 80 or not re.fullmatch(r"[A-Za-z0-9_-]+", raw):
+        raise ValueError("Invalid run id")
+    return raw
+
+
+def _clip_text(val: Any, max_chars: int, *, keep_tail: bool = False) -> str:
+    """Bound a captured stdout/stderr blob, optionally keeping the trailing tail."""
+    s = "" if val is None else str(val)
+    if len(s) <= max_chars:
+        return s
+    marker_chars = 15
+    if max_chars <= 20:
+        return s[-max_chars:]
+    if keep_tail:
+        return "...(truncated)\n" + s[-(max_chars - marker_chars):]
+    return s[: max_chars - marker_chars] + "\n...(truncated)"
+
+
+def _build_run_reason(
+    status: str,
+    *,
+    trigger_on: str = "",
+    check_cmd: str = "",
+    check_returncode: Any = None,
+    error: str = "",
+    summary: str = "",
+) -> str:
+    """One plain-English sentence explaining why a run ended the way it did."""
+    if status == "skipped_zero_token":
+        if trigger_on == "output":
+            return "Pre-flight check produced no output; skipped LLM run so 0 tokens were spent."
+        return "Pre-flight check exited 0 (clean); skipped LLM run so 0 tokens were spent."
+    if status == "paused_draining":
+        return "Paused because WolfeDen is draining for a Pulse restart."
+    if status == "ok":
+        if check_cmd:
+            if trigger_on == "nonzero":
+                return f"Pre-flight check exited {check_returncode}; triggered action completed successfully."
+            if trigger_on == "output":
+                return "Pre-flight check produced output; triggered action completed successfully."
+            return "Pre-flight check ran (always trigger); action completed successfully."
+        return "Schedule ran as configured; action completed successfully."
+    return f"Schedule run failed: {(error or summary or 'unknown error')[:240]}"
 
 
 def _run_shell_cmd(cmd: str, cwd: str, timeout_sec: int = 30) -> dict[str, Any]:
@@ -228,9 +289,10 @@ def _run_shell_cmd(cmd: str, cwd: str, timeout_sec: int = 30) -> dict[str, Any]:
         return {
             "ok": proc.returncode == 0,
             "returncode": proc.returncode,
-            "stdout": out[-4000:],
-            "stderr": err[-2000:],
-            "output": combined[-4000:],
+            "stdout": _clip_text(out, 16_000, keep_tail=True),
+            "stderr": _clip_text(err, 8_000, keep_tail=True),
+            # Keep the tail so a trailing traceback survives the clip.
+            "output": _clip_text(combined, 20_000, keep_tail=True),
             "elapsed_ms": int((time.monotonic() - started) * 1000),
             "timed_out": False,
         }
@@ -268,8 +330,10 @@ class CronScheduler:
         on_event: Callable[[str, dict[str, Any]], None] | None = None,
         is_draining: Callable[[], bool] | None = None,
         tick_seconds: float = 15.0,
+        logs_dir: pathlib.Path | str | None = None,
     ):
         self.store_path = pathlib.Path(store_path) if store_path else default_schedules_path()
+        self.logs_dir = pathlib.Path(logs_dir) if logs_dir else default_schedule_logs_dir(self.store_path)
         self.action_runner = action_runner
         self.janitor_runner = janitor_runner
         self.on_event = on_event
@@ -302,6 +366,44 @@ class CronScheduler:
         out["running"] = out.get("id") in self._in_flight
         out["has_zero_token_check"] = bool((out.get("check_cmd") or "").strip())
         return out
+
+    # -- sidecar run logs -----------------------------------------------------
+
+    def _run_log_path(self, schedule_id: str, run_id: str) -> pathlib.Path:
+        """Resolve ``<logs_dir>/<sid>/<rid>.json``, refusing anything outside it."""
+        sid = _safe_id(schedule_id)
+        rid = _safe_run_id(run_id)
+        path = self.logs_dir / sid / f"{rid}.json"
+        base = self.logs_dir.resolve()
+        try:
+            resolved = path.resolve()
+        except OSError as exc:  # pragma: no cover - OS-level path failure
+            raise ValueError("Invalid run log path") from exc
+        if resolved != base and base not in resolved.parents:
+            raise ValueError("Invalid run log path")
+        return path
+
+    def _write_run_log(self, schedule_id: str, run_id: str, run_log: dict[str, Any]) -> None:
+        _atomic_write_json(self._run_log_path(schedule_id, run_id), run_log)
+
+    def _prune_run_logs(self, schedule_id: str, kept_ids: set[str]) -> None:
+        """Drop sidecar files whose run fell off the slim history list."""
+        try:
+            sid = _safe_id(schedule_id)
+            run_dir = self.logs_dir / sid
+            base = self.logs_dir.resolve()
+            if base not in run_dir.resolve().parents:
+                return
+            if not run_dir.is_dir():
+                return
+            for p in run_dir.glob("*.json"):
+                if p.stem not in kept_ids:
+                    try:
+                        p.unlink()
+                    except OSError:
+                        pass
+        except (ValueError, OSError):
+            pass
 
     def list_schedules(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -486,7 +588,69 @@ class CronScheduler:
                 raise ValueError("Built-in schedule cannot be deleted; disable it instead.")
             kept = [it for it in items if it.get("id") != sid]
             self._save_all(kept)
-            return True
+        # Sidecar logs outlive the schedule unless removed here.
+        try:
+            run_dir = self.logs_dir / sid
+            base = self.logs_dir.resolve()
+            if base in run_dir.resolve().parents:
+                shutil.rmtree(run_dir, ignore_errors=True)
+        except OSError:
+            pass
+        return True
+
+    def _record_paused_run(self, sid: str, sched: dict[str, Any]) -> dict[str, Any]:
+        """Record a ``paused_draining`` run (slim summary + full sidecar log)."""
+        run_id = f"run-{uuid.uuid4().hex[:8]}"
+        now_iso = _utc_now_iso()
+        check_cmd = (sched.get("check_cmd") or "").strip()
+        trigger_on = (sched.get("trigger_on") or "nonzero").strip().lower()
+        action_type = (sched.get("action_type") or "run_pup").strip().lower()
+        action_cmd = (sched.get("action_cmd") or "").strip()
+        reason = _build_run_reason("paused_draining")
+        summary = "Paused while WolfeDen drains for a restart."
+        run_rec: dict[str, Any] = {
+            "run_id": run_id,
+            "started_at": now_iso,
+            "finished_at": now_iso,
+            "manual": False,
+            "status": "paused_draining",
+            "summary": summary,
+            "reason": reason,
+            "elapsed_ms": 0,
+            "has_log": True,
+        }
+        run_log = {
+            "run_id": run_id,
+            "schedule_id": sid,
+            "schedule_name": str(sched.get("name") or sid),
+            "started_at": now_iso,
+            "finished_at": now_iso,
+            "manual": False,
+            "status": "paused_draining",
+            "summary": summary,
+            "reason": reason,
+            "check_cmd": check_cmd,
+            "trigger_on": trigger_on,
+            "check_returncode": None,
+            "check_stdout": "",
+            "check_stderr": "",
+            "check_output": "",
+            "check_timed_out": False,
+            "action_type": action_type,
+            "action_cmd": action_cmd,
+            "action_returncode": None,
+            "output": "",
+            "action_stdout": "",
+            "action_stderr": "",
+            "error": "",
+            "rendered_prompt": "",
+            "session_id": None,
+            "child_run_id": None,
+            "elapsed_ms": 0,
+            "has_log": True,
+        }
+        self._record_run(sid, run_rec, run_log=run_log, count_run=False)
+        return run_rec
 
     def execute_schedule(
         self,
@@ -499,7 +663,19 @@ class CronScheduler:
         if not manual and self.is_draining is not None:
             try:
                 if self.is_draining():
-                    return {"ok": False, "status": "paused_draining", "schedule_id": _safe_id(schedule_id)}
+                    sid = _safe_id(schedule_id)
+                    for it in self._load_all():
+                        if it.get("id") == sid:
+                            run_rec = self._record_paused_run(sid, dict(it))
+                            return {
+                                "ok": False,
+                                "status": "paused_draining",
+                                "schedule_id": sid,
+                                "run": run_rec,
+                            }
+                    return {"ok": False, "status": "paused_draining", "schedule_id": sid}
+            except ValueError:
+                raise
             except Exception:
                 pass
         sid = _safe_id(schedule_id)
@@ -552,7 +728,19 @@ class CronScheduler:
         if not manual and self.is_draining is not None:
             try:
                 if self.is_draining():
-                    return {"ok": False, "status": "paused_draining", "schedule_id": _safe_id(schedule_id)}
+                    sid = _safe_id(schedule_id)
+                    for it in self._load_all():
+                        if it.get("id") == sid:
+                            run_rec = self._record_paused_run(sid, dict(it))
+                            return {
+                                "ok": False,
+                                "status": "paused_draining",
+                                "schedule_id": sid,
+                                "run": run_rec,
+                            }
+                    return {"ok": False, "status": "paused_draining", "schedule_id": sid}
+            except ValueError:
+                raise
             except Exception:
                 pass
         sid = _safe_id(schedule_id)
@@ -646,14 +834,20 @@ class CronScheduler:
         ``finally`` under the lock. Every completion path records a run and emits
         ``schedule_run`` — including ``skipped_zero_token`` — so SSE clients never
         hang on a run that finished (or died) out of band.
+        Each run also writes a full diagnostic log to its sidecar file under
+        ``self.logs_dir``; the schedule store keeps only a slim summary so
+        ``GET /api/schedules`` stays small.
         """
         started = time.monotonic()
         final_run_rec: dict[str, Any] | None = None
         result: dict[str, Any] | None = None
+        schedule_name = str(sched.get("name") or sid)
+        check_cmd = (sched.get("check_cmd") or "").strip()
+        trigger_on = (sched.get("trigger_on") or "nonzero").strip().lower()
+        action_type = (sched.get("action_type") or "run_pup").strip().lower()
+        action_cmd = (sched.get("action_cmd") or "").strip()
 
         try:
-            check_cmd = (sched.get("check_cmd") or "").strip()
-            trigger_on = (sched.get("trigger_on") or "nonzero").strip().lower()
             check_output = ""
             triggered = True
             check_result = None
@@ -668,29 +862,84 @@ class CronScheduler:
                 else:
                     triggered = True
 
+            # Everything captured for this run; the sidecar log is this dict
+            # plus the finish fields. The slim record never carries the blobs.
+            run_log: dict[str, Any] = {
+                "run_id": run_id,
+                "schedule_id": sid,
+                "schedule_name": schedule_name,
+                "started_at": started_iso,
+                "manual": bool(manual),
+                "check_cmd": check_cmd,
+                "trigger_on": trigger_on,
+                "check_returncode": check_result["returncode"] if check_result is not None else None,
+                "check_stdout": _clip_text(
+                    check_result.get("stdout", "") if check_result else "", 16_000, keep_tail=True
+                ),
+                "check_stderr": _clip_text(
+                    check_result.get("stderr", "") if check_result else "", 8_000, keep_tail=True
+                ),
+                "check_output": _clip_text(check_output, 20_000, keep_tail=True),
+                "check_timed_out": bool(check_result.get("timed_out", False)) if check_result else False,
+                "action_type": action_type,
+                "action_cmd": action_cmd,
+                "action_returncode": None,
+                "output": "",
+                "action_stdout": "",
+                "action_stderr": "",
+                "error": "",
+                "rendered_prompt": "",
+                "session_id": None,
+                "child_run_id": None,
+            }
+
             if not triggered:
+                summary = "Pre-flight check passed (0 LLM tokens used)."
+                reason = _build_run_reason(
+                    "skipped_zero_token",
+                    trigger_on=trigger_on,
+                    check_cmd=check_cmd,
+                    check_returncode=run_log["check_returncode"],
+                )
+                finished_iso = _utc_now_iso()
+                elapsed_ms = int((time.monotonic() - started) * 1000)
                 run_rec = {
                     "run_id": run_id,
                     "started_at": started_iso,
-                    "finished_at": _utc_now_iso(),
+                    "finished_at": finished_iso,
                     "manual": manual,
                     "status": "skipped_zero_token",
-                    "summary": "Pre-flight check passed (0 LLM tokens used).",
+                    "summary": summary,
+                    "reason": reason,
                     "check_returncode": check_result["returncode"] if check_result else 0,
-                    "elapsed_ms": int((time.monotonic() - started) * 1000),
+                    "elapsed_ms": elapsed_ms,
+                    "has_log": True,
                 }
-                self._record_run(sid, run_rec, minute_key=minute_key, skipped_zero_token=True)
+                run_log.update(
+                    {
+                        "finished_at": finished_iso,
+                        "status": "skipped_zero_token",
+                        "summary": summary,
+                        "reason": reason,
+                        "elapsed_ms": elapsed_ms,
+                        "has_log": True,
+                    }
+                )
+                self._record_run(
+                    sid, run_rec, minute_key=minute_key, skipped_zero_token=True, run_log=run_log
+                )
                 final_run_rec = run_rec
                 result = {"ok": True, "schedule_id": sid, "run": run_rec}
             else:
                 # Triggered — dispatch action!
-                action_type = (sched.get("action_type") or "run_pup").strip().lower()
                 rendered_prompt = (sched.get("prompt") or "").replace(
                     "{check_output}", check_output or "(no output)"
                 )
                 sched_for_run = dict(sched)
                 sched_for_run["rendered_prompt"] = rendered_prompt
 
+                slim_extra: dict[str, Any] = {}
+                res: dict[str, Any] = {}
                 if action_type == "command":
                     res = _run_shell_cmd(
                         sched.get("action_cmd") or "",
@@ -699,50 +948,143 @@ class CronScheduler:
                     )
                     status = "ok" if res["ok"] else "error"
                     summary = (res["output"] or f"Exit code {res['returncode']}")[:300]
-                    extra = {"returncode": res["returncode"], "output": res["output"][-1500:]}
+                    run_log["action_returncode"] = res["returncode"]
+                    run_log["output"] = _clip_text(res.get("output", ""), 20_000, keep_tail=True)
+                    run_log["action_stdout"] = _clip_text(res.get("stdout", ""), 16_000, keep_tail=True)
+                    run_log["action_stderr"] = _clip_text(res.get("stderr", ""), 8_000, keep_tail=True)
+                    slim_extra["returncode"] = res["returncode"]
                 elif action_type == "janitor" and self.janitor_runner is not None:
                     res = self.janitor_runner(sched_for_run) or {}
                     status = "ok" if res.get("ok", True) else "error"
                     summary = str(res.get("summary") or res.get("error") or "Janitor tick completed")[:300]
-                    extra = {k: v for k, v in res.items() if k in ("run_id", "dry_run", "error")}
+                    # res["run_id"] is the janitor's own tick id: never the schedule run id.
+                    run_log["child_run_id"] = res.get("run_id") or None
+                    if "dry_run" in res:
+                        slim_extra["dry_run"] = bool(res.get("dry_run"))
+                    if res.get("error"):
+                        run_log["error"] = _clip_text(res.get("error"), 4_000)
                 elif self.action_runner is not None:
                     res = self.action_runner(sched_for_run, check_output) or {}
                     status = "ok" if res.get("ok", True) else "error"
                     summary = str(res.get("summary") or res.get("error") or "Dispatched")[:300]
-                    extra = {k: v for k, v in res.items() if k in ("session_id", "run_id", "error")}
+                    run_log["session_id"] = res.get("session_id") or None
+                    # The spawned Pup's run id belongs in child_run_id, never run_id.
+                    run_log["child_run_id"] = res.get("run_id") or None
+                    if res.get("error"):
+                        run_log["error"] = _clip_text(res.get("error"), 4_000)
                 else:
                     status = "ok"
                     summary = "Triggered (no action_runner attached)"
-                    extra = {}
 
+                if res.get("code") == "server_draining" or res.get("status") == "paused_draining":
+                    status = "paused_draining"
+                run_log["rendered_prompt"] = _clip_text(rendered_prompt, 16_000)
+
+                error_text = run_log.get("error") or ""
+                reason = _build_run_reason(
+                    status,
+                    trigger_on=trigger_on,
+                    check_cmd=check_cmd,
+                    check_returncode=run_log["check_returncode"],
+                    error=error_text,
+                    summary=summary,
+                )
+                finished_iso = _utc_now_iso()
+                elapsed_ms = int((time.monotonic() - started) * 1000)
                 run_rec = {
                     "run_id": run_id,
                     "started_at": started_iso,
-                    "finished_at": _utc_now_iso(),
+                    "finished_at": finished_iso,
                     "manual": manual,
                     "status": status,
                     "summary": summary,
-                    "elapsed_ms": int((time.monotonic() - started) * 1000),
-                    **extra,
+                    "reason": reason,
+                    "elapsed_ms": elapsed_ms,
+                    "has_log": True,
                 }
-                self._record_run(sid, run_rec, minute_key=minute_key, skipped_zero_token=False)
+                if run_log["check_returncode"] is not None:
+                    run_rec["check_returncode"] = run_log["check_returncode"]
+                if run_log["session_id"]:
+                    run_rec["session_id"] = run_log["session_id"]
+                if run_log["child_run_id"]:
+                    run_rec["child_run_id"] = run_log["child_run_id"]
+                run_rec.update(slim_extra)
+                if error_text:
+                    run_rec["error"] = _clip_text(error_text, 300)
+                run_log.update(
+                    {
+                        "finished_at": finished_iso,
+                        "status": status,
+                        "summary": summary,
+                        "reason": reason,
+                        "elapsed_ms": elapsed_ms,
+                        "has_log": True,
+                    }
+                )
+                self._record_run(
+                    sid,
+                    run_rec,
+                    minute_key=minute_key,
+                    skipped_zero_token=False,
+                    run_log=run_log,
+                    count_run=status != "paused_draining",
+                )
                 final_run_rec = run_rec
                 result = {"ok": status == "ok", "schedule_id": sid, "run": run_rec}
         except Exception as exc:
             # Unexpected failure in the check or the action: still record + emit so
             # SSE clients never spin forever on a run that died silently.
+            error_text = str(exc)
+            summary = error_text[:300]
+            reason = _build_run_reason("error", error=error_text, summary=summary)
+            finished_iso = _utc_now_iso()
+            elapsed_ms = int((time.monotonic() - started) * 1000)
             err_rec = {
                 "run_id": run_id,
                 "started_at": started_iso,
-                "finished_at": _utc_now_iso(),
+                "finished_at": finished_iso,
                 "manual": manual,
                 "status": "error",
-                "summary": str(exc)[:300],
-                "error": str(exc),
-                "elapsed_ms": int((time.monotonic() - started) * 1000),
+                "summary": summary,
+                "reason": reason,
+                "error": _clip_text(error_text, 300),
+                "elapsed_ms": elapsed_ms,
+                "has_log": True,
+            }
+            err_log = {
+                "run_id": run_id,
+                "schedule_id": sid,
+                "schedule_name": schedule_name,
+                "started_at": started_iso,
+                "finished_at": finished_iso,
+                "manual": bool(manual),
+                "status": "error",
+                "summary": summary,
+                "reason": reason,
+                "check_cmd": check_cmd,
+                "trigger_on": trigger_on,
+                "check_returncode": None,
+                "check_stdout": "",
+                "check_stderr": "",
+                "check_output": "",
+                "check_timed_out": False,
+                "action_type": action_type,
+                "action_cmd": action_cmd,
+                "action_returncode": None,
+                "output": "",
+                "action_stdout": "",
+                "action_stderr": "",
+                "error": _clip_text(error_text, 4_000),
+                "rendered_prompt": "",
+                "session_id": None,
+                "child_run_id": None,
+                "elapsed_ms": elapsed_ms,
+                "has_log": True,
             }
             try:
-                self._record_run(sid, err_rec, minute_key=minute_key, skipped_zero_token=False)
+                self._record_run(
+                    sid, err_rec, minute_key=minute_key, skipped_zero_token=False, run_log=err_log
+                )
             except Exception:
                 pass
             final_run_rec = err_rec
@@ -774,7 +1116,19 @@ class CronScheduler:
         *,
         minute_key: str = "",
         skipped_zero_token: bool = False,
+        run_log: dict[str, Any] | None = None,
+        count_run: bool = True,
     ) -> None:
+        """Persist a run's slim summary and, when given, its full sidecar log.
+
+        ``count_run=False`` records the run without bumping either counter (a
+        ``paused_draining`` run never spent a token nor triggered an action).
+        """
+        if run_log is not None:
+            try:
+                self._write_run_log(schedule_id, str(run_rec.get("run_id") or ""), run_log)
+            except (ValueError, OSError):
+                pass  # A bad sidecar path must never lose the run record itself.
         with self._lock:
             items = self._load_all()
             for it in items:
@@ -784,15 +1138,111 @@ class CronScheduler:
                     it["last_summary"] = run_rec["summary"]
                     if minute_key:
                         it["last_minute_key"] = minute_key
-                    if skipped_zero_token:
-                        it["zero_token_skips"] = int(it.get("zero_token_skips") or 0) + 1
-                    else:
-                        it["triggered_runs"] = int(it.get("triggered_runs") or 0) + 1
+                    if count_run:
+                        if skipped_zero_token:
+                            it["zero_token_skips"] = int(it.get("zero_token_skips") or 0) + 1
+                        else:
+                            it["triggered_runs"] = int(it.get("triggered_runs") or 0) + 1
                     runs = it.get("runs") if isinstance(it.get("runs"), list) else []
                     runs.insert(0, run_rec)
-                    it["runs"] = runs[:MAX_RUN_HISTORY]
+                    kept = runs[:MAX_RUN_HISTORY]
+                    it["runs"] = kept
+                    self._prune_run_logs(
+                        schedule_id,
+                        {str(r.get("run_id")) for r in kept if isinstance(r, dict) and r.get("run_id")},
+                    )
                     break
             self._save_all(items)
+
+    def list_schedule_runs(self, schedule_id: str) -> dict[str, Any]:
+        """Slim run history for one schedule (full detail lives in the sidecar logs)."""
+        sid = _safe_id(schedule_id)
+        with self._lock:
+            for it in self._load_all():
+                if it.get("id") == sid:
+                    runs = it.get("runs") if isinstance(it.get("runs"), list) else []
+                    runs = [r for r in runs if isinstance(r, dict)]
+                    return {
+                        "schedule_id": sid,
+                        "schedule_name": it.get("name") or sid,
+                        "max_history": MAX_RUN_HISTORY,
+                        "total": len(runs),
+                        "runs": list(runs[:MAX_RUN_HISTORY]),
+                    }
+        raise LookupError(f"Schedule {sid} not found")
+
+    def get_run_detail(self, schedule_id: str, run_id: str) -> dict[str, Any]:
+        """Full diagnostic record for one run, from its sidecar log when present."""
+        sid = _safe_id(schedule_id)
+        rid = _safe_run_id(run_id)
+        with self._lock:
+            sched = None
+            for it in self._load_all():
+                if it.get("id") == sid:
+                    sched = dict(it)
+                    break
+            if sched is None:
+                raise LookupError(f"Schedule {sid} not found")
+
+            try:
+                log_path = self._run_log_path(sid, rid)
+            except ValueError:
+                log_path = None
+            if log_path is not None and log_path.is_file():
+                try:
+                    raw = json.loads(log_path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    raw = None
+                if isinstance(raw, dict):
+                    raw["schedule_id"] = raw.get("schedule_id") or sid
+                    raw["schedule_name"] = raw.get("schedule_name") or sched.get("name") or sid
+                    raw["run_id"] = raw.get("run_id") or rid
+                    raw["has_log"] = True
+                    return raw
+
+            runs = sched.get("runs") if isinstance(sched.get("runs"), list) else []
+            for r in runs:
+                if isinstance(r, dict) and r.get("run_id") == rid:
+                    status = str(r.get("status") or "")
+                    return {
+                        "run_id": rid,
+                        "schedule_id": sid,
+                        "schedule_name": sched.get("name") or sid,
+                        "started_at": r.get("started_at"),
+                        "finished_at": r.get("finished_at"),
+                        "manual": bool(r.get("manual")),
+                        "status": status,
+                        "summary": str(r.get("summary") or ""),
+                        "reason": _build_run_reason(
+                            status,
+                            trigger_on=str(sched.get("trigger_on") or ""),
+                            check_cmd=str(sched.get("check_cmd") or ""),
+                            check_returncode=r.get("check_returncode"),
+                            error=str(r.get("error") or ""),
+                            summary=str(r.get("summary") or ""),
+                        ),
+                        "check_cmd": str(sched.get("check_cmd") or ""),
+                        "trigger_on": str(sched.get("trigger_on") or ""),
+                        "check_returncode": r.get("check_returncode"),
+                        "check_stdout": "",
+                        "check_stderr": "",
+                        "check_output": "",
+                        "check_timed_out": False,
+                        "action_type": str(sched.get("action_type") or ""),
+                        "action_cmd": str(sched.get("action_cmd") or ""),
+                        "action_returncode": r.get("returncode"),
+                        "output": "",
+                        "action_stdout": "",
+                        "action_stderr": "",
+                        "error": str(r.get("error") or ""),
+                        "rendered_prompt": "",
+                        "session_id": r.get("session_id"),
+                        "child_run_id": r.get("child_run_id"),
+                        "elapsed_ms": r.get("elapsed_ms"),
+                        "has_log": False,
+                        "legacy_summary_only": True,
+                    }
+        raise LookupError(f"Run {rid} not found for schedule {sid}")
 
     def tick(self, now: datetime.datetime | None = None, *, async_dispatch: bool = True) -> list[str]:
         """Evaluate all enabled schedules for ``now`` and dispatch due ones. Returns fired IDs."""

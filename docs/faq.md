@@ -48,6 +48,11 @@
 - **Why this happens:** When your primary CLI hits a rate limit or auth expiry, WolfeDen warns you before routing onto a metered API key so you never get surprised by API charges.
 - **How to avoid it next time:** Configure a priority chain in **Settings → 3. Packs & Failover** (e.g., `#1 Neon → #2 Claude → #3 Local Qwen4`) with automatic failover at `90–95%`.
 
+### "Why does my Cron watcher show `Clean (0 tokens)` (or `skipped_zero_token`), and how can I see what actually ran?"
+- **Quick fix:** Click any run row on the schedule card in the **Cron** tab to open the **Cron Run Log** modal. It shows the exact pre-flight command (`check_cmd`), exit code, scrollable stdout/stderr (with a **Copy** button), duration, any action output or rendered prompt, and an **`Open Thread →`** jump button when a run spawned or updated a thread. Click **`Show all runs (N)`** to expand up to 25 retained runs.
+- **Why this happens:** Zero-token watchers execute your local `check_cmd` first and skip waking an LLM whenever the check reports clean (`skipped_zero_token`), so you spend **0 tokens** while still verifying your repo or service on schedule.
+- **How to avoid it next time:** Nothing is broken—`Clean (0 tokens)` means your watcher checked and found no issues. If you want to verify a watcher's trigger path, click **Run Now** and inspect the Run Log modal to confirm `check_cmd` and `trigger_on` (`nonzero`, `output`, or `always`) match what your script emits.
+
 ---
 
 ## 4. Permissions, Safety & Fencing

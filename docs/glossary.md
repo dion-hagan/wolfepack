@@ -217,5 +217,10 @@
 ### Absence Mode & Cron Watchers
 - **Plain English:** Zero-token scheduled watchers (Cron tab) and unattended safety guardrails (auto-failover, Low-Spend protection, Tier-3 walls, ngrok remote access) that let your Den keep shipping safely while you're away from your desk.
 
+### Zero-Token Watchers (`check_cmd`) & `skipped_zero_token` (`Clean (0 tokens)`)
+- **Plain English:** A lightweight local pre-flight shell script (`check_cmd`) that runs on a Cron schedule before waking any AI agent. When the pre-flight check finds nothing actionable (e.g., exit code `0` under `nonzero`, or empty stdout under `output`), WolfeDen skips the LLM run completely and logs **`Clean (0 tokens)`** (raw status slug: `skipped_zero_token`).
+- **Where you see it:** Cron tab → Custom Cron Schedules run rows (`Clean (0 tokens)`, `Triggered · OK`, `Failed`, `Paused (Pulse drain)`). Click any run row to open the **Cron Run Log** modal with the full pre-flight command, exit code, bounded stdout/stderr, action output/error, collapsible rendered prompt, and an **`Open Thread →`** button when a Pup or thread was launched; click **`Show all runs (N)`** to inspect up to 25 retained runs.
+- **Why it matters:** Keeps always-on monitoring (`*/10` incident checks, nightly test watches) genuinely `$0` when everything is healthy, while still preserving full diagnostic proof of what the pre-flight command actually checked.
+
 ### Turn Checkpoint (`/undo`)
 - **Plain English:** Automatic snapshots of thread/workspace state before risky turns so you can roll back cleanly from the Memory tab if an experiment goes sideways.
