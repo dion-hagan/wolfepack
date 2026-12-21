@@ -232,9 +232,10 @@ class TestV130UiAuditFixes(_HermeticE2EServerMixin, unittest.TestCase):
                         timeout=5000,
                     )
 
-                    # Switch to Tasks view -> check running ETA pill contrast & uninitialized project calm notice.
+                    # Switch to Tasks view -> select Board layout to check running ETA pill contrast & uninitialized project calm notice.
                     page.click('#navTabs [data-view="command"]')
                     page.click('#commandSidebar [data-view="tasks"]')
+                    page.click('#beadsLayoutTabs [data-beads-layout="board"]')
                     page.wait_for_selector("#beadsKanbanBoard .bead-card", state="visible", timeout=15000)
                     eta_contrast = page.evaluate(
                         """() => {
@@ -307,6 +308,8 @@ class TestV130UiAuditFixes(_HermeticE2EServerMixin, unittest.TestCase):
                     mpage.goto(self.base_url + "/", wait_until="domcontentloaded")
                     mpage.wait_for_selector("#sessionList", timeout=15000)
                     mpage.evaluate('() => { const cmd = document.querySelector(\'#navTabs [data-view="command"]\'); if (cmd) cmd.click(); const b = document.querySelector(\'#commandSidebar [data-view="tasks"]\'); if (b) b.click(); }')
+                    mpage.wait_for_selector('#beadsLayoutTabs [data-beads-layout="board"]', state="visible", timeout=15000)
+                    mpage.click('#beadsLayoutTabs [data-beads-layout="board"]')
                     mpage.wait_for_selector("#beadsKanbanBoard .bead-card", state="visible", timeout=15000)
                     overflow_x = mpage.evaluate("() => document.documentElement.scrollWidth - document.documentElement.clientWidth")
                     self.assertLessEqual(overflow_x, 1, f"mobile tasks overflowX={overflow_x}")
@@ -530,6 +533,8 @@ class TestV130UiAuditFixes(_HermeticE2EServerMixin, unittest.TestCase):
 
                         # Tasks & Bead Show badges (.fleet-chip-k, .bead-show-pill.pri, .bead-pretty-empty)
                         page.click('#commandSidebar [data-view="tasks"]')
+                        page.wait_for_selector('#beadsLayoutTabs [data-beads-layout="board"]', state="visible", timeout=15000)
+                        page.click('#beadsLayoutTabs [data-beads-layout="board"]')
                         page.wait_for_selector("#beadsKanbanBoard .bead-card", state="visible", timeout=15000)
                         t_ratios = page.evaluate(contrast_js, [".fleet-chip-k", ".fleet-pace-pill.tone-green"])
                         for sel, val in t_ratios.items():

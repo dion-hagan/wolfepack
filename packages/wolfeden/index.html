@@ -11857,6 +11857,623 @@ button.cockpit-pill:hover { border-color: var(--border-strong); color: var(--tex
 .beads-dag-bead-cell { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; min-width: 200px; }
 .beads-dag-actions { display: inline-flex; gap: 4px; flex-wrap: wrap; }
 .beads-dag-actions .bead-action { font-size: 10px; padding: 2px 7px; }
+/* Timeline Forecast Table UI (wp-fqr.2) */
+.beads-timeline-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-right: 2px;
+}
+.beads-timeline-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  flex-shrink: 0;
+}
+.beads-timeline-header.is-loading { opacity: 0.78; }
+.btl-summary-group {
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1 1 320px;
+}
+.btl-summary-pill {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 11px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface-2);
+  min-width: 0;
+}
+.btl-summary-pill.is-whatif {
+  border-color: rgba(232, 156, 82, 0.45);
+  background: rgba(232, 156, 82, 0.12);
+}
+.btl-pill-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.btl-summary-pill.is-whatif .btl-pill-label { color: #f2b274; }
+.btl-pill-sub { font-weight: 500; text-transform: none; }
+.btl-pill-value-row {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.btl-pill-value {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.beads-whatif-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px 4px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 9px;
+  background: var(--surface-2);
+  flex-shrink: 0;
+}
+.btl-stepper-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  margin-right: 2px;
+}
+.btl-stepper-btn {
+  width: 26px;
+  height: 26px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 15px;
+  line-height: 1;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.btl-stepper-btn:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: var(--claude);
+}
+.btl-stepper-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+.btl-stepper-val {
+  min-width: 62px;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.btl-legend {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 0 4px;
+  font-size: 11px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.btl-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.btl-swatch {
+  width: 10px;
+  height: 8px;
+  border-radius: 3px;
+  display: inline-block;
+  flex-shrink: 0;
+}
+.btl-swatch.state-in_flight { background: #64bdd6; }
+.btl-swatch.state-queued { background: #8f8273; }
+.btl-swatch.state-blocked { background: #e47470; }
+.btl-swatch.state-saved {
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(107, 196, 140, 0.72),
+    rgba(107, 196, 140, 0.72) 3px,
+    rgba(107, 196, 140, 0.25) 3px,
+    rgba(107, 196, 140, 0.25) 6px
+  );
+  border: 1px solid #6bc48c;
+}
+.btl-legend-span {
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.btl-table-shell {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.beads-timeline-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.beads-timeline-table th {
+  text-align: left;
+  padding: 8px 10px;
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border);
+}
+.beads-timeline-table td {
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.beads-timeline-table tbody tr:last-child td { border-bottom: none; }
+.btl-col-id { width: 15%; }
+.btl-col-work { width: 31%; }
+.btl-col-horizon { width: 26%; }
+.btl-col-current { width: 14%; }
+.btl-col-whatif { width: 14%; }
+.btl-row {
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+.btl-row:hover td,
+.btl-row:focus-visible td { background: var(--hover); }
+.btl-row:focus-visible { outline: 2px solid var(--claude); outline-offset: -2px; }
+.btl-id-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.btl-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  background: #9d9183;
+}
+.btl-status-dot.state-in_flight { background: #64bdd6; }
+.btl-status-dot.state-queued { background: #b5a99b; }
+.btl-status-dot.state-blocked { background: #e47470; }
+.btl-status-dot.state-closed { background: #6bc48c; }
+.btl-id-mono {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.btl-cp-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: #f4cd78;
+  background: rgba(232, 184, 92, 0.18);
+  border: 1px solid rgba(232, 184, 92, 0.42);
+}
+.btl-work-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.35;
+  margin-bottom: 4px;
+  overflow-wrap: anywhere;
+}
+.btl-work-chips {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.btl-state-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.45;
+  border: 1px solid transparent;
+}
+.btl-state-chip.state-in_flight {
+  color: #7dd3ea;
+  background: rgba(100, 189, 214, 0.16);
+  border-color: rgba(100, 189, 214, 0.36);
+}
+.btl-state-chip.state-queued {
+  color: #d8cfc3;
+  background: var(--surface-2);
+  border-color: var(--border-strong);
+}
+.btl-state-chip.state-blocked {
+  color: #f59e9b;
+  background: rgba(228, 116, 112, 0.16);
+  border-color: rgba(228, 116, 112, 0.38);
+}
+.btl-state-chip.state-closed {
+  color: #86d9a4;
+  background: rgba(107, 196, 140, 0.16);
+  border-color: rgba(107, 196, 140, 0.36);
+}
+.btl-dep-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(228, 116, 112, 0.42);
+  background: rgba(228, 116, 112, 0.12);
+  color: #f5a9a6;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.45;
+  cursor: pointer;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.btl-dep-chip:hover {
+  background: rgba(228, 116, 112, 0.24);
+  border-color: #e47470;
+}
+.btl-bar-track {
+  position: relative;
+  width: 100%;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+.btl-bar {
+  position: absolute;
+  top: 1px;
+  bottom: 1px;
+  border-radius: 999px;
+  background: #8f8273;
+}
+.btl-bar.state-in_flight { background: #64bdd6; }
+.btl-bar.state-queued { background: #9b8e80; }
+.btl-bar.state-blocked { background: #e47470; }
+.btl-bar.state-closed { background: #6bc48c; }
+.btl-bar.is-whatif { z-index: 2; }
+.btl-bar-saved {
+  position: absolute;
+  top: 1px;
+  bottom: 1px;
+  border-radius: 0 999px 999px 0;
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(107, 196, 140, 0.72),
+    rgba(107, 196, 140, 0.72) 4px,
+    rgba(107, 196, 140, 0.24) 4px,
+    rgba(107, 196, 140, 0.24) 8px
+  );
+  border-left: 1px solid #6bc48c;
+  z-index: 1;
+}
+.btl-eta-time {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.3;
+}
+.btl-eta-dur {
+  font-size: 10.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  margin-top: 2px;
+}
+.btl-delta-badge {
+  display: inline-flex;
+  align-items: center;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  border-radius: 999px;
+  padding: 0 6px;
+  line-height: 1.45;
+}
+.btl-delta-badge.is-faster {
+  color: #86d9a4;
+  background: rgba(107, 196, 140, 0.16);
+  border: 1px solid rgba(107, 196, 140, 0.36);
+}
+.btl-delta-same {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.beads-timeline-closed {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.btl-closed-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 11px;
+  background: var(--surface-2);
+}
+.btl-closed-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 700;
+  padding: 2px 4px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.btl-closed-toggle:hover { background: var(--hover); }
+.btl-closed-caret { font-size: 11px; color: var(--muted); }
+.btl-closed-count {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--muted);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0 7px;
+}
+.btl-calibration-pill {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  border-radius: 999px;
+  padding: 2px 9px;
+  border: 1px solid var(--border-strong);
+}
+.btl-calibration-pill.tone-good {
+  color: #86d9a4;
+  background: rgba(107, 196, 140, 0.16);
+  border-color: rgba(107, 196, 140, 0.36);
+}
+.btl-calibration-pill.tone-warn {
+  color: #f4cd78;
+  background: rgba(232, 184, 92, 0.16);
+  border-color: rgba(232, 184, 92, 0.4);
+}
+.btl-calibration-pill.tone-neutral {
+  color: var(--muted);
+  background: var(--surface);
+  border-color: var(--border);
+}
+.btl-closed-body {
+  border-top: 1px solid var(--border);
+  max-height: 240px;
+  overflow-y: auto;
+}
+.btl-closed-empty {
+  padding: 10px 12px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.btl-closed-row {
+  display: grid;
+  grid-template-columns: minmax(76px, 110px) 1fr auto auto;
+  gap: 10px;
+  align-items: center;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--border);
+  cursor: pointer;
+  font-size: 11.5px;
+}
+.btl-closed-row:last-child { border-bottom: none; }
+.btl-closed-row:hover,
+.btl-closed-row:focus-visible { background: var(--hover); }
+.btl-closed-title {
+  color: var(--text);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.btl-closed-metric {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.btl-closed-time {
+  font-size: 10.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+/* Light-theme WCAG AA (>= 4.5:1) overrides for Timeline Forecast Table */
+:root[data-theme="light"] .btl-summary-pill.is-whatif,
+body.theme-light .btl-summary-pill.is-whatif {
+  border-color: rgba(154, 75, 11, 0.42);
+  background: rgba(154, 75, 11, 0.11);
+}
+:root[data-theme="light"] .btl-summary-pill.is-whatif .btl-pill-label,
+body.theme-light .btl-summary-pill.is-whatif .btl-pill-label {
+  color: #7d3b07;
+}
+:root[data-theme="light"] .btl-swatch.state-in_flight,
+body.theme-light .btl-swatch.state-in_flight,
+:root[data-theme="light"] .btl-status-dot.state-in_flight,
+body.theme-light .btl-status-dot.state-in_flight,
+:root[data-theme="light"] .btl-bar.state-in_flight,
+body.theme-light .btl-bar.state-in_flight { background: #0f647c; }
+:root[data-theme="light"] .btl-swatch.state-queued,
+body.theme-light .btl-swatch.state-queued,
+:root[data-theme="light"] .btl-status-dot.state-queued,
+body.theme-light .btl-status-dot.state-queued,
+:root[data-theme="light"] .btl-bar.state-queued,
+body.theme-light .btl-bar.state-queued { background: #665747; }
+:root[data-theme="light"] .btl-swatch.state-blocked,
+body.theme-light .btl-swatch.state-blocked,
+:root[data-theme="light"] .btl-status-dot.state-blocked,
+body.theme-light .btl-status-dot.state-blocked,
+:root[data-theme="light"] .btl-bar.state-blocked,
+body.theme-light .btl-bar.state-blocked { background: #ad2d28; }
+:root[data-theme="light"] .btl-status-dot.state-closed,
+body.theme-light .btl-status-dot.state-closed,
+:root[data-theme="light"] .btl-bar.state-closed,
+body.theme-light .btl-bar.state-closed { background: #16653a; }
+:root[data-theme="light"] .btl-swatch.state-saved,
+body.theme-light .btl-swatch.state-saved,
+:root[data-theme="light"] .btl-bar-saved,
+body.theme-light .btl-bar-saved {
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(22, 101, 58, 0.52),
+    rgba(22, 101, 58, 0.52) 4px,
+    rgba(22, 101, 58, 0.16) 4px,
+    rgba(22, 101, 58, 0.16) 8px
+  );
+  border-color: #16653a;
+}
+:root[data-theme="light"] .btl-cp-badge,
+body.theme-light .btl-cp-badge {
+  color: #6e4404;
+  background: rgba(133, 86, 6, 0.14);
+  border-color: rgba(133, 86, 6, 0.42);
+}
+:root[data-theme="light"] .btl-state-chip.state-in_flight,
+body.theme-light .btl-state-chip.state-in_flight {
+  color: #0a5064;
+  background: rgba(15, 100, 124, 0.12);
+  border-color: rgba(15, 100, 124, 0.34);
+}
+:root[data-theme="light"] .btl-state-chip.state-queued,
+body.theme-light .btl-state-chip.state-queued {
+  color: #4a3e31;
+  background: #efe6d6;
+  border-color: #bca88e;
+}
+:root[data-theme="light"] .btl-state-chip.state-blocked,
+body.theme-light .btl-state-chip.state-blocked {
+  color: #8e1e1a;
+  background: rgba(173, 45, 40, 0.12);
+  border-color: rgba(173, 45, 40, 0.35);
+}
+:root[data-theme="light"] .btl-state-chip.state-closed,
+body.theme-light .btl-state-chip.state-closed {
+  color: #0f542f;
+  background: rgba(22, 101, 58, 0.12);
+  border-color: rgba(22, 101, 58, 0.34);
+}
+:root[data-theme="light"] .btl-dep-chip,
+body.theme-light .btl-dep-chip {
+  color: #8e1e1a;
+  background: rgba(173, 45, 40, 0.1);
+  border-color: rgba(173, 45, 40, 0.36);
+}
+:root[data-theme="light"] .btl-delta-badge.is-faster,
+body.theme-light .btl-delta-badge.is-faster,
+:root[data-theme="light"] .btl-calibration-pill.tone-good,
+body.theme-light .btl-calibration-pill.tone-good {
+  color: #0f542f;
+  background: rgba(22, 101, 58, 0.13);
+  border-color: rgba(22, 101, 58, 0.36);
+}
+:root[data-theme="light"] .btl-calibration-pill.tone-warn,
+body.theme-light .btl-calibration-pill.tone-warn {
+  color: #6e4404;
+  background: rgba(133, 86, 6, 0.13);
+  border-color: rgba(133, 86, 6, 0.38);
+}
+@media (max-width: 760px) {
+  .beads-timeline-header {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .btl-summary-group { flex-direction: column; }
+  .beads-whatif-stepper { justify-content: space-between; }
+  .btl-legend-span { margin-left: 0; width: 100%; }
+  .beads-timeline-table thead { display: none; }
+  .beads-timeline-table,
+  .beads-timeline-table tbody,
+  .beads-timeline-table tr,
+  .beads-timeline-table td {
+    display: block;
+    width: 100%;
+  }
+  .btl-row {
+    border-bottom: 1px solid var(--border);
+    padding: 8px 10px;
+  }
+  .beads-timeline-table tbody tr:last-child { border-bottom: none; }
+  .beads-timeline-table td {
+    border-bottom: none;
+    padding: 3px 0;
+  }
+  .btl-col-current,
+  .btl-col-whatif {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .btl-col-current::before,
+  .btl-col-whatif::before {
+    content: attr(data-label);
+    font-size: 10px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    color: var(--muted);
+  }
+  .btl-closed-row {
+    grid-template-columns: 1fr auto;
+    gap: 4px 8px;
+  }
+  .btl-closed-title { grid-column: 1 / -1; white-space: normal; }
+}
 /* Collapsible legacy tasks banner */
 .legacy-tasks-banner {
   border: 1px dashed var(--border-strong);
@@ -17260,7 +17877,8 @@ body.light .pulse-popover {
       <div class="beads-board-panel" id="beadsBoardPanel">
         <div class="beads-toolbar" id="beadsToolbar">
           <div class="beads-layout-tabs" id="beadsLayoutTabs" role="tablist" aria-label="Beads layout">
-            <button class="beads-layout-tab active" type="button" data-beads-layout="board" role="tab" aria-selected="true">Board</button>
+            <button class="beads-layout-tab active" type="button" data-beads-layout="timeline" role="tab" aria-selected="true">Timeline</button>
+            <button class="beads-layout-tab" type="button" data-beads-layout="board" role="tab" aria-selected="false">Board</button>
             <button class="beads-layout-tab" type="button" data-beads-layout="agents" role="tab" aria-selected="false">By Agent</button>
             <button class="beads-layout-tab" type="button" data-beads-layout="dag" role="tab" aria-selected="false">DAG / List</button>
           </div>
@@ -17313,7 +17931,8 @@ body.light .pulse-popover {
         <div class="beads-active-filters" id="beadsActiveFilterChips" aria-label="Active filters" style="display:none"></div>
         <div id="beadsBoardNotice" role="status"></div>
         <div class="beads-viewport" id="beadsViewport">
-          <div class="beads-kanban" id="beadsKanbanBoard"></div>
+          <div class="beads-timeline-wrap" id="beadsTimelineView"></div>
+          <div class="beads-kanban" id="beadsKanbanBoard" style="display:none"></div>
           <div class="beads-agent-lanes" id="beadsAgentLanes" style="display:none"></div>
           <div class="beads-dag-wrap" id="beadsDagList" style="display:none"></div>
         </div>
@@ -19784,6 +20403,7 @@ body.light .pulse-popover {
 <script src="/js/scaling-charts.js"></script>
 <script src="/js/four-page-shell.js"></script>
 <script src="/js/visual-inbox.js"></script>
+<script src="/js/beads-timeline.js"></script>
 <script>
 (function () {
   const QUEUE_LS_KEY = "wolfeden_msg_queues_v1";
@@ -48495,12 +49115,46 @@ body.light .pulse-popover {
   }
   // --- End Bead ETA Engine pure helpers (wp-ff2) ---
 
+  const BEADS_LAYOUT_LS_KEY = "wolfeden_beads_layout_v1";
+  function loadBeadsLayoutPref() {
+    try {
+      const raw = localStorage.getItem(BEADS_LAYOUT_LS_KEY);
+      if (window.WolfeDenBeadsTimeline && typeof window.WolfeDenBeadsTimeline.normalizeLayout === "function") {
+        return window.WolfeDenBeadsTimeline.normalizeLayout(raw);
+      }
+      const val = String(raw || "").trim().toLowerCase();
+      return (val === "timeline" || val === "board" || val === "agents" || val === "dag") ? val : "timeline";
+    } catch (_) {
+      return "timeline";
+    }
+  }
+  function saveBeadsLayoutPref(layout) {
+    try {
+      const val = (window.WolfeDenBeadsTimeline && typeof window.WolfeDenBeadsTimeline.normalizeLayout === "function")
+        ? window.WolfeDenBeadsTimeline.normalizeLayout(layout)
+        : ((layout === "board" || layout === "agents" || layout === "dag") ? layout : "timeline");
+      localStorage.setItem(BEADS_LAYOUT_LS_KEY, val);
+    } catch (_) {}
+  }
+  function syncLayoutTabsUi() {
+    const layoutTabs = $cid("beadsLayoutTabs");
+    if (!layoutTabs) return;
+    for (const tab of layoutTabs.querySelectorAll(".beads-layout-tab")) {
+      const on = tab.getAttribute("data-beads-layout") === cockpit.layout;
+      tab.classList.toggle("active", on);
+      tab.setAttribute("aria-selected", on ? "true" : "false");
+    }
+  }
+
   const cockpit = {
     snapshot: null,
     bdBannerDismissed: (function () {
       try { return localStorage.getItem(COCKPIT_BD_BANNER_LS_KEY) === "1"; } catch (_) { return false; }
     })(),
-    layout: "board",
+    layout: loadBeadsLayoutPref(),
+    whatIfBetas: null,
+    timelineSummary: null,
+    timelineClosedExpanded: false,
     sort: loadBeadSortPref(),
     epicFilter: "all",
     packFilter: "",
@@ -50106,17 +50760,67 @@ body.light .pulse-popover {
     wrap.replaceChildren(table);
   }
 
+  function renderTimelineLayout(filtered, byId) {
+    const wrap = $cid("beadsTimelineView");
+    if (!wrap) return;
+    const mod = window.WolfeDenBeadsTimeline;
+    if (!mod || typeof mod.renderTimelineView !== "function") {
+      wrap.innerHTML = '<div class="beads-empty">Timeline view module unavailable.</div>';
+      return;
+    }
+    mod.renderTimelineView(wrap, {
+      beads: filtered,
+      allBeads: cockpit.beadsItems || [],
+      byId: byId,
+      summary: cockpit.timelineSummary,
+      whatIfBetas: cockpit.whatIfBetas,
+      closedExpanded: cockpit.timelineClosedExpanded,
+      sort: normalizeBeadSort(cockpit.sort),
+      compareFn: function (a, b) { return compareBeads(a, b, cockpit.sort, byId); },
+      resolveTitle: function (bead) {
+        const ep = beadCleanEpicName(bead, byId);
+        const t = String((bead && bead.title) || "(untitled)").trim();
+        return ep ? (ep + " / " + t) : t;
+      },
+      onStepWhatIf: function (nextBetas) {
+        cockpit.whatIfBetas = nextBetas;
+        fetchBeadsList();
+      },
+      onOpenBead: function (beadId, projectId) {
+        openBeadShowPage(beadId, projectId ? { projectId: projectId } : undefined);
+      },
+      onToggleClosed: function (expanded) {
+        cockpit.timelineClosedExpanded = Boolean(expanded);
+        renderUnifiedBeadsCockpit();
+      },
+      onFocusDep: function (depId) {
+        const id = String(depId || "").trim();
+        if (!id) return;
+        const target = byId && byId[id] ? byId[id] : null;
+        const st = target ? String(target.status || "").toLowerCase() : "";
+        if ((st === "closed" || st === "done") && !cockpit.timelineClosedExpanded) {
+          cockpit.timelineClosedExpanded = true;
+          renderUnifiedBeadsCockpit();
+        }
+        focusBeadById(id);
+      },
+    });
+  }
+
   function renderUnifiedBeadsCockpit() {
     const items = cockpit.beadsItems || [];
     const byId = indexBeadsById(items);
     renderInitiativeBar(items);
     const filtered = filterCockpitBeads(items, byId);
     syncSortControlUi();
+    syncLayoutTabsUi();
     renderActiveFilterUi();
 
+    const timelineEl = $cid("beadsTimelineView");
     const kanbanEl = $cid("beadsKanbanBoard");
     const lanesEl = $cid("beadsAgentLanes");
     const dagEl = $cid("beadsDagList");
+    if (timelineEl) timelineEl.style.display = cockpit.layout === "timeline" ? "" : "none";
     if (kanbanEl) kanbanEl.style.display = cockpit.layout === "board" ? "" : "none";
     if (lanesEl) lanesEl.style.display = cockpit.layout === "agents" ? "" : "none";
     if (dagEl) dagEl.style.display = cockpit.layout === "dag" ? "" : "none";
@@ -50127,7 +50831,8 @@ body.light .pulse-popover {
       grpBtn.setAttribute("aria-pressed", cockpit.groupByInitiative ? "true" : "false");
     }
 
-    if (cockpit.layout === "board") renderKanbanLayout(filtered, byId);
+    if (cockpit.layout === "timeline") renderTimelineLayout(filtered, byId);
+    else if (cockpit.layout === "board") renderKanbanLayout(filtered, byId);
     else if (cockpit.layout === "agents") renderAgentLanesLayout(filtered, byId);
     else renderDagListLayout(filtered, byId);
 
@@ -50157,6 +50862,7 @@ body.light .pulse-popover {
     if (pid === BEADS_ALL_PROJECTS) {
       if (!projs.length) {
         cockpit.beadsItems = [];
+        cockpit.timelineSummary = null;
         updateTasksCountPillFromBeads([]);
         renderUnifiedBeadsCockpit();
         beadNotice("Create or select a project to load its beads DAG.");
@@ -50167,6 +50873,7 @@ body.light .pulse-popover {
           const params = new URLSearchParams();
           params.set("project_id", String(p.id));
           params.set("enriched", "1");
+          if (cockpit.whatIfBetas != null) params.set("what_if_betas", String(cockpit.whatIfBetas));
           if (epicParam) params.set("epic_id", epicParam);
           const res = await fetch("/api/beads?" + params.toString(), { cache: "no-store" });
           const data = await res.json().catch(function () { return null; });
@@ -50179,23 +50886,33 @@ body.light .pulse-popover {
               _project_name: String(p.name || p.slug || p.id),
             });
           });
-          return { ok: true, beads: rows, project: p };
+          return {
+            ok: true,
+            beads: rows,
+            timelineSummary: data.timeline_summary && typeof data.timeline_summary === "object" ? data.timeline_summary : null,
+            project: p,
+          };
         } catch (err) {
           return { ok: false, error: err && err.message ? err.message : String(err), project: p };
         }
       }));
       const merged = [];
+      const summaries = [];
       let anyOk = false;
       let bdMissingHint = "";
       for (const r of results) {
         if (r.ok) {
           anyOk = true;
           for (const b of r.beads) merged.push(b);
+          if (r.timelineSummary) summaries.push(r.timelineSummary);
         } else if (r.status === 503 && r.data && r.data.code === "bd_not_found") {
           bdMissingHint = r.data.install_hint || "";
         }
       }
       cockpit.beadsItems = merged;
+      cockpit.timelineSummary = (window.WolfeDenBeadsTimeline && typeof window.WolfeDenBeadsTimeline.mergeTimelineSummaries === "function")
+        ? window.WolfeDenBeadsTimeline.mergeTimelineSummaries(summaries, merged)
+        : (summaries.length ? summaries[0] : null);
       updateTasksCountPillFromBeads(merged);
       syncToolbarFilterOptions(merged);
       if (!anyOk && bdMissingHint) {
@@ -50214,12 +50931,14 @@ body.light .pulse-popover {
     const params = new URLSearchParams();
     params.set("project_id", pid);
     params.set("enriched", "1");
+    if (cockpit.whatIfBetas != null) params.set("what_if_betas", String(cockpit.whatIfBetas));
     if (epicParam) params.set("epic_id", epicParam);
     try {
       const res = await fetch("/api/beads?" + params.toString(), { cache: "no-store" });
       const data = await res.json().catch(function () { return null; });
       if (res.status === 503 && data && data.code === "bd_not_found") {
         cockpit.beadsItems = [];
+        cockpit.timelineSummary = null;
         updateTasksCountPillFromBeads([]);
         renderUnifiedBeadsCockpit();
         beadNotice("<strong>Beads CLI (<code>bd</code>) not detected on the server.</strong> "
@@ -50229,6 +50948,7 @@ body.light .pulse-popover {
       }
       if (!res.ok || !data || data.ok !== true) {
         cockpit.beadsItems = [];
+        cockpit.timelineSummary = null;
         updateTasksCountPillFromBeads([]);
         renderUnifiedBeadsCockpit();
         beadNotice("Could not load beads: " + esc((data && data.error) || ("HTTP " + res.status)), "error");
@@ -50239,6 +50959,9 @@ body.light .pulse-popover {
       cockpit.beadsItems = (Array.isArray(data.beads) ? data.beads : []).map(function (b) {
         return Object.assign({}, b, { _project_id: pid, _project_name: pName });
       });
+      cockpit.timelineSummary = data.timeline_summary && typeof data.timeline_summary === "object"
+        ? data.timeline_summary
+        : null;
       if (data.beads_initialized === false) {
         beadNotice("<strong>Beads is not initialized in " + esc(pName) + " yet.</strong> Run <code>bd init</code> in that repository to enable the Beads board here.");
       } else {
@@ -50249,6 +50972,7 @@ body.light .pulse-popover {
       renderUnifiedBeadsCockpit();
     } catch (err) {
       cockpit.beadsItems = [];
+      cockpit.timelineSummary = null;
       renderUnifiedBeadsCockpit();
       beadNotice("Network error loading beads: " + esc(err && err.message ? err.message : String(err)), "error");
     }
@@ -50963,17 +51687,15 @@ body.light .pulse-popover {
     });
 
     const layoutTabs = $cid("beadsLayoutTabs");
+    syncLayoutTabsUi();
     if (layoutTabs) layoutTabs.addEventListener("click", function (ev) {
       const btn = ev.target && typeof ev.target.closest === "function" ? ev.target.closest(".beads-layout-tab") : null;
       if (!btn) return;
       const layout = btn.getAttribute("data-beads-layout");
-      if (layout !== "board" && layout !== "agents" && layout !== "dag") return;
+      if (layout !== "timeline" && layout !== "board" && layout !== "agents" && layout !== "dag") return;
       cockpit.layout = layout;
-      for (const tab of layoutTabs.querySelectorAll(".beads-layout-tab")) {
-        const on = tab === btn;
-        tab.classList.toggle("active", on);
-        tab.setAttribute("aria-selected", on ? "true" : "false");
-      }
+      saveBeadsLayoutPref(layout);
+      syncLayoutTabsUi();
       renderUnifiedBeadsCockpit();
     });
 
