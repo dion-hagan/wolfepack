@@ -7065,6 +7065,10 @@ body.light .action-card-invalid-note { color: #64748b; }
   padding: 5px 10px;
   background: var(--surface-2);
 }
+.bead-preview-deck.is-hover-preview {
+  border-color: rgba(232, 156, 82, 0.55);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
+}
 .bead-preview-deck.is-collapsed .bead-deck-bar { display: contents; }
 .bead-preview-deck.is-collapsed .bead-deck-bar-left { order: 1; }
 .bead-preview-deck.is-collapsed .bead-deck-tabs { order: 2; padding: 0; }
@@ -7308,6 +7312,9 @@ body.light .bead-preview-deck { border-color: #e3d9c8; background: #fffcf7; }
 :root[data-theme="light"] .bead-preview-deck.is-collapsed,
 body.theme-light .bead-preview-deck.is-collapsed,
 body.light .bead-preview-deck.is-collapsed { background: #f6efe3; }
+:root[data-theme="light"] .bead-preview-deck.is-hover-preview,
+body.theme-light .bead-preview-deck.is-hover-preview,
+body.light .bead-preview-deck.is-hover-preview { border-color: rgba(180, 83, 9, 0.5); box-shadow: 0 4px 14px rgba(43, 33, 24, 0.1); }
 :root[data-theme="light"] .bead-deck-bar,
 body.theme-light .bead-deck-bar,
 body.light .bead-deck-bar { border-bottom-color: #e3d9c8; background: #f6efe3; }
@@ -31630,9 +31637,15 @@ body.light .tr-kpi-pill {
     const collected = o.collected || collectBeadDeckRefsFromRoot(msgEl);
     const refs = Array.isArray(o.effectiveRefs) ? o.effectiveRefs : collected.refs;
     const prevCtrl = beadDeckControllers.get(msgEl);
-    // Preserve an active transient hover deck on an older deduped message until pointer leaves.
+    // Preserve an active transient hover deck on an older deduped message ONLY while
+    // the hovered ref still exists in the message's DOM (prevents stuck hover if re-rendered).
     if (!refs.length) {
-      if (prevCtrl && prevCtrl._transientHover && prevCtrl.deckState && prevCtrl.deckState.hoveredBeadId && deckEl && msgEl.contains(deckEl)) {
+      if (
+        prevCtrl && prevCtrl._transientHover && prevCtrl.deckState
+        && prevCtrl.deckState.hoveredBeadId
+        && collected.refs.indexOf(prevCtrl.deckState.hoveredBeadId) !== -1
+        && deckEl && msgEl.contains(deckEl)
+      ) {
         syncBeadDeckInlineClasses(msgEl, prevCtrl);
         return;
       }
@@ -31645,8 +31658,13 @@ body.light .tr-kpi-pill {
     const sig = refs.join(",") + "|" + (hasExplicitFence ? "fence" : "inline");
     const prevSig = String(msgEl.getAttribute("data-bead-deck-sig") || "");
     const deckMounted = !!deckEl && msgEl.contains(deckEl);
-    // Preserve an active transient hover preview on a partial older deck while pointer is hovered.
-    if (prevCtrl && prevCtrl._transientAddedRef && prevCtrl.deckState && prevCtrl.deckState.hoveredBeadId === prevCtrl._transientAddedRef && deckMounted) {
+    // Preserve an active transient hover preview on a partial older deck while hovered ref still exists.
+    if (
+      prevCtrl && prevCtrl._transientAddedRef && prevCtrl.deckState
+      && prevCtrl.deckState.hoveredBeadId === prevCtrl._transientAddedRef
+      && collected.refs.indexOf(prevCtrl._transientAddedRef) !== -1
+      && deckMounted
+    ) {
       syncBeadDeckInlineClasses(msgEl, prevCtrl);
       return prevCtrl;
     }
@@ -32032,6 +32050,17 @@ body.light .tr-kpi-pill {
     document.addEventListener("focusout", beadDeckLeaveFromEvent);
 
     document.addEventListener("keydown", function (ev) {
+      if (ev.key === "Escape") {
+        const t = ev.target;
+        const msgEl = (t && t.nodeType === 1) ? beadDeckFindMsgRoot(t) : null;
+        if (msgEl) {
+          const ctrl = beadDeckControllers.get(msgEl);
+          if (ctrl && ctrl.deckState && ctrl.deckState.hoveredBeadId) {
+            beadDeckFinishHoverLeave(msgEl, ctrl, ctrl.deckState.hoveredBeadId);
+          }
+        }
+        return;
+      }
       if (ev.key !== "Enter" && ev.key !== " " && ev.key !== "Spacebar") return;
       const t = ev.target;
       if (!t || !t.closest) return;

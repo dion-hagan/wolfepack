@@ -1440,13 +1440,16 @@ class TestBeadPreviewDeckNodeBehavior(unittest.TestCase):
   assertEq(oldPinnedDeck.classList.contains("is-collapsed"), false, "older clicked deck is expanded");
   assertIncludes(oldPinnedDeck.innerHTML, "Title for wp-88t", "older clicked deck shows wp-88t summary");
 
-  // 5. Explicit bead-cards fence renders expanded by default & eagerly batch-fetches.
+  // 5. Explicit bead-cards fence renders expanded by default & eagerly batch-fetches,
+  //    even when the same message also mentions the bead inline (no duplicate tabs).
   const fenceMsg = makeEl("div", "msg-assistant");
   const fenceMd = makeEl("div", "md");
+  const fenceInlineRef = makeEl("span", "bead-ref", { "data-bead-ref": "wp-fence1" });
   const fenceMeta = makeEl("div", "bead-cards-fence-meta", {
     "data-bead-cards-meta": "1",
     "data-bead-cards-payload": JSON.stringify({ ok: true, refs: ["wp-fence1"], hints: {}, selected: "wp-fence1", title: "Milestone" }),
   });
+  fenceMd.appendChild(fenceInlineRef);
   fenceMd.appendChild(fenceMeta);
   fenceMsg.appendChild(fenceMd);
   body.appendChild(fenceMsg);
@@ -1456,7 +1459,54 @@ class TestBeadPreviewDeckNodeBehavior(unittest.TestCase):
   assertEq(Boolean(fenceDeck), true, "explicit bead-cards fence mounts deck");
   assertEq(fenceDeck.classList.contains("is-collapsed"), false, "explicit bead-cards fence starts expanded");
   assertEq(fenceDeck.getAttribute("data-bead-deck-source"), "fence", "explicit fence source attribute set");
+  assertEq((fenceDeck.innerHTML.match(/data-bead-deck-tab="wp-fence1"/g) || []).length, 1, "shared inline + fence bead renders exactly 1 tab");
   assertIncludes(fenceDeck.innerHTML, "Title for wp-fence1", "explicit fence eagerly hydrated via batch");
+
+  // 5b. Inline-to-fence streaming upgrade: inline-only msg starts collapsed, then upgrades
+  //     to expanded once a bead-cards fence streams in.
+  const upgMsg = makeEl("div", "msg-assistant");
+  const upgMd = makeEl("div", "md");
+  upgMd.appendChild(makeEl("span", "bead-ref", { "data-bead-ref": "wp-upg1" }));
+  upgMsg.appendChild(upgMd);
+  body.appendChild(upgMsg);
+  hydrateBeadPreviewDecks(document);
+  let upgDeck = upgMsg.children.find(function (c) { return c.classList.contains("bead-preview-deck"); });
+  assertEq(upgDeck.classList.contains("is-collapsed"), true, "starts collapsed before fence arrives");
+  upgMd.appendChild(makeEl("div", "bead-cards-fence-meta", {
+    "data-bead-cards-meta": "1",
+    "data-bead-cards-payload": JSON.stringify({ ok: true, refs: ["wp-upg1"], hints: {}, selected: "wp-upg1", title: "Upgraded" }),
+  }));
+  hydrateBeadPreviewDecks(document);
+  await new Promise(function (r) { setTimeout(r, 30); });
+  upgDeck = upgMsg.children.find(function (c) { return c.classList.contains("bead-preview-deck"); });
+  assertEq(upgDeck.classList.contains("is-collapsed"), false, "inline-to-fence upgrade expands deck");
+  assertEq(upgDeck.getAttribute("data-bead-deck-source"), "fence", "upgraded deck source becomes fence");
+
+  // 5c. Removing a hovered inline ref during re-render cleans up transient hover deck (never stuck!).
+  dispatch("pointerover", { target: oldRef2, relatedTarget: null });
+  assertEq(msgOld2.children.some(function (c) { return c.classList.contains("bead-preview-deck"); }), true, "transient hover deck mounted on msgOld2");
+  mdOld2.removeChild(oldRef2);
+  hydrateBeadPreviewDecks(document);
+  assertEq(msgOld2.children.some(function (c) { return c.classList.contains("bead-preview-deck"); }), false, "transient hover deck cleaned up when hovered ref disappears");
+
+  // 5d. Keyboard focusin on an older deduped ref lazily opens preview immediately.
+  const msgOld3 = makeEl("div", "msg-assistant");
+  const mdOld3 = makeEl("div", "md");
+  const oldRef3 = makeEl("span", "bead-ref", { "data-bead-ref": "wp-88t" });
+  mdOld3.appendChild(oldRef3);
+  msgOld3.appendChild(mdOld3);
+  body.children.unshift(msgOld3);
+  msgOld3.parentNode = body;
+  hydrateBeadPreviewDecks(document);
+  assertEq(msgOld3.children.some(function (c) { return c.classList.contains("bead-preview-deck"); }), false, "msgOld3 deduped before focus");
+  dispatch("focusin", { type: "focusin", target: oldRef3, relatedTarget: null });
+  await new Promise(function (r) { setTimeout(r, 30); });
+  const kbdDeck = msgOld3.children.find(function (c) { return c.classList.contains("bead-preview-deck"); });
+  assertEq(Boolean(kbdDeck), true, "keyboard focusin lazily mounts older deduped preview");
+  assertEq(kbdDeck.classList.contains("is-hover-preview"), true, "keyboard preview has is-hover-preview class");
+  assertIncludes(kbdDeck.innerHTML, "Title for wp-88t", "keyboard focusin hydrates older deduped ref");
+  dispatch("keydown", { key: "Escape", target: oldRef3, preventDefault: function () {} });
+  assertEq(msgOld3.children.some(function (c) { return c.classList.contains("bead-preview-deck"); }), false, "Escape dismisses transient hover preview");
 
   // 6. Click an inline ref OUTSIDE an assistant message (e.g. file preview modal) -> falls back to openBeadShowPage.
   const modalWrap = makeEl("div", "local-file-md-view");

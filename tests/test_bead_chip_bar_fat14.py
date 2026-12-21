@@ -312,6 +312,33 @@ class TestFat14PlaywrightCollapsedChipBarAndDedupe(_Fat5BeadsHarness):
                     }""",
                     timeout=5000,
                 )
+
+                # 6. Real pointer move from collapsed chip onto preview stage keeps hover preview open,
+                #    and moving pointer away collapses cleanly.
+                chip_loc = page.locator('#fat14-m3 [data-bead-deck-tab="wp-fat.5"]')
+                chip_box = chip_loc.bounding_box()
+                self.assertIsNotNone(chip_box, f"{theme}: collapsed chip must have visible bounding box")
+                page.mouse.move(chip_box["x"] + chip_box["width"] / 2, chip_box["y"] + chip_box["height"] / 2)
+                page.wait_for_function(
+                    """() => {
+                      const deck = document.querySelector('#fat14-m3 .bead-preview-deck');
+                      const stage = document.querySelector('#fat14-m3 .bead-deck-stage');
+                      return deck && deck.classList.contains('is-hover-preview')
+                        && stage && !stage.hidden
+                        && stage.textContent.includes('Sub-second Beads-in-Chat');
+                    }""",
+                    timeout=5000,
+                )
+                stage_box = page.locator("#fat14-m3 .bead-deck-stage").bounding_box()
+                self.assertIsNotNone(stage_box, f"{theme}: hover preview stage must be visible")
+                page.mouse.move(stage_box["x"] + stage_box["width"] / 2, stage_box["y"] + 16)
+                page.wait_for_timeout(120)
+                still_open = page.evaluate(
+                    "() => !document.querySelector('#fat14-m3 .bead-deck-stage').hidden"
+                )
+                self.assertTrue(still_open, f"{theme}: moving pointer from chip to stage must keep preview open")
+                page.mouse.move(5, 5)
+                page.wait_for_selector("#fat14-m3 .bead-preview-deck.is-collapsed", state="attached", timeout=5000)
             finally:
                 browser.close()
 
