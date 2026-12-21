@@ -6031,6 +6031,84 @@ body.light .local-file-code .tok-op { color: #475569; }
 .dispatch-card-den-dot-offline { background: #6b6259; }
 .dispatch-card-den-loading,
 .dispatch-card-den-muted { font-size: 11px; color: var(--muted); }
+.dispatch-card-quote-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  border: 1px solid rgba(232, 156, 82, 0.22);
+  border-radius: 9px;
+  background: rgba(0, 0, 0, 0.22);
+  padding: 6px 9px;
+}
+.dispatch-card-cost-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid rgba(232, 156, 82, 0.36);
+  background: rgba(232, 156, 82, 0.11);
+  color: #f6d3a5;
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+.dispatch-card-cost-chip-workers {
+  border-color: var(--border);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text);
+}
+.dispatch-card-cost-k {
+  color: #cbb8a4;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  font-size: 9.5px;
+}
+.dispatch-card-cost-v { color: #faf3ea; font-weight: 600; }
+.dispatch-card-quote-loading,
+.dispatch-card-quote-muted { font-size: 11px; color: var(--muted); }
+.dispatch-card-override-strip {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  flex-wrap: wrap;
+  border: 1px solid rgba(232, 156, 82, 0.52);
+  border-left: 3px solid #e89c52;
+  background: rgba(232, 156, 82, 0.13);
+  border-radius: 0 8px 8px 0;
+  padding: 7px 10px;
+}
+.dispatch-card-override-strip[hidden] { display: none; }
+.dispatch-card-override-badge {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  background: #e89c52;
+  color: #1a120a;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 1px 8px;
+  white-space: nowrap;
+}
+.dispatch-card-override-text {
+  font-size: 12px;
+  color: #f8e5cc;
+  line-height: 1.45;
+  flex: 1 1 200px;
+  min-width: 0;
+}
+.dispatch-card-btn-hint {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 500;
+  color: #f6d3a5;
+  opacity: 0.92;
+  white-space: nowrap;
+}
+.dispatch-card-btn-hint:empty { display: none; }
 .dispatch-card-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .dispatch-card-btn {
   display: inline-flex;
@@ -6114,6 +6192,7 @@ body.light .local-file-code .tok-op { color: #475569; }
 }
 .dispatch-card.is-confirmed .dispatch-card-actions { display: none; }
 .dispatch-card.is-confirmed .dispatch-card-length-warn { display: none; }
+.dispatch-card.is-confirmed .dispatch-card-override-strip { display: none; }
 .dispatch-card.is-confirmed { border-color: rgba(124, 201, 141, 0.34); }
 .dispatch-card.is-dismissed { opacity: 0.62; }
 .dispatch-card.is-dismissed .dispatch-card-body { display: none; }
@@ -6228,6 +6307,43 @@ body.light .dispatch-card-den-loading { color: #64748b; }
 :root[data-theme="light"] .dispatch-card-den-muted,
 body.theme-light .dispatch-card-den-muted,
 body.light .dispatch-card-den-muted { color: #64748b; }
+:root[data-theme="light"] .dispatch-card-quote-row,
+body.theme-light .dispatch-card-quote-row,
+body.light .dispatch-card-quote-row { border-color: rgba(180, 83, 9, 0.26); background: #f8fafc; }
+:root[data-theme="light"] .dispatch-card-cost-chip,
+body.theme-light .dispatch-card-cost-chip,
+body.light .dispatch-card-cost-chip { border-color: rgba(180, 83, 9, 0.42); background: #fff7ed; color: #7c2d12; }
+:root[data-theme="light"] .dispatch-card-cost-chip-workers,
+body.theme-light .dispatch-card-cost-chip-workers,
+body.light .dispatch-card-cost-chip-workers { border-color: #cbd5e1; background: #ffffff; color: #0f172a; }
+:root[data-theme="light"] .dispatch-card-cost-k,
+body.theme-light .dispatch-card-cost-k,
+body.light .dispatch-card-cost-k { color: #475569; }
+:root[data-theme="light"] .dispatch-card-cost-v,
+body.theme-light .dispatch-card-cost-v,
+body.light .dispatch-card-cost-v { color: #0f172a; }
+:root[data-theme="light"] .dispatch-card-quote-loading,
+body.theme-light .dispatch-card-quote-loading,
+body.light .dispatch-card-quote-loading,
+:root[data-theme="light"] .dispatch-card-quote-muted,
+body.theme-light .dispatch-card-quote-muted,
+body.light .dispatch-card-quote-muted { color: #64748b; }
+:root[data-theme="light"] .dispatch-card-override-strip,
+body.theme-light .dispatch-card-override-strip,
+body.light .dispatch-card-override-strip {
+  border-color: rgba(180, 83, 9, 0.45);
+  border-left-color: #b45309;
+  background: #fffbeb;
+}
+:root[data-theme="light"] .dispatch-card-override-badge,
+body.theme-light .dispatch-card-override-badge,
+body.light .dispatch-card-override-badge { background: #9a3412; color: #ffffff; }
+:root[data-theme="light"] .dispatch-card-override-text,
+body.theme-light .dispatch-card-override-text,
+body.light .dispatch-card-override-text { color: #7c2d12; }
+:root[data-theme="light"] .dispatch-card-btn-hint,
+body.theme-light .dispatch-card-btn-hint,
+body.light .dispatch-card-btn-hint { color: #7c2d12; }
 :root[data-theme="light"] .dispatch-card-btn,
 body.theme-light .dispatch-card-btn,
 body.light .dispatch-card-btn { background: #f8fafc; border-color: #cbd5e1; color: #0f172a; }
@@ -23704,6 +23820,7 @@ body.light .pulse-popover {
   // of the section.
 
   const DISPATCH_CARD_SNAPSHOT_TTL_MS = 10000;
+  const DISPATCH_CARD_QUOTE_TTL_MS = 15000;
   const DISPATCH_CARD_STATE_PREFIX = "wd_dispatch_card_state_v1:";
   const DISPATCH_CARD_DEFAULT_MAX_SEATS = 15;
   const DISPATCH_CARD_DEFAULT_BASALT_CAP = 4;
@@ -23724,6 +23841,8 @@ body.light .pulse-popover {
   // Snapshot cache keyed by normalized target project, so three cards for the
   // same target in one chat share a single in-flight request.
   const dispatchCardSnapshotCache = new Map();
+  // Brief /api/fleet/quote cache keyed by {work_size, bead_count, est_pups, target_project}.
+  const dispatchCardQuoteCache = new Map();
   // Persisted confirmed/dismissed state, mirrored to localStorage.
   const dispatchCardStateCache = new Map();
   // Strict synchronous double-click guard: a key is added before any await.
@@ -23737,6 +23856,10 @@ body.light .pulse-popover {
 
   function clearDispatchCardSnapshotCache() {
     dispatchCardSnapshotCache.clear();
+  }
+
+  function clearDispatchCardQuoteCache() {
+    dispatchCardQuoteCache.clear();
   }
 
   function clearDispatchCardStates() {
@@ -24181,6 +24304,244 @@ body.light .pulse-popover {
     return chips.join("");
   }
 
+  function buildDispatchQuoteCacheKey(params) {
+    const p = (params && typeof params === "object") ? params : {};
+    const ws = normalizeDispatchWorkSize(p.work_size);
+    const bc = _dispatchCardCount(p.bead_count);
+    const ep = _dispatchCardCount(p.est_pups);
+    const tp = String(p.target_project == null ? "" : p.target_project).trim().toLowerCase();
+    return [ws, bc === null ? "" : String(bc), ep === null ? "" : String(ep), tp].join("|");
+  }
+
+  function _formatDispatchQuotePlanPct(pct, shortMode) {
+    const val = Math.max(0, Number(pct) || 0);
+    let numStr;
+    if (val <= 0) numStr = "0";
+    else if (val < 0.1) numStr = val.toFixed(2);
+    else if (val < 10 && Math.abs(val - Math.round(val)) > 1e-6) numStr = val.toFixed(1);
+    else numStr = String(Math.round(val));
+    return shortMode ? ("+" + numStr + "% plan") : ("+" + numStr + "% plan quota");
+  }
+
+  function _formatDispatchQuoteCash(apiCash, reviewCash, shortMode) {
+    const api = Math.max(0, Number(apiCash) || 0);
+    const rev = Math.max(0, Number(reviewCash) || 0);
+    const total = Math.round((api + rev) * 10000) / 10000;
+    if (total <= 0) return shortMode ? "$0" : "$0 cash";
+    const amt = total < 0.01 ? total.toFixed(3) : total.toFixed(2);
+    if (shortMode) return "~$" + amt;
+    const suffix = (api <= 0 && rev > 0) ? " (review)" : "";
+    return "~$" + amt + " cash" + suffix;
+  }
+
+  function _formatDispatchQuoteEta(etaHours, shortMode) {
+    if (etaHours === null || etaHours === undefined || typeof etaHours !== "number" || !isFinite(etaHours)) {
+      return shortMode ? "queued" : "ETA queued";
+    }
+    if (etaHours <= 0) return shortMode ? "~0m" : "~0m ETA";
+    if (etaHours < 1) {
+      const mins = Math.max(1, Math.round(etaHours * 60));
+      return shortMode ? ("~" + mins + "m") : ("~" + mins + "m ETA");
+    }
+    const hrs = Math.abs(etaHours - Math.round(etaHours)) < 1e-6 ? String(Math.round(etaHours)) : etaHours.toFixed(1);
+    return shortMode ? ("~" + hrs + "h") : ("~" + hrs + "h ETA");
+  }
+
+  function _deriveDispatchQuoteWorkerSummary(split) {
+    const ws = (split && typeof split === "object") ? split : {};
+    const basalt = _dispatchCardFirstNum(ws.basalt_pups, 0);
+    const spill = _dispatchCardFirstNum(ws.spillover_pups, 0);
+    const queued = _dispatchCardFirstNum(ws.queued_pups, 0);
+    const spillModel = String(ws.spillover_model || "").trim().toLowerCase();
+    const isHelium = ws.spillover_uses_antigravity_quota === true
+      || spillModel === "helium"
+      || spillModel === "antigravity-helium"
+      || spillModel === "gemini-helium";
+    const parts = [];
+    if (basalt > 0) parts.push(basalt + (basalt === 1 ? " Basalt Pup ($0)" : " Basalt Pups ($0)"));
+    if (spill > 0) {
+      if (isHelium) parts.push(spill + (spill === 1 ? " Helium Pup" : " Helium Pups"));
+      else parts.push(spill + (spill === 1 ? " OpenRouter Pup" : " OpenRouter Pups"));
+    }
+    if (queued > 0) parts.push(queued + (queued === 1 ? " queued Pup" : " queued Pups"));
+    return parts.length ? parts.join(" + ") : "0 Pups";
+  }
+
+  function normalizeDispatchQuoteEstimate(quoteData) {
+    const q = (quoteData && typeof quoteData === "object") ? quoteData : null;
+    if (!q || q.ok === false) return { ok: false, unavailable: true };
+    const est = (q.dispatch_cost_estimate && typeof q.dispatch_cost_estimate === "object")
+      ? q.dispatch_cost_estimate
+      : null;
+    const planQuotaDeltaPct = _dispatchCardFirstNum(
+      est ? est.plan_quota_delta_pct : undefined,
+      q.projected_quota_delta_pct,
+      0
+    );
+    const apiCashUsd = _dispatchCardFirstNum(
+      est ? est.api_cash_usd : undefined,
+      q.projected_cost_usd,
+      0
+    );
+    const reviewCashUsdEst = _dispatchCardFirstNum(
+      est ? est.review_cash_usd_est : undefined,
+      0
+    );
+    const totalCashUsdEst = _dispatchCardFirstNum(
+      est ? est.total_cash_usd_est : undefined,
+      Math.round((apiCashUsd + reviewCashUsdEst) * 10000) / 10000
+    );
+    const etaHours = _dispatchCardFirstNumOrNull(
+      est ? est.eta_hours : undefined,
+      q.projected_eta_hours
+    );
+    const workerSummary = _dispatchCardPickStr(
+      est ? est.worker_summary : "",
+      _deriveDispatchQuoteWorkerSummary(q.worker_split)
+    ) || "0 Pups";
+    const fallbackDisplay = [
+      _formatDispatchQuotePlanPct(planQuotaDeltaPct, false),
+      _formatDispatchQuoteCash(apiCashUsd, reviewCashUsdEst, false),
+      _formatDispatchQuoteEta(etaHours, false),
+    ].join(" · ");
+    const displayLabel = _dispatchCardPickStr(est ? est.display_label : "", fallbackDisplay) || fallbackDisplay;
+    const buttonHint = [
+      _formatDispatchQuotePlanPct(planQuotaDeltaPct, true),
+      _formatDispatchQuoteCash(apiCashUsd, reviewCashUsdEst, true),
+      _formatDispatchQuoteEta(etaHours, true),
+    ].join(" · ");
+    const recRaw = _dispatchCardSafeStr(q.recommended_action).toLowerCase();
+    const recommendedAction = (recRaw === "dispatch" || recRaw === "queue" || recRaw === "off_peak") ? recRaw : "";
+    return {
+      ok: true,
+      planQuotaDeltaPct: Math.max(0, planQuotaDeltaPct),
+      apiCashUsd: Math.max(0, apiCashUsd),
+      reviewCashUsdEst: Math.max(0, reviewCashUsdEst),
+      totalCashUsdEst: Math.max(0, totalCashUsdEst),
+      reviewModel: _dispatchCardSafeStr(est ? est.review_model : ""),
+      etaHours: etaHours,
+      workerSummary: workerSummary,
+      displayLabel: displayLabel,
+      buttonHint: buttonHint,
+      recommendedAction: recommendedAction,
+      rationale: _dispatchCardSafeStr(q.rationale),
+    };
+  }
+
+  function fetchDispatchQuoteEstimate(params, opts) {
+    const options = opts || {};
+    const nowMs = (typeof options.nowMs === "number" && isFinite(options.nowMs)) ? options.nowMs : Date.now();
+    const force = options.force === true;
+    const fetchImpl = options.fetchImpl || ((typeof fetch === "function") ? fetch : null);
+    const p = (params && typeof params === "object") ? params : {};
+    const cacheKey = buildDispatchQuoteCacheKey(p);
+    const cached = dispatchCardQuoteCache.get(cacheKey);
+    if (!force && cached && (nowMs - cached.ts) < DISPATCH_CARD_QUOTE_TTL_MS) return cached.promise;
+
+    const reqBody = { work_size: normalizeDispatchWorkSize(p.work_size) };
+    const bc = _dispatchCardCount(p.bead_count);
+    const ep = _dispatchCardCount(p.est_pups);
+    const tp = _dispatchCardSafeStr(p.target_project);
+    if (bc !== null) reqBody.bead_count = bc;
+    if (ep !== null) reqBody.est_pups = ep;
+    if (tp) reqBody.target_project = tp;
+
+    const promise = (async function () {
+      if (!fetchImpl) return { ok: false, unavailable: true };
+      try {
+        const res = await fetchImpl("/api/fleet/quote", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          cache: "no-store",
+          body: JSON.stringify(reqBody),
+        });
+        if (res && res.ok) {
+          const data = await res.json();
+          const est = normalizeDispatchQuoteEstimate(data);
+          if (est.ok) return est;
+        }
+      } catch (_) {}
+      return { ok: false, unavailable: true };
+    })();
+
+    const entry = { ts: nowMs, promise: promise, data: null };
+    dispatchCardQuoteCache.set(cacheKey, entry);
+    promise.then(function (data) { entry.data = data; }).catch(function () {});
+    return promise;
+  }
+
+  function renderDispatchQuoteRowHtml(estimate) {
+    const est = (estimate && typeof estimate === "object") ? estimate : {};
+    if (!est.ok || est.unavailable) {
+      return '<span class="dispatch-card-quote-muted">Cost estimate unavailable</span>';
+    }
+    const chips = [];
+    chips.push(
+      '<span class="dispatch-card-cost-chip" data-dispatch-cost-chip="1">'
+      + '<span class="dispatch-card-cost-k">Dispatch Est.</span>'
+      + '<span class="dispatch-card-cost-v">' + esc(est.displayLabel) + "</span></span>"
+    );
+    if (est.workerSummary) {
+      chips.push(
+        '<span class="dispatch-card-cost-chip dispatch-card-cost-chip-workers" data-dispatch-worker-chip="1">'
+        + '<span class="dispatch-card-cost-k">Workers</span>'
+        + '<span class="dispatch-card-cost-v">' + esc(est.workerSummary) + "</span></span>"
+      );
+    }
+    if (est.apiCashUsd > 0 && est.reviewCashUsdEst > 0) {
+      const apiAmt = est.apiCashUsd < 0.01 ? est.apiCashUsd.toFixed(3) : est.apiCashUsd.toFixed(2);
+      const revAmt = est.reviewCashUsdEst.toFixed(2);
+      chips.push(
+        '<span class="dispatch-card-cost-chip dispatch-card-cost-chip-workers" data-dispatch-cash-breakdown="1">'
+        + '<span class="dispatch-card-cost-k">API Cash</span>'
+        + '<span class="dispatch-card-cost-v">~$' + esc(apiAmt) + " spillover + ~$" + esc(revAmt) + " review</span></span>"
+      );
+    }
+    return chips.join("");
+  }
+
+  function renderDispatchOverrideStripHtml(estimate) {
+    const est = (estimate && typeof estimate === "object") ? estimate : {};
+    if (!est.ok || est.unavailable) return "";
+    const workerNote = est.workerSummary ? (" · " + est.workerSummary) : "";
+    return '<span class="dispatch-card-override-badge">If Dispatch Now:</span>'
+      + '<span class="dispatch-card-override-text">'
+      + esc(est.displayLabel + workerNote)
+      + "</span>";
+  }
+
+  function applyDispatchQuoteToCardDom(cardEl, estimate, cardRecommendedAction) {
+    if (!cardEl || !cardEl.querySelector) return;
+    const est = (estimate && typeof estimate === "object") ? estimate : { ok: false, unavailable: true };
+    const cardRec = _dispatchCardSafeStr(
+      cardRecommendedAction !== undefined
+        ? cardRecommendedAction
+        : (cardEl.getAttribute ? cardEl.getAttribute("data-dispatch-recommended-action") : "")
+    ).toLowerCase();
+    const isQueueRec = cardRec === "queue" || est.recommendedAction === "queue";
+
+    const quoteSlot = cardEl.querySelector("[data-dispatch-quote-slot]");
+    if (quoteSlot) quoteSlot.innerHTML = renderDispatchQuoteRowHtml(est);
+
+    const overrideStrip = cardEl.querySelector("[data-dispatch-override-strip]");
+    if (overrideStrip) {
+      if (est.ok && isQueueRec) {
+        overrideStrip.innerHTML = renderDispatchOverrideStripHtml(est);
+        overrideStrip.hidden = false;
+        if (overrideStrip.removeAttribute) overrideStrip.removeAttribute("hidden");
+      } else {
+        overrideStrip.innerHTML = "";
+        overrideStrip.hidden = true;
+        if (overrideStrip.setAttribute) overrideStrip.setAttribute("hidden", "");
+      }
+    }
+
+    const btnHint = cardEl.querySelector("[data-dispatch-btn-hint]");
+    if (btnHint) {
+      btnHint.textContent = (est.ok && isQueueRec && est.buttonHint) ? ("(" + est.buttonHint + ")") : "";
+    }
+  }
+
   function buildDispatchCardHtml(cfg) {
     const rawCode = (cfg && cfg.rawCode !== undefined && cfg.rawCode !== null) ? String(cfg.rawCode) : "";
     const isClosed = !cfg || cfg.isClosed !== false;
@@ -24246,8 +24607,26 @@ body.light .pulse-popover {
     const disabledAttr = existing ? " disabled" : "";
     const dispatchRec = card.recommended_action === "dispatch";
     const queueRec = card.recommended_action === "queue";
+
+    // Render the quote row and Queue override strip straight away when a fresh
+    // /api/fleet/quote response is already cached; otherwise hydrate async.
+    const quoteCacheKey = buildDispatchQuoteCacheKey(card);
+    const cachedQuote = dispatchCardQuoteCache.get(quoteCacheKey);
+    const freshQuote = (cachedQuote && cachedQuote.data && (Date.now() - cachedQuote.ts) < DISPATCH_CARD_QUOTE_TTL_MS)
+      ? cachedQuote.data
+      : null;
+    const showCachedOverride = !!(freshQuote && freshQuote.ok && (queueRec || freshQuote.recommendedAction === "queue"));
+    const quoteHtml = freshQuote
+      ? renderDispatchQuoteRowHtml(freshQuote)
+      : '<span class="dispatch-card-quote-loading">Estimating dispatch cost…</span>';
+    const quoteHydrated = freshQuote ? ' data-quote-hydrated="1"' : "";
+    const overrideHtml = showCachedOverride ? renderDispatchOverrideStripHtml(freshQuote) : "";
+    const overrideHiddenAttr = showCachedOverride ? "" : " hidden";
+    const cachedBtnHint = (showCachedOverride && freshQuote.buttonHint) ? ("(" + freshQuote.buttonHint + ")") : "";
+
     const dispatchBtn = '<button type="button" class="dispatch-card-btn dispatch-card-btn-dispatch' + (dispatchRec ? " is-recommended" : "") + '"'
       + ' data-dispatch-action="dispatch"' + disabledAttr + ">Dispatch Now"
+      + '<span class="dispatch-card-btn-hint" data-dispatch-btn-hint="1">' + esc(cachedBtnHint) + "</span>"
       + (dispatchRec ? '<span class="dispatch-card-btn-rec">Recommended</span>' : "") + "</button>";
     const queueBtn = '<button type="button" class="dispatch-card-btn dispatch-card-btn-queue' + (queueRec ? " is-recommended" : "") + '"'
       + ' data-dispatch-action="queue"' + disabledAttr + ">Queue to Inbox"
@@ -24271,8 +24650,13 @@ body.light .pulse-popover {
       + ' data-dispatch-ready="1"'
       + bodyAttrs
       + denHydrated
+      + quoteHydrated
       + ' data-dispatch-target-project="' + esc(card.target_project) + '"'
       + ' data-dispatch-target-alpha="' + esc(card.target_alpha) + '"'
+      + ' data-dispatch-work-size="' + esc(card.work_size) + '"'
+      + ' data-dispatch-bead-count="' + esc(card.bead_count === null ? "" : String(card.bead_count)) + '"'
+      + ' data-dispatch-est-pups="' + esc(card.est_pups === null ? "" : String(card.est_pups)) + '"'
+      + ' data-dispatch-recommended-action="' + esc(card.recommended_action) + '"'
       + ' data-dispatch-payload="' + esc(JSON.stringify(card.payload)) + '">'
       + '<div class="dispatch-card-head"><span class="dispatch-card-head-left">'
       + '<span class="dispatch-card-size">' + esc(sizeLabel) + "</span>"
@@ -24286,6 +24670,8 @@ body.light .pulse-popover {
       + (card.summary ? '<div class="dispatch-card-summary">' + esc(card.summary) + "</div>" : "")
       + recHtml
       + '<div class="dispatch-card-den-strip" data-dispatch-den-strip="1">' + denHtml + "</div>"
+      + '<div class="dispatch-card-quote-row" data-dispatch-quote-slot="1">' + quoteHtml + "</div>"
+      + '<div class="dispatch-card-override-strip" data-dispatch-override-strip="1" role="note"' + overrideHiddenAttr + ">" + overrideHtml + "</div>"
       + lengthWarnHtml
       + '<div class="dispatch-card-actions">' + dispatchBtn + queueBtn + dismissBtn + "</div>"
       + '<div class="dispatch-card-status" role="status">' + esc(confirmedLabel) + "</div>"
@@ -24361,7 +24747,7 @@ body.light .pulse-popover {
     const btns = cardEl.querySelectorAll(".dispatch-card-btn");
     for (let i = 0; i < btns.length; i++) {
       btns[i].disabled = true;
-      btns[i].setAttribute("aria-busy", "true");
+      if (btns[i].setAttribute) btns[i].setAttribute("aria-busy", "true");
     }
     const statusEl = cardEl.querySelector(".dispatch-card-status");
     const errorEl = cardEl.querySelector(".dispatch-card-error");
@@ -24503,7 +24889,9 @@ body.light .pulse-popover {
       if (_dcTimeout) clearTimeout(_dcTimeout);
       cardEl.removeAttribute("aria-busy");
       const allBtns = cardEl.querySelectorAll(".dispatch-card-btn");
-      for (let i = 0; i < allBtns.length; i++) allBtns[i].removeAttribute("aria-busy");
+      for (let i = 0; i < allBtns.length; i++) {
+        if (allBtns[i].removeAttribute) allBtns[i].removeAttribute("aria-busy");
+      }
       dispatchCardInFlight.delete(cardKey);
     }
   }
@@ -24513,23 +24901,51 @@ body.light .pulse-popover {
     const root = (rootEl && rootEl.querySelectorAll) ? rootEl : document;
     let cards;
     try {
-      cards = root.querySelectorAll('.dispatch-card[data-dispatch-ready="1"]:not([data-den-hydrated="1"])');
+      cards = root.querySelectorAll(
+        '.dispatch-card[data-dispatch-ready="1"]:not([data-den-hydrated="1"]), '
+        + '.dispatch-card[data-dispatch-ready="1"]:not([data-quote-hydrated="1"])'
+      );
     } catch (_) {
       return;
     }
     for (let i = 0; i < cards.length; i++) {
       const card = cards[i];
       if (card.classList && card.classList.contains("is-dismissed")) continue;
-      card.setAttribute("data-den-hydrated", "1");
-      const strip = card.querySelector(".dispatch-card-den-strip");
-      if (!strip) continue;
       const targetProject = card.getAttribute("data-dispatch-target-project") || "";
       const targetAlpha = card.getAttribute("data-dispatch-target-alpha") || "";
-      fetchDispatchDenSummary(targetProject, targetAlpha).then(function (summary) {
-        strip.innerHTML = renderDispatchDenStripHtml(summary);
-      }).catch(function () {
-        strip.innerHTML = renderDispatchDenStripHtml({ unavailable: true });
-      });
+
+      if (card.getAttribute("data-den-hydrated") !== "1") {
+        card.setAttribute("data-den-hydrated", "1");
+        const strip = card.querySelector ? card.querySelector(".dispatch-card-den-strip") : null;
+        if (strip) {
+          fetchDispatchDenSummary(targetProject, targetAlpha).then(function (summary) {
+            strip.innerHTML = renderDispatchDenStripHtml(summary);
+          }).catch(function () {
+            strip.innerHTML = renderDispatchDenStripHtml({ unavailable: true });
+          });
+        }
+      }
+
+      if (card.getAttribute("data-quote-hydrated") !== "1") {
+        const quoteSlot = card.querySelector ? card.querySelector("[data-dispatch-quote-slot]") : null;
+        const overrideStrip = card.querySelector ? card.querySelector("[data-dispatch-override-strip]") : null;
+        const btnHint = card.querySelector ? card.querySelector("[data-dispatch-btn-hint]") : null;
+        if (quoteSlot || overrideStrip || btnHint) {
+          card.setAttribute("data-quote-hydrated", "1");
+          const quoteParams = {
+            work_size: card.getAttribute("data-dispatch-work-size") || "task",
+            bead_count: card.getAttribute("data-dispatch-bead-count"),
+            est_pups: card.getAttribute("data-dispatch-est-pups"),
+            target_project: targetProject,
+          };
+          const cardRec = card.getAttribute("data-dispatch-recommended-action") || "";
+          fetchDispatchQuoteEstimate(quoteParams).then(function (estimate) {
+            applyDispatchQuoteToCardDom(card, estimate, cardRec);
+          }).catch(function () {
+            applyDispatchQuoteToCardDom(card, { ok: false, unavailable: true }, cardRec);
+          });
+        }
+      }
     }
   }
   // --- End Interactive Dispatch/Queue Action Cards helpers (wp-p64) ---

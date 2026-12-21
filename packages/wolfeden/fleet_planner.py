@@ -3091,6 +3091,88 @@ _QUOTE_KEYS = frozenset({
 })
 
 
+def _build_dispatch_cost_estimate(
+    *,
+    projected_quota_delta_pct: float,
+    projected_cost_usd: float,
+    review_cash_usd_est: float,
+    review_model: str,
+    projected_eta_hours: float | None,
+    worker_split: dict[str, Any],
+    spillover_model: str,
+    plan_platform: str,
+    plan_has_quota_cap: bool,
+) -> dict[str, Any]:
+    """Compact rough cost summary for dispatch-card UI hydration (wp-e3l.21).
+
+    Strictly separates subscription plan quota % (Claude/Antigravity/Codex)
+    from paid API cash USD (OpenRouter spillover + optional glm-pro review).
+    """
+    plan_pct = round(max(0.0, float(projected_quota_delta_pct)), 2)
+    api_cash = round(max(0.0, float(projected_cost_usd)), 4)
+    review_cash = round(max(0.0, float(review_cash_usd_est)), 4)
+    total_cash = round(api_cash + review_cash, 4)
+
+    basalt_pups = _coerce_int(worker_split.get("basalt_pups"), 0, 0)
+    spillover_pups = _coerce_int(worker_split.get("spillover_pups"), 0, 0)
+    queued_pups = _coerce_int(worker_split.get("queued_pups"), 0, 0)
+    eff_spill = str(worker_split.get("spillover_model") or spillover_model or "")
+    spill_is_helium = bool(worker_split.get("spillover_uses_antigravity_quota")) or _is_helium_spillover_model(eff_spill)
+
+    worker_parts: list[str] = []
+    if basalt_pups > 0:
+        worker_parts.append(f"{basalt_pups} Basalt Pup{'s' if basalt_pups != 1 else ''} ($0)")
+    if spillover_pups > 0:
+        if spill_is_helium:
+            worker_parts.append(f"{spillover_pups} Helium Pup{'s' if spillover_pups != 1 else ''}")
+        else:
+            worker_parts.append(f"{spillover_pups} OpenRouter Pup{'s' if spillover_pups != 1 else ''}")
+    if queued_pups > 0:
+        worker_parts.append(f"{queued_pups} queued Pup{'s' if queued_pups != 1 else ''}")
+    worker_summary = " + ".join(worker_parts) if worker_parts else "0 Pups"
+
+    if plan_pct <= 0.0:
+        plan_part = "+0% plan quota"
+    elif plan_pct < 0.1:
+        plan_part = f"+{plan_pct:.2f}% plan quota"
+    elif plan_pct < 10.0 and not float(plan_pct).is_integer():
+        plan_part = f"+{plan_pct:.1f}% plan quota"
+    else:
+        plan_part = f"+{plan_pct:.0f}% plan quota"
+
+    if total_cash <= 0.0:
+        cash_part = "$0 cash"
+    else:
+        amt = f"{total_cash:.3f}" if total_cash < 0.01 else f"{total_cash:.2f}"
+        suffix = " (review)" if api_cash <= 0.0 and review_cash > 0.0 else ""
+        cash_part = f"~${amt} cash{suffix}"
+
+    if not isinstance(projected_eta_hours, (int, float)):
+        eta_part = "ETA queued"
+    elif projected_eta_hours <= 0.0:
+        eta_part = "~0m ETA"
+    elif projected_eta_hours < 1.0:
+        eta_part = f"~{max(1, round(float(projected_eta_hours) * 60))}m ETA"
+    elif float(projected_eta_hours).is_integer():
+        eta_part = f"~{int(projected_eta_hours)}h ETA"
+    else:
+        eta_part = f"~{float(projected_eta_hours):.1f}h ETA"
+
+    return {
+        "plan_quota_delta_pct": plan_pct,
+        "plan_platform": str(plan_platform or ""),
+        "plan_has_quota_cap": bool(plan_has_quota_cap),
+        "api_cash_usd": api_cash,
+        "review_cash_usd_est": review_cash,
+        "total_cash_usd_est": total_cash,
+        "review_model": str(review_model or "none"),
+        "eta_hours": projected_eta_hours,
+        "worker_summary": worker_summary,
+        "spillover_uses_plan_quota": bool(spill_is_helium and spillover_pups > 0),
+        "display_label": f"{plan_part} · {cash_part} · {eta_part}",
+    }
+
+
 def build_fleet_quote(
     request: dict[str, Any] | None = None,
     *,
@@ -3393,6 +3475,25 @@ def build_fleet_quote(
         if isinstance(projected_eta_hours, (int, float))
         else "unknown (stalled)"
     )
+    basalt_reviewers_free = max(
+        0, min(max_basalt_reviewers - active_basalt_reviewers, max(0, basalt_cap - active_basalt_pups))
+    )
+    glm_pro_review_cost = _cost_per_pup_task("glm-pro")
+    if bead_count <= 0:
+        review_model = "none"
+        review_cash_usd_est = 0.0
+    elif (
+        priority >= 2
+        and work_size in ("quick_fix", "task")
+        and basalt_online
+        and basalt_reviewers_free > 0
+    ):
+        review_model = "local-basalt"
+        review_cash_usd_est = 0.0
+    else:
+        review_model = "glm-pro"
+        review_cash_usd_est = round(float(glm_pro_review_cost), 4)
+
     if recommended_action == "queue":
         reasons = [
             "the quota chain is exhausted" if "chain_exhausted" in codes else "",
@@ -3410,10 +3511,16 @@ def build_fleet_quote(
             if ("quota_overshooting" in codes and not off_peak_eligible)
             else "",
         ]
+        review_note = (
+            f" + ~${review_cash_usd_est:.2f} optional glm-pro review"
+            if review_cash_usd_est > 0
+            else f" (optional glm-pro deep review ~${glm_pro_review_cost:.2f})"
+        )
         rationale = (
             f"Queue this {work_size} ({bead_count} bead(s), ~{est_pups} Pup(s)): "
             + "; ".join(r for r in reasons if r)
-            + "."
+            + f". If dispatched now: ETA {eta_txt}, ~${projected_cost_usd:.4f} spillover{review_note}, "
+            + f"+{projected_quota_delta_pct:.2f}% quota over the batch."
         )
     elif recommended_action == "off_peak":
         reasons = []
@@ -3593,10 +3700,6 @@ def build_fleet_quote(
             f"Fleet quote: {work_size} ({bead_count} bead(s), ~{est_pups} Pup(s)) "
             f"-> {recommended_action}"
         )
-    basalt_reviewers_free = max(
-        0, min(max_basalt_reviewers - active_basalt_reviewers, max(0, basalt_cap - active_basalt_pups))
-    )
-    glm_pro_review_cost = _cost_per_pup_task("glm-pro")
     reviewer_routing_summary = {
         "routine_model": "local-basalt",
         "routine_effort": "max",
@@ -3613,6 +3716,18 @@ def build_fleet_quote(
             f"glm-pro (--effort medium, --max-turns 25, ~${glm_pro_review_cost:.2f}/review)."
         ),
     }
+
+    dispatch_cost_estimate = _build_dispatch_cost_estimate(
+        projected_quota_delta_pct=projected_quota_delta_pct,
+        projected_cost_usd=projected_cost_usd,
+        review_cash_usd_est=review_cash_usd_est,
+        review_model=review_model,
+        projected_eta_hours=projected_eta_hours,
+        worker_split=worker_split,
+        spillover_model=spillover_model,
+        plan_platform=str(pass2.get("platform") or ""),
+        plan_has_quota_cap=bool(pass2.get("has_quota_cap")),
+    )
 
     md_lines = [
         f"**{headline}**",
@@ -3708,6 +3823,7 @@ def build_fleet_quote(
         "projected_eta_hours": projected_eta_hours,
         "projected_cost_usd": round(float(projected_cost_usd), 4),
         "projected_quota_delta_pct": round(float(projected_quota_delta_pct), 2),
+        "dispatch_cost_estimate": dispatch_cost_estimate,
         "worker_split": worker_split,
         "before_vs_after": before_vs_after,
         "warnings": warnings,
