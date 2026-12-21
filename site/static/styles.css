@@ -1719,6 +1719,303 @@ details[open] > .toc-summary .toc-chevron {
 .mb-md { margin-bottom: 24px; }
 .mb-lg { margin-bottom: 28px; }
 
+/* Founder Teaser Band (landing `/`) */
+.founder-teaser-section {
+  padding: 8px 0 40px;
+}
+
+.founder-teaser-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 28px;
+  align-items: center;
+  background: linear-gradient(150deg, var(--surface) 0%, var(--bg-elevated) 100%);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  padding: 28px 32px;
+  box-shadow: var(--shadow-md);
+}
+
+.founder-teaser-copy {
+  min-width: 0;
+}
+
+.founder-teaser-panel .section-title {
+  font-size: clamp(1.3rem, 2.2vw, 1.7rem);
+  margin-bottom: 10px;
+}
+
+.founder-teaser-panel .section-lead {
+  font-size: 0.98rem;
+}
+
+/* Founder Story Page (`/founder`) */
+.founder-hero {
+  padding: 56px 0 64px;
+}
+
+.founder-hero-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+  gap: 44px;
+  align-items: center;
+}
+
+.founder-hero-copy h1 {
+  font-family: var(--font-display);
+  font-size: clamp(2rem, 3.7vw, 3.15rem);
+  line-height: 1.12;
+  letter-spacing: -0.025em;
+  margin: 18px 0 20px;
+  color: var(--text);
+}
+
+.founder-hero-copy h1 em {
+  font-style: italic;
+  color: var(--accent);
+}
+
+.founder-lead {
+  font-size: 1.05rem;
+  color: var(--text-soft);
+  line-height: 1.65;
+  margin: 0;
+  max-width: 60ch;
+}
+
+.founder-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+  margin-top: 40px;
+}
+
+.founder-stat {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  position: relative;
+  overflow: hidden;
+}
+
+.founder-stat::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: var(--accent);
+}
+
+.founder-stat:nth-child(2)::before {
+  background: var(--teal);
+}
+
+.founder-stat:nth-child(3)::before {
+  background: var(--sage);
+}
+
+.founder-stat-value {
+  font-family: var(--font-display);
+  font-size: clamp(1.35rem, 2vw, 1.75rem);
+  font-weight: 700;
+  line-height: 1.12;
+  color: var(--text);
+  letter-spacing: -0.02em;
+}
+
+.founder-stat-label {
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+/* Founder comparison table */
+.founder-table-wrap {
+  margin: 0;
+  max-width: 100%;
+}
+
+.founder-comparison-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.92rem;
+}
+
+.founder-comparison-table th,
+.founder-comparison-table td {
+  text-align: left;
+  padding: 13px 16px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+
+.founder-comparison-table thead th {
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  background: var(--surface-inset);
+}
+
+.founder-comparison-table tbody th[scope="row"] {
+  font-family: var(--font-display);
+  font-size: 0.98rem;
+  font-weight: 700;
+  color: var(--text);
+  background: var(--surface-inset);
+  width: 18%;
+}
+
+.founder-comparison-table td {
+  color: var(--text-soft);
+  line-height: 1.55;
+}
+
+.founder-comparison-table td strong {
+  color: var(--text);
+}
+
+.founder-comparison-table tbody tr:last-child th,
+.founder-comparison-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+/* Founder 3-pillar creed grid */
+.creed-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 22px;
+}
+
+.creed-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 26px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  box-shadow: var(--shadow-md);
+}
+
+.creed-num {
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--teal);
+  font-weight: 600;
+}
+
+.creed-card h3 {
+  font-family: var(--font-display);
+  font-size: 1.22rem;
+  line-height: 1.25;
+  color: var(--text);
+  margin: 0;
+}
+
+.creed-card p {
+  font-size: 0.94rem;
+  color: var(--text-soft);
+  line-height: 1.6;
+  margin: 0;
+}
+
+.creed-card p em {
+  color: var(--accent);
+}
+
+.creed-card code {
+  font-family: var(--font-mono);
+  font-size: 0.86em;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--surface-inset);
+  border: 1px solid var(--border);
+  color: var(--accent);
+}
+
+/* Founder further-reading card */
+.further-reading-card {
+  background: linear-gradient(155deg, var(--surface) 0%, var(--bg-elevated) 100%);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  padding: 34px 32px;
+  box-shadow: var(--shadow-lg);
+}
+
+.further-reading-card .section-title {
+  margin-bottom: 24px;
+}
+
+.further-reading-links {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.reading-link-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 20px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  text-decoration: none;
+  color: var(--text);
+  transition: transform 140ms ease, border-color 140ms ease, background-color 140ms ease;
+}
+
+.reading-link-card:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+  transform: translateY(-2px);
+}
+
+.reading-link-card strong {
+  font-family: var(--font-display);
+  font-size: 1.04rem;
+  line-height: 1.3;
+  color: var(--text);
+}
+
+.reading-link-note {
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.reading-link-card.is-cta {
+  border-color: var(--border-strong);
+  background: var(--accent-soft);
+}
+
+.reading-link-card.is-cta:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.reading-link-card.is-cta strong {
+  color: var(--accent-strong);
+}
+
+/* Search badge for `/founder` page entries */
+.search-result-badge.is-page {
+  color: var(--sage);
+}
+
 /* Responsive Breakpoints: iPad & Mobile */
 @media (max-width: 1140px) {
   .doc-layout {
@@ -1791,6 +2088,26 @@ details[open] > .toc-summary .toc-chevron {
   .nav-links a {
     padding: 11px 12px;
   }
+  .founder-hero {
+    padding: 40px 0 48px;
+  }
+  .founder-hero-grid {
+    grid-template-columns: 1fr;
+    gap: 32px;
+  }
+  .founder-stats {
+    margin-top: 32px;
+  }
+  .further-reading-card {
+    padding: 28px 24px;
+  }
+}
+
+@media (max-width: 960px) {
+  .creed-grid,
+  .further-reading-links {
+    grid-template-columns: 1fr;
+  }
 }
 
 @media (max-width: 720px) {
@@ -1825,5 +2142,82 @@ details[open] > .toc-summary .toc-chevron {
   }
   .waitlist-form {
     padding: 18px;
+  }
+  .founder-teaser-section {
+    padding: 4px 0 28px;
+  }
+  .founder-teaser-panel {
+    grid-template-columns: 1fr;
+    gap: 18px;
+    padding: 24px 20px;
+  }
+  .founder-hero {
+    padding: 32px 0 40px;
+  }
+  .founder-stats {
+    grid-template-columns: 1fr;
+    margin-top: 28px;
+  }
+  .founder-stat {
+    padding: 16px 18px;
+  }
+  .creed-grid,
+  .further-reading-links {
+    grid-template-columns: 1fr;
+  }
+  .further-reading-card {
+    padding: 24px 20px;
+  }
+  .founder-table-wrap {
+    overflow-x: visible;
+    border: 0;
+    background: transparent;
+  }
+  .founder-comparison-table,
+  .founder-comparison-table tbody {
+    display: block;
+  }
+  .founder-comparison-table thead {
+    display: none;
+  }
+  .founder-comparison-table tbody tr {
+    display: block;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--surface);
+    padding: 16px;
+    margin-bottom: 14px;
+  }
+  .founder-comparison-table tbody tr:last-child {
+    margin-bottom: 0;
+  }
+  .founder-comparison-table tbody th[scope="row"] {
+    display: block;
+    width: auto;
+    background: transparent;
+    border-bottom: 0;
+    padding: 0 0 10px;
+  }
+  .founder-comparison-table tbody td {
+    display: block;
+    width: auto;
+    border-bottom: 0;
+    padding: 0;
+  }
+  .founder-comparison-table tbody td + td {
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px dashed var(--border);
+  }
+  .founder-comparison-table td::before {
+    content: attr(data-label);
+    display: block;
+    font-family: var(--font-mono);
+    font-size: 0.7rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--muted);
+    margin-bottom: 4px;
   }
 }

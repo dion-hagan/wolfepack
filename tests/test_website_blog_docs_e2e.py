@@ -1,10 +1,12 @@
-"""Exhaustive HTTP, SEO, Link-Crawl, and Playwright Chromium E2E tests (`wp-643.2`).
+"""Exhaustive HTTP, SEO, Link-Crawl, and Playwright Chromium E2E tests (`wp-643.2`/`wp-643.3`).
 
 Verifies:
-  1. All 12 Engineering Blog posts, all 9 Wiki Architecture Docs, and all 29 bundled
-     assets compile cleanly from `docs/wiki/` with ZERO 404s, ZERO broken links/images,
-     ZERO `raw.githubusercontent.com` / public `github.com/dion-hagan/wolfepack` URLs,
-     and ZERO private app identifiers.
+  1. All 13 Engineering Blog posts, all 9 Wiki Architecture Docs, the `/founder` origin-story
+     page, and all 37 bundled assets compile cleanly from `docs/wiki/` with ZERO 404s,
+     ZERO broken links/images, ZERO `raw.githubusercontent.com` / public
+     `github.com/dion-hagan/wolfepack` URLs, and ZERO private app identifiers. The ONLY
+     external `<a href>` on the whole site is the Forbes Tech Council essay linked from
+     `/founder`, and it must open with `target="_blank"` + `rel="noopener noreferrer"`.
   2. Canonical domain `https://wolfepack.dev` default AND `SITE_BASE_URL` build-time +
      runtime overrides across `<link rel="canonical">`, OpenGraph (`og:*`), Twitter cards,
      `/sitemap.xml`, `/robots.txt`, `/blog/feed.xml`, and `/healthz`.
@@ -14,10 +16,14 @@ Verifies:
        - Zero console errors, zero pageerrors, zero 4xx/5xx, zero broken images,
          zero horizontal overflow
        - Sticky TOC on desktop + collapsible `<details>` TOC on iPad/mobile
-       - Interactive client-side instant search & filter pills on `/blog` and `/docs`
+       - Interactive client-side instant search & filter pills on `/blog` and `/docs`,
+         including the `/founder` page surfacing under the `Page · Founder` badge
        - Copyable code block (`[data-copy-code]` -> `Copied!`)
        - Blog prev/next story navigation
        - Dark & Light SVG diagram rendering
+       - `/founder` in both themes at every viewport: 5-row comparison table, 3-pillar
+         creed, safe Forbes link, Post 13 + `/#early-access` further-reading links
+       - Landing Founder teaser band above `#early-access`, clickable through to `/founder`
        - Live `POST /api/waitlist` submission
 """
 
@@ -45,6 +51,14 @@ WIKI_DIR = REPO_ROOT / "docs" / "wiki"
 
 DEFAULT_CANONICAL_BASE = "https://wolfepack.dev"
 PREVIEW_BASE = "https://preview.ondigitalocean.app"
+
+FOUNDER_ROUTE = "/founder"
+POST_13_ROUTE = "/blog/owning-your-own-engine-local-ai-cloud-freedom-and-pack-stride"
+# The ONLY external <a href> permitted anywhere on the compiled site, and only on /founder.
+FORBES_FOUNDER_ARTICLE_URL = (
+    "https://www.forbes.com/councils/forbestechcouncil/2026/12/10/"
+    "the-agent-development-lifecycle-is-the-new-cicd/"
+)
 
 FORBIDDEN_GITHUB_RE = re.compile(
     r"github\.com/dion-hagan|raw\.githubusercontent\.com",
@@ -91,6 +105,7 @@ class _PageInspector(HTMLParser):
         self.meta_props: dict[str, str] = {}
         self.meta_names: dict[str, str] = {}
         self.hrefs: list[str] = []
+        self.anchor_attrs: list[dict[str, str]] = []
         self.img_srcs: list[str] = []
         self.has_toc: bool = False
         self.has_article_nav: bool = False
@@ -114,6 +129,13 @@ class _PageInspector(HTMLParser):
             href = amap.get("href", "").strip()
             if href:
                 self.hrefs.append(href)
+            self.anchor_attrs.append(
+                {
+                    "href": href,
+                    "target": amap.get("target", ""),
+                    "rel": amap.get("rel", ""),
+                }
+            )
         elif t == "img":
             src = amap.get("src", "").strip()
             if src:
@@ -171,9 +193,9 @@ def default_built_dist(tmp_path_factory: pytest.TempPathFactory) -> pathlib.Path
         out_dir=out_dir,
     )
     assert result.base_url == DEFAULT_CANONICAL_BASE
-    assert len(result.posts) == 12
+    assert len(result.posts) == 13
     assert len(result.docs) == 9
-    assert len(result.assets) == 29
+    assert len(result.assets) == 37
     return out_dir
 
 
@@ -189,9 +211,10 @@ def test_all_pages_assets_seo_links_and_zero_404s(
     try:
         manifest = json.loads((default_built_dist / "manifest.json").read_text(encoding="utf-8"))
         assert manifest["base_url"] == DEFAULT_CANONICAL_BASE
-        assert manifest["counts"]["posts"] == 12
+        assert manifest["counts"]["posts"] == 13
         assert manifest["counts"]["docs"] == 9
-        assert manifest["counts"]["assets"] == 29
+        assert manifest["counts"]["assets"] == 37
+        assert manifest["routes"]["founder"] == FOUNDER_ROUTE
 
         # Core discovery & health endpoints
         st, _, body = _http_get(f"{base}/healthz")
@@ -199,7 +222,7 @@ def test_all_pages_assets_seo_links_and_zero_404s(
         health = json.loads(body.decode("utf-8"))
         assert health["ok"] is True
         assert health["base_url"] == DEFAULT_CANONICAL_BASE
-        assert health["posts"] == 12
+        assert health["posts"] == 13
         assert health["docs"] == 9
 
         # /robots.txt
@@ -222,7 +245,7 @@ def test_all_pages_assets_seo_links_and_zero_404s(
         locs = [el.text for el in sm_root.findall("sm:url/sm:loc", ns) if el.text]
 
         expected_routes = (
-            ["/", "/blog", "/docs"]
+            ["/", "/blog", "/docs", FOUNDER_ROUTE]
             + [p["route"] for p in manifest["posts"]]
             + [d["route"] for d in manifest["docs"]]
         )
@@ -230,8 +253,9 @@ def test_all_pages_assets_seo_links_and_zero_404s(
             f"{DEFAULT_CANONICAL_BASE}/" if r == "/" else f"{DEFAULT_CANONICAL_BASE}{r}"
             for r in expected_routes
         ]
-        assert len(locs) == 24
+        assert len(locs) == 26
         assert set(locs) == set(expected_locs)
+        assert f"{DEFAULT_CANONICAL_BASE}{FOUNDER_ROUTE}" in locs
 
         # /blog/feed.xml (RSS 2.0)
         st, hdrs, body = _http_get(f"{base}/blog/feed.xml")
@@ -241,7 +265,7 @@ def test_all_pages_assets_seo_links_and_zero_404s(
         assert not FORBIDDEN_GITHUB_RE.search(feed_xml)
         feed_root = ET.fromstring(feed_xml)
         items = feed_root.findall("./channel/item")
-        assert len(items) == 12
+        assert len(items) == 13
         feed_links = {item.findtext("link") for item in items}
         expected_post_links = {
             f"{DEFAULT_CANONICAL_BASE}{p['route']}" for p in manifest["posts"]
@@ -253,19 +277,23 @@ def test_all_pages_assets_seo_links_and_zero_404s(
         assert st == 200
         assert "application/json" in hdrs.get("content-type", "")
         search_idx = json.loads(body.decode("utf-8"))
-        assert search_idx["count"] == 21
-        assert sum(1 for e in search_idx["entries"] if e["type"] == "blog") == 12
+        assert search_idx["count"] == 23
+        assert sum(1 for e in search_idx["entries"] if e["type"] == "blog") == 13
         assert sum(1 for e in search_idx["entries"] if e["type"] == "doc") == 9
+        assert sum(1 for e in search_idx["entries"] if e["type"] == "page") == 1
+        founder_entries = [e for e in search_idx["entries"] if e["route"] == FOUNDER_ROUTE]
+        assert len(founder_entries) == 1
+        assert founder_entries[0]["type"] == "page"
         assert not FORBIDDEN_GITHUB_RE.search(body.decode("utf-8"))
         assert not _FORBIDDEN_PRIVATE_RE.search(body.decode("utf-8"))
 
-        # ALL 29 bundled assets return HTTP 200
-        assert len(manifest["assets"]) == 29
+        # ALL 37 bundled assets return HTTP 200
+        assert len(manifest["assets"]) == 37
         for asset_url in manifest["assets"]:
             st, _, _ = _http_get(f"{base}{asset_url}", method="HEAD")
             assert st == 200, f"Asset 404/error: {asset_url} -> {st}"
 
-        # Crawl EVERY single HTML page: /, /blog, /docs, 12 blog posts, 9 docs (24 pages)
+        # Crawl EVERY single HTML page: /, /blog, /docs, /founder, 13 blog posts, 9 docs (26 pages)
         checked_targets: dict[str, int] = {}
         total_code_copy_buttons = 0
         total_mermaid_svgs = 0
@@ -316,7 +344,12 @@ def test_all_pages_assets_seo_links_and_zero_404s(
                 if href.startswith(("#", "mailto:")):
                     continue
                 if href.startswith(("http://", "https://")):
-                    pytest.fail(f"Unexpected external <a href> on {route}: {href}")
+                    # The Forbes Tech Council essay is the single permitted external link,
+                    # and only from the /founder page.
+                    assert route == FOUNDER_ROUTE and href == FORBES_FOUNDER_ARTICLE_URL, (
+                        f"Unexpected external <a href> on {route}: {href}"
+                    )
+                    continue
                 clean_path = href.split("#", 1)[0].split("?", 1)[0] or "/"
                 if clean_path not in checked_targets:
                     checked_targets[clean_path] = _http_get(f"{base}{clean_path}", method="HEAD")[0]
@@ -331,6 +364,51 @@ def test_all_pages_assets_seo_links_and_zero_404s(
                 if src not in checked_targets:
                     checked_targets[src] = _http_get(f"{base}{src}", method="HEAD")[0]
                 assert checked_targets[src] == 200, f"Broken image on {route}: {src}"
+
+            # Landing page: Founder link in header nav, footer nav, and the teaser band,
+            # with the teaser band ordered BEFORE the #early-access section
+            if route == "/":
+                header_html = page_text[
+                    page_text.index('<header class="site-header"') : page_text.index("</header>")
+                ]
+                footer_html = page_text[
+                    page_text.index('<footer class="site-footer"') : page_text.index("</footer>")
+                ]
+                assert 'href="/founder"' in header_html, "Missing /founder link in header nav"
+                assert 'href="/founder"' in footer_html, "Missing /founder link in footer nav"
+
+                teaser_at = page_text.index("founder-teaser-section")
+                teaser_html = page_text[teaser_at : page_text.index("</section>", teaser_at)]
+                assert 'href="/founder"' in teaser_html, (
+                    "Founder teaser band must link to /founder"
+                )
+                early_access_at = page_text.index('id="early-access"')
+                assert teaser_at < early_access_at, (
+                    "Founder teaser band must precede the #early-access section"
+                )
+
+            # /founder: safe external Forbes link + Post 13 & Early Access further-reading links
+            if route == FOUNDER_ROUTE:
+                forbes_anchors = [
+                    a for a in parser.anchor_attrs if a["href"] == FORBES_FOUNDER_ARTICLE_URL
+                ]
+                assert len(forbes_anchors) == 1, (
+                    f"Expected exactly one Forbes link on /founder, got {len(forbes_anchors)}"
+                )
+                forbes = forbes_anchors[0]
+                assert forbes["target"] == "_blank", f"Forbes link must open in a new tab: {forbes}"
+                assert set(forbes["rel"].split()) == {"noopener", "noreferrer"}, (
+                    f'Forbes link must carry rel="noopener noreferrer": {forbes}'
+                )
+                # The Forbes URL is the only external href; no other anchor may be external
+                external_hrefs = [
+                    h for h in parser.hrefs if h.startswith(("http://", "https://"))
+                ]
+                assert external_hrefs == [FORBES_FOUNDER_ARTICLE_URL], (
+                    f"Unexpected external hrefs on /founder: {external_hrefs}"
+                )
+                assert POST_13_ROUTE in parser.hrefs, "Missing Post 13 link on /founder"
+                assert "/#early-access" in parser.hrefs, "Missing /#early-access CTA on /founder"
 
             # Story & Doc pages must have TOC and prev/next navigation
             if route.startswith("/blog/") or route.startswith("/docs/"):
@@ -385,6 +463,7 @@ def test_site_base_url_build_and_runtime_overrides(
 
     sitemap_xml = (preview_dist / "sitemap.xml").read_text(encoding="utf-8")
     assert f"<loc>{PREVIEW_BASE}/blog</loc>" in sitemap_xml
+    assert f"<loc>{PREVIEW_BASE}{FOUNDER_ROUTE}</loc>" in sitemap_xml
     assert DEFAULT_CANONICAL_BASE not in sitemap_xml
 
     robots_txt = (preview_dist / "robots.txt").read_text(encoding="utf-8")
@@ -410,6 +489,7 @@ def test_site_base_url_build_and_runtime_overrides(
             "/",
             "/blog",
             "/docs",
+            FOUNDER_ROUTE,
             "/docs/harness-architecture",
             "/sitemap.xml",
             "/robots.txt",
@@ -496,6 +576,31 @@ def _assert_no_broken_images_or_overflow(page: Any, label: str) -> None:
         "() => document.documentElement.scrollWidth - document.documentElement.clientWidth"
     )
     assert overflow <= 1, f"{label}: horizontal overflow {overflow}px"
+
+
+def _assert_founder_page_contract(page: Any, label: str) -> None:
+    """Compare table, 3-pillar creed, and safe further-reading links on `/founder`."""
+    rows = page.locator("table.founder-comparison-table tbody tr")
+    assert rows.count() == 5, f"{label}: expected 5 comparison-table rows, got {rows.count()}"
+    creed = page.locator(".creed-card")
+    assert creed.count() == 3, f"{label}: expected 3 creed cards, got {creed.count()}"
+
+    forbes = page.locator(f"a[href='{FORBES_FOUNDER_ARTICLE_URL}']")
+    assert forbes.count() == 1, f"{label}: expected exactly one Forbes link"
+    assert forbes.get_attribute("target") == "_blank", (
+        f"{label}: Forbes link must open in a new tab"
+    )
+    rel = (forbes.get_attribute("rel") or "").split()
+    assert set(rel) == {"noopener", "noreferrer"}, f"{label}: Forbes link rel={rel!r}"
+
+    reading = page.locator(".further-reading-card")
+    assert reading.count() == 1, f"{label}: missing .further-reading-card"
+    assert reading.locator(f"a[href='{POST_13_ROUTE}']").count() == 1, (
+        f"{label}: missing Post 13 link inside .further-reading-card"
+    )
+    assert reading.locator("a[href='/#early-access']").count() == 1, (
+        f"{label}: missing /#early-access CTA inside .further-reading-card"
+    )
 
 
 def test_playwright_blog_docs_e2e_full_matrix(
@@ -604,13 +709,28 @@ def test_playwright_blog_docs_e2e_full_matrix(
                         box = mmd_svgs.nth(m_idx).bounding_box()
                         assert box is not None and box["width"] > 200 and box["height"] > 100
 
+                    # 2b. /founder origin story in BOTH Dark and Warm Parchment Light themes.
+                    # The theme persists across navigations, so normalise to Dark first and
+                    # leave the page in Light for the desktop block below.
+                    page.goto(f"{base}/founder", wait_until="networkidle")
+                    if page.locator("html").get_attribute("data-theme") != "dark":
+                        page.click("[data-theme-toggle]")
+                    assert page.locator("html").get_attribute("data-theme") == "dark"
+                    _assert_no_broken_images_or_overflow(page, f"{vp_name}-founder-dark")
+                    _assert_founder_page_contract(page, f"{vp_name}-founder-dark")
+
+                    page.click("[data-theme-toggle]")
+                    assert page.locator("html").get_attribute("data-theme") == "light"
+                    _assert_no_broken_images_or_overflow(page, f"{vp_name}-founder-light")
+                    _assert_founder_page_contract(page, f"{vp_name}-founder-light")
+
                     # 3. Interactive client-side instant search & prev/next nav + waitlist (desktop)
                     if vp_name == "desktop":
                         # Switch back to Dark theme on /blog
                         page.goto(f"{base}/blog", wait_until="networkidle")
                         page.click("[data-theme-toggle]")
                         assert page.locator("html").get_attribute("data-theme") == "dark"
-                        assert page.locator(".story-card").count() == 12
+                        assert page.locator(".story-card").count() == 13
                         _assert_no_broken_images_or_overflow(page, "desktop-blog-index")
 
                         # Instant search across blog & docs
@@ -627,17 +747,39 @@ def test_playwright_blog_docs_e2e_full_matrix(
                         ).evaluate_all("els => els.map(e => e.getAttribute('href'))")
                         assert story_06["route"] in result_hrefs
 
-                        # Clear search restores full 12-story catalog
+                        # Clear search restores the full 13-story catalog
                         page.click("[data-search-clear]")
                         assert page.locator("[data-search-results]").is_hidden()
-                        assert page.locator(".story-card:visible").count() == 12
+                        assert page.locator(".story-card:visible").count() == 13
 
                         # Series filter pill filters cleanly
                         page.locator("[data-filter-pill]").nth(1).click()
                         visible_after_filter = page.locator(".story-card:visible").count()
-                        assert 1 <= visible_after_filter < 12
+                        assert 1 <= visible_after_filter < 13
                         page.locator('[data-filter-pill="all"]').click()
-                        assert page.locator(".story-card:visible").count() == 12
+                        assert page.locator(".story-card:visible").count() == 13
+
+                        # /founder surfaces in instant search with its Page · Founder badge
+                        page.locator("[data-site-search]").fill("Spinnaker")
+                        page.wait_for_function(
+                            "() => Array.from(document.querySelectorAll("
+                            "'[data-search-results] .search-result-item'))"
+                            ".some(e => e.getAttribute('href') === '/founder')",
+                            timeout=5000,
+                        )
+                        founder_result = page.locator(
+                            "[data-search-results] .search-result-item[href='/founder']"
+                        )
+                        assert founder_result.count() == 1, (
+                            "Spinnaker search must surface the /founder page"
+                        )
+                        # The badge is CSS-uppercased, so compare case-insensitively
+                        badge_text = founder_result.locator(".search-result-badge").inner_text()
+                        assert "page · founder" in badge_text.lower(), (
+                            f"Expected a 'Page · Founder' badge, got {badge_text!r}"
+                        )
+                        page.click("[data-search-clear]")
+                        assert page.locator("[data-search-results]").is_hidden()
 
                         # Docs index search works too
                         page.goto(f"{base}/docs", wait_until="networkidle")
@@ -673,6 +815,27 @@ def test_playwright_blog_docs_e2e_full_matrix(
                             "() => document.getElementById('waitlist-status').classList.contains('is-success')",
                             timeout=5000,
                         )
+
+                        # Founder teaser band precedes #early-access and links through to /founder
+                        teaser_before_early = page.evaluate(
+                            """() => {
+                                const teaser = document.querySelector('section.founder-teaser-section');
+                                const early = document.getElementById('early-access');
+                                if (!teaser || !early) return null;
+                                return (teaser.compareDocumentPosition(early)
+                                    & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+                            }"""
+                        )
+                        assert teaser_before_early is True, (
+                            "Founder teaser band must sit above the #early-access section"
+                        )
+                        teaser_cta = page.locator("section.founder-teaser-section a[href='/founder']")
+                        assert teaser_cta.count() == 1, "Landing page must expose one Founder CTA"
+                        teaser_cta.scroll_into_view_if_needed()
+                        teaser_cta.click()
+                        page.wait_for_load_state("networkidle")
+                        assert page.url.rstrip("/").endswith("/founder"), page.url
+                        _assert_founder_page_contract(page, "desktop-founder-via-teaser")
 
                     assert console_errors == [], f"{vp_name}: console errors: {console_errors}"
                     assert page_errors == [], f"{vp_name}: page errors: {page_errors}"

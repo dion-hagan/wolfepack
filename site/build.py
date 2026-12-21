@@ -4,9 +4,10 @@
 Zero-dependency Python 3.13 compiler that transforms `docs/wiki/*.md` and
 `docs/wiki/assets/*` directly into `site/dist/` with:
   - High-craft Mid-Century Nocturnal Editorial landing page (`/`)
-  - Complete `/blog` index + all 12 Engineering Blog posts (`/blog/<slug>`)
+  - Complete `/blog` index + all 13 Engineering Blog posts (`/blog/<slug>`)
   - Complete `/docs` index + all 9 Wiki Architecture Docs (`/docs/<slug>`)
-  - All 29 self-hosted assets copied to `/assets/<file>`
+  - `/founder` origin story: eight years of Airbnb Production Infrastructure -> ADLC
+  - All 37 self-hosted assets copied to `/assets/<file>`
   - Canonical SEO (`<link rel="canonical">`, OpenGraph, Twitter cards),
     `/sitemap.xml`, `/robots.txt`, RSS `/blog/feed.xml`, and client-side
     `/search-index.json` driven by `SITE_BASE_URL` (default `https://wolfepack.dev`)
@@ -56,6 +57,7 @@ _STORY_PUBLISH_DATES: dict[str, str] = {
     "10": "2026-12-12",
     "11": "2026-12-15",
     "12": "2026-12-18",
+    "13": "2026-12-20",
 }
 _DEFAULT_DOC_UPDATED_DATE = "2026-12-20"
 
@@ -1215,7 +1217,7 @@ def _extract_first_paragraph(md_text: str) -> str:
 def _discover_wiki_catalog(
     wiki_dir: pathlib.Path,
 ) -> tuple[list[BlogPost], list[DocPage], dict[str, str]]:
-    """Catalog all 12 Engineering Blog posts and 9 Wiki Architecture Docs from `docs/wiki/`."""
+    """Catalog all 13 Engineering Blog posts and 9 Wiki Architecture Docs from `docs/wiki/`."""
     all_md_files = {
         normalize_wiki_key(p.stem): p
         for p in sorted(wiki_dir.glob("*.md"))
@@ -1427,6 +1429,7 @@ def _render_shell(
         ("architecture", "Architecture", "/#architecture"),
         ("blog", "Engineering Blog", "/blog"),
         ("docs", "Docs", "/docs"),
+        ("founder", "Founder", "/founder"),
     ]
     nav_links_html = "".join(
         f'<li><a href="{href}"'
@@ -1528,6 +1531,7 @@ def _render_shell(
         <a href="/#architecture">Architecture</a>
         <a href="/blog">Engineering Blog</a>
         <a href="/docs">Architecture Docs</a>
+        <a href="/founder">Founder</a>
         <a href="/blog/feed.xml">RSS Feed</a>
         <a href="/sitemap.xml">Sitemap</a>
         <a href="/#early-access">Early Access</a>
@@ -1848,6 +1852,25 @@ def _render_landing_page(
       </div>
     </section>
 
+    <section class="founder-teaser-section" aria-labelledby="founder-teaser-heading">
+      <div class="container">
+        <div class="founder-teaser-panel">
+          <div class="founder-teaser-copy">
+            <p class="section-kicker">Founder Story &middot; CI/CD &rarr; ADLC</p>
+            <h2 id="founder-teaser-heading" class="section-title">Built From 8 Years of Airbnb Production Infrastructure</h2>
+            <p class="section-lead">
+              From migrating thousands of Airbnb microservices onto Spinnaker pipelines with built-in
+              validation guardrails &mdash; <em>less babysitting, more confidence</em> &mdash; to
+              WolfeDen's composable ADLC platform: <em>&ldquo;we provide the Lego blocks, you build the
+              castle.&rdquo;</em> The mission carries over intact &mdash; take power away from cloud AI
+              compute providers and back to solo developers.
+            </p>
+          </div>
+          <a class="btn btn-secondary" href="/founder">Read the Founder Story &rarr;</a>
+        </div>
+      </div>
+    </section>
+
     <section id="early-access" class="waitlist-section" aria-labelledby="waitlist-heading">
       <div class="container">
         <div class="waitlist-panel">
@@ -1902,6 +1925,198 @@ def _render_landing_page(
         active_nav="home",
         og_image="/assets/blog-index-hero.jpg",
         canonical_path="/",
+        base_url=base_url,
+    )
+
+
+def _render_founder_page(
+    posts: list[BlogPost], *, base_url: str = DEFAULT_SITE_BASE_URL
+) -> str:
+    """Render the `/founder` origin story: Airbnb Production Infrastructure -> ADLC."""
+    post_13 = next((p for p in posts if p.number == "13"), None)
+    post_13_route = (
+        post_13.route
+        if post_13 is not None
+        else "/blog/owning-your-own-engine-local-ai-cloud-freedom-and-pack-stride"
+    )
+    post_13_title = (
+        post_13.title
+        if post_13 is not None
+        else "Owning Your Own Engine: Local AI, Cloud Freedom, and Finding Your Pack Stride"
+    )
+    escaped_post_13_route = html.escape(post_13_route, quote=True)
+    escaped_post_13_title = html.escape(post_13_title)
+
+    body = f"""
+    <section class="founder-hero">
+      <div class="container">
+        <div class="founder-hero-grid">
+          <div class="founder-hero-copy">
+            <span class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>Founder Story &middot; From Airbnb CI/CD to ADLC</span>
+            <h1>Eight Years of Airbnb Production Infrastructure, Reimagined for the <em>Agent Development Lifecycle</em></h1>
+            <p class="founder-lead">
+              Eight years in <strong>Airbnb Production Infrastructure</strong> across CI/CD &amp; DLC
+              taught one durable lesson: the platform, not the heroics, is what ships. Spearheading the
+              migration of thousands of Airbnb microservices onto <strong>Spinnaker</strong> pipelines
+              meant baking validation guardrails into every release &mdash; delivering
+              <em>less babysitting, more confidence</em>. WolfeDen carries that same instinct from
+              Spinnaker into the <strong>Agent Development Lifecycle</strong>.
+            </p>
+          </div>
+          <figure class="hero-frame founder-hero-frame">
+            <div class="hero-frame-media">
+              <img src="/assets/blog-13-hero.jpg" alt="Editorial illustration of a bespectacled fox engineer plugging an amber cord into a glowing local engine, set free from a padlocked stormy cloud tower" width="1280" height="720" fetchpriority="high" decoding="async">
+            </div>
+            <figcaption class="hero-frame-caption">
+              <span>Founder Story &middot; CI/CD &rarr; ADLC</span>
+              <span class="caption-badge">Airbnb Production Infrastructure &middot; 8 Years</span>
+            </figcaption>
+          </figure>
+        </div>
+        <div class="founder-stats" aria-label="Founder career at a glance">
+          <article class="founder-stat">
+            <span class="founder-stat-value">8 Years</span>
+            <span class="founder-stat-label">Airbnb Production Infrastructure &middot; CI/CD &amp; DLC</span>
+          </article>
+          <article class="founder-stat">
+            <span class="founder-stat-value">1,000s</span>
+            <span class="founder-stat-label">Microservices migrated onto Spinnaker pipelines</span>
+          </article>
+          <article class="founder-stat">
+            <span class="founder-stat-value">CI/CD &rarr; ADLC</span>
+            <span class="founder-stat-label">Built-in validation guardrails over babysitting</span>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="founder-comparison-heading">
+      <div class="container">
+        <div class="section-header">
+          <div>
+            <p class="section-kicker">Side by Side</p>
+            <h2 id="founder-comparison-heading" class="section-title">From Spinnaker Pipelines to the ADLC Command Post</h2>
+            <p class="section-lead">
+              The same engineering instincts, a decade apart &mdash; what running production
+              infrastructure at Airbnb taught about guardrails, composable platforms, and operator
+              calm, mapped one-to-one onto WolfeDen.
+            </p>
+          </div>
+        </div>
+        <div class="table-wrap founder-table-wrap">
+          <table class="founder-comparison-table">
+            <thead>
+              <tr>
+                <th scope="col">Dimension</th>
+                <th scope="col">CI/CD &amp; Spinnaker at Airbnb</th>
+                <th scope="col">ADLC &amp; WolfeDen</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">Unit of Work</th>
+                <td data-label="CI/CD &amp; Spinnaker at Airbnb">Thousands of Airbnb microservices moving through standardized release pipelines</td>
+                <td data-label="ADLC &amp; WolfeDen">Isolated git worktrees and git-native <strong>Beads</strong> task graphs moving through parallel agent shifts</td>
+              </tr>
+              <tr>
+                <th scope="row">Validation Guardrails</th>
+                <td data-label="CI/CD &amp; Spinnaker at Airbnb">Automated pre-deploy checks, canary analysis, and rollback gates baked directly into pipelines</td>
+                <td data-label="ADLC &amp; WolfeDen">Hermetic unit + E2E test tracks, read-only Reviewer Pups, 2-strike stop-early escalation, and server-side Tier-3 human locks</td>
+              </tr>
+              <tr>
+                <th scope="row">Platform Philosophy</th>
+                <td data-label="CI/CD &amp; Spinnaker at Airbnb">Spinnaker as a composable delivery platform &mdash; standardized primitives teams compose safely</td>
+                <td data-label="ADLC &amp; WolfeDen">WolfeDen Command Post: <em>&ldquo;we provide the Lego blocks, you build the castle.&rdquo;</em></td>
+              </tr>
+              <tr>
+                <th scope="row">Operator Experience</th>
+                <td data-label="CI/CD &amp; Spinnaker at Airbnb">Less deploy babysitting, more production confidence across every release wave</td>
+                <td data-label="ADLC &amp; WolfeDen"><strong>Pack Stride</strong>: less chat-tab babysitting, more verified shipping confidence on honest timelines</td>
+              </tr>
+              <tr>
+                <th scope="row">Compute &amp; Ownership</th>
+                <td data-label="CI/CD &amp; Spinnaker at Airbnb">Reliable infrastructure freed from ad-hoc brittle scripts</td>
+                <td data-label="ADLC &amp; WolfeDen">Hybrid <strong>$0 local GPU</strong> (RTX 5090 / Mac Studio) + interchangeable cloud providers &mdash; never chained to one vendor</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="creed-heading">
+      <div class="container">
+        <div class="section-header">
+          <div>
+            <p class="section-kicker">Platform Creed</p>
+            <h2 id="creed-heading" class="section-title">Three Pillars Carried Over From Production Infrastructure</h2>
+          </div>
+        </div>
+        <div class="creed-grid">
+          <article class="creed-card">
+            <span class="creed-num">01 &middot; Pillar One</span>
+            <h3>Confidence Over Babysitting</h3>
+            <p>
+              Mechanical guardrails, automated verification, and explicit stop-early rules replace
+              manual babysitting, so engineers review clean evidence instead of watching raw logs
+              or chat loops.
+            </p>
+          </article>
+          <article class="creed-card">
+            <span class="creed-num">02 &middot; Pillar Two</span>
+            <h3>Spinnaker as a Platform &rarr; WolfeDen</h3>
+            <p>
+              <em>&ldquo;We provide the Lego blocks, you build the castle.&rdquo;</em> Composable
+              primitives &mdash; isolated worktrees, Beads, tracked runners, cross-project
+              <code>#bridge</code>, and Tier-3 locks &mdash; instead of a rigid walled garden.
+            </p>
+          </article>
+          <article class="creed-card">
+            <span class="creed-num">03 &middot; Pillar Three</span>
+            <h3>Power Back to Solo Developers</h3>
+            <p>
+              Taking power away from cloud AI compute providers and returning workflow ownership,
+              project memory, local compute, and multi-provider freedom back to solo developers.
+            </p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="further-reading-heading">
+      <div class="container">
+        <div class="further-reading-card">
+          <h2 id="further-reading-heading" class="section-title">Further Reading &amp; Next Steps</h2>
+          <div class="further-reading-links">
+            <a class="reading-link-card" href="https://www.forbes.com/councils/forbestechcouncil/2026/12/10/the-agent-development-lifecycle-is-the-new-cicd/" target="_blank" rel="noopener noreferrer">
+              <strong>The Agent Development Lifecycle Is The New CI/CD</strong>
+              <span class="reading-link-note">Forbes Tech Council &middot; Dec 10, 2026 &middot; Opens in new tab</span>
+            </a>
+            <a class="reading-link-card" href="{escaped_post_13_route}">
+              <strong>Story 13 &middot; {escaped_post_13_title}</strong>
+              <span class="reading-link-note">Local AI, Cloud Freedom &amp; Pack Stride</span>
+            </a>
+            <a class="reading-link-card is-cta" href="/#early-access">
+              <strong>Join Early Access</strong>
+              <span class="reading-link-note">Request your WolfePack Command Post invite</span>
+            </a>
+          </div>
+        </div>
+      </div>
+    </section>
+    """
+
+    return _render_shell(
+        title="Founder Story — From Airbnb CI/CD & Spinnaker to ADLC & WolfeDen · WolfePack",
+        description=(
+            "Eight years in Airbnb Production Infrastructure (CI/CD & Spinnaker across thousands of "
+            "microservices) shaped WolfeDen's ADLC command post: confidence over babysitting, "
+            "composable Lego blocks, and putting AI compute power back in solo developers' hands."
+        ),
+        body_html=body,
+        active_nav="founder",
+        og_image="/assets/blog-13-hero.jpg",
+        canonical_path="/founder",
         base_url=base_url,
     )
 
@@ -2297,6 +2512,7 @@ def _render_sitemap_xml(
         (absolute_url(base_url, "/"), _DEFAULT_DOC_UPDATED_DATE, "weekly", "1.0"),
         (absolute_url(base_url, "/blog"), _DEFAULT_DOC_UPDATED_DATE, "weekly", "0.9"),
         (absolute_url(base_url, "/docs"), _DEFAULT_DOC_UPDATED_DATE, "weekly", "0.9"),
+        (absolute_url(base_url, "/founder"), _DEFAULT_DOC_UPDATED_DATE, "monthly", "0.8"),
     ]
     for post in posts:
         entries.append(
@@ -2465,7 +2681,7 @@ def build_site(
         shutil.rmtree(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    # Copy all wiki assets (all 29 illustrations & SVG diagrams)
+    # Copy all wiki assets (all 37 illustrations & SVG diagrams)
     assets_src = wiki_dir / "assets"
     assets_dst = out_dir / "assets"
     assets_dst.mkdir(parents=True, exist_ok=True)
@@ -2489,6 +2705,7 @@ def build_site(
         "/",
         "/blog",
         "/docs",
+        "/founder",
         "/404",
         "/manifest.json",
         "/search-index.json",
@@ -2504,6 +2721,51 @@ def build_site(
         _render_landing_page(posts, docs, base_url=resolved_base_url),
     )
     pages_written += 1
+
+    # Founder story page
+    _write_text(
+        out_dir / "founder" / "index.html",
+        _render_founder_page(posts, base_url=resolved_base_url),
+    )
+    pages_written += 1
+    search_entries.append(
+        {
+            "type": "page",
+            "title": "Founder Story — From Airbnb CI/CD & Spinnaker to ADLC & WolfeDen",
+            "route": "/founder",
+            "slug": "founder",
+            "badge": "Founder",
+            "category": "Origin & Philosophy",
+            "section": "Founder",
+            "reading_time": "4 min read",
+            "date": _format_iso_date_label(_DEFAULT_DOC_UPDATED_DATE),
+            "summary": (
+                "How eight years in Airbnb Production Infrastructure — CI/CD, Spinnaker pipelines, "
+                "and release guardrails — shaped WolfeDen's Agent Development Lifecycle command post: "
+                "confidence over babysitting, composable Lego blocks, and power back to solo developers."
+            ),
+            "headings": [
+                "Eight Years of Airbnb Production Infrastructure, Reimagined for the Agent Development Lifecycle",
+                "From Spinnaker Pipelines to the ADLC Command Post",
+                "Three Pillars Carried Over From Production Infrastructure",
+                "Further Reading & Next Steps",
+            ],
+            "body": (
+                "Founder story: eight years in Airbnb Production Infrastructure across CI/CD and DLC, "
+                "spearheading the migration of thousands of Airbnb microservices onto Spinnaker "
+                "pipelines with built-in validation guardrails - less babysitting, more confidence. "
+                "How that shaped WolfeDen and the Agent Development Lifecycle (ADLC): isolated git "
+                "worktrees, git-native Beads task graphs, hermetic unit and E2E test tracks, "
+                "read-only Reviewer Pups, 2-strike stop-early escalation, Tier-3 human locks, and the "
+                "Pack Stride operating rhythm. Platform philosophy: we provide the Lego blocks, you "
+                "build the castle. Power taken away from cloud AI compute providers and returned to "
+                "solo developers - hybrid $0 local GPU on RTX 5090 or Mac Studio plus interchangeable "
+                "cloud providers, never chained to one vendor. Further reading: the Forbes Tech "
+                "Council essay The Agent Development Lifecycle Is The New CI/CD and Engineering Blog "
+                "Story 13 on local AI, cloud freedom, and Pack Stride."
+            ),
+        }
+    )
 
     # 404 page
     _write_text(out_dir / "404.html", _render_404_page(base_url=resolved_base_url))
@@ -2612,6 +2874,7 @@ def build_site(
             "robots": "/robots.txt",
             "feed": "/blog/feed.xml",
             "search_index": "/search-index.json",
+            "founder": "/founder",
         },
         "counts": {
             "posts": len(posts),

@@ -1,8 +1,12 @@
-"""Hermetic unit, integration, and Playwright E2E tests for WolfePack public site (`wp-643.1`).
+"""Hermetic unit, integration, and Playwright E2E tests for WolfePack public site (`wp-643.1`/`wp-643.3`).
 
 Covers:
-  - `site/build.py`: cataloging 12 blog posts + 9 docs + 29 assets, manifest schema,
+  - `site/build.py`: cataloging 13 blog posts + 9 docs + 37 assets, manifest schema,
     0 missing assets, 0 broken internal links, 0 GitHub repo / raw URL leaks, 0 external CDN assets.
+  - `/founder` origin story page (`wp-643.3`): route published in the manifest, landing-page
+    Founder teaser band ordered before `#early-access`, and the page's Airbnb Production
+    Infrastructure -> ADLC narrative, 5-row comparison table, 3-pillar creed, and the single
+    external Forbes link (`target="_blank"` + `rel="noopener noreferrer"`).
   - `site/server.py`: `/healthz`, gzip + Cache-Control + security headers, static routes,
     path traversal protection, `POST /api/waitlist` (validation, normalization, duplicate,
     honeypot, per-IP X-Forwarded-For rate limiting, structured JSON stdout log, non-blocking
@@ -10,8 +14,8 @@ Covers:
   - `site/Dockerfile` and `site/do-app.yaml` structural sanity (basic-xxs, /healthz, 8080,
     no committed secrets).
   - Playwright Chromium E2E across Dark + Light themes and Desktop + iPad + Mobile viewports
-    with 0 console errors, 0 pageerrors, 0 failed asset loads, theme persistence, and live
-    waitlist submission.
+    with 0 console errors, 0 pageerrors, 0 failed asset loads, theme persistence, live
+    waitlist submission, and the landing teaser -> `/founder` navigation path.
 """
 
 from __future__ import annotations
@@ -59,6 +63,16 @@ EXTERNAL_CDN_RE = re.compile(
     re.IGNORECASE,
 )
 
+POST_13_SLUG = "owning-your-own-engine-local-ai-cloud-freedom-and-pack-stride"
+POST_13_ROUTE = f"/blog/{POST_13_SLUG}"
+POST_13_PUBLISHED_DATE = "2026-12-20"
+FOUNDER_ROUTE = "/founder"
+# The only external <a href> allowed anywhere on the compiled site (and only on /founder).
+FORBES_FOUNDER_ARTICLE_URL = (
+    "https://www.forbes.com/councils/forbestechcouncil/2026/12/10/"
+    "the-agent-development-lifecycle-is-the-new-cicd/"
+)
+
 
 @pytest.fixture(scope="module")
 def built_dist(tmp_path_factory: pytest.TempPathFactory) -> pathlib.Path:
@@ -68,9 +82,9 @@ def built_dist(tmp_path_factory: pytest.TempPathFactory) -> pathlib.Path:
         static_dir=SITE_DIR / "static",
         out_dir=out_dir,
     )
-    assert len(result.posts) == 12
+    assert len(result.posts) == 13
     assert len(result.docs) == 9
-    assert len(result.assets) == 29
+    assert len(result.assets) == 37
     return out_dir
 
 
@@ -130,12 +144,16 @@ def test_build_pipeline_catalog_assets_and_zero_leaks(built_dist: pathlib.Path) 
     assert manifest_path.is_file()
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
 
-    assert manifest["counts"]["posts"] == 12
+    assert manifest["counts"]["posts"] == 13
     assert manifest["counts"]["docs"] == 9
-    assert manifest["counts"]["assets"] == 29
-    assert len(manifest["posts"]) == 12
+    assert manifest["counts"]["assets"] == 37
+    assert len(manifest["posts"]) == 13
     assert len(manifest["docs"]) == 9
-    assert len(manifest["assets"]) == 29
+    assert len(manifest["assets"]) == 37
+
+    # /founder is a first-class published route in the manifest
+    assert manifest["routes"]["founder"] == FOUNDER_ROUTE
+    assert (built_dist / "founder" / "index.html").is_file()
 
     # Every wiki asset must be copied to dist/assets/
     wiki_assets = sorted(p.name for p in (WIKI_DIR / "assets").iterdir() if p.is_file())
@@ -151,6 +169,13 @@ def test_build_pipeline_catalog_assets_and_zero_leaks(built_dist: pathlib.Path) 
         assert post["hero_image"].startswith("/assets/")
         assert (built_dist / post["hero_image"].lstrip("/")).is_file()
         assert (built_dist / "blog" / post["slug"] / "index.html").is_file()
+
+    # Post 13 (the founder-story companion post) is cataloged with its metadata
+    post_13 = next((p for p in manifest["posts"] if p["number"] == "13"), None)
+    assert post_13 is not None, "Post 13 missing from the compiled manifest"
+    assert post_13["slug"] == POST_13_SLUG
+    assert post_13["route"] == POST_13_ROUTE
+    assert post_13["published_date"] == POST_13_PUBLISHED_DATE
 
     # Every doc must have slug, title, group, and generated HTML
     for doc in manifest["docs"]:
@@ -192,6 +217,43 @@ def test_build_pipeline_catalog_assets_and_zero_leaks(built_dist: pathlib.Path) 
     assert "$/mo" not in index_html
     assert "Pricing Tiers" not in index_html
 
+    # Landing page Founder teaser band, ordered BEFORE the Early Access section
+    assert "founder-teaser-section" in index_html
+    assert 'href="/founder"' in index_html
+    teaser_at = index_html.index("founder-teaser-section")
+    early_access_at = index_html.index('id="early-access"')
+    assert teaser_at < early_access_at, (
+        "Founder teaser band must precede the #early-access section on the landing page"
+    )
+
+    # /founder origin-story page content
+    founder_html = (built_dist / "founder" / "index.html").read_text(encoding="utf-8")
+    for required in (
+        "Airbnb Production Infrastructure",
+        "Spinnaker",
+        "CI/CD",
+        "ADLC",
+        "Confidence Over Babysitting",
+        "Lego blocks",
+        "solo developers",
+        POST_13_ROUTE,
+        'href="/#early-access"',
+    ):
+        assert required in founder_html, f"Missing expected /founder content: {required!r}"
+    assert 'class="founder-comparison-table"' in founder_html
+    assert founder_html.count('class="creed-card"') == 3
+    assert 'class="further-reading-card"' in founder_html
+
+    # The single external Forbes link opens safely in a new tab
+    forbes_at = founder_html.index(FORBES_FOUNDER_ARTICLE_URL)
+    forbes_tag = founder_html[
+        founder_html.rindex("<a ", 0, forbes_at) : founder_html.index(">", forbes_at)
+    ]
+    assert 'target="_blank"' in forbes_tag, f"Forbes link must open in a new tab: {forbes_tag}"
+    assert 'rel="noopener noreferrer"' in forbes_tag, (
+        f'Forbes link must carry rel="noopener noreferrer": {forbes_tag}'
+    )
+
 
 # ---------------------------------------------------------------------------
 # 2. HTTP Server, static routes, gzip, headers, waitlist & export API
@@ -211,7 +273,7 @@ def test_server_healthz_static_gzip_headers_and_all_routes(
         assert health["ok"] is True
         assert health["db_ready"] is True
         assert health["dist_ready"] is True
-        assert health["posts"] == 12
+        assert health["posts"] == 13
         assert health["docs"] == 9
         assert health["ts"].endswith("Z")
 
@@ -231,9 +293,25 @@ def test_server_healthz_static_gzip_headers_and_all_routes(
         assert "96.2%" in html_text
         assert "99.75%" in html_text
 
-        # All blog, doc, and asset routes return 200
+        # /founder serves with the same hardened headers and the origin-story narrative
+        status, headers, body = _http_request(f"{base}/founder")
+        assert status == 200
+        founder_csp = headers.get("content-security-policy", "")
+        assert "default-src 'self'" in founder_csp
+        assert "'unsafe-inline'" not in founder_csp
+        assert "Airbnb Production Infrastructure" in body.decode("utf-8")
+
+        # All blog, doc, founder, and asset routes return 200
         manifest = json.loads((built_dist / "manifest.json").read_text(encoding="utf-8"))
-        for route in ["/blog", "/docs", "/manifest.json", "/static/styles.css", "/static/app.js"]:
+        static_routes = [
+            "/blog",
+            "/docs",
+            "/founder",
+            "/manifest.json",
+            "/static/styles.css",
+            "/static/app.js",
+        ]
+        for route in static_routes:
             st, _, _ = _http_request(f"{base}{route}")
             assert st == 200, f"Expected 200 for {route}, got {st}"
         for post in manifest["posts"]:
@@ -649,9 +727,20 @@ def test_playwright_e2e_themes_viewports_and_waitlist(
 
                         # Navigate to /blog and /docs cleanly
                         page.goto(f"{base}/blog", wait_until="networkidle")
-                        assert page.locator(".story-card").count() == 12
+                        assert page.locator(".story-card").count() == 13
                         page.goto(f"{base}/docs", wait_until="networkidle")
                         assert page.locator(".doc-card").count() == 9
+
+                        # Landing Founder teaser CTA navigates to /founder
+                        page.goto(f"{base}/", wait_until="networkidle")
+                        teaser = page.locator("section.founder-teaser-section a[href='/founder']")
+                        assert teaser.count() == 1, "Landing page must expose one Founder teaser CTA"
+                        teaser.scroll_into_view_if_needed()
+                        teaser.click()
+                        page.wait_for_url("**/founder", timeout=5000)
+                        assert page.locator("table.founder-comparison-table tbody tr").count() == 5
+                        assert page.locator(".creed-card").count() == 3
+                        assert page.locator("a[href='/#early-access']").count() >= 1
 
                     assert console_errors == [], f"{vp_name}: console errors: {console_errors}"
                     assert page_errors == [], f"{vp_name}: page errors: {page_errors}"

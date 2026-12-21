@@ -442,9 +442,18 @@
         meta.className = "search-result-meta";
 
         var badge = document.createElement("span");
-        badge.className = "search-result-badge" + (entry.type === "doc" ? " is-doc" : "");
+        var badgeClass = "search-result-badge";
+        var badgePrefix = "Blog · ";
+        if (entry.type === "doc") {
+          badgeClass += " is-doc";
+          badgePrefix = "Doc · ";
+        } else if (entry.type === "page") {
+          badgeClass += " is-page";
+          badgePrefix = "Page · ";
+        }
+        badge.className = badgeClass;
         badge.textContent =
-          (entry.type === "doc" ? "Doc · " : "Blog · ") +
+          badgePrefix +
           (entry.badge || "") +
           (entry.category ? " · " + entry.category : "");
 
