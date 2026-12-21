@@ -1,8 +1,10 @@
 package den
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -28,9 +30,8 @@ func rotateLogIfOversized(path string, maxBytes int64) {
 	_ = os.Rename(path, path+".1")
 }
 
-// ngrokPIDPath is where WolfeDen records the PID of its ngrok tunnel process
-// (~/.claude/wolfeden-ngrok.pid, honouring CLAUDE_HOME like config.ResolvePaths).
-func ngrokPIDPath() string {
+// claudeHomeDir resolves CLAUDE_HOME (defaulting to ~/.claude).
+func claudeHomeDir() string {
 	home := strings.TrimSpace(os.Getenv("CLAUDE_HOME"))
 	if home == "" {
 		h, err := os.UserHomeDir()
@@ -39,18 +40,41 @@ func ngrokPIDPath() string {
 		}
 		home = filepath.Join(h, ".claude")
 	}
-	return filepath.Join(home, "wolfeden-ngrok.pid")
+	return home
+}
+
+// ngrokPIDPath is where WolfeDen records the PID of its ngrok tunnel process
+// (~/.claude/wolfeden-ngrok.pid, honouring CLAUDE_HOME like config.ResolvePaths).
+func ngrokPIDPath() string {
+	return filepath.Join(claudeHomeDir(), "wolfeden-ngrok.pid")
 }
 
 // Status describes live WolfeDen health & config.
 type Status struct {
-	Running      bool   `json:"running"`
-	URL          string `json:"url"`
-	Port         int    `json:"port"`
-	Sessions     int    `json:"sessions,omitempty"`
-	NgrokEnabled bool   `json:"ngrok_enabled"`
-	NgrokDomain  string `json:"ngrok_domain,omitempty"`
-	DefaultCwd   string `json:"default_cwd,omitempty"`
+	Running       bool   `json:"running"`
+	URL           string `json:"url"`
+	Port          int    `json:"port"`
+	Sessions      int    `json:"sessions,omitempty"`
+	NgrokEnabled  bool   `json:"ngrok_enabled"`
+	NgrokDomain   string `json:"ngrok_domain,omitempty"`
+	DefaultCwd    string `json:"default_cwd,omitempty"`
+	ProxyMode     bool   `json:"proxy_mode,omitempty"`
+	ProxyPID      int    `json:"proxy_pid,omitempty"`
+	BackendPID    int    `json:"backend_pid,omitempty"`
+	BackendPort   int    `json:"backend_port,omitempty"`
+	BootSHA       string `json:"boot_sha,omitempty"`
+	CutoverCount  int    `json:"cutover_count,omitempty"`
+	LastCutoverAt string `json:"last_cutover_at,omitempty"`
+}
+
+// StartOptions configures `howl den start`.
+type StartOptions struct {
+	ListenHost    string
+	Port          int
+	DefaultCwd    string
+	ExtraRunsDirs []string
+	NoProxy       bool
+	ExplicitHost  bool
 }
 
 // HealthCheck probes http://127.0.0.1:<port>/api/health (falling back to /api/config on 404) within 2s.
@@ -113,18 +137,63 @@ func GetStatus(paths config.Paths, host string, port int) Status {
 			if json.NewDecoder(resp.Body).Decode(&body) == nil {
 				st.Sessions = len(body.Sessions)
 			}
-			return st
 		}
 	}
-	st.Running = HealthCheck(host, port)
+	if !st.Running {
+		st.Running = HealthCheck(host, port)
+	}
+
+	if ps, perr := LoadProxyState(paths.ClaudeHome); perr == nil && (ps.PublicPort == port || ps.PublicPort == 0) {
+		st.ProxyMode = true
+		st.ProxyPID = ps.ProxyPID
+		st.BackendPID = ps.BackendPID
+		st.BackendPort = ps.BackendPort
+		st.BootSHA = ps.BootSHA
+		st.CutoverCount = ps.CutoverCount
+		st.LastCutoverAt = ps.LastCutoverAt
+
+		req, rerr := http.NewRequest(http.MethodGet, strings.TrimRight(ps.CtlURL, "/")+"/_ctl/status", nil)
+		if rerr == nil {
+			req.Header.Set("Authorization", "Bearer "+ps.Token)
+			if cResp, cerr := client.Do(req); cerr == nil {
+				defer cResp.Body.Close()
+				if cResp.StatusCode == http.StatusOK {
+					var live ProxyStatus
+					if json.NewDecoder(cResp.Body).Decode(&live) == nil {
+						st.ProxyPID = live.ProxyPID
+						st.BackendPID = live.BackendPID
+						st.BackendPort = live.BackendPort
+						st.BootSHA = live.BootSHA
+						st.CutoverCount = live.CutoverCount
+						st.LastCutoverAt = live.LastCutoverAt
+					}
+				}
+			}
+		}
+	}
 	return st
 }
 
-// Start ensures WolfeDen is running, spawning server.py detached if necessary.
+// Start ensures WolfeDen is running via the howl proxy supervisor by default.
 func Start(paths config.Paths, listenHost string, port int, defaultCwd string, extraRunsDirs []string) (Status, error) {
+	return StartWithOptions(paths, StartOptions{
+		ListenHost:    listenHost,
+		Port:          port,
+		DefaultCwd:    defaultCwd,
+		ExtraRunsDirs: extraRunsDirs,
+		NoProxy:       false,
+	})
+}
+
+// StartWithOptions ensures WolfeDen is running, launching either the detached
+// `howl den serve` proxy supervisor (default) or legacy direct `python server.py`
+// when opts.NoProxy is true.
+func StartWithOptions(paths config.Paths, opts StartOptions) (Status, error) {
+	port := opts.Port
 	if port <= 0 {
 		port = config.DefaultPort
 	}
+	listenHost := opts.ListenHost
 	if listenHost == "" {
 		listenHost = "127.0.0.1"
 	}
@@ -139,28 +208,32 @@ func Start(paths config.Paths, listenHost string, port int, defaultCwd string, e
 		return Status{}, fmt.Errorf("WolfeDen server.py not found at %s", serverPy)
 	}
 
+	_ = os.MkdirAll(paths.ClaudeHome, 0o755)
+	if !opts.NoProxy {
+		return startProxyDaemon(paths, opts, listenHost, port)
+	}
+
 	pyBin, pyPrefix := findPython()
 	if pyBin == "" {
 		return Status{}, fmt.Errorf("python 3 not found on PATH")
 	}
 	args := append([]string{}, pyPrefix...)
 	args = append(args, serverPy, "--host", listenHost, "--port", fmt.Sprintf("%d", port))
-	if defaultCwd != "" {
-		args = append(args, "--default-cwd", defaultCwd)
+	if opts.DefaultCwd != "" {
+		args = append(args, "--default-cwd", opts.DefaultCwd)
 	}
-	for _, d := range extraRunsDirs {
+	for _, d := range opts.ExtraRunsDirs {
 		if d != "" {
 			args = append(args, "--extra-runs-dir", d)
 		}
 	}
 
-	_ = os.MkdirAll(paths.ClaudeHome, 0o755)
 	stdoutPath := filepath.Join(paths.ClaudeHome, "wolfeden-server.log")
 	stderrPath := filepath.Join(paths.ClaudeHome, "wolfeden-server.err.log")
 	rotateLogIfOversized(stdoutPath, maxServerLogBytes)
 	rotateLogIfOversized(stderrPath, maxServerLogBytes)
-	stdoutLog, _ := os.OpenFile(stdoutPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
-	stderrLog, _ := os.OpenFile(stderrPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	stdoutLog, _ := openAppendLog(stdoutPath)
+	stderrLog, _ := openAppendLog(stderrPath)
 
 	cmd := exec.Command(pyBin, args...)
 	cmd.Dir = filepath.Dir(serverPy)
@@ -172,7 +245,19 @@ func Start(paths config.Paths, listenHost string, port int, defaultCwd string, e
 	}
 	detachCmd(cmd)
 	if err := cmd.Start(); err != nil {
+		if stdoutLog != nil {
+			_ = stdoutLog.Close()
+		}
+		if stderrLog != nil {
+			_ = stderrLog.Close()
+		}
 		return Status{}, err
+	}
+	if stdoutLog != nil {
+		_ = stdoutLog.Close()
+	}
+	if stderrLog != nil {
+		_ = stderrLog.Close()
 	}
 	_ = cmd.Process.Release()
 
@@ -183,7 +268,141 @@ func Start(paths config.Paths, listenHost string, port int, defaultCwd string, e
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	return Status{}, fmt.Errorf("WolfeDen did not respond on port %d within 12s (see %s)", port, filepath.Join(paths.ClaudeHome, "wolfeden-server.err.log"))
+	return Status{}, fmt.Errorf("WolfeDen did not respond on port %d within 12s (see %s)", port, stderrPath)
+}
+
+func startProxyDaemon(paths config.Paths, opts StartOptions, listenHost string, port int) (Status, error) {
+	selfBin, err := os.Executable()
+	if err != nil {
+		return Status{}, fmt.Errorf("resolve howl executable: %w", err)
+	}
+	args := []string{
+		"den", "serve",
+		"--host", listenHost,
+		"--port", fmt.Sprintf("%d", port),
+	}
+	if opts.ExplicitHost {
+		args = append(args, "--explicit-host")
+	}
+	if paths.RepoRoot != "" {
+		args = append(args, "--repo", paths.RepoRoot)
+	}
+	if opts.DefaultCwd != "" {
+		args = append(args, "--default-cwd", opts.DefaultCwd)
+	}
+	for _, d := range opts.ExtraRunsDirs {
+		if d != "" {
+			args = append(args, "--extra-runs-dir", d)
+		}
+	}
+
+	proxyLogPath := filepath.Join(paths.ClaudeHome, "wolfeden-proxy.log")
+	rotateLogIfOversized(proxyLogPath, maxServerLogBytes)
+	proxyLog, _ := openAppendLog(proxyLogPath)
+
+	cmd := exec.Command(selfBin, args...)
+	cmd.Dir = paths.RepoRoot
+	if proxyLog != nil {
+		cmd.Stdout = proxyLog
+		cmd.Stderr = proxyLog
+	}
+	detachCmd(cmd)
+	if err := cmd.Start(); err != nil {
+		if proxyLog != nil {
+			_ = proxyLog.Close()
+		}
+		return Status{}, err
+	}
+	if proxyLog != nil {
+		_ = proxyLog.Close()
+	}
+	_ = cmd.Process.Release()
+
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		if HealthCheck(listenHost, port) {
+			return GetStatus(paths, listenHost, port), nil
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	return Status{}, fmt.Errorf("WolfeDen proxy did not respond on port %d within 15s (see %s)", port, proxyLogPath)
+}
+
+// Restart triggers a zero-downtime standby-then-promote cutover through the
+// running howl proxy supervisor on port.
+func Restart(paths config.Paths, port int, reason string) error {
+	if port <= 0 {
+		port = config.DefaultPort
+	}
+	ps, err := LoadProxyState(paths.ClaudeHome)
+	if err != nil {
+		return fmt.Errorf("proxy state unavailable (is WolfeDen running under howl proxy?): %w", err)
+	}
+	if ps.PublicPort > 0 && ps.PublicPort != port {
+		return fmt.Errorf("proxy state is for port %d, not %d", ps.PublicPort, port)
+	}
+	body, _ := json.Marshal(ReloadRequest{
+		Reason: reason,
+		Source: "cli",
+		Sync:   true,
+	})
+	client := &http.Client{Timeout: 35 * time.Second}
+	req, err := http.NewRequest(http.MethodPost, strings.TrimRight(ps.CtlURL, "/")+"/_ctl/reload", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+ps.Token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("proxy reload request failed: %w", err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("proxy reload failed (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	return nil
+}
+
+// tryGracefulProxyShutdown requests a graceful shutdown from a running proxy
+// supervisor matching port and waits up to 5s for the proxy PID to exit.
+func tryGracefulProxyShutdown(port int) bool {
+	claudeHome := claudeHomeDir()
+	statePath := ProxyStatePath(claudeHome)
+	ps, err := LoadProxyState(claudeHome)
+	if err != nil {
+		return false
+	}
+	if port > 0 && ps.PublicPort > 0 && ps.PublicPort != port {
+		return false
+	}
+	client := &http.Client{Timeout: 5 * time.Second}
+	req, err := http.NewRequest(http.MethodPost, strings.TrimRight(ps.CtlURL, "/")+"/_ctl/shutdown", nil)
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Authorization", "Bearer "+ps.Token)
+	resp, err := client.Do(req)
+	if err == nil {
+		_ = resp.Body.Close()
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return false
+		}
+	} else {
+		return false
+	}
+	if ps.ProxyPID > 0 {
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			if !pidAlive(ps.ProxyPID) {
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	_ = os.Remove(statePath)
+	return true
 }
 
 // Open ensures WolfeDen is running and opens it in Edge/Chrome app mode or the OS browser.

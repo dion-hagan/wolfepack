@@ -26,6 +26,7 @@ import ctypes
 import datetime
 import errno
 import hashlib
+import hmac
 import json
 import math
 import os
@@ -321,6 +322,230 @@ _NGROK_PERMANENT_ERROR_MARKERS = (
 # Maps canonical "claude:..." session id -> PID spawned by WolfeDen.
 _ACTIVE_CLAUDE_PROCS = {}
 _SHUTDOWN_EVENT = threading.Event()
+_LOOPS_STOP_EVENT = threading.Event()
+_BACKEND_ROLE_LOCK = threading.RLock()
+_BACKEND_ROLE = "active"
+_BACKEND_ACTIVATED_ONCE = False
+_AUTO_RESUME_LOCK = threading.Lock()
+_AUTO_RESUME_DISPATCHED = False
+_BOOT_AUTO_RESUME_THREAD = None
+_BACKGROUND_THREADS_LOCK = threading.Lock()
+_BACKGROUND_THREADS = []
+_PROXY_MANAGED = False
+_PROXY_CTL_URL = ""
+_PROXY_TOKEN = ""
+_PUBLIC_HOST = ""
+_PUBLIC_PORT = 0
+_PROXY_NGROK_CACHE_LOCK = threading.Lock()
+_PROXY_NGROK_STATUS_CACHE = (0.0, None)
+_INFLIGHT_HTTP_LOCK = threading.Lock()
+_INFLIGHT_HTTP_COND = threading.Condition(_INFLIGHT_HTTP_LOCK)
+_INFLIGHT_HTTP_COUNT = 0
+
+
+def _strip_proxy_env(env):
+    """Remove all WOLFEDEN_PROXY_* secrets/control vars from a child env mapping."""
+    if env is None or not hasattr(env, "keys") or not hasattr(env, "pop"):
+        return env
+    for key in [k for k in list(env.keys()) if str(k).startswith("WOLFEDEN_PROXY_")]:
+        env.pop(key, None)
+    return env
+
+
+def _init_proxy_env_from_environ():
+    """Load proxy control settings into private module globals and scrub os.environ."""
+    global _PROXY_MANAGED, _PROXY_CTL_URL, _PROXY_TOKEN, _PUBLIC_HOST, _PUBLIC_PORT
+    global _PROXY_NGROK_STATUS_CACHE
+    raw_managed = str(os.environ.get("WOLFEDEN_PROXY_MANAGED") or "").strip().lower()
+    _PROXY_MANAGED = raw_managed in ("1", "true", "yes", "on")
+    _PROXY_CTL_URL = str(os.environ.get("WOLFEDEN_PROXY_CTL_URL") or "").strip().rstrip("/")
+    _PROXY_TOKEN = str(os.environ.get("WOLFEDEN_PROXY_TOKEN") or "").strip()
+    _PUBLIC_HOST = str(os.environ.get("WOLFEDEN_PUBLIC_HOST") or "").strip()
+    raw_pub_port = str(os.environ.get("WOLFEDEN_PUBLIC_PORT") or "").strip()
+    try:
+        parsed_port = int(raw_pub_port) if raw_pub_port else 0
+    except (TypeError, ValueError):
+        parsed_port = 0
+    _PUBLIC_PORT = parsed_port if parsed_port > 0 else 0
+    with _PROXY_NGROK_CACHE_LOCK:
+        _PROXY_NGROK_STATUS_CACHE = (0.0, None)
+    for key in ("WOLFEDEN_PROXY_TOKEN", "WOLFEDEN_PROXY_CTL_URL"):
+        os.environ.pop(key, None)
+    _strip_proxy_env(os.environ)
+
+
+def _get_backend_role():
+    with _BACKEND_ROLE_LOCK:
+        return _BACKEND_ROLE
+
+
+def _set_backend_role(role):
+    global _BACKEND_ROLE
+    val = str(role or "").strip().lower()
+    if val not in ("standby", "active", "quiescing", "shutting_down"):
+        raise ValueError("invalid backend role: %r" % (role,))
+    with _BACKEND_ROLE_LOCK:
+        _BACKEND_ROLE = val
+        return _BACKEND_ROLE
+
+
+def _verify_proxy_token(headers):
+    """Constant-time check of X-WolfeDen-Proxy-Token or Authorization: Bearer <tok>."""
+    expected = _PROXY_TOKEN
+    if not expected or headers is None:
+        return False
+    provided = str(headers.get("X-WolfeDen-Proxy-Token") or "").strip()
+    if not provided:
+        auth = str(headers.get("Authorization") or "").strip()
+        if auth.lower().startswith("bearer "):
+            provided = auth[7:].strip()
+    if not provided:
+        return False
+    return hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8"))
+
+
+def _track_background_thread(t):
+    if t is None:
+        return None
+    with _BACKGROUND_THREADS_LOCK:
+        _BACKGROUND_THREADS[:] = [th for th in _BACKGROUND_THREADS if th is not None and th.is_alive()]
+        if t not in _BACKGROUND_THREADS:
+            _BACKGROUND_THREADS.append(t)
+    return t
+
+
+def _has_live_background_thread(name):
+    with _BACKGROUND_THREADS_LOCK:
+        for th in _BACKGROUND_THREADS:
+            if th is not None and th.name == name and th.is_alive():
+                return True
+    return False
+
+
+def _current_boot_sha():
+    svc = _PULSE_SERVICE
+    if svc is not None:
+        return str(getattr(svc, "boot_sha", None) or "")
+    return ""
+
+
+def _write_ready_file(path_str, *, port, host, role, boot_sha, started_at):
+    """Atomically write the standby/active ready JSON file for the proxy supervisor."""
+    target = pathlib.Path(str(path_str))
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target.with_name("%s.tmp.%d" % (target.name, os.getpid()))
+    payload = {
+        "port": int(port),
+        "host": str(host),
+        "pid": int(os.getpid()),
+        "role": str(role),
+        "boot_sha": str(boot_sha or ""),
+        "started_at": str(started_at or ""),
+    }
+    tmp_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8", newline="\n")
+    os.replace(str(tmp_path), str(target))
+
+
+def _call_proxy_ctl(method, path, payload=None, timeout=5.0):
+    """Call the proxy's loopback control plane with Bearer auth."""
+    base = str(_PROXY_CTL_URL or "").strip().rstrip("/")
+    if not base:
+        raise RuntimeError("proxy control URL not configured")
+    url = base + (path if path.startswith("/") else "/" + path)
+    headers = {"Accept": "application/json"}
+    if _PROXY_TOKEN:
+        headers["Authorization"] = "Bearer " + _PROXY_TOKEN
+    data = None
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=headers, method=str(method or "GET").upper())
+    try:
+        with urllib.request.urlopen(req, timeout=float(timeout)) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            status = int(getattr(resp, "status", 200))
+    except urllib.error.HTTPError as exc:
+        raw = ""
+        try:
+            raw = exc.read().decode("utf-8", errors="replace")
+        except Exception:
+            pass
+        status = int(exc.code)
+    try:
+        parsed = json.loads(raw) if raw.strip() else {}
+    except ValueError:
+        parsed = {"raw": raw}
+    if not isinstance(parsed, dict):
+        parsed = {"data": parsed}
+    return status, parsed
+
+
+def _rollback_proxy_restart_state():
+    """Undo drain/Pulse/lock state after a failed proxy handoff or unquiesce."""
+    global _RESTART_IN_PROGRESS
+    try:
+        _restart_drain.rollback_failed_restart(sys.modules[__name__])
+    except Exception:
+        pass
+    if _PULSE_SERVICE is not None:
+        try:
+            _PULSE_SERVICE.notify_restart_failed()
+        except Exception:
+            pass
+    _RESTART_IN_PROGRESS = False
+    try:
+        if _RESTART_LOCK.locked():
+            _RESTART_LOCK.release()
+    except RuntimeError:
+        pass
+    _RESTART_COMPLETE_EVENT.set()
+
+
+def _dispatch_proxy_reload(*, reason="", drain_timeout_s=15.0, active_run_ids=None, force=False, source="api"):
+    """Delegate restart to the proxy supervisor asynchronously, rolling back on error."""
+    global _RESTART_IN_PROGRESS
+    _RESTART_IN_PROGRESS = True
+    _RESTART_COMPLETE_EVENT.clear()
+    body = {
+        "reason": str(reason or ""),
+        "drain_timeout_s": float(drain_timeout_s),
+        "active_run_ids": list(active_run_ids or []),
+        "force": bool(force),
+        "source": str(source or "api"),
+    }
+
+    def _runner():
+        try:
+            status, _resp = _call_proxy_ctl("POST", "/_ctl/reload", payload=body, timeout=10.0)
+            if status < 200 or status >= 300:
+                sys.stderr.write("WolfeDen proxy reload rejected (status=%s); rolling back\n" % status)
+                sys.stderr.flush()
+                _rollback_proxy_restart_state()
+        except Exception as exc:
+            sys.stderr.write("WolfeDen proxy reload request failed: %r; rolling back\n" % (exc,))
+            sys.stderr.flush()
+            _rollback_proxy_restart_state()
+
+    t = threading.Thread(target=_runner, name="wolfeden-proxy-reload", daemon=True)
+    t.start()
+    return t
+
+
+def _sync_proxy_ngrok():
+    """Ask the proxy supervisor to reconcile ngrok from wolfeden.json."""
+    global _PROXY_NGROK_STATUS_CACHE
+    with _PROXY_NGROK_CACHE_LOCK:
+        _PROXY_NGROK_STATUS_CACHE = (0.0, None)
+    try:
+        status, resp = _call_proxy_ctl("POST", "/_ctl/ngrok/sync", payload={}, timeout=5.0)
+        if status < 200 or status >= 300:
+            sys.stderr.write("WolfeDen proxy ngrok sync returned status=%s\n" % status)
+            sys.stderr.flush()
+        return resp
+    except Exception as exc:
+        sys.stderr.write("WolfeDen proxy ngrok sync failed: %r\n" % (exc,))
+        sys.stderr.flush()
+        return None
 
 DEFAULT_WARM_SESSIONS_ENABLED = True
 DEFAULT_WARM_IDLE_TTL_MINUTES = 20
@@ -2928,14 +3153,16 @@ def _run_repo_update(apply=True, only_if_enabled=False, channel=None):
 
 
 def _auto_update_loop():
-    time.sleep(5.0)
-    while True:
+    if _LOOPS_STOP_EVENT.wait(5.0) or _SHUTDOWN_EVENT.is_set():
+        return
+    while not (_LOOPS_STOP_EVENT.is_set() or _SHUTDOWN_EVENT.is_set()):
         try:
             if _read_wolfeden_config().get("auto_update"):
                 _run_repo_update(apply=True, only_if_enabled=True)
         except Exception:
             pass
-        time.sleep(AUTO_UPDATE_INTERVAL_SECONDS)
+        if _LOOPS_STOP_EVENT.wait(AUTO_UPDATE_INTERVAL_SECONDS) or _SHUTDOWN_EVENT.is_set():
+            return
 
 
 def _start_auto_update_thread():
@@ -2977,13 +3204,15 @@ def _run_recall_reindex(force=False, max_sessions=400):
 
 
 def _recall_indexer_loop():
-    time.sleep(6.0)
-    while not _SHUTDOWN_EVENT.is_set():
+    if _LOOPS_STOP_EVENT.wait(6.0) or _SHUTDOWN_EVENT.is_set():
+        return
+    while not (_LOOPS_STOP_EVENT.is_set() or _SHUTDOWN_EVENT.is_set()):
         try:
             _run_recall_reindex(force=False, max_sessions=300)
         except Exception:
             pass
-        _SHUTDOWN_EVENT.wait(RECALL_REINDEX_INTERVAL_SECONDS)
+        if _LOOPS_STOP_EVENT.wait(RECALL_REINDEX_INTERVAL_SECONDS) or _SHUTDOWN_EVENT.is_set():
+            return
 
 
 def _start_recall_indexer_thread():
@@ -4118,21 +4347,34 @@ def _trigger_pulse_server_restart(
         wrote_resume=wrote_resume,
         previous_pid=os.getpid(),
     )
+    use_proxy_reload = bool(_PROXY_MANAGED and _PROXY_CTL_URL)
     try:
-        _SIDEBAR_SSE_HUB.publish("server_restarting", {
+        ev_payload = {
             "pid": os.getpid(),
             "active_runs_at_restart": active_list,
             "force": bool(force),
             "source": "pulse",
-        })
+        }
+        if use_proxy_reload:
+            ev_payload["mode"] = "proxy_handoff"
+        _SIDEBAR_SSE_HUB.publish("server_restarting", ev_payload)
     except Exception:
         pass
     try:
-        _schedule_server_restart(
-            drain_timeout_s=15.0,
-            active_run_ids=active_list,
-            force=bool(force),
-        )
+        if use_proxy_reload:
+            _dispatch_proxy_reload(
+                reason=str(reason or "Pulse checkpoint restart"),
+                drain_timeout_s=15.0,
+                active_run_ids=active_list,
+                force=bool(force),
+                source="pulse",
+            )
+        else:
+            _schedule_server_restart(
+                drain_timeout_s=15.0,
+                active_run_ids=active_list,
+                force=bool(force),
+            )
     except Exception as exc:
         try:
             _restart_drain.rollback_failed_restart(sys.modules[__name__])
@@ -5288,6 +5530,7 @@ def _start_ngrok(port, cfg):
 
 
 def _get_ngrok_status():
+    global _PROXY_NGROK_STATUS_CACHE
     if _is_ngrok_disabled_by_env():
         return {
             "state": "disabled",
@@ -5295,6 +5538,28 @@ def _get_ngrok_status():
             "detail": "Disabled in test/isolated environment",
             "disabled": True,
             "installed": False,
+        }
+    if _PROXY_MANAGED:
+        now_mono = time.monotonic()
+        with _PROXY_NGROK_CACHE_LOCK:
+            cached_ts, cached_val = _PROXY_NGROK_STATUS_CACHE
+            if cached_val is not None and (now_mono - cached_ts) < 2.0:
+                return dict(cached_val)
+        try:
+            status_code, resp = _call_proxy_ctl("GET", "/_ctl/ngrok/status", timeout=2.0)
+            if 200 <= status_code < 300 and isinstance(resp, dict):
+                st = dict(resp)
+                st.setdefault("installed", bool(_ngrok_binary()))
+                with _PROXY_NGROK_CACHE_LOCK:
+                    _PROXY_NGROK_STATUS_CACHE = (now_mono, dict(st))
+                return st
+        except Exception:
+            pass
+        return {
+            "state": "unknown",
+            "url": None,
+            "detail": "Proxy ngrok status unavailable",
+            "installed": bool(_ngrok_binary()),
         }
     bin_path = _ngrok_binary()
     with _NGROK_LOCK:
@@ -10246,7 +10511,7 @@ def _run_rotated_shift_sweep_once():
 
 
 def _rotated_shift_sweep_loop():
-    while not _SHUTDOWN_EVENT.wait(_ROTATED_SHIFT_SWEEP_INTERVAL_SECONDS):
+    while not (_LOOPS_STOP_EVENT.wait(_ROTATED_SHIFT_SWEEP_INTERVAL_SECONDS) or _SHUTDOWN_EVENT.is_set()):
         _run_rotated_shift_sweep_once()
 
 
@@ -10688,7 +10953,7 @@ def _start_boot_prewarm_thread():
             return _BOOT_PREWARM_THREAD
 
         def _prewarm_worker():
-            if _SHUTDOWN_EVENT.wait(0.5):
+            if _LOOPS_STOP_EVENT.wait(0.5) or _SHUTDOWN_EVENT.is_set():
                 return
             steps = (
                 lambda: _list_sessions_readonly(),
@@ -10698,7 +10963,7 @@ def _start_boot_prewarm_thread():
                 lambda: _get_scaling_report_cached(window="7d"),
             )
             for fn in steps:
-                if _SHUTDOWN_EVENT.is_set():
+                if _LOOPS_STOP_EVENT.is_set() or _SHUTDOWN_EVENT.is_set():
                     return
                 try:
                     fn()
@@ -17796,15 +18061,19 @@ def _find_howl_bin():
 
 def _current_wolfeden_url():
     """Return connectable local base URL for the running WolfeDen server."""
-    host = str(_SERVER_HOST or "127.0.0.1").strip()
+    if _PROXY_MANAGED and _PUBLIC_PORT > 0:
+        host = str(_PUBLIC_HOST or "127.0.0.1").strip()
+        port = int(_PUBLIC_PORT)
+    else:
+        host = str(_SERVER_HOST or "127.0.0.1").strip()
+        try:
+            port = int(_SERVER_PORT or 4100)
+        except (TypeError, ValueError):
+            port = 4100
     if host in ("", "0.0.0.0", "::", "[::]"):
         host = "127.0.0.1"
     if ":" in host and not host.startswith("["):
         host = "[%s]" % host
-    try:
-        port = int(_SERVER_PORT or 4100)
-    except (TypeError, ValueError):
-        port = 4100
     if port <= 0:
         port = 4100
     return "http://%s:%d" % (host, port)
@@ -17812,7 +18081,7 @@ def _current_wolfeden_url():
 
 def _thread_env(thread_id, project_id=None, tier=None, alpha_handle=None):
     """Child-process environment that tells the agent which WolfeDen thread and server it is running in."""
-    env = dict(os.environ)
+    env = _strip_proxy_env(dict(os.environ))
     tid = _validate_thread_id(str(thread_id or ""))
     resolved_pid = str(project_id or "").strip()
     resolved_tier = str(tier or "").strip().lower()
@@ -17886,7 +18155,7 @@ def _thread_env(thread_id, project_id=None, tier=None, alpha_handle=None):
         else:
             env.pop("WOLFEDEN_PROJECT_ID", None)
     env["WOLFEDEN_URL"] = _current_wolfeden_url()
-    return env
+    return _strip_proxy_env(env)
 
 
 def _resolve_caller_from_headers(headers):
@@ -20448,7 +20717,7 @@ def _scan_child_completions_and_drain_once():
 
 def _parent_wake_watcher_loop():
     """Background poll: catch children whose process died without writing a terminal status."""
-    while not _SHUTDOWN_EVENT.wait(_PARENT_WAKE_POLL_INTERVAL_SECONDS):
+    while not (_LOOPS_STOP_EVENT.wait(_PARENT_WAKE_POLL_INTERVAL_SECONDS) or _SHUTDOWN_EVENT.is_set()):
         try:
             _scan_child_completions_and_drain_once()
         except Exception:
@@ -20458,11 +20727,13 @@ def _parent_wake_watcher_loop():
 def _start_parent_wake_watcher_thread():
     """Start the parent-wake watcher daemon thread once."""
     if DEMO_MODE:
-        return
+        return None
     try:
-        threading.Thread(target=_parent_wake_watcher_loop, name="wolfeden-parent-wake", daemon=True).start()
+        t = threading.Thread(target=_parent_wake_watcher_loop, name="wolfeden-parent-wake", daemon=True)
+        t.start()
+        return t
     except Exception:
-        pass
+        return None
 
 
 def _draft_council_context(cwd="", project_id="", session_ids=None, max_chars=8000, include_git=True, include_peers=True):
@@ -21262,6 +21533,25 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         self._req_status = None
         self._req_is_sse = False
         self._req_duration_ms = None
+        self._req_counted_inflight = False
+
+    def _begin_inflight_http(self):
+        global _INFLIGHT_HTTP_COUNT
+        if getattr(self, "_req_counted_inflight", False):
+            return
+        with _INFLIGHT_HTTP_LOCK:
+            _INFLIGHT_HTTP_COUNT += 1
+        self._req_counted_inflight = True
+
+    def _end_inflight_http(self):
+        global _INFLIGHT_HTTP_COUNT
+        if not getattr(self, "_req_counted_inflight", False):
+            return
+        self._req_counted_inflight = False
+        with _INFLIGHT_HTTP_COND:
+            _INFLIGHT_HTTP_COUNT = max(0, _INFLIGHT_HTTP_COUNT - 1)
+            if _INFLIGHT_HTTP_COUNT == 0:
+                _INFLIGHT_HTTP_COND.notify_all()
 
     def _current_request_duration_ms(self):
         start = getattr(self, "_req_start_mono", None)
@@ -21328,6 +21618,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         self._req_is_sse = True
         self._req_status = 200
         self.close_connection = True
+        self._end_inflight_http()
         try:
             if getattr(self, "connection", None) is not None:
                 self.connection.settimeout(None)
@@ -21462,6 +21753,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         return scope, is_agent
 
     def _lan_hub_bound_host(self):
+        if _PROXY_MANAGED:
+            hdrs = getattr(self, "headers", None)
+            hdr_host = str(hdrs.get("X-WolfeDen-Public-Host") or "").strip() if hdrs is not None else ""
+            if hdr_host:
+                return hdr_host
+            return str(_PUBLIC_HOST or "127.0.0.1")
         if _lan_hub.is_non_loopback_bind_host(_SERVER_HOST):
             return str(_SERVER_HOST)
         srv = getattr(self, "server", None)
@@ -21471,6 +21768,17 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         return str(_SERVER_HOST or "127.0.0.1")
 
     def _lan_hub_bound_port(self):
+        if _PROXY_MANAGED:
+            hdrs = getattr(self, "headers", None)
+            raw_port = str(hdrs.get("X-WolfeDen-Public-Port") or "").strip() if hdrs is not None else ""
+            if raw_port:
+                try:
+                    p = int(raw_port)
+                    if p > 0:
+                        return p
+                except (TypeError, ValueError):
+                    pass
+            return int(_PUBLIC_PORT or 4100)
         srv = getattr(self, "server", None)
         addr = getattr(srv, "server_address", None)
         if isinstance(addr, (tuple, list)) and len(addr) >= 2 and addr[1]:
@@ -21481,10 +21789,165 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         return int(_SERVER_PORT or 4100)
 
     def _lan_hub_remote_addr(self):
+        if _PROXY_MANAGED:
+            hdrs = getattr(self, "headers", None)
+            if hdrs is None:
+                return ""
+            return str(hdrs.get("X-WolfeDen-Client-IP") or "").strip()
         ca = getattr(self, "client_address", None)
         if isinstance(ca, (tuple, list)) and len(ca) >= 1 and ca[0]:
             return str(ca[0])
         return ""
+
+    def _handle_internal_request(self, method, path):
+        """Serve proxy-authenticated /_internal/* lifecycle endpoints."""
+        if path == "/_internal/ready":
+            if method != "GET":
+                self._json(405, {"ok": False, "error": "method_not_allowed"})
+                return
+            role = _get_backend_role()
+            with _INFLIGHT_HTTP_LOCK:
+                inflight = _INFLIGHT_HTTP_COUNT
+            self._json(200, {
+                "ok": True,
+                "role": role,
+                "ready": role in ("standby", "active"),
+                "pid": os.getpid(),
+                "port": _SERVER_PORT,
+                "boot_sha": _current_boot_sha(),
+                "started_at": _SERVER_STARTED_AT,
+                "inflight_http": inflight,
+            })
+            return
+
+        if method != "POST":
+            self._json(405, {"ok": False, "error": "method_not_allowed"})
+            return
+
+        if path == "/_internal/promote":
+            self._drain_unread_body()
+            status, body = _promote_backend()
+            self._json(status, body)
+            return
+
+        if path == "/_internal/quiesce":
+            payload = {}
+            try:
+                raw_len = int(self.headers.get("Content-Length") or 0)
+            except (TypeError, ValueError):
+                raw_len = 0
+            if raw_len > 0:
+                try:
+                    payload = self._read_json_body()
+                except (ValueError, UnicodeDecodeError):
+                    self._json(400, {"ok": False, "error": "invalid_json"})
+                    return
+            try:
+                drain_timeout_s = float(payload.get("drain_timeout_s", 5.0))
+            except (TypeError, ValueError):
+                drain_timeout_s = 5.0
+            drain_timeout_s = max(0.0, min(30.0, drain_timeout_s))
+            _set_backend_role("quiescing")
+            loops_stopped = _quiesce_background_services()
+            try:
+                _WARM_POOL.shutdown_all()
+            except Exception:
+                pass
+            if _BG_TASKS is not None:
+                try:
+                    _BG_TASKS.shutdown_all()
+                except Exception:
+                    pass
+            deadline = time.monotonic() + drain_timeout_s
+            with _INFLIGHT_HTTP_COND:
+                while _INFLIGHT_HTTP_COUNT > 0:
+                    remaining_wait = deadline - time.monotonic()
+                    if remaining_wait <= 0:
+                        break
+                    _INFLIGHT_HTTP_COND.wait(timeout=remaining_wait)
+                remaining_inflight = _INFLIGHT_HTTP_COUNT
+            self._json(200, {
+                "ok": True,
+                "quiesced": True,
+                "loops_stopped": bool(loops_stopped),
+                "inflight_remaining": remaining_inflight,
+            })
+            return
+
+        if path == "/_internal/unquiesce":
+            self._drain_unread_body()
+            with _BACKEND_ROLE_LOCK:
+                role = _BACKEND_ROLE
+                if role != "quiescing":
+                    self._json(409, {"ok": False, "error": "not_quiescing", "role": role})
+                    return
+                _set_backend_role("active")
+            _activate_background_services(init_cfg=_read_wolfeden_config(), is_unquiesce=True)
+            _rollback_proxy_restart_state()
+            self._json(200, {"ok": True, "role": "active", "unquiesced": True})
+            return
+
+        if path == "/_internal/reload-failed":
+            self._drain_unread_body()
+            _rollback_proxy_restart_state()
+            self._json(200, {"ok": True, "rolled_back": True})
+            return
+
+        if path == "/_internal/shutdown":
+            self._drain_unread_body()
+            _set_backend_role("shutting_down")
+            _LOOPS_STOP_EVENT.set()
+            _SHUTDOWN_EVENT.set()
+            try:
+                _SIDEBAR_SSE_HUB.publish("backend_cutover", {"reason": "proxy_cutover"})
+            except Exception:
+                pass
+            _SIDEBAR_SSE_HUB.shutdown()
+            self._json(200, {"ok": True, "shutting_down": True})
+            srv_obj = _ACTIVE_SERVER
+            if srv_obj is not None:
+                def _stop_srv():
+                    time.sleep(0.05)
+                    try:
+                        srv_obj.shutdown()
+                    except Exception:
+                        pass
+                threading.Thread(target=_stop_srv, name="wolfeden-proxy-shutdown", daemon=True).start()
+            return
+
+        self._drain_unread_body()
+        self._json(404, {"ok": False, "error": "not_found"})
+
+    def _enforce_proxy_and_role_gate(self, method):
+        """Enforce proxy token auth, /_internal/* routing, role gate, and in-flight tracking."""
+        path, _parts, _query = self._route()
+        if path.startswith("/_internal/"):
+            if not (_PROXY_MANAGED or bool(_PROXY_TOKEN)) or not _verify_proxy_token(getattr(self, "headers", None)):
+                if method in ("POST", "PATCH", "PUT", "DELETE"):
+                    self._drain_unread_body()
+                self._json(403, {"ok": False, "error": "proxy_auth_required"})
+                return False
+            self._handle_internal_request(method, path)
+            return False
+        if _PROXY_MANAGED and not _verify_proxy_token(getattr(self, "headers", None)):
+            if method in ("POST", "PATCH", "PUT", "DELETE"):
+                self._drain_unread_body()
+            self._json(403, {"ok": False, "error": "proxy_auth_required"})
+            return False
+        if method == "GET" and path == "/api/health":
+            return True
+        role = _get_backend_role()
+        if role != "active":
+            if method in ("POST", "PATCH", "PUT", "DELETE"):
+                self._drain_unread_body()
+            self._json(
+                503,
+                {"ok": False, "error": "backend_" + role, "role": role},
+                extra_headers={"X-WolfeDen-Role": role},
+            )
+            return False
+        self._begin_inflight_http()
+        return True
 
     def _enforce_lan_hub_auth(self, method):
         path, _parts, _query = self._route()
@@ -21524,6 +21987,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         self._begin_request_timing()
         try:
+            if not self._enforce_proxy_and_role_gate("GET"):
+                return
             if not self._enforce_lan_hub_auth("GET"):
                 return
             self._handle_get()
@@ -21536,6 +22001,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             except Exception:
                 pass
         finally:
+            self._end_inflight_http()
             self._finish_request_timing("GET")
 
     def _can_read_health_metrics(self):
@@ -21566,11 +22032,14 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
     def _handle_get(self):
         path, parts, query = self._route()
         if path == "/api/health" and len(parts) == 2:
-            # Body stays {"ok": True} for existing probes; ?metrics=1 adds rolling
-            # per-route latency & pool telemetry for loopback or authenticated callers;
-            # pid/start headers let the UI notice a fresh process after a self-restart.
+            # Body stays {"ok": True} for existing standalone probes; proxy-managed or
+            # non-active backends include role/pid. ?metrics=1 adds rolling telemetry.
+            role_now = _get_backend_role()
             metrics_flag = str((query.get("metrics") or [""])[0] or "").strip().lower()
             payload = {"ok": True}
+            if _PROXY_MANAGED or role_now != "active":
+                payload["role"] = role_now
+                payload["pid"] = os.getpid()
             if metrics_flag in ("1", "true", "yes") and self._can_read_health_metrics():
                 payload["metrics"] = _perf_metrics.get_metrics_snapshot()
                 pool_stats_fn = getattr(self.server, "pool_stats", None)
@@ -21579,6 +22048,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(200, payload, extra_headers={
                 "X-WolfeDen-Pid": str(os.getpid()),
                 "X-WolfeDen-Started-At": _SERVER_STARTED_AT,
+                "X-WolfeDen-Role": role_now,
             })
             return
         if path == "/pair" and len(parts) == 1:
@@ -23191,6 +23661,15 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             cursor = max(0, int(after_raw))
         except (TypeError, ValueError):
             cursor = 0
+        hdrs = getattr(self, "headers", None)
+        last_event_id_raw = str(hdrs.get("Last-Event-ID") or "").strip() if hdrs is not None else ""
+        if last_event_id_raw:
+            try:
+                lei = int(last_event_id_raw)
+                if lei >= 0 and lei > cursor:
+                    cursor = lei
+            except (TypeError, ValueError):
+                pass
         try:
             meta, items, total = _session_items(source, key, cursor)
         except LookupError:
@@ -23210,13 +23689,21 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self.send_header("X-Content-Type-Options", "nosniff")
             self._maybe_send_server_timing_header()
             self.end_headers()
+            # BaseHTTPRequestHandler.send_header("Connection", "keep-alive") flips
+            # close_connection back to False; force True so the SSE socket closes on exit.
+            self.close_connection = True
 
             def write_bytes(chunk):
                 self.wfile.write(chunk)
                 self.wfile.flush()
 
+            write_bytes(b"retry: 250\n\n")
+
             def send_frame(ev_name, payload):
-                frame = ("event: %s\ndata: %s\n\n" % (ev_name, json.dumps(payload, ensure_ascii=False))).encode("utf-8")
+                prefix = ""
+                if ev_name == "items" and isinstance(payload, dict) and payload.get("total") is not None:
+                    prefix = "id: %d\n" % int(payload["total"])
+                frame = ("%sevent: %s\ndata: %s\n\n" % (prefix, ev_name, json.dumps(payload, ensure_ascii=False))).encode("utf-8")
                 write_bytes(frame)
 
             send_frame("items", {"meta": meta, "items": items, "total": total})
@@ -23305,7 +23792,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self.send_header("X-Content-Type-Options", "nosniff")
             self._maybe_send_server_timing_header()
             self.end_headers()
-            self.wfile.write(b": connected\n\n")
+            self.close_connection = True
+            self.wfile.write(b": connected\nretry: 250\n\n")
             self.wfile.flush()
             while not _SHUTDOWN_EVENT.is_set():
                 try:
@@ -23346,6 +23834,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self.send_header("X-Content-Type-Options", "nosniff")
             self._maybe_send_server_timing_header()
             self.end_headers()
+            self.close_connection = True
+            self.wfile.write(b"retry: 250\n\n")
             self.wfile.write(_frame("task", {
                 "task": snapshot,
                 "output": initial_out,
@@ -23477,19 +23967,32 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             wrote_resume=wrote_resume,
             previous_pid=os.getpid(),
         )
+        use_proxy_reload = bool(_PROXY_MANAGED and _PROXY_CTL_URL)
         try:
-            _SIDEBAR_SSE_HUB.publish("server_restarting", {
+            ev_payload = {
                 "pid": os.getpid(),
                 "active_runs_at_restart": active_ids,
                 "force": force,
                 "drain_timeout_s": drain_timeout_s,
-            })
+            }
+            if use_proxy_reload:
+                ev_payload["mode"] = "proxy_handoff"
+            _SIDEBAR_SSE_HUB.publish("server_restarting", ev_payload)
         except Exception:
             pass
         try:
-            _schedule_server_restart(
-                drain_timeout_s=drain_timeout_s, active_run_ids=active_ids, force=force
-            )
+            if use_proxy_reload:
+                _dispatch_proxy_reload(
+                    reason=str(payload.get("reason") or ""),
+                    drain_timeout_s=drain_timeout_s,
+                    active_run_ids=active_ids,
+                    force=force,
+                    source=restart_source,
+                )
+            else:
+                _schedule_server_restart(
+                    drain_timeout_s=drain_timeout_s, active_run_ids=active_ids, force=force
+                )
         except Exception:
             try:
                 _restart_drain.rollback_failed_restart(sys.modules[__name__])
@@ -23569,6 +24072,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         self._begin_request_timing()
         try:
+            if not self._enforce_proxy_and_role_gate("POST"):
+                return
             if not self._enforce_lan_hub_auth("POST"):
                 return
             self._handle_post()
@@ -23581,11 +24086,14 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             except Exception:
                 pass
         finally:
+            self._end_inflight_http()
             self._finish_request_timing("POST")
 
     def do_PATCH(self):
         self._begin_request_timing()
         try:
+            if not self._enforce_proxy_and_role_gate("PATCH"):
+                return
             if not self._enforce_lan_hub_auth("PATCH"):
                 return
             path, parts, query = self._route()
@@ -23938,11 +24446,14 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             except Exception:
                 pass
         finally:
+            self._end_inflight_http()
             self._finish_request_timing("PATCH")
 
     def do_PUT(self):
         self._begin_request_timing()
         try:
+            if not self._enforce_proxy_and_role_gate("PUT"):
+                return
             if not self._enforce_lan_hub_auth("PUT"):
                 return
             path, parts, _query = self._route()
@@ -23996,11 +24507,14 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             except Exception:
                 pass
         finally:
+            self._end_inflight_http()
             self._finish_request_timing("PUT")
 
     def do_DELETE(self):
         self._begin_request_timing()
         try:
+            if not self._enforce_proxy_and_role_gate("DELETE"):
+                return
             if not self._enforce_lan_hub_auth("DELETE"):
                 return
             path, parts, query = self._route()
@@ -24275,6 +24789,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             except Exception:
                 pass
         finally:
+            self._end_inflight_http()
             self._finish_request_timing("DELETE")
 
     def _handle_post(self):
@@ -27613,11 +28128,14 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             except Exception:
                 pass
         if ngrok_touched:
-            new_cfg = _read_wolfeden_config()
-            if new_cfg.get("ngrok_enabled"):
-                _start_ngrok(_NGROK_PORT, new_cfg)
+            if _PROXY_MANAGED:
+                _sync_proxy_ngrok()
             else:
-                _stop_ngrok()
+                new_cfg = _read_wolfeden_config()
+                if new_cfg.get("ngrok_enabled"):
+                    _start_ngrok(_NGROK_PORT, new_cfg)
+                else:
+                    _stop_ngrok()
         if turned_on:
             threading.Thread(
                 target=_run_repo_update,
@@ -30924,10 +31442,187 @@ def _bind_wolfeden_server(host, port, *, max_attempts=10, retry_delay_s=0.25):
             time.sleep(retry_delay_s)
 
 
+def _trigger_boot_auto_resume_async():
+    """Start boot auto-resume once on a short daemon thread without blocking promote."""
+    global _AUTO_RESUME_DISPATCHED, _BOOT_AUTO_RESUME_THREAD
+    with _AUTO_RESUME_LOCK:
+        if _AUTO_RESUME_DISPATCHED:
+            return None
+        _AUTO_RESUME_DISPATCHED = True
+
+    def _runner():
+        try:
+            _pulse.run_boot_auto_resume(sys.modules[__name__])
+        except Exception:
+            pass
+
+    t = threading.Thread(target=_runner, name="wolfeden-boot-auto-resume", daemon=True)
+    with _AUTO_RESUME_LOCK:
+        _BOOT_AUTO_RESUME_THREAD = t
+    t.start()
+    return t
+
+
+def _activate_background_services(*, init_cfg=None, is_unquiesce=False, async_boot_auto_resume=False):
+    """Start all background loops and managed services symmetrically."""
+    global _BACKEND_ACTIVATED_ONCE, _AUTO_RESUME_DISPATCHED
+    _LOOPS_STOP_EVENT.clear()
+    if DEMO_MODE:
+        return
+    cfg = init_cfg if isinstance(init_cfg, dict) else _read_wolfeden_config()
+    run_once_actions = False
+    with _BACKEND_ROLE_LOCK:
+        if not _BACKEND_ACTIVATED_ONCE and not is_unquiesce:
+            _BACKEND_ACTIVATED_ONCE = True
+            run_once_actions = True
+    if run_once_actions:
+        _council.reconcile_orphaned_councils()
+        try:
+            _thread_rotation.sweep_archive_rotated_shifts(srv=sys.modules[__name__], publish_sse=False)
+        except Exception:
+            pass
+        # One-shot startup helpers run once on initial activation and are not
+        # repeating loops that gate quiesce.
+        for one_shot in (_start_agy_boot_sweep_thread, _start_boot_prewarm_thread):
+            try:
+                one_shot()
+            except Exception:
+                pass
+
+    loop_starters = (
+        ("wolfeden-rotated-shift-sweep", _start_rotated_shift_sweep_thread),
+        ("wolfeden-auto-update", _start_auto_update_thread),
+        ("wolfeden-recall-indexer", _start_recall_indexer_thread),
+        ("wolfeden-parent-wake", _start_parent_wake_watcher_thread),
+    )
+    for name, starter in loop_starters:
+        if _has_live_background_thread(name):
+            continue
+        try:
+            t = starter()
+            if isinstance(t, threading.Thread):
+                _track_background_thread(t)
+        except Exception:
+            pass
+
+    _get_cron_scheduler().start()
+    _get_pr_monitor().start()
+    _get_pulse_service()  # capture boot_sha once on startup/activate
+    if not _pulse.is_pulse_disabled_by_env():
+        if not is_unquiesce:
+            if async_boot_auto_resume:
+                _trigger_boot_auto_resume_async()
+            else:
+                should_run = False
+                with _AUTO_RESUME_LOCK:
+                    if not _AUTO_RESUME_DISPATCHED:
+                        _AUTO_RESUME_DISPATCHED = True
+                        should_run = True
+                if should_run:
+                    try:
+                        _pulse.run_boot_auto_resume(sys.modules[__name__])
+                    except Exception:
+                        pass
+        _get_pulse_service().start()
+    if not _scaling_telemetry.is_scaling_poll_disabled_by_env():
+        _get_scaling_poller().start()
+    if not _ready_queue_watcher.is_watcher_disabled_by_env():
+        _get_ready_queue_watcher().start()
+    if (
+        not _PROXY_MANAGED
+        and _SERVER_PORT > 0
+        and cfg.get("ngrok_enabled")
+        and not _is_ngrok_disabled_by_env()
+    ):
+        _start_ngrok(_SERVER_PORT, cfg)
+
+
+def _quiesce_background_services(join_timeout_s=2.0):
+    """Stop background loops and managed services without closing SSE streams."""
+    _LOOPS_STOP_EVENT.set()
+    clean = True
+    for svc in (_CRON_SCHEDULER, _PR_MONITOR, _PULSE_SERVICE, _SCALING_POLLER, _READY_QUEUE_WATCHER):
+        if svc is not None:
+            try:
+                svc.stop()
+            except Exception:
+                clean = False
+    deadline = time.monotonic() + max(0.0, float(join_timeout_s))
+    with _BACKGROUND_THREADS_LOCK:
+        threads = [th for th in _BACKGROUND_THREADS if th is not None]
+    me = threading.current_thread()
+    alive = []
+    for th in threads:
+        if th is me:
+            continue
+        if th.is_alive():
+            rem = deadline - time.monotonic()
+            if rem > 0:
+                th.join(timeout=rem)
+        if th.is_alive():
+            clean = False
+            alive.append(th)
+            sys.stderr.write("WolfeDen quiesce: background thread still alive: %s\n" % (th.name,))
+            sys.stderr.flush()
+    with _BACKGROUND_THREADS_LOCK:
+        _BACKGROUND_THREADS[:] = alive
+    return clean
+
+
+def _promote_backend():
+    """Transition a standby backend to active, reset caches, and start services."""
+    boot_sha = _current_boot_sha()
+    with _BACKEND_ROLE_LOCK:
+        role = _BACKEND_ROLE
+        if role == "active":
+            return 200, {
+                "ok": True,
+                "role": "active",
+                "already_active": True,
+                "pid": os.getpid(),
+                "boot_sha": boot_sha,
+            }
+        if role in ("quiescing", "shutting_down"):
+            return 409, {
+                "ok": False,
+                "error": "invalid_role_transition",
+                "role": role,
+            }
+        _reset_runtime_tokens_cache()
+        try:
+            _invalidate_sessions_cache()
+        except Exception:
+            pass
+        try:
+            _restart_drain.reset_drain_state()
+        except Exception:
+            pass
+        _set_backend_role("active")
+    _activate_background_services(
+        init_cfg=_read_wolfeden_config(),
+        is_unquiesce=False,
+        async_boot_auto_resume=True,
+    )
+    return 200, {
+        "ok": True,
+        "role": "active",
+        "already_active": False,
+        "pid": os.getpid(),
+        "boot_sha": _current_boot_sha(),
+    }
+
+
 def main(argv=None):
     global _SERVER_ARGV, _SERVER_LAUNCH_CWD, _SERVER_STARTED_AT, _ACTIVE_SERVER
+    global _BACKEND_ACTIVATED_ONCE, _AUTO_RESUME_DISPATCHED
+    _init_proxy_env_from_environ()
     _SHUTDOWN_EVENT.clear()
+    _LOOPS_STOP_EVENT.clear()
     _RESTART_COMPLETE_EVENT.clear()
+    with _BACKEND_ROLE_LOCK:
+        _BACKEND_ACTIVATED_ONCE = False
+    with _AUTO_RESUME_LOCK:
+        _AUTO_RESUME_DISPATCHED = False
     _SERVER_ARGV = list(argv) if argv is not None else list(sys.argv[1:])
     _SERVER_LAUNCH_CWD = os.getcwd()
     _SERVER_STARTED_AT = _iso(_utcnow())
@@ -30940,6 +31635,10 @@ def main(argv=None):
                         help="Default working directory pre-filled in + Send a Wolf (overrides ~/.claude/wolfeden.json)")
     parser.add_argument("--demo-data", action="store_true",
                         help="Serve synthetic public-safe demo data (for docs/screenshots/previews)")
+    parser.add_argument("--standby", action="store_true",
+                        help="Bind HTTP socket in standby role with no background loops until /_internal/promote")
+    parser.add_argument("--ready-file", default="",
+                        help="Atomically write ready JSON (port/pid/role/boot_sha) after binding")
     args = parser.parse_args(argv)
     if args.demo_data:
         global DEMO_MODE
@@ -30952,35 +31651,14 @@ def main(argv=None):
         if p.is_dir():
             EXTRA_RUNS_DIRS.append(p)
     if not DEMO_MODE:
-        _council.reconcile_orphaned_councils()
-        try:
-            _thread_rotation.sweep_archive_rotated_shifts(srv=sys.modules[__name__], publish_sse=False)
-        except Exception:
-            pass
-        _start_rotated_shift_sweep_thread()
-        _start_agy_boot_sweep_thread()
-        _start_auto_update_thread()
-        _start_recall_indexer_thread()
-        _start_parent_wake_watcher_thread()
-        _get_cron_scheduler().start()
-        _get_pr_monitor().start()
-        _get_pulse_service()  # capture boot_sha once on startup
-        if not _pulse.is_pulse_disabled_by_env():
-            try:
-                _pulse.run_boot_auto_resume(sys.modules[__name__])
-            except Exception:
-                pass
-            _get_pulse_service().start()
-        if not _scaling_telemetry.is_scaling_poll_disabled_by_env():
-            _get_scaling_poller().start()
-        if not _ready_queue_watcher.is_watcher_disabled_by_env():
-            _get_ready_queue_watcher().start()
-        _start_boot_prewarm_thread()
+        # Capture boot_sha at boot time even in --standby without starting background ticker.
+        _get_pulse_service()
     global _NGROK_PORT
     _NGROK_PORT = args.port
     init_cfg = _read_wolfeden_config()
-    effective_host = _lan_hub.effective_bind_host(init_cfg, cli_host=args.host)
-    if not DEMO_MODE and _lan_hub.is_gate_active(init_cfg, effective_host):
+    effective_host = "127.0.0.1" if _PROXY_MANAGED else _lan_hub.effective_bind_host(init_cfg, cli_host=args.host)
+    gate_host = _PUBLIC_HOST if _PROXY_MANAGED and _PUBLIC_HOST else effective_host
+    if not DEMO_MODE and _lan_hub.is_gate_active(init_cfg, gate_host):
         _lan_hub.ensure_lan_token(cfg=init_cfg)
     server = _bind_wolfeden_server(effective_host, args.port)
     global _SERVER_HOST, _SERVER_PORT
@@ -30991,10 +31669,19 @@ def main(argv=None):
     except (TypeError, ValueError):
         _SERVER_HOST = str(effective_host or "127.0.0.1")
         _SERVER_PORT = int(args.port or 4100)
-    # Start ngrok only after the port is bound: a failed bind must not leave a
-    # public tunnel (or an orphan) pointing at a server that never listens.
-    if not DEMO_MODE and init_cfg.get("ngrok_enabled") and not _is_ngrok_disabled_by_env():
-        _start_ngrok(_SERVER_PORT, init_cfg)
+    _NGROK_PORT = _SERVER_PORT
+    _set_backend_role("standby" if args.standby else "active")
+    if not args.standby:
+        _activate_background_services(init_cfg=init_cfg)
+    if args.ready_file:
+        _write_ready_file(
+            args.ready_file,
+            port=_SERVER_PORT,
+            host=_SERVER_HOST,
+            role=_get_backend_role(),
+            boot_sha=_current_boot_sha(),
+            started_at=_SERVER_STARTED_AT,
+        )
     print("WolfeDen listening on http://%s:%d" % (_SERVER_HOST, _SERVER_PORT), flush=True)
     try:
         _ACTIVE_SERVER = server
@@ -31003,6 +31690,7 @@ def main(argv=None):
         pass
     finally:
         _ACTIVE_SERVER = None
+        _LOOPS_STOP_EVENT.set()
         _SHUTDOWN_EVENT.set()
         if _CRON_SCHEDULER is not None:
             _CRON_SCHEDULER.stop()
@@ -31022,7 +31710,8 @@ def main(argv=None):
             pass
         if _BG_TASKS is not None:
             _BG_TASKS.shutdown_all()
-        _stop_ngrok()
+        if not _PROXY_MANAGED:
+            _stop_ngrok()
         server.server_close()
         if _RESTART_IN_PROGRESS:
             # Keep the interpreter alive on the main thread while the

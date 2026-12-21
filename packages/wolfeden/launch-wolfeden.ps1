@@ -95,22 +95,13 @@ $healthUrl = "http://${healthHost}:${Port}/api/health"
 $fallbackHealthUrl = "http://${healthHost}:${Port}/api/config"
 
 if (-not (Test-WolfeDenUpWithRetry -Url $healthUrl -FallbackUrl $fallbackHealthUrl)) {
-    $py = Get-Command python -ErrorAction SilentlyContinue
-    if (-not $py) {
-        $py = Get-Command py -ErrorAction SilentlyContinue
-    }
-    if (-not $py) {
-        Write-Error "Python 3 is required to run WolfeDen."
-        exit 1
-    }
-
-    # Clear any wedged wolfeden server process holding $Port if it failed our HTTP health check.
+    # Clear any wedged wolfeden proxy or server process holding $Port if it failed our HTTP health check.
     try {
         $listeners = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
         if ($listeners) {
             foreach ($ownPid in ($listeners | Select-Object -ExpandProperty OwningProcess -Unique)) {
                 $procInfo = Get-CimInstance Win32_Process -Filter "ProcessId = $ownPid" -ErrorAction SilentlyContinue
-                if ($procInfo -and $procInfo.CommandLine -like "*wolfeden*server.py*") {
+                if ($procInfo -and ($procInfo.CommandLine -like "*wolfeden*server.py*" -or $procInfo.CommandLine -like "*howl*den*serve*")) {
                     Stop-Process -Id $ownPid -Force -ErrorAction SilentlyContinue
                 }
             }
@@ -138,42 +129,85 @@ if (-not (Test-WolfeDenUpWithRetry -Url $healthUrl -FallbackUrl $fallbackHealthU
         }
     } catch { }
 
-    $stateDir = Join-Path $env:USERPROFILE ".claude"
-    if (-not (Test-Path -LiteralPath $stateDir)) {
-        New-Item -ItemType Directory -Path $stateDir -Force | Out-Null
-    }
-    $stdoutLog = Join-Path $stateDir "wolfeden-server.log"
-    $stderrLog = Join-Path $stateDir "wolfeden-server.err.log"
-    Rotate-LogIfOversized -Path $stderrLog
-    Rotate-LogIfOversized -Path $stdoutLog
-
-    $serverScript = Join-Path $PSScriptRoot "server.py"
-    $rawArgs = @()
-    if ($py.Name -eq "py.exe") {
-        $rawArgs += "-3"
-    }
-    $rawArgs += @($serverScript, "--host", $ListenHost, "--port", $Port.ToString())
-    foreach ($d in $ExtraRunsDir) {
-        if ($d) { $rawArgs += @("--extra-runs-dir", $d) }
-    }
-    if ($DefaultCwd) {
-        $rawArgs += @("--default-cwd", $DefaultCwd)
-    }
-    $quotedArgs = ($rawArgs | ForEach-Object { Format-ProcessArg $_ }) -join " "
-
-    Start-Process -FilePath $py.Source `
-        -ArgumentList $quotedArgs `
-        -WorkingDirectory $PSScriptRoot `
-        -WindowStyle Hidden `
-        -RedirectStandardOutput $stdoutLog `
-        -RedirectStandardError $stderrLog | Out-Null
-
-    $deadline = (Get-Date).AddSeconds(12)
-    while ((Get-Date) -lt $deadline) {
-        if (Test-WolfeDenUp -Url $healthUrl -FallbackUrl $fallbackHealthUrl) {
-            break
+    # Prefer `howl den start` (long-lived Go reverse proxy supervisor) when installed.
+    $howlExe = $null
+    $howlCmd = Get-Command howl -ErrorAction SilentlyContinue
+    if ($howlCmd) {
+        $howlExe = $howlCmd.Source
+    } elseif ($env:LOCALAPPDATA) {
+        $howlCand = Join-Path $env:LOCALAPPDATA "wolfepack\bin\howl.exe"
+        if (Test-Path -LiteralPath $howlCand) {
+            $howlExe = $howlCand
         }
-        Start-Sleep -Milliseconds 200
+    }
+
+    $startedViaHowl = $false
+    if ($howlExe) {
+        $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+        $howlArgs = @("den", "start", "--host", $ListenHost, "--port", $Port.ToString(), "--repo", $repoRoot)
+        if ($DefaultCwd) {
+            $howlArgs += @("--default-cwd", $DefaultCwd)
+        }
+        foreach ($d in $ExtraRunsDir) {
+            if ($d) { $howlArgs += @("--extra-runs-dir", $d) }
+        }
+        try {
+            & $howlExe @howlArgs | Out-Null
+            if ($LASTEXITCODE -eq 0 -and (Test-WolfeDenUp -Url $healthUrl -FallbackUrl $fallbackHealthUrl)) {
+                $startedViaHowl = $true
+            }
+        } catch {
+            $startedViaHowl = $false
+        }
+    }
+
+    if (-not $startedViaHowl) {
+        $py = Get-Command python -ErrorAction SilentlyContinue
+        if (-not $py) {
+            $py = Get-Command py -ErrorAction SilentlyContinue
+        }
+        if (-not $py) {
+            Write-Error "Python 3 is required to run WolfeDen."
+            exit 1
+        }
+
+        $stateDir = Join-Path $env:USERPROFILE ".claude"
+        if (-not (Test-Path -LiteralPath $stateDir)) {
+            New-Item -ItemType Directory -Path $stateDir -Force | Out-Null
+        }
+        $stdoutLog = Join-Path $stateDir "wolfeden-server.log"
+        $stderrLog = Join-Path $stateDir "wolfeden-server.err.log"
+        Rotate-LogIfOversized -Path $stderrLog
+        Rotate-LogIfOversized -Path $stdoutLog
+
+        $serverScript = Join-Path $PSScriptRoot "server.py"
+        $rawArgs = @()
+        if ($py.Name -eq "py.exe") {
+            $rawArgs += "-3"
+        }
+        $rawArgs += @($serverScript, "--host", $ListenHost, "--port", $Port.ToString())
+        foreach ($d in $ExtraRunsDir) {
+            if ($d) { $rawArgs += @("--extra-runs-dir", $d) }
+        }
+        if ($DefaultCwd) {
+            $rawArgs += @("--default-cwd", $DefaultCwd)
+        }
+        $quotedArgs = ($rawArgs | ForEach-Object { Format-ProcessArg $_ }) -join " "
+
+        Start-Process -FilePath $py.Source `
+            -ArgumentList $quotedArgs `
+            -WorkingDirectory $PSScriptRoot `
+            -WindowStyle Hidden `
+            -RedirectStandardOutput $stdoutLog `
+            -RedirectStandardError $stderrLog | Out-Null
+
+        $deadline = (Get-Date).AddSeconds(12)
+        while ((Get-Date) -lt $deadline) {
+            if (Test-WolfeDenUp -Url $healthUrl -FallbackUrl $fallbackHealthUrl) {
+                break
+            }
+            Start-Sleep -Milliseconds 200
+        }
     }
 }
 

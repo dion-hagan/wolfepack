@@ -78,20 +78,45 @@ func openAppBrowser(url string, port int) error {
 	return cmd.Start()
 }
 
-// Stop cleanly shuts down any local WolfeDen server listening on port and
-// retires the ngrok tunnel PID the server recorded, if any.
+func pidAlive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	const processQueryLimitedInfo = 0x1000
+	h, err := syscall.OpenProcess(processQueryLimitedInfo, false, uint32(pid))
+	if err != nil {
+		return false
+	}
+	defer syscall.CloseHandle(h)
+	var code uint32
+	if err := syscall.GetExitCodeProcess(h, &code); err != nil {
+		return false
+	}
+	const stillActive = 259
+	return code == stillActive
+}
+
+// Stop cleanly shuts down any local WolfeDen proxy or server listening on port
+// and retires the ngrok tunnel PID the server/proxy recorded, if any.
 func Stop(port int) error {
+	if tryGracefulProxyShutdown(port) {
+		stopNgrokFromPIDFile()
+		return nil
+	}
 	script := fmt.Sprintf(
 		"Get-NetTCPConnection -LocalPort %d -State Listen -ErrorAction SilentlyContinue | "+
 			"Select-Object -ExpandProperty OwningProcess -Unique | ForEach-Object { "+
 			"$p = Get-CimInstance Win32_Process -Filter \"ProcessId = $_\" -ErrorAction SilentlyContinue; "+
-			"if ($p -and $p.CommandLine -like '*wolfeden*server.py*') { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue } }",
+			"if ($p -and ($p.CommandLine -like '*wolfeden*server.py*' -or $p.CommandLine -like '*howl*den*serve*')) { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue } }",
 		port,
 	)
 	psCmd := exec.Command("powershell.exe", "-NoProfile", "-Command", script)
 	procutil.HideWindow(psCmd)
 	err := psCmd.Run()
 	stopNgrokFromPIDFile()
+	if ps, perr := LoadProxyState(claudeHomeDir()); perr == nil && (port <= 0 || ps.PublicPort == port) {
+		_ = os.Remove(ProxyStatePath(claudeHomeDir()))
+	}
 	return err
 }
 

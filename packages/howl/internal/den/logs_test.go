@@ -261,21 +261,23 @@ func TestResolveLogSources(t *testing.T) {
 
 	errP := filepath.Join(claude, "wolfeden-server.err.log")
 	outP := filepath.Join(claude, "wolfeden-server.log")
+	proxyP := filepath.Join(claude, "wolfeden-proxy.log")
 	ngP := filepath.Join(claude, "wolfeden-ngrok.log")
 	bridgeDefault := filepath.Join(home, ".wolfepack", "bridge-log.jsonl")
 
-	t.Run("all and empty default to err+out+ngrok", func(t *testing.T) {
+	t.Run("all and empty default to err+out+proxy+ngrok", func(t *testing.T) {
 		for _, src := range []string{"all", "", "  ALL  "} {
 			sources, err := ResolveLogSources(paths, src)
 			if err != nil {
 				t.Fatalf("ResolveLogSources(%q): %v", src, err)
 			}
-			if len(sources) != 3 {
-				t.Fatalf("ResolveLogSources(%q) = %d sources, want 3", src, len(sources))
+			if len(sources) != 4 {
+				t.Fatalf("ResolveLogSources(%q) = %d sources, want 4", src, len(sources))
 			}
 			want := []LogSource{
 				{Key: "err", Label: "server", Path: errP},
 				{Key: "out", Label: "server", Path: outP},
+				{Key: "proxy", Label: "proxy", Path: proxyP},
 				{Key: "ngrok", Label: "ngrok", Path: ngP},
 			}
 			if !reflect.DeepEqual(sources, want) {
@@ -289,6 +291,7 @@ func TestResolveLogSources(t *testing.T) {
 			"server": {{Key: "err", Label: "server", Path: errP}, {Key: "out", Label: "server", Path: outP}},
 			"err":    {{Key: "err", Label: "server", Path: errP}},
 			"out":    {{Key: "out", Label: "server", Path: outP}},
+			"proxy":  {{Key: "proxy", Label: "proxy", Path: proxyP}},
 			"ngrok":  {{Key: "ngrok", Label: "ngrok", Path: ngP}},
 		}
 		for src, want := range cases {
@@ -326,7 +329,7 @@ func TestResolveLogSources(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected an error for an unknown source")
 		}
-		for _, choice := range []string{"all", "server", "err", "out", "ngrok", "bridge"} {
+		for _, choice := range []string{"all", "server", "err", "out", "proxy", "ngrok", "bridge"} {
 			if !strings.Contains(err.Error(), choice) {
 				t.Errorf("error %q should mention %q", err.Error(), choice)
 			}

@@ -847,6 +847,7 @@ class PulseController:
             "active_count": active_count if active_count is not None else 0,
             "draining": bool(draining_now or self._in_lock_drain),
             "restarting": bool(self._restarting or srv_restarting),
+            "proxy_managed": bool(getattr(self._srv, "_PROXY_MANAGED", False)),
             "server_time_utc": to_utc_iso(now),
         }
 

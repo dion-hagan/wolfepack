@@ -30,8 +30,8 @@ const (
 
 // LogSource is one resolvable log file with the label shown in output.
 type LogSource struct {
-	Key   string // err | out | ngrok | bridge
-	Label string // server | ngrok | bridge
+	Key   string // err | out | proxy | ngrok | bridge
+	Label string // server | proxy | ngrok | bridge
 	Path  string
 }
 
@@ -55,7 +55,7 @@ type LogOptions struct {
 	PollInterval time.Duration
 }
 
-// ResolveLogSources maps a source name (all|server|err|out|ngrok|bridge,
+// ResolveLogSources maps a source name (all|server|err|out|proxy|ngrok|bridge,
 // case-insensitive; empty means all) to the log files behind it.
 func ResolveLogSources(paths config.Paths, source string) ([]LogSource, error) {
 	src := strings.ToLower(strings.TrimSpace(source))
@@ -64,6 +64,7 @@ func ResolveLogSources(paths config.Paths, source string) ([]LogSource, error) {
 	}
 	errLog := filepath.Join(paths.ClaudeHome, "wolfeden-server.err.log")
 	outLog := filepath.Join(paths.ClaudeHome, "wolfeden-server.log")
+	proxyLog := filepath.Join(paths.ClaudeHome, "wolfeden-proxy.log")
 	ngrokLog := filepath.Join(paths.ClaudeHome, "wolfeden-ngrok.log")
 	bridgeLog := strings.TrimSpace(os.Getenv("WOLFEPACK_BRIDGE_LOG_PATH"))
 	if bridgeLog == "" {
@@ -71,23 +72,26 @@ func ResolveLogSources(paths config.Paths, source string) ([]LogSource, error) {
 	}
 	serverErr := LogSource{Key: "err", Label: "server", Path: errLog}
 	serverOut := LogSource{Key: "out", Label: "server", Path: outLog}
+	proxy := LogSource{Key: "proxy", Label: "proxy", Path: proxyLog}
 	ngrok := LogSource{Key: "ngrok", Label: "ngrok", Path: ngrokLog}
 	bridge := LogSource{Key: "bridge", Label: "bridge", Path: bridgeLog}
 	switch src {
 	case "all":
-		return []LogSource{serverErr, serverOut, ngrok}, nil
+		return []LogSource{serverErr, serverOut, proxy, ngrok}, nil
 	case "server":
 		return []LogSource{serverErr, serverOut}, nil
 	case "err":
 		return []LogSource{serverErr}, nil
 	case "out":
 		return []LogSource{serverOut}, nil
+	case "proxy":
+		return []LogSource{proxy}, nil
 	case "ngrok":
 		return []LogSource{ngrok}, nil
 	case "bridge":
 		return []LogSource{bridge}, nil
 	default:
-		return nil, fmt.Errorf("unknown log source %q; choose one of: all, server, err, out, ngrok, bridge", source)
+		return nil, fmt.Errorf("unknown log source %q; choose one of: all, server, err, out, proxy, ngrok, bridge", source)
 	}
 }
 
