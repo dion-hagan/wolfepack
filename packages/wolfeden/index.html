@@ -50978,11 +50978,25 @@ body.light .pulse-popover {
     if (typeof EventSource === "undefined" || state.eventsSource) return;
     const src = new EventSource("/api/events");
     state.eventsSource = src;
+    state.sidebarSseErrors = 0;
+    state.sidebarSseNotified = false;
     src.onopen = function () {
       state.sidebarSseConnected = true;
+      state.sidebarSseErrors = 0;
+      state.sidebarSseNotified = false;
     };
     src.onerror = function () {
       state.sidebarSseConnected = false;
+      state.sidebarSseErrors = (state.sidebarSseErrors || 0) + 1;
+      if (state.sidebarSseErrors >= 2 && !state.sidebarSseNotified) {
+        state.sidebarSseNotified = true;
+        if (typeof showToast === "function") {
+          showToast(
+            "Live sidebar stream paused (reconnecting… If many WolfeDen tabs are open, close unused tabs).",
+            "warn"
+          );
+        }
+      }
     };
     src.addEventListener("preview", function (ev) {
       try {

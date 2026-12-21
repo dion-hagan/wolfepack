@@ -47,6 +47,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+import weakref
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -21004,12 +21005,6 @@ def _redact_log_secrets(text):
 class WolfeDenHandler(BaseHTTPRequestHandler):
     server_version = "WolfeDen/1.0"
 
-    def setup(self):
-        srv_timeout = getattr(self.server, "socket_timeout", None)
-        if self.timeout is None and srv_timeout is not None:
-            self.timeout = srv_timeout
-        super().setup()
-
     def _begin_request_timing(self):
         self._req_start_mono = time.perf_counter()
         self._req_status = None
@@ -21023,34 +21018,55 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         return max(0.0, (time.perf_counter() - start) * 1000.0)
 
     def _maybe_send_server_timing_header(self, extra_headers=None):
-        raw_path = getattr(self, "path", "") or ""
-        if not _perf_metrics.is_api_path(raw_path):
-            return
-        for hdr_key in (extra_headers or {}):
-            if str(hdr_key).strip().lower() == "server-timing":
+        try:
+            raw_path = getattr(self, "path", "") or ""
+            if not _perf_metrics.is_api_path(raw_path):
                 return
-        dur_ms = self._current_request_duration_ms()
-        self._req_duration_ms = dur_ms
-        self.send_header("Server-Timing", _perf_metrics.format_server_timing(dur_ms))
+            for hdr_key in (extra_headers or {}):
+                if str(hdr_key).strip().lower() == "server-timing":
+                    return
+            dur_ms = self._current_request_duration_ms()
+            self._req_duration_ms = dur_ms
+            self.send_header("Server-Timing", _perf_metrics.format_server_timing(dur_ms))
+        except Exception:
+            pass
 
     def _finish_request_timing(self, method):
-        raw_path = getattr(self, "path", "") or ""
-        if not _perf_metrics.is_api_path(raw_path):
-            return
-        elapsed_ms = self._current_request_duration_ms()
-        hdr_ms = getattr(self, "_req_duration_ms", None)
-        dur_ms = max(elapsed_ms, hdr_ms) if hdr_ms is not None else elapsed_ms
-        status = getattr(self, "_req_status", None) or 0
-        is_sse = bool(getattr(self, "_req_is_sse", False))
-        rec = _perf_metrics.record_request(
-            method,
-            raw_path,
-            dur_ms,
-            status=status,
-            is_sse=is_sse,
+        try:
+            raw_path = getattr(self, "path", "") or ""
+            if not _perf_metrics.is_api_path(raw_path):
+                return
+            elapsed_ms = self._current_request_duration_ms()
+            hdr_ms = getattr(self, "_req_duration_ms", None)
+            dur_ms = max(elapsed_ms, hdr_ms) if hdr_ms is not None else elapsed_ms
+            status = getattr(self, "_req_status", None) or 0
+            is_sse = bool(getattr(self, "_req_is_sse", False))
+            rec = _perf_metrics.record_request(
+                method,
+                raw_path,
+                dur_ms,
+                status=status,
+                is_sse=is_sse,
+            )
+            if rec.get("is_slow_warn"):
+                _perf_metrics.log_slow_route(rec)
+        except Exception:
+            pass
+
+    def _send_sse_capacity_exceeded(self, retry_after_s=5):
+        retry_s = max(1, int(retry_after_s))
+        self._json(
+            503,
+            {
+                "ok": False,
+                "error": "too many concurrent event streams",
+                "retry_after": retry_s,
+            },
+            extra_headers={
+                "Retry-After": str(retry_s),
+                "Cache-Control": "no-store",
+            },
         )
-        if rec.get("is_slow_warn"):
-            _perf_metrics.log_slow_route(rec)
 
     def _enter_sse_connection(self):
         """Reserve an SSE slot (if bounded server), disable socket timeout, and mark SSE."""
@@ -21270,15 +21286,40 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         finally:
             self._finish_request_timing("GET")
 
+    def _can_read_health_metrics(self):
+        """Authorize ?metrics=1 on /api/health for loopback or authenticated LAN/tunnel callers."""
+        remote_addr = self._lan_hub_remote_addr()
+        headers = getattr(self, "headers", None)
+        cfg = _read_wolfeden_config()
+        xff = str(headers.get("X-Forwarded-For") or "").strip() if headers is not None else ""
+        if xff:
+            first_hop = xff.split(",", 1)[0].strip()
+            if first_hop and not _lan_hub.is_loopback_address(first_hop):
+                active_token, _ = _lan_hub.ensure_lan_token(cfg=cfg)
+                bearer = _lan_hub.extract_bearer_token(headers)
+                if bearer and _lan_hub.verify_pairing_token(bearer, active_token):
+                    return True
+                cookie_val = _lan_hub.extract_cookie_value(headers)
+                if cookie_val and _lan_hub.verify_session_cookie(cookie_val, active_token):
+                    return True
+                return False
+        allowed, _via = _lan_hub.is_request_authenticated(
+            remote_addr=remote_addr,
+            headers=headers,
+            cfg=cfg,
+            bound_host=self._lan_hub_bound_host(),
+        )
+        return bool(allowed)
+
     def _handle_get(self):
         path, parts, query = self._route()
         if path == "/api/health" and len(parts) == 2:
             # Body stays {"ok": True} for existing probes; ?metrics=1 adds rolling
-            # per-route latency & pool telemetry; pid/start headers let the UI
-            # notice a fresh process after a self-restart.
+            # per-route latency & pool telemetry for loopback or authenticated callers;
+            # pid/start headers let the UI notice a fresh process after a self-restart.
             metrics_flag = str((query.get("metrics") or [""])[0] or "").strip().lower()
             payload = {"ok": True}
-            if metrics_flag in ("1", "true", "yes"):
+            if metrics_flag in ("1", "true", "yes") and self._can_read_health_metrics():
                 payload["metrics"] = _perf_metrics.get_metrics_snapshot()
                 pool_stats_fn = getattr(self.server, "pool_stats", None)
                 if callable(pool_stats_fn):
@@ -22903,7 +22944,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
 
         if not self._enter_sse_connection():
-            self._json(503, {"error": "too many concurrent event streams"})
+            self._send_sse_capacity_exceeded()
             return
 
         try:
@@ -22993,14 +23034,14 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
     def _stream_events(self):
         """Lightweight global SSE stream pushing sidebar status previews and thread prefs immediately."""
         if not self._enter_sse_connection():
-            self._json(503, {"error": "too many concurrent event streams"})
+            self._send_sse_capacity_exceeded()
             return
         sub_q = None
         try:
             sub_q = _SIDEBAR_SSE_HUB.subscribe()
             if sub_q is None:
                 self._req_is_sse = False
-                self._json(503, {"error": "too many concurrent event streams"})
+                self._send_sse_capacity_exceeded()
                 return
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -23040,7 +23081,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         sse_acquired = False
         try:
             if not self._enter_sse_connection():
-                self._json(503, {"error": "too many concurrent event streams"})
+                self._send_sse_capacity_exceeded()
                 return
             sse_acquired = True
             self.send_response(200)
@@ -30404,6 +30445,49 @@ def _resolve_http_socket_timeout(explicit=None):
     return val if val > 0 else None
 
 
+def _resolve_http_max_sse_connections(max_workers, explicit=None):
+    default_cap = max(1, min(32, max_workers // 2)) if max_workers >= 2 else 1
+    raw = explicit if explicit is not None else os.environ.get("WOLFEDEN_MAX_SSE_CONNECTIONS", "")
+    try:
+        val = int(raw) if str(raw).strip() != "" else default_cap
+    except (TypeError, ValueError):
+        val = default_cap
+    return max(1, min(max_workers, val))
+
+
+class _DaemonThreadPoolExecutor(concurrent.futures.ThreadPoolExecutor):
+    """ThreadPoolExecutor whose worker threads are daemon threads and do not block interpreter exit.
+
+    Unlike the stdlib ThreadPoolExecutor, worker threads are marked ``daemon=True`` and are not
+    registered in ``concurrent.futures.thread._threads_queues``, so an in-flight slow request
+    cannot hang interpreter shutdown after ``server_close()`` calls ``shutdown(wait=False)``.
+    """
+
+    def _adjust_thread_count(self):
+        if self._idle_semaphore.acquire(timeout=0):
+            return
+
+        def weakref_cb(_, q=self._work_queue):
+            q.put(None)
+
+        num_threads = len(self._threads)
+        if num_threads < self._max_workers:
+            thread_name = "%s_%d" % (self._thread_name_prefix or self, num_threads)
+            t = threading.Thread(
+                name=thread_name,
+                target=concurrent.futures.thread._worker,
+                args=(
+                    weakref.ref(self, weakref_cb),
+                    self._work_queue,
+                    self._initializer,
+                    self._initargs,
+                ),
+                daemon=True,
+            )
+            t.start()
+            self._threads.add(t)
+
+
 class WolfeDenServer(ThreadingHTTPServer):
     allow_reuse_address = False
     daemon_threads = True
@@ -30424,10 +30508,9 @@ class WolfeDenServer(ThreadingHTTPServer):
     ):
         self.max_workers = _resolve_http_max_workers(max_workers)
         self.socket_timeout = _resolve_http_socket_timeout(socket_timeout)
-        if max_sse_connections is not None:
-            self.max_sse_connections = max(1, min(self.max_workers, int(max_sse_connections)))
-        else:
-            self.max_sse_connections = max(1, min(32, self.max_workers // 2)) if self.max_workers >= 2 else 1
+        self.max_sse_connections = _resolve_http_max_sse_connections(
+            self.max_workers, explicit=max_sse_connections
+        )
         self._pool_lock = threading.Lock()
         self._active_requests = 0
         self._peak_active_requests = 0
@@ -30437,7 +30520,7 @@ class WolfeDenServer(ThreadingHTTPServer):
         self._shutting_down = False
         self._executor = None
         super().__init__(server_address, RequestHandlerClass, bind_and_activate=bind_and_activate)
-        self._executor = concurrent.futures.ThreadPoolExecutor(
+        self._executor = _DaemonThreadPoolExecutor(
             max_workers=self.max_workers,
             thread_name_prefix="wolfeden-http",
         )

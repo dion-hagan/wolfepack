@@ -213,11 +213,6 @@ def reset_server_caches() -> None:
         clear_sv = getattr(sv_mod, "clear_saved_views_cache", None)
         if callable(clear_sv):
             clear_sv()
-    pm_mod = sys.modules.get("perf_metrics")
-    if pm_mod is not None:
-        reset_pm = getattr(pm_mod, "reset", None)
-        if callable(reset_pm):
-            reset_pm()
 
 
 def install_test_sandbox() -> pathlib.Path:

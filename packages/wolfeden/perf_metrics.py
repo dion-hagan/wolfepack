@@ -31,6 +31,57 @@ _MAX_SEGMENTS = 6
 
 logger = logging.getLogger("wolfeden.perf")
 
+# Known top-level /api/<resource> namespaces in WolfeDen.
+# Any unknown top-level resource (e.g. scanner/404 paths like /api/zzz-scan-1)
+# collapses to /api/:unknown so arbitrary probes cannot exhaust max_routes.
+_KNOWN_API_RESOURCES: frozenset[str] = frozenset({
+    "alphas",
+    "approvals",
+    "beads",
+    "bg-tasks",
+    "bridge",
+    "catalog",
+    "ccr",
+    "cockpit",
+    "commitments",
+    "config",
+    "council",
+    "councils",
+    "den-lead",
+    "events",
+    "failover",
+    "fleet",
+    "guide",
+    "health",
+    "janitor",
+    "lan-hub",
+    "local-file",
+    "local-image",
+    "memory",
+    "pack",
+    "permissions",
+    "preview",
+    "profiles",
+    "projects",
+    "providers",
+    "pulse",
+    "ready-queue-watcher",
+    "recall",
+    "routing",
+    "runs",
+    "schedules",
+    "server",
+    "sessions",
+    "setup",
+    "skills",
+    "spend-guard",
+    "tasks",
+    "tunnels",
+    "update",
+    "uploads",
+    "usage",
+})
+
 # Collection resources under /api/<resource>/<segment> where <segment> is a dynamic ID
 # UNLESS it matches a known static sub-action for that collection.
 _COLLECTION_STATIC_SUBROUTES: dict[str, frozenset[str]] = {
@@ -109,7 +160,10 @@ def is_api_path(raw_path: str) -> bool:
     """Return True when ``raw_path`` targets an ``/api/...`` endpoint."""
     if not isinstance(raw_path, str) or not raw_path:
         return False
-    path = urllib.parse.urlsplit(raw_path).path
+    try:
+        path = urllib.parse.urlsplit(raw_path).path
+    except ValueError:
+        return False
     return path == "/api" or path.startswith("/api/")
 
 
@@ -121,10 +175,14 @@ def normalize_route(raw_path: str) -> str:
         ``/api/beads/wp-fat.8?view=preview``                 -> ``/api/beads/:id``
         ``/api/projects/wolfepack/bridge/inbox``             -> ``/api/projects/:id/bridge/inbox``
         ``/api/health?metrics=1``                            -> ``/api/health``
+        ``/api/zzz-scan-1``                                  -> ``/api/:unknown``
     """
     if not isinstance(raw_path, str) or not raw_path.strip():
         return "/"
-    split_path = urllib.parse.urlsplit(raw_path).path
+    try:
+        split_path = urllib.parse.urlsplit(raw_path).path
+    except ValueError:
+        return "/static"
     decoded = urllib.parse.unquote(split_path)
     parts = [p for p in decoded.split("/") if p]
     if not parts:
@@ -143,6 +201,10 @@ def normalize_route(raw_path: str) -> str:
 
     out = list(parts[:_MAX_SEGMENTS])
     resource = out[1]
+
+    # Collapse unknown top-level API namespaces so 404 scans never consume real route slots
+    if resource not in _KNOWN_API_RESOURCES:
+        return "/api/:unknown"
 
     # Collection-specific normalization rules
     if resource in _COLLECTION_STATIC_SUBROUTES and len(out) >= 3:
@@ -362,12 +424,24 @@ class RouteLatencyTracker:
                 "threshold_ms": self._warn_threshold_ms,
             }
 
+        status_int = int(status or 0)
         key = f"{method_u} {normalized}"
         is_elevated = dur > self._elevated_threshold_ms
         is_warn = dur > self._warn_threshold_ms
         now_iso = self._now_iso_fn() if is_elevated else None
 
         with self._lock:
+            # Never let arbitrary 404 sub-path probes under a known prefix
+            # (e.g. /api/health/scan-1..300) allocate new route slots.
+            if (
+                status_int == 404
+                and key not in self._buckets
+                and normalized != "/api/:unknown"
+                and ":id" not in normalized
+            ):
+                normalized = "/api/:unknown"
+                key = f"{method_u} {normalized}"
+
             bucket = self._buckets.get(key)
             if bucket is None:
                 if len(self._buckets) < self._max_routes:
@@ -380,7 +454,7 @@ class RouteLatencyTracker:
 
             bucket.samples.append(dur)
             bucket.count += 1
-            bucket.last_status = int(status or 0)
+            bucket.last_status = status_int
             if is_elevated:
                 bucket.slow_count += 1
                 bucket.last_slow_at = now_iso
@@ -395,7 +469,7 @@ class RouteLatencyTracker:
             "route": normalized,
             "route_key": key,
             "duration_ms": round(dur, 2),
-            "status": int(status or 0),
+            "status": status_int,
             "is_slow_elevated": is_elevated,
             "is_slow_warn": is_warn,
             "threshold_ms": self._warn_threshold_ms,
