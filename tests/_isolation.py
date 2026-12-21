@@ -228,6 +228,8 @@ def install_test_sandbox() -> pathlib.Path:
     os.environ.setdefault("WOLFEDEN_DISABLE_NGROK", "1")
     os.environ.setdefault("WOLFEDEN_DISABLE_PULSE", "1")
     os.environ.setdefault("WOLFEDEN_DISABLE_SCALING_POLL", "1")
+    os.environ.setdefault("WOLFEDEN_DISABLE_AGY_BOOT_SWEEP", "1")
+    os.environ.setdefault("WOLFEDEN_DISABLE_AGY_HOST_SWEEP", "1")
 
     # --- Redirect module-level constants -------------------------------------
     loaded: dict[str, object] = {}

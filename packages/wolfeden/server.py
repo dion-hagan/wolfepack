@@ -84,6 +84,7 @@ import visual_inbox as _visual_inbox  # noqa: E402
 import task_ledger as _task_ledger  # noqa: E402
 import ready_queue_watcher as _ready_queue_watcher  # noqa: E402
 import pup_guard as _pup_guard  # noqa: E402
+import agy_reaper as _agy_reaper  # noqa: E402
 ROOT = HERE.parent.parent
 PACKRUN_DIR = ROOT / "packages" / "packrun"
 RUNS_DIR = PACKRUN_DIR / "runs"
@@ -3099,6 +3100,65 @@ def _list_sessions_for_janitor(max_age_s=None):
     return _list_sessions()
 
 
+def _sweep_agy_orphans_for_janitor(*, dry_run=True, min_age_sec=None, max_reaps=None):
+    age = _agy_reaper.DEFAULT_ORPHAN_MIN_AGE_SEC if min_age_sec is None else min_age_sec
+    return _agy_reaper.sweep_dead_parent_agy_orphans(
+        min_age_sec=age,
+        dry_run=bool(dry_run),
+        max_reaps=max_reaps,
+    )
+
+
+def _start_agy_boot_sweep_thread():
+    """Run one non-blocking dead-parent agy orphan sweep on server boot."""
+    if DEMO_MODE or _agy_reaper.is_boot_sweep_disabled_by_env():
+        return None
+
+    def _boot_sweep():
+        try:
+            res = _agy_reaper.sweep_dead_parent_agy_orphans(
+                min_age_sec=_agy_reaper.DEFAULT_ORPHAN_MIN_AGE_SEC,
+                dry_run=False,
+            )
+            if res.get("orphans_found") or res.get("orphans_reaped") or res.get("errors"):
+                sys.stderr.write(
+                    "WolfeDen boot agy reaper: scanned=%d orphans=%d reaped=%d reclaimed_mb=%.2f errors=%d\n"
+                    % (
+                        int(res.get("scanned") or 0),
+                        int(res.get("orphans_found") or 0),
+                        int(res.get("orphans_reaped") or 0),
+                        float(res.get("reclaimed_mb") or 0.0),
+                        len(res.get("errors") or ()),
+                    )
+                )
+                sys.stderr.flush()
+                try:
+                    _get_janitor_service().append_audit({
+                        "run_id": "boot-agy-reaper",
+                        "trigger": "boot",
+                        "dry_run": False,
+                        "summary": {"agy_orphan_reaper": res},
+                        "actions": (
+                            [{
+                                "phase": "agy_orphan_reaper",
+                                "action": "reaped_agy_orphans",
+                                "reaped_pids": list(res.get("reaped_pids") or ()),
+                                "reclaimed_mb": float(res.get("reclaimed_mb") or 0.0),
+                            }]
+                            if res.get("orphans_reaped")
+                            else []
+                        ),
+                    })
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    t = threading.Thread(target=_boot_sweep, name="wolfeden-agy-boot-sweep", daemon=True)
+    t.start()
+    return t
+
+
 def _get_janitor_service():
     """Lazily build the shared JanitorService, recreating it when the paths change."""
     global _JANITOR_SERVICE
@@ -3139,6 +3199,7 @@ def _get_janitor_service():
                     "unread_inbox_count": _bridge.unread_inbox_count,
                     "list_beads_for_project": _list_beads_for_janitor,
                     "get_scheduler": _get_cron_scheduler,
+                    "sweep_agy_orphans": _sweep_agy_orphans_for_janitor,
                 },
             )
         return _JANITOR_SERVICE
@@ -4054,6 +4115,13 @@ def _execute_server_restart(*, drain_timeout_s=15.0, active_run_ids=None, force=
                 pass
         _RESTART_COMPLETE_EVENT.set()
         return
+    # Reap any WolfeDen-owned agy children only after HTTP drain and replacement
+    # verification succeed (right before exit) so graceful drain finishes first
+    # and a failed/rolled-back restart never terminates live runs.
+    try:
+        _agy_reaper.reap_tracked_agy_procs()
+    except Exception:
+        pass
     sys.stderr.write(
         "WolfeDen self-restart: spawned replacement pid=%s\n" % (getattr(proc, "pid", None),)
     )
@@ -16428,6 +16496,8 @@ def _build_continuity_prompt(source, key, new_message, max_turns=8, exclude_last
 
 _AGY_TOOL_INPUT_CAP = 4000    # chars per tool-input string kept in events.jsonl (e.g. a whole file being written)
 _AGY_TOOL_OUTPUT_CAP = 16000  # chars of tool output / error kept per result
+_AGY_POST_RESULT_GRACE_S = _agy_reaper.DEFAULT_POST_RESULT_GRACE_SEC
+_AGY_TERMINATE_GRACE_S = _agy_reaper.DEFAULT_TERMINATE_GRACE_SEC
 
 
 def _merge_agy_thinking_update(current, su):
@@ -16531,6 +16601,7 @@ def _spawn_agy_run_thread(
     first_conv = str(existing_conversation_id).strip() if _providers.is_valid_uuid(existing_conversation_id) else None
     turn_t0 = time.monotonic()
     proc = _popen(_build_cmd(prompt_text, first_conv))
+    _agy_reaper.register_agy_proc(run_id, proc)
 
     def _write_meta(updates):
         try:
@@ -16638,250 +16709,270 @@ def _spawn_agy_run_thread(
 
         try:
             if active_proc.stdout:
-                for raw_line in active_proc.stdout:
-                    line = raw_line.strip()
-                    if not line.startswith("{"):
-                        if line:
-                            _append_evt({"type": "harness_stderr", "timestamp": _iso(_utcnow()), "text": line})
-                        continue
-                    try:
-                        ev = json.loads(line)
-                    except ValueError:
-                        continue
-                    if not isinstance(ev, dict):
-                        continue
-                    ts = _iso(_utcnow())
-                    kind = ev.get("event")
-                    cid = ev.get("conversation_id")
-                    if isinstance(cid, str) and cid:
-                        conv_id = cid
-                    if kind == "init":
-                        got_init = True
-                        init_obj = ev.get("init") if isinstance(ev.get("init"), dict) else {}
-                        eff_m = str(init_obj.get("model") or agy_model)
-                        m_upd = {
-                            "billing_source": "plan",
-                            "billing_label": "Antigravity Plan",
-                            "actual_model": eff_m,
-                            "resolved_model": eff_m,
-                            "updated_at": ts,
-                        }
-                        if conv_id:
-                            m_upd["session_id"] = conv_id
-                            m_upd["agy_conversation_id"] = conv_id
-                        _write_meta(m_upd)
-                        _append_evt({"type": "system", "subtype": "init", "timestamp": ts, "session_id": conv_id, "model": eff_m, "cwd": cwd})
-                    elif kind == "step_update":
-                        su = ev.get("step_update") if isinstance(ev.get("step_update"), dict) else {}
-                        if isinstance(su.get("conversation_id"), str) and su.get("conversation_id"):
-                            conv_id = su["conversation_id"]
-                        st_type = str(su.get("step_type") or "")
-                        st_state = str(su.get("state") or "")
-                        delta = su.get("text_delta")
-                        if isinstance(su.get("usage"), dict):
-                            last_usage = _translate_usage(su["usage"])
-                        if st_type == "thinking":
-                            # Thinking deltas and snapshots never enter text_buf:
-                            # they become their own assistant "thinking" blocks,
-                            # which text_buf stays reserved for agent_response.
-                            step_idx = su.get("step_index")
-                            if step_idx is not None:
-                                t_key = (conv_id, step_idx)
-                            else:
-                                if active_unindexed_think_key is None:
-                                    active_unindexed_think_key = (conv_id, None, unindexed_think_seq)
-                                    unindexed_think_seq += 1
-                                t_key = active_unindexed_think_key
-                            if t_key in think_done and t_key in think_emitted:
-                                # Completed and emitted: a repeated DONE snapshot
-                                # must not produce a second block.
-                                pass
-                            else:
-                                _flush_pending_thinking(ts, except_key=t_key)
-                                think_bufs[t_key] = _merge_agy_thinking_update(think_bufs.get(t_key, ""), su)
-                                if st_state.upper() in ("DONE", "ERROR", "COMPLETED"):
-                                    _flush_thinking_key(t_key, ts, mark_done=True)
-                        else:
-                            if st_type or (isinstance(delta, str) and delta):
-                                # A new non-thinking step closes the active unindexed
-                                # thinking step; usage-only heartbeats (no step_type,
-                                # no delta) must not split it.
-                                _flush_pending_thinking(ts)
-                                active_unindexed_think_key = None
-                                last_emitted_unindexed_text = None
-                            if isinstance(delta, str) and delta:
-                                text_buf += delta
-                        if st_type == "tool" and st_state in ("ACTIVE", "DONE", "ERROR"):
-                            # agy emits ACTIVE when a tool starts, then DONE/ERROR; inputs live in tool_info.parameters.
-                            info = su.get("tool_info") if isinstance(su.get("tool_info"), dict) else {}
-                            step_idx = su.get("step_index")
-                            if step_idx is None:
-                                # No index: a fresh call on ACTIVE, else pair with the latest unfinished call.
-                                pending = [k for k in tool_seen if k[1] is None and k not in tool_done]
-                                step_key = pending[-1] if st_state != "ACTIVE" and pending else (conv_id, None, len(tool_seen))
-                            else:
-                                step_key = (conv_id, step_idx)
-                            tool_id = tool_seen.get(step_key)
-                            if tool_id is None:
-                                tool_id = "agy_%s_%s" % (uuid.uuid4().hex[:6], len(tool_seen))
-                                tool_seen[step_key] = tool_id
-                                params = info.get("parameters")
-                                if not isinstance(params, dict):
-                                    params = su.get("args") if isinstance(su.get("args"), dict) else {}
-                                params = {k: (_clip(v, _AGY_TOOL_INPUT_CAP) + "… (truncated)" if isinstance(v, str) and len(v) > _AGY_TOOL_INPUT_CAP else v)
-                                          for k, v in params.items()}
-                                agy_tool_name = str(su.get("tool_name") or info.get("name") or su.get("name") or "tool")
-                                _append_evt({
-                                    "type": "assistant",
-                                    "timestamp": ts,
-                                    "session_id": conv_id,
-                                    "message": {
-                                        "id": "agy_tool_%s" % uuid.uuid4().hex[:8],
-                                        "model": agy_model,
-                                        "content": [{
-                                            "type": "tool_use",
-                                            "id": tool_id,
-                                            "name": agy_tool_name,
-                                            "input": params,
-                                        }],
-                                        "usage": {"input_tokens": 0, "output_tokens": 0},
-                                    },
-                                })
-                                try:
-                                    _scan_tool_use_for_fence(
-                                        _resolve_session_project_id("harness:%s" % run_id),
-                                        "harness:%s" % run_id,
-                                        agy_tool_name,
-                                        params,
-                                        cwd=cwd,
-                                    )
-                                except Exception:
-                                    pass
-                            if st_state in ("DONE", "ERROR") and step_key not in tool_done:
-                                tool_done.add(step_key)
-                                err = info.get("error") if isinstance(info.get("error"), dict) else {}
-                                if st_state == "ERROR":
-                                    out_text = str(err.get("message") or err.get("type") or "Tool failed")
+                try:
+                    for raw_line in active_proc.stdout:
+                        line = raw_line.strip()
+                        if not line.startswith("{"):
+                            if line:
+                                _append_evt({"type": "harness_stderr", "timestamp": _iso(_utcnow()), "text": line})
+                            continue
+                        try:
+                            ev = json.loads(line)
+                        except ValueError:
+                            continue
+                        if not isinstance(ev, dict):
+                            continue
+                        ts = _iso(_utcnow())
+                        kind = ev.get("event")
+                        cid = ev.get("conversation_id")
+                        if isinstance(cid, str) and cid:
+                            conv_id = cid
+                        if kind == "init":
+                            got_init = True
+                            init_obj = ev.get("init") if isinstance(ev.get("init"), dict) else {}
+                            eff_m = str(init_obj.get("model") or agy_model)
+                            m_upd = {
+                                "billing_source": "plan",
+                                "billing_label": "Antigravity Plan",
+                                "actual_model": eff_m,
+                                "resolved_model": eff_m,
+                                "updated_at": ts,
+                            }
+                            if conv_id:
+                                m_upd["session_id"] = conv_id
+                                m_upd["agy_conversation_id"] = conv_id
+                            _write_meta(m_upd)
+                            _append_evt({"type": "system", "subtype": "init", "timestamp": ts, "session_id": conv_id, "model": eff_m, "cwd": cwd})
+                        elif kind == "step_update":
+                            su = ev.get("step_update") if isinstance(ev.get("step_update"), dict) else {}
+                            if isinstance(su.get("conversation_id"), str) and su.get("conversation_id"):
+                                conv_id = su["conversation_id"]
+                            st_type = str(su.get("step_type") or "")
+                            st_state = str(su.get("state") or "")
+                            delta = su.get("text_delta")
+                            if isinstance(su.get("usage"), dict):
+                                last_usage = _translate_usage(su["usage"])
+                            if st_type == "thinking":
+                                # Thinking deltas and snapshots never enter text_buf:
+                                # they become their own assistant "thinking" blocks,
+                                # which text_buf stays reserved for agent_response.
+                                step_idx = su.get("step_index")
+                                if step_idx is not None:
+                                    t_key = (conv_id, step_idx)
                                 else:
-                                    raw_out = info.get("output")
-                                    out_text = raw_out if isinstance(raw_out, str) else ("" if raw_out is None else json.dumps(raw_out, ensure_ascii=False))
-                                if len(out_text) > _AGY_TOOL_OUTPUT_CAP:
-                                    out_text = _clip(out_text, _AGY_TOOL_OUTPUT_CAP) + "\n… (truncated)"
-                                _append_evt({
-                                    "type": "user",
-                                    "timestamp": ts,
-                                    "session_id": conv_id,
-                                    "message": {
-                                        "role": "user",
-                                        "content": [{
-                                            "type": "tool_result",
-                                            "tool_use_id": tool_id,
-                                            "content": out_text or "(no output)",
-                                            "is_error": st_state == "ERROR",
-                                        }],
-                                    },
-                                })
-                        elif st_type == "agent_response" and st_state == "DONE":
-                            msg_txt = text_buf.strip()
-                            if msg_txt:
-                                _append_evt({
-                                    "type": "assistant",
-                                    "timestamp": ts,
-                                    "session_id": conv_id,
-                                    "message": {
-                                        "id": "agy_%s" % uuid.uuid4().hex[:8],
-                                        "model": agy_model,
-                                        "content": [{"type": "text", "text": msg_txt}],
-                                        "usage": last_usage or {"input_tokens": 0, "output_tokens": 0},
-                                    },
-                                })
-                                _capture_cards_from_assistant_text(msg_txt, thread_id="harness:%s" % run_id)
-                            text_buf = ""
-                    elif kind == "result":
-                        # Buffered thinking is emitted before the final text/result
-                        # so thought blocks always precede them in the stream.
-                        _flush_pending_thinking(ts)
-                        active_unindexed_think_key = None
-                        last_emitted_unindexed_text = None
-                        got_result = True
-                        res_obj = ev.get("result") if isinstance(ev.get("result"), dict) else {}
-                        if isinstance(res_obj.get("conversation_id"), str) and res_obj.get("conversation_id"):
-                            conv_id = res_obj["conversation_id"]
-                        r_usage = _translate_usage(res_obj.get("usage")) if isinstance(res_obj.get("usage"), dict) else (last_usage or {})
-                        r_status = str(res_obj.get("status") or "").upper()
-                        r_text = str(res_obj.get("response") or "").strip()
-                        r_err = str(res_obj.get("error") or "").strip()
-                        is_err = (r_status != "SUCCESS")
-                        if text_buf.strip() or (r_text and not last_usage):
-                            emit_txt = text_buf.strip() or r_text
-                            if emit_txt:
-                                _append_evt({
-                                    "type": "assistant",
-                                    "timestamp": ts,
-                                    "session_id": conv_id,
-                                    "message": {
-                                        "id": "agy_%s" % uuid.uuid4().hex[:8],
-                                        "model": agy_model,
-                                        "content": [{"type": "text", "text": emit_txt}],
-                                        # Never stamp the cumulative r_usage here: an assistant
-                                        # event must carry that message's own (per-step) usage.
-                                        "usage": last_usage or {"input_tokens": 0, "output_tokens": 0},
-                                    },
-                                })
-                                _capture_cards_from_assistant_text(emit_txt, thread_id="harness:%s" % run_id)
-                            text_buf = ""
-                        if is_err and r_err:
-                            _append_evt({"type": "harness_stderr", "timestamp": ts, "text": r_err})
-                        res_dur_s = float(res_obj.get("duration_seconds") or 0.0)
-                        if res_dur_s <= 0.0:
-                            res_dur_s = max(0.0, time.monotonic() - turn_t0)
-                        dur_ms = int(round(res_dur_s * 1000))
-                        _append_evt({
-                            "type": "result",
-                            "timestamp": ts,
-                            "subtype": "error" if is_err else "success",
-                            "is_error": is_err,
-                            "session_id": conv_id,
-                            "duration_ms": dur_ms,
-                            "num_turns": int(res_obj.get("num_turns") or 1),
-                            "usage": r_usage,
-                            "usage_cumulative": True,
-                            "result": r_text or r_err,
-                        })
-                        res_meta = {
-                            "status": "failed" if is_err else "done",
-                            "exit_code": 1 if is_err else 0,
-                            "updated_at": ts,
-                            "finished_at": ts,
-                            "duration_s": round(res_dur_s, 1),
-                            "turn_started_at": None,
-                            "billing_source": "plan",
-                            "billing_label": "Antigravity Plan",
-                            "actual_model": agy_model,
-                            "resolved_model": agy_model,
-                            "usage": {
-                                "usage": r_usage,
-                                "num_turns": int(res_obj.get("num_turns") or 1),
-                                "duration_ms": dur_ms,
-                                "is_error": is_err,
+                                    if active_unindexed_think_key is None:
+                                        active_unindexed_think_key = (conv_id, None, unindexed_think_seq)
+                                        unindexed_think_seq += 1
+                                    t_key = active_unindexed_think_key
+                                if t_key in think_done and t_key in think_emitted:
+                                    # Completed and emitted: a repeated DONE snapshot
+                                    # must not produce a second block.
+                                    pass
+                                else:
+                                    _flush_pending_thinking(ts, except_key=t_key)
+                                    think_bufs[t_key] = _merge_agy_thinking_update(think_bufs.get(t_key, ""), su)
+                                    if st_state.upper() in ("DONE", "ERROR", "COMPLETED"):
+                                        _flush_thinking_key(t_key, ts, mark_done=True)
+                            else:
+                                if st_type or (isinstance(delta, str) and delta):
+                                    # A new non-thinking step closes the active unindexed
+                                    # thinking step; usage-only heartbeats (no step_type,
+                                    # no delta) must not split it.
+                                    _flush_pending_thinking(ts)
+                                    active_unindexed_think_key = None
+                                    last_emitted_unindexed_text = None
+                                if isinstance(delta, str) and delta:
+                                    text_buf += delta
+                            if st_type == "tool" and st_state in ("ACTIVE", "DONE", "ERROR"):
+                                # agy emits ACTIVE when a tool starts, then DONE/ERROR; inputs live in tool_info.parameters.
+                                info = su.get("tool_info") if isinstance(su.get("tool_info"), dict) else {}
+                                step_idx = su.get("step_index")
+                                if step_idx is None:
+                                    # No index: a fresh call on ACTIVE, else pair with the latest unfinished call.
+                                    pending = [k for k in tool_seen if k[1] is None and k not in tool_done]
+                                    step_key = pending[-1] if st_state != "ACTIVE" and pending else (conv_id, None, len(tool_seen))
+                                else:
+                                    step_key = (conv_id, step_idx)
+                                tool_id = tool_seen.get(step_key)
+                                if tool_id is None:
+                                    tool_id = "agy_%s_%s" % (uuid.uuid4().hex[:6], len(tool_seen))
+                                    tool_seen[step_key] = tool_id
+                                    params = info.get("parameters")
+                                    if not isinstance(params, dict):
+                                        params = su.get("args") if isinstance(su.get("args"), dict) else {}
+                                    params = {k: (_clip(v, _AGY_TOOL_INPUT_CAP) + "… (truncated)" if isinstance(v, str) and len(v) > _AGY_TOOL_INPUT_CAP else v)
+                                              for k, v in params.items()}
+                                    agy_tool_name = str(su.get("tool_name") or info.get("name") or su.get("name") or "tool")
+                                    _append_evt({
+                                        "type": "assistant",
+                                        "timestamp": ts,
+                                        "session_id": conv_id,
+                                        "message": {
+                                            "id": "agy_tool_%s" % uuid.uuid4().hex[:8],
+                                            "model": agy_model,
+                                            "content": [{
+                                                "type": "tool_use",
+                                                "id": tool_id,
+                                                "name": agy_tool_name,
+                                                "input": params,
+                                            }],
+                                            "usage": {"input_tokens": 0, "output_tokens": 0},
+                                        },
+                                    })
+                                    try:
+                                        _scan_tool_use_for_fence(
+                                            _resolve_session_project_id("harness:%s" % run_id),
+                                            "harness:%s" % run_id,
+                                            agy_tool_name,
+                                            params,
+                                            cwd=cwd,
+                                        )
+                                    except Exception:
+                                        pass
+                                if st_state in ("DONE", "ERROR") and step_key not in tool_done:
+                                    tool_done.add(step_key)
+                                    err = info.get("error") if isinstance(info.get("error"), dict) else {}
+                                    if st_state == "ERROR":
+                                        out_text = str(err.get("message") or err.get("type") or "Tool failed")
+                                    else:
+                                        raw_out = info.get("output")
+                                        out_text = raw_out if isinstance(raw_out, str) else ("" if raw_out is None else json.dumps(raw_out, ensure_ascii=False))
+                                    if len(out_text) > _AGY_TOOL_OUTPUT_CAP:
+                                        out_text = _clip(out_text, _AGY_TOOL_OUTPUT_CAP) + "\n… (truncated)"
+                                    _append_evt({
+                                        "type": "user",
+                                        "timestamp": ts,
+                                        "session_id": conv_id,
+                                        "message": {
+                                            "role": "user",
+                                            "content": [{
+                                                "type": "tool_result",
+                                                "tool_use_id": tool_id,
+                                                "content": out_text or "(no output)",
+                                                "is_error": st_state == "ERROR",
+                                            }],
+                                        },
+                                    })
+                            elif st_type == "agent_response" and st_state == "DONE":
+                                msg_txt = text_buf.strip()
+                                if msg_txt:
+                                    _append_evt({
+                                        "type": "assistant",
+                                        "timestamp": ts,
+                                        "session_id": conv_id,
+                                        "message": {
+                                            "id": "agy_%s" % uuid.uuid4().hex[:8],
+                                            "model": agy_model,
+                                            "content": [{"type": "text", "text": msg_txt}],
+                                            "usage": last_usage or {"input_tokens": 0, "output_tokens": 0},
+                                        },
+                                    })
+                                    _capture_cards_from_assistant_text(msg_txt, thread_id="harness:%s" % run_id)
+                                text_buf = ""
+                        elif kind == "result":
+                            # Buffered thinking is emitted before the final text/result
+                            # so thought blocks always precede them in the stream.
+                            _flush_pending_thinking(ts)
+                            active_unindexed_think_key = None
+                            last_emitted_unindexed_text = None
+                            got_result = True
+                            res_obj = ev.get("result") if isinstance(ev.get("result"), dict) else {}
+                            if isinstance(res_obj.get("conversation_id"), str) and res_obj.get("conversation_id"):
+                                conv_id = res_obj["conversation_id"]
+                            r_usage = _translate_usage(res_obj.get("usage")) if isinstance(res_obj.get("usage"), dict) else (last_usage or {})
+                            r_status = str(res_obj.get("status") or "").upper()
+                            r_text = str(res_obj.get("response") or "").strip()
+                            r_err = str(res_obj.get("error") or "").strip()
+                            is_err = (r_status != "SUCCESS")
+                            if text_buf.strip() or (r_text and not last_usage):
+                                emit_txt = text_buf.strip() or r_text
+                                if emit_txt:
+                                    _append_evt({
+                                        "type": "assistant",
+                                        "timestamp": ts,
+                                        "session_id": conv_id,
+                                        "message": {
+                                            "id": "agy_%s" % uuid.uuid4().hex[:8],
+                                            "model": agy_model,
+                                            "content": [{"type": "text", "text": emit_txt}],
+                                            # Never stamp the cumulative r_usage here: an assistant
+                                            # event must carry that message's own (per-step) usage.
+                                            "usage": last_usage or {"input_tokens": 0, "output_tokens": 0},
+                                        },
+                                    })
+                                    _capture_cards_from_assistant_text(emit_txt, thread_id="harness:%s" % run_id)
+                                text_buf = ""
+                            if is_err and r_err:
+                                _append_evt({"type": "harness_stderr", "timestamp": ts, "text": r_err})
+                            res_dur_s = float(res_obj.get("duration_seconds") or 0.0)
+                            if res_dur_s <= 0.0:
+                                res_dur_s = max(0.0, time.monotonic() - turn_t0)
+                            dur_ms = int(round(res_dur_s * 1000))
+                            _append_evt({
+                                "type": "result",
+                                "timestamp": ts,
                                 "subtype": "error" if is_err else "success",
-                            },
-                        }
-                        if conv_id:
-                            res_meta["session_id"] = conv_id
-                            res_meta["agy_conversation_id"] = conv_id
-                        _write_meta(res_meta)
+                                "is_error": is_err,
+                                "session_id": conv_id,
+                                "duration_ms": dur_ms,
+                                "num_turns": int(res_obj.get("num_turns") or 1),
+                                "usage": r_usage,
+                                "usage_cumulative": True,
+                                "result": r_text or r_err,
+                            })
+                            res_meta = {
+                                "status": "failed" if is_err else "done",
+                                "exit_code": 1 if is_err else 0,
+                                "updated_at": ts,
+                                "finished_at": ts,
+                                "duration_s": round(res_dur_s, 1),
+                                "turn_started_at": None,
+                                "billing_source": "plan",
+                                "billing_label": "Antigravity Plan",
+                                "actual_model": agy_model,
+                                "resolved_model": agy_model,
+                                "usage": {
+                                    "usage": r_usage,
+                                    "num_turns": int(res_obj.get("num_turns") or 1),
+                                    "duration_ms": dur_ms,
+                                    "is_error": is_err,
+                                    "subtype": "error" if is_err else "success",
+                                },
+                            }
+                            if conv_id:
+                                res_meta["session_id"] = conv_id
+                                res_meta["agy_conversation_id"] = conv_id
+                            _write_meta(res_meta)
+                            # agy -p --output-format stream-json emits "result" as its
+                            # sole terminal turn event; breaking here ensures lingering
+                            # agy.exe processes cannot hold stdout open indefinitely.
+                            break
+                except OSError as exc:
+                    _append_evt({"type": "harness_stderr", "timestamp": _iso(_utcnow()), "text": str(exc)})
             if think_bufs:
                 # Process exited without a result event: emit buffered thinking too.
                 _flush_pending_thinking(_iso(_utcnow()))
         finally:
             stderr_txt = ""
             try:
-                if active_proc.stderr:
-                    stderr_txt = (active_proc.stderr.read() or "").strip()
-            except OSError:
-                pass
-            rc = active_proc.wait()
+                rc = _agy_reaper.finalize_agy_proc(
+                    active_proc,
+                    got_result=got_result,
+                    post_result_grace_sec=_AGY_POST_RESULT_GRACE_S,
+                    terminate_grace_sec=_AGY_TERMINATE_GRACE_S,
+                )
+            finally:
+                _agy_reaper.unregister_agy_proc(run_id, active_proc)
+            stderr_txt = _agy_reaper.read_pipe_bounded(
+                getattr(active_proc, "stderr", None),
+                timeout_sec=1.0,
+            )
+            for pipe in (getattr(active_proc, "stdout", None), getattr(active_proc, "stderr", None)):
+                if pipe is not None and callable(getattr(pipe, "close", None)):
+                    try:
+                        pipe.close()
+                    except OSError:
+                        pass
         return rc, stderr_txt, got_init, got_result, conv_id
 
     def _pump():
@@ -16908,7 +16999,13 @@ def _spawn_agy_run_thread(
                     retry_prompt = prompt_text
                 try:
                     retry_proc = _popen(_build_cmd(retry_prompt, None))
-                    _write_meta({"pid": retry_proc.pid, "updated_at": _iso(_utcnow())})
+                    _agy_reaper.register_agy_proc(run_id, retry_proc)
+                    try:
+                        _write_meta({"pid": retry_proc.pid, "updated_at": _iso(_utcnow())})
+                    except Exception:
+                        _agy_reaper.unregister_agy_proc(run_id, retry_proc)
+                        _agy_reaper.terminate_agy_proc(retry_proc, grace_sec=_AGY_TERMINATE_GRACE_S)
+                        raise
                     rc, stderr_txt, got_init, got_result, conv_id = _run_once(retry_proc, None)
                 except OSError as exc:
                     stderr_txt = str(exc)
@@ -16956,7 +17053,14 @@ def _spawn_agy_run_thread(
     cid = "harness:%s" % run_id
     with _PARENT_WAKE_LOCK:
         _ACTIVE_PROVIDER_RUNS.add(cid)
-    threading.Thread(target=_pump, daemon=True).start()
+    try:
+        threading.Thread(target=_pump, daemon=True).start()
+    except Exception:
+        with _PARENT_WAKE_LOCK:
+            _ACTIVE_PROVIDER_RUNS.discard(cid)
+        _agy_reaper.unregister_agy_proc(run_id, proc)
+        _agy_reaper.terminate_agy_proc(proc, grace_sec=_AGY_TERMINATE_GRACE_S)
+        raise
     return proc
 
 
@@ -18622,6 +18726,7 @@ class _WarmSessionPool:
 
 _WARM_POOL = _WarmSessionPool()
 atexit.register(_WARM_POOL.shutdown_all)
+atexit.register(_agy_reaper.reap_tracked_agy_procs)
 
 
 def _draft_handoff_brief(source, key):
@@ -29849,6 +29954,7 @@ def main(argv=None):
         except Exception:
             pass
         _start_rotated_shift_sweep_thread()
+        _start_agy_boot_sweep_thread()
         _start_auto_update_thread()
         _start_recall_indexer_thread()
         _start_parent_wake_watcher_thread()
@@ -29905,6 +30011,10 @@ def main(argv=None):
             _READY_QUEUE_WATCHER.stop()
         _SIDEBAR_SSE_HUB.shutdown()
         _WARM_POOL.shutdown_all()
+        try:
+            _agy_reaper.reap_tracked_agy_procs()
+        except Exception:
+            pass
         if _BG_TASKS is not None:
             _BG_TASKS.shutdown_all()
         _stop_ngrok()
