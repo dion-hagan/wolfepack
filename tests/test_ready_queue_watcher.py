@@ -551,6 +551,16 @@ class TestReadyQueueWatcherGuardrails(unittest.TestCase):
         self.assertEqual(res2["status"]["last_nudged_signature"], [])
         self.assertIsNone(res2["status"]["last_wake_at"])
 
+        # A duplicate callback response is also a clean skip (not wake_delivery_failed).
+        world3 = _FakeWorld()
+        world3.wake_return = {"drained": 0, "queued": 1, "reason": "duplicate"}
+        w3 = world3.make_watcher()
+        res3 = w3.check_project("proj_demo", trigger="periodic")
+        self.assertFalse(res3["woke"])
+        self.assertEqual(res3["outcome"], "skipped")
+        self.assertEqual(res3["skip_reason"], "wake_already_queued")
+        self.assertEqual(res3["status"]["wake_count"], 0)
+
     def test_wake_thread_dedupe_key_is_deterministic_per_signature(self) -> None:
         captured: list[dict] = []
 
@@ -575,6 +585,58 @@ class TestReadyQueueWatcherGuardrails(unittest.TestCase):
         self.assertEqual(len(captured), 2)
         self.assertEqual(captured[0]["finished_at"], "ready_queue:wp-10,wp-11")
         self.assertEqual(captured[0]["finished_at"], captured[1]["finished_at"])
+
+    def test_duplicate_enqueue_reply_is_clean_skip_and_never_builds_up_queue(self) -> None:
+        # Exercise real _wake_thread_for_ready_queue + _enqueue_parent_callback when the
+        # Lead Alpha turns busy between the initial check and _drain_parent_callback_queue:
+        # check #1 queues 1 copy (parent_busy -> lead_alpha_busy), check #2 gets
+        # reason="duplicate" -> clean skip (wake_already_queued, NOT error), queue stays len 1.
+        lead_tid = "harness:lead-dedupe-test"
+        proj = _make_project(lead_thread_id=lead_tid)
+        proj["packs"][0]["lead_thread_id"] = lead_tid
+        world = _FakeWorld(
+            project=proj,
+            sessions=[
+                {"id": lead_tid, "source": "harness", "role": "alpha", "status": "done", "archived": False}
+            ],
+        )
+        world.thread_projects = {lead_tid: proj["id"]}
+        w = world.make_watcher(
+            wake_fn=_server._wake_thread_for_ready_queue,
+            is_busy_fn=lambda _sid: False,
+        )
+
+        # Sequence for _server._is_session_busy:
+        # - call 1 (_wake_thread_for_ready_queue pre-check): False (idle)
+        # - call 2 (_drain_parent_callback_queue): True (turned busy -> stays queued)
+        # - call 3 (sweep 2 _wake_thread_for_ready_queue pre-check): False
+        #   -> _enqueue_parent_callback hits duplicate immediately!
+        busy_seq = iter([False, True, False, True])
+        try:
+            with (
+                mock.patch.object(_server, "_get_session_rotated_to", return_value=""),
+                mock.patch.object(_server, "_is_session_busy", side_effect=lambda _sid: next(busy_seq, True)),
+            ):
+                r1 = w.check_project("proj_demo", trigger="periodic")
+                r2 = w.check_project("proj_demo", trigger="periodic")
+
+            self.assertFalse(r1["woke"])
+            self.assertEqual(r1["outcome"], "skipped")
+            self.assertEqual(r1["skip_reason"], "lead_alpha_busy")
+
+            self.assertFalse(r2["woke"])
+            self.assertEqual(r2["outcome"], "skipped")
+            self.assertEqual(r2["skip_reason"], "wake_already_queued")
+            self.assertEqual(r2["status"]["wake_count"], 0)
+            with _server._PARENT_WAKE_LOCK:
+                queued_items = list(_server._PARENT_WAKE_QUEUES.get(lead_tid) or ())
+            self.assertEqual(len(queued_items), 1)
+        finally:
+            with _server._PARENT_WAKE_LOCK:
+                _server._PARENT_WAKE_QUEUES.pop(lead_tid, None)
+                _server._PARENT_WAKE_QUEUED_KEYS = {
+                    k for k in _server._PARENT_WAKE_QUEUED_KEYS if k[0] != lead_tid
+                }
 
 
 # ---------------------------------------------------------------------------

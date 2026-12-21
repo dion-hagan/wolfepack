@@ -944,10 +944,21 @@ class ReadyQueueWatcher:
             return {"woke": False, "outcome": "error", "skip_reason": "wake_delivery_failed", "status": rec}
 
         if not _is_delivery_ok(delivery):
-            if isinstance(delivery, dict) and str(delivery.get("reason") or "").strip().lower() == "parent_busy":
+            delivery_reason = (
+                str(delivery.get("reason") or "").strip().lower()
+                if isinstance(delivery, dict)
+                else ""
+            )
+            if delivery_reason == "parent_busy":
                 return _skip(
                     "lead_alpha_busy",
                     "Lead Alpha became busy before wake delivery",
+                    ready_count=len(filtered),
+                )
+            if delivery_reason == "duplicate":
+                return _skip(
+                    "wake_already_queued",
+                    "Wake for this ready queue is already queued for Lead Alpha",
                     ready_count=len(filtered),
                 )
             rec = self._record_state(
