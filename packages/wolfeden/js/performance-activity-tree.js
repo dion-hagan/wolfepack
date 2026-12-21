@@ -331,9 +331,14 @@
     for (let i = 0; i < ordered.length; i += 1) {
       const s = ordered[i];
       const id = strTrim(s.id);
-      const aliases = Array.isArray(s.alias_ids) ? s.alias_ids : [];
-      for (let j = 0; j < aliases.length; j += 1) {
-        const key = strTrim(aliases[j]);
+      const rawAliases = [];
+      if (Array.isArray(s.alias_ids)) rawAliases.push.apply(rawAliases, s.alias_ids);
+      if (Array.isArray(s.prior_session_ids)) rawAliases.push.apply(rawAliases, s.prior_session_ids);
+      if (s.session_id) rawAliases.push(s.session_id);
+      if (s.run_id) rawAliases.push(s.run_id);
+      if (s.agy_conversation_id) rawAliases.push(s.agy_conversation_id);
+      for (let j = 0; j < rawAliases.length; j += 1) {
+        const key = strTrim(rawAliases[j]);
         if (!key || canonicalIds.has(key) || aliasToId.has(key)) continue;
         aliasToId.set(key, id);
       }
@@ -349,15 +354,39 @@
 
     // 2. Den Lead detection + project lookup helpers.
     const denLeadThreadId = dl ? strTrim(dl.thread_id) : "";
+    const resolvedDenLeadId = denLeadThreadId ? resolveSessionId(denLeadThreadId) : "";
     const denIds = new Set();
     for (let i = 0; i < ordered.length; i += 1) {
       const s = ordered[i];
       const id = strTrim(s.id);
       if (
         normalizeActivityRole(s.role, s) === "den_lead" ||
-        (denLeadThreadId !== "" && id === denLeadThreadId)
+        (denLeadThreadId !== "" && (id === denLeadThreadId || id === resolvedDenLeadId))
       ) {
         denIds.add(id);
+      }
+    }
+
+    // Any session whose resolved parent chain reaches a Den Lead seat stays
+    // in the Den Lead lineage group (even if it carries a project_id), matching
+    // WolfeDen's sidebar Den Lead subtree semantics.
+    const denSubtreeIds = new Set();
+    if (denIds.size > 0) {
+      for (let i = 0; i < ordered.length; i += 1) {
+        const startId = strTrim(ordered[i].id);
+        if (denIds.has(startId)) continue;
+        const seen = new Set([startId]);
+        let cur = ordered[i];
+        while (cur) {
+          const pid = resolveSessionId(strTrim(cur.parent_id) || strTrim(cur.parent_session_id));
+          if (!pid || seen.has(pid)) break;
+          if (denIds.has(pid) || denSubtreeIds.has(pid)) {
+            denSubtreeIds.add(startId);
+            break;
+          }
+          seen.add(pid);
+          cur = byId.get(pid) || null;
+        }
       }
     }
 
@@ -453,7 +482,7 @@
 
       let group;
       let nodeProjectId = "";
-      if (denIds.has(id)) {
+      if (denIds.has(id) || denSubtreeIds.has(id)) {
         group = denGroup();
       } else {
         const project = findProject(projectIdFor(s));
@@ -924,7 +953,7 @@
     }
     bits.push("</div>");
 
-    bits.push('<ul class="pat-branch">');
+    bits.push('<ul class="pat-branch" role="group">');
     const children = Array.isArray(g.children) ? g.children : [];
     for (let i = 0; i < children.length; i += 1) {
       const child = children[i];
@@ -954,10 +983,16 @@
     const previewText = truncateText(strTrim(n.blockerSummary) || strTrim(n.preview), 160);
 
     const rowTitle = "Jump to thread: " + title + (localTime ? " (" + localTime + ")" : "");
-    const isCollapsed = ctx.collapsed.has(id);
+    const children = Array.isArray(n.children) ? n.children : [];
+    const hasChildren = children.length > 0;
+    const isCollapsed = hasChildren && ctx.collapsed.has(id);
 
     const bits = [];
-    bits.push('<li class="pat-node' + (isCollapsed ? " is-collapsed" : "") + '" role="treeitem"' + (isCollapsed ? ' data-collapsed="1"' : "") + ">");
+    bits.push(
+      '<li class="pat-node' + (isCollapsed ? " is-collapsed" : "") + '" role="treeitem"' +
+        (hasChildren ? (' aria-expanded="' + (isCollapsed ? "false" : "true") + '"') : "") +
+        (isCollapsed ? ' data-collapsed="1"' : "") + ">"
+    );
 
     bits.push(
       '<button type="button" class="pat-agent-row status-' + status + (n.contextOnly ? " is-context-only" : "") + '"' +
@@ -980,10 +1015,9 @@
     bits.push("</span>");
     bits.push("</button>");
 
-    const children = Array.isArray(n.children) ? n.children : [];
     if (children.length) {
       bits.push('<div class="pat-children">');
-      bits.push('<ul class="pat-branch">');
+      bits.push('<ul class="pat-branch" role="group">');
       for (let i = 0; i < children.length; i += 1) {
         const child = children[i];
         if (child && child.kind === "agent") {

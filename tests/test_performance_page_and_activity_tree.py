@@ -125,6 +125,12 @@ class TestPerformancePageStaticAndDOMContract(unittest.TestCase):
             self.assertIn(usage_id, usage_html, f"Expected {usage_id} inside #usageView")
 
         self.assertIn('<script src="/js/performance-activity-tree.js"></script>', html)
+        # Must-Fix review regressions: race-safe window refresh, polling/visibility/model-mode hooks, vLLM GPU status
+        self.assertIn('const perfUsageLoader = uxCreateMonotonicLoader("perfUsage")', html)
+        self.assertIn('if (state.view === "performance") fetchPerformance({ skipSessions: true })', html)
+        self.assertIn('else if (state.view === "performance") fetchPerformance({ skipSessions: true })', html)
+        self.assertIn('const engineOffline = isPerf ? (w.vllm_online === false) : (w.basalt_online === false)', html)
+        self.assertIn('w.vllm_slot_cap', html)
 
 
 @unittest.skipUnless(NODE_AVAILABLE, "node not available on PATH")
@@ -185,9 +191,10 @@ for (const key of ["all", "running", "active", "idle", "blocked"]) {{
 }}
 
 // Multi-tier hierarchy: Den Lead + Project -> Lead Alpha -> Betas -> Pups/Reviewers + cycle safety + archived exclusion
+// Also verifies denLead.thread_id alias matching and Den Lead children carrying project_id stay in Den Lead lineage.
 const sessions = [
-  {{ id: "den-seat", is_den_lead: true, scope: "den", role: "den_lead", display_title: "Den Lead", status: "done", updated_at: RECENT }},
-  {{ id: "den-auditor", scope: "den", parent_id: "den-seat", role: "reviewer", display_title: "Security Audit", status: "running", updated_at: RECENT }},
+  {{ id: "den-seat", session_id: "den-seat-alias", is_den_lead: true, scope: "den", role: "den_lead", display_title: "Den Lead", status: "done", updated_at: RECENT }},
+  {{ id: "den-auditor", scope: "den", project_id: "p1", parent_id: "den-seat-alias", role: "reviewer", display_title: "Security Audit", status: "running", updated_at: RECENT }},
   {{ id: "alpha-1", project_id: "p1", role: "alpha", display_title: "Wolfe Alpha", status: "active", updated_at: RECENT }},
   {{ id: "beta-1", project_id: "p1", role: "beta", display_title: "Rowan Beta", status: "running", updated_at: RECENT }},
   {{ id: "pup-1", project_id: "p1", parent_id: "beta-1", role: "pup", display_title: "Build <XSS>", status: "blocked", blocker_summary: "<img onerror=alert(1)>", updated_at: RECENT }},
@@ -200,7 +207,7 @@ const projects = [
   {{ id: "p1", name: "WolfePack", slug: "wolfepack", color: "#e89c52" }},
   {{ id: "p2", name: "CycleTest", slug: "cycletest", color: "javascript:alert(1)" }},
 ];
-const tree = pat.buildActivityTree(sessions, projects, {{ thread_id: "den-seat", name: "Den Lead" }}, {{ nowMs: NOW }});
+const tree = pat.buildActivityTree(sessions, projects, {{ thread_id: "den-seat-alias", name: "Den Lead" }}, {{ nowMs: NOW }});
 assert.strictEqual(tree.counts.all, 8);
 assert.strictEqual(tree.counts.running, 2);
 assert.strictEqual(tree.counts.blocked, 1);
@@ -231,7 +238,8 @@ const rendered = pat.renderActivityTreeHtml(tree, {{ filter: "all" }});
 assert(!rendered.includes("<img onerror"), "Unescaped blocker summary!");
 assert(!rendered.includes("Build <XSS>"), "Unescaped title!");
 assert(!rendered.includes("javascript:alert"), "Unsafe inline project color!");
-assert(rendered.includes('role="group"'), "Filter bar should use role=group");
+assert(rendered.includes('<ul class="pat-branch" role="group">'), "Nested tree branch should use role=group");
+assert(rendered.includes('role="treeitem" aria-expanded="true"'), "Parent treeitem should expose aria-expanded");
 
 // Local timestamp formatting (non-empty for valid ISO, empty for invalid)
 const ts = pat.formatLocalTimestamp(RECENT);

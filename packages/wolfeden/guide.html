@@ -1630,7 +1630,7 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
 
       <div class="quick-links-grid">
         <a class="quick-link-card" href="#feature/pack-hierarchy"><strong>01 &middot; The Pack &amp; Councils</strong><span>Alphas, Betas, Pups, /init &amp; @handle</span></a>
-        <a class="quick-link-card" href="#feature/usage-fleet"><strong>05 &middot; Usage &amp; Fleet Planner</strong><span>KV thrash cap, spillover &amp; runway</span></a>
+        <a class="quick-link-card" href="#feature/usage-fleet"><strong>05 &middot; Performance &amp; Usage</strong><span>Activity tree, KV cap, spillover &amp; runway</span></a>
         <a class="quick-link-card" href="#feature/permissions"><strong>07 &middot; Permissions Fence</strong><span>Tier 1 / 2 / 3 trust boundaries</span></a>
         <a class="quick-link-card" href="#feature/packs-failover"><strong>06 &middot; Stacks &amp; Failover</strong><span>Smart Advisor, CCR &amp; fallback rules</span></a>
         <a class="quick-link-card" href="#glossary"><strong>AZ &middot; Glossary</strong><span>43 plain-English CEO &harr; Den terms</span></a>
@@ -2155,7 +2155,7 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
         <p><strong>One card, two <span class="term" tabindex="0" data-term="engine-mode-presets">Engine Mode Presets</span>.</strong> <em>Quality (Basalt)</em> (<code>local-basalt</code> on <code>:8085</code>) holds a <strong>256k</strong> context window with NVFP4 <code>qwen4-35b-a3b</code>, a recommended <strong>2B+1R</strong> profile inside the <strong>4-slot</strong> safe cap, and active-plan spillover. <em>Performance (vLLM)</em> (<code>local-vllm</code> on <code>:8100</code>, Docker container <code>packrun-vllm</code>) trades context for throughput: <strong>64k</strong> context, continuous batching (<code>--max-num-seqs 8</code>) and <strong>5&ndash;6 concurrent Pups</strong>, guarded by the <span class="term" tabindex="0" data-term="64k-context-guardrail">64k Context Guardrail</span> <strong>48k</strong> safety net. Because both presets want the whole 32 GB card, the Cockpit <span class="term" tabindex="0" data-term="graceful-engine-swap-swap-hold">Graceful Engine Swap</span> holds VRAM exclusively, <em>drains</em> live Pups (<code>Draining &rarr; &hellip;</code>), verifies free VRAM, starts the target engine and probes <code>:8100/v1/models</code> (<code>Swapping &rarr; &hellip;</code>) before the badge flips to <code>performance</code> &mdash; rolling back automatically if it never comes up.</p>
 
         <figure class="shot-fig">
-          <div class="shot-bar"><span class="shot-dot"></span><span class="shot-dot"></span><span class="shot-dot"></span><span>WolfeDen &middot; Usage &amp; Fleet Analytics</span></div>
+          <div class="shot-bar"><span class="shot-dot"></span><span class="shot-dot"></span><span class="shot-dot"></span><span>WolfeDen &middot; Performance, Usage &amp; Fleet Analytics</span></div>
           <img src="/assets/guide-usage.png" alt="WolfeDen Usage tab showing Cloud API savings, quota offload, and Prompt Cache hit rate" loading="lazy">
           <figcaption>Track <span class="term" tabindex="0" data-term="burn-rate">Burn Rate</span>, <span class="term" tabindex="0" data-term="runway">Runway</span>, <span class="term" tabindex="0" data-term="cache-hit">Cache Hit %</span>, and model-by-model <code>tok/s</code> across your active pack.</figcaption>
         </figure>

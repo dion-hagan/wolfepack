@@ -25064,6 +25064,7 @@ body.light .tr-kpi-pill {
   }
 
   const usageLoader = uxCreateMonotonicLoader("usage");
+  const perfUsageLoader = uxCreateMonotonicLoader("perfUsage");
   const packAnalyticsLoader = uxCreateMonotonicLoader("packAnalytics");
   const usageFleetLoader = uxCreateMonotonicLoader("usageFleet");
   const beadsLoader = uxCreateMonotonicLoader("beads");
@@ -36626,7 +36627,7 @@ body.light .tr-kpi-pill {
     const rawView = String(view || "threads").trim().toLowerCase();
     const resolvedView = shellApi
       ? shellApi.normalizeViewName(rawView, state.lastCommandView)
-      : (rawView === "command" ? (state.lastCommandView || "tasks") : (rawView === "cron" ? "schedules" : rawView));
+      : (rawView === "command" ? (state.lastCommandView || "tasks") : (rawView === "cron" ? "schedules" : (rawView === "perf" ? "performance" : rawView)));
     const activePage = shellApi
       ? shellApi.resolvePageForView(resolvedView)
       : (resolvedView === "inbox" ? "inbox" : (resolvedView === "settings" ? "settings" : (["tasks", "bead-show", "performance", "usage", "schedules", "memory", "projects"].indexOf(resolvedView) >= 0 ? "command" : "threads")));
@@ -40053,6 +40054,10 @@ body.light .tr-kpi-pill {
     renderSidebar();
     if (state.activeMeta) updateHeader(state.activeMeta);
     if (state.view === "usage") fetchUsage();
+    if (state.view === "performance") {
+      syncPerformanceActivityTree(true);
+      fetchPackAnalytics();
+    }
   }
 
   const VALID_PERM_MODES = ["acceptEdits", "auto", "plan", "manual", "dontAsk"];
@@ -47347,7 +47352,11 @@ body.light .tr-kpi-pill {
       {
         isArchivedFn: isThreadArchived,
         displayTitleFn: displayTitleFor,
-        modelLabelFn: displayModelLabel,
+        modelLabelFn: function (s) {
+          if (!s || (!s.actual_model && !s.resolved_model && !s.model)) return "";
+          const label = String(displayModelLabel(s) || "").trim();
+          return (!label || label.toLowerCase() === "unknown") ? "" : label;
+        },
         projectIdForFn: function (s) { return effectiveProjectIdFor(s, allById); },
       }
     );
@@ -47392,24 +47401,33 @@ body.light .tr-kpi-pill {
     return tree;
   }
 
-  async function fetchPerformance() {
+  async function fetchPerformance(opts) {
+    const options = opts && typeof opts === "object" ? opts : {};
     const win = state.usageWindow || "7d";
     syncPackWindowPills(win);
     syncPerformanceActivityTree(true);
-    if (typeof fetchSessions === "function") fetchSessions({ silent: true });
+    if (!options.skipSessions && typeof fetchSessions === "function") {
+      fetchSessions({ silent: true });
+    }
     fetchPackAnalytics();
     if (window._fetchUsageFleetPanel) window._fetchUsageFleetPanel();
     if (window.WolfeDenScalingCharts) window.WolfeDenScalingCharts.refresh(win);
     if (window._loadEngineModeStatus) window._loadEngineModeStatus({ probe: true });
-    if (!state.usageHasLoaded) {
-      try {
-        const res = await uxApiFetchJson("/api/usage?window=" + encodeURIComponent(win), { cache: "no-store" });
-        if (res && res.ok && res.data && res.data.summary) {
-          const s = res.data.summary;
-          if (el.kpiActive) el.kpiActive.textContent = String(s.active_threads || 0);
-          if (el.kpiActiveSub) el.kpiActiveSub.textContent = (s.total_threads || 0) + " threads in " + win + " window";
-        }
-      } catch (_) {}
+    const ticket = perfUsageLoader.next();
+    try {
+      const res = await uxApiFetchJson("/api/usage?window=" + encodeURIComponent(win), {
+        cache: "no-store",
+        signal: ticket.signal,
+      });
+      if (!ticket.isCurrent()) return;
+      if (res && res.ok && res.data && res.data.summary) {
+        const s = res.data.summary;
+        if (el.kpiActive) el.kpiActive.textContent = String(s.active_threads || 0);
+        if (el.kpiActiveSub) el.kpiActiveSub.textContent = (s.total_threads || 0) + " threads in " + win + " window";
+      }
+    } catch (_) {
+    } finally {
+      if (typeof ticket.finish === "function") ticket.finish();
     }
   }
 
@@ -56402,6 +56420,7 @@ body.light .tr-kpi-pill {
       state._pollDirtyWhileHidden = false;
       fetchSessions();
       if (state.view === "usage") fetchUsage();
+      else if (state.view === "performance") fetchPerformance({ skipSessions: true });
       else if (state.view === "tasks") {
         fetchTasks();
         if (window._fetchCockpitHealth) window._fetchCockpitHealth();
@@ -66355,10 +66374,14 @@ body.light .tr-kpi-pill {
           const w = snap.workers;
           const isPerf = String(w.engine_mode || "").toLowerCase() === "performance";
           const liveLocal = Math.max(0, Math.round(fleetSafeNum(isPerf ? (w.active_vllm_pups != null ? w.active_vllm_pups : w.active_basalt_pups) : w.active_basalt_pups, 0)));
-          const localCap = Math.max(0, Math.round(fleetSafeNum(w.basalt_slot_cap, FLEET_SAFE_BASALT_CAP)));
+          const localCap = Math.max(0, Math.round(fleetSafeNum(
+            isPerf ? (w.vllm_slot_cap != null ? w.vllm_slot_cap : (w.local_slot_cap != null ? w.local_slot_cap : w.basalt_slot_cap)) : w.basalt_slot_cap,
+            FLEET_SAFE_BASALT_CAP
+          )));
+          const engineOffline = isPerf ? (w.vllm_online === false) : (w.basalt_online === false);
           el.perfKpiGpuSlots.textContent = liveLocal + "/" + localCap;
           el.perfKpiGpuSlotsSub.textContent = (isPerf ? "Performance (vLLM)" : "Quality (Basalt)")
-            + (w.kv_thrash_risk ? " · KV thrash risk" : (w.basalt_online === false ? " · offline" : " · online"));
+            + (w.kv_thrash_risk ? " · KV thrash risk" : (engineOffline ? " · offline" : " · online"));
         } else {
           el.perfKpiGpuSlots.textContent = "\u2014";
           el.perfKpiGpuSlotsSub.textContent = "Fleet telemetry unavailable";
@@ -67366,6 +67389,7 @@ body.light .tr-kpi-pill {
         fetchGlobalApprovals();
         fetchCouncils();
         if (state.view === "usage") fetchUsage();
+        if (state.view === "performance") fetchPerformance({ skipSessions: true });
         if (state.view === "tasks") fetchTasks();
         if (state.view === "tasks" && window._fetchCockpitHealth) window._fetchCockpitHealth();
         fetchPulseStatus();
