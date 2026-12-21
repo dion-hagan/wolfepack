@@ -16,8 +16,9 @@ Fleet What-If, and Cron surfaces:
    - Settings (`#settingsView`): coverage, hover open/close, keyboard focus +
      Escape dismiss, click pin + outside click dismiss without toggling
      `#dlSolvePermsCheck`, WCAG AA contrast (>= 4.5:1) for popover & button
-   - Usage / Performance (`#usageView`): coverage, clicking `?` inside
-     sortable `<th>` without triggering table sort, viewport clamping
+   - Usage (`#usageView`) & Performance (`#performanceView`): coverage across
+     both split views, clicking `?` inside sortable `<th>` without triggering
+     table sort, viewport clamping
    - Fleet What-If (`#fleetWhatIfDrawer`): coverage, popover z-index >= 1400
      above drawer, Escape closes ONLY popover while drawer remains open
    - Cron (`#schedulesView`): coverage, open new schedule form, click
@@ -101,7 +102,12 @@ REQUIRED_SETTINGS_KEYS = (
 REQUIRED_USAGE_KEYS = (
     "usage.prompt_cache_hit",
     "usage.tier_matched_claude_api",
+    "usage.token_offload_split",
+)
+
+REQUIRED_PERFORMANCE_KEYS = (
     "usage.gpu_basalt_concurrency",
+    "usage.kv_thrash",
     "usage.tok_s",
     "usage.pass_rate",
     "usage.block_rate",
@@ -291,7 +297,7 @@ for (const k of keys) {
   assert.ok(String(entry.body || "").trim().length > 0, `empty body for ${k}`);
   surfaces.add(entry.surface);
 }
-for (const s of ["Settings", "Usage", "Fleet", "Cron"]) {
+for (const s of ["Settings", "Usage", "Performance", "Fleet", "Cron"]) {
   assert.ok(surfaces.has(s), `missing surface ${s} in HELP_TOOLTIP_CATALOG`);
 }
 
@@ -675,7 +681,7 @@ class TestPopoverTooltipsPlaywright(_HermeticE2EServerMixin, unittest.TestCase):
                 )
 
                 # -----------------------------------------------------------
-                # 2. Usage / Performance (#usageView)
+                # 2a. Usage (#usageView)
                 # -----------------------------------------------------------
                 page.click('.nav-tab[data-view="command"]')
                 page.wait_for_selector('.command-nav-item[data-view="usage"]', state="visible", timeout=10000)
@@ -687,6 +693,31 @@ class TestPopoverTooltipsPlaywright(_HermeticE2EServerMixin, unittest.TestCase):
                         page.locator(f'#usageView .help-tip-btn[data-help-tip="{key}"]').count(),
                         1,
                         f"[{theme}] missing Usage tooltip button {key}",
+                    )
+
+                cache_btn = page.locator('#usageView .help-tip-btn[data-help-tip="usage.prompt_cache_hit"]')
+                cache_btn.scroll_into_view_if_needed()
+                cache_btn.click()
+                page.wait_for_selector("#wolfedenHelpPopover.is-open", state="visible", timeout=5000)
+                self._assert_popover_in_viewport(page, f"[{theme}] usage.prompt_cache_hit")
+                page.keyboard.press("Escape")
+                page.wait_for_function(
+                    '() => !document.getElementById("wolfedenHelpPopover").classList.contains("is-open")',
+                    timeout=5000,
+                )
+
+                # -----------------------------------------------------------
+                # 2b. Performance (#performanceView)
+                # -----------------------------------------------------------
+                page.wait_for_selector('.command-nav-item[data-view="performance"]', state="visible", timeout=10000)
+                page.click('.command-nav-item[data-view="performance"]')
+                page.wait_for_selector("#performanceView", state="visible", timeout=10000)
+
+                for key in REQUIRED_PERFORMANCE_KEYS:
+                    self.assertGreaterEqual(
+                        page.locator(f'#performanceView .help-tip-btn[data-help-tip="{key}"]').count(),
+                        1,
+                        f"[{theme}] missing Performance tooltip button {key}",
                     )
 
                 # Clicking `?` inside sortable <th> opens popover & does NOT trigger table sort click
@@ -703,7 +734,7 @@ class TestPopoverTooltipsPlaywright(_HermeticE2EServerMixin, unittest.TestCase):
                       }
                     }"""
                 )
-                tok_btn = page.locator('#usageView .help-tip-btn[data-help-tip="usage.tok_s"]')
+                tok_btn = page.locator('#performanceView .help-tip-btn[data-help-tip="usage.tok_s"]')
                 tok_btn.scroll_into_view_if_needed()
                 tok_btn.click()
                 page.wait_for_selector("#wolfedenHelpPopover.is-open", state="visible", timeout=5000)
@@ -719,7 +750,7 @@ class TestPopoverTooltipsPlaywright(_HermeticE2EServerMixin, unittest.TestCase):
                 # -----------------------------------------------------------
                 # 3. Fleet What-If (#fleetWhatIfDrawer)
                 # -----------------------------------------------------------
-                whatif_btn = page.locator("#usageFleetWhatIfBtn")
+                whatif_btn = page.locator("#performanceView #usageFleetWhatIfBtn")
                 whatif_btn.scroll_into_view_if_needed()
                 whatif_btn.click()
                 page.wait_for_selector("#fleetWhatIfDrawer.open", state="visible", timeout=10000)

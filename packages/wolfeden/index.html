@@ -67714,31 +67714,31 @@ body.light {
     },
     "usage.gpu_basalt_concurrency": {
       title: "GPU / Basalt Concurrency",
-      surface: "Usage",
+      surface: "Performance",
       body: "Tracks active Pups occupying RTX 5090 Slot 2 local-basalt slots. The safe cap keeps KV cache resident in VRAM; Pup #5+ spills to OpenRouter or Helium.",
       meta: "Use Simulate / What-If to preview spillover before scaling up."
     },
     "usage.kv_thrash": {
       title: "KV Thrash Risk",
-      surface: "Usage",
+      surface: "Performance",
       body: "Occurs when too many concurrent local-basalt Pups compete for GPU VRAM, forcing KV cache eviction and recomputation. Throughput drops sharply and latency spikes.",
       meta: "Keep active Basalt Pups at or below safe cap (4) to avoid thrashing."
     },
     "usage.tok_s": {
       title: "Output Speed (tok/s)",
-      surface: "Usage",
+      surface: "Performance",
       body: "Average generated output tokens per second for each pack or Role × Model slice inside the selected window.",
       meta: "Click column header to sort; compare local GPU vs cloud latency."
     },
     "usage.pass_rate": {
       title: "Pass Rate",
-      surface: "Usage",
+      surface: "Performance",
       body: "Percentage of completed tasks or runs for this slice that finished cleanly without failing checks or requiring rework.",
       meta: "Balance Pass Rate against Cost and Avg Bead Speed."
     },
     "usage.block_rate": {
       title: "Block Rate",
-      surface: "Usage",
+      surface: "Performance",
       body: "Percentage of tasks in this slice that became blocked waiting on missing context, dependencies, failed verification, or human escalation.",
       meta: "High block rates often signal unclear specs or underpowered model tier."
     },
