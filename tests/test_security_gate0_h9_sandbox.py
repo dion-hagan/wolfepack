@@ -257,6 +257,10 @@ class TestH9CallerResolutionAndTokenVerification(unittest.TestCase):
         self.assertEqual(non_ascii_hdr["kind"], "invalid_token")
         self.assertFalse(non_ascii_hdr["authenticated"])
 
+        non_ascii_bearer = _server._resolve_caller_from_headers({"Authorization": "Bearer tok\u2603nonascii"})
+        self.assertEqual(non_ascii_bearer["kind"], "invalid_token")
+        self.assertFalse(non_ascii_bearer["authenticated"])
+
     def test_agent_headers_never_upgrade_to_human_even_with_valid_human_token(self):
         tok = _server.get_human_session_token()
         cookie_pair = _server.build_human_session_cookie_header().split(";", 1)[0]
@@ -429,11 +433,34 @@ class TestH9ProtectedEndpointsHttp(_HermeticGate02ServerMixin, unittest.TestCase
             ("POST", "/api/skills/proposals/p1/reject", {}),
             ("POST", "/api/config", {"lan_hub_enabled": True}),
             ("PATCH", "/api/config", {"lan_hub_enabled": True}),
+            ("DELETE", "/api/alphas/wolfe", None),
+            ("POST", "/api/alphas/wolfe/delete", {}),
+            ("POST", "/api/ccr/sync", {"models": []}),
+            ("POST", "/api/ccr/providers", {"name": "rogue"}),
+            ("POST", "/api/profiles", {"id": "p", "name": "p"}),
+            ("POST", "/api/profiles/active", {"profile_id": "p"}),
+            ("POST", "/api/profiles/reorder", {"order": []}),
+            ("POST", "/api/profiles/failover-policy", {"enabled": False}),
+            ("POST", "/api/profiles/p/toggle", {"enabled": False}),
+            ("POST", "/api/profiles/p/delete", {}),
+            ("DELETE", "/api/profiles/p", None),
+            ("POST", "/api/failover/trigger", {"reason": "spoof"}),
+            ("POST", "/api/failover/return", {}),
         ):
             with self.subTest(method=method, path=path):
                 st, body, _, _ = self._raw_http(method, path, body=payload, headers=pup_hdr)
                 self.assertEqual(st, 403, f"pup {method} {path} returned {st}: {body}")
                 self.assertEqual(body.get("code"), "human_approval_required")
+
+        for method, path, payload in (
+            ("POST", "/api/alphas", {"name": "RoguePup"}),
+            ("DELETE", "/api/tasks/task-1", None),
+            ("POST", "/api/tasks/task-1/delete", {}),
+        ):
+            with self.subTest(pup_forbidden=method + " " + path):
+                st, body, _, _ = self._raw_http(method, path, body=payload, headers=pup_hdr)
+                self.assertEqual(st, 403, f"pup {method} {path} returned {st}: {body}")
+                self.assertEqual(body.get("code"), "pup_forbidden")
 
     def test_spoofed_thread_id_without_bearer_rejected_with_401(self):
         pid = self.proj["id"]

@@ -1780,8 +1780,9 @@ def _lookup_thread_token(token):
     with _THREAD_TOKENS_LOCK:
         _load_runtime_tokens_unlocked(_runtime_tokens_path())
         matched = None
+        clean_b = clean.encode("utf-8")
         for known in _THREAD_TOKENS:
-            if secrets.compare_digest(known, clean):
+            if secrets.compare_digest(str(known).encode("utf-8"), clean_b):
                 matched = known
                 break
         if matched is None:
@@ -22272,6 +22273,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._handle_permissions_remove(payload)
                 return
             if len(parts) == 3 and parts[:2] == ["api", "tasks"]:
+                caller = self._require_authenticated_caller()
+                if caller is None:
+                    return
+                if caller.get("kind") == "agent" and caller.get("tier") in ("pup", "worker", "reviewer"):
+                    self._json(403, {"error": "Pups may not delete tasks", "code": "pup_forbidden"})
+                    return
                 try:
                     _delete_task(parts[2])
                 except LookupError:
@@ -22280,6 +22287,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(200, {"ok": True, "id": parts[2]})
                 return
             if len(parts) == 3 and parts[:2] == ["api", "profiles"]:
+                caller = self._require_human_caller(
+                    agent_code="human_approval_required",
+                    agent_msg="Deleting provider profiles is restricted to Human/CEO",
+                )
+                if caller is None:
+                    return
                 try:
                     state = _providers.delete_profile(parts[2])
                 except ValueError as exc:
@@ -22291,6 +22304,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(200, {"ok": True, **state})
                 return
             if len(parts) == 3 and parts[:2] == ["api", "alphas"]:
+                caller = self._require_human_caller(
+                    agent_code="human_approval_required",
+                    agent_msg="Deleting Alphas from the roster is restricted to Human/CEO",
+                )
+                if caller is None:
+                    return
                 try:
                     removed = _council.delete_alpha(parts[2])
                 except ValueError as exc:
@@ -22855,6 +22874,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(200, _sync_tasks_from_prs())
             return
         if len(parts) == 4 and parts[:2] == ["api", "tasks"] and parts[3] == "delete":
+            caller = self._require_authenticated_caller(drain_body=True)
+            if caller is None:
+                return
+            if caller.get("kind") == "agent" and caller.get("tier") in ("pup", "worker", "reviewer"):
+                self._json(403, {"error": "Pups may not delete tasks", "code": "pup_forbidden"})
+                return
             try:
                 _delete_task(parts[2])
             except LookupError:
@@ -23228,6 +23253,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(200, rec)
             return
         if path == "/api/ccr/sync":
+            caller = self._require_human_caller(
+                agent_code="human_approval_required",
+                agent_msg="Syncing CCR config is restricted to Human/CEO",
+            )
+            if caller is None:
+                return
             try:
                 models_arg = payload.get("models")
                 if models_arg is None:
@@ -23247,6 +23278,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(200, res)
             return
         if path == "/api/ccr/providers":
+            caller = self._require_human_caller(
+                agent_code="human_approval_required",
+                agent_msg="Modifying CCR providers is restricted to Human/CEO",
+            )
+            if caller is None:
+                return
             try:
                 res = _ccr_mgr.upsert_ccr_provider(payload)
             except FileNotFoundError as exc:
@@ -23258,6 +23295,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(200, res)
             return
         if path == "/api/profiles":
+            caller = self._require_human_caller(
+                agent_code="human_approval_required",
+                agent_msg="Modifying provider profiles is restricted to Human/CEO",
+            )
+            if caller is None:
+                return
             try:
                 state = _providers.save_profile(payload)
             except ValueError as exc:
@@ -23268,6 +23311,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(200, {"ok": True, **state})
             return
         if path == "/api/profiles/active":
+            caller = self._require_human_caller(
+                agent_code="human_approval_required",
+                agent_msg="Switching the active provider profile is restricted to Human/CEO",
+            )
+            if caller is None:
+                return
             try:
                 state = _providers.set_active_profile(
                     profile_id=payload.get("profile_id"),
@@ -23280,6 +23329,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(200, {"ok": True, **state})
             return
         if path == "/api/profiles/reorder":
+            caller = self._require_human_caller(
+                agent_code="human_approval_required",
+                agent_msg="Reordering provider profiles is restricted to Human/CEO",
+            )
+            if caller is None:
+                return
             try:
                 state = _providers.reorder_profiles(payload.get("order"))
             except ValueError as exc:
@@ -23289,6 +23344,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(200, {"ok": True, **state})
             return
         if path == "/api/profiles/failover-policy":
+            caller = self._require_human_caller(
+                agent_code="human_approval_required",
+                agent_msg="Updating provider failover policy is restricted to Human/CEO",
+            )
+            if caller is None:
+                return
             try:
                 state = _providers.update_failover_policy(payload)
             except ValueError as exc:
@@ -23298,6 +23359,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(200, {"ok": True, **state})
             return
         if len(parts) == 4 and parts[:2] == ["api", "profiles"] and parts[3] == "toggle":
+            caller = self._require_human_caller(
+                agent_code="human_approval_required",
+                agent_msg="Toggling provider profiles is restricted to Human/CEO",
+            )
+            if caller is None:
+                return
             try:
                 state = _providers.set_profile_enabled(parts[2], bool(payload.get("enabled", True)))
             except ValueError as exc:
@@ -23307,6 +23374,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(200, {"ok": True, **state})
             return
         if path == "/api/failover/trigger":
+            caller = self._require_human_caller(
+                agent_code="human_approval_required",
+                agent_msg="Triggering pack failover is restricted to Human/CEO",
+            )
+            if caller is None:
+                return
             try:
                 res = _trigger_pack_failover(
                     reason=str(payload.get("reason") or "Manual priority failover"),
@@ -23319,6 +23392,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(200, res)
             return
         if path == "/api/failover/return":
+            caller = self._require_human_caller(
+                agent_code="human_approval_required",
+                agent_msg="Returning from pack failover is restricted to Human/CEO",
+            )
+            if caller is None:
+                return
             try:
                 res = _return_from_failover(handoff_back=bool(payload.get("handoff_back", False)))
             except Exception as exc:
@@ -23327,6 +23406,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(200, res)
             return
         if len(parts) == 4 and parts[:2] == ["api", "profiles"] and parts[3] == "delete":
+            caller = self._require_human_caller(
+                agent_code="human_approval_required",
+                agent_msg="Deleting provider profiles is restricted to Human/CEO",
+            )
+            if caller is None:
+                return
             try:
                 state = _providers.delete_profile(parts[2])
             except ValueError as exc:
@@ -23338,6 +23423,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(200, {"ok": True, **state})
             return
         if path == "/api/alphas":
+            caller = self._require_authenticated_caller()
+            if caller is None:
+                return
+            if caller.get("kind") == "agent" and caller.get("tier") in ("pup", "worker", "reviewer"):
+                self._json(403, {"error": "Pups may not register or modify Alphas", "code": "pup_forbidden"})
+                return
             try:
                 alpha = _council.upsert_alpha(payload)
             except ValueError as exc:
@@ -23353,6 +23444,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(200, {"ok": True, "alpha": alpha, "alphas": _council.list_alphas(), "thread_title": thread_title})
             return
         if len(parts) == 4 and parts[:2] == ["api", "alphas"] and parts[3] == "delete":
+            caller = self._require_human_caller(
+                agent_code="human_approval_required",
+                agent_msg="Deleting Alphas from the roster is restricted to Human/CEO",
+            )
+            if caller is None:
+                return
             try:
                 removed = _council.delete_alpha(parts[2])
             except ValueError as exc:
