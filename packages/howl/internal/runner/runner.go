@@ -1996,6 +1996,12 @@ var PupScrubEnvExact = map[string]struct{}{
 	"GIT_CREDENTIALS":                {},
 	"NETRC":                          {},
 	"GOOGLE_APPLICATION_CREDENTIALS": {},
+	// Tool-config and git-config override pointers.
+	"KUBECONFIG":            {},
+	"DOCKER_CONFIG":         {},
+	"GIT_CONFIG_COUNT":      {},
+	"GIT_CONFIG_PARAMETERS": {},
+	"NPM_CONFIG_TOKEN":      {},
 }
 
 // PupScrubEnvPrefixes are the vendor key families ScrubPupEnv strips by
@@ -2013,6 +2019,8 @@ var PupScrubEnvPrefixes = []string{
 	"TRELLO_",
 	"TWILIO_",
 	"SENDGRID_",
+	"GIT_CONFIG_KEY_",
+	"GIT_CONFIG_VALUE_",
 }
 
 // pupSandboxHomeKeys are the environment variables that point a child

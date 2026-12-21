@@ -16294,7 +16294,11 @@ def _thread_env(
             env.pop("WOLFEDEN_PROJECT_ID", None)
     env["WOLFEDEN_URL"] = _current_wolfeden_url()
     env = _providers.strip_human_only_env(env)
-    if _providers.is_pup_sandbox_role(resolved_tier):
+    should_sandbox = (
+        _providers.is_pup_sandbox_role(resolved_tier)
+        and not (tid.startswith("claude:") and not resolved_tier)
+    )
+    if should_sandbox:
         env = _providers.scrub_pup_env(
             env,
             sandbox_home=sandbox_home,
@@ -16356,7 +16360,7 @@ def verify_human_session_headers(headers) -> tuple:
     """
     hdr_tok = _header_get_ci(headers, HUMAN_SESSION_HEADER).strip()
     if hdr_tok:
-        if hmac.compare_digest(hdr_tok, _HUMAN_SESSION_TOKEN):
+        if hmac.compare_digest(hdr_tok.encode("utf-8"), _HUMAN_SESSION_TOKEN.encode("utf-8")):
             return (True, False)
         return (False, True)
     cookie_raw = _header_get_ci(headers, "Cookie").strip()
@@ -16374,7 +16378,7 @@ def verify_human_session_headers(headers) -> tuple:
                 if k.strip() == HUMAN_SESSION_COOKIE_NAME:
                     cval = v.strip()
                     break
-        if cval and hmac.compare_digest(cval, _human_session_cookie_value()):
+        if cval and hmac.compare_digest(cval.encode("utf-8"), _human_session_cookie_value().encode("utf-8")):
             return (True, False)
     return (False, False)
 
@@ -17140,137 +17144,139 @@ class _WarmWorker:
         allow_anthropic_auth = self.source == "claude" or self.model.startswith("claude-")
         env = _thread_env(self.session_key, allow_anthropic_auth=allow_anthropic_auth)
         env.pop("CLAUDECODE", None)
-        if _providers.is_pup_sandbox_role(env.get("WOLFEDEN_TIER")):
-            self._pup_sandbox_home = _providers.create_pup_sandbox_home(self.run_id)
-            env = _providers.scrub_pup_env(
-                env,
-                sandbox_home=self._pup_sandbox_home,
-                allow_anthropic_auth=allow_anthropic_auth,
-            )
-        stream_flags = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
-
-        if not _providers.is_valid_uuid(self.session_id):
-            self.session_id = str(uuid.uuid4())
-            self.new_session = True
-
-        add_dir_flags = []
-        for extra_dir in self.add_dirs:
-            try:
-                safe_dir = _permissions.validate_directory(extra_dir, must_exist=True)
-            except ValueError:
-                continue
-            add_dir_flags += ["--add-dir", safe_dir]
-
-        raw_mode = self.permission_mode if self.permission_mode in ALLOWED_PERMISSION_MODES else "acceptEdits"
-        cli_mode = _permissions.normalize_claude_cli_permission_mode(raw_mode)
-        eff_mode = str(self.permission_mode or "").strip()
-        prompt_tool_flags = (
-            ["--permission-prompt-tool=stdio"]
-            if eff_mode != "bypassPermissions" and cli_mode != "bypassPermissions"
-            else []
+        should_sandbox = (
+            _providers.is_pup_sandbox_role(env.get("WOLFEDEN_TIER"))
+            and not (self.source == "claude" and not str(env.get("WOLFEDEN_TIER") or "").strip())
         )
-
-        ccr_env_map = None
-        resolved = None
-        wrapper = None
-        if self.source != "claude" and not self.model.startswith("claude-"):
-            wrapper = _find_ccr_wrapper()
-            if wrapper is None:
-                self._cleanup_settings_override()
-                raise OSError("CCR wrapper not found")
-            if self.model.startswith(("OpenRouter/", "vLLM/", "basalt/", "Basalt/")):
-                resolved = self.model
-            elif self.model.lower() == "qwen4-35b-a3b-nvfp4":
-                resolved = f"basalt/{self.model}"
-            else:
-                resolved = _HARNESS_MODEL_MAP.get(self.model, _HARNESS_MODEL_MAP["deepseek"])
-            ccr_env_map = {
-                "ANTHROPIC_MODEL": resolved,
-                "CCR_CLAUDE_CODE_MODEL": resolved,
-                "CODEXL_CLAUDE_CODE_MODEL": resolved,
-            }
-            env.update(ccr_env_map)
-
-        gate0_policy_path = None
-        override_path = None
         try:
-            if not str(env.get("WOLFEDEN_PROJECT_ID") or "").strip() and self.cwd:
-                gate0_policy_path = _permissions.write_gate0_fallback_policy(self.cwd)
-            override_path = _permissions.write_isolated_gate0_settings(
-                base_env=ccr_env_map,
-                cwd=self.cwd,
-                policy_path=gate0_policy_path,
-            )
-            self._gate0_policy_path = gate0_policy_path
-            self._settings_override_path = override_path
-        except Exception:
-            for _tmp_path in (override_path, gate0_policy_path):
-                if _tmp_path:
-                    try:
-                        os.unlink(_tmp_path)
-                    except OSError:
-                        pass
-            self._cleanup_settings_override()
-            raise
-        gate0_flags = ["--settings", override_path, "--setting-sources", "project"]
+            if should_sandbox:
+                self._pup_sandbox_home = _providers.create_pup_sandbox_home(self.run_id)
+                env = _providers.scrub_pup_env(
+                    env,
+                    sandbox_home=self._pup_sandbox_home,
+                    allow_anthropic_auth=allow_anthropic_auth,
+                )
+            stream_flags = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
 
-        if self.source == "claude":
-            cmd = (
-                [claude_exe] + stream_flags + ["--permission-mode", cli_mode]
-                + prompt_tool_flags + gate0_flags + add_dir_flags
-            )
-            if self.new_session:
-                cmd += ["--session-id", self.session_id]
-            else:
-                cmd += ["--resume", self.session_id]
-            if self.model:
-                cmd += ["--model", self.model]
-            if self.effort:
-                cmd += ["--effort", self.effort]
-        else:
-            cli_args = list(stream_flags) + ["--permission-mode", cli_mode] + prompt_tool_flags + add_dir_flags
-            if self.session_id and not self.new_session:
-                cli_args += ["--resume", self.session_id]
-            elif self.session_id and self.new_session:
-                cli_args += ["--session-id", self.session_id]
-            if self.effort:
-                cli_args += ["--effort", self.effort]
-            if cli_mode != "plan":
-                cli_args += ["--allowedTools", ",".join(_HARNESS_ALLOWED_TOOLS)]
+            if not _providers.is_valid_uuid(self.session_id):
+                self.session_id = str(uuid.uuid4())
+                self.new_session = True
 
-            if self.model.startswith("claude-"):
-                claude_alias_map = {"claude-fable": "fable", "claude-opus": "opus", "claude-sonnet": "sonnet"}
-                cli_model = claude_alias_map.get(self.model, "opus")
-                cmd = [claude_exe, "--model", cli_model] + gate0_flags + cli_args
-            else:
-                # Keep CCR's stdio stream clean for stream-json + --permission-prompt-tool=stdio
-                # control_request/control_response frames (never hijack stdin or inject remote text).
-                env["CCR_REMOTE_SYNC_ENABLED"] = "0"
-                env["CCR_REMOTE_SYNC_INJECT_STDIN"] = "0"
-                env["CODEXL_REMOTE_SYNC_ENABLED"] = "0"
-                env["CODEXL_REMOTE_SYNC_INJECT_STDIN"] = "0"
-                env["CCR_BOT_GATEWAY_ENABLED"] = "false"
-                env["CODEXL_BOT_GATEWAY_ENABLED"] = "false"
-                if os.name == "nt":
-                    cmd = ["cmd.exe", "/d", "/c", str(wrapper), "--model", resolved] + gate0_flags + cli_args
+            add_dir_flags = []
+            for extra_dir in self.add_dirs:
+                try:
+                    safe_dir = _permissions.validate_directory(extra_dir, must_exist=True)
+                except ValueError:
+                    continue
+                add_dir_flags += ["--add-dir", safe_dir]
+
+            raw_mode = self.permission_mode if self.permission_mode in ALLOWED_PERMISSION_MODES else "acceptEdits"
+            cli_mode = _permissions.normalize_claude_cli_permission_mode(raw_mode)
+            eff_mode = str(self.permission_mode or "").strip()
+            prompt_tool_flags = (
+                ["--permission-prompt-tool=stdio"]
+                if eff_mode != "bypassPermissions" and cli_mode != "bypassPermissions"
+                else []
+            )
+
+            ccr_env_map = None
+            resolved = None
+            wrapper = None
+            if self.source != "claude" and not self.model.startswith("claude-"):
+                wrapper = _find_ccr_wrapper()
+                if wrapper is None:
+                    raise OSError("CCR wrapper not found")
+                if self.model.startswith(("OpenRouter/", "vLLM/", "basalt/", "Basalt/")):
+                    resolved = self.model
+                elif self.model.lower() == "qwen4-35b-a3b-nvfp4":
+                    resolved = f"basalt/{self.model}"
                 else:
-                    cmd = [str(wrapper), "--model", resolved] + gate0_flags + cli_args
+                    resolved = _HARNESS_MODEL_MAP.get(self.model, _HARNESS_MODEL_MAP["deepseek"])
+                ccr_env_map = {
+                    "ANTHROPIC_MODEL": resolved,
+                    "CCR_CLAUDE_CODE_MODEL": resolved,
+                    "CODEXL_CLAUDE_CODE_MODEL": resolved,
+                }
+                env.update(ccr_env_map)
 
-        kwargs = {
-            "stdin": subprocess.PIPE,
-            "stdout": subprocess.PIPE,
-            "stderr": subprocess.STDOUT,
-            "cwd": self.cwd,
-            "env": env,
-            "bufsize": 1,
-            "encoding": "utf-8",
-            "errors": "replace",
-        }
-        if os.name == "nt":
-            kwargs["creationflags"] = CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
-        else:
-            kwargs["start_new_session"] = True
-        try:
+            gate0_policy_path = None
+            override_path = None
+            try:
+                if not str(env.get("WOLFEDEN_PROJECT_ID") or "").strip() and self.cwd:
+                    gate0_policy_path = _permissions.write_gate0_fallback_policy(self.cwd)
+                override_path = _permissions.write_isolated_gate0_settings(
+                    base_env=ccr_env_map,
+                    cwd=self.cwd,
+                    policy_path=gate0_policy_path,
+                )
+                self._gate0_policy_path = gate0_policy_path
+                self._settings_override_path = override_path
+            except Exception:
+                for _tmp_path in (override_path, gate0_policy_path):
+                    if _tmp_path:
+                        try:
+                            os.unlink(_tmp_path)
+                        except OSError:
+                            pass
+                raise
+            gate0_flags = ["--settings", override_path, "--setting-sources", "project"]
+
+            if self.source == "claude":
+                cmd = (
+                    [claude_exe] + stream_flags + ["--permission-mode", cli_mode]
+                    + prompt_tool_flags + gate0_flags + add_dir_flags
+                )
+                if self.new_session:
+                    cmd += ["--session-id", self.session_id]
+                else:
+                    cmd += ["--resume", self.session_id]
+                if self.model:
+                    cmd += ["--model", self.model]
+                if self.effort:
+                    cmd += ["--effort", self.effort]
+            else:
+                cli_args = list(stream_flags) + ["--permission-mode", cli_mode] + prompt_tool_flags + add_dir_flags
+                if self.session_id and not self.new_session:
+                    cli_args += ["--resume", self.session_id]
+                elif self.session_id and self.new_session:
+                    cli_args += ["--session-id", self.session_id]
+                if self.effort:
+                    cli_args += ["--effort", self.effort]
+                if cli_mode != "plan":
+                    cli_args += ["--allowedTools", ",".join(_HARNESS_ALLOWED_TOOLS)]
+
+                if self.model.startswith("claude-"):
+                    claude_alias_map = {"claude-fable": "fable", "claude-opus": "opus", "claude-sonnet": "sonnet"}
+                    cli_model = claude_alias_map.get(self.model, "opus")
+                    cmd = [claude_exe, "--model", cli_model] + gate0_flags + cli_args
+                else:
+                    # Keep CCR's stdio stream clean for stream-json + --permission-prompt-tool=stdio
+                    # control_request/control_response frames (never hijack stdin or inject remote text).
+                    env["CCR_REMOTE_SYNC_ENABLED"] = "0"
+                    env["CCR_REMOTE_SYNC_INJECT_STDIN"] = "0"
+                    env["CODEXL_REMOTE_SYNC_ENABLED"] = "0"
+                    env["CODEXL_REMOTE_SYNC_INJECT_STDIN"] = "0"
+                    env["CCR_BOT_GATEWAY_ENABLED"] = "false"
+                    env["CODEXL_BOT_GATEWAY_ENABLED"] = "false"
+                    if os.name == "nt":
+                        cmd = ["cmd.exe", "/d", "/c", str(wrapper), "--model", resolved] + gate0_flags + cli_args
+                    else:
+                        cmd = [str(wrapper), "--model", resolved] + gate0_flags + cli_args
+
+            kwargs = {
+                "stdin": subprocess.PIPE,
+                "stdout": subprocess.PIPE,
+                "stderr": subprocess.STDOUT,
+                "cwd": self.cwd,
+                "env": env,
+                "bufsize": 1,
+                "encoding": "utf-8",
+                "errors": "replace",
+            }
+            if os.name == "nt":
+                kwargs["creationflags"] = CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+            else:
+                kwargs["start_new_session"] = True
             self.proc = subprocess.Popen(cmd, **kwargs)
         except Exception:
             self._cleanup_settings_override()
@@ -21796,6 +21802,13 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 if DEMO_MODE:
                     self._json(403, {"error": "read-only in demo mode"})
                     return
+                caller = self._require_human_caller(
+                    agent_code="human_approval_required",
+                    agent_msg="Updating WolfeDen global config is restricted to Human/CEO",
+                    drain_body=True,
+                )
+                if caller is None:
+                    return
                 try:
                     payload = self._read_json_body()
                 except (ValueError, UnicodeDecodeError):
@@ -21820,7 +21833,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(200, {"ok": True, "task": task})
                 return
             if len(parts) == 3 and parts[:2] == ["api", "sessions"]:
-                caller = self._require_valid_caller()
+                caller = self._require_authenticated_caller(drain_body=True)
                 if caller is None:
                     return
                 try:
@@ -22157,6 +22170,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             if len(parts) == 4 and parts[:2] == ["api", "projects"] and parts[3] == "memory":
                 if DEMO_MODE:
                     self._json(403, {"error": "read-only in demo mode"})
+                    return
+                caller = self._require_authenticated_caller(drain_body=True)
+                if caller is None:
                     return
                 try:
                     payload = self._read_json_body()
@@ -22764,6 +22780,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             if DEMO_MODE:
                 self._json(403, {"error": "Checkpoint restore is disabled in demo mode"})
                 return
+            caller = self._require_authenticated_caller(drain_body=True)
+            if caller is None:
+                return
             try:
                 source, key = _decode_session_id(parts[2])
             except ValueError:
@@ -22835,7 +22854,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._post_compact(parts[2], payload)
             return
         if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "clear":
-            caller = self._require_valid_caller()
+            caller = self._require_authenticated_caller(drain_body=True)
             if caller is None:
                 return
             try:
@@ -22943,6 +22962,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if path == "/api/memory" and len(parts) == 2:
             if DEMO_MODE:
                 self._json(403, {"error": "Memory editing is disabled in demo mode"})
+                return
+            caller = self._require_authenticated_caller()
+            if caller is None:
                 return
             try:
                 if "kind" in payload:
@@ -23110,6 +23132,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(200, {"ok": True, "task": task})
             return
         if path == "/api/uploads":
+            caller = self._require_authenticated_caller()
+            if caller is None:
+                return
             try:
                 saved = _save_image_upload(payload)
             except ValueError as exc:
@@ -23828,7 +23853,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             if DEMO_MODE:
                 self._json(403, {"error": "read-only in demo mode"})
                 return
-            caller = self._require_valid_caller()
+            caller = self._require_authenticated_caller()
             if caller is None:
                 return
             if caller["tier"] in ("beta", "pup"):
@@ -24034,6 +24059,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(200, draft)
             return
         if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "handoff":
+            caller = self._require_authenticated_caller()
+            if caller is None:
+                return
             try:
                 source, key = _decode_session_id(parts[2])
                 res = _execute_handoff(source, key, payload)
@@ -24387,7 +24415,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
 
     def _authorize_pr_route(self, tid, *, mutate=False):
         """Enforce caller/project isolation on /api/sessions/<id>/pr routes."""
-        caller = self._require_valid_caller()
+        caller = self._require_authenticated_caller() if mutate else self._require_valid_caller()
         if caller is None:
             return False
         if caller["kind"] == "human":
@@ -24881,7 +24909,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if DEMO_MODE:
             self._json(403, {"error": "Thread archive state cannot be modified in demo mode"})
             return
-        caller = self._require_valid_caller()
+        caller = self._require_authenticated_caller()
         if caller is None:
             return
         tid = _validate_thread_id(urllib.parse.unquote(encoded))
@@ -24939,7 +24967,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if DEMO_MODE:
             self._json(403, {"error": "Thread archive state cannot be modified in demo mode"})
             return
-        caller = self._require_valid_caller()
+        caller = self._require_authenticated_caller()
         if caller is None:
             return
         ids = payload.get("ids")
@@ -25251,6 +25279,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         self._json(200, {"ok": True, **res})
 
     def _post_config(self, payload):
+        caller = self._require_human_caller(
+            agent_code="human_approval_required",
+            agent_msg="Updating WolfeDen global config is restricted to Human/CEO",
+        )
+        if caller is None:
+            return
         updates = {}
         turned_on = False
         if "auto_update" in payload:
@@ -25616,6 +25650,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         self._json(200, {"ok": status.get("state") != "error", "update_status": status})
 
     def _post_notify_pack(self, payload):
+        caller = self._require_authenticated_caller()
+        if caller is None:
+            return
         scope = str(payload.get("scope") or "alpha").strip().lower()
         if scope not in ("alpha", "alpha_beta"):
             self._json(400, {"error": "scope must be 'alpha' or 'alpha_beta'"})
@@ -25702,6 +25739,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         })
 
     def _post_stop(self, encoded):
+        caller = self._require_authenticated_caller(drain_body=True)
+        if caller is None:
+            return
         try:
             source, key = _decode_session_id(encoded)
         except ValueError:
@@ -25923,6 +25963,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         return res["consulted"], res["council_ids"]
 
     def _post_compact(self, encoded, payload):
+        caller = self._require_authenticated_caller()
+        if caller is None:
+            return
         if not isinstance(payload, dict):
             self._json(400, {"error": "body must be a JSON object"})
             return
@@ -26371,7 +26414,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         self._json(200, res)
 
     def _post_reply(self, encoded, payload):
-        caller = self._require_valid_caller()
+        caller = self._require_authenticated_caller()
         if caller is None:
             return
         message = payload.get("message")

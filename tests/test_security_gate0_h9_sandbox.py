@@ -253,6 +253,10 @@ class TestH9CallerResolutionAndTokenVerification(unittest.TestCase):
         self.assertEqual(bad_cookie["kind"], "unauthenticated")
         self.assertFalse(bad_cookie["authenticated"])
 
+        non_ascii_hdr = _server._resolve_caller_from_headers({_server.HUMAN_SESSION_HEADER: "tok\u2603nonascii"})
+        self.assertEqual(non_ascii_hdr["kind"], "invalid_token")
+        self.assertFalse(non_ascii_hdr["authenticated"])
+
     def test_agent_headers_never_upgrade_to_human_even_with_valid_human_token(self):
         tok = _server.get_human_session_token()
         cookie_pair = _server.build_human_session_cookie_header().split(";", 1)[0]
@@ -345,6 +349,23 @@ class TestH9ProtectedEndpointsHttp(_HermeticGate02ServerMixin, unittest.TestCase
             ("DELETE", "/api/schedules/sched-1", None),
             ("POST", "/api/schedules/sched-1/run", {}),
             ("PATCH", "/api/janitor/config", {"enabled": True}),
+            ("POST", f"/api/projects/{pid}/seat/launch", {}),
+            ("POST", f"/api/sessions/{self.enc_sid}/handoff", {}),
+            ("POST", f"/api/sessions/{self.enc_sid}/reply", {"message": "hello"}),
+            ("POST", f"/api/sessions/{self.enc_sid}/compact", {}),
+            ("POST", f"/api/sessions/{self.enc_sid}/stop", None),
+            ("POST", f"/api/sessions/{self.enc_sid}/clear", {}),
+            ("POST", f"/api/sessions/{self.enc_sid}/archive", {"archived": True}),
+            ("POST", "/api/sessions/archive", {"ids": [self.session_key], "archived": True}),
+            ("PATCH", f"/api/sessions/{self.enc_sid}", {"label": "hijack"}),
+            ("POST", f"/api/sessions/{self.enc_sid}/pr", {"pr_number": 1}),
+            ("POST", f"/api/sessions/{self.enc_sid}/checkpoints/cp1/restore", None),
+            ("POST", "/api/pack/notify", {"scope": "alpha", "message": "spoof"}),
+            ("POST", "/api/config", {"lan_hub_enabled": True}),
+            ("PATCH", "/api/config", {"lan_hub_enabled": True}),
+            ("POST", "/api/uploads", {"name": "a.png", "data": "AA=="}),
+            ("PUT", f"/api/projects/{pid}/memory", {"content": "poison"}),
+            ("POST", "/api/memory", {"kind": "rules", "content": "poison"}),
         ]
         for method, path, payload in cases:
             with self.subTest(method=method, path=path):
@@ -667,6 +688,27 @@ class TestPythonPupCredentialLessSandbox(unittest.TestCase):
             rev_env = _server._thread_env("harness:rev-env-1", tier="reviewer")
             for k in poison:
                 self.assertNotIn(k, rev_env)
+
+            # Empty tier on a harness thread fails closed into the Pup sandbox (Go parity).
+            self.assertTrue(_providers.is_pup_sandbox_role(""))
+            empty_harness_env = _server._thread_env("harness:untyped-1", tier="")
+            for k in poison:
+                self.assertNotIn(k, empty_harness_env)
+
+            # Tool-config and git-config override env vars are scrubbed too.
+            extra_cfg = _providers.scrub_pup_env({
+                "KUBECONFIG": "/host/.kube/config",
+                "DOCKER_CONFIG": "/host/.docker",
+                "GIT_CONFIG_COUNT": "1",
+                "GIT_CONFIG_KEY_0": "credential.helper",
+                "GIT_CONFIG_VALUE_0": "store",
+                "GIT_CONFIG_PARAMETERS": "'credential.helper=store'",
+                "NPM_CONFIG_TOKEN": "npm_sec",
+                "PATH": "/usr/bin",
+            })
+            for k in ("KUBECONFIG", "DOCKER_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_PARAMETERS", "NPM_CONFIG_TOKEN"):
+                self.assertNotIn(k, extra_cfg)
+            self.assertEqual(extra_cfg.get("PATH"), "/usr/bin")
 
     def test_run_provider_prompt_pup_isolates_sandbox_home_and_cleans_up(self):
         captured = {}

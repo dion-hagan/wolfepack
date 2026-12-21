@@ -2441,20 +2441,23 @@ PUP_SCRUB_ENV_EXACT = frozenset(HUMAN_ONLY_ENV_KEYS | {
     "DATADOG_API_KEY", "POSTHOG_API_KEY",
     "SSH_AUTH_SOCK", "SSH_AGENT_PID", "GIT_ASKPASS", "SSH_ASKPASS", "GIT_CREDENTIALS",
     "NETRC", "GOOGLE_APPLICATION_CREDENTIALS",
+    "KUBECONFIG", "DOCKER_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS",
+    "NPM_CONFIG_TOKEN",
 })
 
 # Credential families scrubbed by prefix (covers vendor-specific key names).
 PUP_SCRUB_ENV_PREFIXES = (
     "AWS_", "AZURE_", "GCP_", "DIGITALOCEAN_", "DOCTL_", "BUNNY_", "STRIPE_",
-    "TRELLO_", "TWILIO_", "SENDGRID_",
+    "TRELLO_", "TWILIO_", "SENDGRID_", "GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_",
 )
 
 # Roles that run credential-less inside an isolated temp home.
-PUP_SANDBOX_ROLES = frozenset({"pup", "worker", "reviewer"})
+# Empty role fails closed into the Pup sandbox (parity with Go runner.IsPupSandboxRole).
+PUP_SANDBOX_ROLES = frozenset({"", "pup", "worker", "reviewer"})
 
 
 def is_pup_sandbox_role(role):
-    """True when *role* names a credential-less sandbox tier (pup/worker/reviewer)."""
+    """True when *role* names a credential-less sandbox tier (empty/pup/worker/reviewer)."""
     return str(role or "").strip().lower() in PUP_SANDBOX_ROLES
 
 
