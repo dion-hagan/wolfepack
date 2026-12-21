@@ -85,6 +85,11 @@
 - **Quick fix:** Nothing was lost! Look for the fresh `0%`-context shift under the same Beta name—its previous transcript is safely archived and searchable in **Memory → Recall**.
 - **Why this happens:** WolfeDen reuses idle named Betas across git worktrees via `/clear` with `cwd`, automatically archiving the completed shift and its finished Pups so the sidebar stays clean and the new branch starts with fresh context.
 
+### "How do I save and reuse a Tasks filter/sort/group combination (like P0 grouped by Initiative)?"
+- **Quick fix:** On the **Tasks** tab, configure your desired layout, priority/pack/agent/initiative filters, search, sort order, and **Group by Initiative** toggle, then click **`+ Save View`** in the **Views** strip, enter a name (e.g., `P0 - Initiative`), choose **Project** or **Global** scope, and click **Save View**.
+- **Why this happens:** Re-applying multi-control filters after every reload or tab switch wastes time. Saved Views persist to `~/.wolfepack/beads-saved-views.json` via `/api/beads/views`, remember your active view per project across reloads, and show a **`Modified`** badge + one-click **`Update View`** button whenever you tweak filters on an active view.
+- **How to avoid it next time:** Use **Project** scope for project-specific initiative views and **Global** scope for portfolio-wide views (such as `P0 - Initiative`) you want available across every project. Use the inline edit (`✎`) and delete (`×`) buttons on any view pill to rename or clean up views without leaving the board.
+
 ---
 
 ## 6. Skills, Providers & Remote Access

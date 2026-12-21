@@ -85,6 +85,7 @@ import task_ledger as _task_ledger  # noqa: E402
 import ready_queue_watcher as _ready_queue_watcher  # noqa: E402
 import pup_guard as _pup_guard  # noqa: E402
 import agy_reaper as _agy_reaper  # noqa: E402
+import saved_views as _saved_views  # noqa: E402
 ROOT = HERE.parent.parent
 PACKRUN_DIR = ROOT / "packages" / "packrun"
 RUNS_DIR = PACKRUN_DIR / "runs"
@@ -22098,6 +22099,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if path == "/api/beads/batch" and len(parts) == 3:
             self._handle_get_beads_batch(query)
             return
+        if _saved_views.handle_get_views(self, path, parts, query, srv=sys.modules[__name__]):
+            return
         if path == "/api/beads" and len(parts) == 2:
             ctx = self._resolve_beads_context(
                 query.get("project_id", [""])[0],
@@ -23091,6 +23094,14 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     return
                 self._json(200, result)
                 return
+            if len(parts) == 4 and parts[:3] == ["api", "beads", "views"]:
+                try:
+                    payload = self._read_json_body()
+                except (ValueError, UnicodeDecodeError):
+                    self._json(400, {"ok": False, "error": "invalid JSON body"})
+                    return
+                if _saved_views.handle_patch_views(self, path, parts, payload, srv=sys.modules[__name__]):
+                    return
             if len(parts) == 3 and parts[:2] == ["api", "beads"]:
                 try:
                     payload = self._read_json_body()
@@ -23450,6 +23461,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     self._json(400, {"error": str(exc)})
                     return
                 self._json(200, {"ok": True, "unbound": True, "thread_id": tid, "binding": removed})
+                return
+            if _saved_views.handle_delete_views(self, path, parts, srv=sys.modules[__name__]):
                 return
             if len(parts) == 5 and parts[:2] == ["api", "beads"] and parts[3] == "deps":
                 bead_id = urllib.parse.unquote(parts[2])
@@ -25133,6 +25146,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(200, {"ok": True, "bound": True, "thread_id": tid, "binding": binding})
             return
         # -- Track 2: Beads mutations (thin HTTP layer over beads_store) ----------
+        if path == "/api/beads/views" and len(parts) == 3:
+            if _saved_views.handle_post_views(self, path, parts, query, payload, srv=sys.modules[__name__]):
+                return
         if path == "/api/beads" and len(parts) == 2:
             pid = payload.get("project_id") or query.get("project_id", [""])[0]
             ctx = self._resolve_beads_context(

@@ -117,6 +117,11 @@
 - **Plain English:** A git-native, dependency-aware task ticket (`open → in_progress → blocked → closed`) linked to threads, git branches, and PRs. Replaces external boards like Trello for engineering execution.
 - **Where you see it:** Tasks tab (`Tasks & Beads Cockpit`), `bd ready --json`, `/api/beads`.
 
+### Saved Views (Tasks Page Views)
+- **Plain English:** Named, reusable snapshots of your Tasks page filter, sort, layout (`Timeline` / `Board` / `By Agent` / `DAG / List`), search, initiative, and `Group by Initiative` combination—for example, `P0 - Initiative` showing all P0 tasks grouped by Initiative in one click.
+- **Where you see it:** Tasks tab → **Views** strip directly above the Tasks toolbar (`+ Save View`, `Update View`, inline rename, delete) and `GET/POST/PATCH/DELETE /api/beads/views`.
+- **Why it matters:** Lets you jump between priority triage, initiative rollups, and agent-specific queues in one click; views persist via `~/.wolfepack/beads-saved-views.json` (scoped per-project or global) so they survive reloads and sync across tabs and devices.
+
 ### Worktree (Git Worktree)
 - **Plain English:** A separate checkout folder of the same git repository on its own branch so multiple Betas/Pups can edit, build, and run tests in parallel without stomping on each other's files.
 - **Where you see it:** Rebinding an idle Beta via `/clear` with `cwd`, project `extra_dirs`.

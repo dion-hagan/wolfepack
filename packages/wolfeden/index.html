@@ -13237,7 +13237,16 @@ body.light #tasksView {
   background: var(--tk-well);
   border: 1px solid var(--tk-border);
   border-radius: 12px;
-  padding: 8px 10px;
+  padding: 6px 9px;
+  gap: 6px;
+}
+@media (min-width: 1200px) {
+  #tasksView .beads-toolbar { flex-wrap: nowrap; }
+  #tasksView .beads-toolbar > button { white-space: nowrap; flex-shrink: 0; }
+  #tasksView .beads-toolbar .filter-select { flex: 0 1 130px; max-width: 140px; min-width: 80px; }
+  #tasksView .beads-toolbar .search-input { flex: 1 1 110px !important; min-width: 88px !important; }
+  #tasksView .beads-layout-tab { padding: 4px 8px; }
+  #tasksView .beads-sort-select { max-width: 108px; }
 }
 #tasksView .beads-layout-tabs { background: var(--tk-card); border-color: var(--tk-border); }
 #tasksView .beads-layout-tab { color: var(--tk-muted); border: 1px solid transparent; }
@@ -13717,6 +13726,389 @@ body.light #tasksView {
   cursor: pointer;
 }
 #tasksView .beads-filter-clear-all:hover { color: var(--tk-text); border-color: var(--tk-border-strong); }
+/* Saved Views strip & popover (wp-e3l.30) — dark + light via --tk-* tokens */
+#tasksView .beads-saved-views-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+  min-width: 0;
+  max-width: 100%;
+  background: var(--tk-well);
+  border: 1px solid var(--tk-border);
+  border-radius: 12px;
+  padding: 5px 10px;
+  box-sizing: border-box;
+}
+#tasksView .beads-sv-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--tk-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+#tasksView .beads-sv-list {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  padding: 1px 0;
+}
+#tasksView .beads-sv-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  background: var(--tk-card);
+  border: 1px solid var(--tk-border);
+  border-radius: 999px;
+  color: var(--tk-text);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-family: inherit;
+  white-space: nowrap;
+  flex-shrink: 0;
+  padding: 0 4px 0 0;
+  min-height: 28px;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+#tasksView .beads-sv-default-pill {
+  padding: 0 11px;
+  gap: 6px;
+  cursor: pointer;
+}
+#tasksView .beads-sv-pill:hover { border-color: var(--tk-border-strong); background: var(--tk-card-hover); }
+#tasksView .beads-sv-pill.active {
+  background: var(--tk-burnt-soft);
+  border-color: var(--tk-burnt-border);
+  color: var(--tk-cream);
+}
+#tasksView .beads-sv-select-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 4px 6px 4px 10px;
+  cursor: pointer;
+  white-space: nowrap;
+  max-width: 240px;
+}
+#tasksView .beads-sv-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--tk-border-strong);
+  flex-shrink: 0;
+}
+#tasksView .beads-sv-pill.active .beads-sv-dot { background: var(--tk-burnt); }
+#tasksView .beads-sv-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 170px;
+}
+#tasksView .beads-sv-scope {
+  font-size: 9.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--tk-well);
+  border: 1px solid var(--tk-border-strong);
+  color: var(--tk-muted);
+  flex-shrink: 0;
+}
+#tasksView .beads-sv-pill-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  padding-right: 2px;
+}
+#tasksView .beads-sv-pill:not(.active) .beads-sv-pill-tools { opacity: 0.72; }
+#tasksView .beads-sv-pill:hover .beads-sv-pill-tools,
+#tasksView .beads-sv-pill:focus-within .beads-sv-pill-tools,
+#tasksView .beads-sv-pill.active .beads-sv-pill-tools { opacity: 1; }
+#tasksView .beads-sv-icon-btn {
+  border: 0;
+  background: transparent;
+  color: var(--tk-muted);
+  border-radius: 999px;
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  font-family: inherit;
+  padding: 0;
+}
+#tasksView .beads-sv-icon-btn:hover { background: var(--tk-well); color: var(--tk-cream); }
+#tasksView .beads-sv-icon-btn.ok:hover { background: var(--tk-forest-bg); color: var(--tk-forest-fg); }
+#tasksView .beads-sv-icon-btn.danger:hover { background: var(--tk-oxblood-bg); color: var(--tk-oxblood-fg); }
+#tasksView .beads-sv-pill-editing { padding: 2px 5px 2px 8px; gap: 4px; }
+#tasksView .beads-sv-rename-input {
+  background: var(--tk-card);
+  border: 1px solid var(--tk-burnt);
+  border-radius: 6px;
+  color: var(--tk-cream);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 2px 7px;
+  width: 155px;
+  min-width: 100px;
+}
+#tasksView .beads-sv-rename-input:focus { outline: none; box-shadow: 0 0 0 2px var(--tk-burnt-soft); }
+#tasksView .beads-sv-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+#tasksView .beads-sv-modified {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--tk-burnt-soft);
+  border: 1px solid var(--tk-burnt-border);
+  color: var(--tk-cream);
+  white-space: nowrap;
+}
+#tasksView .beads-sv-modified[hidden],
+#tasksView .beads-sv-update-btn[hidden],
+#tasksView .beads-sv-confirm[hidden],
+#tasksView .beads-sv-toast[hidden],
+#tasksView .beads-sv-error[hidden],
+#tasksView .beads-sv-popover[hidden] { display: none !important; }
+#tasksView .beads-sv-update-btn {
+  border: 1px solid var(--tk-burnt);
+  background: var(--tk-burnt);
+  color: var(--tk-burnt-ink);
+  border-radius: 8px;
+  padding: 4px 10px;
+  font-size: 11.5px;
+  font-weight: 700;
+  font-family: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+#tasksView .beads-sv-update-btn:hover { background: var(--tk-burnt-hover); border-color: var(--tk-burnt-hover); }
+#tasksView .beads-sv-update-btn:disabled { opacity: 0.6; cursor: default; }
+#tasksView .beads-sv-save-wrap { position: relative; display: inline-flex; flex-shrink: 0; }
+#tasksView .beads-sv-save-btn {
+  color: var(--tk-cream);
+  font-weight: 600;
+  min-height: 28px;
+}
+#tasksView .beads-sv-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 45;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 290px;
+  max-width: min(320px, 90vw);
+  background: var(--tk-card);
+  border: 1px solid var(--tk-border-strong);
+  border-radius: 11px;
+  padding: 11px;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.36);
+}
+#tasksView .beads-sv-pop-head {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--tk-muted);
+}
+#tasksView .beads-sv-pop-field { display: flex; flex-direction: column; gap: 4px; }
+#tasksView .beads-sv-pop-label { font-size: 11px; font-weight: 600; color: var(--tk-muted); }
+#tasksView .beads-sv-name-input {
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--tk-well);
+  border: 1px solid var(--tk-border-strong);
+  border-radius: 8px;
+  color: var(--tk-cream);
+  font-family: inherit;
+  font-size: 12.5px;
+  padding: 6px 9px;
+}
+#tasksView .beads-sv-name-input:focus {
+  outline: none;
+  border-color: var(--tk-burnt);
+  box-shadow: 0 0 0 2px var(--tk-burnt-soft);
+}
+#tasksView .beads-sv-scope-seg {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  background: var(--tk-well);
+  border: 1px solid var(--tk-border);
+  border-radius: 8px;
+  padding: 3px;
+}
+#tasksView .beads-sv-scope-btn {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--tk-muted);
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+}
+#tasksView .beads-sv-scope-btn:hover:not(:disabled) { color: var(--tk-cream); }
+#tasksView .beads-sv-scope-btn.active {
+  background: var(--tk-burnt-soft);
+  border-color: var(--tk-burnt-border);
+  color: var(--tk-cream);
+}
+#tasksView .beads-sv-scope-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+#tasksView .beads-sv-scope-hint { font-size: 10.5px; color: var(--tk-muted); line-height: 1.35; }
+#tasksView .beads-sv-preview {
+  font-size: 11px;
+  color: var(--tk-text);
+  background: var(--tk-well);
+  border: 1px solid var(--tk-border);
+  border-radius: 8px;
+  padding: 6px 8px;
+  line-height: 1.4;
+}
+#tasksView .beads-sv-error {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--tk-oxblood-fg);
+  background: var(--tk-oxblood-bg);
+  border: 1px solid var(--tk-oxblood-border);
+  border-radius: 8px;
+  padding: 5px 8px;
+}
+#tasksView .beads-sv-pop-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 2px;
+}
+#tasksView .beads-sv-pop-cancel {
+  border: 1px solid var(--tk-border);
+  background: transparent;
+  color: var(--tk-muted);
+  border-radius: 8px;
+  padding: 5px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+}
+#tasksView .beads-sv-pop-cancel:hover { color: var(--tk-cream); border-color: var(--tk-border-strong); }
+#tasksView .beads-sv-pop-submit {
+  border: 1px solid var(--tk-burnt);
+  background: var(--tk-burnt);
+  color: var(--tk-burnt-ink);
+  border-radius: 8px;
+  padding: 5px 12px;
+  font-size: 11.5px;
+  font-weight: 700;
+  font-family: inherit;
+  cursor: pointer;
+}
+#tasksView .beads-sv-pop-submit:hover { background: var(--tk-burnt-hover); border-color: var(--tk-burnt-hover); }
+#tasksView .beads-sv-confirm {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 6px 2px 9px;
+  border-radius: 8px;
+  background: var(--tk-oxblood-bg);
+  border: 1px solid var(--tk-oxblood-border);
+  color: var(--tk-oxblood-fg);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+#tasksView .beads-sv-confirm-del {
+  border: 1px solid var(--tk-oxblood-border);
+  background: var(--tk-oxblood-fg);
+  color: var(--tk-canvas);
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 700;
+  font-family: inherit;
+  cursor: pointer;
+}
+#tasksView .beads-sv-confirm-cancel {
+  border: 1px solid var(--tk-border-strong);
+  background: var(--tk-card);
+  color: var(--tk-text);
+  border-radius: 6px;
+  padding: 2px 7px;
+  font-size: 11px;
+  font-family: inherit;
+  cursor: pointer;
+}
+#tasksView .beads-sv-toast {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 999px;
+  white-space: nowrap;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#tasksView .beads-sv-toast.is-ok {
+  background: var(--tk-forest-bg);
+  border: 1px solid var(--tk-forest-border);
+  color: var(--tk-forest-fg);
+}
+#tasksView .beads-sv-toast.is-error {
+  background: var(--tk-oxblood-bg);
+  border: 1px solid var(--tk-oxblood-border);
+  color: var(--tk-oxblood-fg);
+}
+#tasksView .beads-sv-select-btn:focus-visible,
+#tasksView .beads-sv-default-pill:focus-visible,
+#tasksView .beads-sv-icon-btn:focus-visible,
+#tasksView .beads-sv-save-btn:focus-visible,
+#tasksView .beads-sv-update-btn:focus-visible {
+  outline: 2px solid var(--tk-burnt);
+  outline-offset: 2px;
+}
+@media (max-width: 1180px) {
+  #tasksView .beads-saved-views-bar { flex-wrap: wrap; gap: 6px; padding: 6px 8px; }
+  #tasksView .beads-sv-list { flex: 1 1 220px; }
+  #tasksView .beads-sv-pill,
+  #tasksView .beads-sv-save-btn,
+  #tasksView .beads-sv-update-btn { min-height: 36px; }
+  #tasksView .beads-sv-icon-btn { width: 28px; height: 28px; }
+}
+@media (max-width: 640px) {
+  #tasksView .beads-sv-label { display: none; }
+  #tasksView .beads-sv-actions { flex-wrap: wrap; }
+  #tasksView .beads-sv-popover { right: auto; left: 0; }
+}
 /* Light-theme parity for cockpit accents (three anchors, matching app convention) */
 :root[data-theme="light"] #tasksView .search-input,
 :root[data-theme="light"] #tasksView .filter-select,
@@ -18394,6 +18786,40 @@ body.light .pulse-popover {
       <div id="beadsActiveInitSummary"></div>
 
       <div class="beads-board-panel" id="beadsBoardPanel">
+        <div class="beads-saved-views-bar" id="beadsSavedViewsBar" role="region" aria-label="Saved views">
+          <span class="beads-sv-label">Views</span>
+          <div class="beads-sv-list" id="beadsSavedViewsList" role="tablist" aria-label="Saved views"></div>
+          <div class="beads-sv-actions" id="beadsSavedViewsActions">
+            <span class="beads-sv-toast" id="beadsSavedViewsToast" role="status" aria-live="polite" hidden></span>
+            <div class="beads-sv-confirm" id="beadsSavedViewDeleteConfirm" role="alertdialog" aria-label="Confirm delete saved view" hidden></div>
+            <span class="beads-sv-modified" id="beadsSavedViewModifiedBadge" hidden>Modified</span>
+            <button class="beads-sv-update-btn" id="beadsUpdateSavedViewBtn" type="button" title="Overwrite active saved view with current filters, sort, and grouping" hidden>Update View</button>
+            <span class="beads-sv-save-wrap" id="beadsSaveViewWrap">
+              <button class="beads-toggle-btn beads-sv-save-btn" id="beadsSaveViewBtn" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="beadsSaveViewPopover" title="Save current filters, sort, and grouping as a reusable view">+ Save View</button>
+              <div class="beads-sv-popover" id="beadsSaveViewPopover" role="dialog" aria-label="Save current view" hidden>
+                <div class="beads-sv-pop-head">Save Current View</div>
+                <label class="beads-sv-pop-field">
+                  <span class="beads-sv-pop-label">View name</span>
+                  <input class="beads-sv-name-input" id="beadsSaveViewNameInput" type="text" maxlength="80" placeholder="e.g. P0 - Initiative" autocomplete="off">
+                </label>
+                <div class="beads-sv-pop-field">
+                  <span class="beads-sv-pop-label">Scope</span>
+                  <div class="beads-sv-scope-seg" role="group" aria-label="Saved view scope">
+                    <button class="beads-sv-scope-btn active" id="beadsSaveScopeProject" type="button" data-sv-scope="project" aria-pressed="true">Project</button>
+                    <button class="beads-sv-scope-btn" id="beadsSaveScopeGlobal" type="button" data-sv-scope="global" aria-pressed="false">Global</button>
+                  </div>
+                  <span class="beads-sv-scope-hint" id="beadsSaveScopeHint"></span>
+                </div>
+                <div class="beads-sv-preview" id="beadsSaveViewPreview"></div>
+                <div class="beads-sv-error" id="beadsSaveViewError" role="alert" hidden></div>
+                <div class="beads-sv-pop-foot">
+                  <button class="beads-sv-pop-cancel" id="beadsSaveViewCancelBtn" type="button">Cancel</button>
+                  <button class="beads-sv-pop-submit" id="beadsSaveViewSubmitBtn" type="button">Save View</button>
+                </div>
+              </div>
+            </span>
+          </div>
+        </div>
         <div class="beads-toolbar" id="beadsToolbar">
           <div class="beads-layout-tabs" id="beadsLayoutTabs" role="tablist" aria-label="Beads layout">
             <button class="beads-layout-tab active" type="button" data-beads-layout="timeline" role="tab" aria-selected="true">Timeline</button>
@@ -20959,6 +21385,7 @@ body.light .pulse-popover {
 <script src="/js/visual-inbox.js"></script>
 <script src="/js/beads-timeline.js"></script>
 <script src="/js/beads-initiatives-bar.js"></script>
+<script src="/js/beads-saved-views.js"></script>
 <script>
 (function () {
   const QUEUE_LS_KEY = "wolfeden_msg_queues_v1";
@@ -50402,6 +50829,11 @@ body.light .pulse-popover {
         });
       } catch (_) {}
     });
+    src.addEventListener("beads_views_updated", function () {
+      if (window._beadsSavedViews && typeof window._beadsSavedViews.handleSseUpdate === "function") {
+        window._beadsSavedViews.handleSseUpdate();
+      }
+    });
     src.addEventListener("reply_stage", function (ev) {
       try {
         const data = JSON.parse(ev.data || "{}");
@@ -52619,6 +53051,9 @@ body.light .pulse-popover {
     packFilter: "",
     agentFilter: "",
     priorityFilter: "",
+    statusFilter: "",
+    typeFilter: "",
+    labelFilter: "",
     search: "",
     groupByInitiative: false,
     closedCollapsed: false,
@@ -53562,6 +53997,22 @@ body.light .pulse-popover {
       if (cockpit.priorityFilter !== "") {
         if (beadPriorityDigit(b) !== String(cockpit.priorityFilter)) return false;
       }
+      if (cockpit.statusFilter) {
+        const bStatus = String(b.status || "open").trim().toLowerCase();
+        if (cockpit.statusFilter === "ready") {
+          if (bStatus !== "open" || (Array.isArray(b.blocked_by) && b.blocked_by.length > 0)) return false;
+        } else if (bStatus !== cockpit.statusFilter) {
+          return false;
+        }
+      }
+      if (cockpit.typeFilter) {
+        if (itype !== cockpit.typeFilter) return false;
+      }
+      if (cockpit.labelFilter) {
+        const needleLbl = cockpit.labelFilter.toLowerCase();
+        const lbls = Array.isArray(b.labels) ? b.labels.map(function (x) { return String(x || "").toLowerCase(); }) : [];
+        if (lbls.indexOf(needleLbl) < 0) return false;
+      }
       if (q) {
         const pk = resolveBeadPack(b);
         const own = resolveBeadOwner(b);
@@ -54362,6 +54813,9 @@ body.light .pulse-popover {
     else renderDagListLayout(filtered, byId);
 
     renderLegacyTasksBanner();
+    if (window._beadsSavedViews && typeof window._beadsSavedViews.notifyStateChanged === "function") {
+      window._beadsSavedViews.notifyStateChanged();
+    }
   }
 
   function updateTasksCountPillFromBeads(items) {
@@ -54386,6 +54840,9 @@ body.light .pulse-popover {
     syncBeadsProjectSelect();
     const pid = resolveBeadsProjectId();
     cockpit.beadsProjectId = pid;
+    if (window._beadsSavedViews && typeof window._beadsSavedViews.loadViews === "function") {
+      window._beadsSavedViews.loadViews({ applyPersisted: false });
+    }
     const projs = (Array.isArray(state.projects) ? state.projects : []).filter(function (p) { return p && p.id; });
     const epicParam = opts && opts.epicId ? String(opts.epicId) : "";
 
@@ -55150,6 +55607,9 @@ body.light .pulse-popover {
     if (st.priorityFilter !== "" && st.priorityFilter !== undefined && st.priorityFilter !== null) {
       chips.push({ key: "priority", k: "Priority", v: lab.priority || ("P" + String(st.priorityFilter)) });
     }
+    if (st.statusFilter) chips.push({ key: "status", k: "Status", v: String(st.statusFilter) });
+    if (st.typeFilter) chips.push({ key: "type", k: "Type", v: String(st.typeFilter) });
+    if (st.labelFilter) chips.push({ key: "label", k: "Label", v: String(st.labelFilter) });
     if (st.groupByInitiative && st.layout !== "agents") {
       chips.push({ key: "group", k: "View", v: "Grouped by initiative" });
     }
@@ -55212,6 +55672,9 @@ body.light .pulse-popover {
     if (pop && !pop.hidden) {
       setBeadsFilterPopoverOpen(false);
       closedAny = true;
+    }
+    if (window._beadsSavedViews && typeof window._beadsSavedViews.closePopovers === "function") {
+      if (window._beadsSavedViews.closePopovers()) closedAny = true;
     }
     return closedAny;
   }
@@ -55374,6 +55837,9 @@ body.light .pulse-popover {
       cockpit.packFilter = "";
       cockpit.agentFilter = "";
       cockpit.priorityFilter = "";
+      cockpit.statusFilter = "";
+      cockpit.typeFilter = "";
+      cockpit.labelFilter = "";
       cockpit.groupByInitiative = false;
       const rsPk = $cid("beadsPackFilter");
       if (rsPk) rsPk.value = "";
@@ -55404,6 +55870,15 @@ body.light .pulse-popover {
         cockpit.priorityFilter = "";
         const selPri = $cid("beadsPriorityFilter");
         if (selPri) selPri.value = "";
+      }
+      if (which === "all" || which === "status") {
+        cockpit.statusFilter = "";
+      }
+      if (which === "all" || which === "type") {
+        cockpit.typeFilter = "";
+      }
+      if (which === "all" || which === "label") {
+        cockpit.labelFilter = "";
       }
       if (which === "all" || which === "group") {
         cockpit.groupByInitiative = false;
@@ -55520,6 +55995,78 @@ body.light .pulse-popover {
 
     syncSortControlUi();
     renderActiveFilterUi();
+    if (window.WolfeDenSavedViews && typeof window.WolfeDenSavedViews.createController === "function") {
+      window._beadsSavedViews = window.WolfeDenSavedViews.createController({
+        getProjectId: function () { return resolveBeadsProjectId(); },
+        getProjectName: function (pid) {
+          const p = projectObjById(pid);
+          return p ? String(p.name || p.slug || p.id) : String(pid || "");
+        },
+        getCurrentState: function () {
+          const s = normalizeBeadSort(cockpit.sort);
+          return {
+            view_mode: cockpit.layout,
+            status: cockpit.statusFilter || "",
+            priority: cockpit.priorityFilter || "",
+            type: cockpit.typeFilter || "",
+            label: cockpit.labelFilter || "",
+            initiative: cockpit.epicFilter || "all",
+            pack: cockpit.packFilter || "",
+            agent: cockpit.agentFilter || "",
+            search: cockpit.search || "",
+            sort_by: s.key,
+            sort_dir: s.dir,
+            group_by: cockpit.groupByInitiative ? "initiative" : "none",
+          };
+        },
+        getFilterLabels: function () {
+          function labelFor(selId) {
+            const sel = $cid(selId);
+            if (!sel || !sel.options || sel.selectedIndex < 0) return "";
+            return String(sel.options[sel.selectedIndex].textContent || "").trim();
+          }
+          return {
+            pack: cockpit.packFilter ? labelFor("beadsPackFilter") : "",
+            agent: cockpit.agentFilter ? labelFor("beadsAgentFilter") : "",
+            initiative: (cockpit.epicFilter && cockpit.epicFilter !== "all" && cockpit.epicFilter !== "standalone")
+              ? labelFor("beadsInitQuickSelect")
+              : "",
+          };
+        },
+        applyState: function (viewState) {
+          const st = window.WolfeDenSavedViews.normalizeViewState(viewState);
+          cockpit.layout = st.view_mode;
+          saveBeadsLayoutPref(st.view_mode);
+          cockpit.sort = { key: st.sort_by, dir: st.sort_dir };
+          saveBeadSortPref(cockpit.sort);
+          cockpit.statusFilter = st.status;
+          cockpit.priorityFilter = st.priority;
+          cockpit.typeFilter = st.type;
+          cockpit.labelFilter = st.label;
+          cockpit.epicFilter = st.initiative || "all";
+          cockpit.packFilter = st.pack;
+          cockpit.agentFilter = st.agent;
+          cockpit.search = st.search;
+          cockpit.groupByInitiative = st.group_by === "initiative";
+
+          const priSelEl = $cid("beadsPriorityFilter");
+          if (priSelEl) priSelEl.value = cockpit.priorityFilter;
+          const pkSelEl = $cid("beadsPackFilter");
+          if (pkSelEl && Array.from(pkSelEl.options || []).some(function (o) { return o.value === cockpit.packFilter; })) {
+            pkSelEl.value = cockpit.packFilter;
+          }
+          const agSelEl = $cid("beadsAgentFilter");
+          if (agSelEl && Array.from(agSelEl.options || []).some(function (o) { return o.value === cockpit.agentFilter; })) {
+            agSelEl.value = cockpit.agentFilter;
+          }
+          const searchEl = $cid("beadsSearchInput");
+          if (searchEl) searchEl.value = cockpit.search;
+          syncLayoutTabsUi();
+          syncSortControlUi();
+          renderUnifiedBeadsCockpit();
+        },
+      });
+    }
     document.addEventListener("click", function (ev) {
       const t = ev.target;
       if (!t || typeof t.closest !== "function") return;

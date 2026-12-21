@@ -2062,6 +2062,7 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
               <tr><td>Health Cockpit</td><td><code>GET /api/cockpit/health</code></td><td>Live</td><td>Pack, PR, approvals</td><td>Surfaces stale PRs, waiting approvals, and blocked items at a glance.</td></tr>
               <tr><td>Uninitialized Repos</td><td><code>beads_initialized</code></td><td>Auto-detected</td><td><code>true | false</code></td><td>Returns calm HTTP 200 notice if a repo hasn&rsquo;t run <code>bd init</code> yet.</td></tr>
               <tr><td><span class="term" tabindex="0" data-term="ready-queue-auto-wake">Ready-Queue Auto-Wake</span></td><td>Project Edit / <code>auto_drain_ready</code></td><td><code>false</code> (opt-in)</td><td><code>true | false</code>, priority <code>all | p0_p1</code>, cooldown <code>30&ndash;3600s</code> (default <code>120s</code>)</td><td>Wakes an idle Lead Alpha seat at zero tokens when ready Beads wait and quota, concurrency, and Pulse guardrails are clear; deduplicates unchanged queues and never spawns Betas/Pups directly (<code>GET /api/ready-queue-watcher/status</code>).</td></tr>
+              <tr><td><span class="term" tabindex="0" data-term="saved-views">Saved Views</span></td><td>Tasks Views strip / <code>/api/beads/views</code></td><td><code>All Tasks</code></td><td>Scope <code>project | global</code>; captures layout, filters, search, sort, &amp; group-by</td><td>Save, one-click switch, inline rename, overwrite on modify (<code>Update View</code>), and delete named filter/sort/group combinations (e.g., <code>P0 - Initiative</code>) with reload &amp; cross-tab sync.</td></tr>
             </tbody>
           </table>
         </div>
@@ -2077,6 +2078,7 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
         <ul>
           <li><strong>Zero orphaned Beads:</strong> Attaching every task to an Initiative epic keeps portfolio progress readable in seconds and makes closing epics effortless.</li>
           <li><strong>Check <code>bd ready --json</code> before going idle</strong> so Alphas keep draining unblocked priority work instead of waiting for manual nudges &mdash; or switch on <span class="term" tabindex="0" data-term="ready-queue-auto-wake">Ready-Queue Auto-Wake</span> and let the server do it at zero tokens.</li>
+          <li><strong>Pin recurring lenses as <span class="term" tabindex="0" data-term="saved-views">Saved Views</span>:</strong> Save a global <code>P0 - Initiative</code> view (Priority P0 + Group by Initiative) so triage takes one click from any project or device.</li>
         </ul>
       </div>
     </section>
