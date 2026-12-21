@@ -306,26 +306,29 @@ def _merge_affected_projects(
     return order, merged
 
 
+def _read_sessions_cached(srv: Any) -> list[dict[str, Any]]:
+    """Cached session snapshot (zero deepcopy) for drain/restart read paths."""
+    try:
+        try:
+            sessions = srv._list_sessions(copy=False)
+        except TypeError:
+            sessions = srv._list_sessions()
+    except Exception:
+        return []
+    return sessions if isinstance(sessions, list) else []
+
+
 def collect_active_runs_snapshot(
     srv: Any,
     *,
     exclude_thread_ids: set[str] | None = None,
-    use_cache: bool = False,
+    use_cache: bool = True,
     sessions: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Collect active sessions + oneshot bg tasks with project metadata."""
     excluded = {str(x).strip() for x in (exclude_thread_ids or ()) if str(x or "").strip()}
     if sessions is None:
-        try:
-            if use_cache:
-                sessions = srv._list_sessions()
-            else:
-                try:
-                    sessions = srv._list_sessions(use_cache=False)
-                except TypeError:
-                    sessions = srv._list_sessions()
-        except Exception:
-            sessions = []
+        sessions = _read_sessions_cached(srv)
     sessions = sessions if isinstance(sessions, list) else []
 
     projects_by_id, thread_projects = _projects_index_by_id(srv)
@@ -636,8 +639,14 @@ def build_drain_status(srv: Any, *, include_config: bool = True) -> dict[str, An
     """Build the live payload for ``GET /api/server/restart/status`` and SSE events."""
     with _DRAIN_LOCK:
         st = copy.deepcopy(_DRAIN_STATE)
-    den_ids = get_den_lead_thread_ids(srv)
-    snap = collect_active_runs_snapshot(srv, exclude_thread_ids=den_ids if st["draining"] else None)
+    sessions = _read_sessions_cached(srv)
+    den_ids = get_den_lead_thread_ids(srv, sessions=sessions)
+    snap = collect_active_runs_snapshot(
+        srv,
+        exclude_thread_ids=den_ids if st["draining"] else None,
+        use_cache=True,
+        sessions=sessions,
+    )
     merged_ids, merged_projs = _merge_affected_projects(
         st.get("affected_projects") or [],
         snap["affected_projects"],
@@ -683,8 +692,9 @@ def enter_graceful_drain(
     """Enter drain mode, dispatch Den Lead handoff if configured, and broadcast SSE."""
     clean_reason = str(reason or "").strip()[:300]
     started_at = utc_now_iso()
-    den_ids = get_den_lead_thread_ids(srv)
-    snap = collect_active_runs_snapshot(srv, exclude_thread_ids=den_ids)
+    sessions = _read_sessions_cached(srv)
+    den_ids = get_den_lead_thread_ids(srv, sessions=sessions)
+    snap = collect_active_runs_snapshot(srv, exclude_thread_ids=den_ids, use_cache=True, sessions=sessions)
 
     with _DRAIN_LOCK:
         already = bool(_DRAIN_STATE.get("draining"))
@@ -774,7 +784,8 @@ def cancel_graceful_drain(srv: Any) -> dict[str, Any]:
             "affected_projects": [],
         })
 
-    snap = collect_active_runs_snapshot(srv)
+    sessions = _read_sessions_cached(srv)
+    snap = collect_active_runs_snapshot(srv, use_cache=True, sessions=sessions)
     cancelled_at = utc_now_iso()
     sse_payload = {
         "draining": False,
@@ -824,7 +835,8 @@ def save_pending_restart_resume(
         drain_reason = str(_DRAIN_STATE.get("reason") or "")
         drain_projects = copy.deepcopy(_DRAIN_STATE.get("affected_projects") or [])
 
-    snap = collect_active_runs_snapshot(srv)
+    sessions = _read_sessions_cached(srv)
+    snap = collect_active_runs_snapshot(srv, use_cache=True, sessions=sessions)
     projects_by_id, _tp = _projects_index_by_id(srv)
 
     extra_projs: list[dict[str, Any]] = []

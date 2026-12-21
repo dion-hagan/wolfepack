@@ -592,6 +592,13 @@ class AutoArchiveSweepTests(unittest.TestCase):
                 self.assertFalse(by_id["harness:norm-old"]["can_reply"])
                 self.assertTrue(by_id["harness:norm-live"]["can_reply"])
 
+                # The read path annotates rotated shifts read-only: it must never
+                # mutate wolfeden.json. Auto-archive lives on the background sweep.
+                saved_before = json.loads(cfg_path.read_text(encoding="utf-8"))
+                self.assertEqual(saved_before["archived_ids"], [])
+
+                _server._run_rotated_shift_sweep_once()
+
                 saved = json.loads(cfg_path.read_text(encoding="utf-8"))
                 self.assertIn("harness:norm-old", saved["archived_ids"])
                 self.assertNotIn("harness:norm-live", saved["archived_ids"])

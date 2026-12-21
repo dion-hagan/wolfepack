@@ -625,7 +625,7 @@ def _boot_project_lead_seat(proj, *, prompt_text="", payload=None, pack_id=None)
     }
 
 
-def _build_pack_quota_context(*, spend_guard=None):
+def _build_pack_quota_context(*, spend_guard=None, allow_stale=True):
     """Build ``(pack_quotas, spend_guard_dict, profiles_by_id)`` from live wp-15p feeds.
 
     Never raises: a transient Spend Guard or provider-quota error degrades
@@ -643,7 +643,10 @@ def _build_pack_quota_context(*, spend_guard=None):
     sg = spend_guard if isinstance(spend_guard, dict) else None
     if sg is None:
         try:
-            sg = _compute_spend_guard()
+            try:
+                sg = _compute_spend_guard(allow_stale=allow_stale)
+            except TypeError:
+                sg = _compute_spend_guard()
         except Exception:
             sg = {}
     if not isinstance(sg, dict):
@@ -788,7 +791,7 @@ def _enrich_projects_with_quotas(st_proj, sessions=None, *, auto_eval=False, spe
                     _wake_failover_lead_alpha(updated_proj, evt, wake_if_offline=True)
                 except Exception:
                     pass
-    sess_list = sessions if sessions is not None else _list_sessions()
+    sess_list = sessions if sessions is not None else _list_sessions_readonly()
     enriched = _projects.enrich_projects(
         cur_state,
         sess_list,
@@ -843,7 +846,7 @@ def _find_live_den_lead_seat(den_lead=None, *, sessions=None):
         archived_ids = set(_clean_archived_ids(_read_wolfeden_config().get("archived_ids")))
     except (OSError, ValueError):
         archived_ids = set()
-    session_list = _list_sessions() if sessions is None else sessions
+    session_list = _list_sessions_readonly() if sessions is None else sessions
     by_id = {str(s.get("id") or "").strip(): s for s in session_list if isinstance(s, dict) and s.get("id")}
     resolved_tid = existing_tid
     if existing_tid in by_id and str(by_id[existing_tid].get("rotated_to") or "").strip():
@@ -3068,14 +3071,17 @@ def _list_sessions_for_janitor(max_age_s=None):
     ttl = _JANITOR_SESSIONS_CACHE_MAX_AGE_SECONDS if max_age_s is None else float(max_age_s)
     ttl = max(float(_SESSIONS_CACHE_TTL_SECONDS), float(ttl or 0.0))
     if ttl > 0:
+        cached = None
         with _SESSIONS_CACHE_LOCK:
-            cached = _SESSIONS_CACHE["data"]
+            data = _SESSIONS_CACHE["data"]
             if (
-                cached is not None
-                and _SESSIONS_CACHE["key"] == _sessions_cache_key()
+                data is not None
+                and _SESSIONS_CACHE["key"] == _sessions_env_key()
                 and (time.monotonic() - _SESSIONS_CACHE["ts"]) < ttl
             ):
-                return copy.deepcopy(cached)
+                cached = data
+        if cached is not None:
+            return _clone_session_list(cached)
     return _list_sessions()
 
 
@@ -4119,12 +4125,29 @@ def _is_ngrok_disabled_by_env():
     return False
 
 
+_NGROK_BIN_CACHE_LOCK = threading.Lock()
+_NGROK_BIN_CACHE = {"ts": 0.0, "which_id": 0, "path_key": "", "path": None}
+_NGROK_BIN_TTL_S = 60.0
+
+
 def _ngrok_binary():
-    """Return path to ngrok executable if installed, else None."""
-    found = shutil.which("ngrok")
-    if found:
-        return found
-    if sys.platform == "win32":
+    """Return path to ngrok executable if installed, else None.
+
+    60s TTL cache keyed on ``id(shutil.which)`` and PATH so tests that patch
+    either are never masked by a stale hit.
+    """
+    which_id = id(shutil.which)
+    path_key = str(os.environ.get("PATH", ""))
+    now_m = time.monotonic()
+    with _NGROK_BIN_CACHE_LOCK:
+        if (
+            _NGROK_BIN_CACHE["which_id"] == which_id
+            and _NGROK_BIN_CACHE["path_key"] == path_key
+            and (now_m - _NGROK_BIN_CACHE["ts"]) < _NGROK_BIN_TTL_S
+        ):
+            return _NGROK_BIN_CACHE["path"]
+    result = shutil.which("ngrok")
+    if not result and sys.platform == "win32":
         local = os.environ.get("LOCALAPPDATA", "")
         pf = os.environ.get("ProgramFiles", "")
         for cand in (
@@ -4134,10 +4157,16 @@ def _ngrok_binary():
         ):
             try:
                 if cand.is_file():
-                    return str(cand)
+                    result = str(cand)
+                    break
             except OSError:
                 pass
-    return None
+    with _NGROK_BIN_CACHE_LOCK:
+        _NGROK_BIN_CACHE["ts"] = now_m
+        _NGROK_BIN_CACHE["which_id"] = which_id
+        _NGROK_BIN_CACHE["path_key"] = path_key
+        _NGROK_BIN_CACHE["path"] = result
+    return result
 
 
 def _clean_ngrok_domain(raw):
@@ -4766,9 +4795,23 @@ def _mirror_antigravity_desktop_enabled(cfg=None):
     return bool(c.get("mirror_antigravity_desktop", DEFAULT_MIRROR_ANTIGRAVITY_DESKTOP))
 
 
-def _get_ui_config():
-    cfg = _read_wolfeden_config()
-    default_cwd = _get_default_cwd()
+def _get_recent_cwds_cached(default_cwd, sessions):
+    """recent_cwds behind a sessions-cache-keyed cache: repeated polls skip the
+    per-cwd is_dir() stats while the session snapshot is unchanged. Skipped
+    entirely when the sessions cache is empty (ts == 0.0) so uncached/mocked
+    tests always reflect fresh sessions."""
+    sessions_ts = 0.0
+    sessions_gen = 0
+    with _SESSIONS_CACHE_LOCK:
+        sessions_ts = float(_SESSIONS_CACHE["ts"] or 0.0)
+        sessions_gen = _SESSIONS_CACHE_GENERATION
+    cache_key = None
+    if sessions_ts > 0.0:
+        cache_key = (default_cwd, sessions_ts, sessions_gen)
+        with _RECENT_CWDS_CACHE_LOCK:
+            if _RECENT_CWDS_CACHE["key"] == cache_key and _RECENT_CWDS_CACHE["cwds"] is not None:
+                return list(_RECENT_CWDS_CACHE["cwds"])
+
     recent_cwds = []
     seen = set()
 
@@ -4788,14 +4831,49 @@ def _get_ui_config():
         recent_cwds.append(norm)
 
     add_cwd(default_cwd)
-    sessions = _list_sessions()
     for s in sessions:
         add_cwd(s.get("cwd"))
         if len(recent_cwds) >= 15:
             break
+
+    if cache_key is not None:
+        with _RECENT_CWDS_CACHE_LOCK:
+            _RECENT_CWDS_CACHE["key"] = cache_key
+            _RECENT_CWDS_CACHE["cwds"] = list(recent_cwds)
+    return recent_cwds
+
+
+def _get_ui_config_spend_guard(cfg, sessions):
+    """Spend guard for /api/config: never blocks on quota probes or disk rescans."""
+    fresh = False
+    try:
+        with _SPEND_GUARD_LOCK:
+            cached_sg = _SPEND_GUARD_CACHE["data"]
+            cached_ts = float(_SPEND_GUARD_CACHE["ts"] or 0.0)
+        fresh = cached_sg is not None and (time.time() - cached_ts) < 15.0
+    except Exception:
+        fresh = False
+    if fresh:
+        try:
+            return _compute_spend_guard(cfg=cfg, allow_stale=True)
+        except TypeError:
+            return _compute_spend_guard(cfg=cfg)
+    h_sess = [s for s in sessions if isinstance(s, dict) and s.get("source") == "harness"]
+    a_sess = [s for s in sessions if isinstance(s, dict) and s.get("source") == "antigravity"]
+    try:
+        return _compute_spend_guard(cfg=cfg, harness_sessions=h_sess, agy_sessions=a_sess, allow_stale=True)
+    except TypeError:
+        return _compute_spend_guard(cfg=cfg, harness_sessions=h_sess, agy_sessions=a_sess)
+
+
+def _get_ui_config():
+    cfg = _read_wolfeden_config()
+    default_cwd = _get_default_cwd()
+    sessions = _list_sessions_readonly()
+    recent_cwds = _get_recent_cwds_cached(default_cwd, sessions)
     raw_mode = cfg.get("model_display_mode")
     display_mode = raw_mode if raw_mode in ALLOWED_MODEL_DISPLAY_MODES else DEFAULT_MODEL_DISPLAY_MODE
-    sg = _compute_spend_guard(cfg=cfg)
+    sg = _get_ui_config_spend_guard(cfg, sessions)
     oauth_prov = str(cfg.get("ngrok_oauth_provider") if cfg.get("ngrok_oauth_provider") is not None else "google").strip().lower()
     if oauth_prov not in ALLOWED_NGROK_OAUTH_PROVIDERS:
         oauth_prov = "google"
@@ -9022,8 +9100,8 @@ def _pick_fallback_alpha(sess, candidates, alpha_proj, alpha_root, s_proj, s_pac
 
 _SESSIONS_CACHE_LOCK = threading.RLock()
 _SESSIONS_SCAN_LOCK = threading.Lock()
-_SESSIONS_CACHE_TTL_SECONDS = 3.0
-_SESSIONS_STALE_MAX_AGE_SECONDS = 60.0
+_SESSIONS_CACHE_TTL_SECONDS = 2.0
+_SESSIONS_STALE_MAX_AGE_SECONDS = 30.0
 _SESSIONS_SCAN_WAIT_SECONDS = 0.08
 _SESSIONS_REFRESH_INFLIGHT = False
 _SESSIONS_CACHE_GENERATION = 0
@@ -9036,6 +9114,9 @@ _SESSIONS_CACHE = {
     "stale_env_key": None,
     "stale_data": None,
 }
+_ROTATED_SHIFT_SWEEP_INTERVAL_SECONDS = 60.0
+_RECENT_CWDS_CACHE_LOCK = threading.Lock()
+_RECENT_CWDS_CACHE = {"key": None, "cwds": None}
 
 
 def _invalidate_sessions_cache(keep_stale=False):
@@ -9052,6 +9133,9 @@ def _invalidate_sessions_cache(keep_stale=False):
             _SESSIONS_CACHE["stale_env_key"] = None
             _SESSIONS_CACHE["stale_data"] = None
             _invalidate_worktree_runs_cache()
+    with _RECENT_CWDS_CACHE_LOCK:
+        _RECENT_CWDS_CACHE["key"] = None
+        _RECENT_CWDS_CACHE["cwds"] = None
     if keep_stale:
         _invalidate_fleet_sessions_cache()
     else:
@@ -9123,7 +9207,10 @@ def _sessions_env_key():
 
 
 def _sessions_cache_key():
-    return (_sessions_env_key(), _runs_meta_signature())
+    # Pure time-based SWR: the cache key is the environment fingerprint alone.
+    # .meta.json status ticks must never invalidate a fresh snapshot; the TTL
+    # and stale window decide when a rescan happens. Kept for compatibility.
+    return _sessions_env_key()
 
 
 def _clone_session_list(sessions):
@@ -9150,6 +9237,27 @@ def _clone_session_list(sessions):
     return out
 
 
+def _peek_cached_sessions_readonly():
+    """Fresh or stale cached session snapshot for zero-copy read paths.
+
+    Returns the cached list object itself (never cloned), or None when the
+    cache is cold. Callers must treat it as read-only.
+    """
+    with _SESSIONS_CACHE_LOCK:
+        if _SESSIONS_CACHE["data"] is not None:
+            return _SESSIONS_CACHE["data"]
+        return _SESSIONS_CACHE["stale_data"]
+
+
+def _list_sessions_readonly():
+    """Zero-deepcopy session list for read-only consumers."""
+    try:
+        return _list_sessions(copy=False)
+    except TypeError:
+        # Tests may monkeypatch _list_sessions with a zero-arg stub.
+        return _list_sessions()
+
+
 def _store_sessions_cache_if_valid(sessions, gen_before, env_before, struct_before):
     snap = _clone_session_list(sessions)
     with _SESSIONS_CACHE_LOCK:
@@ -9160,12 +9268,14 @@ def _store_sessions_cache_if_valid(sessions, gen_before, env_before, struct_befo
         if _SESSIONS_CACHE_GENERATION == gen_before and _sessions_env_key() == env_before:
             now_m = time.monotonic()
             _SESSIONS_CACHE["data"] = snap
-            _SESSIONS_CACHE["key"] = (env_before, _runs_meta_signature())
+            _SESSIONS_CACHE["key"] = env_before
             _SESSIONS_CACHE["ts"] = now_m
             _SESSIONS_CACHE["stale_data"] = snap
             _SESSIONS_CACHE["stale_env_key"] = env_before
             _SESSIONS_CACHE["stale_struct_key"] = struct_before
             _SESSIONS_CACHE["stale_ts"] = now_m
+            return snap
+    return None
 
 
 def _trigger_sessions_refresh_async():
@@ -9198,24 +9308,22 @@ def _trigger_sessions_refresh_async():
     threading.Thread(target=_worker, name="wolfeden-sessions-refresh", daemon=True).start()
 
 
-def _list_sessions(use_cache=True):
+def _list_sessions(use_cache=True, copy=True):
     if not use_cache or _SESSIONS_CACHE_TTL_SECONDS <= 0:
         return _list_sessions_uncached()
 
     fresh_ref = None
+    stale_ref = None
     stale_fallback_ref = None
-    stale_copy_ref = None
-    trigger_refresh = False
     with _SESSIONS_CACHE_LOCK:
+        # Zero filesystem scanning here: env/struct fingerprints and the clock only.
         env_now = _sessions_env_key()
         struct_now = _sessions_struct_key()
-        meta_sig = _runs_meta_signature()
-        key_now = (env_now, meta_sig)
         now_m = time.monotonic()
         cached = _SESSIONS_CACHE["data"]
         if (
             cached is not None
-            and _SESSIONS_CACHE["key"] == key_now
+            and _SESSIONS_CACHE["key"] == env_now
             and (now_m - _SESSIONS_CACHE["ts"]) < _SESSIONS_CACHE_TTL_SECONDS
         ):
             fresh_ref = cached
@@ -9226,55 +9334,48 @@ def _list_sessions(use_cache=True):
                 and _SESSIONS_CACHE["stale_struct_key"] == struct_now
                 and (now_m - _SESSIONS_CACHE["stale_ts"]) < _SESSIONS_STALE_MAX_AGE_SECONDS
             )
-            if (
-                has_stale
-                and _SESSIONS_CACHE["stale_env_key"] == env_now
-                and (
-                    _SESSIONS_CACHE["key"] == key_now
-                    or (
-                        _SESSIONS_CACHE["ts"] > 0.0
-                        and (now_m - _SESSIONS_CACHE["ts"]) >= _SESSIONS_CACHE_TTL_SECONDS
-                    )
-                )
-            ):
-                stale_copy_ref = stale_data
-                trigger_refresh = True
-            elif has_stale:
-                stale_fallback_ref = stale_data
+            if has_stale:
+                if _SESSIONS_CACHE["stale_env_key"] == env_now:
+                    stale_ref = stale_data
+                else:
+                    stale_fallback_ref = stale_data
 
     if fresh_ref is not None:
-        return _clone_session_list(fresh_ref)
+        return _clone_session_list(fresh_ref) if copy else fresh_ref
 
-    if trigger_refresh:
+    if stale_ref is not None:
+        # Stale-while-revalidate: serve the snapshot instantly, refresh in background.
         _trigger_sessions_refresh_async()
-        return _clone_session_list(stale_copy_ref)
+        return _clone_session_list(stale_ref) if copy else stale_ref
 
     if stale_fallback_ref is not None:
         if not _SESSIONS_SCAN_LOCK.acquire(timeout=_SESSIONS_SCAN_WAIT_SECONDS):
-            return _clone_session_list(stale_fallback_ref)
+            return _clone_session_list(stale_fallback_ref) if copy else stale_fallback_ref
     else:
         _SESSIONS_SCAN_LOCK.acquire()
 
     try:
         cached_ref = None
         with _SESSIONS_CACHE_LOCK:
-            key_now = _sessions_cache_key()
+            env_now2 = _sessions_env_key()
             cached = _SESSIONS_CACHE["data"]
             if (
                 cached is not None
-                and _SESSIONS_CACHE["key"] == key_now
+                and _SESSIONS_CACHE["key"] == env_now2
                 and (time.monotonic() - _SESSIONS_CACHE["ts"]) < _SESSIONS_CACHE_TTL_SECONDS
             ):
                 cached_ref = cached
             else:
                 gen_before = _SESSIONS_CACHE_GENERATION
-                env_before = key_now[0]
+                env_before = env_now2
                 struct_before = _sessions_struct_key()
         if cached_ref is not None:
-            return _clone_session_list(cached_ref)
+            return _clone_session_list(cached_ref) if copy else cached_ref
 
         sessions = _list_sessions_uncached()
-        _store_sessions_cache_if_valid(sessions, gen_before, env_before, struct_before)
+        snap = _store_sessions_cache_if_valid(sessions, gen_before, env_before, struct_before)
+        if not copy:
+            return snap if snap is not None else sessions
         return sessions
     finally:
         _SESSIONS_SCAN_LOCK.release()
@@ -9580,11 +9681,10 @@ def _list_sessions_uncached():
         _ALIAS_TO_CANONICAL.clear()
         _ALIAS_TO_CANONICAL.update(alias_map)
 
-    # Annotate live_target_id on rotated shifts and auto-archive any non-running
-    # rotated shift that leaked out of archived_ids so it never resurfaces in the sidebar.
+    # Annotate live_target_id on rotated shifts (read-only). The auto-archive of
+    # leaked rotated shifts runs on the background sweep thread, never here: a
+    # read path must not mutate wolfeden.json or bump _SESSIONS_CACHE_GENERATION.
     by_id_norm = {str(s.get("id") or "").strip(): s for s in sessions if isinstance(s, dict) and s.get("id")}
-    archived_set_norm = set(_clean_archived_ids(cfg.get("archived_ids")))
-    needs_rotated_archive_sweep = False
     for s in sessions:
         if not isinstance(s, dict):
             continue
@@ -9596,24 +9696,31 @@ def _list_sessions_uncached():
                     sid_norm, lookup_fn=lambda k: by_id_norm.get(k), max_hops=16
                 )
                 s["live_target_id"] = leaf_norm["target_id"] if leaf_norm.get("is_live") else None
-                if not DEMO_MODE and str(s.get("status") or "").strip().lower() != "running":
-                    if sid_norm not in archived_set_norm:
-                        needs_rotated_archive_sweep = True
-                    else:
-                        for aid_norm in (s.get("alias_ids") or ()):
-                            aid_s = str(aid_norm or "").strip()
-                            if aid_s and aid_s not in archived_set_norm:
-                                needs_rotated_archive_sweep = True
-                                break
-    if needs_rotated_archive_sweep and not DEMO_MODE:
-        try:
-            _thread_rotation.sweep_archive_rotated_shifts(
-                srv=sys.modules[__name__], sessions=sessions, publish_sse=True
-            )
-        except Exception:
-            pass
 
     return sessions
+
+
+def _run_rotated_shift_sweep_once():
+    """One background auto-archive pass over leaked rotated shifts. Never raises."""
+    try:
+        _thread_rotation.sweep_archive_rotated_shifts(
+            srv=sys.modules[__name__],
+            sessions=_peek_cached_sessions_readonly(),
+            publish_sse=True,
+        )
+    except Exception:
+        pass
+
+
+def _rotated_shift_sweep_loop():
+    while not _SHUTDOWN_EVENT.wait(_ROTATED_SHIFT_SWEEP_INTERVAL_SECONDS):
+        _run_rotated_shift_sweep_once()
+
+
+def _start_rotated_shift_sweep_thread():
+    t = threading.Thread(target=_rotated_shift_sweep_loop, name="wolfeden-rotated-shift-sweep", daemon=True)
+    t.start()
+    return t
 
 
 CLAUDE_API_RATES = {
@@ -13926,9 +14033,12 @@ def _compute_workload_guard(cfg=None, sessions=None, tasks_payload=None, spend_g
     burn_rate_limit = _safe_float(cfg.get("overload_burn_rate_usd_hr", DEFAULT_OVERLOAD_BURN_RATE_USD_HR), DEFAULT_OVERLOAD_BURN_RATE_USD_HR, 0.0, 500.0)
 
     if spend_guard is None:
-        spend_guard = _compute_spend_guard(cfg=cfg, now_epoch=now)
+        try:
+            spend_guard = _compute_spend_guard(cfg=cfg, now_epoch=now, allow_stale=True)
+        except TypeError:
+            spend_guard = _compute_spend_guard(cfg=cfg, now_epoch=now)
     if sessions is None:
-        sessions = _list_sessions()
+        sessions = _list_sessions_readonly()
     if tasks_payload is None:
         tasks_payload = _list_tasks()
 
@@ -17266,7 +17376,7 @@ class _ApprovalRegistry:
                         out.append(dict(pub))
         return out
 
-    def list_all(self, *, thread_projects=None, projects_by_id=None, sessions_by_id=None, project_id=None):
+    def list_all(self, *, thread_projects=None, projects_by_id=None, sessions_by_id=None, project_id=None, session_names=None):
         """Return all pending approvals across sessions, enriched with project and thread role metadata."""
         tp = thread_projects if isinstance(thread_projects, dict) else {}
         p_map = projects_by_id if isinstance(projects_by_id, dict) else {}
@@ -17297,6 +17407,10 @@ class _ApprovalRegistry:
             pub["project_id"] = entry_pid
             pub["project_name"] = str(proj.get("name") or "") if entry_pid else ""
             pub["thread_role"] = role
+            if isinstance(session_names, dict) and not pub.get("session_name"):
+                name = session_names.get(sk)
+                if name:
+                    pub["session_name"] = str(name)
             pub["escalated_to_human"] = bool(pub.get("escalated_to_human", False))
             out.append(pub)
         return out
@@ -17324,6 +17438,11 @@ class _ApprovalRegistry:
     def has_pending(self):
         with self._lock:
             return any(bool(od) for od in self._by_session.values())
+
+    def pending_session_keys(self):
+        """Session keys that currently hold at least one pending approval."""
+        with self._lock:
+            return {sk for sk, od in self._by_session.items() if od}
 
     def count_for_session(self, session_key):
         sk = str(session_key or "").strip()
@@ -19726,6 +19845,9 @@ def _execute_handoff(source, key, payload, *, sessions=None):
 _PROVIDERS_CACHE_LOCK = threading.Lock()
 _PROVIDERS_CACHE = {"ts": 0.0, "data": None}
 _PROVIDERS_CACHE_TTL_S = 15.0
+_PROVIDERS_STALE_MAX_AGE_S = 300.0
+_PROVIDERS_REFRESH_INFLIGHT = False
+_PROVIDERS_CACHE_GENERATION = 0
 
 _SKILLS_AUDIT_CACHE_LOCK = threading.Lock()
 _SKILLS_AUDIT_CACHE = {"ts": 0.0, "data": None}
@@ -19734,19 +19856,63 @@ _SKILLS_AUDIT_CACHE_TTL_S = 30.0
 
 def _invalidate_providers_cache():
     """Drop the /api/providers TTL cache."""
+    global _PROVIDERS_REFRESH_INFLIGHT, _PROVIDERS_CACHE_GENERATION
     with _PROVIDERS_CACHE_LOCK:
+        _PROVIDERS_CACHE_GENERATION += 1
         _PROVIDERS_CACHE["ts"] = 0.0
         _PROVIDERS_CACHE["data"] = None
+        _PROVIDERS_REFRESH_INFLIGHT = False
 
 
-def _get_providers_cached(refresh=False):
+def _trigger_providers_refresh_async():
+    """Single-flight background re-detect, used when a stale payload was served."""
+    global _PROVIDERS_REFRESH_INFLIGHT
+    with _PROVIDERS_CACHE_LOCK:
+        if _PROVIDERS_REFRESH_INFLIGHT:
+            return
+        _PROVIDERS_REFRESH_INFLIGHT = True
+        gen_before = _PROVIDERS_CACHE_GENERATION
+
+    def _worker():
+        global _PROVIDERS_REFRESH_INFLIGHT
+        try:
+            payload = {
+                "providers": _providers.detect_providers(probe_local=True),
+                "models": list(_providers.PROVIDER_MODELS.values()),
+            }
+            with _PROVIDERS_CACHE_LOCK:
+                if _PROVIDERS_CACHE_GENERATION == gen_before:
+                    _PROVIDERS_CACHE["data"] = payload
+                    _PROVIDERS_CACHE["ts"] = time.monotonic()
+        except Exception:
+            pass
+        finally:
+            with _PROVIDERS_CACHE_LOCK:
+                _PROVIDERS_REFRESH_INFLIGHT = False
+
+    t = threading.Thread(target=_worker, name="wolfeden-providers-refresh", daemon=True)
+    t.start()
+
+
+def _get_providers_cached(refresh=False, allow_stale=False):
     """/api/providers payload behind a short TTL cache: provider detection
-    probes local CLIs and is far too heavy to rerun on every page load."""
+    probes local CLIs and is far too heavy to rerun on every page load.
+
+    With ``allow_stale`` set, a stale payload (up to 5 minutes old) is served
+    instantly while one background thread re-detects providers.
+    """
     if not refresh:
+        stale_ref = None
         with _PROVIDERS_CACHE_LOCK:
             cached = _PROVIDERS_CACHE["data"]
-            if cached is not None and (time.monotonic() - _PROVIDERS_CACHE["ts"]) < _PROVIDERS_CACHE_TTL_S:
+            age = time.monotonic() - _PROVIDERS_CACHE["ts"]
+            if cached is not None and age < _PROVIDERS_CACHE_TTL_S:
                 return copy.deepcopy(cached)
+            if allow_stale and cached is not None and age < _PROVIDERS_STALE_MAX_AGE_S:
+                stale_ref = cached
+        if stale_ref is not None:
+            _trigger_providers_refresh_async()
+            return copy.deepcopy(stale_ref)
     payload = {
         "providers": _providers.detect_providers(probe_local=True),
         "models": list(_providers.PROVIDER_MODELS.values()),
@@ -19790,6 +19956,44 @@ def _get_skills_audit_cached(refresh=False):
 
 def _json_bytes(payload):
     return json.dumps(payload, ensure_ascii=False).encode("utf-8")
+
+
+def _is_session_archived(sess, archived_ids):
+    """True when a session dict is archived directly or via any of its alias ids."""
+    if not isinstance(sess, dict):
+        return False
+    if bool(sess.get("archived")):
+        return True
+    sid = str(sess.get("id") or "").strip()
+    if sid and sid in archived_ids:
+        return True
+    for a in (sess.get("alias_ids") or ()):
+        aid = str(a or "").strip()
+        if aid and aid in archived_ids:
+            return True
+    return False
+
+
+def _etag_norm(tok):
+    """Normalize an entity tag: strip whitespace and the weak (W/) prefix."""
+    tok = str(tok or "").strip()
+    if tok[:2].lower() == "w/":
+        tok = tok[2:]
+    return tok
+
+
+def _etag_matches(if_none_match, etag):
+    """True when the client's If-None-Match header validates against etag."""
+    hdr = str(if_none_match or "").strip()
+    if not hdr:
+        return False
+    if hdr == "*":
+        return True
+    target = _etag_norm(etag)
+    for part in hdr.split(","):
+        if _etag_norm(part) == target:
+            return True
+    return False
 
 
 def _parse_local_image_path(raw_path):
@@ -20043,6 +20247,14 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
 
     def _json(self, status, payload, extra_headers=None):
         self._send(status, _json_bytes(payload), extra_headers=extra_headers)
+
+    def _send_not_modified(self, etag, cache_control="no-cache"):
+        """Send HTTP 304 with the validating ETag and no body."""
+        self.send_response(304)
+        self.send_header("ETag", str(etag))
+        self.send_header("Cache-Control", cache_control)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
 
     def _read_json_body(self, max_bytes=1_000_000):
         try:
@@ -20633,7 +20845,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 return
         if path == "/api/providers" and len(parts) == 2:
             refresh = query.get("refresh", [""])[0].strip().lower() in ("1", "true", "yes")
-            self._json(200, _get_providers_cached(refresh=refresh))
+            self._json(200, _get_providers_cached(refresh=refresh, allow_stale=not refresh))
             return
         if path == "/api/profiles" and len(parts) == 2:
             self._json(200, _providers.load_profiles_state())
@@ -20660,8 +20872,16 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             st_proj = _projects.load_projects_state() or {}
             tp = st_proj.get("thread_projects") or {}
             p_map = {str(p.get("id") or ""): p for p in (st_proj.get("projects") or []) if isinstance(p, dict)}
-            sessions_list = _list_sessions()
-            s_map = {str(s.get("id") or ""): s for s in sessions_list if isinstance(s, dict)}
+            # Never deep-copy the full session list here: index only the sessions
+            # that own a pending approval, straight from the cache snapshot.
+            pending_keys = _APPROVALS.pending_session_keys()
+            s_map = {}
+            for s in (_peek_cached_sessions_readonly() or []):
+                if not isinstance(s, dict):
+                    continue
+                sid = str(s.get("id") or "")
+                if sid and sid in pending_keys:
+                    s_map.setdefault(sid, s)
             if caller["tier"] in ("human", "den_lead"):
                 q_pid = str(query.get("project_id", [""])[0] or "").strip()
                 filter_pid = q_pid if q_pid else None
@@ -20672,7 +20892,13 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 else:
                     c_tid = str(caller.get("thread_id") or "").strip()
                     items = [
-                        it for it in _APPROVALS.list_all(thread_projects=tp, projects_by_id=p_map, sessions_by_id=s_map)
+                        it
+                        for it in _APPROVALS.list_all(
+                            thread_projects=tp,
+                            projects_by_id=p_map,
+                            sessions_by_id=s_map,
+                            session_names=_SESSION_NAME_MAP,
+                        )
                         if c_tid and it.get("session_key") == c_tid
                     ]
                     self._json(200, {"ok": True, "approvals": items, "count": len(items)})
@@ -20682,12 +20908,14 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 projects_by_id=p_map,
                 sessions_by_id=s_map,
                 project_id=filter_pid,
+                session_names=_SESSION_NAME_MAP,
             )
             self._json(200, {"ok": True, "approvals": items, "count": len(items)})
             return
         if path == "/api/projects" and len(parts) == 2:
             st_proj = _projects.load_projects_state()
-            enriched_projs = _enrich_projects_with_quotas(st_proj, auto_eval=True)
+            sessions = _list_sessions_readonly()
+            enriched_projs = _enrich_projects_with_quotas(st_proj, sessions=sessions, auto_eval=True)
             for proj in enriched_projs:
                 if isinstance(proj, dict) and not proj.get("bead_prefix"):
                     cwd_val = str(proj.get("root_cwd") or proj.get("cwd") or "").strip()
@@ -20998,7 +21226,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             caller = self._require_valid_caller()
             if caller is None:
                 return
-            sessions = _list_sessions()
+            sessions = _list_sessions_readonly()
             tp = (_projects.load_projects_state() or {}).get("thread_projects") or {}
             if caller["tier"] in ("beta", "pup"):
                 c_pid = caller.get("project_id") or ""
@@ -21014,7 +21242,20 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 q_pid = str(query.get("project_id", [""])[0] or "").strip()
                 if q_pid:
                     sessions = [s for s in sessions if _resolve_session_project_id(s, tp) == q_pid]
-            self._json(200, {"sessions": sessions, "workload_guard": _compute_workload_guard(sessions=sessions)})
+            workload_guard = _compute_workload_guard(sessions=sessions)
+            raw_inc = str(query.get("include_archived", [""])[0] or "").strip().lower()
+            if raw_inc in ("0", "false", "no", "off"):
+                try:
+                    archived_ids = set(_clean_archived_ids(_read_wolfeden_config().get("archived_ids")))
+                except (OSError, ValueError):
+                    archived_ids = set()
+                sessions = [s for s in sessions if not _is_session_archived(s, archived_ids)]
+            body_bytes = _json_bytes({"sessions": sessions, "workload_guard": workload_guard})
+            etag = 'W/"%s"' % hashlib.sha256(body_bytes).hexdigest()[:24]
+            if _etag_matches(self.headers.get("If-None-Match"), etag):
+                self._send_not_modified(etag, cache_control="no-cache")
+                return
+            self._send(200, body_bytes, cache_control="no-cache", extra_headers={"ETag": etag})
             return
         if path == "/api/usage" and len(parts) == 2:
             window = query.get("window", ["7d"])[0]
@@ -28558,6 +28799,7 @@ def main(argv=None):
             _thread_rotation.sweep_archive_rotated_shifts(srv=sys.modules[__name__], publish_sse=False)
         except Exception:
             pass
+        _start_rotated_shift_sweep_thread()
         _start_auto_update_thread()
         _start_recall_indexer_thread()
         _start_parent_wake_watcher_thread()
