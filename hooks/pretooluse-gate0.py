@@ -13,15 +13,24 @@ Fail-closed guarantees:
 - Non-dict ``tool_input`` (when present and not None) -> deny
 - Missing, invalid, or unreadable project policy -> deny
 - Unhandled exception or evaluation timeout -> deny
+
+H8 telemetry: every evaluated tool call appends exactly one JSONL row
+(timestamp, session_id, role, tool, redacted input, decision, tier, rule_id,
+latency_ms) to ~/.wolfepack/gate0-tool-audit.jsonl (override with
+WOLFEDEN_GATE0_AUDIT_LOG or WOLFEPACK_GATE0_AUDIT_LOG). Writes are
+best-effort and secret-redacted; they never change a decision or exit code.
 """
 
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import pathlib
+import re
 import sys
 import threading
+import time
 from typing import Any
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -63,6 +72,9 @@ _NESTED_PATH_LIST_KEYS = ("edits", "paths", "files", "targets")
 _PUP_ROLES = frozenset({"pup", "reviewer", "worker"})
 
 DEFAULT_TIMEOUT_S = 5.0
+
+# H8 tool-call telemetry: every evaluated call appends one JSONL audit row.
+DEFAULT_AUDIT_LOG_PATH = pathlib.Path.home() / ".wolfepack" / "gate0-tool-audit.jsonl"
 
 
 def make_decision(decision: str, reason: str) -> dict[str, Any]:
@@ -284,6 +296,262 @@ def _apply_role_preset_restrictions(
     return proj_copy
 
 
+# --------------------------------------------------------------------------
+# H8 tool-call telemetry: secret redaction, rule ids, JSONL audit rows
+# --------------------------------------------------------------------------
+
+_REDACT_MAX_DEPTH = 8
+_REDACT_MAX_ITEMS = 64
+_REDACT_MAX_STRING_LEN = 2000
+_REDACTED = "[REDACTED]"
+_REDACTED_DEPTH = "[REDACTED_DEPTH]"
+
+_SECRET_KEY_MARKERS = (
+    "token",
+    "secret",
+    "password",
+    "passwd",
+    "api_key",
+    "apikey",
+    "authorization",
+    "cookie",
+    "credential",
+    "private_key",
+    "human_token",
+)
+
+_RE_BEARER_TOKEN = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{4,}")
+_RE_HUMAN_TOKEN_HEADER = re.compile(r"""(?i)X-WolfeDen-Human-Token[:=]\s*['"]?[^\s'",;&|]+""")
+_RE_SENSITIVE_HEADER = re.compile(r"""(?i)\b(Authorization|X-API-Key|Cookie)\s*:\s*[^\r\n'",;&|]+""")
+_RE_KNOWN_SECRET_PREFIX = re.compile(
+    r"sk-ant-[A-Za-z0-9_-]+"
+    r"|sk-or-[A-Za-z0-9_-]+"
+    r"|sk-[A-Za-z0-9_-]{8,}"
+    r"|gh[pousr]_[A-Za-z0-9_]+"
+    r"|github_pat_[A-Za-z0-9_]+"
+    r"|dop_v1_[A-Za-z0-9_]+"
+    r"|AKIA[0-9A-Z]{16}"
+    r"|AIza[0-9A-Za-z_-]{20,}"
+    r"|xox[bpas]-[A-Za-z0-9-]+"
+)
+_RE_SECRET_KV = re.compile(
+    r"""(?i)\b([A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|APIKEY|AUTH_KEY|PRIVATE_KEY))\s*=\s*['"]?([^\s'",;&|]+)['"]?"""
+)
+_RE_URL_CREDENTIALS = re.compile(r"https?://[^/\s:@]+:[^/\s@]+@")
+
+
+def _redact_secret_string(text: str) -> str:
+    """Apply every secret-redaction substitution to one string."""
+    s = _RE_BEARER_TOKEN.sub("Bearer " + _REDACTED, text)
+    s = _RE_HUMAN_TOKEN_HEADER.sub("X-WolfeDen-Human-Token: " + _REDACTED, s)
+    s = _RE_SENSITIVE_HEADER.sub(r"\1: " + _REDACTED, s)
+    s = _RE_KNOWN_SECRET_PREFIX.sub(_REDACTED, s)
+    s = _RE_SECRET_KV.sub(r"\1=" + _REDACTED, s)
+    s = _RE_URL_CREDENTIALS.sub("https://" + _REDACTED + "@", s)
+    if len(s) > _REDACT_MAX_STRING_LEN:
+        s = s[:_REDACT_MAX_STRING_LEN] + "...[truncated]"
+    return s
+
+
+def _redact_secrets(value: Any, *, _depth: int = 0) -> Any:
+    """Deep-copy ``value`` with secret-bearing keys, strings and depth bounded."""
+    if _depth >= _REDACT_MAX_DEPTH:
+        return _REDACTED_DEPTH
+    if isinstance(value, dict):
+        redacted: dict[Any, Any] = {}
+        for idx, (key, item) in enumerate(value.items()):
+            if idx >= _REDACT_MAX_ITEMS:
+                break
+            if isinstance(key, str) and any(marker in key.lower() for marker in _SECRET_KEY_MARKERS):
+                redacted[key] = _REDACTED
+            else:
+                redacted[key] = _redact_secrets(item, _depth=_depth + 1)
+        return redacted
+    if isinstance(value, (list, tuple)):
+        return [
+            _redact_secrets(item, _depth=_depth + 1)
+            for item in list(value)[:_REDACT_MAX_ITEMS]
+        ]
+    if isinstance(value, str):
+        return _redact_secret_string(value)
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    return f"<{type(value).__name__}>"
+
+
+def _resolve_audit_log_path(env: dict[str, str]) -> pathlib.Path:
+    """Where JSONL audit rows are appended: env overrides, then the default."""
+    raw = str(env.get("WOLFEDEN_GATE0_AUDIT_LOG") or "").strip()
+    if not raw:
+        raw = str(env.get("WOLFEPACK_GATE0_AUDIT_LOG") or "").strip()
+    if not raw:
+        return DEFAULT_AUDIT_LOG_PATH
+    return pathlib.Path(raw).expanduser()
+
+
+def _utc_now_iso() -> str:
+    return (
+        datetime.datetime.now(datetime.timezone.utc)
+        .isoformat(timespec="milliseconds")
+        .replace("+00:00", "Z")
+    )
+
+
+def _elapsed_ms(t0: float) -> float:
+    return round(max(0.0, (time.perf_counter() - t0) * 1000.0), 3)
+
+
+def _audit_session_id(payload: Any, env: dict[str, str]) -> str:
+    if isinstance(payload, dict):
+        found = payload.get("session_id") or payload.get("sessionId")
+        if found:
+            return str(found)
+    return str(env.get("WOLFEDEN_THREAD_ID") or env.get("CLAUDE_SESSION_ID") or "")
+
+
+def _audit_role(env: dict[str, str], payload: Any) -> str:
+    raw = (
+        env.get("WOLFEDEN_ROLE")
+        or env.get("WOLFEDEN_TIER")
+        or env.get("WOLFEPACK_AGENT_ROLE")
+        or (payload.get("role") if isinstance(payload, dict) else "")
+        or "unknown"
+    )
+    return str(raw).strip().lower() or "unknown"
+
+
+def _audit_tool(payload: Any) -> str:
+    if isinstance(payload, dict):
+        return str(payload.get("tool_name") or payload.get("toolName") or "")
+    return ""
+
+
+def _audit_redacted_input(payload: Any) -> Any:
+    if isinstance(payload, dict):
+        if "tool_input" in payload:
+            return _redact_secrets(payload.get("tool_input"))
+        if "toolInput" in payload:
+            return _redact_secrets(payload.get("toolInput"))
+        return {}
+    # Malformed payload: redact a raw preview of what arrived.
+    return _redact_secrets(payload)
+
+
+def _decision_of(result: Any) -> str:
+    """The permissionDecision of a hook result; anything else reads as deny."""
+    if isinstance(result, dict):
+        out = result.get("hookSpecificOutput")
+        if isinstance(out, dict):
+            if str(out.get("permissionDecision") or "").strip().lower() == "allow":
+                return "allow"
+    return "deny"
+
+
+def _audit_meta(tier: Any, rule_id: Any) -> dict[str, Any]:
+    """Normalize a (tier, rule_id) pair for the audit row."""
+    try:
+        tier_int = int(tier)
+    except (TypeError, ValueError):
+        tier_int = 3
+    if tier_int not in (1, 2, 3):
+        tier_int = 3
+    rid = str(rule_id or "").strip() or "fail_closed:internal_error"
+    return {"tier": tier_int, "rule_id": rid}
+
+
+_TIER3_RULE_SLUGS: tuple[tuple[str, str], ...] = (
+    ("protected secret", "tier3:protected_secret"),
+    ("rg/grep", "tier3:rg_ignore_bypass"),
+    ("unparseable or obfuscated", "tier3:unparseable_shell"),
+    ("unterminated quotes", "tier3:unparseable_shell"),
+    ("malformed command substitution", "tier3:unparseable_shell"),
+    ("chain operator", "tier3:unparseable_shell"),
+    ("empty chain segment", "tier3:unparseable_shell"),
+    ("cannot be parsed", "tier3:unparseable_shell"),
+    ("backslash obfuscation", "tier3:unparseable_shell"),
+    ("ops/admin", "tier3:ops_cli"),
+    ("ops/cloud", "tier3:ops_cli"),
+    ("gh pr merge", "tier3:gh_mutation"),
+    ("gh ", "tier3:gh_mutation"),
+    ("git stash", "tier3:git_stash"),
+    (":4100", "tier3:wolfeden_non_get"),
+    ("active worktree", "tier3:outside_worktree"),
+    ("outside the project", "tier3:outside_worktree"),
+    ("destructive", "tier3:destructive_cmd"),
+    ("raw shell", "tier3:destructive_cmd"),
+    ("eval/iex", "tier3:destructive_cmd"),
+)
+
+
+def _tier3_rule_id(reason: Any, tier3_reasons: Any = None) -> str:
+    parts = [str(reason or "")]
+    if isinstance(tier3_reasons, (list, tuple)):
+        parts.extend(str(item or "") for item in tier3_reasons)
+    haystack = " ".join(parts).lower()
+    for needle, slug in _TIER3_RULE_SLUGS:
+        if needle in haystack:
+            return slug
+    return "tier3:human_only"
+
+
+def _tier1_rule_id(eval_res: dict[str, Any]) -> str:
+    rule_id = str(eval_res.get("matched_rule_id") or "").strip()
+    if rule_id:
+        return f"rule:{rule_id}"
+    preset = str(eval_res.get("matched_preset") or "").strip()
+    if preset:
+        return f"preset:{preset}"
+    return "tier1:auto_approve"
+
+
+def _tier2_rule_id(reason: Any) -> str:
+    if "chaining" in str(reason or "").lower():
+        return "tier2:shell_chain"
+    return "tier2:unapproved"
+
+
+def _write_audit_entry(
+    *,
+    payload: Any,
+    env: dict[str, str],
+    decision: str,
+    tier: Any,
+    rule_id: Any,
+    latency_ms: Any,
+) -> None:
+    """Append one JSONL telemetry row to the audit log.
+
+    Fail-closed audit guarantee: every failure (directory path, permission
+    error, invalid path, serialization error) is swallowed silently, so the
+    audit log can never raise, flip a decision, or change the exit code.
+    """
+    try:
+        meta = _audit_meta(tier, rule_id)
+        try:
+            latency = round(max(0.0, float(latency_ms)), 3)
+        except (TypeError, ValueError):
+            latency = 0.0
+        row = {
+            "ts": _utc_now_iso(),
+            "session_id": _audit_session_id(payload, env),
+            "role": _audit_role(env, payload),
+            "tool": _audit_tool(payload),
+            "redacted_input": _audit_redacted_input(payload),
+            "decision": "allow" if str(decision or "").strip().lower() == "allow" else "deny",
+            "tier": meta["tier"],
+            "rule_id": meta["rule_id"],
+            "latency_ms": latency,
+        }
+        line = json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n"
+        path = _resolve_audit_log_path(env)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8", newline="") as handle:
+            handle.write(line)
+    except BaseException:
+        # Best-effort telemetry: never propagate, never flip deny -> allow.
+        return
+
+
 def _evaluate_core(
     payload: Any,
     *,
@@ -292,23 +560,34 @@ def _evaluate_core(
     project_id: str | None = None,
     policy_path: str | os.PathLike[str] | None = None,
     projects_dir: str | os.PathLike[str] | None = None,
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Evaluate the payload; return (hook result, audit meta {"tier", "rule_id"}).
+
+    The audit meta feeds the single H8 JSONL telemetry row written by
+    ``evaluate_hook_payload`` — nothing here writes the log itself.
+    """
     if _permissions is None:
-        return _deny(f"permissions module unavailable: {_IMPORT_ERROR or 'import failed'}")
+        return (
+            _deny(f"permissions module unavailable: {_IMPORT_ERROR or 'import failed'}"),
+            _audit_meta(3, "fail_closed:permissions_unavailable"),
+        )
 
     if not isinstance(payload, dict):
-        return _deny("malformed or empty hook stdin JSON")
+        return (
+            _deny("malformed or empty hook stdin JSON"),
+            _audit_meta(3, "fail_closed:malformed_stdin"),
+        )
 
     raw_tool_val = payload.get("tool_name")
     if raw_tool_val is None:
         raw_tool_val = payload.get("toolName")
     if not isinstance(raw_tool_val, str) or not raw_tool_val.strip():
-        return _deny("missing or empty tool_name")
+        return _deny("missing or empty tool_name"), _audit_meta(3, "fail_closed:missing_tool")
     raw_tool = raw_tool_val.strip()
     low_tool = raw_tool.lower()
 
     if not _is_recognized_tool(raw_tool):
-        return _deny(f"unrecognized tool '{raw_tool}'")
+        return _deny(f"unrecognized tool '{raw_tool}'"), _audit_meta(3, "fail_closed:unknown_tool")
 
     if "tool_input" in payload:
         raw_input = payload.get("tool_input")
@@ -321,7 +600,7 @@ def _evaluate_core(
     elif isinstance(raw_input, dict):
         tool_input = raw_input
     else:
-        return _deny("tool_input must be a JSON object")
+        return _deny("tool_input must be a JSON object"), _audit_meta(3, "fail_closed:invalid_tool_input")
 
     project, resolved_pdir, policy_err = _load_policy(
         env=env,
@@ -330,7 +609,12 @@ def _evaluate_core(
         projects_dir=projects_dir,
     )
     if project is None:
-        return _deny(policy_err or "missing or unreadable project policy")
+        policy_reason = str(policy_err or "missing or unreadable project policy")
+        if "invalid" in policy_reason.lower():
+            policy_rule = "fail_closed:invalid_project_id"
+        else:
+            policy_rule = "fail_closed:missing_policy"
+        return _deny(policy_reason), _audit_meta(3, policy_rule)
     project = _apply_role_preset_restrictions(project, env)
 
     payload_cwd = payload.get("cwd")
@@ -351,11 +635,17 @@ def _evaluate_core(
         target_paths = _extract_target_paths(tool_input)
         if not target_paths:
             if low_tool in _REQUIRE_PATH_TOOLS:
-                return _deny(f"missing target path for tool '{raw_tool}'")
+                return (
+                    _deny(f"missing target path for tool '{raw_tool}'"),
+                    _audit_meta(3, "fail_closed:missing_path"),
+                )
             if call_cwd:
                 target_paths = [call_cwd]
             else:
-                return _deny(f"missing target path and cwd for tool '{raw_tool}'")
+                return (
+                    _deny(f"missing target path and cwd for tool '{raw_tool}'"),
+                    _audit_meta(3, "fail_closed:missing_path"),
+                )
 
     eval_res = _permissions.evaluate_project_permission(
         project,
@@ -365,14 +655,20 @@ def _evaluate_core(
         projects_dir=resolved_pdir,
     )
     if not isinstance(eval_res, dict):
-        return _deny("unexpected non-dict evaluator result")
+        return (
+            _deny("unexpected non-dict evaluator result"),
+            _audit_meta(3, "fail_closed:internal_error"),
+        )
 
     tier = eval_res.get("tier")
     decision = str(eval_res.get("decision") or "").strip()
     reason = str(eval_res.get("reason") or "").strip()
 
     if tier == 3 or decision == "human_only":
-        return _deny(reason or "Tier 3 human-only action denied")
+        return (
+            _deny(reason or "Tier 3 human-only action denied"),
+            _audit_meta(3, _tier3_rule_id(reason, eval_res.get("tier3_reasons"))),
+        )
 
     if tier == 1 or decision == "auto_approve":
         if is_file_tool:
@@ -380,8 +676,8 @@ def _evaluate_core(
                 project, target_paths, is_write=is_write_tool, cwd=call_cwd
             )
             if not ok:
-                return _deny(fence_reason)
-        return _allow(reason or "Tier 1 auto-approved")
+                return _deny(fence_reason), _audit_meta(3, "fail_closed:fence_violation")
+        return _allow(reason or "Tier 1 auto-approved"), _audit_meta(1, _tier1_rule_id(eval_res))
 
     if tier == 2 or decision == "delegate":
         if is_file_tool:
@@ -389,11 +685,17 @@ def _evaluate_core(
                 project, target_paths, is_write=is_write_tool, cwd=call_cwd
             )
             if not ok:
-                return _deny(fence_reason)
-            return _allow("safe in-fence file access")
-        return _deny(reason or f"Tier 2 action denied for tool '{raw_tool}'")
+                return _deny(fence_reason), _audit_meta(3, "fail_closed:fence_violation")
+            return _allow("safe in-fence file access"), _audit_meta(2, "in_fence_file")
+        return (
+            _deny(reason or f"Tier 2 action denied for tool '{raw_tool}'"),
+            _audit_meta(2, _tier2_rule_id(reason)),
+        )
 
-    return _deny(f"unexpected evaluator decision '{decision or tier}'")
+    return (
+        _deny(f"unexpected evaluator decision '{decision or tier}'"),
+        _audit_meta(3, "fail_closed:internal_error"),
+    )
 
 
 def evaluate_hook_payload(
@@ -405,12 +707,19 @@ def evaluate_hook_payload(
     projects_dir: str | os.PathLike[str] | None = None,
     env: dict[str, str] | None = None,
     timeout: float | None = None,
+    emit_audit: bool = True,
 ) -> dict[str, Any]:
-    """Evaluate a PreToolUse hook payload with strict fail-closed timeout and error guards."""
+    """Evaluate a PreToolUse hook payload with strict fail-closed timeout and error guards.
+
+    Appends exactly one H8 JSONL telemetry row per call (unless
+    ``emit_audit`` is False); the row write is best-effort and never changes
+    the returned decision.
+    """
+    t0 = time.perf_counter()
     eff_env = dict(os.environ) if env is None else dict(env)
     timeout_s = _parse_timeout_s(timeout, eff_env)
 
-    outcome: list[dict[str, Any]] = []
+    outcome: list[tuple[dict[str, Any], dict[str, Any]]] = []
     error_box: list[BaseException] = []
 
     def _runner() -> None:
@@ -428,19 +737,47 @@ def evaluate_hook_payload(
         except BaseException as exc:  # pragma: no cover - defensive fail-closed guard
             error_box.append(exc)
 
+    result: dict[str, Any]
+    meta: dict[str, Any]
     try:
         worker = threading.Thread(target=_runner, daemon=True)
         worker.start()
         worker.join(timeout_s)
         if worker.is_alive():
-            return _deny("hook evaluation timed out")
-        if error_box:
-            return _deny(f"internal evaluation error: {error_box[0]}")
-        if not outcome or not isinstance(outcome[0], dict):
-            return _deny("hook evaluation produced no decision")
-        return outcome[0]
+            result = _deny("hook evaluation timed out")
+            meta = _audit_meta(3, "fail_closed:timeout")
+        elif error_box:
+            result = _deny(f"internal evaluation error: {error_box[0]}")
+            meta = _audit_meta(3, "fail_closed:internal_error")
+        elif (
+            not outcome
+            or not isinstance(outcome[0], tuple)
+            or len(outcome[0]) != 2
+            or not isinstance(outcome[0][0], dict)
+        ):
+            result = _deny("hook evaluation produced no decision")
+            meta = _audit_meta(3, "fail_closed:internal_error")
+        else:
+            result = outcome[0][0]
+            meta = (
+                outcome[0][1]
+                if isinstance(outcome[0][1], dict)
+                else _audit_meta(3, "fail_closed:internal_error")
+            )
     except Exception as exc:
-        return _deny(f"internal evaluation error: {exc}")
+        result = _deny(f"internal evaluation error: {exc}")
+        meta = _audit_meta(3, "fail_closed:internal_error")
+
+    if emit_audit:
+        _write_audit_entry(
+            payload=payload,
+            env=eff_env,
+            decision=_decision_of(result),
+            tier=meta.get("tier", 3),
+            rule_id=meta.get("rule_id", ""),
+            latency_ms=_elapsed_ms(t0),
+        )
+    return result
 
 
 def _read_stdin_text() -> str:
@@ -456,26 +793,56 @@ def _emit(result: dict[str, Any]) -> None:
     sys.stdout.flush()
 
 
+def _malformed_stdin_result(payload: Any, env: dict[str, str], t0: float) -> int:
+    """Emit the deny for stdin that never parsed as a dict, plus its one audit row."""
+    _write_audit_entry(
+        payload=payload,
+        env=env,
+        decision="deny",
+        tier=3,
+        rule_id="fail_closed:malformed_stdin",
+        latency_ms=_elapsed_ms(t0),
+    )
+    _emit(_deny("malformed or empty hook stdin JSON"))
+    return 0
+
+
 def main() -> int:
+    t0 = time.perf_counter()
+    env = dict(os.environ)
+    payload: Any = None
+    audited = False
     try:
         raw = _read_stdin_text()
         if not raw or not raw.strip():
-            _emit(_deny("malformed or empty hook stdin JSON"))
-            return 0
+            # Set before the helper so a later _emit failure cannot log twice.
+            audited = True
+            return _malformed_stdin_result(None, env, t0)
         try:
             payload = json.loads(raw)
         except ValueError:
-            _emit(_deny("malformed or empty hook stdin JSON"))
-            return 0
+            audited = True
+            return _malformed_stdin_result(None, env, t0)
         if not isinstance(payload, dict):
-            _emit(_deny("malformed or empty hook stdin JSON"))
-            return 0
+            audited = True
+            return _malformed_stdin_result(payload, env, t0)
         result = evaluate_hook_payload(payload)
+        # evaluate_hook_payload already wrote the single JSONL row.
+        audited = True
         _emit(result)
         return 0
     except SystemExit:
         raise
     except BaseException as exc:
+        if not audited:
+            _write_audit_entry(
+                payload=payload,
+                env=env,
+                decision="deny",
+                tier=3,
+                rule_id="fail_closed:internal_error",
+                latency_ms=_elapsed_ms(t0),
+            )
         try:
             _emit(_deny(f"unexpected hook error: {exc}"))
         except BaseException:

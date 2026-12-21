@@ -721,6 +721,8 @@ class _HermeticWolfeDen:
         hdrs: dict = dict(headers or {})
         if token:
             hdrs.setdefault("Authorization", f"Bearer {token}")
+        elif headers is None:
+            hdrs.setdefault(self.server.HUMAN_SESSION_HEADER, self.server.get_human_session_token())
         data = None
         if body is not None:
             data = json.dumps(body).encode("utf-8")

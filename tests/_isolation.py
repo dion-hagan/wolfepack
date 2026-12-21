@@ -137,6 +137,7 @@ _LIVE_HOME_ENV_VARS = (
 _SANDBOX_ONLY_ENV_VARS = (
     ("WOLFEPACK_MEMORY_DIR", ".wolfepack/memory"),
     ("WOLFEPACK_PROPOSALS_DIR", ".wolfepack/skill-proposals"),
+    ("WOLFEDEN_GATE0_AUDIT_LOG", ".wolfepack/gate0-tool-audit.jsonl"),
 )
 
 _SANDBOX_ROOT: pathlib.Path | None = None

@@ -43,19 +43,32 @@ _PERMISSIONS_LOCK = threading.RLock()
 # Matches .env, staging.env, *.env, .env.local, etc. inside paths, rules, or commands,
 # without false-positiving on normal files like environment.py or test_env_vars.py.
 _ENV_SECRET_RE = re.compile(
-    r"(?:^|[/\\*(\"'\s,=:;|&<>])(?:[^\s/\\*(\"',=:;|&<>()]*\.env(?:\.[A-Za-z0-9_.-]+)?|\*\.env)(?:$|[/\\*)\"'\s,;:|&<>=])",
+    r"(?:^|[/\\*(\"'\s,=:;|&<>`])(?:[^\s/\\*(\"',=:;|&<>()`]*\.env(?:\.[A-Za-z0-9_.-]+)?|\*\.env)(?:$|[/\\*)\"'\s,;:|&<>=`])",
     re.IGNORECASE,
 )
 
 # Matches wildcard/glob obfuscations targeting .env files (e.g. *env*, .en?, .e*v, *.env*).
 _ENV_GLOB_SECRET_RE = re.compile(
-    r"(?:^|[/\\*(\"'\s,=:;|&<>])(?:\*+\.?env\*?|\.?env\*+|\.(?:e\*+v|e\?v|en[?*]|e[?*]+|\*+v|\?nv|\?n\?))(?:$|[/\\*)\"'\s,;:|&<>=\.])",
+    r"(?:^|[/\\*(\"'\s,=:;|&<>`])(?:\*+\.?env\*?|\.?env\*+|\.(?:e\*+v|e\?v|en[?*]|e[?*]+|\*+v|\?nv|\?n\?))(?:$|[/\\*)\"'\s,;:|&<>=\.`])",
     re.IGNORECASE,
 )
 
 # Matches well-known credential / private-key filenames as whole path segments.
 _CREDENTIAL_SECRET_RE = re.compile(
-    r"(?:^|[/\\*(\"'\s,=:;|&<>])(?:\.?credentials(?:\.json)?|\.git-credentials|secrets\.json|\.netrc|\.npmrc|id_rsa|id_ed25519|id_ecdsa|id_dsa|[^\s/\\*(\"',=:;|&<>()]+\.(?:pem|p12|pfx|key))(?:$|[/\\*)\"'\s,;:|&<>=])",
+    r"(?:^|[/\\*(\"'\s,=:;|&<>`])(?:\.?credentials(?:\.json)?|\.git-credentials|secrets\.json|runtime-tokens\.json|\.netrc|\.npmrc|id_rsa|id_ed25519|id_ecdsa|id_dsa|[^\s/\\*(\"',=:;|&<>()`]+\.(?:pem|p12|pfx|key))(?:$|[/\\*)\"'\s,;:|&<>=`])",
+    re.IGNORECASE,
+)
+
+# Matches *.token dotfiles/paths (.token, auth.token, *.token) and *-token credential filenames
+# (human-session-token, api-token, lan-hub-token.json, *-token, .service-token). Never matches
+# CLI flags starting with '-' ('--token', '--auth-token') or underscore names (tokens.py,
+# test_token.py, runtime_tokens.py).
+_TOKEN_SECRET_RE = re.compile(
+    r"(?:^|[/\\*(\"'\s,=:;|&<>`])(?:"
+    r"\*+\.token(?:\.[A-Za-z0-9_.-]+)?"
+    r"|(?:[^\s/\\*(\"',=:;|&<>()`-][^\s/\\*(\"',=:;|&<>()`]*)?\.token(?:\.[A-Za-z0-9_.-]+)?"
+    r"|(?:[^\s/\\*(\"',=:;|&<>()`-][^\s/\\*(\"',=:;|&<>()`]*|\*+)-token(?:\.[A-Za-z0-9_.-]+)?"
+    r")(?:$|[/\\*)\"'\s,;:|&<>=`])",
     re.IGNORECASE,
 )
 
@@ -488,6 +501,7 @@ def is_protected_secret_target(text) -> bool:
         _ENV_SECRET_RE.search(cleaned)
         or _ENV_GLOB_SECRET_RE.search(cleaned)
         or _CREDENTIAL_SECRET_RE.search(cleaned)
+        or _TOKEN_SECRET_RE.search(cleaned)
     )
 
 
@@ -1637,6 +1651,64 @@ def _is_set_preview_script(resolved: pathlib.Path) -> bool:
         return False
 
 
+def _detect_active_worktree_root(cwd) -> tuple:
+    """Return ``(worktree_root, main_checkout)`` for ``cwd``, or ``(None, None)`` outside a worktree.
+
+    A linked worktree's ``.git`` is a *file* containing ``gitdir: <admin dir>`` whose parent
+    directories are ``<main>/.git/worktrees/<name>``; ``main_checkout`` is then ``<main>``.
+    A ``.git`` *directory* means a normal main checkout, so the walk stops. As a syntactic
+    fallback for test fixtures without a real ``.git``, a ``<repo>/.claude/worktrees/<name>``
+    layout is recognized from the path parts alone.
+    """
+    if not cwd or not str(cwd).strip():
+        return (None, None)
+    try:
+        cur = pathlib.Path(str(cwd).strip()).expanduser().resolve(strict=False)
+    except (OSError, RuntimeError, ValueError):
+        return (None, None)
+    candidate = cur
+    for _ in range(20):
+        dot_git = candidate / ".git"
+        try:
+            if dot_git.is_file():
+                main_checkout = None
+                try:
+                    with dot_git.open("r", encoding="utf-8", errors="replace") as fh:
+                        head = fh.read(4096)
+                    lines = head.splitlines()
+                    first_line = lines[0].strip() if lines else ""
+                except OSError:
+                    first_line = ""
+                if first_line.lower().startswith("gitdir:"):
+                    gitdir_str = first_line[len("gitdir:"):].strip()
+                    if gitdir_str:
+                        try:
+                            gitdir = pathlib.Path(gitdir_str)
+                            if not gitdir.is_absolute():
+                                gitdir = candidate / gitdir
+                            if (
+                                gitdir.parent.name.lower() == "worktrees"
+                                and gitdir.parent.parent.name.lower() == ".git"
+                            ):
+                                main_checkout = gitdir.parent.parent.parent
+                        except (OSError, RuntimeError, ValueError):
+                            main_checkout = None
+                return (candidate, main_checkout)
+            if dot_git.is_dir():
+                break
+        except OSError:
+            break
+        candidate = candidate.parent
+    parts = [p.lower() for p in cur.parts]
+    for i in range(len(parts)):
+        if parts[i] != ".claude" or i + 2 >= len(parts) or parts[i + 1] != "worktrees":
+            continue
+        wt_root = pathlib.Path(*cur.parts[: i + 3])
+        main_checkout = pathlib.Path(*cur.parts[:i]) if i > 0 else None
+        return (wt_root, main_checkout)
+    return (None, None)
+
+
 def evaluate_project_path_fence(project, target_path, *, is_write=False, cwd=None) -> dict:
     """Evaluate one target path against a project's write/read fence (stdlib-only, never raises)."""
     resolved = _resolve_fence_path(target_path, cwd=cwd, project=project)
@@ -1666,6 +1738,45 @@ def evaluate_project_path_fence(project, target_path, *, is_write=False, cwd=Non
         return result
 
     root = str(proj.get("root_cwd") or proj.get("cwd") or "").strip()
+
+    # Active-worktree fence: when the session cwd sits inside a linked worktree, writes are
+    # confined to that worktree (the main checkout and sibling worktrees need human approval).
+    if cwd:
+        wt_root, main_checkout = _detect_active_worktree_root(cwd)
+        if wt_root is not None:
+            wt_belongs = bool(
+                not root
+                or _path_within(wt_root, root)
+                or (main_checkout is not None and _path_within(main_checkout, root))
+            )
+            wt_in_extra_rw = False
+            wt_extra_dirs = proj.get("extra_dirs")
+            if isinstance(wt_extra_dirs, (list, tuple)):
+                for entry in wt_extra_dirs:
+                    if isinstance(entry, str):
+                        path_val, mode = entry, "ro"
+                    elif isinstance(entry, dict):
+                        path_val = entry.get("path") or entry.get("dir") or ""
+                        mode = str(entry.get("mode") or "ro").strip().lower()
+                    else:
+                        continue
+                    clean_path = str(path_val or "").strip()
+                    if not clean_path or mode != "rw":
+                        continue
+                    if _path_within(wt_root, clean_path):
+                        wt_in_extra_rw = True
+                        break
+            if (wt_belongs or wt_in_extra_rw) and _path_within(resolved, str(wt_root)):
+                result.update(allowed=True, in_root=True, reason="inside active worktree")
+                return result
+            if is_write:
+                result["reason"] = (
+                    "write outside active worktree "
+                    "(main checkout / sibling worktree writes require human approval)"
+                )
+                return result
+            # Reads outside the active worktree fall through to the root / extra_dirs logic.
+
     if root and _path_within(resolved, root):
         result.update(allowed=True, in_root=True, reason="inside project root")
         return result
@@ -2102,6 +2213,713 @@ def _parse_git_subcommand(tokens: list[str]) -> tuple[str, list[str], list[str]]
     return sub, toks[idx + 1:], global_dirs
 
 
+#: Ops / cloud / SaaS CLIs whose every invocation is Tier 3 (human-only), never Tier 1.
+_OPS_CLOUD_TIER3_EXES = frozenset({
+    "kubectl", "terraform", "aws", "gcloud", "az", "flyctl", "fly", "heroku", "railway",
+    "pulumi", "helm", "eksctl", "stripe", "vercel", "wrangler", "supabase",
+})
+
+#: ``gh`` subcommand verb pairs that are always destructive and therefore always Tier 3.
+_GH_DESTRUCTIVE_SUBCOMMANDS = {
+    ("repo", "delete"), ("repo", "edit"), ("repo", "archive"), ("repo", "rename"), ("repo", "transfer"),
+    ("secret", "set"), ("secret", "delete"), ("secret", "remove"),
+    ("variable", "set"), ("variable", "delete"), ("variable", "remove"),
+    ("release", "create"), ("release", "delete"), ("release", "edit"), ("release", "upload"),
+    ("workflow", "run"), ("workflow", "disable"), ("workflow", "enable"),
+    ("pr", "close"), ("pr", "ready"), ("pr", "reopen"),
+    ("issue", "delete"), ("issue", "close"), ("issue", "create"), ("issue", "edit"),
+    ("ssh-key", "add"), ("ssh-key", "delete"),
+    ("gpg-key", "add"), ("gpg-key", "delete"),
+}
+
+#: ``gh api`` flags that turn a read into a mutation.
+_GH_API_WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+_GH_API_WRITE_FLAGS = frozenset({"-f", "-F", "--field", "--raw-field", "--input"})
+
+#: git subcommands that mutate shared state when run outside the active worktree fence.
+_GIT_WRITE_SUBCOMMANDS = frozenset({
+    "add", "commit", "checkout", "switch", "restore", "merge", "rebase", "cherry-pick",
+    "reset", "clean", "apply", "am", "mv", "rm", "stash",
+})
+
+#: WolfeDen's local ops port (and its URL env vars) in any shell segment.
+_WOLFEDEN_4100_RE = re.compile(
+    r"(?:(?:127\.0\.0\.1|localhost|\[::1\]|::1|0\.0\.0\.0|host\.docker\.internal):4100\b"
+    r"|:4100(?:/|\b|$)|\$WOLFEDEN_URL\b|\$\{WOLFEDEN_URL\}|%WOLFEDEN_URL%)",
+    re.IGNORECASE,
+)
+_WOLFEDEN_HTTP_GENERIC_RE = re.compile(
+    r"(?:(?:-X|--request|--method|-Method)\s*=?\s*(?:POST|PUT|PATCH|DELETE)\b"
+    r"|(?:^|\s)(?:-d|--data(?:-[a-z]+)?|--json|-Body)\b)",
+    re.IGNORECASE,
+)
+_CURL_WRITE_FLAG_EXACT = frozenset({
+    "-d", "--data", "--data-raw", "--data-binary", "--data-urlencode", "--data-ascii",
+    "--json", "-F", "--form", "--form-string", "-T", "--upload-file",
+})
+_CURL_WRITE_FLAG_PREFIXES = ("--data", "--json", "--form", "--upload-file")
+_WGET_WRITE_FLAGS = frozenset({"--post-data", "--post-file", "--body-data", "--body-file"})
+_HTTPIE_WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+_PY_HTTP_LIB_RE = re.compile(r"urllib|requests|http\.client|httpx|aiohttp|fetch", re.IGNORECASE)
+_PY_HTTP_WRITE_RE = re.compile(
+    r"POST|PUT|PATCH|DELETE|data=|json=|method=|\.post\(|\.put\(|\.patch\(|\.delete\("
+    r"|urlopen\s*\([^)]*,|Request\s*\([^)]*,",
+    re.IGNORECASE,
+)
+_PS_WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+
+def _is_rg_grep_ignore_bypass(exe_stem: str, tokens: list[str]) -> bool:
+    """True when rg/grep/git grep are told to bypass ignore rules and scan hidden/ignored files."""
+    toks = [str(t) for t in (tokens or [])]
+    if exe_stem in ("rg", "ripgrep", "grep", "egrep", "fgrep"):
+        for tok in toks[1:]:
+            if tok == "--":
+                break
+            low = tok.lower()
+            if low in ("--no-ignore", "--hidden", "--unrestricted") or low.startswith("--no-ignore-"):
+                return True
+            if tok.startswith("-") and not tok.startswith("--") and len(tok) >= 2:
+                if "u" in tok[1:] or "." in tok[1:]:
+                    return True
+        return False
+    if exe_stem == "git":
+        sub, sub_args, _gdirs = _parse_git_subcommand(toks)
+        if sub == "grep" and any(str(a).strip().lower() in ("--no-index", "--untracked") for a in sub_args):
+            return True
+    return False
+
+
+def _has_shell_chain_or_substitution(command: str) -> bool:
+    """True when a shell command contains newlines, chain operators, or command substitution.
+
+    Chain operators (``;``, ``|``, ``&&``, ``||``, lone ``&``), backticks, ``$()``, and process
+    substitutions (``<(`` / ``>(``) all exit Tier 1 auto-approve; substitutions inside double
+    quotes count (bash still expands them), those inside single quotes do not.
+    """
+    command = _BENIGN_REDIRECT_RE.sub(" ", str(command or ""))
+    if "\n" in command or "\r" in command:
+        return True
+    quote = None
+    i = 0
+    n = len(command)
+    while i < n:
+        ch = command[i]
+        if quote == "'":
+            if ch == "'":
+                quote = None
+            i += 1
+            continue
+        if quote == '"':
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == '"':
+                quote = None
+                i += 1
+                continue
+            if ch == "`":
+                return True
+            if ch == "$" and i + 1 < n and command[i + 1] == "(":
+                return True
+            i += 1
+            continue
+        if ch in (";", "|", "&", "`"):
+            return True
+        if ch in ("$", "<", ">") and i + 1 < n and command[i + 1] == "(":
+            return True
+        if ch == "\\":
+            i += 2
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+        i += 1
+    return False
+
+
+def _extract_all_substitution_segments(command: str) -> tuple[list[str], bool]:
+    """Return ``(inner_texts, malformed)`` for every ``$(...)`` / backtick substitution in ``command``.
+
+    Recurses into nested substitutions and tracks quotes: ``$(`` / backticks inside double quotes
+    and outside quotes substitute; those inside single quotes are literal. ``malformed`` is True
+    on an unclosed ``$(``, an unmatched backtick, or a process substitution (``<(`` / ``>(``).
+    """
+    text = str(command or "")
+    inners: list[str] = []
+    malformed = False
+
+    def _scan(s: str, depth: int) -> None:
+        nonlocal malformed
+        if depth > 6:
+            malformed = True
+            return
+        quote = None
+        i = 0
+        n = len(s)
+        while i < n:
+            ch = s[i]
+            if quote == "'":
+                if ch == "'":
+                    quote = None
+                i += 1
+                continue
+            if quote == '"':
+                if ch == "\\":
+                    i += 2
+                    continue
+                if ch == '"':
+                    quote = None
+                    i += 1
+                    continue
+                if ch == "`":
+                    j = i + 1
+                    while j < n:
+                        if s[j] == "\\":
+                            j += 2
+                            continue
+                        if s[j] == "`":
+                            break
+                        j += 1
+                    if j >= n:
+                        malformed = True
+                        i = n
+                        break
+                    inner = s[i + 1 : j]
+                    if inner.strip():
+                        inners.append(inner)
+                    _scan(inner, depth + 1)
+                    i = j + 1
+                    continue
+                if ch == "$" and i + 1 < n and s[i + 1] == "(":
+                    j = i + 2
+                    paren_depth = 1
+                    q2 = None
+                    while j < n:
+                        c2 = s[j]
+                        if q2:
+                            if c2 == q2:
+                                q2 = None
+                            elif c2 == "\\" and q2 == '"':
+                                j += 1
+                            j += 1
+                            continue
+                        if c2 in ("'", '"'):
+                            q2 = c2
+                        elif c2 == "(":
+                            paren_depth += 1
+                        elif c2 == ")":
+                            paren_depth -= 1
+                            if paren_depth == 0:
+                                break
+                        j += 1
+                    if j >= n:
+                        malformed = True
+                        i = n
+                        break
+                    inner = s[i + 2 : j]
+                    if inner.strip():
+                        inners.append(inner)
+                    _scan(inner, depth + 1)
+                    i = j + 1
+                    continue
+                if ch in ("<", ">") and i + 1 < n and s[i + 1] == "(":
+                    malformed = True
+                    i += 1
+                    continue
+                i += 1
+                continue
+            # Outside quotes: backslash escapes the next character; single quotes are literal.
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == "'":
+                quote = "'"
+                i += 1
+                continue
+            if ch == '"':
+                quote = '"'
+                i += 1
+                continue
+            if ch == "`":
+                j = i + 1
+                while j < n:
+                    if s[j] == "\\":
+                        j += 2
+                        continue
+                    if s[j] == "`":
+                        break
+                    j += 1
+                if j >= n:
+                    malformed = True
+                    i = n
+                    break
+                inner = s[i + 1 : j]
+                if inner.strip():
+                    inners.append(inner)
+                _scan(inner, depth + 1)
+                i = j + 1
+                continue
+            if ch == "$" and i + 1 < n and s[i + 1] == "(":
+                j = i + 2
+                paren_depth = 1
+                q2 = None
+                while j < n:
+                    c2 = s[j]
+                    if q2:
+                        if c2 == q2:
+                            q2 = None
+                        elif c2 == "\\" and q2 == '"':
+                            j += 1
+                        j += 1
+                        continue
+                    if c2 in ("'", '"'):
+                        q2 = c2
+                    elif c2 == "(":
+                        paren_depth += 1
+                    elif c2 == ")":
+                        paren_depth -= 1
+                        if paren_depth == 0:
+                            break
+                    j += 1
+                if j >= n:
+                    malformed = True
+                    i = n
+                    break
+                inner = s[i + 2 : j]
+                if inner.strip():
+                    inners.append(inner)
+                _scan(inner, depth + 1)
+                i = j + 1
+                continue
+            if ch in ("<", ">") and i + 1 < n and s[i + 1] == "(":
+                malformed = True
+                i += 1
+                continue
+            i += 1
+
+    _scan(text, 0)
+    return inners, malformed
+
+
+def _is_shell_command_unparseable_or_obfuscated(command: str) -> str:
+    """Return a Tier-3 reason when a shell command is malformed or backslash-obfuscated, else ''.
+
+    Flags unterminated quotes, malformed substitutions / process substitutions, leading, trailing
+    or empty chain operators, segments that fail ``shlex`` parsing, and unquoted backslash
+    obfuscation in a segment's leading executable token (``r\\m``, ``\\rm``, ``g\\it``) while
+    allowing legitimate Windows paths (``C:\\...``, ``.\\scripts\\x.py``, ``..\\foo``).
+    """
+    raw = str(command or "")
+    if not raw.strip():
+        return ""
+
+    # 1. Unterminated single / double quotes anywhere in the command.
+    quote = None
+    i = 0
+    n = len(raw)
+    while i < n:
+        ch = raw[i]
+        if quote == "'":
+            if ch == "'":
+                quote = None
+            i += 1
+            continue
+        if quote == '"':
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == '"':
+                quote = None
+            i += 1
+            continue
+        if ch == "\\":
+            i += 2
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+        i += 1
+    if quote is not None:
+        return "shell command contains unterminated quotes and requires human approval"
+
+    # 2. Malformed substitutions / process substitutions.
+    _inners, malformed = _extract_all_substitution_segments(raw)
+    if malformed:
+        return "shell command has malformed command substitution or process substitution"
+
+    # 3. Leading, trailing, or empty chain operators (ignoring benign 2>&1 / 2>/dev/null redirects).
+    op_scan = _BENIGN_REDIRECT_RE.sub(" ", raw)
+    ops = []
+    quote = None
+    i = 0
+    n = len(op_scan)
+    while i < n:
+        ch = op_scan[i]
+        if quote:
+            if ch == quote:
+                quote = None
+            elif ch == "\\" and quote == '"' and i + 1 < n:
+                i += 1
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if ch in ("&", "|"):
+            if i + 1 < n and op_scan[i + 1] == ch:
+                ops.append((i, i + 2))
+                i += 2
+                continue
+            ops.append((i, i + 1))
+            i += 1
+            continue
+        if ch == ";":
+            ops.append((i, i + 1))
+            i += 1
+            continue
+        i += 1
+    if ops:
+        if op_scan[: ops[0][0]].strip() == "":
+            return "shell command starts with a chain operator and requires human approval"
+        if op_scan[ops[-1][1] :].strip() == "":
+            return "shell command ends with a chain operator and requires human approval"
+        for (a_start, a_end), (b_start, _b_end) in zip(ops, ops[1:]):
+            if op_scan[a_end:b_start].strip() == "":
+                return "shell command contains an empty chain segment and requires human approval"
+
+    # 4. Per-segment shlex parseability and 5. backslash obfuscation of the leading executable.
+    for segment in _split_tier3_shell_segments(raw):
+        cleaned = _BENIGN_REDIRECT_RE.sub(" ", segment).strip()
+        if not cleaned:
+            continue
+        posix = not bool(re.search(r"[A-Za-z]:\\", cleaned))
+        try:
+            toks = shlex.split(cleaned, posix=posix)
+        except ValueError:
+            return "shell command cannot be parsed and requires human approval"
+        toks = [t for t in toks if t]
+        if not toks:
+            continue
+        first_raw = _first_raw_token(cleaned)
+        if first_raw is None:
+            continue
+        if "\\" in first_raw and not _WIN_EXPLICIT_PATH_RE.match(first_raw.strip("\"'")):
+            return "shell command uses unquoted backslash obfuscation and requires human approval"
+    return ""
+
+
+def _first_raw_token(text: str):
+    """Return the raw (unquoted-preserving) first whitespace-delimited token of ``text``, or None."""
+    i = 0
+    n = len(text)
+    while i < n and text[i] in " \t":
+        i += 1
+    if i >= n:
+        return None
+    buf = []
+    while i < n:
+        ch = text[i]
+        if ch in " \t":
+            break
+        if ch == "\\":
+            buf.append(ch)
+            if i + 1 < n:
+                buf.append(text[i + 1])
+                i += 2
+            else:
+                i += 1
+            continue
+        if ch == "'":
+            buf.append(ch)
+            i += 1
+            while i < n and text[i] != "'":
+                buf.append(text[i])
+                i += 1
+            if i < n:
+                buf.append(text[i])
+                i += 1
+            continue
+        if ch == '"':
+            buf.append(ch)
+            i += 1
+            while i < n:
+                if text[i] == "\\" and i + 1 < n:
+                    buf.append(text[i])
+                    buf.append(text[i + 1])
+                    i += 2
+                    continue
+                buf.append(text[i])
+                i += 1
+                if text[i - 1] == '"':
+                    break
+            continue
+        buf.append(ch)
+        i += 1
+    return "".join(buf)
+
+
+def _is_gh_api_write_segment(tokens: list[str]) -> bool:
+    """True for a ``gh api`` call that mutates (``-X POST`` / ``--method PUT`` / ``-f`` / ``--input`` ...)."""
+    toks = [str(t) for t in (tokens or [])]
+    if len(toks) < 2 or toks[1].lower() != "api":
+        return False
+    idx = 2
+    n = len(toks)
+    while idx < n:
+        tok = toks[idx]
+        low = tok.lower()
+        if low in ("-x", "--method"):
+            if idx + 1 < n and toks[idx + 1].strip().upper() in _GH_API_WRITE_METHODS:
+                return True
+            idx += 2
+            continue
+        for flag in ("--method=", "--request="):
+            if low.startswith(flag):
+                if tok.split("=", 1)[1].strip().upper() in _GH_API_WRITE_METHODS:
+                    return True
+                break
+        if low.startswith("-x") and len(tok) > 2 and tok[2:].strip().upper() in _GH_API_WRITE_METHODS:
+            return True
+        if low in _GH_API_WRITE_FLAGS:
+            return True
+        if any(low.startswith(flag + "=") for flag in ("--field", "--raw-field", "--input")):
+            return True
+        idx += 1
+    return False
+
+
+def _is_wolfeden_non_get_http_segment(segment: str, exe_stem: str, eff_tokens: list[str]) -> bool:
+    """True when a shell segment makes a non-GET HTTP call against localhost WolfeDen (:4100).
+
+    Plain GETs (``curl http://127.0.0.1:4100/api/health``, ``Invoke-RestMethod <url>``) return
+    False; anything with a write method, a body, or an upload returns True.
+    """
+    seg = str(segment or "")
+    if not _WOLFEDEN_4100_RE.search(seg):
+        return False
+    toks = [str(t) for t in (eff_tokens or [])]
+    if exe_stem == "curl":
+        idx = 0
+        n = len(toks)
+        while idx < n:
+            tok = toks[idx]
+            low = tok.lower()
+            if low in ("-x", "--request"):
+                if idx + 1 < n and toks[idx + 1].strip().upper() not in ("GET", "HEAD"):
+                    return True
+                idx += 2
+                continue
+            if low.startswith("--request="):
+                if tok.split("=", 1)[1].strip().upper() not in ("GET", "HEAD"):
+                    return True
+                idx += 1
+                continue
+            if low.startswith("-x") and len(tok) > 2:
+                if tok[2:].strip().upper() not in ("GET", "HEAD"):
+                    return True
+                idx += 1
+                continue
+            if low in _CURL_WRITE_FLAG_EXACT:
+                return True
+            if len(low) > 2 and low.startswith("-d"):
+                return True  # attached short form: -dPOST, -d@file, ...
+            if tok.startswith("-") and not tok.startswith("--") and len(tok) >= 2:
+                short_chars = tok[1:]
+                if any(ch in ("d", "F", "T") for ch in short_chars):
+                    return True
+                if "X" in short_chars:
+                    after_x = short_chars.split("X", 1)[1].strip().upper()
+                    if after_x:
+                        if after_x not in ("GET", "HEAD"):
+                            return True
+                    elif idx + 1 < n and toks[idx + 1].strip().upper() not in ("GET", "HEAD"):
+                        return True
+            if any(low.startswith(prefix) for prefix in _CURL_WRITE_FLAG_PREFIXES):
+                return True
+            if any(low.startswith(flag + "=") for flag in ("--data", "--json", "--form", "--upload-file")):
+                return True
+            idx += 1
+        return False
+    if exe_stem == "wget":
+        idx = 0
+        n = len(toks)
+        while idx < n:
+            tok = toks[idx]
+            low = tok.lower()
+            if low == "--method":
+                if idx + 1 < n and toks[idx + 1].strip().upper() not in ("GET", "HEAD"):
+                    return True
+                idx += 2
+                continue
+            if low.startswith("--method="):
+                if tok.split("=", 1)[1].strip().upper() not in ("GET", "HEAD"):
+                    return True
+                idx += 1
+                continue
+            if low in _WGET_WRITE_FLAGS:
+                return True
+            idx += 1
+        return False
+    if exe_stem in ("http", "httpie"):
+        return any(str(t).strip().upper() in _HTTPIE_WRITE_METHODS for t in toks[1:])
+    if exe_stem in ("invoke-webrequest", "iwr", "invoke-restmethod", "irm"):
+        idx = 0
+        n = len(toks)
+        while idx < n:
+            tok = toks[idx]
+            low = tok.lower()
+            if low in ("-method", "-m"):
+                if idx + 1 < n and toks[idx + 1].strip().upper() in _PS_WRITE_METHODS:
+                    return True
+                idx += 2
+                continue
+            if low.startswith("-method=") or low.startswith("-m="):
+                if tok.split("=", 1)[1].strip().upper() in _PS_WRITE_METHODS:
+                    return True
+                idx += 1
+                continue
+            if low in ("-body", "-infile"):
+                return True
+            if low.startswith("-body=") or low.startswith("-infile="):
+                return True
+            idx += 1
+        return False
+    if exe_stem in ("python", "python3", "py", "node", "deno"):
+        return bool(_PY_HTTP_LIB_RE.search(seg) and _PY_HTTP_WRITE_RE.search(seg))
+    return bool(_WOLFEDEN_HTTP_GENERIC_RE.search(seg))
+
+
+def _eval_segment_shell_reasons(
+    segment: str,
+    *,
+    project=None,
+    cwd=None,
+) -> list[str]:
+    """Evaluate one shell segment (from any chain level) for Tier-3 escalation reasons."""
+    reasons: list[str] = []
+    cleaned_seg = _BENIGN_REDIRECT_RE.sub(" ", str(segment or "")).strip()
+    if not cleaned_seg:
+        return reasons
+    if is_protected_secret_target(cleaned_seg):
+        reasons.append("protected secret target requires human approval")
+    try:
+        raw_tokens = [t.strip("\"'") for t in shlex.split(cleaned_seg, posix=(os.name != "nt")) if t.strip("\"'")]
+    except ValueError:
+        raw_tokens = [t.strip("\"'") for t in cleaned_seg.split() if t.strip("\"'")]
+    if not raw_tokens:
+        return reasons
+    exe_stem, eff_tokens = _unwrap_wrapper_tokens(raw_tokens)
+    if not exe_stem or not eff_tokens:
+        return reasons
+
+    # Destructive / raw-shell / find / inline-python guardrails.
+    if exe_stem in _DESTRUCTIVE_CHAIN_EXES:
+        reasons.append(f"destructive command '{exe_stem}' requires human approval")
+    elif exe_stem in _RAW_SHELL_EXES:
+        reasons.append(f"raw shell '{exe_stem}' requires human approval")
+    elif exe_stem == "find" and any(str(t).strip().lower() in _FIND_DANGEROUS_FLAGS for t in eff_tokens[1:]):
+        reasons.append("find with -delete/-exec requires human approval")
+    elif exe_stem in _PYTHON_EXES and any(t == "-c" for t in eff_tokens[1:]):
+        if re.search(r"\b(?:os\.system|subprocess|shutil\.rmtree|open\s*\()", cleaned_seg, re.IGNORECASE):
+            reasons.append("python -c with filesystem or subprocess execution requires human approval")
+
+    # rg / grep / git grep ignore-rule bypasses.
+    if _is_rg_grep_ignore_bypass(exe_stem, eff_tokens):
+        reasons.append("search that ignores ignore rules (rg/grep bypass) requires human approval")
+
+    # ops/admin/cloud CLIs.
+    if exe_stem in _OPS_CLOUD_TIER3_EXES:
+        reasons.append(f"ops/cloud CLI '{exe_stem}' requires human approval")
+    if exe_stem in ("admin", "admin.py"):
+        reasons.append("ops/admin CLI 'admin.py' requires human approval")
+    elif exe_stem in _PYTHON_EXES:
+        for tok in eff_tokens[1:]:
+            if str(tok).startswith("-"):
+                continue
+            base = pathlib.PurePath(str(tok).replace("\\", "/")).name.lower()
+            if base == "admin.py":
+                reasons.append("ops/admin CLI 'admin.py' requires human approval")
+                break
+
+    # doctl: every invocation is Tier 3 except read-only ``doctl apps get|list-deployments|logs``
+    # under the app-ops preset.
+    if exe_stem == "doctl":
+        doctl_read_ok = (
+            _project_has_preset(project, "app-ops")
+            and len(eff_tokens) >= 3
+            and eff_tokens[1].lower() == "apps"
+            and eff_tokens[2].lower() in ("get", "list-deployments", "logs")
+        )
+        if not doctl_read_ok:
+            reasons.append("ops/cloud CLI 'doctl' requires human approval")
+
+    # gh: safe ``pr merge --match-head-commit <sha>`` stays delegatable under app-ops; every
+    # other gh mutation (including destructive subcommands and mutating ``gh api``) is Tier 3.
+    if exe_stem == "gh" and len(eff_tokens) >= 3 and eff_tokens[1].lower() == "pr" and eff_tokens[2].lower() == "merge":
+        lows = [str(t).strip().lower() for t in eff_tokens]
+        if any(
+            low in ("--admin", "--auto") or low.startswith("--admin=") or low.startswith("--auto=")
+            for low in lows
+        ):
+            reasons.append("gh pr merge --admin/--auto requires human approval")
+        elif _project_has_preset(project, "app-ops") and _is_safe_gh_pr_merge_segment(eff_tokens):
+            pass  # allow-listed safe merge under app-ops
+        elif not _is_safe_gh_pr_merge_segment(eff_tokens):
+            reasons.append("gh pr merge without --match-head-commit requires human approval")
+        else:
+            reasons.append("gh pr merge requires human approval (cloud or production mutation)")
+    elif exe_stem == "gh":
+        lows = [str(t).strip().lower() for t in eff_tokens]
+        gh_destructive = len(lows) >= 3 and (lows[1], lows[2]) in _GH_DESTRUCTIVE_SUBCOMMANDS
+        gh_api_write = _is_gh_api_write_segment(eff_tokens)
+        if gh_destructive or gh_api_write:
+            reasons.append("destructive gh command requires human approval")
+
+    # git guardrails: push to main/force/hard-reset/clean, stash, and -C writes outside the fence.
+    if exe_stem == "git":
+        sub, sub_args, gdirs = _parse_git_subcommand(eff_tokens)
+        if sub == "push":
+            if _is_git_push_to_protected_branch(eff_tokens):
+                reasons.append("git push to main/master requires human approval")
+            if any(
+                str(a).strip().lower() in ("-f", "--force", "--force-with-lease")
+                or str(a).strip().lower().startswith("--force-with-lease=")
+                for a in sub_args
+            ):
+                reasons.append("git push --force requires human approval")
+        elif sub == "reset" and any(str(a).strip().lower() == "--hard" for a in sub_args):
+            reasons.append("git reset --hard requires human approval")
+        elif sub == "clean" and any(
+            str(a).strip().lower() == "--force" or re.match(r"^-[A-Za-z]*f", str(a).strip())
+            for a in sub_args
+        ):
+            reasons.append("git clean -f requires human approval")
+        elif sub == "stash" and not (len(sub_args) == 1 and str(sub_args[0]).strip().lower() == "list"):
+            reasons.append("git stash mutates state shared across worktrees and requires human approval")
+        if project is not None and gdirs and sub in _GIT_WRITE_SUBCOMMANDS:
+            for gdir in gdirs:
+                if not evaluate_project_path_fence(project, gdir, is_write=True, cwd=cwd)["allowed"]:
+                    reasons.append(
+                        f"git write outside active worktree/project fence ('{gdir}') requires human approval"
+                    )
+                    break
+
+    # Non-GET HTTP calls targeting localhost WolfeDen (:4100).
+    if _is_wolfeden_non_get_http_segment(segment, exe_stem, eff_tokens):
+        reasons.append("non-GET HTTP call to localhost WolfeDen (:4100) requires human approval")
+
+    # Shell file mutations outside the project write fence.
+    if project is not None:
+        for target in _shell_file_mutation_targets(segment):
+            if not evaluate_project_path_fence(project, target, is_write=True, cwd=cwd)["allowed"]:
+                reasons.append(f"shell write outside the project fence ('{target}') requires human approval")
+                break
+    return reasons
+
+
 #: Git push flags that consume the following token as their value.
 _GIT_PUSH_VALUE_FLAGS = ("--repo", "-o", "--push-option", "--receive-pack", "--exec", "--signed")
 
@@ -2220,6 +3038,18 @@ def _is_tier3_rule_string(rule: str) -> str:
     return _tier3_shell_reasons(cleaned)
 
 
+def _all_tier3_shell_segments(command: str) -> list[str]:
+    """Chain segments of ``command`` plus every segment inside recursive command substitutions."""
+    cmd = str(command or "")
+    segments = list(_split_tier3_shell_segments(cmd))
+    inners, _malformed = _extract_all_substitution_segments(cmd)
+    for inner in inners:
+        for seg in _split_tier3_shell_segments(inner):
+            if seg not in segments:
+                segments.append(seg)
+    return segments
+
+
 def _tier3_shell_reasons(command: str) -> str:
     """Return a human reason when a shell command string is destructive/unsafe, else ''."""
     cmd = str(command or "").strip()
@@ -2246,6 +3076,12 @@ def _tier3_shell_reasons(command: str) -> str:
             return "destructive commands are Tier 3"
         if exe_stem == "git" and _is_git_push_to_protected_branch(_tokens):
             return "git push to main/master is Tier 3"
+    if _is_shell_command_unparseable_or_obfuscated(cmd):
+        return "unparseable or obfuscated shell command is Tier 3"
+    for segment in _all_tier3_shell_segments(cmd):
+        seg_reasons = _eval_segment_shell_reasons(segment)
+        if seg_reasons:
+            return seg_reasons[0]
     return ""
 
 
@@ -2499,10 +3335,20 @@ def _tier3_shell_escalation_reasons(
     if not cmd:
         return reasons
 
-    # 1. Destructive executables anywhere in the chain (including across \n, &, and wrapper exes like timeout/env/xargs).
+    # 0. Malformed / obfuscated shell commands are always Tier 3.
+    obfuscated = _is_shell_command_unparseable_or_obfuscated(cmd)
+    if obfuscated:
+        reasons.append(obfuscated)
+
+    # 1. Evaluate every chain segment -- including segments recursively extracted from command
+    #    substitutions -- for destructive / raw-shell / find / python -c / rg-grep ignore bypass /
+    #    admin.py / ops-cloud / doctl / gh / git guardrails / :4100 non-GET / write-fence checks.
     parsed_segments = []
-    for segment in _split_tier3_shell_segments(cmd):
+    for segment in _all_tier3_shell_segments(cmd):
+        reasons.extend(_eval_segment_shell_reasons(segment, project=project, cwd=cwd))
         cleaned_seg = _BENIGN_REDIRECT_RE.sub(" ", segment).strip()
+        if not cleaned_seg:
+            continue
         try:
             raw_tokens = [t.strip("\"'") for t in shlex.split(cleaned_seg, posix=(os.name != "nt")) if t.strip("\"'")]
         except ValueError:
@@ -2511,46 +3357,6 @@ def _tier3_shell_escalation_reasons(
             continue
         exe_stem, eff_tokens = _unwrap_wrapper_tokens(raw_tokens)
         parsed_segments.append((segment, exe_stem, eff_tokens))
-        if exe_stem in _DESTRUCTIVE_CHAIN_EXES:
-            reasons.append(f"destructive command '{exe_stem}' requires human approval")
-        elif exe_stem in _RAW_SHELL_EXES:
-            reasons.append(f"raw shell '{exe_stem}' requires human approval")
-        elif exe_stem == "find" and any(str(t).strip().lower() in _FIND_DANGEROUS_FLAGS for t in eff_tokens[1:]):
-            reasons.append("find with -delete/-exec requires human approval")
-        elif exe_stem in ("python", "python3", "py") and any(t == "-c" for t in eff_tokens[1:]):
-            if re.search(r"\b(?:os\.system|subprocess|shutil\.rmtree|open\s*\()", segment, re.IGNORECASE):
-                reasons.append("python -c with filesystem or subprocess execution requires human approval")
-
-        # 1b. Git / gh hard guardrails, evaluated per segment (never relaxed by any preset).
-        if exe_stem == "git":
-            sub, sub_args, _gdirs = _parse_git_subcommand(eff_tokens)
-            if sub == "push":
-                if _is_git_push_to_protected_branch(eff_tokens):
-                    reasons.append("git push to main/master requires human approval")
-                if any(
-                    str(a).strip().lower() in ("-f", "--force", "--force-with-lease")
-                    or str(a).strip().lower().startswith("--force-with-lease=")
-                    for a in sub_args
-                ):
-                    reasons.append("git push --force requires human approval")
-            elif sub == "reset" and any(str(a).strip().lower() == "--hard" for a in sub_args):
-                reasons.append("git reset --hard requires human approval")
-            elif sub == "clean" and any(
-                str(a).strip().lower() == "--force" or re.match(r"^-[A-Za-z]*f", str(a).strip())
-                for a in sub_args
-            ):
-                reasons.append("git clean -f requires human approval")
-        elif exe_stem == "gh" and len(eff_tokens) >= 3 and eff_tokens[1].lower() == "pr" and eff_tokens[2].lower() == "merge":
-            lows = [str(t).strip().lower() for t in eff_tokens]
-            if any(
-                low in ("--admin", "--auto") or low.startswith("--admin=") or low.startswith("--auto=")
-                for low in lows
-            ):
-                reasons.append("gh pr merge --admin/--auto requires human approval")
-            elif not _is_safe_gh_pr_merge_segment(eff_tokens):
-                reasons.append("gh pr merge without --match-head-commit requires human approval")
-            elif not _project_has_preset(project, "app-ops"):
-                reasons.append("cloud or production mutation requires human approval")
 
     # 2. Force-push / hard reset / forced clean (whole-command sweep, including wrapped chains).
     low = cmd.lower()
@@ -2656,13 +3462,51 @@ def is_tier3_escalation(
     if is_safety_check:
         reasons.append("safety-check escalation requires human approval")
 
-    # (c) Writes outside the project write fence.
+    # (c) Writes outside the project write fence -- every target path of a write tool,
+    #     including MultiEdit ``edits`` entries and ``paths`` / ``files`` / ``targets`` lists.
     if project is not None and low_tool in _WRITE_FILE_TOOLS:
-        target = _extract_primary_path(tool_input) or str(blocked_path or "").strip()
-        if target:
+        write_targets: list[str] = []
+        primary = _extract_primary_path(tool_input) or str(blocked_path or "").strip()
+        if primary:
+            write_targets.append(primary)
+        if isinstance(tool_input, dict):
+            for key in ("edits", "paths", "files", "targets"):
+                val = tool_input.get(key)
+                items = val if isinstance(val, (list, tuple)) else ([val] if isinstance(val, str) else [])
+                for item in items:
+                    if isinstance(item, str) and item.strip():
+                        write_targets.append(item.strip())
+                    elif isinstance(item, dict):
+                        for sub_key in ("file_path", "path", "notebook_path", "target_path"):
+                            sub = item.get(sub_key)
+                            if isinstance(sub, str) and sub.strip():
+                                write_targets.append(sub.strip())
+                                break
+        checked_targets: list[str] = []
+        for target in write_targets:
+            if target in checked_targets:
+                continue
+            checked_targets.append(target)
             fence = evaluate_project_path_fence(project, target, is_write=True, cwd=cwd)
             if not fence["allowed"]:
                 reasons.append(f"write outside the project fence ('{target}') requires human approval")
+                break
+
+    # (c2) Grep-family tools that bypass ignore rules or scan hidden / ignored files.
+    if low_tool in ("grep", "grep_search") and isinstance(tool_input, dict):
+        grep_bypass = any(bool(tool_input.get(key)) for key in ("no_ignore", "hidden", "unrestricted"))
+        if not grep_bypass:
+            for key in ("flags", "args", "extra_args"):
+                val = tool_input.get(key)
+                items = val if isinstance(val, (list, tuple)) else ([val] if isinstance(val, str) else [])
+                for item in items:
+                    if isinstance(item, str) and _is_rg_grep_ignore_bypass("grep", ["grep"] + item.split()):
+                        grep_bypass = True
+                        break
+                if grep_bypass:
+                    break
+        if grep_bypass:
+            reasons.append("search that ignores ignore rules (rg/grep bypass) requires human approval")
 
     # (d) Shell tools with destructive / external-impact commands.
     if low_tool in _SHELL_TOOLS or (not raw_tool and isinstance(tool_input, dict) and _extract_shell_command(tool_input)):
@@ -3422,6 +4266,11 @@ def evaluate_project_permission(
     # --- Shell tools ---------------------------------------------------------
     if raw_tool.lower() in _SHELL_TOOLS:
         command = _extract_shell_command(tool_input)
+        # Any chain / substitution exits Tier 1 auto-approve. Tier-3 segments and unparseable or
+        # obfuscated commands already returned human_only above; anything else chained cleanly
+        # drops to Tier 2 delegate.
+        if _has_shell_chain_or_substitution(command):
+            return _result(2, "delegate", "Shell chaining or command substitution exits Tier 1 auto-approve")
         posix_mode = raw_tool.lower() != "powershell"
         parsed_segments = _parse_preset_segments(command, posix_mode=posix_mode)
         if not parsed_segments or not _shell_prelude_ok(parsed_segments, proj, cwd):
