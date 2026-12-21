@@ -62,18 +62,20 @@ type NgrokStatus struct {
 
 // NgrokOptions configures a proxy-owned ngrok tunnel supervisor.
 type NgrokOptions struct {
-	ClaudeHome    string
-	PublicPort    int
-	FindBinary    func() string
-	BuildCommand  func(bin string, args []string) *exec.Cmd
-	Backoff       []time.Duration
-	MaxFailures   int
-	HealthyReset  time.Duration
-	PollURL       string
-	PollTimeout   time.Duration
-	PollInterval  time.Duration
-	WatchInterval time.Duration
-	Logf          func(format string, args ...interface{})
+	ClaudeHome     string
+	PublicPort     int
+	FindBinary     func() string
+	BuildCommand   func(bin string, args []string) *exec.Cmd
+	PrepareCommand func(cmd *exec.Cmd)
+	AssignChild    func(cmd *exec.Cmd) error
+	Backoff        []time.Duration
+	MaxFailures    int
+	HealthyReset   time.Duration
+	PollURL        string
+	PollTimeout    time.Duration
+	PollInterval   time.Duration
+	WatchInterval  time.Duration
+	Logf           func(format string, args ...interface{})
 }
 
 type ngrokRunKey struct {
@@ -134,9 +136,13 @@ func NewNgrokSupervisor(opts NgrokOptions) *NgrokSupervisor {
 		opts.FindBinary = findNgrokBinary
 	}
 	if opts.BuildCommand == nil {
+		prep := opts.PrepareCommand
 		opts.BuildCommand = func(bin string, args []string) *exec.Cmd {
 			cmd := exec.Command(bin, args...)
 			detachCmd(cmd)
+			if prep != nil {
+				prep(cmd)
+			}
 			return cmd
 		}
 	}
@@ -552,6 +558,11 @@ func (n *NgrokSupervisor) spawnProcess(bin string, args []string) (*ngrokProc, e
 		_ = r.Close()
 		_ = w.Close()
 		return nil, err
+	}
+	if n.opts.AssignChild != nil {
+		if aerr := n.opts.AssignChild(cmd); aerr != nil && n.opts.Logf != nil {
+			n.opts.Logf("ngrok child job assign warning: %v", aerr)
+		}
 	}
 	_ = w.Close()
 

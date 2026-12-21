@@ -1490,11 +1490,11 @@ class CronScheduler:
             self._thread = threading.Thread(target=self._loop, name="wolfeden-cron", daemon=True)
             self._thread.start()
 
-    def stop(self) -> None:
+    def stop(self, timeout: float = 2.0) -> None:
         self._stop_event.set()
         t = self._thread
         if t is not None and t.is_alive():
-            t.join(timeout=2.0)
+            t.join(timeout=max(0.0, float(timeout)))
 
     def _loop(self) -> None:
         while not self._stop_event.is_set():

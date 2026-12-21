@@ -346,7 +346,7 @@ func Restart(paths config.Paths, port int, reason string) error {
 		Source: "cli",
 		Sync:   true,
 	})
-	client := &http.Client{Timeout: 35 * time.Second}
+	client := &http.Client{Timeout: 45 * time.Second}
 	req, err := http.NewRequest(http.MethodPost, strings.TrimRight(ps.CtlURL, "/")+"/_ctl/reload", bytes.NewReader(body))
 	if err != nil {
 		return err
@@ -361,6 +361,19 @@ func Restart(paths config.Paths, port int, reason string) error {
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("proxy reload failed (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var payload struct {
+		OK     bool         `json:"ok"`
+		Error  string       `json:"error"`
+		Status *ProxyStatus `json:"status"`
+	}
+	if json.Unmarshal(raw, &payload) == nil {
+		if payload.Error != "" {
+			return fmt.Errorf("proxy reload error: %s", payload.Error)
+		}
+		if payload.Status != nil && payload.Status.LastCutoverError != "" {
+			return fmt.Errorf("proxy reload completed with error: %s", payload.Status.LastCutoverError)
+		}
 	}
 	return nil
 }

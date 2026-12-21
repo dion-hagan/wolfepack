@@ -1727,12 +1727,12 @@ class ScalingTelemetryPoller:
             )
             self._thread.start()
 
-    def stop(self) -> None:
+    def stop(self, timeout: float = 2.0) -> None:
         self._stop_event.set()
         with self._lock:
             t = self._thread
         if t is not None and t.is_alive():
-            t.join(timeout=2.0)
+            t.join(timeout=max(0.0, float(timeout)))
 
     def _tick_once(self) -> None:
         sessions: list[dict[str, Any]] = []

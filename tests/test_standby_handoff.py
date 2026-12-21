@@ -766,15 +766,20 @@ class StandbyHandoffTests(unittest.TestCase):
             "WOLFEPACK_HOME": str(wolfepack_home),
             "WOLFEPACK_RECALL_DB": str(claude_home / "wolfeden-recall.sqlite"),
             "WOLFEDEN_DISABLE_NGROK": "1",
-            "WOLFEDEN_DISABLE_PULSE": "1",
-            "WOLFEDEN_DISABLE_SCALING_POLL": "1",
-            "WOLFEDEN_DISABLE_READY_QUEUE_WATCHER": "1",
             "WOLFEDEN_DISABLE_AGY_BOOT_SWEEP": "1",
             "WOLFEDEN_DISABLE_BOOT_PREWARM": "1",
             "WOLFEDEN_CONFIG_PATH": str(claude_home / "wolfeden.json"),
             "WOLFEPACK_PENDING_RESTART_RESUME_PATH": str(claude_home / "pending-restart-resume.json"),
             "WOLFEPACK_TASKS_LOG_DIR": str(claude_home / "wolfeden-tasks"),
         })
+        # Exercise all 5 managed background services (cron, PR monitor, Pulse,
+        # scaling telemetry, ready-queue watcher) across the real cutover.
+        for svc_disable_var in (
+            "WOLFEDEN_DISABLE_PULSE",
+            "WOLFEDEN_DISABLE_SCALING_POLL",
+            "WOLFEDEN_DISABLE_READY_QUEUE_WATCHER",
+        ):
+            env.pop(svc_disable_var, None)
 
         proc = subprocess.Popen(
             [str(howl_bin), "--repo", str(REPO_ROOT), "den", "serve", "--host", "127.0.0.1", "--port", "0"],
@@ -949,6 +954,93 @@ class StandbyHandoffTests(unittest.TestCase):
         res2 = idx.reindex_all(lambda: called.append(1) or sessions, _load, force=True, stop_event=stop_ev)
         self.assertTrue(res2["aborted"])
         self.assertEqual(called, [])
+
+    def test_quiesce_uses_single_shared_deadline_across_slow_services(self):
+        """All 5 managed services share ONE quiesce deadline instead of 5 serial 2s joins."""
+        release_ev = threading.Event()
+        stop_signaled = []
+
+        class _SlowSvc:
+            def __init__(self, name, sleep_s, block_ev):
+                self.name = name
+                self._stop_event = threading.Event()
+                self._block_ev = block_ev
+                self._thread = threading.Thread(target=self._run, name=name, daemon=True)
+                self._sleep_s = sleep_s
+                self._thread.start()
+
+            def _run(self):
+                self._stop_event.wait(5.0)
+                stop_signaled.append(self.name)
+                self._block_ev.wait(self._sleep_s)
+
+            def stop(self, timeout=2.0):
+                self._stop_event.set()
+                if self._thread.is_alive():
+                    self._thread.join(timeout=max(0.0, float(timeout)))
+
+        svcs = [_SlowSvc(f"slow-svc-{i}", 0.2, release_ev) for i in range(5)]
+        orig = (
+            server._CRON_SCHEDULER,
+            server._PR_MONITOR,
+            server._PULSE_SERVICE,
+            server._SCALING_POLLER,
+            server._READY_QUEUE_WATCHER,
+        )
+        try:
+            (
+                server._CRON_SCHEDULER,
+                server._PR_MONITOR,
+                server._PULSE_SERVICE,
+                server._SCALING_POLLER,
+                server._READY_QUEUE_WATCHER,
+            ) = svcs
+            t0 = time.monotonic()
+            clean = server._quiesce_background_services(join_timeout_s=0.6)
+            elapsed = time.monotonic() - t0
+            self.assertTrue(clean, "all 5 parallel services sleeping 0.2s should stop within 0.6s shared deadline")
+            self.assertLess(elapsed, 0.55, f"expected parallel stop under 0.55s, took {elapsed:.2f}s")
+            self.assertEqual(len(stop_signaled), 5)
+        finally:
+            release_ev.set()
+            for s in svcs:
+                s._thread.join(timeout=1.0)
+            (
+                server._CRON_SCHEDULER,
+                server._PR_MONITOR,
+                server._PULSE_SERVICE,
+                server._SCALING_POLLER,
+                server._READY_QUEUE_WATCHER,
+            ) = orig
+
+        # Stuck service exceeding shared deadline must return clean=False without
+        # exceeding the shared budget across 5 services.
+        stuck_release = threading.Event()
+        stuck_svcs = [_SlowSvc(f"stuck-svc-{i}", 3.0, stuck_release) for i in range(5)]
+        try:
+            (
+                server._CRON_SCHEDULER,
+                server._PR_MONITOR,
+                server._PULSE_SERVICE,
+                server._SCALING_POLLER,
+                server._READY_QUEUE_WATCHER,
+            ) = stuck_svcs
+            t0 = time.monotonic()
+            clean2 = server._quiesce_background_services(join_timeout_s=0.25)
+            elapsed2 = time.monotonic() - t0
+            self.assertFalse(clean2, "stuck service threads past deadline must report loops_stopped=False")
+            self.assertLess(elapsed2, 0.8, f"5 stuck services must share 0.25s deadline, took {elapsed2:.2f}s")
+        finally:
+            stuck_release.set()
+            for s in stuck_svcs:
+                s._thread.join(timeout=1.0)
+            (
+                server._CRON_SCHEDULER,
+                server._PR_MONITOR,
+                server._PULSE_SERVICE,
+                server._SCALING_POLLER,
+                server._READY_QUEUE_WATCHER,
+            ) = orig
 
 
 if __name__ == "__main__":

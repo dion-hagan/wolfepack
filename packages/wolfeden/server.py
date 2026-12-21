@@ -21852,11 +21852,14 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 drain_timeout_s = float(payload.get("drain_timeout_s", 5.0))
             except (TypeError, ValueError):
                 drain_timeout_s = 5.0
-            drain_timeout_s = max(0.0, min(30.0, drain_timeout_s))
+            drain_timeout_s = max(0.0, min(120.0, drain_timeout_s))
+            overall_deadline = time.monotonic() + drain_timeout_s
             _set_backend_role("quiescing")
-            loops_stopped = _quiesce_background_services(
-                join_timeout_s=min(4.0, max(2.0, drain_timeout_s))
-            )
+            # Cap background-service quiesce within the overall drain deadline
+            # (with at least 2.0s when drain_timeout_s >= 2.0) so quiesce never
+            # exceeds the proxy's request timeout budget.
+            svc_budget = min(4.0, drain_timeout_s) if drain_timeout_s > 0 else 0.0
+            loops_stopped = _quiesce_background_services(join_timeout_s=svc_budget)
             try:
                 _WARM_POOL.shutdown_all()
             except Exception:
@@ -21866,10 +21869,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     _BG_TASKS.shutdown_all()
                 except Exception:
                     pass
-            deadline = time.monotonic() + drain_timeout_s
             with _INFLIGHT_HTTP_COND:
                 while _INFLIGHT_HTTP_COUNT > 0:
-                    remaining_wait = deadline - time.monotonic()
+                    remaining_wait = overall_deadline - time.monotonic()
                     if remaining_wait <= 0:
                         break
                     _INFLIGHT_HTTP_COND.wait(timeout=remaining_wait)
@@ -31546,16 +31548,43 @@ def _activate_background_services(*, init_cfg=None, is_unquiesce=False, async_bo
 
 
 def _quiesce_background_services(join_timeout_s=2.0):
-    """Stop background loops and managed services without closing SSE streams."""
+    """Stop background loops and managed services under a single shared deadline."""
     _LOOPS_STOP_EVENT.set()
     clean = True
-    for svc in (_CRON_SCHEDULER, _PR_MONITOR, _PULSE_SERVICE, _SCALING_POLLER, _READY_QUEUE_WATCHER):
-        if svc is not None:
-            try:
-                svc.stop()
-            except Exception:
-                clean = False
     deadline = time.monotonic() + max(0.0, float(join_timeout_s))
+    services = [
+        svc
+        for svc in (_CRON_SCHEDULER, _PR_MONITOR, _PULSE_SERVICE, _SCALING_POLLER, _READY_QUEUE_WATCHER)
+        if svc is not None
+    ]
+    # Phase 1: signal every service to stop in parallel before joining any thread
+    # so all background workers wake up and unwind concurrently.
+    for svc in services:
+        for ev_name in ("_stop_event", "_trigger_event"):
+            ev = getattr(svc, ev_name, None)
+            if ev is not None and hasattr(ev, "set"):
+                try:
+                    ev.set()
+                except Exception:
+                    pass
+
+    # Phase 2: join each managed service under the single shared deadline.
+    for svc in services:
+        rem = max(0.0, deadline - time.monotonic())
+        try:
+            try:
+                svc.stop(timeout=rem)
+            except TypeError:
+                svc.stop()
+        except Exception:
+            clean = False
+        svc_th = getattr(svc, "_thread", None)
+        if isinstance(svc_th, threading.Thread) and svc_th.is_alive():
+            clean = False
+            sys.stderr.write("WolfeDen quiesce: service thread still alive: %s\n" % (svc_th.name,))
+            sys.stderr.flush()
+
+    # Phase 3: join tracked background loop threads under the same shared deadline.
     with _BACKGROUND_THREADS_LOCK:
         threads = [th for th in _BACKGROUND_THREADS if th is not None]
     me = threading.current_thread()

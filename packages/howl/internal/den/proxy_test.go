@@ -11,7 +11,9 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -826,4 +828,233 @@ func TestProxyCtlShutdownRemovesStateFile(t *testing.T) {
 	if _, err := os.Stat(statePath); !os.IsNotExist(err) {
 		t.Fatalf("expected state file %s removed on shutdown, err=%v", statePath, err)
 	}
+}
+
+func TestProxyBindHostSwapFailureEntersRecoveringAndRecovers(t *testing.T) {
+	tmp := t.TempDir()
+	var cfgMu sync.Mutex
+	lanEnabled := false
+	var listenMu sync.Mutex
+	failSwapsRemaining := 6 // fail 3 desired attempts + 3 rollback attempts
+
+	var nextPID atomic.Int32
+	nextPID.Store(8100)
+
+	sup, err := NewProxySupervisor(ProxyConfig{
+		Paths: config.Paths{
+			ClaudeHome:  tmp,
+			WolfedenCfg: filepath.Join(tmp, "wolfeden.json"),
+		},
+		Host:           "127.0.0.1",
+		Port:           0,
+		ReadyTimeout:   3 * time.Second,
+		ReadyPollEvery: 10 * time.Millisecond,
+		HoldTimeout:    2 * time.Second,
+		QuiesceTimeout: 2 * time.Second,
+		PromoteTimeout: 2 * time.Second,
+		RetireTimeout:  1 * time.Second,
+		BindRetryDelay: 15 * time.Millisecond,
+		SpawnBackend: func(req SpawnBackendRequest) (BackendHandle, error) {
+			pid := int(nextPID.Add(1))
+			return newFakeBackend(t, pid, fmt.Sprintf("sha-%d", pid), modeNormal, req), nil
+		},
+		LoadConfig: func() (map[string]interface{}, error) {
+			cfgMu.Lock()
+			defer cfgMu.Unlock()
+			return map[string]interface{}{"lan_hub_enabled": lanEnabled}, nil
+		},
+		ListenFunc: func(network, address string) (net.Listener, error) {
+			// Initial boot binds :0; bind swaps target an explicit non-zero port.
+			if !strings.HasSuffix(address, ":0") {
+				listenMu.Lock()
+				if failSwapsRemaining > 0 {
+					failSwapsRemaining--
+					listenMu.Unlock()
+					return nil, errors.New("simulated EADDRINUSE")
+				}
+				listenMu.Unlock()
+			}
+			return net.Listen(network, address)
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewProxySupervisor failed: %v", err)
+	}
+	if err := sup.Start(); err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	t.Cleanup(func() { sup.Shutdown() })
+
+	// Flip LAN hub on to trigger a bind-host swap (127.0.0.1 -> 0.0.0.0) that fails both desired + rollback.
+	cfgMu.Lock()
+	lanEnabled = true
+	cfgMu.Unlock()
+
+	reloadErr := sup.Reload(ReloadRequest{Reason: "lan toggle test", Source: "cli", Sync: true})
+	if reloadErr == nil {
+		t.Fatalf("expected Reload to fail when bind swap and rollback both fail")
+	}
+
+	st := sup.Status()
+	if st.LastCutoverError == "" && st.State == ProxyStateActive {
+		// Recovery goroutine may already have raced ahead; check below only if not yet recovered.
+	} else if st.State != ProxyStateRecovering && st.State != ProxyStateActive {
+		t.Fatalf("unexpected state after bind swap failure: %+v", st)
+	}
+
+	// Because failSwapsRemaining is now 0, recoverPublicListener should rebind and restore Active.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		cur := sup.Status()
+		if cur.State == ProxyStateActive && cur.LastCutoverError == "" {
+			resp, rerr := http.Get(fmt.Sprintf("http://127.0.0.1:%d/api/health", cur.PublicPort))
+			if rerr == nil {
+				_ = resp.Body.Close()
+				if resp.StatusCode == http.StatusOK {
+					return
+				}
+			}
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("proxy did not recover public listener within 3s (status=%+v)", sup.Status())
+}
+
+func TestProxy503IncludesRetryAfterHeader(t *testing.T) {
+	sup := newTestProxy(t, func(req SpawnBackendRequest) (BackendHandle, error) {
+		return newFakeBackend(t, 8201, "sha-503", modeNormal, req), nil
+	}, nil)
+
+	// Force recovering state to exercise proxy-written 503 responses.
+	sup.mu.Lock()
+	prevActive := sup.active
+	sup.state = ProxyStateRecovering
+	sup.active = nil
+	sup.mu.Unlock()
+	defer func() {
+		sup.mu.Lock()
+		sup.active = prevActive
+		sup.state = ProxyStateActive
+		sup.mu.Unlock()
+	}()
+
+	for _, p := range []string{"/api/health", "/api/config"} {
+		resp, err := http.Get("http://" + sup.PublicAddr() + p)
+		if err != nil {
+			t.Fatalf("GET %s failed: %v", p, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusServiceUnavailable {
+			t.Fatalf("GET %s status = %d, want 503", p, resp.StatusCode)
+		}
+		if got := resp.Header.Get("Retry-After"); got != "1" {
+			t.Fatalf("GET %s Retry-After = %q, want \"1\"", p, got)
+		}
+	}
+}
+
+func TestChildLifetimeJobHelperProcess(t *testing.T) {
+	mode := os.Getenv("GO_TEST_CHILD_JOB_HELPER")
+	if mode == "" {
+		return
+	}
+	if mode == "child" {
+		time.Sleep(60 * time.Second)
+		os.Exit(0)
+	}
+	if mode == "parent" {
+		job, err := newChildLifetimeJob()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "newChildLifetimeJob: %v\n", err)
+			os.Exit(2)
+		}
+		self, err := os.Executable()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "os.Executable: %v\n", err)
+			os.Exit(3)
+		}
+		cmd := exec.Command(self, "-test.run=^TestChildLifetimeJobHelperProcess$")
+		cmd.Env = append(os.Environ(), "GO_TEST_CHILD_JOB_HELPER=child")
+		job.PrepareCmd(cmd)
+		if err := cmd.Start(); err != nil {
+			fmt.Fprintf(os.Stderr, "cmd.Start: %v\n", err)
+			os.Exit(4)
+		}
+		if err := job.Assign(cmd); err != nil {
+			fmt.Fprintf(os.Stderr, "job.Assign: %v\n", err)
+			_ = cmd.Process.Kill()
+			os.Exit(5)
+		}
+		fmt.Printf("CHILD_PID=%d\n", cmd.Process.Pid)
+		_ = os.Stdout.Sync()
+		time.Sleep(60 * time.Second)
+		os.Exit(0)
+	}
+}
+
+func TestChildLifetimeJobKillsChildOnHardParentExit(t *testing.T) {
+	if runtime.GOOS != "windows" && runtime.GOOS != "linux" {
+		t.Skip("OS-enforced parent-death child cleanup is only available on Windows and Linux")
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	parent := exec.Command(self, "-test.run=^TestChildLifetimeJobHelperProcess$")
+	parent.Env = append(os.Environ(), "GO_TEST_CHILD_JOB_HELPER=parent")
+	stdout, err := parent.StdoutPipe()
+	if err != nil {
+		t.Fatalf("StdoutPipe: %v", err)
+	}
+	var stderr bytes.Buffer
+	parent.Stderr = &stderr
+	if err := parent.Start(); err != nil {
+		t.Fatalf("start parent helper: %v", err)
+	}
+	t.Cleanup(func() {
+		if parent.Process != nil {
+			_ = parent.Process.Kill()
+			_ = parent.Wait()
+		}
+	})
+
+	childPIDCh := make(chan int, 1)
+	go func() {
+		sc := bufio.NewScanner(stdout)
+		for sc.Scan() {
+			line := strings.TrimSpace(sc.Text())
+			if strings.HasPrefix(line, "CHILD_PID=") {
+				if pid, perr := strconv.Atoi(strings.TrimPrefix(line, "CHILD_PID=")); perr == nil && pid > 0 {
+					childPIDCh <- pid
+					return
+				}
+			}
+		}
+	}()
+
+	var childPID int
+	select {
+	case childPID = <-childPIDCh:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("timed out waiting for CHILD_PID (stderr=%q)", stderr.String())
+	}
+
+	if !pidAlive(childPID) {
+		t.Fatalf("expected child pid=%d to be alive before parent kill", childPID)
+	}
+
+	// Hard-kill the parent helper process (simulating proxy crash / Stop-Process -Force).
+	if err := parent.Process.Kill(); err != nil {
+		t.Fatalf("kill parent helper: %v", err)
+	}
+	_ = parent.Wait()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if !pidAlive(childPID) {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("orphaned child pid=%d survived hard parent kill after 3s", childPID)
 }

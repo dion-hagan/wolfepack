@@ -142,6 +142,8 @@ type ProxyConfig struct {
 	SpawnBackend   SpawnBackendFunc
 	Ngrok          *NgrokSupervisor
 	LoadConfig     func() (map[string]interface{}, error)
+	ListenFunc     func(network, address string) (net.Listener, error)
+	BindRetryDelay time.Duration
 }
 
 // ProxyStatePath returns the path to wolfeden-proxy.json under claudeHome.
@@ -207,6 +209,7 @@ type ProxySupervisor struct {
 	transport  *http.Transport
 	ctlClient  *http.Client
 	ngrok      *NgrokSupervisor
+	childJob   *childLifetimeJob
 	logMu      sync.Mutex
 	reloadMu   sync.Mutex
 	listenerMu sync.Mutex
@@ -285,11 +288,21 @@ func NewProxySupervisor(cfg ProxyConfig) (*ProxySupervisor, error) {
 			return config.LoadWolfedenRaw(cfgPath)
 		}
 	}
+	if cfg.ListenFunc == nil {
+		cfg.ListenFunc = net.Listen
+	}
+	if cfg.BindRetryDelay <= 0 {
+		cfg.BindRetryDelay = 150 * time.Millisecond
+	}
 
 	rawCfg, _ := cfg.LoadConfig()
 	initialHost := effectiveBindHost(rawCfg, cfg.Host, cfg.ExplicitHost)
 
 	tok, err := generateProxyToken()
+	if err != nil {
+		return nil, err
+	}
+	childJob, err := newChildLifetimeJob()
 	if err != nil {
 		return nil, err
 	}
@@ -311,7 +324,8 @@ func NewProxySupervisor(cfg ProxyConfig) (*ProxySupervisor, error) {
 		token:      tok,
 		startedAt:  time.Now().UTC().Format(time.RFC3339),
 		transport:  tr,
-		ctlClient:  &http.Client{Timeout: 15 * time.Second},
+		ctlClient:  &http.Client{},
+		childJob:   childJob,
 		state:      ProxyStateStarting,
 		publicHost: initialHost,
 		publicPort: cfg.Port,
@@ -324,9 +338,11 @@ func NewProxySupervisor(cfg ProxyConfig) (*ProxySupervisor, error) {
 		s.ngrok = cfg.Ngrok
 	} else {
 		s.ngrok = NewNgrokSupervisor(NgrokOptions{
-			ClaudeHome: cfg.Paths.ClaudeHome,
-			PublicPort: cfg.Port,
-			Logf:       s.logf,
+			ClaudeHome:     cfg.Paths.ClaudeHome,
+			PublicPort:     cfg.Port,
+			PrepareCommand: childJob.PrepareCmd,
+			AssignChild:    childJob.Assign,
+			Logf:           s.logf,
 		})
 	}
 
@@ -389,9 +405,10 @@ func (s *ProxySupervisor) Start() error {
 	}()
 
 	pubAddr := net.JoinHostPort(s.currentPublicHost(), strconv.Itoa(s.cfg.Port))
-	pubLn, err := net.Listen("tcp", pubAddr)
+	pubLn, err := s.cfg.ListenFunc("tcp", pubAddr)
 	if err != nil {
 		_ = s.ctlSrv.Close()
+		_ = s.childJob.Close()
 		return fmt.Errorf("bind proxy public listener on %s: %w", pubAddr, err)
 	}
 	s.listenerMu.Lock()
@@ -450,6 +467,7 @@ func (s *ProxySupervisor) cleanupOnStartError() {
 		_ = s.ctlSrv.Close()
 	}
 	s.ngrok.Stop()
+	_ = s.childJob.Close()
 	_ = os.Remove(s.cfg.StatePath)
 	s.markDone()
 }
@@ -553,7 +571,27 @@ func (s *ProxySupervisor) markDone() {
 	})
 }
 
+func tryLockWithTimeout(mu *sync.Mutex, timeout time.Duration) bool {
+	if mu.TryLock() {
+		return true
+	}
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		time.Sleep(25 * time.Millisecond)
+		if mu.TryLock() {
+			return true
+		}
+	}
+	return mu.TryLock()
+}
+
 func (s *ProxySupervisor) gracefulShutdown() {
+	// Wait briefly for an in-flight cutover to settle before tearing down so
+	// shutdown cannot race with promotion of a new backend.
+	if tryLockWithTimeout(&s.reloadMu, 5*time.Second) {
+		defer s.reloadMu.Unlock()
+	}
+
 	s.mu.Lock()
 	if s.shuttingDown {
 		s.mu.Unlock()
@@ -581,6 +619,7 @@ func (s *ProxySupervisor) gracefulShutdown() {
 
 	s.retireWG.Wait()
 	s.ngrok.Stop()
+	_ = s.childJob.Close()
 
 	s.listenerMu.Lock()
 	ln := s.publicLn
@@ -675,6 +714,7 @@ func (s *ProxySupervisor) servePublic(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		case state == ProxyStateRecovering || active == nil:
+			w.Header().Set("Retry-After", "1")
 			writeJSON(w, http.StatusServiceUnavailable, map[string]interface{}{
 				"ok":         false,
 				"proxy":      true,
@@ -702,10 +742,12 @@ func (s *ProxySupervisor) servePublic(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if state == ProxyStateStopping {
+		w.Header().Set("Retry-After", "1")
 		writeJSON(w, http.StatusServiceUnavailable, map[string]interface{}{"ok": false, "error": "proxy_stopping"})
 		return
 	}
 	if state == ProxyStateRecovering || active == nil {
+		w.Header().Set("Retry-After", "1")
 		writeJSON(w, http.StatusServiceUnavailable, map[string]interface{}{"ok": false, "proxy": true, "recovering": true})
 		return
 	}
@@ -760,6 +802,7 @@ func (s *ProxySupervisor) dispatchProxy(w http.ResponseWriter, r *http.Request, 
 				if injectProxyPID {
 					rw.Header().Set("X-WolfeDen-Proxy-Pid", proxyPIDStr)
 				}
+				rw.Header().Set("Retry-After", "1")
 				writeJSON(rw, http.StatusServiceUnavailable, map[string]interface{}{
 					"ok":    false,
 					"error": "backend_unavailable",
@@ -803,6 +846,7 @@ func (s *ProxySupervisor) dispatchProxy(w http.ResponseWriter, r *http.Request, 
 		if injectProxyPID {
 			w.Header().Set("X-WolfeDen-Proxy-Pid", proxyPIDStr)
 		}
+		w.Header().Set("Retry-After", "1")
 		writeJSON(w, http.StatusServiceUnavailable, map[string]interface{}{
 			"ok":    false,
 			"error": "backend_unavailable",
@@ -950,10 +994,25 @@ func (s *ProxySupervisor) performReloadLocked(req ReloadRequest) error {
 			s.setLastCutoverError(fmt.Sprintf("promote failed: %v", err))
 			return err
 		}
-		s.swapPublicHostIfNeeded(oldHost, desiredHost, pubPort)
+		listenerLost, swapErr := s.swapPublicHostIfNeeded(oldHost, desiredHost, pubPort)
+		if swapErr != nil {
+			s.setLastCutoverError(fmt.Sprintf("bind swap %s -> %s failed: %v", oldHost, desiredHost, swapErr))
+		} else {
+			s.setLastCutoverError("")
+		}
+		if listenerLost {
+			s.mu.Lock()
+			s.active = cand
+			s.state = ProxyStateRecovering
+			s.mu.Unlock()
+			_ = s.persistState()
+			go s.watchBackend(cand)
+			go s.recoverPublicListener(desiredHost, oldHost, pubPort)
+			return fmt.Errorf("public bind swap lost listener (%s -> %s): %w", oldHost, desiredHost, swapErr)
+		}
 		s.commitActiveBackend(cand, false)
 		go s.watchBackend(cand)
-		return nil
+		return swapErr
 	}
 
 	// Step 3: Enter SWITCHING with a fresh hold-gate channel.
@@ -1019,9 +1078,11 @@ func (s *ProxySupervisor) performReloadLocked(req ReloadRequest) error {
 	}
 
 	// Step 6: Optional LAN bind-host swap.
-	if swapErr := s.swapPublicHostIfNeeded(oldHost, desiredHost, pubPort); swapErr != nil {
-		s.logf("public bind-host swap %s -> %s failed: %v", oldHost, desiredHost, swapErr)
-		s.setLastCutoverError(fmt.Sprintf("bind swap failed: %v", swapErr))
+	listenerLost, swapErr := s.swapPublicHostIfNeeded(oldHost, desiredHost, pubPort)
+	if swapErr != nil {
+		errMsg := fmt.Sprintf("bind swap %s -> %s failed: %v", oldHost, desiredHost, swapErr)
+		s.logf("%s", errMsg)
+		s.setLastCutoverError(errMsg)
 	} else {
 		s.setLastCutoverError("")
 	}
@@ -1030,9 +1091,13 @@ func (s *ProxySupervisor) performReloadLocked(req ReloadRequest) error {
 	old.stopWatching()
 	s.mu.Lock()
 	s.active = cand
-	s.state = ProxyStateActive
-	s.cutoverCount++
-	s.lastCutoverAt = time.Now().UTC().Format(time.RFC3339)
+	if listenerLost {
+		s.state = ProxyStateRecovering
+	} else {
+		s.state = ProxyStateActive
+		s.cutoverCount++
+		s.lastCutoverAt = time.Now().UTC().Format(time.RFC3339)
+	}
 	if s.cutoverCh == cutCh {
 		s.cutoverCh = nil
 	}
@@ -1043,7 +1108,6 @@ func (s *ProxySupervisor) performReloadLocked(req ReloadRequest) error {
 		s.logf("failed to persist proxy state after cutover: %v", err)
 	}
 	close(cutCh)
-	s.logf("cutover #%d complete (old_pid=%d new_pid=%d new_port=%d)", cutoverNum, old.pid, cand.pid, cand.port)
 
 	go s.watchBackend(cand)
 
@@ -1054,6 +1118,15 @@ func (s *ProxySupervisor) performReloadLocked(req ReloadRequest) error {
 		s.retireBackendSync(old)
 	}()
 
+	if listenerLost {
+		go s.recoverPublicListener(desiredHost, oldHost, pubPort)
+		return fmt.Errorf("public bind swap lost listener (%s -> %s): %w", oldHost, desiredHost, swapErr)
+	}
+	if swapErr != nil {
+		return fmt.Errorf("public bind swap %s -> %s failed (kept %s): %w", oldHost, desiredHost, oldHost, swapErr)
+	}
+
+	s.logf("cutover #%d complete (old_pid=%d new_pid=%d new_port=%d)", cutoverNum, old.pid, cand.pid, cand.port)
 	return nil
 }
 
@@ -1071,9 +1144,9 @@ func (s *ProxySupervisor) commitActiveBackend(b *activeBackend, incrementCutover
 	}
 }
 
-func (s *ProxySupervisor) swapPublicHostIfNeeded(oldHost, desiredHost string, port int) error {
+func (s *ProxySupervisor) swapPublicHostIfNeeded(oldHost, desiredHost string, port int) (listenerLost bool, err error) {
 	if desiredHost == "" || desiredHost == oldHost {
-		return nil
+		return false, nil
 	}
 	s.listenerMu.Lock()
 	defer s.listenerMu.Unlock()
@@ -1085,22 +1158,99 @@ func (s *ProxySupervisor) swapPublicHostIfNeeded(oldHost, desiredHost string, po
 		_ = oldLn.Close()
 		s.publicLn = nil
 	}
-	newAddr := net.JoinHostPort(desiredHost, strconv.Itoa(port))
-	newLn, err := net.Listen("tcp", newAddr)
-	if err != nil {
-		if rbLn, rbErr := net.Listen("tcp", net.JoinHostPort(oldHost, strconv.Itoa(port))); rbErr == nil {
-			s.publicLn = rbLn
-			s.servePublicListener(rbLn)
+
+	tryBind := func(host string, attempts int) (net.Listener, error) {
+		addr := net.JoinHostPort(host, strconv.Itoa(port))
+		var lastErr error
+		for i := 0; i < attempts; i++ {
+			ln, lerr := s.cfg.ListenFunc("tcp", addr)
+			if lerr == nil {
+				return ln, nil
+			}
+			lastErr = lerr
+			if i+1 < attempts && !s.isShuttingDown() {
+				time.Sleep(s.cfg.BindRetryDelay)
+			}
 		}
-		return err
+		return nil, lastErr
 	}
-	s.publicLn = newLn
-	s.mu.Lock()
-	s.publicHost = desiredHost
-	s.mu.Unlock()
-	s.servePublicListener(newLn)
-	s.logf("swapped public listener from %s to %s", oldHost, desiredHost)
-	return nil
+
+	newLn, err := tryBind(desiredHost, 3)
+	if err == nil {
+		s.publicLn = newLn
+		s.mu.Lock()
+		s.publicHost = desiredHost
+		s.mu.Unlock()
+		s.servePublicListener(newLn)
+		s.logf("swapped public listener from %s to %s", oldHost, desiredHost)
+		return false, nil
+	}
+
+	rbLn, rbErr := tryBind(oldHost, 3)
+	if rbErr == nil {
+		s.publicLn = rbLn
+		s.servePublicListener(rbLn)
+		return false, err
+	}
+	return true, fmt.Errorf("desired %s: %v; rollback %s: %w", desiredHost, err, oldHost, rbErr)
+}
+
+func (s *ProxySupervisor) recoverPublicListener(desiredHost, oldHost string, port int) {
+	delay := s.cfg.BindRetryDelay
+	if delay <= 0 {
+		delay = 150 * time.Millisecond
+	}
+	hosts := []string{desiredHost}
+	if oldHost != "" && oldHost != desiredHost {
+		hosts = append(hosts, oldHost)
+	}
+	for !s.isShuttingDown() {
+		timer := time.NewTimer(delay)
+		select {
+		case <-timer.C:
+		case <-s.doneCh:
+			timer.Stop()
+			return
+		}
+		s.listenerMu.Lock()
+		if s.publicLn != nil {
+			s.listenerMu.Unlock()
+			return
+		}
+		var boundLn net.Listener
+		var boundHost string
+		for _, h := range hosts {
+			if h == "" {
+				continue
+			}
+			ln, err := s.cfg.ListenFunc("tcp", net.JoinHostPort(h, strconv.Itoa(port)))
+			if err == nil {
+				boundLn = ln
+				boundHost = h
+				break
+			}
+		}
+		if boundLn != nil {
+			s.publicLn = boundLn
+			s.listenerMu.Unlock()
+			s.mu.Lock()
+			s.publicHost = boundHost
+			if s.state == ProxyStateRecovering && s.active != nil && !s.shuttingDown {
+				s.state = ProxyStateActive
+			}
+			s.lastCutoverErr = ""
+			s.mu.Unlock()
+			s.servePublicListener(boundLn)
+			_ = s.persistState()
+			s.logf("recovered public listener on %s:%d", boundHost, port)
+			return
+		}
+		s.listenerMu.Unlock()
+		delay *= 2
+		if delay > 2*time.Second {
+			delay = 2 * time.Second
+		}
+	}
 }
 
 func (s *ProxySupervisor) spawnAndWaitStandby(publicHost string, publicPort int) (*activeBackend, error) {
@@ -1298,9 +1448,9 @@ func (s *ProxySupervisor) callQuiesce(b *activeBackend, drainTimeoutS float64, f
 		LoopsStopped      bool `json:"loops_stopped"`
 		InflightRemaining int  `json:"inflight_remaining"`
 	}
-	timeout := time.Duration(drainTimeoutS*1000)*time.Millisecond + 3*time.Second
-	if timeout < 4*time.Second {
-		timeout = 4 * time.Second
+	timeout := time.Duration(drainTimeoutS*1000)*time.Millisecond + 6*time.Second
+	if timeout < 8*time.Second {
+		timeout = 8 * time.Second
 	}
 	err := s.callInternalPost(b, "/_internal/quiesce", map[string]interface{}{
 		"drain_timeout_s": drainTimeoutS,
@@ -1579,6 +1729,7 @@ func (s *ProxySupervisor) defaultSpawnBackend(req SpawnBackendRequest) (BackendH
 		cmd.Stderr = stderrLog
 	}
 	detachCmd(cmd)
+	s.childJob.PrepareCmd(cmd)
 
 	if err := cmd.Start(); err != nil {
 		if stdoutLog != nil {
@@ -1588,6 +1739,9 @@ func (s *ProxySupervisor) defaultSpawnBackend(req SpawnBackendRequest) (BackendH
 			_ = stderrLog.Close()
 		}
 		return nil, err
+	}
+	if aerr := s.childJob.Assign(cmd); aerr != nil {
+		s.logf("backend child job assign warning (pid=%d): %v", cmd.Process.Pid, aerr)
 	}
 	if stdoutLog != nil {
 		_ = stdoutLog.Close()
