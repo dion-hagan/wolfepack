@@ -126,9 +126,15 @@ ENGINE_PRESETS: dict[str, dict[str, Any]] = {
         "label": "Quality (Basalt)",
         "port": 8085,
         "context_window": 262144,
+        "context_guardrail_tokens": None,
         "recommended_max_pups": 4,
+        "preset_slots": "2B+1R",
+        "max_builders": _basalt_slots.QUALITY_RECOMMENDED_BUILDERS,
+        "max_reviewers": _basalt_slots.QUALITY_RECOMMENDED_REVIEWERS,
+        "max_num_seqs": None,
+        "spillover_strategy": "active_plan",
         "start_script": "scripts/start-basalt.ps1",
-        "description": "Basalt NVFP4 on :8085 (256k context, 2B+1R/4 cap, best for long-context deep coding).",
+        "description": "Basalt NVFP4 on :8085 (256k context, 2B+1R / 4-slot safe cap, active plan spillover).",
     },
     MODE_PERFORMANCE: {
         "mode": MODE_PERFORMANCE,
@@ -136,11 +142,17 @@ ENGINE_PRESETS: dict[str, dict[str, Any]] = {
         "label": "Performance (vLLM)",
         "port": 8100,
         "context_window": 65536,
-        "recommended_max_pups": 6,
+        "context_guardrail_tokens": _basalt_slots.DEFAULT_VLLM_CONTEXT_GUARDRAIL_TOKENS,
+        "recommended_max_pups": _basalt_slots.DEFAULT_LOCAL_VLLM_MAX_CONCURRENT,
+        "preset_slots": "5-6 Pups (max-num-seqs 8)",
+        "max_builders": _basalt_slots.DEFAULT_LOCAL_VLLM_MAX_BUILDERS,
+        "max_reviewers": _basalt_slots.DEFAULT_LOCAL_VLLM_MAX_REVIEWERS,
+        "max_num_seqs": _basalt_slots.VLLM_MAX_NUM_SEQS,
+        "spillover_strategy": "optional_burst",
         "start_script": "packages/packrun/start-vllm.ps1",
         "compose_file": "packages/packrun/docker-compose.vllm.yml",
         "container_name": DEFAULT_VLLM_CONTAINER_NAME,
-        "description": "vLLM continuous batching on :8100 (64k context, 5-6 concurrent Pups, best for parallel throughput).",
+        "description": "vLLM continuous batching on :8100 (64k context, 5-6 concurrent Pups within --max-num-seqs 8, 48k ctx safety net).",
     },
 }
 
@@ -233,7 +245,15 @@ class EngineSwapError(Exception):
 # --- default OS / subprocess / HTTP adapters (mocked in hermetic tests) --------
 
 
+def _live_engine_subprocess_disabled() -> bool:
+    return str(os.environ.get("WOLFEPACK_TEST_NO_LIVE_ENGINE_SWAP", "") or "").strip().lower() in (
+        "1", "true", "yes",
+    )
+
+
 def _default_check_docker_online() -> tuple[bool, str]:
+    if _live_engine_subprocess_disabled():
+        return False, "Docker Desktop probe disabled in hermetic test sandbox"
     try:
         proc = subprocess.run(
             ["docker", "info", "--format", "{{.ServerVersion}}"],
@@ -358,6 +378,8 @@ def _default_query_free_vram_gib() -> tuple[float | None, float | None, str]:
 
 
 def _default_stop_basalt() -> tuple[bool, str]:
+    if _live_engine_subprocess_disabled():
+        return False, "live Basalt stop disabled in hermetic test sandbox"
     if os.name == "nt":
         cmd = ["taskkill", "/IM", "basalt.exe", "/T", "/F"]
     else:
@@ -374,6 +396,8 @@ def _default_stop_basalt() -> tuple[bool, str]:
 
 
 def _default_stop_vllm(compose_path: pathlib.Path) -> tuple[bool, str]:
+    if _live_engine_subprocess_disabled():
+        return False, "live vLLM stop disabled in hermetic test sandbox"
     try:
         proc = subprocess.run(
             ["docker", "stop", DEFAULT_VLLM_CONTAINER_NAME],
@@ -393,6 +417,8 @@ def _default_stop_vllm(compose_path: pathlib.Path) -> tuple[bool, str]:
 
 
 def _default_start_basalt(script_path: pathlib.Path) -> tuple[bool, str]:
+    if _live_engine_subprocess_disabled():
+        return False, "live Basalt start disabled in hermetic test sandbox"
     if not script_path.is_file():
         return False, f"Basalt start script not found: {script_path}"
     ps_bin = "powershell.exe" if os.name == "nt" else "pwsh"
@@ -419,6 +445,8 @@ def _default_start_basalt(script_path: pathlib.Path) -> tuple[bool, str]:
 def _default_start_vllm(
     script_path: pathlib.Path, compose_path: pathlib.Path
 ) -> tuple[bool, str]:
+    if _live_engine_subprocess_disabled():
+        return False, "live vLLM start disabled in hermetic test sandbox"
     if not script_path.is_file():
         return False, f"vLLM start script not found: {script_path}"
     ps_bin = "powershell.exe" if os.name == "nt" else "pwsh"
@@ -654,6 +682,10 @@ class EngineSwapOrchestrator:
             "last_actor": None,
             "last_actor_scope": None,
             "last_reason": None,
+            "low_spend_prior_mode": None,
+            "low_spend_auto_swapped": False,
+            "low_spend_docker_offline_fallback": False,
+            "low_spend_notice": None,
             "phase_log": [],
             "pid": os.getpid(),
         }
@@ -700,6 +732,20 @@ class EngineSwapOrchestrator:
             "last_actor": raw.get("last_actor"),
             "last_actor_scope": raw.get("last_actor_scope"),
             "last_reason": raw.get("last_reason"),
+            "low_spend_prior_mode": (
+                str(raw.get("low_spend_prior_mode")).strip().lower()
+                if str(raw.get("low_spend_prior_mode") or "").strip().lower() in VALID_ENGINE_MODES
+                else None
+            ),
+            "low_spend_auto_swapped": bool(raw.get("low_spend_auto_swapped", False)),
+            "low_spend_docker_offline_fallback": bool(
+                raw.get("low_spend_docker_offline_fallback", False)
+            ),
+            "low_spend_notice": (
+                str(raw.get("low_spend_notice"))
+                if isinstance(raw.get("low_spend_notice"), str) and raw.get("low_spend_notice").strip()
+                else None
+            ),
             "phase_log": list(raw.get("phase_log") or [])[-20:],
             "pid": os.getpid(),
         })
@@ -845,6 +891,13 @@ class EngineSwapOrchestrator:
             "last_actor": snap["last_actor"],
             "last_actor_scope": snap["last_actor_scope"],
             "last_reason": snap["last_reason"],
+            "low_spend_prior_mode": snap.get("low_spend_prior_mode"),
+            "low_spend_auto_swapped": bool(snap.get("low_spend_auto_swapped", False)),
+            "low_spend_docker_offline_fallback": bool(
+                snap.get("low_spend_docker_offline_fallback", False)
+            ),
+            "low_spend_notice": snap.get("low_spend_notice"),
+            "active_preset": ENGINE_PRESETS.get(snap["mode"], ENGINE_PRESETS[MODE_QUALITY]),
             "phase_log": snap["phase_log"],
             "allow_den_lead_engine_switch": (
                 bool(allow_den_lead_engine_switch)
@@ -1181,6 +1234,12 @@ class EngineSwapOrchestrator:
             self._state["last_actor"] = actor
             self._state["last_actor_scope"] = actor_scope
             self._state["last_reason"] = reason
+            if actor_scope != "system_low_spend":
+                # A manual swap overrides any prior Low-Spend auto-restore plan.
+                self._state["low_spend_auto_swapped"] = False
+                self._state["low_spend_prior_mode"] = None
+                self._state["low_spend_docker_offline_fallback"] = False
+                self._state["low_spend_notice"] = None
             self._state["phase_log"] = []
             self._append_phase_locked(draining_state, f"Preflight OK; holding local Pup leases before stopping {from_mode}")
             self._persist_state_locked()
@@ -1278,6 +1337,248 @@ class EngineSwapOrchestrator:
         if t is not None and t.is_alive():
             t.join(timeout=timeout_s)
 
+    def handle_low_spend_transition(
+        self,
+        entering: bool,
+        *,
+        actor: str = "spend_guard",
+        reason: str = "",
+        wait: bool = False,
+        demo_mode: bool = False,
+    ) -> dict[str, Any]:
+        """Couple Low-Spend Mode entry/exit to Performance (vLLM) auto-swap (wp-vvg.2).
+
+        - Entering Low-Spend:
+          * If already on Performance (vLLM), records prior mode as performance (no swap).
+          * If on Quality (Basalt) and Docker/vLLM preflight succeeds, records
+            ``low_spend_prior_mode = "quality"`` and swaps gracefully to ``performance``.
+          * If Docker Desktop is offline (or vLLM preflight fails), gracefully stays
+            on Quality (Basalt) with a clear notice and audit entry — never errors.
+        - Exiting Low-Spend:
+          * If Low-Spend previously auto-swapped to vLLM (and the human did not
+            manually swap away), restores ``low_spend_prior_mode`` cleanly.
+          * Otherwise clears the Low-Spend notice/bookkeeping with zero swap.
+        """
+        if demo_mode:
+            with self._lock:
+                cur_mode = str(self._state["mode"])
+            return {
+                "ok": True,
+                "action": "demo_mode_noop",
+                "entering": bool(entering),
+                "swapped": False,
+                "restored": False,
+                "mode": cur_mode,
+                "notice": None,
+                "demo_mode": True,
+            }
+
+        if entering:
+            with self._lock:
+                cur_mode = str(self._state["mode"])
+                cur_state = str(self._state["state"])
+                already_perf = (
+                    cur_mode == MODE_PERFORMANCE
+                    or cur_state in (STATE_DRAINING_TO_PERFORMANCE, STATE_SWAPPING_TO_PERFORMANCE)
+                )
+                if already_perf:
+                    if not self._state.get("low_spend_prior_mode"):
+                        self._state["low_spend_prior_mode"] = cur_mode
+                    self._state["low_spend_docker_offline_fallback"] = False
+                    self._persist_state_locked()
+                    return {
+                        "ok": True,
+                        "action": "noop_already_performance",
+                        "entering": True,
+                        "swapped": False,
+                        "mode": cur_mode,
+                        "prior_mode": self._state.get("low_spend_prior_mode"),
+                        "notice": None,
+                    }
+
+            # Run preflight BEFORE touching Basalt or holding slots.
+            pf = self.preflight(MODE_PERFORMANCE)
+            if not pf["ok"]:
+                notice = (
+                    f"Low-Spend auto-vLLM skipped ({pf.get('code') or 'preflight_failed'}): "
+                    f"{pf.get('error') or 'Docker Desktop is offline'}. "
+                    "Staying on Quality (Basalt)."
+                )
+                tid = f"ls_fb_{uuid.uuid4().hex[:10]}"
+                # Skip audit/state disk writes when preflight failed solely because
+                # the hermetic test sandbox disabled live subprocesses without a mock adapter.
+                sandbox_stubbed = (
+                    _live_engine_subprocess_disabled()
+                    and self._adapters.get("check_docker_online") is None
+                )
+                with self._lock:
+                    self._state["low_spend_prior_mode"] = MODE_QUALITY
+                    self._state["low_spend_auto_swapped"] = False
+                    self._state["low_spend_docker_offline_fallback"] = True
+                    self._state["low_spend_notice"] = notice
+                    self._append_phase_locked("low_spend_docker_offline_fallback", notice)
+                    if not sandbox_stubbed:
+                        self._persist_state_locked()
+                    snap_fb = self._snapshot_state_locked()
+                audit_entry = self._append_audit(
+                    transition_id=tid,
+                    from_mode=MODE_QUALITY,
+                    to_mode=MODE_PERFORMANCE,
+                    final_state=MODE_QUALITY,
+                    outcome="low_spend_docker_offline_fallback",
+                    actor=actor,
+                    actor_scope="system_low_spend",
+                    governance_tier=2,
+                    reason=reason or "Low-Spend Mode entered while Docker/vLLM offline; stayed on Basalt",
+                    error_code=str(pf.get("code") or "docker_offline"),
+                    error=str(pf.get("error") or ""),
+                    demo_mode=sandbox_stubbed,
+                )
+                self._emit_state_change(MODE_QUALITY, snap_fb)
+                return {
+                    "ok": True,
+                    "action": "stayed_on_basalt_docker_offline",
+                    "entering": True,
+                    "swapped": False,
+                    "docker_offline_fallback": True,
+                    "mode": MODE_QUALITY,
+                    "prior_mode": MODE_QUALITY,
+                    "notice": notice,
+                    "preflight": pf,
+                    "audit_entry": audit_entry,
+                }
+
+            notice = (
+                "Low-Spend Mode auto-swapping local GPU engine to Performance (vLLM); "
+                "prior Quality (Basalt) preset will be restored on exit."
+            )
+            with self._lock:
+                self._state["low_spend_prior_mode"] = MODE_QUALITY
+                self._state["low_spend_auto_swapped"] = True
+                self._state["low_spend_docker_offline_fallback"] = False
+                self._state["low_spend_notice"] = notice
+                self._persist_state_locked()
+            try:
+                swap_res = self.request_swap(
+                    MODE_PERFORMANCE,
+                    wait=wait,
+                    actor=actor,
+                    actor_scope="system_low_spend",
+                    governance_tier=2,
+                    reason=reason or "Low-Spend Mode auto-vLLM swap",
+                    demo_mode=False,
+                )
+            except EngineSwapError as exc:
+                with self._lock:
+                    self._state["low_spend_auto_swapped"] = False
+                    self._state["low_spend_notice"] = (
+                        f"Low-Spend auto-vLLM swap could not complete ({exc.code}): "
+                        f"{exc.message}. Staying on {self._state['mode']}."
+                    )
+                    self._persist_state_locked()
+                    cur_after = str(self._state["mode"])
+                    err_notice = self._state["low_spend_notice"]
+                return {
+                    "ok": False,
+                    "action": "auto_swap_failed_stayed_on_prior",
+                    "entering": True,
+                    "swapped": False,
+                    "mode": cur_after,
+                    "prior_mode": MODE_QUALITY,
+                    "error_code": exc.code,
+                    "error": exc.message,
+                    "notice": err_notice,
+                }
+            return {
+                "ok": True,
+                "action": "auto_swapped_to_performance",
+                "entering": True,
+                "swapped": True,
+                "docker_offline_fallback": False,
+                "mode": swap_res.get("mode", MODE_PERFORMANCE),
+                "target_mode": MODE_PERFORMANCE,
+                "prior_mode": MODE_QUALITY,
+                "notice": notice,
+                "swap_result": swap_res,
+            }
+
+        # Exiting Low-Spend Mode
+        with self._lock:
+            prior_mode = self._state.get("low_spend_prior_mode")
+            auto_swapped = bool(self._state.get("low_spend_auto_swapped", False))
+            cur_mode = str(self._state["mode"])
+            had_notice = bool(self._state.get("low_spend_notice")) or bool(
+                self._state.get("low_spend_docker_offline_fallback")
+            )
+            self._state["low_spend_prior_mode"] = None
+            self._state["low_spend_auto_swapped"] = False
+            self._state["low_spend_docker_offline_fallback"] = False
+            self._state["low_spend_notice"] = None
+            should_restore = bool(
+                auto_swapped
+                and prior_mode in VALID_ENGINE_MODES
+                and prior_mode != cur_mode
+            )
+            if should_restore:
+                self._state["low_spend_notice"] = (
+                    f"Low-Spend Mode exited; restoring prior {prior_mode} preset."
+                )
+            self._persist_state_locked()
+            snap_exit = self._snapshot_state_locked()
+
+        if not should_restore:
+            if had_notice:
+                self._emit_state_change(cur_mode, snap_exit)
+            return {
+                "ok": True,
+                "action": "noop_no_restore_needed",
+                "entering": False,
+                "restored": False,
+                "mode": cur_mode,
+                "prior_mode": prior_mode,
+                "notice": None,
+            }
+
+        try:
+            swap_res = self.request_swap(
+                prior_mode,
+                wait=wait,
+                actor=actor,
+                actor_scope="system_low_spend",
+                governance_tier=2,
+                reason=reason or f"Low-Spend Mode exited; restoring prior {prior_mode} preset",
+                demo_mode=False,
+            )
+        except EngineSwapError as exc:
+            with self._lock:
+                self._state["low_spend_notice"] = (
+                    f"Low-Spend exit restore to {prior_mode} failed ({exc.code}): {exc.message}."
+                )
+                self._persist_state_locked()
+                err_notice = self._state["low_spend_notice"]
+            return {
+                "ok": False,
+                "action": "restore_failed",
+                "entering": False,
+                "restored": False,
+                "mode": cur_mode,
+                "target_mode": prior_mode,
+                "error_code": exc.code,
+                "error": exc.message,
+                "notice": err_notice,
+            }
+        return {
+            "ok": True,
+            "action": "restored_prior_mode",
+            "entering": False,
+            "restored": True,
+            "mode": swap_res.get("mode", prior_mode),
+            "target_mode": prior_mode,
+            "prior_mode": prior_mode,
+            "notice": f"Low-Spend Mode exited; restoring prior {prior_mode} preset.",
+            "swap_result": swap_res,
+        }
+
     def _poll_until_ready(
         self, mode: str, *, timeout_s: float, poll_interval_s: float
     ) -> tuple[bool, int, str]:
@@ -1343,6 +1644,11 @@ class EngineSwapOrchestrator:
             self._state["last_error_code"] = error_code
             self._state["rolled_back"] = True
             self._state["rollback_succeeded"] = rollback_ok
+            if actor_scope == "system_low_spend":
+                self._state["low_spend_auto_swapped"] = False
+                self._state["low_spend_notice"] = (
+                    f"Low-Spend auto-vLLM swap rolled back to {from_mode}: {error_message}"
+                )
             self._append_phase_locked(
                 outcome,
                 f"Restored {from_mode} ({rb_detail})"

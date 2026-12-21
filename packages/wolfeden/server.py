@@ -3799,6 +3799,8 @@ _FLEET_PLANNER_SERVICE = None
 
 _ENGINE_SWAP_LOCK = threading.RLock()
 _ENGINE_SWAP_ORCHESTRATOR = None
+_LOW_SPEND_ENGINE_SYNC_LOCK = threading.Lock()
+_LOW_SPEND_ENGINE_SYNC_IN_FLIGHT = False
 
 # Basalt liveness fast probe: one 0.25s GET of the models URL behind a 10s cache.
 # The providers payload cache is only consulted while it is warm, so a cold fleet
@@ -4053,6 +4055,7 @@ def _get_fleet_planner():
                     "load_projects_state": lambda: _projects.load_projects_state(),
                     "list_beads_for_project": lambda cwd: _list_beads_for_fleet(cwd),
                     "is_basalt_online": lambda: _is_basalt_online_for_fleet(),
+                    "get_engine_mode": lambda: _get_engine_swap_orchestrator().get_status(probe_live=False, demo_mode=DEMO_MODE),
                     "sessions_sig": lambda: _fleet_sessions_sig(),
                 },
             )
@@ -5810,6 +5813,7 @@ def _get_ui_config():
         "auto_rotate_max_children": auto_rotate_max_kids,
         "low_spend_mode": low_spend_on,
         "low_spend_auto_switch": bool(cfg.get("low_spend_auto_switch", True)),
+        "low_spend_auto_vllm": bool(cfg.get("low_spend_auto_vllm", True)),
         "claude_daily_limit_usd": sg["daily_limit_usd"],
         "claude_weekly_limit_usd": sg["weekly_limit_usd"],
         "antigravity_weekly_limit_usd": sg.get("antigravity_weekly_limit_usd", _weekly_limit_for_platform("antigravity", cfg=cfg)[0]),
@@ -15042,8 +15046,10 @@ def _compute_spend_guard_unlocked(
     failover_recommended = bool(primary_exhausted and recommended_failover_pack is not None)
 
     # --- Low-Spend auto-trigger / auto-clear, now chain-aware ---
-    low_spend_manual = bool(cfg.get("low_spend_mode", False))
+    prev_low_spend_cfg = bool(cfg.get("low_spend_mode", False))
+    low_spend_manual = prev_low_spend_cfg
     auto_switch = bool(cfg.get("low_spend_auto_switch", True))
+    low_spend_auto_vllm = bool(cfg.get("low_spend_auto_vllm", True))
     maint_cfg = bool(cfg.get("maintenance_mode", False))
     auto_triggered = bool(cfg.get("low_spend_auto_triggered", False))
     auto_cleared = False
@@ -15079,6 +15085,7 @@ def _compute_spend_guard_unlocked(
         list(cfg.get("low_spend_exhausted_platforms") or []),
     )
     new_state_sig = (low_spend_manual, auto_triggered, low_spend_scope, exhausted_platforms)
+    cfg_write_ok = True
     if cur_state_sig != new_state_sig or (auto_cleared and bool(cfg.get("maintenance_mode", False))):
         cfg_updates = {
             "low_spend_mode": low_spend_manual,
@@ -15092,7 +15099,52 @@ def _compute_spend_guard_unlocked(
         try:
             _write_wolfeden_config(cfg_updates)
         except OSError:
-            pass
+            cfg_write_ok = False
+
+    # Auto-vLLM coupling on automatic Low-Spend entry / exit (live mode only):
+    # fires strictly after the state write-back succeeds, guarded against
+    # duplicate in-flight transitions, and invalidates the spend-guard cache
+    # once complete so both entry and exit reflect immediately.
+    if (
+        cfg_write_ok
+        and low_spend_manual != prev_low_spend_cfg
+        and low_spend_auto_vllm
+        and not DEMO_MODE
+        and usage_24h is None
+        and usage_7d is None
+        and now_epoch is None
+    ):
+        global _LOW_SPEND_ENGINE_SYNC_IN_FLIGHT
+        should_spawn_sync = False
+        with _LOW_SPEND_ENGINE_SYNC_LOCK:
+            if not _LOW_SPEND_ENGINE_SYNC_IN_FLIGHT:
+                _LOW_SPEND_ENGINE_SYNC_IN_FLIGHT = True
+                should_spawn_sync = True
+        if should_spawn_sync:
+            _entering_ls = bool(low_spend_manual)
+            def _run_low_spend_engine_sync():
+                global _LOW_SPEND_ENGINE_SYNC_IN_FLIGHT
+                try:
+                    _get_engine_swap_orchestrator().handle_low_spend_transition(
+                        entering=_entering_ls,
+                        actor="spend_guard_auto",
+                        reason=(
+                            "Auto-triggered Low-Spend Mode"
+                            if _entering_ls
+                            else "Auto-cleared Low-Spend Mode"
+                        ),
+                        wait=False,
+                        demo_mode=False,
+                    )
+                finally:
+                    with _LOW_SPEND_ENGINE_SYNC_LOCK:
+                        _LOW_SPEND_ENGINE_SYNC_IN_FLIGHT = False
+                    _invalidate_spend_guard_cache()
+            threading.Thread(
+                target=_run_low_spend_engine_sync,
+                name="wolfeden-low-spend-engine-sync",
+                daemon=True,
+            ).start()
 
     # --- Proactive failover: any capped primary platform at its threshold ---
     fo_thresh = float(failover_pol.get("threshold_pct") or 95.0)
@@ -15146,7 +15198,16 @@ def _compute_spend_guard_unlocked(
             "(git status + Must-fix / Scope-check / Verified); Qwen4/local -> read-only/tests."
         ) % (active_pack["name"], low_spend_scope, active_pack["name"])
 
+    try:
+        _eng_st_sg = _get_engine_swap_orchestrator().get_status(probe_live=False, demo_mode=DEMO_MODE)
+    except Exception:
+        _eng_st_sg = {}
+
     data = {
+        "engine_mode": _eng_st_sg.get("mode", "quality"),
+        "low_spend_auto_vllm": low_spend_auto_vllm,
+        "low_spend_engine_notice": _eng_st_sg.get("low_spend_notice"),
+        "low_spend_docker_offline_fallback": bool(_eng_st_sg.get("low_spend_docker_offline_fallback", False)),
         "quota_mode": "claude_code" if live_quota else "estimated_fallback",
         "quota_source": quota.get("source"),
         "quota_source_label": quota.get("source_label"),
@@ -28421,6 +28482,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
         updates.update(rot_updates)
         cur_cfg = _read_wolfeden_config()
+        prev_low_spend_flag = bool(cur_cfg.get("low_spend_mode", False))
         if "low_spend_mode" in payload:
             if not isinstance(payload["low_spend_mode"], bool):
                 self._json(400, {"error": "low_spend_mode must be a boolean"})
@@ -28440,6 +28502,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(400, {"error": "low_spend_auto_switch must be a boolean"})
                 return
             updates["low_spend_auto_switch"] = payload["low_spend_auto_switch"]
+        if "low_spend_auto_vllm" in payload:
+            if not isinstance(payload["low_spend_auto_vllm"], bool):
+                self._json(400, {"error": "low_spend_auto_vllm must be a boolean"})
+                return
+            updates["low_spend_auto_vllm"] = payload["low_spend_auto_vllm"]
         for limit_key in ("claude_daily_limit_usd", "claude_weekly_limit_usd", "antigravity_weekly_limit_usd", "codex_weekly_limit_usd"):
             if limit_key in payload:
                 if isinstance(payload[limit_key], bool):
@@ -28637,13 +28704,41 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     _start_ngrok(_NGROK_PORT, new_cfg)
                 else:
                     _stop_ngrok()
+        engine_transition = None
+        if (
+            "low_spend_mode" in updates
+            and bool(updates["low_spend_mode"]) != prev_low_spend_flag
+            and not DEMO_MODE
+        ):
+            eff_auto_vllm = updates.get(
+                "low_spend_auto_vllm", bool(cur_cfg.get("low_spend_auto_vllm", True))
+            )
+            if eff_auto_vllm:
+                try:
+                    engine_transition = _get_engine_swap_orchestrator().handle_low_spend_transition(
+                        entering=bool(updates["low_spend_mode"]),
+                        actor="human_config",
+                        reason=(
+                            "Low-Spend Mode enabled via config"
+                            if updates["low_spend_mode"]
+                            else "Low-Spend Mode disabled via config"
+                        ),
+                        wait=bool(payload.get("wait_engine_swap", False)),
+                        demo_mode=DEMO_MODE,
+                    )
+                    _invalidate_spend_guard_cache()
+                except Exception as exc:
+                    engine_transition = {"ok": False, "error": str(exc)}
         if turned_on:
             threading.Thread(
                 target=_run_repo_update,
                 kwargs={"apply": True, "only_if_enabled": True},
                 daemon=True,
             ).start()
-        self._json(200, _get_ui_config())
+        resp_cfg = _get_ui_config()
+        if engine_transition is not None:
+            resp_cfg["engine_mode_transition"] = engine_transition
+        self._json(200, resp_cfg)
 
     def _post_update(self):
         apply_flag = True
@@ -31518,10 +31613,21 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
             }
     cfg = _read_wolfeden_config()
     routing_pol = _providers.sanitize_routing_policy(cfg.get("routing_policy"))
+    active_eng_mode, active_eng_explicit = _basalt_slots.read_active_engine_mode()
+    force_model_flag = bool(payload.get("force_model", False))
+    route_eng_mode = (
+        active_eng_mode
+        if (not force_model_flag and (active_eng_mode == _basalt_slots.ENGINE_MODE_PERFORMANCE or active_eng_explicit))
+        else None
+    )
     route = (
-        _providers.resolve_execution_route(model, routing_policy=routing_pol, effort=effort)
+        _providers.resolve_execution_route(
+            model, routing_policy=routing_pol, effort=effort, engine_mode=route_eng_mode
+        )
         if effort
-        else _providers.resolve_execution_route(model, routing_policy=routing_pol)
+        else _providers.resolve_execution_route(
+            model, routing_policy=routing_pol, engine_mode=route_eng_mode
+        )
     )
     if route.get("blocked"):
         return 409, {
@@ -31554,14 +31660,75 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
     if sg_now.get("effective_low_spend") and sg_now.get("maintenance_mode") and _MAINTENANCE_NOTICE not in prompt_body:
         prompt_body = _MAINTENANCE_NOTICE + "\n\n" + prompt_body
     prompt_body = _pulse.inject_pulse_banner(prompt_body, _get_pulse_status_for_banner())
+
+    # 64k Context Safety Net for Performance Mode (vLLM) (wp-vvg.2): detect oversized /
+    # monolith Pup briefs (>48k est. ctx) and route to Helium/plan spillover (or warn
+    # without paid spillover in Low-Spend Mode) so vLLM never truncates mid-loop.
+    ctx_guard_meta = {}
+    ctx_guard_notice = ""
+    if _basalt_slots.is_vllm_model(eff_model) or (
+        active_eng_mode == _basalt_slots.ENGINE_MODE_PERFORMANCE
+        and _basalt_slots.is_local_gpu_model(eff_model)
+    ):
+        cap_cfg_cg = _basalt_slots.read_local_basalt_cap_config(repo_root=ROOT)
+        cg = _basalt_slots.evaluate_vllm_context_guardrail(
+            eff_model,
+            prompt,
+            cwd=cwd,
+            cfg=cap_cfg_cg,
+            engine_mode=active_eng_mode,
+            low_spend_active=bool(sg_now.get("effective_low_spend")),
+            force_model=force_model_flag,
+            low_spend_exhausted_platforms=sg_now.get("exhausted_platforms"),
+        )
+        if cg.get("triggered"):
+            ctx_guard_meta["context_guardrail_action"] = cg["action"]
+            ctx_guard_meta["estimated_context_tokens"] = cg["estimated_tokens"]
+            ctx_guard_meta["context_guardrail_threshold"] = cg["threshold_tokens"]
+            if cg["action"] == "routed_to_spillover":
+                orig_local_model = eff_model
+                chosen_route = None
+                chosen_target = None
+                for cand_model in (cg.get("spillover_chain") or [cg["target_model"]]):
+                    cand_route = _providers.resolve_execution_route(
+                        cand_model, routing_policy=routing_pol, effort=effort
+                    )
+                    if not cand_route.get("blocked"):
+                        chosen_route = cand_route
+                        chosen_target = cand_route.get("effective_model") or cand_model
+                        break
+                if chosen_route is not None and chosen_target:
+                    route = chosen_route
+                    eff_model = chosen_target
+                    resolved_route = route.get("resolved_route") or _HARNESS_MODEL_MAP.get(eff_model, eff_model)
+                    ctx_guard_notice = cg.get("warning") or ""
+                    ctx_guard_meta.update(_basalt_slots.spillover_meta_fields(
+                        spillover_from=orig_local_model,
+                        spillover_to=eff_model,
+                        active_at_launch=0,
+                        cap=cap_cfg_cg["max_concurrent"],
+                        reason=_basalt_slots.SPILLOVER_REASON_VLLM_CONTEXT_GUARDRAIL,
+                        chain_attempted=cg.get("spillover_chain"),
+                        skipped=cg.get("spillover_skipped"),
+                        skip_reason=cg.get("spillover_skip_reason"),
+                    ))
+            elif cg["action"] == "warned_low_spend":
+                ctx_guard_notice = cg.get("warning") or ""
+                if cg.get("prompt_prefix") and cg["prompt_prefix"] not in prompt_body:
+                    prompt_body = cg["prompt_prefix"] + "\n\n" + prompt_body
+
     now = _iso(_utcnow())
     one_line = " ".join(prompt.split())
     if len(one_line) > 60:
         one_line = one_line[:60]
+    combined_notice = " ".join(
+        part for part in (str(route.get("warning") or "").strip(), ctx_guard_notice.strip()) if part
+    )
     base_seed_meta = {
         "run_id": run_id,
         "label": label or one_line,
         "role": meta_role,
+        "engine_mode": active_eng_mode,
         "model": eff_model,
         "requested_model": model,
         "resolved_model": resolved_route,
@@ -31569,9 +31736,10 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
         "billing_source": route.get("billing_source"),
         "billing_label": route.get("billing_label"),
         "fallback_level": route.get("fallback_level", 0),
-        "fallback_notice": route.get("warning") or "",
+        "fallback_notice": combined_notice,
         "cwd": cwd,
         "permission_mode": mode,
+        **ctx_guard_meta,
         "effort": effort or None,
         "pack_id": _providers.session_pack_id({"model": model}),
         "parent_id": parent_id,
@@ -31610,7 +31778,7 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
         try:
             _spawn_agy_run_thread(
                 run_id=run_id,
-                model=model,
+                model=eff_model,
                 cwd=cwd,
                 prompt_text=prompt_body,
                 effort=effort,
@@ -31632,28 +31800,52 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
         # The cold `_launch_worker` branch below is deliberately untouched: howl/packrun
         # own their own slots via their Go/PowerShell slot managers.
         basalt_lease = None
-        if _basalt_slots.is_basalt_model(eff_model) or _basalt_slots.is_basalt_model(resolved_route):
+        needs_local_slot = (
+            _basalt_slots.is_basalt_model(eff_model)
+            or _basalt_slots.is_basalt_model(resolved_route)
+            or (
+                active_eng_mode == _basalt_slots.ENGINE_MODE_PERFORMANCE
+                and (
+                    _basalt_slots.is_vllm_model(eff_model)
+                    or _basalt_slots.is_vllm_model(resolved_route)
+                )
+            )
+        )
+        if needs_local_slot:
             cap_cfg = _basalt_slots.read_local_basalt_cap_config(repo_root=ROOT)
+            has_role_caps = ("max_builders" in cap_cfg) or ("max_reviewers" in cap_cfg)
             slot_outcome = _basalt_slots.acquire_slot_detailed(
-                RUNS_DIR, run_id, eff_model, cap=cap_cfg["max_concurrent"]
+                RUNS_DIR,
+                run_id,
+                eff_model,
+                role=meta_role if has_role_caps else None,
+                cap=cap_cfg["max_concurrent"],
+                builder_cap=cap_cfg.get("max_builders"),
+                reviewer_cap=cap_cfg.get("max_reviewers"),
             )
             basalt_lease = slot_outcome["lease"]
             active_at_launch = slot_outcome["active_total"]
             acquired = bool(slot_outcome["acquired"])
             denied_reason = str(slot_outcome.get("denied_reason") or _basalt_slots.SPILLOVER_REASON_CAP_REACHED)
+            if _basalt_slots.is_vllm_model(eff_model) and denied_reason in (
+                _basalt_slots.SPILLOVER_REASON_CAP_REACHED,
+                _basalt_slots.SPILLOVER_REASON_BUILDER_CAP_REACHED,
+            ):
+                denied_reason = _basalt_slots.SPILLOVER_REASON_VLLM_CAP_REACHED
             if not acquired:
+                local_label = "local-vllm" if _basalt_slots.is_vllm_model(eff_model) else "local-basalt"
                 if not cap_cfg.get("allow_openrouter_spillover", True):
                     if denied_reason == _basalt_slots.SPILLOVER_REASON_ENGINE_SWAP_DRAINING:
                         return 409, {
-                            "error": "local GPU engine swap is draining/swapping; new local-basalt leases are temporarily held.",
+                            "error": "local GPU engine swap is draining/swapping; new %s leases are temporarily held." % local_label,
                             "code": _basalt_slots.SPILLOVER_REASON_ENGINE_SWAP_DRAINING,
                             "swap_hold": slot_outcome.get("swap_hold"),
                             "local_basalt_active_at_launch": active_at_launch,
                             "local_basalt_cap": cap_cfg["max_concurrent"],
                         }
                     return 409, {
-                        "error": "local-basalt concurrent cap reached (%d/%d active) and OpenRouter spillover is disabled in fleet policy." % (active_at_launch, cap_cfg["max_concurrent"]),
-                        "code": "local_basalt_cap_reached",
+                        "error": "%s concurrent cap reached (%d/%d active) and OpenRouter spillover is disabled in fleet policy." % (local_label, active_at_launch, cap_cfg["max_concurrent"]),
+                        "code": denied_reason,
                         "local_basalt_active_at_launch": active_at_launch,
                         "local_basalt_cap": cap_cfg["max_concurrent"],
                     }
@@ -31662,7 +31854,7 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
                 spill_route = _providers.resolve_execution_route(spill_target, routing_policy=routing_pol)
                 if spill_route.get("blocked"):
                     return 409, {
-                        "error": spill_route.get("reason") or "local-basalt cap reached and OpenRouter spillover is unavailable.",
+                        "error": spill_route.get("reason") or "%s cap reached and OpenRouter spillover is unavailable." % local_label,
                         "code": "local_basalt_spillover_unavailable",
                         "spillover_from": spillover_from,
                         "spillover_reason": denied_reason,

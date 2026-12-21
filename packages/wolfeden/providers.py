@@ -2489,6 +2489,7 @@ def resolve_execution_route(
     native_status=None,
     allow_stale=False,
     effort="",
+    engine_mode=None,
 ):
     """Evaluate the 3-stage routing state machine for a requested WolfeDen model."""
     req = str(model or "qwen4").strip()
@@ -2568,32 +2569,48 @@ def resolve_execution_route(
         or req.startswith("vLLM/")
         or low_req.startswith("basalt/")
     ):
-        ok_loc, loc_detail = _local_health(req, loc)
         is_basalt_req = req == "local-basalt" or low_req == "qwen4-35b-a3b-nvfp4" or low_req.startswith("basalt/")
-        req_label = "Local Basalt ($0)" if is_basalt_req else "Local · $0"
-        if ok_loc:
-            return _finish(
-                req, req, "local_http", "local", req_label, 0,
-                steps=[{"stage": 1, "name": "Local GPU Endpoint", "status": "selected", "detail": loc_detail}],
+        norm_em = str(engine_mode or "").strip().lower()
+        preferred = req
+        flip_notice = ""
+        if norm_em in ("performance", "vllm", "local-vllm") and is_basalt_req:
+            preferred = "local-vllm"
+            flip_notice = (
+                f"[engine-mode] Performance (vLLM) preset is active; routing {req} -> local-vllm (64k ctx)."
             )
-        alts = ("local-vllm",) if is_basalt_req else ("local-basalt",)
+        elif norm_em in ("quality", "basalt", "local-basalt") and not is_basalt_req:
+            preferred = "local-basalt"
+            flip_notice = (
+                f"[engine-mode] Quality (Basalt) preset is active; routing {req} -> local-basalt (256k ctx)."
+            )
+        pref_is_basalt = preferred == "local-basalt" or preferred.lower() == "qwen4-35b-a3b-nvfp4" or preferred.lower().startswith("basalt/")
+        pref_label = "Local Basalt ($0)" if pref_is_basalt else "Local · $0"
+        ok_pref, pref_detail = _local_health(preferred, loc)
+        if ok_pref:
+            step_name = "Local GPU Endpoint (Engine Preset)" if flip_notice else "Local GPU Endpoint"
+            return _finish(
+                preferred, preferred, "local_http", "local", pref_label, 0,
+                warning=flip_notice,
+                steps=[{"stage": 1, "name": step_name, "status": "selected", "detail": pref_detail}],
+            )
+        alts = ("local-vllm",) if pref_is_basalt else ("local-basalt",)
         for alt in alts:
             ok_alt, alt_detail = _local_health(alt, loc)
             if ok_alt:
                 alt_label = "Local Basalt ($0)" if alt == "local-basalt" else "Local · $0"
                 return _finish(
                     alt, alt, "local_http", "local", alt_label, 2,
-                    warning=f"Requested {req} was unavailable ({loc_detail}); fell back to {alt} ($0).",
+                    warning=f"Requested {preferred} was unavailable ({pref_detail}); fell back to {alt} ($0).",
                     steps=[
-                        {"stage": 1, "name": "Requested Local GPU", "status": "failed", "detail": loc_detail},
+                        {"stage": 1, "name": "Requested Local GPU", "status": "failed", "detail": pref_detail},
                         {"stage": 3, "name": "Alternate Local GPU", "status": "selected", "detail": alt_detail},
                     ],
                 )
         return _finish(
-            req, req, "blocked", "blocked", "Blocked", 2,
+            preferred, preferred, "blocked", "blocked", "Blocked", 2,
             blocked=True,
-            reason=f"{req} is not reachable ({loc_detail}) and no other local GPU server is running.",
-            steps=[{"stage": 1, "name": "Local GPU Endpoint", "status": "blocked", "detail": loc_detail}],
+            reason=f"{preferred} is not reachable ({pref_detail}) and no other local GPU server is running.",
+            steps=[{"stage": 1, "name": "Local GPU Endpoint", "status": "blocked", "detail": pref_detail}],
         )
 
     if req.startswith("claude-"):

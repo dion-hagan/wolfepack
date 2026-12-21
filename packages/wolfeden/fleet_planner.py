@@ -97,6 +97,13 @@ def default_fleet_audit_path() -> pathlib.Path:
 SAFE_BASALT_PUP_CAP = 4
 SAFE_BASALT_BUILDERS_CAP = 2
 SAFE_BASALT_REVIEWERS_CAP = 2
+SAFE_VLLM_PUP_CAP = 6
+SAFE_VLLM_BUILDERS_CAP = 5
+SAFE_VLLM_REVIEWERS_CAP = 2
+VLLM_MAX_NUM_SEQS = 8
+QUALITY_CONTEXT_WINDOW = 262144
+PERFORMANCE_CONTEXT_WINDOW = 65536
+VLLM_CONTEXT_GUARDRAIL_TOKENS = 48000
 DEFAULT_MAX_TOTAL_ACTIVE_AGENTS = 10
 MAX_UNSAFE_BASALT_PUP_CAP = 12
 MAX_WHAT_IF_BETAS = 12
@@ -2084,6 +2091,8 @@ def build_fleet_snapshot(
     policy: dict[str, Any] | None = None,
     project_id: str | None = None,
     now_epoch: float | None = None,
+    engine_mode: str | None = None,
+    engine_status: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """One deterministic, disk-free snapshot of seats, workers, quota and backlog.
 
@@ -2092,6 +2101,18 @@ def build_fleet_snapshot(
     pol = normalize_policy(policy)
     now = time.time() if now_epoch is None else float(now_epoch)
     generated_at = _utc_now_iso(now)
+
+    raw_mode = (
+        engine_mode
+        if engine_mode is not None
+        else ((engine_status or {}).get("mode") if isinstance(engine_status, dict) else None)
+    )
+    norm_mode = str(raw_mode or "quality").strip().lower()
+    if norm_mode in ("performance", "vllm", "local-vllm"):
+        eff_engine_mode = "performance"
+    else:
+        eff_engine_mode = "quality"
+    is_perf_mode = eff_engine_mode == "performance"
 
     running = _running_sessions(sessions)
     active_alphas: list[dict] = []
@@ -2114,6 +2135,8 @@ def build_fleet_snapshot(
     basalt_builders = [w for w in active_pups if _is_basalt_worker(w)]
     basalt_reviewers = [w for w in active_reviewers if _is_basalt_worker(w)]
     vllm_workers = [w for w in active_workers if not _is_basalt_worker(w) and _is_vllm_worker(w)]
+    vllm_builders = [w for w in active_pups if not _is_basalt_worker(w) and _is_vllm_worker(w)]
+    vllm_reviewers = [w for w in active_reviewers if not _is_basalt_worker(w) and _is_vllm_worker(w)]
     spillover_workers = [
         w for w in active_workers if not _is_basalt_worker(w) and not _is_vllm_worker(w)
     ]
@@ -2132,28 +2155,57 @@ def build_fleet_snapshot(
         now_epoch=now,
     )
 
-    max_basalt_builders = min(pol["basalt_pup_cap"], pol["max_basalt_builders"])
-    max_basalt_reviewers = min(pol["basalt_pup_cap"], pol["max_basalt_reviewers"])
-    builder_spillover_policy = str(pol.get("builder_spillover_policy") or "queue")
+    if is_perf_mode:
+        es = engine_status if isinstance(engine_status, dict) else {}
+        raw_vllm_cap = es.get("vllm_pup_cap") if es.get("vllm_pup_cap") is not None else (
+            policy.get("vllm_pup_cap") if isinstance(policy, dict) else None
+        )
+        raw_vllm_b = es.get("max_vllm_builders") if es.get("max_vllm_builders") is not None else (
+            policy.get("max_vllm_builders") if isinstance(policy, dict) else None
+        )
+        raw_vllm_r = es.get("max_vllm_reviewers") if es.get("max_vllm_reviewers") is not None else (
+            policy.get("max_vllm_reviewers") if isinstance(policy, dict) else None
+        )
+        eff_local_cap = _coerce_int(raw_vllm_cap, SAFE_VLLM_PUP_CAP, 1, VLLM_MAX_NUM_SEQS)
+        max_basalt_builders = min(
+            eff_local_cap,
+            _coerce_int(raw_vllm_b, SAFE_VLLM_BUILDERS_CAP, 1, VLLM_MAX_NUM_SEQS),
+        )
+        max_basalt_reviewers = min(
+            eff_local_cap,
+            _coerce_int(raw_vllm_r, SAFE_VLLM_REVIEWERS_CAP, 1, VLLM_MAX_NUM_SEQS),
+        )
+        builder_spillover_policy = "spillover"
+        local_workers_for_cap = basalt_workers + vllm_workers
+        local_builders_for_cap = basalt_builders + vllm_builders
+        local_reviewers_for_cap = basalt_reviewers + vllm_reviewers
+    else:
+        eff_local_cap = pol["basalt_pup_cap"]
+        max_basalt_builders = min(pol["basalt_pup_cap"], pol["max_basalt_builders"])
+        max_basalt_reviewers = min(pol["basalt_pup_cap"], pol["max_basalt_reviewers"])
+        builder_spillover_policy = str(pol.get("builder_spillover_policy") or "queue")
+        local_workers_for_cap = basalt_workers
+        local_builders_for_cap = basalt_builders
+        local_reviewers_for_cap = basalt_reviewers
 
     split = compute_worker_split(
-        len(basalt_builders),
-        basalt_cap=pol["basalt_pup_cap"],
+        len(local_builders_for_cap),
+        basalt_cap=eff_local_cap,
         allow_openrouter_spillover=pol["allow_openrouter_spillover"],
         spillover_model=pol["spillover_model"],
         spillover_chain=pol["spillover_chain"],
         basalt_online=basalt_online,
         max_basalt_builders=max_basalt_builders,
         max_basalt_reviewers=max_basalt_reviewers,
-        desired_reviewers=len(basalt_reviewers),
+        desired_reviewers=len(local_reviewers_for_cap),
         builder_spillover_policy=builder_spillover_policy,
         antigravity_quota_pct=_antigravity_quota_pct_from_pace(pace),
     )
 
-    cap = split["basalt_slot_cap"]
-    active_basalt_count = len(basalt_workers)
-    active_basalt_builders = len(basalt_builders)
-    active_basalt_reviewers = len(basalt_reviewers)
+    cap = eff_local_cap if is_perf_mode else split["basalt_slot_cap"]
+    active_basalt_count = len(local_workers_for_cap)
+    active_basalt_builders = len(local_builders_for_cap)
+    active_basalt_reviewers = len(local_reviewers_for_cap)
     basalt_slots_available = max(0, cap - active_basalt_count)
     basalt_builders_available = max(0, min(max_basalt_builders - active_basalt_builders, basalt_slots_available))
     basalt_reviewers_available = max(0, min(max_basalt_reviewers - active_basalt_reviewers, basalt_slots_available))
@@ -2162,7 +2214,12 @@ def build_fleet_snapshot(
         f"{active_basalt_reviewers}/{max_basalt_reviewers} Reviewers "
         f"(total {active_basalt_count}/{cap})"
     )
-    if cap > SAFE_BASALT_PUP_CAP:
+    if is_perf_mode:
+        if basalt_slots_available == 0 and active_basalt_count > 0:
+            slot_label = f"Full: {active_basalt_count} of {cap} vLLM slots in use (max-num-seqs {VLLM_MAX_NUM_SEQS})"
+        else:
+            slot_label = f"{active_basalt_count} of {cap} vLLM slots in use ({basalt_slots_available} free, 64k ctx)"
+    elif cap > SAFE_BASALT_PUP_CAP:
         slot_label = (
             f"UNSAFE: {active_basalt_count} of {cap} Basalt slots in use "
             f"(KV thrash above {SAFE_BASALT_PUP_CAP})"
@@ -2171,6 +2228,30 @@ def build_fleet_snapshot(
         slot_label = f"Full: {active_basalt_count} of {cap} Basalt slots in use"
     else:
         slot_label = f"{active_basalt_count} of {cap} Basalt slots in use ({basalt_slots_available} free)"
+
+    local_engine_info: dict[str, Any] = {
+        "mode": eff_engine_mode,
+        "active_local_model": "local-vllm" if is_perf_mode else "local-basalt",
+        "context_window": PERFORMANCE_CONTEXT_WINDOW if is_perf_mode else QUALITY_CONTEXT_WINDOW,
+        "context_guardrail_tokens": VLLM_CONTEXT_GUARDRAIL_TOKENS if is_perf_mode else None,
+        "slot_cap": cap,
+        "builders_cap": max_basalt_builders,
+        "reviewers_cap": max_basalt_reviewers,
+        "max_num_seqs": VLLM_MAX_NUM_SEQS if is_perf_mode else None,
+        "spillover_strategy": "optional_burst" if is_perf_mode else "active_plan",
+        "active_local_workers": active_basalt_count,
+        "local_slots_available": basalt_slots_available,
+        "low_spend_notice": (
+            (engine_status or {}).get("low_spend_notice")
+            if isinstance(engine_status, dict)
+            else None
+        ),
+        "low_spend_docker_offline_fallback": bool(
+            (engine_status or {}).get("low_spend_docker_offline_fallback", False)
+            if isinstance(engine_status, dict)
+            else False
+        ),
+    }
 
     # --- projects & backlog ---------------------------------------------------------
     proj_list, thread_map = _normalize_projects(projects)
@@ -2311,6 +2392,10 @@ def build_fleet_snapshot(
     }
 
     workers_section = {
+        "engine_mode": eff_engine_mode,
+        "active_local_model": local_engine_info["active_local_model"],
+        "local_context_window": local_engine_info["context_window"],
+        "local_context_guardrail_tokens": local_engine_info["context_guardrail_tokens"],
         "active_pups": len(active_pups),
         "active_reviewers": len(active_reviewers),
         "active_workers": len(active_workers),
@@ -2322,7 +2407,7 @@ def build_fleet_snapshot(
         "active_cap_spillover_pups": active_cap_spillover_pups,
         "total_spillover_runs": total_spillover_runs,
         "basalt_slot_cap": cap,
-        "safe_basalt_slot_cap": SAFE_BASALT_PUP_CAP,
+        "safe_basalt_slot_cap": SAFE_VLLM_PUP_CAP if is_perf_mode else SAFE_BASALT_PUP_CAP,
         "max_basalt_builders": max_basalt_builders,
         "max_basalt_reviewers": max_basalt_reviewers,
         "basalt_slots_available": basalt_slots_available,
@@ -2344,12 +2429,16 @@ def build_fleet_snapshot(
         "builder_spillover_policy": builder_spillover_policy,
         "queued_pups": split["queued_pups"],
         "queued_builders": split["queued_builders"],
-        "kv_thrash_risk": split["kv_thrash_risk"],
+        "kv_thrash_risk": False if is_perf_mode else split["kv_thrash_risk"],
         "reviewer_routing": reviewer_routing,
-        "warnings": list(split["warnings"]),
+        "warnings": (
+            [w for w in split["warnings"] if w.get("code") != "basalt_kv_thrash"]
+            if is_perf_mode
+            else list(split["warnings"])
+        ),
     }
 
-    warnings: list[dict[str, Any]] = list(split["warnings"])
+    warnings: list[dict[str, Any]] = list(workers_section["warnings"])
     warnings.extend(pace.get("warnings") or [])
     if active_basalt_count > cap:
         warnings.append({
@@ -2443,6 +2532,7 @@ def build_fleet_snapshot(
     return {
         "ok": True,
         "generated_at": generated_at,
+        "local_engine": local_engine_info,
         "seats": seats,
         "workers": workers_section,
         "quota": quota,
@@ -4250,6 +4340,14 @@ class FleetPlannerService:
             return normalize_policy(self._demo_state.get("policy"))
         return get_fleet_policy(self._policy_path())
 
+    def _engine_status(self) -> dict[str, Any]:
+        val = self._safe_call(self._adapter("get_engine_mode"), None)
+        if isinstance(val, dict):
+            return val
+        if isinstance(val, str) and val.strip():
+            return {"mode": val.strip().lower()}
+        return {"mode": "quality"}
+
     def get_policy(self, *, demo_mode: bool = False) -> dict[str, Any]:
         return {
             "ok": True,
@@ -4259,6 +4357,11 @@ class FleetPlannerService:
                 "safe_basalt_pup_cap": SAFE_BASALT_PUP_CAP,
                 "safe_basalt_builders_cap": SAFE_BASALT_BUILDERS_CAP,
                 "safe_basalt_reviewers_cap": SAFE_BASALT_REVIEWERS_CAP,
+                "safe_vllm_pup_cap": SAFE_VLLM_PUP_CAP,
+                "safe_vllm_builders_cap": SAFE_VLLM_BUILDERS_CAP,
+                "safe_vllm_reviewers_cap": SAFE_VLLM_REVIEWERS_CAP,
+                "vllm_max_num_seqs": VLLM_MAX_NUM_SEQS,
+                "vllm_context_guardrail_tokens": VLLM_CONTEXT_GUARDRAIL_TOKENS,
                 "default_max_total_active_agents": DEFAULT_MAX_TOTAL_ACTIVE_AGENTS,
                 "max_unsafe_basalt_pup_cap": MAX_UNSAFE_BASALT_PUP_CAP,
                 "default_spillover_chain": list(DEFAULT_SPILLOVER_CHAIN),
@@ -4317,6 +4420,7 @@ class FleetPlannerService:
                 key = str(proj.get("id") or "").strip() or cwd
                 beads_by_project[key] = beads
                 beads_by_project[cwd] = beads
+        eng_status = self._engine_status()
         return build_fleet_snapshot(
             sessions=self._sessions(),
             spend_guard=self._spend_guard(),
@@ -4326,6 +4430,8 @@ class FleetPlannerService:
             policy=self._policy(demo_mode=demo_mode),
             project_id=project_id,
             now_epoch=self._now_epoch(),
+            engine_mode=eng_status.get("mode"),
+            engine_status=eng_status,
         )
 
     def get_snapshot(
@@ -4340,12 +4446,14 @@ class FleetPlannerService:
             return self._compute_snapshot(project_id=project_id, demo_mode=demo_mode)
         sessions_sig = self._safe_call(self._adapter("sessions_sig"), None)
         demo_sig = id(self._demo_state.get("policy")) if demo_mode else 0
+        eng_mode_sig = str(self._engine_status().get("mode") or "quality")
         cache_key = (
             str(project_id or "").strip().lower(),
             bool(demo_mode),
             self._policy_file_sig(),
             sessions_sig,
             demo_sig,
+            eng_mode_sig,
         )
         return self._snapshot_swr.get_or_compute(
             cache_key,
