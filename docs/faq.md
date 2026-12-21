@@ -90,6 +90,11 @@
 - **Why this happens:** Re-applying multi-control filters after every reload or tab switch wastes time. Saved Views persist to `~/.wolfepack/beads-saved-views.json` via `/api/beads/views`, remember your active view per project across reloads, and show a **`Modified`** badge + one-click **`Update View`** button whenever you tweak filters on an active view.
 - **How to avoid it next time:** Use **Project** scope for project-specific initiative views and **Global** scope for portfolio-wide views (such as `P0 - Initiative`) you want available across every project. Use the inline edit (`✎`) and delete (`×`) buttons on any view pill to rename or clean up views without leaving the board.
 
+### "Why are routine Pulse, Beta, Bridge, or Bead status HTML cards missing from my Visual Output Inbox?"
+- **Quick fix:** Click **Show routine status** in the **Visual Output Inbox** sidebar (next to the **Curated** badge) — or pass `?include_all=1` to `/api/inbox/outputs` / `/api/inbox/artifacts` — to reveal filtered-out cards. Filtered-out cards show a `Status` pill in the list and `Routine status` in the viewer, while unread badges and peek strips stay curated.
+- **Why this happens:** The Visual Output Inbox defaults to a **curated** high-signal feed so user-requested deliverables, mockups, specs, audits, and action-required cards aren't buried under routine status rollups.
+- **How to avoid it next time:** Agents can explicitly opt a card **in** with `<!-- inbox:include -->`, `data-inbox="include"`, or fence info tags (`html inbox`, `html mockup`, `html design`, `html summary`, `html audit`, `html decision`), or opt it **out** with `<!-- inbox:exclude -->`, `data-inbox="exclude"`, or fence info tags (`html status`, `html no-inbox`, `html bead`).
+
 ---
 
 ## 6. Skills, Providers & Remote Access

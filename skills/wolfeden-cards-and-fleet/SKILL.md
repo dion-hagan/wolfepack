@@ -174,6 +174,16 @@ Rules:
   `Intl.DateTimeFormat` with `timeZoneName: 'short'`, e.g.
   `new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZoneName: 'short' }).format(new Date(isoUtc))`.
 
+### Visual Output Inbox filtering & markers (`wp-e3l.19`)
+
+WolfeDen's **Visual Output Inbox** curates HTML and SVG cards by default so the unread queue stays high-signal:
+
+- **Shown by default (curated):** user-requested deliverables, mockups, design specs, audits, visuals, and action-required cards.
+- **Hidden by default:** routine Pulse, Beta, Bridge, and Bead status rollups.
+- **Explicit opt-in markers:** add `<!-- inbox:include -->` or `data-inbox="include"` inside the card, or use a fence info tag such as `html inbox`, `html mockup`, `html design`, `html summary`, `html audit`, or `html decision`.
+- **Explicit opt-out markers:** add `<!-- inbox:exclude -->` or `data-inbox="exclude"` inside the card, or use a fence info tag such as `html status`, `html no-inbox`, or `html bead`.
+- **Escape hatch:** toggle **Show routine status** in the Visual Output Inbox sidebar (or query `GET /api/inbox/outputs?include_all=1` / `/api/inbox/artifacts?include_all=1`) to inspect hidden routine cards. Unread badges and peek strips remain strictly curated even when `include_all=1` is enabled.
+
 ## 4. Fleet capacity, Sara quotes & Basalt guardrails (`/api/fleet/*`)
 
 | Route | Purpose |

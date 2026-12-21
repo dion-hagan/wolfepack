@@ -1372,6 +1372,63 @@ body.light .inbox-chip.active {
   font-size: 11.5px;
   padding: 4px 6px;
 }
+.inbox-curated-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.inbox-curated-badge {
+  display: inline-flex;
+  align-items: center;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1.2;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(232, 156, 82, 0.42);
+  background: rgba(232, 156, 82, 0.16);
+  color: #f4c188;
+  white-space: nowrap;
+}
+.inbox-routine-toggle {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: #e5ddd2;
+  border-radius: 999px;
+  padding: 3px 9px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s, color 0.14s, border-color 0.14s;
+}
+.inbox-routine-toggle:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+  background: var(--surface-2);
+}
+.inbox-routine-toggle.active {
+  background: rgba(232, 156, 82, 0.18);
+  border-color: rgba(232, 156, 82, 0.5);
+  color: #f4c188;
+}
+.inbox-status-pill {
+  display: inline-flex;
+  align-items: center;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1.2;
+  padding: 2px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: #e5ddd2;
+  white-space: nowrap;
+}
 .inbox-sidebar-list {
   flex: 1 1 0;
   min-height: 0;
@@ -2196,6 +2253,41 @@ body.theme-light .inbox-viewer-btn.is-primary:hover:not(:disabled),
 body.light .inbox-viewer-btn.is-primary:hover:not(:disabled) {
   background: rgba(154, 75, 11, 0.22);
   border-color: rgba(154, 75, 11, 0.62);
+}
+:root[data-theme="light"] .inbox-curated-badge,
+body.theme-light .inbox-curated-badge,
+body.light .inbox-curated-badge {
+  background: rgba(154, 75, 11, 0.13);
+  border-color: rgba(154, 75, 11, 0.42);
+  color: #4a2505;
+}
+:root[data-theme="light"] .inbox-routine-toggle,
+body.theme-light .inbox-routine-toggle,
+body.light .inbox-routine-toggle {
+  background: var(--surface);
+  border-color: var(--border);
+  color: #3d352d;
+}
+:root[data-theme="light"] .inbox-routine-toggle:hover,
+body.theme-light .inbox-routine-toggle:hover,
+body.light .inbox-routine-toggle:hover {
+  background: var(--surface-2);
+  border-color: var(--border-strong);
+  color: #241b15;
+}
+:root[data-theme="light"] .inbox-routine-toggle.active,
+body.theme-light .inbox-routine-toggle.active,
+body.light .inbox-routine-toggle.active {
+  background: rgba(154, 75, 11, 0.16);
+  border-color: rgba(154, 75, 11, 0.5);
+  color: #5c2a04;
+}
+:root[data-theme="light"] .inbox-status-pill,
+body.theme-light .inbox-status-pill,
+body.light .inbox-status-pill {
+  background: var(--surface-2);
+  border-color: rgba(87, 73, 58, 0.35);
+  color: #3d352d;
 }
 
 @media (max-width: 760px) {
@@ -18207,6 +18299,10 @@ body.light .pulse-popover {
             <option value="">All projects</option>
           </select>
         </div>
+        <div class="inbox-curated-row" id="inboxCuratedRow">
+          <span class="inbox-curated-badge" id="inboxCuratedBadge" title="Showing user-requested deliverables and action-required cards">Curated</span>
+          <button class="inbox-routine-toggle" id="inboxIncludeAllToggle" type="button" aria-pressed="false" title="Include filtered-out routine status and bead cards">Show routine status</button>
+        </div>
       </div>
       <div class="inbox-sidebar-list" id="inboxSidebarList">
         <div class="inbox-sidebar-empty">
@@ -21492,6 +21588,7 @@ body.light .pulse-popover {
     lastCommandView: "tasks",
     inboxFilter: "all",
     inboxUnreadOnly: false,
+    inboxIncludeAll: false,
     inboxSearch: "",
     inboxProjectId: "",
     usageWindow: "7d",
@@ -22109,6 +22206,8 @@ body.light .pulse-popover {
     inboxTypeFilters: document.getElementById("inboxTypeFilters"),
     inboxUnreadToggle: document.getElementById("inboxUnreadToggle"),
     inboxProjectFilter: document.getElementById("inboxProjectFilter"),
+    inboxCuratedBadge: document.getElementById("inboxCuratedBadge"),
+    inboxIncludeAllToggle: document.getElementById("inboxIncludeAllToggle"),
     inboxSidebarList: document.getElementById("inboxSidebarList"),
     inboxStageHeader: document.getElementById("inboxStageHeader"),
     inboxStageBody: document.getElementById("inboxStageBody"),
@@ -42391,6 +42490,15 @@ body.light .pulse-popover {
     });
   }
 
+  if (el.inboxIncludeAllToggle) {
+    el.inboxIncludeAllToggle.addEventListener("click", function () {
+      state.inboxIncludeAll = !state.inboxIncludeAll;
+      el.inboxIncludeAllToggle.classList.toggle("active", state.inboxIncludeAll);
+      el.inboxIncludeAllToggle.setAttribute("aria-pressed", state.inboxIncludeAll ? "true" : "false");
+      if (window._onInboxFilterChange) window._onInboxFilterChange({ includeAll: state.inboxIncludeAll });
+    });
+  }
+
   el.winPills.addEventListener("click", function (ev) {
     const btn = ev.target.closest(".win-btn");
     if (!btn) return;
@@ -59514,6 +59622,8 @@ body.light .pulse-popover {
       inboxTypeFilters: el.inboxTypeFilters,
       inboxUnreadToggle: el.inboxUnreadToggle,
       inboxProjectFilter: el.inboxProjectFilter,
+      inboxCuratedBadge: el.inboxCuratedBadge,
+      inboxIncludeAllToggle: el.inboxIncludeAllToggle,
       threadsInboxPeekStrip: el.threadsInboxPeekStrip,
       threadsInboxPeekBadge: el.threadsInboxPeekBadge,
       threadsInboxPeekText: el.threadsInboxPeekText,
@@ -59523,6 +59633,7 @@ body.light .pulse-popover {
       return {
         inboxFilter: state.inboxFilter,
         inboxUnreadOnly: state.inboxUnreadOnly,
+        inboxIncludeAll: state.inboxIncludeAll,
         inboxSearch: state.inboxSearch,
         inboxProjectId: state.inboxProjectId,
         view: state.view,
@@ -59532,6 +59643,7 @@ body.light .pulse-popover {
     clearInboxFilters: function () {
       state.inboxFilter = "all";
       state.inboxUnreadOnly = false;
+      state.inboxIncludeAll = false;
       state.inboxSearch = "";
       state.inboxProjectId = "";
     },
