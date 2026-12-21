@@ -164,4 +164,4 @@ New to local AI or multi-agent coding? Here is every concept from this story —
 
 ---
 
-[← Previous: Why WolfeDen](Why-WolfeDen-—-How-a-Multi‐Provider-Command-Post-Compares-to-Frontier-Harnesses) · [Engineering Blog Index](Blog)
+[← Previous: Why WolfeDen](Why-WolfeDen-—-How-a-Multi‐Provider-Command-Post-Compares-to-Frontier-Harnesses) · [Engineering Blog Index](Blog) · [Next: Local Model Upgrades (Mistral 5 Nano vs. Qwen4) →](Benchmarked-in-an-Afternoon-Local-Model-Upgrades-in-WolfeDen)

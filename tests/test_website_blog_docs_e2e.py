@@ -1,8 +1,8 @@
 """Exhaustive HTTP, SEO, Link-Crawl, and Playwright Chromium E2E tests (`wp-643.2`/`wp-643.3`).
 
 Verifies:
-  1. All 13 Engineering Blog posts, all 9 Wiki Architecture Docs, the `/founder` origin-story
-     page, and all 37 bundled assets compile cleanly from `docs/wiki/` with ZERO 404s,
+  1. All 14 Engineering Blog posts, all 9 Wiki Architecture Docs, the `/founder` origin-story
+     page, and all 39 bundled assets compile cleanly from `docs/wiki/` with ZERO 404s,
      ZERO broken links/images, ZERO `raw.githubusercontent.com` / public
      `github.com/dion-hagan/wolfepack` URLs, and ZERO private app identifiers. The ONLY
      external `<a href>` on the whole site is the Forbes Tech Council essay linked from
@@ -54,6 +54,7 @@ PREVIEW_BASE = "https://preview.ondigitalocean.app"
 
 FOUNDER_ROUTE = "/founder"
 POST_13_ROUTE = "/blog/owning-your-own-engine-local-ai-cloud-freedom-and-pack-stride"
+POST_14_ROUTE = "/blog/benchmarked-in-an-afternoon-local-model-upgrades-in-wolfeden"
 # The ONLY external <a href> permitted anywhere on the compiled site, and only on /founder.
 FORBES_FOUNDER_ARTICLE_URL = (
     "https://www.forbes.com/councils/forbestechcouncil/2026/12/10/"
@@ -193,10 +194,10 @@ def default_built_dist(tmp_path_factory: pytest.TempPathFactory) -> pathlib.Path
         out_dir=out_dir,
     )
     assert result.base_url == DEFAULT_CANONICAL_BASE
-    assert len(result.posts) == 13
+    assert len(result.posts) == 14
     assert len(result.docs) == 9
     assert len(result.concepts) == 16
-    assert len(result.assets) == 37
+    assert len(result.assets) == 39
     return out_dir
 
 
@@ -212,10 +213,10 @@ def test_all_pages_assets_seo_links_and_zero_404s(
     try:
         manifest = json.loads((default_built_dist / "manifest.json").read_text(encoding="utf-8"))
         assert manifest["base_url"] == DEFAULT_CANONICAL_BASE
-        assert manifest["counts"]["posts"] == 13
+        assert manifest["counts"]["posts"] == 14
         assert manifest["counts"]["docs"] == 9
         assert manifest["counts"]["concepts"] == 16
-        assert manifest["counts"]["assets"] == 37
+        assert manifest["counts"]["assets"] == 39
         assert manifest["routes"]["founder"] == FOUNDER_ROUTE
         assert manifest["routes"]["concepts"] == "/docs/concepts"
 
@@ -225,7 +226,7 @@ def test_all_pages_assets_seo_links_and_zero_404s(
         health = json.loads(body.decode("utf-8"))
         assert health["ok"] is True
         assert health["base_url"] == DEFAULT_CANONICAL_BASE
-        assert health["posts"] == 13
+        assert health["posts"] == 14
         assert health["docs"] == 9
 
         # /robots.txt
@@ -257,10 +258,11 @@ def test_all_pages_assets_seo_links_and_zero_404s(
             f"{DEFAULT_CANONICAL_BASE}/" if r == "/" else f"{DEFAULT_CANONICAL_BASE}{r}"
             for r in expected_routes
         ]
-        assert len(locs) == 43
+        assert len(locs) == 44
         assert set(locs) == set(expected_locs)
         assert f"{DEFAULT_CANONICAL_BASE}{FOUNDER_ROUTE}" in locs
         assert f"{DEFAULT_CANONICAL_BASE}/docs/concepts" in locs
+        assert f"{DEFAULT_CANONICAL_BASE}{POST_14_ROUTE}" in locs
 
         # /blog/feed.xml (RSS 2.0)
         st, hdrs, body = _http_get(f"{base}/blog/feed.xml")
@@ -270,7 +272,7 @@ def test_all_pages_assets_seo_links_and_zero_404s(
         assert not FORBIDDEN_GITHUB_RE.search(feed_xml)
         feed_root = ET.fromstring(feed_xml)
         items = feed_root.findall("./channel/item")
-        assert len(items) == 13
+        assert len(items) == 14
         feed_links = {item.findtext("link") for item in items}
         expected_post_links = {
             f"{DEFAULT_CANONICAL_BASE}{p['route']}" for p in manifest["posts"]
@@ -282,8 +284,8 @@ def test_all_pages_assets_seo_links_and_zero_404s(
         assert st == 200
         assert "application/json" in hdrs.get("content-type", "")
         search_idx = json.loads(body.decode("utf-8"))
-        assert search_idx["count"] == 40
-        assert sum(1 for e in search_idx["entries"] if e["type"] == "blog") == 13
+        assert search_idx["count"] == 41
+        assert sum(1 for e in search_idx["entries"] if e["type"] == "blog") == 14
         assert sum(1 for e in search_idx["entries"] if e["type"] == "doc") == 9
         assert sum(1 for e in search_idx["entries"] if e["type"] == "concept") == 16
         assert sum(1 for e in search_idx["entries"] if e["type"] == "page") == 2
@@ -293,13 +295,13 @@ def test_all_pages_assets_seo_links_and_zero_404s(
         assert not FORBIDDEN_GITHUB_RE.search(body.decode("utf-8"))
         assert not _FORBIDDEN_PRIVATE_RE.search(body.decode("utf-8"))
 
-        # ALL 37 bundled assets return HTTP 200
-        assert len(manifest["assets"]) == 37
+        # ALL 39 bundled assets return HTTP 200
+        assert len(manifest["assets"]) == 39
         for asset_url in manifest["assets"]:
             st, _, _ = _http_get(f"{base}{asset_url}", method="HEAD")
             assert st == 200, f"Asset 404/error: {asset_url} -> {st}"
 
-        # Crawl EVERY single HTML page: /, /blog, /docs, /founder, 13 blog posts, 9 docs (26 pages)
+        # Crawl EVERY single HTML page: /, /blog, /docs, /founder, 14 blog posts, 9 docs, 16 concepts
         checked_targets: dict[str, int] = {}
         total_code_copy_buttons = 0
         total_mermaid_svgs = 0
@@ -751,7 +753,7 @@ def test_playwright_blog_docs_e2e_full_matrix(
                         page.goto(f"{base}/blog", wait_until="networkidle")
                         page.click("[data-theme-toggle]")
                         assert page.locator("html").get_attribute("data-theme") == "dark"
-                        assert page.locator(".story-card").count() == 13
+                        assert page.locator(".story-card").count() == 14
                         _assert_no_broken_images_or_overflow(page, "desktop-blog-index")
 
                         # Instant search across blog & docs
@@ -767,18 +769,19 @@ def test_playwright_blog_docs_e2e_full_matrix(
                             "[data-search-results] .search-result-item"
                         ).evaluate_all("els => els.map(e => e.getAttribute('href'))")
                         assert story_06["route"] in result_hrefs
+                        assert POST_14_ROUTE in result_hrefs
 
-                        # Clear search restores the full 13-story catalog
+                        # Clear search restores the full 14-story catalog
                         page.click("[data-search-clear]")
                         assert page.locator("[data-search-results]").is_hidden()
-                        assert page.locator(".story-card:visible").count() == 13
+                        assert page.locator(".story-card:visible").count() == 14
 
                         # Series filter pill filters cleanly
                         page.locator("[data-filter-pill]").nth(1).click()
                         visible_after_filter = page.locator(".story-card:visible").count()
-                        assert 1 <= visible_after_filter < 13
+                        assert 1 <= visible_after_filter < 14
                         page.locator('[data-filter-pill="all"]').click()
-                        assert page.locator(".story-card:visible").count() == 13
+                        assert page.locator(".story-card:visible").count() == 14
 
                         # /founder surfaces in instant search with its Page · Founder badge
                         page.locator("[data-site-search]").fill("Spinnaker")

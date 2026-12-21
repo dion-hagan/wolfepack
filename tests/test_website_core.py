@@ -1,7 +1,7 @@
 """Hermetic unit, integration, and Playwright E2E tests for WolfePack public site (`wp-643.1`/`wp-643.3`/`wp-643.4`).
 
 Covers:
-  - `site/build.py`: cataloging 13 blog posts + 9 docs + 37 assets, manifest schema,
+  - `site/build.py`: cataloging 14 blog posts + 9 docs + 39 assets, manifest schema,
     0 missing assets, 0 broken internal links, 0 GitHub repo / raw URL leaks, 0 external CDN assets.
   - Landing hero card (`wp-643.4`): `a.hero-frame-link` resolves Post 10 dynamically (with a
     canonical title/route fallback), wraps `figure.hero-frame`, nests zero interactive elements,
@@ -70,6 +70,9 @@ EXTERNAL_CDN_RE = re.compile(
 POST_13_SLUG = "owning-your-own-engine-local-ai-cloud-freedom-and-pack-stride"
 POST_13_ROUTE = f"/blog/{POST_13_SLUG}"
 POST_13_PUBLISHED_DATE = "2026-12-20"
+POST_14_SLUG = "benchmarked-in-an-afternoon-local-model-upgrades-in-wolfeden"
+POST_14_ROUTE = f"/blog/{POST_14_SLUG}"
+POST_14_PUBLISHED_DATE = "2026-12-21"
 POST_10_SLUG = "leading-the-pack-why-multi-agent-ai-needs-a-command-post-not-another-chat-box"
 POST_10_ROUTE = f"/blog/{POST_10_SLUG}"
 POST_10_TITLE = "Leading the Pack: Why Multi-Agent AI Needs a Command Post, Not Another Chat Box"
@@ -89,10 +92,10 @@ def built_dist(tmp_path_factory: pytest.TempPathFactory) -> pathlib.Path:
         static_dir=SITE_DIR / "static",
         out_dir=out_dir,
     )
-    assert len(result.posts) == 13
+    assert len(result.posts) == 14
     assert len(result.docs) == 9
     assert len(result.concepts) == 16
-    assert len(result.assets) == 37
+    assert len(result.assets) == 39
     return out_dir
 
 
@@ -152,14 +155,14 @@ def test_build_pipeline_catalog_assets_and_zero_leaks(built_dist: pathlib.Path) 
     assert manifest_path.is_file()
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
 
-    assert manifest["counts"]["posts"] == 13
+    assert manifest["counts"]["posts"] == 14
     assert manifest["counts"]["docs"] == 9
     assert manifest["counts"]["concepts"] == 16
-    assert manifest["counts"]["assets"] == 37
-    assert len(manifest["posts"]) == 13
+    assert manifest["counts"]["assets"] == 39
+    assert len(manifest["posts"]) == 14
     assert len(manifest["docs"]) == 9
     assert len(manifest["concepts"]) == 16
-    assert len(manifest["assets"]) == 37
+    assert len(manifest["assets"]) == 39
 
     # /founder and /docs/concepts are first-class published routes in the manifest
     assert manifest["routes"]["founder"] == FOUNDER_ROUTE
@@ -188,6 +191,15 @@ def test_build_pipeline_catalog_assets_and_zero_leaks(built_dist: pathlib.Path) 
     assert post_13["slug"] == POST_13_SLUG
     assert post_13["route"] == POST_13_ROUTE
     assert post_13["published_date"] == POST_13_PUBLISHED_DATE
+
+    # Post 14 (Mistral 5 Nano vs Qwen4 local model-upgrade case study, wp-643.7)
+    post_14 = next((p for p in manifest["posts"] if p["number"] == "14"), None)
+    assert post_14 is not None, "Post 14 missing from the compiled manifest"
+    assert post_14["slug"] == POST_14_SLUG
+    assert post_14["route"] == POST_14_ROUTE
+    assert post_14["published_date"] == POST_14_PUBLISHED_DATE
+    assert post_14["hero_image"] == "/assets/blog-14-hero.jpg"
+    assert post_14["diagram_image"] == "/assets/blog-14-diagram.svg"
 
     # Every doc must have slug, title, group, and generated HTML
     for doc in manifest["docs"]:
@@ -399,7 +411,7 @@ def test_server_healthz_static_gzip_headers_and_all_routes(
         assert health["ok"] is True
         assert health["db_ready"] is True
         assert health["dist_ready"] is True
-        assert health["posts"] == 13
+        assert health["posts"] == 14
         assert health["docs"] == 9
         assert health["ts"].endswith("Z")
 
@@ -868,7 +880,7 @@ def test_playwright_e2e_themes_viewports_and_waitlist(
 
                         # Navigate to /blog and /docs cleanly
                         page.goto(f"{base}/blog", wait_until="networkidle")
-                        assert page.locator(".story-card").count() == 13
+                        assert page.locator(".story-card").count() == 14
                         page.goto(f"{base}/docs", wait_until="networkidle")
                         assert page.locator(".doc-card").count() == 9
 
