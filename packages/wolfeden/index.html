@@ -7010,6 +7010,67 @@ body.light .action-card-badge-invalid { border-color: rgba(185, 28, 28, 0.45); b
 :root[data-theme="light"] .action-card-invalid-note,
 body.theme-light .action-card-invalid-note,
 body.light .action-card-invalid-note { color: #64748b; }
+.action-card-auto-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid rgba(232, 156, 82, 0.48);
+  background: rgba(232, 156, 82, 0.14);
+  color: #f6c48a;
+  border-radius: 999px;
+  padding: 1px 9px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.action-card-auto-chip.is-paused {
+  border-color: rgba(148, 163, 184, 0.36);
+  background: rgba(148, 163, 184, 0.14);
+  color: #cbd5e1;
+}
+.action-card.is-decided.is-auto-selected { border-color: rgba(232, 156, 82, 0.48); }
+.action-card.is-decided.is-auto-selected .action-card-state-pill {
+  border-color: rgba(232, 156, 82, 0.5);
+  background: rgba(232, 156, 82, 0.14);
+  color: #f6c48a;
+}
+.action-card.is-decided.is-auto-selected .action-card-decided-banner {
+  border-color: rgba(232, 156, 82, 0.45);
+  background: rgba(232, 156, 82, 0.11);
+  color: #f6c48a;
+}
+:root[data-theme="light"] .action-card-auto-chip,
+body.theme-light .action-card-auto-chip,
+body.light .action-card-auto-chip {
+  border-color: #d97706;
+  background: #fef3c7;
+  color: #92400e;
+}
+:root[data-theme="light"] .action-card-auto-chip.is-paused,
+body.theme-light .action-card-auto-chip.is-paused,
+body.light .action-card-auto-chip.is-paused {
+  border-color: #94a3b8;
+  background: #e2e8f0;
+  color: #334155;
+}
+:root[data-theme="light"] .action-card.is-decided.is-auto-selected,
+body.theme-light .action-card.is-decided.is-auto-selected,
+body.light .action-card.is-decided.is-auto-selected { border-color: rgba(194, 106, 27, 0.48); }
+:root[data-theme="light"] .action-card.is-decided.is-auto-selected .action-card-state-pill,
+body.theme-light .action-card.is-decided.is-auto-selected .action-card-state-pill,
+body.light .action-card.is-decided.is-auto-selected .action-card-state-pill {
+  border-color: rgba(194, 106, 27, 0.45);
+  background: #fef3c7;
+  color: #92400e;
+}
+:root[data-theme="light"] .action-card.is-decided.is-auto-selected .action-card-decided-banner,
+body.theme-light .action-card.is-decided.is-auto-selected .action-card-decided-banner,
+body.light .action-card.is-decided.is-auto-selected .action-card-decided-banner {
+  border-color: rgba(194, 106, 27, 0.45);
+  background: #fef3c7;
+  color: #92400e;
+}
 .md-mention {
   display: inline-block;
   font-family: var(--font-mono);
@@ -16336,6 +16397,91 @@ body.light {
   font-size: 11.5px;
   max-width: 170px;
 }
+.composer-auto-toggle,
+.composer-mobile-auto-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  color: #c2b8ae;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 0.14s, border-color 0.14s, color 0.14s, box-shadow 0.14s;
+}
+.composer-mobile-auto-toggle {
+  min-height: 36px;
+  height: auto;
+  padding: 4px 10px;
+  font-size: 12px;
+}
+.composer-auto-toggle:hover,
+.composer-mobile-auto-toggle:hover {
+  border-color: #7c6d5f;
+  color: #e8e0d7;
+}
+.composer-auto-toggle.is-on,
+.composer-mobile-auto-toggle.is-on {
+  background: rgba(232, 156, 82, 0.16);
+  border-color: rgba(232, 156, 82, 0.58);
+  color: #f6c48a;
+}
+.composer-auto-toggle.is-on:hover,
+.composer-mobile-auto-toggle.is-on:hover {
+  background: rgba(232, 156, 82, 0.24);
+  border-color: rgba(232, 156, 82, 0.72);
+}
+.composer-auto-toggle:focus-visible,
+.composer-mobile-auto-toggle:focus-visible {
+  outline: 2px solid #e89c52;
+  outline-offset: 2px;
+}
+.composer-auto-bolt {
+  font-size: 11px;
+  line-height: 1;
+  color: #a89e94;
+}
+.composer-auto-toggle.is-on .composer-auto-bolt,
+.composer-mobile-auto-toggle.is-on .composer-auto-bolt {
+  color: #f6b467;
+}
+.composer-auto-track {
+  position: relative;
+  display: inline-block;
+  width: 24px;
+  height: 13px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  transition: background 0.14s, border-color 0.14s;
+  flex-shrink: 0;
+}
+.composer-auto-toggle.is-on .composer-auto-track {
+  background: #c97b32;
+  border-color: #f0a352;
+}
+.composer-auto-knob {
+  position: absolute;
+  top: 1px;
+  left: 1px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #cbd5e1;
+  transition: transform 0.14s, background 0.14s;
+}
+.composer-auto-toggle.is-on .composer-auto-knob {
+  transform: translateX(11px);
+  background: #fff7ed;
+}
 .composer-cwd-chip {
   display: inline-flex;
   align-items: center;
@@ -16617,6 +16763,93 @@ body.light .composer-pill-select .ctrl-select {
   background-color: #f6f2eb;
   border-color: rgba(15, 23, 42, 0.14);
   color: #334155;
+}
+:root[data-theme="light"] .composer-auto-toggle,
+body.theme-light .composer-auto-toggle,
+body.light .composer-auto-toggle,
+:root[data-theme="light"] .composer-mobile-auto-toggle,
+body.theme-light .composer-mobile-auto-toggle,
+body.light .composer-mobile-auto-toggle {
+  background: #f1f5f9;
+  border-color: #94a3b8;
+  color: #334155;
+}
+:root[data-theme="light"] .composer-auto-toggle:hover,
+body.theme-light .composer-auto-toggle:hover,
+body.light .composer-auto-toggle:hover,
+:root[data-theme="light"] .composer-mobile-auto-toggle:hover,
+body.theme-light .composer-mobile-auto-toggle:hover,
+body.light .composer-mobile-auto-toggle:hover {
+  background: #e2e8f0;
+  border-color: #64748b;
+  color: #0f172a;
+}
+:root[data-theme="light"] .composer-auto-toggle.is-on,
+body.theme-light .composer-auto-toggle.is-on,
+body.light .composer-auto-toggle.is-on,
+:root[data-theme="light"] .composer-mobile-auto-toggle.is-on,
+body.theme-light .composer-mobile-auto-toggle.is-on,
+body.light .composer-mobile-auto-toggle.is-on {
+  background: #fef3c7;
+  border-color: #d97706;
+  color: #92400e;
+}
+:root[data-theme="light"] .composer-auto-toggle.is-on:hover,
+body.theme-light .composer-auto-toggle.is-on:hover,
+body.light .composer-auto-toggle.is-on:hover,
+:root[data-theme="light"] .composer-mobile-auto-toggle.is-on:hover,
+body.theme-light .composer-mobile-auto-toggle.is-on:hover,
+body.light .composer-mobile-auto-toggle.is-on:hover {
+  background: #fde68a;
+  border-color: #b45309;
+  color: #78350f;
+}
+:root[data-theme="light"] .composer-auto-toggle .composer-auto-bolt,
+body.theme-light .composer-auto-toggle .composer-auto-bolt,
+body.light .composer-auto-toggle .composer-auto-bolt,
+:root[data-theme="light"] .composer-mobile-auto-toggle .composer-auto-bolt,
+body.theme-light .composer-mobile-auto-toggle .composer-auto-bolt,
+body.light .composer-mobile-auto-toggle .composer-auto-bolt {
+  color: #475569;
+}
+:root[data-theme="light"] .composer-auto-toggle.is-on .composer-auto-bolt,
+body.theme-light .composer-auto-toggle.is-on .composer-auto-bolt,
+body.light .composer-auto-toggle.is-on .composer-auto-bolt,
+:root[data-theme="light"] .composer-mobile-auto-toggle.is-on .composer-auto-bolt,
+body.theme-light .composer-mobile-auto-toggle.is-on .composer-auto-bolt,
+body.light .composer-mobile-auto-toggle.is-on .composer-auto-bolt {
+  color: #92400e;
+}
+:root[data-theme="light"] .composer-auto-toggle .composer-auto-track,
+body.theme-light .composer-auto-toggle .composer-auto-track,
+body.light .composer-auto-toggle .composer-auto-track {
+  background: #cbd5e1;
+  border-color: #94a3b8;
+}
+:root[data-theme="light"] .composer-auto-toggle.is-on .composer-auto-track,
+body.theme-light .composer-auto-toggle.is-on .composer-auto-track,
+body.light .composer-auto-toggle.is-on .composer-auto-track {
+  background: #b45309;
+  border-color: #92400e;
+}
+:root[data-theme="light"] .composer-auto-toggle .composer-auto-knob,
+body.theme-light .composer-auto-toggle .composer-auto-knob,
+body.light .composer-auto-toggle .composer-auto-knob {
+  background: #475569;
+}
+:root[data-theme="light"] .composer-auto-toggle.is-on .composer-auto-knob,
+body.theme-light .composer-auto-toggle.is-on .composer-auto-knob,
+body.light .composer-auto-toggle.is-on .composer-auto-knob {
+  background: #ffffff;
+}
+:root[data-theme="light"] .composer-auto-toggle:focus-visible,
+body.theme-light .composer-auto-toggle:focus-visible,
+body.light .composer-auto-toggle:focus-visible,
+:root[data-theme="light"] .composer-mobile-auto-toggle:focus-visible,
+body.theme-light .composer-mobile-auto-toggle:focus-visible,
+body.light .composer-mobile-auto-toggle:focus-visible {
+  outline: 2px solid #b45309;
+  outline-offset: 2px;
 }
 :root[data-theme="light"] .composer-sse-badge,
 body.theme-light .composer-sse-badge,
@@ -19160,6 +19393,10 @@ body.light .tr-kpi-pill {
             <span>&#9881; Controls</span>
             <span class="composer-opts-summary" id="composerOptsSummary"></span>
           </button>
+          <button class="composer-mobile-auto-toggle is-on" id="composerMobileAutoToggle" type="button" role="switch" aria-checked="true" title="Auto-proceed on unanswered decision cards after 10 min" aria-label="Auto-proceed on unanswered decision cards after 10 min">
+            <span class="composer-auto-bolt" aria-hidden="true">&#9889;</span>
+            <span class="composer-auto-label">Auto</span>
+          </button>
           <button class="btn-ghost composer-mobile-img-btn" id="composerMobileImgBtn" type="button" title="Attach image">+ Image</button>
         </div>
         <input type="file" id="attachImgInput" accept="image/png,image/jpeg,image/webp,image/gif" style="display:none">
@@ -19204,6 +19441,11 @@ body.light .tr-kpi-pill {
                   <option value="dontAsk">Don't ask</option>
                 </select>
               </label>
+              <button class="composer-auto-toggle is-on" id="composerAutoDecideToggle" type="button" role="switch" aria-checked="true" title="Auto-proceed on unanswered decision cards after 10 min" aria-label="Auto-proceed on unanswered decision cards after 10 min">
+                <span class="composer-auto-bolt" aria-hidden="true">&#9889;</span>
+                <span class="composer-auto-label">Auto</span>
+                <span class="composer-auto-track" aria-hidden="true"><span class="composer-auto-knob"></span></span>
+              </button>
               <div class="composer-cwd-wrap" id="composerCwdWrap">
                 <button class="composer-cwd-chip" id="composerCwdChip" type="button" title="Working directory" aria-haspopup="dialog" aria-expanded="false" aria-controls="composerCwdPopover"><span id="composerCwdChipLabel">cwd</span></button>
                 <div class="composer-cwd-popover" id="composerCwdPopover" role="dialog" aria-label="Working directory">
@@ -22260,6 +22502,10 @@ body.light .tr-kpi-pill {
     bgTaskUnread: false,
     serverRestarting: false,
     serverRestartMode: "ask",
+    autoDecideCards: true,
+    autoDecideTimeoutSec: 600,
+    autoDecideInFlight: false,
+    autoDecideCountdownTimer: null,
     serverDrainState: null,
     serverResumeData: null,
     restartPollTimer: null,
@@ -22946,6 +23192,8 @@ body.light .tr-kpi-pill {
     confirmForceRestartBtn: document.getElementById("confirmForceRestartBtn"),
     attachImgBtn: document.getElementById("attachImgBtn"),
     composerMobileImgBtn: document.getElementById("composerMobileImgBtn"),
+    composerAutoDecideToggle: document.getElementById("composerAutoDecideToggle"),
+    composerMobileAutoToggle: document.getElementById("composerMobileAutoToggle"),
     composerOptsToggle: document.getElementById("composerOptsToggle"),
     composerOptsSummary: document.getElementById("composerOptsSummary"),
     attachImgInput: document.getElementById("attachImgInput"),
@@ -26668,6 +26916,7 @@ body.light .tr-kpi-pill {
       mode: String((entry && entry.mode) || ""),
       apiPath: String((entry && entry.apiPath) || ""),
       queued: Boolean(entry && entry.queued),
+      autoSelected: Boolean(entry && (entry.autoSelected || entry.mode === "auto_decided")),
       updatedAt: Number((entry && entry.updatedAt) || Date.now()),
     };
     actionCardStateCache.set(key, clean);
@@ -26677,6 +26926,97 @@ body.light .tr-kpi-pill {
     }
   }
 
+  function formatActionCardCountdown(remainingMs) {
+    const n = Number(remainingMs);
+    if (!isFinite(n) || n <= 0) return "Auto soon…";
+    const totalSec = Math.ceil(n / 1000);
+    const mins = Math.floor(totalSec / 60);
+    const secs = totalSec % 60;
+    if (mins > 0) {
+      return "Auto in " + mins + "m " + (secs < 10 ? "0" : "") + secs + "s";
+    }
+    return "Auto in " + secs + "s";
+  }
+
+  function getActionCardAutoChipState(cardArg, optsArg) {
+    let card = cardArg;
+    let opts = optsArg || {};
+    if (
+      cardArg && typeof cardArg === "object" && !optsArg
+      && ("card" in cardArg || "stateObj" in cardArg || "autoEnabled" in cardArg || "timeoutSec" in cardArg)
+    ) {
+      card = cardArg.card;
+      opts = cardArg;
+    }
+    const c = (card && typeof card === "object") ? card : {};
+    const stateObj = opts.stateObj || null;
+    if (stateObj && (stateObj.status === "decided" || stateObj.status === "dismissed")) {
+      return { visible: false, text: "", paused: false };
+    }
+    if (!_actionCardSafeStr(c.recommended_option_id) || Boolean(opts.cancelled)) {
+      return { visible: false, text: "", paused: false };
+    }
+    const autoEnabled = opts.autoEnabled !== undefined ? Boolean(opts.autoEnabled) : true;
+    if (!autoEnabled) {
+      return { visible: true, text: "Auto paused", paused: true };
+    }
+    const timeoutRaw = Number(opts.timeoutSec);
+    const timeoutSec = (isFinite(timeoutRaw) && timeoutRaw > 0) ? timeoutRaw : 600;
+    const nowRaw = Number(opts.nowMs);
+    const nowMs = isFinite(nowRaw) ? nowRaw : Date.now();
+    const createdRaw = Number(opts.createdAtMs);
+    const createdAtMs = (isFinite(createdRaw) && createdRaw > 0) ? createdRaw : nowMs;
+    const remainingMs = (createdAtMs + timeoutSec * 1000) - nowMs;
+    return { visible: true, text: formatActionCardCountdown(remainingMs), paused: false };
+  }
+
+  const ACTION_CARD_AUTO_REPLY_RE = /^Decision\s*\((.+?)\):\s*([\s\S]+?)\s*\[Auto-selected after [^\]]+\]/i;
+  const ACTION_CARD_AUTOMATED_USER_PREFIX_RE = /^(?:\[(?:Beta Completed|Ready Queue Auto-Wake|Pulse:|Bridge|Cron|Task Recovery|WolfeDen)[^\]]*\])/i;
+
+  function detectActionCardOutcomesFromItems(items) {
+    const list = Array.isArray(items) ? items : [];
+    const autoSelectedEvents = [];
+    const manualUserIndices = [];
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i];
+      if (!item || typeof item !== "object" || item.kind !== "user") continue;
+      const rawText = typeof item.text === "string" ? item.text.trim() : "";
+      const m = rawText ? rawText.match(ACTION_CARD_AUTO_REPLY_RE) : null;
+      if (m) {
+        const tsRaw = item.timestamp;
+        let decidedAtMs = null;
+        if (typeof tsRaw === "number" && isFinite(tsRaw)) decidedAtMs = tsRaw;
+        else if (tsRaw) {
+          const parsed = Date.parse(String(tsRaw));
+          if (isFinite(parsed)) decidedAtMs = parsed;
+        }
+        autoSelectedEvents.push({
+          msgIndex: (typeof item.msgIndex === "number" && isFinite(item.msgIndex)) ? item.msgIndex : i,
+          title: m[1].trim(),
+          titleLower: m[1].trim().toLowerCase(),
+          replyText: m[2].trim(),
+          decidedAtMs: decidedAtMs,
+          autoSelected: true,
+        });
+        continue;
+      }
+      const senderMeta = (item.sender_meta && typeof item.sender_meta === "object") ? item.sender_meta : null;
+      const senderType = String(item.sender_type || "").trim().toLowerCase();
+      const senderLabel = String(item.sender || "You").trim() || "You";
+      const isAgent = Boolean(
+        (senderType && senderType !== "user")
+        || (senderMeta && (senderMeta.name || senderMeta.handle || (senderMeta.kind && senderMeta.kind !== "user")))
+        || (senderLabel !== "You" && senderLabel.toLowerCase() !== "user")
+      );
+      if (isAgent || ACTION_CARD_AUTOMATED_USER_PREFIX_RE.test(rawText)) continue;
+      manualUserIndices.push((typeof item.msgIndex === "number" && isFinite(item.msgIndex)) ? item.msgIndex : i);
+    }
+    return {
+      autoSelectedEvents: autoSelectedEvents,
+      manualUserIndices: manualUserIndices,
+    };
+  }
+
   function formatActionCardConfirmedLabel(stateObj) {
     const st = stateObj && stateObj.status;
     const ts = formatActionCardLocalTimestamp(stateObj && stateObj.updatedAt);
@@ -26684,7 +27024,8 @@ body.light .tr-kpi-pill {
       const labels = Array.isArray(stateObj.optionLabels)
         ? stateObj.optionLabels.filter(function (v) { return String(v == null ? "" : v).trim() !== ""; })
         : [];
-      const prefix = stateObj && stateObj.queued ? "Decided (Queued)" : "Decided";
+      const isAuto = Boolean(stateObj && (stateObj.autoSelected === true || stateObj.mode === "auto_decided"));
+      const prefix = isAuto ? "Auto-selected" : (stateObj && stateObj.queued ? "Decided (Queued)" : "Decided");
       const base = labels.length ? (prefix + ": " + labels.join(", ")) : prefix;
       return ts ? (base + " · " + ts) : base;
     }
@@ -26745,12 +27086,39 @@ body.light .tr-kpi-pill {
     const existing = getActionCardState(cardKey);
     const isDecided = !!(existing && existing.status === "decided");
     const isQueued = !!(isDecided && existing && existing.queued);
+    const isAutoSelected = !!(isDecided && existing && (existing.autoSelected === true || existing.mode === "auto_decided"));
     const isDismissed = !!(existing && existing.status === "dismissed");
     const confirmedLabel = existing ? formatActionCardConfirmedLabel(existing) : "";
     const disabledAttr = existing ? " disabled" : "";
 
+    const rawCreatedAt = Number(cfg && cfg.createdAtMs);
+    const createdAtMs = (isFinite(rawCreatedAt) && rawCreatedAt > 0)
+      ? Math.floor(rawCreatedAt)
+      : ((typeof window !== "undefined") ? Date.now() : 0);
+    const autoEnabled = (cfg && typeof cfg.autoEnabled === "boolean")
+      ? cfg.autoEnabled
+      : (typeof state !== "undefined" && state && typeof state.autoDecideCards === "boolean" ? state.autoDecideCards : true);
+    const timeoutRaw = (cfg && isFinite(Number(cfg.timeoutSec)) && Number(cfg.timeoutSec) > 0)
+      ? Number(cfg.timeoutSec)
+      : (typeof state !== "undefined" && state && isFinite(Number(state.autoDecideTimeoutSec)) && Number(state.autoDecideTimeoutSec) > 0 ? Number(state.autoDecideTimeoutSec) : 600);
+    const nowRaw = Number(cfg && cfg.nowMs);
+    const nowMs = isFinite(nowRaw) ? nowRaw : Date.now();
+
     const catLabel = ACTION_CARD_CATEGORY_LABELS[card.category] || "Decision";
     let headRightHtml = "";
+    if (!existing && card.recommended_option_id) {
+      const chip = getActionCardAutoChipState(card, {
+        stateObj: existing,
+        autoEnabled: autoEnabled,
+        timeoutSec: timeoutRaw,
+        createdAtMs: createdAtMs > 0 ? createdAtMs : nowMs,
+        nowMs: nowMs,
+        cancelled: false,
+      });
+      if (chip.visible) {
+        headRightHtml += '<span class="action-card-auto-chip' + (chip.paused ? " is-paused" : "") + '" data-action-auto-chip="1">' + esc(chip.text) + "</span>";
+      }
+    }
     if (confirmedLabel) {
       headRightHtml += '<span class="action-card-state-pill">' + esc(confirmedLabel) + "</span>";
     }
@@ -26820,9 +27188,11 @@ body.light .tr-kpi-pill {
     let payloadJson = "";
     try { payloadJson = JSON.stringify(card); } catch (_) { payloadJson = ""; }
 
-    const cls = "action-card" + (isDecided ? " is-decided" : "") + (isQueued ? " is-queued" : "") + (isDismissed ? " is-dismissed" : "");
+    const cls = "action-card" + (isDecided ? " is-decided" : "") + (isQueued ? " is-queued" : "") + (isAutoSelected ? " is-auto-selected" : "") + (isDismissed ? " is-dismissed" : "");
     return '<div class="' + cls + '"'
       + ' data-action-card-key="' + esc(cardKey) + '"'
+      + (card.recommended_option_id ? (' data-action-card-recommended-id="' + esc(card.recommended_option_id) + '"') : "")
+      + (createdAtMs > 0 ? (' data-action-card-created-at="' + String(createdAtMs) + '"') : "")
       + ' data-action-card-ready="1"'
       + ' data-action-thread-id="' + esc(tid) + '"'
       + ' data-action-card-payload="' + esc(payloadJson) + '">'
@@ -26847,11 +27217,20 @@ body.light .tr-kpi-pill {
     if (!cardEl || !cardEl.classList) return;
     const status = stateObj && stateObj.status;
     const label = formatActionCardConfirmedLabel(stateObj);
+    const isAutoSelected = status === "decided" && Boolean(stateObj && (stateObj.autoSelected === true || stateObj.mode === "auto_decided"));
     cardEl.classList.toggle("is-decided", status === "decided");
     cardEl.classList.toggle("is-queued", status === "decided" && Boolean(stateObj && stateObj.queued));
+    cardEl.classList.toggle("is-auto-selected", isAutoSelected);
     cardEl.classList.toggle("is-dismissed", status === "dismissed");
     cardEl.removeAttribute("data-action-inflight");
     if (typeof cardEl.querySelectorAll === "function") {
+      const chips = cardEl.querySelectorAll(".action-card-auto-chip");
+      for (let i = 0; i < chips.length; i++) {
+        if (chips[i] && typeof chips[i].remove === "function") chips[i].remove();
+        else if (chips[i] && chips[i].parentNode && typeof chips[i].parentNode.removeChild === "function") {
+          chips[i].parentNode.removeChild(chips[i]);
+        }
+      }
       const controls = cardEl.querySelectorAll(".action-card-opt, .action-card-btn, .action-card-checkbox, .action-card-note-input");
       for (let i = 0; i < controls.length; i++) controls[i].disabled = true;
     }
@@ -26864,6 +27243,11 @@ body.light .tr-kpi-pill {
     if (errorEl) errorEl.textContent = "";
     const headRight = cardEl.querySelector(".action-card-head-right");
     if (!headRight || !label || typeof headRight.querySelector !== "function") return;
+    const staleChip = headRight.querySelector(".action-card-auto-chip");
+    if (staleChip) {
+      if (typeof staleChip.remove === "function") staleChip.remove();
+      else if (staleChip.parentNode && typeof staleChip.parentNode.removeChild === "function") staleChip.parentNode.removeChild(staleChip);
+    }
     const pill = headRight.querySelector(".action-card-state-pill");
     if (pill) {
       pill.textContent = label;
@@ -27091,6 +27475,42 @@ body.light .tr-kpi-pill {
               applyActionCardConfirmedDom(twins[i], st);
             }
           }
+        } catch (_) {}
+      }
+      const shouldSyncDismiss = (typeof window !== "undefined" && typeof fetch === "function") || options.syncDismiss === true;
+      const dismissFetch = options.fetchImpl || ((typeof fetch === "function") ? fetch : null);
+      if (shouldSyncDismiss && dismissFetch) {
+        try {
+          const regD = actionCardRegistry.get(cardKey);
+          let dismissCard = (regD && regD.card && typeof regD.card === "object") ? regD.card : null;
+          if (!dismissCard) {
+            const payloadAttr = cardEl.getAttribute("data-action-card-payload");
+            if (payloadAttr) {
+              try {
+                const parsedD = JSON.parse(payloadAttr);
+                if (parsedD && typeof parsedD === "object" && !Array.isArray(parsedD)) dismissCard = parsedD;
+              } catch (_) { dismissCard = null; }
+            }
+          }
+          const dismissTid = getActionCardThreadId(
+            (regD && typeof regD.threadId === "string" && regD.threadId)
+            || cardEl.getAttribute("data-action-thread-id")
+            || ""
+          );
+          const dismissTitle = _actionCardSafeStr(dismissCard && dismissCard.title)
+            || _actionCardSafeStr(cardEl.getAttribute("data-action-card-title"));
+          const dismissStableId = _actionCardSafeStr(dismissCard && dismissCard.id)
+            || _actionCardSafeStr(dismissCard && dismissCard.key);
+          const req = dismissFetch("/api/commitments/dismiss-card", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              thread_id: dismissTid,
+              title: dismissTitle,
+              card_key: dismissStableId || cardKey,
+            }),
+          });
+          if (req && typeof req.catch === "function") req.catch(function () {});
         } catch (_) {}
       }
       return { ok: true, status: "dismissed" };
@@ -28648,6 +29068,7 @@ body.light .tr-kpi-pill {
   // --- End Native Inline Bead Ref Highlighting & Preview Deck helpers (wp-88t) ---
 
   function renderMarkdown(text) {
+    const opts = arguments.length > 1 && arguments[1] && typeof arguments[1] === "object" ? arguments[1] : null;
     const srcLines = toText(text).replace(/\r\n/g, "\n").split("\n");
     const blocks = [];
     const docLines = [];
@@ -28678,6 +29099,7 @@ body.light .tr-kpi-pill {
           occIdx: idx,
           isClosed: isClosed,
           threadId: getActionCardThreadId(),
+          createdAtMs: opts && opts.messageTs,
         }));
         docLines.push(String.fromCharCode(0) + "B" + idx + String.fromCharCode(0));
         return;
@@ -32196,6 +32618,320 @@ body.light .tr-kpi-pill {
     });
   }
 
+  function formatAutoDecideTimeoutLabel(timeoutSec) {
+    const sec = Number(timeoutSec);
+    const safe = (isFinite(sec) && sec > 0) ? Math.round(sec) : 600;
+    if (safe >= 60 && safe % 60 === 0) return String(safe / 60) + " min";
+    if (safe >= 60) {
+      const m = Math.floor(safe / 60);
+      const s = safe % 60;
+      return m + "m " + s + "s";
+    }
+    return safe + "s";
+  }
+
+  function syncAutoDecideToggleUi() {
+    const on = Boolean(state.autoDecideCards !== false);
+    const waitLabel = formatAutoDecideTimeoutLabel(state.autoDecideTimeoutSec);
+    const tip = on
+      ? ("Auto-proceed on unanswered decision cards after " + waitLabel + " (click to pause)")
+      : ("Auto-proceed paused — unanswered decision cards wait for you (click to enable, " + waitLabel + ")");
+    const btns = [el.composerAutoDecideToggle, el.composerMobileAutoToggle];
+    for (let i = 0; i < btns.length; i++) {
+      const btn = btns[i];
+      if (!btn) continue;
+      btn.classList.toggle("is-on", on);
+      btn.setAttribute("aria-checked", on ? "true" : "false");
+      btn.setAttribute("title", tip);
+      btn.setAttribute("aria-label", tip);
+    }
+    if (typeof updateComposerOptsSummary === "function") updateComposerOptsSummary();
+  }
+
+  function _getUnansweredAutoCards() {
+    if (!el.threadInner || typeof el.threadInner.querySelectorAll !== "function") return [];
+    const cards = el.threadInner.querySelectorAll(".action-card[data-action-card-recommended-id]");
+    const out = [];
+    for (let i = 0; i < cards.length; i++) {
+      const cardEl = cards[i];
+      if (!cardEl || !cardEl.classList) continue;
+      if (cardEl.classList.contains("is-decided") || cardEl.classList.contains("is-dismissed")) continue;
+      if (cardEl.getAttribute("data-action-auto-cancelled") === "1") continue;
+      out.push(cardEl);
+    }
+    return out;
+  }
+
+  function refreshActionCardAutoCountdowns() {
+    const cards = _getUnansweredAutoCards();
+    const autoEnabled = Boolean(state.autoDecideCards !== false);
+    const timeoutSec = (isFinite(Number(state.autoDecideTimeoutSec)) && Number(state.autoDecideTimeoutSec) > 0)
+      ? Number(state.autoDecideTimeoutSec)
+      : 600;
+    const nowMs = Date.now();
+    for (let i = 0; i < cards.length; i++) {
+      const cardEl = cards[i];
+      const recId = cardEl.getAttribute("data-action-card-recommended-id") || "";
+      const createdRaw = Number(cardEl.getAttribute("data-action-card-created-at"));
+      const createdAtMs = (isFinite(createdRaw) && createdRaw > 0) ? createdRaw : nowMs;
+      const chipState = getActionCardAutoChipState(
+        { recommended_option_id: recId },
+        { stateObj: null, autoEnabled: autoEnabled, timeoutSec: timeoutSec, createdAtMs: createdAtMs, nowMs: nowMs, cancelled: false }
+      );
+      let chipEl = cardEl.querySelector(".action-card-auto-chip");
+      if (!chipState.visible) {
+        if (chipEl && chipEl.parentNode) chipEl.parentNode.removeChild(chipEl);
+        continue;
+      }
+      if (!chipEl) {
+        const headRight = cardEl.querySelector(".action-card-head-right");
+        if (!headRight) continue;
+        chipEl = document.createElement("span");
+        chipEl.className = "action-card-auto-chip";
+        chipEl.setAttribute("data-action-auto-chip", "1");
+        headRight.insertBefore(chipEl, headRight.firstChild || null);
+      }
+      chipEl.classList.toggle("is-paused", Boolean(chipState.paused));
+      chipEl.textContent = chipState.text;
+    }
+    syncActionCardCountdownTimer(cards.length);
+  }
+
+  function syncActionCardCountdownTimer(knownCount) {
+    const count = (typeof knownCount === "number") ? knownCount : _getUnansweredAutoCards().length;
+    if (count > 0) {
+      if (!state.autoDecideCountdownTimer) {
+        state.autoDecideCountdownTimer = window.setInterval(function () {
+          refreshActionCardAutoCountdowns();
+        }, 1000);
+      }
+    } else if (state.autoDecideCountdownTimer) {
+      window.clearInterval(state.autoDecideCountdownTimer);
+      state.autoDecideCountdownTimer = null;
+    }
+  }
+
+  function _resolveActionCardOptionForAuto(cardEl, cardKey, recId, replyText) {
+    let card = null;
+    const reg = actionCardRegistry.get(cardKey);
+    if (reg && reg.card && typeof reg.card === "object") card = reg.card;
+    if (!card && cardEl && typeof cardEl.getAttribute === "function") {
+      const payloadAttr = cardEl.getAttribute("data-action-card-payload");
+      if (payloadAttr) {
+        try {
+          const parsed = JSON.parse(payloadAttr);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) card = parsed;
+        } catch (_) { card = null; }
+      }
+    }
+    const opts = (card && Array.isArray(card.options)) ? card.options : [];
+    const wantId = String(recId || "").trim();
+    if (wantId) {
+      for (let i = 0; i < opts.length; i++) {
+        if (opts[i] && opts[i].id === wantId) return { id: opts[i].id, label: opts[i].label || opts[i].id };
+      }
+    }
+    const wantReply = String(replyText || "").trim().toLowerCase();
+    if (wantReply) {
+      for (let i = 0; i < opts.length; i++) {
+        const o = opts[i];
+        if (!o) continue;
+        const r = _actionCardSafeStr(o.reply_text).toLowerCase();
+        const l = _actionCardSafeStr(o.label).toLowerCase();
+        if ((r && r === wantReply) || (l && l === wantReply)) {
+          return { id: o.id, label: o.label || o.id };
+        }
+      }
+    }
+    if (card && card.recommended_option_id) {
+      for (let i = 0; i < opts.length; i++) {
+        if (opts[i] && opts[i].id === card.recommended_option_id) {
+          return { id: opts[i].id, label: opts[i].label || opts[i].id };
+        }
+      }
+    }
+    return { id: wantId, label: String(replyText || "").trim() || wantId };
+  }
+
+  function reconcileRenderedActionCardsWithThread(items) {
+    if (!el.threadInner || typeof el.threadInner.querySelectorAll !== "function") return;
+    const list = Array.isArray(items) ? items : (Array.isArray(state.threadItems) ? state.threadItems : []);
+    if (!list.length) return;
+    const outcomes = detectActionCardOutcomesFromItems(list);
+    const cards = el.threadInner.querySelectorAll(".action-card[data-action-card-key]");
+    for (let i = 0; i < cards.length; i++) {
+      const cardEl = cards[i];
+      if (!cardEl || !cardEl.getAttribute) continue;
+      const cardKey = cardEl.getAttribute("data-action-card-key") || "";
+      if (!cardKey) continue;
+      let cardTitle = String(cardEl.getAttribute("data-action-card-title") || "").trim();
+      if (!cardTitle) {
+        const regT = actionCardRegistry.get(cardKey);
+        if (regT && regT.card && regT.card.title) cardTitle = String(regT.card.title).trim();
+        if (!cardTitle) {
+          const titleNode = cardEl.querySelector ? cardEl.querySelector(".action-card-title") : null;
+          if (titleNode && titleNode.textContent) cardTitle = String(titleNode.textContent).trim();
+        }
+        if (cardTitle && typeof cardEl.setAttribute === "function") {
+          cardEl.setAttribute("data-action-card-title", cardTitle);
+        }
+      }
+      const existing = getActionCardState(cardKey);
+      if (existing && (existing.status === "decided" || existing.status === "dismissed")) continue;
+      const host = cardEl.closest ? cardEl.closest("[data-msg-index]") : null;
+      const cardMsgIdx = host ? Number(host.getAttribute("data-msg-index")) : -1;
+      const cardTitleLower = cardTitle.toLowerCase();
+
+      let matchedAuto = null;
+      for (let j = 0; j < outcomes.autoSelectedEvents.length; j++) {
+        const ev = outcomes.autoSelectedEvents[j];
+        if (cardMsgIdx >= 0 && ev.msgIndex <= cardMsgIdx) continue;
+        if (cardTitleLower && ev.titleLower === cardTitleLower) {
+          matchedAuto = ev;
+          break;
+        }
+      }
+      if (matchedAuto) {
+        const resolved = _resolveActionCardOptionForAuto(
+          cardEl,
+          cardKey,
+          cardEl.getAttribute("data-action-card-recommended-id") || "",
+          matchedAuto.replyText
+        );
+        const st = {
+          status: "decided",
+          optionIds: resolved.id ? [String(resolved.id)] : [],
+          optionLabels: resolved.label ? [String(resolved.label)] : [],
+          note: "",
+          mode: "auto_decided",
+          autoSelected: true,
+          apiPath: "",
+          queued: false,
+          updatedAt: matchedAuto.decidedAtMs || Date.now(),
+        };
+        setActionCardState(cardKey, st);
+        applyActionCardConfirmedDom(cardEl, st);
+        _syncActionCardTwins(cardKey, st, cardEl);
+        continue;
+      }
+
+      if (cardMsgIdx >= 0) {
+        let hasManualReply = false;
+        for (let k = 0; k < outcomes.manualUserIndices.length; k++) {
+          if (outcomes.manualUserIndices[k] > cardMsgIdx) { hasManualReply = true; break; }
+        }
+        if (hasManualReply) {
+          cardEl.setAttribute("data-action-auto-cancelled", "1");
+          const chipEl = cardEl.querySelector(".action-card-auto-chip");
+          if (chipEl && chipEl.parentNode) chipEl.parentNode.removeChild(chipEl);
+        }
+      }
+    }
+    syncActionCardCountdownTimer();
+  }
+
+  function applyActionCardAutoDecidedEvent(data) {
+    if (!data || typeof data !== "object") return;
+    if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return;
+    const evThread = String(data.thread_id || "").trim();
+    const evSourceThread = String(data.source_thread_id || "").trim();
+    const evCardKey = String(data.card_key || "").trim();
+    const evTitleLower = String(data.title || "").trim().toLowerCase();
+    const evRecId = String(data.recommended_option_id || "").trim();
+    const evRecLabel = String(data.recommended_label || "").trim();
+    const evDecidedAt = parseItemTs(data.decided_at) || Date.now();
+    const nodes = document.querySelectorAll(".action-card[data-action-card-key]");
+    for (let i = 0; i < nodes.length; i++) {
+      const cardEl = nodes[i];
+      if (!cardEl || !cardEl.getAttribute) continue;
+      const cardKey = cardEl.getAttribute("data-action-card-key") || "";
+      const cardTid = String(cardEl.getAttribute("data-action-thread-id") || "").trim();
+      let cardTitleRaw = String(cardEl.getAttribute("data-action-card-title") || "").trim();
+      const reg = actionCardRegistry.get(cardKey);
+      if (!cardTitleRaw && reg && reg.card && reg.card.title) cardTitleRaw = String(reg.card.title).trim();
+      if (!cardTitleRaw && cardEl.querySelector) {
+        const titleEl = cardEl.querySelector(".action-card-title");
+        if (titleEl && titleEl.textContent) cardTitleRaw = String(titleEl.textContent).trim();
+      }
+      const cardTitleLower = cardTitleRaw.toLowerCase();
+      if (evThread || evSourceThread) {
+        const effTid = cardTid || String(state.activeId || "").trim();
+        if (effTid && effTid !== evThread && effTid !== evSourceThread) continue;
+      }
+      let stableId = "";
+      if (reg && reg.card) stableId = _actionCardSafeStr(reg.card.id) || _actionCardSafeStr(reg.card.key);
+      const matchesKey = Boolean(evCardKey && (evCardKey === cardKey || (stableId && evCardKey === stableId)));
+      const matchesTitle = Boolean(evTitleLower && cardTitleLower && evTitleLower === cardTitleLower);
+      if (!matchesKey && !matchesTitle) continue;
+      const resolved = _resolveActionCardOptionForAuto(cardEl, cardKey, evRecId, evRecLabel || data.reply_text || "");
+      const optId = evRecId || resolved.id;
+      const optLabel = evRecLabel || resolved.label;
+      const st = {
+        status: "decided",
+        optionIds: optId ? [optId] : [],
+        optionLabels: optLabel ? [optLabel] : [],
+        note: "",
+        mode: "auto_decided",
+        autoSelected: true,
+        apiPath: "",
+        queued: false,
+        updatedAt: evDecidedAt,
+      };
+      setActionCardState(cardKey, st);
+      applyActionCardConfirmedDom(cardEl, st);
+      _syncActionCardTwins(cardKey, st, cardEl);
+    }
+    syncActionCardCountdownTimer();
+  }
+
+  async function toggleAutoDecideCards() {
+    if (state.autoDecideInFlight) return;
+    const prevVal = Boolean(state.autoDecideCards !== false);
+    const nextVal = !prevVal;
+    state.autoDecideInFlight = true;
+    state.autoDecideCards = nextVal;
+    syncAutoDecideToggleUi();
+    refreshActionCardAutoCountdowns();
+    try {
+      const res = await fetch("/api/config", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ auto_decide_cards: nextVal }),
+      });
+      if (!res.ok) {
+        let msg = "HTTP " + res.status;
+        try {
+          const errData = await res.json();
+          if (errData && (errData.error || errData.message)) msg = String(errData.error || errData.message);
+        } catch (_) {}
+        throw new Error(msg);
+      }
+      const data = await res.json();
+      if (data && typeof data === "object") {
+        if (typeof data.auto_decide_cards === "boolean") state.autoDecideCards = data.auto_decide_cards;
+        const t = Number(data.auto_decide_timeout_sec);
+        if (isFinite(t) && t >= 30) state.autoDecideTimeoutSec = Math.round(t);
+      }
+      syncAutoDecideToggleUi();
+      refreshActionCardAutoCountdowns();
+      if (el.composerStatus) {
+        el.composerStatus.textContent = state.autoDecideCards
+          ? ("Auto decision cards enabled (" + formatAutoDecideTimeoutLabel(state.autoDecideTimeoutSec) + ")")
+          : "Auto decision cards paused";
+      }
+    } catch (err) {
+      state.autoDecideCards = prevVal;
+      syncAutoDecideToggleUi();
+      refreshActionCardAutoCountdowns();
+      if (el.replyError) {
+        el.replyError.textContent = "Could not update Auto decision-card setting: " + ((err && err.message) ? err.message : "request failed");
+        el.replyError.classList.add("show");
+      }
+    } finally {
+      state.autoDecideInFlight = false;
+    }
+  }
+
   function updateHearth() {
     const running = state.sessions.filter(function (s) { return s.status === "running"; }).length;
     if (running === 0) {
@@ -35544,6 +36280,7 @@ body.light .tr-kpi-pill {
     if (mode) parts.push(mode);
     const effort = el.replyEffort && el.replyEffort.value ? composerOptLabel(el.replyEffort) : "";
     if (effort) parts.push(effort);
+    parts.push(state.autoDecideCards !== false ? "Auto" : "Auto off");
     el.composerOptsSummary.textContent = parts.join(" · ");
   }
 
@@ -38857,7 +39594,7 @@ body.light .tr-kpi-pill {
               '<span class="ts">' + esc(tsStr) + '</span>' +
             '</span>' +
           '</div>' +
-          renderMarkdown(item.text || "") +
+          renderMarkdown(item.text || "", { messageTs: parseItemTs(item.timestamp) }) +
           detailsHtml;
         const roleRight = div.querySelector(".msg-role-right");
         if (roleRight) roleRight.appendChild(makeCopyBtn(item.text || ""));
@@ -38898,7 +39635,7 @@ body.light .tr-kpi-pill {
       const famLetter = fam === "claude" ? "C" : (fam === "antigravity" ? "N" : (fam === "codex" ? "G" : (fam === "deepseek" ? "D" : (fam === "glm" ? "Z" : (fam === "qwen" ? "Q" : "A")))));
       div.innerHTML =
         '<div class="msg-role"><span class="msg-role-left"><span class="msg-avatar fam-' + esc(fam) + '">' + esc(famLetter) + '</span><span class="msg-sender-name" title="' + esc(modelTooltip(rawMod)) + '">' + esc(displayModelLabel(rawMod)) + '</span></span><span class="msg-role-right"><span class="ts">' + esc(fmtClock(item.timestamp)) + '</span></span></div>' +
-        renderMarkdown(item.text || "");
+        renderMarkdown(item.text || "", { messageTs: parseItemTs(item.timestamp) });
       div.querySelector(".msg-role-right").appendChild(makeCopyBtn(item.text || ""));
       el.threadInner.appendChild(div);
       return;
@@ -40381,6 +41118,17 @@ body.light .tr-kpi-pill {
     } else if (!state.serverRestartMode) {
       state.serverRestartMode = "ask";
     }
+    if (typeof data.auto_decide_cards === "boolean") {
+      state.autoDecideCards = data.auto_decide_cards;
+    }
+    if (data.auto_decide_timeout_sec !== undefined && data.auto_decide_timeout_sec !== null) {
+      const autoTimeout = Number(data.auto_decide_timeout_sec);
+      if (isFinite(autoTimeout) && autoTimeout >= 30) {
+        state.autoDecideTimeoutSec = Math.round(autoTimeout);
+      }
+    }
+    syncAutoDecideToggleUi();
+    refreshActionCardAutoCountdowns();
     if (el.serverRestartModeSelect && document.activeElement !== el.serverRestartModeSelect) {
       el.serverRestartModeSelect.value = state.serverRestartMode;
     }
@@ -42338,6 +43086,8 @@ body.light .tr-kpi-pill {
     if (state.activeId) {
       reconcileOptimisticReplies(state.activeId, freshItems);
     }
+    reconcileRenderedActionCardsWithThread(state.threadItems);
+    refreshActionCardAutoCountdowns();
     if (state.activeWorkGroup && state.activeMeta && state.activeMeta.status !== "running") {
       state.activeWorkGroup.settledStopped = true;
       updateWorkGroupSummary(state.activeWorkGroup);
@@ -50674,6 +51424,9 @@ body.light .tr-kpi-pill {
   if (el.replyModel) el.replyModel.addEventListener("change", updateComposerOptsSummary);
   if (el.replyPermMode) el.replyPermMode.addEventListener("change", updateComposerOptsSummary);
   if (el.replyEffort) el.replyEffort.addEventListener("change", updateComposerOptsSummary);
+  if (el.composerAutoDecideToggle) el.composerAutoDecideToggle.addEventListener("click", toggleAutoDecideCards);
+  if (el.composerMobileAutoToggle) el.composerMobileAutoToggle.addEventListener("click", toggleAutoDecideCards);
+  syncAutoDecideToggleUi();
   document.addEventListener("keydown", function (ev) {
     if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey && ev.key.toLowerCase() === "k") {
       ev.preventDefault();
@@ -51985,6 +52738,34 @@ body.light .tr-kpi-pill {
         applyServerThreadPrefs(data);
         renderSidebar();
         updateHeader(state.activeMeta);
+      } catch (_) {}
+    });
+    src.addEventListener("config", function (ev) {
+      try {
+        const data = JSON.parse(ev.data || "{}");
+        if (!data || typeof data !== "object") return;
+        let changed = false;
+        if (typeof data.auto_decide_cards === "boolean") {
+          state.autoDecideCards = data.auto_decide_cards;
+          changed = true;
+        }
+        if (data.auto_decide_timeout_sec !== undefined && data.auto_decide_timeout_sec !== null) {
+          const t = Number(data.auto_decide_timeout_sec);
+          if (isFinite(t) && t >= 30) {
+            state.autoDecideTimeoutSec = Math.round(t);
+            changed = true;
+          }
+        }
+        if (changed) {
+          syncAutoDecideToggleUi();
+          refreshActionCardAutoCountdowns();
+        }
+      } catch (_) {}
+    });
+    src.addEventListener("action_card_auto_decided", function (ev) {
+      try {
+        const data = JSON.parse(ev.data || "{}");
+        applyActionCardAutoDecidedEvent(data);
       } catch (_) {}
     });
     src.addEventListener("thread_rotated", function (ev) {

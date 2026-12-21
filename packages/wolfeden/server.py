@@ -733,6 +733,28 @@ def _resolve_project_alpha_model(proj, alpha_obj, requested_model=None, *, pack=
 
 _DEAD_SEAT_STATUSES = ("stopped", "failed", "error", "killed", "cancelled", "canceled")
 
+# --- Auto Decision-Card Mode ------------------------------------------------------------
+# When on, an action/decision card that names a `recommended_option_id` and goes
+# unanswered past `auto_decide_timeout_sec` gets that option's *reply text* posted
+# to its thread. Auto-decide never performs an option's `api_action`.
+DEFAULT_AUTO_DECIDE_CARDS = True
+DEFAULT_AUTO_DECIDE_TIMEOUT_SEC = 600
+MIN_AUTO_DECIDE_TIMEOUT_SEC = 30
+MAX_AUTO_DECIDE_TIMEOUT_SEC = 86400
+
+
+def _clean_auto_decide_timeout_sec(raw):
+    """Clamp a stored auto-decide timeout into range, defaulting to 600s."""
+    if isinstance(raw, bool) or raw is None:
+        return DEFAULT_AUTO_DECIDE_TIMEOUT_SEC
+    try:
+        val = int(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_AUTO_DECIDE_TIMEOUT_SEC
+    if val < MIN_AUTO_DECIDE_TIMEOUT_SEC or val > MAX_AUTO_DECIDE_TIMEOUT_SEC:
+        return DEFAULT_AUTO_DECIDE_TIMEOUT_SEC
+    return val
+
 
 def _find_live_project_lead_seat(proj, *, pack_id=None):
     """Return the project's live, replyable Lead Alpha Seat session, or ``None``.
@@ -5775,6 +5797,8 @@ def _get_ui_config():
         "status_previews": _clean_status_previews(cfg.get("status_previews")),
         "auto_archive_pups": bool(cfg.get("auto_archive_pups", True)),
         "auto_archive_councils": bool(cfg.get("auto_archive_councils", False)),
+        "auto_decide_cards": bool(cfg.get("auto_decide_cards", DEFAULT_AUTO_DECIDE_CARDS)),
+        "auto_decide_timeout_sec": _clean_auto_decide_timeout_sec(cfg.get("auto_decide_timeout_sec")),
         "mirror_antigravity_desktop": _mirror_antigravity_desktop_enabled(cfg),
         "warm_sessions_enabled": bool(cfg.get("warm_sessions_enabled", DEFAULT_WARM_SESSIONS_ENABLED)),
         "warm_session_ttl_minutes": warm_ttl,
@@ -10583,6 +10607,149 @@ def _rotated_shift_sweep_loop():
 
 def _start_rotated_shift_sweep_thread():
     t = threading.Thread(target=_rotated_shift_sweep_loop, name="wolfeden-rotated-shift-sweep", daemon=True)
+    t.start()
+    return t
+
+
+# --- Auto Decision-Card Mode: periodic sweep -------------------------------------------
+
+_AUTO_DECIDE_SWEEP_INTERVAL_SECONDS = 30.0
+_AUTO_DECIDE_SWEEP_LOCK = threading.Lock()
+
+
+def _run_auto_decide_sweep_once(*, now=None, ledger_path=None, deliver_fn=None):
+    """Auto-select the recommended option of cards that outlived their deadline.
+
+    Delivers the option's *text reply only*. The recommended option's ``api_action``
+    is deliberately never invoked here, whatever its tier, so an unattended timer can
+    never fire a state-changing endpoint on the operator's behalf.
+    """
+    if not _AUTO_DECIDE_SWEEP_LOCK.acquire(blocking=False):
+        return {"ok": True, "skipped": "busy", "decided": 0}
+    try:
+        if DEMO_MODE:
+            return {"ok": True, "skipped": "demo_mode", "decided": 0}
+
+        cfg = _read_wolfeden_config()
+        if not bool(cfg.get("auto_decide_cards", DEFAULT_AUTO_DECIDE_CARDS)):
+            return {"ok": True, "enabled": False, "decided": 0}
+
+        timeout_sec = _clean_auto_decide_timeout_sec(cfg.get("auto_decide_timeout_sec"))
+        archived_set = set(_clean_archived_ids(cfg.get("archived_ids")))
+        now_iso = _iso(_utcnow())
+
+        due = _task_ledger.find_due_auto_decide_cards(
+            timeout_sec=timeout_sec, now=now, path=ledger_path
+        )
+        if deliver_fn is None:
+            deliver_fn = _deliver_bridge_message_to_thread
+
+        decided = 0
+        for rec in due:
+            try:
+                fresh = _task_ledger.get_commitment(rec["id"], path=ledger_path)
+            except Exception:
+                continue
+            if not isinstance(fresh, dict):
+                continue
+            if fresh.get("status") != "open":
+                continue
+            rec_meta = fresh.get("meta") if isinstance(fresh.get("meta"), dict) else {}
+            if rec_meta.get("auto_decide_cancelled") or rec_meta.get("auto_decided_at"):
+                continue
+            source_thread = str(fresh.get("thread_id") or "").strip()
+            if not source_thread:
+                continue
+
+            live_tid = _task_ledger.resolve_live_leaf_thread_id(
+                source_thread, srv=sys.modules[__name__]
+            )
+            if not live_tid or live_tid in archived_set or source_thread in archived_set:
+                continue
+
+            try:
+                l_source, l_key = _decode_session_id(live_tid)
+            except ValueError:
+                continue
+            if l_source == "antigravity":
+                continue
+            try:
+                l_meta = _load_session_meta_light(l_source, l_key, need_context_pct=False)
+            except (LookupError, ValueError):
+                continue
+            if not isinstance(l_meta, dict):
+                continue
+            if l_meta.get("archived"):
+                continue
+            l_status = str(l_meta.get("status") or "").strip().lower()
+            if l_status in _DEAD_SEAT_STATUSES or l_status == "closed":
+                continue
+            # A turn already in flight: retry next tick instead of colliding.
+            if l_status == "running":
+                continue
+
+            reply_text = _task_ledger.format_auto_decision_reply(
+                fresh.get("title") or "",
+                rec_meta.get("recommended_reply_text") or rec_meta.get("recommended_label") or "",
+                timeout_sec=timeout_sec,
+            )
+            try:
+                delivered = deliver_fn(live_tid, reply_text, sender="auto_decide")
+            except Exception:
+                delivered = (False, "delivery raised")
+            ok = bool(delivered[0]) if isinstance(delivered, tuple) and delivered else bool(delivered)
+            if not ok:
+                continue
+
+            try:
+                _task_ledger.update_commitment(
+                    fresh["id"],
+                    status="resolved",
+                    resolution="auto_decided",
+                    meta={
+                        "auto_decided_at": now_iso,
+                        "auto_decided_thread_id": live_tid,
+                        "auto_decided_reply": reply_text,
+                        "api_action_skipped": bool(rec_meta.get("has_api_action")),
+                    },
+                    path=ledger_path,
+                )
+            except (LookupError, ValueError):
+                continue
+            decided += 1
+
+            try:
+                _SIDEBAR_SSE_HUB.publish("action_card_auto_decided", {
+                    "thread_id": live_tid,
+                    "source_thread_id": source_thread,
+                    "commitment_id": fresh["id"],
+                    "card_key": fresh.get("card_key") or "",
+                    "title": fresh.get("title") or "",
+                    "recommended_option_id": rec_meta.get("recommended_option_id") or "",
+                    "recommended_label": rec_meta.get("recommended_label")
+                    or rec_meta.get("recommended_reply_text")
+                    or "",
+                    "reply_text": reply_text,
+                    "decided_at": now_iso,
+                })
+            except Exception:
+                pass
+
+        return {"ok": True, "enabled": True, "decided": decided, "due": len(due)}
+    finally:
+        _AUTO_DECIDE_SWEEP_LOCK.release()
+
+
+def _auto_decide_sweep_loop():
+    while not (_LOOPS_STOP_EVENT.wait(_AUTO_DECIDE_SWEEP_INTERVAL_SECONDS) or _SHUTDOWN_EVENT.is_set()):
+        try:
+            _run_auto_decide_sweep_once()
+        except Exception:
+            pass
+
+
+def _start_auto_decide_sweep_thread():
+    t = threading.Thread(target=_auto_decide_sweep_loop, name="wolfeden-auto-decide-sweep", daemon=True)
     t.start()
     return t
 
@@ -22303,6 +22470,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     "auto_archive_pups": True,
                     "mirror_antigravity_desktop": False,
                     "auto_archive_councils": False,
+                    "auto_decide_cards": True,
+                    "auto_decide_timeout_sec": DEFAULT_AUTO_DECIDE_TIMEOUT_SEC,
                     "warm_sessions_enabled": True,
                     "warm_session_ttl_minutes": 20,
                     "warm_pool_count": 1,
@@ -24940,6 +25109,16 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(400, {"ok": False, "error": "invalid JSON body"})
                 return
             _task_ledger.handle_post_commitments(self, path, parts, cmt_payload, srv=sys.modules[__name__])
+            return
+        if path == "/api/commitments/dismiss-card" and len(parts) == 3:
+            try:
+                dismiss_payload = self._read_json_body()
+            except (ValueError, UnicodeDecodeError):
+                self._json(400, {"ok": False, "error": "invalid JSON body"})
+                return
+            _task_ledger.handle_post_dismiss_card(
+                self, path, parts, dismiss_payload, srv=sys.modules[__name__]
+            )
             return
         if (path == "/api/task-recovery/scan" and len(parts) == 3) or (
             path == "/api/tasks/drops/scan" and len(parts) == 4
@@ -28335,6 +28514,23 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self._json(400, {"error": str(exc)})
                 return
+        if "auto_decide_cards" in payload:
+            if not isinstance(payload["auto_decide_cards"], bool):
+                self._json(400, {"error": "auto_decide_cards must be a boolean"})
+                return
+            updates["auto_decide_cards"] = payload["auto_decide_cards"]
+        if "auto_decide_timeout_sec" in payload:
+            raw_timeout = payload["auto_decide_timeout_sec"]
+            if isinstance(raw_timeout, bool) or not isinstance(raw_timeout, int):
+                self._json(400, {"error": "auto_decide_timeout_sec must be an integer"})
+                return
+            if raw_timeout < MIN_AUTO_DECIDE_TIMEOUT_SEC or raw_timeout > MAX_AUTO_DECIDE_TIMEOUT_SEC:
+                self._json(400, {
+                    "error": "auto_decide_timeout_sec must be between %d and %d"
+                    % (MIN_AUTO_DECIDE_TIMEOUT_SEC, MAX_AUTO_DECIDE_TIMEOUT_SEC)
+                })
+                return
+            updates["auto_decide_timeout_sec"] = raw_timeout
         prefs_broadcast = None
         if updates:
             try:
@@ -28385,6 +28581,15 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 pass
         if prefs_broadcast is not None:
             _SIDEBAR_SSE_HUB.publish("prefs", prefs_broadcast)
+        if "auto_decide_cards" in updates or "auto_decide_timeout_sec" in updates:
+            try:
+                new_cfg = _read_wolfeden_config()
+                _SIDEBAR_SSE_HUB.publish("config", {
+                    "auto_decide_cards": bool(new_cfg.get("auto_decide_cards", DEFAULT_AUTO_DECIDE_CARDS)),
+                    "auto_decide_timeout_sec": _clean_auto_decide_timeout_sec(new_cfg.get("auto_decide_timeout_sec")),
+                })
+            except Exception:
+                pass
         if any(k in updates for k in _pulse.PULSE_CONFIG_KEYS):
             try:
                 _SIDEBAR_SSE_HUB.publish("pulse_tick", _get_pulse_service().get_status())
@@ -29726,6 +29931,24 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             )
         except Exception:
             pass
+        # A human typing into a thread outranks the clock: cancel any pending
+        # auto-decide for that thread (and for the pre-rotation id it came from)
+        # so a card is never answered on their behalf after they have engaged.
+        sender_norm = str(reply_sender or "").strip().lower()
+        if (
+            caller.get("tier") == "human"
+            and sender_norm not in _task_ledger.AUTOMATED_NOISE_SENDERS
+            and sender_norm != "auto_decide"
+        ):
+            orig_tid = f"{source}:{key}"
+            for cancel_tid in (str(meta.get("id") or ""), locals().get("canonical_req_id") or orig_tid):
+                cancel_tid = str(cancel_tid or "").strip()
+                if not cancel_tid:
+                    continue
+                try:
+                    _task_ledger.cancel_auto_decide_for_thread(cancel_tid, reason="manual_reply")
+                except Exception:
+                    pass
         # wp-fat.3: the pre-turn Git checkpoint moved off the HTTP thread; it is
         # scheduled right before the 202 is sent (never for 4xx outcomes).
 
@@ -31771,6 +31994,7 @@ def _activate_background_services(*, init_cfg=None, is_unquiesce=False, async_bo
 
     loop_starters = (
         ("wolfeden-rotated-shift-sweep", _start_rotated_shift_sweep_thread),
+        ("wolfeden-auto-decide-sweep", _start_auto_decide_sweep_thread),
         ("wolfeden-auto-update", _start_auto_update_thread),
         ("wolfeden-recall-indexer", _start_recall_indexer_thread),
         ("wolfeden-parent-wake", _start_parent_wake_watcher_thread),

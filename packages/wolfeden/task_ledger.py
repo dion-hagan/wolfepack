@@ -49,6 +49,10 @@ VALID_STATUSES = frozenset({"open", "resolved"})
 VALID_LIST_STATUSES = frozenset({"open", "resolved", "all"})
 RESOLVED_BRIDGE_STATUSES = frozenset({"done", "resolved", "replied", "dismissed", "closed"})
 
+# Auto Decision-Card Mode: only interactive cards carrying a recommended option
+# may be auto-decided. Dispatch cards are never auto-decided.
+AUTO_DECIDE_CARD_KINDS = frozenset({"action_card", "decision_card"})
+
 ZERO_DROP_ANCHOR_HEADING = "## Live Task & Queue State (Zero-Drop Anchor)"
 UNBEADED_COMMITMENTS_HEADING = "## Active Un-Beaded Commitments & Pending Cards"
 
@@ -253,6 +257,21 @@ _COMPACTED_META_RE = re.compile(
 
 def _now_iso_utc() -> str:
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _parse_iso_epoch(raw: Any) -> float | None:
+    """Parse a stored ISO-8601 timestamp into an epoch second, or ``None``."""
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    candidate = text[:-1] + "+00:00" if text.endswith("Z") else text
+    try:
+        parsed = datetime.datetime.fromisoformat(candidate)
+    except (TypeError, ValueError):
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+    return parsed.timestamp()
 
 
 def resolve_ledger_path(path: Any = None) -> pathlib.Path:
@@ -530,9 +549,15 @@ def update_commitment(
     resolution: str | None = None,
     summary: str | None = None,
     title: str | None = None,
+    meta: dict[str, Any] | None = None,
     path: Any = None,
 ) -> dict[str, Any]:
-    """Append an update event to an existing commitment and return the merged record."""
+    """Append an update event to an existing commitment and return the merged record.
+
+    ``meta`` is shallow-merged into the record's existing ``meta`` dict, so a
+    caller can set one key (e.g. ``auto_decide_cancelled``) without dropping
+    ``option_replies`` or any other key written by an earlier event.
+    """
     cid = str(commitment_id or "").strip()
     target = resolve_ledger_path(path)
 
@@ -587,6 +612,12 @@ def update_commitment(
             if not clean_title:
                 raise ValueError("title must not be empty")
             changes["title"] = clean_title
+
+        if isinstance(meta, dict):
+            existing_meta = rec.get("meta") if isinstance(rec.get("meta"), dict) else {}
+            merged_meta = copy.deepcopy(existing_meta)
+            merged_meta.update(copy.deepcopy(meta))
+            changes["meta"] = merged_meta
 
         changes["updated_at"] = now
         event: dict[str, Any] = {"op": "update", "id": cid, **changes}
@@ -683,12 +714,48 @@ def extract_cards_from_text(text: str) -> list[dict[str, Any]]:
         if isinstance(data.get("reply_text"), str):
             _add_reply(data.get("reply_text"))
 
+        recommended_option_id = ""
+        recommended_label = ""
+        recommended_reply_text = ""
+        has_api_action = False
+        recommended_api_action_path = ""
+
+        # Auto Decision-Card Mode: only interactive cards may nominate a
+        # recommended option, and only when the card actually points at one of
+        # its own options by id. Anything else (dispatch cards, a dangling id, a
+        # card with no recommendation) stays explicitly un-auto-decidable.
+        if kind in AUTO_DECIDE_CARD_KINDS:
+            wanted_id = str(data.get("recommended_option_id") or "").strip()
+            if wanted_id and isinstance(options, list):
+                for opt in options:
+                    if not isinstance(opt, dict):
+                        continue
+                    if str(opt.get("id") or "").strip() != wanted_id:
+                        continue
+                    recommended_option_id = wanted_id
+                    recommended_label = str(opt.get("label") or "").strip()
+                    recommended_reply_text = (
+                        str(opt.get("reply_text") or "").strip() or recommended_label
+                    )
+                    api_action = opt.get("api_action")
+                    if isinstance(api_action, dict):
+                        api_path = str(api_action.get("path") or "").strip()
+                        api_method = str(api_action.get("method") or "").strip()
+                        has_api_action = bool(api_path or api_method)
+                        recommended_api_action_path = api_path if has_api_action else ""
+                    break
+
         cards.append({
             "kind": kind,
             "title": title,
             "summary": summary,
             "card_key": card_key,
             "option_replies": option_replies,
+            "recommended_option_id": recommended_option_id,
+            "recommended_label": recommended_label,
+            "recommended_reply_text": recommended_reply_text,
+            "has_api_action": has_api_action,
+            "recommended_api_action_path": recommended_api_action_path,
             "raw": data,
         })
     return cards
@@ -712,7 +779,14 @@ def capture_emitted_cards(
             thread_id=thread_id,
             card_key=card["card_key"],
             bead_ids=extract_bead_ids(f"{card['title']} {card['summary']}"),
-            meta={"option_replies": list(card["option_replies"])},
+            meta={
+                "option_replies": list(card["option_replies"]),
+                "recommended_option_id": card["recommended_option_id"],
+                "recommended_label": card["recommended_label"],
+                "recommended_reply_text": card["recommended_reply_text"],
+                "has_api_action": bool(card["has_api_action"]),
+                "recommended_api_action_path": card["recommended_api_action_path"],
+            },
             path=path,
         )
         recorded.append(rec)
@@ -804,6 +878,201 @@ def reconcile_card_decision(
             resolved.append(updated)
 
     return resolved
+
+
+# ---------------------------------------------------------------------------
+# Auto Decision-Card Mode (pure helpers)
+# ---------------------------------------------------------------------------
+
+
+DEFAULT_AUTO_DECIDE_TIMEOUT_SEC = 600
+
+
+def format_auto_decision_reply(
+    title: str,
+    recommended_reply_text: str,
+    *,
+    timeout_sec: int = DEFAULT_AUTO_DECIDE_TIMEOUT_SEC,
+) -> str:
+    """Render the decision reply posted when a card's deadline expires.
+
+    The text is the *only* thing the sweep ever delivers: auto-decide never
+    performs the recommended option's ``api_action``.
+    """
+    clean_title = str(title or "").strip()
+    clean_reply = str(recommended_reply_text or "").strip()
+    try:
+        total = max(0, int(timeout_sec))
+    except (TypeError, ValueError):
+        total = DEFAULT_AUTO_DECIDE_TIMEOUT_SEC
+    if total >= 60 and total % 60 == 0:
+        age_label = f"{total // 60}m"
+    elif total >= 60:
+        age_label = f"{total // 60}m {total % 60}s"
+    else:
+        age_label = f"{total}s"
+    return f"Decision ({clean_title}): {clean_reply} [Auto-selected after {age_label}]"
+
+
+_TIER3_API_ACTION_PREFIXES = (
+    "/api/fleet/apply",
+    "/api/fleet/policy",
+    "/api/den-lead",
+    "/api/server/restart",
+    "/api/permissions",
+)
+_TIER3_API_ACTION_SUBSTRINGS = ("/failover", "/delete", "/purge")
+
+
+def is_tier3_or_destructive_api_action(api_path: str) -> bool:
+    """True when ``api_path`` is a Tier-3 / destructive endpoint auto-decide must never call."""
+    clean = str(api_path or "").strip().lower()
+    if not clean:
+        return False
+    # A trailing slash (or query string) is not an escape hatch.
+    clean = clean.split("?", 1)[0].rstrip("/")
+    if not clean:
+        return False
+    if any(clean.startswith(prefix) for prefix in _TIER3_API_ACTION_PREFIXES):
+        return True
+    return any(marker in clean for marker in _TIER3_API_ACTION_SUBSTRINGS)
+
+
+def resolve_live_leaf_thread_id(thread_id: str, *, srv: Any = None) -> str:
+    """Resolve a possibly-rotated thread id to its live terminal leaf thread id.
+
+    Returns the normalized ``thread_id`` when the shift never rotated, ``""``
+    when it rotated to a thread that is not live (or cannot be found), and the
+    leaf id otherwise. ``srv`` is the ``server`` module, passed lazily so this
+    module keeps zero top-level imports of ``server``/``thread_rotation``.
+    """
+    raw = str(thread_id or "").strip()
+    if not raw:
+        return ""
+
+    leaf = None
+    resolver = getattr(srv, "_resolve_live_shift_leaf_for_session", None) if srv is not None else None
+    if callable(resolver):
+        try:
+            leaf = resolver(raw)
+        except Exception:
+            leaf = None
+    if not isinstance(leaf, dict):
+        try:
+            import thread_rotation  # lazy: sibling module, optional dependency
+        except ImportError:
+            return raw
+        try:
+            leaf = thread_rotation.resolve_live_shift_leaf(raw, srv=srv)
+        except Exception:
+            return raw
+        if not isinstance(leaf, dict):
+            return raw
+
+    target_id = str(leaf.get("target_id") or "").strip()
+    if leaf.get("is_live"):
+        return target_id or raw
+    # Rotated but dead/unavailable: an explicit "" tells the sweep to skip.
+    if leaf.get("rotated"):
+        return ""
+    return target_id or raw
+
+
+def find_due_auto_decide_cards(
+    *,
+    timeout_sec: int = DEFAULT_AUTO_DECIDE_TIMEOUT_SEC,
+    now: Any = None,
+    path: Any = None,
+) -> list[dict[str, Any]]:
+    """Return open cards whose recommended option may now be auto-selected, oldest first."""
+    try:
+        window = max(0, int(timeout_sec))
+    except (TypeError, ValueError):
+        window = DEFAULT_AUTO_DECIDE_TIMEOUT_SEC
+
+    if now is None:
+        now_epoch = datetime.datetime.now(datetime.timezone.utc).timestamp()
+    elif isinstance(now, datetime.datetime):
+        now_dt = now if now.tzinfo else now.replace(tzinfo=datetime.timezone.utc)
+        now_epoch = now_dt.timestamp()
+    elif isinstance(now, str):
+        parsed_now = _parse_iso_epoch(now)
+        now_epoch = (
+            parsed_now
+            if parsed_now is not None
+            else datetime.datetime.now(datetime.timezone.utc).timestamp()
+        )
+    else:
+        try:
+            now_epoch = float(now)
+        except (TypeError, ValueError):
+            now_epoch = datetime.datetime.now(datetime.timezone.utc).timestamp()
+
+    due: list[dict[str, Any]] = []
+    for rec in list_commitments(status="open", limit=500, path=path):
+        if rec.get("kind") not in AUTO_DECIDE_CARD_KINDS:
+            continue
+        meta = rec.get("meta")
+        if not isinstance(meta, dict):
+            continue
+        if not str(meta.get("recommended_option_id") or "").strip():
+            continue
+        if not (
+            str(meta.get("recommended_reply_text") or "").strip()
+            or str(meta.get("recommended_label") or "").strip()
+        ):
+            continue
+        if meta.get("auto_decide_cancelled") or meta.get("auto_decided_at"):
+            continue
+        if not str(rec.get("thread_id") or "").strip():
+            continue
+        created_epoch = _parse_iso_epoch(rec.get("created_at"))
+        if created_epoch is None:
+            continue
+        if (now_epoch - created_epoch) >= window:
+            due.append(rec)
+
+    due.sort(key=lambda r: (str(r.get("created_at") or ""), str(r.get("id") or "")))
+    return due
+
+
+def cancel_auto_decide_for_thread(
+    thread_id: str,
+    *,
+    reason: str = "manual_reply",
+    path: Any = None,
+) -> list[dict[str, Any]]:
+    """Cancel pending auto-decide for every open card on ``thread_id``.
+
+    The commitment keeps ``status="open"``: a human replying is not necessarily a
+    card decision (short replies like "Yes"/"No" must stay non-resolving), but the
+    card must never be auto-decided behind them.
+    """
+    want_thread = str(thread_id or "").strip()
+    if not want_thread:
+        return []
+
+    cancelled: list[dict[str, Any]] = []
+    for rec in list_commitments(status="open", thread_id=want_thread, limit=500, path=path):
+        if rec.get("kind") not in AUTO_DECIDE_CARD_KINDS:
+            continue
+        meta = rec.get("meta") if isinstance(rec.get("meta"), dict) else {}
+        if meta.get("auto_decide_cancelled") is True:
+            continue
+        try:
+            updated = update_commitment(
+                rec["id"],
+                meta={
+                    "auto_decide_cancelled": True,
+                    "auto_decide_cancel_reason": str(reason or "manual_reply"),
+                    "auto_decide_cancelled_at": _now_iso_utc(),
+                },
+                path=path,
+            )
+        except (LookupError, ValueError):
+            continue
+        cancelled.append(updated)
+    return cancelled
 
 
 def capture_bridge_message(record: dict[str, Any], *, path: Any = None) -> dict[str, Any] | None:
@@ -1318,6 +1587,62 @@ def handle_post_commitments(
     return True
 
 
+def handle_post_dismiss_card(
+    handler: Any,
+    path: str,
+    parts: list[str],
+    payload: dict[str, Any],
+    *,
+    srv: Any = None,
+) -> bool:
+    """Handle ``POST /api/commitments/dismiss-card``: resolve one card on one thread."""
+    if not (path == "/api/commitments/dismiss-card" and len(parts) == 3):
+        return False
+
+    if srv is not None and bool(getattr(srv, "DEMO_MODE", False)):
+        handler._json(403, {"ok": False, "error": "demo_mode"})
+        return True
+
+    caller = handler._require_valid_caller()
+    if caller is None:
+        return True
+
+    data = payload if isinstance(payload, dict) else {}
+    thread_id = str(data.get("thread_id") or "").strip()
+    title = str(data.get("title") or "").strip()
+    card_key = str(data.get("card_key") or "").strip()
+    if not thread_id and not card_key:
+        handler._json(400, {"ok": False, "error": "thread_id or card_key is required"})
+        return True
+
+    project_id = str(data.get("project_id") or "").strip()
+    if _is_project_scoped_agent(caller):
+        caller_pid = str(caller["project_id"]).strip()
+        if project_id and project_id != caller_pid:
+            handler._json(
+                403,
+                {"ok": False, "error": "cross_project_denied", "code": "cross_project_denied"},
+            )
+            return True
+        project_id = caller_pid
+
+    try:
+        resolved = reconcile_card_decision(
+            "",
+            project_id=project_id,
+            thread_id=thread_id,
+            card_key=card_key,
+            title=title,
+            resolution="dismissed",
+        )
+    except (LookupError, ValueError) as exc:
+        handler._json(400, {"ok": False, "error": str(exc)})
+        return True
+
+    handler._json(200, {"ok": True, "resolved": len(resolved)})
+    return True
+
+
 def handle_patch_commitments(
     handler: Any,
     path: str,
@@ -1380,6 +1705,8 @@ __all__ = [
     "LEDGER_PATH_ENV",
     "VALID_KINDS",
     "CARD_KINDS",
+    "AUTO_DECIDE_CARD_KINDS",
+    "DEFAULT_AUTO_DECIDE_TIMEOUT_SEC",
     "VALID_STATUSES",
     "ZERO_DROP_ANCHOR_HEADING",
     "UNBEADED_COMMITMENTS_HEADING",
@@ -1394,6 +1721,11 @@ __all__ = [
     "extract_cards_from_text",
     "capture_emitted_cards",
     "reconcile_card_decision",
+    "format_auto_decision_reply",
+    "is_tier3_or_destructive_api_action",
+    "resolve_live_leaf_thread_id",
+    "find_due_auto_decide_cards",
+    "cancel_auto_decide_for_thread",
     "capture_bridge_message",
     "reconcile_bridge_reply",
     "is_automated_noise_turn",
@@ -1404,5 +1736,6 @@ __all__ = [
     "collect_live_anchor_for_session",
     "handle_get_commitments",
     "handle_post_commitments",
+    "handle_post_dismiss_card",
     "handle_patch_commitments",
 ]

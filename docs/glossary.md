@@ -227,6 +227,12 @@
 ### Absence Mode & Cron Watchers
 - **Plain English:** Zero-token scheduled watchers (Cron tab) and unattended safety guardrails (auto-failover, Low-Spend protection, Tier-3 walls, ngrok remote access) that let your Den keep shipping safely while you're away from your desk.
 
+### Auto Decision-Card Mode (`Auto` toggle / `auto_decide_cards`)
+- **Plain English:** A global message-bar switch that keeps unattended packs from stalling on routine unanswered `action-card` / `decision-card` prompts. When **ON**, any unanswered card that specifies a `recommended_option_id` displays a live `Auto in …` countdown chip and automatically posts its recommended choice as `Decision (<title>): <reply_text> [Auto-selected after 10m]` once the timeout expires, locking the card as **`Auto-selected`**.
+- **Where you see it:** Composer toolbar **Auto** pill switch (`#composerAutoDecideToggle`), compact mobile toggle (`#composerMobileAutoToggle`), unanswered decision-card header chips (`Auto in …` / `Auto paused`), and `GET`/`PATCH /api/config` (`auto_decide_cards`, `auto_decide_timeout_sec`).
+- **Default timeout:** **10 minutes** (`600` seconds), synced live across open tabs over SSE (`config` and `action_card_auto_decided` events).
+- **Cancellation & safety:** Sending any manual reply in the thread or clicking **Dismiss** (`POST /api/commitments/dismiss-card`) cancels that card's auto-proceed timer immediately. Auto-proceed posts the decision reply only and **never auto-fires Tier-3 endpoints** or mutating `api_action` hard walls.
+
 ### Zero-Token Watchers (`check_cmd`) & `skipped_zero_token` (`Clean (0 tokens)`)
 - **Plain English:** A lightweight local pre-flight shell script (`check_cmd`) that runs on a Cron schedule before waking any AI agent. When the pre-flight check finds nothing actionable (e.g., exit code `0` under `nonzero`, or empty stdout under `output`), WolfeDen skips the LLM run completely and logs **`Clean (0 tokens)`** (raw status slug: `skipped_zero_token`).
 - **Where you see it:** Cron tab → Custom Cron Schedules run rows (`Clean (0 tokens)`, `Triggered · OK`, `Failed`, `Paused (Pulse drain)`). Click any run row to open the **Cron Run Log** modal with the full pre-flight command, exit code, bounded stdout/stderr, action output/error, collapsible rendered prompt, and an **`Open Thread →`** button when a Pup or thread was launched; click **`Show all runs (N)`** to inspect up to 25 retained runs.
