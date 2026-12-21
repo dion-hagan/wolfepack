@@ -361,8 +361,9 @@ class TestLanHubHttpGate(unittest.TestCase):
             self.assertTrue(json.loads(raw_pp)["authenticated"])
             self.assertIn("HttpOnly", hdrs_pp.get("Set-Cookie", ""))
 
-        # Rotate token from loopback -> immediately revokes old non-loopback cookie!
-        st_rot, _, raw_rot = self._raw_req("POST", "/api/lan-hub/rotate-token")
+        # Rotate token from loopback (with Human Session Token) -> immediately revokes old non-loopback cookie!
+        human_hdr = {_server.HUMAN_SESSION_HEADER: _server.get_human_session_token()}
+        st_rot, _, raw_rot = self._raw_req("POST", "/api/lan-hub/rotate-token", headers=human_hdr)
         self.assertEqual(st_rot, 200)
         rot_body = json.loads(raw_rot)
         self.assertTrue(rot_body["rotated"])
@@ -386,17 +387,18 @@ class TestLanHubHttpGate(unittest.TestCase):
             self.assertEqual(json.loads(raw)["error"], "lan_auth_required")
 
     def test_post_config_validates_lan_hub_keys(self) -> None:
+        human_hdr = {_server.HUMAN_SESSION_HEADER: _server.get_human_session_token()}
         st_ok, _, raw_ok = self._raw_req(
-            "POST", "/api/config", body={"lan_hub_enabled": False, "lan_hub_host": "100.64.2.3"}
+            "POST", "/api/config", body={"lan_hub_enabled": False, "lan_hub_host": "100.64.2.3"}, headers=human_hdr
         )
         self.assertEqual(st_ok, 200)
         body_ok = json.loads(raw_ok)
         self.assertFalse(body_ok["lan_hub_enabled"])
         self.assertEqual(body_ok["lan_hub_host"], "100.64.2.3")
 
-        st_bad1, _, _ = self._raw_req("POST", "/api/config", body={"lan_hub_enabled": "yes"})
+        st_bad1, _, _ = self._raw_req("POST", "/api/config", body={"lan_hub_enabled": "yes"}, headers=human_hdr)
         self.assertEqual(st_bad1, 400)
-        st_bad2, _, _ = self._raw_req("POST", "/api/config", body={"lan_hub_host": "not-an-ip-host"})
+        st_bad2, _, _ = self._raw_req("POST", "/api/config", body={"lan_hub_host": "not-an-ip-host"}, headers=human_hdr)
         self.assertEqual(st_bad2, 400)
 
     def test_pairing_token_redacted_from_server_logs_and_demo_mode_blocks_pair(self) -> None:

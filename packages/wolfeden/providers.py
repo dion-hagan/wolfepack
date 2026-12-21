@@ -2490,7 +2490,7 @@ def create_pup_sandbox_home(run_id=None):
         os.chmod(root, 0o700)
     except OSError:
         pass  # Windows / restricted fs: best-effort only
-    for sub in ("appdata", "xdg-config", ".claude"):
+    for sub in ("appdata", "localappdata", "xdg-config", ".claude"):
         sub_path = os.path.join(root, sub)
         try:
             os.makedirs(sub_path, exist_ok=True)
@@ -2548,8 +2548,8 @@ def scrub_pup_env(
 
     sandboxed = sandbox_home is not None
     home_keys_upper = {
-        "HOME", "USERPROFILE", "APPDATA", "XDG_CONFIG_HOME",
-        "GIT_CONFIG_GLOBAL", "GIT_TERMINAL_PROMPT",
+        "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH",
+        "XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL", "GIT_TERMINAL_PROMPT",
     }
 
     out = {}
@@ -2571,12 +2571,17 @@ def scrub_pup_env(
 
     if sandboxed:
         sb = pathlib.Path(sandbox_home)
-        out["HOME"] = str(sb)
-        out["USERPROFILE"] = str(sb)
+        sb_str = str(sb)
+        out["HOME"] = sb_str
+        out["USERPROFILE"] = sb_str
         out["APPDATA"] = str(sb / "appdata")
+        out["LOCALAPPDATA"] = str(sb / "localappdata")
         out["XDG_CONFIG_HOME"] = str(sb / "xdg-config")
         out["GIT_CONFIG_GLOBAL"] = str(sb / ".gitconfig")
         out["GIT_TERMINAL_PROMPT"] = "0"
+        if sb.drive:
+            out["HOMEDRIVE"] = sb.drive
+            out["HOMEPATH"] = sb_str[len(sb.drive):] or os.sep
 
     return out
 
@@ -2656,7 +2661,14 @@ def run_provider_prompt(
                 allow_gemini_key=prov == "antigravity",
             )
         if model.startswith("antigravity-") or model.lower() in ("helium", "gemini-helium") or model.lower().startswith("gemini-helium-"):
-            sdk_res = _try_antigravity_sdk(model, prompt, cwd, sub_timeout) if not is_valid_uuid(session_id) else None
+            # Sandboxed Pups never run the in-process SDK (it would inherit the
+            # host process's unsandboxed environment/credentials); they always
+            # execute via the subprocess CLI with the scrubbed `env`.
+            sdk_res = (
+                _try_antigravity_sdk(model, prompt, cwd, sub_timeout)
+                if (not is_valid_uuid(session_id) and pup_sandbox_home is None)
+                else None
+            )
             if sdk_res is not None:
                 ok, text, err = sdk_res
                 return _result(ok, text=text, transport="sdk", error=err)

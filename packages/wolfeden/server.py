@@ -16313,6 +16313,12 @@ def _thread_env(
 HUMAN_SESSION_HEADER = "X-WolfeDen-Human-Token"
 HUMAN_SESSION_COOKIE_NAME = "wolfeden_human_session"
 _HUMAN_COOKIE_HMAC_DOMAIN = b"wolfeden-human-session-v1"
+_MUTATION_AUTH_EXEMPT_PATHS = frozenset({
+    # Public LAN pairing endpoint: authenticates using the secret LAN pairing
+    # token inside its JSON body (_lan_hub.verify_pairing_token) before setting
+    # the LAN auth cookie.
+    ("POST", "/api/lan-hub/pair"),
+})
 _HUMAN_SESSION_TOKEN = secrets.token_urlsafe(32)
 
 
@@ -16641,7 +16647,7 @@ def _ps_quote(value):
 def _spawn_claude_reply(session_id, cwd, task_file, model="", effort="", permission_mode="acceptEdits", thread_id=None):
     cli_mode = _permissions.normalize_claude_cli_permission_mode(permission_mode)
     canonical_tid = thread_id or ("claude:%s" % session_id)
-    env = _thread_env(canonical_tid)
+    env = _thread_env(canonical_tid, allow_anthropic_auth=True)
     gate0_policy_path = None
     settings_path = None
     try:
@@ -19755,16 +19761,18 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
     def _resolve_caller(self):
         return _resolve_caller_from_headers(getattr(self, "headers", None))
 
-    def _require_valid_caller(self):
+    def _require_valid_caller(self, *, drain_body=False):
         caller = self._resolve_caller()
         if caller.get("kind") == "invalid_token":
+            if drain_body:
+                self._drain_unread_body()
             self._json(401, {"error": "invalid_thread_token", "code": "invalid_thread_token"})
             return None
         return caller
 
     def _require_authenticated_caller(self, *, drain_body=False):
         """Caller must be the human owner or a Bearer-authenticated agent."""
-        caller = self._require_valid_caller()
+        caller = self._require_valid_caller(drain_body=drain_body)
         if caller is None:
             return None
         if not caller.get("authenticated"):
@@ -19780,7 +19788,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
     def _require_human_caller(self, *, agent_code="human_approval_required",
                               agent_msg="Restricted to Human/CEO", drain_body=False):
         """Caller must be the human owner; authenticated agents get a 403."""
-        caller = self._require_valid_caller()
+        caller = self._require_valid_caller(drain_body=drain_body)
         if caller is None:
             return None
         if caller.get("kind") == "human":
@@ -19863,6 +19871,21 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if isinstance(ca, (tuple, list)) and len(ca) >= 1 and ca[0]:
             return str(ca[0])
         return ""
+
+    def _enforce_mutation_auth(self, method):
+        """Central fail-closed auth gate for ALL mutating HTTP verbs (H9).
+
+        Every POST / PATCH / PUT / DELETE route must authenticate with either
+        the per-process Human Session Token (header or cookie) or a valid
+        Bearer thread token, except the minimal explicit exemptions in
+        ``_MUTATION_AUTH_EXEMPT_PATHS``. Individual handlers may layer stricter
+        human-only, tier, or project isolation checks on top.
+        """
+        path, _parts, _query = self._route()
+        if (method, path) in _MUTATION_AUTH_EXEMPT_PATHS:
+            return True
+        caller = self._require_authenticated_caller(drain_body=True)
+        return caller is not None
 
     def _enforce_lan_hub_auth(self, method):
         path, _parts, _query = self._route()
@@ -21783,6 +21806,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         try:
             if not self._enforce_lan_hub_auth("POST"):
                 return
+            if not self._enforce_mutation_auth("POST"):
+                return
             self._handle_post()
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             pass
@@ -21796,6 +21821,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
     def do_PATCH(self):
         try:
             if not self._enforce_lan_hub_auth("PATCH"):
+                return
+            if not self._enforce_mutation_auth("PATCH"):
                 return
             path, parts, query = self._route()
             if path == "/api/config" and len(parts) == 2:
@@ -22166,6 +22193,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         try:
             if not self._enforce_lan_hub_auth("PUT"):
                 return
+            if not self._enforce_mutation_auth("PUT"):
+                return
             path, parts, _query = self._route()
             if len(parts) == 4 and parts[:2] == ["api", "projects"] and parts[3] == "memory":
                 if DEMO_MODE:
@@ -22224,8 +22253,17 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         try:
             if not self._enforce_lan_hub_auth("DELETE"):
                 return
+            if not self._enforce_mutation_auth("DELETE"):
+                return
             path, parts, query = self._route()
             if path == "/api/permissions/allow" and len(parts) == 3:
+                caller = self._require_human_caller(
+                    agent_code="human_approval_required",
+                    agent_msg="Modifying global permission allowlist requires Human/CEO approval",
+                    drain_body=True,
+                )
+                if caller is None:
+                    return
                 try:
                     payload = self._read_json_body(max_bytes=1_000_000)
                 except (ValueError, UnicodeDecodeError):
@@ -22538,6 +22576,13 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             if DEMO_MODE:
                 self._json(403, {"error": "read-only in demo mode"})
                 return
+            caller = self._require_human_caller(
+                agent_code="human_approval_required",
+                agent_msg="Rotating the LAN Hub pairing token is restricted to Human/CEO",
+                drain_body=True,
+            )
+            if caller is None:
+                return
             self._drain_unread_body()
             cfg_cur = _read_wolfeden_config()
             bound_host = self._lan_hub_bound_host()
@@ -22561,6 +22606,13 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(200, st)
             return
         if path in ("/api/update", "/api/update/apply"):
+            caller = self._require_human_caller(
+                agent_code="human_approval_required",
+                agent_msg="Triggering WolfeDen updates is restricted to Human/CEO",
+                drain_body=True,
+            )
+            if caller is None:
+                return
             self._post_update()
             return
         if _visual_inbox.handle_post_inbox(self, path, parts, query, srv=sys.modules[__name__]):
@@ -23018,6 +23070,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             if DEMO_MODE:
                 self._json(403, {"error": "Skill approval is disabled in demo mode"})
                 return
+            caller = self._require_human_caller(
+                agent_code="human_approval_required",
+                agent_msg="Approving skill proposals is restricted to Human/CEO",
+            )
+            if caller is None:
+                return
             try:
                 edited = payload.get("content") if "content" in payload else None
                 prop = _curator.approve_proposal(
@@ -23036,6 +23094,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(200, {"ok": True, "proposal": prop})
             return
         if len(parts) == 5 and parts[:3] == ["api", "skills", "proposals"] and parts[4] == "reject":
+            caller = self._require_human_caller(
+                agent_code="human_approval_required",
+                agent_msg="Rejecting skill proposals is restricted to Human/CEO",
+            )
+            if caller is None:
+                return
             try:
                 prop = _curator.reject_proposal(parts[3], reason=str(payload.get("reason") or ""))
             except LookupError as exc:

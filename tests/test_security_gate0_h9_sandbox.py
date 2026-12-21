@@ -366,6 +366,39 @@ class TestH9ProtectedEndpointsHttp(_HermeticGate02ServerMixin, unittest.TestCase
             ("POST", "/api/uploads", {"name": "a.png", "data": "AA=="}),
             ("PUT", f"/api/projects/{pid}/memory", {"content": "poison"}),
             ("POST", "/api/memory", {"kind": "rules", "content": "poison"}),
+            ("POST", "/api/memory/sync", {}),
+            ("POST", "/api/lan-hub/rotate-token", None),
+            ("POST", "/api/update", None),
+            ("POST", "/api/update/apply", None),
+            ("POST", "/api/skills/proposals", {"name": "x", "description": "d", "content": "c"}),
+            ("POST", "/api/skills/proposals/p1/approve", {}),
+            ("POST", "/api/skills/proposals/p1/reject", {}),
+            ("POST", "/api/tasks", {"title": "hijack"}),
+            ("PATCH", "/api/tasks/task-1", {"status": "done"}),
+            ("DELETE", "/api/tasks/task-1", None),
+            ("POST", "/api/beads", {"title": "hijack"}),
+            ("PATCH", "/api/beads/wp-1", {"status": "closed"}),
+            ("DELETE", "/api/beads/wp-1/deps", None),
+            ("POST", "/api/projects", {"name": "Rogue", "root_cwd": str(self.repo_dir)}),
+            ("PATCH", f"/api/projects/{pid}", {"description": "hijack"}),
+            ("DELETE", f"/api/projects/{pid}", None),
+            ("DELETE", f"/api/sessions/{self.enc_sid}/pr", None),
+            ("POST", "/api/preview", {"thread_id": self.session_key, "text": "spoof", "kind": "done"}),
+            ("POST", f"/api/sessions/{self.enc_sid}/preview", {"text": "spoof"}),
+            ("POST", f"/api/sessions/{self.enc_sid}/pin", {"pinned": True}),
+            ("POST", "/api/profiles", {"id": "p", "name": "p"}),
+            ("DELETE", "/api/profiles/p", None),
+            ("POST", "/api/alphas", {"name": "rogue"}),
+            ("DELETE", "/api/alphas/rogue", None),
+            ("POST", "/api/councils", {"name": "rogue"}),
+            ("POST", "/api/fleet/simulate", {"beta_count": 1}),
+            ("POST", "/api/fleet/quote", {"work_size": "small"}),
+            ("POST", "/api/inbox/outputs/mark-all-read", {}),
+            ("POST", "/api/recall/reindex", {}),
+            ("POST", "/api/nonexistent-future-mutation", {"x": 1}),
+            ("PATCH", "/api/nonexistent-future-mutation", {"x": 1}),
+            ("PUT", "/api/nonexistent-future-mutation", {"x": 1}),
+            ("DELETE", "/api/nonexistent-future-mutation", None),
         ]
         for method, path, payload in cases:
             with self.subTest(method=method, path=path):
@@ -376,6 +409,31 @@ class TestH9ProtectedEndpointsHttp(_HermeticGate02ServerMixin, unittest.TestCase
         # The pending approval must remain untouched after the rejected bare POST.
         self.assertTrue(self.approvals.has_pending(self.session_key))
         self.assertEqual(self.stub_worker.responses, [])
+
+        # Explicit documented exemption: POST /api/lan-hub/pair authenticates
+        # via its own pairing token in the body (NOT human_auth_required).
+        st_pair, body_pair, _, _ = self._raw_http("POST", "/api/lan-hub/pair", body={"token": "wrong-token"})
+        self.assertEqual(st_pair, 401)
+        self.assertEqual(body_pair.get("error"), "invalid_lan_token")
+
+    def test_authenticated_pup_cannot_call_human_only_mutations(self):
+        pup_tid = "harness:pup-restrict-1"
+        pup_tok = _server._issue_thread_token(pup_tid, project_id=self.proj["id"], tier="pup")
+        pup_hdr = {"Authorization": f"Bearer {pup_tok}"}
+        for method, path, payload in (
+            ("DELETE", "/api/permissions/allow", {"rule": "Bash(echo hi)"}),
+            ("POST", "/api/lan-hub/rotate-token", None),
+            ("POST", "/api/update", None),
+            ("POST", "/api/update/apply", None),
+            ("POST", "/api/skills/proposals/p1/approve", {}),
+            ("POST", "/api/skills/proposals/p1/reject", {}),
+            ("POST", "/api/config", {"lan_hub_enabled": True}),
+            ("PATCH", "/api/config", {"lan_hub_enabled": True}),
+        ):
+            with self.subTest(method=method, path=path):
+                st, body, _, _ = self._raw_http(method, path, body=payload, headers=pup_hdr)
+                self.assertEqual(st, 403, f"pup {method} {path} returned {st}: {body}")
+                self.assertEqual(body.get("code"), "human_approval_required")
 
     def test_spoofed_thread_id_without_bearer_rejected_with_401(self):
         pid = self.proj["id"]
@@ -695,20 +753,95 @@ class TestPythonPupCredentialLessSandbox(unittest.TestCase):
             for k in poison:
                 self.assertNotIn(k, empty_harness_env)
 
-            # Tool-config and git-config override env vars are scrubbed too.
-            extra_cfg = _providers.scrub_pup_env({
-                "KUBECONFIG": "/host/.kube/config",
-                "DOCKER_CONFIG": "/host/.docker",
-                "GIT_CONFIG_COUNT": "1",
-                "GIT_CONFIG_KEY_0": "credential.helper",
-                "GIT_CONFIG_VALUE_0": "store",
-                "GIT_CONFIG_PARAMETERS": "'credential.helper=store'",
-                "NPM_CONFIG_TOKEN": "npm_sec",
-                "PATH": "/usr/bin",
-            })
-            for k in ("KUBECONFIG", "DOCKER_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_PARAMETERS", "NPM_CONFIG_TOKEN"):
-                self.assertNotIn(k, extra_cfg)
-            self.assertEqual(extra_cfg.get("PATH"), "/usr/bin")
+            # Tool-config, git-config, and Windows home-pointer env vars are scrubbed/repointed too.
+            sb = _providers.create_pup_sandbox_home("cfg-parity")
+            try:
+                extra_cfg = _providers.scrub_pup_env({
+                    "KUBECONFIG": "/host/.kube/config",
+                    "DOCKER_CONFIG": "/host/.docker",
+                    "GIT_CONFIG_COUNT": "1",
+                    "GIT_CONFIG_KEY_0": "credential.helper",
+                    "GIT_CONFIG_VALUE_0": "store",
+                    "GIT_CONFIG_PARAMETERS": "'credential.helper=store'",
+                    "NPM_CONFIG_TOKEN": "npm_sec",
+                    "LOCALAPPDATA": r"C:\Users\host\AppData\Local",
+                    "HOMEDRIVE": "Z:",
+                    "HOMEPATH": r"\Users\host",
+                    "PATH": "/usr/bin",
+                }, sandbox_home=sb)
+                for k in ("KUBECONFIG", "DOCKER_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_PARAMETERS", "NPM_CONFIG_TOKEN"):
+                    self.assertNotIn(k, extra_cfg)
+                self.assertEqual(extra_cfg.get("PATH"), "/usr/bin")
+                self.assertEqual(extra_cfg.get("LOCALAPPDATA"), str(sb / "localappdata"))
+                self.assertTrue((sb / "localappdata").is_dir())
+                if sb.drive:
+                    self.assertEqual(extra_cfg.get("HOMEDRIVE"), sb.drive)
+                    self.assertEqual(extra_cfg.get("HOMEPATH"), str(sb)[len(sb.drive):])
+                else:
+                    self.assertNotIn("HOMEDRIVE", extra_cfg)
+                    self.assertNotIn("HOMEPATH", extra_cfg)
+            finally:
+                _providers.cleanup_pup_sandbox_home(sb)
+
+    def test_run_provider_prompt_pup_skips_in_process_antigravity_sdk(self):
+        sdk_called = []
+        cli_captured = {}
+
+        def _fake_sdk(*args, **kwargs):
+            sdk_called.append(True)
+            return (True, "sdk-leaked", None)
+
+        def _fake_run_subprocess(cmd, cwd, env, timeout, input_text=None):
+            cli_captured["env"] = dict(env)
+            res = mock.MagicMock()
+            res.returncode = 0
+            res.stdout = json.dumps({"status": "SUCCESS", "response": "ok-cli"})
+            res.stderr = ""
+            return res
+
+        with tempfile.TemporaryDirectory() as cwd_tmp:
+            with mock.patch.dict(os.environ, {"AWS_SECRET_ACCESS_KEY": "aws-sec", "WOLFEDEN_HUMAN_TOKEN": "h-sec"}, clear=False), \
+                 mock.patch.object(_providers, "_try_antigravity_sdk", side_effect=_fake_sdk), \
+                 mock.patch.object(_providers, "probe_native_cli_status", return_value={"agy": {"bin_path": "agy", "authenticated": True}}), \
+                 mock.patch.object(_providers, "_run_subprocess", side_effect=_fake_run_subprocess):
+                out = _providers.run_provider_prompt(
+                    model="helium",
+                    prompt="hello",
+                    cwd=cwd_tmp,
+                    extra_env={"WOLFEDEN_TIER": "pup"},
+                )
+        self.assertTrue(out.get("ok"), out)
+        self.assertEqual(out.get("transport"), "agy_cli")
+        self.assertEqual(sdk_called, [], "Sandboxed Pup must never run in-process _try_antigravity_sdk")
+        self.assertNotIn("AWS_SECRET_ACCESS_KEY", cli_captured["env"])
+        self.assertNotIn("WOLFEDEN_HUMAN_TOKEN", cli_captured["env"])
+
+    def test_set_preview_script_attaches_thread_bearer_token(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("set_preview_mod", str(ROOT / "scripts" / "set-preview.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        captured = {}
+
+        class _FakeResp:
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+            def read(self):
+                return b'{"ok": true, "status_preview": "hi", "status_preview_kind": "working"}'
+
+        class _FakeOpener:
+            def open(self, req, timeout=5.0):
+                captured["auth"] = req.get_header("Authorization")
+                return _FakeResp()
+
+        with mock.patch.dict(os.environ, {"WOLFEDEN_THREAD_TOKEN": "tok-abc-123"}, clear=False), \
+             mock.patch("urllib.request.build_opener", return_value=_FakeOpener()):
+            res = mod.post_preview("harness:t1", "hi", kind="working")
+        self.assertTrue(res.get("ok"))
+        self.assertEqual(captured.get("auth"), "Bearer tok-abc-123")
 
     def test_run_provider_prompt_pup_isolates_sandbox_home_and_cleans_up(self):
         captured = {}

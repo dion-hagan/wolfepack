@@ -2032,6 +2032,9 @@ var pupSandboxHomeKeys = map[string]struct{}{
 	"HOME":                {},
 	"USERPROFILE":         {},
 	"APPDATA":             {},
+	"LOCALAPPDATA":        {},
+	"HOMEDRIVE":           {},
+	"HOMEPATH":            {},
 	"XDG_CONFIG_HOME":     {},
 	"GIT_CONFIG_GLOBAL":   {},
 	"GIT_TERMINAL_PROMPT": {},
@@ -2098,7 +2101,7 @@ func PreparePupSandboxHome(runID string) (string, error) {
 	// 0700 is best effort: Windows cannot express POSIX permission bits, and
 	// the directory is per-run and removed after the worker exits either way.
 	_ = os.Chmod(home, 0o700)
-	for _, sub := range []string{"appdata", "xdg-config", ".claude"} {
+	for _, sub := range []string{"appdata", "localappdata", "xdg-config", ".claude"} {
 		if err := os.MkdirAll(filepath.Join(home, sub), 0o700); err != nil {
 			return "", fail(sub, err)
 		}
@@ -2198,14 +2201,23 @@ func ScrubPupEnv(environ []string, opts PupSandboxOptions) []string {
 	if home == "" {
 		return out
 	}
-	return append(out,
+	out = append(out,
 		"HOME="+home,
 		"USERPROFILE="+home,
 		"APPDATA="+filepath.Join(home, "appdata"),
+		"LOCALAPPDATA="+filepath.Join(home, "localappdata"),
 		"XDG_CONFIG_HOME="+filepath.Join(home, "xdg-config"),
 		"GIT_CONFIG_GLOBAL="+filepath.Join(home, ".gitconfig"),
 		"GIT_TERMINAL_PROMPT=0",
 	)
+	if vol := filepath.VolumeName(home); vol != "" {
+		hp := strings.TrimPrefix(home, vol)
+		if hp == "" {
+			hp = string(os.PathSeparator)
+		}
+		out = append(out, "HOMEDRIVE="+vol, "HOMEPATH="+hp)
+	}
+	return out
 }
 
 // hasPupScrubEnvPrefix reports whether an already-uppercased key starts with
@@ -3211,6 +3223,7 @@ func appendLine(path, line string) error {
 
 func gitShortStatus(cwd string) string {
 	cmd := exec.Command("git", "-C", cwd, "status", "--short")
+	cmd.Env = StripHumanOnlyEnv(os.Environ())
 	procutil.HideWindow(cmd)
 	var out bytes.Buffer
 	cmd.Stdout = &out

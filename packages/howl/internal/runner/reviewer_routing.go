@@ -364,6 +364,7 @@ func parseGitNumstat(raw string) (files []string, added, deleted int, hasBinary 
 func runGitCommand(cwd string, args ...string) (string, error) {
 	full := append([]string{"-C", cwd}, args...)
 	cmd := exec.Command("git", full...)
+	cmd.Env = StripHumanOnlyEnv(os.Environ())
 	procutil.HideWindow(cmd)
 	var out bytes.Buffer
 	cmd.Stdout = &out

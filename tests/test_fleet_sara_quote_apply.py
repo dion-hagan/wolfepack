@@ -1028,25 +1028,25 @@ class TestFleetSaraQuoteAndApplyHttpApi(_Phase3TestBase):
         body = {"confirm": True, "patch": {"target_beta_cap": 5},
                 "reason": "attempted escalation"}
         cases = [
-            ({"X-WolfeDen-Scope": "den"}, "scope header"),
-            (self._bearer(self.den_lead_token), "den lead bearer"),
-            ({"X-WolfeDen-Thread-Id": self.ALPHA_TID}, "alpha thread id"),
-            (self._bearer(self.alpha_token), "alpha bearer"),
-            (self._bearer(self.beta_token), "beta bearer"),
-            ({"X-WolfeDen-Role": "sara"}, "sara role header"),
-            ({"X-WolfeDen-Actor": "sara"}, "sara actor header"),
+            ({"X-WolfeDen-Scope": "den"}, "scope header", 401, "human_auth_required"),
+            (self._bearer(self.den_lead_token), "den lead bearer", 403, "human_approval_required"),
+            ({"X-WolfeDen-Thread-Id": self.ALPHA_TID}, "alpha thread id", 401, "human_auth_required"),
+            (self._bearer(self.alpha_token), "alpha bearer", 403, "human_approval_required"),
+            (self._bearer(self.beta_token), "beta bearer", 403, "human_approval_required"),
+            ({"X-WolfeDen-Role": "sara"}, "sara role header", 401, "human_auth_required"),
+            ({"X-WolfeDen-Actor": "sara"}, "sara actor header", 401, "human_auth_required"),
         ]
-        for headers, label in cases:
+        for headers, label, want_status, want_code in cases:
             code, resp = self._req(base, "POST", "/api/fleet/apply",
                                    body, headers=headers)
-            self.assertEqual(code, 403, "POST " + label)
-            self.assertEqual(resp.get("code"), "human_approval_required",
+            self.assertEqual(code, want_status, "POST " + label)
+            self.assertEqual(resp.get("code"), want_code,
                              "POST " + label)
             # PATCH policy is gated the same way.
             code2, resp2 = self._req(base, "PATCH", "/api/fleet/policy",
                                      {"target_beta_cap": 5}, headers=headers)
-            self.assertEqual(code2, 403, "PATCH " + label)
-            self.assertEqual(resp2.get("code"), "human_approval_required",
+            self.assertEqual(code2, want_status, "PATCH " + label)
+            self.assertEqual(resp2.get("code"), want_code,
                              "PATCH " + label)
         # Nothing was mutated for any refused caller.
         self.assertNoStateFiles()

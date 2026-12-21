@@ -100,11 +100,19 @@ def post_preview(thread_id, text, kind="working", base_url=DEFAULT_URL, timeout=
         {"thread_id": tid, "text": text, "kind": kind},
         ensure_ascii=False,
     ).encode("utf-8")
+    headers = {"Content-Type": "application/json; charset=utf-8"}
+    thread_tok = os.environ.get("WOLFEDEN_THREAD_TOKEN", "").strip()
+    if thread_tok:
+        headers["Authorization"] = "Bearer " + thread_tok
+    else:
+        human_tok = os.environ.get("WOLFEDEN_HUMAN_TOKEN", "").strip()
+        if human_tok:
+            headers["X-WolfeDen-Human-Token"] = human_tok
     req = urllib.request.Request(
         url,
         data=body,
         method="POST",
-        headers={"Content-Type": "application/json; charset=utf-8"},
+        headers=headers,
     )
     if _is_loopback_url(url):
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))

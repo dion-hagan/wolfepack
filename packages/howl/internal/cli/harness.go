@@ -81,6 +81,11 @@ func callWolfedenJSON(method, endpoint string, body interface{}) (map[string]int
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	if tok := strings.TrimSpace(os.Getenv("WOLFEDEN_THREAD_TOKEN")); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	} else if htok := strings.TrimSpace(os.Getenv("WOLFEDEN_HUMAN_TOKEN")); htok != "" {
+		req.Header.Set("X-WolfeDen-Human-Token", htok)
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, 0, fmt.Errorf("could not reach WolfeDen at %s (run `howl den open`): %w", wolfedenBaseURL(), err)

@@ -4415,6 +4415,13 @@ func TestScrubPupEnvStripsSecretsAndIsolatesHome(t *testing.T) {
 		`Stripe_secret_key=poison-stripe-key`,
 		`DATABASE_URL=postgres://user:pass@db.example.com/app`,
 		`SSH_AUTH_SOCK=/tmp/ssh-agent.sock`,
+		`KUBECONFIG=C:\Users\hostuser\.kube\config`,
+		`DOCKER_CONFIG=C:\Users\hostuser\.docker`,
+		`GIT_CONFIG_COUNT=1`,
+		`GIT_CONFIG_KEY_0=credential.helper`,
+		`GIT_CONFIG_VALUE_0=store`,
+		`GIT_CONFIG_PARAMETERS='credential.helper=store'`,
+		`NPM_CONFIG_TOKEN=npm-poison-token`,
 		`wolfeden_human_token=poison-human-token`,
 		`WOLFEDEN_HUMAN_SESSION_TOKEN=poison-human-session-token`,
 		`Wolfeden_LAN_TOKEN=poison-lan-token`,
@@ -4422,6 +4429,9 @@ func TestScrubPupEnvStripsSecretsAndIsolatesHome(t *testing.T) {
 		`HOME=C:\Users\hostuser`,
 		`USERPROFILE=C:\Users\hostuser`,
 		`APPDATA=C:\Users\hostuser\AppData\Roaming`,
+		`LOCALAPPDATA=C:\Users\hostuser\AppData\Local`,
+		`HOMEDRIVE=C:`,
+		`HOMEPATH=\Users\hostuser`,
 		`XDG_CONFIG_HOME=C:\Users\hostuser\.config`,
 		`GIT_CONFIG_GLOBAL=C:\Users\hostuser\.gitconfig`,
 		`GIT_TERMINAL_PROMPT=1`,
@@ -4442,6 +4452,13 @@ func TestScrubPupEnvStripsSecretsAndIsolatesHome(t *testing.T) {
 		"STRIPE_SECRET_KEY",
 		"DATABASE_URL",
 		"SSH_AUTH_SOCK",
+		"KUBECONFIG",
+		"DOCKER_CONFIG",
+		"GIT_CONFIG_COUNT",
+		"GIT_CONFIG_KEY_0",
+		"GIT_CONFIG_VALUE_0",
+		"GIT_CONFIG_PARAMETERS",
+		"NPM_CONFIG_TOKEN",
 		"WOLFEDEN_HUMAN_TOKEN",
 		"WOLFEDEN_HUMAN_SESSION_TOKEN",
 		"WOLFEDEN_LAN_TOKEN",
@@ -4488,9 +4505,14 @@ func TestScrubPupEnvStripsSecretsAndIsolatesHome(t *testing.T) {
 			"HOME":                sb,
 			"USERPROFILE":         sb,
 			"APPDATA":             filepath.Join(sb, "appdata"),
+			"LOCALAPPDATA":        filepath.Join(sb, "localappdata"),
 			"XDG_CONFIG_HOME":     filepath.Join(sb, "xdg-config"),
 			"GIT_CONFIG_GLOBAL":   filepath.Join(sb, ".gitconfig"),
 			"GIT_TERMINAL_PROMPT": "0",
+		}
+		if vol := filepath.VolumeName(sb); vol != "" {
+			want["HOMEDRIVE"] = vol
+			want["HOMEPATH"] = strings.TrimPrefix(sb, vol)
 		}
 		for key, wantValue := range want {
 			gotValue, count := findEnvEntry(got, key)
@@ -4595,7 +4617,7 @@ func TestPreparePupSandboxHomeLayoutAndIsolation(t *testing.T) {
 			t.Errorf("sandbox home base %q contains a path separator or colon", base)
 		}
 
-		for _, sub := range []string{"appdata", "xdg-config", ".claude"} {
+		for _, sub := range []string{"appdata", "localappdata", "xdg-config", ".claude"} {
 			info, err := os.Stat(filepath.Join(sb, sub))
 			if err != nil || !info.IsDir() {
 				t.Errorf("expected directory %q inside the sandbox home, err=%v", sub, err)

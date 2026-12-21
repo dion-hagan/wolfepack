@@ -388,6 +388,8 @@ class _HermeticE2EServerMixin:
         url = self.base_url + path
         data = None
         headers = {}
+        if method.upper() in ("POST", "PATCH", "PUT", "DELETE"):
+            headers[_server.HUMAN_SESSION_HEADER] = _server.get_human_session_token()
         if payload is not None:
             data = json.dumps(payload).encode("utf-8")
             headers["Content-Type"] = "application/json"

@@ -40,9 +40,13 @@ import setup as _setup  # noqa: E402
 
 
 class _FakeHandler(_server.WolfeDenHandler):
-    def __init__(self):
+    def __init__(self, headers=None):
         self.responses = []
-        self.headers = {}
+        self.headers = (
+            dict(headers)
+            if headers is not None
+            else {_server.HUMAN_SESSION_HEADER: _server.get_human_session_token()}
+        )
         self._headers_sent = []
         self.status_code = None
 
