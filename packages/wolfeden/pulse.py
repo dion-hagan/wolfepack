@@ -14,7 +14,9 @@ Extracted stdlib-only core module for WolfeDen (wp-4y0.7) providing:
   boundary, waits for active runs to reach 0 or soft grace (``pulse_grace_sec``)
   to elapse, writes active Lead Alpha auto-resume manifest into
   ``pending-restart-resume.json``, and triggers the server restart hook
-- Idempotent single-fire boot auto-resume hook
+- Idempotent single-fire boot auto-resume hook (wp-4y0.40: no post-Pulse work
+  drops — Ready-Queue opt-in / unread-memo projects and interrupted
+  non-Lead Alpha/Beta seats resume even when ``active_runs`` hit 0)
 - Concise 1-line ``format_pulse_banner(status)`` context banner for agents
 
 Safety rails:
@@ -344,11 +346,114 @@ def inject_pulse_banner(prompt_text: str, status: dict[str, Any] | None) -> str:
     return banner + "\n\n" + prompt_text
 
 
+INTERRUPTED_LEAD_ROLES = ("alpha", "beta", "manager")
+
+
+def _project_status_is_active(proj: dict[str, Any]) -> bool:
+    """Ready-Queue parity: never resume paused/completed/archived projects."""
+    return str(proj.get("status") or "active").strip().lower() == "active"
+
+
+def _project_has_unread_memos(pid: str) -> bool:
+    """True when the project's Bridge inbox holds unread memos (never raises)."""
+    try:
+        import bridge as _bridge_mod
+
+        return int(_bridge_mod.unread_inbox_count(pid)) > 0
+    except Exception:
+        return False
+
+
+def _scan_zero_run_resume_projects(st: dict[str, Any]) -> list[dict[str, Any]]:
+    """Projects that must resume even with zero active runs (wp-4y0.40).
+
+    Closes the wind_down Auto-Resume Paradox (retro brg_1363139f78 #1): an Alpha
+    that obeys ``wind_down`` stops spawning, ``active_runs`` drops to 0 by
+    ``lock_drain`` and the drain snapshot lists no affected projects. Every
+    active (non-archived) project that opted into Ready-Queue Auto-Wake
+    (``auto_drain_ready``, default off — matching ``ready_queue_watcher``) or
+    that holds unread Bridge inbox memos still owes its Lead a resume turn.
+    """
+    out: list[dict[str, Any]] = []
+    for p in st.get("projects") or []:
+        if not isinstance(p, dict) or not p.get("id"):
+            continue
+        pid = str(p["id"])
+        if not _project_status_is_active(p):
+            continue
+        if bool(p.get("auto_drain_ready", False)) or _project_has_unread_memos(pid):
+            out.append({
+                "id": pid,
+                "slug": str(p.get("slug") or ""),
+                "name": str(p.get("name") or pid),
+                "active_run_ids": [],
+            })
+    return out
+
+
+def _resolve_lead_candidates(
+    proj: dict[str, Any],
+    active_rids: list[str],
+) -> list[tuple[str, str]]:
+    """Resolve ``(lead_thread_id, lead_alpha_handle)`` resume targets for one project.
+
+    For v3 multi-pack projects, prefer the Pack(s) whose threads were active;
+    unmapped active runs belong to the primary Pack (matching projects.py), so
+    also include the primary Lead whenever any active run is unmapped. Packs
+    without a ``lead_thread_id`` are skipped (wp-4y0.40): when the active runs
+    cannot be served by a Pack lead, fall back to the project Lead, else to any
+    Pack with a live ``lead_thread_id`` so a leadless primary never drops it.
+    """
+    primary_tid = str(proj.get("lead_thread_id") or "").strip()
+    primary_handle = str(proj.get("lead_alpha_handle") or "")
+
+    candidates: list[tuple[str, str]] = []
+    packs = proj.get("packs") if isinstance(proj.get("packs"), list) else []
+    thread_packs = proj.get("thread_packs") if isinstance(proj.get("thread_packs"), dict) else {}
+    has_unmapped_run = False
+    if packs and active_rids and thread_packs:
+        packs_by_id = {
+            str(pk.get("id") or "").strip(): pk
+            for pk in packs
+            if isinstance(pk, dict) and str(pk.get("id") or "").strip()
+        }
+        for rid in active_rids:
+            pk_id = str(thread_packs.get(rid) or "").strip()
+            pk = packs_by_id.get(pk_id) if pk_id else None
+            pk_tid = str(pk.get("lead_thread_id") or "").strip() if isinstance(pk, dict) else ""
+            if pk_tid:
+                candidates.append((pk_tid, str(pk.get("lead_alpha_handle") or primary_handle)))
+            else:
+                has_unmapped_run = True
+    if not candidates or has_unmapped_run:
+        if primary_tid:
+            candidates.append((primary_tid, primary_handle))
+        elif packs:
+            for pk in packs:
+                if isinstance(pk, dict):
+                    pk_tid = str(pk.get("lead_thread_id") or "").strip()
+                    if pk_tid:
+                        candidates.append((pk_tid, str(pk.get("lead_alpha_handle") or primary_handle)))
+                        break
+    return candidates
+
+
 def collect_auto_resume_threads(
     srv: Any,
     affected_projects: list[dict[str, Any]] | None = None,
+    *,
+    active_runs: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Collect active Project Lead Alpha (and Den Lead) targets for post-restart auto-resume."""
+    """Collect active Project Lead Alpha (and Den Lead) targets for post-restart auto-resume.
+
+    wp-4y0.40 (retro brg_1363139f78): when ``active_runs`` is given and empty at
+    ``lock_drain`` — the wind_down Auto-Resume Paradox, where Alphas obeyed
+    wind-down and every run finished before the checkpoint — the zero-run scan
+    below still resumes Ready-Queue opt-in and unread-memo projects. Running
+    non-Lead Alpha/Beta/manager seats are appended as ``interrupted_self``
+    entries so specialist Alphas are never silently killed without resume, and
+    per-project ``interrupted_runs`` context rides on each project entry.
+    """
     out: list[dict[str, Any]] = []
     seen_tids: set[str] = set()
 
@@ -361,54 +466,40 @@ def collect_auto_resume_threads(
         if isinstance(p, dict) and p.get("id"):
             projects_by_id[str(p["id"])] = p
 
-    for item in affected_projects or []:
-        if not isinstance(item, dict):
+    work_items = [item for item in (affected_projects or []) if isinstance(item, dict)]
+    if active_runs is not None and not active_runs:
+        known_pids = {str(item.get("id") or "").strip() for item in work_items}
+        for extra in _scan_zero_run_resume_projects(st):
+            if str(extra.get("id") or "").strip() not in known_pids:
+                work_items.append(extra)
+
+    # Interrupted-run context per project: compact child/worker summaries (wp-4y0.40).
+    runs_by_pid: dict[str, list[dict[str, Any]]] = {}
+    for r in active_runs or []:
+        if not isinstance(r, dict):
             continue
+        rid = str(r.get("id") or "").strip()
+        run_pid = str(r.get("project_id") or "").strip()
+        if not rid or not run_pid:
+            continue
+        runs_by_pid.setdefault(run_pid, []).append({
+            "id": rid,
+            "role": str(r.get("role") or ""),
+            "label": str(r.get("label") or r.get("title") or ""),
+        })
+
+    for item in work_items:
         pid = str(item.get("id") or "").strip()
         if not pid:
             continue
         proj = projects_by_id.get(pid) or {}
-        primary_tid = str(proj.get("lead_thread_id") or "").strip()
-        primary_handle = str(proj.get("lead_alpha_handle") or "")
         active_rids = [str(r or "").strip() for r in (item.get("active_run_ids") or []) if str(r or "").strip()]
 
-        # For v3 multi-pack projects, prefer the Pack(s) whose threads were active;
-        # unmapped active runs belong to the primary Pack (matching projects.py),
-        # so also include the primary Lead whenever any active run is unmapped.
-        candidates: list[tuple[str, str]] = []
-        packs = proj.get("packs") if isinstance(proj.get("packs"), list) else []
-        thread_packs = proj.get("thread_packs") if isinstance(proj.get("thread_packs"), dict) else {}
-        has_unmapped_run = False
-        if packs and active_rids and thread_packs:
-            packs_by_id = {
-                str(pk.get("id") or "").strip(): pk
-                for pk in packs
-                if isinstance(pk, dict) and str(pk.get("id") or "").strip()
-            }
-            for rid in active_rids:
-                pk_id = str(thread_packs.get(rid) or "").strip()
-                pk = packs_by_id.get(pk_id) if pk_id else None
-                pk_tid = str(pk.get("lead_thread_id") or "").strip() if isinstance(pk, dict) else ""
-                if pk_tid:
-                    candidates.append((pk_tid, str(pk.get("lead_alpha_handle") or primary_handle)))
-                else:
-                    has_unmapped_run = True
-        if not candidates or has_unmapped_run:
-            if primary_tid:
-                candidates.append((primary_tid, primary_handle))
-            elif packs:
-                for pk in packs:
-                    if isinstance(pk, dict):
-                        pk_tid = str(pk.get("lead_thread_id") or "").strip()
-                        if pk_tid:
-                            candidates.append((pk_tid, str(pk.get("lead_alpha_handle") or primary_handle)))
-                            break
-
-        for lead_tid, lead_handle in candidates:
+        for lead_tid, lead_handle in _resolve_lead_candidates(proj, active_rids):
             if not lead_tid or lead_tid in seen_tids:
                 continue
             seen_tids.add(lead_tid)
-            out.append({
+            entry: dict[str, Any] = {
                 "project_id": pid,
                 "project_slug": str(proj.get("slug") or item.get("slug") or ""),
                 "project_name": str(proj.get("name") or item.get("name") or pid),
@@ -416,7 +507,33 @@ def collect_auto_resume_threads(
                 "lead_alpha_handle": lead_handle,
                 "active_run_ids": list(active_rids),
                 "role": "alpha",
-            })
+            }
+            interrupted = [r for r in runs_by_pid.get(pid, []) if r["id"] != lead_tid]
+            if interrupted:
+                entry["interrupted_runs"] = interrupted
+            out.append(entry)
+
+    # wp-4y0.40: interrupted running non-Lead Alpha/Beta/manager seats resume on
+    # their own so specialist Alphas are never silently killed without resume.
+    for r in active_runs or []:
+        if not isinstance(r, dict):
+            continue
+        rid = str(r.get("id") or "").strip()
+        r_role = str(r.get("role") or "").strip().lower()
+        if not rid or rid in seen_tids or r_role not in INTERRUPTED_LEAD_ROLES:
+            continue
+        seen_tids.add(rid)
+        pid = str(r.get("project_id") or "").strip()
+        out.append({
+            "project_id": pid,
+            "project_slug": str(r.get("project_slug") or ""),
+            "project_name": str(r.get("project_name") or pid),
+            "lead_thread_id": rid,
+            "lead_alpha_handle": str(r.get("label") or r.get("title") or ""),
+            "active_run_ids": [rid],
+            "role": r_role,
+            "interrupted_self": True,
+        })
 
     # Also include live Den Lead seat when configured so portfolio coordination resumes.
     try:
@@ -635,6 +752,11 @@ class PulseController:
         self._drain_window_at: str | None = None
         self._drain_reason: str = ""
         self._drain_force: bool = False
+        # wp-4y0.40: projects seen active during this cycle's wind_down /
+        # lock_drain ticks. Merged into the restart manifest so an Alpha that
+        # obeys wind_down (active runs drain to 0 before the checkpoint) never
+        # loses its auto-resume. Cleared once the checkpoint restart executes.
+        self._cycle_affected_projects: list[dict[str, Any]] = []
         self._last_phase: str | None = None
         self._last_sse_tick_mono: float = 0.0
 
@@ -762,6 +884,31 @@ class PulseController:
         except Exception:
             return {"active_count": 0, "active_runs": [], "affected_project_ids": [], "affected_projects": []}
 
+    def _record_cycle_affected_projects(self, snap: dict[str, Any]) -> None:
+        """Remember projects that still had active runs during this cycle (wp-4y0.40).
+
+        Called on the ``wind_down`` / ``lock_drain`` ticks so a project whose
+        Alpha obeyed wind-down (runs drained to 0 before the checkpoint) is not
+        dropped from the restart manifest's auto-resume list. Cleared once the
+        checkpoint restart executes.
+        """
+        try:
+            projs = [
+                p
+                for p in (snap.get("affected_projects") or [])
+                if isinstance(p, dict) and str(p.get("id") or "").strip()
+            ]
+        except Exception:
+            return
+        if not projs:
+            return
+        with self._lock:
+            known = {str(p.get("id") or "") for p in self._cycle_affected_projects}
+            for p in projs:
+                pid = str(p.get("id") or "")
+                if pid not in known:
+                    self._cycle_affected_projects.append(copy.deepcopy(p))
+
     def _compute_status_locked(
         self,
         now: datetime.datetime,
@@ -797,6 +944,7 @@ class PulseController:
             self._drain_window_at = None
             self._drain_reason = ""
             self._drain_force = False
+            self._cycle_affected_projects = []
 
         grace_deadline_iso = None
         grace_remaining_sec = None
@@ -998,12 +1146,23 @@ class PulseController:
         grace_elapsed: bool,
     ) -> dict[str, Any]:
         active_run_ids = [str(r.get("id") or "") for r in (snap.get("active_runs") or []) if r.get("id")]
+        active_runs = [r for r in (snap.get("active_runs") or []) if isinstance(r, dict)]
         drain_st = _restart_drain.get_drain_state_copy()
         merged_ids, merged_projs = _restart_drain._merge_affected_projects(
             drain_st.get("affected_projects") or [],
             snap.get("affected_projects") or [],
         )
-        auto_resume_threads = collect_auto_resume_threads(self._srv, merged_projs)
+        # wp-4y0.40: projects active earlier in this cycle (wind_down / drain
+        # ticks) resume even when everything drained before the checkpoint.
+        with self._lock:
+            cycle_projs = list(self._cycle_affected_projects)
+        merged_ids, merged_projs = _restart_drain._merge_affected_projects(
+            merged_projs,
+            cycle_projs,
+        )
+        auto_resume_threads = collect_auto_resume_threads(
+            self._srv, merged_projs, active_runs=active_runs
+        )
         with self._lock:
             window_at = self._drain_window_at or to_utc_iso(dt)
             reason = self._drain_reason or (
@@ -1025,6 +1184,19 @@ class PulseController:
             "grace_sec": cfg["pulse_grace_sec"],
             "auto_resume_threads": auto_resume_threads,
             "auto_resume_consumed": False,
+            # wp-4y0.40: compact interrupted-run summaries for post-restart
+            # inspection (replaces the bare ID list in the manifest record).
+            "active_runs_at_restart": [
+                {
+                    "id": str(r.get("id") or ""),
+                    "role": str(r.get("role") or ""),
+                    "label": str(r.get("label") or r.get("title") or ""),
+                    "parent_id": str(r.get("parent_id") or ""),
+                    "project_id": str(r.get("project_id") or ""),
+                }
+                for r in active_runs
+                if str(r.get("id") or "").strip()
+            ],
         }
 
         self._publish_sse("pulse_phase", {
@@ -1054,6 +1226,10 @@ class PulseController:
             force=bool(grace_elapsed or self._drain_force or not active_run_ids),
             extra_resume_fields=extra_fields,
         )
+        with self._lock:
+            # The cycle's resume plan is consumed (manifest written or restart
+            # failed into recovery); the next cycle re-records from scratch.
+            self._cycle_affected_projects = []
         if not isinstance(res, dict) or not res.get("ok", True):
             recovered = self._recover_failed_restart(dt=dt, cfg=cfg, reason="restart_failed_sync")
             return {
@@ -1089,6 +1265,7 @@ class PulseController:
             self._drain_window_at = None
             self._drain_reason = ""
             self._drain_force = False
+            self._cycle_affected_projects = []
 
         if _restart_drain.is_draining():
             try:
@@ -1170,6 +1347,7 @@ class PulseController:
                     self._drain_window_at = None
                     self._drain_reason = ""
                     self._drain_force = False
+                    self._cycle_affected_projects = []
                     prev_phase = self._last_phase
                     st = self._compute_status_locked(dt, cfg, drift, head_sha)
                     self._last_phase = st["phase"]
@@ -1179,6 +1357,7 @@ class PulseController:
                 return {"ok": True, "action": "drain_cancelled", "status": st}
 
             snap = self._active_runs_snapshot()
+            self._record_cycle_affected_projects(snap)
             active_count = int(snap.get("active_count") or 0)
             elapsed_s = (
                 (dt - self._drain_started_at).total_seconds()
@@ -1279,6 +1458,12 @@ class PulseController:
             st = self._compute_status_locked(dt, cfg, drift, head_sha)
             new_phase = st["phase"]
             self._last_phase = new_phase
+
+        if st["phase"] == "wind_down":
+            # wp-4y0.40: Alphas obey wind_down and stop spawning; remember the
+            # projects that still had runs so a lock_drain that finds
+            # active_count == 0 never drops their auto-resume.
+            self._record_cycle_affected_projects(self._active_runs_snapshot())
 
         if prev_phase is not None and prev_phase != new_phase:
             self._publish_sse("pulse_phase", {

@@ -4533,6 +4533,15 @@ def _wake_pulse_auto_resume_thread(entry, manifest):
         "%s\n%s\n"
         "Project: %s. Resume any paused work, check `bd ready --json` / unread inbox, and continue cleanly."
     ) % (header, detail, proj_name)
+    # wp-4y0.40: interrupted child/worker context + own-interruption note.
+    interrupted = [r for r in ((entry or {}).get("interrupted_runs") or []) if isinstance(r, dict)]
+    if interrupted:
+        msg += "\nInterrupted runs at restart:\n" + "\n".join(
+            "- %s (%s): %s" % (r.get("id") or "?", r.get("role") or "?", r.get("label") or "")
+            for r in interrupted[:8]
+        )
+    if (entry or {}).get("interrupted_self"):
+        msg += "\nYour turn was interrupted by the Pulse restart — resume cleanly."
     item = {
         "child_id": "pulse:resume:%s" % window,
         "parent_id": tid,
