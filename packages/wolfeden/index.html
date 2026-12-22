@@ -22048,6 +22048,272 @@ html[data-layout="team-den"] body.theme-light .td-presence-ring {
   }
 }
 /* --- End Team Den Layout Mode Phase 2 (wp-06a.15) --- */
+/* --- Team Den Layout Mode Phase 3 (wp-06a.16) --- */
+/* Classic-mode isolation: Phase 3 thread pills, reactions & typing presence stay hidden in Classic. */
+.td-thread-pill,
+.td-quick-actions,
+.td-reactions-bar,
+.td-typing-presence,
+.td-drawer-thread-tab,
+.td-drawer-thread-body {
+  display: none;
+}
+
+/* 1. Inline Pup sub-thread pills & right-drawer thread panel */
+html[data-layout="team-den"] .msg-agent.td-callback-grouped-hidden {
+  display: none !important;
+}
+html[data-layout="team-den"] .msg-agent.td-callback-folded:not(.td-callback-expanded) > .md,
+html[data-layout="team-den"] .msg-agent.td-callback-folded:not(.td-callback-expanded) > .msg-agent-details {
+  display: none;
+}
+html[data-layout="team-den"] .td-thread-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  margin-top: 5px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--td-elev);
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+html[data-layout="team-den"] .td-thread-pill:hover {
+  background: var(--td-elev-2);
+  border-color: var(--claude);
+}
+html[data-layout="team-den"] .td-thread-pill-count {
+  font-weight: 600;
+  color: var(--claude);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+html[data-layout="team-den"] .td-thread-pill-snippet {
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+html[data-layout="team-den"] #sideDrawer .td-drawer-thread-tab.has-thread {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+html[data-layout="team-den"] #sideDrawer .td-drawer-thread-body {
+  flex-direction: column;
+  padding: 12px;
+  overflow-y: auto;
+  gap: 10px;
+}
+html[data-layout="team-den"] .td-thread-drawer-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+html[data-layout="team-den"] .td-thread-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+html[data-layout="team-den"] .td-thread-drawer-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+html[data-layout="team-den"] .td-thread-drawer-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+}
+html[data-layout="team-den"] .td-thread-drawer-sub {
+  font-size: 11px;
+  color: var(--muted);
+}
+html[data-layout="team-den"] .td-thread-drawer-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+html[data-layout="team-den"] .td-thread-drawer-item {
+  padding: 10px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--td-elev);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+html[data-layout="team-den"] .td-thread-drawer-item-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+}
+html[data-layout="team-den"] .td-thread-drawer-sender {
+  font-weight: 700;
+  color: var(--text);
+}
+html[data-layout="team-den"] .td-thread-drawer-meta,
+html[data-layout="team-den"] .td-thread-drawer-ts {
+  color: var(--muted);
+  font-size: 10.5px;
+}
+html[data-layout="team-den"] .td-thread-drawer-ts {
+  margin-left: auto;
+  font-family: var(--font-mono);
+}
+html[data-layout="team-den"] .td-thread-drawer-body {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text);
+  word-break: break-word;
+}
+html[data-layout="team-den"] .td-thread-drawer-details {
+  font-size: 11px;
+  color: var(--muted);
+}
+html[data-layout="team-den"] .td-thread-drawer-details pre {
+  margin: 4px 0 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--td-rail);
+  overflow-x: auto;
+  font-size: 10.5px;
+}
+
+/* 2. Floating quick-action bar & lightweight persisted reactions (zero LLM turns) */
+html[data-layout="team-den"] .msg-user:not(.msg-decision),
+html[data-layout="team-den"] .msg-assistant,
+html[data-layout="team-den"] .msg-agent {
+  position: relative;
+}
+html[data-layout="team-den"] .td-quick-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  position: absolute;
+  top: -12px;
+  right: 12px;
+  padding: 2px 4px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--td-elev);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(2px);
+  transition: opacity 0.12s ease, transform 0.12s ease;
+  z-index: 6;
+}
+html[data-layout="team-den"] .msg-user:hover > .td-quick-actions,
+html[data-layout="team-den"] .msg-user:focus-within > .td-quick-actions,
+html[data-layout="team-den"] .msg-assistant:hover > .td-quick-actions,
+html[data-layout="team-den"] .msg-assistant:focus-within > .td-quick-actions,
+html[data-layout="team-den"] .msg-agent:hover > .td-quick-actions,
+html[data-layout="team-den"] .msg-agent:focus-within > .td-quick-actions {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(0);
+}
+html[data-layout="team-den"] .td-quick-react-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+html[data-layout="team-den"] .td-quick-react-btn:hover {
+  background: var(--td-elev-2);
+}
+html[data-layout="team-den"] .td-reactions-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-top: 6px;
+}
+html[data-layout="team-den"] .td-reaction-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--td-elev);
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+html[data-layout="team-den"] .td-reaction-chip.is-reacted {
+  border-color: var(--claude);
+  background: var(--td-mention-bg);
+}
+
+/* 3. Live working/typing presence line right above #composerWrap */
+html[data-layout="team-den"] .td-typing-presence.is-visible {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 18px 2px;
+  font-size: 11.5px;
+  color: var(--muted);
+  background: var(--td-canvas);
+}
+html[data-layout="team-den"] .td-typing-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+html[data-layout="team-den"] .td-typing-dots span {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--claude);
+  animation: tdTypingBounce 1.2s ease-in-out infinite;
+}
+html[data-layout="team-den"] .td-typing-dots span:nth-child(2) {
+  animation-delay: 0.16s;
+}
+html[data-layout="team-den"] .td-typing-dots span:nth-child(3) {
+  animation-delay: 0.32s;
+}
+@keyframes tdTypingBounce {
+  0%, 80%, 100% { opacity: 0.35; transform: translateY(0); }
+  40% { opacity: 1; transform: translateY(-2px); }
+}
+
+/* Warm Parchment Light theme parity for Team Den Phase 3 */
+html[data-theme="light"][data-layout="team-den"] .td-quick-actions,
+html[data-layout="team-den"] body.theme-light .td-quick-actions {
+  box-shadow: 0 4px 12px rgba(45, 34, 24, 0.12);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-layout="team-den"] .td-typing-dots span {
+    animation: none;
+    opacity: 0.85;
+  }
+}
+/* --- End Team Den Layout Mode Phase 3 (wp-06a.16) --- */
 </style>
 </head>
 <body>
@@ -22498,6 +22764,7 @@ html[data-layout="team-den"] body.theme-light .td-presence-ring {
       </button>
     </div>
 
+    <div class="td-typing-presence" id="tdTypingPresence" role="status" aria-live="polite" aria-hidden="true"></div>
     <div class="composer-wrap" id="composerWrap">
       <div class="composer-inner">
         <div class="rotated-shift-banner" id="composerRotatedBanner" role="status" aria-live="polite">
@@ -25721,6 +25988,7 @@ html[data-layout="team-den"] body.theme-light .td-presence-ring {
 <script src="/js/task-recovery-ui.js"></script>
 <script src="/js/team-den-layout.js"></script>
 <script src="/js/team-den-phase2.js"></script>
+<script src="/js/team-den-phase3.js"></script>
 <script>
 (function () {
   const QUEUE_LS_KEY = "wolfeden_msg_queues_v1";
@@ -39979,6 +40247,9 @@ html[data-layout="team-den"] body.theme-light .td-presence-ring {
     renderM4Surfaces();
     if (window.WolfeDenTeamDenPhase2 && typeof window.WolfeDenTeamDenPhase2.onSidebarRendered === "function") {
       try { window.WolfeDenTeamDenPhase2.onSidebarRendered(); } catch (_) {}
+    }
+    if (window.WolfeDenTeamDenPhase3 && typeof window.WolfeDenTeamDenPhase3.onSidebarRendered === "function") {
+      try { window.WolfeDenTeamDenPhase3.onSidebarRendered(); } catch (_) {}
     }
   }
 
