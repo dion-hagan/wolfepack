@@ -579,6 +579,10 @@ func TestDefaultAllowedToolsIncludesSafeExcludesDestructive(t *testing.T) {
 		"python -B scripts/source-index.py *",
 		"python scripts/set-preview.py *",
 		"python -B scripts/set-preview.py *",
+		"python .wolfepack-tmp/*.py",
+		"python .wolfepack-tmp/*.py *",
+		"python -B .wolfepack-tmp/*.py",
+		"python -B .wolfepack-tmp/*.py *",
 		"go test *",
 		"go vet *",
 		"go build *",
@@ -587,6 +591,7 @@ func TestDefaultAllowedToolsIncludesSafeExcludesDestructive(t *testing.T) {
 		"go -C * vet *",
 		"go -C * build *",
 		"deno task *",
+		"node --check *",
 		"git status*",
 		"git diff*",
 		"git -C * status*",
@@ -665,6 +670,12 @@ func TestDefaultAllowedToolsIncludesSafeExcludesDestructive(t *testing.T) {
 		"python:*",
 		"python3 *",
 		"python -c *",
+		"node",
+		"node *",
+		"node:*",
+		"node -e *",
+		"node --eval *",
+		"node --test *",
 	}
 	for _, cmd := range disallowedShellPatterns {
 		for _, prefix := range []string{"Bash(", "PowerShell("} {
@@ -723,9 +734,16 @@ func TestValidateAllowedToolsRejectsBlockedAndAllowsReadOnly(t *testing.T) {
 		"PowerShell(git -C * ls-files*)",
 		"Bash(python -m pytest *)",
 		"Bash(python -B -m pytest *)",
-		"Bash(python -B scripts/*)",
-		"Bash(python -B .wolfepack-tmp/*)",
-		"Bash(python .wolfepack-tmp/*)",
+		"Bash(python scripts/check.py *)",
+		"Bash(python scripts/source-index.py *)",
+		"Bash(python -B scripts/source-index.py *)",
+		"Bash(python .wolfepack-tmp/*.py)",
+		"Bash(python .wolfepack-tmp/*.py *)",
+		"Bash(python -B .wolfepack-tmp/*.py)",
+		"Bash(python -B .wolfepack-tmp/*.py *)",
+		"Bash(node --check *)",
+		"Bash(node --check packages/wolfeden/js/team-den-phase2.js)",
+		"PowerShell(node --check *)",
 		"Bash(go version)",
 		"Bash(go -C * test *)",
 		"Bash(go -C * vet *)",
@@ -766,6 +784,30 @@ func TestValidateAllowedToolsRejectsBlockedAndAllowsReadOnly(t *testing.T) {
 		{"Bash(python -m:*)", "python -m *"},
 		{"PowerShell(python -m *)", "python -m *"},
 		{"Bash(py -m *)", "python -m *"},
+		// Gate 0 (wp-8zf.1): blanket `python scripts/*` directory wildcards.
+		{"Bash(python scripts/*)", "python scripts/*"},
+		{"Bash(python scripts\\*)", "python scripts/*"},
+		{"Bash(python -B scripts/*)", "python scripts/*"},
+		{"Bash(python -B scripts\\*)", "python scripts/*"},
+		{"Bash(python3 scripts/*)", "python scripts/*"},
+		{"Bash(py scripts/*)", "python scripts/*"},
+		// Gate 0 (wp-8zf.1): only the syntax-only `node --check` form is safe;
+		// everything else executes the script argument.
+		{"Bash(node)", "node --check"},
+		{"Bash(node *)", "node --check"},
+		{"Bash(node:*)", "node --check"},
+		{"Bash(node.exe *)", "node --check"},
+		{"Bash(node -e *)", "node --check"},
+		{"Bash(node --eval *)", "node --check"},
+		{"Bash(node -p *)", "node --check"},
+		{"Bash(node --print *)", "node --check"},
+		{"Bash(node -r ./x.js --check a.js)", "node --check"},
+		{"Bash(node --require *)", "node --check"},
+		{"Bash(node --import *)", "node --check"},
+		{"Bash(node --loader *)", "node --check"},
+		{"Bash(node --inspect *)", "node --check"},
+		{"Bash(node --test *)", "node --check"},
+		{"PowerShell(node -e *)", "node --check"},
 		{"Bash(python -c *)", ".wolfepack-tmp/"},
 		{"PowerShell(python -c *)", ".wolfepack-tmp/"},
 		{"Bash(python3 -c *)", ".wolfepack-tmp/"},
@@ -812,7 +854,7 @@ func TestValidateAllowedToolsRejectsBlockedAndAllowsReadOnly(t *testing.T) {
 	}
 
 	// Run must reject blocked ExtraAllowedTools / AllowedTools before spawning any CLI.
-	for _, extra := range []string{"Bash(python -c *)", "Bash(cd * && pytest *)", "Bash(git -C * push*)"} {
+	for _, extra := range []string{"Bash(python -c *)", "Bash(cd * && pytest *)", "Bash(git -C * push*)", "Bash(python scripts/*)", "Bash(node -e *)"} {
 		res, err := Run(Options{
 			Model:             "qwen4",
 			Task:              "never executed",
@@ -824,6 +866,87 @@ func TestValidateAllowedToolsRejectsBlockedAndAllowsReadOnly(t *testing.T) {
 		if res.ExitCode != 1 {
 			t.Errorf("expected exit code 1 for rejected %q, got %d", extra, res.ExitCode)
 		}
+	}
+}
+
+// Gate 0 (wp-8zf.1): the bounded Pup verification surface. Retro #2 P0
+// (#1 Ship First) — source-index.py, `.py`-scoped `.wolfepack-tmp` scratch
+// scripts and syntax-only `node --check` are pre-approved on both shells,
+// while inline eval (python -c / node -e), blanket directory wildcards
+// (python scripts/*, python *) and bare node grants stay rejected.
+func TestGate0PupBoundedVerificationSurface(t *testing.T) {
+	have := map[string]bool{}
+	for _, tool := range DefaultAllowedTools {
+		have[tool] = true
+	}
+	for _, prefix := range []string{"Bash(", "PowerShell("} {
+		for _, cmd := range []string{
+			"python scripts/source-index.py *",
+			"python -B scripts/source-index.py *",
+			"python .wolfepack-tmp/*.py",
+			"python .wolfepack-tmp/*.py *",
+			"python -B .wolfepack-tmp/*.py",
+			"python -B .wolfepack-tmp/*.py *",
+			"node --check *",
+		} {
+			if !have[prefix+cmd+")"] {
+				t.Errorf("DefaultAllowedTools is missing bounded verification rule %q", prefix+cmd+")")
+			}
+		}
+	}
+
+	allowed := []string{
+		"Bash(python scripts/source-index.py *)",
+		"Bash(python -B scripts/source-index.py *)",
+		"Bash(python scripts/source-index.py packages/wolfeden/server.py)",
+		"Bash(python scripts/source-index.py packages/wolfeden/index.html)",
+		"Bash(python .wolfepack-tmp/verify.py)",
+		"Bash(python .wolfepack-tmp/verify.py *)",
+		"Bash(python -B .wolfepack-tmp/check.py)",
+		"Bash(python -B .wolfepack-tmp/check.py *)",
+		"Bash(node --check *)",
+		"Bash(node --check packages/wolfeden/js/team-den-phase2.js)",
+		"PowerShell(node --check *)",
+	}
+	for _, rule := range allowed {
+		if err := ValidateAllowedToolPattern(rule); err != nil {
+			t.Errorf("expected safe rule %q to pass validation, got error: %v", rule, err)
+		}
+	}
+
+	blocked := []struct {
+		rule    string
+		wantSub string
+	}{
+		{"Bash(python -c *)", ".wolfepack-tmp/"},
+		{"Bash(python -c print(1))", ".wolfepack-tmp/"},
+		{"Bash(python *)", ".wolfepack-tmp/"},
+		{"Bash(python -m *)", "python -m *"},
+		{"Bash(python scripts/*)", "python scripts/*"},
+		{"Bash(python -B scripts/*)", "python scripts/*"},
+		{"Bash(python scripts\\*)", "python scripts/*"},
+		{"Bash(node)", "node --check"},
+		{"Bash(node *)", "node --check"},
+		{"Bash(node:*)", "node --check"},
+		{"Bash(node -e *)", "node --check"},
+		{"Bash(node --eval *)", "node --check"},
+		{"Bash(node -r ./x.js --check a.js)", "node --check"},
+		{"Bash(node --import *)", "node --check"},
+		{"Bash(node --loader *)", "node --check"},
+	}
+	for _, tc := range blocked {
+		err := ValidateAllowedToolPattern(tc.rule)
+		if err == nil {
+			t.Errorf("expected blocked rule %q to fail validation, but it passed", tc.rule)
+			continue
+		}
+		if !strings.Contains(err.Error(), tc.wantSub) {
+			t.Errorf("error for %q = %q, want substring %q", tc.rule, err.Error(), tc.wantSub)
+		}
+	}
+
+	if err := ValidateAllowedTools(DefaultAllowedTools); err != nil {
+		t.Errorf("DefaultAllowedTools failed validation: %v", err)
 	}
 }
 
@@ -4603,17 +4726,27 @@ func TestRunInjectsGate0SettingsAndSettingSourcesProject(t *testing.T) {
 			"python scripts\\*",
 			"python -b scripts/*",
 			"python -b scripts\\*",
-			"python .wolfepack-tmp/*",
-			"python .wolfepack-tmp\\*",
-			"python -b .wolfepack-tmp/*",
-			"python -b .wolfepack-tmp\\*",
 			"python *",
 			"python:*",
 			"python3 *",
 			"python -c *",
+			"node *",
+			"node -e *",
 		} {
 			if strings.Contains(allowedLower, forbidden) {
 				t.Errorf("--allowedTools contains forbidden pattern %q: %s", forbidden, allowedRaw)
+			}
+		}
+		// Blanket `.wolfepack-tmp` wildcards must not be granted as exact rules
+		// (Gate 0 H3 / wp-8zf.1). Substring matching cannot police these four:
+		// the safe `.py`-scoped default `python .wolfepack-tmp/*.py` contains
+		// `python .wolfepack-tmp/*`, so unwrap each granted rule and compare
+		// exactly instead.
+		for _, rule := range strings.Split(allowedRaw, ",") {
+			switch strings.ToLower(unwrapShellTool(rule)) {
+			case "python .wolfepack-tmp/*", "python .wolfepack-tmp\\*",
+				"python -b .wolfepack-tmp/*", "python -b .wolfepack-tmp\\*":
+				t.Errorf("--allowedTools grants forbidden blanket rule %q: %s", rule, allowedRaw)
 			}
 		}
 	})
@@ -5590,5 +5723,44 @@ func TestEnsureGate0HostPathsBeforeSandbox(t *testing.T) {
 	}
 	if _, c := findEnvEntry(custom, "WOLFEDEN_GATE0_AUDIT_LOG"); c != 0 {
 		t.Errorf("expected no duplicate WOLFEDEN_GATE0_AUDIT_LOG when WOLFEPACK_GATE0_AUDIT_LOG is set, got %d", c)
+	}
+}
+
+func TestGate0SecurityReviewHardeningWp8zf1(t *testing.T) {
+	// MF-1: node --check must be an explicit allow-list — combined short flags
+	// like -pe or any other flag after --check must be rejected.
+	blocked := []string{
+		"Bash(node --check -pe *)",
+		"Bash(node --check -ep a.js)",
+		"Bash(node --check --experimental-wasm-modules a.js)",
+		"Bash(node --check)",
+		"Bash(node.exe --check -r ./x.js a.js)",
+		// MF-2: .wolfepack-tmp rules reject .., nested subdirs, and non-.py
+		"Bash(python .wolfepack-tmp/../evil.py)",
+		"Bash(python -B .wolfepack-tmp/../evil.py)",
+		"Bash(python .wolfepack-tmp/sub/helper.py)",
+		"Bash(python .wolfepack-tmp/*)",
+		"Bash(python .wolfepack-tmp/script.sh)",
+		"Bash(python .wolfepack-tmp)",
+	}
+	for _, pat := range blocked {
+		if err := ValidateAllowedToolPattern(pat); err == nil {
+			t.Errorf("expected ValidateAllowedToolPattern(%q) to reject, got nil", pat)
+		}
+	}
+
+	// SF-5: unrelated tools whose name starts with `node` must not be misclassified.
+	allowed := []string{
+		"Bash(node --check *)",
+		"Bash(node --check packages/wolfeden/js/app.js)",
+		"Bash(node.exe --check *)",
+		"Bash(python .wolfepack-tmp/*.py)",
+		"Bash(python -B .wolfepack-tmp/*.py *)",
+		"Bash(nodemon --version)",
+	}
+	for _, pat := range allowed {
+		if err := ValidateAllowedToolPattern(pat); err != nil {
+			t.Errorf("expected ValidateAllowedToolPattern(%q) to allow, got %v", pat, err)
+		}
 	}
 }

@@ -210,7 +210,11 @@ PROJECT_PERMISSION_PRESETS = {
     },
     "python-dev": {
         "label": "Python dev",
-        "description": "Test, lint and type-check Python inside the project fence.",
+        "description": (
+            "Test, lint and type-check Python inside the project fence, plus the bounded "
+            "verification scripts scripts/source-index.py and .wolfepack-tmp/<name>.py scratch "
+            "scripts (optional leading -B; every argument must resolve inside the fence)."
+        ),
         "samples": [
             "Bash(python -m unittest:*)",
             "Bash(python -m pytest:*)",
@@ -218,12 +222,18 @@ PROJECT_PERMISSION_PRESETS = {
             "Bash(pytest:*)",
             "Bash(ruff:*)",
             "Bash(mypy:*)",
+            "Bash(python scripts/source-index.py:*)",
+            "Bash(python .wolfepack-tmp/*.py:*)",
         ],
         "detect": ["requirements.txt", "pyproject.toml", "setup.py", "setup.cfg", "tox.ini"],
     },
     "web-deno-node": {
         "label": "Web / Deno / Node",
-        "description": "Deno, npm, vitest, tsc and biome test/build/lint tasks inside the project fence.",
+        "description": (
+            "Deno, npm, vitest, tsc and biome test/build/lint tasks inside the project fence, "
+            "plus syntax-only node --check validation of in-fence files (never -e/--eval, "
+            "-p/--print, -r/--require, --import or --loader)."
+        ),
         "samples": [
             "Bash(deno task:*)",
             "Bash(deno test:*)",
@@ -231,6 +241,7 @@ PROJECT_PERMISSION_PRESETS = {
             "Bash(npx vitest:*)",
             "Bash(tsc:*)",
             "Bash(biome:*)",
+            "Bash(node --check:*)",
         ],
         "detect": ["deno.json", "deno.jsonc", "package.json", "tsconfig.json"],
     },
@@ -5017,6 +5028,56 @@ def _preset_match_git_local(parsed_segments, *, project=None, cwd=None) -> bool:
     return True
 
 
+_SOURCE_INDEX_SAFE_FLAGS = frozenset({
+    "--lang", "--section", "--filter", "--max-lines", "--json", "-h", "--help",
+})
+
+
+def _preset_script_tokens_safe(tokens, *, project=None, cwd=None, allowed_flags=None) -> bool:
+    """Secret-scan every token of a bounded script invocation and fence every
+    non-flag token inside the project read fence (wp-8zf.1). Fails closed when
+    ``project`` is ``None``."""
+    if project is None:
+        return False
+    for raw in tokens:
+        text = str(raw).strip().strip("\"'")
+        if not text:
+            continue
+        if is_protected_secret_target(text):
+            return False
+        if text.startswith("-"):
+            flag_name, sep, flag_val = text.partition("=")
+            if allowed_flags is not None and flag_name.lower() not in allowed_flags:
+                return False
+            if sep and flag_val and is_protected_secret_target(flag_val.strip("\"'")):
+                return False
+            continue
+        if not evaluate_project_path_fence(project, text, is_write=False, cwd=cwd)["allowed"]:
+            return False
+    return True
+
+
+def _preset_tmp_scratch_script(script):
+    """Structurally safe ``.wolfepack-tmp/<...>.py`` scratch target (wp-8zf.1).
+
+    Returns the scratch-relative path when ``script`` names a ``.py`` file
+    inside ``.wolfepack-tmp/`` (optionally in nested scratch dirs), else
+    ``None``. ``..`` segments, empty path parts, absolute paths and non-``.py``
+    suffixes are rejected here, before the project fence is consulted, so a
+    traversal like ``.wolfepack-tmp/../evil.py`` can never ride the fence's
+    lexical resolution (which would place it inside the project root).
+    """
+    m = re.fullmatch(r"(?:\.[/\\])?\.wolfepack-tmp[/\\](.+)", script, re.IGNORECASE)
+    if not m:
+        return None
+    parts = re.split(r"[/\\]", m.group(1))
+    if any(p in ("..", "") for p in parts):
+        return None
+    if not parts[-1].lower().endswith(".py"):
+        return None
+    return m.group(1)
+
+
 def _preset_match_python_dev(parsed_segments, *, project=None, cwd=None) -> bool:
     effective = [p for _i, p in _iter_effective_segments(parsed_segments)]
     if not effective:
@@ -5026,9 +5087,34 @@ def _preset_match_python_dev(parsed_segments, *, project=None, cwd=None) -> bool
             continue
         if exe_stem not in _PYTHON_EXES:
             return False
-        if len(tokens) >= 3 and str(tokens[1]).strip() == "-m" and str(tokens[2]).strip() in _PYTHON_MODULES:
+        args = [str(t).strip() for t in tokens[1:]]
+        # One optional leading `-B` (wp-8zf.1). No other flag is accepted:
+        # `-c`, `-`, `-e`, `-I`, `-X` and heredoc forms stay outside Tier 1.
+        if args and args[0] == "-B":
+            args = args[1:]
+        if not args:
+            return False
+        if args[0] == "-m":
+            if len(args) >= 2 and args[1] in _PYTHON_MODULES:
+                continue
+            return False
+        script = args[0].strip("\"'")
+        if re.fullmatch(r"(?:\.[/\\])?scripts[/\\]check\.py", script, re.IGNORECASE):
             continue
-        if len(tokens) >= 2 and re.fullmatch(r"(?:\.[/\\])?scripts[/\\]check\.py", str(tokens[1]).strip(), re.IGNORECASE):
+        # wp-8zf.1 bounded verification surface: the repo's source-index
+        # inspection script and structurally safe `.wolfepack-tmp/<...>.py`
+        # scratch scripts. Every token is secret-scanned and every non-flag
+        # argument must resolve inside the project read fence; arbitrary
+        # `python foo.py` outside these families stays out.
+        if re.fullmatch(r"(?:\.[/\\])?scripts[/\\]source-index\.py", script, re.IGNORECASE):
+            if not _preset_script_tokens_safe(
+                args[1:], project=project, cwd=cwd, allowed_flags=_SOURCE_INDEX_SAFE_FLAGS
+            ):
+                return False
+            continue
+        if _preset_tmp_scratch_script(script) is not None:
+            if not _preset_script_tokens_safe(args, project=project, cwd=cwd):
+                return False
             continue
         return False
     return True
@@ -5054,6 +5140,21 @@ def _preset_match_web_deno_node(parsed_segments, *, project=None, cwd=None) -> b
         elif exe_stem == "npx":
             if sub not in _NPX_TEST_EXES:
                 return False
+        elif exe_stem == "node":
+            # wp-8zf.1: syntax-check only. `node --check <file>...` — tokens[1]
+            # must be exactly `--check` (never -e/--eval, -p/--print,
+            # -r/--require, --import, --loader or any other flag, which execute
+            # code), and every remaining token must be a non-flag file target
+            # inside the project fence that is not a protected secret.
+            if project is None or len(tokens) < 3 or str(tokens[1]).strip() != "--check":
+                return False
+            for raw in tokens[2:]:
+                text = str(raw).strip().strip("\"'")
+                if not text or text.startswith("-") or is_protected_secret_target(text):
+                    return False
+                if not evaluate_project_path_fence(project, text, is_write=False, cwd=cwd)["allowed"]:
+                    return False
+            continue
         elif exe_stem in _NODE_TEST_EXES:
             continue
         else:
