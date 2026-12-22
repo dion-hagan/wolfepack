@@ -297,6 +297,62 @@ _ANTIGRAVITY_SCRATCH_PARENT = (".gemini", "antigravity-cli", "brain")
 _WRITE_FILE_TOOLS = frozenset(
     {"edit", "write", "multiedit", "notebookedit", "write_file", "edit_file"}
 )
+_WRITE_TOOL_PATH_KEYS = frozenset(
+    {
+        "file_path",
+        "path",
+        "targetfile",
+        "target_file",
+        "target_path",
+        "absolutepath",
+        "absolute_path",
+        "notebook_path",
+        "output_path",
+        "destination",
+        "source",
+        "src",
+        "dst",
+        "old_path",
+        "new_path",
+        "paths",
+        "files",
+        "targets",
+        "directory",
+        "cwd",
+    }
+)
+
+
+def _collect_write_tool_path_strings(tool_input, out, *, low_tool: str = "", depth: int = 0) -> None:
+    """Collect ONLY path-like field values from a file-edit/write tool payload (wp-4y0.20).
+
+    Excludes file body/content fields (``old_string``, ``new_string``, ``content``,
+    ``new_source``, ``Replacement``, and ``edit_file``'s ``Target`` code snippet)
+    so legitimate code/test edits mentioning strings like ``some-token`` or
+    ``.env`` are not false-denied while actual secret file paths stay blocked.
+    """
+    if depth > 8 or tool_input is None:
+        return
+    if isinstance(tool_input, str):
+        s = tool_input.strip()
+        if s:
+            out.append(s)
+        return
+    if isinstance(tool_input, (list, tuple, set)):
+        for item in tool_input:
+            _collect_write_tool_path_strings(item, out, low_tool=low_tool, depth=depth + 1)
+        return
+    if isinstance(tool_input, dict):
+        for k, v in tool_input.items():
+            kl = str(k or "").strip().lower()
+            if kl in _WRITE_TOOL_PATH_KEYS or (kl == "target" and low_tool != "edit_file"):
+                _collect_nested_strings(v, out, _depth=depth + 1)
+            elif kl == "edits" and isinstance(v, (list, tuple)):
+                for item in v:
+                    if isinstance(item, dict):
+                        _collect_write_tool_path_strings(
+                            item, out, low_tool=low_tool, depth=depth + 1
+                        )
 _READ_FILE_TOOLS = frozenset(
     {"read", "glob", "grep", "read_file", "list_dir", "find_by_name", "grep_search"}
 )
@@ -1450,9 +1506,15 @@ def suggest_denial_fix(tool_name, tool_input, message="", cwd=None) -> dict:
             if isinstance(v, str) and v.strip():
                 skill_val = v.strip()
                 break
-        _collect_nested_strings(tool_input, input_strings)
+        if low_tool in _WRITE_FILE_TOOLS:
+            _collect_write_tool_path_strings(tool_input, input_strings, low_tool=low_tool)
+        else:
+            _collect_nested_strings(tool_input, input_strings)
     elif isinstance(tool_input, (list, tuple, set, str)):
-        _collect_nested_strings(tool_input, input_strings)
+        if low_tool in _WRITE_FILE_TOOLS:
+            _collect_write_tool_path_strings(tool_input, input_strings, low_tool=low_tool)
+        else:
+            _collect_nested_strings(tool_input, input_strings)
 
     if low_tool != "skill":
         if not path_val and low_tool not in _SHELL_TOOLS:
@@ -4697,7 +4759,9 @@ def is_tier3_escalation(
     low_tool = raw_tool.lower()
 
     nested = []
-    if isinstance(tool_input, (dict, list, tuple, set)):
+    if isinstance(tool_input, dict) and low_tool in _WRITE_FILE_TOOLS:
+        _collect_write_tool_path_strings(tool_input, nested, low_tool=low_tool)
+    elif isinstance(tool_input, (dict, list, tuple, set)):
         _collect_nested_strings(tool_input, nested)
     elif isinstance(tool_input, str) and tool_input.strip():
         nested = [tool_input.strip()]
