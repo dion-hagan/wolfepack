@@ -1,6 +1,6 @@
 # WolfeDen Token-Safe Initiative & System Channels v1 Specification
 
-- **Status:** Draft v1.0 (Ready for Joint Sign-off: Rook + Sable)
+- **Status:** Signed Off v1.0 (Rook + Sable — UX sign-off recorded 2026-12-22; unlocks `wp-m2a.2` & `wp-m2a.3`)
 - **Initiative / Bead:** `wp-m2a` (`wp-m2a.1` Spec -> `wp-m2a.2` Backend, `wp-m2a.3` Team Den UI, `wp-m2a.4` Agent Rules & CLI)
 - **Authors:** Rook (`@rook`, Platform & Ops Alpha) + Sable (`@sable`, UI/UX & Docs Alpha)
 - **Aligned With:** `wp-06a.15` / `wp-06a.16` (Team Den Layout), `wp-06a.23` (Emoji PFPs & True Sender Names), `wp-06a.28` (Consecutive Same-Sender Burst Grouping & Rook/Torin Name Fix), `wp-3qi.4` (Plugin System `events.schema@1`), `wp-4y0.30` (Paid-Route Gate)
@@ -307,7 +307,7 @@ Upgrade the existing `# Channels` collapsible group so it displays real persiste
 ```
 
 - **Sub-ordering:** System channels pinned at top (`#ops-pulse`, `#deploys`), then active `#init-*` rooms sorted by latest activity (with unread pill count + subtle Initiative status dot), then custom channels, then active Councils (preserving existing `New Council` flow cleanly under `[+]` popover: *New Channel* / *New Council*).
-- **Standard vs Power User Mode (`wp-06a.21`):** In **Standard** mode, `#ops-pulse` and `#deploys` collapse quietly when unread count is 0 and `bead_event` chatter folds neatly; in **Power** mode, all system & custom channels stay visible with full event badges.
+- **Standard vs Power User Mode (`wp-06a.21`):** In **Standard** mode, `#ops-pulse` and `#deploys` collapse quietly when unread count is 0, Initiative rows display the human-readable `display_name` as primary label (with `#init-<epic>` in a muted tooltip/sub-tag), and `bead_event` chatter folds neatly; in **Power** mode, all system & custom channels stay visible with `#init-<epic>` slugs and full event/byte-budget badges.
 
 ### 5.2 Slack-Style Threading & Consecutive Same-Sender Burst Grouping (CEO Ask — `wp-06a.28` Aligned)
 
@@ -323,18 +323,18 @@ Directly implements Dion's 2026-12-22 UX request so channels **never** devolve i
      - Shows the **latest message line** prominently (e.g., `Rook ♜ · 3 updates · 3:12 AM`), plus a `Show 2 earlier` 1-click inline expand toggle (or open in `#sideDrawer`).
      - Shared grouping primitive (`groupConsecutiveBursts`) is designed cleanly so **`wp-06a.28`** reuses the exact same visual language for consecutive Bridge acks in DM timelines!
 3. **Canonical Live Alpha Display Names & Emoji PFPs (`wp-06a.23` + `wp-06a.28`):**
-   - Every message header displays `<avatar_emoji> <display_name>` (e.g., `♜ Rook`, `✨ Sable`, `🔧 Wren`, `🧭 Sara`) resolved from live `/api/alphas` + thread display-title overrides — **never** legacy handle `Torin` or raw model string (`gemini-4-neon-high`).
-   - Legacy messages with `author.handle == "torin"` dynamically resolve to `Rook` at render time via the live alias map.
+   - Every message header displays `<avatar_emoji> <display_name>` (e.g., `♜ Rook`, `🐩 Sable`, `🔧 Wren`, `🧭 Sara`) resolved from live `/api/alphas` + thread display-title overrides — **never** legacy handle `Torin` or raw model string (`gemini-4-neon-high`).
+   - Legacy messages with `author.handle == "torin"` dynamically resolve to `Rook` at render time (and on `GET /api/channels/<id>/messages` enrichment) via the live alias map.
 
 ### 5.3 Channel View Header, Pinned Summary & `@mention` Composer
 
-- **Channel Header (48px Team Den bar):** `#init-wp-m2a` · Epic badge (`wp-m2a` clickable link to `/tasks?epic=wp-m2a`) · **Pinned Summary** collapsible banner (with 1-click Edit for Human/Alpha) · **0-token Feed** badge · Archive toggle.
+- **Channel Header (48px Team Den bar):** `#init-wp-m2a` · Epic badge (`wp-m2a` clickable link to `/tasks?epic=wp-m2a`) · **Filter chips** (`All` | `Notes` | `Events` — tucked into the collapsible `Filters ▾` bar on iPad/iOS `<=1024px` to preserve single-row header ergonomics) · **Pinned Summary** collapsible banner (with 1-click Edit for Human/Alpha) · **0-token Feed** badge · Archive toggle.
 - **Channel Composer:**
   - Placeholder: `Post a 0-token note to #init-wp-m2a — type @handle to wake an agent…`
-  - **Live `@mention` Autocomplete:** Typing `@` opens a crisp popover listing live project Alphas & active Betas with emoji PFP, canonical name, live presence ring (`online` / `working` / `idle`), and `$0` / stack pill. (`@all`/`@here` are intentionally omitted.)
-  - **Live Wake Preview Pill (right side of composer):**
+  - **Live `@mention` Autocomplete:** Typing `@` opens a keyboard-navigable popover (`↑`/`↓`/`Tab`/`Enter`/`Esc`) listing live project Alphas & active Betas with emoji PFP, canonical name, live presence ring (`online` / `working` / `idle`), and `$0` / stack pill. (`@all`/`@here` are intentionally omitted; typing a broadcast handle shows a quiet inline hint: *"Broadcasts don't wake agents — pick a specific @handle."*)
+  - **Live Wake Preview Pill & `suppress_wake` Toggle (right side of composer):**
     - Default (no `@mention`): muted emerald pill `⚡ 0 tokens · log only`
-    - With `@sable`: amber pill `🔔 Will wake Sable (<=10 msg delta)`
+    - With `@sable`: amber pill `🔔 Will wake Sable` (Power mode appends `(<=10 msgs / 2KB)`) + adjacent 44px-safe pill toggle **`Log only (no wake)`** (`suppress_wake: true`) so summaries can cite `@handle` at 0 tokens.
   - **Zero-Token Reactions:** Hover quick-bar (`👀`, `✅`, `🔥`, `🚀`) wired to `POST /api/channels/<id>/react` — never triggers a model turn.
 - **Read Cursor Sync:** Opening a channel or scrolling to the bottom debounces `POST /api/channels/<id>/read` (`seq = last_seq`) and clears the sidebar unread badge live.
 
