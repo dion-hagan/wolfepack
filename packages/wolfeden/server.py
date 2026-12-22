@@ -15119,18 +15119,29 @@ def _resolve_target_alpha(target_pack):
     return candidates[0]
 
 
-def _spawn_failover_takeover(target_model, cwd, label, prompt_body, effort=""):
-    """Launch a live takeover thread on target_model using streaming howl/packrun or WarmPool."""
-    prompt_body = _prepend_alpha_standing_rule(prompt_body, "alpha")
+def _spawn_failover_takeover(target_model, cwd, label, prompt_body, effort="",
+                             *, project_id=None, role="alpha", alpha_handle=None):
+    """Launch a live takeover thread on target_model without a billing leak (wp-4y0.32).
+
+    The execution route is resolved first. Native-CLI providers (codex_*,
+    antigravity_*) spawn their own CLI transport, and a ``blocked`` or
+    confirmation-required policy FAILS CLOSED with the policy reason instead of
+    falling through to ``_launch_worker`` (OpenRouter CCR billing). Claude Plan
+    threads keep the proven WarmPool path unconditionally. Genuinely
+    non-native routes (``local_http``, explicitly allowed OpenRouter, and cloud
+    fallback models such as glm/deepseek) keep the legacy cold-worker path --
+    see the documented carve-out below.
+    """
+    prompt_body = _prepend_alpha_standing_rule(prompt_body, role)
     run_id = _new_run_id()
     now = _iso(_utcnow())
     RUNS_DIR.mkdir(parents=True, exist_ok=True)
-    if str(target_model).startswith("claude-"):
-        real_sid = str(uuid.uuid4())
-        seed_meta = {
+
+    def _seed_meta(pid, session_id, **extra):
+        meta = {
             "run_id": run_id,
             "label": label,
-            "role": "alpha",
+            "role": role or "alpha",
             "model": target_model,
             "resolved_model": _HARNESS_MODEL_MAP.get(target_model, target_model),
             "cwd": cwd,
@@ -15138,16 +15149,36 @@ def _spawn_failover_takeover(target_model, cwd, label, prompt_body, effort=""):
             "effort": effort or None,
             "pack_id": _providers.session_pack_id({"model": target_model}),
             "status": "running",
-            "pid": None,
+            "pid": pid,
             "started_at": now,
             "updated_at": now,
             "finished_at": None,
             "exit_code": None,
             "duration_s": None,
-            "session_id": real_sid,
+            "session_id": session_id,
             "usage": None,
         }
-        (RUNS_DIR / ("%s.meta.json" % run_id)).write_text(json.dumps(seed_meta, indent=2) + "\n", encoding="utf-8")
+        if project_id:
+            meta["project_id"] = project_id
+        if alpha_handle:
+            meta["alpha_handle"] = alpha_handle
+        meta.update(extra)
+        return meta
+
+    def _write_seed(pid, session_id, **extra):
+        meta_path = RUNS_DIR / ("%s.meta.json" % run_id)
+        if not meta_path.exists():
+            meta_path.write_text(
+                json.dumps(_seed_meta(pid, session_id, **extra), indent=2) + "\n",
+                encoding="utf-8",
+            )
+        return meta_path
+
+    # Claude Plan threads keep the WarmPool path unconditionally (subscription
+    # billing, never OpenRouter), so no route probe runs for them.
+    if str(target_model).startswith("claude-"):
+        real_sid = str(uuid.uuid4())
+        _write_seed(None, real_sid)
         _WARM_POOL.send_message(
             session_key="harness:%s" % run_id,
             source="harness",
@@ -15163,32 +15194,346 @@ def _spawn_failover_takeover(target_model, cwd, label, prompt_body, effort=""):
         )
         return run_id
 
+    route = {}
+    try:
+        cfg = _read_wolfeden_config()
+        routing_pol = _providers.sanitize_routing_policy(cfg.get("routing_policy"))
+        route = _providers.resolve_execution_route(
+            target_model, routing_policy=routing_pol, effort=effort
+        ) or {}
+    except Exception:
+        route = {}
+    transport = str(route.get("transport") or "").strip()
+    family = str(_providers.provider_for_model(target_model) or "").strip().lower()
+    native_cli = str(route.get("native_cli") or "").strip().lower()
+    native_family = (
+        family in ("codex", "antigravity", "claude")
+        or native_cli in ("codex", "agy", "claude")
+    )
+
+    if route.get("blocked") or route.get("requires_confirmation"):
+        if native_family:
+            # Fail closed: a native-CLI model must never ride the cold
+            # OpenRouter worker when policy blocks or gates the route.
+            raise RuntimeError(
+                str(route.get("reason") or route.get("warning") or "").strip()
+                or ("failover takeover blocked for %s: routing policy rejected the route" % target_model)
+            )
+        # Documented carve-out (wp-4y0.32): pure cloud fallback models (the
+        # openrouter family -- glm/deepseek -- and local-vllm qwen4) keep the
+        # legacy `_launch_worker` path even when CCR is momentarily down, so a
+        # failover onto a cloud fallback model is not hard-blocked by the gate
+        # meant for native handovers. tests/test_alpha_standing_rules.py pins
+        # the glm behaviour.
+
+    if family in ("codex", "antigravity") and transport not in (
+        "codex_cli", "agy_cli", "openrouter_ccr", "local_http",
+    ):
+        # A native-CLI provider executes on its own CLI or an explicitly
+        # policy-sanctioned route -- never by accidentally riding the legacy
+        # cold worker (e.g. route resolution produced nothing usable).
+        raise RuntimeError(
+            str(route.get("reason") or route.get("warning") or "").strip()
+            or ("no safe execution route for failover takeover on %s" % target_model)
+        )
+
+    if transport == "codex_cli":
+        extra = {"transport": "codex_cli"}
+        if route.get("billing_source"):
+            extra["billing_source"] = route["billing_source"]
+        if route.get("billing_label"):
+            extra["billing_label"] = route["billing_label"]
+        meta_path = _write_seed(None, None, **extra)
+        try:
+            # A missing codex binary raises OSError here: it propagates (fail
+            # closed) and the just-seeded meta is removed so no ghost
+            # "running" thread is left behind.
+            _spawn_codex_run_thread(
+                run_id=run_id,
+                model=target_model,
+                cwd=cwd,
+                prompt_text=prompt_body,
+                effort=effort,
+                permission_mode="acceptEdits",
+                meta_updates=dict(extra),
+            )
+        except BaseException:
+            try:
+                meta_path.unlink()
+            except OSError:
+                pass
+            raise
+        return run_id
+
+    if transport == "agy_cli":
+        extra = {"transport": "agy_cli"}
+        if route.get("billing_source"):
+            extra["billing_source"] = route["billing_source"]
+        if route.get("billing_label"):
+            extra["billing_label"] = route["billing_label"]
+        meta_path = _write_seed(None, None, **extra)
+        try:
+            # Same fail-closed contract as codex: a missing agy binary raises
+            # OSError and the seeded meta is removed.
+            _spawn_agy_run_thread(
+                run_id=run_id,
+                model=target_model,
+                cwd=cwd,
+                prompt_text=prompt_body,
+                effort=effort,
+                permission_mode="acceptEdits",
+                meta_updates=dict(extra),
+            )
+        except BaseException:
+            try:
+                meta_path.unlink()
+            except OSError:
+                pass
+            raise
+        return run_id
+
+    # Genuinely non-native route (or the documented cloud-family carve-out):
+    # legacy streaming howl/packrun cold worker.
     task_file = _write_temp_text(prompt_body)
-    proc = _launch_worker(target_model, cwd, "acceptEdits", run_id, label, task_file, effort=effort, role="alpha")
-    seed_meta = {
-        "run_id": run_id,
-        "label": label,
-        "role": "alpha",
-        "model": target_model,
-        "resolved_model": _HARNESS_MODEL_MAP.get(target_model, target_model),
-        "cwd": cwd,
-        "permission_mode": "acceptEdits",
-        "effort": effort or None,
-        "pack_id": _providers.session_pack_id({"model": target_model}),
-        "status": "running",
-        "pid": proc.pid,
-        "started_at": now,
-        "updated_at": now,
-        "finished_at": None,
-        "exit_code": None,
-        "duration_s": None,
-        "session_id": None,
-        "usage": None,
-    }
-    meta_path = RUNS_DIR / ("%s.meta.json" % run_id)
-    if not meta_path.exists():
-        meta_path.write_text(json.dumps(seed_meta, indent=2) + "\n", encoding="utf-8")
+    proc = _launch_worker(target_model, cwd, "acceptEdits", run_id, label, task_file, effort=effort, role=role or "alpha")
+    _write_seed(proc.pid, None)
     return run_id
+
+
+def _failover_exhausted_platforms(cur_id, profiles_state):
+    """Platforms of every pack profile up to and including ``cur_id`` (wp-4y0.32).
+
+    When the global failover policy applies ``continue_api``, the packs at and
+    above the active profile in priority order have all drained; their Alpha-slot
+    platforms are the exhausted set that ``resolve_safe_api_fallback_model``
+    must avoid, so the API fallback never loops back onto a pack that just ran
+    out of quota.
+    """
+    profiles = profiles_state.get("profiles") if isinstance(profiles_state, dict) else None
+    if not isinstance(profiles, list):
+        return []
+    cur = str(cur_id or "").strip()
+    out = []
+    for prof in profiles:
+        if not isinstance(prof, dict):
+            continue
+        alpha = str((prof.get("slots") or {}).get("alpha") or "").strip()
+        if alpha:
+            out.append(_providers.provider_for_model(alpha))
+        pid = str(prof.get("id") or "").strip()
+        if pid and cur and pid == cur:
+            break
+    return out
+
+
+def _spawn_project_failover_handoff(proj, evt, *, reason, brief_text, fallback_cwd):
+    """Spawn the zero-token handoff thread for a rotated project's Lead Alpha.
+
+    Returns ``(handoff_session_id, model)``. Raises when no seat can be spawned
+    (the rotation itself is already persisted by the failover engine).
+    """
+    proj = proj if isinstance(proj, dict) else {}
+    evt = evt if isinstance(evt, dict) else {}
+    to_pack_id = str(evt.get("to_pack_id") or "").strip()
+    target_pack = _projects.get_project_pack(proj, to_pack_id) if to_pack_id else None
+    handle = str(evt.get("to_lead_alpha_handle") or "").strip().lstrip("@").lower()
+    if not handle:
+        handle = str(
+            (target_pack or {}).get("lead_alpha_handle")
+            or proj.get("lead_alpha_handle")
+            or ""
+        ).strip().lstrip("@").lower()
+    if not handle:
+        raise RuntimeError(
+            "project %s has no lead alpha configured for pack %s" % (proj.get("id"), to_pack_id or "?")
+        )
+    alpha_obj = _council.find_alpha(handle)
+    model = _resolve_project_alpha_model(proj, alpha_obj or {}, requested_model=None, pack=target_pack)
+    cwd = str(proj.get("root_cwd") or proj.get("cwd") or "").strip()
+    if not cwd or not pathlib.Path(cwd).is_dir():
+        cwd = fallback_cwd or _get_default_cwd()
+    alpha_name = (alpha_obj or {}).get("name") or handle
+    prompt = (
+        "[WolfeDen Project Failover Handoff]\n"
+        "Reason: %s\n"
+        "Project '%s' failed over from pack %s to pack %s; you are taking over as its Lead Alpha seat.\n"
+        "Review the zero-token handoff context below, inspect git status/branch if needed, and share your immediate continuation plan.\n\n%s"
+    ) % (
+        reason,
+        proj.get("name") or proj.get("id") or "",
+        evt.get("from_pack_id") or "?",
+        to_pack_id or "?",
+        brief_text,
+    )
+    run_id = _spawn_failover_takeover(
+        model,
+        cwd,
+        "%s · Project Failover Takeover (%s)" % (alpha_name, proj.get("name") or proj.get("id") or ""),
+        prompt,
+        project_id=proj.get("id"),
+        role="alpha",
+        alpha_handle=handle,
+    )
+    return "harness:%s" % run_id, model
+
+
+def _sweep_project_failovers(*, reason, brief_text, fallback_cwd,
+                             pack_quotas=None, spend_guard=None, profiles_by_id=None):
+    """Rotate every eligible project's primary pack and hand off its Lead Alpha (wp-4y0.32).
+
+    A global pack failover usually coincides with per-project quota exhaustion.
+    For each project whose ``pack_policy`` is ``mode="failover"`` with
+    ``auto_failover`` enabled -- the ``human_only`` delegation guard is honoured
+    inside ``evaluate_project_failover`` -- the exhausted primary is drained and
+    the highest-priority healthy standby promoted via
+    ``_projects.maybe_auto_failover_project``, then a zero-token handoff thread
+    is spawned for the promoted Pack's Lead Alpha. Every project is isolated:
+    one project's failure is recorded and the sweep continues. Note that the
+    Den cockpit's auto-eval loop may already have rotated a project first; the
+    sweep then sees no event and leaves that project to the cockpit's own wake
+    path. Returns a list of per-project records (empty when nothing rotated).
+    """
+    records = []
+    try:
+        state = _projects.load_projects_state()
+    except Exception as exc:
+        return [{"sweep_error": "projects state unreadable: %s" % exc}]
+    for proj in list((state or {}).get("projects") or []):
+        if not isinstance(proj, dict) or not proj.get("id"):
+            continue
+        pol = proj.get("pack_policy") if isinstance(proj.get("pack_policy"), dict) else {}
+        if str(pol.get("mode") or "").strip().lower() != "failover" or not pol.get("auto_failover"):
+            continue
+        pid = str(proj.get("id"))
+        try:
+            evt, eval_res, updated_proj, _next_state = _projects.maybe_auto_failover_project(
+                pid,
+                pack_quotas=pack_quotas,
+                spend_guard=spend_guard,
+                profiles_by_id=profiles_by_id,
+            )
+        except Exception as exc:
+            records.append({"project_id": pid, "error": str(exc)})
+            continue
+        if evt is None:
+            continue
+        rec = {
+            "project_id": pid,
+            "project_name": updated_proj.get("name") or pid,
+            "from_pack_id": evt.get("from_pack_id"),
+            "to_pack_id": evt.get("to_pack_id"),
+            "reason": evt.get("reason") or (eval_res or {}).get("reason") or reason,
+            "handoff_session_id": None,
+            "handoff_model": None,
+        }
+        try:
+            handoff_sid, handoff_model = _spawn_project_failover_handoff(
+                updated_proj, evt,
+                reason=rec["reason"],
+                brief_text=brief_text,
+                fallback_cwd=fallback_cwd,
+            )
+            rec["handoff_session_id"] = handoff_sid
+            rec["handoff_model"] = handoff_model
+        except Exception as exc:
+            rec["handoff_error"] = str(exc)
+        records.append(rec)
+    return records
+
+
+def _rotate_den_lead_on_failover(*, cur_id, cur_platform, next_pack, reason, brief_text=""):
+    """Rotate a configured Den Lead bound to the exhausted pack onto the promoted one (wp-4y0.32).
+
+    Level 4 of the global failover: when the Den Lead runs on the exhausted
+    profile/platform and a next pack exists, a zero-token handoff brief is
+    drafted from the live Den Lead thread (when present), a takeover thread is
+    spawned on the next pack's Alpha model (``role="den_lead"``), and
+    ``den-lead.json`` is atomically re-bound to the new thread + model stack.
+    The old thread is marked ``rotated_to`` when it is a harness thread.
+    Returns a record dict, or ``None`` when there is nothing to rotate.
+    """
+    try:
+        dl = _projects.load_den_lead()
+    except Exception:
+        return None
+    if not isinstance(dl, dict):
+        return None
+    alpha_handle = str(dl.get("alpha_handle") or "").strip().lstrip("@")
+    old_thread = str(dl.get("thread_id") or "").strip()
+    cur_stack = str(dl.get("model_stack_id") or "").strip()
+    if not (alpha_handle or old_thread) or not cur_stack:
+        return None
+    next_id = str((next_pack or {}).get("id") or "").strip()
+    if not next_id or cur_stack == next_id:
+        return None
+    matched_ids = {
+        str(x).strip().lower() for x in (cur_id, cur_platform) if str(x or "").strip()
+    }
+    if cur_stack.strip().lower() not in matched_ids:
+        return None
+    next_model = str(((next_pack or {}).get("slots") or {}).get("alpha") or "").strip()
+    if not next_model:
+        return None
+
+    brief = str(brief_text or "").strip()
+    if old_thread:
+        try:
+            src, key = _decode_session_id(old_thread)
+            draft = _draft_handoff_brief(src, key) or {}
+            drafted = str(draft.get("draft_text") or "").strip()
+            if drafted:
+                brief = drafted
+        except Exception:
+            pass
+    prompt = (
+        "[WolfeDen Den Lead Failover Rotation]\n"
+        "Reason: %s\n"
+        "The Den Lead ran on model stack '%s', which failed over; you continue as Den Lead on pack '%s' (model %s).\n"
+        "Review the zero-token handoff context below and share your immediate continuation plan.\n\n%s"
+    ) % (reason, cur_stack, (next_pack or {}).get("name") or next_id, next_model, brief)
+    try:
+        den_run_id = _spawn_failover_takeover(
+            next_model,
+            _get_default_cwd(),
+            "Den Lead · Failover Rotation",
+            prompt,
+            role="den_lead",
+            alpha_handle=alpha_handle or None,
+        )
+    except Exception:
+        # The global failover must not die because the Den Lead seat could not
+        # spawn; the binding stays on the old stack and the record is skipped.
+        return None
+    new_thread = "harness:%s" % den_run_id
+    try:
+        _projects.update_den_lead({"model_stack_id": next_id, "thread_id": new_thread})
+    except Exception:
+        pass
+    if old_thread.startswith("harness:"):
+        old_run_id = old_thread.split(":", 1)[1].strip()
+        if old_run_id:
+            try:
+                old_meta_path = RUNS_DIR / ("%s.meta.json" % old_run_id)
+                if old_meta_path.is_file():
+                    rot_now = _iso(_utcnow())
+                    _update_harness_meta_atomic(old_meta_path, {
+                        "rotated_to": new_thread,
+                        "rotated_at": rot_now,
+                        "rotation_reason": "den_lead_failover",
+                        "rotation_reason_text": "Den Lead rotated to pack %s on failover: %s" % (next_id, reason),
+                        "updated_at": rot_now,
+                    }, run_id=old_run_id)
+            except Exception:
+                pass
+    return {
+        "from_model_stack_id": cur_stack,
+        "to_model_stack_id": next_id,
+        "target_model": next_model,
+        "handoff_session_id": new_thread,
+        "old_thread_id": old_thread or None,
+        "alpha_handle": alpha_handle or None,
+        "reason": reason,
+    }
 
 
 def _trigger_pack_failover(reason="Quota threshold reached", source_session_id=None, manual=False):
@@ -15202,6 +15547,20 @@ def _trigger_pack_failover(reason="Quota threshold reached", source_session_id=N
             if pol.get("active_failover") and not manual:
                 return {"ok": True, "already_active": True, **profiles_state}
 
+            # wp-4y0.32: quota context for the project sweep and Den Lead
+            # rotation. Built defensively -- a failed context build must never
+            # break the global failover itself.
+            pack_quotas, sg, profiles_by_id = {}, {}, {}
+            try:
+                pack_quotas, sg, profiles_by_id = _build_pack_quota_context()
+            except Exception:
+                pass
+            cur_platform = ""
+            for _ent in ((sg or {}).get("priority_chain") or []):
+                if isinstance(_ent, dict) and str(_ent.get("pack_id") or "") == str(cur_id or ""):
+                    cur_platform = str(_ent.get("platform") or "")
+                    break
+
             src, key, src_meta = _find_best_source_session(source_session_id)
             brief_text = ""
             cwd = _get_default_cwd()
@@ -15209,7 +15568,10 @@ def _trigger_pack_failover(reason="Quota threshold reached", source_session_id=N
             if src and key:
                 try:
                     draft = _draft_handoff_brief(src, key)
-                    brief_text = str(draft.get("brief") or "").strip()
+                    # wp-4y0.32: `_draft_handoff_brief` returns its draft under
+                    # `draft_text` (the old `brief` key silently dropped the
+                    # drafted context on every global failover).
+                    brief_text = str(draft.get("draft_text") or "").strip()
                     if draft.get("cwd") and pathlib.Path(draft["cwd"]).is_dir():
                         cwd = draft["cwd"]
                     src_canonical = (src_meta or {}).get("id") or ("%s:%s" % (src, key))
@@ -15226,6 +15588,26 @@ def _trigger_pack_failover(reason="Quota threshold reached", source_session_id=N
                 _LAST_HANDOFF_PATH.write_text(brief_text + "\n", encoding="utf-8", newline="\n")
             except OSError:
                 pass
+
+            # wp-4y0.32: a global pack failover usually coincides with
+            # per-project quota exhaustion. Rotate every eligible project's
+            # primary pack (the human_only delegation guard is honoured inside
+            # the engine) and spawn a zero-token handoff thread for each
+            # affected Project Lead Alpha. Isolated per-project: one project's
+            # failure must never break the global failover. The results ride on
+            # every fo_record below as `project_failovers`.
+            project_failovers = []
+            try:
+                project_failovers = _sweep_project_failovers(
+                    reason=reason,
+                    brief_text=brief_text,
+                    fallback_cwd=cwd,
+                    pack_quotas=pack_quotas,
+                    spend_guard=sg,
+                    profiles_by_id=profiles_by_id,
+                )
+            except Exception:
+                project_failovers = []
 
             next_pack = _providers.next_failover_pack(cur_id, profiles_state)
             now = _iso(_utcnow())
@@ -15245,6 +15627,17 @@ def _trigger_pack_failover(reason="Quota threshold reached", source_session_id=N
                 ) % (reason, persona_line, next_pack["name"], brief_text)
                 run_id = _spawn_failover_takeover(target_model, cwd, takeover_label, takeover_prompt)
                 handoff_sid = "harness:%s" % run_id
+                # wp-4y0.32: Level 4 -- rotate a Den Lead bound to the
+                # exhausted profile/platform onto the promoted pack's Alpha
+                # seat. No-op when no Den Lead is configured, or when it runs
+                # on a different stack than the one that just failed over.
+                den_lead_rec = _rotate_den_lead_on_failover(
+                    cur_id=cur_id,
+                    cur_platform=cur_platform,
+                    next_pack=next_pack,
+                    reason=reason,
+                    brief_text=brief_text,
+                )
                 _providers.set_active_profile(profile_id=next_pack["id"])
                 fo_record = {
                     "from_profile_id": cur_id,
@@ -15260,14 +15653,25 @@ def _trigger_pack_failover(reason="Quota threshold reached", source_session_id=N
                     "reason": reason,
                     "exhausted": False,
                     "action": "next_pack",
+                    "project_failovers": project_failovers,
                 }
+                if den_lead_rec:
+                    fo_record["den_lead_failover"] = den_lead_rec
                 new_state = _providers.update_failover_policy({"active_failover": fo_record})
                 _clear_spend_guard_cache()
                 return {"ok": True, "handoff_session_id": handoff_sid, **new_state}
 
             action = pol.get("exhaustion_action") or "handoff_and_stop"
             if action == "continue_api":
-                fb_model = pol.get("api_fallback_model") or "antigravity-pro"
+                # wp-4y0.32: never loop back onto an exhausted platform. When
+                # the configured api_fallback_model resolves to a platform at
+                # or below the active profile, resolve_safe_api_fallback_model
+                # picks the first healthy cloud-fallback entry instead (e.g.
+                # qwen4); "antigravity-pro" was the old unsafe default.
+                fb_model = _providers.resolve_safe_api_fallback_model(
+                    pol,
+                    exhausted_platforms=_failover_exhausted_platforms(cur_id, profiles_state),
+                ) or "qwen4"
                 takeover_prompt = (
                     "[WolfeDen API Fallback Continuation]\n"
                     "Reason: %s (all priority packs reached limit; continuing on Cloud API model %s per user policy).\n"
@@ -15289,6 +15693,7 @@ def _trigger_pack_failover(reason="Quota threshold reached", source_session_id=N
                     "reason": reason,
                     "exhausted": True,
                     "action": "continue_api",
+                    "project_failovers": project_failovers,
                 }
                 new_state = _providers.update_failover_policy({"active_failover": fo_record})
                 _clear_spend_guard_cache()
@@ -15308,6 +15713,7 @@ def _trigger_pack_failover(reason="Quota threshold reached", source_session_id=N
                 "reason": reason,
                 "exhausted": True,
                 "action": "handoff_and_stop",
+                "project_failovers": project_failovers,
             }
             new_state = _providers.update_failover_policy({"active_failover": fo_record})
             _clear_spend_guard_cache()
@@ -15335,7 +15741,7 @@ def _return_from_failover(handoff_back=False):
                 prompt = (
                     "[WolfeDen Return Handoff]\n"
                     "Quota has reset. Resuming primary pack '%s' with context from failover session:\n\n%s"
-                ) % (top_pack["name"], draft.get("brief") or "")
+                ) % (top_pack["name"], draft.get("draft_text") or draft.get("brief") or "")
                 run_id = _spawn_failover_takeover(target_model, cwd, "%s · Quota Reset Return" % top_pack["name"], prompt)
                 handoff_sid = "harness:%s" % run_id
             except Exception:
@@ -19375,6 +19781,16 @@ def _spawn_codex_run_thread(
         base_env = _providers.scrub_pup_env(
             base_env, sandbox_home=pup_sandbox_home, allow_openai_key=allow_oai_key
         )
+        # wp-4y0.32: the sandbox home carries no ChatGPT Plus OAuth state, so a
+        # codex Pup would fail to authenticate against the Codex CLI. Point
+        # CODEX_HOME at the real host ~/.codex (only when unset and the host dir
+        # exists); a non-codex Pup never inherits a CODEX_HOME at all.
+        if allow_oai_key:
+            host_codex_home = pathlib.Path.home() / ".codex"
+            if not str(base_env.get("CODEX_HOME") or "").strip() and host_codex_home.is_dir():
+                base_env["CODEX_HOME"] = str(host_codex_home)
+        else:
+            base_env.pop("CODEX_HOME", None)
 
     ev_payload = {
         "type": "harness_user",
@@ -19392,16 +19808,31 @@ def _spawn_codex_run_thread(
         handle.write(json.dumps(ev_payload, ensure_ascii=False) + "\n")
 
     def _build_args(thread_arg):
+        # codex-cli 0.179.0 (wp-4y0.32): `--full-auto` was REMOVED. Approval is
+        # `-s read-only` for plan mode and `--approve-for-me` for the interactive
+        # tiers; manual/default get neither. On a resume these exec-level flags
+        # must come BEFORE `resume` (`codex exec resume` rejects
+        # --approve-for-me/-s), while --skip-git-repo-check/--json follow the
+        # thread id there but lead a fresh run.
+        if permission_mode == "plan":
+            approval_args = ["-s", "read-only"]
+        elif permission_mode in ("manual", "default"):
+            approval_args = []
+        else:
+            approval_args = ["--approve-for-me"]
+        model_args = []
+        if codex_model:
+            model_args += ["-m", codex_model]
+        if codex_effort:
+            model_args += ["-c", "model_reasoning_effort=%s" % codex_effort]
         c = [codex_bin, "exec"]
         if _providers.is_valid_uuid(thread_arg):
-            c += ["resume", str(thread_arg).strip()]
-        c.append("--json")
-        if codex_model:
-            c += ["-m", codex_model]
-        if codex_effort:
-            c += ["-c", "model_reasoning_effort=%s" % codex_effort]
-        if permission_mode not in ("plan", "manual", "default"):
-            c.append("--full-auto")
+            c += approval_args
+            c += ["resume", str(thread_arg).strip(), "--skip-git-repo-check", "--json"]
+        else:
+            c += ["--skip-git-repo-check", "--json"]
+            c += approval_args
+        c += model_args
         c.append("-")
         return c
 

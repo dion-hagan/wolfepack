@@ -343,7 +343,7 @@ DEFAULT_PROFILES = [
             "alpha": "codex-gpt",
             "beta": "codex-mini",
             "pup": "codex-mini",
-            "reviewer": "codex-gpt",
+            "reviewer": "local-basalt",
             "scout": "local-vllm",
         },
         "failover": "swap_neon",
@@ -1824,6 +1824,31 @@ def get_cloud_fallback_chain(failover_policy=None):
             cleaned.append(mid)
             seen.add(mid)
     return cleaned or list(DEFAULT_CLOUD_FALLBACK_CHAIN)
+
+
+def resolve_safe_api_fallback_model(failover_policy=None, *, exhausted_platforms=None):
+    """Return the API fallback model, never one whose platform just ran out (wp-4y0.32).
+
+    ``continue_api`` must not loop back onto an exhausted platform: when the
+    configured ``api_fallback_model`` resolves (via :func:`provider_for_model`)
+    to a platform in ``exhausted_platforms``, walk ``cloud_fallback_chain`` and
+    return the first model on a platform that is NOT exhausted. When every
+    entry is exhausted the configured model is returned unchanged (degenerate
+    case: the user's explicit pick beats silently spawning nothing).
+    """
+    pol = _normalize_failover_policy(failover_policy)
+    exhausted = {
+        str(x).strip().lower()
+        for x in (exhausted_platforms or ())
+        if str(x or "").strip()
+    }
+    candidate = str(pol.get("api_fallback_model") or "").strip() or "qwen4"
+    if provider_for_model(candidate) not in exhausted:
+        return candidate
+    for model_id in get_cloud_fallback_chain(pol):
+        if provider_for_model(model_id) not in exhausted:
+            return model_id
+    return candidate
 
 
 def provider_for_model(model, resolved_model=None):
@@ -3722,19 +3747,36 @@ def run_provider_prompt(
             resume_thread = None if new_session else (
                 str(session_id).strip() if is_valid_uuid(session_id) else None
             )
-            codex_args = (
-                ["exec", "resume", resume_thread, "--json"] if resume_thread
-                else ["exec", "--json"]
-            )
+            # codex-cli 0.179.0 (wp-4y0.32): `--full-auto` was REMOVED. Approval
+            # is `-s read-only` for plan mode and `--approve-for-me` for the
+            # interactive tiers; manual/default get neither. A resume must carry
+            # those exec-level flags BEFORE `resume` (`codex exec resume` does
+            # not accept --approve-for-me/-s), while --skip-git-repo-check and
+            # --json follow the thread id there but lead a fresh run.
+            if mode == "plan":
+                codex_approval = ["-s", "read-only"]
+            elif mode in ("manual", "default"):
+                codex_approval = []
+            else:
+                codex_approval = ["--approve-for-me"]
             codex_model = resolve_codex_model(model)
-            if codex_model:
-                codex_args.extend(["-m", codex_model])
             codex_effort = resolve_codex_effort(effort)
+            codex_model_args = []
+            if codex_model:
+                codex_model_args.extend(["-m", codex_model])
             if codex_effort:
-                codex_args.extend(["-c", f"model_reasoning_effort={codex_effort}"])
-            if mode not in ("plan", "manual", "default"):
-                codex_args.append("--full-auto")
-            codex_args.append("-")
+                codex_model_args.extend(["-c", f"model_reasoning_effort={codex_effort}"])
+            if resume_thread:
+                codex_args = (
+                    ["exec"] + codex_approval
+                    + ["resume", resume_thread, "--skip-git-repo-check", "--json"]
+                    + codex_model_args + ["-"]
+                )
+            else:
+                codex_args = (
+                    ["exec", "--skip-git-repo-check", "--json"] + codex_approval
+                    + codex_model_args + ["-"]
+                )
             cmd = _wrap_cli_cmd(codex_bin, codex_args)
             ok, text, err, sid = _run_claude_like(cmd, prompt)
             return _result(ok, text=text, transport="cli", error=err, sid=sid)
@@ -3878,6 +3920,7 @@ __all__ = [
     "resolve_codex_model",
     "resolve_execution_route",
     "resolve_failover_model",
+    "resolve_safe_api_fallback_model",
     "run_provider_prompt",
     "sanitize_routing_policy",
     "save_profile",
