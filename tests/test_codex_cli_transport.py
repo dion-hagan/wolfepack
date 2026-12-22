@@ -560,9 +560,12 @@ class TestProvidersCodexDispatch(unittest.TestCase):
                 "codex-gpt", "big prompt body", self.cwd, effort="medium",
                 on_event=lambda ev: None,
             )
+        # codex-cli 0.179.0 (wp-4y0.32): `--full-auto` was removed; a fresh
+        # thread leads with `--skip-git-repo-check --json` and the approval
+        # flag is `--approve-for-me`.
         self.assertEqual(captured["argv"], [
-            "codex", "exec", "--json", "-m", "gpt-6.2-sol",
-            "-c", "model_reasoning_effort=medium", "--full-auto", "-",
+            "codex", "exec", "--skip-git-repo-check", "--json", "--approve-for-me",
+            "-m", "gpt-6.2-sol", "-c", "model_reasoning_effort=medium", "-",
         ])
         self.assertEqual(captured["input_text"], "big prompt body")
         self.assertTrue(res["ok"])
@@ -586,7 +589,13 @@ class TestProvidersCodexDispatch(unittest.TestCase):
                 session_id=CODEX_THREAD, on_event=lambda ev: None,
             )
         argv = captured["argv"]
-        self.assertEqual(argv[:5], ["codex", "exec", "resume", CODEX_THREAD, "--json"])
+        # wp-4y0.32: approval flags precede `resume` (clap: `codex exec` takes
+        # `[OPTIONS] <COMMAND> [ARGS]`), `--skip-git-repo-check --json` follow
+        # the thread id.
+        self.assertEqual(argv[:7], [
+            "codex", "exec", "--approve-for-me", "resume", CODEX_THREAD,
+            "--skip-git-repo-check", "--json",
+        ])
         self.assertIn("model_reasoning_effort=high", argv)
         self.assertEqual(argv[argv.index("-m") + 1], "gpt-6-luna")
         self.assertEqual(argv[-1], "-")
@@ -625,7 +634,7 @@ class TestProvidersCodexDispatch(unittest.TestCase):
             )
         self.assertNotIn("resume", captured["argv"])
 
-    def test_plan_mode_omits_full_auto(self):
+    def test_plan_mode_uses_read_only_sandbox(self):
         captured = {}
 
         def fake_stream(argv, cwd, env, timeout, input_text=None, on_event=None, stop_event=None):
@@ -638,7 +647,13 @@ class TestProvidersCodexDispatch(unittest.TestCase):
                 "codex-mini", "go", self.cwd, permission_mode="plan",
                 on_event=lambda ev: None,
             )
-        self.assertNotIn("--full-auto", captured["argv"])
+        # wp-4y0.32: plan mode maps to codex-cli 0.179.0 `-s read-only` (the
+        # removed `--full-auto` is gone); the approval flag is never combined.
+        argv = captured["argv"]
+        self.assertIn("-s", argv)
+        self.assertEqual(argv[argv.index("-s") + 1], "read-only")
+        self.assertNotIn("--approve-for-me", argv)
+        self.assertNotIn("--full-auto", argv)
 
     def test_non_streaming_codex_turn_parses_jsonl_and_captures_thread(self):
         stdout = "\n".join([
@@ -688,8 +703,8 @@ class TestProvidersCodexDispatch(unittest.TestCase):
         self.assertEqual(res["session_id"], CODEX_THREAD)
         argv = list(m_popen.call_args.args[0])
         self.assertEqual(argv, [
-            "codex", "exec", "--json", "-m", "gpt-6-luna",
-            "-c", "model_reasoning_effort=low", "--full-auto", "-",
+            "codex", "exec", "--skip-git-repo-check", "--json", "--approve-for-me",
+            "-m", "gpt-6-luna", "-c", "model_reasoning_effort=low", "-",
         ])
         kinds = [ev.get("kind") for ev in events]
         self.assertIn("thinking", kinds)
@@ -810,8 +825,8 @@ class TestSpawnCodexRunThread(_CodexTransportTestBase):
 
         argv = list(m_popen.call_args.args[0])
         self.assertEqual(argv, [
-            "codex", "exec", "--json", "-m", "gpt-6-luna",
-            "-c", "model_reasoning_effort=medium", "--full-auto", "-",
+            "codex", "exec", "--skip-git-repo-check", "--json", "--approve-for-me",
+            "-m", "gpt-6-luna", "-c", "model_reasoning_effort=medium", "-",
         ])
         self.assertTrue(_wait_for(lambda: proc.stdin.getvalue() == "Research the fix"),
                         "prompt was never written to codex stdin")
@@ -901,8 +916,8 @@ class TestSpawnCodexRunThread(_CodexTransportTestBase):
         second_argv = list(m_popen.call_args_list[1].args[0])
         self.assertNotIn("resume", second_argv)
         self.assertEqual(second_argv, [
-            "codex", "exec", "--json", "-m", "gpt-6.2-sol",
-            "-c", "model_reasoning_effort=high", "--full-auto", "-",
+            "codex", "exec", "--skip-git-repo-check", "--json", "--approve-for-me",
+            "-m", "gpt-6.2-sol", "-c", "model_reasoning_effort=high", "-",
         ])
         self.assertTrue(_wait_for(lambda: proc2.stdin.getvalue() == "Fresh context please"),
                         "retry never received the fallback prompt on stdin")
@@ -1475,6 +1490,73 @@ class TestPupOpenaiKeyGating(_CodexTransportTestBase):
         env = self._spawn_pup_and_capture_env("pup-env-deepseek", "deepseek")
         for key in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "GEMINI_API_KEY"):
             self.assertNotIn(key, env)
+
+
+class TestPupCodexHomePreservation(_CodexTransportTestBase):
+    """wp-4y0.32: the credential-less Pup sandbox must not break codex-cli auth.
+
+    ``_spawn_codex_run_thread`` points ``CODEX_HOME`` at the real host
+    ``~/.codex`` for a codex-provider Pup (codex-cli reads the ChatGPT Plus
+    OAuth ``auth.json`` from there, which the sandbox home lacks) -- only when
+    it is not already set and the host directory exists. A non-codex Pup never
+    inherits a ``CODEX_HOME`` at all.
+    """
+
+    def _spawn_pup_and_capture_env(self, run_id, model, *, host_has_codex_dir=True,
+                                   env_codex_home=""):
+        self._harness_meta(run_id, role="pup", label="Pup: CODEX_HOME probe",
+                           status="running", model=model)
+        host_home = self.root / "host-home"
+        host_home.mkdir(parents=True, exist_ok=True)
+        if host_has_codex_dir:
+            (host_home / ".codex").mkdir(parents=True, exist_ok=True)
+        proc = _FakeProc(
+            stdout_lines=[_thread_started(NEW_THREAD), _agent_message("ok"), _turn_completed()],
+            rc=0, pid=55556, feed_stdin=True,
+        )
+        with mock.patch.dict(os.environ, {
+                "OPENAI_API_KEY": "sk-test-openai-key",
+                "ANTHROPIC_API_KEY": "sk-ant-test-key",
+                "OPENROUTER_API_KEY": "sk-or-test-key",
+                "GEMINI_API_KEY": "test-gemini-key",
+                # Deterministic regardless of the real host env: "" means unset.
+                "CODEX_HOME": env_codex_home,
+             }), \
+             mock.patch.object(pathlib.Path, "home", return_value=host_home), \
+             mock.patch.object(_providers, "_find_codex_bin", return_value="codex"), \
+             mock.patch.object(_server.subprocess, "Popen", return_value=proc) as m_popen:
+            _server._spawn_codex_run_thread(
+                run_id=run_id,
+                model=model,
+                cwd=str(self.repo_dir),
+                prompt_text="CODEX_HOME probe",
+            )
+            self.assertTrue(_wait_for(
+                lambda: "harness:%s" % run_id not in _server._ACTIVE_PROVIDER_RUNS),
+                "pup codex run never finished")
+            env = dict(m_popen.call_args.kwargs["env"])
+        return env, host_home
+
+    def test_codex_pup_gets_codex_home_pointing_at_the_real_host_dir(self):
+        env, host_home = self._spawn_pup_and_capture_env("pup-home-codex", "codex-mini")
+        self.assertEqual(env.get("CODEX_HOME"), str(host_home / ".codex"))
+
+    def test_codex_pup_without_a_host_codex_dir_leaves_codex_home_unset(self):
+        env, _host = self._spawn_pup_and_capture_env("pup-home-nodir", "codex-gpt",
+                                                     host_has_codex_dir=False)
+        self.assertFalse(str(env.get("CODEX_HOME") or "").strip())
+
+    def test_codex_pup_preserves_a_preexisting_codex_home(self):
+        custom = str(self.root / "custom-codex-home")
+        env, _host = self._spawn_pup_and_capture_env("pup-home-pre", "codex-mini",
+                                                     env_codex_home=custom)
+        self.assertEqual(env.get("CODEX_HOME"), custom)
+
+    def test_non_codex_pup_never_inherits_a_codex_home(self):
+        stale = str(self.root / "stale-codex-home")
+        env, _host = self._spawn_pup_and_capture_env("pup-home-deepseek", "deepseek",
+                                                     env_codex_home=stale)
+        self.assertNotIn("CODEX_HOME", env)
 
 
 if __name__ == "__main__":

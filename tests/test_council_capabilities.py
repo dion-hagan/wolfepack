@@ -269,7 +269,9 @@ class ProviderTimeoutAndStreamingTests(unittest.TestCase):
         self.assertTrue(res["ok"])
         self.assertEqual(res["text"], "codex-answer")
         cmd, inp, timeout_val = captured[0]
-        self.assertIn("--full-auto", cmd)
+        self.assertIn("--approve-for-me", cmd)
+        self.assertIn("--skip-git-repo-check", cmd)
+        self.assertNotIn("--full-auto", cmd)
         self.assertEqual(cmd[-1], "-")
         self.assertEqual(inp, "big prompt body")
         self.assertIsNone(timeout_val)
