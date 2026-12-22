@@ -53,6 +53,9 @@ DEFAULT_ALPHAS = [
 
 _BUILTIN_HANDLES = frozenset(item["handle"] for item in DEFAULT_ALPHAS)
 _HANDLE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,23}$")
+#: wp-4y0.36: rename targets must start with a letter and stay 2-32 chars so a
+#: handle can never collide with a name-derived slug or a mention token boundary.
+_RENAME_HANDLE_RE = re.compile(r"^[a-z][a-z0-9_-]{1,31}$")
 _MENTION_RE = re.compile(r"(?:^|(?<=\s))@([A-Za-z0-9_-]+)")
 
 _ALPHAS_LOCK = threading.RLock()
@@ -365,6 +368,162 @@ def delete_alpha(handle, path=None) -> dict:
         removed = alphas.pop(idx)
         _atomic_write_json(target, alphas)
         return copy.deepcopy(removed)
+
+
+def _clean_alias_list(raw, *, exclude=()) -> list[str]:
+    """Sanitize an aliases list: lowercase strings, deduped, minus the excluded handles."""
+    skip = {str(item).strip().lower().lstrip("@") for item in exclude}
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, (list, tuple)):
+        raw = []
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, str):
+            continue
+        slug = item.strip().lower().lstrip("@")
+        if not slug or slug in skip or slug in seen:
+            continue
+        seen.add(slug)
+        out.append(slug)
+    return out
+
+
+def resolve_alpha_display(handle, *, alphas=None, path=None) -> dict:
+    """wp-4y0.36: resolve a handle or preserved alias to the Alpha's current display identity.
+
+    Matches by canonical ``handle`` OR any entry in ``aliases[]``, so a retired
+    handle (e.g. ``torin``) cleanly resolves to the Alpha's new name (``Rook``).
+    Unknown handles return an empty record instead of raising.
+    """
+    needle = handle.strip().lower().lstrip("@") if isinstance(handle, str) else ""
+    roster = alphas if alphas is not None else list_alphas(path=path)
+    for alpha in roster:
+        if not isinstance(alpha, dict):
+            continue
+        canonical = str(alpha.get("handle") or "").strip().lower()
+        aliases = _clean_alias_list(alpha.get("aliases"))
+        if needle and (canonical == needle or needle in aliases):
+            name = str(alpha.get("name") or "").strip()
+            emoji = str(alpha.get("emoji") or "").strip()
+            display_name = " ".join(part for part in (emoji, name) if part) or canonical
+            return {
+                "handle": canonical,
+                "name": name,
+                "display_name": display_name,
+                "emoji": emoji,
+                "aliases": aliases,
+            }
+    return {"handle": needle, "name": "", "display_name": "", "emoji": "", "aliases": []}
+
+
+def _normalize_rename_target(raw, field: str) -> str:
+    """Normalize a rename target handle: strip, drop a leading @, lowercase, validate."""
+    if not isinstance(raw, str):
+        raise ValueError("%s must be a string" % field)
+    slug = raw.strip().lower()
+    if slug.startswith("@"):
+        slug = slug[1:]
+    if not _RENAME_HANDLE_RE.match(slug):
+        raise ValueError(
+            "%s must start with a lowercase letter, use only [a-z0-9_-], and be 2-32 characters" % field
+        )
+    return slug
+
+
+def rename_alpha(old_handle, *, new_handle=None, new_name=None, new_emoji=None, path=None) -> dict:
+    """wp-4y0.36: Human-only roster rename with alias preservation and peer-mention fixes.
+
+    Changes the Alpha's ``handle`` (validated against :data:`_RENAME_HANDLE_RE`,
+    refusing collisions with another Alpha's handle OR aliases), preserves the old
+    handle in ``aliases[]`` so historical references still resolve, optionally
+    updates ``name``/``emoji``, and rewrites whole-word ``@old_handle`` mentions in
+    every OTHER Alpha's ``persona_prompt`` to ``@new_handle``. Refuses built-in
+    Alphas (the roster seeder would resurrect the old built-in). Raises
+    :class:`AlphaHandleExistsError` on collision and ``LookupError`` when the
+    source handle does not exist.
+    """
+    slug = normalize_handle(old_handle)
+    if slug in _BUILTIN_HANDLES:
+        raise ValueError("Cannot rename built-in alpha: %s" % slug)
+
+    target_new = (
+        _normalize_rename_target(new_handle, "New Alpha handle")
+        if new_handle is not None and str(new_handle).strip()
+        else ""
+    )
+    name = str(new_name or "").strip()
+    emoji = str(new_emoji or "").strip()
+    if not target_new and not name and not emoji:
+        raise ValueError("Provide new_handle, new_name, or emoji to rename")
+    if emoji and len(emoji) > 16:
+        raise ValueError("Alpha emoji cannot exceed 16 characters")
+
+    target = _resolve_path(path, ALPHAS_PATH)
+    now = _now_iso()
+    with _ALPHAS_LOCK:
+        alphas = _load_or_seed_alphas(target)
+        idx = next(
+            (i for i, item in enumerate(alphas) if str(item.get("handle") or "").lower() == slug),
+            None,
+        )
+        if idx is None:
+            raise LookupError("Alpha not found: %s" % slug)
+        if alphas[idx].get("builtin"):
+            raise ValueError("Cannot rename built-in alpha: %s" % slug)
+
+        record = alphas[idx]
+        aliases = _clean_alias_list(record.get("aliases"), exclude={slug, target_new})
+        handle_changed = bool(target_new and target_new != slug)
+
+        if handle_changed:
+            for other in alphas:
+                if other is record:
+                    continue
+                other_handle = str(other.get("handle") or "").strip().lower()
+                other_aliases = {
+                    str(a).strip().lower() for a in (other.get("aliases") or []) if isinstance(a, str)
+                }
+                if other_handle == target_new or target_new in other_aliases:
+                    raise AlphaHandleExistsError("Alpha handle already exists: %s" % target_new)
+            aliases.append(slug)
+
+        if name:
+            record["name"] = name
+        if emoji:
+            record["emoji"] = emoji
+        record["aliases"] = aliases
+        record["updated_at"] = now
+
+        updated_peer_prompts: list[str] = []
+        if handle_changed:
+            mention_pat = re.compile(
+                r"(?<![A-Za-z0-9_-])@" + re.escape(slug) + r"(?![A-Za-z0-9_-])",
+                re.IGNORECASE,
+            )
+            for other in alphas:
+                if other is record:
+                    continue
+                prompt = other.get("persona_prompt")
+                if not isinstance(prompt, str) or not prompt:
+                    continue
+                replaced = mention_pat.sub("@" + target_new, prompt)
+                if replaced != prompt:
+                    other["persona_prompt"] = replaced
+                    other["updated_at"] = now
+                    other_handle = str(other.get("handle") or "").strip().lower()
+                    if other_handle and other_handle not in updated_peer_prompts:
+                        updated_peer_prompts.append(other_handle)
+            record["handle"] = target_new
+
+        _atomic_write_json(target, alphas)
+        return {
+            "alpha": copy.deepcopy(record),
+            "old_handle": slug,
+            "new_handle": target_new or slug,
+            "updated_peer_prompts": updated_peer_prompts,
+        }
 
 
 def extract_alpha_mentions(text, alphas=None, path=None) -> list[str]:

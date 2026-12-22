@@ -26,6 +26,7 @@ import threading
 import time
 import uuid
 
+import council as _council
 import projects as _projects
 
 BRIDGE_LOG_PATH = pathlib.Path.home() / ".wolfepack" / "bridge-log.jsonl"
@@ -207,6 +208,38 @@ def reset_cooldown_cache() -> None:
     """Drop the in-memory dispatch cooldown map (tests and restart simulation)."""
     with _BRIDGE_LOCK:
         _LAST_DISPATCH_TS.clear()
+
+
+# ---------------------------------------------------------------------------
+# Display-name enrichment (wp-4y0.36)
+# ---------------------------------------------------------------------------
+
+
+def enrich_bridge_record_display(rec, alphas=None, *, path=None) -> dict:
+    """Stamp live display names onto one bridge record (deep copy; input untouched).
+
+    Resolves ``from_alpha_handle`` / ``to_alpha_handle`` through the Alpha roster —
+    canonical handle OR a preserved rename alias — and adds ``from_alpha_name`` /
+    ``to_alpha_name`` so historical memos render the Alpha's current name (e.g.
+    ``Rook``) instead of a retired handle (``torin``). Falls back cleanly: an
+    unresolvable handle falls back to the raw handle string, and an absent handle
+    yields an empty name. ``alphas`` lets a caller pass a roster snapshot it
+    already loaded; ``None`` lazy-loads it via :mod:`council`.
+    """
+    if not isinstance(rec, dict):
+        return {}
+    out = copy.deepcopy(rec)
+    roster = alphas if alphas is not None else _council.list_alphas(path=path)
+    for side in ("from", "to"):
+        handle = str(out.get("%s_alpha_handle" % side) or "").strip()
+        if not handle:
+            out["%s_alpha_name" % side] = ""
+            continue
+        resolved = _council.resolve_alpha_display(handle, alphas=roster)
+        display = str(resolved.get("display_name") or "").strip()
+        name = str(resolved.get("name") or "").strip()
+        out["%s_alpha_name" % side] = display or name or handle
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -476,6 +509,7 @@ def create_bridge_message(
     projects_dir=None,
     log_path=None,
     now=None,
+    alphas=None,
 ) -> dict:
     """Record one inbox memo or dispatch, append the audit line, and return the record.
 
@@ -484,7 +518,9 @@ def create_bridge_message(
     ``policy_checked=True`` skips the inner policy check when the caller already
     validated policy and completed an irreversible seat boot carrying the envelope.
     ``to_pack_id`` / ``to_pack_slug`` stamp the addressed Pack (spec §4.2); when omitted
-    they fall back to the target project's resolved/primary Pack.
+    they fall back to the target project's resolved/primary Pack. ``alphas`` is an
+    optional roster snapshot used to stamp ``from_alpha_name`` / ``to_alpha_name``
+    (wp-4y0.36) onto the persisted record.
     """
     pinned_id = str(bridge_id or "").strip()
     if pinned_id and not pinned_id.startswith("brg_"):
@@ -538,6 +574,9 @@ def create_bridge_message(
             "created_at": _now_iso(),
             "resolved_at": None,
         }
+        # wp-4y0.36: stamp the sender/receiver display names at write time so the
+        # inbox record, the audit line and the returned record all carry them.
+        record = enrich_bridge_record_display(record, alphas=alphas)
 
         inbox = _read_inbox_unlocked(to_pid, projects_dir)
         messages = list(inbox["messages"])
@@ -586,8 +625,13 @@ def _limit_of(limit, default=100) -> int:
     return max(1, min(500, value))
 
 
-def list_inbox(project_id, *, status="unread", limit=100, pack_id=None, projects_dir=None) -> list:
-    """Return one project's inbox newest-first, optionally filtered by status or Pack."""
+def list_inbox(project_id, *, status="unread", limit=100, pack_id=None, projects_dir=None, alphas=None) -> list:
+    """Return one project's inbox newest-first, optionally filtered by status or Pack.
+
+    wp-4y0.36: every returned record carries live ``from_alpha_name`` /
+    ``to_alpha_name`` display names (resolved through the roster incl. rename
+    aliases), so historical memos never drift back to a retired handle.
+    """
     pid = str(project_id or "").strip()
     if not pid:
         raise ValueError("Invalid project id")
@@ -601,11 +645,12 @@ def list_inbox(project_id, *, status="unread", limit=100, pack_id=None, projects
     if pack_filter:
         messages = [m for m in messages if str(m.get("to_pack_id") or "").strip() == pack_filter]
     messages.reverse()
-    return copy.deepcopy(messages[:cap])
+    roster = alphas if alphas is not None else _council.list_alphas()
+    return [enrich_bridge_record_display(m, roster) for m in messages[:cap]]
 
 
-def get_bridge_message(project_id, bridge_id, *, projects_dir=None):
-    """Return one message by id, or ``None``."""
+def get_bridge_message(project_id, bridge_id, *, projects_dir=None, alphas=None):
+    """Return one message by id (display-name enriched), or ``None``."""
     pid = str(project_id or "").strip()
     bid = str(bridge_id or "").strip()
     if not pid or not bid:
@@ -613,7 +658,7 @@ def get_bridge_message(project_id, bridge_id, *, projects_dir=None):
     with _BRIDGE_LOCK:
         for message in _read_inbox_unlocked(pid, projects_dir)["messages"]:
             if str(message.get("id") or "") == bid:
-                return copy.deepcopy(message)
+                return enrich_bridge_record_display(message, alphas)
     return None
 
 
@@ -632,6 +677,7 @@ def reply_bridge_message(
     replied_by_thread_id="",
     projects_dir=None,
     log_path=None,
+    alphas=None,
 ) -> dict:
     """Mark one inbox message replied/acknowledged/dismissed and route the answer back."""
     pid = str(project_id or "").strip()
@@ -667,25 +713,28 @@ def reply_bridge_message(
             rec["reply"] = reply_text
         _atomic_write_inbox_unlocked(pid, messages, projects_dir)
         _append_log_unlocked(
-            {
-                "event": "reply",
-                "bridge_id": rec["id"],
-                "id": rec["id"],
-                "from_project_id": rec["from_project_id"],
-                "to_project_id": rec["to_project_id"],
-                "from_alpha_handle": rec["from_alpha_handle"],
-                "to_alpha_handle": rec["to_alpha_handle"],
-                "replied_by_handle": replied_by_handle,
-                "replied_by_thread_id": replied_by_thread_id,
-                "status": next_status,
-                "subject": rec["subject"],
-                "reply": rec["reply"],
-                "created_at": rec["resolved_at"],
-            },
+            enrich_bridge_record_display(
+                {
+                    "event": "reply",
+                    "bridge_id": rec["id"],
+                    "id": rec["id"],
+                    "from_project_id": rec["from_project_id"],
+                    "to_project_id": rec["to_project_id"],
+                    "from_alpha_handle": rec["from_alpha_handle"],
+                    "to_alpha_handle": rec["to_alpha_handle"],
+                    "replied_by_handle": replied_by_handle,
+                    "replied_by_thread_id": replied_by_thread_id,
+                    "status": next_status,
+                    "subject": rec["subject"],
+                    "reply": rec["reply"],
+                    "created_at": rec["resolved_at"],
+                },
+                alphas,
+            ),
             log_path=log_path,
             projects_dir=projects_dir,
         )
-        return copy.deepcopy(rec)
+        return enrich_bridge_record_display(rec, alphas)
 
 
 # ---------------------------------------------------------------------------
@@ -726,8 +775,12 @@ def record_den_direct_wake(
     return copy.deepcopy(entry)
 
 
-def list_bridge_log(*, limit=100, project_id=None, log_path=None, projects_dir=None) -> list:
-    """Return the global bridge audit feed newest-first, optionally scoped to one project."""
+def list_bridge_log(*, limit=100, project_id=None, log_path=None, projects_dir=None, alphas=None) -> list:
+    """Return the global bridge audit feed newest-first, optionally scoped to one project.
+
+    wp-4y0.36: entries are display-name enriched on read, so audit lines written
+    before an Alpha rename still show the Alpha's current name.
+    """
     cap = _limit_of(limit)
     target = _resolve_bridge_log_path(log_path, projects_dir)
     try:
@@ -750,7 +803,8 @@ def list_bridge_log(*, limit=100, project_id=None, log_path=None, projects_dir=N
             continue
         events.append(entry)
     events.reverse()
-    return copy.deepcopy(events[:cap])
+    roster = alphas if alphas is not None else _council.list_alphas()
+    return [enrich_bridge_record_display(e, roster) for e in events[:cap]]
 
 
 # ---------------------------------------------------------------------------
@@ -762,8 +816,12 @@ def format_dispatch_envelope(record, *, max_dispatch_hops=2) -> str:
     """Compact live-wake envelope for a dispatched bridge message."""
     refs = ", ".join(str(r) for r in (record.get("refs") or [])) or "-"
     handle = str(record.get("from_alpha_handle") or "").strip()
+    name = str(record.get("from_alpha_name") or "").strip()
     sender = str(record.get("from_project_name") or record.get("from_project_id") or "")
-    if handle:
+    if handle and name and name.lower() != handle.lower():
+        # wp-4y0.36: show the Alpha's live display name next to the historical handle.
+        sender = f"{sender} ({name} @{handle})"
+    elif handle:
         sender = f"{sender} (@{handle})"
     reply_endpoint = f"POST /api/projects/{record.get('to_project_id')}/bridge/{record.get('id')}/reply"
     pack_label = str(record.get("to_pack_slug") or record.get("to_pack_id") or "").strip()
@@ -789,8 +847,12 @@ def format_dispatch_envelope(record, *, max_dispatch_hops=2) -> str:
 def format_reply_note(record) -> str:
     """Compact note posted back into the sending Alpha's thread."""
     handle = str(record.get("to_alpha_handle") or "").strip()
+    name = str(record.get("to_alpha_name") or "").strip()
     receiver = str(record.get("to_project_name") or record.get("to_project_id") or "")
-    if handle:
+    if handle and name and name.lower() != handle.lower():
+        # wp-4y0.36: show the Alpha's live display name next to the historical handle.
+        receiver = f"{receiver} ({name} @{handle})"
+    elif handle:
         receiver = f"{receiver} (@{handle})"
     lines = [
         "[Cross-Project Bridge Reply | do not loop-dispatch]",
@@ -833,6 +895,7 @@ __all__ = [
     "build_den_virtual_project",
     "check_bridge_policy",
     "create_bridge_message",
+    "enrich_bridge_record_display",
     "format_dispatch_envelope",
     "format_reply_note",
     "format_unread_inbox_hint",

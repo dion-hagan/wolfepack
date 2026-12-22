@@ -2129,6 +2129,35 @@ def _persist_runtime_tokens_unlocked(target_path):
         raise
 
 
+def _cascade_runtime_tokens_alpha_handle(old_handle, new_handle):
+    """Rewrite matching ``alpha_handle`` entries in the runtime token store (wp-4y0.36 MF-1).
+
+    Prevents live Alpha and Den Lead bearer tokens from retaining a stale
+    pre-rename handle (which would otherwise fail-closed to ``pup`` when
+    authoritative tier re-resolution checks ``den-lead.json``).
+    """
+    old_norm = str(old_handle or "").strip().lstrip("@").lower()
+    new_norm = str(new_handle or "").strip().lstrip("@").lower()
+    if not old_norm or not new_norm or old_norm == new_norm:
+        return 0
+    updated = 0
+    now_iso = _iso(_utcnow())
+    with _THREAD_TOKENS_LOCK:
+        target_path = _runtime_tokens_path()
+        _load_runtime_tokens_unlocked(target_path)
+        for rec in _THREAD_TOKENS.values():
+            if not isinstance(rec, dict):
+                continue
+            cur = str(rec.get("alpha_handle") or "").strip().lstrip("@").lower()
+            if cur == old_norm:
+                rec["alpha_handle"] = new_norm
+                rec["updated_at"] = now_iso
+                updated += 1
+        if updated > 0:
+            _persist_runtime_tokens_unlocked(target_path)
+    return updated
+
+
 def _issue_thread_token(thread_id, *, project_id=None, tier=None, alpha_handle=None):
     """Issue (or reuse) the runtime bearer token for a thread id and persist it."""
     tid = _validate_thread_id(str(thread_id or ""))
@@ -6445,6 +6474,174 @@ def _resolve_caller_alpha_handle(caller):
     except Exception:
         pass
     return ""
+
+
+def _collect_alpha_owned_thread_ids(alpha_record):
+    """wp-4y0.36: snapshot the thread ids an Alpha owns BEFORE a rename rewrites bindings.
+
+    ``_resolve_thread_alpha_handle`` resolves ownership through den-lead and project
+    lead bindings plus roster title matches — all keyed off the OLD handle/name — so
+    the ids must be collected before ``rename_alpha`` and the project cascade move
+    those bindings. Returns canonical ids plus their alias ids. Best-effort: never
+    raises; an unreadable session list yields an empty snapshot.
+    """
+    if not isinstance(alpha_record, dict):
+        return []
+    old_handle = str(alpha_record.get("handle") or "").strip().lower()
+    old_name = str(alpha_record.get("name") or "").strip()
+    if not old_handle:
+        return []
+    dl_tid = ""
+    lead_thread_ids: set[str] = set()
+    try:
+        dl_tid = str((_projects.load_den_lead() or {}).get("thread_id") or "").strip()
+    except Exception:
+        pass
+    try:
+        for proj in (_projects.load_projects_state() or {}).get("projects") or []:
+            ltid = str((proj or {}).get("lead_thread_id") or "").strip()
+            if ltid:
+                lead_thread_ids.add(ltid)
+    except Exception:
+        pass
+    try:
+        sessions = _list_sessions()
+    except Exception:
+        return []
+    owned: list[str] = []
+    seen: set[str] = set()
+    for sess in sessions:
+        if not isinstance(sess, dict):
+            continue
+        sid = str(sess.get("id") or "").strip()
+        if not sid:
+            continue
+        cand_ids = {sid}
+        for aid in (sess.get("alias_ids") or ()):
+            astr = str(aid or "").strip()
+            if astr:
+                cand_ids.add(astr)
+        role = str(sess.get("role") or "").strip().lower()
+        direct_hit = str(sess.get("alpha_handle") or "").strip().lower() == old_handle
+        bound = bool(dl_tid and dl_tid in cand_ids) or bool(cand_ids & lead_thread_ids)
+        title_text = "%s %s" % (sess.get("display_title") or "", sess.get("label") or "")
+        text_hit = _match_alpha_token_in_text(title_text, old_handle, old_name)
+        if not (role in ("alpha", "den_lead") or direct_hit or bound or text_hit):
+            continue
+        try:
+            resolved = _resolve_thread_alpha_handle(sess)
+        except Exception:
+            resolved = ""
+        if resolved != old_handle and not direct_hit:
+            continue
+        for tid in [sid] + sorted(t for t in cand_ids if t != sid):
+            if tid not in seen:
+                seen.add(tid)
+                owned.append(tid)
+    return owned
+
+
+def _rewrite_alpha_tokens(text, old_handle, old_name, new_handle, new_name):
+    """Replace whole-word ``@old_handle``/``old_handle``/``old_name`` tokens in a title.
+
+    Returns ``(new_text, changed)``. Word boundaries keep project slugs and longer
+    handles ("torin-ops", "@torin2") untouched, and suffixes like "· Platform & Ops"
+    survive because only the matched token is replaced.
+    """
+    raw = str(text or "")
+    if not raw.strip():
+        return raw, False
+    out = raw
+    changed = False
+    old_name_s = str(old_name or "").strip()
+    new_name_s = str(new_name or "").strip()
+    old_h = str(old_handle or "").strip().lower().lstrip("@")
+    new_h = str(new_handle or "").strip().lower().lstrip("@")
+    if new_name_s and old_name_s and len(old_name_s) >= 2 and old_name_s != new_name_s:
+        pat = re.compile(
+            r"(?<![A-Za-z0-9_-])" + re.escape(old_name_s) + r"(?![A-Za-z0-9_-])", re.IGNORECASE
+        )
+        replaced = pat.sub(new_name_s, out)
+        if replaced != out:
+            out = replaced
+            changed = True
+    if new_h and old_h and old_h != new_h:
+        pat_at = re.compile(r"@" + re.escape(old_h) + r"(?![A-Za-z0-9_-])", re.IGNORECASE)
+        replaced = pat_at.sub("@" + new_h, out)
+        if replaced != out:
+            out = replaced
+            changed = True
+        pat_bare = re.compile(r"(?<![A-Za-z0-9_-])" + re.escape(old_h) + r"(?![A-Za-z0-9_-])")
+        replaced = pat_bare.sub(new_h, out)
+        if replaced != out:
+            out = replaced
+            changed = True
+    return out, changed
+
+
+def _rename_alpha_thread_metadata(thread_ids, old_handle, old_name, new_handle, new_name):
+    """wp-4y0.36: rewrite old Alpha name/handle tokens in live thread titles.
+
+    Updates harness run-meta ``label``/``display_title`` for the Alpha's owned
+    threads and the ``custom_titles`` overrides in wolfeden.json. Best-effort:
+    returns a summary dict and never raises — a title rewrite failure must not
+    fail the rename itself.
+    """
+    summary = {"run_meta": [], "custom_titles": []}
+    ids = [str(t).strip() for t in (thread_ids or ()) if str(t or "").strip()]
+    if not ids:
+        return summary
+    for tid in ids:
+        if not tid.startswith("harness:"):
+            continue
+        run_id = tid.split(":", 1)[1].strip()
+        if not run_id:
+            continue
+        try:
+            meta_path, _ = _find_harness_files(run_id)
+            if not meta_path.is_file():
+                continue
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            if not isinstance(meta, dict):
+                continue
+            touched = False
+            for field in ("label", "display_title"):
+                new_val, changed = _rewrite_alpha_tokens(
+                    meta.get(field), old_handle, old_name, new_handle, new_name
+                )
+                if changed:
+                    meta[field] = new_val
+                    touched = True
+            if touched:
+                meta_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+                summary["run_meta"].append(tid)
+        except (OSError, ValueError):
+            continue
+    try:
+        with _WOLFEDEN_CONFIG_LOCK:
+            titles = _read_wolfeden_config().get("custom_titles")
+            if isinstance(titles, dict) and titles:
+                updated = False
+                for tid in ids:
+                    cur = titles.get(tid)
+                    if not isinstance(cur, str) or not cur.strip():
+                        continue
+                    new_val, changed = _rewrite_alpha_tokens(
+                        cur, old_handle, old_name, new_handle, new_name
+                    )
+                    if changed:
+                        titles[tid] = new_val
+                        updated = True
+                        summary["custom_titles"].append(tid)
+                if updated:
+                    _write_wolfeden_config({"custom_titles": _clean_custom_titles(titles)})
+    except OSError:
+        pass
+    try:
+        _invalidate_sessions_cache(keep_stale=True)
+    except Exception:
+        pass
+    return summary
 
 
 def _is_live_replyable_alpha_session(sess, archived_ids, exclude_ids):
@@ -25638,6 +25835,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     status=status_f,
                     limit=limit_raw,
                     pack_id=proj.get("resolved_pack_id") if explicit_pack else None,
+                    alphas=_council.list_alphas(),
                 )
             except ValueError as exc:
                 self._json(400, {"error": str(exc)})
@@ -25662,13 +25860,13 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             limit_raw = query.get("limit", ["100"])[0]
             if caller["tier"] == "alpha":
                 caller_pid = str(caller.get("project_id") or "").strip()
-                entries = _bridge.list_bridge_log(limit=limit_raw, project_id=caller_pid) if caller_pid else []
+                entries = _bridge.list_bridge_log(limit=limit_raw, project_id=caller_pid, alphas=_council.list_alphas()) if caller_pid else []
             else:
                 filter_pid = str(query.get("project_id", [""])[0] or "").strip()
                 if filter_pid:
                     filter_proj = _bridge.resolve_project_target(filter_pid)
                     filter_pid = filter_proj["id"] if filter_proj else filter_pid
-                entries = _bridge.list_bridge_log(limit=limit_raw, project_id=filter_pid or None)
+                entries = _bridge.list_bridge_log(limit=limit_raw, project_id=filter_pid or None, alphas=_council.list_alphas())
             self._json(200, {"ok": True, "entries": entries, "count": len(entries)})
             return
         if len(parts) == 4 and parts[:2] == ["api", "projects"] and parts[3] == "permissions":
@@ -29124,6 +29322,98 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(404, {"error": "alpha not found"})
                 return
             self._json(200, {"ok": True, "deleted": removed, "alphas": _council.list_alphas()})
+            return
+        if len(parts) == 4 and parts[:2] == ["api", "alphas"] and parts[3] == "rename":
+            # wp-4y0.36: Human/CEO-only roster rename with a full handle cascade.
+            # The generic body read above already parsed the request into `payload`
+            # (and rejected a missing/malformed body with a 400), so reuse it: a
+            # second read or a drain here would block on the consumed socket.
+            caller = self._require_human_caller(
+                agent_code="human_approval_required",
+                agent_msg="Renaming Alphas in the roster is restricted to Human/CEO",
+            )
+            if caller is None:
+                return
+            old_handle_raw = urllib.parse.unquote(parts[2]).strip()
+            new_handle = payload.get("new_handle")
+            new_name = payload.get("new_name")
+            new_emoji = payload.get("emoji")
+            if not (
+                str(new_handle or "").strip()
+                or str(new_name or "").strip()
+                or str(new_emoji or "").strip()
+            ):
+                self._json(400, {"error": "Provide new_handle, new_name, or emoji to rename"})
+                return
+            # Project bindings store handles with a 24-char cap; refuse an oversized
+            # target BEFORE the roster write so the cascade can never half-apply.
+            handle_probe = str(new_handle or "").strip().lower().lstrip("@")
+            if handle_probe and len(handle_probe) > 24:
+                self._json(400, {"error": "New Alpha handle must be at most 24 characters"})
+                return
+            # Snapshot ownership BEFORE the rename: thread resolution keys off the
+            # old handle/name and the den-lead/project bindings the cascade rewrites.
+            try:
+                before = _council.find_alpha(old_handle_raw)
+            except Exception:
+                before = None
+            owned_thread_ids = _collect_alpha_owned_thread_ids(before) if before else []
+            try:
+                result = _council.rename_alpha(
+                    old_handle_raw,
+                    new_handle=str(new_handle).strip() if str(new_handle or "").strip() else None,
+                    new_name=str(new_name).strip() if str(new_name or "").strip() else None,
+                    new_emoji=str(new_emoji).strip() if str(new_emoji or "").strip() else None,
+                )
+            except _council.AlphaHandleExistsError as exc:
+                self._json(409, {"error": str(exc), "code": "handle_already_exists"})
+                return
+            except LookupError:
+                self._json(404, {"error": "alpha not found"})
+                return
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            cascade = {
+                "updated_projects": [],
+                "updated_packs": [],
+                "updated_den_lead": False,
+                "updated_tokens": 0,
+            }
+            if result["old_handle"] != result["new_handle"]:
+                try:
+                    cascade = _projects.cascade_alpha_handle_rename(result["old_handle"], result["new_handle"])
+                except Exception as exc:
+                    # The roster write already landed; report the partial state honestly.
+                    self._json(500, {
+                        "error": "Alpha renamed but the handle cascade failed: %s" % exc,
+                        "renamed": True,
+                        "alpha": result["alpha"],
+                    })
+                    return
+                try:
+                    cascade["updated_tokens"] = _cascade_runtime_tokens_alpha_handle(
+                        result["old_handle"], result["new_handle"]
+                    )
+                except OSError:
+                    cascade["updated_tokens"] = 0
+            threads = _rename_alpha_thread_metadata(
+                owned_thread_ids,
+                result["old_handle"],
+                str((before or {}).get("name") or ""),
+                result["new_handle"],
+                str(result["alpha"].get("name") or ""),
+            )
+            self._json(200, {
+                "ok": True,
+                "alpha": result["alpha"],
+                "alphas": _council.list_alphas(),
+                "old_handle": result["old_handle"],
+                "new_handle": result["new_handle"],
+                "updated_peer_prompts": result["updated_peer_prompts"],
+                "cascade": cascade,
+                "threads_updated": threads,
+            })
             return
         if path == "/api/councils/context/draft":
             if DEMO_MODE:
@@ -34483,6 +34773,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 to_thread_id=str(target_proj.get("lead_thread_id") or ""),
                 to_pack_id=target_proj.get("resolved_pack_id"),
                 to_pack_slug=target_proj.get("resolved_pack_slug"),
+                alphas=_council.list_alphas(),
             )
         except _bridge.BridgeError as exc:
             self._json(exc.status_code, {"error": str(exc), "code": exc.code, **exc.extra})
@@ -34576,7 +34867,10 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 "to_pack_slug": target_proj.get("resolved_pack_slug"),
                 **clean,
             }
-            envelope = _bridge.format_dispatch_envelope(preview_rec, max_dispatch_hops=max_hops)
+            envelope = _bridge.format_dispatch_envelope(
+                _bridge.enrich_bridge_record_display(preview_rec, _council.list_alphas()),
+                max_dispatch_hops=max_hops,
+            )
             if is_den_target:
                 boot_status, boot_resp = _boot_den_lead_seat(
                     _projects.load_den_lead(), prompt_text=envelope, payload=payload
@@ -34607,6 +34901,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 to_pack_slug=target_proj.get("resolved_pack_slug"),
                 bridge_id=bridge_id,
                 policy_checked=seat_booted,
+                alphas=_council.list_alphas(),
             )
         except _bridge.BridgeError as exc:
             self._json(exc.status_code, {"error": str(exc), "code": exc.code, **exc.extra})
@@ -34677,6 +34972,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 reply=payload.get("reply"),
                 replied_by_handle=sender["from_alpha_handle"],
                 replied_by_thread_id=sender["from_thread_id"],
+                alphas=_council.list_alphas(),
             )
         except LookupError as exc:
             self._json(404, {"error": str(exc)})
