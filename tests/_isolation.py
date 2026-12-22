@@ -148,6 +148,7 @@ SANDBOXED_ATTRS = (
     ("task_recovery", "DEFAULT_DROPS_LEDGER_PATH", ".wolfepack/task-drops-ledger.jsonl"),
     ("task_recovery", "DEFAULT_DROPS_SUMMARY_PATH", ".wolfepack/task-drops-summary.json"),
     ("task_recovery", "DEFAULT_RECOVERY_CONFIG_PATH", ".wolfepack/task-recovery-config.json"),
+    ("queue_triage", "DEFAULT_QUEUE_PATH", ".wolfepack/thread-queues.json"),
     ("antigravity_store", "ANTIGRAVITY_BRAIN_DIR", ".gemini/antigravity/brain"),
     ("antigravity_store", "ANTIGRAVITY_CLI_BRAIN_DIR", ".gemini/antigravity-cli/brain"),
     # Alpha self-PFP avatars (wp-l4a.3): the durable ``<handle>.webp`` cache and
@@ -186,6 +187,7 @@ _LIVE_HOME_ENV_VARS = (
     "WOLFEPACK_SCALING_TELEMETRY_FILE",
     "WOLFEPACK_VISUAL_INBOX_STATE_FILE",
     "WOLFEPACK_TASK_LEDGER_PATH",
+    "WOLFEPACK_THREAD_QUEUES_PATH",
     "WOLFEPACK_BEADS_SAVED_VIEWS_FILE",
     "WOLFEPACK_TASK_INTAKE_PATH",
     "WOLFEPACK_TASK_DROPS_LEDGER_PATH",
@@ -232,6 +234,7 @@ _SERVER_CACHE_RESETS = (
     "_reset_scaling_telemetry_state",
     "_invalidate_visual_inbox_cache",
     "_reset_task_recovery_state",
+    "_reset_queue_triage_state",
     "_reset_perf_metrics",
 )
 

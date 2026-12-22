@@ -100,6 +100,8 @@ import channels_routes as _channels_routes  # noqa: E402
 import beads_attachments_routes as _beads_attachments_routes  # noqa: E402
 import memory_routes as _memory_routes  # noqa: E402
 import avatar_routes as _avatar_routes  # noqa: E402
+import queue_triage as _queue_triage  # noqa: E402
+import queue_triage_routes as _queue_triage_routes  # noqa: E402
 ROOT = HERE.parent.parent
 PACKRUN_DIR = ROOT / "packages" / "packrun"
 RUNS_DIR = PACKRUN_DIR / "runs"
@@ -124,6 +126,10 @@ _PULSE_SERVICE = None
 
 def _reset_task_recovery_state():
     _task_recovery._reset_task_recovery_state()
+
+
+def _reset_queue_triage_state():
+    _queue_triage._reset_queue_triage_state()
 
 
 def _reset_pulse_state():
@@ -23482,7 +23488,9 @@ def _drain_parent_callback_queue(parent_id):
             return {"drained": 0, "queued": len(q), "reason": "already_draining"}
         if _is_session_busy(pid):
             return {"drained": 0, "queued": len(q), "reason": "parent_busy"}
-        item = q.popleft()
+        item = _queue_triage.select_next_ready_callback(q)
+        if item is None:
+            return {"drained": 0, "queued": len(q), "reason": "all_deferred"}
         dedup_key = (pid, item.get("child_id"), item.get("turn_seq"), item.get("finished_at"))
         _PARENT_WAKE_QUEUED_KEYS.discard(dedup_key)
         _PARENT_WAKE_DRAINING.add(pid)
@@ -25317,6 +25325,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if _task_recovery.handle_get_task_recovery(self, path, parts, query, srv=sys.modules[__name__]):
             return
         if _channels_routes.handle_get_channels(self, path, parts, query, srv=sys.modules[__name__]):
+            return
+        if _queue_triage_routes.handle_get_queue_triage(self, path, parts, query, srv=sys.modules[__name__]):
             return
         if DEMO_MODE:
             if path == "/api/providers" and len(parts) == 2:
@@ -28031,6 +28041,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 return
             if _saved_views.handle_delete_views(self, path, parts, srv=sys.modules[__name__]):
                 return
+            if _queue_triage_routes.handle_delete_queue_triage(self, path, parts, query, srv=sys.modules[__name__]):
+                return
             if (
                 len(parts) >= 4
                 and parts[:2] == ["api", "beads"]
@@ -28273,6 +28285,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(200, res)
             return
         if _memory_routes.handle_memory_post(self, path, parts, srv=sys.modules[__name__]):
+            return
+        if _queue_triage_routes.handle_post_queue_triage(self, path, parts, query, srv=sys.modules[__name__]):
             return
         if path == "/api/memory/sync" and len(parts) == 3:
             if DEMO_MODE:
