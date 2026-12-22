@@ -127,6 +127,51 @@ class TestThemeStaticRoutes(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_wallpaper_modes_render_and_mobile_modal_keeps_bottom_sheet(self):
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            self.skipTest("Playwright is not installed")
+
+        with sync_playwright() as playwright:
+            if not pathlib.Path(playwright.chromium.executable_path).is_file():
+                self.skipTest("Playwright Chromium is not installed")
+            browser = playwright.chromium.launch(headless=True)
+            try:
+                page = browser.new_page(viewport={"width": 1440, "height": 900})
+                page.goto(f"http://127.0.0.1:{self.httpd.server_address[1]}/",
+                          wait_until="domcontentloaded")
+                page.wait_for_function("window.WolfeDenThemes && document.querySelector('.thread-scroll')")
+                page.evaluate("WolfeDenThemes.applyColorTheme('green-day')")
+                page.evaluate("""async () => {
+                    const image = new Image();
+                    image.src = WolfeDenThemes.THEMES['green-day'].bgAsset;
+                    await image.decode();
+                }""")
+                scroll = page.locator(".thread-scroll")
+                self.assertEqual(scroll.evaluate("e => getComputedStyle(e).backgroundColor"),
+                                 "rgba(0, 0, 0, 0)")
+                # Hide only foreground content to compare the real wallpaper pixels.
+                page.add_style_tag(content=".thread-scroll > * { visibility: hidden !important; }")
+                screenshots = []
+                for mode, opacity in (("off", "0"), ("subtle", "0.16"), ("rich", "0.28")):
+                    page.evaluate("mode => WolfeDenThemes.setBgOpacity(mode)", mode)
+                    self.assertEqual(page.evaluate("""getComputedStyle(
+                        document.querySelector('main.main'), '::before').opacity"""), opacity)
+                    screenshots.append(scroll.screenshot(animations="disabled"))
+                self.assertNotEqual(screenshots[0], screenshots[1])
+                self.assertNotEqual(screenshots[1], screenshots[2])
+
+                page.set_viewport_size({"width": 390, "height": 844})
+                for theme in ("green-day", "default"):
+                    page.evaluate("theme => WolfeDenThemes.applyColorTheme(theme)", theme)
+                    self.assertEqual(page.locator(".modal").first.evaluate(
+                        "e => getComputedStyle(e).borderRadius"), "16px 16px 0px 0px")
+                self.assertNotEqual(scroll.evaluate("e => getComputedStyle(e).backgroundColor"),
+                                    "rgba(0, 0, 0, 0)")
+            finally:
+                browser.close()
+
     def test_themes_css_served_with_css_content_type_and_no_cache(self):
         status, ctype, cache_ctrl, body = self._get_raw("/css/themes.css")
         self.assertEqual(status, 200)
@@ -251,6 +296,7 @@ class TestThemesJsSyntaxAndHygiene(unittest.TestCase):
 _THEMES_NODE_HARNESS = r"""
 const assert = require("assert");
 const JS_PATH = process.argv[2];
+const INDEX_PATH = process.argv[3];
 
 function makeClassList() {
   const set = new Set();
@@ -309,6 +355,13 @@ const CUSTOMS = ["green-day", "green-night", "pink-room", "hacker", "christmas",
 assert.deepStrictEqual(api.THEME_ORDER,
   ["default", "green-day", "green-night", "pink-room", "hacker", "christmas", "kanagawa"]);
 assert.strictEqual(api.THEMES.default.id, "default");
+const html = require("fs").readFileSync(INDEX_PATH, "utf8");
+const bootMapMatch = html.match(/var WD_CT = (\{[^;]+\});/);
+assert.ok(bootMapMatch, "missing pre-paint theme map");
+const registryBootMap = Object.fromEntries(CUSTOMS.map(id => [
+  id, [api.THEMES[id].scheme, api.THEMES[id].metaColor]
+]));
+assert.deepStrictEqual(JSON.parse(bootMapMatch[1]), registryBootMap);
 assert.strictEqual(api.COLOR_THEME_KEY, "wolfeden_color_theme");
 assert.strictEqual(api.BG_OPACITY_KEY, "wolfeden_theme_bg_opacity");
 for (const id of CUSTOMS) {
@@ -500,7 +553,7 @@ class TestThemesJsBehaviorNode(unittest.TestCase):
             script = pathlib.Path(td) / "verify_custom_themes.js"
             script.write_text(_THEMES_NODE_HARNESS, encoding="utf-8", newline="\n")
             proc = subprocess.run(
-                [node, str(script), str(JS_FILE)],
+                [node, str(script), str(JS_FILE), str(INDEX_HTML)],
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
