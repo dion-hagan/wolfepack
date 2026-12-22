@@ -35,6 +35,9 @@ ALLOWED_MIN_PRIORITIES = ("all", "p0_p1")
 PULSE_PAUSE_PHASES = frozenset({"wind_down", "lock_drain", "restarting"})
 DEAD_SEAT_STATUSES = frozenset({"stopped", "failed", "error", "killed", "cancelled", "canceled"})
 BETA_ROLES = frozenset({"beta", "manager"})
+# Alpha/lead seats are coordination, not execution: they are tracked inside
+# max_total_seats but never count toward the max_total_active_agents worker ceiling.
+ALPHA_LEAD_ROLES = frozenset({"alpha", "den_lead", "orchestrator", "wolfe"})
 DISABLE_ENV_VAR = "WOLFEDEN_DISABLE_READY_QUEUE_WATCHER"
 
 _PRIO_RE = re.compile(r"^\s*p?(\d+)\s*$", re.IGNORECASE)
@@ -846,7 +849,9 @@ class ReadyQueueWatcher:
         # Guardrail 4: project/pack active Betas < concurrency cap
         beta_cap = _project_beta_cap(proj)
         active_betas = 0
-        total_active_agents = 0
+        # Guardrail 5 counts execution workers only: Alpha/lead seats are
+        # coordination, tracked inside max_total_seats, never in the worker ceiling.
+        total_active_workers = 0
         for s in sess_list:
             if not isinstance(s, dict) or s.get("archived"):
                 continue
@@ -854,22 +859,23 @@ class ReadyQueueWatcher:
                 continue
             if str(s.get("status") or "").strip().lower() != "running":
                 continue
-            total_active_agents += 1
+            if _session_role(s) not in ALPHA_LEAD_ROLES:
+                total_active_workers += 1
             if _session_role(s) in BETA_ROLES and _session_belongs_to_project(s, pid, thread_projects):
                 active_betas += 1
         if active_betas >= beta_cap:
             return _skip("beta_cap_reached", f"Active Betas {active_betas}/{beta_cap} at cap")
 
-        # Guardrail 5 (fleet): total active agents < max_total_active_agents
+        # Guardrail 5 (fleet): active workers < max_total_active_agents
         fp = fleet_policy if isinstance(fleet_policy, dict) else self._load_fleet_policy()
         try:
             max_agents = max(1, int(fp.get("max_total_active_agents") or DEFAULT_MAX_TOTAL_ACTIVE_AGENTS))
         except (TypeError, ValueError):
             max_agents = DEFAULT_MAX_TOTAL_ACTIVE_AGENTS
-        if total_active_agents >= max_agents:
+        if total_active_workers >= max_agents:
             return _skip(
                 "fleet_ceiling_reached",
-                f"Fleet active agents {total_active_agents}/{max_agents} at ceiling",
+                f"Fleet active workers {total_active_workers}/{max_agents} at ceiling",
             )
 
         # Guardrail 5 (quota): pack quota healthy

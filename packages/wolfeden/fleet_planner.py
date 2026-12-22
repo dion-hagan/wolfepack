@@ -126,7 +126,7 @@ DEFAULT_FLEET_POLICY: dict[str, Any] = {
     "spillover_model": "helium",
     "spillover_chain": list(DEFAULT_SPILLOVER_CHAIN),
     "target_beta_cap": 3,
-    "max_total_seats": 15,
+    "max_total_seats": 20,
     "max_pups_per_beta": 2,
     "tight_headroom_ratio": 1.15,
 }
@@ -1899,7 +1899,7 @@ def _is_cap_spillover_session(sess: dict) -> bool:
 
 # --- live fleet snapshot ----------------------------------------------------------------
 
-_ALPHA_ROLES = ("alpha", "orchestrator", "wolfe")
+_ALPHA_ROLES = ("alpha", "orchestrator", "wolfe", "den_lead")
 _BETA_ROLES = ("beta", "manager")
 _PUP_ROLES = ("pup", "worker", "scout")
 _REVIEWER_ROLES = ("reviewer",)
@@ -2351,9 +2351,12 @@ def build_fleet_snapshot(
 
     max_seats = pol["max_total_seats"]
     max_active_agents = pol["max_total_active_agents"]
+    # Seats count every running session; the worker ceiling counts execution
+    # workers only (Betas + Pups + Reviewers) — Alpha/lead seats never consume it.
+    active_worker_agents = len(active_betas) + len(active_workers)
     available_seats = max(0, max_seats - len(running))
-    active_agents_available = max(0, max_active_agents - len(running))
-    active_agents_ceiling_exceeded = len(running) > max_active_agents
+    active_agents_available = max(0, max_active_agents - active_worker_agents)
+    active_agents_ceiling_exceeded = active_worker_agents > max_active_agents
     seat_label = f"{len(running)}/{max_seats}"
     seats = {
         "alphas": len(active_alphas),
@@ -2366,6 +2369,7 @@ def build_fleet_snapshot(
         "active_betas": len(active_betas),
         "active_pups": len(active_pups),
         "active_reviewers": len(active_reviewers),
+        "active_workers": active_worker_agents,
         "active_total": len(running),
         "max_total_seats": max_seats,
         "available_seats": available_seats,
@@ -2475,10 +2479,10 @@ def build_fleet_snapshot(
     if active_agents_ceiling_exceeded:
         warnings.append({
             "code": "active_agents_ceiling_exceeded",
-            "severity": "critical" if len(running) > 12 else "warn",
+            "severity": "critical" if active_worker_agents > 12 else "warn",
             "message": (
-                f"{len(running)} active agents exceed the {max_active_agents}-agent workstation ceiling "
-                "(Stopped% jumps 5.3x above 12 active agents; keep 2-3 Betas and queue excess Builders)."
+                f"{active_worker_agents} active workers exceed the {max_active_agents}-agent workstation ceiling "
+                "(Stopped% jumps 5.3x above 12 active workers; keep 2-3 Betas and queue excess Builders)."
             ),
         })
 
@@ -2840,8 +2844,9 @@ def simulate_fleet_scenario(
         ),
     )
     projected_total_seats = max(1, active_alphas) + beta_count + split["effective_pups"]
+    projected_worker_agents = beta_count + split["effective_pups"]
     seat_cap_exceeded = projected_total_seats > max_total_seats
-    active_agents_ceiling_exceeded = projected_total_seats > max_total_active_agents
+    active_agents_ceiling_exceeded = projected_worker_agents > max_total_active_agents
 
     effective_pups = split["effective_pups"]
     streams = max(1, min(effective_pups, beta_count * max(1, pups_per_beta)))
@@ -2916,6 +2921,7 @@ def simulate_fleet_scenario(
         "worker_split": split,
         "active_alphas": active_alphas,
         "projected_total_seats": projected_total_seats,
+        "projected_worker_agents": projected_worker_agents,
         "max_total_seats": max_total_seats,
         "max_total_active_agents": max_total_active_agents,
         "seat_cap_exceeded": seat_cap_exceeded,
@@ -3058,16 +3064,16 @@ def simulate_fleet_scenario(
     elif active_agents_ceiling_exceeded:
         warnings.append({
             "code": "active_agents_ceiling_exceeded",
-            "severity": "critical" if projected_total_seats > 12 else "warn",
+            "severity": "critical" if projected_worker_agents > 12 else "warn",
             "message": (
-                f"projected {projected_total_seats} active agents exceeds the "
+                f"projected {projected_worker_agents} active workers exceeds the "
                 f"max_total_active_agents ceiling {max_total_active_agents}: keep 2-3 Betas "
                 "and queue excess Builders for $0 local-basalt."
             ),
         })
         bottlenecks.append({
             "code": "active_agents_ceiling",
-            "message": f"{projected_total_seats} projected agents vs {max_total_active_agents}-agent ceiling.",
+            "message": f"{projected_worker_agents} projected workers vs {max_total_active_agents}-agent ceiling.",
         })
     if stalled:
         reason = (
@@ -3389,6 +3395,14 @@ def build_fleet_quote(
     workers = workers if isinstance(workers, dict) else {}
     active_total = _coerce_int(seats.get("total"), 0, 0)
     active_betas = _coerce_int(seats.get("betas"), 0, 0)
+    # seats["workers"] counts pups + reviewers; Betas are execution workers too.
+    # Prefer seats["active_workers"] when present, else betas + workers, else total - alphas.
+    if seats.get("active_workers") is not None:
+        active_worker_agents = _coerce_int(seats.get("active_workers"), 0, 0)
+    elif seats.get("workers") is not None:
+        active_worker_agents = active_betas + _coerce_int(seats.get("workers"), 0, 0)
+    else:
+        active_worker_agents = max(0, active_total - _coerce_int(seats.get("alphas"), 0, 0))
     active_basalt_pups = _coerce_int(workers.get("active_basalt_pups"), 0, 0)
     active_basalt_builders = _coerce_int(workers.get("active_basalt_builders"), active_basalt_pups, 0)
     active_basalt_reviewers = _coerce_int(workers.get("active_basalt_reviewers"), 0, 0)
@@ -3505,6 +3519,7 @@ def build_fleet_quote(
         )
 
     projected_seats = active_total + est_pups + needed_beta
+    projected_worker_agents = active_worker_agents + est_pups + needed_beta
     if projected_seats > max_total_seats:
         severity = "warn" if projected_seats <= max_total_seats + 1 else "critical"
         _add(
@@ -3513,12 +3528,12 @@ def build_fleet_quote(
             f"Adding this work projects {projected_seats} seats, above the max_total_seats cap "
             f"{max_total_seats}.",
         )
-    elif projected_seats > max_total_active_agents:
-        severity = "critical" if projected_seats > 12 else "warn"
+    elif projected_worker_agents > max_total_active_agents:
+        severity = "critical" if projected_worker_agents > 12 else "warn"
         _add(
             "active_agents_ceiling_exceeded",
             severity,
-            f"Adding this work projects {projected_seats} active agents, above the "
+            f"Adding this work projects {projected_worker_agents} active workers, above the "
             f"{max_total_active_agents}-agent workstation ceiling (keep 2-3 Betas and queue excess Builders).",
         )
 

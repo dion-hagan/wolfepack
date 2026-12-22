@@ -84,7 +84,7 @@ EXPECTED_POLICY = {
     "spillover_model": "helium",
     "spillover_chain": ["helium", "qwen4", "deepseek", "glm"],
     "target_beta_cap": 3,
-    "max_total_seats": 15,
+    "max_total_seats": 20,
     "max_pups_per_beta": 2,
     "tight_headroom_ratio": 1.15,
 }

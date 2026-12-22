@@ -328,8 +328,10 @@ class TestPupGuardUnit(unittest.TestCase):
             encoding="utf-8",
         )
         active_sessions = [
+            # The alpha seat never counts toward the worker ceiling; 3 workers do.
             {"id": "claude:alpha-1", "role": "alpha", "status": "running"},
             {"id": "antigravity:beta-1", "role": "beta", "status": "running"},
+            {"id": "antigravity:beta-2", "role": "beta", "status": "running"},
             {"id": "harness:pup-existing", "run_id": "pup-existing", "role": "pup", "status": "running"},
         ]
         st, body, res = _pup_guard.check_and_reserve_pup_launch(
@@ -698,10 +700,13 @@ class TestPupGuardHttpIntegration(unittest.TestCase):
         )
         self.assertEqual(st_retry, 202, b_retry)
 
-        # Now saturate fleet max_total_active_agents=4 (2 running Pups + 2 running sessions)
+        # Now saturate fleet max_total_active_agents=4 (2 running Pups + 2 worker
+        # sessions). The alpha seat is excluded from the worker ceiling: were it
+        # counted, active_agents would be 5, not the asserted 4.
         self.mock_sessions = [
             {"id": "claude:alpha-seat", "role": "alpha", "status": "running"},
             {"id": "antigravity:beta-seat", "role": "beta", "status": "running"},
+            {"id": "harness:pup-seat", "role": "pup", "status": "running"},
         ]
         st_tot, b_tot = self._post_launch(
             {

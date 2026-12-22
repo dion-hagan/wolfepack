@@ -16927,12 +16927,15 @@ def _compute_workload_guard(cfg=None, sessions=None, tasks_payload=None, spend_g
         if _is_claude_session(s):
             running_claude += 1
         role_tok = str(s.get("role") or "").strip().lower()
-        if role_tok in ("alpha", "orchestrator"):
+        if role_tok in ("alpha", "orchestrator", "den_lead", "wolfe"):
             running_alphas += 1
         elif role_tok in ("beta", "manager"):
             running_betas += 1
         elif role_tok in ("pup", "worker", "reviewer", "scout"):
             running_pups += 1
+    # Execution workers are everything that is not an Alpha/lead seat: the
+    # running_agents overload reason counts workers so Alphas never trip it.
+    running_workers = max(0, running_agents - running_alphas)
 
     running_paid_api = [s for s in running_sessions if not _is_claude_session(s) and _is_paid_api_session(s)]
     active_non_claude_providers = set()
@@ -16999,12 +17002,12 @@ def _compute_workload_guard(cfg=None, sessions=None, tasks_payload=None, spend_g
     peak_pct = float(spend_guard.get("peak_pct") or 0.0)
 
     reasons = []
-    if running_agents >= eff_max_running:
-        sev = "critical" if running_agents >= (eff_max_running + 2) else "warn"
+    if running_workers >= eff_max_running:
+        sev = "critical" if running_workers >= (eff_max_running + 2) else "warn"
         reasons.append({
             "code": "running_agents",
             "severity": sev,
-            "message": f"{running_agents} agents running concurrently (limit {eff_max_running}) — high risk of context thrashing or runaway usage.",
+            "message": f"{running_workers} workers running concurrently (limit {eff_max_running}) — high risk of context thrashing or runaway usage.",
         })
     if in_progress_tasks >= eff_max_wip:
         sev = "critical" if in_progress_tasks >= (eff_max_wip + 3) else "warn"
@@ -17071,6 +17074,7 @@ def _compute_workload_guard(cfg=None, sessions=None, tasks_payload=None, spend_g
             "running_agents": running_agents,
             "running_claude": running_claude,
             "running_alphas": running_alphas,
+            "running_workers": running_workers,
             "running_betas": running_betas,
             "running_pups": running_pups,
             "in_progress_tasks": in_progress_tasks,
@@ -25387,6 +25391,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                             "running_agents": 1,
                             "running_claude": 1,
                             "running_alphas": 1,
+                            "running_workers": 0,
                             "running_betas": 0,
                             "running_pups": 0,
                             "in_progress_tasks": 1,
