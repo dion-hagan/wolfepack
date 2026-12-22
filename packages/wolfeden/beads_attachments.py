@@ -1263,6 +1263,104 @@ def delete_attachment(project_id: Any, bead_id: Any, att_id: Any, *, projects_di
     return BeadAttachmentsStore(projects_dir=projects_dir).delete_attachment(project_id, bead_id, att_id)
 
 
+# --- curated deliverable auto-capture (wp-ew5.3) ---------------------------------------------------
+
+#: The fence info tags that mark an explicitly curated HTML deliverable. A block is
+#: captured only when its opening fence reads ```` ```html ```` plus one of these tags
+#: (case-insensitive); plain ```` ```html ```` blocks (status rollups, Pulse cards,
+#: routine summaries) and any other info string are never captured, so the inbox
+#: curation rules stay intact. Tag -> attachment kind.
+CURATED_DELIVERABLE_TAGS: dict[str, str] = {
+    "mockup": "mockup",
+    "design": "design",
+    "audit": "report",
+}
+
+_CURATED_OPEN_RE = re.compile(
+    r"^[ \t]*```[ \t]*html[ \t]+(mockup|design|audit)[ \t]*\r?$",
+    re.IGNORECASE | re.MULTILINE,
+)
+_CURATED_CLOSE_RE = re.compile(r"^[ \t]*```[ \t]*\r?$", re.MULTILINE)
+
+
+def _normalize_deliverable_block(block: str) -> str:
+    """CRLF/CR -> LF and strip surrounding whitespace so sha256 dedupe is platform-stable."""
+    return block.replace("\r\n", "\n").replace("\r", "\n").strip()
+
+
+def capture_curated_deliverables_from_text(
+    project_id: Any,
+    bead_id: Any,
+    text: Any,
+    *,
+    author: Any = "",
+    thread_id: Any = "",
+    stage: Any = "design",
+    store_dir: Any = None,
+) -> list[dict[str, Any]]:
+    """Capture explicitly tagged HTML deliverables from ``text`` onto one bead.
+
+    Only fenced blocks whose opening fence is ```` ```html ```` plus a curated tag
+    are captured — ``html mockup`` -> kind ``mockup``, ``html design`` -> ``design``,
+    ``html audit`` -> ``report`` (tags are case-insensitive). Plain ```` ```html ````
+    blocks, ``html status``/``html summary`` rollups and Pulse cards are NEVER
+    captured, so re-scanning a thread's output cannot spam the bead story.
+
+    Each captured block is stored as an inline ``text/html`` snapshot with
+    ``source.origin="auto_capture"``. The block is normalized (CRLF -> LF, stripped)
+    before its sha256 is computed, and every add runs with ``dedupe=True`` against
+    the bead's existing attachments, so identical deliverables repeated across turns
+    or re-scans never create duplicate records.
+
+    Returns the attachment records created by this call; blocks that deduplicated
+    against an existing attachment (or were empty/unterminated) are skipped and not
+    returned. Raises the store's ``ValueError``/``BeadAttachmentsError`` for invalid
+    ids, stage or oversize blocks — best-effort callers should wrap this in
+    ``try/except`` (the route-layer enrichment helpers degrade to empty instead).
+    """
+    pid = validate_project_id(project_id)
+    bid = validate_bead_id(bead_id)
+    raw = text if isinstance(text, str) else ""
+    if not raw.strip():
+        return []
+    clean_stage = validate_stage(stage, default="design")
+    handle = _clean_optional_token(author, "author", max_len=MAX_ID_LEN) or ""
+    tid = _clean_optional_token(thread_id, "thread_id")
+    author_rec = {"kind": "agent", "handle": handle, "thread_id": tid}
+    source_rec = {"origin": "auto_capture", "thread_id": tid}
+    store = BeadAttachmentsStore(projects_dir=store_dir)
+    created: list[dict[str, Any]] = []
+    per_tag: dict[str, int] = {}
+    for open_match in _CURATED_OPEN_RE.finditer(raw):
+        tag = open_match.group(1).lower()
+        close = _CURATED_CLOSE_RE.search(raw, open_match.end())
+        if close is None:
+            continue  # unterminated fence: never capture a runaway block
+        normalized = _normalize_deliverable_block(raw[open_match.end():close.start()])
+        if not normalized:
+            continue
+        per_tag[tag] = per_tag.get(tag, 0) + 1
+        title = f"HTML {tag} deliverable"
+        if per_tag[tag] > 1:
+            title = f"{title} #{per_tag[tag]}"
+        record, was_created = store.add_attachment(
+            pid,
+            bid,
+            title=title[:MAX_TITLE_LEN],
+            kind=CURATED_DELIVERABLE_TAGS[tag],
+            stage=clean_stage,
+            summary=f"Curated deliverable auto-captured from a tagged ```html {tag}``` block.",
+            mime_type="text/html",
+            content=normalized,
+            author=author_rec,
+            source=source_rec,
+            dedupe=True,
+        )
+        if was_created:
+            created.append(record)
+    return created
+
+
 # --- progression story ---------------------------------------------------------------------------
 
 STAGE_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -1703,4 +1801,6 @@ __all__ = [
     "add_attachment",
     "read_attachment_content",
     "delete_attachment",
+    "CURATED_DELIVERABLE_TAGS",
+    "capture_curated_deliverables_from_text",
 ]
