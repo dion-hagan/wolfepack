@@ -1,0 +1,54 @@
+{
+  "schema": "core-contracts.v1",
+  "coreVersion": "1.3.0",
+  "contracts": {
+    "ui.slots": "1.0.0",
+    "ui.bridge": "1.0.0",
+    "http.plugin_router": "1.0.0",
+    "events.schema": "1.0.0",
+    "skills.manifest": "1.0.0",
+    "hooks.runtime": "1.0.0",
+    "backend.sdk": "1.0.0"
+  },
+  "v1UiSlots": {
+    "nav.primary": {
+      "exclusive": false,
+      "maxOwners": null,
+      "backingModule": "js/four-page-shell.js"
+    },
+    "inbox.card.<mime>": {
+      "exclusive": true,
+      "maxOwners": 1,
+      "backingModule": "js/visual-inbox.js"
+    },
+    "bead.detail.tab": {
+      "exclusive": false,
+      "maxOwners": null,
+      "backingModule": "js/beads-fullpage.js"
+    },
+    "header.status": {
+      "exclusive": false,
+      "maxOwners": null,
+      "backingModule": "js/four-page-shell.js"
+    },
+    "settings.section": {
+      "exclusive": false,
+      "maxOwners": null,
+      "backingModule": "js/four-page-shell.js"
+    }
+  },
+  "reservedRoutePrefixes": [
+    "/api/beads",
+    "/api/permissions",
+    "/api/updates",
+    "/api/pulse"
+  ],
+  "bannedL4Paths": [
+    "hooks/",
+    "packages/wolfeden/permissions.py",
+    "scripts/update.py",
+    "packages/wolfeden/pulse.py"
+  ],
+  "l4MaxTtlReleases": 3,
+  "absorbedCapabilities": []
+}

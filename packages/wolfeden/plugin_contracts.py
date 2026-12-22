@@ -1,0 +1,1721 @@
+"""WolfeDen v1 plugin contract registries, static manifest validator, preflight
+classifier, and atomic Zone C slot-bindings manager.
+
+Python stdlib only. Evaluates ``plugin.json`` (``wolfeden-plugin.v1``) purely
+statically against ``core-contracts.json`` and ``core-symbol-moves.json``
+without importing or executing any plugin code.
+"""
+
+from __future__ import annotations
+
+import datetime as _datetime
+import json
+import os
+import re
+import threading
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+MANIFEST_SCHEMA = "wolfeden-plugin.v1"
+CORE_CONTRACTS_SCHEMA = "core-contracts.v1"
+SYMBOL_MOVES_SCHEMA = "core-symbol-moves.v1"
+UPDATE_GATE_SCHEMA = "update-gate.v1"
+SLOT_BINDINGS_SCHEMA = "slot-bindings.v1"
+
+DEFAULT_CORE_CONTRACTS_PATH = Path(__file__).resolve().parent / "core-contracts.json"
+DEFAULT_SYMBOL_MOVES_PATH = Path(__file__).resolve().parent / "core-symbol-moves.json"
+DEFAULT_SLOT_BINDINGS_PATH = Path.home() / ".wolfepack" / "local" / "slot-bindings.json"
+
+REQUIRED_CONTRACT_SURFACES: tuple[str, ...] = (
+    "ui.slots",
+    "ui.bridge",
+    "http.plugin_router",
+    "events.schema",
+    "skills.manifest",
+    "hooks.runtime",
+    "backend.sdk",
+)
+
+VALID_ORIGINS: frozenset[str] = frozenset({"core", "community", "local"})
+VALID_TRUST_TIERS: frozenset[str] = frozenset({"sandboxed_rpc", "local_trusted"})
+VALID_VERDICTS: tuple[str, ...] = (
+    "READY",
+    "AUTO_MIGRATABLE",
+    "GRADUATION_PENDING",
+    "BLOCKED",
+)
+_VERDICT_RANK: dict[str, int] = {
+    "READY": 0,
+    "AUTO_MIGRATABLE": 1,
+    "GRADUATION_PENDING": 2,
+    "BLOCKED": 3,
+}
+
+DEFAULT_L4_MAX_TTL_RELEASES = 3
+IMMUTABLE_GATE0_HOOKS: frozenset[str] = frozenset({
+    "pretooluse-gate0.py",
+    "project-fence-hook.py",
+})
+
+_KEBAB_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+_PLUGIN_ID_RE = re.compile(
+    r"^(?:"
+    r"(?:core|local)\.[a-z0-9]+(?:-[a-z0-9]+)*"
+    r"|community\.[a-z0-9]+(?:-[a-z0-9]+)*\.[a-z0-9]+(?:-[a-z0-9]+)*"
+    r")$"
+)
+_SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+_SEMVER_RE = re.compile(
+    r"^(?P<major>0|[1-9]\d*)"
+    r"(?:\.(?P<minor>0|[1-9]\d*)(?:\.(?P<patch>0|[1-9]\d*))?)?"
+    r"(?:-(?P<prerelease>[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?"
+    r"(?:\+(?P<build>[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$"
+)
+_COMPARATOR_RE = re.compile(r"^(?P<op>>=|<=|>|<|=|~|\^)?(?P<ver>[^\s,]+)$")
+_SECRET_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_WINDOWS_ABS_RE = re.compile(r"^[A-Za-z]:[/\\]")
+
+_FILE_LOCK = threading.Lock()
+
+
+class ContractRegistryError(ValueError):
+    """Raised when a core contract or symbol-move registry file is invalid."""
+
+
+class SlotBindingsError(ValueError):
+    """Raised when Zone C slot-bindings persistence or validation fails."""
+
+
+def _utc_now_iso() -> str:
+    return (
+        _datetime.datetime.now(_datetime.timezone.utc)
+        .replace(microsecond=0)
+        .isoformat()
+        .replace("+00:00", "Z")
+    )
+
+
+def _read_json_object(path: Path, *, label: str, reject_symlink: bool = False) -> dict[str, Any]:
+    if reject_symlink and path.is_symlink():
+        raise SlotBindingsError(f"{label} must not be a symlink: {path}")
+    raw = path.read_bytes()
+    if raw.startswith(b"\xef\xbb\xbf"):
+        raise ValueError(f"{label} must be UTF-8 without BOM: {path}")
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"{label} is not valid UTF-8 JSON ({exc}): {path}") from exc
+    if not isinstance(data, dict):
+        raise ValueError(f"{label} root must be a JSON object: {path}")
+    return data
+
+
+def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+    """Atomically write UTF-8 LF JSON via sibling temp file + fsync + os.replace."""
+    if path.exists() and path.is_symlink():
+        raise SlotBindingsError(f"Refusing to write through symlink: {path}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.parent.is_symlink():
+        raise SlotBindingsError(f"Refusing to write into symlink directory: {path.parent}")
+    content = (json.dumps(payload, indent=2, sort_keys=False) + "\n").encode("utf-8")
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    if tmp.is_symlink():
+        raise SlotBindingsError(f"Refusing to write through symlink temp file: {tmp}")
+    try:
+        with open(tmp, "wb") as fh:
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            if tmp.exists() and not tmp.is_symlink():
+                tmp.unlink()
+        except OSError:
+            pass
+        raise
+
+
+# ---------------------------------------------------------------------------
+# SemVer parsing & range evaluation
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SemVer:
+    major: int
+    minor: int
+    patch: int
+    prerelease: tuple[str, ...] = ()
+    build: str = ""
+
+    def _core(self) -> tuple[int, int, int]:
+        return (self.major, self.minor, self.patch)
+
+    def _compare(self, other: SemVer) -> int:
+        if self._core() != other._core():
+            return -1 if self._core() < other._core() else 1
+        if not self.prerelease and not other.prerelease:
+            return 0
+        if not self.prerelease:
+            return 1
+        if not other.prerelease:
+            return -1
+        for a, b in zip(self.prerelease, other.prerelease):
+            if a == b:
+                continue
+            a_num = a.isdigit()
+            b_num = b.isdigit()
+            if a_num and b_num:
+                ai, bi = int(a), int(b)
+                return -1 if ai < bi else 1
+            if a_num != b_num:
+                return -1 if a_num else 1
+            return -1 if a < b else 1
+        if len(self.prerelease) == len(other.prerelease):
+            return 0
+        return -1 if len(self.prerelease) < len(other.prerelease) else 1
+
+    def __lt__(self, other: object) -> bool:
+        if not isinstance(other, SemVer):
+            return NotImplemented
+        return self._compare(other) < 0
+
+    def __le__(self, other: object) -> bool:
+        if not isinstance(other, SemVer):
+            return NotImplemented
+        return self._compare(other) <= 0
+
+    def __gt__(self, other: object) -> bool:
+        if not isinstance(other, SemVer):
+            return NotImplemented
+        return self._compare(other) > 0
+
+    def __ge__(self, other: object) -> bool:
+        if not isinstance(other, SemVer):
+            return NotImplemented
+        return self._compare(other) >= 0
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, SemVer):
+            return NotImplemented
+        return self._compare(other) == 0
+
+
+def parse_semver(version: str, *, require_full: bool = False) -> tuple[SemVer, int] | None:
+    """Parse a SemVer string into ``(SemVer, component_count)``, or ``None`` if invalid."""
+    if not isinstance(version, str):
+        return None
+    s = version.strip()
+    if s.startswith("v") and len(s) > 1 and s[1].isdigit():
+        s = s[1:]
+    m = _SEMVER_RE.match(s)
+    if not m:
+        return None
+    major = int(m.group("major"))
+    minor_s = m.group("minor")
+    patch_s = m.group("patch")
+    if require_full and (minor_s is None or patch_s is None):
+        return None
+    if minor_s is None:
+        parts_count = 1
+        minor, patch = 0, 0
+    elif patch_s is None:
+        parts_count = 2
+        minor, patch = int(minor_s), 0
+    else:
+        parts_count = 3
+        minor, patch = int(minor_s), int(patch_s)
+    pre_s = m.group("prerelease")
+    pre = tuple(pre_s.split(".")) if pre_s else ()
+    build = m.group("build") or ""
+    return SemVer(major, minor, patch, pre, build), parts_count
+
+
+def _parse_range_clauses(spec: str) -> list[list[tuple[str, SemVer]]] | None:
+    """Parse a SemVer range into OR-groups of AND-comparators.
+
+    Supports exact (``1.2.3``, ``=1.2.3``), ``^``, ``~``, ``>=``, ``<=``,
+    ``>``, ``<``, whitespace/comma AND groups, and ``||`` OR groups.
+    """
+    if not isinstance(spec, str):
+        return None
+    text = spec.strip()
+    if not text:
+        return None
+
+    or_groups: list[list[tuple[str, SemVer]]] = []
+    for raw_group in text.split("||"):
+        group_str = raw_group.strip()
+        if not group_str:
+            return None
+        tokens = [tok for tok in re.split(r"[\s,]+", group_str) if tok]
+        # Re-merge space-separated operator tokens such as ">= 1.0.0".
+        merged: list[str] = []
+        i = 0
+        while i < len(tokens):
+            tok = tokens[i]
+            if tok in (">=", "<=", ">", "<", "=", "~", "^"):
+                if i + 1 >= len(tokens):
+                    return None
+                merged.append(tok + tokens[i + 1])
+                i += 2
+            else:
+                merged.append(tok)
+                i += 1
+        if not merged:
+            return None
+
+        clause: list[tuple[str, SemVer]] = []
+        for tok in merged:
+            cm = _COMPARATOR_RE.match(tok)
+            if not cm:
+                return None
+            op = cm.group("op") or "="
+            parsed = parse_semver(cm.group("ver"), require_full=False)
+            if parsed is None:
+                return None
+            ver, parts_count = parsed
+            if op == "^":
+                clause.append((">=", ver))
+                if ver.major > 0:
+                    upper = SemVer(ver.major + 1, 0, 0)
+                elif parts_count == 1:
+                    upper = SemVer(1, 0, 0)
+                elif ver.minor > 0 or parts_count == 2:
+                    upper = SemVer(0, ver.minor + 1, 0)
+                else:
+                    upper = SemVer(0, 0, ver.patch + 1)
+                clause.append(("<", upper))
+            elif op == "~":
+                clause.append((">=", ver))
+                if parts_count == 1:
+                    upper = SemVer(ver.major + 1, 0, 0)
+                else:
+                    upper = SemVer(ver.major, ver.minor + 1, 0)
+                clause.append(("<", upper))
+            else:
+                clause.append((op, ver))
+        or_groups.append(clause)
+    return or_groups
+
+
+def validate_semver_range(spec: str) -> bool:
+    """Return ``True`` if ``spec`` is a valid SemVer constraint string."""
+    return _parse_range_clauses(spec) is not None
+
+
+def semver_satisfies(version: str, spec: str) -> bool:
+    """Return ``True`` if ``version`` satisfies the SemVer constraint ``spec``."""
+    parsed = parse_semver(version, require_full=False)
+    clauses = _parse_range_clauses(spec)
+    if parsed is None or clauses is None:
+        return False
+    ver, _ = parsed
+    for clause in clauses:
+        matched = True
+        for op, target in clause:
+            if op == "=" and not (ver == target):
+                matched = False
+            elif op == ">=" and not (ver >= target):
+                matched = False
+            elif op == "<=" and not (ver <= target):
+                matched = False
+            elif op == ">" and not (ver > target):
+                matched = False
+            elif op == "<" and not (ver < target):
+                matched = False
+            if not matched:
+                break
+        if matched:
+            return True
+    return False
+
+
+# ---------------------------------------------------------------------------
+# Registry loaders & path/namespace helpers
+# ---------------------------------------------------------------------------
+
+
+def load_core_contracts(path: Path | str | None = None) -> dict[str, Any]:
+    """Load and validate ``core-contracts.json``."""
+    target = Path(path) if path is not None else DEFAULT_CORE_CONTRACTS_PATH
+    try:
+        data = _read_json_object(target, label="core-contracts.json")
+    except ValueError as exc:
+        raise ContractRegistryError(str(exc)) from exc
+
+    if data.get("schema") != CORE_CONTRACTS_SCHEMA:
+        raise ContractRegistryError(
+            f"core-contracts.json schema must be '{CORE_CONTRACTS_SCHEMA}', got {data.get('schema')!r}"
+        )
+    contracts = data.get("contracts")
+    if not isinstance(contracts, dict) or not contracts:
+        raise ContractRegistryError("core-contracts.json must define a non-empty 'contracts' object")
+    for surface, ver in contracts.items():
+        if not isinstance(surface, str) or not isinstance(ver, str) or parse_semver(ver, require_full=True) is None:
+            raise ContractRegistryError(
+                f"core-contracts.json surface {surface!r} must map to a full SemVer string, got {ver!r}"
+            )
+    if not isinstance(data.get("v1UiSlots"), dict):
+        raise ContractRegistryError("core-contracts.json must define 'v1UiSlots' as an object")
+    if not isinstance(data.get("bannedL4Paths"), list) or not all(
+        isinstance(p, str) and p.strip() for p in data["bannedL4Paths"]
+    ):
+        raise ContractRegistryError("core-contracts.json must define 'bannedL4Paths' as a list of non-empty strings")
+    if not isinstance(data.get("absorbedCapabilities"), list):
+        raise ContractRegistryError("core-contracts.json must define 'absorbedCapabilities' as a list")
+    return data
+
+
+def load_symbol_moves(path: Path | str | None = None) -> dict[str, Any]:
+    """Load and validate ``core-symbol-moves.json``."""
+    target = Path(path) if path is not None else DEFAULT_SYMBOL_MOVES_PATH
+    try:
+        data = _read_json_object(target, label="core-symbol-moves.json")
+    except ValueError as exc:
+        raise ContractRegistryError(str(exc)) from exc
+
+    if data.get("schema") != SYMBOL_MOVES_SCHEMA:
+        raise ContractRegistryError(
+            f"core-symbol-moves.json schema must be '{SYMBOL_MOVES_SCHEMA}', got {data.get('schema')!r}"
+        )
+    moves = data.get("moves")
+    if not isinstance(moves, list):
+        raise ContractRegistryError("core-symbol-moves.json must define 'moves' as a list")
+    for idx, entry in enumerate(moves):
+        if not isinstance(entry, dict):
+            raise ContractRegistryError(f"core-symbol-moves.json moves[{idx}] must be an object")
+        for side in ("from", "to"):
+            ref = entry.get(side)
+            if not isinstance(ref, dict):
+                raise ContractRegistryError(
+                    f"core-symbol-moves.json moves[{idx}].{side} must be an object with 'file' and 'symbol'"
+                )
+            if not isinstance(ref.get("file"), str) or not ref["file"].strip():
+                raise ContractRegistryError(f"core-symbol-moves.json moves[{idx}].{side}.file must be non-empty")
+            if not isinstance(ref.get("symbol"), str) or not ref["symbol"].strip():
+                raise ContractRegistryError(f"core-symbol-moves.json moves[{idx}].{side}.symbol must be non-empty")
+    return data
+
+
+def is_valid_plugin_id(plugin_id: str) -> bool:
+    """Return ``True`` if ``plugin_id`` matches ``core.<slug>``, ``local.<slug>``, or ``community.<author>.<slug>``."""
+    return isinstance(plugin_id, str) and bool(_PLUGIN_ID_RE.match(plugin_id))
+
+
+def is_valid_namespaced_skill(skill_id: str, expected_plugin_id: str | None = None) -> bool:
+    """Return ``True`` if ``skill_id`` is ``<plugin_id>:<kebab-name>``."""
+    if not isinstance(skill_id, str) or skill_id.count(":") != 1:
+        return False
+    pid, name = skill_id.split(":", 1)
+    if not is_valid_plugin_id(pid) or not _KEBAB_RE.match(name):
+        return False
+    if expected_plugin_id is not None and pid != expected_plugin_id:
+        return False
+    return True
+
+
+def normalize_repo_rel_path(path: str) -> str | None:
+    """Normalize a repo-relative POSIX path, returning ``None`` on absolute paths or traversal."""
+    if not isinstance(path, str):
+        return None
+    raw = path.strip()
+    if not raw or "\x00" in raw:
+        return None
+    if raw.startswith("/") or raw.startswith("\\") or _WINDOWS_ABS_RE.match(raw):
+        return None
+    posix = raw.replace("\\", "/")
+    while posix.startswith("./"):
+        posix = posix[2:]
+    parts: list[str] = []
+    for part in posix.split("/"):
+        if not part or part == ".":
+            continue
+        if part == "..":
+            return None
+        parts.append(part)
+    if not parts:
+        return None
+    return "/".join(parts)
+
+
+def is_banned_l4_path(target_file: str, core_contracts: dict[str, Any]) -> tuple[bool, str | None]:
+    """Return ``(is_banned, matched_rule)`` for an L4 patch target path."""
+    norm = normalize_repo_rel_path(target_file)
+    if norm is None:
+        return True, "<invalid_or_traversal_path>"
+    norm_cf = norm.lower()
+    banned_list = core_contracts.get("bannedL4Paths", [])
+    for rule in banned_list:
+        if not isinstance(rule, str):
+            continue
+        rule_posix = rule.strip().replace("\\", "/")
+        while rule_posix.startswith("./"):
+            rule_posix = rule_posix[2:]
+        is_dir = rule_posix.endswith("/")
+        rule_norm = rule_posix.rstrip("/").lower()
+        if not rule_norm:
+            continue
+        if is_dir:
+            if norm_cf == rule_norm or norm_cf.startswith(rule_norm + "/"):
+                return True, rule
+        else:
+            if norm_cf == rule_norm:
+                return True, rule
+            # Also block bare basename shorthand (e.g. "permissions.py") for banned core files.
+            rule_base = rule_norm.rsplit("/", 1)[-1]
+            if norm_cf == rule_base:
+                return True, rule
+    return False, None
+
+
+def match_v1_ui_slot(slot_name: str, core_contracts: dict[str, Any]) -> tuple[str | None, dict[str, Any] | None]:
+    """Match a concrete UI slot name against ``core-contracts.json['v1UiSlots']``.
+
+    Supports exact names (e.g. ``header.status``) and ``<mime>`` wildcard slots
+    (e.g. ``inbox.card.image/png`` matching ``inbox.card.<mime>``).
+    """
+    if not isinstance(slot_name, str) or not slot_name.strip():
+        return None, None
+    slots = core_contracts.get("v1UiSlots", {})
+    if slot_name in slots and isinstance(slots[slot_name], dict):
+        return slot_name, slots[slot_name]
+    for pattern, spec in slots.items():
+        if "<mime>" not in pattern or not isinstance(spec, dict):
+            continue
+        prefix, suffix = pattern.split("<mime>", 1)
+        if slot_name.startswith(prefix) and slot_name.endswith(suffix):
+            end_idx = len(slot_name) - len(suffix) if suffix else len(slot_name)
+            mime_val = slot_name[len(prefix):end_idx]
+            if mime_val and ".." not in mime_val and not mime_val.startswith("/"):
+                return pattern, spec
+    return None, None
+
+
+def _is_slot_exclusive(slot_entry: dict[str, Any], core_contracts: dict[str, Any]) -> bool:
+    if slot_entry.get("exclusive") is True:
+        return True
+    _, spec = match_v1_ui_slot(str(slot_entry.get("slot", "")), core_contracts)
+    if spec is not None and spec.get("exclusive") is True:
+        return True
+    return False
+
+
+def _validate_route(route: str, plugin_id: str, reserved_prefixes: list[str]) -> str | None:
+    """Return an error message if ``route`` escapes ``/api/plugins/<plugin_id>/*``, else ``None``."""
+    if not isinstance(route, str) or not route.strip():
+        return "route must be a non-empty string"
+    if "\\" in route or ".." in route or "?" in route or "#" in route:
+        return f"route {route!r} contains disallowed traversal or query/fragment characters"
+    for reserved in reserved_prefixes:
+        res_clean = reserved.rstrip("/")
+        if route == res_clean or route.startswith(res_clean + "/"):
+            return f"route {route!r} shadows reserved core prefix '{res_clean}'"
+    fence = f"/api/plugins/{plugin_id}/"
+    if not route.startswith(fence) or len(route) <= len(fence):
+        return f"route {route!r} must be fenced under '{fence}*'"
+    return None
+
+
+def resolve_symbol_move(
+    target_file: str,
+    anchor_symbol: str,
+    symbol_moves: dict[str, Any],
+) -> dict[str, Any]:
+    """Deterministically remap an L4 ``(file, symbol)`` anchor using ``core-symbol-moves.json``.
+
+    Follows multi-hop move chains with cycle detection.
+    """
+    norm_file = normalize_repo_rel_path(target_file) or target_file.replace("\\", "/")
+    orig = {"file": norm_file, "symbol": anchor_symbol}
+    moves = symbol_moves.get("moves", []) if isinstance(symbol_moves, dict) else []
+
+    index: dict[tuple[str, str], dict[str, Any]] = {}
+    for entry in moves:
+        if not isinstance(entry, dict):
+            continue
+        frm = entry.get("from")
+        to = entry.get("to")
+        if not isinstance(frm, dict) or not isinstance(to, dict):
+            continue
+        f_file = normalize_repo_rel_path(str(frm.get("file", ""))) or str(frm.get("file", "")).replace("\\", "/")
+        f_sym = str(frm.get("symbol", ""))
+        if f_file and f_sym:
+            index[(f_file.lower(), f_sym)] = entry
+
+    cur_file = norm_file
+    cur_sym = anchor_symbol
+    visited: set[tuple[str, str]] = {(cur_file.lower(), cur_sym)}
+    hops: list[dict[str, Any]] = []
+    cycle_detected = False
+
+    while True:
+        key = (cur_file.lower(), cur_sym)
+        entry = index.get(key)
+        if entry is None:
+            break
+        to = entry["to"]
+        next_file = normalize_repo_rel_path(str(to.get("file", ""))) or str(to.get("file", "")).replace("\\", "/")
+        next_sym = str(to.get("symbol", ""))
+        next_key = (next_file.lower(), next_sym)
+        hops.append(entry)
+        if next_key in visited:
+            cycle_detected = True
+            cur_file, cur_sym = next_file, next_sym
+            break
+        visited.add(next_key)
+        cur_file, cur_sym = next_file, next_sym
+
+    return {
+        "moved": bool(hops),
+        "original": orig,
+        "resolved": {"file": cur_file, "symbol": cur_sym},
+        "hops": hops,
+        "cycle_detected": cycle_detected,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Static manifest validator (zero plugin code execution)
+# ---------------------------------------------------------------------------
+
+
+def validate_manifest(
+    manifest: dict[str, Any],
+    *,
+    core_contracts: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Statically validate a ``plugin.json`` dict against ``wolfeden-plugin.v1``."""
+    contracts_reg = core_contracts if core_contracts is not None else load_core_contracts()
+    core_surfaces = contracts_reg.get("contracts", {})
+    reserved_prefixes = list(contracts_reg.get("reservedRoutePrefixes", []))
+    max_ttl = int(contracts_reg.get("l4MaxTtlReleases", DEFAULT_L4_MAX_TTL_RELEASES))
+
+    errors: list[dict[str, str]] = []
+    warnings: list[dict[str, str]] = []
+
+    def err(code: str, field: str, message: str) -> None:
+        errors.append({"code": code, "field": field, "message": message})
+
+    if not isinstance(manifest, dict):
+        err("INVALID_ROOT", "$", "plugin.json root must be a JSON object")
+        return {"ok": False, "pluginId": "", "errors": errors, "warnings": warnings}
+
+    schema = manifest.get("schema")
+    if schema != MANIFEST_SCHEMA:
+        err("INVALID_SCHEMA", "schema", f"schema must be '{MANIFEST_SCHEMA}', got {schema!r}")
+
+    plugin_id = manifest.get("id", "")
+    if not is_valid_plugin_id(plugin_id):
+        err(
+            "INVALID_PLUGIN_ID",
+            "id",
+            f"id {plugin_id!r} must match 'core.<slug>', 'local.<slug>', or 'community.<author>.<slug>'",
+        )
+        plugin_id = str(plugin_id) if plugin_id is not None else ""
+
+    name = manifest.get("name")
+    if not isinstance(name, str) or not name.strip():
+        err("INVALID_NAME", "name", "name must be a non-empty string")
+
+    version = manifest.get("version")
+    if not isinstance(version, str) or parse_semver(version, require_full=True) is None:
+        err("INVALID_VERSION", "version", f"version {version!r} must be a valid full SemVer string (X.Y.Z)")
+
+    origin = manifest.get("origin")
+    if origin is not None:
+        if origin not in VALID_ORIGINS:
+            err("INVALID_ORIGIN", "origin", f"origin {origin!r} must be one of {sorted(VALID_ORIGINS)}")
+        elif is_valid_plugin_id(plugin_id) and plugin_id.startswith("core.") and origin != "core":
+            err("CORE_NAMESPACE_SPOOF", "id", "only origin 'core' may use the 'core.*' plugin namespace")
+
+    trust_tier = manifest.get("trustTier")
+    if trust_tier not in VALID_TRUST_TIERS:
+        err(
+            "INVALID_TRUST_TIER",
+            "trustTier",
+            f"trustTier {trust_tier!r} must be one of {sorted(VALID_TRUST_TIERS)}",
+        )
+
+    # Contracts: every declared surface must exist in core-contracts.json and have a valid range.
+    contracts = manifest.get("contracts")
+    if not isinstance(contracts, dict) or not contracts:
+        err("MISSING_CONTRACTS", "contracts", "contracts must be a non-empty object of surface SemVer ranges")
+    else:
+        for surface, req_range in contracts.items():
+            if surface not in core_surfaces:
+                err(
+                    "UNKNOWN_CONTRACT_SURFACE",
+                    f"contracts.{surface}",
+                    f"unknown contract surface {surface!r}",
+                )
+            elif not validate_semver_range(req_range):
+                err(
+                    "INVALID_SEMVER_RANGE",
+                    f"contracts.{surface}",
+                    f"invalid SemVer range {req_range!r} for surface {surface!r}",
+                )
+
+    # Runtime: v1 allows subprocess_rpc only.
+    runtime = manifest.get("runtime")
+    if not isinstance(runtime, dict):
+        err("INVALID_RUNTIME", "runtime", "runtime must be an object with kind 'subprocess_rpc'")
+    else:
+        kind = runtime.get("kind")
+        if kind != "subprocess_rpc":
+            err(
+                "INVALID_RUNTIME_KIND",
+                "runtime.kind",
+                f"runtime.kind must be 'subprocess_rpc' in v1, got {kind!r}",
+            )
+        entry = runtime.get("entry")
+        if not isinstance(entry, str) or normalize_repo_rel_path(entry) is None:
+            err(
+                "INVALID_RUNTIME_ENTRY",
+                "runtime.entry",
+                f"runtime.entry {entry!r} must be a safe relative path",
+            )
+        for num_field in ("startupTimeoutMs", "timeoutMs", "maxRssMb", "maxInFlight"):
+            if num_field in runtime:
+                val = runtime[num_field]
+                if isinstance(val, bool) or not isinstance(val, int) or val <= 0:
+                    err(
+                        "INVALID_RUNTIME_LIMIT",
+                        f"runtime.{num_field}",
+                        f"runtime.{num_field} must be a positive integer",
+                    )
+
+    # Permissions (optional).
+    perms = manifest.get("permissions")
+    if perms is not None:
+        if not isinstance(perms, dict):
+            err("INVALID_PERMISSIONS", "permissions", "permissions must be an object")
+        else:
+            for list_key in ("fsZoneC", "network", "secrets", "coreReadScopes", "coreWriteScopes"):
+                if list_key in perms:
+                    vals = perms[list_key]
+                    if not isinstance(vals, list) or not all(isinstance(v, str) and v.strip() for v in vals):
+                        err(
+                            "INVALID_PERMISSIONS",
+                            f"permissions.{list_key}",
+                            f"permissions.{list_key} must be a list of non-empty strings",
+                        )
+            for idx, secret_name in enumerate(perms.get("secrets", []) if isinstance(perms.get("secrets"), list) else []):
+                if isinstance(secret_name, str) and not _SECRET_NAME_RE.match(secret_name):
+                    err(
+                        "INVALID_SECRET_NAME",
+                        f"permissions.secrets[{idx}]",
+                        f"secret reference {secret_name!r} must be a symbolic key name",
+                    )
+
+    # Contributes (optional).
+    contributes = manifest.get("contributes")
+    if contributes is not None:
+        if not isinstance(contributes, dict):
+            err("INVALID_CONTRIBUTES", "contributes", "contributes must be an object")
+        else:
+            # Skills: <plugin_id>:<kebab-name>
+            skills = contributes.get("skills")
+            if skills is not None:
+                if not isinstance(skills, list):
+                    err("INVALID_SKILLS", "contributes.skills", "contributes.skills must be a list")
+                else:
+                    for idx, skill_id in enumerate(skills):
+                        expected = plugin_id if is_valid_plugin_id(plugin_id) else None
+                        if not is_valid_namespaced_skill(skill_id, expected_plugin_id=expected):
+                            err(
+                                "INVALID_SKILL_NAMESPACE",
+                                f"contributes.skills[{idx}]",
+                                f"skill {skill_id!r} must be namespaced as '{plugin_id or '<plugin_id>'}:<kebab-name>'",
+                            )
+
+            # Commands: <plugin_id>:<kebab-name> (string or dict with id/name)
+            commands = contributes.get("commands")
+            if commands is not None:
+                if not isinstance(commands, list):
+                    err("INVALID_COMMANDS", "contributes.commands", "contributes.commands must be a list")
+                else:
+                    for idx, cmd in enumerate(commands):
+                        cmd_id = cmd if isinstance(cmd, str) else (cmd.get("id") if isinstance(cmd, dict) else None)
+                        expected = plugin_id if is_valid_plugin_id(plugin_id) else None
+                        if not is_valid_namespaced_skill(cmd_id, expected_plugin_id=expected):
+                            err(
+                                "INVALID_COMMAND_NAMESPACE",
+                                f"contributes.commands[{idx}]",
+                                f"command {cmd_id!r} must be namespaced as '{plugin_id or '<plugin_id>'}:<kebab-name>'",
+                            )
+
+            # Routes: strictly fenced under /api/plugins/<plugin_id>/*
+            routes = contributes.get("routes")
+            if routes is not None:
+                if not isinstance(routes, list):
+                    err("INVALID_ROUTES", "contributes.routes", "contributes.routes must be a list")
+                else:
+                    for idx, route in enumerate(routes):
+                        route_err = _validate_route(route, plugin_id, reserved_prefixes)
+                        if route_err is not None:
+                            err("INVALID_ROUTE_FENCE", f"contributes.routes[{idx}]", route_err)
+
+            # Hooks: cannot weaken or claim immutable Gate 0 hooks / priority 0.
+            hooks = contributes.get("hooks")
+            if hooks is not None:
+                if not isinstance(hooks, list):
+                    err("INVALID_HOOKS", "contributes.hooks", "contributes.hooks must be a list")
+                else:
+                    for idx, hook in enumerate(hooks):
+                        if not isinstance(hook, dict):
+                            err("INVALID_HOOK", f"contributes.hooks[{idx}]", "hook entry must be an object")
+                            continue
+                        if hook.get("priority") == 0:
+                            err(
+                                "IMMUTABLE_HOOK_PRIORITY",
+                                f"contributes.hooks[{idx}].priority",
+                                "priority 0 is reserved for immutable Gate 0 hooks",
+                            )
+                        target_name = str(hook.get("target") or hook.get("entry") or "").replace("\\", "/").rsplit("/", 1)[-1].lower()
+                        if target_name in IMMUTABLE_GATE0_HOOKS:
+                            err(
+                                "IMMUTABLE_HOOK_TARGET",
+                                f"contributes.hooks[{idx}]",
+                                f"plugins cannot replace or override immutable Gate 0 hook {target_name!r}",
+                            )
+
+            # UI slots: must match v1UiSlots and use sandboxed-iframe in v1.
+            ui_slots = contributes.get("uiSlots")
+            if ui_slots is not None:
+                if not isinstance(ui_slots, list):
+                    err("INVALID_UI_SLOTS", "contributes.uiSlots", "contributes.uiSlots must be a list")
+                else:
+                    for idx, slot_entry in enumerate(ui_slots):
+                        if not isinstance(slot_entry, dict):
+                            err("INVALID_UI_SLOT", f"contributes.uiSlots[{idx}]", "uiSlot entry must be an object")
+                            continue
+                        slot_name = slot_entry.get("slot")
+                        matched_pat, _ = match_v1_ui_slot(slot_name, contracts_reg)
+                        if matched_pat is None:
+                            err(
+                                "UNKNOWN_UI_SLOT",
+                                f"contributes.uiSlots[{idx}].slot",
+                                f"slot {slot_name!r} is not a registered v1 UI slot",
+                            )
+                        slot_id = slot_entry.get("id")
+                        if not isinstance(slot_id, str) or not _KEBAB_RE.match(slot_id):
+                            err(
+                                "INVALID_UI_SLOT_ID",
+                                f"contributes.uiSlots[{idx}].id",
+                                f"uiSlot id {slot_id!r} must be lowercase kebab-case",
+                            )
+                        mode = slot_entry.get("mode")
+                        if mode != "sandboxed-iframe":
+                            err(
+                                "INVALID_UI_SLOT_MODE",
+                                f"contributes.uiSlots[{idx}].mode",
+                                f"v1 UI slot mode must be 'sandboxed-iframe', got {mode!r}",
+                            )
+                        entry = slot_entry.get("entry")
+                        if not isinstance(entry, str) or normalize_repo_rel_path(entry) is None:
+                            err(
+                                "INVALID_UI_SLOT_ENTRY",
+                                f"contributes.uiSlots[{idx}].entry",
+                                f"uiSlot entry {entry!r} must be a safe relative path",
+                            )
+
+            # L4 patches: banned path guard + anchor fields + 3-release TTL ceiling.
+            l4_patches = contributes.get("l4Patches")
+            if l4_patches is not None:
+                if not isinstance(l4_patches, list):
+                    err("INVALID_L4_PATCHES", "contributes.l4Patches", "contributes.l4Patches must be a list")
+                else:
+                    for idx, patch in enumerate(l4_patches):
+                        if not isinstance(patch, dict):
+                            err("INVALID_L4_PATCH", f"contributes.l4Patches[{idx}]", "l4Patch entry must be an object")
+                            continue
+                        target_file = patch.get("targetFile")
+                        if not isinstance(target_file, str) or not target_file.strip():
+                            err(
+                                "INVALID_L4_TARGET",
+                                f"contributes.l4Patches[{idx}].targetFile",
+                                "l4Patch targetFile must be a non-empty relative path",
+                            )
+                        else:
+                            banned, rule = is_banned_l4_path(target_file, contracts_reg)
+                            if banned:
+                                err(
+                                    "BANNED_L4_PATH",
+                                    f"contributes.l4Patches[{idx}].targetFile",
+                                    f"L4 patch target {target_file!r} is hard-banned (rule: {rule})",
+                                )
+                        for req_key in ("anchorType", "anchorSymbol", "intent"):
+                            val = patch.get(req_key)
+                            if not isinstance(val, str) or not val.strip():
+                                err(
+                                    "MISSING_L4_ANCHOR_FIELD",
+                                    f"contributes.l4Patches[{idx}].{req_key}",
+                                    f"l4Patch {req_key} must be a non-empty string",
+                                )
+                        sha = patch.get("expectedAnchorSha256")
+                        if not isinstance(sha, str) or not _SHA256_RE.match(sha):
+                            err(
+                                "INVALID_L4_SHA256",
+                                f"contributes.l4Patches[{idx}].expectedAnchorSha256",
+                                "expectedAnchorSha256 must be a 64-character hex SHA-256 digest",
+                            )
+                        ttl = patch.get("ttlReleases", max_ttl)
+                        if isinstance(ttl, bool) or not isinstance(ttl, int) or ttl < 1 or ttl > max_ttl:
+                            err(
+                                "INVALID_L4_TTL",
+                                f"contributes.l4Patches[{idx}].ttlReleases",
+                                f"l4Patch ttlReleases must be an integer between 1 and {max_ttl}, got {ttl!r}",
+                            )
+                        if "releasesSinceAdded" in patch:
+                            elapsed = patch["releasesSinceAdded"]
+                            if isinstance(elapsed, bool) or not isinstance(elapsed, int) or elapsed < 0:
+                                err(
+                                    "INVALID_L4_TTL",
+                                    f"contributes.l4Patches[{idx}].releasesSinceAdded",
+                                    "releasesSinceAdded must be a non-negative integer",
+                                )
+                            elif isinstance(ttl, int) and not isinstance(ttl, bool) and elapsed >= ttl:
+                                err(
+                                    "L4_TTL_EXPIRED",
+                                    f"contributes.l4Patches[{idx}].releasesSinceAdded",
+                                    f"L4 patch TTL expired ({elapsed} >= {ttl} releases); graduate to a core slot",
+                                )
+
+    # Graduation (optional).
+    graduation = manifest.get("graduation")
+    if graduation is not None:
+        if not isinstance(graduation, dict):
+            err("INVALID_GRADUATION", "graduation", "graduation must be an object")
+        else:
+            tags = graduation.get("capabilityTags")
+            if tags is not None and (
+                not isinstance(tags, list) or not all(isinstance(t, str) and t.strip() for t in tags)
+            ):
+                err(
+                    "INVALID_GRADUATION",
+                    "graduation.capabilityTags",
+                    "graduation.capabilityTags must be a list of non-empty strings",
+                )
+            if "partialAbsorb" in graduation and not isinstance(graduation["partialAbsorb"], bool):
+                err(
+                    "INVALID_GRADUATION",
+                    "graduation.partialAbsorb",
+                    "graduation.partialAbsorb must be a boolean",
+                )
+
+    return {
+        "ok": len(errors) == 0,
+        "pluginId": plugin_id,
+        "errors": errors,
+        "warnings": warnings,
+    }
+
+
+def validate_manifest_file(
+    manifest_path: Path | str,
+    *,
+    core_contracts: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Read and statically validate a ``plugin.json`` file without executing plugin code."""
+    path = Path(manifest_path)
+    try:
+        data = _read_json_object(path, label="plugin.json")
+    except (OSError, ValueError) as exc:
+        return {
+            "ok": False,
+            "pluginId": "",
+            "errors": [{"code": "MANIFEST_READ_ERROR", "field": "$", "message": str(exc)}],
+            "warnings": [],
+        }
+    return validate_manifest(data, core_contracts=core_contracts)
+
+
+# ---------------------------------------------------------------------------
+# Preflight classifier & update-gate.v1 condition builder
+# ---------------------------------------------------------------------------
+
+
+def _absorbed_capability_tags(core_contracts: dict[str, Any]) -> set[str]:
+    tags: set[str] = set()
+    for item in core_contracts.get("absorbedCapabilities", []):
+        if isinstance(item, str) and item.strip():
+            tags.add(item.strip())
+        elif isinstance(item, dict):
+            tag = item.get("tag") or item.get("capabilityTag") or item.get("id")
+            if isinstance(tag, str) and tag.strip():
+                tags.add(tag.strip())
+    return tags
+
+
+def _make_condition(
+    *,
+    cond_id: str,
+    plugin_id: str,
+    verdict_class: str,
+    mode: str,
+    reason: str,
+    can_agent_resolve: bool,
+    actions: list[dict[str, Any]],
+) -> dict[str, Any]:
+    return {
+        "id": cond_id,
+        "pluginId": plugin_id,
+        "state": "open",
+        "class": verdict_class,
+        "mode": mode,
+        "reason": reason,
+        "canAgentResolve": can_agent_resolve,
+        "actions": actions,
+    }
+
+
+def _minor_releases_elapsed(introduced_ver: str | None, target_ver: str | None) -> int | None:
+    if not introduced_ver or not target_ver:
+        return None
+    p_intro = parse_semver(introduced_ver, require_full=False)
+    p_target = parse_semver(target_ver, require_full=False)
+    if p_intro is None or p_target is None:
+        return None
+    v_intro, _ = p_intro
+    v_target, _ = p_target
+    if v_target.major > v_intro.major:
+        # Major bump counts as exceeding the 3-release TTL unless explicitly tracked otherwise.
+        return DEFAULT_L4_MAX_TTL_RELEASES + 1
+    if v_target.major == v_intro.major and v_target.minor >= v_intro.minor:
+        return v_target.minor - v_intro.minor
+    return 0
+
+
+def preflight_plugin(
+    manifest: dict[str, Any],
+    *,
+    core_contracts: dict[str, Any] | None = None,
+    symbol_moves: dict[str, Any] | None = None,
+    slot_bindings: dict[str, Any] | None = None,
+    installed_plugins: list[dict[str, Any]] | None = None,
+    current_anchors: dict[tuple[str, str], str] | None = None,
+    target_core_version: str | None = None,
+    tx_id: str = "tx_pending",
+    cond_start_index: int = 1,
+    releases_elapsed_by_patch: dict[str, int] | None = None,
+    pending_state_migration: bool = False,
+) -> dict[str, Any]:
+    """Classify a plugin manifest deterministically without executing plugin code.
+
+    Verdict precedence: ``BLOCKED`` > ``GRADUATION_PENDING`` > ``AUTO_MIGRATABLE`` > ``READY``.
+    """
+    contracts_reg = core_contracts if core_contracts is not None else load_core_contracts()
+    moves_reg = symbol_moves if symbol_moves is not None else load_symbol_moves()
+    core_surfaces = contracts_reg.get("contracts", {})
+    max_ttl = int(contracts_reg.get("l4MaxTtlReleases", DEFAULT_L4_MAX_TTL_RELEASES))
+    core_ver = target_core_version or str(contracts_reg.get("coreVersion", ""))
+
+    validation = validate_manifest(manifest, core_contracts=contracts_reg)
+    plugin_id = validation["pluginId"] or (str(manifest.get("id", "")) if isinstance(manifest, dict) else "")
+
+    verdict = "READY"
+    quarantined = False
+    reasons: list[dict[str, Any]] = []
+    conditions: list[dict[str, Any]] = []
+    remapped_anchors: list[dict[str, Any]] = []
+    absorbed_tags: list[str] = []
+    slot_collisions: list[dict[str, Any]] = []
+    next_cond = cond_start_index
+
+    def bump(new_verdict: str) -> None:
+        nonlocal verdict
+        if _VERDICT_RANK[new_verdict] > _VERDICT_RANK[verdict]:
+            verdict = new_verdict
+
+    def add_reason(code: str, vclass: str, message: str, details: dict[str, Any] | None = None) -> None:
+        entry: dict[str, Any] = {"code": code, "class": vclass, "message": message}
+        if details:
+            entry["details"] = details
+        reasons.append(entry)
+
+    def add_cond(vclass: str, mode: str, reason: str, can_agent: bool, actions: list[dict[str, Any]]) -> None:
+        nonlocal next_cond
+        conditions.append(
+            _make_condition(
+                cond_id=f"cond_{next_cond}",
+                plugin_id=plugin_id or "<unknown>",
+                verdict_class=vclass,
+                mode=mode,
+                reason=reason,
+                can_agent_resolve=can_agent,
+                actions=actions,
+            )
+        )
+        next_cond += 1
+
+    quarantine_action = {
+        "label": "Quarantine & Proceed",
+        "api": f"/api/updates/tx/{tx_id}/quarantine/{plugin_id or 'unknown'}",
+        "tier": 3,
+    }
+
+    # 1. Static validation failures -> BLOCKED.
+    if not validation["ok"]:
+        bump("BLOCKED")
+        for verr in validation["errors"]:
+            add_reason(verr["code"], "BLOCKED", f"{verr['field']}: {verr['message']}", verr)
+        summary = validation["errors"][0]["message"]
+        add_cond(
+            "BLOCKED",
+            "human_only",
+            f"Manifest validation failed ({len(validation['errors'])} error(s)): {summary}",
+            False,
+            [
+                quarantine_action,
+                {"label": "Stay Pinned on Current Version", "api": f"/api/updates/tx/{tx_id}/cancel", "tier": 2},
+            ],
+        )
+        return {
+            "pluginId": plugin_id,
+            "verdict": verdict,
+            "blocksUpdate": True,
+            "quarantined": False,
+            "reasons": reasons,
+            "conditions": conditions,
+            "remappedAnchors": remapped_anchors,
+            "absorbedTags": absorbed_tags,
+            "slotCollisions": slot_collisions,
+            "validation": validation,
+        }
+
+    # 2. Surface-scoped SemVer compatibility checks.
+    for surface, req_range in sorted(manifest.get("contracts", {}).items()):
+        available_ver = str(core_surfaces.get(surface, ""))
+        if not semver_satisfies(available_ver, req_range):
+            bump("BLOCKED")
+            msg = (
+                f"Contract mismatch on '{surface}': plugin requires {req_range!r}, "
+                f"core provides {available_ver!r}."
+            )
+            add_reason(
+                "CONTRACT_MISMATCH",
+                "BLOCKED",
+                msg,
+                {"surface": surface, "required": req_range, "available": available_ver},
+            )
+            add_cond(
+                "BLOCKED",
+                "human_only",
+                msg,
+                False,
+                [
+                    quarantine_action,
+                    {"label": "Stay Pinned on Current Version", "api": f"/api/updates/tx/{tx_id}/cancel", "tier": 2},
+                ],
+            )
+
+    # 3. Upstream capability graduation detection.
+    core_absorbed = _absorbed_capability_tags(contracts_reg)
+    graduation = manifest.get("graduation") if isinstance(manifest.get("graduation"), dict) else {}
+    plugin_tags = graduation.get("capabilityTags") if isinstance(graduation.get("capabilityTags"), list) else []
+    absorbed_tags = sorted(tag for tag in plugin_tags if tag in core_absorbed)
+    if absorbed_tags:
+        bump("GRADUATION_PENDING")
+        tags_str = ", ".join(repr(t) for t in absorbed_tags)
+        ver_label = core_ver or "target"
+        msg = (
+            f"{ver_label} includes built-in {tags_str}. "
+            "Migrate settings into Core and retire overlapping slots?"
+        )
+        add_reason("CAPABILITY_ABSORBED", "GRADUATION_PENDING", msg, {"tags": absorbed_tags})
+        actions: list[dict[str, Any]] = [
+            {
+                "label": "Graduate State to Core",
+                "api": f"/api/updates/tx/{tx_id}/graduate/{plugin_id}",
+                "tier": 3,
+            }
+        ]
+        if graduation.get("partialAbsorb"):
+            actions.append({
+                "label": "Keep Custom Slots Only (Partial)",
+                "api": f"/api/updates/tx/{tx_id}/graduate/{plugin_id}?partial=1",
+                "tier": 3,
+            })
+        actions.append({
+            "label": "Stay Pinned on Current Version",
+            "api": f"/api/updates/tx/{tx_id}/cancel",
+            "tier": 2,
+        })
+        actions.append(quarantine_action)
+        add_cond("GRADUATION_PENDING", "human_only", msg, False, actions)
+
+    # 4. Pending Zone C config/state schema migration.
+    if pending_state_migration:
+        bump("AUTO_MIGRATABLE")
+        msg = f"Plugin '{plugin_id}' requires a Zone C config/state schema migration."
+        add_reason("STATE_MIGRATION_PENDING", "AUTO_MIGRATABLE", msg)
+        cid = f"cond_{next_cond}"
+        add_cond(
+            "AUTO_MIGRATABLE",
+            "auto_dryrun",
+            msg,
+            True,
+            [
+                {
+                    "label": "Run Staging Migration",
+                    "api": f"/api/updates/tx/{tx_id}/migrate/{cid}",
+                    "tier": 2,
+                },
+                quarantine_action,
+            ],
+        )
+
+    # 5. L4 patch anchor remapping (core-symbol-moves.json), SHA-256 drift & TTL expiry.
+    contributes = manifest.get("contributes") if isinstance(manifest.get("contributes"), dict) else {}
+    for patch in contributes.get("l4Patches") or []:
+        patch_name = str(patch.get("id") or patch.get("name") or patch.get("anchorSymbol"))
+        target_file = normalize_repo_rel_path(patch["targetFile"]) or patch["targetFile"]
+        anchor_symbol = patch["anchorSymbol"]
+        expected_sha = patch["expectedAnchorSha256"].lower()
+        ttl = int(patch.get("ttlReleases", max_ttl))
+
+        # TTL expiry check via override, patch field, or minor-release delta.
+        elapsed: int | None = None
+        if releases_elapsed_by_patch and patch_name in releases_elapsed_by_patch:
+            elapsed = releases_elapsed_by_patch[patch_name]
+        elif "releasesSinceAdded" in patch:
+            elapsed = int(patch["releasesSinceAdded"])
+        else:
+            elapsed = _minor_releases_elapsed(patch.get("introducedInCore"), core_ver)
+
+        if elapsed is not None and elapsed >= ttl:
+            bump("BLOCKED")
+            msg = f"L4 overlay '{patch_name}' exceeded its {ttl}-release TTL ({elapsed} releases elapsed)."
+            add_reason(
+                "L4_TTL_EXPIRED",
+                "BLOCKED",
+                msg,
+                {"patch": patch_name, "elapsed": elapsed, "ttlReleases": ttl},
+            )
+            add_cond(
+                "BLOCKED",
+                "human_only",
+                msg,
+                False,
+                [
+                    quarantine_action,
+                    {"label": "Stay Pinned on Current Version", "api": f"/api/updates/tx/{tx_id}/cancel", "tier": 2},
+                ],
+            )
+
+        move_res = resolve_symbol_move(target_file, anchor_symbol, moves_reg)
+        if move_res["cycle_detected"]:
+            bump("BLOCKED")
+            msg = f"L4 overlay '{patch_name}' hit a cycle in core-symbol-moves.json for '{target_file}#{anchor_symbol}'."
+            add_reason("L4_SYMBOL_MOVE_CYCLE", "BLOCKED", msg, move_res)
+            add_cond("BLOCKED", "human_only", msg, False, [quarantine_action])
+            continue
+
+        resolved_file = move_res["resolved"]["file"]
+        resolved_sym = move_res["resolved"]["symbol"]
+        if move_res["moved"]:
+            remapped_anchors.append({
+                "patch": patch_name,
+                "from": move_res["original"],
+                "to": move_res["resolved"],
+                "hops": len(move_res["hops"]),
+            })
+            bump("AUTO_MIGRATABLE")
+            msg = (
+                f"L4 overlay '{patch_name}' anchor moved from {target_file}#{anchor_symbol} "
+                f"to {resolved_file}#{resolved_sym} (mapped in core-symbol-moves.json)."
+            )
+            add_reason("L4_ANCHOR_MOVED", "AUTO_MIGRATABLE", msg, move_res)
+            cid = f"cond_{next_cond}"
+            add_cond(
+                "AUTO_MIGRATABLE",
+                "pup_worktree_tier3",
+                msg,
+                True,
+                [
+                    {
+                        "label": "Let Agent Migrate in Sandbox",
+                        "api": f"/api/updates/tx/{tx_id}/migrate/{cid}",
+                        "tier": 2,
+                    },
+                    quarantine_action,
+                ],
+            )
+
+        if current_anchors is not None:
+            norm_lookup = {
+                (
+                    (normalize_repo_rel_path(f) or f).lower(),
+                    sym,
+                ): sha.lower()
+                for (f, sym), sha in current_anchors.items()
+            }
+            actual_sha = norm_lookup.get((resolved_file.lower(), resolved_sym))
+            if actual_sha is None:
+                bump("AUTO_MIGRATABLE")
+                msg = (
+                    f"L4 overlay '{patch_name}' anchor {resolved_file}#{resolved_sym} "
+                    "was not found in target core snapshot."
+                )
+                add_reason(
+                    "L4_ANCHOR_MISSING",
+                    "AUTO_MIGRATABLE",
+                    msg,
+                    {"patch": patch_name, "file": resolved_file, "symbol": resolved_sym},
+                )
+                cid = f"cond_{next_cond}"
+                add_cond(
+                    "AUTO_MIGRATABLE",
+                    "pup_worktree_tier3",
+                    msg,
+                    True,
+                    [
+                        {
+                            "label": "Let Agent Migrate in Sandbox",
+                            "api": f"/api/updates/tx/{tx_id}/migrate/{cid}",
+                            "tier": 2,
+                        },
+                        quarantine_action,
+                    ],
+                )
+            elif actual_sha != expected_sha:
+                bump("AUTO_MIGRATABLE")
+                msg = (
+                    f"L4 overlay '{patch_name}' anchor SHA-256 drifted at {resolved_file}#{resolved_sym} "
+                    f"(expected {expected_sha[:12]}..., found {actual_sha[:12]}...)."
+                )
+                add_reason(
+                    "L4_ANCHOR_SHA_DRIFT",
+                    "AUTO_MIGRATABLE",
+                    msg,
+                    {
+                        "patch": patch_name,
+                        "file": resolved_file,
+                        "symbol": resolved_sym,
+                        "expectedSha256": expected_sha,
+                        "actualSha256": actual_sha,
+                    },
+                )
+                cid = f"cond_{next_cond}"
+                add_cond(
+                    "AUTO_MIGRATABLE",
+                    "pup_worktree_tier3",
+                    msg,
+                    True,
+                    [
+                        {
+                            "label": "Let Agent Migrate in Sandbox",
+                            "api": f"/api/updates/tx/{tx_id}/migrate/{cid}",
+                            "tier": 2,
+                        },
+                        quarantine_action,
+                    ],
+                )
+
+    # 6. Exclusive UI slot collision detection (zero silent last-write-wins).
+    bindings_map = slot_bindings.get("bindings", {}) if isinstance(slot_bindings, dict) else {}
+    for slot_entry in contributes.get("uiSlots") or []:
+        if not _is_slot_exclusive(slot_entry, contracts_reg):
+            continue
+        slot_name = str(slot_entry["slot"])
+        bound_rec = bindings_map.get(slot_name) if isinstance(bindings_map, dict) else None
+        bound_owner = bound_rec.get("owner") if isinstance(bound_rec, dict) else None
+
+        others: list[str] = []
+        for other in installed_plugins or []:
+            if not isinstance(other, dict):
+                continue
+            other_id = str(other.get("id", ""))
+            if not other_id or other_id == plugin_id:
+                continue
+            other_slots = (other.get("contributes") or {}).get("uiSlots") or []
+            if any(isinstance(oslot, dict) and oslot.get("slot") == slot_name for oslot in other_slots):
+                others.append(other_id)
+        others = sorted(set(others))
+
+        if bound_owner is not None and bound_owner != plugin_id:
+            bump("BLOCKED")
+            quarantined = True
+            collision = {
+                "slot": slot_name,
+                "owner": bound_owner,
+                "competing": sorted(set(others + [plugin_id])),
+                "reason": "explicit_binding_owned_by_other",
+            }
+            slot_collisions.append(collision)
+            msg = (
+                f"Exclusive UI slot '{slot_name}' is bound to '{bound_owner}'; "
+                f"plugin '{plugin_id}' is quarantined until rebound."
+            )
+            add_reason("SLOT_COLLISION", "BLOCKED", msg, collision)
+            add_cond(
+                "BLOCKED",
+                "human_only",
+                msg,
+                False,
+                [
+                    {
+                        "label": f"Bind Slot to {plugin_id}",
+                        "api": f"/api/updates/tx/{tx_id}/bind-slot?slot={slot_name}&owner={plugin_id}",
+                        "tier": 3,
+                    },
+                    quarantine_action,
+                ],
+            )
+        elif bound_owner is None and others:
+            bump("BLOCKED")
+            quarantined = True
+            claimants = sorted(set(others + [plugin_id]))
+            collision = {
+                "slot": slot_name,
+                "owner": None,
+                "claimants": claimants,
+                "reason": "unresolved_exclusive_slot_clash",
+            }
+            slot_collisions.append(collision)
+            msg = (
+                f"Exclusive UI slot '{slot_name}' clash between {', '.join(claimants)}; "
+                "explicit binding required (no silent last-write-wins)."
+            )
+            add_reason("SLOT_COLLISION", "BLOCKED", msg, collision)
+            actions = [
+                {
+                    "label": f"Bind Slot to {cid_owner}",
+                    "api": f"/api/updates/tx/{tx_id}/bind-slot?slot={slot_name}&owner={cid_owner}",
+                    "tier": 3,
+                }
+                for cid_owner in claimants
+            ]
+            actions.append(quarantine_action)
+            add_cond("BLOCKED", "human_only", msg, False, actions)
+
+    return {
+        "pluginId": plugin_id,
+        "verdict": verdict,
+        "blocksUpdate": verdict != "READY",
+        "quarantined": quarantined,
+        "reasons": reasons,
+        "conditions": conditions,
+        "remappedAnchors": remapped_anchors,
+        "absorbedTags": absorbed_tags,
+        "slotCollisions": slot_collisions,
+        "validation": validation,
+    }
+
+
+def build_update_gate(
+    *,
+    tx_id: str,
+    target_version: str,
+    target_core_sha: str,
+    preflight_results: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Assemble an ``update-gate.v1`` payload from plugin preflight results."""
+    conditions: list[dict[str, Any]] = []
+    idx = 1
+    for res in preflight_results:
+        for cond in res.get("conditions", []):
+            cloned = dict(cond)
+            cloned["id"] = f"cond_{idx}"
+            idx += 1
+            conditions.append(cloned)
+    count = len(conditions)
+    if count == 0:
+        status = "STAGED"
+        headline = f"Update to {target_version} is ready to stage"
+    else:
+        status = "GATE_BLOCKED"
+        noun = "condition is" if count == 1 else "conditions are"
+        headline = f"Update to {target_version} is paused until {count} {noun} met"
+    return {
+        "schema": UPDATE_GATE_SCHEMA,
+        "txId": tx_id,
+        "status": status,
+        "target": {"version": target_version, "coreSha": target_core_sha},
+        "headline": headline,
+        "conditions": conditions,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Atomic Zone C slot-bindings.json manager
+# ---------------------------------------------------------------------------
+
+
+def _empty_slot_bindings() -> dict[str, Any]:
+    return {
+        "schema": SLOT_BINDINGS_SCHEMA,
+        "bindings": {},
+        "quarantined": {},
+    }
+
+
+class SlotBindingsStore:
+    """Atomic, symlink-free Zone C ``slot-bindings.json`` collision resolver.
+
+    Never applies silent last-write-wins for exclusive UI slots.
+    """
+
+    def __init__(self, path: Path | str | None = None) -> None:
+        self.path = Path(path) if path is not None else DEFAULT_SLOT_BINDINGS_PATH
+
+    def load(self) -> dict[str, Any]:
+        with _FILE_LOCK:
+            if not self.path.exists() and not self.path.is_symlink():
+                return _empty_slot_bindings()
+            try:
+                data = _read_json_object(self.path, label="slot-bindings.json", reject_symlink=True)
+            except ValueError as exc:
+                raise SlotBindingsError(str(exc)) from exc
+            if data.get("schema") != SLOT_BINDINGS_SCHEMA:
+                raise SlotBindingsError(
+                    f"slot-bindings.json schema must be '{SLOT_BINDINGS_SCHEMA}', got {data.get('schema')!r}"
+                )
+            if not isinstance(data.get("bindings"), dict) or not isinstance(data.get("quarantined"), dict):
+                raise SlotBindingsError("slot-bindings.json must contain 'bindings' and 'quarantined' objects")
+            return data
+
+    def save(self, data: dict[str, Any]) -> dict[str, Any]:
+        with _FILE_LOCK:
+            if not isinstance(data, dict) or data.get("schema") != SLOT_BINDINGS_SCHEMA:
+                raise SlotBindingsError(f"slot-bindings.json schema must be '{SLOT_BINDINGS_SCHEMA}'")
+            _atomic_write_json(self.path, data)
+            return data
+
+    def get_owner(self, slot: str) -> str | None:
+        data = self.load()
+        rec = data["bindings"].get(slot)
+        if isinstance(rec, dict) and isinstance(rec.get("owner"), str):
+            return rec["owner"]
+        return None
+
+    def bind_slot(
+        self,
+        slot: str,
+        owner_plugin_id: str,
+        *,
+        bound_by: str = "human",
+        competing: list[str] | None = None,
+    ) -> dict[str, Any]:
+        if not isinstance(slot, str) or not slot.strip():
+            raise SlotBindingsError("slot must be a non-empty string")
+        if not is_valid_plugin_id(owner_plugin_id):
+            raise SlotBindingsError(f"Invalid owner plugin ID: {owner_plugin_id!r}")
+        data = self.load()
+        clean_competing = sorted({c for c in (competing or []) if c != owner_plugin_id})
+        data["bindings"][slot] = {
+            "owner": owner_plugin_id,
+            "competing": clean_competing,
+            "boundBy": bound_by,
+            "updatedAt": _utc_now_iso(),
+        }
+        # Remove the newly bound winner from quarantine; keep any competing losers quarantined.
+        existing_q = data["quarantined"].get(slot, [])
+        if isinstance(existing_q, list):
+            kept = [entry for entry in existing_q if isinstance(entry, dict) and entry.get("pluginId") != owner_plugin_id]
+            if kept:
+                data["quarantined"][slot] = kept
+            else:
+                data["quarantined"].pop(slot, None)
+        return self.save(data)
+
+    def unbind_slot(self, slot: str) -> dict[str, Any]:
+        data = self.load()
+        data["bindings"].pop(slot, None)
+        return self.save(data)
+
+    def resolve_exclusive_slot(
+        self,
+        slot: str,
+        claimants: list[str],
+        *,
+        tx_id: str = "tx_pending",
+        cond_id: str = "cond_1",
+    ) -> dict[str, Any]:
+        """Resolve ownership for an exclusive UI slot without silent last-write-wins.
+
+        If multiple plugins claim an unbound exclusive slot, ALL claimants are
+        quarantined in ``slot-bindings.json`` and a ``BLOCKED`` ``update-gate.v1``
+        condition is returned.
+        """
+        if not isinstance(slot, str) or not slot.strip():
+            raise SlotBindingsError("slot must be a non-empty string")
+        unique_claimants = sorted({c for c in claimants if c})
+        for pid in unique_claimants:
+            if not is_valid_plugin_id(pid):
+                raise SlotBindingsError(f"Invalid claimant plugin ID: {pid!r}")
+
+        data = self.load()
+        rec = data["bindings"].get(slot)
+        bound_owner = rec.get("owner") if isinstance(rec, dict) and isinstance(rec.get("owner"), str) else None
+
+        if not unique_claimants:
+            return {
+                "slot": slot,
+                "status": "bound" if bound_owner else "unbound",
+                "owner": bound_owner,
+                "claimants": [],
+                "quarantined": [],
+                "verdict": "READY",
+                "condition": None,
+            }
+
+        now = _utc_now_iso()
+
+        # Single claimant with no conflicting explicit binding.
+        if len(unique_claimants) == 1 and (bound_owner is None or bound_owner == unique_claimants[0]):
+            owner = unique_claimants[0]
+            return {
+                "slot": slot,
+                "status": "bound" if bound_owner == owner else "resolved",
+                "owner": owner,
+                "claimants": unique_claimants,
+                "quarantined": [],
+                "verdict": "READY",
+                "condition": None,
+            }
+
+        # Explicit binding matches one of the claimants: losers are quarantined.
+        if bound_owner is not None and bound_owner in unique_claimants:
+            losers = [c for c in unique_claimants if c != bound_owner]
+            data["quarantined"][slot] = [
+                {
+                    "pluginId": loser,
+                    "reason": f"Exclusive slot '{slot}' is explicitly bound to '{bound_owner}'.",
+                    "recordedAt": now,
+                }
+                for loser in losers
+            ]
+            data["bindings"][slot]["competing"] = losers
+            data["bindings"][slot]["updatedAt"] = now
+            self.save(data)
+            cond = None
+            if losers:
+                cond = _make_condition(
+                    cond_id=cond_id,
+                    plugin_id=losers[0],
+                    verdict_class="BLOCKED",
+                    mode="human_only",
+                    reason=(
+                        f"Exclusive slot '{slot}' is bound to '{bound_owner}'; "
+                        f"competing plugin(s) {', '.join(losers)} quarantined."
+                    ),
+                    can_agent_resolve=False,
+                    actions=[
+                        {
+                            "label": f"Bind Slot to {loser}",
+                            "api": f"/api/updates/tx/{tx_id}/bind-slot?slot={slot}&owner={loser}",
+                            "tier": 3,
+                        }
+                        for loser in losers
+                    ]
+                    + [
+                        {
+                            "label": "Quarantine & Proceed",
+                            "api": f"/api/updates/tx/{tx_id}/quarantine/{losers[0]}",
+                            "tier": 3,
+                        }
+                    ],
+                )
+            return {
+                "slot": slot,
+                "status": "bound",
+                "owner": bound_owner,
+                "claimants": unique_claimants,
+                "quarantined": losers,
+                "verdict": "BLOCKED" if losers else "READY",
+                "condition": cond,
+            }
+
+        # Unresolved clash (either unbound with >=2 claimants, or bound to a non-claimant).
+        data["quarantined"][slot] = [
+            {
+                "pluginId": pid,
+                "reason": (
+                    f"Exclusive slot '{slot}' is bound to '{bound_owner}'."
+                    if bound_owner is not None
+                    else f"Unresolved exclusive slot '{slot}' clash among {', '.join(unique_claimants)}."
+                ),
+                "recordedAt": now,
+            }
+            for pid in unique_claimants
+        ]
+        self.save(data)
+        reason = (
+            f"Exclusive slot '{slot}' is bound to '{bound_owner}', conflicting with {', '.join(unique_claimants)}."
+            if bound_owner is not None
+            else (
+                f"Exclusive slot '{slot}' clash among {', '.join(unique_claimants)}; "
+                "explicit binding required (no silent last-write-wins)."
+            )
+        )
+        cond = _make_condition(
+            cond_id=cond_id,
+            plugin_id=unique_claimants[0],
+            verdict_class="BLOCKED",
+            mode="human_only",
+            reason=reason,
+            can_agent_resolve=False,
+            actions=[
+                {
+                    "label": f"Bind Slot to {pid}",
+                    "api": f"/api/updates/tx/{tx_id}/bind-slot?slot={slot}&owner={pid}",
+                    "tier": 3,
+                }
+                for pid in unique_claimants
+            ]
+            + [
+                {
+                    "label": "Quarantine & Proceed",
+                    "api": f"/api/updates/tx/{tx_id}/quarantine/{unique_claimants[0]}",
+                    "tier": 3,
+                }
+            ],
+        )
+        return {
+            "slot": slot,
+            "status": "quarantined",
+            "owner": bound_owner,
+            "claimants": unique_claimants,
+            "quarantined": unique_claimants,
+            "verdict": "BLOCKED",
+            "condition": cond,
+        }
+
+
+__all__ = [
+    "MANIFEST_SCHEMA",
+    "CORE_CONTRACTS_SCHEMA",
+    "SYMBOL_MOVES_SCHEMA",
+    "UPDATE_GATE_SCHEMA",
+    "SLOT_BINDINGS_SCHEMA",
+    "REQUIRED_CONTRACT_SURFACES",
+    "VALID_ORIGINS",
+    "VALID_TRUST_TIERS",
+    "VALID_VERDICTS",
+    "DEFAULT_CORE_CONTRACTS_PATH",
+    "DEFAULT_SYMBOL_MOVES_PATH",
+    "DEFAULT_SLOT_BINDINGS_PATH",
+    "ContractRegistryError",
+    "SlotBindingsError",
+    "SemVer",
+    "parse_semver",
+    "validate_semver_range",
+    "semver_satisfies",
+    "load_core_contracts",
+    "load_symbol_moves",
+    "is_valid_plugin_id",
+    "is_valid_namespaced_skill",
+    "normalize_repo_rel_path",
+    "is_banned_l4_path",
+    "match_v1_ui_slot",
+    "resolve_symbol_move",
+    "validate_manifest",
+    "validate_manifest_file",
+    "preflight_plugin",
+    "build_update_gate",
+    "SlotBindingsStore",
+]
