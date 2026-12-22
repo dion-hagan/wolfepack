@@ -6306,7 +6306,17 @@ def _invoke_alpha_turn(
     eff_mode = str(permission_mode or "plan").strip() or "plan"
     eff_timeout = DEFAULT_COUNCIL_TURN_TIMEOUT_S if (timeout is None or timeout <= 0) else timeout
     eff_tools = COUNCIL_READ_ONLY_TOOLS if allowed_tools is None else allowed_tools
-    return _providers.run_provider_prompt(
+
+    tool_steps = [0]
+
+    def _count_then_forward(ev):
+        if isinstance(ev, dict) and ev.get("kind") == "tool":
+            tool_steps[0] += 1
+        if callable(on_event):
+            on_event(ev)
+
+    eff_on_event = _count_then_forward if on_event is not None else on_event
+    res = _providers.run_provider_prompt(
         model=model,
         prompt=prompt,
         cwd=work_dir,
@@ -6314,10 +6324,26 @@ def _invoke_alpha_turn(
         permission_mode=eff_mode,
         timeout=eff_timeout,
         ephemeral=True,
-        on_event=on_event,
+        on_event=eff_on_event,
         stop_event=stop_event,
         allowed_tools=eff_tools,
     )
+    # wp-4y0.33: a multi-step turn can come back "ok" with a blank body (the
+    # provider streamed and captured nothing). Council must never persist that
+    # as status "done" with text "" and error None — surface it as an explicit
+    # error so the turn, the council status and the completion summary carry a
+    # diagnosis instead of a silent blank.
+    if isinstance(res, dict) and res.get("ok") and not str(res.get("text") or "").strip():
+        n_steps = tool_steps[0]
+        diag = (
+            "Provider returned empty response after %d tool step(s)" % n_steps
+            if n_steps
+            else "Provider returned empty response (no text captured)"
+        )
+        res = dict(res)
+        res["ok"] = False
+        res["error"] = str(res.get("error") or "").strip() or diag
+    return res
 
 
 def _match_alpha_token_in_text(text, handle, name=""):

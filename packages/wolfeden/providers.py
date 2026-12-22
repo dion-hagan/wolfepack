@@ -2102,6 +2102,101 @@ def _run_subprocess(cmd, cwd, env, timeout, input_text=None):
     return subprocess.run(cmd, **kwargs)
 
 
+def _agy_payload_text(obj, keys):
+    """Return the first non-empty assistant text among ``obj``'s ``keys``.
+
+    agy carries response bodies in different shapes depending on the event and
+    CLI build: plain strings, ``{"content": ...}`` / ``{"text": ...}`` dicts and
+    lists of ``{"type": "text", "text": ...}`` content blocks. wp-4y0.33.
+    """
+    if not isinstance(obj, dict):
+        return ""
+    for key in keys:
+        val = obj.get(key)
+        if isinstance(val, str):
+            if val.strip():
+                return val
+        elif isinstance(val, dict):
+            inner = _agy_payload_text(val, ("content", "text", "response"))
+            if inner:
+                return inner
+        elif isinstance(val, list):
+            blocks = [
+                blk.get("text")
+                for blk in val
+                if isinstance(blk, dict) and isinstance(blk.get("text"), str)
+            ]
+            joined = "".join(t for t in blocks if t)
+            if joined.strip():
+                return joined
+    return ""
+
+
+def _agy_step_full_text(su):
+    """Full assistant body of an agy ``agent_response`` step_update, or ""."""
+    return _agy_payload_text(su, ("text", "response", "content", "message"))
+
+
+def _agy_transcript_final_text(conv_id, tail_bytes=262144):
+    """Best-effort final assistant text from the agy brain transcript, or "".
+
+    Mirrors the harness rule in server.py (``_agy_transcript_turn_done``): the
+    last PLANNER_RESPONSE with non-empty ``content`` and no pending
+    ``tool_calls`` after the last explicit USER_INPUT is the turn's final
+    answer. Used only as a last-resort fallback when every stream capture path
+    came up empty, and it must never raise: a missing/invalid conversation id
+    or an unreadable (sandboxed) transcript all return "".
+    """
+    if not conv_id:
+        return ""
+    try:
+        path = _agy_store._resolve_transcript_path(conv_id)
+        ppath = pathlib.Path(path)
+        size = ppath.stat().st_size
+        with ppath.open("rb") as handle:
+            if size > tail_bytes:
+                handle.seek(size - tail_bytes)
+            raw = handle.read()
+    except Exception:
+        return ""
+    final_text = ""
+    user_seen = False
+    for line in raw.splitlines():
+        if not line:
+            continue
+        if b'"PLANNER_RESPONSE"' not in line and b'"USER_INPUT"' not in line and b'"GENERIC"' not in line:
+            continue
+        try:
+            obj = json.loads(line.decode("utf-8", "replace"))
+        except ValueError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        etype = str(obj.get("type") or "")
+        if etype == "USER_INPUT":
+            src = obj.get("source")
+            if src not in (None, "", "USER_EXPLICIT"):
+                continue
+            content = obj.get("content")
+            if not (isinstance(content, str) and content.strip()):
+                continue
+            user_seen = True
+            final_text = ""
+        elif etype == "GENERIC":
+            if user_seen:
+                final_text = ""
+        elif etype == "PLANNER_RESPONSE":
+            if not user_seen:
+                continue
+            content = obj.get("content")
+            tool_calls = obj.get("tool_calls")
+            if isinstance(tool_calls, list) and tool_calls:
+                final_text = ""
+            elif isinstance(content, str) and content.strip():
+                final_text = content
+    return final_text.strip()
+
+
 def _run_streaming_subprocess(cmd, cwd, env, timeout, input_text=None, on_event=None, stop_event=None):
     """Run a CLI subprocess with line-buffered stdout, emitting live events."""
     if stop_event is not None and stop_event.is_set():
@@ -2136,6 +2231,13 @@ def _run_streaming_subprocess(cmd, cwd, env, timeout, input_text=None, on_event=
     agy_pending_unindexed = [0]
     agy_thinking_seen = set()
     agy_resp_needs_sep = [False]
+    # wp-4y0.33: per-segment agent_response capture state. ``agy_seg_deltas``
+    # holds the text_delta chunks streamed for the current agent_response step
+    # and ``agy_seg_start`` the delta_chunks index it begins at, so a full-body
+    # DONE payload can be deduped or swapped in without duplicating the text.
+    agy_seg_deltas = []
+    agy_seg_start = [None]
+    agy_resp_done_seen = set()
     codex_tool_seen = set()
 
     def _emit(payload):
@@ -2193,18 +2295,68 @@ def _run_streaming_subprocess(cmd, cwd, env, timeout, input_text=None, on_event=
             st_type = str(su.get("step_type") or "")
             st_state = str(su.get("state") or "")
             delta = su.get("text_delta")
-            if isinstance(delta, str) and delta:
+            # wp-4y0.33: response deltas belong to agent_response steps only —
+            # a thinking step's text_delta must never leak into the captured
+            # answer (mirrors the server.py harness rule that text_buf stays
+            # reserved for agent_response).
+            if isinstance(delta, str) and delta and st_type != "thinking":
                 with state_lock:
                     if agy_resp_needs_sep[0] and delta_chunks:
                         delta_chunks.append("\n\n")
                         _emit({"kind": "text_delta", "text": "\n\n"})
                     agy_resp_needs_sep[0] = False
+                    if not agy_seg_deltas:
+                        agy_seg_start[0] = len(delta_chunks)
+                    agy_seg_deltas.append(delta)
                     delta_chunks.append(delta)
                 _emit({"kind": "text_delta", "text": delta})
             if st_type == "agent_response" and st_state == "DONE":
+                # wp-4y0.33: some agy builds deliver the completed body on the
+                # DONE step (text / response / content / message) instead of —
+                # or in addition to — streaming text_delta chunks. Capture the
+                # full body, deduplicating against the deltas already streamed
+                # for the same step so the response is never doubled.
+                full_txt = _agy_step_full_text(su)
+                step_idx = su.get("step_index")
+                if full_txt and step_idx is not None:
+                    r_key = (_get_sid(), step_idx)
+                    if r_key in agy_resp_done_seen:
+                        full_txt = ""  # repeated DONE body for one step: already captured
+                    else:
+                        agy_resp_done_seen.add(r_key)
                 with state_lock:
+                    seg_txt = "".join(agy_seg_deltas)
+                    if full_txt:
+                        seg_norm = " ".join(seg_txt.split())
+                        full_norm = " ".join(full_txt.split())
+                        if not seg_norm:
+                            # Nothing streamed for this step: the DONE body is it.
+                            if delta_chunks:
+                                delta_chunks.append("\n\n")
+                                _emit({"kind": "text_delta", "text": "\n\n"})
+                            delta_chunks.append(full_txt)
+                            agy_seg_start[0] = len(delta_chunks) - 1
+                            agy_seg_deltas.append(full_txt)
+                            _emit({"kind": "text_delta", "text": full_txt})
+                        elif full_norm == seg_norm or full_norm in seg_norm:
+                            pass  # deltas already carried this text (or more of it)
+                        elif seg_norm in full_norm:
+                            # DONE body is the authoritative extended version of
+                            # the streamed deltas: replace the segment, never append.
+                            if agy_seg_start[0] is not None:
+                                delta_chunks[agy_seg_start[0]:] = [full_txt]
+                        else:
+                            # Disjoint bodies: both are real text, keep them separated.
+                            delta_chunks.append("\n\n")
+                            _emit({"kind": "text_delta", "text": "\n\n"})
+                            delta_chunks.append(full_txt)
+                            agy_seg_start[0] = len(delta_chunks) - 1
+                            agy_seg_deltas.append(full_txt)
+                            _emit({"kind": "text_delta", "text": full_txt})
                     if delta_chunks:
                         agy_resp_needs_sep[0] = True
+                    agy_seg_deltas[:] = []
+                    agy_seg_start[0] = None
             elif st_type == "thinking":
                 t_key = (_get_sid(), su.get("step_index"))
                 if st_state == "DONE" or (su.get("step_index") is not None and t_key not in agy_thinking_seen):
@@ -2249,7 +2401,10 @@ def _run_streaming_subprocess(cmd, cwd, env, timeout, input_text=None, on_event=
             res_obj = ev.get("result") if isinstance(ev.get("result"), dict) else {}
             _set_sid(res_obj.get("conversation_id"))
             r_status = str(res_obj.get("status") or "").upper()
-            r_text = str(res_obj.get("response") or "").strip()
+            # wp-4y0.33: response is canonical, but some builds fill text /
+            # output / message instead. An empty response must not blank a
+            # stream that already captured deltas or full-body DONE text.
+            r_text = _agy_payload_text(res_obj, ("response", "text", "output", "message")).strip()
             r_err = str(res_obj.get("error") or ev.get("error") or "").strip()
             is_err = (r_status != "SUCCESS") if r_status else bool(r_err)
             with state_lock:
@@ -2463,6 +2618,16 @@ def _run_streaming_subprocess(cmd, cwd, env, timeout, input_text=None, on_event=
         return False, final_text, "Stopped by user", sid_val
     if is_err or res_err:
         return False, final_text, (res_err or stderr_txt or "CLI error"), sid_val
+    if rc == 0 and not final_text and sid_val:
+        # wp-4y0.33: every capture path can come up empty on a multi-step agy
+        # turn (no deltas, no full-body DONE text, no result response). Recover
+        # the final assistant text from the brain transcript as a last resort
+        # so a Council turn is never silently saved blank. Best-effort: never
+        # raises, even in sandboxes without a readable transcript.
+        try:
+            final_text = _agy_transcript_final_text(sid_val)
+        except Exception:
+            final_text = ""
     if rc == 0:
         return True, final_text, None, sid_val
     return False, final_text, (stderr_txt or f"Exit code {rc}"), sid_val
@@ -3681,9 +3846,17 @@ def run_provider_prompt(
                     obj = None
                 if isinstance(obj, dict):
                     ok_a = str(obj.get("status") or "").upper() == "SUCCESS"
-                    txt_a = str(obj.get("response") or "").strip()
+                    # wp-4y0.33: response is canonical; text / output / message
+                    # carry the body on some builds, and an empty payload after
+                    # a multi-step turn falls back to the brain transcript.
+                    txt_a = _agy_payload_text(obj, ("response", "text", "output", "message")).strip()
                     err_a = str(obj.get("error") or proc.stderr or "").strip() or None
                     cid_a = obj.get("conversation_id")
+                    if ok_a and not txt_a and isinstance(cid_a, str) and cid_a.strip():
+                        try:
+                            txt_a = _agy_transcript_final_text(cid_a.strip())
+                        except Exception:
+                            txt_a = ""
                     return _result(ok_a, text=txt_a, transport="agy_cli", error=None if ok_a else err_a, sid=cid_a)
                 return _result(proc.returncode == 0, text=(proc.stdout or "").strip(), transport="agy_cli", error=(proc.stderr or "").strip() or None)
 

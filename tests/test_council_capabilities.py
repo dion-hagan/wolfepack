@@ -1,5 +1,6 @@
 """Tests for unrestricted Council Alpha execution and Council initial context seeding."""
 
+import json
 import pathlib
 import sys
 import tempfile
@@ -19,6 +20,7 @@ from tests._isolation import install_test_sandbox  # noqa: E402
 
 install_test_sandbox()
 
+import antigravity_store as _agy_store  # noqa: E402
 import council as _council  # noqa: E402
 import providers as _providers  # noqa: E402
 import server as _server  # noqa: E402
@@ -183,6 +185,370 @@ class ProviderTimeoutAndStreamingTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual(err, "quota exceeded")
 
+    # --- wp-4y0.33: multi-step agy turns must never return blank text ---------
+
+    def test_streaming_subprocess_agy_multistep_done_text_captured_without_deltas(self):
+        # A multi-step agy turn that streams no text_delta chunks and delivers
+        # the final body on the agent_response DONE step must still return that
+        # text (previously: ok=True with text "").
+        conv_uuid = "11111111-2222-3333-4444-555555555555"
+        events = [
+            {"event": "init", "conversation_id": conv_uuid, "init": {"model": "gemini-4-neon-high"}},
+            {
+                "event": "step_update",
+                "conversation_id": conv_uuid,
+                "step_update": {"step_index": 1, "step_type": "thinking", "state": "DONE", "thinking": "Inspect the repo first."},
+            },
+            {
+                "event": "step_update",
+                "conversation_id": conv_uuid,
+                "step_update": {
+                    "step_index": 2, "step_type": "tool", "state": "ACTIVE",
+                    "tool_name": "read_file",
+                    "tool_info": {"parameters": {"Path": "/workspace/VERSION"}},
+                },
+            },
+            {
+                "event": "step_update",
+                "conversation_id": conv_uuid,
+                "step_update": {
+                    "step_index": 2, "step_type": "tool", "state": "DONE",
+                    "tool_name": "read_file",
+                    "tool_info": {"output": "1.0.0"},
+                },
+            },
+            {
+                "event": "step_update",
+                "conversation_id": conv_uuid,
+                "step_update": {
+                    "step_index": 3, "step_type": "tool", "state": "ACTIVE",
+                    "tool_name": "run_command",
+                    "tool_info": {"parameters": {"CommandLine": "git status"}},
+                },
+            },
+            {
+                "event": "step_update",
+                "conversation_id": conv_uuid,
+                "step_update": {
+                    "step_index": 3, "step_type": "tool", "state": "DONE",
+                    "tool_name": "run_command",
+                    "tool_info": {"output": "clean"},
+                },
+            },
+            {
+                "event": "step_update",
+                "conversation_id": conv_uuid,
+                "step_update": {
+                    "step_index": 4, "step_type": "agent_response", "state": "DONE",
+                    "text": "The repo is clean and VERSION is 1.0.0.",
+                },
+            },
+            {
+                "event": "result",
+                "conversation_id": conv_uuid,
+                "result": {"status": "SUCCESS", "response": "", "conversation_id": conv_uuid},
+            },
+        ]
+        script = "import json\nfor e in %r:\n    print(json.dumps(e), flush=True)\n" % (events,)
+        emitted = []
+        ok, text, err, sid = _providers._run_streaming_subprocess(
+            [sys.executable, "-c", script],
+            cwd=str(ROOT),
+            env=None,
+            timeout=None,
+            on_event=emitted.append,
+        )
+        self.assertTrue(ok)
+        self.assertEqual(text, "The repo is clean and VERSION is 1.0.0.")
+        self.assertIsNone(err)
+        self.assertEqual(sid, conv_uuid)
+        # The live stream shows the DONE body exactly once.
+        streamed = "".join(e.get("text") or "" for e in emitted if e.get("kind") == "text_delta")
+        self.assertEqual(streamed, text)
+
+    def test_streaming_subprocess_agy_done_text_deduped_against_streamed_deltas(self):
+        # When deltas AND a matching full DONE body arrive for the same step,
+        # the response must be captured exactly once — never doubled.
+        conv_uuid = "33333333-4444-5555-6666-777777777777"
+        events = [
+            {"event": "init", "conversation_id": conv_uuid, "init": {"model": "gemini-4-neon-high"}},
+            {
+                "event": "step_update",
+                "conversation_id": conv_uuid,
+                "step_update": {"step_index": 1, "step_type": "agent_response", "text_delta": "Hello "},
+            },
+            {
+                "event": "step_update",
+                "conversation_id": conv_uuid,
+                "step_update": {"step_index": 1, "step_type": "agent_response", "text_delta": "world."},
+            },
+            {
+                "event": "step_update",
+                "conversation_id": conv_uuid,
+                "step_update": {"step_index": 1, "step_type": "agent_response", "state": "DONE", "text": "Hello world."},
+            },
+            {
+                "event": "result",
+                "conversation_id": conv_uuid,
+                "result": {"status": "SUCCESS", "response": "", "conversation_id": conv_uuid},
+            },
+        ]
+        script = "import json\nfor e in %r:\n    print(json.dumps(e), flush=True)\n" % (events,)
+        emitted = []
+        ok, text, err, _sid = _providers._run_streaming_subprocess(
+            [sys.executable, "-c", script],
+            cwd=str(ROOT),
+            env=None,
+            timeout=None,
+            on_event=emitted.append,
+        )
+        self.assertTrue(ok)
+        self.assertEqual(text, "Hello world.")
+        self.assertIsNone(err)
+        streamed = "".join(e.get("text") or "" for e in emitted if e.get("kind") == "text_delta")
+        self.assertEqual(streamed, "Hello world.")
+
+    def test_streaming_subprocess_agy_done_text_extends_streamed_deltas(self):
+        # When the DONE body is the authoritative extended version of the
+        # streamed deltas, the segment is replaced — never appended to.
+        conv_uuid = "44444444-5555-6666-8888-999999999999"
+        events = [
+            {"event": "init", "conversation_id": conv_uuid, "init": {"model": "gemini-4-neon-high"}},
+            {
+                "event": "step_update",
+                "conversation_id": conv_uuid,
+                "step_update": {"step_index": 1, "step_type": "agent_response", "text_delta": "Part "},
+            },
+            {
+                "event": "step_update",
+                "conversation_id": conv_uuid,
+                "step_update": {"step_index": 1, "step_type": "agent_response", "text_delta": "one."},
+            },
+            {
+                "event": "step_update",
+                "conversation_id": conv_uuid,
+                "step_update": {"step_index": 1, "step_type": "agent_response", "state": "DONE", "text": "Part one. Done."},
+            },
+            {
+                "event": "result",
+                "conversation_id": conv_uuid,
+                "result": {"status": "SUCCESS", "response": "", "conversation_id": conv_uuid},
+            },
+        ]
+        script = "import json\nfor e in %r:\n    print(json.dumps(e), flush=True)\n" % (events,)
+        ok, text, err, _sid = _providers._run_streaming_subprocess(
+            [sys.executable, "-c", script], cwd=str(ROOT), env=None, timeout=None
+        )
+        self.assertTrue(ok)
+        self.assertEqual(text, "Part one. Done.")
+        self.assertIsNone(err)
+
+    def test_streaming_subprocess_agy_intermediate_and_final_responses_captured(self):
+        # Multi-step turn: an intermediate agent_response before tool calls and
+        # a final one after — the final text must be captured.
+        conv_uuid = "66666666-7777-8888-9999-aaaaaaaaaaaa"
+        events = [
+            {"event": "init", "conversation_id": conv_uuid, "init": {"model": "gemini-4-neon-high"}},
+            {
+                "event": "step_update",
+                "conversation_id": conv_uuid,
+                "step_update": {
+                    "step_index": 1, "step_type": "agent_response", "state": "DONE",
+                    "text": "Let me check the repo.",
+                },
+            },
+            {
+                "event": "step_update",
+                "conversation_id": conv_uuid,
+                "step_update": {
+                    "step_index": 2, "step_type": "tool", "state": "ACTIVE",
+                    "tool_name": "read_file",
+                    "tool_info": {"parameters": {"Path": "/workspace/VERSION"}},
+                },
+            },
+            {
+                "event": "step_update",
+                "conversation_id": conv_uuid,
+                "step_update": {
+                    "step_index": 2, "step_type": "tool", "state": "DONE",
+                    "tool_name": "read_file",
+                    "tool_info": {"output": "1.0.0"},
+                },
+            },
+            {
+                "event": "step_update",
+                "conversation_id": conv_uuid,
+                "step_update": {
+                    "step_index": 3, "step_type": "agent_response", "state": "DONE",
+                    "text": "The repo is clean; VERSION is 1.0.0.",
+                },
+            },
+            {
+                "event": "result",
+                "conversation_id": conv_uuid,
+                "result": {"status": "SUCCESS", "response": "", "conversation_id": conv_uuid},
+            },
+        ]
+        script = "import json\nfor e in %r:\n    print(json.dumps(e), flush=True)\n" % (events,)
+        ok, text, err, _sid = _providers._run_streaming_subprocess(
+            [sys.executable, "-c", script], cwd=str(ROOT), env=None, timeout=None
+        )
+        self.assertTrue(ok)
+        self.assertIn("The repo is clean; VERSION is 1.0.0.", text)
+        self.assertIn("Let me check the repo.", text)
+        self.assertEqual(text, "Let me check the repo.\n\nThe repo is clean; VERSION is 1.0.0.")
+        self.assertIsNone(err)
+
+    def test_streaming_subprocess_agy_result_body_key_fallbacks(self):
+        # An empty result.response must not blank a captured stream: the
+        # result body falls back to text / output / message keys.
+        conv_uuid = "77777777-8888-9999-aaaaaaaa-bbbbbbbbbbbb"
+        events = [
+            {"event": "init", "conversation_id": conv_uuid, "init": {"model": "gemini-4-neon-high"}},
+            {
+                "event": "step_update",
+                "conversation_id": conv_uuid,
+                "step_update": {"step_index": 1, "step_type": "agent_response", "text_delta": "Checking now."},
+            },
+            {
+                "event": "result",
+                "conversation_id": conv_uuid,
+                "result": {"status": "SUCCESS", "response": "", "output": "Final answer is 42."},
+            },
+        ]
+        script = "import json\nfor e in %r:\n    print(json.dumps(e), flush=True)\n" % (events,)
+        ok, text, err, _sid = _providers._run_streaming_subprocess(
+            [sys.executable, "-c", script], cwd=str(ROOT), env=None, timeout=None
+        )
+        self.assertTrue(ok)
+        self.assertEqual(text, "Final answer is 42.")
+        self.assertIsNone(err)
+
+    def test_agy_payload_text_shape_handling(self):
+        # Unit-level coverage of the body-shape extraction shared by the
+        # streaming and non-streaming agy paths.
+        self.assertEqual(_providers._agy_payload_text({"response": "R", "text": "T"}, ("response", "text")), "R")
+        self.assertEqual(_providers._agy_payload_text({"response": "   ", "text": "T"}, ("response", "text")), "T")
+        self.assertEqual(_providers._agy_payload_text({"message": {"content": "M"}}, ("message",)), "M")
+        self.assertEqual(
+            _providers._agy_payload_text(
+                {"content": [{"type": "text", "text": "B1"}, {"type": "text", "text": "B2"}]},
+                ("content",),
+            ),
+            "B1B2",
+        )
+        self.assertEqual(_providers._agy_payload_text({}, ("text",)), "")
+        self.assertEqual(_providers._agy_payload_text(None, ("text",)), "")
+        self.assertEqual(
+            _providers._agy_step_full_text({"step_type": "agent_response", "state": "DONE", "response": "R"}),
+            "R",
+        )
+
+    def test_streaming_subprocess_agy_empty_stream_falls_back_to_transcript(self):
+        # When every capture path is empty but the conversation id is known,
+        # the final PLANNER_RESPONSE text is recovered from the brain
+        # transcript (server.py harness rule: last PLANNER_RESPONSE with
+        # content and no pending tool_calls after the last explicit USER_INPUT).
+        conv_uuid = "12345678-1234-5678-9abc-def012345678"
+        events = [
+            {"event": "init", "conversation_id": conv_uuid, "init": {"model": "gemini-4-neon-high"}},
+            {
+                "event": "step_update",
+                "conversation_id": conv_uuid,
+                "step_update": {
+                    "step_index": 1, "step_type": "tool", "state": "ACTIVE",
+                    "tool_name": "read_file", "tool_info": {},
+                },
+            },
+            {
+                "event": "step_update",
+                "conversation_id": conv_uuid,
+                "step_update": {
+                    "step_index": 1, "step_type": "tool", "state": "DONE",
+                    "tool_name": "read_file", "tool_info": {},
+                },
+            },
+            {
+                "event": "result",
+                "conversation_id": conv_uuid,
+                "result": {"status": "SUCCESS", "response": "", "conversation_id": conv_uuid},
+            },
+        ]
+        script = "import json\nfor e in %r:\n    print(json.dumps(e), flush=True)\n" % (events,)
+        with tempfile.TemporaryDirectory() as tmp:
+            brain = pathlib.Path(tmp)
+            log_path = brain / conv_uuid / ".system_generated" / "logs" / "transcript.jsonl"
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            lines = [
+                {"type": "USER_INPUT", "source": "USER_EXPLICIT", "created_at": "2026-12-22T10:00:00Z", "content": "council question"},
+                {"type": "PLANNER_RESPONSE", "created_at": "2026-12-22T10:00:01Z", "content": "", "tool_calls": [{"name": "read_file"}]},
+                {"type": "PLANNER_RESPONSE", "created_at": "2026-12-22T10:00:05Z", "content": "Recovered final answer from the transcript."},
+            ]
+            log_path.write_text("\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
+            with mock.patch.object(_agy_store, "ANTIGRAVITY_CLI_BRAIN_DIR", brain):
+                ok, text, err, sid = _providers._run_streaming_subprocess(
+                    [sys.executable, "-c", script], cwd=str(ROOT), env=None, timeout=None
+                )
+        self.assertTrue(ok)
+        self.assertEqual(text, "Recovered final answer from the transcript.")
+        self.assertIsNone(err)
+        self.assertEqual(sid, conv_uuid)
+
+    def test_run_provider_prompt_agy_json_mode_captures_alternate_body_keys(self):
+        # Non-streaming agy JSON payload: response empty but text / output /
+        # message carries the body.
+        class _FakeProc:
+            returncode = 0
+            stderr = ""
+
+        with mock.patch.object(_providers, "_try_antigravity_sdk", return_value=None), \
+             mock.patch.object(_providers, "probe_native_cli_status", return_value={"agy": {"authenticated": True, "bin_path": "agy"}}):
+            for key in ("text", "output", "message"):
+                proc = _FakeProc()
+                proc.stdout = json.dumps({
+                    "status": "SUCCESS",
+                    "response": "",
+                    key: "JSON body via %s" % key,
+                    "conversation_id": "11111111-2222-3333-4444-555555555555",
+                })
+                with mock.patch.object(_providers, "_run_subprocess", return_value=proc):
+                    res = _providers.run_provider_prompt(
+                        "antigravity-pro", "hi", str(ROOT), permission_mode="plan", timeout=None
+                    )
+                self.assertTrue(res["ok"], key)
+                self.assertEqual(res["text"], "JSON body via %s" % key, key)
+                self.assertEqual(res["transport"], "agy_cli")
+
+    def test_run_provider_prompt_agy_json_empty_response_falls_back_to_transcript(self):
+        # Non-streaming agy JSON with an empty response and a known
+        # conversation id: the transcript fallback recovers the final text.
+        conv_uuid = "22222222-3333-4444-5555-666666666666"
+
+        class _FakeProc:
+            returncode = 0
+            stderr = ""
+            stdout = json.dumps({"status": "SUCCESS", "response": "", "conversation_id": conv_uuid})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            brain = pathlib.Path(tmp)
+            log_path = brain / conv_uuid / ".system_generated" / "logs" / "transcript.jsonl"
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            lines = [
+                {"type": "USER_INPUT", "source": "USER_EXPLICIT", "created_at": "2026-12-22T11:00:00Z", "content": "council question"},
+                {"type": "PLANNER_RESPONSE", "created_at": "2026-12-22T11:00:05Z", "content": "Recovered JSON answer."},
+            ]
+            log_path.write_text("\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
+            with mock.patch.object(_agy_store, "ANTIGRAVITY_CLI_BRAIN_DIR", brain), \
+                 mock.patch.object(_providers, "_try_antigravity_sdk", return_value=None), \
+                 mock.patch.object(_providers, "probe_native_cli_status", return_value={"agy": {"authenticated": True, "bin_path": "agy"}}), \
+                 mock.patch.object(_providers, "_run_subprocess", return_value=_FakeProc()):
+                res = _providers.run_provider_prompt(
+                    "antigravity-pro", "hi", str(ROOT), permission_mode="plan", timeout=None
+                )
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["text"], "Recovered JSON answer.")
+        self.assertEqual(res["transport"], "agy_cli")
+
     def test_streaming_subprocess_parses_codex_json_events(self):
         events = [
             {"type": "item.started", "item": {"id": "cmd1", "type": "command_execution", "command": "pytest -q"}},
@@ -286,6 +652,90 @@ class CouncilCapabilitiesAndContextTests(unittest.TestCase):
         self.assertGreater(kwargs["timeout"], 0)
         self.assertEqual(kwargs["allowed_tools"], _server.COUNCIL_READ_ONLY_TOOLS)
         self.assertTrue(kwargs["ephemeral"])
+
+    # --- wp-4y0.33: empty provider text must never persist as a silent "done" --
+
+    def test_invoke_alpha_turn_empty_provider_text_surfaces_explicit_error(self):
+        original = {
+            "ok": True,
+            "text": "   ",
+            "model": "antigravity-pro",
+            "transport": "agy_cli",
+            "error": None,
+        }
+        with mock.patch.object(_providers, "run_provider_prompt", return_value=original):
+            res = _server._invoke_alpha_turn(
+                {"handle": "alpha1", "model": "antigravity-pro"}, "prompt", str(ROOT)
+            )
+        # The blank "ok" result becomes an explicit error ...
+        self.assertFalse(res["ok"])
+        self.assertIn("empty response", str(res["error"]))
+        # ... without mutating the provider's own result dict.
+        self.assertTrue(original["ok"])
+        self.assertEqual(original["text"], "   ")
+        self.assertIsNone(original["error"])
+        # ... and Council normalization keeps it an error turn, not a silent done.
+        ok, text, _model, error = _council._normalize_invoke_result(
+            res, {"handle": "alpha1", "model": "antigravity-pro"}
+        )
+        self.assertFalse(ok)
+        self.assertEqual(text, "")
+        self.assertIn("empty response", error)
+
+    def test_invoke_alpha_turn_empty_text_error_counts_tool_steps(self):
+        def fake_run(**kwargs):
+            on_event = kwargs.get("on_event")
+            if callable(on_event):
+                on_event({"kind": "tool", "name": "Read", "summary": "VERSION"})
+                on_event({"kind": "tool", "name": "Grep", "summary": "pattern"})
+            return {"ok": True, "text": "", "error": None}
+
+        with mock.patch.object(_providers, "run_provider_prompt", side_effect=fake_run):
+            res = _server._invoke_alpha_turn(
+                {"handle": "alpha1", "model": "antigravity-pro"},
+                "prompt",
+                str(ROOT),
+                on_event=lambda _e: None,
+            )
+        self.assertFalse(res["ok"])
+        self.assertIn("after 2 tool step(s)", str(res["error"]))
+
+    def test_council_persists_error_turn_not_silent_done_for_empty_text(self):
+        # End-to-end: a provider that comes back "ok" with a blank body must
+        # produce error turns and an errored council — never status "done"
+        # with text "" and error None.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            councils_file = tmp_path / "councils.json"
+            alphas_file = tmp_path / "alphas.json"
+            blank = {"ok": True, "text": "", "model": "antigravity-pro", "transport": "agy_cli", "error": None}
+            with mock.patch.object(_providers, "run_provider_prompt", return_value=dict(blank)):
+                res = _council.start_council(
+                    {
+                        "topic": "Empty provider regression",
+                        "participants": ["wolfe", "neon"],
+                        "max_rounds": 1,
+                        "cwd": str(ROOT),
+                    },
+                    _server._invoke_alpha_turn,
+                    path=councils_file,
+                    alphas_path=alphas_file,
+                    background=False,
+                )
+            self.assertEqual(res["status"], "error")
+            # turns = the initial user topic turn + one alpha turn per participant.
+            alpha_turns = [t for t in (res.get("turns") or []) if t.get("speaker_type") == "alpha"]
+            self.assertEqual(len(alpha_turns), 2)
+            for turn in alpha_turns:
+                self.assertEqual(turn["status"], "error")
+                self.assertEqual(turn["text"], "")
+                self.assertIn("empty response", str(turn["error"]))
+            self.assertFalse(res.get("summary"))
+            # The same turns landed in the persisted council file.
+            persisted = json.loads(councils_file.read_text(encoding="utf-8"))
+            self.assertEqual(len(persisted), 1)
+            self.assertEqual(persisted[0]["status"], "error")
+            self.assertEqual(len(persisted[0].get("turns") or []), 3)
 
     def test_council_persists_context_and_injects_into_prompt_on_every_round(self):
         with tempfile.TemporaryDirectory() as tmp:
