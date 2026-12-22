@@ -1,0 +1,1064 @@
+"""Server-backed Smart Queue Triage for WolfeDen (wp-06a.6 Phase 1).
+
+Gives the browser composer queue and the server-side ``_PARENT_WAKE_QUEUES``
+callback deques a peek / batch-claim / defer-undefer surface plus a zero-token
+queue-context preamble, replacing the old strictly-FIFO 1-by-1 pop.
+
+Design rules (CLAUDE.md §22 Monolith Freeze applies to the wiring in
+``server.py``, not to this module):
+
+* **stdlib only, never ``import server``.** ``server.py`` imports this module and
+  passes itself in as ``srv`` so the callback deques can be read/mutated.
+* Composer items are persisted **atomically** (temp file + ``os.fsync`` +
+  ``os.replace``) at ``WOLFEPACK_THREAD_QUEUES_PATH`` (default
+  ``~/.wolfepack/thread-queues.json``). The path is resolved at *call* time so
+  the test sandbox can redirect it.
+* Callback items live in ``srv._PARENT_WAKE_QUEUES`` (deques of raw dicts). This
+  module mutates those dicts in place (assigning a stable ``queue_id``) and never
+  persists them -- the wake queue is ephemeral server state.
+* **Lock order:** ``_QUEUE_LOCK`` then ``srv._PARENT_WAKE_LOCK``, never the
+  reverse. ``select_next_ready_callback`` is lock-free so the drain path (which
+  already holds the reentrant wake lock) can call it without deadlock.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import datetime
+import json
+import os
+import pathlib
+import re
+import secrets
+import tempfile
+import threading
+from typing import Any
+
+# --------------------------------------------------------------------------
+# Constants
+# --------------------------------------------------------------------------
+
+#: Default on-disk location of the persisted composer queue store. Redirected by
+#: the test sandbox (``tests/_isolation.py``) and by ``WOLFEPACK_THREAD_QUEUES_PATH``.
+DEFAULT_QUEUE_PATH = pathlib.Path.home() / ".wolfepack" / "thread-queues.json"
+QUEUE_PATH_ENV = "WOLFEPACK_THREAD_QUEUES_PATH"
+
+SCHEMA_VERSION = 1
+
+#: Hard cap on stored items per thread (composer). Enqueue prunes claimed items
+#: first, then refuses with ``ValueError`` when still full.
+MAX_THREAD_QUEUE_ITEMS = 100
+#: ``batch_claim`` window: clamp ``max_items`` into ``[1, MAX_BATCH_CLAIM]``.
+MAX_BATCH_CLAIM = 20
+DEFAULT_BATCH_CLAIM = 5
+
+MAX_TEXT_LEN = 32_000
+MAX_SENDER_LEN = 128
+MAX_REASON_LEN = 500
+MAX_METADATA_BYTES = 8_192
+MAX_THREAD_ID_LEN = 512
+
+#: Default number of items previewed in the zero-token context preamble.
+MAX_PREVIEW_ITEMS = 5
+PREVIEW_TEXT_LEN = 80
+
+VALID_PRIORITIES = frozenset({"high", "normal", "low"})
+#: Lower rank == claimed first.
+PRIORITY_RANK = {"high": 0, "normal": 1, "low": 2}
+VALID_STATUSES = frozenset({"queued", "deferred", "claimed"})
+
+_ITEM_ID_RE = re.compile(r"^q_[0-9a-f]{12}$")
+_CALLBACK_ID_RE = re.compile(r"^cb_[0-9a-f]{12}$")
+
+# --------------------------------------------------------------------------
+# In-memory state (guarded by _QUEUE_LOCK)
+# --------------------------------------------------------------------------
+
+_QUEUE_LOCK = threading.RLock()
+#: thread_id -> list[composer item dict]
+_thread_queues: dict[str, list[dict]] = {}
+#: Once True the in-memory store is authoritative; False forces a disk reload.
+_loaded = False
+
+
+# --------------------------------------------------------------------------
+# Time helpers (mirror beads_initiatives.py / task_ledger.py)
+# --------------------------------------------------------------------------
+
+
+def _utc_now() -> datetime.datetime:
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def _iso_utc(dt: datetime.datetime) -> str:
+    """Format an aware datetime as ``YYYY-MM-DDTHH:MM:SSZ`` (UTC)."""
+    return dt.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _parse_iso_utc(raw: Any) -> datetime.datetime | None:
+    """Parse an ISO-8601 timestamp (``Z``/``z``/offset tolerant) to aware UTC.
+
+    Returns ``None`` when the value is empty or unparseable.
+    """
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    candidate = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+    try:
+        parsed = datetime.datetime.fromisoformat(candidate)
+    except (TypeError, ValueError):
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+    return parsed.astimezone(datetime.timezone.utc)
+
+
+def _coerce_now(now: Any = None) -> datetime.datetime:
+    """Normalise a ``now`` argument (None / datetime / ISO string) to aware UTC."""
+    if now is None:
+        return _utc_now()
+    if isinstance(now, datetime.datetime):
+        dt = now
+    elif isinstance(now, str):
+        dt = _parse_iso_utc(now)
+        if dt is None:
+            raise ValueError(f"invalid now timestamp: {now!r}")
+    else:
+        raise ValueError("now must be None, a datetime, or an ISO-8601 string")
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=datetime.timezone.utc)
+    return dt.astimezone(datetime.timezone.utc)
+
+
+# --------------------------------------------------------------------------
+# Path resolution (explicit arg -> env var -> module default, read at call time)
+# --------------------------------------------------------------------------
+
+
+def resolve_queue_path(path: Any = None) -> pathlib.Path:
+    """Resolve the persisted queue-store path: explicit arg, env var, or default."""
+    if path is not None and str(path).strip():
+        return pathlib.Path(str(path).strip())
+    env_val = os.environ.get(QUEUE_PATH_ENV, "").strip()
+    if env_val:
+        return pathlib.Path(env_val)
+    return DEFAULT_QUEUE_PATH
+
+
+# --------------------------------------------------------------------------
+# id + field normalisation helpers
+# --------------------------------------------------------------------------
+
+
+def _new_item_id() -> str:
+    return "q_" + secrets.token_hex(6)
+
+
+def callback_item_id(item: dict) -> str:
+    """Return the stable queue id of a callback dict, assigning one if needed.
+
+    Preserves an existing valid ``item["queue_id"]``; otherwise assigns a fresh
+    ``cb_<12 hex>`` **onto the live dict** so later defer/cancel/claim calls can
+    match the same callback. Never raises.
+    """
+    if not isinstance(item, dict):
+        return ""
+    qid = str(item.get("queue_id") or "").strip()
+    if not _CALLBACK_ID_RE.match(qid):
+        qid = "cb_" + secrets.token_hex(6)
+        item["queue_id"] = qid
+    return qid
+
+
+def _normalize_thread_id(raw: Any) -> str:
+    tid = str(raw or "").strip()
+    if not tid:
+        raise ValueError("thread_id is required")
+    if len(tid) > MAX_THREAD_ID_LEN:
+        raise ValueError(f"thread_id exceeds {MAX_THREAD_ID_LEN} characters")
+    return tid
+
+
+def _normalize_priority(raw: Any) -> str:
+    p = str(raw or "").strip().lower()
+    return p if p in VALID_PRIORITIES else "normal"
+
+
+def _normalize_text(raw: Any) -> str:
+    text = str(raw or "")
+    if not text.strip():
+        raise ValueError("text is required")
+    if len(text) > MAX_TEXT_LEN:
+        text = text[:MAX_TEXT_LEN]
+    return text
+
+
+def _normalize_sender(raw: Any) -> str:
+    sender = str(raw or "").strip()
+    return sender[:MAX_SENDER_LEN] if sender else "human"
+
+
+def _normalize_reason(raw: Any) -> str:
+    return str(raw or "").strip()[:MAX_REASON_LEN]
+
+
+def _normalize_metadata(raw: Any) -> dict:
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError("metadata must be a JSON object")
+    try:
+        blob = json.dumps(raw, ensure_ascii=False, sort_keys=True)
+    except (TypeError, ValueError):
+        raise ValueError("metadata must be JSON-serializable")
+    if len(blob.encode("utf-8")) > MAX_METADATA_BYTES:
+        raise ValueError(f"metadata exceeds {MAX_METADATA_BYTES} bytes")
+    return dict(raw)
+
+
+def _normalize_limit(raw: Any) -> int:
+    try:
+        limit = int(raw)
+    except (TypeError, ValueError):
+        limit = DEFAULT_BATCH_CLAIM
+    return max(1, min(limit, MAX_BATCH_CLAIM))
+
+
+# --------------------------------------------------------------------------
+# Composer item construction / display / sanitisation
+# --------------------------------------------------------------------------
+
+
+def _make_item(
+    thread_id: str,
+    text: str,
+    *,
+    source: str,
+    sender: str,
+    priority: str,
+    metadata: dict,
+    now_dt: datetime.datetime,
+) -> dict:
+    stamp = _iso_utc(now_dt)
+    return {
+        "id": _new_item_id(),
+        "thread_id": thread_id,
+        "source": source,
+        "sender": sender,
+        "text": text,
+        "priority": priority,
+        "status": "queued",
+        "defer_reason": "",
+        "defer_until": None,
+        "metadata": metadata,
+        "created_at": stamp,
+        "updated_at": stamp,
+    }
+
+
+def _composer_display(item: dict) -> dict:
+    """Shallow copy of a composer item for API responses (no store aliasing)."""
+    return dict(item)
+
+
+def _sanitize_item(raw: Any, thread_id: str) -> dict | None:
+    """Rebuild a persisted item with valid schema keys, or ``None`` if unusable."""
+    if not isinstance(raw, dict):
+        return None
+    item_id = str(raw.get("id") or "").strip()
+    if not item_id:
+        return None
+    text = raw.get("text")
+    text = str(text) if isinstance(text, str) else ""
+    if not text.strip():
+        return None
+    status = str(raw.get("status") or "queued")
+    if status not in VALID_STATUSES:
+        status = "queued"
+    metadata = raw.get("metadata")
+    metadata = dict(metadata) if isinstance(metadata, dict) else {}
+    defer_until = raw.get("defer_until")
+    defer_until = str(defer_until) if defer_until else None
+    return {
+        "id": item_id,
+        "thread_id": thread_id,
+        "source": "composer" if str(raw.get("source")) != "callback" else "callback",
+        "sender": str(raw.get("sender") or "human")[:MAX_SENDER_LEN] or "human",
+        "text": text,
+        "priority": _normalize_priority(raw.get("priority")),
+        "status": status,
+        "defer_reason": str(raw.get("defer_reason") or "")[:MAX_REASON_LEN],
+        "defer_until": defer_until,
+        "metadata": metadata,
+        "created_at": str(raw.get("created_at") or "") or _iso_utc(_utc_now()),
+        "updated_at": str(raw.get("updated_at") or "") or _iso_utc(_utc_now()),
+    }
+
+
+# --------------------------------------------------------------------------
+# Deferral expiry helpers
+# --------------------------------------------------------------------------
+
+
+def _composer_expired(item: dict, now_dt: datetime.datetime) -> bool:
+    """True when a deferred composer item's ``defer_until`` has passed."""
+    if item.get("status") != "deferred":
+        return False
+    du_dt = _parse_iso_utc(item.get("defer_until"))
+    if du_dt is None:
+        return False  # indefinite (None) or unparseable -> still deferred
+    return du_dt <= now_dt
+
+
+def _revive_composer_item(item: dict, now_dt: datetime.datetime) -> bool:
+    """Auto-revive an expired deferred composer item. True when mutated."""
+    if not _composer_expired(item, now_dt):
+        return False
+    item["status"] = "queued"
+    item["defer_until"] = None
+    item["defer_reason"] = ""
+    item["updated_at"] = _iso_utc(now_dt)
+    return True
+
+
+def _callback_is_deferred(item: dict, now_dt: datetime.datetime) -> bool:
+    """True when a callback dict is currently deferred (expiry-aware)."""
+    du = item.get("defer_until")
+    if du:
+        du_dt = _parse_iso_utc(du)
+        if du_dt is None:
+            return True  # unparseable -> treat as still deferred (safe)
+        return du_dt > now_dt
+    return bool(item.get("deferred"))
+
+
+def _revive_callback_item(item: dict, now_dt: datetime.datetime) -> bool:
+    """Auto-clear an expired callback deferral on the live dict. True if mutated."""
+    du = item.get("defer_until")
+    if not du:
+        return False
+    du_dt = _parse_iso_utc(du)
+    if du_dt is None or du_dt > now_dt:
+        return False
+    item["defer_until"] = None
+    item["deferred"] = False
+    item["defer_reason"] = ""
+    return True
+
+
+def _callback_display(item: dict, thread_id: str) -> dict:
+    """Normalise a raw callback dict into the shared queue-item shape."""
+    qid = callback_item_id(item)
+    deferred = bool(item.get("deferred")) or bool(item.get("defer_until"))
+    return {
+        "id": qid,
+        "thread_id": thread_id,
+        "source": "callback",
+        "sender": str(item.get("sender") or "beta_callback")[:MAX_SENDER_LEN],
+        "text": str(item.get("message") or ""),
+        "priority": _normalize_priority(item.get("priority")),
+        "status": "deferred" if deferred else "queued",
+        "defer_reason": str(item.get("defer_reason") or "")[:MAX_REASON_LEN],
+        "defer_until": item.get("defer_until"),
+        "child_id": str(item.get("child_id") or ""),
+        "turn_seq": item.get("turn_seq"),
+        "created_at": str(item.get("finished_at") or ""),
+        "metadata": {},
+    }
+
+
+# --------------------------------------------------------------------------
+# Persistence (atomic, best-effort) -- callers hold _QUEUE_LOCK
+# --------------------------------------------------------------------------
+
+
+def _ensure_loaded_locked() -> None:
+    """Lazy-load the store from disk once per process (or after a reset)."""
+    global _loaded
+    if _loaded:
+        return
+    _loaded = True
+    path = resolve_queue_path()
+    if not path.exists():
+        _thread_queues.clear()
+        return
+    try:
+        blob = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return  # missing/unreadable/corrupt: start empty, do not clobber yet
+    threads = blob.get("threads") if isinstance(blob, dict) else None
+    if not isinstance(threads, dict):
+        return
+    store: dict[str, list[dict]] = {}
+    for tid, items in threads.items():
+        if not isinstance(items, list):
+            continue
+        clean_tid = str(tid)
+        cleaned = []
+        for raw in items:
+            item = _sanitize_item(raw, clean_tid)
+            if item is not None:
+                cleaned.append(item)
+        if cleaned:
+            store[clean_tid] = cleaned
+    _thread_queues.clear()
+    _thread_queues.update(store)
+
+
+def _persist_locked() -> None:
+    """Atomically write the whole store to disk. Best effort: never raises."""
+    path = resolve_queue_path()
+    payload = {
+        "version": SCHEMA_VERSION,
+        "threads": {tid: list(items) for tid, items in _thread_queues.items()},
+    }
+    tmp_path: str | None = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fh = tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="\n",
+            dir=str(path.parent),
+            prefix=f"{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        )
+        tmp_path = fh.name
+        try:
+            json.dump(payload, fh, indent=2, ensure_ascii=False)
+            fh.write("\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        finally:
+            fh.close()
+        os.replace(tmp_path, path)
+    except OSError:
+        if tmp_path:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
+# --------------------------------------------------------------------------
+# srv callback-queue collection access
+# --------------------------------------------------------------------------
+
+
+def _wake_collections(srv: Any):
+    """Return ``(lock, queues, dedup_keys)`` from the server module, or Nones."""
+    if srv is None:
+        return None, None, None
+    lock = getattr(srv, "_PARENT_WAKE_LOCK", None)
+    queues = getattr(srv, "_PARENT_WAKE_QUEUES", None)
+    keys = getattr(srv, "_PARENT_WAKE_QUEUED_KEYS", None)
+    return lock, queues, keys
+
+
+def _wake_lock_ctx(lock: Any):
+    return lock if lock is not None else contextlib.nullcontext()
+
+
+def _dedup_key_for(thread_id: str, item: dict):
+    """Mirror ``_enqueue_parent_callback``'s dedup tuple for a popped item."""
+    if not isinstance(item, dict):
+        return None
+    return (
+        thread_id,
+        item.get("child_id"),
+        item.get("turn_seq"),
+        item.get("finished_at"),
+    )
+
+
+def _discard_callback_key(keys: Any, thread_id: str, item: dict) -> None:
+    if not isinstance(keys, set):
+        return
+    key = _dedup_key_for(thread_id, item)
+    if key is not None:
+        keys.discard(key)
+
+
+# --------------------------------------------------------------------------
+# Public: select_next_ready_callback (lock-free; drain path holds the wake lock)
+# --------------------------------------------------------------------------
+
+
+def select_next_ready_callback(queue_deque: Any, *, now: Any = None):
+    """Pop and return the first callback that is not currently deferred.
+
+    Deferred callbacks stay in the deque so they never block the ready callbacks
+    behind them. A ``defer_until`` at or before ``now`` is expired: its deferral
+    is auto-cleared on the live dict and the item becomes the next ready one.
+    Returns ``None`` when every callback is currently deferred (or the deque is
+    empty). Non-dict legacy items are treated as ready.
+
+    Not internally synchronised: callers that mutate ``queue_deque`` must hold
+    ``srv._PARENT_WAKE_LOCK`` (a reentrant lock, so the drain path can call this
+    while already holding it).
+    """
+    now_dt = _coerce_now(now)
+    for idx in range(len(queue_deque)):
+        item = queue_deque[idx]
+        if not isinstance(item, dict):
+            del queue_deque[idx]
+            return item
+        _revive_callback_item(item, now_dt)
+        if _callback_is_deferred(item, now_dt):
+            continue
+        del queue_deque[idx]
+        return item
+    return None
+
+
+# --------------------------------------------------------------------------
+# Public: peek_queue
+# --------------------------------------------------------------------------
+
+
+def peek_queue(
+    thread_id: Any,
+    *,
+    srv: Any = None,
+    include_deferred: bool = True,
+    include_claimed: bool = False,
+    now: Any = None,
+) -> dict:
+    """Read-only view of a thread's composer + callback queues.
+
+    Auto-revives expired deferrals (persisting composer changes). Returns the
+    filtered item lists, aggregate counts and a zero-token context preamble.
+    """
+    thread_id = _normalize_thread_id(thread_id)
+    now_dt = _coerce_now(now)
+
+    composer_out: list[dict] = []
+    with _QUEUE_LOCK:
+        _ensure_loaded_locked()
+        items = _thread_queues.get(thread_id, [])
+        revived = False
+        for item in items:
+            if _revive_composer_item(item, now_dt):
+                revived = True
+        if revived:
+            _persist_locked()
+        for item in items:
+            status = str(item.get("status") or "queued")
+            if status == "claimed" and not include_claimed:
+                continue
+            if status == "deferred" and not include_deferred:
+                continue
+            composer_out.append(_composer_display(item))
+
+    callbacks_out: list[dict] = []
+    if srv is not None:
+        lock, queues, _keys = _wake_collections(srv)
+        if queues is not None:
+            with _wake_lock_ctx(lock):
+                q = queues.get(thread_id)
+                if q:
+                    for item in list(q):
+                        if not isinstance(item, dict):
+                            callbacks_out.append(
+                                _callback_display({"message": str(item)}, thread_id)
+                            )
+                            continue
+                        _revive_callback_item(item, now_dt)
+                        if _callback_is_deferred(item, now_dt) and not include_deferred:
+                            continue
+                        callbacks_out.append(_callback_display(item, thread_id))
+
+    items_out = composer_out + callbacks_out
+    counts = {
+        "total": len(items_out),
+        "queued": sum(1 for it in items_out if str(it.get("status")) == "queued"),
+        "deferred": sum(1 for it in items_out if str(it.get("status")) == "deferred"),
+        "composer": len(composer_out),
+        "callbacks": len(callbacks_out),
+    }
+    return {
+        "ok": True,
+        "thread_id": thread_id,
+        "composer": composer_out,
+        "callbacks": callbacks_out,
+        "items": items_out,
+        "counts": counts,
+        "preamble": build_queue_context_preamble(items_out),
+    }
+
+
+# --------------------------------------------------------------------------
+# Public: enqueue_message
+# --------------------------------------------------------------------------
+
+
+def enqueue_message(
+    thread_id: Any,
+    text: Any,
+    *,
+    sender: Any = "human",
+    priority: Any = "normal",
+    metadata: Any = None,
+    now: Any = None,
+) -> dict:
+    """Append a composer message to the thread queue and persist it.
+
+    Raises ``ValueError`` for empty/oversized text, bad priority/metadata, or a
+    full per-thread queue (after pruning already-claimed items).
+    """
+    thread_id = _normalize_thread_id(thread_id)
+    now_dt = _coerce_now(now)
+    text = _normalize_text(text)
+    sender = _normalize_sender(sender)
+    priority = _normalize_priority(priority)
+    metadata = _normalize_metadata(metadata)
+
+    with _QUEUE_LOCK:
+        _ensure_loaded_locked()
+        items = _thread_queues.setdefault(thread_id, [])
+        if len(items) >= MAX_THREAD_QUEUE_ITEMS:
+            pruned = [it for it in items if str(it.get("status")) != "claimed"]
+            if len(pruned) >= MAX_THREAD_QUEUE_ITEMS:
+                raise ValueError(
+                    f"thread queue is full ({MAX_THREAD_QUEUE_ITEMS} items)"
+                )
+            items[:] = pruned
+        item = _make_item(
+            thread_id,
+            text,
+            source="composer",
+            sender=sender,
+            priority=priority,
+            metadata=metadata,
+            now_dt=now_dt,
+        )
+        items.append(item)
+        _persist_locked()
+        return _composer_display(item)
+
+
+# --------------------------------------------------------------------------
+# Public: batch_claim
+# --------------------------------------------------------------------------
+
+
+def _claim_next_composer(items: list[dict], limit: int, now_dt: datetime.datetime) -> list[dict]:
+    """Claim up to ``limit`` non-deferred composer items in priority/FIFO order."""
+    if limit <= 0:
+        return []
+    candidates: list[tuple[int, str, int, dict]] = []
+    for idx, item in enumerate(items):
+        status = str(item.get("status") or "queued")
+        if status == "claimed" or status == "deferred":
+            continue
+        rank = PRIORITY_RANK.get(str(item.get("priority")) or "normal", 1)
+        candidates.append((rank, str(item.get("created_at") or ""), idx, item))
+    candidates.sort(key=lambda t: (t[0], t[1], t[2]))
+    claimed: list[dict] = []
+    for _rank, _created, idx, item in candidates[:limit]:
+        item["status"] = "claimed"
+        item["updated_at"] = _iso_utc(now_dt)
+        claimed.append(_composer_display(item))
+    return claimed
+
+
+def _claim_composer_by_ids(
+    items: list[dict], wanted: list[str], limit: int, now_dt: datetime.datetime
+) -> list[dict]:
+    """Claim the specified composer ids (skipping missing / already-claimed)."""
+    claimed: list[dict] = []
+    if limit <= 0 or not wanted:
+        return claimed
+    index_by_id: dict[str, int] = {}
+    for idx, item in enumerate(items):
+        iid = str(item.get("id") or "")
+        if iid and iid not in index_by_id:
+            index_by_id[iid] = idx
+    for iid in wanted:
+        if len(claimed) >= limit:
+            break
+        idx = index_by_id.get(iid)
+        if idx is None:
+            continue
+        item = items[idx]
+        if str(item.get("status") or "") == "claimed":
+            continue
+        item["status"] = "claimed"
+        item["updated_at"] = _iso_utc(now_dt)
+        claimed.append(_composer_display(item))
+    return claimed
+
+
+def _pop_ready_callbacks(
+    q: Any, keys: Any, limit: int, thread_id: str, now_dt: datetime.datetime
+) -> list[dict]:
+    """Pop up to ``limit`` ready callbacks from the wake deque (discard dedup keys)."""
+    popped: list[dict] = []
+    if limit <= 0 or q is None:
+        return popped
+    while len(popped) < limit and len(q) > 0:
+        before = len(q)
+        item = select_next_ready_callback(q, now=now_dt)
+        if item is None or len(q) == before:
+            break  # all deferred, empty, or no progress
+        _discard_callback_key(keys, thread_id, item)
+        popped.append(item)
+    return popped
+
+
+def _pop_callbacks_by_ids(
+    q: Any, keys: Any, wanted: list[str], limit: int, thread_id: str
+) -> list[dict]:
+    """Pop the callbacks whose ``queue_id`` is in ``wanted`` (explicit claim)."""
+    popped: list[dict] = []
+    if limit <= 0 or q is None or not wanted:
+        return popped
+    wanted_set = set(wanted)
+    idx = 0
+    while idx < len(q) and len(popped) < limit:
+        item = q[idx]
+        idx += 1
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("queue_id") or "") not in wanted_set:
+            continue
+        del q[idx - 1]
+        _discard_callback_key(keys, thread_id, item)
+        popped.append(item)
+    return popped
+
+
+def batch_claim(
+    thread_id: Any,
+    *,
+    item_ids: Any = None,
+    max_items: Any = DEFAULT_BATCH_CLAIM,
+    include_callbacks: bool = False,
+    srv: Any = None,
+    now: Any = None,
+) -> dict:
+    """Atomically claim up to ``max_items`` queued items for combined delivery.
+
+    Without ``item_ids`` the next non-deferred composer items are claimed in
+    priority (high->normal->low) then FIFO order, followed by ready callbacks
+    (deque order) when ``include_callbacks`` is set. With ``item_ids`` the listed
+    ids are claimed (missing / already-claimed ids are skipped). Claimed callbacks
+    are popped from ``srv._PARENT_WAKE_QUEUES`` and their dedup keys discarded.
+    """
+    thread_id = _normalize_thread_id(thread_id)
+    now_dt = _coerce_now(now)
+    limit = _normalize_limit(max_items)
+
+    wanted: list[str] | None = None
+    if item_ids is not None:
+        if not isinstance(item_ids, (list, tuple)):
+            raise ValueError("item_ids must be a list")
+        wanted = []
+        for raw in item_ids:
+            iid = str(raw or "").strip()
+            if iid and iid not in wanted:
+                wanted.append(iid)
+
+    composer_claimed: list[dict] = []
+    callback_raw: list[dict] = []
+    cb_remaining = 0
+    with _QUEUE_LOCK:
+        _ensure_loaded_locked()
+        items = _thread_queues.setdefault(thread_id, [])
+        revived = False
+        for item in items:
+            if _revive_composer_item(item, now_dt):
+                revived = True
+        if wanted is not None:
+            composer_claimed = _claim_composer_by_ids(items, wanted, limit, now_dt)
+        else:
+            composer_claimed = _claim_next_composer(items, limit, now_dt)
+        if revived or composer_claimed:
+            _persist_locked()
+
+        if srv is not None:
+            lock, queues, keys = _wake_collections(srv)
+            if queues is not None:
+                with _wake_lock_ctx(lock):
+                    q = queues.get(thread_id)
+                    if include_callbacks:
+                        room = limit - len(composer_claimed)
+                        if q and room > 0:
+                            if wanted is not None:
+                                callback_raw = _pop_callbacks_by_ids(q, keys, wanted, room, thread_id)
+                            else:
+                                callback_raw = _pop_ready_callbacks(q, keys, room, thread_id, now_dt)
+                    cb_remaining = len(q) if q is not None else 0
+
+        comp_remaining = sum(
+            1 for it in items
+            if str(it.get("status") or "") in ("queued", "deferred")
+        )
+
+    claimed_out = composer_claimed + [_callback_display(it, thread_id) for it in callback_raw]
+    combined_text = "\n\n".join(
+        str(it.get("text") or "") for it in claimed_out if str(it.get("text") or "").strip()
+    )
+
+    remaining_counts = {
+        "composer": comp_remaining,
+        "callbacks": cb_remaining,
+        "total": comp_remaining + cb_remaining,
+    }
+    return {
+        "ok": True,
+        "thread_id": thread_id,
+        "claimed": claimed_out,
+        "claimed_count": len(claimed_out),
+        "combined_text": combined_text,
+        "remaining_counts": remaining_counts,
+    }
+
+
+# --------------------------------------------------------------------------
+# Public: defer_item / cancel_item
+# --------------------------------------------------------------------------
+
+
+def _resolve_defer_until(
+    *, undefer: bool, defer_seconds: Any, defer_until: Any, now_dt: datetime.datetime
+) -> str | None:
+    if undefer:
+        return None
+    if defer_seconds is not None:
+        try:
+            secs = float(defer_seconds)
+        except (TypeError, ValueError):
+            raise ValueError("defer_seconds must be a number")
+        if secs <= 0:
+            raise ValueError("defer_seconds must be greater than zero")
+        return _iso_utc(now_dt + datetime.timedelta(seconds=secs))
+    if defer_until is not None:
+        du_dt = _parse_iso_utc(defer_until)
+        if du_dt is None:
+            raise ValueError(f"invalid defer_until: {defer_until!r}")
+        return _iso_utc(du_dt)
+    return None  # indefinite
+
+
+def defer_item(
+    thread_id: Any,
+    item_id: Any,
+    *,
+    reason: Any = "",
+    defer_seconds: Any = None,
+    defer_until: Any = None,
+    undefer: bool = False,
+    srv: Any = None,
+    now: Any = None,
+) -> dict:
+    """Defer (or undefer) a composer item or an in-memory callback.
+
+    ``defer_seconds`` (relative) wins over ``defer_until`` (absolute); neither
+    means an indefinite defer. Raises ``LookupError`` when the item is not found
+    and ``ValueError`` on an invalid ``defer_until`` / ``defer_seconds``.
+    """
+    thread_id = _normalize_thread_id(thread_id)
+    item_id = str(item_id or "").strip()
+    if not item_id:
+        raise ValueError("item_id is required")
+    now_dt = _coerce_now(now)
+    reason = _normalize_reason(reason)
+    undefer = bool(undefer)
+    target_until = _resolve_defer_until(
+        undefer=undefer, defer_seconds=defer_seconds, defer_until=defer_until, now_dt=now_dt
+    )
+
+    with _QUEUE_LOCK:
+        _ensure_loaded_locked()
+        items = _thread_queues.get(thread_id, [])
+        for item in items:
+            if str(item.get("id") or "") == item_id:
+                if undefer:
+                    item["status"] = "queued"
+                    item["defer_reason"] = ""
+                    item["defer_until"] = None
+                else:
+                    item["status"] = "deferred"
+                    item["defer_reason"] = reason
+                    item["defer_until"] = target_until
+                item["updated_at"] = _iso_utc(now_dt)
+                _persist_locked()
+                return {
+                    "ok": True,
+                    "thread_id": thread_id,
+                    "item": _composer_display(item),
+                    "undefered": undefer,
+                }
+
+        if srv is not None:
+            lock, queues, _keys = _wake_collections(srv)
+            if queues is not None:
+                with _wake_lock_ctx(lock):
+                    q = queues.get(thread_id)
+                    if q:
+                        for item in q:
+                            if not isinstance(item, dict):
+                                continue
+                            if callback_item_id(item) != item_id:
+                                continue
+                            if undefer:
+                                item["deferred"] = False
+                                item["defer_reason"] = ""
+                                item["defer_until"] = None
+                            else:
+                                item["deferred"] = True
+                                item["defer_reason"] = reason
+                                item["defer_until"] = target_until
+                            return {
+                                "ok": True,
+                                "thread_id": thread_id,
+                                "item": _callback_display(item, thread_id),
+                                "undefered": undefer,
+                            }
+
+    raise LookupError(f"queue item {item_id!r} not found")
+
+
+def cancel_item(thread_id: Any, item_id: Any, *, srv: Any = None) -> dict:
+    """Remove a composer item or callback from the queue. ``LookupError`` if absent."""
+    thread_id = _normalize_thread_id(thread_id)
+    item_id = str(item_id or "").strip()
+    if not item_id:
+        raise ValueError("item_id is required")
+
+    with _QUEUE_LOCK:
+        _ensure_loaded_locked()
+        items = _thread_queues.get(thread_id)
+        if items is not None:
+            for idx, item in enumerate(items):
+                if str(item.get("id") or "") == item_id:
+                    del items[idx]
+                    if not items:
+                        _thread_queues.pop(thread_id, None)
+                    _persist_locked()
+                    return {
+                        "ok": True,
+                        "thread_id": thread_id,
+                        "cancelled": item_id,
+                        "source": "composer",
+                    }
+
+        if srv is not None:
+            lock, queues, keys = _wake_collections(srv)
+            if queues is not None:
+                with _wake_lock_ctx(lock):
+                    q = queues.get(thread_id)
+                    if q:
+                        for idx in range(len(q)):
+                            item = q[idx]
+                            if not isinstance(item, dict):
+                                continue
+                            if callback_item_id(item) != item_id:
+                                continue
+                            del q[idx]
+                            _discard_callback_key(keys, thread_id, item)
+                            return {
+                                "ok": True,
+                                "thread_id": thread_id,
+                                "cancelled": item_id,
+                                "source": "callback",
+                            }
+
+    raise LookupError(f"queue item {item_id!r} not found")
+
+
+# --------------------------------------------------------------------------
+# Public: build_queue_context_preamble
+# --------------------------------------------------------------------------
+
+
+def _one_line(text: str, limit: int) -> str:
+    flat = " ".join(str(text).split())
+    if len(flat) > limit:
+        flat = flat[: max(0, limit - 3)].rstrip() + "..."
+    return flat
+
+
+def build_queue_context_preamble(items: Any, *, max_preview_items: int = MAX_PREVIEW_ITEMS) -> str:
+    """Compact zero-token preamble listing pending/deferred queue items.
+
+    Returns ``""`` when nothing is queued or deferred. Preview lines are capped
+    at ``max_preview_items`` with a trailing ``... and N more`` when truncated.
+    """
+    if not isinstance(items, (list, tuple)):
+        return ""
+    actionable = []
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        if str(it.get("status") or "") == "claimed":
+            continue
+        actionable.append(it)
+    queued = [
+        it for it in actionable
+        if str(it.get("status")) != "deferred" and not it.get("deferred")
+    ]
+    deferred = [
+        it for it in actionable
+        if str(it.get("status")) == "deferred" or it.get("deferred")
+    ]
+    if not queued and not deferred:
+        return ""
+    try:
+        cap = int(max_preview_items)
+    except (TypeError, ValueError):
+        cap = MAX_PREVIEW_ITEMS
+    cap = max(0, cap)
+
+    lines = [f"[Queue Triage: {len(queued)} queued, {len(deferred)} deferred]"]
+    preview = (queued + deferred)[:cap]
+    for it in preview:
+        source = str(it.get("source") or "composer")
+        status = "deferred" if (str(it.get("status")) == "deferred" or it.get("deferred")) else "queued"
+        priority = str(it.get("priority") or "normal")
+        sender = str(it.get("sender") or "human")
+        text = _one_line(str(it.get("text") or ""), PREVIEW_TEXT_LEN)
+        lines.append(f"- [{source}/{status}/{priority}/{sender}] {text}")
+    remaining = len(queued) + len(deferred) - len(preview)
+    if remaining > 0:
+        lines.append(f"... and {remaining} more")
+    return "\n".join(lines)
+
+
+# --------------------------------------------------------------------------
+# Test-isolation reset hook (wired into tests/_isolation.py _SERVER_CACHE_RESETS)
+# --------------------------------------------------------------------------
+
+
+def _reset_queue_triage_state() -> None:
+    """Clear the in-memory store and the on-disk file (hermetic test hook)."""
+    global _loaded
+    with _QUEUE_LOCK:
+        _thread_queues.clear()
+        _loaded = True  # start empty; do not auto-reload stale disk state
+        try:
+            path = resolve_queue_path()
+            if path.exists():
+                path.unlink()
+        except OSError:
+            pass
+
+
+__all__ = [
+    "DEFAULT_QUEUE_PATH",
+    "QUEUE_PATH_ENV",
+    "MAX_THREAD_QUEUE_ITEMS",
+    "MAX_BATCH_CLAIM",
+    "resolve_queue_path",
+    "callback_item_id",
+    "select_next_ready_callback",
+    "peek_queue",
+    "enqueue_message",
+    "batch_claim",
+    "defer_item",
+    "cancel_item",
+    "build_queue_context_preamble",
+    "_reset_queue_triage_state",
+]
