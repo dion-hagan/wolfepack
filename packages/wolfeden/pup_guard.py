@@ -95,6 +95,9 @@ CODE_DUPLICATE_PUP_SPAWN = "duplicate_pup_spawn_blocked"
 CODE_MAX_TOTAL_ACTIVE_AGENTS = "max_total_active_agents_exceeded"
 
 _NON_PUP_TIERS = frozenset({"alpha", "beta", "den_lead"})
+# Alpha/lead seats are coordination, not execution: they are tracked inside
+# max_total_seats but never count toward the max_total_active_agents worker ceiling.
+ALPHA_ROLES = frozenset({"alpha", "den_lead", "orchestrator", "wolfe"})
 _BUILDER_ROLES = frozenset({"", "pup", "worker", "builder"})
 _TERMINAL_USAGE_SUBTYPES = frozenset(
     {
@@ -889,21 +892,26 @@ def check_and_reserve_pup_launch(
                     None,
                 )
 
-        # 3. Fleet-wide max_total_active_agents ceiling.
+        # 3. Fleet-wide max_total_active_agents ceiling (execution workers only:
+        #    Alpha/lead seats live inside max_total_seats, not the worker ceiling).
         if not force_bypass:
-            total_active = len(active_by_key)
+            active_workers = [
+                rec for rec in active_by_key.values() if rec.get("role") not in ALPHA_ROLES
+            ]
+            total_active = len(active_workers)
             if total_active >= eff_max_total:
                 return (
                     429,
                     {
                         "ok": False,
                         "error": (
-                            "Fleet max_total_active_agents ceiling reached (%d/%d active agents). "
+                            "Fleet max_total_active_agents ceiling reached (%d/%d active workers). "
                             "Wait for running agents to finish before spawning another Pup."
                         )
                         % (total_active, eff_max_total),
                         "code": CODE_MAX_TOTAL_ACTIVE_AGENTS,
                         "active_agents": total_active,
+                        "active_workers": total_active,
                         "limit": eff_max_total,
                     },
                     None,

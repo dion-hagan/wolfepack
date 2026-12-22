@@ -73,7 +73,7 @@ EXPECTED_POLICY = {
     "spillover_model": "helium",
     "spillover_chain": ["helium", "qwen4", "deepseek", "glm"],
     "target_beta_cap": 3,
-    "max_total_seats": 15,
+    "max_total_seats": 20,
     "max_pups_per_beta": 2,
     "tight_headroom_ratio": 1.15,
 }
@@ -222,7 +222,7 @@ class TestFleetPolicyAndIsolation(_FleetTestBase):
         self.assertEqual(pol["spillover_model"], "helium")
         self.assertEqual(pol["spillover_chain"], ["helium", "qwen4", "deepseek", "glm"])
         self.assertEqual(pol["target_beta_cap"], 3)
-        self.assertEqual(pol["max_total_seats"], 15)
+        self.assertEqual(pol["max_total_seats"], 20)
 
     def test_update_persists_atomically_and_reads_back(self):
         res = fp.update_fleet_policy({"target_beta_cap": 5}, self.policy_path)
@@ -691,9 +691,9 @@ class TestLiveFleetSnapshot(_FleetTestBase):
         self.assertEqual(workers["active_basalt_pups"], 2)
         self.assertEqual(workers["active_vllm_pups"], 1)  # the reviewer
         self.assertEqual(workers["active_spillover_pups"], 1)  # the openrouter pup
-        self.assertEqual(seats["seat_label"], "7/15")
-        self.assertEqual(seats["max_total_seats"], 15)
-        self.assertEqual(seats["available_seats"], 8)
+        self.assertEqual(seats["seat_label"], "7/20")
+        self.assertEqual(seats["max_total_seats"], 20)
+        self.assertEqual(seats["available_seats"], 13)
         self.assertEqual(workers["basalt_slot_label"],
                          "2 of 4 Basalt slots in use (2 free)")
         self.assertEqual(workers["basalt_slots_available"], 2)
@@ -727,7 +727,7 @@ class TestLiveFleetSnapshot(_FleetTestBase):
         self.assertEqual(beta_proj["ready_count"], 1)  # b-2 waits on open b-1
         self.assertEqual(beta_proj["open_epics"], [])
         mini = snap["mini_summary"]
-        self.assertEqual(mini["seats_label"], "7/15")
+        self.assertEqual(mini["seats_label"], "7/20")
         self.assertEqual(mini["basalt_label"], "2/4")
         self.assertEqual(mini["open_epics"], 1)
         self.assertIsNone(mini["target_alpha"])
@@ -739,7 +739,7 @@ class TestLiveFleetSnapshot(_FleetTestBase):
         self.assertEqual(snap["backlog"]["projects_count"], 1)
         self.assertEqual(snap["backlog"]["open"], 3)  # alpha rows only
         mini = snap["mini_summary"]
-        self.assertEqual(mini["seats_label"], "7/15")
+        self.assertEqual(mini["seats_label"], "7/20")
         self.assertEqual(mini["basalt_label"], "2/4")
         self.assertEqual(mini["open_epics"], 1)
         self.assertEqual(mini["target_alpha"], {
@@ -1106,7 +1106,7 @@ class TestStatelessFleetQuote(_FleetTestBase):
         self.assertEqual(res_default, res_false)
 
     def test_seats_at_cap_queues_without_false_chain_claims(self):
-        # 14/15 seats already active; an epic (+4 Pups, +2 Betas) blows the cap.
+        # 15/20 seats already active; an epic (+4 Pups, +2 Betas) blows the cap.
         sessions = [
             _session("thr-a", "alpha", provider_id="claude"),
             _session("beta-1", "beta", provider_id="claude"),
@@ -1116,9 +1116,9 @@ class TestStatelessFleetQuote(_FleetTestBase):
         ]
         sessions += [
             _session(f"pup-o{i}", "pup", provider_id="openrouter", model="qwen4")
-            for i in range(1, 10)
+            for i in range(1, 11)
         ]
-        self.assertEqual(len(sessions), 14)
+        self.assertEqual(len(sessions), 15)
         res = self._quote({"work_size": "epic"}, sessions, _healthy_guard())
         self.assertEqual(res["recommended_action"], "queue")
         self.assertEqual(res["queue_strategy"], "capacity")
@@ -1406,7 +1406,7 @@ class TestFleetHttpApiIntegration(_FleetTestBase):
             self.assertIn(key, data)
         seats = data["seats"]
         self.assertEqual(seats["active_total"], 6)  # 1 alpha + 2 betas + 3 pups
-        self.assertEqual(seats["seat_label"], "6/15")
+        self.assertEqual(seats["seat_label"], "6/20")
         self.assertEqual(seats["active_alphas"], 1)
         self.assertEqual(seats["active_betas"], 2)
         self.assertEqual(seats["active_pups"], 3)
@@ -1428,7 +1428,7 @@ class TestFleetHttpApiIntegration(_FleetTestBase):
         self.assertEqual(backlog["closed"], 1)
         self.assertEqual(backlog["epic_count"], 1)
         mini = data["mini_summary"]
-        self.assertEqual(mini["seats_label"], "6/15")
+        self.assertEqual(mini["seats_label"], "6/20")
         self.assertEqual(mini["basalt_label"], "2/4")
         self.assertEqual(mini["open_epics"], 1)
         self.assertIsNone(mini["target_alpha"])
@@ -1447,7 +1447,7 @@ class TestFleetHttpApiIntegration(_FleetTestBase):
         self.assertEqual(len(data["projects"]), 1)
         self.assertEqual(data["backlog"]["open"], 3)  # alpha rows only
         mini = data["mini_summary"]
-        self.assertEqual(mini["seats_label"], "6/15")
+        self.assertEqual(mini["seats_label"], "6/20")
         self.assertEqual(mini["basalt_label"], "2/4")
         self.assertEqual(mini["open_epics"], 1)
         self.assertEqual(mini["target_alpha"], {
@@ -1712,9 +1712,11 @@ class TestRetro2BasaltSplitCeilingAndTieredReviewers(_FleetTestBase):
             _session("p2", "pup", provider_id="local-basalt", model="local-basalt"),
             _session("p3", "pup", provider_id="local-basalt", model="local-basalt"),
             _session("r1", "reviewer", provider_id="local-basalt", model="local-basalt"),
-            # 3 more cloud workers -> 11 active agents total (> 10 ceiling).
+            # 4 more cloud workers -> 11 active workers (> 10 worker ceiling;
+            # the alpha seat is excluded and counts toward seats only).
             _session("p4", "pup", provider_id="openrouter", model="qwen4"),
             _session("p5", "pup", provider_id="openrouter", model="qwen4"),
+            _session("p6", "pup", provider_id="openrouter", model="qwen4"),
             _session("r2", "reviewer", provider_id="openrouter", model="glm-pro"),
         ]
         snap = fp.build_fleet_snapshot(
@@ -1751,7 +1753,8 @@ class TestRetro2BasaltSplitCeilingAndTieredReviewers(_FleetTestBase):
         self.assertEqual(fp.REVIEWER_ROUTING_PRIORS["deep"]["max_turns"], 12)
 
     def test_quote_enforces_10_agent_ceiling_and_surfaces_queue_first_and_tiered_reviewers(self):
-        # 8 active agents + feature (+2 pups, +1 beta = +3 -> 11 > 10 ceiling, <= 15 seats).
+        # 9 seats, 8 active workers + feature (+2 pups, +1 beta = +3 -> 11 > 10
+        # worker ceiling; the alpha seat is excluded and <= 20 seats).
         sessions = [
             _session("a1", "alpha", provider_id="claude"),
             _session("b1", "beta", provider_id="claude"),
@@ -1760,6 +1763,7 @@ class TestRetro2BasaltSplitCeilingAndTieredReviewers(_FleetTestBase):
             _session("p2", "pup", provider_id="local-basalt", model="local-basalt"),
             _session("p3", "pup", provider_id="openrouter", model="qwen4"),
             _session("p4", "pup", provider_id="openrouter", model="qwen4"),
+            _session("p5", "pup", provider_id="openrouter", model="qwen4"),
             _session("r1", "reviewer", provider_id="openrouter", model="glm-pro"),
         ]
         snap = fp.build_fleet_snapshot(
