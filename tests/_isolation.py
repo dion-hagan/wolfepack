@@ -36,13 +36,43 @@ if str(WOLFEDEN_DIR) not in sys.path:
 # Real (live) home state, captured once at import time
 # --------------------------------------------------------------------------
 
+
+def _discover_os_user_home() -> pathlib.Path | None:
+    """Return the true OS account home even when Gate 0 sandboxed HOME/USERPROFILE."""
+    try:
+        if os.name == "nt":
+            import ctypes
+
+            buf = ctypes.create_unicode_buffer(260)
+            # CSIDL_PROFILE = 0x0028 (real Windows user profile dir, ignores USERPROFILE env)
+            if ctypes.windll.shell32.SHGetFolderPathW(None, 0x0028, None, 0, buf) == 0 and buf.value:
+                return pathlib.Path(buf.value).resolve()
+        else:
+            import pwd
+
+            pw_dir = pwd.getpwuid(os.getuid()).pw_dir
+            if pw_dir:
+                return pathlib.Path(pw_dir).resolve()
+    except Exception:
+        return None
+    return None
+
+
 REAL_HOME = pathlib.Path.home().resolve()
+REAL_OS_HOME = _discover_os_user_home() or REAL_HOME
 REAL_WOLFE_DIR = REAL_HOME / ".wolfepack"
 REAL_CLAUDE_DIR = REAL_HOME / ".claude"
 REAL_GEMINI_DIR = REAL_HOME / ".gemini"
 REAL_CODEX_DIR = REAL_HOME / ".codex"
 
-_LIVE_BASES = (REAL_WOLFE_DIR, REAL_CLAUDE_DIR, REAL_GEMINI_DIR, REAL_CODEX_DIR)
+_LIVE_HOME_CANDIDATES = (
+    (REAL_HOME,) if REAL_OS_HOME == REAL_HOME else (REAL_HOME, REAL_OS_HOME)
+)
+_LIVE_BASES = tuple(
+    home / dotdir
+    for home in _LIVE_HOME_CANDIDATES
+    for dotdir in (".wolfepack", ".claude", ".gemini", ".codex")
+)
 
 
 def is_under_live_home_state(path) -> bool:
@@ -50,6 +80,8 @@ def is_under_live_home_state(path) -> bool:
     try:
         resolved = pathlib.Path(path).expanduser().resolve()
     except (OSError, RuntimeError, ValueError):
+        return False
+    if _SANDBOX_ROOT is not None and (resolved == _SANDBOX_ROOT or _SANDBOX_ROOT in resolved.parents):
         return False
     for base in _LIVE_BASES:
         if resolved == base or base in resolved.parents:
@@ -80,12 +112,16 @@ SANDBOXED_ATTRS = (
     ("server", "WOLFEDEN_NGROK_PID_PATH", ".claude/wolfeden-ngrok.pid"),
     ("server", "PENDING_RESTART_RESUME_PATH", ".claude/pending-restart-resume.json"),
     ("restart_drain", "PENDING_RESTART_RESUME_PATH", ".claude/pending-restart-resume.json"),
+    ("restart_drain", "_DEFAULT_PENDING_RESUME_PATH", ".claude/pending-restart-resume.json"),
+    ("bg_tasks", "DEFAULT_TASKS_LOG_DIR", ".claude/wolfeden-tasks"),
     ("lan_hub", "DEFAULT_LAN_TOKEN_PATH", ".wolfepack/lan-hub-token.json"),
     ("quota_calibration", "DEFAULT_QUOTA_HISTORY_PATH", ".claude/wolfeden-quota-history.json"),
     ("projects", "PROJECTS_PATH", ".claude/wolfeden-projects.json"),
     ("projects", "PROJECTS_DIR", ".wolfepack/projects"),
+    ("projects", "DEN_LEAD_PATH", ".wolfepack/den-lead.json"),
     ("projects", "_DEFAULT_PROJECTS_PATH", ".claude/wolfeden-projects.json"),
     ("projects", "_DEFAULT_PROJECTS_DIR", ".wolfepack/projects"),
+    ("projects", "_DEFAULT_DEN_LEAD_PATH", ".wolfepack/den-lead.json"),
     ("bridge", "BRIDGE_LOG_PATH", ".wolfepack/bridge-log.jsonl"),
     ("bridge", "_DEFAULT_BRIDGE_LOG_PATH", ".wolfepack/bridge-log.jsonl"),
     ("council", "ALPHAS_PATH", ".claude/wolfeden-alphas.json"),
@@ -122,11 +158,14 @@ SANDBOXED_ATTRS = (
 _LIVE_HOME_ENV_VARS = (
     "WOLFEPACK_RUNTIME_TOKENS_PATH",
     "WOLFEPACK_PROJECTS_DIR",
+    "WOLFEPACK_DEN_LEAD_PATH",
+    "WOLFEDEN_PROJECTS_DIRS",
     "WOLFEPACK_BRIDGE_LOG_PATH",
     "WOLFEPACK_CHECKPOINTS_DIR",
     "WOLFEPACK_RECALL_DB",
     "WOLFEPACK_SCHEDULES_FILE",
     "WOLFEPACK_SCHEDULE_LOGS_DIR",
+    "WOLFEPACK_TASKS_LOG_DIR",
     "WOLFEPACK_PR_BINDINGS_FILE",
     "WOLFEPACK_JANITOR_CONFIG_FILE",
     "WOLFEPACK_JANITOR_AUDIT_FILE",
@@ -136,6 +175,7 @@ _LIVE_HOME_ENV_VARS = (
     "WOLFEPACK_PENDING_RESTART_RESUME_PATH",
     "WOLFEPACK_LAN_TOKEN_PATH",
     "WOLFEPACK_QUOTA_HISTORY_FILE",
+    "WOLFEPACK_ANTIGRAVITY_QUOTA_FILE",
     "WOLFEPACK_SCALING_TELEMETRY_FILE",
     "WOLFEPACK_VISUAL_INBOX_STATE_FILE",
     "WOLFEPACK_TASK_LEDGER_PATH",
@@ -154,6 +194,7 @@ _SANDBOX_ONLY_ENV_VARS = (
     ("WOLFEPACK_MEMORY_DIR", ".wolfepack/memory"),
     ("WOLFEPACK_PROPOSALS_DIR", ".wolfepack/skill-proposals"),
     ("WOLFEDEN_GATE0_AUDIT_LOG", ".wolfepack/gate0-tool-audit.jsonl"),
+    ("WOLFEPACK_GATE0_AUDIT_LOG", ".wolfepack/gate0-tool-audit.jsonl"),
 )
 
 _SANDBOX_ROOT: pathlib.Path | None = None
@@ -232,15 +273,16 @@ def install_test_sandbox() -> pathlib.Path:
         (root / sub).mkdir(parents=True, exist_ok=True)
 
     # --- Environment hygiene -------------------------------------------------
+    # Unconditionally scrub inherited state-path env vars on test bootstrap.
+    # Gate 0 Pup sandboxing sets WOLFEPACK_PROJECTS_DIR / WOLFEDEN_GATE0_AUDIT_LOG
+    # to the real host ~/.wolfepack BEFORE repointing HOME/USERPROFILE to a temp dir,
+    # so Path.home() alone cannot be trusted to detect host-state overrides.
     for key in _LIVE_HOME_ENV_VARS:
-        value = os.environ.get(key)
-        if value and is_under_live_home_state(value):
+        if key in os.environ:
             os.environ.pop(key, None)
 
     for key, rel in _SANDBOX_ONLY_ENV_VARS:
-        value = os.environ.get(key, "").strip()
-        if not value or is_under_live_home_state(value):
-            os.environ[key] = str(root / rel)
+        os.environ[key] = str(root / rel)
 
     # Disable background Pulse auto-restart ticker, live :8085 scaling poller,
     # and real ngrok tunnel management in hermetic tests so test servers never
@@ -283,6 +325,7 @@ __all__ = [
     "REPO_ROOT",
     "WOLFEDEN_DIR",
     "REAL_HOME",
+    "REAL_OS_HOME",
     "REAL_WOLFE_DIR",
     "REAL_CLAUDE_DIR",
     "REAL_GEMINI_DIR",

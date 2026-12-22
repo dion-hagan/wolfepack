@@ -143,14 +143,14 @@ def _resolve_path(path) -> pathlib.Path:
 
 
 def _resolve_projects_dir(projects_dir=None, index_path=None) -> pathlib.Path:
-    """Resolve the per-project manifest directory (explicit arg > env > module global > index sibling)."""
+    """Resolve the per-project manifest directory (explicit arg > patched global > env > index sibling)."""
     if projects_dir is not None:
         return pathlib.Path(projects_dir)
+    if pathlib.Path(PROJECTS_DIR) != pathlib.Path(_DEFAULT_PROJECTS_DIR):
+        return pathlib.Path(PROJECTS_DIR)
     override = os.environ.get("WOLFEPACK_PROJECTS_DIR", "").strip()
     if override:
         return pathlib.Path(override).expanduser()
-    if pathlib.Path(PROJECTS_DIR) != pathlib.Path(_DEFAULT_PROJECTS_DIR):
-        return pathlib.Path(PROJECTS_DIR)
     if index_path is not None:
         try:
             resolved_idx = pathlib.Path(index_path).resolve()
@@ -168,14 +168,14 @@ def _resolve_projects_dir(projects_dir=None, index_path=None) -> pathlib.Path:
 
 
 def _resolve_den_lead_path(den_lead_path=None, projects_dir=None, index_path=None) -> pathlib.Path:
-    """Resolve the Den Lead config path (explicit arg > env > module global > projects_dir sibling)."""
+    """Resolve the Den Lead config path (explicit arg > patched global > env > projects_dir sibling)."""
     if den_lead_path is not None:
         return pathlib.Path(den_lead_path)
+    if pathlib.Path(DEN_LEAD_PATH) != pathlib.Path(_DEFAULT_DEN_LEAD_PATH):
+        return pathlib.Path(DEN_LEAD_PATH)
     override = os.environ.get("WOLFEPACK_DEN_LEAD_PATH", "").strip()
     if override:
         return pathlib.Path(override).expanduser()
-    if pathlib.Path(DEN_LEAD_PATH) != pathlib.Path(_DEFAULT_DEN_LEAD_PATH):
-        return pathlib.Path(DEN_LEAD_PATH)
     # Hermetic-test guard: when projects storage is patched to a temp dir, keep den-lead.json beside it.
     try:
         resolved_pdir = _resolve_projects_dir(projects_dir, index_path)

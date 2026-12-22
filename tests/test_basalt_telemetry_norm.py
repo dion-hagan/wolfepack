@@ -29,13 +29,15 @@ import unittest
 from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TESTS_DIR = ROOT / "tests"
 WOLFEDEN_DIR = ROOT / "packages" / "wolfeden"
-for _d in (str(TESTS_DIR), str(WOLFEDEN_DIR)):
+for _d in (str(ROOT), str(WOLFEDEN_DIR)):
     if _d not in sys.path:
         sys.path.insert(0, _d)
 
-import _isolation  # noqa: E402,F401
+from tests._isolation import install_test_sandbox  # noqa: E402
+
+install_test_sandbox()
+
 import server as _server  # noqa: E402
 
 INDEX_HTML = WOLFEDEN_DIR / "index.html"
