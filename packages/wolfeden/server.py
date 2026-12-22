@@ -94,6 +94,7 @@ import pup_guard as _pup_guard  # noqa: E402
 import agy_reaper as _agy_reaper  # noqa: E402
 import saved_views as _saved_views  # noqa: E402
 import perf_metrics as _perf_metrics  # noqa: E402
+import channels_routes as _channels_routes  # noqa: E402
 ROOT = HERE.parent.parent
 PACKRUN_DIR = ROOT / "packages" / "packrun"
 RUNS_DIR = PACKRUN_DIR / "runs"
@@ -25059,7 +25060,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             if DEMO_MODE:
                 self._json(200, _pulse.demo_pulse_status())
                 return
-            self._json(200, _get_pulse_service().get_status())
+            _pulse_status = _get_pulse_service().get_status()
+            _channels_routes.emit_pulse_channel_event(status=_pulse_status, srv=sys.modules[__name__])
+            self._json(200, _pulse_status)
             return
         if path == "/api/ready-queue-watcher/status" and len(parts) == 3:
             if DEMO_MODE:
@@ -25097,6 +25100,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if _task_ledger.handle_get_commitments(self, path, parts, query, srv=sys.modules[__name__]):
             return
         if _task_recovery.handle_get_task_recovery(self, path, parts, query, srv=sys.modules[__name__]):
+            return
+        if _channels_routes.handle_get_channels(self, path, parts, query, srv=sys.modules[__name__]):
             return
         if DEMO_MODE:
             if path == "/api/providers" and len(parts) == 2:
@@ -26993,6 +26998,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(400, {"error": "reason must be a string"})
             return
         res = _get_pulse_service().trigger_now(force=force, reason=reason or "")
+        _channels_routes.emit_pulse_channel_event(result=res, srv=sys.modules[__name__])
         code = int(res.pop("status_code", 202 if res.get("triggered") else 200))
         self._json(code, res)
 
@@ -27085,6 +27091,14 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     self._json(400, {"ok": False, "error": "invalid JSON body"})
                     return
                 _task_recovery.handle_patch_task_recovery(self, path, parts, tr_payload, srv=sys.modules[__name__])
+                return
+            if len(parts) == 3 and parts[:2] == ["api", "channels"]:
+                try:
+                    ch_payload = self._read_json_body(max_bytes=100_000)
+                except (ValueError, UnicodeDecodeError):
+                    self._json(400, {"ok": False, "error": "invalid JSON body"})
+                    return
+                _channels_routes.handle_patch_channels(self, path, parts, ch_payload, srv=sys.modules[__name__])
                 return
             if len(parts) == 3 and parts[:2] == ["api", "sessions"]:
                 caller = self._require_authenticated_caller(drain_body=True)
@@ -27390,6 +27404,14 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     except ValueError as exc:
                         self._json(400, {"error": str(exc)})
                         return
+                _ch_old_status = ""
+                if any(key in payload for key in ("status", "assignee", "priority", "add_labels", "remove_labels")):
+                    try:
+                        _ch_prior = client.get_bead(ctx["project_cwd"], bead_id)
+                        if isinstance(_ch_prior, dict) and _ch_prior.get("ok") and isinstance(_ch_prior.get("bead"), dict):
+                            _ch_old_status = str(_ch_prior["bead"].get("status") or "")
+                    except Exception:
+                        _ch_old_status = ""
                 try:
                     res = client.update_bead(
                         ctx["project_cwd"], bead_id,
@@ -27415,6 +27437,14 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 if res.get("ok"):
                     _invalidate_beads_cache(ctx["project_cwd"])
                     _notify_ready_queue_watcher(ctx["project_id"], reason="bead_updated")
+                    if any(key in payload for key in ("status", "assignee", "priority", "add_labels", "remove_labels")):
+                        _channels_routes.emit_bead_channel_event(
+                            "updated", project_id=ctx["project_id"],
+                            bead=res.get("bead") if isinstance(res.get("bead"), dict) else {"id": bead_id},
+                            project_cwd=ctx["project_cwd"], old_status=_ch_old_status,
+                            assignee=str(payload.get("assignee") or ""),
+                            srv=sys.modules[__name__],
+                        )
                 self._send_beads_result(res, extra={"project_id": ctx["project_id"]})
                 return
             self._json(404, {"error": "not found"})
@@ -27962,6 +27992,22 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self, path, parts, da_payload, srv=sys.modules[__name__]
             )
             return
+        if len(parts) >= 2 and parts[0] == "api" and parts[1] == "channels":
+            # wp-m2a.2 Phase 2: /api/channels* (create, sync, messages, read, archive, react).
+            ch_post_payload = {}
+            ch_clen = 0
+            try:
+                ch_clen = int(self.headers.get("Content-Length") or 0)
+            except (TypeError, ValueError):
+                ch_clen = 0
+            if ch_clen:
+                try:
+                    ch_post_payload = self._read_json_body(max_bytes=100_000)
+                except (ValueError, UnicodeDecodeError):
+                    self._json(400, {"ok": False, "error": "invalid JSON body"})
+                    return
+            if _channels_routes.handle_post_channels(self, path, parts, ch_post_payload, srv=sys.modules[__name__]):
+                return
         if path == "/api/recall/reindex" and len(parts) == 3:
             try:
                 content_len = int(self.headers.get("Content-Length") or 0)
@@ -29955,6 +30001,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             if res.get("ok"):
                 _invalidate_beads_cache(ctx["project_cwd"])
                 _notify_ready_queue_watcher(ctx["project_id"], reason="bead_created")
+                _channels_routes.emit_bead_channel_event(
+                    "created", project_id=ctx["project_id"],
+                    bead=res.get("bead") if isinstance(res.get("bead"), dict) else {},
+                    project_cwd=ctx["project_cwd"],
+                    srv=sys.modules[__name__],
+                )
             self._send_beads_result(res, success_status=201, extra={"project_id": ctx["project_id"]})
             return
         if path == "/api/beads/sync-prs" and len(parts) == 3:
@@ -30041,6 +30093,13 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     pass
                 _invalidate_beads_cache(ctx["project_cwd"])
                 _notify_ready_queue_watcher(ctx["project_id"], reason="bead_closed")
+                _channels_routes.emit_bead_channel_event(
+                    "closed", project_id=ctx["project_id"],
+                    bead=res.get("bead") if isinstance(res.get("bead"), dict) else {"id": bead_id},
+                    project_cwd=ctx["project_cwd"],
+                    reason=str(payload.get("reason") or ""),
+                    srv=sys.modules[__name__],
+                )
             self._send_beads_result(res, extra={"project_id": ctx["project_id"]})
             return
         if len(parts) == 4 and parts[:2] == ["api", "beads"] and parts[3] == "claim":
@@ -33095,6 +33154,18 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 if unread_den > 0:
                     msg_body = _bridge.format_unread_inbox_hint(_bridge.DEN_PROJECT_ID, unread_den) + "\n\n" + msg_body
 
+        # Passive Channels digest (G5 / spec §4.5): one ~25-token line beside the
+        # Project Inbox hint on natural turns to a project Alpha/Beta. Pure read,
+        # never wakes, and omitted when nothing is unread or a digest is present.
+        if target_pid:
+            try:
+                msg_body = _channels_routes.passive_digest_header(
+                    target_pid, str(meta.get("id") or "").strip(),
+                    str(meta.get("role") or "").strip(), msg_body,
+                )
+            except Exception:
+                pass
+
         if den_direct_wake_proj is not None:
             try:
                 _bridge.record_den_direct_wake(
@@ -35427,7 +35498,8 @@ def _trigger_boot_auto_resume_async():
 
     def _runner():
         try:
-            _pulse.run_boot_auto_resume(sys.modules[__name__])
+            _boot_result = _pulse.run_boot_auto_resume(sys.modules[__name__])
+            _channels_routes.emit_pulse_channel_event(result=_boot_result, srv=sys.modules[__name__])
         except Exception:
             pass
 
@@ -35496,7 +35568,8 @@ def _activate_background_services(*, init_cfg=None, is_unquiesce=False, async_bo
                         should_run = True
                 if should_run:
                     try:
-                        _pulse.run_boot_auto_resume(sys.modules[__name__])
+                        _boot_result = _pulse.run_boot_auto_resume(sys.modules[__name__])
+                        _channels_routes.emit_pulse_channel_event(result=_boot_result, srv=sys.modules[__name__])
                     except Exception:
                         pass
         _get_pulse_service().start()

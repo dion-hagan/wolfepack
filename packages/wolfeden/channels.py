@@ -56,8 +56,8 @@ BROADCAST_HANDLES = frozenset({"all", "everyone", "here", "channel", "pack", "te
 
 VALID_CHANNEL_KINDS = frozenset({"initiative", "system", "custom"})
 VALID_MESSAGE_KINDS = frozenset({
-    "note", "system", "bead_event", "pulse_event",
-    "deploy_event", "review_verdict", "handoff", "summary",
+    "note", "system", "bead_event", "pr_event", "pulse_event",
+    "deploy_event", "review_verdict", "ack", "handoff", "summary",
 })
 
 #: Kinds allowed to carry an explicit ``@mention`` wake (spec §1.4 / §4).
@@ -103,6 +103,7 @@ SYSTEM_WAKE_POLICY = {**DEFAULT_WAKE_POLICY, "allow_agent_mentions": False}
 
 INDEX_SCHEMA = "channels-index.v1"
 CURSORS_SCHEMA = "channels-cursors.v1"
+REACTIONS_SCHEMA = "channels-reactions.v1"
 
 #: Slugs a custom channel may never claim (system + initiative namespaces).
 RESERVED_SLUGS = frozenset({"ops-pulse", "deploys"})
@@ -287,6 +288,10 @@ def _index_path(ch_dir: pathlib.Path) -> pathlib.Path:
 
 def _cursors_path(ch_dir: pathlib.Path) -> pathlib.Path:
     return ch_dir / "cursors.json"
+
+
+def _reactions_path(ch_dir: pathlib.Path) -> pathlib.Path:
+    return ch_dir / "reactions.json"
 
 
 def _jsonl_path(ch_dir: pathlib.Path, channel_id: str) -> pathlib.Path:
@@ -537,6 +542,29 @@ def _get_cursor(cursors: dict, thread_id: str, channel_id: str) -> dict:
     return cursors.get("threads", {}).get(thread_id, {}).get(channel_id, {})
 
 
+def _load_reactions_unlocked(pdir: pathlib.Path, project_id: str) -> dict:
+    """``{channel_id: {msg_id: {emoji: [actor_key,...]}}}`` from the sidecar.
+
+    A read-time overlay (spec §1.2): missing or corrupt sidecars degrade to empty
+    so message reads never break on reaction I/O.
+    """
+    try:
+        data = _read_json_strict_unlocked(
+            _reactions_path(_channels_dir(pdir, project_id)), label="channels reactions"
+        )
+    except (OSError, ChannelError):
+        return {}
+    raw = data.get("reactions")
+    return raw if isinstance(raw, dict) else {}
+
+
+def _save_reactions_unlocked(pdir: pathlib.Path, project_id: str, reactions: dict) -> None:
+    _atomic_write_json_unlocked(
+        _reactions_path(_channels_dir(pdir, project_id)),
+        {"schema": REACTIONS_SCHEMA, "reactions": reactions},
+    )
+
+
 # ---------------------------------------------------------------------------
 # Record builders & field normalization
 # ---------------------------------------------------------------------------
@@ -578,7 +606,12 @@ def _sanitize_wake_policy_patch(patch, current: dict) -> dict:
 
 
 def _normalize_author(author) -> dict:
-    """Coerce an author dict; ``display_name`` always carries the true sender name."""
+    """Coerce an author dict; ``display_name`` always carries the true sender name.
+
+    ``alias_handles`` (legacy handles that resolve to this sender, spec §4.2) and
+    ``avatar_emoji`` (spec §1.2) are preserved only when the caller supplies them,
+    so the base six-key shape stays stable for system authors and existing readers.
+    """
     if not isinstance(author, dict):
         raise ChannelError("author must be a dict with kind/handle/display_name/thread_id/role")
     kind = str(author.get("kind") or "").strip().lower()
@@ -587,7 +620,7 @@ def _normalize_author(author) -> dict:
         kind = "human" if role == "human" else "agent"
     handle = str(author.get("handle") or "").strip()
     display_name = str(author.get("display_name") or "").strip() or handle or kind.capitalize()
-    return {
+    rec = {
         "kind": kind,
         "handle": handle,
         "display_name": display_name,
@@ -595,6 +628,21 @@ def _normalize_author(author) -> dict:
         "thread_id": str(author.get("thread_id") or "").strip(),
         "role": role,
     }
+    raw_aliases = author.get("alias_handles")
+    if isinstance(raw_aliases, (list, tuple, set)):
+        aliases: list[str] = []
+        seen_aliases: set[str] = set()
+        for item in raw_aliases:
+            token = str(item or "").strip().lstrip("@").lower()
+            if token and token not in seen_aliases:
+                seen_aliases.add(token)
+                aliases.append(token)
+        if aliases:
+            rec["alias_handles"] = aliases[:16]
+    avatar = str(author.get("avatar_emoji") or "").strip()
+    if avatar:
+        rec["avatar_emoji"] = avatar[:16]
+    return rec
 
 
 def _is_human_author(author_rec: dict) -> bool:
@@ -657,6 +705,7 @@ def _new_channel_record(
     initiative_id: str | None = None,
     topic: str = "",
     pinned_summary: str = "",
+    read_only_for_pups: bool = False,
 ) -> dict:
     return {
         "id": channel_id,
@@ -666,6 +715,7 @@ def _new_channel_record(
         "title": title,
         "kind": kind,
         "initiative_id": initiative_id,
+        "read_only_for_pups": bool(read_only_for_pups),
         "status": "active",
         "pinned_summary": str(pinned_summary or "")[:MAX_PINNED_SUMMARY_CHARS],
         "topic": str(topic or ""),
@@ -694,6 +744,8 @@ def _build_message_record(
     hop_count: int,
     meta: dict,
     wake_results: list | None = None,
+    thread_root_id: str | None = None,
+    reply_to_msg_id: str | None = None,
 ) -> dict:
     return {
         "id": _msg_id(ts, seq),
@@ -704,6 +756,8 @@ def _build_message_record(
         "kind": kind,
         "author": dict(author_rec),
         "body": body,
+        "thread_root_id": str(thread_root_id).strip() if thread_root_id else None,
+        "reply_to_msg_id": str(reply_to_msg_id).strip() if reply_to_msg_id else None,
         "refs": list(refs),
         "mentions": list(mentions),
         "hop_count": int(hop_count),
@@ -1082,6 +1136,7 @@ def ensure_system_channels(project_id, *, projects_dir=None) -> list[dict]:
                     wake_policy=dict(SYSTEM_WAKE_POLICY),
                     now=now,
                     topic=topic,
+                    read_only_for_pups=True,  # spec §3: system channels are pup-locked
                 )
                 dirty = True
         if dirty:
@@ -1201,9 +1256,13 @@ def create_custom_channel(
     topic: str = "",
     pinned_summary: str = "",
     created_by: str = "human",
+    display_name: str = "",
     projects_dir=None,
 ) -> dict:
-    """Create a human/Alpha custom channel; 409-style conflict on duplicate/reserved slug."""
+    """Create a human/Alpha custom channel; 409-style conflict on duplicate/reserved slug.
+
+    ``display_name`` defaults to ``#<slug>`` when omitted.
+    """
     pdir = _pdir(projects_dir)
     pid = _validate_project_id(project_id)
     slug_norm = _validate_slug(slug)
@@ -1213,6 +1272,7 @@ def create_custom_channel(
     title_text = str(title or "").strip()
     if not title_text:
         raise ChannelError("custom channel title must not be empty")
+    display_name_norm = str(display_name or "").strip()[:120] or f"#{slug_norm}"
     with _project_lock(pdir, pid):
         index = _load_channels_unlocked(pdir, pid)
         for existing in index["channels"].values():
@@ -1220,7 +1280,7 @@ def create_custom_channel(
                 raise ChannelConflictError(f"channel slug '{slug_norm}' already exists")
         rec = _new_channel_record(
             pid, channel_id, slug_norm,
-            display_name=f"#{slug_norm}",
+            display_name=display_name_norm,
             title=title_text,
             kind="custom",
             created_by=str(created_by or "human").strip() or "human",
@@ -1292,12 +1352,12 @@ def update_channel(project_id, channel_id, updates: dict, *, projects_dir=None) 
     cid = _validate_channel_id(channel_id)
     if not isinstance(updates, dict):
         raise ChannelError("updates must be a JSON object")
-    allowed = {"title", "topic", "pinned_summary", "wake_policy"}
+    allowed = {"title", "topic", "pinned_summary", "wake_policy", "display_name", "read_only_for_pups"}
     unknown = set(updates) - allowed
     if unknown:
         raise ChannelError(f"update_channel only supports {sorted(allowed)}; unknown keys: {sorted(unknown)}")
     if not updates:
-        raise ChannelError("update_channel requires at least one of: title, topic, pinned_summary, wake_policy")
+        raise ChannelError("update_channel requires at least one of: title, topic, pinned_summary, wake_policy, display_name, read_only_for_pups")
     with _project_lock(pdir, pid):
         index = _load_channels_unlocked(pdir, pid)
         rec = index["channels"].get(cid)
@@ -1308,6 +1368,16 @@ def update_channel(project_id, channel_id, updates: dict, *, projects_dir=None) 
             if not title:
                 raise ChannelError("title must not be empty")
             rec["title"] = title
+        if "display_name" in updates:
+            display = str(updates["display_name"] or "").strip()
+            if not display:
+                raise ChannelError("display_name must not be empty")
+            rec["display_name"] = display[:120]
+        if "read_only_for_pups" in updates:
+            raw_ro = updates["read_only_for_pups"]
+            if not isinstance(raw_ro, bool):
+                raise ChannelError("read_only_for_pups must be a boolean")
+            rec["read_only_for_pups"] = raw_ro
         if "topic" in updates:
             rec["topic"] = str(updates["topic"] or "")
         if "pinned_summary" in updates:
@@ -1385,6 +1455,22 @@ def _coerce_seq_int(value, *, name: str) -> int:
     raise ChannelError(f"{name} must be an integer: {value!r}")
 
 
+def _apply_enrich(enrich_author_fn, author_rec):
+    """Overlay a read-time enrichment onto an author dict; never fatal (spec §5.2).
+
+    The enricher receives a shallow copy and returns a dict (or anything falsy /
+    non-dict to keep the original). Exceptions fall back to the stored author so
+    a broken roster can never break a read.
+    """
+    if not callable(enrich_author_fn) or not isinstance(author_rec, dict):
+        return author_rec
+    try:
+        enriched = enrich_author_fn(dict(author_rec))
+    except Exception:
+        return author_rec
+    return enriched if isinstance(enriched, dict) else author_rec
+
+
 def list_messages(
     project_id,
     channel_id,
@@ -1393,9 +1479,26 @@ def list_messages(
     before_seq=None,
     limit=50,
     kind=None,
+    thread_root_id=None,
+    include_replies=False,
+    enrich_author_fn=None,
     projects_dir=None,
 ) -> dict:
-    """Paginated messages: ``since_seq``/``before_seq`` filters, ``kind`` filter, limit clamped [1, 200].
+    """Paginated messages with Slack-thread filtering, reply enrichment & reactions.
+
+    ``since_seq``/``before_seq`` filters, ``kind`` filter, limit clamped [1, 200].
+
+    Threading (spec §1.2/§1.3): ``thread_root_id=<msg id>`` returns that root plus
+    every reply sharing it; otherwise the default view returns top-level messages
+    only, each enriched with ``reply_count``/``last_reply_at``/``reply_authors`` so
+    the UI renders thread pills without N+1 fetches, and ``include_replies=True``
+    returns every message. Every returned message carries a ``reactions`` map
+    merged from the sidecar (the JSONL log itself stays append-only).
+
+    ``enrich_author_fn(author_dict) -> dict | None`` is applied at read time to
+    every returned author (and to reply authors feeding ``reply_authors``) so the
+    HTTP layer can overlay live roster names/avatars without rewriting history
+    (spec §5.2); the JSONL log itself stays append-only.
 
     Returns the newest ``limit`` matches in ascending seq order with ``has_more``
     when older matches were trimmed.
@@ -1415,22 +1518,39 @@ def list_messages(
     except (TypeError, ValueError):
         raise ChannelError(f"limit must be an integer: {limit!r}") from None
     limit_value = min(200, max(1, limit_value))
+    thread_filter = str(thread_root_id or "").strip() or None
+    if isinstance(include_replies, str):
+        include_replies = include_replies.strip().lower() in ("1", "true", "yes", "on")
     with _project_lock(pdir, pid):
+        ch_dir = _channels_dir(pdir, pid)
         index = _load_channels_unlocked(pdir, pid)
         rec = index["channels"].get(cid)
         if rec is None:
             raise ChannelNotFoundError(f"unknown channel: {cid}")
-        messages = _read_jsonl_unlocked(_jsonl_path(_channels_dir(pdir, pid), cid))
+        messages = _read_jsonl_unlocked(_jsonl_path(ch_dir, cid))
+        reactions_root = _load_reactions_unlocked(pdir, pid)
 
     def _seq_of(m: dict):
         seq = m.get("seq")
         return seq if isinstance(seq, int) and not isinstance(seq, bool) else None
 
     messages.sort(key=lambda m: _seq_of(m) or 0)
+    if thread_filter and not any(str(m.get("id") or "") == thread_filter for m in messages):
+        raise ChannelError(f"thread_root_id does not exist in channel: {thread_filter!r}")
+    replies_by_root: dict[str, list[dict]] = {}
+    for m in messages:
+        root = str(m.get("thread_root_id") or "").strip()
+        if root:
+            replies_by_root.setdefault(root, []).append(m)
     filtered = []
     for m in messages:
         seq = _seq_of(m)
         if seq is None:
+            continue
+        if thread_filter:
+            if str(m.get("id") or "") != thread_filter and str(m.get("thread_root_id") or "").strip() != thread_filter:
+                continue
+        elif not include_replies and str(m.get("thread_root_id") or "").strip():
             continue
         if since is not None and seq <= since:
             continue
@@ -1441,12 +1561,85 @@ def list_messages(
         filtered.append(m)
     has_more = len(filtered) > limit_value
     page = filtered[-limit_value:] if has_more else filtered
+    per_channel_reactions = reactions_root.get(cid)
+    per_channel_reactions = per_channel_reactions if isinstance(per_channel_reactions, dict) else {}
+    out_messages = []
+    for m in page:
+        rec_m = copy.deepcopy(m)
+        mid = str(rec_m.get("id") or "")
+        per_msg = per_channel_reactions.get(mid)
+        clean_reactions: dict[str, list[str]] = {}
+        if isinstance(per_msg, dict):
+            for emoji, actors in per_msg.items():
+                if isinstance(actors, list):
+                    clean_reactions[str(emoji)] = [str(a) for a in actors if isinstance(a, str)]
+        rec_m["reactions"] = clean_reactions
+        rec_m["author"] = _apply_enrich(enrich_author_fn, rec_m.get("author"))
+        if not str(rec_m.get("thread_root_id") or "").strip():
+            replies = replies_by_root.get(mid, [])
+            rec_m["reply_count"] = len(replies)
+            last_reply_ts = ""
+            reply_authors: list[str] = []
+            for reply in replies:
+                ts_text = str(reply.get("ts") or "")
+                if ts_text > last_reply_ts:
+                    last_reply_ts = ts_text
+                author_rec = _apply_enrich(
+                    enrich_author_fn,
+                    reply.get("author") if isinstance(reply.get("author"), dict) else {},
+                )
+                author_name = str(author_rec.get("display_name") or author_rec.get("handle") or "").strip()
+                if author_name and author_name not in reply_authors:
+                    reply_authors.append(author_name)
+            rec_m["last_reply_at"] = last_reply_ts or None
+            rec_m["reply_authors"] = reply_authors[:5]
+        out_messages.append(rec_m)
     return {
         "channel_id": cid,
-        "messages": [copy.deepcopy(m) for m in page],
+        "messages": out_messages,
         "last_seq": int(rec.get("last_seq") or 0),
         "has_more": has_more,
     }
+
+
+def _resolve_thread_fields(prior_messages: list, *, thread_root_id=None, reply_to_msg_id=None) -> tuple:
+    """Validate ``thread_root_id``/``reply_to_msg_id`` and apply the 1-level flatten (spec §1.2).
+
+    A reply to a message that is itself already a reply inherits that reply's
+    ``thread_root_id`` (never nested trees); a reply to a top-level message roots
+    the thread at that message's id. Returns ``(thread_root_id, reply_to_msg_id)``
+    with ``None`` for top-level posts. Unknown ids raise :class:`ChannelError`.
+    """
+    root_in = str(thread_root_id or "").strip() or None
+    reply_in = str(reply_to_msg_id or "").strip() or None
+    if not root_in and not reply_in:
+        return None, None
+    by_id: dict[str, dict] = {}
+    for msg in prior_messages or []:
+        if not isinstance(msg, dict):
+            continue
+        mid = str(msg.get("id") or "").strip()
+        if mid:
+            by_id[mid] = msg
+    reply_to = None
+    thread_root = None
+    if reply_in:
+        target = by_id.get(reply_in)
+        if target is None:
+            raise ChannelError(f"reply_to_msg_id does not exist in channel: {reply_in!r}")
+        reply_to = reply_in
+        prior_root = str(target.get("thread_root_id") or "").strip()
+        thread_root = prior_root or reply_in  # flatten: reply-to-a-reply keeps the root
+    if root_in:
+        if root_in not in by_id:
+            raise ChannelError(f"thread_root_id does not exist in channel: {root_in!r}")
+        if reply_to is not None and thread_root != root_in:
+            raise ChannelError(
+                f"thread_root_id {root_in!r} conflicts with the flattened root {thread_root!r} "
+                f"of reply target {reply_to!r}"
+            )
+        thread_root = root_in
+    return thread_root, reply_to
 
 
 def post_message(
@@ -1461,6 +1654,8 @@ def post_message(
     hop_count: int = 0,
     meta=None,
     dedup_key=None,
+    thread_root_id=None,
+    reply_to_msg_id=None,
     resolve_mention_fn=None,
     wake_fn=None,
     is_pulse_lock_drain: bool = False,
@@ -1526,6 +1721,9 @@ def post_message(
         seq = max(int(rec.get("last_seq") or 0), file_tail_seq) + 1
         ts = _now_iso()
         mentions = parse_mentions(clean_body)
+        clean_thread_root, clean_reply_to = _resolve_thread_fields(
+            prior_messages, thread_root_id=thread_root_id, reply_to_msg_id=reply_to_msg_id
+        )
         trigger_msg = _build_message_record(
             pid, cid, seq, ts,
             kind=clean_kind,
@@ -1535,6 +1733,8 @@ def post_message(
             mentions=mentions,
             hop_count=hop,
             meta=clean_meta,
+            thread_root_id=clean_thread_root,
+            reply_to_msg_id=clean_reply_to,
         )
 
         wake_results: list[dict] = []
@@ -1600,12 +1800,16 @@ def append_system_event(
     refs=None,
     meta=None,
     dedup_key=None,
+    thread_root_id=None,
+    reply_to_msg_id=None,
     projects_dir=None,
 ) -> dict:
     """0-token server-hook emitter (spec §3): system author, never wakes, dedup-ready.
 
     System channels (``#ops-pulse``/``#deploys``) are auto-seeded when missing;
     any other channel must already exist. Returns the :func:`post_message` result.
+    ``thread_root_id``/``reply_to_msg_id`` group consecutive events into one
+    Slack-style thread (spec §3.1.1).
     """
     _validate_project_id(project_id)
     cid = _validate_channel_id(channel_id)
@@ -1620,6 +1824,8 @@ def append_system_event(
         no_wake=True,
         meta=meta,
         dedup_key=dedup_key,
+        thread_root_id=thread_root_id,
+        reply_to_msg_id=reply_to_msg_id,
         projects_dir=projects_dir,
     )
 
@@ -1651,6 +1857,115 @@ def mark_read(project_id, channel_id, *, thread_id, seq, projects_dir=None) -> d
         }
         _save_cursors_unlocked(pdir, pid, cursors)
         return {"ok": True, "last_read_seq": thread_entry[cid]["last_read_seq"]}
+
+
+def read_cursor(project_id, channel_id, *, thread_id, projects_dir=None) -> dict:
+    """A thread's read cursor for one channel: ``last_read_seq`` + ``last_wake_ts``."""
+    pdir = _pdir(projects_dir)
+    pid = _validate_project_id(project_id)
+    cid = _validate_channel_id(channel_id)
+    thread = str(thread_id or "").strip()
+    if not thread:
+        raise ChannelError("thread_id is required")
+    with _project_lock(pdir, pid):
+        index = _load_channels_unlocked(pdir, pid)
+        if cid not in index["channels"]:
+            raise ChannelNotFoundError(f"unknown channel: {cid}")
+        cursors = _load_cursors_unlocked(pdir, pid)
+    cursor = _get_cursor(cursors, thread, cid)
+    last_wake = cursor.get("last_wake_ts")
+    return {
+        "last_read_seq": int(cursor.get("last_read_seq") or 0),
+        "last_wake_ts": last_wake if isinstance(last_wake, str) and last_wake else None,
+    }
+
+
+def toggle_reaction(
+    project_id,
+    channel_id,
+    msg_id,
+    emoji,
+    actor_key,
+    *,
+    projects_dir=None,
+) -> dict:
+    """0-token reaction toggle persisted in the sidecar ``reactions.json`` (spec §1.2).
+
+    ``actor_key`` identifies the reactor (thread id, or a stable per-human key);
+    toggling with the same key removes the emoji, a new key adds it. The JSONL log
+    itself is never rewritten: reactions merge into messages on read only.
+    Returns ``{ok, channel_id, msg_id, emoji, added, actors, reactions}`` where
+    ``actors`` is the final actor list for the emoji and ``reactions`` the message's
+    full map after the toggle.
+    """
+    pdir = _pdir(projects_dir)
+    pid = _validate_project_id(project_id)
+    cid = _validate_channel_id(channel_id)
+    mid = str(msg_id or "").strip()
+    if not mid:
+        raise ChannelError("msg_id is required")
+    emoji_text = str(emoji or "").strip()
+    if not emoji_text:
+        raise ChannelError("emoji is required")
+    if len(emoji_text) > 32:
+        raise ChannelError("emoji must be at most 32 characters")
+    actor = str(actor_key or "").strip()
+    if not actor:
+        raise ChannelError("actor_key is required")
+    if len(actor) > 128:
+        raise ChannelError("actor_key must be at most 128 characters")
+    with _project_lock(pdir, pid):
+        ch_dir = _channels_dir(pdir, pid)
+        index = _load_channels_unlocked(pdir, pid)
+        if cid not in index["channels"]:
+            raise ChannelNotFoundError(f"unknown channel: {cid}")
+        messages = _read_jsonl_unlocked(_jsonl_path(ch_dir, cid))
+        if not any(str(m.get("id") or "") == mid for m in messages):
+            raise ChannelNotFoundError(f"message {mid!r} does not exist in channel {cid}")
+        reactions_root = _load_reactions_unlocked(pdir, pid)
+        per_channel = reactions_root.setdefault(cid, {})
+        if not isinstance(per_channel, dict):
+            per_channel = {}
+            reactions_root[cid] = per_channel
+        per_msg = per_channel.get(mid)
+        if not isinstance(per_msg, dict):
+            per_msg = {}
+        actors = per_msg.get(emoji_text)
+        if not isinstance(actors, list):
+            actors = [str(a) for a in (actors or []) if isinstance(a, str)]
+        added = actor not in actors
+        if added:
+            actors = (actors + [actor])[:64]
+            per_msg[emoji_text] = actors
+        else:
+            remaining = [a for a in actors if a != actor]
+            if remaining:
+                per_msg[emoji_text] = remaining
+            else:
+                per_msg.pop(emoji_text, None)
+        if per_msg:
+            per_channel[mid] = per_msg
+        else:
+            per_channel.pop(mid, None)
+        if per_channel:
+            reactions_root[cid] = per_channel
+        else:
+            reactions_root.pop(cid, None)
+        _save_reactions_unlocked(pdir, pid, reactions_root)
+        final_actors = [str(a) for a in per_msg.get(emoji_text, [])]
+        clean_reactions: dict[str, list[str]] = {}
+        for em, acts in per_msg.items():
+            if isinstance(acts, list):
+                clean_reactions[em] = [str(a) for a in acts]
+        return {
+            "ok": True,
+            "channel_id": cid,
+            "msg_id": mid,
+            "emoji": emoji_text,
+            "added": added,
+            "actors": final_actors,
+            "reactions": clean_reactions,
+        }
 
 
 # ---------------------------------------------------------------------------
@@ -1838,6 +2153,7 @@ __all__ = [
     "SYSTEM_WAKE_POLICY",
     "INDEX_SCHEMA",
     "CURSORS_SCHEMA",
+    "REACTIONS_SCHEMA",
     "RESERVED_SLUGS",
     "RESERVED_SLUG_PREFIXES",
     "ChannelError",
@@ -1856,6 +2172,8 @@ __all__ = [
     "post_message",
     "append_system_event",
     "mark_read",
+    "read_cursor",
+    "toggle_reaction",
     "parse_mentions",
     "build_bounded_delta_envelope",
     "format_unread_channels_digest",
