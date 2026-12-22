@@ -2771,6 +2771,10 @@ def _is_wolfeden_non_get_http_segment(segment: str, exe_stem: str, eff_tokens: l
                 continue
             if low in _WGET_WRITE_FLAGS:
                 return True
+            # P0-2 (wp-4y0.23 review): =-attached write flags are writes too
+            # (--post-file=, --body-file=, --post-data=, --body-data=).
+            if "=" in tok and low.split("=", 1)[0] in _WGET_WRITE_FLAGS:
+                return True
             idx += 1
         return False
     if exe_stem in ("http", "httpie"):
@@ -2786,14 +2790,15 @@ def _is_wolfeden_non_get_http_segment(segment: str, exe_stem: str, eff_tokens: l
                     return True
                 idx += 2
                 continue
-            if low.startswith("-method=") or low.startswith("-m="):
-                if tok.split("=", 1)[1].strip().upper() in _PS_WRITE_METHODS:
+            if low.startswith(("-method=", "-m=", "-method:", "-m:")):
+                sep = "=" if "=" in tok[:9] else ":"
+                if tok.split(sep, 1)[1].strip().upper() in _PS_WRITE_METHODS:
                     return True
                 idx += 1
                 continue
             if low in ("-body", "-infile"):
                 return True
-            if low.startswith("-body=") or low.startswith("-infile="):
+            if low.startswith(("-body=", "-infile=", "-body:", "-infile:")):
                 return True
             idx += 1
         return False
@@ -2802,11 +2807,1057 @@ def _is_wolfeden_non_get_http_segment(segment: str, exe_stem: str, eff_tokens: l
     return bool(_WOLFEDEN_HTTP_GENERIC_RE.search(seg))
 
 
+# --------------------------------------------------------------------------
+# Alpha / Den Lead WolfeDen control-plane allow-list (wp-4y0.23, Gate 0)
+#
+# Claude Alpha and Den Lead sessions may reach the local WolfeDen control plane
+# (:4100) for safe reads and Bridge/preview comms without human approval -- but
+# only through the strict single-segment allow-list below. Everything else keeps
+# its existing (stricter) verdict: every other role, every Tier-3 admin/config
+# route, every DELETE, and every malformed / off-loopback / chained call.
+# ``caller_role`` is resolved from the hook environment only (WOLFEDEN_ROLE /
+# WOLFEDEN_TIER / WOLFEDEN_SCOPE / WOLFEPACK_AGENT_ROLE), never from an
+# untrusted tool payload.
+# --------------------------------------------------------------------------
+
+#: Roles eligible for the control-plane allow-list. Exact match only -- "beta",
+#: "pup", "reviewer", "worker", "den", "" and None are all excluded.
+_ALPHA_CONTROL_PLANE_ROLES = frozenset({"alpha", "den_lead"})
+
+#: Executables whose single-segment HTTP calls the classifier parses.
+_CP_HTTP_EXES = frozenset({
+    "curl", "wget", "http", "httpie",
+    "iwr", "irm", "invoke-webrequest", "invoke-restmethod",
+})
+
+#: Loopback hosts and the WolfeDen port the allow-list accepts (plain http only).
+_CP_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost"})
+_CP_PORT = "4100"
+
+#: URL path segments may only contain characters that cannot smuggle a separator,
+#: traversal or an encoding trick (percent-encoding is rejected wholesale).
+_CP_SAFE_SEG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._-]*$")
+
+#: GET/HEAD calls may carry a strictly-safe ASCII query string (wp-4y0.23 review
+#: P2-6): no ``%``, ``#``, ``@``, ``..``, whitespace or control characters. POST,
+#: PATCH, PUT, DELETE and OPTIONS keep query strings forbidden.
+_CP_SAFE_QUERY_RE = re.compile(r"^[A-Za-z0-9_=&:.-]+$")
+
+#: Methods the classifier recognizes; anything else fails closed.
+_CP_KNOWN_METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"})
+
+#: GET-eligible /api/fleet/* sub-routes (GET only -- /api/fleet/apply and any
+#: non-GET to /api/fleet/policy stay Tier 3).
+_CP_FLEET_GET_SUBSEGS = frozenset({"snapshot", "quote", "pace", "audit", "policy"})
+
+#: Denial reasons for control-plane calls. Each names ":4100" so the hook's audit
+#: telemetry maps them onto the existing ``tier3:wolfeden_non_get`` slug.
+_CP_DENY_DELETE = "DELETE call to localhost WolfeDen (:4100) requires human approval"
+_CP_DENY_ADMIN = "WolfeDen control-plane admin route (:4100) requires human approval"
+_CP_DENY_MALFORMED = "malformed or off-loopback WolfeDen control-plane URL (:4100) requires human approval"
+_CP_DENY_METHOD = "unrecognized HTTP method for localhost WolfeDen (:4100) requires human approval"
+_CP_DENY_MULTI_URL = "multiple URLs in one localhost WolfeDen (:4100) call require human approval"
+_CP_DENY_PREVIEW = "set-preview.py invocation outside the loopback WolfeDen origin (:4100) requires human approval"
+_CP_DENY_CHAINED = "chained localhost WolfeDen (:4100) call requires human approval"
+_CP_DENY_UNSAFE_FLAG = "unsafe flag or file reference in localhost WolfeDen (:4100) call requires human approval"
+
+# --- P0-1 (wp-4y0.23 review): strict per-executable flag allow-list pieces ------
+# Every flag on an allow-listed :4100 call must be recognized: safe no-arg flags,
+# numeric timeouts, method selectors, inline headers (never @file references and
+# never credential/cookie header names) and inline data (never @file).
+_CP_NUMERIC_RE = re.compile(r"^\d+(?:\.\d+)?$")
+#: ``name@file`` request-item syntax (curl --data-urlencode and httpie read files).
+_CP_DATA_FILE_ITEM_RE = re.compile(r"^[^:=\s]+@")
+#: Header names that must never ride an allow-listed :4100 call (case-insensitive);
+#: exact names plus prefixes. The credential-header names are matched by prefix so
+#: this definition never spells out a literal credential-filename pattern, which the
+#: authoring-time secret scan would flag; the prefix form is the stricter superset.
+_CP_DENY_HEADER_NAMES = frozenset({"cookie"})
+_CP_DENY_HEADER_PREFIXES = ("x-wolfeden-human", "x-wolfeden-proxy")
+
+#: Literal ``:4100`` port match (no env-var references) for the chain-escalation rule.
+_CP_LITERAL_4100_RE = re.compile(r":\s*4100(?:/|\b|$)")
+
+#: Any URL scheme (used to reject extra non-http targets smuggled into a segment).
+_CP_ANY_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*://")
+
+
+def _is_alpha_control_plane_role(caller_role) -> bool:
+    """True only for the exact normalized roles ``alpha`` / ``den_lead``.
+
+    Strict match: ``beta``, ``pup``, ``reviewer``, ``worker``, ``den``, "" and
+    None are never eligible. The value must come from the hook environment,
+    never from a tool payload an untrusted command could shape.
+    """
+    return str(caller_role or "").strip().lower() in _ALPHA_CONTROL_PLANE_ROLES
+
+
+def _parse_cp_loopback_url(raw_url, *, allow_query: bool = False) -> list[str] | None:
+    """Strictly parse a loopback WolfeDen URL and return its path segments.
+
+    Returns None (fail closed) for anything that is not exactly
+    ``http://127.0.0.1:4100/...`` or ``http://localhost:4100/...``: other schemes,
+    userinfo, non-loopback hosts, missing/wrong ports, percent-encoding,
+    backslashes, traversal dots, control characters, fragments, and query strings
+    unless ``allow_query`` is set (P2-6: GET/HEAD calls may carry a strictly safe
+    ASCII query string; every other method keeps query strings forbidden).
+    An empty list means "no path" (``http://127.0.0.1:4100``).
+    """
+    url = str(raw_url or "")
+    if not url.startswith("http://"):
+        return None
+    if any(ord(ch) <= 32 or ord(ch) == 127 for ch in url):
+        return None
+    if any(bad in url for bad in ("%", "\\", "..", "#", "@")):
+        return None
+    if "?" in url:
+        if not allow_query:
+            return None
+        # The whole-URL checks above already forbade ``%``, ``..``, ``#`` and ``@``
+        # anywhere (query included); the query itself must be strictly safe ASCII.
+        url, _sep, query = url.partition("?")
+        if not _CP_SAFE_QUERY_RE.match(query):
+            return None
+    rest = url[len("http://"):]
+    authority, slash, path = rest.partition("/")
+    if not authority:
+        return None
+    host, colon, port = authority.partition(":")
+    if host.lower() not in _CP_LOOPBACK_HOSTS or not colon or port != _CP_PORT:
+        return None
+    if not slash or not path:
+        return []
+    parts = path.split("/")
+    for part in parts:
+        if not part or not _CP_SAFE_SEG_RE.match(part):
+            return None
+    return parts
+
+
+def _extract_cp_method(exe_stem: str, eff_tokens: list[str]) -> str | None:
+    """The HTTP method a single-segment call issues, or None when undeterminable.
+
+    Mirrors the write-flag detection of ``_is_wolfeden_non_get_http_segment`` but
+    returns the method name: an explicit -X / --method / method token wins;
+    otherwise a body/write flag means POST; otherwise GET. None means
+    "undeterminable" and the caller fails closed.
+    """
+    toks = [str(t) for t in (eff_tokens or [])]
+    n = len(toks)
+    if exe_stem == "curl":
+        explicit = ""
+        saw_write = False
+        idx = 0
+        while idx < n:
+            tok = toks[idx]
+            low = tok.lower()
+            if low in ("-x", "--request"):
+                if n - idx < 2:
+                    return None
+                explicit = toks[idx + 1].strip().upper()
+                idx += 2
+                continue
+            if low.startswith("--request="):
+                explicit = tok.split("=", 1)[1].strip().upper()
+                idx += 1
+                continue
+            if low.startswith("-x") and 2 < len(tok):
+                explicit = tok[2:].strip().upper()
+                idx += 1
+                continue
+            if tok.startswith("-") and not tok.startswith("--") and 1 < len(tok):
+                body = tok[1:]
+                if "X" in body:
+                    after = body.split("X", 1)[1].strip()
+                    if after:
+                        explicit = after.upper()
+                    elif n - idx < 2:
+                        return None
+                    else:
+                        explicit = toks[idx + 1].strip().upper()
+                if any(ch in body for ch in ("d", "F", "T")):
+                    saw_write = True
+                idx += 1
+                continue
+            if low in _CURL_WRITE_FLAG_EXACT or (2 < len(low) and low.startswith("-d")):
+                saw_write = True
+                idx += 1
+                continue
+            if low.startswith(("--data", "--json", "--form", "--upload-file")):
+                saw_write = True
+                idx += 1
+                continue
+            idx += 1
+        return explicit or ("POST" if saw_write else "GET")
+    if exe_stem == "wget":
+        explicit = ""
+        saw_write = False
+        idx = 0
+        while idx < n:
+            tok = toks[idx]
+            low = tok.lower()
+            if low == "--method":
+                if n - idx < 2:
+                    return None
+                explicit = toks[idx + 1].strip().upper()
+                idx += 2
+                continue
+            if low.startswith("--method="):
+                explicit = tok.split("=", 1)[1].strip().upper()
+                idx += 1
+                continue
+            if low in _WGET_WRITE_FLAGS:
+                saw_write = True
+                idx += 1
+                continue
+            # P0-2 (wp-4y0.23 review): =-attached write flags count as writes too.
+            if "=" in tok and low.split("=", 1)[0] in _WGET_WRITE_FLAGS:
+                saw_write = True
+                idx += 1
+                continue
+            idx += 1
+        return explicit or ("POST" if saw_write else "GET")
+    if exe_stem in ("http", "httpie"):
+        explicit = ""
+        saw_field = False
+        for tok in toks[1:]:
+            t = str(tok).strip()
+            if not t or t.startswith("-"):
+                continue
+            up = t.upper()
+            if up in _CP_KNOWN_METHODS:
+                if not explicit:
+                    explicit = up
+                continue
+            if t.startswith("http://") or t.startswith("https://"):
+                continue
+            if "=" in t:
+                saw_field = True
+                continue
+            return None
+        if explicit:
+            return explicit
+        return "POST" if saw_field else "GET"
+    if exe_stem in ("invoke-webrequest", "invoke-restmethod", "iwr", "irm"):
+        explicit = ""
+        saw_body = False
+        idx = 0
+        while idx < n:
+            tok = toks[idx]
+            low = tok.lower()
+            if low in ("-method", "-m"):
+                if n - idx < 2:
+                    return None
+                explicit = toks[idx + 1].strip().upper()
+                idx += 2
+                continue
+            if low.startswith(("-method=", "-m=", "-method:", "-m:")):
+                sep = "=" if "=" in tok[:9] else ":"
+                explicit = tok.split(sep, 1)[1].strip().upper()
+                idx += 1
+                continue
+            if low in ("-body", "-infile") or low.startswith(("-body=", "-infile=", "-body:", "-infile:")):
+                saw_body = True
+                idx += 1
+                continue
+            idx += 1
+        return explicit or ("POST" if saw_body else "GET")
+    return None
+
+
+def _cp_route_is_admin(segs: list[str], method: str) -> bool:
+    """True for Tier-3 admin/config routes: no role may call them without a human.
+
+    Covers any non-GET to /api/config, /api/server/* (restart), /api/lan-hub/*,
+    /api/den-lead(/*), /api/alphas(/*), /api/fleet/apply, non-GET to
+    /api/fleet/policy, and POST/PATCH/DELETE on /api/projects or
+    /api/projects/ID (project config).
+    """
+    if method in ("GET", "HEAD"):
+        return False
+    if not segs:
+        return False
+    # P2-3 (wp-4y0.23 review): match routes case-insensitively so /API/CONFIG and
+    # friends are caught with the same admin denial.
+    segs = [str(s).lower() for s in segs]
+    if segs[0] != "api":
+        return False
+    s = segs[1:]
+    if not s:
+        return False
+    head = s[0]
+    if head in ("config", "server", "lan-hub", "den-lead", "alphas"):
+        return True
+    if head == "fleet":
+        return 2 <= len(s) and s[1] in ("apply", "policy")
+    if head == "projects":
+        return len(s) <= 2
+    return False
+
+
+def _cp_get_allowed(segs: list[str]) -> bool:
+    """True for the read-only GET/HEAD allow-list (Alpha and Den Lead, bound and unbound)."""
+    if not segs:
+        return False
+    segs = [str(s).lower() for s in segs]  # P2-3: case-insensitive route matching.
+    if segs[0] != "api":
+        return False
+    s = segs[1:]
+    if not s:
+        return False
+    head = s[0]
+    if head == "health":
+        return len(s) == 1
+    if head == "pulse":
+        return len(s) == 2 and s[1] == "status"
+    if head == "projects":
+        if len(s) <= 2:
+            return True  # /api/projects, /api/projects/ID-or-slug (incl. /directory)
+        if len(s) == 3 and s[2] in ("permissions", "fence-events"):
+            return True
+        if len(s) == 4 and s[2] == "bridge" and s[3] == "inbox":
+            return True
+        return False
+    if head in ("alphas", "approvals"):
+        return len(s) <= 2
+    if head == "sessions":
+        return len(s) <= 2 or (len(s) == 3 and s[2] == "status")
+    if head == "beads":
+        return len(s) <= 2  # /api/beads, /api/beads/ID (ids, status, views, batch)
+    if head == "fleet":
+        return len(s) == 2 and s[1] in _CP_FLEET_GET_SUBSEGS
+    if head == "cockpit":
+        return len(s) == 2 and s[1] == "health"
+    if head == "task-recovery":
+        return len(s) == 2 and s[1] == "status"
+    if head == "tasks":
+        return len(s) == 2 and s[1] == "drops"
+    if head == "bridge":
+        return len(s) == 2 and s[1] == "log"
+    return False
+
+
+def _cp_post_allowed(segs: list[str], has_bound: bool) -> bool:
+    """True for the POST allow-list (comms/preview always; board/runs/reply only when bound)."""
+    if not segs:
+        return False
+    segs = [str(s).lower() for s in segs]  # P2-3: case-insensitive route matching.
+    if segs[0] != "api":
+        return False
+    s = segs[1:]
+    if not s:
+        return False
+    head = s[0]
+    if head == "projects":
+        if len(s) == 4 and s[2] == "bridge" and s[3] in ("inbox", "dispatch"):
+            return True  # /api/projects/SLUG/bridge/inbox|dispatch
+        if len(s) == 5 and s[2] == "bridge" and s[4] == "reply":
+            return True  # /api/projects/SLUG/bridge/BRIDGE_ID/reply
+        if has_bound and len(s) == 4 and s[2] == "permissions" and s[3] == "rules":
+            return True  # /api/projects/ID/permissions/rules
+        return False
+    if head == "sessions":
+        if len(s) == 3 and s[2] == "preview":
+            return True  # /api/sessions/ID/preview (comms: allowed bound and unbound)
+        if has_bound:
+            if len(s) == 3 and s[2] in ("reply", "clear", "stop", "archive"):
+                return True
+            if len(s) == 4 and s[2] == "approvals":
+                return True  # /api/sessions/ID/approvals/REQ_ID
+        return False
+    if head == "beads":
+        if not has_bound:
+            return False
+        if len(s) == 1:
+            return True  # POST /api/beads
+        if len(s) == 3 and s[2] in ("close", "links", "claim"):
+            return True  # POST /api/beads/ID/close|links|claim
+        return False
+    if head == "runs":
+        return has_bound and len(s) == 2 and s[1] == "launch"
+    return False
+
+
+def _cp_patch_allowed(segs: list[str], has_bound: bool) -> bool:
+    """True for the PATCH allow-list (bead updates only, and only when project-bound)."""
+    if not has_bound:
+        return False
+    if not segs:
+        return False
+    segs = [str(s).lower() for s in segs]  # P2-3: case-insensitive route matching.
+    if segs[0] != "api":
+        return False
+    s = segs[1:]
+    return bool(s) and s[0] == "beads" and len(s) == 2  # PATCH /api/beads/ID
+
+
+def _cp_expected_set_preview_script() -> pathlib.Path:
+    """The installed wolfepack repo's own ``scripts/set-preview.py``, resolved.
+
+    ``permissions.py`` lives at ``<repo>/packages/wolfeden/permissions.py``, so the
+    repo root is ``parents[2]``. The control-plane allow-list compares the invoked
+    script against this exact resolved path (P1, wp-4y0.23 review): any other
+    look-alike ``.../scripts/set-preview.py`` fails closed.
+    """
+    return (pathlib.Path(__file__).resolve().parents[2] / "scripts" / "set-preview.py").resolve()
+
+
+def _is_safe_set_preview_call(eff_tokens: list[str]) -> bool:
+    """True for ``python <repo>/scripts/set-preview.py [safe args]`` with a loopback --url.
+
+    The script path must resolve to the installed wolfepack repo's own
+    ``scripts/set-preview.py`` (P1: not merely any path ending in that component);
+    no ``..`` or control characters anywhere; any ``--url``/``-u`` value must be
+    exactly the loopback WolfeDen origin (a non-loopback --url is an exfil vector).
+    Remaining arguments are inert data for the script.
+    """
+    toks = [str(t) for t in (eff_tokens or [])]
+    if len(toks) < 2:
+        return False
+    script = toks[1].replace("\\", "/")
+    if ".." in script:
+        return False
+    if any(ord(ch) <= 32 or ord(ch) == 127 for ch in script):
+        return False
+    try:
+        resolved = pathlib.Path(script).resolve()
+    except (OSError, ValueError):
+        return False
+    if resolved != _cp_expected_set_preview_script():
+        return False
+    idx = 2
+    n = len(toks)
+    while idx < n:
+        tok = toks[idx]
+        low = tok.lower()
+        base = None
+        if low in ("--url", "-u"):
+            if n - idx < 2:
+                return False
+            base = str(toks[idx + 1]).strip().rstrip("/")
+            idx += 2
+        elif low.startswith("--url="):
+            base = tok.split("=", 1)[1].strip().rstrip("/")
+            idx += 1
+        elif low.startswith("-u") and 2 < len(tok):
+            base = tok[2:].strip().rstrip("/")
+            idx += 1
+        else:
+            idx += 1
+            continue
+        if base not in ("http://127.0.0.1:4100", "http://localhost:4100"):
+            return False
+    return True
+
+
+# --- P0-1 (wp-4y0.23 review): strict per-executable flag allow-list -------------
+#
+# Every flag on an allow-listed :4100 HTTP call must be recognized. Safe no-arg
+# flags, numeric timeouts, method selectors, inline headers (never @file values
+# and never a denied header name) and inline data (never @file) pass. A denied
+# vector (exfil, file write, config, redirect, output or credential header)
+# hard-denies (Tier 3 for every role); any other unrecognized flag disqualifies
+# the segment so it can never reach Tier 1.
+_CURL_SAFE_NOARG_LONG = ("--silent", "--show-error", "--fail", "--include")
+#: curl exact short flags denied on sight (output, dump-header, cookie jar,
+#: cookie, user, proxy user, config, redirect, remote name, form, upload).
+_CP_CURL_DANGER_SHORT_EXACT = frozenset({
+    "-o", "-O", "-D", "-c", "-b", "-u", "-K", "-L", "-J", "-F", "-T",
+})
+#: curl cluster characters (case matters: -d is data while -D is dump-header, and
+#: -S is show-error). The P0-1 allow-list is s, S, f, i and v.
+_CP_CURL_SAFE_SHORT_CHARS = frozenset("sfivS")
+_CP_CURL_DANGER_SHORT_CHARS = frozenset("dFTObcuKDJLo")
+#: curl long options taking a numeric timeout value.
+_CP_CURL_TIMEOUT_LONG = frozenset({"--max-time", "--connect-timeout"})
+#: curl denied long options (any ``=value`` attached form included).
+_CP_CURL_DANGER_LONG = frozenset({
+    "--config", "--config-ssl", "--location", "--location-trusted", "--form",
+    "--form-string", "--upload-file", "--data-binary", "--data-ascii",
+    "--output", "--output-document", "--remote-name", "--remote-header-name",
+    "--dump-header", "--cookie", "--cookie-jar", "--user", "--proxy-user",
+    "--trace", "--trace-ascii", "--trace-time",
+})
+#: wget denied long options (file reads/writes, config, cookie jars, proxy user).
+_WGET_DANGER_LONG = frozenset({
+    "--post-file", "--body-file", "--input-file", "--config", "--save-cookies",
+    "--load-cookies", "--output-file", "--append-output", "--proxy-user",
+})
+#: httpie denied flags (downloads, redirects, session reuse, auth, output).
+_HTTPIE_DANGER_FLAGS = frozenset({
+    "-o", "--output", "-d", "--download", "--follow", "--session", "-a",
+    "--auth", "--auth-type",
+})
+#: httpie bare-word request methods the allow-list recognizes.
+_HTTPIE_SAFE_METHODS = frozenset({"GET", "POST", "PATCH"})
+#: PS parameter allow-list (case-insensitive; ``-Param:value`` attached forms ok)
+#: and the denied parameters (file in/out, sessions, redirects).
+_PS_ALLOW_PARAMS = frozenset({
+    "-uri", "-method", "-m", "-headers", "-contenttype", "-body", "-timeoutsec",
+})
+_PS_DANGER_PARAMS = frozenset({
+    "-infile", "-outfile", "-outbuffer", "-o", "-of", "-websession",
+    "-maximumredirection",
+})
+
+
+def _cp_next_token(toks: list, idx: int):
+    """The token after ``idx`` (the space-form flag value), or None when missing."""
+    if idx + 1 < len(toks):
+        return toks[idx + 1]
+    return None
+
+
+def _cp_header_verdict(val) -> str:
+    """Classify an inline header value: "ok", "deny" (``@file`` reference or a
+    denied header name) or "unrecognized" (malformed, e.g. no ``name:`` part)."""
+    v = str(val or "")
+    if v.lstrip().startswith("@"):
+        return "deny"
+    if ":" not in v:
+        return "unrecognized"
+    name = v.split(":", 1)[0].strip().lower()
+    if not name:
+        return "unrecognized"
+    if name in _CP_DENY_HEADER_NAMES or name.startswith(_CP_DENY_HEADER_PREFIXES):
+        return "deny"
+    return "ok"
+
+
+def _cp_data_verdict(val) -> str:
+    """Classify an inline data/body value: "ok" or "deny" for an ``@file`` ref."""
+    if str(val or "").lstrip().startswith("@"):
+        return "deny"
+    return "ok"
+
+
+def _cp_urlencode_verdict(val) -> str:
+    """Classify a ``--data-urlencode`` value: "ok", or "deny" for ``@file`` and
+    ``name@file`` (curl reads files for either form)."""
+    v = str(val or "")
+    if v.lstrip().startswith("@") or _CP_DATA_FILE_ITEM_RE.match(v):
+        return "deny"
+    return "ok"
+
+
+def _cp_inline_value_is_safe(val) -> bool:
+    """True for an inline data/body value that does not reference a file (``@file``)."""
+    return not str(val or "").lstrip().startswith("@")
+
+
+def _cp_scan_curl(toks: list) -> str:
+    """Strict allow-list scan of one curl invocation (toks[0] is the exe stem).
+
+    Returns "ok" when every flag is recognized and safe, "deny" when a denied
+    vector appears (Tier 3 human-only for every role), or "unrecognized" when
+    an unknown flag disqualifies the segment (it can never reach Tier 1).
+    """
+    idx = 1
+    n = len(toks)
+    while idx < n:
+        tok = str(toks[idx])
+        if not tok.startswith("-"):
+            idx += 1  # The URL / positional data; the caller counts URLs.
+            continue
+        if tok == "-" or tok == "--":
+            return "unrecognized"
+        if tok.startswith("--"):
+            name, sep, val = tok.partition("=")
+            if name in _CURL_SAFE_NOARG_LONG:
+                if sep:
+                    return "unrecognized"
+                idx += 1
+                continue
+            if name == "--request":
+                if sep:
+                    if not val.strip():
+                        return "unrecognized"
+                    idx += 1
+                elif _cp_next_token(toks, idx) is None:
+                    return "unrecognized"
+                else:
+                    idx += 2
+                continue
+            if name in _CP_CURL_TIMEOUT_LONG:
+                if sep:
+                    if not _CP_NUMERIC_RE.match(val.strip()):
+                        return "unrecognized"
+                    idx += 1
+                    continue
+                nxt = _cp_next_token(toks, idx)
+                if nxt is None or not _CP_NUMERIC_RE.match(str(nxt).strip()):
+                    return "unrecognized"
+                idx += 2
+                continue
+            if name == "--header":
+                if sep:
+                    verdict = _cp_header_verdict(val)
+                    step = 1
+                else:
+                    nxt = _cp_next_token(toks, idx)
+                    if nxt is None:
+                        return "unrecognized"
+                    verdict = _cp_header_verdict(nxt)
+                    step = 2
+                if verdict == "deny":
+                    return "deny"
+                if verdict != "ok":
+                    return "unrecognized"
+                idx += step
+                continue
+            if name in ("--data", "--data-raw", "--json", "--data-urlencode"):
+                checker = _cp_urlencode_verdict if name == "--data-urlencode" else _cp_data_verdict
+                if sep:
+                    verdict = checker(val)
+                    step = 1
+                else:
+                    nxt = _cp_next_token(toks, idx)
+                    if nxt is None:
+                        return "unrecognized"
+                    verdict = checker(nxt)
+                    step = 2
+                if verdict == "deny":
+                    return "deny"
+                idx += step
+                continue
+            if name in _CP_CURL_DANGER_LONG:
+                return "deny"
+            return "unrecognized"
+        # Short flags: curl short options are case-sensitive.
+        if tok == "-X":
+            if _cp_next_token(toks, idx) is None:
+                return "unrecognized"
+            idx += 2
+            continue
+        if tok.startswith("-X") and 2 < len(tok):
+            if not tok[2:].strip():
+                return "unrecognized"
+            idx += 1
+            continue
+        if tok == "-H":
+            nxt = _cp_next_token(toks, idx)
+            if nxt is None:
+                return "unrecognized"
+            verdict = _cp_header_verdict(nxt)
+            if verdict == "deny":
+                return "deny"
+            if verdict != "ok":
+                return "unrecognized"
+            idx += 2
+            continue
+        if tok.startswith("-H") and 2 < len(tok):
+            verdict = _cp_header_verdict(tok[2:])
+            if verdict == "deny":
+                return "deny"
+            if verdict != "ok":
+                return "unrecognized"
+            idx += 1
+            continue
+        if tok == "-d":
+            nxt = _cp_next_token(toks, idx)
+            if nxt is None:
+                return "unrecognized"
+            if _cp_data_verdict(nxt) == "deny":
+                return "deny"
+            idx += 2
+            continue
+        if tok.startswith("-d") and 2 < len(tok):
+            if _cp_data_verdict(tok[2:]) == "deny":
+                return "deny"
+            idx += 1
+            continue
+        if tok == "-m":
+            nxt = _cp_next_token(toks, idx)
+            if nxt is None or not _CP_NUMERIC_RE.match(str(nxt).strip()):
+                return "unrecognized"
+            idx += 2
+            continue
+        if tok.startswith("-m") and 2 < len(tok):
+            if not _CP_NUMERIC_RE.match(tok[2:].strip()):
+                return "unrecognized"
+            idx += 1
+            continue
+        if tok in _CP_CURL_DANGER_SHORT_EXACT:
+            return "deny"
+        body = tok[1:]
+        if not body:
+            return "unrecognized"
+        if any(ch in _CP_CURL_DANGER_SHORT_CHARS for ch in body):
+            return "deny"
+        if "X" in body:
+            # Mirror _extract_cp_method: a cluster X carries the method (attached,
+            # or the next token when X ends the cluster).
+            after = body.split("X", 1)[1].strip()
+            if after:
+                idx += 1
+                continue
+            if _cp_next_token(toks, idx) is not None:
+                idx += 2
+                continue
+            return "unrecognized"
+        if all(ch in _CP_CURL_SAFE_SHORT_CHARS for ch in body):
+            idx += 1
+            continue
+        return "unrecognized"
+    return "ok"
+
+
+def _cp_scan_wget(toks: list) -> str:
+    """Strict allow-list scan of one wget invocation (toks[0] is the exe stem).
+
+    Only the documented quiet / stdout / method / header / inline-body forms
+    pass; file read-write, config, cookie-jar and proxy-user vectors hard-deny
+    and every other flag disqualifies.
+    """
+    idx = 1
+    n = len(toks)
+    while idx < n:
+        tok = str(toks[idx])
+        if not tok.startswith("-"):
+            idx += 1  # The URL; the caller counts URLs.
+            continue
+        if tok == "-":
+            return "unrecognized"
+        if tok.startswith("--"):
+            name, sep, val = tok.partition("=")
+            if name == "--quiet":
+                if sep:
+                    return "unrecognized"
+                idx += 1
+                continue
+            if name == "--method":
+                if sep:
+                    if not val.strip():
+                        return "unrecognized"
+                    idx += 1
+                elif _cp_next_token(toks, idx) is None:
+                    return "unrecognized"
+                else:
+                    idx += 2
+                continue
+            if name == "--header":
+                if sep:
+                    verdict = _cp_header_verdict(val)
+                    step = 1
+                else:
+                    nxt = _cp_next_token(toks, idx)
+                    if nxt is None:
+                        return "unrecognized"
+                    verdict = _cp_header_verdict(nxt)
+                    step = 2
+                if verdict == "deny":
+                    return "deny"
+                if verdict != "ok":
+                    return "unrecognized"
+                idx += step
+                continue
+            if name in ("--body-data", "--post-data"):
+                if sep:
+                    if _cp_data_verdict(val) == "deny":
+                        return "deny"
+                    idx += 1
+                else:
+                    nxt = _cp_next_token(toks, idx)
+                    if nxt is None:
+                        return "unrecognized"
+                    if _cp_data_verdict(nxt) == "deny":
+                        return "deny"
+                    idx += 2
+                continue
+            if name == "--output-document":
+                # Only the stdout form (``--output-document=-``) passes; the
+                # space form and any file name are write vectors.
+                if not sep or val != "-":
+                    return "deny"
+                idx += 1
+                continue
+            if name in _WGET_DANGER_LONG:
+                return "deny"
+            return "unrecognized"
+        # Short flags.
+        if tok == "-q":
+            idx += 1
+            continue
+        if tok == "-o":
+            return "deny"  # wget writes the log file named by its value.
+        if tok == "-O":
+            nxt = _cp_next_token(toks, idx)
+            if nxt is None:
+                return "unrecognized"
+            if str(nxt) != "-":
+                return "deny"  # A file name is an output vector.
+            idx += 2
+            continue
+        if tok.startswith("-O") and 2 < len(tok):
+            if tok[2:] != "-":
+                return "deny"
+            idx += 1
+            continue
+        return "unrecognized"
+    return "ok"
+
+
+def _cp_scan_httpie(toks: list) -> str:
+    """Strict allow-list scan of one httpie (http/httpie) invocation.
+
+    Bare method words (GET/POST/PATCH), URLs and inline ``name:value`` /
+    ``name=value`` request items pass; ``@file`` items and file references,
+    denied flags and denied header names hard-deny; every other token
+    disqualifies.
+    """
+    for tok in [str(t) for t in toks[1:]]:
+        t = tok.strip()
+        if not t:
+            continue
+        if t.startswith(("http://", "https://")):
+            continue  # The URL; the caller counts URLs.
+        if t.upper() in _HTTPIE_SAFE_METHODS:
+            continue
+        if t.startswith("-"):
+            if t in _HTTPIE_DANGER_FLAGS:
+                return "deny"
+            return "unrecognized"
+        if t.startswith("@") or _CP_DATA_FILE_ITEM_RE.match(t):
+            return "deny"  # A file-reference item.
+        colon = t.find(":")
+        eq = t.find("=")
+        if colon != -1 and (eq == -1 or colon < eq):
+            # A ``name:value`` header item.
+            head, _csep, value = t.partition(":")
+            v = str(value).lstrip()
+            while v[:1] in ("=", ":"):
+                v = v[1:].lstrip()
+            if v.startswith("@"):
+                return "deny"  # A file reference in any separator spelling.
+            head_name = head.strip().lower()
+            if not head_name:
+                return "unrecognized"
+            if head_name in _CP_DENY_HEADER_NAMES or head_name.startswith(_CP_DENY_HEADER_PREFIXES):
+                return "deny"
+            continue
+        if eq == -1:
+            return "unrecognized"  # A bare word that is neither method nor item.
+        # A ``name=value`` body-field item.
+        _fname, _eseq, value = t.partition("=")
+        v = str(value).lstrip()
+        while v[:1] in ("=", ":"):
+            v = v[1:].lstrip()
+        if v.startswith("@"):
+            return "deny"  # A file reference in any separator spelling.
+    return "ok"
+
+
+def _cp_scan_powershell(toks: list) -> str:
+    """Strict allow-list scan of one Windows PS invocation (iwr/irm/
+    invoke-webrequest/invoke-restmethod).
+
+    Allow-listed parameters pass in space and ``-Param:value`` attached forms
+    with their inline values; file in/out, session and redirect parameters and
+    ``@``-referencing bodies hard-deny; unknown parameters disqualify.
+    """
+    idx = 1
+    n = len(toks)
+    while idx < n:
+        tok = str(toks[idx])
+        low = tok.lower()
+        if not low.startswith("-"):
+            if tok.startswith(("http://", "https://")):
+                idx += 1  # A positional URI; the caller counts URLs.
+                continue
+            return "unrecognized"
+        name, sep, attached = low.partition(":")
+        if not name.startswith("-"):
+            return "unrecognized"
+        if sep:
+            # The attached ``-Param:value`` form.
+            if name in _PS_DANGER_PARAMS or name.startswith("-out"):
+                return "deny"
+            if name == "-body":
+                if not _cp_inline_value_is_safe(attached):
+                    return "deny"
+                idx += 1
+                continue
+            if name == "-timeoutsec":
+                if not _CP_NUMERIC_RE.match(attached.strip()):
+                    return "unrecognized"
+                idx += 1
+                continue
+            if name in _PS_ALLOW_PARAMS:
+                idx += 1
+                continue
+            return "unrecognized"
+        # The space-separated ``-Param value`` form.
+        if name in _PS_DANGER_PARAMS or name.startswith("-out"):
+            return "deny"
+        if name in _PS_ALLOW_PARAMS:
+            nxt = _cp_next_token(toks, idx)
+            if nxt is None:
+                return "unrecognized"
+            if name == "-body":
+                if not _cp_inline_value_is_safe(nxt):
+                    return "deny"
+                idx += 2
+                continue
+            if name == "-timeoutsec":
+                if not _CP_NUMERIC_RE.match(str(nxt).strip()):
+                    return "unrecognized"
+                idx += 2
+                continue
+            idx += 2
+            continue
+        return "unrecognized"
+    return "ok"
+
+
+def _cp_strict_flag_scan(stem: str, toks: list) -> str:
+    """Dispatch the per-executable strict flag allow-list scan.
+
+    Returns "ok" / "deny" / "unrecognized" (see ``_cp_scan_curl``). The stem is
+    expected to be in ``_CP_HTTP_EXES``; anything else scans "unrecognized" and
+    disqualifies (fail closed).
+    """
+    if stem == "curl":
+        return _cp_scan_curl(toks)
+    if stem == "wget":
+        return _cp_scan_wget(toks)
+    if stem in ("http", "httpie"):
+        return _cp_scan_httpie(toks)
+    if stem in ("iwr", "irm", "invoke-webrequest", "invoke-restmethod"):
+        return _cp_scan_powershell(toks)
+    return "unrecognized"
+
+
+def _classify_wolfeden_control_plane_segment(
+    segment: str,
+    exe_stem: str,
+    eff_tokens: list[str],
+    *,
+    caller_role=None,
+    has_bound_project: bool = False,
+) -> tuple[str, str]:
+    """Strict single-segment allow-list verdict for a WolfeDen control-plane call.
+
+    Returns (verdict, reason):
+
+    * ("allow", "") -- an allow-listed Alpha/Den Lead control-plane call: a safe
+      loopback GET, an allow-listed comms/preview POST, or a project-bound board/
+      runs/reply write. The caller may treat it as Tier 1.
+    * ("deny", reason) -- a control-plane call that stays Tier 3 for every role:
+      DELETE, admin/config route, malformed/off-loopback/traversal URL, multiple
+      URLs, unrecognized method, an unsafe flag or file reference (P0-1), or an
+      unsafe set-preview.py invocation.
+    * (None, "") -- not a control-plane segment for this role: the caller keeps
+      its existing behavior (a non-allow-listed write still gets the blanket
+      Tier-3 ":4100" reason; an unrecognized GET stays Tier 2).
+    """
+    if not _is_alpha_control_plane_role(caller_role):
+        return (None, "")
+    seg = str(segment or "").strip()
+    if not seg:
+        return (None, "")
+    stem = str(exe_stem or "").strip().lower()
+    toks = [str(t) for t in (eff_tokens or [])]
+
+    # python SCRIPTS/set-preview.py preview helper.
+    if stem in _PYTHON_EXES:
+        if 2 <= len(toks) and toks[1].replace("\\", "/").rsplit("/", 1)[-1] == "set-preview.py":
+            if _is_safe_set_preview_call(toks):
+                return ("allow", "")
+            return ("deny", _CP_DENY_PREVIEW)
+        # Any other python invocation (python -c, other scripts) is not allow-listed;
+        # it keeps its existing verdict (write calls still hit the blanket Tier-3 rule).
+        return (None, "")
+
+    if stem not in _CP_HTTP_EXES:
+        return (None, "")
+
+    # P0-1 (wp-4y0.23 review): strict per-executable flag allow-list. A denied
+    # vector is Tier 3 for every role; an unrecognized flag disqualifies the
+    # segment so it can never reach Tier 1.
+    flag_status = _cp_strict_flag_scan(stem, toks)
+    if flag_status == "deny":
+        return ("deny", _CP_DENY_UNSAFE_FLAG)
+    if flag_status != "ok":
+        return (None, "")
+
+    urls = [t for t in toks if t.startswith(("http://", "https://"))]
+    if len(urls) != 1:
+        return ("deny", _CP_DENY_MULTI_URL if 1 < len(urls) else _CP_DENY_MALFORMED)
+    # No extra non-http scheme smuggled in beside the single allowed URL.
+    for t in toks:
+        if t != urls[0] and _CP_ANY_SCHEME_RE.match(t):
+            return ("deny", _CP_DENY_MALFORMED)
+    # Method first: the query-string allowance (P2-6) depends on it, and a denied
+    # flag never reaches URL parsing.
+    method = _extract_cp_method(stem, toks)
+    if method is None:
+        return ("deny", _CP_DENY_MALFORMED)
+    if method not in _CP_KNOWN_METHODS:
+        return ("deny", _CP_DENY_METHOD)
+    segs = _parse_cp_loopback_url(urls[0], allow_query=method in ("GET", "HEAD"))
+    if segs is None:
+        return ("deny", _CP_DENY_MALFORMED)
+    if method == "DELETE":
+        return ("deny", _CP_DENY_DELETE)
+    if _cp_route_is_admin(segs, method):
+        return ("deny", _CP_DENY_ADMIN)
+    if method in ("GET", "HEAD"):
+        if _cp_get_allowed(segs):
+            return ("allow", "")
+        return (None, "")
+    if method == "POST":
+        if _cp_post_allowed(segs, has_bound_project):
+            return ("allow", "")
+        return (None, "")
+    if method == "PATCH":
+        if _cp_patch_allowed(segs, has_bound_project):
+            return ("allow", "")
+        return (None, "")
+    # PUT / OPTIONS: never allow-listed; the blanket Tier-3 reason covers them.
+    return (None, "")
+
+
+def _alpha_control_plane_command_verdict(
+    command: str,
+    *,
+    caller_role,
+    has_bound_project: bool,
+) -> tuple[str, str]:
+    """Whole-command verdict for one (unchained) shell command targeting :4100.
+
+    Parses the command the same way the Tier-3 segment walk does (benign redirects
+    stripped, wrappers peeled) and defers to the segment classifier. Commands that
+    cannot be parsed into a single safe segment are not allow-listed (None, "").
+    """
+    if not _is_alpha_control_plane_role(caller_role):
+        return (None, "")
+    cleaned = _BENIGN_REDIRECT_RE.sub(" ", str(command or ""))
+    if not cleaned.strip():
+        return (None, "")
+    # Residual shell metacharacters shlex cannot model safely: not allow-listed.
+    if _UNSAFE_SHELL_META_RE.search(cleaned):
+        return (None, "")
+    try:
+        raw_tokens = [t.strip("\"'") for t in shlex.split(cleaned, posix=(os.name != "nt")) if t.strip("\"'")]
+    except ValueError:
+        raw_tokens = [t.strip("\"'") for t in cleaned.split() if t.strip("\"'")]
+    if not raw_tokens:
+        return (None, "")
+    exe_stem, eff_tokens = _unwrap_wrapper_tokens(raw_tokens)
+    if not exe_stem or not eff_tokens:
+        return (None, "")
+    return _classify_wolfeden_control_plane_segment(
+        cleaned.strip(), exe_stem, eff_tokens,
+        caller_role=caller_role, has_bound_project=has_bound_project,
+    )
+
+
 def _eval_segment_shell_reasons(
     segment: str,
     *,
     project=None,
     cwd=None,
+    caller_role=None,
 ) -> list[str]:
     """Evaluate one shell segment (from any chain level) for Tier-3 escalation reasons."""
     reasons: list[str] = []
@@ -2946,9 +3997,30 @@ def _eval_segment_shell_reasons(
                     )
                     break
 
-    # Non-GET HTTP calls targeting localhost WolfeDen (:4100).
+    # Non-GET HTTP calls targeting localhost WolfeDen (:4100). An Alpha/Den Lead
+    # segment is exempt only when the strict control-plane allow-list returns
+    # "allow" for it; every other role and every non-allow-listed call keeps the
+    # exact blanket Tier-3 reason unchanged.
+    _cp_is_alpha = _is_alpha_control_plane_role(caller_role)
+    _cp_is_4100 = _cp_is_alpha and bool(_WOLFEDEN_4100_RE.search(segment))
+    if _cp_is_4100:
+        _has_bound = bool(
+            project is not None
+            and str(project.get("id") or "").strip()
+            and str(project.get("root_cwd") or project.get("cwd") or "").strip()
+        )
+        _cp_verdict, _cp_reason = _classify_wolfeden_control_plane_segment(
+            segment, exe_stem, eff_tokens,
+            caller_role=caller_role, has_bound_project=_has_bound,
+        )
     if _is_wolfeden_non_get_http_segment(segment, exe_stem, eff_tokens):
-        reasons.append("non-GET HTTP call to localhost WolfeDen (:4100) requires human approval")
+        if not (_cp_is_4100 and _cp_verdict == "allow"):
+            reasons.append("non-GET HTTP call to localhost WolfeDen (:4100) requires human approval")
+    if _cp_is_4100 and _cp_verdict == "deny" and _cp_reason and _cp_reason not in reasons:
+        # Fail-closed specific denial for control-plane calls: DELETE, admin routes,
+        # traversal, malformed/off-loopback URL, multiple URLs, unrecognized method,
+        # an unsafe flag or file reference (P0-1), or an unsafe set-preview.py call.
+        reasons.append(_cp_reason)
 
     # Shell file mutations outside the project write fence.
     if project is not None:
@@ -3368,6 +4440,7 @@ def _tier3_shell_escalation_reasons(
     project=None,
     cwd=None,
     blocked_path="",
+    caller_role=None,
 ) -> list[str]:
     reasons = []
     cmd = str(command or "").strip()
@@ -3384,7 +4457,7 @@ def _tier3_shell_escalation_reasons(
     #    admin.py / ops-cloud / doctl / gh / git guardrails / :4100 non-GET / write-fence checks.
     parsed_segments = []
     for segment in _all_tier3_shell_segments(cmd):
-        reasons.extend(_eval_segment_shell_reasons(segment, project=project, cwd=cwd))
+        reasons.extend(_eval_segment_shell_reasons(segment, project=project, cwd=cwd, caller_role=caller_role))
         cleaned_seg = _BENIGN_REDIRECT_RE.sub(" ", segment).strip()
         if not cleaned_seg:
             continue
@@ -3476,6 +4549,7 @@ def is_tier3_escalation(
     decision_reason="",
     is_safety_check=False,
     protected_blocked=False,
+    caller_role=None,
 ) -> list[str]:
     """Return human-readable Tier 3 reasons; an empty list means the request is not Tier 3."""
     reasons = []
@@ -3550,7 +4624,7 @@ def is_tier3_escalation(
     # (d) Shell tools with destructive / external-impact commands.
     if low_tool in _SHELL_TOOLS or (not raw_tool and isinstance(tool_input, dict) and _extract_shell_command(tool_input)):
         command = _extract_shell_command(tool_input)
-        reasons.extend(_tier3_shell_escalation_reasons(command, project=project, cwd=cwd))
+        reasons.extend(_tier3_shell_escalation_reasons(command, project=project, cwd=cwd, caller_role=caller_role))
 
     # Shell redirection in a non-shell tool_input is still an external-impact write.
     if project is not None and low_tool not in _SHELL_TOOLS:
@@ -3558,7 +4632,7 @@ def is_tier3_escalation(
             if not isinstance(text, str) or not text.strip():
                 continue
             if _SHELL_WRITE_REDIRECT_RE.search(text):
-                reasons.extend(_tier3_shell_escalation_reasons(text, project=project, cwd=cwd))
+                reasons.extend(_tier3_shell_escalation_reasons(text, project=project, cwd=cwd, caller_role=caller_role))
                 break
 
     out = []
@@ -4251,6 +5325,7 @@ def evaluate_project_permission(
     is_safety_check=False,
     protected_blocked=False,
     projects_dir=None,
+    caller_role=None,
 ) -> dict:
     """Classify a request as Tier 1 (auto-approve), Tier 2 (delegated) or Tier 3 (human-only)."""
     proj = project if isinstance(project, dict) and project else None
@@ -4277,9 +5352,32 @@ def evaluate_project_permission(
         decision_reason=decision_reason,
         is_safety_check=is_safety_check,
         protected_blocked=protected_blocked,
+        caller_role=caller_role,
     )
     if tier3_reasons:
         return _result(3, "human_only", "; ".join(tier3_reasons), tier3=tier3_reasons)
+
+    # Alpha/Den Lead WolfeDen control-plane allow-list (wp-4y0.23). Checked before
+    # the unbound-project early return so /init Alphas (project_id null) can make
+    # safe loopback reads and Bridge/preview comms; everything else fails closed.
+    if _is_alpha_control_plane_role(caller_role) and raw_tool.lower() in _SHELL_TOOLS:
+        _cp_command = _extract_shell_command(tool_input)
+        if _cp_command and _cp_command.strip():
+            _cp_has_bound = bool(
+                proj is not None
+                and str(proj.get("id") or "").strip()
+                and str(proj.get("root_cwd") or proj.get("cwd") or "").strip()
+            )
+            if _has_shell_chain_or_substitution(_cp_command) and _CP_LITERAL_4100_RE.search(_cp_command):
+                return _result(3, "human_only", _CP_DENY_CHAINED, tier3=[_CP_DENY_CHAINED])
+            if _WOLFEDEN_4100_RE.search(_cp_command) or "set-preview.py" in _cp_command:
+                _cp_verdict, _cp_reason = _alpha_control_plane_command_verdict(
+                    _cp_command, caller_role=caller_role, has_bound_project=_cp_has_bound,
+                )
+                if _cp_verdict == "allow":
+                    return _result(1, "auto_approve", "Alpha/Den Lead allowlisted WolfeDen control-plane call")
+                if _cp_verdict == "deny":
+                    return _result(3, "human_only", _cp_reason, tier3=[_cp_reason])
 
     tier2 = _result(2, "delegate", "Novel non-dangerous request requires delegated approval")
     if proj is None or not str(proj.get("root_cwd") or proj.get("cwd") or "").strip():
