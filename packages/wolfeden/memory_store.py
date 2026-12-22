@@ -78,6 +78,25 @@ DEFAULT_RULES_TEMPLATE = (
     "<!-- Format: - [YYYY-MM-DD] <concise standing rule or preference> -->\n"
 )
 
+# Kind -> shipped template filename + built-in fallback constant used by
+# ``get_repo_default`` when ``templates/memory/<KIND>.md`` is missing.
+_TEMPLATE_FILENAMES = {"user": "USER.md", "memory": "MEMORY.md", "rules": "RULES.md"}
+
+_FALLBACK_TEMPLATES = {
+    "user": DEFAULT_USER_TEMPLATE,
+    "memory": DEFAULT_MEMORY_TEMPLATE,
+    "rules": DEFAULT_RULES_TEMPLATE,
+}
+
+# Minimal clean header stubs left behind by ``reset_memory_doc(mode="clear")``:
+# a valid bounded Markdown header, never a 0-byte file. Comment-only bodies so
+# the rules-ledger parser reads a cleared document as zero entries.
+CLEAR_TEMPLATES = {
+    "user": "# User Profile (Cleared)\n\n<!-- No user preferences recorded yet. -->\n",
+    "memory": "# Pack Memory (Cleared)\n\n<!-- No durable memory recorded yet. -->\n",
+    "rules": "# Standing Rules Ledger (Cleared)\n\n<!-- No standing rules recorded yet. -->\n",
+}
+
 # Providers bounded memory can fan out to (explicit ``targets`` validation).
 VALID_PROVIDERS = ("claude", "antigravity", "codex")
 
@@ -90,6 +109,11 @@ _AUTO_HEADER = "# WolfePack Bounded Memory (Auto-Synced)"
 # Canonical checkout root for ``<wolfepack-path>`` rendering: this module lives
 # at ``<repo>/packages/wolfeden/memory_store.py``.
 DEFAULT_REPO_DIR = pathlib.Path(__file__).resolve().parent.parent.parent
+
+# Repo-default memory templates shipped with the checkout (``templates/memory/``).
+# ``get_repo_default`` seeds new installs from these files and falls back to the
+# built-in ``DEFAULT_*_TEMPLATE`` constants when a file is missing.
+DEFAULT_TEMPLATES_DIR = DEFAULT_REPO_DIR / "templates" / "memory"
 
 # Generic ``<wolfepack-path>`` rendering patterns (mirror ``scripts/sync-skills.py``).
 # Substitution order matters: Windows-backslash subpaths first, then the bare
@@ -303,19 +327,66 @@ def _budget_metrics(text: str, budget: int) -> dict[str, Any]:
     }
 
 
-def ensure_initialized(mem_dir: pathlib.Path | None = None, *, home_dir: pathlib.Path | None = None) -> pathlib.Path:
+def get_repo_default(kind: str, *, templates_dir: pathlib.Path | None = None) -> str:
+    """Normalized repo-default starter text for one memory document kind.
+
+    Reads ``<templates_dir>/<KIND>.md`` (default: the checkout's
+    ``templates/memory/`` directory) and falls back to the built-in
+    :data:`DEFAULT_*_TEMPLATE` constant when the file is missing or unreadable.
+    Raises ``ValueError`` for an unknown ``kind``.
+    """
+    k = (kind or "").strip().lower()
+    if k not in _TEMPLATE_FILENAMES:
+        raise ValueError(
+            f"Unknown memory document kind: {kind!r} (expected 'user', 'memory' or 'rules')"
+        )
+    tdir = pathlib.Path(templates_dir) if templates_dir is not None else DEFAULT_TEMPLATES_DIR
+    path = tdir / _TEMPLATE_FILENAMES[k]
+    try:
+        if path.is_file():
+            return _normalize_text(path.read_text(encoding="utf-8"))
+    except OSError:
+        pass
+    return _normalize_text(_FALLBACK_TEMPLATES[k])
+
+
+def get_clear_template(kind: str) -> str:
+    """Minimal clean header stub for ``kind``, left behind by a Clear reset.
+
+    Guarantees a cleared document is still a valid bounded Markdown header
+    rather than a 0-byte file. Raises ``ValueError`` for an unknown ``kind``.
+    """
+    k = (kind or "").strip().lower()
+    if k not in CLEAR_TEMPLATES:
+        raise ValueError(
+            f"Unknown memory document kind: {kind!r} (expected 'user', 'memory' or 'rules')"
+        )
+    return CLEAR_TEMPLATES[k]
+
+
+def ensure_initialized(
+    mem_dir: pathlib.Path | None = None,
+    *,
+    home_dir: pathlib.Path | None = None,
+    templates_dir: pathlib.Path | None = None,
+) -> pathlib.Path:
+    """Create the canonical store (and any missing docs) without clobbering.
+
+    Missing ``USER.md`` / ``MEMORY.md`` / ``RULES.md`` are seeded from the
+    repo-default templates (:func:`get_repo_default`); existing files — including
+    user-local overrides — are never touched.
+    """
     base = pathlib.Path(mem_dir) if mem_dir is not None else default_memory_dir(home_dir)
     with _LOCK:
         base.mkdir(parents=True, exist_ok=True)
-        user_p = base / "USER.md"
-        mem_p = base / "MEMORY.md"
-        rules_p = base / "RULES.md"
-        if not user_p.is_file():
-            _atomic_write_text(user_p, DEFAULT_USER_TEMPLATE)
-        if not mem_p.is_file():
-            _atomic_write_text(mem_p, DEFAULT_MEMORY_TEMPLATE)
-        if not rules_p.is_file():
-            _atomic_write_text(rules_p, DEFAULT_RULES_TEMPLATE)
+        for filename, kind in (
+            ("USER.md", "user"),
+            ("MEMORY.md", "memory"),
+            ("RULES.md", "rules"),
+        ):
+            doc_p = base / filename
+            if not doc_p.is_file():
+                _atomic_write_text(doc_p, get_repo_default(kind, templates_dir=templates_dir))
         cfg_p = base / "config.json"
         if not cfg_p.is_file():
             _save_config(base, _load_config(base))
@@ -470,6 +541,132 @@ def update_budgets(
             cfg["rules_budget"] = _clamp_budget(rules_budget, cfg["rules_budget"])
         _save_config(base, cfg)
     return get_memory_state(base, home_dir=home_dir)
+
+
+# ---------------------------------------------------------------------------
+# Repo-default reset / defaults bundle
+# ---------------------------------------------------------------------------
+
+_RESET_KINDS = ("user", "memory", "rules")
+_RESET_BUDGET_KEYS = {"user": "user_budget", "memory": "memory_budget", "rules": "rules_budget"}
+
+
+def reset_memory_doc(
+    kind: str,
+    *,
+    mode: str = "default",
+    memory_dir: pathlib.Path | None = None,
+    templates_dir: pathlib.Path | None = None,
+    auto_sync: bool = False,
+    home: pathlib.Path | None = None,
+) -> dict[str, Any]:
+    """Reset ``RULES.md`` / ``USER.md`` / ``MEMORY.md`` to repo defaults or clean stubs.
+
+    ``kind`` is ``"rules"``, ``"user"``, ``"memory"`` or ``"all"``; ``mode`` is
+    ``"default"`` (repo-default starter template via :func:`get_repo_default`) or
+    ``"clear"`` (minimal clean header stub via :func:`get_clear_template`).
+
+    Every existing non-empty target document is snapshotted to
+    ``<memory_dir>/backups/<KIND>-YYYYMMDDTHHMMSSZ.md`` before it is replaced.
+    Configured token budgets are validated up front: when a target template
+    would overflow its ``config.json`` cap, :class:`BudgetExceededError` is
+    raised and nothing is written. ``home`` is the isolated home directory used
+    for provider fan-out when ``auto_sync=True``. This function does not
+    initialize missing sibling documents; it only touches the requested kinds.
+    """
+    k = (kind or "").strip().lower()
+    if k not in ("rules", "user", "memory", "all"):
+        raise ValueError(
+            f"Unknown reset kind: {kind!r} (expected 'rules', 'user', 'memory' or 'all')"
+        )
+    m = (mode or "").strip().lower()
+    if m not in ("default", "clear"):
+        raise ValueError(f"Unknown reset mode: {mode!r} (expected 'default' or 'clear')")
+    kinds = _RESET_KINDS if k == "all" else (k,)
+
+    base = pathlib.Path(memory_dir) if memory_dir is not None else default_memory_dir(home)
+    with _LOCK:
+        cfg = _load_config(base)
+        # Validate every target's budget before writing or backing anything up.
+        planned: list[dict[str, Any]] = []
+        for doc_kind in kinds:
+            content = (
+                get_repo_default(doc_kind, templates_dir=templates_dir)
+                if m == "default"
+                else get_clear_template(doc_kind)
+            )
+            tokens = estimate_tokens(content)
+            cap = cfg[_RESET_BUDGET_KEYS[doc_kind]]
+            if tokens > cap:
+                raise BudgetExceededError(doc_kind, tokens, cap)
+            planned.append({"kind": doc_kind, "content": content, "tokens": tokens, "cap": cap})
+
+        base.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        reset_list: list[dict[str, Any]] = []
+        backups: dict[str, str] = {}
+        for item in planned:
+            doc_kind = item["kind"]
+            target = _doc_path(base, doc_kind)
+            existing = _read_optional_text(target)
+            if existing.strip():
+                backup_dir = base / "backups"
+                backup_path = backup_dir / f"{doc_kind.upper()}-{stamp}.md"
+                suffix = 1
+                while backup_path.exists():
+                    backup_path = backup_dir / f"{doc_kind.upper()}-{stamp}-{suffix}.md"
+                    suffix += 1
+                _atomic_write_text(backup_path, existing)
+                backups[doc_kind] = str(backup_path)
+            _atomic_write_text(target, item["content"])
+            reset_list.append(
+                {
+                    "kind": doc_kind,
+                    "path": str(target),
+                    "tokens": item["tokens"],
+                    "budget": item["cap"],
+                    "backed_up": doc_kind in backups,
+                }
+            )
+
+    sync_result: dict[str, Any] | None = None
+    if auto_sync:
+        sync_result = sync_memory_to_providers(base, home_dir=home)
+    return {
+        "ok": True,
+        "mode": m,
+        "reset": reset_list,
+        "backups": backups,
+        "sync": sync_result,
+        "memory_dir": str(base),
+    }
+
+
+def get_defaults_bundle(
+    *,
+    memory_dir: pathlib.Path | None = None,
+    templates_dir: pathlib.Path | None = None,
+) -> dict[str, Any]:
+    """Per-kind repo-default vs current comparison for the memory UI.
+
+    Returns ``{kind: {"default_content", "default_tokens", "current_content",
+    "current_tokens", "matches_default"}}`` for ``user`` / ``memory`` / ``rules``.
+    Pure read: never creates the canonical directory or any file.
+    """
+    base = pathlib.Path(memory_dir) if memory_dir is not None else default_memory_dir()
+    bundle: dict[str, Any] = {}
+    with _LOCK:
+        for doc_kind in _RESET_KINDS:
+            default_content = get_repo_default(doc_kind, templates_dir=templates_dir)
+            current_content = _read_optional_text(_doc_path(base, doc_kind))
+            bundle[doc_kind] = {
+                "default_content": default_content,
+                "default_tokens": estimate_tokens(default_content),
+                "current_content": current_content,
+                "current_tokens": estimate_tokens(current_content),
+                "matches_default": current_content.strip() == default_content.strip(),
+            }
+    return bundle
 
 
 # ---------------------------------------------------------------------------
