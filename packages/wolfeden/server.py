@@ -98,6 +98,7 @@ import saved_views as _saved_views  # noqa: E402
 import perf_metrics as _perf_metrics  # noqa: E402
 import channels_routes as _channels_routes  # noqa: E402
 import beads_attachments_routes as _beads_attachments_routes  # noqa: E402
+import memory_routes as _memory_routes  # noqa: E402
 ROOT = HERE.parent.parent
 PACKRUN_DIR = ROOT / "packages" / "packrun"
 RUNS_DIR = PACKRUN_DIR / "runs"
@@ -26180,6 +26181,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if path == "/api/memory" and len(parts) == 2:
             self._json(200, _memory.get_memory_state())
             return
+        if _memory_routes.handle_memory_get(self, path, parts, query, srv=sys.modules[__name__]):
+            return
         if path == "/api/skills/audit" and len(parts) == 3:
             refresh = query.get("refresh", [""])[0].strip().lower() in ("1", "true", "yes")
             self._json(200, _get_skills_audit_cached(refresh=refresh))
@@ -28249,6 +28252,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     return
             res = _run_recall_reindex(force=bool(body_r.get("force", False)))
             self._json(200, res)
+            return
+        if _memory_routes.handle_memory_post(self, path, parts, srv=sys.modules[__name__]):
             return
         if path == "/api/memory/sync" and len(parts) == 3:
             if DEMO_MODE:

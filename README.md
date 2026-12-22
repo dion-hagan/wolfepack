@@ -209,6 +209,7 @@ wolfepack/
   knowledge/                 knowledge bank by area (management, operations, agent craft)
   hooks/                     block-python-stdin.py (Windows PreToolUse safety hook)
   templates/                 pull_request_template.md, status-report.md, acceptance.json
+  templates/memory/          repo-default RULES.md, USER.md & MEMORY.md starter templates (reset targets)
 ```
 
 ---
