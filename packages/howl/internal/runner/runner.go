@@ -2062,14 +2062,18 @@ func agyExecutionMode(permMode string) string {
 }
 
 // buildAgyCLIArgs builds the non-interactive `agy` stream-json invocation args
-// matching WolfeDen's server.py agy_cli transport. Flags precede `-p <prompt>`
-// so both native executables and Windows `.cmd` test fakes parse flags cleanly.
-func buildAgyCLIArgs(agyModel, permMode, resumeSessionID, promptBody string) []string {
+// matching WolfeDen's server.py agy_cli transport. The prompt is deliberately
+// NOT part of argv: `-p <prompt>` overflows Windows CreateProcess's 32,767-char
+// limit on large prompts (`WinError 206`), and bare `-p` is rejected by `agy`
+// because it requires a value. The args carry `--input-format text` instead and
+// the caller pipes the prompt body on stdin (see invokeWorkerCLI).
+func buildAgyCLIArgs(agyModel, permMode, resumeSessionID string) []string {
 	mode := agyExecutionMode(permMode)
 	args := []string{
 		"--model", agyModel,
 		"--mode", mode,
 		"--output-format", "stream-json",
+		"--input-format", "text",
 	}
 	if mode != "plan" &&
 		!strings.EqualFold(strings.TrimSpace(permMode), "manual") &&
@@ -2079,7 +2083,6 @@ func buildAgyCLIArgs(agyModel, permMode, resumeSessionID, promptBody string) []s
 	if sid := strings.TrimSpace(resumeSessionID); sid != "" {
 		args = append(args, "--conversation", sid)
 	}
-	args = append(args, "-p", promptBody)
 	return args
 }
 
@@ -2661,7 +2664,7 @@ func invokeWorkerCLI(paths config.Paths, opts Options, resolvedModel, promptBody
 		} else {
 			cliModel = ResolveAgyCLIModel(opts.Model, opts.Effort)
 		}
-		fullArgs = buildAgyCLIArgs(cliModel, opts.PermissionMode, opts.ResumeSessionID, promptBody)
+		fullArgs = buildAgyCLIArgs(cliModel, opts.PermissionMode, opts.ResumeSessionID)
 	} else if nativeClaude {
 		binPath = paths.ClaudeCmd
 		if binPath == "" {
@@ -2766,9 +2769,11 @@ func invokeWorkerCLI(paths config.Paths, opts Options, resolvedModel, promptBody
 	}
 
 	cmd.Dir = opts.Cwd
-	if !nativeAgy {
-		cmd.Stdin = strings.NewReader(promptBody)
-	}
+	// Every transport — including native `agy` — receives the prompt on stdin,
+	// never on argv: argv must stay tiny so Windows CreateProcess never hits its
+	// 32,767-char limit (`WinError 206`) on large prompts. `agy` is invoked with
+	// `--input-format text` (see buildAgyCLIArgs) so it reads the prompt from here.
+	cmd.Stdin = strings.NewReader(promptBody)
 
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {
