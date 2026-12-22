@@ -36,6 +36,12 @@ import (
 // explicitly bounded test/lint/compile/inspection commands: a python rule
 // names the exact module or script it allows, so `python -m <anything>` can
 // never ride a wildcard into a Pup's auto-approval.
+//
+// Gate 0 (wp-8zf.1): the bounded verification surface a Pup needs for
+// source-index / scratch-script checks — `.py`-scoped `.wolfepack-tmp` rules
+// and syntax-only `node --check`. Inline eval (`python -c`, `node -e`), the
+// blanket `python scripts/*` directory wildcard and bare `node *` stay
+// blocked by ValidateAllowedToolPattern.
 var safeShellPatterns = []string{
 	"python -m unittest *",
 	"python -m pytest *",
@@ -56,6 +62,10 @@ var safeShellPatterns = []string{
 	"python -B scripts/source-index.py *",
 	"python scripts/set-preview.py *",
 	"python -B scripts/set-preview.py *",
+	"python .wolfepack-tmp/*.py",
+	"python .wolfepack-tmp/*.py *",
+	"python -B .wolfepack-tmp/*.py",
+	"python -B .wolfepack-tmp/*.py *",
 	"go test *",
 	"go vet *",
 	"go build *",
@@ -64,6 +74,7 @@ var safeShellPatterns = []string{
 	"go -C * vet *",
 	"go -C * build *",
 	"deno task *",
+	"node --check *",
 	"git status*",
 	"git diff*",
 	"git -C * status*",
@@ -193,6 +204,13 @@ var (
 	// arguments (`python -m pytest *`, `python -m py_compile *`, ...) stay
 	// allowed.
 	blockedBroadPythonModuleRe = regexp.MustCompile(`(?i)^(?:python(?:3(?:\.\d+)?)?|py)(?:\.exe)?(?:\s+-[BuIEsvqO]+)*\s+-m(?:\s*(?:\*+|:?\*+))?$`)
+	// blockedBroadPythonScriptsRe matches blanket `python scripts/*` directory
+	// wildcards (`python scripts/*`, `python scripts\*`, `python -B scripts/*`,
+	// `python3 scripts/*`, ...) that would let a Pup run ANY script under
+	// scripts/ for free (wp-8zf.1). Only explicitly named scripts
+	// (`python scripts/check.py *`, `python scripts/source-index.py *`, ...)
+	// stay allowed.
+	blockedBroadPythonScriptsRe = regexp.MustCompile(`(?i)^(?:python(?:3(?:\.\d+)?)?|py)(?:\.exe)?(?:\s+-[BuIEsvqO]+)*\s+scripts[/\\]?\*+(?:\s*:\*+)?$`)
 	// blockedPythonInlineRe matches inline `python -c` / `python3 -c` / `py -c`
 	// (including preceding flags like `-B -c` or attached `-Bc`) and heredoc
 	// `python - <<` invocations, which bypass file-based review and trip the
@@ -221,12 +239,107 @@ func unwrapShellTool(tool string) string {
 	return t
 }
 
+// nodeRuleUnsafe reports whether a node allowlist pattern grants anything
+// beyond the syntax-only `node --check <file>` form (wp-8zf.1). Uses a strict
+// allow-list: the program token must be exactly `node` or `node.exe` (never
+// prefix-matching unrelated tools like `nodemon`), the first argument must be
+// `--check` (or `--check:*`), and every subsequent token must be a non-flag
+// path or `*` (blocking combined short flags like `-pe` and any executing or
+// future flag by default).
+func nodeRuleUnsafe(inner string) bool {
+	fields := strings.Fields(strings.ToLower(strings.TrimSpace(inner)))
+	if len(fields) == 0 {
+		return false
+	}
+	prog := fields[0]
+	if strings.HasPrefix(prog, "node:") || strings.HasPrefix(prog, "node.exe:") {
+		return true // bare `node:*` / `node.exe:*`
+	}
+	if prog != "node" && prog != "node.exe" {
+		return false
+	}
+	if len(fields) < 2 {
+		return true // bare `node` / `node.exe`
+	}
+	first := fields[1]
+	if strings.HasPrefix(first, "--check:") {
+		suffix := strings.TrimPrefix(first, "--check:")
+		if suffix == "" || strings.HasPrefix(suffix, "-") {
+			return true
+		}
+		for _, tok := range fields[2:] {
+			if strings.HasPrefix(tok, "-") {
+				return true
+			}
+		}
+		return false
+	}
+	if first != "--check" {
+		return true
+	}
+	if len(fields) < 3 {
+		return true // bare `node --check` without target
+	}
+	for _, tok := range fields[2:] {
+		if strings.HasPrefix(tok, "-") {
+			return true
+		}
+	}
+	return false
+}
+
+// tmpScratchRuleUnsafe reports whether a Python allowlist rule referencing
+// `.wolfepack-tmp` attempts path traversal (`..`), nested subdirectories, or
+// non-`.py` execution (wp-8zf.1). Only single-segment `.wolfepack-tmp/<name>.py`
+// (or `.wolfepack-tmp/*.py`) grants pass.
+func tmpScratchRuleUnsafe(inner string) bool {
+	fields := strings.Fields(strings.ToLower(strings.TrimSpace(inner)))
+	if len(fields) < 2 {
+		return false
+	}
+	prog := strings.TrimSuffix(fields[0], ".exe")
+	isPy := prog == "python" || prog == "python3" || prog == "py" || strings.HasPrefix(prog, "python3.")
+	if !isPy {
+		return false
+	}
+	idx := 1
+	for idx < len(fields) && strings.HasPrefix(fields[idx], "-") {
+		idx++
+	}
+	if idx >= len(fields) {
+		return false
+	}
+	script := strings.Trim(fields[idx], `"'`)
+	script = strings.TrimPrefix(script, "./")
+	script = strings.TrimPrefix(script, `.\`)
+	var rest string
+	switch {
+	case strings.HasPrefix(script, ".wolfepack-tmp/"):
+		rest = strings.TrimPrefix(script, ".wolfepack-tmp/")
+	case strings.HasPrefix(script, `.wolfepack-tmp\`):
+		rest = strings.TrimPrefix(script, `.wolfepack-tmp\`)
+	case script == ".wolfepack-tmp":
+		return true
+	default:
+		return false
+	}
+	// Strip optional Claude rule colon-wildcard suffix (e.g. `*.py:*`)
+	if colon := strings.IndexByte(rest, ':'); colon >= 0 {
+		rest = rest[:colon]
+	}
+	if rest == "" || strings.Contains(rest, "..") || strings.ContainsAny(rest, `/\`) {
+		return true
+	}
+	return !strings.HasSuffix(rest, ".py")
+}
+
 // ValidateAllowedToolPattern rejects shell allowlist entries that weaken
 // Tier-3 boundaries (blanket wildcards, bare git/python wildcards, blanket
-// `python -m *` module wildcards, inline `python -c` / heredocs, compound
-// shell chaining, mutating/remote git verbs, or destructive delete commands)
-// and guides callers toward safe explicitly bounded commands or single
-// scripts.
+// `python -m *` module wildcards, blanket `python scripts/*` directory
+// wildcards, inline `python -c` / heredocs, node grants that are not the
+// syntax-only `node --check` form, compound shell chaining, mutating/remote
+// git verbs, or destructive delete commands) and guides callers toward safe
+// explicitly bounded commands or single scripts.
 func ValidateAllowedToolPattern(tool string) error {
 	inner := unwrapShellTool(tool)
 	if inner == "" {
@@ -253,6 +366,24 @@ func ValidateAllowedToolPattern(tool string) error {
 	if blockedBroadPythonModuleRe.MatchString(inner) {
 		return fmt.Errorf(
 			"blocked allowed-tool pattern %q: blanket `python -m *` module wildcards are disallowed (Gate 0); name the explicit module and arguments instead, e.g. `python -m pytest *` or `python -m py_compile *`",
+			tool,
+		)
+	}
+	if blockedBroadPythonScriptsRe.MatchString(inner) {
+		return fmt.Errorf(
+			"blocked allowed-tool pattern %q: blanket `python scripts/*` directory wildcards are disallowed (Gate 0); name the explicit script instead, e.g. `python scripts/check.py *` or `python scripts/source-index.py *`",
+			tool,
+		)
+	}
+	if tmpScratchRuleUnsafe(inner) {
+		return fmt.Errorf(
+			"blocked allowed-tool pattern %q: `.wolfepack-tmp` rules must target a single-segment `.py` script with no `..` or nested path separators, e.g. `python .wolfepack-tmp/*.py`",
+			tool,
+		)
+	}
+	if nodeRuleUnsafe(inner) {
+		return fmt.Errorf(
+			"blocked allowed-tool pattern %q: node rules are only allowed as the syntax-only `node --check <file>` form; bare `node *`, inline `node -e` / `--eval`, module hooks (`-r` / `--require` / `--import` / `--loader`) and debugger flags execute code and stay disallowed",
 			tool,
 		)
 	}
