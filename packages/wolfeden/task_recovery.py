@@ -84,7 +84,17 @@ DEN_PROJECT_IDS = frozenset({"", "den"})
 DROP_STATUS_OPEN = "open"
 DROP_STATUS_RECOVERING = "recovering"
 DROP_STATUS_RECOVERED = "recovered"
+DROP_STATUS_DISMISSED = "dismissed"
+DROP_STATUS_RESOLVED = "resolved"
 ACTIVE_DROP_STATUSES = frozenset({DROP_STATUS_OPEN, DROP_STATUS_RECOVERING})
+# Deliberately closed rows (wp-4y0.25): dismissed by a human/Den Lead or the TTL
+# reconciliation, or resolved because the obligation left the task ledger. They are
+# terminal (never resurrected) and never count as unrecovered in the Zero-Drop KPIs.
+CLOSED_DROP_STATUSES = frozenset({DROP_STATUS_DISMISSED, DROP_STATUS_RESOLVED})
+# #den Bridge records whose state consumed the obligation (wp-4y0.25 RC3): a den
+# bridge memo drops row is reconciled once the aggregated Bridge state is one of
+# these instead of staying open forever.
+_DEN_RESOLVED_BRIDGE_STATUSES = frozenset({"acknowledged", "replied", "dismissed"})
 
 INTAKE_STATUS_TRACKED = "tracked"
 INTAKE_STATUS_DROPPED = "dropped"
@@ -103,6 +113,8 @@ BRIDGE_INBOX_LIMIT = 200
 COMMITMENT_LIMIT = 500
 DEFAULT_STATUS_LIMIT = 50
 MAX_STATUS_LIMIT = 500
+# wp-4y0.25: cap on one bulk dismiss/resolve request.
+MAX_BULK_DROP_IDS = 500
 
 DEFAULT_RECOVERY_CONFIG: dict[str, Any] = {
     "enabled": True,
@@ -113,6 +125,10 @@ DEFAULT_RECOVERY_CONFIG: dict[str, Any] = {
     "dry_run_default": False,
     "min_drop_age_minutes": 15.0,
     "lookback_hours": 48.0,
+    # wp-4y0.25 (RC1): a pending #den card/item older than this is dismissed by the
+    # scan reconciliation instead of staying open forever (den has no project cwd,
+    # so stage 3 can never auto-file a Bead for it).
+    "card_ttl_hours": 72.0,
 }
 
 _BOOL_KEYS = ("enabled", "auto_file_beads", "resurface_cards", "dry_run_default")
@@ -122,6 +138,8 @@ _MIN_DROP_AGE_MINUTES = 0.0
 _MAX_DROP_AGE_MINUTES = 1440.0
 _MIN_LOOKBACK_HOURS = 1.0
 _MAX_LOOKBACK_HOURS = 720.0
+_MIN_CARD_TTL_HOURS = 1.0
+_MAX_CARD_TTL_HOURS = 720.0
 
 _CRON_FIELD_RE = re.compile(r"^(\*|\d+)(-\d+)?(/\d+)?$")
 _SHIFT_DIGITS_RE = re.compile(r"(\d+)")
@@ -450,6 +468,11 @@ def validate_config_updates(updates: dict[str, Any], current: dict[str, Any] | N
             updates["lookback_hours"], "lookback_hours",
             _MIN_LOOKBACK_HOURS, _MAX_LOOKBACK_HOURS,
         )
+    if "card_ttl_hours" in updates:
+        out["card_ttl_hours"] = _validate_float_range(
+            updates["card_ttl_hours"], "card_ttl_hours",
+            _MIN_CARD_TTL_HOURS, _MAX_CARD_TTL_HOURS,
+        )
     if "cron" in updates:
         out["cron"] = _validate_cron(updates["cron"])
     if "interval_minutes" in out and "cron" not in out:
@@ -489,6 +512,14 @@ def normalize_config(raw: dict[str, Any] | None) -> dict[str, Any]:
             cfg["lookback_hours"] = _validate_float_range(
                 raw["lookback_hours"], "lookback_hours",
                 _MIN_LOOKBACK_HOURS, _MAX_LOOKBACK_HOURS,
+            )
+    except ValueError:
+        pass
+    try:
+        if raw.get("card_ttl_hours") is not None:
+            cfg["card_ttl_hours"] = _validate_float_range(
+                raw["card_ttl_hours"], "card_ttl_hours",
+                _MIN_CARD_TTL_HOURS, _MAX_CARD_TTL_HOURS,
             )
     except ValueError:
         pass
@@ -656,6 +687,15 @@ def _row_status(row: dict[str, Any]) -> str:
     return str(row.get("status") or DROP_STATUS_OPEN).strip().lower()
 
 
+def _row_is_den(row: dict[str, Any]) -> bool:
+    """True when the row belongs to the #den infrastructure channel (wp-4y0.25).
+
+    Den rows have no project cwd, so the watchdog can never auto-file a Bead for
+    them; the KPI separation keeps them out of the real project recovery rate.
+    """
+    return str(row.get("project_id") or "").strip() in DEN_PROJECT_IDS
+
+
 def _row_shift(row: dict[str, Any]) -> int | None:
     raw = row.get("source_shift")
     if isinstance(raw, bool):
@@ -725,6 +765,9 @@ def compute_summary(
     recovered_rows = [row for row in valid if _row_status(row) == DROP_STATUS_RECOVERED]
     open_rows = [row for row in valid if _row_status(row) == DROP_STATUS_OPEN]
     recovering_count = sum(1 for row in valid if _row_status(row) == DROP_STATUS_RECOVERING)
+    dismissed_count = sum(1 for row in valid if _row_status(row) == DROP_STATUS_DISMISSED)
+    resolved_count = sum(1 for row in valid if _row_status(row) == DROP_STATUS_RESOLVED)
+    closed_count = dismissed_count + resolved_count
 
     dropped_total = len(valid)
     recovered_total = len(recovered_rows)
@@ -813,8 +856,31 @@ def compute_summary(
         key=lambda bucket: (bucket["shift"] is None, -(bucket["shift"] or 0)),
     )
 
+    # wp-4y0.25: dismissed/resolved rows are deliberately closed — they never drag
+    # the Zero-Drop KPI down. The rate denominator counts only actionable rows.
+    actionable_total = dropped_total - closed_count
     recovery_rate_pct = (
-        round((recovered_total / dropped_total) * 100.0, 1) if dropped_total > 0 else 100.0
+        round((recovered_total / actionable_total) * 100.0, 1) if actionable_total > 0 else 100.0
+    )
+
+    # wp-4y0.25 KPI separation: real project recovery vs the #den pending queue.
+    den_open_rows = [row for row in open_rows if _row_is_den(row)]
+    project_open_rows = [row for row in open_rows if not _row_is_den(row)]
+    den_pending_card_rows = [
+        row for row in den_open_rows
+        if bool(row.get("is_card")) or str(row.get("dedup_key") or "").strip().startswith("card:")
+    ]
+    project_recovered_total = sum(1 for row in recovered_rows if not _row_is_den(row))
+    project_dropped_total = sum(1 for row in valid if not _row_is_den(row))
+    project_closed_count = sum(
+        1 for row in valid
+        if not _row_is_den(row) and _row_status(row) in CLOSED_DROP_STATUSES
+    )
+    project_actionable_total = project_dropped_total - project_closed_count
+    project_recovery_rate_pct = (
+        round((project_recovered_total / project_actionable_total) * 100.0, 1)
+        if project_actionable_total > 0
+        else 100.0
     )
 
     return {
@@ -841,6 +907,15 @@ def compute_summary(
         "orphaned_cards_count": len(cards),
         "orphaned_cards": [copy.deepcopy(card) for card in cards],
         "intake_count": counted_intake,
+        # wp-4y0.25 closure + KPI-separation keys
+        "dismissed_count": dismissed_count,
+        "resolved_count": resolved_count,
+        "closed_count": closed_count,
+        "den_open_drops_count": len(den_open_rows),
+        "den_pending_cards_count": len(den_pending_card_rows),
+        "project_open_drops": [copy.deepcopy(row) for row in project_open_rows],
+        "project_open_drops_count": len(project_open_rows),
+        "project_recovery_rate_pct": project_recovery_rate_pct,
     }
 
 
@@ -1211,6 +1286,48 @@ def _mark_recovered(
     }
 
 
+def _close_drop_row(
+    row: dict[str, Any],
+    *,
+    now_dt: datetime.datetime,
+    status: str,
+    reason: str = "",
+    bead_id: str = "",
+    via: str = "",
+) -> dict[str, Any]:
+    """Move a drop row to a terminal ``dismissed``/``resolved`` state (wp-4y0.25).
+
+    Unlike :func:`_mark_recovered` no Bead is required: the obligation was
+    deliberately closed (TTL, archived thread, ledger state, or a human/Den Lead
+    decision). The audit dict mirrors ``_mark_recovered``'s shape.
+    """
+    status_s = str(status or "").strip().lower()
+    if status_s not in CLOSED_DROP_STATUSES:
+        status_s = DROP_STATUS_DISMISSED
+    row["status"] = status_s
+    row["resolved_at"] = iso_z(now_dt)
+    row["resolution_reason"] = _collapse_ws(reason)[:240]
+    row["resolution_via"] = str(via or "").strip()
+    bead_text = str(bead_id or "").strip()
+    if bead_text:
+        row["recovered_bead_id"] = bead_text
+    origin_epoch = _parse_epoch(row.get("origin_at"))
+    if origin_epoch is not None:
+        row["latency_min"] = round(max(0.0, now_dt.timestamp() - origin_epoch) / 60.0, 1)
+    return {
+        "dedup_key": str(row.get("dedup_key") or ""),
+        "id": str(row.get("id") or ""),
+        "status": status_s,
+        "resolution_reason": row["resolution_reason"],
+        "resolution_via": row["resolution_via"],
+        "resolved_at": row["resolved_at"],
+        "bead_id": str(row.get("recovered_bead_id") or ""),
+        "bridge_id": str(row.get("bridge_id") or ""),
+        "commitment_id": str(row.get("commitment_id") or ""),
+        "via": via,
+    }
+
+
 # ---------------------------------------------------------------------------
 # Core service
 # ---------------------------------------------------------------------------
@@ -1387,12 +1504,19 @@ class TaskRecoveryService:
         except Exception:
             return False
 
-    def _list_commitments(self, *, project_id: str = "", thread_id: str = "") -> list[dict[str, Any]]:
+    def _list_commitments(
+        self,
+        *,
+        project_id: str = "",
+        thread_id: str = "",
+        status: str = "open",
+        limit: Any = COMMITMENT_LIMIT,
+    ) -> list[dict[str, Any]]:
         module = _task_ledger_module()
         fn = getattr(module, "list_commitments", None) if module is not None else None
         if not callable(fn):
             return []
-        params: dict[str, Any] = {"status": "open", "limit": COMMITMENT_LIMIT}
+        params: dict[str, Any] = {"status": str(status or "open"), "limit": limit}
         if project_id:
             params["project_id"] = project_id
         if thread_id:
@@ -1470,6 +1594,345 @@ class TaskRecoveryService:
             scheduler if scheduler is not None else _default_scheduler(self._srv), merged
         )
         return merged
+
+    # -- manual drop closure (wp-4y0.25: den Audit Drawer) --------------------
+
+    @staticmethod
+    def _find_drop_row(rows: list[dict[str, Any]], drop_id: str) -> dict[str, Any] | None:
+        """Locate a drop row by its ``id`` or by ``dedup_key``."""
+        target = str(drop_id or "").strip()
+        if not target:
+            return None
+        for row in rows:
+            if str(row.get("id") or "").strip() == target:
+                return row
+        for row in rows:
+            if str(row.get("dedup_key") or "").strip() == target:
+                return row
+        return None
+
+    @staticmethod
+    def _row_matches_actor_project(row: dict[str, Any], actor_project_id: str) -> bool:
+        """Fence check: a project agent may only close rows of its own project.
+
+        Den rows never match a fenced actor: the #den queue belongs to Den Lead
+        and Human, not to a project Alpha.
+        """
+        actor = str(actor_project_id or "").strip().lower()
+        if not actor:
+            return True
+        if _row_is_den(row):
+            return False
+        pid = str(row.get("project_id") or "").strip().lower()
+        slug = str(row.get("project_slug") or "").strip().lower()
+        return pid == actor or slug == actor
+
+    @staticmethod
+    def _kpi_snapshot(summary: dict[str, Any]) -> dict[str, Any]:
+        """Compact KPI block for closure responses (no row lists)."""
+        snapshot: dict[str, Any] = {}
+        for key in (
+            "dropped_total",
+            "recovered_total",
+            "unrecovered",
+            "dismissed_count",
+            "resolved_count",
+            "closed_count",
+            "recovery_rate_pct",
+            "project_recovery_rate_pct",
+            "den_pending_cards_count",
+        ):
+            snapshot[key] = summary.get(key)
+        snapshot["open_drops"] = len(summary.get("open_drops") or [])
+        return snapshot
+
+    def _persist_drop_closures(
+        self, rows: list[dict[str, Any]], closed_keys: set[str]
+    ) -> dict[str, Any]:
+        """Rewrite the drops ledger + summary atomically after closure actions."""
+        intake_count = 0
+        try:
+            intake_count = len(load_intake(self._intake_path))
+        except Exception:
+            intake_count = 0
+        prior = list(self._last_orphaned_cards)
+        if not prior:
+            cached = load_summary(self._drops_summary_path)
+            cards = cached.get("orphaned_cards")
+            if isinstance(cards, list):
+                prior = [item for item in cards if isinstance(item, dict)]
+        kept_cards = [
+            card for card in prior
+            if str(card.get("dedup_key") or "").strip() not in closed_keys
+        ]
+        summary = compute_summary(
+            rows,
+            now=self._now(),
+            orphaned_cards=kept_cards,
+            intake_count=intake_count,
+        )
+        with _RECOVERY_LOCK:
+            save_drops_ledger(rows, self._drops_ledger_path)
+            save_summary(summary, self._drops_summary_path)
+            self._last_orphaned_cards = [copy.deepcopy(card) for card in kept_cards]
+        return summary
+
+    def _apply_drop_action(
+        self,
+        drop_id: Any,
+        *,
+        action: str,
+        reason: str = "",
+        bead_id: str = "",
+        actor_project_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Close one drop row as dismissed/resolved; idempotent and atomic."""
+        action_s = str(action or "").strip().lower()
+        if action_s == "dismiss":
+            action_s = DROP_STATUS_DISMISSED
+        elif action_s == "resolve":
+            action_s = DROP_STATUS_RESOLVED
+        if action_s not in CLOSED_DROP_STATUSES:
+            raise ValueError("action must be dismiss or resolve")
+        target = str(drop_id or "").strip()
+        if not target:
+            raise ValueError("drop_id is required")
+        actor = str(actor_project_id or "").strip()
+        reason_text = _collapse_ws(reason)[:240]
+        bead_text = str(bead_id or "").strip()
+        rows = load_drops_ledger(self._drops_ledger_path)
+        row = self._find_drop_row(rows, target)
+        if row is None:
+            return {
+                "ok": False,
+                "code": "not_found",
+                "error": "unknown drop " + target,
+                "drop_id": target,
+            }
+        row_label = str(row.get("id") or target)
+        row_project = (
+            str(row.get("project_id") or "").strip()
+            or str(row.get("project_slug") or "").strip()
+        )
+        if actor and not self._row_matches_actor_project(row, actor):
+            return {
+                "ok": False,
+                "code": "cross_project_denied",
+                "error": "drop {} belongs to project {}, not {}".format(
+                    row_label, row_project or "(unknown)", actor
+                ),
+                "drop_id": row_label,
+                "project_id": row_project,
+            }
+        status = _row_status(row)
+        if status == DROP_STATUS_RECOVERED:
+            return {
+                "ok": False,
+                "code": "already_recovered",
+                "error": "drop {} is already recovered".format(row_label),
+                "drop_id": row_label,
+            }
+        via = "manual_" + action_s
+        if status in CLOSED_DROP_STATUSES:
+            # Idempotent: the row is already closed by this or an earlier action.
+            return {
+                "ok": True,
+                "action": action_s,
+                "drop": copy.deepcopy(row),
+                "count": 0,
+                "already_closed": True,
+            }
+        if not reason_text and bead_text:
+            reason_text = "Resolved as {}".format(bead_text)[:240]
+        now_dt = self._now()
+        if action_s == DROP_STATUS_RESOLVED and bead_text:
+            audit = _mark_recovered(row, now_dt=now_dt, bead_id=bead_text, via=via)
+        else:
+            audit = _close_drop_row(
+                row, now_dt=now_dt, status=action_s, reason=reason_text, via=via
+            )
+        closed_keys = {str(row.get("dedup_key") or "").strip()}
+        closed_keys.discard("")
+        summary = self._persist_drop_closures(rows, closed_keys)
+        return {
+            "ok": True,
+            "action": action_s,
+            "drop": copy.deepcopy(row),
+            "count": 1,
+            "audit": audit,
+            "kpi": self._kpi_snapshot(summary),
+        }
+
+    def dismiss_drop(
+        self, drop_id: str, *, reason: str = "", actor_project_id: str | None = None
+    ) -> dict[str, Any]:
+        """Close one drop row as dismissed (den Audit Drawer). Idempotent."""
+        with self._scan_lock:
+            return self._apply_drop_action(
+                drop_id,
+                action=DROP_STATUS_DISMISSED,
+                reason=reason,
+                actor_project_id=actor_project_id,
+            )
+
+    def resolve_drop(
+        self,
+        drop_id: str,
+        *,
+        reason: str = "",
+        bead_id: str = "",
+        actor_project_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Close one drop row as resolved, citing the Bead that owns it if given."""
+        with self._scan_lock:
+            return self._apply_drop_action(
+                drop_id,
+                action=DROP_STATUS_RESOLVED,
+                reason=reason,
+                bead_id=bead_id,
+                actor_project_id=actor_project_id,
+            )
+
+    def dismiss_drops(
+        self,
+        drop_ids: Any = None,
+        *,
+        project_id: str | None = None,
+        scope: str | None = None,
+        only_open: bool = True,
+        reason: str = "",
+        action: str = "dismiss",
+        actor_project_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Bulk-close drops: an explicit list of ids, or every row in a scope.
+
+        Serialized under ``self._scan_lock`` so manual closures never race with
+        a concurrent ``run_scan()`` ledger rewrite (wp-4y0.25 review SF-1).
+        """
+        with self._scan_lock:
+            return self._dismiss_drops_unlocked(
+                drop_ids=drop_ids,
+                project_id=project_id,
+                scope=scope,
+                only_open=only_open,
+                reason=reason,
+                action=action,
+                actor_project_id=actor_project_id,
+            )
+
+    def _dismiss_drops_unlocked(
+        self,
+        drop_ids: Any = None,
+        *,
+        project_id: str | None = None,
+        scope: str | None = None,
+        only_open: bool = True,
+        reason: str = "",
+        action: str = "dismiss",
+        actor_project_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Unlocked body of :meth:`dismiss_drops` (caller holds ``self._scan_lock``)."""
+        action_s = str(action or "").strip().lower()
+        if action_s == "dismiss":
+            action_s = DROP_STATUS_DISMISSED
+        elif action_s == "resolve":
+            action_s = DROP_STATUS_RESOLVED
+        if action_s not in CLOSED_DROP_STATUSES:
+            raise ValueError("action must be dismiss or resolve")
+        ids: list[str] = []
+        if drop_ids is not None:
+            if not isinstance(drop_ids, (list, tuple)):
+                raise ValueError("drop_ids must be a list")
+            for item in drop_ids:
+                text = str(item or "").strip()
+                if text:
+                    ids.append(text)
+        if len(ids) > MAX_BULK_DROP_IDS:
+            raise ValueError("drop_ids may not exceed {} entries".format(MAX_BULK_DROP_IDS))
+        scope_pid = str(project_id or scope or "").strip()
+        if not ids and not scope_pid:
+            raise ValueError("drop_ids or project_id is required")
+        actor = str(actor_project_id or "").strip()
+        reason_text = _collapse_ws(reason)[:240]
+        rows = load_drops_ledger(self._drops_ledger_path)
+        selected: list[dict[str, Any]] = []
+        selected_ids: set[int] = set()
+        skipped: list[dict[str, Any]] = []
+
+        def _selectable(row: dict[str, Any]) -> str | None:
+            """None when the row is selectable; otherwise the skip reason."""
+            if actor and not self._row_matches_actor_project(row, actor):
+                return "cross_project_denied"
+            status = _row_status(row)
+            if status == DROP_STATUS_RECOVERED:
+                return "already_recovered"
+            if status in CLOSED_DROP_STATUSES:
+                return "already_closed"
+            if only_open and status != DROP_STATUS_OPEN:
+                return status
+            return None
+
+        def _consider(row: dict[str, Any], target: str) -> None:
+            why = _selectable(row)
+            if why is not None:
+                skipped.append({
+                    "drop_id": str(row.get("id") or target),
+                    "dedup_key": str(row.get("dedup_key") or ""),
+                    "reason": why,
+                })
+                return
+            if id(row) not in selected_ids:
+                selected.append(row)
+                selected_ids.add(id(row))
+
+        if ids:
+            for target in ids:
+                row = self._find_drop_row(rows, target)
+                if row is None:
+                    skipped.append({"drop_id": target, "dedup_key": "", "reason": "not_found"})
+                    continue
+                _consider(row, target)
+        else:
+            scope_lower = scope_pid.lower()
+            scope_is_den = scope_pid in DEN_PROJECT_IDS
+            for row in rows:
+                pid = str(row.get("project_id") or "").strip()
+                slug = str(row.get("project_slug") or "").strip().lower()
+                if scope_is_den:
+                    in_scope = pid in DEN_PROJECT_IDS
+                else:
+                    in_scope = (
+                        pid == scope_pid
+                        or pid.lower() == scope_lower
+                        or (bool(slug) and slug == scope_lower)
+                    )
+                if in_scope:
+                    _consider(row, str(row.get("id") or ""))
+        if not selected:
+            return {
+                "ok": True,
+                "action": action_s,
+                "reason": reason_text,
+                "count": 0,
+                "changed": [],
+                "skipped": skipped,
+            }
+        now_dt = self._now()
+        via = "bulk_" + action_s
+        for row in selected:
+            _close_drop_row(row, now_dt=now_dt, status=action_s, reason=reason_text, via=via)
+        closed_keys = {str(row.get("dedup_key") or "").strip() for row in selected}
+        closed_keys.discard("")
+        summary = self._persist_drop_closures(rows, closed_keys)
+        return {
+            "ok": True,
+            "action": action_s,
+            "reason": reason_text,
+            "count": len(selected),
+            "changed": [copy.deepcopy(row) for row in selected],
+            "skipped": skipped,
+            "kpi": self._kpi_snapshot(summary),
+        }
 
     # -- scheduler -----------------------------------------------------------
 
@@ -1603,6 +2066,7 @@ class TaskRecoveryService:
             ),
             "recent_drops": recent,
             "open_drops": summary["open_drops"],
+            "project_open_drops": summary["project_open_drops"],
             "orphaned_cards": summary["orphaned_cards"],
             "intake_count": summary["intake_count"],
             "drop_count": len(rows),
@@ -1621,6 +2085,14 @@ class TaskRecoveryService:
             "recovery_rate_pct",
             "zero_drop_streak_hours",
             "last_scan_at",
+            # wp-4y0.25 closure + KPI-separation aliases
+            "dismissed_count",
+            "resolved_count",
+            "closed_count",
+            "den_open_drops_count",
+            "den_pending_cards_count",
+            "project_open_drops_count",
+            "project_recovery_rate_pct",
         ):
             payload[key] = summary[key]
         return payload
@@ -1680,6 +2152,13 @@ class TaskRecoveryService:
         min_age = self._effective_min_age(cfg, min_age_minutes)
         lookback_hours = float(cfg.get("lookback_hours") or DEFAULT_RECOVERY_CONFIG["lookback_hours"])
         lookback_minutes = max(0.0, lookback_hours * 60.0)
+        try:
+            card_ttl_hours = float(cfg.get("card_ttl_hours"))
+        except (TypeError, ValueError):
+            card_ttl_hours = float(DEFAULT_RECOVERY_CONFIG["card_ttl_hours"])
+        if not _is_finite(card_ttl_hours) or card_ttl_hours <= 0.0:
+            card_ttl_hours = float(DEFAULT_RECOVERY_CONFIG["card_ttl_hours"])
+        card_ttl_minutes = card_ttl_hours * 60.0
 
         rows = load_drops_ledger(self._drops_ledger_path)
         intake_rows = load_intake(self._intake_path)
@@ -1716,7 +2195,9 @@ class TaskRecoveryService:
         }
 
         # -- stage 1: Bridge memos, dispatches and handoffs -------------------
-        aggregated = self._aggregate_bridge(want_pid)
+        # include_den (wp-4y0.25 RC3): the aggregated den Bridge state feeds the
+        # Stage-2 reconciliation below; stage 1 still skips den buckets itself.
+        aggregated = self._aggregate_bridge(want_pid, include_den=True)
         for bridge_id, bucket in aggregated.items():
             rec = bucket["record"]
             pid = str(rec.get("to_project_id") or bucket["project_id"] or "").strip()
@@ -1850,7 +2331,21 @@ class TaskRecoveryService:
 
         # -- stage 2: commitments, cards and rotation orphans -----------------
         archived_ids = self._archived_ids()
-        commitments = self._list_commitments(project_id=want_pid, thread_id=want_tid)
+        # wp-4y0.25 (RC2): fetch every commitment state, not just ``open``. Stage 2
+        # still iterates open commitments only, but the reconciliation pass after
+        # the loop needs the resolved/dismissed records to close stale drop rows.
+        all_commitments = self._list_commitments(
+            project_id=want_pid, thread_id=want_tid, status="all", limit=None
+        )
+        commitments = [
+            cmt for cmt in all_commitments
+            if str(cmt.get("status") or DROP_STATUS_OPEN).strip().lower() == DROP_STATUS_OPEN
+        ]
+        cmt_by_id: dict[str, dict[str, Any]] = {}
+        for cmt in all_commitments:
+            cmt_id = str(cmt.get("id") or "").strip()
+            if cmt_id:
+                cmt_by_id.setdefault(cmt_id, cmt)
 
         for cmt in commitments:
             cid = str(cmt.get("id") or "").strip()
@@ -1879,6 +2374,42 @@ class TaskRecoveryService:
                     continue
 
             bridge_id = str(cmt.get("bridge_id") or "").strip()
+            # -- RC3 (wp-4y0.25): #den bridge memos/dispatches reconcile from the
+            # aggregated Bridge state. Stage 1 skips #den (infrastructure channel),
+            # so these commitment drops would otherwise stay open forever; when the
+            # referenced bridge record is acknowledged/replied/dismissed the
+            # obligation was consumed in den: reconcile existing rows and never
+            # create a new drop.
+            if bridge_id and str(cmt.get("project_id") or "").strip() in DEN_PROJECT_IDS:
+                brg_bucket = aggregated.get(bridge_id)
+                if isinstance(brg_bucket, dict):
+                    brg_statuses = {
+                        str(s).strip().lower() for s in (brg_bucket.get("statuses") or ()) if str(s or "").strip()
+                    }
+                    brg_rec = brg_bucket.get("record") if isinstance(brg_bucket.get("record"), dict) else {}
+                    brg_status = str(brg_rec.get("status") or "").strip().lower()
+                    if brg_status:
+                        brg_statuses.add(brg_status)
+                    if brg_statuses & _DEN_RESOLVED_BRIDGE_STATUSES:
+                        reply_bead_ids = self._extract_bridge_reply_bead_ids(
+                            brg_bucket.get("reply_texts") or []
+                        )
+                        bead_id = reply_bead_ids[0] if reply_bead_ids else ""
+                        matched_rows: list[dict[str, Any]] = []
+                        seen_row_ids: set[int] = set()
+                        for matched in self._match_rows_by_commitment(rows, cid):
+                            if id(matched) not in seen_row_ids:
+                                matched_rows.append(matched)
+                                seen_row_ids.add(id(matched))
+                        for matched in self._match_rows_by_bridge(rows, f"bridge:{bridge_id}", bridge_id):
+                            if id(matched) not in seen_row_ids:
+                                matched_rows.append(matched)
+                                seen_row_ids.add(id(matched))
+                        for row in matched_rows:
+                            reconciled.append(
+                                _mark_recovered(row, now_dt=now_dt, bead_id=bead_id, via="bridge_den_state")
+                            )
+                        continue
             cmt_meta = cmt.get("meta") if isinstance(cmt.get("meta"), dict) else {}
             if not is_card_cmt and _should_skip_commitment_for_bridge_or_pulse(
                 cmt,
@@ -1940,6 +2471,10 @@ class TaskRecoveryService:
                         card_kind=cmt_kind,
                         card_key=str(cmt.get("card_key") or "").strip(),
                     )
+                    if _row_status(row) in CLOSED_DROP_STATUSES:
+                        # wp-4y0.25: a dismissed/resolved card row is terminal —
+                        # never resurrect it as orphaned and never resurface it.
+                        continue
                     if was_new:
                         newly_detected.append(copy.deepcopy(row))
                     orphaned_cards.append(copy.deepcopy(row))
@@ -1961,10 +2496,17 @@ class TaskRecoveryService:
                             resurfaced_cards.append(copy.deepcopy(entry))
                             _publish_sse(self._srv, SSE_CARD_RESURFACED_EVENT, {**entry, "scan_id": scan_id})
                 else:
+                    existing_row = by_key.get(dedup_key)
+                    if existing_row is not None and _row_status(existing_row) in CLOSED_DROP_STATUSES:
+                        continue
                     active_at_risk_extra += 1
                 continue
 
             dedup_key = f"commitment:{cid}"
+            existing_row = by_key.get(dedup_key)
+            if existing_row is not None and _row_status(existing_row) in CLOSED_DROP_STATUSES:
+                # wp-4y0.25: terminal drop rows are never recreated or re-counted.
+                continue
             if aging_out:
                 was_new = dedup_key not in by_key
                 row = self._ensure_row(
@@ -1985,6 +2527,92 @@ class TaskRecoveryService:
                     newly_detected.append(copy.deepcopy(row))
             else:
                 active_at_risk_extra += 1
+
+        # -- stage 2.5 (RC2 wp-4y0.25): commitments that left the ledger open state.
+        # Stage 2 iterates open commitments only, so a drop row whose commitment was
+        # resolved/dismissed elsewhere in the task ledger was never reconciled and
+        # stayed open forever. Close every active row whose commitment is no longer
+        # open: recovered when a Bead discharged it, resolved/dismissed otherwise.
+        for row in rows:
+            if _row_status(row) not in ACTIVE_DROP_STATUSES:
+                continue
+            row_cid = str(row.get("commitment_id") or "").strip()
+            if not row_cid:
+                row_dedup = str(row.get("dedup_key") or "").strip()
+                for prefix in ("commitment:", "card:"):
+                    if row_dedup.startswith(prefix):
+                        row_cid = row_dedup[len(prefix):].strip()
+                        break
+            if not row_cid:
+                continue
+            cmt = cmt_by_id.get(row_cid)
+            if not isinstance(cmt, dict):
+                continue
+            cmt_status = str(cmt.get("status") or DROP_STATUS_OPEN).strip().lower()
+            if cmt_status == DROP_STATUS_OPEN:
+                continue
+            linked_beads = self._normalize_bead_values(cmt.get("bead_id"), cmt.get("bead_ids"))
+            if not linked_beads:
+                linked_beads = self._extract_bead_ids(cmt.get("resolution"))
+            if linked_beads:
+                reconciled.append(
+                    _mark_recovered(row, now_dt=now_dt, bead_id=linked_beads[0], via="commitment_ledger")
+                )
+                continue
+            close_status = DROP_STATUS_RESOLVED if cmt_status == DROP_STATUS_RESOLVED else DROP_STATUS_DISMISSED
+            reason = "Commitment {} is {} in the task ledger".format(row_cid, cmt_status)
+            reconciled.append(
+                _close_drop_row(
+                    row, now_dt=now_dt, status=close_status, reason=reason, via="commitment_ledger"
+                )
+            )
+
+        # -- stage 2.6 (RC1 wp-4y0.25): den dead-end reconciliation. Den drops have
+        # no project cwd, so stage 3 can never auto-file a Bead for them: a pending
+        # den card/memo would stay open forever and drag the Zero-Drop KPI down.
+        # Dismiss rows whose source thread was archived or that exceeded the card TTL.
+        den_closed_keys: set[str] = set()
+        for row in rows:
+            if _row_status(row) not in ACTIVE_DROP_STATUSES:
+                continue
+            if not _row_is_den(row):
+                continue
+            origin_epoch = _row_epoch(row)
+            age_min = max(0.0, (now_epoch - origin_epoch) / 60.0) if origin_epoch is not None else 0.0
+            if age_min > card_ttl_minutes:
+                label = "card" if bool(row.get("is_card")) else "item"
+                reason = "Pending den {} exceeded the {}h card TTL".format(label, card_ttl_hours)
+                via = "den_card_ttl"
+            else:
+                live_tid = (
+                    str(row.get("resurfaced_to_thread_id") or "").strip()
+                    or str(row.get("source_thread_id") or "").strip()
+                )
+                if not live_tid:
+                    continue
+                sess_row = sessions_by_id.get(live_tid) or {}
+                if not (live_tid in archived_ids or bool(sess_row.get("archived"))):
+                    continue
+                reason = "Source thread archived before the obligation was answered"
+                via = "den_thread_archived"
+            reconciled.append(
+                _close_drop_row(
+                    row, now_dt=now_dt, status=DROP_STATUS_DISMISSED, reason=reason, via=via
+                )
+            )
+            closed_key = str(row.get("dedup_key") or "").strip()
+            if closed_key:
+                den_closed_keys.add(closed_key)
+        if den_closed_keys:
+            # Rows dismissed in this scan are not newly detected and not orphaned cards.
+            newly_detected = [
+                entry for entry in newly_detected
+                if str(entry.get("dedup_key") or "") not in den_closed_keys
+            ]
+            orphaned_cards = [
+                card for card in orphaned_cards
+                if str(card.get("dedup_key") or "") not in den_closed_keys
+            ]
 
         # -- stage 3: idempotent [Auto-Recovered] Bead filing ------------------
         if not is_dry:
@@ -2172,8 +2800,13 @@ class TaskRecoveryService:
             value = float(DEFAULT_RECOVERY_CONFIG["min_drop_age_minutes"])
         return max(0.0, value)
 
-    def _aggregate_bridge(self, want_pid: str) -> dict[str, dict[str, Any]]:
-        """Merge Bridge audit-log entries and per-project inbox records by id."""
+    def _aggregate_bridge(self, want_pid: str, *, include_den: bool = False) -> dict[str, dict[str, Any]]:
+        """Merge Bridge audit-log entries and per-project inbox records by id.
+
+        ``include_den`` (wp-4y0.25 RC3) also absorbs #den-routed records so the
+        Stage-2 reconciliation can read the aggregated den Bridge state. Stage 1
+        still skips den buckets itself, so this never changes drop creation there.
+        """
         buckets: dict[str, dict[str, Any]] = {}
 
         def _absorb(entry: dict[str, Any], *, rank: int) -> None:
@@ -2181,7 +2814,7 @@ class TaskRecoveryService:
             if not bridge_id:
                 return
             pid = str(entry.get("to_project_id") or "").strip()
-            if pid in DEN_PROJECT_IDS:
+            if pid in DEN_PROJECT_IDS and not include_den:
                 return
             if want_pid and pid and pid != want_pid:
                 return
@@ -2235,6 +2868,12 @@ class TaskRecoveryService:
             if want_pid and pid != want_pid:
                 continue
             for entry in self._bridge_inbox_entries(pid):
+                _absorb(entry, rank=2)
+        if include_den and (not want_pid or want_pid in DEN_PROJECT_IDS):
+            # RC3 (wp-4y0.25): the #den inbox carries the memo/dispatch records the
+            # den commitments reference; without it the Stage-2 reconciliation would
+            # never see their acknowledged/replied/dismissed state.
+            for entry in self._bridge_inbox_entries("den"):
                 _absorb(entry, rank=2)
 
         resolved: dict[str, dict[str, Any]] = {}
@@ -2737,9 +3376,18 @@ def get_cockpit_health_counters(
         "recovery_rate_pct",
         "mean_recovery_min",
         "zero_drop_streak_hours",
+        # wp-4y0.25 closure + KPI-separation keys
+        "dismissed_count",
+        "resolved_count",
+        "closed_count",
+        "den_open_drops_count",
+        "den_pending_cards_count",
+        "project_open_drops_count",
+        "project_recovery_rate_pct",
     ):
         payload[key] = summary[key]
     payload["open_drops"] = summary["open_drops"]
+    payload["project_open_drops"] = summary["project_open_drops"]
     return payload
 
 
@@ -2899,6 +3547,196 @@ def handle_post_task_recovery(
     return True
 
 
+_ALLOWED_DROP_ACTION_PAYLOAD_KEYS = frozenset(
+    {"drop_ids", "project_id", "scope", "only_open", "reason", "action"}
+)
+
+
+def _drop_action_access(caller: dict[str, Any]) -> tuple[str, str]:
+    """Resolve (forbidden_code, actor_project_id) for drop dismiss/resolve callers.
+
+    Mirrors the dismiss-card fence (wp-4y0.25): Pups are refused, Den Lead (and
+    any den-scoped token) is unrestricted, project agents are fenced to their
+    own project, humans are unrestricted.
+    """
+    kind = str(caller.get("kind") or "").strip()
+    if kind == "human":
+        return ("", "")
+    if kind != "agent":
+        return ("unauthenticated", "")
+    tier = str(caller.get("tier") or "").strip().lower()
+    if tier in ("pup", "worker", "reviewer"):
+        return ("pup_forbidden", "")
+    if tier == "den_lead" or str(caller.get("scope") or "").strip().lower() == "den":
+        return ("", "")
+    return ("", str(caller.get("project_id") or "").strip())
+
+
+def handle_post_drop_actions(
+    handler: Any,
+    path: str,
+    parts: list[str],
+    payload: dict[str, Any],
+    *,
+    srv: Any = None,
+) -> bool:
+    """Handle the den Audit Drawer drop endpoints (wp-4y0.25).
+
+    POST routes (aliases under /api/tasks/drops/...):
+    ``/api/task-recovery/drops/<drop_id>/dismiss``,
+    ``/api/task-recovery/drops/<drop_id>/resolve`` and
+    ``/api/task-recovery/drops/bulk-dismiss``.
+    """
+    base = parts[1] if len(parts) >= 2 else ""
+    if base not in ("task-recovery", "tasks") or len(parts) < 4 or parts[2] != "drops":
+        return False
+    is_bulk = len(parts) == 4 and parts[3] == "bulk-dismiss"
+    is_single = len(parts) == 5 and parts[4] in ("dismiss", "resolve")
+    if not (is_bulk or is_single):
+        return False
+
+    if srv is not None and bool(getattr(srv, "DEMO_MODE", False)):
+        handler._json(403, {"ok": False, "error": "demo_mode"})
+        return True
+
+    caller = handler._require_valid_caller()
+    if caller is None:
+        return True
+
+    forbidden_code, actor_project_id = _drop_action_access(caller)
+    if forbidden_code:
+        if forbidden_code == "unauthenticated":
+            handler._json(401, {
+                "ok": False,
+                "code": "human_auth_required",
+                "error": "Human session token or authenticated agent Bearer token required",
+            })
+        elif forbidden_code == "pup_forbidden":
+            handler._json(403, {
+                "ok": False,
+                "code": "pup_forbidden",
+                "error": "Pups may not dismiss or resolve Task Recovery drops",
+            })
+        else:
+            handler._json(403, {"ok": False, "code": forbidden_code, "error": "access denied"})
+        return True
+    if payload is not None and not isinstance(payload, dict):
+        handler._json(400, {"ok": False, "error": "drop action payload must be a JSON object"})
+        return True
+    data = payload if isinstance(payload, dict) else {}
+    unknown_keys = sorted(set(data.keys()) - _ALLOWED_DROP_ACTION_PAYLOAD_KEYS)
+    if unknown_keys:
+        handler._json(400, {
+            "ok": False,
+            "error": "unknown drop action option(s): " + ", ".join(unknown_keys),
+        })
+        return True
+
+    raw_reason = data.get("reason")
+    if raw_reason is not None and not isinstance(raw_reason, str):
+        handler._json(400, {"ok": False, "error": "reason must be a string"})
+        return True
+    reason = str(raw_reason or "").strip()
+
+    raw_action = data.get("action")
+    if raw_action is not None and (
+        not isinstance(raw_action, str) or raw_action.strip().lower() not in ("dismiss", "resolve")
+    ):
+        handler._json(400, {"ok": False, "error": "action must be dismiss or resolve"})
+        return True
+
+    raw_only_open = data.get("only_open")
+    if raw_only_open is not None and not isinstance(raw_only_open, bool):
+        handler._json(400, {"ok": False, "error": "only_open must be a boolean"})
+        return True
+    only_open = True if raw_only_open is None else raw_only_open
+
+    raw_ids = data.get("drop_ids")
+    drop_ids: list[str] = []
+    if raw_ids is not None:
+        if not isinstance(raw_ids, list):
+            handler._json(400, {"ok": False, "error": "drop_ids must be a list"})
+            return True
+        for item in raw_ids:
+            if not isinstance(item, str) or not item.strip():
+                handler._json(400, {"ok": False, "error": "drop_ids entries must be non-empty strings"})
+                return True
+            drop_ids.append(item.strip())
+        if len(drop_ids) > MAX_BULK_DROP_IDS:
+            handler._json(400, {
+                "ok": False,
+                "error": "drop_ids may not exceed " + str(MAX_BULK_DROP_IDS) + " entries",
+            })
+            return True
+    scope_pid = str(data.get("project_id") or data.get("scope") or "").strip()
+    if is_bulk and not drop_ids and not scope_pid:
+        # single routes take the drop id from the path; only bulk needs a target
+        handler._json(400, {"ok": False, "error": "drop_ids or project_id is required"})
+        return True
+    service = get_task_recovery_service(srv)
+    if actor_project_id and scope_pid:
+        allowed_scopes = {actor_project_id.lower()}
+        try:
+            for proj in service._list_projects():
+                if str(proj.get("id") or "").strip().lower() == actor_project_id.lower():
+                    slug_v = str(proj.get("slug") or "").strip().lower()
+                    if slug_v:
+                        allowed_scopes.add(slug_v)
+                    break
+        except Exception:
+            pass
+        if scope_pid.lower() not in allowed_scopes:
+            handler._json(403, {
+                "ok": False,
+                "code": "cross_project_denied",
+                "error": "project agents may only act on their own project (got "
+                         + scope_pid + ", expected " + actor_project_id + ")",
+            })
+            return True
+    if is_single:
+        action = "resolve" if parts[4] == "resolve" else "dismiss"
+    else:
+        action = str(raw_action or "dismiss").strip().lower()
+
+    try:
+        if is_single:
+            target_id = parts[3]
+            if action == "resolve":
+                result = service.resolve_drop(
+                    target_id, reason=reason, actor_project_id=actor_project_id or None
+                )
+            else:
+                result = service.dismiss_drop(
+                    target_id, reason=reason, actor_project_id=actor_project_id or None
+                )
+        else:
+            result = service.dismiss_drops(
+                drop_ids=drop_ids or None,
+                project_id=scope_pid or None,
+                only_open=only_open,
+                reason=reason,
+                action=action,
+                actor_project_id=actor_project_id or None,
+            )
+    except ValueError as exc:
+        handler._json(400, {"ok": False, "error": str(exc)})
+        return True
+    except Exception as exc:
+        handler._json(500, {"ok": False, "error": type(exc).__name__ + ": " + str(exc)})
+        return True
+
+    code = str(result.get("code") or "")
+    if code == "not_found":
+        handler._json(404, result)
+    elif code == "cross_project_denied":
+        handler._json(403, result)
+    elif code == "already_recovered":
+        handler._json(409, result)
+    else:
+        handler._json(200, result)
+    return True
+
+
 def handle_patch_task_recovery(
     handler: Any,
     path: str,
@@ -2997,4 +3835,9 @@ __all__ = [
     "handle_get_task_recovery",
     "handle_post_task_recovery",
     "handle_patch_task_recovery",
+    "handle_post_drop_actions",
+    "DROP_STATUS_DISMISSED",
+    "DROP_STATUS_RESOLVED",
+    "CLOSED_DROP_STATUSES",
+    "MAX_BULK_DROP_IDS",
 ]

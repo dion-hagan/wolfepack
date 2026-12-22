@@ -27105,6 +27105,34 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     return
             _task_recovery.handle_post_task_recovery(self, path, parts, tr_payload, srv=sys.modules[__name__])
             return
+        da_is_single = (
+            len(parts) == 5 and parts[2] == "drops"
+            and parts[4] in ("dismiss", "resolve")
+            and parts[1] in ("task-recovery", "tasks")
+        )
+        da_is_bulk = (
+            len(parts) == 4 and parts[2] == "drops"
+            and parts[3] == "bulk-dismiss"
+            and parts[1] in ("task-recovery", "tasks")
+        )
+        if da_is_single or da_is_bulk:
+            # wp-4y0.25: den Audit Drawer dismiss/resolve + bulk dismiss.
+            da_payload = {}
+            da_clen = 0
+            try:
+                da_clen = int(self.headers.get("Content-Length") or 0)
+            except (TypeError, ValueError):
+                da_clen = 0
+            if da_clen:
+                try:
+                    da_payload = self._read_json_body(max_bytes=100_000)
+                except (ValueError, UnicodeDecodeError):
+                    self._json(400, {"ok": False, "error": "invalid JSON body"})
+                    return
+            _task_recovery.handle_post_drop_actions(
+                self, path, parts, da_payload, srv=sys.modules[__name__]
+            )
+            return
         if path == "/api/recall/reindex" and len(parts) == 3:
             try:
                 content_len = int(self.headers.get("Content-Length") or 0)
