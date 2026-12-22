@@ -118,6 +118,9 @@ def _is_temp_or_test_cwd(cwd) -> bool:
 
 DEFAULT_JANITOR_CONFIG_PATH = pathlib.Path.home() / ".claude" / "wolfeden-janitor.json"
 DEFAULT_JANITOR_AUDIT_PATH = pathlib.Path.home() / ".claude" / "wolfeden-janitor-audit.jsonl"
+# Internal bookkeeping sibling (worktree scan cursors), written next to the
+# janitor config / audit files (wp-4y0.37). Protected so no sweep can delete it.
+JANITOR_STATE_FILENAME = "wolfeden-janitor-state.json"
 JANITOR_SCHEDULE_ID = "builtin-janitor"
 MAX_INITIATIVE_AUDIT_SAMPLES = 25
 _ORPHAN_CHECK_STATUSES = frozenset({"open", "in_progress", "blocked"})
@@ -385,6 +388,7 @@ PROTECTED_FILENAMES = frozenset({
     "wolfeden-schedules.json",
     "wolfeden-janitor.json",
     "wolfeden-janitor-audit.jsonl",
+    JANITOR_STATE_FILENAME,
     "settings.json",
     "auth.json",
     "runtime-tokens.json",
@@ -864,8 +868,11 @@ class _Tick:
             "total_worktrees": 0,
             "inspected_count": 0,
             "skipped_fast_count": 0,
+            "prunable_count": 0,
             "truncated": False,
             "truncated_reason": None,
+            "cursor_start": None,
+            "cursor_next": None,
         }
         self.initiatives_report: dict[str, Any] = {
             "checked_projects": 0,
@@ -929,6 +936,20 @@ class JanitorService:
     def _audit_path(self) -> pathlib.Path:
         return self._audit_path_override or default_janitor_audit_path()
 
+    def _state_path(self) -> pathlib.Path:
+        """Sibling state file for janitor-internal bookkeeping (wp-4y0.37).
+
+        Lives next to the config / audit files: the ``config_dir`` adapter when
+        the host supplies one, otherwise the janitor config's own directory.
+        """
+        config_dir = self._safe_call(self._adapter("config_dir"), None)
+        if config_dir is not None:
+            try:
+                return pathlib.Path(str(config_dir)) / JANITOR_STATE_FILENAME
+            except (TypeError, ValueError):
+                pass
+        return self._config_path().with_name(JANITOR_STATE_FILENAME)
+
     def _adapter(self, name: str) -> Callable[..., Any] | None:
         fn = self._adapters.get(name)
         return fn if callable(fn) else None
@@ -944,7 +965,7 @@ class JanitorService:
     def _get_scheduler(self) -> Any:
         return self._safe_call(self._adapter("get_scheduler"), None)
 
-    def _git(self, args: list[str], cwd: pathlib.Path, timeout: int = 15) -> subprocess.CompletedProcess | None:
+    def _git(self, args: list[str], cwd: pathlib.Path, timeout: float = 15) -> subprocess.CompletedProcess | None:
         """Run git via the adapter hook, or a plain subprocess default."""
         fn = self._adapter("git_runner")
         if fn is not None:
@@ -1076,7 +1097,85 @@ class JanitorService:
                 entries.append(rec)
         return entries[-limit:][::-1]
 
+    # -- worktree scan cursor state (wp-4y0.37) -------------------------------------------
+
+    def _read_worktree_cursor_state(self) -> dict[str, Any]:
+        """Load the persisted worktree-scan cursors; malformed shapes fall back to empty."""
+        data = _read_json_file(self._state_path())
+        if not isinstance(data, dict):
+            return {}
+        out: dict[str, Any] = {}
+        cursors: dict[str, int] = {}
+        cursors_raw = data.get("worktrees_cursor")
+        if isinstance(cursors_raw, dict):
+            for raw_key, raw_val in cursors_raw.items():
+                key = str(raw_key or "").strip()
+                if not key:
+                    continue
+                try:
+                    val = int(raw_val)
+                except (TypeError, ValueError):
+                    continue
+                if val >= 0:
+                    cursors[key] = val
+        if cursors:
+            out["worktrees_cursor"] = cursors
+        try:
+            root_cursor = int(data.get("worktrees_root_cursor", 0))
+        except (TypeError, ValueError):
+            root_cursor = 0
+        out["worktrees_root_cursor"] = max(0, root_cursor)
+        return out
+
+    def _write_worktree_cursor_state(self, cursors: dict[str, int], root_cursor: int) -> bool:
+        """Persist the cursors atomically (sibling temp + ``os.replace``)."""
+        payload = {
+            "worktrees_cursor": {
+                str(key): int(val) for key, val in sorted(cursors.items()) if int(val) > 0
+            },
+            "worktrees_root_cursor": max(0, int(root_cursor)),
+        }
+        return _atomic_write_json(self._state_path(), payload)
+
     # -- status ---------------------------------------------------------------------------
+
+    def _hydrate_last_run(self, rec: Any) -> dict[str, Any] | None:
+        """Rebuild a ``last_run`` summary from one audit record (wp-4y0.37).
+
+        Used when the service restarted and ``self._last_run`` is empty: the
+        status endpoint must not report ``last_run: null`` while prior runs
+        exist in the append-only audit log.
+        """
+        if not isinstance(rec, dict):
+            return None
+        summary = rec.get("summary")
+        if not isinstance(summary, dict):
+            summary = {}
+        actions = rec.get("actions")
+        if not isinstance(actions, list):
+            actions = []
+        skipped_by_reason = rec.get("skipped_by_reason")
+        if not isinstance(skipped_by_reason, dict):
+            skipped_by_reason = {}
+        budget = rec.get("budget")
+        if not isinstance(budget, dict):
+            budget = {}
+        return {
+            "run_id": rec.get("run_id"),
+            "trigger": rec.get("trigger"),
+            "dry_run": rec.get("dry_run"),
+            "finished_at": rec.get("ts"),
+            "elapsed_ms": rec.get("elapsed_ms"),
+            "summary": summary,
+            "truncated": rec.get("truncated"),
+            "budget": budget,
+            "action_count": len(actions),
+            "skipped_count": sum(
+                val for val in skipped_by_reason.values() if isinstance(val, int) and not isinstance(val, bool)
+            ),
+            "actions_sample": actions[:10],
+            "hydrated_from_audit": True,
+        }
 
     def get_status(self, *, audit_limit: int = 20) -> dict[str, Any]:
         cfg = self.get_config()
@@ -1086,6 +1185,16 @@ class JanitorService:
             getter = getattr(sched, "get_schedule", None)
             if callable(getter):
                 schedule_rec = self._safe_call(getter, None, JANITOR_SCHEDULE_ID)
+        recent_audit = self.read_recent_audit(limit=audit_limit)
+        last_run = self._last_run
+        if last_run is None and recent_audit:
+            # Restart hydration: cache the newest completed run from the audit
+            # log once, so /api/janitor/status never shows last_run: null when
+            # prior runs exist. Genuinely empty logs still report None.
+            hydrated = self._hydrate_last_run(recent_audit[0])
+            if hydrated is not None:
+                last_run = hydrated
+                self._last_run = hydrated
         return {
             "ok": True,
             "config": cfg,
@@ -1094,8 +1203,8 @@ class JanitorService:
             "dry_run_default": cfg["dry_run_default"],
             "running": self._run_lock.locked(),
             "active_run_id": self._active_run_id,
-            "last_run": self._last_run,
-            "recent_audit": self.read_recent_audit(limit=audit_limit),
+            "last_run": last_run,
+            "recent_audit": recent_audit,
             "config_path": str(self._config_path()),
             "audit_path": str(self._audit_path()),
             "schedule_id": JANITOR_SCHEDULE_ID,
@@ -2296,9 +2405,20 @@ class JanitorService:
         budget_s = float(cfg.get("phase_budget_s", DEFAULT_JANITOR_CONFIG["phase_budget_s"]))
         phase_start = time.monotonic()
 
+        def wt_git_timeout() -> float:
+            # Bound the per-worktree read-only git calls (wp-4y0.37): one slow
+            # NTFS worktree must not hang the whole phase budget. Repo-level
+            # batch lookups and mutating calls (worktree remove / prune) keep
+            # the generous default timeout.
+            if budget_s <= 0:
+                return 4.0
+            remaining = budget_s - (time.monotonic() - phase_start)
+            return min(4.0, max(0.5, remaining))
+
         total_worktrees = 0
         inspected_count = 0
         skipped_fast_count = 0
+        prunable_count = 0
         truncated = False
         truncated_reason: str | None = None
 
@@ -2315,7 +2435,23 @@ class JanitorService:
             if key:
                 roots.setdefault(key, path)
 
-        for root_key, root in roots.items():
+        # Persisted rotating cursors (wp-4y0.37): resume where the previous
+        # tick stopped so a large backlog drains across ticks instead of
+        # restarting at index 0 every sweep.
+        cursor_state = self._read_worktree_cursor_state()
+        saved_cursors: dict[str, int] = cursor_state.get("worktrees_cursor") or {}
+        saved_root_cursor = int(cursor_state.get("worktrees_root_cursor", 0) or 0)
+
+        root_items = sorted(roots.items(), key=lambda kv: kv[0])
+        rc_start = saved_root_cursor % len(root_items) if root_items else 0
+        ordered_roots = root_items[rc_start:] + root_items[:rc_start] if root_items else []
+
+        next_cursors: dict[str, int] = {}
+        trunc_pos: int | None = None
+        cursor_start_last: int | None = None
+        cursor_next_last: int | None = None
+
+        for root_pos, (root_key, root) in enumerate(ordered_roots):
             try:
                 if not root.is_dir():
                     continue
@@ -2346,134 +2482,183 @@ class JanitorService:
                 candidates.append((wt_path, entry, branch, head, report))
 
             total_worktrees += len(candidates)
-            if truncated or not candidates:
+            if not candidates:
                 continue
 
-            repo_merge_initialized = False
+            # Hoist repo-level merged/timestamp lookups ONCE per repo (a few
+            # fast root git calls) so per-worktree merge/age decisions below
+            # need zero subprocesses (wp-4y0.37).
             repo_main_refs: tuple[str, ...] = _MAIN_REFS
+            refs_cp = self._git(
+                [
+                    "for-each-ref",
+                    "--format=%(refname:short)",
+                    "refs/heads/main",
+                    "refs/heads/master",
+                    "refs/remotes/origin/main",
+                    "refs/remotes/origin/master",
+                ],
+                root,
+            )
+            if refs_cp is not None and getattr(refs_cp, "returncode", 1) == 0:
+                found_refs = tuple(
+                    r.strip()
+                    for r in (getattr(refs_cp, "stdout", "") or "").splitlines()
+                    if r.strip()
+                )
+                if found_refs:
+                    repo_main_refs = found_refs
             repo_merged_branches: set[str] | None = None
+            merged_set: set[str] = set()
+            any_merged_ok = False
+            for ref in repo_main_refs:
+                br_cp = self._git(
+                    ["branch", "--merged", ref, "--format=%(refname:short)"],
+                    root,
+                )
+                if br_cp is not None and getattr(br_cp, "returncode", 1) == 0:
+                    any_merged_ok = True
+                    for line in (getattr(br_cp, "stdout", "") or "").splitlines():
+                        bname = line.strip()
+                        if bname:
+                            merged_set.add(bname)
+            if any_merged_ok:
+                repo_merged_branches = merged_set
             repo_branch_ts: dict[str, float] = {}
+            ts_cp = self._git(
+                ["for-each-ref", "--format=%(refname:short)\t%(committerdate:unix)", "refs/heads/"],
+                root,
+            )
+            if ts_cp is not None and getattr(ts_cp, "returncode", 1) == 0:
+                for line in (getattr(ts_cp, "stdout", "") or "").splitlines():
+                    if "\t" not in line:
+                        continue
+                    bname, raw_ts = line.split("\t", 1)
+                    bname = bname.strip()
+                    try:
+                        val_ts = float(raw_ts.strip())
+                    except ValueError:
+                        continue
+                    if bname and _is_finite(val_ts):
+                        repo_branch_ts[bname] = val_ts
 
-            for wt_path, entry, branch, head, report in candidates:
+            # Rotate this repo's candidates from the persisted cursor.
+            start = int(saved_cursors.get(root_key, 0) or 0) % len(candidates)
+            ordered = candidates[start:]
+            cursor_start_last = start
+            repo_consumed = 0
+            repo_truncated = False
+            repo_prunable = 0
+
+            for wt_path, entry, branch, head, report in ordered:
                 def skip(reason: str, **extra: Any) -> None:
                     tick.skipped.append({"phase": "worktrees", "reason": reason, **report, **extra})
 
-                # Zero-subprocess fast-paths: skip prunable/locked/missing/bound/headless worktrees.
+                # Zero-subprocess fast-paths: bound session CWDs always win first
+                # (so a bound worktree with broken admin metadata is never pruned).
+                if _norm_cwd_key(wt_path) in safety.bound_cwds:
+                    skip("worktree_bound_to_session")
+                    skipped_fast_count += 1
+                    repo_consumed += 1
+                    continue
                 if entry.get("prunable"):
+                    repo_prunable += 1
+                    prunable_count += 1
                     skip("worktree_prunable")
                     skipped_fast_count += 1
+                    repo_consumed += 1
                     continue
                 if entry.get("locked"):
                     skip("worktree_locked")
                     skipped_fast_count += 1
+                    repo_consumed += 1
                     continue
                 try:
                     wt_exists = wt_path.is_dir()
                 except OSError:
                     wt_exists = False
                 if not wt_exists:
+                    repo_prunable += 1
+                    prunable_count += 1
                     skip("worktree_missing")
                     skipped_fast_count += 1
-                    continue
-                if _norm_cwd_key(wt_path) in safety.bound_cwds:
-                    skip("worktree_bound_to_session")
-                    skipped_fast_count += 1
+                    repo_consumed += 1
                     continue
                 if not head:
                     skip("unknown_head")
                     skipped_fast_count += 1
+                    repo_consumed += 1
                     continue
+
+                # Zero-subprocess merge/age fast-skip (wp-4y0.37): when the
+                # repo-level merged set is known, unmerged worktrees are
+                # skipped without spawning git status; too-young ones likewise
+                # (branch timestamp, else directory mtime). Neither burns
+                # inspected_count nor wall-clock budget.
+                if repo_merged_branches is not None and branch:
+                    if branch not in repo_merged_branches:
+                        skip("worktree_unmerged")
+                        skipped_fast_count += 1
+                        repo_consumed += 1
+                        continue
+                    fast_ts = repo_branch_ts.get(branch)
+                    if fast_ts is None:
+                        try:
+                            fast_ts = wt_path.stat().st_mtime
+                        except OSError:
+                            fast_ts = None
+                    if fast_ts is not None and (now - fast_ts) < min_age_s:
+                        skip("below_age_threshold")
+                        skipped_fast_count += 1
+                        repo_consumed += 1
+                        continue
 
                 # Bound per-tick inspection count and wall-clock time before spawning git.
                 if inspected_count >= max_wt:
                     truncated = True
+                    repo_truncated = True
                     truncated_reason = "max_worktrees_per_tick"
                     skip("worktree_inspection_cap")
                     break
                 if budget_s > 0 and (time.monotonic() - phase_start) >= budget_s:
                     truncated = True
+                    repo_truncated = True
                     truncated_reason = "phase_budget_s"
                     skip("worktree_phase_budget_exceeded")
                     break
 
                 inspected_count += 1
-                cp = self._git(["status", "--porcelain"], wt_path)
+                cp = self._git(["status", "--porcelain"], wt_path, timeout=wt_git_timeout())
                 if cp is None or getattr(cp, "returncode", 1) != 0:
                     skip("dirty_check_failed")
+                    repo_consumed += 1
                     continue
                 if (getattr(cp, "stdout", "") or "").strip():
                     skip("worktree_dirty")
+                    repo_consumed += 1
                     continue
-
-                if not repo_merge_initialized:
-                    repo_merge_initialized = True
-                    refs_cp = self._git(
-                        [
-                            "for-each-ref",
-                            "--format=%(refname:short)",
-                            "refs/heads/main",
-                            "refs/heads/master",
-                            "refs/remotes/origin/main",
-                            "refs/remotes/origin/master",
-                        ],
-                        root,
-                    )
-                    if refs_cp is not None and getattr(refs_cp, "returncode", 1) == 0:
-                        found_refs = tuple(
-                            r.strip()
-                            for r in (getattr(refs_cp, "stdout", "") or "").splitlines()
-                            if r.strip()
-                        )
-                        if found_refs:
-                            repo_main_refs = found_refs
-                            merged_set: set[str] = set()
-                            any_merged_ok = False
-                            for ref in repo_main_refs:
-                                br_cp = self._git(
-                                    ["branch", "--merged", ref, "--format=%(refname:short)"],
-                                    root,
-                                )
-                                if br_cp is not None and getattr(br_cp, "returncode", 1) == 0:
-                                    any_merged_ok = True
-                                    for line in (getattr(br_cp, "stdout", "") or "").splitlines():
-                                        bname = line.strip()
-                                        if bname:
-                                            merged_set.add(bname)
-                            if any_merged_ok:
-                                repo_merged_branches = merged_set
-                        ts_cp = self._git(
-                            ["for-each-ref", "--format=%(refname:short)\t%(committerdate:unix)", "refs/heads/"],
-                            root,
-                        )
-                        if ts_cp is not None and getattr(ts_cp, "returncode", 1) == 0:
-                            for line in (getattr(ts_cp, "stdout", "") or "").splitlines():
-                                if "\t" not in line:
-                                    continue
-                                bname, raw_ts = line.split("\t", 1)
-                                bname = bname.strip()
-                                try:
-                                    val_ts = float(raw_ts.strip())
-                                except ValueError:
-                                    continue
-                                if bname and _is_finite(val_ts):
-                                    repo_branch_ts[bname] = val_ts
 
                 if repo_merged_branches is not None and branch:
                     merged = branch in repo_merged_branches
                 else:
                     merged = False
                     for ref in repo_main_refs:
-                        check = self._git(["merge-base", "--is-ancestor", str(head), ref], wt_path)
+                        check = self._git(
+                            ["merge-base", "--is-ancestor", str(head), ref],
+                            wt_path,
+                            timeout=wt_git_timeout(),
+                        )
                         if check is not None and getattr(check, "returncode", 1) == 0:
                             merged = True
                             break
                 if not merged:
                     skip("worktree_unmerged")
+                    repo_consumed += 1
                     continue
 
                 commit_ts: float | None = repo_branch_ts.get(branch) if branch else None
                 if commit_ts is None:
-                    log = self._git(["log", "-1", "--format=%ct", str(head)], wt_path)
+                    log = self._git(["log", "-1", "--format=%ct", str(head)], wt_path, timeout=wt_git_timeout())
                     if log is not None and getattr(log, "returncode", 1) == 0:
                         try:
                             commit_ts = float((getattr(log, "stdout", "") or "").strip())
@@ -2487,12 +2672,15 @@ class JanitorService:
                 ts = commit_ts if commit_ts is not None else dir_ts
                 if ts is None:
                     skip("unknown_age")
+                    repo_consumed += 1
                     continue
                 age_s = now - ts
                 if age_s < min_age_s:
                     skip("below_age_threshold")
+                    repo_consumed += 1
                     continue
                 tick.worktrees_report.append({**report, "head": head, "merged": True, "dirty": False, "age_hours": round(age_s / 3600.0, 1)})
+                repo_consumed += 1
                 if not cfg["prune_merged_worktrees"]:
                     skip("report_only_default")
                     continue
@@ -2511,12 +2699,62 @@ class JanitorService:
                         err = (getattr(removed, "stderr", "") or "").strip()[:200]
                     tick.actions.append({"phase": "worktrees", "action": "worktree_remove_failed", "error": err or "git_runner_failed", **report})
 
+            # Persist the rotating cursor for this repo: save the resume index
+            # when the tick truncated here, reset to 0 on clean completion.
+            if repo_truncated:
+                cursor_next = (start + repo_consumed) % len(candidates)
+                next_cursors[root_key] = cursor_next
+            else:
+                cursor_next = 0
+            cursor_next_last = cursor_next
+
+            # Prunable / missing ghost entries (wp-4y0.37): clean stale worktree
+            # metadata once per repo when pruning is enabled. ``git worktree
+            # prune`` only removes metadata for already-deleted directories, so
+            # it never touches bound CWDs.
+            if repo_prunable > 0 and cfg["prune_merged_worktrees"]:
+                if tick.dry_run:
+                    tick.actions.append(
+                        {"phase": "worktrees", "action": "would_prune_worktree_metadata", "root": str(root)}
+                    )
+                elif budget.try_consume():
+                    pr_cp = self._git(["worktree", "prune"], root)
+                    if pr_cp is not None and getattr(pr_cp, "returncode", 1) == 0:
+                        tick.actions.append(
+                            {"phase": "worktrees", "action": "pruned_worktree_metadata", "root": str(root)}
+                        )
+                    else:
+                        err = ""
+                        if pr_cp is not None:
+                            err = (getattr(pr_cp, "stderr", "") or "").strip()[:200]
+                        tick.actions.append(
+                            {
+                                "phase": "worktrees",
+                                "action": "worktree_prune_failed",
+                                "error": err or "git_runner_failed",
+                                "root": str(root),
+                            }
+                        )
+
+            if truncated:
+                trunc_pos = root_pos
+                break
+
+        # Rotate the repo order too: give the repo after the one that truncated
+        # first turn next; reset to 0 on clean completion.
+        root_cursor_next = ((trunc_pos + 1) % len(ordered_roots)) if trunc_pos is not None and ordered_roots else 0
+        if ordered_roots:
+            self._write_worktree_cursor_state(next_cursors, root_cursor_next)
+
         tick.worktrees_stats = {
             "total_worktrees": total_worktrees,
             "inspected_count": inspected_count,
             "skipped_fast_count": skipped_fast_count,
+            "prunable_count": prunable_count,
             "truncated": truncated,
             "truncated_reason": truncated_reason,
+            "cursor_start": cursor_start_last,
+            "cursor_next": cursor_next_last,
         }
 
     # -- phase 6: initiatives hygiene audit (read-only) ----------------------------------------
