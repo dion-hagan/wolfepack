@@ -22047,6 +22047,388 @@ html[data-layout="team-den"] body.theme-light .td-presence-ring {
     animation: none;
   }
 }
+
+/* --- Team Den Sidebar Polish (wp-06a.27) --- */
+/* One horizontal gutter for every sidebar band (same value in Dark & Light). */
+html[data-layout="team-den"] {
+  --td-sb-px: 12px;
+}
+
+/* 1. Redundant #navTabs bar is hidden in Team Den (Classic keeps it 100%). */
+html[data-layout="team-den"] #navTabs {
+  display: none;
+}
+
+/* Classic-mode isolation: every new Team Den sidebar control stays hidden in Classic. */
+.td-filters-toggle-row,
+.td-pane-back-bar {
+  display: none;
+}
+/* Classic mode: the wrapper is transparent, so search / pack / filter rows keep
+ * their original 9px gap as direct flex children of .threads-sidebar-controls. */
+#tdFiltersCollapsible {
+  display: contents;
+}
+
+/* 2. Auto-hide search & filters under a collapsed-by-default "Filters >" row */
+html[data-layout="team-den"] .threads-sidebar-controls {
+  padding: 7px var(--td-sb-px);
+  gap: 7px;
+  border-bottom: 1px solid var(--border);
+}
+html[data-layout="team-den"] .td-filters-toggle-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+}
+html[data-layout="team-den"] #tdFiltersToggleBtn {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 9px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--td-elev);
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+html[data-layout="team-den"] #tdFiltersToggleBtn:hover {
+  background: var(--td-elev-2);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+html[data-layout="team-den"] #tdFiltersToggleBtn[aria-expanded="true"] {
+  background: var(--td-elev-2);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+html[data-layout="team-den"] .td-filters-toggle-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+html[data-layout="team-den"] .td-filters-chevron {
+  display: inline-block;
+  font-size: 10px;
+  line-height: 1;
+  transition: transform 0.14s ease;
+}
+html[data-layout="team-den"] #tdFiltersToggleBtn[aria-expanded="true"] .td-filters-chevron {
+  transform: rotate(90deg);
+}
+html[data-layout="team-den"] .td-filters-active-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--claude);
+  color: #16110d;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+}
+html[data-layout="team-den"] .td-filters-hint {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+html[data-layout="team-den"] #tdFiltersResetBtn {
+  flex-shrink: 0;
+  height: 28px;
+  padding: 0 9px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+html[data-layout="team-den"] #tdFiltersResetBtn:hover {
+  background: var(--td-elev-2);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+html[data-layout="team-den"] #tdFiltersCollapsible {
+  display: none;
+}
+html[data-layout="team-den"] #tdFiltersCollapsible[data-td-filters-open="true"] {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-top: 2px;
+}
+html[data-layout="team-den"] .search-row,
+html[data-layout="team-den"] .pack-switcher,
+html[data-layout="team-den"] .filter-bar {
+  gap: 5px;
+  margin-bottom: 0;
+}
+html[data-layout="team-den"] .threads-sidebar-controls .search-input,
+html[data-layout="team-den"] .threads-sidebar-controls .filter-select,
+html[data-layout="team-den"] .threads-sidebar-controls .filter-toggle-btn,
+html[data-layout="team-den"] .threads-sidebar-controls .cmd-trigger,
+html[data-layout="team-den"] .threads-sidebar-controls .pack-select,
+html[data-layout="team-den"] .threads-sidebar-controls .pack-mode-btn {
+  height: 28px;
+}
+
+/* 3. Uniform 12px gutter + baseline across every sidebar band */
+html[data-layout="team-den"] .sidebar-top {
+  padding: 12px var(--td-sb-px) 10px;
+  gap: 8px;
+}
+/* Mobile drawer: keep the safe-area inset the base <=900px rule adds. */
+@media (max-width: 900px) {
+  html[data-layout="team-den"] .sidebar-top {
+    padding-top: calc(12px + env(safe-area-inset-top, 0px));
+  }
+}
+html[data-layout="team-den"] .brand-row {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  flex-wrap: nowrap;
+}
+html[data-layout="team-den"] .brand-wrap {
+  width: 100%;
+  min-width: 0;
+}
+html[data-layout="team-den"] .brand-actions {
+  width: 100%;
+  margin-left: 0;
+  max-width: none;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: nowrap;
+}
+html[data-layout="team-den"] .brand-actions .btn-new {
+  margin-right: auto;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 10px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+html[data-layout="team-den"] .brand-actions .layout-mode-toggle-btn {
+  height: 28px;
+  flex-shrink: 0;
+}
+html[data-layout="team-den"] .brand-actions .btn-icon {
+  flex-shrink: 0;
+}
+
+/* Hub shortcuts sit above the filters row, flush with the same gutter. */
+html[data-layout="team-den"] .td-hub-shortcuts {
+  order: -1;
+  grid-template-columns: minmax(0, 0.95fr) minmax(0, 0.95fr) minmax(0, 1.15fr) 30px;
+  gap: 5px;
+  padding: 8px var(--td-sb-px);
+  border-bottom: 1px solid var(--border);
+}
+html[data-layout="team-den"] .td-hub-btn {
+  height: 30px;
+  border-radius: 8px;
+  padding: 0 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  min-width: 0;
+}
+html[data-layout="team-den"] .td-hub-gear-btn {
+  padding: 0;
+  width: 30px;
+}
+html[data-layout="team-den"] .td-hub-gear-btn svg {
+  display: block;
+  flex-shrink: 0;
+}
+html[data-layout="team-den"] .td-hub-btn > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+html[data-layout="team-den"] #sessionList {
+  padding: 6px var(--td-sb-px) 10px;
+}
+html[data-layout="team-den"] .td-sidebar-section-hdr {
+  padding: 4px 2px 3px;
+}
+html[data-layout="team-den"] .session-item {
+  padding-left: 8px;
+  padding-right: 8px;
+}
+html[data-layout="team-den"] .sidebar-hearth {
+  padding: 8px var(--td-sb-px);
+}
+
+/* 4. Zero-dead-end back-bar for the non-Threads panes */
+html[data-layout="team-den"] .td-pane-back-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 7px var(--td-sb-px);
+  border-bottom: 1px solid var(--border);
+  background: var(--td-elev);
+  flex-shrink: 0;
+}
+html[data-layout="team-den"] .td-pane-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--td-elev-2);
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+html[data-layout="team-den"] .td-pane-back-btn:hover {
+  border-color: var(--border-strong);
+}
+html[data-layout="team-den"] .td-pane-jump-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+html[data-layout="team-den"] .td-pane-jump-pill {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.12s ease, border-color 0.12s ease, background 0.12s ease;
+}
+html[data-layout="team-den"] .td-pane-jump-pill:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+  background: var(--td-elev-2);
+}
+html[data-layout="team-den"] .inbox-sidebar-controls {
+  padding: 10px var(--td-sb-px);
+}
+html[data-layout="team-den"] .command-sidebar-pane,
+html[data-layout="team-den"] .settings-sidebar-pane {
+  padding-left: var(--td-sb-px);
+  padding-right: var(--td-sb-px);
+}
+/* Command / Settings panes already carry the 12px gutter, so pull the back-bar
+ * out to full width and let its own padding line its content up at 12px. */
+html[data-layout="team-den"] .command-sidebar-pane > .td-pane-back-bar,
+html[data-layout="team-den"] .settings-sidebar-pane > .td-pane-back-bar {
+  margin: 0 calc(-1 * var(--td-sb-px)) 2px;
+}
+html[data-layout="team-den"] .command-sidebar-header {
+  padding-left: 0;
+  padding-right: 0;
+}
+
+/* 5. Warm Parchment Light parity for the new sidebar controls (WCAG AA >= 4.5:1) */
+html[data-theme="light"][data-layout="team-den"] #tdFiltersToggleBtn,
+html[data-layout="team-den"] body.theme-light #tdFiltersToggleBtn {
+  color: var(--text);
+  border-color: rgba(45, 34, 24, 0.2);
+  background: var(--td-elev);
+}
+html[data-theme="light"][data-layout="team-den"] #tdFiltersToggleBtn:hover,
+html[data-theme="light"][data-layout="team-den"] #tdFiltersToggleBtn[aria-expanded="true"],
+html[data-layout="team-den"] body.theme-light #tdFiltersToggleBtn:hover,
+html[data-layout="team-den"] body.theme-light #tdFiltersToggleBtn[aria-expanded="true"] {
+  background: var(--td-elev-2);
+  border-color: rgba(45, 34, 24, 0.32);
+}
+html[data-theme="light"][data-layout="team-den"] .td-filters-hint,
+html[data-layout="team-den"] body.theme-light .td-filters-hint {
+  color: #6b5b4a;
+}
+html[data-theme="light"][data-layout="team-den"] .td-filters-active-badge,
+html[data-layout="team-den"] body.theme-light .td-filters-active-badge {
+  color: #ffffff;
+  background: #8a4208;
+}
+html[data-theme="light"][data-layout="team-den"] #tdFiltersResetBtn,
+html[data-layout="team-den"] body.theme-light #tdFiltersResetBtn {
+  color: #5a4a3a;
+  border-color: rgba(45, 34, 24, 0.2);
+}
+html[data-theme="light"][data-layout="team-den"] #tdFiltersResetBtn:hover,
+html[data-layout="team-den"] body.theme-light #tdFiltersResetBtn:hover {
+  color: var(--text);
+  border-color: rgba(45, 34, 24, 0.32);
+  background: var(--td-elev-2);
+}
+html[data-theme="light"][data-layout="team-den"] .td-pane-back-bar,
+html[data-layout="team-den"] body.theme-light .td-pane-back-bar {
+  border-bottom-color: rgba(45, 34, 24, 0.12);
+}
+html[data-theme="light"][data-layout="team-den"] .td-pane-back-btn,
+html[data-layout="team-den"] body.theme-light .td-pane-back-btn {
+  color: var(--text);
+  border-color: rgba(45, 34, 24, 0.2);
+}
+html[data-theme="light"][data-layout="team-den"] .td-pane-back-btn:hover,
+html[data-layout="team-den"] body.theme-light .td-pane-back-btn:hover {
+  border-color: rgba(45, 34, 24, 0.32);
+}
+html[data-theme="light"][data-layout="team-den"] .td-pane-jump-pill,
+html[data-layout="team-den"] body.theme-light .td-pane-jump-pill {
+  color: #5a4a3a;
+  border-color: rgba(45, 34, 24, 0.2);
+}
+html[data-theme="light"][data-layout="team-den"] .td-pane-jump-pill:hover,
+html[data-layout="team-den"] body.theme-light .td-pane-jump-pill:hover {
+  color: var(--text);
+  border-color: rgba(45, 34, 24, 0.32);
+  background: var(--td-elev-2);
+}
+html[data-theme="light"][data-layout="team-den"] .td-hub-btn,
+html[data-layout="team-den"] body.theme-light .td-hub-btn {
+  color: var(--text);
+  border-color: rgba(45, 34, 24, 0.2);
+}
+html[data-theme="light"][data-layout="team-den"] .td-hub-badge,
+html[data-layout="team-den"] body.theme-light .td-hub-badge {
+  color: #ffffff;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-layout="team-den"] .td-filters-chevron {
+    transition: none;
+  }
+}
+/* --- End Team Den Sidebar Polish (wp-06a.27) --- */
 /* --- End Team Den Layout Mode Phase 2 (wp-06a.15) --- */
 /* --- Team Den Layout Mode Phase 3 (wp-06a.16) --- */
 /* Classic-mode isolation: Phase 3 thread pills, reactions & typing presence stay hidden in Classic. */
@@ -22387,36 +22769,49 @@ html[data-layout="team-den"] body.theme-light .td-quick-actions {
 
     <div class="sidebar-pane is-active" id="threadsSidebarPane" data-sidebar-page="threads">
       <div class="threads-sidebar-controls">
-        <div class="search-row">
-          <input class="search-input" id="searchInput" type="search" placeholder="Filter by agent, task, or model...">
-          <button class="cmd-trigger" id="openRecallBtn" type="button" title="Cross-Session Transcript Recall (Ctrl+Shift+F outside thread)">Recall</button>
-          <button class="cmd-trigger" id="openCmdPalette" type="button" title="Command Palette (Ctrl+K)">Ctrl+K</button>
+        <div class="td-filters-toggle-row" id="tdFiltersToggleRow">
+          <button class="td-filters-toggle-btn" id="tdFiltersToggleBtn" type="button" aria-expanded="false" aria-controls="tdFiltersCollapsible">
+            <span class="td-filters-toggle-left">
+              <span class="td-filters-chevron" aria-hidden="true">&#9656;</span>
+              <span class="td-filters-label">Filters</span>
+              <span class="td-filters-active-badge" id="tdFiltersActiveBadge" style="display:none">0</span>
+            </span>
+            <span class="td-filters-hint" id="tdFiltersHint">Search &amp; filter</span>
+          </button>
+          <button class="td-filters-reset-btn" id="tdFiltersResetBtn" type="button" style="display:none" title="Clear active filters">Reset</button>
         </div>
-        <div class="pack-switcher" id="packSwitcherBar">
-          <select class="pack-select" id="packProfileSelect" aria-label="Active Pack Profile" title="Switch active AI Pack profile">
-            <option value="claude">Claude Pack</option>
-            <option value="neon">Neon Pack</option>
-            <option value="codex">Codex Pack</option>
-            <option value="hybrid">Hybrid Pack</option>
-          </select>
-          <button class="pack-mode-btn" id="packViewModeBtn" type="button" title="Toggle between isolated pack threads and all threads">All packs</button>
-        </div>
-        <div class="filter-bar" id="filterBar">
-          <select class="filter-select" id="roleFilter" aria-label="Filter by agent role">
-            <option value="all">All roles</option>
-            <option value="alpha">Alpha</option>
-            <option value="beta">Beta</option>
-            <option value="pup">Pup</option>
-            <option value="reviewer">Reviewer</option>
-          </select>
-          <select class="filter-select" id="sourceFilter" aria-label="Filter by source">
-            <option value="all">All sources</option>
-            <option value="harness">Pups (packrun)</option>
-            <option value="claude" id="sourceFilterPrimaryOpt">Claude Code</option>
-            <option value="antigravity">Antigravity (Gemini)</option>
-          </select>
-          <button class="filter-toggle-btn fav-filter-btn" id="favFilterBtn" type="button" title="Show favorite threads only" aria-pressed="false">&#9733;</button>
-          <button class="filter-toggle-btn" id="archiveFilterBtn" type="button" title="Toggle archived threads &amp; councils">Archived</button>
+        <div class="td-filters-collapsible" id="tdFiltersCollapsible">
+          <div class="search-row">
+            <input class="search-input" id="searchInput" type="search" placeholder="Filter by agent, task, or model...">
+            <button class="cmd-trigger" id="openRecallBtn" type="button" title="Cross-Session Transcript Recall (Ctrl+Shift+F outside thread)">Recall</button>
+            <button class="cmd-trigger" id="openCmdPalette" type="button" title="Command Palette (Ctrl+K)">Ctrl+K</button>
+          </div>
+          <div class="pack-switcher" id="packSwitcherBar">
+            <select class="pack-select" id="packProfileSelect" aria-label="Active Pack Profile" title="Switch active AI Pack profile">
+              <option value="claude">Claude Pack</option>
+              <option value="neon">Neon Pack</option>
+              <option value="codex">Codex Pack</option>
+              <option value="hybrid">Hybrid Pack</option>
+            </select>
+            <button class="pack-mode-btn" id="packViewModeBtn" type="button" title="Toggle between isolated pack threads and all threads">All packs</button>
+          </div>
+          <div class="filter-bar" id="filterBar">
+            <select class="filter-select" id="roleFilter" aria-label="Filter by agent role">
+              <option value="all">All roles</option>
+              <option value="alpha">Alpha</option>
+              <option value="beta">Beta</option>
+              <option value="pup">Pup</option>
+              <option value="reviewer">Reviewer</option>
+            </select>
+            <select class="filter-select" id="sourceFilter" aria-label="Filter by source">
+              <option value="all">All sources</option>
+              <option value="harness">Pups (packrun)</option>
+              <option value="claude" id="sourceFilterPrimaryOpt">Claude Code</option>
+              <option value="antigravity">Antigravity (Gemini)</option>
+            </select>
+            <button class="filter-toggle-btn fav-filter-btn" id="favFilterBtn" type="button" title="Show favorite threads only" aria-pressed="false">&#9733;</button>
+            <button class="filter-toggle-btn" id="archiveFilterBtn" type="button" title="Toggle archived threads &amp; councils">Archived</button>
+          </div>
         </div>
         <div class="den-lead-card" id="denLeadCard" style="display:none" role="region" aria-label="Den Lead"></div>
         <div class="sidebar-project-banner" id="activeProjectFilterBar" style="display:none"></div>
@@ -22428,12 +22823,25 @@ html[data-layout="team-den"] body.theme-light .td-quick-actions {
       <nav class="td-hub-shortcuts" id="tdHubShortcuts" aria-label="Workspace shortcuts">
         <button class="td-hub-btn" type="button" data-td-hub="inbox"><span>Inbox</span><span class="td-hub-badge" id="tdHubInboxBadge" style="display:none">0</span></button>
         <button class="td-hub-btn" type="button" data-td-hub="tasks"><span>Tasks</span><span class="td-hub-badge" id="tdHubTasksBadge" style="display:none">0</span></button>
-        <button class="td-hub-btn" type="button" data-td-hub="fleet"><span>Fleet</span><span class="td-hub-badge" id="tdHubFleetBadge" style="display:none">0</span></button>
+        <button class="td-hub-btn" type="button" data-td-hub="fleet" title="Open Command (Tasks, Performance, Usage, Schedule, Memory, Projects)"><span>Command</span><span class="td-hub-badge" id="tdHubFleetBadge" style="display:none">0</span></button>
+        <button class="td-hub-btn td-hub-gear-btn" type="button" data-td-hub="settings" aria-label="Settings" title="Settings">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l-.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/>
+          </svg>
+        </button>
       </nav>
       <div class="session-list" id="sessionList"></div>
     </div>
 
     <div class="sidebar-pane" id="inboxSidebarPane" data-sidebar-page="inbox" hidden>
+      <div class="td-pane-back-bar">
+        <button class="td-pane-back-btn" type="button" data-quick-view="threads"><span aria-hidden="true">&#8592;</span><span>Threads</span></button>
+        <span class="td-pane-jump-pills">
+          <button class="td-pane-jump-pill" type="button" data-quick-view="command">Command</button>
+          <button class="td-pane-jump-pill" type="button" data-quick-view="settings">Settings</button>
+        </span>
+      </div>
       <div class="inbox-sidebar-controls">
         <div class="sidebar-pane-head">
           <div>
@@ -22470,9 +22878,25 @@ html[data-layout="team-den"] body.theme-light .td-quick-actions {
           <span>HTML report cards, image renders, PDFs, and Markdown specs from your threads will appear here for quick review.</span>
         </div>
       </div>
+      <div class="command-quick-links">
+        <button class="command-quick-btn" id="inboxQuickCommandBtn" type="button" data-quick-view="command">
+          <span>Command</span>
+          <span aria-hidden="true">&#8594;</span>
+        </button>
+        <button class="command-quick-btn" id="inboxQuickThreadsBtn" type="button" data-quick-view="threads">
+          <span>&#8592; Back to Threads</span>
+        </button>
+      </div>
     </div>
 
     <div class="sidebar-pane command-sidebar-pane" id="commandSidebarPane" data-sidebar-page="command" hidden>
+      <div class="td-pane-back-bar">
+        <button class="td-pane-back-btn" type="button" data-quick-view="threads"><span aria-hidden="true">&#8592;</span><span>Threads</span></button>
+        <span class="td-pane-jump-pills">
+          <button class="td-pane-jump-pill" type="button" data-quick-view="inbox">Inbox</button>
+          <button class="td-pane-jump-pill" type="button" data-quick-view="settings">Settings</button>
+        </span>
+      </div>
       <div class="command-sidebar-header">
         <h2 class="sidebar-pane-title">Command</h2>
         <p class="sidebar-pane-sub">Tasks, performance, spend, watchers, memory &amp; projects</p>
@@ -22550,6 +22974,13 @@ html[data-layout="team-den"] body.theme-light .td-quick-actions {
     </div>
 
     <div class="sidebar-pane settings-sidebar-pane" id="settingsSidebarPane" data-sidebar-page="settings" hidden>
+      <div class="td-pane-back-bar">
+        <button class="td-pane-back-btn" type="button" data-quick-view="threads"><span aria-hidden="true">&#8592;</span><span>Threads</span></button>
+        <span class="td-pane-jump-pills">
+          <button class="td-pane-jump-pill" type="button" data-quick-view="inbox">Inbox</button>
+          <button class="td-pane-jump-pill" type="button" data-quick-view="command">Command</button>
+        </span>
+      </div>
       <div class="settings-search-sticky" id="settingsSearchBar">
         <div class="settings-search-box">
           <svg class="settings-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -26663,6 +27094,8 @@ html[data-layout="team-den"] body.theme-light .td-quick-actions {
     commandQuickThreadsBtn: document.getElementById("commandQuickThreadsBtn"),
     settingsQuickCommandBtn: document.getElementById("settingsQuickCommandBtn"),
     settingsQuickThreadsBtn: document.getElementById("settingsQuickThreadsBtn"),
+    inboxQuickCommandBtn: document.getElementById("inboxQuickCommandBtn"),
+    inboxQuickThreadsBtn: document.getElementById("inboxQuickThreadsBtn"),
     inboxView: document.getElementById("inboxView"),
     inboxUnreadPill: document.getElementById("inboxUnreadPill"),
     inboxMarkAllReadBtn: document.getElementById("inboxMarkAllReadBtn"),
@@ -50873,7 +51306,7 @@ html[data-layout="team-den"] body.theme-light .td-quick-actions {
     });
   }
 
-  for (const quickBtn of [el.commandQuickSettingsBtn, el.commandQuickThreadsBtn, el.settingsQuickCommandBtn, el.settingsQuickThreadsBtn]) {
+  for (const quickBtn of [el.commandQuickSettingsBtn, el.commandQuickThreadsBtn, el.settingsQuickCommandBtn, el.settingsQuickThreadsBtn, el.inboxQuickCommandBtn, el.inboxQuickThreadsBtn]) {
     if (!quickBtn) continue;
     quickBtn.addEventListener("click", function () {
       const target = quickBtn.dataset.quickView || "threads";
@@ -58337,6 +58770,9 @@ html[data-layout="team-den"] body.theme-light .td-quick-actions {
     if (ev.key === "/" && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !editing) {
       ev.preventDefault();
       if (el.appRoot.classList.contains("sidebar-collapsed")) setSidebarCollapsed(false);
+      if (window.WolfeDenTeamDenPhase2 && typeof window.WolfeDenTeamDenPhase2.setFiltersOpen === "function") {
+        try { window.WolfeDenTeamDenPhase2.setFiltersOpen(true); } catch (_) {}
+      }
       el.searchInput.focus();
       return;
     }

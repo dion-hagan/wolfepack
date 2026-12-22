@@ -23,6 +23,7 @@
   "use strict";
 
   const SECTION_COLLAPSE_LS_KEY = "wolfeden_td_sidebar_sections";
+  const FILTERS_OPEN_LS_KEY = "wolfeden_td_filters_open";
   const ONLINE_RECENCY_MS = 30 * 60 * 1000;
   const FLEET_REFRESH_TTL_MS = 10 * 1000;
 
@@ -655,6 +656,163 @@
     }
   }
 
+  function readFilterValue(node) {
+    if (!node) return "";
+    const raw = typeof node.value === "string" ? node.value : getText(node);
+    return String(raw === null || raw === undefined ? "" : raw).trim();
+  }
+
+  function fireEl(node, type) {
+    if (!node) return;
+    if (typeof node.dispatchEvent === "function" && typeof Event === "function") {
+      try {
+        node.dispatchEvent(new Event(type, { bubbles: true }));
+        return;
+      } catch (_) {}
+    }
+    if (typeof node.dispatch === "function") node.dispatch(type, { target: node });
+  }
+
+  function clickEl(node) {
+    if (!node) return;
+    if (typeof node.click === "function") {
+      node.click();
+      return;
+    }
+    fireEl(node, "click");
+  }
+
+  function readFiltersOpen(storage) {
+    const store = resolveStorage(storage);
+    if (!store) return false;
+    try {
+      const raw = store.getItem(FILTERS_OPEN_LS_KEY);
+      return raw === "true" || raw === "1" || raw === true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function writeFiltersOpen(open, storage) {
+    const store = resolveStorage(storage);
+    if (!store) return false;
+    try {
+      store.setItem(FILTERS_OPEN_LS_KEY, open ? "true" : "false");
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  // Count the filters that are actually narrowing the thread list right now.
+  function countActiveFilters(doc) {
+    const d = resolveDoc(doc);
+    if (!d || typeof d.getElementById !== "function") return 0;
+    let count = 0;
+
+    const search = d.getElementById("searchInput");
+    if (search && readFilterValue(search)) count += 1;
+
+    const role = d.getElementById("roleFilter");
+    const roleVal = readFilterValue(role);
+    if (role && roleVal && roleVal !== "all") count += 1;
+
+    const source = d.getElementById("sourceFilter");
+    const sourceVal = readFilterValue(source);
+    if (source && sourceVal && sourceVal !== "all") count += 1;
+
+    const fav = d.getElementById("favFilterBtn");
+    if (fav && (hasClass(fav, "active") || getAttr(fav, "aria-pressed") === "true")) count += 1;
+
+    const archived = d.getElementById("archiveFilterBtn");
+    if (archived && (hasClass(archived, "active") || getAttr(archived, "aria-pressed") === "true")) count += 1;
+
+    return count;
+  }
+
+  // Reflect the collapsed/expanded state plus the live active-filter badge.
+  function syncFiltersUI(doc, storage) {
+    const d = resolveDoc(doc);
+    if (!d || typeof d.getElementById !== "function") return { open: false, activeCount: 0 };
+
+    const store = resolveStorage(storage, resolveWin(null));
+    const open = readFiltersOpen(store);
+    const openStr = open ? "true" : "false";
+
+    const collapsible = d.getElementById("tdFiltersCollapsible");
+    if (collapsible && typeof collapsible.setAttribute === "function") {
+      collapsible.setAttribute("data-td-filters-open", openStr);
+    }
+    const pane = d.getElementById("threadsSidebarPane");
+    if (pane && typeof pane.setAttribute === "function") {
+      pane.setAttribute("data-td-filters-open", openStr);
+    }
+    const toggle = d.getElementById("tdFiltersToggleBtn");
+    if (toggle && typeof toggle.setAttribute === "function") {
+      toggle.setAttribute("aria-expanded", openStr);
+    }
+
+    const count = countActiveFilters(d);
+    const badge = d.getElementById("tdFiltersActiveBadge");
+    if (badge) {
+      badge.textContent = String(count);
+      if (badge.style) badge.style.display = count > 0 ? "inline-flex" : "none";
+    }
+    const resetBtn = d.getElementById("tdFiltersResetBtn");
+    if (resetBtn && resetBtn.style) {
+      resetBtn.style.display = count > 0 ? "inline-flex" : "none";
+    }
+
+    return { open: open, activeCount: count };
+  }
+
+  function setFiltersOpen(open, doc, storage) {
+    const d = resolveDoc(doc);
+    const store = resolveStorage(storage, resolveWin(null));
+    writeFiltersOpen(Boolean(open), store);
+    return syncFiltersUI(d, store);
+  }
+
+  // Clear every active filter back to its neutral value, then resync the badge.
+  function resetFilters(doc, storage) {
+    const d = resolveDoc(doc);
+    if (!d || typeof d.getElementById !== "function") return syncFiltersUI(doc, storage);
+
+    const search = d.getElementById("searchInput");
+    if (search) {
+      search.value = "";
+      fireEl(search, "input");
+    }
+    const role = d.getElementById("roleFilter");
+    if (role) {
+      role.value = "all";
+      fireEl(role, "change");
+    }
+    const source = d.getElementById("sourceFilter");
+    if (source) {
+      source.value = "all";
+      fireEl(source, "change");
+    }
+    const fav = d.getElementById("favFilterBtn");
+    if (fav && (hasClass(fav, "active") || getAttr(fav, "aria-pressed") === "true")) clickEl(fav);
+    const archived = d.getElementById("archiveFilterBtn");
+    if (archived && (hasClass(archived, "active") || getAttr(archived, "aria-pressed") === "true")) clickEl(archived);
+
+    return syncFiltersUI(d, resolveStorage(storage, resolveWin(null)));
+  }
+
+  function scheduleFiltersSync(doc, win, storage) {
+    const w = resolveWin(win);
+    const setT = (w && typeof w.setTimeout === "function") ? w.setTimeout.bind(w) : null;
+    if (!setT) {
+      syncFiltersUI(doc, storage);
+      return;
+    }
+    setT(function () {
+      syncFiltersUI(doc, storage);
+    }, 0);
+  }
+
   function syncHubShortcutBadges(doc) {
     const d = resolveDoc(doc);
     if (!d || typeof d.getElementById !== "function") return;
@@ -1258,7 +1416,7 @@
     const d = resolveDoc(doc);
     if (!d || typeof d.getElementById !== "function") return;
 
-    // 1. Hub shortcuts (Inbox, Tasks, Fleet)
+    // 1. Hub shortcuts (Inbox, Tasks, Command, Settings)
     const hubNav = d.getElementById("tdHubShortcuts");
     if (hubNav && typeof hubNav.addEventListener === "function" && getAttr(hubNav, "data-td-bound") !== "1") {
       hubNav.setAttribute("data-td-bound", "1");
@@ -1268,7 +1426,7 @@
         if (!btn) return;
         const dest = getAttr(btn, "data-td-hub");
         const br = resolveBridge(bridge, win);
-        const viewMap = { inbox: "inbox", tasks: "tasks", fleet: "performance" };
+        const viewMap = { inbox: "inbox", tasks: "tasks", fleet: "command", command: "command", settings: "settings" };
         const viewName = viewMap[dest];
         if (!viewName) return;
         if (br && typeof br.switchView === "function") {
@@ -1280,7 +1438,66 @@
       });
     }
 
-    // 2. Unified header Health + Pulse pill
+    // 2. Slim pane back-bars (Team Den only) so no page is a dead-end now
+    //    that #navTabs is hidden. Delegated on #appSidebar.
+    const sidebarRoot = d.getElementById("appSidebar");
+    if (sidebarRoot && typeof sidebarRoot.addEventListener === "function" && getAttr(sidebarRoot, "data-td-quick-back-bound") !== "1") {
+      sidebarRoot.setAttribute("data-td-quick-back-bound", "1");
+      sidebarRoot.addEventListener("click", function (ev) {
+        const target = ev && ev.target ? ev.target : null;
+        const btn = target && typeof target.closest === "function" ? target.closest(".td-pane-back-bar [data-quick-view]") : null;
+        if (!btn) return;
+        const dest = getAttr(btn, "data-quick-view") || "threads";
+        const br = resolveBridge(bridge, win);
+        if (br && typeof br.switchView === "function") {
+          br.switchView(dest);
+        } else {
+          const fallbackBtn = queryOne(d, '[data-view="' + dest + '"]');
+          if (fallbackBtn && typeof fallbackBtn.click === "function") fallbackBtn.click();
+        }
+      });
+    }
+
+    // 3. Filters > collapsible (Team Den only; hidden in Classic via CSS)
+    const store = resolveStorage(null, win);
+    const filtersToggle = d.getElementById("tdFiltersToggleBtn");
+    if (filtersToggle && typeof filtersToggle.addEventListener === "function" && getAttr(filtersToggle, "data-td-bound") !== "1") {
+      filtersToggle.setAttribute("data-td-bound", "1");
+      filtersToggle.addEventListener("click", function () {
+        const next = !readFiltersOpen(store);
+        setFiltersOpen(next, d, store);
+        if (next) {
+          const search = d.getElementById("searchInput");
+          if (search && typeof search.focus === "function") {
+            try { search.focus(); } catch (_) {}
+          }
+        }
+      });
+    }
+
+    const filtersReset = d.getElementById("tdFiltersResetBtn");
+    if (filtersReset && typeof filtersReset.addEventListener === "function" && getAttr(filtersReset, "data-td-bound") !== "1") {
+      filtersReset.setAttribute("data-td-bound", "1");
+      filtersReset.addEventListener("click", function () {
+        resetFilters(d, store);
+      });
+    }
+
+    // Keep the active-filter badge live as the user edits search/selects/toggles.
+    const filterSources = ["searchInput", "roleFilter", "sourceFilter", "favFilterBtn", "archiveFilterBtn"];
+    for (let fi = 0; fi < filterSources.length; fi += 1) {
+      const node = d.getElementById(filterSources[fi]);
+      if (!node || typeof node.addEventListener !== "function" || getAttr(node, "data-td-filter-bound") === "1") continue;
+      node.setAttribute("data-td-filter-bound", "1");
+      ["input", "change", "click"].forEach(function (type) {
+        node.addEventListener(type, function () {
+          scheduleFiltersSync(d, win, store);
+        });
+      });
+    }
+    syncFiltersUI(d, store);
+
+    // 4. Unified header Health + Pulse pill
     const healthPill = d.getElementById("tdHeaderHealthPill");
     if (healthPill && typeof healthPill.addEventListener === "function" && getAttr(healthPill, "data-td-bound") !== "1") {
       healthPill.setAttribute("data-td-bound", "1");
@@ -1290,7 +1507,7 @@
       });
     }
 
-    // 3. Header Pack Roster button
+    // 5. Header Pack Roster button
     const rosterBtn = d.getElementById("tdHdrRosterBtn");
     if (rosterBtn && typeof rosterBtn.addEventListener === "function" && getAttr(rosterBtn, "data-td-bound") !== "1") {
       rosterBtn.setAttribute("data-td-bound", "1");
@@ -1308,7 +1525,7 @@
       });
     }
 
-    // 4. Global Escape & outside-click dismissal for Cockpit popover
+    // 6. Global Escape & outside-click dismissal for Cockpit popover
     if (!_globalListenersBound && typeof d.addEventListener === "function") {
       _globalListenersBound = true;
       d.addEventListener("keydown", function (ev) {
@@ -1411,6 +1628,7 @@
 
   return {
     SECTION_COLLAPSE_LS_KEY: SECTION_COLLAPSE_LS_KEY,
+    FILTERS_OPEN_LS_KEY: FILTERS_OPEN_LS_KEY,
     ONLINE_RECENCY_MS: ONLINE_RECENCY_MS,
     escHtml: escHtml,
     classifyPresenceState: classifyPresenceState,
@@ -1423,6 +1641,12 @@
     enhanceSidebar: enhanceSidebar,
     syncHubShortcutBadges: syncHubShortcutBadges,
     syncHeaderHealthPill: syncHeaderHealthPill,
+    readFiltersOpen: readFiltersOpen,
+    writeFiltersOpen: writeFiltersOpen,
+    countActiveFilters: countActiveFilters,
+    syncFiltersUI: syncFiltersUI,
+    setFiltersOpen: setFiltersOpen,
+    resetFilters: resetFilters,
     toggleCockpitPopover: toggleCockpitPopover,
     ensurePackRosterTab: ensurePackRosterTab,
     openPackRosterTab: openPackRosterTab,
