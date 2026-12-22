@@ -630,10 +630,13 @@ class TestJanitorWorktreePerfAndSessionCache(unittest.TestCase):
         svc = self._make_svc(repo=repo, fake_git=fake)
         res = svc.run_tick(dry_run=True, now_ts=self.now)
         self.assertEqual(len(res["worktrees_report"]), 4)
-        self.assertEqual(fake.count_cmd(("status", "--porcelain")), 8)
+        # wp-4y0.37 fast-skip: the 4 unmerged worktrees never reach git status;
+        # only the merged+old ones are inspected.
+        self.assertEqual(fake.count_cmd(("status", "--porcelain")), 4)
         self.assertEqual(fake.count_cmd(("merge-base", "--is-ancestor")), 0)
         self.assertEqual(fake.count_cmd(("log", "-1")), 0)
-        self.assertEqual(res["summary"]["worktrees_inspected"], 8)
+        self.assertEqual(res["summary"]["worktrees_inspected"], 4)
+        self.assertEqual(res["worktrees_scan"]["skipped_fast_count"], 4)
         self.assertEqual(res["summary"]["worktrees_total"], 8)
         self.assertFalse(res["summary"]["worktrees_truncated"])
 
