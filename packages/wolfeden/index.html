@@ -21099,6 +21099,60 @@ body.light {
   border-top: 1px solid var(--help-tip-border);
 }
 /* --- End Reusable ? Help Popover Tooltips (wp-e3l.28) --- */
+
+/* --- Full-Page Task Board Expand (wp-06a.10) ---
+ * Shell: while the Tasks board is full-page the project rail and sidebar grid
+ * tracks collapse and .main takes the whole viewport. The classes are only
+ * applied while #tasksView is open (JS reconciles on every view switch), so
+ * Threads / Settings / Guide never keep the chrome hidden. All colors come
+ * from the existing #tasksView tokens, so dark and light themes both work. */
+.app.tasks-board-fullpage { grid-template-columns: 1fr; }
+.app.tasks-board-fullpage .project-rail { display: none; }
+.app.tasks-board-fullpage .sidebar { display: none; }
+.app.tasks-board-fullpage .sidebar-backdrop { display: none; }
+.app.tasks-board-fullpage .sidebar-expand-btn { display: none; }
+@media (max-width: 820px) {
+  .app.tasks-board-fullpage { grid-template-columns: 1fr; grid-template-rows: 1fr; }
+}
+/* Board: tight edge-to-edge chrome. The strips hide with !important because
+ * some of them get their inline style.display toggled from JS. */
+#tasksView.is-fullpage { padding: 10px 14px; gap: 8px; overflow: hidden; }
+#tasksView.is-fullpage .command-breadcrumb,
+#tasksView.is-fullpage .tasks-head,
+#tasksView.is-fullpage #tasksOverloadBanner,
+#tasksView.is-fullpage #beadsFleetStrip,
+#tasksView.is-fullpage #cockpitEngineBar,
+#tasksView.is-fullpage #beadsInitiativeBar,
+#tasksView.is-fullpage #beadsActiveInitSummary,
+#tasksView.is-fullpage #legacyTasksBanner { display: none !important; }
+/* Kept reachable at the top of the board: saved views bar, toolbar (with the
+ * highlighted Exit Full Page button), active filter chips, board notice. */
+#tasksView.is-fullpage .beads-board-panel { flex: 1; min-height: 0; gap: 8px; }
+#tasksView.is-fullpage .beads-viewport { flex: 1; min-height: 0; }
+@media (max-width: 820px) {
+  #tasksView.is-fullpage { padding: calc(10px + env(safe-area-inset-top, 0px)) 14px calc(10px + env(safe-area-inset-bottom, 0px)); }
+}
+/* Narrow widths: full page restores the desktop flex/scroll model (viewport
+ * fills the section, each layout scrolls inside it) instead of the page-scroll
+ * stacking of the <=900px rules, so all four layouts stay usable. */
+@media (max-width: 900px) {
+  #tasksView.is-fullpage .beads-board-panel { flex: 1; min-height: 0; }
+  #tasksView.is-fullpage .beads-viewport { flex: 1; min-height: 0; overflow: hidden; }
+  #tasksView.is-fullpage .beads-kanban { flex-direction: row; overflow-x: auto; overflow-y: hidden; flex: 1; min-height: 0; }
+  #tasksView.is-fullpage .beads-kanban-col { flex: 1 1 220px; min-width: 210px; width: auto; overflow: hidden; }
+  #tasksView.is-fullpage .beads-kanban-cards { overflow-y: auto; }
+}
+/* Full Page toggle button: compact icon + visible label. The pressed highlight
+ * comes from the existing #tasksView .beads-toggle-btn[aria-pressed="true"]
+ * rule; only the icon swaps (expand arrows out, compress arrows in). */
+#tasksView .beads-fullpage-btn { display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px; }
+#tasksView .beads-toolbar > button.beads-fullpage-btn { flex-shrink: 0.01; min-width: 0; overflow: hidden; }
+#tasksView .beads-fullpage-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#tasksView .beads-fullpage-icon { display: block; width: 13px; height: 13px; flex-shrink: 0; }
+#tasksView .beads-fullpage-icon-collapse { display: none; }
+#tasksView .beads-fullpage-btn[aria-pressed="true"] .beads-fullpage-icon-expand { display: none; }
+#tasksView .beads-fullpage-btn[aria-pressed="true"] .beads-fullpage-icon-collapse { display: block; }
+/* --- End Full-Page Task Board Expand (wp-06a.10) --- */
 </style>
 </head>
 <body>
@@ -22010,6 +22064,21 @@ body.light {
           <input class="search-input" id="beadsSearchInput" type="search" placeholder="Search beads, epics, agents, IDs..." style="flex:1 1 170px;min-width:140px">
           <button class="btn-ghost" id="syncBeadsPrsBtn" type="button" title="Sync PR links for beads from GitHub" style="font-size:12px;padding:5px 10px">Sync PRs</button>
           <button class="btn-ghost" id="refreshBeadsBtn" type="button" title="Refresh the beads board" style="font-size:12px;padding:5px 10px">Refresh</button>
+          <button class="beads-toggle-btn beads-fullpage-btn" id="beadsFullPageBtn" type="button" aria-pressed="false" aria-label="Full Page" title="Expand the Tasks &amp; Beads board to full page">
+            <svg class="beads-fullpage-icon beads-fullpage-icon-expand" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M9.3 1.8h4.9v4.9"></path>
+              <path d="M14.2 1.8L8.6 7.4"></path>
+              <path d="M6.7 14.2H1.8V9.3"></path>
+              <path d="M1.8 14.2l5.6-5.6"></path>
+            </svg>
+            <svg class="beads-fullpage-icon beads-fullpage-icon-collapse" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M1.8 6.2h4.9V1.3"></path>
+              <path d="M14.2 9.8H9.3v4.9"></path>
+              <path d="M6.7 6.2L1.4 1.4"></path>
+              <path d="M9.3 9.8l5.3 4.8"></path>
+            </svg>
+            <span class="beads-fullpage-label" id="beadsFullPageLabel">Full Page</span>
+          </button>
           <button class="btn-new" id="openNewBeadModalBtn" type="button" style="margin-left:auto">+ New Bead</button>
         </div>
         <div class="beads-active-filters" id="beadsActiveFilterChips" aria-label="Active filters" style="display:none"></div>
@@ -24736,6 +24805,7 @@ body.light {
 <script src="/js/beads-timeline.js"></script>
 <script src="/js/beads-initiatives-bar.js"></script>
 <script src="/js/beads-saved-views.js"></script>
+<script src="/js/beads-fullpage.js"></script>
 <script src="/js/task-recovery-ui.js"></script>
 <script>
 (function () {
@@ -36992,6 +37062,10 @@ body.light {
     const isThreads = !isInbox && !isTasks && !isPerformance && !isProjects && !isUsage && !isSettings && !isSchedules && !isMemory && !isBeadShow;
     if (el.inboxView) el.inboxView.classList.toggle("open", isInbox);
     el.tasksView.classList.toggle("open", isTasks);
+    // wp-06a.10: reconcile the full-page board chrome with the new view —
+    // leaving Tasks keeps the persisted pref but drops the outer shell class,
+    // returning to Tasks re-applies it.
+    if (typeof window._syncBeadsFullPageForView === "function") window._syncBeadsFullPageForView(isTasks);
     if (el.performanceView) el.performanceView.classList.toggle("open", isPerformance);
     if (el.beadShowView) el.beadShowView.classList.toggle("open", isBeadShow);
     if (el.projectsView) el.projectsView.classList.toggle("open", isProjects);
@@ -60966,6 +61040,96 @@ body.light {
       localStorage.setItem(BEADS_LAYOUT_LS_KEY, val);
     } catch (_) {}
   }
+
+  // --- Full-page task board expand (wp-06a.10): pure helpers live in
+  // /js/beads-fullpage.js (window.WolfeDenBeadsFullPage); the wrappers below
+  // delegate to it and keep safe inline fallbacks if the module is absent.
+  // The pref survives view switches; the shell class is only applied while
+  // #tasksView is open.
+  const BEADS_FULLPAGE_LS_KEY = "wolfeden_beads_fullpage_v1";
+  function loadBeadsFullPagePref() {
+    if (window.WolfeDenBeadsFullPage && typeof window.WolfeDenBeadsFullPage.loadFullPagePref === "function") {
+      return window.WolfeDenBeadsFullPage.loadFullPagePref();
+    }
+    try {
+      const raw = localStorage.getItem(BEADS_FULLPAGE_LS_KEY);
+      const val = String(raw || "").trim().toLowerCase();
+      return val === "1" || val === "true" || val === "on" || val === "yes";
+    } catch (_) {
+      return false;
+    }
+  }
+  function saveBeadsFullPagePref(on) {
+    if (window.WolfeDenBeadsFullPage && typeof window.WolfeDenBeadsFullPage.saveFullPagePref === "function") {
+      return window.WolfeDenBeadsFullPage.saveFullPagePref(Boolean(on));
+    }
+    try {
+      localStorage.setItem(BEADS_FULLPAGE_LS_KEY, on ? "1" : "0");
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+  function syncBeadsFullPageUi() {
+    const tasksOpen = Boolean(el.tasksView && el.tasksView.classList.contains("open"));
+    const mod = window.WolfeDenBeadsFullPage;
+    let active = false;
+    if (mod && typeof mod.syncFullPageDom === "function") {
+      active = Boolean(mod.syncFullPageDom({
+        on: cockpit.fullPage,
+        tasksViewOpen: tasksOpen,
+        tasksView: el.tasksView,
+        shell: el.appRoot,
+        btn: $cid("beadsFullPageBtn"),
+      }));
+    } else {
+      active = tasksOpen && Boolean(cockpit.fullPage);
+      if (el.tasksView) {
+        el.tasksView.classList.toggle("is-fullpage", active);
+        el.tasksView.setAttribute("data-fullpage", active ? "true" : "false");
+      }
+      if (el.appRoot) el.appRoot.classList.toggle("tasks-board-fullpage", active);
+      const btn = $cid("beadsFullPageBtn");
+      if (btn) {
+        btn.setAttribute("aria-pressed", active ? "true" : "false");
+        btn.setAttribute("title", active ? "Exit Full Page (Esc)" : "Expand the Tasks & Beads board to full page");
+        btn.setAttribute("aria-label", active ? "Exit Full Page" : "Full Page");
+        const label = typeof btn.querySelector === "function" ? btn.querySelector(".beads-fullpage-label") : null;
+        if (label) label.textContent = active ? "Exit Full Page" : "Full Page";
+      }
+    }
+    return active;
+  }
+  function setBeadsFullPage(on) {
+    cockpit.fullPage = Boolean(on);
+    saveBeadsFullPagePref(cockpit.fullPage);
+    syncBeadsFullPageUi();
+  }
+  function toggleBeadsFullPage() {
+    setBeadsFullPage(!cockpit.fullPage);
+  }
+  function handleBeadsFullPageEscape(opts) {
+    const o = opts || {};
+    if (!cockpit.fullPage) return false;
+    const tasksOpen = Boolean(el.tasksView && el.tasksView.classList.contains("open"));
+    const mod = window.WolfeDenBeadsFullPage;
+    let shouldExit = false;
+    if (mod && typeof mod.shouldExitFullPageOnEscape === "function") {
+      shouldExit = Boolean(mod.shouldExitFullPageOnEscape({
+        tasksViewOpen: tasksOpen,
+        fullPageActive: tasksOpen && Boolean(cockpit.fullPage),
+        consumedByUi: Boolean(o.consumedByUi),
+        blockingOverlayOpen: Boolean(o.blockingOverlayOpen),
+        focusedInputNeedsEscape: Boolean(o.focusedInputNeedsEscape),
+      }));
+    } else {
+      shouldExit = tasksOpen && !o.consumedByUi && !o.blockingOverlayOpen && !o.focusedInputNeedsEscape;
+    }
+    if (!shouldExit) return false;
+    setBeadsFullPage(false);
+    return true;
+  }
+
   function syncLayoutTabsUi() {
     const layoutTabs = $cid("beadsLayoutTabs");
     if (!layoutTabs) return;
@@ -61041,6 +61205,7 @@ body.light {
       try { return localStorage.getItem(COCKPIT_BD_BANNER_LS_KEY) === "1"; } catch (_) { return false; }
     })(),
     layout: loadBeadsLayoutPref(),
+    fullPage: loadBeadsFullPagePref(),
     whatIfBetas: null,
     timelineSummary: null,
     timelineClosedExpanded: false,
@@ -63865,6 +64030,11 @@ body.light {
       fetchCockpitHealth();
       if (window._fetchBeadsFleetStrip) window._fetchBeadsFleetStrip();
     });
+    const fullPageBtn = $cid("beadsFullPageBtn");
+    if (fullPageBtn) fullPageBtn.addEventListener("click", function () { toggleBeadsFullPage(); });
+    // wp-06a.10: apply the persisted full-page pref on initial page load (also
+    // covers the case where switchView ran before this wiring existed).
+    syncBeadsFullPageUi();
     const kanbanBoard = $cid("beadsKanbanBoard");
     if (kanbanBoard) kanbanBoard.addEventListener("click", function (ev) {
       const tog = ev.target && typeof ev.target.closest === "function" ? ev.target.closest("[data-toggle-closed-col]") : null;
@@ -64050,9 +64220,16 @@ body.light {
       // wp-p47: Escape also backs out of the Bead Show Page — but only when no
       // modal, overflow menu or filter popover consumed the keypress first.
       const hadOpenUi = closeBeadModals();
+      const wasBeadShow = state.view === "bead-show";
       closeBeadOverflowMenus();
       setBeadsFilterPopoverOpen(false);
-      if (!hadOpenUi && state.view === "bead-show") closeBeadShowPage();
+      if (!hadOpenUi && wasBeadShow) closeBeadShowPage();
+      // wp-06a.10: Escape exits the full-page board only when nothing above
+      // consumed it, no other dialog/drawer/popover is open, and no focused
+      // input needs Esc first.
+      if (typeof window._beadsFullPageOnEscape === "function") {
+        window._beadsFullPageOnEscape({ consumedByUi: hadOpenUi || wasBeadShow });
+      }
     });
   }
 
@@ -64065,6 +64242,34 @@ body.light {
     fetchCockpitHealth();
     fetchBeadsList();
     if (window._fetchBeadsFleetStrip) window._fetchBeadsFleetStrip();
+  };
+  // wp-06a.10 full-page board hooks, called from switchView and the beads
+  // Escape handler. The pref itself is never cleared by view switches.
+  window._syncBeadsFullPageForView = function () {
+    syncBeadsFullPageUi();
+  };
+  window._beadsFullPageOnEscape = function (opts) {
+    if (!cockpit.fullPage) return false;
+    if (!el.tasksView || !el.tasksView.classList.contains("open")) return false;
+    if (opts && opts.consumedByUi) return false;
+    const mod = window.WolfeDenBeadsFullPage;
+    let blocking = false;
+    if (mod && typeof mod.isBlockingOverlayOpen === "function") {
+      blocking = mod.isBlockingOverlayOpen(document);
+    } else {
+      try {
+        blocking = Boolean(document.querySelector(".modal-backdrop.open, .cmd-modal.open, .proj-drawer.open, .tr-drawer-backdrop.open, .fleet-drawer-backdrop.open, [role='dialog'].open, [role='menu'].open, [role='listbox'].open"));
+      } catch (_) {}
+    }
+    let needsEsc = false;
+    if (mod && typeof mod.focusedInputNeedsEscape === "function") {
+      needsEsc = mod.focusedInputNeedsEscape(document.activeElement);
+    }
+    return handleBeadsFullPageEscape({
+      consumedByUi: Boolean(opts && opts.consumedByUi),
+      blockingOverlayOpen: blocking,
+      focusedInputNeedsEscape: needsEsc,
+    });
   };
   window._onActiveProjectChanged = function () {
     cockpit.projectOverride = "";

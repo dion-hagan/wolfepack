@@ -664,9 +664,10 @@ class TestEarthTonePaletteAndThemes(unittest.TestCase):
             "--tk-canvas: #f3ede3;",
             "--tk-well: #eae1d4;",
             "--tk-card: #fffdf9;",
-            # deep-espresso headline, light burnt orange
+            # deep-espresso headline, light burnt orange (tightened #c85b18 ->
+            # #a6460c by the wp-e3l.1 WCAG AA audit; docs/audits/2026-12-20)
             "--tk-cream: #241b15;",
-            "--tk-burnt: #c85b18;",
+            "--tk-burnt: #a6460c;",
             # forest green family
             "--tk-forest-bg: #e3f1e8;",
             "--tk-forest-border: #2d5e47;",
