@@ -118,10 +118,43 @@ func ResolveReviewerDefaults(model, role, effort string, forceModel bool) (resol
 	return effort, nil
 }
 
+// ResolveBuilderEffortDefaults settles the reasoning effort for Builder Pups
+// (wp-8zf.3):
+//   - Explicit effort is never overridden — it passes straight through.
+//   - Reviewers keep ResolveReviewerDefaults' budgets (a reviewer role is not
+//     a builder seat, so this function leaves them alone).
+//   - Read-only plan explorers and lead seats (alpha/beta/wolfe/manager/
+//     den_lead) are untouched.
+//   - local-basalt builders (256k context, $0) default to "max".
+//   - OpenRouter Cloud Flash builders (qwen4/deepseek/glm, 128k-262k context)
+//     default to "high", giving non-GPU Pups first-class effort parity
+//     without touching glm-pro reviewer caps.
+//   - Any other model (frontier cloud, local-vllm, helium) keeps the empty
+//     effort so ResolveMaxTurns / CLI defaults still apply.
+func ResolveBuilderEffortDefaults(model, role, effort, permMode string) string {
+	if strings.TrimSpace(effort) != "" {
+		return effort
+	}
+	if !IsBuilderPupRole(role) {
+		return effort
+	}
+	if strings.EqualFold(strings.TrimSpace(permMode), "plan") {
+		return effort
+	}
+	if IsBasaltBuilderRun(role, model, permMode) {
+		return "max"
+	}
+	if IsCloudFlashBuilderRun(role, model, permMode) {
+		return "high"
+	}
+	return effort
+}
+
 // ResolveRunMaxTurns picks the turn budget for one run, delegating to
 // ResolveRunMaxTurnsWithMode with an empty permission mode (keeping glm-pro
-// reviewers at 12, local-basalt builders at 80, local-basalt reviewers at 50,
-// and explicit --max-turns overrides clamped to MaxTurnsHardCeiling).
+// reviewers at 12, local-basalt builders at 80, OpenRouter Cloud Flash
+// builders at 70, local-basalt reviewers at 50, and explicit --max-turns
+// overrides clamped to MaxTurnsHardCeiling).
 func ResolveRunMaxTurns(maxTurns int, maxTurnsExplicit bool, effort, role, model string) int {
 	return ResolveRunMaxTurnsWithMode(maxTurns, maxTurnsExplicit, effort, role, model, "")
 }

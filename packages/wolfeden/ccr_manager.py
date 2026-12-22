@@ -36,6 +36,28 @@ FRONTIER_GEMINI_PACK: list[str] = [
     "deepseek/deepseek-v4-pro",
 ]
 
+# OpenRouter Cloud Flash provider routing (wp-8zf.3): pins parameter-supporting
+# tool-call providers and prefers throughput ordering, which stops the 502s and
+# malformed-XML tool-call leaks seen when OpenRouter silently falls back to a
+# provider that does not fully support the request parameters. allow_fallbacks
+# stays on so a healthy provider is still used when the pinned set is busy.
+DEFAULT_OPENROUTER_PROVIDER_ROUTING: dict = {
+    "require_parameters": True,
+    "allow_fallbacks": True,
+    "sort": "throughput",
+}
+
+# CCR Desktop modelMetadata defaults for the non-GPU OpenRouter Cloud Flash
+# Builder pack (the qwen4 -> deepseek -> glm spillover chain). Keys are bare
+# OpenRouter model ids, lowercased with any [1m] context suffix stripped.
+# glm-pro / GLM-5.4 and the frontier models are deliberately absent so their
+# existing (possibly user-tuned) metadata is never touched.
+_OPENROUTER_CLOUD_FLASH_MODELS: dict[str, dict] = {
+    "qwen/qwen4-35b-a3b": {"contextWindow": 262144, "maxContextWindow": 262144},
+    "deepseek/deepseek-v4.1-flash": {"contextWindow": 131072, "maxContextWindow": 131072},
+    "z-ai/glm-5.3-flash": {"contextWindow": 131072, "maxContextWindow": 131072},
+}
+
 PROVIDER_PRESETS: dict[str, dict] = {
     "openrouter": {
         "name": "OpenRouter",
@@ -44,6 +66,7 @@ PROVIDER_PRESETS: dict[str, dict] = {
         "requires_key": True,
         "type": "openai_chat_completions",
         "supports_anthropic_messages": True,
+        "default_provider_routing": copy.deepcopy(DEFAULT_OPENROUTER_PROVIDER_ROUTING),
     },
     "google_gemini": {
         "name": "Google Gemini",
@@ -209,7 +232,14 @@ def _default_provider_type(provider_name: str) -> str:
 
 
 def _default_model_metadata_for(provider_name: str, model_id: str) -> dict | None:
-    """Default CCR Desktop ``modelMetadata`` for known local runtimes, else ``None``."""
+    """Default CCR Desktop ``modelMetadata`` for known local runtimes and the
+    OpenRouter Cloud Flash pack, else ``None``.
+
+    The OpenRouter branch only knows the three non-GPU Cloud Flash Builder
+    models (case-insensitive, ``[1m]`` suffix stripped). Frontier and glm-pro
+    models return ``None`` so ``_ensure_provider_schema`` leaves any existing
+    (possibly user-tuned) metadata untouched.
+    """
     name = str(provider_name or "").strip().lower()
     if name == "basalt":
         return {
@@ -226,6 +256,18 @@ def _default_model_metadata_for(provider_name: str, model_id: str) -> dict | Non
             "maxContextWindow": 65536,
             "supportedReasoningLevels": copy.deepcopy(_DEFAULT_REASONING_LEVELS),
             "supportsReasoningSummaries": True,
+        }
+    if name == "openrouter":
+        key = _strip_bracket_suffix(str(model_id or "")).strip().lower()
+        pack = _OPENROUTER_CLOUD_FLASH_MODELS.get(key)
+        if pack is None:
+            return None
+        return {
+            "contextWindow": pack["contextWindow"],
+            "maxContextWindow": pack["maxContextWindow"],
+            "supportedReasoningLevels": copy.deepcopy(_DEFAULT_REASONING_LEVELS),
+            "supportsReasoningSummaries": True,
+            "providerRouting": copy.deepcopy(DEFAULT_OPENROUTER_PROVIDER_ROUTING),
         }
     return None
 
