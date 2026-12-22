@@ -21530,6 +21530,524 @@ html[data-layout="team-den"][data-density="compact"] .md p {
   }
 }
 /* --- End Team Den Layout Mode Phase 1 (wp-06a.14) --- */
+/* --- Team Den Layout Mode Phase 2 (wp-06a.15) --- */
+/* Classic-mode isolation: every Phase 2 Team Den control stays hidden in Classic. */
+.td-hub-shortcuts,
+.td-hdr-health-pill,
+.td-hdr-roster-btn,
+.td-drawer-roster-tab,
+.td-drawer-roster-body,
+.td-avatar-wrap,
+.td-sidebar-section-hdr {
+  display: none;
+}
+
+/* 1. Hub shortcuts (Inbox, Tasks, Fleet) in Team Den sidebar */
+html[data-layout="team-den"] .td-hub-shortcuts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+  padding: 6px 10px 4px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+}
+html[data-layout="team-den"] .td-hub-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 7px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--td-elev);
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+html[data-layout="team-den"] .td-hub-btn:hover {
+  background: var(--td-elev-2);
+  border-color: var(--border-strong);
+}
+html[data-layout="team-den"] .td-hub-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--claude);
+  color: #16110d;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+/* 2. Channels (#) & Team Direct sidebar sections + presence rings + nested Pup rows */
+html[data-layout="team-den"] .td-sidebar-section {
+  margin: 4px 0 8px;
+}
+html[data-layout="team-den"] .td-sidebar-section-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 8px 3px;
+}
+html[data-layout="team-den"] .td-sidebar-section-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 5px;
+}
+html[data-layout="team-den"] .td-sidebar-section-toggle:hover {
+  color: var(--text);
+  background: var(--td-hover);
+}
+html[data-layout="team-den"] .td-section-count {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--dim);
+  font-weight: 500;
+}
+html[data-layout="team-den"] .td-sidebar-section[data-td-section="channels"] .council-row-wrap .session-title::before {
+  content: "# ";
+  color: var(--muted);
+  font-weight: 700;
+}
+html[data-layout="team-den"] .td-avatar-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: var(--td-elev-2);
+  border: 1px solid var(--border);
+  flex-shrink: 0;
+  margin-right: 7px;
+}
+html[data-layout="team-den"] .td-avatar-monogram {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--text);
+  line-height: 1;
+}
+html[data-layout="team-den"] .td-presence-ring {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  border: 2px solid var(--td-sidebar);
+  background: var(--dim);
+}
+html[data-layout="team-den"] .td-presence-ring.state-online {
+  background: var(--ok);
+}
+html[data-layout="team-den"] .td-presence-ring.state-working {
+  background: var(--claude);
+  box-shadow: 0 0 0 2px rgba(232, 156, 82, 0.28);
+  animation: tdPresencePulse 1.8s ease-in-out infinite;
+}
+html[data-layout="team-den"] .td-presence-ring.state-blocked {
+  background: var(--danger);
+  box-shadow: 0 0 0 2px rgba(239, 98, 98, 0.28);
+}
+html[data-layout="team-den"] .td-presence-ring.state-idle {
+  background: var(--dim);
+  opacity: 0.72;
+}
+@keyframes tdPresencePulse {
+  0%, 100% { box-shadow: 0 0 0 1px rgba(232, 156, 82, 0.25); }
+  50% { box-shadow: 0 0 0 4px rgba(232, 156, 82, 0.42); }
+}
+html[data-layout="team-den"] .tree-children .session-item {
+  padding-top: 4px;
+  padding-bottom: 4px;
+  font-size: 12px;
+}
+html[data-layout="team-den"] .tree-children .td-avatar-wrap {
+  width: 19px;
+  height: 19px;
+  border-radius: 5px;
+  margin-right: 6px;
+}
+html[data-layout="team-den"] .tree-children .td-avatar-monogram {
+  font-size: 8.5px;
+}
+
+/* 3. Compact Discord-style Hearth footer (preserves all existing controls & IDs) */
+html[data-layout="team-den"] .sidebar-hearth {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+  padding: 7px 10px;
+  min-height: 54px;
+  margin: 0;
+  border-radius: 0;
+  border-left: none;
+  border-right: none;
+  border-bottom: none;
+  border-top: 1px solid var(--border);
+  background: var(--td-rail);
+}
+html[data-layout="team-den"] .sidebar-hearth .hearth-thumb-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+  border-radius: 0;
+}
+html[data-layout="team-den"] .sidebar-hearth .hearth-thumb-wrap::after {
+  display: none;
+}
+html[data-layout="team-den"] .sidebar-hearth .hearth-thumb {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  object-fit: cover;
+  flex-shrink: 0;
+  border: 1px solid var(--border-strong);
+}
+html[data-layout="team-den"] .sidebar-hearth .hearth-overlay-actions {
+  position: static;
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: nowrap;
+}
+html[data-layout="team-den"] .sidebar-hearth .hearth-pill-btn {
+  padding: 3px 6px;
+  font-size: 10.5px;
+  min-height: 24px;
+  background: var(--td-elev);
+  border-color: var(--border);
+  color: var(--text);
+}
+html[data-layout="team-den"] .sidebar-hearth .hearth-pill-btn:hover {
+  background: var(--td-elev-2);
+}
+html[data-layout="team-den"] .sidebar-hearth .hearth-caption {
+  position: static;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0;
+  background: transparent;
+  border-top: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+html[data-layout="team-den"] .sidebar-hearth .hearth-caption-text {
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--muted);
+}
+
+/* 4. Unified 48px channel header folding Cockpit health + Pulse into clickable popover */
+html[data-layout="team-den"] .main {
+  position: relative;
+}
+html[data-layout="team-den"] #threadHeader.header {
+  min-height: 48px;
+  height: 48px;
+  padding-top: 0;
+  padding-bottom: 0;
+  background: var(--td-canvas);
+  border-bottom: 1px solid var(--border);
+}
+html[data-layout="team-den"] .td-hdr-health-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--td-elev);
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+html[data-layout="team-den"] .td-hdr-health-pill:hover,
+html[data-layout="team-den"] .td-hdr-health-pill.active {
+  background: var(--td-elev-2);
+  border-color: var(--border-strong);
+}
+html[data-layout="team-den"] .td-hdr-health-pill .td-health-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--ok);
+  flex-shrink: 0;
+}
+html[data-layout="team-den"] .td-hdr-health-pill[data-tone="warn"] .td-health-dot {
+  background: var(--warn);
+}
+html[data-layout="team-den"] .td-hdr-health-pill[data-tone="danger"] .td-health-dot {
+  background: var(--danger);
+}
+html[data-layout="team-den"] .td-hdr-roster-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--td-elev);
+  color: var(--text);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+html[data-layout="team-den"] .td-hdr-roster-btn:hover,
+html[data-layout="team-den"] .td-hdr-roster-btn.active {
+  background: var(--td-elev-2);
+  border-color: var(--claude);
+}
+html[data-layout="team-den"] #cockpitHealthStrip {
+  display: none !important;
+}
+html[data-layout="team-den"] #cockpitHealthStrip.td-cockpit-popover-open {
+  display: flex !important;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  position: absolute;
+  top: 52px;
+  right: 16px;
+  max-width: min(680px, calc(100% - 32px));
+  z-index: 60;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: var(--td-elev);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.42);
+}
+
+/* 5. Live Pack Roster tab in #sideDrawer */
+html[data-layout="team-den"] #sideDrawer .td-drawer-roster-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+html[data-layout="team-den"] #sideDrawer .td-drawer-roster-body {
+  flex-direction: column;
+  padding: 12px;
+  overflow-y: auto;
+  gap: 12px;
+}
+html[data-layout="team-den"] .td-roster-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+html[data-layout="team-den"] .td-roster-basalt-card {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--td-elev);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+html[data-layout="team-den"] .td-roster-basalt-head,
+html[data-layout="team-den"] .td-roster-ceiling-row,
+html[data-layout="team-den"] .td-roster-meter-meta,
+html[data-layout="team-den"] .td-roster-section-hdr,
+html[data-layout="team-den"] .td-roster-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+html[data-layout="team-den"] .td-roster-basalt-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text);
+}
+html[data-layout="team-den"] .td-roster-engine-pill,
+html[data-layout="team-den"] .td-roster-ceiling-pill {
+  font-size: 10.5px;
+  font-family: var(--font-mono);
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--td-elev-2);
+  color: var(--muted);
+  border: 1px solid var(--border);
+}
+html[data-layout="team-den"] .td-roster-ceiling-pill.is-full {
+  color: var(--warn);
+  border-color: var(--warn);
+}
+html[data-layout="team-den"] .td-roster-meter-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+html[data-layout="team-den"] .td-roster-meter-meta {
+  font-size: 11px;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+html[data-layout="team-den"] .td-roster-meter-track {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--td-rail);
+  overflow: hidden;
+}
+html[data-layout="team-den"] .td-roster-meter-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.2s ease;
+}
+html[data-layout="team-den"] .td-roster-meter-fill.is-builder {
+  background: var(--claude);
+}
+html[data-layout="team-den"] .td-roster-meter-fill.is-reviewer {
+  background: var(--ok);
+}
+html[data-layout="team-den"] .td-roster-ceiling-row {
+  font-size: 11px;
+  color: var(--muted);
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+html[data-layout="team-den"] .td-roster-section-hdr {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+html[data-layout="team-den"] .td-roster-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+html[data-layout="team-den"] .td-roster-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 8px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+html[data-layout="team-den"] .td-roster-row:hover {
+  background: var(--td-hover);
+  border-color: var(--border);
+}
+html[data-layout="team-den"] .td-roster-row.is-current {
+  background: var(--td-elev);
+  border-color: var(--claude);
+}
+html[data-layout="team-den"] .td-roster-avatar {
+  display: inline-flex;
+  margin-right: 0;
+}
+html[data-layout="team-den"] .td-roster-copy {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+  gap: 2px;
+}
+html[data-layout="team-den"] .td-roster-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+html[data-layout="team-den"] .td-roster-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+html[data-layout="team-den"] .td-roster-role-pill,
+html[data-layout="team-den"] .td-roster-model-pill {
+  font-size: 9.5px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--td-elev-2);
+  color: var(--muted);
+  flex-shrink: 0;
+}
+html[data-layout="team-den"] .td-roster-preview {
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+html[data-layout="team-den"] .td-roster-empty {
+  font-size: 11.5px;
+  color: var(--dim);
+  padding: 6px 4px;
+}
+html[data-layout="team-den"] .td-roster-footer {
+  font-size: 11px;
+  color: var(--dim);
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+/* Warm Parchment Light theme parity for Team Den Phase 2 */
+html[data-theme="light"][data-layout="team-den"] .td-hub-shortcuts,
+html[data-layout="team-den"] body.theme-light .td-hub-shortcuts {
+  border-bottom-color: rgba(45, 34, 24, 0.09);
+}
+html[data-theme="light"][data-layout="team-den"] .td-hub-badge,
+html[data-layout="team-den"] body.theme-light .td-hub-badge {
+  color: #ffffff;
+}
+html[data-theme="light"][data-layout="team-den"] #cockpitHealthStrip.td-cockpit-popover-open,
+html[data-layout="team-den"] body.theme-light #cockpitHealthStrip.td-cockpit-popover-open {
+  box-shadow: 0 14px 34px rgba(45, 34, 24, 0.16);
+}
+html[data-theme="light"][data-layout="team-den"] .td-presence-ring,
+html[data-layout="team-den"] body.theme-light .td-presence-ring {
+  border-color: var(--td-sidebar);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-layout="team-den"] .td-presence-ring.state-working {
+    animation: none;
+  }
+}
+/* --- End Team Den Layout Mode Phase 2 (wp-06a.15) --- */
 </style>
 </head>
 <body>
@@ -21641,6 +22159,11 @@ html[data-layout="team-den"][data-density="compact"] .md p {
           <span class="threads-inbox-peek-text" id="threadsInboxPeekText">Visual outputs waiting for review</span>
         </button>
       </div>
+      <nav class="td-hub-shortcuts" id="tdHubShortcuts" aria-label="Workspace shortcuts">
+        <button class="td-hub-btn" type="button" data-td-hub="inbox"><span>Inbox</span><span class="td-hub-badge" id="tdHubInboxBadge" style="display:none">0</span></button>
+        <button class="td-hub-btn" type="button" data-td-hub="tasks"><span>Tasks</span><span class="td-hub-badge" id="tdHubTasksBadge" style="display:none">0</span></button>
+        <button class="td-hub-btn" type="button" data-td-hub="fleet"><span>Fleet</span><span class="td-hub-badge" id="tdHubFleetBadge" style="display:none">0</span></button>
+      </nav>
       <div class="session-list" id="sessionList"></div>
     </div>
 
@@ -21921,6 +22444,8 @@ html[data-layout="team-den"][data-density="compact"] .md p {
         <button class="btn-icon hdr-star-btn" id="hdrStarBtn" type="button" title="Add to Favorites (★)" aria-label="Toggle Favorite" aria-pressed="false" style="display:none">&#9734;</button>
         <button class="btn-icon hdr-search-btn" id="hdrSearchBtn" type="button" title="Find in thread (Ctrl+Shift+F)" aria-label="Find in thread" style="display:none"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7" cy="7" r="4.75"/><line x1="10.6" y1="10.6" x2="14" y2="14"/></svg></button>
         <button class="btn-ghost hdr-drawer-btn" id="hdrDrawerBtn" type="button" title="Toggle Workspace Panel (Ctrl+J)" aria-label="Toggle Workspace Panel" aria-pressed="false" style="display:none"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.75" y="2.25" width="12.5" height="11.5" rx="2"/><line x1="10" y1="2.25" x2="10" y2="13.75"/></svg><span class="hdr-drawer-label">Panel</span><span class="hdr-drawer-badge" id="hdrDrawerActivityBadge" style="display:none"></span></button>
+        <button class="btn-ghost td-hdr-health-pill" id="tdHeaderHealthPill" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="cockpitHealthStrip" data-tone="healthy" title="Pack Health &amp; Pulse Checkpoints"><span class="td-health-dot" aria-hidden="true"></span><span class="td-health-label" id="tdHeaderHealthLabel">Healthy &middot; Pulse clean</span></button>
+        <button class="btn-ghost td-hdr-roster-btn" id="tdHdrRosterBtn" type="button" aria-pressed="false" title="Open live Pack Roster" aria-label="Open live Pack Roster"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="5.5" r="2.5"/><path d="M1.8 13.2a4.2 4.2 0 0 1 8.4 0"/><circle cx="11.5" cy="6" r="1.8"/><path d="M11.2 13.2h3.2a2.8 2.8 0 0 0-2.6-3.3"/></svg><span class="td-roster-btn-label">Roster</span><span class="count-pill" id="tdHdrRosterBadge" style="display:none">0</span></button>
         <button class="btn-ghost td-density-toggle-btn" id="hdrLayoutDensityBtn" type="button" aria-pressed="false" title="Toggle Cozy / Compact message density" aria-label="Message density Cozy, switch to Compact"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><line x1="2.5" y1="4" x2="13.5" y2="4"/><line x1="2.5" y1="8" x2="13.5" y2="8"/><line x1="2.5" y1="12" x2="13.5" y2="12"/></svg><span class="td-density-label">Cozy</span></button>
         <button class="btn-stop" id="hdrStopBtn" type="button" style="display:none">&#9632; Stop</button>
         <div class="hdr-more-wrap" id="hdrMoreWrap" style="display:none">
@@ -25195,6 +25720,7 @@ html[data-layout="team-den"][data-density="compact"] .md p {
 <script src="/js/beads-fullpage.js"></script>
 <script src="/js/task-recovery-ui.js"></script>
 <script src="/js/team-den-layout.js"></script>
+<script src="/js/team-den-phase2.js"></script>
 <script>
 (function () {
   const QUEUE_LS_KEY = "wolfeden_msg_queues_v1";
@@ -39451,6 +39977,9 @@ html[data-layout="team-den"][data-density="compact"] .md p {
     el.sessionList.replaceChildren(frag);
     state.lastSidebarRenderSig = treeSig;
     renderM4Surfaces();
+    if (window.WolfeDenTeamDenPhase2 && typeof window.WolfeDenTeamDenPhase2.onSidebarRendered === "function") {
+      try { window.WolfeDenTeamDenPhase2.onSidebarRendered(); } catch (_) {}
+    }
   }
 
   function resolveLiveShiftTarget(meta) {
@@ -69250,6 +69779,23 @@ html[data-layout="team-den"][data-density="compact"] .md p {
     };
   }
   // --- End Reusable ? Help Popover Controller (wp-e3l.28) ---
+
+  window._wolfedenTeamDenBridge = {
+    getSessions: function () { return Array.isArray(state.sessions) ? state.sessions : []; },
+    getCouncils: function () { return Array.isArray(state.councils) ? state.councils : []; },
+    getProjects: function () { return Array.isArray(state.projects) ? state.projects : []; },
+    getActiveId: function () { return state.activeId || ""; },
+    getActiveProjectId: function () { return state.activeProjectId || ""; },
+    getFleetSnapshot: function () { return typeof fleetSnapshotCache !== "undefined" ? fleetSnapshotCache : null; },
+    selectSession: function (id) { if (typeof selectSession === "function") return selectSession(id); },
+    selectCouncil: function (id) { if (typeof selectCouncil === "function") return selectCouncil(id); },
+    switchView: function (view, opts) { if (typeof switchView === "function") return switchView(view, opts); },
+    setDrawerOpen: function (open) { if (typeof setDrawerOpen === "function") return setDrawerOpen(open); },
+    forceSidebarRerender: function () {
+      state.lastSidebarRenderSig = "";
+      if (typeof renderSidebar === "function") renderSidebar();
+    }
+  };
 
   updateNotifyButton();
   connectSidebarEvents();
