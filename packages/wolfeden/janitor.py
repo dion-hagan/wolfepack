@@ -398,8 +398,13 @@ PROTECTED_FILENAMES = frozenset({
     # durable snapshot directory. Both outlive the worktree they were attached from,
     # so the janitor must never sweep them as stale project artifacts.
     "beads-attachments.json",
+    # Alpha self-PFP avatars (wp-l4a.3): the opt-in toggle and the durable
+    # ``~/.wolfepack/avatars/<handle>.webp`` cache with its ``.meta.json`` prompt
+    # sidecars. Regenerating an avatar costs a Nano Banana render, so a sweep must
+    # never prune them as stale state.
+    "avatar-config.json",
 })
-PROTECTED_DIR_NAMES = frozenset({".beads", ".git", "skills", "beads-attachments"})
+PROTECTED_DIR_NAMES = frozenset({".beads", ".git", "skills", "beads-attachments", "avatars"})
 
 
 def is_protected_path(path: pathlib.Path | str) -> bool:

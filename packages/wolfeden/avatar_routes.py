@@ -1,0 +1,480 @@
+"""HTTP route layer for the Alpha self-PFP avatars (wp-l4a.3 Phase 2).
+
+Stdlib only, and it never imports ``server`` (that is passed lazily as ``srv``),
+mirroring ``memory_routes.py`` / ``beads_attachments_routes.py`` /
+``task_recovery.py``. Every handler follows the module convention::
+
+    handle_*(handler, path, parts, query|payload, *, srv=None) -> bool
+
+returning ``True`` when the path shape matched and a response was sent, and
+``False`` so ``server.py`` can fall through to its own routing.
+
+All prompt derivation, provider guarding, caching and rate limiting live in
+``avatar_pipeline.py`` (Phase 1); this module only does demo/auth -> shape parse
+-> pipeline call -> HTTP mapping:
+
+* ``GET /api/alphas/avatar-config`` returns the opt-in toggle, style words and
+  pacing plus the resolved cache directory. A pure read, served in demo mode
+  too, exactly like the other ``/api/alphas`` reads.
+* ``PATCH /api/alphas/avatar-config`` is Human-only (demo mode -> 403): it flips
+  ``alpha_auto_pfp_enabled`` and/or replaces ``style_words`` (at most three).
+* ``GET /api/alphas/<handle>/avatar`` streams the cached ``.webp`` with
+  ``Content-Type: image/webp``, ``Cache-Control: public, max-age=3600`` and
+  ``X-Content-Type-Options: nosniff``. ``?meta=1`` answers the JSON sidecar
+  instead — including the exact ``prompt`` the portrait was generated from, so
+  the UI hover tooltip can explain a surprising avatar. ``404`` when the Alpha
+  has no avatar yet.
+* ``POST /api/alphas/<handle>/avatar/regenerate`` renders one Alpha's portrait
+  with ``force=True``. Any authenticated caller may use it (the Human owner, or
+  an Alpha regenerating *its own* self-portrait — an agent bearer token that
+  carries a different ``alpha_handle`` is refused). Demo mode -> 403.
+* ``POST /api/alphas/avatars/regenerate-all`` is Human-only (demo mode -> 403)
+  and triggers one gentle rate-limited backfill sweep (``max_batch=2``).
+
+The forbidden-provider guard surfaces as ``400 openrouter_image_gen_forbidden``:
+``avatar_pipeline`` raises it whenever a generator reached for anything other
+than Antigravity Nano Banana, and the message is passed through verbatim.
+"""
+
+from __future__ import annotations
+
+import urllib.parse
+
+import avatar_pipeline as _ap
+
+__all__ = [
+    "handle_get_avatar",
+    "handle_patch_avatar",
+    "handle_post_avatar",
+]
+
+#: Cache lifetime for a served avatar. The file is content-addressed by the
+#: Alpha's handle and only changes on an explicit regenerate, so an hour of
+#: browser caching is safe and keeps the roster view cheap.
+_AVATAR_CACHE_CONTROL = "public, max-age=3600"
+
+_CONFIG_SEGMENT = "avatar-config"
+_REGENERATE_ALL_SEGMENT = "regenerate-all"
+
+
+# ---------------------------------------------------------------------------
+# Shared helpers
+# ---------------------------------------------------------------------------
+
+
+def _q1(query, key: str, default: str = "") -> str:
+    """First value of *key* in a ``parse_qs`` dict, else *default*."""
+    values = (query or {}).get(key) or []
+    return str(values[0]) if values else default
+
+
+def _flag(query, key: str) -> bool:
+    """True when query *key* is one of the usual truthy spellings."""
+    return _q1(query, key).strip().lower() in ("1", "true", "yes", "on")
+
+
+def _seg(parts, index: int) -> str:
+    """Percent-decoded segment *index* of the raw path parts (never raises)."""
+    try:
+        return urllib.parse.unquote(str(parts[index]))
+    except IndexError:
+        return ""
+
+
+def _is_config_shape(parts) -> bool:
+    """True for exactly ``api/alphas/avatar-config``."""
+    return len(parts) == 3 and [str(p) for p in parts[:2]] == ["api", "alphas"] \
+        and str(parts[2]) == _CONFIG_SEGMENT
+
+
+def _is_avatar_shape(parts) -> bool:
+    """True for exactly ``api/alphas/<handle>/avatar`` (len 4)."""
+    return (
+        len(parts) == 4
+        and [str(p) for p in parts[:2]] == ["api", "alphas"]
+        and str(parts[3]) == "avatar"
+    )
+
+
+def _is_regenerate_shape(parts) -> bool:
+    """True for exactly ``api/alphas/<handle>/avatar/regenerate`` (len 5)."""
+    return (
+        len(parts) == 5
+        and [str(p) for p in parts[:2]] == ["api", "alphas"]
+        and str(parts[3]) == "avatar"
+        and str(parts[4]) == "regenerate"
+    )
+
+
+def _is_regenerate_all_shape(parts) -> bool:
+    """True for exactly ``api/alphas/avatars/regenerate-all`` (len 4).
+
+    Note the deliberate ordering against :func:`_is_regenerate_shape`: this shape
+    is ``len 4`` and the per-handle regenerate is ``len 5``, so an Alpha whose
+    handle happens to be ``avatars`` still routes unambiguously.
+    """
+    return (
+        len(parts) == 4
+        and [str(p) for p in parts[:2]] == ["api", "alphas"]
+        and str(parts[2]) == "avatars"
+        and str(parts[3]) == _REGENERATE_ALL_SEGMENT
+    )
+
+
+def _demo_mode(srv) -> bool:
+    """The server's demo-mode flag (``srv`` is the lazily-passed ``server`` module)."""
+    return bool(getattr(srv, "DEMO_MODE", False))
+
+
+def _resolve_alphas(srv) -> list[dict]:
+    """The live Alpha roster, or ``[]`` when the roster cannot be read.
+
+    Prefers the ``srv._council`` module the server already imported so a test
+    that monkeypatches ``server._council`` is honoured, and falls back to a
+    direct import when this module is driven standalone.
+    """
+    council = getattr(srv, "_council", None)
+    if council is None:
+        try:
+            import council as council  # noqa: PLC0415 - standalone fallback
+        except ImportError:
+            return []
+    try:
+        return [rec for rec in council.list_alphas() if isinstance(rec, dict)]
+    except Exception:
+        return []
+
+
+def _find_alpha(srv, handle: str) -> dict:
+    """The roster record for *handle*, or a minimal stand-in when unrostered."""
+    council = getattr(srv, "_council", None)
+    if council is not None:
+        try:
+            found = council.find_alpha(handle)
+        except Exception:
+            found = None
+        if isinstance(found, dict) and found:
+            return found
+    return {"handle": handle, "name": handle.capitalize()}
+
+
+def _send_pipeline_error(handler, outcome: dict) -> None:
+    """Map a failed pipeline outcome onto a status code.
+
+    ``openrouter_image_gen_forbidden`` and every other caller error -> ``400``;
+    a missing Nano Banana / WebP encoder or a generation timeout -> ``503``
+    (the request was fine, the machine cannot render right now); anything else
+    -> ``500``.
+    """
+    code = str(outcome.get("code") or "generation_failed")
+    error = str(outcome.get("error") or "avatar generation failed")
+    if code == "auto_pfp_disabled":
+        handler._json(403, {"ok": False, "error": error, "code": code})
+        return
+    if code in ("nano_banana_unavailable", "webp_encoder_unavailable", "generation_timeout"):
+        handler._json(503, {"ok": False, "error": error, "code": code})
+        return
+    if code in ("openrouter_image_gen_forbidden", "invalid_handle", "too_many_style_words",
+                "invalid_body"):
+        handler._json(400, {"ok": False, "error": error, "code": code})
+        return
+    handler._json(500, {"ok": False, "error": error, "code": code})
+
+
+def _read_optional_body(handler, max_bytes: int = 100_000) -> dict:
+    """Read an optional JSON body, returning ``{}`` for an absent or bad one.
+
+    The two POST routes are meaningful with no body at all, so a missing or
+    malformed payload must not be a ``400``.
+
+    Note the drain condition: ``handler._read_json_body`` reads the declared
+    ``Content-Length`` *before* it validates the bytes, so a malformed payload
+    has already drained the socket. Only an *oversized* body is still sitting in
+    the buffer, and draining that is what keeps the connection reusable —
+    draining unconditionally would block on an empty socket until the client
+    timed out.
+    """
+    try:
+        length = int(handler.headers.get("Content-Length") or 0)
+    except (TypeError, ValueError):
+        length = 0
+    try:
+        return handler._read_json_body(max_bytes=max_bytes)
+    except (ValueError, UnicodeDecodeError):
+        if length > max_bytes:
+            try:
+                handler._drain_unread_body(max_bytes=max_bytes)
+            except Exception:
+                pass
+        return {}
+
+
+def _validate_style_override(payload: dict) -> tuple[list[str] | None, dict | None]:
+    """Validate an optional ``style_words`` override.
+
+    Returns ``(words, None)`` on success (``None`` words when the key was absent)
+    or ``(None, error_body)`` when the caller supplied more than
+    ``MAX_STYLE_WORDS`` non-empty words. The route rejects the overage instead of
+    silently truncating: the pipeline truncates a *stored* config for
+    robustness, but a live request deserves a straight answer.
+    """
+    if "style_words" not in payload:
+        return None, None
+    raw = payload.get("style_words")
+    if raw is None:
+        return [], None
+    if isinstance(raw, str):
+        supplied = [part for part in raw.split(",") if part.strip()]
+    elif isinstance(raw, (list, tuple)):
+        supplied = [part for part in raw if str(part or "").strip()]
+    else:
+        return None, {
+            "ok": False,
+            "code": "invalid_body",
+            "error": "style_words must be a list of strings or a comma-separated string",
+        }
+    if len(supplied) > _ap.MAX_STYLE_WORDS:
+        return None, {
+            "ok": False,
+            "code": "too_many_style_words",
+            "error": f"style_words accepts at most {_ap.MAX_STYLE_WORDS} words",
+        }
+    return _ap.sanitize_style_words(raw), None
+
+
+# ---------------------------------------------------------------------------
+# GET /api/alphas/avatar-config and GET /api/alphas/<handle>/avatar
+# ---------------------------------------------------------------------------
+
+
+def handle_get_avatar(handler, path: str, parts: list, query, *, srv=None) -> bool:
+    """Serve the avatar config, one cached avatar, or one avatar's metadata.
+
+    Both shapes are reads: like the sibling ``GET /api/alphas`` roster read they
+    need no credentials and are served in demo mode too (demo mode simply has no
+    avatars on disk, so the image route answers ``404``).
+    """
+    if _is_config_shape(parts):
+        handler._json(200, {"ok": True, "config": _ap.get_avatar_config()})
+        return True
+
+    if not _is_avatar_shape(parts):
+        return False
+
+    raw_handle = _seg(parts, 2)
+    try:
+        handle = _ap.normalize_handle(raw_handle)
+    except ValueError as exc:
+        handler._json(400, {"ok": False, "error": str(exc), "code": "invalid_handle"})
+        return True
+
+    if _flag(query, "meta"):
+        meta = _ap.get_avatar_meta(handle)
+        if meta is None:
+            handler._json(404, {
+                "ok": False,
+                "error": f"no avatar metadata for @{handle}",
+                "code": "avatar_not_generated",
+                "handle": handle,
+            })
+            return True
+        handler._json(200, {"ok": True, "handle": handle, "meta": meta})
+        return True
+
+    avatar_path = _ap.get_avatar_path(handle)
+    if not _ap.avatar_exists(handle):
+        handler._json(404, {
+            "ok": False,
+            "error": f"@{handle} has no generated avatar yet",
+            "code": "avatar_not_generated",
+            "handle": handle,
+        })
+        return True
+    try:
+        data = avatar_path.read_bytes()
+    except OSError as exc:
+        handler._json(500, {
+            "ok": False,
+            "error": f"could not read avatar: {exc}",
+            "code": "avatar_read_failed",
+        })
+        return True
+    # ``_send`` already stamps ``X-Content-Type-Options: nosniff``; the explicit
+    # cache lifetime is what lets the roster view skip a re-fetch per render.
+    handler._send(
+        200,
+        data,
+        content_type="image/webp",
+        cache_control=_AVATAR_CACHE_CONTROL,
+    )
+    return True
+
+
+# ---------------------------------------------------------------------------
+# PATCH /api/alphas/avatar-config
+# ---------------------------------------------------------------------------
+
+
+def handle_patch_avatar(handler, path: str, parts: list, query, *, srv=None) -> bool:
+    """Update the opt-in toggle and/or the style words (Human-only).
+
+    Ordering mirrors the other Tier-3 mutations in ``server.py``: demo mode is
+    refused first (draining the unread body), then the human-only gate, then the
+    JSON body is read and validated. ``server.py``'s ``do_PATCH`` does not
+    pre-read the body, so this handler owns the read and passes
+    ``drain_body=True`` on the refusal paths.
+    """
+    if not _is_config_shape(parts):
+        return False
+    if _demo_mode(srv):
+        handler._drain_unread_body()
+        handler._json(403, {"ok": False, "error": "Avatar config is read-only in demo mode"})
+        return True
+    caller = handler._require_human_caller(
+        agent_code="human_approval_required",
+        agent_msg="Changing the Alpha avatar settings is restricted to Human/CEO",
+        drain_body=True,
+    )
+    if caller is None:
+        return True
+    try:
+        content_length = int(handler.headers.get("Content-Length") or 0)
+    except (TypeError, ValueError):
+        content_length = 0
+    try:
+        payload = handler._read_json_body(max_bytes=100_000)
+    except (ValueError, UnicodeDecodeError):
+        if content_length > 100_000:
+            try:
+                handler._drain_unread_body(max_bytes=100_000)
+            except Exception:
+                pass
+        handler._json(400, {"ok": False, "error": "invalid JSON body", "code": "invalid_body"})
+        return True
+    if not isinstance(payload, dict):
+        handler._json(400, {"ok": False, "error": "body must be a JSON object",
+                            "code": "invalid_body"})
+        return True
+
+    patch: dict = {}
+    if "alpha_auto_pfp_enabled" in payload:
+        raw_enabled = payload.get("alpha_auto_pfp_enabled")
+        if isinstance(raw_enabled, str):
+            patch["alpha_auto_pfp_enabled"] = raw_enabled.strip().lower() in ("1", "true", "yes", "on")
+        else:
+            patch["alpha_auto_pfp_enabled"] = bool(raw_enabled)
+    style_words, style_err = _validate_style_override(payload)
+    if style_err is not None:
+        handler._json(400, style_err)
+        return True
+    if style_words is not None:
+        patch["style_words"] = style_words
+    if not patch:
+        handler._json(400, {
+            "ok": False,
+            "error": "provide alpha_auto_pfp_enabled and/or style_words",
+            "code": "invalid_body",
+        })
+        return True
+
+    try:
+        config = _ap.save_config(patch)
+    except (OSError, ValueError) as exc:
+        handler._json(400, {"ok": False, "error": str(exc), "code": "invalid_config"})
+        return True
+    handler._json(200, {"ok": True, "config": {**config, "avatars_dir": str(_ap.get_avatars_dir()),
+                                              "size": _ap.AVATAR_SIZE}})
+    return True
+
+
+# ---------------------------------------------------------------------------
+# POST /api/alphas/<handle>/avatar/regenerate and /api/alphas/avatars/regenerate-all
+# ---------------------------------------------------------------------------
+
+
+def handle_post_avatar(handler, path: str, parts: list, query, *, srv=None) -> bool:
+    """Regenerate one Alpha's avatar, or sweep a gentle batch of missing ones.
+
+    ``server.py`` calls this *before* its generic body read (both routes are
+    meaningful with an empty body), so this handler reads the optional JSON
+    itself. ``do_POST`` has already run ``_enforce_mutation_auth``, which
+    requires an authenticated Human or agent caller before either branch runs.
+    """
+    is_one = _is_regenerate_shape(parts)
+    is_all = _is_regenerate_all_shape(parts)
+    if not is_one and not is_all:
+        return False
+
+    if _demo_mode(srv):
+        handler._drain_unread_body()
+        handler._json(403, {"ok": False, "error": "Avatar generation is disabled in demo mode"})
+        return True
+
+    if is_all:
+        caller = handler._require_human_caller(
+            agent_code="human_approval_required",
+            agent_msg="Regenerating every Alpha avatar is restricted to Human/CEO",
+            drain_body=True,
+        )
+        if caller is None:
+            return True
+        payload = _read_optional_body(handler)
+        try:
+            max_batch = int(payload.get("max_batch", 2))
+        except (TypeError, ValueError):
+            max_batch = 2
+        outcome = _ap.run_rate_limited_backfill(
+            _resolve_alphas(srv),
+            max_batch=max_batch,
+            force=bool(payload.get("force", False)),
+        )
+        if not outcome.get("ok"):
+            _send_pipeline_error(handler, outcome)
+            return True
+        handler._json(200, {"ok": True, **outcome})
+        return True
+
+    # Per-Alpha regenerate: the Human owner may refresh anyone; an agent bearer
+    # token may ONLY refresh its own matching Alpha self-portrait (fail-closed
+    # when an agent token carries no alpha_handle, e.g. Pup/Beta/Den-Lead).
+    caller = handler._require_authenticated_caller()
+    if caller is None:
+        handler._drain_unread_body()
+        return True
+    try:
+        handle = _ap.normalize_handle(_seg(parts, 2))
+    except ValueError as exc:
+        handler._drain_unread_body()
+        handler._json(400, {"ok": False, "error": str(exc), "code": "invalid_handle"})
+        return True
+    if caller.get("kind") == "agent":
+        caller_handle = str(caller.get("alpha_handle") or "").strip().lstrip("@").lower()
+        if not caller_handle or caller_handle != handle:
+            handler._drain_unread_body()
+            handler._json(403, {
+                "ok": False,
+                "error": "An Alpha may only regenerate its own self-portrait",
+                "code": "self_pfp_only",
+            })
+            return True
+
+    payload = _read_optional_body(handler)
+    style_words, style_err = _validate_style_override(payload)
+    if style_err is not None:
+        handler._json(400, style_err)
+        return True
+    try:
+        outcome = _ap.generate_alpha_avatar(
+            _find_alpha(srv, handle),
+            force=True,
+            style_words=style_words,
+        )
+    except _ap.AvatarProviderForbiddenError as exc:
+        handler._json(400, {"ok": False, "error": str(exc),
+                            "code": "openrouter_image_gen_forbidden"})
+        return True
+    if not outcome.get("ok"):
+        _send_pipeline_error(handler, outcome)
+        return True
+    handler._json(200, {"ok": True, **outcome})
+    return True

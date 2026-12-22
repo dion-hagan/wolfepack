@@ -99,6 +99,7 @@ import perf_metrics as _perf_metrics  # noqa: E402
 import channels_routes as _channels_routes  # noqa: E402
 import beads_attachments_routes as _beads_attachments_routes  # noqa: E402
 import memory_routes as _memory_routes  # noqa: E402
+import avatar_routes as _avatar_routes  # noqa: E402
 ROOT = HERE.parent.parent
 PACKRUN_DIR = ROOT / "packages" / "packrun"
 RUNS_DIR = PACKRUN_DIR / "runs"
@@ -25610,6 +25611,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 total = len(_demo_data.DEMO_THREAD_ITEMS) if meta["id"] == "claude:demo-wolfe-main" else 1
                 self._json(200, {"meta": meta, "items": items, "total": total})
                 return
+        if _avatar_routes.handle_get_avatar(self, path, parts, query, srv=sys.modules[__name__]):
+            return
         if path == "/api/providers" and len(parts) == 2:
             refresh = query.get("refresh", [""])[0].strip().lower() in ("1", "true", "yes")
             self._json(200, _get_providers_cached(refresh=refresh, allow_stale=not refresh))
@@ -27681,6 +27684,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         )
                 self._send_beads_result(res, extra={"project_id": ctx["project_id"]})
                 return
+            if _avatar_routes.handle_patch_avatar(self, path, parts, query, srv=sys.modules[__name__]):
+                return
             self._json(404, {"error": "not found"})
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             pass
@@ -28900,6 +28905,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._post_server_restart_resume_dismiss(payload_r)
             return
         max_body = 12_000_000 if path == "/api/uploads" else 1_000_000
+        if _avatar_routes.handle_post_avatar(self, path, parts, query, srv=sys.modules[__name__]):
+            return
         if (
             len(parts) >= 4
             and parts[:2] == ["api", "beads"]

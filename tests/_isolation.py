@@ -150,6 +150,11 @@ SANDBOXED_ATTRS = (
     ("task_recovery", "DEFAULT_RECOVERY_CONFIG_PATH", ".wolfepack/task-recovery-config.json"),
     ("antigravity_store", "ANTIGRAVITY_BRAIN_DIR", ".gemini/antigravity/brain"),
     ("antigravity_store", "ANTIGRAVITY_CLI_BRAIN_DIR", ".gemini/antigravity-cli/brain"),
+    # Alpha self-PFP avatars (wp-l4a.3): the durable ``<handle>.webp`` cache and
+    # the opt-in ``avatar-config.json``. Both resolve through env vars first, so
+    # they are sandboxed by attribute *and* by the env vars below.
+    ("avatar_pipeline", "DEFAULT_AVATARS_DIR", ".wolfepack/avatars"),
+    ("avatar_pipeline", "DEFAULT_AVATAR_CONFIG_PATH", ".wolfepack/avatar-config.json"),
 )
 
 # Env vars that, when they point at live home state, must be dropped rather than
@@ -197,6 +202,8 @@ _SANDBOX_ONLY_ENV_VARS = (
     ("WOLFEPACK_PROPOSALS_DIR", ".wolfepack/skill-proposals"),
     ("WOLFEDEN_GATE0_AUDIT_LOG", ".wolfepack/gate0-tool-audit.jsonl"),
     ("WOLFEPACK_GATE0_AUDIT_LOG", ".wolfepack/gate0-tool-audit.jsonl"),
+    ("WOLFEPACK_AVATARS_DIR", ".wolfepack/avatars"),
+    ("WOLFEPACK_AVATAR_CONFIG_PATH", ".wolfepack/avatar-config.json"),
 )
 
 _SANDBOX_ROOT: pathlib.Path | None = None
