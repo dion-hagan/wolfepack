@@ -26905,6 +26905,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
 <script src="/js/four-page-shell.js"></script>
 <script src="/js/performance-activity-tree.js"></script>
 <script src="/js/visual-inbox.js"></script>
+<script src="/js/bead-attachments.js"></script>
 <script src="/js/beads-timeline.js"></script>
 <script src="/js/beads-initiatives-bar.js"></script>
 <script src="/js/beads-saved-views.js"></script>
@@ -29782,7 +29783,8 @@ html[data-layout="team-den"] .inbox-routine-toggle {
       + '<div class="code-head html-report-head"><span class="code-head-left">'
       + '<span class="code-lang-dot" style="background:' + esc(dotColor) + '"></span>'
       + '<span class="code-lang">' + langLabel + "</span>" + linesLabel + streamingPill
-      + '</span><span class="html-report-head-right">' + segHtml + panelBtn + expandBtn + copyBtn + '</span></div>'
+      + '</span><span class="html-report-head-right">' + segHtml + panelBtn + expandBtn + copyBtn
+      + (typeof window !== "undefined" && window.WolfeDenBeadAttachments && window.WolfeDenBeadAttachments.chatCardAttachHtml ? window.WolfeDenBeadAttachments.chatCardAttachHtml(cardKey, rawCode, normLang, streaming) : "") + '</span></div>'
       + previewPane
       + '<div class="html-report-code-pane"><pre><code>' + highlightCode(rawCode, normLang) + "</code></pre></div>"
       + "</div>";
@@ -34025,6 +34027,11 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     }
     const updated = src && src.updated_at ? formatPrettyBeadLocalTime(src.updated_at, o) : "";
     if (updated) metaParts.push('<span class="bead-pretty-updated">Updated ' + esc(updated) + "</span>");
+    // wp-ew5.2: attachment count pill on Preview Deck / pretty bead summaries.
+    if (typeof window !== "undefined" && window.WolfeDenBeadAttachments && window.WolfeDenBeadAttachments.countPillHtml) {
+      const baPill = window.WolfeDenBeadAttachments.countPillHtml(src);
+      if (baPill) metaParts.push(baPill);
+    }
 
     const rightParts = [];
     if (modeBadge) {
@@ -43689,6 +43696,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
       + '<button type="button" data-artifact-action="pin" class="' + (isPinned ? "is-pinned" : "") + '" aria-pressed="' + (isPinned ? "true" : "false") + '" title="' + (isPinned ? "Unpin and clear persisted document" : "Pin document across shift rotations") + '">' + (isPinned ? "Unpin" : "Pin") + "</button>"
       + '<button type="button" data-artifact-action="copy" title="Copy artifact content">Copy</button>'
       + '<button type="button" data-artifact-action="download" title="Download artifact">Download</button>'
+      + (typeof window !== "undefined" && window.WolfeDenBeadAttachments && window.WolfeDenBeadAttachments.artifactAttachHtml ? window.WolfeDenBeadAttachments.artifactAttachHtml(art, idx) : "")
       + '<button type="button" data-artifact-action="fullscreen" title="' + (state.drawerFullscreen ? "Exit fullscreen" : "Fullscreen panel") + '">' + (state.drawerFullscreen ? "Exit" : "Fullscreen") + "</button>"
       + '<button type="button" data-artifact-action="jump"' + (jumpable ? "" : " disabled") + ' title="' + esc(jumpTitle) + '">Jump to message</button>'
       + '<button type="button" data-artifact-action="close-doc" title="Close document and clear persisted state">Close</button>'
@@ -64540,7 +64548,8 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     const packHtml = '<span class="bead-pack-pill" title="Pack: ' + esc(pack.name) + '">'
       + '<span class="bead-pack-dot" style="background:' + esc(pack.color) + '"></span>'
       + '<span class="bead-pack-pill-name">' + esc(pack.name) + "</span></span>";
-    const contextHtml = '<div class="bead-context-row">' + renderOwnerChipHtml(bead) + packHtml + renderPrPillHtml(bead) + renderBeadEtaPillHtml(bead, colKey) + "</div>";
+    const contextHtml = '<div class="bead-context-row">' + renderOwnerChipHtml(bead) + packHtml + renderPrPillHtml(bead) + renderBeadEtaPillHtml(bead, colKey)
+      + (typeof window !== "undefined" && window.WolfeDenBeadAttachments && window.WolfeDenBeadAttachments.countPillHtml ? window.WolfeDenBeadAttachments.countPillHtml(bead) : "") + "</div>";
     const assignQuickHtml = options.unassignedQuickAssign ? buildQuickAssignSelectHtml(bead) : "";
     // Zone 3 — footer revealed on hover/focus: primary CTA + overflow menu.
     const primaryHtml = closed
@@ -67259,7 +67268,8 @@ html[data-layout="team-den"] .inbox-routine-toggle {
       body.innerHTML =
         '<div class="bead-show-sitrep-banner ' + esc(beadShowStateClass(colKey)) + '">' + bannerInner + "</div>"
         + '<div class="bead-show-grid">'
-        + '<div class="bead-show-main">' + dossierCard + depsCard + timelineCard + "</div>"
+        + '<div class="bead-show-main">' + dossierCard + depsCard + timelineCard
+        + (typeof window !== "undefined" && window.WolfeDenBeadAttachments && window.WolfeDenBeadAttachments.beadShowHtml ? window.WolfeDenBeadAttachments.beadShowHtml(bead, we, bid) : "") + "</div>"
         + '<div class="logstat-rail-col bead-show-rail">' + railHtml + "</div>"
         + "</div>";
     }

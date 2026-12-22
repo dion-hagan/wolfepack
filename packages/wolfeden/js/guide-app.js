@@ -561,6 +561,36 @@
       see_also: ["task-recovery-watchdog", "zero-drop-health-kpi"]
     },
     {
+      slug: "progression-story",
+      term: "Progression Story",
+      aliases: ["Bead Timeline"],
+      category: "Multi-Agent Coordination",
+      short_def: "The chronological, per-bead record of its whole life — created, status moves, notes, PR/CI events, and its staged deliverables (mockups, design specs, audit reports, screenshots) — assembled server-side from the bead's own fields plus the project's bead-attachments sidecar.",
+      where_seen: "wolfeden.story[] / wolfeden.attachments[] on GET /api/beads/<bead_id>; the Bead show page Progression Story card; scripts/bead-attach.py, POST /api/beads/<bead_id>/attachments, or auto-capture from html mockup / html design / html audit fences.",
+      why_matters: "Turns scattered chat history into a durable, reviewable deliverable trail per bead, so any reviewer can reconstruct what happened, when, and what it produced without re-reading the thread.",
+      see_also: ["bead", "bead-attachment", "attachment-gallery"]
+    },
+    {
+      slug: "bead-attachment",
+      term: "Bead Attachment",
+      aliases: [],
+      category: "Multi-Agent Coordination",
+      short_def: "A deliverable file (HTML/SVG report, mockup, design, screenshot, diff, diagram, doc, or any file up to 10 MB) stored in the project's git-native bead-attachments sidecar and linked to one Bead with a work-stage badge, a kind, an author, and an origin; identical content is deduplicated by hash.",
+      where_seen: "Attach button on chat HTML report cards, right-sidebar Artifacts, and the Visual Output Inbox viewer; drag-and-drop or Upload on the Bead show page; POST /api/beads/<id>/attachments; scripts/bead-attach.py; the paperclip count pill on bead cards and Preview Deck rows.",
+      why_matters: "Deliverables stop living in scrollback: each one is content-hashed, deduplicated, and fence-checked, and HTML/SVG previews render in a sandboxed iframe with no same-origin access to the app.",
+      see_also: ["progression-story", "attachment-gallery", "bead"]
+    },
+    {
+      slug: "attachment-gallery",
+      term: "Attachment Gallery",
+      aliases: [],
+      category: "Multi-Agent Coordination",
+      short_def: "The filterable grid of a Bead's attachments on the Bead show page — filter by kind and stage, preview inline (sandboxed HTML/SVG iframe, image lightbox, Markdown/PDF/text modal), download, or drag-and-drop upload — sitting beside the Progression Story.",
+      where_seen: "Bead show page -> Attachments card (drop files anywhere on it); the total shows as a count pill on bead cards and Preview Deck rows.",
+      why_matters: "A reviewer reconstructs everything a Bead produced in one screen — desktop, iPad, or iPhone — without opening threads or file paths.",
+      see_also: ["bead-attachment", "progression-story", "saved-views"]
+    },
+    {
       slug: "saved-views",
       term: "Saved Views",
       aliases: ["Tasks Page Views"],

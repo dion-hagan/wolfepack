@@ -146,8 +146,18 @@
 
 ### Progression Story (Bead Timeline)
 - **Plain English:** The chronological, per-bead record of its whole life — created, status moves, notes, PR/CI events, and its staged deliverables (mockups, design specs, audit reports, screenshots) — assembled server-side from the bead's own fields plus the project's bead-attachments sidecar.
-- **Where you see it:** The `wolfeden.story[]` and `wolfeden.attachments[]` blocks on `GET /api/beads/<bead_id>` (Bead show page timeline); deliverables are attached with `scripts/bead-attach.py` / `POST /api/beads/<bead_id>/attachments`, or auto-captured from fenced blocks tagged `html mockup` / `html design` / `html audit`.
+- **Where you see it:** The `wolfeden.story[]` and `wolfeden.attachments[]` blocks on `GET /api/beads/<bead_id>`; the Bead show page renders it as the stage-badged **Progression Story** card (a **View** button jumps to the linked file in the Attachment Gallery); deliverables are attached with `scripts/bead-attach.py` / `POST /api/beads/<bead_id>/attachments`, the in-app **Attach** buttons, or auto-captured from fenced blocks tagged `html mockup` / `html design` / `html audit`.
 - **Why it matters:** It turns scattered chat history into a durable, reviewable deliverable trail per bead, so any reviewer can reconstruct what happened, when, and what it produced without re-reading the thread. Only explicitly tagged deliverables are captured — routine status cards and Pulse rollups never land on the timeline.
+
+### Bead Attachment
+- **Plain English:** A deliverable file (HTML/SVG report, mockup, design, screenshot, diff, diagram, doc, or any file up to 10 MB) stored in the project's git-native bead-attachments sidecar and linked to one Bead with a work-stage badge (`scoping → closed`), a kind, an author, and an origin (`upload`, `chat_card`, `visual_inbox`, `artifact`, `cli`, `auto_capture`). Identical content is deduplicated by hash.
+- **Where you see it:** The **Attach** button on chat HTML report cards, right-sidebar Artifacts, and the Visual Output Inbox viewer; drag-and-drop or **Upload** on the Bead show page; `POST /api/beads/<id>/attachments` and `scripts/bead-attach.py`; the paperclip count pill on bead cards and Preview Deck rows.
+- **Why it matters:** Deliverables stop living in scrollback: each one is content-hashed, deduplicated, and fence-checked (session-type restrictions surface an exact message instead of failing silently), and HTML/SVG previews render in a sandboxed iframe with no same-origin access to the app.
+
+### Attachment Gallery
+- **Plain English:** The filterable grid of a Bead's attachments on the Bead show page — filter by kind and stage, preview inline (sandboxed HTML/SVG iframe, image lightbox, Markdown/PDF/text modal), download, or drag-and-drop upload — sitting beside the Progression Story.
+- **Where you see it:** Bead show page → **Attachments** card (drop files anywhere on it); the total shows as a count pill on bead cards and Preview Deck rows. Works with touch on tablets and phones.
+- **Why it matters:** A reviewer reconstructs everything a Bead produced in one screen — desktop, iPad, or iPhone — without opening threads or file paths.
 
 ### Saved Views (Tasks Page Views)
 - **Plain English:** Named, reusable snapshots of your Tasks page filter, sort, layout (`Timeline` / `Board` / `By Agent` / `DAG / List`), search, initiative, and `Group by Initiative` combination—for example, `P0 - Initiative` showing all P0 tasks grouped by Initiative in one click.
