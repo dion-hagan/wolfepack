@@ -16,38 +16,60 @@ The loop and its rules: `docs/incident-response.md` in the wolfepack repo.
 2. Run `python alertwatch.py` (this skill's folder) once.
    - The first time, mark the history as handled with `--mark`, after sending a responder to
      anything still open that matters.
-3. **Start the primary watch as a background task:** `bash <skill dir>/alertwait.sh` (run in the
-   background). It polls every 2 minutes and exits on a NEW incident, and its completion notice
-   reaches Wolfe even mid-turn. **Session crons fire only while the session is idle**, so a busy
-   evening silences a cron-only watch. After handling an incident, run `alertwatch.py --mark` and
-   start `alertwait.sh` again.
-4. Create two crons as the backup and the report (CronCreate; both live only for the session and expire after 7 days, so
-   re-create them after a restart and tell <MANAGER_NAME>):
-   - **Watch** every 10 minutes, at off minutes (e.g. `4,14,24,34,44,54 * * * *`), with the
-     prompt in "The watch prompt" below.
-   - **Morning report** daily shortly before <MANAGER_NAME> starts (e.g. `47 7 * * *`), with the prompt
-     in "The morning report" below.
+3. **Register the watch as a WolfeDen server-side schedule — never an in-session one.** Do not use
+   `alertwait.sh`, in-session `schedule()`, or CronCreate crons for this watch: a background task
+   keeps the agent subprocess alive between turns, which strands queued UI messages on the
+   thread, blocks `Send Now`, and stalls the Pulse drain (wp-06a.11). A server-side schedule
+   fires from the WolfeDen server process no matter what any session is doing, and it survives
+   restarts.
+   - `POST /api/schedules` is human-only: an agent Bearer token gets `403 human_approval_required`.
+     Prepare both payloads below, hand them to <MANAGER_NAME> for a one-time creation in the
+     Schedules panel, and file an `ops` Bead carrying the payloads. Never create duplicates:
+     server-side schedules persist; they do not expire after 7 days.
+   - **Watch** payload: name "Incident watch", cron `4,14,24,34,44,54 * * * *`, `trigger_on`
+     `nonzero`, `action_type` `reply_thread`, model `deepseek`, `timeout_sec` 60, cwd the
+     wolfepack repo root, `check_cmd` `python "<skill dir>/alertcheck.py"`, `target_session_id`
+     the Wolfe thread id, and the prompt in "The watch prompt" below.
+   - **Morning report** payload: name "Morning incident report", cron `47 7 * * *`, `trigger_on`
+     `always`, `action_type` `reply_thread`, the same target session, and the prompt in "The
+     morning report" below.
+   - The check command runs inside the server process, so the server environment must carry
+     `ALERTS_TOKEN_FILE` (and any `ALERTS_*` overrides). Confirm that before handing the payloads
+     over.
+4. Verify with `GET /api/schedules` that both schedules exist and are enabled, and tell
+   <MANAGER_NAME> the watch is live. After every incident you handle, run
+   `python <skill dir>/alertwatch.py --mark` so the next tick does not re-report it; no watch
+   process needs restarting — the schedule ticks on its own.
 
 ## The watch prompt
 
-> Alert watch (keep it cheap). Run `python <skill dir>/alertwatch.py`.
-> - Output `quiet`, or only STILL OPEN lines already handled: one line, no action. If a STILL
->   OPEN incident now meets the resolve rule (docs/incident-response.md), tell <MANAGER_NAME>, then resolve it.
-> - Output with NEW lines:
->   1. Run the script again with `--mark`.
+The schedule fires only when `alertcheck.py` exits non-zero (a NEW incident, or a read failure),
+and the scheduler interpolates its stdout into the prompt at the `{check_output}` marker. A quiet
+night costs zero tokens and no session is kept alive between ticks.
+
+> Alert watch fired (server schedule; keep it cheap). The check output was:
+>
+> {check_output}
+>
+> - Lines under NEW:
+>   1. Run `python <skill dir>/alertwatch.py --mark`.
 >   2. Spawn one read-only responder per new incident (group related ones) with
 >      `agents/incident-responder-brief.md`. Use the middle model tier at high effort, or the top
 >      tier for sev1.
 >   3. Tell <MANAGER_NAME> in one line what fired and that a responder is on it. For sev1, also send a push
 >      notification.
+> - Only STILL OPEN lines already handled: one line, no action. If a STILL OPEN incident now
+>   meets the resolve rule (docs/incident-response.md), tell <MANAGER_NAME>, then resolve it.
+> - `ALERTWATCH READ FAILED`: check the run history at `GET /api/schedules/<id>/runs`. Tell
+>   <MANAGER_NAME> only if the run before this one also shows a failed check; otherwise stay
+>   silent — the next tick retries.
 > - When a responder reports:
 >   - File a card (In progress) with the cause and evidence.
->   - Spawn a builder at once. The fix must remove the root cause; more logging is not a fix.
+>   - Spawn a builder at once. The fix must remove the root cause, not add more logging.
 >   - Review it by risk and merge it when safe.
 >   - Anything that needs <MANAGER_NAME> goes to their ops board, and the PR is labelled
 >     `blocked: waiting on <MANAGER_NAME>`.
->   - If it's only alert noise, fix the alert's definition in the repo.
-> - `ALERTWATCH READ FAILED`: retry next tick; tell <MANAGER_NAME> if it fails twice in a row.
+>   - If this is only alert noise, fix the alert definition in the repo.
 
 ## The morning report
 
