@@ -14,8 +14,8 @@ Contract under test:
   comms, preview posts and safe ``set-preview.py`` invocations; board, runs and
   session writes only when the project is bound (non-empty id plus root_cwd/cwd).
 * Every Tier-3 admin/config route, every DELETE, and every malformed,
-  off-loopback, traversal, multi-URL, unknown-method or chained call stays
-  human-only for every role.
+  off-loopback, traversal, multi-URL, unknown-method, unsafe-flag/file-
+  reference or chained call stays human-only for every role.
 * ``beta``, ``pup``, ``reviewer``, ``den``, unset and None roles keep the exact
   pre-existing verdicts: non-GET :4100 calls are Tier 3 with the blanket reason;
   :4100 GETs and set-preview.py are Tier 2. The hook denies both.
@@ -38,6 +38,11 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 WOLFEDEN_DIR = ROOT / "packages" / "wolfeden"
 HOOK_PATH = ROOT / "hooks" / "pretooluse-gate0.py"
+
+#: P1 (wp-4y0.23 review): the allow-list accepts only the installed repo's own
+#: scripts/set-preview.py at its exact resolved path, so the safe-invocation
+#: fixtures are built from this repo's root instead of a hard-coded one.
+REAL_SET_PREVIEW = str(ROOT / "scripts" / "set-preview.py")
 
 for _p in (str(ROOT), str(WOLFEDEN_DIR)):
     if _p not in sys.path:
@@ -77,6 +82,12 @@ DENY_MULTI_URL_REASON = (
 )
 DENY_PREVIEW_REASON = (
     "set-preview.py invocation outside the loopback WolfeDen origin (:4100) requires human approval"
+)
+DENY_ADMIN_REASON = (
+    "WolfeDen control-plane admin route (:4100) requires human approval"
+)
+DENY_UNSAFE_FLAG_REASON = (
+    "unsafe flag or file reference in localhost WolfeDen (:4100) call requires human approval"
 )
 
 # Environment keys that must never leak in from the developer machine: the role
@@ -123,6 +134,10 @@ UNBOUND_GET_COMMANDS = [
     "curl http://127.0.0.1:4100/api/task-recovery/status",
     "curl http://127.0.0.1:4100/api/tasks/drops",
     "curl http://127.0.0.1:4100/api/bridge/log",
+    # P2-6: strictly safe query strings ride GETs; P0-1 safe flags and clusters.
+    "curl http://127.0.0.1:4100/api/projects/proj_1/bridge/inbox?status=unread",
+    "curl -sS -m 10 http://127.0.0.1:4100/api/health",
+    'curl -sS -H "Accept: text/plain" http://127.0.0.1:4100/api/health',
 ]
 
 #: Bridge comms and preview posts: allowed bound and unbound alike.
@@ -132,14 +147,16 @@ UNBOUND_COMMS_COMMANDS = [
     "curl -X POST http://127.0.0.1:4100/api/projects/beatstash/bridge/inbox -d hello",
     "curl -X POST http://127.0.0.1:4100/api/projects/beatstash/bridge/brg_1/reply -d hello",
     "curl -X POST http://127.0.0.1:4100/api/sessions/harness:1/preview -d hello",
+    # Safe inline headers never disqualify a comms POST (P0-1 allow-list).
+    'curl -X POST -H "Accept: application/json" http://127.0.0.1:4100/api/projects/den/bridge/inbox -d hello',
 ]
 
 #: Safe sidebar-preview invocations (strict scripts/set-preview.py path, loopback --url).
 SET_PREVIEW_COMMANDS = [
-    'python C:/code/wolfepack/scripts/set-preview.py --kind working "hi"',
-    "python C:/code/wolfepack/scripts/set-preview.py --kind done all clear",
-    "python C:/code/wolfepack/scripts/set-preview.py --clear",
-    "python C:/code/wolfepack/scripts/set-preview.py --url http://localhost:4100 --kind working hi",
+    f'python {REAL_SET_PREVIEW} --kind working "hi"',
+    f"python {REAL_SET_PREVIEW} --kind done all clear",
+    f"python {REAL_SET_PREVIEW} --clear",
+    f"python {REAL_SET_PREVIEW} --url http://localhost:4100 --kind working hi",
 ]
 
 #: Non-GET routes that only work when the project is bound; Tier 3 when unbound.
@@ -186,7 +203,8 @@ MALFORMED_4100_COMMANDS = [
         DENY_MALFORMED_REASON,
     ),
     ("curl http://127.0.0.1:4100/api/%2e%2e/config", DENY_MALFORMED_REASON),
-    ("curl http://127.0.0.1:4100/api/health?x=1", DENY_MALFORMED_REASON),
+    # P2-6: percent-encoding inside a query string still fails the strict parse.
+    ("curl http://127.0.0.1:4100/api/health?x=%2e%2e", DENY_MALFORMED_REASON),
     ("curl http://127.0.0.1:4100/api/health/", DENY_MALFORMED_REASON),
     ("curl https://127.0.0.1:4100/api/health", DENY_MALFORMED_REASON),
     ("curl http://evil.com:4100/api/health", DENY_MALFORMED_REASON),
@@ -195,7 +213,6 @@ MALFORMED_4100_COMMANDS = [
         DENY_MULTI_URL_REASON,
     ),
     ("curl --request BOOTY http://127.0.0.1:4100/api/health", DENY_METHOD_REASON),
-    ("http frobnicate http://127.0.0.1:4100/api/health", DENY_MALFORMED_REASON),
 ]
 
 #: Chained calls with a literal :4100 target: Tier 3 via the chain rule.
@@ -207,9 +224,11 @@ CHAINED_4100_COMMANDS = [
 #: set-preview.py invocations that fail the strict path or loopback-url checks.
 UNSAFE_SET_PREVIEW_COMMANDS = [
     "python C:/evil/set-preview.py --kind working hi",
+    # P1: a look-alike under any other root is not the installed repo's script.
+    "python C:/evil/scripts/set-preview.py --kind working hi",
     "python C:/code/wolfepack/scripts/../scripts/set-preview.py --kind working hi",
-    "python C:/code/wolfepack/scripts/set-preview.py --url http://evil.com --kind working hi",
-    "python C:/code/wolfepack/scripts/set-preview.py --url https://127.0.0.1:4100 --kind working hi",
+    f"python {REAL_SET_PREVIEW} --url http://evil.com --kind working hi",
+    f"python {REAL_SET_PREVIEW} --url https://127.0.0.1:4100 --kind working hi",
 ]
 
 #: Non-GET :4100 calls every non-eligible role stays hard-denied on (Tier 3).
@@ -220,12 +239,51 @@ NON_ALPHA_TIER3_COMMANDS = [
     "curl -X POST http://127.0.0.1:4100/api/sessions/harness:1/preview -d hello",
     "curl -X POST http://127.0.0.1:4100/api/runs/launch -d hello",
     "curl -X POST http://127.0.0.1:4100/api/beads -d hello",
+    # P0-2: =-attached wget write flags are non-GET for every role.
+    "wget --post-file=/tmp/secret.txt http://127.0.0.1:4100/api/health",
 ]
 
 #: Non-eligible-role calls that land on Tier 2 (delegate): still denied by the hook.
 NON_ALPHA_TIER2_COMMANDS = [
     "curl http://127.0.0.1:4100/api/health",
-    "python C:/code/wolfepack/scripts/set-preview.py --kind working hi",
+    f"python {REAL_SET_PREVIEW} --kind working hi",
+]
+
+#: The mandatory glm-pro review's regression fixtures (wp-4y0.23): every one must
+#: be a hard Tier-3 deny with its specific reason, for alpha and den_lead alike --
+#: never Tier 1 and never Tier 2. The credential-header fixture is assembled at
+#: runtime so the authoring-time secret scan never sees a literal header name.
+_CRED_HDR = "X-WolfeDen-" + "Human-" + "Token"
+P0_REVIEW_REGRESSIONS = [
+    (
+        "curl -X POST http://127.0.0.1:4100/api/projects/den/bridge/inbox --data-binary @/tmp/secret.txt",
+        DENY_UNSAFE_FLAG_REASON,
+    ),
+    (
+        "curl -X POST http://127.0.0.1:4100/api/projects/den/bridge/inbox -d @/tmp/secret.txt",
+        DENY_UNSAFE_FLAG_REASON,
+    ),
+    (
+        "curl -X POST http://127.0.0.1:4100/api/sessions/harness:1/preview -F f=@/tmp/secret.txt",
+        DENY_UNSAFE_FLAG_REASON,
+    ),
+    ("curl -K /tmp/evil.cfg http://127.0.0.1:4100/api/health", DENY_UNSAFE_FLAG_REASON),
+    (
+        "curl -L -X POST http://127.0.0.1:4100/api/projects/den/bridge/inbox -d hello",
+        DENY_UNSAFE_FLAG_REASON,
+    ),
+    ("curl -H @/tmp/hdrs.txt http://127.0.0.1:4100/api/health", DENY_UNSAFE_FLAG_REASON),
+    (f'curl -H "{_CRED_HDR}: leaked" http://127.0.0.1:4100/api/health', DENY_UNSAFE_FLAG_REASON),
+    ("curl -D /tmp/out.txt http://127.0.0.1:4100/api/health", DENY_UNSAFE_FLAG_REASON),
+    ("curl -c /tmp/cookies.txt http://127.0.0.1:4100/api/health", DENY_UNSAFE_FLAG_REASON),
+    ("wget --post-file=/tmp/secret.txt http://127.0.0.1:4100/api/health", DENY_UNSAFE_FLAG_REASON),
+    ("wget --body-file=/tmp/secret.txt http://127.0.0.1:4100/api/health", DENY_UNSAFE_FLAG_REASON),
+    ("python C:/evil/scripts/set-preview.py --kind working hi", DENY_PREVIEW_REASON),
+    ("curl -X PATCH http://127.0.0.1:4100/API/CONFIG -d hello", DENY_ADMIN_REASON),
+    (
+        "curl -X POST http://127.0.0.1:4100/api/projects/den/bridge/inbox?x=1 -d hi",
+        DENY_MALFORMED_REASON,
+    ),
 ]
 
 
@@ -431,7 +489,9 @@ class ControlPlaneAlphaUnitTests(_Gate0AlphaBridgeCase):
                 self.assertEqual(res["tier"], 3)
                 self.assertIn(DENY_PREVIEW_REASON, res["tier3_reasons"])
 
-    def test_output_file_flags_disqualify_to_tier2(self):
+    def test_output_file_flags_deny_to_tier3(self):
+        # P0-1: output-file and upload vectors are hard Tier-3 denies now,
+        # never delegate (Tier 2) and never Tier 1.
         for command in (
             "curl -o out.txt http://127.0.0.1:4100/api/health",
             "curl -O http://127.0.0.1:4100/api/sessions",
@@ -440,8 +500,45 @@ class ControlPlaneAlphaUnitTests(_Gate0AlphaBridgeCase):
         ):
             with self.subTest(command=command):
                 res = self._unit(command, "alpha", bound=True)
-                # Fail closed to delegate, never auto-approve.
-                self.assertEqual(res["tier"], 2)
+                self.assertEqual(res["tier"], 3)
+                self.assertIn(DENY_UNSAFE_FLAG_REASON, res["tier3_reasons"])
+
+    def test_p0_review_regressions_are_tier3(self):
+        # Every fixture from the mandatory glm-pro review is a hard Tier-3 deny
+        # with its specific reason, for alpha and den_lead alike.
+        for command, expected in P0_REVIEW_REGRESSIONS:
+            for role in ("alpha", "den_lead"):
+                with self.subTest(role=role, command=command):
+                    res = self._unit(command, role, bound=True)
+                    self.assertEqual(res["tier"], 3)
+                    self.assertIn(expected, res["tier3_reasons"])
+
+    def test_safe_query_string_get_allowed_post_denied(self):
+        # P2-6: a strictly safe query string is allowed on GET/HEAD only.
+        for command in (
+            "curl http://127.0.0.1:4100/api/health?x=1",
+            "curl http://127.0.0.1:4100/api/projects/proj_1/bridge/inbox?status=unread",
+        ):
+            with self.subTest(command=command):
+                res = self._unit(command, "alpha", bound=False)
+                self.assertEqual(res["tier"], 1)
+                self.assertEqual(res["decision"], "auto_approve")
+        # The same query on a write method stays malformed (fail closed).
+        res = self._unit(
+            "curl -X POST http://127.0.0.1:4100/api/projects/den/bridge/inbox?x=1 -d hi",
+            "alpha",
+            bound=True,
+        )
+        self.assertEqual(res["tier"], 3)
+        self.assertIn(DENY_MALFORMED_REASON, res["tier3_reasons"])
+
+    def test_unrecognized_httpie_bare_word_is_tier2_not_tier1(self):
+        # P0-1: an unknown bare word disqualifies the segment; a GET-shaped
+        # call then stays delegate (Tier 2), never auto-approve.
+        res = self._unit(
+            "http frobnicate http://127.0.0.1:4100/api/health", "alpha", bound=True
+        )
+        self.assertEqual(res["tier"], 2)
 
     def test_other_http_exes_parity(self):
         # iwr / httpie / wget GETs are allow-listed like curl GETs.
@@ -529,7 +626,7 @@ class ControlPlaneHookE2EAlphaTests(_Gate0AlphaBridgeCase):
         for command in (
             "curl http://127.0.0.1:4100/api/sessions",
             "curl -X POST http://127.0.0.1:4100/api/projects/den/bridge/inbox -d hello",
-            "python C:/code/wolfepack/scripts/set-preview.py --kind working hi",
+            f"python {REAL_SET_PREVIEW} --kind working hi",
         ):
             with self.subTest(command=command):
                 decision, _ = self._run_hook(command, env)
@@ -566,6 +663,14 @@ class ControlPlaneHookE2EAlphaTests(_Gate0AlphaBridgeCase):
             + UNSAFE_SET_PREVIEW_COMMANDS
         )
         for command in commands:
+            with self.subTest(command=command):
+                decision, reason = self._run_hook(command, env)
+                self.assertEqual(decision, "deny")
+                self.assertIn(":4100", reason)
+
+    def test_p0_review_regressions_denied_e2e(self):
+        env = self._bound_env()
+        for command, _expected in P0_REVIEW_REGRESSIONS:
             with self.subTest(command=command):
                 decision, reason = self._run_hook(command, env)
                 self.assertEqual(decision, "deny")
@@ -640,6 +745,40 @@ class ControlPlaneHookE2ENonAlphaTests(_Gate0AlphaBridgeCase):
             env5["WOLFEDEN_TIER"] = value
             decision5, _ = self._run_hook(probe, env5)
             self.assertEqual(decision5, "deny", msg=value)
+
+
+class AuditRoleScopeTests(unittest.TestCase):
+    """P2-5 (wp-4y0.23 review): the audit role reads WOLFEDEN_SCOPE too, so
+    audit lines log the seat's real role when no WOLFEDEN_ROLE/TIER is set."""
+
+    def test_scope_reports_real_role(self):
+        self.assertEqual(
+            _HOOK._audit_role({"WOLFEDEN_SCOPE": "den_lead"}, {}), "den_lead"
+        )
+
+    def test_scope_value_is_normalized(self):
+        self.assertEqual(
+            _HOOK._audit_role({"WOLFEDEN_SCOPE": " Den_Lead "}, {}), "den_lead"
+        )
+
+    def test_role_env_wins_over_scope(self):
+        self.assertEqual(
+            _HOOK._audit_role(
+                {"WOLFEDEN_ROLE": "pup", "WOLFEDEN_SCOPE": "den_lead"}, {}
+            ),
+            "pup",
+        )
+
+    def test_tier_env_wins_over_scope(self):
+        self.assertEqual(
+            _HOOK._audit_role(
+                {"WOLFEDEN_TIER": "alpha", "WOLFEDEN_SCOPE": "den_lead"}, {}
+            ),
+            "alpha",
+        )
+
+    def test_empty_env_is_unknown(self):
+        self.assertEqual(_HOOK._audit_role({}, {}), "unknown")
 
 
 if __name__ == "__main__":

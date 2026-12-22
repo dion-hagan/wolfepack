@@ -433,6 +433,9 @@ def _audit_role(env: dict[str, str], payload: Any) -> str:
     raw = (
         env.get("WOLFEDEN_ROLE")
         or env.get("WOLFEDEN_TIER")
+        # P2-5 (wp-4y0.23 review): the scope env var carries the seat role
+        # (e.g. den_lead), so audit lines log the real role.
+        or env.get("WOLFEDEN_SCOPE")
         or env.get("WOLFEPACK_AGENT_ROLE")
         or (payload.get("role") if isinstance(payload, dict) else "")
         or "unknown"
@@ -635,7 +638,7 @@ def _evaluate_core(
         if (
             not is_invalid_pid
             and caller_role in ("alpha", "den_lead")
-            and low_tool in ("bash", "powershell", "cmd")
+            and low_tool in ("bash", "powershell")  # P2-4: "cmd" is not a recognized tool here.
         ):
             payload_cwd_fb = payload.get("cwd")
             fb_cwd = (
