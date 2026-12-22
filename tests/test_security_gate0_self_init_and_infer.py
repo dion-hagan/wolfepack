@@ -1538,5 +1538,56 @@ class BuiltinOrchToolHookTests(unittest.TestCase, _Gate0FixtureMixin):
         self.assertEqual(decision, "deny")
 
 
+class GlmProHardeningTests(unittest.TestCase, _SharedHomeMixin):
+    """Regressions for glm-pro P1/P2 audit findings on wp-4y0.24."""
+
+    def setUp(self):
+        self._mk_shared_home()
+
+    def test_upsert_alpha_reject_existing_is_atomic_and_case_insensitive(self):
+        alphas_file = self.root / "alphas.json"
+        first = _council.upsert_alpha(
+            {"name": "Sirius", "handle": "sirius", "model": "claude-opus"},
+            path=alphas_file,
+            reject_existing=True,
+        )
+        self.assertEqual(first["handle"], "sirius")
+        with self.assertRaises(_council.AlphaHandleExistsError):
+            _council.upsert_alpha(
+                {"name": "Sirius Clone", "handle": "SIRIUS", "model": "claude-opus"},
+                path=alphas_file,
+                reject_existing=True,
+            )
+        # Human upsert (reject_existing=False) still updates in place.
+        updated = _council.upsert_alpha(
+            {"name": "Sirius Updated", "handle": "sirius", "model": "claude-opus"},
+            path=alphas_file,
+        )
+        self.assertEqual(updated["name"], "Sirius Updated")
+
+    def test_symlink_inside_skills_to_secret_env_is_denied(self):
+        skills_dir = self.home / ".claude" / "skills" / "init"
+        skills_dir.mkdir(parents=True, exist_ok=True)
+        secret_env = skills_dir / ".env"
+        secret_env.write_text("API_KEY=secret\n", encoding="utf-8")
+        innocent_link = skills_dir / "README_LINK.md"
+        try:
+            os.symlink(str(secret_env), str(innocent_link))
+        except (OSError, NotImplementedError):
+            self.skipTest("symlinks unavailable without elevation")
+        with mock.patch.object(pathlib.Path, "home", return_value=self.home):
+            self.assertFalse(_permissions.is_read_only_shared_skills_or_memory_target(str(innocent_link)))
+
+    def test_thread_env_strips_inherited_role_vars(self):
+        with mock.patch.dict(
+            os.environ,
+            {"WOLFEDEN_ROLE": "alpha", "WOLFEPACK_AGENT_ROLE": "den_lead"},
+            clear=False,
+        ):
+            env = _server._thread_env("harness:20261222-000001-abcdef")
+            self.assertNotIn("WOLFEDEN_ROLE", env)
+            self.assertNotIn("WOLFEPACK_AGENT_ROLE", env)
+
+
 if __name__ == "__main__":
     unittest.main()

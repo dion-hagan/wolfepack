@@ -250,7 +250,11 @@ def find_alpha(handle_or_name, path=None) -> dict | None:
     return None
 
 
-def upsert_alpha(payload, path=None) -> dict:
+class AlphaHandleExistsError(ValueError):
+    """Raised by upsert_alpha(..., reject_existing=True) when a handle already exists."""
+
+
+def upsert_alpha(payload, path=None, *, reject_existing=False) -> dict:
     """Create or update an Alpha persona in the roster file."""
     if not isinstance(payload, dict):
         raise ValueError("payload must be a dict")
@@ -266,6 +270,8 @@ def upsert_alpha(payload, path=None) -> dict:
             (idx for idx, item in enumerate(alphas) if str(item.get("handle") or "").lower() == handle),
             None,
         )
+        if reject_existing and existing_idx is not None:
+            raise AlphaHandleExistsError("Alpha handle already exists")
         existing = alphas[existing_idx] if existing_idx is not None else {}
 
         if "name" in payload:

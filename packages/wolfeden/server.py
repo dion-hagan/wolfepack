@@ -19206,6 +19206,9 @@ def _thread_env(
     else:
         env.pop("WOLFEDEN_THREAD_ID", None)
         env.pop("WOLFEDEN_THREAD_TOKEN", None)
+    # Prevent any inherited server-process role vars from shadowing WOLFEDEN_TIER.
+    env.pop("WOLFEDEN_ROLE", None)
+    env.pop("WOLFEPACK_AGENT_ROLE", None)
     if resolved_tier:
         env["WOLFEDEN_TIER"] = resolved_tier
     else:
@@ -27511,13 +27514,6 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     })
                     return
                 caller_tid = str(caller.get("thread_id") or "").strip()
-                caller_meta = _load_run_meta_for_thread(caller_tid)
-                if not (bool(caller_meta.get("self_init")) and not bool(caller_meta.get("self_init_completed"))):
-                    self._json(403, {
-                        "error": "Agent POST /api/alphas is restricted to active self_init Alpha sessions",
-                        "code": "self_init_required",
-                    })
-                    return
                 req_tid = str(payload.get("thread_id") or "").strip() if isinstance(payload, dict) else ""
                 if req_tid and req_tid != caller_tid:
                     self._json(403, {
@@ -27527,26 +27523,32 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     return
                 if isinstance(payload, dict) and not req_tid:
                     payload["thread_id"] = caller_tid
-                # Takeover prevention: an existing handle can never be overwritten by
-                # an agent; the normalizer is council.upsert_alpha's exact one.
-                try:
-                    req_handle = _council.resolve_requested_handle(payload)
-                except ValueError:
-                    req_handle = ""  # upsert_alpha below returns the 400 for bad payloads
-                if req_handle:
-                    existing_handles = {
-                        str(a.get("handle") or "").strip().lower()
-                        for a in _council.list_alphas()
-                        if isinstance(a, dict)
-                    }
-                    if req_handle in existing_handles:
+                # Atomic under _ALPHAS_LOCK: verify self_init_completed, reject any
+                # existing handle (409), write the new Alpha, and flip
+                # self_init_completed=True before releasing the lock (closes TOCTOU).
+                with _council._ALPHAS_LOCK:
+                    caller_meta = _load_run_meta_for_thread(caller_tid)
+                    if not (bool(caller_meta.get("self_init")) and not bool(caller_meta.get("self_init_completed"))):
+                        self._json(403, {
+                            "error": "Agent POST /api/alphas is restricted to active self_init Alpha sessions",
+                            "code": "self_init_required",
+                        })
+                        return
+                    try:
+                        alpha = _council.upsert_alpha(payload, reject_existing=True)
+                    except _council.AlphaHandleExistsError:
                         self._json(409, {"error": "Alpha handle already exists", "code": "handle_already_exists"})
                         return
-            try:
-                alpha = _council.upsert_alpha(payload)
-            except ValueError as exc:
-                self._json(400, {"error": str(exc)})
-                return
+                    except ValueError as exc:
+                        self._json(400, {"error": str(exc)})
+                        return
+                    _mark_run_self_init_completed(caller_tid)
+            else:
+                try:
+                    alpha = _council.upsert_alpha(payload)
+                except ValueError as exc:
+                    self._json(400, {"error": str(exc)})
+                    return
             # A self-registering Alpha names its own thread (WOLFEDEN_THREAD_ID) so the sidebar follows the roster.
             thread_title = None
             if payload.get("thread_id"):
@@ -27554,10 +27556,6 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     thread_title = _set_thread_title(payload.get("thread_id"), "🐺 %s" % alpha["name"])
                 except OSError:
                     thread_title = None
-            if caller.get("kind") == "agent":
-                # wp-4y0.24: bootstrap done -- flip self_init_completed on the caller's
-                # authoritative run meta so any second agent POST is denied.
-                _mark_run_self_init_completed(str(caller.get("thread_id") or "").strip())
             self._json(200, {"ok": True, "alpha": alpha, "alphas": _council.list_alphas(), "thread_title": thread_title})
             return
         if len(parts) == 4 and parts[:2] == ["api", "alphas"] and parts[3] == "delete":

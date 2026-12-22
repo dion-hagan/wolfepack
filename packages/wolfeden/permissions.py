@@ -1811,6 +1811,8 @@ def is_read_only_shared_skills_or_memory_target(target_path, *, cwd=None) -> boo
             resolved = os.path.abspath(str(candidate))
         except (OSError, RuntimeError, ValueError):
             return False
+    if is_protected_secret_target(resolved):
+        return False
     return _path_inside_read_only_shared_dir(resolved)
 
 
