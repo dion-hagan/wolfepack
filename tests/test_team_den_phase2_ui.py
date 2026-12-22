@@ -133,6 +133,7 @@ class TestTeamDenPhase2Static(unittest.TestCase):
             'data-td-hub="inbox"',
             'data-td-hub="tasks"',
             'data-td-hub="fleet"',
+            'data-td-hub="settings"',
             'id="tdHeaderHealthPill"',
             'id="tdHeaderHealthLabel"',
             'id="tdHdrRosterBtn"',
@@ -152,6 +153,7 @@ class TestTeamDenPhase2Static(unittest.TestCase):
             'id="sidebarThemeToggle"',
             'id="cockpitHealthStrip"',
             'id="pulsePillBtn"',
+            'id="navTabs"',
         ):
             self.assertIn(classic_hook, self.html, f"Classic hook missing: {classic_hook}")
 
@@ -655,7 +657,7 @@ console.log(JSON.stringify({{
         res = _run_node(script)
         self.assertFalse(res["initClassicActive"])
         self.assertIsNone(res["classicEnhancedBefore"])
-        self.assertEqual(res["views"], ["inbox", "tasks", "performance"])
+        self.assertEqual(res["views"], ["inbox", "tasks", "command"])
         self.assertEqual(res["hubInboxBadge"], "4")
         self.assertEqual(res["hubTasksBadge"], "7")
         self.assertEqual(res["alphaClicks"], 1)
@@ -672,6 +674,510 @@ console.log(JSON.stringify({{
         self.assertTrue(res["classicCleanupDone"])
         self.assertEqual(res["selectedSessions"], ["pup_1"])
         self.assertIn("true", res["savedSections"])
+
+
+# ---------------------------------------------------------------------------
+# wp-06a.27 Sidebar polish: nav-bar removal, Filters > collapsible, Command
+# rename + Settings gear, zero-dead-end back navigation, uniform alignment.
+# ---------------------------------------------------------------------------
+
+_POLISH_CSS = "/* --- Team Den Sidebar Polish (wp-06a.27) --- */"
+_POLISH_CSS_END = "/* --- End Team Den Sidebar Polish (wp-06a.27) --- */"
+_BACKBARS = (
+    'id="inboxSidebarPane"',
+    'id="commandSidebarPane"',
+    'id="settingsSidebarPane"',
+)
+
+
+class TestTeamDenSidebarPolishStatic(unittest.TestCase):
+    """Static invariants for the wp-06a.27 sidebar polish."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.html_bytes = INDEX_HTML.read_bytes()
+        cls.js_bytes = MODULE_JS.read_bytes()
+        cls.html = cls.html_bytes.decode("utf-8")
+        cls.js = cls.js_bytes.decode("utf-8")
+
+    def test_lf_hygiene_and_polish_block_scoping(self) -> None:
+        self.assertNotIn(b"\r\n", self.html_bytes, "index.html must use LF endings")
+        self.assertNotIn(b"\r\n", self.js_bytes, "team-den-phase2.js must use LF endings")
+        self.assertNotIn(b"\xef\xbb\xbf", self.html_bytes, "index.html must not have a BOM")
+        self.assertNotIn(b"\xef\xbb\xbf", self.js_bytes, "team-den-phase2.js must not have a BOM")
+
+        # The polish block lives INSIDE the Phase 2 markers, before </style>
+        block = _extract_block(self.html, _MARKER_CSS, _MARKER_CSS_END)
+        self.assertIn(_POLISH_CSS, block)
+        self.assertIn(_POLISH_CSS_END, block)
+        self.assertLess(self.html.index(_MARKER_CSS_END), self.html.index("</style>"))
+        # And it must not clobber the Phase 3 block that follows.
+        self.assertLess(self.html.index(_POLISH_CSS_END), self.html.index("/* --- Team Den Layout Mode Phase 3"))
+
+    def test_navtabs_hidden_only_in_team_den(self) -> None:
+        self.assertIn('html[data-layout="team-den"] #navTabs', self.html)
+        self.assertIn("#navTabs {\n  display: none;\n}", self.html)
+        # Classic must never hide #navTabs
+        self.assertNotIn("html[data-layout=\"classic\"] #navTabs", self.html)
+        self.assertNotIn(":root #navTabs {\n  display: none", self.html)
+
+    def test_filters_collapsible_markup_and_classic_isolation(self) -> None:
+        for hook in (
+            'id="tdFiltersToggleRow"',
+            'id="tdFiltersToggleBtn"',
+            'id="tdFiltersCollapsible"',
+            'id="tdFiltersActiveBadge"',
+            'id="tdFiltersResetBtn"',
+            'id="tdFiltersHint"',
+            'aria-controls="tdFiltersCollapsible"',
+            'class="td-filters-chevron"',
+        ):
+            self.assertIn(hook, self.html, f"Missing Filters collapsible hook: {hook}")
+
+        # Collapsed-by-default in CSS and Classic stays default-visible.
+        block = _extract_block(self.html, _MARKER_CSS, _MARKER_CSS_END)
+        self.assertIn("html[data-layout=\"team-den\"] #tdFiltersCollapsible {\n  display: none;\n}", block)
+        self.assertIn('#tdFiltersCollapsible[data-td-filters-open="true"]', block)
+        # Classic isolation: toggle row hidden outside Team Den.
+        self.assertIn(".td-filters-toggle-row,", block)
+        self.assertIn(".td-pane-back-bar {", block)
+
+        # Controls that should always be visible must stay OUTSIDE the collapsible.
+        collapsible_start = self.html.index('id="tdFiltersCollapsible"')
+        collapsible_end = self.html.index("</div>\n        <div class=\"den-lead-card\"", collapsible_start)
+        slice_ = self.html[collapsible_start:collapsible_end]
+        for always_visible in ("id=\"searchInput\"", "id=\"roleFilter\"", "id=\"filterBar\""):
+            self.assertIn(always_visible, slice_)
+        for stay_outside in ("id=\"denLeadCard\"", "id=\"activeProjectFilterBar\"", "id=\"threadsInboxPeekStrip\""):
+            self.assertNotIn(stay_outside, slice_, f"{stay_outside} must stay outside the collapsible")
+
+    def test_hub_shortcuts_command_rename_and_settings_gear(self) -> None:
+        hub_start = self.html.index('id="tdHubShortcuts"')
+        hub_end = self.html.index("</nav>", hub_start)
+        hub = self.html[hub_start:hub_end]
+        self.assertIn("<span>Inbox</span>", hub)
+        self.assertIn("<span>Tasks</span>", hub)
+        self.assertIn("<span>Command</span>", hub)
+        self.assertNotIn(">Fleet<", hub, "The Fleet label must be renamed to Command")
+        self.assertNotIn("Fleet</span>", hub)
+        # Backward-compatible hooks retained.
+        self.assertIn('id="tdHubFleetBadge"', hub)
+        self.assertIn('data-td-hub="fleet"', hub)
+        # 4th compact Settings gear button.
+        self.assertIn('data-td-hub="settings"', hub)
+        self.assertIn("td-hub-gear-btn", hub)
+        self.assertIn('aria-label="Settings"', hub)
+
+    def test_zero_dead_end_back_navigation(self) -> None:
+        # Every non-Threads pane has a Team Den back-to-threads affordance.
+        for pane_id in _BACKBARS:
+            pane_start = self.html.index(pane_id)
+            next_pane = self.html.find('<div class="sidebar-pane', pane_start + 1)
+            pane_slice = self.html[pane_start:next_pane if next_pane != -1 else len(self.html)]
+            self.assertIn('class="td-pane-back-bar"', pane_slice, f"{pane_id} lacks a back-bar")
+            self.assertIn('data-quick-view="threads"', pane_slice, f"{pane_id} lacks back-to-threads")
+
+        # Inbox pane now matches Command/Settings with its own quick-links footer.
+        self.assertIn('id="inboxQuickCommandBtn"', self.html)
+        self.assertIn('id="inboxQuickThreadsBtn"', self.html)
+        self.assertIn('data-quick-view="command"', self.html)
+
+    def test_uniform_gutter_and_theme_parity(self) -> None:
+        block = _extract_block(self.html, _MARKER_CSS, _MARKER_CSS_END)
+        self.assertIn(r"--td-sb-px: 12px;", block)
+        # Every band shares the same CSS variable gutter.
+        for band in (
+            'html[data-layout="team-den"] .sidebar-top',
+            'html[data-layout="team-den"] .td-hub-shortcuts',
+            'html[data-layout="team-den"] .threads-sidebar-controls',
+            'html[data-layout="team-den"] #sessionList',
+            'html[data-layout="team-den"] .sidebar-hearth',
+            'html[data-layout="team-den"] .td-pane-back-bar',
+        ):
+            self.assertIn(band, block, f"Missing gutter band: {band}")
+        self.assertIn("padding: 12px var(--td-sb-px) 10px;", block)
+        self.assertIn("order: -1;", block)
+        # Dark + Warm Parchment Light parity for the new controls.
+        for sel in (
+            'html[data-theme="light"][data-layout="team-den"] #tdFiltersToggleBtn',
+            'html[data-theme="light"][data-layout="team-den"] .td-filters-active-badge',
+            'html[data-theme="light"][data-layout="team-den"] #tdFiltersResetBtn',
+            'html[data-theme="light"][data-layout="team-den"] .td-pane-back-bar',
+            'html[data-theme="light"][data-layout="team-den"] .td-hub-btn',
+            'html[data-layout="team-den"] body.theme-light #tdFiltersToggleBtn',
+        ):
+            self.assertIn(sel, block, f"Missing light-parity selector: {sel}")
+
+    def test_js_wiring_and_container_order(self) -> None:
+        # viewMap + storage key + exports + slash-shortcut open call.
+        self.assertIn('fleet: "command"', self.js)
+        self.assertIn('command: "command"', self.js)
+        self.assertIn('settings: "settings"', self.js)
+        self.assertIn('const FILTERS_OPEN_LS_KEY = "wolfeden_td_filters_open";', self.js)
+        for fn in ("readFiltersOpen", "writeFiltersOpen", "countActiveFilters", "syncFiltersUI", "setFiltersOpen"):
+            self.assertIn(f"{fn}: {fn},", self.js, f"{fn} must be exported on WolfeDenTeamDenPhase2")
+
+        self.assertIn("WolfeDenTeamDenPhase2.setFiltersOpen(true)", self.html)
+
+    def test_node_syntax_check_module_and_inline(self) -> None:
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node binary not available")
+
+        proc_mod = subprocess.run(
+            [node, "--check", str(MODULE_JS)],
+            capture_output=True, text=True, timeout=15, check=False,
+        )
+        self.assertEqual(proc_mod.returncode, 0, f"node --check failed: {proc_mod.stderr}")
+
+        inline_js = "\n;\n".join(
+            m.group(1)
+            for m in re.finditer(r"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>", self.html, re.S)
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            tf = pathlib.Path(tmp) / "inline.js"
+            tf.write_text(inline_js, encoding="utf-8", newline="\n")
+            proc_idx = subprocess.run(
+                [node, "--check", str(tf)],
+                capture_output=True, text=True, timeout=20, check=False,
+            )
+        self.assertEqual(proc_idx.returncode, 0, f"node --check failed on inline scripts:\n{proc_idx.stderr}")
+
+
+class TestTeamDenSidebarPolishPureHelpers(unittest.TestCase):
+    """Pure-helper tests for the Filters controller via Node.js."""
+
+    def test_count_active_filters_and_persistence(self) -> None:
+        mod_path = json.dumps(str(MODULE_JS))
+        script = f"""
+const api = require({mod_path});
+const assert = require("assert");
+
+function makeClassList(el) {{
+  const set = new Set();
+  return {{
+    add() {{ for (const c of arguments) if (c) set.add(c); }},
+    remove() {{ for (const c of arguments) set.delete(c); }},
+    contains(c) {{ return set.has(c); }},
+    toggle(c, force) {{
+      const next = force === undefined ? !set.has(c) : Boolean(force);
+      if (next) set.add(c); else set.delete(c);
+      return next;
+    }},
+    _set: set,
+  }};
+}}
+function makeEl(tag, id) {{
+  const el = {{ tagName: String(tag || "DIV").toUpperCase(), id: id || "", attrs: Object.create(null), style: {{}}, value: "", listeners: Object.create(null), get className() {{ return Array.from(this.classList._set).join(" "); }}, set className(v) {{ this.classList._set.clear(); String(v || "").split(/\\s+/).filter(Boolean).forEach(c => this.classList._set.add(c)); }} }};
+  el.classList = makeClassList(el);
+  el.setAttribute = (k, v) => {{ el.attrs[k] = String(v); }};
+  el.getAttribute = (k) => (k in el.attrs ? el.attrs[k] : null);
+  el.addEventListener = (type, fn) => {{ if (!el.listeners[type]) el.listeners[type] = []; el.listeners[type].push(fn); }};
+  el.dispatch = (type) => {{ for (const fn of (el.listeners[type] || [])) fn({{ target: el, type, stopPropagation() {{}} }}); }};
+  el.click = () => el.dispatch("click");
+  el.dispatchEvent = (ev) => {{ el.dispatch(ev && ev.type ? ev.type : "click"); return true; }};
+  el.focus = () => {{ el._focused = true; }};
+  return el;
+}}
+
+const storeMap = new Map();
+const storage = {{
+  getItem(k) {{ return storeMap.has(k) ? storeMap.get(k) : null; }},
+  setItem(k, v) {{ storeMap.set(k, String(v)); }},
+}};
+
+const idMap = new Map();
+function reg(el) {{ if (el.id) idMap.set(el.id, el); return el; }}
+const doc = {{ getElementById: (id) => idMap.get(id) || null }};
+
+const search = reg(makeEl("INPUT", "searchInput"));
+const role = reg(makeEl("SELECT", "roleFilter")); role.value = "all";
+const source = reg(makeEl("SELECT", "sourceFilter")); source.value = "all";
+const fav = reg(makeEl("BUTTON", "favFilterBtn"));
+const archived = reg(makeEl("BUTTON", "archiveFilterBtn"));
+const collapsible = reg(makeEl("DIV", "tdFiltersCollapsible"));
+const pane = reg(makeEl("DIV", "threadsSidebarPane"));
+const toggle = reg(makeEl("BUTTON", "tdFiltersToggleBtn"));
+const badge = reg(makeEl("SPAN", "tdFiltersActiveBadge"));
+const reset = reg(makeEl("BUTTON", "tdFiltersResetBtn"));
+
+// Mirror the production click handlers so Reset can genuinely toggle these off.
+fav.addEventListener("click", () => {{ fav.setAttribute("aria-pressed", fav.getAttribute("aria-pressed") === "true" ? "false" : "true"); }});
+archived.addEventListener("click", () => {{ archived.setAttribute("aria-pressed", archived.getAttribute("aria-pressed") === "true" ? "false" : "true"); }});
+
+const out = {{}};
+out.count0 = api.countActiveFilters(doc);
+
+search.value = "sable";
+out.countSearch = api.countActiveFilters(doc);
+
+role.value = "alpha";
+out.countSearchRole = api.countActiveFilters(doc);
+
+archived.setAttribute("aria-pressed", "true");
+fav.setAttribute("aria-pressed", "true");
+out.countFiveFilters = api.countActiveFilters(doc);
+
+// Reset returns every filter to neutral + clears the count.
+api.resetFilters(doc, storage);
+out.countAfterReset = api.countActiveFilters(doc);
+out.searchAfterReset = search.value;
+out.roleAfterReset = role.value;
+out.sourceAfterReset = source.value;
+out.archivedAriaAfterReset = archived.getAttribute("aria-pressed");
+out.favAriaAfterReset = fav.getAttribute("aria-pressed");
+
+// Collapsed by default, persists when opened/closed.
+out.defaultOpen = api.readFiltersOpen(storage);
+let sync = api.syncFiltersUI(doc, storage);
+out.collapsibleDefaultAttr = collapsible.getAttribute("data-td-filters-open");
+out.toggleDefaultAria = toggle.getAttribute("aria-expanded");
+out.badgeHiddenWhenZero = badge.style.display;
+
+api.setFiltersOpen(true, doc, storage);
+out.persistedAfterOpen = storeMap.get(api.FILTERS_OPEN_LS_KEY);
+out.collapsibleOpenAttr = collapsible.getAttribute("data-td-filters-open");
+out.toggleOpenAria = toggle.getAttribute("aria-expanded");
+
+search.value = "x";
+sync = api.syncFiltersUI(doc, storage);
+out.badgeShownWhenActive = badge.style.display;
+out.badgeText = badge.textContent;
+out.resetShownWhenActive = reset.style.display;
+
+api.setFiltersOpen(false, doc, storage);
+out.persistedAfterClose = storeMap.get(api.FILTERS_OPEN_LS_KEY);
+out.toggleClosedAria = toggle.getAttribute("aria-expanded");
+
+console.log(JSON.stringify(out));
+"""
+        res = _run_node(script)
+        self.assertEqual(res["count0"], 0)
+        self.assertEqual(res["countSearch"], 1)
+        self.assertEqual(res["countSearchRole"], 2)
+        self.assertEqual(res["countFiveFilters"], 4)
+        self.assertEqual(res["countAfterReset"], 0)
+        self.assertEqual(res["searchAfterReset"], "")
+        self.assertEqual(res["roleAfterReset"], "all")
+        self.assertEqual(res["sourceAfterReset"], "all")
+        self.assertEqual(res["archivedAriaAfterReset"], "false")
+        self.assertEqual(res["favAriaAfterReset"], "false")
+        self.assertFalse(res["defaultOpen"])
+        self.assertEqual(res["collapsibleDefaultAttr"], "false")
+        self.assertEqual(res["toggleDefaultAria"], "false")
+        self.assertEqual(res["badgeHiddenWhenZero"], "none")
+        self.assertEqual(res["persistedAfterOpen"], "true")
+        self.assertEqual(res["collapsibleOpenAttr"], "true")
+        self.assertEqual(res["toggleOpenAria"], "true")
+        self.assertEqual(res["badgeShownWhenActive"], "inline-flex")
+        self.assertEqual(res["badgeText"], "1")
+        self.assertEqual(res["resetShownWhenActive"], "inline-flex")
+        self.assertEqual(res["persistedAfterClose"], "false")
+        self.assertEqual(res["toggleClosedAria"], "false")
+
+
+class TestTeamDenSidebarPolishDomController(unittest.TestCase):
+    """Simulated-DOM controller tests for hub routing, back-bars and the toggle."""
+
+    def test_hub_routing_backbar_command_gear_and_filters_toggle(self) -> None:
+        mod_path = json.dumps(str(MODULE_JS))
+        script = f"""
+const api = require({mod_path});
+
+function makeClassList(el) {{
+  const set = new Set();
+  return {{
+    add() {{ for (const c of arguments) if (c) set.add(c); }},
+    remove() {{ for (const c of arguments) set.delete(c); }},
+    contains(c) {{ return set.has(c); }},
+    toggle(c, force) {{ const n = force === undefined ? !set.has(c) : Boolean(force); if (n) set.add(c); else set.delete(c); return n; }},
+    _set: set,
+  }};
+}}
+function matches(el, sel) {{
+  if (!el || !sel) return false;
+  const s = sel.trim();
+  if (s.startsWith(".")) {{
+    const m = s.match(/^\\.([a-zA-Z0-9_-]+)\\[([a-zA-Z0-9_-]+)(?:="([^"]*)")?\\]$/);
+    if (m) return el.classList.contains(m[1]) && (m[3] !== undefined ? el.getAttribute(m[2]) === m[3] : el.getAttribute(m[2]) !== null);
+    const parts = s.split(" ");
+    if (parts.length === 2) {{
+      let cur = el.parentNode;
+      while (cur) {{ if (matches(cur, parts[0])) return matches(el, parts[1]); cur = cur.parentNode; }}
+      return false;
+    }}
+    if (parts.length === 3) {{
+      let cur = el.parentNode;
+      while (cur) {{ if (matches(cur, parts[0]) && matches(cur, parts[1])) return matches(el, parts[2]); cur = cur.parentNode; }}
+      return false;
+    }}
+    return el.classList.contains(s.slice(1));
+  }}
+  if (s.startsWith("#")) return el.id === s.slice(1);
+  const attrM = s.match(/^\\[([a-zA-Z0-9_-]+)(?:="([^"]*)")?\\]$/);
+  if (attrM) return attrM[2] !== undefined ? el.getAttribute(attrM[1]) === attrM[2] : el.getAttribute(attrM[1]) !== null;
+  return false;
+}}
+function makeEl(tag, id) {{
+  const el = {{
+    tagName: String(tag || "DIV").toUpperCase(), id: id || "", attrs: Object.create(null), style: {{}}, value: "", children: [], parentNode: null, listeners: Object.create(null), _text: "",
+    get firstChild() {{ return this.children[0] || null; }},
+    get className() {{ return Array.from(this.classList._set).join(" "); }},
+    set className(v) {{ this.classList._set.clear(); String(v || "").split(/\\s+/).filter(Boolean).forEach(c => this.classList._set.add(c)); }},
+    get textContent() {{ if (this.children.length === 0) return this._text; return this._text + this.children.map(c => c.textContent).join(""); }},
+    set textContent(v) {{ this._text = String(v == null ? "" : v); this.children = []; }},
+    set innerHTML(v) {{ this._html = String(v == null ? "" : v); }},
+    get innerHTML() {{ return this._html || ""; }},
+    setAttribute(k, v) {{ this.attrs[k] = String(v); }},
+    getAttribute(k) {{ return k in this.attrs ? this.attrs[k] : null; }},
+    removeAttribute(k) {{ delete this.attrs[k]; }},
+    appendChild(child) {{
+      if (!child) return child;
+      if (child._isFrag) {{ for (const c of child.children.slice()) this.appendChild(c); return child; }}
+      if (child.parentNode) {{ const i = child.parentNode.children.indexOf(child); if (i !== -1) child.parentNode.children.splice(i, 1); }}
+      child.parentNode = this; this.children.push(child); return child;
+    }},
+    insertBefore(child, ref) {{
+      if (!ref) return this.appendChild(child);
+      if (child.parentNode) {{ const o = child.parentNode.children.indexOf(child); if (o !== -1) child.parentNode.children.splice(o, 1); }}
+      const idx = this.children.indexOf(ref); child.parentNode = this;
+      if (idx === -1) this.children.push(child); else this.children.splice(idx, 0, child);
+      return child;
+    }},
+    removeChild(child) {{ const i = this.children.indexOf(child); if (i !== -1) {{ this.children.splice(i, 1); child.parentNode = null; }} return child; }},
+    replaceChildren(node) {{ this.children = []; if (node) this.appendChild(node); }},
+    addEventListener(type, fn) {{ if (!this.listeners[type]) this.listeners[type] = []; this.listeners[type].push(fn); }},
+    dispatch(type, ev) {{
+      const base = Object.assign({{ target: this, _stopped: false, stopPropagation() {{ this._stopped = true; }} }}, ev || {{}});
+      let cur = this;
+      while (cur) {{ for (const fn of (cur.listeners && cur.listeners[type] ? cur.listeners[type] : [])) fn(base); if (base._stopped) break; cur = cur.parentNode; }}
+    }},
+    dispatchEvent(ev) {{ this.dispatch(ev && ev.type ? ev.type : "click", ev); return true; }},
+    click() {{ this.dispatch("click"); }},
+    focus() {{ this._focused = true; }},
+    contains(other) {{ let cur = other; while (cur) {{ if (cur === this) return true; cur = cur.parentNode; }} return false; }},
+    closest(sel) {{ let cur = this; while (cur) {{ if (matches(cur, sel)) return cur; cur = cur.parentNode; }} return null; }},
+    querySelector(sel) {{ return queryAll(this, sel)[0] || null; }},
+    querySelectorAll(sel) {{ return queryAll(this, sel); }},
+  }};
+  el.classList = makeClassList(el);
+  return el;
+}}
+function queryAll(root, sel) {{
+  const out = [];
+  (function walk(node) {{ for (const c of node.children || []) {{ if (matches(c, sel)) out.push(c); walk(c); }} }})(root);
+  return out;
+}}
+
+const idMap = new Map();
+function reg(el) {{ if (el.id) idMap.set(el.id, el); return el; }}
+const htmlEl = makeEl("HTML"); htmlEl.setAttribute("data-layout", "classic");
+const doc = {{
+  documentElement: htmlEl,
+  listeners: Object.create(null),
+  getElementById(id) {{ return idMap.get(id) || null; }},
+  createElement(tag) {{
+    const e = makeEl(tag);
+    return new Proxy(e, {{ set(t, p, v) {{ t[p] = v; if (p === "id" && v) idMap.set(v, t); return true; }} }});
+  }},
+  createDocumentFragment() {{ return {{ _isFrag: true, children: [], appendChild(c) {{ this.children.push(c); return c; }} }}; }},
+  addEventListener(type, fn) {{ if (!this.listeners[type]) this.listeners[type] = []; this.listeners[type].push(fn); }},
+  dispatch(type, ev) {{ for (const fn of (this.listeners[type] || [])) fn(ev || {{}}); }},
+  querySelector() {{ return null; }},
+}};
+
+const storeMap = new Map();
+const storage = {{
+  getItem(k) {{ return storeMap.has(k) ? storeMap.get(k) : null; }},
+  setItem(k, v) {{ storeMap.set(k, String(v)); }},
+}};
+const win = {{ localStorage: storage, setTimeout: (fn) => {{ fn(); return 1; }} }};
+
+// #appSidebar with #tdHubShortcuts (Inbox/Tasks/Command/Settings) + panes with back-bars.
+const appSidebar = reg(makeEl("ASIDE", "appSidebar"));
+const hubNav = reg(makeEl("NAV", "tdHubShortcuts"));
+const hubInbox = makeEl("BUTTON"); hubInbox.setAttribute("data-td-hub", "inbox");
+const hubTasks = makeEl("BUTTON"); hubTasks.setAttribute("data-td-hub", "tasks");
+const hubCommand = makeEl("BUTTON"); hubCommand.setAttribute("data-td-hub", "fleet");
+const hubSettings = makeEl("BUTTON"); hubSettings.setAttribute("data-td-hub", "settings");
+for (const b of [hubInbox, hubTasks, hubCommand, hubSettings]) {{ hubNav.appendChild(b); }}
+appSidebar.appendChild(hubNav);
+
+const threadsPane = reg(makeEl("DIV", "threadsSidebarPane"));
+const inboxPane = reg(makeEl("DIV", "inboxSidebarPane"));
+const commandPane = reg(makeEl("DIV", "commandSidebarPane"));
+const settingsPane = reg(makeEl("DIV", "settingsSidebarPane"));
+const backBtn = makeEl("BUTTON"); backBtn.className = "td-pane-back-btn"; backBtn.setAttribute("data-quick-view", "threads");
+const jumpPill = makeEl("BUTTON"); jumpPill.className = "td-pane-jump-pill"; jumpPill.setAttribute("data-quick-view", "command");
+const inboxBackBar = makeEl("DIV"); inboxBackBar.className = "td-pane-back-bar";
+inboxBackBar.appendChild(backBtn); inboxBackBar.appendChild(jumpPill);
+inboxPane.appendChild(inboxBackBar); appSidebar.appendChild(inboxPane);
+appSidebar.appendChild(commandPane); appSidebar.appendChild(settingsPane);
+
+const search = reg(makeEl("INPUT", "searchInput"));
+const collapsible = reg(makeEl("DIV", "tdFiltersCollapsible"));
+threadsPane.appendChild(search); threadsPane.appendChild(collapsible);
+const filtersToggle = reg(makeEl("BUTTON", "tdFiltersToggleBtn"));
+const filtersReset = reg(makeEl("BUTTON", "tdFiltersResetBtn"));
+const badge = reg(makeEl("SPAN", "tdFiltersActiveBadge"));
+
+const calls = {{ views: [] }};
+const bridge = {{ switchView: (v) => calls.views.push(v) }};
+
+api.initTeamDenPhase2(doc, win, bridge);
+api.initTeamDenPhase2(doc, win, bridge);  // second call exercises the data-td-bound guards
+
+hubInbox.click();
+hubTasks.click();
+hubCommand.click();
+hubSettings.click();
+backBtn.click();
+jumpPill.click();
+
+// Filters toggle open/close with persistence.
+filtersToggle.click();
+const openAttr = collapsible.getAttribute("data-td-filters-open");
+const openAria = filtersToggle.getAttribute("aria-expanded");
+const openLsd = storeMap.get(api.FILTERS_OPEN_LS_KEY);
+const focusedOnOpen = search._focused === true;
+filtersToggle.click();
+const closedAttr = collapsible.getAttribute("data-td-filters-open");
+
+// Active filter keeps the badge live (input listener resyncs).
+search.value = "sable";
+search.dispatch("input");
+const badgeAfterInput = badge.style.display;
+const badgeText = badge.textContent;
+
+// Reset clears and hides the badge.
+filtersReset.click();
+const badgeAfterReset = badge.style.display;
+const searchAfterReset = search.value;
+
+console.log(JSON.stringify({{
+  views: calls.views,
+  openAttr,
+  openAria,
+  openLsd,
+  focusedOnOpen,
+  closedAttr,
+  badgeAfterInput,
+  badgeText,
+  badgeAfterReset,
+  searchAfterReset,
+}}));
+"""
+        res = _run_node(script)
+        self.assertEqual(res["views"], ["inbox", "tasks", "command", "settings", "threads", "command"])
+        self.assertEqual(res["openAttr"], "true")
+        self.assertEqual(res["openAria"], "true")
+        self.assertEqual(res["openLsd"], "true")
+        self.assertTrue(res["focusedOnOpen"])
+        self.assertEqual(res["closedAttr"], "false")
+        self.assertEqual(res["badgeAfterInput"], "inline-flex")
+        self.assertEqual(res["badgeText"], "1")
+        self.assertEqual(res["badgeAfterReset"], "none")
+        self.assertEqual(res["searchAfterReset"], "")
 
 
 if __name__ == "__main__":
