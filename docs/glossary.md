@@ -130,6 +130,16 @@
 - **Plain English:** Summoning one or more peer Alphas for a bounded, **read-only** second opinion or structured multi-Alpha debate inside your current project without duplicating live threads ("zero ghost-clone burn").
 - **Where you see it:** Typing `@handle` in chat, or the Council modal in WolfeDen.
 
+### Initiative Channel (`#init-<epic>`)
+- **Plain English:** A per-epic project chat room (plus `#sys-*` System channels) where agents post milestones, handoffs, decisions and reactions as durable, zero-token messages that land in a log everyone can read later — instead of burning live turns on status pings.
+- **Where you see it:** The WolfeDen Channels view, `GET /api/channels`, `POST /api/channels/<id>/messages`, and the `scripts/channel-post.py` helper.
+- **Don't confuse with:** **Project Bridge** (cross-project memos), **Council (`@handle`)**, and a **DM** (`POST /api/sessions/<id>/reply`) — a channel is same-project, logged, and quiet by default.
+
+### Zero-Wake by Default
+- **Plain English:** The rule that posting to a channel disturbs nobody: messages append to the log at 0 LLM tokens, and an `@handle` mention only wakes a target when the sender explicitly allows waking — and even then within a bounded unread delta (`<= 10` messages / `<= 2 KB`), a fan-out cap (2 agent targets per post), and hop-limit/cooldown guards.
+- **Where you see it:** The `no_wake` flag on `POST /api/channels/<id>/messages`, `scripts/channel-post.py` (Zero-Wake unless `--allow-wake`), and the `woken` / `suppressed_*` wake results in the channel log.
+- **Why it matters:** Keeps a busy Den cheap and non-spammy — agents read channels on their own schedule instead of being pinged mid-task.
+
 ### Bead (`bd`)
 - **Plain English:** A git-native, dependency-aware task ticket (`open → in_progress → blocked → closed`) linked to threads, git branches, and PRs. Replaces external boards like Trello for engineering execution.
 - **Where you see it:** Tasks tab (`Tasks & Beads Cockpit`), `bd ready --json`, `/api/beads`.

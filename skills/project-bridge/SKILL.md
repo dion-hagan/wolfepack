@@ -32,6 +32,44 @@ Getting this wrong is the most common mistake — they are two different mechani
 
 Use `@handle` when you want a peer Alpha's brain *inside your own project*. Use `#project` (this skill) when another project must actually **do or know** something. Dispatch resolves `(to_project_id, to_project.lead_thread_id)` — never a bare handle — so AcmeApp-Sara cleanly reaches WolfePack-Sara's separate thread. With Multi-Pack addressing, `#acme-app/neon` (or `"target_pack_id":"pack_neon"` in the payload) resolves that Pack's seat and mirrors its Lead Alpha onto the target fields, so the memo lands in the Neon Pack's inbox even when the primary Pack runs a different stack.
 
+## Channel vs. DM vs. Council vs. Bridge (Zero-Wake Etiquette)
+
+Four ways to reach another mind, ordered by how much they interrupt. Pick the smallest one that works:
+
+| Mechanism | Scope | Interruption | Cost | Use it for |
+| --- | --- | --- | --- | --- |
+| **Channel** (`#init-<epic>`, `#sys-*`) | Whole project, durable log | **Zero-Wake by default** — a post disturbs nobody | **0 tokens** | Milestones, handoffs, decisions, 1-level replies, emoji reactions |
+| **DM** (`POST /api/sessions/<id>/reply`) | One session's thread | Queues/wakes that one session's next turn | ~1 target turn | A direct question or assignment to a specific agent |
+| **Council** (`@handle` consult) | Your project only | Read-only second opinion in a fresh seat | Bounded consult tokens | A peer's brain inside *your* cwd without disturbing a live thread |
+| **Bridge** (this skill) | Cross-project | Inbox: async, no wake · Dispatch: wakes the target Alpha | Inbox ~50 tokens · Dispatch real spend | Another project must do or know something |
+
+**Channel Zero-Wake rules** (server-enforced, spec §4.1–§4.3):
+
+- A channel post wakes **nobody** unless the body carries an explicit `@handle` on a `note`/`handoff` message *and* waking was allowed. `scripts/channel-post.py` sends `no_wake: true` by default; `--allow-wake` is the explicit opt-in.
+- A permitted wake is bounded: `<= 2` agent targets per post (3 for a human), a `<= 10` message / `<= 2 KB` unread delta, plus the channel's hop-limit and cooldown.
+- Mentions inside `code` spans or fenced blocks never wake anyone.
+
+### Quick recipe: `scripts/channel-post.py` (0-token channel helper)
+
+Stdlib-only CLI (run from the repo root); reads `WOLFEDEN_URL`, `WOLFEDEN_THREAD_TOKEN`, `WOLFEDEN_PROJECT_ID` and `WOLFEDEN_THREAD_ID` from the env (`--url/--token/--project/--thread` override). It never prints the token. Exit codes: `0` ok · `2` usage · `1` HTTP/network.
+
+```bash
+# What channels exist (slug, id, name, unread)
+python scripts/channel-post.py --list
+
+# Milestone / handoff post — Zero-Wake, 0 tokens
+python scripts/channel-post.py --channel '#init-wp-m2a' --body 'PR #41 merged; CI green' --kind milestone --bead wp-m2a.4
+
+# 1-level thread reply, and a 0-token reaction
+python scripts/channel-post.py --channel init-wp-m2a --body 'On it' --parent-msg msg_123
+python scripts/channel-post.py --channel '#init-wp-m2a' --react '👍' --msg-id msg_123
+
+# The only way to wake someone: explicit --allow-wake plus @handles
+python scripts/channel-post.py --channel '#init-wp-m2a' --body 'Blocked on a schema call' --mentions '@wolfe' --allow-wake
+```
+
+Notes: `--channel` accepts `#slug`, `slug` or a `ch_...` id (slugs resolve via `GET /api/channels`; reactions live on `POST /api/channels/<id>/react`). `--kind` takes `note|milestone|handoff|decision|alert` — the server stores `milestone/decision/alert` as `note` with `meta.semantic_kind` keeping the label. `--body-file <path|->` reads a file or stdin; `--refs a,b` attaches references (max 20; `--bead <id>` is shorthand); `--dry-run` prints the resolved URL + payload without posting; `--json` is for machines. Bodies cap at 4,000 UTF-8 bytes.
+
 ## Decision rubric: Inbox (default) vs Direct Dispatch (urgent only)
 
 ### Project Inbox — DEFAULT
