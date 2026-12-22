@@ -409,7 +409,10 @@ class TestNoLeadDenAlert(unittest.TestCase):
         w = world.make_watcher(den_alert_fn=_boom)
         res = w.check_project("proj_basalt")  # must not raise
         self.assertEqual(res["skip_reason"], "no_live_lead_alpha")
-        self.assertEqual(world.ready_calls, 0)
+        # wp-bl9.3 / CEO brg_00663fd37f: the seatless path verifies the ready
+        # queue before alerting, so the injected beads query runs once; the
+        # raising alert fn still never breaks the check path.
+        self.assertEqual(world.ready_calls, 1)
 
 
 # ---------------------------------------------------------------------------
