@@ -390,8 +390,12 @@ PROTECTED_FILENAMES = frozenset({
     "runtime-tokens.json",
     "wolfeden-councils.json",
     "wolfeden-tasks.json",
+    # Bead attachments sidecar (wp-ew5.1): the per-project manifest index and the
+    # durable snapshot directory. Both outlive the worktree they were attached from,
+    # so the janitor must never sweep them as stale project artifacts.
+    "beads-attachments.json",
 })
-PROTECTED_DIR_NAMES = frozenset({".beads", ".git", "skills"})
+PROTECTED_DIR_NAMES = frozenset({".beads", ".git", "skills", "beads-attachments"})
 
 
 def is_protected_path(path: pathlib.Path | str) -> bool:
