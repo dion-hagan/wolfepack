@@ -22927,6 +22927,172 @@ body.theme-light .settings-card.ui-mode-search-revealed {
   }
 }
 /* --- End Standard vs. Power User UI Mode (wp-06a.21) --- */
+/* --- Standard vs. Power User UI Mode Phase B (wp-06a.22) --- */
+/* Agent Ops command-nav group: in Standard mode Performance, Schedule and
+   Memory live behind the collapsible toggle (default collapsed, persisted);
+   Power User mode always shows them expanded. Markup stays mounted either way
+   (zero DOM deletion). */
+.command-agent-ops {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.command-agent-ops-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+.command-agent-ops-toggle:hover {
+  background: var(--surface);
+  color: var(--text);
+}
+.command-agent-ops-chevron {
+  display: inline-block;
+  font-size: 10px;
+  transition: transform 120ms ease;
+}
+.command-agent-ops[data-command-agent-ops-open="true"] .command-agent-ops-chevron {
+  transform: rotate(90deg);
+}
+.command-agent-ops-body {
+  display: none;
+  flex-direction: column;
+  gap: 5px;
+}
+.command-agent-ops[data-command-agent-ops-open="true"] .command-agent-ops-body {
+  display: flex;
+}
+html[data-ui-mode="power"] .command-agent-ops-toggle {
+  display: none;
+}
+html[data-ui-mode="power"] .command-agent-ops-body {
+  display: flex;
+}
+
+/* Schedule view: "Scheduled tasks" collapsible list, collapsed by default
+   (persisted), auto-expanded when a schedule is being created. */
+.sched-tasks-disclosure {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.sched-tasks-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.sched-tasks-toggle:hover {
+  background: var(--hover);
+}
+.sched-tasks-chevron {
+  display: inline-block;
+  font-size: 10px;
+  color: var(--muted);
+  transition: transform 120ms ease;
+}
+.sched-tasks-disclosure[data-sched-tasks-open="true"] .sched-tasks-chevron {
+  transform: rotate(90deg);
+}
+.sched-tasks-count {
+  margin-left: auto;
+}
+.sched-tasks-collapsible-body {
+  display: none;
+}
+.sched-tasks-disclosure[data-sched-tasks-open="true"] .sched-tasks-collapsible-body {
+  display: block;
+}
+
+/* Tasks view: one-line Standard-mode affordance back to the Power tools.
+   The visually hidden .ui-mode-quick-label child keeps syncQuickToggles()
+   from overwriting the visible copy when the mode flips. */
+.ui-mode-quick-link {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  margin: 0 0 10px;
+  padding: 6px 10px;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.ui-mode-quick-link:hover {
+  background: var(--surface);
+  color: var(--text);
+}
+.ui-mode-quick-link .ui-mode-quick-label {
+  display: none;
+}
+.ui-mode-quick-link-copy {
+  flex: 1;
+}
+.ui-mode-quick-link-action {
+  color: var(--ok);
+  font-weight: 600;
+  white-space: nowrap;
+}
+html[data-ui-mode="power"] #tasksUiModeToggle {
+  display: none;
+}
+
+/* Team Den: Visual Inbox tonal elevation. The --td-* tokens are redefined
+   per theme, so Dark Obsidian and Warm Parchment Light get matching depth
+   from one rule set. The classic layout is untouched (zone tokens keep
+   working there). */
+html[data-layout="team-den"] .inbox-view {
+  background: var(--td-canvas, var(--bg));
+}
+html[data-layout="team-den"] #inboxSidebarPane,
+html[data-layout="team-den"] .inbox-sidebar-controls {
+  background: var(--td-sidebar, var(--sidebar));
+}
+html[data-layout="team-den"] .inbox-card,
+html[data-layout="team-den"] .inbox-sidebar-empty,
+html[data-layout="team-den"] .inbox-empty-card,
+html[data-layout="team-den"] .inbox-viewer {
+  background: var(--td-elev, var(--surface));
+  border-color: var(--border);
+}
+html[data-layout="team-den"] .inbox-card:hover {
+  background: var(--td-elev-2, var(--hover));
+}
+html[data-layout="team-den"] .inbox-viewer-header {
+  background: var(--td-elev-2, var(--surface-2));
+}
+html[data-layout="team-den"] .inbox-viewer-stage {
+  background: var(--td-canvas, var(--bg));
+}
+html[data-layout="team-den"] .inbox-chip,
+html[data-layout="team-den"] .inbox-routine-toggle {
+  background: var(--td-elev-2, var(--surface));
+}
+/* --- End Standard vs. Power User UI Mode Phase B (wp-06a.22) --- */
 </style>
 </head>
 <body>
@@ -23017,7 +23183,7 @@ body.theme-light .settings-card.ui-mode-search-revealed {
             <button class="cmd-trigger" id="openRecallBtn" type="button" title="Cross-Session Transcript Recall (Ctrl+Shift+F outside thread)">Recall</button>
             <button class="cmd-trigger" id="openCmdPalette" type="button" title="Command Palette (Ctrl+K)">Ctrl+K</button>
           </div>
-          <div class="pack-switcher" id="packSwitcherBar">
+          <div class="pack-switcher" id="packSwitcherBar" data-ui-tier="power">
             <select class="pack-select" id="packProfileSelect" aria-label="Active Pack Profile" title="Switch active AI Pack profile">
               <option value="claude">Claude Pack</option>
               <option value="neon">Neon Pack</option>
@@ -23034,7 +23200,7 @@ body.theme-light .settings-card.ui-mode-search-revealed {
               <option value="pup">Pup</option>
               <option value="reviewer">Reviewer</option>
             </select>
-            <select class="filter-select" id="sourceFilter" aria-label="Filter by source">
+            <select class="filter-select" id="sourceFilter" data-ui-tier="power" aria-label="Filter by source">
               <option value="all">All sources</option>
               <option value="harness">Pups (packrun)</option>
               <option value="claude" id="sourceFilterPrimaryOpt">Claude Code</option>
@@ -23100,7 +23266,7 @@ body.theme-light .settings-card.ui-mode-search-revealed {
         </div>
         <div class="inbox-curated-row" id="inboxCuratedRow">
           <span class="inbox-curated-badge" id="inboxCuratedBadge" role="status" aria-live="polite" aria-atomic="true" title="Showing user-requested deliverables and action-required cards">Curated</span>
-          <button class="inbox-routine-toggle" id="inboxIncludeAllToggle" type="button" aria-pressed="false" title="Include filtered-out routine status and bead cards">Show routine status</button>
+          <button class="inbox-routine-toggle" id="inboxIncludeAllToggle" data-ui-tier="power" type="button" aria-pressed="false" title="Include filtered-out routine status and bead cards">Show routine status</button>
         </div>
       </div>
       <div class="inbox-sidebar-list" id="inboxSidebarList">
@@ -23143,45 +23309,6 @@ body.theme-light .settings-card.ui-mode-search-revealed {
           </span>
           <span class="count-pill" id="tasksCountPill" style="display:none">0</span>
         </button>
-        <button class="command-nav-item" type="button" data-view="performance" data-command-view="performance">
-          <span class="command-nav-icon" aria-hidden="true">
-            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="1.5 9.5 4.5 9.5 6.5 4 9.5 12 11.5 7.5 14.5 7.5"/></svg>
-          </span>
-          <span class="command-nav-copy">
-            <span class="command-nav-label">Performance</span>
-            <span class="command-nav-sub">Live activity &amp; GPU scaling</span>
-          </span>
-          <span class="count-pill" id="perfActiveCountPill" style="display:none">0</span>
-        </button>
-        <button class="command-nav-item" type="button" data-view="usage" data-command-view="usage">
-          <span class="command-nav-icon" aria-hidden="true">
-            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="2 12 5.5 8 8.5 10 14 4"/><line x1="2" y1="13.8" x2="14" y2="13.8"/></svg>
-          </span>
-          <span class="command-nav-copy">
-            <span class="command-nav-label">Usage</span>
-            <span class="command-nav-sub">Spend, quotas &amp; savings</span>
-          </span>
-        </button>
-        <button class="command-nav-item" type="button" data-view="schedules" data-command-view="schedules">
-          <span class="command-nav-icon" aria-hidden="true">
-            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><polyline points="8 4.5 8 8 10.5 9.5"/></svg>
-          </span>
-          <span class="command-nav-copy">
-            <span class="command-nav-label">Cron</span>
-            <span class="command-nav-sub">Schedules &amp; watchers</span>
-          </span>
-          <span class="count-pill" id="schedulesCountPill" style="display:none">0</span>
-        </button>
-        <button class="command-nav-item" type="button" data-view="memory" data-command-view="memory">
-          <span class="command-nav-icon" aria-hidden="true">
-            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.2c-2.6 0-4.5 1.8-4.5 4.2 0 1.4.6 2.5 1.5 3.3V12a1.2 1.2 0 0 0 1.2 1.2h3.6A1.2 1.2 0 0 0 11 12V9.7c.9-.8 1.5-1.9 1.5-3.3 0-2.4-1.9-4.2-4.5-4.2Z"/><line x1="6" y1="14.5" x2="10" y2="14.5"/></svg>
-          </span>
-          <span class="command-nav-copy">
-            <span class="command-nav-label">Memory</span>
-            <span class="command-nav-sub">Rules &amp; skill curator</span>
-          </span>
-          <span class="count-pill" id="memoryProposalsPill" style="display:none">0</span>
-        </button>
         <button class="command-nav-item" type="button" data-view="projects" data-command-view="projects">
           <span class="command-nav-icon" aria-hidden="true">
             <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.5 1.5h4.5A1.5 1.5 0 0 1 14 6v6a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 12V4.5Z"/></svg>
@@ -23192,6 +23319,56 @@ body.theme-light .settings-card.ui-mode-search-revealed {
           </span>
           <span class="count-pill" id="projectsCountPill" style="display:none">0</span>
         </button>
+        <button class="command-nav-item" type="button" data-view="usage" data-command-view="usage">
+          <span class="command-nav-icon" aria-hidden="true">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="2 12 5.5 8 8.5 10 14 4"/><line x1="2" y1="13.8" x2="14" y2="13.8"/></svg>
+          </span>
+          <span class="command-nav-copy">
+            <span class="command-nav-label">Usage</span>
+            <span class="command-nav-sub">Spend, quotas &amp; savings</span>
+          </span>
+        </button>
+        <!-- wp-06a.22: Agent Ops group — collapsed in Standard mode unless
+             opened or the user is on one of its views; always expanded in
+             Power User mode. Items stay mounted (zero DOM deletion). -->
+        <div class="command-agent-ops" id="commandAgentOpsWrap" data-command-agent-ops-open="false">
+          <button class="command-agent-ops-toggle" id="commandAgentOpsToggle" type="button" aria-expanded="false" aria-controls="commandAgentOpsBody">
+            <span class="command-agent-ops-chevron" aria-hidden="true">&#9656;</span>
+            <span class="command-agent-ops-label">Agent Ops</span>
+          </button>
+          <div class="command-agent-ops-body" id="commandAgentOpsBody">
+            <button class="command-nav-item" type="button" data-view="performance" data-command-view="performance">
+              <span class="command-nav-icon" aria-hidden="true">
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="1.5 9.5 4.5 9.5 6.5 4 9.5 12 11.5 7.5 14.5 7.5"/></svg>
+              </span>
+              <span class="command-nav-copy">
+                <span class="command-nav-label">Performance</span>
+                <span class="command-nav-sub">Live activity &amp; GPU scaling</span>
+              </span>
+              <span class="count-pill" id="perfActiveCountPill" style="display:none">0</span>
+            </button>
+            <button class="command-nav-item" type="button" data-view="schedules" data-command-view="schedules">
+              <span class="command-nav-icon" aria-hidden="true">
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><polyline points="8 4.5 8 8 10.5 9.5"/></svg>
+              </span>
+              <span class="command-nav-copy">
+                <span class="command-nav-label">Schedule</span>
+                <span class="command-nav-sub">Schedules, watchers &amp; Janitor</span>
+              </span>
+              <span class="count-pill" id="schedulesCountPill" style="display:none">0</span>
+            </button>
+            <button class="command-nav-item" type="button" data-view="memory" data-command-view="memory">
+              <span class="command-nav-icon" aria-hidden="true">
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.2c-2.6 0-4.5 1.8-4.5 4.2 0 1.4.6 2.5 1.5 3.3V12a1.2 1.2 0 0 0 1.2 1.2h3.6A1.2 1.2 0 0 0 11 12V9.7c.9-.8 1.5-1.9 1.5-3.3 0-2.4-1.9-4.2-4.5-4.2Z"/><line x1="6" y1="14.5" x2="10" y2="14.5"/></svg>
+              </span>
+              <span class="command-nav-copy">
+                <span class="command-nav-label">Memory</span>
+                <span class="command-nav-sub">Rules &amp; skill curator</span>
+              </span>
+              <span class="count-pill" id="memoryProposalsPill" style="display:none">0</span>
+            </button>
+          </div>
+        </div>
       </nav>
       <div class="command-quick-links">
         <button class="command-quick-btn" id="commandQuickSettingsBtn" type="button" data-quick-view="settings">
@@ -23301,13 +23478,13 @@ body.theme-light .settings-card.ui-mode-search-revealed {
     <div class="stack-proposal-banner" id="stackProposalBanner" style="display:none" role="region" aria-label="Model Stack Proposal"></div>
     <div class="cockpit-strip is-collapsed" id="cockpitHealthStrip" role="region" aria-label="Pack Health Cockpit">
       <button class="cockpit-badge healthy" id="cockpitHealthBadge" type="button" title="Overall Pack Health — click to refresh">Healthy</button>
-      <span class="cockpit-counters" id="cockpitPackCounters">0 Alphas &middot; 0 Betas &middot; 0 Pups running</span>
-      <button class="cockpit-pill blocked" id="cockpitBlockedPill" type="button" style="display:none" title="Jump to blocked thread">0 Blocked</button>
-      <button class="cockpit-pill approvals" id="cockpitApprovalsPill" type="button" style="display:none" title="Open pending approvals">0 Approvals</button>
-      <span class="cockpit-pill pr-ci" id="cockpitPrCiPill" title="PR / CI status">PR/CI: 0</span>
-      <span class="cockpit-pill guard" id="cockpitGuardPill" title="Workload Guard status">Guard: OK</span>
+      <span class="cockpit-counters" id="cockpitPackCounters" data-ui-tier="power">0 Alphas &middot; 0 Betas &middot; 0 Pups running</span>
+      <button class="cockpit-pill blocked" id="cockpitBlockedPill" data-ui-tier="power" type="button" style="display:none" title="Jump to blocked thread">0 Blocked</button>
+      <button class="cockpit-pill approvals" id="cockpitApprovalsPill" data-ui-tier="power" type="button" style="display:none" title="Open pending approvals">0 Approvals</button>
+      <span class="cockpit-pill pr-ci" id="cockpitPrCiPill" data-ui-tier="power" title="PR / CI status">PR/CI: 0</span>
+      <span class="cockpit-pill guard" id="cockpitGuardPill" data-ui-tier="power" title="Workload Guard status">Guard: OK</span>
       <button class="cockpit-pill zero-drop state-unknown" id="cockpitZeroDropPill" type="button" aria-haspopup="dialog" aria-controls="taskRecoveryDrawer" title="Zero-Drop Task Recovery Health — click to open audit drawer">Zero-Drop: &mdash;</button>
-      <button class="cockpit-pill beads-jump" id="cockpitOpenBeadsBtn" type="button" title="Open Beads DAG board">Beads DAG <span class="count-pill" id="cockpitReadyCountPill" style="display:none">0</span></button>
+      <button class="cockpit-pill beads-jump" id="cockpitOpenBeadsBtn" data-ui-tier="power" type="button" title="Open Beads DAG board">Beads DAG <span class="count-pill" id="cockpitReadyCountPill" style="display:none">0</span></button>
       <div class="pulse-pill-wrap" id="pulsePillWrap">
         <button class="pulse-pill phase-sprint" id="pulsePillBtn" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="pulsePopover" title="Pulse Release-Window Checkpoints">
           <span class="pulse-pill-dot" aria-hidden="true"></span>
@@ -23778,10 +23955,19 @@ body.theme-light .settings-card.ui-mode-search-revealed {
 
       <div class="tasks-overload-banner" id="tasksOverloadBanner" style="display:none"></div>
 
-      <div class="fleet-beads-strip" id="beadsFleetStrip" aria-label="Fleet capacity summary">
+      <div class="fleet-beads-strip" id="beadsFleetStrip" data-ui-tier="power" aria-label="Fleet capacity summary">
         <div class="fleet-strip-metrics"><span class="fleet-strip-muted">Loading fleet capacity&hellip;</span></div>
         <button class="fleet-whatif-btn" id="beadsFleetWhatIfBtn" type="button" data-open-fleet-whatif="beads">What-If Playground</button>
       </div>
+
+      <!-- wp-06a.22: one-line Standard-mode affordance back to the Power
+           tools. The hidden .ui-mode-quick-label child keeps syncQuickToggles()
+           from overwriting the visible copy when the mode flips. -->
+      <button class="ui-mode-quick-link" id="tasksUiModeToggle" type="button" data-ui-mode-quick-toggle aria-pressed="false">
+        <span class="ui-mode-quick-link-copy">Power controls hidden in Standard mode</span>
+        <span class="ui-mode-quick-link-action">Show Power Tools</span>
+        <span class="ui-mode-quick-label" aria-hidden="true">Standard</span>
+      </button>
 
       <div class="engine-preset-bar is-compact" id="cockpitEngineBar" data-engine-preset-mount="cockpit" aria-label="Local GPU Engine Preset"></div>
 
@@ -23823,7 +24009,7 @@ body.theme-light .settings-card.ui-mode-search-revealed {
       <div id="beadsActiveInitSummary"></div>
 
       <div class="beads-board-panel" id="beadsBoardPanel">
-        <div class="beads-saved-views-bar" id="beadsSavedViewsBar" role="region" aria-label="Saved views">
+        <div class="beads-saved-views-bar" id="beadsSavedViewsBar" data-ui-tier="power" role="region" aria-label="Saved views">
           <span class="beads-sv-label">Views</span>
           <div class="beads-sv-list" id="beadsSavedViewsList" role="tablist" aria-label="Saved views"></div>
           <div class="beads-sv-actions" id="beadsSavedViewsActions">
@@ -23858,7 +24044,7 @@ body.theme-light .settings-card.ui-mode-search-revealed {
           </div>
         </div>
         <div class="beads-toolbar" id="beadsToolbar">
-          <div class="beads-layout-tabs" id="beadsLayoutTabs" role="tablist" aria-label="Beads layout">
+          <div class="beads-layout-tabs" id="beadsLayoutTabs" data-ui-tier="power" role="tablist" aria-label="Beads layout">
             <button class="beads-layout-tab active" type="button" data-beads-layout="timeline" role="tab" aria-selected="true">Timeline</button>
             <button class="beads-layout-tab" type="button" data-beads-layout="board" role="tab" aria-selected="false">Board</button>
             <button class="beads-layout-tab" type="button" data-beads-layout="agents" role="tab" aria-selected="false">By Agent</button>
@@ -24246,7 +24432,7 @@ body.theme-light .settings-card.ui-mode-search-revealed {
           </div>
         </div>
 
-        <div class="model-table-wrap">
+        <div class="model-table-wrap" data-ui-tier="power">
           <table class="usage-table">
             <thead>
               <tr>
@@ -25302,7 +25488,7 @@ body.theme-light .settings-card.ui-mode-search-revealed {
           <span class="command-breadcrumb-trail">
             <span class="command-breadcrumb-root">Command</span>
             <span class="command-breadcrumb-sep" aria-hidden="true">/</span>
-            <span class="command-breadcrumb-current">Cron</span>
+            <span class="command-breadcrumb-current">Schedule</span>
           </span>
           <span class="command-breadcrumb-actions">
             <button class="command-crumb-btn" type="button" data-command-back="threads">&#8592; Threads</button>
@@ -25311,7 +25497,7 @@ body.theme-light .settings-card.ui-mode-search-revealed {
         </nav>
         <div class="settings-head">
           <div>
-            <h2>Cron Schedules &amp; Zero-Token Watchers</h2>
+            <h2>Schedule &amp; Watchers</h2>
             <p class="settings-sub">Always-on recurring jobs decoupled from live chat threads. Add a zero-token <code>check_cmd</code> so WolfeDen only wakes an agent when something actually triggers.</p>
           </div>
           <div style="display:flex;gap:8px;align-items:center">
@@ -25319,73 +25505,10 @@ body.theme-light .settings-card.ui-mode-search-revealed {
             <button class="btn-send" id="toggleNewScheduleBtn" type="button">+ New Schedule</button>
           </div>
         </div>
-        <div class="sched-section" id="schedSectionJanitor">
-          <div class="sched-section-head">
-            <h3 class="sched-section-title">Built-in Workspace Hygiene (Safe Janitor)</h3>
-            <p class="sched-section-sub">Automated, bounded cleanup for stale threads, closed surfaces, orphaned artifacts, and merged worktrees.</p>
-          </div>
-          <div class="hermes-card" id="janitorCard" style="margin-bottom:14px">
-            <div class="hermes-card-head">
-              <div class="hermes-card-title">
-                <span>Safe Janitor</span>
-                <span class="hermes-pill warn" id="janitorEnabledPill">Paused</span>
-                <span class="hermes-pill" id="janitorModePill">Dry-Run Default</span>
-              </div>
-              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
-                <button class="btn-send janitor-btn-primary" id="janitorDryRunBtn" type="button" style="font-size:12px;padding:4px 10px" title="Preview cleanup safely without modifying anything">Dry Run (Preview)</button>
-                <button class="btn-ghost janitor-btn-caution" id="janitorRunNowBtn" type="button" style="font-size:12px;padding:4px 10px" title="Perform a live cleanup pass using current settings">Run Live Now</button>
-                <button type="button" class="help-tip-btn" data-help-tip="cron.manual_run_now" aria-label="Help: Manual Run Now / Dry Run" aria-expanded="false">?</button>
-                <button class="btn-ghost" id="janitorToggleBtn" type="button" style="font-size:12px;padding:4px 10px">Enable</button>
-              </div>
-            </div>
-            <div style="font-size:12px;color:var(--muted);margin-bottom:10px">Cleans stale threads, closed surfaces, orphaned artifacts, and old closed bead overlays. Never touches active threads, unread inbox, open/in_progress/blocked beads, dirty worktrees, Lead Alpha seats, .beads/, or user memory/config.</div>
-            <div class="error-banner" id="janitorError"></div>
-            <div class="janitor-subsection">
-              <div class="janitor-subhead">Schedule &amp; Thresholds</div>
-              <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px;align-items:end">
-                <div class="field"><span class="help-label-row"><label for="janitorCronInput">Cron</label><button type="button" class="help-tip-btn" data-help-tip="cron.schedule_jitter_exact" aria-label="Help: 5-Field Cron &amp; Local Time" aria-expanded="false">?</button></span><input id="janitorCronInput" type="text" placeholder="15 */6 * * *"><span class="janitor-cron-hint" id="janitorCronHint"></span></div>
-                <label class="field"><span>Min Idle Hours</span><input id="janitorMinIdleInput" type="number" min="0" max="8760" step="1"></label>
-                <label class="field"><span>Closed Bead Days</span><input id="janitorMinBeadDaysInput" type="number" min="0" max="3650" step="1"></label>
-                <label class="field"><span>Max Items / Tick</span><input id="janitorMaxItemsInput" type="number" min="1" max="500" step="1"></label>
-              </div>
-            </div>
-            <div class="janitor-subsection">
-              <div class="janitor-subhead">Safety Mode &amp; Guardrails</div>
-              <div style="font-size:11.5px;color:var(--muted)">Scheduled ticks stay dry-run by default; a live pass only happens when you press <strong style="color:var(--text)">Run Live Now</strong>.</div>
-              <div style="display:flex;gap:14px;align-items:center;justify-content:space-between;flex-wrap:wrap;font-size:12px">
-                <span class="help-label-row" style="color:var(--muted)"><input type="checkbox" id="janitorDryRunDefaultChk"><label for="janitorDryRunDefaultChk">Scheduled ticks dry-run only</label><button type="button" class="help-tip-btn" data-help-tip="cron.janitor_dry_run" aria-label="Help: Scheduled Dry-Run Mode" aria-expanded="false">?</button></span>
-                <label style="display:flex;align-items:center;gap:6px;color:var(--muted)"><input type="checkbox" id="janitorPruneWorktreesChk"> Prune clean &amp; merged worktrees (off = report only)</label>
-                <button class="btn-ghost" id="janitorSaveConfigBtn" type="button" style="font-size:12px;padding:4px 10px">Save Settings</button>
-              </div>
-            </div>
-            <div class="janitor-subsection">
-              <div class="janitor-subhead">Latest Run &amp; Dry-Run Preview</div>
-              <div id="janitorLastRunBox" style="font-size:12px;color:var(--muted)">Loading janitor status...</div>
-              <div id="janitorPreviewBox" style="display:none;font-size:11.5px;background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:8px"></div>
-            </div>
-            <div class="janitor-subsection">
-              <div class="janitor-subhead">Recent Audit Log</div>
-              <div id="janitorAuditList" style="display:flex;flex-direction:column;gap:4px"></div>
-            </div>
-          </div>
-        </div>
-        <div class="sched-section" id="schedSectionPresets">
-          <div class="sched-section-head">
-            <h3 class="sched-section-title">Quick-Start Watcher Presets</h3>
-            <p class="sched-section-sub">One-click zero-token watcher templates &mdash; click any preset to pre-fill a custom schedule below.</p>
-          </div>
-          <div class="hermes-card" id="schedulePresetsBar" style="margin-bottom:14px">
-            <div class="hermes-card-head">
-              <div class="hermes-card-title">Quick Presets</div>
-              <span style="font-size:12px;color:var(--muted)">Click a preset to pre-fill the form below</span>
-            </div>
-            <div id="schedulePresetsList" style="display:flex;gap:8px;flex-wrap:wrap"></div>
-          </div>
-        </div>
         <div class="sched-section" id="schedSectionCustom">
           <div class="sched-section-head">
             <h3 class="sched-section-title">Custom Cron Schedules <button type="button" class="help-tip-btn" data-help-tip="cron.manual_run_now" aria-label="Help: Manual Run Now / Dry Run" aria-expanded="false">?</button></h3>
-            <p class="sched-section-sub">User-defined recurring jobs and zero-token watchers, managed independently from Safe Janitor above.</p>
+            <p class="sched-section-sub">User-defined recurring jobs and zero-token watchers, managed independently from Safe Janitor below.</p>
           </div>
           <div class="hermes-card" id="newScheduleFormCard" style="display:none;margin-bottom:16px">
             <div class="hermes-card-head">
@@ -25444,7 +25567,82 @@ body.theme-light .settings-card.ui-mode-search-revealed {
               <button class="btn-send" id="saveScheduleBtn" type="button">Save Schedule</button>
             </div>
           </div>
-          <div id="schedulesList" style="display:flex;flex-direction:column;gap:12px"></div>
+          <!-- wp-06a.22: collapsible "Scheduled tasks" list — collapsed by
+               default (persisted), auto-opens while creating a schedule. -->
+          <div class="sched-tasks-disclosure" id="schedTasksDisclosure" data-sched-tasks-open="false">
+            <button class="sched-tasks-toggle" id="schedTasksCollapsibleToggle" type="button" aria-expanded="false" aria-controls="schedTasksCollapsibleBody">
+              <span class="sched-tasks-chevron" aria-hidden="true">&#9656;</span>
+              <span class="sched-tasks-label">Scheduled tasks</span>
+              <span class="count-pill sched-tasks-count" id="schedTasksCountPill" style="display:none">0</span>
+            </button>
+            <div class="sched-tasks-collapsible-body" id="schedTasksCollapsibleBody">
+              <div id="schedulesList" style="display:flex;flex-direction:column;gap:12px"></div>
+            </div>
+          </div>
+        </div>
+        <div class="sched-section" id="schedSectionPresets">
+          <div class="sched-section-head">
+            <h3 class="sched-section-title">Quick-Start Watcher Presets</h3>
+            <p class="sched-section-sub">One-click zero-token watcher templates &mdash; click any preset to pre-fill a custom schedule above.</p>
+          </div>
+          <div class="hermes-card" id="schedulePresetsBar" style="margin-bottom:14px">
+            <div class="hermes-card-head">
+              <div class="hermes-card-title">Quick Presets</div>
+              <span style="font-size:12px;color:var(--muted)">Click a preset to pre-fill the form above</span>
+            </div>
+            <div id="schedulePresetsList" style="display:flex;gap:8px;flex-wrap:wrap"></div>
+          </div>
+        </div>
+        <!-- wp-06a.22: Safe Janitor moved to the bottom of the Schedule view. -->
+        <div class="sched-section" id="schedSectionJanitor">
+          <div class="sched-section-head">
+            <h3 class="sched-section-title">Built-in Workspace Hygiene (Safe Janitor)</h3>
+            <p class="sched-section-sub">Automated, bounded cleanup for stale threads, closed surfaces, orphaned artifacts, and merged worktrees.</p>
+          </div>
+          <div class="hermes-card" id="janitorCard" style="margin-bottom:14px">
+            <div class="hermes-card-head">
+              <div class="hermes-card-title">
+                <span>Safe Janitor</span>
+                <span class="hermes-pill warn" id="janitorEnabledPill">Paused</span>
+                <span class="hermes-pill" id="janitorModePill">Dry-Run Default</span>
+              </div>
+              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+                <button class="btn-send janitor-btn-primary" id="janitorDryRunBtn" type="button" style="font-size:12px;padding:4px 10px" title="Preview cleanup safely without modifying anything">Dry Run (Preview)</button>
+                <button class="btn-ghost janitor-btn-caution" id="janitorRunNowBtn" type="button" style="font-size:12px;padding:4px 10px" title="Perform a live cleanup pass using current settings">Run Live Now</button>
+                <button type="button" class="help-tip-btn" data-help-tip="cron.manual_run_now" aria-label="Help: Manual Run Now / Dry Run" aria-expanded="false">?</button>
+                <button class="btn-ghost" id="janitorToggleBtn" type="button" style="font-size:12px;padding:4px 10px">Enable</button>
+              </div>
+            </div>
+            <div style="font-size:12px;color:var(--muted);margin-bottom:10px">Cleans stale threads, closed surfaces, orphaned artifacts, and old closed bead overlays. Never touches active threads, unread inbox, open/in_progress/blocked beads, dirty worktrees, Lead Alpha seats, .beads/, or user memory/config.</div>
+            <div class="error-banner" id="janitorError"></div>
+            <div class="janitor-subsection">
+              <div class="janitor-subhead">Schedule &amp; Thresholds</div>
+              <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px;align-items:end">
+                <div class="field"><span class="help-label-row"><label for="janitorCronInput">Cron</label><button type="button" class="help-tip-btn" data-help-tip="cron.schedule_jitter_exact" aria-label="Help: 5-Field Cron &amp; Local Time" aria-expanded="false">?</button></span><input id="janitorCronInput" type="text" placeholder="15 */6 * * *"><span class="janitor-cron-hint" id="janitorCronHint"></span></div>
+                <label class="field"><span>Min Idle Hours</span><input id="janitorMinIdleInput" type="number" min="0" max="8760" step="1"></label>
+                <label class="field"><span>Closed Bead Days</span><input id="janitorMinBeadDaysInput" type="number" min="0" max="3650" step="1"></label>
+                <label class="field"><span>Max Items / Tick</span><input id="janitorMaxItemsInput" type="number" min="1" max="500" step="1"></label>
+              </div>
+            </div>
+            <div class="janitor-subsection">
+              <div class="janitor-subhead">Safety Mode &amp; Guardrails</div>
+              <div style="font-size:11.5px;color:var(--muted)">Scheduled ticks stay dry-run by default; a live pass only happens when you press <strong style="color:var(--text)">Run Live Now</strong>.</div>
+              <div style="display:flex;gap:14px;align-items:center;justify-content:space-between;flex-wrap:wrap;font-size:12px">
+                <span class="help-label-row" style="color:var(--muted)"><input type="checkbox" id="janitorDryRunDefaultChk"><label for="janitorDryRunDefaultChk">Scheduled ticks dry-run only</label><button type="button" class="help-tip-btn" data-help-tip="cron.janitor_dry_run" aria-label="Help: Scheduled Dry-Run Mode" aria-expanded="false">?</button></span>
+                <label style="display:flex;align-items:center;gap:6px;color:var(--muted)"><input type="checkbox" id="janitorPruneWorktreesChk"> Prune clean &amp; merged worktrees (off = report only)</label>
+                <button class="btn-ghost" id="janitorSaveConfigBtn" type="button" style="font-size:12px;padding:4px 10px">Save Settings</button>
+              </div>
+            </div>
+            <div class="janitor-subsection">
+              <div class="janitor-subhead">Latest Run &amp; Dry-Run Preview</div>
+              <div id="janitorLastRunBox" style="font-size:12px;color:var(--muted)">Loading janitor status...</div>
+              <div id="janitorPreviewBox" style="display:none;font-size:11.5px;background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:8px"></div>
+            </div>
+            <div class="janitor-subsection">
+              <div class="janitor-subhead">Recent Audit Log</div>
+              <div id="janitorAuditList" style="display:flex;flex-direction:column;gap:4px"></div>
+            </div>
+          </div>
         </div>
       </div>
     </section>
@@ -38924,6 +39122,13 @@ body.theme-light .settings-card.ui-mode-search-revealed {
 
     if (shellApi ? shellApi.isValidCommandView(resolvedView) : ["tasks", "performance", "usage", "schedules", "memory", "projects"].indexOf(resolvedView) >= 0) {
       state.lastCommandView = resolvedView;
+      // wp-06a.22: navigating to an Agent Ops view auto-expands the collapsible
+      // command-nav group so its active item and toggle stay in sync.
+      if (typeof window !== "undefined" && window.WolfeDenUiMode
+          && typeof window.WolfeDenUiMode.setCommandAgentOpsOpen === "function"
+          && window.WolfeDenUiMode.AGENT_OPS_VIEWS.indexOf(resolvedView) !== -1) {
+        window.WolfeDenUiMode.setCommandAgentOpsOpen(true);
+      }
     }
 
     state.view = resolvedView;
@@ -60694,6 +60899,8 @@ body.theme-light .settings-card.ui-mode-search-revealed {
     const schedErr = document.getElementById("scheduleFormError");
     const schedActionType = document.getElementById("schedActionType");
     const schedCountPill = document.getElementById("schedulesCountPill");
+    // wp-06a.22: live count pill inside the "Scheduled tasks" disclosure toggle.
+    const schedTasksCountPill = document.getElementById("schedTasksCountPill");
 
     /* Safe async wrappers (wp-fat.4). These delegate to the shared /js/async-ux.js
      * primitives when that module is loaded and degrade cleanly when it is not, so
@@ -61684,11 +61891,17 @@ body.theme-light .settings-card.ui-mode-search-revealed {
         }
         const hasBuiltinJanitor = schedules.some(function (s) { return s && (s.id === "builtin-janitor" || s.action_type === "janitor"); });
         const customSchedules = schedules.filter(function (s) { return !(s && (s.id === "builtin-janitor" || s.action_type === "janitor")); });
+        // wp-06a.22: keep the disclosure toggle's count pill in sync with the
+        // live custom-schedule count (same display pattern as the nav pill).
+        if (schedTasksCountPill) {
+          schedTasksCountPill.textContent = String(customSchedules.length);
+          schedTasksCountPill.style.display = customSchedules.length > 0 ? "inline-flex" : "none";
+        }
         const crosslinkHtml = hasBuiltinJanitor
-          ? '<div class="sched-janitor-crosslink" id="schedJanitorCrosslink"><span>Built-in <strong>Safe Janitor Hygiene</strong> is configured in <strong>Built-in Workspace Hygiene (Safe Janitor)</strong> above.</span><button class="btn-ghost sched-jump-janitor-btn" type="button" style="font-size:11.5px;padding:3px 9px">Jump to Safe Janitor &uarr;</button></div>'
+          ? '<div class="sched-janitor-crosslink" id="schedJanitorCrosslink"><span>Built-in <strong>Safe Janitor Hygiene</strong> is configured in <strong>Built-in Workspace Hygiene (Safe Janitor)</strong> below.</span><button class="btn-ghost sched-jump-janitor-btn" type="button" style="font-size:11.5px;padding:3px 9px">Jump to Safe Janitor &darr;</button></div>'
           : "";
         if (!customSchedules.length) {
-          schedList.innerHTML = '<div class="empty-state-card"><div><strong>No schedules yet.</strong> Pick a Quick Preset above or create an always-on zero-token watcher.</div><div class="empty-state-cta-row"><button class="btn-send" id="emptyNewScheduleBtn" data-empty-action="new-schedule" type="button">+ New Schedule</button></div></div>' + crosslinkHtml;
+          schedList.innerHTML = '<div class="empty-state-card"><div><strong>No schedules yet.</strong> Pick a Quick Preset below or create an always-on zero-token watcher.</div><div class="empty-state-cta-row"><button class="btn-send" id="emptyNewScheduleBtn" data-empty-action="new-schedule" type="button">+ New Schedule</button></div></div>' + crosslinkHtml;
         } else {
           schedList.innerHTML = customSchedules.map(function (s) {
             // A run this tab started, or one the server already has in flight,

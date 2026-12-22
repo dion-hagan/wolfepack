@@ -1375,6 +1375,10 @@ class TestOptionAPlaywrightDarkAndLightUI(unittest.TestCase):
         try:
             page.goto("http://127.0.0.1:%d/" % self.port,
                       wait_until="domcontentloaded", timeout=30000)
+            # wp-06a.22: .model-table-wrap (the model breakdown table) is a
+            # Power-tier control hidden under the Standard default; Power User
+            # keeps the #usageTableBody rows visibly rendered.
+            page.evaluate("() => { if (window.WolfeDenUiMode) window.WolfeDenUiMode.setUiMode('power'); }")
             # Load both #usageView (#usageTableBody) and #performanceView (#packAnalyticsBody).
             self._open_usage_view(page)
             page.wait_for_selector("#usageTableBody tr", timeout=20000)

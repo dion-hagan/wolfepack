@@ -906,6 +906,10 @@ class TestCockpitEngineTogglePlaywright(_HermeticE2EServerMixin, unittest.TestCa
 
             page.goto(self.base_url, wait_until="domcontentloaded")
 
+            # wp-06a.22: the Performance nav item sits behind the collapsible
+            # Agent Ops group in Standard mode; Power User keeps it expanded.
+            page.evaluate("() => { if (window.WolfeDenUiMode) window.WolfeDenUiMode.setUiMode('power'); }")
+
             # 1. Action-card allowlist E2E in the Chat thread
             page.wait_for_selector(
                 '.action-card [data-action-card-option="switch_vllm"]',

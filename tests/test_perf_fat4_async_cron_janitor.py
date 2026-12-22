@@ -639,6 +639,17 @@ class TestAsyncCronAndJanitorPlaywrightDarkAndLight(_HermeticE2EServerMixin, uni
                 )
                 page.wait_for_function("() => Boolean(window.__lastEventsSource)", timeout=15000)
 
+                # wp-06a.22: Power User expands the Agent Ops nav group, and the
+                # "Scheduled tasks" disclosure must be open before the schedule
+                # card's Run Now button is visible.
+                page.evaluate(
+                    """() => {
+                        if (!window.WolfeDenUiMode) return;
+                        window.WolfeDenUiMode.setUiMode('power');
+                        window.WolfeDenUiMode.setSchedTasksOpen(true);
+                    }"""
+                )
+
                 def _wait_until(predicate, timeout_s=5.0):
                     end = time.monotonic() + timeout_s
                     while time.monotonic() < end:

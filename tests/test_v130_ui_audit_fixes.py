@@ -188,6 +188,11 @@ class TestV130UiAuditFixes(_HermeticE2EServerMixin, unittest.TestCase):
                     page.evaluate(LIGHT_THEME_EVALUATE)
                     page.wait_for_timeout(300)
 
+                    # wp-06a.22: #beadsLayoutTabs is a Power-tier control hidden
+                    # under the Standard default; Power User keeps it visible for
+                    # the board-layout walkthrough.
+                    page.evaluate("() => { if (window.WolfeDenUiMode) window.WolfeDenUiMode.setUiMode('power'); }")
+
                     # Root light tokens must flip --bg to light and --text to dark ink with >= 7:1 WCAG AAA contrast.
                     tokens = page.evaluate(
                         """() => {
@@ -307,6 +312,9 @@ class TestV130UiAuditFixes(_HermeticE2EServerMixin, unittest.TestCase):
                 try:
                     mpage.goto(self.base_url + "/", wait_until="domcontentloaded")
                     mpage.wait_for_selector("#sessionList", timeout=15000)
+                    # wp-06a.22: Power User keeps #beadsLayoutTabs visible under
+                    # the Standard default on mobile too.
+                    mpage.evaluate("() => { if (window.WolfeDenUiMode) window.WolfeDenUiMode.setUiMode('power'); }")
                     mpage.evaluate('() => { const cmd = document.querySelector(\'#navTabs [data-view="command"]\'); if (cmd) cmd.click(); const b = document.querySelector(\'#commandSidebar [data-view="tasks"]\'); if (b) b.click(); }')
                     mpage.wait_for_selector('#beadsLayoutTabs [data-beads-layout="board"]', state="visible", timeout=15000)
                     mpage.click('#beadsLayoutTabs [data-beads-layout="board"]')
@@ -492,6 +500,17 @@ class TestV130UiAuditFixes(_HermeticE2EServerMixin, unittest.TestCase):
                     self.assertEqual(
                         page.evaluate("() => document.documentElement.getAttribute('data-theme')"),
                         "light",
+                    )
+
+                    # wp-06a.22: Power User expands the Agent Ops nav group (the
+                    # Schedule nav click below) and opens the "Scheduled tasks"
+                    # disclosure so the zero-schedule empty-state CTA is visible.
+                    page.evaluate(
+                        """() => {
+                            if (!window.WolfeDenUiMode) return;
+                            window.WolfeDenUiMode.setUiMode('power');
+                            window.WolfeDenUiMode.setSchedTasksOpen(true);
+                        }"""
                     )
 
                     # Probe polished secondary badges in both Light and Dark themes.

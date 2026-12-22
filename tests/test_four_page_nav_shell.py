@@ -14,7 +14,8 @@ Covers:
    - Contextual per-page left sidebars with zero stranded Threads chrome
    - Eliminated Settings double-sidebar (``#settingsNav`` + sticky ``#settingsSearchBar``
      promoted into ``#settingsSidebarPane``, zero inner ``#settingsNav`` inside ``#settingsView``)
-   - All 5 Command sub-pages (Tasks, Cron, Memory, Usage, Projects) + uniform
+   - All 6 Command sub-pages (Tasks, Projects, Usage + Agent Ops: Performance,
+     Schedule, Memory) + uniform
      ``Command / <Subpage>`` breadcrumbs + Standalone active-first pill count
    - Backward-compatible deep links (``#bead=<id>``, ``#tasks``, ``#settings``,
      ``#inbox``, ``#command/*``) and ``switchView(...)``
@@ -482,15 +483,26 @@ class TestFourPageNavShellPlaywright(_HermeticE2EServerMixin, unittest.TestCase)
                         )
                         self.assertEqual(
                             nav_order,
-                            ["tasks", "performance", "usage", "schedules", "memory", "projects"],
+                            # wp-06a.22: Tasks/Projects/Usage core first, then the
+                            # collapsible Agent Ops group (Performance, Schedule, Memory).
+                            ["tasks", "projects", "usage", "performance", "schedules", "memory"],
                             f"[{theme}] unexpected Command nav order: {nav_order}",
                         )
+
+                        # wp-06a.22: in the Standard default the Agent Ops group is
+                        # collapsed; expand it once so its nav items stay clickable.
+                        agent_ops_toggle = page.locator("#commandAgentOpsToggle")
+                        if (
+                            agent_ops_toggle.is_visible()
+                            and agent_ops_toggle.get_attribute("aria-expanded") == "false"
+                        ):
+                            agent_ops_toggle.click()
 
                         subpages = [
                             ("tasks", "#tasksView", "Tasks"),
                             ("performance", "#performanceView", "Performance"),
                             ("usage", "#usageView", "Usage"),
-                            ("schedules", "#schedulesView", "Cron"),
+                            ("schedules", "#schedulesView", "Schedule"),  # wp-06a.22: renamed from "Cron"
                             ("memory", "#memoryView", "Memory"),
                             ("projects", "#projectsView", "Projects"),
                         ]
