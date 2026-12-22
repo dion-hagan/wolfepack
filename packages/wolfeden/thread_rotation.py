@@ -1319,6 +1319,7 @@ def rotate_harness_thread(
                 "compaction_count": 0,
                 "session_id": None,
                 "agy_conversation_id": None,
+                "codex_thread_id": None,
                 "prior_session_ids": [],
                 "pending_compaction_summary": handoff_brief,
             }

@@ -125,6 +125,11 @@ class _FakeHandler(_server.WolfeDenHandler):
 
     def __init__(self, headers=None):
         self.headers = dict(headers or {})
+        if headers is None:
+            # wp-h9q.2 fail-closed auth gate: a bare request is not the human
+            # owner, so default to the live human session header (same fix as
+            # a874312 for test_alpha_standing_rules.py).
+            self.headers.setdefault(_server.HUMAN_SESSION_HEADER, _server.get_human_session_token())
         self.responses = []
 
     def _json(self, status, payload):

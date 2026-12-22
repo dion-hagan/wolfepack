@@ -792,8 +792,9 @@ def _clear_harness_session(
             return 404, {"error": "session not found"}
         prev_sid = str(cur.get("session_id") or "").strip()
         prev_agy = str(cur.get("agy_conversation_id") or "").strip()
+        prev_codex = str(cur.get("codex_thread_id") or "").strip()
         prior = [str(x).strip() for x in (cur.get("prior_session_ids") or []) if str(x).strip()]
-        for old in (prev_sid, prev_agy):
+        for old in (prev_sid, prev_agy, prev_codex):
             if old and old not in prior:
                 prior.append(old)
         now = _utc_now_iso()
@@ -801,6 +802,7 @@ def _clear_harness_session(
             "prior_session_ids": prior,
             "session_id": None,
             "agy_conversation_id": None,
+            "codex_thread_id": None,
             "pending_compaction_summary": None,
             "updated_at": now,
         }

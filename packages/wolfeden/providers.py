@@ -67,6 +67,24 @@ AGY_MODEL_MAP = {
     "antigravity-flash-lite": "gemini-4-hydrogen",
 }
 
+# Fallbacks for `codex -m <model>` / `codex -c model_reasoning_effort=<effort>`
+# (wp-4y0.28). resolve_codex_model prefers the tail of the alias's OpenRouter
+# slug from PROVIDER_MODELS (e.g. "OpenRouter/openai/gpt-6.2-astra" ->
+# "gpt-6.2-astra") and only consults this map when that is absent.
+CODEX_MODEL_MAP = {
+    "codex-astra": "gpt-6.2-astra",
+    "codex-gpt": "gpt-6.2-sol",
+    "codex-mini": "gpt-6-luna",
+}
+CODEX_EFFORT_MAP = {
+    "minimal": "minimal",
+    "low": "low",
+    "medium": "medium",
+    "high": "high",
+    "xhigh": "high",
+    "max": "high",
+}
+
 DEFAULT_FAILOVER_POLICY = {
     "enabled": True,
     "threshold_pct": 95,
@@ -803,6 +821,44 @@ def _find_agy_bin():
     return None
 
 
+def _windowsapps_codex_cands():
+    """WindowsApps codex.exe candidates, newest package version first (wp-4y0.28).
+
+    The Windows Store package lives under
+    ``%ProgramFiles%\\WindowsApps\\OpenAI.Codex_<version>_...\\app\\resources\\codex.exe``.
+    That root is ACL-restricted on many machines, so every probe is wrapped and a
+    PermissionError/OSError simply yields no candidate instead of breaking
+    discovery.
+    """
+    if os.name != "nt":
+        return []
+    prog_files = pathlib.Path(os.environ.get("ProgramFiles") or "C:/Program Files")
+
+    def _version_key(path):
+        m = re.search(r"(\d+(?:\.\d+)*)", path.name)
+        if not m:
+            return (0,)
+        try:
+            return tuple(int(part) for part in m.group(1).split("."))
+        except ValueError:
+            return (0,)
+
+    try:
+        pkg_dirs = list(prog_files.glob("WindowsApps/OpenAI.Codex_*"))
+    except (PermissionError, OSError):
+        return []
+    pkg_dirs.sort(key=_version_key, reverse=True)
+    out = []
+    for pkg in pkg_dirs:
+        try:
+            cand = pkg / "app" / "resources" / "codex.exe"
+            if cand.is_file():
+                out.append(cand)
+        except (PermissionError, OSError):
+            continue
+    return out
+
+
 def _find_codex_bin():
     found = shutil.which("codex")
     if found:
@@ -810,10 +866,14 @@ def _find_codex_bin():
     cands = []
     if os.name == "nt":
         appdata = pathlib.Path(os.environ.get("APPDATA") or (pathlib.Path.home() / "AppData" / "Roaming"))
+        local_app = pathlib.Path(os.environ.get("LOCALAPPDATA") or (pathlib.Path.home() / "AppData" / "Local"))
         cands.extend([
             appdata / "npm" / "codex.cmd",
             appdata / "npm" / "codex.exe",
+            # Windows Store app execution alias (wp-4y0.28).
+            local_app / "Microsoft" / "WindowsApps" / "codex.exe",
         ])
+        cands.extend(_windowsapps_codex_cands())
     cands.extend([
         pathlib.Path.home() / ".local" / "bin" / "codex",
         pathlib.Path("/usr/local/bin/codex"),
@@ -822,7 +882,7 @@ def _find_codex_bin():
         try:
             if cand.is_file():
                 return str(cand)
-        except OSError:
+        except (PermissionError, OSError):
             pass
     return None
 
@@ -845,6 +905,44 @@ def resolve_agy_model(model, effort=""):
     elif eff in ("xhigh", "max") and base != "gemini-4-carbon":
         tier = "xhigh"
     return f"{base}-{tier}"
+
+
+def resolve_codex_model(model, effort=""):
+    """Map a codex-* alias key to a valid `codex -m` model identifier (wp-4y0.28).
+
+    Prefers the tail of the alias's OpenRouter slug from PROVIDER_MODELS
+    ("OpenRouter/openai/gpt-6.2-astra" -> "gpt-6.2-astra"), then
+    CODEX_MODEL_MAP, then the key itself so a future codex model still runs.
+    """
+    raw = str(model or "").strip()
+    if not raw:
+        raw = "codex-mini"
+    key = raw.lower()
+    meta = PROVIDER_MODELS.get(key)
+    if isinstance(meta, dict):
+        or_model = str(meta.get("openrouter_model") or "")
+        prefix = "OpenRouter/openai/"
+        if or_model.startswith(prefix):
+            tail = or_model[len(prefix):]
+        else:
+            tail = or_model.rsplit("/", 1)[-1]
+        if tail:
+            return tail
+    return CODEX_MODEL_MAP.get(key, CODEX_MODEL_MAP.get(raw, key))
+
+
+def resolve_codex_effort(effort):
+    """Normalize a reasoning effort to what `codex -c model_reasoning_effort=` accepts.
+
+    Returns "" when no flag should be passed (empty or unrecognized effort).
+    """
+    eff = str(effort or "").strip().lower()
+    if not eff:
+        return ""
+    mapped = CODEX_EFFORT_MAP.get(eff)
+    if mapped:
+        return mapped
+    return eff if eff in ("minimal", "low", "medium", "high") else ""
 
 
 _CLI_PROBE_LOCK = threading.Lock()
@@ -1845,6 +1943,29 @@ def _extract_text_from_json_obj(obj):
     return None
 
 
+def _unwrap_cli_event(ev):
+    """Unwrap the real Codex CLI's ``{"id": ..., "msg": {...}}`` envelope (wp-4y0.28).
+
+    Codex JSONL notifications nest the actual event under ``msg``; flat shapes
+    (and every other CLI's output) pass through untouched so both formats parse.
+    """
+    if isinstance(ev, dict):
+        inner = ev.get("msg")
+        if isinstance(inner, dict) and ("type" in inner or "thread_id" in inner):
+            return inner
+    return ev
+
+
+def _codex_thread_id(ev):
+    """Extract a valid Codex thread_id from an already-unwrapped event dict."""
+    if not isinstance(ev, dict):
+        return None
+    for cand in (ev.get("thread_id"), ev.get("conversation_id")):
+        if isinstance(cand, str) and is_valid_uuid(cand):
+            return cand.strip()
+    return None
+
+
 _UUID_RE = re.compile(
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
 )
@@ -1868,7 +1989,8 @@ def _parse_json_cli_output(stdout, stderr, returncode):
         try:
             obj = json.loads(raw)
             if isinstance(obj, dict):
-                sid = obj.get("session_id")
+                obj = _unwrap_cli_event(obj)
+                sid = obj.get("session_id") or _codex_thread_id(obj)
                 sid = sid.strip() if isinstance(sid, str) and is_valid_uuid(sid) else None
                 is_err = bool(obj.get("is_error")) or (obj.get("type") == "error")
                 text = _extract_text_from_json_obj(obj) or ""
@@ -1894,11 +2016,18 @@ def _parse_json_cli_output(stdout, stderr, returncode):
                 continue
             if not isinstance(ev, dict):
                 continue
-            cand_sid = ev.get("session_id")
+            ev = _unwrap_cli_event(ev)
+            if not isinstance(ev, dict):
+                continue
+            cand_sid = ev.get("session_id") or _codex_thread_id(ev)
             if isinstance(cand_sid, str) and is_valid_uuid(cand_sid):
                 last_sid = cand_sid.strip()
             if ev.get("is_error") or ev.get("type") == "error":
                 last_err = str(ev.get("error") or ev.get("message") or ev.get("result") or "CLI error").strip()
+            elif ev.get("type") == "turn.failed":
+                err_obj = ev.get("error")
+                err_msg = err_obj.get("message") if isinstance(err_obj, dict) else err_obj
+                last_err = str(err_msg or "Codex turn failed").strip()
             extracted = _extract_text_from_json_obj(ev)
             if extracted:
                 collected.append(extracted)
@@ -2053,7 +2182,10 @@ def _run_streaming_subprocess(cmd, cwd, env, timeout, input_text=None, on_event=
     def _handle_json_ev(ev):
         if not isinstance(ev, dict):
             return
-        _set_sid(ev.get("session_id") or ev.get("conversation_id"))
+        ev = _unwrap_cli_event(ev)
+        if not isinstance(ev, dict):
+            return
+        _set_sid(ev.get("session_id") or _codex_thread_id(ev))
         agy_event = ev.get("event")
         if agy_event == "step_update" and isinstance(ev.get("step_update"), dict):
             su = ev["step_update"]
@@ -3572,32 +3704,40 @@ def run_provider_prompt(
             return _result(ok, text=text, transport="openrouter", error=err, sid=sid)
 
         if model.startswith("codex-"):
-            if not is_valid_uuid(session_id):
-                codex_bin = _find_codex_bin()
-                if codex_bin:
-                    codex_args = ["exec", "--json"]
-                    if mode not in ("plan", "manual", "default"):
-                        codex_args.append("--full-auto")
-                    codex_args.append("-")
-                    cmd = _wrap_cli_cmd(codex_bin, codex_args)
-                    ok, text, err, sid = _run_claude_like(cmd, prompt)
-                    return _result(ok, text=text, transport="cli", error=err, sid=sid)
-
-            resolved = meta["openrouter_model"] if meta else None
-            if not resolved:
-                return _result(False, error=f"No OpenRouter mapping for {model}")
-            out_obj, wrap_err = _run_ccr_turn(
-                resolved, prompt, cwd, effort, mode, sub_timeout, env,
-                session_id=session_id, new_session=new_session, ephemeral=ephemeral,
-                on_event=on_event, stop_event=stop_event, allowed_tools=allowed_tools,
+            # wp-4y0.28: native Codex CLI is the ONLY codex path. A codex-*
+            # model on a codex_cli route bills ChatGPT Pro plan credits and must
+            # NEVER silently fall through to OpenRouter/CCR — not even when the
+            # session already carries a UUID (that UUID is the Codex thread_id
+            # and feeds `codex exec resume <thread_id>` instead).
+            codex_bin = _find_codex_bin()
+            if not codex_bin:
+                return _result(
+                    False,
+                    transport="cli",
+                    error=(
+                        f"codex CLI not found; refusing to bill OpenRouter for {model}. "
+                        "Install and sign in to the Codex CLI (npm or Windows Store), then retry."
+                    ),
+                )
+            resume_thread = None if new_session else (
+                str(session_id).strip() if is_valid_uuid(session_id) else None
             )
-            if wrap_err:
-                return _result(False, error=wrap_err)
-            if streaming:
-                ok, text, err, sid = out_obj
-            else:
-                ok, text, err, sid = _parse_json_cli_output(out_obj.stdout, out_obj.stderr, out_obj.returncode)
-            return _result(ok, text=text, transport="openrouter", error=err, sid=sid)
+            codex_args = (
+                ["exec", "resume", resume_thread, "--json"] if resume_thread
+                else ["exec", "--json"]
+            )
+            codex_model = resolve_codex_model(model)
+            if codex_model:
+                codex_args.extend(["-m", codex_model])
+            codex_effort = resolve_codex_effort(effort)
+            if codex_effort:
+                codex_args.extend(["-c", f"model_reasoning_effort={codex_effort}"])
+            if mode not in ("plan", "manual", "default"):
+                codex_args.append("--full-auto")
+            codex_args.append("-")
+            cmd = _wrap_cli_cmd(codex_bin, codex_args)
+            ok, text, err, sid = _run_claude_like(cmd, prompt)
+            return _result(ok, text=text, transport="cli", error=err, sid=sid)
 
         if model.startswith("claude-"):
             claude_exe = _find_claude_bin()
@@ -3692,6 +3832,8 @@ def run_provider_prompt(
 
 __all__ = [
     "AGY_MODEL_MAP",
+    "CODEX_EFFORT_MAP",
+    "CODEX_MODEL_MAP",
     "DEFAULT_CLOUD_FALLBACK_CHAIN",
     "DEFAULT_FAILOVER_POLICY",
     "DEFAULT_PROFILES",
@@ -3732,6 +3874,8 @@ __all__ = [
     "provider_for_model",
     "reorder_profiles",
     "resolve_agy_model",
+    "resolve_codex_effort",
+    "resolve_codex_model",
     "resolve_execution_route",
     "resolve_failover_model",
     "run_provider_prompt",

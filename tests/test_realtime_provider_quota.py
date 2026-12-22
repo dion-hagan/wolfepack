@@ -614,6 +614,9 @@ class TestProviderQuotaIntegrationAndHTTP(unittest.TestCase):
         if body is not None:
             data = json.dumps(body).encode("utf-8")
             headers["Content-Type"] = "application/json"
+        # wp-h9q.2 fail-closed auth (pre-existing on main): :4100 write routes
+        # require the human session token, same precedent as a874312.
+        headers[_server.HUMAN_SESSION_HEADER] = _server.get_human_session_token()
         req = urllib.request.Request(self.base_url + path, data=data, headers=headers, method=method)
         with urllib.request.urlopen(req, timeout=15) as resp:
             raw = resp.read().decode("utf-8")

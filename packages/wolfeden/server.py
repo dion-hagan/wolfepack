@@ -1473,6 +1473,24 @@ def _deliver_bridge_message_to_thread(
                     decision_meta=decision_meta,
                 )
                 return True, ""
+            if route.get("transport") == "codex_cli":
+                # wp-4y0.28: native Codex CLI bridge delivery — never falls
+                # through to the warm pool or `_launch_worker` (CCR/OpenRouter
+                # billing). The outer try turns a missing-binary OSError into
+                # (False, reason) instead.
+                _spawn_codex_run_thread(
+                    run_id=key,
+                    model=model,
+                    cwd=cwd,
+                    prompt_text=message_text,
+                    effort="",
+                    permission_mode=effective_mode,
+                    existing_thread_id=meta.get("codex_thread_id") or meta.get("session_id"),
+                    sender=eff_sender,
+                    sender_meta=eff_sender_meta,
+                    decision_meta=decision_meta,
+                )
+                return True, ""
             if route.get("transport") == "claude_cli" and not _WARM_POOL.is_warm("harness:%s" % key):
                 auth_res = _session_ops.check_claude_cli_auth(srv=sys.modules[__name__])
                 if not auth_res.get("ok"):
@@ -8723,6 +8741,7 @@ def _enrich_harness_entry(meta, key, events_path=None):
         "run_id": run_id,
         "session_id": session_id,
         "agy_conversation_id": meta_dict.get("agy_conversation_id") or None,
+        "codex_thread_id": meta_dict.get("codex_thread_id") or None,
         "prior_session_ids": [str(x) for x in (meta_dict.get("prior_session_ids") or []) if x],
         "parent_session_id": parent_session_id,
         "parent_id": parent_id,
@@ -17750,6 +17769,7 @@ def _load_session_meta_light(source, key, *, need_context_pct=False):
         "source": "harness",
         "session_id": raw.get("session_id") or None,
         "agy_conversation_id": raw.get("agy_conversation_id") or None,
+        "codex_thread_id": raw.get("codex_thread_id") or None,
         "cwd": raw.get("cwd") or None,
         "model": raw.get("model"),
         "resolved_model": light_resolved,
@@ -18916,6 +18936,607 @@ def _spawn_agy_run_thread(
                 if conv_id and got_init:
                     upd["session_id"] = conv_id
                     upd["agy_conversation_id"] = conv_id
+                _write_meta(upd)
+                if rc == 0:
+                    _schedule_post_turn_auto_rotate(run_id)
+        finally:
+            _providers.cleanup_pup_sandbox_home(pup_sandbox_home)
+            with _PARENT_WAKE_LOCK:
+                _ACTIVE_PROVIDER_RUNS.discard(cid)
+            try:
+                _maybe_notify_parent_on_child_done(run_id, observed_running=True)
+            except Exception:
+                pass
+            try:
+                _session_ops.fire_idle_waiters(cid, srv=sys.modules[__name__])
+            except Exception:
+                pass
+            try:
+                _drain_parent_callback_queue(cid)
+            except Exception:
+                pass
+
+    cid = "harness:%s" % run_id
+    with _PARENT_WAKE_LOCK:
+        _ACTIVE_PROVIDER_RUNS.add(cid)
+    try:
+        threading.Thread(target=_pump, daemon=True).start()
+    except Exception:
+        with _PARENT_WAKE_LOCK:
+            _ACTIVE_PROVIDER_RUNS.discard(cid)
+        _agy_reaper.unregister_agy_proc(run_id, proc)
+        _agy_reaper.terminate_agy_proc(proc, grace_sec=_AGY_TERMINATE_GRACE_S)
+        raise
+    return proc
+
+
+def _codex_resume_failed(stderr_txt):
+    """True when the codex CLI rejected `exec resume` because the thread is gone (wp-4y0.28)."""
+    low = str(stderr_txt or "").lower()
+    return any(
+        marker in low
+        for marker in (
+            "not found",
+            "no rollout",
+            "unknown thread",
+            "invalid thread",
+            "missing thread",
+            "does not exist",
+        )
+    )
+
+
+def _codex_tool_summary(i_type, item):
+    """(tool_name, input) for a codex item.started event, mirroring the agy tool_use shape."""
+    if i_type == "command_execution":
+        raw_cmd = item.get("command")
+        if isinstance(raw_cmd, list):
+            raw_cmd = " ".join(str(x) for x in raw_cmd)
+        inp = {"command": _clip(str(raw_cmd or ""), _AGY_TOOL_INPUT_CAP)}
+        if item.get("cwd"):
+            inp["cwd"] = str(item.get("cwd"))
+        return "Bash", inp
+    if i_type == "mcp_tool_call":
+        server = str(item.get("server") or "mcp")
+        tool = str(item.get("tool") or "call")
+        args = item.get("arguments")
+        inp = {
+            "arguments": args if isinstance(args, dict)
+            else {"raw": _clip(str(args or ""), _AGY_TOOL_INPUT_CAP)}
+        }
+        return "%s/%s" % (server, tool), inp
+    if i_type == "file_change":
+        changes = item.get("changes")
+        paths = []
+        if isinstance(changes, list):
+            for ch in changes:
+                if isinstance(ch, dict) and ch.get("path"):
+                    paths.append(str(ch.get("path")))
+        return "Edit", {"paths": paths}
+    return i_type, {"query": _clip(str(item.get("query") or ""), _AGY_TOOL_INPUT_CAP)}
+
+
+def _codex_tool_output(i_type, item):
+    """Result text for a codex item.completed tool event."""
+    if i_type == "command_execution":
+        out = item.get("aggregated_output")
+        if out is None:
+            out = item.get("stdout")
+        if out is None:
+            out = "" if item.get("exit_code") == 0 else str(item.get("exit_code"))
+        if not isinstance(out, str):
+            out = json.dumps(out, ensure_ascii=False)
+        return out
+    if i_type == "mcp_tool_call":
+        out = item.get("result")
+        if out is None:
+            out = item.get("output")
+        if out is None:
+            return ""
+        return out if isinstance(out, str) else json.dumps(out, ensure_ascii=False)
+    if i_type == "file_change":
+        return json.dumps(item.get("changes") or [], ensure_ascii=False)
+    out = item.get("output") or item.get("text") or ""
+    return out if isinstance(out, str) else json.dumps(out, ensure_ascii=False)
+
+
+def _codex_tool_is_error(i_type, item):
+    if i_type == "command_execution":
+        ec = item.get("exit_code")
+        return ec is not None and ec != 0
+    return str(item.get("status") or "").lower() in ("failed", "error") or bool(item.get("error"))
+
+
+def _spawn_codex_run_thread(
+    run_id,
+    model,
+    cwd,
+    prompt_text,
+    effort="",
+    permission_mode="acceptEdits",
+    meta_updates=None,
+    display_text=None,
+    existing_thread_id=None,
+    fallback_prompt_text=None,
+    sender="user",
+    sender_meta=None,
+    decision_meta=None,
+):
+    """Run a native Codex CLI turn (`codex --json` / `codex resume <thread>`) and log to harness JSONL (wp-4y0.28).
+
+    Mirrors `_spawn_agy_run_thread`. The codex_cli transport bills ChatGPT Pro
+    plan credits, so it must NEVER fall through to `_launch_worker`/CCR
+    OpenRouter: a missing codex binary raises OSError and every caller returns a
+    clear error instead. A valid `existing_thread_id` resumes that thread; the
+    `thread.started` event's thread_id is captured into meta
+    `session_id`/`codex_thread_id` for later turns.
+    """
+    codex_bin = _providers._find_codex_bin()
+    if not codex_bin:
+        raise OSError("codex CLI is not installed")
+    prompt_text = _strip_nul_bytes(prompt_text)
+    if fallback_prompt_text is not None:
+        fallback_prompt_text = _strip_nul_bytes(fallback_prompt_text)
+    if display_text is not None:
+        display_text = _strip_nul_bytes(display_text)
+    meta_path = RUNS_DIR / ("%s.meta.json" % run_id)
+    events_path = RUNS_DIR / ("%s.events.jsonl" % run_id)
+    RUNS_DIR.mkdir(parents=True, exist_ok=True)
+    now = _iso(_utcnow())
+    codex_model = _providers.resolve_codex_model(model)
+    codex_effort = _providers.resolve_codex_effort(effort)
+
+    # Credential-less Pup sandbox: same isolated per-run temp home as agy, but the
+    # OpenAI key is re-allowed for codex (matches providers.py's pup scrub policy;
+    # an OpenAI API key is not OpenRouter billing).
+    base_env = _thread_env("harness:%s" % run_id, allow_openai_key=True)
+    pup_sandbox_home = None
+    if _providers.is_pup_sandbox_role(base_env.get("WOLFEDEN_TIER")):
+        pup_sandbox_home = _providers.create_pup_sandbox_home(run_id)
+        base_env = _providers.scrub_pup_env(
+            base_env, sandbox_home=pup_sandbox_home, allow_openai_key=True
+        )
+
+    ev_payload = {
+        "type": "harness_user",
+        "timestamp": now,
+        "sender": sender,
+        "text": display_text if display_text is not None else prompt_text,
+    }
+    clean_sm = _sanitize_sender_meta(sender_meta)
+    if clean_sm:
+        ev_payload["sender_meta"] = clean_sm
+    clean_dm = _sanitize_decision_meta(decision_meta)
+    if clean_dm:
+        ev_payload["decision_meta"] = clean_dm
+    with events_path.open("a", encoding="utf-8", newline="\n") as handle:
+        handle.write(json.dumps(ev_payload, ensure_ascii=False) + "\n")
+
+    def _build_args(thread_arg):
+        c = [codex_bin, "exec"]
+        if _providers.is_valid_uuid(thread_arg):
+            c += ["resume", str(thread_arg).strip()]
+        c.append("--json")
+        if codex_model:
+            c += ["-m", codex_model]
+        if codex_effort:
+            c += ["-c", "model_reasoning_effort=%s" % codex_effort]
+        if permission_mode not in ("plan", "manual", "default"):
+            c.append("--full-auto")
+        c.append("-")
+        return c
+
+    def _popen(argv, stdin_text):
+        kw = {
+            "stdin": subprocess.PIPE,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+            "cwd": cwd,
+            "bufsize": 1,
+            "encoding": "utf-8",
+            "errors": "replace",
+            "env": dict(base_env),
+        }
+        if os.name == "nt":
+            kw["creationflags"] = CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+        else:
+            kw["start_new_session"] = True
+        proc = subprocess.Popen(argv, **kw)
+
+        def _feed_stdin():
+            try:
+                if proc.stdin is not None:
+                    proc.stdin.write(stdin_text if stdin_text is not None else "")
+                    proc.stdin.flush()
+            except (OSError, ValueError):
+                pass
+            finally:
+                try:
+                    if proc.stdin is not None:
+                        proc.stdin.close()
+                except OSError:
+                    pass
+
+        threading.Thread(target=_feed_stdin, daemon=True).start()
+        return proc
+
+    resume_thread = (
+        str(existing_thread_id).strip()
+        if _providers.is_valid_uuid(existing_thread_id)
+        else None
+    )
+    turn_t0 = time.monotonic()
+    try:
+        proc = _popen(_build_args(resume_thread), prompt_text)
+    except BaseException:
+        _providers.cleanup_pup_sandbox_home(pup_sandbox_home)
+        raise
+    _agy_reaper.register_agy_proc(run_id, proc)
+
+    def _write_meta(updates):
+        try:
+            _update_harness_meta_atomic(meta_path, updates, run_id=run_id)
+        except OSError:
+            pass
+
+    init_meta = {}
+    if isinstance(meta_updates, dict):
+        for k, v in meta_updates.items():
+            if k not in ("billing_source", "billing_label", "actual_model", "resolved_model", "codex_thread_id"):
+                init_meta[k] = v
+    # Applied after the seed (which carries "pid": None) so the run is seen as live, not "stopped".
+    init_meta.update({
+        "status": "running",
+        "pid": proc.pid,
+        "transport": "codex_cli",
+        "actual_model": codex_model,
+        "resolved_model": codex_model,
+        "updated_at": now,
+        "finished_at": None,
+        # Clear stale turn-end evidence so a follow-up turn is never read as a ghost.
+        "exit_code": None,
+        # A follow-up turn must not show the previous turn's duration while running.
+        "turn_started_at": now,
+        "duration_s": None,
+    })
+    _write_meta(init_meta)
+
+    def _append_evt(obj):
+        try:
+            with events_path.open("a", encoding="utf-8", newline="\n") as handle:
+                handle.write(json.dumps(obj, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
+
+    def _translate_codex_usage(u):
+        if not isinstance(u, dict):
+            return {"input_tokens": 0, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 0}
+        return {
+            "input_tokens": int(u.get("input_tokens") or u.get("prompt_tokens") or 0),
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": int(u.get("cached_input_tokens") or u.get("cache_read_input_tokens") or 0),
+            "output_tokens": int(u.get("output_tokens") or u.get("completion_tokens") or 0),
+            "output_tokens_details": {"thinking_tokens": int(u.get("reasoning_output_tokens") or 0)},
+        }
+
+    def _run_once(active_proc, resume_arg):
+        thread_id = resume_arg
+        got_init = False
+        got_result = False
+        text_parts = []
+        last_usage = None
+        tool_open = {}  # codex item id -> (tool_use id, tool name)
+
+        try:
+            if active_proc.stdout:
+                try:
+                    for raw_line in active_proc.stdout:
+                        line = raw_line.strip()
+                        if not line.startswith("{"):
+                            if line:
+                                _append_evt({"type": "harness_stderr", "timestamp": _iso(_utcnow()), "text": line})
+                            continue
+                        try:
+                            ev = json.loads(line)
+                        except ValueError:
+                            continue
+                        ev = _providers._unwrap_cli_event(ev)
+                        if not isinstance(ev, dict):
+                            continue
+                        ts = _iso(_utcnow())
+                        ev_type = str(ev.get("type") or "")
+                        if ev_type == "thread.started":
+                            tid = ev.get("thread_id")
+                            if isinstance(tid, str) and _providers.is_valid_uuid(tid):
+                                thread_id = tid.strip()
+                            got_init = True
+                            m_upd = {
+                                "billing_source": "plan",
+                                "billing_label": "Codex Plan",
+                                "actual_model": codex_model,
+                                "resolved_model": codex_model,
+                                "updated_at": ts,
+                            }
+                            if thread_id:
+                                m_upd["session_id"] = thread_id
+                                m_upd["codex_thread_id"] = thread_id
+                            _write_meta(m_upd)
+                            _append_evt({
+                                "type": "system",
+                                "subtype": "init",
+                                "timestamp": ts,
+                                "session_id": thread_id,
+                                "model": codex_model,
+                                "cwd": cwd,
+                            })
+                        elif ev_type in ("item.started", "item.completed") and isinstance(ev.get("item"), dict):
+                            item = ev["item"]
+                            i_type = str(item.get("type") or "")
+                            i_id = item.get("id")
+                            if i_type == "agent_message" and ev_type == "item.completed":
+                                txt_i = str(item.get("text") or "").strip()
+                                if txt_i:
+                                    text_parts.append(txt_i)
+                                    _append_evt({
+                                        "type": "assistant",
+                                        "timestamp": ts,
+                                        "session_id": thread_id,
+                                        "message": {
+                                            "id": "codex_%s" % uuid.uuid4().hex[:8],
+                                            "model": codex_model,
+                                            "content": [{"type": "text", "text": txt_i}],
+                                            "usage": last_usage or {"input_tokens": 0, "output_tokens": 0},
+                                        },
+                                    })
+                                    _capture_cards_from_assistant_text(txt_i, thread_id="harness:%s" % run_id)
+                            elif i_type == "reasoning" and ev_type == "item.completed":
+                                r_raw = item.get("text")
+                                if not isinstance(r_raw, str):
+                                    summary = item.get("summary")
+                                    if isinstance(summary, list):
+                                        r_raw = " ".join(
+                                            str(s.get("text") or "") for s in summary if isinstance(s, dict)
+                                        )
+                                r_txt = " ".join(str(r_raw or "").split())
+                                if r_txt:
+                                    _append_evt({
+                                        "type": "assistant",
+                                        "timestamp": ts,
+                                        "session_id": thread_id,
+                                        "message": {
+                                            "id": "codex_think_%s" % uuid.uuid4().hex[:8],
+                                            "model": codex_model,
+                                            "content": [{"type": "thinking", "thinking": _clip(r_txt, _AGY_TOOL_INPUT_CAP)}],
+                                            "usage": {"input_tokens": 0, "output_tokens": 0},
+                                        },
+                                    })
+                            elif i_type in ("command_execution", "mcp_tool_call", "file_change", "web_search"):
+                                if ev_type == "item.started" and i_id is not None and i_id not in tool_open:
+                                    tool_name, tool_input = _codex_tool_summary(i_type, item)
+                                    tool_use_id = "codex_tool_%s" % uuid.uuid4().hex[:8]
+                                    tool_open[i_id] = (tool_use_id, tool_name)
+                                    _append_evt({
+                                        "type": "assistant",
+                                        "timestamp": ts,
+                                        "session_id": thread_id,
+                                        "message": {
+                                            "id": tool_use_id,
+                                            "model": codex_model,
+                                            "content": [{
+                                                "type": "tool_use",
+                                                "id": tool_use_id,
+                                                "name": tool_name,
+                                                "input": tool_input,
+                                            }],
+                                            "usage": {"input_tokens": 0, "output_tokens": 0},
+                                        },
+                                    })
+                                    try:
+                                        _scan_tool_use_for_fence(
+                                            _resolve_session_project_id("harness:%s" % run_id),
+                                            "harness:%s" % run_id,
+                                            tool_name,
+                                            tool_input,
+                                            cwd=cwd,
+                                        )
+                                    except Exception:
+                                        pass
+                                elif ev_type == "item.completed" and i_id is not None and i_id in tool_open:
+                                    tool_use_id, _tool_name = tool_open.pop(i_id)
+                                    out_txt = _codex_tool_output(i_type, item)
+                                    is_tool_err = _codex_tool_is_error(i_type, item)
+                                    if len(out_txt) > _AGY_TOOL_OUTPUT_CAP:
+                                        out_txt = _clip(out_txt, _AGY_TOOL_OUTPUT_CAP) + "\n… (truncated)"
+                                    _append_evt({
+                                        "type": "user",
+                                        "timestamp": ts,
+                                        "session_id": thread_id,
+                                        "message": {
+                                            "role": "user",
+                                            "content": [{
+                                                "type": "tool_result",
+                                                "tool_use_id": tool_use_id,
+                                                "content": out_txt or "(no output)",
+                                                "is_error": is_tool_err,
+                                            }],
+                                        },
+                                    })
+                        elif ev_type == "turn.completed":
+                            got_result = True
+                            if isinstance(ev.get("usage"), dict):
+                                last_usage = _translate_codex_usage(ev["usage"])
+                            res_txt = "\n\n".join(text_parts).strip()
+                            dur_s = max(0.0, time.monotonic() - turn_t0)
+                            dur_ms = int(round(dur_s * 1000))
+                            r_usage = last_usage or {
+                                "input_tokens": 0,
+                                "cache_creation_input_tokens": 0,
+                                "cache_read_input_tokens": 0,
+                                "output_tokens": 0,
+                            }
+                            _append_evt({
+                                "type": "result",
+                                "timestamp": ts,
+                                "subtype": "success",
+                                "is_error": False,
+                                "session_id": thread_id,
+                                "duration_ms": dur_ms,
+                                "num_turns": 1,
+                                "usage": r_usage,
+                                "usage_cumulative": True,
+                                "result": res_txt,
+                            })
+                            res_meta = {
+                                "status": "done",
+                                "exit_code": 0,
+                                "updated_at": ts,
+                                "finished_at": ts,
+                                "duration_s": round(dur_s, 1),
+                                "turn_started_at": None,
+                                "billing_source": "plan",
+                                "billing_label": "Codex Plan",
+                                "actual_model": codex_model,
+                                "resolved_model": codex_model,
+                                "usage": {
+                                    "usage": r_usage,
+                                    "num_turns": 1,
+                                    "duration_ms": dur_ms,
+                                    "is_error": False,
+                                    "subtype": "success",
+                                },
+                            }
+                            if thread_id:
+                                res_meta["session_id"] = thread_id
+                                res_meta["codex_thread_id"] = thread_id
+                            _write_meta(res_meta)
+                            # turn.completed is codex's sole terminal turn event;
+                            # breaking here keeps a lingering codex.exe from
+                            # holding stdout open indefinitely.
+                            break
+                        elif ev_type == "turn.failed" or ev_type == "error":
+                            got_result = True
+                            err_obj = ev.get("error")
+                            if isinstance(err_obj, dict):
+                                err_msg = str(err_obj.get("message") or err_obj.get("type") or "").strip()
+                            else:
+                                err_msg = str(err_obj or "").strip()
+                            if not err_msg:
+                                err_msg = str(ev.get("message") or "").strip() or "Codex turn failed"
+                            _append_evt({"type": "harness_stderr", "timestamp": ts, "text": err_msg})
+                            dur_s = max(0.0, time.monotonic() - turn_t0)
+                            _append_evt({
+                                "type": "result",
+                                "timestamp": ts,
+                                "subtype": "error",
+                                "is_error": True,
+                                "session_id": thread_id,
+                                "duration_ms": int(round(dur_s * 1000)),
+                                "num_turns": 1,
+                                "usage": {
+                                    "input_tokens": 0,
+                                    "cache_creation_input_tokens": 0,
+                                    "cache_read_input_tokens": 0,
+                                    "output_tokens": 0,
+                                },
+                                "result": err_msg,
+                            })
+                            res_meta = {
+                                "status": "failed",
+                                "exit_code": 1,
+                                "updated_at": ts,
+                                "finished_at": ts,
+                                "duration_s": round(dur_s, 1),
+                                "turn_started_at": None,
+                                "billing_source": "plan",
+                                "billing_label": "Codex Plan",
+                                "actual_model": codex_model,
+                                "resolved_model": codex_model,
+                            }
+                            if thread_id:
+                                res_meta["session_id"] = thread_id
+                                res_meta["codex_thread_id"] = thread_id
+                            _write_meta(res_meta)
+                            break
+                except OSError as exc:
+                    _append_evt({"type": "harness_stderr", "timestamp": _iso(_utcnow()), "text": str(exc)})
+        finally:
+            try:
+                rc = _agy_reaper.finalize_agy_proc(
+                    active_proc,
+                    got_result=got_result,
+                    post_result_grace_sec=_AGY_POST_RESULT_GRACE_S,
+                    terminate_grace_sec=_AGY_TERMINATE_GRACE_S,
+                )
+            finally:
+                _agy_reaper.unregister_agy_proc(run_id, active_proc)
+            stderr_txt = _agy_reaper.read_pipe_bounded(
+                getattr(active_proc, "stderr", None),
+                timeout_sec=1.0,
+            )
+            for pipe in (getattr(active_proc, "stdout", None), getattr(active_proc, "stderr", None)):
+                if pipe is not None and callable(getattr(pipe, "close", None)):
+                    try:
+                        pipe.close()
+                    except OSError:
+                        pass
+        return rc, stderr_txt, got_init, got_result, thread_id
+
+    def _pump():
+        try:
+            rc, stderr_txt, got_init, got_result, thread_id = _run_once(proc, resume_thread)
+            if resume_thread and not got_init and rc != 0 and _codex_resume_failed(stderr_txt):
+                _append_evt({
+                    "type": "harness_stderr",
+                    "timestamp": _iso(_utcnow()),
+                    "text": "Previous codex thread not found; starting a fresh native codex turn with recent context...",
+                })
+                retry_prompt = fallback_prompt_text
+                if not retry_prompt and resume_thread:
+                    # wp-fat.3 pattern: the reply path defers the continuity build
+                    # until the resume actually fails; this runs on the pump thread.
+                    try:
+                        retry_prompt = _build_continuity_prompt(
+                            "harness", run_id, prompt_text, max_turns=8,
+                            exclude_last_user_text=(display_text if display_text is not None else prompt_text),
+                        )
+                    except Exception:
+                        retry_prompt = ""
+                if not retry_prompt:
+                    retry_prompt = prompt_text
+                try:
+                    retry_proc = _popen(_build_args(None), retry_prompt)
+                    _agy_reaper.register_agy_proc(run_id, retry_proc)
+                    try:
+                        _write_meta({"pid": retry_proc.pid, "updated_at": _iso(_utcnow())})
+                    except Exception:
+                        _agy_reaper.unregister_agy_proc(run_id, retry_proc)
+                        _agy_reaper.terminate_agy_proc(retry_proc, grace_sec=_AGY_TERMINATE_GRACE_S)
+                        raise
+                    rc, stderr_txt, got_init, got_result, thread_id = _run_once(retry_proc, None)
+                except OSError as exc:
+                    stderr_txt = str(exc)
+                    rc = 1
+
+            fin = _iso(_utcnow())
+            if stderr_txt:
+                _append_evt({"type": "harness_stderr", "timestamp": fin, "text": stderr_txt})
+            try:
+                cur_m = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.is_file() else {}
+            except (OSError, ValueError):
+                cur_m = {}
+            if isinstance(cur_m, dict) and cur_m.get("status") == "running":
+                upd = {
+                    "status": "done" if rc == 0 else "failed",
+                    "exit_code": rc,
+                    "updated_at": fin,
+                    "finished_at": fin,
+                    # Process exited without a result event: still record the turn's wall time.
+                    "duration_s": round(max(0.0, time.monotonic() - turn_t0), 1),
+                    "turn_started_at": None,
+                }
+                if thread_id:
+                    upd["session_id"] = thread_id
+                    upd["codex_thread_id"] = thread_id
                 _write_meta(upd)
                 if rc == 0:
                     _schedule_post_turn_auto_rotate(run_id)
@@ -21207,7 +21828,8 @@ def _compact_harness_session(run_id, trigger="manual", note=""):
         prior_ids = [str(x) for x in (meta_dict.get("prior_session_ids") or []) if x]
         prev_sid = meta_dict.get("session_id")
         prev_agy = meta_dict.get("agy_conversation_id")
-        for old_id in (prev_sid, prev_agy):
+        prev_codex = meta_dict.get("codex_thread_id")
+        for old_id in (prev_sid, prev_agy, prev_codex):
             if old_id and str(old_id) not in prior_ids:
                 prior_ids.append(str(old_id))
 
@@ -21219,6 +21841,7 @@ def _compact_harness_session(run_id, trigger="manual", note=""):
                 "prior_session_ids": prior_ids,
                 "session_id": None,
                 "agy_conversation_id": None,
+                "codex_thread_id": None,
                 "pending_compaction_summary": summary,
                 "last_compacted_at": now,
                 "compaction_count": new_count,
@@ -21232,7 +21855,7 @@ def _compact_harness_session(run_id, trigger="manual", note=""):
             "type": "harness_compaction",
             "timestamp": now,
             "trigger": str(trigger or "manual"),
-            "prev_session_id": prev_sid or prev_agy or None,
+            "prev_session_id": prev_sid or prev_agy or prev_codex or None,
             "prev_context_pct": prev_pct,
             "prev_tokens": prev_tokens,
             "prev_window": ctx_win,
@@ -21662,6 +22285,30 @@ def _deliver_parent_callback_to_thread(parent_id, message_text, *, sender="beta_
                 permission_mode=effective_mode,
                 display_text=display_to_record,
                 existing_conversation_id=existing_agy_cid,
+                sender=sender,
+                sender_meta=cb_sender_meta,
+            )
+            if pend:
+                _update_harness_meta_atomic(meta_path, {"pending_compaction_summary": None}, run_id=key)
+            return True, ""
+        if route.get("transport") == "codex_cli":
+            # wp-4y0.28: native Codex CLI callback delivery — never falls through
+            # to the warm pool or `_launch_worker` (CCR/OpenRouter billing); an
+            # OSError from a missing binary propagates to the caller like agy.
+            existing_codex_thread = None if pend else (
+                meta.get("codex_thread_id")
+                if _providers.is_valid_uuid(meta.get("codex_thread_id"))
+                else (meta.get("session_id") if _providers.is_valid_uuid(meta.get("session_id")) else None)
+            )
+            _spawn_codex_run_thread(
+                key,
+                eff_model,
+                cwd,
+                send_text,
+                effort=effort,
+                permission_mode=effective_mode,
+                display_text=display_to_record,
+                existing_thread_id=existing_codex_thread,
                 sender=sender,
                 sender_meta=cb_sender_meta,
             )
@@ -32110,6 +32757,85 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         **rot_payload,
                     }
 
+                if route and route.get("transport") == "codex_cli":
+                    # wp-4y0.28: native Codex CLI reply. NEVER dispatches to the
+                    # warm pool or `_launch_worker` (CCR/OpenRouter billing); a
+                    # missing codex binary is a hard 503.
+                    mode = effective_mode
+                    run_id = key
+                    if _is_session_busy("harness:%s" % run_id, meta):
+                        return 409, {
+                            "error": "Session is currently running; wait for the turn to finish",
+                            "code": "session_busy",
+                        }
+                    if pending_brief:
+                        existing_codex_thread = None
+                        send_prompt = prompt_to_send
+                        fallback_prompt = prompt_to_send
+                    else:
+                        existing_codex_thread = (
+                            meta.get("codex_thread_id")
+                            if _providers.is_valid_uuid(meta.get("codex_thread_id"))
+                            else (
+                                meta.get("session_id")
+                                if _providers.is_valid_uuid(meta.get("session_id"))
+                                else None
+                            )
+                        )
+                        if existing_codex_thread:
+                            # wp-fat.3: defer the continuity build; the codex pump
+                            # thread builds it only if resuming this thread fails.
+                            fallback_prompt = None
+                            send_prompt = msg_body
+                        else:
+                            fallback_prompt = _build_continuity_prompt(source, key, msg_body, max_turns=8)
+                            send_prompt = fallback_prompt
+                    _WARM_POOL.stop("harness:%s" % run_id)
+                    codex_meta_updates = {
+                        "cwd": cwd,
+                        "permission_mode": mode,
+                        "fallback_level": route.get("fallback_level", 0),
+                        "fallback_notice": route.get("warning") or "",
+                        **turn_start_meta,
+                    }
+                    if pending_brief:
+                        codex_meta_updates["pending_compaction_summary"] = None
+                    try:
+                        _spawn_codex_run_thread(
+                            run_id=run_id,
+                            model=model,
+                            cwd=cwd,
+                            prompt_text=send_prompt,
+                            effort=effort,
+                            permission_mode=mode,
+                            display_text=msg_body,
+                            existing_thread_id=existing_codex_thread,
+                            fallback_prompt_text=fallback_prompt,
+                            meta_updates=codex_meta_updates,
+                            sender=reply_sender,
+                            sender_meta=reply_sender_meta,
+                            decision_meta=reply_decision_meta,
+                        )
+                    except OSError as exc:
+                        return 503, {"error": "codex CLI unavailable: %s" % exc, "code": "codex_cli_unavailable"}
+                    if turn_start_meta["notify_armed"]:
+                        with _PARENT_WAKE_LOCK:
+                            _OBSERVED_RUNNING_CHILDREN.add(run_id)
+                    if pending_brief:
+                        _clear_pending_compaction_summary(run_id)
+                    _register_idle_if_needed("harness:%s" % run_id, next_turn_seq)
+                    _launch_mentions(meta, cwd)
+                    return 202, {
+                        "ok": True,
+                        "run_id": run_id,
+                        "id": "harness:%s" % run_id,
+                        "warm": False,
+                        "auto_compacted": auto_compacted,
+                        "preflight": route,
+                        **idle_extra,
+                        **rot_payload,
+                    }
+
                 if route:
                     mp_rt, _ = _find_harness_files(key)
                     if mp_rt.is_file():
@@ -33385,6 +34111,31 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
             )
         except OSError as exc:
             return 500, {"error": "could not start agy CLI: %s" % exc}
+        if base_seed_meta.get("notify_armed"):
+            with _PARENT_WAKE_LOCK:
+                _OBSERVED_RUNNING_CHILDREN.add(run_id)
+        _record_launch_event()
+        return 202, {"ok": True, "run_id": run_id, "id": "harness:%s" % run_id, "alpha": registered_alpha, "preflight": route, "model": eff_model}
+
+    if route.get("transport") == "codex_cli":
+        # wp-4y0.28: native Codex CLI launch. NEVER falls through to the warm
+        # pool or `_launch_worker` (CCR/OpenRouter): a missing codex binary is a
+        # hard 503, not a silent billable fallback.
+        RUNS_DIR.mkdir(parents=True, exist_ok=True)
+        base_seed_meta["actual_model"] = resolved_route
+        (RUNS_DIR / ("%s.meta.json" % run_id)).write_text(json.dumps(base_seed_meta, indent=2) + "\n", encoding="utf-8")
+        try:
+            _spawn_codex_run_thread(
+                run_id=run_id,
+                model=eff_model,
+                cwd=cwd,
+                prompt_text=prompt_body,
+                effort=effort,
+                permission_mode=mode,
+                meta_updates=base_seed_meta,
+            )
+        except OSError as exc:
+            return 503, {"error": "codex CLI unavailable: %s" % exc, "code": "codex_cli_unavailable"}
         if base_seed_meta.get("notify_armed"):
             with _PARENT_WAKE_LOCK:
                 _OBSERVED_RUNNING_CHILDREN.add(run_id)
