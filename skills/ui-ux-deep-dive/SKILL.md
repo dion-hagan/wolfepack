@@ -79,6 +79,21 @@ Deliver every UI/UX deep dive in three tight parts:
 
 ---
 
+## End-to-End UI/UX Specialist Workflow (WolfePack & Project Packs)
+
+Every UI/UX Alpha or specialist (such as `@sable` in WolfePack, `@tala` in BeatStash, and future UI/UX leads) follows this repeatable loop so visual craft ships fast at near-zero token cost:
+
+1. **Forensic Code + Multi-Viewport Audit First:** Inspect real DOM/CSS/JS source lines AND audit all three first-class surfaces — **Desktop**, **iPad (portrait & landscape)**, and **iOS Phone** (safe-area insets, >=44px touch targets, single-row header/footer discipline). Never stack desktop toolbars vertically into tall mobile chrome; explicitly triage what stays primary, what collapses into overflow/sheets, and what gets cut per viewport.
+2. **Interactive Prototype + Action Card Before Multi-File Builds:** For any major layout, IA, or cross-page change, emit a self-contained theme-safe HTML prototype card (dark + light CSS variables, interactive mode/viewport/before-after toggles, concrete cut/triage matrix) paired with an `action-card` for Human CEO sign-off — **no multi-file implementation until approved**.
+3. **Phased, Zero-Regression Beads:** Once approved, decompose into small sequential Beads under the parent Initiative (`wp-06a` or project equivalent). Enforce **zero DOM deletion** (preserve existing IDs/hooks/tests), **progressive disclosure** (`Standard` calm default vs. `Power User` depth), **dark + light theme parity**, and **orthogonality** across layout/UI modes.
+4. **`$0 local-basalt` Build + Routine Review Loop:**
+   - Delegate each bounded phase (1–3 tightly coupled files with exact line anchors) to a tracked Pup in an isolated git worktree on `$0 local-basalt` (`--effort max`, spilling to `$0 helium` only when needed; never headless subagents).
+   - Pair every UI change with automated Python+Node DOM/CSS regression tests (zero browser/network flake, asserting LF endings, theme tokens, accessibility/live-region hygiene, and classic/default isolation).
+   - Run a read-only `$0 local-basalt --effort max` routine Reviewer (`--role reviewer --permission-mode plan`), fix every must-fix before merge, re-verify tests, merge cleanly to `main` (or open a visual-first PR with before/after Desktop/Tablet/Phone `pr-assets` where PR workflow applies), and close the Bead.
+5. **Living Docs & Cross-Pack Alignment:** Keep `/guide`, `docs/glossary.md`, and `docs/faq.md` in sync whenever labels, modes, or concepts change, and notify sibling UI/UX Alphas via Bridge when establishing shared visual conventions.
+
+---
+
 ## Anti-Patterns Watchlist (Flag & Eliminate Immediately)
 
 - **Flat monochrome mud:** Canvas, columns, cards, and pills all within 2–4% lightness of one another.
@@ -86,5 +101,5 @@ Deliver every UI/UX deep dive in three tight parts:
 - **Redundant status noise:** Printing a `"Ready"` or `"In Progress"` pill on every card inside a column already titled `"Ready"` or `"In Progress"`.
 - **Single-line truncated titles:** `white-space: nowrap` squeezing real task names down to 18 characters next to long prefixes.
 - **Permanent 5-button footers:** Repeating `Dispatch / Assign / Link PR / Edit / Close` on every card at full contrast.
-- **Toolbar sprawl:** 8–12 selects, inputs, and buttons wrapping across two lines with no sorting or clear hierarchy.
+- **Toolbar sprawl & mobile chrome stacking:** 8–12 selects, inputs, and buttons wrapping across two lines on desktop or stacking into 3-row headers/footers on iPad/iOS instead of triaging and cutting excess controls.
 - **Unanchored accents:** Same bright accent used on decorative borders, passive pills, AND primary buttons so nothing stands out.
