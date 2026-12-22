@@ -22,3 +22,6 @@ benchmarks/results/*.json
 .beads-credential-key
 .beads/proxieddb/
 *.gate.lock*
+
+# Session/worktree scratch (browser-audit screenshots, one-shot scripts) stays untracked.
+tests/_scratch/

@@ -97,6 +97,11 @@
 - **Why this happens:** **Fast Escalation** stops Pups after 2 failed attempts on the same fix/test so they preserve partial work instead of burning tokens spinning in circles.
 - **How to avoid it next time:** Give Pups tight, concrete briefs (exact files, test command, acceptance criteria) so they rarely hit ambiguity.
 
+### "Why does deleting a project make me type its exact name?"
+- **Quick fix:** Copy the project name from the dialog and paste it into the type-to-confirm box — **Confirm** unlocks only on an exact, case-sensitive match. **Cancel** or **Escape** changes nothing.
+- **Why this happens:** Project, profile, and pack deletes are permanent — they take the resource's worktrees, sessions, and history with them — so WolfeDen shows an **Impact Confirmation** (see [Glossary: Impact Confirmation](glossary.md#impact-confirmation)) with bulleted impacts, plus type-to-confirm for names that no single click should destroy.
+- **How to avoid it next time:** Nothing to fix: that is the intended guardrail. If the dialog ever fails to appear, the action is blocked (fail closed) rather than falling back to a one-click native prompt — reload WolfeDen and retry.
+
 ---
 
 ## 5. Projects, Worktrees & Git

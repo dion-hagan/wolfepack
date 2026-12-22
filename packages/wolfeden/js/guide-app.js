@@ -622,6 +622,16 @@
       category: "Harness & Workflow Primitives",
       short_def: "Automatic snapshots of thread/workspace state before risky turns so you can roll back cleanly from the Memory tab if an experiment goes sideways.",
       see_also: ["recall"]
+    },
+    {
+      slug: "impact-confirmation",
+      term: "Impact Confirmation",
+      aliases: ["_icAsk", "impact-confirm.js", "type-to-confirm delete"],
+      category: "Harness & Workflow Primitives",
+      short_def: "The standard safety dialog before a destructive or high-impact action: exact target, severity pill, bulleted impacts, Cancel/Escape with zero mutations, an action-verb confirm button, and type-to-confirm (exact, case-sensitive) for project, profile, and pack deletes.",
+      where_seen: "Every destructive action: task / overage / schedule delete, permission revoke, project & pack delete, engine preset switch, failover & hand-back, graceful and immediate restart, fleet policy apply, OpenRouter paid-credit fallback, Safe Janitor run-now, turn rollback.",
+      rule_of_thumb: "If it asks you to type a name, the delete is permanent — copy the name from the dialog. If the dialog never appears, the module failed to load and the action is blocked (fail closed) — reload WolfeDen instead of hunting for a bypass.",
+      see_also: ["graceful-engine-swap-swap-hold", "engine-mode-presets", "kv-thrash-risk"]
     }
   ];
 
@@ -753,6 +763,14 @@
       quick_fix: "Check **Settings → 10. Remote Access**: confirm **Start ngrok with server** is enabled, your **Allowed Email** matches the exact Google/GitHub account signed in on your phone, and restart WolfeDen cleanly if the server just upgraded.",
       answer_md: "**Why this happens:** WolfeDen gates public ngrok tunnels behind OAuth by default so strangers can't touch your local agents, and brief 502s can occur if your phone hits the tunnel mid-restart.\n\n**How to avoid it next time:** Use a static ngrok domain with OAuth enabled and never check *Allow unauthenticated public tunnel* unless you're behind a private VPN/Tailscale mesh.",
       tags: ["ngrok", "mobile", "oauth"]
+    },
+    {
+      slug: "why-does-deleting-a-project-make-me-type-its-exact-name",
+      category: "Permissions, Safety & Fencing",
+      question: "Why does deleting a project make me type its exact name?",
+      quick_fix: "Copy the project name from the dialog and paste it into the type-to-confirm box — **Confirm** unlocks only on an exact, case-sensitive match. **Cancel** or **Escape** changes nothing.",
+      answer_md: "**Why this happens:** Project, profile, and pack deletes are permanent — they take the resource's worktrees, sessions, and history with them — so WolfeDen shows an **Impact Confirmation** (see [Glossary: Impact Confirmation](glossary.md#impact-confirmation)) with bulleted impacts, plus type-to-confirm for names that no single click should destroy.\n\n**How to avoid it next time:** Nothing to fix: that is the intended guardrail. If the dialog ever fails to appear, the action is blocked (fail closed) rather than falling back to a one-click native prompt — reload WolfeDen and retry.",
+      tags: ["safety", "confirm", "delete"]
     }
   ];
 

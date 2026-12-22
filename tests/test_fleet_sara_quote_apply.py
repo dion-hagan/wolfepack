@@ -1309,6 +1309,18 @@ def _p3_mocks() -> str:
         )
     )
     harness = r'''
+// wp-06a.13: page-level impact-confirmation alias. confirmApplyPolicy now
+// gates through _icAsk before applying. The stub auto-confirms, but mirrors
+// the real module's single-instance guard: while one dialog is open, a second
+// ask resolves false — that is what stops a synchronous double-click from
+// double-POSTing. The modal itself (cancel = no mutation, type-to-confirm,
+// Escape/focus) is covered by tests/test_impact_confirm_ui.py.
+let _icAskOpen = false;
+const _icAsk = function () {
+  if (_icAskOpen) return Promise.resolve(false);
+  _icAskOpen = true;
+  return Promise.resolve(true).then(function (v) { _icAskOpen = false; return v; });
+};
 function p3Harness(opts) {
   opts = opts || {};
   const calls = [];

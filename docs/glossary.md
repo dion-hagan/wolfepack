@@ -316,3 +316,9 @@
 
 ### Turn Checkpoint (`/undo`)
 - **Plain English:** Automatic snapshots of thread/workspace state before risky turns so you can roll back cleanly from the Memory tab if an experiment goes sideways.
+
+### Impact Confirmation (`_icAsk` / `impact-confirm.js`)
+- **Plain English:** The standard safety dialog WolfeDen shows before a destructive or high-impact action: it names the exact target, carries a severity pill (low → critical), bullets what the action will change, and requires an explicit action-verb button (e.g. **Delete Schedule**, **Restart Now**). **Cancel** or **Escape** always makes zero changes. For project, profile, and pack deletes you must additionally type the resource's exact, case-sensitive name before **Confirm** unlocks.
+- **Where you see it:** Every destructive action: task / overage / schedule delete, permission revoke, project & pack delete, engine preset switch, failover & hand-back, graceful and immediate restart, fleet policy apply, OpenRouter paid-credit fallback, Safe Janitor run-now, and turn rollback.
+- **Rule of thumb:** If it asks you to type a name, the delete is permanent — copy the name from the dialog rather than retyping it. If the confirmation never appears, the extracted module failed to load and the action is blocked (fail closed): reload WolfeDen instead of hunting for a bypass.
+- **Don't confuse with:** the Graceful Engine Swap transition badge (progress UI, not confirmation) or the fleet-apply diff panel (shows *what* changes; the impact confirmation asks *whether* to proceed).

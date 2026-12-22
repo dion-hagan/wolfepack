@@ -8,6 +8,7 @@
 <meta name="theme-color" content="#161311">
 <link rel="icon" type="image/svg+xml" href="/assets/wolf-favicon.svg">
 <link rel="apple-touch-icon" href="/assets/wolf-icon-192.png">
+<link rel="stylesheet" href="/css/impact-confirm.css">
 <script>
 /* Apply saved theme and layout mode before first paint so WolfeDen never flashes. */
 (function () {
@@ -26914,6 +26915,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
 <script src="/js/team-den-phase3.js"></script>
 <script src="/js/ui-mode.js"></script>
 <script src="/js/themes.js"></script>
+<script src="/js/impact-confirm.js"></script>
 <script>
 (function () {
   if (window.WolfeDenUiMode && typeof window.WolfeDenUiMode.initUiMode === "function") {
@@ -26923,6 +26925,13 @@ html[data-layout="team-den"] .inbox-routine-toggle {
 </script>
 <script>
 (function () {
+  // --- Impact confirmation (wp-06a.13): _icAsk(spec) resolves true only when the user confirms the impact modal; cancel makes no mutation. ---
+  // Fail closed (wp-06a.13 reviewer follow-up): if the extracted module is unavailable,
+  // block the action (resolve false) instead of degrading to the native prompt, which
+  // cannot enforce type-to-confirm name matching on destructive deletes. The fallback
+  // also shows a visible alert so a blocked action is never silent (reviewer S2).
+  const _icAsk = (window.WolfeDenImpactConfirm && typeof window.WolfeDenImpactConfirm.ask === "function") ? window.WolfeDenImpactConfirm.ask : function (spec) { var label = (spec && spec.title) || "this action"; try { console.error("[impact-confirm] WolfeDenImpactConfirm module unavailable — action blocked (fail closed):", label); } catch (_) {} try { window.alert("WolfeDen could not load its confirmation module, so " + label + " was blocked for safety. Reload the page and try again."); } catch (_) {} return Promise.resolve(false); };
+  // --- End Impact confirmation (wp-06a.13) ---
   const QUEUE_LS_KEY = "wolfeden_msg_queues_v1";
   function loadMessageQueues() {
     try {
@@ -48832,7 +48841,8 @@ html[data-layout="team-den"] .inbox-routine-toggle {
 
   function openApiFallbackModal(preflight, errorMsg, onConfirmFn) {
     if (!el.apiFallbackModal) {
-      if (confirm((errorMsg || "Continue with paid OpenRouter API credits?"))) onConfirmFn();
+      const pfFb = preflight || {};
+      _icAsk({ title: "Continue with paid API credits", target: pfFb.resolved_route || pfFb.effective_model || pfFb.requested_model || "OpenRouter", severity: "high", confirmLabel: "Continue Paid", impacts: ["Requests route through paid OpenRouter API credits; usage costs accrue per API call.", errorMsg || "The native plan CLI is unavailable."], legacyMessage: errorMsg || "Continue with paid OpenRouter API credits?" }).then(function (ok) { if (ok) onConfirmFn(); });
       return;
     }
     state.pendingFallbackConfirmFn = onConfirmFn;
@@ -49132,6 +49142,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
   }
 
   async function requestGracefulServerRestart(reason) {
+    if (!(await _icAsk({ title: "Graceful server restart", target: "WolfeDen server", severity: "high", confirmLabel: "Restart Gracefully", impacts: ["New runs pause immediately; active turns finish first, then the server drains and restarts.", "The app shows drain progress while it waits for in-flight turns to finish.", "No request is sent until you confirm; Cancel leaves the server running."] }))) return { ok: false, cancelled: true };
     const btn = el.hdrRestartBtn;
     const bodyObj = reason ? { reason: String(reason) } : {};
     return uxWithButtonBusy(btn, async function (signal) {
@@ -49532,6 +49543,9 @@ html[data-layout="team-den"] .inbox-routine-toggle {
   }
 
   async function requestServerRestart(force) {
+    if (!force) {
+      if (!(await _icAsk({ title: "Restart server now", target: "WolfeDen server", severity: "critical", confirmLabel: "Restart Now", impacts: ["The server starts an immediate restart; active turns get a 15-second drain window, then are cut short.", "If runs are still active, the server first answers with a conflict: the existing restart dialog lists them, and only 'Restart anyway' forces the cut short.", "No request is sent until you confirm; Cancel leaves the server running."] }))) return { ok: false, cancelled: true };
+    }
     const btn = el.hdrRestartBtn;
     return uxWithButtonBusy(btn, async function (signal) {
       const res = await uxApiFetchJson("/api/server/restart", {
@@ -52718,6 +52732,8 @@ html[data-layout="team-den"] .inbox-routine-toggle {
         return;
       }
       if (step === "confirm") {
+        const nextName = fo.next_pack_name || fo.next_pack_slug || fo.next_pack_id;
+        if (!(await _icAsk({ title: "Fail over project", target: (activeProj.name || activeProj.id) + " → " + nextName, severity: "high", confirmLabel: "Fail Over", impacts: ["This project's active threads move to the " + nextName + " pack.", "Current state drains per policy and the Lead Alpha is notified.", "An audit event is logged for the failover."] }))) return;
         stepBtn.disabled = true;
         try {
           const res = await fetch("/api/projects/" + encodeURIComponent(activeProj.id) + "/failover", {
@@ -52742,7 +52758,6 @@ html[data-layout="team-den"] .inbox-routine-toggle {
             renderProjectFailoverBanner();
             return;
           }
-          const nextName = fo.next_pack_name || fo.next_pack_slug || fo.next_pack_id;
           state.failoverConfirmKey = null;
           state.activePackId = null;
           state.failoverAuditNotice = {
@@ -54973,6 +54988,10 @@ html[data-layout="team-den"] .inbox-routine-toggle {
       }
       const revokeBtn = ev.target.closest("[data-perm-revoke-id]");
       if (revokeBtn) {
+        const ruleRow = revokeBtn.closest(".perm-rule-row");
+        const ruleEl = ruleRow && ruleRow.querySelector ? ruleRow.querySelector(".mono") : null;
+        const ruleText = ruleEl ? String(ruleEl.textContent || "") : "";
+        if (!(await _icAsk({ title: "Revoke permission rule", target: ruleText || ("Rule " + revokeBtn.dataset.permRevokeId), severity: "high", confirmLabel: "Revoke Rule", impacts: ["This project immediately loses the delegated permission.", "Future requests matching the rule are blocked or escalated per delegation mode.", "The rule can be re-added later."] }))) return;
         revokeBtn.disabled = true;
         try {
           const res = await fetch("/api/projects/" + encodeURIComponent(projId) + "/permissions/rules/" + encodeURIComponent(revokeBtn.dataset.permRevokeId), {
@@ -55793,6 +55812,9 @@ html[data-layout="team-den"] .inbox-routine-toggle {
       const delBtn = ev.target.closest("[data-proj-delete]");
       if (delBtn) {
         const pid = delBtn.dataset.projDelete;
+        const proj = projectById(pid);
+        const pname = (proj && proj.name) || pid;
+        if (!(await _icAsk({ title: "Delete project", target: pname, severity: "critical", confirmName: pname, confirmLabel: "Delete Project", impacts: ["The project and its settings are permanently deleted.", "Its threads are unassigned and keep existing without project linkage.", "This cannot be undone — type the project name exactly to confirm."] }))) return;
         try {
           const res = await fetch("/api/projects/" + encodeURIComponent(pid), { method: "DELETE" });
           const data = await res.json().catch(function () { return {}; });
@@ -57454,6 +57476,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     }
 
     async function triggerFailoverNow(reason) {
+      if (!(await _icAsk({ title: "Fail over now", target: "Active pack → next priority pack", severity: "high", confirmLabel: "Fail Over", impacts: ["Work is handed off to the next pack in failover priority.", "A zero-token handoff brief is saved for the takeover session.", "If the last pack is exhausted, work pauses until you hand back."] }))) return;
       if (el.testFailoverBtn) el.testFailoverBtn.disabled = true;
       if (el.failoverPolicyStatus) {
         el.failoverPolicyStatus.textContent = "Running zero-token handoff...";
@@ -57494,6 +57517,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     }
 
     async function returnFromFailover() {
+      if (!(await _icAsk({ title: "Hand back to primary pack", target: "#1 priority pack", severity: "moderate", confirmLabel: "Hand Back", impacts: ["Work returns to the #1 priority pack via handoff-back.", "The active failover state is cleared and a handback brief session is prepared.", "Save any unsaved work in the failover session first."] }))) return;
       if (el.returnFailoverBtn) el.returnFailoverBtn.disabled = true;
       if (el.composerReturnFailoverBtn) el.composerReturnFailoverBtn.disabled = true;
       try {
@@ -57675,8 +57699,12 @@ html[data-layout="team-den"] .inbox-routine-toggle {
         }
         const delBtn = ev.target.closest("[data-del-pack]");
         if (delBtn) {
+          const packId = delBtn.dataset.delPack;
+          const pack = ((state.packProfiles && state.packProfiles.profiles) || []).find(function (p) { return p.id === packId; });
+          const packName = (pack && pack.name) || packId;
+          if (!(await _icAsk({ title: "Delete pack", target: packName, severity: "critical", confirmName: packName, confirmLabel: "Delete Pack", impacts: ["This pack profile is permanently deleted.", "If it is the active pack, work fails over to another pack.", "This cannot be undone — type the pack name exactly to confirm."] }))) return;
           try {
-            const res = await fetch("/api/profiles/" + encodeURIComponent(delBtn.dataset.delPack), { method: "DELETE" });
+            const res = await fetch("/api/profiles/" + encodeURIComponent(packId), { method: "DELETE" });
             const data = await res.json().catch(function () { return {}; });
             if (res.ok && data.active_profile_id) {
               state.packProfiles = data;
@@ -58637,6 +58665,8 @@ html[data-layout="team-den"] .inbox-routine-toggle {
   }
 
   async function deleteTaskById(id) {
+    const t = (state.tasks || []).find(function (x) { return x.id === id; });
+    if (!(await _icAsk({ title: "Delete task", target: (t && t.title) || ("Task " + id), severity: "high", confirmLabel: "Delete Task", impacts: ["This task will be permanently removed from the board.", "Linked threads are not deleted, but the task record cannot be recovered."] }))) return;
     try {
       const res = await fetch("/api/tasks/" + encodeURIComponent(id), { method: "DELETE" });
       if (res.ok) await fetchTasks();
@@ -59220,6 +59250,9 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     el.overageEntriesRow.addEventListener("click", async function (ev) {
       const btn = ev.target.closest("[data-del-overage]");
       if (!btn) return;
+      const chip = btn.closest(".overage-entry-chip");
+      const chipText = chip ? String(chip.textContent || "").replace(/\s*×\s*$/, "").trim() : "";
+      if (!(await _icAsk({ title: "Remove overage entry", target: chipText || "Manual overage entry", severity: "moderate", confirmLabel: "Remove Entry", impacts: ["This manual overage record is removed from usage tracking.", "Usage stats and the overage streak recalculate from the remaining data."] }))) return;
       try {
         await fetch("/api/usage/overage/" + encodeURIComponent(btn.dataset.delOverage), { method: "DELETE" });
         await fetchUsage();
@@ -62070,8 +62103,8 @@ html[data-layout="team-den"] .inbox-routine-toggle {
               }, { busyLabel: (obj && obj.enabled) ? "Pausing..." : "Enabling...", toastOnError: true });
             });
             const delBtn = card.querySelector(".sched-del-btn");
-            if (delBtn) delBtn.addEventListener("click", function () {
-              if (!confirm("Delete schedule '" + (obj ? obj.name : sid) + "'?")) return;
+            if (delBtn) delBtn.addEventListener("click", async function () {
+              if (!(await _icAsk({ title: "Delete schedule", target: (obj ? obj.name : sid), severity: "high", confirmLabel: "Delete Schedule", impacts: ["The schedule stops firing immediately.", "Its past run logs are removed together with the schedule.", "This cannot be undone."] }))) return;
               _schedWithBusy(delBtn, async function (signal) {
                 const res = await _schedApiFetch("/api/schedules/" + encodeURIComponent(sid), {
                   method: "DELETE",
@@ -62595,7 +62628,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
 
     if (janitorRunNowBtn) {
       janitorRunNowBtn.addEventListener("click", async function () {
-        if (!confirm("Run the Safe Janitor now? This performs a live cleanup pass using the current settings.")) return;
+        if (!(await _icAsk({ title: "Run Safe Janitor now", target: "Live workspace cleanup", severity: "high", confirmLabel: "Run Now", impacts: ["A live cleanup pass runs immediately with the current settings — this is not a dry run.", "It removes stale artifacts and stale bead links and, when enabled, merged worktrees that sessions no longer need.", "Protected items are never touched: den-lead seats, threads linked to open beads, and bound worktree CWDs."] }))) return;
         await _janitorStartRun(true);
       });
     }
@@ -62780,7 +62813,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
       const rbBtn = document.getElementById("confirmRollbackBtn");
       if (rbBtn) {
         rbBtn.addEventListener("click", async function () {
-          if (!confirm("Roll back workspace files to Turn #" + data.checkpoint.turn_index + "?\n\nA safety backup checkpoint will be saved first so you can undo this rollback.")) return;
+          if (!(await _icAsk({ title: "Roll back workspace", target: "Turn #" + String(data.checkpoint.turn_index || ""), severity: "high", confirmLabel: "Roll Back", impacts: ["Workspace files are restored to their state at this turn.", "A safety backup checkpoint is saved first, so this rollback can be undone.", "Changes made after this turn are discarded."] }))) return;
           rbBtn.disabled = true;
           rbBtn.textContent = "Rolling back...";
           const rRes = await fetch("/api/sessions/" + encodeURIComponent(sid) + "/checkpoints/" + encodeURIComponent(cpId) + "/restore", { method: "POST" });
@@ -69148,7 +69181,9 @@ html[data-layout="team-den"] .inbox-routine-toggle {
         notify();
         return { ok: false, applied: false, error: st.applyUi.error };
       }
+      const impactLines = diffInfo.diffRows.map(function (r) { return r.key + ": " + String(r.before) + " → " + String(r.after); });
       st.applyUi.busy = true;
+      if (!(await _icAsk({ title: "Apply fleet policy", target: "Live fleet policy (" + diffInfo.changedKeys.length + " change" + (diffInfo.changedKeys.length === 1 ? "" : "s") + ")", severity: diffInfo.requiresUnsafeBasaltAck ? "critical" : "high", confirmLabel: "Confirm & Apply", impacts: impactLines.concat(["Changes apply to new leases immediately; in-flight runs are not interrupted.", diffInfo.requiresUnsafeBasaltAck ? "Local Basalt cap exceeds the safe " + FLEET_SAFE_BASALT_CAP + " threshold (RTX 5090 KV-thrash risk) — acknowledged." : "An audit entry records this apply."]) }))) { st.applyUi.busy = false; notify(); return { ok: false, applied: false, cancelled: true }; }
       st.applyUi.error = "";
       st.applyUi.errorCode = "";
       notify();
@@ -70273,12 +70308,18 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     const presetBtn = target.closest("[data-engine-preset-btn]");
     if (presetBtn) {
       const mode = presetBtn.getAttribute("data-engine-preset-btn");
-      if (mode) engineModeCtrl.requestModeSwitch(mode);
+      if (mode) {
+        const esnap = engineModeCtrl.getState();
+        const evm = buildEngineModeViewModel(esnap.status, esnap);
+        if (evm && evm.mode === mode && !evm.activeOffline) { engineModeCtrl.requestModeSwitch(mode); return; }
+        const isQ = mode === "quality";
+        _icAsk({ title: "Switch local GPU engine", target: isQ ? "Quality (Basalt NVFP4, :8085)" : "Performance (vLLM, :8100)", severity: "high", confirmLabel: isQ ? "Switch to Basalt" : "Switch to vLLM", impacts: ["Running Pups are drained first: in-flight local Pup leases can be interrupted or re-queued, and active runs do not resume on the new engine.", "The GPU engine restarts: the current engine stops and releases its VRAM and KV cache; the target engine reloads model weights and KV cache after the 26 GiB free-VRAM check — expect minutes of transition, with progress on the engine badge.", isQ ? "Quality (Basalt, :8085): 256k context, NVFP4 qwen4-35b-a3b, hard 4-slot safe cap — deep-context work, fewer concurrent Pups." : "Performance (vLLM, :8100): 64k context, continuous batching, 5-6 concurrent Pups — throughput over deep context.", "If the target engine fails to start, the swap auto-rolls back to the current preset; a stuck swap hold needs the human-only Release Stuck Hold recovery."], legacyMessage: "Switch the local GPU engine to " + mode + "?" }).then(function (ok) { if (ok) engineModeCtrl.requestModeSwitch(mode); });
+      }
       return;
     }
     const relBtn = target.closest("[data-engine-release-hold]");
     if (relBtn) {
-      engineModeCtrl.releaseHold();
+      _icAsk({ title: "Release stuck swap hold", target: "Local GPU engine swap hold", severity: "moderate", confirmLabel: "Release Hold", impacts: ["New Pup leases unblock once the hold is released.", "The engine stays on its current preset; the failed swap's hold state clears.", "If the hold was protecting a partially swapped engine, re-check engine health afterwards."], legacyMessage: "Release the stuck engine swap hold?" }).then(function (ok) { if (ok) engineModeCtrl.releaseHold(); });
     }
   });
 
