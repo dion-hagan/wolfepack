@@ -95,6 +95,7 @@ import agy_reaper as _agy_reaper  # noqa: E402
 import saved_views as _saved_views  # noqa: E402
 import perf_metrics as _perf_metrics  # noqa: E402
 import channels_routes as _channels_routes  # noqa: E402
+import beads_attachments_routes as _beads_attachments_routes  # noqa: E402
 ROOT = HERE.parent.parent
 PACKRUN_DIR = ROOT / "packages" / "packrun"
 RUNS_DIR = PACKRUN_DIR / "runs"
@@ -26574,6 +26575,16 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 res = dict(res, **res_extra)
             self._send_beads_result(res, extra={"project_id": ctx["project_id"]})
             return
+        if (
+            len(parts) >= 4
+            and parts[:2] == ["api", "beads"]
+            and parts[3] == "attachments"
+        ):
+            # wp-ew5.1: GET /api/beads/<id>/attachments[/<att_id>/content].
+            if _beads_attachments_routes.handle_get_beads_attachments(
+                self, path, parts, query, srv=sys.modules[__name__]
+            ):
+                return
         if len(parts) == 3 and parts[:2] == ["api", "beads"]:
             bead_id = urllib.parse.unquote(parts[2])
             self._handle_get_single_bead(bead_id, query)
@@ -27990,6 +28001,16 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 return
             if _saved_views.handle_delete_views(self, path, parts, srv=sys.modules[__name__]):
                 return
+            if (
+                len(parts) >= 4
+                and parts[:2] == ["api", "beads"]
+                and parts[3] == "attachments"
+            ):
+                # wp-ew5.1: DELETE /api/beads/<id>/attachments/<att_id>.
+                if _beads_attachments_routes.handle_delete_beads_attachments(
+                    self, path, parts, query, srv=sys.modules[__name__]
+                ):
+                    return
             if len(parts) == 5 and parts[:2] == ["api", "beads"] and parts[3] == "deps":
                 bead_id = urllib.parse.unquote(parts[2])
                 depends_on_id = urllib.parse.unquote(parts[4])
@@ -28852,6 +28873,14 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._post_server_restart_resume_dismiss(payload_r)
             return
         max_body = 12_000_000 if path == "/api/uploads" else 1_000_000
+        if (
+            len(parts) >= 4
+            and parts[:2] == ["api", "beads"]
+            and parts[3] == "attachments"
+        ):
+            # wp-ew5.1: attachment POSTs carry base64 payloads (up to
+            # beads_attachments.MAX_SNAPSHOT_BYTES after decode).
+            max_body = 16_000_000
         try:
             payload = self._read_json_body(max_bytes=max_body)
         except (ValueError, UnicodeDecodeError):
@@ -30251,6 +30280,16 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if path == "/api/beads/views" and len(parts) == 3:
             if _saved_views.handle_post_views(self, path, parts, query, payload, srv=sys.modules[__name__]):
                 return
+        if (
+            len(parts) >= 4
+            and parts[:2] == ["api", "beads"]
+            and parts[3] == "attachments"
+        ):
+            # wp-ew5.1: POST /api/beads/<id>/attachments (payload read above).
+            if _beads_attachments_routes.handle_post_beads_attachments(
+                self, path, parts, payload, srv=sys.modules[__name__]
+            ):
+                return
         if path == "/api/beads" and len(parts) == 2:
             pid = payload.get("project_id") or query.get("project_id", [""])[0]
             ctx = self._resolve_beads_context(
@@ -30809,6 +30848,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             all_beads=all_beads,
             what_if_betas=what_if_betas,
         )[0]
+        try:
+            # wp-ew5.1: sidecar attachments + chronological progression story.
+            _beads_attachments_routes.enrich_bead_attachments_and_story(bead_out, ctx["project_id"])
+        except Exception:
+            pass
         deps = bead_out.get("dependencies")
         if isinstance(deps, list):
             rows_by_id = {
@@ -31010,6 +31054,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._send_beads_result(res, extra={"project_id": ctx["project_id"]})
                 return
             found = res.get("beads") or {}
+            try:
+                # wp-ew5.1: attachment counts for preview cards (non-fatal).
+                _beads_attachments_routes.attach_counts_to_beads(list(found.values()), ctx["project_id"])
+            except Exception:
+                pass
             self._json(200, {
                 "ok": True,
                 "view": "preview",
@@ -31118,6 +31167,18 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 errors[bid] = fail_info
             else:
                 missing.append(bid)
+        try:
+            # wp-ew5.1: cross-project preview cards get their counts too
+            # (non-fatal); beads are grouped by the project they resolved to.
+            by_pid = {}
+            for bid, bead_obj in found_beads.items():
+                pid_of_bead = str(found_projects.get(bid) or "")
+                if pid_of_bead:
+                    by_pid.setdefault(pid_of_bead, []).append(bead_obj)
+            for pid_of_bead, group in by_pid.items():
+                _beads_attachments_routes.attach_counts_to_beads(group, pid_of_bead)
+        except Exception:
+            pass
         self._json(200, {
             "ok": True,
             "view": "preview",
@@ -31265,6 +31326,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     bead.get("assignee") or "",
                     bead.get("id") or "",
                 )
+        try:
+            # wp-ew5.1: O(1) sidecar attachment counts for list cards (non-fatal).
+            _beads_attachments_routes.attach_counts_to_beads(enriched, project_id)
+        except Exception:
+            pass
         return enriched
 
     def _post_session_archive(self, encoded, payload):
