@@ -56,6 +56,18 @@ VALID_TARGETS = ("claude", "antigravity", "codex")
 # from every provider target (see the pruning block in ``sync_skills``).
 RETIRED_SKILLS: tuple[str, ...] = ("trello-card", "trello-dispatch")
 KEBAB_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+PLUGIN_ID_RE = re.compile(
+    r"^(?:"
+    r"(?:core|local)\.[a-z0-9]+(?:-[a-z0-9]+)*"
+    r"|community\.[a-z0-9]+(?:-[a-z0-9]+)*\.[a-z0-9]+(?:-[a-z0-9]+)*"
+    r")$"
+)
+PLUGIN_SKILL_ID_RE = re.compile(
+    r"^(?P<plugin_id>"
+    r"(?:core|local)\.[a-z0-9]+(?:-[a-z0-9]+)*"
+    r"|community\.[a-z0-9]+(?:-[a-z0-9]+)*\.[a-z0-9]+(?:-[a-z0-9]+)*"
+    r"):(?P<skill_name>[a-z0-9]+(?:-[a-z0-9]+)*)$"
+)
 FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---(?:\n|\Z)", re.DOTALL)
 TEXT_EXTS = {
     ".md", ".txt", ".json", ".yaml", ".yml", ".toml", ".py", ".sh", ".ps1", ".js", ".ts",
@@ -115,6 +127,80 @@ def _parse_frontmatter(text: str) -> dict[str, str]:
         fields[key] = val.strip()
         i += 1
     return fields
+
+
+def parse_plugin_skill_id(skill_id: str) -> tuple[str, str] | None:
+    """Parse a plugin-namespaced skill ID (``<plugin_id>:<skill-name>``), or ``None`` if invalid."""
+    if not isinstance(skill_id, str):
+        return None
+    m = PLUGIN_SKILL_ID_RE.match(skill_id)
+    if not m:
+        return None
+    return m.group("plugin_id"), m.group("skill_name")
+
+
+def validate_plugin_skill_id(skill_id: str, expected_plugin_id: str | None = None) -> list[str]:
+    """Validate a plugin-namespaced ``<plugin_id>:<skill-name>`` identifier."""
+    parsed = parse_plugin_skill_id(skill_id)
+    if parsed is None:
+        return [
+            f"{skill_id}: plugin skill ID must be '<plugin_id>:<kebab-name>' "
+            "(core.<slug>, local.<slug>, or community.<author>.<slug>)"
+        ]
+    plugin_id, _skill_name = parsed
+    if expected_plugin_id is not None and plugin_id != expected_plugin_id:
+        return [
+            f"{skill_id}: plugin prefix '{plugin_id}' does not match expected plugin '{expected_plugin_id}'"
+        ]
+    return []
+
+
+def validate_plugin_skill_dir(skill_dir: Path, plugin_id: str) -> list[str]:
+    """Validate a plugin skill directory whose frontmatter ``name`` is ``<plugin_id>:<skill-name>``."""
+    errors: list[str] = []
+    if not PLUGIN_ID_RE.match(plugin_id):
+        errors.append(f"{plugin_id}: invalid plugin ID namespace")
+        return errors
+
+    name = skill_dir.name
+    if not KEBAB_RE.match(name):
+        errors.append(f"{name}: plugin skill directory name must be lowercase kebab-case (a-z, 0-9, hyphens)")
+
+    expected_skill_id = f"{plugin_id}:{name}"
+    skill_md = skill_dir / "SKILL.md"
+    if not skill_md.is_file():
+        errors.append(f"{expected_skill_id}: missing required SKILL.md")
+        return errors
+
+    raw_bytes = skill_md.read_bytes()
+    if raw_bytes.startswith(b"\xef\xbb\xbf"):
+        errors.append(f"{expected_skill_id}/SKILL.md: contains UTF-8 BOM (must be UTF-8 without BOM)")
+    if b"\r\n" in raw_bytes:
+        errors.append(f"{expected_skill_id}/SKILL.md: contains CRLF line endings (must use LF)")
+
+    try:
+        text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        errors.append(f"{expected_skill_id}/SKILL.md: invalid UTF-8 ({exc})")
+        return errors
+
+    normalized = text.lstrip("\ufeff").replace("\r\n", "\n")
+    fm = _parse_frontmatter(normalized)
+    if not fm:
+        errors.append(f"{expected_skill_id}/SKILL.md: missing YAML frontmatter (--- ... ---)")
+        return errors
+
+    fm_name = fm.get("name", "")
+    fm_desc = fm.get("description", "")
+    if not fm_name:
+        errors.append(f"{expected_skill_id}/SKILL.md: frontmatter missing required 'name'")
+    elif fm_name != expected_skill_id:
+        errors.append(
+            f"{expected_skill_id}/SKILL.md: frontmatter name '{fm_name}' does not match '{expected_skill_id}'"
+        )
+    if not fm_desc:
+        errors.append(f"{expected_skill_id}/SKILL.md: frontmatter missing required 'description'")
+    return errors
 
 
 def validate_skill_dir(skill_dir: Path) -> list[str]:
