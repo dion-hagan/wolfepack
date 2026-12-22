@@ -19,6 +19,13 @@ H8 telemetry: every evaluated tool call appends exactly one JSONL row
 latency_ms) to ~/.wolfepack/gate0-tool-audit.jsonl (override with
 WOLFEDEN_GATE0_AUDIT_LOG or WOLFEPACK_GATE0_AUDIT_LOG). Writes are
 best-effort and secret-redacted; they never change a decision or exit code.
+
+wp-8zf.6 read-bloat guardrail: on ALLOW verdicts only, shell commands are
+scanned for ``source-index.py`` invocations and raw reads of large (>400-line)
+un-indexed code files are counted per session; past the threshold a
+non-blocking ``additionalContext`` nudge is attached (helper module
+``hooks/read_bloat_guard.py``). It never changes any decision and every
+failure is swallowed.
 """
 
 from __future__ import annotations
@@ -45,6 +52,29 @@ except Exception as _import_exc:  # pragma: no cover - defensive fail-closed gua
     _IMPORT_ERROR: str = str(_import_exc)
 else:
     _IMPORT_ERROR = ""
+
+
+def _load_read_bloat_guard():
+    """wp-8zf.6: load the sibling read-bloat guardrail helper (best effort).
+
+    Loaded by file path so this hook always uses THIS checkout's helper, and
+    any failure only disables the non-blocking nudge -- never a decision.
+    """
+    try:
+        import importlib.util
+
+        helper_path = pathlib.Path(__file__).resolve().parent / "read_bloat_guard.py"
+        spec = importlib.util.spec_from_file_location("read_bloat_guard", helper_path)
+        if spec is None or spec.loader is None:
+            return None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception:
+        return None
+
+
+_read_bloat_guard = _load_read_bloat_guard()
 
 _READ_FILE_TOOLS = frozenset(
     {"read", "glob", "grep", "read_file", "list_dir", "find_by_name", "grep_search"}
@@ -586,6 +616,101 @@ def _write_audit_entry(
         return
 
 
+# --------------------------------------------------------------------------
+# wp-8zf.6: read-bloat guardrail nudge (ALLOW verdicts only, never a deny)
+# --------------------------------------------------------------------------
+
+#: Single-file read tools the guardrail counts (glob/grep/list_dir excluded:
+#: they do not pull file contents into context the way a raw read does).
+_READ_BLOAT_TOOLS = frozenset({"read", "read_file"})
+
+
+def _read_bloat_env_path(env: dict[str, str], key: str) -> pathlib.Path | None:
+    """Resolve an optional read-bloat path override from the effective env."""
+    raw = str(env.get(key) or "").strip()
+    if not raw:
+        return None
+    try:
+        return pathlib.Path(raw).expanduser()
+    except (OSError, ValueError):
+        return None
+
+
+def _attach_read_bloat_nudge(
+    payload: Any,
+    result: dict[str, Any],
+    *,
+    env: dict[str, str],
+    cwd: str | None,
+) -> None:
+    """Attach the non-blocking read-bloat nudge to an ALLOW verdict (wp-8zf.6).
+
+    Shell tools record ``source-index.py`` invocations per session; read tools
+    count raw reads of large (>400-line) un-indexed code files and, past the
+    threshold, add ``hookSpecificOutput.additionalContext`` naming the exact
+    ``python scripts/source-index.py <path>`` command to run. Pure
+    telemetry/UX: ``permissionDecision`` is never touched, and every failure
+    is swallowed so the guardrail can neither crash Gate 0 nor flip a deny.
+    """
+    if _read_bloat_guard is None:
+        return
+    try:
+        if not isinstance(payload, dict):
+            return
+        raw_tool = payload.get("tool_name")
+        if raw_tool is None:
+            raw_tool = payload.get("toolName")
+        low_tool = str(raw_tool or "").strip().lower()
+        if not low_tool:
+            return
+        raw_input = payload.get("tool_input")
+        if raw_input is None:
+            raw_input = payload.get("toolInput")
+        tool_input = raw_input if isinstance(raw_input, dict) else {}
+
+        session_key = str(payload.get("session_id") or payload.get("sessionId") or "").strip()
+        if not session_key:
+            session_key = str(
+                env.get("WOLFEDEN_THREAD_ID") or env.get("WOLFEPACK_RUN_ID") or ""
+            ).strip()
+        if not session_key:
+            return  # nothing to key the per-session state on: skip silently
+
+        call_cwd = str(cwd).strip() if cwd is not None and str(cwd).strip() else None
+        if call_cwd is None:
+            payload_cwd = payload.get("cwd")
+            if isinstance(payload_cwd, str) and payload_cwd.strip():
+                call_cwd = payload_cwd.strip()
+
+        state_dir = _read_bloat_env_path(env, "WOLFEPACK_READ_BLOAT_STATE_DIR")
+        if low_tool in _SHELL_TOOLS:
+            command = str(tool_input.get("command") or "")
+            if command.strip():
+                _read_bloat_guard.record_source_index_call(
+                    command,
+                    session_key=session_key,
+                    cwd=call_cwd,
+                    state_dir=state_dir,
+                )
+        elif low_tool in _READ_BLOAT_TOOLS:
+            nudge = _read_bloat_guard.evaluate_read_bloat(
+                low_tool,
+                tool_input,
+                session_key=session_key,
+                cwd=call_cwd,
+                state_dir=state_dir,
+                telemetry_path=_read_bloat_env_path(env, "WOLFEPACK_READ_BLOAT_LOG"),
+            )
+            if isinstance(nudge, dict):
+                text = str(nudge.get("nudge") or "").strip()
+                out = result.get("hookSpecificOutput")
+                if text and isinstance(out, dict):
+                    out["additionalContext"] = text
+    except Exception:
+        # Telemetry/UX only: never propagate into the Gate-0 verdict path.
+        return
+
+
 def _evaluate_core(
     payload: Any,
     *,
@@ -866,6 +991,12 @@ def evaluate_hook_payload(
             rule_id=meta.get("rule_id", ""),
             latency_ms=_elapsed_ms(t0),
         )
+
+    # wp-8zf.6: read-bloat guardrail nudge on ALLOW verdicts only; a deny is
+    # returned untouched and the nudge can never change any decision.
+    if _decision_of(result) == "allow":
+        _attach_read_bloat_nudge(payload, result, env=eff_env, cwd=cwd)
+
     return result
 
 
@@ -878,7 +1009,7 @@ def _read_stdin_text() -> str:
 
 
 def _emit(result: dict[str, Any]) -> None:
-    sys.stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
+    sys.stdout.write(json.dumps(result, ensure_ascii=True) + "\n")
     sys.stdout.flush()
 
 

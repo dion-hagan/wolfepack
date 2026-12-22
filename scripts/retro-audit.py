@@ -14,6 +14,7 @@ Usage:
     python scripts/retro-audit.py --since 7d --json
     python scripts/retro-audit.py --model local-basalt --role pup,reviewer
     python scripts/retro-audit.py --since 2026-12-01T00:00:00Z --until 2026-12-15T00:00:00Z
+    python scripts/retro-audit.py --read-bloat-log ~/.wolfepack/read-bloat-telemetry.jsonl
 
 Time specs accept relative values (``30m``, ``6h``, ``24h``, ``7d``, ``2w``)
 or ISO-8601 timestamps (``Z`` or explicit offset). ``--since`` and ``--until``
@@ -24,6 +25,12 @@ Cohorts: a run is ``post-source-index`` when it invoked ``source-index`` or
 (``context_bloat``, ``edit_friction``, ``test_loop_friction``,
 ``turn_budget_exhaustion``, ``brief_or_capability``) are hints for triage, not
 verdicts: every non-``done`` run and every high-friction run is examined.
+
+Read-bloat guardrail (wp-8zf.6): each run's ``read_bloat_guard_hits`` counts
+raw Reads of large code files (``.py``/``.html``/``.js``/``.css`` over 400
+lines) plus observed ``[READ-BLOAT GUARDRAIL]`` nudges; ``--read-bloat-log``
+rolls up the runtime guard's JSONL nudge log (``hooks/read_bloat_guard.py``)
+into ``read_bloat_telemetry``.
 """
 from __future__ import annotations
 
@@ -147,6 +154,15 @@ _BAD_STATUSES = ("partial", "blocked", "failed", "error")
 # Full-file Read thresholds for the read-bloat signal.
 _READ_BLOAT_LINE_LIMIT = 300
 _READ_BLOAT_BYTE_LIMIT = 15360
+
+# wp-8zf.6 read-bloat guardrail rollup: successful raw Reads of large code
+# files (>400 lines in .py/.html/.js/.css, the runtime guard's rule) plus
+# observed guardrail nudge markers ("[READ-BLOAT GUARDRAIL]") in tool results
+# or the run meta. The runtime guard itself lives in hooks/read_bloat_guard.py
+# and appends JSONL rows that --read-bloat-log rolls up separately.
+_READ_BLOAT_GUARD_EXTENSIONS = frozenset({".py", ".html", ".js", ".css"})
+_READ_BLOAT_GUARD_LINE_LIMIT = 400
+_READ_BLOAT_NUDGE_MARKER = "read-bloat guardrail"
 
 
 def _utcnow():
@@ -820,6 +836,8 @@ def analyze_run(run_id, meta, meta_path, events_path):
     last_edit_failed = {}
     edit_retries = 0
     read_bloat_count = 0
+    read_bloat_large_code_reads = 0
+    read_bloat_nudges = 0
     source_index_calls = 0
     codeexec_calls = 0
 
@@ -863,6 +881,9 @@ def analyze_run(run_id, meta, meta_path, events_path):
                 file_path = str(tool_input.get("file_path") or "")
                 # Failed edit arms the retry flag; a success clears it.
                 last_edit_failed[file_path] = bool(is_error)
+            if _READ_BLOAT_NUDGE_MARKER in (text or "").lower():
+                # A guardrail nudge observed in this tool result (wp-8zf.6).
+                read_bloat_nudges += 1
             if name == "Read" and not is_error:
                 offset_val = tool_input.get("offset")
                 limit_val = tool_input.get("limit")
@@ -876,6 +897,21 @@ def analyze_run(run_id, meta, meta_path, events_path):
                     byte_count = len(text.encode("utf-8"))
                     if line_count > _READ_BLOAT_LINE_LIMIT or byte_count > _READ_BLOAT_BYTE_LIMIT:
                         read_bloat_count += 1
+                # wp-8zf.6 guardrail rule: every successful Read of a large
+                # (>400-line) code file counts, ranged slices included -- the
+                # result text is the best events-only proxy for the file size.
+                read_path = str(tool_input.get("file_path") or "")
+                if os.path.splitext(read_path)[1].lower() in _READ_BLOAT_GUARD_EXTENSIONS:
+                    if len(text.splitlines()) > _READ_BLOAT_GUARD_LINE_LIMIT:
+                        read_bloat_large_code_reads += 1
+
+    # --- wp-8zf.6 read-bloat guardrail rollup --------------------------------
+    # Nudge markers can also surface in the run meta (e.g. pasted into a
+    # blocker note), and the harness may record its own per-run counter.
+    if _READ_BLOAT_NUDGE_MARKER in str(meta.get("blocker_summary") or "").lower():
+        read_bloat_nudges += 1
+    read_bloat_guard_hits = read_bloat_large_code_reads + read_bloat_nudges
+    unindexed_large_reads = _int(meta.get("unindexed_large_reads"))
 
     used_source_index = source_index_calls > 0
     used_codeexec = codeexec_calls > 0
@@ -964,6 +1000,9 @@ def analyze_run(run_id, meta, meta_path, events_path):
         "denied_command_prefixes": denied_command_prefixes,
         "edit_retries": edit_retries,
         "read_bloat_count": read_bloat_count,
+        "read_bloat_guard_hits": read_bloat_guard_hits,
+        "read_bloat_nudges": read_bloat_nudges,
+        "unindexed_large_reads": unindexed_large_reads,
         "used_source_index": used_source_index,
         "source_index_calls": source_index_calls,
         "used_codeexec": used_codeexec,
@@ -1086,6 +1125,10 @@ def summarize_runs(runs):
         for pref, cnt in sorted(prefix_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:15]
     ]
 
+    # wp-8zf.6: guardrail hits (large un-indexed code Reads + observed nudges).
+    read_bloat_hits = sum(_int(run.get("read_bloat_guard_hits")) for run in runs)
+    read_bloat_runs = sum(1 for run in runs if _int(run.get("read_bloat_guard_hits")) > 0)
+
     return {
         "counts": counts,
         "completion_rate": rate(counts["done"]),
@@ -1101,6 +1144,8 @@ def summarize_runs(runs):
         "approval_denials_total": approval_denials_total,
         "approval_denials_per_run": round(approval_denials_total / total, 2) if total else 0.0,
         "top_denied_prefixes": top_denied_prefixes,
+        "read_bloat_hits": read_bloat_hits,
+        "read_bloat_runs": read_bloat_runs,
         **stats,
     }
 
@@ -1112,12 +1157,60 @@ def _group_by(runs, key_fn):
     return {key: groups[key] for key in sorted(groups)}
 
 
+def aggregate_read_bloat_log(log_path):
+    """Roll up read-bloat guardrail JSONL telemetry rows (wp-8zf.6).
+
+    Reads the ``hooks/read_bloat_guard.py`` nudge log (one JSON row per
+    emitted nudge: ``ts``, ``session_key``, ``path``, ``line_count``,
+    ``raw_large_reads``, ``nudge_emitted``). Malformed lines are skipped and a
+    missing or unreadable file yields an all-zero summary; never raises.
+    """
+    summary = {
+        "path": str(log_path),
+        "rows": 0,
+        "sessions": 0,
+        "total_line_count": 0,
+        "top_paths": [],
+    }
+    try:
+        raw = pathlib.Path(log_path).read_text(encoding="utf-8", errors="replace")
+    except (OSError, ValueError):
+        return summary
+    sessions = set()
+    paths = Counter()
+    rows = 0
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict):
+            continue
+        rows += 1
+        session = str(entry.get("session_key") or "").strip()
+        if session:
+            sessions.add(session)
+        target = str(entry.get("path") or "").strip()
+        if target:
+            paths[target] += 1
+        summary["total_line_count"] += _int(entry.get("line_count"))
+    summary["rows"] = rows
+    summary["sessions"] = len(sessions)
+    summary["top_paths"] = [{"path": p, "count": c} for p, c in paths.most_common(5)]
+    return summary
+
+
 def audit_runs(runs_dir=None, since="24h", until=None, model=None, parent=None,
-               role="pup,reviewer", now=None):
+               role="pup,reviewer", now=None, read_bloat_log=None):
     """Audit every run in ``runs_dir`` inside the time window; return the report dict.
 
     Raises ``ValueError`` for unparseable ``since`` / ``until`` specs. A missing
     runs directory is not an error: the report comes back empty with a warning.
+    ``read_bloat_log`` optionally names a read-bloat guardrail JSONL telemetry
+    log to roll up into ``report["read_bloat_telemetry"]`` (wp-8zf.6).
     """
     now = now if now is not None else _utcnow()
     runs_dir = pathlib.Path(runs_dir) if runs_dir else DEFAULT_RUNS_DIR
@@ -1166,6 +1259,9 @@ def audit_runs(runs_dir=None, since="24h", until=None, model=None, parent=None,
         "warnings": warnings,
         "overall": overall_summary,
         "top_denied_prefixes": overall_summary["top_denied_prefixes"],
+        "read_bloat_telemetry": (
+            aggregate_read_bloat_log(read_bloat_log) if read_bloat_log else None
+        ),
         "by_model": {
             name: summarize_runs(group)
             for name, group in _group_by(run_dicts, lambda run: run["model"] or "unknown").items()
@@ -1222,6 +1318,8 @@ def _render_overall_table(overall):
         ("Actual OpenRouter spend ($)", _fmt_usd(overall["actual_openrouter_usd_total"])),
         ("Avoided Claude-equiv spend ($)", _fmt_usd(overall["avoided_claude_equiv_usd_total"])),
         ("Approval denials", f"{overall['approval_denials_total']} ({overall['approval_denials_per_run']:.2f}/run)"),
+        ("Read bloat guard hits", f"{overall.get('read_bloat_hits', 0)} across "
+         f"{overall.get('read_bloat_runs', 0)} of {counts['total']} runs"),
         ("Median turns", _fmt1(overall["median_true_turns"])),
         ("p90 turns", _fmt1(overall["p90_true_turns"])),
         ("Median duration (s)", _fmt1(overall["median_duration_s"])),
@@ -1275,6 +1373,26 @@ def _render_denied_prefixes_section(top_denied_prefixes):
         lines.append(
             f"| `{_md_cell(item['prefix'])}` | {item['count']} | {item['runs']} |"
         )
+    return lines
+
+
+def _render_read_bloat_telemetry_section(telemetry):
+    """wp-8zf.6: rollup of the runtime guardrail's JSONL nudge log."""
+    lines = ["## Read-bloat guardrail telemetry", ""]
+    if not isinstance(telemetry, dict) or not telemetry.get("rows"):
+        lines.append("_No read-bloat guardrail telemetry rows in this window._")
+        return lines
+    lines.append(f"- Log: `{_md_cell(telemetry.get('path') or '')}`")
+    lines.append(
+        f"- Nudges emitted: {telemetry.get('rows', 0)} across "
+        f"{telemetry.get('sessions', 0)} session(s)"
+    )
+    lines.append(f"- Lines of large code files raw-read: {telemetry.get('total_line_count', 0)}")
+    top_paths = telemetry.get("top_paths") or []
+    if top_paths:
+        lines.append("- Top raw-read targets:")
+        for item in top_paths:
+            lines.append(f"  - `{_md_cell(item['path'])}` (x{_int(item['count'])})")
     return lines
 
 
@@ -1406,6 +1524,10 @@ def render_markdown(report):
     lines.append("")
     lines.extend(_render_denied_prefixes_section(report.get("top_denied_prefixes") or []))
     lines.append("")
+    telemetry = report.get("read_bloat_telemetry")
+    if telemetry:
+        lines.extend(_render_read_bloat_telemetry_section(telemetry))
+        lines.append("")
     lines.extend(_render_cohort_section(report["by_cohort"]))
     lines.append("")
     lines.append("## Per-run details")
@@ -1433,6 +1555,9 @@ def main(argv=None):
                         help="substring filter on parent_session_id (with or without harness: prefix)")
     parser.add_argument("--role", default="pup,reviewer",
                         help="comma-separated roles, or 'all' (default: pup,reviewer)")
+    parser.add_argument("--read-bloat-log", default=None,
+                        help="optional read-bloat guardrail JSONL telemetry log to roll up "
+                             "(wp-8zf.6; default: none)")
     parser.add_argument("--json", action="store_true", dest="as_json",
                         help="emit the machine-readable JSON report")
     parser.add_argument("--markdown", action="store_true",
@@ -1447,6 +1572,7 @@ def main(argv=None):
             model=args.model,
             parent=args.parent,
             role=args.role,
+            read_bloat_log=args.read_bloat_log,
         )
     except ValueError as exc:
         print(f"retro-audit: {exc}", file=sys.stderr)

@@ -2635,16 +2635,17 @@ func isLikelyRealAnthropicKey(val string) bool {
 	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(val)), "sk-ant-")
 }
 
-// ensureGate0HostPathsBeforeSandbox stamps WOLFEPACK_PROJECTS_DIR and
-// WOLFEDEN_GATE0_AUDIT_LOG from the real host home (when not already set by
-// the caller) BEFORE ScrubPupEnv redirects HOME/USERPROFILE into the
-// per-run SandboxHome. Without this, hooks/pretooluse-gate0.py inside a
-// sandboxed Pup looks for <sandboxHome>/.wolfepack/projects/<id>/project.json
-// (denying every tool call) and drops H8 audit telemetry into the ephemeral
-// sandbox dir.
+// ensureGate0HostPathsBeforeSandbox stamps WOLFEPACK_PROJECTS_DIR,
+// WOLFEDEN_GATE0_AUDIT_LOG, and WOLFEPACK_READ_BLOAT_LOG from the real host
+// home (when not already set by the caller) BEFORE ScrubPupEnv redirects
+// HOME/USERPROFILE into the per-run SandboxHome. Without this,
+// hooks/pretooluse-gate0.py inside a sandboxed Pup looks for
+// <sandboxHome>/.wolfepack/projects/<id>/project.json (denying every tool call)
+// and drops H8 audit + read-bloat telemetry into the ephemeral sandbox dir.
 func ensureGate0HostPathsBeforeSandbox(environ []string) []string {
 	hasProjectsDir := false
 	hasAuditLog := false
+	hasReadBloatLog := false
 	for _, kv := range environ {
 		i := strings.Index(kv, "=")
 		if i <= 0 {
@@ -2659,22 +2660,25 @@ func ensureGate0HostPathsBeforeSandbox(environ []string) []string {
 			hasProjectsDir = true
 		} else if strings.EqualFold(key, "WOLFEDEN_GATE0_AUDIT_LOG") || strings.EqualFold(key, "WOLFEPACK_GATE0_AUDIT_LOG") {
 			hasAuditLog = true
+		} else if strings.EqualFold(key, "WOLFEPACK_READ_BLOAT_LOG") {
+			hasReadBloatLog = true
 		}
 	}
-	if hasProjectsDir && hasAuditLog {
+	if hasProjectsDir && hasAuditLog && hasReadBloatLog {
 		return environ
 	}
 	hostHome, err := os.UserHomeDir()
 	if err != nil || strings.TrimSpace(hostHome) == "" {
 		return environ
 	}
-	out := make([]string, 0, len(environ)+2)
+	out := make([]string, 0, len(environ)+3)
 	for _, kv := range environ {
 		if i := strings.Index(kv, "="); i > 0 {
 			key := kv[:i]
 			val := strings.TrimSpace(kv[i+1:])
 			if val == "" && ((!hasProjectsDir && strings.EqualFold(key, "WOLFEPACK_PROJECTS_DIR")) ||
-				(!hasAuditLog && (strings.EqualFold(key, "WOLFEDEN_GATE0_AUDIT_LOG") || strings.EqualFold(key, "WOLFEPACK_GATE0_AUDIT_LOG")))) {
+				(!hasAuditLog && (strings.EqualFold(key, "WOLFEDEN_GATE0_AUDIT_LOG") || strings.EqualFold(key, "WOLFEPACK_GATE0_AUDIT_LOG"))) ||
+				(!hasReadBloatLog && strings.EqualFold(key, "WOLFEPACK_READ_BLOAT_LOG"))) {
 				continue
 			}
 		}
@@ -2685,6 +2689,9 @@ func ensureGate0HostPathsBeforeSandbox(environ []string) []string {
 	}
 	if !hasAuditLog {
 		out = append(out, "WOLFEDEN_GATE0_AUDIT_LOG="+filepath.Join(hostHome, ".wolfepack", "gate0-tool-audit.jsonl"))
+	}
+	if !hasReadBloatLog {
+		out = append(out, "WOLFEPACK_READ_BLOAT_LOG="+filepath.Join(hostHome, ".wolfepack", "read-bloat-telemetry.jsonl"))
 	}
 	return out
 }
