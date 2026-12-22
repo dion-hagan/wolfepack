@@ -11,9 +11,11 @@ Verifies:
    Cron -> "Schedule" rename), the Schedule view ("Schedule & Watchers" heading,
    custom -> presets -> janitor section order, the collapsed-by-default
    "Scheduled tasks" disclosure with its live count pill), the zero-DOM-deletion
-   guarantee, the ``data-ui-tier="power"`` tagging, the Tasks-view quick link,
-   the ``switchView`` auto-expand wiring, the inline count-pill wiring, and
-   ``node --check``.
+   guarantee, the ``data-ui-tier="power"`` tagging (wp-06a.31: the /tasks
+   layout tabs keep Timeline/Board visible in Standard and gate only By Agent
+   and DAG / List, via the resolveEffectiveBeadsLayout fallback), the
+   Tasks-view quick link, the ``switchView`` auto-expand wiring, the inline
+   count-pill wiring, and ``node --check``.
 2. Pure JS helpers in packages/wolfeden/js/ui-mode.js via Node.js (Phase B
    constants, storage round-trips, the Agent Ops open-state matrix).
 3. Simulated-DOM controller lifecycle via Node.js (collapsed hydration
@@ -62,10 +64,11 @@ NAV_ORDER = ["tasks", "projects", "usage", "performance", "schedules", "memory"]
 AGENT_OPS_GROUP = ["performance", "schedules", "memory"]
 
 # Every element Phase B tagged as power-tier (Standard hides it, CSS only).
+# wp-06a.31: beadsLayoutTabs left this list — its container stays visible in
+# Standard; only the agents/dag layout-tab buttons carry data-ui-tier="power".
 TAGGED_IDS = (
     "beadsFleetStrip",
     "beadsSavedViewsBar",
-    "beadsLayoutTabs",
     "packSwitcherBar",
     "sourceFilter",
     "inboxIncludeAllToggle",
@@ -96,6 +99,7 @@ PRESERVED_IDS = (
     "beadsFleetWhatIfBtn",
     "beadsInitiativeBar",
     "beadsToolbar",
+    "beadsLayoutTabs",
     "usageTableBody",
     "cockpitZeroDropPill",
     "cockpitHealthBadge",
@@ -155,6 +159,27 @@ def _extract_block(text: str, start_marker: str, end_marker: str) -> str:
     start = text.index(start_marker)
     end = text.index(end_marker, start)
     return text[start:end]
+
+
+def _extract_js_function(text: str, name: str) -> str:
+    """Return the source of ``function <name>(...) { ... }`` from the inline JS.
+
+    Brace-balanced extraction; only used for the small helpers in index.html
+    whose bodies carry no braces inside strings or comments.
+    """
+    m = re.search(r"function " + re.escape(name) + r"\(", text)
+    assert m, f"function {name!r} not found"
+    open_brace = text.index("{", m.end())
+    depth = 0
+    for i in range(open_brace, len(text)):
+        ch = text[i]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[m.start():i + 1]
+    raise AssertionError(f"unbalanced braces in function {name!r}")
 
 
 def _run_node(script: str) -> dict:
@@ -587,6 +612,31 @@ class TestUiModePhaseBStatic(unittest.TestCase):
                 tag.group(0),
                 f"#{element_id} must carry data-ui-tier=power",
             )
+        # wp-06a.31: the layout-tab container stays visible in Standard mode —
+        # only the By Agent and DAG / List tabs are power-tier.
+        tabs_tag = re.search(r'<[^>]*\bid="beadsLayoutTabs"[^>]*>', self.html)
+        self.assertIsNotNone(tabs_tag, "no tag with id=beadsLayoutTabs")
+        self.assertNotIn(
+            "data-ui-tier",
+            tabs_tag.group(0),
+            "#beadsLayoutTabs container must stay visible in Standard (wp-06a.31)",
+        )
+        for layout_name in ("timeline", "board"):
+            btn_tag = re.search(r'<[^>]*data-beads-layout="' + re.escape(layout_name) + r'"[^>]*>', self.html)
+            self.assertIsNotNone(btn_tag, f"no layout tab for {layout_name}")
+            self.assertNotIn(
+                "data-ui-tier",
+                btn_tag.group(0),
+                f"the {layout_name} layout tab must stay visible in Standard (wp-06a.31)",
+            )
+        for layout_name in ("agents", "dag"):
+            btn_tag = re.search(r'<[^>]*data-beads-layout="' + re.escape(layout_name) + r'"[^>]*>', self.html)
+            self.assertIsNotNone(btn_tag, f"no layout tab for {layout_name}")
+            self.assertIn(
+                'data-ui-tier="power"',
+                btn_tag.group(0),
+                f"the {layout_name} layout tab must be power-tier (wp-06a.31)",
+            )
         wrap_tag = re.search(r'<[^>]*class="[^"]*model-table-wrap[^"]*"[^>]*>', self.html)
         self.assertIsNotNone(wrap_tag, "no .model-table-wrap element")
         self.assertIn('data-ui-tier="power"', wrap_tag.group(0))
@@ -598,6 +648,62 @@ class TestUiModePhaseBStatic(unittest.TestCase):
                 tag.group(0),
                 f"#{element_id} must stay visible in Standard (inner_text hazard)",
             )
+
+    def test_beads_layout_standard_fallback_wiring(self) -> None:
+        # wp-06a.31: resolveEffectiveBeadsLayout() is the single gate between
+        # the saved layout preference and what Standard mode renders, and the
+        # wolfeden:ui-mode-changed listener re-syncs the tabs and the open
+        # Tasks view when the UI mode flips.
+        self.assertIn("function resolveEffectiveBeadsLayout(layout) {", self.html)
+        sync_src = _extract_js_function(self.html, "syncLayoutTabsUi")
+        self.assertIn("resolveEffectiveBeadsLayout(cockpit.layout)", sync_src)
+        self.assertNotIn("cockpit.layout =", sync_src)
+        render_src = _extract_js_function(self.html, "renderUnifiedBeadsCockpit")
+        self.assertIn("resolveEffectiveBeadsLayout(cockpit.layout)", render_src)
+        self.assertNotIn("cockpit.layout =", render_src)
+        # The listener registration sits behind a guarded addEventListener so
+        # Node harnesses without a document never touch it.
+        guard = 'if (typeof document !== "undefined" && typeof document.addEventListener === "function")'
+        self.assertEqual(self.html.count(guard), 1)
+        marker = 'document.addEventListener("wolfeden:ui-mode-changed"'
+        self.assertEqual(self.html.count(marker), 1)
+        listener_src = self.html[self.html.index(guard):self.html.index(guard) + 360]
+        self.assertIn(marker, listener_src)
+        self.assertIn("syncLayoutTabsUi();", listener_src)
+        self.assertIn('el.tasksView && el.tasksView.classList.contains("open")', listener_src)
+        self.assertIn("renderUnifiedBeadsCockpit();", listener_src)
+        # Behaviour matrix: Standard (and any non-power / absent mode) falls
+        # the power-tier layouts back to Timeline; Power keeps all four.
+        fn_src = _extract_js_function(self.html, "resolveEffectiveBeadsLayout")
+        script = f"""
+const FN_SRC = {json.dumps(fn_src)};
+
+function resolveFor(modeAttr) {{
+  // Direct eval: the extracted helper sees this local `document` binding.
+  const document = (modeAttr === null)
+    ? undefined
+    : {{ documentElement: {{ getAttribute: (k) => (k === "data-ui-mode" ? modeAttr : null) }} }};
+  const fn = eval("(" + FN_SRC + ")");
+  return {{
+    timeline: fn("timeline"),
+    board: fn("board"),
+    agents: fn("agents"),
+    dag: fn("dag"),
+  }};
+}}
+
+const out = {{}};
+for (const m of ["standard", "power", "advanced"]) out[m] = resolveFor(m);
+out["absent"] = resolveFor(null);
+console.log(JSON.stringify(out));
+"""
+        res = _run_node(script)
+        standard = {"timeline": "timeline", "board": "board", "agents": "timeline", "dag": "timeline"}
+        power = {"timeline": "timeline", "board": "board", "agents": "agents", "dag": "dag"}
+        self.assertEqual(res["standard"], standard)
+        self.assertEqual(res["absent"], standard, "a missing data-ui-mode attribute defaults to Standard")
+        self.assertEqual(res["advanced"], standard, "any non-power UI mode behaves as Standard")
+        self.assertEqual(res["power"], power, "Power mode must preserve all four layouts")
 
     def test_tasks_quick_link_markup_and_css(self) -> None:
         quick_tag = re.search(r'<[^>]*\bid="tasksUiModeToggle"[^>]*>', self.html)

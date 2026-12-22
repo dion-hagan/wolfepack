@@ -24044,11 +24044,11 @@ html[data-layout="team-den"] .inbox-routine-toggle {
           </div>
         </div>
         <div class="beads-toolbar" id="beadsToolbar">
-          <div class="beads-layout-tabs" id="beadsLayoutTabs" data-ui-tier="power" role="tablist" aria-label="Beads layout">
+          <div class="beads-layout-tabs" id="beadsLayoutTabs" role="tablist" aria-label="Beads layout">
             <button class="beads-layout-tab active" type="button" data-beads-layout="timeline" role="tab" aria-selected="true">Timeline</button>
             <button class="beads-layout-tab" type="button" data-beads-layout="board" role="tab" aria-selected="false">Board</button>
-            <button class="beads-layout-tab" type="button" data-beads-layout="agents" role="tab" aria-selected="false">By Agent</button>
-            <button class="beads-layout-tab" type="button" data-beads-layout="dag" role="tab" aria-selected="false">DAG / List</button>
+            <button class="beads-layout-tab" type="button" data-beads-layout="agents" role="tab" aria-selected="false" data-ui-tier="power">By Agent</button>
+            <button class="beads-layout-tab" type="button" data-beads-layout="dag" role="tab" aria-selected="false" data-ui-tier="power">DAG / List</button>
           </div>
           <div class="beads-sort-pill" id="beadsSortPill">
             <span class="beads-sort-prefix">Sort</span>
@@ -63275,11 +63275,27 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     return true;
   }
 
+  // wp-06a.31: Timeline and Board stay visible in Standard UI mode; only the
+  // By Agent and DAG / List tabs are power-tier (data-ui-tier="power" on the
+  // buttons). A saved Power layout preference must still render somewhere in
+  // Standard mode, so agents/dag resolve to Timeline there — the saved
+  // preference in cockpit.layout / localStorage is never rewritten.
+  function resolveEffectiveBeadsLayout(layout) {
+    let mode = "standard";
+    if (typeof document !== "undefined" && document.documentElement
+        && typeof document.documentElement.getAttribute === "function") {
+      mode = document.documentElement.getAttribute("data-ui-mode") === "power" ? "power" : "standard";
+    }
+    if (mode !== "power" && (layout === "agents" || layout === "dag")) return "timeline";
+    return layout;
+  }
+
   function syncLayoutTabsUi() {
     const layoutTabs = $cid("beadsLayoutTabs");
     if (!layoutTabs) return;
+    const effectiveLayout = resolveEffectiveBeadsLayout(cockpit.layout);
     for (const tab of layoutTabs.querySelectorAll(".beads-layout-tab")) {
-      const on = tab.getAttribute("data-beads-layout") === cockpit.layout;
+      const on = tab.getAttribute("data-beads-layout") === effectiveLayout;
       tab.classList.toggle("active", on);
       tab.setAttribute("aria-selected", on ? "true" : "false");
     }
@@ -65088,24 +65104,27 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     syncLayoutTabsUi();
     renderActiveFilterUi();
 
+    // wp-06a.31: Standard mode never renders a power-tier layout (agents/dag);
+    // it falls back to Timeline so exactly one visible view is always active.
+    const effectiveLayout = resolveEffectiveBeadsLayout(cockpit.layout);
     const timelineEl = $cid("beadsTimelineView");
     const kanbanEl = $cid("beadsKanbanBoard");
     const lanesEl = $cid("beadsAgentLanes");
     const dagEl = $cid("beadsDagList");
-    if (timelineEl) timelineEl.style.display = cockpit.layout === "timeline" ? "" : "none";
-    if (kanbanEl) kanbanEl.style.display = cockpit.layout === "board" ? "" : "none";
-    if (lanesEl) lanesEl.style.display = cockpit.layout === "agents" ? "" : "none";
-    if (dagEl) dagEl.style.display = cockpit.layout === "dag" ? "" : "none";
+    if (timelineEl) timelineEl.style.display = effectiveLayout === "timeline" ? "" : "none";
+    if (kanbanEl) kanbanEl.style.display = effectiveLayout === "board" ? "" : "none";
+    if (lanesEl) lanesEl.style.display = effectiveLayout === "agents" ? "" : "none";
+    if (dagEl) dagEl.style.display = effectiveLayout === "dag" ? "" : "none";
 
     const grpBtn = $cid("beadsGroupByInitBtn");
     if (grpBtn) {
-      grpBtn.style.display = cockpit.layout === "agents" ? "none" : "";
+      grpBtn.style.display = effectiveLayout === "agents" ? "none" : "";
       grpBtn.setAttribute("aria-pressed", cockpit.groupByInitiative ? "true" : "false");
     }
 
-    if (cockpit.layout === "timeline") renderTimelineLayout(filtered, byId);
-    else if (cockpit.layout === "board") renderKanbanLayout(filtered, byId);
-    else if (cockpit.layout === "agents") renderAgentLanesLayout(filtered, byId);
+    if (effectiveLayout === "timeline") renderTimelineLayout(filtered, byId);
+    else if (effectiveLayout === "board") renderKanbanLayout(filtered, byId);
+    else if (effectiveLayout === "agents") renderAgentLanesLayout(filtered, byId);
     else renderDagListLayout(filtered, byId);
 
     renderLegacyTasksBanner();
@@ -66020,6 +66039,16 @@ html[data-layout="team-den"] .inbox-routine-toggle {
       syncLayoutTabsUi();
       renderUnifiedBeadsCockpit();
     });
+
+    // wp-06a.31: re-sync the layout tabs (and the open Tasks view) whenever the
+    // UI mode flips, so Standard hides the power-tier tabs and falls back to
+    // Timeline while Power restores the saved layout preference.
+    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+      document.addEventListener("wolfeden:ui-mode-changed", function () {
+        syncLayoutTabsUi();
+        if (el.tasksView && el.tasksView.classList.contains("open")) renderUnifiedBeadsCockpit();
+      });
+    }
 
     const initBar = $cid("beadsInitiativeBar");
     if (initBar) initBar.addEventListener("click", function (ev) {
