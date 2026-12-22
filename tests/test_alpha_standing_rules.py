@@ -317,19 +317,29 @@ class NulByteHardeningTests(unittest.TestCase):
 
     def test_spawn_agy_run_thread_strips_nul_before_popen(self):
         captured = []
+        procs = []
+
+        class _CapturingStdin(io.StringIO):
+            """Survives close() so the test can read what the child received."""
+
+            def close(self):
+                pass
 
         class _FakeProc:
             def __init__(self, pid):
                 self.pid = pid
                 self.stdout = io.StringIO("")
                 self.stderr = io.StringIO("")
+                self.stdin = _CapturingStdin()
 
             def wait(self):
                 return 0
 
         def _fake_popen(cmd_args, **kwargs):
             captured.append(list(cmd_args))
-            return _FakeProc(1234 + len(captured))
+            proc = _FakeProc(1234 + len(captured))
+            procs.append(proc)
+            return proc
 
         with tempfile.TemporaryDirectory() as tmp:
             runs_dir = pathlib.Path(tmp) / "runs"
@@ -367,7 +377,13 @@ class NulByteHardeningTests(unittest.TestCase):
             for cmd in captured:
                 for arg in cmd:
                     self.assertNotIn(NUL, arg)
-            self.assertIn("hello world", captured[0])
+            # wp-4y0.34: the prompt rides on stdin, not argv — a Council-sized
+            # prompt overflows CreateProcess's 32,767-char command line with
+            # `[WinError 206] The filename or extension is too long`. The NUL
+            # guarantee is unchanged; it is asserted on the stdin payload.
+            fed = "".join(proc.stdin.getvalue() for proc in procs)
+            self.assertIn("hello world", fed)
+            self.assertNotIn(NUL, fed)
 
             events_path = runs_dir / "nul-agy.events.jsonl"
             events = [json.loads(ln) for ln in events_path.read_text(encoding="utf-8").splitlines() if ln.strip()]

@@ -19147,17 +19147,21 @@ def _spawn_agy_run_thread(
     with events_path.open("a", encoding="utf-8", newline="\n") as handle:
         handle.write(json.dumps(ev_payload, ensure_ascii=False) + "\n")
 
-    def _build_cmd(p_text, conv_arg):
+    def _build_cmd(conv_arg):
+        # wp-4y0.34: deliver the prompt via `--input-format text` on stdin so it
+        # never enters argv (avoids Windows CreateProcess 32,767-char `WinError 206`
+        # on multi-round Councils and long handoffs; bare `-p` requires a value in
+        # `agy` and fails arg-parsing). Mirrors `_spawn_codex_run_thread`.
         c = [
             agy_bin,
-            "-p",
-            _strip_nul_bytes(p_text),
             "--model",
             agy_model,
             "--mode",
             agy_mode,
             "--output-format",
             "stream-json",
+            "--input-format",
+            "text",
         ]
         for extra_dir in agy_add_dirs:
             c += ["--add-dir", extra_dir]
@@ -19167,9 +19171,9 @@ def _spawn_agy_run_thread(
             c += ["--conversation", str(conv_arg).strip()]
         return c
 
-    def _popen(cmd_args):
+    def _popen(cmd_args, stdin_text):
         kw = {
-            "stdin": subprocess.DEVNULL,
+            "stdin": subprocess.PIPE,
             "stdout": subprocess.PIPE,
             "stderr": subprocess.PIPE,
             "cwd": cwd,
@@ -19182,12 +19186,35 @@ def _spawn_agy_run_thread(
             kw["creationflags"] = CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
         else:
             kw["start_new_session"] = True
-        return subprocess.Popen(cmd_args, **kw)
+        proc = subprocess.Popen(cmd_args, **kw)
+
+        def _feed_stdin():
+            # A test double may carry no `stdin` attribute at all.
+            stdin = getattr(proc, "stdin", None)
+            if stdin is None:
+                return
+            # NUL bytes are rejected by subprocess on every platform. The caller
+            # strips its prompt; re-strip here so the guarantee holds whichever
+            # retry path built the text.
+            payload = _strip_nul_bytes(stdin_text)
+            try:
+                stdin.write(payload)
+                stdin.flush()
+            except (OSError, ValueError):
+                pass
+            finally:
+                try:
+                    stdin.close()
+                except (OSError, ValueError):
+                    pass
+
+        threading.Thread(target=_feed_stdin, daemon=True).start()
+        return proc
 
     first_conv = str(existing_conversation_id).strip() if _providers.is_valid_uuid(existing_conversation_id) else None
     turn_t0 = time.monotonic()
     try:
-        proc = _popen(_build_cmd(prompt_text, first_conv))
+        proc = _popen(_build_cmd(first_conv), prompt_text)
     except BaseException:
         _providers.cleanup_pup_sandbox_home(pup_sandbox_home)
         raise
@@ -19590,7 +19617,7 @@ def _spawn_agy_run_thread(
                 if not retry_prompt:
                     retry_prompt = prompt_text
                 try:
-                    retry_proc = _popen(_build_cmd(retry_prompt, None))
+                    retry_proc = _popen(_build_cmd(None), retry_prompt)
                     _agy_reaper.register_agy_proc(run_id, retry_proc)
                     try:
                         _write_meta({"pid": retry_proc.pid, "updated_at": _iso(_utcnow())})
