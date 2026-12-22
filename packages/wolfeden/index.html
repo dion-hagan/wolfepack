@@ -30140,13 +30140,16 @@ body.light {
       if (state.replyInFlight) return true;
       if (typeof isCurrentTargetBusy === "function" && isCurrentTargetBusy()) return true;
     }
-    if (state.activeMeta && state.activeMeta.id === tid && state.activeMeta.status === "running") {
+    // wp-06a.11: turn_idle sessions are between turns; their queued action-card
+    // replies must stay flushable instead of blocked by the lingering process.
+    if (state.activeMeta && state.activeMeta.id === tid && state.activeMeta.status === "running" && !state.activeMeta.turn_idle) {
       return true;
     }
     if (Array.isArray(state.sessions)) {
       for (let i = 0; i < state.sessions.length; i++) {
         const s = state.sessions[i];
-        if (s && s.id === tid) return s.status === "running";
+        // wp-06a.11: same turn_idle exemption for the sidebar-listing source.
+        if (s && s.id === tid) return s.status === "running" && !s.turn_idle;
       }
     }
     return false;
@@ -39969,7 +39972,9 @@ body.light {
       el.hdrStopBtn.style.display = "none";
     }
 
-    const busy = status === "running" || state.replyInFlight;
+    // wp-06a.11: turn_idle agy runs linger between turns on background work; treat them
+    // as not busy so queued messages flush and the composer can send between turns.
+    const busy = (status === "running" && !meta.turn_idle) || state.replyInFlight;
     const isRotatedShift = Boolean(meta.rotated_to);
     const isDirectGuardLocked = !isRotatedShift && isDirectMsgGuardLocked(meta);
     const canReply = Boolean(meta.can_reply) && !isRotatedShift && !isDirectGuardLocked;
@@ -47460,7 +47465,8 @@ body.light {
       if (window._renderDenLeadSettings) window._renderDenLeadSettings(false);
       if (state.serverDrainState && state.serverDrainState.draining) fetchRestartStatus();
       for (const s of nextSessions) {
-        if (s.status !== "running" && s.can_reply && ((state.messageQueues || {})["session:" + s.id] || []).length) {
+        // wp-06a.11: a turn_idle session is between turns, so its queue must flush too.
+        if ((s.status !== "running" || s.turn_idle) && s.can_reply && ((state.messageQueues || {})["session:" + s.id] || []).length) {
           maybeFlushMessageQueue("session:" + s.id);
         }
       }
@@ -48760,7 +48766,13 @@ body.light {
       return Boolean((state.activeCouncil && state.activeCouncil.status === "running") || state.replyInFlight);
     }
     if (state.activeMeta) {
-      return Boolean(state.activeMeta.status === "running" || state.replyInFlight);
+      // wp-06a.11: turn_idle means the agy process lingers between turns on background
+      // work while the turn itself already finished. The run meta can still say
+      // "running", so exempt turn_idle here; Send Now and direct replies must get through.
+      if (state.activeMeta.status === "running" && !state.activeMeta.turn_idle) {
+        return true;
+      }
+      return Boolean(state.replyInFlight);
     }
     return Boolean(state.replyInFlight);
   }

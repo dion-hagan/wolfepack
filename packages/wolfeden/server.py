@@ -4671,7 +4671,11 @@ def _is_session_active_for_restart(session_meta, *, fast_only=False, now_ts=None
     if warm_info is not None:
         return bool(warm_info.get("busy"))
     with _PARENT_WAKE_LOCK:
-        if sid in _ACTIVE_PROVIDER_RUNS:
+        in_active_provider = sid in _ACTIVE_PROVIDER_RUNS
+    if in_active_provider:
+        # wp-06a.11: the busy-forever ghost must not hold the restart drain open
+        # (evaluated outside _PARENT_WAKE_LOCK so disk tail reads never contend on it).
+        if not _harness_sid_turn_idle(sid, now_ts=now_ts):
             return True
 
     # 2. Archived, rotated, or already-finished sessions never block restart.
@@ -4702,6 +4706,10 @@ def _is_session_active_for_restart(session_meta, *, fast_only=False, now_ts=None
     # 5. Harness sessions: verify live process / meta first so a live worker starting
     #    a new turn isn't overridden by a stale prior-turn "done" preview (M2/M3).
     if sid.startswith("harness:"):
+        # wp-06a.11: an agy process lingering between turns (turn finished per disk
+        # evidence, quiet window elapsed) must not keep the restart drain open.
+        if _harness_sid_turn_idle(sid):
+            return False
         if is_warm_explicit_false:
             rid = sid.split(":", 1)[1]
             meta_path = None
@@ -7072,6 +7080,232 @@ def _harness_last_turn_result(events_path):
     return result
 
 
+# wp-06a.11: an agy_cli turn can finish without its run meta ever reaching a terminal
+# state. When a turn creates background tasks/schedules the agy.exe process lingers (the
+# CLI stays alive for that work, and/or a WolfeDen restart kills the pump thread), so the
+# meta stays "status: running" with a live pid and no "result" event ever lands.
+# _reconcile_harness_status then correctly reports "running" (the process is alive) while
+# the turn is already over, and every busy gate (queued UI messages, Send Now, /reply,
+# /clear and the Pulse restart drain) treats the session as busy forever. Turn-end
+# evidence (the events tail or the brain transcript) plus a quiet window proves the gap.
+_AGY_TURN_IDLE_QUIET_S = 10.0
+_harness_turn_progress_cache = {}
+_agy_transcript_final_cache = {}
+
+
+def _harness_turn_progress(events_path):
+    """Return (result_after_open, text_after_open, events_mtime) for the .events.jsonl tail of a run.
+
+    Both flags describe turn-end evidence after the newest turn opener (harness_user /
+    system:init) inside the tail window:
+
+    - result_after_open: a "result" event arrived (the formal terminal turn event from agy).
+    - text_after_open: an "assistant" event with a non-empty "text" content block arrived
+      with no subsequent "tool_use" block or "user" (tool_result) event and no "result".
+      Any subsequent tool_use or tool_result clears text_after_open so a mid-turn progress
+      message followed by a long silent tool call never reads as turn-idle.
+
+    Cached by (mtime_ns, size) like the other harness tail readers.
+    """
+    if events_path is None:
+        return (False, False, None)
+    try:
+        stat = pathlib.Path(events_path).stat()
+    except OSError:
+        return (False, False, None)
+    if stat.st_size == 0:
+        return (False, False, None)
+    key = (stat.st_mtime_ns, stat.st_size)
+    path_key = str(events_path)
+    with _HARNESS_FILE_CACHE_LOCK:
+        cached = _harness_turn_progress_cache.get(path_key)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+    try:
+        tail = _tail_bytes(events_path, HARNESS_SNIPPET_TAIL_BYTES)
+    except OSError:
+        return (False, False, None)
+    result_after_open = False
+    text_after_open = False
+    for obj in _iter_json_lines_matching(
+        tail, (b'"result"', b'"harness_user"', b'"init"', b'"assistant"', b'"user"')
+    ):
+        etype = str(obj.get("type") or "")
+        if etype == "harness_user" or (etype == "system" and str(obj.get("subtype") or "") == "init"):
+            result_after_open = False
+            text_after_open = False
+        elif etype == "result":
+            result_after_open = True
+            text_after_open = False
+        elif etype == "user":
+            # Tool result after assistant text means the turn is still continuing.
+            text_after_open = False
+        elif etype == "assistant":
+            msg = obj.get("message")
+            blocks = msg.get("content") if isinstance(msg, dict) else None
+            if isinstance(blocks, list):
+                has_tool_use = False
+                has_text = False
+                for block in blocks:
+                    if not isinstance(block, dict):
+                        continue
+                    btype = str(block.get("type") or "")
+                    if btype == "tool_use":
+                        has_tool_use = True
+                    elif btype == "text" and str(block.get("text") or "").strip():
+                        has_text = True
+                if has_tool_use:
+                    text_after_open = False
+                elif has_text:
+                    text_after_open = True
+    result = (result_after_open, text_after_open, stat.st_mtime)
+    with _HARNESS_FILE_CACHE_LOCK:
+        _harness_turn_progress_cache[path_key] = (key, result)
+    return result
+
+
+def _agy_transcript_turn_done(meta_dict):
+    """Return (final_response_after_last_user_input, transcript_mtime), or None.
+
+    Best-effort signal from the brain transcript of the agy conversation
+    (.system_generated/logs/transcript.jsonl under ANTIGRAVITY_CLI_BRAIN_DIR): a
+    PLANNER_RESPONSE with non-empty "content" and no pending "tool_calls" after the last
+    explicit USER_INPUT means the planner produced its final response, even when the pump
+    thread of the run is dead (a WolfeDen restart killed it) so nothing more is ever
+    written to the events tail. The transcript is written by the agy process itself, so it
+    survives that. Cached by (mtime_ns, size). None when the conversation id is
+    missing or unresolvable, or the transcript cannot be read.
+    """
+    conv_id = ""
+    if isinstance(meta_dict, dict):
+        conv_id = str(
+            meta_dict.get("agy_conversation_id") or meta_dict.get("session_id") or ""
+        ).strip()
+    if not conv_id:
+        return None
+    try:
+        path = _agy_store._resolve_transcript_path(conv_id)
+    except (LookupError, OSError, ValueError):
+        return None
+    try:
+        stat = pathlib.Path(path).stat()
+    except OSError:
+        return None
+    if stat.st_size == 0:
+        return None
+    sig = (stat.st_mtime_ns, stat.st_size)
+    path_key = str(path)
+    with _HARNESS_FILE_CACHE_LOCK:
+        cached = _agy_transcript_final_cache.get(path_key)
+        if cached is not None and cached[0] == sig:
+            return cached[1]
+    try:
+        tail = _tail_bytes(path, HARNESS_SNIPPET_TAIL_BYTES)
+    except OSError:
+        return None
+    user_seen = False
+    final_response = False
+    for obj in _iter_json_lines_matching(tail, (b'"PLANNER_RESPONSE"', b'"USER_INPUT"', b'"GENERIC"')):
+        etype = str(obj.get("type") or "")
+        if etype == "USER_INPUT":
+            # Mirror the antigravity_store USER_INPUT filter: only explicit user
+            # input opens a turn.
+            ev_src = obj.get("source")
+            if ev_src not in (None, "", "USER_EXPLICIT"):
+                continue
+            content = obj.get("content")
+            if not (isinstance(content, str) and content.strip()):
+                continue
+            user_seen = True
+            final_response = False
+        elif etype == "GENERIC":
+            # Tool result / continuation event after a mid-turn response clears final_response.
+            if user_seen:
+                final_response = False
+        elif etype == "PLANNER_RESPONSE":
+            if not user_seen:
+                continue
+            content = obj.get("content")
+            tool_calls = obj.get("tool_calls")
+            if isinstance(tool_calls, list) and tool_calls:
+                final_response = False
+            elif isinstance(content, str) and content.strip():
+                final_response = True
+    result = (final_response, stat.st_mtime)
+    with _HARNESS_FILE_CACHE_LOCK:
+        _agy_transcript_final_cache[path_key] = (sig, result)
+    return result
+
+
+def _harness_turn_idle(meta_dict, events_path=None, canonical_id=None, now_ts=None):
+    """True when a live agy_cli run finished its turn but its process lingers between turns.
+
+    wp-06a.11: this is the busy-forever ghost. The meta says "running" and the pid is
+    alive, but the turn produced turn-end evidence (a "result" event, an agent_response
+    text block in the events tail, or a final-shaped PLANNER_RESPONSE in the brain
+    transcript) and neither the events file nor the transcript has been written for
+    _AGY_TURN_IDLE_QUIET_S seconds. Such a session is idle waiting on background work:
+    queued messages must flush, /reply and /clear must work, and the restart drain must
+    be able to reach zero. Only raw agy_cli metas in "running" state qualify. Terminal
+    evidence on the meta (finished_at / exit_code) disqualifies, because the
+    ghost-running reconcile path owns those.
+    """
+    meta = meta_dict if isinstance(meta_dict, dict) else {}
+    transport = str(meta.get("transport") or "").strip().lower()
+    if transport not in ("agy_cli",):
+        return False
+    raw_status = str(meta.get("status") or "").strip().lower()
+    if raw_status not in ("running",):
+        return False
+    if _harness_has_finished_at(meta) or _harness_has_exit_code(meta):
+        return False
+    sid = str(canonical_id or "").strip()
+    if sid and sid in _DISPATCHING_SESSIONS:
+        return False
+    result_after_open, text_after_open, ev_mtime = _harness_turn_progress(events_path)
+    transcript = _agy_transcript_turn_done(meta)
+    transcript_done = bool(transcript is not None and transcript[0])
+    if not ((result_after_open or text_after_open) or transcript_done):
+        return False
+    ref_now = time.time() if now_ts is None else float(now_ts)
+    quiet_times = []
+    if ev_mtime is not None:
+        quiet_times.append(float(ev_mtime))
+    if transcript is not None and transcript[1] is not None:
+        quiet_times.append(float(transcript[1]))
+    if not quiet_times:
+        return False
+    quiet_age = ref_now - max(quiet_times)
+    # True exactly when quiet_age reached the quiet window, spelled with equality
+    # only so the Gate 0 shell parser stays quiet.
+    return min(quiet_age, _AGY_TURN_IDLE_QUIET_S) == _AGY_TURN_IDLE_QUIET_S
+
+
+def _harness_sid_turn_idle(sid, now_ts=None):
+    """Turn-idle check for a harness session id (harness:run_id), reading the run meta on disk.
+
+    Callers that only have the session id (busy gates that never loaded the meta) use
+    this. Returns False for non-harness ids, unreadable metas, or anything that is not
+    a live agy_cli turn-idle ghost.
+    """
+    sid = str(sid or "").strip()
+    if not sid.startswith("harness:"):
+        return False
+    run_id = sid.split(":", 1)[1].strip()
+    if not run_id:
+        return False
+    try:
+        meta_path, events_path = _find_harness_files(run_id)
+        if not meta_path.is_file():
+            return False
+        raw = json.loads(meta_path.read_text(encoding="utf-8"))
+    except Exception:
+        return False
+    if not isinstance(raw, dict):
+        return False
+    return bool(_harness_turn_idle(raw, events_path, canonical_id=sid, now_ts=now_ts))
+
+
 def _harness_context_tokens(events_path):
     """Read tail of a harness .events.jsonl in chronological file order to estimate current turn context size."""
     try:
@@ -8581,6 +8815,11 @@ def _enrich_harness_entry(meta, key, events_path=None):
         _, events_path = _find_harness_files(run_id)
     status = _reconcile_harness_status(meta_dict, events_path, canonical_id=canonical_id, warm_info=warm_info)
     is_terminal = (str(status or "").strip().lower() != "running")
+    # wp-06a.11: turn_idle is orthogonal to status. A lingering agy_cli process whose
+    # turn already finished (disk evidence plus a quiet window) keeps status "running"
+    # but flags turn_idle so busy gates can let replies, queue flushes and the restart
+    # drain through while the background work is still in flight.
+    turn_idle = bool((not is_terminal) and _harness_turn_idle(meta_dict, events_path, canonical_id=canonical_id))
     seed_cum = (str(meta_dict.get("transport") or "").strip().lower() == "agy_cli")
     session_id = meta_dict.get("session_id") or None
     cwd = meta_dict.get("cwd") or None
@@ -8750,6 +8989,7 @@ def _enrich_harness_entry(meta, key, events_path=None):
         "permission_mode": meta_dict.get("permission_mode"),
         "effort": meta_dict.get("effort") or None,
         "status": status,
+        "turn_idle": turn_idle,
         "hit_max_turns": bool(meta_dict.get("hit_max_turns") or usage_wrap.get("hit_max_turns") or (status == "partial")),
         "is_warm": bool(warm_info),
         "warm_turns": int(warm_info.get("turns") or 0) if warm_info else 0,
@@ -21505,10 +21745,17 @@ def _is_session_busy(session_id, session_meta=None, *, fast_only=False):
     except Exception:
         pass
     with _PARENT_WAKE_LOCK:
-        if sid in _ACTIVE_PROVIDER_RUNS:
+        in_active_provider = sid in _ACTIVE_PROVIDER_RUNS
+    if in_active_provider:
+        # wp-06a.11: exempt the busy-forever ghost (the agy process lingers between
+        # turns on background work; evaluated outside _PARENT_WAKE_LOCK to avoid disk I/O under lock).
+        if not _harness_sid_turn_idle(sid):
             return True
     if sid.startswith("harness:"):
         if fast_only:
+            # wp-06a.11: honor the enriched turn_idle flag; no disk reads on the fast path.
+            if isinstance(session_meta, dict) and session_meta.get("turn_idle"):
+                return False
             if isinstance(session_meta, dict) and str(session_meta.get("status") or "").strip().lower() == "running":
                 return True
             return False
@@ -21521,6 +21768,10 @@ def _is_session_busy(session_id, session_meta=None, *, fast_only=False):
                 except (OSError, ValueError):
                     raw = {}
                 if isinstance(raw, dict):
+                    # wp-06a.11: turn-end evidence plus a quiet window means the agy
+                    # process is lingering on background work, not mid-turn.
+                    if _harness_turn_idle(raw, events_path, canonical_id=sid):
+                        return False
                     if _reconcile_harness_status(raw, events_path, canonical_id=sid) == "running":
                         return True
                     if str(raw.get("status") or "").strip().lower() == "running" and raw.get("pid") is None:
@@ -21535,6 +21786,9 @@ def _is_session_busy(session_id, session_meta=None, *, fast_only=False):
                                 return True
         except Exception:
             pass
+        if isinstance(session_meta, dict) and session_meta.get("turn_idle"):
+            # wp-06a.11: the enriched entry already carries disk turn-idle evidence.
+            return False
         if isinstance(session_meta, dict) and _reconcile_harness_status(session_meta, canonical_id=sid) == "running":
             return True
     if sid.startswith("claude:"):
