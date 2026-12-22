@@ -80,7 +80,34 @@ python <wolfepack-path>/scripts/sync-skills.py
 python <wolfepack-path>/scripts/sync-skills.py --check
 ```
 
-## 4. Hygiene reminders
+## 4. Reset or clear the ledger
+
+Reset one document (or all three) back to the **repo-default starter templates** shipped in
+`<wolfepack-path>/templates/memory/`, or clear it to a minimal clean header stub:
+
+```bash
+python <wolfepack-path>/scripts/sync-memory.py --reset-defaults rules    # RULES.md -> repo default
+python <wolfepack-path>/scripts/sync-memory.py --clear user        # USER.md  -> clean stub
+python <wolfepack-path>/scripts/sync-memory.py --reset-defaults       # bare flag = all three
+```
+
+`<kind>` is `rules`, `user`, `memory` or `all` (bare flag means `all`). Every existing non-empty
+document is snapshotted to `~/.wolfepack/memory/backups/<KIND>-YYYYMMDDTHHMMSSZ.md` **before** it is
+replaced, so a reset is always reversible. Resets are validated against each document's token budget
+first — an over-budget template is refused (exit 1) and nothing is written. Add `--no-sync` to skip
+the provider fan-out.
+
+The same operation is exposed over HTTP for the WolfeDen UI:
+
+- `GET /api/memory/defaults` — read-only, unauthenticated. Returns, per kind,
+  `default_content` / `default_tokens` / `current_content` / `current_tokens` / `matches_default`, so
+  the editor can show what a reset would restore and whether the current doc still matches.
+- `POST /api/memory/reset` — **Human/CEO only** (agents get `403 human_approval_required`; demo mode
+  `403`). Body `{"kind": "rules|user|memory|all", "mode": "default|clear", "confirm": true,
+  "sync": true}`; a missing `confirm: true` is `400 confirm_required`. Resets and clears the requested
+  document(s) with the same timestamped backups, then returns the refreshed memory state.
+
+## 5. Hygiene reminders
 
 - UTF-8 **without BOM**, LF line endings.
 - Use the `<wolfepack-path>` placeholder in committed docs — never a hardcoded checkout path.
