@@ -561,6 +561,125 @@ class TestCCRProviderSchemaWrites(IsolationCase):
             )
             self.assertIsInstance(raw["modelMetadata"], dict)
 
+    def test_openrouter_cloud_flash_upsert_backfills_pinned_metadata(self):
+        with tempfile.TemporaryDirectory(prefix="no-ollama-ccr-") as tmp:
+            db_path = _make_temp_ccr_db(tmp)
+            _ccr.upsert_ccr_provider(
+                {
+                    "name": "OpenRouter",
+                    "api_base_url": "https://openrouter.ai/api/v1",
+                    "api_key": _OR_KEY,
+                    "models": [
+                        "qwen/qwen4-35b-a3b",
+                        "deepseek/deepseek-v4.1-flash",
+                        "z-ai/glm-5.3-flash",
+                        # Frontier / glm-pro models must stay metadata-free so
+                        # nothing user-tuned is ever touched by the backfill.
+                        "google/gemini-4-neon",
+                        "z-ai/glm-5.4",
+                    ],
+                },
+                db_path=str(db_path),
+            )
+            raw = self._provider_from_raw(db_path, "OpenRouter")
+            meta = raw["modelMetadata"]
+            self.assertEqual(
+                sorted(meta),
+                ["deepseek/deepseek-v4.1-flash", "qwen/qwen4-35b-a3b", "z-ai/glm-5.3-flash"],
+            )
+            self.assertEqual(meta["qwen/qwen4-35b-a3b"]["contextWindow"], 262144)
+            self.assertEqual(meta["qwen/qwen4-35b-a3b"]["maxContextWindow"], 262144)
+            for model_id, window in (
+                ("deepseek/deepseek-v4.1-flash", 131072),
+                ("z-ai/glm-5.3-flash", 131072),
+            ):
+                entry = meta[model_id]
+                self.assertEqual(entry["contextWindow"], window)
+                self.assertEqual(entry["maxContextWindow"], window)
+                self.assertIs(entry["supportsReasoningSummaries"], True)
+                efforts = {lvl.get("effort") for lvl in entry["supportedReasoningLevels"]}
+                self.assertEqual(efforts, {"low", "medium", "high", "max"})
+                routing = entry["providerRouting"]
+                self.assertEqual(routing, _ccr.DEFAULT_OPENROUTER_PROVIDER_ROUTING)
+                self.assertIs(routing["require_parameters"], True)
+                self.assertIs(routing["allow_fallbacks"], True)
+                self.assertEqual(routing["sort"], "throughput")
+            # Cloud Flash windows come from the provider, not local VRAM: the
+            # Basalt/vLLM contextWindowPinned flag must not leak in here.
+            self.assertNotIn("contextWindowPinned", meta["qwen/qwen4-35b-a3b"])
+        self.assert_home_untouched()
+
+    def test_sync_openrouter_preserves_user_metadata_and_backfills_cloud_flash(self):
+        legacy_cfg = {
+            "gateway": {"enabled": False, "host": "127.0.0.1", "port": 3456},
+            "Providers": [
+                {
+                    "id": "openrouter",
+                    "name": "OpenRouter",
+                    "api_base_url": "https://openrouter.ai/api/v1",
+                    "api_key": "",
+                    "models": [
+                        "qwen/qwen4-35b-a3b",
+                        "deepseek/deepseek-v4.1-flash[1m]",
+                    ],
+                    "transformer": None,
+                    # A hand-tuned user entry that must survive the sync verbatim.
+                    "modelMetadata": {
+                        "qwen/qwen4-35b-a3b": {"contextWindow": 65536, "myTuning": True},
+                    },
+                }
+            ],
+            "profile": {},
+        }
+        with tempfile.TemporaryDirectory(prefix="no-ollama-ccr-") as tmp:
+            db_path = _make_temp_ccr_db(tmp, legacy_cfg)
+            sync = _ccr.sync_models_to_ccr(
+                ["glm"],
+                provider_name="OpenRouter",
+                db_path=str(db_path),
+            )
+            self.assertTrue(sync["ok"])
+            self.assertEqual(sync["added_models"], ["OpenRouter/z-ai/glm-5.3-flash"])
+            raw = self._provider_from_raw(db_path, "OpenRouter")
+            # The user's per-model tuning is preserved verbatim...
+            self.assertEqual(
+                raw["modelMetadata"]["qwen/qwen4-35b-a3b"],
+                {"contextWindow": 65536, "myTuning": True},
+            )
+            # ...the stored [1m] deepseek entry gets Cloud Flash defaults under
+            # its stored spelling...
+            deepseek_meta = raw["modelMetadata"]["deepseek/deepseek-v4.1-flash[1m]"]
+            self.assertEqual(deepseek_meta["contextWindow"], 131072)
+            self.assertEqual(deepseek_meta["maxContextWindow"], 131072)
+            self.assertIs(deepseek_meta["providerRouting"]["require_parameters"], True)
+            # ...and the freshly synced glm route gets its own defaults.
+            glm_meta = raw["modelMetadata"]["z-ai/glm-5.3-flash"]
+            self.assertEqual(glm_meta["contextWindow"], 131072)
+            self.assertEqual(glm_meta["maxContextWindow"], 131072)
+            self.assertEqual(glm_meta["providerRouting"]["sort"], "throughput")
+        self.assert_home_untouched()
+
+    def test_openrouter_preset_exposes_default_provider_routing(self):
+        preset = _ccr.PROVIDER_PRESETS["openrouter"]
+        self.assertEqual(
+            preset["default_provider_routing"],
+            {"require_parameters": True, "allow_fallbacks": True, "sort": "throughput"},
+        )
+        # The preset value is a defensive copy, not the shared constant object:
+        # mutating one preset must never leak into the constant or vice versa.
+        self.assertIsNot(
+            preset["default_provider_routing"],
+            _ccr.DEFAULT_OPENROUTER_PROVIDER_ROUTING,
+        )
+        saved_sort = preset["default_provider_routing"]["sort"]
+        preset["default_provider_routing"]["sort"] = "latency"
+        try:
+            self.assertEqual(_ccr.DEFAULT_OPENROUTER_PROVIDER_ROUTING["sort"], "throughput")
+            self.assertEqual(_ccr.PROVIDER_PRESETS["openrouter"]["default_provider_routing"]["sort"], "latency")
+        finally:
+            # Restore module state so later tests see the pristine preset.
+            preset["default_provider_routing"]["sort"] = saved_sort
+
     def test_generic_custom_provider_gets_openai_capability_only(self):
         with tempfile.TemporaryDirectory(prefix="no-ollama-ccr-") as tmp:
             db_path = _make_temp_ccr_db(tmp)

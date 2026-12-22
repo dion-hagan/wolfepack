@@ -142,9 +142,13 @@ func TestRunFlagMaxTurnsEffortMaxDefaultAndOverride(t *testing.T) {
 		wantTurns    int
 		wantExplicit bool
 	}{
-		{"no flags keeps the default budget", []string{"--task", "t"}, 30, false},
-		{"a non-max effort keeps the default budget", []string{"--task", "t", "--effort", "high"}, 30, false},
-		{"max effort raises the budget", []string{"--task", "t", "--effort", "max"}, 50, false},
+		{"no flags defaults the qwen4 builder to 70 turns", []string{"--task", "t"}, 70, false},
+		{"a non-max effort still defaults the qwen4 builder to 70 turns", []string{"--task", "t", "--effort", "high"}, 70, false},
+		{"max effort on the qwen4 builder still defaults to 70 turns", []string{"--task", "t", "--effort", "max"}, 70, false},
+		{"deepseek builder defaults to 70 turns", []string{"--model", "deepseek", "--role", "pup", "--task", "t"}, 70, false},
+		{"qwen4 builder explicit --max-turns wins", []string{"--model", "qwen4", "--role", "pup", "--max-turns", "45", "--task", "t"}, 45, true},
+		{"helium builder with no flags keeps the 30 default", []string{"--model", "helium", "--task", "t"}, 30, false},
+		{"helium builder with --effort max keeps the 50 default", []string{"--model", "helium", "--task", "t", "--effort", "max"}, 50, false},
 		{"an explicit default beats max effort", []string{"--task", "t", "--effort", "max", "--max-turns", "30"}, 30, true},
 		{"an explicit lower value is kept", []string{"--task", "t", "--effort", "max", "--max-turns", "20"}, 20, true},
 		{"an explicit higher value is kept", []string{"--task", "t", "--effort", "max", "--max-turns", "75"}, 75, true},

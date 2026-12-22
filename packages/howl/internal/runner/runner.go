@@ -1535,6 +1535,20 @@ func Run(opts Options) (Result, error) {
 	if len(effortWarnings) > 0 {
 		dec.Warnings = append(dec.Warnings, effortWarnings...)
 	}
+	// Builder effort defaults (wp-8zf.3): Builder Pups get first-class
+	// reasoning-effort parity — $0 local-basalt builders run at "max" and
+	// OpenRouter Cloud Flash builders (qwen4/deepseek/glm) at "high" — unless
+	// --effort was set explicitly. Reviewers, plan explorers, and lead seats
+	// are untouched. Engine flips, context-guardrail routing, and slot
+	// spillover below can change opts.Model, so reapplyBuilderEffort
+	// re-resolves the default under the original effortWasEmpty guard.
+	opts.Effort = ResolveBuilderEffortDefaults(opts.Model, opts.Role, opts.Effort, opts.PermissionMode)
+	reapplyBuilderEffort := func() {
+		if !effortWasEmpty || !IsBuilderPupRole(opts.Role) {
+			return
+		}
+		opts.Effort = ResolveBuilderEffortDefaults(opts.Model, opts.Role, "", opts.PermissionMode)
+	}
 	opts.MaxTurns = ResolveRunMaxTurnsWithMode(opts.MaxTurns, opts.MaxTurnsExplicit, opts.Effort, opts.Role, opts.Model, opts.PermissionMode)
 	if IsNativeAgyModel(opts.Model) {
 		dec.ResolvedModel = ResolveAgyCLIModel(opts.Model, opts.Effort)
@@ -1569,6 +1583,7 @@ func Run(opts Options) (Result, error) {
 			dec.Warnings = append(dec.Warnings,
 				fmt.Sprintf("[engine-mode] Quality (Basalt) preset is active; routing %s -> local-basalt (256k ctx, cap %d).", origLocal, capCfg.MaxConcurrent))
 		}
+		reapplyBuilderEffort()
 		opts.MaxTurns = ResolveRunMaxTurnsWithMode(opts.MaxTurns, opts.MaxTurnsExplicit, opts.Effort, opts.Role, opts.Model, opts.PermissionMode)
 	}
 
@@ -1594,6 +1609,7 @@ func Run(opts Options) (Result, error) {
 		spilloverSkipped = cgRes.SpilloverSkipped
 		spilloverSkipReason = cgRes.SpilloverSkipReason
 		opts.Model = cgRes.TargetModel
+		reapplyBuilderEffort()
 		opts.MaxTurns = ResolveRunMaxTurnsWithMode(opts.MaxTurns, opts.MaxTurnsExplicit, opts.Effort, opts.Role, opts.Model, opts.PermissionMode)
 		dec.Model = opts.Model
 		if IsNativeAgyModel(opts.Model) {
@@ -1741,6 +1757,7 @@ func Run(opts Options) (Result, error) {
 						fmt.Sprintf("[%s-cap] Skipped %s spillover (%s); falling through to %s.", engineLabel, strings.Join(spilloverSkipped, ","), detail, strings.Join(spilloverChain, " -> ")))
 				}
 				opts.Model = spilloverChain[0]
+				reapplyBuilderEffort()
 				opts.MaxTurns = ResolveRunMaxTurnsWithMode(opts.MaxTurns, opts.MaxTurnsExplicit, opts.Effort, opts.Role, opts.Model, opts.PermissionMode)
 			}
 			dec.Model = opts.Model
@@ -1870,31 +1887,35 @@ func Run(opts Options) (Result, error) {
 	}
 	defer cleanupGate0()
 
-	claudeArgs := []string{
-		"-p",
-		"--permission-mode", opts.PermissionMode,
-		"--max-turns", fmt.Sprintf("%d", opts.MaxTurns),
-		"--output-format", "stream-json",
-		"--verbose",
+	buildClaudeArgs := func(maxTurns int, effort string) []string {
+		args := []string{
+			"-p",
+			"--permission-mode", opts.PermissionMode,
+			"--max-turns", fmt.Sprintf("%d", maxTurns),
+			"--output-format", "stream-json",
+			"--verbose",
+		}
+		if opts.ResumeSessionID != "" {
+			args = append(args, "--resume", opts.ResumeSessionID)
+		} else if os.Getenv("WOLFEPACK_BENCHMARK_MODE") == "1" && os.Getenv("HOWL_ALLOW_SESSION_PERSISTENCE") != "1" {
+			// Host benchmark runs skip session persistence. An isolated container
+			// sandbox (HOWL_ALLOW_SESSION_PERSISTENCE=1) keeps it: its
+			// CLAUDE_CONFIG_DIR is a throwaway dir, and the MaxTurns wrap-up's
+			// --resume only works if the session was persisted in that dir.
+			args = append(args, "--no-session-persistence")
+		}
+		if effort != "" {
+			args = append(args, "--effort", effort)
+		}
+		if opts.PermissionMode != "plan" && len(opts.AllowedTools) > 0 {
+			args = append(args, "--allowedTools", strings.Join(opts.AllowedTools, ","))
+		}
+		// Gate 0 (H2): the hook travels with every launch; --setting-sources
+		// project stops ambient settings from re-widening the tool surface.
+		args = append(args, "--settings", gate0SettingsPath, "--setting-sources", "project")
+		return args
 	}
-	if opts.ResumeSessionID != "" {
-		claudeArgs = append(claudeArgs, "--resume", opts.ResumeSessionID)
-	} else if os.Getenv("WOLFEPACK_BENCHMARK_MODE") == "1" && os.Getenv("HOWL_ALLOW_SESSION_PERSISTENCE") != "1" {
-		// Host benchmark runs skip session persistence. An isolated container
-		// sandbox (HOWL_ALLOW_SESSION_PERSISTENCE=1) keeps it: its
-		// CLAUDE_CONFIG_DIR is a throwaway dir, and the MaxTurns wrap-up's
-		// --resume only works if the session was persisted in that dir.
-		claudeArgs = append(claudeArgs, "--no-session-persistence")
-	}
-	if opts.Effort != "" {
-		claudeArgs = append(claudeArgs, "--effort", opts.Effort)
-	}
-	if opts.PermissionMode != "plan" && len(opts.AllowedTools) > 0 {
-		claudeArgs = append(claudeArgs, "--allowedTools", strings.Join(opts.AllowedTools, ","))
-	}
-	// Gate 0 (H2): the hook travels with every launch; --setting-sources
-	// project stops ambient settings from re-widening the tool surface.
-	claudeArgs = append(claudeArgs, "--settings", gate0SettingsPath, "--setting-sources", "project")
+	claudeArgs := buildClaudeArgs(opts.MaxTurns, opts.Effort)
 
 	tag := dec.ResolvedModel
 	fmt.Fprintf(os.Stderr, "%s\n", t.Cyan.Render(fmt.Sprintf("[howl] model=%s mode=%s cwd=%s", tag, opts.PermissionMode, opts.Cwd)))
@@ -1946,10 +1967,23 @@ func Run(opts Options) (Result, error) {
 				_ = appendStderrEvent(eventsPath, msg)
 
 				opts.Model = nextModel
+				reapplyBuilderEffort()
+				opts.MaxTurns = ResolveRunMaxTurnsWithMode(opts.MaxTurns, opts.MaxTurnsExplicit, opts.Effort, opts.Role, opts.Model, opts.PermissionMode)
+				if nextIsAgy {
+					nextResolved = ResolveAgyCLIModel(nextModel, opts.Effort)
+				}
+				claudeArgs = buildClaudeArgs(opts.MaxTurns, opts.Effort)
 				dec.Model = nextModel
 				dec.ResolvedModel = nextResolved
 				meta.Model = nextModel
 				meta.ResolvedModel = NormalizeBasaltResolvedModel(nextModel, nextResolved, BasaltEndpointFromEnv())
+				meta.MaxTurns = opts.MaxTurns
+				if opts.Effort != "" {
+					effCopy := opts.Effort
+					meta.Effort = &effCopy
+				} else {
+					meta.Effort = nil
+				}
 				meta.ActualModel = ""
 				meta.SpilloverTo = nextModel
 				meta.SpilloverChainAttempted = append(meta.SpilloverChainAttempted, nextModel)
