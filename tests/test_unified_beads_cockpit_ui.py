@@ -869,9 +869,9 @@ class TestUnifiedBeadsCockpitUI(unittest.TestCase):
             "function renderUnifiedBeadsCockpit()",
             'const layoutTabs = $cid("beadsLayoutTabs");',
             'btn.getAttribute("data-beads-layout")',
-            'style.display = cockpit.layout === "board" ? "" : "none";',
-            'style.display = cockpit.layout === "agents" ? "" : "none";',
-            'style.display = cockpit.layout === "dag" ? "" : "none";',
+            'style.display = effectiveLayout === "board" ? "" : "none";',
+            'style.display = effectiveLayout === "agents" ? "" : "none";',
+            'style.display = effectiveLayout === "dag" ? "" : "none";',
             "renderInitiativeBar(items)",
         ])
         body = self._extract_function("renderUnifiedBeadsCockpit")
