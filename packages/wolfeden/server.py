@@ -1453,6 +1453,18 @@ def _deliver_bridge_message_to_thread(
                 model = "deepseek"
             routing_pol = _providers.sanitize_routing_policy(cfg.get("routing_policy"))
             route = _providers.resolve_execution_route(model, routing_policy=routing_pol)
+            # wp-4y0.30: mirror the launch/reply policy gate. An automated bridge
+            # delivery must never bypass `blocked` or an unconfirmed paid-API
+            # fallback (`block_api_fallback` / `confirm_openrouter`): those routes
+            # would otherwise fall through to the warm pool or `_launch_worker`
+            # and silently bill CCR/OpenRouter.
+            if route.get("blocked"):
+                return False, route.get("reason") or "routing_blocked: Routing blocked by policy"
+            if route.get("requires_confirmation"):
+                return False, route.get("warning") or (
+                    "api_fallback_confirm_required: Confirmation required before "
+                    "falling back to paid OpenRouter API credits"
+                )
             eff_model = route.get("effective_model") or model
             effective_mode = meta.get("permission_mode") if meta.get("permission_mode") in ALLOWED_PERMISSION_MODES else "acceptEdits"
             session_id = meta.get("session_id")
@@ -18970,20 +18982,40 @@ def _spawn_agy_run_thread(
     return proc
 
 
+# wp-4y0.30: codex-specific "the thread is gone" markers only. The old matcher
+# also accepted the generic "not found" / "does not exist", so an ordinary tool
+# error ("file 'foo.py' not found", "command not found") silently dropped the
+# Codex session instead of surfacing the failure.
+_CODEX_THREAD_GONE_MARKERS = (
+    "no rollout",
+    "rollout not found",
+    "unknown thread",
+    "invalid thread",
+    "missing thread",
+    "thread not found",
+    "session not found",
+    "conversation not found",
+    "thread does not exist",
+    "session does not exist",
+)
+_CODEX_THREAD_GONE_RE = re.compile(
+    r"\b(?:thread|session|rollout|conversation)\b(?!\s+(?:token|key|cookie|secret|pool|lock)\b).{0,40}?\b(?:not found|does not exist|missing|unknown|invalid)\b"
+    r"|\b(?:not found|does not exist|missing|unknown|invalid)\b.{0,40}?\b(?:thread|session|rollout|conversation)\b(?!\s+(?:token|key|cookie|secret|pool|lock)\b)",
+    re.IGNORECASE,
+)
+
+
 def _codex_resume_failed(stderr_txt):
-    """True when the codex CLI rejected `exec resume` because the thread is gone (wp-4y0.28)."""
+    """True when the codex CLI rejected `exec resume` because the thread is gone (wp-4y0.28).
+
+    wp-4y0.30: tightened to codex thread/session/rollout markers. Only a
+    missing rollout/thread/conversation justifies the fresh-native-turn retry;
+    generic tool errors must never silently drop the session.
+    """
     low = str(stderr_txt or "").lower()
-    return any(
-        marker in low
-        for marker in (
-            "not found",
-            "no rollout",
-            "unknown thread",
-            "invalid thread",
-            "missing thread",
-            "does not exist",
-        )
-    )
+    if any(marker in low for marker in _CODEX_THREAD_GONE_MARKERS):
+        return True
+    return bool(_CODEX_THREAD_GONE_RE.search(low))
 
 
 def _codex_tool_summary(i_type, item):
@@ -19087,14 +19119,18 @@ def _spawn_codex_run_thread(
     codex_effort = _providers.resolve_codex_effort(effort)
 
     # Credential-less Pup sandbox: same isolated per-run temp home as agy, but the
-    # OpenAI key is re-allowed for codex (matches providers.py's pup scrub policy;
-    # an OpenAI API key is not OpenRouter billing).
-    base_env = _thread_env("harness:%s" % run_id, allow_openai_key=True)
+    # OpenAI key is re-allowed ONLY for a codex-provider model (mirrors
+    # providers.py's pup scrub policy `allow_openai_key=(prov == "codex")`; an
+    # OpenAI API key is not OpenRouter billing). wp-4y0.30: gate on the resolved
+    # provider so a non-codex model can never inherit OPENAI_API_KEY, and keep
+    # the explicit re-scrub's flags identical to `_thread_env`'s internal scrub.
+    allow_oai_key = _providers.provider_for_model(model) == "codex"
+    base_env = _thread_env("harness:%s" % run_id, allow_openai_key=allow_oai_key)
     pup_sandbox_home = None
     if _providers.is_pup_sandbox_role(base_env.get("WOLFEDEN_TIER")):
         pup_sandbox_home = _providers.create_pup_sandbox_home(run_id)
         base_env = _providers.scrub_pup_env(
-            base_env, sandbox_home=pup_sandbox_home, allow_openai_key=True
+            base_env, sandbox_home=pup_sandbox_home, allow_openai_key=allow_oai_key
         )
 
     ev_payload = {
@@ -22230,6 +22266,17 @@ def _deliver_parent_callback_to_thread(parent_id, message_text, *, sender="beta_
             if effort
             else _providers.resolve_execution_route(model, routing_policy=routing_policy)
         )
+        # wp-4y0.30: same policy gate as the bridge delivery path — and it must
+        # fire BEFORE `_update_harness_meta_atomic` stamps the parent meta and
+        # before any spawn / warm-pool / `_launch_worker` call bills CCR or
+        # OpenRouter for a blocked or unconfirmed paid-API fallback route.
+        if route.get("blocked"):
+            return False, route.get("reason") or "routing_blocked: Routing blocked by policy"
+        if route.get("requires_confirmation"):
+            return False, route.get("warning") or (
+                "api_fallback_confirm_required: Confirmation required before "
+                "falling back to paid OpenRouter API credits"
+            )
         eff_model = route.get("effective_model") or model
         session_id = meta.get("session_id")
         use_new_sid = not (session_id and _providers.is_valid_uuid(session_id))
@@ -22484,11 +22531,13 @@ def _drain_parent_callback_queue(parent_id):
         _PARENT_WAKE_DRAINING.add(pid)
     requeue = False
     delivered_ok = False
+    delivery_err = ""
     try:
-        res_ok, _res_err = _deliver_parent_callback_to_thread(
+        res_ok, res_err = _deliver_parent_callback_to_thread(
             pid, item.get("message") or "", sender=item.get("sender") or "beta_callback"
         )
         delivered_ok = bool(res_ok)
+        delivery_err = str(res_err or "").strip()
         if delivered_ok:
             waiter_tid = str(item.get("register_idle_waiter_for") or "").strip()
             if waiter_tid and waiter_tid != pid:
@@ -22501,6 +22550,42 @@ def _drain_parent_callback_queue(parent_id):
                     )
                 except Exception:
                     pass
+        elif delivery_err and pid.startswith("harness:"):
+            # wp-4y0.30 (glm-pro review): never drop a policy-blocked or failed
+            # callback silently — surface the rejection reason on the parent
+            # harness meta and append a visible system event so the operator
+            # immediately sees why the child completion was not delivered.
+            parent_key = pid.split(":", 1)[1]
+            now_iso = _iso(_utcnow())
+            try:
+                p_meta_path, p_events_path = _find_harness_files(parent_key)
+                if p_meta_path.is_file():
+                    _update_harness_meta_atomic(
+                        p_meta_path,
+                        {
+                            "last_callback_blocked_reason": delivery_err[:300],
+                            "last_callback_blocked_at": now_iso,
+                            "last_callback_blocked_child": str(item.get("child_id") or "").strip(),
+                        },
+                        run_id=parent_key,
+                    )
+                if p_events_path.parent.is_dir():
+                    ev_line = json.dumps(
+                        {
+                            "type": "harness_system",
+                            "subtype": "callback_blocked",
+                            "timestamp": now_iso,
+                            "child_id": str(item.get("child_id") or "").strip(),
+                            "sender": str(item.get("sender") or "beta_callback"),
+                            "reason": delivery_err[:300],
+                            "text": "[Callback delivery blocked] %s" % delivery_err[:300],
+                        },
+                        ensure_ascii=False,
+                    )
+                    with p_events_path.open("a", encoding="utf-8", newline="\n") as fh:
+                        fh.write(ev_line + "\n")
+            except Exception:
+                pass
     except RuntimeError:
         requeue = True
     except Exception:
@@ -22521,7 +22606,10 @@ def _drain_parent_callback_queue(parent_id):
             queued = len(_PARENT_WAKE_QUEUES.get(pid) or ())
     if requeue:
         return {"drained": 0, "queued": queued, "reason": "parent_busy"}
-    return {"drained": 1 if delivered_ok else 0, "queued": queued}
+    out = {"drained": 1 if delivered_ok else 0, "queued": queued}
+    if not delivered_ok and delivery_err:
+        out["blocked_reason"] = delivery_err
+    return out
 
 
 def _maybe_notify_parent_on_child_done(run_id, *, observed_running=False):

@@ -16,6 +16,17 @@ Covers the acceptance criteria for the P0 billing fix:
    execution alias and npm installs are found in the right precedence order.
 6. The reply path (``_post_reply``) dispatches the native resume with zero
    OpenRouter fallback, handles a busy session (409) and a missing binary (503).
+7. wp-4y0.30 paid-route gate: ``_deliver_bridge_message_to_thread`` and
+   ``_deliver_parent_callback_to_thread`` refuse a ``blocked`` /
+   ``requires_confirmation`` route with ``(False, reason)`` before any spawn,
+   warm-pool send or parent-meta mutation — and the queued drain consumes such
+   a callback exactly once instead of requeueing it.
+8. wp-4y0.30 ``_codex_resume_failed`` matcher: codex thread/rollout/session
+   markers match; generic tool errors ("file 'foo.py' not found") never drop
+   the session.
+9. wp-4y0.30 Pup ``OPENAI_API_KEY`` gating: a credential-less codex Pup keeps
+   only the OpenAI key (providers.py parity); a non-codex model never inherits
+   it.
 
 Every test is hermetic: no real codex/agy/claude binary is ever invoked, no
 network is touched, and no user home-directory agent state (Claude, Codex or
@@ -95,6 +106,45 @@ ROUTE_INTERACTIVE = {
     "reason": "",
     "steps": [],
     "native_cli": {"claude": {}, "agy": {}, "codex": {}},
+}
+
+# Mirrors what resolve_execution_route() returns under a `block_api_fallback`
+# policy when the native plan route is unavailable: the route is blocked, so
+# BOTH automated delivery paths must stop with (False, reason) and never bill
+# CCR/OpenRouter.
+ROUTE_BLOCKED = {
+    "requested_model": "codex-mini",
+    "effective_model": "codex-mini",
+    "resolved_route": "codex-mini",
+    "transport": "blocked",
+    "billing_source": "blocked",
+    "billing_label": "Blocked",
+    "fallback_level": 1,
+    "requires_confirmation": False,
+    "blocked": True,
+    "warning": "",
+    "reason": ("Native CLI is unavailable and your Routing Policy blocks "
+               "falling back to paid OpenRouter API credits."),
+    "steps": [],
+}
+
+# Mirrors what resolve_execution_route() returns under a `confirm_openrouter`
+# policy: the effective route would bill paid OpenRouter API credits, so
+# automated delivery must stop with (False, warning) until a human confirms.
+ROUTE_CONFIRM = {
+    "requested_model": "codex-mini",
+    "effective_model": "OpenRouter/openai/gpt-6-luna",
+    "resolved_route": "OpenRouter/openai/gpt-6-luna",
+    "transport": "openrouter_ccr",
+    "billing_source": "openrouter_api",
+    "billing_label": "OpenRouter API",
+    "fallback_level": 1,
+    "requires_confirmation": True,
+    "blocked": False,
+    "warning": ("Native plan CLI unavailable. Running OpenRouter/openai/gpt-6-luna "
+                "via CCR will use paid OpenRouter API credits."),
+    "reason": "",
+    "steps": [],
 }
 
 
@@ -1083,6 +1133,348 @@ class TestReplyPathCodexBranch(_CodexTransportTestBase):
         self.assertIn("codex CLI unavailable", body["error"])
         self.launch_worker_mock.assert_not_called()
         self.assertEqual(self.warm_send.call_count, 0)
+
+
+# ---------------------------------------------------------------------------
+# 7. wp-4y0.30: paid-route gate on the automated delivery paths
+# ---------------------------------------------------------------------------
+
+class TestBridgeDeliveryPaidRouteGate(_CodexTransportTestBase):
+    """``_deliver_bridge_message_to_thread`` mirrors the launch/reply policy
+    gate: a ``blocked`` or unconfirmed paid-API route returns ``(False, reason)``
+    before ANY spawn, warm-pool send or ``_launch_worker`` billing call."""
+
+    def _deliver(self, run_id):
+        return _server._deliver_bridge_message_to_thread(
+            "harness:%s" % run_id, "[Bridge] Paid-route probe"
+        )
+
+    def test_blocked_route_returns_the_policy_reason_and_spawns_nothing(self):
+        self._beta("beta-brk")
+        with mock.patch.object(
+                _providers, "resolve_execution_route", return_value=dict(ROUTE_BLOCKED)), \
+             mock.patch.object(_server, "_spawn_codex_run_thread") as m_codex, \
+             mock.patch.object(_server, "_spawn_agy_run_thread") as m_agy:
+            ok, err = self._deliver("beta-brk")
+        self.assertFalse(ok)
+        self.assertEqual(err, ROUTE_BLOCKED["reason"])
+        m_codex.assert_not_called()
+        m_agy.assert_not_called()
+        self.launch_worker_mock.assert_not_called()
+        self.assertEqual(self.warm_send.call_count, 0)
+
+    def test_blocked_route_without_a_reason_uses_the_default(self):
+        self._beta("beta-brk2")
+        route = dict(ROUTE_BLOCKED)
+        route["reason"] = ""
+        with mock.patch.object(_providers, "resolve_execution_route", return_value=route), \
+             mock.patch.object(_server, "_spawn_codex_run_thread") as m_codex, \
+             mock.patch.object(_server, "_spawn_agy_run_thread") as m_agy:
+            ok, err = self._deliver("beta-brk2")
+        self.assertFalse(ok)
+        self.assertEqual(err, "routing_blocked: Routing blocked by policy")
+        m_codex.assert_not_called()
+        m_agy.assert_not_called()
+        self.launch_worker_mock.assert_not_called()
+        self.assertEqual(self.warm_send.call_count, 0)
+
+    def test_confirm_required_route_returns_the_warning_and_spawns_nothing(self):
+        self._beta("beta-cfm")
+        with mock.patch.object(
+                _providers, "resolve_execution_route", return_value=dict(ROUTE_CONFIRM)), \
+             mock.patch.object(_server, "_spawn_codex_run_thread") as m_codex, \
+             mock.patch.object(_server, "_spawn_agy_run_thread") as m_agy:
+            ok, err = self._deliver("beta-cfm")
+        self.assertFalse(ok)
+        self.assertEqual(err, ROUTE_CONFIRM["warning"])
+        m_codex.assert_not_called()
+        m_agy.assert_not_called()
+        self.launch_worker_mock.assert_not_called()
+        self.assertEqual(self.warm_send.call_count, 0)
+
+    def test_confirm_required_route_without_a_warning_uses_the_default(self):
+        self._beta("beta-cfm2")
+        route = dict(ROUTE_CONFIRM)
+        route["warning"] = ""
+        with mock.patch.object(_providers, "resolve_execution_route", return_value=route), \
+             mock.patch.object(_server, "_spawn_codex_run_thread") as m_codex, \
+             mock.patch.object(_server, "_spawn_agy_run_thread") as m_agy:
+            ok, err = self._deliver("beta-cfm2")
+        self.assertFalse(ok)
+        self.assertEqual(
+            err,
+            "api_fallback_confirm_required: Confirmation required before "
+            "falling back to paid OpenRouter API credits",
+        )
+        m_codex.assert_not_called()
+        m_agy.assert_not_called()
+        self.launch_worker_mock.assert_not_called()
+        self.assertEqual(self.warm_send.call_count, 0)
+
+    def test_blocked_route_cold_branch_never_calls_launch_worker(self):
+        # Negative control with warm_sessions_enabled=False so the cold
+        # `_launch_worker` path would otherwise be exercised.
+        self._beta("beta-brk-cold")
+        with mock.patch.object(
+                _server, "_read_wolfeden_config",
+                return_value={"warm_sessions_enabled": False}), \
+             mock.patch.object(
+                _providers, "resolve_execution_route", return_value=dict(ROUTE_CONFIRM)), \
+             mock.patch.object(_server, "_spawn_codex_run_thread") as m_codex, \
+             mock.patch.object(_server, "_spawn_agy_run_thread") as m_agy:
+            ok, err = self._deliver("beta-brk-cold")
+        self.assertFalse(ok)
+        self.assertEqual(err, ROUTE_CONFIRM["warning"])
+        m_codex.assert_not_called()
+        m_agy.assert_not_called()
+        self.launch_worker_mock.assert_not_called()
+        self.assertEqual(self.warm_send.call_count, 0)
+
+    def test_an_unblocked_codex_route_still_spawns_the_native_cli(self):
+        # Control: the gate must not fire on the normal stage-1 codex route.
+        self._beta("beta-gate-ok")
+        with mock.patch.object(_server, "_spawn_codex_run_thread") as m_codex:
+            ok, err = self._deliver("beta-gate-ok")
+        self.assertTrue(ok, err)
+        m_codex.assert_called_once()
+        self.launch_worker_mock.assert_not_called()
+        self.assertEqual(self.warm_send.call_count, 0)
+
+
+class TestCallbackDeliveryPaidRouteGate(_CodexTransportTestBase):
+    """``_deliver_parent_callback_to_thread`` enforces the same gate BEFORE
+    ``_update_harness_meta_atomic`` mutates the parent meta, and the queued
+    drain consumes a policy-blocked callback exactly once (no requeue loop,
+    no warm-pool billing)."""
+
+    CALLBACK = "[Beta Completed]\n- Beta: pup wp-test finished"
+
+    def test_blocked_route_returns_reason_before_touching_the_parent_meta(self):
+        self._alpha("alpha-cb-brk")
+        meta_path = self.runs_dir / "alpha-cb-brk.meta.json"
+        before = _read_json(meta_path)
+        with mock.patch.object(
+                _providers, "resolve_execution_route", return_value=dict(ROUTE_BLOCKED)), \
+             mock.patch.object(_server, "_spawn_codex_run_thread") as m_codex, \
+             mock.patch.object(_server, "_spawn_agy_run_thread") as m_agy:
+            ok, err = _server._deliver_parent_callback_to_thread(
+                "harness:alpha-cb-brk", self.CALLBACK, sender="beta_callback"
+            )
+        self.assertFalse(ok)
+        self.assertEqual(err, ROUTE_BLOCKED["reason"])
+        after = _read_json(meta_path)
+        self.assertEqual(after, before)
+        self.assertNotIn("last_turn_sender", after)
+        self.assertNotIn("triggered_by_callback", after)
+        m_codex.assert_not_called()
+        m_agy.assert_not_called()
+        self.launch_worker_mock.assert_not_called()
+        self.assertEqual(self.warm_send.call_count, 0)
+
+    def test_confirm_required_route_returns_the_warning_and_spawns_nothing(self):
+        self._alpha("alpha-cb-cfm")
+        meta_path = self.runs_dir / "alpha-cb-cfm.meta.json"
+        before = _read_json(meta_path)
+        with mock.patch.object(
+                _providers, "resolve_execution_route", return_value=dict(ROUTE_CONFIRM)), \
+             mock.patch.object(_server, "_spawn_codex_run_thread") as m_codex, \
+             mock.patch.object(_server, "_spawn_agy_run_thread") as m_agy:
+            ok, err = _server._deliver_parent_callback_to_thread(
+                "harness:alpha-cb-cfm", self.CALLBACK, sender="beta_callback"
+            )
+        self.assertFalse(ok)
+        self.assertEqual(err, ROUTE_CONFIRM["warning"])
+        self.assertEqual(_read_json(meta_path), before)
+        m_codex.assert_not_called()
+        m_agy.assert_not_called()
+        self.launch_worker_mock.assert_not_called()
+        self.assertEqual(self.warm_send.call_count, 0)
+
+    def test_drain_consumes_a_policy_blocked_callback_exactly_once(self):
+        parent_id = "harness:alpha-cb-drain"
+        self._alpha("alpha-cb-drain")
+        item = {
+            "child_id": "harness:beta-cb-drain",
+            "parent_id": parent_id,
+            "turn_seq": 1,
+            "finished_at": FIN_TS,
+            "message": self.CALLBACK,
+            "sender": "beta_callback",
+            "status": "done",
+        }
+        enq = _server._enqueue_parent_callback(parent_id, item, attempt_drain=False)
+        self.assertEqual(enq["queued"], 1, enq)
+        with mock.patch.object(
+                _providers, "resolve_execution_route", return_value=dict(ROUTE_BLOCKED)), \
+             mock.patch.object(_server, "_spawn_codex_run_thread") as m_codex, \
+             mock.patch.object(_server, "_spawn_agy_run_thread") as m_agy:
+            drained = _server._drain_parent_callback_queue(parent_id)
+        # Consumed (not requeued in a loop), AND the policy rejection is
+        # surfaced on both the return dict, parent meta, and parent events log
+        # instead of being dropped silently.
+        self.assertEqual(
+            drained,
+            {"drained": 0, "queued": 0, "blocked_reason": ROUTE_BLOCKED["reason"]},
+            drained,
+        )
+        self.assertNotIn(parent_id, _server._PARENT_WAKE_QUEUES)
+        parent_meta = _read_json(self.runs_dir / "alpha-cb-drain.meta.json")
+        self.assertEqual(
+            parent_meta.get("last_callback_blocked_reason"),
+            ROUTE_BLOCKED["reason"],
+        )
+        self.assertEqual(
+            parent_meta.get("last_callback_blocked_child"),
+            "harness:beta-cb-drain",
+        )
+        self.assertTrue(parent_meta.get("last_callback_blocked_at"))
+        ev_lines = [
+            json.loads(ln)
+            for ln in (self.runs_dir / "alpha-cb-drain.events.jsonl").read_text(encoding="utf-8").splitlines()
+            if ln.strip()
+        ]
+        blocked_evs = [ev for ev in ev_lines if ev.get("subtype") == "callback_blocked"]
+        self.assertEqual(len(blocked_evs), 1, ev_lines)
+        self.assertEqual(blocked_evs[0].get("reason"), ROUTE_BLOCKED["reason"])
+        m_codex.assert_not_called()
+        m_agy.assert_not_called()
+        self.launch_worker_mock.assert_not_called()
+        self.assertEqual(self.warm_send.call_count, 0)
+
+    def test_cold_branch_confirm_required_never_calls_launch_worker(self):
+        self._alpha("alpha-cb-cold")
+        with mock.patch.object(
+                _server, "_read_wolfeden_config",
+                return_value={"warm_sessions_enabled": False}), \
+             mock.patch.object(
+                _providers, "resolve_execution_route", return_value=dict(ROUTE_CONFIRM)), \
+             mock.patch.object(_server, "_spawn_codex_run_thread") as m_codex, \
+             mock.patch.object(_server, "_spawn_agy_run_thread") as m_agy:
+            ok, err = _server._deliver_parent_callback_to_thread(
+                "harness:alpha-cb-cold", self.CALLBACK, sender="beta_callback"
+            )
+        self.assertFalse(ok)
+        self.assertEqual(err, ROUTE_CONFIRM["warning"])
+        m_codex.assert_not_called()
+        m_agy.assert_not_called()
+        self.launch_worker_mock.assert_not_called()
+        self.assertEqual(self.warm_send.call_count, 0)
+
+    def test_an_unblocked_callback_still_delivers_and_stamps_the_meta(self):
+        # Control: the gate must not fire on the normal Claude Plan route.
+        self._alpha("alpha-cb-ok")
+        with mock.patch.object(_server, "_spawn_codex_run_thread") as m_codex:
+            ok, err = _server._deliver_parent_callback_to_thread(
+                "harness:alpha-cb-ok", self.CALLBACK, sender="beta_callback"
+            )
+        self.assertTrue(ok, err)
+        m_codex.assert_not_called()
+        self.assertEqual(self.warm_send.call_count, 1)
+        meta = _read_json(self.runs_dir / "alpha-cb-ok.meta.json")
+        self.assertEqual(meta.get("last_turn_sender"), "beta_callback")
+        self.assertEqual(meta.get("notify_armed"), False)
+
+
+class TestCodexResumeFailedMatcher(unittest.TestCase):
+    """wp-4y0.30: ``_codex_resume_failed`` recognises codex-specific missing
+    thread/rollout/session markers only — generic tool errors must never drop
+    the Codex session."""
+
+    def test_missing_thread_rollout_and_session_markers_match(self):
+        for txt in (
+            "error: no rollout found for thread %s" % STALE_THREAD,
+            "rollout not found",
+            "unknown thread: %s" % STALE_THREAD,
+            "invalid thread id",
+            "missing thread record for %s" % STALE_THREAD,
+            "thread not found",
+            "session not found",
+            "conversation not found",
+            "thread does not exist",
+            "session does not exist",
+        ):
+            self.assertTrue(_server._codex_resume_failed(txt), txt)
+
+    def test_thread_session_rollout_paired_with_missing_phrases_match(self):
+        for txt in (
+            "Error: the rollout file was not found on disk",
+            "Resume failed: the session record is missing from the store",
+            "Thread t-8f3a2b is unknown to this codex home",
+            "The conversation was not found in the rollout index",
+        ):
+            self.assertTrue(_server._codex_resume_failed(txt), txt)
+
+    def test_generic_tool_errors_never_drop_the_session(self):
+        for txt in (
+            "file 'foo.py' not found",
+            "command not found",
+            "directory does not exist",
+            "path /tmp/bar does not exist",
+            "Error: ENOENT: no such file or directory, open 'missing.py'",
+            "bash: line 1: pytest: command not found",
+            "npm ERR! could not determine executable to run",
+            "module 'session_helper' not found",
+            "tool threadsafe-runner not installed",
+            "session token not found in keychain",
+            "thread pool missing worker slot",
+        ):
+            self.assertFalse(_server._codex_resume_failed(txt), txt)
+
+    def test_empty_input_is_false(self):
+        self.assertFalse(_server._codex_resume_failed(None))
+        self.assertFalse(_server._codex_resume_failed(""))
+
+
+class TestPupOpenaiKeyGating(_CodexTransportTestBase):
+    """wp-4y0.30: ``_spawn_codex_run_thread`` re-allows ``OPENAI_API_KEY`` for
+    a credential-less Pup ONLY when the resolved provider is codex — mirroring
+    providers.py's pup scrub policy ``allow_openai_key=(prov == "codex")``."""
+
+    def _spawn_pup_and_capture_env(self, run_id, model):
+        self._harness_meta(run_id, role="pup", label="Pup: env probe",
+                           status="running", model=model)
+        proc = _FakeProc(
+            stdout_lines=[_thread_started(NEW_THREAD), _agent_message("ok"), _turn_completed()],
+            rc=0, pid=55555, feed_stdin=True,
+        )
+        with mock.patch.dict(os.environ, {
+                "OPENAI_API_KEY": "sk-test-openai-key",
+                "ANTHROPIC_API_KEY": "sk-ant-test-key",
+                "OPENROUTER_API_KEY": "sk-or-test-key",
+                "GEMINI_API_KEY": "test-gemini-key",
+             }), \
+             mock.patch.object(_providers, "_find_codex_bin", return_value="codex"), \
+             mock.patch.object(_server.subprocess, "Popen", return_value=proc) as m_popen:
+            _server._spawn_codex_run_thread(
+                run_id=run_id,
+                model=model,
+                cwd=str(self.repo_dir),
+                prompt_text="env probe",
+            )
+            self.assertTrue(_wait_for(
+                lambda: "harness:%s" % run_id not in _server._ACTIVE_PROVIDER_RUNS),
+                "pup codex run never finished")
+            env = dict(m_popen.call_args.kwargs["env"])
+        return env
+
+    def test_provider_policy_parity_only_codex_models_keep_the_openai_key(self):
+        # The reference policy in providers.py gates the pup re-allow on the
+        # resolved provider: `allow_openai_key=(prov == "codex")`.
+        self.assertEqual(_providers.provider_for_model("codex-mini"), "codex")
+        self.assertEqual(_providers.provider_for_model("codex-gpt"), "codex")
+        self.assertEqual(_providers.provider_for_model("codex-astra"), "codex")
+        self.assertEqual(_providers.provider_for_model("deepseek"), "openrouter")
+
+    def test_codex_pup_keeps_the_openai_key_and_loses_the_other_vendor_keys(self):
+        env = self._spawn_pup_and_capture_env("pup-env-codex", "codex-mini")
+        self.assertEqual(env.get("OPENAI_API_KEY"), "sk-test-openai-key")
+        for key in ("ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "GEMINI_API_KEY"):
+            self.assertNotIn(key, env)
+
+    def test_non_codex_pup_model_never_inherits_the_openai_key(self):
+        env = self._spawn_pup_and_capture_env("pup-env-deepseek", "deepseek")
+        for key in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "GEMINI_API_KEY"):
+            self.assertNotIn(key, env)
 
 
 if __name__ == "__main__":
