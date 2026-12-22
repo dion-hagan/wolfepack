@@ -2487,12 +2487,15 @@ class JanitorService:
 
             # Hoist repo-level merged/timestamp lookups ONCE per repo (a few
             # fast root git calls) so per-worktree merge/age decisions below
-            # need zero subprocesses (wp-4y0.37).
+            # need zero subprocesses (wp-4y0.37). Deduplicate main/origin/main
+            # by target SHA and fetch merged branch names + committer dates in
+            # a single ``for-each-ref --merged=<ref>`` call per unique ref so
+            # repos with thousands of unmerged branches don't blow phase_budget_s.
             repo_main_refs: tuple[str, ...] = _MAIN_REFS
             refs_cp = self._git(
                 [
                     "for-each-ref",
-                    "--format=%(refname:short)",
+                    "--format=%(refname:short)\t%(objectname)",
                     "refs/heads/main",
                     "refs/heads/master",
                     "refs/remotes/origin/main",
@@ -2501,46 +2504,64 @@ class JanitorService:
                 root,
             )
             if refs_cp is not None and getattr(refs_cp, "returncode", 1) == 0:
-                found_refs = tuple(
-                    r.strip()
-                    for r in (getattr(refs_cp, "stdout", "") or "").splitlines()
-                    if r.strip()
-                )
+                found_refs: list[str] = []
+                seen_shas: set[str] = set()
+                for raw_line in (getattr(refs_cp, "stdout", "") or "").splitlines():
+                    line = raw_line.strip()
+                    if not line:
+                        continue
+                    if "\t" in line:
+                        rname, rsha = line.split("\t", 1)
+                        rname = rname.strip()
+                        rsha = rsha.strip()
+                        if not rname:
+                            continue
+                        if rsha and rsha in seen_shas:
+                            continue
+                        if rsha:
+                            seen_shas.add(rsha)
+                        found_refs.append(rname)
+                    else:
+                        found_refs.append(line)
                 if found_refs:
-                    repo_main_refs = found_refs
+                    repo_main_refs = tuple(found_refs)
             repo_merged_branches: set[str] | None = None
             merged_set: set[str] = set()
+            repo_branch_ts: dict[str, float] = {}
             any_merged_ok = False
             for ref in repo_main_refs:
-                br_cp = self._git(
-                    ["branch", "--merged", ref, "--format=%(refname:short)"],
+                mr_cp = self._git(
+                    [
+                        "for-each-ref",
+                        f"--merged={ref}",
+                        "--format=%(refname:short)\t%(committerdate:unix)",
+                        "refs/heads/",
+                    ],
                     root,
                 )
-                if br_cp is not None and getattr(br_cp, "returncode", 1) == 0:
+                if mr_cp is not None and getattr(mr_cp, "returncode", 1) == 0:
                     any_merged_ok = True
-                    for line in (getattr(br_cp, "stdout", "") or "").splitlines():
-                        bname = line.strip()
-                        if bname:
+                    for line in (getattr(mr_cp, "stdout", "") or "").splitlines():
+                        if not line.strip():
+                            continue
+                        if "\t" in line:
+                            bname, raw_ts = line.split("\t", 1)
+                            bname = bname.strip()
+                            if not bname:
+                                continue
                             merged_set.add(bname)
+                            try:
+                                val_ts = float(raw_ts.strip())
+                            except ValueError:
+                                val_ts = None
+                            if val_ts is not None and _is_finite(val_ts):
+                                repo_branch_ts[bname] = val_ts
+                        else:
+                            bname = line.strip()
+                            if bname:
+                                merged_set.add(bname)
             if any_merged_ok:
                 repo_merged_branches = merged_set
-            repo_branch_ts: dict[str, float] = {}
-            ts_cp = self._git(
-                ["for-each-ref", "--format=%(refname:short)\t%(committerdate:unix)", "refs/heads/"],
-                root,
-            )
-            if ts_cp is not None and getattr(ts_cp, "returncode", 1) == 0:
-                for line in (getattr(ts_cp, "stdout", "") or "").splitlines():
-                    if "\t" not in line:
-                        continue
-                    bname, raw_ts = line.split("\t", 1)
-                    bname = bname.strip()
-                    try:
-                        val_ts = float(raw_ts.strip())
-                    except ValueError:
-                        continue
-                    if bname and _is_finite(val_ts):
-                        repo_branch_ts[bname] = val_ts
 
             # Rotate this repo's candidates from the persisted cursor.
             start = int(saved_cursors.get(root_key, 0) or 0) % len(candidates)
@@ -2620,7 +2641,11 @@ class JanitorService:
                     truncated_reason = "max_worktrees_per_tick"
                     skip("worktree_inspection_cap")
                     break
-                if budget_s > 0 and (time.monotonic() - phase_start) >= budget_s:
+                if (
+                    budget_s > 0
+                    and (inspected_count > 0 or repo_consumed > 0)
+                    and (time.monotonic() - phase_start) >= budget_s
+                ):
                     truncated = True
                     repo_truncated = True
                     truncated_reason = "phase_budget_s"

@@ -129,8 +129,17 @@ class _BatchFakeGit:
             return _cp(args, 0, self.dirty.get(cwd_key, ""))
         if args and args[0] == "for-each-ref":
             if "refs/heads/" in args:
-                lines = [f"{b}\t{int(ts)}" for b, ts in sorted(self.branch_ts.items())]
+                merged_only = any(a.startswith("--merged=") for a in args)
+                branches = sorted(self.merged_branches) if merged_only else sorted(self.branch_ts.keys())
+                lines = []
+                for b in branches:
+                    ts = self.branch_ts.get(b)
+                    if ts is not None:
+                        lines.append(f"{b}\t{int(ts)}")
+                    else:
+                        lines.append(b)
                 return _cp(args, 0, "\n".join(lines) + ("\n" if lines else ""))
+            # Return main refs with distinct SHAs unless caller passed tab-delimited ref\tsha lines.
             return _cp(args, 0, "\n".join(self.existing_main_refs))
         if len(args) >= 2 and args[0] == "branch" and args[1] == "--merged":
             return _cp(args, 0, "\n".join(sorted(self.merged_branches)))
@@ -388,10 +397,54 @@ class TestJanitorWorktreeFastSkip(_WorktreeTestBase):
         self.assertFalse(scan["truncated"])
         self.assertIsNone(scan["truncated_reason"])
         self.assertEqual(fake.count(("status", "--porcelain")), 0)
-        # Repo-level lookups happened exactly once each.
+        # Repo-level lookups: 1 worktree list + 1 main-refs lookup + 1 combined
+        # for-each-ref --merged=<ref> per unique ref (0 separate branch --merged calls).
         self.assertEqual(fake.count(("worktree", "list")), 1)
+        self.assertEqual(fake.count(("for-each-ref",)), 3)
+        self.assertEqual(fake.count(("branch", "--merged")), 0)
+
+    def test_main_and_origin_main_same_sha_deduplicated(self):
+        fake, _unmerged, _merged = self._build_repo(n_unmerged=10, merged_names=("pup-m1",))
+        same_sha = "a" * 40
+        fake.existing_main_refs = (f"main\t{same_sha}", f"origin/main\t{same_sha}")
+        svc = self.make_service(git_runner=fake)
+        res = self.tick(svc)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["worktrees_scan"]["inspected_count"], 1)
+        # 1 ref lookup + 1 deduplicated --merged=<ref> lookup (not 2).
         self.assertEqual(fake.count(("for-each-ref",)), 2)
-        self.assertEqual(fake.count(("branch", "--merged")), 2)
+        self.assertEqual(fake.count(("branch", "--merged")), 0)
+
+    def test_phase_budget_never_livelocks_cursor_at_zero_inspected(self):
+        # Even when repo-level git setup exceeds phase_budget_s before candidate
+        # inspection starts, the loop must inspect at least one candidate and
+        # advance cursor_next so a large repo never livelocks at cursor_start.
+        fake, _unmerged, _merged = self._build_repo(
+            n_unmerged=0,
+            merged_names=("pup-m0", "pup-m1", "pup-m2"),
+        )
+        t_val = [100.0]
+
+        def slow_git(args, cwd, timeout):
+            if args and args[0] == "for-each-ref":
+                # Simulate slow repo setup burning the entire 10s phase_budget_s.
+                t_val[0] += 15.0
+            return fake(args, cwd, timeout)
+
+        orig_mono = _jan.time.monotonic
+        _jan.time.monotonic = lambda: t_val[0]
+        try:
+            svc = self.make_service(git_runner=slow_git)
+            res = self.tick(svc, overrides={"phase_budget_s": 10.0})
+        finally:
+            _jan.time.monotonic = orig_mono
+
+        scan = res["worktrees_scan"]
+        self.assertGreaterEqual(scan["inspected_count"], 1)
+        self.assertTrue(scan["truncated"])
+        self.assertEqual(scan["truncated_reason"], "phase_budget_s")
+        self.assertEqual(scan["cursor_start"], 0)
+        self.assertGreater(scan["cursor_next"], 0)
 
 
 # ---------------------------------------------------------------------------
@@ -587,6 +640,43 @@ class TestJanitorWorktreeMetadataPrune(_WorktreeTestBase):
         self.assertEqual(len(failed), 1)
         self.assertEqual(failed[0]["error"], "boom")
         self.assertEqual(failed[0]["root"], str(self.repo))
+
+    def test_duplicate_main_ref_shas_dedupe_merged_scan_and_prevent_budget_livelock(self):
+        wt_a = self.make_wt("wt-a")
+        wt_b = self.make_wt("wt-b")
+        entries = [
+            {"path": str(self.repo), "head": "1111" * 10, "branch": "main"},
+            {"path": str(wt_a), "head": "2222" * 10, "branch": "pup-a"},
+            {"path": str(wt_b), "head": "3333" * 10, "branch": "pup-b"},
+        ]
+        # Both main and origin/main point to the exact same SHA -> --merged scan runs ONCE.
+        fake = _BatchFakeGit(
+            porcelain_text=_porcelain(entries),
+            existing_main_refs=("main\tdeadbeef" * 1, "origin/main\tdeadbeef" * 1),
+            merged_branches={"main", "pup-a", "pup-b"},
+            branch_ts={"main": self.old, "pup-a": self.old, "pup-b": self.old},
+        )
+        # Simulate slow repo setup that already elapsed phase_budget_s before candidate #0.
+        orig_call = fake.__call__
+        def slow_setup_git(args, cwd, timeout):
+            if args and args[0] == "worktree" and len(args) > 1 and args[1] == "list":
+                time.sleep(0.15)
+            return orig_call(args, cwd, timeout)
+        svc = self.make_service(git_runner=slow_setup_git)
+        res = self.tick(svc, dry_run=True, overrides={"phase_budget_s": 0.1})
+        scan = res["worktrees_scan"]
+        # Deduped: only ONE `for-each-ref --merged=...` call even though 2 refs matched.
+        merged_calls = [
+            args for args, _cwd, _t in fake.calls
+            if args and args[0] == "for-each-ref" and any(a.startswith("--merged=") for a in args)
+        ]
+        self.assertEqual(len(merged_calls), 1)
+        # Forward-progress guarantee: inspects at least 1 candidate and advances cursor instead of livelocking at 0.
+        self.assertGreaterEqual(scan["inspected_count"], 1)
+        self.assertTrue(scan["truncated"])
+        self.assertEqual(scan["truncated_reason"], "phase_budget_s")
+        self.assertEqual(scan["cursor_start"], 0)
+        self.assertEqual(scan["cursor_next"], 1)
 
 
 if __name__ == "__main__":
