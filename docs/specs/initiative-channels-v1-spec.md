@@ -1,311 +1,385 @@
-# Token-Safe Initiative & System Channels v1 — Design Spec
+# WolfeDen Token-Safe Initiative & System Channels v1 Specification
 
-- **Bead:** `wp-m2a.1` (Initiative `wp-m2a`: *Token-Safe Initiative & System Channels*)
-- **Authors:** Rook (`@rook` / `torin`, Platform & Ops Alpha) + Sable (`@sable`, UI/UX & Docs Alpha)
-- **Status:** Draft v1.0 (ready for `@sable` UX sign-off -> unlocks `wp-m2a.2` backend & `wp-m2a.3` frontend)
-- **Date:** 2026-12-22
-- **Related Specs & Epics:** `wp-06a.15` (Team Den Layout Phase 2), `wp-3qi` ([wolfeden-plugin-system-spec.md](./wolfeden-plugin-system-spec.md)), `wp-4y0.30` (paid-route delivery gates)
-
----
-
-## 0. Executive Summary & Non-Negotiable Invariants
-
-Today, the `# Channels` group in Team Den (`packages/wolfeden/js/team-den-phase2.js`) only lists ephemeral multi-agent **Councils**. Every time a project wants shared visibility across an Initiative (Bead state changes, PR/review verdicts, Pulse checkpoints, or Alpha/Beta handoff notes), either a human has to open separate DMs or agents have to wake each other through heavy Bridge/Council turns.
-
-**Initiative & System Channels v1** adds persistent, log-first, token-safe rooms scoped per project:
-- **Initiative Channels (`#init-<epic-id>`):** Auto-provisioned for every Initiative Epic (`issue_type == "epic"`, `label == "initiative"`) and auto-archived when the Initiative closes.
-- **0-Token System Channels (`#ops-pulse`, `#deploys`):** Auto-seeded per project (and on `#den`) and populated directly by WolfeDen server hooks at **0 LLM tokens**.
-- **Custom Channels (`#<slug>`):** Optional human- or Alpha-created project channels (e.g., `#release-v1-4`).
-- **Councils** remain first-class multi-agent deliberation rooms, cleanly separated in the sidebar with their own badge so zero existing Council UX breaks.
-
-### Five Non-Negotiable Token & Safety Invariants
-1. **Zero-Wake-by-Default:** Posting a message to any channel appends to JSONL and fans out over SSE at **0 LLM tokens**. Nobody wakes unless explicitly `@handle`-mentioned.
-2. **No Broadcast Wakes:** `@all`, `@everyone`, `@here`, and `@channel` NEVER wake agents. They are accepted as plain text and reported in `wake_results` as `ignored_broadcast`.
-3. **Bounded Unread Delta Only:** When an explicit `@handle` wakes a target agent, WolfeDen injects **only** unread messages since that thread's cursor (`seq > cursor`), hard-capped at **`<= 10 messages`** and **`<= 2,048 UTF-8 bytes`** (+ optional `<= 280 char` pinned summary). Full channel history is NEVER injected into an agent prompt.
-4. **Loop & Budget Guards:** Every `@mention` wake enforces hop-limit **`<= 2`**, per-`(channel_id, target_thread_id)` cooldown **`30s`**, self-mention suppression, per-message wake fan-out cap (**`<= 2`** for agent senders, **`<= 3`** for human senders), plus `wp-4y0.30` paid-route (`blocked` / `requires_confirmation`) and Pulse `lock_drain` gates.
-5. **Same-Project Fence:** `@handle` in a channel resolves ONLY within the channel's `project_id`. Cross-project communication stays strictly on `#<project-slug>` Project Bridge (`bridge.py`).
+- **Status:** Draft v1.0 (Ready for Joint Sign-off: Rook + Sable)
+- **Initiative / Bead:** `wp-m2a` (`wp-m2a.1` Spec -> `wp-m2a.2` Backend, `wp-m2a.3` Team Den UI, `wp-m2a.4` Agent Rules & CLI)
+- **Authors:** Rook (`@rook`, Platform & Ops Alpha) + Sable (`@sable`, UI/UX & Docs Alpha)
+- **Aligned With:** `wp-06a.15` / `wp-06a.16` (Team Den Layout), `wp-06a.23` (Emoji PFPs & True Sender Names), `wp-06a.28` (Consecutive Same-Sender Burst Grouping & Rook/Torin Name Fix), `wp-3qi.4` (Plugin System `events.schema@1`), `wp-4y0.30` (Paid-Route Gate)
+- **Updated:** 2026-12-22
 
 ---
 
-## 1. Storage Layout, Schemas & `/api/channels` REST + SSE Contract
+## 0. Executive Summary & Non-Negotiable Guardrails
 
-### 1.1 Module & On-Disk Layout
-New Python stdlib-only module: **`packages/wolfeden/channels.py`** (no external dependencies; mirrors `projects.py`, `bridge.py`, and `task_ledger.py` atomic I/O patterns).
+Today, `# Channels` in WolfeDen's Team Den sidebar (`packages/wolfeden/js/team-den-phase2.js`) only lists multi-Alpha **Councils**. Councils are high-value deliberation rooms, but they are expensive to keep open as persistent project logs because every turn wakes multiple frontier models.
+
+**Initiative & System Channels v1** adds persistent, log-first, Slack-like channels (`#init-<epic>` for every Initiative Epic, plus `#ops-pulse` and `#deploys` system feeds) backed by simple JSONL logs and SSE fan-out — engineered from day one so **coordination never becomes a hidden token tax**.
+
+### Six Non-Negotiable Guardrails
+
+| # | Guardrail | Guarantee |
+| :--- | :--- | :--- |
+| **G1** | **Zero-Wake-by-Default** | Appending a message to any channel writes to JSONL and fans out over SSE at **0 LLM tokens**. Nobody wakes up unless explicitly `@mentioned`. |
+| **G2** | **0-Token Server Event Feeds** | Bead transitions, PR/review verdicts, and Pulse checkpoints write directly from Python server hooks into channel JSONL. Server-emitted events **never** trigger `@mention` wakes (even if a commit/Bead text contains `@handle`). |
+| **G3** | **Explicit Single-Target `@handle` Wake + Bounded Delta** | Only an explicit `@handle` from a Human or Agent wakes that target agent — injecting **only** that target's bounded unread delta (`<= 10` messages, `<= 2048` UTF-8 bytes + `<= 512`-byte `pinned_summary`), **never** full channel history. Broadcast mentions (`@all`, `@here`, `@channel`) are **disabled in v1**. |
+| **G4** | **Loop, Cooldown & Paid-Route Safety** | Agent-to-agent channel wakes enforce `hop_count <= 2`, per-`(channel, sender, target)` `30s` cooldown, Pulse `lock_drain` deferral, and `wp-4y0.30` paid-route `blocked`/`requires_confirmation` gates. |
+| **G5** | **Passive 1-Line Turn Digest Header** | On natural turns (human reply, callback, resume), active project Alphas receive a single compact header listing unread channel counts (~25 tokens) so they pull selectively via `GET /api/channels/<id>/messages?since_seq=...`. |
+| **G6** | **Noise-Free Slack-Style Threading & True Names** | Replies & acks thread under `thread_root_id` (reusing `wp-06a.16`'s `#sideDrawer` thread panel), consecutive same-sender bursts collapse cleanly (paired with `wp-06a.28`), and all sender labels resolve live canonical Alpha display names (`Rook`, never legacy `Torin` or raw model names). |
+
+---
+
+## 1. Storage Layout & `/api/channels` REST + SSE Contract
+
+### 1.1 On-Disk Storage Layout (Stdlib-Only, Atomic, Hermetic)
+
+Each project stores its channels inside its existing project directory under `~/.wolfepack/projects/<project_id>/channels/` (with tests overriding via `projects_dir` / `WOLFEPACK_HOME` per Standing Rule #7):
 
 ```text
 ~/.wolfepack/projects/<project_id>/channels/
-  index.json            # Atomic JSON manifest of all channels in this project
-  cursors.json          # Atomic per-thread read/wake watermarks { "<thread_id>": { "<channel_id>": { "last_read_seq": 42, "last_wake_ts": "..." } } }
-  <channel_id>.jsonl    # Append-only UTF-8 LF newline-delimited messages (1 JSON object per line)
+  index.json          # Atomic registry of channel metadata (channel.v1)
+  cursors.json        # Atomic per-reader read cursors { "<channel_id>": { "<reader_key>": { last_read_seq, updated_at } } }
+  ch_<hex8>.jsonl     # Append-only UTF-8 LF newline-delimited JSON messages (channel_msg.v1)
 ```
 
-- **Den-level system channels** (`#ops-pulse`, `#deploys` across all projects) live under `~/.wolfepack/projects/den/channels/` using the reserved `project_id = "den"` (same convention as `bridge.DEN_PROJECT_ID`).
-- **Atomicity & Concurrency:**
-  - `index.json` and `cursors.json` write via sibling temp file + `fsync` + `os.replace` with Windows `PermissionError` short-backoff retries, guarded by a per-project `threading.RLock`.
-  - `<channel_id>.jsonl` appends under the same per-project lock, assigning a strictly monotonic integer `seq` (`1, 2, 3, ...`) tracked on the channel record in `index.json` (and reconciled from file tail on startup if a crash occurs mid-write).
-  - Path validation rejects `..`, symlinks, and non-matching channel IDs (`^ch_[a-z0-9_-]{4,64}$`).
+**Persistence invariants (matching `plugin_contracts.py` & `projects.py`):**
+- All JSON metadata writes (`index.json`, `cursors.json`) use sibling temp file + `fsync` + `os.replace` under a per-project `threading.RLock`, refusing symlinks.
+- JSONL appends serialize per channel under a channel lock, assign monotonically increasing integer `seq` (`1, 2, 3, ...`), flush immediately, and update `last_seq`, `last_msg_at`, and `message_count` in `index.json`.
+- Project deletion (`projects.delete_project()`) removes the project directory cleanly; Janitor never leaks channel files for non-user/temp projects.
+- Module location: **`packages/wolfeden/channels.py`** (new pure-stdlib module, wired into `server.py` alongside `bridge.py` / `visual_inbox.py` / `task_recovery.py`).
 
-### 1.2 Channel Metadata Schema (`index.json` entry)
+### 1.2 Schemas (`channel.v1` & `channel_msg.v1`)
+
+#### Channel Metadata (`index.json` entry — `channel.v1`)
 ```json
 {
-  "id": "ch_init_wp-m2a",
-  "project_id": "proj_ad9bad73",
+  "schema": "channel.v1",
+  "id": "ch_a1b2c3d4",
   "slug": "init-wp-m2a",
-  "display_name": "#init-wp-m2a",
-  "title": "Initiative: Token-Safe Initiative & System Channels",
+  "project_id": "proj_ad9bad73",
   "kind": "initiative",
-  "initiative_id": "wp-m2a",
+  "epic_id": "wp-m2a",
+  "title": "#init-wp-m2a",
+  "display_name": "Token-Safe Initiative & System Channels",
+  "topic": "Persistent log-first #init-* & #ops-pulse channels",
+  "pinned_summary": "Spec locked in docs/specs/initiative-channels-v1-spec.md. Backend: Rook (wp-m2a.2). UI: Sable (wp-m2a.3).",
   "status": "active",
-  "pinned_summary": "v1 spec in review; backend wp-m2a.2 + UI wp-m2a.3 next.",
-  "topic": "Persistent JSONL channels, 0-token feeds & bounded @mention wakes",
-  "created_by": "system",
-  "created_at": "2026-12-22T11:05:00Z",
-  "updated_at": "2026-12-22T11:12:30Z",
-  "archived_at": null,
+  "auto_provisioned": true,
+  "read_only_for_pups": false,
   "last_seq": 14,
-  "last_message_at": "2026-12-22T11:12:30Z",
-  "last_message_preview": "Rook: Spec draft ready for @sable UX sign-off",
-  "wake_policy": {
-    "allow_agent_mentions": true,
-    "max_delta_messages": 10,
-    "max_delta_bytes": 2048,
-    "max_hops": 2,
-    "cooldown_sec": 30
-  }
+  "message_count": 14,
+  "last_msg_at": "2026-12-22T11:10:00Z",
+  "created_at": "2026-12-22T10:48:24Z",
+  "updated_at": "2026-12-22T11:10:00Z",
+  "archived_at": null
 }
 ```
 
-- `kind` enum: `"initiative" | "system" | "custom"`.
-- `status` enum: `"active" | "archived"`.
-- System channels (`#ops-pulse`, `#deploys`) default to `wake_policy.allow_agent_mentions = false` so automated ops feeds never accidentally trigger LLM wakes (human `@mentions` in system channels still work if needed, or may be explicitly enabled).
+- `kind`: `"initiative"` | `"system"` | `"custom"`.
+- `slug`: lowercase kebab-case `^[a-z0-9][a-z0-9-]{0,62}$`, unique per `(project_id)`.
+- `pinned_summary`: UTF-8 string capped at **512 bytes** (human or Alpha editable via `PATCH /api/channels/<id>` or `/pin`). Included at the top of `@mention` bounded deltas so woken agents always have the current 1-paragraph anchor without reading history.
+- `status`: `"active"` | `"archived"`.
 
-### 1.3 Message Record Schema (`<channel_id>.jsonl` line)
+#### Channel Message (`<id>.jsonl` line — `channel_msg.v1`)
 ```json
 {
-  "id": "cmsg_20261222111230_00014",
-  "channel_id": "ch_init_wp-m2a",
-  "project_id": "proj_ad9bad73",
+  "schema": "channel_msg.v1",
   "seq": 14,
-  "ts": "2026-12-22T11:12:30Z",
+  "id": "chm_9f4e2a1b",
+  "channel_id": "ch_a1b2c3d4",
+  "project_id": "proj_ad9bad73",
+  "ts": "2026-12-22T11:10:00Z",
   "kind": "note",
   "author": {
     "kind": "agent",
     "handle": "rook",
+    "alias_handles": ["torin"],
     "display_name": "Rook",
-    "emoji": "♜",
-    "thread_id": "harness:20261222-004632-cfdcfa",
-    "role": "alpha"
+    "avatar_emoji": "♜",
+    "role": "alpha",
+    "thread_id": "harness:20261222-004632-cfdcfa"
   },
-  "body": "Drafted docs/specs/initiative-channels-v1-spec.md. @sable please review §5 sidebar & composer UX.",
-  "refs": ["wp-m2a.1", "docs/specs/initiative-channels-v1-spec.md"],
+  "body": "Backend REST & SSE routes landed on main. @sable ready for wp-m2a.3 sidebar wiring!",
+  "thread_root_id": null,
+  "reply_to_msg_id": null,
+  "refs": ["wp-m2a.2", "packages/wolfeden/channels.py"],
   "mentions": ["sable"],
   "hop_count": 0,
-  "wake_results": [
+  "wake_receipts": [
     {
-      "handle": "sable",
+      "target_handle": "sable",
       "target_thread_id": "harness:20261222-093354-e38fc9",
       "status": "woken",
-      "delta_count": 3,
-      "delta_bytes": 612,
-      "hop_count": 1
+      "delta_msgs": 3,
+      "delta_bytes": 642,
+      "reason": null
     }
   ],
-  "meta": {}
+  "reactions": {
+    "✅": ["dion", "sable"]
+  }
 }
 ```
 
-- `kind` enum: `"note" | "system" | "bead_event" | "pulse_event" | "deploy_event" | "review_verdict" | "handoff" | "summary"`.
-- `body` hard limit: **4,000 UTF-8 bytes** (matching `bridge.py` envelope discipline; link files/PRs via `refs[]` rather than pasting logs).
-- `author.display_name` MUST always carry the true sender name (human name or Alpha/Beta persona name, never raw model ID — aligns with `wp-06a.23`).
+- `kind`: `"note"` | `"bead_event"` | `"pr_event"` | `"pulse_event"` | `"deploy_event"` | `"ack"` | `"handoff"` | `"system"`.
+- `body`: UTF-8 string, max **4000 chars** (trimmed; non-empty).
+- `thread_root_id`: `null` for top-level messages, or the root `chm_*` ID for Slack-style threaded replies. If `reply_to_msg_id` points to a message that already has a `thread_root_id`, the server automatically flattens to that same `thread_root_id` (1-level Slack threads, never nested trees).
+- `ts`: strictly ISO-8601 UTC (`Z`); UI formats in browser local timezone via `Intl.DateTimeFormat` (Standing Rule #10).
+- `reactions`: lightweight map `{ emoji: [actor_key, ...] }` updated at **0 tokens** (stored in a small sidecar or lightweight index overlay so JSONL stays append-only, and merged on read).
 
-### 1.4 REST API Contract (`/api/channels*`)
+### 1.3 REST API Contract
 
-All endpoints respect WolfeDen's existing local auth / bearer thread-token fence (`server.py` caller resolution):
-- **Human / Den Lead:** Full access across projects (Den Lead respects `only_when_no_live_lead` for direct wakes, while read & 0-token log posts are allowed).
-- **Project Alpha / Beta / Pup:** Strictly fenced to their own `project_id` (`403 project_fence_violation` on cross-project channel access).
-- **Pups:** May read project channels and post **0-token** notes (`kind: "note" | "handoff"`), but **cannot wake Alphas/Betas via `@mention`** unless `allow_pup_mentions` is enabled (default `false` -> mentions are logged as plain text with `status: "suppressed_pup_fence"`; Pups escalate blockers via `STATUS: BLOCKED` to their parent Beta).
+All timestamps in responses are ISO-8601 UTC (`Z`). All mutation routes follow WolfeDen's existing caller auth model (Human browser session or Bearer `$WOLFEDEN_THREAD_TOKEN` scoped to the caller's project, with Den Lead allowed read across projects and write via explicit `project_id`).
 
-| Method & Path | Purpose | Query / Body | Response |
+| Method & Path | Purpose | Who May Call | Query / Body & Response |
 | :--- | :--- | :--- | :--- |
-| `GET /api/channels` | List channels for a project (auto-reconciles active Initiative epics & system channels on read if stale) | `?project_id=<pid>&include_archived=0\|1&kind=initiative\|system\|custom` | `200 { "channels": [...], "unread_by_channel": { "ch_...": 3 } }` |
-| `POST /api/channels` | Create a custom channel (Human or Alpha only; `403` for Beta/Pup) | `{ "project_id", "slug", "title", "topic?", "pinned_summary?" }` | `201 { "ok": true, "channel": {...} }` (409 on duplicate slug) |
-| `GET /api/channels/<id>` | Get single channel metadata + Initiative Bead summary (if `kind=="initiative"`) | `?project_id=<pid>` | `200 { "channel": {...}, "initiative": {...}? }` |
-| `PATCH /api/channels/<id>` | Update `title`, `topic`, `pinned_summary`, or `wake_policy` (Human or Alpha only) | `{ "pinned_summary"?: "...", "topic"?: "...", "wake_policy"?: {...} }` | `200 { "ok": true, "channel": {...} }` |
-| `GET /api/channels/<id>/messages` | Fetch paginated messages | `?since=<seq>&before=<seq>&limit=50` (default `50`, max `200`) | `200 { "channel_id", "messages": [...], "last_seq", "has_more": bool }` |
-| `POST /api/channels/<id>/messages` | Append a message (0-token by default; optional explicit `@handle` wake) | `{ "body", "kind"?: "note", "refs"?: [...], "no_wake"?: false, "meta"?: {} }` | `201 { "ok": true, "message": {...}, "wake_results": [...] }` |
-| `POST /api/channels/<id>/read` | Advance caller thread's (or human UI's) read cursor | `{ "seq": 14, "thread_id"?: "..." }` | `200 { "ok": true, "last_read_seq": 14 }` |
-| `POST /api/channels/<id>/archive` | Archive or unarchive a channel (Human or Alpha only; cannot archive `#ops-pulse`/`#deploys`) | `{ "archived": true\|false, "reason"?: "..." }` | `200 { "ok": true, "channel": {...} }` |
+| `GET /api/channels` | List channels for a project with per-caller unread counts | Human, Den Lead, Project Alpha/Beta/Pup | `?project_id=<pid>&status=active\|archived\|all&kind=initiative\|system\|custom` -> `{ "channels": [{ ...channel, "unread_count": 3, "thread_count": 2 }] }` |
+| `POST /api/channels` | Create a custom channel (or idempotently sync/create an initiative channel) | Human, Project Alpha, Den Lead (Betas/Pups -> `403 alpha_only`) | `{ "project_id", "slug", "display_name", "topic", "kind": "custom", "pinned_summary" }` -> `201 { "ok": true, "channel": ... }` |
+| `GET /api/channels/unread` | Compact unread summary across a project's active channels (used by digest header & sidebar badges) | Human, Den Lead, Project Alpha/Beta/Pup | `?project_id=<pid>` -> `{ "total_unread": 5, "channels": [{ "id", "slug", "kind", "unread_count", "last_seq", "cursor_seq" }] }` |
+| `GET /api/channels/<id>` | Fetch single channel metadata + caller cursor + pinned summary | Human, Den Lead, Project Alpha/Beta/Pup | `{ "channel": ..., "cursor": { "last_read_seq": 11 } }` |
+| `PATCH /api/channels/<id>` | Update `display_name`, `topic`, `pinned_summary` (<=512B), or `read_only_for_pups` | Human, Project Alpha, Den Lead | `{ "topic"?, "pinned_summary"?, "display_name"? }` -> `200 { "ok": true, "channel": ... }` |
+| `GET /api/channels/<id>/messages` | Read paginated/incremental channel messages or a single thread | Human, Den Lead, Project Alpha/Beta/Pup | `?since_seq=11&before_seq=&limit=50&thread_root_id=chm_...&include_replies=false`. Default top-level view returns top-level messages enriched with `reply_count`, `last_reply_at`, `reply_authors[]` so the UI renders 1-line thread pills without N+1 fetches! |
+| `POST /api/channels/<id>/messages` | Append a message (**0 tokens by default**; wakes explicit `@mentions` only) | Human, Den Lead, Project Alpha, Beta, Pup (except `read_only_for_pups` system channels -> `403`) | `{ "body", "kind"?, "thread_root_id"?, "reply_to_msg_id"?, "refs"?, "suppress_wake"?: false }` -> `201 { "ok": true, "message": ..., "wakes": [...] }` |
+| `POST /api/channels/<id>/read` | Advance caller's read cursor (`last_read_seq`) | Human, Den Lead, Project Alpha/Beta/Pup | `{ "seq": 14 }` (defaults to `channel.last_seq`) -> `200 { "ok": true, "last_read_seq": 14 }` |
+| `POST /api/channels/<id>/archive` | Archive or unarchive a channel (system channels `#ops-pulse`/`#deploys` cannot be archived -> `400`) | Human, Project Alpha, Den Lead | `{ "archived": true\|false, "reason"? }` -> `200 { "ok": true, "channel": ... }` |
+| `POST /api/channels/<id>/react` | Toggle lightweight 0-token emoji reaction on a message | Human, Project Alpha/Beta/Pup | `{ "msg_id": "chm_...", "emoji": "✅" }` -> `200 { "ok": true, "msg_id": ..., "reactions": {...} }` |
+| `POST /api/channels/sync` | Idempotently reconcile system channels + Initiative epic channels for a project | Human, Project Alpha, Den Lead | `{ "project_id": "..." }` -> `200 { "ok": true, "created": [...], "archived": [...], "reopened": [...] }` |
 
-- **`no_wake: true` override:** Lets scripts, humans, or agents reference `@handle` in a status log or summary without triggering a wake (`wake_results[].status = "suppressed_no_wake"`).
-- **Human mutation guard:** Follows `server.py`'s existing auth policy (agent bearer tokens work for in-fence Alpha/Beta/Pup channel reads/posts; unauthenticated remote/untrusted callers fail closed with `401`).
+### 1.4 Live SSE Fan-Out (`/api/events`)
 
-### 1.5 Real-Time SSE Contract (`/api/events`)
-Reuse WolfeDen's existing global SSE hub (`/api/events`, `server.py:25086`) — no second SSE connection needed (keeps browser HTTP/1.1 connection pool under the 6-connection limit!).
-Emit three lightweight JSON event types on `/api/events`:
-- `channel_created`: `{ "type": "channel_created", "project_id", "channel": {...} }`
-- `channel_message`: `{ "type": "channel_message", "project_id", "channel_id", "seq", "message": {...} }`
-- `channel_updated`: `{ "type": "channel_updated", "project_id", "channel_id", "status", "pinned_summary", "last_seq", "archived_at" }`
+Channel mutations emit compact, secret-free events onto WolfeDen's existing `/api/events` SSE hub (`server.py:L25086`) — **zero polling required**:
 
-The Team Den UI subscribes once on `/api/events`, updates sidebar unread badges in O(1), and appends live rows when viewing the matching channel.
+| SSE Event Name | Trigger | Payload Summary |
+| :--- | :--- | :--- |
+| `channel_created` | New channel created or auto-provisioned | `{ "project_id", "channel": { ...channel.v1 } }` |
+| `channel_updated` | `topic`, `pinned_summary`, or metadata updated | `{ "project_id", "channel": { ...channel.v1 } }` |
+| `channel_archived` | Channel archived or reopened | `{ "project_id", "channel_id", "slug", "status", "archived_at" }` |
+| `channel_message` | Message appended (human, agent, or 0-token server hook) | `{ "project_id", "channel_id", "slug", "message": { ...channel_msg.v1 }, "reply_summary"?: { "thread_root_id", "reply_count", "last_reply_at" } }` |
+| `channel_reaction` | Emoji reaction toggled | `{ "project_id", "channel_id", "msg_id", "reactions": {...} }` |
 
 ---
 
 ## 2. Initiative Auto-Provisioning & Auto-Archival Lifecycle
 
-Initiative channels stay in 1-to-1 sync with Beads Initiative Epics (`issue_type == "epic"` and `"initiative"` in `labels`) without manual creation or cleanup:
+Every Initiative Epic (`issue_type == "epic"` with label `"initiative"`) gets a dedicated, persistent room automatically — zero manual setup, zero clutter after shipping.
 
-1. **Deterministic ID & Slug Mapping:**
-   - `id = f"ch_init_{epic_id}"` (e.g., `ch_init_wp-m2a`).
-   - `slug = f"init-{epic_id}"` (e.g., `init-wp-m2a`), `display_name = f"#init-{epic_id}"`, `title = epic.title`.
-   - Using the immutable Bead epic ID guarantees zero slug collisions and stable links even if the epic title is edited.
-2. **Auto-Provision Triggers (Idempotent, 0 Tokens):**
-   - **On `POST /api/beads` (create):** If `issue_type == "epic"` and `"initiative"` in `labels`, immediately call `channels.ensure_initiative_channel(project_id, epic)` and append a 0-token `system` kickoff line (`"Channel provisioned for Initiative <epic_id>: <title>"`).
-   - **On `GET /api/channels` / `sync_initiative_channels(project_id)`:** Reconciles against `beads_store.list_beads(issue_type="epic")` (debounced <= once per 30s per project) so epics created via `bd create` CLI outside the HTTP API also appear automatically.
-   - **On `PATCH /api/beads/<id>` (edit):** If an epic's title changes, sync `channel.title`. If a closed epic is reopened (`status` -> `open` or `in_progress`), auto-unarchive `ch_init_<epic_id>` and log `"Initiative reopened — channel restored"`.
-3. **Auto-Archive Trigger (0 Tokens):**
-   - **On `POST /api/beads/<id>/close` or `PATCH` to `closed`** (or detected during reconciliation):
-     - Append a final 0-token `summary` message recording close reason, timestamp, and child Bead count (`"Initiative wp-m2a closed (4/4 child Beads closed). Archiving channel."`).
-     - Set `channel.status = "archived"` and `channel.archived_at = utc_now()`.
-     - Archived channels remain 100% readable via `include_archived=1` and searchable, but stop accepting new posts (`409 channel_archived`) until reopened.
-4. **System Channels Auto-Seeding:**
-   - Every active project automatically seeds two non-archivable `kind: "system"` channels on first load:
-     - **`#ops-pulse`** (`ch_sys_ops_pulse`): Pulse checkpoints, wind-down/lock/auto-resume notices, Janitor sweep summaries, fleet failover events.
-     - **`#deploys`** (`ch_sys_deploys`): Merged commits/PRs, CI/review verdicts, release checkpoints, and staging/prod deploy notices.
+### 2.1 Deterministic Naming & Lookup
+- **Primary key lookup:** `epic_id` (e.g., `wp-m2a`). Lookup always matches `epic_id` first so renaming an epic title never creates a duplicate channel.
+- **Canonical slug:** `init-<epic_id_lower>` (e.g., `#init-wp-m2a`, `#init-wp-06a`, `#init-wp-3qi`, `#init-wp-4y0`, `#init-wp-vvg`). Keeping the slug tied strictly to `epic_id` makes it short, predictable for agents (`#init-wp-m2a`), and immune to title edits; the human-friendly title lives in `display_name` (stripped of the `"Initiative: "` prefix, e.g., `Token-Safe Initiative & System Channels`).
 
----
+### 2.2 Lifecycle State Machine
 
-## 3. 0-Token Server-Emitted Feeds & Event Hooks
-
-All automated channel traffic is emitted directly by Python server code via `channels.append_system_event(...)` — **zero LLM calls, zero `wake_results`, zero token cost**:
-
-| Source Module | Trigger Event | Target Channel | `kind` | Compact Format Example |
-| :--- | :--- | :--- | :--- | :--- |
-| `beads_store.py` / `server.py` (`/api/beads*`) | Child Bead created, claimed (`in_progress`), blocked, or closed | `ch_init_<parent_epic_id>` (if parent is an Initiative epic) | `bead_event` | `[Bead] wp-m2a.2 -> in_progress (Rook): Implement /api/channels JSONL backend` |
-| `pulse.py` (`PulseController`) | Phase transition (`wind_down`, `lock_drain`, restart completed / `boot_auto_resume`) | `#ops-pulse` (project + `#den`) | `pulse_event` | `[Pulse] Restart completed on HEAD cc68352 (drift: 0, resumed 2 Lead Alphas)` |
-| `janitor.py` | Live Janitor sweep completes with `actions_taken > 0` | `#ops-pulse` (`#den`) | `pulse_event` | `[Janitor] Sweep pruned 2 stale worktrees, 0 leaked projects` |
-| `pr_monitor.py` / review verdict hooks | PR opened/merged or Reviewer Pup finishes (`APPROVE` / `CHANGES_REQUESTED`) | `ch_init_<epic_id>` (when Bead linked) + `#deploys` (on merge) | `review_verdict` / `deploy_event` | `[Review] wp-m2a.2 APPROVED by local-basalt (0 Must-fix, 42 passed)` |
-| `server.py` (`_trigger_pack_failover`) | Pack failover / standby promotion | `#ops-pulse` (affected project + `#den`) | `pulse_event` | `[Failover] Promoted standby pack codex (neon 7d quota 92%)` |
-
-- **Deduplication:** System event hooks accept an optional `dedup_key` (e.g., `f"pulse:{window_id}:{phase}"` or `f"bead:{bead_id}:{status}:{revision}"`). If the tail 20 messages already contain the same `dedup_key`, the duplicate is silently dropped so retries/reconciles never spam `#ops-pulse` or `#init-*`.
-
----
-
-## 4. Zero-Wake `@mention` Delta Routing & Passive Turn Digest
-
-### 4.1 Mention Parsing & Target Resolution
-1. Strip fenced code blocks (```` ```...``` ````) and inline code spans (`` `...` ``) before scanning for mentions so code snippets never accidentally wake agents.
-2. Match `@([a-zA-Z0-9_-]{2,32})` preceded by start-of-string or whitespace/punctuation (`^|[\s(\[,]`).
-3. **Broadcast blocklist (hard reject):** `{"all", "everyone", "here", "channel", "pack", "team"}` -> NEVER wake; record `{ "handle": h, "status": "ignored_broadcast" }`.
-4. **Same-project resolution:** Resolve each unique handle (preserving order) against active Alphas and named Betas in `channel.project_id` (matching handle, alias e.g. `rook`/`torin`, or display name stem; prefer the live non-archived seat for that handle in `channel.project_id`).
-   - Unknown handle -> `status: "unknown_handle"`.
-   - Handle exists only in *another* project -> `status: "cross_project_refused"` (hint: use `#<project>` Bridge).
-   - Sender == target (`target_thread_id == sender_thread_id`) -> `status: "suppressed_self"`.
-   - Sender is a Pup (`role == "pup"`) and `allow_pup_mentions` is false -> `status: "suppressed_pup_fence"`.
-
-### 4.2 Loop, Fan-Out & Cost Guardrails
-Before delivering a wake to each resolved target:
-1. **Fan-out cap:** Max **`2`** woken targets per agent-authored message (`3` for human-authored). Additional handles on the same message get `status: "suppressed_mention_cap"`.
-2. **Hop-limit loop breaker:** Compute `next_hop = sender_hop_count + 1` (human messages reset `hop_count = 0`; agent messages inherit the triggering channel wake's `hop_count` if sent within the same turn). If `next_hop > wake_policy.max_hops` (default **`2`**), suppress wake with `status: "suppressed_hop_limit"`.
-3. **Per-target cooldown:** If `now - cursor[target_thread_id][channel_id].last_wake_ts < wake_policy.cooldown_sec` (default **`30s`**), suppress wake with `status: "suppressed_cooldown"` and `retry_after_sec`. (Human-authored messages bypass cooldown so the CEO is never throttled.)
-4. **Paid-route & Pulse safety gates:**
-   - Run the same `_providers.resolve_model_route()` check enforced in `wp-4y0.30`: if `route.get("blocked")` or `route.get("requires_confirmation")`, refuse wake (`status: "blocked_paid_route"`, surface `last_callback_blocked_reason` without spending paid API credits).
-   - If `pulse.phase == "lock_drain"`, defer wake (`status: "deferred_pulse_drain"`) instead of spawning mid-restart.
-
-### 4.3 Bounded Unread Delta Envelope (`<= 10 msgs` / `<= 2,048 bytes`)
-When all checks pass, assemble the wake prompt strictly from unread messages (`seq > last_read_seq` for `(target_thread_id, channel_id)`):
-1. Select messages with `seq > last_read_seq` up to and including the triggering message.
-2. Slice to at most the **newest `max_delta_messages` (`10`)** messages.
-3. Format each message compactly as `[#<seq> <HH:MMZ> <author.display_name>]: <body_snippet>` and trim oldest lines first until the formatted delta block is **`<= 2,048 UTF-8 bytes`** (guaranteeing at least the triggering message itself, truncated to `<= 1,600 bytes` if needed).
-4. Record `truncated_count` if older unread messages were dropped so the agent can selectively pull `GET /api/channels/<id>/messages?since=<cursor>` only if needed.
-5. Wrap in a structured envelope:
-
-```text
-[Channel Mention | #init-wp-m2a | hop: 1/2 | delta: 3/3 msgs (612B)]
-Pinned: v1 spec in review; backend wp-m2a.2 + UI wp-m2a.3 next.
----
-[#12 11:08Z System]: [Bead] wp-m2a.1 -> in_progress (Rook)
-[#13 11:11Z Rook]: Locked JSONL layout & 2KB delta cap.
-[#14 11:12Z Rook]: Drafted docs/specs/initiative-channels-v1-spec.md. @sable please review §5 sidebar & composer UX.
----
-Reply to channel (0 tokens unless you @mention): POST /api/channels/ch_init_wp-m2a/messages
+```mermaid
+stateDiagram-v2
+    [*] --> Active: Epic created (issue_type=epic, label=initiative) or sync_initiative_channels()
+    Active --> Active: Child Bead / PR / note appended (0 tokens)
+    Active --> Archived: Epic transitions to closed (posts 0-token closure summary)
+    Archived --> Active: Epic reopened (posts 0-token reopen marker, history preserved)
 ```
 
-6. Deliver into `target_thread_id` via WolfeDen's existing non-blocking `_deliver_session_reply(...)` (queued cleanly if the target is mid-turn; never blocks the HTTP `POST /api/channels/<id>/messages` caller).
-7. Immediately advance `cursors[target_thread_id][channel_id].last_read_seq = trigger_msg.seq` and `last_wake_ts = now_iso`.
+1. **Provisioning hooks (`beads_store.py` + `channels.py`):**
+   - When `POST /api/beads` creates an epic with `issue_type == "epic"` and `"initiative"` in `labels` (or `PATCH /api/beads/<id>` adds `"initiative"` to an open epic), `channels.ensure_initiative_channel(project_id, epic)` atomically creates `#init-<epic_id>` if missing, seeds `pinned_summary` with the epic title + first 240 chars of description, and posts a 0-token `system` creation marker.
+   - `channels.sync_initiative_channels(project_id)` runs lazily on the first `GET /api/channels?project_id=...` after server boot (cached with short TTL / invalidated on Bead mutations) so existing open Initiatives (`wp-06a`, `wp-4y0`, `wp-3qi`, `wp-vvg`, `wp-643`, `wp-m2a`) immediately appear without a manual migration.
+2. **Auto-archival hook:**
+   - When an Initiative epic transitions to `status == "closed"` (via `POST /api/beads/<id>/close`, `PATCH /api/beads/<id>`, or `sync_initiative_channels`), `channels.archive_initiative_channel(project_id, epic_id)` appends a 0-token `system` summary line (`Initiative closed — all child Beads completed. Channel archived (read-only history preserved).`), sets `status: "archived"`, and emits `channel_archived`.
+   - Archived channels leave the active `# Channels` list immediately and move under a collapsed `Archived` toggle (never deleted; still searchable and browsable).
+3. **Reopen hook:**
+   - If a closed Initiative epic is reopened (`open` or `in_progress`), `ensure_initiative_channel()` restores `status: "active"`, clears `archived_at`, and appends a 0-token reopen marker.
 
-### 4.4 Passive 1-Line Unread Channel Digest Header (Natural Turns)
-In `packages/wolfeden/server.py` right next to `[Pulse: ...]` and `[Project Inbox: ...]` injection (`L33070-33105`), inject a **single passive line** ONLY when an Alpha or Beta receives a natural turn AND has unread messages in `>= 1` active project channel (excluding any channel whose mention triggered that exact turn):
+---
 
+## 3. 0-Token System Channels (`#ops-pulse`, `#deploys`) & Server Event Hooks
+
+Every active project automatically gets two reserved `kind: "system"` channels (created lazily on `ensure_system_channels(project_id)` with `read_only_for_pups: true`):
+
+| Channel | Purpose | Producers (All 0 LLM Tokens) |
+| :--- | :--- | :--- |
+| **`#ops-pulse`** | Live operational heartbeat for the project/pack | `pulse.py` (wind-down `:25/:55`, lock/drain, restart resumed on `<sha>`, skip-if-clean suppressed by default to prevent noise), `task_recovery.py` (watchdog drop detections/resolutions), `janitor.py` (sweep summaries), failover events (`providers.py`/`server.py`). |
+| **`#deploys`** | Clean ship log of merged work, reviews, and releases | `pr_monitor.py` / merge & release hooks (PR merged, commit landed on `main`, release tag cut, reviewer verdict summaries for releases). |
+
+### 3.1 Concrete Server Event Hooks (Exact Wiring Points)
+
+All hooks call `channels.append_system_event(...)` inside a non-fatal `try/except` so a channel I/O hiccup can **never** break Bead mutations, Pulse restarts, or PR monitoring:
+
+1. **Bead Lifecycle Hook (`packages/wolfeden/beads_store.py`):**
+   - On `create`, `update` (status/priority change), or `close` of any child Bead whose `parent` is an Initiative epic:
+     - Appends a 1-line `kind: "bead_event"` to `#init-<parent_epic_id>` (e.g., `● wp-m2a.2 [P1] open -> in_progress (claimed by Rook)` or `✓ wp-m2a.2 closed — 42 tests green`).
+     - Consecutive transitions on the same Bead ID within 10 minutes automatically set `thread_root_id` to the first event for that Bead (or collapse via UI burst grouping) so rapid claim -> link -> close sequences stay compact!
+2. **PR & Review Verdict Hook (`packages/wolfeden/pr_monitor.py` + `server.py`):**
+   - When a tracked PR merges or a Reviewer child run finishes with a parsed verdict (`APPROVE` / `CHANGES_REQUESTED`) linked to a Bead:
+     - Appends `kind: "pr_event"` to `#init-<epic_id>` (if parent epic known) and, for merges/deploys, `kind: "deploy_event"` to `#deploys`.
+3. **Pulse Checkpoint Hook (`packages/wolfeden/pulse.py`):**
+   - Emits `kind: "pulse_event"` to `#ops-pulse` on meaningful phase transitions (`wind_down` with `drift > 0`, `lock_drain`, post-restart `online` on new `HEAD` with commit count & resumed threads).
+   - **Anti-noise rule:** `skip_if_clean` no-op windows do **not** spam `#ops-pulse` (keeps the log high-signal).
+
+**Hard invariant:** `channels.append_system_event()` forces `author.kind = "system"` and `suppress_wake = True` — it **never** parses `@mentions` and **never** schedules any LLM turn.
+
+---
+
+## 4. Zero-Wake-by-Default, Explicit `@mention` Delta Wake & Passive Digest
+
+### 4.1 Zero-Wake-by-Default Rule
+
+When `POST /api/channels/<id>/messages` executes:
+1. Validate caller auth, project fence, channel active status, and `body` length (`<= 4000` chars).
+2. Resolve canonical sender metadata (`author.display_name`, `author.handle`, `author.alias_handles`, `author.avatar_emoji`) from live Alpha roster / thread title overrides (never stale legacy handle or model name).
+3. Append message to `<id>.jsonl`, update `index.json`, advance the sender's own read cursor to `msg.seq`, and broadcast `channel_message` on `/api/events`.
+4. **Stop here (`0` tokens)** unless **all** of the following hold:
+   - `author.kind` is `"human"` or `"agent"` (never `"system"`),
+   - `suppress_wake` is not `true`,
+   - `body` contains one or more explicit `@<handle>` tokens outside fenced code blocks / inline backticks.
+
+### 4.2 `@mention` Parsing, Alias Resolution & Broadcast Ban
+
+- Regex outside backticks/code fences: `(?<![A-Za-z0-9_./-])@([a-z][a-z0-9_-]{1,31})\b` (case-insensitive, deduplicated in order of appearance).
+- **Hard-banned broadcasts in v1:** `@all`, `@here`, `@channel`, `@everyone`, `@pack` are **ignored for wake** (logged in `wake_receipts` as `status: "skipped_broadcast_disabled"`). A single message can wake **at most 3 explicit handles** (`MAX_WAKES_PER_MESSAGE = 3`; extras logged as `skipped_max_targets`).
+- **Self-mention ignored:** An agent mentioning its own handle or alias never wakes itself (`skipped_self`).
+- **Live Alpha & Alias Resolution:**
+  - Resolves `@handle` against active project Alphas (and project Betas with explicit roster handles) by matching:
+    1. Canonical handle (`rook`, `sable`, `wren`, `sara`),
+    2. Registered legacy alias (`aliases[]` — e.g., `@torin` resolves cleanly to Rook's live thread `harness:20261222-004632-cfdcfa` until Dion migrates `wolfeden-alphas.json`),
+    3. Display-name first token (case-insensitive, unique within project).
+  - Cross-project boundary preserved: `@handle` inside `#wolfepack` channels resolves **only** to threads in `#wolfepack` (or `#den` if explicitly addressing `@sara` from a project channel where Den Lead is subscribed, subject to Den Lead sovereignty). Cross-project handoffs to other repos still use `#<slug>` Bridge (`project-bridge`).
+
+### 4.3 Bounded Unread Delta Wake Envelope (`<= 10 msgs` / `<= 2048 B`)
+
+When target `@handle` is woken, WolfeDen builds a **strictly bounded delta envelope** from the target's `cursors.json` `last_read_seq` — **never** full channel history:
+
+1. Fetch messages in the channel with `seq > target.last_read_seq` (if threaded reply, include the single `thread_root` message + unread replies in that thread).
+2. Take **at most the newest 10 messages** (`MAX_DELTA_MESSAGES = 10`). If more than 10 unread messages exist, prepend a 1-line omission marker: `(... N earlier messages omitted — GET /api/channels/<id>/messages?since_seq=<cursor>)`.
+3. Serialize each line compactly: `[#<seq> <HH:MMZ> <DisplayName>]: <snippet>` and enforce a strict **`MAX_DELTA_BYTES = 2048`** UTF-8 ceiling (oldest messages in the 10-message slice drop first; the triggering `@mention` message itself is always preserved, truncated cleanly with `…` only if individually > 1400 bytes).
+4. Include `pinned_summary` (capped at `<= 512` bytes) if non-empty.
+5. Deliver into the target's live thread via WolfeDen's existing non-blocking reply queue (`_deliver_session_reply` / `sender: "channel_mention"`), passing `hop_count = msg.hop_count + 1` (for agent-originated wakes; human-originated wakes reset `hop_count = 0`).
+6. Advance target's `cursors.json` `last_read_seq` to `msg.seq` upon accepted delivery so the same delta is never re-sent.
+
+**Exact injected envelope format:**
 ```text
-[Channels: #init-wp-m2a (3 new), #ops-pulse (1 new) — GET /api/channels/<id>/messages?since=<seq>]
+[Channel @mention | #init-wp-m2a | ch_a1b2c3d4 | hop 1/2]
+Pinned: Spec locked in docs/specs/initiative-channels-v1-spec.md. Backend: Rook (wp-m2a.2). UI: Sable (wp-m2a.3).
+Unread delta (3 msg(s), seq 12..14):
+- [#12 11:02Z System]: ● wp-m2a.2 [P1] open -> in_progress
+- [#13 11:09Z Rook]: Backend REST & SSE routes landed on main.
+- [#14 11:10Z Rook]: @sable ready for wp-m2a.3 sidebar wiring!
+Reply in channel (0 tokens unless @mentioning): POST /api/channels/ch_a1b2c3d4/messages {"body":"...","thread_root_id":"chm_9f4e2a1b"}
 ```
 
-- Hard cap: top **3** channels by newest unread `last_message_at`, total line length **`<= 180 chars`** (~35 tokens).
-- Duplicate guard: skip if `"[Channels:"` is already present in `msg_body`.
-- Zero extra wakes, zero history dump — agents pull only what is relevant to their current task.
+### 4.4 Loop, Cooldown, Paid-Route & Pulse Safety Gates
+
+Every `@mention` wake must pass four server-side gates before touching the target thread:
+
+| Gate | Rule | Outcome When Tripped |
+| :--- | :--- | :--- |
+| **Hop-Limit Breaker** | Agent-to-agent channel wakes carry `hop_count` (carried across thread replies triggered by a `channel_mention`). Reject wake if `hop_count >= 2` (max 2 hops, identical to `bridge.py`). Human mentions always reset `hop_count = 0`. | Message still appends at 0 tokens; `wake_receipt.status = "skipped_hop_limit"`. |
+| **Pairwise Cooldown** | Same `(channel_id, sender_handle, target_handle)` cannot trigger >1 wake within `30s` (Human mentions bypass cooldown). | Message still appends at 0 tokens; `wake_receipt.status = "skipped_cooldown"`. |
+| **Paid-Route Gate (`wp-4y0.30`)** | Before waking `target_thread_id`, inspect `_providers.resolve_model_route()` for the target's model. If `route.blocked` or `route.requires_confirmation`, **do not wake** and surface `callback_blocked` / `skipped_paid_route_blocked`. | Zero accidental OpenRouter/paid spend. |
+| **Pulse Lock Drain** | If `pulse.phase == "lock_drain"`, skip immediate wake; unread cursor stays behind `last_seq` so the passive digest header surfaces it right after restart. | Clean checkpoint drain without stranded wakes. |
+
+### 4.5 Passive 1-Line Unread Digest Header (Natural Turns Only)
+
+In `packages/wolfeden/server.py` (right beside the `[Project Inbox: ...]` injection at `L33075-33105`), whenever a **natural turn** is delivered to a project Alpha (or Beta assigned to an Initiative) and `[Channels:` is not already present in `msg_body`:
+
+1. Call `channels.unread_summary(project_id, reader_key=thread_id)`.
+2. If `total_unread > 0`, prepend a **single compact line** (top 3 unread channels, sorted by most recent activity):
+   ```text
+   [Channels: #init-wp-m2a (3 new), #ops-pulse (2 new) — GET /api/channels/unread?project_id=proj_ad9bad73]
+   ```
+3. Cost: **~25 tokens**, paid **only** when the agent is already waking up for a real turn. Zero extra turns are ever spawned for unread digests.
 
 ---
 
-## 5. Team Den `# Channels` Sidebar & `@mention` Composer UX (`wp-m2a.3` — `@sable`)
+## 5. Team Den `# Channels` Sidebar, Threading, Burst Collapse & Composer UX (`wp-m2a.3`)
 
-### 5.1 Sidebar Structure (`packages/wolfeden/js/team-den-phase2.js`)
-Upgrade `groupSidebarItems()` and `syncSidebar()` (`team-den-phase2.js:256, 945-1075`) so the left sidebar's `# Channels` section renders clean, scannable channel rows while preserving existing Council threads:
+Owned by **Sable (`@sable`)** in `packages/wolfeden/js/team-den-phase2.js`, `js/team-den-phase3.js`, and a dedicated new helper `packages/wolfeden/js/team-den-channels.js` (keeping Classic layout 100% untouched; strictly scoped to `data-layout="team-den"`).
 
-1. **Section Ordering inside `# Channels`:**
-   - **System** (pinned compact rows at top): `#ops-pulse`, `#deploys` — subtle gear/signal icon, muted count pill when unread, never shouts with warm amber unless a failure/alert event arrived.
-   - **Initiatives**: `#init-<epic-id>` sorted by latest activity — displays short Initiative title (`Initiative: ` prefix stripped for scannability), Bead status dot (`in_progress` emerald / `open` slate), and unread count pill (`3`). Archived Initiative channels fold behind a collapsed *"Archived (N)"* toggle.
-   - **Custom** (if any exist): `#<slug>` + `+` button in the `# Channels` header to create a custom channel (Human/Alpha).
-   - **Councils** (kept visibly distinct): Existing multi-agent Council rows remain accessible under a `Councils` sub-group (or icon badge) with their `+ New Council` button intact so zero existing workflows break.
+### 5.1 Sidebar `# Channels` Section Upgrade (`js/team-den-phase2.js`)
 
-### 5.2 Channel Stage & Header
-Selecting any channel switches the main pane into the **Channel View** (sharing the unified 48px Team Den header height):
-- **Header:** `#init-wp-m2a` + Initiative title + clickable Bead epic pill (deep-links to `/tasks?bead=wp-m2a`) + **Filter chips** (`All` | `Notes` | `Events`) + **Archive** toggle (hidden on system channels).
-- **Pinned Summary Banner:** Compact collapsible 1-line strip showing `pinned_summary` (inline-editable by Human) + live child Bead progress (`2/4 done`).
-- **Message Timeline:**
-  - **System / Bead / Pulse / Deploy rows (`bead_event`, `pulse_event`, `deploy_event`, `review_verdict`, `system`):** Dense single-line log rows with muted timestamp (local timezone via `Intl.DateTimeFormat`), small category pill, and clickable `refs[]` file/Bead links.
-  - **Human & Agent Notes (`note`, `handoff`, `summary`):** Full message row with true sender name + emoji/monogram avatar (`wp-06a.23`), highlighted `@handle` pills, `refs[]` chips, and a subtle wake receipt pill when a wake occurred (e.g., `Woke @sable · 3 msgs / 612B` or `0-token log`).
-  - **Live SSE streaming:** Appends incoming `channel_message` events in real time; auto-calls `POST /api/channels/<id>/read` when scrolled to bottom.
+Upgrade the existing `# Channels` collapsible group so it displays real persistent rooms alongside existing Councils:
 
-### 5.3 Token-Aware `@mention` Composer
-- **Default state (Zero-Wake reassurance):** Displays a quiet emerald/muted badge right inside the composer footer: **`0-token log · posts do not wake agents`**.
-- **Explicit `@mention` preview:** As soon as the user types `@`, show a keyboard-navigable autocomplete popover listing active project Alphas & Betas (handle + emoji + role + presence dot). When valid `@handle`(s) are present in the draft, the composer badge dynamically switches to warm amber:
-  **`Will wake @sable (bounded delta <=10 msgs / 2KB)`** — plus a toggleable *"Log only (no wake)"* checkbox (`no_wake: true`).
-- **Broadcast guard inline:** Typing `@all`, `@everyone`, or `@here` shows a subtle inline tooltip: *"Broadcast mentions do not wake agents — mention a specific @handle to wake."*
-- **Responsive & Theme Rules:** Strictly uses WolfeDen CSS variables (`--bg`, `--surface`, `--surface-2`, `--text`, `--muted`, `--accent`, `--ok`, `--warn`, `--danger`), dark/light safe, with touch-friendly 44px targets on iPad/iOS (`wp-06a.25`).
+```text
+# CHANNELS                                       [+]
+  # ops-pulse                                     2
+  # deploys
+  ── Initiatives ──
+  # init-wp-m2a  ● 3       (Initiative Channels)
+  # init-wp-06a  ● 1       (Chat UX & Cards)
+  # init-wp-3qi            (Plugin System)
+  ── Councils ──
+  ⚖ Plugin Architecture Council
+  ▸ Archived channels (4)
+```
+
+- **Sub-ordering:** System channels pinned at top (`#ops-pulse`, `#deploys`), then active `#init-*` rooms sorted by latest activity (with unread pill count + subtle Initiative status dot), then custom channels, then active Councils (preserving existing `New Council` flow cleanly under `[+]` popover: *New Channel* / *New Council*).
+- **Standard vs Power User Mode (`wp-06a.21`):** In **Standard** mode, `#ops-pulse` and `#deploys` collapse quietly when unread count is 0 and `bead_event` chatter folds neatly; in **Power** mode, all system & custom channels stay visible with full event badges.
+
+### 5.2 Slack-Style Threading & Consecutive Same-Sender Burst Grouping (CEO Ask — `wp-06a.28` Aligned)
+
+Directly implements Dion's 2026-12-22 UX request so channels **never** devolve into a wall of stacked agent acks:
+
+1. **Native 1-Level Slack Threads (`thread_root_id`):**
+   - Any message with replies (`reply_count > 0`) renders a compact 1-line thread pill below the bubble:
+     `🧵 4 replies · Rook, Sable · Last reply 2m ago · View thread`
+   - Clicking the pill opens the full thread conversation + threaded reply composer inside `#sideDrawer`, reusing `WolfeDenTeamDenPhase3`'s existing drawer shell (`packages/wolfeden/js/team-den-phase3.js`).
+   - Posting an `ack` or clicking **Reply in thread** automatically attaches `thread_root_id` (and `reply_to_msg_id`), keeping the main channel timeline clean.
+2. **Consecutive Same-Sender Burst Grouping:**
+   - Pure client-side grouping pass (`groupChannelBursts(messages, { windowMs: 600_000 })`) collapses **2 or more consecutive top-level messages** from the **same sender** (`author.handle` or `System`) within a **10-minute window** (when none are pinned/human-interrupted or open-decision cards) into a single **Grouped Burst Card**:
+     - Shows the **latest message line** prominently (e.g., `Rook ♜ · 3 updates · 3:12 AM`), plus a `Show 2 earlier` 1-click inline expand toggle (or open in `#sideDrawer`).
+     - Shared grouping primitive (`groupConsecutiveBursts`) is designed cleanly so **`wp-06a.28`** reuses the exact same visual language for consecutive Bridge acks in DM timelines!
+3. **Canonical Live Alpha Display Names & Emoji PFPs (`wp-06a.23` + `wp-06a.28`):**
+   - Every message header displays `<avatar_emoji> <display_name>` (e.g., `♜ Rook`, `✨ Sable`, `🔧 Wren`, `🧭 Sara`) resolved from live `/api/alphas` + thread display-title overrides — **never** legacy handle `Torin` or raw model string (`gemini-4-neon-high`).
+   - Legacy messages with `author.handle == "torin"` dynamically resolve to `Rook` at render time via the live alias map.
+
+### 5.3 Channel View Header, Pinned Summary & `@mention` Composer
+
+- **Channel Header (48px Team Den bar):** `#init-wp-m2a` · Epic badge (`wp-m2a` clickable link to `/tasks?epic=wp-m2a`) · **Pinned Summary** collapsible banner (with 1-click Edit for Human/Alpha) · **0-token Feed** badge · Archive toggle.
+- **Channel Composer:**
+  - Placeholder: `Post a 0-token note to #init-wp-m2a — type @handle to wake an agent…`
+  - **Live `@mention` Autocomplete:** Typing `@` opens a crisp popover listing live project Alphas & active Betas with emoji PFP, canonical name, live presence ring (`online` / `working` / `idle`), and `$0` / stack pill. (`@all`/`@here` are intentionally omitted.)
+  - **Live Wake Preview Pill (right side of composer):**
+    - Default (no `@mention`): muted emerald pill `⚡ 0 tokens · log only`
+    - With `@sable`: amber pill `🔔 Will wake Sable (<=10 msg delta)`
+  - **Zero-Token Reactions:** Hover quick-bar (`👀`, `✅`, `🔥`, `🚀`) wired to `POST /api/channels/<id>/react` — never triggers a model turn.
+- **Read Cursor Sync:** Opening a channel or scrolling to the bottom debounces `POST /api/channels/<id>/read` (`seq = last_seq`) and clears the sidebar unread badge live.
 
 ---
 
-## 6. Alignment with Plugin `events.schema@1` (`wp-3qi`) & Core Contracts
+## 6. Alignment with Plugin System `events.schema@1` (`wp-3qi.4`)
 
-To keep `wp-m2a` cleanly integrated with Wren's Plugin System (`docs/specs/wolfeden-plugin-system-spec.md`, `packages/wolfeden/core-contracts.json`):
+To make Initiative & System Channels first-class citizens of Wren's Plugin System (`docs/specs/wolfeden-plugin-system-spec.md`) with zero breaking changes:
 
-1. **Reserved Route Prefix (`core-contracts.json`):**
-   - Add `"/api/channels"` to `reservedRoutePrefixes` alongside `/api/beads`, `/api/permissions`, `/api/updates`, and `/api/pulse` so no plugin can shadow core channel endpoints.
-2. **Read-Only Plugin Event Bus (`events.schema` `1.0.0 -> 1.1.0`, additive minor bump):**
-   - Add `"channels"` as a read-only event domain alongside `beads_store`, `projects`, `pulse`, `visual_inbox`, and `scheduler`:
-     - `channels.created` — `{ project_id, channel_id, slug, kind, initiative_id }`
-     - `channels.message_posted` — `{ project_id, channel_id, slug, seq, kind, author_handle, author_kind, body_excerpt (<=200 chars), mentions, wake_count, ts }`
-     - `channels.archived` — `{ project_id, channel_id, slug, archived }`
-     - `channels.wake_triggered` — `{ project_id, channel_id, target_handle, status, delta_count, delta_bytes, hop_count }`
-   - **Zero-leak guarantee:** Plugin events NEVER include thread tokens, raw filesystem secrets, or full unbounded message bodies; `body_excerpt` is redacted/truncated to `<= 200 chars`.
-   - **Zero-LLM-wake guarantee:** Plugins listening on `events.schema@1` are strictly read-only in v1 (e.g., Halo Hue can breathe amber on a `#ops-pulse` failure event at 0 tokens, and cannot trigger agent wakes).
-3. **Core Symbol Moves & Extracted JS:**
-   - All new channel UI logic lives in extracted JS (`packages/wolfeden/js/channels-ui.js` + `js/team-den-phase2.js`), NOT bloated inline into `index.html`, honoring `wp-3qi`'s modular `js/` boundary.
+1. **Additive Minor Contract Bump (`core-contracts.json`):**
+   - Bump `contracts["events.schema"]` from `"1.0.0"` -> `"1.1.0"` (strictly additive per SemVer rules in `plugin_contracts.py`; existing `^1.0.0` plugins stay 100% `READY`).
+2. **Read-Only `channels` Event Bus Topic Namespace:**
+   - Alongside `beads_store`, `projects`, `pulse`, `visual_inbox`, and `scheduler`, `channels.py` publishes typed read-only events onto `events.schema@1` (via a lightweight callback registry `channels.register_event_listener(fn)` that `wp-3qi.4`'s event bus attaches to cleanly — zero circular import even if `wp-m2a.2` merges before `wp-3qi.4`!):
+     - `channels.created` — `{ project_id, channel_id, slug, kind, epic_id }`
+     - `channels.message` — `{ project_id, channel_id, slug, kind, msg_id, seq, author_handle, author_kind, thread_root_id, epic_id, has_mentions }` (message `body` is **excluded by default** unless the plugin declares `permissions.events: ["channels.message:body"]`, preventing accidental PII/context leaks into third-party plugins!)
+     - `channels.archived` — `{ project_id, channel_id, slug, epic_id }`
+3. **Real Canary Use Case (Halo Hue Plugin):**
+   - A `local.hue-alerts` plugin can subscribe to `channels.message` filtered to `slug == "ops-pulse"` or `slug == "deploys"` to pulse warm amber on Pulse wind-down or celebration green on `#deploys` merges — at **0 LLM tokens** and with zero core modifications.
+4. **Security Boundary:**
+   - In v1, Plugin `events.schema@1` is strictly **read-only**. Plugins cannot post to channels or trigger `@mention` wakes in v1 (preventing plugin-driven token amplification loops).
 
 ---
 
-## 7. Execution Split & Verification Plan
+## 7. Implementation Split & Verification Plan
 
-| Bead | Owner | Scope | Key Acceptance Tests |
+### 7.1 Clean Parallel Ownership (Zero File Conflicts)
+
+| Bead | Owner | Primary Files | Scope |
 | :--- | :--- | :--- | :--- |
-| **`wp-m2a.1`** | Rook + Sable | Lock this spec (`docs/specs/initiative-channels-v1-spec.md`) & align UI/Backend contracts | Spec committed; `@sable` UX sign-off recorded |
-| **`wp-m2a.2`** [P1] | **Rook** (via `$0 local-basalt` Builder + Reviewer) | `packages/wolfeden/channels.py`, `/api/channels*` routes + `/api/events` SSE fan-out in `server.py`, Bead/Pulse/Janitor/Review 0-token hooks, `@mention` bounded delta wake (`<=10 msgs`/`<=2KB`, hop `<=2`, `30s` cooldown, paid-route gate), passive 1-line turn digest header, `core-contracts.json` update | Hermetic `tests/test_channels.py`: JSONL atomic I/O + restart recovery, 0-wake default, `@all` broadcast rejection, delta 10-msg & 2KB caps, hop-limit & cooldown enforcement, Pup fence & project fence, auto-provision & auto-archive lifecycle, passive 1-line digest cap |
-| **`wp-m2a.3`** [P1] | **Sable** | `js/channels-ui.js` + `js/team-den-phase2.js` `# Channels` sidebar (System / Initiatives / Custom / Councils), channel timeline, filter chips, pinned summary bar, token-aware `@mention` composer + live SSE updates | Node/JS DOM unit tests + light/dark visual check + zero Council regressions |
-| **`wp-m2a.4`** [P2] | **Rook** | `scripts/channel-post.py` lightweight 0-token CLI helper, standing rules / skills update (Channel vs DM vs Council vs Bridge matrix), `/guide` + `docs/glossary.md`, `scripts/sync-skills.py --check` | CLI unit tests + `sync-skills.py --check` passing across Claude, Antigravity & Codex |
+| **`wp-m2a.1`** *(this spec)* | **Rook + Sable** | `docs/specs/initiative-channels-v1-spec.md` | Joint contract lock + sign-off |
+| **`wp-m2a.2`** [P1] | **Rook** (via `$0 local-basalt` Builder Pup) | `packages/wolfeden/channels.py`, `packages/wolfeden/server.py` (thin route & digest wiring), `packages/wolfeden/beads_store.py`, `packages/wolfeden/pulse.py`, `packages/wolfeden/pr_monitor.py`, `packages/wolfeden/core-contracts.json`, `tests/test_channels.py` | Full JSONL store, REST + SSE API, Initiative auto-provision/archive, 0-token `#ops-pulse`/`#deploys` hooks, `@mention` bounded delta wake + loop/cooldown/paid-route guards, passive 1-line digest header, `events.schema` `1.1.0` listener hook |
+| **`wp-m2a.3`** [P1] | **Sable** (via UI/UX Pup + Playwright visual QA) | `packages/wolfeden/js/team-den-channels.js`, `packages/wolfeden/js/team-den-phase2.js`, `packages/wolfeden/js/team-den-phase3.js`, `packages/wolfeden/index.html` (minimal container hook + script tag), UI tests | `# Channels` sidebar upgrade, channel timeline + pinned summary, Slack-style `#sideDrawer` threads, consecutive-burst collapse (`groupConsecutiveBursts`), canonical live Alpha display names, `@mention` autocomplete + 0-token/wake preview pill, reactions |
+| **`wp-m2a.4`** [P2] | **Rook** (after `wp-m2a.2`) | `scripts/channel-post.py`, `skills/`, `templates/antigravity-plugin-AGENTS.md`, `docs/glossary.md`, `docs/faq.md`, `packages/wolfeden/guide_content.py` | Lightweight 0-token CLI helper, agent etiquette (Channel vs DM vs Council vs Bridge), `/guide` + `/glossary` + `/faq` sync, `sync-skills.py --check` |
 
-### Verification Checklist Before Closing `wp-m2a`
-- [ ] Posting 50 consecutive messages without `@mention` triggers **0** LLM turns and **0** token spend.
-- [ ] Posting `@all` / `@everyone` / `@here` triggers **0** wakes and returns `ignored_broadcast`.
-- [ ] Posting `@sable` in a channel with 40 unread messages injects **<= 10 messages** and **<= 2,048 bytes**, advances cursor, and stops agent-to-agent ping-pong at `hop_count == 2`.
-- [ ] Creating a Bead Initiative epic auto-provisions `#init-<id>`; closing it logs a summary and auto-archives the channel.
-- [ ] `#ops-pulse` receives Pulse checkpoint notices at 0 tokens; Team Den sidebar shows live unread counts over `/api/events` SSE.
+### 7.2 Mandatory Verification Checklist
+
+- **Zero-Token Invariant Test:** Posting 20 notes + 10 server `bead_event`/`pulse_event` hooks triggers **0** calls to `_deliver_session_reply` / worker spawn, emits 30 SSE `channel_message` events, and writes valid LF UTF-8 JSONL.
+- **Bounded Delta Math Test:** With 40 unread messages (~16 KB total) in `#init-wp-m2a`, an explicit `@sable` wake injects `<= 10` messages and `<= 2048` UTF-8 bytes + `pinned_summary` (`<= 512` B), includes the omission marker, and advances Sable's read cursor to `last_seq`.
+- **Loop, Broadcast & Paid-Route Gate Tests:**
+  - `@all`, `@here`, `@channel` trigger **0** wakes (`skipped_broadcast_disabled`).
+  - Agent A -> `@B` (hop 1) -> `@A` (hop 2) -> `@B` (hop 3) halts at hop 2 (`skipped_hop_limit`).
+  - Rapid duplicate `@sable` within 30s records `skipped_cooldown` (human mentions bypass).
+  - Target thread on a `blocked`/`requires_confirmation` paid route is refused (`skipped_paid_route_blocked`).
+  - System event body containing `@sable` triggers **0** wakes.
+- **Alias & True Name Test:** Mentioning `@torin` resolves to Rook's live seat; message author metadata emits canonical `display_name: "Rook"` with `alias_handles: ["torin"]`.
+- **Initiative Lifecycle Test:** Creating epic `wp-xyz` with `label=initiative` auto-creates `#init-wp-xyz`; closing `wp-xyz` posts closure note and archives `#init-wp-xyz`; reopening restores `active`.
+- **Passive Digest Header Test:** Natural turn to an Alpha with unread channels prepends a single `[Channels: ...]` line (~25 tokens); zero unread channels injects nothing.
+- **UI & Visual QA (`wp-m2a.3`):** Classic layout unaffected; Team Den `# Channels` renders System + Initiatives + Councils cleanly across Desktop/Tablet/Mobile & Dark/Light themes; consecutive same-sender bursts collapse & expand smoothly; `#sideDrawer` threads open & reply cleanly; reactions persist at 0 tokens.
