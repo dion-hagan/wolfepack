@@ -475,6 +475,44 @@ class TestFrontendLoadingAndCacheHooks(unittest.TestCase):
         ):
             self.assertIn(needle, html, f"missing expected UI perf/loading hook: {needle}")
 
+    def test_highlight_code_html_regex_avoids_redos(self):
+        import re
+        import shutil
+        import subprocess
+
+        html = (WOLFEDEN_DIR / "index.html").read_text(encoding="utf-8")
+        m = re.search(r"const reHtml = (/.*?/g);", html)
+        self.assertIsNotNone(m, "missing reHtml in index.html")
+        regex_lit = m.group(1)
+        self.assertIn('[^"\\\\]', regex_lit)
+        self.assertIn("[^'\\\\]", regex_lit)
+
+        node = shutil.which("node")
+        if node:
+            js = (
+                f"const re = {regex_lit};\n"
+                "const payload = \"<div>wasn't \" + '\\\\x'.repeat(40) + ' \"unclosed ' + '\\\\y'.repeat(40) + '</div>';\n"
+                "const t0 = Date.now();\n"
+                "while (re.exec(payload) !== null) {}\n"
+                "const dt = Date.now() - t0;\n"
+                "if (dt > 500) { console.error('SLOW:' + dt); process.exit(2); }\n"
+                "console.log('OK:' + dt);\n"
+            )
+            with tempfile.NamedTemporaryFile("w", suffix=".js", encoding="utf-8", delete=False) as tf:
+                tf.write(js)
+                tf_path = tf.name
+            try:
+                t0 = time.perf_counter()
+                proc = subprocess.run([node, tf_path], capture_output=True, text=True, timeout=5)
+                dt = time.perf_counter() - t0
+                self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+                self.assertLess(dt, 2.0)
+            finally:
+                try:
+                    os.unlink(tf_path)
+                except OSError:
+                    pass
+
 
 if __name__ == "__main__":
     unittest.main()
