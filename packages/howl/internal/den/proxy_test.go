@@ -835,7 +835,8 @@ func TestProxyBindHostSwapFailureEntersRecoveringAndRecovers(t *testing.T) {
 	var cfgMu sync.Mutex
 	lanEnabled := false
 	var listenMu sync.Mutex
-	failSwapsRemaining := 6 // fail 3 desired attempts + 3 rollback attempts
+	var requestedAddresses []string // every bind address the supervisor asked ListenFunc for
+	failSwapsRemaining := 6         // fail 3 desired attempts + 3 rollback attempts
 
 	var nextPID atomic.Int32
 	nextPID.Store(8100)
@@ -864,6 +865,12 @@ func TestProxyBindHostSwapFailureEntersRecoveringAndRecovers(t *testing.T) {
 			return map[string]interface{}{"lan_hub_enabled": lanEnabled}, nil
 		},
 		ListenFunc: func(network, address string) (net.Listener, error) {
+			// Record every requested bind address so the test can prove the
+			// supervisor really asked for the LAN (0.0.0.0) bind host.
+			listenMu.Lock()
+			requestedAddresses = append(requestedAddresses, address)
+			listenMu.Unlock()
+
 			// Initial boot binds :0; bind swaps target an explicit non-zero port.
 			if !strings.HasSuffix(address, ":0") {
 				listenMu.Lock()
@@ -874,7 +881,17 @@ func TestProxyBindHostSwapFailureEntersRecoveringAndRecovers(t *testing.T) {
 				}
 				listenMu.Unlock()
 			}
-			return net.Listen(network, address)
+
+			// Never hand a wildcard address to the real OS socket: on Windows a
+			// 0.0.0.0/:: bind raises the Defender Firewall prompt. The recorded
+			// request above still proves the supervisor asked for the public bind
+			// host, and the health probe dials 127.0.0.1, so rewriting the socket
+			// bind to loopback keeps the test hermetic.
+			bindAddr := address
+			if host, port, serr := net.SplitHostPort(address); serr == nil && (host == "0.0.0.0" || host == "::" || host == "") {
+				bindAddr = net.JoinHostPort("127.0.0.1", port)
+			}
+			return net.Listen(network, bindAddr)
 		},
 	})
 	if err != nil {
@@ -911,6 +928,22 @@ func TestProxyBindHostSwapFailureEntersRecoveringAndRecovers(t *testing.T) {
 			if rerr == nil {
 				_ = resp.Body.Close()
 				if resp.StatusCode == http.StatusOK {
+					// Prove the swap + recovery actually requested the public bind
+					// host 0.0.0.0:<port>, even though the OS socket above was
+					// rewritten to loopback to avoid the firewall prompt.
+					listenMu.Lock()
+					sawPublicBind := false
+					wantPort := strconv.Itoa(cur.PublicPort)
+					for _, addr := range requestedAddresses {
+						if host, port, aerr := net.SplitHostPort(addr); aerr == nil && host == "0.0.0.0" && port == wantPort {
+							sawPublicBind = true
+							break
+						}
+					}
+					listenMu.Unlock()
+					if !sawPublicBind {
+						t.Fatalf("expected a requested bind on 0.0.0.0:%d, got %v", cur.PublicPort, requestedAddresses)
+					}
 					return
 				}
 			}
