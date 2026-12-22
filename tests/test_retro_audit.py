@@ -14,9 +14,11 @@ import datetime
 import importlib.util
 import io
 import json
+import os
 import pathlib
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "retro-audit.py"
@@ -712,6 +714,186 @@ class TestFilters(unittest.TestCase):
             self.assertEqual(self._ids(report), ["f2"])
             report = _audit(runs_dir, since="72h", parent="beta")
             self.assertEqual(self._ids(report), ["f1", "f2"])
+
+
+class TestMtimePrefilter(unittest.TestCase):
+    """wp-8zf.4: the --since mtime pre-filter skips old runs without reading them.
+
+    Invariant under test: every write to a run's files happens at or after
+    started_at, so newest(mtime) < since - slack proves the run is outside the
+    window and neither .meta.json nor .events.jsonl needs to be opened. The
+    --until upper bound is never mtime-skippable: files can be touched after
+    the run finished.
+    """
+
+    @staticmethod
+    def _age(path, seconds):
+        """Backdate ``path``'s mtime by ``seconds`` relative to module _NOW."""
+        ts = _NOW.timestamp() - seconds
+        os.utime(path, (ts, ts))
+
+    def test_old_run_skipped_without_opening_or_parsing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runs_dir = pathlib.Path(tmp)
+            _write_run(runs_dir, "fresh", _meta("fresh"), [_result()])
+            # 10-day-old run, backdated on disk. Its meta is deliberately
+            # unparseable: if the pre-filter ever reads it, the run surfaces
+            # with empty identity fields and the spy assertions below fail.
+            (runs_dir / "ancient.meta.json").write_text("{ oops not json", encoding="utf-8")
+            (runs_dir / "ancient.events.jsonl").write_text(
+                json.dumps(_result()) + "\n", encoding="utf-8"
+            )
+            self._age(runs_dir / "ancient.meta.json", 10 * 86400)
+            self._age(runs_dir / "ancient.events.jsonl", 10 * 86400)
+
+            loaded, parsed = [], []
+            real_load, real_parse = retro._load_meta, retro.parse_events
+
+            def spy_load(path):
+                loaded.append(path)
+                return real_load(path)
+
+            def spy_parse(path):
+                parsed.append(path)
+                return real_parse(path)
+
+            with mock.patch.object(retro, "_load_meta", spy_load), \
+                    mock.patch.object(retro, "parse_events", spy_parse):
+                report = _audit(runs_dir)  # default 24h window
+
+            self.assertEqual(sorted(r["run_id"] for r in report["runs"]), ["fresh"])
+            self.assertEqual(report["files_scanned"], 2)
+            self.assertEqual(report["files_mtime_skipped"], 1)
+            # The ancient run's files were never opened or parsed.
+            self.assertEqual([p.name for p in loaded], ["fresh.meta.json"])
+            self.assertEqual([p.name for p in parsed], ["fresh.events.jsonl"])
+
+    def test_boundary_run_within_slack_is_inspected_not_skipped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runs_dir = pathlib.Path(tmp)
+            # started_at 30m before the 24h window start: inside the 1h slack,
+            # so the pre-filter must NOT skip it; _run_timestamp decides.
+            edge_started = _iso(_NOW - datetime.timedelta(hours=24, minutes=30))
+            _write_run(runs_dir, "edge", _meta(
+                "edge", started_at=edge_started, updated_at=edge_started,
+                finished_at=edge_started,
+            ), raw_events="")
+            self._age(runs_dir / "edge.meta.json", 24 * 3600 + 30 * 60)
+            self._age(runs_dir / "edge.events.jsonl", 24 * 3600 + 30 * 60)
+            # started_at 30m inside the window: included, mtime fresh.
+            in_started = _iso(_NOW - datetime.timedelta(hours=23, minutes=30))
+            _write_run(runs_dir, "in-window", _meta(
+                "in-window", started_at=in_started, updated_at=in_started,
+                finished_at=in_started,
+            ))
+            # started_at 90m before the window start: outside the slack, skipped.
+            out_started = _iso(_NOW - datetime.timedelta(hours=25, minutes=30))
+            _write_run(runs_dir, "out", _meta(
+                "out", started_at=out_started, updated_at=out_started,
+                finished_at=out_started,
+            ), raw_events="")
+            self._age(runs_dir / "out.meta.json", 25 * 3600 + 30 * 60)
+            self._age(runs_dir / "out.events.jsonl", 25 * 3600 + 30 * 60)
+
+            loaded = []
+            real_load = retro._load_meta
+
+            def spy_load(path):
+                loaded.append(path)
+                return real_load(path)
+
+            with mock.patch.object(retro, "_load_meta", spy_load):
+                report = _audit(runs_dir)
+
+            # "edge" (started 30m before since) is excluded by _run_timestamp,
+            # but only after its meta was actually read; "out" never was.
+            self.assertEqual([r["run_id"] for r in report["runs"]], ["in-window"])
+            self.assertEqual(report["files_scanned"], 3)
+            self.assertEqual(report["files_mtime_skipped"], 1)
+            self.assertEqual(
+                sorted(p.name for p in loaded),
+                ["edge.meta.json", "in-window.meta.json"],
+            )
+
+    def test_recent_mtime_old_start_is_filtered_before_events_parse(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runs_dir = pathlib.Path(tmp)
+            # Started 10 days ago but touched just now (e.g. a blocker note
+            # appended post-run): recent mtime keeps it past the pre-filter,
+            # and _run_timestamp must exclude it before parse_events runs.
+            _write_run(runs_dir, "touched", _meta(
+                "touched",
+                started_at=_iso(_NOW - datetime.timedelta(days=10)),
+                updated_at=_iso(_NOW),
+            ), [_result()])
+            # File mtimes stay "now" (default): newer than the cutoff.
+
+            parsed = []
+            real_parse = retro.parse_events
+
+            def spy_parse(path):
+                parsed.append(path)
+                return real_parse(path)
+
+            with mock.patch.object(retro, "parse_events", spy_parse):
+                report = _audit(runs_dir)
+
+            self.assertEqual(report["runs"], [])
+            self.assertEqual(report["files_scanned"], 1)
+            self.assertEqual(report["files_mtime_skipped"], 0)
+            # The events file was never opened: the window filter precedes it.
+            self.assertEqual(parsed, [])
+
+    def test_until_bound_never_skips_on_newer_mtime(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runs_dir = pathlib.Path(tmp)
+            # Started 18h ago (inside [24h, 12h]) but touched after `until`
+            # (post-run annotation): mtime > until must NOT skip it -- only
+            # the --since lower bound is mtime-skippable.
+            _write_run(runs_dir, "annotated", _meta(
+                "annotated",
+                started_at=_iso(_NOW - datetime.timedelta(hours=18)),
+                updated_at=_iso(_NOW - datetime.timedelta(hours=17)),
+                finished_at=_iso(_NOW - datetime.timedelta(hours=17)),
+            ), [_result()])
+            # File mtimes stay "now", newer than until.
+
+            report = _audit(runs_dir, since="24h", until="12h")
+
+            self.assertEqual([r["run_id"] for r in report["runs"]], ["annotated"])
+            self.assertEqual(report["files_scanned"], 1)
+            self.assertEqual(report["files_mtime_skipped"], 0)
+
+    def test_absent_since_disables_mtime_skipping(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runs_dir = pathlib.Path(tmp)
+            _write_run(runs_dir, "ancient", _meta(
+                "ancient",
+                started_at=_iso(_NOW - datetime.timedelta(days=10)),
+            ), raw_events="")
+            self._age(runs_dir / "ancient.meta.json", 10 * 86400)
+            self._age(runs_dir / "ancient.events.jsonl", 10 * 86400)
+
+            # since="" parses to None: no lower bound, so nothing is skipped.
+            report = _audit(runs_dir, since="")
+            self.assertEqual([r["run_id"] for r in report["runs"]], ["ancient"])
+            self.assertEqual(report["files_scanned"], 1)
+            self.assertEqual(report["files_mtime_skipped"], 0)
+
+    def test_slack_param_is_configurable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runs_dir = pathlib.Path(tmp)
+            # mtime 30m before the window start: inside the default 1h slack.
+            _write_run(runs_dir, "edge", _meta(
+                "edge",
+                started_at=_iso(_NOW - datetime.timedelta(hours=24, minutes=30)),
+            ), raw_events="")
+            self._age(runs_dir / "edge.meta.json", 24 * 3600 + 30 * 60)
+            self._age(runs_dir / "edge.events.jsonl", 24 * 3600 + 30 * 60)
+
+            self.assertEqual(_audit(runs_dir)["files_mtime_skipped"], 0)
+            # Zero slack moves the cutoff to exactly `since`: now skipped.
+            self.assertEqual(_audit(runs_dir, mtime_slack_sec=0)["files_mtime_skipped"], 1)
 
 
 class TestMalformedInputs(unittest.TestCase):
