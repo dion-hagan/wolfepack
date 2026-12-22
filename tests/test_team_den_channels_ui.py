@@ -1,0 +1,1555 @@
+"""Unit + DOM-contract tests for the Team Den # Channels UI module (wp-m2a.3 Phase 1).
+
+Covers ``packages/wolfeden/js/team-den-channels.js``:
+  - static invariants (file hygiene, ``node --check``, UMD dual export, export
+    surface, constants, theme-safe CSS tokens),
+  - sidebar grouping / ordering / Standard-vs-Power quiet-fold and labels,
+  - consecutive same-sender burst grouping (window, human/pinned/decision-card/
+    thread interruptions, mixed senders),
+  - canonical author resolution (legacy torin -> Rook, never raw model strings),
+  - composer mention parsing, wake-preview analysis and autocomplete ranking,
+  - XSS-escaped HTML renderers (sidebar, header, timeline, composer, drawer),
+  - the dependency-injected live controller against a mocked fetchFn
+    (load/open/read debounce/post/react/archive/pin, SSE live updates, errors).
+
+Node is executed through ``subprocess`` (same harness shape as
+``tests/test_ui_mode_phase_b.py``); every JS fixture string is a Python RAW
+string so ``\\uXXXX`` escapes reach Node intact and this Python file stays
+ASCII. Node stdout is decoded as UTF-8 because rendered HTML carries emoji.
+"""
+
+from __future__ import annotations
+
+import json
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+MODULE_JS = ROOT / "packages" / "wolfeden" / "js" / "team-den-channels.js"
+
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from tests._isolation import install_test_sandbox  # noqa: E402
+
+install_test_sandbox()
+
+REQUIRE_LINE = "const api = require(" + json.dumps(str(MODULE_JS)) + ");\n"
+
+
+def _script(js_body: str) -> str:
+    """Wrap a JS body so it can require the module under test."""
+    return REQUIRE_LINE + js_body
+
+
+def _run_node(script: str):
+    """Run ``script`` under Node and parse its single-line JSON stdout."""
+    node = shutil.which("node")
+    if node is None:
+        raise unittest.SkipTest("node is not installed; JS module tests require Node.js")
+    with tempfile.TemporaryDirectory(prefix="wp-m2a3-channels-") as tmpdir:
+        run_js = pathlib.Path(tmpdir) / "run.js"
+        run_js.write_text(script, encoding="utf-8", newline="\n")
+        proc = subprocess.run(
+            [node, str(run_js)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=25,
+            check=False,
+        )
+    if proc.returncode != 0:
+        raise AssertionError(
+            "node script failed (rc=%s)\nSTDOUT:\n%s\nSTDERR:\n%s"
+            % (proc.returncode, proc.stdout, proc.stderr)
+        )
+    text = proc.stdout.strip()
+    if not text:
+        raise AssertionError("node script printed no JSON\nSTDERR:\n%s" % proc.stderr)
+    return json.loads(text)
+
+
+def _run_async_node(js_body: str):
+    """Run an async JS body; fails the test loudly on any rejection."""
+    wrapped = (
+        "(async function () {\n"
+        + js_body
+        + "\n})().catch(function (e) { console.error(String((e && e.stack) || e)); process.exit(1); });\n"
+    )
+    return _run_node(_script(wrapped))
+
+
+# ---------------------------------------------------------------------------
+# Shared JS fixtures (RAW strings: \uXXXX escapes are evaluated by Node)
+# ---------------------------------------------------------------------------
+
+FIXTURES_JS = r"""
+var T0 = 1700000000000;
+function iso(ms) { return new Date(ms).toISOString(); }
+var ALPHAS = [
+  { handle: "rook", name: "Rook", aliases: ["torin"], avatar_emoji: "♜", role: "den_lead" },
+  { handle: "sable", name: "Sable", aliases: ["sab"], avatar_emoji: "🦊", role: "beta" },
+  { handle: "wren", name: "Wren", aliases: [], avatar_emoji: "🐦", role: "pup", stack_label: "sonnet" }
+];
+var CHANNELS = [
+  { id: "c-ops", project_id: "p1", slug: "ops-pulse", kind: "system", status: "active", unread_count: 0, last_message_at: iso(T0 - 3600000), last_seq: 5 },
+  { id: "c-dep", project_id: "p1", slug: "deploys", kind: "system", status: "active", unread_count: 3, last_message_at: iso(T0 - 1800000), last_seq: 12 },
+  { id: "c-rel", project_id: "p1", slug: "releases", kind: "system", status: "active", unread_count: 0, last_message_at: iso(T0 - 600000), last_seq: 3 },
+  { id: "c-epic-a", project_id: "p1", slug: "init-channels", kind: "initiative", status: "active", display_name: "Channels UI", initiative_id: "epic-1", unread_count: 2, last_message_at: iso(T0 - 900000), last_seq: 8, pinned_summary: "Ship the channel UI." },
+  { id: "c-epic-b", project_id: "p1", slug: "init-auth", kind: "initiative", status: "active", display_name: "Auth", initiative_id: "epic-2", unread_count: 0, last_message_at: iso(T0 - 300000), last_seq: 4 },
+  { id: "c-custom", project_id: "p1", slug: "general", kind: "custom", status: "active", display_name: "General", unread_count: 1, last_message_at: iso(T0 - 120000), last_seq: 2 },
+  { id: "c-arch", project_id: "p1", slug: "old-stuff", kind: "custom", status: "archived", display_name: "Old Stuff", unread_count: 9, last_message_at: iso(T0 - 86400000), last_seq: 1 },
+  { id: "c-p2", project_id: "p2", slug: "p2-feed", kind: "custom", status: "active", display_name: "P2", unread_count: 7, last_message_at: iso(T0 - 60000), last_seq: 1 }
+];
+var COUNCILS = [
+  { id: "cn1", project_id: "p1", topic: "Design Council" },
+  { id: "cn2", project_id: "p2", topic: "Other Council" }
+];
+function agentAuthor(handle, name, emoji) {
+  return { kind: "agent", handle: handle, display_name: name || handle, avatar_emoji: emoji || "" };
+}
+function humanAuthor(handle, name) {
+  return { kind: "human", handle: handle, display_name: name || handle };
+}
+function sysAuthor() { return { kind: "system" }; }
+function mkMsg(id, seq, author, tsMs, extra) {
+  var m = { id: id, seq: seq, author: author, ts: iso(tsMs), body: "body-" + id, kind: "note" };
+  if (extra) { Object.keys(extra).forEach(function (k) { m[k] = extra[k]; }); }
+  return m;
+}
+function shape(groups) {
+  return groups.map(function (g) {
+    if (g.type === "burst") return "burst:" + g.count + ":" + g.latest.id + ":" + g.senderHandle;
+    return "single:" + g.message.id;
+  });
+}
+function mkResp(status, data) {
+  return { status: status, ok: status >= 200 && status < 300, json: function () { return Promise.resolve(data); } };
+}
+function mkFetch(script) {
+  var calls = [];
+  var idx = 0;
+  var fn = function (url, init) {
+    calls.push({ url: url, method: init.method, body: init.body ? JSON.parse(init.body) : null });
+    var step = idx < script.length ? script[idx] : { data: { ok: true } };
+    idx += 1;
+    if (step.reject) return Promise.reject(new Error(step.reject));
+    return Promise.resolve(mkResp(step.status || 200, step.data));
+  };
+  fn.calls = calls;
+  return fn;
+}
+function mkFakeWin() {
+  var w = { pending: 0, last: null };
+  w.setTimeout = function (fn, ms) { w.pending += 1; w.last = { fn: fn, ms: ms }; return w.pending; };
+  w.clearTimeout = function () { w.pending = 0; };
+  return w;
+}
+"""
+
+
+class TestStaticInvariants(unittest.TestCase):
+    def test_module_file_exists(self):
+        self.assertTrue(MODULE_JS.is_file(), "missing " + str(MODULE_JS))
+        self.assertGreater(MODULE_JS.stat().st_size, 10000)
+
+    def test_module_lf_only_and_no_bom(self):
+        raw = MODULE_JS.read_bytes()
+        self.assertNotIn(b"\r", raw, "module must use LF endings only")
+        self.assertFalse(raw.startswith(b"\xef\xbb\xbf"), "module must not start with a BOM")
+        raw.decode("utf-8")  # raises when the file is not valid UTF-8
+
+    def test_this_test_file_is_lf_and_bom_free(self):
+        raw = pathlib.Path(__file__).resolve().read_bytes()
+        self.assertNotIn(b"\r", raw, "test file must use LF endings only")
+        self.assertFalse(raw.startswith(b"\xef\xbb\xbf"), "test file must not start with a BOM")
+
+    def test_node_syntax_check(self):
+        node = shutil.which("node")
+        if node is None:
+            raise unittest.SkipTest("node is not installed")
+        proc = subprocess.run(
+            [node, "--check", str(MODULE_JS)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=25,
+            check=False,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            "node --check failed:\nSTDOUT:\n%s\nSTDERR:\n%s" % (proc.stdout, proc.stderr),
+        )
+
+    def test_umd_dual_export(self):
+        out = _run_node(_script(
+            "console.log(JSON.stringify({ same: api === globalThis.WolfeDenTeamDenChannels,"
+            " keys: Object.keys(api).length }));"
+        ))
+        self.assertTrue(out["same"], "require() must return the same object as window.WolfeDenTeamDenChannels")
+        self.assertGreaterEqual(out["keys"], 30)
+
+    def test_function_export_surface(self):
+        names = [
+            "escHtml", "parseTimestampMs", "classifyPresenceState", "formatClockTime",
+            "formatRelativeTime", "looksLikeModelString", "groupChannelsForSidebar",
+            "groupConsecutiveBursts", "resolveChannelAuthor", "parseMentionHandles",
+            "analyzeComposerDraft", "filterMentionCandidates", "renderChannelsSidebarHtml",
+            "renderChannelHeaderHtml", "renderChannelTimelineHtml",
+            "renderChannelComposerHtml", "renderThreadDrawerBodyHtml",
+            "createChannelController",
+        ]
+        body = "var out = {};\n" + "".join(
+            "out[%s] = typeof api[%s];\n" % (json.dumps(n), json.dumps(n)) for n in names
+        ) + "console.log(JSON.stringify(out));"
+        out = _run_node(_script(body))
+        for name in names:
+            self.assertEqual(out[name], "function", name + " must be exported as a function")
+
+    def test_constants(self):
+        out = _run_node(_script(r"""
+console.log(JSON.stringify({
+  burst: api.BURST_WINDOW_MS_DEFAULT,
+  limit: api.OPEN_CHANNEL_LIMIT,
+  broadcast: api.BROADCAST_HANDLES,
+  quick: api.QUICK_REACTIONS,
+  zero: api.ZERO_TOKEN_LABEL,
+  suppressed: api.SUPPRESSED_LABEL,
+  wakePrefix: api.WAKE_LABEL_PREFIX,
+  power: api.WAKE_POWER_SUFFIX,
+  hint: api.BROADCAST_HINT,
+  noteKinds: api.NOTE_KINDS,
+  eventKinds: api.EVENT_KINDS
+}));
+"""))
+        self.assertEqual(out["burst"], 600000)
+        self.assertEqual(out["limit"], 80)
+        self.assertEqual(out["broadcast"], ["all", "everyone", "here", "channel", "pack", "team"])
+        self.assertEqual(out["quick"], ["\U0001F440", "✅", "\U0001F525", "\U0001F680"])
+        self.assertEqual(out["zero"], "0 tokens · log only")
+        self.assertEqual(out["suppressed"], "0 tokens · log only (wake suppressed)")
+        self.assertEqual(out["wakePrefix"], "Will wake ")
+        self.assertEqual(out["power"], "(<=10 msgs / 2KB)")
+        self.assertIn("@handle", out["hint"])
+        self.assertEqual(out["noteKinds"], ["note", "handoff", "ack", "summary"])
+        self.assertEqual(
+            out["eventKinds"],
+            ["bead_event", "pr_event", "pulse_event", "deploy_event", "review_verdict", "system"],
+        )
+
+    def test_css_is_theme_safe_and_token_only(self):
+        css = _run_node(_script(
+            "console.log(JSON.stringify({css: api.TEAM_DEN_CHANNELS_CSS}));"
+        ))["css"]
+        self.assertIn("var(--td-", css)
+        self.assertNotIn("http://", css)
+        self.assertNotIn("https://", css)
+        self.assertNotIn("url(", css)
+        self.assertIsNone(re.search(r"#[0-9a-fA-F]{3,8}\b", css), "no hard-coded hex colours")
+        allowed = {"--surface", "--text", "--muted", "--border", "--accent"}
+        # Only custom properties inside var() are theme tokens; class-name
+        # modifiers like `.tdch-wake-pill--suppressed` are not.
+        for token in sorted(set(re.findall(r"var\(\s*(--[a-zA-Z0-9_-]+)", css))):
+            self.assertTrue(
+                token.startswith("--td-") or token in allowed,
+                "unexpected CSS custom property " + token,
+            )
+        self.assertIn(
+            '.tdch-sidebar[data-ui-mode="standard"] .tdch-row[data-tdch-quiet-hidden="true"] { display: none; }',
+            css,
+        )
+
+
+class TestGroupChannelsForSidebar(unittest.TestCase):
+    def _group(self, opts_js="{uiMode: 'standard', nowMs: T0}"):
+        return _run_node(_script(FIXTURES_JS + r"""
+var g = api.groupChannelsForSidebar(CHANNELS, COUNCILS, """ + opts_js + r""");
+function ids(rows) { return rows.map(function (r) { return r.id; }); }
+console.log(JSON.stringify({
+  uiMode: g.uiMode,
+  system: ids(g.system),
+  initiatives: ids(g.initiatives),
+  custom: ids(g.custom),
+  councils: g.councils.map(function (r) { return r.id; }),
+  archived: ids(g.archived),
+  archivedCount: g.archivedCount,
+  totalUnread: g.totalUnread,
+  quiet: g.system.map(function (r) { return r.quietHidden; }),
+  initLabels: g.initiatives.map(function (r) { return r.label + "|" + r.subLabel; }),
+  councilLabel: g.councils.length ? g.councils[0].label : "",
+  councilIsCouncil: g.councils.length ? Boolean(g.councils[0].isCouncil) : false
+}));
+"""))
+
+    def test_system_order_pins_ops_pulse_then_deploys(self):
+        out = self._group()
+        self.assertEqual(out["system"], ["c-ops", "c-dep", "c-rel"])
+
+    def test_initiatives_sorted_by_latest_activity_desc(self):
+        out = self._group()
+        # c-epic-b last_message_at T0-300000 is newer than c-epic-a T0-900000.
+        self.assertEqual(out["initiatives"], ["c-epic-b", "c-epic-a"])
+
+    def test_standard_mode_quiet_folds_read_system_rows(self):
+        out = self._group()
+        self.assertEqual(out["uiMode"], "standard")
+        # ops-pulse (0 unread) and releases (0 unread) fold; deploys (3) shows.
+        self.assertEqual(out["quiet"], [True, False, True])
+
+    def test_power_mode_shows_every_system_row(self):
+        out = self._group("{uiMode: 'power', nowMs: T0}")
+        self.assertEqual(out["uiMode"], "power")
+        self.assertEqual(out["quiet"], [False, False, False])
+
+    def test_standard_initiative_labels_display_name_primary(self):
+        out = self._group()
+        self.assertEqual(out["initLabels"], ["Auth|#init-auth", "Channels UI|#init-channels"])
+
+    def test_power_initiative_labels_slug_primary(self):
+        out = self._group("{uiMode: 'power', nowMs: T0}")
+        self.assertEqual(out["initLabels"], ["init-auth|Auth", "init-channels|Channels UI"])
+
+    def test_archived_bucket_and_counts(self):
+        out = self._group("{uiMode: 'standard', activeProjectId: 'p1', nowMs: T0}")
+        self.assertEqual(out["archived"], ["c-arch"])
+        self.assertEqual(out["archivedCount"], 1)
+        self.assertEqual(out["custom"], ["c-custom"])
+
+    def test_councils_project_fenced(self):
+        out = self._group("{uiMode: 'standard', activeProjectId: 'p1', nowMs: T0}")
+        self.assertEqual(out["councils"], ["cn1"])
+        self.assertEqual(out["councilLabel"], "Design Council")
+        self.assertTrue(out["councilIsCouncil"])
+        out_unfenced = self._group()
+        self.assertEqual(out_unfenced["councils"], ["cn1", "cn2"])
+
+    def test_total_unread_project_fenced_vs_all(self):
+        out = self._group("{uiMode: 'standard', activeProjectId: 'p1', nowMs: T0}")
+        # p1 active only: deploys 3 + epic-a 2 + general 1 = 6 (archived excluded).
+        self.assertEqual(out["totalUnread"], 6)
+        out_all = _run_node(_script(FIXTURES_JS + r"""
+var g = api.groupChannelsForSidebar(CHANNELS, COUNCILS, { uiMode: "standard", nowMs: T0 });
+console.log(JSON.stringify({ totalUnread: g.totalUnread }));
+"""))
+        # Unfenced adds c-p2 (7); archived 9 still excluded.
+        self.assertEqual(out_all["totalUnread"], 13)
+
+    def test_default_ui_mode_is_standard(self):
+        out = _run_node(_script(FIXTURES_JS + r"""
+var g = api.groupChannelsForSidebar(CHANNELS, COUNCILS);
+console.log(JSON.stringify({ uiMode: g.uiMode, quiet: g.system.map(function (r) { return r.quietHidden; }) }));
+"""))
+        self.assertEqual(out["uiMode"], "standard")
+        self.assertEqual(out["quiet"], [True, False, True])
+
+    def test_empty_and_null_inputs_are_safe(self):
+        out = _run_node(_script(FIXTURES_JS + r"""
+var g = api.groupChannelsForSidebar(null, null, { uiMode: "standard", nowMs: T0 });
+console.log(JSON.stringify({
+  system: g.system.length, initiatives: g.initiatives.length, custom: g.custom.length,
+  councils: g.councils.length, archived: g.archived.length, totalUnread: g.totalUnread
+}));
+"""))
+        self.assertEqual(
+            out,
+            {"system": 0, "initiatives": 0, "custom": 0, "councils": 0, "archived": 0, "totalUnread": 0},
+        )
+
+
+class TestGroupConsecutiveBursts(unittest.TestCase):
+    def _bursts(self, msgs_js, opts_js="undefined"):
+        return _run_node(_script(FIXTURES_JS + r"""
+var msgs = """ + msgs_js + r""";
+var groups = api.groupConsecutiveBursts(msgs, """ + opts_js + r""");
+console.log(JSON.stringify({ trace: shape(groups), groups: groups.map(function (g) {
+  return g.type === "burst"
+    ? { type: "burst", id: g.id, count: g.count, latest: g.latest.id, sender: g.senderHandle,
+        earlier: g.earlier.map(function (m) { return m.id; }), authorHandle: (g.author && g.author.handle) || "" }
+    : { type: "single", id: g.message.id };
+}) }));
+"""))
+
+    def test_default_window_collapses_consecutive_same_sender(self):
+        out = self._bursts(r"""[
+          mkMsg("m1", 1, agentAuthor("sable", "Sable"), T0),
+          mkMsg("m2", 2, agentAuthor("sable", "Sable"), T0 + 60000),
+          mkMsg("m3", 3, agentAuthor("sable", "Sable"), T0 + 120000)
+        ]""")
+        self.assertEqual(out["trace"], ["burst:3:m3:sable"])
+        burst = out["groups"][0]
+        self.assertEqual(burst["count"], 3)
+        self.assertEqual(burst["earlier"], ["m1", "m2"])
+        self.assertEqual(burst["latest"], "m3")
+        self.assertEqual(burst["sender"], "sable")
+        self.assertEqual(burst["authorHandle"], "sable")
+        self.assertTrue(burst["id"].startswith("burst:"))
+
+    def test_gap_over_window_splits(self):
+        out = self._bursts(r"""[
+          mkMsg("b1", 1, agentAuthor("sable", "Sable"), T0),
+          mkMsg("b2", 2, agentAuthor("sable", "Sable"), T0 + 300000),
+          mkMsg("b3", 3, agentAuthor("sable", "Sable"), T0 + 1200000)
+        ]""")
+        self.assertEqual(out["trace"], ["burst:2:b2:sable", "single:b3"])
+
+    def test_boundary_gap_exactly_window_collapses(self):
+        out = self._bursts(r"""[
+          mkMsg("g1", 1, agentAuthor("sable", "Sable"), T0),
+          mkMsg("g2", 2, agentAuthor("sable", "Sable"), T0 + 600000)
+        ]""")
+        self.assertEqual(out["trace"], ["burst:2:g2:sable"])
+
+    def test_human_message_interrupts_burst(self):
+        out = self._bursts(r"""[
+          mkMsg("d1", 1, agentAuthor("sable", "Sable"), T0),
+          mkMsg("d2", 2, agentAuthor("sable", "Sable"), T0 + 60000),
+          mkMsg("dh", 3, humanAuthor("dion", "Dion"), T0 + 120000),
+          mkMsg("d4", 4, agentAuthor("sable", "Sable"), T0 + 180000)
+        ]""")
+        self.assertEqual(out["trace"], ["burst:2:d2:sable", "single:dh", "single:d4"])
+
+    def test_pinned_message_interrupts_burst(self):
+        out = self._bursts(r"""[
+          mkMsg("e1", 1, agentAuthor("sable", "Sable"), T0),
+          mkMsg("e2", 2, agentAuthor("sable", "Sable"), T0 + 60000),
+          mkMsg("e3", 3, agentAuthor("sable", "Sable"), T0 + 120000, { pinned: true }),
+          mkMsg("e4", 4, agentAuthor("sable", "Sable"), T0 + 180000),
+          mkMsg("e5", 5, agentAuthor("sable", "Sable"), T0 + 240000)
+        ]""")
+        self.assertEqual(out["trace"], ["burst:2:e2:sable", "single:e3", "burst:2:e5:sable"])
+
+    def test_meta_pinned_disqualifies(self):
+        out = self._bursts(r"""[
+          mkMsg("p1", 1, agentAuthor("sable", "Sable"), T0),
+          mkMsg("p2", 2, agentAuthor("sable", "Sable"), T0 + 60000, { meta: { pinned: true } })
+        ]""")
+        self.assertEqual(out["trace"], ["single:p1", "single:p2"])
+
+    def test_decision_card_interrupts(self):
+        out = self._bursts(r"""[
+          mkMsg("f1", 1, agentAuthor("sable", "Sable"), T0),
+          mkMsg("f2", 2, agentAuthor("sable", "Sable"), T0 + 60000, { meta: { card_type: "decision" } }),
+          mkMsg("f3", 3, agentAuthor("sable", "Sable"), T0 + 120000),
+          mkMsg("f4", 4, agentAuthor("sable", "Sable"), T0 + 180000)
+        ]""")
+        self.assertEqual(out["trace"], ["single:f1", "single:f2", "burst:2:f4:sable"])
+
+    def test_decision_card_kind_disqualifies(self):
+        out = self._bursts(r"""[
+          mkMsg("k1", 1, agentAuthor("sable", "Sable"), T0),
+          mkMsg("k2", 2, agentAuthor("sable", "Sable"), T0 + 60000, { kind: "decision_card" })
+        ]""")
+        self.assertEqual(out["trace"], ["single:k1", "single:k2"])
+
+    def test_thread_root_with_replies_disqualifies(self):
+        out = self._bursts(r"""[
+          mkMsg("r1", 1, agentAuthor("sable", "Sable"), T0),
+          mkMsg("r2", 2, agentAuthor("sable", "Sable"), T0 + 60000, { reply_count: 2 })
+        ]""")
+        self.assertEqual(out["trace"], ["single:r1", "single:r2"])
+
+    def test_threaded_replies_never_join_bursts(self):
+        out = self._bursts(r"""[
+          mkMsg("i1", 1, agentAuthor("sable", "Sable"), T0),
+          mkMsg("i2", 2, agentAuthor("rook", "Rook"), T0 + 60000, { thread_root_id: "i1" }),
+          mkMsg("i3", 3, agentAuthor("wren", "Wren"), T0 + 120000, { thread_root_id: "i1" })
+        ]""")
+        self.assertEqual(out["trace"], ["single:i1", "single:i2", "single:i3"])
+
+    def test_mixed_senders_split(self):
+        out = self._bursts(r"""[
+          mkMsg("s1", 1, agentAuthor("sable", "Sable"), T0),
+          mkMsg("s2", 2, agentAuthor("rook", "Rook"), T0 + 60000),
+          mkMsg("s3", 3, agentAuthor("sable", "Sable"), T0 + 120000)
+        ]""")
+        self.assertEqual(out["trace"], ["single:s1", "single:s2", "single:s3"])
+
+    def test_system_pair_collapses_with_system_sender(self):
+        out = self._bursts(r"""[
+          mkMsg("z1", 1, sysAuthor(), T0),
+          mkMsg("z2", 2, sysAuthor(), T0 + 60000, { kind: "system" })
+        ]""")
+        self.assertEqual(out["trace"], ["burst:2:z2:system"])
+        self.assertEqual(out["groups"][0]["id"], "burst:z1:z2")
+
+    def test_custom_window_ms(self):
+        msgs = r"""[
+          mkMsg("w1", 1, agentAuthor("sable", "Sable"), T0),
+          mkMsg("w2", 2, agentAuthor("sable", "Sable"), T0 + 90000)
+        ]"""
+        self.assertEqual(self._bursts(msgs, "{windowMs: 60000}")["trace"], ["single:w1", "single:w2"])
+        out = self._bursts(msgs, "{windowMs: 120000}")
+        self.assertEqual(out["trace"], ["burst:2:w2:sable"])
+
+    def test_single_and_empty_inputs(self):
+        out = self._bursts(r"""[mkMsg("only", 1, agentAuthor("sable", "Sable"), T0)]""")
+        self.assertEqual(out["trace"], ["single:only"])
+        out_empty = self._bursts("[]")
+        self.assertEqual(out_empty["trace"], [])
+        out_null = _run_node(_script(FIXTURES_JS + r"""
+console.log(JSON.stringify({ trace: shape(api.groupConsecutiveBursts(null)) }));
+"""))
+        self.assertEqual(out_null["trace"], [])
+
+    def test_unparseable_timestamp_splits(self):
+        out = self._bursts(r"""[
+          { id: "n1", seq: 1, author: agentAuthor("sable", "Sable"), ts: null, body: "a", kind: "note" },
+          { id: "n2", seq: 2, author: agentAuthor("sable", "Sable"), ts: iso(T0), body: "b", kind: "note" }
+        ]""")
+        self.assertEqual(out["trace"], ["single:n1", "single:n2"])
+
+
+class TestResolveChannelAuthor(unittest.TestCase):
+    def _resolve(self, author_js, alphas_js="ALPHAS"):
+        return _run_node(_script(FIXTURES_JS + r"""
+var a = api.resolveChannelAuthor(""" + author_js + r""", """ + alphas_js + r""");
+console.log(JSON.stringify(a));
+"""))
+
+    def test_legacy_torin_resolves_to_rook_via_roster(self):
+        a = self._resolve(r'{ kind: "agent", handle: "torin" }')
+        self.assertEqual(a["displayName"], "Rook")
+        self.assertEqual(a["handle"], "rook")
+        self.assertEqual(a["avatarEmoji"], "♜")  # chess-king PFP from the roster
+        self.assertTrue(a["resolved"])
+        self.assertEqual(a["resolvedVia"], "roster")
+        self.assertEqual(a["originalHandle"], "torin")
+        self.assertFalse(a["isSystem"])
+        self.assertFalse(a["isHuman"])
+
+    def test_legacy_torin_falls_back_without_roster(self):
+        a = self._resolve(r'{ kind: "agent", handle: "torin" }', "[]")
+        self.assertEqual(a["displayName"], "Rook")
+        self.assertEqual(a["resolvedVia"], "legacy")
+        self.assertEqual(a["handle"], "torin")
+        self.assertEqual(a["avatarEmoji"], "\U0001F916")
+
+    def test_roster_alias_handles_key_form(self):
+        a = self._resolve(
+            r'{ kind: "agent", handle: "torin" }',
+            r'[{ handle: "rook", name: "Rook", alias_handles: ["torin"], avatar_emoji: "♜" }]',
+        )
+        self.assertEqual(a["displayName"], "Rook")
+        self.assertEqual(a["handle"], "rook")
+        self.assertEqual(a["resolvedVia"], "roster")
+
+    def test_author_own_alias_handles_resolve(self):
+        a = self._resolve(r'{ kind: "agent", handle: "x9", alias_handles: ["torin"] }')
+        self.assertEqual(a["displayName"], "Rook")
+        self.assertEqual(a["handle"], "rook")
+        self.assertEqual(a["resolvedVia"], "roster")
+
+    def test_map_shaped_roster(self):
+        a = self._resolve(
+            r'{ kind: "agent", handle: "sab" }',
+            r'{ sab: { name: "Sable", avatar_emoji: "🦊", role: "beta" } }',
+        )
+        self.assertEqual(a["displayName"], "Sable")
+        self.assertEqual(a["handle"], "sab")
+        self.assertEqual(a["avatarEmoji"], "\U0001F98A")
+        self.assertEqual(a["resolvedVia"], "roster")
+
+    def test_display_name_first_token_matches_roster(self):
+        a = self._resolve(r'{ kind: "agent", handle: "z8", display_name: "Rook the Bold" }')
+        self.assertEqual(a["displayName"], "Rook")
+        self.assertEqual(a["handle"], "rook")
+        self.assertEqual(a["resolvedVia"], "roster")
+
+    def test_author_level_emoji_key_and_capitalized_fallback(self):
+        a = self._resolve(r'{ kind: "agent", handle: "ghost9", emoji: "👻" }')
+        self.assertEqual(a["displayName"], "Ghost9")
+        self.assertEqual(a["avatarEmoji"], "\U0001F47B")
+
+    def test_system_author(self):
+        a = self._resolve(r"{ kind: 'system' }")
+        self.assertEqual(a["displayName"], "System")
+        self.assertEqual(a["avatarEmoji"], "⚙️")
+        self.assertTrue(a["isSystem"])
+        self.assertFalse(a["isHuman"])
+        self.assertEqual(a["handle"], "system")
+
+    def test_human_author(self):
+        a = self._resolve(r'{ kind: "human", handle: "dion", display_name: "Dion" }')
+        self.assertEqual(a["displayName"], "Dion")
+        self.assertTrue(a["isHuman"])
+        self.assertFalse(a["isSystem"])
+        self.assertEqual(a["avatarEmoji"], "\U0001F464")
+        bare = self._resolve(r'{ kind: "human", handle: "maya" }')
+        self.assertEqual(bare["displayName"], "Maya")
+        bloomed = self._resolve(r'{ kind: "human", handle: "ana", display_name: "Ana", avatar_emoji: "🌸" }')
+        self.assertEqual(bloomed["avatarEmoji"], "\U0001F338")
+
+    def test_model_string_handles_never_reach_display(self):
+        cases = [
+            (r'{ kind: "agent", handle: "gemini-4-pro" }', "gemini-4-pro"),
+            (r'{ kind: "agent", handle: "basalt/llama-3-70b" }', "basalt/llama-3-70b"),
+            (r'{ kind: "agent", handle: "gpt-5-mini" }', "gpt-5-mini"),
+        ]
+        for author_js, model in cases:
+            a = self._resolve(author_js)
+            self.assertEqual(a["displayName"], "Agent", model)
+            self.assertEqual(a["avatarEmoji"], "\U0001F916", model)
+            self.assertNotIn(model.split("/")[0].split("-")[0], a["displayName"].lower())
+
+    def test_model_string_display_names_fall_back_to_handle(self):
+        a = self._resolve(r'{ kind: "agent", handle: "w1", display_name: "claude-opus-4-5" }')
+        self.assertEqual(a["displayName"], "W1")
+        b = self._resolve(r'{ kind: "agent", handle: "w2", display_name: "basalt/llama-3-70b" }')
+        self.assertEqual(b["displayName"], "W2")
+
+    def test_dump_contains_no_model_vendor_strings(self):
+        out = _run_node(_script(FIXTURES_JS + r"""
+var authors = [
+  { kind: "agent", handle: "g9", display_name: "gemini-4-pro" },
+  { kind: "agent", handle: "h8", display_name: "claude-opus-4-5" },
+  { kind: "agent", handle: "h7", avatar_emoji: "basalt" },
+  { kind: "agent", handle: "torin" }
+];
+var dump = JSON.stringify(authors.map(function (a) { return api.resolveChannelAuthor(a, ALPHAS); }));
+var vendors = ["gemini", "claude", "basalt", "llama", "gpt"];
+var leaks = vendors.filter(function (v) { return dump.indexOf(v) !== -1; });
+console.log(JSON.stringify({ leaks: leaks, dump: dump }));
+"""))
+        self.assertEqual(out["leaks"], [])
+        self.assertIn("Rook", out["dump"])
+        self.assertIn("\U0001F916", out["dump"])  # vendor-token emoji replaced by the agent fallback
+
+
+class TestComposerMentions(unittest.TestCase):
+    def test_parse_mention_handles_mirrors_channels_py(self):
+        out = _run_node(_script(FIXTURES_JS + r"""
+var cases = [
+  "hey @sable and @rook",
+  "run `@sable` now",
+  "```\n@all ping @sable\n```",
+  "before ```\n@sable\n``` after @rook",
+  "PING @SABLE @Rook",
+  "@a @ab",
+  "foo@sable",
+  "@sable @sable @sab",
+  "",
+  null
+];
+var out = cases.map(function (c) { return api.parseMentionHandles(c); });
+console.log(JSON.stringify(out));
+"""))
+        self.assertEqual(out[0], ["sable", "rook"])
+        self.assertEqual(out[1], [], "inline code spans never wake")
+        self.assertEqual(out[2], [], "fenced blocks never wake")
+        self.assertEqual(out[3], ["rook"])
+        self.assertEqual(out[4], ["sable", "rook"])
+        self.assertEqual(out[5], ["ab"], "single-char handles are not mentions")
+        self.assertEqual(out[6], [], "@ inside a word is not a mention")
+        self.assertEqual(out[7], ["sable", "sab"])
+        self.assertEqual(out[8], [])
+        self.assertEqual(out[9], [])
+
+    def test_zero_token_default_preview(self):
+        out = _run_node(_script(FIXTURES_JS + r"""
+var a = api.analyzeComposerDraft("", ALPHAS, {});
+console.log(JSON.stringify({
+  mentions: a.mentions, wake: a.wakeTargets, broadcasts: a.broadcasts,
+  unknown: a.unknownMentions, hint: a.broadcastHint,
+  mode: a.wakePreview.mode, label: a.wakePreview.label,
+  hasTargets: Object.prototype.hasOwnProperty.call(a.wakePreview, "targets")
+}));
+"""))
+        self.assertEqual(out["mentions"], [])
+        self.assertEqual(out["wake"], [])
+        self.assertEqual(out["broadcasts"], [])
+        self.assertEqual(out["unknown"], [])
+        self.assertEqual(out["hint"], "")
+        self.assertEqual(out["mode"], "zero_token")
+        self.assertEqual(out["label"], "0 tokens · log only")
+        self.assertFalse(out["hasTargets"], "zero_token preview carries no targets key")
+
+    def test_wake_preview_for_agent_mention(self):
+        out = _run_node(_script(FIXTURES_JS + r"""
+var a = api.analyzeComposerDraft("ship it @sable", ALPHAS, {});
+console.log(JSON.stringify({
+  mentions: a.mentions, mode: a.wakePreview.mode, label: a.wakePreview.label,
+  power: a.wakePreview.powerSuffix, targets: a.wakeTargets
+}));
+"""))
+        self.assertEqual(out["mentions"], ["sable"])
+        self.assertEqual(out["mode"], "wake")
+        self.assertEqual(out["label"], "Will wake Sable")
+        self.assertEqual(out["power"], "(<=10 msgs / 2KB)")
+        self.assertEqual(len(out["targets"]), 1)
+        t = out["targets"][0]
+        self.assertEqual(t["handle"], "sable")
+        self.assertEqual(t["displayName"], "Sable")
+        self.assertEqual(t["source"], "roster")
+        self.assertEqual(t["avatarEmoji"], "\U0001F98A")
+
+    def test_suppressed_wake_preview(self):
+        out = _run_node(_script(FIXTURES_JS + r"""
+var a = api.analyzeComposerDraft("@sable", ALPHAS, { suppressWake: true });
+console.log(JSON.stringify({
+  mode: a.wakePreview.mode, label: a.wakePreview.label,
+  targets: a.wakeTargets.length,
+  hasPower: Object.prototype.hasOwnProperty.call(a.wakePreview, "powerSuffix")
+}));
+"""))
+        self.assertEqual(out["mode"], "suppressed")
+        self.assertEqual(out["label"], "0 tokens · log only (wake suppressed)")
+        self.assertEqual(out["targets"], 1)
+        self.assertFalse(out["hasPower"])
+
+    def test_broadcast_handles_never_wake(self):
+        out = _run_node(_script(FIXTURES_JS + r"""
+var a = api.analyzeComposerDraft("@all @here", ALPHAS, {});
+var b = api.analyzeComposerDraft("@all @everyone @here @channel @pack @team", ALPHAS, {});
+console.log(JSON.stringify({
+  broadcasts: a.broadcasts, wake: a.wakeTargets.length, mode: a.wakePreview.mode,
+  hint: a.broadcastHint, hintIsConstant: a.broadcastHint === api.BROADCAST_HINT,
+  allBroadcasts: b.broadcasts.length
+}));
+"""))
+        self.assertEqual(out["broadcasts"], ["all", "here"])
+        self.assertEqual(out["wake"], 0)
+        self.assertEqual(out["mode"], "zero_token")
+        self.assertEqual(out["hint"], "Broadcasts don't wake agents — pick a specific @handle.")
+        self.assertTrue(out["hintIsConstant"])
+        self.assertEqual(out["allBroadcasts"], 6)
+
+    def test_legacy_alias_mention_wakes_rook(self):
+        out = _run_node(_script(FIXTURES_JS + r"""
+var a = api.analyzeComposerDraft("@torin please review", ALPHAS, {});
+console.log(JSON.stringify({ label: a.wakePreview.label, targets: a.wakeTargets.map(function (t) { return t.handle; }) }));
+"""))
+        self.assertEqual(out["label"], "Will wake Rook")
+        self.assertEqual(out["targets"], ["rook"])
+
+    def test_session_fallback_resolution(self):
+        out = _run_node(_script(FIXTURES_JS + r"""
+var a = api.analyzeComposerDraft("@wren", [], {
+  sessions: [{ id: "th1", alpha_handle: "wren", display_title: "Wren Pup", role: "pup" }]
+});
+console.log(JSON.stringify({ targets: a.wakeTargets }));
+"""))
+        self.assertEqual(len(out["targets"]), 1)
+        t = out["targets"][0]
+        self.assertEqual(t["source"], "session")
+        self.assertEqual(t["threadId"], "th1")
+        self.assertEqual(t["displayName"], "Wren Pup")
+        self.assertEqual(t["role"], "pup")
+
+    def test_unknown_mention_reported(self):
+        out = _run_node(_script(FIXTURES_JS + r"""
+var a = api.analyzeComposerDraft("@nobody99", ALPHAS, {});
+console.log(JSON.stringify({
+  unknown: a.unknownMentions, wake: a.wakeTargets.length, mode: a.wakePreview.mode, hint: a.broadcastHint
+}));
+"""))
+        self.assertEqual(out["unknown"], ["nobody99"])
+        self.assertEqual(out["wake"], 0)
+        self.assertEqual(out["mode"], "zero_token")
+        self.assertEqual(out["hint"], "")
+
+    def test_duplicate_resolved_targets_collapse(self):
+        out = _run_node(_script(FIXTURES_JS + r"""
+var a = api.analyzeComposerDraft("@sable @sab", ALPHAS, {});
+console.log(JSON.stringify({ mentions: a.mentions, targets: a.wakeTargets.length }));
+"""))
+        self.assertEqual(out["mentions"], ["sable", "sab"])
+        self.assertEqual(out["targets"], 1, "alias and handle of the same Alpha collapse to one wake target")
+
+    def test_mixed_broadcast_and_agent(self):
+        out = _run_node(_script(FIXTURES_JS + r"""
+var a = api.analyzeComposerDraft("@all @rook", ALPHAS, {});
+console.log(JSON.stringify({
+  broadcasts: a.broadcasts, targets: a.wakeTargets.map(function (t) { return t.handle; }),
+  mode: a.wakePreview.mode, label: a.wakePreview.label, hint: a.broadcastHint !== ""
+}));
+"""))
+        self.assertEqual(out["broadcasts"], ["all"])
+        self.assertEqual(out["targets"], ["rook"])
+        self.assertEqual(out["mode"], "wake")
+        self.assertEqual(out["label"], "Will wake Rook")
+        self.assertTrue(out["hint"])
+
+    def test_candidate_filter_prefix_ranking(self):
+        out = _run_node(_script(FIXTURES_JS + r"""
+var sa = api.filterMentionCandidates("sa", ALPHAS, []);
+var tor = api.filterMentionCandidates("tor", ALPHAS, []);
+var wr = api.filterMentionCandidates("wr", ALPHAS, []);
+var empty = api.filterMentionCandidates("", ALPHAS, []);
+console.log(JSON.stringify({
+  sa: sa.map(function (c) { return c.handle; }),
+  tor: tor.map(function (c) { return c.handle; }),
+  wr: wr,
+  empty: empty.map(function (c) { return c.handle; }),
+  keys: JSON.stringify(Object.keys(sa[0]))
+}));
+"""))
+        self.assertEqual(out["sa"], ["sable"])
+        self.assertEqual(out["tor"], ["rook"], "alias-prefix rank beats nothing else")
+        self.assertEqual(out["wr"][0]["handle"], "wren")
+        self.assertEqual(out["wr"][0]["stackLabel"], "sonnet")
+        self.assertEqual(out["wr"][0]["role"], "pup")
+        self.assertEqual(out["empty"], ["rook", "sable", "wren"])
+        self.assertEqual(
+            out["keys"],
+            '["handle","displayName","avatarEmoji","presence","role","stackLabel"]',
+        )
+
+    def test_candidate_rank_ordering_handle_alias_name_substring(self):
+        out = _run_node(_script(FIXTURES_JS + r"""
+var roster = [
+  { handle: "robot2", name: "Rob", aliases: [] },
+  { handle: "teamlead1", name: "Robin", aliases: [] },
+  { handle: "sable", name: "Sable", aliases: ["sab"] }
+];
+var ro = api.filterMentionCandidates("ro", roster, []).map(function (c) { return c.handle; });
+var abl = api.filterMentionCandidates("abl", roster, []).map(function (c) { return c.handle; });
+console.log(JSON.stringify({ ro: ro, abl: abl }));
+"""))
+        self.assertEqual(out["ro"], ["robot2", "teamlead1"], "handle prefix (0) beats name prefix (2)")
+        self.assertEqual(out["abl"], ["sable"], "substring hit (4) still surfaces")
+
+    def test_candidate_presence_ranking_and_cap(self):
+        out = _run_node(_script(FIXTURES_JS + r"""
+var sessions = [
+  { alpha_handle: "sable", status: "working" },
+  { alpha_handle: "wren", status: "blocked" }
+];
+var ordered = api.filterMentionCandidates("", ALPHAS, sessions).map(function (c) {
+  return c.handle + ":" + c.presence;
+});
+var many = [];
+for (var i = 1; i <= 12; i += 1) { many.push({ handle: "agent" + i, name: "Agent" + i }); }
+var capped = api.filterMentionCandidates("", many, []).length;
+console.log(JSON.stringify({ ordered: ordered, capped: capped }));
+"""))
+        self.assertEqual(out["ordered"], ["sable:working", "wren:blocked", "rook:idle"])
+        self.assertEqual(out["capped"], 8, "candidate list caps at MENTION_CANDIDATE_CAP")
+
+    def test_candidate_filter_excludes_broadcast_handles(self):
+        out = _run_node(_script(FIXTURES_JS + r"""
+var roster = ALPHAS.concat([{ handle: "all", name: "All" }, { handle: "team", name: "Team" }]);
+var cands = api.filterMentionCandidates("", roster, []).map(function (c) { return c.handle; });
+console.log(JSON.stringify({ cands: cands }));
+"""))
+        self.assertNotIn("all", out["cands"])
+        self.assertNotIn("team", out["cands"])
+        self.assertIn("sable", out["cands"])
+
+
+class TestRenderers(unittest.TestCase):
+    def test_sidebar_structure_order_and_hooks(self):
+        out = _run_node(_script(FIXTURES_JS + r"""
+var g = api.groupChannelsForSidebar(CHANNELS, COUNCILS, { uiMode: "standard", activeProjectId: "p1", nowMs: T0 });
+var html = api.renderChannelsSidebarHtml(g, "c-epic-a", { uiMode: "standard" });
+console.log(JSON.stringify({ html: html }));
+"""))
+        html = out["html"]
+        self.assertIn('<div class="tdch-sidebar" data-ui-mode="standard">', html)
+        self.assertIn("# Channels", html)
+        self.assertIn('data-channel-new="channel"', html)
+        self.assertIn('data-channel-new="council"', html)
+        # Active row: exact attribute order (class -> id -> kind -> aria-current).
+        self.assertIn(
+            '<button type="button" class="tdch-row is-active" data-channel-id="c-epic-a"'
+            ' data-tdch-kind="initiative" aria-current="true">',
+            html,
+        )
+        # Standard-mode quiet fold hook on the read system rows.
+        self.assertIn(
+            '<button type="button" class="tdch-row tdch-row--quiet" data-channel-id="c-ops"'
+            ' data-tdch-kind="system" data-tdch-quiet-hidden="true">',
+            html,
+        )
+        i_sys = html.index('data-tdch-group="system"')
+        i_init = html.index('data-tdch-group="initiatives"')
+        i_custom = html.index('data-tdch-group="custom"')
+        i_council = html.index('data-tdch-group="councils"')
+        self.assertLess(i_sys, i_init)
+        self.assertLess(i_init, i_custom)
+        self.assertLess(i_custom, i_council)
+        self.assertIn('<details class="tdch-archived" data-tdch-archived="true">', html)
+        self.assertIn("▸ Archived channels (1)", html)
+        self.assertIn('data-unread-count="3"', html)
+        self.assertIn('data-council-id="cn1"', html)
+        self.assertIn("⚖", html)  # council hash glyph
+        self.assertIn("tdch-init-dot", html)
+        self.assertIn('<span class="tdch-row-sublabel">#init-channels</span>', html)
+
+    def test_sidebar_power_mode_has_no_quiet_fold(self):
+        out = _run_node(_script(FIXTURES_JS + r"""
+var g = api.groupChannelsForSidebar(CHANNELS, COUNCILS, { uiMode: "power", activeProjectId: "p1", nowMs: T0 });
+var html = api.renderChannelsSidebarHtml(g, null, { uiMode: "power" });
+console.log(JSON.stringify({ html: html }));
+"""))
+        html = out["html"]
+        self.assertIn('data-ui-mode="power"', html)
+        self.assertNotIn("tdch-row--quiet", html)
+        self.assertNotIn("data-tdch-quiet-hidden", html)
+        self.assertIn('<span class="tdch-row-label">init-channels</span>', html)
+
+    def test_header_structure_48px_chips_epic_and_pin(self):
+        out = _run_node(_script(FIXTURES_JS + r"""
+var ch = CHANNELS.filter(function (c) { return c.id === "c-epic-a"; })[0];
+var html = api.renderChannelHeaderHtml(ch, {});
+console.log(JSON.stringify({ html: html }));
+"""))
+        html = out["html"]
+        self.assertIn('<div class="tdch-header-wrap" data-channel-header-wrap-id="c-epic-a">', html)
+        self.assertIn(
+            '<header class="tdch-header" data-channel-header-id="c-epic-a"'
+            ' data-channel-kind="initiative" style="height:48px">',
+            html,
+        )
+        self.assertIn('<span class="tdch-header-slug">#init-channels</span>', html)
+        self.assertIn('<span class="tdch-header-title">Channels UI</span>', html)
+        self.assertIn('data-open-epic="epic-1"', html)
+        self.assertIn(">Epic epic-1</button>", html)
+        self.assertIn("0-token Feed", html)
+        self.assertIn(
+            '<button type="button" role="tab" class="tdch-filter-chip is-active"'
+            ' data-channel-filter="all" aria-selected="true">All</button>',
+            html,
+        )
+        self.assertIn(
+            '<button type="button" role="tab" class="tdch-filter-chip"'
+            ' data-channel-filter="notes" aria-selected="false">Notes</button>',
+            html,
+        )
+        self.assertIn(
+            '<button type="button" class="tdch-archive-btn" data-channel-archive="c-epic-a"'
+            ' data-channel-archive-state="active" title="Archive channel">Archive</button>',
+            html,
+        )
+        self.assertIn('data-tdch-pin-banner="c-epic-a"', html)
+        self.assertIn('data-tdch-pin-open="false"', html)
+        self.assertIn("\U0001F4CC", html)  # pin icon
+        self.assertIn('<span class="tdch-pin-text">Ship the channel UI.</span>', html)
+        self.assertIn('<button type="button" class="tdch-pin-edit" data-channel-edit-pin="c-epic-a">Edit</button>', html)
+
+    def test_header_system_archive_disabled_and_archived_unarchive(self):
+        out = _run_node(_script(FIXTURES_JS + r"""
+var sysCh = CHANNELS.filter(function (c) { return c.id === "c-ops"; })[0];
+var archCh = CHANNELS.filter(function (c) { return c.id === "c-arch"; })[0];
+console.log(JSON.stringify({
+  sys: api.renderChannelHeaderHtml(sysCh, {}),
+  arch: api.renderChannelHeaderHtml(archCh, {})
+}));
+"""))
+        self.assertIn('disabled title="System channels cannot be archived"', out["sys"])
+        self.assertIn(
+            '<button type="button" class="tdch-archive-btn" data-channel-archive="c-arch"'
+            ' data-channel-archive-state="archived" title="Unarchive channel">Unarchive</button>',
+            out["arch"],
+        )
+        self.assertIn('<span class="tdch-pin-text tdch-muted">No pinned summary yet</span>', out["arch"])
+
+    def test_header_filter_chip_activation(self):
+        out = _run_node(_script(FIXTURES_JS + r"""
+var ch = CHANNELS.filter(function (c) { return c.id === "c-epic-a"; })[0];
+var html = api.renderChannelHeaderHtml(ch, { filter: "notes" });
+console.log(JSON.stringify({ html: html }));
+"""))
+        html = out["html"]
+        self.assertIn('class="tdch-filter-chip is-active" data-channel-filter="notes" aria-selected="true"', html)
+        self.assertIn('class="tdch-filter-chip" data-channel-filter="all" aria-selected="false"', html)
+
+    def test_timeline_burst_card_collapsed_and_expanded(self):
+        msgs_js = r"""[
+          mkMsg("t1", 1, agentAuthor("sable", "Sable"), T0),
+          mkMsg("t2", 2, agentAuthor("sable", "Sable"), T0 + 60000),
+          mkMsg("t3", 3, agentAuthor("sable", "Sable"), T0 + 120000),
+          mkMsg("s5", 4, agentAuthor("rook", "Rook"), T0 + 180000)
+        ]"""
+        out = _run_node(_script(FIXTURES_JS + r"""
+var msgs = """ + msgs_js + r""";
+var opts = { nowMs: T0 + 600000, alphas: ALPHAS };
+console.log(JSON.stringify({
+  collapsed: api.renderChannelTimelineHtml(msgs, opts),
+  expanded: api.renderChannelTimelineHtml(msgs, Object.assign({ expandedBurstIds: ["burst:t1:t3"] }, opts))
+}));
+"""))
+        html = out["collapsed"]
+        self.assertIn('<div class="tdch-timeline" data-channel-timeline="true">', html)
+        self.assertIn('<article class="tdch-burst" data-burst-id="burst:t1:t3" data-burst-expanded="false">', html)
+        self.assertIn(">3 updates</span>", html)
+        self.assertIn('<div class="tdch-burst-earlier" data-burst-earlier="burst:t1:t3" hidden>', html)
+        self.assertIn(
+            '<button type="button" class="tdch-burst-toggle" data-burst-toggle="burst:t1:t3">Show 2 earlier</button>',
+            html,
+        )
+        self.assertIn(
+            '<article class="tdch-msg" data-msg-id="s5" data-msg-seq="4" data-msg-kind="note">', html
+        )
+        self.assertIn('data-quick-react-for="s5"', html)
+        self.assertEqual(html.count('class="tdch-react-btn"'), 4, "quick-react bar on the single card only")
+        expanded = out["expanded"]
+        self.assertIn('data-burst-expanded="true"', expanded)
+        self.assertIn(">Hide earlier</button>", expanded)
+        self.assertNotIn('data-burst-earlier="burst:t1:t3" hidden', expanded)
+        self.assertIn('<div class="tdch-burst-earlier" data-burst-earlier="burst:t1:t3">', expanded)
+        self.assertIn('<div class="tdch-burst-earlier-item" data-msg-id="t1">', expanded)
+
+    def test_timeline_thread_pill_event_pill_and_author(self):
+        out = _run_node(_script(FIXTURES_JS + r"""
+var root = mkMsg("t4", 5, agentAuthor("rook", "Rook"), T0, {
+  reply_count: 2, reply_authors: ["Rook", "Sable"], last_reply_at: iso(T0 + 360000)
+});
+var ev = mkMsg("ev1", 6, sysAuthor(), T0 + 60000, { kind: "pr_event" });
+var legacy = mkMsg("au1", 7, { kind: "agent", handle: "torin", display_name: "torin" }, T0 + 120000);
+var nl = mkMsg("nl1", 8, agentAuthor("sable", "Sable"), T0 + 180000, { body: "line1\nline2" });
+var html = api.renderChannelTimelineHtml([root, ev, legacy, nl], {
+  nowMs: T0 + 960000, alphas: ALPHAS
+});
+console.log(JSON.stringify({ html: html }));
+"""))
+        html = out["html"]
+        self.assertIn('data-open-channel-thread="t4"', html)
+        self.assertIn(
+            "\U0001F9F5 2 replies · Rook, Sable · Last reply 10m ago · View thread",
+            html,
+        )
+        self.assertIn('data-channel-event-kind="pr_event"', html)
+        self.assertIn(">PR event</span>", html)
+        self.assertIn('<span class="tdch-msg-author">Rook</span>', html)
+        self.assertNotIn("torin", html, "legacy handle must never render")
+        self.assertIn("line1<br>line2", html)
+
+    def test_timeline_reactions_and_empty_state(self):
+        out = _run_node(_script(FIXTURES_JS + r"""
+var rc = mkMsg("rc1", 1, agentAuthor("sable", "Sable"), T0, { reactions: { "👀": ["a", "b"] } });
+console.log(JSON.stringify({
+  withRx: api.renderChannelTimelineHtml([rc], { nowMs: T0, alphas: ALPHAS }),
+  empty: api.renderChannelTimelineHtml([], { nowMs: T0, alphas: ALPHAS })
+}));
+"""))
+        self.assertIn('data-reaction-emoji="\U0001F440"', out["withRx"])
+        self.assertIn('<span class="tdch-reaction-count">2</span>', out["withRx"])
+        self.assertIn(
+            '<div class="tdch-timeline-empty">No messages yet — post the first 0-token note.</div>',
+            out["empty"],
+        )
+
+    def test_timeline_note_and_event_filters(self):
+        out = _run_node(_script(FIXTURES_JS + r"""
+var msgs = [
+  mkMsg("n1", 1, agentAuthor("sable", "Sable"), T0),
+  mkMsg("e1", 2, sysAuthor(), T0 + 60000, { kind: "bead_event" }),
+  mkMsg("n2", 3, agentAuthor("rook", "Rook"), T0 + 120000)
+];
+var opts = { nowMs: T0 + 600000, alphas: ALPHAS };
+console.log(JSON.stringify({
+  notes: api.renderChannelTimelineHtml(msgs, Object.assign({ filter: "notes" }, opts)),
+  events: api.renderChannelTimelineHtml(msgs, Object.assign({ filter: "events" }, opts))
+}));
+"""))
+        self.assertIn('data-msg-kind="note"', out["notes"])
+        self.assertNotIn("data-channel-event-kind", out["notes"])
+        self.assertIn('data-channel-event-kind="bead_event"', out["events"])
+        self.assertNotIn('data-msg-kind="note"', out["events"])
+
+    def test_composer_structure_and_wake_pills(self):
+        out = _run_node(_script(FIXTURES_JS + r"""
+var ch = { id: "c-dep", slug: "deploys", kind: "system" };
+console.log(JSON.stringify({
+  zero: api.renderChannelComposerHtml(ch, "", { alphas: ALPHAS }),
+  wake: api.renderChannelComposerHtml(ch, "@sable", { alphas: ALPHAS }),
+  power: api.renderChannelComposerHtml(ch, "@sable", { alphas: ALPHAS, uiMode: "power" }),
+  suppressed: api.renderChannelComposerHtml(ch, "@sable", { alphas: ALPHAS, suppressWake: true }),
+  noSlug: api.renderChannelComposerHtml({ id: "c1" }, "", {})
+}));
+"""))
+        zero = out["zero"]
+        self.assertIn('<div class="tdch-composer-wrap" data-channel-composer-wrap-id="c-dep">', zero)
+        self.assertIn('<div class="tdch-composer" data-channel-composer-id="c-dep">', zero)
+        self.assertIn('<div class="tdch-mention-pop" data-tdch-mention-pop="true" hidden></div>', zero)
+        self.assertIn('data-channel-composer-input="true"', zero)
+        self.assertIn(
+            'placeholder="Post a 0-token note to #deploys — type @handle to wake an agent…"',
+            zero,
+        )
+        self.assertIn(
+            '<span class="tdch-wake-pill tdch-wake-pill--zero" data-wake-mode="zero_token">'
+            "⚡ 0 tokens · log only</span>",
+            zero,
+        )
+        self.assertIn(
+            '<button type="button" class="tdch-suppress-toggle" data-channel-suppress-wake="true"'
+            ' aria-pressed="false">Log only (no wake)</button>',
+            zero,
+        )
+        self.assertNotIn("data-tdch-broadcast-hint", zero)
+        self.assertIn(
+            '<span class="tdch-wake-pill tdch-wake-pill--wake" data-wake-mode="wake">'
+            "\U0001F514 Will wake Sable</span>",
+            out["wake"],
+        )
+        self.assertNotIn("(<=10 msgs / 2KB)", out["wake"], "power suffix hidden in standard mode")
+        # The suffix passes through escHtml, so "<=" renders as "&lt;=".
+        self.assertIn("Will wake Sable (&lt;=10 msgs / 2KB)</span>", out["power"])
+        self.assertIn('data-wake-mode="suppressed"', out["suppressed"])
+        self.assertIn("tdch-wake-pill--suppressed", out["suppressed"])
+        self.assertIn("0 tokens · log only (wake suppressed)", out["suppressed"])
+        self.assertIn('aria-pressed="true"', out["suppressed"])
+        self.assertIn(
+            'placeholder="Post a 0-token note — type @handle to wake an agent…"',
+            out["noSlug"],
+        )
+
+    def test_composer_broadcast_hint_and_draft_preserved(self):
+        out = _run_node(_script(FIXTURES_JS + r"""
+var ch = { id: "c-dep", slug: "deploys", kind: "system" };
+var hintHtml = api.renderChannelComposerHtml(ch, "@all status", { alphas: ALPHAS });
+var draftHtml = api.renderChannelComposerHtml(ch, "@rook hello", { alphas: ALPHAS });
+console.log(JSON.stringify({ hintHtml: hintHtml, draftHtml: draftHtml }));
+"""))
+        self.assertIn(
+            '<div class="tdch-broadcast-hint" data-tdch-broadcast-hint="true">'
+            "Broadcasts don't wake agents — pick a specific @handle.</div>",
+            out["hintHtml"],
+        )
+        self.assertIn(">@rook hello</textarea>", out["draftHtml"])
+        self.assertNotIn("data-tdch-broadcast-hint", out["draftHtml"])
+
+    def test_thread_drawer_body(self):
+        out = _run_node(_script(FIXTURES_JS + r"""
+var root = mkMsg("t4", 5, agentAuthor("rook", "Rook"), T0, { reply_count: 2 });
+var r1 = mkMsg("tr1", 6, agentAuthor("sable", "Sable"), T0 + 60000, { thread_root_id: "t4" });
+var r2 = mkMsg("tr2", 7, humanAuthor("dion", "Dion"), T0 + 120000, { thread_root_id: "t4" });
+var emptyRoot = mkMsg("t9", 9, agentAuthor("rook", "Rook"), T0, {});
+console.log(JSON.stringify({
+  full: api.renderThreadDrawerBodyHtml(root, [r1, r2], { nowMs: T0 + 600000, alphas: ALPHAS }),
+  empty: api.renderThreadDrawerBodyHtml(emptyRoot, [], { nowMs: T0 + 600000, alphas: ALPHAS })
+}));
+"""))
+        html = out["full"]
+        self.assertIn('<div class="tdch-thread-drawer" data-thread-root-id="t4">', html)
+        self.assertIn('<div class="tdch-thread-root" data-msg-id="t4">', html)
+        self.assertIn("<div class=\"tdch-msg-body\">body-t4</div>", html)
+        self.assertIn('<div class="tdch-thread-count">\U0001F9F5 2 replies</div>', html)
+        self.assertIn('<div class="tdch-thread-replies" data-thread-replies="true">', html)
+        self.assertIn('<article class="tdch-thread-reply" data-msg-id="tr1">', html)
+        self.assertIn('<article class="tdch-thread-reply" data-msg-id="tr2">', html)
+        self.assertIn("Dion", html)
+        self.assertIn(
+            '<textarea class="tdch-thread-reply-input" data-thread-reply-input="true" rows="2"'
+            ' placeholder="Reply in thread — 0 tokens unless you @mention"></textarea>',
+            html,
+        )
+        self.assertIn(
+            '<button type="button" class="tdch-thread-submit" data-thread-reply-submit="true"'
+            ' data-thread-root-id="t4">Reply in thread</button>',
+            html,
+        )
+        self.assertNotIn("tdch-thread-empty", html)
+        empty = out["empty"]
+        self.assertIn(
+            '<div class="tdch-thread-empty">No replies yet — start the thread.</div>', empty
+        )
+        self.assertNotIn("tdch-thread-count", empty)
+
+
+class TestRendererXss(unittest.TestCase):
+    XSS_SCRIPT = "<script>alert(1)</script>"
+    ATTR_BREAK = '"><img src=x onerror=alert(1)>'
+    EVENT_INJECT = "' onmouseover='alert(2)"
+
+    def _assert_escaped(self, html):
+        self.assertNotIn("<script", html)
+        self.assertNotIn("<img src=x", html)
+        self.assertNotIn("' onmouseover=", html)
+        self.assertNotIn('" onmouseover=', html)
+        self.assertIn("&lt;script&gt;", html)
+        self.assertIn("&quot;&gt;&lt;img src=x onerror=alert(1)&gt;", html)
+        self.assertIn("&#39; onmouseover=&#39;alert(2)", html)
+
+    def test_esc_html_unit(self):
+        out = _run_node(_script(r"""
+console.log(JSON.stringify({
+  a: api.escHtml("<a href=\"x\">&'"),
+  b: api.escHtml(null),
+  c: api.escHtml(undefined),
+  d: api.escHtml(0)
+}));
+"""))
+        self.assertEqual(out["a"], "&lt;a href=&quot;x&quot;&gt;&amp;&#39;")
+        self.assertEqual(out["b"], "")
+        self.assertEqual(out["c"], "")
+        self.assertEqual(out["d"], "0")
+
+    def test_sidebar_escapes_channels_and_councils(self):
+        out = _run_node(_script(FIXTURES_JS + r"""
+var XSS1 = "<script>alert(1)</script>";
+var XSS2 = '"><img src=x onerror=alert(1)>';
+var XSS3 = "' onmouseover='alert(2)";
+var channels = [
+  { id: "x1", project_id: "p1", slug: XSS1, kind: "custom", status: "active", display_name: XSS2, unread_count: 0, last_message_at: iso(T0) },
+  { id: "x2", project_id: "p1", slug: "safe", kind: "system", status: "active", unread_count: 0, last_message_at: iso(T0) }
+];
+var councils = [{ id: "cx", project_id: "p1", topic: XSS3 }];
+var g = api.groupChannelsForSidebar(channels, councils, { uiMode: "standard", nowMs: T0 });
+var html = api.renderChannelsSidebarHtml(g, "x1", { uiMode: "standard" });
+console.log(JSON.stringify({ html: html }));
+"""))
+        html = out["html"]
+        self.assertNotIn("<script", html)
+        self.assertNotIn("<img src=x", html)
+        self.assertNotIn("' onmouseover=", html)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html)
+        self.assertIn("&quot;&gt;&lt;img src=x onerror=alert(1)&gt;", html)
+        self.assertIn("&#39; onmouseover=&#39;alert(2)", html)
+
+    def test_header_escapes_slug_title_pinned_and_epic(self):
+        out = _run_node(_script(FIXTURES_JS + r"""
+var XSS1 = "<script>alert(1)</script>";
+var XSS2 = '"><img src=x onerror=alert(1)>';
+var XSS3 = "' onmouseover='alert(2)";
+var ch = {
+  id: "hx", slug: XSS1, title: XSS2, display_name: XSS3,
+  initiative_id: "epic-<1>", pinned_summary: XSS3, kind: "custom", status: "active"
+};
+var html = api.renderChannelHeaderHtml(ch, {});
+console.log(JSON.stringify({ html: html }));
+"""))
+        html = out["html"]
+        self.assertNotIn("<script", html)
+        self.assertNotIn("<img src=x", html)
+        self.assertNotIn("' onmouseover=", html)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html)
+        self.assertIn("&quot;&gt;&lt;img src=x onerror=alert(1)&gt;", html)
+        self.assertIn("&#39; onmouseover=&#39;alert(2)", html)
+        self.assertIn('data-open-epic="epic-&lt;1&gt;"', html)
+
+    def test_timeline_escapes_bodies_authors_and_reactions(self):
+        out = _run_node(_script(FIXTURES_JS + r"""
+var XSS1 = "<script>alert(1)</script>";
+var XSS2 = '"><img src=x onerror=alert(1)>';
+var XSS3 = "' onmouseover='alert(2)";
+var msgs = [
+  mkMsg("mx1", 1, { kind: "agent", handle: "h1", display_name: XSS3 }, T0, { body: XSS1 }),
+  mkMsg("mx2", 2, agentAuthor("sable", "Sable"), T0 + 60000, { body: "l1\n" + XSS2 }),
+  mkMsg("mx3", 3, agentAuthor("rook", "Rook"), T0 + 120000, { body: XSS1, reactions: { [XSS3]: ["a"] } })
+];
+var html = api.renderChannelTimelineHtml(msgs, { nowMs: T0 + 600000, alphas: ALPHAS });
+console.log(JSON.stringify({ html: html }));
+"""))
+        html = out["html"]
+        self.assertNotIn("<script", html)
+        self.assertNotIn("<img src=x", html)
+        self.assertNotIn("' onmouseover=", html)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html)
+        self.assertIn("l1<br>&quot;&gt;&lt;img src=x onerror=alert(1)&gt;", html)
+        self.assertIn("&#39; onmouseover=&#39;alert(2)", html)
+        self.assertIn('data-reaction-emoji="&#39; onmouseover=&#39;alert(2)"', html)
+
+    def test_composer_and_drawer_escape_payloads(self):
+        out = _run_node(_script(FIXTURES_JS + r"""
+var XSS1 = "<script>alert(1)</script>";
+var XSS2 = '"><img src=x onerror=alert(1)>';
+var XSS3 = "' onmouseover='alert(2)";
+var chHtml = api.renderChannelComposerHtml({ id: "cx", slug: XSS1 }, XSS2 + " @all", { alphas: ALPHAS });
+var root = mkMsg("dx", 1, agentAuthor("sable", "Sable"), T0, { body: XSS1 });
+var reply = mkMsg("dxr", 2, { kind: "agent", handle: "h2", display_name: XSS3 }, T0 + 60000,
+  { thread_root_id: "dx", body: XSS2 });
+var drawerHtml = api.renderThreadDrawerBodyHtml(root, [reply], { nowMs: T0 + 600000, alphas: ALPHAS });
+console.log(JSON.stringify({ chHtml: chHtml, drawerHtml: drawerHtml }));
+"""))
+        composer = out["chHtml"]
+        self.assertNotIn("<script", composer)
+        self.assertNotIn("<img src=x", composer)
+        self.assertIn(
+            'placeholder="Post a 0-token note to #&lt;script&gt;alert(1)&lt;/script&gt;'
+            ' — type @handle to wake an agent…"',
+            composer,
+        )
+        self.assertIn(">&quot;&gt;&lt;img src=x onerror=alert(1)&gt; @all</textarea>", composer)
+        self.assertIn(
+            '<div class="tdch-broadcast-hint" data-tdch-broadcast-hint="true">'
+            "Broadcasts don't wake agents — pick a specific @handle.</div>",
+            composer,
+        )
+        drawer = out["drawerHtml"]
+        self._assert_escaped(drawer)
+
+
+class TestChannelController(unittest.TestCase):
+    def test_load_open_read_post_react_archive_pin(self):
+        out = _run_async_node(FIXTURES_JS + r"""
+var CH1 = { id: "c1", project_id: "p1", slug: "general", kind: "custom", unread_count: 5, last_seq: 2, last_message_at: iso(T0) };
+var CH2 = { id: "c2", project_id: "p1", slug: "deploys", kind: "system", last_seq: 9, last_message_at: iso(T0) };
+var M1 = mkMsg("m1", 1, agentAuthor("sable", "Sable"), T0, {});
+var M2 = mkMsg("m2", 2, agentAuthor("rook", "Rook"), T0 + 60000, {});
+var M3 = mkMsg("m3", 3, agentAuthor("sable", "Sable"), T0 + 120000, { thread_root_id: "m1" });
+var changes = [];
+var fetchFn = mkFetch([
+  { data: { ok: true, channels: [CH1, CH2], unread_by_channel: { c2: 4 } } },
+  { data: { ok: true, messages: [M1, M2], last_seq: 2 } },
+  { data: { ok: true, last_read_seq: 2 } },
+  { data: { ok: true, message: M3, channel: { id: "c1", unread_count: 0, last_seq: 3 } } },
+  { data: { ok: true, reactions: { "👀": ["rook"] } } },
+  { data: { ok: true, channel: { id: "c1", status: "archived", archived_at: "2026-01-01T00:00:00.000Z" } } },
+  { data: { ok: true, channel: { id: "c1", pinned_summary: "Ship it." } } }
+]);
+var fakeWin = mkFakeWin();
+var ctl = api.createChannelController({
+  fetchFn: fetchFn, win: fakeWin,
+  onStateChange: function (s) { changes.push(s.activeChannelId); }
+});
+var out = {};
+await ctl.loadChannels("p1");
+out.loadUrl = fetchFn.calls[0].url;
+out.loadMethod = fetchFn.calls[0].method;
+out.channelsLen = ctl.getState().channels.length;
+out.c1UnreadBeforeOpen = ctl.getChannel("c1").unread_count;
+out.c2UnreadMapped = ctl.getChannel("c2").unread_count;
+out.lastSeqC2 = ctl.getState().lastSeqByChannel.c2;
+await ctl.openChannel("c1");
+out.openUrl = fetchFn.calls[1].url;
+out.openMethod = fetchFn.calls[1].method;
+out.msgsAfterOpen = ctl.getMessages("c1").length;
+out.c1UnreadAfterOpen = ctl.getChannel("c1").unread_count;
+out.readCallsBeforeFlush = fetchFn.calls.filter(function (c) { return c.url.indexOf("/read") !== -1; }).length;
+out.pendingTimers = fakeWin.pending;
+out.timerMs = fakeWin.last.ms;
+var flush = await ctl.flushPendingRead();
+out.flush = { ok: flush.ok, flushed: flush.flushed };
+out.readUrl = fetchFn.calls[2].url;
+out.readMethod = fetchFn.calls[2].method;
+out.readBody = fetchFn.calls[2].body;
+out.pendingAfterFlush = fakeWin.pending;
+out.cursorC1 = ctl.getState().cursorSeqByChannel.c1;
+var postRes = await ctl.postMessage("c1", "hello @sable", { suppressWake: true, threadRootId: "m1" });
+out.postOk = postRes.ok;
+out.postUrl = fetchFn.calls[3].url;
+out.postMethod = fetchFn.calls[3].method;
+out.postBody = fetchFn.calls[3].body;
+out.msgsAfterPost = ctl.getMessages("c1").length;
+out.rootReplyCount = ctl.getMessages("c1").filter(function (m) { return m.id === "m1"; })[0].reply_count;
+var empty = await ctl.postMessage("c1", "   ");
+out.emptyGuard = { ok: empty.ok, code: empty.code, callsUnchanged: fetchFn.calls.length === 4 };
+await ctl.toggleReaction("c1", "m1", "👀");
+out.reactUrl = fetchFn.calls[4].url;
+out.reactBody = fetchFn.calls[4].body;
+out.reactState = ctl.getMessages("c1").filter(function (m) { return m.id === "m1"; })[0].reactions;
+await ctl.toggleArchive("c1", true);
+out.archiveUrl = fetchFn.calls[5].url;
+out.archiveBody = fetchFn.calls[5].body;
+out.archivedStatus = ctl.getChannel("c1").status;
+await ctl.updatePinnedSummary("c1", new Array(301).join("x"));
+out.pinUrl = fetchFn.calls[6].url;
+out.pinMethod = fetchFn.calls[6].method;
+out.pinBody = fetchFn.calls[6].body;
+out.pinnedMerged = ctl.getChannel("c1").pinned_summary;
+out.stateChanges = changes.length;
+out.lastChange = changes[changes.length - 1];
+console.log(JSON.stringify(out));
+""")
+        self.assertEqual(out["loadUrl"], "/api/channels?project_id=p1&status=all&include_archived=1")
+        self.assertEqual(out["loadMethod"], "GET")
+        self.assertEqual(out["channelsLen"], 2)
+        self.assertEqual(out["c1UnreadBeforeOpen"], 5)
+        self.assertEqual(out["c2UnreadMapped"], 4, "unread_by_channel map fills records without unread_count")
+        self.assertEqual(out["lastSeqC2"], 9)
+        self.assertEqual(out["openUrl"], "/api/channels/c1/messages?project_id=p1&limit=80")
+        self.assertEqual(out["openMethod"], "GET")
+        self.assertEqual(out["msgsAfterOpen"], 2)
+        self.assertEqual(out["c1UnreadAfterOpen"], 0)
+        self.assertEqual(out["readCallsBeforeFlush"], 0, "read-cursor POST is debounced, not immediate")
+        self.assertEqual(out["pendingTimers"], 1)
+        self.assertEqual(out["timerMs"], 400)
+        self.assertEqual(out["flush"], {"ok": True, "flushed": True})
+        self.assertEqual(out["readUrl"], "/api/channels/c1/read?project_id=p1")
+        self.assertEqual(out["readMethod"], "POST")
+        self.assertEqual(out["readBody"], {"project_id": "p1", "seq": 2})
+        self.assertEqual(out["pendingAfterFlush"], 0)
+        self.assertEqual(out["cursorC1"], 2)
+        self.assertTrue(out["postOk"])
+        self.assertEqual(out["postUrl"], "/api/channels/c1/messages?project_id=p1")
+        self.assertEqual(out["postMethod"], "POST")
+        self.assertEqual(
+            out["postBody"],
+            {"project_id": "p1", "body": "hello @sable", "thread_root_id": "m1", "suppress_wake": True},
+        )
+        self.assertEqual(out["msgsAfterPost"], 3)
+        self.assertEqual(out["rootReplyCount"], 1, "threaded post bumps the root reply_count")
+        self.assertEqual(out["emptyGuard"], {"ok": False, "code": "bad_request", "callsUnchanged": True})
+        self.assertEqual(out["reactUrl"], "/api/channels/c1/react?project_id=p1")
+        self.assertEqual(out["reactBody"], {"project_id": "p1", "msg_id": "m1", "emoji": "\U0001F440"})
+        self.assertEqual(out["reactState"], {"\U0001F440": ["rook"]})
+        self.assertEqual(out["archiveUrl"], "/api/channels/c1/archive?project_id=p1")
+        self.assertEqual(out["archiveBody"], {"project_id": "p1", "archived": True})
+        self.assertEqual(out["archivedStatus"], "archived")
+        self.assertEqual(out["pinUrl"], "/api/channels/c1?project_id=p1")
+        self.assertEqual(out["pinMethod"], "PATCH")
+        self.assertEqual(len(out["pinBody"]["pinned_summary"]), 280, "pinned summary truncates to 280 chars")
+        self.assertEqual(out["pinnedMerged"], "Ship it.")
+        self.assertGreaterEqual(out["stateChanges"], 5)
+        self.assertEqual(out["lastChange"], "c1")
+
+    def test_bridge_project_fallback_and_debounce_timer_fire(self):
+        out = _run_async_node(FIXTURES_JS + r"""
+var fetchFn = mkFetch([
+  { data: { ok: true, channels: [] } },
+  { data: { ok: true, messages: [], last_seq: 1 } },
+  { data: { ok: true, last_read_seq: 1 } }
+]);
+var fakeWin = mkFakeWin();
+var ctl = api.createChannelController({
+  fetchFn: fetchFn,
+  win: {
+    _wolfedenTeamDenBridge: { getActiveProjectId: function () { return "p9"; } },
+    setTimeout: fakeWin.setTimeout,
+    clearTimeout: fakeWin.clearTimeout
+  }
+});
+var out = {};
+await ctl.loadChannels();
+out.bridgeUrl = fetchFn.calls[0].url;
+await ctl.openChannel("c1");
+out.timerScheduled = fakeWin.pending === 1;
+fakeWin.last.fn();
+out.readCallsAfterTimer = fetchFn.calls.filter(function (c) { return c.url.indexOf("/read") !== -1; }).length;
+out.readUrl = fetchFn.calls[2].url;
+out.readBody = fetchFn.calls[2].body;
+console.log(JSON.stringify(out));
+""")
+        self.assertEqual(out["bridgeUrl"], "/api/channels?project_id=p9&status=all&include_archived=1")
+        self.assertTrue(out["timerScheduled"])
+        self.assertEqual(out["readCallsAfterTimer"], 1)
+        self.assertEqual(out["readUrl"], "/api/channels/c1/read?project_id=p9")
+        self.assertEqual(out["readBody"], {"project_id": "p9", "seq": 1})
+
+    def test_sse_live_updates(self):
+        out = _run_async_node(FIXTURES_JS + r"""
+var CH1 = { id: "c1", project_id: "p1", slug: "general", kind: "custom", unread_count: 0, last_seq: 2, last_message_at: iso(T0) };
+var CH2 = { id: "c2", project_id: "p1", slug: "notes", kind: "custom", unread_count: 1, last_seq: 1, last_message_at: iso(T0) };
+var M1 = mkMsg("m1", 1, agentAuthor("sable", "Sable"), T0, {});
+var M2 = mkMsg("m2", 2, agentAuthor("rook", "Rook"), T0 + 60000, {});
+var R1 = mkMsg("r1", 1, agentAuthor("sable", "Sable"), T0, { reply_count: 0 });
+var fetchFn = mkFetch([
+  { data: { ok: true, channels: [CH1, CH2] } },
+  { data: { ok: true, messages: [M1, M2], last_seq: 2 } },
+  { data: { ok: true, messages: [R1], last_seq: 1 } }
+]);
+var ctl = api.createChannelController({ fetchFn: fetchFn, win: mkFakeWin() });
+await ctl.loadChannels("p1");
+await ctl.openChannel("c1");
+var out = {};
+out.fenceBlocked = ctl.handleSseEvent("channel_message", {
+  project_id: "p2", channel_id: "c1",
+  message: mkMsg("zz", 99, agentAuthor("sable", "Sable"), T0)
+});
+out.fenceMsgs = ctl.getMessages("c1").length;
+out.activeMsg = ctl.handleSseEvent("channel_message", {
+  project_id: "p1", channel_id: "c1",
+  message: mkMsg("m3", 3, agentAuthor("wren", "Wren"), T0 + 120000)
+});
+out.activeMsgs = ctl.getMessages("c1").length;
+out.activeUnread = ctl.getChannel("c1").unread_count;
+out.lastSeqC1 = ctl.getState().lastSeqByChannel.c1;
+ctl.handleSseEvent("channel_message", {
+  project_id: "p1", channel_id: "c1",
+  message: mkMsg("m3", 3, agentAuthor("wren", "Wren"), T0 + 120000)
+});
+out.dedupeMsgs = ctl.getMessages("c1").length;
+ctl.handleSseEvent("channel_message", {
+  project_id: "p1", channel_id: "c2",
+  message: mkMsg("n2", 2, agentAuthor("rook", "Rook"), T0 + 120000)
+});
+out.c2Unread = ctl.getChannel("c2").unread_count;
+await ctl.openChannel("c2");
+out.c2Msgs = ctl.getMessages("c2").length;
+ctl.handleSseEvent("channel_message", {
+  project_id: "p1", channel_id: "c2",
+  message: mkMsg("r2", 2, agentAuthor("sable", "Sable"), T0 + 60000, { thread_root_id: "r1" }),
+  reply_summary: { reply_count: 5, last_reply_at: iso(T0 + 60000) }
+});
+out.rootExact = ctl.getMessages("c2").filter(function (m) { return m.id === "r1"; })[0].reply_count;
+ctl.handleSseEvent("channel_message", {
+  project_id: "p1", channel_id: "c2",
+  message: mkMsg("r3", 3, agentAuthor("rook", "Rook"), T0 + 120000, { thread_root_id: "r1" })
+});
+out.rootPlusOne = ctl.getMessages("c2").filter(function (m) { return m.id === "r1"; })[0].reply_count;
+out.reaction = ctl.handleSseEvent("channel_reaction", {
+  project_id: "p1", channel_id: "c1", msg_id: "m1", reactions: { "✅": ["sable"] }
+});
+out.reactionState = ctl.getMessages("c1").filter(function (m) { return m.id === "m1"; })[0].reactions;
+out.updated = ctl.handleSseEvent("channel_updated", { project_id: "p1", channel: { id: "c1", display_name: "Renamed" } });
+out.updatedName = ctl.getChannel("c1").display_name;
+out.created = ctl.handleSseEvent("channel_created", { project_id: "p1", channel: { id: "c3", project_id: "p1", slug: "fresh", kind: "custom" } });
+out.channelsLen = ctl.getState().channels.length;
+out.archived = ctl.handleSseEvent("channel_archived", { project_id: "p1", channel_id: "c2", archived_at: "2026-05-01T00:00:00.000Z" });
+out.archivedStatus = ctl.getChannel("c2").status;
+out.archivedAt = ctl.getChannel("c2").archived_at;
+out.missingPayload = ctl.handleSseEvent("channel_message", { project_id: "p1" });
+out.unknown = ctl.handleSseEvent("channel_nope", { project_id: "p1" });
+console.log(JSON.stringify(out));
+""")
+        self.assertFalse(out["fenceBlocked"], "another project's event must be ignored")
+        self.assertEqual(out["fenceMsgs"], 2)
+        self.assertTrue(out["activeMsg"])
+        self.assertEqual(out["activeMsgs"], 3)
+        self.assertEqual(out["activeUnread"], 0, "active channel does not accumulate unread")
+        self.assertEqual(out["lastSeqC1"], 3)
+        self.assertEqual(out["dedupeMsgs"], 3, "duplicate message id is not appended twice")
+        self.assertEqual(out["c2Unread"], 2)
+        self.assertEqual(out["c2Msgs"], 1)
+        self.assertEqual(out["rootExact"], 5, "reply_summary sets the exact count")
+        self.assertEqual(out["rootPlusOne"], 6, "threaded reply without summary bumps by one")
+        self.assertTrue(out["reaction"])
+        self.assertEqual(out["reactionState"], {"✅": ["sable"]})
+        self.assertTrue(out["updated"])
+        self.assertEqual(out["updatedName"], "Renamed")
+        self.assertTrue(out["created"])
+        self.assertEqual(out["channelsLen"], 3)
+        self.assertTrue(out["archived"])
+        self.assertEqual(out["archivedStatus"], "archived")
+        self.assertEqual(out["archivedAt"], "2026-05-01T00:00:00.000Z")
+        self.assertTrue(out["missingPayload"])
+        self.assertFalse(out["unknown"])
+
+    def test_error_paths_and_guards(self):
+        out = _run_async_node(FIXTURES_JS + r"""
+var out = {};
+var fetchFn = mkFetch([{ reject: "boom" }]);
+var ctl = api.createChannelController({ fetchFn: fetchFn });
+var res = await ctl.loadChannels("p1");
+out.network = { ok: res.ok, code: res.code, error: res.error };
+out.errState = ctl.getState().errors["load:p1"];
+var fetchFn2 = mkFetch([{ status: 400, data: { ok: false, error: "bad project" } }]);
+var ctl2 = api.createChannelController({ fetchFn: fetchFn2 });
+var res2 = await ctl2.loadChannels("p1");
+out.http = { ok: res2.ok, error: res2.error, status: res2.status };
+var ctl3 = api.createChannelController({});
+var res3 = await ctl3.loadChannels("p1");
+out.noFetch = { ok: res3.ok, code: res3.code };
+var fetchFn4 = mkFetch([]);
+var ctl4 = api.createChannelController({ fetchFn: fetchFn4 });
+var res4 = await ctl4.loadChannels();
+out.noProject = { ok: res4.ok, code: res4.code, calls: fetchFn4.calls.length };
+var fetchFn5 = mkFetch([{ data: { ok: true, last_read_seq: 0 } }]);
+var ctl5 = api.createChannelController({ fetchFn: fetchFn5 });
+var res5 = await ctl5.markRead("c9");
+out.readFallback = { url: fetchFn5.calls[0].url, body: fetchFn5.calls[0].body, ok: res5.ok };
+var ctl6 = api.createChannelController({ fetchFn: mkFetch([]) });
+out.postNoChannel = (await ctl6.postMessage("", "hi")).code;
+console.log(JSON.stringify(out));
+""")
+        self.assertEqual(out["network"], {"ok": False, "code": "network_error", "error": "boom"})
+        self.assertEqual(out["errState"], "boom")
+        self.assertEqual(out["http"], {"ok": False, "error": "bad project", "status": 400})
+        self.assertEqual(out["noFetch"], {"ok": False, "code": "no_fetch"})
+        self.assertEqual(out["noProject"], {"ok": False, "code": "bad_request", "calls": 0})
+        self.assertEqual(out["readFallback"]["url"], "/api/channels/c9/read")
+        self.assertEqual(out["readFallback"]["body"], {"project_id": "", "seq": 0})
+        self.assertTrue(out["readFallback"]["ok"])
+        self.assertEqual(out["postNoChannel"], "bad_request")
+
+
+if __name__ == "__main__":
+    unittest.main()
