@@ -248,6 +248,28 @@ Applies to **ALL agents** across every provider/runtime — details in the `task
   duplicate/no-longer-needed. **Never delete the `[recovery-key:<fingerprint>]` marker while
   the Bead is open** — it is the deduplication key that stops the next scan filing a double.
 
+## 13. Source-Index First — Index Large Files Before Reading Them
+
+Applies to **ALL agents** (Alphas, Betas, and Pups) across every provider/runtime — details in
+the `source-index` skill (`skills/source-index/SKILL.md`):
+
+- **Index before you read:** before reading any `.py`, `.html`, `.js`, or `.css` file over ~400
+  lines — the 70k-line `packages/wolfeden/index.html`, `server.py`, or any large stylesheet —
+  run the structural indexer **first**:
+  ```bash
+  python <wolfepack-path>/scripts/source-index.py <path> [--section <name>|--filter <pattern>] [--max-lines <n>]
+  ```
+- **Then read only the range you need:** take the exact `start-end` from the index and `Read`
+  that slice with `offset`/`limit` (or `codeexec.read`) instead of pulling repeated raw full-file
+  slices into context. This is typically a 5-20x token saving on monoliths — the single biggest
+  lever on a large-file task.
+- **Pick the right view:** `--section sections` / `--section <feature>` to orient, `--section css`
+  / `--section theme` / `--section at-rules` for inline and standalone stylesheets,
+  `--filter "<symbol>"` to jump to one symbol, and `--max-lines N` to keep output compact.
+- **Zero-dependency and deterministic:** stdlib-only, LF output, and it fails loudly
+  (`source-index: error: ...`, exit 1) on unsupported or unreadable files rather than emitting
+  partial output.
+
 ## Fast Escalation (No Wheel-Spinning)
 
 A stuck agent that keeps retrying the same failing command burns the whole team's budget and delays every
