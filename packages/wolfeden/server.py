@@ -3880,6 +3880,9 @@ def _get_janitor_service():
                     "load_projects_state": _projects.load_projects_state,
                     "load_den_lead": _projects.load_den_lead,
                     "projects_dir": lambda: _projects.PROJECTS_DIR,
+                    # wp-4y0.31: the leaked-project sweeper deletes through this
+                    # adapter (manifest-first inside projects.delete_project).
+                    "delete_project": _projects.delete_project,
                     "unread_inbox_count": _bridge.unread_inbox_count,
                     "list_beads_for_project": _list_beads_for_janitor,
                     "get_scheduler": _get_cron_scheduler,
@@ -28333,6 +28336,16 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         "code": "human_approval_required",
                     })
                     return
+            # Provenance (wp-4y0.31): stamp ``origin="user"`` ONLY for Human/CEO
+            # creates (never for agent/Den Lead creates, and non-human callers
+            # cannot spoof ``origin="user"``).
+            payload = dict(payload)
+            if caller["kind"] == "human":
+                if not str(payload.get("origin") or "").strip():
+                    payload["origin"] = "user"
+            else:
+                if str(payload.get("origin") or "").strip().lower() == "user":
+                    payload.pop("origin", None)
             try:
                 proj, st_proj = _projects.create_project(payload)
             except ValueError as exc:

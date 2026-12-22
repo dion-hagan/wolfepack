@@ -35,6 +35,11 @@ DEN_LEAD_SCHEMA_VERSION = 1
 VALID_DIRECT_WAKE_POLICIES = ("only_when_no_live_lead", "never")
 RESERVED_PROJECT_SLUGS = frozenset({"den"})
 VALID_PROJECT_STATUSES = ("active", "paused", "completed", "archived")
+#: Provenance of a project record (wp-4y0.31): who or what created it. Projects
+#: with ``origin == "user"`` (human/UI creates) are never pruned by the janitor's
+#: leaked-project sweeper; ``test`` / ``api`` / ``system`` records with temp or
+#: missing cwds are prune candidates once the janitor's guardrails pass.
+VALID_PROJECT_ORIGINS = ("user", "api", "test", "system")
 VALID_ISOLATION_MODES = ("write_fenced", "strict", "advisory")
 VALID_EXTRA_DIR_MODES = ("ro", "rw")
 VALID_PACK_STATES = ("active", "standby", "draining", "paused", "quota_exhausted")
@@ -108,6 +113,7 @@ PROTECTED_PROJECT_FIELDS = (
     "id",
     "version",
     "slug",
+    "origin",
 )
 
 _OVERRIDE_LIMITS = {"description": 500, "repo_slug": 160, "check_cmd": 300}
@@ -1174,6 +1180,50 @@ def _resolve_pack_quota(
     }
 
 
+# --- provenance / temp-cwd helpers (wp-4y0.31) ---------------------------------
+
+#: Path segments that mark an OS temp / test sandbox directory (case-insensitive).
+_TEMP_CWD_SEGMENTS = frozenset({"temp", "creatortemp"})
+#: Path-segment prefixes of pytest ``basetemp`` trees and Gate-0 / background-task
+#: smoke-restart directories.
+_TEMP_CWD_SEGMENT_PREFIXES = ("pytest-of-", "bgtasks-restart-")
+#: ``tempfile.mkdtemp``-style random segments: ``tmp`` + at least 6 random chars
+#: (e.g. ``tmp3x7k9qa`` on POSIX and Windows alike).
+_TEMP_TMP_SEGMENT_RE = re.compile(r"^tmp[a-z0-9_]{6,}$")
+
+
+def is_temp_or_test_cwd(cwd) -> bool:
+    """True when ``cwd`` points inside an OS temp / pytest / smoke-test directory.
+
+    Used to stamp provenance (``origin``) on project records and by the janitor's
+    leaked-project sweeper. Detects Windows ``AppData\\Local\\Temp`` (including
+    ``CreatorTemp``), POSIX ``/tmp/`` and ``/var/folders/`` trees, pytest
+    ``basetemp`` trees (``pytest-of-<user>``), Gate-0 / background-task smoke
+    directories (``bgtasks-restart-*``) and ``tempfile.mkdtemp``-style
+    ``tmpXXXXXX`` segments. An empty cwd is never temp: virtual projects such as
+    "Media Server" keep their ``user`` provenance.
+    """
+    text = str(cwd or "").strip()
+    if not text:
+        return False
+    lowered = text.replace("\\", "/").lower()
+    if lowered.startswith("/tmp/") or lowered == "/tmp":
+        return True
+    if "/var/folders/" in lowered:
+        return True
+    for part in re.split(r"[/\\]", text):
+        low = part.strip().lower()
+        if not low:
+            continue
+        if low in _TEMP_CWD_SEGMENTS:
+            return True
+        if low.startswith(_TEMP_CWD_SEGMENT_PREFIXES):
+            return True
+        if _TEMP_TMP_SEGMENT_RE.match(low):
+            return True
+    return False
+
+
 def _normalize_project_record(
     item, *, idx=0, strict=False, used_slugs=None, palette_default=None, auto_detect_presets=False
 ):
@@ -1210,6 +1260,21 @@ def _normalize_project_record(
     if root_raw is None:
         root_raw = item.get("path")
     root_cwd = _clean_str(root_raw or "", 300)
+
+    # Provenance (wp-4y0.31): an explicit valid ``origin`` always wins. Otherwise
+    # infer: a temp/test cwd marks a leaked record (``test``); under
+    # ``strict=True`` (API/UI create or update without origin) it becomes
+    # ``api``; everything else (legacy records loaded from disk) defaults to
+    # ``user`` so the janitor never prunes human-created projects.
+    raw_origin = _clean_str(item.get("origin") or "", 32).lower()
+    if raw_origin in VALID_PROJECT_ORIGINS:
+        origin = raw_origin
+    elif is_temp_or_test_cwd(root_cwd):
+        origin = "test"
+    elif strict:
+        origin = "api"
+    else:
+        origin = "user"
 
     extra_dirs = _normalize_extra_dirs(item.get("extra_dirs"), strict=strict)
     isolation_mode = _normalize_isolation_mode(item.get("isolation_mode"), strict=strict)
@@ -1337,6 +1402,7 @@ def _normalize_project_record(
         "name": name,
         "description": description,
         "status": status,
+        "origin": origin,
         "color": color,
         "root_cwd": root_cwd,
         "cwd": root_cwd,
@@ -1562,7 +1628,7 @@ def update_project(project_id, payload, path=None, projects_dir=None) -> tuple[d
 
         merged = copy.deepcopy(proj)
         for key, value in payload.items():
-            if key in ("id", "version", "created_at", "updated_at"):
+            if key in ("id", "version", "created_at", "updated_at", "origin"):
                 continue
             merged[key] = value
         # ``root_cwd`` wins over the legacy ``cwd`` alias when both are supplied.
@@ -1656,7 +1722,12 @@ def update_project(project_id, payload, path=None, projects_dir=None) -> tuple[d
 
 
 def delete_project(project_id, path=None, projects_dir=None) -> tuple[dict, dict]:
-    """Delete a project, unassign its threads, and remove its home-dir manifest."""
+    """Delete a project, unassign its threads, and remove its home-dir manifest.
+
+    Manifest-first: the per-project manifest is unlinked before the index is
+    rewritten, so a concurrent ``load_projects_state`` can never re-import the
+    deleted project from a stale manifest (see wp-4y0.31).
+    """
     pid = _clean_project_id(project_id)
     if not pid:
         raise LookupError("Project not found")
@@ -1672,7 +1743,14 @@ def delete_project(project_id, path=None, projects_dir=None) -> tuple[dict, dict
         state["thread_projects"] = {
             tid: mapped for tid, mapped in state["thread_projects"].items() if mapped != pid
         }
-        _atomic_write_json(target, state)
+        # Manifest-first delete (wp-4y0.31): remove the canonical manifest
+        # BEFORE rewriting the index. ``_load_unlocked`` re-imports on-disk
+        # manifests the index does not know about, so with the old order a
+        # concurrent reader landing between the index write and the manifest
+        # unlink re-imported the deleted project (resurrection). With this
+        # order the only transient window is the reverse — a manifest that is
+        # already gone while the index still lists the project — which can
+        # never bring a deleted project back.
         manifest_path = pdir / pid / "project.json"
         try:
             if manifest_path.is_file():
@@ -1682,6 +1760,7 @@ def delete_project(project_id, path=None, projects_dir=None) -> tuple[dict, dict
                 project_dir.rmdir()
         except OSError:
             pass
+        _atomic_write_json(target, state)
         return copy.deepcopy(removed), copy.deepcopy(state)
 
 
@@ -3714,6 +3793,7 @@ __all__ = [
     "VALID_PACK_STATES",
     "VALID_PERMISSION_DELEGATION_MODES",
     "VALID_PERMISSION_PRESETS",
+    "VALID_PROJECT_ORIGINS",
     "VALID_PROJECT_STATUSES",
     "ack_fence_events",
     "add_project_pack",
@@ -3733,6 +3813,7 @@ __all__ = [
     "get_project_pack",
     "infer_pack_platform",
     "infer_project_id_for_cwd",
+    "is_temp_or_test_cwd",
     "list_fence_events",
     "list_pack_events",
     "list_projects_directory",

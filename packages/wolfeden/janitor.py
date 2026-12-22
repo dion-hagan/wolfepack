@@ -65,6 +65,57 @@ except ImportError:  # pragma: no cover
     except ImportError:
         _beads_store = None
 
+# Optional sibling projects import used only by the leaked-project sweeper
+# (wp-4y0.31) to detect temp/test cwds via ``is_temp_or_test_cwd``. Both import
+# shapes are optional; when the module is unavailable the phase falls back to a
+# minimal built-in detector so the sweeper keeps working.
+_projects_mod = None
+try:  # pragma: no cover - import shape depends on the host
+    import projects as _projects_mod  # type: ignore
+except ImportError:  # pragma: no cover
+    try:
+        from . import projects as _projects_mod  # type: ignore
+    except ImportError:
+        _projects_mod = None
+
+_TEMP_CWD_SEGMENTS_FALLBACK = frozenset({"temp", "creatortemp"})
+_TEMP_TMP_SEGMENT_RE_FALLBACK = re.compile(r"^tmp[a-z0-9_]{6,}$")
+
+
+def _is_temp_or_test_cwd(cwd) -> bool:
+    """Temp/test cwd detection; delegates to ``projects.is_temp_or_test_cwd``.
+
+    Resolves the delegate on every call so test sandboxes that patch the
+    sibling module still work, and falls back to a minimal built-in detector
+    (Windows ``Temp``/``CreatorTemp``, POSIX ``/tmp``/``/var/folders``,
+    ``pytest-of-*``, ``bgtasks-restart-*`` and ``tmpXXXXXX`` segments).
+    """
+    checker = getattr(_projects_mod, "is_temp_or_test_cwd", None)
+    if checker is not None:
+        try:
+            return bool(checker(cwd))
+        except Exception:  # pragma: no cover - defensive
+            pass
+    text = str(cwd or "").strip()
+    if not text:
+        return False
+    lowered = text.replace("\\", "/").lower()
+    if lowered.startswith("/tmp/") or lowered == "/tmp":
+        return True
+    if "/var/folders/" in lowered:
+        return True
+    for part in re.split(r"[/\\]", text):
+        low = part.strip().lower()
+        if not low:
+            continue
+        if low in _TEMP_CWD_SEGMENTS_FALLBACK:
+            return True
+        if low.startswith(("pytest-of-", "bgtasks-restart-")):
+            return True
+        if _TEMP_TMP_SEGMENT_RE_FALLBACK.match(low):
+            return True
+    return False
+
 DEFAULT_JANITOR_CONFIG_PATH = pathlib.Path.home() / ".claude" / "wolfeden-janitor.json"
 DEFAULT_JANITOR_AUDIT_PATH = pathlib.Path.home() / ".claude" / "wolfeden-janitor-audit.jsonl"
 JANITOR_SCHEDULE_ID = "builtin-janitor"
@@ -103,9 +154,10 @@ DEFAULT_JANITOR_CONFIG: dict[str, Any] = {
     "max_worktrees_per_tick": 50,
     "phase_budget_s": 10.0,
     "prune_merged_worktrees": False,
+    "prune_non_user_projects": True,
 }
 
-_BOOL_KEYS = ("enabled", "dry_run_default", "prune_merged_worktrees")
+_BOOL_KEYS = ("enabled", "dry_run_default", "prune_merged_worktrees", "prune_non_user_projects")
 _FLOAT_HOUR_KEYS = (
     "min_idle_hours",
     "min_surface_age_hours",
@@ -834,6 +886,17 @@ class _Tick:
             "reaped_pids": [],
             "errors": [],
         }
+        self.leaked_projects_report: dict[str, Any] = {
+            "enabled": True,
+            "dry_run": dry_run,
+            "checked": 0,
+            "pruned": 0,
+            "would_prune": 0,
+            "skipped_protected": 0,
+            "truncated": False,
+            "truncated_reason": None,
+            "errors": [],
+        }
 
 
 class JanitorService:
@@ -1483,6 +1546,7 @@ class JanitorService:
                 ("worktrees", self._phase_worktrees),
                 ("initiatives", self._phase_initiatives),
                 ("agy_orphan_reaper", self._phase_agy_orphan_reaper),
+                ("leaked_projects", self._phase_leaked_projects),
             ):
                 try:
                     phase(tick)
@@ -1503,11 +1567,15 @@ class JanitorService:
                 "read_only": True,
             }
             agy_reaper_report: dict[str, Any] = dict(tick.agy_orphan_reaper_report)
+            leaked_report: dict[str, Any] = dict(tick.leaked_projects_report)
             phases_payload: dict[str, Any] = {
                 "initiatives": init_audit,
                 "agy_orphan_reaper": agy_reaper_report,
+                "leaked_projects": leaked_report,
             }
-            any_truncated = bool(tick.budget.truncated or wt_scan["truncated"])
+            any_truncated = bool(
+                tick.budget.truncated or wt_scan["truncated"] or leaked_report.get("truncated")
+            )
             summary: dict[str, Any] = {
                 "actions": len(tick.actions),
                 "skipped": len(tick.skipped),
@@ -1524,6 +1592,10 @@ class JanitorService:
                 "agy_orphans_found": int(agy_reaper_report.get("orphans_found", 0)),
                 "agy_orphans_reaped": int(agy_reaper_report.get("orphans_reaped", 0)),
                 "agy_reclaimed_mb": float(agy_reaper_report.get("reclaimed_mb", 0.0)),
+                "leaked_projects": leaked_report,
+                "leaked_projects_checked": int(leaked_report.get("checked", 0)),
+                "leaked_projects_pruned": int(leaked_report.get("pruned", 0)),
+                "leaked_projects_would_prune": int(leaked_report.get("would_prune", 0)),
                 "budget_used": tick.budget.used,
                 "truncated": any_truncated,
                 "dry_run": effective_dry_run,
@@ -1556,6 +1628,7 @@ class JanitorService:
                 "phases": phases_payload,
                 "initiatives": init_audit,
                 "agy_orphan_reaper": agy_reaper_report,
+                "leaked_projects": leaked_report,
                 "truncated": any_truncated,
                 "budget": tick.budget.to_dict(),
                 "action_count": len(tick.actions),
@@ -1574,6 +1647,7 @@ class JanitorService:
                 "phases": phases_payload,
                 "initiatives": init_audit,
                 "agy_orphan_reaper": agy_reaper_report,
+                "leaked_projects": leaked_report,
                 "truncated": any_truncated,
                 "actions": tick.actions,
                 "skipped": tick.skipped,
@@ -2602,9 +2676,257 @@ class JanitorService:
         elif not tick.dry_run and report["orphans_found"] > 0 and remaining == 0:
             tick.budget.truncated = True
 
+    # -- phase 7: leaked / non-user projects (wp-4y0.31) --------------------------------
+
+    def _phase_leaked_projects(self, tick: _Tick) -> None:
+        """Wipe leaked non-user projects (temp/test cwds, ``api``/``test``/``system``
+        origins) from the index and the per-project manifest.
+
+        Guardrails — a project is never pruned when ANY of these hold:
+
+        1. ``origin == "user"`` — human-created projects are absolutely protected,
+           even when their cwd looks temp. A missing origin is treated as ``user``
+           (fail-safe protect).
+        2. A live/protected session or thread is attached to the project
+           (``project_id`` on a session, or the index ``thread_projects`` map).
+        3. The project's — or one of its Packs' — Lead seat matches a non-archived
+           session (the safety context protects every Lead Alpha seat).
+        4. ``root_cwd`` is empty and origin is ``user`` (subsumed by guardrail 1;
+           a non-user origin with an empty cwd is a leaked record, prune candidate).
+        5. ``root_cwd`` is a real, non-temp directory on disk and origin is not
+           ``test`` — a live checkout is not a leak.
+
+        Deletion goes through the injected ``delete_project`` adapter (in
+        production ``projects.delete_project``: manifest-first, so the record
+        cannot resurrect from a stale manifest). Without the adapter, live mode
+        reports and skips instead of deleting; dry run never needs it.
+        """
+        report = tick.leaked_projects_report
+        cfg = tick.cfg
+        enabled = bool(
+            cfg.get("prune_non_user_projects", DEFAULT_JANITOR_CONFIG["prune_non_user_projects"])
+        )
+        report["enabled"] = enabled
+        if not enabled:
+            return
+        budget_s = float(cfg.get("phase_budget_s", DEFAULT_JANITOR_CONFIG["phase_budget_s"]))
+        phase_start = time.monotonic()
+
+        state = self._safe_call(self._adapter("load_projects_state"), {})
+        projects = _extract_projects(state)
+        thread_projects: dict[str, str] = {}
+        raw_map = state.get("thread_projects") if isinstance(state, dict) else None
+        if isinstance(raw_map, dict):
+            for tid, mapped in raw_map.items():
+                clean_tid = str(tid or "").strip()
+                clean_pid = str(mapped or "").strip()
+                if clean_tid and clean_pid:
+                    thread_projects[clean_tid] = clean_pid
+        sessions = [s for s in (tick.sessions or []) if isinstance(s, dict)]
+        safety = tick.safety
+        delete_fn = self._adapter("delete_project")
+
+        for pid, rec in projects:
+            if budget_s > 0 and (time.monotonic() - phase_start) >= budget_s:
+                report["truncated"] = True
+                report["truncated_reason"] = report["truncated_reason"] or "phase_budget_s"
+                tick.skipped.append(
+                    {
+                        "phase": "leaked_projects",
+                        "project_id": pid,
+                        "reason": "project_phase_budget_exceeded",
+                    }
+                )
+                break
+            report["checked"] += 1
+            # Fail-safe: a record without provenance is treated as user-created.
+            origin = str(rec.get("origin") or "").strip().lower() or "user"
+            cwd = str(rec.get("root_cwd") or rec.get("cwd") or "").strip()
+            name = str(rec.get("name") or rec.get("slug") or pid)
+
+            def skip(reason: str) -> None:
+                tick.skipped.append(
+                    {
+                        "phase": "leaked_projects",
+                        "project_id": pid,
+                        "name": name,
+                        "origin": origin,
+                        "root_cwd": cwd,
+                        "reason": reason,
+                    }
+                )
+
+            # Guardrail 1: user projects are absolutely protected.
+            if origin == "user":
+                report["skipped_protected"] += 1
+                skip("user_project_protected")
+                continue
+            # Guardrail 2: a live/protected session or thread is attached.
+            if _project_thread_attached_live(pid, thread_projects, sessions, safety):
+                report["skipped_protected"] += 1
+                skip("project_thread_active")
+                continue
+            # Guardrail 3: the project or one of its Packs leads a live seat.
+            if _project_lead_seat_live(rec, sessions):
+                report["skipped_protected"] += 1
+                skip("project_lead_seat_live")
+                continue
+            # Guardrails 4+5 and the prune eligibility reason.
+            if not cwd:
+                reason = "missing_cwd"
+            elif _is_temp_or_test_cwd(cwd):
+                reason = "temp_test_cwd"
+            elif origin == "test":
+                # ``test`` origin is prunable even when its cwd looks real.
+                reason = "test_origin"
+            else:
+                try:
+                    cwd_exists = pathlib.Path(cwd).is_dir()
+                except (OSError, ValueError):
+                    cwd_exists = False
+                if cwd_exists:
+                    # Guardrail 5: a real non-temp checkout is not a leak.
+                    report["skipped_protected"] += 1
+                    skip("project_cwd_real_directory")
+                    continue
+                reason = f"{origin}_origin_cwd_gone"
+
+            if not tick.dry_run and delete_fn is None:
+                skip("delete_adapter_unavailable")
+                continue
+            if not tick.budget.try_consume():
+                report["truncated"] = True
+                report["truncated_reason"] = report["truncated_reason"] or "max_items_per_tick"
+                skip("budget_exhausted")
+                continue
+            if tick.dry_run:
+                report["would_prune"] += 1
+                tick.actions.append(
+                    {
+                        "phase": "leaked_projects",
+                        "action": "would_prune_project",
+                        "kind": "would_prune_project",
+                        "dry_run": True,
+                        "target": pid,
+                        "project_id": pid,
+                        "name": name,
+                        "root_cwd": cwd,
+                        "origin": origin,
+                        "reason": reason,
+                    }
+                )
+                continue
+            try:
+                delete_fn(pid)
+            except Exception as exc:
+                report["errors"].append(f"{pid}: {type(exc).__name__}: {exc}")
+                skip("delete_project_failed")
+                continue
+            report["pruned"] += 1
+            tick.actions.append(
+                {
+                    "phase": "leaked_projects",
+                    "action": "prune_non_user_project",
+                    "kind": "prune_non_user_project",
+                    "dry_run": False,
+                    "target": pid,
+                    "project_id": pid,
+                    "name": name,
+                    "root_cwd": cwd,
+                    "origin": origin,
+                    "reason": reason,
+                }
+            )
+
 
 # Module-level helpers used by the initiatives & worktrees phases (defined
 # after the class so the class body stays readable; resolved at call time).
+
+
+def _session_is_live_or_protected(sess: dict, safety) -> bool:
+    """True when a session record is not archived AND is live or protected.
+
+    Live/protected = any of its id forms is in the tick's active or protected
+    thread sets, its status is in ``ACTIVE_THREAD_STATUSES``, or it has a
+    pending approval. Archived sessions are never live.
+    """
+    if not isinstance(sess, dict) or bool(sess.get("archived")):
+        return False
+    forms = _session_id_forms(sess)
+    if any(f in safety.active_thread_ids or f in safety.protected_thread_ids for f in forms):
+        return True
+    if str(sess.get("status") or "").strip().lower() in ACTIVE_THREAD_STATUSES:
+        return True
+    try:
+        pending = int(sess.get("pending_approval_count") or 0)
+    except (TypeError, ValueError):
+        pending = 0
+    if pending:
+        return True
+    return False
+
+
+def _project_thread_attached_live(
+    pid: str,
+    thread_projects: dict[str, str],
+    sessions: list[dict],
+    safety,
+) -> bool:
+    """True when a live/protected session or thread is attached to ``pid``.
+
+    Attached means the session carries ``project_id == pid``, or one of its id
+    forms is mapped to ``pid`` in the index ``thread_projects`` map. Archived
+    sessions never block.
+    """
+    pid_text = str(pid or "").strip()
+    if not pid_text:
+        return False
+    for sess in sessions:
+        if bool(sess.get("archived")):
+            continue
+        if str(sess.get("project_id") or "").strip() == pid_text:
+            if _session_is_live_or_protected(sess, safety):
+                return True
+        forms = _session_id_forms(sess)
+        if any(thread_projects.get(f) == pid_text for f in forms):
+            if _session_is_live_or_protected(sess, safety):
+                return True
+    return False
+
+
+def _project_lead_seat_live(rec: dict, sessions: list[dict]) -> bool:
+    """True when the project's — or one of its Packs' — Lead seat matches a
+    non-archived session record.
+
+    Mirrors the seat keys ``_build_safety_context`` protects; the safety context
+    protects every Lead Alpha seat unconditionally, so any non-archived session
+    bound to the seat keeps the project alive (fail-safe). A lead id with no
+    session record (a dead seat) does not block.
+    """
+    lead_tids: set[str] = set()
+
+    def collect(item) -> None:
+        if not isinstance(item, dict):
+            return
+        for key in ("lead_thread_id", "lead_id", "alpha_id", "lead_session_id"):
+            val = item.get(key)
+            if val and str(val).strip():
+                lead_tids.add(str(val).strip())
+                break
+
+    collect(rec)
+    packs = rec.get("packs")
+    if isinstance(packs, list):
+        for pack in packs:
+            collect(pack)
+    if not lead_tids:
+        return False
+    for sess in sessions:
+        if bool(sess.get("archived")):
+            continue
+        if any(f in lead_tids for f in _session_id_forms(sess)):
+            return True
+    return False
 
 
 def _normalize_beads_map(raw: Any) -> dict[str, dict[str, Any]] | None:
