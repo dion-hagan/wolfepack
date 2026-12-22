@@ -26,6 +26,14 @@ un-indexed code files are counted per session; past the threshold a
 non-blocking ``additionalContext`` nudge is attached (helper module
 ``hooks/read_bloat_guard.py``). It never changes any decision and every
 failure is swallowed.
+
+wp-36c.4 deterministic skill triggering (Layer 1): on ALLOW verdicts only,
+shell commands that run ``git commit`` / ``gh pr create`` without a Bead ID or
+``Bead:`` marker in their message get a once-per-session non-blocking
+``additionalContext`` nudge pointing at the ``beads-tasks`` skill (helper
+module ``hooks/skill_nudge.py``). Like the read-bloat guardrail it never
+changes any decision -- a deny is returned untouched -- and every failure is
+swallowed.
 """
 
 from __future__ import annotations
@@ -75,6 +83,29 @@ def _load_read_bloat_guard():
 
 
 _read_bloat_guard = _load_read_bloat_guard()
+
+
+def _load_skill_nudge():
+    """wp-36c.4: load the sibling beads-tasks skill-nudge helper (best effort).
+
+    Loaded by file path so this hook always uses THIS checkout's helper, and
+    any failure only disables the non-blocking nudge -- never a decision.
+    """
+    try:
+        import importlib.util
+
+        helper_path = pathlib.Path(__file__).resolve().parent / "skill_nudge.py"
+        spec = importlib.util.spec_from_file_location("skill_nudge", helper_path)
+        if spec is None or spec.loader is None:
+            return None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception:
+        return None
+
+
+_skill_nudge = _load_skill_nudge()
 
 _READ_FILE_TOOLS = frozenset(
     {"read", "glob", "grep", "read_file", "list_dir", "find_by_name", "grep_search"}
@@ -711,6 +742,72 @@ def _attach_read_bloat_nudge(
         return
 
 
+def _attach_skill_nudge(
+    payload: Any,
+    result: dict[str, Any],
+    *,
+    env: dict[str, str],
+) -> None:
+    """Attach the non-blocking beads-tasks Bead-ref nudge to an ALLOW verdict (wp-36c.4).
+
+    Shell commands that run ``git commit`` / ``gh pr create`` without a Bead ID
+    (``wp-36c.4``-style) or a ``Bead:`` marker in their message get a
+    once-per-``(session, kind)`` ``hookSpecificOutput.additionalContext`` hint
+    pointing at ``skills/beads-tasks/SKILL.md`` (helper module
+    ``hooks/skill_nudge.py``; state under ``WOLFEPACK_SKILL_NUDGE_STATE_DIR``).
+    When ``additionalContext`` already carries a nudge, this appends with a
+    newline instead of replacing it. Pure telemetry/UX: ``permissionDecision``
+    is never touched, and every failure is swallowed so the nudge can neither
+    crash Gate 0 nor flip a deny.
+    """
+    if _skill_nudge is None:
+        return
+    try:
+        if not isinstance(payload, dict):
+            return
+        raw_tool = payload.get("tool_name")
+        if raw_tool is None:
+            raw_tool = payload.get("toolName")
+        tool_name = str(raw_tool or "").strip()
+        if not tool_name:
+            return
+        raw_input = payload.get("tool_input")
+        if raw_input is None:
+            raw_input = payload.get("toolInput")
+        tool_input = raw_input if isinstance(raw_input, dict) else {}
+
+        session_key = str(payload.get("session_id") or payload.get("sessionId") or "").strip()
+        if not session_key:
+            session_key = str(
+                env.get("WOLFEDEN_THREAD_ID") or env.get("WOLFEPACK_RUN_ID") or ""
+            ).strip()
+        if not session_key:
+            return  # nothing to key the per-session state on: skip silently
+
+        nudge = _skill_nudge.evaluate_bead_ref_nudge(
+            tool_name,
+            tool_input,
+            session_key=session_key,
+            env=env,
+        )
+        if not isinstance(nudge, dict):
+            return
+        text = str(nudge.get("nudge") or "").strip()
+        if not text:
+            return
+        out = result.get("hookSpecificOutput")
+        if not isinstance(out, dict):
+            return
+        existing = out.get("additionalContext")
+        if isinstance(existing, str) and existing.strip():
+            out["additionalContext"] = f"{existing.rstrip()}\n{text}"
+        else:
+            out["additionalContext"] = text
+    except Exception:
+        # Telemetry/UX only: never propagate into the Gate-0 verdict path.
+        return
+
+
 def _evaluate_core(
     payload: Any,
     *,
@@ -996,6 +1093,10 @@ def evaluate_hook_payload(
     # returned untouched and the nudge can never change any decision.
     if _decision_of(result) == "allow":
         _attach_read_bloat_nudge(payload, result, env=eff_env, cwd=cwd)
+        # wp-36c.4: Layer-1 beads-tasks Bead-ref nudge on ALLOW verdicts only
+        # (git commit / gh pr create without a Bead ID); a deny is returned
+        # untouched and the nudge can never change any decision.
+        _attach_skill_nudge(payload, result, env=eff_env)
 
     return result
 

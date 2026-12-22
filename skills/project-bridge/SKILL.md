@@ -6,6 +6,7 @@ description: >-
   Inbox memo, sending an urgent Direct Async Dispatch that wakes the target project's
   Lead Alpha Seat, looking up a project via the directory, proposing a Model Stack
   switch, or answering Tier-2 delegated Pup permission approvals.
+roles: [den_lead, alpha]
 ---
 
 # Alpha-to-Alpha Project Bridge (`project-bridge`)

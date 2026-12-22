@@ -73,6 +73,21 @@ TEXT_EXTS = {
     ".md", ".txt", ".json", ".yaml", ".yml", ".toml", ".py", ".sh", ".ps1", ".js", ".ts",
 }
 
+# wp-36c.4: role-scoped skill frontmatter. ``packages/wolfeden/skill_catalog.py``
+# is the single source of truth for the valid role names; the mirror below only
+# keeps validation working if that module is ever unavailable.
+WOLFEDEN_DIR = REPO_DIR / "packages" / "wolfeden"
+if str(WOLFEDEN_DIR) not in sys.path:
+    sys.path.insert(0, str(WOLFEDEN_DIR))
+try:
+    import skill_catalog as _skill_catalog
+except Exception:  # pragma: no cover - validation falls back to the mirror set
+    _skill_catalog = None
+
+_VALID_SKILL_ROLES = frozenset(getattr(_skill_catalog, "VALID_SKILL_ROLES", None) or ()) or frozenset(
+    {"den_lead", "alpha", "beta", "pup", "reviewer"}
+)
+
 # Generic ``<wolfepack-path>`` rendering patterns (see ``_render_text``).
 # Order matters: Windows-backslash subpaths first, then the bare /
 # forward-slash placeholder, then legacy hardcoded-checkout fallbacks for
@@ -122,6 +137,19 @@ def _parse_frontmatter(text: str) -> dict[str, str]:
                 i += 1
             fields[key] = " ".join(part for part in collected if part).strip()
             continue
+        if not val:
+            # wp-36c.4: block-style list ("key:" followed by "- item" lines) so
+            # ``roles`` / ``tiers`` written as YAML lists are seen exactly like
+            # the inline ``[a, b]`` form by the validator below.
+            items: list[str] = []
+            j = i + 1
+            while j < len(lines) and re.match(r"^\s*-\s+\S", lines[j]):
+                items.append(re.sub(r"^\s*-\s+", "", lines[j]).strip())
+                j += 1
+            if items:
+                fields[key] = ", ".join(items)
+                i = j
+                continue
         if len(val) >= 2 and ((val[0] == val[-1] == '"') or (val[0] == val[-1] == "'")):
             val = val[1:-1]
         fields[key] = val.strip()
@@ -200,6 +228,42 @@ def validate_plugin_skill_dir(skill_dir: Path, plugin_id: str) -> list[str]:
         )
     if not fm_desc:
         errors.append(f"{expected_skill_id}/SKILL.md: frontmatter missing required 'description'")
+    errors.extend(_validate_optional_role_fields(expected_skill_id, fm))
+    return errors
+
+
+def _parse_role_tokens(raw: str) -> list[str]:
+    """Split an inline YAML list (``[a, b]``) or comma-separated string into lowercase tokens."""
+    text = str(raw or "").strip()
+    if text.startswith("[") and text.endswith("]"):
+        text = text[1:-1]
+    tokens: list[str] = []
+    for part in text.split(","):
+        tok = part.strip().strip("'\"").strip().lower()
+        if tok:
+            tokens.append(tok)
+    return tokens
+
+
+def _validate_optional_role_fields(label: str, fm: dict[str, str]) -> list[str]:
+    """Validate the optional wp-36c.4 ``roles:`` frontmatter field.
+
+    ``roles`` is optional and 100% backward compatible when omitted (the skill
+    simply stays visible to every role). When it carries tokens -- inline
+    ``[den_lead, alpha]`` or comma-separated -- each token must be a known
+    ``VALID_SKILL_ROLES`` name. ``tiers`` is free-form metadata and is
+    deliberately not whitelisted here.
+    """
+    errors: list[str] = []
+    roles = _parse_role_tokens(str(fm.get("roles") or ""))
+    if not roles:
+        return errors
+    unknown = [role for role in roles if role not in _VALID_SKILL_ROLES]
+    if unknown:
+        errors.append(
+            f"{label}/SKILL.md: unknown role(s) {unknown} in 'roles' "
+            f"(valid roles: {', '.join(sorted(_VALID_SKILL_ROLES))})"
+        )
     return errors
 
 
@@ -241,6 +305,7 @@ def validate_skill_dir(skill_dir: Path) -> list[str]:
         errors.append(f"{name}/SKILL.md: frontmatter name '{fm_name}' does not match folder '{name}'")
     if not fm_desc:
         errors.append(f"{name}/SKILL.md: frontmatter missing required 'description'")
+    errors.extend(_validate_optional_role_fields(name, fm))
     return errors
 
 
