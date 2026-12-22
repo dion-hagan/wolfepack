@@ -1714,6 +1714,106 @@ def _detect_active_worktree_root(cwd) -> tuple:
     return (None, None)
 
 
+#: wp-4y0.24: read-only shared locations a brand-new /init Alpha or Den Lead may
+#: inspect before a project binding exists. Only these exact shapes match:
+#: ``~/.claude/skills`` (e.g. ``init/SKILL.md``), ``~/.wolfepack/memory``
+#: (MEMORY.md, RULES.md) and the ``memory`` subdirectory of a
+#: ``~/.claude/projects/<slug>`` folder. Everything else under ``~/.claude``
+#: stays excluded: the settings file, the credential file, the alphas registry
+#: and sibling ``*.jsonl`` transcripts of other projects. Writes are never
+#: exempt and protected secret targets keep their human-only verdict.
+def _home_realpath() -> str:
+    """Normalized real home directory; empty string when it cannot be resolved."""
+    try:
+        home = os.path.realpath(str(pathlib.Path.home()))
+    except (OSError, RuntimeError, ValueError):
+        return ""
+    return home
+
+
+def _read_only_shared_roots(home: str) -> list[str]:
+    """The home-level read-only roots (skills + wolfepack memory) for ``home``."""
+    if not home:
+        return []
+    return [
+        os.path.join(home, ".claude", "skills"),
+        os.path.join(home, ".wolfepack", "memory"),
+    ]
+
+
+def _path_inside_read_only_shared_dir(resolved_str) -> bool:
+    """True when ``resolved_str`` sits inside a read-only shared skills/memory
+    location. Containment uses realpath + ``os.path.commonpath`` so a symlink
+    cannot escape the exemption; the ``~/.claude/projects`` rule matches only
+    ``<slug>/memory[...]`` -- never the slug directory itself, never a sibling
+    transcript file. Fail closed on every error.
+    """
+    raw = str(resolved_str or "").strip()
+    if not raw:
+        return False
+    try:
+        target = os.path.realpath(raw)
+    except (OSError, RuntimeError, ValueError):
+        return False
+    home = _home_realpath()
+    if not target or not home:
+        return False
+    for root in _read_only_shared_roots(home):
+        try:
+            if os.path.commonpath([target, root]) == root:
+                return True
+        except ValueError:
+            continue
+    projects_root = os.path.join(home, ".claude", "projects")
+    try:
+        rel = os.path.relpath(target, projects_root)
+    except (OSError, RuntimeError, ValueError):
+        return False
+    if os.path.isabs(rel) or rel == ".." or rel.startswith(".." + os.sep):
+        return False
+    parts = [p for p in rel.split(os.sep) if p not in ("", ".")]
+    if len(parts) < 2 or parts[1].lower() != "memory":
+        return False
+    memory_root = os.path.join(projects_root, parts[0], "memory")
+    try:
+        return os.path.commonpath([target, memory_root]) == memory_root
+    except ValueError:
+        return False
+
+
+def is_read_only_shared_skills_or_memory_target(target_path, *, cwd=None) -> bool:
+    """Public read-only check for the Gate 0 hook (wp-4y0.24).
+
+    True only when ``target_path`` (relative paths resolved against ``cwd``)
+    lands strictly inside ``~/.claude/skills``, ``~/.wolfepack/memory`` or the
+    ``memory`` subdirectory of ``~/.claude/projects/<slug>``. Protected secret
+    targets are never exempt. This says nothing about writes: callers must
+    consult it only for read-only operations.
+    """
+    raw = str(target_path or "").strip()
+    if not raw:
+        return False
+    if is_protected_secret_target(raw):
+        return False
+    try:
+        candidate = pathlib.Path(raw).expanduser()
+        if not candidate.is_absolute():
+            base = str(cwd or "").strip()
+            if not base:
+                return False
+            candidate = pathlib.Path(base).expanduser() / candidate
+    except (OSError, RuntimeError, ValueError):
+        return False
+    try:
+        resolved = str(candidate.resolve(strict=False))
+    except (OSError, RuntimeError, ValueError):
+        try:
+            resolved = os.path.abspath(str(candidate))
+        except (OSError, RuntimeError, ValueError):
+            return False
+    return _path_inside_read_only_shared_dir(resolved)
+
+
 def evaluate_project_path_fence(project, target_path, *, is_write=False, cwd=None) -> dict:
     """Evaluate one target path against a project's write/read fence (stdlib-only, never raises)."""
     resolved = _resolve_fence_path(target_path, cwd=cwd, project=project)
@@ -1740,6 +1840,13 @@ def evaluate_project_path_fence(project, target_path, *, is_write=False, cwd=Non
             exempt=True,
             reason="safe WolfeDen scratch/utility path",
         )
+        return result
+
+    # wp-4y0.24: read-only inspection of the shared skills / memory locations
+    # is always allowed. Writes are never exempt (the is_write gate below) and
+    # protected secret targets already returned above.
+    if not is_write and _path_inside_read_only_shared_dir(resolved_str):
+        result.update(allowed=True, exempt=True, reason="read-only shared skills/memory path")
         return result
 
     root = str(proj.get("root_cwd") or proj.get("cwd") or "").strip()
@@ -3065,13 +3172,19 @@ def _extract_cp_method(exe_stem: str, eff_tokens: list[str]) -> str | None:
     return None
 
 
-def _cp_route_is_admin(segs: list[str], method: str) -> bool:
+def _cp_route_is_admin(segs: list[str], method: str, *, self_init: bool = False) -> bool:
     """True for Tier-3 admin/config routes: no role may call them without a human.
 
     Covers any non-GET to /api/config, /api/server/* (restart), /api/lan-hub/*,
     /api/den-lead(/*), /api/alphas(/*), /api/fleet/apply, non-GET to
     /api/fleet/policy, and POST/PATCH/DELETE on /api/projects or
     /api/projects/ID (project config).
+
+    wp-4y0.24 exception: a bare POST to the /api/alphas collection is the
+    self_init Alpha bootstrap (Tier 1 via _cp_post_allowed) when ``self_init``
+    is True -- the classifier gates that flag to Alpha callers mid-bootstrap.
+    Everything else under /api/alphas (/api/alphas/<handle>/delete, PATCH,
+    DELETE, sub-routes) stays 100% Tier-3 for every role, self_init or not.
     """
     if method in ("GET", "HEAD"):
         return False
@@ -3086,7 +3199,11 @@ def _cp_route_is_admin(segs: list[str], method: str) -> bool:
     if not s:
         return False
     head = s[0]
-    if head in ("config", "server", "lan-hub", "den-lead", "alphas"):
+    if head == "alphas":
+        if self_init and method == "POST" and len(s) == 1:
+            return False
+        return True
+    if head in ("config", "server", "lan-hub", "den-lead"):
         return True
     if head == "fleet":
         return 2 <= len(s) and s[1] in ("apply", "policy")
@@ -3137,7 +3254,7 @@ def _cp_get_allowed(segs: list[str]) -> bool:
     return False
 
 
-def _cp_post_allowed(segs: list[str], has_bound: bool) -> bool:
+def _cp_post_allowed(segs: list[str], has_bound: bool, *, self_init: bool = False) -> bool:
     """True for the POST allow-list (comms/preview always; board/runs/reply only when bound)."""
     if not segs:
         return False
@@ -3175,6 +3292,11 @@ def _cp_post_allowed(segs: list[str], has_bound: bool) -> bool:
         return False
     if head == "runs":
         return has_bound and len(s) == 2 and s[1] == "launch"
+    if head == "alphas":
+        # wp-4y0.24: only the bare /api/alphas collection POST, and only for the
+        # self_init Alpha bootstrap session (the caller_role gate lives in the
+        # classifier; sub-routes such as /api/alphas/<handle>/delete never allow).
+        return bool(self_init) and len(s) == 1
     return False
 
 
@@ -3734,6 +3856,7 @@ def _classify_wolfeden_control_plane_segment(
     *,
     caller_role=None,
     has_bound_project: bool = False,
+    self_init: bool = False,
 ) -> tuple[str, str]:
     """Strict single-segment allow-list verdict for a WolfeDen control-plane call.
 
@@ -3752,6 +3875,11 @@ def _classify_wolfeden_control_plane_segment(
     """
     if not _is_alpha_control_plane_role(caller_role):
         return (None, "")
+    # wp-4y0.24: the self_init bootstrap exception applies ONLY to an Alpha whose
+    # session is mid-bootstrap (WOLFEDEN_SELF_INIT=1 from the authoritative run
+    # meta). Den Lead and every other role never get it; the server-side H9 check
+    # re-validates the same state from the run meta regardless.
+    eff_self_init = bool(self_init) and str(caller_role or "").strip().lower() == "alpha"
     seg = str(segment or "").strip()
     if not seg:
         return (None, "")
@@ -3799,14 +3927,14 @@ def _classify_wolfeden_control_plane_segment(
         return ("deny", _CP_DENY_MALFORMED)
     if method == "DELETE":
         return ("deny", _CP_DENY_DELETE)
-    if _cp_route_is_admin(segs, method):
+    if _cp_route_is_admin(segs, method, self_init=eff_self_init):
         return ("deny", _CP_DENY_ADMIN)
     if method in ("GET", "HEAD"):
         if _cp_get_allowed(segs):
             return ("allow", "")
         return (None, "")
     if method == "POST":
-        if _cp_post_allowed(segs, has_bound_project):
+        if _cp_post_allowed(segs, has_bound_project, self_init=eff_self_init):
             return ("allow", "")
         return (None, "")
     if method == "PATCH":
@@ -3822,6 +3950,7 @@ def _alpha_control_plane_command_verdict(
     *,
     caller_role,
     has_bound_project: bool,
+    self_init: bool = False,
 ) -> tuple[str, str]:
     """Whole-command verdict for one (unchained) shell command targeting :4100.
 
@@ -3849,6 +3978,7 @@ def _alpha_control_plane_command_verdict(
     return _classify_wolfeden_control_plane_segment(
         cleaned.strip(), exe_stem, eff_tokens,
         caller_role=caller_role, has_bound_project=has_bound_project,
+        self_init=self_init,
     )
 
 
@@ -3858,6 +3988,7 @@ def _eval_segment_shell_reasons(
     project=None,
     cwd=None,
     caller_role=None,
+    self_init=False,
 ) -> list[str]:
     """Evaluate one shell segment (from any chain level) for Tier-3 escalation reasons."""
     reasons: list[str] = []
@@ -4012,6 +4143,7 @@ def _eval_segment_shell_reasons(
         _cp_verdict, _cp_reason = _classify_wolfeden_control_plane_segment(
             segment, exe_stem, eff_tokens,
             caller_role=caller_role, has_bound_project=_has_bound,
+            self_init=self_init,
         )
     if _is_wolfeden_non_get_http_segment(segment, exe_stem, eff_tokens):
         if not (_cp_is_4100 and _cp_verdict == "allow"):
@@ -4441,6 +4573,7 @@ def _tier3_shell_escalation_reasons(
     cwd=None,
     blocked_path="",
     caller_role=None,
+    self_init=False,
 ) -> list[str]:
     reasons = []
     cmd = str(command or "").strip()
@@ -4457,7 +4590,11 @@ def _tier3_shell_escalation_reasons(
     #    admin.py / ops-cloud / doctl / gh / git guardrails / :4100 non-GET / write-fence checks.
     parsed_segments = []
     for segment in _all_tier3_shell_segments(cmd):
-        reasons.extend(_eval_segment_shell_reasons(segment, project=project, cwd=cwd, caller_role=caller_role))
+        reasons.extend(
+            _eval_segment_shell_reasons(
+                segment, project=project, cwd=cwd, caller_role=caller_role, self_init=self_init
+            )
+        )
         cleaned_seg = _BENIGN_REDIRECT_RE.sub(" ", segment).strip()
         if not cleaned_seg:
             continue
@@ -4550,6 +4687,7 @@ def is_tier3_escalation(
     is_safety_check=False,
     protected_blocked=False,
     caller_role=None,
+    self_init=False,
 ) -> list[str]:
     """Return human-readable Tier 3 reasons; an empty list means the request is not Tier 3."""
     reasons = []
@@ -4624,7 +4762,11 @@ def is_tier3_escalation(
     # (d) Shell tools with destructive / external-impact commands.
     if low_tool in _SHELL_TOOLS or (not raw_tool and isinstance(tool_input, dict) and _extract_shell_command(tool_input)):
         command = _extract_shell_command(tool_input)
-        reasons.extend(_tier3_shell_escalation_reasons(command, project=project, cwd=cwd, caller_role=caller_role))
+        reasons.extend(
+            _tier3_shell_escalation_reasons(
+                command, project=project, cwd=cwd, caller_role=caller_role, self_init=self_init
+            )
+        )
 
     # Shell redirection in a non-shell tool_input is still an external-impact write.
     if project is not None and low_tool not in _SHELL_TOOLS:
@@ -4632,7 +4774,11 @@ def is_tier3_escalation(
             if not isinstance(text, str) or not text.strip():
                 continue
             if _SHELL_WRITE_REDIRECT_RE.search(text):
-                reasons.extend(_tier3_shell_escalation_reasons(text, project=project, cwd=cwd, caller_role=caller_role))
+                reasons.extend(
+                    _tier3_shell_escalation_reasons(
+                        text, project=project, cwd=cwd, caller_role=caller_role, self_init=self_init
+                    )
+                )
                 break
 
     out = []
@@ -5326,6 +5472,7 @@ def evaluate_project_permission(
     protected_blocked=False,
     projects_dir=None,
     caller_role=None,
+    self_init=False,
 ) -> dict:
     """Classify a request as Tier 1 (auto-approve), Tier 2 (delegated) or Tier 3 (human-only)."""
     proj = project if isinstance(project, dict) and project else None
@@ -5353,6 +5500,7 @@ def evaluate_project_permission(
         is_safety_check=is_safety_check,
         protected_blocked=protected_blocked,
         caller_role=caller_role,
+        self_init=self_init,
     )
     if tier3_reasons:
         return _result(3, "human_only", "; ".join(tier3_reasons), tier3=tier3_reasons)
@@ -5373,11 +5521,27 @@ def evaluate_project_permission(
             if _WOLFEDEN_4100_RE.search(_cp_command) or "set-preview.py" in _cp_command:
                 _cp_verdict, _cp_reason = _alpha_control_plane_command_verdict(
                     _cp_command, caller_role=caller_role, has_bound_project=_cp_has_bound,
+                    self_init=self_init,
                 )
                 if _cp_verdict == "allow":
                     return _result(1, "auto_approve", "Alpha/Den Lead allowlisted WolfeDen control-plane call")
                 if _cp_verdict == "deny":
                     return _result(3, "human_only", _cp_reason, tier3=[_cp_reason])
+
+    # Safe built-in orchestration tools (wp-4y0.24, Sirius /init fix). Checked
+    # before the unbound-project early return so a brand-new /init Alpha (no
+    # project binding yet) can still ask its questions and reach its team.
+    # AskUserQuestion is a pure interactive prompt with no file, shell or
+    # network effect: Tier 1 for every caller. ListAgents / SendMessage reach
+    # other sessions: Tier 1 for Alpha and Den Lead only; every other role
+    # falls through to the Tier 2 delegate default below. The Tier-3 scan at
+    # the top of this function still runs first, so protected-secret or
+    # redirect text inside a question stays human-only.
+    _low_tool = raw_tool.lower()
+    if _low_tool == "askuserquestion":
+        return _result(1, "auto_approve", "safe built-in interactive prompt (AskUserQuestion)")
+    if _low_tool in ("listagents", "sendmessage") and _is_alpha_control_plane_role(caller_role):
+        return _result(1, "auto_approve", "Alpha/Den Lead built-in orchestration tool")
 
     tier2 = _result(2, "delegate", "Novel non-dangerous request requires delegated approval")
     if proj is None or not str(proj.get("root_cwd") or proj.get("cwd") or "").strip():
@@ -5589,6 +5753,7 @@ __all__ = [
     "get_permissions_snapshot",
     "is_permission_denial_text",
     "is_protected_secret_target",
+    "is_read_only_shared_skills_or_memory_target",
     "is_tier3_escalation",
     "load_project_permissions",
     "normalize_claude_cli_permission_mode",

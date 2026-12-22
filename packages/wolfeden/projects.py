@@ -3634,6 +3634,62 @@ def enrich_projects(
     return enriched
 
 
+def infer_project_id_for_cwd(cwd, *, projects_dir=None) -> str:
+    """wp-4y0.24: return the id of the registered project whose root best contains ``cwd``.
+
+    Scans non-archived projects and matches via component-wise containment
+    (``os.path.commonpath``), never a string prefix, so a sibling directory
+    whose name merely starts with the project root's name does NOT match.
+    When several roots contain ``cwd`` (overlapping/stacked worktrees) the
+    DEEPEST root wins. Returns ``""`` (fail closed) for an empty/invalid
+    ``cwd`` or when nothing matches.
+    """
+    cwd_raw = str(cwd or "").strip()
+    if not cwd_raw:
+        return ""
+    try:
+        cwd_norm = os.path.normcase(os.path.realpath(cwd_raw))
+    except (OSError, ValueError):
+        return ""
+    if not cwd_norm:
+        return ""
+    try:
+        state = load_projects_state(projects_dir=projects_dir)
+    except Exception:
+        return ""
+    best_pid = ""
+    best_depth = -1
+    for proj in state.get("projects") or []:
+        if not isinstance(proj, dict):
+            continue
+        if str(proj.get("status") or "active").strip().lower() == "archived":
+            continue
+        pid = str(proj.get("id") or "").strip()
+        if not pid:
+            continue
+        root_raw = str(proj.get("root_cwd") or proj.get("cwd") or "").strip()
+        if not root_raw:
+            continue
+        try:
+            root_norm = os.path.normcase(os.path.realpath(root_raw))
+        except (OSError, ValueError):
+            continue
+        if not root_norm:
+            continue
+        try:
+            common = os.path.commonpath([cwd_norm, root_norm])
+        except ValueError:
+            # Different Windows drives (or mixed abs/rel): never a match.
+            continue
+        if common != root_norm:
+            continue
+        depth = root_norm.count(os.sep) + root_norm.count("/")
+        if best_depth < depth:
+            best_pid = pid
+            best_depth = depth
+    return best_pid
+
+
 __all__ = [
     "DEFAULT_BRIDGE_POLICY",
     "DEFAULT_MODEL_STACK_ID",
@@ -3676,6 +3732,7 @@ __all__ = [
     "get_project",
     "get_project_pack",
     "infer_pack_platform",
+    "infer_project_id_for_cwd",
     "list_fence_events",
     "list_pack_events",
     "list_projects_directory",

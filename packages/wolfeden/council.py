@@ -164,6 +164,22 @@ def normalize_handle(raw) -> str:
     return slug
 
 
+def resolve_requested_handle(payload) -> str:
+    """wp-4y0.24: return the handle ``upsert_alpha`` would use for ``payload`` (no write).
+
+    Mirrors upsert_alpha's derivation exactly: an explicit handle wins; otherwise a
+    slug of the display name. Raises ValueError when neither yields a valid handle.
+    """
+    if not isinstance(payload, dict):
+        raise ValueError("payload must be a dict")
+    if "handle" in payload and payload["handle"] is not None:
+        return normalize_handle(payload["handle"])
+    if isinstance(payload.get("name"), str) and payload["name"].strip():
+        derived = re.sub(r"[^a-z0-9_-]+", "-", payload["name"].strip().lower()).strip("-_")[:24]
+        return normalize_handle(derived)
+    raise ValueError("Alpha handle is required")
+
+
 def _parse_traits(raw, default=None) -> list[str]:
     if raw is None:
         return list(default) if default is not None else []
@@ -238,13 +254,9 @@ def upsert_alpha(payload, path=None) -> dict:
     """Create or update an Alpha persona in the roster file."""
     if not isinstance(payload, dict):
         raise ValueError("payload must be a dict")
-    if "handle" in payload and payload["handle"] is not None:
-        handle = normalize_handle(payload["handle"])
-    elif isinstance(payload.get("name"), str) and payload["name"].strip():
-        derived = re.sub(r"[^a-z0-9_-]+", "-", payload["name"].strip().lower()).strip("-_")[:24]
-        handle = normalize_handle(derived)
-    else:
-        raise ValueError("Alpha handle is required")
+    # wp-4y0.24: derivation lives in resolve_requested_handle so the self_init
+    # takeover check in the server uses the exact same normalizer.
+    handle = resolve_requested_handle(payload)
 
     target = _resolve_path(path, ALPHAS_PATH)
     now = _now_iso()

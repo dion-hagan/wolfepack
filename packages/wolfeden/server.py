@@ -6185,6 +6185,59 @@ def _find_harness_files(run_id):
     return RUNS_DIR / ("%s.meta.json" % run_id), RUNS_DIR / ("%s.events.jsonl" % run_id)
 
 
+def _load_run_meta_for_thread(thread_id):
+    """wp-4y0.24: load the authoritative server-side run meta JSON for a thread.
+
+    Returns ``{}`` when the thread is not a harness thread or its meta file is
+    missing/unreadable. This is the ONLY trusted source for self_init state --
+    request payloads and client headers must never be believed.
+    """
+    tid = str(thread_id or "").strip()
+    if not tid.startswith("harness:"):
+        return {}
+    run_id = tid.split(":", 1)[1].strip()
+    if not run_id:
+        return {}
+    try:
+        meta_path, _ = _find_harness_files(run_id)
+        if meta_path.is_file():
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            if isinstance(meta, dict):
+                return meta
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def _mark_run_self_init_completed(thread_id):
+    """wp-4y0.24: flip ``self_init_completed`` on the run meta for ``thread_id``.
+
+    No-op for non-harness threads, missing meta, or metas that never opted into
+    self_init. Best-effort: a write failure never blocks the API response (the
+    Gate-0/H9 checks fail closed on the un-flipped meta).
+    """
+    tid = str(thread_id or "").strip()
+    if not tid.startswith("harness:"):
+        return
+    run_id = tid.split(":", 1)[1].strip()
+    if not run_id:
+        return
+    try:
+        meta_path, _ = _find_harness_files(run_id)
+        if not meta_path.is_file():
+            return
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        if not isinstance(meta, dict) or not bool(meta.get("self_init")):
+            return
+        if bool(meta.get("self_init_completed")):
+            return
+        meta["self_init_completed"] = True
+        meta["updated_at"] = _iso(_utcnow())
+        meta_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+    except (OSError, ValueError):
+        pass
+
+
 DEFAULT_COUNCIL_TURN_TIMEOUT_S = 180
 COUNCIL_READ_ONLY_TOOLS = ("Read", "Glob", "Grep")
 
@@ -19079,6 +19132,7 @@ def _thread_env(
     resolved_tier = str(tier or "").strip().lower()
     resolved_handle = str(alpha_handle or "").strip()
     is_den_lead = False
+    self_init_pending = False
     if tid:
         try:
             dl = _projects.load_den_lead()
@@ -19124,6 +19178,21 @@ def _thread_env(
                                 resolved_pid = str(meta.get("project_id") or "").strip()
                 except (OSError, ValueError):
                     pass
+            # wp-4y0.24: the self_init bootstrap flag lives on the run meta and the
+            # meta is authoritative (never the launch payload or client headers).
+            # Read it for harness threads whose tier resolves to an Alpha.
+            if resolved_tier == "alpha" and tid.startswith("harness:"):
+                run_id = tid.split(":", 1)[1]
+                try:
+                    meta_path, _ = _find_harness_files(run_id)
+                    if meta_path.is_file():
+                        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                        if isinstance(meta, dict):
+                            self_init_pending = bool(meta.get("self_init")) and not bool(
+                                meta.get("self_init_completed")
+                            )
+                except (OSError, ValueError):
+                    pass
         env["WOLFEDEN_THREAD_ID"] = tid
         try:
             env["WOLFEDEN_THREAD_TOKEN"] = _issue_thread_token(
@@ -19150,6 +19219,13 @@ def _thread_env(
             env["WOLFEDEN_PROJECT_ID"] = resolved_pid
         else:
             env.pop("WOLFEDEN_PROJECT_ID", None)
+    # wp-4y0.24: only an Alpha that is mid-bootstrap carries WOLFEDEN_SELF_INIT=1;
+    # Gate 0 allow-lists POST /api/alphas exclusively for that session (until the
+    # server flips self_init_completed on the run meta).
+    if resolved_tier == "alpha" and self_init_pending:
+        env["WOLFEDEN_SELF_INIT"] = "1"
+    else:
+        env.pop("WOLFEDEN_SELF_INIT", None)
     env["WOLFEDEN_URL"] = _current_wolfeden_url()
     env = _strip_proxy_env(env)
     env = _providers.strip_human_only_env(env)
@@ -27420,9 +27496,52 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             caller = self._require_authenticated_caller()
             if caller is None:
                 return
-            if caller.get("kind") == "agent" and caller.get("tier") in ("pup", "worker", "reviewer"):
-                self._json(403, {"error": "Pups may not register or modify Alphas", "code": "pup_forbidden"})
-                return
+            if caller.get("kind") == "agent":
+                # wp-4y0.24 (H9): agent callers may only use this endpoint during the
+                # self_init bootstrap, and ONLY from that Alpha's own thread. The run
+                # meta on the server is the sole trusted source -- never payload/headers.
+                caller_tier = str(caller.get("tier") or "").strip().lower()
+                if caller_tier in ("pup", "worker", "reviewer"):
+                    self._json(403, {"error": "Pups may not register or modify Alphas", "code": "pup_forbidden"})
+                    return
+                if caller_tier != "alpha":
+                    self._json(403, {
+                        "error": "Agent POST /api/alphas is restricted to active self_init Alpha sessions",
+                        "code": "alpha_self_init_required",
+                    })
+                    return
+                caller_tid = str(caller.get("thread_id") or "").strip()
+                caller_meta = _load_run_meta_for_thread(caller_tid)
+                if not (bool(caller_meta.get("self_init")) and not bool(caller_meta.get("self_init_completed"))):
+                    self._json(403, {
+                        "error": "Agent POST /api/alphas is restricted to active self_init Alpha sessions",
+                        "code": "self_init_required",
+                    })
+                    return
+                req_tid = str(payload.get("thread_id") or "").strip() if isinstance(payload, dict) else ""
+                if req_tid and req_tid != caller_tid:
+                    self._json(403, {
+                        "error": "self_init Alpha may only register its own thread_id",
+                        "code": "thread_id_mismatch",
+                    })
+                    return
+                if isinstance(payload, dict) and not req_tid:
+                    payload["thread_id"] = caller_tid
+                # Takeover prevention: an existing handle can never be overwritten by
+                # an agent; the normalizer is council.upsert_alpha's exact one.
+                try:
+                    req_handle = _council.resolve_requested_handle(payload)
+                except ValueError:
+                    req_handle = ""  # upsert_alpha below returns the 400 for bad payloads
+                if req_handle:
+                    existing_handles = {
+                        str(a.get("handle") or "").strip().lower()
+                        for a in _council.list_alphas()
+                        if isinstance(a, dict)
+                    }
+                    if req_handle in existing_handles:
+                        self._json(409, {"error": "Alpha handle already exists", "code": "handle_already_exists"})
+                        return
             try:
                 alpha = _council.upsert_alpha(payload)
             except ValueError as exc:
@@ -27435,6 +27554,10 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     thread_title = _set_thread_title(payload.get("thread_id"), "🐺 %s" % alpha["name"])
                 except OSError:
                     thread_title = None
+            if caller.get("kind") == "agent":
+                # wp-4y0.24: bootstrap done -- flip self_init_completed on the caller's
+                # authoritative run meta so any second agent POST is denied.
+                _mark_run_self_init_completed(str(caller.get("thread_id") or "").strip())
             self._json(200, {"ok": True, "alpha": alpha, "alphas": _council.list_alphas(), "thread_title": thread_title})
             return
         if len(parts) == 4 and parts[:2] == ["api", "alphas"] and parts[3] == "delete":
@@ -32311,6 +32434,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(503, _restart_drain.draining_error_payload(action="launch"))
             return
         launch_payload = dict(payload)
+        # wp-4y0.24: internal marker for cwd project inference; never trust a
+        # client-supplied value (the den branches below set it themselves).
+        launch_payload.pop("_skip_project_infer", None)
         req_tier = str(launch_payload.get("tier") or "pup").strip().lower()
         req_mode = str(launch_payload.get("permission_mode") or "acceptEdits").strip()
         if caller["tier"] == "pup":
@@ -32415,6 +32541,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 if is_den_scoped and req_pid.lower() == "den":
                     # The reserved '#den' virtual slug is never written as a real project_id.
                     launch_payload["project_id"] = ""
+                    # wp-4y0.24: an explicit #den launch stays unbound -- no cwd inference.
+                    launch_payload["_skip_project_infer"] = True
                 den_thread_id = str(caller.get("thread_id") or "").strip()
                 den_bare_id = den_thread_id[8:] if den_thread_id.startswith("harness:") else ""
                 raw_parent_id = str(launch_payload.get("parent_id") or "").strip()
@@ -32468,6 +32596,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         _canonicalize_den_parent()
                         den_readonly_review_proj = target_proj
                         den_readonly_review_role = eff_role
+                        # wp-4y0.24: #den read-only auditors stay unbound -- no cwd inference.
+                        launch_payload["_skip_project_infer"] = True
                     else:
                         dl_cfg = _projects.load_den_lead()
                         dw_policy = str(dl_cfg.get("direct_wake_policy") or "only_when_no_live_lead").strip().lower()
@@ -32531,6 +32661,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         })
                         return
                     _canonicalize_den_parent()
+                    # wp-4y0.24: Den-scoped children stay unbound -- no cwd inference.
+                    launch_payload["_skip_project_infer"] = True
         try:
             _cleaned_pid = _clean_optional_parent_ref(launch_payload.get("parent_id"), "parent_id")
             _cleaned_psid = _clean_optional_parent_ref(launch_payload.get("parent_session_id"), "parent_session_id")
@@ -33003,6 +33135,7 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
     if parent_session_id == canonical_self:
         return 400, {"error": "invalid parent_session_id"}
     registered_alpha = None
+    self_init = False
     if tier == "alpha" and not skip_alpha_upsert:
         self_init = bool(alpha_profile.get("self_init", False))
         a_name = str(alpha_profile.get("name") or "").strip()
@@ -33030,12 +33163,18 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
             if not label:
                 label = a_name or "Alpha (/init)"
             taken_handles = ", ".join(("@" + str(a.get("handle"))) for a in _council.list_alphas() if a.get("handle")) or "@wolfe, @neon, @codex"
+            # wp-4y0.24: registration goes through the API with the session's own
+            # Bearer token (Gate 0 allow-lists POST /api/alphas only for this
+            # self_init Alpha). Never suggest editing ~/.claude/wolfeden-alphas.json
+            # out-of-fence -- the server owns that file.
             init_note = (
                 "[Wolfepack /init Onboarding]\n"
                 "You are a newly created Alpha strategist in WolfeDen. Follow skills/init/SKILL.md: "
                 "choose (or confirm with the user) your Alpha name, lowercase @handle, gender/pronouns, "
                 "and 3-5 personality traits, then register yourself via POST http://127.0.0.1:4100/api/alphas "
-                "(or update ~/.claude/wolfeden-alphas.json preserving existing alphas) using model '" + str(model) + "'. "
+                "using model '" + str(model) + "'. "
+                "Send that POST with -H \"Authorization: Bearer $WOLFEDEN_THREAD_TOKEN\" so WolfeDen "
+                "can verify you are this Alpha session. "
                 "Include \"thread_id\": \"harness:" + run_id + "\" in that POST so WolfeDen renames this thread to your Alpha name. "
                 "Taken handles currently in roster: " + taken_handles + ".\n\n"
             )
@@ -33089,6 +33228,11 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
     resolved_route = route.get("resolved_route") or _HARNESS_MODEL_MAP.get(eff_model, eff_model)
     prompt_body = _prepend_alpha_standing_rule(prompt, tier)
     project_id = str(payload.get("project_id") or "").strip()
+    # wp-4y0.24: unbound launches infer their project from cwd (deepest registered
+    # root match, component-wise). Den Lead seats and #den read-only auditors
+    # (_skip_project_infer, set by _post_launch) deliberately stay unbound.
+    if not project_id and tier != "den_lead" and not bool(payload.get("_skip_project_infer")) and cwd:
+        project_id = _projects.infer_project_id_for_cwd(cwd)
     if project_id:
         prompt_body = _inject_project_memory_preamble(prompt_body, project_id)
     if payload.get("inject_session_context", True) is not False:
@@ -33211,6 +33355,12 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
         "notified_turn_seq": None,
         "last_notified_finished_at": None,
     }
+    # wp-4y0.24: the self_init bootstrap state lives on the authoritative run meta
+    # (read back by _thread_env for WOLFEDEN_SELF_INIT and by the H9 /api/alphas
+    # enforcement). self_init_completed flips there once the Alpha registers itself.
+    if tier == "alpha" and self_init:
+        base_seed_meta["self_init"] = True
+        base_seed_meta["self_init_completed"] = False
     if project_id:
         base_seed_meta["project_id"] = project_id
     # Assign the new thread to its project BEFORE spawning the child process so the
@@ -33378,7 +33528,17 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
         _record_launch_event()
         return 202, {"ok": True, "run_id": run_id, "id": "harness:%s" % run_id, "alpha": registered_alpha, "preflight": route, "model": eff_model}
     task_file = _write_temp_text(prompt_body)
+    pre_wrote_meta = False
     try:
+        # wp-4y0.24: a self_init Alpha's seed meta must exist BEFORE the spawn --
+        # the cold _launch_worker builds the child env via _thread_env, which
+        # reads self_init from the authoritative run meta.
+        if tier == "alpha" and self_init:
+            RUNS_DIR.mkdir(parents=True, exist_ok=True)
+            pre_meta_path = RUNS_DIR / ("%s.meta.json" % run_id)
+            if not pre_meta_path.exists():
+                pre_meta_path.write_text(json.dumps(base_seed_meta, indent=2) + "\n", encoding="utf-8")
+                pre_wrote_meta = True
         proc = _launch_worker(
             eff_model,
             cwd,
@@ -33394,7 +33554,7 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
         RUNS_DIR.mkdir(parents=True, exist_ok=True)
         base_seed_meta["pid"] = proc.pid
         meta_path = RUNS_DIR / ("%s.meta.json" % run_id)
-        if not meta_path.exists():
+        if not meta_path.exists() or pre_wrote_meta:
             meta_path.write_text(json.dumps(base_seed_meta, indent=2) + "\n", encoding="utf-8")
         if base_seed_meta.get("notify_armed"):
             with _PARENT_WAKE_LOCK:
@@ -33404,6 +33564,11 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
             os.unlink(task_file)
         except OSError:
             pass
+        if pre_wrote_meta:
+            try:
+                os.unlink(RUNS_DIR / ("%s.meta.json" % run_id))
+            except OSError:
+                pass
         return 500, {"error": "could not start worker: %s" % exc}
     _record_launch_event()
     return 202, {"ok": True, "run_id": run_id, "id": "harness:%s" % run_id, "alpha": registered_alpha, "preflight": route, "model": eff_model}

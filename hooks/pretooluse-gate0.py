@@ -71,6 +71,13 @@ _PATH_KEYS = (
 _NESTED_PATH_LIST_KEYS = ("edits", "paths", "files", "targets")
 _PUP_ROLES = frozenset({"pup", "reviewer", "worker"})
 
+#: wp-4y0.24 (Sirius /init): safe built-in orchestration tools. Recognized so a
+#: brand-new unbound Alpha is no longer denied as an "unrecognized tool"; the
+#: role gating (AskUserQuestion for any caller, ListAgents / SendMessage for
+#: alpha and den_lead only) and the Tier-3 scan happen in
+#: evaluate_project_permission, so recognition alone never approves anything.
+_SAFE_BUILTIN_ORCH_TOOLS = frozenset({"askuserquestion", "listagents", "sendmessage"})
+
 DEFAULT_TIMEOUT_S = 5.0
 
 # H8 tool-call telemetry: every evaluated call appends one JSONL audit row.
@@ -106,6 +113,10 @@ def _is_recognized_tool(tool_name: str) -> bool:
     if low in _READ_FILE_TOOLS or low in _WRITE_FILE_TOOLS or low in _SHELL_TOOLS:
         return True
     if low == "skill":
+        return True
+    # wp-4y0.24 (Sirius /init): built-in orchestration tools are recognized;
+    # role gating and the Tier-3 scan happen in evaluate_project_permission.
+    if low in _SAFE_BUILTIN_ORCH_TOOLS:
         return True
     if low.startswith("mcp__") and len(low) > len("mcp__"):
         return True
@@ -626,6 +637,15 @@ def _evaluate_core(
         return _deny("tool_input must be a JSON object"), _audit_meta(3, "fail_closed:invalid_tool_input")
 
     caller_role = _resolve_caller_role(env)
+    # wp-4y0.24: only an Alpha session carries WOLFEDEN_SELF_INIT, and only an
+    # exact "1" counts. The flag loosens exactly one Gate-0 verdict (POST
+    # /api/alphas, exact path, strict per-CLI flag allow-lists) and is
+    # re-checked role-side in permissions; every other :4100 route keeps its
+    # wp-4y0.23 verdict.
+    self_init_flag = (
+        caller_role == "alpha"
+        and str(env.get("WOLFEDEN_SELF_INIT") or "").strip() == "1"
+    )
     project, resolved_pdir, policy_err = _load_policy(
         env=env,
         project_id=project_id,
@@ -635,30 +655,51 @@ def _evaluate_core(
     if project is None:
         policy_reason = str(policy_err or "missing or unreadable project policy")
         is_invalid_pid = "invalid" in policy_reason.lower()
-        if (
-            not is_invalid_pid
-            and caller_role in ("alpha", "den_lead")
-            and low_tool in ("bash", "powershell")  # P2-4: "cmd" is not a recognized tool here.
-        ):
+        if not is_invalid_pid:
             payload_cwd_fb = payload.get("cwd")
             fb_cwd = (
                 str(cwd).strip()
                 if cwd is not None and str(cwd).strip()
                 else (str(payload_cwd_fb).strip() if isinstance(payload_cwd_fb, str) and payload_cwd_fb.strip() else None)
             )
-            eval_fb = _permissions.evaluate_project_permission(
-                None,
-                raw_tool,
-                tool_input,
-                cwd=fb_cwd,
-                projects_dir=resolved_pdir,
-                caller_role=caller_role,
-            )
-            if isinstance(eval_fb, dict) and (eval_fb.get("tier") == 1 or eval_fb.get("decision") == "auto_approve"):
-                return _allow(str(eval_fb.get("reason") or "Tier 1 auto-approved")), _audit_meta(1, _tier1_rule_id(eval_fb))
-            if isinstance(eval_fb, dict) and (eval_fb.get("tier") == 3 or eval_fb.get("decision") == "human_only"):
-                r3 = str(eval_fb.get("reason") or "Tier 3 human-only action denied")
-                return _deny(r3), _audit_meta(3, _tier3_rule_id(r3, eval_fb.get("tier3_reasons")))
+            # Unbound-session fallbacks (wp-4y0.23 / wp-4y0.24): shell commands
+            # from an Alpha / Den Lead (P2-4: "cmd" is not a recognized tool
+            # here) and the safe built-in orchestration tools (Sirius /init:
+            # AskUserQuestion for any caller, ListAgents / SendMessage for
+            # alpha and den_lead only) go through the same evaluator. Role
+            # gating and the Tier-3 scan happen inside it, so anything that is
+            # not Tier 1 falls through to the fail-closed deny below.
+            if low_tool in _SAFE_BUILTIN_ORCH_TOOLS or (
+                caller_role in ("alpha", "den_lead") and low_tool in ("bash", "powershell")
+            ):
+                eval_fb = _permissions.evaluate_project_permission(
+                    None,
+                    raw_tool,
+                    tool_input,
+                    cwd=fb_cwd,
+                    projects_dir=resolved_pdir,
+                    caller_role=caller_role,
+                    self_init=self_init_flag,
+                )
+                if isinstance(eval_fb, dict) and (eval_fb.get("tier") == 1 or eval_fb.get("decision") == "auto_approve"):
+                    return _allow(str(eval_fb.get("reason") or "Tier 1 auto-approved")), _audit_meta(1, _tier1_rule_id(eval_fb))
+                if isinstance(eval_fb, dict) and (eval_fb.get("tier") == 3 or eval_fb.get("decision") == "human_only"):
+                    r3 = str(eval_fb.get("reason") or "Tier 3 human-only action denied")
+                    return _deny(r3), _audit_meta(3, _tier3_rule_id(r3, eval_fb.get("tier3_reasons")))
+            # wp-4y0.24: an unbound Alpha / Den Lead may READ (never write)
+            # strictly inside the shared skills / memory locations; every
+            # extracted target must sit inside one of them, and protected
+            # secret targets stay excluded inside the helper.
+            if caller_role in ("alpha", "den_lead") and low_tool in _READ_FILE_TOOLS:
+                shared_targets = _extract_target_paths(tool_input)
+                if shared_targets and all(
+                    _permissions.is_read_only_shared_skills_or_memory_target(t, cwd=fb_cwd)
+                    for t in shared_targets
+                ):
+                    return (
+                        _allow("read-only shared skills/memory path"),
+                        _audit_meta(1, "tier1:read_only_shared_skills_memory"),
+                    )
         policy_rule = "fail_closed:invalid_project_id" if is_invalid_pid else "fail_closed:missing_policy"
         return _deny(policy_reason), _audit_meta(3, policy_rule)
     project = _apply_role_preset_restrictions(project, env)
@@ -700,6 +741,7 @@ def _evaluate_core(
         cwd=call_cwd,
         projects_dir=resolved_pdir,
         caller_role=caller_role,
+        self_init=self_init_flag,
     )
     if not isinstance(eval_res, dict):
         return (
