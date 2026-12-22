@@ -32,6 +32,14 @@
     document.documentElement.setAttribute("data-layout", "classic");
     document.documentElement.setAttribute("data-density", "cozy");
   }
+  try {
+    var rawUiMode = String(localStorage.getItem("wolfeden_ui_mode") || "").trim().toLowerCase();
+    var uiMode = (rawUiMode === "power" || rawUiMode === "advanced" || rawUiMode === "expert") ? "power" : "standard";
+    document.documentElement.setAttribute("data-ui-mode", uiMode);
+    if (uiMode === "power") document.documentElement.classList.add("ui-mode-power");
+  } catch (e) {
+    document.documentElement.setAttribute("data-ui-mode", "standard");
+  }
 })();
 </script>
 <script>
@@ -22314,6 +22322,229 @@ html[data-layout="team-den"] body.theme-light .td-quick-actions {
   }
 }
 /* --- End Team Den Layout Mode Phase 3 (wp-06a.16) --- */
+
+/* --- Standard vs. Power User UI Mode (wp-06a.21) --- */
+/* Standard (calm default) hides agent-managed infrastructure; Power User reveals
+   every control. Search always wins: a revealed power node stays visible with a
+   "Power User" pill. Orthogonal to data-theme and data-layout. */
+html[data-ui-mode="standard"] [data-ui-tier="power"]:not(.ui-mode-search-revealed) {
+  display: none !important;
+}
+html[data-ui-mode="standard"] .settings-nav-item[data-ui-tier="power"]:not(.ui-mode-search-revealed) {
+  display: none !important;
+}
+html[data-ui-mode="standard"] .settings-nav-item[data-ui-tier="power"].ui-mode-search-revealed {
+  opacity: 0.88;
+}
+
+/* --- Appearance & UI Mode card (#sec-appearance) --- */
+.ui-mode-seg {
+  display: inline-flex;
+  align-items: stretch;
+  gap: 0;
+  padding: 3px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  flex-wrap: wrap;
+}
+.ui-mode-seg .ui-mode-seg-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 7px 14px;
+  border-radius: 8px;
+  cursor: pointer;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  transition: background 0.14s, color 0.14s, border-color 0.14s;
+  text-align: left;
+}
+.ui-mode-seg .ui-mode-seg-btn small {
+  font-weight: 500;
+  font-size: 11px;
+  color: var(--dim);
+}
+.ui-mode-seg .ui-mode-seg-btn:hover {
+  background: var(--elevated);
+  color: var(--text);
+}
+.ui-mode-seg .ui-mode-seg-btn.active,
+.ui-mode-seg .ui-mode-seg-btn[aria-pressed="true"] {
+  background: rgba(232, 156, 82, 0.16);
+  border-color: rgba(232, 156, 82, 0.46);
+  color: var(--text);
+}
+.ui-mode-seg .ui-mode-seg-btn.active small,
+.ui-mode-seg .ui-mode-seg-btn[aria-pressed="true"] small {
+  color: var(--claude);
+}
+.appearance-layout-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.appearance-layout-btns {
+  display: inline-flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.appearance-layout-btn {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 6px 12px;
+  border-radius: 9px;
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s, border-color 0.14s;
+}
+.appearance-layout-btn:hover {
+  background: var(--elevated);
+  color: var(--text);
+}
+.appearance-layout-btn.active,
+.appearance-layout-btn[aria-pressed="true"] {
+  background: rgba(232, 156, 82, 0.16);
+  border-color: rgba(232, 156, 82, 0.46);
+  color: var(--text);
+}
+
+/* --- "Managed by your Pack" banner (#settingsManagedByPackBanner) --- */
+#settingsManagedByPackBanner {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  background: var(--surface-2);
+  border: 1px dashed var(--border);
+  border-radius: 12px;
+  padding: 12px 16px;
+}
+#settingsManagedByPackBanner .settings-managed-text {
+  font-size: 12.5px;
+  color: var(--muted);
+  min-width: 0;
+}
+#settingsManagedByPackBanner .settings-managed-text strong {
+  color: var(--text);
+}
+.ui-mode-quick-btn {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 6px 13px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s, color 0.14s, border-color 0.14s;
+}
+.ui-mode-quick-btn:hover {
+  background: var(--elevated);
+  color: var(--text);
+  border-color: rgba(232, 156, 82, 0.46);
+}
+.ui-mode-quick-btn[aria-pressed="true"] {
+  background: rgba(232, 156, 82, 0.16);
+  border-color: rgba(232, 156, 82, 0.46);
+  color: var(--claude);
+}
+
+/* --- Search-revealed Power User pill (.ui-mode-search-badge) --- */
+.ui-mode-search-badge {
+  appearance: none;
+  align-self: flex-start;
+  margin-top: 2px;
+  border: 1px solid rgba(232, 156, 82, 0.42);
+  background: rgba(232, 156, 82, 0.13);
+  color: var(--claude);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  padding: 3px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s, border-color 0.14s;
+}
+.ui-mode-search-badge:hover {
+  background: rgba(232, 156, 82, 0.24);
+  border-color: rgba(232, 156, 82, 0.66);
+}
+html[data-ui-mode="standard"] .settings-card.ui-mode-search-revealed {
+  border-style: dashed;
+  border-color: rgba(232, 156, 82, 0.4);
+}
+
+/* Warm Parchment Light parity */
+html[data-theme="light"] .ui-mode-seg .ui-mode-seg-btn.active,
+html[data-theme="light"] .ui-mode-seg .ui-mode-seg-btn[aria-pressed="true"],
+body.theme-light .ui-mode-seg .ui-mode-seg-btn.active,
+body.theme-light .ui-mode-seg .ui-mode-seg-btn[aria-pressed="true"],
+html[data-theme="light"] .appearance-layout-btn.active,
+html[data-theme="light"] .appearance-layout-btn[aria-pressed="true"],
+body.theme-light .appearance-layout-btn.active,
+body.theme-light .appearance-layout-btn[aria-pressed="true"],
+html[data-theme="light"] .ui-mode-quick-btn[aria-pressed="true"],
+body.theme-light .ui-mode-quick-btn[aria-pressed="true"] {
+  background: rgba(154, 75, 11, 0.12);
+  border-color: rgba(154, 75, 11, 0.44);
+  color: #241b15;
+}
+html[data-theme="light"] .ui-mode-search-badge,
+body.theme-light .ui-mode-search-badge {
+  background: rgba(154, 75, 11, 0.1);
+  border-color: rgba(154, 75, 11, 0.4);
+  color: #8a4208;
+}
+html[data-theme="light"] .ui-mode-search-badge:hover,
+body.theme-light .ui-mode-search-badge:hover {
+  background: rgba(154, 75, 11, 0.18);
+}
+html[data-theme="light"] .ui-mode-seg .ui-mode-seg-btn.active small,
+html[data-theme="light"] .ui-mode-seg .ui-mode-seg-btn[aria-pressed="true"] small,
+body.theme-light .ui-mode-seg .ui-mode-seg-btn.active small,
+body.theme-light .ui-mode-seg .ui-mode-seg-btn[aria-pressed="true"] small {
+  color: #8a4208;
+}
+html[data-theme="light"] #settingsManagedByPackBanner,
+body.theme-light #settingsManagedByPackBanner {
+  background: var(--surface-2);
+}
+html[data-theme="light"] .settings-card.ui-mode-search-revealed,
+body.theme-light .settings-card.ui-mode-search-revealed {
+  border-color: rgba(154, 75, 11, 0.4);
+}
+
+@media (max-width: 900px) {
+  #settingsManagedByPackBanner {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-mode-seg .ui-mode-seg-btn,
+  .appearance-layout-btn,
+  .ui-mode-quick-btn,
+  .ui-mode-search-badge {
+    transition: none;
+  }
+}
+/* --- End Standard vs. Power User UI Mode (wp-06a.21) --- */
 </style>
 </head>
 <body>
@@ -22571,19 +22802,20 @@ html[data-layout="team-den"] body.theme-light .td-quick-actions {
       </div>
       <nav class="settings-nav" id="settingsNav" aria-label="Settings sections">
         <div class="settings-nav-label">Sections</div>
-        <button type="button" class="settings-nav-item active" data-settings-jump="sec-den-lead">0. Den Lead</button>
-        <button type="button" class="settings-nav-item" data-settings-jump="sec-naming">1. Model Naming</button>
-        <button type="button" class="settings-nav-item" data-settings-jump="packAdvisorCard">2. Smart Pack Advisor</button>
-        <button type="button" class="settings-nav-item" data-settings-jump="packProfilesCard">3. Packs &amp; Failover</button>
-        <button type="button" class="settings-nav-item" data-settings-jump="sec-routing">4. Routing &amp; Fallback</button>
-        <button type="button" class="settings-nav-item" data-settings-jump="sec-mapping">5. Model Mapping</button>
-        <button type="button" class="settings-nav-item" data-settings-jump="sec-quota">6. Quota &amp; Low-Spend</button>
-        <button type="button" class="settings-nav-item" data-settings-jump="sec-workspace">7. Workspace &amp; Alerts</button>
-        <button type="button" class="settings-nav-item" data-settings-jump="sec-permissions">8. Permissions &amp; Folders</button>
-        <button type="button" class="settings-nav-item" data-settings-jump="ccrManagerCard">9. CCR &amp; Providers</button>
-        <button type="button" class="settings-nav-item" data-settings-jump="sec-lan-hub">10. LAN Hub Access</button>
-        <button type="button" class="settings-nav-item" data-settings-jump="sec-ngrok">11. Remote Access</button>
-        <button type="button" class="settings-nav-item" data-settings-jump="sec-updates">12. Auto-Updates</button>
+        <button type="button" class="settings-nav-item active" data-settings-jump="sec-appearance">0. Appearance &amp; UI Mode</button>
+        <button type="button" class="settings-nav-item" data-settings-jump="sec-den-lead">1. Den Lead</button>
+        <button type="button" class="settings-nav-item" data-settings-jump="sec-naming" data-ui-tier="power">2. Model Naming</button>
+        <button type="button" class="settings-nav-item" data-settings-jump="packAdvisorCard">3. Smart Pack Advisor</button>
+        <button type="button" class="settings-nav-item" data-settings-jump="packProfilesCard" data-ui-tier="power">4. Packs &amp; Failover</button>
+        <button type="button" class="settings-nav-item" data-settings-jump="sec-routing" data-ui-tier="power">5. Routing &amp; Fallback</button>
+        <button type="button" class="settings-nav-item" data-settings-jump="sec-mapping" data-ui-tier="power">6. Model Mapping</button>
+        <button type="button" class="settings-nav-item" data-settings-jump="sec-quota">7. Quota &amp; Low-Spend</button>
+        <button type="button" class="settings-nav-item" data-settings-jump="sec-workspace">8. Workspace &amp; Alerts</button>
+        <button type="button" class="settings-nav-item" data-settings-jump="sec-permissions" data-ui-tier="power">9. Permissions &amp; Folders</button>
+        <button type="button" class="settings-nav-item" data-settings-jump="ccrManagerCard" data-ui-tier="power">10. CCR &amp; Providers</button>
+        <button type="button" class="settings-nav-item" data-settings-jump="sec-lan-hub" data-ui-tier="power">11. LAN Hub Access</button>
+        <button type="button" class="settings-nav-item" data-settings-jump="sec-ngrok" data-ui-tier="power">12. Remote Access</button>
+        <button type="button" class="settings-nav-item" data-settings-jump="sec-updates">13. Auto-Updates</button>
       </nav>
       <div class="command-quick-links">
         <button class="command-quick-btn" id="settingsQuickCommandBtn" type="button" data-quick-view="command">
@@ -22602,6 +22834,7 @@ html[data-layout="team-den"] body.theme-light .td-quick-actions {
           <a class="hearth-pill-btn" href="/guide" target="_blank" rel="noopener" title="Interactive Visual Architecture &amp; Usage Guide">Guide</a>
           <a class="hearth-pill-btn" href="/about" target="_blank" rel="noopener" title="About WolfeDen &mdash; Vision &amp; Animated Agent Assembly Line">About</a>
           <button class="hearth-pill-btn" id="openCouncilBtn" type="button" title="Start an Alpha-to-Alpha Council strategy session">Council</button>
+          <button class="hearth-pill-btn ui-mode-quick-btn" id="sidebarUiModeToggle" data-ui-mode-quick-toggle type="button" aria-pressed="false" title="UI Mode: Standard — click for Power User mode" aria-label="UI Mode Standard, switch to Power User">UI: <span class="ui-mode-quick-label">Standard</span></button>
           <button class="hearth-pill-btn hearth-theme-btn" id="sidebarThemeToggle" data-wolfeden-theme-toggle type="button" aria-label="Switch to light theme" aria-pressed="false" title="Switch to Light theme"></button>
         </div>
       </div>
@@ -22614,6 +22847,7 @@ html[data-layout="team-den"] body.theme-light .td-quick-actions {
       <a class="hearth-pill-btn" href="/guide" target="_blank" rel="noopener">Guide</a>
       <a class="hearth-pill-btn" href="/about" target="_blank" rel="noopener">About</a>
       <button class="hearth-pill-btn" id="mobileOpenCouncilBtn" type="button">Council</button>
+      <button class="hearth-pill-btn ui-mode-quick-btn" id="mobileUiModeToggle" data-ui-mode-quick-toggle type="button" aria-pressed="false" title="UI Mode: Standard — click for Power User mode" aria-label="UI Mode Standard, switch to Power User">UI: <span class="ui-mode-quick-label">Standard</span></button>
       <button class="hearth-pill-btn" id="mobileThemeToggle" data-wolfeden-theme-toggle type="button" aria-label="Switch to light theme" aria-pressed="false" title="Switch to Light theme"></button>
     </div>
   </aside>
@@ -23619,6 +23853,46 @@ html[data-layout="team-den"] body.theme-light .td-quick-actions {
           <button type="button" class="btn-ghost" id="settingsSearchEmptyClearBtn" style="font-size:12px;padding:5px 12px">Clear search</button>
         </div>
 
+        <div class="settings-card" id="sec-appearance" data-keywords="appearance ui mode standard power user advanced expert theme dark light layout classic team den progressive disclosure">
+          <div class="settings-card-head">
+            <div>
+              <h2>Appearance &amp; UI Mode</h2>
+              <p class="settings-card-sub">Standard keeps WolfeDen calm with everyday controls only. Power User reveals the agent-managed infrastructure sections (naming, routing, mapping, permissions, providers, LAN &amp; remote access).</p>
+            </div>
+            <span class="badge" id="uiModeBadge">Standard</span>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:6px" data-setting-row="ui-mode" data-keywords="ui mode standard power user advanced expert progressive disclosure settings density">
+            <label style="font-size:12.5px;color:var(--text);font-weight:600">UI Mode</label>
+            <div class="ui-mode-seg" id="settingsUiModeSeg" role="group" aria-label="UI Mode">
+              <button type="button" class="ui-mode-seg-btn active" data-ui-mode-btn="standard" aria-pressed="true">
+                <span>Standard (Default)</span>
+                <small>Calm, everyday controls</small>
+              </button>
+              <button type="button" class="ui-mode-seg-btn" data-ui-mode-btn="power" aria-pressed="false">
+                <span>Power User</span>
+                <small>Every agent-managed section</small>
+              </button>
+            </div>
+          </div>
+          <div class="appearance-layout-row" data-setting-row="appearance-layout" data-keywords="layout classic team den slack collaborative bubbles channels">
+            <div>
+              <label style="font-size:12.5px;color:var(--text);font-weight:600">Chat Layout</label>
+              <div style="font-size:11.5px;color:var(--dim)">Classic 1:1 bubbles, or the Team Den collaborative layout.</div>
+            </div>
+            <div class="appearance-layout-btns" id="settingsAppearanceLayoutBtns" role="group" aria-label="Chat Layout">
+              <button type="button" class="appearance-layout-btn active" data-appearance-layout-btn="classic" aria-pressed="true">Classic</button>
+              <button type="button" class="appearance-layout-btn" data-appearance-layout-btn="team-den" aria-pressed="false">Team Den</button>
+            </div>
+          </div>
+          <div class="appearance-layout-row" data-setting-row="appearance-theme" data-keywords="theme dark light warm parchment appearance color">
+            <div>
+              <label style="font-size:12.5px;color:var(--text);font-weight:600">Theme</label>
+              <div style="font-size:11.5px;color:var(--dim)">Dark Obsidian or Warm Parchment light.</div>
+            </div>
+            <button class="settings-theme-toggle" id="appearanceThemeToggle" data-wolfeden-theme-toggle type="button" aria-label="Switch to light theme" aria-pressed="false" title="Switch to Light theme"></button>
+          </div>
+        </div>
+
         <div class="settings-card" id="sec-den-lead">
           <div class="settings-card-head">
             <div>
@@ -23632,15 +23906,15 @@ html[data-layout="team-den"] body.theme-light .td-quick-actions {
               <label for="dlAlphaSelect">Den Lead Alpha Persona</label>
               <select id="dlAlphaSelect"><option value="">(none)</option></select>
             </div>
-            <div data-setting-row="dl-thread" data-keywords="den lead seat thread">
+            <div data-setting-row="dl-thread" data-ui-tier="power" data-keywords="den lead seat thread">
               <label for="dlThreadSelect">Den Lead Seat Thread</label>
               <select id="dlThreadSelect"><option value="">(Auto - launch on demand)</option></select>
             </div>
-            <div data-setting-row="dl-model-stack" data-keywords="den lead model stack pack">
+            <div data-setting-row="dl-model-stack" data-ui-tier="power" data-keywords="den lead model stack pack">
               <label for="dlModelStackSelect">Model Stack</label>
               <select id="dlModelStackSelect"><option value="claude">Claude Pack</option></select>
             </div>
-            <div data-setting-row="dl-direct-wake" data-keywords="den lead direct wake policy sovereignty">
+            <div data-setting-row="dl-direct-wake" data-ui-tier="power" data-keywords="den lead direct wake policy sovereignty">
               <span class="help-label-row"><label for="dlDirectWakeSelect">Direct-Wake Policy</label><button type="button" class="help-tip-btn" data-help-tip="settings.direct_wake" aria-label="Help: Direct-Wake Policy" aria-expanded="false">?</button></span>
               <select id="dlDirectWakeSelect">
                 <option value="only_when_no_live_lead">Only when project has no live Lead Alpha (recommended)</option>
@@ -23648,7 +23922,7 @@ html[data-layout="team-den"] body.theme-light .td-quick-actions {
               </select>
             </div>
           </div>
-          <div style="margin-top:10px;display:flex;align-items:center;gap:8px" data-setting-row="dl-solve-perms" data-keywords="den lead tier-2 permissions approval solver">
+          <div style="margin-top:10px;display:flex;align-items:center;gap:8px" data-setting-row="dl-solve-perms" data-ui-tier="power" data-keywords="den lead tier-2 permissions approval solver">
             <input type="checkbox" id="dlSolvePermsCheck" checked>
             <span class="help-label-row"><label for="dlSolvePermsCheck" style="margin:0;font-size:12.5px;color:var(--text)">Allow Den Lead to resolve cross-project Tier-2 permissions for Alphas (Tier-3 &amp; human_only stay CEO-only)</label><button type="button" class="help-tip-btn" data-help-tip="settings.tier2_vs_tier3" aria-label="Help: Tier-2 vs Tier-3 Permissions" aria-expanded="false">?</button></span>
           </div>
@@ -23659,7 +23933,7 @@ html[data-layout="team-den"] body.theme-light .td-quick-actions {
           </div>
         </div>
 
-        <div class="settings-card" id="sec-naming">
+        <div class="settings-card" id="sec-naming" data-ui-tier="power">
           <div class="settings-card-head">
             <div>
               <h2>Model Naming Format &amp; Primary Ecosystem</h2>
@@ -23766,7 +24040,7 @@ html[data-layout="team-den"] body.theme-light .td-quick-actions {
           </div>
         </div>
 
-        <div class="settings-card" id="packProfilesCard">
+        <div class="settings-card" id="packProfilesCard" data-ui-tier="power">
           <div class="settings-card-head">
             <div>
               <h2>Packs &amp; Priority Failover</h2>
@@ -23926,7 +24200,7 @@ html[data-layout="team-den"] body.theme-light .td-quick-actions {
           </div>
         </div>
 
-        <div class="settings-card" id="sec-routing">
+        <div class="settings-card" id="sec-routing" data-ui-tier="power">
           <div class="settings-card-head">
             <div>
               <h2>Routing &amp; Fallback State Machine <button type="button" class="help-tip-btn" data-help-tip="settings.routing_state_machine" aria-label="Help: Routing &amp; Fallback State Machine" aria-expanded="false">?</button></h2>
@@ -23995,7 +24269,7 @@ html[data-layout="team-den"] body.theme-light .td-quick-actions {
           <div class="mono" style="font-size:11px;color:var(--dim)">Install native Antigravity plan CLI: Windows <span style="color:var(--muted)">irm https://antigravity.google/cli/install.ps1 | iex</span> &middot; macOS/Linux <span style="color:var(--muted)">curl -fsSL https://antigravity.google/cli/install.sh | bash</span></div>
         </div>
 
-        <div class="settings-card" id="sec-mapping">
+        <div class="settings-card" id="sec-mapping" data-ui-tier="power">
           <div class="settings-card-head">
             <div>
               <h2 id="aliasCardTitle">CCR &harr; Claude Model Mapping</h2>
@@ -24115,14 +24389,14 @@ html[data-layout="team-den"] body.theme-light .td-quick-actions {
             </label>
             <span class="mono" style="color:var(--dim)">Alerts at 95%</span>
           </div>
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap" data-setting-row="low-spend-auto-vllm" data-keywords="low spend auto vllm performance local gpu preset engine switch">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap" data-setting-row="low-spend-auto-vllm" data-ui-tier="power" data-keywords="low spend auto vllm performance local gpu preset engine switch">
             <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--text)">
               <input type="checkbox" id="lowSpendAutoVllmToggle" style="accent-color:var(--ok);cursor:pointer" checked>
               <span id="lowSpendAutoVllmLabel">Auto-switch to vLLM in Low-Spend Mode</span>
             </label>
             <span class="mono" style="color:var(--dim)">64k &middot; 5&ndash;6 Pups (default ON)</span>
           </div>
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap" data-setting-row="allow-den-lead-engine-switch" data-keywords="den lead autonomous engine switch basalt vllm tier 2 fleet policy">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap" data-setting-row="allow-den-lead-engine-switch" data-ui-tier="power" data-keywords="den lead autonomous engine switch basalt vllm tier 2 fleet policy">
             <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--text)">
               <input type="checkbox" id="allowDenLeadEngineSwitchToggle" style="accent-color:var(--warn);cursor:pointer">
               <span id="allowDenLeadEngineSwitchLabel">Allow Den Lead Autonomous Engine Switching</span>
@@ -24140,7 +24414,7 @@ html[data-layout="team-den"] body.theme-light .td-quick-actions {
             </div>
             <button class="btn-ghost" id="saveSpendLimitsBtn" type="button" style="font-size:12px;padding:6px 12px;height:33px">Save Fallback</button>
           </div>
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:end" data-setting-row="provider-weekly-caps" data-keywords="antigravity codex weekly 7d cap limit usd">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:end" data-setting-row="provider-weekly-caps" data-ui-tier="power" data-keywords="antigravity codex weekly 7d cap limit usd">
             <div class="field">
               <span class="help-label-row"><label for="antigravityWeeklyLimitInput">Antigravity Est. 7d Cap ($ equiv)</label><button type="button" class="help-tip-btn" data-help-tip="settings.est_7d_cap" aria-label="Help: Provider Est. 7d Cap" aria-expanded="false">?</button></span>
               <input id="antigravityWeeklyLimitInput" type="number" min="1" max="100000" step="25">
@@ -24150,7 +24424,7 @@ html[data-layout="team-den"] body.theme-light .td-quick-actions {
               <input id="codexWeeklyLimitInput" type="number" min="1" max="100000" step="25">
             </div>
           </div>
-          <div class="overload-settings-box" data-setting-row="overload-burn-guard" data-keywords="over-leverage burn rate guard max running wip burst limit spend">
+          <div class="overload-settings-box" data-setting-row="overload-burn-guard" data-ui-tier="power" data-keywords="over-leverage burn rate guard max running wip burst limit spend">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
               <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--text);font-weight:600">
                 <input type="checkbox" id="overloadGuardToggle" style="accent-color:var(--warn);cursor:pointer" checked>
@@ -24180,7 +24454,7 @@ html[data-layout="team-den"] body.theme-light .td-quick-actions {
               </div>
             </div>
           </div>
-          <div class="maint-box" id="maintenanceModeBox" data-setting-row="maintenance-mode" data-keywords="maintenance mode incident watch only pause">
+          <div class="maint-box" id="maintenanceModeBox" data-setting-row="maintenance-mode" data-ui-tier="power" data-keywords="maintenance mode incident watch only pause">
             <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:#f8c2c0;font-weight:600">
               <input type="checkbox" id="maintenanceModeToggle" style="accent-color:var(--danger);cursor:pointer">
               <span>Maintenance Mode (Incident-Watch Only)</span>
@@ -24231,7 +24505,7 @@ html[data-layout="team-den"] body.theme-light .td-quick-actions {
             </label>
             <span class="mono" style="color:var(--dim)">Archives completed Councils automatically</span>
           </div>
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap" data-setting-row="mirror-antigravity-desktop" data-keywords="antigravity desktop ide brain mirror conversations threads opt-in sidebar">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap" data-setting-row="mirror-antigravity-desktop" data-ui-tier="power" data-keywords="antigravity desktop ide brain mirror conversations threads opt-in sidebar">
             <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--text)">
               <input type="checkbox" id="mirrorAntigravityDesktopToggle" style="accent-color:var(--claude);cursor:pointer">
               <span>Mirror Antigravity Desktop conversations in sidebar</span>
@@ -24251,7 +24525,7 @@ html[data-layout="team-den"] body.theme-light .td-quick-actions {
               <label><input type="checkbox" data-thread-tag="preview" checked style="accent-color:var(--claude)"><span>Preview</span></label>
             </div>
           </div>
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding-top:4px;border-top:1px solid var(--border)" data-setting-row="warm-sessions" data-keywords="warm persistent conversations prompt cache ttl pool">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding-top:4px;border-top:1px solid var(--border)" data-setting-row="warm-sessions" data-ui-tier="power" data-keywords="warm persistent conversations prompt cache ttl pool">
             <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--text)">
               <input type="checkbox" id="warmSessionsToggle" style="accent-color:var(--emerald);cursor:pointer" checked>
               <span>Warm persistent conversations (keeps prompt cache hot across replies)</span>
@@ -24262,7 +24536,7 @@ html[data-layout="team-den"] body.theme-light .td-quick-actions {
               <span class="overage-pill" id="warmPoolText">0 warm</span>
             </div>
           </div>
-          <div style="display:flex;flex-direction:column;gap:5px;padding-top:6px;border-top:1px solid var(--border)" data-setting-row="auto-compact" data-keywords="auto compact threshold context rotation shift">
+          <div style="display:flex;flex-direction:column;gap:5px;padding-top:6px;border-top:1px solid var(--border)" data-setting-row="auto-compact" data-ui-tier="power" data-keywords="auto compact threshold context rotation shift">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
               <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--text)">
                 <input type="checkbox" id="autoCompactToggle" style="accent-color:var(--emerald);cursor:pointer" checked>
@@ -24275,7 +24549,7 @@ html[data-layout="team-den"] body.theme-light .td-quick-actions {
             </div>
             <div style="font-size:11.5px;color:var(--muted);padding-left:22px">Automatically rotates managed WolfeDen threads into a fresh backend context at the threshold, keeping all history in the same chat. Native Claude threads use the 1-click Compact button.</div>
           </div>
-          <div style="display:flex;flex-direction:column;gap:5px;padding-top:6px;border-top:1px solid var(--border)" data-setting-row="server-restart-mode" data-keywords="server restart button behavior graceful drain immediate ask">
+          <div style="display:flex;flex-direction:column;gap:5px;padding-top:6px;border-top:1px solid var(--border)" data-setting-row="server-restart-mode" data-ui-tier="power" data-keywords="server restart button behavior graceful drain immediate ask">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
               <label for="serverRestartModeSelect" style="font-size:12.5px;color:var(--text);font-weight:500">Server restart button behavior</label>
               <select id="serverRestartModeSelect" class="restart-mode-select" aria-label="Server restart default mode">
@@ -24286,7 +24560,7 @@ html[data-layout="team-den"] body.theme-light .td-quick-actions {
             </div>
             <div style="font-size:11.5px;color:var(--muted)">Controls what clicking the header Restart button does. Graceful mode pauses new cron ticks and Pup launches while active agents wrap up.</div>
           </div>
-          <div style="display:flex;flex-direction:column;gap:7px;padding-top:6px;border-top:1px solid var(--border)" id="pulseSettingsGroup" data-setting-row="pulse-checkpoints" data-keywords="pulse release window checkpoints wind-down grace drain clock auto-restart">
+          <div style="display:flex;flex-direction:column;gap:7px;padding-top:6px;border-top:1px solid var(--border)" id="pulseSettingsGroup" data-setting-row="pulse-checkpoints" data-ui-tier="power" data-keywords="pulse release window checkpoints wind-down grace drain clock auto-restart">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
               <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;color:var(--text)">
                 <input type="checkbox" id="pulseEnabledToggle" style="accent-color:var(--emerald);cursor:pointer" checked>
@@ -24315,7 +24589,7 @@ html[data-layout="team-den"] body.theme-light .td-quick-actions {
           </div>
         </div>
 
-        <div class="settings-card" id="sec-permissions">
+        <div class="settings-card" id="sec-permissions" data-ui-tier="power">
           <div class="settings-card-head">
             <div>
               <h2>Permissions &amp; Allowed Folders</h2>
@@ -24380,7 +24654,7 @@ html[data-layout="team-den"] body.theme-light .td-quick-actions {
           </div>
         </div>
 
-        <div class="settings-card" id="ccrManagerCard">
+        <div class="settings-card" id="ccrManagerCard" data-ui-tier="power">
           <div class="settings-card-head">
             <div>
               <h2>CCR Gateway &amp; Providers</h2>
@@ -24445,7 +24719,7 @@ html[data-layout="team-den"] body.theme-light .td-quick-actions {
           <div class="profile-list" id="ccrProfilesList"></div>
         </div>
 
-        <div class="settings-card" id="sec-lan-hub">
+        <div class="settings-card" id="sec-lan-hub" data-ui-tier="power">
           <div class="settings-card-head" style="margin-bottom:4px">
             <div>
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
@@ -24507,7 +24781,7 @@ html[data-layout="team-den"] body.theme-light .td-quick-actions {
           </div>
         </div>
 
-        <div class="settings-card" id="sec-ngrok">
+        <div class="settings-card" id="sec-ngrok" data-ui-tier="power">
           <div class="settings-card-head" style="margin-bottom:4px">
             <div>
               <h2>Remote Access (ngrok &mdash; Phone / Static Address)</h2>
@@ -24581,6 +24855,11 @@ html[data-layout="team-den"] body.theme-light .td-quick-actions {
               <button class="btn-ghost" id="checkUpdateBtn" type="button" style="font-size:12px;padding:4px 10px">Check &amp; Update Now</button>
             </div>
           </div>
+        </div>
+
+        <div id="settingsManagedByPackBanner" role="note" aria-hidden="true">
+          <div class="settings-managed-text"><strong>8 technical sections are managed by your Pack.</strong> Model naming, routing, mapping, permissions, providers, LAN &amp; remote access stay hidden in Standard mode.</div>
+          <button type="button" class="ui-mode-quick-btn" id="settingsEnablePowerBtn" title="Reveal every agent-managed Settings section">Switch to Power User</button>
         </div>
         </div>
       </div>
@@ -25989,6 +26268,14 @@ html[data-layout="team-den"] body.theme-light .td-quick-actions {
 <script src="/js/team-den-layout.js"></script>
 <script src="/js/team-den-phase2.js"></script>
 <script src="/js/team-den-phase3.js"></script>
+<script src="/js/ui-mode.js"></script>
+<script>
+(function () {
+  if (window.WolfeDenUiMode && typeof window.WolfeDenUiMode.initUiMode === "function") {
+    try { window.WolfeDenUiMode.initUiMode(document, window); } catch (_) {}
+  }
+})();
+</script>
 <script>
 (function () {
   const QUEUE_LS_KEY = "wolfeden_msg_queues_v1";
@@ -41579,6 +41866,11 @@ html[data-layout="team-den"] body.theme-light .td-quick-actions {
       }
     }
     updateSettingsNavScrollSpy();
+    if (window.WolfeDenUiMode && typeof window.WolfeDenUiMode.syncSettingsSearchReveal === "function") {
+      try {
+        window.WolfeDenUiMode.syncSettingsSearchReveal(document, rawQuery, res);
+      } catch (_) {}
+    }
     return res;
   }
 
@@ -41591,6 +41883,7 @@ html[data-layout="team-den"] body.theme-light .td-quick-actions {
   }
 
   const SETTINGS_SECTION_IDS = [
+    "sec-appearance",
     "sec-den-lead",
     "sec-naming",
     "packAdvisorCard",
@@ -41621,8 +41914,11 @@ html[data-layout="team-den"] body.theme-light .td-quick-actions {
     for (const sid of SETTINGS_SECTION_IDS) {
       const node = document.getElementById(sid);
       if (!node || node.classList.contains("settings-search-hidden")) continue;
+      const rect = node.getBoundingClientRect();
+      // Standard UI mode hides power-tier cards with CSS: never make one active.
+      if (rect.height === 0 && rect.width === 0) continue;
       if (!current) current = sid;
-      if (node.getBoundingClientRect().top <= threshold) current = sid;
+      if (rect.top <= threshold) current = sid;
     }
     setActiveSettingsNav(current || SETTINGS_SECTION_IDS[0]);
   }
