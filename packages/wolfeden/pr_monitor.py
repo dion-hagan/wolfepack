@@ -4,10 +4,14 @@
 Binds a harness thread to a GitHub pull request, polls ``gh pr view`` /
 ``gh pr checks`` in a daemon thread and wakes the owning session exactly once
 per head SHA when CI fails (``auto_fix``) or when every check turns green
-(``notify_on_green``).
+(``notify_on_green``). Merges, terminal CI verdict changes and review verdict
+transitions are additionally mirrored as 0-token ``#deploys`` feed events
+(wp-m2a.5) -- never waking any agent.
 
-Stdlib only. Never reads .env or credential files. ``gh`` is invoked read-only
-(``pr view`` / ``pr checks``); the monitor never pushes, merges or comments.
+Stdlib-only imports. Never reads .env or credential files. ``gh`` is invoked
+read-only (``pr view`` / ``pr checks``); the monitor never pushes, merges or
+comments. The optional ``#deploys`` sink lazily imports ``channels_routes``
+best-effort and never raises into the polling loop.
 """
 from __future__ import annotations
 
@@ -29,6 +33,8 @@ MAX_POLL_INTERVAL_SEC = 3600
 DEFAULT_TICK_SEC = 5.0
 MAX_CHECKS_STORED = 50
 MAX_THREAD_ID_LEN = 240
+#: Per-binding cap on remembered ``#deploys`` dedup keys (wp-m2a.5).
+MAX_DEPLOY_EVENT_KEYS = 64
 
 VALID_REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 
@@ -48,6 +54,8 @@ _PASS_STATES = frozenset(("SUCCESS", "NEUTRAL", "SKIPPED", "PASS", "PASSED"))
 GhRunner = Callable[[list[str], float], tuple[int, str, str]]
 WakeFn = Callable[[str, str, dict[str, Any]], Any]
 OnEventFn = Callable[[str, dict[str, Any]], None]
+#: wp-m2a.5: optional ``#deploys`` feed sink, called with one deploy-event payload.
+OnDeployEventFn = Callable[[dict[str, Any]], None]
 
 
 def default_pr_bindings_path() -> pathlib.Path:
@@ -232,7 +240,7 @@ def fetch_pr_status(
             "--repo",
             repo,
             "--json",
-            "number,url,state,headRefOid,headRefName,title,isDraft",
+            "number,url,state,headRefOid,headRefName,title,isDraft,reviewDecision",
         ],
         timeout,
     )
@@ -294,6 +302,9 @@ def fetch_pr_status(
         "pr_title": str(view.get("title") or "").strip(),
         "head_ref": str(view.get("headRefName") or "").strip(),
         "is_draft": bool(view.get("isDraft")),
+        # wp-m2a.5: review verdict (APPROVED / CHANGES_REQUESTED / REVIEW_REQUIRED /
+        # ""), upper-cased; drives the #deploys review-verdict feed events.
+        "review_decision": str(view.get("reviewDecision") or "").strip().upper(),
     }
 
 
@@ -325,6 +336,42 @@ def format_pr_summary(binding: dict[str, Any] | None) -> str:
     return " ".join(parts)
 
 
+# --- 0-token #deploys feed hook (wp-m2a.5, spec §3.1.2) -------------------------
+
+
+def deploy_event_dedup_key(repo: Any, pr_number: Any, head_sha: str, event_kind: str) -> str:
+    """Idempotency key for one deploy event: ``(repo, pr_number, head_sha, kind)``.
+
+    Used both for the per-binding emitted-key list (primary, persistent) and
+    the channels ``dedup_key`` tail-window dedup (secondary).
+    """
+    sha = str(head_sha or "").strip() or _NO_SHA_MARKER
+    return f"{repo}#{pr_number}:{sha}:{event_kind}"
+
+
+def _pr_feed_label(repo: Any, pr_number: Any, url: str, title: str) -> str:
+    """One-line PR label for feed bodies: ``owner/repo#N — title`` (or the URL)."""
+    text = str(title or "").strip()[:160]
+    if text:
+        return f"{repo}#{pr_number} — {text}"
+    return f"{repo}#{pr_number} ({url})"
+
+
+def _default_deploy_event_sink(event: dict[str, Any]) -> None:
+    """Best-effort default ``#deploys`` sink (wp-m2a.5). Never raises.
+
+    Lazily imports ``channels_routes`` so pr_monitor's import surface stays
+    stdlib-only, and swallows every failure: a missing or broken channels
+    layer must never disturb PR polling.
+    """
+    try:
+        import channels_routes as _channels_routes
+
+        _channels_routes.emit_deploy_channel_event(event)
+    except Exception:
+        pass
+
+
 # --- monitor ------------------------------------------------------------------
 
 
@@ -338,12 +385,16 @@ class PRMonitor:
         gh_runner: GhRunner | None = None,
         wake_fn: WakeFn | None = None,
         on_event: OnEventFn | None = None,
+        on_deploy_event: OnDeployEventFn | None = None,
         tick_sec: float = DEFAULT_TICK_SEC,
     ):
         self.store_path = pathlib.Path(store_path) if store_path else default_pr_bindings_path()
         self._gh_runner = gh_runner or _default_gh_runner
         self._wake_fn = wake_fn
         self._on_event = on_event
+        # wp-m2a.5: ``#deploys`` feed sink. When None the built-in best-effort
+        # channels emitter is used, so server.py needs no wiring change.
+        self._on_deploy_event = on_deploy_event
         self._tick_sec = max(0.05, float(tick_sec))
         self._lock = threading.RLock()
         self._stop_event = threading.Event()
@@ -410,6 +461,10 @@ class PRMonitor:
                         "updated_at": now_iso,
                     }
                 )
+                # wp-m2a.5: backfill the #deploys feed keys for bindings stored
+                # before the hook existed.
+                binding.setdefault("review_decision", "")
+                binding.setdefault("deploy_event_keys", [])
             else:
                 # Different (or first) PR: fresh cache, no dedup markers.
                 binding = {
@@ -429,6 +484,7 @@ class PRMonitor:
                     "pr_title": "",
                     "head_ref": "",
                     "is_draft": False,
+                    "review_decision": "",
                     "created_at": now_iso,
                     "updated_at": now_iso,
                     "last_polled_at": None,
@@ -436,6 +492,7 @@ class PRMonitor:
                     "last_wake_error": None,
                     "last_auto_fix_sha": None,
                     "last_green_notified_sha": None,
+                    "deploy_event_keys": [],
                 }
             bindings[thread_id] = binding
             self._save_store()
@@ -498,6 +555,7 @@ class PRMonitor:
         status = fetch_pr_status(repo, pr_number, gh_runner=self._gh_runner)
 
         wake_event = None
+        deploy_events: list[dict[str, Any]] | None = None
         with self._lock:
             bindings = self._get_bindings()
             binding = bindings.get(thread_id)
@@ -508,6 +566,10 @@ class PRMonitor:
                 return copy.deepcopy(binding)
 
             prev_ci_state = str(binding.get("ci_state") or "unknown")
+            # wp-m2a.5: previous pr/review verdicts, captured before the overwrite
+            # so #deploys feed events fire on real transitions only.
+            prev_pr_state = str(binding.get("pr_state") or "").upper()
+            prev_review_decision = str(binding.get("review_decision") or "").upper()
             if not status.get("ok"):
                 binding["last_error"] = str(status.get("error") or "unknown error")
                 binding["last_polled_at"] = now_epoch
@@ -526,6 +588,7 @@ class PRMonitor:
             binding["pr_title"] = status["pr_title"]
             binding["head_ref"] = status["head_ref"]
             binding["is_draft"] = status["is_draft"]
+            binding["review_decision"] = status.get("review_decision") or ""
             binding["updated_at"] = _utc_now_iso()
 
             pr_state = str(status["pr_state"]).upper()
@@ -534,6 +597,18 @@ class PRMonitor:
             active = bool(binding.get("active"))
             head_sha = status["head_sha"]
 
+            # wp-m2a.5: #deploys feed events are collected (and their dedup keys
+            # set) under the lock, but delivered outside it -- the merge event
+            # fires even though the binding just went inactive.
+            deploy_events = self._collect_deploy_events(
+                binding,
+                prev_ci_state=prev_ci_state,
+                prev_pr_state=prev_pr_state,
+                prev_review_decision=prev_review_decision,
+                pr_state=pr_state,
+                head_sha=head_sha,
+            )
+
             if active:
                 wake_event = self._maybe_queue_wake(binding, prev_ci_state, head_sha)
 
@@ -541,6 +616,8 @@ class PRMonitor:
 
         if wake_event:
             self._deliver_wake(thread_id, wake_event)
+        if deploy_events:
+            self._deliver_deploy_events(deploy_events)
 
         with self._lock:
             return copy.deepcopy(self._get_bindings().get(thread_id))
@@ -615,6 +692,106 @@ class PRMonitor:
             }
 
         return None
+
+    def _collect_deploy_events(
+        self,
+        binding: dict[str, Any],
+        *,
+        prev_ci_state: str,
+        prev_pr_state: str,
+        prev_review_decision: str,
+        pr_state: str,
+        head_sha: str,
+    ) -> list[dict[str, Any]]:
+        """Build the 0-token ``#deploys`` feed events for this poll (wp-m2a.5).
+
+        Called under self._lock. At most one event per transition kind:
+
+        * ``pr_merged`` -- the PR turned MERGED (terminal: suppresses CI/review
+          lines on the same poll, so a merge fires exactly one event);
+        * ``ci_pass`` / ``ci_fail`` -- the CI verdict changed to a terminal
+          pass/fail state;
+        * ``review_approved`` / ``review_changes_requested`` -- the review
+          verdict transitioned to APPROVED / CHANGES_REQUESTED.
+
+        Idempotent per ``(repo, pr_number, head_sha, event_kind)``: emitted
+        keys are recorded on the binding (primary, persistent) and the payload
+        also carries a channels ``dedup_key`` (secondary tail-window dedup).
+        Dedup markers are set here, before delivery, exactly like the wake
+        markers, so a crashing sink cannot re-fire the same event.
+        """
+        repo = binding.get("repo")
+        pr_number = binding.get("pr_number")
+        url = str(binding.get("url") or f"https://github.com/{repo}/pull/{pr_number}")
+        title = str(binding.get("pr_title") or "").strip()
+        ci_state = str(binding.get("ci_state") or "unknown")
+        review = str(binding.get("review_decision") or "").strip().upper()
+        failing = list(binding.get("failing_checks") or [])
+        label = _pr_feed_label(repo, pr_number, url, title)
+
+        emitted = binding.get("deploy_event_keys")
+        if not isinstance(emitted, list):
+            emitted = []
+            binding["deploy_event_keys"] = emitted
+
+        candidates: list[tuple[str, str]] = []
+        if pr_state == "MERGED" and prev_pr_state != "MERGED":
+            candidates.append(("pr_merged", f"🚀 Merged — {label}"))
+        else:
+            if ci_state in ("pass", "fail") and prev_ci_state != ci_state:
+                if ci_state == "pass":
+                    candidates.append(("ci_pass", f"✅ CI green — {label}"))
+                else:
+                    line = f"❌ CI red — {label}"
+                    if failing:
+                        line += f" (failing: {', '.join(failing[:5])})"
+                    candidates.append(("ci_fail", line))
+            if review in ("APPROVED", "CHANGES_REQUESTED") and review != prev_review_decision:
+                if review == "APPROVED":
+                    candidates.append(("review_approved", f"👍 Review approved — {label}"))
+                else:
+                    candidates.append(("review_changes_requested", f"🔴 Review changes requested — {label}"))
+
+        events: list[dict[str, Any]] = []
+        for event_kind, body in candidates:
+            key = deploy_event_dedup_key(repo, pr_number, head_sha, event_kind)
+            if key in emitted:
+                continue
+            emitted.append(key)
+            events.append(
+                {
+                    "event_kind": event_kind,
+                    "repo": repo,
+                    "pr_number": pr_number,
+                    "url": url,
+                    "pr_title": title,
+                    "pr_state": pr_state,
+                    "ci_state": ci_state,
+                    "review_decision": review,
+                    "head_sha": head_sha,
+                    "failing_checks": failing,
+                    "body": body,
+                    "dedup_key": key,
+                }
+            )
+        if len(emitted) > MAX_DEPLOY_EVENT_KEYS:
+            del emitted[:-MAX_DEPLOY_EVENT_KEYS]
+        return events
+
+    def _deliver_deploy_events(self, events: list[dict[str, Any]]) -> None:
+        """Deliver queued ``#deploys`` events outside the lock; never raises.
+
+        The sink is the configured ``on_deploy_event`` callback, or the built-in
+        best-effort channels emitter when none is configured (wp-m2a.5).
+        """
+        for event in events:
+            try:
+                if self._on_deploy_event is not None:
+                    self._on_deploy_event(event)
+                else:
+                    _default_deploy_event_sink(event)
+            except Exception:
+                pass
 
     def _deliver_wake(self, thread_id: str, wake_event: dict[str, Any]) -> None:
         """Deliver a queued wake outside the lock; never raises.
