@@ -399,3 +399,25 @@ questions" Bead (labelled `ops`), and the work continues. Build so a later compl
 feature switch, an opt-out hook, data kept rather than destroyed. Never ship something known to be
 illegal; the hard stops (abuse material, takedown and legal holds, payments law, geoblocks where
 they apply) stay hard stops.
+
+## 22. Monolith Freeze (`index.html` & `server.py`)
+
+`packages/wolfeden/index.html` (~71k lines) and `packages/wolfeden/server.py` (~36k lines) are **frozen
+for new features**: no new UI features or inline `<script>` / `<style>` code in `index.html`, and no new
+HTTP route handlers or business logic in `server.py`.
+
+- **New UI** goes in `packages/wolfeden/js/` and `packages/wolfeden/css/`, loaded from `index.html` by
+  a thin `<script src="/js/...">` / `<link href="/css/...">` tag.
+- **New backend routes** go in an extracted `packages/wolfeden/<area>_routes.py` or domain module;
+  `server.py` keeps only thin 2–5 line delegations (the `_channels_routes.handle_*` pattern).
+- **Verify before the PR:** `python scripts/check-monolith-freeze.py --strict` inspects the working diff
+  (`git diff HEAD` by default; `--base <ref>`, `--staged` or `--diff-file <path>` otherwise) and fails on
+  net growth over +80 lines in `index.html` / +120 in `server.py`, new inline `function` definitions,
+  large inline CSS or new `<style>` blocks, and new `path ==` route branches added straight to
+  `server.py`. Shrinking a monolith always passes; `--json` emits the machine-readable report.
+- **Legitimate exceptions** (a bugfix that genuinely must touch core wiring) carry a
+  `[monolith-exception]` note in the change, or run with `--allow-override`; the decision is recorded in
+  the PR body.
+- **Reviewers** check the Monolith Freeze on every PR that touches these files (section 6): run the
+  script, read its report, and prefer extraction over inline growth. Pup briefs and reviewer passes
+  carry the same reminder (`skills/delegate-worker/SKILL.md`).

@@ -91,6 +91,8 @@ Every brief must include:
 6. **Unicode / special characters:** If a task involves Unicode escapes or invisible characters (e.g. zero-width spaces), instruct the Pup to construct them with `chr(0x200B)` / explicit helper expressions rather than raw `\uXXXX` string literals so JSON tool-call decoding never writes literal invisible characters into files.
 7. **Output:** Ask for a concise summary of files changed, verification results, and any blockers.
 
+**Monolith Freeze (`index.html` / `server.py`).** When a brief touches `packages/wolfeden/index.html` or `packages/wolfeden/server.py`, carry the freeze rule to the Pup and its Reviewer pass: new UI goes in `packages/wolfeden/js/` + `packages/wolfeden/css/`, new routes go in extracted `*_routes.py` modules with thin 2–5 line delegations only, and `python scripts/check-monolith-freeze.py --strict` runs before finishing (policy: repo `CLAUDE.md` §22).
+
 ## Invoking & Resuming a Pup (`howl run`)
 
 Pass `--label` (plus `--parent <your-session-id> --role pup|reviewer` so threads nest under you in **WolfeDen** at `http://127.0.0.1:4100`). Works identically on Linux, macOS, and Windows:
@@ -170,7 +172,7 @@ Destructive, mutating, and compound commands stay **blocked** (and rejected by `
 
 1. One command per Bash call — never chain with `&&`, `||`, or `;` (use `git -C <dir>` or `go -C <dir>` instead of `cd ... && ...`).
 2. **Never use `python -c` (or `python - <<`) one-liners** — write scratch scripts in `.wolfepack-tmp/` inside the worktree (never `%TEMP%` or `/tmp`) and run via `python .wolfepack-tmp/<script>.py`.
-3. When `scripts/source-index.py` exists in the repo, run `python scripts/source-index.py <file>` before reading any Python, HTML, or JS file >400 lines.
+3. When `scripts/source-index.py` exists in the repo, run `python scripts/source-index.py <file>` before reading any Python, HTML, JS, or CSS file >400 lines.
 
 Two flags adjust the set:
 
