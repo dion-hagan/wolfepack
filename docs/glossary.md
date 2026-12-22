@@ -144,6 +144,11 @@
 - **Plain English:** A git-native, dependency-aware task ticket (`open → in_progress → blocked → closed`) linked to threads, git branches, and PRs. Replaces external boards like Trello for engineering execution.
 - **Where you see it:** Tasks tab (`Tasks & Beads Cockpit`), `bd ready --json`, `/api/beads`.
 
+### Progression Story (Bead Timeline)
+- **Plain English:** The chronological, per-bead record of its whole life — created, status moves, notes, PR/CI events, and its staged deliverables (mockups, design specs, audit reports, screenshots) — assembled server-side from the bead's own fields plus the project's bead-attachments sidecar.
+- **Where you see it:** The `wolfeden.story[]` and `wolfeden.attachments[]` blocks on `GET /api/beads/<bead_id>` (Bead show page timeline); deliverables are attached with `scripts/bead-attach.py` / `POST /api/beads/<bead_id>/attachments`, or auto-captured from fenced blocks tagged `html mockup` / `html design` / `html audit`.
+- **Why it matters:** It turns scattered chat history into a durable, reviewable deliverable trail per bead, so any reviewer can reconstruct what happened, when, and what it produced without re-reading the thread. Only explicitly tagged deliverables are captured — routine status cards and Pulse rollups never land on the timeline.
+
 ### Saved Views (Tasks Page Views)
 - **Plain English:** Named, reusable snapshots of your Tasks page filter, sort, layout (`Timeline` / `Board` / `By Agent` / `DAG / List`), search, initiative, and `Group by Initiative` combination—for example, `P0 - Initiative` showing all P0 tasks grouped by Initiative in one click.
 - **Where you see it:** Tasks tab → **Views** strip directly above the Tasks toolbar (`+ Save View`, `Update View`, inline rename, delete) and `GET/POST/PATCH/DELETE /api/beads/views`.

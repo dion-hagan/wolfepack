@@ -221,3 +221,42 @@ when they are missing):
 The show page never rewrites a bead's id, title, or `Bead: <id>` conventions; it is
 read-mostly and only mutates the description checkbox boxes (or status via Close /
 Reopen) as above.
+
+## Bead Attachments & Progression Story (`scripts/bead-attach.py`)
+
+Every bead can carry deliverables (mockups, design specs, audit reports, device
+screenshots, diffs, diagrams) in a per-project sidecar store, and the show page's
+timeline (`wolfeden.story[]`) interleaves them with status, notes and PR/CI events in
+progression-stage order. Attach and list them zero-token from any session:
+
+```bash
+# List a bead's attachments (id, kind, stage, title, mime, size, storage mode)
+python <wolfepack-path>/scripts/bead-attach.py --list wp-ew5.3
+
+# Attach a workspace file as a pointer (fence-checked server-side on every read)
+python <wolfepack-path>/scripts/bead-attach.py --bead wp-ew5.3 --file mockups/layout.html --kind mockup --stage design
+
+# Attach file bytes or inline text as a durable snapshot
+python <wolfepack-path>/scripts/bead-attach.py --bead wp-ew5.3 --inline-file shot.png --kind screenshot --stage verification
+python <wolfepack-path>/scripts/bead-attach.py --bead wp-ew5.3 --content '<!doctype html>...' --kind design --title 'Spec v2' --dedupe
+```
+
+- Env (CLI flags override): `WOLFEDEN_URL`, `WOLFEDEN_THREAD_TOKEN` (Bearer — never
+  printed), `WOLFEDEN_PROJECT_ID`, `WOLFEDEN_THREAD_ID`.
+- `--kind`: `mockup|design|report|screenshot|diff|diagram|other` (server default `doc`);
+  `--stage`: `scoping|design|build|review|verification|closed` (server default `build`).
+- `--title` is derived from the file name when omitted (required with `--content`);
+  `--dedupe` returns the existing attachment on a sha256 hit; `--json` / `--dry-run`
+  for scripts and previews. Exit codes: `0` ok · `2` usage · `1` HTTP/network.
+- REST equivalents: `GET|POST /api/beads/<id>/attachments`,
+  `GET /api/beads/<id>/attachments/<att_id>/content` (HTML/SVG served with
+  `Content-Security-Policy: sandbox`), `DELETE /api/beads/<id>/attachments/<att_id>`
+  (never touches a pointer's workspace file).
+
+**Curated deliverable auto-capture.** Fenced blocks tagged `html mockup`,
+`html design` or `html audit` (case-insensitive) in thread output are captured onto
+the bead as sha256-deduped `text/html` snapshots by
+`beads_attachments.capture_curated_deliverables_from_text` (kinds mockup/design/report,
+`source.origin="auto_capture"`). Plain ` ```html ` status rollups, Pulse cards and
+routine summaries are **never** captured — the tag is the explicit curation signal
+(the same tags the Visual Output Inbox uses; see `skills/wolfeden-cards-and-fleet/SKILL.md`).

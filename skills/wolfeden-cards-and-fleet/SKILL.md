@@ -185,6 +185,18 @@ WolfeDen's **Visual Output Inbox** curates HTML and SVG cards by default so the 
 - **Explicit opt-out markers:** add `<!-- inbox:exclude -->` or `data-inbox="exclude"` inside the card, or use a fence info tag such as `html status`, `html no-inbox`, or `html bead`.
 - **Escape hatch:** toggle **Show routine status** in the Visual Output Inbox sidebar (or query `GET /api/inbox/outputs?include_all=1` / `/api/inbox/artifacts?include_all=1`) to inspect hidden routine cards. Unread badges and peek strips remain strictly curated even when `include_all=1` is enabled.
 
+### Bead deliverable auto-capture (`wp-ew5.3`)
+
+The `html mockup` / `html design` / `html audit` fence tags above double as the
+**curated deliverable** signal for Beads: `beads_attachments.capture_curated_deliverables_from_text()`
+captures exactly those tagged blocks from thread output onto the bead's progression
+story as sha256-deduped `text/html` snapshots (kinds mockup/design/report,
+`source.origin="auto_capture"`; re-scans and repeated turns never duplicate), and
+`scripts/bead-attach.py` is the explicit attach/list CLI (see
+`skills/beads-tasks/SKILL.md`). Untagged plain ` ```html ` status rollups, Pulse cards
+and routine summaries are **never** auto-captured — inbox curation and the bead story
+stay high-signal.
+
 ## 4. Fleet capacity, Sara quotes & Basalt guardrails (`/api/fleet/*`)
 
 | Route | Purpose |
