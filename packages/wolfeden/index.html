@@ -9,7 +9,7 @@
 <link rel="icon" type="image/svg+xml" href="/assets/wolf-favicon.svg">
 <link rel="apple-touch-icon" href="/assets/wolf-icon-192.png">
 <script>
-/* Apply saved theme before first paint so WolfeDen never flashes the wrong theme. */
+/* Apply saved theme and layout mode before first paint so WolfeDen never flashes. */
 (function () {
   try {
     var stored = localStorage.getItem("wolfeden_theme") || localStorage.getItem("wolfeden_about_theme");
@@ -19,6 +19,19 @@
     var meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute("content", theme === "light" ? "#f4eee3" : "#161311");
   } catch (e) { /* private mode: stay dark */ }
+  try {
+    var rawLayout = String(localStorage.getItem("wolfeden_layout_mode") || "").trim().toLowerCase();
+    var layout = (rawLayout === "team-den" || rawLayout === "teamden" || rawLayout === "team" || rawLayout === "slack" || rawLayout === "discord") ? "team-den" : "classic";
+    var rawDensity = String(localStorage.getItem("wolfeden_layout_density") || "").trim().toLowerCase();
+    var density = (rawDensity === "compact") ? "compact" : "cozy";
+    document.documentElement.setAttribute("data-layout", layout);
+    document.documentElement.setAttribute("data-density", density);
+    if (layout === "team-den") document.documentElement.classList.add("layout-team-den");
+    if (density === "compact") document.documentElement.classList.add("layout-density-compact");
+  } catch (e) {
+    document.documentElement.setAttribute("data-layout", "classic");
+    document.documentElement.setAttribute("data-density", "cozy");
+  }
 })();
 </script>
 <script>
@@ -21153,6 +21166,370 @@ body.light {
 #tasksView .beads-fullpage-btn[aria-pressed="true"] .beads-fullpage-icon-expand { display: none; }
 #tasksView .beads-fullpage-btn[aria-pressed="true"] .beads-fullpage-icon-collapse { display: block; }
 /* --- End Full-Page Task Board Expand (wp-06a.10) --- */
+/* --- Team Den Layout Mode Phase 1 (wp-06a.14) --- */
+/* Hide Team Den-only injected badges and density control in Classic mode */
+.td-user-avatar,
+.td-origin-pill,
+.td-density-toggle-btn {
+  display: none;
+}
+
+/* Keep brand header clean when layout toggle button sits in .brand-actions */
+.brand-row {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+.brand-wrap {
+  min-width: 120px;
+}
+.brand-actions {
+  margin-left: auto;
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+.layout-mode-toggle-btn {
+  width: auto;
+  height: 28px;
+  padding: 0 8px;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.layout-mode-toggle-btn svg {
+  display: block;
+  flex-shrink: 0;
+}
+.layout-mode-toggle-btn[aria-pressed="true"] {
+  background: rgba(232, 156, 82, 0.16);
+  border-color: rgba(232, 156, 82, 0.48);
+  color: #f6c48a;
+}
+html[data-theme="light"] .layout-mode-toggle-btn[aria-pressed="true"],
+body.theme-light .layout-mode-toggle-btn[aria-pressed="true"] {
+  background: rgba(154, 75, 11, 0.12);
+  border-color: rgba(154, 75, 11, 0.48);
+  color: #8a4208;
+}
+
+/* 4-Plane Warm Tonal Elevation (Dark Obsidian default) */
+html[data-layout="team-den"] {
+  --td-rail: #120f0d;
+  --td-sidebar: #1a1613;
+  --td-canvas: #211c18;
+  --td-elev: #2a241f;
+  --td-elev-2: #332c26;
+  --td-hover: rgba(243, 236, 226, 0.055);
+  --td-mention-bg: rgba(232, 156, 82, 0.16);
+  --td-quote-bg: rgba(100, 189, 214, 0.075);
+  --td-quote-border: rgba(100, 189, 214, 0.48);
+  --td-pill-bridge-bg: rgba(91, 192, 235, 0.14);
+  --td-pill-bridge-border: rgba(91, 192, 235, 0.36);
+  --td-pill-bridge-fg: #8dd8f8;
+  --td-pill-callback-bg: rgba(107, 196, 140, 0.14);
+  --td-pill-callback-border: rgba(107, 196, 140, 0.36);
+  --td-pill-callback-fg: #8ee0ac;
+  --td-pill-mention-bg: rgba(180, 148, 239, 0.15);
+  --td-pill-mention-border: rgba(180, 148, 239, 0.38);
+  --td-pill-mention-fg: #cbb2f7;
+  --td-pill-agent-bg: rgba(243, 236, 226, 0.08);
+  --td-pill-agent-border: rgba(243, 236, 226, 0.22);
+  --td-pill-agent-fg: #e2d6c6;
+  --td-gutter-ts-fg: #9c8f7f;
+}
+
+/* Warm Parchment Light Theme Parity */
+html[data-theme="light"][data-layout="team-den"],
+html[data-layout="team-den"] body.theme-light {
+  --td-rail: #e2d7c4;
+  --td-sidebar: #ece3d4;
+  --td-canvas: #faf6ee;
+  --td-elev: #ffffff;
+  --td-elev-2: #f1e9db;
+  --td-hover: rgba(36, 27, 21, 0.055);
+  --td-mention-bg: rgba(154, 75, 11, 0.12);
+  --td-quote-bg: rgba(15, 100, 124, 0.065);
+  --td-quote-border: rgba(15, 100, 124, 0.45);
+  --td-pill-bridge-bg: rgba(15, 100, 124, 0.11);
+  --td-pill-bridge-border: rgba(15, 100, 124, 0.34);
+  --td-pill-bridge-fg: #0b4f63;
+  --td-pill-callback-bg: rgba(22, 101, 58, 0.11);
+  --td-pill-callback-border: rgba(22, 101, 58, 0.34);
+  --td-pill-callback-fg: #135330;
+  --td-pill-mention-bg: rgba(94, 56, 176, 0.11);
+  --td-pill-mention-border: rgba(94, 56, 176, 0.34);
+  --td-pill-mention-fg: #4b2b91;
+  --td-pill-agent-bg: rgba(36, 27, 21, 0.07);
+  --td-pill-agent-border: rgba(36, 27, 21, 0.2);
+  --td-pill-agent-fg: #45382c;
+  --td-gutter-ts-fg: #665747;
+}
+
+/* Shell elevation planes */
+html[data-layout="team-den"] .app {
+  background: var(--td-canvas);
+}
+html[data-layout="team-den"] .project-rail {
+  background: var(--td-rail);
+}
+html[data-layout="team-den"] .rail-running-dot {
+  box-shadow: 0 0 0 2px var(--td-rail);
+}
+html[data-layout="team-den"] .sidebar,
+html[data-layout="team-den"] .session-list {
+  background: var(--td-sidebar);
+}
+html[data-layout="team-den"] .sidebar-top,
+html[data-layout="team-den"] .sidebar-hearth {
+  background: var(--td-elev);
+}
+html[data-layout="team-den"] .main,
+html[data-layout="team-den"] .thread-scroll {
+  background: var(--td-canvas);
+}
+
+/* Header density toggle visible only in Team Den mode */
+html[data-layout="team-den"] .td-density-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  padding: 4px 9px;
+  white-space: nowrap;
+}
+html[data-layout="team-den"] .td-density-toggle-btn[aria-pressed="true"] {
+  background: rgba(232, 156, 82, 0.16);
+  border-color: rgba(232, 156, 82, 0.48);
+  color: #f6c48a;
+}
+html[data-theme="light"][data-layout="team-den"] .td-density-toggle-btn[aria-pressed="true"],
+html[data-layout="team-den"] body.theme-light .td-density-toggle-btn[aria-pressed="true"] {
+  background: rgba(154, 75, 11, 0.12);
+  border-color: rgba(154, 75, 11, 0.48);
+  color: #8a4208;
+}
+
+/* Shared left-aligned collaborative timeline */
+html[data-layout="team-den"] .thread-inner {
+  max-width: 980px;
+  gap: 2px;
+}
+html[data-layout="team-den"] .msg-user:not(.msg-decision),
+html[data-layout="team-den"] .msg-assistant,
+html[data-layout="team-den"] .msg-agent {
+  align-self: stretch;
+  max-width: 100%;
+  background: transparent;
+  border: none;
+  border-radius: 8px;
+  box-shadow: none;
+  padding: 7px 14px 7px 60px;
+  position: relative;
+  transition: background 0.12s ease;
+}
+html[data-layout="team-den"] .msg-user:not(.msg-decision):hover,
+html[data-layout="team-den"] .msg-assistant:hover,
+html[data-layout="team-den"] .msg-agent:hover {
+  background: var(--td-hover);
+}
+html[data-layout="team-den"] .msg-user.msg-optimistic:not(.msg-decision) {
+  border: 1px dashed rgba(232, 156, 82, 0.42);
+  border-left-width: 3px;
+  background: var(--td-hover);
+}
+html[data-layout="team-den"] .msg-user.msg-optimistic:not(.msg-decision)[data-optimistic-status="queued"] {
+  border-style: solid;
+  border-color: rgba(232, 184, 92, 0.48);
+}
+html[data-layout="team-den"] .msg-user.msg-optimistic:not(.msg-decision)[data-optimistic-status="sent"] {
+  border-style: solid;
+  border-color: rgba(107, 196, 140, 0.45);
+}
+html[data-layout="team-den"] .msg-user.msg-optimistic:not(.msg-decision)[data-optimistic-status="failed"],
+html[data-layout="team-den"] .msg-user.msg-optimistic:not(.msg-decision)[data-optimistic-status="timeout"] {
+  border-style: solid;
+  border-color: rgba(228, 116, 112, 0.58);
+}
+html[data-layout="team-den"] .msg-user.msg-decision {
+  align-self: stretch;
+  max-width: 100%;
+  border-radius: 10px;
+  margin: 4px 0;
+}
+html[data-layout="team-den"] .msg-role {
+  margin-bottom: 3px;
+}
+html[data-layout="team-den"] .msg-user:not(.msg-decision) .msg-avatar,
+html[data-layout="team-den"] .msg-assistant .msg-avatar,
+html[data-layout="team-den"] .msg-agent .msg-avatar {
+  position: absolute;
+  left: 14px;
+  top: 8px;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  font-size: 13px;
+}
+html[data-layout="team-den"] .td-user-avatar {
+  display: inline-flex;
+  background: linear-gradient(135deg, #e89c52, #c7722c);
+  border-color: rgba(232, 156, 82, 0.55);
+  color: #1a120b;
+}
+html[data-theme="light"][data-layout="team-den"] .td-user-avatar,
+html[data-layout="team-den"] body.theme-light .td-user-avatar {
+  background: linear-gradient(135deg, #b8621c, #8a4208);
+  border-color: rgba(138, 66, 8, 0.45);
+  color: #fffaf3;
+}
+
+/* Grouped consecutive message rows */
+html[data-layout="team-den"] #threadInner > [data-team-grouped="1"] {
+  padding-top: 2px;
+  padding-bottom: 3px;
+}
+html[data-layout="team-den"] #threadInner > [data-team-grouped="1"] .msg-avatar,
+html[data-layout="team-den"] #threadInner > [data-team-grouped="1"] .msg-role {
+  display: none;
+}
+html[data-layout="team-den"] #threadInner > [data-team-grouped="1"]::before {
+  content: attr(data-gutter-ts);
+  position: absolute;
+  left: 6px;
+  top: 5px;
+  width: 46px;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  color: var(--td-gutter-ts-fg);
+  text-align: right;
+  white-space: nowrap;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+html[data-layout="team-den"] #threadInner > [data-team-grouped="1"]:hover::before {
+  opacity: 1;
+}
+
+/* Casual cross-chat cards (.msg-agent) */
+html[data-layout="team-den"] .td-origin-pill {
+  display: inline-flex;
+  align-items: center;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.3;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--td-pill-agent-border);
+  background: var(--td-pill-agent-bg);
+  color: var(--td-pill-agent-fg);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+html[data-layout="team-den"] .td-origin-pill.kind-bridge_dispatch,
+html[data-layout="team-den"] .td-origin-pill.kind-bridge_reply {
+  background: var(--td-pill-bridge-bg);
+  border-color: var(--td-pill-bridge-border);
+  color: var(--td-pill-bridge-fg);
+}
+html[data-layout="team-den"] .td-origin-pill.kind-beta_callback {
+  background: var(--td-pill-callback-bg);
+  border-color: var(--td-pill-callback-border);
+  color: var(--td-pill-callback-fg);
+}
+html[data-layout="team-den"] .td-origin-pill.kind-mention_consult {
+  background: var(--td-pill-mention-bg);
+  border-color: var(--td-pill-mention-border);
+  color: var(--td-pill-mention-fg);
+}
+html[data-layout="team-den"] .msg-agent .msg-agent-meta {
+  display: none;
+}
+html[data-layout="team-den"] .msg-agent > .md {
+  background: var(--td-quote-bg);
+  border-left: 3px solid var(--td-quote-border);
+  border-radius: 0 8px 8px 0;
+  padding: 8px 12px;
+  margin-top: 4px;
+}
+html[data-layout="team-den"] .msg-agent.kind-beta_callback > .md {
+  border-left-color: rgba(107, 196, 140, 0.52);
+}
+html[data-layout="team-den"] .msg-agent.kind-mention_consult > .md {
+  border-left-color: rgba(180, 148, 239, 0.52);
+}
+html[data-theme="light"][data-layout="team-den"] .msg-agent.kind-beta_callback > .md,
+html[data-layout="team-den"] body.theme-light .msg-agent.kind-beta_callback > .md {
+  border-left-color: rgba(22, 101, 58, 0.45);
+}
+html[data-theme="light"][data-layout="team-den"] .msg-agent.kind-mention_consult > .md,
+html[data-layout="team-den"] body.theme-light .msg-agent.kind-mention_consult > .md {
+  border-left-color: rgba(94, 56, 176, 0.45);
+}
+
+/* Compact density */
+html[data-layout="team-den"][data-density="compact"] .thread-inner {
+  gap: 0;
+}
+html[data-layout="team-den"][data-density="compact"] .msg-user:not(.msg-decision),
+html[data-layout="team-den"][data-density="compact"] .msg-assistant,
+html[data-layout="team-den"][data-density="compact"] .msg-agent {
+  padding: 3px 14px 3px 44px;
+}
+html[data-layout="team-den"][data-density="compact"] .msg-user:not(.msg-decision) .msg-avatar,
+html[data-layout="team-den"][data-density="compact"] .msg-assistant .msg-avatar,
+html[data-layout="team-den"][data-density="compact"] .msg-agent .msg-avatar {
+  left: 12px;
+  top: 4px;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  font-size: 11px;
+}
+html[data-layout="team-den"][data-density="compact"] .msg-role {
+  margin-bottom: 1px;
+  font-size: 11.5px;
+}
+html[data-layout="team-den"][data-density="compact"] #threadInner > [data-team-grouped="1"] {
+  padding-top: 1px;
+  padding-bottom: 2px;
+}
+html[data-layout="team-den"][data-density="compact"] #threadInner > [data-team-grouped="1"]::before {
+  left: 2px;
+  top: 3px;
+  width: 36px;
+  font-size: 9.5px;
+}
+html[data-layout="team-den"][data-density="compact"] .msg-agent > .md {
+  padding: 5px 10px;
+  margin-top: 2px;
+}
+html[data-layout="team-den"][data-density="compact"] .md {
+  font-size: 13.5px;
+  line-height: 1.48;
+}
+html[data-layout="team-den"][data-density="compact"] .md p {
+  margin-bottom: 6px;
+}
+
+@media (max-width: 720px) {
+  html[data-layout="team-den"] .msg-user:not(.msg-decision),
+  html[data-layout="team-den"] .msg-assistant,
+  html[data-layout="team-den"] .msg-agent {
+    max-width: 100%;
+    padding: 6px 10px 6px 50px;
+  }
+  html[data-layout="team-den"] .msg-user:not(.msg-decision) .msg-avatar,
+  html[data-layout="team-den"] .msg-assistant .msg-avatar,
+  html[data-layout="team-den"] .msg-agent .msg-avatar {
+    left: 10px;
+    width: 30px;
+    height: 30px;
+  }
+}
+/* --- End Team Den Layout Mode Phase 1 (wp-06a.14) --- */
 </style>
 </head>
 <body>
@@ -21177,6 +21554,15 @@ body.light {
         </div>
         <div class="brand-actions">
           <button class="btn-new" id="openNewModal">+ New Agent</button>
+          <button class="btn-icon layout-mode-toggle-btn" id="layoutModeToggleBtn" type="button" aria-pressed="false" title="Switch to Team Den collaborative layout" aria-label="Switch to Team Den layout">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="1.5" y="2.5" width="13" height="11" rx="2"/>
+              <line x1="5.5" y1="2.5" x2="5.5" y2="13.5"/>
+              <line x1="8" y1="6" x2="12" y2="6"/>
+              <line x1="8" y1="9.5" x2="11" y2="9.5"/>
+            </svg>
+            <span class="layout-mode-label">Team Den</span>
+          </button>
           <button class="btn-icon" id="notifyToggleBtn" type="button" title="Enable desktop notifications" aria-label="Toggle desktop notifications" aria-pressed="false">
             <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M12 5.8a4 4 0 0 0-8 0c0 4.2-1.7 5.4-1.7 5.4h11.4S12 10 12 5.8Z"/>
@@ -21535,6 +21921,7 @@ body.light {
         <button class="btn-icon hdr-star-btn" id="hdrStarBtn" type="button" title="Add to Favorites (★)" aria-label="Toggle Favorite" aria-pressed="false" style="display:none">&#9734;</button>
         <button class="btn-icon hdr-search-btn" id="hdrSearchBtn" type="button" title="Find in thread (Ctrl+Shift+F)" aria-label="Find in thread" style="display:none"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7" cy="7" r="4.75"/><line x1="10.6" y1="10.6" x2="14" y2="14"/></svg></button>
         <button class="btn-ghost hdr-drawer-btn" id="hdrDrawerBtn" type="button" title="Toggle Workspace Panel (Ctrl+J)" aria-label="Toggle Workspace Panel" aria-pressed="false" style="display:none"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.75" y="2.25" width="12.5" height="11.5" rx="2"/><line x1="10" y1="2.25" x2="10" y2="13.75"/></svg><span class="hdr-drawer-label">Panel</span><span class="hdr-drawer-badge" id="hdrDrawerActivityBadge" style="display:none"></span></button>
+        <button class="btn-ghost td-density-toggle-btn" id="hdrLayoutDensityBtn" type="button" aria-pressed="false" title="Toggle Cozy / Compact message density" aria-label="Message density Cozy, switch to Compact"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><line x1="2.5" y1="4" x2="13.5" y2="4"/><line x1="2.5" y1="8" x2="13.5" y2="8"/><line x1="2.5" y1="12" x2="13.5" y2="12"/></svg><span class="td-density-label">Cozy</span></button>
         <button class="btn-stop" id="hdrStopBtn" type="button" style="display:none">&#9632; Stop</button>
         <div class="hdr-more-wrap" id="hdrMoreWrap" style="display:none">
           <button class="btn-icon hdr-more-btn" id="hdrMoreBtn" type="button" title="More thread actions" aria-label="More thread actions" aria-haspopup="menu" aria-expanded="false">&#8943;</button>
@@ -24807,6 +25194,7 @@ body.light {
 <script src="/js/beads-saved-views.js"></script>
 <script src="/js/beads-fullpage.js"></script>
 <script src="/js/task-recovery-ui.js"></script>
+<script src="/js/team-den-layout.js"></script>
 <script>
 (function () {
   const QUEUE_LS_KEY = "wolfeden_msg_queues_v1";
