@@ -737,7 +737,10 @@ class TestSettingsSearchAndSidebarSignaturePlaywright(_HermeticE2EServerMixin, u
                 self.assertFalse(page.locator("#settingsSearchClearBtn").is_visible())
                 self.assertEqual(page.locator("#settingsSearchCount").inner_text().strip(), initial_count)
                 self.assertTrue(page.locator("#sec-updates").is_visible())
-                self.assertTrue(page.locator('[data-setting-row="pulse-checkpoints"]').is_visible())
+                # Standard UI mode (wp-06a.21): everyday rows stay visible on clear,
+                # while power-tier rows like pulse-checkpoints snap back hidden until searched.
+                self.assertTrue(page.locator('[data-setting-row="desktop-notifications"]').is_visible())
+                self.assertFalse(page.locator('[data-setting-row="pulse-checkpoints"]').is_visible())
 
                 # --- wp-3vx: Escape key resets instantly ---
                 search_input.fill("pulse")
