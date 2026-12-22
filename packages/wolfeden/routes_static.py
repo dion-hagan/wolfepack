@@ -428,6 +428,42 @@ def serve_js(handler, raw_name: str, srv) -> None:
     )
 
 
+def serve_css(handler, raw_name: str, srv) -> None:
+    """Serve a local frontend ``.css`` stylesheet strictly from ``CSS_DIR``."""
+    name = _safe_filename(raw_name)
+    if not name or pathlib.Path(name).suffix.lower() != ".css":
+        handler._json(404, {"error": "not found"})
+        return
+    body = _read_fenced_file((srv.CSS_DIR,), name)
+    if body is None:
+        handler._json(404, {"error": "not found"})
+        return
+    handler._send(200, body, "text/css; charset=utf-8", cache_control="no-cache")
+
+
+def serve_theme_asset(handler, raw_name: str, srv) -> None:
+    """Serve an allowlisted chat-wallpaper image strictly from ``ASSETS_DIR/themes``.
+
+    Build-time theme art (wp-l4a): long-lived immutable files, so this route
+    caches for a day while general ``/assets/`` stays at one hour.
+    """
+    name = _safe_filename(raw_name)
+    if not name:
+        handler._json(404, {"error": "not found"})
+        return
+    ext = pathlib.Path(name).suffix.lower()
+    ctype = srv.ASSET_CONTENT_TYPES.get(ext)
+    if not ctype:
+        handler._json(404, {"error": "not found"})
+        return
+    theme_dir = pathlib.Path(srv.ASSETS_DIR) / "themes"
+    body = _read_fenced_file((theme_dir,), name)
+    if body is None:
+        handler._json(404, {"error": "not found"})
+        return
+    handler._send(200, body, ctype, cache_control="public, max-age=86400")
+
+
 def handle_static_get(handler, path: str, parts: list[str], srv) -> bool:
     """Handle WolfeDen static HTML, asset, JS module, and PWA shell GET routes.
 
@@ -464,6 +500,15 @@ def handle_static_get(handler, path: str, parts: list[str], srv) -> bool:
     if parts and parts[0] == "assets":
         if len(parts) == 2:
             serve_asset(handler, parts[1], srv)
+        elif len(parts) == 3 and parts[1] == "themes":
+            serve_theme_asset(handler, parts[2], srv)
+        else:
+            handler._json(404, {"error": "not found"})
+        return True
+
+    if parts and parts[0] == "css":
+        if len(parts) == 2:
+            serve_css(handler, parts[1], srv)
         else:
             handler._json(404, {"error": "not found"})
         return True

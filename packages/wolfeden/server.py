@@ -111,6 +111,7 @@ GUIDE_HTML = HERE / "guide.html"
 ABOUT_HTML = HERE / "about.html"
 ASSETS_DIR = HERE / "assets"
 JS_DIR = HERE / "js"
+CSS_DIR = HERE / "css"
 DOCS_ASSETS_DIR = ROOT / "docs" / "assets"
 DOCS_DIR = ROOT / "docs"
 DEMO_MODE = False

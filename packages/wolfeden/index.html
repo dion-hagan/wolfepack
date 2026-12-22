@@ -19,6 +19,20 @@
     var meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute("content", theme === "light" ? "#f4eee3" : "#161311");
   } catch (e) { /* private mode: stay dark */ }
+  try { /* Custom color theme + wallpaper veil before first paint (wp-l4a.2) */
+    var WD_CT = {"green-day":["light","#eff5ee"],"green-night":["dark","#1c2621"],"pink-room":["light","#fff0f6"],"hacker":["dark","#070b09"],"christmas":["dark","#140f12"],"kanagawa":["dark","#16161d"]};
+    var wdCt = String(localStorage.getItem("wolfeden_color_theme") || "").trim();
+    if (wdCt && Object.prototype.hasOwnProperty.call(WD_CT, wdCt)) {
+      theme = WD_CT[wdCt][0];
+      document.documentElement.setAttribute("data-color-theme", wdCt);
+      document.documentElement.setAttribute("data-theme", theme);
+      document.documentElement.classList.toggle("theme-light", theme === "light");
+      var wdMeta = document.querySelector('meta[name="theme-color"]');
+      if (wdMeta) wdMeta.setAttribute("content", WD_CT[wdCt][1]);
+    }
+    var wdBg = String(localStorage.getItem("wolfeden_theme_bg_opacity") || "").trim();
+    document.documentElement.setAttribute("data-theme-bg-opacity", (wdBg === "off" || wdBg === "rich") ? wdBg : "subtle");
+  } catch (e) {}
   try {
     var rawLayout = String(localStorage.getItem("wolfeden_layout_mode") || "").trim().toLowerCase();
     var layout = (rawLayout === "team-den" || rawLayout === "teamden" || rawLayout === "team" || rawLayout === "slack" || rawLayout === "discord") ? "team-den" : "classic";
@@ -23094,6 +23108,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
 }
 /* --- End Standard vs. Power User UI Mode Phase B (wp-06a.22) --- */
 </style>
+<link rel="stylesheet" href="/css/themes.css">
 </head>
 <body>
 <div class="app" id="appRoot">
@@ -26898,6 +26913,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
 <script src="/js/team-den-phase2.js"></script>
 <script src="/js/team-den-phase3.js"></script>
 <script src="/js/ui-mode.js"></script>
+<script src="/js/themes.js"></script>
 <script>
 (function () {
   if (window.WolfeDenUiMode && typeof window.WolfeDenUiMode.initUiMode === "function") {
@@ -29511,6 +29527,11 @@ html[data-layout="team-den"] .inbox-routine-toggle {
   }
 
   function getWolfeDenReportThemeTokens(theme) {
+    // Custom color themes (wp-l4a.2) own the report-card palette when active.
+    if (typeof window !== "undefined" && window.WolfeDenThemes && typeof window.WolfeDenThemes.getReportThemeTokens === "function") {
+      const wdCustom = window.WolfeDenThemes.getReportThemeTokens(theme);
+      if (wdCustom) return wdCustom;
+    }
     const light = theme === "light";
     const tokens = light ? {
       bg: "#ffffff", surface: "#f8fafc", surface2: "#f1f5f9",
@@ -29771,6 +29792,8 @@ html[data-layout="team-den"] .inbox-routine-toggle {
       } catch (_) {}
     }
   }
+
+  if (typeof window !== "undefined") window.syncHtmlReportCardThemes = syncHtmlReportCardThemes; // wp-l4a.2: themes.js refreshes report cards on theme change
 
   function handleHtmlReportMessage(ev) {
     if (typeof document === "undefined") return;

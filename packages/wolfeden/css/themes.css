@@ -1,0 +1,533 @@
+/* ============================================================================
+   WolfeDen Custom Color Themes & Chat Wallpapers (wp-l4a.2)
+   Initiative wp-l4a · spec: docs/specs/custom-themes-v1-spec.md
+   Monolith freeze (wp-8zf.2): ALL custom-theme CSS lives here; index.html only
+   carries the tiny boot/link/delegation hooks.
+
+   Attribute contract (orthogonal to the base scheme):
+     <html data-theme="light|dark">            base color scheme (unchanged)
+     <html data-color-theme="<id>">            custom palette id (or "default")
+     <html data-theme-bg-opacity="off|subtle|rich">  wallpaper veil opacity
+
+   Selector specificity: each palette block targets
+     :root[data-theme][data-color-theme="<id>"]        (0,3,0)
+   which overrides both `:root` (0,1,0) and `:root[data-theme="light"]`
+   (0,2,0) regardless of source order, plus a `body`-descendant variant
+   (0,3,1) so `body.theme-light` / `body.light` (0,1,1) parchment tokens can
+   not shadow a light custom palette inside the body subtree.
+   ========================================================================= */
+
+/* --- 1. Palette tokens (exact hex values from the v1 spec table) ---------- */
+
+/* Green Home · Day — sunlit botanical conservatory (Light) */
+:root[data-theme][data-color-theme="green-day"],
+:root[data-theme][data-color-theme="green-day"] body {
+  color-scheme: light;
+  --bg: #f9fbf8;
+  --sidebar: #eff5ee;
+  --surface: #e8f1e7;
+  --surface-2: #ffffff;
+  --elevated: #ffffff;
+  --hover: #ddebe0;
+  --border: #cde0cb;
+  --border-strong: #9bb999;
+  --text: #1d2e22;
+  --muted: #47604f;
+  --dim: #627b6a;
+  --accent: #3f6b47;
+  --claude: #3f6b47;
+  --accent-2: #5e8f66;
+  --ok: #267343;
+  --warn: #9c6411;
+  --danger: #b53b3b;
+  /* 3-zone tonal stepping (wp-m74) derived from the palette, no new literals */
+  --zone-rail: color-mix(in srgb, var(--sidebar) 94%, #000);
+  --zone-controls: var(--surface);
+  --zone-list: var(--sidebar);
+  --zone-canvas: var(--bg);
+  /* wallpaper + flair contract */
+  --theme-bg-image: url("/assets/themes/green-home-day.webp");
+  --theme-bg-opacity: 0.16;
+  --theme-card-radius: 11px;
+}
+
+/* Green Home · Rainy Night — rainy greenhouse, brass lamp, fireflies (Dark) */
+:root[data-theme][data-color-theme="green-night"],
+:root[data-theme][data-color-theme="green-night"] body {
+  color-scheme: dark;
+  --bg: #1c2621;
+  --sidebar: #151e1a;
+  --surface: #23302a;
+  --surface-2: #2b3b34;
+  --elevated: #2b3b34;
+  --hover: #32453c;
+  --border: #34483e;
+  --border-strong: #4a6558;
+  --text: #edf3ee;
+  --muted: #a6bab0;
+  --dim: #7d9689;
+  --accent: #d9a95b;
+  --claude: #d9a95b;
+  --accent-2: #8bc4a3;
+  --ok: #6bc48c;
+  --warn: #e3b868;
+  --danger: #e27a78;
+  --zone-rail: color-mix(in srgb, var(--sidebar) 82%, #000);
+  --zone-controls: var(--surface);
+  --zone-list: var(--sidebar);
+  --zone-canvas: var(--bg);
+  --theme-bg-image: url("/assets/themes/green-home-night.webp");
+  --theme-bg-opacity: 0.16;
+  --theme-card-radius: 11px;
+}
+
+/* Pink Room — pastel bunting, clouds & ribbons (Light) */
+:root[data-theme][data-color-theme="pink-room"],
+:root[data-theme][data-color-theme="pink-room"] body {
+  color-scheme: light;
+  --bg: #fff9fb;
+  --sidebar: #fff0f6;
+  --surface: #ffe4ef;
+  --surface-2: #fff4cc;
+  --elevated: #fff4cc;
+  --hover: #ffd6e7;
+  --border: #f5c2d8;
+  --border-strong: #e697ba;
+  --text: #432133;
+  --muted: #784861;
+  --dim: #94657d;
+  --accent: #c93d79;
+  --claude: #c93d79;
+  --accent-2: #e86a9e;
+  --ok: #257c58;
+  --warn: #a8630f;
+  --danger: #c23254;
+  --zone-rail: color-mix(in srgb, var(--sidebar) 94%, #000);
+  --zone-controls: var(--surface);
+  --zone-list: var(--sidebar);
+  --zone-canvas: var(--bg);
+  --theme-bg-image: url("/assets/themes/pink-room.webp");
+  --theme-bg-opacity: 0.16;
+  --theme-card-radius: 14px;
+}
+
+/* Hacker Terminal — matte CRT obsidian, emerald/cyan corner geometry (Dark) */
+:root[data-theme][data-color-theme="hacker"],
+:root[data-theme][data-color-theme="hacker"] body {
+  color-scheme: dark;
+  --bg: #070b09;
+  --sidebar: #040806;
+  --surface: #0f1713;
+  --surface-2: #14211b;
+  --elevated: #14211b;
+  --hover: #192a22;
+  --border: #1d3528;
+  --border-strong: #2e5741;
+  --text: #dff7ea;
+  --muted: #86b89e;
+  --dim: #5c8a73;
+  --accent: #00e676;
+  --claude: #00e676;
+  --accent-2: #22d3ee;
+  --ok: #00e676;
+  --warn: #facc15;
+  --danger: #ff5c72;
+  --zone-rail: color-mix(in srgb, var(--sidebar) 82%, #000);
+  --zone-controls: var(--surface);
+  --zone-list: var(--sidebar);
+  --zone-canvas: var(--bg);
+  --theme-bg-image: url("/assets/themes/hacker-terminal.webp");
+  --theme-bg-opacity: 0.16;
+  --theme-card-radius: 6px;
+}
+
+/* Christmas Wolfe Den — candlelit hearth, spruce boughs, golden bokeh (Dark) */
+:root[data-theme][data-color-theme="christmas"],
+:root[data-theme][data-color-theme="christmas"] body {
+  color-scheme: dark;
+  --bg: #140f12;
+  --sidebar: #0f0b0d;
+  --surface: #22181c;
+  --surface-2: #2c1f24;
+  --elevated: #2c1f24;
+  --hover: #35252b;
+  --border: #3e2b33;
+  --border-strong: #5d404b;
+  --text: #f6efe7;
+  --muted: #c6b4ab;
+  --dim: #99847b;
+  --accent: #d9a657;
+  --claude: #d9a657;
+  --accent-2: #9e2f40;
+  --ok: #5fb082;
+  --warn: #e5b96a;
+  --danger: #e66e7b;
+  --zone-rail: color-mix(in srgb, var(--sidebar) 82%, #000);
+  --zone-controls: var(--surface);
+  --zone-list: var(--sidebar);
+  --zone-canvas: var(--bg);
+  --theme-bg-image: url("/assets/themes/christmas-den.webp");
+  --theme-bg-opacity: 0.16;
+  --theme-card-radius: 12px;
+}
+
+/* Kanagawa Great Wave — sumi night sky, Mt. Fuji, wave & hanko dot (Dark) */
+:root[data-theme][data-color-theme="kanagawa"],
+:root[data-theme][data-color-theme="kanagawa"] body {
+  color-scheme: dark;
+  --bg: #16161d;
+  --sidebar: #111118;
+  --surface: #223249;
+  --surface-2: #2a3d59;
+  --elevated: #2a3d59;
+  --hover: #314766;
+  --border: #344a69;
+  --border-strong: #4b6991;
+  --text: #dcd7ba;
+  --muted: #b0ae9d;
+  --dim: #868996;
+  --accent: #7e9cd8;
+  --claude: #7e9cd8;
+  --accent-2: #c34043;
+  --ok: #82a874;
+  --warn: #dca561;
+  --danger: #c34043;
+  --zone-rail: color-mix(in srgb, var(--sidebar) 82%, #000);
+  --zone-controls: var(--surface);
+  --zone-list: var(--sidebar);
+  --zone-canvas: var(--bg);
+  --theme-bg-image: url("/assets/themes/kanagawa-wave.webp");
+  --theme-bg-opacity: 0.16;
+  --theme-card-radius: 10px;
+}
+
+/* --- 2. Wallpaper veil opacity modes (data-theme-bg-opacity) ---------------
+   Placed AFTER the palette blocks: the :root variants tie on specificity
+   (0,3,0) and win by source order; the bare html variants are a fallback
+   for states where data-theme is not yet set. */
+html[data-theme-bg-opacity="off"],
+:root[data-theme][data-theme-bg-opacity="off"] { --theme-bg-opacity: 0; }
+html[data-theme-bg-opacity="subtle"],
+:root[data-theme][data-theme-bg-opacity="subtle"] { --theme-bg-opacity: 0.16; }
+html[data-theme-bg-opacity="rich"],
+:root[data-theme][data-theme-bg-opacity="rich"] { --theme-bg-opacity: 0.28; }
+
+/* --- 3. Chat wallpaper layer -----------------------------------------------
+   Rendered ONLY when a custom palette is active. `.main` is isolated so the
+   z-index:-1 pseudo paints ABOVE .main's opaque --zone-canvas background and
+   BELOW every chat child (static flow, sticky bars and positioned popovers
+   alike) — scroll, sticky chrome and stacking of menus/modals are untouched.
+   The radial veil keeps the calm centre near --bg so chat text stays at full
+   contrast; the artwork reads along the outer edges at veil opacity. */
+:root[data-color-theme]:not([data-color-theme="default"]) main.main {
+  isolation: isolate;
+}
+:root[data-color-theme]:not([data-color-theme="default"]) main.main::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: -1;
+  background-image:
+    radial-gradient(ellipse 88% 72% at 50% 44%, var(--bg, #161311) 0%, transparent 72%),
+    var(--theme-bg-image, none);
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  opacity: var(--theme-bg-opacity, 0.16);
+}
+
+/* --- 4. Theme-aware card radii (default themes keep their exact radii) ----- */
+.settings-card { border-radius: var(--theme-card-radius, 14px); }
+.modal { border-radius: var(--theme-card-radius, 16px); }
+
+/* --- 5. Subtle per-theme flairs (zero visual noise) ------------------------ */
+
+/* Green Home · Rainy Night — warm lamp-amber focus hairline glow.
+   (--claude already paints the 2px focus outline amber via the token.) */
+:root[data-theme][data-color-theme="green-night"] button:focus-visible,
+:root[data-theme][data-color-theme="green-night"] a:focus-visible,
+:root[data-theme][data-color-theme="green-night"] input:focus-visible,
+:root[data-theme][data-color-theme="green-night"] select:focus-visible,
+:root[data-theme][data-color-theme="green-night"] textarea:focus-visible {
+  outline-color: #d9a95b;
+  box-shadow: 0 0 0 3px rgba(217, 169, 91, 0.16);
+}
+
+/* Pink Room — butter-cream callouts ride --surface-2 (#fff4cc); add the
+   subtle 1px dashed rose section hairline under card headings. */
+:root[data-theme][data-color-theme="pink-room"] .settings-card-head {
+  padding-bottom: 9px;
+  border-bottom: 1px dashed var(--border-strong);
+}
+
+/* Hacker Terminal — crisp phosphor-emerald active focus ring and monospace
+   metadata polish. Zero scanlines, zero flicker, zero glare. */
+:root[data-theme][data-color-theme="hacker"] button:focus-visible,
+:root[data-theme][data-color-theme="hacker"] a:focus-visible,
+:root[data-theme][data-color-theme="hacker"] input:focus-visible,
+:root[data-theme][data-color-theme="hacker"] select:focus-visible,
+:root[data-theme][data-color-theme="hacker"] textarea:focus-visible {
+  outline-color: #00e676;
+  box-shadow: 0 0 0 1px rgba(0, 230, 118, 0.35);
+}
+:root[data-theme][data-color-theme="hacker"] .metric-chip,
+:root[data-theme][data-color-theme="hacker"] .copy-sid {
+  font-family: var(--font-mono);
+  letter-spacing: 0.02em;
+}
+
+/* Christmas Wolfe Den — warm candlelight-gold hairline sheen on the active
+   session row. Mulled crimson (--accent-2 #9e2f40) and winter pine (--ok)
+   semantic badges ride the palette tokens. */
+:root[data-theme][data-color-theme="christmas"] .session-item.active {
+  outline: 1px solid rgba(217, 166, 87, 0.38);
+  outline-offset: -1px;
+}
+
+/* Kanagawa Great Wave — hanko-seal red unread/alert dot, crystal-blue active
+   indicator hairline; sumi-ink borders ride the --border tokens. */
+:root[data-theme][data-color-theme="kanagawa"] .unread-dot {
+  background: #c34043;
+  box-shadow: 0 0 8px rgba(195, 64, 67, 0.85);
+}
+:root[data-theme][data-color-theme="kanagawa"] .session-item.active {
+  outline: 1px solid rgba(126, 156, 216, 0.45);
+  outline-offset: -1px;
+}
+
+/* --- 6. Theme picker UI (nodes injected by js/themes.js) ------------------- */
+
+/* Compact sidebar palette trigger (rides the existing .hearth-pill-btn pill) */
+.wd-theme-picker-btn .wd-theme-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  background: linear-gradient(135deg, #231e1a 0%, #2c2520 55%, #e89c52 100%);
+  flex-shrink: 0;
+}
+
+/* Popover anchored to the sidebar trigger */
+.wd-theme-popover {
+  position: fixed;
+  z-index: 1100;
+  display: none;
+  min-width: 268px;
+  max-width: 330px;
+  padding: 8px;
+  background: var(--elevated);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+}
+.wd-theme-popover.open { display: block; }
+.wd-theme-popover.wd-pop-mobile {
+  left: 12px;
+  right: 12px;
+  bottom: 12px;
+  top: auto;
+  width: auto;
+  max-width: none;
+}
+.wd-theme-pop-head {
+  padding: 7px 8px 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+/* Theme rows (popover + settings share the swatch/label/chip anatomy) */
+.wd-theme-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 38px;
+  padding: 7px 10px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.wd-theme-row:hover { background: var(--hover); }
+.wd-theme-row.active {
+  border-color: var(--accent);
+  background: var(--surface);
+}
+.wd-theme-row.active .wd-theme-check { visibility: visible; }
+.wd-theme-swatch {
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.wd-theme-row-label {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.3;
+}
+.wd-theme-row-label small {
+  display: block;
+  color: var(--dim);
+  font-size: 10.5px;
+}
+.wd-theme-scheme-chip {
+  flex-shrink: 0;
+  padding: 1px 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 10px;
+}
+.wd-theme-check {
+  visibility: hidden;
+  color: var(--accent);
+  font-weight: 700;
+}
+
+/* Green Home Day / Rainy Night inline sub-toggle */
+.wd-green-sub {
+  display: inline-flex;
+  gap: 4px;
+  margin: 2px 0 4px 32px;
+}
+.wd-green-sub button {
+  font: inherit;
+  font-size: 10.5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+.wd-green-sub button:hover { background: var(--hover); }
+.wd-green-sub button[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--hover);
+}
+
+/* Wallpaper veil segmented control (Off / Subtle / Rich) */
+.wd-theme-seg {
+  display: flex;
+  gap: 4px;
+  padding: 4px 8px 8px;
+}
+.wd-seg-btn {
+  flex: 1;
+  min-height: 32px;
+  padding: 6px 8px;
+  font: inherit;
+  font-size: 11.5px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+.wd-seg-btn:hover { background: var(--hover); }
+.wd-seg-btn[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--text);
+  background: var(--hover);
+}
+
+/* Settings > Appearance section (#settingsColorThemeRow) */
+.wd-color-theme-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+.wd-color-theme-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+.wd-theme-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+  gap: 8px;
+}
+.wd-theme-card {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--theme-card-radius, 12px);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.wd-theme-card:hover { background: var(--hover); }
+.wd-theme-card.active {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.wd-theme-card .wd-theme-swatch {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+}
+.wd-theme-card-label {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.3;
+}
+.wd-theme-card-label small {
+  display: block;
+  color: var(--dim);
+  font-size: 10.5px;
+}
+.wd-opacity-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.wd-opacity-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.wd-opacity-wrap .wd-theme-seg {
+  padding: 0;
+  flex: 1;
+  min-width: 220px;
+  max-width: 340px;
+}
+
+/* --- 7. Responsive: iPad & iOS touch targets (>= 44px on narrow viewports) - */
+@media (max-width: 768px) {
+  .wd-theme-row { min-height: 44px; }
+  .wd-seg-btn { min-height: 44px; }
+  .wd-theme-card { min-height: 48px; }
+  .wd-green-sub button {
+    min-height: 44px;
+    padding: 8px 14px;
+    font-size: 11.5px;
+  }
+  #sidebarColorThemeBtn {
+    min-height: 44px;
+    padding: 6px 12px;
+  }
+  .wd-theme-grid { grid-template-columns: 1fr 1fr; }
+}
+@media (max-width: 480px) {
+  .wd-theme-grid { grid-template-columns: 1fr; }
+}
