@@ -3658,9 +3658,14 @@ def run_provider_prompt(
             if agy_bin and cli_status.get("authenticated"):
                 agy_model = resolve_agy_model(model, effort=effort)
                 agy_mode = "plan" if mode == "plan" else ("auto" if mode in ("bypassPermissions", "dontAsk", "auto") else "accept-edits")
+                # wp-4y0.34: deliver the prompt via `--input-format text` on stdin
+                # (never `-p <prompt>` on argv, which overflows Windows CreateProcess's
+                # 32,767-char limit with `OSError: [WinError 206]`; note bare `-p` is
+                # rejected by `agy` because `-p` requires an argument).
                 agy_args = [
-                    "-p", prompt, "--model", agy_model, "--mode", agy_mode,
+                    "--model", agy_model, "--mode", agy_mode,
                     "--output-format", "stream-json" if streaming else "json",
+                    "--input-format", "text",
                 ]
                 for extra_dir in _permissions.get_effective_additional_dirs(cwd=cwd):
                     agy_args += ["--add-dir", extra_dir]
@@ -3671,10 +3676,10 @@ def run_provider_prompt(
                 cmd = _wrap_cli_cmd(agy_bin, agy_args)
                 if streaming:
                     ok_a, txt_a, err_a, cid_a = _run_streaming_subprocess(
-                        cmd, cwd, env, sub_timeout, input_text=None, on_event=on_event, stop_event=stop_event
+                        cmd, cwd, env, sub_timeout, input_text=prompt, on_event=on_event, stop_event=stop_event
                     )
                     return _result(ok_a, text=txt_a, transport="agy_cli", error=err_a, sid=cid_a)
-                proc = _run_subprocess(cmd, cwd, env, sub_timeout, input_text=None)
+                proc = _run_subprocess(cmd, cwd, env, sub_timeout, input_text=prompt)
                 try:
                     obj = json.loads((proc.stdout or "").strip())
                 except ValueError:
