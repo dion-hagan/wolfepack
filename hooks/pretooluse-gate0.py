@@ -296,6 +296,22 @@ def _apply_role_preset_restrictions(
     return proj_copy
 
 
+def _resolve_caller_role(env: dict[str, str]) -> str | None:
+    """Normalized caller role, resolved from the environment ONLY.
+
+    Tool-payload fields are untrusted (an untrusted command could shape them), so
+    the role comes only from launcher-set env vars: WOLFEDEN_ROLE, WOLFEDEN_TIER,
+    WOLFEDEN_SCOPE, WOLFEPACK_AGENT_ROLE (first non-empty wins, lowercased).
+    None when unset -- full Gate 0 policy applies. The permissions layer then
+    strict-matches against the eligible control-plane roles ("alpha", "den_lead").
+    """
+    for key in ("WOLFEDEN_ROLE", "WOLFEDEN_TIER", "WOLFEDEN_SCOPE", "WOLFEPACK_AGENT_ROLE"):
+        raw = str(env.get(key) or "").strip().lower()
+        if raw:
+            return raw
+    return None
+
+
 # --------------------------------------------------------------------------
 # H8 tool-call telemetry: secret redaction, rule ids, JSONL audit rows
 # --------------------------------------------------------------------------
@@ -606,6 +622,7 @@ def _evaluate_core(
     else:
         return _deny("tool_input must be a JSON object"), _audit_meta(3, "fail_closed:invalid_tool_input")
 
+    caller_role = _resolve_caller_role(env)
     project, resolved_pdir, policy_err = _load_policy(
         env=env,
         project_id=project_id,
@@ -614,10 +631,32 @@ def _evaluate_core(
     )
     if project is None:
         policy_reason = str(policy_err or "missing or unreadable project policy")
-        if "invalid" in policy_reason.lower():
-            policy_rule = "fail_closed:invalid_project_id"
-        else:
-            policy_rule = "fail_closed:missing_policy"
+        is_invalid_pid = "invalid" in policy_reason.lower()
+        if (
+            not is_invalid_pid
+            and caller_role in ("alpha", "den_lead")
+            and low_tool in ("bash", "powershell", "cmd")
+        ):
+            payload_cwd_fb = payload.get("cwd")
+            fb_cwd = (
+                str(cwd).strip()
+                if cwd is not None and str(cwd).strip()
+                else (str(payload_cwd_fb).strip() if isinstance(payload_cwd_fb, str) and payload_cwd_fb.strip() else None)
+            )
+            eval_fb = _permissions.evaluate_project_permission(
+                None,
+                raw_tool,
+                tool_input,
+                cwd=fb_cwd,
+                projects_dir=resolved_pdir,
+                caller_role=caller_role,
+            )
+            if isinstance(eval_fb, dict) and (eval_fb.get("tier") == 1 or eval_fb.get("decision") == "auto_approve"):
+                return _allow(str(eval_fb.get("reason") or "Tier 1 auto-approved")), _audit_meta(1, _tier1_rule_id(eval_fb))
+            if isinstance(eval_fb, dict) and (eval_fb.get("tier") == 3 or eval_fb.get("decision") == "human_only"):
+                r3 = str(eval_fb.get("reason") or "Tier 3 human-only action denied")
+                return _deny(r3), _audit_meta(3, _tier3_rule_id(r3, eval_fb.get("tier3_reasons")))
+        policy_rule = "fail_closed:invalid_project_id" if is_invalid_pid else "fail_closed:missing_policy"
         return _deny(policy_reason), _audit_meta(3, policy_rule)
     project = _apply_role_preset_restrictions(project, env)
 
@@ -657,6 +696,7 @@ def _evaluate_core(
         tool_input,
         cwd=call_cwd,
         projects_dir=resolved_pdir,
+        caller_role=caller_role,
     )
     if not isinstance(eval_res, dict):
         return (
