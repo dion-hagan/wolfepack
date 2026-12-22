@@ -20160,6 +20160,8 @@ body.light {
 .side-banner.info { background: var(--claude-soft, rgba(232, 156, 82, 0.14)); color: var(--text); }
 .side-banner.warn { background: var(--star-soft); color: var(--star-text); }
 .side-banner.danger { background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--text); }
+.side-banners { flex-shrink: 0; }
+.side-banners:empty { display: none; }
 
 .side-thread-stream-wrap {
   position: relative;
@@ -20172,6 +20174,7 @@ body.light {
 .side-thread-stream {
   flex: 1;
   overflow-y: auto;
+  overflow-anchor: none;
   padding: 12px 12px 16px;
   display: flex;
   flex-direction: column;
@@ -20226,7 +20229,10 @@ body.light {
   position: absolute;
   left: 50%;
   bottom: 10px;
-  transform: translateX(-50%);
+  transform: translateX(-50%) translateY(6px);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   padding: 4px 11px;
   border-radius: 999px;
   border: 1px solid var(--claude);
@@ -20237,6 +20243,43 @@ body.light {
   cursor: pointer;
   box-shadow: 0 3px 10px rgba(0, 0, 0, 0.28);
   z-index: 4;
+  opacity: 0;
+  pointer-events: none;
+  visibility: hidden;
+  transition: opacity 160ms ease, transform 160ms ease, visibility 160ms linear;
+}
+.side-new-msg-pill.visible {
+  opacity: 1;
+  pointer-events: auto;
+  visibility: visible;
+  transform: translateX(-50%) translateY(0);
+}
+.side-new-msg-pill:focus-visible {
+  outline: 2px solid var(--claude);
+  outline-offset: 2px;
+}
+.side-new-msg-pill-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--claude);
+  color: var(--surface);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+}
+.side-new-msg-pill-count[hidden] {
+  display: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .side-new-msg-pill {
+    transition-duration: 0.01ms !important;
+    transform: translateX(-50%) translateY(0);
+  }
 }
 .side-empty-state {
   padding: 28px 16px;
@@ -42244,12 +42287,17 @@ body.light {
     return favList;
   }
 
+  // --- Side View no-flicker render state (wp-06a.5) ---
+  // Keyed incremental stream render state, the Side no-yank scroll controller
+  // (wp-e3l.18 port) and the Favorites rail signature. All reset when the shell
+  // unmounts or the sideId switches, so a poll can never tear down mounted DOM.
+  let sideMsgRenderState = null;   // { streamEl, firstIdx, count, sigs[] }
+  let sideMsgScroll = null;        // createNewMessageScrollController for .side-thread-stream
+  let sideFavRailSig = "";         // last rendered Favorites rail signature
+
   function renderSideFavoritesRail() {
     const favThreads = getOrderedFavoriteSessions();
-    if (el.drawerSideBadge) {
-      el.drawerSideBadge.style.display = favThreads.length > 0 ? "" : "none";
-      el.drawerSideBadge.textContent = String(favThreads.length);
-    }
+    const fq = String(state.sideFavFilter || "").trim().toLowerCase();
     const hasActionFav = favThreads.some(function (s) {
       if (!s || s.id === state.activeId) return false;
       const st = String(s.status || "").toLowerCase();
@@ -42257,6 +42305,42 @@ body.light {
       const apps = Number(s.pending_approval_count || (Array.isArray(s.pending_approvals) ? s.pending_approvals.length : 0) || 0);
       return st === "blocked" || st === "needs_input" || pk === "action" || pk === "blocked" || apps > 0;
     });
+    // Deterministic signature (wp-06a.5): skip the wholesale chip rebuild when
+    // nothing visible changed. A sessions poll used to tear down and rebuild
+    // every .fav-chip node twice per tick, killing focus/hover mid-interaction.
+    const sigParts = [
+      String(favThreads.length),
+      hasActionFav ? "a1" : "a0",
+      fq,
+      String(state.sideThreadId || ""),
+      String(state.activeId || ""),
+    ];
+    favThreads.forEach(function (t) {
+      const isSelected = Boolean(state.sideThreadId && sessionMatchesIdOrAlias(t, state.sideThreadId));
+      const st = String(t.status || "idle").toLowerCase();
+      const pk = String(t.status_preview_kind || "").toLowerCase();
+      const apps = Number(t.pending_approval_count || (Array.isArray(t.pending_approvals) ? t.pending_approvals.length : 0) || 0);
+      let dotCls = "";
+      if (st === "running" || st === "queued") dotCls = "r";
+      else if (st === "blocked" || st === "needs_input" || pk === "action" || pk === "blocked" || apps > 0) dotCls = "a";
+      else if (isUnread(t)) dotCls = "u";
+      sigParts.push([
+        t.id,
+        displayTitleFor(t),
+        t.role || "",
+        dotCls,
+        isSelected ? "1" : "0",
+        t.id === state.activeId ? "1" : "0",
+        String(t.status_preview || ""),
+      ].join("|"));
+    });
+    const railSig = sigParts.join(";");
+    if (railSig === sideFavRailSig) return;
+    sideFavRailSig = railSig;
+    if (el.drawerSideBadge) {
+      el.drawerSideBadge.style.display = favThreads.length > 0 ? "" : "none";
+      el.drawerSideBadge.textContent = String(favThreads.length);
+    }
     if (el.drawerSideActionDot) {
       el.drawerSideActionDot.style.display = hasActionFav ? "inline-block" : "none";
     }
@@ -42268,7 +42352,6 @@ body.light {
       }
     }
     if (!el.sideFavRailShell || !el.sideFavRail) return;
-    const fq = String(state.sideFavFilter || "").trim().toLowerCase();
     const visibleFavs = fq
       ? favThreads.filter(function (s) {
           const hay = [displayTitleFor(s), s.role || "", s.status_preview || "", s.id || ""].join(" ").toLowerCase();
@@ -42336,67 +42419,158 @@ body.light {
     }
   }
 
-  function renderSideMessagesIntoStream(streamEl, items, meta) {
-    if (!streamEl) return;
-    const msgs = buildSideStreamMessages(items);
-    if (!msgs.length) {
-      streamEl.innerHTML = '<div class="side-empty-state" style="padding:18px 10px"><p>No messages yet in this thread.</p></div>';
-      return;
+  // --- Keyed incremental Side stream rendering (wp-06a.5) ---
+  // Stable keys are the message's global index inside buildSideStreamMessages
+  // output (data-msg-index), so the wp-e3l.18 no-yank controller can resolve
+  // its batch-start element with the same attribute lookup as Main View.
+  function sideMsgContentSig(m, titleFallback) {
+    const text = String(m.text == null ? "" : m.text);
+    const who = m.kind === "assistant" ? String(titleFallback || "") : String(m.sender || "");
+    return [m.kind || "", who, m.timestamp || "", text.length, text].join("|");
+  }
+
+  function sideMsgStructOf(m) {
+    if (m.kind === "tool") return "tool";
+    return m.isHuman ? "user" : "msg";
+  }
+
+  function sideNodeStructOf(node) {
+    if (!node || !node.classList) return "";
+    if (node.classList.contains("tool-summary")) return "tool";
+    return node.classList.contains("user") ? "user" : "msg";
+  }
+
+  function sideMsgBodyHtml(m) {
+    if (m.kind === "assistant" && typeof renderMarkdown === "function") return renderMarkdown(m.text);
+    return '<p>' + esc(m.text).replace(/\n/g, "<br>") + '</p>';
+  }
+
+  function sideMsgHtml(m, globalIdx, titleFallback) {
+    if (m.kind === "tool") {
+      return '<div class="side-msg tool-summary" data-msg-index="' + globalIdx + '"><span>&#9881; ' + esc(m.text) + '</span></div>';
     }
-    const recent = msgs.slice(-80);
-    const titleFallback = meta ? displayTitleFor(meta) : "Assistant";
-    streamEl.innerHTML = recent.map(function (m) {
-      if (m.kind === "tool") {
-        return '<div class="side-msg tool-summary"><span>&#9881; ' + esc(m.text) + '</span></div>';
-      }
-      const who = m.kind === "assistant" ? titleFallback : m.sender;
-      const tsStr = m.timestamp ? fmtLocalMessageTime(m.timestamp) : "";
-      const bodyHtml = m.kind === "assistant" && typeof renderMarkdown === "function"
-        ? renderMarkdown(m.text)
-        : ('<p>' + esc(m.text).replace(/\n/g, "<br>") + '</p>');
-      return '<div class="side-msg' + (m.isHuman ? ' user' : '') + '">' +
-        '<div class="side-msg-head"><strong>' + esc(who) + '</strong><span>' + esc(tsStr) + '</span></div>' +
-        '<div class="side-msg-body">' + bodyHtml + '</div>' +
-      '</div>';
+    const who = m.kind === "assistant" ? titleFallback : m.sender;
+    const tsStr = m.timestamp ? fmtLocalMessageTime(m.timestamp) : "";
+    return '<div class="side-msg' + (m.isHuman ? ' user' : '') + '" data-msg-index="' + globalIdx + '">' +
+      '<div class="side-msg-head"><strong>' + esc(who) + '</strong><span>' + esc(tsStr) + '</span></div>' +
+      '<div class="side-msg-body">' + sideMsgBodyHtml(m) + '</div>' +
+    '</div>';
+  }
+
+  function sideMsgNodeFromHtml(html) {
+    const tpl = document.createElement("template");
+    tpl.innerHTML = html;
+    return tpl.content.firstElementChild;
+  }
+
+  function rebuildSideStreamDOM(streamEl, recent, firstIdx, titleFallback) {
+    streamEl.innerHTML = recent.map(function (m, i) {
+      return sideMsgHtml(m, firstIdx + i, titleFallback);
     }).join("");
+    sideMsgRenderState = {
+      streamEl: streamEl,
+      firstIdx: firstIdx,
+      count: recent.length,
+      sigs: recent.map(function (m) { return sideMsgContentSig(m, titleFallback); }),
+    };
   }
 
-  function autoGrowSideTextarea(ta) {
-    if (!ta) return;
-    ta.style.height = "auto";
-    ta.style.height = Math.min(96, Math.max(36, ta.scrollHeight || 36)) + "px";
+  function wireSideBannerButtons(cont) {
+    const restar = cont.querySelector('[data-side-act="restar"]');
+    if (restar) restar.addEventListener("click", function () {
+      const p = cont.__sidePanel;
+      if (p) toggleFavorite(p.sideId);
+    });
+    const pickNext = cont.querySelector('[data-side-act="pick-next"]');
+    if (pickNext) pickNext.addEventListener("click", function () {
+      const p = cont.__sidePanel;
+      if (p && p.nextFav) selectSideThread(p.nextFav.id);
+    });
+    const jumpLive = cont.querySelector('[data-side-act="jump-live"]');
+    if (jumpLive) jumpLive.addEventListener("click", function () {
+      const p = cont.__sidePanel;
+      if (p && p.liveRotTarget) selectSideThread(p.liveRotTarget);
+    });
+    const unlock = cont.querySelector('[data-side-act="unlock-beta"]');
+    if (unlock) unlock.addEventListener("click", function () {
+      state.sideUnlockedBeta = true;
+      renderSideCompanionPanel();
+    });
+    const approve = cont.querySelector('[data-side-act="approve-main"]');
+    if (approve) approve.addEventListener("click", function () {
+      const p = cont.__sidePanel;
+      if (p) selectSession(p.sideId);
+    });
   }
 
-  function renderSideCompanionPanel() {
-    renderSideFavoritesRail();
-    const cont = el.sideThreadContainer;
-    if (!cont) return;
-    const favThreads = getOrderedFavoriteSessions();
+  function setSideBanners(cont, bannersHtml, bannerSig) {
+    if ((cont.dataset.sideBannerSig || "") === bannerSig) return;
+    cont.dataset.sideBannerSig = bannerSig;
+    const box = cont.querySelector(".side-banners");
+    if (!box) return;
+    box.innerHTML = bannersHtml;
+    wireSideBannerButtons(cont);
+  }
 
-    if (!state.sideThreadId) {
-      cont.innerHTML =
-        '<div class="side-empty-state">' +
-          '<h4>No thread open in Side View</h4>' +
-          '<p>Click <strong>&#9734;</strong> on any thread to build your Favorites strip, or hover a thread on the left and click <strong>&#9707;</strong> (<code>Shift+Click</code>) to open it right here.</p>' +
-        '</div>';
+  // Map incremental stream entries onto wp-e3l.18 controller batch roles.
+  // Roles are resolved here (assistant/tool -> message/work, human reply ->
+  // user_self); keys fall back to each node's data-msg-index attribute.
+  function sideScrollBatchEntries(appended) {
+    return (appended || []).map(function (e) {
+      let role = "message";
+      if (e.kind === "tool") role = "work";
+      else if (e.kind === "user" && e.isHuman) role = "user_self";
+      return { role: role, item: { kind: e.kind || "assistant" }, el: e.el, isNewBlock: true };
+    });
+  }
+
+  // Zero-yank scroll policy for the Side stream (wp-06a.5):
+  // - forceScroll (thread load/switch) or a human-sent reply: jump to bottom, clear pill.
+  // - Incoming assistant/tool messages (Side SSE or mirrored Main SSE): NEVER move
+  //   scrollTop; the wp-e3l.18 controller owns the New reply batch pill instead.
+  function applySideStreamScroll(streamEl, appended, opts, prevScrollTop, prevAtBottom) {
+    if (!streamEl) return;
+    const toBottom = function () { streamEl.scrollTop = streamEl.scrollHeight; };
+    if (opts && opts.forceScroll) {
+      if (sideMsgScroll) sideMsgScroll.clear("force-scroll");
+      state.sideHasUnseen = false;
+      toBottom();
       return;
     }
-
-    const lineage = resolveSideThreadLineage(state.sideThreadId, state.sessions, state.archivedIds);
-    // Auto-follow shift rotation when a saved companion thread has rotated to a live child
-    if (lineage.rotatedFrom && lineage.resolvedId && lineage.resolvedId !== state.sideThreadId && !lineage.archived) {
-      saveSideThreadId(lineage.resolvedId);
-      state.sideMeta = lineage.session || state.sideMeta;
-      if (state.drawerOpen && normalizeDrawerTab(state.drawerTab) === "side") {
-        loadSideSession(lineage.resolvedId);
-        return;
-      }
+    const humanSent = Boolean(appended && appended.some(function (e) { return e.isHuman; }));
+    if (humanSent) {
+      if (sideMsgScroll) sideMsgScroll.clear("user-self");
+      state.sideHasUnseen = false;
+      toBottom();
+      return;
     }
+    if (!appended || !appended.length) {
+      // No new nodes: hold the reading position exactly (stay pinned if already at bottom).
+      if (prevScrollTop != null && !prevAtBottom && streamEl.scrollTop !== prevScrollTop) {
+        streamEl.scrollTop = prevScrollTop;
+      } else if (prevAtBottom) {
+        toBottom();
+      }
+      return;
+    }
+    if (prevAtBottom) {
+      streamEl.scrollTop = streamEl.scrollHeight;
+    } else if (prevScrollTop != null && streamEl.scrollTop !== prevScrollTop) {
+      streamEl.scrollTop = prevScrollTop;
+    }
+    if (sideMsgScroll) sideMsgScroll.onIncomingItems(sideScrollBatchEntries(appended));
+    if (!prevAtBottom) state.sideHasUnseen = true;
+  }
 
-    if (lineage.archived || (lineage.missing && !state.sideMeta)) {
-      disconnectSideStream();
-      state.sideLoadedForId = "";
-      const recovery = favThreads[0] || null;
+  function mountSideEmptyPanel(cont, kind, sigExtra, recovery) {
+    const shellKey = "empty:" + String(kind || "") + ":" + String(sigExtra || "");
+    if ((cont.dataset.renderedShellKey || "") === shellKey) return;
+    destroySideScrollController();
+    cont.dataset.renderedSideId = "";
+    cont.dataset.renderedShellKey = shellKey;
+    delete cont.dataset.sideBannerSig;
+    cont.__sidePanel = null;
+    if (kind === "archived") {
       cont.innerHTML =
         '<div class="side-empty-state">' +
           '<h4>Saved Side thread was archived or removed</h4>' +
@@ -42409,35 +42583,146 @@ body.light {
       }
       return;
     }
+    cont.innerHTML =
+      '<div class="side-empty-state">' +
+        '<h4>No thread open in Side View</h4>' +
+        '<p>Click <strong>&#9734;</strong> on any thread to build your Favorites strip, or hover a thread on the left and click <strong>&#9707;</strong> (<code>Shift+Click</code>) to open it right here.</p>' +
+      '</div>';
+  }
 
-    const sideSess = lineage.session || state.sideMeta || { id: state.sideThreadId, label: state.sideThreadId };
-    const sideId = sideSess.id || state.sideThreadId;
-    const isSameAsMain = Boolean(state.activeId && sessionMatchesIdOrAlias(sideSess, state.activeId));
-    const isRemovedFav = !isThreadFavorite(sideSess);
-    const nextFav = favThreads.find(function (t) { return t.id !== state.activeId && t.id !== sideId; })
-      || favThreads.find(function (t) { return t.id !== state.activeId; });
-    const liveRotTarget = sideSess.rotated_to ? resolveLiveShiftTarget(sideSess) : "";
-    const isRotated = Boolean(sideSess.rotated_to);
-    const isDemoLocked = Boolean(state.demoMode);
-    const isBetaLocked = !isRotated && !isDemoLocked && normalizeRole(sideSess.role) === "beta" && !state.sideUnlockedBeta;
-    const pendingApps = Number(sideSess.pending_approval_count || (Array.isArray(sideSess.pending_approvals) ? sideSess.pending_approvals.length : 0) || 0);
-    const isRunning = String(sideSess.status || "").toLowerCase() === "running" || Boolean(state.sideReplyInFlight);
-    const composerDisabled = isDemoLocked || isRotated || isBetaLocked;
-
-    // Preserve draft text & scroll position if re-rendering the same companion thread
-    const prevTa = cont.querySelector(".side-composer-input");
-    let prevDraft = (prevTa && cont.dataset.renderedSideId === sideId) ? prevTa.value : "";
-    if (!prevDraft && state.sideRestoreDraft && state.sideRestoreDraft.id === sideId) {
-      prevDraft = state.sideRestoreDraft.text;
-      state.sideRestoreDraft = null;
+  function renderSideMessagesIntoStream(streamEl, items, meta) {
+    if (!streamEl) return [];
+    const msgs = buildSideStreamMessages(items);
+    const totalMsgs = msgs.length;
+    if (!totalMsgs) {
+      // Insert the empty state only once; repeated renders never re-wipe it.
+      if (!streamEl.querySelector(".side-empty-state")) {
+        streamEl.innerHTML = '<div class="side-empty-state" style="padding:18px 10px"><p>No messages yet in this thread.</p></div>';
+      }
+      sideMsgRenderState = null;
+      return [];
     }
-    const prevWasFocused = Boolean(prevTa && document.activeElement === prevTa);
-    const prevStream = cont.querySelector(".side-thread-stream");
-    const prevScrollTop = (prevStream && cont.dataset.renderedSideId === sideId) ? prevStream.scrollTop : null;
-    const prevAtBottom = prevStream
-      ? (prevStream.scrollHeight - prevStream.scrollTop - prevStream.clientHeight <= 24)
-      : true;
+    const recent = msgs.slice(-80);
+    const firstIdx = totalMsgs - recent.length;
+    const titleFallback = meta ? displayTitleFor(meta) : "Assistant";
+    const emptyEl = streamEl.querySelector(".side-empty-state");
+    if (emptyEl) emptyEl.remove();
+    const st = (sideMsgRenderState && sideMsgRenderState.streamEl === streamEl) ? sideMsgRenderState : null;
+    // Incremental only against the very stream we last rendered, with keys intact.
+    let usable = Boolean(st) && st.count > 0
+      && streamEl.children.length === st.count
+      && firstIdx >= st.firstIdx;
+    if (usable) {
+      for (let i = 0; i < st.count; i++) {
+        const k = streamEl.children[i].getAttribute("data-msg-index");
+        if (String(k) !== String(st.firstIdx + i)) { usable = false; break; }
+      }
+    }
+    if (!usable) {
+      rebuildSideStreamDOM(streamEl, recent, firstIdx, titleFallback);
+      return [];
+    }
+    const newSigs = recent.map(function (m) { return sideMsgContentSig(m, titleFallback); });
+    // Stream shrank inside the anchored window (truncation or reset): rebuild once.
+    if (recent.length < st.count) {
+      rebuildSideStreamDOM(streamEl, recent, firstIdx, titleFallback);
+      return [];
+    }
+    // Window slide: drop the oldest DOM nodes as they fall out of the recent window.
+    let drop = firstIdx - st.firstIdx;
+    while (drop > 0 && st.count > 0) {
+      streamEl.removeChild(streamEl.firstChild);
+      st.sigs.shift();
+      st.count -= 1;
+      drop -= 1;
+    }
+    st.firstIdx = firstIdx;
+    // Content diff: only the trailing message may have changed since last render.
+    let diverged = false;
+    for (let i = 0; i < st.count; i++) {
+      if (st.sigs[i] === newSigs[i]) continue;
+      if (i !== st.count - 1) { diverged = true; break; }
+      const node = streamEl.children[i];
+      const m = recent[i];
+      if (sideNodeStructOf(node) === sideMsgStructOf(m)) {
+        if (m.kind === "tool") {
+          const toolText = "⚙ " + String(m.text == null ? "" : m.text);
+          const span = node.querySelector("span");
+          if (span && span.textContent !== toolText) span.textContent = toolText;
+        } else {
+          const head = node.querySelector(".side-msg-head");
+          const who = m.kind === "assistant" ? titleFallback : m.sender;
+          const tsStr = m.timestamp ? fmtLocalMessageTime(m.timestamp) : "";
+          if (head) {
+            const strong = head.querySelector("strong");
+            const tsSpan = head.querySelector("span");
+            if (strong && strong.textContent !== String(who)) strong.textContent = String(who);
+            if (tsSpan && tsSpan.textContent !== String(tsStr)) tsSpan.textContent = String(tsStr);
+          }
+          const body = node.querySelector(".side-msg-body");
+          if (body) body.innerHTML = sideMsgBodyHtml(m);
+        }
+      } else {
+        streamEl.replaceChild(sideMsgNodeFromHtml(sideMsgHtml(m, firstIdx + i, titleFallback)), node);
+      }
+      st.sigs[i] = newSigs[i];
+    }
+    if (diverged) {
+      rebuildSideStreamDOM(streamEl, recent, firstIdx, titleFallback);
+      return [];
+    }
+    // Append only genuinely new message nodes; return them so the no-yank scroll
+    // controller can classify the incoming batch without touching scrollTop here.
+    const appended = [];
+    for (let i = st.count; i < recent.length; i++) {
+      const node = sideMsgNodeFromHtml(sideMsgHtml(recent[i], firstIdx + i, titleFallback));
+      streamEl.appendChild(node);
+      st.sigs.push(newSigs[i]);
+      st.count += 1;
+      appended.push({ key: firstIdx + i, el: node, isHuman: Boolean(recent[i].isHuman), kind: recent[i].kind || "" });
+    }
+    return appended;
+  }
 
+  function autoGrowSideTextarea(ta) {
+    if (!ta) return;
+    ta.style.height = "auto";
+    ta.style.height = Math.min(96, Math.max(36, ta.scrollHeight || 36)) + "px";
+  }
+
+  // --- Side panel no-flicker helpers (wp-06a.5) ---
+  function destroySideScrollController() {
+    if (sideMsgScroll && typeof sideMsgScroll.destroy === "function") {
+      try { sideMsgScroll.destroy(); } catch (_) {}
+    }
+    sideMsgScroll = null;
+    sideMsgRenderState = null;
+  }
+
+  function sideShellMounted(cont, sideId) {
+    if ((cont.dataset.renderedShellKey || "") !== "thread:" + String(sideId || "")) return false;
+    return Boolean(
+      cont.querySelector(".side-thread-head") &&
+      cont.querySelector(".side-banners") &&
+      cont.querySelector(".side-thread-stream-wrap") &&
+      cont.querySelector(".side-thread-stream") &&
+      cont.querySelector(".side-composer")
+    );
+  }
+
+  function sideBannerSig(isRemovedFav, isSameAsMain, nextFav, isRotated, liveRotTarget, isBetaLocked, pendingApps) {
+    return [
+      isRemovedFav ? "1" : "0",
+      isSameAsMain ? "1" : "0",
+      nextFav ? String(nextFav.id) : "",
+      isRotated ? "1" : "0",
+      String(liveRotTarget || ""),
+      isBetaLocked ? "1" : "0",
+      String(Number(pendingApps) || 0),
+    ].join("|");
+  }
+
+  function buildSideBannersHtml(isRemovedFav, isSameAsMain, nextFav, isRotated, liveRotTarget, isBetaLocked, pendingApps) {
     let bannersHtml = "";
     if (isRemovedFav) {
       bannersHtml += '<div class="side-banner warn"><span>Not in Favorites &mdash; still open here</span><button class="side-mini-btn" data-side-act="restar" type="button">&#9734; Save</button></div>';
@@ -42458,9 +42743,135 @@ body.light {
     if (pendingApps > 0) {
       bannersHtml += '<div class="side-banner danger"><span>&#9888; ' + pendingApps + ' tool approval pending</span><button class="side-mini-btn" data-side-act="approve-main" type="button">Approve in Main &#8599;</button></div>';
     }
+    return bannersHtml;
+  }
 
+  function renderSideCompanionPanel(opts) {
+    opts = opts || {};
+    if (!opts.skipRail) renderSideFavoritesRail();
+    const cont = el.sideThreadContainer;
+    if (!cont) return;
+    const favThreads = getOrderedFavoriteSessions();
+
+    if (!state.sideThreadId) {
+      mountSideEmptyPanel(cont, "none", "");
+      return;
+    }
+
+    const lineage = resolveSideThreadLineage(state.sideThreadId, state.sessions, state.archivedIds);
+    // Auto-follow shift rotation when a saved companion thread has rotated to a live child
+    if (lineage.rotatedFrom && lineage.resolvedId && lineage.resolvedId !== state.sideThreadId && !lineage.archived) {
+      saveSideThreadId(lineage.resolvedId);
+      state.sideMeta = lineage.session || state.sideMeta;
+      if (state.drawerOpen && normalizeDrawerTab(state.drawerTab) === "side") {
+        loadSideSession(lineage.resolvedId);
+        return;
+      }
+    }
+
+    if (lineage.archived || (lineage.missing && !state.sideMeta)) {
+      disconnectSideStream();
+      state.sideLoadedForId = "";
+      const recovery = favThreads[0] || null;
+      mountSideEmptyPanel(cont, "archived", recovery ? recovery.id + "|" + displayTitleFor(recovery) : "", recovery);
+      return;
+    }
+
+    const sideSess = lineage.session || state.sideMeta || { id: state.sideThreadId, label: state.sideThreadId };
+    const sideId = sideSess.id || state.sideThreadId;
+    const isSameAsMain = Boolean(state.activeId && sessionMatchesIdOrAlias(sideSess, state.activeId));
+    const isRemovedFav = !isThreadFavorite(sideSess);
+    const nextFav = favThreads.find(function (t) { return t.id !== state.activeId && t.id !== sideId; })
+      || favThreads.find(function (t) { return t.id !== state.activeId; });
+    const liveRotTarget = sideSess.rotated_to ? resolveLiveShiftTarget(sideSess) : "";
+    const isRotated = Boolean(sideSess.rotated_to);
+    const isDemoLocked = Boolean(state.demoMode);
+    const isBetaLocked = !isRotated && !isDemoLocked && normalizeRole(sideSess.role) === "beta" && !state.sideUnlockedBeta;
+    const pendingApps = Number(sideSess.pending_approval_count || (Array.isArray(sideSess.pending_approvals) ? sideSess.pending_approvals.length : 0) || 0);
+    const isRunning = String(sideSess.status || "").toLowerCase() === "running" || Boolean(state.sideReplyInFlight);
+    const composerDisabled = isDemoLocked || isRotated || isBetaLocked;
+
+    const bannerSig = sideBannerSig(isRemovedFav, isSameAsMain, nextFav, isRotated, liveRotTarget, isBetaLocked, pendingApps);
+    const bannersHtml = buildSideBannersHtml(isRemovedFav, isSameAsMain, nextFav, isRotated, liveRotTarget, isBetaLocked, pendingApps);
     const sideTitle = displayTitleFor(sideSess);
+    const shellKey = "thread:" + sideId;
+    const prevRenderedId = cont.dataset.renderedSideId || "";
+    const prevStream = cont.querySelector(".side-thread-stream");
+    const prevScrollTop = (prevStream && prevRenderedId === sideId) ? prevStream.scrollTop : null;
+    const prevAtBottom = prevStream
+      ? (prevStream.scrollHeight - prevStream.scrollTop - prevStream.clientHeight <= 24)
+      : true;
+
+    // ---- PATCH path (wp-06a.5): the same-sideId shell is already mounted. ----
+    // Never wipe it. Patch only changed chrome; stream/composer DOM nodes, draft
+    // text, caret, focus and scroll position all survive the poll untouched.
+    if (cont.dataset.renderedShellKey === shellKey && sideShellMounted(cont, sideId)) {
+      const p = cont.__sidePanel;
+      if (p) {
+        p.sideId = sideId;
+        p.isRunning = isRunning;
+        p.composerDisabled = composerDisabled;
+        p.isSameAsMain = isSameAsMain;
+        p.nextFav = nextFav;
+        p.liveRotTarget = liveRotTarget;
+      }
+      const titleEl = cont.querySelector(".side-head-title");
+      if (titleEl && titleEl.textContent !== sideTitle) {
+        titleEl.textContent = sideTitle;
+        titleEl.setAttribute("title", sideTitle);
+      }
+      const openMainBtn = cont.querySelector('[data-side-act="open-main"]');
+      if (openMainBtn && openMainBtn.disabled !== Boolean(isSameAsMain)) {
+        openMainBtn.disabled = !isSameAsMain;
+      }
+      setSideBanners(cont, bannersHtml, bannerSig);
+      const wantPlaceholder = isDemoLocked
+        ? "Demo mode — replies disabled"
+        : (composerDisabled ? "Replies locked for this state..." : ("Quick reply to " + sideTitle + "..."));
+      const ta = cont.querySelector(".side-composer-input");
+      if (ta) {
+        if (ta.placeholder !== wantPlaceholder) ta.placeholder = wantPlaceholder;
+        if (ta.disabled !== Boolean(composerDisabled)) ta.disabled = Boolean(composerDisabled);
+      }
+      const sendBtn = cont.querySelector(".side-send-btn");
+      if (sendBtn) {
+        sendBtn.classList.toggle("is-stop", Boolean(isRunning));
+        const wantType = isRunning ? "button" : "submit";
+        if (sendBtn.type !== wantType) sendBtn.type = wantType;
+        const wantText = isRunning ? "■ Stop" : "Send";
+        if (sendBtn.textContent !== wantText) sendBtn.textContent = wantText;
+        const wantDisabled = Boolean(composerDisabled) && !isRunning;
+        if (sendBtn.disabled !== wantDisabled) sendBtn.disabled = wantDisabled;
+      }
+      // Messages: incremental only; polls never re-wipe the mounted stream.
+      const streamEl = cont.querySelector(".side-thread-stream");
+      const itemsToRender = isSameAsMain ? (state.threadItems || []) : (state.sideItems || []);
+      const appended = renderSideMessagesIntoStream(streamEl, itemsToRender, sideSess);
+      applySideStreamScroll(streamEl, appended, opts, prevScrollTop, prevAtBottom);
+      return;
+    }
+
+    // ---- MOUNT path: sideId switch, empty/archived transition, or initial mount. ----
+    destroySideScrollController();
+    const prevTa = cont.querySelector(".side-composer-input");
+    let prevDraft = (prevTa && prevRenderedId === sideId) ? prevTa.value : "";
+    if (!prevDraft && state.sideRestoreDraft && state.sideRestoreDraft.id === sideId) {
+      prevDraft = state.sideRestoreDraft.text;
+      state.sideRestoreDraft = null;
+    }
+    const prevWasFocused = Boolean(prevTa && document.activeElement === prevTa);
+
     cont.dataset.renderedSideId = sideId;
+    cont.dataset.renderedShellKey = shellKey;
+    delete cont.dataset.sideBannerSig;
+    cont.__sidePanel = {
+      sideId: sideId,
+      isRunning: isRunning,
+      composerDisabled: composerDisabled,
+      isSameAsMain: isSameAsMain,
+      nextFav: nextFav,
+      liveRotTarget: liveRotTarget,
+    };
     cont.innerHTML =
       '<div class="side-thread-head">' +
         '<div class="side-head-left">' +
@@ -42472,30 +42883,40 @@ body.light {
           '<button class="side-mini-btn" data-side-act="open-main" type="button" title="Open in Main pane"' + (isSameAsMain ? ' disabled' : '') + '>&#8599; Main</button>' +
         '</div>' +
       '</div>' +
-      bannersHtml +
+      '<div class="side-banners"></div>' +
       '<div class="side-thread-stream-wrap">' +
         '<div class="side-thread-stream" role="log" aria-label="Side companion thread messages"></div>' +
-        (state.sideHasUnseen ? '<button class="side-new-msg-pill" data-side-act="scroll-new" type="button">&darr; New reply</button>' : '') +
+        '<button class="side-new-msg-pill" data-side-act="scroll-new" type="button" aria-hidden="true" tabindex="-1"><span class="side-new-msg-pill-text">New reply</span><span class="side-new-msg-pill-count" hidden>1</span></button>' +
       '</div>' +
       '<form class="side-composer" data-side-form="1">' +
         '<textarea class="side-composer-input" rows="1" placeholder="' + (isDemoLocked ? 'Demo mode — replies disabled' : (composerDisabled ? 'Replies locked for this state...' : ('Quick reply to ' + esc(sideTitle) + '...'))) + '"' + (composerDisabled ? ' disabled' : '') + '></textarea>' +
-        '<button class="side-send-btn' + (isRunning ? ' is-stop' : '') + (prevDraft.trim() ? ' has-text' : '') + '" type="' + (isRunning ? 'button' : 'submit') + '"' + (composerDisabled && !isRunning ? ' disabled' : '') + '>' + (isRunning ? '&#9632; Stop' : 'Send') + '</button>' +
+        '<button class="side-send-btn' + (isRunning ? ' is-stop' : '') + (prevDraft.trim() ? ' has-text' : '') + '" type="' + (isRunning ? 'button' : 'submit') + '"' + (composerDisabled && !isRunning ? ' disabled' : '') + '>' + (isRunning ? '■ Stop' : 'Send') + '</button>' +
       '</form>';
 
     const streamEl = cont.querySelector(".side-thread-stream");
+    const pillBtn = cont.querySelector(".side-new-msg-pill");
+    if (streamEl && pillBtn && typeof createNewMessageScrollController === "function") {
+      sideMsgScroll = createNewMessageScrollController({
+        scrollEl: streamEl,
+        innerEl: streamEl,
+        pillBtn: pillBtn,
+        pillTextEl: pillBtn.querySelector(".side-new-msg-pill-text"),
+        pillCountEl: pillBtn.querySelector(".side-new-msg-pill-count"),
+        keyTarget: streamEl,
+      });
+      sideMsgScroll.init();
+    }
     const itemsToRender = isSameAsMain ? (state.threadItems || []) : (state.sideItems || []);
     renderSideMessagesIntoStream(streamEl, itemsToRender, sideSess);
     if (streamEl) {
-      if (prevScrollTop != null && !prevAtBottom) {
-        streamEl.scrollTop = prevScrollTop;
-      } else {
+      if (opts.forceScroll || prevScrollTop == null || prevAtBottom) {
         streamEl.scrollTop = streamEl.scrollHeight;
+      } else {
+        streamEl.scrollTop = prevScrollTop;
       }
       streamEl.addEventListener("scroll", function () {
         if (state.sideHasUnseen && (streamEl.scrollHeight - streamEl.scrollTop - streamEl.clientHeight <= 24)) {
           state.sideHasUnseen = false;
-          const pill = cont.querySelector(".side-new-msg-pill");
-          if (pill) pill.remove();
         }
       });
     }
@@ -42515,7 +42936,8 @@ body.light {
         if (ev.key === "Enter" && !ev.shiftKey) {
           ev.preventDefault();
           const form = cont.querySelector("[data-side-form]");
-          if (form && !composerDisabled && !isRunning) {
+          const p = cont.__sidePanel;
+          if (form && p && !p.composerDisabled && !p.isRunning) {
             if (typeof form.requestSubmit === "function") form.requestSubmit();
             else sendSideReply(sideId, ta.value);
           }
@@ -42525,14 +42947,18 @@ body.light {
         try { ta.focus(); } catch (_) {}
       }
     }
-    if (isRunning && sendBtn) {
-      sendBtn.addEventListener("click", function () { stopSideSession(sideId); });
+    if (sendBtn) {
+      sendBtn.addEventListener("click", function () {
+        const p = cont.__sidePanel;
+        if (p && p.isRunning) stopSideSession(sideId);
+      });
     }
     const form = cont.querySelector("[data-side-form]");
     if (form) {
       form.addEventListener("submit", function (ev) {
         ev.preventDefault();
-        if (composerDisabled || isRunning || !ta) return;
+        const p = cont.__sidePanel;
+        if (!ta || (p && (p.composerDisabled || p.isRunning))) return;
         const text = ta.value.trim();
         if (!text) return;
         ta.value = "";
@@ -42542,25 +42968,10 @@ body.light {
       });
     }
 
-    // Wire action buttons
-    const restarBtn = cont.querySelector('[data-side-act="restar"]');
-    if (restarBtn) restarBtn.addEventListener("click", function () { toggleFavorite(sideId); });
-    const pickNextBtn = cont.querySelector('[data-side-act="pick-next"]');
-    if (pickNextBtn && nextFav) pickNextBtn.addEventListener("click", function () { selectSideThread(nextFav.id); });
-    const jumpLiveBtn = cont.querySelector('[data-side-act="jump-live"]');
-    if (jumpLiveBtn && liveRotTarget) jumpLiveBtn.addEventListener("click", function () { selectSideThread(liveRotTarget); });
-    const unlockBtn = cont.querySelector('[data-side-act="unlock-beta"]');
-    if (unlockBtn) unlockBtn.addEventListener("click", function () { state.sideUnlockedBeta = true; renderSideCompanionPanel(); });
-    const approveMainBtn = cont.querySelector('[data-side-act="approve-main"]');
-    if (approveMainBtn) approveMainBtn.addEventListener("click", function () { selectSession(sideId); });
-    const scrollNewBtn = cont.querySelector('[data-side-act="scroll-new"]');
-    if (scrollNewBtn && streamEl) {
-      scrollNewBtn.addEventListener("click", function () {
-        state.sideHasUnseen = false;
-        streamEl.scrollTop = streamEl.scrollHeight;
-        scrollNewBtn.remove();
-      });
-    }
+    setSideBanners(cont, bannersHtml, bannerSig);
+
+    // Wire static action buttons. Banner buttons are wired by setSideBanners;
+    // the New reply pill click is owned by the wp-e3l.18 scroll controller.
     const swapBtn = cont.querySelector('[data-side-act="swap"]');
     if (swapBtn) {
       swapBtn.addEventListener("click", function () {
@@ -42579,7 +42990,8 @@ body.light {
     const openMainBtn = cont.querySelector('[data-side-act="open-main"]');
     if (openMainBtn) {
       openMainBtn.addEventListener("click", function () {
-        if (!isSameAsMain) selectSession(sideId);
+        const p = cont.__sidePanel;
+        if (p && !p.isSameAsMain) selectSession(sideId);
       });
     }
   }
@@ -42609,7 +43021,7 @@ body.light {
     } else {
       state.sideTotalItems = state.sideItems.length;
     }
-    renderSideCompanionPanel();
+    renderSideCompanionPanel({ forceScroll: Boolean(forceScroll || data.reset) });
     const nextStream = cont ? cont.querySelector(".side-thread-stream") : null;
     if (nextStream) {
       if (forceScroll || wasAtBottom) {
@@ -42774,7 +43186,7 @@ body.light {
     state.sideReplyInFlight = true;
     const clientMsgId = "side-" + Date.now() + "-" + Math.random().toString(36).slice(2, 8);
     let succeeded = false;
-    renderSideCompanionPanel();
+    renderSideCompanionPanel({ forceScroll: true });
     try {
       const res = await fetch("/api/sessions/" + encodeURIComponent(id) + "/reply", {
         method: "POST",
@@ -42800,7 +43212,7 @@ body.light {
       if (typeof uxShowToast === "function") uxShowToast("Network error sending side reply", { kind: "error" });
     } finally {
       state.sideReplyInFlight = false;
-      renderSideCompanionPanel();
+      renderSideCompanionPanel({ forceScroll: true });
       if (!succeeded) {
         const ta = el.sideThreadContainer && el.sideThreadContainer.querySelector(".side-composer-input");
         const sb = el.sideThreadContainer && el.sideThreadContainer.querySelector(".side-send-btn");
@@ -42839,7 +43251,7 @@ body.light {
           state.sideMeta = lineage.session;
         }
       }
-      renderSideCompanionPanel();
+      renderSideCompanionPanel({ skipRail: true });
     }
   }
 
