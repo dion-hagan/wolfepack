@@ -1381,6 +1381,11 @@ class TestVisualInboxPlaywrightE2E(_VisualInboxHermeticMixin, unittest.TestCase)
                         if theme == "light":
                             page.evaluate(LIGHT_THEME_EVALUATE)
 
+                        # wp-06a.22: #inboxIncludeAllToggle is a Power-tier control
+                        # (hidden under the Standard default); switch this curated-
+                        # toggle walkthrough to Power User so it stays visible.
+                        page.evaluate("() => { if (window.WolfeDenUiMode) window.WolfeDenUiMode.setUiMode('power'); }")
+
                         page.wait_for_selector("#navTabs #inboxUnreadPill", state="visible", timeout=20000)
                         pill = page.locator("#navTabs #inboxUnreadPill")
                         self.assertEqual(int(pill.inner_text().strip()), expected_curated)

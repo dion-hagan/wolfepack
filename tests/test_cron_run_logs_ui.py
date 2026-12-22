@@ -974,6 +974,17 @@ class TestCronRunLogsPlaywrightDarkAndLight(_HermeticE2EServerMixin, unittest.Te
                     timeout=20000,
                 )
 
+                # wp-06a.22: Power User expands the Agent Ops nav group, and the
+                # "Scheduled tasks" disclosure must be open before the run rows
+                # inside #schedulesList become visible.
+                page.evaluate(
+                    """() => {
+                        if (!window.WolfeDenUiMode) return;
+                        window.WolfeDenUiMode.setUiMode('power');
+                        window.WolfeDenUiMode.setSchedTasksOpen(true);
+                    }"""
+                )
+
                 # -- 1. Navigate to the Cron view ---------------------------
                 page.click('#navTabs [data-view="command"]')
                 page.click('#commandSidebar [data-view="schedules"]')

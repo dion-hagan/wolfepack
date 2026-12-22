@@ -510,6 +510,10 @@ class TestChartLightboxPlaywright(unittest.TestCase):
                 }}"""
             )
 
+            # wp-06a.22: the Performance nav item sits behind the collapsible
+            # Agent Ops group in Standard mode; Power User keeps it expanded.
+            page.evaluate("() => { if (window.WolfeDenUiMode) window.WolfeDenUiMode.setUiMode('power'); }")
+
             # Open Command -> Performance view (hosts #usageScalingCard)
             page.click('#navTabs [data-view="command"]', timeout=15000)
             page.click('#commandSidebar [data-view="performance"]', timeout=15000)

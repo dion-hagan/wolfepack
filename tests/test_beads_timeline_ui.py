@@ -759,6 +759,10 @@ class TestBeadsTimelinePlaywrightE2E(_TimelineHermeticMixin, unittest.TestCase):
                     try:
                         page.goto(self.base_url + "/", wait_until="domcontentloaded")
                         page.wait_for_selector("#sessionList", state="visible", timeout=20000)
+                        # wp-06a.22: #beadsLayoutTabs is a Power-tier control
+                        # hidden under the Standard default; switch to Power
+                        # User so the timeline/board tab walkthrough works.
+                        page.evaluate("() => { if (window.WolfeDenUiMode) window.WolfeDenUiMode.setUiMode('power'); }")
                         self.assertEqual(
                             page.evaluate("() => document.documentElement.getAttribute('data-theme') || 'dark'"),
                             theme,

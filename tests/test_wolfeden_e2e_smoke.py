@@ -489,6 +489,11 @@ class TestWolfedenPlaywrightE2ESmoke(_HermeticE2EServerMixin, unittest.TestCase)
             if theme == "light":
                 self._force_light_theme(page)
 
+            # wp-06a.22: #beadsFleetStrip (the What-If opener) is a Power-tier
+            # control hidden under the Standard default; Power User keeps it
+            # visible, and the Performance nav item stays expanded too.
+            page.evaluate("() => { if (window.WolfeDenUiMode) window.WolfeDenUiMode.setUiMode('power'); }")
+
             # 2) Tasks view + full What-If drawer flow (simulate -> stage diff -> apply).
             page.click('#navTabs [data-view="command"]')
             page.click('#commandSidebar [data-view="tasks"]')
@@ -644,6 +649,9 @@ class TestWolfedenPlaywrightE2ESmoke(_HermeticE2EServerMixin, unittest.TestCase)
             try:
                 context, page = self._open_page(browser, "dark")
                 page.goto(self.base_url + "/", wait_until="domcontentloaded")
+                # wp-06a.22: Power User keeps #beadsFleetStrip (the What-If
+                # opener) visible under the Standard default.
+                page.evaluate("() => { if (window.WolfeDenUiMode) window.WolfeDenUiMode.setUiMode('power'); }")
                 page.click('#navTabs [data-view="command"]')
                 page.click('#commandSidebar [data-view="tasks"]')
                 page.wait_for_selector("#beadsFleetWhatIfBtn", state="visible", timeout=20000)

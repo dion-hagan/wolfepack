@@ -61,6 +61,20 @@
   const UNLOCK_ATTR = "data-ui-mode-unlock";
   const BANNER_ID = "settingsManagedByPackBanner";
 
+  // Phase B (wp-06a.22): collapsible Agent Ops command-nav group and the
+  // Schedule view's "Scheduled tasks" disclosure. Both persist in localStorage
+  // and stay mounted in Standard mode (zero DOM deletion): Standard hides the
+  // group behind its toggle, Power User mode always shows it expanded.
+  const AGENT_OPS_KEY = "wolfeden_cmd_agent_ops_open";
+  const AGENT_OPS_VIEWS = Object.freeze(["performance", "schedules", "memory"]);
+  const AGENT_OPS_WRAP_ID = "commandAgentOpsWrap";
+  const AGENT_OPS_TOGGLE_ID = "commandAgentOpsToggle";
+  const SCHED_TASKS_KEY = "wolfeden_sched_tasks_open";
+  const SCHED_WRAP_ID = "schedTasksDisclosure";
+  const SCHED_TOGGLE_ID = "schedTasksCollapsibleToggle";
+  const SCHED_FORM_CARD_ID = "newScheduleFormCard";
+  const SCHED_AUTO_OPEN_SELECTOR = "#toggleNewScheduleBtn, button[data-preset-idx]";
+
   function normalizeUiMode(raw) {
     const val = String(raw === null || raw === undefined ? "" : raw).trim().toLowerCase();
     return POWER_ALIASES.indexOf(val) !== -1 ? MODES.POWER : MODES.STANDARD;
@@ -406,6 +420,8 @@
       syncBanner(d, nextMode, false);
       // Leaving Power mode while a search is active must drop stale badges.
       clearSearchReveal(d);
+      // Phase B (wp-06a.22): Power User mode always shows the Agent Ops group.
+      syncCommandAgentOpsUI(d, store);
     }
 
     dispatchUiModeChanged(d, w, nextMode);
@@ -471,6 +487,132 @@
     return mode;
   }
 
+  // --- Phase B (wp-06a.22): Agent Ops command-nav group ----------------------
+
+  function readCommandAgentOpsOpen(storage) {
+    const store = resolveStorage(storage);
+    if (!store) return false;
+    try {
+      return store.getItem(AGENT_OPS_KEY) === "1";
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function writeCommandAgentOpsOpen(open, storage) {
+    const store = resolveStorage(storage);
+    if (!store) return false;
+    try {
+      store.setItem(AGENT_OPS_KEY, open ? "1" : "0");
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /** Effective open state: Power User mode always expands the group. */
+  function isAgentOpsViewOpen(doc, storage) {
+    return getCurrentUiMode(doc) === MODES.POWER || readCommandAgentOpsOpen(storage);
+  }
+
+  function syncCommandAgentOpsUI(doc, storage) {
+    const d = resolveDoc(doc);
+    if (!d || typeof d.getElementById !== "function") return false;
+    const wrap = d.getElementById(AGENT_OPS_WRAP_ID);
+    const toggle = d.getElementById(AGENT_OPS_TOGGLE_ID);
+    const store = resolveStorage(storage);
+    const open = isAgentOpsViewOpen(d, store);
+    if (wrap && typeof wrap.setAttribute === "function") {
+      wrap.setAttribute("data-command-agent-ops-open", open ? "true" : "false");
+    }
+    if (toggle && typeof toggle.setAttribute === "function") {
+      toggle.setAttribute("aria-expanded", open ? "true" : "false");
+    }
+    if (toggle && typeof toggle.addEventListener === "function" &&
+        bindOnce(toggle, "data-command-agent-ops-bound")) {
+      toggle.addEventListener("click", function () {
+        setCommandAgentOpsOpen(!readCommandAgentOpsOpen(store), d, store);
+      });
+    }
+    return open;
+  }
+
+  function setCommandAgentOpsOpen(open, doc, storage) {
+    const d = resolveDoc(doc);
+    const store = resolveStorage(storage);
+    writeCommandAgentOpsOpen(Boolean(open), store);
+    return syncCommandAgentOpsUI(d, store);
+  }
+
+  // --- Phase B (wp-06a.22): Schedule view "Scheduled tasks" disclosure -------
+
+  function readSchedTasksOpen(storage) {
+    const store = resolveStorage(storage);
+    if (!store) return false;
+    try {
+      return store.getItem(SCHED_TASKS_KEY) === "true";
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function writeSchedTasksOpen(open, storage) {
+    const store = resolveStorage(storage);
+    if (!store) return false;
+    try {
+      store.setItem(SCHED_TASKS_KEY, open ? "true" : "false");
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function syncSchedTasksUI(doc, storage) {
+    const d = resolveDoc(doc);
+    if (!d || typeof d.getElementById !== "function") return false;
+    const wrap = d.getElementById(SCHED_WRAP_ID);
+    const toggle = d.getElementById(SCHED_TOGGLE_ID);
+    const store = resolveStorage(storage);
+    const open = readSchedTasksOpen(store);
+    if (wrap && typeof wrap.setAttribute === "function") {
+      wrap.setAttribute("data-sched-tasks-open", open ? "true" : "false");
+    }
+    if (toggle && typeof toggle.setAttribute === "function") {
+      toggle.setAttribute("aria-expanded", open ? "true" : "false");
+    }
+    if (toggle && typeof toggle.addEventListener === "function" &&
+        bindOnce(toggle, "data-sched-tasks-bound")) {
+      toggle.addEventListener("click", function () {
+        setSchedTasksOpen(!readSchedTasksOpen(store), d, store);
+      });
+    }
+    // Auto-expand while the user starts creating a schedule ("+ New Schedule"
+    // or a preset click): the list they are about to edit must be visible.
+    // This bubbled listener runs after the trigger's own inline handler, so
+    // newScheduleFormCard already reflects the click; skip when it closed.
+    if (typeof d.addEventListener === "function" && bindOnce(d, "data-sched-tasks-auto-bound")) {
+      d.addEventListener("click", function (ev) {
+        const target = ev && ev.target;
+        if (!target) return;
+        const trigger = typeof target.closest === "function"
+          ? target.closest(SCHED_AUTO_OPEN_SELECTOR)
+          : null;
+        if (!trigger) return;
+        const card = typeof d.getElementById === "function" ? d.getElementById(SCHED_FORM_CARD_ID) : null;
+        if (card && card.style && card.style.display === "none") return;
+        setSchedTasksOpen(true, d, store);
+      });
+    }
+    return open;
+  }
+
+  function setSchedTasksOpen(open, doc, storage) {
+    const d = resolveDoc(doc);
+    const store = resolveStorage(storage);
+    writeSchedTasksOpen(Boolean(open), store);
+    return syncSchedTasksUI(d, store);
+  }
+
   function bindOnce(node, key) {
     if (!node || typeof node.getAttribute !== "function" || typeof node.setAttribute !== "function") {
       return false;
@@ -489,6 +631,10 @@
     const savedMode = getStoredUiMode(storage);
     setUiMode(savedMode, d, storage, w);
     syncAppearanceLayoutButtons(d, readLayoutMode(d, w));
+    // Phase B (wp-06a.22): hydrate the collapsible Agent Ops group and the
+    // Schedule view's "Scheduled tasks" disclosure from their saved state.
+    syncCommandAgentOpsUI(d, storage);
+    syncSchedTasksUI(d, storage);
 
     const modeBtns = queryAll(d, "[data-ui-mode-btn]");
     for (let i = 0; i < modeBtns.length; i += 1) {
@@ -598,6 +744,16 @@
     syncSettingsSearchReveal: syncSettingsSearchReveal,
     clearSearchReveal: clearSearchReveal,
     syncAppearanceLayoutButtons: syncAppearanceLayoutButtons,
+    AGENT_OPS_KEY: AGENT_OPS_KEY,
+    AGENT_OPS_VIEWS: AGENT_OPS_VIEWS,
+    SCHED_TASKS_KEY: SCHED_TASKS_KEY,
+    isAgentOpsViewOpen: isAgentOpsViewOpen,
+    readCommandAgentOpsOpen: readCommandAgentOpsOpen,
+    setCommandAgentOpsOpen: setCommandAgentOpsOpen,
+    syncCommandAgentOpsUI: syncCommandAgentOpsUI,
+    readSchedTasksOpen: readSchedTasksOpen,
+    setSchedTasksOpen: setSchedTasksOpen,
+    syncSchedTasksUI: syncSchedTasksUI,
     initUiMode: initUiMode,
   };
 });

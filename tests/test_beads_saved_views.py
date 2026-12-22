@@ -812,6 +812,11 @@ class TestSavedViewsPlaywrightE2E(_SavedViewsHermeticMixin, unittest.TestCase):
             page.goto(self.base_url, wait_until="load", timeout=30000)
             page.wait_for_selector("#sessionList", state="visible", timeout=20000)
 
+            # wp-06a.22: #beadsSavedViewsBar and #beadsLayoutTabs are Power-tier
+            # controls hidden under the Standard default; Power User keeps them
+            # visible for the saved-views walkthrough.
+            page.evaluate("() => { if (window.WolfeDenUiMode) window.WolfeDenUiMode.setUiMode('power'); }")
+
             def _open_tasks():
                 page.evaluate(
                     """() => {

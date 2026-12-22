@@ -4,7 +4,7 @@ Command Nav Reorder & Live Agent Activity Tree.
 Covers:
 1. Static hygiene (UTF-8 no BOM, LF line endings), DOM ownership split between
    ``#performanceView`` and ``#usageView``, and exact Command Nav order
-   (Tasks -> Performance -> Usage -> Cron -> Memory -> Projects).
+   (Tasks -> Projects -> Usage -> Performance -> Schedule -> Memory, wp-06a.22).
 2. Pure Node.js unit tests for ``packages/wolfeden/js/performance-activity-tree.js``:
    status classification, hierarchical lineage (Den Lead / Project -> Lead Alpha ->
    Betas -> Pups/Reviewers), cycle safety, archived exclusion, quiet hero
@@ -75,13 +75,14 @@ class TestPerformancePageStaticAndDOMContract(unittest.TestCase):
     def test_command_nav_order_and_view_split_in_index_html(self):
         html = INDEX_HTML.read_text(encoding="utf-8")
 
-        # 1) Exact Command sidebar order: Tasks -> Performance -> Usage -> Cron -> Memory -> Projects
+        # 1) Exact Command sidebar order (wp-06a.22): Tasks -> Projects -> Usage -> Agent Ops (Performance, Schedule, Memory)
         nav_match = re.search(r'<nav[^>]*id="commandSidebar"[^>]*>(.*?)</nav>', html, re.S)
         self.assertIsNotNone(nav_match, "Missing #commandSidebar")
         nav_views = re.findall(r'data-command-view="([^"]+)"', nav_match.group(1))
         self.assertEqual(
             nav_views,
-            ["tasks", "performance", "usage", "schedules", "memory", "projects"],
+            # wp-06a.22: core views first, then the Agent Ops collapsible group.
+            ["tasks", "projects", "usage", "performance", "schedules", "memory"],
         )
 
         # 2) Extract #performanceView and #usageView sections and assert clean panel ownership
@@ -441,7 +442,8 @@ class TestPerformancePagePlaywright(_HermeticE2EServerMixin, unittest.TestCase):
                         )
                         self.assertEqual(
                             nav_order,
-                            ["tasks", "performance", "usage", "schedules", "memory", "projects"],
+                            # wp-06a.22: core views first, then the Agent Ops group.
+                            ["tasks", "projects", "usage", "performance", "schedules", "memory"],
                             f"[{theme}] wrong command nav order: {nav_order}",
                         )
                         self.assertEqual(

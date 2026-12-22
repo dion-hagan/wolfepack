@@ -552,6 +552,10 @@ class TestPopoverTooltipsPlaywright(_HermeticE2EServerMixin, unittest.TestCase):
 
             try:
                 page.goto(self.base_url, wait_until="domcontentloaded")
+                # wp-06a.22: the Performance/Schedule nav items sit behind the
+                # collapsible Agent Ops group in Standard mode; Power User keeps
+                # the whole command sidebar expanded for this walkthrough.
+                page.evaluate("() => { if (window.WolfeDenUiMode) window.WolfeDenUiMode.setUiMode('power'); }")
                 page.wait_for_selector('.nav-tab[data-view="settings"]', state="visible", timeout=15000)
 
                 if theme == "light":

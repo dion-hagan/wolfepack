@@ -453,8 +453,10 @@ class TestUiModePhaseAStatic(unittest.TestCase):
     def test_quick_toggles_mounted_in_sidebar_and_mobile_footer(self) -> None:
         self.assertIn('id="sidebarUiModeToggle"', self.html)
         self.assertIn('id="mobileUiModeToggle"', self.html)
-        self.assertEqual(self.html.count("data-ui-mode-quick-toggle"), 2)
-        for toggle_id in ("sidebarUiModeToggle", "mobileUiModeToggle"):
+        # wp-06a.22 (Phase B) added a third quick toggle: the #tasksUiModeToggle
+        # quick-link in the Tasks view. Phase A's two original toggles are unchanged.
+        self.assertEqual(self.html.count("data-ui-mode-quick-toggle"), 3)
+        for toggle_id in ("sidebarUiModeToggle", "mobileUiModeToggle", "tasksUiModeToggle"):
             self.assertRegex(
                 self.html,
                 r'id="' + toggle_id + r'"[^>]*data-ui-mode-quick-toggle',
