@@ -779,5 +779,139 @@ class Gate0AllowedToolsAuditTests(unittest.TestCase):
         self._audit_tuple("_PROVIDER_ALLOWED_TOOLS", _providers._PROVIDER_ALLOWED_TOOLS)
 
 
+class Gate0EditSecretPathScopeTests(unittest.TestCase):
+    """wp-4y0.20: Edit/Write tools scope is_protected_secret_target to path fields,
+    never file body/content strings, while still denying secret target paths and
+    keeping full scanning on Bash/Read tools."""
+
+    def _project(self, root: pathlib.Path) -> dict:
+        return {
+            "id": "proj_edit_scope",
+            "root_cwd": str(root),
+            "isolation_mode": "write_fenced",
+            "permission_delegation": {"presets": ["python-dev", "git-readonly"]},
+        }
+
+    def test_edit_and_write_body_text_mentioning_tokens_or_env_is_allowed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp) / "repo"
+            (root / "tests").mkdir(parents=True)
+            test_file = root / "tests" / "test_notfound_page.py"
+            test_file.write_text("# test\n", encoding="utf-8")
+            pdir = pathlib.Path(tmp) / "projects"
+            (pdir / "proj_edit_scope").mkdir(parents=True)
+            (pdir / "proj_edit_scope" / "project.json").write_text(
+                json.dumps(self._project(root)) + "\n", encoding="utf-8"
+            )
+
+            cases = [
+                (
+                    "Edit",
+                    {
+                        "file_path": str(test_file),
+                        "old_string": "# test",
+                        "new_string": 'resp = client.head("/c/some-token")\n# mentions .env and runtime-tokens.json',
+                    },
+                ),
+                (
+                    "MultiEdit",
+                    {
+                        "file_path": str(test_file),
+                        "edits": [
+                            {
+                                "old_string": "# test",
+                                "new_string": 'url = "/c/some-token"  # auth.json .credentials.json',
+                            }
+                        ],
+                    },
+                ),
+                (
+                    "Write",
+                    {
+                        "file_path": str(test_file),
+                        "content": 'def test_token_404():\n    assert head("/c/some-token") == 404\n    # .env.local\n',
+                    },
+                ),
+                (
+                    "edit_file",
+                    {
+                        "Path": str(test_file),
+                        "Target": 'path = "/c/some-token"',
+                        "Replacement": 'path = "/c/another-token"  # .env',
+                    },
+                ),
+                (
+                    "NotebookEdit",
+                    {
+                        "notebook_path": str(root / "tests" / "probe.ipynb"),
+                        "new_source": 'print("HEAD /c/some-token .env credentials.json")',
+                    },
+                ),
+            ]
+            for tool_name, tool_input in cases:
+                with self.subTest(tool=tool_name):
+                    res = _HOOK.evaluate_hook_payload(
+                        {"tool_name": tool_name, "tool_input": tool_input, "cwd": str(root)},
+                        project_id="proj_edit_scope",
+                        projects_dir=pdir,
+                        env={"WOLFEDEN_TIER": "pup"},
+                    )
+                    self.assertEqual(
+                        res["hookSpecificOutput"]["permissionDecision"],
+                        "allow",
+                        f"{tool_name} body edit should be allowed: {res}",
+                    )
+                    # Also verify direct is_tier3_escalation does not flag protected_blocked.
+                    t3 = _permissions.is_tier3_escalation(
+                        tool_name, tool_input, project=self._project(root), cwd=str(root)
+                    )
+                    self.assertEqual(t3, [], f"unexpected is_tier3_escalation for {tool_name}: {t3}")
+
+    def test_edit_and_write_targeting_secret_paths_remain_denied(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp) / "repo"
+            root.mkdir()
+            pdir = pathlib.Path(tmp) / "projects"
+            (pdir / "proj_edit_scope").mkdir(parents=True)
+            (pdir / "proj_edit_scope" / "project.json").write_text(
+                json.dumps(self._project(root)) + "\n", encoding="utf-8"
+            )
+
+            secret_targets = [
+                ("Edit", {"file_path": str(root / ".env"), "old_string": "A=1", "new_string": "A=2"}),
+                ("Write", {"file_path": str(root / ".env.production"), "content": "SECRET=1"}),
+                ("Write", {"file_path": str(root / "runtime-tokens.json"), "content": "{}"}),
+                ("Edit", {"file_path": str(root / ".credentials.json"), "old_string": "a", "new_string": "b"}),
+                ("Edit", {"file_path": str(root / "id_rsa"), "old_string": "a", "new_string": "b"}),
+                (
+                    "MultiEdit",
+                    {
+                        "file_path": str(root / "safe.py"),
+                        "edits": [
+                            {"file_path": str(root / ".env"), "old_string": "x", "new_string": "y"}
+                        ],
+                    },
+                ),
+                ("edit_file", {"Path": str(root / ".env.local"), "Target": "a", "Replacement": "b"}),
+                ("Write", {"output_path": str(root / ".env"), "content": "SECRET=1"}),
+                ("write_file", {"target": str(root / ".env"), "content": "SECRET=1"}),
+                ("Bash", {"command": "cat .env"}),
+                ("Read", {"file_path": str(root / ".env")}),
+            ]
+            for tool_name, tool_input in secret_targets:
+                with self.subTest(tool=tool_name, tool_input=tool_input):
+                    res = _HOOK.evaluate_hook_payload(
+                        {"tool_name": tool_name, "tool_input": tool_input, "cwd": str(root)},
+                        project_id="proj_edit_scope",
+                        projects_dir=pdir,
+                        env={"WOLFEDEN_TIER": "pup"},
+                    )
+                    self.assertEqual(
+                        res["hookSpecificOutput"]["permissionDecision"],
+                        "deny",
+                        f"{tool_name} on secret path MUST be denied: {res}",
+                    )
+
+
 if __name__ == "__main__":
     unittest.main()
