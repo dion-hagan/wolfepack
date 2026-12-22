@@ -2790,14 +2790,15 @@ def _is_wolfeden_non_get_http_segment(segment: str, exe_stem: str, eff_tokens: l
                     return True
                 idx += 2
                 continue
-            if low.startswith("-method=") or low.startswith("-m="):
-                if tok.split("=", 1)[1].strip().upper() in _PS_WRITE_METHODS:
+            if low.startswith(("-method=", "-m=", "-method:", "-m:")):
+                sep = "=" if "=" in tok[:9] else ":"
+                if tok.split(sep, 1)[1].strip().upper() in _PS_WRITE_METHODS:
                     return True
                 idx += 1
                 continue
             if low in ("-body", "-infile"):
                 return True
-            if low.startswith("-body=") or low.startswith("-infile="):
+            if low.startswith(("-body=", "-infile=", "-body:", "-infile:")):
                 return True
             idx += 1
         return False
@@ -3050,11 +3051,12 @@ def _extract_cp_method(exe_stem: str, eff_tokens: list[str]) -> str | None:
                 explicit = toks[idx + 1].strip().upper()
                 idx += 2
                 continue
-            if low.startswith("-method=") or low.startswith("-m="):
-                explicit = tok.split("=", 1)[1].strip().upper()
+            if low.startswith(("-method=", "-m=", "-method:", "-m:")):
+                sep = "=" if "=" in tok[:9] else ":"
+                explicit = tok.split(sep, 1)[1].strip().upper()
                 idx += 1
                 continue
-            if low in ("-body", "-infile") or low.startswith("-body=") or low.startswith("-infile="):
+            if low in ("-body", "-infile") or low.startswith(("-body=", "-infile=", "-body:", "-infile:")):
                 saw_body = True
                 idx += 1
                 continue

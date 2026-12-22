@@ -781,5 +781,34 @@ class AuditRoleScopeTests(unittest.TestCase):
         self.assertEqual(_HOOK._audit_role({}, {}), "unknown")
 
 
+class PowerShellColonParamTests(unittest.TestCase):
+    """Round-2 P1 (wp-4y0.23): PowerShell colon-attached -Method:/-m:/-Body:/-InFile:
+    forms must be parsed identically to space/= forms so DELETE/POST/Body/InFile
+    cannot slip through as GET."""
+
+    def test_powershell_colon_attached_verbs_and_body_are_tier3(self):
+        bound_proj = {"id": "proj_1", "root_cwd": "C:/code/wolfepack"}
+        cases = (
+            ("iwr -Method:DELETE http://127.0.0.1:4100/api/beads/wp-1", True, _permissions._CP_DENY_DELETE),
+            ("irm -m:DELETE http://127.0.0.1:4100/api/sessions/x", True, _permissions._CP_DENY_DELETE),
+            ("iwr -Method:POST http://127.0.0.1:4100/api/config -Body:hello", True, _permissions._CP_DENY_ADMIN),
+            ("iwr -Method:PATCH http://127.0.0.1:4100/api/fleet/policy -Body:hello", True, _permissions._CP_DENY_ADMIN),
+            ("irm -Body:hello http://127.0.0.1:4100/api/runs/launch", False, BLANKET_NON_GET_4100_REASON),
+            ("iwr -InFile:data.txt http://127.0.0.1:4100/api/health", True, DENY_UNSAFE_FLAG_REASON),
+        )
+        for command, bound, expected_reason in cases:
+            for role in ("alpha", "den_lead"):
+                with self.subTest(role=role, bound=bound, command=command):
+                    res = _permissions.evaluate_project_permission(
+                        bound_proj if bound else None,
+                        "PowerShell",
+                        {"command": command},
+                        cwd="C:/code/wolfepack",
+                        caller_role=role,
+                    )
+                    self.assertEqual(res["tier"], 3)
+                    self.assertIn(expected_reason, res["tier3_reasons"])
+
+
 if __name__ == "__main__":
     unittest.main()
