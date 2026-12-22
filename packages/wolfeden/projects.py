@@ -1570,6 +1570,74 @@ def load_projects_state(path=None, projects_dir=None) -> dict:
         return copy.deepcopy(_load_unlocked(target, pdir))
 
 
+def cascade_alpha_handle_rename(old_handle, new_handle, *, path=None, projects_dir=None, den_lead_path=None) -> dict:
+    """wp-4y0.36: atomically re-point every stored Alpha-handle binding at the new handle.
+
+    Updates each project record's top-level ``lead_alpha_handle`` and every Pack's
+    ``lead_alpha_handle`` — in both the canonical manifest (``project.json``) and
+    the lightweight index — plus the Den Lead singleton's ``alpha_handle``, whenever
+    the stored value matches ``old_handle`` case-insensitively (a leading ``@`` is
+    tolerated). ``new_handle`` is normalized strictly BEFORE any disk write, so an
+    invalid target can never leave a half-applied cascade. Returns
+    ``{"updated_projects": [ids], "updated_packs": [{"project_id", "pack_id"}],
+    "updated_den_lead": bool}``.
+    """
+    old_norm = str(old_handle or "").strip().lower().lstrip("@")
+    if not old_norm:
+        raise ValueError("old_handle is required")
+    new_norm = _normalize_handle(new_handle, strict=True)
+    if not new_norm:
+        raise ValueError("new_handle is required")
+    if new_norm == old_norm:
+        return {"updated_projects": [], "updated_packs": [], "updated_den_lead": False}
+
+    target = _resolve_path(path)
+    pdir = _resolve_projects_dir(projects_dir, target)
+    dl_path = _resolve_den_lead_path(den_lead_path=den_lead_path, projects_dir=pdir, index_path=target)
+    now = _now_iso()
+    with _PROJECTS_LOCK:
+        state = _load_unlocked(target, pdir)
+        updated_projects: list[str] = []
+        updated_packs: list[dict] = []
+        state_dirty = False
+        for proj in state["projects"]:
+            top_changed = False
+            pack_hits: list[dict] = []
+            if str(proj.get("lead_alpha_handle") or "").strip().lower().lstrip("@") == old_norm:
+                proj["lead_alpha_handle"] = new_norm
+                top_changed = True
+            for pack in proj.get("packs") or []:
+                if not isinstance(pack, dict):
+                    continue
+                if str(pack.get("lead_alpha_handle") or "").strip().lower().lstrip("@") == old_norm:
+                    pack["lead_alpha_handle"] = new_norm
+                    pack_hits.append({"project_id": proj.get("id"), "pack_id": pack.get("id")})
+            if top_changed or pack_hits:
+                proj["updated_at"] = now
+                _atomic_write_json(pathlib.Path(pdir) / proj["id"] / "project.json", proj)
+                state_dirty = True
+            if top_changed:
+                updated_projects.append(proj["id"])
+            updated_packs.extend(pack_hits)
+        if state_dirty:
+            _atomic_write_json(target, state)
+
+        updated_den_lead = False
+        if dl_path.is_file():
+            current = _normalize_den_lead_record(_read_json_file(dl_path), strict=False)
+            if str(current.get("alpha_handle") or "").strip().lower().lstrip("@") == old_norm:
+                current["alpha_handle"] = new_norm
+                current["updated_at"] = now
+                _atomic_write_json(dl_path, current)
+                updated_den_lead = True
+
+        return {
+            "updated_projects": updated_projects,
+            "updated_packs": updated_packs,
+            "updated_den_lead": updated_den_lead,
+        }
+
+
 def create_project(payload, path=None, projects_dir=None) -> tuple[dict, dict]:
     """Create a new project and return (project, full_state)."""
     if not isinstance(payload, dict):
@@ -3800,6 +3868,7 @@ __all__ = [
     "append_fence_event",
     "apply_in_repo_overrides",
     "assign_thread_project",
+    "cascade_alpha_handle_rename",
     "create_project",
     "default_den_lead",
     "delete_project",
