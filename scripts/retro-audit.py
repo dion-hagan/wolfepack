@@ -84,6 +84,12 @@ DEFAULT_RUNS_DIR = _resolve_default_runs_dir()
 META_SUFFIX = ".meta.json"
 EVENTS_SUFFIX = ".events.jsonl"
 
+# wp-8zf.4 mtime pre-filter slack (seconds): the --since lower bound is shifted
+# this far into the past before run-file mtimes are compared against it, so a
+# run whose timestamps drift slightly (filesystem granularity, clock skew, a
+# post-run touch just before the boundary) is never falsely skipped.
+MTIME_PREFILTER_SLACK_SEC = 3600
+
 _UTC = datetime.timezone.utc
 
 # Substrings that mark a locally served model (no API spend).
@@ -282,6 +288,23 @@ def _run_timestamp(meta, meta_path):
         return datetime.datetime.fromtimestamp(meta_path.stat().st_mtime, tz=_UTC)
     except OSError:
         return None
+
+
+def _newest_mtime(*paths):
+    """Newest st_mtime among the paths that exist; None when none can be stat'ed.
+
+    Used by the wp-8zf.4 mtime pre-filter in ``audit_runs``: stat'ing is cheap,
+    opening and JSON-parsing the files is not.
+    """
+    newest = None
+    for path in paths:
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            continue
+        if newest is None or mtime > newest:
+            newest = mtime
+    return newest
 
 
 def parse_events(events_path):
@@ -1204,13 +1227,23 @@ def aggregate_read_bloat_log(log_path):
 
 
 def audit_runs(runs_dir=None, since="24h", until=None, model=None, parent=None,
-               role="pup,reviewer", now=None, read_bloat_log=None):
+               role="pup,reviewer", now=None, read_bloat_log=None,
+               mtime_slack_sec=None):
     """Audit every run in ``runs_dir`` inside the time window; return the report dict.
 
     Raises ``ValueError`` for unparseable ``since`` / ``until`` specs. A missing
     runs directory is not an error: the report comes back empty with a warning.
     ``read_bloat_log`` optionally names a read-bloat guardrail JSONL telemetry
     log to roll up into ``report["read_bloat_telemetry"]`` (wp-8zf.6).
+
+    wp-8zf.4 mtime pre-filter: with a ``--since`` lower bound in effect, each
+    run's ``.meta.json`` / ``.events.jsonl`` mtimes are compared BEFORE either
+    file is opened; a run whose newest mtime is older than ``since - slack``
+    cannot fall inside the window and is skipped without a read or a parse.
+    ``mtime_slack_sec`` overrides ``MTIME_PREFILTER_SLACK_SEC``. The report
+    carries two additive counters: ``files_scanned`` (every ``.meta.json``
+    candidate discovered) and ``files_mtime_skipped`` (candidates the pre-filter
+    skipped outright, neither file opened).
     """
     now = now if now is not None else _utcnow()
     runs_dir = pathlib.Path(runs_dir) if runs_dir else DEFAULT_RUNS_DIR
@@ -1220,9 +1253,34 @@ def audit_runs(runs_dir=None, since="24h", until=None, model=None, parent=None,
 
     warnings = []
     run_dicts = []
+    files_scanned = 0
+    files_mtime_skipped = 0
     if runs_dir.is_dir():
+        # wp-8zf.4 mtime pre-filter invariant: every write to a run's
+        # .meta.json / .events.jsonl happens at or after started_at, so the
+        # file mtimes are >= started_at. When the newest mtime of the pair is
+        # older than since - slack, started_at is older than since too and the
+        # run cannot fall inside [since, until]: skip it without opening or
+        # parsing either file. The slack absorbs filesystem timestamp
+        # granularity, clock skew and small post-run touches.
+        # ONLY the --since lower bound is mtime-skippable. The --until upper
+        # bound is NOT: a run that started before `until` can have its files
+        # touched afterwards (blocker notes, post-run annotation, copies), so
+        # mtime > until proves nothing about started_at.
+        slack_sec = (
+            MTIME_PREFILTER_SLACK_SEC if mtime_slack_sec is None
+            else float(mtime_slack_sec)
+        )
+        mtime_cutoff = since_dt.timestamp() - slack_sec if since_dt is not None else None
         for meta_path in sorted(runs_dir.glob(f"*{META_SUFFIX}")):
             run_id = meta_path.name[: -len(META_SUFFIX)]
+            events_path = runs_dir / f"{run_id}{EVENTS_SUFFIX}"
+            files_scanned += 1
+            if mtime_cutoff is not None:
+                newest_mtime = _newest_mtime(meta_path, events_path)
+                if newest_mtime is not None and newest_mtime < mtime_cutoff:
+                    files_mtime_skipped += 1
+                    continue
             meta = _load_meta(meta_path)
             if not _match_model(meta, model):
                 continue
@@ -1230,13 +1288,14 @@ def audit_runs(runs_dir=None, since="24h", until=None, model=None, parent=None,
                 continue
             if not _match_role(meta, role):
                 continue
+            # The window filter runs before analyze_run(), so a run outside
+            # [since, until] never has its .events.jsonl opened or parsed.
             run_ts = _run_timestamp(meta, meta_path)
             if run_ts is not None:
                 if since_dt is not None and run_ts < since_dt:
                     continue
                 if until_dt is not None and run_ts > until_dt:
                     continue
-            events_path = runs_dir / f"{run_id}{EVENTS_SUFFIX}"
             run_dicts.append(analyze_run(run_id, meta, meta_path, events_path))
     else:
         warnings.append(f"runs directory not found: {runs_dir}")
@@ -1257,6 +1316,10 @@ def audit_runs(runs_dir=None, since="24h", until=None, model=None, parent=None,
             "until_resolved": until_dt.isoformat() if until_dt else None,
         },
         "warnings": warnings,
+        # wp-8zf.4 scan telemetry: every .meta.json candidate discovered, and
+        # how many the mtime pre-filter skipped without opening either file.
+        "files_scanned": files_scanned,
+        "files_mtime_skipped": files_mtime_skipped,
         "overall": overall_summary,
         "top_denied_prefixes": overall_summary["top_denied_prefixes"],
         "read_bloat_telemetry": (
