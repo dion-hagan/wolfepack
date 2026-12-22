@@ -33,6 +33,7 @@ no storage of its own beyond small in-process caches, all droppable via
 from __future__ import annotations
 
 import os
+import sys
 import threading
 import time
 from typing import Any
@@ -1535,5 +1536,67 @@ def emit_pulse_channel_event(*, status=None, result=None, srv=None, projects_dir
         return _emit_pulse_channel_event_inner(
             status=status, result=result, srv=srv, projects_dir=projects_dir
         )
+    except Exception:
+        return False
+
+
+# ---------------------------------------------------------------------------
+# 0-token PR/Deploy feed hook (wp-m2a.5, spec §3.1.2)
+# ---------------------------------------------------------------------------
+
+#: Slug of the reserved system channel that receives deploy feed events.
+DEPLOY_CHANNEL_SLUG = "deploys"
+
+
+def _deploy_channel_entry():
+    """The ``(channel_id, slug, title, topic)`` entry for ``#deploys``, or None."""
+    for entry in _channels.SYSTEM_CHANNELS:
+        if entry[1] == DEPLOY_CHANNEL_SLUG:
+            return entry
+    return None
+
+
+def emit_deploy_channel_event(event, *, projects_dir=None, srv=None) -> bool:
+    """Non-fatal 0-token PR/deploy event -> ``#deploys`` mirror. Never raises.
+
+    ``event`` is one PRMonitor deploy payload (pr_monitor.py, wp-m2a.5): keys
+    ``event_kind``, ``repo``, ``pr_number``, ``url``, ``head_sha``, ``body``
+    and ``dedup_key``. The message uses ``SYSTEM_AUTHOR`` with ``no_wake=True``
+    (never wakes any agent, ``mentions=[]``) and dedups through the channels
+    tail window, so a repeated key is dropped. When ``srv`` is None the running
+    server module is resolved from ``sys.modules`` for SSE fan-out (a no-op
+    when WolfeDen is not in this process).
+    """
+    try:
+        if not isinstance(event, dict):
+            return False
+        body = str(event.get("body") or "").strip()
+        if not body:
+            return False
+        entry = _deploy_channel_entry()
+        if not entry:
+            return False
+        cid, slug = entry[0], entry[1]
+        url = str(event.get("url") or "").strip()
+        res = _channels.append_system_event(
+            _channels.DEN_PROJECT_ID, cid, kind="deploy_event", body=body,
+            refs=[url] if url else None,
+            meta={
+                "event_kind": str(event.get("event_kind") or ""),
+                "repo": str(event.get("repo") or ""),
+                "pr_number": event.get("pr_number"),
+                "head_sha": str(event.get("head_sha") or ""),
+            },
+            dedup_key=event.get("dedup_key"),
+            projects_dir=projects_dir,
+        )
+        if srv is None:
+            srv = sys.modules.get("server")
+        message = res.get("message") if isinstance(res, dict) else None
+        _publish_channel_message(
+            srv, _channels.DEN_PROJECT_ID, cid, slug,
+            message if isinstance(message, dict) else {}, projects_dir=projects_dir,
+        )
+        return True
     except Exception:
         return False
