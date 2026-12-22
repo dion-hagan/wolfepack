@@ -74,6 +74,8 @@ import session_ops as _session_ops  # noqa: E402
 import pr_monitor as _pr_monitor  # noqa: E402
 import bg_tasks as _bg_tasks  # noqa: E402
 import beads_store as _beads_store  # noqa: E402
+import beads_initiatives as _beads_initiatives  # noqa: E402
+import beads_attachments as _beads_attachments  # noqa: E402
 import janitor as _janitor  # noqa: E402
 import fleet_planner as _fleet_planner  # noqa: E402
 import basalt_slots as _basalt_slots  # noqa: E402
@@ -26532,6 +26534,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     beads_list = _beads_store.filter_beads(
                         beads_list, epic_id=epic_id, initiative=initiative, pack_id=pack_id
                     )
+                # Initiative sort keys for the Active/Completed pills (wp-06a.29);
+                # best-effort so a rollup hiccup never breaks the plain list.
+                try:
+                    _beads_initiatives.attach_initiative_sort_keys(beads_list)
+                except Exception:
+                    pass
                 res_extra = {"beads": beads_list, "count": len(beads_list)}
                 if enriched:
                     link_map = {}
@@ -30850,6 +30858,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
         view = str(query.get("view", [""])[0] or "").strip().lower()
         is_preview = view == "preview"
+        is_initiative = view == "initiative"
         what_if_betas = None
         if not is_preview:
             try:
@@ -30876,6 +30885,12 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     res = client.get_bead(ctx["project_cwd"], bead_id_raw)
             except ValueError as exc:
                 self._json(400, {"error": str(exc)})
+                return
+            if is_initiative:
+                if res.get("ok") and isinstance(res.get("bead"), dict):
+                    self._send_initiative_view(ctx, client, res["bead"])
+                else:
+                    self._send_beads_result(res, extra={"project_id": ctx["project_id"]})
                 return
             if not is_preview:
                 res = self._enrich_single_bead_response(
@@ -30924,6 +30939,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             else:
                 res = client.get_bead(cand_ctx["project_cwd"], bead_id)
             if res.get("ok") and isinstance(res.get("bead"), dict):
+                if is_initiative:
+                    self._send_initiative_view(cand_ctx, client, res["bead"])
+                    return
                 if not is_preview:
                     res = self._enrich_single_bead_response(
                         res, cand_ctx, client, what_if_betas=what_if_betas
@@ -30955,6 +30973,59 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             "error": "bead_not_found",
             "message": f"bead not found: {bead_id}",
             "bead_id": bead_id,
+        })
+
+    def _send_initiative_view(self, ctx, client, bead_row):
+        """Assemble and send the ``?view=initiative`` rollup (wp-06a.29).
+
+        Gathers sibling rows, thread links, sessions, PR bindings and attachment
+        counts best-effort -- each degrades to empty rather than failing -- then
+        delegates the math to the pure ``beads_initiatives.compute_initiative_rollup``.
+        """
+        project_id = str(ctx.get("project_id") or "")
+        project_cwd = ctx.get("project_cwd")
+        try:
+            all_res = client.list_beads(project_cwd) if project_cwd else None
+        except Exception:
+            all_res = None
+        all_beads = all_res.get("beads") if isinstance(all_res, dict) and all_res.get("ok") else []
+        if not isinstance(all_beads, list):
+            all_beads = []
+        link_map = {}
+        if project_id:
+            try:
+                link_map = _beads_store.TaskLinkStore(
+                    project_id, state_dir=_projects._resolve_projects_dir()
+                ).get_links()
+            except Exception:
+                link_map = {}
+        try:
+            sessions = _list_sessions_readonly()
+        except Exception:
+            sessions = []
+        try:
+            pr_states = _get_pr_monitor().list_bindings()
+        except Exception:
+            pr_states = []
+        attachments_counts = None
+        if project_id:
+            try:
+                attachments_counts = _beads_attachments.attachment_counts(project_id)
+            except Exception:
+                attachments_counts = None
+        epic_out, rows_out = _beads_initiatives.with_link_records(bead_row, all_beads, link_map)
+        rollup = _beads_initiatives.compute_initiative_rollup(
+            epic_out,
+            rows_out,
+            sessions=sessions,
+            pr_states=pr_states,
+            attachments_counts=attachments_counts,
+        )
+        self._json(200, {
+            "ok": True,
+            "view": "initiative",
+            "project_id": project_id,
+            "initiative": rollup,
         })
 
     def _handle_get_beads_batch(self, query):
