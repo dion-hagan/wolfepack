@@ -1,6 +1,7 @@
 ---
 name: init
 description: Forge and register a new Alpha identity in the Wolfepack. Run `/init` in a fresh Alpha conversation (or launch from WolfeDen's `+ New Agent` modal) to establish a name, `@handle`, pronouns, personality traits, model brain, pack affinity, and voice, then register the Alpha in WolfeDen's roster.
+roles: [den_lead, alpha]
 ---
 
 # Forge Your Alpha Identity (`/init`)

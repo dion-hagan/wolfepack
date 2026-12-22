@@ -7,6 +7,7 @@ description: >-
   to the GitHub Wiki. Use at the end of each major release (e.g., v1.3.0,
   v2.0.0) or whenever the human owner asks to write, refresh, or publish
   release engineering blog stories.
+roles: [den_lead, alpha]
 ---
 
 # /release-blog — Post-Release Engineering Blog Pipeline

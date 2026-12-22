@@ -6,6 +6,7 @@ description: >-
   repo) or repo-global WolfePack defaults in the wolfepack repo (maintainer/CEO opt-in
   only). Load whenever a user sets, changes, removes, or asks to remember a standing
   rule, formatting default, or workflow preference.
+roles: [den_lead, alpha]
 ---
 
 # Persistent Standing Rules Ledger (`standing-rules`)
@@ -113,3 +114,15 @@ The same operation is exposed over HTTP for the WolfeDen UI:
 - Use the `<wolfepack-path>` placeholder in committed docs — never a hardcoded checkout path.
 - Never read or write `.env`, secrets, or keys into rules; a path to a secret file is fine, the secret is not.
 - Only generalized, scrubbed rules become repo-global; everything personal stays in the git-ignored user-local store.
+
+## 6. Lean RULES.md Hygiene
+
+Skill-invocation triggers never belong in `RULES.md` prose. They live in deterministic
+plumbing instead: PreToolUse hooks (`hooks/skill_nudge.py`), skill frontmatter
+(`roles:` / `tiers:`, read by `packages/wolfeden/skill_catalog.py` and validated by
+`scripts/sync-skills.py`), and KV-cache-safe user-side hints
+(`build_user_side_skill_hints`, capped and role-scoped so the system prompt stays
+static). Keep `RULES.md` to the user's preferences and facts only, inside the bounded
+dated-entry budget above. Tool Search stays deferred until long-tail third-party
+plugins make it worthwhile (`wp-3qi`, >40 skills); until then the synced catalog and
+its role filter are the single discovery path.

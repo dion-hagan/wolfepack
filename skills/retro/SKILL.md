@@ -8,6 +8,7 @@ description: >-
   top systemic findings into concrete harness engineering fixes with verification criteria.
   Invoke after a milestone, a release round, or a cohort of Pup runs; the Alpha (Wolfe) or a
   Den Lead runs it and files the dated report under `docs/retros/`.
+roles: [den_lead, alpha]
 ---
 
 # /retro — Harness Engineering Retrospective

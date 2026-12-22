@@ -9,6 +9,7 @@ description: >-
   summaries, proposes cross-project dispatches, asks the Human to pick between
   options or approve something, checks fleet quota/Basalt capacity, or runs
   workspace hygiene.
+roles: [den_lead, alpha]
 ---
 
 # WolfeDen Cards, Fleet Guardrails & Workspace Hygiene (`wolfeden-cards-and-fleet`)
