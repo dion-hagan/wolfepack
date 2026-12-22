@@ -5,7 +5,7 @@
     "ui.slots": "1.0.0",
     "ui.bridge": "1.0.0",
     "http.plugin_router": "1.0.0",
-    "events.schema": "1.0.0",
+    "events.schema": "1.1.0",
     "skills.manifest": "1.0.0",
     "hooks.runtime": "1.0.0",
     "backend.sdk": "1.0.0"
@@ -41,7 +41,8 @@
     "/api/beads",
     "/api/permissions",
     "/api/updates",
-    "/api/pulse"
+    "/api/pulse",
+    "/api/channels"
   ],
   "bannedL4Paths": [
     "hooks/",
