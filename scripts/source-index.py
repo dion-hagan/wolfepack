@@ -2,13 +2,13 @@
 """Print a compact, deterministic structural index of a source file.
 
 Zero-dependency (stdlib only) indexer for agents: run it before reading a large
-Python, HTML, or JavaScript file so you can Read only the targeted line ranges
-instead of the whole file. Also importable for reuse by other scripts (for
+Python, HTML, JavaScript, or CSS file so you can Read only the targeted line
+ranges instead of the whole file. Also importable for reuse by other scripts (for
 example ``scripts/codeexec/__init__.py``); because the filename is hyphenated,
 load it with ``importlib.util.spec_from_file_location``.
 
 Usage:
-    python scripts/source-index.py <path> [--lang auto|python|html|js|go]
+    python scripts/source-index.py <path> [--lang auto|python|html|js|css|go]
                                           [--section NAME]
                                           [--filter PATTERN]
                                           [--max-lines N]
@@ -36,11 +36,28 @@ Output format (stdout, LF, deterministic, diffable):
     <lineno>: <section id="projectsView">
     [SECTIONS]
     <start>-<end>: Section Banner Title
+    [CSS]
+    <start>-<end>: CSS section banner or theme/@rule block (file-absolute)
     [JS]
     <start>-<end>: function name(args)
     <start>-<end>: class Name
       <start>-<end>: method(args)
     <start>-<end>: const NAME = ...
+
+  CSS (standalone ``.css``, or every inline ``<style>`` block in HTML):
+    # <posix/path> (<total lines> lines)
+    [SECTIONS]
+    <start>-<end>: Section Banner Title
+    [THEME]
+    <start>-<end>: :root
+    <start>-<end>: :root[data-theme="light"], body.theme-light
+    <start>-<end>: [data-layout="compact"]
+    [AT-RULES]
+    <start>-<end>: @media (max-width: 760px)
+    <start>-<end>: @keyframes pulse
+    [CSS]
+    <start>-<end>: selector group (N rules)
+    <start>-<end>: .single-selector
 
   JavaScript:
     # <posix/path> (<total lines> lines)
@@ -51,12 +68,12 @@ Output format (stdout, LF, deterministic, diffable):
     ...
 
 Truncation limits: rhs and return annotations 60 chars, signatures 120,
-class bases 80, docstring line 120; cut text ends with "...".
+class bases 80, docstring line 120, CSS selectors 100; cut text ends with "...".
 
 Failure contract: every problem raises SourceIndexError; the CLI prints
 ``source-index: error: <msg>`` to stderr, writes nothing to stdout, and exits
-1 -- never a traceback, never silent empty output. Python, HTML, and JavaScript
-are indexed; Go and other unsupported languages fail loudly.
+1 -- never a traceback, never silent empty output. Python, HTML, JavaScript, and
+CSS are indexed; Go and other unsupported languages fail loudly.
 """
 from __future__ import annotations
 
@@ -73,6 +90,7 @@ __all__ = [
     "extract_python_index",
     "extract_js_index",
     "extract_html_index",
+    "extract_css_index",
     "extract_index",
     "main",
 ]
@@ -80,14 +98,16 @@ __all__ = [
 PYTHON_SUFFIXES = frozenset({".py", ".pyi", ".pyw"})
 HTML_SUFFIXES = frozenset({".html", ".htm"})
 JS_SUFFIXES = frozenset({".js", ".mjs", ".cjs"})
+CSS_SUFFIXES = frozenset({".css"})
 GO_SUFFIXES = frozenset({".go"})
 
 RHS_LIMIT = 60     # truncated right-hand sides and return annotations
 ARGS_LIMIT = 120   # function signature text
 BASES_LIMIT = 80   # class base list
-DOC_LIMIT = 120    # module docstring first line
+DOC_LIMIT = 120    # module docstring first line / section banner title
+SELECTOR_LIMIT = 100  # CSS selector group text
 
-_SUPPORTED_LANG_ARGS = frozenset({"auto", "python", "html", "js", "javascript", "go"})
+_SUPPORTED_LANG_ARGS = frozenset({"auto", "python", "html", "js", "javascript", "css", "go"})
 
 # JS keywords after which `/` starts a regex literal rather than division.
 _JS_REGEX_PREV_KEYWORDS = frozenset({
@@ -147,6 +167,20 @@ _JS_CLASS_METHOD_RE = re.compile(
     r"^\s*(static\s+)?(async\s+)?(get\s+|set\s+)?(\*)?\s*([A-Za-z_$#][\w$]*)\s*\(([^)]*)\)\s*\{",
 )
 
+# Regexes for CSS section banners, theme variables and at-rules.
+_CSS_LINE_BANNER_RE = re.compile(r"^\s*/\*\s*[-=─━*]{2,}\s*(.+?)\s*[-=─━*]*\s*\*/\s*$")
+# Matched against a collapsed depth-0 prelude (the text before the ``{``).
+_CSS_AT_RULE_RE = re.compile(r"^@(media|container|supports|layer|keyframes)\b(.*)$")
+_CSS_THEME_SELECTOR_RE = re.compile(
+    r"^(:root\b|\[data-(?:theme|layout)\b)",
+)
+# Family used to group consecutive top-level selectors with the same first
+# compound (``.btn``, ``.btn.active``, ``.btn:hover`` -> one ``.btn`` group).
+_CSS_FAMILY_STRIP_RE = re.compile(
+    r"^(?:\[data-[a-z-]+[^\]]*\]|:root(?:\[[^\]]*\])?|body|html|\*)\s*(?:>|\s)\s*(.*)$"
+)
+_CSS_FAMILY_RE = re.compile(r"^([.#]?[A-Za-z][\w-]*)")
+
 
 class SourceIndexError(Exception):
     """Raised for every index failure; the CLI turns it into one stderr line."""
@@ -185,7 +219,7 @@ def _offset_to_lineno(starts: list[int], offset: int) -> int:
 
 
 def detect_language(path: Path, source_head: str = "") -> str:
-    """Return ``"python"``, ``"html"``, ``"js"``, ``"go"`` or ``"unknown"``.
+    """Return ``"python"``, ``"html"``, ``"js"``, ``"css"``, ``"go"`` or ``"unknown"``.
 
     The file suffix wins; a Python/Node shebang or HTML doctype/root tag in
     ``source_head`` is the fallback for files without a recognised suffix.
@@ -197,6 +231,8 @@ def detect_language(path: Path, source_head: str = "") -> str:
         return "html"
     if suffix in JS_SUFFIXES:
         return "js"
+    if suffix in CSS_SUFFIXES:
+        return "css"
     if suffix in GO_SUFFIXES:
         return "go"
     if source_head:
@@ -886,8 +922,9 @@ def extract_html_index(
     """Return the compact structural index for an HTML file (LF-terminated).
 
     Indexes ``<style>`` and ``<script>`` block line ranges, HTML landmark IDs
-    and section comments, plus JS section banners and top-level symbols inside
-    inline ``<script>`` blocks with file-absolute line numbers.
+    and section comments, plus CSS landmarks inside inline ``<style>`` blocks and
+    JS section banners and top-level symbols inside inline ``<script>`` blocks,
+    all with file-absolute line numbers.
     """
     display = display_path.replace("\\", "/")
     total_lines = len(source.splitlines())
@@ -898,6 +935,10 @@ def extract_html_index(
     block_spans: list[tuple[int, int]] = []
     js_sections: list[tuple[int, int, str]] = []
     js_symbols: list[tuple[int, int, str]] = []
+    css_sections: list[tuple[int, int, str]] = []
+    css_theme: list[tuple[int, int, str]] = []
+    css_at_rules: list[tuple[int, int, str]] = []
+    css_selectors: list[tuple[int, int, str]] = []
 
     for m in _HTML_TAG_BLOCK_RE.finditer(source):
         tag = m.group(1).lower()
@@ -925,6 +966,17 @@ def extract_html_index(
                 js_symbols.extend(syms)
         else:
             block_lines.append(f"{_fmt_range(start_ln, end_ln)}: <style> ({span_lines} lines)")
+            if body.strip():
+                body_start_ln = _offset_to_lineno(starts, m.start(3))
+                # File-absolute line numbers for the inline stylesheet (offset = -1
+                # when the body begins with the newline right after `<style>`).
+                c_secs, c_theme, c_at, c_sel = _extract_css_entries(
+                    body, line_offset=body_start_ln - 1
+                )
+                css_sections.extend(c_secs)
+                css_theme.extend(c_theme)
+                css_at_rules.extend(c_at)
+                css_selectors.extend(c_sel)
 
     # Scan non-style/non-script HTML regions for comment section banners and landmark IDs.
     landmark_entries: list[tuple[int, str]] = []
@@ -961,13 +1013,23 @@ def extract_html_index(
     landmark_lines = [text for _, text in landmark_entries]
     sec_lines = [f"{_fmt_range(s, e)}: {title}" for s, e, title in js_sections]
     sym_lines = [text for _, _, text in js_symbols]
+    css_sec_lines = [f"{_fmt_range(s, e)}: {title}" for s, e, title in css_sections]
+    css_theme_lines = [f"{_fmt_range(s, e)}: {text}" for s, e, text in css_theme]
+    css_at_lines = [f"{_fmt_range(s, e)}: {text}" for s, e, text in css_at_rules]
+    css_selector_lines = [f"{_fmt_range(s, e)}: {text}" for s, e, text in css_selectors]
 
     sec_norm = (section or "").strip().lower()
     if not sec_norm or sec_norm == "all":
+        # The default HTML view carries the compact CSS landmarks (banners, themed
+        # variable blocks, at-rules); the exhaustive selector list is a deliberate
+        # `--section css` jump so this stays small on a 70k-line monolith.
         groups = [
             ("[BLOCKS]", block_lines),
             ("[LANDMARKS]", landmark_lines),
             ("[SECTIONS]", sec_lines),
+            ("[CSS-SECTIONS]", css_sec_lines),
+            ("[THEME]", css_theme_lines),
+            ("[AT-RULES]", css_at_lines),
             ("[JS]", sym_lines),
         ]
     elif sec_norm == "blocks":
@@ -976,29 +1038,310 @@ def extract_html_index(
         groups = [("[LANDMARKS]", landmark_lines)]
     elif sec_norm == "sections":
         groups = [("[SECTIONS]", sec_lines)]
+    elif sec_norm in ("theme", "variables"):
+        groups = [("[THEME]", css_theme_lines)]
+    elif sec_norm in ("at-rules", "atrules", "media", "keyframes"):
+        groups = [("[AT-RULES]", css_at_lines)]
+    elif sec_norm in ("css", "rules", "selectors"):
+        groups = [
+            ("[SECTIONS-CSS]", css_sec_lines),
+            ("[THEME]", css_theme_lines),
+            ("[AT-RULES]", css_at_lines),
+            ("[CSS]", css_selector_lines),
+        ]
     elif sec_norm in ("js", "symbols"):
         groups = [("[JS]", sym_lines)]
     else:
         matched_landmarks = [line for line in landmark_lines if sec_norm in line.lower()]
+        # Named jump spans both the HTML section banners and the CSS banners, so
+        # "fleet" finds fleet CSS blocks as well as fleet JS/markup.
         matched_secs = [(s, e, t) for s, e, t in js_sections if sec_norm in t.lower()]
+        matched_css_secs = [(s, e, t) for s, e, t in css_sections if sec_norm in t.lower()]
         matched_sec_lines = [f"{_fmt_range(s, e)}: {t}" for s, e, t in matched_secs]
+        matched_css_sec_lines = [f"{_fmt_range(s, e)}: {t}" for s, e, t in matched_css_secs]
         matched_sym_lines = [
             text
             for s_ln, e_ln, text in js_symbols
             if any(sec_s <= s_ln <= sec_e for sec_s, sec_e, _ in matched_secs)
         ]
+
+        def _in_css(entries: list[tuple[int, int, str]]) -> list[str]:
+            return [
+                f"{_fmt_range(s, e)}: {t}"
+                for s, e, t in entries
+                if sec_norm in t.lower()
+                or any(sec_s <= s <= sec_e for sec_s, sec_e, _ in matched_css_secs)
+            ]
+
+        # Named-jump keeps the pre-existing groups first (so a `--max-lines` slice
+        # still reaches the JS symbols) and appends the CSS groups after.
         groups = [
             ("[LANDMARKS]", matched_landmarks),
             ("[SECTIONS]", matched_sec_lines),
+            ("[CSS-SECTIONS]", matched_css_sec_lines),
             ("[JS]", matched_sym_lines),
+            ("[THEME]", _in_css(css_theme)),
+            ("[AT-RULES]", _in_css(css_at_rules)),
+            ("[CSS]", _in_css(css_selectors)),
         ]
 
     return _apply_filter_and_cap(header, groups, filter_pattern=filter_pattern, max_lines=max_lines)
 
 
 # ---------------------------------------------------------------------------
-# Unified entry point & CLI
+# CSS structural indexer (stdlib only)
 # ---------------------------------------------------------------------------
+
+
+def _css_family(selector: str) -> str:
+    """The first compound of the first selector in a group (``.btn.x`` -> ``.btn``).
+
+    Theme/layout wrappers (``[data-theme="light"] .btn``, ``:root[data-theme="light"]``,
+    ``body.theme-light``) are looked through so that rules that only re-skin one
+    component still group with that component's base rules.
+    """
+    first = selector.split(",")[0].strip()
+    stripped = _CSS_FAMILY_STRIP_RE.match(first)
+    if stripped and stripped.group(1):
+        first = stripped.group(1).strip()
+    match = _CSS_FAMILY_RE.match(first)
+    if match:
+        return match.group(1)
+    return first[:24]
+
+
+def _scan_css_blocks(text: str) -> list[tuple[int, int, str]]:
+    """Return ``(start_line, end_line, prelude)`` for every depth-0 ``{ ... }`` block.
+
+    The scanner is comment-, string- and paren-aware, so ``/* { */``, ``content: "{"``
+    and ``url(data:...)`` never unbalance the brace depth. Line numbers are 1-indexed
+    and relative to the start of ``text``; callers add an offset for inline blocks.
+    """
+    starts = _line_starts(text)
+    depth = 0
+    in_comment = False
+    prelude: list[str] = []
+    prelude_first = -1
+    current_open = 0
+    current_prelude = ""
+    blocks: list[tuple[int, int, str]] = []
+
+    i = 0
+    n = len(text)
+    while i < n:
+        char = text[i]
+        if in_comment:
+            if text.startswith("*/", i):
+                in_comment = False
+                i += 2
+                continue
+            i += 1
+            continue
+        if char == "/" and text.startswith("/*", i):
+            in_comment = True
+            i += 2
+            continue
+        # Skip string literals whole (``content: "{"``) and keep their text in the
+        # prelude so selectors like ``[data-theme="light"]`` render verbatim.
+        if char in "\"'":
+            quote = char
+            j = i + 1
+            while j < n:
+                if text[j] == "\\":
+                    j += 2
+                    continue
+                if text[j] == quote:
+                    j += 1
+                    break
+                j += 1
+            if depth == 0:
+                if prelude_first < 0:
+                    prelude_first = i
+                prelude.append(text[i:j])
+            i = j
+            continue
+        if char == "{":
+            if depth == 0:
+                # A multi-line prelude starts on its own first line, not the ``{`` line.
+                current_open = (
+                    _offset_to_lineno(starts, prelude_first) if prelude_first >= 0
+                    else _offset_to_lineno(starts, i)
+                )
+                current_prelude = _collapse("".join(prelude))
+                prelude = []
+                prelude_first = -1
+            depth += 1
+            i += 1
+            continue
+        if char == "}":
+            if depth > 0:
+                depth -= 1
+                if depth == 0:
+                    blocks.append((current_open, _offset_to_lineno(starts, i), current_prelude))
+                    current_prelude = ""
+                    prelude = []
+                    prelude_first = -1
+            else:
+                # S1: stray `}` at depth 0 must never drive depth negative and drop later blocks.
+                prelude = []
+                prelude_first = -1
+            i += 1
+            continue
+        if depth == 0:
+            if char == ";":
+                prelude = []
+                prelude_first = -1
+            elif char == "\n":
+                prelude.append(" ")  # keep multi-line preludes space-separated
+            else:
+                if prelude_first < 0 and not char.isspace():
+                    prelude_first = i
+                prelude.append(char)
+        i += 1
+    return blocks
+
+
+def _extract_css_entries(
+    source: str,
+    line_offset: int = 0,
+) -> tuple[list[tuple[int, int, str]], list[tuple[int, int, str]], list[tuple[int, int, str]], list[tuple[int, int, str]]]:
+    """Extract ``(sections, theme, at_rules, selectors)`` from CSS ``source``.
+
+    ``line_offset`` is added to every 1-based line number (for inline ``<style>``
+    blocks inside HTML, so reported ranges stay file-absolute). Each returned entry
+    is ``(start_line, end_line, text)``.
+    """
+    lines = source.splitlines()
+    if not lines:
+        return [], [], [], []
+
+    blocks = _scan_css_blocks(source)
+    sections: list[tuple[int, int, str]] = []
+    theme: list[tuple[int, int, str]] = []
+    at_rules: list[tuple[int, int, str]] = []
+    selectors: list[tuple[int, int, str]] = []
+
+    for start_ln, end_ln, prelude in blocks:
+        s_abs, e_abs = start_ln + line_offset, end_ln + line_offset
+        at_match = _CSS_AT_RULE_RE.match(prelude)
+        if at_match:
+            kind = at_match.group(1)
+            detail = _collapse(at_match.group(2))
+            label = f"@{kind} {detail}".rstrip() if detail else f"@{kind}"
+            at_rules.append((s_abs, e_abs, _truncate(label, SELECTOR_LIMIT)))
+            continue
+        if _CSS_THEME_SELECTOR_RE.match(prelude):
+            theme.append((s_abs, e_abs, _truncate(prelude, SELECTOR_LIMIT)))
+            continue
+        selectors.append((s_abs, e_abs, _truncate(prelude, SELECTOR_LIMIT)))
+
+    # Comment banners (``/* === Title === */``) mark top-level section starts.
+    for idx, line in enumerate(lines, 1):
+        banner = _CSS_LINE_BANNER_RE.match(line)
+        if banner:
+            title = _clean_banner_title(banner.group(1))
+            if title and not title.lower().startswith("end "):
+                sections.append((idx + line_offset, idx + line_offset, _truncate(title, DOC_LIMIT)))
+
+    # Turn banner starts into inclusive ranges ending at the next banner (or EOF).
+    ranges: list[tuple[int, int, str]] = []
+    for pos, (s_ln, _, title) in enumerate(sections):
+        e_ln = sections[pos + 1][0] - 1 if pos + 1 < len(sections) else len(lines) + line_offset
+        ranges.append((s_ln, max(s_ln, e_ln), title))
+
+    # Group consecutive top-level selectors sharing their first compound so the
+    # output stays compact and deterministic (``.btn`` x3 -> one group line).
+    grouped: list[tuple[int, int, str]] = []
+    run_start = run_end = 0
+    run_family = ""
+    run_count = 0
+    for s_abs, e_abs, selector in selectors:
+        family = _css_family(selector)
+        if family == run_family and run_count:
+            run_end = e_abs
+            run_count += 1
+        else:
+            if run_count:
+                grouped.append(_css_group_entry(run_start, run_end, run_family, run_count))
+            run_start, run_end = s_abs, e_abs
+            run_family, run_count = family, 1
+    if run_count:
+        grouped.append(_css_group_entry(run_start, run_end, run_family, run_count))
+
+    return ranges, theme, at_rules, grouped
+
+
+def _css_group_entry(start: int, end: int, family: str, count: int) -> tuple[int, int, str]:
+    """One ``[CSS]`` entry: a family group when it absorbed >1 rule, else the selector."""
+    label = _truncate(family, SELECTOR_LIMIT)
+    if count > 1:
+        label = f"{label} ({count} rules)"
+    return (start, end, label)
+
+
+def extract_css_index(
+    source: str,
+    display_path: str = "<string>",
+    *,
+    section: str | None = None,
+    filter_pattern: str | None = None,
+    max_lines: int = 0,
+    line_offset: int = 0,
+) -> str:
+    """Return the compact structural index for CSS ``source`` (LF-terminated).
+
+    ``line_offset`` shifts every reported line number by a constant so callers can
+    index an inline ``<style>`` block and still emit file-absolute ranges.
+    """
+    display = display_path.replace("\\", "/")
+    total_lines = len(source.splitlines()) + line_offset
+    header = f"# {display} ({total_lines} lines)"
+    sections, theme, at_rules, grouped = _extract_css_entries(source, line_offset=line_offset)
+
+    sec_lines = [f"{_fmt_range(s, e)}: {title}" for s, e, title in sections]
+    theme_lines = [f"{_fmt_range(s, e)}: {text}" for s, e, text in theme]
+    at_lines = [f"{_fmt_range(s, e)}: {text}" for s, e, text in at_rules]
+    css_lines = [f"{_fmt_range(s, e)}: {text}" for s, e, text in grouped]
+
+    sec_norm = (section or "").strip().lower()
+    if not sec_norm or sec_norm == "all":
+        groups = [
+            ("[SECTIONS]", sec_lines),
+            ("[THEME]", theme_lines),
+            ("[AT-RULES]", at_lines),
+            ("[CSS]", css_lines),
+        ]
+    elif sec_norm == "sections":
+        groups = [("[SECTIONS]", sec_lines)]
+    elif sec_norm in ("theme", "variables"):
+        groups = [("[THEME]", theme_lines)]
+    elif sec_norm in ("at-rules", "atrules", "media", "keyframes"):
+        groups = [("[AT-RULES]", at_lines)]
+    elif sec_norm in ("css", "rules", "selectors"):
+        groups = [("[CSS]", css_lines)]
+    else:
+        # Named jump: match section banners, then every entry inside those ranges.
+        matched_secs = [(s, e, t) for s, e, t in sections if sec_norm in t.lower()]
+        matched_sec_lines = [f"{_fmt_range(s, e)}: {t}" for s, e, t in matched_secs]
+
+        def _in_sections(entries: list[tuple[int, int, str]]) -> list[str]:
+            return [
+                f"{_fmt_range(s, e)}: {t}"
+                for s, e, t in entries
+                if any(sec_s <= s <= sec_e for sec_s, sec_e, _ in matched_secs)
+            ]
+
+        groups = [
+            ("[SECTIONS]", matched_sec_lines),
+            ("[THEME]", _in_sections(theme)),
+            ("[AT-RULES]", _in_sections(at_rules)),
+            ("[CSS]", _in_sections(grouped)),
+        ]
+
+    return _apply_filter_and_cap(header, groups, filter_pattern=filter_pattern, max_lines=max_lines)
+
+
+
 
 
 def extract_index(
@@ -1012,12 +1355,12 @@ def extract_index(
     """Return the structural index for the file at ``path``.
 
     ``lang`` is ``"auto"`` (detect from suffix/shebang/doctype), ``"python"``,
-    ``"html"``, ``"js"`` (alias ``"javascript"``), or ``"go"``. Raises
+    ``"html"``, ``"js"`` (alias ``"javascript"``), ``"css"``, or ``"go"``. Raises
     SourceIndexError on any problem; never returns partial output.
     """
     if lang not in _SUPPORTED_LANG_ARGS:
         raise SourceIndexError(
-            f"unsupported language: {lang!r} (expected auto, python, html, js, or go)"
+            f"unsupported language: {lang!r} (expected auto, python, html, js, css, or go)"
         )
     if max_lines < 0:
         raise SourceIndexError(f"--max-lines must be >= 0 (got {max_lines})")
@@ -1037,13 +1380,13 @@ def extract_index(
     effective = norm_lang if norm_lang != "auto" else detect_language(file_path, head)
     if effective == "go":
         raise SourceIndexError(
-            f"Go indexing is not supported yet; only Python, HTML, and JavaScript are supported ({file_path})"
+            f"Go indexing is not supported yet; only Python, HTML, JavaScript, and CSS are supported ({file_path})"
         )
-    if effective not in ("python", "html", "js"):
+    if effective not in ("python", "html", "js", "css"):
         raise SourceIndexError(
             f"cannot detect a supported language for {file_path}; "
-            "supported languages are Python, HTML, and JavaScript "
-            "(pass --lang python|html|js to force)"
+            "supported languages are Python, HTML, JavaScript, and CSS "
+            "(pass --lang python|html|js|css to force)"
         )
     try:
         source = data.decode("utf-8-sig")
@@ -1079,6 +1422,14 @@ def extract_index(
             filter_pattern=filter_pattern,
             max_lines=max_lines,
         )
+    if effective == "css":
+        return extract_css_index(
+            source,
+            display_path=display,
+            section=section,
+            filter_pattern=filter_pattern,
+            max_lines=max_lines,
+        )
     return extract_js_index(
         source,
         display_path=display,
@@ -1104,14 +1455,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("path", help="file to index")
     parser.add_argument(
         "--lang",
-        choices=("auto", "python", "html", "js", "javascript", "go"),
+        choices=("auto", "python", "html", "js", "javascript", "css", "go"),
         default="auto",
-        help="language hint (default: auto; Python, HTML, and JS supported)",
+        help="language hint (default: auto; Python, HTML, JS, and CSS supported)",
     )
     parser.add_argument(
         "--section",
         default=None,
-        help="section filter: blocks|landmarks|sections|js|all, or a named section substring",
+        help=(
+            "section filter: blocks|landmarks|sections|theme|at-rules|css|js|all, "
+            "or a named section substring"
+        ),
     )
     parser.add_argument(
         "--filter",
