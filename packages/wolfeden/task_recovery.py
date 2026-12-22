@@ -78,6 +78,32 @@ IGNORE_SUBJ_PREFIXES = (
     "read-only audit:",
 )
 IGNORE_SUBJ_CONTAINS = ("incident watch",)
+# wp-4y0.38 (Retro #2 #5): routine operational telemetry — Pulse window notices,
+# Ready Queue wakes, fleet standstill alerts and model stack proposals — must
+# never become false Zero-Drop drops or noisy ``[Auto-Recovered]`` Beads. The
+# unambiguous telemetry tokens apply to every Bridge kind. The ``pulse `` prefix
+# only covers TRANSIENT window notices: memos a human filed as work (``bug_report``
+# / ``question``) are always preserved, and a pulse-prefixed subject that describes
+# a topic rather than a status ("Pulse lock_drain hygiene: stale cold sessions…")
+# stays work too — the task_ledger M1 preservation invariant, pinned by
+# test_pulse_stale_drain_and_recovery_fyi.
+OPERATIONAL_NOISE_PREFIXES = ("pulse ",)
+OPERATIONAL_NOISE_CONTAINS = (
+    "ready queue auto-wake",
+    "fleet standstill",
+    "model stack switch proposed",
+)
+# Kinds whose memos task_ledger preserves even when they mention Pulse.
+_PRESERVED_WORK_KINDS = frozenset({"bug_report", "question"})
+# Transient Pulse status shape (task_ledger's own noun/verb vocabulary, but not
+# end-anchored): "Pulse auto-resume started for 3 sessions" is telemetry, while
+# "Pulse lock_drain hygiene: …" is a filed work topic.
+_PULSE_TRANSIENT_SHAPE_RE = re.compile(
+    r"^pulse\s+(?:lock[_ -]?drain|checkpoint|wind[_ -]?down|auto[- ]?resume)\s+"
+    r"(?:active|started|starting|entered|triggered|complete|completed|finished|"
+    r"skipped|window|grace|notice)\b",
+    re.IGNORECASE,
+)
 # The Den lead project is infrastructure, not a drop target.
 DEN_PROJECT_IDS = frozenset({"", "den"})
 
@@ -129,6 +155,10 @@ DEFAULT_RECOVERY_CONFIG: dict[str, Any] = {
     # scan reconciliation instead of staying open forever (den has no project cwd,
     # so stage 3 can never auto-file a Bead for it).
     "card_ttl_hours": 72.0,
+    # wp-4y0.38 (Retro #2 #5): an unclicked decision/action card whose thread was
+    # archived or rotated AND that is older than this is auto-cleared as stale
+    # churn instead of being resurfaced or auto-filed as a dropped-work Bead.
+    "stale_decision_card_hours": 24.0,
 }
 
 _BOOL_KEYS = ("enabled", "auto_file_beads", "resurface_cards", "dry_run_default")
@@ -140,6 +170,8 @@ _MIN_LOOKBACK_HOURS = 1.0
 _MAX_LOOKBACK_HOURS = 720.0
 _MIN_CARD_TTL_HOURS = 1.0
 _MAX_CARD_TTL_HOURS = 720.0
+_MIN_STALE_DECISION_CARD_HOURS = 1.0
+_MAX_STALE_DECISION_CARD_HOURS = 720.0
 
 _CRON_FIELD_RE = re.compile(r"^(\*|\d+)(-\d+)?(/\d+)?$")
 _SHIFT_DIGITS_RE = re.compile(r"(\d+)")
@@ -473,6 +505,11 @@ def validate_config_updates(updates: dict[str, Any], current: dict[str, Any] | N
             updates["card_ttl_hours"], "card_ttl_hours",
             _MIN_CARD_TTL_HOURS, _MAX_CARD_TTL_HOURS,
         )
+    if "stale_decision_card_hours" in updates:
+        out["stale_decision_card_hours"] = _validate_float_range(
+            updates["stale_decision_card_hours"], "stale_decision_card_hours",
+            _MIN_STALE_DECISION_CARD_HOURS, _MAX_STALE_DECISION_CARD_HOURS,
+        )
     if "cron" in updates:
         out["cron"] = _validate_cron(updates["cron"])
     if "interval_minutes" in out and "cron" not in out:
@@ -520,6 +557,14 @@ def normalize_config(raw: dict[str, Any] | None) -> dict[str, Any]:
             cfg["card_ttl_hours"] = _validate_float_range(
                 raw["card_ttl_hours"], "card_ttl_hours",
                 _MIN_CARD_TTL_HOURS, _MAX_CARD_TTL_HOURS,
+            )
+    except ValueError:
+        pass
+    try:
+        if raw.get("stale_decision_card_hours") is not None:
+            cfg["stale_decision_card_hours"] = _validate_float_range(
+                raw["stale_decision_card_hours"], "stale_decision_card_hours",
+                _MIN_STALE_DECISION_CARD_HOURS, _MAX_STALE_DECISION_CARD_HOURS,
             )
     except ValueError:
         pass
@@ -1123,29 +1168,74 @@ def _is_pulse_notice_subject(subject: str, *, bridge_kind: str = "") -> bool:
     return bool(text and "graceful server restart requested" in text)
 
 
+def _is_operational_noise_subject(text: str, *, bridge_kind: str = "") -> bool:
+    """True for routine operational telemetry subjects (wp-4y0.38 churn guard).
+
+    ``OPERATIONAL_NOISE_CONTAINS`` tokens are unambiguous system telemetry and
+    suppress every kind. The ``pulse `` prefix covers transient window notices
+    only: a ``bug_report``/``question`` memo about Pulse is a human filing real
+    work and stays preserved (the task_ledger M1 invariant), and so does any
+    pulse-prefixed subject whose remainder is a work topic rather than a status
+    shape ("Pulse lock_drain hygiene: …"). Canonical clock/FYI notice shapes are
+    delegated to ``task_ledger.is_pulse_notice_subject`` (single source of
+    truth); anything else must match ``_PULSE_TRANSIENT_SHAPE_RE``.
+    """
+    norm = _collapse_ws(text).lower()
+    if not norm:
+        return False
+    if any(token in norm for token in OPERATIONAL_NOISE_CONTAINS):
+        return True
+    kind = str(bridge_kind or "").strip().lower()
+    if kind in _PRESERVED_WORK_KINDS:
+        return False
+    if not any(norm.startswith(prefix) for prefix in OPERATIONAL_NOISE_PREFIXES):
+        return False
+    module = _task_ledger_module()
+    fn = getattr(module, "is_pulse_notice_subject", None) if module is not None else None
+    if callable(fn):
+        try:
+            if bool(fn(text, bridge_kind=kind)):
+                return True
+        except Exception:
+            pass  # fail-open to the local shape check below
+    return bool(_PULSE_TRANSIENT_SHAPE_RE.match(norm))
+
+
 def _is_noise_subject(subject: str, *, bridge_kind: str = "") -> bool:
-    """Delegate to ``task_ledger.is_noise_bridge_subject`` (single source of truth)."""
+    """Noise check: the wp-4y0.38 operational layer, then ``task_ledger``.
+
+    Delegates to ``task_ledger.is_noise_bridge_subject`` (single source of
+    truth) but layers the operational-telemetry churn guard on top, so it can
+    only ever add suppression for routine notices, never remove it.
+    """
+    text = _collapse_ws(subject).lower()
+    if not text:
+        return True
+    if _is_operational_noise_subject(text, bridge_kind=bridge_kind):
+        return True
     module = _task_ledger_module()
     fn = getattr(module, "is_noise_bridge_subject", None) if module is not None else None
     if callable(fn):
         return bool(fn(subject, bridge_kind=bridge_kind))
-    text = _collapse_ws(subject).lower()
-    if not text:
-        return True
     if any(text.startswith(prefix) for prefix in IGNORE_SUBJ_PREFIXES):
         return True
     return any(token in text for token in IGNORE_SUBJ_CONTAINS)
 
 
 def _is_excluded_bridge_message(kind: str, subject: str, body: str = "") -> bool:
-    """Delegate to ``task_ledger.is_excluded_bridge_message`` (single source of truth)."""
+    """True when a Bridge memo must never become a drop or an auto-filed Bead.
+
+    Runs the wp-4y0.38 noise check (with the operational-telemetry churn
+    guard) first, then delegates to ``task_ledger.is_excluded_bridge_message``
+    (single source of truth) for everything it does not already exclude.
+    """
+    norm_kind = str(kind or "").strip().lower()
+    if _is_noise_subject(subject, bridge_kind=norm_kind):
+        return True
     module = _task_ledger_module()
     fn = getattr(module, "is_excluded_bridge_message", None) if module is not None else None
     if callable(fn):
         return bool(fn(kind, subject, body))
-    norm_kind = str(kind or "").strip().lower()
-    if _is_noise_subject(subject, bridge_kind=norm_kind):
-        return True
     return norm_kind not in WORK_KINDS
 
 
@@ -1183,6 +1273,10 @@ def _should_skip_commitment_for_bridge_or_pulse(
             return _is_excluded_bridge_message(cmt_bridge_kind, title, summary_text)
         return _is_noise_subject(title)
 
+    # wp-4y0.38: a plain obligation titled with routine operational telemetry
+    # (Pulse window, Ready Queue wake, standstill, stack proposal) is not work.
+    if _is_operational_noise_subject(_collapse_ws(title), bridge_kind=cmt_kind):
+        return True
     return _is_pulse_notice_subject(title)
 
 
@@ -2159,6 +2253,14 @@ class TaskRecoveryService:
         if not _is_finite(card_ttl_hours) or card_ttl_hours <= 0.0:
             card_ttl_hours = float(DEFAULT_RECOVERY_CONFIG["card_ttl_hours"])
         card_ttl_minutes = card_ttl_hours * 60.0
+        # wp-4y0.38 (Retro #2 #5): stale-card churn guard threshold.
+        try:
+            stale_card_hours = float(cfg.get("stale_decision_card_hours"))
+        except (TypeError, ValueError):
+            stale_card_hours = float(DEFAULT_RECOVERY_CONFIG["stale_decision_card_hours"])
+        if not _is_finite(stale_card_hours) or stale_card_hours <= 0.0:
+            stale_card_hours = float(DEFAULT_RECOVERY_CONFIG["stale_decision_card_hours"])
+        stale_card_minutes = stale_card_hours * 60.0
 
         rows = load_drops_ledger(self._drops_ledger_path)
         intake_rows = load_intake(self._intake_path)
@@ -2174,6 +2276,9 @@ class TaskRecoveryService:
         would_auto_file: list[dict[str, Any]] = []
         resurfaced_cards: list[dict[str, Any]] = []
         orphaned_cards: list[dict[str, Any]] = []
+        auto_cleared: list[dict[str, Any]] = []
+        auto_cleared_superseded = 0
+        auto_cleared_stale = 0
         active_at_risk_extra = 0
 
         projects = self._list_projects()
@@ -2346,6 +2451,16 @@ class TaskRecoveryService:
             cmt_id = str(cmt.get("id") or "").strip()
             if cmt_id:
                 cmt_by_id.setdefault(cmt_id, cmt)
+        # wp-4y0.38 (Retro #2 #5): card records grouped by thread so the churn
+        # guard can tell a superseded unclicked card from genuine dropped work.
+        card_kinds = _card_kinds()
+        cards_by_thread: dict[str, list[dict[str, Any]]] = {}
+        for cmt in all_commitments:
+            if str(cmt.get("kind") or "").strip().lower() not in card_kinds:
+                continue
+            cmt_tid = str(cmt.get("thread_id") or "").strip()
+            if cmt_tid:
+                cards_by_thread.setdefault(cmt_tid, []).append(cmt)
 
         for cmt in commitments:
             cid = str(cmt.get("id") or "").strip()
@@ -2452,6 +2567,43 @@ class TaskRecoveryService:
 
             if cmt_kind in _card_kinds():
                 dedup_key = f"card:{cid}"
+                # -- wp-4y0.38 (Retro #2 #5): superseded & stale card churn guard.
+                # An unclicked card the thread has already moved past (a newer
+                # decision card or a later answered card on the same thread) or
+                # that outlived an archived/rotated thread is not dropped work:
+                # clear its drop row instead of counting it and auto-filing a
+                # Bead. #den rows keep their own stage-2.6 reconciliation.
+                is_den_card = project_id_cmt in DEN_PROJECT_IDS
+                superseded = bool(
+                    tid
+                    and not is_den_card
+                    and _is_card_superseded(cmt, cards_by_thread.get(tid) or [])
+                )
+                stale = bool(
+                    not superseded
+                    and not is_den_card
+                    and (is_rotated or is_archived)
+                    and age_min > stale_card_minutes
+                )
+                if superseded or stale:
+                    auto_clear_reason = (
+                        "superseded_decision_card" if superseded else "stale_decision_card"
+                    )
+                    existing_row = by_key.get(dedup_key)
+                    if existing_row is not None and _row_status(existing_row) in ACTIVE_DROP_STATUSES:
+                        closed_audit = _close_drop_row(
+                            existing_row,
+                            now_dt=now_dt,
+                            status=DROP_STATUS_DISMISSED,
+                            reason=auto_clear_reason,
+                            via="churn_guard",
+                        )
+                        auto_cleared.append(copy.deepcopy(closed_audit))
+                        if superseded:
+                            auto_cleared_superseded += 1
+                        else:
+                            auto_cleared_stale += 1
+                    continue
                 if aging_out:
                     was_new = dedup_key not in by_key
                     row = self._ensure_row(
@@ -2724,6 +2876,9 @@ class TaskRecoveryService:
                     "reconciled": len(reconciled),
                     "auto_filed": len(auto_filed),
                     "resurfaced_cards": len(resurfaced_cards),
+                    "auto_cleared_cards": len(auto_cleared),
+                    "auto_cleared_superseded": auto_cleared_superseded,
+                    "auto_cleared_stale": auto_cleared_stale,
                     "open_drops": len(summary["open_drops"]),
                     "orphaned_cards": len(orphaned_cards),
                     "llm_tokens_used": 0,
@@ -2737,7 +2892,10 @@ class TaskRecoveryService:
             "trigger": trigger_s,
             "scanned_at": now_iso,
             "llm_tokens_used": 0,
-            "clean": not (newly_detected or reconciled or auto_filed or resurfaced_cards or open_drops),
+            "clean": not (
+                newly_detected or reconciled or auto_filed or resurfaced_cards
+                or auto_cleared or open_drops
+            ),
             "summary": summary,
             "newly_detected": newly_detected,
             "reconciled": reconciled,
@@ -2747,6 +2905,11 @@ class TaskRecoveryService:
             "open_drops": open_drops,
             "orphaned_cards": [copy.deepcopy(card) for card in orphaned_cards],
             "active_at_risk_extra": active_at_risk_extra,
+            # wp-4y0.38 (Retro #2 #5): superseded/stale card churn-guard counters.
+            "auto_cleared": auto_cleared,
+            "auto_cleared_cards": len(auto_cleared),
+            "auto_cleared_superseded": auto_cleared_superseded,
+            "auto_cleared_stale": auto_cleared_stale,
         }
 
     def run_scheduled_tick(self, sched: Any = None) -> dict[str, Any]:
@@ -3120,6 +3283,34 @@ def _card_kinds() -> frozenset[str]:
     return frozenset({"action_card", "decision_card", "dispatch_card"})
 
 
+def _commitment_epoch(rec: dict[str, Any]) -> float | None:
+    """Creation epoch of a task-ledger record (``created_at``, then ``updated_at``)."""
+    return _parse_epoch(rec.get("created_at")) or _parse_epoch(rec.get("updated_at"))
+
+
+def _is_card_superseded(card: dict[str, Any], siblings: list[dict[str, Any]]) -> bool:
+    """True when another card on the SAME thread supersedes ``card`` (wp-4y0.38).
+
+    A thread that carries a strictly newer card record — a re-asked decision,
+    or a card a later human turn answered — has moved past the unclicked
+    ``card``: the pending decision was consumed or replaced, so the stale card
+    is churn, not dropped work. ``siblings`` must be the card records sharing
+    the card's ``thread_id``.
+    """
+    card_id = str(card.get("id") or "").strip()
+    card_epoch = _commitment_epoch(card)
+    if card_epoch is None:
+        return False
+    for sib in siblings:
+        sib_id = str(sib.get("id") or "").strip()
+        if not sib_id or sib_id == card_id:
+            continue
+        sib_epoch = _commitment_epoch(sib)
+        if sib_epoch is not None and sib_epoch > card_epoch:
+            return True
+    return False
+
+
 def _format_scan_summary(result: dict[str, Any]) -> str:
     """One-line human-readable digest for the scheduler run log and the UI."""
     counts = result.get("summary") or {}
@@ -3129,6 +3320,7 @@ def _format_scan_summary(result: dict[str, Any]) -> str:
         int(len(result.get("auto_filed") or [])),
         int(len(result.get("resurfaced_cards") or [])),
     )
+    auto_cleared_n = int(result.get("auto_cleared_cards") or 0)
     prefix = "Task recovery (dry run)" if result.get("dry_run") else "Task recovery"
     if result.get("clean"):
         return (
@@ -3136,9 +3328,10 @@ def _format_scan_summary(result: dict[str, Any]) -> str:
             f"{int(counts.get('unrecovered') or 0)} still open, "
             f"recovery rate {counts.get('recovery_rate_pct', 100.0)}%"
         )
+    cleared_part = f", {auto_cleared_n} card(s) auto-cleared" if auto_cleared_n > 0 else ""
     return (
         f"{prefix}: {tally[0]} new drop(s), {tally[1]} reconciled, "
-        f"{tally[2]} auto-beaded, {tally[3]} card(s) resurfaced — "
+        f"{tally[2]} auto-beaded, {tally[3]} card(s) resurfaced{cleared_part} — "
         f"{int(counts.get('unrecovered') or 0)} open, "
         f"{int(counts.get('active_at_risk_count') or 0)} at risk, "
         f"zero-drop streak {counts.get('zero_drop_streak_hours', 0.0)}h"
@@ -3262,11 +3455,15 @@ def on_thread_rotated(
     clean_cwd = str(cwd or "").strip()
     now_iso = iso_z()
 
+    pre_sweep: dict[str, Any] | None = None
     try:
         service = get_task_recovery_service(srv)
         cfg = service.get_config()
+        is_dry = bool(cfg.get("dry_run_default", False))
+        if not is_dry:
+            pre_sweep = pre_rotation_sweep(old_tid, clean_pid, service=service)
         scan_res = service.run_scan(
-            dry_run=bool(cfg.get("dry_run_default", False)),
+            dry_run=is_dry,
             trigger="post_rotation",
             project_id=clean_pid or None,
             thread_id=old_tid,
@@ -3302,9 +3499,113 @@ def on_thread_rotated(
         "old_thread_id": old_tid,
         "new_thread_id": new_tid,
         "updated": resurfaced or newly_detected,
+        "pre_sweep": pre_sweep,
         "scan": scan_res,
         "skipped": False,
     }
+
+
+def pre_rotation_sweep(
+    thread_id: str,
+    project_id: str = "",
+    *,
+    service: TaskRecoveryService | None = None,
+    now: datetime.datetime | None = None,
+) -> dict[str, Any]:
+    """Zero-token pre-rotation sweep of one thread's commitments and cards.
+
+    Call this right before a shift rotation retires ``thread_id``: every open
+    card or obligation bound to the thread that is already tracked by a Bead,
+    or superseded by a newer card on the same thread, is cleared in the task
+    ledger so the rotation handoff carries only genuine un-Beaded work.
+
+    Idempotent (a second sweep finds nothing left to clear), fail-open (never
+    raises; a ledger hiccup degrades to ``ok: False``) and never spends LLM
+    tokens. Returns ``{"ok": True, "thread_id", "project_id", "cleared_cards",
+    "cleared_commitments", "remaining_unbeaded", "scanned_at", "llm_tokens_used"}``
+    where each remaining entry is ``{"id", "kind", "title", "is_card"}``.
+    """
+    tid = str(thread_id or "").strip()
+    pid = str(project_id or "").strip()
+    if not tid:
+        return {"ok": False, "thread_id": tid, "error": "thread_id is required"}
+    try:
+        svc = service if service is not None else get_task_recovery_service()
+        now_dt = _coerce_dt(now) or _utc_now()
+        records = svc._list_commitments(project_id=pid, thread_id=tid, status="all", limit=None)
+        card_kinds = _card_kinds()
+        siblings = [
+            rec for rec in records
+            if str(rec.get("kind") or "").strip().lower() in card_kinds
+            and str(rec.get("thread_id") or "").strip() == tid
+        ]
+        cleared_cards = 0
+        cleared_commitments = 0
+        failed_updates = 0
+        remaining_unbeaded: list[dict[str, Any]] = []
+        update_fn = None
+        module = _task_ledger_module()
+        candidate = getattr(module, "update_commitment", None) if module is not None else None
+        if callable(candidate):
+            update_fn = candidate
+        for rec in records:
+            if str(rec.get("status") or DROP_STATUS_OPEN).strip().lower() != DROP_STATUS_OPEN:
+                # Already resolved/dismissed in the ledger: nothing to hand off.
+                continue
+            cid = str(rec.get("id") or "").strip()
+            if not cid:
+                continue
+            kind = str(rec.get("kind") or "").strip().lower()
+            is_card = kind in card_kinds
+            title = str(rec.get("title") or "").strip()
+            bead_ids = svc._normalize_bead_values(rec.get("bead_id"), rec.get("bead_ids"))
+            if not bead_ids:
+                bead_ids = svc._extract_bead_ids(rec.get("resolution"))
+            superseded = bool(is_card and _is_card_superseded(rec, siblings))
+            if bead_ids or superseded:
+                if bead_ids:
+                    reason = f"Already tracked as {bead_ids[0]}"
+                else:
+                    reason = "Superseded by a newer decision on the thread"
+                wrote = False
+                if update_fn is not None:
+                    params: dict[str, Any] = {"status": "resolved", "resolution": reason[:240]}
+                    if svc._task_ledger_path is not None:
+                        params["path"] = svc._task_ledger_path
+                    try:
+                        update_fn(cid, **params)
+                        wrote = True
+                    except Exception:
+                        # Fail-open: a ledger write hiccup must never block the
+                        # rotation; the next scan re-reconciles the row anyway.
+                        failed_updates += 1
+                else:
+                    failed_updates += 1
+                if wrote:
+                    if is_card:
+                        cleared_cards += 1
+                    else:
+                        cleared_commitments += 1
+                continue
+            remaining_unbeaded.append({
+                "id": cid,
+                "kind": kind,
+                "title": title,
+                "is_card": is_card,
+            })
+        return {
+            "ok": True,
+            "thread_id": tid,
+            "project_id": pid,
+            "cleared_cards": cleared_cards,
+            "cleared_commitments": cleared_commitments,
+            "failed_updates": failed_updates,
+            "remaining_unbeaded": remaining_unbeaded,
+            "scanned_at": iso_z(now_dt),
+            "llm_tokens_used": 0,
+        }
+    except Exception as exc:
+        return {"ok": False, "thread_id": tid, "error": f"{type(exc).__name__}: {exc}"}
 
 
 def get_cockpit_health_counters(
@@ -3806,6 +4107,8 @@ __all__ = [
     "WORK_KINDS",
     "IGNORE_SUBJ_PREFIXES",
     "IGNORE_SUBJ_CONTAINS",
+    "OPERATIONAL_NOISE_PREFIXES",
+    "OPERATIONAL_NOISE_CONTAINS",
     "AUTO_FILE_TITLE_PREFIX",
     "AUTO_FILE_LABELS",
     "resolve_intake_path",
@@ -3831,6 +4134,7 @@ __all__ = [
     "ensure_task_recovery_schedule",
     "sync_task_recovery_schedule",
     "on_thread_rotated",
+    "pre_rotation_sweep",
     "get_cockpit_health_counters",
     "handle_get_task_recovery",
     "handle_post_task_recovery",
