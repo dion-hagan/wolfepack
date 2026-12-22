@@ -386,6 +386,9 @@ def collect_active_runs_snapshot(
             "project_name": p_name,
             "project_slug": p_slug,
             "cwd": str(s.get("cwd") or ""),
+            # wp-4y0.40: compact interrupted-run context for the restart manifest.
+            "label": str(s.get("label") or s.get("display_title") or ""),
+            "parent_id": str(s.get("parent_id") or ""),
         })
         if pid:
             proj_runs.setdefault(pid, []).append(sid)
@@ -430,6 +433,9 @@ def collect_active_runs_snapshot(
             "project_name": str((p_obj or {}).get("name") or pid or ""),
             "project_slug": str((p_obj or {}).get("slug") or ""),
             "cwd": str(task_dict.get("cwd") or ""),
+            # wp-4y0.40: compact interrupted-run context for the restart manifest.
+            "label": str(task_dict.get("label") or task_dict.get("command") or ""),
+            "parent_id": str(task_dict.get("parent_id") or ""),
         })
         if pid:
             proj_runs.setdefault(pid, []).append(tid_s)
@@ -857,6 +863,8 @@ def save_pending_restart_resume(
     ``pulse.collect_auto_resume_threads``) and ``auto_resume_consumed = False``
     whenever restarting from an active graceful drain or with affected projects
     and ``extra_fields`` did not already provide ``auto_resume_threads``.
+    ``extra_fields`` may override ``active_runs_at_restart`` with compact
+    ``{id, role, label, parent_id, project_id}`` summaries (Pulse, wp-4y0.40).
     Returns the persisted payload (or ``None`` when neither graceful drain nor
     affected projects/active runs/reason were present).
     """
@@ -957,8 +965,14 @@ def save_pending_restart_resume(
             except Exception:
                 pass
     if isinstance(extra_fields, dict):
+        # wp-4y0.40: Pulse upgrades ``active_runs_at_restart`` from a bare ID
+        # list to compact run summaries; both forms are valid for consumers.
+        overridable = (
+            "mode", "reason", "auto_resume_threads", "auto_resume_consumed",
+            "active_runs_at_restart",
+        )
         for k, v in extra_fields.items():
-            if k not in record or k in ("mode", "reason", "auto_resume_threads", "auto_resume_consumed"):
+            if k not in record or k in overridable:
                 record[k] = copy.deepcopy(v)
     if "auto_resume_threads" in record and "auto_resume_consumed" not in record:
         record["auto_resume_consumed"] = False
