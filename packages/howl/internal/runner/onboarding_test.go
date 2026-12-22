@@ -64,19 +64,53 @@ func TestAllRegisteredModelsSatisfyOnboardingGate(t *testing.T) {
 
 func TestAgyPermissionModeGateNeverAutoApprovesRestrictedModes(t *testing.T) {
 	for _, perm := range []string{"plan", "manual", "default", "PLAN", "Default"} {
-		args := buildAgyCLIArgs("gemini-helium-high", perm, "", "hello")
+		args := buildAgyCLIArgs("gemini-helium-high", perm, "")
 		joined := strings.Join(args, " ")
 		if strings.Contains(joined, "--dangerously-skip-permissions") {
 			t.Errorf("buildAgyCLIArgs(perm=%q) must NOT pass --dangerously-skip-permissions: %v", perm, args)
 		}
 	}
 	for _, perm := range []string{"acceptEdits", "auto"} {
-		args := buildAgyCLIArgs("gemini-helium-high", perm, "", "hello")
+		args := buildAgyCLIArgs("gemini-helium-high", perm, "")
 		joined := strings.Join(args, " ")
 		if !strings.Contains(joined, "--dangerously-skip-permissions") {
 			t.Errorf("buildAgyCLIArgs(perm=%q) expected --dangerously-skip-permissions: %v", perm, args)
 		}
 	}
+}
+
+// TestBuildAgyCLIArgsPromptNeverOnArgv guards the wp-4y0.35 fix: the prompt is
+// delivered to `agy` on stdin (`--input-format text`), never as `-p <prompt>` on
+// argv, which overflows Windows CreateProcess's 32,767-char limit on large
+// prompts (WinError 206) and is rejected by `agy` as a bare flag.
+func TestBuildAgyCLIArgsPromptNeverOnArgv(t *testing.T) {
+	args := buildAgyCLIArgs("gemini-helium-high", "acceptEdits", "sess-123")
+
+	for _, a := range args {
+		if a == "-p" {
+			t.Fatalf("buildAgyCLIArgs must not pass `-p` on argv: %v", args)
+		}
+	}
+	if !hasAgyArgPair(args, "--input-format", "text") {
+		t.Errorf("buildAgyCLIArgs must pass `--input-format text` so agy reads the prompt from stdin: %v", args)
+	}
+	if !hasAgyArgPair(args, "--conversation", "sess-123") {
+		t.Errorf("buildAgyCLIArgs must still carry the resume session on argv: %v", args)
+	}
+	// Argv stays tiny and prompt-free regardless of how large the prompt is,
+	// because the prompt is no longer an argument at all.
+	if got := len(strings.Join(args, " ")); got >= 512 {
+		t.Errorf("agy argv must stay under 512 bytes, got %d: %v", got, args)
+	}
+}
+
+func hasAgyArgPair(args []string, flag, want string) bool {
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == flag && args[i+1] == want {
+			return true
+		}
+	}
+	return false
 }
 
 func TestBuildWorkerCmdWrapsCmdAndBatWithDisableAutoRunOnWindows(t *testing.T) {

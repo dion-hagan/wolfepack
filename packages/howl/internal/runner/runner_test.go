@@ -3584,10 +3584,11 @@ func TestRunDirectAnthropicMode(t *testing.T) {
 
 // --- Gemini 4 Helium native `agy` CLI & quota-aware spillover (wp-dcu.1) -----
 
-// writeFakeAgy writes a fake `agy` CLI wrapper that records its flags (before
-// `-p`), emits realistic `agy --output-format stream-json` events (init,
-// step_update tool + agent_response, result), and exits 0 (or exits 1 with an
-// error event when failBeforeTurn is true).
+// writeFakeAgy writes a fake `agy` CLI wrapper that records its full argv,
+// emits realistic `agy --output-format stream-json` events (init, step_update
+// tool + agent_response, result), and exits 0 (or exits 1 with an error event
+// when failBeforeTurn is true). The prompt reaches `agy` on stdin (via
+// `--input-format text`), never on argv, so the recorded argv stays flag-only.
 func writeFakeAgy(t *testing.T, dir string, failBeforeTurn bool) (string, string) {
 	t.Helper()
 	recordPath := filepath.Join(dir, "fake-agy-observed.txt")
@@ -3603,7 +3604,7 @@ func writeFakeAgy(t *testing.T, dir string, failBeforeTurn bool) (string, string
 		p := filepath.Join(dir, "fake-agy.cmd")
 		var b strings.Builder
 		b.WriteString("@echo off\r\n")
-		b.WriteString("echo ARGV:%1 %2 %3 %4 %5 %6 %7 %8 >> \"" + recordPath + "\"\r\n")
+		b.WriteString("echo ARGV:%* >> \"" + recordPath + "\"\r\n")
 		if failBeforeTurn {
 			b.WriteString("echo " + errLine + "\r\n")
 			b.WriteString("exit /b 1\r\n")
@@ -3636,6 +3637,46 @@ func writeFakeAgy(t *testing.T, dir string, failBeforeTurn bool) (string, string
 		t.Fatal(err)
 	}
 	return p, recordPath
+}
+
+// writeFakeAgyCapturingStdin writes a fake `agy` CLI that records its full argv
+// AND the prompt it reads from stdin, then emits a minimal successful
+// stream-json result. It proves a large prompt reaches `agy` through stdin
+// (via `--input-format text`) instead of overflowing argv. Returns the wrapper
+// path, the argv record path and the stdin record path.
+func writeFakeAgyCapturingStdin(t *testing.T, dir string) (string, string, string) {
+	t.Helper()
+	argvPath := filepath.Join(dir, "fake-agy-stdin-argv.txt")
+	stdinPath := filepath.Join(dir, "fake-agy-stdin-body.txt")
+	initLine := `{"event":"init","conversation_id":"11111111-2222-3333-4444-555555555555","init":{"model":"gemini-helium-high"}}`
+	resLine := `{"event":"result","conversation_id":"11111111-2222-3333-4444-555555555555","result":{"conversation_id":"11111111-2222-3333-4444-555555555555","status":"SUCCESS","response":"helium ok","num_turns":1,"duration_seconds":1.0,"usage":{"input_tokens":10,"cache_read_tokens":0,"output_tokens":5,"thinking_tokens":0}}}`
+
+	if runtime.GOOS == "windows" {
+		p := filepath.Join(dir, "fake-agy-stdin.cmd")
+		var b strings.Builder
+		b.WriteString("@echo off\r\n")
+		b.WriteString("echo ARGV:%* >> \"" + argvPath + "\"\r\n")
+		// Read the whole stdin pipe into a file so a >32 KB prompt is captured
+		// verbatim; .NET WriteAllText writes UTF-8 without a BOM.
+		b.WriteString("powershell -NoProfile -Command \"[IO.File]::WriteAllText('" + stdinPath + "', [Console]::In.ReadToEnd())\"\r\n")
+		b.WriteString("echo " + initLine + "\r\n")
+		b.WriteString("echo " + resLine + "\r\n")
+		if err := os.WriteFile(p, []byte(b.String()), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return p, argvPath, stdinPath
+	}
+	p := filepath.Join(dir, "fake-agy-stdin.sh")
+	var b strings.Builder
+	b.WriteString("#!/bin/sh\n")
+	b.WriteString("printf 'ARGV:%s\\n' \"$*\" >> \"" + argvPath + "\"\n")
+	b.WriteString("cat > \"" + stdinPath + "\"\n")
+	b.WriteString("printf '%s\\n' '" + initLine + "'\n")
+	b.WriteString("printf '%s\\n' '" + resLine + "'\n")
+	if err := os.WriteFile(p, []byte(b.String()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return p, argvPath, stdinPath
 }
 
 func TestHeliumModelResolutionAndReviewerDefaults(t *testing.T) {
@@ -3709,9 +3750,15 @@ func TestRunHeliumNativeAgyCLIAndStreamJSON(t *testing.T) {
 			t.Fatalf("fake agy was not invoked: %v", err)
 		}
 		argStr := string(rawArgs)
-		for _, want := range []string{"--model gemini-helium-xhigh", "--mode accept-edits", "--output-format stream-json", "--dangerously-skip-permissions"} {
+		for _, want := range []string{"--model gemini-helium-xhigh", "--mode accept-edits", "--output-format stream-json", "--input-format text", "--dangerously-skip-permissions"} {
 			if !strings.Contains(argStr, want) {
 				t.Errorf("agy argv missing %q: %s", want, argStr)
+			}
+		}
+		// The prompt is delivered on stdin, never as `-p` on argv (wp-4y0.35).
+		for _, tok := range strings.Fields(argStr) {
+			if tok == "-p" {
+				t.Errorf("agy argv must not carry `-p` (prompt goes on stdin): %s", argStr)
 			}
 		}
 
@@ -3770,6 +3817,70 @@ func TestRunHeliumNativeAgyCLIAndStreamJSON(t *testing.T) {
 			t.Errorf("exit=%d, want 0", res.ExitCode)
 		}
 	})
+}
+
+// TestRunHeliumNativeAgyDeliversLargePromptViaStdin is the wp-4y0.35 regression
+// guard: a prompt far beyond Windows CreateProcess's 32,767-char argv limit must
+// reach `agy` through stdin (`--input-format text`) with a tiny argv, never as
+// `-p <prompt>` on the command line (WinError 206).
+func TestRunHeliumNativeAgyDeliversLargePromptViaStdin(t *testing.T) {
+	tmp, runsDir, cfgPath := newBasaltRunEnv(t)
+	fakeAgy, argvPath, stdinPath := writeFakeAgyCapturingStdin(t, tmp)
+
+	// Distinctive markers at both ends so a complete stdin read is provable.
+	headMarker := "LARGE-PROMPT-HEAD-7c4f9a"
+	tailMarker := "LARGE-PROMPT-TAIL-2b8e1d"
+	task := headMarker + "\n" + strings.Repeat("filler line for the argv-limit regression test\n", 1200) + tailMarker
+	if len(task) <= 40000 {
+		t.Fatalf("test prompt must exceed 40,000 bytes, got %d", len(task))
+	}
+
+	res, err := Run(Options{
+		Model:          "helium",
+		Effort:         "high",
+		Task:           task,
+		Cwd:            tmp,
+		RunID:          "run-helium-large-prompt-stdin",
+		Role:           "pup",
+		PermissionMode: "acceptEdits",
+		RunsDir:        runsDir,
+		ClaudeHome:     filepath.Dir(cfgPath),
+		WolfedenCfg:    cfgPath,
+		AgyBinary:      fakeAgy,
+	})
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	if res.ExitCode != 0 || res.OutputText != "helium ok" {
+		t.Fatalf("exit=%d output=%q, want 0 / helium ok", res.ExitCode, res.OutputText)
+	}
+
+	rawArgv, err := os.ReadFile(argvPath)
+	if err != nil {
+		t.Fatalf("fake agy argv was not recorded: %v", err)
+	}
+	argv := string(rawArgv)
+	if strings.Contains(argv, headMarker) || strings.Contains(argv, tailMarker) {
+		t.Errorf("large prompt leaked onto argv (WinError 206 regression): %s", argv)
+	}
+	if len(argv) >= 512 {
+		t.Errorf("agy argv must stay tiny, got %d bytes: %s", len(argv), argv)
+	}
+	if !strings.Contains(argv, "--input-format") || !strings.Contains(argv, "text") {
+		t.Errorf("agy argv must carry `--input-format text`: %s", argv)
+	}
+
+	rawStdin, err := os.ReadFile(stdinPath)
+	if err != nil {
+		t.Fatalf("fake agy stdin was not recorded: %v", err)
+	}
+	stdin := string(rawStdin)
+	if !strings.Contains(stdin, headMarker) || !strings.Contains(stdin, tailMarker) {
+		t.Errorf("large prompt was not delivered in full via stdin (head/tail marker missing)")
+	}
+	if len(stdin) <= 40000 {
+		t.Errorf("stdin prompt must be delivered whole, got %d bytes", len(stdin))
+	}
 }
 
 func TestNeonModelResolutionAndNativeAgyRouting(t *testing.T) {
