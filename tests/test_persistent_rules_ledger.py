@@ -164,6 +164,9 @@ class TestRulesLedgerCrudAndBounds(unittest.TestCase):
     # --- add / normalize / reject -------------------------------------------
 
     def test_upsert_adds_dated_entry(self) -> None:
+        # Start from the entry-less built-in ledger so the wp-36c.3 repo-default
+        # starter bullets do not skew the entry counts below.
+        self._seed_rules([])
         res = memory_store.upsert_rule_entry(
             "Always use UTC timestamps.", date="2026-12-01", mem_dir=self.mem
         )
@@ -230,6 +233,8 @@ class TestRulesLedgerCrudAndBounds(unittest.TestCase):
     # --- dedup & in-place replacement ----------------------------------------
 
     def test_upsert_dedupes_normalized_text_in_place(self) -> None:
+        # Entry-less built-in ledger: wp-36c.3 repo-default bullets must not skew counts.
+        self._seed_rules([])
         memory_store.upsert_rule_entry(
             "Always use UTC timestamps.", date="2026-12-01", mem_dir=self.mem
         )
@@ -246,6 +251,8 @@ class TestRulesLedgerCrudAndBounds(unittest.TestCase):
         self.assertNotIn("2026-12-01", text)
 
     def test_upsert_bold_tag_replaces_in_place(self) -> None:
+        # Entry-less built-in ledger: wp-36c.3 repo-default bullets must not skew counts.
+        self._seed_rules([])
         memory_store.upsert_rule_entry(
             "**Reports**: Default to HTML cards.", date="2026-12-01", mem_dir=self.mem
         )
@@ -498,6 +505,14 @@ class TestSyncMemoryRulesFanOut(unittest.TestCase):
     def _args(self, home: pathlib.Path, repo: pathlib.Path) -> list[str]:
         return ["--repo", str(repo), "--home", str(home), "--all-targets"]
 
+    def _seed_fresh_ledger(self, home: pathlib.Path) -> None:
+        """Pre-write the entry-less built-in RULES.md into the fake home so the
+        CLI's ``ensure_initialized`` never seeds the wp-36c.3 repo-default
+        starter bullets into this test's ledger-count assertions."""
+        rules_md = home / ".wolfepack" / "memory" / "RULES.md"
+        rules_md.parent.mkdir(parents=True, exist_ok=True)
+        _write(rules_md, memory_store.DEFAULT_RULES_TEMPLATE)
+
     def _seed_provider_files(self, home: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path, pathlib.Path]:
         """Pre-seed user-owned provider files: notes + a sibling Codex block."""
         claude_rules = home / ".claude" / "rules"
@@ -544,6 +559,7 @@ class TestSyncMemoryRulesFanOut(unittest.TestCase):
             tmp = pathlib.Path(td).resolve()
             home, repo = self._sandbox(tmp)
             claude_file, agy_file, codex_file = self._seed_provider_files(home)
+            self._seed_fresh_ledger(home)
 
             proc = _sync_memory(
                 [
@@ -639,6 +655,7 @@ class TestSyncMemoryRulesFanOut(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             tmp = pathlib.Path(td).resolve()
             home, repo = self._sandbox(tmp)
+            self._seed_fresh_ledger(home)
             proc = _sync_memory(
                 [
                     *self._args(home, repo),
@@ -677,6 +694,7 @@ class TestSyncMemoryRulesFanOut(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             tmp = pathlib.Path(td).resolve()
             home, repo = self._sandbox(tmp)
+            self._seed_fresh_ledger(home)
             proc = _sync_memory(
                 [*self._args(home, repo), "--add-rule", "**Reports**: Default to HTML cards"]
             )
@@ -835,8 +853,12 @@ class TestThreadRotationRulesInjection(unittest.TestCase):
         # A missing memory dir is never created by a read.
         self.assertFalse(self.mem.exists())
 
-    def test_default_templates_inject_nothing(self) -> None:
-        memory_store.ensure_initialized(self.mem)
+    def test_builtin_fallback_templates_inject_nothing(self) -> None:
+        # When templates/memory/*.md is missing from the checkout, the built-in
+        # fallback templates seed the store; they carry no bullets, so a fresh
+        # install from them injects nothing.
+        with tempfile.TemporaryDirectory() as td:
+            memory_store.ensure_initialized(self.mem, templates_dir=pathlib.Path(td))
         self.assertEqual(memory_store.render_rules_ledger_excerpt(self.mem), "")
         out = thread_rotation.build_session_start_context(
             cwd=str(self._empty_cwd()), memory_dir=str(self.mem)
@@ -848,6 +870,20 @@ class TestThreadRotationRulesInjection(unittest.TestCase):
         )
         self.assertIn("Role (role.local.md): Beta lead.", out2)
         self.assertNotIn("Standing Rules (User-Local):", out2)
+
+    def test_repo_default_templates_inject_starter_rules(self) -> None:
+        # wp-36c.3: the shipped repo-default ledger carries 8 starter rules; the
+        # excerpt packs whole bullets up to its 550-char cap and marks drops "...".
+        memory_store.ensure_initialized(self.mem)
+        excerpt = memory_store.render_rules_ledger_excerpt(self.mem)
+        self.assertIn("**Action Cards**", excerpt)
+        self.assertIn("Bead Previews", excerpt)
+        self.assertLessEqual(len(excerpt), 553)
+        out = thread_rotation.build_session_start_context(
+            cwd=str(self._empty_cwd()), memory_dir=str(self.mem)
+        )
+        self.assertIn("Standing Rules (User-Local):", out)
+        self.assertIn("Action Cards", out)
 
     def test_populated_ledger_injects_standing_rules_and_dedupes(self) -> None:
         self._populate_ledger(dedup=True)

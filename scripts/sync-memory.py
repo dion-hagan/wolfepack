@@ -11,11 +11,18 @@ Usage:
     python scripts/sync-memory.py --list-rules
     python scripts/sync-memory.py --add-rule "Prefer uv over pip" [--rule-date YYYY-MM-DD] [--rule-match KEY]
     python scripts/sync-memory.py --remove-rule "Prefer uv"
+    python scripts/sync-memory.py --reset-defaults [rules|user|memory|all]  # default: all
+    python scripts/sync-memory.py --clear [rules|user|memory|all]           # default: all
 
 ``--status`` / ``--check`` / ``--list-rules`` are pure reads (they never create
 the canonical store); ``--add-rule`` / ``--remove-rule`` mutate ``RULES.md`` and
-fan out to providers unless ``--no-sync`` is given. Every path accepts an
-explicit override so the tool runs fully isolated against temp directories.
+fan out to providers unless ``--no-sync`` is given. ``--reset-defaults`` resets
+the memory docs (one kind, or all) to the repo-default ``templates/memory/*``
+starter templates; ``--clear`` replaces them with minimal clean header stubs.
+Both snapshot every existing non-empty doc to ``<memory_dir>/backups/`` first,
+refuse ``--dry-run``, and are mutually exclusive with each other. Every path
+accepts an explicit override so the tool runs fully isolated against temp
+directories.
 """
 from __future__ import annotations
 
@@ -64,6 +71,23 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--rule-match", default="", help="Match key for in-place replacement with --add-rule")
     parser.add_argument("--no-sync", action="store_true", help="With --add-rule/--remove-rule: update RULES.md without fanning out to providers")
     parser.add_argument("--list-rules", action="store_true", help="Print the RULES.md + USER.md rules ledger (pure read)")
+    reset_group = parser.add_mutually_exclusive_group()
+    reset_group.add_argument(
+        "--reset-defaults",
+        nargs="?",
+        const="all",
+        choices=["rules", "user", "memory", "all"],
+        default=None,
+        help="Reset RULES.md/USER.md/MEMORY.md (or one kind; default: all) to the repo-default templates, backing up existing content first",
+    )
+    reset_group.add_argument(
+        "--clear",
+        nargs="?",
+        const="all",
+        choices=["rules", "user", "memory", "all"],
+        default=None,
+        help="Clear RULES.md/USER.md/MEMORY.md (or one kind; default: all) to minimal clean header stubs, backing up existing content first",
+    )
     args = parser.parse_args(argv)
 
     overrides: dict = {
@@ -83,6 +107,68 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(f"[sync-memory] Error: {message}", file=sys.stderr)
         return 1
+
+    # Repo-default reset / clear commands (wp-36c.3): one-shot mutations handled
+    # up front; they never fall through to the plain-sync path.
+    if args.reset_defaults is not None or args.clear is not None:
+        chosen = "--reset-defaults" if args.reset_defaults is not None else "--clear"
+        rules_clashes = [
+            name
+            for name, on in (
+                ("--list-rules", args.list_rules),
+                ("--add-rule", args.add_rule is not None),
+                ("--remove-rule", args.remove_rule is not None),
+            )
+            if on
+        ]
+        if rules_clashes:
+            return _fail(f"{chosen} cannot be combined with " + ", ".join(rules_clashes))
+        if args.status or args.check:
+            return _fail(f"{chosen} cannot be combined with --status/--check")
+        if args.dry_run:
+            # Mutating commands refuse rather than write anything under --dry-run.
+            return _fail(
+                f"{chosen} mutates memory docs and cannot run with --dry-run;"
+                " re-run without --dry-run to apply, or use --status to inspect"
+            )
+        target_kind = args.reset_defaults if args.reset_defaults is not None else args.clear
+        reset_mode = "default" if args.reset_defaults is not None else "clear"
+        try:
+            result = _memory.reset_memory_doc(
+                target_kind,
+                mode=reset_mode,
+                memory_dir=mem_dir,
+                home=overrides["home_dir"],
+                auto_sync=False,
+            )
+            if not args.no_sync:
+                sync_base = pathlib.Path(result["memory_dir"])
+                result["sync"] = _memory.sync_memory_to_providers(
+                    sync_base, **overrides
+                )
+        except (ValueError, OSError) as exc:  # BudgetExceededError is a ValueError
+            return _fail(str(exc))
+        if args.as_json:
+            print(json.dumps(result, indent=2))
+        else:
+            verb = "Reset" if reset_mode == "default" else "Cleared"
+            print(f"{verb} {len(result['reset'])} memory doc(s) ({reset_mode}):")
+            for item in result["reset"]:
+                note = " (backed up)" if item["backed_up"] else ""
+                print(
+                    f"  - {item['kind']}: {item['path']}"
+                    f" ({item['tokens']} / {item['budget']} tokens){note}"
+                )
+            for doc_kind, backup_path in result["backups"].items():
+                print(f"  backup: {doc_kind} -> {backup_path}")
+            synced = result.get("sync")
+            if args.no_sync:
+                print("Providers not updated (--no-sync); re-run sync-memory.py to fan out.")
+            elif synced:
+                print(f"Fanned out to {len(synced['written'])} provider(s):")
+                for w in synced["written"]:
+                    print(f"  - {w['provider']}: {w['path']} ({w['mode']})")
+        return 0
 
     # Rules-ledger commands (--list-rules / --add-rule / --remove-rule) are
     # handled up front and never fall through to the plain-sync path.
