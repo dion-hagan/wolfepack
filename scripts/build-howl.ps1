@@ -7,7 +7,8 @@
 [CmdletBinding()]
 param(
     [switch]$LocalOnly,
-    [switch]$SkipInstall
+    [switch]$SkipInstall,
+    [switch]$StripWindows
 )
 
 $ErrorActionPreference = "Stop"
@@ -36,7 +37,10 @@ try { $commit = (git -C $RepoRoot rev-parse --short HEAD 2>$null).Trim() } catch
 if (-not $commit) { $commit = "dev" }
 $buildDate = [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
 $pkg = "github.com/dion-hagan/wolfepack/packages/howl/internal/version"
-$ldflags = "-s -w -X '$pkg.Version=$version' -X '$pkg.Commit=$commit' -X '$pkg.BuildDate=$buildDate'"
+$baseLdflags = "-X '$pkg.Version=$version' -X '$pkg.Commit=$commit' -X '$pkg.BuildDate=$buildDate'"
+# Keeping symbol/DWARF tables on unsigned Windows Go binaries avoids Defender Bearfoos.A!ml false positives.
+$winLdflags = if ($StripWindows) { "-s -w $baseLdflags" } else { $baseLdflags }
+$unixLdflags = "-s -w $baseLdflags"
 
 New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
 New-Item -ItemType Directory -Force -Path $DistDir | Out-Null
@@ -46,7 +50,7 @@ try {
     $env:CGO_ENABLED = "0"
 
     Write-Host "[howl] Building local binary -> packages\howl\bin\howl.exe (v$version $commit)" -ForegroundColor Cyan
-    & go build -ldflags $ldflags -o (Join-Path $BinDir "howl.exe") .\cmd\howl
+    & go build -ldflags $winLdflags -o (Join-Path $BinDir "howl.exe") .\cmd\howl
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     if (-not $SkipInstall) {
@@ -71,7 +75,8 @@ try {
             $env:GOARCH = $t.arch
             $outPath = Join-Path $DistDir $t.out
             Write-Host "[howl] Cross-compiling $($t.os)/$($t.arch) -> $($t.out)" -ForegroundColor DarkCyan
-            & go build -ldflags $ldflags -o $outPath .\cmd\howl
+            $targetLdflags = if ($t.os -eq "windows") { $winLdflags } else { $unixLdflags }
+            & go build -ldflags $targetLdflags -o $outPath .\cmd\howl
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $hash = (Get-FileHash -Path $outPath -Algorithm SHA256).Hash.ToLower()
             $checksumLines += "$hash  $($t.out)"
