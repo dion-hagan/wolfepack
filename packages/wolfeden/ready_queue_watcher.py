@@ -30,6 +30,13 @@ MAX_COOLDOWN_SEC = 3600
 DEFAULT_MAX_TOTAL_ACTIVE_AGENTS = 10
 DEFAULT_BETA_CAP = 3
 TOP_READY_BEADS_LIMIT = 10
+# wp-4y0.41: a peak at/above this pct is a hard quota block even when $0
+# local-basalt slots are free; below it (and above the project failover
+# threshold) the wake is soft-bypassed onto free Basalt slots.
+HARD_QUOTA_BLOCK_PCT = 98.0
+# wp-4y0.41: #den seatless-project alerts fire at most once per cooldown per
+# project (tracked in memory on the watcher) so Den Lead is never spammed.
+NO_LEAD_ALERT_COOLDOWN_SEC = 1800
 
 ALLOWED_MIN_PRIORITIES = ("all", "p0_p1")
 PULSE_PAUSE_PHASES = frozenset({"wind_down", "lock_drain", "restarting"})
@@ -73,6 +80,26 @@ def _clamp_cooldown(val: Any) -> int:
 def _normalize_min_priority(val: Any) -> str:
     token = str(val or "all").strip().lower()
     return token if token in ALLOWED_MIN_PRIORITIES else "all"
+
+
+def _coerce_peak_pct(val: Any) -> float | None:
+    """Coerce a quota peak reading to float; ``None`` when absent or invalid."""
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return None
+
+
+def _coerce_slot_count(val: Any) -> int | None:
+    """Coerce a seat/slot count to a non-negative int; ``None`` when absent/invalid."""
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        return max(0, int(val))
+    except (TypeError, ValueError):
+        return None
 
 
 def parse_bead_priority(val: Any) -> int:
@@ -132,6 +159,7 @@ def format_autowake_message(
     beta_cap: int,
     min_priority: str = "all",
     trigger: str = "periodic",
+    quota_advisory: str | None = None,
 ) -> str:
     """Format a compact structured ``[Ready Queue Auto-Wake]`` wake prompt."""
     slug = str(project.get("slug") or project.get("id") or "project").strip()
@@ -154,6 +182,9 @@ def format_autowake_message(
         lines.append("- %s [P%d] %s" % (bid, prio, title or "(untitled)"))
     if total_ready > len(top_beads[:TOP_READY_BEADS_LIMIT]):
         lines.append("... and %d more ready Bead(s)." % (total_ready - len(top_beads[:TOP_READY_BEADS_LIMIT])))
+    advisory = str(quota_advisory or "").strip()
+    if advisory:
+        lines.append(advisory)
     lines.append(
         "Lead Alpha Sovereignty: inspect `bd ready --json` and delegate within pack concurrency limits "
         "(reusing idle named Betas via /clear with cwd), or leave items intentionally held "
@@ -248,9 +279,11 @@ class ReadyQueueWatcher:
         projects_state_fn: Callable[[], dict[str, Any]] | None = None,
         spend_guard_fn: Callable[[], dict[str, Any]] | None = None,
         fleet_policy_fn: Callable[[], dict[str, Any]] | None = None,
+        fleet_snapshot_fn: Callable[[], dict[str, Any] | None] | None = None,
         pulse_status_fn: Callable[[], dict[str, Any] | None] | None = None,
         is_draining_fn: Callable[[], bool] | None = None,
         is_busy_fn: Callable[[str], bool] | None = None,
+        den_alert_fn: Callable[[dict[str, Any]], Any] | None = None,
         on_event: Callable[[str, dict[str, Any]], None] | None = None,
     ) -> None:
         self._srv = srv
@@ -262,9 +295,11 @@ class ReadyQueueWatcher:
         self._projects_state_fn = projects_state_fn
         self._spend_guard_fn = spend_guard_fn
         self._fleet_policy_fn = fleet_policy_fn
+        self._fleet_snapshot_fn = fleet_snapshot_fn
         self._pulse_status_fn = pulse_status_fn
         self._is_draining_fn = is_draining_fn
         self._is_busy_fn = is_busy_fn
+        self._den_alert_fn = den_alert_fn
         self._on_event = on_event
 
         self._lock = threading.RLock()
@@ -275,6 +310,8 @@ class ReadyQueueWatcher:
         self._pending_triggers: dict[str, str] = {}
         self._last_sweep_epoch: float | None = None
         self._project_state: dict[str, dict[str, Any]] = {}
+        # wp-4y0.41: per-project epoch of the last #den no_live_lead_alpha alert.
+        self._no_lead_alert_epoch: dict[str, float] = {}
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -314,6 +351,7 @@ class ReadyQueueWatcher:
         with self._lock:
             self._project_state.clear()
             self._pending_triggers.clear()
+            self._no_lead_alert_epoch.clear()
             self._last_sweep_epoch = None
 
     def _run_loop(self) -> None:
@@ -429,6 +467,23 @@ class ReadyQueueWatcher:
                 if isinstance(res, dict):
                     inner = res.get("policy")
                     return inner if isinstance(inner, dict) else res
+            except Exception:
+                return {}
+        return {}
+
+    def _load_fleet_snapshot(self) -> dict[str, Any]:
+        """Best-effort fleet snapshot for the wp-4y0.41 Basalt soft-bypass.
+
+        Only consulted when a soft quota breach is detected, so a healthy
+        watcher never pays for it. ``{}`` (-> 0 free slots) when unavailable.
+        """
+        if self._fleet_snapshot_fn is not None:
+            snap = self._fleet_snapshot_fn()
+            return snap if isinstance(snap, dict) else {}
+        if self._srv is not None and hasattr(self._srv, "_get_fleet_planner"):
+            try:
+                snap = self._srv._get_fleet_planner().get_snapshot()
+                return snap if isinstance(snap, dict) else {}
             except Exception:
                 return {}
         return {}
@@ -560,18 +615,37 @@ class ReadyQueueWatcher:
         return sess, sid
 
     def _is_quota_unhealthy(
-        self, project: dict[str, Any], spend_guard: dict[str, Any]
-    ) -> tuple[bool, str | None, str | None]:
+        self,
+        project: dict[str, Any],
+        spend_guard: dict[str, Any],
+        fleet_snapshot: dict[str, Any] | None = None,
+    ) -> tuple[bool, str | None, str | None, str | None]:
+        """Evaluate the quota guardrail for ``project``.
+
+        Returns ``(unhealthy, skip_reason, skip_detail, quota_advisory)``.
+
+        Hard blocks (always ``unhealthy=True``): maintenance mode, the
+        spend-guard exhaustion flags, a primary Pack marked ``quota_exhausted``
+        or exhausted, and any peak at/above :data:`HARD_QUOTA_BLOCK_PCT`.
+
+        Soft bypass (wp-4y0.41): when the *only* breach is a peak in
+        ``[project failover threshold, HARD_QUOTA_BLOCK_PCT)`` — the primary
+        stack is not exhausted — and ``$0 local-basalt`` has free slots, the
+        wake is allowed and ``quota_advisory`` carries a delegate-to-Basalt note
+        for the Auto-Wake prompt. With no free Basalt slots (including a
+        watcher with no fleet snapshot wired) the classic ``quota_pressure``
+        skip stands, so nothing is ever bypassed on a guess.
+        """
         sg = spend_guard if isinstance(spend_guard, dict) else {}
         if sg.get("maintenance_mode"):
-            return True, "maintenance_mode", "Maintenance mode is active"
+            return True, "maintenance_mode", "Maintenance mode is active", None
         if (
             sg.get("effective_low_spend")
             or sg.get("limit_reached")
             or sg.get("chain_exhausted")
             or sg.get("primary_exhausted")
         ):
-            return True, "quota_pressure", "Spend guard / low-spend quota limit active"
+            return True, "quota_pressure", "Spend guard / low-spend quota limit active", None
 
         pol = project.get("pack_policy") if isinstance(project.get("pack_policy"), dict) else {}
         try:
@@ -583,24 +657,30 @@ class ReadyQueueWatcher:
         except (TypeError, ValueError):
             sg_thresh = 95.0
 
+        # Peaks that only breach the soft threshold are collected here; a hard
+        # breach (>= HARD_QUOTA_BLOCK_PCT) or any exhaustion still blocks now.
+        soft_peak: float | None = None
+        soft_detail = ""
+
         primary = _select_primary_pack(project)
         if primary is not None:
             if str(primary.get("state") or "").strip().lower() == "quota_exhausted":
-                return True, "quota_pressure", "Primary Pack is marked quota_exhausted"
+                return True, "quota_pressure", "Primary Pack is marked quota_exhausted", None
             p_quota = primary.get("quota") if isinstance(primary.get("quota"), dict) else {}
             if p_quota.get("exhausted"):
-                return True, "quota_pressure", "Primary Pack quota exhausted"
-            p_peak = p_quota.get("peak_pct")
+                return True, "quota_pressure", "Primary Pack quota exhausted", None
+            p_peak = _coerce_peak_pct(p_quota.get("peak_pct"))
             if p_peak is not None:
-                try:
-                    if float(p_peak) >= proj_thresh:
-                        return (
-                            True,
-                            "quota_pressure",
-                            "Primary Pack quota %.0f%% >= threshold %.0f%%" % (float(p_peak), proj_thresh),
-                        )
-                except (TypeError, ValueError):
-                    pass
+                if p_peak >= HARD_QUOTA_BLOCK_PCT:
+                    return (
+                        True,
+                        "quota_pressure",
+                        "Primary Pack quota %.0f%% >= hard block %.0f%%" % (p_peak, HARD_QUOTA_BLOCK_PCT),
+                        None,
+                    )
+                if p_peak >= proj_thresh:
+                    soft_peak = p_peak
+                    soft_detail = "Primary Pack quota %.0f%% >= threshold %.0f%%" % (p_peak, proj_thresh)
             # Also check matching pack entry in spend_guard priority_chain.
             p_stack = str(primary.get("model_stack_id") or project.get("model_stack_id") or "").strip()
             for entry in sg.get("priority_chain") or []:
@@ -608,32 +688,170 @@ class ReadyQueueWatcher:
                     continue
                 if p_stack and str(entry.get("pack_id") or "").strip() == p_stack:
                     if entry.get("exhausted"):
-                        return True, "quota_pressure", "Model stack '%s' quota exhausted" % p_stack
-                    e_peak = entry.get("peak_pct")
-                    if e_peak is not None:
-                        try:
-                            if float(e_peak) >= min(proj_thresh, sg_thresh):
-                                return (
-                                    True,
-                                    "quota_pressure",
-                                    "Model stack '%s' peak %.0f%% >= threshold" % (p_stack, float(e_peak)),
-                                )
-                        except (TypeError, ValueError):
-                            pass
+                        return True, "quota_pressure", "Model stack '%s' quota exhausted" % p_stack, None
+                    e_peak = _coerce_peak_pct(entry.get("peak_pct"))
+                    if e_peak is not None and e_peak >= min(proj_thresh, sg_thresh):
+                        if e_peak >= HARD_QUOTA_BLOCK_PCT:
+                            return (
+                                True,
+                                "quota_pressure",
+                                "Model stack '%s' peak %.0f%% >= hard block %.0f%%"
+                                % (p_stack, e_peak, HARD_QUOTA_BLOCK_PCT),
+                                None,
+                            )
+                        if soft_peak is None:
+                            soft_peak = e_peak
+                            soft_detail = "Model stack '%s' peak %.0f%% >= threshold" % (p_stack, e_peak)
 
-        sg_peak = sg.get("peak_pct")
+        sg_peak = _coerce_peak_pct(sg.get("peak_pct"))
         if sg_peak is not None:
-            try:
-                if float(sg_peak) >= sg_thresh:
-                    return (
-                        True,
-                        "quota_pressure",
-                        "Active pack peak %.0f%% >= failover threshold %.0f%%" % (float(sg_peak), sg_thresh),
-                    )
-            except (TypeError, ValueError):
-                pass
+            if sg_peak >= HARD_QUOTA_BLOCK_PCT:
+                return (
+                    True,
+                    "quota_pressure",
+                    "Active pack peak %.0f%% >= hard block %.0f%%" % (sg_peak, HARD_QUOTA_BLOCK_PCT),
+                    None,
+                )
+            if sg_peak >= sg_thresh and soft_peak is None:
+                soft_peak = sg_peak
+                soft_detail = "Active pack peak %.0f%% >= failover threshold %.0f%%" % (sg_peak, sg_thresh)
 
-        return False, None, None
+        if soft_peak is not None:
+            snap = fleet_snapshot if isinstance(fleet_snapshot, dict) else self._load_fleet_snapshot()
+            free_slots = self._basalt_free_slots(snap)
+            if free_slots > 0:
+                advisory = self._format_quota_advisory(soft_peak, free_slots, snap)
+                return False, None, None, advisory
+            return True, "quota_pressure", "%s (no $0 local-basalt slots free)" % soft_detail, None
+
+        return False, None, None, None
+
+    def _basalt_free_slots(self, fleet_snapshot: dict[str, Any] | None) -> int:
+        """Count free ``$0 local-basalt`` slots in a fleet snapshot.
+
+        Reads the canonical ``basalt_slots_available`` key (top level or the
+        ``workers`` section), then ``basalt_builders_available`` +
+        ``basalt_reviewers_available``, then ``local_engine.local_slots_available``.
+        Anything missing or invalid counts as ``0`` free slots so a watcher
+        without a fleet snapshot never bypasses quota pressure on a guess.
+        """
+        snap = fleet_snapshot if isinstance(fleet_snapshot, dict) else {}
+        workers = snap.get("workers") if isinstance(snap.get("workers"), dict) else {}
+        local_engine = snap.get("local_engine") if isinstance(snap.get("local_engine"), dict) else {}
+
+        # Never claim free Basalt slots when Basalt is explicitly offline (wp-4y0.41 SF-1).
+        if workers.get("basalt_online") is False or snap.get("basalt_online") is False:
+            return 0
+
+        for container in (snap, workers):
+            val = _coerce_slot_count(container.get("basalt_slots_available"))
+            if val is not None:
+                return val
+        builders = _coerce_slot_count(workers.get("basalt_builders_available"))
+        reviewers = _coerce_slot_count(workers.get("basalt_reviewers_available"))
+        if builders is not None and reviewers is not None:
+            return builders + reviewers
+        val = _coerce_slot_count(local_engine.get("local_slots_available"))
+        if val is not None:
+            return val
+        return 0
+
+    def _format_quota_advisory(
+        self, peak_pct: float, free_slots: int, fleet_snapshot: dict[str, Any] | None
+    ) -> str:
+        """Human note appended to the Auto-Wake prompt when Basalt absorbs the wake."""
+        snap = fleet_snapshot if isinstance(fleet_snapshot, dict) else {}
+        workers = snap.get("workers") if isinstance(snap.get("workers"), dict) else {}
+        cap = _coerce_slot_count(workers.get("basalt_slot_cap"))
+        if cap:
+            slot_label = "%d/%d slots free" % (free_slots, cap)
+        else:
+            slot_label = "%d slot%s free" % (free_slots, "" if free_slots == 1 else "s")
+        return (
+            "Primary stack at %.0f%% — delegate all builds/reviews to $0 local-basalt Pups (%s) "
+            "to protect cloud quota." % (peak_pct, slot_label)
+        )
+
+    def _maybe_emit_no_lead_alert(self, pid: str, proj: dict[str, Any]) -> None:
+        """Rate-limited best-effort ``#den`` inbox alert for a seatless project.
+
+        Fires at most once per :data:`NO_LEAD_ALERT_COOLDOWN_SEC` per project
+        (tracked in memory on the watcher). Never raises and never blocks the
+        wake path: delivery failures are swallowed so a broken bridge can
+        never stall the Ready-Queue watcher.
+        """
+        now = float(self._clock())
+        with self._lock:
+            last = self._no_lead_alert_epoch.get(pid)
+            if last is not None and (now - float(last)) < NO_LEAD_ALERT_COOLDOWN_SEC:
+                return
+            self._no_lead_alert_epoch[pid] = now
+        slug = str(proj.get("slug") or pid)
+        name = str(proj.get("name") or slug)
+        payload = {
+            "project_id": pid,
+            "slug": slug,
+            "reason": "no_live_lead_alpha",
+            "subject": "Ready Queue: #%s has no live Lead Alpha seat" % slug,
+            "body": (
+                "Project '%s' (#%s) opted into auto_drain_ready but no live, replyable "
+                "Lead Alpha seat was found, so ready Beads are not being drained. Den "
+                "Lead: boot or re-point the project's Lead Alpha seat." % (name, slug)
+            ),
+            "alerted_at_epoch": now,
+            "cooldown_sec": NO_LEAD_ALERT_COOLDOWN_SEC,
+        }
+        try:
+            if self._den_alert_fn is not None:
+                self._den_alert_fn(payload)
+            else:
+                self._default_den_alert(payload)
+        except Exception:
+            pass
+
+    def _default_den_alert(self, payload: dict[str, Any]) -> None:
+        """Best-effort ``#den`` inbox alert via ``bridge.create_bridge_message``; never raises.
+
+        Requires a live ``srv`` handle so unwired unit tests never touch live Den state.
+        """
+        if self._srv is None:
+            return
+        bridge_mod = getattr(self._srv, "_bridge", None)
+        if bridge_mod is None:
+            try:
+                import bridge as bridge_mod  # type: ignore
+            except Exception:
+                return
+        build_den = getattr(bridge_mod, "build_den_virtual_project", None)
+        create_msg = getattr(bridge_mod, "create_bridge_message", None)
+        if not (callable(build_den) and callable(create_msg)):
+            return
+        try:
+            den_target = build_den()
+            msg_payload = {
+                "kind": "fyi",
+                "priority": "high",
+                "subject": str(payload.get("subject") or "Project stuck without live Lead Alpha")[:120],
+                "body": str(payload.get("body") or payload.get("reason") or "no_live_lead_alpha")[:4000],
+                "refs": [
+                    r
+                    for r in (
+                        str(payload.get("project_id") or "").strip(),
+                        str(payload.get("reason") or "").strip(),
+                    )
+                    if r
+                ],
+            }
+            create_msg(
+                den_target,
+                msg_payload,
+                mode="inbox",
+                from_project_id=str(payload.get("project_id") or ""),
+                from_project_name=str(payload.get("project_name") or payload.get("slug") or ""),
+                from_alpha_handle="ready_queue_watcher",
+            )
+        except Exception:
+            pass
 
     # ------------------------------------------------------------------
     # Core evaluation
@@ -741,6 +959,7 @@ class ReadyQueueWatcher:
         sessions: list[dict[str, Any]] | None = None,
         spend_guard: dict[str, Any] | None = None,
         fleet_policy: dict[str, Any] | None = None,
+        fleet_snapshot: dict[str, Any] | None = None,
         pulse_status: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Evaluate all 8 guardrails for one project and wake its idle Lead Alpha if clear."""
@@ -761,6 +980,7 @@ class ReadyQueueWatcher:
                 sessions=sessions,
                 spend_guard=spend_guard,
                 fleet_policy=fleet_policy,
+                fleet_snapshot=fleet_snapshot,
                 pulse_status=pulse_status,
             )
 
@@ -774,6 +994,7 @@ class ReadyQueueWatcher:
         sessions: list[dict[str, Any]] | None = None,
         spend_guard: dict[str, Any] | None = None,
         fleet_policy: dict[str, Any] | None = None,
+        fleet_snapshot: dict[str, Any] | None = None,
         pulse_status: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         now = float(self._clock())
@@ -842,6 +1063,9 @@ class ReadyQueueWatcher:
         sess_list = sessions if sessions is not None else self._load_sessions()
         lead_sess, lead_tid = self._resolve_live_lead_alpha(proj, sess_list, thread_projects)
         if lead_sess is None or not lead_tid:
+            # wp-4y0.41: alert Den Lead (rate-limited, best-effort) so a
+            # seatless opted-in project is never silently left undrained.
+            self._maybe_emit_no_lead_alert(pid, proj)
             return _skip("no_live_lead_alpha", "No live, replyable Lead Alpha seat found")
         if str(lead_sess.get("status") or "").strip().lower() == "running" or self._check_is_busy(lead_tid):
             return _skip("lead_alpha_busy", "Lead Alpha seat is currently running")
@@ -880,7 +1104,9 @@ class ReadyQueueWatcher:
 
         # Guardrail 5 (quota): pack quota healthy
         sg = spend_guard if isinstance(spend_guard, dict) else self._load_spend_guard()
-        unhealthy, q_reason, q_detail = self._is_quota_unhealthy(proj, sg)
+        unhealthy, q_reason, q_detail, quota_advisory = self._is_quota_unhealthy(
+            proj, sg, fleet_snapshot
+        )
         if unhealthy:
             return _skip(q_reason or "quota_pressure", q_detail)
 
@@ -923,6 +1149,7 @@ class ReadyQueueWatcher:
             beta_cap=beta_cap,
             min_priority=min_prio,
             trigger=trigger,
+            quota_advisory=quota_advisory,
         )
         wake_meta = {
             "project_id": pid,
@@ -933,6 +1160,7 @@ class ReadyQueueWatcher:
             "free_beta_slots": free_slots,
             "beta_cap": beta_cap,
             "lead_thread_id": lead_tid,
+            "quota_advisory": quota_advisory,
         }
         try:
             delivery = self._deliver_wake(lead_tid, message, wake_meta)
@@ -1001,6 +1229,7 @@ class ReadyQueueWatcher:
                 "signature": list(sig),
                 "trigger": trigger,
                 "woke_at": rec["last_wake_at"],
+                "quota_advisory": quota_advisory,
             },
         )
         return {

@@ -944,6 +944,20 @@ def _select_primary_pack(packs, primary_pack_id=None):
     return min(enumerate(packs), key=_rank)[1]
 
 
+def _pack_has_lead(pack) -> bool:
+    """True when a Pack can seat a Lead Alpha (wp-4y0.41 auto-failover guard).
+
+    A Pack is seatless when its ``lead_thread_id`` is empty AND no
+    ``lead_alpha_handle`` is configured: promoting it would strand the
+    project's auto-resume on a null-lead seat that cannot boot a Lead Alpha.
+    """
+    if not isinstance(pack, dict):
+        return False
+    return bool(str(pack.get("lead_thread_id") or "").strip()) or bool(
+        str(pack.get("lead_alpha_handle") or "").strip()
+    )
+
+
 def _sync_project_pack_mirrors(project: dict) -> dict:
     """Mirror the primary Pack's seat/stack onto the project's top-level fields.
 
@@ -2089,7 +2103,9 @@ def _pack_events_path(pdir: pathlib.Path, pid: str) -> pathlib.Path:
     return pathlib.Path(pdir) / pid / "pack-events.jsonl"
 
 
-def evaluate_project_failover(project, *, pack_quotas=None, spend_guard=None, profiles_by_id=None) -> dict:
+def evaluate_project_failover(
+    project, *, pack_quotas=None, spend_guard=None, profiles_by_id=None, require_pack_lead=False
+) -> dict:
     """Evaluate whether ``project``'s primary Pack needs to fail over, and to where.
 
     Reads the project's ``pack_policy`` (mode / ``auto_failover`` / threshold),
@@ -2097,6 +2113,13 @@ def evaluate_project_failover(project, *, pack_quotas=None, spend_guard=None, pr
     picks the highest-priority healthy other Pack as the failover candidate.
     Nothing is persisted: this is the read-only evaluation the UI banners, the
     Den cockpit and the auto-failover engine all share.
+
+    ``require_pack_lead=True`` (wp-4y0.41, used by :func:`maybe_auto_failover_project`)
+    skips healthy standby Packs that cannot seat a Lead Alpha (no
+    ``lead_thread_id`` and no ``lead_alpha_handle``) and reports
+    ``standby_pack_has_no_lead`` when a triggered failover has no leaded
+    candidate, so auto-resume is never stranded on a null-lead Pack. Manual
+    failover (:func:`failover_project_pack`) is unaffected.
     """
     proj = project if isinstance(project, dict) else {}
     raw_policy = proj.get("pack_policy")
@@ -2150,6 +2173,7 @@ def evaluate_project_failover(project, *, pack_quotas=None, spend_guard=None, pr
             triggered, trigger_code = True, "quota_threshold"
 
     next_pack = None
+    standby_leadless = False
     if triggered:
         ranked = sorted(
             ((idx, p) for idx, p in enumerate(packs) if isinstance(p, dict) and p.get("id")),
@@ -2160,9 +2184,15 @@ def evaluate_project_failover(project, *, pack_quotas=None, spend_guard=None, pr
                 continue
             if str(p.get("state") or "").strip().lower() in ("paused", "quota_exhausted", "draining"):
                 continue
-            if pack_quota_map.get(str(p.get("id")), {}).get("healthy"):
-                next_pack = p
-                break
+            if not pack_quota_map.get(str(p.get("id")), {}).get("healthy"):
+                continue
+            if require_pack_lead and not _pack_has_lead(p):
+                # wp-4y0.41: auto-failover must not promote a seatless Pack;
+                # keep scanning (in priority order) for one that can seat a Lead Alpha.
+                standby_leadless = True
+                continue
+            next_pack = p
+            break
         if next_pack is not None:
             peak = primary_quota.get("peak_pct")
             if trigger_code == "quota_threshold" and peak is not None:
@@ -2212,6 +2242,7 @@ def evaluate_project_failover(project, *, pack_quotas=None, spend_guard=None, pr
         "threshold_pct": threshold_pct,
         "human_only_blocked": human_only_blocked,
         "should_auto_failover": should_auto_failover,
+        "standby_pack_has_no_lead": bool(triggered and next_pack is None and standby_leadless),
         "show_banner": show_banner,
         "primary_pack_id": primary["id"] if primary else None,
         "primary_pack_name": primary.get("name") if primary else None,
@@ -2327,6 +2358,12 @@ def maybe_auto_failover_project(
     Returns ``(event_or_none, evaluation, project, full_state)``; the event is
     ``None`` when nothing was triggered or the policy forbids automatic
     failover, in which case ``evaluation`` still carries the banner reason.
+
+    wp-4y0.41: a standby Pack that cannot seat a Lead Alpha (no
+    ``lead_thread_id`` and no ``lead_alpha_handle``) is never auto-promoted;
+    the evaluation then carries ``auto_failover_skip_reason =
+    "standby_pack_has_no_lead"`` and nothing is mutated. Manual failover via
+    :func:`failover_project_pack` is unaffected.
     """
     target = _resolve_path(path)
     pdir = _resolve_projects_dir(projects_dir, target)
@@ -2337,9 +2374,18 @@ def maybe_auto_failover_project(
         raise LookupError(f"Project not found: {project_id}")
 
     eval_res = evaluate_project_failover(
-        proj, pack_quotas=pack_quotas, spend_guard=spend_guard, profiles_by_id=profiles_by_id
+        proj,
+        pack_quotas=pack_quotas,
+        spend_guard=spend_guard,
+        profiles_by_id=profiles_by_id,
+        require_pack_lead=True,
     )
     if not eval_res.get("should_auto_failover"):
+        if eval_res.get("standby_pack_has_no_lead"):
+            # wp-4y0.41: refuse (non-mutating) to strand auto-resume on a
+            # seatless standby Pack; the banner/UI keeps showing the candidate
+            # for a human, but the engine will not promote a null-lead Pack.
+            eval_res["auto_failover_skip_reason"] = "standby_pack_has_no_lead"
         return None, eval_res, copy.deepcopy(proj), copy.deepcopy(state)
 
     event, updated_proj, updated_state = failover_project_pack(
