@@ -334,7 +334,7 @@
 - **Plain English:** A **Skill** (`SKILL.md`) is a reusable playbook synced automatically across Claude Code, Antigravity, and Codex via `scripts/sync-skills.py`. The **Skill Curator** (`/propose-skill`) queues newly discovered workflows in WolfeDen's Memory tab for 1-click CEO approval.
 
 ### Absence Mode & Cron Watchers
-- **Plain English:** Zero-token scheduled watchers (Cron tab) and unattended safety guardrails (auto-failover, Low-Spend protection, Tier-3 walls, ngrok remote access) that let your Den keep shipping safely while you're away from your desk.
+- **Plain English:** Zero-token scheduled watchers (Cron tab) and unattended safety guardrails (auto-failover, Low-Spend protection, Tier-3 walls, ngrok remote access) that let your Den keep shipping safely while you're away from your desk. Four built-in watchers ship in every install's Cron tab — the **Sprint Retro Watch**, **Anti-Standstill Watchdog** and **Task Recovery Watchdog** are enabled by default; **Safe Janitor Hygiene** is opt-in.
 
 ### Auto Decision-Card Mode (`Auto` toggle / `auto_decide_cards`)
 - **Plain English:** A global message-bar switch that keeps unattended packs from stalling on routine unanswered `action-card` / `decision-card` prompts. When **ON**, any unanswered card that specifies a `recommended_option_id` displays a live `Auto in …` countdown chip and automatically posts its recommended choice as `Decision (<title>): <reply_text> [Auto-selected after 10m]` once the timeout expires, locking the card as **`Auto-selected`**.
@@ -367,6 +367,16 @@
 - **Plain English:** A Bead the Task Recovery watchdog files on your behalf for a dropped Bridge memo, un-clicked decision card, or un-beaded commitment. It is titled with an `[Auto-Recovered]` prefix, labelled `auto-recovered` + `watchdog`, and its body carries a `[recovery-key:<fingerprint>]` marker so repeat scans link the existing Bead instead of filing a duplicate.
 - **Where you see it:** Tasks board (the Bead itself), `POST /api/task-recovery/scan` results (`auto_filed`, `would_auto_file`), `bd list --json`.
 - **Why it matters:** It is a **request to look**, not proof the work is still wanted—verify the commitment, attach it to its Initiative epic, then execute it or close it as a duplicate. Never delete the `[recovery-key:...]` marker while the Bead is open, or the next scan files a double.
+
+### Sprint Retro Watch
+- **Plain English:** The built-in `builtin-sprint-retro` cron job that runs a generalized sprint retro every **3 hours** (`:15` past every third hour): it reviews what shipped since the last retro (merged pull requests, closed beads, deployed changes) and what stalled (blocked beads, waiting approvals, failing checks, unanswered cards), posts a short retro to the Den Lead thread, and files the follow-ups as beads instead of starting the work itself.
+- **Where you see it:** The Cron tab's `Sprint Retro` schedule (built-in, enabled by default), its run rows, and the retro posts in the Den Lead thread.
+- **Why it matters:** Retros happen on a cadence nobody has to remember, and the follow-ups land on the board instead of vanishing into scrollback. On upgrade, legacy custom retro schedules are absorbed into it (history and your enabled/disabled choice carried over) so the cadence never fires twice.
+
+### Anti-Standstill Watchdog
+- **Plain English:** The built-in `builtin-anti-standstill` cron watch (every 30 minutes at `:10` and `:40`, enabled by default) whose native zero-token pre-flight probe wakes a Pup only when the fleet shows no file activity — agent transcripts under `~/.claude/projects`, task state under `~/.wolfepack` — for at least **4 hours**. A healthy-but-idle fleet records `Clean (0 tokens)` and costs nothing.
+- **Where you see it:** The Cron tab's `Anti-Standstill Watchdog` schedule and its `Clean (0 tokens)` / `Triggered · OK` run rows; the pre-flight command is shown in the Cron Run Log modal.
+- **Why it matters:** Overnight quiet is the cheapest place for work to standstill unnoticed. The probe is a local file-mtime scan — no LLM, no network — so the watch is `$0` until something actually looks stalled, and the Pup it wakes investigates (ready-but-unclaimed work, threads waiting on input or approvals, stuck runs) and files beads rather than restarting anything itself. On upgrade, legacy custom standstill watches are absorbed into it.
 
 ### Turn Checkpoint (`/undo`)
 - **Plain English:** Automatic snapshots of thread/workspace state before risky turns so you can roll back cleanly from the Memory tab if an experiment goes sideways.

@@ -70,10 +70,40 @@
     "lan-hub": "feature/remote-updates"
   };
 
-  /* Embedded offline fallback snapshot of docs/glossary.md (all 71 canonical terms).
+  /* Embedded offline fallback snapshot of docs/glossary.md (all 73 canonical terms).
    * When served from WolfeDen, GET /api/guide/content hydrates fresh data live.
    */
   var FALLBACK_GLOSSARY = [
+    {
+      slug: "sprint-retro-watch",
+      term: "Sprint Retro Watch",
+      aliases: ["builtin-sprint-retro", "Sprint Retro"],
+      category: "Harness & Workflow Primitives",
+      short_def: "The built-in cron schedule that runs a generalized sprint retro every 3 hours: it reviews what shipped and what stalled since the last retro, posts a short retro to the Den Lead thread, and files the follow-ups as beads instead of doing the work itself.",
+      where_seen: "Cron tab → Sprint Retro built-in schedule (enabled by default), its run rows, and the retro posts in the Den Lead thread.",
+      why_matters: "Retros happen on a cadence nobody has to remember, and follow-ups land on the board instead of vanishing into scrollback. On upgrade, legacy custom retro schedules are absorbed into it so the cadence never fires twice.",
+      see_also: ["absence-mode-cron-watchers", "task-recovery-watchdog", "anti-standstill-watchdog"]
+    },
+    {
+      slug: "anti-standstill-watchdog",
+      term: "Anti-Standstill Watchdog",
+      aliases: ["builtin-anti-standstill", "Overnight Anti-Standstill Watchdog"],
+      category: "Harness & Workflow Primitives",
+      short_def: "The built-in zero-token watch (every 30 minutes) whose local pre-flight probe wakes a Pup only when the fleet shows no file activity — agent transcripts or task state — for at least 4 hours.",
+      where_seen: "Cron tab → Anti-Standstill Watchdog built-in schedule (enabled by default); Clean (0 tokens) / Triggered · OK run rows and the pre-flight command in the Cron Run Log modal.",
+      why_matters: "Overnight quiet is where work standstills go unnoticed. The probe is a local file-mtime scan (no LLM, no network), so the watch is $0 until something looks stalled — and the Pup it wakes investigates and files beads rather than restarting anything.",
+      see_also: ["absence-mode-cron-watchers", "task-recovery-watchdog", "zero-drop-health-kpi"]
+    },
+    {
+      slug: "gate-0-autonomous-in-fence-vs-strict-allow-list",
+      term: "Gate 0 Autonomous In-Fence vs. Strict Allow-List",
+      aliases: ["Gate 0", "autonomous_in_fence", "strict_allowlist"],
+      category: "Spend, Quotas & Safety",
+      short_def: "Gate 0 is the per-project execution mode deciding which tool calls auto-run after the hard Tier-3 red-lines: autonomous_in_fence (default) allows safe in-fence dev chains; strict_allowlist keeps the legacy allow-list-only behaviour.",
+      where_seen: "Project Drawer → Permissions → Gate 0 Execution Mode; resolved server-side by resolve_project_gate0_mode; every decision is audited to ~/.wolfepack/gate0-tool-audit.jsonl (secrets redacted).",
+      why_matters: "Autonomous in-fence removes allow-list stalls for routine dev chains without weakening any Tier-3 wall, and strict allow-list stays one click away for sensitive projects — relaxing a strict project back requires Human/CEO approval.",
+      see_also: ["absence-mode-cron-watchers"]
+    },
     {
       slug: "kv-cache",
       term: "KV Cache",
@@ -744,6 +774,14 @@
   ];
 
   var FALLBACK_FAQ = [
+    {
+      slug: "why-did-my-old-custom-schedules-disappear-after-the-upgrade",
+      category: "Projects, Worktrees & Git",
+      question: "Why did my old custom schedules disappear after the upgrade?",
+      quick_fix: "Nothing was lost. Open the **Cron** tab: the workflows you had hand-made schedules for now appear as built-ins (`builtin-sprint-retro`, `builtin-anti-standstill`, `builtin-task-recovery`), enabled by default, with their run history and your enabled/disabled choice carried over.",
+      answer_md: "**Why this happens:** WolfeDen upstreamed the Sprint Retro, Overnight Anti-Standstill and Zero-Drop Task Recovery watches as built-in default schedules. On upgrade, the legacy custom copies (matched by their known ids, or by a workflow name + cadence signature) are absorbed into the built-ins: run history merges (deduped by run id), counters sum, sidecar run logs move, and the custom record is removed so no cadence can fire twice. The migration is idempotent.\n\n**How to avoid it next time:** A legacy custom schedule whose name and cadence the reconciler does not recognize is deliberately left in place (reported as *unresolved*) rather than merged into the wrong built-in — disable or delete it yourself, or align its name/cadence with the built-in workflow and let the next startup reconcile it.",
+      tags: ["cron", "schedules", "migration", "built-ins"]
+    },
     {
       slug: "where-do-i-start-in-wolfeden",
       category: "Getting Started",

@@ -1,0 +1,748 @@
+"""Hermetic tests for wp-4y0.43: default-on built-in schedules + legacy migration.
+
+Covers:
+1. Fresh install: ``builtin-sprint-retro`` and ``builtin-anti-standstill`` are
+   registered as built-ins, **enabled by default**, with generalized prompts
+   (no personal paths, identities or project slugs); ``builtin-task-recovery``
+   stays enabled by default; ``builtin-janitor`` keeps its existing opt-in
+   default.
+2. Upgrade migration: legacy custom duplicates (known ids, name/cadence
+   signatures, native action types) are absorbed into the matching built-in —
+   run history merges and dedupes, counters sum, sidecar run logs move, an
+   explicit "disabled" choice is carried over to a fresh built-in, and the
+   custom record is removed so no cadence can fire twice. Idempotent on
+   re-run; unresolved known ids are reported, never guessed at.
+3. Single execution per cadence: after migration exactly one schedule per
+   workflow remains and a tick fires each cadence once.
+4. Anti-standstill native zero-token probe: exits non-zero only when fleet
+   files are stale past the quiet window; fail-open on empty/missing roots;
+   single line, portable across cmd.exe/sh, exception-free.
+5. Server wiring: ``_get_cron_scheduler`` registers the built-ins after the
+   janitor/task-recovery ensures, inside its own try/except.
+6. Living Guide: glossary terms, FAQ entry, guide.html rows and the
+   guide-app.js offline fallbacks cover the new built-ins.
+
+All tests run hermetically under ``tests._isolation.install_test_sandbox()``.
+"""
+
+from __future__ import annotations
+
+import datetime
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+WOLFEDEN_DIR = ROOT / "packages" / "wolfeden"
+DOCS_DIR = ROOT / "docs"
+for _p in (str(WOLFEDEN_DIR), str(ROOT)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from tests._isolation import install_test_sandbox  # noqa: E402
+
+install_test_sandbox()
+
+import scheduler as _sched  # noqa: E402
+import builtin_schedules as _bs  # noqa: E402
+import janitor as _jan_mod  # noqa: E402
+import task_recovery as _tr_mod  # noqa: E402
+import guide_content as _gc  # noqa: E402
+
+GLOSSARY_MD = DOCS_DIR / "glossary.md"
+FAQ_MD = DOCS_DIR / "faq.md"
+GUIDE_HTML = WOLFEDEN_DIR / "guide.html"
+GUIDE_APP_JS = WOLFEDEN_DIR / "js" / "guide-app.js"
+SERVER_PY = WOLFEDEN_DIR / "server.py"
+
+NEW_GLOSSARY_SLUGS = ("sprint-retro-watch", "anti-standstill-watchdog")
+NEW_FAQ_SLUGS = ("why-did-my-old-custom-schedules-disappear-after-the-upgrade",)
+
+# Patterns that must never appear in a shipped default: machine-specific
+# paths, personal identities, repo/worktree slugs or live schedule ids.
+_FORBIDDEN_DEFAULT_PATTERNS = (
+    re.compile(r"[A-Za-z]:[\\/]"),          # drive-letter path (C:\, C:/)
+    re.compile(r"/Users/"),                  # macOS home
+    re.compile(r"/home/"),                   # Linux home
+    re.compile(r"~"),                        # shell home expansion
+    re.compile(r"Dion", re.IGNORECASE),      # personal identity
+    re.compile(r"wolfepack-wt", re.IGNORECASE),
+    re.compile(r"handoff", re.IGNORECASE),
+    re.compile(r"\btorin\b", re.IGNORECASE),
+    re.compile(r"sched-[0-9a-f]{10}"),       # a live store id
+)
+
+
+def _write_json(path: pathlib.Path, data) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
+
+
+def _read_store(path: pathlib.Path) -> list[dict]:
+    return json.loads(path.read_text(encoding="utf-8"))["schedules"]
+
+
+def _run_rec(run_id: str, finished_at: str, status: str = "ok", summary: str = "done") -> dict:
+    return {
+        "run_id": run_id,
+        "started_at": finished_at,
+        "finished_at": finished_at,
+        "manual": False,
+        "status": status,
+        "summary": summary,
+        "reason": "cron",
+        "elapsed_ms": 1000,
+        "has_log": False,
+    }
+
+
+def _custom_record(
+    sid: str,
+    name: str,
+    cron: str,
+    *,
+    enabled: bool = True,
+    runs: list | None = None,
+    action_type: str = "run_pup",
+    trigger_on: str = "always",
+    check_cmd: str = "",
+    last_run_at: str | None = None,
+    last_status: str | None = None,
+    zero_token_skips: int = 0,
+    triggered_runs: int = 0,
+) -> dict:
+    """A legacy custom schedule in the shape ``_load_all`` accepts."""
+    rec = {
+        "id": sid,
+        "name": name,
+        "cron": cron,
+        "enabled": enabled,
+        "builtin": False,
+        "cwd": "",
+        "check_cmd": check_cmd,
+        "trigger_on": trigger_on,
+        "action_type": action_type,
+        "model": "deepseek",
+        "prompt": "legacy custom prompt",
+        "action_cmd": "",
+        "target_session_id": "",
+        "timeout_sec": 60,
+        "created_at": "2026-11-01T00:00:00Z",
+        "updated_at": "2026-12-20T00:00:00Z",
+        "last_run_at": last_run_at,
+        "last_status": last_status,
+        "last_summary": "",
+        "last_minute_key": "",
+        "zero_token_skips": zero_token_skips,
+        "triggered_runs": triggered_runs,
+        "runs": runs or [],
+    }
+    return rec
+
+
+def _new_scheduler(tmp_root: pathlib.Path) -> _sched.CronScheduler:
+    return _sched.CronScheduler(
+        tmp_root / "schedules.json",
+        logs_dir=tmp_root / "schedule-logs",
+    )
+
+
+def _server_style_register(sched: _sched.CronScheduler) -> dict:
+    """Replicate the server's ``_get_cron_scheduler`` registration sequence."""
+    _jan_mod.ensure_janitor_schedule(sched, _jan_mod.DEFAULT_JANITOR_CONFIG)
+    _tr_mod.ensure_task_recovery_schedule(sched, _tr_mod.DEFAULT_RECOVERY_CONFIG)
+    return _bs.register_default_builtin_schedules(sched)
+
+
+def _by_id(sched: _sched.CronScheduler, sid: str) -> dict | None:
+    for it in sched.list_schedules():
+        if it.get("id") == sid:
+            return it
+    return None
+
+
+def _run_probe(check_cmd: str, home: pathlib.Path) -> int:
+    """Run the probe exactly as the scheduler would (shell, inherited env)."""
+    env = dict(os.environ)
+    env["HOME"] = str(home)
+    env["USERPROFILE"] = str(home)
+    res = subprocess.run(check_cmd, shell=True, env=env, capture_output=True, timeout=60)
+    return res.returncode
+
+
+# ---------------------------------------------------------------------------
+# 1. Fresh install defaults
+# ---------------------------------------------------------------------------
+
+
+class TestFreshInstallDefaults(unittest.TestCase):
+    def test_retro_and_standstill_registered_enabled_by_default(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            sched = _new_scheduler(pathlib.Path(td))
+            report = _bs.register_default_builtin_schedules(sched)
+            self.assertEqual(report["ensured"], [_bs.SPRINT_RETRO_SCHEDULE_ID, _bs.ANTI_STANDSTILL_SCHEDULE_ID])
+            self.assertEqual(report["errors"], [])
+            self.assertEqual(report["migrated"], [])
+
+            retro = _by_id(sched, _bs.SPRINT_RETRO_SCHEDULE_ID)
+            self.assertIsNotNone(retro)
+            self.assertTrue(retro["builtin"])
+            self.assertTrue(retro["enabled"], "Sprint Retro must ship enabled by default")
+            self.assertEqual(retro["cron"], "15 */3 * * *")
+            self.assertEqual(retro["action_type"], "run_pup")
+            self.assertEqual(retro["trigger_on"], "always")
+            self.assertEqual(retro["model"], "deepseek")
+            self.assertTrue(retro["prompt"].strip())
+
+            standstill = _by_id(sched, _bs.ANTI_STANDSTILL_SCHEDULE_ID)
+            self.assertIsNotNone(standstill)
+            self.assertTrue(standstill["builtin"])
+            self.assertTrue(standstill["enabled"], "Anti-Standstill must ship enabled by default")
+            self.assertEqual(standstill["cron"], "10,40 * * * *")
+            self.assertEqual(standstill["action_type"], "run_pup")
+            self.assertEqual(standstill["trigger_on"], "nonzero")
+            self.assertTrue(standstill["check_cmd"].strip())
+            self.assertTrue(standstill["prompt"].strip())
+
+    def test_task_recovery_enabled_and_janitor_still_opt_in(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            sched = _new_scheduler(pathlib.Path(td))
+            _server_style_register(sched)
+            recovery = _by_id(sched, _bs.TASK_RECOVERY_SCHEDULE_ID)
+            self.assertIsNotNone(recovery)
+            self.assertTrue(recovery["builtin"])
+            self.assertTrue(recovery["enabled"], "Zero-Drop Task Recovery must ship enabled by default")
+            self.assertEqual(recovery["cron"], "*/15 * * * *")
+            janitor = _by_id(sched, _bs.JANITOR_SCHEDULE_ID)
+            self.assertIsNotNone(janitor)
+            self.assertFalse(janitor["enabled"], "Safe Janitor keeps its existing opt-in default")
+
+    def test_registration_is_idempotent(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            sched = _new_scheduler(root)
+            _server_style_register(sched)
+            second = _server_style_register(sched)
+            self.assertEqual(second["migrated"], [])
+            self.assertEqual(second["skipped"], [])
+            self.assertEqual(second["unresolved"], [])
+            self.assertEqual(second["errors"], [])
+            listed = sched.list_schedules()
+            for sid in _bs.BUILTIN_SCHEDULE_IDS:
+                hits = [it for it in listed if it.get("id") == sid]
+                self.assertEqual(len(hits), 1, f"{sid} must exist exactly once")
+
+    def test_store_reload_keeps_builtins_and_settings(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            sched = _new_scheduler(root)
+            _server_style_register(sched)
+            # Simulate a restart: a fresh scheduler over the same store.
+            reopened = _new_scheduler(root)
+            _server_style_register(reopened)
+            retro = _by_id(reopened, _bs.SPRINT_RETRO_SCHEDULE_ID)
+            self.assertIsNotNone(retro)
+            self.assertTrue(retro["enabled"], "A re-registration must not reset user-visible state")
+            self.assertEqual(retro["cron"], "15 */3 * * *")
+
+
+# ---------------------------------------------------------------------------
+# 2. Legacy duplicate migration (upgrade path)
+# ---------------------------------------------------------------------------
+
+
+class TestLegacyMigrationUpgrade(unittest.TestCase):
+    def test_upgrade_absorbs_known_legacy_ids(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            store = root / "schedules.json"
+            _write_json(store, {"version": 1, "schedules": [
+                _custom_record(
+                    "sched-3aae986c8a", "Upstream Sprint Retro", "15 */3 * * *",
+                    runs=[_run_rec("run-aaa1", "2026-12-20T03:15:00Z"),
+                          _run_rec("run-aaa2", "2026-12-21T03:15:00Z")],
+                    last_run_at="2026-12-21T03:15:00Z", last_status="ok",
+                    zero_token_skips=3, triggered_runs=2,
+                ),
+                _custom_record(
+                    "sched-119077322e", "Overnight Anti-Standstill Watchdog", "10,40 * * * *",
+                    trigger_on="nonzero", check_cmd="echo stale",
+                    runs=[_run_rec("run-bbb1", "2026-12-21T10:40:00Z", status="skipped_zero_token")],
+                    last_run_at="2026-12-21T10:40:00Z", zero_token_skips=1,
+                ),
+                _custom_record(
+                    "sched-067dde49c8", "Zero-Drop Task Recovery", "*/15 * * * *",
+                    action_type="task_recovery",
+                    runs=[_run_rec("run-ccc1", "2026-12-21T12:00:00Z", status="skipped_zero_token")],
+                    last_run_at="2026-12-21T12:00:00Z",
+                ),
+            ]})
+            sched = _new_scheduler(root)
+            report = _server_style_register(sched)
+
+            self.assertEqual(report["errors"], [])
+            migrated = {(m["legacy_id"], m["target"]) for m in report["migrated"]}
+            self.assertEqual(migrated, {
+                ("sched-3aae986c8a", _bs.SPRINT_RETRO_SCHEDULE_ID),
+                ("sched-119077322e", _bs.ANTI_STANDSTILL_SCHEDULE_ID),
+                ("sched-067dde49c8", _bs.TASK_RECOVERY_SCHEDULE_ID),
+            })
+            ids = {it["id"] for it in _read_store(store)}
+            for legacy_id in ("sched-3aae986c8a", "sched-119077322e", "sched-067dde49c8"):
+                self.assertNotIn(legacy_id, ids, "legacy custom record must be removed")
+
+            retro = _by_id(sched, _bs.SPRINT_RETRO_SCHEDULE_ID)
+            run_ids = [r["run_id"] for r in retro["runs"]]
+            self.assertEqual(run_ids, ["run-aaa2", "run-aaa1"], "history merged newest first")
+            self.assertEqual(retro["zero_token_skips"], 3)
+            self.assertEqual(retro["triggered_runs"], 2)
+            self.assertTrue(retro["enabled"], "carry_enabled keeps the legacy operative choice")
+            self.assertEqual(retro["last_run_at"], "2026-12-21T03:15:00Z")
+            self.assertEqual(retro["last_status"], "ok")
+
+            recovery = _by_id(sched, _bs.TASK_RECOVERY_SCHEDULE_ID)
+            self.assertIn("run-ccc1", [r["run_id"] for r in recovery["runs"]])
+
+    def test_migration_preserves_disabled_override(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            store = root / "schedules.json"
+            _write_json(store, {"version": 1, "schedules": [
+                _custom_record(
+                    "sched-119077322e", "Overnight Anti-Standstill Watchdog", "10,40 * * * *",
+                    enabled=False,
+                    runs=[_run_rec("run-ddd1", "2026-12-21T10:40:00Z")],
+                    last_run_at="2026-12-21T10:40:00Z",
+                ),
+            ]})
+            sched = _new_scheduler(root)
+            report = _bs.register_default_builtin_schedules(sched)
+            self.assertEqual(len(report["migrated"]), 1)
+            standstill = _by_id(sched, _bs.ANTI_STANDSTILL_SCHEDULE_ID)
+            self.assertFalse(standstill["enabled"], "a user-disabled legacy watch stays disabled")
+
+    def test_fresh_builtin_with_history_keeps_its_own_enabled_state(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            store = root / "schedules.json"
+            # Pre-create the built-in as "already live but disabled", with a run.
+            _write_json(store, {"version": 1, "schedules": [
+                dict(
+                    _custom_record("x", "x", "0 0 * * *"),  # placeholder, replaced below
+                    id=_bs.ANTI_STANDSTILL_SCHEDULE_ID,
+                    builtin=True,
+                    enabled=False,
+                    cron="10,40 * * * *",
+                    runs=[_run_rec("run-eee1", "2026-12-21T10:40:00Z")],
+                    last_run_at="2026-12-21T10:40:00Z",
+                ),
+                _custom_record(
+                    "sched-119077322e", "Overnight Anti-Standstill Watchdog", "10,40 * * * *",
+                    enabled=True,
+                    runs=[_run_rec("run-fff1", "2026-12-20T10:40:00Z")],
+                    last_run_at="2026-12-20T10:40:00Z",
+                ),
+            ]})
+            sched = _new_scheduler(root)
+            _bs.register_default_builtin_schedules(sched)
+            standstill = _by_id(sched, _bs.ANTI_STANDSTILL_SCHEDULE_ID)
+            self.assertFalse(
+                standstill["enabled"],
+                "a built-in that already ran keeps its own enabled state (no carry-over)",
+            )
+            run_ids = [r["run_id"] for r in standstill["runs"]]
+            self.assertEqual(sorted(run_ids), ["run-eee1", "run-fff1"], "history still merges")
+
+    def test_migration_is_idempotent_and_dedupes_replayed_history(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            store = root / "schedules.json"
+            legacy = _custom_record(
+                "sched-3aae986c8a", "Upstream Sprint Retro", "15 */3 * * *",
+                runs=[_run_rec("run-ggg1", "2026-12-20T03:15:00Z"),
+                      _run_rec("run-ggg2", "2026-12-21T03:15:00Z")],
+                last_run_at="2026-12-21T03:15:00Z",
+            )
+            _write_json(store, {"version": 1, "schedules": [legacy]})
+            sched = _new_scheduler(root)
+            first = _bs.register_default_builtin_schedules(sched)
+            self.assertEqual(len(first["migrated"]), 1)
+            self.assertEqual(first["migrated"][0]["merged_runs"], 2)
+
+            # Crash replay: the legacy record is back in the store with the
+            # same run ids (e.g. a store written before the delete landed).
+            _write_json(store, {"version": 1, "schedules": _read_store(store) + [legacy]})
+            sched2 = _new_scheduler(root)
+            second = _bs.register_default_builtin_schedules(sched2)
+            self.assertEqual(len(second["migrated"]), 1)
+            self.assertEqual(second["migrated"][0]["merged_runs"], 0, "replayed run ids must dedupe")
+            retro = _by_id(sched2, _bs.SPRINT_RETRO_SCHEDULE_ID)
+            run_ids = [r["run_id"] for r in retro["runs"]]
+            self.assertEqual(sorted(run_ids), ["run-ggg1", "run-ggg2"], "no duplicated history")
+
+            # Third pass: nothing legacy left anywhere.
+            sched3 = _new_scheduler(root)
+            third = _bs.register_default_builtin_schedules(sched3)
+            self.assertEqual(third["migrated"], [])
+            self.assertEqual(third["skipped"], [])
+            self.assertEqual(third["unresolved"], [])
+
+    def test_signature_matching_for_unknown_ids(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            store = root / "schedules.json"
+            _write_json(store, {"version": 1, "schedules": [
+                _custom_record("sched-aaaa1111bb", "Upstream Sprint Retro", "*/180 * * * *"),
+                _custom_record("sched-bbbb2222cc", "Standstill Watch (renamed)", "10,40 * * * *"),
+                _custom_record("sched-cccc3333dd", "Recovery Watchdog", "*/15 * * * *"),
+                _custom_record("sched-dddd4444ee", "Standup Notes", "0 9 * * *"),
+                _custom_record(
+                    "sched-119077322e", "Overnight Anti-Standstill (moved hours)", "0 9 * * *"
+                ),
+            ]})
+            sched = _new_scheduler(root)
+            report = _server_style_register(sched)
+            targets = {m["legacy_id"]: m["target"] for m in report["migrated"]}
+            self.assertEqual(targets.get("sched-aaaa1111bb"), _bs.SPRINT_RETRO_SCHEDULE_ID)
+            self.assertEqual(targets.get("sched-bbbb2222cc"), _bs.ANTI_STANDSTILL_SCHEDULE_ID)
+            self.assertEqual(targets.get("sched-cccc3333dd"), _bs.TASK_RECOVERY_SCHEDULE_ID)
+            self.assertEqual(targets.get("sched-119077322e"), _bs.ANTI_STANDSTILL_SCHEDULE_ID,
+                             "known id + workflow name matches even on a moved cadence")
+            self.assertNotIn("sched-dddd4444ee", targets, "unrelated custom schedule is untouched")
+            self.assertIn("sched-dddd4444ee", {it["id"] for it in _read_store(store)})
+
+    def test_native_action_type_is_decisive(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            store = root / "schedules.json"
+            _write_json(store, {"version": 1, "schedules": [
+                _custom_record(
+                    "sched-9999zzzzyy", "My Recovery Thing", "0 1 * * *",
+                    action_type="task_recovery",
+                    runs=[_run_rec("run-hhh1", "2026-12-21T01:00:00Z")],
+                    last_run_at="2026-12-21T01:00:00Z",
+                ),
+                _custom_record(
+                    "sched-8888yyyyxx", "Whatever I Call It", "0 2 * * *",
+                    action_type="janitor", enabled=True,
+                    runs=[_run_rec("run-iii1", "2026-12-21T02:00:00Z")],
+                    last_run_at="2026-12-21T02:00:00Z",
+                ),
+            ]})
+            sched = _new_scheduler(root)
+            report = _server_style_register(sched)
+            targets = {m["legacy_id"]: m["target"] for m in report["migrated"]}
+            self.assertEqual(targets.get("sched-9999zzzzyy"), _bs.TASK_RECOVERY_SCHEDULE_ID)
+            self.assertEqual(targets.get("sched-8888yyyyxx"), _bs.JANITOR_SCHEDULE_ID)
+            janitor = _by_id(sched, _bs.JANITOR_SCHEDULE_ID)
+            self.assertIn("run-iii1", [r["run_id"] for r in janitor["runs"]])
+            self.assertTrue(janitor["enabled"], "the live custom janitor's enabled state is carried")
+
+    def test_unresolved_known_id_is_reported_not_guessed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            store = root / "schedules.json"
+            _write_json(store, {"version": 1, "schedules": [
+                _custom_record("sched-3aae986c8a", "Quarterly Books", "0 9 * * *"),
+            ]})
+            sched = _new_scheduler(root)
+            report = _bs.register_default_builtin_schedules(sched)
+            self.assertEqual(report["unresolved"], ["sched-3aae986c8a"])
+            self.assertEqual(report["migrated"], [])
+            self.assertEqual(report["errors"], [])
+            self.assertIn("sched-3aae986c8a", {it["id"] for it in _read_store(store)},
+                          "an unidentifiable known id stays put for the operator")
+
+    def test_absorb_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            sched = _new_scheduler(root)
+            _bs.register_default_builtin_schedules(sched)
+            with self.assertRaises(LookupError):
+                sched.absorb_legacy_schedule("builtin-does-not-exist", "sched-3aae986c8a")
+            with self.assertRaises(ValueError):
+                sched.absorb_legacy_schedule(_bs.SPRINT_RETRO_SCHEDULE_ID, _bs.SPRINT_RETRO_SCHEDULE_ID)
+            res = sched.absorb_legacy_schedule(_bs.SPRINT_RETRO_SCHEDULE_ID, "sched-absent99")
+            self.assertFalse(res["removed"])
+            self.assertFalse(res["legacy_found"])
+
+    def test_sidecar_run_logs_move_with_the_migration(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            store = root / "schedules.json"
+            legacy_id = "sched-3aae986c8a"
+            _write_json(store, {"version": 1, "schedules": [
+                _custom_record(legacy_id, "Upstream Sprint Retro", "15 */3 * * *",
+                               runs=[_run_rec("run-jjj1", "2026-12-21T03:15:00Z")],
+                               last_run_at="2026-12-21T03:15:00Z"),
+            ]})
+            sched = _new_scheduler(root)
+            logs_dir = sched.logs_dir
+            legacy_logs = logs_dir / legacy_id
+            builtin_logs = logs_dir / _bs.SPRINT_RETRO_SCHEDULE_ID
+            legacy_logs.mkdir(parents=True, exist_ok=True)
+            builtin_logs.mkdir(parents=True, exist_ok=True)
+            (legacy_logs / "run-jjj1.json").write_text('{"legacy": true}', encoding="utf-8")
+            (legacy_logs / "run-jjj0.json").write_text('{"older": true}', encoding="utf-8")
+            (builtin_logs / "run-jjj1.json").write_text('{"builtin": true}', encoding="utf-8")
+
+            report = _bs.register_default_builtin_schedules(sched)
+            self.assertEqual(len(report["migrated"]), 1)
+            self.assertEqual(report["migrated"][0]["merged_runs"], 1)
+            self.assertTrue((builtin_logs / "run-jjj0.json").exists(), "non-colliding log moves")
+            self.assertEqual(
+                (builtin_logs / "run-jjj1.json").read_text(encoding="utf-8"),
+                '{"builtin": true}',
+                "the built-in's copy of a same-named run wins",
+            )
+            self.assertFalse(legacy_logs.exists(), "the legacy log dir is removed")
+
+
+# ---------------------------------------------------------------------------
+# 3. Single execution per cadence
+# ---------------------------------------------------------------------------
+
+
+class TestSingleExecutionPerCadence(unittest.TestCase):
+    def _seeded(self, root: pathlib.Path) -> _sched.CronScheduler:
+        store = root / "schedules.json"
+        _write_json(store, {"version": 1, "schedules": [
+            _custom_record("sched-3aae986c8a", "Upstream Sprint Retro", "15 */3 * * *"),
+            _custom_record("sched-119077322e", "Overnight Anti-Standstill Watchdog", "10,40 * * * *"),
+            _custom_record("sched-067dde49c8", "Zero-Drop Task Recovery", "*/15 * * * *",
+                           action_type="task_recovery"),
+        ]})
+        sched = _new_scheduler(root)
+        _server_style_register(sched)
+        return sched
+
+    def test_exactly_one_schedule_remains_per_workflow(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            self._seeded(root)
+            items = _read_store(root / "schedules.json")
+            customs = [it for it in items if not it.get("builtin")]
+            self.assertEqual(customs, [], "no custom duplicates may survive the migration")
+            for cron, sid in (
+                ("15 */3 * * *", _bs.SPRINT_RETRO_SCHEDULE_ID),
+                ("10,40 * * * *", _bs.ANTI_STANDSTILL_SCHEDULE_ID),
+                ("*/15 * * * *", _bs.TASK_RECOVERY_SCHEDULE_ID),
+            ):
+                hits = [it["id"] for it in items if it.get("cron") == cron]
+                self.assertEqual(hits, [sid], f"exactly one {cron} schedule must remain")
+
+    def test_tick_fires_each_cadence_once_after_migration(self) -> None:
+        if shutil.which("python") is None:
+            self.skipTest("python not on PATH (the probe runs via a shell)")
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            sched = self._seeded(root)
+            empty_home = root / "empty-home"
+            empty_home.mkdir()
+            saved = {k: os.environ.get(k) for k in ("HOME", "USERPROFILE")}
+            os.environ["HOME"] = str(empty_home)
+            os.environ["USERPROFILE"] = str(empty_home)
+            try:
+                # 03:15 — retro (15 */3) and recovery (*/15) are due; the
+                # standstill watch (10,40) and janitor (15 */6) are not.
+                fired = sched.tick(now=datetime.datetime(2026, 12, 21, 3, 15), async_dispatch=False)
+                self.assertEqual(set(fired), {_bs.SPRINT_RETRO_SCHEDULE_ID, _bs.TASK_RECOVERY_SCHEDULE_ID})
+                retro = _by_id(sched, _bs.SPRINT_RETRO_SCHEDULE_ID)
+                self.assertEqual(len(retro["runs"]), 1, "the retro fires exactly once per due tick")
+                self.assertEqual(retro["runs"][0]["status"], "ok")
+
+                # 10:40 — only the standstill watch is due. Its native probe
+                # finds no fleet files in the empty home: zero-token skip.
+                fired = sched.tick(now=datetime.datetime(2026, 12, 21, 10, 40), async_dispatch=False)
+                self.assertEqual(fired, [_bs.ANTI_STANDSTILL_SCHEDULE_ID])
+                standstill = _by_id(sched, _bs.ANTI_STANDSTILL_SCHEDULE_ID)
+                self.assertEqual(standstill["runs"][0]["status"], "skipped_zero_token")
+                self.assertEqual(standstill["zero_token_skips"], 1)
+                # The retro must not fire again at this minute.
+                retro = _by_id(sched, _bs.SPRINT_RETRO_SCHEDULE_ID)
+                self.assertEqual(len(retro["runs"]), 1)
+            finally:
+                for k, v in saved.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
+
+
+# ---------------------------------------------------------------------------
+# 4. Anti-standstill native zero-token probe
+# ---------------------------------------------------------------------------
+
+
+class TestAntiStandstillProbe(unittest.TestCase):
+    def test_probe_exits_zero_when_fresh_and_one_when_stale(self) -> None:
+        if shutil.which("python") is None:
+            self.skipTest("python not on PATH (the probe runs via a shell)")
+        check = _bs.ANTI_STANDSTILL_CHECK_CMD
+        with tempfile.TemporaryDirectory() as td:
+            home = pathlib.Path(td)
+            wolfepack_dir = home / ".wolfepack"
+            transcripts = home / ".claude" / "projects" / "some-project"
+            wolfepack_dir.mkdir(parents=True)
+            transcripts.mkdir(parents=True)
+            intake = wolfepack_dir / "task-intake.jsonl"
+            session = transcripts / "session-1.jsonl"
+            intake.write_text("{}", encoding="utf-8")
+            session.write_text("{}", encoding="utf-8")
+
+            # Fresh files (just written): quiet fleet -> exit 0.
+            self.assertEqual(_run_probe(check, home), 0)
+
+            # Stale past the quiet window: standstill -> exit 1.
+            stale = time.time() - (_bs.ANTI_STANDSTILL_QUIET_SECONDS + 3600)
+            os.utime(intake, (stale, stale))
+            os.utime(session, (stale, stale))
+            self.assertEqual(_run_probe(check, home), 1)
+
+            # Mixed: one fresh file dominates -> exit 0 (session stays stale).
+            intake.write_text("{}", encoding="utf-8")  # rewriting refreshes its mtime
+            self.assertEqual(_run_probe(check, home), 0)
+
+            # Fail-open: no fleet roots at all -> exit 0.
+            with tempfile.TemporaryDirectory() as td2:
+                self.assertEqual(_run_probe(check, pathlib.Path(td2)), 0)
+
+            # Fail-open: roots exist but hold no files -> exit 0.
+            with tempfile.TemporaryDirectory() as td3:
+                empty_home = pathlib.Path(td3)
+                (empty_home / ".wolfepack").mkdir()
+                (empty_home / ".claude" / "projects").mkdir(parents=True)
+                self.assertEqual(_run_probe(check, empty_home), 0)
+
+    def test_probe_is_single_line_portable_and_general(self) -> None:
+        check = _bs.ANTI_STANDSTILL_CHECK_CMD
+        self.assertNotIn("\n", check, "multi-line probes break cmd.exe")
+        self.assertEqual(check.count('"'), 2, "exactly one quoted -c argument")
+        self.assertIn("14400", check)
+        for pat in _FORBIDDEN_DEFAULT_PATTERNS:
+            self.assertIsNone(pat.search(check), f"probe must not contain {pat.pattern!r}")
+        # Only product-convention home-relative roots (no machine specifics).
+        self.assertIn(".wolfepack", check)
+        self.assertIn(".claude", check)
+
+    def test_probe_window_matches_prompt_text(self) -> None:
+        self.assertEqual(_bs.ANTI_STANDSTILL_QUIET_SECONDS, 14_400)
+        self.assertIn("14400", _bs.ANTI_STANDSTILL_CHECK_CMD)
+        self.assertIn("4 hours", _bs.ANTI_STANDSTILL_PROMPT)
+
+
+# ---------------------------------------------------------------------------
+# 5. Defaults are general + ids stay in sync
+# ---------------------------------------------------------------------------
+
+
+class TestDefaultsAreGeneral(unittest.TestCase):
+    def test_no_personal_paths_or_identities_in_defaults(self) -> None:
+        for sid, defaults in _bs._BUILTIN_DEFAULT_PAIRS:
+            for key, value in defaults.items():
+                if not isinstance(value, str):
+                    continue
+                for pat in _FORBIDDEN_DEFAULT_PATTERNS:
+                    self.assertIsNone(
+                        pat.search(value),
+                        f"{sid}.{key} must not contain {pat.pattern!r}: {value!r}",
+                    )
+
+    def test_ids_match_their_source_modules(self) -> None:
+        self.assertEqual(_bs.TASK_RECOVERY_SCHEDULE_ID, _tr_mod.TASK_RECOVERY_SCHEDULE_ID)
+        self.assertEqual(_bs.JANITOR_SCHEDULE_ID, _jan_mod.JANITOR_SCHEDULE_ID)
+        self.assertEqual(_bs.TASK_RECOVERY_SCHEDULE_ID, "builtin-task-recovery")
+        self.assertEqual(_bs.JANITOR_SCHEDULE_ID, "builtin-janitor")
+
+
+# ---------------------------------------------------------------------------
+# 6. Server wiring
+# ---------------------------------------------------------------------------
+
+
+class TestServerWiring(unittest.TestCase):
+    def test_get_cron_scheduler_registers_builtins_after_existing_ensures(self) -> None:
+        text = SERVER_PY.read_text(encoding="utf-8")
+        self.assertIn("import builtin_schedules as _builtin_schedules", text)
+        start = text.index("def _get_cron_scheduler(")
+        end = text.index("\ndef ", start + 1)
+        body = text[start:end]
+        self.assertIn("register_default_builtin_schedules(_CRON_SCHEDULER)", body)
+        self.assertGreater(
+            body.index("register_default_builtin_schedules"),
+            body.index("ensure_task_recovery_schedule"),
+            "the legacy reconciliation must run after the owned built-ins exist",
+        )
+        self.assertGreater(
+            body.index("register_default_builtin_schedules"),
+            body.index("ensure_janitor_schedule"),
+        )
+
+
+# ---------------------------------------------------------------------------
+# 7. Living Guide artifacts
+# ---------------------------------------------------------------------------
+
+
+class TestLivingGuideArtifacts(unittest.TestCase):
+    def test_glossary_parses_new_terms(self) -> None:
+        _gc.clear_guide_content_cache()
+        content = _gc.get_guide_content(glossary_path=GLOSSARY_MD, faq_path=FAQ_MD)
+        self.assertTrue(content["ok"])
+        terms = {t["slug"]: t for t in content["glossary"]["terms"]}
+        for slug in NEW_GLOSSARY_SLUGS:
+            self.assertIn(slug, terms, f"glossary.md must parse to slug {slug!r}")
+            term = terms[slug]
+            self.assertTrue(term["short_def"], f"{slug} needs a non-empty short_def")
+            self.assertIn("Harness", term["category"])
+
+    def test_faq_parses_new_entry(self) -> None:
+        _gc.clear_guide_content_cache()
+        content = _gc.get_guide_content(glossary_path=GLOSSARY_MD, faq_path=FAQ_MD)
+        entries = {e["slug"]: e for e in content["faq"]["entries"]}
+        for slug in NEW_FAQ_SLUGS:
+            self.assertIn(slug, entries, f"faq.md must parse to slug {slug!r}")
+            entry = entries[slug]
+            self.assertTrue(entry["question"])
+            self.assertFalse(entry["question"].startswith('"'))
+            self.assertTrue(entry["quick_fix"])
+            self.assertIn("**Why this happens:**", entry["answer_md"])
+            self.assertIn("**How to avoid it next time:**", entry["answer_md"])
+            self.assertIn("Projects", entry["category"])
+
+    def test_guide_html_references_new_terms(self) -> None:
+        raw = GUIDE_HTML.read_bytes()
+        self.assertFalse(raw.startswith(b"\xef\xbb\xbf"), "guide.html must not carry a BOM")
+        self.assertNotIn(b"\r\n", raw, "guide.html must use LF line endings")
+        text = raw.decode("utf-8")
+        for slug in NEW_GLOSSARY_SLUGS:
+            self.assertIn(f'data-term="{slug}"', text, f"guide.html needs a term span for {slug}")
+        for marker in ("builtin-sprint-retro", "builtin-anti-standstill"):
+            self.assertIn(marker, text, f"guide.html must mention {marker!r}")
+
+    def test_guide_app_js_fallbacks_cover_new_slugs(self) -> None:
+        text = GUIDE_APP_JS.read_text(encoding="utf-8")
+        for slug in NEW_GLOSSARY_SLUGS:
+            self.assertIn(f'slug: "{slug}"', text, f"FALLBACK_GLOSSARY must cover {slug}")
+        for slug in NEW_FAQ_SLUGS:
+            self.assertIn(f'slug: "{slug}"', text, f"FALLBACK_FAQ must cover {slug}")
+
+    def test_guide_app_js_passes_node_check(self) -> None:
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+        res = subprocess.run(
+            [node, "--check", str(GUIDE_APP_JS)], capture_output=True, text=True, timeout=120
+        )
+        self.assertEqual(res.returncode, 0, f"guide-app.js syntax error:\n{res.stderr}")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

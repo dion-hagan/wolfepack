@@ -763,6 +763,131 @@ class CronScheduler:
             pass
         return True
 
+    def absorb_legacy_schedule(
+        self,
+        builtin_id: str,
+        legacy_id: str,
+        *,
+        carry_enabled: bool = False,
+    ) -> dict[str, Any]:
+        """Reconcile a legacy custom duplicate into built-in ``builtin_id``.
+
+        One-shot migration helper (wp-4y0.43), idempotent by design: the
+        legacy run history is merged into the built-in (deduplicated by
+        ``run_id``, newest first, capped at ``MAX_RUN_HISTORY``), run counters
+        are summed, the sidecar run logs move under the built-in's directory,
+        and the legacy record is removed so the cadence can never fire twice.
+
+        ``carry_enabled=True`` lets a *fresh* built-in (never run, empty
+        history) inherit the legacy record's ``enabled`` state — the operative
+        choice a user made when the custom copy was the live schedule. A
+        built-in that already ran keeps its own ``enabled`` state.
+
+        A second call for the same pair is a no-op report (``removed: False``).
+        """
+        sid = _safe_id(builtin_id)
+        lid = _safe_id(legacy_id)
+        with self._lock:
+            items = self._load_all()
+            builtin = next((it for it in items if it.get("id") == sid), None)
+            legacy = next((it for it in items if it.get("id") == lid), None)
+            if builtin is None or not builtin.get("builtin"):
+                raise LookupError(f"Built-in schedule {sid} not found")
+            if legacy is None:
+                return {
+                    "builtin_id": sid,
+                    "legacy_id": lid,
+                    "legacy_found": False,
+                    "removed": False,
+                    "merged_runs": 0,
+                    "moved_run_logs": 0,
+                    "enabled_carried": None,
+                }
+            if legacy.get("builtin") or lid == sid:
+                raise ValueError("Only a custom legacy duplicate can be absorbed")
+
+            b_runs = [r for r in (builtin.get("runs") or []) if isinstance(r, dict)]
+            l_runs = [r for r in (legacy.get("runs") or []) if isinstance(r, dict)]
+            fresh = not b_runs and builtin.get("last_run_at") is None
+            seen = {str(r.get("run_id")) for r in b_runs if r.get("run_id")}
+            merged = 0
+            for r in l_runs:
+                rid = str(r.get("run_id") or "")
+                if rid and rid in seen:
+                    continue
+                if rid:
+                    seen.add(rid)
+                b_runs.append(r)
+                merged += 1
+            b_runs.sort(
+                key=lambda r: str(r.get("finished_at") or r.get("started_at") or ""),
+                reverse=True,
+            )
+            builtin["runs"] = b_runs[:MAX_RUN_HISTORY]
+            builtin["zero_token_skips"] = int(builtin.get("zero_token_skips") or 0) + int(
+                legacy.get("zero_token_skips") or 0
+            )
+            builtin["triggered_runs"] = int(builtin.get("triggered_runs") or 0) + int(
+                legacy.get("triggered_runs") or 0
+            )
+            enabled_carried: bool | None = None
+            if fresh and l_runs:
+                newest = max(
+                    l_runs,
+                    key=lambda r: str(r.get("finished_at") or r.get("started_at") or ""),
+                )
+                builtin["last_run_at"] = newest.get("finished_at") or builtin.get("last_run_at")
+                builtin["last_status"] = newest.get("status")
+                builtin["last_summary"] = str(newest.get("summary") or "")
+            if carry_enabled and fresh:
+                builtin["enabled"] = bool(legacy.get("enabled", True))
+                enabled_carried = builtin["enabled"]
+            builtin["updated_at"] = _utc_now_iso()
+            kept = [it for it in items if it.get("id") != lid]
+            self._save_all(kept)
+        moved = self._transfer_run_logs(lid, sid)
+        return {
+            "builtin_id": sid,
+            "legacy_id": lid,
+            "legacy_found": True,
+            "removed": True,
+            "merged_runs": merged,
+            "moved_run_logs": moved,
+            "enabled_carried": enabled_carried,
+        }
+
+    def _transfer_run_logs(self, from_id: str, to_id: str) -> int:
+        """Move ``<logs_dir>/<from_id>/*.json`` under ``<logs_dir>/<to_id>/``.
+
+        Best effort (same posture as ``delete_schedule``'s sidecar cleanup):
+        a log the built-in already has for the same ``run_id`` loses, and
+        leftover files never fail the migration.
+        """
+        moved = 0
+        try:
+            src = self.logs_dir / _safe_id(from_id)
+            dst = self.logs_dir / _safe_id(to_id)
+            if not src.is_dir():
+                return 0
+            dst.mkdir(parents=True, exist_ok=True)
+            for p in sorted(src.glob("*.json")):
+                target = dst / p.name
+                try:
+                    if target.exists():
+                        p.unlink()  # The built-in's copy of the same run wins.
+                        continue
+                    shutil.move(str(p), str(target))
+                    moved += 1
+                except (OSError, shutil.Error):
+                    pass
+            try:
+                src.rmdir()
+            except OSError:
+                pass
+        except (ValueError, OSError):
+            pass
+        return moved
+
     def _record_paused_run(self, sid: str, sched: dict[str, Any]) -> dict[str, Any]:
         """Record a ``paused_draining`` run (slim summary + full sidecar log)."""
         run_id = f"run-{uuid.uuid4().hex[:8]}"
