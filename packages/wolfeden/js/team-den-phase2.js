@@ -1369,6 +1369,53 @@
     return true;
   }
 
+  // --- Team Den Channels mount sync (wp-m2a.3 Phase 2) ------------------------
+  //
+  // The channels module (team-den-channels.js) loads before this file in
+  // index.html and never self-initializes. The layout lifecycle owns its
+  // mount: Team Den activation mounts it, Classic unmounts it. Every call is
+  // defensive — a missing or failing channels module must never break the
+  // Phase 2 lifecycle.
+
+  function channelsMountKey(win) {
+    const api = win && win.WolfeDenTeamDenChannels;
+    if (api && typeof api.MOUNT_KEY === "string" && api.MOUNT_KEY) return api.MOUNT_KEY;
+    return "_wolfedenTeamDenChannelsMount";
+  }
+
+  function syncChannelsMount(doc, bridge, win, active) {
+    const w = resolveWin(win);
+    const d = resolveDoc(doc);
+    if (!w || !d) return false;
+    const api = w.WolfeDenTeamDenChannels;
+    if (!api || typeof api !== "object") return false;
+    try {
+      if (active) {
+        if (typeof api.mountTeamDenChannels !== "function") return false;
+        return Boolean(api.mountTeamDenChannels(d, w, { bridge: resolveBridge(bridge, w) }));
+      }
+      if (typeof api.unmountTeamDenChannels === "function") {
+        return Boolean(api.unmountTeamDenChannels(w));
+      }
+    } catch (_) {
+      return false;
+    }
+    return false;
+  }
+
+  function syncChannelsSidebar(doc, bridge, win) {
+    const w = resolveWin(win);
+    if (!w) return false;
+    const handle = w[channelsMountKey(w)];
+    if (!handle || typeof handle.refreshSidebar !== "function") return false;
+    try {
+      handle.refreshSidebar();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   function handleLayoutModeChanged(doc, bridge, win) {
     const d = resolveDoc(doc);
     if (!d) return;
@@ -1387,6 +1434,7 @@
       if (sessionList && typeof sessionList.removeAttribute === "function") {
         sessionList.removeAttribute("data-td-enhanced");
       }
+      syncChannelsMount(d, bridge, win, false);
       if (br && typeof br.forceSidebarRerender === "function") {
         br.forceSidebarRerender();
       }
@@ -1397,6 +1445,8 @@
     syncHeaderHealthPill(d);
     enhanceSidebar(d, br, resolveStorage(null, win));
     renderPackRoster(d, br, win);
+    syncChannelsMount(d, br, win, true);
+    syncChannelsSidebar(d, br, win);
   }
 
   function scheduleSidebarSync(doc, bridge, win) {
@@ -1408,6 +1458,7 @@
       if (isTeamDenActive(doc)) {
         enhanceSidebar(doc, bridge, resolveStorage(null, w));
         renderPackRoster(doc, bridge, win);
+        syncChannelsSidebar(doc, bridge, w);
       }
     }, 0);
   }
@@ -1561,6 +1612,7 @@
     if (isTeamDenActive(d)) {
       enhanceSidebar(d, bridge, resolveStorage(null, w));
       renderPackRoster(d, bridge, w);
+      syncChannelsMount(d, bridge, w, true);
     }
 
     const MO = (w && typeof w.MutationObserver === "function")

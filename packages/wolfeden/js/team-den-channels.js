@@ -29,6 +29,16 @@
  *      over the /api/channels REST contract (channels_routes.py) + the
  *      channel_* SSE events, with debounced read-cursor sync and in-memory
  *      live updates (no full reload).
+ *   7. Normal-browser mount (mountTeamDenChannels / unmountTeamDenChannels,
+ *      wp-m2a.3 Phase 2): wires the controller + renderers into the real Team
+ *      Den DOM — a #tdChannelsSection after #sessionList, a #tdChannelsView
+ *      (backbar / 48px header / timeline / composer) inside #workspaceBody,
+ *      a thread tab + body inside #sideDrawer, and its own EventSource on
+ *      /api/events for the channel_* SSE fan-out. Driven by the Team Den
+ *      Phase 2 lifecycle (team-den-phase2.js): mounted on Team Den
+ *      activation, torn down on Classic. Never self-initializes and never
+ *      edits index.html (Monolith Freeze); threads/councils selection flows
+ *      keep ownership of their own rows.
  *
  * Dual-runtime UMD:
  *   - Browser: window.WolfeDenTeamDenChannels
@@ -1863,6 +1873,1090 @@
   }
 
   // ---------------------------------------------------------------------------
+  // Normal-browser mount (wp-m2a.3 Phase 2)
+  //
+  // Connects the Phase 1 controller + renderers to the real Team Den DOM.
+  // The Team Den Phase 2 lifecycle (initTeamDenPhase2 / handleLayoutModeChanged
+  // in team-den-phase2.js) owns when this runs: mount on Team Den activation,
+  // unmount on Classic. This module never self-initializes, never edits
+  // index.html, and only ever injects nodes around the frozen anchors
+  // (#sessionList, #workspaceBody, #sideDrawer, #threadHeader, .thread-col).
+  // ---------------------------------------------------------------------------
+
+  const MOUNT_KEY = "_wolfedenTeamDenChannelsMount";
+  const MOUNT_CSS_ID = "tdchMountCss";
+  const SECTION_ID = "tdChannelsSection";
+  const VIEW_ID = "tdChannelsView";
+  const VIEW_HEADER_SLOT_ID = "tdchViewHeaderSlot";
+  const VIEW_TIMELINE_SLOT_ID = "tdchViewTimelineSlot";
+  const VIEW_COMPOSER_SLOT_ID = "tdchViewComposerSlot";
+  const DRAWER_TAB_ID = "drawerTabChannelsThread";
+  const DRAWER_BODY_ID = "drawerChannelsThreadBody";
+  const SSE_ENDPOINT = "/api/events";
+  const ROSTER_URL = "/api/alphas";
+  const CREATE_CHANNEL_URL = "/api/channels";
+  const CHANNELS_SSE_EVENTS = Object.freeze([
+    "channel_message",
+    "channel_reaction",
+    "channel_updated",
+    "channel_created",
+    "channel_archived",
+  ]);
+
+  // Mount chrome: container layout + mobile tuning. Same theme discipline as
+  // TEAM_DEN_CHANNELS_CSS — every colour is a --td-*/--surface/--text/--muted/
+  // --border/--accent token; no hex, no external assets.
+  const TEAM_DEN_CHANNELS_MOUNT_CSS = [
+    '/* --- Team Den Channels mount layout (wp-m2a.3): containers + mobile, theme tokens only --- */',
+    '#tdChannelsSection { padding: 4px 0; border-top: 1px solid var(--border); }',
+    '#tdChannelsView { display: none; flex-direction: column; height: 100%; min-height: 0; overflow: hidden; background: var(--td-sidebar, var(--surface)); color: var(--text); }',
+    '#tdChannelsView[data-tdch-active="true"] { display: flex; }',
+    '.tdch-view-backbar { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--border); background: var(--td-elev, var(--surface)); flex: 0 0 auto; }',
+    '.tdch-back-btn { background: transparent; border: 1px solid var(--border); color: var(--text); border-radius: 6px; font-size: 12px; padding: 2px 10px; cursor: pointer; }',
+    '.tdch-back-btn:hover { background: var(--td-hover, var(--surface)); }',
+    '.tdch-view-header-slot { flex: 0 0 auto; }',
+    '.tdch-view-timeline { flex: 1 1 auto; min-height: 0; overflow-y: auto; }',
+    '.tdch-view-composer { flex: 0 0 auto; border-top: 1px solid var(--border); }',
+    '#tdChannelsView .tdch-composer-wrap { position: relative; }',
+    '#tdChannelsView .tdch-mention-pop:not([hidden]) { display: flex; flex-direction: column; gap: 2px; margin-top: 4px; }',
+    '.tdch-mention-item { background: transparent; border: none; color: var(--text); text-align: left; font-size: 12px; padding: 3px 8px; cursor: pointer; border-radius: 6px; }',
+    '.tdch-mention-item:hover, .tdch-mention-item.is-active { background: var(--td-elev-2, var(--surface)); }',
+    '@media (max-width: 760px) {',
+    '  #tdChannelsSection { padding: 4px 6px; }',
+    '  .tdch-view-backbar { padding: 6px 8px; }',
+    '  #tdChannelsView .tdch-composer-input { font-size: 16px; }',
+    '}',
+    '/* --- End Team Den Channels mount layout --- */',
+  ].join("\n");
+
+  function resolveMountDoc(doc) {
+    if (doc && typeof doc === "object") return doc;
+    if (typeof document !== "undefined" && document) return document;
+    return null;
+  }
+
+  function resolveMountWin(win) {
+    if (win && typeof win === "object") return win;
+    if (typeof window !== "undefined" && window) return window;
+    return null;
+  }
+
+  function resolveMountBridge(bridge, win) {
+    if (bridge && typeof bridge === "object") return bridge;
+    if (win && win._wolfedenTeamDenBridge && typeof win._wolfedenTeamDenBridge === "object") {
+      return win._wolfedenTeamDenBridge;
+    }
+    return null;
+  }
+
+  function mountGetAttr(el, name) {
+    if (!el || typeof el.getAttribute !== "function") return "";
+    const val = el.getAttribute(name);
+    return val === null || val === undefined ? "" : String(val);
+  }
+
+  function mountSafeCall(fn, fallback) {
+    try {
+      const val = fn();
+      return val === undefined ? fallback : val;
+    } catch (_) {
+      return fallback;
+    }
+  }
+
+  function mountQueryOne(node, selector) {
+    if (!node || typeof node.querySelector !== "function") return null;
+    return mountSafeCall(function () { return node.querySelector(selector); }, null);
+  }
+
+  function mountQueryAll(node, selector) {
+    if (!node || typeof node.querySelectorAll !== "function") return [];
+    return mountSafeCall(function () {
+      return Array.prototype.slice.call(node.querySelectorAll(selector));
+    }, []);
+  }
+
+  function getMountUiMode(d, w) {
+    if (w && w.WolfeDenUiMode && typeof w.WolfeDenUiMode.getCurrentUiMode === "function") {
+      const mode = mountSafeCall(function () { return w.WolfeDenUiMode.getCurrentUiMode(d); }, "standard");
+      return String(mode || "") === "power" ? "power" : "standard";
+    }
+    const html = d && d.documentElement ? d.documentElement : null;
+    return mountGetAttr(html, "data-ui-mode") === "power" ? "power" : "standard";
+  }
+
+  function makeMountSlot(d, id, cls) {
+    const el = d.createElement("div");
+    el.id = id;
+    el.className = cls;
+    el.setAttribute("data-tdch-slot", id);
+    return el;
+  }
+
+  function ensureMountSlot(view, d, id, cls) {
+    let slot = typeof d.getElementById === "function" ? d.getElementById(id) : null;
+    if (!slot && view && typeof view.appendChild === "function") {
+      slot = makeMountSlot(d, id, cls);
+      view.appendChild(slot);
+    }
+    return slot;
+  }
+
+  function ensureMountCss(d) {
+    if (!d || typeof d.getElementById !== "function" || typeof d.createElement !== "function") return null;
+    const found = d.getElementById(MOUNT_CSS_ID);
+    if (found && found.parentNode) return found; // a detached stale node is re-injected below
+    const style = d.createElement("style");
+    style.id = MOUNT_CSS_ID;
+    style.setAttribute("data-tdch-mount-css", "true");
+    style.textContent = TEAM_DEN_CHANNELS_MOUNT_CSS;
+    const host = d.head || d.body || d.documentElement || null;
+    if (host && typeof host.appendChild === "function") host.appendChild(style);
+    return style;
+  }
+
+  // Creates (or finds) every mount container around the frozen index.html
+  // anchors. Returns null when the page has neither a sidebar host nor a
+  // workspace host, so a partial DOM never half-mounts.
+  function buildMountChrome(d) {
+    if (!d || typeof d.getElementById !== "function" || typeof d.createElement !== "function") return null;
+
+    // 1. Sidebar section: a sibling right after #sessionList inside its pane,
+    //    so Phase 2 sidebar rebuilds (which only touch #sessionList) never
+    //    wipe the channels section.
+    let section = d.getElementById(SECTION_ID);
+    if (!section) {
+      const sessionList = d.getElementById("sessionList");
+      const host = (sessionList && sessionList.parentNode)
+        ? sessionList.parentNode
+        : (d.getElementById("appSidebar") || null);
+      if (host && typeof host.insertBefore === "function") {
+        section = d.createElement("section");
+        section.id = SECTION_ID;
+        section.className = "tdch-sidebar-section";
+        section.setAttribute("data-td-channels-section", "true");
+        section.setAttribute("aria-label", "Channels");
+        let ref = null;
+        if (sessionList && Array.isArray(host.children)) {
+          const idx = host.children.indexOf(sessionList);
+          if (idx !== -1 && host.children[idx + 1]) ref = host.children[idx + 1];
+        }
+        host.insertBefore(section, ref);
+      }
+    }
+    if (!section) return null;
+
+    // 2. Channel view: first child of #workspaceBody, ahead of .thread-col.
+    let view = d.getElementById(VIEW_ID);
+    if (!view) {
+      const wsHost = d.getElementById("workspaceBody");
+      if (!wsHost || typeof wsHost.insertBefore !== "function") return null;
+      view = d.createElement("div");
+      view.id = VIEW_ID;
+      view.className = "tdch-view";
+      view.setAttribute("data-tdch-active", "false");
+      if (view.style) view.style.display = "none";
+      const backbar = d.createElement("div");
+      backbar.className = "tdch-view-backbar";
+      const backBtn = d.createElement("button");
+      backBtn.type = "button";
+      backBtn.className = "tdch-back-btn";
+      backBtn.setAttribute("data-tdch-view-close", "true");
+      backBtn.textContent = "← Threads";
+      backbar.appendChild(backBtn);
+      view.appendChild(backbar);
+      view.appendChild(makeMountSlot(d, VIEW_HEADER_SLOT_ID, "tdch-view-header-slot"));
+      view.appendChild(makeMountSlot(d, VIEW_TIMELINE_SLOT_ID, "tdch-view-timeline"));
+      view.appendChild(makeMountSlot(d, VIEW_COMPOSER_SLOT_ID, "tdch-view-composer"));
+      wsHost.insertBefore(view, wsHost.firstChild || null);
+    }
+
+    const headerSlot = ensureMountSlot(view, d, VIEW_HEADER_SLOT_ID, "tdch-view-header-slot");
+    const timelineSlot = ensureMountSlot(view, d, VIEW_TIMELINE_SLOT_ID, "tdch-view-timeline");
+    const composerSlot = ensureMountSlot(view, d, VIEW_COMPOSER_SLOT_ID, "tdch-view-composer");
+    if (!headerSlot || !timelineSlot || !composerSlot) return null;
+    return {
+      section: section,
+      view: view,
+      headerSlot: headerSlot,
+      timelineSlot: timelineSlot,
+      composerSlot: composerSlot,
+    };
+  }
+
+  function mountTeamDenChannels(doc, win, opts) {
+    const d = resolveMountDoc(doc);
+    const w = resolveMountWin(win);
+    if (!d || !w) return null;
+    const existing = w[MOUNT_KEY];
+    if (existing && typeof existing === "object" && typeof existing.destroy === "function") {
+      return existing; // idempotent: the lifecycle may call mount on every sync
+    }
+    const o = (opts && typeof opts === "object") ? opts : {};
+
+    const chrome = buildMountChrome(d);
+    if (!chrome) return null;
+    const section = chrome.section;
+    const view = chrome.view;
+    const headerSlot = chrome.headerSlot;
+    const timelineSlot = chrome.timelineSlot;
+    const composerSlot = chrome.composerSlot;
+
+    let bridge = resolveMountBridge(o.bridge, w);
+    const ui = {
+      active: false,
+      filter: "all",
+      expandedBursts: [],
+      threadRootId: "",
+      mention: { visible: false, candidates: [], index: -1 },
+      destroyed: false,
+    };
+    const drafts = Object.create(null);
+    let alphas = [];
+    let hiddenThreadSurface = [];
+    let eventSource = null;
+
+    const fetchFn = typeof o.fetchFn === "function"
+      ? o.fetchFn
+      : (typeof w.fetch === "function" ? w.fetch.bind(w) : null);
+
+    const controller = createChannelController({
+      fetchFn: fetchFn,
+      win: w,
+      bridge: bridge,
+      onStateChange: function () { renderAll(); },
+    });
+
+    function mountBridgeNow() {
+      if (bridge && typeof bridge === "object") return bridge;
+      bridge = resolveMountBridge(null, w);
+      return bridge;
+    }
+
+    function bridgeSessions() {
+      const br = mountBridgeNow();
+      if (!br || typeof br.getSessions !== "function") return [];
+      const list = mountSafeCall(br.getSessions, []);
+      return Array.isArray(list) ? list : [];
+    }
+
+    function getDraft(cid) {
+      const key = String(cid || "");
+      const draft = drafts[key];
+      if (draft && typeof draft === "object") return draft;
+      const fresh = { text: "", suppressWake: false };
+      drafts[key] = fresh;
+      return fresh;
+    }
+
+    function composerOptions(suppressWake) {
+      return {
+        alphas: alphas,
+        sessions: bridgeSessions(),
+        suppressWake: suppressWake === true,
+        uiMode: getMountUiMode(d, w),
+      };
+    }
+
+    // --- rendering ----------------------------------------------------------
+
+    function renderSidebar() {
+      if (ui.destroyed) return;
+      const br = mountBridgeNow();
+      const councils = br && typeof br.getCouncils === "function" ? mountSafeCall(br.getCouncils, []) : [];
+      const projectId = br && typeof br.getActiveProjectId === "function" ? mountSafeCall(br.getActiveProjectId, "") : "";
+      const uiMode = getMountUiMode(d, w);
+      const st = controller.getState();
+      const grouped = groupChannelsForSidebar(st.channels, Array.isArray(councils) ? councils : [], {
+        uiMode: uiMode,
+        activeProjectId: String(projectId || ""),
+        nowMs: Date.now(),
+      });
+      section.innerHTML = renderChannelsSidebarHtml(grouped, st.activeChannelId, { uiMode: uiMode });
+    }
+
+    function renderComposer() {
+      const cid = controller.getActiveChannelId();
+      const channel = cid ? controller.getChannel(cid) : null;
+      if (!channel) {
+        composerSlot.innerHTML = "";
+        return;
+      }
+      const draft = getDraft(cid);
+      composerSlot.innerHTML = renderChannelComposerHtml(
+        channel,
+        { text: draft.text, suppressWake: draft.suppressWake },
+        composerOptions(draft.suppressWake)
+      );
+      ui.mention.visible = false;
+      ui.mention.candidates = [];
+      ui.mention.index = -1;
+    }
+
+    function renderView() {
+      if (ui.destroyed) return;
+      if (!ui.active) {
+        view.setAttribute("data-tdch-active", "false");
+        if (view.style) view.style.display = "none";
+        return;
+      }
+      const cid = controller.getActiveChannelId();
+      const channel = cid ? controller.getChannel(cid) : null;
+      view.setAttribute("data-tdch-active", "true");
+      if (view.style) view.style.display = "flex";
+      headerSlot.innerHTML = channel ? renderChannelHeaderHtml(channel, { filter: ui.filter }) : "";
+      const msgs = cid ? controller.getMessages(cid) : [];
+      timelineSlot.innerHTML = renderChannelTimelineHtml(msgs, {
+        nowMs: Date.now(),
+        alphas: alphas,
+        filter: ui.filter,
+        expandedBurstIds: ui.expandedBursts,
+      });
+      renderComposer();
+    }
+
+    function renderAll() {
+      renderSidebar();
+      renderView();
+    }
+
+    // --- thread-surface (Threads view) hide/restore ---------------------------
+
+    function hideThreadSurface() {
+      hiddenThreadSurface = [];
+      const els = [];
+      const header = typeof d.getElementById === "function" ? d.getElementById("threadHeader") : null;
+      if (header) els.push(header);
+      const col = mountQueryOne(d, ".thread-col");
+      if (col) els.push(col);
+      for (let i = 0; i < els.length; i += 1) {
+        const el = els[i];
+        if (!el || !el.style) continue;
+        const prev = typeof el.style.display === "string" ? el.style.display : "";
+        hiddenThreadSurface.push({ el: el, prev: prev });
+        el.style.display = "none";
+      }
+    }
+
+    function restoreThreadSurface() {
+      for (let i = 0; i < hiddenThreadSurface.length; i += 1) {
+        const saved = hiddenThreadSurface[i];
+        if (saved && saved.el && saved.el.style) saved.el.style.display = saved.prev;
+      }
+      hiddenThreadSurface = [];
+    }
+
+    // --- selection ------------------------------------------------------------
+
+    async function selectChannel(cid) {
+      const id = String(cid || "");
+      if (!id) return null;
+      const res = await controller.openChannel(id);
+      if (ui.destroyed) return res;
+      if (controller.getActiveChannelId() === id) {
+        ui.active = true;
+        ui.filter = "all";
+        ui.expandedBursts = [];
+        hideThreadSurface();
+        renderView();
+      }
+      return res;
+    }
+
+    function closeChannelView() {
+      ui.active = false;
+      ui.filter = "all";
+      ui.expandedBursts = [];
+      ui.threadRootId = "";
+      ui.mention.visible = false;
+      restoreThreadSurface();
+      deactivateDrawerTab();
+      if (controller.getActiveChannelId() !== "") {
+        controller.setActiveChannel(""); // emit -> renderAll hides the view + row highlight
+      } else {
+        renderView();
+      }
+    }
+
+    // --- thread drawer (reuses the Phase 2/3 #sideDrawer shell) ----------------
+
+    function ensureDrawerParts() {
+      const drawer = typeof d.getElementById === "function" ? d.getElementById("sideDrawer") : null;
+      if (!drawer || typeof d.createElement !== "function") return null;
+      let tab = typeof d.getElementById === "function" ? d.getElementById(DRAWER_TAB_ID) : null;
+      if (!tab) {
+        tab = d.createElement("button");
+        tab.type = "button";
+        tab.id = DRAWER_TAB_ID;
+        tab.className = "drawer-tab tdch-drawer-thread-tab";
+        // data-td-dtab (not data-dtab): the five Classic drawer tabs keep
+        // ownership of the data-dtab contract.
+        tab.setAttribute("data-td-dtab", "channels-thread");
+        tab.setAttribute("role", "tab");
+        tab.setAttribute("aria-selected", "false");
+        tab.textContent = "🧵 Thread";
+        const tabsBar = mountQueryOne(drawer, ".drawer-tabs");
+        if (tabsBar && typeof tabsBar.appendChild === "function") tabsBar.appendChild(tab);
+        else if (typeof drawer.appendChild === "function") drawer.appendChild(tab);
+        if (typeof tab.addEventListener === "function") {
+          tab.addEventListener("click", function () { openThreadDrawer(ui.threadRootId); });
+        }
+      }
+      let body = typeof d.getElementById === "function" ? d.getElementById(DRAWER_BODY_ID) : null;
+      if (!body) {
+        body = d.createElement("div");
+        body.id = DRAWER_BODY_ID;
+        body.className = "drawer-body tdch-drawer-thread-body";
+        body.setAttribute("data-td-dbody", "channels-thread");
+        body.setAttribute("role", "tabpanel");
+        if (body.style) body.style.display = "none";
+        if (typeof drawer.appendChild === "function") drawer.appendChild(body);
+        if (typeof body.addEventListener === "function") {
+          body.addEventListener("click", onDrawerClick);
+        }
+      }
+      return { drawer: drawer, tab: tab, body: body };
+    }
+
+    function deactivateDrawerTab() {
+      if (typeof d.getElementById !== "function") return;
+      const tab = d.getElementById(DRAWER_TAB_ID);
+      const body = d.getElementById(DRAWER_BODY_ID);
+      if (tab) {
+        if (tab.classList) tab.classList.remove("active");
+        if (typeof tab.setAttribute === "function") tab.setAttribute("aria-selected", "false");
+      }
+      if (body && body.style) body.style.display = "none";
+    }
+
+    function openThreadDrawer(msgId) {
+      const rid = String(msgId || "");
+      if (!rid) return null;
+      const parts = ensureDrawerParts();
+      if (!parts) return null;
+      const cid = controller.getActiveChannelId();
+      const msgs = cid ? controller.getMessages(cid) : [];
+      let root = null;
+      const replies = [];
+      for (let i = 0; i < msgs.length; i += 1) {
+        const m = (msgs[i] && typeof msgs[i] === "object") ? msgs[i] : null;
+        if (!m) continue;
+        if (String(m.id || "") === rid) root = m;
+        if (String(m.thread_root_id || "") === rid) replies.push(m);
+      }
+      if (!root) root = { id: rid, body: "", kind: "note", author: {} };
+      replies.sort(function (a, b) { return (Number(a.seq) || 0) - (Number(b.seq) || 0); });
+      ui.threadRootId = rid;
+      parts.body.innerHTML = renderThreadDrawerBodyHtml(root, replies, {
+        nowMs: Date.now(),
+        alphas: alphas,
+      });
+      // Activate this tab and deactivate sibling tabs/bodies (the convention
+      // team-den-phase3.js uses for the artifacts/roster tabs).
+      const tabs = mountQueryAll(parts.drawer, ".drawer-tab");
+      const bodies = mountQueryAll(parts.drawer, ".drawer-body");
+      for (let i = 0; i < tabs.length; i += 1) {
+        const t = tabs[i];
+        if (t === parts.tab) {
+          if (t.classList) t.classList.add("active");
+          if (typeof t.setAttribute === "function") t.setAttribute("aria-selected", "true");
+        } else {
+          if (t.classList) t.classList.remove("active");
+          if (typeof t.setAttribute === "function") t.setAttribute("aria-selected", "false");
+        }
+      }
+      for (let i = 0; i < bodies.length; i += 1) {
+        const b = bodies[i];
+        if (!b || !b.style) continue;
+        b.style.display = (b === parts.body) ? "block" : "none";
+      }
+      const br = mountBridgeNow();
+      if (br && typeof br.setDrawerOpen === "function") {
+        mountSafeCall(function () { br.setDrawerOpen(true); }, null);
+      }
+      return parts;
+    }
+
+    function onDrawerClick(ev) {
+      if (ui.destroyed) return;
+      const target = ev && ev.target ? ev.target : null;
+      if (!target || typeof target.closest !== "function") return;
+      const submit = target.closest("[data-thread-reply-submit]");
+      if (submit) {
+        const p = submitThreadReply(mountGetAttr(submit, "data-thread-root-id"));
+        if (p && typeof p.catch === "function") p.catch(function () {});
+        return;
+      }
+      const chip = target.closest("[data-reaction-emoji]");
+      if (chip) {
+        const card = typeof chip.closest === "function" ? chip.closest("[data-msg-id]") : null;
+        const cid = controller.getActiveChannelId();
+        if (cid && card) {
+          controller.toggleReaction(cid, mountGetAttr(card, "data-msg-id"), mountGetAttr(chip, "data-reaction-emoji"));
+        }
+      }
+    }
+
+    async function submitThreadReply(rootId) {
+      const rid = String(rootId || ui.threadRootId || "");
+      const cid = controller.getActiveChannelId();
+      if (!cid || !rid) return null;
+      const parts = ensureDrawerParts();
+      if (!parts) return null;
+      const input = mountQueryOne(parts.body, "[data-thread-reply-input]");
+      const text = input && typeof input.value === "string" ? input.value : "";
+      if (!text.trim()) return null;
+      const res = await controller.postMessage(cid, text, { threadRootId: rid });
+      if (res && res.ok && !ui.destroyed) {
+        if (input) input.value = "";
+        renderView();
+        openThreadDrawer(rid);
+      }
+      return res;
+    }
+
+    // --- composer: live wake pill, suppress toggle, mention pop, Enter-to-post --
+
+    function updateComposerLive(cid) {
+      const draft = getDraft(cid);
+      const analysis = analyzeComposerDraft(draft.text, alphas, {
+        sessions: bridgeSessions(),
+        suppressWake: draft.suppressWake === true,
+      });
+      // Targeted updates only (never re-render the textarea): focus + caret survive.
+      const pill = mountQueryOne(composerSlot, "[data-wake-mode]");
+      if (pill) {
+        const mode = String(analysis.wakePreview.mode || "zero_token");
+        let cls = "tdch-wake-pill tdch-wake-pill--zero";
+        let icon = "⚡ ";
+        if (mode === "wake") {
+          cls = "tdch-wake-pill tdch-wake-pill--wake";
+          icon = "🔔 ";
+        } else if (mode === "suppressed") {
+          cls = "tdch-wake-pill tdch-wake-pill--suppressed";
+        }
+        let label = String(analysis.wakePreview.label || ZERO_TOKEN_LABEL);
+        if (mode === "wake" && getMountUiMode(d, w) === "power" && analysis.wakePreview.powerSuffix) {
+          label += " " + analysis.wakePreview.powerSuffix;
+        }
+        pill.className = cls;
+        pill.setAttribute("data-wake-mode", mode);
+        pill.textContent = icon + label;
+      }
+      const suppressBtn = mountQueryOne(composerSlot, "[data-channel-suppress-wake]");
+      if (suppressBtn && typeof suppressBtn.setAttribute === "function") {
+        suppressBtn.setAttribute("aria-pressed", draft.suppressWake === true ? "true" : "false");
+      }
+      let hint = mountQueryOne(composerSlot, "[data-tdch-broadcast-hint]");
+      if (analysis.broadcastHint) {
+        if (!hint && typeof d.createElement === "function" && typeof composerSlot.appendChild === "function") {
+          hint = d.createElement("div");
+          hint.className = "tdch-broadcast-hint";
+          hint.setAttribute("data-tdch-broadcast-hint", "true");
+          hint.textContent = BROADCAST_HINT;
+          composerSlot.appendChild(hint);
+        }
+      } else if (hint && hint.parentNode && typeof hint.parentNode.removeChild === "function") {
+        hint.parentNode.removeChild(hint);
+      }
+    }
+
+    function mentionTokenAt(text, caret) {
+      const before = String(text || "").slice(0, Math.max(0, caret));
+      const m = before.match(/@[a-zA-Z0-9_-]{0,32}$/);
+      if (!m) return null;
+      return { query: m[0].slice(1), start: before.length - m[0].length };
+    }
+
+    function hideMentionPop() {
+      ui.mention.visible = false;
+      ui.mention.candidates = [];
+      ui.mention.index = -1;
+      const pop = mountQueryOne(composerSlot, "[data-tdch-mention-pop]");
+      if (!pop) return;
+      if (typeof pop.setAttribute === "function") pop.setAttribute("hidden", "");
+      if (pop.style) pop.style.display = "none";
+    }
+
+    function renderMentionPop() {
+      const pop = mountQueryOne(composerSlot, "[data-tdch-mention-pop]");
+      if (!pop) return;
+      const cands = ui.mention.candidates;
+      const parts = [];
+      for (let i = 0; i < cands.length; i += 1) {
+        const c = cands[i];
+        const active = i === ui.mention.index;
+        parts.push('<button type="button" class="tdch-mention-item' + (active ? " is-active" : "") + '" data-mention-handle="' + escHtml(c.handle) + '" data-mention-index="' + i + '">' + escHtml((c.avatarEmoji || "") + " " + (c.displayName || c.handle) + " @" + c.handle) + '</button>');
+      }
+      pop.innerHTML = parts.join("");
+      if (ui.mention.visible && cands.length > 0) {
+        if (typeof pop.removeAttribute === "function") pop.removeAttribute("hidden");
+        if (pop.style) pop.style.display = "flex";
+      } else {
+        if (typeof pop.setAttribute === "function") pop.setAttribute("hidden", "");
+        if (pop.style) pop.style.display = "none";
+      }
+    }
+
+    function updateMentionPop(input, text) {
+      const caret = Number.isFinite(input && input.selectionStart) ? input.selectionStart : String(text || "").length;
+      const token = mentionTokenAt(text, caret);
+      if (!token) {
+        hideMentionPop();
+        return;
+      }
+      const candidates = filterMentionCandidates(token.query, alphas, bridgeSessions());
+      if (candidates.length === 0) {
+        hideMentionPop();
+        return;
+      }
+      ui.mention.candidates = candidates;
+      ui.mention.index = -1;
+      ui.mention.visible = true;
+      renderMentionPop();
+    }
+
+    function acceptMention(input, index) {
+      const cid = controller.getActiveChannelId();
+      if (!cid || !input) return false;
+      const idx = Number(index);
+      const cands = ui.mention.candidates;
+      const chosen = (Number.isFinite(idx) && idx >= 0 && idx < cands.length)
+        ? cands[idx]
+        : (cands.length === 1 ? cands[0] : null);
+      if (!chosen) return false;
+      const draft = getDraft(cid);
+      const caret = Number.isFinite(input.selectionStart) ? input.selectionStart : draft.text.length;
+      const token = mentionTokenAt(draft.text, caret);
+      if (!token) return false;
+      const next = draft.text.slice(0, token.start) + "@" + chosen.handle + " " + draft.text.slice(caret);
+      draft.text = next;
+      if (typeof input.value !== "undefined") input.value = next;
+      hideMentionPop();
+      updateComposerLive(cid);
+      return true;
+    }
+
+    function findComposerInput(target) {
+      if (!target || typeof target.closest !== "function") return null;
+      return target.closest("[data-channel-composer-input]");
+    }
+
+    function onComposerInput(ev) {
+      if (ui.destroyed) return;
+      const input = findComposerInput(ev && ev.target ? ev.target : null);
+      if (!input) return;
+      const cid = controller.getActiveChannelId();
+      if (!cid) return;
+      const draft = getDraft(cid);
+      draft.text = typeof input.value === "string" ? input.value : "";
+      updateComposerLive(cid);
+      updateMentionPop(input, draft.text);
+    }
+
+    function onComposerKeydown(ev) {
+      if (ui.destroyed || !ev) return;
+      const input = findComposerInput(ev.target ? ev.target : null);
+      if (!input) return;
+      const key = String(ev.key || "");
+      const prevent = function () {
+        if (typeof ev.preventDefault === "function") ev.preventDefault();
+      };
+      if (key === "Escape") {
+        if (ui.mention.visible) {
+          hideMentionPop();
+          prevent();
+        }
+        return;
+      }
+      if (ui.mention.visible && ui.mention.candidates.length > 0) {
+        if (key === "ArrowDown" || key === "ArrowUp") {
+          const n = ui.mention.candidates.length;
+          const step = key === "ArrowDown" ? 1 : -1;
+          ui.mention.index = ui.mention.index < 0
+            ? (step > 0 ? 0 : n - 1)
+            : (ui.mention.index + step + n) % n;
+          renderMentionPop();
+          prevent();
+          return;
+        }
+        if (key === "Tab" || key === "Enter") {
+          if (acceptMention(input, ui.mention.index)) {
+            prevent();
+            return;
+          }
+          if (key === "Tab") {
+            prevent();
+            return;
+          }
+        }
+      }
+      if (key === "Enter" && !ev.shiftKey) {
+        // The channel composer posts with Enter (no send button; spec §5.3).
+        prevent();
+        const p = submitDraft();
+        if (p && typeof p.catch === "function") p.catch(function () {});
+      }
+    }
+
+    async function submitDraft() {
+      const cid = controller.getActiveChannelId();
+      if (!cid) return null;
+      const draft = getDraft(cid);
+      const text = String(draft.text || "");
+      if (!text.trim()) return null;
+      const res = await controller.postMessage(cid, text, { suppressWake: draft.suppressWake === true });
+      if (res && res.ok && !ui.destroyed) {
+        draft.text = "";
+        const input = mountQueryOne(composerSlot, "[data-channel-composer-input]");
+        if (input) input.value = "";
+        hideMentionPop();
+        renderComposer();
+        renderSidebar();
+      }
+      return res;
+    }
+
+    // --- delegated clicks: sidebar section, channel view, document -------------
+
+    function onSectionClick(ev) {
+      if (ui.destroyed) return;
+      const target = ev && ev.target ? ev.target : null;
+      if (!target || typeof target.closest !== "function") return;
+      let hit = target.closest("[data-council-id]");
+      if (hit) {
+        // Councils keep their existing selection flow; the channel view just
+        // gets out of the way.
+        closeChannelView();
+        const br = mountBridgeNow();
+        const councilId = mountGetAttr(hit, "data-council-id");
+        if (br && typeof br.selectCouncil === "function" && councilId) {
+          mountSafeCall(function () { br.selectCouncil(councilId); }, null);
+        }
+        return;
+      }
+      hit = target.closest("[data-channel-id]");
+      if (hit) {
+        const cid = mountGetAttr(hit, "data-channel-id");
+        if (cid) {
+          const p = selectChannel(cid);
+          if (p && typeof p.catch === "function") p.catch(function () {});
+        }
+        return;
+      }
+      hit = target.closest("[data-channel-new]");
+      if (hit) {
+        if (mountGetAttr(hit, "data-channel-new") === "council") newCouncil();
+        else {
+          const p = newChannel();
+          if (p && typeof p.catch === "function") p.catch(function () {});
+        }
+      }
+    }
+
+    function onViewClick(ev) {
+      if (ui.destroyed) return;
+      const target = ev && ev.target ? ev.target : null;
+      if (!target || typeof target.closest !== "function") return;
+      let hit = target.closest("[data-tdch-view-close]");
+      if (hit) {
+        closeChannelView();
+        return;
+      }
+      hit = target.closest("[data-mention-handle]");
+      if (hit) {
+        const input = mountQueryOne(composerSlot, "[data-channel-composer-input]");
+        const accepted = acceptMention(input, Number(mountGetAttr(hit, "data-mention-index")));
+        if (accepted && typeof ev.preventDefault === "function") ev.preventDefault();
+        return;
+      }
+      hit = target.closest("[data-channel-suppress-wake]");
+      if (hit) {
+        const cid = controller.getActiveChannelId();
+        if (!cid) return;
+        const draft = getDraft(cid);
+        draft.suppressWake = !draft.suppressWake;
+        renderComposer();
+        updateComposerLive(cid); // keeps pill + aria-pressed in step with the draft
+        return;
+      }
+      hit = target.closest("[data-channel-filter]");
+      if (hit) {
+        ui.filter = String(mountGetAttr(hit, "data-channel-filter") || "all");
+        renderView();
+        return;
+      }
+      hit = target.closest("[data-burst-toggle]");
+      if (hit) {
+        const bid = mountGetAttr(hit, "data-burst-toggle");
+        const at = ui.expandedBursts.indexOf(bid);
+        if (at === -1) ui.expandedBursts.push(bid);
+        else ui.expandedBursts.splice(at, 1);
+        renderView();
+        return;
+      }
+      hit = target.closest("[data-open-channel-thread]");
+      if (hit) {
+        openThreadDrawer(mountGetAttr(hit, "data-open-channel-thread"));
+        return;
+      }
+      hit = target.closest("[data-channel-react]");
+      if (hit) {
+        const cid = controller.getActiveChannelId();
+        const mid = mountGetAttr(hit, "data-msg-id");
+        const emoji = mountGetAttr(hit, "data-channel-react");
+        if (cid && mid && emoji) controller.toggleReaction(cid, mid, emoji);
+        return;
+      }
+      hit = target.closest("[data-reaction-emoji]");
+      if (hit) {
+        const cid = controller.getActiveChannelId();
+        const card = typeof hit.closest === "function" ? hit.closest("[data-msg-id]") : null;
+        if (cid && card) {
+          controller.toggleReaction(cid, mountGetAttr(card, "data-msg-id"), mountGetAttr(hit, "data-reaction-emoji"));
+        }
+        return;
+      }
+      hit = target.closest("[data-channel-archive]");
+      if (hit) {
+        const cid = mountGetAttr(hit, "data-channel-archive");
+        const st = mountGetAttr(hit, "data-channel-archive-state");
+        if (cid) controller.toggleArchive(cid, st !== "archived");
+        return;
+      }
+      hit = target.closest("[data-channel-edit-pin]");
+      if (hit) {
+        const p = editPinnedSummary(mountGetAttr(hit, "data-channel-edit-pin"));
+        if (p && typeof p.catch === "function") p.catch(function () {});
+        return;
+      }
+      hit = target.closest("[data-tdch-pin-banner]");
+      if (hit && typeof hit.setAttribute === "function") {
+        const open = mountGetAttr(hit, "data-tdch-pin-open") === "true";
+        hit.setAttribute("data-tdch-pin-open", open ? "false" : "true");
+        return;
+      }
+      hit = target.closest("[data-open-epic]");
+      if (hit) openEpic(mountGetAttr(hit, "data-open-epic"));
+    }
+
+    function onDocClick(ev) {
+      if (ui.destroyed || !ui.active) return;
+      const target = ev && ev.target ? ev.target : null;
+      if (!target || typeof target.closest !== "function") return;
+      if (!target.closest("#sessionList")) return;
+      // Session/council selection flows stay in charge of #sessionList rows;
+      // the channel view only closes so Threads/Councils behaviour is kept.
+      closeChannelView();
+    }
+
+    // --- header actions --------------------------------------------------------
+
+    async function editPinnedSummary(cid) {
+      const id = String(cid || "");
+      if (!id) return null;
+      if (typeof w.prompt !== "function") return null;
+      const channel = controller.getChannel(id);
+      const current = channel ? String(channel.pinned_summary || "") : "";
+      const next = mountSafeCall(function () { return w.prompt("Pinned summary (max 280 chars):", current); }, null);
+      if (next === null || next === undefined) return null;
+      const text = String(next);
+      if (text.trim() === current.trim()) return null;
+      return controller.updatePinnedSummary(id, text);
+    }
+
+    function openEpic(epicId) {
+      const id = String(epicId || "");
+      if (!id) return null;
+      const br = mountBridgeNow();
+      if (!br || typeof br.switchView !== "function") return null;
+      return mountSafeCall(function () { return br.switchView("tasks", { epic: id }); }, null);
+    }
+
+    async function newChannel() {
+      if (typeof o.onNewChannel === "function") {
+        return mountSafeCall(function () { return o.onNewChannel(); }, null);
+      }
+      if (typeof w.prompt !== "function" || typeof fetchFn !== "function") return null;
+      const slug = mountSafeCall(function () { return w.prompt("New channel slug (letters, digits, dashes):", ""); }, null);
+      if (slug === null) return null;
+      const clean = String(slug || "").trim().toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, "-")
+        .replace(/^-+|-+$/g, "");
+      if (!clean) return null;
+      const br = mountBridgeNow();
+      const pid = br && typeof br.getActiveProjectId === "function" ? mountSafeCall(br.getActiveProjectId, "") : "";
+      let res = null;
+      try {
+        res = await fetchFn(CREATE_CHANNEL_URL, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ project_id: String(pid || ""), kind: "custom", slug: clean }),
+        });
+      } catch (_) {
+        return null;
+      }
+      let data = null;
+      try {
+        data = (res && typeof res.json === "function") ? await res.json() : null;
+      } catch (_) {
+        data = null;
+      }
+      if (data && typeof data === "object" && !ui.destroyed) {
+        const rec = (data.channel && typeof data.channel === "object") ? data.channel : null;
+        await controller.loadChannels();
+        if (rec && rec.id) await selectChannel(String(rec.id));
+      }
+      return data;
+    }
+
+    function newCouncil() {
+      // Council creation has no frozen UI anchor yet; the lifecycle can supply
+      // its own handler instead.
+      if (typeof o.onNewCouncil === "function") {
+        return mountSafeCall(function () { return o.onNewCouncil(); }, null);
+      }
+      return null;
+    }
+
+    // --- SSE (channel_* events ride /api/events via _SIDEBAR_SSE_HUB) ----------
+
+    function connectSse() {
+      let es = null;
+      try {
+        if (typeof o.eventSource === "function") es = o.eventSource(SSE_ENDPOINT);
+        else if (typeof w.EventSource === "function") es = new w.EventSource(SSE_ENDPOINT);
+      } catch (_) {
+        es = null;
+      }
+      if (!es || typeof es.addEventListener !== "function") {
+        eventSource = null;
+        return;
+      }
+      eventSource = es;
+      for (let i = 0; i < CHANNELS_SSE_EVENTS.length; i += 1) {
+        const name = CHANNELS_SSE_EVENTS[i];
+        try {
+          es.addEventListener(name, function (ev) {
+            if (ui.destroyed) return;
+            let payload = null;
+            try {
+              payload = JSON.parse(String((ev && ev.data) || "{}"));
+            } catch (_) {
+              payload = null;
+            }
+            controller.handleSseEvent(name, payload || {});
+          });
+        } catch (_) { /* a missing listener never breaks the mount */ }
+      }
+    }
+
+    function closeSse() {
+      if (eventSource && typeof eventSource.close === "function") {
+        mountSafeCall(function () { eventSource.close(); }, null);
+      }
+      eventSource = null;
+    }
+
+    // --- roster (/api/alphas drives canonical display names; best-effort) ------
+
+    function loadRoster() {
+      if (typeof fetchFn !== "function") return;
+      let p = null;
+      try {
+        p = fetchFn(ROSTER_URL, { method: "GET", headers: { "Content-Type": "application/json" } });
+      } catch (_) {
+        return;
+      }
+      if (!p || typeof p.then !== "function") return;
+      p.then(function (resp) {
+        if (!resp || typeof resp.json !== "function") return null;
+        return resp.json();
+      }).then(function (data) {
+        if (ui.destroyed) return;
+        if (data && Array.isArray(data.alphas)) {
+          alphas = data.alphas;
+          renderAll();
+        }
+      }).catch(function () { /* roster is best-effort; renderers fall back */ });
+    }
+
+    // --- teardown ---------------------------------------------------------------
+
+    function destroy() {
+      if (ui.destroyed) return false;
+      ui.destroyed = true;
+      ui.active = false;
+      restoreThreadSurface();
+      deactivateDrawerTab();
+      closeSse();
+      // Remove every injected node; listeners die with their nodes. The
+      // document-level click guard is neutralised by ui.destroyed (harness
+      // DOMs have no removeEventListener, so the flag is the portable way).
+      const drop = function (el) {
+        if (el && el.parentNode && typeof el.parentNode.removeChild === "function") {
+          el.parentNode.removeChild(el);
+        }
+      };
+      drop(section);
+      drop(view);
+      if (typeof d.getElementById === "function") {
+        drop(d.getElementById(DRAWER_TAB_ID));
+        drop(d.getElementById(DRAWER_BODY_ID));
+        drop(d.getElementById(MOUNT_CSS_ID));
+      }
+      // Never lose a read cursor that a debounce was still holding.
+      try {
+        const flushing = controller.flushPendingRead();
+        if (flushing && typeof flushing.catch === "function") flushing.catch(function () {});
+      } catch (_) {}
+      if (w[MOUNT_KEY] === handle) delete w[MOUNT_KEY];
+      return true;
+    }
+
+    // --- boot ---------------------------------------------------------------------
+
+    if (typeof section.addEventListener === "function") section.addEventListener("click", onSectionClick);
+    if (typeof view.addEventListener === "function") {
+      view.addEventListener("click", onViewClick);
+      view.addEventListener("input", onComposerInput);
+      view.addEventListener("keydown", onComposerKeydown);
+    }
+    if (typeof d.addEventListener === "function") d.addEventListener("click", onDocClick);
+
+    ensureMountCss(d);
+    connectSse();
+    renderAll();
+    try {
+      const loading = controller.loadChannels();
+      if (loading && typeof loading.catch === "function") loading.catch(function () {});
+    } catch (_) {}
+    loadRoster();
+
+    const handle = {
+      controller: controller,
+      selectChannel: selectChannel,
+      closeChannelView: closeChannelView,
+      openThreadDrawer: openThreadDrawer,
+      submitDraft: submitDraft,
+      refreshSidebar: renderSidebar,
+      refreshRoster: loadRoster,
+      getActiveChannelId: function () { return controller.getActiveChannelId(); },
+      destroy: destroy,
+    };
+    w[MOUNT_KEY] = handle;
+    return handle;
+  }
+
+  function unmountTeamDenChannels(win) {
+    const w = resolveMountWin(win);
+    if (!w) return false;
+    const handle = w[MOUNT_KEY];
+    if (!handle || typeof handle.destroy !== "function") return false;
+    return Boolean(handle.destroy());
+  }
+
+  // ---------------------------------------------------------------------------
   // Exports
   // ---------------------------------------------------------------------------
 
@@ -1897,5 +2991,14 @@
     renderChannelComposerHtml: renderChannelComposerHtml,
     renderThreadDrawerBodyHtml: renderThreadDrawerBodyHtml,
     createChannelController: createChannelController,
+    MOUNT_KEY: MOUNT_KEY,
+    SECTION_ID: SECTION_ID,
+    VIEW_ID: VIEW_ID,
+    DRAWER_TAB_ID: DRAWER_TAB_ID,
+    DRAWER_BODY_ID: DRAWER_BODY_ID,
+    SSE_ENDPOINT: SSE_ENDPOINT,
+    TEAM_DEN_CHANNELS_MOUNT_CSS: TEAM_DEN_CHANNELS_MOUNT_CSS,
+    mountTeamDenChannels: mountTeamDenChannels,
+    unmountTeamDenChannels: unmountTeamDenChannels,
   };
 });

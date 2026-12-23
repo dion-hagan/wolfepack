@@ -31,6 +31,7 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 MODULE_JS = ROOT / "packages" / "wolfeden" / "js" / "team-den-channels.js"
+PHASE2_JS = ROOT / "packages" / "wolfeden" / "js" / "team-den-phase2.js"
 
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -40,11 +41,32 @@ from tests._isolation import install_test_sandbox  # noqa: E402
 install_test_sandbox()
 
 REQUIRE_LINE = "const api = require(" + json.dumps(str(MODULE_JS)) + ");\n"
+PHASE2_REQUIRE_LINE = "const phase2 = require(" + json.dumps(str(PHASE2_JS)) + ");\n"
 
 
 def _script(js_body: str) -> str:
     """Wrap a JS body so it can require the module under test."""
     return REQUIRE_LINE + js_body
+
+
+def _dom_script(js_body: str) -> str:
+    """Wrap a JS body with both Team Den modules, the fake DOM harness and fixtures."""
+    return REQUIRE_LINE + PHASE2_REQUIRE_LINE + DOM_HARNESS_JS + FIXTURES_JS + js_body
+
+
+def _run_dom(js_body: str):
+    """Run a synchronous fake-DOM integration script; returns its JSON stdout."""
+    return _run_node(_dom_script(js_body))
+
+
+def _run_dom_async(js_body: str):
+    """Run an async fake-DOM integration script; fails loudly on rejection."""
+    wrapped = (
+        "(async function () {\n"
+        + js_body
+        + "\n})().catch(function (e) { console.error(String((e && e.stack) || e)); process.exit(1); });\n"
+    )
+    return _run_node(_dom_script(wrapped))
 
 
 def _run_node(script: str):
@@ -152,6 +174,386 @@ function mkFakeWin() {
 }
 """
 
+# ---------------------------------------------------------------------------
+# Fake-DOM harness for the normal-browser mount integration tests (wp-m2a.3).
+# Same shape as the harness in tests/test_team_den_phase2_ui.py, plus:
+#   - document.querySelector implemented via queryAll (the mount looks up
+#     .thread-col / .drawer-tabs / [data-*] nodes through it),
+#   - removeChild deletes the idMap entry (mirrors real-DOM getElementById),
+#   - FakeEventSource, route-keyed fetch mock and a controllable window with
+#     timers, so the 400 ms read debounce is asserted, never awaited.
+# innerHTML remains a string store: rendered HTML is NOT parsed, so interactive
+# tests append stub elements carrying the same data attributes the renderers
+# emit (the established pattern in tests/test_team_den_phase2_ui.py).
+# ---------------------------------------------------------------------------
+
+DOM_HARNESS_JS = r"""
+function makeClassList(el) {
+  const set = new Set();
+  return {
+    add() { for (const c of arguments) if (c) set.add(c); el._syncCls(); },
+    remove() { for (const c of arguments) set.delete(c); el._syncCls(); },
+    contains(c) { return set.has(c); },
+    toggle(c, force) {
+      const next = force === undefined ? !set.has(c) : Boolean(force);
+      if (next) set.add(c); else set.delete(c);
+      el._syncCls();
+      return next;
+    },
+    _set: set,
+  };
+}
+
+function makeEl(tag, id) {
+  const el = {
+    tagName: String(tag || "DIV").toUpperCase(),
+    id: id || "",
+    attrs: Object.create(null),
+    style: {},
+    children: [],
+    parentNode: null,
+    listeners: Object.create(null),
+    _text: "",
+    _innerHTML: "",
+    get firstChild() { return this.children[0] || null; },
+    get className() { return Array.from(this.classList._set).join(" "); },
+    set className(val) {
+      this.classList._set.clear();
+      String(val || "").split(/\s+/).filter(Boolean).forEach(c => this.classList._set.add(c));
+    },
+    _syncCls() {},
+    get textContent() {
+      if (this.children.length === 0) return this._text;
+      return this._text + this.children.map(c => c.textContent).join("");
+    },
+    set textContent(v) { this._text = String(v == null ? "" : v); this.children = []; },
+    get innerHTML() { return this._innerHTML; },
+    set innerHTML(v) { this._innerHTML = String(v == null ? "" : v); },
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+    getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; },
+    removeAttribute(k) { delete this.attrs[k]; },
+    appendChild(child) {
+      if (!child) return child;
+      if (child._isFrag) {
+        for (const c of child.children.slice()) this.appendChild(c);
+        return child;
+      }
+      if (child.parentNode && child.parentNode.children) {
+        const idx = child.parentNode.children.indexOf(child);
+        if (idx !== -1) child.parentNode.children.splice(idx, 1);
+      }
+      child.parentNode = this;
+      this.children.push(child);
+      return child;
+    },
+    insertBefore(child, ref) {
+      if (!ref) return this.appendChild(child);
+      if (child.parentNode && child.parentNode.children) {
+        const old = child.parentNode.children.indexOf(child);
+        if (old !== -1) child.parentNode.children.splice(old, 1);
+      }
+      const idx = this.children.indexOf(ref);
+      child.parentNode = this;
+      if (idx === -1) this.children.push(child);
+      else this.children.splice(idx, 0, child);
+      return child;
+    },
+    removeChild(child) {
+      const idx = this.children.indexOf(child);
+      if (idx !== -1) {
+        this.children.splice(idx, 1);
+        child.parentNode = null;
+        // Mirror the real DOM: a removed element is no longer found by id.
+        if (child.id && idMap.get(child.id) === child) idMap.delete(child.id);
+      }
+      return child;
+    },
+    replaceChildren(node) {
+      this.children = [];
+      if (node) this.appendChild(node);
+    },
+    addEventListener(type, fn) {
+      if (!this.listeners[type]) this.listeners[type] = [];
+      this.listeners[type].push(fn);
+    },
+    dispatch(type, ev) {
+      const base = Object.assign({ target: this, _stopped: false, stopPropagation() { this._stopped = true; } }, ev || {});
+      let cur = this;
+      while (cur) {
+        for (const fn of (cur.listeners && cur.listeners[type] ? cur.listeners[type] : [])) fn(base);
+        if (base._stopped) break;
+        cur = cur.parentNode;
+      }
+    },
+    click() { this.dispatch("click"); },
+    contains(other) {
+      let cur = other;
+      while (cur) { if (cur === this) return true; cur = cur.parentNode; }
+      return false;
+    },
+    closest(sel) {
+      let cur = this;
+      while (cur) {
+        if (matches(cur, sel)) return cur;
+        cur = cur.parentNode;
+      }
+      return null;
+    },
+    querySelector(sel) { return queryAll(this, sel)[0] || null; },
+    querySelectorAll(sel) { return queryAll(this, sel); },
+  };
+  el.classList = makeClassList(el);
+  return el;
+}
+
+function matches(el, sel) {
+  if (!el || !sel) return false;
+  const s = sel.trim();
+  if (s.startsWith(".")) {
+    const m = s.match(/^\.([a-zA-Z0-9_-]+)\[([a-zA-Z0-9_-]+)(?:="([^"]*)")?\]$/);
+    if (m) {
+      return Boolean(el.classList) && el.classList.contains(m[1])
+        && (m[3] !== undefined ? el.getAttribute(m[2]) === m[3] : el.getAttribute(m[2]) !== null);
+    }
+    return Boolean(el.classList) && el.classList.contains(s.slice(1));
+  }
+  if (s.startsWith("#")) return el.id === s.slice(1);
+  const attrM = s.match(/^\[([a-zA-Z0-9_-]+)(?:="([^"]*)")?\]$/);
+  if (attrM) {
+    if (typeof el.getAttribute !== "function") return false;
+    return attrM[2] !== undefined ? el.getAttribute(attrM[1]) === attrM[2] : el.getAttribute(attrM[1]) !== null;
+  }
+  return false;
+}
+
+function queryAll(root, sel) {
+  const out = [];
+  (function walk(node) {
+    for (const c of node.children || []) {
+      if (matches(c, sel)) out.push(c);
+      walk(c);
+    }
+  })(root);
+  return out;
+}
+
+const idMap = new Map();
+function reg(el) { if (el.id) idMap.set(el.id, el); return el; }
+
+function buildDoc() {
+  const htmlEl = makeEl("HTML");
+  htmlEl.setAttribute("data-layout", "classic");
+  const body = makeEl("BODY");
+  htmlEl.appendChild(body);
+  const doc = {
+    documentElement: htmlEl,
+    children: [htmlEl],
+    listeners: Object.create(null),
+    getElementById(id) { return idMap.get(id) || null; },
+    createElement(tag) {
+      const e = makeEl(tag);
+      let proxy;
+      proxy = new Proxy(e, {
+        set(target, prop, val) {
+          target[prop] = val;
+          // Register the proxy itself: the tree holds proxies, so identity
+          // comparisons (indexOf) and removeChild cleanup must agree.
+          if (prop === "id" && val) idMap.set(val, proxy);
+          return true;
+        }
+      });
+      return proxy;
+    },
+    createDocumentFragment() { return { _isFrag: true, children: [], appendChild(c) { this.children.push(c); return c; } }; },
+    addEventListener(type, fn) {
+      if (!this.listeners[type]) this.listeners[type] = [];
+      this.listeners[type].push(fn);
+    },
+    dispatch(type, ev) {
+      for (const fn of (this.listeners[type] || [])) fn(ev || {});
+    },
+    querySelector(sel) { return queryAll(this, sel)[0] || null; },
+    querySelectorAll(sel) { return queryAll(this, sel); },
+  };
+  return { doc: doc, body: body };
+}
+
+// --- Fake EventSource: the mount opens its own on /api/events ----------------
+
+function FakeEventSource(url) {
+  this.url = url;
+  this.listeners = Object.create(null);
+  this.closed = false;
+  FakeEventSource.instances.push(this);
+}
+FakeEventSource.instances = [];
+FakeEventSource.prototype.addEventListener = function (type, fn) {
+  if (!this.listeners[type]) this.listeners[type] = [];
+  this.listeners[type].push(fn);
+};
+FakeEventSource.prototype.dispatch = function (name, dataObj) {
+  const ev = { data: JSON.stringify(dataObj) };
+  const fns = this.listeners[name] || [];
+  for (let i = 0; i < fns.length; i += 1) fns[i](ev);
+};
+FakeEventSource.prototype.close = function () { this.closed = true; };
+
+// --- Route-keyed fetch mock ("METHOD /path", query string stripped) -----------
+
+function mkRouteFetch(routes) {
+  const calls = [];
+  const fn = function (url, init) {
+    const method = (init && init.method) || "GET";
+    const key = method + " " + String(url).split("?")[0];
+    calls.push({
+      key: key,
+      url: String(url),
+      method: method,
+      body: init && init.body ? JSON.parse(init.body) : null,
+    });
+    const step = routes[key] || { data: { ok: true } };
+    if (step.reject) return Promise.reject(new Error(step.reject));
+    return Promise.resolve(mkResp(step.status || 200, step.data));
+  };
+  fn.calls = calls;
+  return fn;
+}
+
+// --- Controllable window: every setTimeout the modules use goes through
+// fakeWin.timers so tests assert the 400 ms read debounce without waiting. -----
+
+function mkControllableWin(bridge, routes) {
+  const storeMap = new Map();
+  const w = {
+    localStorage: {
+      getItem(k) { return storeMap.has(k) ? storeMap.get(k) : null; },
+      setItem(k, v) { storeMap.set(k, String(v)); },
+    },
+    timers: [],
+    setTimeout(fn, ms) { w.timers.push({ fn: fn, ms: Number(ms) || 0 }); return w.timers.length; },
+    clearTimeout(id) { const t = w.timers[id - 1]; if (t) t.fn = null; },
+    fetch: mkRouteFetch(routes),
+    EventSource: FakeEventSource,
+    WolfeDenTeamDenChannels: api,
+    _wolfedenTeamDenBridge: bridge,
+    prompt() { return null; },
+  };
+  return w;
+}
+
+// --- Team Den DOM anchors mirroring the frozen index.html ----------------------
+
+function mkOpsMessages() {
+  return [
+    mkMsg("m1", 1, agentAuthor("sable", "Sable", ""), T0, { reply_count: 1 }),
+    mkMsg("m2", 2, agentAuthor("rook", "Rook", ""), T0 + 1000, { thread_root_id: "m1" }),
+    mkMsg("m3", 3, humanAuthor("dion", "Dion"), T0 + 2000),
+  ];
+}
+
+function defaultRoutes() {
+  const routes = {};
+  routes["GET /api/channels"] = { data: { ok: true, channels: CHANNELS, unread_by_channel: {} } };
+  routes["GET /api/alphas"] = { data: { alphas: ALPHAS } };
+  routes["GET /api/channels/c-ops/messages"] = { data: { ok: true, messages: mkOpsMessages() } };
+  routes["POST /api/channels/c-ops/messages"] = {
+    data: {
+      ok: true,
+      message: mkMsg("m9", 9, humanAuthor("dion", "Dion"), T0 + 9000, { thread_root_id: "m1" }),
+      channel: { id: "c-ops", last_seq: 9, last_message_at: iso(T0 + 9000) },
+    },
+  };
+  routes["POST /api/channels/c-ops/react"] = { data: { ok: true, reactions: { "👀": ["sable"] } } };
+  routes["POST /api/channels/c-ops/read"] = { data: { ok: true } };
+  return routes;
+}
+
+function buildTeamDenDom(routesOverride) {
+  const built = buildDoc();
+  const doc = built.doc;
+  const body = built.body;
+
+  const appSidebar = reg(makeEl("DIV", "appSidebar"));
+  body.appendChild(appSidebar);
+  const sessionList = reg(makeEl("DIV", "sessionList"));
+  appSidebar.appendChild(sessionList);
+  const alphaWrap = makeEl("DIV"); alphaWrap.className = "session-row-wrap tier-alpha";
+  const alphaBtn = makeEl("BUTTON");
+  alphaBtn.className = "session-item tier-alpha";
+  alphaBtn.setAttribute("data-id", "alpha_1");
+  alphaWrap.appendChild(alphaBtn);
+  sessionList.appendChild(alphaWrap);
+
+  const workspaceBody = reg(makeEl("DIV", "workspaceBody"));
+  body.appendChild(workspaceBody);
+  const threadCol = makeEl("DIV"); threadCol.className = "thread-col";
+  threadCol.style.display = ""; // real-DOM default; restores must land back on ""
+  const composerWrap = makeEl("DIV"); composerWrap.id = "composerWrap";
+  threadCol.appendChild(composerWrap);
+  workspaceBody.appendChild(threadCol);
+  const threadHeader = reg(makeEl("DIV", "threadHeader"));
+  threadHeader.style.display = "none"; // index.html ships it inline-hidden
+  workspaceBody.appendChild(threadHeader);
+
+  const sideDrawer = reg(makeEl("ASIDE", "sideDrawer"));
+  body.appendChild(sideDrawer);
+  const drawerTabs = makeEl("DIV"); drawerTabs.className = "drawer-tabs";
+  const drawerTabArtifacts = reg(makeEl("BUTTON", "drawerTabArtifacts"));
+  drawerTabArtifacts.className = "drawer-tab active";
+  drawerTabArtifacts.setAttribute("data-dtab", "artifacts");
+  drawerTabs.appendChild(drawerTabArtifacts);
+  const drawerArtifactsBody = reg(makeEl("DIV", "drawerArtifactsBody"));
+  drawerArtifactsBody.className = "drawer-body";
+  drawerArtifactsBody.setAttribute("data-dbody", "artifacts");
+  sideDrawer.appendChild(drawerTabs);
+  sideDrawer.appendChild(drawerArtifactsBody);
+
+  const head = reg(makeEl("HEAD", "head"));
+  doc.head = head;
+
+  const bridgeCalls = {
+    selectCouncil: [], selectSession: [], switchView: [], setDrawerOpen: [], forceSidebarRerender: 0,
+  };
+  const bridge = {
+    getSessions() {
+      return [{ id: "alpha_1", role: "alpha", status: "running", title: "Sable", model: "local-basalt" }];
+    },
+    getCouncils() { return COUNCILS.filter(function (c) { return c.project_id === "p1"; }); },
+    getProjects() { return [{ id: "p1", name: "P1" }]; },
+    getActiveId() { return "alpha_1"; },
+    getActiveProjectId() { return "p1"; },
+    getFleetSnapshot() { return null; },
+    selectSession(id) { bridgeCalls.selectSession.push(id); },
+    selectCouncil(id) { bridgeCalls.selectCouncil.push(id); },
+    switchView(v, o) { bridgeCalls.switchView.push({ view: v, opts: o || null }); },
+    setDrawerOpen(open) { bridgeCalls.setDrawerOpen.push(open); },
+    forceSidebarRerender() { bridgeCalls.forceSidebarRerender += 1; },
+  };
+
+  const routes = Object.assign(defaultRoutes(), routesOverride || {});
+  const fakeWin = mkControllableWin(bridge, routes);
+  return {
+    doc: doc, body: body, appSidebar: appSidebar, sessionList: sessionList,
+    workspaceBody: workspaceBody, threadCol: threadCol, threadHeader: threadHeader,
+    sideDrawer: sideDrawer, drawerTabs: drawerTabs, drawerTabArtifacts: drawerTabArtifacts,
+    head: head, bridge: bridge, bridgeCalls: bridgeCalls, fakeWin: fakeWin,
+  };
+}
+
+// Flush pending promise chains with the REAL Node timer (never fakeWin's).
+function tick() { return new Promise(function (r) { setTimeout(r, 0); }); }
+
+// Stub rows re-create what the sidebar renderer emits into innerHTML (the
+// harness does not parse HTML), carrying the same data attributes.
+function mkChannelRowStub(host, cid) {
+  const btn = makeEl("BUTTON");
+  btn.className = "tdch-row";
+  btn.setAttribute("data-channel-id", cid);
+  host.appendChild(btn);
+  return btn;
+}
+"""
+
 
 class TestStaticInvariants(unittest.TestCase):
     def test_module_file_exists(self):
@@ -203,7 +605,7 @@ class TestStaticInvariants(unittest.TestCase):
             "analyzeComposerDraft", "filterMentionCandidates", "renderChannelsSidebarHtml",
             "renderChannelHeaderHtml", "renderChannelTimelineHtml",
             "renderChannelComposerHtml", "renderThreadDrawerBodyHtml",
-            "createChannelController",
+            "createChannelController", "mountTeamDenChannels", "unmountTeamDenChannels",
         ]
         body = "var out = {};\n" + "".join(
             "out[%s] = typeof api[%s];\n" % (json.dumps(n), json.dumps(n)) for n in names
@@ -244,26 +646,37 @@ console.log(JSON.stringify({
         )
 
     def test_css_is_theme_safe_and_token_only(self):
-        css = _run_node(_script(
-            "console.log(JSON.stringify({css: api.TEAM_DEN_CHANNELS_CSS}));"
-        ))["css"]
-        self.assertIn("var(--td-", css)
-        self.assertNotIn("http://", css)
-        self.assertNotIn("https://", css)
-        self.assertNotIn("url(", css)
-        self.assertIsNone(re.search(r"#[0-9a-fA-F]{3,8}\b", css), "no hard-coded hex colours")
+        both = _run_node(_script(
+            "console.log(JSON.stringify({"
+            "css: api.TEAM_DEN_CHANNELS_CSS,"
+            "mount: api.TEAM_DEN_CHANNELS_MOUNT_CSS"
+            "}));"
+        ))
         allowed = {"--surface", "--text", "--muted", "--border", "--accent"}
-        # Only custom properties inside var() are theme tokens; class-name
-        # modifiers like `.tdch-wake-pill--suppressed` are not.
-        for token in sorted(set(re.findall(r"var\(\s*(--[a-zA-Z0-9_-]+)", css))):
-            self.assertTrue(
-                token.startswith("--td-") or token in allowed,
-                "unexpected CSS custom property " + token,
-            )
+        # Both the component CSS and the mount chrome CSS follow the same
+        # theme discipline: tokens only, no hex, no external assets.
+        for key in ("css", "mount"):
+            css = both[key]
+            self.assertIn("var(--td-", css)
+            self.assertNotIn("http://", css)
+            self.assertNotIn("https://", css)
+            self.assertNotIn("url(", css)
+            self.assertIsNone(re.search(r"#[0-9a-fA-F]{3,8}\b", css), "no hard-coded hex colours")
+            # Only custom properties inside var() are theme tokens; class-name
+            # modifiers like `.tdch-wake-pill--suppressed` are not.
+            for token in sorted(set(re.findall(r"var\(\s*(--[a-zA-Z0-9_-]+)", css))):
+                self.assertTrue(
+                    token.startswith("--td-") or token in allowed,
+                    "unexpected CSS custom property " + token,
+                )
         self.assertIn(
             '.tdch-sidebar[data-ui-mode="standard"] .tdch-row[data-tdch-quiet-hidden="true"] { display: none; }',
-            css,
+            both["css"],
         )
+        # Mount chrome: container ids + mobile tuning, tokens-only colours.
+        self.assertIn("#tdChannelsView", both["mount"])
+        self.assertIn("var(--td-sidebar, var(--surface))", both["mount"])
+        self.assertIn("@media (max-width: 760px)", both["mount"])
 
 
 class TestGroupChannelsForSidebar(unittest.TestCase):
@@ -1549,6 +1962,546 @@ console.log(JSON.stringify(out));
         self.assertEqual(out["readFallback"]["body"], {"project_id": "", "seq": 0})
         self.assertTrue(out["readFallback"]["ok"])
         self.assertEqual(out["postNoChannel"], "bad_request")
+
+
+class TestTeamDenChannelsMountDom(unittest.TestCase):
+    """Hermetic DOM integration for the normal-browser mount (wp-m2a.3).
+
+    Every scenario drives the real team-den-phase2.js lifecycle (init +
+    handleLayoutModeChanged) against the fake DOM with a route-keyed fetch
+    mock, a FakeEventSource on /api/events and a controllable window. No
+    server, no live state. The harness does not parse innerHTML, so
+    interactive tests append stub nodes carrying the same data attributes
+    the renderers emit (the pattern used by tests/test_team_den_phase2_ui.py).
+    """
+
+    def test_normal_entry_mounts_channels_ui(self):
+        out = _run_dom_async(r"""
+var dom = buildTeamDenDom();
+var doc = dom.doc, fakeWin = dom.fakeWin, bridge = dom.bridge;
+var out = {};
+
+// Classic layout: init must not mount anything.
+var initRes = phase2.initTeamDenPhase2(doc, fakeWin, bridge);
+out.classicActive = initRes.active;
+out.classicMounted = fakeWin[api.MOUNT_KEY] !== undefined;
+out.classicFetches = fakeWin.fetch.calls.length;
+out.classicSections = doc.getElementById(api.SECTION_ID) !== null;
+out.classicEventSources = FakeEventSource.instances.length;
+
+// Normal entry into Team Den via the Phase 2 lifecycle.
+doc.documentElement.setAttribute("data-layout", "team-den");
+phase2.handleLayoutModeChanged(doc, bridge, fakeWin);
+var handle = fakeWin[api.MOUNT_KEY];
+out.mounted = Boolean(handle) && typeof handle.selectChannel === "function";
+await tick(); await tick();
+
+var section = doc.getElementById(api.SECTION_ID);
+var view = doc.getElementById(api.VIEW_ID);
+out.sectionAfterSessionList = Boolean(section)
+  && dom.appSidebar.children.indexOf(section) === dom.appSidebar.children.indexOf(dom.sessionList) + 1;
+out.viewInWorkspace = Boolean(view) && dom.workspaceBody.children[0] === view;
+out.viewHiddenInitially = view.getAttribute("data-tdch-active") === "false" && view.style.display === "none";
+var cssEl = doc.getElementById("tdchMountCss");
+out.cssInjected = Boolean(cssEl) && cssEl.textContent.indexOf("#tdChannelsView") !== -1;
+
+var keys = fakeWin.fetch.calls.map(function (c) { return c.key; });
+out.fetchKeys = keys;
+out.loadUrl = (fakeWin.fetch.calls.filter(function (c) { return c.key === "GET /api/channels"; })[0] || {}).url || "";
+out.rosterCalls = keys.filter(function (k) { return k === "GET /api/alphas"; }).length;
+
+var es = FakeEventSource.instances[0];
+out.esCount = FakeEventSource.instances.length;
+out.esUrl = es ? es.url : "";
+out.esEvents = es ? Object.keys(es.listeners).sort() : [];
+
+out.sidebarHtml = section ? section.innerHTML : "";
+out.sidebarHasTitle = out.sidebarHtml.indexOf("# Channels") !== -1;
+out.sidebarHasOpsRow = out.sidebarHtml.indexOf('data-channel-id="c-ops"') !== -1;
+out.sidebarHasCouncil = out.sidebarHtml.indexOf('data-council-id="cn1"') !== -1;
+out.sidebarHasArchived = out.sidebarHtml.indexOf("tdch-archived") !== -1;
+out.sidebarHasNewButtons = out.sidebarHtml.indexOf('data-channel-new="channel"') !== -1
+  && out.sidebarHtml.indexOf('data-channel-new="council"') !== -1;
+
+// Idempotent: a second lifecycle pass keeps the same handle, opens no second
+// EventSource and re-fetches nothing.
+phase2.handleLayoutModeChanged(doc, bridge, fakeWin);
+out.remountSame = fakeWin[api.MOUNT_KEY] === handle;
+out.esCountAfterRemount = FakeEventSource.instances.length;
+out.loadCountAfterRemount = fakeWin.fetch.calls.filter(function (c) { return c.key === "GET /api/channels"; }).length;
+
+console.log(JSON.stringify(out));
+""")
+        self.assertFalse(out["classicActive"])
+        self.assertFalse(out["classicMounted"])
+        self.assertEqual(out["classicFetches"], 0)
+        self.assertFalse(out["classicSections"])
+        self.assertEqual(out["classicEventSources"], 0)
+        self.assertTrue(out["mounted"])
+        self.assertTrue(out["sectionAfterSessionList"])
+        self.assertTrue(out["viewInWorkspace"])
+        self.assertTrue(out["viewHiddenInitially"])
+        self.assertTrue(out["cssInjected"])
+        self.assertIn("GET /api/channels", out["fetchKeys"])
+        self.assertIn("GET /api/alphas", out["fetchKeys"])
+        self.assertEqual(out["rosterCalls"], 1)
+        self.assertIn("project_id=p1", out["loadUrl"])
+        self.assertIn("status=all", out["loadUrl"])
+        self.assertIn("include_archived=1", out["loadUrl"])
+        self.assertEqual(out["esCount"], 1)
+        self.assertEqual(out["esUrl"], "/api/events")
+        self.assertEqual(
+            out["esEvents"],
+            ["channel_archived", "channel_created", "channel_message",
+             "channel_reaction", "channel_updated"],
+        )
+        self.assertTrue(out["sidebarHasTitle"])
+        self.assertTrue(out["sidebarHasOpsRow"])
+        self.assertTrue(out["sidebarHasCouncil"])
+        self.assertTrue(out["sidebarHasArchived"])
+        self.assertTrue(out["sidebarHasNewButtons"])
+        self.assertTrue(out["remountSame"])
+        self.assertEqual(out["esCountAfterRemount"], 1)
+        self.assertEqual(out["loadCountAfterRemount"], 1)
+
+    def test_selection_opens_view_and_hides_thread_surface(self):
+        out = _run_dom_async(r"""
+var dom = buildTeamDenDom();
+var doc = dom.doc, fakeWin = dom.fakeWin;
+phase2.initTeamDenPhase2(doc, fakeWin, dom.bridge);
+doc.documentElement.setAttribute("data-layout", "team-den");
+phase2.handleLayoutModeChanged(doc, dom.bridge, fakeWin);
+await tick(); await tick();
+var handle = fakeWin[api.MOUNT_KEY];
+var out = {};
+
+var section = doc.getElementById(api.SECTION_ID);
+var view = doc.getElementById(api.VIEW_ID);
+var row = mkChannelRowStub(section, "c-ops");
+row.dispatch("click");
+await tick(); await tick();
+
+out.active = handle.getActiveChannelId();
+out.viewActive = view.getAttribute("data-tdch-active") === "true";
+out.viewDisplay = view.style.display;
+out.threadColHidden = dom.threadCol.style.display === "none";
+out.threadHeaderHidden = dom.threadHeader.style.display === "none";
+out.headerHtml = view.querySelector(".tdch-view-header-slot").innerHTML;
+out.timelineHtml = view.querySelector(".tdch-view-timeline").innerHTML;
+out.composerHtml = view.querySelector(".tdch-view-composer").innerHTML;
+out.messagesUrl = (fakeWin.fetch.calls.filter(function (c) { return c.key === "GET /api/channels/c-ops/messages"; })[0] || {}).url || "";
+out.readTimer400 = fakeWin.timers.filter(function (t) { return t.ms === 400 && t.fn; }).length;
+out.sidebarActiveRow = section.innerHTML.indexOf("is-active") !== -1;
+out.headerHasSlug = out.headerHtml.indexOf("ops-pulse") !== -1;
+out.timelineHasMessages = out.timelineHtml.indexOf("body-m1") !== -1
+  && out.timelineHtml.indexOf("body-m3") !== -1;
+out.composerHasInput = out.composerHtml.indexOf('data-channel-composer-input="true"') !== -1;
+out.composerHasZeroPill = out.composerHtml.indexOf("data-wake-mode") !== -1;
+
+console.log(JSON.stringify(out));
+""")
+        self.assertEqual(out["active"], "c-ops")
+        self.assertTrue(out["viewActive"])
+        self.assertEqual(out["viewDisplay"], "flex")
+        self.assertTrue(out["threadColHidden"])
+        self.assertTrue(out["threadHeaderHidden"])
+        self.assertIn("/api/channels/c-ops/messages?project_id=p1", out["messagesUrl"])
+        self.assertIn("limit=80", out["messagesUrl"])
+        self.assertGreaterEqual(out["readTimer400"], 1)
+        self.assertTrue(out["sidebarActiveRow"])
+        self.assertTrue(out["headerHasSlug"])
+        self.assertTrue(out["timelineHasMessages"])
+        self.assertTrue(out["composerHasInput"])
+        self.assertTrue(out["composerHasZeroPill"])
+
+    def test_zero_token_composer_wake_pill_and_post(self):
+        out = _run_dom_async(r"""
+var dom = buildTeamDenDom();
+var doc = dom.doc, fakeWin = dom.fakeWin;
+phase2.initTeamDenPhase2(doc, fakeWin, dom.bridge);
+doc.documentElement.setAttribute("data-layout", "team-den");
+phase2.handleLayoutModeChanged(doc, dom.bridge, fakeWin);
+await tick(); await tick();
+var handle = fakeWin[api.MOUNT_KEY];
+var out = {};
+
+var section = doc.getElementById(api.SECTION_ID);
+var view = doc.getElementById(api.VIEW_ID);
+var row = mkChannelRowStub(section, "c-ops");
+row.dispatch("click");
+await tick(); await tick();
+
+var composerSlot = view.querySelector(".tdch-view-composer");
+// Stub the composer nodes the renderer emits into innerHTML.
+var pill = makeEl("SPAN");
+pill.setAttribute("data-wake-mode", "zero_token");
+pill.className = "tdch-wake-pill tdch-wake-pill--zero";
+pill.textContent = "x 0 tokens · log only";
+var suppressBtn = makeEl("BUTTON");
+suppressBtn.setAttribute("data-channel-suppress-wake", "true");
+suppressBtn.setAttribute("aria-pressed", "false");
+var pop = makeEl("DIV");
+pop.setAttribute("data-tdch-mention-pop", "true");
+pop.setAttribute("hidden", "");
+var ta = makeEl("TEXTAREA");
+ta.setAttribute("data-channel-composer-input", "true");
+ta.value = "";
+composerSlot.appendChild(pill);
+composerSlot.appendChild(suppressBtn);
+composerSlot.appendChild(pop);
+composerSlot.appendChild(ta);
+
+function typeText(v) { ta.value = v; ta.selectionStart = v.length; ta.dispatch("input"); }
+function postCount() {
+  return fakeWin.fetch.calls.filter(function (c) { return c.key === "POST /api/channels/c-ops/messages"; }).length;
+}
+
+// Plain note: zero-token log-only pill, mention pop hidden.
+typeText("ship it");
+out.zeroMode = pill.getAttribute("data-wake-mode");
+out.zeroText = pill.textContent;
+out.zeroPopHidden = pop.getAttribute("hidden") !== null && pop.style.display === "none";
+
+// Mention of a known alias: the wake preview names the canonical agent.
+typeText("@sab good progress");
+out.wakeMode = pill.getAttribute("data-wake-mode");
+out.wakeText = pill.textContent;
+
+// Broadcast handles never wake; the hint appears and the pill stays zero-token.
+typeText("@all standup");
+out.broadcastMode = pill.getAttribute("data-wake-mode");
+out.broadcastHint = composerSlot.querySelector("[data-tdch-broadcast-hint]") !== null;
+
+// Mention popup: "@s" ranks Sable; ArrowDown + Enter accepts it into the draft.
+typeText("@s");
+out.popVisible = pop.style.display === "flex" && pop.getAttribute("hidden") === null;
+out.popFirstHandle = (pop.innerHTML.match(/data-mention-handle="([a-z]+)"/) || [])[1] || "";
+ta.dispatch("keydown", { key: "ArrowDown" });
+ta.dispatch("keydown", { key: "Enter" });
+out.acceptedValue = ta.value;
+out.popHiddenAfterAccept = pop.getAttribute("hidden") !== null;
+
+// Suppress toggle: pill flips to the suppressed label, aria-pressed follows.
+suppressBtn.dispatch("click");
+out.suppressPressedOn = suppressBtn.getAttribute("aria-pressed");
+typeText("@sab quiet note");
+out.suppressedMode = pill.getAttribute("data-wake-mode");
+out.suppressedText = pill.textContent;
+
+// Enter posts with suppress_wake true; toggling back posts false.
+typeText("@sab ship it");
+ta.dispatch("keydown", { key: "Enter", shiftKey: true });
+out.shiftEnterPosts = postCount();
+ta.dispatch("keydown", { key: "Enter" });
+await tick(); await tick();
+var suppressedPost = fakeWin.fetch.calls.filter(function (c) { return c.key === "POST /api/channels/c-ops/messages"; }).pop();
+out.suppressedPostBody = suppressedPost.body;
+out.suppressedPostUrl = suppressedPost.url;
+out.clearedValue = ta.value;
+out.timelineHasPosted = view.querySelector(".tdch-view-timeline").innerHTML.indexOf("body-m9") !== -1;
+
+suppressBtn.dispatch("click"); // toggle suppress back off
+out.suppressPressedOff = suppressBtn.getAttribute("aria-pressed");
+typeText("plain note");
+ta.dispatch("keydown", { key: "Enter" });
+await tick(); await tick();
+var plainPost = fakeWin.fetch.calls.filter(function (c) { return c.key === "POST /api/channels/c-ops/messages"; }).pop();
+out.plainPostBody = plainPost.body;
+
+console.log(JSON.stringify(out));
+""")
+        self.assertEqual(out["zeroMode"], "zero_token")
+        self.assertIn("0 tokens · log only", out["zeroText"])
+        self.assertNotIn("Will wake", out["zeroText"])
+        self.assertTrue(out["zeroPopHidden"])
+        self.assertEqual(out["wakeMode"], "wake")
+        self.assertIn("Will wake Sable", out["wakeText"])
+        self.assertEqual(out["broadcastMode"], "zero_token")
+        self.assertTrue(out["broadcastHint"])
+        self.assertTrue(out["popVisible"])
+        self.assertEqual(out["popFirstHandle"], "sable")
+        self.assertEqual(out["acceptedValue"], "@sable ")
+        self.assertTrue(out["popHiddenAfterAccept"])
+        self.assertEqual(out["suppressPressedOn"], "true")
+        self.assertEqual(out["suppressedMode"], "suppressed")
+        self.assertIn("0 tokens · log only (wake suppressed)", out["suppressedText"])
+        self.assertEqual(out["shiftEnterPosts"], 0, "Shift+Enter must not post")
+        self.assertEqual(out["suppressedPostUrl"], "/api/channels/c-ops/messages?project_id=p1")
+        self.assertEqual(
+            out["suppressedPostBody"],
+            {"project_id": "p1", "body": "@sab ship it", "suppress_wake": True},
+        )
+        self.assertEqual(out["clearedValue"], "")
+        self.assertTrue(out["timelineHasPosted"])
+        self.assertEqual(out["suppressPressedOff"], "false")
+        self.assertEqual(out["plainPostBody"]["suppress_wake"], False)
+        self.assertEqual(out["plainPostBody"]["body"], "plain note")
+
+    def test_sse_channel_events_flow_to_view(self):
+        out = _run_dom_async(r"""
+var dom = buildTeamDenDom();
+var doc = dom.doc, fakeWin = dom.fakeWin;
+phase2.initTeamDenPhase2(doc, fakeWin, dom.bridge);
+doc.documentElement.setAttribute("data-layout", "team-den");
+phase2.handleLayoutModeChanged(doc, dom.bridge, fakeWin);
+await tick(); await tick();
+var handle = fakeWin[api.MOUNT_KEY];
+var out = {};
+
+var section = doc.getElementById(api.SECTION_ID);
+var view = doc.getElementById(api.VIEW_ID);
+var es = FakeEventSource.instances[0];
+
+var row = mkChannelRowStub(section, "c-ops");
+row.dispatch("click");
+await tick(); await tick();
+
+var timeline = view.querySelector(".tdch-view-timeline");
+out.before = timeline.innerHTML.indexOf("body-m7") !== -1;
+
+// A channel_message for the active channel appends to the live timeline.
+es.dispatch("channel_message", {
+  project_id: "p1", channel_id: "c-ops",
+  message: mkMsg("m7", 7, agentAuthor("wren", "Wren", ""), T0 + 7000)
+});
+out.afterMessage = timeline.innerHTML.indexOf("body-m7") !== -1;
+out.activeUnread = handle.controller.getChannel("c-ops").unread_count;
+
+// A message for another channel raises its unread badge, not this timeline.
+es.dispatch("channel_message", {
+  project_id: "p1", channel_id: "c-dep",
+  message: mkMsg("m20", 20, agentAuthor("rook", "Rook", ""), T0 + 8000)
+});
+out.depUnread = handle.controller.getChannel("c-dep").unread_count;
+out.timelineUnchanged = timeline.innerHTML.indexOf("body-m20") === -1;
+out.sidebarHasUnreadBadge = section.innerHTML.indexOf("data-unread-count") !== -1;
+
+// A reaction event updates the loaded message's reactions.
+es.dispatch("channel_reaction", {
+  project_id: "p1", channel_id: "c-ops", msg_id: "m1", reactions: { "👀": ["sable"] }
+});
+out.reactionHtml = timeline.innerHTML.indexOf("👀") !== -1;
+
+// Project fence: another project's event is ignored entirely.
+es.dispatch("channel_message", {
+  project_id: "p2", channel_id: "c-p2",
+  message: mkMsg("m30", 30, agentAuthor("wren", "Wren", ""), T0 + 9000)
+});
+out.fenced = timeline.innerHTML.indexOf("body-m30") === -1;
+
+console.log(JSON.stringify(out));
+""")
+        self.assertFalse(out["before"])
+        self.assertTrue(out["afterMessage"])
+        self.assertEqual(out["activeUnread"], 0)
+        self.assertEqual(out["depUnread"], 4, "c-dep had 3 unread, +1 from the event")
+        self.assertTrue(out["timelineUnchanged"])
+        self.assertTrue(out["sidebarHasUnreadBadge"])
+        self.assertTrue(out["reactionHtml"])
+        self.assertTrue(out["fenced"])
+
+    def test_thread_drawer_reply_flow_and_classic_tabs_kept(self):
+        out = _run_dom_async(r"""
+var dom = buildTeamDenDom();
+var doc = dom.doc, fakeWin = dom.fakeWin;
+phase2.initTeamDenPhase2(doc, fakeWin, dom.bridge);
+doc.documentElement.setAttribute("data-layout", "team-den");
+phase2.handleLayoutModeChanged(doc, dom.bridge, fakeWin);
+await tick(); await tick();
+var handle = fakeWin[api.MOUNT_KEY];
+var out = {};
+
+var section = doc.getElementById(api.SECTION_ID);
+var view = doc.getElementById(api.VIEW_ID);
+var row = mkChannelRowStub(section, "c-ops");
+row.dispatch("click");
+await tick(); await tick();
+
+// Click a rendered thread pill (stub) -> drawer tab + body appear.
+var timeline = view.querySelector(".tdch-view-timeline");
+var pill = makeEl("BUTTON");
+pill.setAttribute("data-open-channel-thread", "m1");
+timeline.appendChild(pill);
+pill.dispatch("click");
+
+var tab = doc.getElementById(api.DRAWER_TAB_ID);
+var body = doc.getElementById(api.DRAWER_BODY_ID);
+out.tabCreated = Boolean(tab);
+out.bodyCreated = Boolean(body);
+out.tabHasTdDtab = tab ? tab.getAttribute("data-td-dtab") : "";
+out.tabHasNoClassicDtab = tab ? tab.getAttribute("data-dtab") === null : true;
+out.tabActive = tab ? tab.classList.contains("active") : false;
+out.bodyShown = body ? body.style.display === "block" : false;
+out.classicTabDeactivated = !dom.drawerTabArtifacts.classList.contains("active");
+out.classicTabsKept = dom.drawerTabs.children.filter(function (c) {
+  return c.getAttribute("data-dtab") === "artifacts";
+}).length === 1;
+out.drawerOpened = dom.bridgeCalls.setDrawerOpen.indexOf(true) !== -1;
+out.bodyHtml = body ? body.innerHTML : "";
+out.bodyHasRoot = out.bodyHtml.indexOf("body-m1") !== -1;
+out.bodyHasReply = out.bodyHtml.indexOf("body-m2") !== -1;
+
+// Reply in the drawer posts with thread_root_id and re-renders the drawer.
+var replyTa = makeEl("TEXTAREA");
+replyTa.setAttribute("data-thread-reply-input", "true");
+replyTa.value = "reply here";
+var submitBtn = makeEl("BUTTON");
+submitBtn.setAttribute("data-thread-reply-submit", "true");
+submitBtn.setAttribute("data-thread-root-id", "m1");
+body.appendChild(replyTa);
+body.appendChild(submitBtn);
+submitBtn.dispatch("click");
+await tick(); await tick();
+var postCall = fakeWin.fetch.calls.filter(function (c) {
+  return c.key === "POST /api/channels/c-ops/messages";
+}).pop();
+out.postBody = postCall ? postCall.body : null;
+out.replyCleared = replyTa.value;
+out.drawerHasReply = body.innerHTML.indexOf("body-m9") !== -1;
+
+console.log(JSON.stringify(out));
+""")
+        self.assertTrue(out["tabCreated"])
+        self.assertTrue(out["bodyCreated"])
+        self.assertEqual(out["tabHasTdDtab"], "channels-thread")
+        self.assertTrue(out["tabHasNoClassicDtab"], "the thread tab must not claim data-dtab")
+        self.assertTrue(out["tabActive"])
+        self.assertTrue(out["bodyShown"])
+        self.assertTrue(out["classicTabDeactivated"])
+        self.assertTrue(out["classicTabsKept"])
+        self.assertTrue(out["drawerOpened"])
+        self.assertTrue(out["bodyHasRoot"])
+        self.assertTrue(out["bodyHasReply"])
+        self.assertEqual(
+            out["postBody"],
+            {"project_id": "p1", "body": "reply here",
+             "thread_root_id": "m1", "suppress_wake": False},
+        )
+        self.assertEqual(out["replyCleared"], "")
+        self.assertTrue(out["drawerHasReply"])
+
+    def test_council_and_session_selection_flows_untouched(self):
+        out = _run_dom_async(r"""
+var dom = buildTeamDenDom();
+var doc = dom.doc, fakeWin = dom.fakeWin;
+phase2.initTeamDenPhase2(doc, fakeWin, dom.bridge);
+doc.documentElement.setAttribute("data-layout", "team-den");
+phase2.handleLayoutModeChanged(doc, dom.bridge, fakeWin);
+await tick(); await tick();
+var handle = fakeWin[api.MOUNT_KEY];
+var out = {};
+
+var section = doc.getElementById(api.SECTION_ID);
+var view = doc.getElementById(api.VIEW_ID);
+
+// Council rows keep the existing council flow and get the view out of the way.
+var councilBtn = makeEl("BUTTON");
+councilBtn.setAttribute("data-council-id", "cn1");
+section.appendChild(councilBtn);
+councilBtn.dispatch("click");
+out.councilCalls = dom.bridgeCalls.selectCouncil;
+out.viewClosedByCouncil = view.getAttribute("data-tdch-active") === "false";
+out.threadColRestored = dom.threadCol.style.display === "";
+out.activeCleared = handle.getActiveChannelId() === "";
+
+// A session row keeps its own handler; the channel view defers to the sidebar.
+var sessClicks = 0;
+var sessBtn = makeEl("BUTTON");
+sessBtn.className = "session-item tier-alpha";
+sessBtn.setAttribute("data-id", "alpha_1");
+sessBtn.addEventListener("click", function () { sessClicks += 1; });
+dom.sessionList.appendChild(sessBtn);
+var row = mkChannelRowStub(section, "c-ops");
+row.dispatch("click");
+await tick(); await tick();
+out.reopened = view.getAttribute("data-tdch-active") === "true";
+out.threadColHiddenAgain = dom.threadCol.style.display === "none";
+sessBtn.dispatch("click"); // the row's own handler still fires
+doc.dispatch("click", { target: sessBtn }); // ...and the view defers to sidebar selection
+out.sessClicks = sessClicks;
+out.viewClosedBySession = view.getAttribute("data-tdch-active") === "false";
+out.threadColRestoredAgain = dom.threadCol.style.display === "";
+out.threadHeaderUntouched = dom.threadHeader.style.display === "none";
+
+console.log(JSON.stringify(out));
+""")
+        self.assertEqual(out["councilCalls"], ["cn1"])
+        self.assertTrue(out["viewClosedByCouncil"])
+        self.assertTrue(out["threadColRestored"])
+        self.assertTrue(out["activeCleared"])
+        self.assertTrue(out["reopened"])
+        self.assertTrue(out["threadColHiddenAgain"])
+        self.assertEqual(out["sessClicks"], 1)
+        self.assertTrue(out["viewClosedBySession"])
+        self.assertTrue(out["threadColRestoredAgain"])
+        self.assertTrue(out["threadHeaderUntouched"])
+
+    def test_classic_unmount_and_remount_cleans_up(self):
+        out = _run_dom_async(r"""
+var dom = buildTeamDenDom();
+var doc = dom.doc, fakeWin = dom.fakeWin;
+phase2.initTeamDenPhase2(doc, fakeWin, dom.bridge);
+doc.documentElement.setAttribute("data-layout", "team-den");
+phase2.handleLayoutModeChanged(doc, dom.bridge, fakeWin);
+await tick(); await tick();
+var out = {};
+
+// Open a channel: thread surface hidden, read debounce pending.
+var section = doc.getElementById(api.SECTION_ID);
+var row = mkChannelRowStub(section, "c-ops");
+row.dispatch("click");
+await tick(); await tick();
+out.hiddenWhileActive = dom.threadCol.style.display === "none";
+out.readTimerPending = fakeWin.timers.filter(function (t) { return t.ms === 400 && t.fn; }).length >= 1;
+
+var firstEs = FakeEventSource.instances[0];
+
+// Back to Classic: the mount tears itself down completely.
+doc.documentElement.setAttribute("data-layout", "classic");
+phase2.handleLayoutModeChanged(doc, dom.bridge, fakeWin);
+out.mountKeyGone = fakeWin[api.MOUNT_KEY] === undefined;
+out.sectionRemoved = doc.getElementById(api.SECTION_ID) === null;
+out.viewRemoved = doc.getElementById(api.VIEW_ID) === null;
+out.cssRemoved = doc.getElementById("tdchMountCss") === null;
+out.drawerPartsRemoved = doc.getElementById(api.DRAWER_TAB_ID) === null
+  && doc.getElementById(api.DRAWER_BODY_ID) === null;
+out.esClosed = firstEs.closed;
+out.threadColRestored = dom.threadCol.style.display === "";
+out.threadHeaderRestored = dom.threadHeader.style.display === "none";
+out.rerenderCalled = dom.bridgeCalls.forceSidebarRerender >= 1;
+out.classicEnhancedAttr = dom.sessionList.getAttribute("data-td-enhanced") === null;
+
+// Team Den again: a fresh mount works after the teardown.
+doc.documentElement.setAttribute("data-layout", "team-den");
+phase2.handleLayoutModeChanged(doc, dom.bridge, fakeWin);
+await tick(); await tick();
+out.remounted = Boolean(fakeWin[api.MOUNT_KEY]);
+out.sectionBack = dom.appSidebar.children.indexOf(doc.getElementById(api.SECTION_ID)) === 1;
+out.newEs = FakeEventSource.instances.length === 2 && !FakeEventSource.instances[1].closed;
+out.refetched = fakeWin.fetch.calls.filter(function (c) { return c.key === "GET /api/channels"; }).length === 2;
+out.classicSidebarIntact = dom.sessionList.children.length >= 1;
+out.viewBackHidden = doc.getElementById(api.VIEW_ID).getAttribute("data-tdch-active") === "false";
+
+console.log(JSON.stringify(out));
+""")
+        self.assertTrue(out["hiddenWhileActive"])
+        self.assertTrue(out["readTimerPending"])
+        self.assertTrue(out["mountKeyGone"])
+        self.assertTrue(out["sectionRemoved"])
+        self.assertTrue(out["viewRemoved"])
+        self.assertTrue(out["cssRemoved"])
+        self.assertTrue(out["drawerPartsRemoved"])
+        self.assertTrue(out["esClosed"])
+        self.assertTrue(out["threadColRestored"])
+        self.assertTrue(out["threadHeaderRestored"])
+        self.assertTrue(out["rerenderCalled"])
+        self.assertTrue(out["classicEnhancedAttr"])
+        self.assertTrue(out["remounted"])
+        self.assertTrue(out["sectionBack"])
+        self.assertTrue(out["newEs"])
+        self.assertTrue(out["refetched"])
+        self.assertTrue(out["classicSidebarIntact"])
+        self.assertTrue(out["viewBackHidden"])
 
 
 if __name__ == "__main__":
