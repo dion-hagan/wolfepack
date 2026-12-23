@@ -1538,6 +1538,20 @@ _EXHAUSTED_WINDOWS = ("five_hour", "seven_day", "spend_guard", "manual")
 #: auto-recovery / auto-promotion evidence.
 _AUTO_EXHAUSTED_WINDOWS = ("five_hour", "seven_day", "spend_guard")
 
+#: wp-bl9.5: the ``trigger`` values the quota engine writes on a
+#: ``pack_failover`` audit event. A most-recent event carrying any other
+#: trigger (``manual`` is the API default) is an intentional human switch
+#: that automatic priority failback must never silently override.
+AUTO_FAILOVER_TRIGGERS = frozenset({"auto_failover", "auto_failback"})
+
+#: wp-bl9.5: session statuses that count as "busy" for the failback deferral
+#: guard — a Pack switch must not interrupt an in-flight turn. Mirrors
+#: ``pack_failover._ACTIVE_THREAD_STATUSES`` (projects.py cannot import
+#: pack_failover: the import would be circular).
+_ACTIVE_SESSION_STATUSES = frozenset(
+    {"running", "busy", "working", "thinking", "active", "in_progress", "streaming", "waiting", "queued"}
+)
+
 
 def _parse_iso_ts(val):
     """Parse an ISO-8601 timestamp (``Z`` or numeric offset) into an aware UTC ``datetime``.
@@ -3120,6 +3134,311 @@ def evaluate_project_failover(
     }
 
 
+# ---------------------------------------------------------------------------
+# wp-bl9.5: automatic priority failback — promote the highest-priority
+# eligible standby Pack when the current primary is healthy but outranked.
+# ---------------------------------------------------------------------------
+
+def _failback_recovery_threshold(threshold_pct) -> int:
+    """The hysteresis floor (``failover_quota_pct - 15%``) a failback candidate's quota must sit below."""
+    return max(1, _coerce_int(threshold_pct, DEFAULT_PACK_POLICY["failover_quota_pct"], 1, 100) - 15)
+
+
+def _failback_quota_blocker(quota, recovery_threshold) -> str:
+    """Why ``quota`` disqualifies a failback candidate, or ``""`` when it passes.
+
+    A candidate needs a FRESH, known reading below the wp-bl9.4 recovery
+    hysteresis floor: a stale (``quota_live`` False) or absent reading is
+    refused, and so is one at/above ``threshold - 15%`` (promoting a Pack that
+    is about to trip the trigger again would only ping-pong). Uncapped
+    runtimes (local GPU / pay-as-you-go) carry no cap to recover past and
+    always pass, mirroring :func:`_resolve_pack_quota`.
+    """
+    if not isinstance(quota, dict):
+        return "quota_unknown"
+    if not quota.get("has_quota_cap"):
+        return ""
+    if quota.get("exhausted") or quota.get("live_exhausted"):
+        return "quota_exhausted"
+    if not quota.get("quota_live"):
+        return "quota_stale"
+    peak = quota.get("peak_pct")
+    if peak is None:
+        return "quota_unknown"
+    if float(peak) >= float(recovery_threshold):
+        return "quota_above_recovery_floor"
+    return ""
+
+
+def _failback_candidate_blocker(pack, quota, *, recovery_threshold, require_pack_lead=True) -> str:
+    """Why ``pack`` cannot be auto-promoted by the failback engine, or ``""`` when eligible.
+
+    Composes the wp-4y0.47 / wp-bl9.4 lifecycle guards: a paused Pack is a
+    human decision; a ``quota_exhausted``/``draining`` Pack needs recorded
+    *automatic* exhaustion evidence AND a recovered live quota (the recovery
+    sweep normally moves it to ``standby`` first — this stays correct when the
+    sweep has not run); a seatless Pack can never be auto-promoted; then the
+    fresh-quota floor from :func:`_failback_quota_blocker`.
+    """
+    state = str(pack.get("state") or "").strip().lower()
+    if state == "paused":
+        return "pack_paused"
+    if state in ("quota_exhausted", "draining"):
+        if not _pack_auto_exhaustion_evidence(pack):
+            return "manual_drain_parked"
+        if not (quota if isinstance(quota, dict) else {}).get("recovery_eligible"):
+            return "quota_not_recovered"
+    if require_pack_lead and not _pack_has_lead(pack):
+        return "leadless"
+    return _failback_quota_blocker(quota, recovery_threshold)
+
+
+def _active_pack_session_threads(proj, pack_id, sessions):
+    """Sessions actively running on Pack ``pack_id`` (the wp-bl9.5 busy guard).
+
+    Attribution mirrors :func:`pack_failover.find_interrupted_pack_threads`:
+    the project's ``thread_packs`` map, else the session's ``pack_id``, else
+    the Pack's recorded ``thread_ids`` / a session that declares the project
+    itself still counts. Archived and rotated-away sessions are excluded, and
+    only :data:`_ACTIVE_SESSION_STATUSES` count as busy — an ``error`` thread
+    is not an in-flight turn and must not pin the project forever.
+    """
+    proj = proj if isinstance(proj, dict) else {}
+    pack_id = str(pack_id or "").strip()
+    if not pack_id:
+        return []
+    pid = str(proj.get("id") or "")
+    tp_map = proj.get("thread_packs") if isinstance(proj.get("thread_packs"), dict) else {}
+    pack_thread_ids = set()
+    for p in proj.get("packs") or []:
+        if isinstance(p, dict) and str(p.get("id") or "") == pack_id:
+            pack_thread_ids = {str(t) for t in (p.get("thread_ids") or []) if t}
+            break
+    out: list = []
+    for s in sessions or []:
+        if not isinstance(s, dict):
+            continue
+        tid = str(s.get("id") or "").strip()
+        if not tid:
+            continue
+        if s.get("archived") or str(s.get("rotated_to") or "").strip():
+            continue
+        status = str(s.get("status") or "").strip().lower()
+        if status not in _ACTIVE_SESSION_STATUSES:
+            continue
+        attributed = str(tp_map.get(tid) or s.get("pack_id") or "").strip()
+        if attributed:
+            if attributed != pack_id:
+                continue
+        elif tid not in pack_thread_ids and str(s.get("project_id") or "").strip() != pid:
+            continue
+        out.append(s)
+    return out
+
+
+def evaluate_project_failback(
+    project, *, pack_quotas=None, spend_guard=None, profiles_by_id=None, require_pack_lead=True,
+    now=None, last_failover_at=None, last_failover_trigger="", sessions=None,
+) -> dict:
+    """Evaluate whether ``project`` should automatically FAIL BACK to a higher-priority Pack.
+
+    wp-bl9.5 is the mirror image of :func:`evaluate_project_failover`: that
+    engine fires when the primary is over quota; this one fires when the
+    primary is HEALTHY but a higher-priority Pack has recovered fresh quota
+    (e.g. after a subscription upgrade) and is sitting in ``standby``.
+    Nothing is persisted: this is the read-only evaluation the engine, the
+    sweeps and the UI banners share.
+
+    Strict opt-in and guards, in order:
+
+    - ``pack_policy.mode == "failover"`` and ``auto_failover is True``;
+      ``human_only`` delegation, paused/archived projects, single-Pack
+      projects and a triggered/exhausted primary all refuse.
+    - **Manual-switch lock**: a most-recent ``pack_failover`` audit event with
+      a non-engine ``trigger`` (``"manual"`` by default) is an intentional
+      human switch — failback never silently overrides it. Any engine event
+      (``auto_failover`` / ``auto_failback``) after it clears the lock.
+    - **Ping-pong cooldown**: unlike hard exhaustion, failback never bypasses
+      ``failover_cooldown_seconds`` — it is always optional.
+    - **Busy-thread deferral**: when ``sessions`` is a list, in-flight turns
+      attributed to the current primary Pack defer the switch (the caller
+      retries on the next background sweep). ``sessions=None`` leaves the
+      guard inactive (no live session tracking available).
+    - **Candidate**: the highest-priority (lowest ``priority`` number) Pack
+      strictly above the primary that passes :func:`_failback_candidate_blocker`
+      — configured/live lead (never leadless), not paused/manually drained,
+      and a fresh quota reading below the ``threshold - 15%`` recovery floor.
+
+    ``skip_reason`` explains every refusal (``policy_mode_single``,
+    ``auto_failover_disabled``, ``human_only``, ``project_paused``,
+    ``primary_not_healthy``, ``manual_switch_locked``, ``cooldown_active``,
+    ``threads_busy``, ``standby_pack_has_no_lead``,
+    ``no_eligible_higher_priority_pack``); ``candidate_blockers`` lists the
+    per-Pack reason for a refused higher-priority Pack.
+    """
+    proj = project if isinstance(project, dict) else {}
+    raw_policy = proj.get("pack_policy")
+    pack_policy = raw_policy if isinstance(raw_policy, dict) else DEFAULT_PACK_POLICY
+    policy_mode = str(pack_policy.get("mode") or DEFAULT_PACK_POLICY["mode"]).strip().lower() or "single"
+    auto_failover = bool(pack_policy.get("auto_failover", False))
+    threshold_pct = _coerce_int(
+        pack_policy.get("failover_quota_pct"), DEFAULT_PACK_POLICY["failover_quota_pct"], 1, 100
+    )
+    cooldown_seconds = _coerce_int(pack_policy.get("failover_cooldown_seconds"), 300, 0, 86400)
+    recovery_threshold = _failback_recovery_threshold(threshold_pct)
+
+    packs = proj.get("packs") if isinstance(proj.get("packs"), list) else []
+    primary = _select_primary_pack(packs, proj.get("primary_pack_id"))
+    primary_id = str(primary.get("id")) if primary else None
+    pack_quota_map = {
+        str(p.get("id")): _resolve_pack_quota(
+            p,
+            pack_quotas=pack_quotas,
+            spend_guard=spend_guard,
+            profiles_by_id=profiles_by_id,
+            threshold_pct=threshold_pct,
+            now=now,
+        )
+        for p in packs
+        if isinstance(p, dict) and p.get("id")
+    }
+    primary_quota = pack_quota_map.get(primary_id or "", {}) if primary else {}
+
+    human_only_blocked = (
+        str(((proj.get("permission_delegation") or {}).get("mode") or "")).strip().lower() == "human_only"
+    )
+    proj_status = str(proj.get("status") or "").strip().lower()
+
+    cooldown_active = False
+    if last_failover_at is not None:
+        last_dt = _parse_ts(last_failover_at)
+        if last_dt is not None:
+            cooldown_active = (_resolve_now_dt(now) - last_dt).total_seconds() < float(cooldown_seconds)
+    manual_switch_locked = bool(
+        str(last_failover_trigger or "").strip().lower()
+        and str(last_failover_trigger).strip().lower() not in AUTO_FAILOVER_TRIGGERS
+    )
+
+    busy_threads: list = []
+    if isinstance(sessions, list) and primary_id:
+        busy_threads = _active_pack_session_threads(proj, primary_id, sessions)
+
+    # Candidate scan: highest-priority Pack strictly above the primary that
+    # passes every guard. Refusals are collected per Pack for diagnostics.
+    candidate = None
+    candidate_blockers: list = []
+    primary_priority = (
+        _coerce_int(primary.get("priority"), 99, 1, 99) if primary else 99
+    )
+    if primary is not None:
+        ranked = sorted(
+            ((idx, p) for idx, p in enumerate(packs) if isinstance(p, dict) and p.get("id")),
+            key=lambda entry: (_coerce_int(entry[1].get("priority"), 99, 1, 99), entry[0]),
+        )
+        for _idx, p in ranked:
+            if p.get("id") == primary_id:
+                continue
+            prio = _coerce_int(p.get("priority"), 99, 1, 99)
+            if prio >= primary_priority:
+                # Not outranking the primary: priority order already prefers
+                # the current Pack, so it is not a failback candidate at all.
+                continue
+            blocker = _failback_candidate_blocker(
+                p,
+                pack_quota_map.get(str(p.get("id")), {}),
+                recovery_threshold=recovery_threshold,
+                require_pack_lead=require_pack_lead,
+            )
+            if blocker:
+                candidate_blockers.append({"pack_id": str(p.get("id")), "blocker": blocker})
+                continue
+            candidate = p
+            break
+
+    skip_reason = ""
+    if len(packs) < 2:
+        skip_reason = "single_pack_no_standby"
+    elif policy_mode != "failover":
+        skip_reason = "policy_mode_simultaneous" if policy_mode == "simultaneous" else "policy_mode_single"
+    elif not auto_failover:
+        skip_reason = "auto_failover_disabled"
+    elif human_only_blocked:
+        skip_reason = "human_only"
+    elif proj_status in ("paused", "archived"):
+        skip_reason = "project_%s" % proj_status
+    elif primary is None:
+        skip_reason = "no_primary_pack"
+    elif (
+        str(primary.get("state") or "").strip().lower() == "quota_exhausted"
+        or primary_quota.get("exhausted")
+        or primary_quota.get("threshold_hit")
+    ):
+        # The primary is in trouble: that is the failover path's job, never a
+        # silent "back to priority order" promotion.
+        skip_reason = "primary_not_healthy"
+    elif manual_switch_locked:
+        skip_reason = "manual_switch_locked"
+    elif cooldown_active:
+        skip_reason = "cooldown_active"
+    elif busy_threads:
+        skip_reason = "threads_busy"
+    elif candidate is None and candidate_blockers and all(
+        b.get("blocker") == "leadless" for b in candidate_blockers
+    ):
+        skip_reason = "standby_pack_has_no_lead"
+    elif candidate is None:
+        skip_reason = "no_eligible_higher_priority_pack"
+
+    eligible = not skip_reason
+    reason = ""
+    if eligible:
+        cand_label = candidate.get("name") or candidate.get("slug") or candidate.get("id")
+        prim_label = primary.get("name") or primary.get("slug") or primary.get("id")
+        cand_peak = pack_quota_map.get(str(candidate.get("id")), {}).get("peak_pct")
+        reason = (
+            "Priority failback: %s (priority %d) outranks primary %s (priority %d) "
+            "with fresh quota %s (< %d%% recovery floor)"
+            % (
+                cand_label,
+                _coerce_int(candidate.get("priority"), 99, 1, 99),
+                prim_label,
+                primary_priority,
+                ("%.1f%%" % float(cand_peak)) if cand_peak is not None else "no cap",
+                recovery_threshold,
+            )
+        )
+
+    return {
+        "eligible": eligible,
+        "skip_reason": skip_reason,
+        "reason": reason,
+        "policy_mode": policy_mode,
+        "auto_failover": auto_failover,
+        "threshold_pct": threshold_pct,
+        "recovery_threshold_pct": recovery_threshold,
+        "cooldown_seconds": cooldown_seconds,
+        "cooldown_active": cooldown_active,
+        "manual_switch_locked": manual_switch_locked,
+        "human_only_blocked": human_only_blocked,
+        "project_status": proj_status,
+        "threads_busy": bool(busy_threads),
+        "busy_thread_ids": [str(s.get("id") or "") for s in busy_threads if isinstance(s, dict)],
+        "primary_pack_id": primary_id,
+        "primary_priority": primary_priority if primary is not None else None,
+        "candidate_pack_id": candidate.get("id") if candidate else None,
+        "candidate_pack_name": candidate.get("name") if candidate else None,
+        "candidate_pack_slug": candidate.get("slug") if candidate else None,
+        "candidate_priority": (
+            _coerce_int(candidate.get("priority"), 99, 1, 99) if candidate else None
+        ),
+        "candidate_peak_pct": (
+            pack_quota_map.get(str(candidate.get("id")), {}).get("peak_pct") if candidate else None
+        ),
+        "candidate_blockers": candidate_blockers,
+        "pack_quotas": pack_quota_map,
+    }
+
+
 def failover_project_pack(
     project_id,
     target_pack_id,
@@ -3144,9 +3463,13 @@ def failover_project_pack(
     unless it is already ``paused``/``quota_exhausted``. Each failover appends
     one audit event to ``<pdir>/<pid>/pack-events.jsonl``.
 
-    ``trigger`` records what caused the failover (``"manual"`` by default, or
-    ``"auto_failover"`` from :func:`maybe_auto_failover_project`); ``quota_pct``,
+    ``trigger`` records what caused the failover (``"manual"`` by default,
+    ``"auto_failover"`` from :func:`maybe_auto_failover_project`, or wp-bl9.5's
+    ``"auto_failback"`` from :func:`maybe_auto_failback_project`); ``quota_pct``,
     ``threshold_pct`` and ``lead_wake_status`` are recorded alongside it when given.
+    Both engine triggers count as engine provenance: an automatic promotion may
+    never target a leadless Pack, and the drains the engine writes stay
+    auto-recoverable while a human re-drain stays parked.
 
     wp-bl9.4 additions: when the drained Pack ends up ``quota_exhausted``,
     ``exhausted_window`` (the quota window that drained it) and
@@ -3187,10 +3510,11 @@ def failover_project_pack(
         target_pack = get_project_pack(proj, ref)
         if target_pack is None:
             raise LookupError(f"Pack not found: {ref}")
-        if str(trigger or "manual").strip().lower() == "auto_failover" and not _pack_has_lead(target_pack):
+        if str(trigger or "manual").strip().lower() in AUTO_FAILOVER_TRIGGERS and not _pack_has_lead(target_pack):
             # wp-4y0.47: defense in depth behind require_pack_lead in
             # evaluate_project_failover — an automatic failover may never
             # promote a leadless Pack. Explicit manual targets stay allowed.
+            # wp-bl9.5: the priority-failback trigger is held to the same rule.
             raise ValueError(
                 f"Auto-failover target pack '{ref}' has no lead; "
                 "assign a Lead Alpha or fail over manually"
@@ -3201,9 +3525,10 @@ def failover_project_pack(
         window_clean = _clean_str(exhausted_window or "", 40).strip().lower() or None
         resets_clean = _clean_str(exhausted_resets_at or "", 80).strip() or None
         # wp-4y0.47 review fix: drain provenance. Only the auto-failover engine
-        # (trigger="auto_failover") marks the drains it writes; a human/manual
-        # drain carries no marker and stays parked until a human re-seats it.
-        engine_drain = str(trigger or "manual").strip().lower() == "auto_failover"
+        # (trigger="auto_failover" / wp-bl9.5 "auto_failback") marks the drains
+        # it writes; a human/manual drain carries no marker and stays parked
+        # until a human re-seats it.
+        engine_drain = str(trigger or "manual").strip().lower() in AUTO_FAILOVER_TRIGGERS
         for p in proj["packs"]:
             if p["id"] == target_pack["id"]:
                 p["state"] = "active"
@@ -3305,17 +3630,20 @@ def append_pack_event(project_id, fields, *, path=None, projects_dir=None) -> di
     return copy.deepcopy(event)
 
 
-def _latest_pack_failover_at(pdir, pid):
-    """Raw timestamp of the most recent ``pack_failover`` audit event, or ``None``.
+def _latest_pack_failover_provenance(pdir, pid):
+    """``(timestamp, trigger)`` of the most recent ``pack_failover`` event, or ``(None, "")``.
 
-    Used by :func:`maybe_auto_failover_project` for the wp-bl9.4 ping-pong
-    cooldown: the engine reads its own history from the durable event log so
-    the cooldown survives restarts. An absent or unreadable log fails open
-    (``None`` → no cooldown).
+    wp-bl9.5: the trigger separates engine writes (``auto_failover`` /
+    ``auto_failback``) from human ones (``manual`` is the API default). A
+    most-recent human write is an intentional switch that automatic priority
+    failback must not silently override; any later engine event clears it.
+    Used by :func:`evaluate_project_failback`. An absent or unreadable log
+    fails open (``(None, "")`` → no lock, no cooldown).
     """
     log_path = _pack_events_path(pdir, pid)
     events = _read_fence_events_unlocked(log_path)
     latest_raw = None
+    latest_trigger = ""
     latest_dt = None
     for event in events:
         if not isinstance(event, dict) or event.get("event") != "pack_failover":
@@ -3327,7 +3655,19 @@ def _latest_pack_failover_at(pdir, pid):
         if latest_dt is None or event_dt > latest_dt:
             latest_dt = event_dt
             latest_raw = raw
-    return latest_raw
+            latest_trigger = str(event.get("trigger") or "").strip().lower()
+    return latest_raw, latest_trigger
+
+
+def _latest_pack_failover_at(pdir, pid):
+    """Raw timestamp of the most recent ``pack_failover`` audit event, or ``None``.
+
+    Used by :func:`maybe_auto_failover_project` for the wp-bl9.4 ping-pong
+    cooldown: the engine reads its own history from the durable event log so
+    the cooldown survives restarts. An absent or unreadable log fails open
+    (``None`` → no cooldown).
+    """
+    return _latest_pack_failover_provenance(pdir, pid)[0]
 
 
 def recover_exhausted_packs(
@@ -3533,6 +3873,77 @@ def maybe_auto_failover_project(
         path=target,
         projects_dir=pdir,
     )
+    return event, eval_res, updated_proj, updated_state
+
+
+def maybe_auto_failback_project(
+    project_id, *, pack_quotas=None, spend_guard=None, profiles_by_id=None, now=None,
+    path=None, projects_dir=None, sessions=None,
+) -> tuple[dict | None, dict, dict, dict]:
+    """Auto-promote the highest-priority eligible standby Pack (wp-bl9.5 priority failback).
+
+    Returns ``(event_or_none, evaluation, project, full_state)``; ``event`` is
+    ``None`` when :func:`evaluate_project_failback` refuses, in which case the
+    evaluation still carries ``skip_reason``. The promotion runs through
+    :func:`failover_project_pack` with ``trigger="auto_failback"`` and
+    ``drain_current_state="standby"`` — the demoted primary is healthy (that
+    is why the project is failing back, not failing over), so it returns to
+    ``standby`` with its threads, title and queued work intact rather than
+    being drained or parked, and no second active Pack is left behind.
+
+    This is the quiet counterpart of :func:`maybe_auto_failover_project`: it
+    fires when the primary is healthy and a recovered higher-priority Pack
+    outranks it (a healed fallback after a subscription upgrade, a standby
+    re-seated by a human, a fresh install's preferred Pack coming online).
+    Callers run the recovery sweep first (the failover tick does), so a Pack
+    still marked ``quota_exhausted``/``draining`` is only promotable with
+    recorded automatic evidence and a recovered live quota.
+
+    ``sessions`` (a list of session dicts) arms the busy-thread deferral:
+    while any in-flight turn sits on the current primary Pack the switch is
+    skipped (``skip_reason="threads_busy"``) and the caller retries cleanly
+    on the next background sweep. ``None`` leaves the guard inactive.
+    """
+    target = _resolve_path(path)
+    pdir = _resolve_projects_dir(projects_dir, target)
+    pid = _clean_project_id(project_id)
+    if not pid:
+        raise LookupError("Project not found")
+
+    with _PROJECTS_LOCK:
+        state = _load_unlocked(target, pdir)
+        proj = next((p for p in state["projects"] if p.get("id") == pid), None)
+        if proj is None:
+            raise LookupError(f"Project not found: {project_id}")
+        last_failover_at, last_failover_trigger = _latest_pack_failover_provenance(pdir, pid)
+        eval_res = evaluate_project_failback(
+            proj,
+            pack_quotas=pack_quotas,
+            spend_guard=spend_guard,
+            profiles_by_id=profiles_by_id,
+            now=now,
+            last_failover_at=last_failover_at,
+            last_failover_trigger=last_failover_trigger,
+            sessions=sessions,
+        )
+        proj_snapshot = copy.deepcopy(proj)
+        state_snapshot = copy.deepcopy(state)
+
+    if not eval_res.get("eligible"):
+        return None, eval_res, proj_snapshot, state_snapshot
+
+    event, updated_proj, updated_state = failover_project_pack(
+        pid,
+        eval_res["candidate_pack_id"],
+        reason=eval_res.get("reason") or "",
+        drain_current_state="standby",
+        actor="quota_failover_engine",
+        trigger="auto_failback",
+        threshold_pct=eval_res.get("threshold_pct"),
+        path=target,
+        projects_dir=pdir,
+    )
+    eval_res["event_id"] = event.get("id")
     return event, eval_res, updated_proj, updated_state
 
 
@@ -5480,6 +5891,7 @@ def infer_project_id_for_cwd(cwd, *, projects_dir=None) -> str:
 
 
 __all__ = [
+    "AUTO_FAILOVER_TRIGGERS",
     "DEFAULT_BRIDGE_POLICY",
     "DEFAULT_MODEL_STACK_ID",
     "DEFAULT_PACK_POLICY",
@@ -5519,6 +5931,7 @@ __all__ = [
     "delete_project_pack",
     "detect_project_presets",
     "enrich_projects",
+    "evaluate_project_failback",
     "evaluate_project_failover",
     "failover_project_pack",
     "get_primary_pack",
@@ -5535,6 +5948,7 @@ __all__ = [
     "load_den_lead",
     "load_in_repo_overrides",
     "load_projects_state",
+    "maybe_auto_failback_project",
     "maybe_auto_failover_project",
     "merge_projects",
     "pack_worktree_name",
