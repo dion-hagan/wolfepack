@@ -40223,9 +40223,8 @@ html[data-layout="team-den"] .inbox-routine-toggle {
         return;
       }
       closeRowMenu();
-      // wp-nf3: clicking the Den Lead card row focuses the seat without
-      // jumping into a project view.
-      if (o.isDenLead) state.activeProjectId = null;
+      // wp-06a.9: clicking the pinned Den Lead card row focuses the seat while
+      // keeping the current All Projects / project view active.
       selectSession(s.id);
     });
     row.appendChild(btn);
@@ -40603,9 +40602,8 @@ html[data-layout="team-den"] .inbox-routine-toggle {
    */
   function computeDenLeadCardSignature(input) {
     const inp = input || {};
-    if (inp.activeProjectId) {
-      return JSON.stringify({ mode: "hidden", activeProjectId: String(inp.activeProjectId) });
-    }
+    // wp-06a.9: activeProjectId no longer hides the card, so it is not part of
+    // the signature — the pinned card renders identically in every view.
     const dl = inp.denLead || null;
     const appCount = Number(inp.appCount || 0);
     const unreadDen = Number((dl && dl.unread_inbox_count) || inp.unreadDen || 0);
@@ -40973,16 +40971,16 @@ html[data-layout="team-den"] .inbox-routine-toggle {
       return;
     }
 
-    // wp-nf3: when the pinned Den Lead card is showing the live thread in All
-    // Projects view, dedupe it (id + alias_ids, plus its displayed non-pinned
-    // child subtree) out of Pinned / All Threads so it is not rendered twice.
+    // wp-06a.9: the pinned Den Lead card shows in every view, so dedupe it (id
+    // + alias_ids, plus its displayed non-pinned child subtree) out of the
+    // sidebar tree in All Projects AND project views alike, so the same ids
+    // are never rendered twice.
     const denLeadCardEl = document.getElementById("denLeadCard");
-    const liveDenLead = (!activeProj && typeof findLiveDenLeadSession === "function")
+    const liveDenLead = (typeof findLiveDenLeadSession === "function")
       ? findLiveDenLeadSession(state.denLead || null)
       : null;
     const denLeadMatchIds = liveDenLead ? collectDenLeadMatchIds(state.denLead || null, liveDenLead) : new Set();
     const dedupDenLead = shouldDeduplicateDenLeadInSidebar({
-      activeProjectId: activeProj ? activeProj.id : null,
       showArchived: state.showArchived,
       hasFilter: hasFilter,
       cardDisplayed: Boolean(denLeadCardEl && liveDenLead),
@@ -53814,13 +53812,13 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     };
   }
 
-  // The sidebar dedupes the Den Lead thread only in All Projects view, with no
-  // Archived/filter mode active, while the card actually shows the live thread
-  // and there are ids to match on.
+  // wp-06a.9: the card is pinned in every view, so the sidebar dedupes the Den
+  // Lead thread in All Projects AND project views alike, as long as no
+  // Archived/filter mode is active, the card shows the live thread and there
+  // are ids to match on.
   function shouldDeduplicateDenLeadInSidebar(opts) {
     const o = opts || {};
     return Boolean(
-      !o.activeProjectId &&
       !o.showArchived &&
       !o.hasFilter &&
       o.cardDisplayed &&
@@ -53837,15 +53835,8 @@ html[data-layout="team-den"] .inbox-routine-toggle {
   function renderDenLeadCard() {
     const card = document.getElementById("denLeadCard");
     if (!card) return;
-    if (state.activeProjectId) {
-      const hiddenSig = computeDenLeadCardSignature({ activeProjectId: state.activeProjectId });
-      if (hiddenSig === state.lastDenLeadCardSig && card.style.display === "none") return;
-      card.style.display = "none";
-      card.classList.remove("has-live-thread");
-      card.classList.remove("is-offline-fallback");
-      state.lastDenLeadCardSig = hiddenSig;
-      return;
-    }
+    // wp-06a.9: no hide guard — the card stays pinned across every project
+    // view, not only All Projects.
     const dl = state.denLead || null;
     const appCount = Array.isArray(state.globalApprovals) ? state.globalApprovals.length : 0;
     const hasConfigured = Boolean(dl && (dl.alpha_handle || dl.thread_id));
@@ -53900,7 +53891,6 @@ html[data-layout="team-den"] .inbox-routine-toggle {
         for (const c of directKids) collectDenLeadChildSigs(c, 1);
       }
       const liveSig = computeDenLeadCardSignature({
-        activeProjectId: null,
         denLead: dl,
         liveSession: liveSess,
         appCount: appCount,
@@ -53995,7 +53985,6 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     // wp-nf3: no live thread (unconfigured, offline or archived seat) —
     // fall back to the classic Den Lead card.
     const fallbackSig = computeDenLeadCardSignature({
-      activeProjectId: null,
       denLead: dl,
       liveSession: null,
       appCount: appCount,
@@ -54034,7 +54023,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     card.style.display = "flex";
     card.innerHTML =
       '<div class="den-lead-card-top">' +
-        '<button class="den-lead-jump" id="denLeadCardJumpBtn" type="button" data-den-lead-action="focus" title="Focus Den Lead thread while staying in All Projects">' +
+        '<button class="den-lead-jump" id="denLeadCardJumpBtn" type="button" data-den-lead-action="focus" title="Focus Den Lead thread while staying in the current view">' +
           '<div class="den-lead-title-row">' +
             '<span class="den-lead-crown">&#9813; Den Lead</span>' +
             '<span class="status-dot ' + esc(dotCls) + '" title="' + esc(seatStatus) + '"></span>' +
@@ -54175,7 +54164,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     const dl = state.denLead || {};
     const live = findLiveDenLeadSession(dl);
     if (live) {
-      state.activeProjectId = null;
+      // wp-06a.9: focusing the seat keeps the current project view active.
       if (state.view !== "threads") switchView("threads");
       renderM4Surfaces();
       renderSidebar();
@@ -54208,7 +54197,8 @@ html[data-layout="team-den"] .inbox-routine-toggle {
       await Promise.all([fetchSessions(), fetchDenLead()]);
       const tid = data.thread_id || data.id;
       if (tid) {
-        state.activeProjectId = null;
+        // wp-06a.9: launching keeps the current project view; the new seat
+        // shows in the pinned card in every view.
         if (state.view !== "threads") switchView("threads");
         renderM4Surfaces();
         renderSidebar();
