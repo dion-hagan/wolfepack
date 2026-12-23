@@ -70,6 +70,8 @@ import skill_curator as _curator  # noqa: E402
 import scheduler as _scheduler  # noqa: E402
 import checkpoints as _checkpoints  # noqa: E402
 import thread_rotation as _thread_rotation  # noqa: E402
+import den_lead_identity as _den_lead_identity  # noqa: E402
+
 import session_ops as _session_ops  # noqa: E402
 import pr_monitor as _pr_monitor  # noqa: E402
 import bg_tasks as _bg_tasks  # noqa: E402
@@ -15761,6 +15763,14 @@ def _rotate_den_lead_on_failover(*, cur_id, cur_platform, next_pack, reason, bri
     if not next_model:
         return None
 
+    # wp-89m: the successor inherits the seat's identity, never the hardcoded
+    # "Wolfe" fallback in _alpha_identity. Resolved from the outgoing shift's
+    # custom title / renamed display_title, else "<Persona> · Den Lead".
+    identity = _den_lead_identity.resolve_den_lead_successor_title(
+        sys.modules[__name__], old_thread, den_lead=dl
+    )
+    successor_title = str(identity.get("title") or "").strip() or _den_lead_identity.DEFAULT_DEN_LEAD_TITLE
+
     brief = str(brief_text or "").strip()
     if old_thread:
         try:
@@ -15781,7 +15791,7 @@ def _rotate_den_lead_on_failover(*, cur_id, cur_platform, next_pack, reason, bri
         den_run_id = _spawn_failover_takeover(
             next_model,
             _get_default_cwd(),
-            "Den Lead · Failover Rotation",
+            successor_title,
             prompt,
             role="den_lead",
             alpha_handle=alpha_handle or None,
@@ -15795,6 +15805,16 @@ def _rotate_den_lead_on_failover(*, cur_id, cur_platform, next_pack, reason, bri
         _projects.update_den_lead({"model_stack_id": next_id, "thread_id": new_thread})
     except Exception:
         pass
+    # wp-89m: move the custom title / renamed marker / pin onto the successor so
+    # the seat keeps its human-facing identity across the stack failover.
+    _den_lead_identity.carry_den_lead_identity(
+        sys.modules[__name__],
+        old_thread,
+        new_thread,
+        title=successor_title,
+        renamed=bool(identity.get("renamed")),
+        aliases=identity.get("aliases") or (),
+    )
     if old_thread.startswith("harness:"):
         old_run_id = old_thread.split(":", 1)[1].strip()
         if old_run_id:

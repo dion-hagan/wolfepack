@@ -819,6 +819,24 @@ def _clear_harness_session(
             return 500, {"error": "could not reset harness meta"}
         if clean_display_title is not None:
             srv._set_thread_title(canonical_id, clean_display_title)
+        # wp-89m: an in-place Den Lead /clear must not fall back to the derived
+        # Alpha name ("Wolfe") either. The server-side identity wins.
+        try:
+            seat_ids = {canonical_id, "harness:%s" % key, str(meta.get("id") or "").strip()}
+            seat_ids.discard("")
+            if srv._den_lead_identity.is_den_lead_seat(srv, seat_ids):
+                carried = srv._den_lead_identity.resolve_den_lead_successor_title(
+                    srv, canonical_id, meta=cur, override=clean_display_title
+                )
+                seat_title = str(carried.get("title") or "").strip()
+                if seat_title:
+                    seat_updates = {"display_title": seat_title, "auto_title": seat_title}
+                    if bool(carried.get("renamed")):
+                        seat_updates["is_renamed"] = True
+                    srv._update_harness_meta_atomic(meta_path, seat_updates, run_id=key)
+                    srv._set_thread_title(canonical_id, seat_title)
+        except (OSError, ValueError, LookupError):
+            pass
         event = {
             "type": "harness_clear",
             "timestamp": now,

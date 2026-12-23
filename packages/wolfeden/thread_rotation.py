@@ -1413,6 +1413,26 @@ def rotate_harness_thread(
             or meta_dict.get("label")
             or old_canonical_id
         )
+        den_lead_seed_title = ""
+        if is_den_lead_thread and override_display_title is None:
+            # wp-89m: a Den Lead successor must never be titled with the derived
+            # Alpha fallback (the hardcoded "Wolfe" in server._alpha_identity).
+            # With no custom title to move, seed the seat's persona instead.
+            try:
+                import den_lead_identity as _den_lead_identity
+
+                fallback_title = _den_lead_identity.den_lead_fallback_title(
+                    srv,
+                    old_canonical_id,
+                    meta=meta_dict,
+                    entry=entry_source,
+                    aliases=old_aliases,
+                    den_lead=den_lead_cfg,
+                    derived=fallback_title,
+                )
+                den_lead_seed_title = fallback_title
+            except Exception:
+                den_lead_seed_title = ""
         final_display_title = _transfer_thread_prefs(
             srv,
             old_canonical_id,
@@ -1421,6 +1441,7 @@ def rotate_harness_thread(
             archive_ids,
             fallback_title=fallback_title,
             override_display_title=override_display_title,
+            seed_title=den_lead_seed_title,
         )
 
         # --- alpha roster link ------------------------------------------------
@@ -1529,6 +1550,7 @@ def _transfer_thread_prefs(
     archive_ids,
     fallback_title="",
     override_display_title=None,
+    seed_title="",
 ):
     """Archive the retired ids, move pin and custom title onto the fresh shift."""
     old_keys = {old_canonical_id} | _valid_ids(old_aliases)
@@ -1561,6 +1583,14 @@ def _transfer_thread_prefs(
                     break
             if moved_title:
                 custom_titles[new_canonical_id] = moved_title
+        # wp-89m: a Den Lead successor has no custom title of its own to move
+        # when the seat was never renamed. Seed the resolved persona title so
+        # the fresh shift keeps a Den Lead identity instead of the derived
+        # Alpha fallback ("Wolfe").
+        seed = override_title or (str(seed_title).strip() if isinstance(seed_title, str) else "")
+        if seed and not moved_title:
+            moved_title = seed
+            custom_titles[new_canonical_id] = moved_title
         prefs_ver = srv._next_prefs_version(cfg)
         updates = {
             "archived_ids": archived_ids,
