@@ -431,6 +431,66 @@ def _scope_allows_auto_decide(rec: dict[str, Any]) -> bool:
     return _normalize_scope_token(rec.get("scope")) in ("", "routine")
 
 
+def _scope_authority_rank(scope: Any) -> int:
+    """Conservatism rank of one scope token: higher is stricter (wp-36c.8).
+
+    ``0`` -- unset (legacy) or ``routine``: auto-decide eligible;
+    ``1`` -- ``human``: manager-only, never auto-decided;
+    ``2`` -- any malformed token: fail closed everywhere, and strictly
+    stricter than ``human`` because an uninterpretable claim is also
+    excluded from the pending-decision producer.
+
+    Authority merges are monotone: the higher rank wins, so a routine (or
+    unset) value can never downgrade human or malformed authority.
+    """
+    tok = _normalize_scope_token(scope)
+    if tok in ("", "routine"):
+        return 0
+    if tok == "human":
+        return 1
+    return 2
+
+
+def _merge_capture_scope(trusted_scope: Any, card_scope: Any) -> str:
+    """Conservative authority merge for one captured card (wp-36c.8).
+
+    The trusted caller's ``scope`` keyword argument is the baseline. The
+    raw card JSON is untrusted and may only *escalate* conservatively:
+    ``human`` raises authority to human, and a malformed (non-empty,
+    non-valid) token fails closed. A card claiming ``routine`` -- or
+    stating an explicitly blank scope -- establishes nothing: routine
+    authority is granted only by a trusted caller, never claimed by card
+    text, and a truly absent scope keeps the legacy auto-decide shape.
+    The merge is monotone (:func:`_scope_authority_rank`): no routine
+    value can downgrade human or malformed authority in either direction.
+    """
+    trusted_tok = _normalize_scope_token(trusted_scope) if trusted_scope is not None else ""
+    trusted_rank = _scope_authority_rank(trusted_tok)
+    card_tok = _normalize_scope_token(card_scope)
+    if card_tok == "human":
+        card_rank = 1
+    elif card_tok and card_tok not in VALID_DECISION_SCOPES:
+        card_rank = 2
+    else:
+        # ``routine``, explicitly blank or absent: the untrusted card
+        # establishes nothing.
+        card_tok, card_rank = "", 0
+    if card_rank > trusted_rank:
+        return card_tok
+    return trusted_tok
+
+
+def _record_is_decision_scoped(rec: dict[str, Any]) -> bool:
+    """True when a loaded record states any wp-36c.8 decision field."""
+    return bool(
+        str(rec.get("scope") or "").strip()
+        or rec.get("roles")
+        or str(rec.get("reply_route") or "").strip()
+        or str(rec.get("urgency") or "").strip()
+        or str(rec.get("deadline") or "").strip()
+    )
+
+
 def _append_event_unlocked(target: pathlib.Path, event: dict[str, Any]) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     line = json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n"
@@ -550,6 +610,7 @@ def record_commitment(
     deadline: Any = None,
     reply_route: Any = None,
     roles: Any = None,
+    card_key_explicit: bool | None = None,
     meta: dict[str, Any] | None = None,
     path: Any = None,
 ) -> dict[str, Any]:
@@ -560,6 +621,23 @@ def record_commitment(
     ``_normalize_*`` helpers) and written on the create event; legacy callers
     that pass none of them keep the previous record shape with unset
     decision fields (``scope=""``, ``roles=[]``).
+
+    Authority is monotone (wp-36c.8): when an emission states an explicitly
+    ``human`` or malformed ``scope`` and matches an **open** record on the
+    same-thread ``card_key`` path, the matched record is upgraded to that
+    stricter authority under this call's lock (a durable update event), and
+    no later lower-rank emission can downgrade it. Resolved records and the
+    bridge/source (cross-rotation) matches keep their legacy shape. Scoped
+    same-thread matches never cross projects: when either side states
+    decision fields, both project ids must be stated and exactly equal.
+
+    ``card_key_explicit`` states whether ``card_key`` came from an explicit
+    card ``id``/``key``/``card_key`` (``True``, or ``None`` when unknown) or
+    from the legacy ``kind:title`` hash fallback (``False``). A generated
+    hash key is never a stable decision identity: a decision-scoped emission
+    whose key is implicit does not match-merge, so distinct scoped cards
+    sharing a title stay distinct records. Unscoped (legacy) matching,
+    including its title-hash reconciliation, is unchanged.
     """
     clean_title = str(title if title is not None else "").strip()
     if not clean_title:
@@ -581,8 +659,12 @@ def record_commitment(
     clean_meta = copy.deepcopy(meta) if isinstance(meta, dict) else {}
 
     target = resolve_ledger_path(path)
+    incoming_scoped = bool(
+        clean_scope or clean_roles or clean_reply_route or clean_urgency or clean_deadline
+    )
     with _LEDGER_LOCK:
         records = _load_reconciled_unlocked(target)
+        matched: dict[str, Any] | None = None
         for existing in records.values():
             if existing.get("kind") != norm_kind:
                 continue
@@ -593,9 +675,45 @@ def record_commitment(
                 and existing.get("card_key") == clean_card_key
                 and existing.get("thread_id", "") == clean_thread_id
             ):
-                return copy.deepcopy(existing)
+                # wp-36c.8 review fixes on the same-thread card_key match:
+                # (a) a generated (implicit) title-hash key is never a stable
+                #     decision identity: a decision-scoped emission whose key
+                #     is implicit does not match-merge, so distinct scoped
+                #     cards sharing a title stay distinct records. Legacy
+                #     unscoped reconciliation is unchanged.
+                # (b) no cross-project matching for scoped cards: when either
+                #     side states decision fields, both project ids must be
+                #     stated and exactly equal (fail closed).
+                if card_key_explicit is False and incoming_scoped:
+                    continue
+                if incoming_scoped or _record_is_decision_scoped(existing):
+                    existing_pid = str(existing.get("project_id") or "").strip()
+                    if not clean_project_id or existing_pid != clean_project_id:
+                        continue
+                matched = existing
+                break
             if clean_source_id and existing.get("source_id") == clean_source_id:
                 return copy.deepcopy(existing)
+
+        if matched is not None:
+            if str(matched.get("status") or "").strip().lower() != "open":
+                # Resolved records are preserved untouched: a re-emission
+                # never reopens, downgrades or upgrades a resolved record.
+                return copy.deepcopy(matched)
+            if _scope_authority_rank(clean_scope) > _scope_authority_rank(matched.get("scope")):
+                # Monotone authority upgrade (wp-36c.8): an explicitly human
+                # or malformed emission raises the matching open record under
+                # this same lock, via a durable update event. A lower-rank
+                # emission can never downgrade it afterwards, and the
+                # upgraded record is refused by the auto-decide guard.
+                _append_event_unlocked(target, {
+                    "op": "update",
+                    "id": matched["id"],
+                    "scope": clean_scope,
+                    "updated_at": _now_iso_utc(),
+                })
+                matched = dict(matched, scope=clean_scope)
+            return copy.deepcopy(matched)
 
         cmt_id = "cmt_" + uuid.uuid4().hex[:10]
         while cmt_id in records:
@@ -864,7 +982,13 @@ def extract_cards_from_text(text: str) -> list[dict[str, Any]]:
         if not title:
             continue
 
-        card_key = str(data.get("id") or data.get("key") or data.get("card_key") or "").strip()
+        explicit_key = str(data.get("id") or data.get("key") or data.get("card_key") or "").strip()
+        card_key = explicit_key
+        # wp-36c.8: the kind:title hash fallback below is a legacy
+        # compatibility key, never a stable decision identity. Track the
+        # provenance so capture records it (meta.card_key_explicit) and any
+        # later cross-rotation dedup can only key off explicit card ids.
+        card_key_explicit = bool(explicit_key)
         if not card_key:
             card_key = hashlib.sha256(f"{kind}:{title.lower()}".encode("utf-8")).hexdigest()[:12]
 
@@ -923,6 +1047,7 @@ def extract_cards_from_text(text: str) -> list[dict[str, Any]]:
             "title": title,
             "summary": summary,
             "card_key": card_key,
+            "card_key_explicit": card_key_explicit,
             "option_replies": option_replies,
             "recommended_option_id": recommended_option_id,
             "recommended_label": recommended_label,
@@ -956,14 +1081,35 @@ def capture_emitted_cards(
 ) -> list[dict[str, Any]]:
     """Record every valid fenced card found in ``text`` into the ledger.
 
-    The wp-36c.8 decision fields (``scope``, ``urgency``, ``deadline``,
-    ``reply_route``, ``roles``) are taken from each card's own JSON when it
-    states them; a non-``None`` keyword argument from the trusted caller
-    (wired later from the emitting session's context) overrides the card's
-    value for every captured card.
+    Trust boundary for the wp-36c.8 decision fields (M1 review fix):
+
+    * ``roles`` and ``reply_route`` come **only** from the trusted caller's
+      keyword arguments (wired later from the emitting session's identity).
+      The raw card JSON is untrusted text: a card's own ``roles`` /
+      ``reply_route`` claims never reach the record, so a forged eligibility
+      list or reply route cannot be captured. With no trusted ``roles``, the
+      record stays producer-ineligible.
+    * ``scope`` is merged conservatively (:func:`_merge_capture_scope`): the
+      trusted keyword argument is the baseline and the untrusted card JSON
+      may only *escalate* -- ``human`` raises authority to human and a
+      malformed token fails closed. A card claiming ``routine``, an
+      explicitly blank one, or an absent one establishes nothing: routine
+      authority requires a trusted caller, and truly absent scope keeps the
+      legacy auto-decide shape. The merge never downgrades human or
+      malformed authority with a routine value.
+    * ``urgency`` and ``deadline`` are inert presentation fields: the
+      trusted keyword argument overrides the card's value, and the card's
+      own deadline still fails closed on unparseable text.
+    * Key provenance (M1 review fix): ``meta["card_key_explicit"]`` records
+      whether the ledger key came from the card's explicit ``id``/``key``/
+      ``card_key`` or from the legacy ``kind:title`` hash fallback. A
+      generated hash key is never a stable decision identity, so a scoped
+      capture with an implicit key does not match-merge (see
+      :func:`record_commitment`).
     """
     recorded: list[dict[str, Any]] = []
     for card in extract_cards_from_text(text):
+        card_key_explicit = bool(card.get("card_key_explicit"))
         rec = record_commitment(
             title=card["title"],
             kind=card["kind"],
@@ -971,12 +1117,13 @@ def capture_emitted_cards(
             project_id=project_id,
             thread_id=thread_id,
             card_key=card["card_key"],
+            card_key_explicit=card_key_explicit,
             bead_ids=extract_bead_ids(f"{card['title']} {card['summary']}"),
-            scope=scope if scope is not None else card.get("scope"),
+            scope=_merge_capture_scope(scope, card.get("scope")),
             urgency=urgency if urgency is not None else card.get("urgency"),
             deadline=deadline if deadline is not None else card.get("deadline"),
-            reply_route=reply_route if reply_route is not None else card.get("reply_route"),
-            roles=roles if roles is not None else card.get("roles"),
+            reply_route=reply_route,
+            roles=roles,
             meta={
                 "option_replies": list(card["option_replies"]),
                 "recommended_option_id": card["recommended_option_id"],
@@ -984,6 +1131,7 @@ def capture_emitted_cards(
                 "recommended_reply_text": card["recommended_reply_text"],
                 "has_api_action": bool(card["has_api_action"]),
                 "recommended_api_action_path": card["recommended_api_action_path"],
+                "card_key_explicit": card_key_explicit,
             },
             path=path,
         )
@@ -1137,7 +1285,10 @@ def collect_pending_decisions(session: Any, *, path: Any = None) -> list[dict[st
       (:data:`VALID_DECISION_SCOPES`); records without either cannot prove
       eligibility and are excluded;
     * identity is never inferred from titles: two records sharing a title
-      are two records (cross-rotation dedup is a later milestone).
+      are two records (cross-rotation dedup is a later milestone, and it
+      may key only off explicit card ids -- a generated title-hash key,
+      recorded as ``meta.card_key_explicit == False``, is never a stable
+      decision identity).
 
     Output is sorted by ``commitment_id`` for determinism.
     """
@@ -1374,9 +1525,11 @@ def claim_auto_decide(
     ``auto_decide_in_flight`` *before* delivery also prevents duplicate posts
     if the post-delivery ledger write later fails with an ``OSError``.
 
-    Re-checks the wp-36c.8 scope guard inside the lock: a ``human``-scoped or
-    malformed-scope record can never be claimed even if a sweep bug ever
-    listed it, so the guard holds at the one atomic delivery point.
+    Re-checks the wp-36c.8 guards inside the lock: only interactive card
+    kinds (:data:`AUTO_DECIDE_CARD_KINDS`) may ever be claimed, and a
+    ``human``-scoped or malformed-scope record can never be claimed even if
+    a sweep bug ever listed it -- the guards hold at the one atomic delivery
+    point.
     """
     cid = str(commitment_id or "").strip()
     if not cid:
@@ -1386,6 +1539,10 @@ def claim_auto_decide(
         records = _load_reconciled_unlocked(target)
         rec = records.get(cid)
         if not isinstance(rec, dict) or rec.get("status") != "open":
+            return None
+        if rec.get("kind") not in AUTO_DECIDE_CARD_KINDS:
+            # M1 review fix: commitments, bridge memos and dispatch cards are
+            # never auto-decided, whatever a buggy sweep might pass in.
             return None
         if not _scope_allows_auto_decide(rec):
             return None

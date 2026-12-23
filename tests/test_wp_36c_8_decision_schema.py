@@ -12,7 +12,12 @@ Covers, all against throwaway temp ledger files (no live state, no server):
 * ``collect_pending_decisions`` fencing: exact project, exact origin thread,
   explicit role eligibility, fail-closed on absent identity, read-only;
 * the producer -> ``bootstrap_contract.gate_decision_records`` handshake with
-  exactly the seeded durable ids.
+  exactly the seeded durable ids;
+* the M1 review fixes: the capture trust boundary (forged card roles / reply
+  route rejected; untrusted scope only conservatively escalates, never
+  downgrades), monotone authority upgrades on same-thread re-emission with
+  the scoped project fence, card-key provenance (explicit vs generated
+  title-hash keys), and the auto-decide claim kind guard.
 """
 from __future__ import annotations
 
@@ -248,6 +253,8 @@ class DecisionSchemaCaptureTests(_LedgerTestCase):
         self.assertEqual(card["deadline"], SENTINEL_DEADLINE)
         self.assertEqual(card["reply_route"], SENTINEL_ROUTE)
         self.assertEqual(card["roles"], ["alpha", "den_lead"])
+        # The card states an explicit id: provenance is tracked as explicit.
+        self.assertTrue(card["card_key_explicit"])
 
     def test_capture_emitted_cards_persists_json_fields(self):
         text = _card_block(
@@ -268,10 +275,16 @@ class DecisionSchemaCaptureTests(_LedgerTestCase):
         )
         self.assertEqual(len(recs), 1)
         rec = recs[0]
+        # A card JSON ``human`` request is honoured (conservative escalation).
         self.assertEqual(rec["scope"], "human")
-        self.assertEqual(rec["roles"], ["alpha", "den_lead"])
+        # Inert presentation fields survive from the card JSON...
         self.assertEqual(rec["deadline"], SENTINEL_DEADLINE)
-        self.assertEqual(rec["reply_route"], SENTINEL_ROUTE)
+        self.assertEqual(rec["urgency"], "high")
+        # ...but the untrusted authority fields never do: without a trusted
+        # caller the record carries no roles and no reply route (M1 fix 1;
+        # see CaptureTrustBoundaryTests).
+        self.assertEqual(rec["roles"], [])
+        self.assertEqual(rec["reply_route"], "")
         # Legacy option capture is untouched.
         self.assertEqual(rec["meta"]["option_replies"], [])
 
@@ -290,7 +303,9 @@ class DecisionSchemaCaptureTests(_LedgerTestCase):
         )
         self.assertEqual(recs[0]["scope"], "human")
         self.assertEqual(recs[0]["roles"], ["den_lead"])
-        # Untouched kwargs let the card's own values through.
+        # Untouched kwargs: the card's own ``routine`` claim establishes
+        # nothing (routine authority requires a trusted caller) and its
+        # ``roles`` are untrusted, so the record stays legacy-unscoped.
         text2 = _card_block(
             "decision-card",
             {"id": CARD_KEY_TWO, "title": "T2", "scope": "routine", "roles": ["alpha"]},
@@ -298,8 +313,20 @@ class DecisionSchemaCaptureTests(_LedgerTestCase):
         recs2 = tl.capture_emitted_cards(
             text2, project_id=PROJECT_A, thread_id=THREAD_A, path=self.ledger_path
         )
-        self.assertEqual(recs2[0]["scope"], "routine")
-        self.assertEqual(recs2[0]["roles"], ["alpha"])
+        self.assertEqual(recs2[0]["scope"], "")
+        self.assertEqual(recs2[0]["roles"], [])
+        # A trusted caller stating routine explicitly does establish it.
+        text3 = _card_block("decision-card", {"id": "ceo:trusted-routine", "title": "T3"})
+        recs3 = tl.capture_emitted_cards(
+            text3,
+            project_id=PROJECT_A,
+            thread_id=THREAD_A,
+            scope="routine",
+            roles=["alpha"],
+            path=self.ledger_path,
+        )
+        self.assertEqual(recs3[0]["scope"], "routine")
+        self.assertEqual(recs3[0]["roles"], ["alpha"])
 
     def test_update_event_decision_values_normalised_on_load(self):
         rec = tl.record_commitment(
@@ -422,10 +449,16 @@ def _recommended_card_payload(card_id: str, title: str, **extra) -> dict:
 
 
 class AutoDecideGuardTests(_LedgerTestCase):
-    def _seed_due_card(self, commitment_title: str, card_id: str, **extra) -> str:
+    def _seed_due_card(self, commitment_title: str, card_id: str, *, scope=None, **extra) -> str:
+        # ``scope`` travels as a trusted capture kwarg; the untrusted card
+        # JSON may only conservatively escalate (M1 fix 1).
         text = _card_block("decision-card", _recommended_card_payload(card_id, commitment_title, **extra))
         recs = tl.capture_emitted_cards(
-            text, project_id=PROJECT_A, thread_id=THREAD_A, path=self.ledger_path
+            text,
+            project_id=PROJECT_A,
+            thread_id=THREAD_A,
+            scope=scope,
+            path=self.ledger_path,
         )
         cid = recs[0]["id"]
         _backdate_create(self.ledger_path, cid, _past_iso(700))
@@ -693,32 +726,34 @@ class ProducerFencingTests(_LedgerTestCase):
 
 class ProducerConsumerHandshakeTests(_LedgerTestCase):
     def _seed_handshake_ledger(self):
-        text = (
-            _card_block(
-                "decision-card",
-                {
-                    "id": CARD_KEY_ONE,
-                    "title": "Deploy window?",
-                    "scope": "human",
-                    "urgency": SENTINEL_URG,
-                    "deadline": SENTINEL_DEADLINE,
-                    "reply_route": SENTINEL_ROUTE,
-                    "roles": ["alpha", "den_lead"],
-                },
-            )
-            + "\n"
-            + _card_block(
-                "decision-card",
-                {
-                    "id": CARD_KEY_TWO,
-                    "title": "Default theme?",
-                    "scope": "routine",
-                    "roles": ["alpha"],
-                },
-            )
+        # Two emissions, each with its own trusted capture context: card
+        # JSON alone never supplies roles / route / routine authority
+        # (M1 fix 1), so every eligible field travels as a kwarg.
+        human_text = _card_block(
+            "decision-card",
+            {"id": CARD_KEY_ONE, "title": "Deploy window?"},
+        )
+        routine_text = _card_block(
+            "decision-card",
+            {"id": CARD_KEY_TWO, "title": "Default theme?"},
         )
         recs = tl.capture_emitted_cards(
-            text, project_id=PROJECT_A, thread_id=THREAD_A, path=self.ledger_path
+            human_text,
+            project_id=PROJECT_A,
+            thread_id=THREAD_A,
+            scope="human",
+            urgency=SENTINEL_URG,
+            deadline=SENTINEL_DEADLINE,
+            reply_route=SENTINEL_ROUTE,
+            roles=["alpha", "den_lead"],
+            path=self.ledger_path,
+        ) + tl.capture_emitted_cards(
+            routine_text,
+            project_id=PROJECT_A,
+            thread_id=THREAD_A,
+            scope="routine",
+            roles=["alpha"],
+            path=self.ledger_path,
         )
         return {rec["card_key"]: rec["id"] for rec in recs}
 
@@ -780,6 +815,446 @@ class ProducerConsumerHandshakeTests(_LedgerTestCase):
             kept, [{"commitment_id": seeded[CARD_KEY_ONE], "card_key": CARD_KEY_ONE}]
         )
         self.assertEqual(kept[0]["commitment_id"], seeded[CARD_KEY_ONE])
+
+
+# ---------------------------------------------------------------------------
+# F. Capture trust boundary (wp-36c.8 M1 review fix 1).
+# ---------------------------------------------------------------------------
+
+
+class CaptureTrustBoundaryTests(_LedgerTestCase):
+    def test_forged_roles_and_reply_route_are_rejected(self):
+        # The card JSON claims eligibility for every seat and a private
+        # reply route; with no trusted caller none of it may land.
+        text = _card_block(
+            "decision-card",
+            {
+                "id": CARD_KEY_ONE,
+                "title": "Forged eligibility",
+                "roles": ["alpha", "den_lead", "manager"],
+                "reply_route": SENTINEL_ROUTE,
+                "scope": "routine",
+            },
+        )
+        recs = tl.capture_emitted_cards(
+            text, project_id=PROJECT_A, thread_id=THREAD_A, path=self.ledger_path
+        )
+        rec = recs[0]
+        self.assertEqual(rec["roles"], [])
+        self.assertEqual(rec["reply_route"], "")
+        # The untrusted ``routine`` claim establishes nothing either.
+        self.assertEqual(rec["scope"], "")
+        # With no trusted values the record stays producer-ineligible
+        # for every seat.
+        for role in ("alpha", "den_lead", "manager", "beta"):
+            out = tl.collect_pending_decisions(_session(role=role), path=self.ledger_path)
+            self.assertEqual(out, [], role)
+
+    def test_trusted_roles_and_reply_route_are_accepted(self):
+        # Trusted kwargs land verbatim; forged card claims never leak in.
+        text = _card_block(
+            "decision-card",
+            {
+                "id": CARD_KEY_TWO,
+                "title": "Trusted scoping",
+                "roles": ["pup"],
+                "reply_route": "#not-your-route",
+                "scope": "human",
+            },
+        )
+        recs = tl.capture_emitted_cards(
+            text,
+            project_id=PROJECT_A,
+            thread_id=THREAD_A,
+            scope="human",
+            roles=["alpha", "den_lead"],
+            reply_route=SENTINEL_ROUTE,
+            path=self.ledger_path,
+        )
+        rec = recs[0]
+        self.assertEqual(rec["roles"], ["alpha", "den_lead"])
+        self.assertEqual(rec["reply_route"], SENTINEL_ROUTE)
+        self.assertEqual(rec["scope"], "human")
+        out = tl.collect_pending_decisions(_session(role="den_lead"), path=self.ledger_path)
+        self.assertEqual([r["commitment_id"] for r in out], [rec["id"]])
+        self.assertEqual(out[0]["reply_route"], SENTINEL_ROUTE)
+        self.assertEqual(out[0]["roles"], ["alpha", "den_lead"])
+
+    def test_json_scope_only_conservatively_escalates(self):
+        # Untrusted card JSON may raise authority, never lower it. Each case
+        # captures under its own card id into the same ledger.
+        cases = [
+            # (card JSON scope, trusted kwarg, expected stored scope)
+            ("human", None, "human"),                 # request honoured
+            ("supervisor", None, "supervisor"),       # malformed fails closed
+            ("routine", None, ""),                    # establishes nothing
+            ("", None, ""),                           # blank: same as absent
+            ("human", "routine", "human"),            # routine cannot downgrade
+            ("routine", "human", "human"),            # trusted human wins
+            ("supervisor", "routine", "supervisor"),  # malformed beats routine
+            ("human", "supervisor", "supervisor"),    # trusted malformed wins
+            (None, "human", "human"),                 # trusted value alone
+            (None, None, ""),                         # truly absent: legacy
+        ]
+        for idx, (card_scope, trusted, expected) in enumerate(cases):
+            payload = {"id": f"ceo:esc-{idx}", "title": f"Escalation {idx}"}
+            if card_scope is not None:
+                payload["scope"] = card_scope
+            recs = tl.capture_emitted_cards(
+                _card_block("decision-card", payload),
+                project_id=PROJECT_A,
+                thread_id=THREAD_A,
+                scope=trusted,
+                path=self.ledger_path,
+            )
+            self.assertEqual(recs[0]["scope"], expected, (card_scope, trusted))
+
+    def test_malformed_escalation_fails_closed_everywhere(self):
+        text = _card_block(
+            "decision-card",
+            {"id": "ceo:esc-bad", "title": "Bad escalation", "scope": "supervisor"},
+        )
+        rec = tl.capture_emitted_cards(
+            text, project_id=PROJECT_A, thread_id=THREAD_A, path=self.ledger_path
+        )[0]
+        self.assertEqual(rec["scope"], "supervisor")
+        self.assertFalse(tl._scope_allows_auto_decide(rec))
+        _backdate_create(self.ledger_path, rec["id"], _past_iso(700))
+        due = tl.find_due_auto_decide_cards(
+            timeout_sec=600, now=_past_iso(0), path=self.ledger_path
+        )
+        self.assertEqual([r["id"] for r in due], [])
+        self.assertIsNone(tl.claim_auto_decide(rec["id"], path=self.ledger_path))
+        self.assertEqual(
+            tl.collect_pending_decisions(_session(role="alpha"), path=self.ledger_path), []
+        )
+
+    def test_scope_authority_rank_is_monotone(self):
+        self.assertEqual(tl._scope_authority_rank(None), 0)
+        self.assertEqual(tl._scope_authority_rank(""), 0)
+        self.assertEqual(tl._scope_authority_rank("routine"), 0)
+        self.assertEqual(tl._scope_authority_rank("human"), 1)
+        self.assertEqual(tl._scope_authority_rank("supervisor"), 2)
+        self.assertGreater(
+            tl._scope_authority_rank("supervisor"), tl._scope_authority_rank("human")
+        )
+
+
+# ---------------------------------------------------------------------------
+# G. Monotone authority upgrades on re-emission (M1 review fix 2).
+# ---------------------------------------------------------------------------
+
+
+class AuthorityUpgradeTests(_LedgerTestCase):
+    def _emit(
+        self,
+        *,
+        scope,
+        card_key=CARD_KEY_ONE,
+        title="Deploy window?",
+        project_id=PROJECT_A,
+        thread_id=THREAD_A,
+    ) -> dict:
+        return tl.record_commitment(
+            title=title,
+            kind="decision_card",
+            project_id=project_id,
+            thread_id=thread_id,
+            card_key=card_key,
+            scope=scope,
+            path=self.ledger_path,
+        )
+
+    def _events(self) -> list[dict]:
+        lines = self.ledger_path.read_text(encoding="utf-8").splitlines()
+        return [json.loads(ln) for ln in lines if ln.strip()]
+
+    def test_reemission_human_upgrades_open_routine_record(self):
+        first = self._emit(scope="routine")
+        second = self._emit(scope="human")
+        self.assertEqual(second["id"], first["id"])
+        self.assertEqual(second["scope"], "human")
+        # The upgrade is durable: exactly one update event under the create.
+        events = self._events()
+        self.assertEqual(len([ev for ev in events if ev.get("op") == "update"]), 1)
+        upgrades = [ev for ev in events if ev.get("op") == "update" and "scope" in ev]
+        self.assertEqual(upgrades[0]["id"], first["id"])
+        self.assertEqual(upgrades[0]["scope"], "human")
+        back = tl.get_commitment(first["id"], path=self.ledger_path)
+        self.assertEqual(back["scope"], "human")
+        self.assertEqual(back["status"], "open")
+        self.assertEqual(
+            len(tl.list_commitments(status="all", limit=None, path=self.ledger_path)), 1
+        )
+
+    def test_reemission_malformed_upgrades_and_blocks(self):
+        first = self._emit(scope="routine")
+        second = self._emit(scope="supervisor")
+        self.assertEqual(second["id"], first["id"])
+        self.assertEqual(second["scope"], "supervisor")
+        self.assertFalse(tl._scope_allows_auto_decide(second))
+        self.assertIsNone(tl.claim_auto_decide(first["id"], path=self.ledger_path))
+
+    def test_upgraded_record_never_downgrades(self):
+        self._emit(scope="routine")
+        self._emit(scope="human")
+        # A later routine (or unset) emission cannot downgrade the record...
+        third = self._emit(scope="routine")
+        self.assertEqual(third["scope"], "human")
+        fourth = self._emit(scope=None)
+        self.assertEqual(fourth["scope"], "human")
+        # ...and no extra upgrade events were written.
+        upgrades = [ev for ev in self._events() if ev.get("op") == "update" and "scope" in ev]
+        self.assertEqual(len(upgrades), 1)
+        self.assertEqual(upgrades[0]["scope"], "human")
+
+    def test_malformed_upgrade_beats_later_human(self):
+        self._emit(scope="routine")
+        self._emit(scope="supervisor")
+        again = self._emit(scope="human")
+        self.assertEqual(again["scope"], "supervisor")
+
+    def test_legacy_reemission_is_unchanged(self):
+        first = self._emit(scope=None)
+        again = self._emit(scope=None)
+        self.assertEqual(again["id"], first["id"])
+        self.assertEqual(again["scope"], "")
+        # No upgrade event for a legacy re-emission.
+        self.assertEqual([ev for ev in self._events() if ev.get("op") == "update"], [])
+        # But a later explicit human emission still upgrades the legacy record.
+        up = self._emit(scope="human")
+        self.assertEqual(up["scope"], "human")
+
+    def test_resolved_record_is_preserved_not_upgraded(self):
+        first = self._emit(scope="routine")
+        tl.update_commitment(
+            first["id"], status="resolved", resolution="done", path=self.ledger_path
+        )
+        again = self._emit(scope="human")
+        # Resolved records keep their legacy shape: untouched, not reopened.
+        self.assertEqual(again["id"], first["id"])
+        self.assertEqual(again["status"], "resolved")
+        self.assertEqual(again["scope"], "routine")
+        back = tl.get_commitment(first["id"], path=self.ledger_path)
+        self.assertEqual(back["status"], "resolved")
+        self.assertEqual(
+            len(tl.list_commitments(status="all", limit=None, path=self.ledger_path)), 1
+        )
+
+    def test_upgraded_record_is_never_auto_decided(self):
+        # Non-vacuous: the routine record is genuinely due first, then the
+        # re-emission upgrades it and both the sweep and the claim refuse it.
+        text = _card_block(
+            "decision-card", _recommended_card_payload("ceo:upgrade-1", "Upgrade Me")
+        )
+        rec = tl.capture_emitted_cards(
+            text,
+            project_id=PROJECT_A,
+            thread_id=THREAD_A,
+            scope="routine",
+            path=self.ledger_path,
+        )[0]
+        cid = rec["id"]
+        _backdate_create(self.ledger_path, cid, _past_iso(700))
+        due = tl.find_due_auto_decide_cards(
+            timeout_sec=600, now=_past_iso(0), path=self.ledger_path
+        )
+        self.assertEqual([r["id"] for r in due], [cid])
+        up = tl.record_commitment(
+            title="Upgrade Me",
+            kind="decision_card",
+            project_id=PROJECT_A,
+            thread_id=THREAD_A,
+            card_key="ceo:upgrade-1",
+            scope="human",
+            path=self.ledger_path,
+        )
+        self.assertEqual(up["id"], cid)
+        self.assertEqual(up["scope"], "human")
+        due2 = tl.find_due_auto_decide_cards(
+            timeout_sec=600, now=_past_iso(0), path=self.ledger_path
+        )
+        self.assertEqual([r["id"] for r in due2], [])
+        self.assertIsNone(tl.claim_auto_decide(cid, path=self.ledger_path))
+
+    def test_cross_project_scoped_match_refused(self):
+        a = self._emit(scope="routine")
+        b = self._emit(scope="human", project_id=PROJECT_B)
+        # Same card_key + thread in another project: no match, new record.
+        self.assertNotEqual(b["id"], a["id"])
+        self.assertEqual(b["scope"], "human")
+        back_a = tl.get_commitment(a["id"], path=self.ledger_path)
+        self.assertEqual(back_a["scope"], "routine")
+        self.assertEqual(back_a["status"], "open")
+        # A scoped emission that does not state its project never match-merges.
+        c = self._emit(scope="human", project_id="")
+        self.assertNotIn(c["id"], (a["id"], b["id"]))
+
+    def test_legacy_unscoped_cross_project_match_preserved(self):
+        # Legacy-legacy matching keeps its old shape (no project fence).
+        a = self._emit(scope=None, project_id=PROJECT_A)
+        b = self._emit(scope=None, project_id=PROJECT_B)
+        self.assertEqual(b["id"], a["id"])
+
+    def test_concurrent_reemission_upgrades_once_under_lock(self):
+        import concurrent.futures
+
+        first = self._emit(scope="routine")
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(lambda _: self._emit(scope="human"), range(4)))
+        # Same lock for match + upgrade: one record, one upgrade event.
+        self.assertEqual({r["id"] for r in results}, {first["id"]})
+        self.assertEqual({r["scope"] for r in results}, {"human"})
+        upgrades = [
+            ev for ev in self._events()
+            if ev.get("op") == "update" and ev.get("scope") == "human"
+        ]
+        self.assertEqual(len(upgrades), 1)
+        self.assertEqual(
+            len(tl.list_commitments(status="all", limit=None, path=self.ledger_path)), 1
+        )
+
+
+# ---------------------------------------------------------------------------
+# H. Card-key provenance (M1 review fix 3).
+# ---------------------------------------------------------------------------
+
+
+class CardKeyProvenanceTests(_LedgerTestCase):
+    def test_extract_tracks_explicit_vs_generated_key(self):
+        import hashlib
+
+        blocks = (
+            _card_block("decision-card", {"id": CARD_KEY_ONE, "title": "T1"})
+            + "\n"
+            + _card_block("decision-card", {"key": "k:2", "title": "T2"})
+            + "\n"
+            + _card_block("decision-card", {"card_key": "ck:3", "title": "T3"})
+            + "\n"
+            + _card_block("decision-card", {"title": "T4"})
+        )
+        cards = tl.extract_cards_from_text(blocks)
+        self.assertEqual(len(cards), 4)
+        self.assertEqual([c["card_key_explicit"] for c in cards], [True, True, True, False])
+        self.assertEqual(cards[0]["card_key"], CARD_KEY_ONE)
+        # The generated fallback keeps the legacy kind:title hash shape.
+        expected = hashlib.sha256("decision_card:t4".encode("utf-8")).hexdigest()[:12]
+        self.assertEqual(cards[3]["card_key"], expected)
+
+    def test_capture_persists_key_provenance_in_meta(self):
+        implicit = _card_block("decision-card", {"title": "No id here"})
+        rec = tl.capture_emitted_cards(
+            implicit, project_id=PROJECT_A, thread_id=THREAD_A, path=self.ledger_path
+        )[0]
+        self.assertFalse(rec["meta"]["card_key_explicit"])
+        explicit = _card_block("decision-card", {"id": CARD_KEY_TWO, "title": "Has id"})
+        rec2 = tl.capture_emitted_cards(
+            explicit, project_id=PROJECT_A, thread_id=THREAD_A, path=self.ledger_path
+        )[0]
+        self.assertTrue(rec2["meta"]["card_key_explicit"])
+
+    def test_distinct_scoped_cards_same_title_stay_distinct(self):
+        # Two different scoped decisions, same title, no explicit ids: the
+        # generated title-hash key must not conflate them.
+        one = _card_block("decision-card", {"title": "Same title", "summary": "First decision"})
+        two = _card_block("decision-card", {"title": "Same title", "summary": "Second decision"})
+        recs = tl.capture_emitted_cards(
+            one + "\n" + two,
+            project_id=PROJECT_A,
+            thread_id=THREAD_A,
+            scope="human",
+            roles=["alpha"],
+            path=self.ledger_path,
+        )
+        self.assertEqual(len(recs), 2)
+        self.assertNotEqual(recs[0]["id"], recs[1]["id"])
+        out = tl.collect_pending_decisions(_session(role="alpha"), path=self.ledger_path)
+        self.assertEqual(
+            sorted(r["commitment_id"] for r in out),
+            sorted(rec["id"] for rec in recs),
+        )
+
+    def test_scoped_reemission_without_explicit_id_is_not_merged(self):
+        # Documented contract: a scoped capture with an implicit key never
+        # match-merges, so even an identical re-emission records a second
+        # entry (zero-drop prefers duplicates over a silent merge).
+        text = _card_block("decision-card", {"title": "Reissued", "summary": "same content"})
+        kwargs = dict(
+            project_id=PROJECT_A,
+            thread_id=THREAD_A,
+            scope="human",
+            roles=["alpha"],
+            path=self.ledger_path,
+        )
+        first = tl.capture_emitted_cards(text, **kwargs)
+        second = tl.capture_emitted_cards(text, **kwargs)
+        self.assertNotEqual(first[0]["id"], second[0]["id"])
+        self.assertEqual(
+            len(tl.list_commitments(status="all", limit=None, path=self.ledger_path)), 2
+        )
+
+    def test_legacy_unscoped_same_title_still_merges(self):
+        # Legacy reconciliation is untouched: unscoped cards sharing a title
+        # still match-merge on the generated key (pre-wp-36c.8 behaviour).
+        text = _card_block("action-card", {"title": "Legacy dup"})
+        first = tl.capture_emitted_cards(
+            text, project_id=PROJECT_A, thread_id=THREAD_A, path=self.ledger_path
+        )
+        second = tl.capture_emitted_cards(
+            text, project_id=PROJECT_A, thread_id=THREAD_A, path=self.ledger_path
+        )
+        self.assertEqual(first[0]["id"], second[0]["id"])
+        self.assertEqual(
+            len(tl.list_commitments(status="all", limit=None, path=self.ledger_path)), 1
+        )
+
+
+# ---------------------------------------------------------------------------
+# I. Claim kind guard (M1 review fix 4).
+# ---------------------------------------------------------------------------
+
+
+class AutoDecideClaimKindGuardTests(_LedgerTestCase):
+    def _seed_kind(self, kind: str) -> str:
+        rec = tl.record_commitment(
+            title=f"Guard {kind}",
+            kind=kind,
+            project_id=PROJECT_A,
+            thread_id=THREAD_A,
+            card_key=f"guard:{kind}",
+            scope="routine",
+            meta={
+                "recommended_option_id": "opt_a",
+                "recommended_label": "Go",
+                "recommended_reply_text": "Go ahead with the rollout",
+            },
+            path=self.ledger_path,
+        )
+        _backdate_create(self.ledger_path, rec["id"], _past_iso(700))
+        return rec["id"]
+
+    def test_claim_refuses_non_card_kinds(self):
+        for kind in ("commitment", "dispatch_card", "bridge_memo", "bridge_dispatch"):
+            cid = self._seed_kind(kind)
+            self.assertIsNone(tl.claim_auto_decide(cid, path=self.ledger_path), kind)
+            # Nothing was marked in flight by the refused claim.
+            back = tl.get_commitment(cid, path=self.ledger_path)
+            self.assertFalse(back["meta"].get("auto_decide_in_flight"))
+
+    def test_claim_still_allows_interactive_cards(self):
+        for kind in ("action_card", "decision_card"):
+            cid = self._seed_kind(kind)
+            self.assertIsNotNone(tl.claim_auto_decide(cid, path=self.ledger_path), kind)
+
+    def test_due_sweep_never_lists_non_card_kinds(self):
+        cid = self._seed_kind("commitment")
+        due = tl.find_due_auto_decide_cards(
+            timeout_sec=600, now=_past_iso(0), path=self.ledger_path
+        )
+        self.assertEqual([r["id"] for r in due], [])
+        # The sweep's refusal pairs with the claim guard: even if a buggy
+        # sweep passed the id in, the claim point refuses it too.
+        self.assertIsNone(tl.claim_auto_decide(cid, path=self.ledger_path))
 
 
 if __name__ == "__main__":
