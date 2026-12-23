@@ -835,6 +835,15 @@ def _clear_harness_session(
             srv._WARM_POOL.stop(canonical_id)
     except Exception:
         pass
+    # wp-4y0.42 phase 2: a clear resets the session — retire this run's
+    # lingering tree (even mid-turn) and clear its stale flags/approvals.
+    try:
+        import agy_lifecycle as _agy_lifecycle
+        _agy_lifecycle.retire_prior_run_tree(
+            key, context="clear", srv=srv, meta_path=meta_path, events_path=events_path
+        )
+    except Exception:
+        pass
     return (
         200,
         {

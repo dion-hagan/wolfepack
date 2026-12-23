@@ -383,6 +383,21 @@ def notify_project_failover(
             proj=proj,
             srv=srv,
         )
+    # wp-4y0.42 phase 2: failover orphans the interrupted harness threads —
+    # retire their lingering trees (conservative proof; in-flight runs stay).
+    try:
+        import agy_lifecycle as _agy_lifecycle
+        for _ith in interrupted_threads or ():
+            # Real hook shape: dicts from find_interrupted_pack_threads
+            # ({"id": "harness:<run_id>", ...}); bare string ids also accepted.
+            if isinstance(_ith, dict):
+                _sid = str(_ith.get("id") or "").strip()
+            else:
+                _sid = str(_ith or "").strip()
+            if _sid.startswith("harness:"):
+                _agy_lifecycle.retire_prior_run_tree(_sid, context="failover", srv=srv)
+    except Exception:
+        pass
     wake_status = ""
     try:
         _notified, wake_status = srv._wake_failover_lead_alpha(

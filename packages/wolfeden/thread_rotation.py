@@ -1247,6 +1247,13 @@ def rotate_harness_thread(
             srv._WARM_POOL.stop(old_canonical_id)
         except Exception:
             pass
+        # wp-4y0.42 phase 2: retire the old worker's lingering process tree
+        # before the fresh shift is created (ownership + identity proof).
+        try:
+            import agy_lifecycle as _agy_lifecycle
+            _agy_lifecycle.retire_prior_run_tree(old_canonical_id, context="rotation", srv=srv)
+        except Exception:
+            pass
 
         runs_dir = pathlib.Path(srv.RUNS_DIR)
         new_run_id = srv._new_run_id()
