@@ -922,6 +922,13 @@ def _boot_project_lead_seat(proj, *, prompt_text="", payload=None, pack_id=None)
         )
     except (ValueError, LookupError) as exc:
         return 500, {"error": "could not record lead seat: %s" % exc}
+    # wp-bl9.3 (M2.3): a seat launch is the other durable retry path for a
+    # partially completed stack cutover — complete this project's pending/failed
+    # seats best-effort; a retry failure never fails the launch.
+    try:
+        _stack_cutover.retry_pending_seat_cutovers(sys.modules[__name__], updated_proj)
+    except Exception:
+        pass
     return 202, {
         **resp,
         "reused": False,

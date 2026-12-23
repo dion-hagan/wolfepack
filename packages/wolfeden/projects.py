@@ -50,6 +50,12 @@ VALID_PACK_ROUTING = ("priority_or_label", "priority", "label", "round_robin")
 #: Tier-3 / model-stack authorization stays the single source of truth, and
 #: no helper in this module derives privilege from seat fields or profiles.
 VALID_DOMAIN_ALPHA_ROLES = ("alpha", "beta", "pup", "reviewer", "lead")
+#: Durable stack-cutover states a registered seat carries (wp-bl9.3 M2).
+#: ``pending``/``failed`` are retry markers the approved-cutover executor and
+#: the Pulse resume path read; ``handed_off`` means the seat completed.
+#: System-managed state — a client payload never sets it and it is inert
+#: registration metadata (like ``role``) that never grants authority.
+SEAT_CUTOVER_STATES = ("pending", "handed_off", "failed")
 #: Upper bound on registered seats per Pack (schema guard against unbounded arrays).
 MAX_DOMAIN_ALPHAS_PER_PACK = 16
 VALID_PERMISSION_DELEGATION_MODES = ("beta_delegated", "alpha_auto", "human_only")
@@ -941,6 +947,18 @@ def _normalize_domain_alpha_seat(raw, *, strict=False, fallback_stack_id="", see
         "model_stack_id": stack_id,
         "role": role,
     }
+    # wp-bl9.3 (M2): the durable stack-cutover state rides on the seat record
+    # and survives normalization/reloads. A valid state keeps its fields; an
+    # absent/unknown state omits them entirely (legacy seats carry nothing).
+    cutover_state = str(raw.get("cutover_state") or "").strip().lower()
+    if cutover_state in SEAT_CUTOVER_STATES:
+        seat["cutover_state"] = cutover_state
+        cutover_stack = _clean_str(raw.get("cutover_stack_id") or "", 80)
+        if cutover_stack:
+            seat["cutover_stack_id"] = cutover_stack
+        cutover_at = _clean_str(raw.get("cutover_updated_at") or "", 48)
+        if cutover_at:
+            seat["cutover_updated_at"] = cutover_at
     if seen_handles is not None:
         seen_handles.add(handle)
     if thread_id and seen_thread_ids is not None:
@@ -1049,12 +1067,26 @@ def _enforce_seat_stack_readonly(existing_seats, raw_seats, pack_stack):
         # Shape rejection (non-list) belongs to the strict normalizer.
         return raw_seats
     stored_stack: dict = {}
+    stored_cutover: dict = {}
     for seat in existing_seats:
         handle = _normalize_handle(seat.get("handle"))
         if handle:
             stored_stack[handle] = _normalize_model_stack_id(
                 seat.get("model_stack_id") or pack_stack
             )
+            # wp-bl9.3 (M2): the durable cutover state is system-managed — a
+            # roster edit carries the stored fields forward (a pending/failed
+            # cutover is never silently dropped) and the normalizer re-validates.
+            cutover_state = str(seat.get("cutover_state") or "").strip().lower()
+            if cutover_state in SEAT_CUTOVER_STATES:
+                fields = {"cutover_state": cutover_state}
+                cutover_stack = _clean_str(seat.get("cutover_stack_id") or "", 80)
+                if cutover_stack:
+                    fields["cutover_stack_id"] = cutover_stack
+                cutover_at = _clean_str(seat.get("cutover_updated_at") or "", 48)
+                if cutover_at:
+                    fields["cutover_updated_at"] = cutover_at
+                stored_cutover[handle] = fields
     fallback = _normalize_model_stack_id(pack_stack)
     out: list = []
     for raw_seat in raw_seats:
@@ -1063,6 +1095,11 @@ def _enforce_seat_stack_readonly(existing_seats, raw_seats, pack_stack):
             continue
         entry = dict(raw_seat)
         handle = _normalize_handle(entry.get("handle"))
+        # wp-bl9.3 (M2): cutover fields are never taken from a client payload.
+        for _cutover_field in ("cutover_state", "cutover_stack_id", "cutover_updated_at"):
+            entry.pop(_cutover_field, None)
+        if handle and handle in stored_cutover:
+            entry.update(stored_cutover[handle])
         if handle:
             supplied = entry.get("model_stack_id")
             if supplied is not None and str(supplied).strip():
@@ -4089,11 +4126,22 @@ def resolve_model_stack_proposal(
                     )
                     for seat in seats:
                         seat["model_stack_id"] = approved_stack
+                        # wp-bl9.3 (M2): the durable per-seat cutover state is
+                        # written in THIS lock, next to the stack switch. A seat
+                        # stays ``pending`` until the thread-side handoff durably
+                        # completes it, so a partial cutover, an offline seat or
+                        # a crashed executor is always retryable — never silently
+                        # forgotten. Legacy Packs without seats carry nothing.
+                        seat["cutover_state"] = "pending"
+                        seat["cutover_stack_id"] = approved_stack
+                        seat["cutover_updated_at"] = now
                         cutover_seats.append({
                             "handle": str(seat.get("handle") or ""),
                             "thread_id": str(seat.get("thread_id") or "") or None,
                             "role": str(seat.get("role") or ""),
                             "is_default": str(seat.get("handle") or "") == default_handle,
+                            "cutover_state": "pending",
+                            "cutover_stack_id": approved_stack,
                         })
             if cutover_seats and primary is not None:
                 resolved["cutover"] = {
@@ -4151,6 +4199,30 @@ def rebind_domain_alpha_seat_thread(
             raise LookupError(f"Domain Alpha seat not found: {seat_handle}")
         if str(seat.get("thread_id") or "").strip() == clean_tid:
             return copy.deepcopy(proj), copy.deepcopy(state)
+        # wp-bl9.3 (S1): a seat is never rebound onto a thread that already
+        # belongs to another Project or another Pack — the attribution writes
+        # below would silently steal the other owner's binding. Checked before
+        # anything is mutated, so a rejection leaves the record untouched.
+        existing_pid = str((state.get("thread_projects") or {}).get(clean_tid) or "").strip()
+        if existing_pid and existing_pid != pid:
+            raise ValueError(
+                "new_thread_id '%s' is already attributed to another project" % clean_tid
+            )
+        pack_id_clean = str(pack.get("id") or "").strip()
+        for other in state.get("projects") or []:
+            if not isinstance(other, dict) or str(other.get("id") or "") == pid:
+                continue
+            other_tp = other.get("thread_packs") if isinstance(other.get("thread_packs"), dict) else {}
+            if str(other_tp.get(clean_tid) or "").strip():
+                raise ValueError(
+                    "new_thread_id '%s' is already attributed to another Pack" % clean_tid
+                )
+        local_tp = proj.get("thread_packs") if isinstance(proj.get("thread_packs"), dict) else {}
+        local_pack_owner = str(local_tp.get(clean_tid) or "").strip()
+        if local_pack_owner and pack_id_clean and local_pack_owner != pack_id_clean:
+            raise ValueError(
+                "new_thread_id '%s' is already attributed to another Pack" % clean_tid
+            )
         seat["thread_id"] = clean_tid
         default_handle = _resolve_pack_default_seat_handle(
             pack.get("default_alpha"), pack.get("lead_alpha_handle"), seats
@@ -4162,6 +4234,64 @@ def rebind_domain_alpha_seat_thread(
         # wp-bl9.3: every registered seat thread stays attributed to this
         # Project and its Pack (the per-Pack mirrors are rebuilt above).
         _map_registered_seat_threads(pid, proj.get("packs") or [], state["thread_projects"])
+        proj["updated_at"] = now
+        _persist(target, pdir, proj, state)
+        return copy.deepcopy(proj), copy.deepcopy(state)
+
+
+def set_seat_cutover_state(
+    project_id, pack_id, handle, cutover_state, *, stack_id=None, path=None, projects_dir=None
+) -> tuple[dict, dict]:
+    """Persist one registered seat's durable stack-cutover state (wp-bl9.3 M2).
+
+    The cutover executor calls this after every per-seat outcome so a partial
+    cutover survives a crash: ``handed_off`` once a seat is on (or already
+    running on) the approved stack, ``failed`` for a seat whose takeover could
+    not spawn — the target stack is kept so a retry re-attempts exactly that
+    seat — while a seat that was unreachable stays ``pending``. Returns
+    ``(project, state)`` copies; raises ``LookupError`` for an unknown project,
+    Pack or seat and ``ValueError`` for a bad handle or state.
+    """
+    pid = _clean_project_id(project_id)
+    if not pid:
+        raise LookupError("Project not found")
+    ref = str(pack_id or "").strip().lstrip("#").strip()
+    if not ref:
+        raise ValueError("pack_id is required")
+    seat_handle = _normalize_handle(handle, strict=True)
+    if not seat_handle:
+        raise ValueError("handle is required")
+    clean_state = str(cutover_state or "").strip().lower()
+    if clean_state not in SEAT_CUTOVER_STATES:
+        raise ValueError(
+            "cutover_state must be one of: %s" % ", ".join(SEAT_CUTOVER_STATES)
+        )
+    target = _resolve_path(path)
+    pdir = _resolve_projects_dir(projects_dir, target)
+    now = _now_iso()
+    with _PROJECTS_LOCK:
+        state = _load_unlocked(target, pdir)
+        proj = next((p for p in state["projects"] if p["id"] == pid), None)
+        if proj is None:
+            raise LookupError(f"Project not found: {pid}")
+        pack = get_project_pack(proj, ref)
+        if pack is None:
+            raise LookupError(f"Pack not found: {ref}")
+        seats = _pack_seats(pack)
+        seat = next((s for s in seats if str(s.get("handle") or "") == seat_handle), None)
+        if seat is None:
+            raise LookupError(f"Domain Alpha seat not found: {seat_handle}")
+        clean_stack = _clean_str(stack_id or "", 80)
+        if not clean_stack:
+            # Keep the stack the seat already tracks: the approved target when a
+            # retry is still owed, the seat's own stack otherwise.
+            clean_stack = _clean_str(seat.get("cutover_stack_id") or "", 80) or _clean_str(
+                seat.get("model_stack_id") or "", 80
+            )
+        seat["cutover_state"] = clean_state
+        if clean_stack:
+            seat["cutover_stack_id"] = clean_stack
+        seat["cutover_updated_at"] = now
         proj["updated_at"] = now
         _persist(target, pdir, proj, state)
         return copy.deepcopy(proj), copy.deepcopy(state)
@@ -4762,6 +4892,7 @@ __all__ = [
     "resolve_project_and_pack",
     "select_pack_for_bead",
     "set_project_lead_seat",
+    "set_seat_cutover_state",
     "update_den_lead",
     "update_project",
     "update_project_pack",
