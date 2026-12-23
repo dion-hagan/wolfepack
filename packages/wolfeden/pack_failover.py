@@ -34,7 +34,8 @@ Three responsibilities:
 Design invariants:
 
 - Every server interaction goes through the injected ``srv`` module parameter;
-  this module imports only stdlib + ``projects`` + ``channels`` (no cycle).
+  this module imports only stdlib + ``projects`` + ``channels`` +
+  ``prompt_reminders`` (no cycle).
 - Every public entry point fails safe: a broken hook must never take the
   spend-guard poll or a harness turn down with it.
 - ``#ops-pulse`` messages use ``kind="pulse_event"`` (the established ops-pulse
@@ -50,6 +51,7 @@ import time
 
 import channels as _channels
 import projects as _projects
+import prompt_reminders as _prompt_reminders  # wp-4y0.46: shared init reminder
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -219,7 +221,8 @@ def format_failover_handoff_note(proj, evt, interrupted_threads=None) -> str:
     ``"[Pack Failover] Project <name> failed over to pack <slug>. Reason: <reason>"``
     so existing wake-up consumers keep parsing it; when child threads were
     interrupted on the drained Pack, they are appended for the Lead to resume
-    on the new stack.
+    on the new stack. The shared wp-4y0.46 session-init reminder (source-index
+    first + init rules) is appended last, marker-idempotently.
     """
     proj = proj if isinstance(proj, dict) else {}
     evt = evt if isinstance(evt, dict) else {}
@@ -233,7 +236,7 @@ def format_failover_handoff_note(proj, evt, interrupted_threads=None) -> str:
         t for t in (interrupted_threads or []) if isinstance(t, dict) and str(t.get("id") or "").strip()
     ]
     if not threads:
-        return msg
+        return _prompt_reminders.with_session_init_reminder(msg)
     from_id = str(evt.get("from_pack_id") or "").strip()
     from_label = from_id or "the drained pack"
     for p in proj.get("packs") or []:
@@ -247,7 +250,7 @@ def format_failover_handoff_note(proj, evt, interrupted_threads=None) -> str:
     extra = len(threads) - _MAX_INTERRUPTED_LISTED
     if extra > 0:
         msg += "\n- +%d more" % extra
-    return msg
+    return _prompt_reminders.with_session_init_reminder(msg)
 
 
 def _window_label(evt) -> str:

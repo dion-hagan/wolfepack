@@ -48,6 +48,7 @@ install_test_sandbox()
 import permissions as _permissions  # noqa: E402
 import pr_monitor as _pr_monitor  # noqa: E402
 import projects as _projects  # noqa: E402
+import prompt_reminders as _prompt_reminders  # noqa: E402
 import thread_rotation as _thread_rotation  # noqa: E402
 
 SERVER_IMPORT_ERROR = None
@@ -1195,19 +1196,29 @@ class TestSessionStartContextInjection(unittest.TestCase):
 
     # --- empty / disabled ---------------------------------------------------
 
-    def test_empty_cwd_and_no_probes_returns_empty(self):
-        self.assertEqual(_thread_rotation.build_session_start_context(cwd=""), "")
-        self.assertEqual(_thread_rotation.build_session_start_context(cwd=None), "")
-        self.assertEqual(_thread_rotation.build_session_start_context(cwd=str(self.root / "missing")), "")
+    def test_empty_cwd_and_no_probes_returns_only_the_init_reminder(self):
+        # wp-4y0.46: the shared session-init reminder is a context section of
+        # its own, so an empty cwd with no probes still builds a reminder-only
+        # frame instead of the empty string.
+        frame = "[Session Context]\n%s\n[/Session Context]" % (
+            _prompt_reminders.session_init_reminder())
+        self.assertEqual(_thread_rotation.build_session_start_context(cwd=""), frame)
+        self.assertEqual(_thread_rotation.build_session_start_context(cwd=None), frame)
+        self.assertEqual(_thread_rotation.build_session_start_context(cwd=str(self.root / "missing")), frame)
         empty = self.root / "empty"
         empty.mkdir()
-        self.assertEqual(_thread_rotation.build_session_start_context(cwd=str(empty)), "")
+        self.assertEqual(_thread_rotation.build_session_start_context(cwd=str(empty)), frame)
 
-    def test_inject_passthrough_when_there_is_nothing_to_add(self):
-        self.assertEqual(_thread_rotation.inject_session_start_context("hello"), "hello")
-        self.assertEqual(_thread_rotation.inject_session_start_context("hello", cwd=""), "hello")
-        self.assertEqual(_thread_rotation.inject_session_start_context(None), "")
-        self.assertEqual(_thread_rotation.inject_session_start_context(None, cwd=str(self.cwd)), "")
+    def test_inject_wraps_everything_in_the_context_frame(self):
+        # wp-4y0.46: nothing is a bare passthrough anymore - the shared init
+        # reminder always rides the frame (the failover wake note carries it
+        # already, and inject then keeps exactly one copy).
+        frame = "[Session Context]\n%s\n[/Session Context]" % (
+            _prompt_reminders.session_init_reminder())
+        self.assertEqual(_thread_rotation.inject_session_start_context("hello"), frame + "\n\nhello")
+        self.assertEqual(_thread_rotation.inject_session_start_context("hello", cwd=""), frame + "\n\nhello")
+        self.assertEqual(_thread_rotation.inject_session_start_context(None), frame)
+        self.assertEqual(_thread_rotation.inject_session_start_context(None, cwd=str(self.cwd)), frame)
 
     def test_disabled_returns_empty_even_with_content(self):
         self._write("role.local.md", "Beta lead.")
@@ -1526,7 +1537,7 @@ class TestSessionStartContextInjection(unittest.TestCase):
             self.assertNotIn("[Session Context]", second_prompt)
             self.assertIn("Build the report page", second_prompt)
 
-    def test_execute_launch_omits_context_when_there_is_none_to_add(self):
+    def test_execute_launch_adds_only_the_init_reminder_when_nothing_else_is_there(self):
         if _server is None:  # pragma: no cover
             self.skipTest("server module failed to import: %r" % (SERVER_IMPORT_ERROR,))
         runs_dir = self.root / "runs"
@@ -1575,8 +1586,12 @@ class TestSessionStartContextInjection(unittest.TestCase):
             )
         self.assertEqual(status, 202, body)
         prompt = warm_send.call_args.kwargs.get("prompt_text") or warm_send.call_args[1]["prompt_text"]
-        self.assertNotIn("[Session Context]", prompt)
-        self.assertIn("Build the report page", prompt)
+        # wp-4y0.46: even with nothing else to add, the shared session-init
+        # reminder is always built, so the block carries exactly that section.
+        self.assertTrue(prompt.startswith("[Session Context]\n"), prompt[:80])
+        frame_body = prompt[len("[Session Context]\n"):prompt.index("\n[/Session Context]")]
+        self.assertEqual(frame_body, _prompt_reminders.session_init_reminder())
+        self.assertTrue(prompt.endswith("\n\nBuild the report page"), prompt[-80:])
 
 
 def _providers_proxy():
@@ -1836,7 +1851,7 @@ class FreshLaunchContextTests(_ServerHarnessBase):
         self.assertNotIn("[Session Context]", captured["prompt_body"])
         self.assertIn("Ship the report page", captured["prompt_body"])
 
-    def test_launch_from_a_cwd_without_a_role_file_has_no_block(self):
+    def test_launch_from_a_cwd_without_a_role_file_still_gets_the_init_reminder(self):
         bare = self.root / "bare"
         bare.mkdir(parents=True, exist_ok=True)
         captured = {}
@@ -1859,7 +1874,11 @@ class FreshLaunchContextTests(_ServerHarnessBase):
                 "effort": "", "prompt": "Just work", "label": "bare", "tier": "pup",
             })
         self.assertEqual(status, 202, resp)
-        self.assertNotIn("[Session Context]", captured["prompt_body"])
+        # wp-4y0.46: no role file, but the shared session-init reminder is
+        # always injected as the context block.
+        self.assertIn("[Session Context]", captured["prompt_body"])
+        self.assertIn(_prompt_reminders.REMINDER_MARKER, captured["prompt_body"])
+        self.assertIn("Just work", captured["prompt_body"])
 
 
 def _council_alphas():

@@ -216,7 +216,8 @@ class ReadBloatGuardUnitTests(unittest.TestCase):
         text = nudge["nudge"]
         self.assertIn("[READ-BLOAT GUARDRAIL]", text)
         self.assertIn("3 raw reads", text)
-        self.assertIn("python scripts/source-index.py src/big.py", text)
+        # wp-4y0.46: the nudge names the portable canonical indexer command.
+        self.assertIn(guard._SOURCE_INDEX_RUN + " src/big.py", text)
         self.assertIn("5-20x token savings", text)
         # The same display path is used for the relative-path form of the read.
         self.assertEqual(nudge["path"], "src/big.py")
@@ -567,7 +568,8 @@ class Gate0ReadBloatIntegrationTests(unittest.TestCase):
         self.assertIsInstance(context, str)
         self.assertIn("[READ-BLOAT GUARDRAIL]", context)
         self.assertIn("3 raw reads", context)
-        self.assertIn("python scripts/source-index.py src/big.py", context)
+        # wp-4y0.46: the nudge names the portable canonical indexer command.
+        self.assertIn(guard._SOURCE_INDEX_RUN + " src/big.py", context)
         self.assertIn("5-20x token savings", context)
         rows = self._telemetry_rows()
         self.assertEqual(len(rows), 1)

@@ -51,6 +51,7 @@ from tests._isolation import install_test_sandbox  # noqa: E402
 install_test_sandbox()
 
 import memory_store  # noqa: E402  (packages/wolfeden is on sys.path via _isolation)
+import prompt_reminders  # noqa: E402
 import thread_rotation  # noqa: E402
 
 SYNC_MEMORY = ROOT / "scripts" / "sync-memory.py"
@@ -842,7 +843,13 @@ class TestThreadRotationRulesInjection(unittest.TestCase):
         out = thread_rotation.build_session_start_context(
             cwd=str(self._empty_cwd()), memory_dir=str(self.mem)
         )
-        self.assertEqual(out, "")
+        # wp-4y0.46: the rules ledger is empty, but the shared session-init
+        # reminder still rides its own frame section.
+        self.assertEqual(
+            out,
+            "[Session Context]\n%s\n[/Session Context]"
+            % prompt_reminders.session_init_reminder(),
+        )
         # With a role summary the context still builds, minus the rules section.
         self._write("role.local.md", "Beta lead for the rules ledger.")
         out2 = thread_rotation.build_session_start_context(
@@ -863,7 +870,14 @@ class TestThreadRotationRulesInjection(unittest.TestCase):
         out = thread_rotation.build_session_start_context(
             cwd=str(self._empty_cwd()), memory_dir=str(self.mem)
         )
-        self.assertEqual(out, "")
+        # wp-4y0.46: no rules bullets, but the shared init reminder frame is
+        # still built (and carries no "Standing Rules" section).
+        self.assertEqual(
+            out,
+            "[Session Context]\n%s\n[/Session Context]"
+            % prompt_reminders.session_init_reminder(),
+        )
+        self.assertNotIn("Standing Rules", out)
         self._write("role.local.md", "Beta lead.")
         out2 = thread_rotation.build_session_start_context(
             cwd=str(self.cwd), memory_dir=str(self.mem)
@@ -938,10 +952,13 @@ class TestThreadRotationRulesInjection(unittest.TestCase):
         self._write_huge_ledger()
         self._write("broadcast.log", "\n".join("broadcast line %d " % i + "b" * 100 for i in range(1, 201)))
         self._write("merge-queue.md", "\n".join("merge queue line %d " % i + "m" * 100 for i in range(1, 201)))
+        # wp-4y0.46: the budget must also cover the shared session-init
+        # reminder section (first, ~430 chars), so the clip point moved from
+        # 300 to 900; rules still outrank the log tails.
         out = thread_rotation.build_session_start_context(
-            cwd=str(self.cwd), memory_dir=str(self.mem), max_chars=300
+            cwd=str(self.cwd), memory_dir=str(self.mem), max_chars=900
         )
-        self.assertLessEqual(len(out), 300, len(out))
+        self.assertLessEqual(len(out), 900, len(out))
         self.assertTrue(out.startswith("[Session Context]"), out[:80])
         self.assertTrue(out.endswith("[/Session Context]"), out[-80:])
         self.assertTrue(out.endswith("...\n[/Session Context]"), out[-80:])
@@ -1003,13 +1020,14 @@ class TestThreadRotationRulesInjection(unittest.TestCase):
         only = thread_rotation.inject_session_start_context("", **kwargs)
         self.assertEqual(only, thread_rotation.build_session_start_context(**kwargs))
 
-        # Nothing to inject: the prompt passes through untouched.
-        self.assertEqual(
-            thread_rotation.inject_session_start_context(
-                "hello", cwd=str(self._empty_cwd()), memory_dir=str(self.root / "missing")
-            ),
-            "hello",
+        # wp-4y0.46: even with no ledger and no role, the shared init reminder
+        # rides the frame, so the prompt is wrapped rather than passed bare.
+        wrapped = thread_rotation.inject_session_start_context(
+            "hello", cwd=str(self._empty_cwd()), memory_dir=str(self.root / "missing")
         )
+        self.assertTrue(wrapped.endswith("hello"))
+        self.assertIn(prompt_reminders.REMINDER_MARKER, wrapped)
+        self.assertEqual(wrapped.count("[Session Context]"), 1)
 
 
 # ---------------------------------------------------------------------------

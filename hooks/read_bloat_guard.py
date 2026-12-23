@@ -79,6 +79,15 @@ _SOURCE_INDEX_BASENAME = "source-index.py"
 # source-index.py flags that consume a following value token.
 _SOURCE_INDEX_VALUE_FLAGS = frozenset({"--lang", "--section", "--filter", "--max-lines"})
 
+# wp-4y0.46: the nudge names the canonical portable invocation — the installed
+# repo's own indexer, rendered from this hook's checkout. Gate 0 allow-lists
+# that exact resolved path for every project fence, so the nudge works from
+# Halo / BeatStash worktrees too (a bare relative scripts/source-index.py does
+# not exist outside the wolfepack checkout).
+_SOURCE_INDEX_RUN = "python %s" % (
+    (pathlib.Path(__file__).resolve().parent.parent / "scripts" / _SOURCE_INDEX_BASENAME).as_posix()
+)
+
 _DEFAULT_STATE_SUBDIR = "wolfepack-read-bloat"
 _STATE_DIR_ENV = "WOLFEPACK_READ_BLOAT_STATE_DIR"
 _TELEMETRY_LOG_ENV = "WOLFEPACK_READ_BLOAT_LOG"
@@ -465,7 +474,7 @@ def _evaluate_read_bloat(
         "[READ-BLOAT GUARDRAIL] You have performed "
         f"{count} raw reads of >{LARGE_FILE_LINE_THRESHOLD}-line code files "
         "without indexing first. Run: "
-        f"python scripts/source-index.py {display} "
+        f"{_SOURCE_INDEX_RUN} {display} "
         "before reading further slices (5-20x token savings)."
     )
     _append_telemetry(

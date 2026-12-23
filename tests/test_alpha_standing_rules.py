@@ -161,7 +161,12 @@ class PostLaunchAlphaInjectionTests(unittest.TestCase):
                 handler._post_launch(self._payload(tmp, tier="alpha"))
             self.assertEqual(handler.responses[0][0], 202)
             kwargs = mocks["warm"].call_args.kwargs
-            self.assertTrue(kwargs["prompt_text"].startswith(_server._ALPHA_STANDING_RULE_NOTICE))
+            # wp-4y0.46: the shared session-init reminder frame now always
+            # leads the prompt; the Alpha notice follows exactly once.
+            self.assertTrue(kwargs["prompt_text"].startswith("[Session Context]\n"),
+                            kwargs["prompt_text"][:80])
+            self.assertEqual(kwargs["prompt_text"].count(_server._ALPHA_STANDING_RULE_NOTICE), 1)
+            self.assertIn("[Session Init Reminder]", kwargs["prompt_text"])
             self.assertIn("Ship the widget", kwargs["prompt_text"])
             self.assertEqual(kwargs["label"], "Ship the widget")
 
@@ -173,7 +178,10 @@ class PostLaunchAlphaInjectionTests(unittest.TestCase):
                 handler._post_launch(self._payload(tmp, tier="alpha"))
             self.assertEqual(handler.responses[0][0], 202)
             kwargs = mocks["agy"].call_args.kwargs
-            self.assertTrue(kwargs["prompt_text"].startswith(_server._ALPHA_STANDING_RULE_NOTICE))
+            # wp-4y0.46: the reminder frame leads; the Alpha notice follows once.
+            self.assertTrue(kwargs["prompt_text"].startswith("[Session Context]\n"),
+                            kwargs["prompt_text"][:80])
+            self.assertEqual(kwargs["prompt_text"].count(_server._ALPHA_STANDING_RULE_NOTICE), 1)
             self.assertIn("Ship the widget", kwargs["prompt_text"])
 
     def test_alpha_worker_launch_writes_notice_into_task_file(self):
@@ -188,7 +196,10 @@ class PostLaunchAlphaInjectionTests(unittest.TestCase):
                 body = pathlib.Path(task_file).read_text(encoding="utf-8")
             finally:
                 pathlib.Path(task_file).unlink(missing_ok=True)
-            self.assertTrue(body.startswith(_server._ALPHA_STANDING_RULE_NOTICE))
+            # wp-4y0.46: the reminder frame leads; the Alpha notice follows once.
+            self.assertTrue(body.startswith("[Session Context]\n"), body[:80])
+            self.assertEqual(body.count(_server._ALPHA_STANDING_RULE_NOTICE), 1)
+            self.assertIn("[Session Init Reminder]", body)
 
     def test_alpha_self_init_injects_notice_and_init_onboarding(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -213,7 +224,11 @@ class PostLaunchAlphaInjectionTests(unittest.TestCase):
                 self.assertEqual(handler.responses[0][0], 202)
                 text = mocks["warm"].call_args.kwargs["prompt_text"]
                 self.assertNotIn(_server._ALPHA_STANDING_RULE_NOTICE, text)
-                self.assertEqual(text, "Ship the widget")
+                # wp-4y0.46: beta/pup launches get no Alpha notice, but the
+                # shared session-init reminder frame always leads the prompt.
+                self.assertTrue(text.startswith("[Session Context]\n"), text[:80])
+                self.assertIn("[Session Init Reminder]", text)
+                self.assertTrue(text.endswith("Ship the widget"))
 
 
 class SpawnFailoverTakeoverTests(unittest.TestCase):

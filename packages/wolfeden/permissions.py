@@ -247,7 +247,9 @@ PROJECT_PERMISSION_PRESETS = {
         "description": (
             "Test, lint and type-check Python inside the project fence, plus the bounded "
             "verification scripts scripts/source-index.py and .wolfepack-tmp/<name>.py scratch "
-            "scripts (optional leading -B; every argument must resolve inside the fence)."
+            "scripts (optional leading -B; every argument must resolve inside the fence). "
+            "The indexer is equally allow-listed at its canonical installed-repo path so it "
+            "runs from any project fence (targets must still resolve inside the caller's fence)."
         ),
         "samples": [
             "Bash(python -m unittest:*)",
@@ -5403,6 +5405,65 @@ def _preset_script_tokens_safe(tokens, *, project=None, cwd=None, allowed_flags=
     return True
 
 
+def _canonical_source_index_script() -> pathlib.Path:
+    """The installed wolfepack repo's own ``scripts/source-index.py``, resolved.
+
+    Exact mirror of :func:`_cp_expected_set_preview_script` for the portable
+    cross-project indexer (wp-4y0.46): ``permissions.py`` lives at
+    ``<repo>/packages/wolfeden/permissions.py``, so the repo root is
+    ``parents[2]``. Gate 0 compares an invoked script against this exact
+    resolved path; any other look-alike ``.../scripts/source-index.py``
+    (another checkout, a planted copy) fails closed.
+    """
+    return (pathlib.Path(__file__).resolve().parents[2] / "scripts" / "source-index.py").resolve()
+
+
+def _source_index_script_token_is_canonical(script) -> bool:
+    """True when ``script`` resolves exactly to the canonical indexer path.
+
+    Hardened like the control-plane helper scripts (wp-4y0.23 / wp-m2a.5):
+    no ``..`` segments, no control characters, exact resolved-path equality.
+    """
+    text = str(script or "").strip().strip("\"'").replace("\\", "/")
+    if not text or ".." in text:
+        return False
+    if any(ord(ch) <= 32 or ord(ch) == 127 for ch in text):
+        return False
+    try:
+        resolved = pathlib.Path(text).resolve()
+    except (OSError, ValueError):
+        return False
+    return resolved == _canonical_source_index_script()
+
+
+def _is_safe_source_index_call(tokens, *, proj=None, cwd=None) -> bool:
+    """True for ``python [-B] <canonical source-index.py> [safe flags] <target>``.
+
+    The portable cross-project invocation (wp-4y0.46 / brg_441cbfedb4): a Pup
+    or Alpha working inside a Halo / BeatStash / any non-WolfePack fence can
+    run the installed wolfepack repo's own read-only indexer on files INSIDE
+    its own fence. The script token must resolve exactly to
+    :func:`_canonical_source_index_script`; flags are limited to
+    :data:`_SOURCE_INDEX_SAFE_FLAGS`; every remaining token is secret-scanned
+    and read-fence-checked by :func:`_preset_script_tokens_safe` (which fails
+    closed when ``proj`` is ``None``). Look-alike script paths, ``-c``/``-m``
+    inline forms and unlisted flags all return False and fall through to the
+    caller's generic checks.
+    """
+    if proj is None:
+        return False
+    args = [str(t) for t in (tokens or [])[1:]]
+    if args and args[0].strip().strip("\"'") == "-B":
+        args = args[1:]
+    if not args:
+        return False
+    if not _source_index_script_token_is_canonical(args[0]):
+        return False
+    return _preset_script_tokens_safe(
+        args[1:], project=proj, cwd=cwd, allowed_flags=_SOURCE_INDEX_SAFE_FLAGS
+    )
+
+
 def _preset_tmp_scratch_script(script):
     """Structurally safe ``.wolfepack-tmp/<...>.py`` scratch target (wp-8zf.1).
 
@@ -5453,6 +5514,17 @@ def _preset_match_python_dev(parsed_segments, *, project=None, cwd=None) -> bool
         # argument must resolve inside the project read fence; arbitrary
         # `python foo.py` outside these families stays out.
         if re.fullmatch(r"(?:\.[/\\])?scripts[/\\]source-index\.py", script, re.IGNORECASE):
+            if not _preset_script_tokens_safe(
+                args[1:], project=project, cwd=cwd, allowed_flags=_SOURCE_INDEX_SAFE_FLAGS
+            ):
+                return False
+            continue
+        # wp-4y0.46: the canonical absolute path of the installed repo's own
+        # source-index.py — the portable cross-project invocation (a Pup in a
+        # Halo / BeatStash worktree has no relative scripts/source-index.py).
+        # Validated exactly like the relative form: safe flags only, every
+        # target in-fence, no secrets; look-alikes fail closed.
+        if _source_index_script_token_is_canonical(script):
             if not _preset_script_tokens_safe(
                 args[1:], project=project, cwd=cwd, allowed_flags=_SOURCE_INDEX_SAFE_FLAGS
             ):
@@ -6606,6 +6678,18 @@ def _evaluate_autonomous_in_fence_shell(
             )
             if sub_denial is not None:
                 return sub_denial
+
+        # 5b) wp-4y0.46: the one canonical read-only script a session may run
+        #     from ANY project fence is the installed wolfepack repo's own
+        #     source-index.py (the portable cross-project indexer). Strictly
+        #     validated: exact canonical resolved path, optional leading -B,
+        #     indexer-safe flags only, every target in-fence and no secret.
+        #     Anything that fails this check falls through to the generic
+        #     checks below and fails closed on the out-of-fence script token.
+        if exe_stem in _PYTHON_EXES and _is_safe_source_index_call(
+            tokens, proj=proj, cwd=eff_cwd
+        ):
+            continue
 
         # 6) Every path-like token is read-fence checked against the effective cwd.
         #    Flag tokens are checked too (wp-h9q.7 P1-1): ``--flag=<path>`` and

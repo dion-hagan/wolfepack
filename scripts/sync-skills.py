@@ -55,6 +55,14 @@ VALID_TARGETS = ("claude", "antigravity", "codex")
 # Skills retired from the canonical repo: a full sync prunes their stale copies
 # from every provider target (see the pruning block in ``sync_skills``).
 RETIRED_SKILLS: tuple[str, ...] = ("trello-card", "trello-dispatch")
+# wp-4y0.46: helper scripts bundled into the synced skill trees, so every
+# provider target (Claude / Antigravity / Codex) carries a working
+# provisioning copy next to the SKILL.md that documents it. Values are
+# repo-relative source paths; the rendered copy lands flat inside the
+# skill directory (regenerated on every sync, so it can never drift).
+_BUNDLED_HELPER_SCRIPTS: dict[str, str] = {
+    "source-index": "scripts/source-index.py",
+}
 KEBAB_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 PLUGIN_ID_RE = re.compile(
     r"^(?:"
@@ -733,6 +741,29 @@ def sync_skills(
             rendered_by_skill[sdir.name] = render_skill_files(
                 sdir, repo_dir, render_repo_dir=canonical_repo_dir
             )
+
+    # wp-4y0.46: bundle the helper scripts named in ``_BUNDLED_HELPER_SCRIPTS``
+    # into their skill's rendered tree (flat inside the skill dir, rendered
+    # like every other text file). A missing source helper is a repo error:
+    # it fails validation loudly instead of silently shipping a stale copy.
+    for sname, helper_rel in _BUNDLED_HELPER_SCRIPTS.items():
+        if sname not in rendered_by_skill:
+            continue
+        helper = repo_dir / helper_rel
+        if not helper.is_file():
+            validation_errors.append(
+                f"{sname}: bundled helper {helper_rel} missing from the repo"
+            )
+            continue
+        helper_bytes = helper.read_bytes()
+        if helper.suffix.lower() in TEXT_EXTS:
+            try:
+                helper_bytes = _render_text(
+                    helper_bytes.decode("utf-8"), canonical_repo_dir
+                ).encode("utf-8")
+            except UnicodeDecodeError:
+                pass
+        rendered_by_skill[sname][helper.name] = helper_bytes
 
     if validation_errors:
         return {
