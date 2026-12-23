@@ -2,6 +2,10 @@
  * UMD module exporting pure helpers for Node.js unit tests (module.exports)
  * and the browser controller for the collapsible Initiative/Epic filter bar
  * (window.WolfeDenInitiativesBar).
+ * wp-06a.30: buildQuickSwitcherOptions() takes an optional third viewMode
+ * argument ("active" | "completed") so the Active|Completed toggle filters the
+ * quick switcher; omitted keeps the legacy unfiltered list. The Active/
+ * Completed state itself lives in js/initiative-detail.js.
  */
 (function (root, factory) {
   const api = factory();
@@ -65,11 +69,36 @@
     return count;
   }
 
-  function buildQuickSwitcherOptions(info, midDot) {
+  // Local completion predicate — mirrors WolfeDenInitiativeDetail.isInitiativeCompleted
+  // (wp-06a.30): completed when every child is closed (total > 0 and closed >= total),
+  // or when the epic row itself is closed and no child counts are carried. Kept
+  // private on purpose: the exported surface of this module is frozen by
+  // tests/test_collapsible_initiatives_bar.py (test_module_shape_and_constants).
+  function isCompletedEpic(safeEp) {
+    const total = Number(safeEp.total || 0);
+    const closed = Number(safeEp.closed || 0);
+    if (total > 0) return closed >= total;
+    const status = String((safeEp.bead && safeEp.bead.status) || "open").toLowerCase();
+    return status === "closed";
+  }
+
+  function buildQuickSwitcherOptions(info, midDot, viewMode) {
     // Default separator is U+00B7 (middle dot), same as the page's BEADS_MID_DOT.
     const dot = midDot || String.fromCharCode(0x00b7);
     const safeInfo = info && typeof info === "object" ? info : {};
-    const epics = Array.isArray(safeInfo.epics) ? safeInfo.epics : [];
+    const allEpics = Array.isArray(safeInfo.epics) ? safeInfo.epics : [];
+    // Optional Active|Completed filter (wp-06a.30). Omitted or unknown values
+    // keep the legacy unfiltered list so older callers are unaffected; the
+    // host page passes "active" (default) or "completed" from the toggle.
+    const mode = String(viewMode == null ? "" : viewMode).trim().toLowerCase();
+    const filterMode = mode === "active" || mode === "completed" ? mode : "";
+    const epics = filterMode
+      ? allEpics.filter(function (ep) {
+          const safeEp = ep && typeof ep === "object" ? ep : {};
+          const completed = isCompletedEpic(safeEp);
+          return filterMode === "completed" ? completed : !completed;
+        })
+      : allEpics;
     const totalTasks = Number(safeInfo.totalTasks || 0);
     const standaloneCount = Number(safeInfo.standaloneCount || 0);
     const standaloneActiveCount = Number(safeInfo.standaloneActiveCount || 0);
