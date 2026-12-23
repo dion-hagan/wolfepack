@@ -411,6 +411,203 @@ def test_concepts_js_source_emits_zero_inline_styles() -> None:
 
 
 # ---------------------------------------------------------------------------
+# 1c. wp-643.14 All-16 Regression Checks (Diagrams, Simulators, CSP, Links)
+# ---------------------------------------------------------------------------
+
+
+def test_all_16_concepts_diagrams_simulators_csp_and_link_formatting(
+    concepts_built_dist: pathlib.Path,
+) -> None:
+    """Verify visuals, SVG XML/bounds, simulator bindings, CSP, links, and CSS."""
+    import xml.etree.ElementTree as ET
+
+    js = (SITE_DIR / "static" / "concepts.js").read_text(encoding="utf-8")
+    css = (SITE_DIR / "static" / "styles.css").read_text(encoding="utf-8")
+
+    # 1. Strict CSP static checks on concepts.js
+    for forbidden_pat in (
+        r"\.innerHTML\b",
+        r"\.outerHTML\b",
+        r"\.insertAdjacentHTML\b",
+        r"document\.write\b",
+        r"\beval\s*\(",
+        r"\bnew\s+Function\b",
+        r"\.style\.[a-zA-Z]+\s*=",
+        r"""setAttribute\s*\(\s*["']style["']""",
+    ):
+        assert not re.search(forbidden_pat, js), (
+            f"concepts.js violates strict CSP (matched {forbidden_pat!r})"
+        )
+
+    # Extract registered simulator kinds from initConceptSimulators()
+    init_m = re.search(r"function initConceptSimulators\(\)\s*\{.*?\n  \}", js, re.S)
+    assert init_m, "concepts.js missing initConceptSimulators()"
+    registered_sims = set(re.findall(r'\bkind\s*===\s*"([a-z0-9-]+)"', init_m.group(0)))
+    assert registered_sims == {
+        "kv-thrash",
+        "pulse-window",
+        "pack-hierarchy",
+        "fleet-runway",
+        "bead-dag",
+        "permission-router",
+    }
+
+    # Build known built routes set for internal link validation
+    known_routes = {"/"}
+    for p in concepts_built_dist.rglob("*"):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(concepts_built_dist).as_posix()
+        if rel.endswith("/index.html"):
+            known_routes.add("/" + rel[: -len("/index.html")])
+        elif rel == "index.html":
+            known_routes.add("/")
+        elif rel.endswith(".html"):
+            known_routes.add("/" + rel[: -len(".html")])
+        else:
+            known_routes.add("/" + rel)
+
+    # 2. Check hub + all 16 concept pages
+    all_concept_files = [concepts_built_dist / "docs" / "concepts" / "index.html"] + [
+        concepts_built_dist / "docs" / "concepts" / slug / "index.html"
+        for slug, _title, _grp in EXPECTED_CONCEPTS
+    ]
+    total_svgs = 0
+    total_sims = 0
+    for html_path in all_concept_files:
+        text = html_path.read_text(encoding="utf-8")
+        is_hub = html_path.parent == concepts_built_dist / "docs" / "concepts"
+        label = "index" if is_hub else html_path.parent.name
+
+        assert "CONCEPT_VISUAL" not in text, f"Unresolved CONCEPT_VISUAL on {label}"
+        assert not re.search(r"<script(?![^>]*\bsrc=)[^>]*>", text, re.I), (
+            f"Inline <script> on {label}"
+        )
+        assert not re.search(r"""\sstyle\s*=\s*["']""", text, re.I), (
+            f"Inline style= attribute on {label}"
+        )
+        assert not re.search(r"""\son[a-z]+\s*=\s*["']""", text, re.I), (
+            f"Inline event handler attribute on {label}"
+        )
+
+        # SVG XML well-formedness, valid viewBox, valid path d, and text bounds
+        svgs = re.findall(r"<svg\b[^>]*>.*?</svg>", text, re.S | re.I)
+        total_svgs += len(svgs)
+        for idx, svg in enumerate(svgs):
+            root = ET.fromstring(svg)
+            vb = root.attrib.get("viewBox", "")
+            vb_m = re.match(
+                r"^\s*-?\d+(?:\.\d+)?\s+-?\d+(?:\.\d+)?\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)\s*$",
+                vb,
+            )
+            assert vb_m, f"{label} SVG#{idx} invalid viewBox={vb!r}"
+            rects = []
+            for elem in root.iter():
+                tag = elem.tag.split("}")[-1]
+                if tag == "path":
+                    d = elem.attrib.get("d", "")
+                    assert d and not re.search(
+                        r"[^MmLlHhVvCcSsQqTtAaZz0-9\s.,+\-eE]", d
+                    ), f"{label} SVG#{idx} invalid path d={d!r}"
+                elif tag == "rect" and elem.attrib.get("class") != "csvg-bg":
+                    rects.append(
+                        (
+                            int(float(elem.attrib.get("x", "0"))),
+                            int(float(elem.attrib.get("y", "0"))),
+                            int(float(elem.attrib.get("width", "0"))),
+                            int(float(elem.attrib.get("height", "0"))),
+                        )
+                    )
+            for elem in root.iter():
+                tag = elem.tag.split("}")[-1]
+                if tag != "text":
+                    continue
+                cls = elem.attrib.get("class", "")
+                tx = int(float(elem.attrib.get("x", "0")))
+                ty = int(float(elem.attrib.get("y", "0")))
+                anchor = elem.attrib.get("text-anchor", "start")
+                txt = (elem.text or "").strip()
+                cw = (
+                    7.0
+                    if "mono" in cls
+                    else 7.3
+                    if ("kicker" in cls or "tag" in cls)
+                    else 7.8
+                    if "label" in cls
+                    else 7.2
+                    if "bar-ink" in cls
+                    else 6.1
+                )
+                tw = len(txt) * cw
+                if anchor == "middle":
+                    left, right = tx - tw / 2, tx + tw / 2
+                elif anchor == "end":
+                    left, right = tx - tw, tx
+                else:
+                    left, right = tx, tx + tw
+                enc = None
+                for rx, ry, rw, rh in rects:
+                    if rx <= tx <= rx + rw and ry <= ty <= ry + rh:
+                        if enc is None or rw * rh < enc[2] * enc[3]:
+                            enc = (rx, ry, rw, rh)
+                if enc is not None:
+                    rx, ry, rw, rh = enc
+                    assert left >= rx + 4 and right <= rx + rw - 4, (
+                        f"{label} SVG#{idx} text overflow: {txt!r} "
+                        f"[{left:.0f}..{right:.0f}] outside rect [{rx}..{rx+rw}]"
+                    )
+
+        # Simulator mount binding check
+        sims = re.findall(r"""data-concept-sim=["']([^"']+)["']""", text)
+        total_sims += len(sims)
+        if sims:
+            assert "/static/concepts.js" in text, f"{label} missing /static/concepts.js"
+            for sim_id in sims:
+                assert sim_id in registered_sims, (
+                    f"{label} mounts unknown simulator {sim_id!r}"
+                )
+
+        # Link-group structure & zero broken internal links
+        if not is_hub:
+            assert 'class="concept-quickjump"' in text, f"{label} missing .concept-quickjump"
+            assert 'class="related-concepts-grid"' in text, f"{label} missing .related-concepts-grid"
+            assert 'class="related-reading-row"' in text, f"{label} missing .related-reading-row"
+            prose_m = re.search(
+                r'<div class="prose">(.*?)</div>\s*(?:<div class="related-concepts-block"|<nav class="article-nav")',
+                text,
+                re.S,
+            )
+            assert prose_m, f"{label} missing .prose container"
+            prose = prose_m.group(1)
+            assert not re.search(r"</a><a\b", prose), (
+                f"{label} has cramped unspaced adjacent links inside .prose"
+            )
+
+        for href in sorted(set(re.findall(r"""href=["'](/[^"'#?]*)["'#?]""", text))):
+            if href.startswith("/static/") or href.startswith("/assets/"):
+                continue
+            assert href in known_routes, f"{label} has broken internal link {href!r}"
+
+    assert total_svgs == len(COMPANION_DIAGRAM_SLUGS)
+    assert total_sims == 16 - len(COMPANION_DIAGRAM_SLUGS)
+
+    # 3. CSS checks for link-group spacing, simulator fallback, dark/light & mobile
+    for selector in (
+        ".prose a",
+        '[data-theme="light"] .prose a',
+        ".concepts-orientation-strip",
+        ".concept-quickjump",
+        ".related-concepts-grid",
+        ".related-reading-row",
+        ".concept-sim-stage",
+        ".concept-sim-noscript",
+        ".sim-svg",
+        "@media (max-width: 720px)",
+    ):
+        assert selector in css, f"styles.css missing required selector/rule: {selector}"
+
+
+# ---------------------------------------------------------------------------
 # 2. Playwright Chromium E2E: Hub, All 6 Interactive Simulators, 7 Editorial SVGs
 #    Dark + Light themes × Desktop (1440x900) + Mobile (390x844)
 # ---------------------------------------------------------------------------

@@ -163,7 +163,7 @@ def _svg_command_shell() -> tuple[str, str]:
 
   <!-- Footer bar -->
   <rect class="csvg-strip" x="32" y="282" width="816" height="30" rx="8"/>
-  <text class="csvg-mono" x="440" y="301" text-anchor="middle">Swapping top pages swaps the dedicated left rail cleanly — zero stranded chat sidebars and zero double settings menus.</text>
+  <text class="csvg-mono" x="440" y="301" text-anchor="middle">Each top page swaps the left rail cleanly — zero stranded sidebars, zero double settings.</text>
 </svg>"""
     return (
         svg,
@@ -308,7 +308,7 @@ def _svg_pack_sprint_stride() -> tuple[str, str]:
   <text class="csvg-muted" x="440" y="98" text-anchor="middle">2–3 Betas · ≤4 Basalt (2B/2R) · ≤10 total</text>
 
   <text class="csvg-tag-rose" x="725" y="80" text-anchor="middle">ABOVE STRIDE (THRASH)</text>
-  <text class="csvg-muted" x="725" y="98" text-anchor="middle">KV evictions · dropped tasks · review backlog</text>
+  <text class="csvg-muted" x="725" y="98" text-anchor="middle">KV evictions · review backlog</text>
 
   <!-- Axis -->
   <line class="csvg-line-soft" x1="58" y1="254" x2="848" y2="254"/>
@@ -326,7 +326,7 @@ def _svg_pack_sprint_stride() -> tuple[str, str]:
   <!-- Axis labels -->
   <text class="csvg-mono" x="440" y="276" text-anchor="middle">PARALLEL WORK IN PROGRESS (ACTIVE BETAS + PUPS) →</text>
   <rect class="csvg-strip" x="32" y="294" width="816" height="28" rx="8"/>
-  <text class="csvg-mono" x="440" y="312" text-anchor="middle">Capture every idea in Beads immediately; pull into active sprints only what your GPU and review bandwidth can finish cleanly.</text>
+  <text class="csvg-mono" x="440" y="312" text-anchor="middle">Capture every idea in Beads; pull into sprints only what your GPU and review lane can finish.</text>
 </svg>"""
     return (
         svg,
@@ -469,7 +469,7 @@ def _svg_council_consult() -> tuple[str, str]:
   <!-- Peer Alpha 2 -->
   <rect class="csvg-card-sage" x="342" y="168" width="232" height="92" rx="12"/>
   <text class="csvg-tag-sage" x="360" y="192">PEER ALPHA · GEMINI / CODEX</text>
-  <text class="csvg-label" x="360" y="214">Read-Only Architecture Lens</text>
+  <text class="csvg-label" x="360" y="214">Architecture Review Lens</text>
   <text class="csvg-muted" x="360" y="236">Spots scaling &amp; schema risks</text>
   <text class="csvg-muted" x="360" y="252">Reuses warm context · 0 clones</text>
 
@@ -486,7 +486,7 @@ def _svg_council_consult() -> tuple[str, str]:
   <text class="csvg-muted" x="654" y="202">• Zero cold clone token waste</text>
 
   <rect class="csvg-strip" x="32" y="276" width="816" height="28" rx="8"/>
-  <text class="csvg-mono" x="440" y="294" text-anchor="middle">Use Council (@handle) for a read-only second opinion inside your project; use #bridge to coordinate across projects.</text>
+  <text class="csvg-mono" x="440" y="294" text-anchor="middle">Council (@handle) = read-only in-project review; #bridge = cross-project coordination.</text>
 </svg>"""
     return (
         svg,

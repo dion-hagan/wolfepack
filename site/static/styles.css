@@ -1542,6 +1542,16 @@ details[open] > .toc-summary .toc-chevron {
   margin: 0 0 1.15em;
 }
 
+.prose a {
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+
+[data-theme="light"] .prose a {
+  color: var(--accent-strong);
+}
+
 .prose ul, .prose ol {
   margin: 0 0 1.2em;
   padding-left: 1.45em;
@@ -2367,20 +2377,21 @@ details[open] > .toc-summary .toc-chevron {
 .concepts-orientation-strip {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: 10px 12px;
   margin-top: 20px;
 }
 
 .orientation-chip {
   display: inline-flex;
   align-items: center;
-  padding: 7px 13px;
+  padding: 8px 14px;
   border-radius: 999px;
   background: var(--surface);
   border: 1px solid var(--border);
   color: var(--text-soft);
   font-family: var(--font-mono);
   font-size: 0.76rem;
+  line-height: 1.3;
   text-decoration: none;
   transition: border-color 140ms ease, color 140ms ease, background-color 140ms ease;
 }
@@ -2491,7 +2502,7 @@ details[open] > .toc-summary .toc-chevron {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 10px 12px;
   margin-top: 20px;
 }
 
@@ -2507,13 +2518,14 @@ details[open] > .toc-summary .toc-chevron {
 .quickjump-pill {
   display: inline-flex;
   align-items: center;
-  padding: 6px 12px;
+  padding: 7px 14px;
   border-radius: 999px;
   background: var(--surface);
   border: 1px solid var(--border);
   color: var(--text-soft);
   font-size: 0.82rem;
   font-weight: 500;
+  line-height: 1.3;
   text-decoration: none;
   transition: border-color 140ms ease, color 140ms ease, background-color 140ms ease;
 }
@@ -2649,7 +2661,7 @@ details[open] > .toc-summary .toc-chevron {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 10px 12px;
   margin-top: 16px;
 }
 
@@ -2662,13 +2674,14 @@ details[open] > .toc-summary .toc-chevron {
 .related-reading-pill {
   display: inline-flex;
   align-items: center;
-  padding: 6px 12px;
+  padding: 7px 14px;
   border-radius: var(--radius-sm);
   background: var(--surface);
   border: 1px solid var(--border);
   color: var(--teal);
   font-size: 0.84rem;
   font-weight: 600;
+  line-height: 1.3;
   text-decoration: none;
 }
 
@@ -2716,6 +2729,20 @@ details[open] > .toc-summary .toc-chevron {
   margin: 0;
   font-size: 0.92rem;
   color: var(--muted);
+}
+
+.concept-sim-stage {
+  min-width: 0;
+}
+
+.concept-sim-noscript {
+  margin: 12px 0 0;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-inset);
+  border: 1px solid var(--border);
+  color: var(--text-soft);
+  font-size: 0.88rem;
 }
 
 .sim-controls-row {
@@ -2931,7 +2958,8 @@ details[open] > .toc-summary .toc-chevron {
   border: 0;
 }
 
-.concept-svg {
+.concept-svg,
+.sim-svg {
   width: 100%;
   height: auto;
   display: block;
