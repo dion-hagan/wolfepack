@@ -95,6 +95,7 @@ import guide_content as _guide_content  # noqa: E402
 import visual_inbox as _visual_inbox  # noqa: E402
 import task_ledger as _task_ledger  # noqa: E402
 import task_recovery as _task_recovery  # noqa: E402
+import builtin_schedules as _builtin_schedules  # noqa: E402
 import ready_queue_watcher as _ready_queue_watcher  # noqa: E402
 import pup_guard as _pup_guard  # noqa: E402
 import agy_reaper as _agy_reaper  # noqa: E402
@@ -4432,6 +4433,12 @@ def _get_cron_scheduler():
                 )
             except Exception:
                 pass  # A bad task-recovery config must not brick the whole scheduler.
+            try:
+                # Upstreamed default-on built-ins + idempotent legacy-duplicate
+                # reconciliation (wp-4y0.43); policy lives in builtin_schedules.py.
+                _builtin_schedules.register_default_builtin_schedules(_CRON_SCHEDULER)
+            except Exception:
+                pass  # A bad built-in registration must not brick the whole scheduler.
         return _CRON_SCHEDULER
 
 
