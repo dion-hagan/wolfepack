@@ -160,6 +160,10 @@
     '.tdch-add-channel-row { color: var(--muted); font-size: 12px; }',
     '.tdch-add-channel-row .tdch-row-label { color: var(--muted); }',
     '.tdch-add-channel-row:hover, .tdch-add-channel-row:hover .tdch-row-label { color: var(--text); }',
+    // wp-m2a.7: global-view project hint + unavailable-channel notice.
+    // Theme tokens only (--muted/--text/--border), no hex, no assets.
+    '.tdch-global-hint { color: var(--muted); font-size: 11.5px; line-height: 1.45; padding: 6px 8px; margin: 2px 0; border: 1px dashed var(--border); border-radius: 6px; min-width: 0; max-width: 100%; box-sizing: border-box; }',
+    '.tdch-view-empty { color: var(--muted); font-size: 12.5px; line-height: 1.45; padding: 10px 12px; min-width: 0; max-width: 100%; box-sizing: border-box; }',
     '.tdch-sidebar[data-ui-mode="standard"] .tdch-row[data-tdch-quiet-hidden="true"] { display: none; }',
     '.tdch-row-hash { color: var(--muted); flex: 0 0 auto; width: 13px; text-align: center; }',
     '.tdch-row-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }',
@@ -1074,6 +1078,17 @@
     const visibleCount = sysRows.filter(function (r) { return !(uiMode === "standard" && r && r.quietHidden); }).length
       + initRows.length + customRows.length + councilRows.length;
     const totalUnread = Math.max(0, toInt(g.totalUnread));
+    // wp-m2a.7: Global ("All Projects") view — channels are project-scoped
+    // (an unscoped GET /api/channels is a 400 and loadChannels bails), so the
+    // section can never fill. Show an explicit project-pick hint instead of a
+    // silently empty list. Only when the caller passes an EMPTY
+    // activeProjectId: undefined/null (pure renderer calls, other hosts) keeps
+    // the legacy markup.
+    const optsProjectRaw = (options.activeProjectId === undefined || options.activeProjectId === null)
+      ? null : String(options.activeProjectId).trim();
+    const noProjectSelected = optsProjectRaw === "";
+    const channelRowCount = sysRows.length + initRows.length + customRows.length;
+    const showGlobalHint = noProjectSelected && channelRowCount === 0;
     const parts = [];
     parts.push('<div class="tdch-sidebar" data-ui-mode="' + escHtml(uiMode) + '" data-tdch-collapsed="' + (collapsed ? "true" : "false") + '">');
     parts.push('<div class="tdch-sidebar-head">');
@@ -1094,7 +1109,13 @@
     parts.push(renderSidebarGroupHtml("initiatives", initRows, activeId));
     parts.push(renderSidebarGroupHtml("custom", customRows, activeId));
     parts.push(renderSidebarGroupHtml("councils", councilRows, activeId));
-    parts.push('<button type="button" class="tdch-row tdch-add-channel-row" data-channel-new="channel" title="Create a new channel"><span class="tdch-row-hash" aria-hidden="true">+</span><span class="tdch-row-label">Add channel</span></button>');
+    if (showGlobalHint) {
+      // No project selected: an "Add channel" row here would POST an empty
+      // project_id (400) and fail silently, so the hint takes its place.
+      parts.push('<div class="tdch-global-hint" data-tdch-global-hint="true" role="note">Channels belong to a project. Pick a project in the rail to see its channels here.</div>');
+    } else {
+      parts.push('<button type="button" class="tdch-row tdch-add-channel-row" data-channel-new="channel" title="Create a new channel"><span class="tdch-row-hash" aria-hidden="true">+</span><span class="tdch-row-label">Add channel</span></button>');
+    }
     if (archived.length > 0) {
       parts.push('<details class="tdch-archived" data-tdch-archived="true">');
       parts.push('<summary class="tdch-archived-summary">▸ Archived (' + archived.length + ')</summary>');
@@ -2110,10 +2131,17 @@
   }
 
   // Creates (or finds) every mount container around the index.html anchors.
-  // Returns null when the page has neither a sidebar host nor a workspace
-  // host, so a partial DOM never half-mounts.
+  // Returns null when the page has no workspace host or no sidebar host, so a
+  // partial DOM never half-mounts.
   function buildMountChrome(d) {
     if (!d || typeof d.getElementById !== "function" || typeof d.createElement !== "function") return null;
+
+    // wp-m2a.7: resolve the workspace host BEFORE touching the DOM. The old
+    // order inserted #tdChannelsSection and only then bailed when
+    // #workspaceBody was missing, leaking an unbound empty section into the
+    // sidebar that no lifecycle pass would ever clean up.
+    const wsHost = d.getElementById("workspaceBody");
+    if (!wsHost || typeof wsHost.insertBefore !== "function") return null;
 
     // 1. Sidebar section: Slack-authentic mount BEFORE #sessionList inside
     //    #threadsSidebarPane (above Direct Messages), so Phase 2 sidebar
@@ -2139,8 +2167,6 @@
     //    Slack-authentic: no redundant desktop backbar above the 48px header.
     let view = d.getElementById(VIEW_ID);
     if (!view) {
-      const wsHost = d.getElementById("workspaceBody");
-      if (!wsHost || typeof wsHost.insertBefore !== "function") return null;
       view = d.createElement("div");
       view.id = VIEW_ID;
       view.className = "tdch-view";
@@ -2214,6 +2240,13 @@
     let alphas = [];
     let hiddenThreadSurface = [];
     let eventSource = null;
+    // wp-m2a.7: > 0 while a selectChannel open fetch is in flight. The 1.2s
+    // poll pulse (index.html renderSidebar -> phase2 onSidebarRendered ->
+    // scheduleSidebarSync -> refreshSidebar -> syncProject) can land
+    // mid-fetch; syncProject defers its reset while this is positive so a
+    // transient bridge project mismatch cannot clear activeChannelId and
+    // swallow the click (the viewActive="false" repro).
+    let openInFlight = 0;
 
     const fetchFn = typeof o.fetchFn === "function"
       ? o.fetchFn
@@ -2274,6 +2307,9 @@
       section.innerHTML = renderChannelsSidebarHtml(grouped, st.activeChannelId, {
         uiMode: uiMode,
         collapsed: ui.channelsCollapsed === true,
+        // wp-m2a.7: "" (global/"All Projects") drives the project-pick hint;
+        // a real id keeps the channel rows + Add-channel flow.
+        activeProjectId: String(projectId || ""),
       });
     }
 
@@ -2306,7 +2342,16 @@
       const channel = cid ? controller.getChannel(cid) : null;
       view.setAttribute("data-tdch-active", "true");
       if (view.style) view.style.display = "flex";
-      headerSlot.innerHTML = channel ? renderChannelHeaderHtml(channel, { filter: ui.filter }) : "";
+      if (channel) {
+        headerSlot.innerHTML = renderChannelHeaderHtml(channel, { filter: ui.filter });
+      } else if (cid) {
+        // wp-m2a.7: the open failed or the channel vanished (reset mid-fetch,
+        // 404). An active-but-blank pane reads as "channels are broken";
+        // say what happened instead of rendering nothing.
+        headerSlot.innerHTML = '<div class="tdch-view-empty" data-tdch-view-empty="true" role="status">Channel unavailable — it may have been deleted, or the project changed. Pick another channel.</div>';
+      } else {
+        headerSlot.innerHTML = "";
+      }
       const msgs = cid ? controller.getMessages(cid) : [];
       timelineSlot.innerHTML = renderChannelTimelineHtml(msgs, {
         nowMs: Date.now(),
@@ -2379,9 +2424,18 @@
     // --- selection ------------------------------------------------------------
 
     async function selectChannel(cid) {
-      const id = String(cid || "");
+      // openChannel trims its id (controller), so trim here too: an untrimmed
+      // data-channel-id could never match getActiveChannelId() after the
+      // fetch and the click would be swallowed (viewActive stuck "false").
+      const id = String(cid || "").trim();
       if (!id) return null;
-      const res = await controller.openChannel(id);
+      openInFlight += 1;
+      let res;
+      try {
+        res = await controller.openChannel(id);
+      } finally {
+        openInFlight -= 1;
+      }
       if (ui.destroyed) return res;
       if (controller.getActiveChannelId() === id) {
         ui.active = true;
@@ -2430,6 +2484,14 @@
     // handle) so every sidebar-sync pulse re-points the controller first.
     function syncProject() {
       if (ui.destroyed) return false;
+      // wp-m2a.7: never reset while an openChannel fetch is in flight. A
+      // poll-driven pulse landing mid-fetch would clear activeChannelId
+      // (closeChannelView + resetProjectState) on any transient bridge
+      // mismatch — global-view flicker, a rail switch — and selectChannel's
+      // post-fetch guard would then swallow the click: ui.active never sets
+      // and the channel view never renders. Deferring costs nothing: the
+      // next pulse (openInFlight is 0 by then) applies any real switch.
+      if (openInFlight > 0) return false;
       const pid = currentProjectId();
       if (pid === null) return false;
       const st = controller.getState();

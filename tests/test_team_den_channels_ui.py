@@ -1433,6 +1433,46 @@ console.log(JSON.stringify({ html: html }));
         self.assertIn("tdch-init-dot", html)
         self.assertIn('<span class="tdch-row-sublabel">#init-channels</span>', html)
 
+    def test_global_view_renders_project_hint_not_silent_empty(self):
+        # wp-m2a.7 (brg_cab79f438e): in the global/"All Projects" view
+        # channels are project-scoped (unscoped GET /api/channels is a 400),
+        # so the old markup rendered a silently empty section. An empty
+        # activeProjectId with zero channel rows must show the project-pick
+        # hint and drop the Add-channel row (its POST would 400).
+        out = _run_node(_script(FIXTURES_JS + r"""
+var html = api.renderChannelsSidebarHtml({}, "", { uiMode: "standard", activeProjectId: "" });
+console.log(JSON.stringify({ html: html }));
+"""))
+        html = out["html"]
+        self.assertIn('data-tdch-global-hint="true"', html)
+        self.assertIn("Pick a project", html)
+        self.assertNotIn('data-channel-new="channel"', html)
+        self.assertNotIn("data-channel-id=", html)
+        # The section chrome still renders (the toggle stays clickable).
+        self.assertIn('data-tdch-channels-toggle="true"', html)
+
+    def test_hint_only_for_explicit_empty_project(self):
+        # A real project id, and legacy callers that pass no activeProjectId
+        # at all, keep the Add-channel row and never show the hint.
+        out = _run_node(_script(FIXTURES_JS + r"""
+var g = api.groupChannelsForSidebar(CHANNELS, COUNCILS, { uiMode: "standard", activeProjectId: "p1", nowMs: T0 });
+var withProject = api.renderChannelsSidebarHtml(g, "", { uiMode: "standard", activeProjectId: "p1" });
+var legacy = api.renderChannelsSidebarHtml(g, "", { uiMode: "standard" });
+var emptyProjectRows = api.groupChannelsForSidebar(CHANNELS, COUNCILS, { uiMode: "standard", activeProjectId: "", nowMs: T0 });
+var globalWithRows = api.renderChannelsSidebarHtml(emptyProjectRows, "", { uiMode: "standard", activeProjectId: "" });
+console.log(JSON.stringify({
+  withProject: withProject, legacy: legacy, globalWithRows: globalWithRows
+}));
+"""))
+        self.assertIn('data-channel-new="channel"', out["withProject"])
+        self.assertNotIn("tdch-global-hint", out["withProject"])
+        self.assertIn('data-channel-new="channel"', out["legacy"])
+        self.assertNotIn("tdch-global-hint", out["legacy"])
+        # Rows present (global fence lets all through) -> no hint, add row kept.
+        self.assertIn("data-channel-id=", out["globalWithRows"])
+        self.assertNotIn("tdch-global-hint", out["globalWithRows"])
+        self.assertIn('data-channel-new="channel"', out["globalWithRows"])
+
     def test_sidebar_power_mode_has_no_quiet_fold(self):
         out = _run_node(_script(FIXTURES_JS + r"""
 var g = api.groupChannelsForSidebar(CHANNELS, COUNCILS, { uiMode: "power", activeProjectId: "p1", nowMs: T0 });
@@ -2757,6 +2797,193 @@ console.log(JSON.stringify(out));
         self.assertTrue(out["emptyP2Gone"])
         self.assertEqual(out["emptyFetchDelta"], 0, "empty selection must clear without fetches")
         self.assertTrue(out["emptySidebarNoRows"])
+
+    def test_click_opens_view_and_survives_poll_pulses(self):
+        # wp-m2a.7 (brg_cab79f438e): clicking a channel row must open the
+        # channel view (data-tdch-active="true", messages + composer visible)
+        # AND survive the live 1.2s poll pipeline: index.html renderSidebar ->
+        # phase2 onSidebarRendered -> scheduleSidebarSync -> refreshSidebar
+        # (same-project pulses do nothing) and SSE-driven renderAll re-renders.
+        out = _run_dom_async(r"""
+var dom = buildTeamDenDom();
+var doc = dom.doc, fakeWin = dom.fakeWin;
+phase2.initTeamDenPhase2(doc, fakeWin, dom.bridge);
+doc.documentElement.setAttribute("data-layout", "team-den");
+phase2.handleLayoutModeChanged(doc, dom.bridge, fakeWin);
+await tick(); await tick();
+var handle = fakeWin[api.MOUNT_KEY];
+var out = {};
+
+var section = doc.getElementById(api.SECTION_ID);
+var view = doc.getElementById(api.VIEW_ID);
+var row = mkChannelRowStub(section, "c-ops");
+row.dispatch("click");
+await tick(); await tick();
+
+out.openedActive = view.getAttribute("data-tdch-active") === "true";
+out.openedDisplay = view.style.display;
+out.openedMessages = view.querySelector(".tdch-view-timeline").innerHTML.indexOf("body-m1") !== -1;
+out.openedComposer = view.querySelector(".tdch-view-composer").innerHTML.indexOf('data-channel-composer-input="true"') !== -1;
+
+// Same-project poll pulses (the refreshSidebar half of the live pipeline).
+handle.refreshSidebar();
+handle.refreshSidebar();
+handle.refreshSidebar();
+await tick(); await tick();
+out.stillActiveAfterPulses = view.getAttribute("data-tdch-active") === "true";
+out.activeAfterPulses = handle.getActiveChannelId();
+out.rowsStillRendered = section.innerHTML.indexOf('data-channel-id="c-ops"') !== -1;
+
+// SSE pulse -> renderAll must re-render without dropping the open view.
+var es = FakeEventSource.instances[0];
+es.dispatch("channel_message", {
+  project_id: "p1", channel_id: "c-ops",
+  message: mkMsg("m90", 90, agentAuthor("wren", "Wren", ""), T0 + 5000)
+});
+await tick(); await tick();
+out.stillActiveAfterSse = view.getAttribute("data-tdch-active") === "true";
+out.displayAfterSse = view.style.display;
+out.timelineAfterSse = view.querySelector(".tdch-view-timeline").innerHTML.indexOf("body-m1") !== -1;
+out.composerAfterSse = view.querySelector(".tdch-view-composer").innerHTML.indexOf('data-channel-composer-input="true"') !== -1;
+out.threadColStillHidden = dom.threadCol.style.display === "none";
+
+console.log(JSON.stringify(out));
+""")
+        self.assertTrue(out["openedActive"], "click must set data-tdch-active=true")
+        self.assertEqual(out["openedDisplay"], "flex")
+        self.assertTrue(out["openedMessages"])
+        self.assertTrue(out["openedComposer"])
+        self.assertTrue(out["stillActiveAfterPulses"], "same-project poll pulses must not close the view")
+        self.assertEqual(out["activeAfterPulses"], "c-ops")
+        self.assertTrue(out["rowsStillRendered"])
+        self.assertTrue(out["stillActiveAfterSse"], "SSE renderAll must keep the view open")
+        self.assertEqual(out["displayAfterSse"], "flex")
+        self.assertTrue(out["timelineAfterSse"])
+        self.assertTrue(out["composerAfterSse"])
+        self.assertTrue(out["threadColStillHidden"])
+
+    def test_open_survives_mid_fetch_resync_race(self):
+        # wp-m2a.7 exact repro (Playwright capture): clicking a channel row
+        # called openChannel and set active, yet data-tdch-active stayed
+        # "false" and appCls stayed "app". Mechanism: the poll pulse lands
+        # DURING the openChannel fetch; syncProject saw a transient bridge
+        # project mismatch (global-view flicker / rail switch), ran
+        # closeChannelView + resetProjectState and cleared activeChannelId,
+        # so selectChannel's post-fetch guard swallowed the click. The mount
+        # must defer the reset while an open is in flight; a real switch is
+        # applied by the next pulse, a flicker that reverts leaves the view
+        # open.
+        out = _run_dom_async(r"""
+var dom = buildTeamDenDom();
+var doc = dom.doc, fakeWin = dom.fakeWin;
+phase2.initTeamDenPhase2(doc, fakeWin, dom.bridge);
+doc.documentElement.setAttribute("data-layout", "team-den");
+phase2.handleLayoutModeChanged(doc, dom.bridge, fakeWin);
+await tick(); await tick();
+var handle = fakeWin[api.MOUNT_KEY];
+var out = {};
+
+var section = doc.getElementById(api.SECTION_ID);
+var view = doc.getElementById(api.VIEW_ID);
+
+// Click, then a poll pulse lands while the messages fetch is in flight.
+var openPromise = handle.selectChannel("c-ops");
+dom.bridge.getActiveProjectId = function () { return "p2"; }; // transient mismatch
+handle.refreshSidebar();
+await openPromise;
+await tick(); await tick();
+out.viewActiveMidRace = view.getAttribute("data-tdch-active") === "true";
+out.activeMidRace = handle.getActiveChannelId();
+out.messagesMidRace = view.querySelector(".tdch-view-timeline").innerHTML.indexOf("body-m1") !== -1;
+out.threadColHiddenMidRace = dom.threadCol.style.display === "none";
+
+// The flicker reverts (index.html's transient null-project wobble): the open
+// view must stay open.
+dom.bridge.getActiveProjectId = function () { return "p1"; };
+handle.refreshSidebar();
+await tick(); await tick();
+out.viewActiveAfterFlicker = view.getAttribute("data-tdch-active") === "true";
+out.activeAfterFlicker = handle.getActiveChannelId();
+
+// A REAL switch: the next pulse (open in flight is over) must apply it.
+dom.bridge.getActiveProjectId = function () { return "p2"; };
+dom.routes["GET /api/channels"].data = {
+  ok: true,
+  channels: CHANNELS.filter(function (c) { return c.project_id === "p2"; }),
+  unread_by_channel: {}
+};
+handle.refreshSidebar();
+await tick(); await tick();
+out.viewHiddenAfterSwitch = view.getAttribute("data-tdch-active") === "false";
+out.projectAfterSwitch = handle.controller.getState().projectId;
+out.activeAfterSwitch = handle.getActiveChannelId();
+
+console.log(JSON.stringify(out));
+""")
+        self.assertTrue(out["viewActiveMidRace"], "mid-fetch re-sync must not swallow the click")
+        self.assertEqual(out["activeMidRace"], "c-ops")
+        self.assertTrue(out["messagesMidRace"])
+        self.assertTrue(out["threadColHiddenMidRace"])
+        self.assertTrue(out["viewActiveAfterFlicker"], "a reverted flicker must not close the view")
+        self.assertEqual(out["activeAfterFlicker"], "c-ops")
+        self.assertTrue(out["viewHiddenAfterSwitch"], "a real switch applies on the next pulse")
+        self.assertEqual(out["projectAfterSwitch"], "p2")
+        self.assertEqual(out["activeAfterSwitch"], "")
+
+    def test_global_view_shows_project_hint_without_fetches(self):
+        # wp-m2a.7: index.html boots in the global/"All Projects" view
+        # (state.activeProjectId = null) and the rail's "All x" button returns
+        # there. Channels are project-scoped, so instead of a silently empty
+        # section the mount must render the project-pick hint, issue zero
+        # fetches, and restore rows when a project is selected again.
+        out = _run_dom_async(r"""
+var dom = buildTeamDenDom();
+var doc = dom.doc, fakeWin = dom.fakeWin;
+phase2.initTeamDenPhase2(doc, fakeWin, dom.bridge);
+doc.documentElement.setAttribute("data-layout", "team-den");
+phase2.handleLayoutModeChanged(doc, dom.bridge, fakeWin);
+await tick(); await tick();
+var handle = fakeWin[api.MOUNT_KEY];
+var out = {};
+
+var section = doc.getElementById(api.SECTION_ID);
+
+// Boot state: project p1 selected, rows rendered, no hint.
+out.p1Rows = section.innerHTML.indexOf('data-channel-id="c-ops"') !== -1;
+out.p1NoHint = section.innerHTML.indexOf("tdch-global-hint") === -1;
+out.p1HasAddRow = section.innerHTML.indexOf('data-channel-new="channel"') !== -1;
+
+// Switch to the global selection: cleared, zero fetches, hint shown.
+var callsBefore = fakeWin.fetch.calls.length;
+dom.bridge.getActiveProjectId = function () { return ""; };
+handle.refreshSidebar();
+await tick(); await tick();
+out.globalHtml = section.innerHTML;
+out.globalHint = out.globalHtml.indexOf('data-tdch-global-hint="true"') !== -1;
+out.globalNoRows = out.globalHtml.indexOf("data-channel-id=") === -1;
+out.globalNoAddRow = out.globalHtml.indexOf('data-channel-new="channel"') === -1;
+out.globalFetchDelta = fakeWin.fetch.calls.length - callsBefore;
+
+// Back to p1: rows return, hint clears, Add-channel flow restored.
+dom.bridge.getActiveProjectId = function () { return "p1"; };
+handle.refreshSidebar();
+await tick(); await tick();
+out.backRows = section.innerHTML.indexOf('data-channel-id="c-ops"') !== -1;
+out.backNoHint = section.innerHTML.indexOf("tdch-global-hint") === -1;
+out.backHasAddRow = section.innerHTML.indexOf('data-channel-new="channel"') !== -1;
+
+console.log(JSON.stringify(out));
+""")
+        self.assertTrue(out["p1Rows"])
+        self.assertTrue(out["p1NoHint"])
+        self.assertTrue(out["p1HasAddRow"])
+        self.assertTrue(out["globalHint"], "global view must explain why channels are empty")
+        self.assertTrue(out["globalNoRows"])
+        self.assertTrue(out["globalNoAddRow"], "Add-channel without a project POSTs an empty project_id (400)")
+        self.assertEqual(out["globalFetchDelta"], 0, "global view must clear without fetches")
+        self.assertTrue(out["backRows"])
+        self.assertTrue(out["backNoHint"])
+        self.assertTrue(out["backHasAddRow"])
 
     def test_channel_to_channel_switch_restores_thread_surface(self):
         # Must-fix (wp-m2a.3 review): hideThreadSurface must stay idempotent.
