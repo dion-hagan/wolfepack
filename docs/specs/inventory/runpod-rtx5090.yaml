@@ -1,0 +1,1014 @@
+# docs/specs/inventory/runpod-rtx5090.yaml
+# Reproducible tenant-visible interface inventory (spec §7, brg_cc9ad2298e) — RunPod RTX 5090.
+# Built with scripts/relay-inventory-probe.py --init, filled in the wp-1j5.6 Phase 1 documented pass (beads B1/B2/B9).
+# Agent: Claude (Torin wp-1j5.6 Pup). Pass date: 2026-12-22.
+#
+# PASS DESCRIPTION (honesty — wp-1j5.6 dispatch + spec §7.1):
+#   * Zero fields marked `observed`: Phase 1 is hermetic — no pod creation, no live provider API calls, no web reads, no fabricated command output. Every live check remains pending in g0_verification_plan with its exact sanitized command (G0-A rates/storage/egress/alarm, G0-B engine parity, G0-C data policy).
+#   * documented = pinned by an accepted contract/spec decision (evidence cites it).
+#   * inferred   = spec §4.1/§7.3 hypothesis bands (training-era knowledge; the spec marks them verify-at-G0-A). Pending live confirmation.
+#   * unverified = nothing citable this pass.
+#   * Redaction: the fail-closed scan (probe --validate) rejects API keys, bearer tokens, emails, private/loopback IPs+hostnames and UUIDs. Secrets appear only as env-var references (e.g. RUNPOD_API_KEY), never literals. Zero tenant identifiers.
+# Related: docs/specs/inventory/wp-1j5-6-seam-reconciliation.md (B9 seam memo),
+#          docs/specs/rented-5090-inference-pilot-spec.md (wp-1j5.4).
+
+provider: 'runpod'
+gpu: 'RTX 5090 32GB (Blackwell sm_120)'
+pilot_context: 'wp-1j5.4 -> wp-1j5.3 Mode-1 relay stepping stone'
+verified_by: 'Claude (Torin wp-1j5.6 Pup)'
+verified_at: '2026-12-22'
+
+# §7.2 control_plane
+control_plane:
+  # auth: {mechanism, key_scopes, rotation_procedure, service_accounts, tenant_visible}
+  auth:
+    # auth mechanism(s) the provider exposes (data + control plane)
+    mechanism:
+      value: 'Pilot contract: per-project bearer API key over TLS 1.2+ for the data plane; separate account-level control-plane credential held only by humans (never dispatched to Pups). Provider-side key mechanics pending G0-D.'
+      status: 'documented'
+      evidence: 'docs/specs/rented-5090-inference-pilot-spec.md §2.4/§3.4 (accepted wp-1j5.4 spec).'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+    # key scopes/split between data plane and control plane
+    key_scopes:
+      value: 'Per-project data-plane key scopes; relay_opt_in default-deny per project; control-plane credential account-level and human-only.'
+      status: 'documented'
+      evidence: 'Spec §2.4/§3.3 (zero cross-project leakage); wp-1j5.3 bead acceptance (.wolfepack/coop.yaml strict opt-in contract).'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+    # how keys are rotated (incl. teardown rotation)
+    rotation_procedure:
+      value: 'Rotate/invalidate the data-plane key at teardown; close the ledger with final accrual; audit lines carry a key fingerprint, never the key. Provider-side rotation procedure pending G0-D.'
+      status: 'documented'
+      evidence: 'Spec §3.6 teardown checklist; §3.4; §20 audit pattern.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+    # service-account support and its limits
+    service_accounts:
+      value: null
+      status: 'unverified'
+      evidence: 'Provider service-account support not covered by the spec; check docs during G0-A-1/G0-D.'
+      verified_by: ''
+      verified_at: ''
+    # what the tenant can see of auth/key surface
+    tenant_visible:
+      value: 'This inventory IS the tenant-visible interface record — the strategic purchase of the $20 pilot.'
+      status: 'documented'
+      evidence: 'Spec §7.1/§4.5 (brg_cc9ad2298e).'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+  # provision: {api_endpoint, pod_create_params, gpu_type_query, image_templates, cold_start_observed_s, region_availability}
+  provision:
+    # provisioning API endpoint(s)
+    api_endpoint:
+      value: 'RunPod GraphQL API (api.runpod.io) is the assumed control plane; live reachability unconfirmed in this hermetic pass.'
+      status: 'inferred'
+      evidence: 'Training-era knowledge; G0-A-1 command in g0_verification_plan must confirm.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+    # pod-create parameters (gpu, image, volume, network)
+    pod_create_params:
+      value: null
+      status: 'unverified'
+      evidence: 'Pending docs check; needed for the B3 adapter provisioning design (wp-1j5.7).'
+      verified_by: ''
+      verified_at: ''
+    # how GPU types/rates are queried
+    gpu_type_query:
+      value: 'gpuTypes GraphQL query filtered on RTX 5090; secureCloud flag distinguishes community vs secure tiers.'
+      status: 'inferred'
+      evidence: 'G0-A-1 command; spec §7.3 CP-PRICING.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+    # template/base-image catalogue
+    image_templates:
+      value: null
+      status: 'unverified'
+      evidence: 'Pending docs; a CUDA 13-generation image with sm_120 support is required (spec §4.1).'
+      verified_by: ''
+      verified_at: ''
+    # measured cold-start seconds (boot/pull/model-load)
+    cold_start_observed_s:
+      value: 'Assumed band only: pod boot 30-90s; image pull 2-10min (10-20GB); model load from warm volume 1-3min; cold registry path 5-15min (~20GB NVFP4 weights). Measured values pending G2 — never fabricated.'
+      status: 'inferred'
+      evidence: 'Spec §4.1 cold-start row (assumption band, verify per provider).'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+    # regions and RTX 5090 availability
+    region_availability:
+      value: null
+      status: 'unverified'
+      evidence: 'Pending G0-A-1 (gpuTypes query returns per-region availability).'
+      verified_by: ''
+      verified_at: ''
+  # stop_terminate: {stop_semantics, terminate_semantics, billing_stop_point, data_retention_after_stop, restart_warmth}
+  stop_terminate:
+    # what stop does to billing, disk, volume
+    stop_semantics:
+      value: 'Hypothesis: stop halts GPU billing and keeps the volume (warm-volume burst reuse); live confirmation pending.'
+      status: 'inferred'
+      evidence: 'Spec §7.3 CP-STOP; G0-A-5.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+    # what terminate releases
+    terminate_semantics:
+      value: 'Hypothesis: terminate releases everything (GPU billing + storage).'
+      status: 'inferred'
+      evidence: 'Spec §7.3 CP-STOP; G0-A-5.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+    # the exact point GPU billing halts
+    billing_stop_point:
+      value: 'Assumed: GPU billing halts at stop; storage may continue — provider-specific confirmation needed; drives the stop-vs-terminate policy (open question Q2).'
+      status: 'inferred'
+      evidence: 'Spec §4.1 billing-granularity row; §3.6; §7.3 CP-STOP.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+    # data kept after stop; deletion policy
+    data_retention_after_stop:
+      value: 'Assumed: volume data persists across stop (warm-volume reuse); deletion policy pending docs.'
+      status: 'inferred'
+      evidence: 'Spec §7.3 CP-VOLUME persistence_across_stop; G0-A-5.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+    # warm-start behaviour after stop
+    restart_warmth:
+      value: null
+      status: 'unverified'
+      evidence: 'Pending G0-A-5/G2 measurement; feeds request_path_topology.cache cold-vs-warm TTFT.'
+      verified_by: ''
+      verified_at: ''
+  # image_template: {custom_template_build, base_images, registry_push, prebaked_options}
+  image_template:
+    # custom template build support
+    custom_template_build:
+      value: null
+      status: 'unverified'
+      evidence: ''
+      verified_by: ''
+      verified_at: ''
+    # base images offered (CUDA generation matters)
+    base_images:
+      value: null
+      status: 'unverified'
+      evidence: 'Pending docs; needs CUDA 13-generation + Blackwell sm_120 (spec §4.1).'
+      verified_by: ''
+      verified_at: ''
+    # pushing own image/template to a registry
+    registry_push:
+      value: null
+      status: 'unverified'
+      evidence: ''
+      verified_by: ''
+      verified_at: ''
+    # prebaked engine/model options
+    prebaked_options:
+      value: 'Requirement: prebaked-or-template CUDA 13 image with sm_120 support plus Qwen4-35B-A3B-NVFP4 weights on a warm volume; provider catalog pending.'
+      status: 'inferred'
+      evidence: 'Spec §4.1 CUDA/runtime row; §3.5 parity ladder; scripts/start-basalt.ps1:174-197 (cuBLAS 13 requirement).'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+  # volume_storage: {pricing_per_gb_month, mount_path, size_limits, persistence_across_stop, snapshot_support}
+  volume_storage:
+    # volume storage $/GB-month
+    pricing_per_gb_month:
+      value: 'Assumed ~$0.10/GB-month; live confirmation pending G0-A-2.'
+      status: 'inferred'
+      evidence: 'Spec §4.1 storage row; §7.3 CP-VOLUME (~50GB volume ≈ $5/mo ≈ $0.50 per 3-day pilot).'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+    # mount path inside the pod
+    mount_path:
+      value: null
+      status: 'unverified'
+      evidence: ''
+      verified_by: ''
+      verified_at: ''
+    # size limits per volume
+    size_limits:
+      value: null
+      status: 'unverified'
+      evidence: ''
+      verified_by: ''
+      verified_at: ''
+    # volume persistence across stop/terminate
+    persistence_across_stop:
+      value: 'Hypothesis: volumes persist across stop (same CP-STOP/CP-VOLUME basis); pending confirmation.'
+      status: 'inferred'
+      evidence: 'Spec §7.3 CP-VOLUME; G0-A-5.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+    # snapshot/backup support
+    snapshot_support:
+      value: null
+      status: 'unverified'
+      evidence: ''
+      verified_by: ''
+      verified_at: ''
+  # network: {public_ip, private_networking_type, wireguard_or_tailscale_available, tcp_proxy, exposed_ports, tls_termination_point, ip_allowlist, inbound_auth_options}
+  network:
+    # public IP/URL exposure for the pod
+    public_ip:
+      value: 'Hypothesis: public pod URL with TLS (CP-NETWORK); type/shape pending.'
+      status: 'inferred'
+      evidence: 'Spec §7.3 CP-NETWORK; §3.4 transport preference order.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+    # private networking offered (type, reach)
+    private_networking_type:
+      value: 'Hypothesis: private networking or a TCP proxy is offered; type pending.'
+      status: 'inferred'
+      evidence: 'Spec §7.3 CP-NETWORK.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+    # WG/tailscale availability (kernel vs userspace)
+    wireguard_or_tailscale_available:
+      value: 'Hypothesis: kernel WireGuard typically unavailable in community containers → a userspace tunnel (WG/Tailscale-class) would be needed; Mode-1 seam feasibility depends on this.'
+      status: 'inferred'
+      evidence: 'Spec §7.3 CP-NETWORK; §2.1 cons table; §3.4.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+    # TCP proxy / exposed-port forwarding
+    tcp_proxy:
+      value: 'Hypothesis: TCP proxy / exposed-port forwarding available (CP-NETWORK); pending.'
+      status: 'inferred'
+      evidence: 'Spec §7.3 CP-NETWORK.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+    # exposed ports and their auth
+    exposed_ports:
+      value: null
+      status: 'unverified'
+      evidence: ''
+      verified_by: ''
+      verified_at: ''
+    # where TLS terminates (edge vs pod)
+    tls_termination_point:
+      value: 'Assumed: provider edge HTTPS termination (TLS 1.2+ minimum); in-pod pass-through pending path check.'
+      status: 'inferred'
+      evidence: 'Spec §3.4 transport; §7.3 CP-NETWORK (public pod URL with TLS).'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+    # IP allowlist support
+    ip_allowlist:
+      value: null
+      status: 'unverified'
+      evidence: 'Spec §2.4 says optional IP allowlist where supported — support unconfirmed.'
+      verified_by: ''
+      verified_at: ''
+    # inbound auth options beyond the API key
+    inbound_auth_options:
+      value: null
+      status: 'unverified'
+      evidence: ''
+      verified_by: ''
+      verified_at: ''
+  # identity: {org_project_isolation, member_roles, api_key_roles, audit_log_availability}
+  identity:
+    # org/project isolation model
+    org_project_isolation:
+      value: null
+      status: 'unverified'
+      evidence: ''
+      verified_by: ''
+      verified_at: ''
+    # member roles
+    member_roles:
+      value: null
+      status: 'unverified'
+      evidence: ''
+      verified_by: ''
+      verified_at: ''
+    # API-key roles/scopes granularity
+    api_key_roles:
+      value: 'Pilot needs per-project scoped data-plane keys plus a separate account-level control credential; provider granularity pending G0-D.'
+      status: 'inferred'
+      evidence: 'Spec §2.4 control/data-plane split; §3.4.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+    # audit log availability for the tenant
+    audit_log_availability:
+      value: null
+      status: 'unverified'
+      evidence: ''
+      verified_by: ''
+      verified_at: ''
+  # api_sdk_lifecycle: {rest_vs_graphql, rate_limits, idempotency_keys, pod_state_machine, webhooks, sdk_languages}
+  api_sdk_lifecycle:
+    # REST vs GraphQL surface
+    rest_vs_graphql:
+      value: 'Assumed GraphQL control plane (api.runpod.io); live confirmation at G0-A-1.'
+      status: 'inferred'
+      evidence: 'Training-era knowledge; G0-A-1 command.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+    # API rate limits
+    rate_limits:
+      value: null
+      status: 'unverified'
+      evidence: ''
+      verified_by: ''
+      verified_at: ''
+    # idempotency-key support
+    idempotency_keys:
+      value: null
+      status: 'unverified'
+      evidence: ''
+      verified_by: ''
+      verified_at: ''
+    # provider pod state machine
+    pod_state_machine:
+      value: 'Pilot ledger states idle|running|draining|stopped|terminated (§3.6); mapping onto provider pod states pending docs.'
+      status: 'inferred'
+      evidence: 'Spec §3.6 ledger shape; G0-A-5.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+    # webhooks support
+    webhooks:
+      value: null
+      status: 'unverified'
+      evidence: ''
+      verified_by: ''
+      verified_at: ''
+    # official SDK languages
+    sdk_languages:
+      value: null
+      status: 'unverified'
+      evidence: ''
+      verified_by: ''
+      verified_at: ''
+  # pricing_usage: {hourly_rate_community, hourly_rate_secure, billing_granularity, usage_api, cost_export, budget_alarm_support, storage_pricing, egress_pricing, spot_or_interruptible_options}
+  pricing_usage:
+    # community-cloud hourly rate for the GPU
+    hourly_rate_community:
+      value: 'Assumed band $0.59–0.99/hr, plan on $0.69–0.89 (community); live confirmation pending G0-A-1 — the spec marks all rates training-era and verify-at-G0-A.'
+      status: 'inferred'
+      evidence: 'Spec §4.1 rate table (WebSearch was unavailable at spec time); §7.3 CP-PRICING; R2 staleness risk.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+    # secure-cloud/attested hourly rate
+    hourly_rate_secure:
+      value: 'Assumed band $0.89–1.29/hr (secure/attested); pending G0-A-1 (secureCloud flag).'
+      status: 'inferred'
+      evidence: 'Spec §4.1 rate table; §7.3 CP-PRICING.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+    # per-second vs per-minute billing
+    billing_granularity:
+      value: 'Assumed per-second billing while running; provider-specific confirmation pending.'
+      status: 'inferred'
+      evidence: 'Spec §4.1 billing-granularity row; G0-A-5.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+    # usage/cost API existence and shape
+    usage_api:
+      value: 'Hypothesis: a usage/cost API exists (§7.3 CP-PRICING); shape pending; feeds ledger accrual (60s polling while running, §3.6).'
+      status: 'inferred'
+      evidence: 'Spec §7.3 CP-PRICING/BILL-ATTRIB; §3.6 two-line enforcement.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+    # cost export (CSV/API)
+    cost_export:
+      value: null
+      status: 'unverified'
+      evidence: ''
+      verified_by: ''
+      verified_at: ''
+    # provider-side budget alarm/spend cap
+    budget_alarm_support:
+      value: null
+      status: 'unverified'
+      evidence: 'Spec §7.3 CP-PRICING hypothesizes budget alarm maybe absent; G0-A-4 checks. If absent, the §3.6 third enforcement line is provider-side-unsupported and the ledger + independent /api/schedules check carry enforcement.'
+      verified_by: ''
+      verified_at: ''
+    # storage $/GB-month (duplicate of volume, keep both)
+    storage_pricing:
+      value: '~$0.10/GB-month assumed; pending G0-A-2.'
+      status: 'inferred'
+      evidence: 'Spec §4.1 storage row; §7.3 CP-VOLUME.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+    # egress $/GB
+    egress_pricing:
+      value: 'Assumed band $0–0.10/GB; pilot payload is tiny (token streams + diffs, ≪1GB/task) so egress is noise (<$1/pilot).'
+      status: 'inferred'
+      evidence: 'Spec §4.1 egress row; §4.4 sensitivity; G0-A-3.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+    # spot/interruptible pricing and risk
+    spot_or_interruptible_options:
+      value: null
+      status: 'unverified'
+      evidence: ''
+      verified_by: ''
+      verified_at: ''
+
+# §7.2 data_plane
+data_plane:
+  # openai_compat_routes: {chat_completions, models, embeddings, completions}
+  openai_compat_routes:
+    # POST /v1/chat/completions availability + shape
+    chat_completions:
+      value: 'POST /v1/chat/completions is in the RFC-001 G0-R1 fail-closed allowlist (@vesper opinion); local Basalt exposes it (§1.1); exposure on the rented pod is pending G0-B engine parity.'
+      status: 'documented'
+      evidence: 'spec L430 (G0-R1 allowlist); §1.1 protocols row; G0-B-3.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+    # GET /v1/models availability + shape
+    models:
+      value: 'GET /v1/models is in the G0-R1 allowlist; local Basalt discovery probe (1.5s timeout, TTL 20s) is the parity baseline; pod exposure pending G0-B.'
+      status: 'documented'
+      evidence: 'spec L430 G0-R1; §1.1 engine catalog row; providers.py discovery pattern.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+    # embeddings route (if any)
+    embeddings:
+      value: null
+      status: 'unverified'
+      evidence: 'Not in the G0-R1 allowlist; not needed by the harness. Record if the engine exposes it during G0-B.'
+      verified_by: ''
+      verified_at: ''
+    # legacy completions route (if any)
+    completions:
+      value: null
+      status: 'unverified'
+      evidence: 'Legacy non-chat route; not in the allowlist; not needed.'
+      verified_by: ''
+      verified_at: ''
+  # anthropic_native: {messages, count_tokens, parity_with_local_basalt}
+  anthropic_native:
+    # /v1/messages availability + shape
+    messages:
+      value: 'DELTA FLAGGED (seam memo D1): the RFC-001 G0-R1 allowlist text lists POST /v1/chat/completions, GET /v1/models and GET /health only — /v1/messages is absent even though the CCR/howl stack depends on the Anthropic surface; local Basalt exposes it (§1.1). Must resolve before wp-1j5.7: allowlist fix vs adapter translation.'
+      status: 'documented'
+      evidence: 'spec L430 (G0-R1); §1.1 protocols; §5.2 canary (ccr_manager.py:194); wp-1j5-6-seam-reconciliation.md D1.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+    # /v1/messages/count_tokens availability + shape
+    count_tokens:
+      value: 'Same delta as messages (seam memo D1): /v1/messages/count_tokens is absent from the G0-R1 allowlist text; local Basalt exposes it (§1.1); parity pending G0-B-3.'
+      status: 'documented'
+      evidence: 'spec L430; §1.1; seam memo D1.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+    # parity with the local Basalt Anthropic surface
+    parity_with_local_basalt:
+      value: null
+      status: 'unverified'
+      evidence: 'G0-B pending (Basalt-Linux vs vLLM fallback ladder §3.5); measured with the §5.2 canary suite (G0-B-4).'
+      verified_by: ''
+      verified_at: ''
+  # streaming: {sse_support, cancellation_semantics, client_disconnect_aborts}
+  streaming:
+    # SSE streaming support
+    sse_support:
+      value: null
+      status: 'unverified'
+      evidence: '@vesper hard NO-GO trigger: a proxy that breaks SSE also breaks cancel cleanup (>5s slot hang) — behavior pending the G0-B canary (streaming + mid-stream cancel, G0-B-4).'
+      verified_by: ''
+      verified_at: ''
+    # cancel/drain slot-release semantics (G0-R5)
+    cancellation_semantics:
+      value: 'G0-R5 contract: cancel/drain must release the slot within ≤2.0s (quantitative GO criterion); NO-GO on >5s slot hang. Layering note: this is proxy-level cancel release, distinct from the §3.6 budget drain window (default 120s) (seam memo D5).'
+      status: 'documented'
+      evidence: 'spec L430 (@vesper: G0-R5 + NO-GO trigger); §3.6 drain window; seam memo D5.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+    # client disconnect aborts generation?
+    client_disconnect_aborts:
+      value: null
+      status: 'unverified'
+      evidence: 'Pending the G0-B canary (client_disconnect + mid-stream cancel).'
+      verified_by: ''
+      verified_at: ''
+  # error_codes: {rate_limit_shape, overload_shape, auth_failure, mapping_to_harness}
+  error_codes:
+    # rate-limit error shape
+    rate_limit_shape:
+      value: null
+      status: 'unverified'
+      evidence: 'Pending G0-B; the pilot relies on pre-dispatch slot checks rather than 429 retry storms.'
+      verified_by: ''
+      verified_at: ''
+    # overload error shape
+    overload_shape:
+      value: null
+      status: 'unverified'
+      evidence: 'Pending the G0-B canary (engine overload/error injection).'
+      verified_by: ''
+      verified_at: ''
+    # auth-failure error shape
+    auth_failure:
+      value: null
+      status: 'unverified'
+      evidence: 'Pending G0-B/G0-D; the pilot rotates and invalidates the data-plane key at teardown (§3.6).'
+      verified_by: ''
+      verified_at: ''
+    # how errors map onto harness spillover/queue
+    mapping_to_harness:
+      value: 'Pilot design: engine/provider errors map to spillover reasons rented_basalt_cap_reached | rented_node_unhealthy | rented_budget_exhausted, then follow the existing chain helium→qwen4→deepseek→glm or queue.'
+      status: 'documented'
+      evidence: 'spec §3.1 routing decision order; §3.7; basalt_slots.py:166-180 pattern.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+  # model_metadata: {models_schema, alias_handling, context_window_reporting}
+  model_metadata:
+    # /v1/models schema fields
+    models_schema:
+      value: 'Parity target: local Basalt /v1/models schema (§1.1 discovery probe); pod schema pending G0-B.'
+      status: 'documented'
+      evidence: 'spec §1.1; providers.py:683-784 pattern.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+    # model alias handling (qwen4-35b-a3b etc.)
+    alias_handling:
+      value: 'Alias qwen4-35b-a3b; model route rented-basalt/qwen4-35b-a3b; howl/packrun normalize actual_model to it.'
+      status: 'documented'
+      evidence: 'spec §1.1; §3.1 basalt_telemetry.go row; §3.8.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+    # context-window reporting
+    context_window_reporting:
+      value: 'Parity target context_window 262144 (§3.1); pod reporting pending G0-B.'
+      status: 'inferred'
+      evidence: 'spec §3.1 PROVIDER_MODELS row; §3.5.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+  # limits: {max_context, max_tokens, concurrency, request_timeout, payload_size, keepalive}
+  limits:
+    # max context tokens
+    max_context:
+      value: 'Parity target 262144 (--max-context 262144); pod-side cap pending G0-B (DP-LIMITS hypothesis).'
+      status: 'inferred'
+      evidence: 'spec §3.5; §1.1 parity flags; §7.3 DP-LIMITS.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+    # max output tokens
+    max_tokens:
+      value: null
+      status: 'unverified'
+      evidence: 'Pending the G0-B limits check.'
+      verified_by: ''
+      verified_at: ''
+    # concurrent requests ceiling
+    concurrency:
+      value: 'Local cap: --max-running 4; 2 builders + 2 reviewers per node; the global 10-agent cap is unchanged. Pod concurrency pending.'
+      status: 'inferred'
+      evidence: 'spec §1.1/§1.2/§3.2; §7.3 DP-LIMITS.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+    # request timeout
+    request_timeout:
+      value: null
+      status: 'unverified'
+      evidence: 'Local discovery pattern: 1.5s timeout / TTL 20s (§1.1); pod engine timeout pending G0-B.'
+      verified_by: ''
+      verified_at: ''
+    # payload size limit
+    payload_size:
+      value: null
+      status: 'unverified'
+      evidence: ''
+      verified_by: ''
+      verified_at: ''
+    # keepalive/idle timeout
+    keepalive:
+      value: null
+      status: 'unverified'
+      evidence: ''
+      verified_by: ''
+      verified_at: ''
+  # engine_schema: {basalt_flags_parity (group), fallback_engine_deltas}
+  engine_schema:
+    # basalt_flags_parity: {kv_format, max_context, max_running, drafter, ple_io, resident_budget}
+    basalt_flags_parity:
+      # KV cache format (--kv int8 parity)
+      kv_format:
+        value: 'Parity target: --kv int8 (§3.5); Basalt-Linux availability pending G0-B-1; a vLLM fallback would use vLLM default KV format (delta to measure).'
+        status: 'inferred'
+        evidence: 'spec §3.5; §1.1 flags row.'
+        verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+        verified_at: '2026-12-22'
+      # engine max-context parity
+      max_context:
+        value: 'Parity target: --max-context 262144; pending G0-B-1.'
+        status: 'inferred'
+        evidence: 'spec §3.5 parity ladder row 1; §1.1.'
+        verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+        verified_at: '2026-12-22'
+      # engine max-running parity
+      max_running:
+        value: 'Parity target: --max-running 4; pending G0-B-1.'
+        status: 'inferred'
+        evidence: 'spec §3.5; §1.1.'
+        verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+        verified_at: '2026-12-22'
+      # dflash2 drafter availability on Linux
+      drafter:
+        value: 'Parity target: --drafter dflash2; Linux availability unknown → G0-B-1 fallback decision (§3.5 R1).'
+        status: 'inferred'
+        evidence: 'spec §3.5; R1.'
+        verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+        verified_at: '2026-12-22'
+      # ple prompt-lookup IO mode parity
+      ple_io:
+        value: 'Parity target: --ple-io ram (table pins 10.7 GiB system RAM, §1.1); Linux availability pending G0-B-1.'
+        status: 'inferred'
+        evidence: 'spec §3.5; §1.1.'
+        verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+        verified_at: '2026-12-22'
+      # resident memory budget parity
+      resident_budget:
+        value: 'Parity target: ~28 GiB free VRAM + 10.7 GiB RAM for the ple table (§1.1); pod measurement pending G0-B.'
+        status: 'inferred'
+        evidence: 'spec §1.1; §3.5.'
+        verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+        verified_at: '2026-12-22'
+    # measured deltas if the fallback engine is used
+    fallback_engine_deltas:
+      value: 'Expected deltas if the vLLM fallback is taken: no dflash2 drafter / no ple prompt lookup, vLLM default KV format, Anthropic surface via the compat router; lower tok/s and different cache behavior — measure, never assume (§3.5).'
+      status: 'inferred'
+      evidence: 'spec §3.5 ladder row 2; §5.2/§5.3 thresholds.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+
+# §7.2 request_path_topology
+request_path_topology:
+  # client: {dispatch_chain}
+  client:
+    # howl|packrun|claude_cli -> CCR -> provider edge -> pod
+    dispatch_chain:
+      value: 'howl/packrun/claude_cli → CCR (:3456) → rented-basalt provider URL (WOLFEPACK_RENTED_BASALT_URL) → provider edge → pod.'
+      status: 'documented'
+      evidence: 'spec §3.1 touchpoint table; §1.1 router row; §2.2 Option B.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+  # tunnel: {provider_edge_to_pod_path, tls_hops, userspace_wg_or_tailnet}
+  tunnel:
+    # provider edge -> pod path
+    provider_edge_to_pod_path:
+      value: 'Hypothesis: client → provider edge (TLS) → pod → engine → GPU; per-hop latency and cold TTFT measured in §5 (RP-TOPOLOGY).'
+      status: 'inferred'
+      evidence: 'spec §7.3 RP-TOPOLOGY; §3.4.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+    # TLS hops along the path
+    tls_hops:
+      value: 'Assumed: edge→pod TLS 1.2+ (one hop at the edge; possible in-pod pass-through); hop count pending path check.'
+      status: 'inferred'
+      evidence: 'spec §3.4; §7.3 CP-NETWORK.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+    # userspace WG/tailnet presence
+    userspace_wg_or_tailnet:
+      value: 'Hypothesis: userspace WG/tailnet if private networking is needed; kernel WG typically unavailable inside pods.'
+      status: 'inferred'
+      evidence: 'spec §3.4; §7.3 CP-NETWORK.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+  # proxy: {in_pod_nginx_or_ingress, headers_rewritten}
+  proxy:
+    # in-pod nginx/ingress presence
+    in_pod_nginx_or_ingress:
+      value: null
+      status: 'unverified'
+      evidence: 'Pending path check; local Basalt serves HTTP directly (§1.1).'
+      verified_by: ''
+      verified_at: ''
+    # headers rewritten in flight (sticky-header survival)
+    headers_rewritten:
+      value: null
+      status: 'unverified'
+      evidence: 'RFC-001 sticky headers X-WP-Session-Key / X-WP-Prefix-Key must survive the path unmodified (@vesper §2.3); verify in the G0-B path check; see seam memo D6 on key-name semantics.'
+      verified_by: ''
+      verified_at: ''
+  # router: {router_mode}
+  router:
+    # basalt v0.9.0 multi-model router vs single-model serve
+    router_mode:
+      value: null
+      status: 'unverified'
+      evidence: 'Local Basalt serves one model with an alias; pod mode (multi-model router vs single) pending G0-B (§7.2 router row).'
+      verified_by: ''
+      verified_at: ''
+  # runtime: {cuda_version, cublas_version, driver, os_image}
+  runtime:
+    # CUDA version in the pod image
+    cuda_version:
+      value: 'CUDA 13-generation image required (matches the local cuBLAS 13 requirement); exact version pending G0-B-2 on the pod.'
+      status: 'inferred'
+      evidence: 'spec §4.1 CUDA/runtime row; scripts/start-basalt.ps1:174-197.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+    # cuBLAS version
+    cublas_version:
+      value: 'cuBLAS 13 required beside the binary or on PATH; pod version pending G0-B-2.'
+      status: 'inferred'
+      evidence: 'scripts/start-basalt.ps1:174-197; spec §4.1.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+    # GPU driver version
+    driver:
+      value: null
+      status: 'unverified'
+      evidence: 'Pod driver version pending G0-B-2 (nvidia-smi).'
+      verified_by: ''
+      verified_at: ''
+    # OS image (Linux assumed for cloud pods)
+    os_image:
+      value: 'Linux assumed (cloud GPU pods are effectively always Linux — spec §3.5 R1); exact image pending G0-B-2.'
+      status: 'inferred'
+      evidence: 'spec §3.5; G0-B-2.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+  # gpu: {model, vram_gb, sm_arch, measured_utilization_source}
+  gpu:
+    # GPU model
+    model:
+      value: 'RTX 5090 32GB (Blackwell sm_120).'
+      status: 'documented'
+      evidence: 'Pilot target (spec header; §7.2); marketplace availability confirmed by the G0-A-1 gpuTypes query.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+    # VRAM GB
+    vram_gb:
+      value: 32
+      status: 'documented'
+      evidence: 'spec §4.1 (RTX 5090 32GB); G0-A-1 memoryInGB confirms.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+    # SM architecture (sm_120 Blackwell)
+    sm_arch:
+      value: 'Blackwell sm_120 (the local stack already runs sm_120).'
+      status: 'documented'
+      evidence: 'spec §1.1 primary engine row; §4.1 CUDA row.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+    # source of measured utilization
+    measured_utilization_source:
+      value: null
+      status: 'unverified'
+      evidence: 'nvidia-smi on the pod / provider metrics after provisioning; the cockpit row is pilot-side (§3.7).'
+      verified_by: ''
+      verified_at: ''
+  # cache: {kv_cache_format, prefix_cache_behavior_observed, ple_io_table_location, cold_vs_warm_ttft}
+  cache:
+    # KV cache format on the pod
+    kv_cache_format:
+      value: 'Parity target: --kv int8 (§3.5); pod format pending G0-B (vLLM fallback → vLLM default KV format, delta measured).'
+      status: 'inferred'
+      evidence: 'spec §3.5; §1.1 flags.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+    # prefix-cache hit behaviour (measure, do not assume)
+    prefix_cache_behavior_observed:
+      value: null
+      status: 'unverified'
+      evidence: 'Measure, never assume: WAN prefix-hit GO criterion ≥90% over 30-80 turns (@vesper); RFC target ≥95%; NO-GO <80% — threshold delta flagged in seam memo D2; measured in the §5 experiment.'
+      verified_by: ''
+      verified_at: ''
+    # ple prompt-lookup table location/size
+    ple_io_table_location:
+      value: 'Local: ple-io ram pins 10.7 GiB system RAM (§1.1); pod location pending G0-B-1 (Linux availability unknown).'
+      status: 'inferred'
+      evidence: 'spec §1.1; §3.5.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+    # cold vs warm TTFT
+    cold_vs_warm_ttft:
+      value: null
+      status: 'unverified'
+      evidence: 'TTFT p50 ≤ 2× local is a §5.3 threshold; cold-start band (§4.1) informs the warm-volume strategy; measured in G2/§5.'
+      verified_by: ''
+      verified_at: ''
+
+# §7.2 observability
+observability:
+  # logs: {console_api, ssh_access, log_persistence_across_stop, redaction}
+  logs:
+    # console/log API availability
+    console_api:
+      value: null
+      status: 'unverified'
+      evidence: 'Pending docs check (control-plane API log endpoint).'
+      verified_by: ''
+      verified_at: ''
+    # SSH access to the pod
+    ssh_access:
+      value: null
+      status: 'unverified'
+      evidence: 'Pending docs check; SSH presence affects G0-B-2/G2 pod debugging.'
+      verified_by: ''
+      verified_at: ''
+    # logs persisted across stop
+    log_persistence_across_stop:
+      value: 'Hypothesis (§7.3 OB-HEALTH): log persistence across stop pending; affects teardown evidence retention (§3.6 preserves evidence).'
+      status: 'inferred'
+      evidence: 'spec §7.3 OB-HEALTH.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+    # provider-side log redaction
+    redaction:
+      value: null
+      status: 'unverified'
+      evidence: 'Pilot contract: sanitized outputs only, zero secrets (§7.1) plus the G0-R3 fail-closed pre-egress scrubber (@vesper); provider-side redaction unknown — the scrubber is the compensating control.'
+      verified_by: ''
+      verified_at: ''
+  # metrics: {gpu_util, vram, tokens_per_s_exposed, prometheus_or_not}
+  metrics:
+    # GPU utilization metrics exposure
+    gpu_util:
+      value: null
+      status: 'unverified'
+      evidence: 'Pending docs (provider GPU metrics / nvidia-smi on the pod).'
+      verified_by: ''
+      verified_at: ''
+    # VRAM metrics exposure
+    vram:
+      value: null
+      status: 'unverified'
+      evidence: 'Pending docs.'
+      verified_by: ''
+      verified_at: ''
+    # tokens/s metrics exposure
+    tokens_per_s_exposed:
+      value: null
+      status: 'unverified'
+      evidence: 'Pending G0-B measurement (tok/s parity vs the local §1.1 baseline).'
+      verified_by: ''
+      verified_at: ''
+    # Prometheus or not
+    prometheus_or_not:
+      value: null
+      status: 'unverified'
+      evidence: 'Pending docs check.'
+      verified_by: ''
+      verified_at: ''
+  # health: {health_endpoint_parity, probe_latency}
+  health:
+    # /health parity with local Basalt
+    health_endpoint_parity:
+      value: 'GET /health is in the G0-R1 allowlist; local Basalt exposes /health (§1.1); pod parity pending G0-B (probe every 30s + pre-dispatch, 1.5s timeout TTL pattern, §3.7).'
+      status: 'documented'
+      evidence: 'spec L430 G0-R1; §1.1; §3.7.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+    # probe latency (cadence/timeout design input)
+    probe_latency:
+      value: null
+      status: 'unverified'
+      evidence: 'Pilot design: 30s cadence, 3 consecutive failures → circuit open (§3.7); provider-side latency pending.'
+      verified_by: ''
+      verified_at: ''
+
+# §7.2 billing_attribution
+billing_attribution:
+  # cost_fields: {gpu_hours, storage, egress, snapshot, taxes}
+  cost_fields:
+    # GPU-hours cost field
+    gpu_hours:
+      value: 'GPU-hours cost at verified rates (community assumed $0.69–0.89/hr); feeds the §4.2 hours-affordable math (~$20 budget ≈ 22-29h at the assumed band).'
+      status: 'inferred'
+      evidence: 'spec §4.1/§4.2; G0-A-1.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+    # storage cost field
+    storage:
+      value: 'Volume storage assumed ~$0.10/GB-month (~50GB ≈ $0.50 per 3-day pilot).'
+      status: 'inferred'
+      evidence: 'spec §4.2 storage row; §7.3 CP-VOLUME; G0-A-2.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+    # egress cost field
+    egress:
+      value: 'Egress assumed $0–0.10/GB; payload ≪1GB/task → noise (<$1/pilot).'
+      status: 'inferred'
+      evidence: 'spec §4.1 egress row; §4.4 sensitivity; G0-A-3.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+    # snapshot cost field
+    snapshot:
+      value: null
+      status: 'unverified'
+      evidence: 'Pending docs; snapshots are not expected in the pilot path.'
+      verified_by: ''
+      verified_at: ''
+    # taxes/fees field
+    taxes:
+      value: null
+      status: 'unverified'
+      evidence: 'Pending; taxes/fees are CEO accounting territory (Dion).'
+      verified_by: ''
+      verified_at: ''
+  # usage_export: {api_or_csv, granularity, lag}
+  usage_export:
+    # usage export shape (API or CSV)
+    api_or_csv:
+      value: 'Hypothesis: usage API and/or CSV export (§7.3 CP-PRICING/BILL-ATTRIB); shape pending.'
+      status: 'inferred'
+      evidence: 'spec §7.3; §3.8 telemetry.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+    # export granularity
+    granularity:
+      value: null
+      status: 'unverified'
+      evidence: 'Pending docs; needed for per-run attribution (§3.8).'
+      verified_by: ''
+      verified_at: ''
+    # billing/usage lag (drives ledger conservatism)
+    lag:
+      value: null
+      status: 'unverified'
+      evidence: 'R4 risk: budget overrun via provider billing lag (§9) → the local per-second estimator trips first (conservative), the API confirms (§3.6); lag magnitude pending G0-A-4.'
+      verified_by: ''
+      verified_at: ''
+  # pilot_ledger_mapping: {pilot_ledger_row_mapping}
+  pilot_ledger_mapping:
+    # provider cost fields -> rented-5090-pilot.json ledger rows
+    pilot_ledger_row_mapping:
+      value: 'Ledger ~/.wolfepack/rented-5090-pilot.json: {node_id, provider, started_at, hard_cap_usd 20.0, max_wall_hours 24, accrued_usd, rate_usd_per_hr_assumed, state idle|running|draining|stopped|terminated, rows[] per project/run with tokens + estimated cost}; ledger rows use the RFC vocabulary (accrual, cap, breach, drain, teardown) per §2.3 seam rules. @vesper three-layer kill switch: layer 1 a $20 prepaid wallet with auto-recharge OFF; layer 2 pod + controller wall-clock TTL with 15-min idle auto-kill; layer 3 client-side breaker halting dispatch at $18 (90%) plus a one-command drain/destroy/revoke/zero-storage teardown.'
+      status: 'documented'
+      evidence: 'spec §3.6; §2.3 seam map budget row; L431 (@vesper three-layer kill switch); seam memo D4/D10.'
+      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
+      verified_at: '2026-12-22'
+
+# g0_verification_plan — G0-A/B/C live checks (spec §2.5); all items
+# pending until a sanitized command runs and its output is recorded.
+g0_verification_plan:
+  note: 'Gate definitions per spec §2.5: G0-A live rates/storage/egress/alarm ($0 web checks), G0-B engine parity (Basalt-Linux vs vLLM fallback ladder), G0-C provider data policy (CEO). Every command is sanitized: secrets only as env-var references (RUNPOD_API_KEY etc.), never literals. Status pending|done|blocked; a done item requires its evidence recorded in the related field records.'
+  G0-A:
+    - id: 'G0-A-1'
+      check: 'Live community + secure-cloud hourly rates for the RTX 5090 (gpuTypes query: lowestPrice/lowPrice/midPrice, secureCloud flag, memoryInGB)'
+      command: "curl -sS -X POST https://api.runpod.io/graphql -H \"Content-Type: application/json\" -d '{\"query\":\"query { gpuTypes { id name secureCloud lowestPrice lowPrice midPrice memoryInGB } }\"}' | python -c \"import json,sys; [print(g) for g in json.load(sys.stdin)['data']['gpuTypes'] if '5090' in str(g.get('name',''))]\""
+      owner: 'Pup/Alpha web+API check, Dion confirm'
+      status: 'pending'
+      note: 'If the endpoint requires auth, add -H "Authorization: Bearer $RUNPOD_API_KEY" (env-var reference only, never a literal; POSIX shell). Record rates + URL/command + date as evidence in the pricing_usage fields. Marketplace volatility = spec §9 R2.'
+    - id: 'G0-A-2'
+      check: 'Storage $/GB-month + snapshot pricing (public pricing page)'
+      command: 'curl -sS https://www.runpod.io/pricing | grep -i -m 10 -E "storage|volume|snapshot|per GB"'
+      owner: 'Pup/Alpha web check, Dion confirm'
+      status: 'pending'
+      note: 'Confirm the current pricing-page URL; record verbatim rates + access date. Feeds the §4.2 storage row (~50GB × rate ≈ $0.50 per 3-day pilot assumption).'
+    - id: 'G0-A-3'
+      check: 'Egress $/GB'
+      command: 'curl -sS https://www.runpod.io/pricing | grep -i -m 10 egress'
+      owner: 'Pup/Alpha web check, Dion confirm'
+      status: 'pending'
+      note: 'Pilot payload is tiny (token streams + diffs, ≪1GB/task) — expect noise-level cost (§4.1/§4.4 sensitivity).'
+    - id: 'G0-A-4'
+      check: 'Budget alarm / spend cap support (provider-side third enforcement line)'
+      command: 'curl -sS https://docs.runpod.io/ | grep -i -m 10 -E "budget|billing|spend|alarm|cap"'
+      owner: 'Pup/Alpha web check, Dion confirm'
+      status: 'pending'
+      note: 'If unsupported: the §3.6 third line is provider-side-unsupported — ledger + independent /api/schedules check carry enforcement; @vesper layer 1 is a prepaid wallet of exactly $20 with auto-recharge OFF (CEO account step, G0-D).'
+    - id: 'G0-A-5'
+      check: 'Billing granularity (per-second vs per-minute) + stop/terminate billing semantics (Q2 stop-vs-terminate default)'
+      command: 'curl -sS https://www.runpod.io/pricing | grep -i -m 10 -E "per second|stopped|terminated|billing"'
+      owner: 'Pup/Alpha web check; CEO-gated live proof excluded from phase 1'
+      status: 'pending'
+      note: 'G2 optional (CEO-gated, excluded from the zero-spend phase 1): prove billing halts on stop with a create→stop cycle on a CPU/no-GPU pod (≤$1). Drives warm-volume burst economics (§3.6/§4.2).'
+  G0-B:
+    - id: 'G0-B-1'
+      check: 'Basalt v0.9.0 Linux build availability (spec R1: the local binary is windows-x64)'
+      command: "python -c \"import pathlib; [print(p) for p in pathlib.Path('E:/Basalt').iterdir()]\""
+      owner: 'Pup + @vesper consult'
+      status: 'pending'
+      note: 'Look for a linux-x64 sibling beside the windows-x64 install (scripts/start-basalt.ps1:67). If none: query the vendor/release channel; the decision is Pup + @vesper consult (§2.5 G0-B). Fallback ladder §3.5: Basalt-Linux → vLLM with the same weights → No-Go.'
+    - id: 'G0-B-2'
+      check: 'CUDA 13 / sm_120 (Blackwell) parity in the candidate pod image'
+      command: 'nvidia-smi --query-gpu=name,compute_cap,memory.total,driver_version --format=csv'
+      owner: 'Pup + @vesper (G2 pod gate)'
+      status: 'pending'
+      note: 'Run on the pod after provisioning (G2/CEO-gated), or inside the candidate image: docker run --rm --gpus all <cuda13-image> nvidia-smi. Expect RTX 5090 / compute_cap 12.0 / 32GB. Local parity reference: cuBLAS 13 requirement (scripts/start-basalt.ps1:174-197; spec §4.1).'
+    - id: 'G0-B-3'
+      check: 'Anthropic surface parity: /v1/messages + /v1/messages/count_tokens (baseline: local Basalt)'
+      command: "curl -sS -X POST \"$RENTED_POD_URL/v1/messages/count_tokens\" -H \"Content-Type: application/json\" -d '{\"model\":\"qwen4-35b-a3b\",\"messages\":[{\"role\":\"user\",\"content\":\"ping\"}]}'"
+      owner: 'Pup + @vesper (G2 pod gate)'
+      status: 'pending'
+      note: 'After provisioning (G2). Compare count_tokens + a minimal /v1/messages completion against the local baseline ($LOCAL_BASALT_URL, same body) — spec §3.5 ladder, §5.2 canary; the CCR/howl stack depends on the Anthropic surface (ccr_manager.py:194). Delta flagged: the G0-R1 allowlist text omits these routes — seam memo D1 must resolve before wp-1j5.7.'
+    - id: 'G0-B-4'
+      check: '§5.2 canary suite + fallback-engine identification (parity gate before real workload)'
+      command: 'python -c "import vllm; print(vllm.__version__)"'
+      owner: 'Pup + @vesper (G2 pod gate)'
+      status: 'pending'
+      note: 'On the pod, print the fallback-engine version (or Basalt equivalent), then run the fixed ~20-prompt canary set (tool use, 64k+ context, structured JSON, Anthropic surface, streaming + mid-stream cancel, error/overload) against the rented and local endpoints. Pass = §5.3 thresholds. The runner lands in phase 2 (wp-1j5.7).'
+  G0-C:
+    - id: 'G0-C-1'
+      check: 'Provider ToS: training-data use, retention, subprocessors (verbatim clauses)'
+      command: "curl -sS -L https://www.runpod.io/ | grep -o -i -E 'href=\"[^\"]*(terms|privacy|legal|dpa)[^\"]*\"' | sort -u"
+      owner: 'CEO + @vesper consult'
+      status: 'pending'
+      note: 'Then fetch each legal URL found and grep it for training/retention/data-use/subprocessor clauses: curl -sS <legal-url> | grep -i -m 10 -E "train|retention|data use|subprocessor|opt-out" — record verbatim clause + date. CEO decides acceptability (spec §2.5 G0-C, §6). Hard NO-GO if the provider refuses no-training/retention terms. POSIX (Git Bash) syntax.'
+    - id: 'G0-C-2'
+      check: 'Community vs secure-cloud trust model + subprocessor/compliance posture'
+      command: 'curl -sS https://docs.runpod.io/ | grep -i -m 10 -E "community|secure|trust|compliance|soc|subprocessor"'
+      owner: 'Pup/Alpha web check, CEO review'
+      status: 'pending'
+      note: 'Community-pod reliability risk R6 (§9); the secure-cloud tier is the priced alternative (§4.1). Zero-disk-retention + no-repo-checkout/no-shell-tooling on the pod is a pilot-side configuration contract (@vesper opinion), verified in the G2 dry-run + teardown checklist (§3.6) — not a provider fact.'
+    - id: 'G0-C-3'
+      check: 'Per-project repo-context egress opt-in decision (CEO) — who may route context to the provider'
+      command: 'n/a — decision item, not a probe: present the who-gets-what table to Dion first (spec §2.4, §6 criterion 2)'
+      owner: 'CEO (Dion) — scope decision'
+      status: 'pending'
+      note: 'Default-deny relay_opt_in per project until decided (§3.3). Partial-GO path (a): inventory-only continuation at zero spend if declined.'
