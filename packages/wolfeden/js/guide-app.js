@@ -70,7 +70,7 @@
     "lan-hub": "feature/remote-updates"
   };
 
-  /* Embedded offline fallback snapshot of docs/glossary.md (all 73 canonical terms).
+  /* Embedded offline fallback snapshot of docs/glossary.md (all 74 canonical terms).
    * When served from WolfeDen, GET /api/guide/content hydrates fresh data live.
    */
   var FALLBACK_GLOSSARY = [
