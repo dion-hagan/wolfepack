@@ -5,6 +5,12 @@
  * per-shift attribution, recent drops, single-flight Dry-Run / Live scans, and
  * watchdog config updates via PATCH /api/task-recovery/config).
  *
+ * wp-06a.18: per-row Dismiss / Resolve buttons and the Bulk Dismiss #den
+ * action call the wp-4y0.25 closure endpoints (POST
+ * /api/task-recovery/drops/<id>/dismiss|resolve and /drops/bulk-dismiss), and
+ * the KPI pill/tooltip surfaces the split project_open_drops vs
+ * den_pending_cards counts.
+ *
  * Zero external dependencies. Timestamps render strictly in browser-local TZ
  * via Intl.DateTimeFormat(..., { timeZoneName: "short" }).
  */
@@ -22,6 +28,18 @@
   const STATUS_ENDPOINT = "/api/task-recovery/status";
   const SCAN_ENDPOINT = "/api/task-recovery/scan";
   const CONFIG_ENDPOINT = "/api/task-recovery/config";
+  // wp-4y0.25 manual closure endpoints (per-row + bulk), wired by wp-06a.18.
+  const DROPS_BASE = "/api/task-recovery/drops";
+  const BULK_DEN_ENDPOINT = DROPS_BASE + "/bulk-dismiss";
+  // Mirrors task_recovery.DEN_PROJECT_IDS: #den rows carry no real project.
+  const DEN_PROJECT_IDS = ["", "den"];
+  // Statuses that may still be closed manually; terminal rows get no buttons.
+  const ACTIONABLE_DROP_STATUSES = ["open", "recovering"];
+  const DROP_ACTION_REASON = {
+    dismiss: "Dismissed from the Drop Recovery Audit drawer",
+    resolve: "Resolved from the Drop Recovery Audit drawer",
+  };
+  const DEN_BULK_REASON = "Bulk-dismissed open #den drops from the Drop Recovery Audit drawer";
 
   const SEV_OK = "ok";
   const SEV_WARN = "warn";
@@ -57,6 +75,13 @@
 
   function toCount(val, fallback) {
     return Math.max(0, Math.round(toNum(val, fallback)));
+  }
+
+  // wp-06a.18: optional count — null when the payload predates the split KPI
+  // keys, so the pill can tell "unknown" apart from a real 0.
+  function optCount(val) {
+    if (val === undefined || val === null || val === "") return null;
+    return toCount(val, 0);
   }
 
   function fmtNum(val) {
@@ -132,6 +157,9 @@
       unrecovered: toCount(pick("unrecovered", "unrecovered"), 0),
       atRisk: toCount(pick("active_at_risk_count", "atRisk"), 0),
       orphaned: toCount(pick("orphaned_cards_count", "orphaned"), 0),
+      // wp-4y0.25 KPI separation (wp-06a.18): real project drops vs #den queue.
+      projectOpenDrops: optCount(pick("project_open_drops_count", "projectOpenDrops")),
+      denPendingCards: optCount(pick("den_pending_cards_count", "denPendingCards")),
       meanRecoveryMin: toNum(pick("mean_recovery_min", "meanRecoveryMin"), 0),
       rate: toNum(pick("recovery_rate_pct", "rate"), 100),
       streak: toNum(pick("zero_drop_streak_hours", "streak"), 0),
@@ -158,8 +186,24 @@
 
   function buildTasksMetricsText(k) {
     const kk = normalizeKpis(k);
-    return kk.dropped24h + " drops/24h · " + fmtNum(kk.rate) + "% rec · "
+    let text = kk.dropped24h + " drops/24h · " + fmtNum(kk.rate) + "% rec · "
       + fmtNum(kk.streak) + "h streak · " + kk.atRisk + " at risk";
+    // wp-06a.18: the Tasks metrics line always spells out both queues when the
+    // payload carries the split counts (0 confirms the queue is clean).
+    if (kk.projectOpenDrops !== null || kk.denPendingCards !== null) {
+      text += " · " + (kk.projectOpenDrops === null ? 0 : kk.projectOpenDrops) + " proj open"
+        + " · " + (kk.denPendingCards === null ? 0 : kk.denPendingCards) + " #den cards";
+    }
+    return text;
+  }
+
+  // wp-06a.18: compact "N proj open · M #den" segment for the cockpit pill.
+  function buildOpenSplitSegment(kk) {
+    const proj = kk.projectOpenDrops === null ? 0 : kk.projectOpenDrops;
+    const den = kk.denPendingCards === null ? 0 : kk.denPendingCards;
+    if (kk.projectOpenDrops === null && kk.denPendingCards === null) return "";
+    if (!proj && !den) return "";
+    return proj + " proj open · " + den + " #den";
   }
 
   function buildCockpitPillText(k) {
@@ -167,7 +211,10 @@
     if (kk.dropped24h === 0 && kk.atRisk === 0 && kk.unrecovered === 0 && kk.rate >= 100) {
       return "Zero-Drop: 0/24h · 100%";
     }
-    return "Zero-Drop: " + kk.dropped24h + "/24h · " + fmtNum(kk.rate) + "% · " + kk.atRisk + " risk";
+    let text = "Zero-Drop: " + kk.dropped24h + "/24h · " + fmtNum(kk.rate) + "% · " + kk.atRisk + " risk";
+    const split = buildOpenSplitSegment(kk);
+    if (split) text += " · " + split;
+    return text;
   }
 
   function buildPillTooltip(k) {
@@ -178,8 +225,11 @@
       "Recovery rate: " + fmtNum(kk.rate) + "%",
       "Zero-drop streak: " + fmtNum(kk.streak) + "h",
       "At risk now: " + kk.atRisk + (kk.unrecovered !== kk.atRisk ? " (" + kk.unrecovered + " unrecovered)" : ""),
-      "Watchdog: " + (kk.enabled ? "enabled" : "disabled"),
     ];
+    // wp-06a.18: explicit, accessible labels for the two separated queues.
+    if (kk.projectOpenDrops !== null) lines.push("Project open drops: " + kk.projectOpenDrops);
+    if (kk.denPendingCards !== null) lines.push("#den pending cards: " + kk.denPendingCards);
+    lines.push("Watchdog: " + (kk.enabled ? "enabled" : "disabled"));
     if (kk.lastScanAt) {
       const stamp = formatTimestamp(kk.lastScanAt);
       if (stamp) lines.push("Last scan: " + stamp);
@@ -190,6 +240,8 @@
 
   function normalizeDropRow(row) {
     const r = (row && typeof row === "object") ? row : {};
+    // Mirrors task_recovery._row_is_den: #den rows carry no real project id.
+    const projectId = String(r.project_id || "").trim();
     return {
       id: String(r.id || r.drop_id || ""),
       cause: String(r.drop_cause || r.cause || "unknown"),
@@ -197,6 +249,7 @@
       status: String(r.status || "open").trim().toLowerCase() || "open",
       beadId: String(r.recovered_bead_id || r.bead_id || ""),
       projectSlug: String(r.project_slug || r.project_id || ""),
+      isDen: DEN_PROJECT_IDS.indexOf(projectId) !== -1,
       shift: (r.source_shift === undefined || r.source_shift === null || r.source_shift === "")
         ? "" : String(r.source_shift),
       recoveryMode: String(r.recovery_mode || ""),
@@ -262,6 +315,7 @@
     projectSlug: "",
     scanInFlight: false,
     configInFlight: false,
+    actionInFlight: false,
     escapeHandler: null,
   };
 
@@ -273,6 +327,8 @@
     "trConfigForm", "trCfgEnabled", "trCfgInterval", "trCfgAutoFile", "trCfgResurface",
     "trSaveConfigBtn", "trConfigStatus",
     "trShiftAttribution", "trRecentDropsList",
+    // wp-06a.18: drop closure controls (per-row actions + bulk #den dismiss).
+    "trActionStatus", "trBulkDenDismissBtn",
   ];
 
   function byId(id) {
@@ -484,9 +540,16 @@
       const parts = [
         "Auto-recovered: " + k.recoveredAuto,
         "Orphaned cards: " + k.orphaned,
+      ];
+      // wp-06a.18: name both separated queues in the drawer meta line too.
+      if (k.projectOpenDrops !== null || k.denPendingCards !== null) {
+        parts.push("Open drops: " + (k.projectOpenDrops === null ? 0 : k.projectOpenDrops)
+          + " proj \u00b7 " + (k.denPendingCards === null ? 0 : k.denPendingCards) + " #den");
+      }
+      parts.push(
         k.enabled ? "Watchdog: every " + fmtNum(k.intervalMinutes) + "m" : "Watchdog: paused",
         "Last scan: " + (stamp || "\u2014"),
-      ];
+      );
       e.trDrawerMetaLine.textContent = parts.join(" \u00b7 ");
     }
   }
@@ -533,15 +596,34 @@
     host.innerHTML = rows.map(function (raw) {
       const d = normalizeDropRow(raw);
       const statusCls = d.status === "recovered" ? "status-recovered"
-        : (d.status === "recovering" ? "status-recovering" : "status-open");
+        : (d.status === "recovering" ? "status-recovering"
+          : (d.status === "dismissed" || d.status === "resolved") ? "status-closed"
+            : "status-open");
       const detected = formatTimestamp(d.detectedAt || d.originAt);
       const recovered = formatTimestamp(d.recoveredAt);
       const chips = [];
-      if (d.projectSlug) chips.push('<span class="tr-chip">' + escHtml(d.projectSlug) + '</span>');
+      if (d.isDen) chips.push('<span class="tr-chip tr-chip-den">#den</span>');
+      else if (d.projectSlug) chips.push('<span class="tr-chip">' + escHtml(d.projectSlug) + '</span>');
       if (d.shift) chips.push('<span class="tr-chip">Shift #' + escHtml(d.shift) + '</span>');
       if (d.beadId) chips.push('<span class="tr-chip tr-chip-bead tr-mono">' + escHtml(d.beadId) + '</span>');
       if (d.recoveryMode) chips.push('<span class="tr-chip">' + escHtml(d.recoveryMode) + '</span>');
       if (recovered) chips.push('<span class="tr-drop-rec-time">recovered ' + escHtml(recovered) + '</span>');
+      // wp-06a.18: per-row Dismiss / Resolve for actionable rows only; terminal
+      // rows (dismissed / resolved / recovered) keep a read-only audit record.
+      let actionsHtml = "";
+      if (d.id && ACTIONABLE_DROP_STATUSES.indexOf(d.status) !== -1) {
+        const safeId = escHtml(d.id);
+        actionsHtml = '<div class="tr-drop-actions">'
+          + '<button class="btn-ghost tr-drop-action-btn is-dismiss" type="button"'
+          + ' data-tr-action="dismiss" data-drop-id="' + safeId + '"'
+          + ' aria-label="Dismiss drop ' + safeId + '"'
+          + ' title="Dismiss this drop — deliberately closes it, the ledger row stays for audit">Dismiss</button>'
+          + '<button class="btn-ghost tr-drop-action-btn is-resolve" type="button"'
+          + ' data-tr-action="resolve" data-drop-id="' + safeId + '"'
+          + ' aria-label="Resolve drop ' + safeId + '"'
+          + ' title="Resolve this drop — closes it as handled">Resolve</button>'
+          + '</div>';
+      }
       return '<div class="tr-drop-row"' + (d.id ? ' data-drop-id="' + escHtml(d.id) + '"' : '') + '>'
         + '<div class="tr-drop-row-top">'
         + '<span class="tr-status-badge ' + statusCls + '">' + escHtml(d.status) + '</span>'
@@ -550,6 +632,7 @@
         + '</div>'
         + '<div class="tr-drop-summary">' + escHtml(d.summary) + '</div>'
         + (chips.length ? '<div class="tr-drop-meta">' + chips.join("") + '</div>' : '')
+        + actionsHtml
         + '</div>';
     }).join("");
   }
@@ -677,6 +760,125 @@
     }
   }
 
+  // --------------------------------------------------------------------------
+  // wp-06a.18: manual drop closure (wp-4y0.25 endpoints) from the drawer
+  // --------------------------------------------------------------------------
+
+  function setActionStatus(kind, text) {
+    const host = els().trActionStatus;
+    if (!host) return;
+    host.className = "tr-action-status" + (kind ? " is-" + kind : "");
+    host.textContent = String(text || "");
+  }
+
+  function collectActionButtons() {
+    const out = [];
+    const bulk = els().trBulkDenDismissBtn;
+    if (bulk) out.push(bulk);
+    const list = els().trRecentDropsList;
+    if (list && typeof list.querySelectorAll === "function") {
+      const found = list.querySelectorAll("[data-tr-action]");
+      for (let i = 0; i < found.length; i += 1) out.push(found[i]);
+    }
+    return out;
+  }
+
+  // Disabled-while-pending: one in-flight closure locks every action button so
+  // double clicks can never race the ledger.
+  function setActionButtonsBusy(busy) {
+    for (const btn of collectActionButtons()) {
+      btn.disabled = Boolean(busy);
+      if (busy) btn.setAttribute("aria-busy", "true");
+      else btn.removeAttribute("aria-busy");
+    }
+  }
+
+  function dropActionErrorMessage(res, data) {
+    const errCode = (data && typeof data.error === "string" && data.error)
+      ? data.error : ("HTTP " + (res ? res.status : 0));
+    if (errCode === "demo_mode") return "Drop actions are disabled in Demo Mode.";
+    if (errCode === "human_auth_required") return "Sign in as the owner to dismiss or resolve drops.";
+    if (errCode === "pup_forbidden") return "Pups may not dismiss or resolve drops.";
+    if (errCode === "not_found") return "that drop no longer exists — refresh to reload the list.";
+    return errCode;
+  }
+
+  function refreshCockpitHealth() {
+    if (typeof root._refreshCockpitHealth === "function") {
+      try { root._refreshCockpitHealth(); } catch (_) { /* best-effort */ }
+    }
+  }
+
+  async function postDropAction(url, body) {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Accept": "application/json" },
+      body: JSON.stringify(body),
+    });
+    let data = null;
+    try { data = await res.json(); } catch (_) { data = null; }
+    if (!res.ok || !data || data.ok !== true) {
+      throw new Error(dropActionErrorMessage(res, data));
+    }
+    return data;
+  }
+
+  async function performDropAction(action, dropId) {
+    if (!domReady() || ctl.actionInFlight) return;
+    const act = String(action || "").trim().toLowerCase();
+    const id = String(dropId || "").trim();
+    if (act !== "dismiss" && act !== "resolve") return;
+    if (!id) return;
+    ctl.actionInFlight = true;
+    setActionButtonsBusy(true);
+    setActionStatus("", (act === "resolve" ? "Resolving" : "Dismissing") + " drop " + id + "…");
+    try {
+      const data = await postDropAction(
+        DROPS_BASE + "/" + encodeURIComponent(id) + "/" + act,
+        { reason: DROP_ACTION_REASON[act] },
+      );
+      setActionStatus("ok", (act === "resolve" ? "Resolved" : "Dismissed") + " drop " + id
+        + (data.already_closed ? " (it was already closed)" : "") + ".");
+      await loadStatus(50);
+      refreshCockpitHealth();
+    } catch (err) {
+      setActionStatus("danger", "Could not " + act + " drop " + id
+        + " — " + ((err && err.message) || "unknown error"));
+    } finally {
+      ctl.actionInFlight = false;
+      setActionButtonsBusy(false);
+    }
+  }
+
+  // Bulk closes every OPEN #den-scope drop server-side (project_id "den" maps
+  // to task_recovery.DEN_PROJECT_IDS), so rows outside the 50-row window are
+  // covered too. Project work is never in scope.
+  async function bulkDismissDen() {
+    if (!domReady() || ctl.actionInFlight) return;
+    ctl.actionInFlight = true;
+    setActionButtonsBusy(true);
+    setActionStatus("", "Bulk-dismissing open #den drops…");
+    try {
+      const data = await postDropAction(BULK_DEN_ENDPOINT, {
+        project_id: "den",
+        only_open: true,
+        reason: DEN_BULK_REASON,
+      });
+      const count = toCount(data.count, 0);
+      const skipped = Array.isArray(data.skipped) ? data.skipped.length : 0;
+      setActionStatus("ok", "Bulk-dismissed " + count + " open #den drop" + (count === 1 ? "" : "s")
+        + (skipped ? " (" + skipped + " skipped)" : "") + ".");
+      await loadStatus(50);
+      refreshCockpitHealth();
+    } catch (err) {
+      setActionStatus("danger", "Bulk #den dismiss failed — "
+        + ((err && err.message) || "unknown error"));
+    } finally {
+      ctl.actionInFlight = false;
+      setActionButtonsBusy(false);
+    }
+  }
+
   function openDrawer() {
     if (!domReady()) return;
     const e = els();
@@ -731,6 +933,23 @@
     }
     if (e.trDrawerCloseBtn) e.trDrawerCloseBtn.addEventListener("click", closeDrawer);
     if (e.trRefreshBtn) e.trRefreshBtn.addEventListener("click", function () { loadStatus(50); });
+    // wp-06a.18: delegated per-row Dismiss/Resolve — survives list re-renders.
+    if (e.trRecentDropsList) {
+      e.trRecentDropsList.addEventListener("click", function (ev) {
+        const target = ev && ev.target;
+        if (!target || typeof target.closest !== "function") return;
+        const btn = target.closest("[data-tr-action]");
+        if (!btn || btn.disabled) return;
+        const action = btn.getAttribute("data-tr-action");
+        const rowEl = btn.closest("[data-drop-id]");
+        const dropId = (rowEl && rowEl.getAttribute("data-drop-id"))
+          || btn.getAttribute("data-drop-id") || "";
+        performDropAction(action, dropId);
+      });
+    }
+    if (e.trBulkDenDismissBtn) {
+      e.trBulkDenDismissBtn.addEventListener("click", function () { bulkDismissDen(); });
+    }
     if (e.trDryRunScanBtn) e.trDryRunScanBtn.addEventListener("click", function () { runScan(true); });
     if (e.trLiveScanBtn) e.trLiveScanBtn.addEventListener("click", function () { runScan(false); });
     if (e.trConfigForm) {
@@ -768,7 +987,10 @@
     normalizeDropRow: normalizeDropRow,
     normalizeShiftBuckets: normalizeShiftBuckets,
     buildScanDigest: buildScanDigest,
+    buildOpenSplitSegment: buildOpenSplitSegment,
     INTERVAL_OPTIONS: INTERVAL_OPTIONS,
+    ACTIONABLE_DROP_STATUSES: ACTIONABLE_DROP_STATUSES.slice(),
+    DEN_PROJECT_IDS: DEN_PROJECT_IDS.slice(),
     init: init,
     updateFromCockpit: updateFromCockpit,
     openDrawer: openDrawer,
@@ -776,6 +998,8 @@
     loadStatus: loadStatus,
     runScan: runScan,
     saveConfig: saveConfig,
+    performDropAction: performDropAction,
+    bulkDismissDen: bulkDismissDen,
     refresh: function () { return loadStatus(50); },
   };
 });

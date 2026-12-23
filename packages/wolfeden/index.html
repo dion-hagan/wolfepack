@@ -13,6 +13,7 @@
 <link rel="stylesheet" href="/css/pack-alpha-roster.css">
 <link rel="stylesheet" href="/css/pack-failover-banner.css">
 <link rel="stylesheet" href="/css/project-permissions-gate0.css">
+<link rel="stylesheet" href="/css/task-recovery-ui.css">
 <script>
 /* Apply saved theme and layout mode before first paint so WolfeDen never flashes. */
 (function () {
@@ -26821,7 +26822,11 @@ html[data-layout="team-den"] .inbox-routine-toggle {
       </section>
 
       <section class="tr-section" aria-label="Recent Drop and Recovery Events">
-        <h3 class="tr-section-title">Recent Drop &amp; Recovery Events</h3>
+        <div class="tr-section-head">
+          <h3 class="tr-section-title">Recent Drop &amp; Recovery Events</h3>
+          <span class="tr-action-status" id="trActionStatus" role="status" aria-live="polite"></span>
+          <button class="btn-ghost tr-bulk-den-btn" id="trBulkDenDismissBtn" type="button" title="Dismiss every open #den drop — the infrastructure queue, never project work" aria-label="Bulk dismiss all open #den drops">Bulk Dismiss #den</button>
+        </div>
         <div class="tr-drops-list" id="trRecentDropsList"><div class="tr-empty">Loading drop events&hellip;</div></div>
       </section>
     </div>
