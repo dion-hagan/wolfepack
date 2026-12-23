@@ -132,6 +132,13 @@ _PATH_KEYS = (
 _NESTED_PATH_LIST_KEYS = ("edits", "paths", "files", "targets")
 _PUP_ROLES = frozenset({"pup", "reviewer", "worker"})
 
+#: wp-h9q.7: tool names that spawn untracked headless subagents — always Tier 3
+#: (Standing Rule #8). Intercepted before the unknown-tool deny so the audit slug
+#: is specific. ``howl`` is a tracked launcher and is intentionally not listed.
+_UNTRACKED_SUBAGENT_TOOLS = frozenset(
+    {"agent", "task", "subagent", "invoke_subagent", "dispatch_agent", "run_subagent"}
+)
+
 #: wp-4y0.24 (Sirius /init): safe built-in orchestration tools. Recognized so a
 #: brand-new unbound Alpha is no longer denied as an "unrecognized tool"; the
 #: role gating (AskUserQuestion for any caller, ListAgents / SendMessage for
@@ -555,6 +562,8 @@ def _audit_meta(tier: Any, rule_id: Any) -> dict[str, Any]:
 
 
 _TIER3_RULE_SLUGS: tuple[tuple[str, str], ...] = (
+    ("untracked headless", "tier3:untracked_subagent"),
+    ("standing rule #8", "tier3:untracked_subagent"),
     ("protected secret", "tier3:protected_secret"),
     ("rg/grep", "tier3:rg_ignore_bypass"),
     ("unparseable or obfuscated", "tier3:unparseable_shell"),
@@ -590,6 +599,10 @@ def _tier3_rule_id(reason: Any, tier3_reasons: Any = None) -> str:
 
 
 def _tier1_rule_id(eval_res: dict[str, Any]) -> str:
+    # wp-h9q.7: an explicit evaluator rule_id wins (e.g. tier1:autonomous_in_fence).
+    explicit_rule_id = str(eval_res.get("rule_id") or "").strip()
+    if explicit_rule_id:
+        return explicit_rule_id
     rule_id = str(eval_res.get("matched_rule_id") or "").strip()
     if rule_id:
         return f"rule:{rule_id}"
@@ -842,6 +855,14 @@ def _evaluate_core(
     raw_tool = raw_tool_val.strip()
     low_tool = raw_tool.lower()
 
+    # wp-h9q.7: untracked headless subagent tools are Tier 3 (Standing Rule #8) in
+    # both Gate 0 modes — intercepted before the unknown-tool deny.
+    if low_tool in _UNTRACKED_SUBAGENT_TOOLS:
+        return (
+            _deny(f"untracked headless subagent tool '{raw_tool}' requires human approval (Standing Rule #8)"),
+            _audit_meta(3, "tier3:untracked_subagent"),
+        )
+
     if not _is_recognized_tool(raw_tool):
         return _deny(f"unrecognized tool '{raw_tool}'"), _audit_meta(3, "fail_closed:unknown_tool")
 
@@ -976,6 +997,12 @@ def _evaluate_core(
     reason = str(eval_res.get("reason") or "").strip()
 
     if tier == 3 or decision == "human_only":
+        # wp-h9q.7: autonomous in-fence violations fail closed with their own slug.
+        if eval_res.get("fence_violation") is True or str(eval_res.get("rule_id") or "").strip() == "fail_closed:fence_violation":
+            return (
+                _deny(reason or "Tier 3 human-only action denied"),
+                _audit_meta(3, "fail_closed:fence_violation"),
+            )
         return (
             _deny(reason or "Tier 3 human-only action denied"),
             _audit_meta(3, _tier3_rule_id(reason, eval_res.get("tier3_reasons"))),

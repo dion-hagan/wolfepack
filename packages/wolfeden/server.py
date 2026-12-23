@@ -25998,6 +25998,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 "ok": True,
                 "project_id": pid,
                 "permission_delegation": proj.get("permission_delegation"),
+                "gate0_mode": _permissions.resolve_project_gate0_mode(proj, projects_dir=_projects._resolve_projects_dir()),
+                "valid_gate0_modes": list(_permissions.VALID_GATE0_MODES),
                 "rules": perms["rules"],
                 "audit": perms["audit"],
                 "presets_catalog": _permissions.PROJECT_PERMISSION_PRESETS,
@@ -27514,6 +27516,14 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         if cur_mode == "human_only" and req_mode != "human_only":
                             self._json(403, {
                                 "error": "Relaxing a human_only project's permission delegation requires Human/CEO approval",
+                                "code": "human_approval_required",
+                            })
+                            return
+                        cur_g0 = str(_permissions.resolve_project_gate0_mode(existing_proj, projects_dir=_projects._resolve_projects_dir())).strip().lower()
+                        req_g0 = str(payload["permission_delegation"].get("gate0_mode") or cur_g0).strip().lower()
+                        if cur_g0 == "strict_allowlist" and req_g0 != "strict_allowlist":
+                            self._json(403, {
+                                "error": "Relaxing a strict_allowlist project's Gate 0 mode requires Human/CEO approval",
                                 "code": "human_approval_required",
                             })
                             return

@@ -11,6 +11,7 @@
 <link rel="stylesheet" href="/css/impact-confirm.css">
 <link rel="stylesheet" href="/css/pack-alpha-roster.css">
 <link rel="stylesheet" href="/css/pack-failover-banner.css">
+<link rel="stylesheet" href="/css/project-permissions-gate0.css">
 <script>
 /* Apply saved theme and layout mode before first paint so WolfeDen never flashes. */
 (function () {
@@ -26925,6 +26926,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
 <script src="/js/pack-alpha-roster.js"></script>
 <script src="/js/pack-alpha-roster-host.js"></script>
 <script src="/js/pack-failover-banner.js"></script>
+<script src="/js/project-permissions-gate0.js"></script>
 <script>
 (function () {
   if (window.WolfeDenUiMode && typeof window.WolfeDenUiMode.initUiMode === "function") {
@@ -54953,7 +54955,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     return { ok: res.ok, data: data };
   }
 
-  async function loadProjectPermissionsPane(projId, flashModeMsg) {
+  async function loadProjectPermissionsPane(projId, flashModeMsg, flashGate0Msg) {
     const pane = projDrawerEl("projDrawerPanePermissions");
     if (!pane || !projId) return;
     pane.innerHTML = '<div class="proj-drawer-card" style="color:var(--dim)">Loading permissions…</div>';
@@ -55012,6 +55014,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
       return '<option value="' + m.value + '"' + ((pd.mode || "beta_delegated") === m.value ? " selected" : "") + '>' + esc(m.label) + '</option>';
     }).join("");
     pane.innerHTML =
+      '<div id="projGate0ModeHost"></div>' +
       '<div class="proj-drawer-card">' +
         '<div class="proj-drawer-card-title">Delegation Mode</div>' +
         '<select id="projPermModeSelect" style="background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:5px 8px;color:var(--text);font-size:12px">' + modeOpts + '</select>' +
@@ -55036,6 +55039,9 @@ html[data-layout="team-den"] .inbox-routine-toggle {
       '</div>';
     const proj = projectById(projId);
     const currentPd = (proj && proj.permission_delegation) || pd;
+    if (window.WolfeDenGate0ModeToggle && typeof window.WolfeDenGate0ModeToggle.mount === "function") {
+      window.WolfeDenGate0ModeToggle.mount(pane.querySelector("#projGate0ModeHost"), { projId: projId, currentPd: currentPd, gate0Mode: perms.gate0_mode || currentPd.gate0_mode || "autonomous_in_fence", patchDelegation: patchProjectDelegation, reload: loadProjectPermissionsPane, flashMsg: flashGate0Msg || "" });
+    }
     const modeSel = pane.querySelector("#projPermModeSelect");
     if (modeSel) {
       modeSel.addEventListener("change", async function () {

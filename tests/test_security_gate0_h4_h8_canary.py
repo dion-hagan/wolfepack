@@ -512,9 +512,15 @@ class TestH5ChainsSubstitutionsMalformed(_Gate03Fixture):
     )
 
     def test_safe_chains_exit_tier1(self) -> None:
+        # wp-h9q.7: the default autonomous_in_fence mode auto-approves safe
+        # chains at Tier 1, so this canary's "chains must not exit Tier 1"
+        # expectation is legacy preset gating and opts into strict_allowlist.
+        # Every adversarial canary below keeps running under the default mode.
+        strict_project = json.loads(json.dumps(self.project))
+        strict_project["permission_delegation"]["gate0_mode"] = "strict_allowlist"
         for cmd in self.SAFE_CHAINS:
             with self.subTest(cmd=cmd):
-                res = self._evaluate({"command": cmd})
+                res = self._evaluate({"command": cmd}, project=strict_project)
                 self.assertGreaterEqual(res["tier"], 2, f"{cmd}: {res}")
                 self.assertNotEqual(res["tier"], 1, f"{cmd}: {res}")
 

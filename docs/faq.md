@@ -87,6 +87,11 @@
 
 ## 4. Permissions, Safety & Fencing
 
+### "Why did my safe dev commands (`cd <worktree> && pytest …`, `python scripts/*.py`) stop asking for allow-list approval?"
+- **Why this happens:** The project runs Gate 0 mode **`autonomous_in_fence`** (the default): the hard Tier-3 red-lines and the worktree/project path fence are evaluated first, and every remaining safe in-fence dev chain is auto-approved and audited to `gate0-tool-audit.jsonl` (secrets redacted) instead of stalling on the allow-list.
+- **How to switch / verify:** Open **Project Drawer → Permissions → Gate 0 Execution Mode** — the pill shows the active mode, and `GET /api/projects/<id>/permissions` reports the server-resolved `gate0_mode`. A sensitive project can opt into **Strict Allow-List** in one click (only preset/rule-matched commands auto-approve). Relaxing a `strict_allowlist` project back to `autonomous_in_fence` requires Human/CEO approval — a Den Lead's switch attempt gets `403 human_approval_required`.
+- **What stays blocked:** Always, in both modes: the Tier-3 red-lines (secrets like `.env`/`.ssh`/keys, destructive ops such as `git push --force` or production/billing CLIs, shell/interpreter evasion, Tier-3 `:4100` admin routes, untracked headless subagents) and any out-of-fence/cross-worktree read or write, which fails closed as `fail_closed:fence_violation`.
+
 ### "Why did an agent get blocked with `403 human_approval_required`?"
 - **Quick fix:** Approve or deny the pending card directly in WolfeDen's approval banner—agents intentionally cannot self-approve **Tier-3** actions.
 - **Why this happens:** The action touched a **Tier-3 Hard Wall**: secrets (`.env`, `.ssh`, API keys), a file write outside the project's `root_cwd` / `extra_dirs` fence, a destructive/external command (`git push --force`, production/billing mutations), or a Model Stack change.

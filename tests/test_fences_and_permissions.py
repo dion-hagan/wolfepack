@@ -817,7 +817,14 @@ class TestTier1AutoApproveAndPermissionsApi(_HermeticM2Mixin, unittest.TestCase)
     def setUp(self):
         self._setup_hermetic(start_http=True)
         # repo_a already has .git + requirements.txt -> git-local, python-dev, shell-inspect.
-        self.proj, _ = _projects.create_project({"name": "PyGitProj", "root_cwd": str(self.repo_a)})
+        # wp-h9q.7: the Tier-1 auto-approve expectations (presets 0ms, novel
+        # cargo command queued at Tier 2) are strict-mode behaviour; opt this
+        # fixture into strict_allowlist (presets still auto-detect from repo_a).
+        self.proj, _ = _projects.create_project({
+            "name": "PyGitProj",
+            "root_cwd": str(self.repo_a),
+            "permission_delegation": {"gate0_mode": "strict_allowlist"},
+        })
         self.pup_tid = self._seed_harness_session("pup-t1", cwd=self.repo_a, role="pup", project_id=self.proj["id"])
         self.beta_tid = self._seed_harness_session("beta-t1", cwd=self.repo_a, role="beta", project_id=self.proj["id"])
         self.alpha_tid = self._seed_harness_session("alpha-t1", cwd=self.repo_a, role="alpha", project_id=self.proj["id"])
@@ -917,7 +924,15 @@ class TestTier1AutoApproveAndPermissionsApi(_HermeticM2Mixin, unittest.TestCase)
 class TestTier2DelegationAndTier3Guardrails(_HermeticM2Mixin, unittest.TestCase):
     def setUp(self):
         self._setup_hermetic(start_http=True)
-        self.proj_a, _ = _projects.create_project({"name": "ProjA", "root_cwd": str(self.repo_a)})
+        # wp-h9q.7: Tier-2 queueing expectations (novel cargo command queues
+        # instead of auto-approving) are strict-mode behaviour; opt ProjA into
+        # strict_allowlist. ProjB and the Tier-3 guardrail checks stay mode-
+        # independent (red lines fire identically under both modes).
+        self.proj_a, _ = _projects.create_project({
+            "name": "ProjA",
+            "root_cwd": str(self.repo_a),
+            "permission_delegation": {"gate0_mode": "strict_allowlist"},
+        })
         self.proj_b, _ = _projects.create_project({"name": "ProjB", "root_cwd": str(self.repo_b)})
 
         self.alpha_a = self._seed_harness_session("alpha-t2", cwd=self.repo_a, role="alpha", project_id=self.proj_a["id"])
@@ -1129,6 +1144,106 @@ class TestTier2DelegationAndTier3Guardrails(_HermeticM2Mixin, unittest.TestCase)
         ):
             ev = _permissions.evaluate_project_permission(self.proj_a, "Bash", {"command": cmd}, cwd=str(self.repo_a))
             self.assertEqual(ev["tier"], 3, msg=f"Expected Tier 3 out-of-fence write for: {cmd}")
+
+
+# ---------------------------------------------------------------------------
+# 9. wp-h9q.7 Gate 0 mode configuration: default, validation, persistence,
+#    partial-patch non-relaxation and the Den Lead relaxation guard.
+# ---------------------------------------------------------------------------
+
+
+class TestGate0ModeConfiguration(_HermeticM2Mixin, unittest.TestCase):
+    def setUp(self):
+        self._setup_hermetic(start_http=True)
+        # Bare project: no permission_delegation in the create payload at all.
+        self.proj, _ = _projects.create_project({"name": "G0Proj", "root_cwd": str(self.repo_a)})
+
+    def tearDown(self):
+        # The den-lead seat can live in the process-wide sandbox home; remove
+        # it so no later test class inherits this fixture's Den Lead binding.
+        try:
+            _projects._resolve_den_lead_path().unlink(missing_ok=True)
+        except Exception:
+            pass
+        self._teardown_hermetic()
+
+    def _set_mode(self, mode: str) -> dict:
+        _projects.update_project(
+            self.proj["id"], {"permission_delegation": {"gate0_mode": mode}}
+        )
+        return _projects.get_project(self.proj["id"])
+
+    def test_default_gate0_mode_is_autonomous_in_fence(self):
+        rec = _projects.get_project(self.proj["id"])
+        self.assertEqual(rec["permission_delegation"]["gate0_mode"], "autonomous_in_fence", rec)
+        st, pdata = self._req("GET", f"/api/projects/{self.proj['id']}/permissions")
+        self.assertEqual(st, 200)
+        self.assertEqual(pdata["gate0_mode"], "autonomous_in_fence")
+        self.assertIn("autonomous_in_fence", pdata["valid_gate0_modes"])
+        self.assertIn("strict_allowlist", pdata["valid_gate0_modes"])
+
+    def test_invalid_gate0_mode_rejected_by_strict_validation(self):
+        with self.assertRaises(ValueError):
+            _projects.create_project({
+                "name": "BadG0",
+                "root_cwd": str(self.repo_a),
+                "permission_delegation": {"gate0_mode": "yolo"},
+            })
+        with self.assertRaises(ValueError):
+            _projects.update_project(
+                self.proj["id"], {"permission_delegation": {"gate0_mode": "yolo"}}
+            )
+        # The record is untouched after the refused update.
+        rec = _projects.get_project(self.proj["id"])
+        self.assertEqual(rec["permission_delegation"]["gate0_mode"], "autonomous_in_fence", rec)
+
+    def test_toggle_persists_both_directions(self):
+        rec = self._set_mode("strict_allowlist")
+        self.assertEqual(rec["permission_delegation"]["gate0_mode"], "strict_allowlist")
+        rec = self._set_mode("autonomous_in_fence")
+        self.assertEqual(rec["permission_delegation"]["gate0_mode"], "autonomous_in_fence")
+        # An explicit HTTP PATCH as the human persists the same way.
+        st, body = self._req("PATCH", f"/api/projects/{self.proj['id']}", {
+            "permission_delegation": {"gate0_mode": "strict_allowlist"},
+        })
+        self.assertEqual(st, 200, body)
+        rec = _projects.get_project(self.proj["id"])
+        self.assertEqual(rec["permission_delegation"]["gate0_mode"], "strict_allowlist")
+
+    def test_partial_delegation_patch_never_relaxes_strict(self):
+        self._set_mode("strict_allowlist")
+        # A partial permission_delegation patch that omits gate0_mode must not
+        # silently drop a strict project back to the default mode.
+        _projects.update_project(
+            self.proj["id"], {"permission_delegation": {"mode": "beta_delegated"}}
+        )
+        rec = _projects.get_project(self.proj["id"])
+        self.assertEqual(rec["permission_delegation"]["gate0_mode"], "strict_allowlist", rec)
+
+    def test_den_lead_cannot_relax_strict_mode_over_http(self):
+        self._set_mode("strict_allowlist")
+        # A Den Lead caller is only honoured for the thread bound in the
+        # den-lead seat file: _resolve_caller_from_headers fails closed and
+        # demotes an unbound tier="den_lead" token to pup, so bind first.
+        tid = self._seed_harness_session("den-g0", cwd=self.repo_a, role="den_lead")
+        _projects.update_den_lead({"alpha_handle": "sara", "thread_id": tid})
+        tok = _server._issue_thread_token(tid, project_id="", tier="den_lead")
+        headers = {"Authorization": f"Bearer {tok}"}
+        st, body = self._req("PATCH", f"/api/projects/{self.proj['id']}", {
+            "permission_delegation": {"gate0_mode": "autonomous_in_fence"},
+        }, headers=headers)
+        self.assertEqual(st, 403)
+        self.assertEqual(body["code"], "human_approval_required")
+        # The record stays strict after the refused relaxation.
+        rec = _projects.get_project(self.proj["id"])
+        self.assertEqual(rec["permission_delegation"]["gate0_mode"], "strict_allowlist", rec)
+        # Control: tightening (autonomous -> strict) stays within Den Lead
+        # authority and returns 200.
+        self._set_mode("autonomous_in_fence")
+        st, body = self._req("PATCH", f"/api/projects/{self.proj['id']}", {
+            "permission_delegation": {"gate0_mode": "strict_allowlist"},
+        }, headers=headers)
+        self.assertEqual(st, 200, body)
 
 
 if __name__ == "__main__":

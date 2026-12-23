@@ -179,6 +179,40 @@ MAX_PROJECT_PERMISSION_AUDIT = 500
 
 _SAFE_PROJECT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
+# --- wp-h9q.7: Gate 0 execution modes ------------------------------------------------
+# ``autonomous_in_fence`` (the default) auto-approves any request that passes the hard
+# Tier-3 red lines and stays inside the strict project/worktree path fence.
+# ``strict_allowlist`` preserves the legacy preset/rule-based Tier 1/2 gating. Both
+# modes always evaluate the Tier-3 red lines and the path fence first.
+GATE0_MODE_AUTONOMOUS_IN_FENCE = "autonomous_in_fence"
+GATE0_MODE_STRICT_ALLOWLIST = "strict_allowlist"
+VALID_GATE0_MODES = (GATE0_MODE_AUTONOMOUS_IN_FENCE, GATE0_MODE_STRICT_ALLOWLIST)
+DEFAULT_GATE0_MODE = GATE0_MODE_AUTONOMOUS_IN_FENCE
+
+#: wp-h9q.7: subagent tool names that spawn untracked headless children — always Tier 3
+#: (Standing Rule #8). ``howl`` is a tracked launcher and is intentionally not listed.
+_UNTRACKED_SUBAGENT_TOOLS = frozenset({
+    "agent", "task", "subagent", "invoke_subagent", "dispatch_agent", "run_subagent",
+})
+#: wp-h9q.7: headless agent CLIs that spawn untracked child sessions — Tier 3
+#: (Standing Rule #8).
+_UNTRACKED_AGENT_CLI_EXES = frozenset({"agy", "codex", "claude"})
+#: wp-h9q.7: external / network / container CLIs that autonomous in-fence mode does not
+#: auto-approve unless an explicit enabled preset (app-ops) or a project rule matches.
+_EXTERNAL_NETWORK_EXES = frozenset({
+    "curl", "wget", "iwr", "irm", "invoke-webrequest", "invoke-restmethod",
+    "http", "https", "httpie", "xh",
+    "ssh", "scp", "sftp", "ftp", "nc", "ncat", "netcat", "socat",
+    "docker", "podman", "telnet",
+    # wp-h9q.7 P2: database / hosted-platform / artifact CLIs reach outside the fence.
+    "psql", "mysql", "mongosh", "redis-cli", "supabase", "vercel", "wrangler", "twine",
+})
+#: wp-h9q.7 P2: package managers whose ``publish`` subcommand pushes artifacts to a
+#: registry — autonomous in-fence mode never auto-approves publishing.
+_PACKAGE_PUBLISHING_EXES = frozenset({"npm", "pnpm", "yarn", "cargo", "uv", "poetry"})
+#: wp-h9q.7: roles whose git usage must stay read-only under autonomous in-fence mode.
+_PUP_ROLES = frozenset({"pup", "reviewer", "worker"})
+
 #: Human-readable catalog of the Tier 1 project presets. All but ``app-ops``
 #: are auto-detectable; ``app-ops`` is opt-in only (never auto-detected).
 PROJECT_PERMISSION_PRESETS = {
@@ -418,7 +452,9 @@ _GIT_DANGEROUS_FLAGS_RE = re.compile(
 _GIT_DANGEROUS_SUBCOMMANDS = frozenset({"push", "reset", "clean", "rebase", "filter-branch", "gc"})
 
 _PYTHON_MODULES = frozenset({"unittest", "pytest", "ruff", "mypy", "py_compile"})
-_PYTHON_EXES = frozenset({"python", "python3", "py"})
+# wp-h9q.7 P1-5: pythonw/pythonw3 are the same interpreter (windowed builds) — an
+# inline ``-c`` / stdin / dangerous ``-m`` through them must not dodge the fence.
+_PYTHON_EXES = frozenset({"python", "python3", "py", "pythonw", "pythonw3"})
 _DIRECT_PYTHON_TOOLS = frozenset({"pytest", "ruff", "mypy"})
 
 _DENO_SUBCOMMANDS = frozenset({"task", "test", "check", "lint", "fmt"})
@@ -1110,6 +1146,10 @@ def write_gate0_fallback_policy(cwd, extra_dirs=None, presets=None) -> str:
         "isolation_mode": "write_fenced",
         "extra_dirs": list(extra_dirs or []),
         "permission_delegation": {
+            # wp-h9q.7: the fallback policy is an unbound bootstrap artifact, not a
+            # configured project — it keeps the conservative legacy strict_allowlist
+            # gating (preset/allow-list parity) instead of the autonomous default.
+            "gate0_mode": "strict_allowlist",
             "presets": list(
                 presets or ("git-readonly", "python-dev", "go-dev", "web-deno-node")
             )
@@ -1889,6 +1929,67 @@ def is_read_only_shared_skills_or_memory_target(target_path, *, cwd=None) -> boo
     return _path_inside_read_only_shared_dir(resolved)
 
 
+def _sibling_worktree_roots(wt_root, main_checkout) -> list[str]:
+    """Best-effort sibling linked-worktree roots (excluding ``wt_root``); never raises.
+
+    Enumerates ``<main_checkout>/.git/worktrees/*/gitdir`` pointer files when the main
+    checkout is known, and otherwise falls back to the syntactic
+    ``<repo>/.claude/worktrees/<name>`` layout (peers are siblings).
+    """
+    roots: list[str] = []
+    try:
+        wt_path = pathlib.Path(str(wt_root))
+    except (OSError, ValueError):
+        return roots
+    wt_str = str(wt_path)
+
+    def _add(candidate) -> None:
+        try:
+            resolved = str(pathlib.Path(str(candidate)).resolve(strict=False))
+        except (OSError, RuntimeError, ValueError):
+            try:
+                resolved = os.path.abspath(str(candidate))
+            except (OSError, ValueError):
+                return
+        if resolved != wt_str and resolved not in roots:
+            roots.append(resolved)
+
+    # Syntactic layout: <repo>/.claude/worktrees/<name> — directory peers are siblings.
+    parent = wt_path.parent
+    if parent.name.lower() == "worktrees" and parent.parent.name.lower() == ".claude":
+        try:
+            entries = sorted(parent.iterdir())
+        except OSError:
+            entries = []
+        for entry in entries:
+            if entry.is_dir():
+                _add(entry)
+        return roots
+
+    # Registered layout: <main>/.git/worktrees/<name>/gitdir points at <sibling>/.git.
+    if main_checkout:
+        admin_base = pathlib.Path(str(main_checkout)) / ".git" / "worktrees"
+        try:
+            entries = sorted(admin_base.iterdir()) if admin_base.is_dir() else []
+        except OSError:
+            entries = []
+        for entry in entries:
+            gitdir_file = entry / "gitdir"
+            if not gitdir_file.is_file():
+                continue
+            try:
+                pointer = gitdir_file.read_text(encoding="utf-8", errors="replace").strip()
+            except OSError:
+                continue
+            if not pointer:
+                continue
+            pointer_path = pathlib.Path(pointer.splitlines()[0].strip())
+            candidate = pointer_path.parent if pointer_path.name == ".git" else pointer_path
+            if candidate.is_dir():
+                _add(candidate)
+    return roots
+
+
 def evaluate_project_path_fence(project, target_path, *, is_write=False, cwd=None) -> dict:
     """Evaluate one target path against a project's write/read fence (stdlib-only, never raises)."""
     resolved = _resolve_fence_path(target_path, cwd=cwd, project=project)
@@ -1962,7 +2063,20 @@ def evaluate_project_path_fence(project, target_path, *, is_write=False, cwd=Non
                     "(main checkout / sibling worktree writes require human approval)"
                 )
                 return result
-            # Reads outside the active worktree fall through to the root / extra_dirs logic.
+            # wp-h9q.7: reads are fenced the same way — the main checkout and sibling
+            # linked worktrees require human approval. Everything else still falls
+            # through to the root / extra_dirs logic below.
+            read_block_reason = (
+                "read outside active worktree "
+                "(main checkout / sibling worktree access requires human approval)"
+            )
+            if main_checkout is not None and _path_within(resolved, str(main_checkout)):
+                result["reason"] = read_block_reason
+                return result
+            for sibling_root in _sibling_worktree_roots(str(wt_root), main_checkout):
+                if _path_within(resolved, sibling_root):
+                    result["reason"] = read_block_reason
+                    return result
 
     if root and _path_within(resolved, root):
         result.update(allowed=True, in_root=True, reason="inside project root")
@@ -2054,6 +2168,10 @@ def _normalize_project_permissions(data, project_id: str) -> dict:
     audit = data.get("audit")
     if isinstance(audit, (list, tuple)):
         out["audit"] = [dict(a) for a in audit if isinstance(a, dict)]
+    # wp-h9q.7: preserve an explicit, valid gate0_mode in the permissions store.
+    raw_gate0 = data.get("gate0_mode")
+    if isinstance(raw_gate0, str) and raw_gate0.strip().lower() in VALID_GATE0_MODES:
+        out["gate0_mode"] = raw_gate0.strip().lower()
     return out
 
 
@@ -2077,6 +2195,57 @@ def load_project_permissions(project_id, *, projects_dir=None) -> dict:
     pid = str(project_id or "").strip()
     with _PERMISSIONS_LOCK:
         return _load_project_permissions_unlocked(path, pid)
+
+
+def resolve_project_gate0_mode(project, *, projects_dir=None) -> str:
+    """Resolve a project's Gate 0 execution mode; fail closed to ``strict_allowlist``.
+
+    Checks the project record first (``permission_delegation.gate0_mode``, then a
+    top-level ``gate0_mode``), then the persisted ``permissions.json`` store —
+    falling back to its legacy ``mode`` key — then the module default. Any
+    present-but-invalid non-empty value (on either the project record or the
+    persisted store), or a corrupt/unparseable ``permissions.json``, never fails
+    open: it resolves to ``strict_allowlist``.
+    """
+    proj = project if isinstance(project, dict) else {}
+    for holder in (proj.get("permission_delegation"), proj):
+        if not isinstance(holder, dict):
+            continue
+        if "gate0_mode" not in holder or holder.get("gate0_mode") is None:
+            continue
+        raw_val = holder.get("gate0_mode")
+        if not isinstance(raw_val, str):
+            return GATE0_MODE_STRICT_ALLOWLIST
+        text = raw_val.strip().lower()
+        if text:
+            return text if text in VALID_GATE0_MODES else GATE0_MODE_STRICT_ALLOWLIST
+    pid = str(proj.get("id") or "").strip()
+    if pid:
+        try:
+            path = project_permissions_path(pid, projects_dir=projects_dir)
+        except ValueError:
+            return GATE0_MODE_STRICT_ALLOWLIST
+        with _PERMISSIONS_LOCK:
+            if path.is_dir():
+                return GATE0_MODE_STRICT_ALLOWLIST
+            if path.exists():
+                try:
+                    raw = path.read_text(encoding="utf-8")
+                    parsed = json.loads(raw)
+                except (OSError, ValueError):
+                    return GATE0_MODE_STRICT_ALLOWLIST
+                if not isinstance(parsed, dict):
+                    return GATE0_MODE_STRICT_ALLOWLIST
+                for key in ("gate0_mode", "mode"):
+                    if key not in parsed or parsed.get(key) is None:
+                        continue
+                    raw_val = parsed.get(key)
+                    if not isinstance(raw_val, str):
+                        return GATE0_MODE_STRICT_ALLOWLIST
+                    text = raw_val.strip().lower()
+                    if text:
+                        return text if text in VALID_GATE0_MODES else GATE0_MODE_STRICT_ALLOWLIST
+    return DEFAULT_GATE0_MODE
 
 
 def _extract_tool_name_from_rule(rule: str) -> str:
@@ -2225,6 +2394,13 @@ def _shell_file_mutation_targets(command: str) -> list[str]:
                 targets.append(args[j])
                 j += 1
         elif exe_stem in ("cp", "mv", "rsync", "copy-item", "move-item"):
+            # wp-h9q.7 P1-1 note: ``=`` and attached short-flag destination forms
+            # (``--target-directory=<dir>``, ``--destination=<dir>``, ``-t<dir>``,
+            # ``-o<file>``, ``--output=<file>``) are fence-checked by the autonomous
+            # evaluator's per-token flag check (``_gate0_flag_token_denial``) as WRITE
+            # targets, so they fail closed as ``fail_closed:fence_violation`` here too;
+            # keeping them out of the whole-command mutation list preserves the
+            # pre-scan's ``tier3:outside_worktree`` audit for the space-separated forms.
             dest_flag = None
             non_flags = []
             j = 0
@@ -2274,6 +2450,8 @@ def _shell_file_mutation_targets(command: str) -> list[str]:
                     continue
                 if args[j].startswith("--directory="):
                     targets.append(args[j].split("=", 1)[1])
+                # wp-h9q.7 P1-1 note: the attached ``-C<dir>`` form is fence-checked by
+                # the autonomous evaluator's per-token flag check (read direction).
                 j += 1
     out = []
     for raw in targets:
@@ -2462,7 +2640,7 @@ _PS_WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
 
 def _is_rg_grep_ignore_bypass(exe_stem: str, tokens: list[str]) -> bool:
-    """True when rg/grep/git grep are told to bypass ignore rules and scan hidden/ignored files."""
+    """True when rg/grep/fd/ag/git grep are told to bypass ignore rules and scan hidden/ignored files."""
     toks = [str(t) for t in (tokens or [])]
     if exe_stem in ("rg", "ripgrep", "grep", "egrep", "fgrep"):
         for tok in toks[1:]:
@@ -2473,6 +2651,19 @@ def _is_rg_grep_ignore_bypass(exe_stem: str, tokens: list[str]) -> bool:
                 return True
             if tok.startswith("-") and not tok.startswith("--") and len(tok) >= 2:
                 if "u" in tok[1:] or "." in tok[1:]:
+                    return True
+        return False
+    # wp-h9q.7: fd / fdfind / ag ignore-rule bypasses (-H/--hidden, -I/--no-ignore,
+    # -u/--unrestricted) are the same red line as the rg/grep bypass.
+    if exe_stem in ("fd", "fdfind", "ag"):
+        for tok in toks[1:]:
+            if tok == "--":
+                break
+            low = tok.lower()
+            if low in ("--no-ignore", "--hidden", "--unrestricted") or low.startswith("--no-ignore-"):
+                return True
+            if tok.startswith("-") and not tok.startswith("--") and len(tok) >= 2:
+                if any(c in tok[1:] for c in ("H", "I", "u")):
                     return True
         return False
     if exe_stem == "git":
@@ -4229,6 +4420,17 @@ def _eval_segment_shell_reasons(
         if re.search(r"\b(?:os\.system|subprocess|shutil\.rmtree|open\s*\()", cleaned_seg, re.IGNORECASE):
             reasons.append("python -c with filesystem or subprocess execution requires human approval")
 
+    # wp-h9q.7: untracked headless agent CLIs and audit-trail-stripping flags
+    # (Standing Rule #8) — always Tier 3 in both Gate 0 modes.
+    if exe_stem in _UNTRACKED_AGENT_CLI_EXES:
+        reasons.append(
+            f"untracked headless agent CLI '{exe_stem}' requires human approval (Standing Rule #8)"
+        )
+    if "--no-session-persistence" in str(cleaned_seg).lower():
+        reasons.append(
+            "--no-session-persistence violates tracked child audit trail (Standing Rule #8)"
+        )
+
     # rg / grep / git grep ignore-rule bypasses.
     if _is_rg_grep_ignore_bypass(exe_stem, eff_tokens):
         reasons.append("search that ignores ignore rules (rg/grep bypass) requires human approval")
@@ -4905,6 +5107,13 @@ def is_tier3_escalation(
     reasons = []
     raw_tool = str(tool_name or "").strip()
     low_tool = raw_tool.lower()
+
+    # wp-h9q.7: untracked headless subagent tools are always Tier 3 (Standing Rule #8)
+    # in both Gate 0 modes.
+    if low_tool in _UNTRACKED_SUBAGENT_TOOLS:
+        reasons.append(
+            f"untracked headless subagent tool '{raw_tool}' requires human approval (Standing Rule #8)"
+        )
 
     nested = []
     if isinstance(tool_input, dict) and low_tool in _WRITE_FILE_TOOLS:
@@ -5764,6 +5973,681 @@ def _shell_rules_for_tool(rules, canonical_tool: str):
     return out
 
 
+# --- wp-h9q.7: Autonomous in-fence shell evaluator -----------------------------------
+
+_GATE0_URL_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
+_GATE0_GIT_REFSPEC_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+~^/-]*$")
+_GATE0_NODE_INLINE_FLAGS = (
+    "-e", "--eval", "-p", "--print", "-r", "--require", "--import", "--loader",
+    # wp-h9q.7 P1-5: --env-file injects a secrets file into the runtime environment.
+    "--env-file",
+)
+_GATE0_INPUT_REDIRECT_RE = re.compile(r"(?<![<>])<(?!=)\s*([^\s&|;<>]+)")
+
+
+def _has_autonomous_shell_substitution(command: str) -> bool:
+    """Quote-aware detector for substitutions, process substitutions and lone ``&``.
+
+    Autonomous in-fence mode allows chains (``&&``, ``||``, ``;``, ``|``), but command
+    substitution (``$()`` / backticks), process substitution (``<(`` / ``>(``), a
+    background lone ``&`` (other than a ``2>&1`` stderr merge) and an unclosed quote all
+    exit Tier 1.
+    """
+    quote = None
+    i = 0
+    n = len(command)
+    while i < n:
+        ch = command[i]
+        if quote:
+            if quote == '"' and ch == "\\":
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if ch == "`" or command.startswith("$(", i):
+            return True
+        if command.startswith("<(", i) or command.startswith(">(" , i):
+            return True
+        if ch == "&":
+            if command.startswith("&&", i):
+                i += 2
+                continue
+            prev = command[i - 1] if i > 0 else ""
+            nxt = command[i + 1] if i + 1 < n else ""
+            if prev == ">" and (nxt == "" or nxt.isspace() or nxt.isdigit()):
+                i += 1  # ``2>&1`` stderr merge, not a background job.
+                continue
+            return True
+        i += 1
+    return quote is not None  # unclosed quote: fail closed.
+
+
+def _autonomous_fence_denial(target, *, is_write, reason_label=None) -> dict:
+    """Tier-3 fail-closed result for one out-of-fence target (wp-h9q.7)."""
+    label = reason_label or ("shell write" if is_write else "shell read")
+    reason = f"{label} outside the project fence ('{target}') requires human approval"
+    return {
+        "tier": 3,
+        "decision": "human_only",
+        "reason": reason,
+        "matched_preset": None,
+        "matched_rule_id": None,
+        "matched_rule": None,
+        "tier3_reasons": [reason],
+        "rule_id": "fail_closed:fence_violation",
+        "fence_violation": True,
+    }
+
+
+#: wp-h9q.7 P1-1: flag tokens whose value is a write target — fence-checked as writes.
+_GATE0_FLAG_WRITE_FLAGS = frozenset({
+    "--output", "--out", "--target-directory", "--destination", "--out-file",
+    "--filepath", "--log-file", "--write-out", "-o", "-t",
+})
+#: wp-h9q.7 P1-1: attached short flags (``-o<path>``, ``-O<path>``, ``-t<path>``)
+#: whose value is a write target.
+_GATE0_FLAG_WRITE_SHORT = frozenset({"-o", "-O", "-t"})
+_GATE0_DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:")
+
+
+def _gate0_tier2_denial(reason: str) -> dict:
+    """Tier-2 delegate result in the same shape as the evaluator's ``_t2`` (wp-h9q.7)."""
+    return {
+        "tier": 2,
+        "decision": "delegate",
+        "reason": reason,
+        "matched_preset": None,
+        "matched_rule_id": None,
+        "matched_rule": None,
+        "tier3_reasons": [],
+    }
+
+
+def _gate0_flag_value_is_path_like(val: str) -> bool:
+    """True when a flag value looks like a filesystem path (not a URL, ref or bare word)."""
+    val = str(val or "").strip().strip("\"'")
+    if not val or _GATE0_URL_SCHEME_RE.match(val):
+        return False
+    return (
+        "/" in val
+        or "\\" in val
+        or ".." in val
+        or val.startswith("~")
+        or _GATE0_DRIVE_PREFIX_RE.match(val) is not None
+    )
+
+
+def _gate0_flag_token_denial(raw: str, exe_stem: str, proj, cwd):
+    """wp-h9q.7 P1-1: fence-check the value carried by a flag token.
+
+    ``--flag=<path>`` and attached short-flag (``-f<path>``) values escaped the
+    previous blind ``startswith("-")`` skip in the per-token fence loop. A
+    path-like value outside the fence fails closed (write flags as writes,
+    audited ``fail_closed:fence_violation``); a protected secret value is Tier 3;
+    everything else (bare flags, URLs, git refspecs, in-fence paths) passes.
+    """
+    val = ""
+    is_write = False
+    if raw.startswith("--") and "=" in raw:
+        flag, val = raw.split("=", 1)
+        val = val.strip().strip("\"'")
+        is_write = flag.lower() in _GATE0_FLAG_WRITE_FLAGS
+    elif not raw.startswith("--") and len(raw) > 2:
+        val = raw[2:].strip().strip("\"'")
+        is_write = raw[:2] in _GATE0_FLAG_WRITE_SHORT
+    else:
+        return None
+    if not val or _GATE0_URL_SCHEME_RE.match(val):
+        return None
+    if is_protected_secret_target(val):
+        reason = f"protected secret target requires human approval ('{val}')"
+        return {
+            "tier": 3,
+            "decision": "human_only",
+            "reason": reason,
+            "matched_preset": None,
+            "matched_rule_id": None,
+            "matched_rule": None,
+            "tier3_reasons": [reason],
+        }
+    if exe_stem == "git" and _GATE0_GIT_REFSPEC_RE.match(val):
+        return None  # git refspec-ish values (origin/main, HEAD~1, ...) are not paths.
+    if not _gate0_flag_value_is_path_like(val):
+        return None
+    if not evaluate_project_path_fence(proj, val, is_write=is_write, cwd=cwd)["allowed"]:
+        return _autonomous_fence_denial(val, is_write=is_write)
+    return None
+
+
+#: wp-h9q.7 P1-2: git flags that write files, run external programs or escape the
+#: diff surface. Value-carrying ones fence-check their target; the rest deny Tier 2.
+_GIT_OUTPUT_FLAGS = frozenset({"--output", "-o", "-O"})
+_GIT_EXTERNAL_PROGRAM_FLAGS = frozenset({
+    "--ext-diff", "--textconv", "--open-files-in-pager",
+    "--exec", "--upload-pack", "--receive-pack",
+})
+#: wp-h9q.7 P1-3: git flags that force / hard-mutate / delete shared state — denied
+#: on every autonomous-mode subcommand for every role. (``--all`` is deliberately
+#: absent: it is read-only on log/branch, and clean/push are gated separately.)
+_GIT_AUTONOMOUS_DANGEROUS_FLAGS = frozenset({
+    "-f", "--force", "--force-with-lease", "--hard", "-D", "--delete", "--mirror",
+})
+#: wp-h9q.7 P1-3: subcommands every non-Pup role may run autonomously — read-only
+#: inspection, plus safe local development writes.
+_GIT_AUTONOMOUS_READONLY_SUBCOMMANDS = _GIT_READONLY_SUBCOMMANDS | frozenset({
+    "symbolic-ref", "shortlog", "blame", "merge-base", "for-each-ref", "name-rev",
+})
+_GIT_AUTONOMOUS_LOCAL_WRITE_SUBCOMMANDS = frozenset({
+    "add", "commit", "checkout", "switch", "restore", "cherry-pick",
+})
+
+
+def _git_autonomous_flag_denial(sub_args, proj, cwd):
+    """wp-h9q.7 P1-2: deny dangerous / file-writing / external-program git flags.
+
+    Applies to EVERY git subcommand for ALL roles, before any role gating.
+    ``--output``/``-o``/``-O`` with an out-of-fence path target fail closed as a
+    Tier-3 fence violation (audited ``fail_closed:fence_violation``); any other
+    hit on these flags — plus the dangerous-flag set — is a Tier-2 delegate.
+    """
+    args = [str(t).strip() for t in (sub_args or [])]
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if tok == "--":
+            break
+        if not tok.startswith("-") or tok == "-":
+            i += 1
+            continue
+        low = tok.lower()
+        flag = low
+        val = ""
+        if low.startswith("--") and "=" in low:
+            flag, val = low.split("=", 1)
+        elif not low.startswith("--") and len(tok) > 2 and tok[:2] in ("-o", "-O"):
+            flag = tok[:2]
+            val = tok[2:].strip().strip("\"'")
+        if flag in _GIT_OUTPUT_FLAGS:
+            if not val and i + 1 < len(args) and not args[i + 1].startswith("-"):
+                val = args[i + 1]
+            if val and _gate0_flag_value_is_path_like(val):
+                if not evaluate_project_path_fence(proj, val, is_write=True, cwd=cwd)["allowed"]:
+                    return _autonomous_fence_denial(val, is_write=True)
+            return _gate0_tier2_denial(
+                f"git '{flag}' writes files or escapes the diff surface; "
+                "requires delegated approval in autonomous in-fence mode"
+            )
+        if flag in _GIT_EXTERNAL_PROGRAM_FLAGS:
+            return _gate0_tier2_denial(
+                f"git '{flag}' can run external programs; "
+                "requires delegated approval in autonomous in-fence mode"
+            )
+        base = low.split("=", 1)[0]
+        if base in _GIT_AUTONOMOUS_DANGEROUS_FLAGS or low.startswith("--force-with-lease="):
+            return _gate0_tier2_denial(
+                f"git '{tok}' is a dangerous flag; "
+                "requires delegated approval in autonomous in-fence mode"
+            )
+        i += 1
+    return None
+
+
+def _git_autonomous_subcommand_denial(
+    sub, sub_args, tokens, exe_base, exe_stem, proj, cwd, *, caller_role, shell_rules
+):
+    """wp-h9q.7 P1-3: role-aware git subcommand allow-list for autonomous mode.
+
+    A ``worktree add`` target is fence-checked for EVERY role before role gating,
+    so an out-of-fence target fails closed as a fence violation even for Pups.
+    Pup/reviewer/worker keep the strict read-only preset. Every other role gets
+    read-only inspection plus safe local development writes; ``branch``/``tag``/
+    ``worktree``/``stash``/``remote`` are restricted; everything else (``config``,
+    ``push``, ``fetch``, ``pull``, ``reset``, ``rebase``, ``clean``, ``gc``,
+    ``filter-branch``, ``submodule``, ``merge``, ...) is denied unless the opt-in
+    ``app-ops`` preset or an explicit project rule allow-lists it.
+    """
+    # worktree add target fence — EVERY role, before the pup guard.
+    if sub == "worktree" and sub_args and str(sub_args[0]).strip().lower() == "add":
+        wt_path = _git_worktree_add_path([str(t) for t in sub_args[1:]])
+        if not wt_path:
+            return _gate0_tier2_denial(
+                "git worktree add without a target requires delegated approval "
+                "in autonomous in-fence mode"
+            )
+        if not evaluate_project_path_fence(proj, wt_path, is_write=True, cwd=cwd)["allowed"]:
+            return _autonomous_fence_denial(wt_path, is_write=True)
+
+    if caller_role in _PUP_ROLES:
+        if not _preset_match_git_readonly([(exe_base, exe_stem, tokens)], project=proj, cwd=cwd):
+            return _gate0_tier2_denial("Pup role cannot run mutating git command")
+        return None
+
+    if sub in _GIT_AUTONOMOUS_READONLY_SUBCOMMANDS or sub in _GIT_AUTONOMOUS_LOCAL_WRITE_SUBCOMMANDS:
+        return None
+
+    if sub == "worktree":
+        # list is read-only; add (in-fence, checked above) is a safe local write.
+        action = str(sub_args[0]).strip().lower() if sub_args else ""
+        if action in ("list", "add"):
+            return None
+        return _gate0_tier2_denial(
+            f"git worktree {action or '(no action)'} requires delegated approval "
+            "in autonomous in-fence mode"
+        )
+
+    if sub == "branch":
+        for arg in sub_args:
+            low_a = str(arg).strip().lower()
+            if not low_a or not low_a.startswith("-"):
+                continue  # positional branch names / start points: creation is allowed
+            base_flag = low_a.split("=", 1)[0]
+            if base_flag in _GIT_READONLY_BRANCH_FLAGS or low_a.startswith("--format="):
+                continue
+            return _gate0_tier2_denial(
+                f"git branch '{low_a}' requires delegated approval "
+                "in autonomous in-fence mode"
+            )
+        return None
+
+    if sub == "tag":
+        lows = [str(a).strip().lower() for a in sub_args]
+        if not lows:
+            return None  # bare `git tag` lists every tag
+        if any(a in ("-d", "--delete") for a in lows):
+            return _gate0_tier2_denial(
+                "git tag -d/--delete requires delegated approval "
+                "in autonomous in-fence mode"
+            )
+        if len(lows) == 1 and lows[0] in ("-l", "--list"):
+            return None
+        return _gate0_tier2_denial(
+            "git tag creation / inspection beyond -l requires delegated approval "
+            "in autonomous in-fence mode"
+        )
+
+    if sub == "stash":
+        if len(sub_args) == 1 and str(sub_args[0]).strip().lower() == "list":
+            return None
+        return _gate0_tier2_denial(
+            "git stash beyond 'list' requires delegated approval "
+            "in autonomous in-fence mode"
+        )
+
+    if sub == "remote":
+        first = str(sub_args[0]).strip().lower() if sub_args else ""
+        if first in _OPS_GIT_REMOTE_MUTATIONS:
+            return _gate0_tier2_denial(
+                f"git remote {first} requires delegated approval "
+                "in autonomous in-fence mode"
+            )
+        return None
+
+    if not sub:
+        return _gate0_tier2_denial(
+            "git without a subcommand requires delegated approval "
+            "in autonomous in-fence mode"
+        )
+
+    # Everything else: the opt-in app-ops preset or an explicit project rule may
+    # allow-list it; otherwise it requires delegated approval.
+    if _project_has_preset(proj, "app-ops") and _preset_match_ops_git(tokens, project=proj, cwd=cwd):
+        return None
+    if any(
+        _segment_matches_shell_prefix(tokens, prefix_tokens)
+        for _rule, prefix_tokens in shell_rules
+    ):
+        return None
+    return _gate0_tier2_denial(
+        f"git '{sub}' requires delegated approval in autonomous in-fence mode"
+    )
+
+
+#: wp-h9q.7 P1-5: Python modules whose ``-m`` invocation is an interpreter / shell /
+#: package-tool escape (code, pdb, timeit, pip, ...).
+_PYTHON_INLINE_DENY_MODULES = frozenset({
+    "code", "pdb", "bdb", "timeit", "cprofile", "profile", "webbrowser",
+    "idlelib", "http.server", "pip", "ensurepip",
+})
+#: wp-h9q.7 P1-5: GNU sed ``s/REGEX/REPL/FLAGS`` command — an ``e`` flag executes the
+#: pattern space as a shell command; a ``w`` flag writes it to a file.
+_SED_S_CMD_FLAGS_RE = re.compile(r"s/((?:[^/\\\n]|\\.)*)/((?:[^/\\\n]|\\.)*)/([A-Za-z]*)")
+#: wp-h9q.7 P1-5: a sed ``w``/``W`` file-write command (with an optional line address).
+_SED_WRITE_CMD_RE = re.compile(r"^(?:[0-9$~,+]+)?\s*[wW]\s+\S")
+#: wp-h9q.7 P1-5: a bare (optionally addressed) sed ``e`` exec command.
+_SED_E_CMD_RE = re.compile(r"^(?:[0-9$~,+]+)?\s*e$")
+
+
+def _sed_script_is_inline_shell(script: str) -> bool:
+    """True when a sed script carries the GNU ``e`` exec flag/command or a ``w``/``W`` write."""
+    text = str(script or "")
+    for m in _SED_S_CMD_FLAGS_RE.finditer(text):
+        flags = m.group(3)
+        if "e" in flags or "w" in flags:
+            return True
+    for chunk in re.split(r"[;\n\r]", text):
+        chunk = chunk.strip()
+        if _SED_E_CMD_RE.match(chunk):
+            return True
+        if _SED_WRITE_CMD_RE.match(chunk):
+            return True
+    return False
+
+
+def _inline_interpreter_eval(exe_stem: str, tokens: list) -> bool:
+    """wp-h9q.7: True when a segment runs code inline through an interpreter.
+
+    P1-5 hardening — every inline-code surface is caught: Python ``-c`` / attached
+    ``-c<code>`` / short-flag clusters containing ``c`` / stdin ``-`` / dangerous
+    ``-m`` modules (pythonw included); node & bun eval flags, short-flag clusters
+    (``-pe``, ``-ep``) and ``--env-file``; npx ``-c``/``--call``; npm ``exec``;
+    perl/ruby ``-e`` or clusters containing ``e``; lua/rscript ``-e``; php ``-r``;
+    dotnet ``script``/``fsi``; deno ``eval``; awk ``system(`` / piped ``getline``;
+    and sed scripts carrying the GNU ``e`` exec flag or a ``w`` file-write command.
+    """
+    args = [str(t).strip() for t in tokens[1:]]
+    if exe_stem in _PYTHON_EXES:
+        for idx, a in enumerate(args):
+            if a == "-" or a == "-c":
+                return True
+            if a.startswith("-") and not a.startswith("--") and len(a) > 2 and "c" in a[1:].lower():
+                return True  # attached -c<code> or a short-flag cluster containing c
+            if a == "-m" and idx + 1 < len(args):
+                mod = args[idx + 1].strip().strip("\"'").lower()
+                if mod in _PYTHON_INLINE_DENY_MODULES:
+                    return True
+        return False
+    if exe_stem in ("node", "nodejs"):
+        for a in args:
+            if a in _GATE0_NODE_INLINE_FLAGS:
+                return True
+            if any(a.startswith(flag + "=") for flag in _GATE0_NODE_INLINE_FLAGS if flag.startswith("--")):
+                return True
+            if a.startswith("-") and not a.startswith("--") and len(a) > 2:
+                if any(ch in "epr" for ch in a[1:].lower()):
+                    return True  # short-flag cluster with an eval/print/require letter
+        return False
+    if exe_stem == "deno":
+        return bool(args) and args[0].lower() == "eval"
+    if exe_stem in ("perl", "ruby"):
+        for a in args:
+            if a == "-e":
+                return True
+            if a.startswith("-") and not a.startswith("--") and len(a) > 2 and "e" in a[1:].lower():
+                return True  # short-flag cluster containing e (perl -pe / -ne, ruby -we)
+        return False
+    if exe_stem in ("lua", "rscript"):
+        return any(a == "-e" for a in args)
+    if exe_stem == "php":
+        for a in args:
+            if a == "-r":
+                return True
+            if a.startswith("-r") and not a.startswith("--") and len(a) > 2:
+                return True  # attached -r<code>
+        return False
+    if exe_stem == "dotnet":
+        return bool(args) and args[0].lower() in ("script", "fsi")
+    if exe_stem in ("awk", "gawk", "mawk", "nawk"):
+        for a in args:
+            low = a.lower()
+            if "system(" in low or ("getline" in low and "|" in a):
+                return True
+        return False
+    if exe_stem == "sed":
+        return any(_sed_script_is_inline_shell(a) for a in args if not a.startswith("-"))
+    if exe_stem == "bun":
+        for idx, a in enumerate(args):
+            if a in ("-e", "--eval", "-p", "--print"):
+                return True
+            if idx == 0 and a.lower() == "eval":
+                return True
+        return False
+    if exe_stem == "npx":
+        return any(a == "-c" or a == "--call" or a.startswith("--call=") for a in args)
+    if exe_stem == "npm":
+        return bool(args) and args[0].lower() == "exec"
+    return False
+
+
+def _evaluate_autonomous_in_fence_shell(
+    proj, raw_tool, command, *, cwd=None, caller_role=None, projects_dir=None
+) -> dict:
+    """Classify one shell command under ``gate0_mode = autonomous_in_fence`` (wp-h9q.7).
+
+    The hard Tier-3 scan has already run before this is reached, so every segment here
+    is red-line free. The command is auto-approved (Tier 1) when it is structurally
+    clean, carries no un-exempted external/network CLI, no inline interpreter eval, and
+    every path-like target stays inside the strict project/worktree fence; any fence
+    violation fails closed to Tier 3 with ``fence_violation=True`` so the hook audits it
+    as ``fail_closed:fence_violation``.
+    """
+
+    def _t2(reason):
+        return {
+            "tier": 2,
+            "decision": "delegate",
+            "reason": reason,
+            "matched_preset": None,
+            "matched_rule_id": None,
+            "matched_rule": None,
+            "tier3_reasons": [],
+        }
+
+    def _t3(reason, rule_id=None):
+        return {
+            "tier": 3,
+            "decision": "human_only",
+            "reason": reason,
+            "matched_preset": None,
+            "matched_rule_id": None,
+            "matched_rule": None,
+            "tier3_reasons": [reason],
+            "rule_id": rule_id,
+        }
+
+    cmd = str(command or "")
+    # WolfeDen control-plane targets (:4100, set-preview.py, channel-post.py) are governed
+    # strictly by the control-plane allow-list before this helper; anything that was not
+    # explicitly allowed there must never ride autonomous_in_fence.
+    cmd_low = cmd.lower()
+    if (
+        _WOLFEDEN_4100_RE.search(cmd)
+        or _CP_LITERAL_4100_RE.search(cmd)
+        or "set-preview.py" in cmd_low
+        or "channel-post.py" in cmd_low
+    ):
+        return _t2(
+            "WolfeDen control-plane command requires allowlisted Alpha/Den Lead route "
+            "or delegated approval"
+        )
+    if "\n" in cmd or "\r" in cmd:
+        return _t2(
+            "newline-separated commands require delegated approval in autonomous in-fence mode"
+        )
+    if _has_autonomous_shell_substitution(cmd):
+        return _t2(
+            "command substitution, process substitution or background '&' "
+            "requires delegated approval in autonomous in-fence mode"
+        )
+    segments = _split_shell_chain(cmd)
+    if not segments:
+        return _t3(
+            "unparseable shell command fails closed (autonomous in-fence mode)",
+            rule_id="fail_closed:unparseable_shell",
+        )
+
+    posix_mode = str(raw_tool or "").strip().lower() != "powershell"
+    eff_cwd = str(cwd or "").strip() or None
+
+    # Project rules can exempt an external-CLI segment (legacy rule parity).
+    rules = []
+    pid = str(proj.get("id") or "").strip()
+    if pid:
+        try:
+            rules = [
+                r
+                for r in (load_project_permissions(pid, projects_dir=projects_dir).get("rules") or [])
+                if isinstance(r, dict)
+            ]
+        except (ValueError, OSError):
+            rules = []
+    shell_rules = _shell_rules_for_tool(rules, _canonical_tool(raw_tool))
+
+    # Whole-command mutation targets are always write-fence checked.
+    for target in _shell_file_mutation_targets(cmd):
+        if not evaluate_project_path_fence(proj, target, is_write=True, cwd=cwd)["allowed"]:
+            return _autonomous_fence_denial(target, is_write=True)
+
+    for segment in segments:
+        # 1) Fence-check redirects against the effective cwd, then strip the validated
+        #    ones (plus benign ``2>&1`` / ``2>/dev/null`` / ``2>nul``) so the segment parses.
+        for m in _SHELL_WRITE_REDIRECT_RE.finditer(segment):
+            raw_t = m.group("path").strip().strip("\"'")
+            if not raw_t or raw_t.replace("\\", "/").lower() in (
+                "/dev/null", "nul", "/dev/stdout", "/dev/stderr",
+            ):
+                continue
+            if not evaluate_project_path_fence(proj, raw_t, is_write=True, cwd=eff_cwd)["allowed"]:
+                return _autonomous_fence_denial(raw_t, is_write=True)
+        for m in _GATE0_INPUT_REDIRECT_RE.finditer(segment):
+            raw_t = m.group(1).strip().strip("\"'")
+            if raw_t and not evaluate_project_path_fence(proj, raw_t, is_write=False, cwd=eff_cwd)["allowed"]:
+                return _autonomous_fence_denial(raw_t, is_write=False)
+        stripped = _GATE0_INPUT_REDIRECT_RE.sub(" ", _SHELL_WRITE_REDIRECT_RE.sub(" ", segment))
+        parsed = _parse_shell_segment(stripped, posix_mode=posix_mode)
+        if parsed is None:
+            return _t3(
+                "shell segment cannot be parsed (autonomous in-fence mode)",
+                rule_id="fail_closed:unparseable_shell",
+            )
+        exe_base, _exe_stem, tokens = parsed
+        # Peel chain wrappers (env / timeout / nice / ...) so the checks below see the
+        # real executable and arguments.
+        exe_stem, tokens = _unwrap_wrapper_tokens(tokens)
+        if not exe_stem:
+            return _t3(
+                "empty shell segment fails closed (autonomous in-fence mode)",
+                rule_id="fail_closed:unparseable_shell",
+            )
+
+        # 2) cd / pushd preludes move the effective fence root.
+        if exe_stem in ("cd", "pushd", "set-location", "sl"):
+            if len(tokens) < 2 or not str(tokens[1]).strip().strip("\"'"):
+                return _t2(
+                    f"'{exe_stem}' without an explicit target requires delegated approval "
+                    "in autonomous in-fence mode"
+                )
+            target = str(tokens[1]).strip().strip("\"'")
+            fence = evaluate_project_path_fence(proj, target, is_write=True, cwd=eff_cwd)
+            if not fence["allowed"]:
+                return _autonomous_fence_denial(target, is_write=False, reason_label=f"shell {exe_stem}")
+            eff_cwd = str(fence["resolved_path"])
+            continue
+
+        # 3) Inline interpreter evaluation is Tier 3 in autonomous mode.
+        if _inline_interpreter_eval(exe_stem, tokens):
+            return _t3("inline interpreter eval requires human approval")
+
+        # 4) External / network / container CLIs need an explicit preset or rule.
+        if exe_stem in _EXTERNAL_NETWORK_EXES:
+            seg_parsed = [(exe_base, exe_stem, tokens)]
+            exempt = _project_has_preset(proj, "app-ops") and bool(
+                _preset_match_app_ops(seg_parsed, project=proj, cwd=eff_cwd)
+            )
+            if not exempt:
+                exempt = any(
+                    _segment_matches_shell_prefix(tokens, prefix_tokens)
+                    for _rule, prefix_tokens in shell_rules
+                )
+            if not exempt:
+                return _t2(
+                    f"external/network CLI '{exe_stem}' requires delegated approval "
+                    "in autonomous in-fence mode"
+                )
+
+        # 4b) Package publishing (npm/pnpm/yarn/cargo/uv/poetry publish) pushes
+        #     artifacts to a registry — always delegated, never auto-approved
+        #     (wp-h9q.7 P2).
+        if exe_stem in _PACKAGE_PUBLISHING_EXES and any(
+            str(t).strip().lower() == "publish" for t in tokens[1:3]
+        ):
+            return _t2(
+                f"package publishing '{exe_stem} publish' requires delegated approval"
+            )
+
+        # 5) Git: unsafe global flags, fenced -C/--work-tree dirs, dangerous /
+        #    file-writing / external-program flags, the worktree-add fence target
+        #    and the role-aware subcommand allow-list (wp-h9q.7 P1-2 / P1-3).
+        if exe_stem == "git":
+            if _ops_git_has_unsafe_global_flags(tokens):
+                return _t2(
+                    "git global options that can escape the repository "
+                    "require delegated approval"
+                )
+            sub, sub_args, global_dirs = _parse_git_subcommand(tokens)
+            git_is_write = sub in _GIT_WRITE_SUBCOMMANDS
+            for gdir in global_dirs:
+                if not evaluate_project_path_fence(proj, gdir, is_write=git_is_write, cwd=eff_cwd)["allowed"]:
+                    return _autonomous_fence_denial(gdir, is_write=git_is_write)
+            flag_denial = _git_autonomous_flag_denial(sub_args, proj, eff_cwd)
+            if flag_denial is not None:
+                return flag_denial
+            sub_denial = _git_autonomous_subcommand_denial(
+                sub, sub_args, tokens, exe_base, exe_stem, proj, eff_cwd,
+                caller_role=caller_role, shell_rules=shell_rules,
+            )
+            if sub_denial is not None:
+                return sub_denial
+
+        # 6) Every path-like token is read-fence checked against the effective cwd.
+        #    Flag tokens are checked too (wp-h9q.7 P1-1): ``--flag=<path>`` and
+        #    attached ``-f<path>`` values escaped the blind startswith("-") skip.
+        for idx in range(1, len(tokens)):
+            raw = str(tokens[idx]).strip().strip("\"'")
+            if not raw:
+                continue
+            if raw.startswith("-"):
+                flag_denial = _gate0_flag_token_denial(raw, exe_stem, proj, eff_cwd)
+                if flag_denial is not None:
+                    return flag_denial
+                continue
+            if "::" in raw:  # pytest node IDs: fence the file part.
+                raw = raw.split("::", 1)[0]
+                if not raw:
+                    continue
+            if _GATE0_URL_SCHEME_RE.match(raw) or raw.isdigit():
+                continue
+            if exe_stem == "git" and _GATE0_GIT_REFSPEC_RE.match(raw) and (
+                "/" in raw or ".." in raw or "~" in raw or "^" in raw or raw.upper().startswith("HEAD")
+            ):
+                continue  # git refspecs (origin/main, main..HEAD, HEAD~1, ...)
+            if not evaluate_project_path_fence(proj, raw, is_write=False, cwd=eff_cwd)["allowed"]:
+                return _autonomous_fence_denial(raw, is_write=False)
+
+    # The effective working directory itself must stay inside the fence.
+    if eff_cwd and not evaluate_project_path_fence(proj, eff_cwd, is_write=False, cwd=eff_cwd)["allowed"]:
+        return _autonomous_fence_denial(eff_cwd, is_write=False)
+
+    return {
+        "tier": 1,
+        "decision": "auto_approve",
+        "reason": "autonomous in-fence shell command allowed & audited",
+        "matched_preset": "autonomous_in_fence",
+        "matched_rule_id": None,
+        "matched_rule": None,
+        "tier3_reasons": [],
+        "rule_id": "tier1:autonomous_in_fence",
+    }
+
+
 def evaluate_project_permission(
     project,
     tool_name,
@@ -5859,6 +6743,43 @@ def evaluate_project_permission(
         return tier2
     if cwd and not evaluate_project_path_fence(proj, cwd, is_write=True, cwd=cwd)["allowed"]:
         return tier2
+
+    # --- wp-h9q.7: Gate 0 execution mode -------------------------------------------
+    # The Tier-3 scan above and the path fence have already run; the mode only decides
+    # how in-fence, red-line-free requests are classified. ``autonomous_in_fence``
+    # auto-approves shell commands and file-tool targets that stay inside the fence;
+    # every other tool keeps the legacy rule-based flow below (identical to
+    # ``strict_allowlist``).
+    gate0_mode = resolve_project_gate0_mode(proj, projects_dir=projects_dir)
+    if gate0_mode == GATE0_MODE_AUTONOMOUS_IN_FENCE:
+        if raw_tool.lower() in _SHELL_TOOLS:
+            return _evaluate_autonomous_in_fence_shell(
+                proj,
+                raw_tool,
+                _extract_shell_command(tool_input),
+                cwd=cwd,
+                caller_role=caller_role,
+                projects_dir=projects_dir,
+            )
+        if canonical in ("Read", "Glob", "Grep", "Edit", "Write"):
+            target = _extract_primary_path(tool_input) or str(blocked_path or "").strip()
+            if target:
+                is_write = canonical in ("Edit", "Write")
+                fence = evaluate_project_path_fence(proj, target, is_write=is_write, cwd=cwd)
+                if fence.get("allowed"):
+                    allow = _result(
+                        1,
+                        "auto_approve",
+                        f"autonomous in-fence {canonical.lower()} allowed & audited ('{target}')",
+                        preset="autonomous_in_fence",
+                    )
+                    allow["rule_id"] = "tier1:autonomous_in_fence"
+                    return allow
+                return _autonomous_fence_denial(
+                    target, is_write=is_write, reason_label=f"{canonical.lower()} target"
+                )
+            # No explicit target: keep the legacy classification below, which fails
+            # closed on missing paths exactly as in strict_allowlist mode.
 
     rules = []
     pid = str(proj.get("id") or "").strip()
@@ -6042,13 +6963,17 @@ __all__ = [
     "ALLOWED_PERMISSION_MODES",
     "CLAUDE_CLI_PERMISSION_MODES",
     "CLAUDE_USER_SETTINGS_PATH",
+    "DEFAULT_GATE0_MODE",
     "GATE0_HOOK_FILENAME",
+    "GATE0_MODE_AUTONOMOUS_IN_FENCE",
+    "GATE0_MODE_STRICT_ALLOWLIST",
     "MAX_DIR_LEN",
     "MAX_PROJECT_PERMISSION_AUDIT",
     "MAX_RULE_LEN",
     "PROJECT_PERMISSIONS_SCHEMA_VERSION",
     "PROJECT_PERMISSION_PRESETS",
     "PROTECTED_DENY_PATTERNS",
+    "VALID_GATE0_MODES",
     "VALID_SCOPES",
     "VALID_TARGETS",
     "add_permission",
@@ -6072,6 +6997,7 @@ __all__ = [
     "record_project_permission_audit",
     "remove_permission",
     "resolve_gate0_hook_path",
+    "resolve_project_gate0_mode",
     "revoke_project_permission_rule",
     "strip_ansi",
     "suggest_denial_fix",
