@@ -15,6 +15,7 @@
 <link rel="stylesheet" href="/css/project-permissions-gate0.css">
 <link rel="stylesheet" href="/css/task-recovery-ui.css">
 <link rel="stylesheet" href="/css/composer-queue.css">
+<link rel="stylesheet" href="/css/initiative-detail.css">
 <script>
 /* Apply saved theme and layout mode before first paint so WolfeDen never flashes. */
 (function () {
@@ -26872,6 +26873,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
 <script src="/js/project-permissions-gate0.js"></script>
 <script src="/js/comms-tree.js"></script>
 <script src="/js/composer-queue.js"></script>
+<script src="/js/initiative-detail.js"></script>
 <script>
 (function () {
   if (window.WolfeDenUiMode && typeof window.WolfeDenUiMode.initUiMode === "function") {
@@ -64244,11 +64246,18 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     const summaryEl = $cid("beadsActiveInitSummary");
     if (!pillsEl) return;
     const info = collectInitiatives(items);
+    // Active|Completed view state lives in js/initiative-detail.js (wp-06a.30):
+    // closed / 100%-complete initiatives hide behind the toggle by default.
+    const initDetailApi = window.WolfeDenInitiativeDetail || null;
+    const initDetailMode = (initDetailApi && typeof initDetailApi.getViewMode === "function") ? initDetailApi.getViewMode() : "active";
+    const modeEpics = (initDetailApi && typeof initDetailApi.partitionInitiatives === "function" && typeof initDetailApi.sortInitiativesByLastUpdated === "function")
+      ? initDetailApi.sortInitiativesByLastUpdated(initDetailApi.partitionInitiatives(info.epics)[initDetailMode] || [])
+      : info.epics;
     // Quick-switcher options + stale-filter normalization (wp-bl9.2): a filter
     // from a previous project that no longer exists falls back to "all".
     let quickOpts;
     if (window.WolfeDenInitiativesBar && typeof window.WolfeDenInitiativesBar.buildQuickSwitcherOptions === "function") {
-      quickOpts = window.WolfeDenInitiativesBar.buildQuickSwitcherOptions(info, BEADS_MID_DOT);
+      quickOpts = window.WolfeDenInitiativesBar.buildQuickSwitcherOptions({ ...info, epics: modeEpics }, BEADS_MID_DOT, initDetailMode);
     } else {
       quickOpts = [{ value: "all", label: "All Initiatives (" + info.totalTasks + " beads)" }];
       for (const ep of info.epics) {
@@ -64284,6 +64293,9 @@ html[data-layout="team-den"] .inbox-routine-toggle {
       badgeEl.textContent = String(info.epics.length);
       badgeEl.title = activeCount + " active " + BEADS_MID_DOT + " " + info.epics.length + " initiatives";
     }
+    if (initDetailApi && typeof initDetailApi.syncViewToggle === "function") {
+      initDetailApi.syncViewToggle(info.epics, initDetailMode);
+    }
     const quickSel = $cid("beadsInitQuickSelect");
     if (quickSel) {
       let quickHtml = "";
@@ -64305,8 +64317,10 @@ html[data-layout="team-den"] .inbox-routine-toggle {
       + '<span class="beads-init-pill-meta">' + esc(String(info.totalTasks)) + " beads</span>"
       + "</button>"
     );
-    for (const ep of info.epics) {
+    for (const ep of modeEpics) {
       const isAct = cockpit.epicFilter === ep.id;
+      const epUpd = (initDetailApi && typeof initDetailApi.initiativeUpdatedLabel === "function") ? initDetailApi.initiativeUpdatedLabel(ep) : null;
+      const updStr = (epUpd && epUpd.short) ? '<span class="beads-init-pill-updated" title="' + esc("Last updated " + epUpd.full) + '">' + esc(epUpd.short) + "</span>" : "";
       const agentsStr = ep.activeAgents.length
         ? '<span class="beads-init-agents">\u25cf ' + esc(ep.activeAgents.slice(0, 2).join(", ")) + (ep.activeAgents.length > 2 ? " +" + (ep.activeAgents.length - 2) : "") + "</span>"
         : "";
@@ -64322,8 +64336,8 @@ html[data-layout="team-den"] .inbox-routine-toggle {
         : "";
       parts.push(
         '<button type="button" class="beads-init-pill' + (isAct ? " active" : "") + '" data-epic-filter="' + esc(ep.id) + '" title="' + esc(ep.name + " (" + ep.id + ")") + '">'
-        + '<span class="beads-init-pill-top"><span class="beads-init-pill-name">' + esc(ep.name) + '</span><span class="beads-init-pill-id">' + esc(ep.shortUuid) + "</span></span>"
-        + '<span class="beads-init-pill-meta"><span>' + esc(ep.closed + "/" + ep.total + " " + BEADS_MID_DOT + " " + ep.pct + "%") + "</span>" + agentsStr + blockedStr + etaStr + "</span>"
+        + '<span class="beads-init-pill-top"><span class="beads-init-pill-name">' + esc(ep.name) + '</span><span class="beads-init-pill-id" title="' + esc("Open details for " + ep.id) + '">' + esc(ep.shortUuid) + "</span></span>"
+        + '<span class="beads-init-pill-meta"><span>' + esc(ep.closed + "/" + ep.total + " " + BEADS_MID_DOT + " " + ep.pct + "%") + "</span>" + updStr + agentsStr + blockedStr + etaStr + "</span>"
         + '<span class="beads-init-progress"><span class="beads-init-progress-fill" style="width:' + ep.pct + '%"></span></span>'
         + "</button>"
       );
@@ -66200,6 +66214,8 @@ html[data-layout="team-den"] .inbox-routine-toggle {
       cockpit.epicFilter = String(pill.getAttribute("data-epic-filter") || "all");
       renderUnifiedBeadsCockpit();
     });
+    // The Active|Completed toggle (js/initiative-detail.js) re-renders on mode change (wp-06a.30).
+    document.addEventListener("wolfeden:initiatives-view-mode-changed", function () { renderUnifiedBeadsCockpit(); });
     // Collapsible initiative bar controls (wp-bl9.2)
     syncInitiativeBarCollapsedUi();
     const initCollapseBtn = $cid("beadsInitCollapseBtn");
@@ -66552,6 +66568,9 @@ html[data-layout="team-den"] .inbox-routine-toggle {
 
   window._fetchCockpitHealth = fetchCockpitHealth;
   window._fetchBeadsList = fetchBeadsList;
+  // wp-06a.30: lets js/initiative-detail.js scope its ?view=initiative fetch and
+  // Close/Reopen calls to the selected project ("" in All-Projects mode).
+  window._wolfedenBeadsProjectId = function () { var pid = String(cockpit.beadsProjectId || ""); return pid === "__all__" ? "" : pid; };
   window._openNewBeadModal = openNewBeadModal;
   window._renderLegacyTasksBanner = renderLegacyTasksBanner;
   window._closeBeadModals = closeBeadModals;

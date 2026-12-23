@@ -1,0 +1,542 @@
+/* WolfeDen Initiative Detail & Active/Completed views (wp-06a.30)
+ *
+ * Companion stylesheet for js/initiative-detail.js, loaded from index.html by a
+ * single thin <link> tag (Monolith Freeze §22 — no inline <style> growth).
+ *
+ * Theming: every color comes from a theme token, never a raw literal in a
+ * component rule.
+ *   - The segmented toggle and the pill affordances live inside #tasksView,
+ *     which already redefines the --tk-* earth-tone tokens for both themes
+ *     (dark defaults + `:root[data-theme="light"] #tasksView` overrides in
+ *     index.html), so one rule set adapts to dark and light automatically.
+ *     Base (global --surface/--border/--text/...) fallbacks keep the module
+ *     correct if it is ever mounted outside #tasksView.
+ *   - The #initiativeDetailView overlay is appended to <body>, outside both
+ *     token scopes, so it carries its own --tk-* set with explicit dark
+ *     defaults and light overrides, mirroring the #beadShowView block.
+ * Responsive: touch targets follow the bar's 44px rule at ≤1180px, compact
+ * padding at ≤540px, full-sheet layout at ≤720px; reduced motion respected.
+ */
+
+/* ---- Active | Completed segmented toggle (inside #beadsInitHeader) ---- */
+.beads-init-view-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 10px;
+  background: var(--surface, #1a1613);
+  border: 1px solid var(--border, #332c25);
+  flex-shrink: 0;
+  min-width: 0;
+}
+.beads-init-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 32px;
+  padding: 4px 9px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted, #b3a798);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.beads-init-toggle-btn:hover {
+  color: var(--text, #ede4d5);
+  background: var(--hover, rgba(255, 255, 255, 0.06));
+}
+.beads-init-toggle-btn.is-active {
+  background: var(--elevated, #24201b);
+  color: var(--text, #ede4d5);
+  cursor: default;
+}
+.beads-init-toggle-count {
+  font-family: var(--mono, monospace);
+  font-size: 10.5px;
+  opacity: 0.85;
+}
+.beads-init-toggle-btn.is-active .beads-init-toggle-count {
+  color: var(--accent, #e89c52);
+  opacity: 1;
+}
+
+#tasksView .beads-init-view-toggle { background: var(--tk-well); border-color: var(--tk-border); }
+#tasksView .beads-init-toggle-btn { color: var(--tk-muted); }
+#tasksView .beads-init-toggle-btn:hover { color: var(--tk-text); background: var(--tk-card-hover); }
+#tasksView .beads-init-toggle-btn.is-active { background: var(--tk-card); color: var(--tk-cream); }
+#tasksView .beads-init-toggle-btn.is-active .beads-init-toggle-count { color: var(--tk-burnt); }
+
+/* Touch targets: iPad and below (mirrors the wp-bl9.2 initiative bar rules) */
+@media (max-width: 1180px) {
+  .beads-init-view-toggle { gap: 3px; padding: 3px; }
+  .beads-init-toggle-btn { min-height: 44px; padding: 6px 10px; }
+}
+@media (max-width: 540px) {
+  /* The host header row is flex-wrap: nowrap; at phone widths the toggle would
+     push the row past the viewport, so let it wrap onto a second line and keep
+     the compact touch-target sizing. */
+  #tasksView .beads-init-header { flex-wrap: wrap; }
+  .beads-init-view-toggle { padding: 2px; }
+  .beads-init-toggle-btn { padding: 5px 7px; gap: 3px; font-size: 11.5px; }
+  .beads-init-toggle-count { font-size: 10px; }
+}
+
+/* ---- Pill affordances: last-updated stamp + ID chip opens the detail ---- */
+.beads-init-pill-updated {
+  font-family: var(--mono, monospace);
+  font-size: 10px;
+  color: var(--dim, #9e9284);
+  white-space: nowrap;
+}
+#tasksView .beads-init-pill-updated { color: var(--tk-dim); }
+
+.beads-init-pill-id { cursor: pointer; border-radius: 4px; }
+.beads-init-pill-id:hover {
+  color: var(--accent, #e89c52);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+#tasksView .beads-init-pill-id:hover { color: var(--tk-burnt); }
+
+/* ---- Initiative detail overlay (#initiative=<id>) ---- */
+#initiativeDetailView {
+  --tk-canvas: #12100e;
+  --tk-well: #1a1613;
+  --tk-card: #24201b;
+  --tk-card-hover: #2b2620;
+  --tk-border: #332c25;
+  --tk-border-strong: #4a3f35;
+  --tk-cream: #f6efe2;
+  --tk-text: #ede4d5;
+  --tk-muted: #b3a798;
+  --tk-dim: #9e9284;
+  --tk-burnt: #e87a35;
+  --tk-burnt-hover: #f28a47;
+  --tk-burnt-ink: #1a120c;
+  --tk-burnt-soft: rgba(232, 122, 53, 0.14);
+  --tk-burnt-border: rgba(232, 122, 53, 0.52);
+  --tk-forest-bg: #1a3329;
+  --tk-forest-border: #2d5e47;
+  --tk-forest-fg: #86d9a5;
+  --tk-oxblood-bg: #381e1c;
+  --tk-oxblood-border: #7a3632;
+  --tk-oxblood-fg: #e47470;
+  --tk-oxblood-tint: rgba(56, 30, 28, 0.58);
+  --tk-scrim: rgba(8, 6, 4, 0.62);
+  --tk-shadow: rgba(0, 0, 0, 0.45);
+  display: none;
+  position: fixed;
+  inset: 0;
+  z-index: 1300;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+:root[data-theme="light"] #initiativeDetailView,
+body.theme-light #initiativeDetailView,
+body.light #initiativeDetailView {
+  --tk-canvas: #f3ede3;
+  --tk-well: #eae1d4;
+  --tk-card: #fffdf9;
+  --tk-card-hover: #ffffff;
+  --tk-border: #d9cebe;
+  --tk-border-strong: #bfa992;
+  --tk-cream: #241b15;
+  --tk-text: #342820;
+  --tk-muted: #5c4f42;
+  --tk-dim: #5c4f42;
+  --tk-burnt: #a6460c;
+  --tk-burnt-hover: #8f3a08;
+  --tk-burnt-ink: #fffdf9;
+  --tk-burnt-soft: rgba(166, 70, 12, 0.11);
+  --tk-burnt-border: rgba(166, 70, 12, 0.48);
+  --tk-forest-bg: #e3f1e8;
+  --tk-forest-border: #2d5e47;
+  --tk-forest-fg: #1b563c;
+  --tk-oxblood-bg: #f9e6e4;
+  --tk-oxblood-border: #b8443e;
+  --tk-oxblood-fg: #9c2b26;
+  --tk-oxblood-tint: rgba(249, 230, 228, 0.72);
+  --tk-scrim: rgba(60, 48, 36, 0.35);
+  --tk-shadow: rgba(60, 48, 36, 0.24);
+}
+#initiativeDetailView.open { display: flex; }
+/* Same specificity as .open but declared later: hidden always wins. */
+#initiativeDetailView[hidden] { display: none; }
+
+.initiative-detail-backdrop {
+  position: absolute;
+  inset: 0;
+  background: var(--tk-scrim);
+}
+.initiative-detail-shell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: min(880px, 100%);
+  max-height: min(86vh, 900px);
+  background: var(--tk-well);
+  border: 1px solid var(--tk-border-strong);
+  border-radius: 14px;
+  box-shadow: 0 24px 64px var(--tk-shadow);
+  overflow: hidden;
+}
+
+/* Topbar: Back · crumb · Copy ID · Close/Reopen */
+.initiative-detail-topbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  background: var(--tk-card);
+  border-bottom: 1px solid var(--tk-border);
+}
+.initiative-detail-back-btn,
+.initiative-detail-id-chip,
+.initiative-detail-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 34px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--tk-border);
+  background: var(--tk-well);
+  color: var(--tk-cream);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.initiative-detail-back-btn:hover,
+.initiative-detail-id-chip:hover {
+  border-color: var(--tk-border-strong);
+  background: var(--tk-card-hover);
+}
+.initiative-detail-crumb {
+  flex: 1 1 120px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--tk-muted);
+  font-size: 12px;
+}
+.initiative-detail-topbar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+.initiative-detail-id-chip {
+  font-family: var(--mono, monospace);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--tk-muted);
+  border-style: dashed;
+  border-color: var(--tk-border-strong);
+}
+.initiative-detail-id-chip.copied {
+  border-style: solid;
+  border-color: var(--tk-forest-border);
+  color: var(--tk-forest-fg);
+  background: var(--tk-forest-bg);
+}
+.initiative-detail-action-btn.danger {
+  background: var(--tk-oxblood-bg);
+  border-color: var(--tk-oxblood-border);
+  color: var(--tk-oxblood-fg);
+}
+.initiative-detail-action-btn:not(.danger) {
+  background: var(--tk-forest-bg);
+  border-color: var(--tk-forest-border);
+  color: var(--tk-forest-fg);
+}
+.initiative-detail-action-btn:disabled { opacity: 0.55; cursor: default; }
+.initiative-detail-action-btn[hidden] { display: none; }
+
+/* Error banner (role=status) with Retry */
+.initiative-detail-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 12px 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--tk-oxblood-bg);
+  border: 1px solid var(--tk-oxblood-border);
+  color: var(--tk-oxblood-fg);
+  font-size: 12px;
+}
+.initiative-detail-error[hidden] { display: none; }
+.initiative-detail-error .initiative-detail-action-btn {
+  margin-left: auto;
+  background: transparent;
+  border-color: currentColor;
+  color: inherit;
+}
+
+/* Body */
+.initiative-detail-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 0;
+  padding: 14px 16px 18px;
+  overflow-y: auto;
+  color: var(--tk-text);
+}
+.initiative-detail-loading {
+  padding: 24px 0;
+  text-align: center;
+  color: var(--tk-dim);
+  font-size: 12px;
+}
+.initiative-detail-title {
+  margin: 0 0 6px;
+  font-size: 18px;
+  font-weight: 800;
+  line-height: 1.3;
+  color: var(--tk-cream);
+}
+.initiative-detail-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.initiative-detail-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--tk-border);
+  background: var(--tk-card);
+  color: var(--tk-muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.initiative-detail-status-chip { font-weight: 700; }
+.initiative-detail-status-chip.is-open {
+  border-color: var(--tk-border-strong);
+  color: var(--tk-text);
+}
+.initiative-detail-status-chip.is-in_progress {
+  border-color: var(--tk-burnt-border);
+  background: var(--tk-burnt-soft);
+  color: var(--tk-burnt);
+}
+.initiative-detail-status-chip.is-blocked {
+  border-color: var(--tk-oxblood-border);
+  background: var(--tk-oxblood-bg);
+  color: var(--tk-oxblood-fg);
+}
+.initiative-detail-status-chip.is-closed {
+  border-color: var(--tk-forest-border);
+  background: var(--tk-forest-bg);
+  color: var(--tk-forest-fg);
+}
+.initiative-detail-desc {
+  margin: 8px 0 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--tk-text);
+  white-space: pre-wrap;
+}
+
+/* Progress */
+.initiative-detail-progress {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--tk-card);
+  overflow: hidden;
+}
+.initiative-detail-progress-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--tk-forest-border), var(--tk-forest-fg));
+  transition: width 0.25s ease;
+}
+
+/* Aggregate metric tiles */
+.initiative-detail-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(118px, 1fr));
+  gap: 8px;
+}
+.initiative-detail-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--tk-card);
+  border: 1px solid var(--tk-border);
+  min-width: 0;
+}
+.initiative-detail-tile-label {
+  font-size: 10.5px;
+  color: var(--tk-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.initiative-detail-tile-value {
+  font-family: var(--mono, monospace);
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--tk-cream);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Sections: agents, children, PRs */
+.initiative-detail-section { display: flex; flex-direction: column; }
+.initiative-detail-section-head {
+  margin: 0 0 8px;
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--tk-muted);
+}
+.initiative-detail-agents { display: flex; gap: 6px; flex-wrap: wrap; }
+.initiative-detail-agent {
+  display: inline-flex;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--tk-border);
+  background: var(--tk-card);
+  color: var(--tk-muted);
+  font-family: var(--mono, monospace);
+  font-size: 10.5px;
+}
+.initiative-detail-empty {
+  margin: 0;
+  font-size: 12px;
+  font-style: italic;
+  color: var(--tk-muted);
+}
+.initiative-detail-children { display: flex; flex-direction: column; gap: 6px; }
+.initiative-detail-child {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  width: 100%;
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--tk-card);
+  border: 1px solid var(--tk-border);
+  color: var(--tk-text);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.initiative-detail-child:hover {
+  border-color: var(--tk-border-strong);
+  background: var(--tk-card-hover);
+}
+.initiative-detail-child-status {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--tk-border-strong);
+  color: var(--tk-dim);
+  font-size: 10px;
+  font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.initiative-detail-child-status.is-in_progress {
+  border-color: var(--tk-burnt-border);
+  color: var(--tk-burnt);
+}
+.initiative-detail-child-status.is-blocked {
+  border-color: var(--tk-oxblood-border);
+  color: var(--tk-oxblood-fg);
+}
+.initiative-detail-child-status.is-closed {
+  border-color: var(--tk-forest-border);
+  color: var(--tk-forest-fg);
+}
+.initiative-detail-child-title {
+  flex: 1 1 160px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  color: var(--tk-cream);
+}
+.initiative-detail-child-id {
+  font-family: var(--mono, monospace);
+  font-size: 10px;
+  color: var(--tk-dim);
+  flex-shrink: 0;
+}
+.initiative-detail-child-meta {
+  flex-basis: 100%;
+  font-size: 10.5px;
+  color: var(--tk-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.initiative-detail-prs { display: flex; gap: 6px; flex-wrap: wrap; }
+.initiative-detail-pr {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--tk-border);
+  background: var(--tk-card);
+  color: var(--tk-muted);
+  font-family: var(--mono, monospace);
+  font-size: 11px;
+  text-decoration: none;
+  cursor: pointer;
+}
+a.initiative-detail-pr:hover {
+  border-color: var(--tk-burnt-border);
+  color: var(--tk-burnt);
+}
+.initiative-detail-pr-ci { font-size: 10px; color: var(--tk-dim); }
+
+/* Focus rings (tokens fall back to the global accent outside #tasksView) */
+.initiative-detail-view :focus-visible,
+.beads-init-toggle-btn:focus-visible,
+.beads-init-pill-id:focus-visible {
+  outline: 2px solid var(--tk-burnt, var(--accent, #e89c52));
+  outline-offset: 2px;
+}
+
+/* Responsive: phone-width sheet + compact tiles */
+@media (max-width: 720px) {
+  #initiativeDetailView { padding: 10px; }
+  .initiative-detail-shell { width: 100%; max-height: 94vh; border-radius: 12px; }
+  .initiative-detail-topbar-actions { margin-left: 0; width: 100%; }
+  .initiative-detail-title { font-size: 16px; }
+}
+@media (max-width: 540px) {
+  .initiative-detail-body { padding: 12px 12px 16px; }
+  .initiative-detail-metrics { grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); }
+  .initiative-detail-child { padding: 7px 8px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .initiative-detail-progress-fill { transition: none !important; }
+}
