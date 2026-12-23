@@ -75,6 +75,32 @@ COMPANION_DIAGRAM_SLUGS: tuple[str, ...] = (
     "council",
 )
 
+# Per-page storytelling arcs. Most concept pages share the classic arc; permissions-
+# guardrails carries the approved wp-643.20 v2 Gate 0 refresh, whose narrative
+# sections replace the old "Mental Model & Story" heading.
+CONCEPT_STORY_ARC: dict[str, tuple[str, ...]] = {
+    "permissions-guardrails": (
+        "at-a-glance",
+        "why-the-permission-system-is-built-this-way",
+        "interactive-visual",
+        "the-three-step-gate-0-pipeline-autonomous-in-fence",
+        "what-happens-when-a-request-gets-approved-the-direct-4100-return-chain",
+        "how-a-brand-new-alpha-runs-init-safely-before-it-has-a-project-fence",
+        "what-happens-when-you-change-the-paradigm",
+        "radical-honesty-what-gets-better-what-could-still-slip",
+        "how-to-use-it",
+        "rules-of-thumb",
+        "related-concepts",
+    ),
+}
+_DEFAULT_STORY_ARC: tuple[str, ...] = (
+    "at-a-glance",
+    "mental-model-story",
+    "how-to-use-it",
+    "rules-of-thumb",
+    "related-concepts",
+)
+
 EXTERNAL_CDN_RE = re.compile(
     r"https?://(?:fonts\.googleapis\.com|fonts\.gstatic\.com|cdn\.jsdelivr\.net|unpkg\.com|cdnjs\.cloudflare\.com)",
     re.IGNORECASE,
@@ -282,22 +308,106 @@ def test_ia_spec_and_all_16_concepts_exact_titles_and_structure(
         for qhref in parser.quickjump_hrefs:
             assert qhref.startswith("#")
             assert qhref[1:] in parser.h2_ids, f"Quick-Jump {qhref} target missing on {slug}"
-        for expected_sec in (
-            "at-a-glance",
-            "mental-model-story",
-            "how-to-use-it",
-            "rules-of-thumb",
-            "related-concepts",
-        ):
+        for expected_sec in CONCEPT_STORY_ARC.get(slug, _DEFAULT_STORY_ARC):
             assert expected_sec in parser.h2_ids, (
                 f"Missing storytelling arc heading #{expected_sec} on {slug}"
             )
+
+        if slug == "permissions-guardrails":
+            # wp-643.20 v2 refresh: the approved Gate 0 hierarchy copy replaced the
+            # old 3-tier router narrative; key phrases must survive the build.
+            for phrase in (
+                "Gate 0 Trust Fence",
+                "fail-closed, three-step checkpoint",
+                "Why the Permission System Is Built This Way",
+                "Autonomous In-Fence",
+                "Strict Allow-List",
+                "Human-Only",
+                "--dangerously-skip-permissions",
+                "gate0-tool-audit.jsonl",
+                "fail_closed:fence_violation",
+                "WOLFEDEN_SELF_INIT=1",
+                "fail_closed:missing_policy",
+                "permissions.json",
+                "human_approval_required",
+            ):
+                assert phrase in html_text, (
+                    f"v2 copy phrase missing on permissions-guardrails: {phrase!r}"
+                )
+            assert "3-Tier Delegated Trust Fence" not in html_text, (
+                "Stale v1 title phrase leaked into the built permissions-guardrails page"
+            )
+            assert "Mental Model &amp; Story" not in html_text, (
+                "Stale v1 'Mental Model & Story' heading leaked into the built page"
+            )
+            for heading_id in (
+                "the-three-step-gate-0-pipeline-autonomous-in-fence",
+                "what-happens-when-a-request-gets-approved-the-direct-4100-return-chain",
+                "how-a-brand-new-alpha-runs-init-safely-before-it-has-a-project-fence",
+                "radical-honesty-what-gets-better-what-could-still-slip",
+            ):
+                assert f'id="{heading_id}"' in html_text, (
+                    f"Missing v2 section id #{heading_id} on permissions-guardrails"
+                )
 
         # Grouped 4-section Concept Sidebar contains all 4 groups & active aria-current
         for grp in EXPECTED_GROUPS:
             assert f'<div class="concept-sidebar-group-title">{html.escape(grp)}</div>' in html_text
         assert f'href="/docs/concepts/{slug}" aria-current="page"' in html_text
         assert html.escape(exact_group) in html_text
+
+
+# ---------------------------------------------------------------------------
+# 1b. wp-643.20 v2 Simulator Port Contract (mount metadata + zero-inline CSP)
+# ---------------------------------------------------------------------------
+
+
+def test_permission_router_v2_mount_metadata_and_zero_inline_markup() -> None:
+    """The permission-router simulator mount carries v2 metadata and strict-CSP markup."""
+    diagrams_mod = _load_module("wolfepack_concepts_diagrams", CONCEPTS_DIR / "diagrams.py")
+    markup = diagrams_mod.render_concept_visual(
+        visual_kind="interactive",
+        visual_id="permission-router",
+        visual_focus="",
+        concept_title="Permissions & Guardrails",
+    )
+    assert 'data-concept-sim="permission-router"' in markup
+    assert 'class="concept-sim-stage" data-sim-stage' in markup
+    assert 'aria-label="Permissions &amp; Guardrails Simulator"' in markup
+    assert "Interactive Hierarchy &amp; Gate 0 Flow" in markup
+    assert "Permissions &amp; Guardrails Simulator" in markup
+    for phrase in (
+        "Autonomous In-Fence",
+        "Strict Allow-List",
+        "Human-Only",
+        "New Alpha /init",
+        "YOLO Mode",
+        ":4100",
+        "speed slider",
+    ):
+        assert phrase in markup, f"v2 simulator subtitle missing phrase: {phrase!r}"
+    # Strict CSP: the server-rendered mount carries no inline styles or scripts
+    assert 'style="' not in markup
+    assert "<script" not in markup
+
+
+def test_concepts_js_source_emits_zero_inline_styles() -> None:
+    """concepts.js must never write inline style attributes or CSSOM style (strict CSP)."""
+    js = (SITE_DIR / "static" / "concepts.js").read_text(encoding="utf-8")
+    assert ".style." not in js
+    assert 'setAttribute("style"' not in js
+    assert 'style="' not in js
+    # The v2 Gate 0 simulator port must be present with its tone-class hooks
+    for hook in (
+        "mountPermissionRouter",
+        "data-pg-mode",
+        "data-pg-speed-slider",
+        "data-pg-toggle-play",
+        "data-pg-reset",
+        "pg-pt-",
+        "WOLFEDEN_SELF_INIT=1",
+    ):
+        assert hook in js, f"concepts.js missing v2 simulator hook: {hook!r}"
 
 
 # ---------------------------------------------------------------------------
@@ -486,16 +596,70 @@ def test_playwright_concepts_hub_simulators_and_diagrams_dark_light_desktop_mobi
                         )
                         assert focused_bead == "b3", f"{tag}: focus lost after SVG bead activation: {focused_bead!r}"
 
-                        # 6. 3-Tier Permission Router (/docs/concepts/permissions-guardrails)
+                        # 6. Permissions & Guardrails Simulator v2 — Gate 0 hierarchy flow
+                        #    (/docs/concepts/permissions-guardrails, wp-643.20)
                         page.goto(f"{base}/docs/concepts/permissions-guardrails", wait_until="networkidle")
                         page.wait_for_selector('[data-concept-sim="permission-router"][data-sim-ready="true"]')
                         _assert_no_overflow(page, f"{tag}-permission-router")
-                        assert "Tier 1" in page.locator(".concept-sim").inner_text()
-                        page.locator('[data-perm-scenario="edit-worktree"]').click()
-                        assert "Tier 2" in page.locator(".concept-sim").inner_text()
-                        page.locator('[data-perm-scenario="read-secrets"]').click()
-                        assert "Tier 3" in page.locator(".concept-sim").inner_text()
-                        assert "403 human_approval_required" in page.locator(".concept-sim").inner_text()
+                        sim = page.locator('[data-concept-sim="permission-router"]')
+                        # Five paradigm tabs, Autonomous In-Fence selected by default
+                        assert sim.locator(".pg-mode-btn").count() == 5
+                        assert sim.locator('[data-pg-mode="autonomous"]').get_attribute("aria-selected") == "true"
+                        # Speed slider spans 0.20x-1.00x with a 0.55x default and live readout
+                        speed = sim.locator("[data-pg-speed-slider]")
+                        assert speed.get_attribute("min") == "0.2"
+                        assert speed.get_attribute("max") == "1.0"
+                        assert speed.get_attribute("step") == "0.05"
+                        assert speed.input_value() == "0.55"
+                        assert sim.locator("[data-pg-speed-val]").inner_text() == "0.55x"
+                        speed.evaluate(
+                            "(el) => { el.value = '0.8'; el.dispatchEvent(new Event('input', { bubbles: true })); }"
+                        )
+                        assert sim.locator("[data-pg-speed-val]").inner_text() == "0.80x"
+                        # Strict CSP: the JS-mounted simulator adds zero inline styles / scripts
+                        assert page.evaluate(
+                            "() => document.querySelectorAll('[data-concept-sim=\"permission-router\"] [style],"
+                            " [data-concept-sim=\"permission-router\"] script').length"
+                        ) == 0
+                        # Pause first: mode-tab swaps are synchronous, and pausing freezes the
+                        # animation engine so the scorecard assertions below stay deterministic
+                        sim.locator("[data-pg-toggle-play]").click()
+                        assert sim.locator("[data-pg-toggle-play]").inner_text() == "Resume"
+                        sim.locator("[data-pg-reset]").click()
+                        assert sim.locator('[data-pg-stat="clean"]').inner_text() == "0"
+                        assert sim.locator('[data-pg-stat="stalls"]').inner_text() == "0"
+                        assert sim.locator('[data-pg-stat="rules"]').inner_text() == "0"
+                        # Mode tabs swap gate copy, probe sets and hierarchy labels
+                        sim.locator('[data-pg-mode="strict"]').click()
+                        assert sim.locator('[data-pg-mode="strict"]').get_attribute("aria-selected") == "true"
+                        assert "STRICT ALLOW-LIST" in sim.locator("[data-pg-gate-kicker]").text_content()
+                        assert sim.locator(".pg-probe-btn").count() == 8
+                        sim.locator('[data-pg-mode="alpha_init"]').click()
+                        assert sim.locator(".pg-probe-btn").count() == 7
+                        assert sim.locator("[data-pg-node-alpha-tag]").text_content() == "SELF-INIT"
+                        sim.locator('[data-pg-mode="yolo"]').click()
+                        assert "GATE 0 REMOVED" in sim.locator("[data-pg-gate-kicker]").text_content()
+                        assert sim.locator('[data-pg-stat="wall"]').inner_text() == "0"
+                        sim.locator('[data-pg-mode="human_only"]').click()
+                        assert "HUMAN-ONLY LOCKDOWN" in sim.locator("[data-pg-gate-kicker]").text_content()
+                        sim.locator('[data-pg-mode="autonomous"]').click()
+                        assert sim.locator("[data-pg-gate-kicker]").text_content().startswith(
+                            "GATE 0 PRETOOLUSE HOOK · AUTONOMOUS IN-FENCE"
+                        )
+                        # Resume: Play/Pause label flips back and the live engine audits the
+                        # opening wave — a first-pass 200 AUTO and a 403 Tier-3 block
+                        sim.locator("[data-pg-toggle-play]").click()
+                        assert sim.locator("[data-pg-toggle-play]").inner_text() == "Pause"
+                        page.wait_for_function(
+                            "() => { const el = document.querySelector('[data-pg-audit-feed]');"
+                            " return el !== null && el.textContent.includes('200 AUTO'); }",
+                            timeout=20000,
+                        )
+                        page.wait_for_function(
+                            "() => { const el = document.querySelector('[data-pg-audit-feed]');"
+                            " return el !== null && el.textContent.includes('403 BLOCKED'); }",
+                            timeout=20000,
+                        )
 
                     # B. Verify all 7 companion inline editorial SVG diagrams render crisply (desktop light)
                     if vp_name == "desktop":

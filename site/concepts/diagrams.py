@@ -51,9 +51,9 @@ def _render_simulator_mount(visual_id: str, visual_focus: str, concept_title: st
             "Click Beads to cycle open, in_progress, blocked, and closed states and watch downstream blockers and the Initiative rollup react live.",
         ),
         "permission-router": (
-            "Interactive Trust Fence · Choose a Tool Call",
-            "3-Tier Permission Router",
-            "Toggle realistic agent actions to see which run automatically (Tier 1), delegate inside the fence (Tier 2), or hit the Human CEO wall (Tier 3).",
+            "Interactive Hierarchy & Gate 0 Flow",
+            "Permissions & Guardrails Simulator",
+            "Slow the speed slider to read every step: work flows down the hierarchy, blocked calls climb up for approval, and approvals shoot directly back via :4100 — across Autonomous In-Fence, Strict Allow-List, Human-Only, New Alpha /init, and YOLO Mode.",
         ),
     }
     kicker, heading, subtitle = meta.get(

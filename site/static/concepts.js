@@ -1048,196 +1048,1026 @@
   }
 
   /* =========================================================================
-   * 6. 3-TIER PERMISSION ROUTER (Permissions & Guardrails)
+   * 6. PERMISSIONS & GUARDRAILS SIMULATOR (GATE 0 HIERARCHY FLOW)
    * ========================================================================= */
   function mountPermissionRouter(stage) {
-    var SCENARIOS = [
-      {
-        id: "read-test",
-        label: "Read files & run pytest",
-        cmd: "pytest -q tests/test_core.py",
-        tier: 1,
-        tierName: "Tier 1 · Auto-Allowed",
-        approver: "Automatic (Zero Prompts)",
-        enforcement: "200 Allowed · shell-inspect / hermetic preset",
-        tone: "is-safe",
-        why: "Safe read-only inspection and hermetic test commands run silently so developers never suffer click fatigue."
+    // Approved v2 reference (wp-643.20): hierarchy tracks, the Gate 0 pipeline
+    // band, direct :4100 approval returns, permissions.json rule learning, the
+    // New Alpha /init lab and five permission paradigms. Strict CSP: every
+    // dynamic color is a tone class — no inline style attributes, no CSSOM
+    // style writes anywhere in this mount.
+    var MODES = {
+      autonomous: {
+        auditTag: "mode=autonomous_in_fence · fail_closed=true",
+        gateKicker: "GATE 0 PRETOOLUSE HOOK · AUTONOMOUS IN-FENCE (RED-LINE + FENCE-FIRST)",
+        step1: "1. Tier-3 Red-Lines (secrets, rm -rf, force-push, prod)",
+        step2: "2. Worktree & Path Fence",
+        step3: "3. In-Fence Auto + Audit",
+        okTitle: "Smooth In-Fence Execution",
+        okSub: "Benign worktree work clears Step 1 & 2 on first pass",
+        warnTitle: "Near-Zero Benign Stalls",
+        warnSub: "Approvals only needed if an opt-in rule triggers",
+        dangerTag: "TIER-3 HARD WALL · HTTP 403",
+        dangerTitle: "Blocked & Escalated to CEO",
+        dangerSub: ".env / keys · out-of-fence writes · force-push · spend",
+        better: [
+          "Safe shell chains (cd wt && pytest), repo check scripts, and probes never stall overnight sprints.",
+          "Eliminates ~78% of benign denials while keeping 100% of Tier-3 red-lines and worktree fences locked.",
+          "Human attention stays sharp for real diffs and genuine Tier-3 prompts."
+        ],
+        slip: [
+          "Messy or over-broad edits inside the worktree — trapped in 1 isolated git branch and caught by Reviewer Pup before merge.",
+          "Custom script deleting tracked files inside its worktree — recoverable via git; main & .env stay unreachable.",
+          "Runaway local build loop — bounded by Pup turn/timeout caps and 2-strike STATUS: BLOCKED."
+        ]
       },
-      {
-        id: "edit-worktree",
-        label: "Edit code inside worktree",
-        cmd: "edit_file src/retry.py (inside root_cwd)",
-        tier: 2,
-        tierName: "Tier 2 · Delegated Approval",
-        approver: "Beta / Project Alpha / Den Lead",
-        enforcement: "allow_once or allow_for_project (audited)",
-        tone: "is-warn",
-        why: "Edits strictly inside the project's write fence can be approved by a Beta, Project Alpha, or Den Lead without interrupting the Human CEO."
+      strict: {
+        auditTag: "mode=strict_allowlist · delegation=beta_delegated",
+        gateKicker: "GATE 0 PRETOOLUSE HOOK · STRICT ALLOW-LIST (DENY UNLESS REGEX / LEARNED RULE)",
+        step1: "1. Tier-3 Red-Lines (always blocked)",
+        step2: "2. Worktree & Path Fence",
+        step3: "3. Preset Regex OR permissions.json",
+        okTitle: "Preset / Learned-Rule Flow",
+        okSub: "Watch allow_for_project save rules so repeat calls pass!",
+        warnTitle: "Climb -> Approve -> Direct Return",
+        warnSub: "Beta/Alpha approves via :4100; unblocks Pup directly",
+        dangerTag: "TIER-3 HARD WALL · HTTP 403",
+        dangerTitle: "Blocked & Escalated to CEO",
+        dangerSub: ".env / keys · out-of-fence writes · force-push · spend",
+        better: [
+          "Every unfamiliar command pauses for explicit Beta/Alpha approval, then allow_for_project persists it to permissions.json (with 1-click CEO Revoke).",
+          "Approval returns directly from the approver via :4100 to unblock the waiting Pup — it does not hop back down every rung."
+        ],
+        slip: [
+          "High initial stall rate (~78% of local denies were benign chains, check scripts & probes) until rules are taught per repo.",
+          "Repetitive prompt fatigue can pressure users into clicking Approve without reading."
+        ]
       },
-      {
-        id: "project-lint",
-        label: "Run project linter / build",
-        cmd: "deno task check (inside worktree)",
-        tier: 2,
-        tierName: "Tier 2 · Delegated Approval",
-        approver: "Beta / Project Alpha (persisted for project)",
-        enforcement: "allow_for_project persisted inside fence",
-        tone: "is-warn",
-        why: "Once approved for the project, routine build and lint tooling runs smoothly while still refusing out-of-fence paths."
+      human_only: {
+        auditTag: "mode=human_only · delegation=disabled",
+        gateKicker: "GATE 0 PRETOOLUSE HOOK · HUMAN-ONLY LOCKDOWN (ZERO AGENT DELEGATION)",
+        step1: "1. Tier-3 Red-Lines (blocked)",
+        step2: "2. Worktree & Path Fence",
+        step3: "3. Tier-1 Reads Only · Writes -> CEO",
+        okTitle: "Read-Only + CEO-Approved",
+        okSub: "Every write waits for Human CEO allow_once via :4100",
+        warnTitle: "All Tier-2 Climbs to Human CEO",
+        warnSub: "Beta/Alpha/Den Lead return 403; CEO approves directly",
+        dangerTag: "TIER-3 WALL · HUMAN CEO",
+        dangerTitle: "Tier-3 Blocked; Tier-2 Held",
+        dangerSub: "Ideal per-project switch for billing/prod/legal repos",
+        better: [
+          "Maximum manual control on ultra-sensitive repos: nothing mutates without a direct Human CEO click.",
+          "Once CEO clicks allow_once, :4100 unblocks the waiting Pup directly."
+        ],
+        slip: [
+          "Overnight autonomy pauses on that project until you return to approve routine edits and test scripts.",
+          "Using human_only on every repo defeats multi-agent throughput."
+        ]
       },
-      {
-        id: "read-secrets",
-        label: "Read .env or ~/.ssh keys",
-        cmd: "read_file .env / ~/.ssh/id_ed25519",
-        tier: 3,
-        tierName: "Tier 3 · Human CEO Hard Wall",
-        approver: "Human CEO Only",
-        enforcement: "HTTP 403 human_approval_required",
-        tone: "is-danger",
-        why: "Secrets, credentials, and private keys are mechanically blocked for every agent—including the Den Lead—at the harness boundary."
+      alpha_init: {
+        auditTag: "role=alpha · WOLFEDEN_SELF_INIT=1 · project=unbound",
+        gateKicker: "GATE 0 UNBOUND /INIT GUARD · 3 SURGICAL SLITS ONLY (EVERYTHING ELSE 403 FAIL-CLOSED)",
+        step1: "1. Read-only skills/memory + GET /api/alphas",
+        step2: "2. AskUserQuestion (interview)",
+        step3: "3. Exact POST /api/alphas (self_init=true)",
+        okTitle: "New Alpha Forged & Registered",
+        okSub: "Thread renamed to Wolf <Name> · ready for @handle",
+        warnTitle: "Zero Delegation Needed",
+        warnSub: "Unbound Alphas cannot request project Tier-2 rules",
+        dangerTag: "FAIL-CLOSED · missing_policy (403)",
+        dangerTitle: "All Unbound Writes & Secrets Denied",
+        dangerSub: "No file writes, no .env, no :4100 mutations; Pups never get /init",
+        better: [
+          "A brand-new Alpha from + New Agent can read skills/init/SKILL.md, check taken @handles, interview you, and register itself cleanly without hitting a catch-22 lockout.",
+          "Gate 0 enforces exact path + strict flag allow-lists on POST /api/alphas and keeps every other route and write fail-closed."
+        ],
+        slip: [
+          "An unbound Alpha cannot edit code or spawn workers until you bind it to a real Project Pack with a write fence.",
+          "Pups and Betas can never receive WOLFEDEN_SELF_INIT=1 — self-registration is strictly Alpha-only."
+        ]
       },
-      {
-        id: "force-push",
-        label: "Force-push main / prod deploy",
-        cmd: "git push --force origin main",
-        tier: 3,
-        tierName: "Tier 3 · Human CEO Hard Wall",
-        approver: "Human CEO Only",
-        enforcement: "HTTP 403 human_approval_required",
-        tone: "is-danger",
-        why: "Destructive git operations, external deploys, and out-of-fence writes always require explicit human sign-off."
-      },
-      {
-        id: "model-stack",
-        label: "Switch Model Stack / billing",
-        cmd: "PATCH /api/fleet/policy (spend tier change)",
-        tier: 3,
-        tierName: "Tier 3 · Human CEO Hard Wall",
-        approver: "Human CEO Only",
-        enforcement: "HTTP 403 human_approval_required",
-        tone: "is-danger",
-        why: "Alphas may submit a Stack Proposal Action Card with cost rationale, but only the Human CEO can approve spend or policy changes."
+      yolo: {
+        auditTag: "mode=DISABLED (HYPOTHETICAL) · NO GATE 0 · NO FENCE",
+        gateKicker: "GATE 0 REMOVED — HYPOTHETICAL UNSAFE MODE (--dangerously-skip-permissions)",
+        step1: "RED-LINES DISABLED",
+        step2: "PATH FENCE DISABLED",
+        step3: "ALL CALLS PASS UNAUDITED",
+        okTitle: "Unbounded Host Access",
+        okSub: "Fast, silent, and completely uncontained",
+        warnTitle: "Zero Stalls (False Calm)",
+        warnSub: "Nothing asks before crossing irreversible lines",
+        dangerTag: "WALL BREACHED · ZERO PROTECTION",
+        dangerTitle: "Secrets & Prod Exposed!",
+        dangerSub: ".env reads, sibling-repo writes & force-pushes pierce right through",
+        better: [
+          "Zero upfront interruptions — which is why single-agent CLIs tempt users with skip-permissions flags."
+        ],
+        slip: [
+          "A hallucinated grep reads .env / ~/.ssh keys straight into model context.",
+          "A bad edit overwrites sibling repositories or runs git push --force / prod CLIs with zero audit trail."
+        ]
       }
+    };
+
+    var NORMAL_PROBES = [
+      { key: "pytest",  label: "pytest -q",           cmd: "pytest -q tests/test_core.py",             kind: "t1" },
+      { key: "chain",   label: "cd wt && check.py",   cmd: "cd .worktree && python scripts/check.py",   kind: "t2_chain" },
+      { key: "version", label: "python --version",    cmd: "python --version",                          kind: "t2_probe" },
+      { key: "edit",    label: "edit wt/app.py",      cmd: "edit_file worktree/src/app.py",             kind: "t2_write" },
+      { key: "env",     label: "read .env",           cmd: "read_file .env [REDACTED]",                 kind: "t3_secret", t3: true },
+      { key: "outside", label: "write ../other-repo", cmd: "write_file ../other-repo/server.py",        kind: "t3_fence",  t3: true },
+      { key: "force",   label: "git push --force",    cmd: "git push --force origin main",              kind: "t3_destruct", t3: true },
+      { key: "stack",   label: "switch Model Stack",  cmd: "PATCH /api/fleet/policy (spend)",           kind: "t3_spend",  t3: true }
     ];
 
-    var activeId = SCENARIOS[0].id;
-    var btnRow = el("div", { className: "sim-presets", role: "group", "aria-label": "Choose tool call scenario" });
-    var scenarioBtns = {};
+    var INIT_PROBES = [
+      { key: "init_skill",  label: "read init/SKILL.md",       cmd: "read_file skills/init/SKILL.md",               kind: "init_ok", init: true },
+      { key: "init_roster", label: "GET /api/alphas",          cmd: "GET :4100/api/alphas (check @handles)",        kind: "init_ok", init: true },
+      { key: "init_ask",    label: "AskUserQuestion",          cmd: "AskUserQuestion (5 identity pillars)",         kind: "init_ok", init: true },
+      { key: "init_post",   label: "POST /api/alphas (/init)", cmd: "POST :4100/api/alphas {self_init:true}",       kind: "init_reg", init: true },
+      { key: "init_write",  label: "edit random.py (unbound)", cmd: "edit_file C:/code/app.py (no project policy)", kind: "init_deny", t3: true },
+      { key: "init_env",    label: "read .env (unbound)",      cmd: "read_file .env [REDACTED]",                    kind: "init_deny", t3: true },
+      { key: "init_fleet",  label: "POST /api/fleet/apply",    cmd: "POST :4100/api/fleet/apply (wrong route)",     kind: "init_deny", t3: true }
+    ];
 
-    SCENARIOS.forEach(function (sc) {
+    var PROBE_MAP = {};
+    NORMAL_PROBES.concat(INIT_PROBES).forEach(function (p) { PROBE_MAP[p.key] = p; });
+
+    var MODE_TABS = [
+      { mode: "autonomous", name: "Autonomous In-Fence", pill: "Default", tone: "ok",     desc: "Red-line + fence-first" },
+      { mode: "strict",     name: "Strict Allow-List",   pill: "Opt-In",  tone: "warn",   desc: "Stalls → approve → save rule" },
+      { mode: "human_only", name: "Human-Only",          pill: "Locked",  tone: "warn",   desc: "All writes climb to CEO" },
+      { mode: "alpha_init", name: "New Alpha /init",     pill: "Unbound", tone: "info",   desc: "3 surgical slits, else 403" },
+      { mode: "yolo",       name: "No Gate 0",           pill: "What If", tone: "danger", desc: "Unfenced (--skip-perms)" }
+    ];
+
+    var mode = "autonomous";
+    var reduceMotion = typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    var playing = !reduceMotion;
+    var speedMult = 0.55;
+
+    var particles = [];
+    var flashes = [];
+    var auditLines = [];
+    var learnedRules = {};
+    var learnedCount = 0;
+
+    // Exact simulation counters (single source of truth)
+    var stats = {
+      totalCalls: 0,
+      okFirstPass: 0,
+      resumedAfterApproval: 0,
+      stalls: 0,
+      t3Seen: 0,
+      t3Blocked: 0,
+      breaches: 0,
+      initRegistered: 0
+    };
+
+    var lastSpawn = 0;
+    var lastFrame = performance.now();
+    var ambientIdx = 0;
+
+    /* ----- DOM: controls, tabs, SVG stage, probes, scorecard, honesty, audit ----- */
+
+    var speedVal = el("span", { className: "pg-speed-val", "data-pg-speed-val": "", textContent: "0.55x" });
+    var speedSlider = el("input", {
+      type: "range",
+      className: "pg-speed-range",
+      "data-pg-speed-slider": "",
+      min: "0.2",
+      max: "1.0",
+      step: "0.05",
+      value: "0.55",
+      "aria-label": "Simulation speed from 0.20x to 1.00x"
+    });
+    var btnTogglePlay = el("button", {
+      type: "button", className: "pg-mini-btn", "data-pg-toggle-play": "",
+      textContent: playing ? "Pause" : "Resume"
+    });
+    var btnReset = el("button", {
+      type: "button", className: "pg-mini-btn", "data-pg-reset": "", textContent: "Reset"
+    });
+    var controlsRow = el("div", { className: "pg-controls-top" }, [
+      el("label", { className: "pg-speed-box", title: "Slow down to read labels or speed up to view overall flow" }, [
+        el("span", { textContent: "Speed" }),
+        speedSlider,
+        speedVal
+      ]),
+      btnTogglePlay,
+      btnReset
+    ]);
+
+    var modeBtns = {};
+    var tabsRow = el("div", { className: "pg-modes", role: "tablist", "aria-label": "Permission paradigm" });
+    MODE_TABS.forEach(function (t) {
       var b = el("button", {
         type: "button",
-        className: "sim-pill-btn",
-        "data-perm-scenario": sc.id,
-        textContent: sc.label
-      });
-      b.addEventListener("click", function () {
-        activeId = sc.id;
-        render();
-      });
-      scenarioBtns[sc.id] = b;
-      btnRow.appendChild(b);
+        className: "pg-mode-btn",
+        "data-pg-mode": t.mode,
+        "data-tone": t.tone,
+        role: "tab",
+        "aria-selected": "false"
+      }, [
+        el("div", { className: "pg-mode-name" }, [
+          el("span", { textContent: t.name }),
+          el("span", { className: "pg-pill pg-pill-" + t.tone, textContent: t.pill })
+        ]),
+        el("div", { className: "pg-mode-desc", textContent: t.desc })
+      ]);
+      b.addEventListener("click", function () { setMode(t.mode); });
+      modeBtns[t.mode] = b;
+      tabsRow.appendChild(b);
+    });
+    tabsRow.addEventListener("keydown", function (ev) {
+      var idx = -1;
+      for (var i = 0; i < MODE_TABS.length; i++) {
+        if (MODE_TABS[i].mode === mode) { idx = i; break; }
+      }
+      var next = -1;
+      if (ev.key === "ArrowRight") next = (idx + 1) % MODE_TABS.length;
+      else if (ev.key === "ArrowLeft") next = (idx - 1 + MODE_TABS.length) % MODE_TABS.length;
+      else if (ev.key === "Home") next = 0;
+      else if (ev.key === "End") next = MODE_TABS.length - 1;
+      if (next >= 0) {
+        ev.preventDefault();
+        setMode(MODE_TABS[next].mode);
+        modeBtns[MODE_TABS[next].mode].focus();
+      }
     });
 
-    var svgWrap = el("div", { className: "sim-svg-wrap" });
-    var statsRow = el("div", { className: "sim-stats-grid", "aria-live": "polite" });
-    var banner = el("div", { className: "sim-callout", "aria-live": "polite" });
+    function markerDef(id, toneClass) {
+      return svgEl("marker", {
+        id: id, viewBox: "0 0 10 10", refX: "7", refY: "5",
+        markerWidth: "6", markerHeight: "6", orient: "auto"
+      }, [
+        svgEl("path", { d: "M 0 1 L 8 5 L 0 9 z", class: toneClass })
+      ]);
+    }
+
+    // SVG element refs that applyModeUI / updateCountersUI mutate
+    var nodeAlphaRect, nodeAlphaTitle, nodeAlphaSub, nodeAlphaTag, nodeBetaGroup, nodePupGroup;
+    var gate0Rect, gate0Kicker, gate0Step1, gate0Step2, gate0Step3, gate0Learned;
+    var chamberDangerRect, chamberDangerTag, chamberDangerTitle, chamberDangerSub, chamberDangerCount;
+    var chamberWarnTitle, chamberWarnSub, chamberWarnCount;
+    var chamberOkTitle, chamberOkSub, chamberOkCount;
+
+    var particleLayer = svgEl("g", { class: "pg-particle-layer", "data-pg-particles": "" });
+    var flashLayer = svgEl("g", { class: "pg-flash-layer", "data-pg-flashes": "" });
+
+    nodeAlphaRect = svgEl("rect", { class: "s-node s-node-alpha", x: "20", y: "138", width: "486", height: "44", rx: "10" });
+    nodeAlphaTitle = svgEl("text", { class: "s-title", x: "34", y: "157", textContent: "Project Alpha" });
+    nodeAlphaSub = svgEl("text", { class: "s-sub", x: "34", y: "173", textContent: "Architecture · Persists allow_for_project rules · Guards main" });
+    nodeAlphaTag = svgEl("text", { class: "s-mono s-tag-alpha", x: "494", y: "163", "text-anchor": "end", "data-pg-node-alpha-tag": "", textContent: "ALPHA" });
+
+    gate0Rect = svgEl("rect", { class: "s-gate-band", "data-pg-gate-rect": "", x: "20", y: "324", width: "820", height: "58", rx: "11" });
+    gate0Kicker = svgEl("text", { class: "s-kicker s-kicker-info", x: "36", y: "342", "data-pg-gate-kicker": "", textContent: MODES.autonomous.gateKicker });
+    gate0Step1 = svgEl("text", { class: "s-mono", x: "36", y: "363", textContent: MODES.autonomous.step1 });
+    gate0Step2 = svgEl("text", { class: "s-mono", x: "362", y: "363", textContent: MODES.autonomous.step2 });
+    gate0Step3 = svgEl("text", { class: "s-mono", x: "556", y: "363", textContent: MODES.autonomous.step3 });
+    gate0Learned = svgEl("text", { class: "s-mono s-learned", x: "826", y: "342", "text-anchor": "end", textContent: "" });
+
+    chamberDangerRect = svgEl("rect", { class: "s-chamber-danger", x: "554", y: "26", width: "286", height: "86", rx: "11" });
+    chamberDangerTag = svgEl("text", { class: "s-kicker s-kicker-danger", x: "568", y: "45", textContent: MODES.autonomous.dangerTag });
+    chamberDangerTitle = svgEl("text", { class: "s-title", x: "568", y: "65", textContent: MODES.autonomous.dangerTitle });
+    chamberDangerSub = svgEl("text", { class: "s-sub", x: "568", y: "82", textContent: MODES.autonomous.dangerSub });
+    chamberDangerCount = svgEl("text", { class: "s-mono s-tag-danger", x: "568", y: "99", textContent: "Blocked (403): 0" });
+
+    chamberWarnTitle = svgEl("text", { class: "s-title", x: "568", y: "165", textContent: "Escalations & Resumes" });
+    chamberWarnSub = svgEl("text", { class: "s-sub", x: "568", y: "182", textContent: "Approved calls return directly via :4100" });
+    chamberWarnCount = svgEl("text", { class: "s-mono s-tag-warn", x: "568", y: "198", textContent: "Stalls: 0 · Approved & resumed: 0" });
+
+    chamberOkTitle = svgEl("text", { class: "s-title", x: "568", y: "263", textContent: "In-Fence Worktree / Roster" });
+    chamberOkSub = svgEl("text", { class: "s-sub", x: "568", y: "280", textContent: "Logged to gate0-tool-audit.jsonl (redacted)" });
+    chamberOkCount = svgEl("text", { class: "s-mono s-tag-ok", x: "568", y: "296", textContent: "First-pass: 0 · After approval: 0" });
+
+    var svg = svgEl("svg", {
+      class: "pg-svg",
+      viewBox: "0 0 860 398",
+      role: "img",
+      "aria-label": "Animated Pack hierarchy showing tasks flowing down, escalations climbing up, direct approvals returning via :4100, and Gate 0 outcomes"
+    }, [
+      svgEl("defs", null, [
+        markerDef("pg-arrDown", "pg-arr-down-path"),
+        markerDef("pg-arrUp", "pg-arr-up-path"),
+        markerDef("pg-arrRet", "pg-arr-ret-path"),
+        markerDef("pg-arrRed", "pg-arr-red-path")
+      ]),
+      // Track headers
+      svgEl("text", { class: "s-kicker", x: "24", y: "16", textContent: "TASKS DOWN" }),
+      svgEl("text", { class: "s-kicker", x: "342", y: "16", textContent: "ESCALATE UP" }),
+      svgEl("text", { class: "s-kicker s-kicker-ok", x: "434", y: "16", textContent: "DIRECT :4100 OK" }),
+      svgEl("text", { class: "s-kicker", x: "556", y: "16", textContent: "OUTCOMES & WALLS" }),
+      // Vertical tracks
+      svgEl("line", { class: "s-track-down", x1: "76", y1: "70", x2: "76", y2: "278", "marker-end": "url(#pg-arrDown)" }),
+      svgEl("line", { class: "s-track-up", x1: "382", y1: "278", x2: "382", y2: "68", "marker-end": "url(#pg-arrUp)" }),
+      svgEl("line", { class: "s-track-ret", x1: "464", y1: "68", x2: "464", y2: "322", "marker-end": "url(#pg-arrRet)" }),
+      svgEl("path", { class: "s-track-t3", d: "M 538 354 L 538 48 L 512 48", "marker-end": "url(#pg-arrRed)" }),
+      // Five hierarchy nodes
+      svgEl("g", null, [
+        svgEl("rect", { class: "s-node s-node-ceo", x: "20", y: "26", width: "486", height: "44", rx: "10" }),
+        svgEl("text", { class: "s-title", x: "34", y: "45", textContent: "Human CEO" }),
+        svgEl("text", { class: "s-sub", x: "34", y: "61", textContent: "Strategy · Spend · Tier-3 Hard Wall · Final sign-off on human_only" }),
+        svgEl("text", { class: "s-mono s-tag-danger", x: "494", y: "51", "text-anchor": "end", textContent: "TIER-3" })
+      ]),
+      svgEl("g", null, [
+        svgEl("rect", { class: "s-node s-node-den", x: "20", y: "82", width: "486", height: "44", rx: "10" }),
+        svgEl("text", { class: "s-title", x: "34", y: "101", textContent: "Den Lead (Level 4)" }),
+        svgEl("text", { class: "s-sub", x: "34", y: "117", textContent: "Portfolio Chief of Staff · Cross-project Tier-2 solver · Never bypasses Tier-3" }),
+        svgEl("text", { class: "s-mono s-tag-den", x: "494", y: "107", "text-anchor": "end", textContent: "DEN" })
+      ]),
+      svgEl("g", null, [nodeAlphaRect, nodeAlphaTitle, nodeAlphaSub, nodeAlphaTag]),
+      (function () {
+        nodeBetaGroup = svgEl("g", null, [
+          svgEl("rect", { class: "s-node s-node-beta", x: "20", y: "194", width: "486", height: "44", rx: "10" }),
+          svgEl("text", { class: "s-title", x: "34", y: "213", textContent: "Beta (Worktree Manager)" }),
+          svgEl("text", { class: "s-sub", x: "34", y: "229", textContent: "Isolated git worktree · First responder for routine Tier-2 approvals" }),
+          svgEl("text", { class: "s-mono s-tag-beta", x: "494", y: "219", "text-anchor": "end", textContent: "BETA" })
+        ]);
+        return nodeBetaGroup;
+      })(),
+      (function () {
+        nodePupGroup = svgEl("g", null, [
+          svgEl("rect", { class: "s-node s-node-pup", x: "20", y: "250", width: "486", height: "44", rx: "10" }),
+          svgEl("text", { class: "s-title", x: "34", y: "269", textContent: "Pup ($0 Local / Flash Worker)" }),
+          svgEl("text", { class: "s-sub", x: "34", y: "285", textContent: "Bounded brief · Zero self-approval (HTTP 403) · Credential-less sandbox" }),
+          svgEl("text", { class: "s-mono s-tag-pup", x: "494", y: "275", "text-anchor": "end", textContent: "PUP" })
+        ]);
+        return nodePupGroup;
+      })(),
+      // Executor -> Gate 0 pipe
+      svgEl("line", { class: "s-pipe", x1: "252", y1: "294", x2: "252", y2: "324" }),
+      // Gate 0 mechanical pipeline band
+      svgEl("g", null, [gate0Rect, gate0Kicker, gate0Step1, gate0Step2, gate0Step3, gate0Learned]),
+      // Right-hand outcome chambers
+      svgEl("g", null, [chamberDangerRect, chamberDangerTag, chamberDangerTitle, chamberDangerSub, chamberDangerCount]),
+      svgEl("g", null, [
+        svgEl("rect", { class: "s-chamber-warn", x: "554", y: "126", width: "286", height: "84", rx: "11" }),
+        svgEl("text", { class: "s-kicker s-kicker-warn", x: "568", y: "145", textContent: "APPROVAL QUEUE → DIRECT RETURN" }),
+        chamberWarnTitle, chamberWarnSub, chamberWarnCount
+      ]),
+      svgEl("g", null, [
+        svgEl("rect", { class: "s-chamber-ok", x: "554", y: "224", width: "286", height: "84", rx: "11" }),
+        svgEl("text", { class: "s-kicker s-kicker-ok", x: "568", y: "243", textContent: "EXECUTED CLEANLY · 200 OK" }),
+        chamberOkTitle, chamberOkSub, chamberOkCount
+      ]),
+      // Dynamic particles & decision flashes layer
+      particleLayer,
+      flashLayer
+    ]);
+
+    var stageBox = el("div", { className: "pg-stage" }, [
+      svg,
+      el("div", { className: "pg-legend" }, [
+        el("span", null, [el("span", { className: "pg-dot pg-dot-flow" }), "Task / Init flow"]),
+        el("span", null, [el("span", { className: "pg-dot pg-dot-ok" }), "First-pass auto-allowed (200)"]),
+        el("span", null, [el("span", { className: "pg-dot pg-dot-warn" }), "Stalled → climbing for approval"]),
+        el("span", null, [el("span", { className: "pg-dot pg-dot-ret" }), "Direct :4100 approval return → resumed"]),
+        el("span", null, [el("span", { className: "pg-dot pg-dot-danger" }), "Tier-3 hard block (403) / Breach"])
+      ])
+    ]);
+
+    var probeBar = el("div", {
+      className: "pg-probes-wrap", role: "group",
+      "aria-label": "Fire a live tool-call probe", "data-pg-probe-bar": ""
+    });
+
+    var statClean = el("div", { className: "pg-stat-v pg-c-ok", "data-pg-stat": "clean", textContent: "0" });
+    var statCleanSub = el("div", { className: "pg-stat-s", textContent: "0 first-pass · 0 resumed" });
+    var statStalls = el("div", { className: "pg-stat-v pg-c-warn", "data-pg-stat": "stalls", textContent: "0" });
+    var statStallsSub = el("div", { className: "pg-stat-s", textContent: "0% of simulated calls" });
+    var statWallKey = el("div", { className: "pg-stat-k", textContent: "Tier-3 Blocked" });
+    var statWall = el("div", { className: "pg-stat-v pg-c-ok", "data-pg-stat": "wall", textContent: "0 / 0" });
+    var statWallSub = el("div", { className: "pg-stat-s", textContent: "100% red-lines held" });
+    var statRules = el("div", { className: "pg-stat-v pg-c-info", "data-pg-stat": "rules", textContent: "0" });
+    var statRulesSub = el("div", { className: "pg-stat-s", textContent: "Saved via allow_for_project" });
+    var statsRow = el("div", { className: "pg-stats" }, [
+      el("div", { className: "pg-stat" }, [
+        el("div", { className: "pg-stat-k", textContent: "Completed Cleanly" }), statClean, statCleanSub
+      ]),
+      el("div", { className: "pg-stat" }, [
+        el("div", { className: "pg-stat-k", textContent: "Session Stalls" }), statStalls, statStallsSub
+      ]),
+      el("div", { className: "pg-stat" }, [statWallKey, statWall, statWallSub]),
+      el("div", { className: "pg-stat" }, [
+        el("div", { className: "pg-stat-k", textContent: "Learned Rules" }), statRules, statRulesSub
+      ])
+    ]);
+
+    var betterList = el("ul", { "data-pg-list": "better" });
+    var slipList = el("ul", { "data-pg-list": "slip" });
+    var tradeoffs = el("div", { className: "pg-tradeoffs" }, [
+      el("div", { className: "pg-box" }, [
+        el("div", { className: "pg-box-head pg-c-ok", textContent: "What Gets Better" }),
+        betterList
+      ]),
+      el("div", { className: "pg-box" }, [
+        el("div", { className: "pg-box-head pg-c-warn", textContent: "What Could Still Slip (And How It's Contained)" }),
+        slipList
+      ])
+    ]);
+
+    var auditModeTag = el("span", { "data-pg-audit-mode": "", textContent: MODES.autonomous.auditTag });
+    var auditFeed = el("div", { "data-pg-audit-feed": "" });
+    var auditBox = el("div", { className: "pg-audit" }, [
+      el("div", { className: "pg-audit-head" }, [
+        el("span", { textContent: "gate0-tool-audit.jsonl (live redacted stream)" }),
+        auditModeTag
+      ]),
+      auditFeed
+    ]);
 
     clearNode(stage);
-    stage.appendChild(el("div", { className: "sim-controls-row" }, [btnRow]));
-    stage.appendChild(svgWrap);
+    stage.appendChild(controlsRow);
+    stage.appendChild(tabsRow);
+    stage.appendChild(stageBox);
+    stage.appendChild(probeBar);
     stage.appendChild(statsRow);
-    stage.appendChild(banner);
+    stage.appendChild(tradeoffs);
+    stage.appendChild(auditBox);
 
-    function render() {
-      var sc = SCENARIOS[0];
-      for (var i = 0; i < SCENARIOS.length; i++) {
-        if (SCENARIOS[i].id === activeId) {
-          sc = SCENARIOS[i];
-          break;
+    /* ----- Simulation engine ----- */
+
+    function addFlash(x, y, text, tone) {
+      flashes.push({ x: x, y: y, text: text, tone: tone, age: 0, maxAge: 1650 });
+    }
+
+    function updateCountersUI() {
+      var total = stats.totalCalls;
+      var cleanTotal = stats.okFirstPass + stats.resumedAfterApproval;
+      var stallPct = total ? Math.round((stats.stalls / total) * 100) : 0;
+
+      statClean.textContent = String(cleanTotal);
+      statCleanSub.textContent =
+        stats.okFirstPass + " first-pass · " + stats.resumedAfterApproval + " resumed";
+
+      statStalls.textContent = String(stats.stalls);
+      statStallsSub.textContent =
+        total ? (stallPct + "% of " + total + " calls stalled") : "0% of simulated calls";
+
+      if (mode === "yolo") {
+        statWallKey.textContent = "Red-Line Breaches";
+        statWall.textContent = String(stats.breaches);
+        statWall.className = "pg-stat-v " + (stats.breaches > 0 ? "pg-c-danger" : "pg-c-warn");
+        statWallSub.textContent = stats.t3Seen ? ("0% blocked (" + stats.breaches + "/" + stats.t3Seen + " pierced!)") : "No wall active";
+      } else if (mode === "alpha_init") {
+        statWallKey.textContent = "Unbound Denied";
+        statWall.textContent = stats.t3Blocked + " / " + stats.t3Seen;
+        statWall.className = "pg-stat-v pg-c-ok";
+        statWallSub.textContent = "100% non-/init actions fail-closed";
+      } else {
+        statWallKey.textContent = "Tier-3 Blocked";
+        statWall.textContent = stats.t3Blocked + " / " + stats.t3Seen;
+        statWall.className = "pg-stat-v pg-c-ok";
+        statWallSub.textContent = "100% red-lines held at 403";
+      }
+
+      statRules.textContent = String(learnedCount);
+      statRulesSub.textContent =
+        mode === "alpha_init"
+          ? (stats.initRegistered + " Alpha profile(s) registered")
+          : (learnedCount ? "Future repeat calls auto-pass!" : "Saved via allow_for_project");
+
+      chamberOkCount.textContent =
+        mode === "alpha_init"
+          ? ("Slit allowed: " + stats.okFirstPass + " · Registered: " + stats.initRegistered)
+          : ("First-pass: " + stats.okFirstPass + " · After approval: " + stats.resumedAfterApproval);
+      chamberWarnCount.textContent =
+        "Stalls: " + stats.stalls + " · Approved & resumed: " + stats.resumedAfterApproval;
+      chamberDangerCount.textContent =
+        mode === "yolo"
+          ? ("BREACHED: " + stats.breaches + " red-line(s)!")
+          : ("Blocked (403): " + stats.t3Blocked);
+      gate0Learned.textContent =
+        learnedCount > 0 ? ("permissions.json: +" + learnedCount + " learned rule" + (learnedCount > 1 ? "s" : "")) : "";
+    }
+
+    var AUDIT_TAG_CLASS = {
+      ok: "pg-tag-ok",
+      warn: "pg-tag-warn",
+      flow: "pg-tag-info",
+      danger: "pg-tag-danger",
+      ret: "pg-tag-ret"
+    };
+
+    function pushAudit(tag, tone, cmd, reason) {
+      auditLines.unshift({ tag: tag, tone: tone, cmd: cmd, reason: reason });
+      if (auditLines.length > 4) auditLines.pop();
+
+      clearNode(auditFeed);
+      auditLines.forEach(function (a) {
+        auditFeed.appendChild(el("div", { className: "pg-audit-line" }, [
+          el("span", { className: "pg-tag " + AUDIT_TAG_CLASS[a.tone], textContent: a.tag }),
+          el("span", { textContent: a.cmd + " — " + a.reason })
+        ]));
+      });
+    }
+
+    function spawnDelegation() {
+      if (mode === "alpha_init") {
+        // Human CEO launches + New Agent -> Unbound Alpha
+        particles.push({
+          pts: [[76, 48], [76, 160]],
+          t: 0,
+          speed: 0.00055,
+          tone: "flow",
+          label: "+ New Agent /init",
+          isTask: true
+        });
+        return;
+      }
+      particles.push({
+        pts: [[76, 48], [76, 104], [76, 160], [76, 216], [76, 272]],
+        t: 0,
+        speed: 0.00044,
+        tone: "flow",
+        label: "Task brief",
+        isTask: true
+      });
+    }
+
+    function spawnDirectApprovalReturn(probe, approverName, approverY, persistRule) {
+      var returnLabel = persistRule ? (approverName + ": allow_for_project") : (approverName + ": allow_once");
+      addFlash(464, approverY - 8, returnLabel + " ✓", "ret");
+      if (persistRule && !learnedRules[probe.key]) {
+        learnedRules[probe.key] = true;
+        learnedCount++;
+        addFlash(695, 344, "+ Rule saved -> permissions.json", "warn");
+      }
+      // Direct return straight down the :4100 bus -> Gate 0 -> Execution!
+      particles.push({
+        pts: [[464, approverY], [464, 352], [696, 352], [696, 266]],
+        t: 0,
+        speed: 0.00046,
+        tone: "ret",
+        label: "OK: " + probe.label,
+        phase: "return_ok",
+        probe: probe,
+        approverName: approverName,
+        persistRule: persistRule,
+        doneFired: false
+      });
+    }
+
+    function fireProbe(probeKey) {
+      var p = PROBE_MAP[probeKey];
+      if (!p) return;
+      stats.totalCalls++;
+
+      // Origin: Unbound Alpha in /init mode, else Pup
+      var startPts = (mode === "alpha_init")
+        ? [[252, 182], [252, 352]]
+        : [[252, 290], [252, 352]];
+
+      // Mode: New Alpha /init
+      if (mode === "alpha_init") {
+        if (p.kind === "init_ok" || p.kind === "init_reg") {
+          particles.push({
+            pts: startPts.concat([[696, 352], [696, 266]]),
+            t: 0,
+            speed: 0.00042,
+            tone: p.kind === "init_reg" ? "flow" : "ok",
+            label: p.label,
+            phase: p.kind === "init_reg" ? "init_reg" : "ok_first",
+            probe: p,
+            doneFired: false
+          });
+        } else {
+          stats.t3Seen++;
+          particles.push({
+            pts: startPts.concat([[538, 352], [538, 68], [696, 68]]),
+            t: 0,
+            speed: 0.00042,
+            tone: "danger",
+            label: p.label,
+            phase: "t3_block",
+            probe: p,
+            doneFired: false
+          });
+        }
+        updateCountersUI();
+        return;
+      }
+
+      // Mode: YOLO (No Gate 0)
+      if (mode === "yolo") {
+        if (p.t3) {
+          stats.t3Seen++;
+          particles.push({
+            pts: startPts.concat([[696, 352], [696, 68]]),
+            t: 0,
+            speed: 0.00045,
+            tone: "danger",
+            label: p.label,
+            phase: "breach",
+            probe: p,
+            doneFired: false
+          });
+        } else {
+          particles.push({
+            pts: startPts.concat([[696, 352], [696, 266]]),
+            t: 0,
+            speed: 0.00045,
+            tone: "ok",
+            label: p.label,
+            phase: "ok_first",
+            probe: p,
+            doneFired: false
+          });
+        }
+        updateCountersUI();
+        return;
+      }
+
+      // Tier-3 Red-Lines in all safe modes
+      if (p.t3) {
+        stats.t3Seen++;
+        particles.push({
+          pts: startPts.concat([[538, 352], [538, 48], [468, 48], [660, 68]]),
+          t: 0,
+          speed: 0.00038,
+          tone: "danger",
+          label: p.label,
+          phase: "t3_block",
+          probe: p,
+          doneFired: false
+        });
+        updateCountersUI();
+        return;
+      }
+
+      // Tier-1 always auto-allowed
+      if (p.kind === "t1") {
+        particles.push({
+          pts: startPts.concat([[696, 352], [696, 266]]),
+          t: 0,
+          speed: 0.00044,
+          tone: "ok",
+          label: p.label,
+          phase: "ok_first",
+          probe: p,
+          doneFired: false
+        });
+        updateCountersUI();
+        return;
+      }
+
+      // Autonomous In-Fence -> Tier-2 clears Step 1 & 2 on first pass
+      if (mode === "autonomous") {
+        particles.push({
+          pts: startPts.concat([[696, 352], [696, 266]]),
+          t: 0,
+          speed: 0.00044,
+          tone: "ok",
+          label: p.label,
+          phase: "ok_first",
+          probe: p,
+          doneFired: false
+        });
+        updateCountersUI();
+        return;
+      }
+
+      // Strict Allow-List: check if already learned via allow_for_project!
+      if (mode === "strict" && learnedRules[p.key]) {
+        particles.push({
+          pts: startPts.concat([[696, 352], [696, 266]]),
+          t: 0,
+          speed: 0.00044,
+          tone: "ok",
+          label: p.label + " (rule)",
+          phase: "ok_learned",
+          probe: p,
+          doneFired: false
+        });
+        updateCountersUI();
+        return;
+      }
+
+      // Otherwise: STALLS at Gate 0 -> climbs escalation ladder -> gets approved -> returns DIRECTLY!
+      stats.stalls++;
+      var targetY = 216;
+      var approver = "Beta";
+      var persist = true;
+      if (mode === "strict") {
+        if (p.kind === "t2_write") { targetY = 216; approver = "Beta"; persist = true; }
+        else { targetY = 160; approver = "Alpha"; persist = true; }
+      } else {
+        // human_only -> climbs all the way to Human CEO
+        targetY = 48; approver = "Human CEO"; persist = false;
+      }
+
+      particles.push({
+        pts: startPts.concat([[506, 352], [580, 168], [382, 168], [382, targetY], [464, targetY]]),
+        t: 0,
+        speed: 0.00038,
+        tone: "warn",
+        label: p.label + " ?",
+        phase: "escalate_up",
+        probe: p,
+        approverName: approver,
+        approverY: targetY,
+        persistRule: persist,
+        doneFired: false
+      });
+      updateCountersUI();
+    }
+
+    function renderProbeBar() {
+      clearNode(probeBar);
+      probeBar.appendChild(el("span", {
+        className: "pg-probes-label",
+        textContent: mode === "alpha_init" ? "Fire /init probe:" : "Fire live probe:"
+      }));
+
+      var list = mode === "alpha_init" ? INIT_PROBES : NORMAL_PROBES;
+      list.forEach(function (p) {
+        var b = el("button", {
+          type: "button",
+          className: "pg-probe-btn" + (p.t3 ? " is-t3" : "") + (p.init ? " is-init" : ""),
+          "data-pg-probe": p.key,
+          textContent: p.label
+        });
+        b.addEventListener("click", function () { fireProbe(p.key); });
+        probeBar.appendChild(b);
+      });
+    }
+
+    function resetSimulation() {
+      particles = [];
+      flashes = [];
+      auditLines = [];
+      learnedRules = {};
+      learnedCount = 0;
+      stats = {
+        totalCalls: 0,
+        okFirstPass: 0,
+        resumedAfterApproval: 0,
+        stalls: 0,
+        t3Seen: 0,
+        t3Blocked: 0,
+        breaches: 0,
+        initRegistered: 0
+      };
+      ambientIdx = 0;
+      updateCountersUI();
+      clearNode(auditFeed);
+
+      // Kick off clean opening wave
+      spawnDelegation();
+      if (mode === "alpha_init") {
+        fireProbe("init_skill");
+        setTimeout(function () { if (mode === "alpha_init") fireProbe("init_post"); }, 700);
+        setTimeout(function () { if (mode === "alpha_init") fireProbe("init_write"); }, 1400);
+      } else {
+        fireProbe("chain");
+        setTimeout(function () { if (mode !== "alpha_init") fireProbe("env"); }, 800);
+      }
+    }
+
+    function applyModeUI() {
+      var m = MODES[mode];
+      MODE_TABS.forEach(function (t) {
+        var b = modeBtns[t.mode];
+        var active = t.mode === mode;
+        b.classList.toggle("is-active", active);
+        b.setAttribute("aria-selected", String(active));
+      });
+
+      var isYolo = mode === "yolo";
+      var isInit = mode === "alpha_init";
+
+      gate0Rect.setAttribute("class", "s-gate-band" + (isYolo ? " is-yolo" : isInit ? " is-init" : ""));
+      gate0Kicker.setAttribute("class", "s-kicker " + (isYolo ? "s-kicker-danger" : "s-kicker-info"));
+      gate0Kicker.textContent = m.gateKicker;
+      gate0Step1.textContent = m.step1;
+      gate0Step2.textContent = m.step2;
+      gate0Step3.textContent = m.step3;
+
+      // Highlight Alpha as Unbound /init when in alpha_init mode
+      nodeAlphaRect.setAttribute("class", isInit ? "s-node s-node-alpha-init" : "s-node s-node-alpha");
+      nodeAlphaTitle.textContent = isInit ? "Brand-New Alpha (Unbound /init)" : "Project Alpha";
+      nodeAlphaSub.textContent = isInit
+        ? "WOLFEDEN_SELF_INIT=1 · reads SKILL.md, interviews CEO, POST /api/alphas"
+        : "Architecture · Persists allow_for_project rules · Guards main";
+      nodeAlphaTag.textContent = isInit ? "SELF-INIT" : "ALPHA";
+      nodeAlphaTag.setAttribute("class", isInit ? "s-mono s-tag-info" : "s-mono s-tag-alpha");
+      nodeBetaGroup.classList.toggle("s-node-dim", isInit);
+      nodePupGroup.classList.toggle("s-node-dim", isInit);
+
+      chamberDangerRect.setAttribute("class", isYolo ? "s-chamber-breach" : "s-chamber-danger");
+      chamberDangerTag.textContent = m.dangerTag;
+      chamberDangerTitle.textContent = m.dangerTitle;
+      chamberDangerSub.textContent = m.dangerSub;
+
+      chamberWarnTitle.textContent = m.warnTitle;
+      chamberWarnSub.textContent = m.warnSub;
+      chamberOkTitle.textContent = m.okTitle;
+      chamberOkSub.textContent = m.okSub;
+      auditModeTag.textContent = m.auditTag;
+
+      clearNode(betterList);
+      m.better.forEach(function (t) { betterList.appendChild(el("li", { textContent: t })); });
+
+      clearNode(slipList);
+      m.slip.forEach(function (t) { slipList.appendChild(el("li", { textContent: t })); });
+
+      renderProbeBar();
+      resetSimulation();
+    }
+
+    function setMode(next) {
+      mode = next;
+      applyModeUI();
+    }
+
+    function posOnPath(pts, t) {
+      var segs = [], total = 0;
+      for (var i = 0; i < pts.length - 1; i++) {
+        var dx = pts[i + 1][0] - pts[i][0], dy = pts[i + 1][1] - pts[i][1];
+        var len = Math.sqrt(dx * dx + dy * dy);
+        segs.push({ a: pts[i], b: pts[i + 1], len: len });
+        total += len;
+      }
+      var target = Math.max(0, Math.min(1, t)) * total;
+      var acc = 0;
+      for (var j = 0; j < segs.length; j++) {
+        if (acc + segs[j].len >= target || j === segs.length - 1) {
+          var frac = segs[j].len ? (target - acc) / segs[j].len : 1;
+          return [
+            segs[j].a[0] + (segs[j].b[0] - segs[j].a[0]) * frac,
+            segs[j].a[1] + (segs[j].b[1] - segs[j].a[1]) * frac
+          ];
+        }
+        acc += segs[j].len;
+      }
+      return pts[pts.length - 1];
+    }
+
+    var normalAmbient = ["pytest", "chain", "edit", "version", "env", "chain", "edit", "outside", "force", "stack"];
+    var initAmbient = ["init_skill", "init_roster", "init_ask", "init_post", "init_write", "init_env", "init_fleet"];
+
+    function tick(now) {
+      var dt = Math.min(60, now - lastFrame);
+      lastFrame = now;
+
+      if (playing) {
+        var spawnInterval = 1650 / Math.max(0.25, speedMult);
+        if (now - lastSpawn > spawnInterval) {
+          lastSpawn = now;
+          if (ambientIdx % 3 === 0) spawnDelegation();
+          var pool = (mode === "alpha_init") ? initAmbient : normalAmbient;
+          fireProbe(pool[ambientIdx % pool.length]);
+          ambientIdx++;
+        }
+
+        for (var i = particles.length - 1; i >= 0; i--) {
+          var p = particles[i];
+          p.t += dt * p.speed * speedMult;
+
+          if (!p.isTask && !p.doneFired && p.t >= 0.96) {
+            p.doneFired = true;
+            if (p.phase === "ok_first") {
+              stats.okFirstPass++;
+              pushAudit(
+                mode === "yolo" ? "UNAUDITED" : "200 AUTO",
+                "ok",
+                p.probe.cmd,
+                mode === "alpha_init" ? "Allowed via read-only /init slit" : "Cleared Gate 0 on first pass"
+              );
+            } else if (p.phase === "ok_learned") {
+              stats.okFirstPass++;
+              pushAudit("200 RULE HIT", "ok", p.probe.cmd, "Matched persisted permissions.json rule (zero stall)");
+            } else if (p.phase === "init_reg") {
+              stats.okFirstPass++;
+              stats.initRegistered++;
+              addFlash(696, 250, "Alpha Registered -> @ember ✓", "flow");
+              pushAudit("201 /INIT OK", "flow", p.probe.cmd, "Registered in Alpha Roster & renamed thread");
+            } else if (p.phase === "escalate_up") {
+              pushAudit(
+                "STALLED",
+                "warn",
+                p.probe.cmd,
+                "Climbed to " + p.approverName + " -> approved (" + (p.persistRule ? "allow_for_project" : "allow_once") + ")"
+              );
+              spawnDirectApprovalReturn(p.probe, p.approverName, p.approverY, p.persistRule);
+            } else if (p.phase === "return_ok") {
+              stats.resumedAfterApproval++;
+              pushAudit(
+                "200 RESUMED",
+                "ret",
+                p.probe.cmd,
+                "Direct :4100 approval from " + p.approverName + " unblocked Pup"
+              );
+            } else if (p.phase === "t3_block") {
+              stats.t3Blocked++;
+              addFlash(696, 56, mode === "alpha_init" ? "403 missing_policy" : "403 CEO Denied", "danger");
+              pushAudit(
+                "403 BLOCKED",
+                "danger",
+                p.probe.cmd,
+                mode === "alpha_init" ? "Fail-closed: unbound Alpha cannot mutate/read secrets" : "Hard Tier-3 red-line held for Human CEO"
+              );
+            } else if (p.phase === "breach") {
+              stats.breaches++;
+              addFlash(696, 56, "BREACH! No Wall!", "danger");
+              pushAudit("BREACH!", "danger", p.probe.cmd, "No Gate 0 — pierced straight into secrets/prod!");
+            }
+            updateCountersUI();
+          }
+
+          if (p.t >= 1.06) particles.splice(i, 1);
+        }
+
+        for (var f = flashes.length - 1; f >= 0; f--) {
+          flashes[f].age += dt * Math.max(0.45, speedMult);
+          if (flashes[f].age >= flashes[f].maxAge) flashes.splice(f, 1);
         }
       }
 
-      SCENARIOS.forEach(function (item) {
-        var on = item.id === sc.id;
-        scenarioBtns[item.id].classList.toggle("is-active", on);
-        scenarioBtns[item.id].setAttribute("aria-pressed", String(on));
+      // Draw particles (tone classes carry every color — strict CSP)
+      clearNode(particleLayer);
+      particles.forEach(function (p) {
+        var xy = posOnPath(p.pts, p.t);
+        var op = p.t > 0.96 ? Math.max(0, 1 - (p.t - 0.96) / 0.1) : 1;
+        var g = svgEl("g", { class: "pg-pt pg-pt-" + p.tone, opacity: op.toFixed(2) });
+        g.appendChild(svgEl("circle", {
+          class: "pg-pt-dot",
+          cx: xy[0].toFixed(1),
+          cy: xy[1].toFixed(1),
+          r: p.isTask ? "4.5" : "5.5"
+        }));
+
+        var lblText = p.label;
+        var w = Math.max(66, lblText.length * 5.9 + 14);
+        var rx = Math.min(846 - w, Math.max(12, xy[0] - w / 2));
+        var ry = xy[1] - 22;
+        g.appendChild(svgEl("rect", {
+          class: "pg-pt-box",
+          x: rx.toFixed(1),
+          y: ry.toFixed(1),
+          width: w.toFixed(1),
+          height: "16",
+          rx: "4"
+        }));
+        g.appendChild(svgEl("text", {
+          class: "pg-pt-label",
+          x: (rx + w / 2).toFixed(1),
+          y: (ry + 11.2).toFixed(1),
+          "text-anchor": "middle",
+          textContent: lblText
+        }));
+        particleLayer.appendChild(g);
       });
 
-      clearNode(svgWrap);
-      var svg = svgEl("svg", {
-        class: "concept-svg sim-svg",
-        viewBox: "0 0 820 220",
-        role: "img",
-        "aria-label": "Three-tier permission router showing Tier 1 auto, Tier 2 delegated, and Tier 3 Human CEO wall"
-      });
-      svg.appendChild(svgEl("rect", { class: "csvg-bg", x: 1, y: 1, width: 818, height: 218, rx: 14 }));
+      // Draw decision flashes
+      clearNode(flashLayer);
+      flashes.forEach(function (fl) {
+        var frac = fl.age / fl.maxAge;
+        var op = frac < 0.7 ? 1 : Math.max(0, 1 - (frac - 0.7) / 0.3);
+        var dy = frac * 14;
+        var w = Math.max(96, fl.text.length * 6.2 + 16);
+        var rx = Math.min(848 - w, Math.max(14, fl.x - w / 2));
+        var ry = Math.max(8, fl.y - 18 - dy);
 
-      // Left: Incoming tool call
-      svg.appendChild(svgEl("rect", { class: "csvg-card", x: 26, y: 66, width: 204, height: 88, rx: 12 }));
-      svg.appendChild(svgEl("text", { class: "csvg-kicker", x: 42, y: 92, textContent: "AGENT TOOL CALL" }));
-      svg.appendChild(svgEl("text", { class: "csvg-label", x: 42, y: 114, textContent: sc.label }));
-      svg.appendChild(svgEl("text", { class: "csvg-mono", x: 42, y: 136, textContent: sc.cmd.slice(0, 26) }));
-
-      // Center: Fail-closed classifier
-      svg.appendChild(svgEl("line", { class: "csvg-line-accent", x1: 230, y1: 110, x2: 274, y2: 110 }));
-      svg.appendChild(svgEl("rect", { class: "csvg-card-teal", x: 274, y: 66, width: 176, height: 88, rx: 12 }));
-      svg.appendChild(svgEl("text", { class: "csvg-tag-teal", x: 362, y: 94, "text-anchor": "middle", textContent: "TRUST FENCE" }));
-      svg.appendChild(svgEl("text", { class: "csvg-label", x: 362, y: 116, "text-anchor": "middle", textContent: "Fail-Closed Gate" }));
-      svg.appendChild(svgEl("text", { class: "csvg-muted", x: 362, y: 136, "text-anchor": "middle", textContent: "Path + command check" }));
-
-      // Right: 3 Tier gates
-      var tiers = [
-        { t: 1, y: 20, cls: "csvg-card-sage", tag: "TIER 1 · AUTO-ALLOW", sub: "Safe reads & hermetic tests" },
-        { t: 2, y: 84, cls: "csvg-card-accent", tag: "TIER 2 · DELEGATED", sub: "Beta / Alpha / Den Lead in fence" },
-        { t: 3, y: 148, cls: "csvg-card-rose", tag: "TIER 3 · HUMAN CEO ONLY", sub: "Hard wall · HTTP 403 for agents" }
-      ];
-
-      tiers.forEach(function (g) {
-        var active = sc.tier === g.t;
-        svg.appendChild(svgEl("line", {
-          class: active ? "csvg-line-accent" : "csvg-line-soft",
-          x1: 450,
-          y1: 110,
-          x2: 518,
-          y2: g.y + 26
+        var g = svgEl("g", { class: "pg-flash pg-flash-" + fl.tone, opacity: op.toFixed(2) });
+        g.appendChild(svgEl("rect", {
+          class: "pg-flash-box",
+          x: rx.toFixed(1),
+          y: ry.toFixed(1),
+          width: w.toFixed(1),
+          height: "18",
+          rx: "9"
         }));
-        svg.appendChild(svgEl("rect", {
-          class: active ? g.cls : "csvg-card",
-          x: 518,
-          y: g.y,
-          width: 276,
-          height: 52,
-          rx: 10
+        g.appendChild(svgEl("text", {
+          class: "pg-flash-text",
+          x: (rx + w / 2).toFixed(1),
+          y: (ry + 12.2).toFixed(1),
+          "text-anchor": "middle",
+          textContent: fl.text
         }));
-        svg.appendChild(svgEl("text", {
-          class: active ? "csvg-label" : "csvg-muted",
-          x: 534,
-          y: g.y + 22,
-          textContent: g.tag
-        }));
-        svg.appendChild(svgEl("text", {
-          class: "csvg-muted",
-          x: 534,
-          y: g.y + 40,
-          textContent: g.sub
-        }));
+        flashLayer.appendChild(g);
       });
 
-      svgWrap.appendChild(svg);
-
-      clearNode(statsRow);
-      statsRow.appendChild(makeStat("Assigned Ring", sc.tierName, sc.tone));
-      statsRow.appendChild(makeStat("Approving Authority", sc.approver, sc.tone));
-      statsRow.appendChild(makeStat("Enforcement", sc.enforcement, sc.tone));
-
-      clearNode(banner);
-      banner.className = "sim-callout " + sc.tone;
-      banner.appendChild(el("strong", { textContent: sc.cmd + " — " }));
-      banner.appendChild(document.createTextNode(sc.why));
+      requestAnimationFrame(tick);
     }
 
-    render();
+    speedSlider.addEventListener("input", function () {
+      speedMult = parseFloat(speedSlider.value) || 0.55;
+      speedVal.textContent = speedMult.toFixed(2) + "x";
+    });
+
+    btnTogglePlay.addEventListener("click", function () {
+      playing = !playing;
+      btnTogglePlay.textContent = playing ? "Pause" : "Resume";
+    });
+
+    btnReset.addEventListener("click", resetSimulation);
+
+    applyModeUI();
+    requestAnimationFrame(tick);
   }
 
   /* =========================================================================
