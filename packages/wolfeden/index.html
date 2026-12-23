@@ -41431,30 +41431,12 @@ html[data-layout="team-den"] .inbox-routine-toggle {
   }
 
   function syncComposerFailoverBanner(meta) {
+    // wp-06a.42: Retired legacy global composer failover banner (spammed every
+    // thread with hardcoded "Claude turns are paused" copy and had no dismiss).
+    // Per-project failover alerts live in #projectFailoverBanner (wp-bl9.4)
+    // and Settings -> Packs & Failover (#activeFailoverStatusRow).
     if (!el.composerFailoverBanner) return;
-    const fp = (state.packProfiles && state.packProfiles.failover_policy) || (state.spendGuard && state.spendGuard.failover_policy) || null;
-    const af = fp && fp.active_failover;
-    if (!af || !meta || state.view !== "threads") {
-      el.composerFailoverBanner.classList.remove("show");
-      return;
-    }
-    const targetName = (af.target_alpha_name ? ("@" + (af.target_alpha || af.target_alpha_name) + " (" + af.target_alpha_name + ")") : "") || af.to_profile_name || af.to_profile_id || "next pack";
-    const fromLabel = af.from_profile_id || "primary";
-    const onTakeoverThread = Boolean(af.handoff_session_id && meta.id === af.handoff_session_id);
-    if (el.composerFailoverText) {
-      if (af.paused || af.exhausted) {
-        el.composerFailoverText.textContent = "Last pack limit reached (" + fromLabel + ") — work paused with $0 API overage." + (af.handoff_file ? (" Handoff saved to " + af.handoff_file) : "");
-      } else if (onTakeoverThread) {
-        el.composerFailoverText.textContent = "Failover active: " + targetName + " took over from " + fromLabel + " ($0 Claude overage).";
-      } else {
-        el.composerFailoverText.textContent = "Failover active (" + fromLabel + " → " + targetName + "). Claude turns are paused to avoid API overage.";
-      }
-    }
-    if (el.composerJumpFailoverBtn) {
-      el.composerJumpFailoverBtn.style.display = (af.handoff_session_id && !onTakeoverThread) ? "inline-flex" : "none";
-      el.composerJumpFailoverBtn.dataset.sessionId = af.handoff_session_id || "";
-    }
-    el.composerFailoverBanner.classList.add("show");
+    el.composerFailoverBanner.classList.remove("show");
   }
 
   function renderApprovalBanner(meta) {
