@@ -1179,18 +1179,26 @@ select option:checked, select option:hover {
   flex-direction: column;
   min-height: 0;
   min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   overflow: hidden;
 }
 .sidebar-backdrop { display: none; }
 .mobile-sidebar-footer { display: none; }
 .sidebar-top {
+  position: relative;
+  z-index: 20;
   padding: 15px 14px 10px;
   border-bottom: 1px solid var(--border);
   display: flex;
   flex-direction: column;
   gap: 9px;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 .brand-row {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1246,6 +1254,96 @@ select option:checked, select option:hover {
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
+}
+.btn-new-menu-wrap {
+  position: static;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+.btn-new-caret {
+  font-size: 10px;
+  margin-left: 3px;
+  opacity: 0.85;
+}
+.new-action-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  left: auto;
+  min-width: 184px;
+  max-width: calc(100% - 8px);
+  width: max-content;
+  box-sizing: border-box;
+  z-index: 60;
+  background: var(--elevated, var(--surface));
+  border: 1px solid var(--border-strong, var(--border));
+  border-radius: 10px;
+  padding: 4px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.36);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.new-action-menu[hidden] {
+  display: none;
+}
+.new-action-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 7px 9px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit;
+  box-sizing: border-box;
+  transition: background 0.12s ease;
+}
+.new-action-menu-item:hover,
+.new-action-menu-item:focus-visible {
+  background: var(--td-hover, var(--surface));
+  outline: none;
+}
+.new-action-menu-icon {
+  width: 20px;
+  text-align: center;
+  flex: 0 0 auto;
+  font-size: 13px;
+  color: var(--muted);
+}
+.new-action-menu-copy {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.new-action-menu-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.new-action-menu-sub {
+  font-size: 10.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+:root[data-theme="light"] .new-action-menu,
+body.theme-light .new-action-menu,
+body.light .new-action-menu {
+  background: var(--surface);
+  border-color: rgba(45, 34, 24, 0.18);
+  box-shadow: 0 10px 28px rgba(45, 34, 24, 0.16);
 }
 .btn-icon {
   width: 28px;
@@ -1358,6 +1456,8 @@ body.light .nav-tab .count-pill.is-warm {
   flex-direction: column;
   min-height: 0;
   min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   overflow: hidden;
   background: var(--zone-list, var(--sidebar));
 }
@@ -3823,6 +3923,8 @@ body.light .readonly-guard-banner.is-unlocked .readonly-guard-role-pill {
   flex-direction: column;
   min-height: 0;
   min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   overflow: hidden;
 }
 .sidebar-expand-btn {
@@ -3871,6 +3973,9 @@ body.light .readonly-guard-banner.is-unlocked .readonly-guard-role-pill {
   flex: 1;
   display: flex;
   min-height: 0;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   overflow: hidden;
   position: relative;
 }
@@ -11794,8 +11899,22 @@ body.light .pack-plan-cost { color: #1f4f9e; }
     border-bottom: none;
     box-shadow: 0 18px 48px rgba(0, 0, 0, 0.65);
     overscroll-behavior: contain;
+    overflow-x: hidden;
+    box-sizing: border-box;
     transform: translateX(0);
-    transition: transform 0.2s ease, opacity 0.2s ease;
+    transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
+  }
+  html[data-layout="team-den"] .sidebar {
+    width: min(86vw, 340px);
+    max-width: 100vw;
+    box-sizing: border-box;
+    overflow-x: hidden;
+  }
+  body.mobile-sidebar-open {
+    overflow: hidden;
+  }
+  .app.td-channel-active .sidebar-expand-btn {
+    display: none !important;
   }
   .sidebar-backdrop {
     display: block;
@@ -11906,17 +12025,34 @@ body.light .pack-plan-cost { color: #1f4f9e; }
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
-    padding: 8px 12px calc(10px + env(safe-area-inset-bottom, 0px));
+    gap: 4px;
+    padding: 6px 10px calc(8px + env(safe-area-inset-bottom, 0px));
     border-top: 1px solid var(--border);
-    background: var(--sidebar);
+    background: var(--td-sidebar, var(--sidebar));
     flex-shrink: 0;
+    overflow: hidden;
+    box-sizing: border-box;
+    max-width: 100%;
+    min-width: 0;
   }
   .mobile-sidebar-footer .hearth-pill-btn {
-    flex: 1;
+    flex: 1 1 0;
     justify-content: center;
-    min-height: 36px;
+    min-height: 44px;
+    min-width: 0;
+    padding: 0 6px;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
     text-decoration: none;
+  }
+  .mobile-sidebar-footer .hearth-pill-btn:hover {
+    background: var(--td-hover, var(--surface));
+    color: var(--text);
   }
   .sidebar-expand-btn {
     top: calc(8px + env(safe-area-inset-top, 0px));
@@ -21306,9 +21442,11 @@ html[data-layout="team-den"] .sidebar,
 html[data-layout="team-den"] .session-list {
   background: var(--td-sidebar);
 }
-html[data-layout="team-den"] .sidebar-top,
-html[data-layout="team-den"] .sidebar-hearth {
+html[data-layout="team-den"] .sidebar-top {
   background: var(--td-elev);
+}
+html[data-layout="team-den"] .sidebar-hearth {
+  background: transparent;
 }
 html[data-layout="team-den"] .main,
 html[data-layout="team-den"] .thread-scroll {
@@ -21717,71 +21855,80 @@ html[data-layout="team-den"] .tree-children .td-avatar-monogram {
   font-size: 8.5px;
 }
 
-/* 3. Compact Discord-style Hearth footer (preserves all existing controls & IDs) */
+/* 3. Seamless single-row bottom utility row in Team Den (zero black box, zero overflow) */
 html[data-layout="team-den"] .sidebar-hearth {
   display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 5px;
-  padding: 7px 10px;
-  min-height: 54px;
+  flex-direction: row;
+  align-items: center;
+  padding: 6px 10px;
+  min-height: 40px;
   margin: 0;
   border-radius: 0;
   border-left: none;
   border-right: none;
   border-bottom: none;
   border-top: 1px solid var(--border);
-  background: var(--td-rail);
+  background: transparent;
+  box-sizing: border-box;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+}
+html[data-theme="light"][data-layout="team-den"] .sidebar-hearth,
+html[data-layout="team-den"] body.theme-light .sidebar-hearth,
+html[data-layout="team-den"] body.light .sidebar-hearth {
+  background: transparent;
+  border-top-color: var(--border);
 }
 html[data-layout="team-den"] .sidebar-hearth .hearth-thumb-wrap {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   width: 100%;
   height: auto;
-  overflow: visible;
+  min-width: 0;
+  overflow: hidden;
   border-radius: 0;
 }
 html[data-layout="team-den"] .sidebar-hearth .hearth-thumb-wrap::after {
   display: none;
 }
 html[data-layout="team-den"] .sidebar-hearth .hearth-thumb {
-  width: 26px;
-  height: 26px;
-  border-radius: 7px;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
   object-fit: cover;
   flex-shrink: 0;
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--border);
 }
 html[data-layout="team-den"] .sidebar-hearth .hearth-overlay-actions {
   position: static;
   margin-left: auto;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   flex-wrap: nowrap;
+  min-width: 0;
+  overflow: hidden;
 }
 html[data-layout="team-den"] .sidebar-hearth .hearth-pill-btn {
-  padding: 3px 6px;
-  font-size: 10.5px;
-  min-height: 24px;
-  background: var(--td-elev);
-  border-color: var(--border);
-  color: var(--text);
+  padding: 4px 6px;
+  font-size: 11px;
+  min-height: 26px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: var(--muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+  text-decoration: none;
 }
 html[data-layout="team-den"] .sidebar-hearth .hearth-pill-btn:hover {
-  background: var(--td-elev-2);
+  background: var(--td-hover);
+  color: var(--text);
 }
 html[data-layout="team-den"] .sidebar-hearth .hearth-caption {
-  position: static;
-  flex: 1 1 auto;
-  min-width: 0;
-  padding: 0;
-  background: transparent;
-  border-top: none;
-  display: flex;
-  align-items: center;
-  gap: 6px;
+  display: none;
 }
 html[data-layout="team-den"] .sidebar-hearth .hearth-caption-text {
   font-size: 11px;
@@ -22247,14 +22394,27 @@ html[data-layout="team-den"] .brand-actions {
   gap: 5px;
   flex-wrap: nowrap;
 }
-html[data-layout="team-den"] .brand-actions .btn-new {
+html[data-layout="team-den"] .brand-actions .btn-new-menu-wrap {
   margin-right: auto;
+}
+html[data-layout="team-den"] .brand-actions .btn-new {
+  margin-right: 0;
   height: 28px;
   display: inline-flex;
   align-items: center;
   padding: 0 10px;
   white-space: nowrap;
   flex-shrink: 0;
+}
+html[data-layout="team-den"] .new-action-menu {
+  left: 0;
+  right: auto;
+  background: var(--td-elev, var(--elevated));
+}
+html[data-theme="light"][data-layout="team-den"] .new-action-menu,
+html[data-layout="team-den"] body.theme-light .new-action-menu {
+  background: var(--td-elev, var(--surface));
+  border-color: rgba(45, 34, 24, 0.2);
 }
 html[data-layout="team-den"] .brand-actions .layout-mode-toggle-btn {
   height: 28px;
@@ -22296,6 +22456,10 @@ html[data-layout="team-den"] .td-hub-btn > span:first-child {
 
 html[data-layout="team-den"] #sessionList {
   padding: 6px var(--td-sb-px) 10px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: hidden;
+  box-sizing: border-box;
 }
 html[data-layout="team-den"] .td-sidebar-section-hdr {
   padding: 4px 2px 3px;
@@ -22305,7 +22469,8 @@ html[data-layout="team-den"] .session-item {
   padding-right: 8px;
 }
 html[data-layout="team-den"] .sidebar-hearth {
-  padding: 8px var(--td-sb-px);
+  padding: 6px 10px;
+  background: transparent;
 }
 
 /* 4. Zero-dead-end back-bar for the non-Threads panes */
@@ -23135,7 +23300,23 @@ html[data-layout="team-den"] .inbox-routine-toggle {
           <div class="brand-sub">Warm home base for the pack</div>
         </div>
         <div class="brand-actions">
-          <button class="btn-new" id="openNewModal">+ New Agent</button>
+          <div class="btn-new-menu-wrap" id="newActionMenuWrap">
+            <button class="btn-new" id="newActionMenuBtn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="newActionMenu">+ New <span class="btn-new-caret" aria-hidden="true">&#9662;</span></button>
+            <div class="new-action-menu" id="newActionMenu" role="menu" aria-labelledby="newActionMenuBtn" hidden>
+              <button class="new-action-menu-item" id="openNewModal" type="button" role="menuitem" data-new-menu-action="agent">
+                <span class="new-action-menu-icon" aria-hidden="true">&#129302;</span>
+                <span class="new-action-menu-copy"><span class="new-action-menu-title">New Agent</span><span class="new-action-menu-sub">Launch Alpha, Beta, or Pup</span></span>
+              </button>
+              <button class="new-action-menu-item" id="newMenuChannelBtn" type="button" role="menuitem" data-new-menu-action="channel">
+                <span class="new-action-menu-icon" aria-hidden="true">#</span>
+                <span class="new-action-menu-copy"><span class="new-action-menu-title">New Channel</span><span class="new-action-menu-sub">0-token team or topic feed</span></span>
+              </button>
+              <button class="new-action-menu-item" id="newMenuCouncilBtn" type="button" role="menuitem" data-new-council="true" data-new-menu-action="council">
+                <span class="new-action-menu-icon" aria-hidden="true">&#9878;</span>
+                <span class="new-action-menu-copy"><span class="new-action-menu-title">New Council</span><span class="new-action-menu-sub">Multi-Alpha strategy session</span></span>
+              </button>
+            </div>
+          </div>
           <button class="btn-icon layout-mode-toggle-btn" id="layoutModeToggleBtn" type="button" aria-pressed="false" title="Switch to Team Den collaborative layout" aria-label="Switch to Team Den layout">
             <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <rect x="1.5" y="2.5" width="13" height="11" rx="2"/>
@@ -23460,7 +23641,6 @@ html[data-layout="team-den"] .inbox-routine-toggle {
         <div class="hearth-overlay-actions">
           <a class="hearth-pill-btn" href="/guide" target="_blank" rel="noopener" title="Interactive Visual Architecture &amp; Usage Guide">Guide</a>
           <a class="hearth-pill-btn" href="/about" target="_blank" rel="noopener" title="About WolfeDen &mdash; Vision &amp; Animated Agent Assembly Line">About</a>
-          <button class="hearth-pill-btn" id="openCouncilBtn" type="button" title="Start an Alpha-to-Alpha Council strategy session">Council</button>
           <button class="hearth-pill-btn ui-mode-quick-btn" id="sidebarUiModeToggle" data-ui-mode-quick-toggle type="button" aria-pressed="false" title="UI Mode: Standard — click for Power User mode" aria-label="UI Mode Standard, switch to Power User">UI: <span class="ui-mode-quick-label">Standard</span></button>
           <button class="hearth-pill-btn hearth-theme-btn" id="sidebarThemeToggle" data-wolfeden-theme-toggle type="button" aria-label="Switch to light theme" aria-pressed="false" title="Switch to Light theme"></button>
         </div>
@@ -23473,7 +23653,6 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     <div class="mobile-sidebar-footer" id="mobileSidebarFooter">
       <a class="hearth-pill-btn" href="/guide" target="_blank" rel="noopener">Guide</a>
       <a class="hearth-pill-btn" href="/about" target="_blank" rel="noopener">About</a>
-      <button class="hearth-pill-btn" id="mobileOpenCouncilBtn" type="button">Council</button>
       <button class="hearth-pill-btn ui-mode-quick-btn" id="mobileUiModeToggle" data-ui-mode-quick-toggle type="button" aria-pressed="false" title="UI Mode: Standard — click for Power User mode" aria-label="UI Mode Standard, switch to Power User">UI: <span class="ui-mode-quick-label">Standard</span></button>
       <button class="hearth-pill-btn" id="mobileThemeToggle" data-wolfeden-theme-toggle type="button" aria-label="Switch to light theme" aria-pressed="false" title="Switch to Light theme"></button>
     </div>
@@ -28207,6 +28386,11 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     replySend: document.getElementById("replySend"),
     composerStatus: document.getElementById("composerStatus"),
     newModal: document.getElementById("newModal"),
+    newActionMenuWrap: document.getElementById("newActionMenuWrap"),
+    newActionMenuBtn: document.getElementById("newActionMenuBtn"),
+    newActionMenu: document.getElementById("newActionMenu"),
+    newMenuChannelBtn: document.getElementById("newMenuChannelBtn"),
+    newMenuCouncilBtn: document.getElementById("newMenuCouncilBtn"),
     openNewModal: document.getElementById("openNewModal"),
     closeNewModal: document.getElementById("closeNewModal"),
     cancelNewModal: document.getElementById("cancelNewModal"),
@@ -56423,7 +56607,56 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     });
   }
 
+  function setNewActionMenuOpen(open) {
+    if (!el.newActionMenu || !el.newActionMenuBtn) return;
+    const isOpen = Boolean(open);
+    if (isOpen) el.newActionMenu.removeAttribute("hidden");
+    else el.newActionMenu.setAttribute("hidden", "");
+    el.newActionMenuBtn.setAttribute("aria-expanded", String(isOpen));
+  }
+  function isNewActionMenuOpen() {
+    return Boolean(el.newActionMenu && !el.newActionMenu.hasAttribute("hidden"));
+  }
+  if (el.newActionMenuBtn) {
+    el.newActionMenuBtn.addEventListener("click", function (ev) {
+      ev.stopPropagation();
+      setNewActionMenuOpen(!isNewActionMenuOpen());
+    });
+  }
+  document.addEventListener("click", function (ev) {
+    if (!isNewActionMenuOpen()) return;
+    if (el.newActionMenuWrap && el.newActionMenuWrap.contains(ev.target)) return;
+    setNewActionMenuOpen(false);
+  });
+  if (el.newMenuChannelBtn) {
+    el.newMenuChannelBtn.addEventListener("click", function () {
+      setNewActionMenuOpen(false);
+      if (isMobileLayout()) setSidebarCollapsed(true, false);
+      if (document.documentElement.getAttribute("data-layout") !== "team-den") {
+        if (window.WolfeDenLayout && typeof window.WolfeDenLayout.setLayoutMode === "function") {
+          try { window.WolfeDenLayout.setLayoutMode("team-den"); } catch (_) {}
+        }
+        if (window.WolfeDenTeamDenPhase2 && typeof window.WolfeDenTeamDenPhase2.handleLayoutModeChanged === "function") {
+          try { window.WolfeDenTeamDenPhase2.handleLayoutModeChanged(document, window._wolfedenTeamDenBridge, window); } catch (_) {}
+        }
+      }
+      const mount = window.__WOLFEDEN_TEAM_DEN_CHANNELS_MOUNT__ || window._wolfedenTeamDenChannelsMount;
+      if (mount && typeof mount.newChannel === "function") {
+        mount.newChannel();
+      }
+    });
+  }
+  if (el.newMenuCouncilBtn) {
+    el.newMenuCouncilBtn.addEventListener("click", function () {
+      setNewActionMenuOpen(false);
+      if (isMobileLayout()) setSidebarCollapsed(true, false);
+      openCouncilModal();
+    });
+  }
+
   el.openNewModal.addEventListener("click", function () {
+    setNewActionMenuOpen(false);
+    if (isMobileLayout()) setSidebarCollapsed(true, false);
     el.launchError.classList.remove("show");
     state.newModelManual = false;
     if (!state.newCwdEdited) {
@@ -58379,6 +58612,9 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     el.appRoot.classList.toggle("sidebar-collapsed", isCollapsed);
     el.collapseSidebarBtn.setAttribute("aria-expanded", String(!isCollapsed));
     el.expandSidebarBtn.setAttribute("aria-expanded", String(!isCollapsed));
+    if (document.body && document.body.classList) {
+      document.body.classList.toggle("mobile-sidebar-open", isMobileLayout() && !isCollapsed);
+    }
     if (persist !== false && !isMobileLayout()) {
       try {
         localStorage.setItem(SIDEBAR_PREF_KEY, isCollapsed ? "1" : "0");
@@ -59386,6 +59622,59 @@ html[data-layout="team-den"] .inbox-routine-toggle {
   if (el.sidebarBackdrop) {
     el.sidebarBackdrop.addEventListener("click", function () { setSidebarCollapsed(true); });
   }
+  // Slack-authentic iOS edge swipe gestures (passive-safe, ignores code/inputs).
+  (function wireMobileSidebarEdgeSwipe() {
+    let swipeStartX = 0;
+    let swipeStartY = 0;
+    let swipeLastX = 0;
+    let swipeLastY = 0;
+    let swipeActive = false;
+    let swipeWasCollapsed = true;
+    let swipeInSidebarOrBackdrop = false;
+    const IGNORE_SEL = "pre, code, .table-wrap, input, textarea, select, [contenteditable='true']";
+
+    document.addEventListener("touchstart", function (ev) {
+      swipeActive = false;
+      if (!isMobileLayout() || !ev.touches || ev.touches.length !== 1) return;
+      const target = ev.target;
+      if (target && typeof target.closest === "function" && target.closest(IGNORE_SEL)) return;
+      const t = ev.touches[0];
+      swipeStartX = t.clientX;
+      swipeStartY = t.clientY;
+      swipeLastX = t.clientX;
+      swipeLastY = t.clientY;
+      swipeWasCollapsed = Boolean(el.appRoot && el.appRoot.classList.contains("sidebar-collapsed"));
+      swipeInSidebarOrBackdrop = Boolean(
+        (el.appSidebar && el.appSidebar.contains(target))
+        || (el.sidebarBackdrop && el.sidebarBackdrop.contains(target))
+      );
+      if (swipeWasCollapsed && swipeStartX <= 32) {
+        swipeActive = true;
+      } else if (!swipeWasCollapsed && swipeInSidebarOrBackdrop) {
+        swipeActive = true;
+      }
+    }, { passive: true });
+
+    document.addEventListener("touchmove", function (ev) {
+      if (!swipeActive || !ev.touches || ev.touches.length !== 1) return;
+      swipeLastX = ev.touches[0].clientX;
+      swipeLastY = ev.touches[0].clientY;
+    }, { passive: true });
+
+    document.addEventListener("touchend", function () {
+      if (!swipeActive) return;
+      swipeActive = false;
+      if (!isMobileLayout()) return;
+      const dx = swipeLastX - swipeStartX;
+      const dy = swipeLastY - swipeStartY;
+      if (Math.abs(dx) <= Math.abs(dy) * 1.4) return;
+      if (swipeWasCollapsed && swipeStartX <= 32 && dx >= 48) {
+        setSidebarCollapsed(false, false);
+      } else if (!swipeWasCollapsed && swipeInSidebarOrBackdrop && dx <= -48) {
+        setSidebarCollapsed(true, false);
+      }
+    }, { passive: true });
+  })();
   if (el.mobileOpenCouncilBtn) {
     el.mobileOpenCouncilBtn.addEventListener("click", function () {
       if (isMobileLayout()) setSidebarCollapsed(true);
@@ -59410,6 +59699,9 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     if (window.innerWidth > 640 && el.composerWrap && el.composerWrap.classList.contains("controls-open")) {
       el.composerWrap.classList.remove("controls-open");
       if (el.composerOptsToggle) el.composerOptsToggle.setAttribute("aria-expanded", "false");
+    }
+    if (document.body && document.body.classList && el.appRoot) {
+      document.body.classList.toggle("mobile-sidebar-open", isMobileLayout() && !el.appRoot.classList.contains("sidebar-collapsed"));
     }
   });
   if (el.replyModel) el.replyModel.addEventListener("change", updateComposerOptsSummary);
@@ -59465,6 +59757,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
       return;
     }
     if (ev.key === "Escape") {
+      if (isNewActionMenuOpen()) { setNewActionMenuOpen(false); return; }
       if (el.imgLightboxModal && el.imgLightboxModal.classList.contains("open")) { closeImgLightbox(); return; }
       if (el.htmlReportModal && el.htmlReportModal.classList.contains("open")) { closeHtmlReportModal(); return; }
       if (el.localFileModal && el.localFileModal.classList.contains("open")) { closeLocalFileModal(); return; }
@@ -59502,6 +59795,10 @@ html[data-layout="team-den"] .inbox-routine-toggle {
       if (el.quickAddDirBar && el.quickAddDirBar.classList.contains("open") && !state.cmdOpen) { closeQuickAddDirBar(); return; }
       if (state.drawerOpen && !state.cmdOpen && !el.newModal.classList.contains("open")) {
         setDrawerOpen(false);
+        return;
+      }
+      if (isMobileLayout() && el.appRoot && !el.appRoot.classList.contains("sidebar-collapsed")) {
+        setSidebarCollapsed(true, false);
       }
     }
   });
@@ -71224,6 +71521,10 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     selectCouncil: function (id) { if (typeof selectCouncil === "function") return selectCouncil(id); },
     switchView: function (view, opts) { if (typeof switchView === "function") return switchView(view, opts); },
     setDrawerOpen: function (open) { if (typeof setDrawerOpen === "function") return setDrawerOpen(open); },
+    setSidebarCollapsed: function (collapsed, persist) { if (typeof setSidebarCollapsed === "function") return setSidebarCollapsed(collapsed, persist); },
+    isSidebarCollapsed: function () { return Boolean(el.appRoot && el.appRoot.classList.contains("sidebar-collapsed")); },
+    isMobileLayout: function () { return typeof isMobileLayout === "function" ? Boolean(isMobileLayout()) : false; },
+    openCouncilModal: function () { if (typeof openCouncilModal === "function") return openCouncilModal(); },
     forceSidebarRerender: function () {
       state.lastSidebarRenderSig = "";
       if (typeof renderSidebar === "function") renderSidebar();

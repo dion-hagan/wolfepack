@@ -144,12 +144,12 @@ class TestTeamDenPhase2Static(unittest.TestCase):
         ):
             self.assertIn(hook, self.html, f"Missing Phase 2 hook: {hook}")
 
-        # Classic hooks remain intact and un-mutated
+        # Classic hooks remain intact and un-mutated (Council moved into + New menu)
         for classic_hook in (
             'id="hearthCard"',
             'href="/guide"',
             'href="/about"',
-            'id="openCouncilBtn"',
+            'id="newMenuCouncilBtn"',
             'id="sidebarThemeToggle"',
             'id="cockpitHealthStrip"',
             'id="pulsePillBtn"',

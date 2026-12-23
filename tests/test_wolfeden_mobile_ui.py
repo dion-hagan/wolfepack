@@ -71,10 +71,11 @@ class TestWolfedenMobileUI(unittest.TestCase):
     def test_mobile_sidebar_drawer_backdrop_and_footer(self) -> None:
         self.assertIn('id="sidebarBackdrop"', self.index_text)
         self.assertIn('id="mobileSidebarFooter"', self.index_text)
-        self.assertIn('id="mobileOpenCouncilBtn"', self.index_text)
+        self.assertIn('id="newMenuCouncilBtn"', self.index_text)
         footer_idx = self.index_text.index('id="mobileSidebarFooter"')
-        footer_slice = self.index_text[footer_idx : footer_idx + 400]
+        footer_slice = self.index_text[footer_idx : footer_idx + 500]
         self.assertIn('href="/guide"', footer_slice)
+        self.assertNotIn('id="mobileOpenCouncilBtn"', footer_slice)
 
         css_820 = _extract_media_blocks(self.index_css, "max-width: 820px")
         self.assertIn("min(88vw, 360px)", css_820)
@@ -86,7 +87,7 @@ class TestWolfedenMobileUI(unittest.TestCase):
 
         self.assertIn("sidebarBackdrop", self.index_text)
         self.assertRegex(self.index_text, r"sidebarBackdrop[\s\S]{0,180}setSidebarCollapsed\(true\)")
-        self.assertRegex(self.index_text, r"mobileOpenCouncilBtn[\s\S]{0,240}openCouncilModal\(\)")
+        self.assertRegex(self.index_text, r"newMenuCouncilBtn[\s\S]{0,240}openCouncilModal\(\)")
 
     def test_mobile_thread_header_stacks_without_clipping(self) -> None:
         css_820 = _extract_media_blocks(self.index_css, "max-width: 820px")

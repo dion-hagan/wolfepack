@@ -1044,7 +1044,9 @@
         frag.appendChild(pinnedSec.section);
       }
 
-      if (channelNodes.length || newCouncilBtn) {
+      const channelsMounted = Boolean(typeof d.getElementById === "function" && d.getElementById("tdChannelsSection"));
+
+      if (!channelsMounted && (channelNodes.length || newCouncilBtn)) {
         const chanSec = createCollapsibleSection(d, "channels", "# Channels", channelNodes.length, collapsedMap, storage, newCouncilBtn);
         for (let c = 0; c < channelNodes.length; c += 1) {
           chanSec.body.appendChild(channelNodes[c]);
@@ -1054,7 +1056,7 @@
 
       const directRowCount = directNodes.filter(function (n) { return !hasClass(n, "project-folder-head"); }).length;
       if (directNodes.length) {
-        const directSec = createCollapsibleSection(d, "direct", "Team \u00b7 Direct", directRowCount, collapsedMap, storage, null);
+        const directSec = createCollapsibleSection(d, "direct", "Direct Messages", directRowCount, collapsedMap, storage, null);
         for (let t = 0; t < directNodes.length; t += 1) {
           directSec.body.appendChild(directNodes[t]);
         }
@@ -1443,9 +1445,9 @@
 
     ensurePackRosterTab(d, br, win);
     syncHeaderHealthPill(d);
+    syncChannelsMount(d, br, win, true);
     enhanceSidebar(d, br, resolveStorage(null, win));
     renderPackRoster(d, br, win);
-    syncChannelsMount(d, br, win, true);
     syncChannelsSidebar(d, br, win);
   }
 
@@ -1610,9 +1612,10 @@
     syncHeaderHealthPill(d);
 
     if (isTeamDenActive(d)) {
+      syncChannelsMount(d, bridge, w, true);
       enhanceSidebar(d, bridge, resolveStorage(null, w));
       renderPackRoster(d, bridge, w);
-      syncChannelsMount(d, bridge, w, true);
+      syncChannelsSidebar(d, bridge, w);
     }
 
     const MO = (w && typeof w.MutationObserver === "function")
