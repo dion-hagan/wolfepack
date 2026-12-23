@@ -84,6 +84,7 @@ import routes_static as _routes_static  # noqa: E402
 import restart_drain as _restart_drain  # noqa: E402
 import lan_hub as _lan_hub  # noqa: E402
 import quota_calibration as _quota_cal  # noqa: E402
+import pack_failover as _pack_failover  # noqa: E402
 import pulse as _pulse  # noqa: E402
 import scaling_telemetry as _scaling_telemetry  # noqa: E402
 import stack_cutover as _stack_cutover  # noqa: E402
@@ -976,7 +977,9 @@ def _build_pack_quota_context(*, spend_guard=None, allow_stale=True):
             "quota_live": bool(entry.get("quota_live")),
             "source_label": entry.get("quota_source_label") or entry.get("quota_source") or "",
             "five_hour_pct": entry.get("five_hour_pct"),
+            "five_hour_resets_at": entry.get("five_hour_resets_at"),
             "seven_day_pct": entry.get("seven_day_pct"),
+            "seven_day_resets_at": entry.get("seven_day_resets_at"),
             "peak_pct": entry.get("peak_pct"),
             "has_quota_cap": entry.get("has_quota_cap"),
             "exhausted": bool(entry.get("exhausted")),
@@ -1028,7 +1031,9 @@ def _build_pack_quota_context(*, spend_guard=None, allow_stale=True):
                 "quota_live": bool(ev.get("quota_live")),
                 "source_label": ev.get("quota_source_label") or ev.get("quota_source") or "",
                 "five_hour_pct": ev.get("five_hour_pct"),
+                "five_hour_resets_at": ev.get("five_hour_resets_at"),
                 "seven_day_pct": ev.get("seven_day_pct"),
+                "seven_day_resets_at": ev.get("seven_day_resets_at"),
                 "peak_pct": ev.get("peak_pct"),
                 "has_quota_cap": ev.get("has_quota_cap"),
                 "exhausted": bool(ev.get("exhausted")),
@@ -1039,20 +1044,20 @@ def _build_pack_quota_context(*, spend_guard=None, allow_stale=True):
     return pack_quotas, sg, profiles_by_id
 
 
-def _wake_failover_lead_alpha(proj, evt, *, wake_if_offline=False):
+def _wake_failover_lead_alpha(proj, evt, *, wake_if_offline=False, interrupted_threads=None):
     """Safely notify or wake the newly promoted Pack's Lead Alpha seat.
 
     Respects ``human_only`` permission delegation: live seats may receive a
     handoff note when explicitly notified, while booting an offline seat is
-    skipped on ``human_only`` projects.
+    skipped on ``human_only`` projects. ``interrupted_threads`` (wp-bl9.4)
+    lists child threads stranded on the drained Pack so the Lead can resume
+    them on the new stack.
     """
     if not isinstance(proj, dict) or not isinstance(evt, dict):
         return False, "skipped"
     to_pack_id = evt.get("to_pack_id")
-    msg = "[Pack Failover] Project %s failed over to pack %s. Reason: %s" % (
-        proj.get("name") or proj.get("id") or "",
-        evt.get("to_pack_slug") or to_pack_id or "",
-        evt.get("reason") or "failover",
+    msg = _pack_failover.format_failover_handoff_note(
+        proj, evt, interrupted_threads=interrupted_threads
     )
     live_seat = _find_live_project_lead_seat(proj, pack_id=to_pack_id)
     if live_seat:
@@ -1131,27 +1136,17 @@ def _enrich_projects_with_quotas_uncached(st_proj, sessions=None, *, auto_eval=F
     pack_quotas, sg, profiles_by_id = _build_pack_quota_context(spend_guard=spend_guard)
     cur_state = st_proj
     if auto_eval and not DEMO_MODE and isinstance(cur_state, dict):
-        for proj in list(cur_state.get("projects") or []):
-            if not isinstance(proj, dict) or not proj.get("id"):
-                continue
-            pol = proj.get("pack_policy") if isinstance(proj.get("pack_policy"), dict) else {}
-            if not pol.get("auto_failover"):
-                continue
-            try:
-                evt, _ev, updated_proj, next_state = _projects.maybe_auto_failover_project(
-                    proj["id"],
-                    pack_quotas=pack_quotas,
-                    spend_guard=sg,
-                    profiles_by_id=profiles_by_id,
-                )
-            except Exception:
-                continue
-            if evt is not None:
-                cur_state = next_state
-                try:
-                    _wake_failover_lead_alpha(updated_proj, evt, wake_if_offline=True)
-                except Exception:
-                    pass
+        # wp-bl9.4: engine step extracted to pack_failover — runs the recovery
+        # sweep for every drained non-primary Pack (even without auto_failover)
+        # and wakes the promoted Lead Alpha with interrupted threads + #ops-pulse.
+        cur_state = _pack_failover.apply_project_auto_eval(
+            cur_state,
+            srv=sys.modules[__name__],
+            pack_quotas=pack_quotas,
+            spend_guard=sg,
+            profiles_by_id=profiles_by_id,
+            sessions=sessions,
+        )
     sess_list = sessions if sessions is not None else _list_sessions_readonly()
     enriched = _projects.enrich_projects(
         cur_state,
@@ -16868,6 +16863,16 @@ def _compute_spend_guard_unlocked(
         "max_wip_cards": 3,
         "quality_warning": quality_warning,
     }
+    # wp-bl9.4: live-mode non-primary platform sweep — a project whose primary
+    # Pack runs on an exhausted platform fails over independently of the global
+    # active_profile_id / proactive threshold (debounced inside pack_failover).
+    if (
+        usage_24h is None and usage_7d is None and now_epoch is None and not DEMO_MODE
+        and (exhausted_platforms or any(bool(_e.get("quota_live")) for _e in priority_chain))
+    ):
+        _pack_failover.schedule_non_primary_platform_sweep(
+            srv=sys.modules[__name__], spend_guard_partial=data,
+        )
     if usage_24h is None and usage_7d is None:
         with _SPEND_GUARD_LOCK:
             _SPEND_GUARD_CACHE["ts"] = now
@@ -19831,6 +19836,13 @@ def _spawn_agy_run_thread(
                                 res_meta["session_id"] = conv_id
                                 res_meta["agy_conversation_id"] = conv_id
                             _write_meta(res_meta)
+                            if is_err:
+                                # wp-bl9.4: reactive usage-limit failover hook.
+                                _pack_failover.schedule_reactive_usage_limit_failover(
+                                    srv=sys.modules[__name__], run_id=run_id,
+                                    session_key="harness:%s" % run_id,
+                                    error_text=str(r_text or r_err or ""),
+                                )
                             # agy -p --output-format stream-json emits "result" as its
                             # sole terminal turn event; breaking here ensures lingering
                             # agy.exe processes cannot hold stdout open indefinitely.
@@ -20488,6 +20500,12 @@ def _spawn_codex_run_thread(
                                 res_meta["session_id"] = thread_id
                                 res_meta["codex_thread_id"] = thread_id
                             _write_meta(res_meta)
+                            if err_msg:
+                                # wp-bl9.4: reactive usage-limit failover hook.
+                                _pack_failover.schedule_reactive_usage_limit_failover(
+                                    srv=sys.modules[__name__], run_id=run_id,
+                                    session_key="harness:%s" % run_id, error_text=err_msg,
+                                )
                             break
                 except OSError as exc:
                     _append_evt({"type": "harness_stderr", "timestamp": _iso(_utcnow()), "text": str(exc)})
@@ -20701,6 +20719,12 @@ def _spawn_provider_run_thread(
                 if isinstance(meta_updates, dict):
                     cur_meta.update(meta_updates)
                 meta_path.write_text(json.dumps(cur_meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+                if not res.get("ok"):
+                    # wp-bl9.4: reactive usage-limit failover hook (one-shot runner).
+                    _pack_failover.schedule_reactive_usage_limit_failover(
+                        srv=sys.modules[__name__], run_id=run_id,
+                        session_key="harness:%s" % run_id, error_text=err or txt,
+                    )
                 if res.get("ok"):
                     _schedule_post_turn_auto_rotate(run_id)
             except OSError:
@@ -22268,6 +22292,13 @@ class _WarmWorker:
                                 _capture_cards_from_assistant_text(res_text_cap, thread_id=self.session_key)
                             if ev.get("is_error") and _session_ops.is_auth_error_text(str(ev.get("result") or "")):
                                 _session_ops.reset_claude_auth_cache()
+                            if self.source == "harness" and ev.get("is_error"):
+                                # wp-bl9.4: reactive usage-limit failover hook.
+                                _pack_failover.schedule_reactive_usage_limit_failover(
+                                    srv=sys.modules[__name__], run_id=self.run_id,
+                                    session_key=self.session_key,
+                                    error_text=str(ev.get("result") or ""),
+                                )
                             _APPROVALS.clear_session(self.session_key, worker_id=self.worker_id)
                             if self.source == "harness":
                                 now = _iso(_utcnow())

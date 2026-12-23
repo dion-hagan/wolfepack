@@ -811,7 +811,7 @@ def _normalize_pack_policy(val, *, strict=False, pack_count=1) -> dict:
         if strict:
             raise ValueError(f"Invalid pack_policy routing '{routing}'; expected one of {VALID_PACK_ROUTING}")
         routing = DEFAULT_PACK_POLICY["routing"]
-    return {
+    normalized = {
         "mode": mode,
         "auto_failover": _coerce_bool(
             val.get("auto_failover", DEFAULT_PACK_POLICY["auto_failover"]),
@@ -825,6 +825,14 @@ def _normalize_pack_policy(val, *, strict=False, pack_count=1) -> dict:
         ),
         "routing": routing,
     }
+    # wp-bl9.4: preserve the optional ping-pong cooldown (0..86400s). Omitted
+    # when absent or equal to the engine default (300s) so previously
+    # normalized dicts keep their exact shape for existing tests/consumers.
+    if "failover_cooldown_seconds" in val:
+        cooldown = _coerce_int(val.get("failover_cooldown_seconds"), 300, 0, 86400)
+        if cooldown != 300:
+            normalized["failover_cooldown_seconds"] = cooldown
+    return normalized
 
 
 def _normalize_label_affinity(val, *, strict=False) -> list:
@@ -1258,6 +1266,11 @@ def _normalize_pack_record(
     else:
         default_alpha_out = None
 
+    # wp-bl9.4: the exhaustion window markers survive normalization/reload so
+    # the recovery engine can still tell which window reset after a restart.
+    exhausted_window_raw = str(raw.get("exhausted_window") or "").strip().lower()
+    exhausted_window_out = exhausted_window_raw if exhausted_window_raw in _EXHAUSTED_WINDOWS else None
+
     return {
         "id": pack_id,
         "slug": slug,
@@ -1273,6 +1286,8 @@ def _normalize_pack_record(
         "concurrency_cap": _coerce_int(raw.get("concurrency_cap"), 3, 1, 50),
         "label_affinity": _normalize_label_affinity(raw.get("label_affinity"), strict=strict),
         "legacy_slugs": _normalize_legacy_slugs(raw.get("legacy_slugs")),
+        "exhausted_window": exhausted_window_out,
+        "exhausted_resets_at": _clean_str(raw.get("exhausted_resets_at") or "", 80) or None,
     }
 
 
@@ -1462,8 +1477,69 @@ def _quota_num(val):
         return None
 
 
+#: wp-bl9.4: the quota windows a Pack can be exhausted in (stored on the Pack
+#: record when the failover engine drains an exhausted primary, so the recovery
+#: path can tell *which* window reset and when).
+_EXHAUSTED_WINDOWS = ("five_hour", "seven_day", "spend_guard", "manual")
+
+
+def _parse_iso_ts(val):
+    """Parse an ISO-8601 timestamp (``Z`` or numeric offset) into an aware UTC ``datetime``.
+
+    Naive timestamps are read as UTC. Returns ``None`` for empty/unparseable
+    input so callers can fail safe instead of raising.
+    """
+    text = str(val or "").strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+    return parsed
+
+
+def _parse_ts(val):
+    """Coerce an ISO-8601 string, epoch number or ``datetime`` into an aware UTC ``datetime``.
+
+    Returns ``None`` (never raises) when the value is missing or unparseable.
+    """
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, datetime.datetime):
+        parsed = val
+    elif isinstance(val, (int, float)):
+        try:
+            parsed = datetime.datetime.fromtimestamp(float(val), datetime.timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            return None
+    else:
+        text = str(val).strip()
+        if not text:
+            return None
+        parsed = _parse_iso_ts(text)
+        if parsed is None:
+            try:
+                parsed = datetime.datetime.fromtimestamp(float(text), datetime.timezone.utc)
+            except (ValueError, OverflowError, OSError):
+                return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+    return parsed
+
+
+def _resolve_now_dt(now=None):
+    """Aware UTC ``datetime`` for ``now`` (ISO string, epoch seconds, ``datetime``).
+
+    ``None`` / unparseable values fall back to the current UTC time.
+    """
+    return _parse_ts(now) or datetime.datetime.now(datetime.timezone.utc)
+
+
 def _resolve_pack_quota(
-    pack, *, pack_quotas=None, spend_guard=None, profiles_by_id=None, threshold_pct=90
+    pack, *, pack_quotas=None, spend_guard=None, profiles_by_id=None, threshold_pct=90, now=None
 ) -> dict:
     """Resolve one Pack's live quota snapshot into the canonical dict.
 
@@ -1472,6 +1548,13 @@ def _resolve_pack_quota(
     entry for the Pack's platform. ``local`` and ``openrouter`` packs carry no
     quota cap unless a source explicitly says otherwise, so they always read as
     healthy and uncapped.
+
+    wp-bl9.4: a stale ``state == "quota_exhausted"`` marker no longer poisons the
+    snapshot once live quota has recovered — ``recovery_eligible`` reports that
+    case (hysteresis at ``threshold - 15%``, or a passed ``exhausted_resets_at``),
+    and ``exhausted_window`` / ``exhausted_resets_at`` say *which* window
+    exhausted the Pack and when it resets. ``now`` (ISO string, epoch seconds or
+    ``datetime``) makes reset-time recovery deterministic for tests.
     """
     pack_d = pack if isinstance(pack, dict) else {}
     platform = infer_pack_platform(pack_d.get("model_stack_id"), profiles_by_id=profiles_by_id)
@@ -1483,6 +1566,7 @@ def _resolve_pack_quota(
     threshold = _coerce_int(threshold_pct, 90, 1, 100)
     quotas_map = pack_quotas if isinstance(pack_quotas, dict) else {}
     sg = spend_guard if isinstance(spend_guard, dict) else {}
+    now_dt = _resolve_now_dt(now)
 
     candidates: list = []
     for key in (pack_id, stack_id, slug, platform):
@@ -1514,6 +1598,9 @@ def _resolve_pack_quota(
                 "peak_pct": sg.get("peak_pct"),
                 "exhausted": _coerce_bool(sg.get("limit_reached"), False),
                 "source_label": sg.get("active_platform_label"),
+                # wp-bl9.4: the spend-guard fallback carries the same window resets.
+                "five_hour_resets_at": sg.get("five_hour_resets_at"),
+                "seven_day_resets_at": sg.get("seven_day_resets_at"),
             }
 
     five_hour = _quota_num(raw.get("five_hour_pct"))
@@ -1523,6 +1610,10 @@ def _resolve_pack_quota(
         peaks = [p for p in (five_hour, seven_day) if p is not None]
         peak = max(peaks) if peaks else None
     quota_live = bool(raw.get("quota_live", raw.get("live_available", False)))
+    # wp-bl9.4: window reset timestamps (ISO-8601 strings), propagated from the
+    # quota source or the spend-guard headline numbers.
+    five_hour_resets_at = _clean_str(raw.get("five_hour_resets_at") or "", 80) or None
+    seven_day_resets_at = _clean_str(raw.get("seven_day_resets_at") or "", 80) or None
 
     raw_cap = raw.get("has_quota_cap")
     if isinstance(raw_cap, bool):
@@ -1536,20 +1627,43 @@ def _resolve_pack_quota(
         raw.get("source_label") or raw.get("quota_source_label") or raw.get("source") or "", 120
     ) or _PACK_PLATFORM_DEFAULT_LABELS.get(platform, platform)
 
-    exhausted = _coerce_bool(raw.get("exhausted"), False)
-    if has_cap:
-        if peak is not None and peak >= 100.0:
-            exhausted = True
-        exhausted_platforms = {str(x or "").strip() for x in (sg.get("exhausted_platforms") or [])}
-        if platform in exhausted_platforms or (
-            str(sg.get("active_platform") or "").strip() == platform
-            and _coerce_bool(sg.get("limit_reached"), False)
-        ):
-            exhausted = True
-    else:
+    # wp-bl9.4: ``live_exhausted`` is what the quota sources say *right now*;
+    # the stale ``quota_exhausted`` state marker is handled separately below so
+    # a recovered Pack stops reading as exhausted.
+    live_exhausted = _coerce_bool(raw.get("exhausted"), False)
+    if has_cap and peak is not None and peak >= 100.0:
+        live_exhausted = True
+    exhausted_platforms = {str(x or "").strip() for x in (sg.get("exhausted_platforms") or [])}
+    if platform in exhausted_platforms or (
+        str(sg.get("active_platform") or "").strip() == platform
+        and _coerce_bool(sg.get("limit_reached"), False)
+    ):
+        live_exhausted = True
+    if not has_cap:
         # Uncapped runtimes (local GPU / pay-as-you-go) read as healthy with $0 usage.
         peak = 0.0 if peak is None else peak
-    if pack_state == "quota_exhausted":
+
+    # wp-bl9.4: hysteresis + reset-time recovery. A Pack marked
+    # ``quota_exhausted``/``draining`` becomes recovery-eligible once live quota
+    # sits below ``threshold - 15%`` (hysteresis floor), or its recorded
+    # ``exhausted_resets_at`` has passed and quota is below the trigger
+    # threshold. Uncapped Packs are always eligible (no cap to recover past).
+    recovery_threshold = max(1, threshold - 15)
+    stored_reset_dt = _parse_iso_ts(pack_d.get("exhausted_resets_at"))
+    recorded_reset_passed = stored_reset_dt is not None and stored_reset_dt <= now_dt
+    recovery_eligible = bool(
+        pack_state in ("quota_exhausted", "draining")
+        and quota_live
+        and not live_exhausted
+        and (
+            (not has_cap)
+            or (peak is not None and peak < float(recovery_threshold))
+            or (recorded_reset_passed and (peak is None or peak < float(threshold)))
+        )
+    )
+
+    exhausted = bool(live_exhausted)
+    if pack_state == "quota_exhausted" and not recovery_eligible:
         exhausted = True
 
     threshold_hit = bool(exhausted) or (
@@ -1569,6 +1683,40 @@ def _resolve_pack_quota(
     else:
         status = "healthy"
 
+    # wp-bl9.4: which window exhausted the Pack, and when that window resets.
+    if not exhausted:
+        exhausted_window = None
+    elif seven_day is not None and seven_day >= 100.0:
+        exhausted_window = "seven_day"
+    elif five_hour is not None and five_hour >= 100.0:
+        exhausted_window = "five_hour"
+    elif live_exhausted:
+        if (
+            five_hour is not None
+            and (seven_day is None or five_hour >= seven_day)
+            and five_hour >= float(threshold)
+        ):
+            exhausted_window = "five_hour"
+        elif seven_day is not None and seven_day >= float(threshold):
+            exhausted_window = "seven_day"
+        else:
+            exhausted_window = "spend_guard"
+    else:
+        # Stale ``quota_exhausted`` marker with no live exhaustion signal: keep
+        # whatever window the record stored, else fall back to ``manual``.
+        stored_window = str(pack_d.get("exhausted_window") or "").strip().lower()
+        exhausted_window = stored_window if stored_window in _EXHAUSTED_WINDOWS else "manual"
+    if exhausted_window == "five_hour":
+        exhausted_resets_at = five_hour_resets_at
+    elif exhausted_window == "seven_day":
+        exhausted_resets_at = seven_day_resets_at
+    else:
+        exhausted_resets_at = (
+            five_hour_resets_at
+            or seven_day_resets_at
+            or (_clean_str(pack_d.get("exhausted_resets_at") or "", 80) or None)
+        )
+
     return {
         "platform": platform,
         "quota_live": quota_live,
@@ -1576,8 +1724,14 @@ def _resolve_pack_quota(
         "five_hour_pct": five_hour,
         "seven_day_pct": seven_day,
         "peak_pct": peak,
+        "five_hour_resets_at": five_hour_resets_at,
+        "seven_day_resets_at": seven_day_resets_at,
         "has_quota_cap": has_cap,
         "exhausted": bool(exhausted),
+        "live_exhausted": bool(live_exhausted),
+        "recovery_eligible": recovery_eligible,
+        "exhausted_window": exhausted_window,
+        "exhausted_resets_at": exhausted_resets_at,
         "threshold_hit": threshold_hit,
         "warning": warning,
         "healthy": healthy,
@@ -2586,7 +2740,8 @@ def _pack_events_path(pdir: pathlib.Path, pid: str) -> pathlib.Path:
 
 
 def evaluate_project_failover(
-    project, *, pack_quotas=None, spend_guard=None, profiles_by_id=None, require_pack_lead=False
+    project, *, pack_quotas=None, spend_guard=None, profiles_by_id=None, require_pack_lead=False,
+    now=None, last_failover_at=None,
 ) -> dict:
     """Evaluate whether ``project``'s primary Pack needs to fail over, and to where.
 
@@ -2602,6 +2757,27 @@ def evaluate_project_failover(
     ``standby_pack_has_no_lead`` when a triggered failover has no leaded
     candidate, so auto-resume is never stranded on a null-lead Pack. Manual
     failover (:func:`failover_project_pack`) is unaffected.
+
+    wp-bl9.4 additions:
+
+    - The primary is evaluated even for single-pack / ``single``-mode projects,
+      and ``auto_failover_skip_reason`` + ``config_warning`` explain *why*
+      auto-failover cannot fire (``single_pack_no_standby``,
+      ``policy_mode_single``, ``policy_mode_simultaneous``, ``human_only``,
+      ``standby_pack_has_no_lead``, ``cooldown_active``). ``show_banner`` stays
+      True when the sole primary hits exhaustion or the threshold.
+    - **Emergency standby**: when the primary is hard-exhausted (marked
+      ``quota_exhausted``, live-exhausted or a spend-guard breach) and no Pack
+      is below the threshold, the highest-priority non-exhausted Pack with
+      ``< 98%`` headroom is promoted instead (``emergency_standby=True``),
+      still respecting ``require_pack_lead``.
+    - **Ping-pong cooldown**: ``last_failover_at`` (ISO string / epoch) within
+      ``failover_cooldown_seconds`` (default 300) suppresses the next
+      auto-failover — unless the primary is hard-exhausted, which always
+      bypasses the cooldown.
+    - ``recoverable_pack_ids`` lists the non-primary Packs whose quota has
+      recovered (``recovery_eligible``), and the primary's ``exhausted_window``
+      / ``exhausted_resets_at`` plus 5h/7d percentages are surfaced for the UI.
     """
     proj = project if isinstance(project, dict) else {}
     raw_policy = proj.get("pack_policy")
@@ -2611,6 +2787,7 @@ def evaluate_project_failover(
     threshold_pct = _coerce_int(
         pack_policy.get("failover_quota_pct"), DEFAULT_PACK_POLICY["failover_quota_pct"], 1, 100
     )
+    cooldown_seconds = _coerce_int(pack_policy.get("failover_cooldown_seconds"), 300, 0, 86400)
 
     packs = proj.get("packs") if isinstance(proj.get("packs"), list) else []
     primary = _select_primary_pack(packs, proj.get("primary_pack_id"))
@@ -2621,16 +2798,21 @@ def evaluate_project_failover(
             spend_guard=spend_guard,
             profiles_by_id=profiles_by_id,
             threshold_pct=threshold_pct,
+            now=now,
         )
         for p in packs
         if isinstance(p, dict) and p.get("id")
     }
     primary_quota = pack_quota_map.get(str(primary.get("id")), {}) if primary else {}
 
+    # wp-bl9.4: the primary is evaluated even when ``len(packs) < 2`` or the
+    # policy mode is ``single`` so the diagnostics below can explain why
+    # auto-failover cannot fire instead of silently returning an empty verdict.
     triggered = False
     trigger_code = ""
     reason = ""
-    if primary is not None and len(packs) >= 2 and policy_mode != "single":
+    spend_guard_breach = False
+    if primary is not None:
         primary_platform = primary_quota.get("platform")
         sg = spend_guard if isinstance(spend_guard, dict) else {}
         exhausted_platforms = {str(x or "").strip() for x in (sg.get("exhausted_platforms") or [])}
@@ -2654,19 +2836,65 @@ def evaluate_project_failover(
         ):
             triggered, trigger_code = True, "quota_threshold"
 
+    # wp-bl9.4: "hard-exhausted" = the primary is fully out (marked
+    # quota_exhausted / live-exhausted / spend-guard breach). Hard exhaustion
+    # bypasses the cooldown and unlocks the emergency-standby pass.
+    is_hard_exhausted = bool(
+        primary is not None
+        and (
+            str(primary.get("state") or "").strip().lower() == "quota_exhausted"
+            or primary_quota.get("exhausted")
+            or spend_guard_breach
+        )
+    )
+
+    # wp-bl9.4: ping-pong cooldown guard. A recent auto-failover suppresses the
+    # next one while the project hovers near the threshold; an unparseable
+    # timestamp fails open (a corrupt log line never blocks failover forever).
+    cooldown_active = False
+    if last_failover_at is not None and not is_hard_exhausted:
+        last_dt = _parse_ts(last_failover_at)
+        if last_dt is not None:
+            cooldown_active = (
+                (_resolve_now_dt(now) - last_dt).total_seconds() < float(cooldown_seconds)
+            )
+
     next_pack = None
     standby_leadless = False
-    if triggered:
+    emergency_standby = False
+    if triggered and len(packs) >= 2 and policy_mode != "single":
         ranked = sorted(
             ((idx, p) for idx, p in enumerate(packs) if isinstance(p, dict) and p.get("id")),
             key=lambda entry: (_coerce_int(entry[1].get("priority"), 99, 1, 99), entry[0]),
         )
+
+        def _standby_state_ok(pack):
+            # wp-bl9.4: paused Packs stay parked; quota_exhausted/draining
+            # Packs are eligible only once their quota has recovered.
+            pack_state_entry = str(pack.get("state") or "").strip().lower()
+            if pack_state_entry == "paused":
+                return False
+            if pack_state_entry in ("quota_exhausted", "draining"):
+                return bool(pack_quota_map.get(str(pack.get("id")), {}).get("recovery_eligible"))
+            return True
+
+        def _standby_quota_ok(quota, *, require_healthy):
+            if require_healthy:
+                return bool(quota.get("healthy"))
+            # Emergency pass: any non-exhausted Pack with real headroom < 98%.
+            if quota.get("exhausted"):
+                return False
+            if not quota.get("has_quota_cap"):
+                return True
+            peak_entry = quota.get("peak_pct")
+            return peak_entry is None or float(peak_entry) < 98.0
+
         for _idx, p in ranked:
             if p.get("id") == primary.get("id"):
                 continue
-            if str(p.get("state") or "").strip().lower() in ("paused", "quota_exhausted", "draining"):
+            if not _standby_state_ok(p):
                 continue
-            if not pack_quota_map.get(str(p.get("id")), {}).get("healthy"):
+            if not _standby_quota_ok(pack_quota_map.get(str(p.get("id")), {}), require_healthy=True):
                 continue
             if require_pack_lead and not _pack_has_lead(p):
                 # wp-4y0.41: auto-failover must not promote a seatless Pack;
@@ -2675,25 +2903,48 @@ def evaluate_project_failover(
                 continue
             next_pack = p
             break
-        if next_pack is not None:
+        if next_pack is None and is_hard_exhausted:
+            # wp-bl9.4: the primary is hard-exhausted and no Pack is below the
+            # threshold — rather than stranding the project, promote the
+            # highest-priority non-exhausted Pack that still has < 98% headroom.
+            for _idx, p in ranked:
+                if p.get("id") == primary.get("id"):
+                    continue
+                if not _standby_state_ok(p):
+                    continue
+                if not _standby_quota_ok(pack_quota_map.get(str(p.get("id")), {}), require_healthy=False):
+                    continue
+                if require_pack_lead and not _pack_has_lead(p):
+                    standby_leadless = True
+                    continue
+                next_pack = p
+                emergency_standby = True
+                break
+
+    if triggered:
+        primary_label = primary.get("name") or primary.get("id")
+        if trigger_code == "quota_threshold":
             peak = primary_quota.get("peak_pct")
-            if trigger_code == "quota_threshold" and peak is not None:
+            if peak is not None:
                 reason = (
-                    f"Primary pack {primary.get('name') or primary.get('id')} hit {float(peak):.1f}% "
+                    f"Primary pack {primary_label} hit {float(peak):.1f}% "
                     f"quota (threshold {threshold_pct}%)"
                 )
-            elif trigger_code == "pack_state_exhausted":
-                reason = (
-                    f"Primary pack {primary.get('name') or primary.get('id')} is marked quota_exhausted"
-                )
-            elif trigger_code == "spend_guard_breach":
-                reason = (
-                    f"Spend guard limit reached for {primary_quota.get('platform') or 'primary platform'}"
-                )
             else:
-                reason = (
-                    f"Primary pack {primary.get('name') or primary.get('id')} quota exhausted"
-                )
+                reason = f"Primary pack {primary_label} hit the {threshold_pct}% quota threshold"
+        elif trigger_code == "pack_state_exhausted":
+            reason = f"Primary pack {primary_label} is marked quota_exhausted"
+        elif trigger_code == "spend_guard_breach":
+            reason = (
+                f"Spend guard limit reached for {primary_quota.get('platform') or 'primary platform'}"
+            )
+        else:
+            reason = f"Primary pack {primary_label} quota exhausted"
+        if emergency_standby and next_pack is not None:
+            reason = (
+                f"{reason} — emergency standby: no Pack is below the {threshold_pct}% threshold, "
+                f"promoting {next_pack.get('name') or next_pack.get('id')} for headroom"
+            )
 
     human_only_blocked = (
         str(((proj.get("permission_delegation") or {}).get("mode") or "")).strip().lower() == "human_only"
@@ -2704,8 +2955,13 @@ def evaluate_project_failover(
         and auto_failover
         and next_pack is not None
         and not human_only_blocked
+        and not cooldown_active
     )
-    show_banner = bool(triggered and next_pack is not None)
+    show_banner = bool(
+        (triggered and next_pack is not None)
+        or (triggered and (len(packs) < 2 or policy_mode == "single"))
+        or (triggered and is_hard_exhausted)
+    )
     drain_recommended_state = (
         "quota_exhausted"
         if (
@@ -2714,6 +2970,40 @@ def evaluate_project_failover(
         )
         else "draining"
     )
+
+    # wp-bl9.4: explain *why* auto-failover cannot fire, in priority order.
+    auto_failover_skip_reason = ""
+    config_warning = ""
+    if auto_failover and len(packs) < 2:
+        auto_failover_skip_reason = "single_pack_no_standby"
+        config_warning = (
+            "Auto-failover is enabled, but this project only has 1 pack. "
+            "Add a standby pack to enable automatic failover."
+        )
+    elif auto_failover and policy_mode == "single":
+        auto_failover_skip_reason = "policy_mode_single"
+        config_warning = (
+            "Auto-failover is enabled, but pack policy mode is 'single'. "
+            "Switch policy mode to 'failover' to enable automatic failover."
+        )
+    elif auto_failover and policy_mode == "simultaneous":
+        auto_failover_skip_reason = "policy_mode_simultaneous"
+    elif triggered and human_only_blocked and auto_failover:
+        auto_failover_skip_reason = "human_only"
+    elif triggered and next_pack is None and standby_leadless:
+        auto_failover_skip_reason = "standby_pack_has_no_lead"
+    elif cooldown_active:
+        auto_failover_skip_reason = "cooldown_active"
+
+    primary_id_str = str(primary.get("id")) if primary else None
+    recoverable_pack_ids = [
+        str(p.get("id"))
+        for p in packs
+        if isinstance(p, dict)
+        and p.get("id")
+        and str(p.get("id")) != primary_id_str
+        and pack_quota_map.get(str(p.get("id")), {}).get("recovery_eligible")
+    ]
 
     return {
         "triggered": bool(triggered),
@@ -2730,6 +3020,17 @@ def evaluate_project_failover(
         "primary_pack_name": primary.get("name") if primary else None,
         "primary_pack_slug": primary.get("slug") if primary else None,
         "primary_peak_pct": primary_quota.get("peak_pct") if primary else None,
+        "primary_five_hour_pct": primary_quota.get("five_hour_pct") if primary else None,
+        "primary_seven_day_pct": primary_quota.get("seven_day_pct") if primary else None,
+        "primary_five_hour_resets_at": primary_quota.get("five_hour_resets_at") if primary else None,
+        "primary_seven_day_resets_at": primary_quota.get("seven_day_resets_at") if primary else None,
+        "exhausted_window": primary_quota.get("exhausted_window") if primary else None,
+        "exhausted_resets_at": primary_quota.get("exhausted_resets_at") if primary else None,
+        "emergency_standby": emergency_standby,
+        "cooldown_active": cooldown_active,
+        "recoverable_pack_ids": recoverable_pack_ids,
+        "auto_failover_skip_reason": auto_failover_skip_reason,
+        "config_warning": config_warning,
         "next_pack_id": next_pack["id"] if next_pack else None,
         "next_pack_name": next_pack.get("name") if next_pack else None,
         "next_pack_slug": next_pack.get("slug") if next_pack else None,
@@ -2751,6 +3052,9 @@ def failover_project_pack(
     quota_pct=None,
     threshold_pct=None,
     lead_wake_status=None,
+    exhausted_window=None,
+    exhausted_resets_at=None,
+    emergency_standby=None,
     path=None,
     projects_dir=None,
 ) -> tuple[dict, dict, dict]:
@@ -2764,6 +3068,14 @@ def failover_project_pack(
     ``trigger`` records what caused the failover (``"manual"`` by default, or
     ``"auto_failover"`` from :func:`maybe_auto_failover_project`); ``quota_pct``,
     ``threshold_pct`` and ``lead_wake_status`` are recorded alongside it when given.
+
+    wp-bl9.4 additions: when the drained Pack ends up ``quota_exhausted``,
+    ``exhausted_window`` (the quota window that drained it) and
+    ``exhausted_resets_at`` (when its quota resets) are persisted on that Pack
+    so a later tick can decide recovery; the promoted Pack's stale exhaustion
+    markers are cleared; and all three of ``exhausted_window``,
+    ``exhausted_resets_at`` and ``emergency_standby`` land on the audit event
+    when provided.
     """
     pid = _clean_project_id(project_id)
     if not pid:
@@ -2791,12 +3103,26 @@ def failover_project_pack(
             raise LookupError(f"Pack not found: {ref}")
 
         from_pack_id = proj.get("primary_pack_id")
+        # wp-bl9.4: cleaned exhaustion markers for the drained Pack.
+        window_clean = _clean_str(exhausted_window or "", 40).strip().lower() or None
+        resets_clean = _clean_str(exhausted_resets_at or "", 80).strip() or None
         for p in proj["packs"]:
             if p["id"] == target_pack["id"]:
                 p["state"] = "active"
+                # wp-bl9.4: the promoted Pack must not carry the previous
+                # primary's stale exhaustion markers.
+                p.pop("exhausted_window", None)
+                p.pop("exhausted_resets_at", None)
             elif p.get("state") == "active" or p["id"] == from_pack_id:
                 if p.get("state") not in ("paused", "quota_exhausted") or p["id"] == from_pack_id:
                     p["state"] = drain_state
+                    if drain_state == "quota_exhausted" and p["id"] == from_pack_id:
+                        # wp-bl9.4: remember WHICH window drained the Pack and
+                        # when its quota resets, so a later tick can recover it.
+                        if window_clean is not None:
+                            p["exhausted_window"] = window_clean
+                        if resets_clean is not None:
+                            p["exhausted_resets_at"] = resets_clean
         proj["primary_pack_id"] = target_pack["id"]
 
         _sync_project_pack_mirrors(proj)
@@ -2822,6 +3148,9 @@ def failover_project_pack(
             ("quota_pct", quota_pct),
             ("threshold_pct", threshold_pct),
             ("lead_wake_status", lead_wake_status),
+            ("exhausted_window", window_clean),
+            ("exhausted_resets_at", resets_clean),
+            ("emergency_standby", emergency_standby),
         ):
             if extra_val is not None:
                 event[extra_key] = extra_val
@@ -2858,8 +3187,126 @@ def append_pack_event(project_id, fields, *, path=None, projects_dir=None) -> di
     return copy.deepcopy(event)
 
 
+def _latest_pack_failover_at(pdir, pid):
+    """Raw timestamp of the most recent ``pack_failover`` audit event, or ``None``.
+
+    Used by :func:`maybe_auto_failover_project` for the wp-bl9.4 ping-pong
+    cooldown: the engine reads its own history from the durable event log so
+    the cooldown survives restarts. An absent or unreadable log fails open
+    (``None`` → no cooldown).
+    """
+    log_path = _pack_events_path(pdir, pid)
+    events = _read_fence_events_unlocked(log_path)
+    latest_raw = None
+    latest_dt = None
+    for event in events:
+        if not isinstance(event, dict) or event.get("event") != "pack_failover":
+            continue
+        raw = event.get("timestamp")
+        event_dt = _parse_ts(raw)
+        if event_dt is None:
+            continue
+        if latest_dt is None or event_dt > latest_dt:
+            latest_dt = event_dt
+            latest_raw = raw
+    return latest_raw
+
+
+def recover_exhausted_packs(
+    project_id, *, pack_quotas=None, spend_guard=None, profiles_by_id=None, now=None,
+    path=None, projects_dir=None,
+) -> tuple[list[dict], dict, dict]:
+    """Move non-primary Packs whose quota healed back to ``standby``.
+
+    wp-bl9.4: a Pack drained to ``quota_exhausted`` stayed parked forever once
+    its quota recovered, because the standby search skips that state. This
+    sweep runs at the top of :func:`maybe_auto_failover_project`: every
+    non-primary Pack in ``quota_exhausted``/``draining`` is re-evaluated via
+    :func:`_resolve_pack_quota` and, when ``recovery_eligible`` (live quota
+    data, nothing still exhausted, and peak below the recovery threshold — or
+    the recorded reset time has passed), it moves back to ``standby``, its
+    stale exhaustion markers are popped, and one ``pack_quota_recovered``
+    audit event is appended per Pack.
+
+    Returns ``(events, project, full_state)``; ``events`` is empty and nothing
+    is written when no Pack is recoverable.
+    """
+    pid = _clean_project_id(project_id)
+    if not pid:
+        raise LookupError("Project not found")
+    target = _resolve_path(path)
+    pdir = _resolve_projects_dir(projects_dir, target)
+    events: list = []
+    with _PROJECTS_LOCK:
+        state = _load_unlocked(target, pdir)
+        proj = next((p for p in state["projects"] if p.get("id") == pid), None)
+        if proj is None:
+            raise LookupError(f"Project not found: {project_id}")
+        raw_policy = proj.get("pack_policy")
+        pack_policy = raw_policy if isinstance(raw_policy, dict) else DEFAULT_PACK_POLICY
+        threshold_pct = _coerce_int(
+            pack_policy.get("failover_quota_pct"), DEFAULT_PACK_POLICY["failover_quota_pct"], 1, 100
+        )
+        packs = proj.get("packs") if isinstance(proj.get("packs"), list) else []
+        primary = _select_primary_pack(packs, proj.get("primary_pack_id"))
+        primary_id = primary.get("id") if primary else None
+        now_iso = _now_iso()
+        for p in packs:
+            if not isinstance(p, dict) or not p.get("id"):
+                continue
+            if primary_id is not None and p["id"] == primary_id:
+                # The primary is never recovered here: if it is exhausted the
+                # engine fails the project over instead of silently re-seating it.
+                continue
+            pack_state_entry = str(p.get("state") or "").strip().lower()
+            if pack_state_entry not in ("quota_exhausted", "draining"):
+                continue
+            quota = _resolve_pack_quota(
+                p,
+                pack_quotas=pack_quotas,
+                spend_guard=spend_guard,
+                profiles_by_id=profiles_by_id,
+                threshold_pct=threshold_pct,
+                now=now,
+            )
+            if not quota.get("recovery_eligible"):
+                continue
+            previous_state = pack_state_entry
+            previous_window = _clean_str(p.get("exhausted_window") or "", 40) or None
+            p["state"] = "standby"
+            p.pop("exhausted_window", None)
+            p.pop("exhausted_resets_at", None)
+            events.append({
+                "id": "evt_" + uuid.uuid4().hex[:8],
+                "event": "pack_quota_recovered",
+                "project_id": pid,
+                "pack_id": p["id"],
+                "pack_slug": p.get("slug"),
+                "previous_state": previous_state,
+                "new_state": "standby",
+                "previous_exhausted_window": previous_window,
+                "peak_pct": quota.get("peak_pct"),
+                "five_hour_pct": quota.get("five_hour_pct"),
+                "seven_day_pct": quota.get("seven_day_pct"),
+                "threshold_pct": threshold_pct,
+                "recovery_threshold_pct": max(1, threshold_pct - 15),
+                "timestamp": now_iso,
+            })
+        if not events:
+            return [], copy.deepcopy(proj), copy.deepcopy(state)
+        proj["updated_at"] = now_iso
+        _sync_project_pack_mirrors(proj)
+        _persist(target, pdir, proj, state)
+        log_path = _pack_events_path(pdir, pid)
+        # Generic JSONL reader shared with the fence-event log.
+        previous = _read_fence_events_unlocked(log_path)
+        _atomic_write_jsonl(log_path, previous + events)
+    return copy.deepcopy(events), copy.deepcopy(proj), copy.deepcopy(state)
+
+
 def maybe_auto_failover_project(
-    project_id, *, pack_quotas=None, spend_guard=None, profiles_by_id=None, path=None, projects_dir=None
+    project_id, *, pack_quotas=None, spend_guard=None, profiles_by_id=None, now=None,
+    path=None, projects_dir=None,
 ) -> tuple[dict | None, dict, dict, dict]:
     """Auto-fail a project when its policy allows it and its primary Pack is over quota.
 
@@ -2871,15 +3318,35 @@ def maybe_auto_failover_project(
     ``lead_thread_id`` and no ``lead_alpha_handle``) is never auto-promoted;
     the evaluation then carries ``auto_failover_skip_reason =
     "standby_pack_has_no_lead"`` and nothing is mutated. Manual failover via
-    :func:`failover_project_pack` is unaffected.
+    :func:`failover_project_pack` is unaffected. A single-pack project never
+    auto-mutates ``model_stack_id`` either.
+
+    wp-bl9.4 engine order (one tick):
+
+    1. :func:`recover_exhausted_packs` runs first — Packs whose quota healed
+       go back to ``standby`` so this tick can choose (or skip) them; the
+       evaluation carries ``recovered_packs``.
+    2. The most recent ``pack_failover`` audit timestamp seeds the ping-pong
+       cooldown (``last_failover_at``); hard exhaustion bypasses it.
+    3. :func:`evaluate_project_failover` runs with ``require_pack_lead=True``
+       and the same ``now`` so recovery and evaluation agree.
+    4. The failover records the exhausted window/reset time and whether it was
+       an emergency-standby promotion.
     """
     target = _resolve_path(path)
     pdir = _resolve_projects_dir(projects_dir, target)
-    with _PROJECTS_LOCK:
-        state = _load_unlocked(target, pdir)
-    proj = next((p for p in state["projects"] if p.get("id") == _clean_project_id(project_id)), None)
-    if proj is None:
-        raise LookupError(f"Project not found: {project_id}")
+    pid = _clean_project_id(project_id)
+
+    recovered_events, proj, state = recover_exhausted_packs(
+        project_id,
+        pack_quotas=pack_quotas,
+        spend_guard=spend_guard,
+        profiles_by_id=profiles_by_id,
+        now=now,
+        path=target,
+        projects_dir=pdir,
+    )
+    last_failover_at = _latest_pack_failover_at(pdir, pid)
 
     eval_res = evaluate_project_failover(
         proj,
@@ -2887,7 +3354,10 @@ def maybe_auto_failover_project(
         spend_guard=spend_guard,
         profiles_by_id=profiles_by_id,
         require_pack_lead=True,
+        now=now,
+        last_failover_at=last_failover_at,
     )
+    eval_res["recovered_packs"] = [e["pack_id"] for e in recovered_events]
     if not eval_res.get("should_auto_failover"):
         if eval_res.get("standby_pack_has_no_lead"):
             # wp-4y0.41: refuse (non-mutating) to strand auto-resume on a
@@ -2905,6 +3375,9 @@ def maybe_auto_failover_project(
         trigger="auto_failover",
         quota_pct=eval_res.get("primary_peak_pct"),
         threshold_pct=eval_res.get("threshold_pct"),
+        exhausted_window=eval_res.get("exhausted_window"),
+        exhausted_resets_at=eval_res.get("exhausted_resets_at"),
+        emergency_standby=bool(eval_res.get("emergency_standby")) or None,
         path=target,
         projects_dir=pdir,
     )
@@ -4885,6 +5358,7 @@ __all__ = [
     "merge_projects",
     "pack_worktree_name",
     "propose_model_stack",
+    "recover_exhausted_packs",
     "reorder_project_packs",
     "resolve_default_domain_alpha",
     "resolve_model_stack_proposal",
