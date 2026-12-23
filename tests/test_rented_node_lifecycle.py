@@ -617,6 +617,8 @@ class TestDispatchBreaker:
         ("hourly_rate_usd", -0.5),
         ("wall_clock_ttl_sec", "never"),
         ("idle_kill_sec", -10),
+        ("accrued_gpu_usd", 10**400),
+        ("hard_cap_usd", 10**400),
     ])
     def test_tampered_numeric_field_fails_closed_never_resets_spend(self, tmp_path, field, bad_val):
         led = _active_ledger(tmp_path, f"tamper-{field}-{type(bad_val).__name__}")
@@ -637,6 +639,7 @@ class TestDispatchBreaker:
         ("started_at", True),
         ("last_active_at", None),
         ("last_active_at", "x"),
+        ("started_at", 10**400),
     ])
     def test_active_ledger_missing_or_corrupt_clock_fails_closed(self, tmp_path, clock_field, bad_val):
         led = _active_ledger(tmp_path, f"clk-{clock_field}-{type(bad_val).__name__}")
@@ -656,8 +659,11 @@ class TestDispatchBreaker:
             {"node_id": "rented-basalt", "task_id": jwt_tok, "status": "ok"},
             {"node_id": "rented-basalt", "task_id": "rpa_1234567890abcdef", "status": "ok"},
             {"node_id": "rented-basalt", "task_id": b64_blob, "status": "ok"},
+            {"node_id": "rented-basalt", "task_id": b64_blob + "&b", "status": "ok"},
             {"node_id": "rented-basalt", "task_id": "x" * 120, "status": "ok"},
             {"node_id": "rented-basalt", "task_id": "wp-1", "status": jwt_tok},
+            {"node_id": "rented-basalt", "task_id": "wp-1", "status": "a" * 49},
+            {"node_id": "rented-basalt", "task_id": "wp-1", "status": "ok/extra"},
         ]:
             assert rnl.record_coop_telemetry(bad_rec, state_dir=tmp_path) is None
         assert not rnl.default_telemetry_path(tmp_path).exists()

@@ -195,7 +195,10 @@ def _finite_number(value: Any, name: str, *, lo: float = 0.0) -> float:
     """Coerce ``value`` to a finite float >= ``lo`` or raise ``ValueError``."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{name} must be a number")
-    num = float(value)
+    try:
+        num = float(value)
+    except (OverflowError, ValueError) as exc:
+        raise ValueError(f"{name} out of float range") from exc
     if not math.isfinite(num):
         raise ValueError(f"{name} must be finite")
     if num < lo:
@@ -475,10 +478,16 @@ class PilotBudgetLedger:
             if data["state"] == STATE_ACTIVE:
                 for clk_key in ("started_at", "last_active_at"):
                     val = data.get(clk_key)
-                    if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)):
+                    try:
+                        if isinstance(val, bool) or not isinstance(val, (int, float)):
+                            raise ValueError("not numeric")
+                        clk_num = float(val)
+                        if not math.isfinite(clk_num):
+                            raise ValueError("not finite")
+                    except (OverflowError, ValueError, TypeError) as exc:
                         raise PilotLedgerError(
                             f"active ledger has invalid {clk_key!r} timestamp"
-                        )
+                        ) from exc
             data["total_estimated_usd"] = (
                 data["accrued_gpu_usd"] + data["accrued_storage_usd"] + data["accrued_egress_usd"]
             )
@@ -1332,7 +1341,7 @@ TELEMETRY_SECRET_VALUE_RE = re.compile(
     r"|\beyJ[A-Za-z0-9_\-]{6,}\.[A-Za-z0-9_\-]{6,}\.[A-Za-z0-9_\-]{6,}\b"
     r"|bearer\s+[A-Za-z0-9._~+/\-]{16,}=*"
     r"|-----BEGIN [A-Z ]*PRIVATE KEY-----"
-    r"|(?:^|[\s:=])[A-Za-z0-9+/]{40,}={0,2}(?:$|[\s,;])"
+    r"|[A-Za-z0-9+/]{40,}={0,2}"
     r")"
 )
 
@@ -1386,13 +1395,14 @@ def sanitize_telemetry_record(record: Any, *, now_ts: float | None = None,
             text = str(value).strip()
             if TELEMETRY_SECRET_VALUE_RE.search(text):
                 return None
-            if field in TELEMETRY_ID_FIELDS:
+            if field == "status":
+                if text and not _TELEMETRY_SAFE_STATUS_RE.match(text):
+                    return None
+            elif field in TELEMETRY_ID_FIELDS:
                 if _PATH_VALUE_RE.search(text):
                     return None
                 if text and (len(text) > _TELEMETRY_ID_MAX_LEN or not _TELEMETRY_SAFE_ID_RE.match(text)):
                     return None
-            elif field == "status" and text and not _TELEMETRY_SAFE_STATUS_RE.match(text):
-                return None
             clean[field] = text
     if "timestamp" not in clean or not clean.get("timestamp"):
         clean["timestamp"] = utc_now_iso(
