@@ -2795,6 +2795,32 @@ def failover_project_pack(
         return copy.deepcopy(event), copy.deepcopy(proj), copy.deepcopy(state)
 
 
+def append_pack_event(project_id, fields, *, path=None, projects_dir=None) -> dict:
+    """Append one audit event to a project's ``pack-events.jsonl`; returns the event.
+
+    Mirrors the audit trail :func:`failover_project_pack` writes. Callers pass
+    the event payload (``event``, ``reason``, ...); ``id``, ``timestamp`` and
+    ``project_id`` are filled in. Used by the approved stack cutover
+    (wp-bl9.3) to record per-seat handoff results durably.
+    """
+    pid = _clean_project_id(project_id)
+    if not pid:
+        raise LookupError("Project not found")
+    if not isinstance(fields, dict):
+        raise ValueError("fields must be a JSON object")
+    target = _resolve_path(path)
+    pdir = _resolve_projects_dir(projects_dir, target)
+    event = {"id": "evt_" + uuid.uuid4().hex[:8], "timestamp": _now_iso(), "project_id": pid}
+    for key, val in fields.items():
+        event[key] = copy.deepcopy(val)
+    with _PROJECTS_LOCK:
+        log_path = _pack_events_path(pdir, pid)
+        # Generic JSONL reader shared with the fence-event log.
+        previous = _read_fence_events_unlocked(log_path)
+        _atomic_write_jsonl(log_path, previous + [event])
+    return copy.deepcopy(event)
+
+
 def maybe_auto_failover_project(
     project_id, *, pack_quotas=None, spend_guard=None, profiles_by_id=None, path=None, projects_dir=None
 ) -> tuple[dict | None, dict, dict, dict]:
@@ -4048,13 +4074,97 @@ def resolve_model_stack_proposal(
             )
             proj["model_stack_id"] = approved_stack
             primary = get_primary_pack(proj)
+            cutover_seats = []
             if primary is not None:
                 primary["model_stack_id"] = approved_stack
+                # wp-bl9.3: registered seats inherit the approved Pack stack
+                # atomically inside this lock, and the resolve response carries a
+                # cutover snapshot for the thread-side handoff. Legacy Packs
+                # without registered seats keep the previous behaviour (stack
+                # metadata only — their lead picks the new stack up at launch).
+                seats = _pack_seats(primary)
+                if seats:
+                    default_handle = _resolve_pack_default_seat_handle(
+                        primary.get("default_alpha"), primary.get("lead_alpha_handle"), seats
+                    )
+                    for seat in seats:
+                        seat["model_stack_id"] = approved_stack
+                        cutover_seats.append({
+                            "handle": str(seat.get("handle") or ""),
+                            "thread_id": str(seat.get("thread_id") or "") or None,
+                            "role": str(seat.get("role") or ""),
+                            "is_default": str(seat.get("handle") or "") == default_handle,
+                        })
+            if cutover_seats and primary is not None:
+                resolved["cutover"] = {
+                    "pack_id": primary.get("id"),
+                    "approved_stack_id": approved_stack,
+                    "seats": cutover_seats,
+                }
             _sync_project_pack_mirrors(proj)
         proj["pending_stack_proposal"] = None
         proj["updated_at"] = now
         _persist(target, pdir, proj, state)
         return copy.deepcopy(proj), copy.deepcopy(resolved), copy.deepcopy(state)
+
+
+def rebind_domain_alpha_seat_thread(
+    project_id, pack_id, handle, new_thread_id, *, path=None, projects_dir=None
+) -> tuple[dict, dict]:
+    """Rebind a registered domain-Alpha seat to a new thread id; returns (project, state).
+
+    Used by the approved stack cutover (wp-bl9.3): the seat keeps its handle,
+    domain and registration and moves onto its takeover thread. When the seat is
+    the Pack's default seat the ``lead_thread_id`` mirror follows, and
+    :func:`_sync_project_pack_mirrors` / :func:`_map_registered_seat_threads`
+    rebuild the project-level mirrors and the ``thread_projects`` /
+    ``thread_packs`` attribution. Idempotent: rebinding to the seat's current
+    thread is a no-op that still returns the record.
+    """
+    pid = _clean_project_id(project_id)
+    if not pid:
+        raise LookupError("Project not found")
+    ref = str(pack_id or "").strip().lstrip("#").strip()
+    if not ref:
+        raise ValueError("pack_id is required")
+    seat_handle = _normalize_handle(handle, strict=True)
+    if not seat_handle:
+        raise ValueError("handle is required")
+    clean_tid = _clean_str(new_thread_id or "", 240)
+    if not clean_tid:
+        raise ValueError("new_thread_id is required")
+
+    target = _resolve_path(path)
+    pdir = _resolve_projects_dir(projects_dir, target)
+    now = _now_iso()
+    with _PROJECTS_LOCK:
+        state = _load_unlocked(target, pdir)
+        proj = next((p for p in state["projects"] if p["id"] == pid), None)
+        if proj is None:
+            raise LookupError(f"Project not found: {pid}")
+        pack = get_project_pack(proj, ref)
+        if pack is None:
+            raise LookupError(f"Pack not found: {ref}")
+        seats = _pack_seats(pack)
+        seat = next((s for s in seats if str(s.get("handle") or "") == seat_handle), None)
+        if seat is None:
+            raise LookupError(f"Domain Alpha seat not found: {seat_handle}")
+        if str(seat.get("thread_id") or "").strip() == clean_tid:
+            return copy.deepcopy(proj), copy.deepcopy(state)
+        seat["thread_id"] = clean_tid
+        default_handle = _resolve_pack_default_seat_handle(
+            pack.get("default_alpha"), pack.get("lead_alpha_handle"), seats
+        )
+        if seat_handle == default_handle:
+            pack["lead_thread_id"] = clean_tid
+        _sync_project_pack_mirrors(proj)
+        state["thread_projects"][clean_tid] = pid
+        # wp-bl9.3: every registered seat thread stays attributed to this
+        # Project and its Pack (the per-Pack mirrors are rebuilt above).
+        _map_registered_seat_threads(pid, proj.get("packs") or [], state["thread_projects"])
+        proj["updated_at"] = now
+        _persist(target, pdir, proj, state)
+        return copy.deepcopy(proj), copy.deepcopy(state)
 
 
 def _count_unread_inbox(pdir: pathlib.Path, pid: str) -> int:

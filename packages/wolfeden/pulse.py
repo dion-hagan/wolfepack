@@ -535,6 +535,56 @@ def collect_auto_resume_threads(
             "interrupted_self": True,
         })
 
+    # wp-bl9.3: every live, non-archived REGISTERED domain-Alpha seat (including
+    # non-default seats across all Packs of the affected projects) owes its
+    # restart a resume turn alongside its Pack lead. Legacy single-Alpha leads,
+    # interrupted runs and the Den Lead keep their existing shapes/semantics;
+    # ``seen_tids`` guarantees no thread is ever collected twice (no double
+    # resume), and seat discovery validates each thread live (role/project/pack)
+    # via stack_cutover — the registry alone never admits a seat here.
+    try:
+        import stack_cutover as _stack_cutover
+    except Exception:
+        _stack_cutover = None
+    if _stack_cutover is not None:
+        seat_sessions: list[dict[str, Any]] | None = None
+        for item in work_items:
+            pid = str(item.get("id") or "").strip()
+            proj = projects_by_id.get(pid) or {}
+            packs = [p for p in (proj.get("packs") or []) if isinstance(p, dict)]
+            if not pid or not proj or not packs:
+                continue
+            if seat_sessions is None:
+                try:
+                    seat_sessions = srv._list_sessions() or []
+                except Exception:
+                    seat_sessions = []
+            active_rids = {str(r or "").strip() for r in (item.get("active_run_ids") or [])}
+            for pack in packs:
+                try:
+                    discs = _stack_cutover.discover_live_registered_seats(
+                        srv, proj, pack, sessions=seat_sessions
+                    )
+                except Exception:
+                    discs = []
+                for disc in discs:
+                    tid = str(disc.get("thread_id") or "").strip()
+                    if not tid or tid in seen_tids:
+                        continue
+                    seen_tids.add(tid)
+                    seat_entry: dict[str, Any] = {
+                        "project_id": pid,
+                        "project_slug": str(proj.get("slug") or item.get("slug") or ""),
+                        "project_name": str(proj.get("name") or item.get("name") or pid),
+                        "lead_thread_id": tid,
+                        "lead_alpha_handle": str(disc.get("handle") or ""),
+                        "active_run_ids": [tid] if tid in active_rids else [],
+                        "role": "alpha",
+                    }
+                    if tid in active_rids:
+                        seat_entry["interrupted_self"] = True
+                    out.append(seat_entry)
+
     # Also include live Den Lead seat when configured so portfolio coordination resumes.
     try:
         dl = srv._projects.load_den_lead() or {}

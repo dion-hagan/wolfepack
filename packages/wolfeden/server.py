@@ -86,6 +86,7 @@ import lan_hub as _lan_hub  # noqa: E402
 import quota_calibration as _quota_cal  # noqa: E402
 import pulse as _pulse  # noqa: E402
 import scaling_telemetry as _scaling_telemetry  # noqa: E402
+import stack_cutover as _stack_cutover  # noqa: E402
 import swr_cache as _swr_cache  # noqa: E402
 import guide_content as _guide_content  # noqa: E402
 import visual_inbox as _visual_inbox  # noqa: E402
@@ -30079,11 +30080,23 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             except LookupError:
                 self._json(404, {"error": "project not found"})
                 return
+            cutover_result = None
+            if resolved_prop.get("status") == "approved":
+                try:
+                    # wp-bl9.3: approved stack cutover — registered seats move onto
+                    # the new stack through the existing durable handoff (the
+                    # Tier-3 human-only gate above stays the single mutation path).
+                    cutover_result = _stack_cutover.execute_approved_cutover(
+                        sys.modules[__name__], proj, resolved_prop
+                    )
+                except Exception as exc:
+                    cutover_result = {"ok": False, "error": str(exc)[:300]}
             self._json(200, {
                 "ok": True,
                 "decision": resolved_prop["status"],
                 "project": proj,
                 "proposal": resolved_prop,
+                "stack_cutover": cutover_result,
                 "projects": _projects.enrich_projects(st_proj, _list_sessions()),
             })
             return
