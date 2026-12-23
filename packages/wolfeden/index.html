@@ -14,6 +14,7 @@
 <link rel="stylesheet" href="/css/pack-failover-banner.css">
 <link rel="stylesheet" href="/css/project-permissions-gate0.css">
 <link rel="stylesheet" href="/css/task-recovery-ui.css">
+<link rel="stylesheet" href="/css/composer-queue.css">
 <script>
 /* Apply saved theme and layout mode before first paint so WolfeDen never flashes. */
 (function () {
@@ -26870,6 +26871,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
 <script src="/js/pack-failover-banner.js"></script>
 <script src="/js/project-permissions-gate0.js"></script>
 <script src="/js/comms-tree.js"></script>
+<script src="/js/composer-queue.js"></script>
 <script>
 (function () {
   if (window.WolfeDenUiMode && typeof window.WolfeDenUiMode.initUiMode === "function") {
@@ -32375,6 +32377,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     if (typeof saveMessageQueues === "function") {
       try { saveMessageQueues(); } catch (_) {}
     }
+    if (typeof window !== "undefined" && window.WolfeDenComposerQueue) { try { window.WolfeDenComposerQueue.onLocalEnqueue(key, item); } catch (_) {} }
     if (typeof renderQueuedMessagesBar === "function") {
       try { renderQueuedMessagesBar(); } catch (_) {}
     }
@@ -50862,6 +50865,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     state.activeCouncil = null;
     state.userClearedActive = false;
     state.activeId = id;
+    if (typeof window !== "undefined" && window.WolfeDenComposerQueue) { try { window.WolfeDenComposerQueue.onThreadSwitch(id); } catch (_) {} }
     state.activeMeta = matched || null;
     state.totalItems = 0;
     state.toolCards.clear();
@@ -51083,6 +51087,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     });
     state.messageQueues[key] = list;
     saveMessageQueues();
+    if (typeof window !== "undefined" && window.WolfeDenComposerQueue) { try { window.WolfeDenComposerQueue.onLocalEnqueue(key, list[list.length - 1]); } catch (_) {} }
     if (!hasOverride) {
       if (typeof clearComposerDraftForKey === "function") {
         clearComposerDraftForKey(composerDraftKeyFor(state.activeId, state.activeCouncilId));
@@ -51292,6 +51297,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
         state.messageQueues[key] = cur;
         saveMessageQueues();
       }
+      if (ok && typeof window !== "undefined" && window.WolfeDenComposerQueue) { try { window.WolfeDenComposerQueue.onLocalDispatched(key, item); } catch (_) {} }
       state.flushingQueueKeys.delete(key);
       renderQueuedMessagesBar();
       renderSidebar();
@@ -51306,6 +51312,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
       if (ev.target.closest("[data-q-clear]")) {
         delete state.messageQueues[key];
         saveMessageQueues();
+        if (typeof window !== "undefined" && window.WolfeDenComposerQueue) { try { window.WolfeDenComposerQueue.onLocalClear(key); } catch (_) {} }
         renderQueuedMessagesBar();
         renderSidebar();
         return;
@@ -51313,10 +51320,12 @@ html[data-layout="team-den"] .inbox-routine-toggle {
       const rem = ev.target.closest("[data-q-remove]");
       if (rem) {
         const idx = Number(rem.dataset.qRemove);
+        const cqRemoved = (idx >= 0 && idx < list.length) ? list[idx] : null;
         if (idx >= 0 && idx < list.length) list.splice(idx, 1);
         if (list.length) state.messageQueues[key] = list;
         else delete state.messageQueues[key];
         saveMessageQueues();
+        if (typeof window !== "undefined" && window.WolfeDenComposerQueue && cqRemoved) { try { window.WolfeDenComposerQueue.onLocalRemove(key, cqRemoved); } catch (_) {} }
         renderQueuedMessagesBar();
         renderSidebar();
         return;
@@ -51342,6 +51351,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
           if (list.length) state.messageQueues[key] = list;
           else delete state.messageQueues[key];
           saveMessageQueues();
+          if (typeof window !== "undefined" && window.WolfeDenComposerQueue && picked) { try { window.WolfeDenComposerQueue.onLocalRemove(key, picked); } catch (_) {} }
           if (picked.rawMsg != null) el.replyInput.value = picked.rawMsg;
           else el.replyInput.value = picked.message || "";
           if (Array.isArray(picked.attachments)) {
@@ -59845,6 +59855,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     if (state.view !== "threads") switchView("threads");
     if (isMobileLayout()) setSidebarCollapsed(true, false);
     renderSidebar();
+    if (typeof window !== "undefined" && window.WolfeDenComposerQueue) { try { window.WolfeDenComposerQueue.onCouncilView(); } catch (_) {} }
     await pollActiveCouncil();
   }
 

@@ -1,0 +1,229 @@
+/* Composer Queue Server Sync (wp-06a.32) — queued-bar badges + server sync strip.
+ *
+ * Styles the nodes packages/wolfeden/js/composer-queue.js injects:
+ *   .cq-decor        decoration slot appended inside each .queued-item row
+ *   .cq-badge-*      Batched (claimed) / Deferred / Syncing / Not synced / Callback
+ *   .cq-strip        #composerQueueSyncStrip card under the queued bar
+ *
+ * Theme parity: every color resolves through a CSS custom property defined on
+ * :root (dark) and redefined for light (index.html token block) — this file
+ * must contain ZERO hex/rgba literals so both themes stay in parity by
+ * construction. Subtle tints use color-mix() over the token with a plain
+ * token/transparent fallback declared first for older engines.
+ * Responsive: desktop default, <=820px (iPad) row wrap, <=480px (phone)
+ * compaction. tests/test_composer_queue_ui.py guards the contract.
+ */
+
+/* ---- per-row decoration (appended inside .queued-item) ---- */
+.cq-decor {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.cq-decor:empty {
+  display: none;
+}
+
+/* ---- shared badge pill ---- */
+.cq-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 650;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.cq-badge-batched {
+  color: var(--antigravity);
+  background: transparent;
+  background: color-mix(in srgb, var(--antigravity) 12%, transparent);
+  border-color: var(--border);
+  border-color: color-mix(in srgb, var(--antigravity) 45%, transparent);
+}
+.cq-badge-deferred {
+  color: var(--warn);
+  background: transparent;
+  background: color-mix(in srgb, var(--warn) 12%, transparent);
+  border-color: var(--border);
+  border-color: color-mix(in srgb, var(--warn) 45%, transparent);
+}
+.cq-badge-syncing {
+  color: var(--dim);
+  background: transparent;
+  border-color: var(--border);
+  border-color: color-mix(in srgb, var(--dim) 40%, transparent);
+}
+.cq-badge-unsynced {
+  color: var(--danger);
+  background: transparent;
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  border-color: var(--border);
+  border-color: color-mix(in srgb, var(--danger) 45%, transparent);
+}
+.cq-badge-callback {
+  color: var(--codex);
+  background: transparent;
+  background: color-mix(in srgb, var(--codex) 12%, transparent);
+  border-color: var(--border);
+  border-color: color-mix(in srgb, var(--codex) 45%, transparent);
+}
+
+/* ---- shared pill button (Defer / Resume / Retry / Claim / Remove) ---- */
+.cq-btn {
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--muted);
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.cq-btn:hover {
+  color: var(--text);
+  border-color: var(--claude);
+}
+.cq-btn:focus-visible {
+  outline: 2px solid var(--antigravity);
+  outline-offset: 1px;
+}
+.cq-claim-btn {
+  color: var(--antigravity);
+  border-color: var(--border-strong);
+  border-color: color-mix(in srgb, var(--antigravity) 45%, transparent);
+}
+.cq-btn-remove {
+  color: var(--danger);
+  border-color: var(--border-strong);
+  border-color: color-mix(in srgb, var(--danger) 40%, transparent);
+}
+
+/* ---- server sync strip (#composerQueueSyncStrip) ---- */
+.cq-strip {
+  display: none; /* JS toggles to flex when the thread has server-side state */
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  border: 1px dashed var(--border);
+  background: var(--surface);
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.cq-strip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.cq-strip-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-weight: 650;
+  color: var(--text);
+}
+.cq-strip-counts {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.cq-strip-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.cq-strip-status {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.cq-status-error {
+  color: var(--danger);
+}
+.cq-status-warn {
+  color: var(--warn);
+}
+.cq-status-ok {
+  color: var(--ok);
+}
+.cq-strip-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.cq-strip-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+}
+.cq-idx {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--dim);
+  flex-shrink: 0;
+}
+.cq-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+.cq-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+/* ---- iPad and below: let strip rows wrap under the action buttons ---- */
+@media (max-width: 820px) {
+  .cq-strip-row {
+    flex-wrap: wrap;
+  }
+  .cq-strip-row .cq-text {
+    flex-basis: 100%;
+    order: 3;
+  }
+  .cq-strip-head {
+    align-items: flex-start;
+  }
+}
+
+/* ---- phone: compact the pills ---- */
+@media (max-width: 480px) {
+  .cq-badge {
+    font-size: 9px;
+    padding: 0 4px;
+  }
+  .cq-btn {
+    font-size: 9.5px;
+    padding: 1px 5px;
+  }
+  .cq-strip {
+    padding: 6px 8px;
+  }
+}
