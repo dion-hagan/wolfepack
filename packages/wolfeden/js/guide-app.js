@@ -70,7 +70,7 @@
     "lan-hub": "feature/remote-updates"
   };
 
-  /* Embedded offline fallback snapshot of docs/glossary.md (all 74 canonical terms).
+  /* Embedded offline fallback snapshot of docs/glossary.md (all 76 canonical terms).
    * When served from WolfeDen, GET /api/guide/content hydrates fresh data live.
    */
   var FALLBACK_GLOSSARY = [
@@ -306,6 +306,27 @@
       where_seen: "Performance page (#performanceView -> #command/performance), above the Active Agent Threads KPI and the GPU / Basalt Concurrency panels; click any node to jump straight into that thread.",
       why_matters: "It turns \"who is doing what right now?\" into a 2-second scan of the whole Den, and click-to-jump nodes replace digging through the sidebar to find one specific Pup or Reviewer.",
       see_also: ["performance-page", "den-lead", "alpha", "pup"]
+    },
+    {
+      slug: "live-comms-tree",
+      term: "Live Comms Tree",
+      aliases: ["Comms Tree"],
+      category: "Pack Hierarchy & Roles",
+      short_def: "The Performance page's second lens: the Den Lead -> Alpha -> Beta -> Reviewer / Pup hierarchy overlaid with four persisted comms edge kinds (delegation, callback, bridge, channel), scoped to the active project, with a bounded 15s refresh while visible and full keyboard navigation.",
+      where_seen: "Command -> Performance -> Comms Tree lens (#commsTreeCard: edge legend, Refresh button, \"N agents in view · M comms edges · K live\" summary) plus the separate Closing Soon — Top 4 card; fed by read-only GET /api/comms-tree?project_id=... (schema comms_tree.v1).",
+      why_matters: "It turns \"how does work and information actually flow between my agents right now?\" into one zero-token, never-writing view — delegation chains, report-backs, unread Bridge memos and channel mentions — while every collector degrades to empty instead of failing.",
+      see_also: ["performance-page", "live-agent-activity-tree", "closing-soon", "den-lead"]
+    },
+    {
+      slug: "closing-soon",
+      term: "Closing Soon",
+      aliases: ["Top 4"],
+      category: "Pack Hierarchy & Roles",
+      short_def: "The separate Top-4 card under the Comms Tree lens: the active project's nearest-landing Beads (in_progress by ETA, then just-closed within 48h, then open, then blocked) with real epic child-completion progress and browser-local ETAs — never invented numbers.",
+      where_seen: "Command -> Performance -> Comms Tree lens -> Closing Soon — Top 4 card (#commsClosingSoonCard), fed by the same GET /api/comms-tree fetch; rows show the feature headline, status chip, owner, child-closed progress bar (epics only) and a Lands ~ line.",
+      why_matters: "Closing Soon reports only numbers the Beads store actually computed — no synthetic percentages, no stale ETAs — and the 48-hour \"Closed recently\" badge keeps just-shipped work discoverable beside upcoming landings.",
+      dont_confuse: "Live Comms Tree (the agent-thread hierarchy above it) — Closing Soon is Bead-level landing telemetry drawn from the same payload.",
+      see_also: ["live-comms-tree", "bead", "performance-page"]
     },
     {
       slug: "project-pack",
@@ -815,6 +836,14 @@
       tags: ["performance", "usage", "navigation"]
     },
     {
+      slug: "activity-lens-vs-comms-tree-lens",
+      category: "Speed, Local GPU & Performance",
+      question: "What's the difference between the Activity lens and the Comms Tree lens on the Performance page?",
+      quick_fix: "Use the segmented **Activity | Comms Tree** switch at the top of **Command → Performance**. **Activity** answers \"who is running, and how hard is the GPU?\"; **Comms Tree** answers \"who is talking to whom?\": the same Den Lead → Alpha → Beta → Reviewer / Pup hierarchy plus four persisted comms edge kinds — delegation, callback, bridge, and channel — with a separate **Closing Soon — Top 4** card underneath listing the active project's nearest-landing Beads.",
+      answer_md: "**Why this happens:** Both cards are fed by one read-only `GET /api/comms-tree?project_id=...` call (schema `comms_tree.v1`) scoped to the **active project** — switching projects re-points the view and discards stale in-flight responses. The Comms Tree lens refreshes on a bounded **15s** cycle *only while the lens is visible and the browser tab is in the foreground* (a manual **Refresh** button is always there), stamps itself in your browser's local time (`Updated h:mm:ss`; `Stale — refresh failed` keeps the last good data), and is fully keyboard-driven: `↑`/`↓`/`Home`/`End` move, `←`/`→` collapse/expand or jump parent/child, `Enter`/`Space` toggles.\n\n**How to avoid it next time:** Read the summary line (`N agents in view · M comms edges · K live`) and the edge legend first; a `no status` chip means that session reports no status, not that it is broken. If Closing Soon shows `Leaf work — no child progress` or omits the `Lands ~` line, that is honest telemetry (leaf Beads and unavailable ETA engine), not a bug — just-closed Beads keep a `Closed recently` badge for 48 hours.",
+      tags: ["performance", "comms-tree", "navigation"]
+    },
+    {
       slug: "long-chat-thread-slow-or-forgetful",
       category: "Speed, Local GPU & Performance",
       question: "Why does a long chat thread start getting slow or forgetful?",
@@ -877,6 +906,14 @@
       quick_fix: "Only the **Human/CEO** in an authenticated WolfeDen browser session: open the **Project Drawer → Packs** tab, edit handles, domains, label affinity, bound threads and the default seat, and save. Demo mode, agent-identity sessions, unauthenticated viewers and the Den Lead's browser path all see a read-only roster (the gate fails closed).",
       answer_md: "**Why this happens:** The roster decides which Alpha leads which domain of a Pack and who receives its Bridge mail and ready-queue wakes, so `PATCH /api/projects/<id>/packs/<pack_id>` re-checks Human/CEO authority server-side. A seat's `model_stack_id` is deliberately not editable there — stack changes stay behind the Tier-3 **Model Stack Proposal** flow.\n\n**How to avoid it next time:** If the edit controls never appear, you are not in an authenticated browser session (the gate is the server-injected human-session token). Ask the Human/CEO for seat changes, and route stack changes through the stack-proposal flow.",
       tags: ["roster", "permissions", "packs"]
+    },
+    {
+      slug: "comms-tree-cross-project-403",
+      category: "Permissions, Safety & Fencing",
+      question: "Why did my project-scoped token get `403 cross_project_denied` from `/api/comms-tree`?",
+      quick_fix: "Nothing is broken — that is the intended fence. A project-scoped (Halo-style) token may only read its **own** project's tree. Cross-project reads need a Human browser session, a Den Lead-tier caller, or an unscoped agent credential, each naming the target explicitly with `?project_id=<slug>`.",
+      answer_md: "**Why this happens:** `GET /api/comms-tree` resolves the caller through the shared project fence: unauthenticated callers get `401`; Humans, Den Lead-tier callers and unscoped agents must name a `project_id` (`400 project_id_required` when missing) and may read **any** project; a project-scoped token that names a different project is refused with `403 cross_project_denied`, while naming its own (or omitting it) reads its own project. The route is strictly read-only — no writes, no LLM calls — and every collector degrades to empty rather than failing.\n\n**How to avoid it next time:** For portfolio-wide views use the Den Lead session or the Performance page's active-project lens; do not mint cross-project Halo tokens for the Comms Tree. A `404 project_not_found` means the slug itself is wrong — the fence resolves before the project lookup, so it only appears for callers already allowed to name that project.",
+      tags: ["permissions", "comms-tree", "halo", "403"]
     },
     {
       slug: "pup-stopped-early-blocked-badge",

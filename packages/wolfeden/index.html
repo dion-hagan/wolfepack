@@ -8,6 +8,7 @@
 <meta name="theme-color" content="#161311">
 <link rel="icon" type="image/svg+xml" href="/assets/wolf-favicon.svg">
 <link rel="apple-touch-icon" href="/assets/wolf-icon-192.png">
+<link rel="stylesheet" href="/css/comms-tree.css">
 <link rel="stylesheet" href="/css/impact-confirm.css">
 <link rel="stylesheet" href="/css/pack-alpha-roster.css">
 <link rel="stylesheet" href="/css/pack-failover-banner.css">
@@ -24084,6 +24085,10 @@ html[data-layout="team-den"] .inbox-routine-toggle {
             <p>Live agent hierarchy, local GPU engine scaling, KV thrash telemetry, and pack throughput.</p>
           </div>
           <div class="perf-head-controls">
+            <div class="comms-lens-switch" id="perfLensSwitch" role="group" aria-label="Performance lens">
+              <button class="comms-lens-btn active" type="button" data-comms-lens="activity" aria-pressed="true">Activity</button>
+              <button class="comms-lens-btn" type="button" data-comms-lens="comms" aria-pressed="false">Comms Tree</button>
+            </div>
             <div class="win-pills" id="perfWinPills">
               <button class="win-btn" data-win="24h" type="button">24h</button>
               <button class="win-btn active" data-win="7d" type="button">7d</button>
@@ -24107,6 +24112,33 @@ html[data-layout="team-den"] .inbox-routine-toggle {
               </div>
             </div>
           </div>
+        </div>
+
+        <!-- wp-06a.36: Live Comms Tree lens — js/comms-tree.js owns all behavior -->
+        <div class="split-card comms-tree-card" id="commsTreeCard" hidden>
+          <div class="split-head">
+            <span><strong>Live Comms Tree</strong> (Den Lead &rarr; Alpha &rarr; Beta &rarr; Reviewer / Pup &mdash; delegation, callback, bridge &amp; channel comms)</span>
+            <span class="mono comms-updated" id="commsTreeUpdatedAt"></span>
+          </div>
+          <div class="comms-toolbar">
+            <div class="comms-legend" aria-label="Edge kinds">
+              <span class="comms-legend-item" data-edge-kind="delegation"><span class="comms-legend-dot" aria-hidden="true"></span>delegation</span>
+              <span class="comms-legend-item" data-edge-kind="callback"><span class="comms-legend-dot" aria-hidden="true"></span>callback</span>
+              <span class="comms-legend-item" data-edge-kind="bridge"><span class="comms-legend-dot" aria-hidden="true"></span>bridge</span>
+              <span class="comms-legend-item" data-edge-kind="channel"><span class="comms-legend-dot" aria-hidden="true"></span>channel</span>
+            </div>
+            <button class="btn-ghost comms-refresh-btn" id="commsTreeRefreshBtn" type="button">Refresh</button>
+          </div>
+          <div class="comms-tree-state" id="commsTreeState" role="status" hidden></div>
+          <div class="comms-tree-body" id="commsTreeBody" hidden></div>
+          <p class="comms-tree-summary" id="commsTreeSummary" role="status"></p>
+        </div>
+
+        <div class="split-card comms-closing-card" id="commsClosingSoonCard" hidden>
+          <div class="split-head">
+            <span><strong>Closing Soon &mdash; Top 4</strong> (nearest landings &amp; just-closed work)</span>
+          </div>
+          <div class="comms-closing-body" id="commsClosingSoonBody"></div>
         </div>
 
         <div class="kpi-grid perf-kpi-grid" id="perfKpiGrid">
@@ -26832,6 +26864,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
 <script src="/js/pack-alpha-roster-host.js"></script>
 <script src="/js/pack-failover-banner.js"></script>
 <script src="/js/project-permissions-gate0.js"></script>
+<script src="/js/comms-tree.js"></script>
 <script>
 (function () {
   if (window.WolfeDenUiMode && typeof window.WolfeDenUiMode.initUiMode === "function") {
