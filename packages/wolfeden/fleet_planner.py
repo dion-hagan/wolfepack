@@ -108,6 +108,21 @@ DEFAULT_MAX_TOTAL_ACTIVE_AGENTS = 10
 MAX_UNSAFE_BASALT_PUP_CAP = 12
 MAX_WHAT_IF_BETAS = 12
 
+# --- rented-node (wp-1j5.7, RFC-001 seam S8) ---------------------------------
+# The rented RTX 5090 node is a *second* Basalt-class pool that adds capacity
+# INSIDE the existing 10-agent envelope; it never raises the ceiling. It is
+# opt-in and OFF by default (``rented_node_policy: "off"``), so every existing
+# workflow and test is unchanged until someone turns it on.
+RENTED_NODE_POLICIES = ("off", "overflow", "parallel")
+DEFAULT_RENTED_NODE_POLICY = "off"
+SAFE_RENTED_BASALT_PUP_CAP = 4
+SAFE_RENTED_BASALT_BUILDERS_CAP = 2
+SAFE_RENTED_BASALT_REVIEWERS_CAP = 2
+DEFAULT_RENTED_BUDGET_CAP_USD = 20.0
+DEFAULT_RENTED_MAX_WALL_HOURS = 24.0
+#: Config/env alias accepted anywhere ``rented_node_policy`` is: True -> overflow.
+_RENTED_ENABLED_ALIAS_TRUE = "overflow"
+
 DEFAULT_SPILLOVER_CHAIN = ("helium", "qwen4", "deepseek", "glm")
 DEFAULT_OPENROUTER_SPILLOVER_CHAIN = ("qwen4", "deepseek", "glm")
 DEFAULT_ANTIGRAVITY_SPILLOVER_MAX_PCT = 95.0
@@ -129,6 +144,13 @@ DEFAULT_FLEET_POLICY: dict[str, Any] = {
     "max_total_seats": 20,
     "max_pups_per_beta": 2,
     "tight_headroom_ratio": 1.15,
+    # Rented-node (wp-1j5.7): off by default, 2B/2R per node, inside the 10 ceiling.
+    "rented_node_policy": DEFAULT_RENTED_NODE_POLICY,
+    "rented_basalt_pup_cap": SAFE_RENTED_BASALT_PUP_CAP,
+    "rented_basalt_builders": SAFE_RENTED_BASALT_BUILDERS_CAP,
+    "rented_basalt_reviewers": SAFE_RENTED_BASALT_REVIEWERS_CAP,
+    "rented_budget_cap_usd": DEFAULT_RENTED_BUDGET_CAP_USD,
+    "rented_max_wall_hours": DEFAULT_RENTED_MAX_WALL_HOURS,
 }
 
 # Control keys a patch may carry that are gates only and are never persisted.
@@ -473,6 +495,29 @@ def _validate_builder_spillover_policy(value: Any) -> str:
     return text
 
 
+def _validate_rented_node_policy(value: Any) -> str:
+    """Validate ``rented_node_policy``; booleans map to overflow/off (wp-1j5.7)."""
+    if isinstance(value, bool):
+        return _RENTED_ENABLED_ALIAS_TRUE if value else "off"
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"rented_node_policy must be one of: {', '.join(RENTED_NODE_POLICIES)}")
+    text = value.strip().lower()
+    if text not in RENTED_NODE_POLICIES:
+        raise ValueError(f"rented_node_policy must be one of: {', '.join(RENTED_NODE_POLICIES)}")
+    return text
+
+
+def _validate_rented_basalt_cap(value: Any, key: str) -> int:
+    """Validate a rented-node cap; it can never exceed the safe per-node 4 slots."""
+    num = _validate_int_range(value, key, 1, MAX_UNSAFE_BASALT_PUP_CAP)
+    if num > SAFE_RENTED_BASALT_PUP_CAP:
+        raise ValueError(
+            f"{key}={num} exceeds the safe per-node {SAFE_RENTED_BASALT_PUP_CAP}-slot rented cap "
+            "(a second node adds capacity inside the existing envelope, it does not enlarge it)."
+        )
+    return num
+
+
 def _validate_basalt_pup_cap(value: Any, allow_unsafe: bool) -> tuple[int, list[dict[str, Any]]]:
     """Cap validation with the unsafe-cap gate; returns (cap, warnings)."""
     num = _validate_int_range(value, "basalt_pup_cap", 1, MAX_UNSAFE_BASALT_PUP_CAP)
@@ -594,6 +639,19 @@ def validate_policy_patch(patch: Any) -> tuple[dict[str, Any], list[dict[str, An
         out["tight_headroom_ratio"] = _validate_float_range(
             patch["tight_headroom_ratio"], "tight_headroom_ratio", 1.01, 2.0
         )
+    if "rented_node_policy" in patch:
+        out["rented_node_policy"] = _validate_rented_node_policy(patch["rented_node_policy"])
+    for key in ("rented_basalt_pup_cap", "rented_basalt_builders", "rented_basalt_reviewers"):
+        if key in patch:
+            out[key] = _validate_rented_basalt_cap(patch[key], key)
+    if "rented_budget_cap_usd" in patch:
+        out["rented_budget_cap_usd"] = _validate_float_range(
+            patch["rented_budget_cap_usd"], "rented_budget_cap_usd", 0.0, 1000.0
+        )
+    if "rented_max_wall_hours" in patch:
+        out["rented_max_wall_hours"] = _validate_float_range(
+            patch["rented_max_wall_hours"], "rented_max_wall_hours", 0.0, 720.0
+        )
     return out, warnings
 
 
@@ -646,12 +704,34 @@ def normalize_policy(raw: Any) -> dict[str, Any]:
         ("target_beta_cap", 1, 12),
         ("max_total_seats", 1, 50),
         ("max_pups_per_beta", 1, 6),
+        ("rented_basalt_pup_cap", 1, SAFE_RENTED_BASALT_PUP_CAP),
+        ("rented_basalt_builders", 1, SAFE_RENTED_BASALT_BUILDERS_CAP),
+        ("rented_basalt_reviewers", 1, SAFE_RENTED_BASALT_REVIEWERS_CAP),
     ):
         try:
             if key in raw:
                 cfg[key] = _validate_int_range(raw[key], key, lo, hi)
         except ValueError:
             pass
+    try:
+        if "rented_node_policy" in raw:
+            cfg["rented_node_policy"] = _validate_rented_node_policy(raw["rented_node_policy"])
+    except ValueError:
+        pass
+    try:
+        if "rented_budget_cap_usd" in raw:
+            cfg["rented_budget_cap_usd"] = _validate_float_range(
+                raw["rented_budget_cap_usd"], "rented_budget_cap_usd", 0.0, 1000.0
+            )
+    except ValueError:
+        pass
+    try:
+        if "rented_max_wall_hours" in raw:
+            cfg["rented_max_wall_hours"] = _validate_float_range(
+                raw["rented_max_wall_hours"], "rented_max_wall_hours", 0.0, 720.0
+            )
+    except ValueError:
+        pass
     try:
         if "builder_spillover_policy" in raw:
             cfg["builder_spillover_policy"] = _validate_builder_spillover_policy(
@@ -972,6 +1052,19 @@ def _normalize_proposed_patch_for_quote(raw_patch: Any) -> tuple[dict[str, Any],
         clean["tight_headroom_ratio"] = _validate_float_range(
             patch["tight_headroom_ratio"], "tight_headroom_ratio", 1.01, 2.0
         )
+    if "rented_node_policy" in patch:
+        clean["rented_node_policy"] = _validate_rented_node_policy(patch["rented_node_policy"])
+    for key in ("rented_basalt_pup_cap", "rented_basalt_builders", "rented_basalt_reviewers"):
+        if key in patch:
+            clean[key] = _validate_rented_basalt_cap(patch[key], key)
+    if "rented_budget_cap_usd" in patch:
+        clean["rented_budget_cap_usd"] = _validate_float_range(
+            patch["rented_budget_cap_usd"], "rented_budget_cap_usd", 0.0, 1000.0
+        )
+    if "rented_max_wall_hours" in patch:
+        clean["rented_max_wall_hours"] = _validate_float_range(
+            patch["rented_max_wall_hours"], "rented_max_wall_hours", 0.0, 720.0
+        )
     return clean, tier3_flags, requires_ack
 
 
@@ -1237,6 +1330,143 @@ def compute_worker_split(
         "queued_pups": queued_pups,
         "queued_builders": queued_builders,
         "kv_thrash_risk": kv_thrash_risk,
+        "warnings": warnings,
+    }
+
+
+def compute_worker_split_multi_node(
+    desired_pups: int,
+    *,
+    local_cap: int = SAFE_BASALT_PUP_CAP,
+    local_builders: int = SAFE_BASALT_BUILDERS_CAP,
+    local_reviewers: int = SAFE_BASALT_REVIEWERS_CAP,
+    rented_policy: str = DEFAULT_RENTED_NODE_POLICY,
+    rented_cap: int = SAFE_RENTED_BASALT_PUP_CAP,
+    rented_builders: int = SAFE_RENTED_BASALT_BUILDERS_CAP,
+    rented_reviewers: int = SAFE_RENTED_BASALT_REVIEWERS_CAP,
+    rented_healthy: bool = True,
+    rented_budget_ok: bool = True,
+    desired_reviewers: int = 0,
+    max_total_active_agents: int = DEFAULT_MAX_TOTAL_ACTIVE_AGENTS,
+    **local_kwargs: Any,
+) -> dict[str, Any]:
+    """Place Pups across the local node and the opt-in rented node (wp-1j5.7).
+
+    Routing order (spec §3.1): 1) ``rented_policy == "off"`` -> local only, exactly
+    today's behaviour; 2) local slots first; 3) overflow to the rented node only
+    when it is enabled + healthy + within budget; 4) the existing OpenRouter/queue
+    chain handles whatever neither node can take. ``parallel`` fills both nodes.
+
+    The two nodes never add up past ``max_total_active_agents``: the returned
+    ``basalt_pups`` + ``rented_pups`` is capped at the remaining global headroom,
+    so a second node adds capacity *inside* the existing envelope.
+    """
+    desired = max(0, _coerce_int(desired_pups, 0, 0))
+    desired_rev = max(0, _coerce_int(desired_reviewers, 0, 0))
+    policy_mode = (
+        str(rented_policy).strip().lower()
+        if isinstance(rented_policy, str) and str(rented_policy).strip().lower() in RENTED_NODE_POLICIES
+        else DEFAULT_RENTED_NODE_POLICY
+    )
+    # The rented node is eligible only when it is turned on AND healthy AND funded.
+    rented_eligible = policy_mode != "off" and bool(rented_healthy) and bool(rented_budget_ok)
+    rcap = max(0, min(SAFE_RENTED_BASALT_PUP_CAP, _coerce_int(rented_cap, SAFE_RENTED_BASALT_PUP_CAP, 0)))
+    rbuild = max(0, min(rcap, _coerce_int(rented_builders, SAFE_RENTED_BASALT_BUILDERS_CAP, 0)))
+    rrev = max(0, min(rcap, _coerce_int(rented_reviewers, SAFE_RENTED_BASALT_REVIEWERS_CAP, 0)))
+
+    # Local node placement (unchanged single-node math, reused).
+    local = compute_worker_split(
+        desired,
+        basalt_cap=local_cap,
+        max_basalt_builders=local_builders,
+        max_basalt_reviewers=local_reviewers,
+        desired_reviewers=desired_rev,
+        **local_kwargs,
+    )
+    local_pups = int(local["basalt_pups"])
+    local_builders_n = int(local["basalt_builders"])
+    local_reviewers_n = int(local["basalt_reviewers"])
+
+    global_ceiling = max(0, _coerce_int(max_total_active_agents, DEFAULT_MAX_TOTAL_ACTIVE_AGENTS, 0, 50))
+    headroom = max(0, global_ceiling - local_pups)
+
+    # How many of the un-placed Pups the rented node may take (up to its own cap).
+    remaining = max(0, desired - local_pups)
+    rented_want = min(remaining, rcap)
+    rented_pups = min(rented_want, headroom) if rented_eligible else 0
+    # Builders are a subset of the node's total: place up to the node's builder cap.
+    rented_builders_n = min(rented_pups, rbuild)
+    rented_reviewers_n = min(max(0, rented_pups - rented_builders_n), rrev)
+
+    # Whatever neither node placed falls through to the existing spillover/queue.
+    residual = max(0, desired - local_pups - rented_pups)
+    spill = compute_worker_split(residual, basalt_cap=0, basalt_online=False, **local_kwargs)
+    spillover_pups = int(spill["spillover_pups"])
+    queued_pups = int(spill["queued_pups"])
+    spillover_model = spill["spillover_model"]
+
+    # Any excess above the global ceiling is queued, never run, on either node.
+    over_ceiling = max(0, (local_pups + rented_pups) - global_ceiling)
+    if over_ceiling:
+        if policy_mode == "parallel":
+            cut = min(over_ceiling, rented_pups)
+            rented_pups -= cut
+            over_ceiling -= cut
+        if over_ceiling:
+            cut = min(over_ceiling, local_pups)
+            local_pups -= cut
+            local_builders_n = min(local_builders_n, local_pups)
+            local_reviewers_n = min(local_reviewers_n, local_pups)
+            queued_pups += cut
+    total_active = local_pups + rented_pups
+
+    warnings = list(local["warnings"])
+    if policy_mode != "off" and not rented_healthy:
+        warnings.append({
+            "code": "rented_node_unhealthy",
+            "severity": "warn",
+            "message": "Rented node is unhealthy: its Pups fall back to the local node and spillover chain.",
+        })
+    if policy_mode != "off" and not rented_budget_ok:
+        warnings.append({
+            "code": "rented_budget_exhausted",
+            "severity": "warn",
+            "message": "Rented node budget is exhausted: no new dispatch until the pilot ledger allows it.",
+        })
+    if total_active >= global_ceiling and (remaining or residual):
+        warnings.append({
+            "code": "global_agent_ceiling_reached",
+            "severity": "warn",
+            "message": (
+                f"{total_active} workers meet the {global_ceiling}-agent ceiling: excess Pups queue "
+                "rather than run on either node (the rented node adds capacity inside the envelope)."
+            ),
+        })
+
+    return {
+        "desired_pups": desired,
+        "desired_reviewers": desired_rev,
+        "rented_node_policy": policy_mode,
+        "rented_node_eligible": rented_eligible,
+        "local_node_id": "local-basalt",
+        "rented_node_id": "rented-basalt",
+        "local_pups": local_pups,
+        "local_builders": local_builders_n,
+        "local_reviewers": local_reviewers_n,
+        "local_slot_cap": int(local["basalt_slot_cap"]),
+        "rented_pups": rented_pups,
+        "rented_builders": rented_builders_n,
+        "rented_reviewers": rented_reviewers_n,
+        "rented_slot_cap": rcap,
+        "rented_slots_available": max(0, rcap - rented_pups),
+        "total_active_workers": total_active,
+        "max_total_active_agents": global_ceiling,
+        "global_ceiling_headroom": max(0, global_ceiling - total_active),
+        "basalt_pups": local_pups,
+        "spillover_pups": spillover_pups,
+        "spillover_model": spillover_model,
+        "queued_pups": queued_pups,
+        "effective_pups": local_pups + rented_pups + spillover_pups,
         "warnings": warnings,
     }
 
@@ -2440,6 +2670,13 @@ def build_fleet_snapshot(
         "queued_builders": split["queued_builders"],
         "kv_thrash_risk": False if is_perf_mode else split["kv_thrash_risk"],
         "reviewer_routing": reviewer_routing,
+        "rented_node_policy": str(pol.get("rented_node_policy") or DEFAULT_RENTED_NODE_POLICY),
+        "rented_node_enabled": str(pol.get("rented_node_policy") or DEFAULT_RENTED_NODE_POLICY) != "off",
+        "rented_basalt_pup_cap": _coerce_int(pol.get("rented_basalt_pup_cap"), SAFE_RENTED_BASALT_PUP_CAP, 0, SAFE_RENTED_BASALT_PUP_CAP),
+        "rented_basalt_builders": _coerce_int(pol.get("rented_basalt_builders"), SAFE_RENTED_BASALT_BUILDERS_CAP, 0, SAFE_RENTED_BASALT_PUP_CAP),
+        "rented_basalt_reviewers": _coerce_int(pol.get("rented_basalt_reviewers"), SAFE_RENTED_BASALT_REVIEWERS_CAP, 0, SAFE_RENTED_BASALT_PUP_CAP),
+        "rented_budget_cap_usd": _coerce_float(pol.get("rented_budget_cap_usd"), DEFAULT_RENTED_BUDGET_CAP_USD, 0.0, 1000.0),
+        "rented_max_wall_hours": _coerce_float(pol.get("rented_max_wall_hours"), DEFAULT_RENTED_MAX_WALL_HOURS, 0.0, 720.0),
         "warnings": (
             [w for w in split["warnings"] if w.get("code") != "basalt_kv_thrash"]
             if is_perf_mode
@@ -4588,6 +4825,7 @@ __all__ = [
     "append_fleet_audit_entry",
     "read_fleet_audit_entries",
     "compute_worker_split",
+    "compute_worker_split_multi_node",
     "compute_fleet_pace",
     "normalize_what_if_betas",
     "compute_fleet_eta_context",
