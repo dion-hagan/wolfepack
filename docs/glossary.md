@@ -90,6 +90,19 @@
 - **Plain English:** A project's VP / technical lead. Designs architecture, scopes work, delegates implementation to Betas and Pups, reviews diffs, and guards `main`. **Standing rule:** Alphas never build large multi-file features directly.
 - **Where you see it:** Project Lead Seat (`@torin`, `@sara`, `@wolfe`), sidebar root threads.
 
+### Domain Alpha (`@handle` Seat)
+- **Plain English:** A registered Alpha seat *inside one Pack*, addressed as `#project/@handle` on the Bridge: it owns a domain (e.g. `backend`, `ui`), a **Label Affinity** list, an optional bound thread, and a role that is registration metadata — never authority. A Pack registers up to 16 of them beside its Lead Alpha.
+- **Where you see it:** Project Drawer → **Packs** tab roster (`domain_alphas`), Bridge addresses `#<project>/@<handle>` / `#<project>/<pack>/@<handle>`, and the `to_alpha_handle` / `to_alpha_domain` stamps on bridge records.
+- **Why it matters:** One project can run several specialist Alphas (backend, UI, data…) without spinning up a Pack each — memos, dispatches and ready-queue wakes reach the right specialist instead of always the Pack's lead.
+- **Don't confuse with:** the **Alpha (Lead Alpha)** entry above — the Pack's single project lead — and **Council (`@handle`)**, a read-only consult inside your *current* project (same `@handle` syntax, different mechanism).
+
+### Default Alpha (`default_alpha`)
+- **Plain English:** The one seat of a Pack that receives Bridge traffic when you address the Pack without naming a seat (`#project` or `#project/<pack>`): the declared `default_alpha` wins, else the legacy lead mirror (`lead_alpha_handle`), else the first registered seat.
+- **Where you see it:** Project Drawer → **Packs** tab (the **Default** badge), `default_alpha` on a Pack, bridge `to_alpha_handle` stamps, and Ready-Queue Auto-Wake's fallback routing.
+- **Why it matters:** Legacy single-Alpha Packs keep working untouched — their lead mirror simply acts as one default seat — while multi-seat Packs get one predictable mailbox for "the Pack" traffic.
+- **Rule of thumb:** Removing the default while other seats remain requires picking a replacement; a dispatch to the default seat still boots it when offline, but a dispatch to any *other* seat whose thread is not live returns `409 alpha_seat_offline` instead.
+- **Don't confuse with:** **Lead Alpha** — on legacy Packs the two are the same thread; on registered rosters the default seat is whatever you declared, which need not be the lead mirror.
+
 ### Beta (Domain Manager / Worktree Lead)
 - **Plain English:** An engineering manager who owns a feature branch or isolated git worktree, breaks work into bounded Pup tasks, answers blocked Pups, runs verification, and reports back to Alpha automatically when done (`notify_parent_on_done`).
 - **Where you see it:** Nested child threads under an Alpha; reused across worktrees via `/clear` with `cwd`.
@@ -122,8 +135,9 @@
 ### Project Bridge (`#project` Inbox & Direct Dispatch)
 - **Plain English:** The audited cross-project channel Alphas use to send structured requests between isolated projects without leaking context.
   - **Inbox (default):** Drops an async memo (`~50 tokens`, zero interruption) that the receiving Alpha reads on its next turn.
-  - **Direct Dispatch (urgent only):** Wakes the target project's live Lead Alpha immediately; protected by a **hop limit** (default `2`) and **cooldown** (`30s`) to prevent infinite ping-pong loops.
-- **Where you see it:** `/api/projects/<slug>/bridge/inbox|dispatch`, unread badge on project rail, `bridge-log.jsonl`.
+  - **Direct Dispatch (urgent only):** Wakes the target project's live **Default Alpha** seat immediately; protected by a **hop limit** (default `2`) and **cooldown** (`30s`) to prevent infinite ping-pong loops.
+  - **Seat-level addressing:** `#project/@handle` (or `#project/<pack>/@handle`, or payload `target_alpha_handle`) aims a memo or dispatch at one registered **Domain Alpha**; bare `#project` always lands on the Pack's default seat.
+- **Where you see it:** `/api/projects/<slug>/bridge/inbox|dispatch`, unread badge on project rail, `bridge-log.jsonl`, `to_alpha_handle` / `to_alpha_domain` stamps.
 - **Don't confuse with:** **Council (`@handle`)**, which is a read-only second opinion inside your *current* project.
 
 ### Council (`@handle` Consult)
@@ -175,9 +189,15 @@
 - **Plain English:** Zero-token server-side notifications: Alphas dispatch Betas fire-and-forget and end their turn immediately; WolfeDen automatically wakes Alpha with a structured `[Beta Completed]` callback the instant the Beta finishes or blocks.
 
 ### Ready-Queue Auto-Wake (`auto_drain_ready`)
-- **Plain English:** An opt-in, zero-token server-side watcher that checks a project's ready Beads queue (`bd ready --json`) on Bead changes and periodic sweeps, and sends a compact `[Ready Queue Auto-Wake]` nudge to the project's **idle Lead Alpha seat** when unblocked work is waiting and capacity/quota/Pulse guardrails are all green.
+- **Plain English:** An opt-in, zero-token server-side watcher that checks a project's ready Beads queue (`bd ready --json`) on Bead changes and periodic sweeps. It sends a compact `[Ready Queue Auto-Wake]` nudge to the best-matching **idle Alpha seat** — by **Label Affinity** across the primary Pack's registered seats, else the **Default Alpha** — when unblocked work is waiting and capacity/quota/Pulse guardrails are all green.
 - **Where you see it:** Project Edit modal (`Auto-Wake on Ready Beads`), Pack Bar live status pill (`Auto-Wake ON`), and `GET /api/ready-queue-watcher/status`.
-- **Why it matters:** Prevents a project from stalling silently once 0 Betas are running, while preserving Lead Alpha Sovereignty (the watcher never spawns Betas or Pups directly) and avoiding wake loops via cooldowns and ready-queue signature deduplication.
+- **Why it matters:** Prevents a project from stalling silently once 0 Betas are running, while preserving Lead Alpha Sovereignty (the watcher never spawns Betas or Pups directly), routing each queue to the specialist seat that matches it, and keeping Den Lead alerts honest: a seatless project pings `#den` only when matching ready Beads actually exist (`queue_empty`, `no_beads_store` and `lead_alpha_busy` stay silent).
+
+### Label Affinity (`label_affinity`)
+- **Plain English:** The list of Bead labels (plus the seat's domain token) that a **Domain Alpha** seat claims, so the Ready-Queue watcher can route each ready Bead to the idle seat whose labels match — highest hit count wins, ties prefer the **Default Alpha**, then registration order.
+- **Where you see it:** Project Drawer → **Packs** tab roster chips, the `label_affinity` field on a seat (compat alias `labels`), and the `alpha_routing` block (`match_reason`: `label_affinity` / `single_seat` / `default_fallback`) stamped into wakes and `GET /api/ready-queue-watcher/status`.
+- **Why it matters:** Backend beads wake the backend seat and UI beads wake the UI seat — deterministically, zero-token, and the watcher still never spawns Betas or Pups.
+- **Don't confuse with:** Pack routing (`pack_policy.routing` decides *which Pack* a Bead competes for); label affinity decides *which seat inside the primary Pack* wakes.
 
 ### Sidebar Preview (`thread-preview`)
 - **Plain English:** The live, single-line iMessage-style status subtitle under every thread in WolfeDen (`Working:`, `Action needed:`, `Blocked:`, `Done:`) so the CEO can scan the entire Den in 2 seconds without opening threads.
@@ -243,6 +263,7 @@
 
 ### Model Stack Proposal
 - **Plain English:** A formal recommendation from an Alpha asking the Human CEO to switch a project's Model Stack (with rationale and estimated cost impact). Alphas may propose; **only the Human CEO approves spend**.
+- **Why it matters:** Approving is the whole cutover: the project and its **primary Pack** switch stack atomically, every registered **Domain Alpha** seat inherits the approved stack, and each live seat's thread hands off to the new stack's Alpha model through a durable takeover (old thread marked `rotated_to`, seat rebound, one `stack_cutover` audit event). Retries are idempotent, legacy Packs without registered seats are untouched (their lead picks the new stack up at its next launch), and a dismissal changes nothing.
 
 ---
 

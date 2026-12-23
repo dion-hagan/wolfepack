@@ -73,6 +73,11 @@
 - **Why this happens:** Zero-token watchers execute your local `check_cmd` first and skip waking an LLM whenever the check reports clean (`skipped_zero_token`), so you spend **0 tokens** while still verifying your repo or service on schedule.
 - **How to avoid it next time:** Nothing is broken—`Clean (0 tokens)` means your watcher checked and found no issues. If you want to verify a watcher's trigger path, click **Run Now** and inspect the Run Log modal to confirm `check_cmd` and `trigger_on` (`nonzero`, `output`, or `always`) match what your script emits.
 
+### "Why does the Den Lead only get alerted about ready work?"
+- **Quick fix:** Nothing is broken — the Ready-Queue watcher stays silent by design when there is no work to route: no `.beads` store (`no_beads_store`), zero matching ready Beads (`queue_empty`), or every live seat busy (`lead_alpha_busy`). It pings `#den` only when a project has no live Alpha seat **and** matching ready Beads are actually waiting, at most once per 30 minutes per project.
+- **Why this happens:** CEO decision brg_00663fd37f: a seatless project with an empty queue is not stalled, so alerting the Den Lead about it is noise. The alert exists for the one case that costs work — ready Beads sitting unrouted because no live, replyable seat can take them.
+- **How to avoid it next time:** Read the per-project `skip_reason` from `GET /api/ready-queue-watcher/status` to see why a project stayed quiet, and boot or re-point the project's Lead Alpha seat when the `no_live_lead_alpha` alert does fire.
+
 ---
 
 ## 4. Permissions, Safety & Fencing
@@ -83,9 +88,14 @@
 - **How to avoid it next time:** If a project legitimately needs write access to a sibling folder (like a worktree parent directory), add it once under **Projects → Extra Dirs (`rw`)**. For routine test/build commands inside the repo, approve them with **Allow for Project (Tier 2)** so Betas and Alphas handle future runs automatically.
 
 ### "Why did the Den Lead get `403 live_lead_seat_exists` when trying to talk to a project's Beta?"
-- **Quick fix:** Let the Den Lead route the request through that project's **Lead Alpha** via `#<project-slug>` **Bridge Inbox** (or **Direct Dispatch** if urgent).
-- **Why this happens:** **Project Sovereignty** prevents two bosses from giving conflicting orders to the same project's Betas and Pups. When a project has a live Lead Alpha Seat, the Den Lead steers through that Alpha rather than reaching around them.
-- **How to avoid it next time:** Always coordinate cross-project work through `#project` Bridge memos; reserve direct wakes for projects that currently have no live Lead Alpha.
+- **Quick fix:** Let the Den Lead route the request through that Pack's **default Alpha seat** via `#<project-slug>` **Bridge Inbox** (or **Direct Dispatch** if urgent).
+- **Why this happens:** **Project Sovereignty** prevents two bosses from giving conflicting orders to the same project's Betas and Pups. When a Pack has **any live registered Alpha seat** — its Lead Alpha or a domain-Alpha seat — the Den Lead steers through that seat rather than reaching around them; the `403` response names the live seat's `alpha_handle`.
+- **How to avoid it next time:** Always coordinate cross-project work through `#project` Bridge memos (aim at `#project/@handle` when one seat owns the domain); reserve direct wakes for Packs that currently have no live seat.
+
+### "Who can edit a project's Pack domain-Alpha roster?"
+- **Quick fix:** Only the **Human/CEO** in an authenticated WolfeDen browser session: open the **Project Drawer → Packs** tab, edit handles, domains, label affinity, bound threads and the default seat, and save. Demo mode, agent-identity sessions, unauthenticated viewers and the Den Lead's browser path all see a read-only roster (the gate fails closed).
+- **Why this happens:** The roster decides which Alpha leads which domain of a Pack and who receives its Bridge mail and ready-queue wakes, so `PATCH /api/projects/<id>/packs/<pack_id>` re-checks Human/CEO authority server-side. A seat's `model_stack_id` is deliberately not editable there — stack changes stay behind the Tier-3 **Model Stack Proposal** flow.
+- **How to avoid it next time:** If the edit controls never appear, you are not in an authenticated browser session (the gate is the server-injected human-session token). Ask the Human/CEO for seat changes, and route stack changes through the stack-proposal flow.
 
 ### "Why did Den Lead get `403 human_approval_required` when trying to switch between Basalt and vLLM?"
 - **Quick fix:** That is the intended default, not a bug. Den Lead should emit an allowlisted **action-card** targeting `POST /api/fleet/engine-mode`; you approve it in the banner and the swap runs under your authority.
@@ -110,6 +120,16 @@
 - **Quick fix:** Wait for `retry_after_sec` (default `30s`)—and if you're answering an incoming Bridge message, use the **Reply** endpoint instead of sending a new Dispatch.
 - **Why this happens:** Bridge Direct Dispatch has built-in circuit breakers (max `2` hops, `30s` cooldown) to stop two Alphas from triggering an expensive infinite ping-pong loop.
 - **How to avoid it next time:** Default to **Bridge Inbox** (async, zero cooldown interruption) for FYIs, feature requests, and handoffs; use **Direct Dispatch** only when genuinely blocked right now.
+
+### "How do I route a Bridge message to one domain Alpha seat?"
+- **Quick fix:** Address the seat explicitly: `#<project>/@<handle>` (add `/<pack>` before the handle when several Packs register the same one), or send `"target_alpha_handle": "<handle>"` in the payload. Bare `#<project>` / `#<project>/<pack>` always lands on the Pack's **Default Alpha** seat.
+- **Why this happens:** Registered **Domain Alpha** seats give one Pack several specialists, so the Bridge must know which seat a memo or dispatch is for. Handles are matched strictly (lowercase letters, digits, `-`/`_`, max 24 chars): malformed syntax is `400 bridge_target_invalid`, a handle that does not normalize is `400 alpha_target_invalid`, inline and payload handles that differ are `409 alpha_target_conflict`, an unknown handle is `404 alpha_target_not_found`, and a handle seated in several Packs without a Pack scope is `409 ambiguous_alpha_target`. There is never a silent fallback to another seat.
+- **How to avoid it next time:** Prefer the **Inbox** for seat mail (it needs no live thread). A **Direct Dispatch** to a non-default seat whose thread is not live returns `409 alpha_seat_offline` — only the default seat still auto-boots when offline, so check the seat is running before spending someone else's stack.
+
+### "What happens when I approve a Model Stack proposal?"
+- **Quick fix:** Nothing extra — the approval is the whole cutover. WolfeDen atomically switches the project and its **primary Pack** onto the approved stack, updates every registered seat of that Pack, then hands each **live** seat's thread onto the new stack's Alpha model: spawn `<handle> · Stack Cutover`, mark the old thread `rotated_to`, rebind the seat, and log one `stack_cutover` pack event with the per-seat results.
+- **Why this happens:** Stack changes are spend decisions (Tier-3, Human-only), and with registered **Domain Alpha** seats the approval must move every affected live seat, not just metadata. The run is idempotent — a seat already on the target stack is never re-spawned (`already_on_stack` repairs the binding) — legacy Packs without registered seats are untouched (their lead picks the new stack up at its next launch), and a dismissal changes nothing and wakes nobody.
+- **How to avoid it next time:** Read the resolve response's `cutover` summary (`seats[].action`: `handed_off` / `already_on_stack` / `spawn_failed`) and the Pack's event log; a retry after a partial failure re-attempts only the seats that actually failed.
 
 ### "Why did my Beta thread archive and open a new one when I gave it work in another branch?"
 - **Quick fix:** Nothing was lost! Look for the fresh `0%`-context shift under the same Beta name—its previous transcript is safely archived and searchable in **Memory → Recall**.
