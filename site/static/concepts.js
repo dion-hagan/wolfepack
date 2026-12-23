@@ -406,8 +406,8 @@
         [0, ":00"],
         [15, ":15"],
         [25, ":25 (-5m)"],
-        [30, ":30 Lock"],
-        [33, ":33 +3m"]
+        [30, ":30"],
+        [33, ":33 (+3m)"]
       ].forEach(function (t) {
         var tx = xAt(t[0]);
         svg.appendChild(svgEl("line", { class: "csvg-line-soft", x1: tx, y1: 128, x2: tx, y2: 140 }));
@@ -846,10 +846,10 @@
   function mountBeadDag(stage) {
     var STATE_CYCLE = ["open", "in_progress", "blocked", "closed"];
     var nodes = [
-      { id: "b1", code: "wp-demo.1", title: "API Spec", deps: [], state: "closed", x: 46, y: 78 },
-      { id: "b2", code: "wp-demo.2", title: "Backend Retry API", deps: ["b1"], state: "in_progress", x: 244, y: 78 },
-      { id: "b3", code: "wp-demo.3", title: "Checkout UI", deps: ["b2"], state: "open", x: 442, y: 36 },
-      { id: "b4", code: "wp-demo.4", title: "Playwright E2E", deps: ["b2", "b3"], state: "open", x: 636, y: 78 }
+      { id: "b1", code: "wp-demo.1", title: "API Spec", deps: [], state: "closed", x: 34, y: 78 },
+      { id: "b2", code: "wp-demo.2", title: "Retry API", deps: ["b1"], state: "in_progress", x: 230, y: 78 },
+      { id: "b3", code: "wp-demo.3", title: "Checkout UI", deps: ["b2"], state: "open", x: 426, y: 36 },
+      { id: "b4", code: "wp-demo.4", title: "Playwright E2E", deps: ["b2", "b3"], state: "open", x: 622, y: 78 }
     ];
     var lastEvent = "Click any Bead to cycle open \u2192 in_progress \u2192 blocked \u2192 closed and watch dependencies react.";
 
@@ -961,7 +961,7 @@
         var sat = src.state === "closed";
         svg.appendChild(svgEl("line", {
           class: sat ? "csvg-line-sage" : "csvg-line-soft",
-          x1: src.x + 150,
+          x1: src.x + 158,
           y1: src.y + 34,
           x2: dst.x,
           y2: dst.y + 34
@@ -984,7 +984,7 @@
           "data-svg-bead": n.id,
           "aria-label": "Cycle state for " + n.title + ", currently " + n.state
         });
-        g.appendChild(svgEl("rect", { class: cardCls, x: n.x, y: n.y, width: 150, height: 68, rx: 10 }));
+        g.appendChild(svgEl("rect", { class: cardCls, x: n.x, y: n.y, width: 158, height: 68, rx: 10 }));
         g.appendChild(svgEl("text", { class: "csvg-mono", x: n.x + 12, y: n.y + 20, textContent: n.code }));
         g.appendChild(svgEl("text", { class: "csvg-label", x: n.x + 12, y: n.y + 40, textContent: n.title }));
         g.appendChild(svgEl("text", {
