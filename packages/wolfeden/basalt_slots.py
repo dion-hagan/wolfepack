@@ -83,6 +83,16 @@ __all__ = [
     "SPILLOVER_SKIP_REASON_QUOTA_EXHAUSTED",
     "SPILLOVER_SKIP_REASON_AGY_UNAVAILABLE",
     "SPILLOVER_SKIP_REASON_AUTH_EXPIRED",
+    "NODE_ID_LOCAL",
+    "NODE_ID_RENTED",
+    "RENTED_SLOTS_DIRNAME",
+    "DEFAULT_RENTED_BASALT_MAX_CONCURRENT",
+    "DEFAULT_RENTED_BASALT_MAX_BUILDERS",
+    "DEFAULT_RENTED_BASALT_MAX_REVIEWERS",
+    "SPILLOVER_REASON_RENTED_BASALT_CAP_REACHED",
+    "SPILLOVER_REASON_RENTED_NODE_UNHEALTHY",
+    "SPILLOVER_REASON_RENTED_BUDGET_EXHAUSTED",
+    "SPILLOVER_REASON_RENTED_NODE_DISABLED",
     "BasaltSlotLease",
     "acquire_slot",
     "acquire_slot_detailed",
@@ -97,20 +107,25 @@ __all__ = [
     "evaluate_vllm_context_guardrail",
     "has_free_reviewer_slot",
     "inspect_active_slots",
+    "is_basalt_class_model",
     "is_basalt_model",
     "is_helium_model",
     "is_local_gpu_model",
     "is_pid_alive",
+    "is_rented_basalt_model",
     "is_swap_hold_active",
     "is_vllm_model",
+    "node_slots_dirname",
     "normalize_slot_role",
     "read_active_engine_mode",
     "read_antigravity_quota_snapshot",
     "read_local_basalt_cap_config",
     "read_local_slot_cap_config",
+    "read_rented_basalt_cap_config",
     "read_swap_hold",
     "resolve_active_local_model",
     "resolve_antigravity_spillover_threshold",
+    "resolve_node_id",
     "select_quota_aware_spillover_chain",
     "set_swap_hold",
     "spillover_meta_fields",
@@ -174,6 +189,29 @@ SPILLOVER_REASON_ENGINE_SWAP_DRAINING = "local_engine_swap_draining"
 SPILLOVER_REASON_VLLM_CAP_REACHED = "local_vllm_cap_reached"
 #: ``meta.json`` value of ``spillover_reason`` when the 64k vLLM context guardrail routed to spillover.
 SPILLOVER_REASON_VLLM_CONTEXT_GUARDRAIL = "vllm_context_guardrail_64k"
+
+# --- per-node slot namespaces (wp-1j5.7, RFC-001 seam S8) ---------------------
+# A Basalt-class *node* owns its own 4-slot pool (2 Builders + 2 Reviewers). The
+# default node is the local RTX 5090 (``local-basalt``); ``rented-basalt`` is the
+# opt-in second node from the $20 pilot and is **disabled by default**, so every
+# existing workflow keeps exactly today's single-node behaviour.
+NODE_ID_LOCAL = "local-basalt"
+NODE_ID_RENTED = "rented-basalt"
+#: Slot-lock directory per node; the local one (:data:`SLOTS_DIRNAME`) is unchanged.
+RENTED_SLOTS_DIRNAME = ".rented-basalt-slots"
+#: Default per-node caps for the rented node (mirror the local 2B/2R / 4 slots).
+DEFAULT_RENTED_BASALT_MAX_CONCURRENT = 4
+DEFAULT_RENTED_BASALT_MAX_BUILDERS = 2
+DEFAULT_RENTED_BASALT_MAX_REVIEWERS = 2
+#: ``meta.json`` ``spillover_reason`` values for the rented node (RFC seam S8).
+SPILLOVER_REASON_RENTED_BASALT_CAP_REACHED = "rented_basalt_cap_reached"
+SPILLOVER_REASON_RENTED_NODE_UNHEALTHY = "rented_node_unhealthy"
+SPILLOVER_REASON_RENTED_BUDGET_EXHAUSTED = "rented_budget_exhausted"
+SPILLOVER_REASON_RENTED_NODE_DISABLED = "rented_node_disabled"
+#: The rented node's model route strings (``rented-basalt`` / ``rented-basalt/<alias>``).
+_RENTED_BASALT_MODEL_NAMES = ("rented-basalt",)
+_RENTED_BASALT_MODEL_PREFIXES = ("rented-basalt/",)
+
 #: Reasons Helium was skipped in quota-aware spillover selection.
 SPILLOVER_SKIP_REASON_QUOTA_EXHAUSTED = "antigravity_quota_exhausted"
 SPILLOVER_SKIP_REASON_AGY_UNAVAILABLE = "agy_cli_unavailable"
@@ -269,6 +307,48 @@ def is_vllm_model(model: Any) -> bool:
 def is_local_gpu_model(model: Any) -> bool:
     """True for either single-GPU local engine route (``local-basalt`` or ``local-vllm``)."""
     return is_basalt_model(model) or is_vllm_model(model)
+
+
+def is_rented_basalt_model(model: Any) -> bool:
+    """True for the opt-in rented-node route (``rented-basalt`` or ``rented-basalt/<alias>``).
+
+    The rented node (wp-1j5.7) is a Basalt-class endpoint reached over the WAN;
+    it is never a *local* GPU model, so it must not match :func:`is_basalt_model`
+    (that would let it consume local RTX 5090 slots).
+    """
+    if not isinstance(model, str):
+        return False
+    text = model.strip().lower()
+    if not text:
+        return False
+    return text in _RENTED_BASALT_MODEL_NAMES or text.startswith(_RENTED_BASALT_MODEL_PREFIXES)
+
+
+def is_basalt_class_model(model: Any) -> bool:
+    """True for either Basalt node (local RTX 5090 or the opt-in rented node)."""
+    return is_basalt_model(model) or is_rented_basalt_model(model)
+
+
+def resolve_node_id(model: Any = None, node_id: Any = None) -> str:
+    """Resolve the node namespace for a slot request.
+
+    An explicit ``node_id`` wins; otherwise the model string decides
+    (``rented-basalt*`` -> :data:`NODE_ID_RENTED`, everything else ->
+    :data:`NODE_ID_LOCAL`). Unknown values fall back to the local node so a
+    typo can never silently open the rented pool.
+    """
+    if isinstance(node_id, str) and node_id.strip():
+        candidate = node_id.strip().lower()
+        if candidate == NODE_ID_RENTED:
+            return NODE_ID_RENTED
+        if candidate == NODE_ID_LOCAL:
+            return NODE_ID_LOCAL
+    return NODE_ID_RENTED if is_rented_basalt_model(model) else NODE_ID_LOCAL
+
+
+def node_slots_dirname(node_id: Any = None) -> str:
+    """Slot-lock directory name for ``node_id`` (local keeps :data:`SLOTS_DIRNAME`)."""
+    return RENTED_SLOTS_DIRNAME if resolve_node_id(node_id=node_id) == NODE_ID_RENTED else SLOTS_DIRNAME
 
 
 def default_engine_mode_state_path(env: Mapping[str, str] | None = None) -> pathlib.Path:
@@ -886,6 +966,122 @@ def read_local_basalt_cap_config(
 read_local_slot_cap_config = read_local_basalt_cap_config
 
 
+def read_rented_basalt_cap_config(
+    *,
+    claude_home: Any = None,
+    repo_root: Any = None,
+    wolfeden_cfg: Mapping[str, Any] | None = None,
+    fleet_policy_cfg: Mapping[str, Any] | None = None,
+    env: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """Resolve the opt-in rented-node slot caps (wp-1j5.7, RFC-001 seam S8).
+
+    The rented node is a **second, isolated** 4-slot Basalt-class pool beside the
+    local RTX 5090. It is disabled by default: ``enabled`` is ``False`` unless the
+    fleet policy (or ``WOLFEPACK_RENTED_BASALT_ENABLED``) explicitly turns it on,
+    so every existing workflow keeps exactly today's single-node behaviour. The
+    *global* ``max_total_active_agents`` ceiling is a separate fleet-planner
+    concern and is never raised here.
+
+    Precedence (lowest first): defaults -> ``wolfepack.config.yaml`` (user, then
+    project) -> ``wolfeden.json`` -> fleet policy -> environment.
+    """
+    environ: Mapping[str, str] = os.environ if env is None else env
+    home = _claude_home_dir(claude_home)
+    repo = pathlib.Path(repo_root) if repo_root is not None else default_repo_root()
+
+    cfg: dict[str, Any] = {
+        "node_id": NODE_ID_RENTED,
+        "enabled": False,
+        "max_concurrent": DEFAULT_RENTED_BASALT_MAX_CONCURRENT,
+        "max_builders": DEFAULT_RENTED_BASALT_MAX_BUILDERS,
+        "max_reviewers": DEFAULT_RENTED_BASALT_MAX_REVIEWERS,
+        "slots_dirname": RENTED_SLOTS_DIRNAME,
+        "source": "default",
+    }
+
+    def _apply(source: str, mapping: Mapping[str, Any]) -> None:
+        """Fold one config layer's rented-node keys onto ``cfg`` (absent keys skip)."""
+        # ``rented_node_policy`` is the canonical fleet-policy surface (off by
+        # default); ``rented_basalt_enabled`` is the boolean alias accepted in the
+        # hand-edited YAML layers, where a policy string reads poorly.
+        if "rented_node_policy" in mapping:
+            policy = str(mapping["rented_node_policy"] or "").strip().lower()
+            if policy in ("off", "overflow", "parallel"):
+                cfg["enabled"] = policy != "off"
+                cfg["source"] = source
+        if "rented_basalt_enabled" in mapping:
+            enabled = _coerce_bool(mapping["rented_basalt_enabled"])
+            if enabled is not None:
+                cfg["enabled"] = enabled
+                cfg["source"] = source
+        for key, dest in (
+            ("rented_basalt_pup_cap", "max_concurrent"),
+            ("rented_basalt_max_concurrent_pups", "max_concurrent"),
+            ("rented_basalt_max_builders", "max_builders"),
+            ("rented_basalt_max_reviewers", "max_reviewers"),
+        ):
+            if key in mapping:
+                cap = _coerce_cap(mapping[key])
+                if cap is not None:
+                    cfg[dest] = cap
+                    cfg["source"] = source
+
+    # 2. wolfepack.config.yaml: the user's file, then the project's (which wins).
+    for yaml_path in (home / "wolfepack.config.yaml", repo / "wolfepack.config.yaml"):
+        fields = _read_flat_yaml(yaml_path)
+        if not fields:
+            continue
+        lowered = {str(key).strip().lower(): value for key, value in fields.items()}
+        _apply("wolfepack.config.yaml", lowered)
+
+    # 3. ~/.claude/wolfeden.json
+    wolfeden = wolfeden_cfg if wolfeden_cfg is not None else _read_json_dict(home / "wolfeden.json")
+    if isinstance(wolfeden, Mapping):
+        _apply("wolfeden.json", wolfeden)
+
+    # 4. Fleet policy (the surface the planner and WolfeDen both read).
+    policy = (
+        fleet_policy_cfg
+        if fleet_policy_cfg is not None
+        else _read_json_dict(default_fleet_policy_path(home, environ))
+    )
+    if isinstance(policy, Mapping) and policy:
+        _apply("fleet_policy", policy)
+
+    # 5. Environment variables (highest precedence).
+    if "WOLFEPACK_RENTED_NODE_POLICY" in environ:
+        policy = str(environ.get("WOLFEPACK_RENTED_NODE_POLICY") or "").strip().lower()
+        if policy in ("off", "overflow", "parallel"):
+            cfg["enabled"] = policy != "off"
+            cfg["source"] = "env"
+    if "WOLFEPACK_RENTED_BASALT_ENABLED" in environ:
+        enabled = _coerce_bool(environ.get("WOLFEPACK_RENTED_BASALT_ENABLED"))
+        if enabled is not None:
+            cfg["enabled"] = enabled
+            cfg["source"] = "env"
+    for var, dest in (
+        ("WOLFE_RENTED_BASALT_MAX_CONCURRENT", "max_concurrent"),
+        ("WOLFE_RENTED_BASALT_MAX_BUILDERS", "max_builders"),
+        ("WOLFE_RENTED_BASALT_MAX_REVIEWERS", "max_reviewers"),
+    ):
+        if var in environ:
+            cap = _coerce_cap(environ.get(var))
+            if cap is not None:
+                cfg[dest] = cap
+                cfg["source"] = "env"
+
+    # The rented pool can never exceed the safe per-node 4-slot envelope — the
+    # clamp is the *rented* default, not the 12-slot local ceiling (M1: clamping
+    # at MAX_LOCAL_BASALT_CONCURRENT would let env/YAML quietly widen the rented
+    # pool past its envelope) — and the role caps can never exceed the node
+    # total (mirrors the local 2B/2R <= 4 rule).
+    cfg["max_concurrent"] = max(1, min(DEFAULT_RENTED_BASALT_MAX_CONCURRENT, cfg["max_concurrent"]))
+    cfg["max_builders"] = max(1, min(cfg["max_concurrent"], cfg["max_builders"]))
+    cfg["max_reviewers"] = max(1, min(cfg["max_concurrent"], cfg["max_reviewers"]))
+    return cfg
+
+
 def resolve_antigravity_spillover_threshold(
     cfg: Mapping[str, Any] | None = None, *, env: Mapping[str, str] | None = None
 ) -> float:
@@ -1291,12 +1487,16 @@ def _count_external_running_basalt_by_role(
     pid_checker: Callable[[int], bool],
     *,
     include_vllm: bool | None = None,
+    node_id: str = NODE_ID_LOCAL,
 ) -> tuple[int, int, int]:
     """Running local-GPU ``meta.json`` files no slot lock accounts for: (total, builders, reviewers).
 
     In Quality Mode (Basalt), counts Basalt metas only (preserving legacy test
     semantics). In Performance Mode (vLLM) or when ``include_vllm=True``, counts
     both Basalt and vLLM metas in the shared single-GPU slot pool.
+
+    ``node_id`` scopes the matcher to one node's metas so a rented-node meta is
+    never charged against the local RTX 5090 pool (or vice versa).
     """
     if include_vllm is None:
         eff_mode, _ = read_active_engine_mode()
@@ -1308,6 +1508,11 @@ def _count_external_running_basalt_by_role(
         metas = sorted(runs_dir.glob(_META_GLOB))
     except OSError:
         return 0, 0, 0
+    rented_node = resolve_node_id(node_id=node_id) == NODE_ID_RENTED
+    if rented_node:
+        matcher = is_rented_basalt_model
+    else:
+        matcher = is_local_gpu_model if include_vllm else is_basalt_model
     for meta_path in metas:
         data = _read_json_dict(meta_path)
         if not data:
@@ -1317,7 +1522,6 @@ def _count_external_running_basalt_by_role(
         run_id = str(data.get("run_id") or "")
         if run_id and (run_id == current_run_id or run_id in claimed_run_ids):
             continue
-        matcher = is_local_gpu_model if include_vllm else is_basalt_model
         if not (matcher(data.get("model")) or matcher(data.get("resolved_model"))):
             continue
         owner_pid = _payload_pid(data)
@@ -1500,8 +1704,8 @@ def _resolve_role_cap(
 # --- engine swap drain/hold queue (wp-vvg.1) -----------------------------------
 
 
-def _swap_hold_path(runs_dir: Any) -> pathlib.Path:
-    return pathlib.Path(runs_dir) / SLOTS_DIRNAME / SWAP_HOLD_FILENAME
+def _swap_hold_path(runs_dir: Any, node_id: str = NODE_ID_LOCAL) -> pathlib.Path:
+    return pathlib.Path(runs_dir) / node_slots_dirname(node_id) / SWAP_HOLD_FILENAME
 
 
 def _parse_iso_utc_epoch(value: Any) -> float | None:
@@ -1526,15 +1730,19 @@ def read_swap_hold(
     reap_stale: bool = True,
     max_age_s: float = SWAP_HOLD_MAX_AGE_S,
     now_epoch: float | None = None,
+    node_id: str = NODE_ID_LOCAL,
 ) -> dict[str, Any] | None:
     """Return the active engine-swap hold payload, or ``None`` if no hold is live.
 
     A hold whose owner ``pid`` is dead OR whose age exceeds ``max_age_s`` (default
     15 minutes) is reaped automatically when ``reap_stale`` is true, so neither a
     crashed server nor a wedged background thread can permanently block local slots.
+
+    ``node_id`` scopes the hold to one node's slot directory: a local engine swap
+    must never block the rented node (and vice versa).
     """
     checker = pid_checker or is_pid_alive
-    hold_path = _swap_hold_path(runs_dir)
+    hold_path = _swap_hold_path(runs_dir, node_id)
     payload = _read_lock_payload(hold_path)
     if payload is None:
         return None
@@ -1571,6 +1779,7 @@ def is_swap_hold_active(
     pid_checker: Callable[[int], bool] | None = None,
     max_age_s: float = SWAP_HOLD_MAX_AGE_S,
     now_epoch: float | None = None,
+    node_id: str = NODE_ID_LOCAL,
 ) -> bool:
     """True while an active Basalt <-> vLLM engine swap is holding new local leases."""
     return (
@@ -1579,6 +1788,7 @@ def is_swap_hold_active(
             pid_checker=pid_checker,
             max_age_s=max_age_s,
             now_epoch=now_epoch,
+            node_id=node_id,
         )
         is not None
     )
@@ -1592,9 +1802,10 @@ def set_swap_hold(
     state: str = "",
     pid: int | None = None,
     reason: str = "",
+    node_id: str = NODE_ID_LOCAL,
 ) -> dict[str, Any]:
     """Atomically write the cross-process engine-swap hold marker in ``runs_dir``."""
-    slots_dir = pathlib.Path(runs_dir) / SLOTS_DIRNAME
+    slots_dir = pathlib.Path(runs_dir) / node_slots_dirname(node_id)
     slots_dir.mkdir(parents=True, exist_ok=True)
     hold_path = slots_dir / SWAP_HOLD_FILENAME
     owner_pid = os.getpid() if pid is None else int(pid)
@@ -1622,9 +1833,9 @@ def set_swap_hold(
     return payload
 
 
-def clear_swap_hold(runs_dir: Any, *, transition_id: str = "") -> bool:
+def clear_swap_hold(runs_dir: Any, *, transition_id: str = "", node_id: str = NODE_ID_LOCAL) -> bool:
     """Remove the engine-swap hold marker (optionally scoped to ``transition_id``)."""
-    hold_path = _swap_hold_path(runs_dir)
+    hold_path = _swap_hold_path(runs_dir, node_id)
     with _ACQUIRE_LOCK:
         if transition_id:
             payload = _read_lock_payload(hold_path)
@@ -1646,18 +1857,19 @@ def _try_acquire_once(
     role_bucket: str,
     total_cap: int,
     role_cap: int,
+    node_id: str = NODE_ID_LOCAL,
 ) -> dict[str, Any]:
     with _ACQUIRE_LOCK:
         release_claim = _acquire_claim_lock(slots_dir, owner_pid, checker)
         try:
             active_total = 0
             active_role = 0
-            swap_hold = read_swap_hold(runs_path, pid_checker=checker, reap_stale=True)
+            swap_hold = read_swap_hold(runs_path, pid_checker=checker, reap_stale=True, node_id=node_id)
             if swap_hold is not None:
                 active = _scan_slot_locks(slots_dir, checker, reap_stale=True)
                 claimed = {entry["run_id"] for entry in active if entry.get("run_id")}
                 ext_total, ext_builders, ext_reviewers = _count_external_running_basalt_by_role(
-                    runs_path, run_id_text, claimed, checker
+                    runs_path, run_id_text, claimed, checker, node_id=node_id
                 )
                 active_total = len(active) + ext_total
                 live_builders = sum(
@@ -1692,6 +1904,7 @@ def _try_acquire_once(
                     claimed,
                     checker,
                     include_vllm=is_vllm_model(model) or None,
+                    node_id=node_id,
                 )
                 active_total = len(active) + ext_total
                 live_builders = sum(
@@ -1793,22 +2006,29 @@ def acquire_slot_detailed(
     poll_interval_s: float = 0.05,
     pid: int | None = None,
     pid_checker: Callable[[int], bool] | None = None,
+    node_id: str | None = None,
 ) -> dict[str, Any]:
-    """Role-aware slot acquisition with optional queueing and structured denial telemetry."""
+    """Role-aware slot acquisition with optional queueing and structured denial telemetry.
+
+    ``node_id`` selects the node namespace: ``local-basalt`` (default) keeps the
+    RTX 5090 pool exactly as before; ``rented-basalt`` uses its own slot directory
+    and the opt-in rented caps. When omitted it is inferred from ``model``.
+    """
     checker = pid_checker or is_pid_alive
     runs_path = pathlib.Path(runs_dir)
     run_id_text = str(run_id)
     owner_pid = os.getpid() if pid is None else int(pid)
+    node = resolve_node_id(model, node_id)
     cfg = None
     if cap is None or (role is not None and (builder_cap is None or reviewer_cap is None)):
-        cfg = read_local_basalt_cap_config()
+        cfg = read_rented_basalt_cap_config() if node == NODE_ID_RENTED else read_local_basalt_cap_config()
     total_cap = _clamp_cap(cfg["max_concurrent"] if cap is None else cap)
     role_bucket = normalize_slot_role(role)
     eff_builder_cap = cfg["max_builders"] if (builder_cap is None and cfg is not None) else builder_cap
     eff_reviewer_cap = cfg["max_reviewers"] if (reviewer_cap is None and cfg is not None) else reviewer_cap
     role_cap = _resolve_role_cap(role_bucket, total_cap, eff_builder_cap, eff_reviewer_cap)
 
-    slots_dir = runs_path / SLOTS_DIRNAME
+    slots_dir = runs_path / node_slots_dirname(node)
     try:
         slots_dir.mkdir(parents=True, exist_ok=True)
     except OSError:
@@ -1817,10 +2037,11 @@ def acquire_slot_detailed(
     start = time.monotonic()
     outcome = _try_acquire_once(
         slots_dir, runs_path, run_id_text, model, owner_pid, checker,
-        role_bucket, total_cap, role_cap,
+        role_bucket, total_cap, role_cap, node,
     )
     if outcome["acquired"] or wait_timeout_s <= 0:
         outcome["waited_s"] = round(time.monotonic() - start, 4)
+        outcome["node_id"] = node
         return outcome
 
     poll = max(0.01, float(poll_interval_s))
@@ -1829,14 +2050,16 @@ def acquire_slot_detailed(
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             outcome["waited_s"] = round(time.monotonic() - start, 4)
+            outcome["node_id"] = node
             return outcome
         time.sleep(min(poll, remaining))
         outcome = _try_acquire_once(
             slots_dir, runs_path, run_id_text, model, owner_pid, checker,
-            role_bucket, total_cap, role_cap,
+            role_bucket, total_cap, role_cap, node,
         )
         if outcome["acquired"]:
             outcome["waited_s"] = round(time.monotonic() - start, 4)
+            outcome["node_id"] = node
             return outcome
 
 
@@ -1853,6 +2076,7 @@ def acquire_slot(
     poll_interval_s: float = 0.05,
     pid: int | None = None,
     pid_checker: Callable[[int], bool] | None = None,
+    node_id: str | None = None,
 ) -> tuple[BasaltSlotLease | None, int, bool]:
     """Claim a local-Basalt slot, or report that the cap is already reached.
 
@@ -1860,8 +2084,9 @@ def acquire_slot(
     live Basalt count seen when the decision was made — the number to record as
     ``local_basalt_active_at_launch`` when the caller spills over instead.
 
-    ``cap`` defaults to :func:`read_local_basalt_cap_config`; ``pid`` defaults to
-    this process; ``pid_checker`` lets tests inject liveness without real PIDs.
+    ``cap`` defaults to :func:`read_local_basalt_cap_config` (or
+    :func:`read_rented_basalt_cap_config` for the rented node); ``pid`` defaults
+    to this process; ``pid_checker`` lets tests inject liveness without real PIDs.
     """
     outcome = acquire_slot_detailed(
         runs_dir,
@@ -1875,6 +2100,7 @@ def acquire_slot(
         poll_interval_s=poll_interval_s,
         pid=pid,
         pid_checker=pid_checker,
+        node_id=node_id,
     )
     if outcome["denied_reason"] in (
         SPILLOVER_REASON_BUILDER_CAP_REACHED,
@@ -1892,17 +2118,22 @@ def has_free_reviewer_slot(
     cap: int | None = None,
     reviewer_cap: int | None = None,
     pid_checker: Callable[[int], bool] | None = None,
+    node_id: str | None = None,
 ) -> bool:
     """True when a local-Basalt reviewer slot is free under combined + reviewer caps."""
+    node = resolve_node_id(node_id=node_id)
     cfg = None
     if cap is None or reviewer_cap is None:
-        cfg = read_local_basalt_cap_config()
+        cfg = read_rented_basalt_cap_config() if node == NODE_ID_RENTED else read_local_basalt_cap_config()
     total_cap = _clamp_cap(cfg["max_concurrent"] if cap is None else cap)
+    default_rev_cap = (
+        DEFAULT_RENTED_BASALT_MAX_REVIEWERS if node == NODE_ID_RENTED else DEFAULT_LOCAL_BASALT_MAX_REVIEWERS
+    )
     rev_cap = min(
-        _clamp_cap(cfg["max_reviewers"] if (reviewer_cap is None and cfg is not None) else (reviewer_cap or DEFAULT_LOCAL_BASALT_MAX_REVIEWERS)),
+        _clamp_cap(cfg["max_reviewers"] if (reviewer_cap is None and cfg is not None) else (reviewer_cap or default_rev_cap)),
         total_cap,
     )
-    view = inspect_active_slots(runs_dir, pid_checker=pid_checker, reap_stale=False)
+    view = inspect_active_slots(runs_dir, pid_checker=pid_checker, reap_stale=False, node_id=node)
     return view["total_active"] < total_cap and view["active_reviewers"] < rev_cap
 
 
@@ -1911,19 +2142,22 @@ def inspect_active_slots(
     *,
     pid_checker: Callable[[int], bool] | None = None,
     reap_stale: bool = False,
+    node_id: str | None = None,
 ) -> dict[str, Any]:
     """Diagnostics view: live slot locks plus unaccounted running Basalt metas."""
     checker = pid_checker or is_pid_alive
     runs_path = pathlib.Path(runs_dir)
-    active = _scan_slot_locks(runs_path / SLOTS_DIRNAME, checker, reap_stale=reap_stale)
+    node = resolve_node_id(node_id=node_id)
+    active = _scan_slot_locks(runs_path / node_slots_dirname(node), checker, reap_stale=reap_stale)
     claimed = {entry["run_id"] for entry in active if entry.get("run_id")}
     ext_total, ext_builders, ext_reviewers = _count_external_running_basalt_by_role(
-        runs_path, "", claimed, checker
+        runs_path, "", claimed, checker, node_id=node
     )
     live_builders = sum(1 for e in active if e.get("role") == "builder")
     live_reviewers = sum(1 for e in active if e.get("role") == "reviewer")
-    swap_hold = read_swap_hold(runs_path, pid_checker=checker, reap_stale=reap_stale)
+    swap_hold = read_swap_hold(runs_path, pid_checker=checker, reap_stale=reap_stale, node_id=node)
     return {
+        "node_id": node,
         "active_slots": active,
         "external_active_count": ext_total,
         "total_active": len(active) + ext_total,
