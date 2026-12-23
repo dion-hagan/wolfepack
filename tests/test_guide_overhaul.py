@@ -22,7 +22,7 @@ for _p in (str(ROOT), str(WOLFEDEN_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from tests._isolation import install_test_sandbox  # noqa: E402
+from tests._isolation import install_test_sandbox, launch_chromium_hermetic  # noqa: E402
 
 install_test_sandbox()
 
@@ -380,7 +380,7 @@ class TestGuideOverhaulPlaywright(_HermeticE2EServerMixin, unittest.TestCase):
         expected_faq_count = str(parsed_api["counts"]["faq_entries"])
 
         with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
+            browser = launch_chromium_hermetic(p, headless=True)
             try:
                 # --- 1. Desktop (1440x900) Dark + Light ---
                 ctx = browser.new_context(viewport={"width": 1440, "height": 900})
