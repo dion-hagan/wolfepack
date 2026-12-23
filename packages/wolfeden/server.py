@@ -96,6 +96,7 @@ import task_recovery as _task_recovery  # noqa: E402
 import ready_queue_watcher as _ready_queue_watcher  # noqa: E402
 import pup_guard as _pup_guard  # noqa: E402
 import agy_reaper as _agy_reaper  # noqa: E402
+import agy_lifecycle as _agy_lifecycle  # noqa: E402
 import saved_views as _saved_views  # noqa: E402
 import perf_metrics as _perf_metrics  # noqa: E402
 import channels_routes as _channels_routes  # noqa: E402
@@ -3925,10 +3926,35 @@ def _start_agy_boot_sweep_thread():
                     })
                 except Exception:
                     pass
+            # wp-4y0.42 phase 2: reconcile stale running flags / prior-generation
+            # trees left behind by the previous server generation. srv is bound
+            # explicitly: server.py also runs as __main__, where agy_lifecycle's
+            # sys.modules["server"] fallback would not find this module.
+            try:
+                _agy_lifecycle.reconcile_boot_stale_runs(RUNS_DIR, srv=sys.modules[__name__])
+            except Exception:
+                pass
         except Exception:
             pass
 
     t = threading.Thread(target=_boot_sweep, name="wolfeden-agy-boot-sweep", daemon=True)
+    t.start()
+    return t
+
+
+def _start_agy_hung_child_watchdog_thread():
+    """Start the configurable hung-tool-child recovery watchdog (wp-4y0.42 phase 2)."""
+    if DEMO_MODE or _agy_reaper.is_host_sweep_disabled_by_env():
+        return None
+    t = threading.Thread(
+        target=_agy_lifecycle.start_watchdog_loop,
+        name="wolfeden-agy-hung-child-watchdog",
+        args=(_LOOPS_STOP_EVENT,),
+        # __main__-safe binding: the loop's sys.modules["server"] fallback would
+        # miss this module when server.py runs as __main__.
+        kwargs={"srv": sys.modules[__name__]},
+        daemon=True,
+    )
     t.start()
     return t
 
@@ -19391,6 +19417,17 @@ def _spawn_agy_run_thread(
     meta_path = RUNS_DIR / ("%s.meta.json" % run_id)
     events_path = RUNS_DIR / ("%s.events.jsonl" % run_id)
     RUNS_DIR.mkdir(parents=True, exist_ok=True)
+    # wp-4y0.42 phase 2: retire any lingering prior tree for this run (previous
+    # spawn attempt, resume, warm->agy switchover) before the new turn starts.
+    # srv is bound explicitly: server.py also runs as __main__, where
+    # agy_lifecycle's sys.modules["server"] fallback would not find this module.
+    try:
+        _agy_lifecycle.retire_prior_run_tree(
+            run_id, context="pre_spawn", srv=sys.modules[__name__],
+            meta_path=meta_path, events_path=events_path
+        )
+    except Exception:
+        pass
     now = _iso(_utcnow())
     agy_model = _providers.resolve_agy_model(model, effort=effort)
     agy_mode = "plan" if permission_mode == "plan" else ("auto" if permission_mode in ("auto", "dontAsk") else "accept-edits")
@@ -19509,6 +19546,9 @@ def _spawn_agy_run_thread(
     init_meta.update({
         "status": "running",
         "pid": proc.pid,
+        # wp-4y0.42 phase 2: identity token so a later retirement can prove the
+        # recorded pid still refers to this process (PID-reuse safe).
+        "pid_identity": _agy_reaper.pid_identity_token(proc.pid),
         "transport": "agy_cli",
         "actual_model": agy_model,
         "resolved_model": agy_model,
@@ -36158,6 +36198,7 @@ def _activate_background_services(*, init_cfg=None, is_unquiesce=False, async_bo
         ("wolfeden-auto-update", _start_auto_update_thread),
         ("wolfeden-recall-indexer", _start_recall_indexer_thread),
         ("wolfeden-parent-wake", _start_parent_wake_watcher_thread),
+        ("wolfeden-agy-hung-child-watchdog", _start_agy_hung_child_watchdog_thread),
     )
     for name, starter in loop_starters:
         if _has_live_background_thread(name):
