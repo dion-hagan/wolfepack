@@ -27414,26 +27414,53 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     if (!sid || !el.threadInner) return;
     const list = Array.isArray(state.optimisticReplies[sid]) ? state.optimisticReplies[sid] : null;
     if (!list || !list.length) return;
-    const serverUserTexts = [];
+    const newUserItems = [];
     for (const item of (Array.isArray(newItems) ? newItems : [])) {
-      if (item && item.kind === "user") serverUserTexts.push(normalizeMsgForMatch(item.text || ""));
+      if (item && item.kind === "user") newUserItems.push(item);
     }
+    const uxMatch = (window.WolfeDenAsyncUX && typeof window.WolfeDenAsyncUX.matchOptimisticReplyItem === "function")
+      ? window.WolfeDenAsyncUX.matchOptimisticReplyItem
+      : null;
+    let clearedErrorEntry = false;
     for (let i = list.length - 1; i >= 0; i--) {
       const entry = list[i];
       if (!entry) continue;
       const st = String(entry.status || "");
-      if (st !== "sending" && st !== "sent" && st !== "queued") continue;
+      if (st !== "sending" && st !== "sent" && st !== "queued" && st !== "timeout" && st !== "failed") continue;
+      let candidates = newUserItems;
+      if ((st === "timeout" || st === "failed") && typeof entry.threadItemsAtSend === "number" && Array.isArray(state.threadItems)) {
+        const tail = state.threadItems.slice(Math.max(0, entry.threadItemsAtSend)).filter(function (it) { return it && it.kind === "user"; });
+        if (tail.length) candidates = newUserItems.length ? newUserItems.concat(tail) : tail;
+      }
       let remove = false;
-      if (serverUserTexts.length) {
-        const norm = normalizeMsgForMatch(entry.message || "");
-        const normRaw = normalizeMsgForMatch(entry.rawMsg || "");
-        if ((norm && serverUserTexts.indexOf(norm) >= 0) || (normRaw && serverUserTexts.indexOf(normRaw) >= 0)) remove = true;
-        else if (st === "sent") remove = true; // a "sent" bubble is stale once the server echoed anything
+      if (candidates.length) {
+        for (let j = 0; j < candidates.length; j++) {
+          const item = candidates[j];
+          if (uxMatch) {
+            if (uxMatch(entry, item)) { remove = true; break; }
+          } else {
+            const norm = normalizeMsgForMatch(entry.message || "");
+            const normRaw = normalizeMsgForMatch(entry.rawMsg || "");
+            const normFull = normalizeMsgForMatch(item.text || "");
+            const normStrip = normalizeMsgForMatch(stripDecisionTurnPrefixes(item.text || ""));
+            if ((norm && (normFull === norm || normStrip === norm)) || (normRaw && (normFull === normRaw || normStrip === normRaw))) {
+              remove = true;
+              break;
+            }
+          }
+        }
+        if (!remove && st === "sent" && newUserItems.length) remove = true; // a "sent" bubble is stale once the server echoed anything
       }
       if (remove) {
+        if (st === "timeout" || st === "failed") clearedErrorEntry = true;
         list.splice(i, 1);
         removeOptimisticBubbleEl(entry.clientMsgId);
       }
+    }
+    const hasErrEntries = list.some(function (e) { return e && (e.status === "timeout" || e.status === "failed"); });
+    if (clearedErrorEntry && !hasErrEntries && el.replyError) {
+      el.replyError.classList.remove("show");
+      el.replyError.textContent = "";
     }
     if (!list.length) { delete state.optimisticReplies[sid]; return; }
     // Remaining in-flight bubbles stay rendered at the bottom (thread reselects clear threadInner).
@@ -27481,7 +27508,13 @@ html[data-layout="team-den"] .inbox-routine-toggle {
       state.attachments = entry.attachments.slice();
       renderAttachmentBar();
     }
-    removeOptimisticEntry(entry.sessionId || String(sessionId || state.activeId || ""), entry.clientMsgId);
+    const restoreSid = entry.sessionId || String(sessionId || state.activeId || "");
+    removeOptimisticEntry(restoreSid, entry.clientMsgId);
+    const remList = Array.isArray(state.optimisticReplies[restoreSid]) ? state.optimisticReplies[restoreSid] : [];
+    if (!remList.some(function (e) { return e && (e.status === "timeout" || e.status === "failed"); }) && el.replyError) {
+      el.replyError.classList.remove("show");
+      el.replyError.textContent = "";
+    }
     // Refresh the composer action state so the button matches the restored draft.
     if (state.activeCouncil) {
       const cRun = state.activeCouncil.status === "running";
@@ -51515,6 +51548,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
       cwd: reqCwdVal,
       status: "sending",
       errorText: "",
+      threadItemsAtSend: Array.isArray(state.threadItems) ? state.threadItems.length : 0,
       createdAt: new Date().toISOString(),
     });
     if (el.threadScroll) {
@@ -51537,6 +51571,9 @@ html[data-layout="team-den"] .inbox-routine-toggle {
       if (reqCwdVal) bodyPayload.cwd = reqCwdVal;
       if (forceApi === true) bodyPayload.force_api = true;
       if (confirmApiFallback === true) bodyPayload.confirm_api_fallback = true;
+      const replyTimeoutMs = (window.WolfeDenAsyncUX && typeof window.WolfeDenAsyncUX.getDefaultTimeouts === "function")
+        ? window.WolfeDenAsyncUX.getDefaultTimeouts().writeMs
+        : 15000;
       const resObj = await _doFetchJson(
         "/api/sessions/" + encodeURIComponent(targetSid) + "/reply",
         {
@@ -51544,7 +51581,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(bodyPayload),
         },
-        10000
+        replyTimeoutMs
       );
       const data = (resObj && resObj.data && typeof resObj.data === "object") ? resObj.data : {};
       if (!resObj.ok) {
@@ -51627,9 +51664,17 @@ html[data-layout="team-den"] .inbox-routine-toggle {
           outcome = "error";
           return outcome;
         }
+        if (resObj.timedOut && state.activeId === targetSid && typeof pollActive === "function") {
+          try { await pollActive(false); } catch (_) {}
+          if (!_findOpt(targetSid, clientMsgId)) {
+            outcome = "sent";
+            return outcome;
+          }
+        }
         const failStatus = resObj.timedOut ? "timeout" : "failed";
+        const timeoutSecs = Math.max(1, Math.round(replyTimeoutMs / 1000));
         const failText = resObj.timedOut
-          ? "Request timed out (>10s) — click Retry (idempotent) or Restore to input"
+          ? ("Request timed out (>" + timeoutSecs + "s) — click Retry (idempotent) or Restore to input")
           : (data.error || resObj.error || ("Failed to send reply (HTTP " + resObj.status + ")"));
         _setOpt(targetSid, clientMsgId, failStatus, failText);
         el.replyError.textContent = failText;

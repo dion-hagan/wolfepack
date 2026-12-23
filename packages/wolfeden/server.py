@@ -6263,13 +6263,16 @@ def _meta_lock_for(run_id):
         return lock
 
 
-def _update_harness_meta_atomic(meta_path, updater_or_dict, run_id=None):
+def _update_harness_meta_atomic(meta_path, updater_or_dict, run_id=None, blocking=True):
     """Atomically read-modify-write a harness .meta.json under its per-run_id RLock with a unique temp file."""
     mp = pathlib.Path(meta_path)
     if run_id is None:
         name = mp.name
         run_id = name[:-10] if name.endswith(".meta.json") else mp.stem
-    with _meta_lock_for(run_id):
+    lock = _meta_lock_for(run_id)
+    if not lock.acquire(blocking=blocking):
+        return None
+    try:
         cur = {}
         if mp.is_file():
             try:
@@ -6308,6 +6311,8 @@ def _update_harness_meta_atomic(meta_path, updater_or_dict, run_id=None):
             raise
         _invalidate_sessions_cache(keep_stale=True)
         return cur
+    finally:
+        lock.release()
 
 
 def _find_harness_files(run_id):
@@ -23185,15 +23190,18 @@ def _is_session_busy(session_id, session_meta=None, *, fast_only=False):
                     if _reconcile_harness_status(raw, events_path, canonical_id=sid) == "running":
                         return True
                     if str(raw.get("status") or "").strip().lower() == "running" and raw.get("pid") is None:
-                        # Spawn grace for brand-new runs with no pid yet, but only while
-                        # there is no terminal evidence anywhere (ghost-safe).
-                        if (not _harness_has_finished_at(raw)
-                                and not _harness_has_exit_code(raw)
-                                and not _harness_has_terminal_usage(raw)
-                                and _harness_last_turn_result(events_path)[0] is None):
-                            upd_dt = _parse_ts(raw.get("updated_at") or raw.get("started_at"))
-                            if upd_dt is not None and (_utcnow() - upd_dt).total_seconds() < 15.0:
-                                return True
+                        # wp-06a.34: do not let a dispatching worker self-block on the
+                        # optimistic-202 pending marker written by its own HTTP thread.
+                        if not (_owner_sids and sid in _owner_sids and raw.get("dispatch_pending")):
+                            # Spawn grace for brand-new runs with no pid yet, but only while
+                            # there is no terminal evidence anywhere (ghost-safe).
+                            if (not _harness_has_finished_at(raw)
+                                    and not _harness_has_exit_code(raw)
+                                    and not _harness_has_terminal_usage(raw)
+                                    and _harness_last_turn_result(events_path)[0] is None):
+                                upd_dt = _parse_ts(raw.get("updated_at") or raw.get("started_at"))
+                                if upd_dt is not None and (_utcnow() - upd_dt).total_seconds() < 15.0:
+                                    return True
         except Exception:
             pass
         if isinstance(session_meta, dict) and session_meta.get("turn_idle"):
@@ -33551,6 +33559,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         return
         session_id = meta.get("session_id")
         cwd = meta.get("cwd")
+        _cwd_changed_for_meta = False
         if req_cwd and cwd and os.path.normcase(os.path.normpath(req_cwd)) != os.path.normcase(os.path.normpath(str(cwd))):
             if not pathlib.Path(req_cwd).is_dir():
                 self._json(400, {"error": "cwd does not exist"})
@@ -33558,12 +33567,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             cwd = str(pathlib.Path(req_cwd))
             _WARM_POOL.stop(meta["id"])
             if source == "harness":
-                mp_cwd, _ = _find_harness_files(key)
-                if mp_cwd.is_file():
-                    try:
-                        _update_harness_meta_atomic(mp_cwd, {"cwd": cwd, "updated_at": _iso(_utcnow())}, run_id=key)
-                    except OSError:
-                        pass
+                _cwd_changed_for_meta = True
         if not cwd or (source == "claude" and (not session_id or not _ID_RE.match(str(session_id)))):
             self._json(409, {"error": "this session cannot be replied to (no session id)"})
             return
@@ -33656,56 +33660,6 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             _pulse_snap = _get_pulse_status_for_banner()
         msg_body = _pulse.inject_pulse_banner(msg_body, _pulse_snap)
 
-        # Only a project's Lead Alpha (or Den Lead for #den) pays for the cross-project inbox hint.
-        if target_pid:
-            proj_hint = _projects.get_project(target_pid)
-            is_lead_alpha = bool(proj_hint and (
-                proj_hint.get("lead_thread_id") == meta.get("id")
-                or (
-                    not proj_hint.get("lead_thread_id")
-                    and str(meta.get("role") or "").strip().lower() == "alpha"
-                )
-            ))
-            if is_lead_alpha and "[Project Inbox:" not in msg_body:
-                unread_cnt = _bridge.unread_inbox_count(target_pid)
-                if unread_cnt > 0:
-                    msg_body = _bridge.format_unread_inbox_hint(target_pid, unread_cnt) + "\n\n" + msg_body
-        else:
-            dl_hint = _projects.load_den_lead()
-            if (
-                str(dl_hint.get("thread_id") or "").strip() == str(meta.get("id") or "").strip()
-                and "[Project Inbox:" not in msg_body
-            ):
-                unread_den = _bridge.unread_inbox_count(_bridge.DEN_PROJECT_ID)
-                if unread_den > 0:
-                    msg_body = _bridge.format_unread_inbox_hint(_bridge.DEN_PROJECT_ID, unread_den) + "\n\n" + msg_body
-
-        # Passive Channels digest (G5 / spec §4.5): one ~25-token line beside the
-        # Project Inbox hint on natural turns to a project Alpha/Beta. Pure read,
-        # never wakes, and omitted when nothing is unread or a digest is present.
-        if target_pid:
-            try:
-                msg_body = _channels_routes.passive_digest_header(
-                    target_pid, str(meta.get("id") or "").strip(),
-                    str(meta.get("role") or "").strip(), msg_body,
-                )
-            except Exception:
-                pass
-
-        if den_direct_wake_proj is not None:
-            try:
-                _bridge.record_den_direct_wake(
-                    to_project_id=den_direct_wake_proj["id"],
-                    to_project_name=den_direct_wake_proj.get("name") or den_direct_wake_proj["id"],
-                    to_thread_id=str(meta.get("id") or ""),
-                    to_pack_id=den_direct_wake_pack_id,
-                    from_alpha_handle=caller.get("alpha_handle") or "",
-                    from_thread_id=caller.get("thread_id") or "",
-                    detail="Direct reply to session while project has no live Lead Alpha seat",
-                )
-            except (OSError, ValueError):
-                pass
-
         warm_on = bool(cfg.get("warm_sessions_enabled", DEFAULT_WARM_SESSIONS_ENABLED))
         reply_sender, reply_sender_meta = _resolve_reply_sender_from_caller(caller, payload)
         reply_decision_meta = (
@@ -33718,42 +33672,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             reply_decision_meta.pop("auto_note", None)
             reply_decision_meta.pop("api_action_skipped", None)
             reply_decision_meta.pop("tier3_api_action_skipped", None)
-        try:
-            _task_ledger.reconcile_card_decision(
-                message,
-                project_id=target_pid or "",
-                thread_id=str(meta.get("id") or ""),
-                card_key=str(payload.get("card_id") or payload.get("card_key") or ""),
-                srv=sys.modules[__name__],
-            )
-        except Exception:
-            pass
-        # A human typing into a thread outranks the clock: cancel any pending
-        # auto-decide for that thread (and for any pre-rotation ancestor whose
-        # live leaf resolves to it) so a card is never answered behind them.
-        sender_norm = str(reply_sender or "").strip().lower()
-        if (
-            caller.get("tier") == "human"
-            and sender_norm not in _task_ledger.AUTOMATED_NOISE_SENDERS
-            and sender_norm != "auto_decide"
-        ):
-            orig_tid = f"{source}:{key}"
-            seen_cancel_tids = set()
-            for cancel_tid in (str(meta.get("id") or ""), canonical_req_id or orig_tid):
-                cancel_tid = str(cancel_tid or "").strip()
-                if not cancel_tid or cancel_tid in seen_cancel_tids:
-                    continue
-                seen_cancel_tids.add(cancel_tid)
-                try:
-                    _task_ledger.cancel_auto_decide_for_thread(
-                        cancel_tid,
-                        reason="manual_reply",
-                        srv=sys.modules[__name__],
-                    )
-                except Exception:
-                    pass
-        # wp-fat.3: the pre-turn Git checkpoint moved off the HTTP thread; it is
-        # scheduled right before the 202 is sent (never for 4xx outcomes).
+        # wp-fat.3 / wp-06a.34: prompt enrichments (inbox hint, passive digest)
+        # and disk/ledger side effects (den wake audit, card reconcile,
+        # auto-decide cancel, cwd meta write) run inside _dispatch_body so fast
+        # turns complete before 202 while slow disk/lock contention falls back
+        # cleanly to optimistic 202 within _REPLY_INLINE_BUDGET_S.
 
         idle_extra = (
             {"notify_when_idle": True, "notify_target_thread_id": notify_target_id}
@@ -33922,7 +33845,96 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 _dispatch_box["done"].set()
 
         def _dispatch_body():
-            nonlocal key, meta, session_id, cwd
+            nonlocal key, meta, session_id, cwd, msg_body
+
+            if _cwd_changed_for_meta and source == "harness":
+                mp_cwd, _ = _find_harness_files(key)
+                if mp_cwd.is_file():
+                    try:
+                        _update_harness_meta_atomic(mp_cwd, {"cwd": cwd, "updated_at": _iso(_utcnow())}, run_id=key)
+                    except OSError:
+                        pass
+
+            # Only a project's Lead Alpha (or Den Lead for #den) pays for the cross-project inbox hint.
+            if target_pid:
+                proj_hint = _projects.get_project(target_pid)
+                is_lead_alpha = bool(proj_hint and (
+                    proj_hint.get("lead_thread_id") == meta.get("id")
+                    or (
+                        not proj_hint.get("lead_thread_id")
+                        and str(meta.get("role") or "").strip().lower() == "alpha"
+                    )
+                ))
+                if is_lead_alpha and "[Project Inbox:" not in msg_body:
+                    unread_cnt = _bridge.unread_inbox_count(target_pid)
+                    if unread_cnt > 0:
+                        msg_body = _bridge.format_unread_inbox_hint(target_pid, unread_cnt) + "\n\n" + msg_body
+            else:
+                dl_hint = _projects.load_den_lead()
+                if (
+                    str(dl_hint.get("thread_id") or "").strip() == str(meta.get("id") or "").strip()
+                    and "[Project Inbox:" not in msg_body
+                ):
+                    unread_den = _bridge.unread_inbox_count(_bridge.DEN_PROJECT_ID)
+                    if unread_den > 0:
+                        msg_body = _bridge.format_unread_inbox_hint(_bridge.DEN_PROJECT_ID, unread_den) + "\n\n" + msg_body
+
+            # Passive Channels digest (G5 / spec §4.5): one ~25-token line beside the
+            # Project Inbox hint on natural turns to a project Alpha/Beta.
+            if target_pid:
+                try:
+                    msg_body = _channels_routes.passive_digest_header(
+                        target_pid, str(meta.get("id") or "").strip(),
+                        str(meta.get("role") or "").strip(), msg_body,
+                    )
+                except Exception:
+                    pass
+
+            if den_direct_wake_proj is not None:
+                try:
+                    _bridge.record_den_direct_wake(
+                        to_project_id=den_direct_wake_proj["id"],
+                        to_project_name=den_direct_wake_proj.get("name") or den_direct_wake_proj["id"],
+                        to_thread_id=str(meta.get("id") or ""),
+                        to_pack_id=den_direct_wake_pack_id,
+                        from_alpha_handle=caller.get("alpha_handle") or "",
+                        from_thread_id=caller.get("thread_id") or "",
+                        detail="Direct reply to session while project has no live Lead Alpha seat",
+                    )
+                except (OSError, ValueError):
+                    pass
+
+            try:
+                _task_ledger.reconcile_card_decision(
+                    message,
+                    project_id=target_pid or "",
+                    thread_id=str(meta.get("id") or ""),
+                    card_key=str(payload.get("card_id") or payload.get("card_key") or ""),
+                    srv=sys.modules[__name__],
+                )
+            except Exception:
+                pass
+            sender_norm = str(reply_sender or "").strip().lower()
+            if (
+                caller.get("tier") == "human"
+                and sender_norm not in _task_ledger.AUTOMATED_NOISE_SENDERS
+                and sender_norm != "auto_decide"
+            ):
+                orig_tid = f"{source}:{key}"
+                seen_cancel_tids = set()
+                for cancel_tid in (str(meta.get("id") or ""), canonical_req_id or orig_tid):
+                    cancel_tid = str(cancel_tid or "").strip()
+                    if not cancel_tid or cancel_tid in seen_cancel_tids:
+                        continue
+                    seen_cancel_tids.add(cancel_tid)
+                    try:
+                        _task_ledger.cancel_auto_decide_for_thread(
+                            cancel_tid,
+                            reason="manual_reply",
+                            srv=sys.modules[__name__],
+                        )
+                    except Exception:
+                        pass
 
             if source == "harness":
                 try:
@@ -34081,6 +34093,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     "notify_armed": (eff_notify is not False) and (not is_alpha_role),
                     "last_turn_sender": reply_sender,
                     "triggered_by_callback": (reply_sender in ("beta_callback", "council_summary", "mention_consult")),
+                    "dispatch_pending": False,
                 }
                 if raw_notify is not None:
                     turn_start_meta["notify_parent_on_done"] = raw_notify
@@ -34602,12 +34615,13 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                             out = dict(cur) if isinstance(cur, dict) else {}
                             if str(out.get("status") or "") != "running":
                                 out["status"] = "running"
+                                out["dispatch_pending"] = True
                             if not str(out.get("turn_started_at") or "").strip():
                                 out["turn_started_at"] = _now_pd
                                 out["updated_at"] = _now_pd
                             return out
 
-                        _update_harness_meta_atomic(_mp_pd, _mark_pending, run_id=_orig_key)
+                        _update_harness_meta_atomic(_mp_pd, _mark_pending, run_id=_orig_key, blocking=False)
                 except OSError:
                     pass
             _dispatch_box["pending_answered"] = True

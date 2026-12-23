@@ -937,6 +937,60 @@
     } catch (_) {}
   }
 
+  /* ------------------------------------------------------------------ *
+   * Optimistic reply matching helpers (wp-06a.34).
+   * Pure functions shared with index.html and Node unit tests so
+   * "timeout"/"failed" optimistic bubbles reconcile reliably even when
+   * the server prepends runtime banners ([Pulse:], [Project Inbox:],
+   * [Channels:], [WolfeDen Maintenance Mode...]) or continuity preambles.
+   * ------------------------------------------------------------------ */
+  const OPTIMISTIC_BANNER_RE = /^(?:\[Pulse:[^\r\n\]]*\]|\[Project Inbox:[^\]]*\]|\[Channels:[^\]]*\]|\[\s*(?:WolfeDen\s+)?Maintenance Mode[^\]]*\])(?:[ \t]*\r?\n|[ \t]+|$)/i;
+
+  function stripOptimisticTurnPrefixes(rawText) {
+    let text = String(rawText == null ? "" : rawText);
+    while (text) {
+      const trimmedLead = text.replace(/^\s+/, "");
+      const m = trimmedLead.match(OPTIMISTIC_BANNER_RE);
+      if (!m) return trimmedLead;
+      text = trimmedLead.slice(m[0].length);
+    }
+    return text;
+  }
+
+  function normalizeOptimisticText(text) {
+    return String(text == null ? "" : text).replace(/\s+/g, " ").trim();
+  }
+
+  function matchOptimisticReplyItem(entry, serverItem) {
+    if (!entry || !serverItem || serverItem.kind !== "user") return false;
+    const entryCid = String(entry.clientMsgId || entry.client_msg_id || "").trim();
+    const itemCid = String(serverItem.client_msg_id || serverItem.clientMsgId || "").trim();
+    if (entryCid && itemCid && entryCid === itemCid) return true;
+
+    const rawServer = String(serverItem.text || "");
+    const normFull = normalizeOptimisticText(rawServer);
+    const strippedServer = stripOptimisticTurnPrefixes(rawServer);
+    const normStripped = normalizeOptimisticText(strippedServer);
+    if (!normFull && !normStripped) return false;
+
+    const candidates = [];
+    const normMsg = normalizeOptimisticText(entry.message || "");
+    if (normMsg) candidates.push(normMsg);
+    const normRaw = normalizeOptimisticText(entry.rawMsg || "");
+    if (normRaw && candidates.indexOf(normRaw) === -1) candidates.push(normRaw);
+
+    for (let i = 0; i < candidates.length; i += 1) {
+      const cand = candidates[i];
+      if (normFull === cand || normStripped === cand) return true;
+      // Match server-wrapped prompts (e.g. continuity / rotation preambles ending in User/New message).
+      if (cand.length >= 2) {
+        if (normStripped.endsWith(" " + cand) || normFull.endsWith(" " + cand)) return true;
+        if (strippedServer.trim().endsWith("\n" + cand)) return true;
+      }
+    }
+    return false;
+  }
+
   const api = {
     DEFAULT_READ_TIMEOUT_MS: DEFAULT_READ_TIMEOUT_MS,
     DEFAULT_WRITE_TIMEOUT_MS: DEFAULT_WRITE_TIMEOUT_MS,
@@ -952,6 +1006,8 @@
     updateStagedJob: updateStagedJob,
     setHeaderLoading: setHeaderLoading,
     ensureAsyncStyles: ensureAsyncStyles,
+    stripOptimisticTurnPrefixes: stripOptimisticTurnPrefixes,
+    matchOptimisticReplyItem: matchOptimisticReplyItem,
   };
 
   return api;
