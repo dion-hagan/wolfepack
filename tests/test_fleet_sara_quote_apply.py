@@ -87,6 +87,12 @@ EXPECTED_POLICY = {
     "max_total_seats": 20,
     "max_pups_per_beta": 2,
     "tight_headroom_ratio": 1.15,
+    "rented_node_policy": "off",
+    "rented_basalt_pup_cap": 4,
+    "rented_basalt_builders": 2,
+    "rented_basalt_reviewers": 2,
+    "rented_budget_cap_usd": 20.0,
+    "rented_max_wall_hours": 24.0,
 }
 
 HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
