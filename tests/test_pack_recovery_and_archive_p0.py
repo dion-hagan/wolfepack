@@ -201,6 +201,125 @@ class TestRecoveryLifecycleContract(_DiskMixin, unittest.TestCase):
         self.assertEqual(self._reload(pid)["primary_pack_id"], "pack_neon")
         self.assertEqual(self._event_lines(pid), [])
 
+    # wp-4y0.47 review fix: the engine's quota_threshold drain writes no window
+    # marker (the Pack peaked but never exhausted), so the drain itself must
+    # carry provenance — a healed threshold drain recovers, a human-set drain
+    # stays parked, and an unhealed threshold drain stays put.
+
+    def _engine_threshold_drain(self, pid):
+        """Tick the engine until the primary is threshold-drained.
+
+        ``pack_neon`` peaks at 95% (over the 90% threshold, NOT exhausted): the
+        engine fails over to ``pack_claude`` and leaves ``pack_neon``
+        ``draining`` with no window marker — the shape the review flagged.
+        """
+        event, eval_res, _p, _s = _projects.maybe_auto_failover_project(
+            pid,
+            pack_quotas={"pack_neon": _quota(peak=95.0), "pack_claude": _quota(peak=20.0)},
+            now=NOW_ISO,
+            path=self.projects_path, projects_dir=self.projects_dir,
+        )
+        self.assertIsNotNone(event)
+        self.assertEqual(event["event"], "pack_failover")
+        self.assertEqual(eval_res["trigger_code"], "quota_threshold")
+        self.assertEqual(eval_res["drain_recommended_state"], "draining")
+        neon = self._pack_state(pid, "pack_neon")
+        self.assertEqual(neon["state"], "draining")
+        # No window marker on a threshold drain (the Pack never exhausted).
+        self.assertIsNone(neon["exhausted_window"])
+        return eval_res
+
+    def test_engine_threshold_drain_recovers_when_quota_heals(self):
+        """The review's broken shape: threshold drain -> heal -> sweep.
+
+        Before the fix the engine drain carried no evidence at all, the sweep
+        read it as a human drain, and the Pack never returned to standby.
+        """
+        packs = [
+            _pack("pack_neon", "neon", "active", 1, lead="torin", thread="harness:lead-1"),
+            _pack("pack_claude", "claude", "standby", 2, lead="pup-c", thread="harness:lead-2"),
+        ]
+        proj = self._create(packs)
+        pid = proj["id"]
+        self._engine_threshold_drain(pid)
+
+        # The engine drain now carries provenance the evidence gate accepts.
+        neon = self._pack_state(pid, "pack_neon")
+        self.assertTrue(neon["quota_exhausted_at"])
+
+        # Ranking side: once healed, the Pack is a recoverable candidate again.
+        healed = {"pack_neon": _quota(peak=40.0), "pack_claude": _quota(peak=20.0)}
+        eval_res = _projects.evaluate_project_failover(
+            self._reload(pid), pack_quotas=healed, require_pack_lead=True, now=NOW_ISO,
+        )
+        self.assertEqual(eval_res["recoverable_pack_ids"], ["pack_neon"])
+
+        # Sweep side: the healed Pack moves back to standby, stamp cleared.
+        events, _res, _state = _projects.recover_exhausted_packs(
+            pid, pack_quotas=healed, now=NOW_ISO,
+            path=self.projects_path, projects_dir=self.projects_dir,
+        )
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["event"], "pack_quota_recovered")
+        self.assertEqual(events[0]["pack_id"], "pack_neon")
+        neon_after = self._pack_state(pid, "pack_neon")
+        self.assertEqual(neon_after["state"], "standby")
+        self.assertIsNone(neon_after["quota_exhausted_at"])
+
+    def test_manual_failover_drain_stays_parked_when_quota_heals(self):
+        """A HUMAN failover (default trigger) drains to ``draining`` with no
+        engine provenance: even with fully healed quota the sweep must not
+        re-seat it — that stays a human decision."""
+        packs = [
+            _pack("pack_neon", "neon", "active", 1, lead="torin", thread="harness:lead-1"),
+            _pack("pack_claude", "claude", "standby", 2, lead="pup-c", thread="harness:lead-2"),
+        ]
+        proj = self._create(packs)
+        pid = proj["id"]
+
+        _projects.failover_project_pack(
+            pid, "pack_claude",
+            reason="human decision",
+            drain_current_state="draining",
+            actor="manager",
+            path=self.projects_path, projects_dir=self.projects_dir,
+        )
+        neon = self._pack_state(pid, "pack_neon")
+        self.assertEqual(neon["state"], "draining")
+        self.assertIsNone(neon["quota_exhausted_at"])
+
+        healed = {"pack_neon": _quota(peak=10.0), "pack_claude": _quota(peak=20.0)}
+        events, _res, _state = _projects.recover_exhausted_packs(
+            pid, pack_quotas=healed, now=NOW_ISO,
+            path=self.projects_path, projects_dir=self.projects_dir,
+        )
+        self.assertEqual(events, [])
+        self.assertEqual(self._pack_state(pid, "pack_neon")["state"], "draining")
+
+    def test_engine_threshold_drain_stays_parked_while_still_hot(self):
+        """Threshold drain that has NOT healed: the stamp is evidence, but the
+        quota is still over the hysteresis floor, so the sweep leaves it alone."""
+        packs = [
+            _pack("pack_neon", "neon", "active", 1, lead="torin", thread="harness:lead-1"),
+            _pack("pack_claude", "claude", "standby", 2, lead="pup-c", thread="harness:lead-2"),
+        ]
+        proj = self._create(packs)
+        pid = proj["id"]
+        self._engine_threshold_drain(pid)
+
+        # 80% sits in the hysteresis band: under the 90% threshold, over the
+        # 75% recovery floor — recovery_eligible is False.
+        still_hot = {"pack_neon": _quota(peak=80.0), "pack_claude": _quota(peak=20.0)}
+        events, _res, _state = _projects.recover_exhausted_packs(
+            pid, pack_quotas=still_hot, now=NOW_ISO,
+            path=self.projects_path, projects_dir=self.projects_dir,
+        )
+        self.assertEqual(events, [])
+        neon = self._pack_state(pid, "pack_neon")
+        self.assertEqual(neon["state"], "draining")
+        # The provenance stamp survives untouched for the next healed tick.
+        self.assertTrue(neon["quota_exhausted_at"])
+
 
 # ---------------------------------------------------------------------------
 # B. Leadless Packs are never an automatic promotion target.

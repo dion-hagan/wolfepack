@@ -1371,7 +1371,10 @@ def _pack_auto_exhaustion_evidence(pack) -> bool:
     ``standby`` or be auto-promoted as a failover target: the Pack is currently
     ``quota_exhausted``, carries an automatic window marker (``five_hour`` /
     ``seven_day`` / ``spend_guard`` — never the ``manual`` soft-drain marker),
-    or records a ``quota_exhausted_at`` timestamp. A manually drained Pack
+    or records a ``quota_exhausted_at`` timestamp. The failover engine writes
+    that stamp for BOTH drain shapes it produces: the exhausted drain (with a
+    window marker) and the quota-threshold drain (peaked at the threshold but
+    not exhausted, so no window marker exists). A manually drained Pack
     (``draining`` without markers) is a human decision and stays parked until a
     human re-seats it.
     """
@@ -3152,6 +3155,13 @@ def failover_project_pack(
     markers are cleared; and all three of ``exhausted_window``,
     ``exhausted_resets_at`` and ``emergency_standby`` land on the audit event
     when provided.
+
+    wp-4y0.47 review fix: when the auto-failover engine (``trigger=
+    "auto_failover"``) drains the previous primary to ``draining`` on a
+    quota-threshold trigger (peaked but not exhausted, so no window marker),
+    the Pack is stamped with ``quota_exhausted_at`` — the same evidence
+    :func:`_pack_auto_exhaustion_evidence` accepts — so a healed threshold
+    drain still auto-recovers while a human-set drain stays parked.
     """
     pid = _clean_project_id(project_id)
     if not pid:
@@ -3190,6 +3200,10 @@ def failover_project_pack(
         # wp-bl9.4: cleaned exhaustion markers for the drained Pack.
         window_clean = _clean_str(exhausted_window or "", 40).strip().lower() or None
         resets_clean = _clean_str(exhausted_resets_at or "", 80).strip() or None
+        # wp-4y0.47 review fix: drain provenance. Only the auto-failover engine
+        # (trigger="auto_failover") marks the drains it writes; a human/manual
+        # drain carries no marker and stays parked until a human re-seats it.
+        engine_drain = str(trigger or "manual").strip().lower() == "auto_failover"
         for p in proj["packs"]:
             if p["id"] == target_pack["id"]:
                 p["state"] = "active"
@@ -3209,6 +3223,21 @@ def failover_project_pack(
                             p["exhausted_window"] = window_clean
                         if resets_clean is not None:
                             p["exhausted_resets_at"] = resets_clean
+                    elif (
+                        drain_state == "draining"
+                        and p["id"] == from_pack_id
+                        and engine_drain
+                    ):
+                        # wp-4y0.47 review fix: the engine's most common drain
+                        # is the quota_threshold trigger — the Pack peaked at
+                        # the threshold but is NOT exhausted, so no window
+                        # marker is written. Without provenance the drained
+                        # Pack was indistinguishable from a human drain and
+                        # :func:`recover_exhausted_packs` never returned it to
+                        # standby once its quota healed. Stamp the drain with
+                        # the auto-exhaustion evidence timestamp so the
+                        # recovery sweep can tell engine-set from human-set.
+                        p["quota_exhausted_at"] = now
         proj["primary_pack_id"] = target_pack["id"]
 
         _sync_project_pack_mirrors(proj)
