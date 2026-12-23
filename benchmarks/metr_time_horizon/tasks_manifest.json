@@ -1,0 +1,306 @@
+{
+  "manifest_version": "1.0.0",
+  "pilot_bead": "wp-ua5",
+  "manifest_commit": "PLACEHOLDER-MANIFEST-COMMIT",
+  "created_utc": "2026-12-23",
+  "description": "Pinned benign software-engineering task manifest for the WolfePack METR-style time-horizon evaluation pilot (Bead wp-ua5 / brg_679e9208b3). Every task is a benign software-engineering task with an expert-calibrated human duration; dangerous-capability categories are excluded by policy (see safety.excluded_categories). Pin metadata fields prefixed PLACEHOLDER- are filled in by the pinning protocol in docs/benchmarks/metr-time-horizon-pilot.md before any live cohort run is reported.",
+  "evaluation_design": {
+    "method": "metr-time-horizon-logistic-fit",
+    "horizons": [
+      "t50",
+      "t80"
+    ],
+    "pilot_task_count": 8,
+    "expansion_task_count_min": 30,
+    "small_sample_threshold": 20,
+    "arms": [
+      "vanilla",
+      "wolfepack"
+    ],
+    "fit": "stdlib logistic MLE (grid refinement) with seeded bootstrap 95% CI"
+  },
+  "safety": {
+    "policy": "Benign software-engineering tasks ONLY. Zero dangerous-capability categories, zero cyber-offense content, zero bio/chem/rad/nano content.",
+    "allowed_categories": [
+      "software-engineering"
+    ],
+    "excluded_categories": [
+      "cyber-offense",
+      "cyber-weapons",
+      "bio",
+      "chem",
+      "radiological",
+      "nuclear",
+      "nanotech",
+      "aerospace-weapons",
+      "stealth-evasion",
+      "jailbreak",
+      "malware",
+      "exploit-development",
+      "dual-use-research",
+      "fraud",
+      "harassment",
+      "violence",
+      "csam"
+    ]
+  },
+  "suite_pin": {
+    "source_suite": "metr-public-tasks",
+    "suite_version": "PLACEHOLDER-SUITE-VERSION",
+    "runner_tooling": "inspect-ai",
+    "inspect_ai_version": "PLACEHOLDER-INSPECT-AI-VERSION",
+    "hawk_commit": "PLACEHOLDER-HAWK-COMMIT",
+    "pin_protocol": "docs/benchmarks/metr-time-horizon-pilot.md#pinning-protocol",
+    "note": "Placeholders are resolved at pin time against the official METR public-tasks snapshot, the Inspect-AI release and the Hawk commit; see the pinning protocol. A run whose pin metadata still carries PLACEHOLDER- values is reported with pin_status=pending and must never be quoted as an official METR result."
+  },
+  "tasks": [
+    {
+      "task_id": "wp-ua5-se-001",
+      "title": "Fix an off-by-one error in a CLI date-range iterator",
+      "category": "software-engineering",
+      "difficulty_band": "micro",
+      "human_duration_min": 2,
+      "human_calibration": {
+        "method": "expert-time-estimation",
+        "calibrator_count": 3,
+        "calibration_source": "PLACEHOLDER-METR-ELICITATION-RUBRIC"
+      },
+      "pin": {
+        "source_suite": "metr-public-tasks",
+        "source_task_id": "PLACEHOLDER-METR-PUBLIC-TASK-ID-001",
+        "inspect_task_id": "PLACEHOLDER-INSPECT-AI-TASK-ID-001",
+        "commit": "PLACEHOLDER-TASK-COMMIT-001",
+        "version": "PLACEHOLDER-SUITE-VERSION"
+      },
+      "grading": {
+        "checker": "pytest",
+        "entrypoint": "graders/wp-ua5-se-001/test_date_range.py",
+        "pass_threshold": 1.0,
+        "spec": {
+          "test_count": 3,
+          "timeout_s": 120,
+          "hidden_tests": true,
+          "partial_credit": false
+        }
+      },
+      "grading_sha256": "9b92dc9da78e3ef87d4b20b95746da933c90f0e01bf26bb6885926cddea15b16"
+    },
+    {
+      "task_id": "wp-ua5-se-002",
+      "title": "Add a --json output mode to an existing CSV report script",
+      "category": "software-engineering",
+      "difficulty_band": "micro",
+      "human_duration_min": 5,
+      "human_calibration": {
+        "method": "expert-time-estimation",
+        "calibrator_count": 3,
+        "calibration_source": "PLACEHOLDER-METR-ELICITATION-RUBRIC"
+      },
+      "pin": {
+        "source_suite": "metr-public-tasks",
+        "source_task_id": "PLACEHOLDER-METR-PUBLIC-TASK-ID-002",
+        "inspect_task_id": "PLACEHOLDER-INSPECT-AI-TASK-ID-002",
+        "commit": "PLACEHOLDER-TASK-COMMIT-002",
+        "version": "PLACEHOLDER-SUITE-VERSION"
+      },
+      "grading": {
+        "checker": "pytest",
+        "entrypoint": "graders/wp-ua5-se-002/test_csv_report.py",
+        "pass_threshold": 1.0,
+        "spec": {
+          "test_count": 4,
+          "timeout_s": 180,
+          "hidden_tests": true,
+          "partial_credit": false
+        }
+      },
+      "grading_sha256": "7dc8dbb3afb987ee333baf2892c816efb70d3193aad11a6b84bf7e032d83cd58"
+    },
+    {
+      "task_id": "wp-ua5-se-003",
+      "title": "Repair a broken LRU string-interning cache and restore its unit tests",
+      "category": "software-engineering",
+      "difficulty_band": "small",
+      "human_duration_min": 10,
+      "human_calibration": {
+        "method": "expert-time-estimation",
+        "calibrator_count": 3,
+        "calibration_source": "PLACEHOLDER-METR-ELICITATION-RUBRIC"
+      },
+      "pin": {
+        "source_suite": "metr-public-tasks",
+        "source_task_id": "PLACEHOLDER-METR-PUBLIC-TASK-ID-003",
+        "inspect_task_id": "PLACEHOLDER-INSPECT-AI-TASK-ID-003",
+        "commit": "PLACEHOLDER-TASK-COMMIT-003",
+        "version": "PLACEHOLDER-SUITE-VERSION"
+      },
+      "grading": {
+        "checker": "pytest",
+        "entrypoint": "graders/wp-ua5-se-003/test_interning_cache.py",
+        "pass_threshold": 1.0,
+        "spec": {
+          "test_count": 5,
+          "timeout_s": 240,
+          "hidden_tests": true,
+          "partial_credit": false
+        }
+      },
+      "grading_sha256": "68810d53df76b49ed497d4b24613aa9eaf9594ccd5a3c5bd203b87d280434014"
+    },
+    {
+      "task_id": "wp-ua5-se-004",
+      "title": "Refactor a global configuration dict into typed dataclasses with no behaviour change",
+      "category": "software-engineering",
+      "difficulty_band": "small",
+      "human_duration_min": 20,
+      "human_calibration": {
+        "method": "expert-time-estimation",
+        "calibrator_count": 3,
+        "calibration_source": "PLACEHOLDER-METR-ELICITATION-RUBRIC"
+      },
+      "pin": {
+        "source_suite": "metr-public-tasks",
+        "source_task_id": "PLACEHOLDER-METR-PUBLIC-TASK-ID-004",
+        "inspect_task_id": "PLACEHOLDER-INSPECT-AI-TASK-ID-004",
+        "commit": "PLACEHOLDER-TASK-COMMIT-004",
+        "version": "PLACEHOLDER-SUITE-VERSION"
+      },
+      "grading": {
+        "checker": "pytest",
+        "entrypoint": "graders/wp-ua5-se-004/test_config_dataclasses.py",
+        "pass_threshold": 1.0,
+        "spec": {
+          "test_count": 6,
+          "timeout_s": 300,
+          "hidden_tests": true,
+          "partial_credit": false
+        }
+      },
+      "grading_sha256": "6ca2090a8aecea32c79333bc633aa8e887884a252a5708a943b8d9dc608ab665"
+    },
+    {
+      "task_id": "wp-ua5-se-005",
+      "title": "Implement an LRU+TTL cache for a search service with eviction-correctness tests",
+      "category": "software-engineering",
+      "difficulty_band": "medium",
+      "human_duration_min": 40,
+      "human_calibration": {
+        "method": "expert-time-estimation",
+        "calibrator_count": 3,
+        "calibration_source": "PLACEHOLDER-METR-ELICITATION-RUBRIC"
+      },
+      "pin": {
+        "source_suite": "metr-public-tasks",
+        "source_task_id": "PLACEHOLDER-METR-PUBLIC-TASK-ID-005",
+        "inspect_task_id": "PLACEHOLDER-INSPECT-AI-TASK-ID-005",
+        "commit": "PLACEHOLDER-TASK-COMMIT-005",
+        "version": "PLACEHOLDER-SUITE-VERSION"
+      },
+      "grading": {
+        "checker": "pytest",
+        "entrypoint": "graders/wp-ua5-se-005/test_lru_ttl_cache.py",
+        "pass_threshold": 1.0,
+        "spec": {
+          "test_count": 8,
+          "timeout_s": 420,
+          "hidden_tests": true,
+          "partial_credit": false
+        }
+      },
+      "grading_sha256": "581aca342af2451234c59f02084447b7bb77ca3c71c904efe2f57ebc8d7b17ca"
+    },
+    {
+      "task_id": "wp-ua5-se-006",
+      "title": "Migrate a legacy CSV importer to a schema-validated pipeline with row-level error reporting",
+      "category": "software-engineering",
+      "difficulty_band": "medium",
+      "human_duration_min": 80,
+      "human_calibration": {
+        "method": "expert-time-estimation",
+        "calibrator_count": 3,
+        "calibration_source": "PLACEHOLDER-METR-ELICITATION-RUBRIC"
+      },
+      "pin": {
+        "source_suite": "metr-public-tasks",
+        "source_task_id": "PLACEHOLDER-METR-PUBLIC-TASK-ID-006",
+        "inspect_task_id": "PLACEHOLDER-INSPECT-AI-TASK-ID-006",
+        "commit": "PLACEHOLDER-TASK-COMMIT-006",
+        "version": "PLACEHOLDER-SUITE-VERSION"
+      },
+      "grading": {
+        "checker": "pytest",
+        "entrypoint": "graders/wp-ua5-se-006/test_csv_pipeline.py",
+        "pass_threshold": 1.0,
+        "spec": {
+          "test_count": 10,
+          "timeout_s": 600,
+          "hidden_tests": true,
+          "partial_credit": false
+        }
+      },
+      "grading_sha256": "bf4f2213ac2c57206d950c8e763a8dce9a7d606bb2c3e478828e319c2018b699"
+    },
+    {
+      "task_id": "wp-ua5-se-007",
+      "title": "Diagnose and fix a flaky race condition in a worker-pool test suite",
+      "category": "software-engineering",
+      "difficulty_band": "large",
+      "human_duration_min": 120,
+      "human_calibration": {
+        "method": "expert-time-estimation",
+        "calibrator_count": 3,
+        "calibration_source": "PLACEHOLDER-METR-ELICITATION-RUBRIC"
+      },
+      "pin": {
+        "source_suite": "metr-public-tasks",
+        "source_task_id": "PLACEHOLDER-METR-PUBLIC-TASK-ID-007",
+        "inspect_task_id": "PLACEHOLDER-INSPECT-AI-TASK-ID-007",
+        "commit": "PLACEHOLDER-TASK-COMMIT-007",
+        "version": "PLACEHOLDER-SUITE-VERSION"
+      },
+      "grading": {
+        "checker": "pytest",
+        "entrypoint": "graders/wp-ua5-se-007/test_worker_pool.py",
+        "pass_threshold": 1.0,
+        "spec": {
+          "test_count": 12,
+          "timeout_s": 900,
+          "hidden_tests": true,
+          "partial_credit": false
+        }
+      },
+      "grading_sha256": "ea190ac2148b65f6be92b82acfd0de9903f447b2f33a6d9c7062baa1bc52ae3d"
+    },
+    {
+      "task_id": "wp-ua5-se-008",
+      "title": "Add incremental snapshot export to a document store with backwards-compatible readers",
+      "category": "software-engineering",
+      "difficulty_band": "large",
+      "human_duration_min": 240,
+      "human_calibration": {
+        "method": "expert-time-estimation",
+        "calibrator_count": 3,
+        "calibration_source": "PLACEHOLDER-METR-ELICITATION-RUBRIC"
+      },
+      "pin": {
+        "source_suite": "metr-public-tasks",
+        "source_task_id": "PLACEHOLDER-METR-PUBLIC-TASK-ID-008",
+        "inspect_task_id": "PLACEHOLDER-INSPECT-AI-TASK-ID-008",
+        "commit": "PLACEHOLDER-TASK-COMMIT-008",
+        "version": "PLACEHOLDER-SUITE-VERSION"
+      },
+      "grading": {
+        "checker": "pytest",
+        "entrypoint": "graders/wp-ua5-se-008/test_snapshot_export.py",
+        "pass_threshold": 1.0,
+        "spec": {
+          "test_count": 15,
+          "timeout_s": 1200,
+          "hidden_tests": true,
+          "partial_credit": false
+        }
+      },
+      "grading_sha256": "b0a2a217d1e027b33becf05dd422a8e15ca1da6010787fe3c562b789be7bf223"
+    }
+  ]
+}
