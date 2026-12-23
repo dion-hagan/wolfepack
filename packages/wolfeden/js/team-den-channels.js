@@ -1532,6 +1532,9 @@
       const url = "/api/channels?project_id=" + encodeURIComponent(pid)
         + "&status=all&include_archived=1";
       const res = await requestJson("GET", url, null);
+      // Project switched mid-flight (wp-m2a.3 review fix): a stale response
+      // for the previous project must never clobber the new project's state.
+      if (state.projectId !== pid) return res;
       if (res && res.ok) {
         const list = Array.isArray(res.channels) ? res.channels : [];
         const unreadMap = (res.unread_by_channel && typeof res.unread_by_channel === "object")
@@ -1614,6 +1617,28 @@
       if (!target) return { ok: true, flushed: false };
       const res = await markRead(target);
       return { ok: true, flushed: true, result: res };
+    }
+
+    // Project-switch reset (wp-m2a.3 review fix): drops every cached record of
+    // the previous project (channels, timelines, read cursors, the active
+    // channel and any pending read debounce) and re-points the controller at
+    // the new project id, so no project-A row, badge or fetch can survive into
+    // project B. The emit below lets the mount re-render the empty state.
+    function resetProjectState(projectId) {
+      state.projectId = String(projectId === null || projectId === undefined ? "" : projectId).trim();
+      state.activeChannelId = "";
+      state.channels = [];
+      state.messagesByChannel = Object.create(null);
+      state.lastSeqByChannel = Object.create(null);
+      state.cursorSeqByChannel = Object.create(null);
+      state.errors = Object.create(null);
+      pendingReadCid = "";
+      if (readTimer !== null) {
+        const timers = resolveTimers();
+        if (timers.clear) timers.clear(readTimer);
+        readTimer = null;
+      }
+      emit();
     }
 
     function setActiveChannel(channelId) {
@@ -1856,6 +1881,7 @@
 
     return {
       loadChannels: loadChannels,
+      resetProjectState: resetProjectState,
       openChannel: openChannel,
       setActiveChannel: setActiveChannel,
       postMessage: postMessage,
@@ -1925,6 +1951,17 @@
     '  #tdChannelsSection { padding: 4px 6px; }',
     '  .tdch-view-backbar { padding: 6px 8px; }',
     '  #tdChannelsView .tdch-composer-input { font-size: 16px; }',
+    '}',
+    '/* Touch targets: every primary action stays >= 44px on tablet/iPad and',
+    '   coarse-pointer viewports (accessibility review, wp-m2a.3). The composer',
+    '   has no send button (Enter posts, spec 5.3), so the input itself keeps',
+    '   the 44px floor; icon-only buttons also get a 44px width. */',
+    '@media (pointer: coarse), (max-width: 1024px) {',
+    '  .tdch-new-btn, .tdch-filter-chip, .tdch-archive-btn, .tdch-back-btn, .tdch-react-btn,',
+    '  .tdch-suppress-toggle, .tdch-thread-submit, .tdch-mention-item, .tdch-pin-edit,',
+    '  .tdch-burst-toggle, .tdch-thread-pill, .tdch-drawer-thread-tab { min-height: 44px; }',
+    '  .tdch-new-btn, .tdch-react-btn, .tdch-pin-edit { min-width: 44px; }',
+    '  .tdch-composer-input, .tdch-thread-reply-input { min-height: 44px; }',
     '}',
     '/* --- End Team Den Channels mount layout --- */',
   ].join("\n");
@@ -2223,7 +2260,6 @@
     // --- thread-surface (Threads view) hide/restore ---------------------------
 
     function hideThreadSurface() {
-      hiddenThreadSurface = [];
       const els = [];
       const header = typeof d.getElementById === "function" ? d.getElementById("threadHeader") : null;
       if (header) els.push(header);
@@ -2232,6 +2268,19 @@
       for (let i = 0; i < els.length; i += 1) {
         const el = els[i];
         if (!el || !el.style) continue;
+        // Idempotent (wp-m2a.3 review fix): an element already tracked by an
+        // earlier hide keeps its ORIGINAL prev snapshot. A channel-to-channel
+        // switch re-enters this while the surface is hidden; re-reading
+        // display then would capture "none" and restore it on close,
+        // permanently hiding the Threads view.
+        let alreadyTracked = false;
+        for (let j = 0; j < hiddenThreadSurface.length; j += 1) {
+          if (hiddenThreadSurface[j] && hiddenThreadSurface[j].el === el) {
+            alreadyTracked = true;
+            break;
+          }
+        }
+        if (alreadyTracked) continue;
         const prev = typeof el.style.display === "string" ? el.style.display : "";
         hiddenThreadSurface.push({ el: el, prev: prev });
         el.style.display = "none";
@@ -2276,6 +2325,46 @@
       } else {
         renderView();
       }
+    }
+
+    // --- project re-sync (wp-m2a.3 review fix) ---------------------------------
+
+    // The bridge's current project id, or null when no bridge is reachable
+    // (nothing to compare against -> never treated as a switch). "" is a real
+    // value: the empty/"all projects" selection.
+    function currentProjectId() {
+      const br = mountBridgeNow();
+      if (!br || typeof br.getActiveProjectId !== "function") return null;
+      return String(mountSafeCall(br.getActiveProjectId, "") || "").trim();
+    }
+
+    // index.html's project switch only fires scheduleSidebarSync ->
+    // refreshSidebar. Without a re-sync the controller keeps the mounted
+    // project's cached id: sidebar fences out every row, SSE events for the
+    // new project are dropped by the stale fence, and open/post/read send the
+    // stale project_id (404). Called from refreshSidebar (and exposed on the
+    // handle) so every sidebar-sync pulse re-points the controller first.
+    function syncProject() {
+      if (ui.destroyed) return false;
+      const pid = currentProjectId();
+      if (pid === null) return false;
+      const st = controller.getState();
+      // Same project (including an in-flight load for it, since loadChannels
+      // sets state.projectId synchronously): nothing to re-sync.
+      if (pid === String(st.projectId || "").trim()) return false;
+      // A channel from the old project must never stay open under the new one.
+      if (ui.active || st.activeChannelId) closeChannelView();
+      controller.resetProjectState(pid);
+      if (pid) {
+        try {
+          const loading = controller.loadChannels();
+          if (loading && typeof loading.catch === "function") loading.catch(function () {});
+        } catch (_) {}
+        loadRoster();
+      }
+      // Empty project: no fetches, just the cleared state re-rendered.
+      renderAll();
+      return true;
     }
 
     // --- thread drawer (reuses the Phase 2/3 #sideDrawer shell) ----------------
@@ -2816,6 +2905,14 @@
       if (typeof o.onNewCouncil === "function") {
         return mountSafeCall(function () { return o.onNewCouncil(); }, null);
       }
+      // Fallback (wp-m2a.3 review fix): the Classic council header ships a
+      // [data-new-council] button wired to openCouncilModal(); click it when
+      // no lifecycle handler is bound, instead of swallowing the tap.
+      const btn = mountQueryOne(d, "[data-new-council]");
+      if (btn && typeof btn.click === "function") {
+        mountSafeCall(function () { btn.click(); }, null);
+        return true;
+      }
       return null;
     }
 
@@ -2890,9 +2987,12 @@
       restoreThreadSurface();
       deactivateDrawerTab();
       closeSse();
-      // Remove every injected node; listeners die with their nodes. The
-      // document-level click guard is neutralised by ui.destroyed (harness
-      // DOMs have no removeEventListener, so the flag is the portable way).
+      // Remove the document-level click guard explicitly whenever the host DOM
+      // supports it (real browsers do), so Team Den <-> Classic layout switches
+      // never leak listeners; ui.destroyed stays as the portable fallback for
+      // minimal DOMs without removeEventListener.
+      if (typeof d.removeEventListener === "function") d.removeEventListener("click", onDocClick);
+      // Remove every injected node; listeners die with their nodes.
       const drop = function (el) {
         if (el && el.parentNode && typeof el.parentNode.removeChild === "function") {
           el.parentNode.removeChild(el);
@@ -2939,7 +3039,15 @@
       closeChannelView: closeChannelView,
       openThreadDrawer: openThreadDrawer,
       submitDraft: submitDraft,
-      refreshSidebar: renderSidebar,
+      syncProject: syncProject,
+      // Project switches ride the same sidebar-sync pulse as session selection
+      // (index.html scheduleSidebarSync -> syncChannelsSidebar); re-point the
+      // controller BEFORE re-rendering so fences, SSE and sends use the new
+      // project, then refresh the sidebar HTML.
+      refreshSidebar: function () {
+        syncProject();
+        renderSidebar();
+      },
       refreshRoster: loadRoster,
       getActiveChannelId: function () { return controller.getActiveChannelId(); },
       destroy: destroy,

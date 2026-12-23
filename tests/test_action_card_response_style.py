@@ -609,6 +609,29 @@ assert.strictEqual(
   "Just a regular human turn"
 );
 
+// 1b. [Channels:...] cross-post DM banners (wp-m2a.3): prefixRe must strip the
+// banner on its own, stacked under [Pulse:...], and when nothing but the
+// banner remains ("" -> the .msg-user branch falls back to the raw text).
+assert.strictEqual(
+  stripDecisionTurnPrefixes("[Channels: #init-hl-hj7 (1 new), #init-wp-m2a (2 new) — GET /api/channels/ch_init_hl-hj7/messages?since=0]\n\nHello Sara"),
+  "Hello Sara"
+);
+assert.strictEqual(
+  stripDecisionTurnPrefixes("[Pulse: 5m wind-down]\n\n[Channels: 2 new]\n\nDecision (Ship?): Yes"),
+  "Decision (Ship?): Yes"
+);
+const stackedChannelsParsed = parseDecisionResponseMessage({
+  kind: "user",
+  sender: "You",
+  text: "[Pulse: 5m wind-down]\n\n[Channels: #init-hl-hj7 (1 new)]\n\nDecision (Ship?): Yes",
+});
+assert.ok(stackedChannelsParsed && stackedChannelsParsed.isDecision);
+assert.strictEqual(stackedChannelsParsed.title, "Ship?");
+assert.strictEqual(stackedChannelsParsed.multiSelect, false);
+assert.deepStrictEqual(stackedChannelsParsed.options.map((o) => o.label), ["Yes"]);
+assert.strictEqual(stripDecisionTurnPrefixes("[Channels: 2 new]\n"), "");
+assert.strictEqual(stripDecisionTurnPrefixes("[Channels: 2 new]"), "");
+
 // 2. Single-select historical with nested parens in title and "):" in option
 const nestedParsed = parseDecisionResponseMessage({
   kind: "user",

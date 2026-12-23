@@ -1623,12 +1623,26 @@
       if (_layoutObserver && typeof _layoutObserver.disconnect === "function") {
         _layoutObserver.disconnect();
       }
-      _layoutObserver = new MO(function () {
-        handleLayoutModeChanged(d, bridge, w);
+      _layoutObserver = new MO(function (records) {
+        // data-layout switches remount the whole Team Den shell; data-ui-mode
+        // (Standard <-> Power) only re-renders the channels sidebar (quiet-fold
+        // + labels) live, without unmounting/remounting (wp-m2a.3 review fix).
+        let layoutChanged = false;
+        let uiModeChanged = false;
+        for (let i = 0; i < (records || []).length; i += 1) {
+          const name = records[i] ? records[i].attributeName : "";
+          if (name === "data-layout") layoutChanged = true;
+          else if (name === "data-ui-mode") uiModeChanged = true;
+        }
+        if (layoutChanged) {
+          handleLayoutModeChanged(d, bridge, w);
+        } else if (uiModeChanged) {
+          syncChannelsSidebar(d, bridge, w);
+        }
       });
       _layoutObserver.observe(d.documentElement, {
         attributes: true,
-        attributeFilter: ["data-layout"],
+        attributeFilter: ["data-layout", "data-ui-mode"],
       });
     }
 

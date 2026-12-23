@@ -31746,7 +31746,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
   // Strip leading runtime-injected bracket banners before parsing decision text.
   function stripDecisionTurnPrefixes(rawText) {
     let text = String(rawText == null ? "" : rawText);
-    const prefixRe = /^(?:\[Pulse:[^\r\n\]]*\]|\[Project Inbox:[^\]]*\]|\[\s*(?:WolfeDen\s+)?Maintenance Mode[^\]]*\])(?:[ \t]*\r?\n|[ \t]+|$)/i;
+    const prefixRe = /^(?:\[Pulse:[^\r\n\]]*\]|\[Project Inbox:[^\]]*\]|\[Channels:[^\]]*\]|\[\s*(?:WolfeDen\s+)?Maintenance Mode[^\]]*\])(?:[ \t]*\r?\n|[ \t]+|$)/i;
     while (text) {
       const trimmedLead = text.replace(/^\s+/, "");
       const m = trimmedLead.match(prefixRe);
@@ -47086,8 +47086,8 @@ html[data-layout="team-den"] .inbox-routine-toggle {
       div.setAttribute("data-msg-index", String(msgIdx));
       div.innerHTML =
         '<div class="msg-role"><span class="msg-role-left"><span class="msg-sender-name">You</span></span><span class="msg-role-right"><span class="ts">' + esc(fmtLocalMessageTime(item.timestamp)) + '</span></span></div>' +
-        renderMarkdown(item.text || "");
-      div.querySelector(".msg-role-right").appendChild(makeCopyBtn(item.text || ""));
+        renderMarkdown(stripDecisionTurnPrefixes(item.text || "") || (item.text || ""));
+      div.querySelector(".msg-role-right").appendChild(makeCopyBtn(stripDecisionTurnPrefixes(item.text || "") || (item.text || "")));
       el.threadInner.appendChild(div);
       return;
     }

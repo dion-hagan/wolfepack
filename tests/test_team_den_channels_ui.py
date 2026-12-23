@@ -369,6 +369,11 @@ function buildDoc() {
       if (!this.listeners[type]) this.listeners[type] = [];
       this.listeners[type].push(fn);
     },
+    removeEventListener(type, fn) {
+      const list = this.listeners[type] || [];
+      const idx = list.indexOf(fn);
+      if (idx !== -1) list.splice(idx, 1);
+    },
     dispatch(type, ev) {
       for (const fn of (this.listeners[type] || [])) fn(ev || {});
     },
@@ -397,6 +402,25 @@ FakeEventSource.prototype.dispatch = function (name, dataObj) {
   for (let i = 0; i < fns.length; i += 1) fns[i](ev);
 };
 FakeEventSource.prototype.close = function () { this.closed = true; };
+
+// --- Fake MutationObserver: phase2's layout/ui-mode observer ------------------
+// Opt-in per test (fakeWin.MutationObserver); tests trigger mutations by hand.
+
+function FakeMutationObserver(fn) {
+  this._fn = fn;
+  this.targets = [];
+  this.options = null;
+  FakeMutationObserver.instances.push(this);
+}
+FakeMutationObserver.instances = [];
+FakeMutationObserver.prototype.observe = function (target, options) {
+  this.targets.push(target);
+  this.options = options || null;
+};
+FakeMutationObserver.prototype.disconnect = function () { this.targets = []; };
+FakeMutationObserver.prototype.trigger = function (mutations) {
+  this._fn(mutations || [], this);
+};
 
 // --- Route-keyed fetch mock ("METHOD /path", query string stripped) -----------
 
@@ -537,6 +561,7 @@ function buildTeamDenDom(routesOverride) {
     workspaceBody: workspaceBody, threadCol: threadCol, threadHeader: threadHeader,
     sideDrawer: sideDrawer, drawerTabs: drawerTabs, drawerTabArtifacts: drawerTabArtifacts,
     head: head, bridge: bridge, bridgeCalls: bridgeCalls, fakeWin: fakeWin,
+    routes: routes, // mutable route table: tests re-key responses mid-flight
   };
 }
 
@@ -677,6 +702,119 @@ console.log(JSON.stringify({
         self.assertIn("#tdChannelsView", both["mount"])
         self.assertIn("var(--td-sidebar, var(--surface))", both["mount"])
         self.assertIn("@media (max-width: 760px)", both["mount"])
+
+    def test_touch_target_css_min_44px(self):
+        # Accessibility review (wp-m2a.3): the coarse-pointer / tablet media
+        # block keeps every primary action >= 44px, using the real class names
+        # the renderers emit. The composer has no send button (Enter posts),
+        # so its inputs carry the floor instead.
+        css = _run_node(_script(
+            "console.log(JSON.stringify({css: api.TEAM_DEN_CHANNELS_MOUNT_CSS}));"
+        ))["css"]
+        head = "@media (pointer: coarse), (max-width: 1024px) {"
+        self.assertIn(head, css)
+        block = css.split(head, 1)[1]
+        self.assertIn("min-height: 44px", block)
+        self.assertIn("min-width: 44px", block)
+        for sel in (
+            ".tdch-new-btn", ".tdch-filter-chip", ".tdch-archive-btn",
+            ".tdch-back-btn", ".tdch-react-btn", ".tdch-suppress-toggle",
+            ".tdch-thread-submit", ".tdch-mention-item", ".tdch-pin-edit",
+            ".tdch-burst-toggle", ".tdch-thread-pill", ".tdch-drawer-thread-tab",
+        ):
+            self.assertIn(sel, block, "touch-target block must size " + sel)
+        for sel in (".tdch-composer-input", ".tdch-thread-reply-input"):
+            self.assertIn(sel, block, "composer inputs keep the 44px floor")
+
+    def test_index_html_wiring_order_and_anchors(self):
+        # The frozen index.html loads layout BEFORE channels BEFORE phase2
+        # (channels resolves its anchors through the layout shell) and keeps
+        # every DOM anchor the mount looks up.
+        index = (ROOT / "packages" / "wolfeden" / "index.html").read_text(encoding="utf-8")
+        layout_i = index.find('<script src="/js/team-den-layout.js">')
+        channels_i = index.find('<script src="/js/team-den-channels.js">')
+        phase2_i = index.find('<script src="/js/team-den-phase2.js">')
+        self.assertNotEqual(layout_i, -1, "layout script tag missing")
+        self.assertNotEqual(channels_i, -1, "channels script tag missing")
+        self.assertNotEqual(phase2_i, -1, "phase2 script tag missing")
+        self.assertLess(layout_i, channels_i, "layout must load before channels")
+        self.assertLess(channels_i, phase2_i, "channels must load before phase2")
+        for anchor in (
+            'id="appSidebar"', 'id="sessionList"', 'id="workspaceBody"',
+            'id="sideDrawer"', 'id="threadHeader"', 'class="drawer-tabs"',
+        ):
+            self.assertIn(anchor, index, "mount anchor missing: " + anchor)
+
+
+class TestDecisionBannerStripping(unittest.TestCase):
+    # [Channels:...] cross-post DM banners (wp-m2a.3): the runtime prepends a
+    # "[Channels: ...]" bracket banner to DM bubble text. The frozen index.html
+    # must strip it (alone or stacked under [Pulse:...]) before rendering or
+    # parsing, and the .msg-user branch must fall back to the raw text when
+    # nothing but the banner remains.
+
+    @classmethod
+    def setUpClass(cls):
+        cls.index = (ROOT / "packages" / "wolfeden" / "index.html").read_text(encoding="utf-8")
+
+    def _strip_fn_src(self):
+        start = self.index.index("function stripDecisionTurnPrefixes(rawText) {")
+        end = self.index.index("\n  }\n", start) + len("\n  }\n")
+        fn_src = self.index[start:end]
+        self.assertIn("prefixRe", fn_src)
+        self.assertIn("return text;", fn_src)
+        return fn_src
+
+    def test_prefix_re_covers_channels_banner(self):
+        fn_src = self._strip_fn_src()
+        self.assertIn(
+            r"\[Channels:[^\]]*\]",
+            fn_src,
+            "prefixRe must strip [Channels: ...] DM banners",
+        )
+
+    def test_channels_dm_banner_strips_to_plain_text(self):
+        fn_src = self._strip_fn_src()
+        dm_banner = (
+            "[Channels: #init-hl-hj7 (1 new), #init-wp-m2a (2 new) "
+            "— GET /api/channels/ch_init_hl-hj7/messages?since=0]\n\nHello Sara"
+        )
+        stacked = "[Pulse: 5m wind-down]\n\n[Channels: 2 new]\n\nDecision (Ship?): Yes"
+        banner_only = "[Channels: 2 new]\n"
+        script = fn_src + "\nvar out = {};\n"
+        script += "out.dm = stripDecisionTurnPrefixes(%s);\n" % json.dumps(dm_banner)
+        script += "out.stacked = stripDecisionTurnPrefixes(%s);\n" % json.dumps(stacked)
+        script += "out.bannerOnly = stripDecisionTurnPrefixes(%s);\n" % json.dumps(banner_only)
+        # Mirror of the .msg-user branch expression:
+        # stripDecisionTurnPrefixes(item.text || "") || (item.text || "")
+        script += "out.msgUserDm = stripDecisionTurnPrefixes(%s) || %s;\n" % (
+            json.dumps(dm_banner), json.dumps(dm_banner))
+        script += "out.msgUserBannerOnly = stripDecisionTurnPrefixes(%s) || %s;\n" % (
+            json.dumps(banner_only), json.dumps(banner_only))
+        script += 'console.log(JSON.stringify(out));\n'
+        out = _run_node(script)
+        self.assertEqual(out["dm"], "Hello Sara")
+        # Stacked banners fold down to the clean decision header that
+        # parseDecisionResponseMessage consumes (the parse itself is asserted
+        # in tests/test_action_card_response_style.py, where the parser ships).
+        self.assertEqual(out["stacked"], "Decision (Ship?): Yes")
+        self.assertEqual(out["bannerOnly"], "")
+        # Normal DM text is stripped; a banner-only message keeps the raw text.
+        self.assertEqual(out["msgUserDm"], "Hello Sara")
+        self.assertEqual(out["msgUserBannerOnly"], banner_only)
+
+    def test_msg_user_branch_applies_strip_with_raw_fallback(self):
+        # Static: BOTH the markdown body and the copy button of the frozen
+        # .msg-user branch use the strip-with-fallback expression, or
+        # [Channels:...] banners leak into DM bubbles and the clipboard.
+        self.assertIn(
+            'renderMarkdown(stripDecisionTurnPrefixes(item.text || "") || (item.text || ""))',
+            self.index,
+        )
+        self.assertIn(
+            'makeCopyBtn(stripDecisionTurnPrefixes(item.text || "") || (item.text || ""))',
+            self.index,
+        )
 
 
 class TestGroupChannelsForSidebar(unittest.TestCase):
@@ -2502,6 +2640,373 @@ console.log(JSON.stringify(out));
         self.assertTrue(out["refetched"])
         self.assertTrue(out["classicSidebarIntact"])
         self.assertTrue(out["viewBackHidden"])
+
+    def test_project_switch_resyncs_channels(self):
+        # Must-fix (wp-m2a.3 review): index.html's project switch only fires
+        # scheduleSidebarSync -> refreshSidebar. The mount must re-point the
+        # controller (close the open view, reset state, refetch channels +
+        # roster), fence SSE by the new project, and skip fetches for the
+        # empty/"all projects" selection. A duplicate pulse mid-load must not
+        # double-fetch (loadChannels sets state.projectId synchronously).
+        out = _run_dom_async(r"""
+var dom = buildTeamDenDom();
+var doc = dom.doc, fakeWin = dom.fakeWin;
+phase2.initTeamDenPhase2(doc, fakeWin, dom.bridge);
+doc.documentElement.setAttribute("data-layout", "team-den");
+phase2.handleLayoutModeChanged(doc, dom.bridge, fakeWin);
+await tick(); await tick();
+var handle = fakeWin[api.MOUNT_KEY];
+var out = {};
+
+var section = doc.getElementById(api.SECTION_ID);
+var view = doc.getElementById(api.VIEW_ID);
+var es = FakeEventSource.instances[0];
+
+// Open a c-ops channel under project p1.
+var row = mkChannelRowStub(section, "c-ops");
+row.dispatch("click");
+await tick(); await tick();
+out.activeBefore = handle.getActiveChannelId();
+out.colHiddenBefore = dom.threadCol.style.display === "none";
+
+function countKey(key) {
+  return fakeWin.fetch.calls.filter(function (c) { return c.key === key; }).length;
+}
+var channelsBefore = countKey("GET /api/channels");
+var alphasBefore = countKey("GET /api/alphas");
+
+// Project switch: the bridge now reports p2 and the route table serves p2.
+dom.bridge.getActiveProjectId = function () { return "p2"; };
+dom.routes["GET /api/channels"].data = {
+  ok: true,
+  channels: CHANNELS.filter(function (c) { return c.project_id === "p2"; }),
+  unread_by_channel: {}
+};
+
+// The sidebar-sync pulse re-syncs; a second pulse mid-flight must not fetch.
+handle.refreshSidebar();
+handle.refreshSidebar();
+await tick(); await tick();
+
+out.channelsFetchDelta = countKey("GET /api/channels") - channelsBefore;
+out.rosterFetchDelta = countKey("GET /api/alphas") - alphasBefore;
+var lastLoad = fakeWin.fetch.calls.filter(function (c) { return c.key === "GET /api/channels"; }).pop();
+out.loadUrl = lastLoad ? lastLoad.url : "";
+out.activeAfter = handle.getActiveChannelId();
+out.projectAfter = handle.controller.getState().projectId;
+out.viewHidden = view.getAttribute("data-tdch-active") === "false";
+out.colRestored = dom.threadCol.style.display === "";
+out.headerOriginalKept = dom.threadHeader.style.display === "none";
+out.sidebarHtml = section.innerHTML;
+out.sidebarHasP2Row = out.sidebarHtml.indexOf('data-channel-id="c-p2"') !== -1;
+out.sidebarHasNoOpsRow = out.sidebarHtml.indexOf('data-channel-id="c-ops"') === -1;
+out.oldChannelGone = handle.controller.getChannel("c-ops") === null;
+out.sameHandle = fakeWin[api.MOUNT_KEY] === handle;
+out.esStillOne = FakeEventSource.instances.length === 1;
+
+// SSE: the new project's events land; the old project's are fenced out.
+es.dispatch("channel_message", {
+  project_id: "p2", channel_id: "c-p2",
+  message: mkMsg("m40", 40, agentAuthor("wren", "Wren", ""), T0 + 9000)
+});
+out.p2Unread = handle.controller.getChannel("c-p2").unread_count;
+es.dispatch("channel_message", {
+  project_id: "p1", channel_id: "c-ops",
+  message: mkMsg("m41", 41, agentAuthor("rook", "Rook", ""), T0 + 9500)
+});
+out.oldProjectFenced = handle.controller.getChannel("c-ops") === null;
+
+// Switch to the empty/"all projects" selection: cleared, zero fetches.
+var callsBeforeEmpty = fakeWin.fetch.calls.length;
+dom.bridge.getActiveProjectId = function () { return ""; };
+handle.refreshSidebar();
+await tick(); await tick();
+out.emptyProjectId = handle.controller.getState().projectId;
+out.emptyChannels = handle.controller.getState().channels.length;
+out.emptyP2Gone = handle.controller.getChannel("c-p2") === null;
+out.emptyFetchDelta = fakeWin.fetch.calls.length - callsBeforeEmpty;
+out.emptySidebarNoRows = section.innerHTML.indexOf("data-channel-id=") === -1;
+
+console.log(JSON.stringify(out));
+""")
+        self.assertEqual(out["activeBefore"], "c-ops")
+        self.assertTrue(out["colHiddenBefore"])
+        self.assertEqual(out["channelsFetchDelta"], 1, "duplicate mid-flight pulse must not double-fetch")
+        self.assertEqual(out["rosterFetchDelta"], 1)
+        self.assertIn("project_id=p2", out["loadUrl"])
+        self.assertEqual(out["activeAfter"], "")
+        self.assertEqual(out["projectAfter"], "p2")
+        self.assertTrue(out["viewHidden"])
+        self.assertTrue(out["colRestored"])
+        self.assertTrue(out["headerOriginalKept"])
+        self.assertTrue(out["sidebarHasP2Row"])
+        self.assertTrue(out["sidebarHasNoOpsRow"])
+        self.assertTrue(out["oldChannelGone"])
+        self.assertTrue(out["sameHandle"])
+        self.assertTrue(out["esStillOne"])
+        self.assertEqual(out["p2Unread"], 8, "c-p2 had 7 unread, +1 from the SSE event")
+        self.assertTrue(out["oldProjectFenced"])
+        self.assertEqual(out["emptyProjectId"], "")
+        self.assertEqual(out["emptyChannels"], 0)
+        self.assertTrue(out["emptyP2Gone"])
+        self.assertEqual(out["emptyFetchDelta"], 0, "empty selection must clear without fetches")
+        self.assertTrue(out["emptySidebarNoRows"])
+
+    def test_channel_to_channel_switch_restores_thread_surface(self):
+        # Must-fix (wp-m2a.3 review): hideThreadSurface must stay idempotent.
+        # A direct channel A -> B jump re-hides while the surface is already
+        # hidden; re-reading display then would snapshot "none" and restore it
+        # on close, permanently hiding the Threads view.
+        out = _run_dom_async(r"""
+var dom = buildTeamDenDom();
+// The Threads view ships #threadHeader visible (flex) in the real page.
+dom.threadHeader.style.display = "flex";
+var doc = dom.doc, fakeWin = dom.fakeWin;
+phase2.initTeamDenPhase2(doc, fakeWin, dom.bridge);
+doc.documentElement.setAttribute("data-layout", "team-den");
+phase2.handleLayoutModeChanged(doc, dom.bridge, fakeWin);
+await tick(); await tick();
+var handle = fakeWin[api.MOUNT_KEY];
+var out = {};
+
+var section = doc.getElementById(api.SECTION_ID);
+var view = doc.getElementById(api.VIEW_ID);
+
+// Open c-ops: the surface hides and snapshots the originals.
+var rowOps = mkChannelRowStub(section, "c-ops");
+rowOps.dispatch("click");
+await tick(); await tick();
+out.activeFirst = handle.getActiveChannelId();
+out.hiddenAfterFirst = dom.threadCol.style.display === "none"
+  && dom.threadHeader.style.display === "none";
+
+// Direct jump to c-dep: the second hide must keep the ORIGINAL snapshots.
+var rowDep = mkChannelRowStub(section, "c-dep");
+rowDep.dispatch("click");
+await tick(); await tick();
+out.activeAfterJump = handle.getActiveChannelId();
+out.stillHiddenAfterJump = dom.threadCol.style.display === "none"
+  && dom.threadHeader.style.display === "none";
+
+// Close: the originals restore (header "flex", col ""), not "none".
+handle.closeChannelView();
+out.colRestored = dom.threadCol.style.display === "";
+out.headerRestored = dom.threadHeader.style.display === "flex";
+out.viewClosed = view.getAttribute("data-tdch-active") === "false";
+out.activeCleared = handle.getActiveChannelId() === "";
+
+console.log(JSON.stringify(out));
+""")
+        self.assertEqual(out["activeFirst"], "c-ops")
+        self.assertTrue(out["hiddenAfterFirst"])
+        self.assertEqual(out["activeAfterJump"], "c-dep")
+        self.assertTrue(out["stillHiddenAfterJump"])
+        self.assertTrue(out["colRestored"])
+        self.assertTrue(out["headerRestored"], "header must restore to its original 'flex', not 'none'")
+        self.assertTrue(out["viewClosed"])
+        self.assertTrue(out["activeCleared"])
+
+    def test_destroy_removes_doc_click_listener(self):
+        # Should-fix (wp-m2a.3 review): destroy() removes the document-level
+        # click guard explicitly instead of relying on the ui.destroyed flag,
+        # so layout switches never leak listeners. Phase 2's own global guard
+        # (bound once by wireControls) stays; only the channels one goes.
+        out = _run_dom_async(r"""
+var dom = buildTeamDenDom();
+var doc = dom.doc, fakeWin = dom.fakeWin;
+var out = {};
+out.baseline = (doc.listeners.click || []).length;
+
+phase2.initTeamDenPhase2(doc, fakeWin, dom.bridge);
+out.afterInit = (doc.listeners.click || []).length; // phase 2 global guard
+
+doc.documentElement.setAttribute("data-layout", "team-den");
+phase2.handleLayoutModeChanged(doc, dom.bridge, fakeWin);
+await tick(); await tick();
+out.afterMount = (doc.listeners.click || []).length; // + channels onDocClick
+
+// Open a channel so the guard has real work to defer to.
+var section = doc.getElementById(api.SECTION_ID);
+var row = mkChannelRowStub(section, "c-ops");
+row.dispatch("click");
+await tick(); await tick();
+
+// Classic teardown: the channels doc listener must be gone.
+doc.documentElement.setAttribute("data-layout", "classic");
+phase2.handleLayoutModeChanged(doc, dom.bridge, fakeWin);
+out.afterDestroy = (doc.listeners.click || []).length;
+out.mountGone = fakeWin[api.MOUNT_KEY] === undefined;
+
+// A stray document click after teardown is safe.
+doc.dispatch("click", { target: dom.sessionList });
+out.dispatchSafe = true;
+
+console.log(JSON.stringify(out));
+""")
+        self.assertEqual(out["baseline"], 0)
+        self.assertEqual(out["afterMount"] - out["afterInit"], 1, "mount adds exactly one doc click guard")
+        self.assertEqual(out["afterDestroy"], out["afterInit"], "destroy removes the channels doc guard")
+        self.assertTrue(out["mountGone"])
+        self.assertTrue(out["dispatchSafe"])
+
+    def test_new_council_falls_back_to_existing_button(self):
+        # Should-fix (wp-m2a.3 review): with no lifecycle onNewCouncil handler,
+        # the sidebar's council button must forward the tap to the Classic
+        # [data-new-council] button (wired to openCouncilModal) instead of
+        # swallowing it; with no such button either, the tap stays a safe no-op.
+        out = _run_dom_async(r"""
+var dom = buildTeamDenDom();
+var doc = dom.doc, fakeWin = dom.fakeWin;
+phase2.initTeamDenPhase2(doc, fakeWin, dom.bridge);
+doc.documentElement.setAttribute("data-layout", "team-den");
+phase2.handleLayoutModeChanged(doc, dom.bridge, fakeWin);
+await tick(); await tick();
+var handle = fakeWin[api.MOUNT_KEY];
+var out = {};
+
+var section = doc.getElementById(api.SECTION_ID);
+var councilBtn = makeEl("BUTTON");
+councilBtn.setAttribute("data-channel-new", "council");
+section.appendChild(councilBtn);
+
+// No lifecycle handler, no Classic button: safe no-op (no throw).
+councilBtn.dispatch("click");
+out.safeWithoutFallback = true;
+
+// The Classic council header button exists: the tap forwards to it.
+var fallbackClicks = 0;
+var newBtn = makeEl("BUTTON");
+newBtn.setAttribute("data-new-council", "true");
+newBtn.addEventListener("click", function () { fallbackClicks += 1; });
+// The fake doc object exposes no .body; buildTeamDenDom returns the BODY
+// element separately. newCouncil()'s fallback queries from the doc, whose
+// children walk reaches htmlEl -> body, so the button is found there.
+dom.body.appendChild(newBtn);
+councilBtn.dispatch("click");
+out.fallbackClicks = fallbackClicks;
+
+console.log(JSON.stringify(out));
+""")
+        self.assertTrue(out["safeWithoutFallback"])
+        self.assertEqual(out["fallbackClicks"], 1)
+
+    def test_ui_mode_toggle_refreshes_sidebar_without_remount(self):
+        # Should-fix (wp-m2a.3 review): the phase 2 MutationObserver watches
+        # data-ui-mode alongside data-layout. A Standard <-> Power flip
+        # re-renders the channels sidebar in place (quiet-fold + labels) via
+        # refreshSidebar -- no unmount/remount, no second EventSource, no
+        # refetch. A data-layout mutation still takes the full remount path.
+        out = _run_dom_async(r"""
+var dom = buildTeamDenDom();
+var doc = dom.doc, fakeWin = dom.fakeWin;
+fakeWin.MutationObserver = FakeMutationObserver;
+FakeMutationObserver.instances.length = 0;
+phase2.initTeamDenPhase2(doc, fakeWin, dom.bridge);
+doc.documentElement.setAttribute("data-layout", "team-den");
+phase2.handleLayoutModeChanged(doc, dom.bridge, fakeWin);
+await tick(); await tick();
+var handle = fakeWin[api.MOUNT_KEY];
+var out = {};
+
+out.observerCount = FakeMutationObserver.instances.length;
+var obs = FakeMutationObserver.instances[0];
+out.observeTarget = obs.targets[0] === doc.documentElement;
+out.attributeFilter = obs.options ? obs.options.attributeFilter : null;
+
+var section = doc.getElementById(api.SECTION_ID);
+out.standardHtml = section.innerHTML;
+out.standardModeAttr = out.standardHtml.indexOf('data-ui-mode="standard"') !== -1;
+out.standardFoldsReadSystem = out.standardHtml.indexOf('data-tdch-quiet-hidden="true"') !== -1;
+
+// Standard -> Power: the observer re-renders the sidebar in place.
+doc.documentElement.setAttribute("data-ui-mode", "power");
+obs.trigger([{ attributeName: "data-ui-mode", target: doc.documentElement }]);
+out.powerHtml = section.innerHTML;
+out.powerModeAttr = out.powerHtml.indexOf('data-ui-mode="power"') !== -1;
+out.powerNoQuietFold = out.powerHtml.indexOf('data-tdch-quiet-hidden="true"') === -1;
+out.sameHandle = fakeWin[api.MOUNT_KEY] === handle;
+out.esStillOne = FakeEventSource.instances.length === 1;
+out.channelFetches = fakeWin.fetch.calls.filter(function (c) { return c.key === "GET /api/channels"; }).length;
+
+// Power -> Standard flips back.
+doc.documentElement.setAttribute("data-ui-mode", "standard");
+obs.trigger([{ attributeName: "data-ui-mode", target: doc.documentElement }]);
+out.backToStandard = section.innerHTML.indexOf('data-ui-mode="standard"') !== -1;
+out.backFoldReturns = section.innerHTML.indexOf('data-tdch-quiet-hidden="true"') !== -1;
+
+// A data-layout mutation still goes through the full remount path.
+doc.documentElement.setAttribute("data-layout", "classic");
+obs.trigger([{ attributeName: "data-layout", target: doc.documentElement }]);
+out.classicUnmounted = fakeWin[api.MOUNT_KEY] === undefined;
+
+console.log(JSON.stringify(out));
+""")
+        self.assertEqual(out["observerCount"], 1)
+        self.assertTrue(out["observeTarget"])
+        self.assertEqual(sorted(out["attributeFilter"]), ["data-layout", "data-ui-mode"])
+        self.assertTrue(out["standardModeAttr"])
+        self.assertTrue(out["standardFoldsReadSystem"])
+        self.assertTrue(out["powerModeAttr"])
+        self.assertTrue(out["powerNoQuietFold"])
+        self.assertTrue(out["sameHandle"], "ui-mode flip must not remount")
+        self.assertTrue(out["esStillOne"], "ui-mode flip must not open a second EventSource")
+        self.assertEqual(out["channelFetches"], 1, "ui-mode flip must not refetch channels")
+        self.assertTrue(out["backToStandard"])
+        self.assertTrue(out["backFoldReturns"])
+        self.assertTrue(out["classicUnmounted"])
+
+    def test_drawer_tab_role_and_aria_selected(self):
+        # A11y (wp-m2a.3 review): the thread drawer tab is a real tab --
+        # role="tab", aria-selected true while open, false on every sibling,
+        # and back to false when the channel view closes. The body is a
+        # tabpanel. The Classic data-dtab contract stays untouched.
+        out = _run_dom_async(r"""
+var dom = buildTeamDenDom();
+var doc = dom.doc, fakeWin = dom.fakeWin;
+phase2.initTeamDenPhase2(doc, fakeWin, dom.bridge);
+doc.documentElement.setAttribute("data-layout", "team-den");
+phase2.handleLayoutModeChanged(doc, dom.bridge, fakeWin);
+await tick(); await tick();
+var handle = fakeWin[api.MOUNT_KEY];
+var out = {};
+
+var section = doc.getElementById(api.SECTION_ID);
+var view = doc.getElementById(api.VIEW_ID);
+var row = mkChannelRowStub(section, "c-ops");
+row.dispatch("click");
+await tick(); await tick();
+
+var timeline = view.querySelector(".tdch-view-timeline");
+var pill = makeEl("BUTTON");
+pill.setAttribute("data-open-channel-thread", "m1");
+timeline.appendChild(pill);
+pill.dispatch("click");
+
+var tab = doc.getElementById(api.DRAWER_TAB_ID);
+var body = doc.getElementById(api.DRAWER_BODY_ID);
+out.tabRole = tab ? tab.getAttribute("role") : "";
+out.tabSelected = tab ? tab.getAttribute("aria-selected") : "";
+out.bodyRole = body ? body.getAttribute("role") : "";
+out.siblingSelected = dom.drawerTabArtifacts.getAttribute("aria-selected");
+out.tabInTabsBar = dom.drawerTabs.children.indexOf(tab) !== -1;
+out.classicDtabKept = dom.drawerTabArtifacts.getAttribute("data-dtab") === "artifacts";
+out.tabHasNoClassicDtab = tab ? tab.getAttribute("data-dtab") === null : true;
+
+handle.closeChannelView();
+out.tabSelectedAfterClose = tab.getAttribute("aria-selected");
+out.bodyHiddenAfterClose = body.style.display === "none";
+
+console.log(JSON.stringify(out));
+""")
+        self.assertEqual(out["tabRole"], "tab")
+        self.assertEqual(out["tabSelected"], "true")
+        self.assertEqual(out["bodyRole"], "tabpanel")
+        self.assertEqual(out["siblingSelected"], "false")
+        self.assertTrue(out["tabInTabsBar"])
+        self.assertTrue(out["classicDtabKept"])
+        self.assertTrue(out["tabHasNoClassicDtab"])
+        self.assertEqual(out["tabSelectedAfterClose"], "false")
+        self.assertTrue(out["bodyHiddenAfterClose"])
 
 
 if __name__ == "__main__":
