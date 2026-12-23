@@ -1,5 +1,10 @@
 """wp-bl9.4: server-side Pack failover sweep, reactive usage-limit hook & #ops-pulse.
 
+wp-bl9.5 adds the bidirectional half: every sweep tick and every enrich auto-eval
+also runs :func:`projects.maybe_auto_failback_project` for opted-in projects, so a
+recovered higher-priority Pack fails *back* to primary even when no exhaustion
+marker exists anywhere and no browser is polling.
+
 Extracted from ``server.py`` so the Monolith Freeze budget stays intact; the
 server keeps only thin delegations (an import plus one-line hooks).
 
@@ -11,7 +16,11 @@ Three responsibilities:
    of a project, that project fails over to its standby Pack — *independent* of
    the global ``active_profile_id`` and the proactive-failover threshold (a
    codex-exhausted project must fail over while the global profile is neon at
-   93.5% < 95%). Projects whose policy forbids automatic failover still get the
+   93.5% < 95%). Every ``mode == "failover"`` + ``auto_failover`` project gets
+   the full engine tick (recovery → failover → wp-bl9.5 priority failback) on
+   every sweep — the primary's own live quota decides whether a failover
+   triggers, and a quiet project whose higher-priority Pack recovered still
+   fails back. Projects whose policy forbids automatic failover still get the
    quota-recovery sweep (:func:`projects.recover_exhausted_packs`) so drained
    non-primary Packs return to standby once their quota heals. The sweep is
    debounced so spend-guard polls never storm.
@@ -440,7 +449,10 @@ def apply_project_auto_eval(
 
     Runs the quota-recovery sweep for every multi-Pack project whose non-primary
     Packs are drained (even without ``auto_failover``), and the full auto-eval
-    for opted-in projects. Returns the (possibly updated) state; never raises.
+    for opted-in projects. Opted-in projects with no failover trigger also run
+    the wp-bl9.5 priority failback: a recovered higher-priority standby Pack
+    fails back to primary even when nothing is exhausted. Returns the
+    (possibly updated) state; never raises.
     """
     state = cur_state if isinstance(cur_state, dict) else {}
     projects = [p for p in (state.get("projects") or []) if isinstance(p, dict) and p.get("id")]
@@ -452,6 +464,7 @@ def apply_project_auto_eval(
         policy = proj.get("pack_policy") if isinstance(proj.get("pack_policy"), dict) else {}
         state_updated = False
         evt = None
+        notify_source = source
         try:
             if policy.get("auto_failover"):
                 evt, _eval, updated_proj, next_state = _projects.maybe_auto_failover_project(
@@ -464,6 +477,24 @@ def apply_project_auto_eval(
                 if next_state is not None:
                     state = next_state
                     state_updated = True
+                if evt is None:
+                    # wp-bl9.5: no trigger this tick — check whether a recovered
+                    # higher-priority standby Pack should fail *back* to primary.
+                    fb_evt, _fb_eval, fb_proj, fb_next = _projects.maybe_auto_failback_project(
+                        pid,
+                        pack_quotas=pack_quotas,
+                        spend_guard=spend_guard,
+                        profiles_by_id=profiles_by_id,
+                        projects_dir=projects_dir,
+                        sessions=sess_list,
+                    )
+                    if fb_next is not None:
+                        state = fb_next
+                        state_updated = True
+                    if fb_evt is not None:
+                        evt = fb_evt
+                        updated_proj = fb_proj
+                        notify_source = "priority_failback"
             elif project_has_exhausted_non_primary(proj):
                 evs, updated_proj, next_state = _projects.recover_exhausted_packs(
                     pid,
@@ -481,7 +512,7 @@ def apply_project_auto_eval(
                     evt,
                     srv=srv,
                     sessions=sess_list,
-                    source=source,
+                    source=notify_source,
                     projects_dir=projects_dir,
                 )
             elif state_updated:
@@ -522,8 +553,16 @@ def sweep_non_primary_exhausted_projects(
     sessions=None,
     projects_dir=None,
 ) -> dict:
-    """One pass of the per-project sweep. Never raises; returns a small report."""
-    result = {"ok": True, "projects": 0, "failovers": [], "recovered": []}
+    """One pass of the per-project sweep. Never raises; returns a small report.
+
+    wp-bl9.5: every opted-in project (``mode == "failover"`` + ``auto_failover``)
+    now gets the full engine tick on every sweep — recovery, failover when the
+    primary trips, and priority failback when a higher-priority standby has
+    recovered. The primary's own live quota decides; no platform-exhaustion
+    gate. The sweep fires from spend-guard polls, so quiet projects are checked
+    even when nothing is exhausted anywhere.
+    """
+    result = {"ok": True, "projects": 0, "failovers": [], "recovered": [], "failbacks": []}
     try:
         st = _projects.load_projects_state(projects_dir=projects_dir) or {}
     except Exception:
@@ -538,24 +577,13 @@ def sweep_non_primary_exhausted_projects(
         pack_quotas, sg, profiles_by_id = {}, {}, {}
     if not isinstance(sg, dict) or not sg:
         sg = spend_guard if isinstance(spend_guard, dict) else {}
-    exhausted_platforms = {
-        str(x).strip().lower() for x in (sg.get("exhausted_platforms") or []) if str(x or "").strip()
-    }
     sess_list = sessions if isinstance(sessions, list) else _sessions_snapshot(srv)
     for proj in projects:
         pid = str(proj.get("id"))
         policy = proj.get("pack_policy") if isinstance(proj.get("pack_policy"), dict) else {}
         mode = str(policy.get("mode") or "").strip().lower()
         try:
-            primary = _projects.get_primary_pack(proj) or {}
-            platform = str(
-                _projects.infer_pack_platform(
-                    primary.get("model_stack_id"), profiles_by_id=profiles_by_id
-                )
-                or ""
-            ).strip().lower()
-            platform_hit = bool(exhausted_platforms) and platform in exhausted_platforms
-            if platform_hit and mode == "failover" and policy.get("auto_failover"):
+            if mode == "failover" and policy.get("auto_failover"):
                 evt, eval_res, updated_proj, _next = _projects.maybe_auto_failover_project(
                     pid,
                     pack_quotas=pack_quotas,
@@ -575,6 +603,28 @@ def sweep_non_primary_exhausted_projects(
                         source="non_primary_platform_sweep",
                         projects_dir=projects_dir,
                     )
+                else:
+                    # wp-bl9.5: no trigger — a recovered higher-priority standby
+                    # Pack still fails back to primary.
+                    fb_evt, _fb_eval, fb_proj, _fb_next = _projects.maybe_auto_failback_project(
+                        pid,
+                        pack_quotas=pack_quotas,
+                        spend_guard=sg,
+                        profiles_by_id=profiles_by_id,
+                        now=now,
+                        projects_dir=projects_dir,
+                        sessions=sess_list,
+                    )
+                    if fb_evt is not None:
+                        result["failbacks"].append({"project_id": pid, "event_id": fb_evt.get("id")})
+                        notify_project_failover(
+                            fb_proj,
+                            fb_evt,
+                            srv=srv,
+                            sessions=sess_list,
+                            source="priority_failback_sweep",
+                            projects_dir=projects_dir,
+                        )
             elif project_has_exhausted_non_primary(proj):
                 evs, _updated, _next2 = _projects.recover_exhausted_packs(
                     pid,
