@@ -15,15 +15,19 @@ A. Contract identity: version, role normalisation/aliases, explicit
 B. Durable ID-only manifest: normalisation, validation, dedupe, sorted
    deterministic order, 100% seeded durable ids, inbox-count handling and
    the canonical-JSON SHA-256 digest (recomputed independently here).
-C. wp-36c.8 decision-record consumer: same-project fence (fail-closed,
-   zero cross-project exposure), role gating, duplicate/malformed records,
-   and durable-id-only output -- titles, urgency, deadlines and reply
-   routes never surface in the manifest or rendered text.
+C. wp-36c.8 decision-record consumer: exact project-identity fence
+   (fail-closed, zero cross-project exposure), valid authority scope
+   (routine/human), explicit role eligibility (unknown seat roles
+   rejected), duplicate/malformed records with order-independent canonical
+   card keys, positional-only diagnostics (an excluded record's commitment
+   id never surfaces), and durable-id-only output -- titles, urgency,
+   deadlines and reply routes never surface in the manifest or rendered
+   text.
 D. Reminder idempotence: exactly one session-init reminder per payload and
    per embedded prompt, even when the base prompt already carries one.
-E. Budgets: the 1500/2800 optional-context budgets, critical sections
-   (header, manifest, checklist, reminder) survive any bound with optional
-   context clipped or dropped, and every omission is an explicit
+E. Budgets: the 1500/2800 bounds apply to optional context only; critical
+   sections (header, manifest, checklist, reminder) are excluded from the
+   budget and survive any bound, and every omission is an explicit
    diagnostic (section name, reason code, omitted char count).
 F. Determinism: identical inputs produce byte-identical payloads; input
    ordering does not change ids, digest or rendered text.
@@ -77,16 +81,23 @@ SENTINEL_DEADLINE = "SENTINEL-DEADLINE-VALUE"
 SENTINEL_ROUTE = "SENTINEL-REPLY-ROUTE"
 
 
-def _decision_record(commitment_id=CMT_ONE, *, scope=PROJECT_A, **extra):
-    """A pre-scoped decision record in the wp-36c.8 producer field shape."""
+def _decision_record(commitment_id=CMT_ONE, *, scope="routine",
+                     project_id=PROJECT_A, roles=("alpha",), **extra):
+    """A pre-scoped decision record in the wp-36c.8 producer field shape.
+
+    ``scope`` is the producer's authority scope (routine/human), never a
+    project; project identity is the record's own ``project_id`` field.
+    """
     record = {
         "commitment_id": commitment_id,
         "card_key": CARD_KEY,
         "title": SENTINEL_TITLE,
         "urgency": SENTINEL_URG,
+        "project_id": project_id,
         "scope": scope,
         "deadline": SENTINEL_DEADLINE,
         "reply_route": SENTINEL_ROUTE,
+        "roles": list(roles),
     }
     record.update(extra)
     return record
@@ -295,25 +306,50 @@ class DecisionRecordConsumerTests(unittest.TestCase):
 
     def test_cross_project_record_is_excluded_and_diagnosed(self):
         kept, diagnostics = bc.gate_decision_records(
-            [_decision_record(scope=PROJECT_B)], project_id=PROJECT_A, role="alpha"
+            [_decision_record(project_id=PROJECT_B)], project_id=PROJECT_A, role="alpha"
         )
         self.assertEqual(kept, [])
         self.assertEqual(len(diagnostics), 1)
-        self.assertEqual(diagnostics[0]["reason"], "cross_project_scope")
-        self.assertEqual(diagnostics[0]["commitment_id"], CMT_ONE)
+        self.assertEqual(diagnostics[0]["reason"], "cross_project_record")
+        # Positional only: the excluded record's commitment id never surfaces.
+        self.assertNotIn("commitment_id", diagnostics[0])
+        self.assertNotIn(CMT_ONE, json.dumps(diagnostics))
 
     def test_missing_project_fails_closed(self):
         kept, diagnostics = bc.gate_decision_records(
             [_decision_record()], project_id="", role="alpha"
         )
         self.assertEqual(kept, [])
-        self.assertEqual(diagnostics[0]["reason"], "cross_project_scope")
+        self.assertEqual(diagnostics[0]["reason"], "cross_project_record")
 
-    def test_scope_comparison_is_case_insensitive_but_stripped(self):
+    def test_project_identity_is_exact_but_stripped(self):
         kept, _ = bc.gate_decision_records(
-            [_decision_record(scope="  PROJ_ALPHA ")], project_id=PROJECT_A, role="alpha"
+            [_decision_record(project_id="  proj_alpha ")],
+            project_id=PROJECT_A, role="alpha",
         )
         self.assertEqual(len(kept), 1)
+        # Exact identity: a differently-cased id is a different id -> fail closed.
+        kept2, diag2 = bc.gate_decision_records(
+            [_decision_record(project_id="PROJ_ALPHA")],
+            project_id=PROJECT_A, role="alpha",
+        )
+        self.assertEqual(kept2, [])
+        self.assertEqual(diag2[0]["reason"], "cross_project_record")
+
+    def test_scope_is_authority_and_must_be_valid(self):
+        # The producer's ``scope`` is authority (routine/human), not project.
+        for bad in ("", None, PROJECT_A, "supervisor"):
+            kept, diagnostics = bc.gate_decision_records(
+                [_decision_record(scope=bad)], project_id=PROJECT_A, role="alpha"
+            )
+            self.assertEqual(kept, [], bad)
+            self.assertEqual(diagnostics[0]["reason"], "invalid_scope", bad)
+        # Normalised spelling is accepted; human authority is valid too.
+        for good in ("  Routine ", "human"):
+            kept, _ = bc.gate_decision_records(
+                [_decision_record(scope=good)], project_id=PROJECT_A, role="alpha"
+            )
+            self.assertEqual(len(kept), 1, good)
 
     def test_role_gating_when_record_names_roles(self):
         record = _decision_record(roles=["alpha", "den_lead"])
@@ -326,16 +362,79 @@ class DecisionRecordConsumerTests(unittest.TestCase):
         self.assertEqual(kept2, [])
         self.assertEqual(diag2[0]["reason"], "role_gated")
 
-        # No seat role stated: appropriateness cannot be proven -> fail closed.
-        kept3, diag3 = bc.gate_decision_records([record], project_id=PROJECT_A, role=None)
+        # Unknown seat role: eligibility cannot be proven -> fail closed.
+        kept3, diag3 = bc.gate_decision_records([record], project_id=PROJECT_A, role="janitor")
         self.assertEqual(kept3, [])
-        self.assertEqual(diag3[0]["reason"], "role_gated")
+        self.assertEqual(diag3[0]["reason"], "unknown_role")
 
-    def test_record_without_roles_field_passes_the_role_gate(self):
-        kept, _ = bc.gate_decision_records(
-            [_decision_record()], project_id=PROJECT_A, role="pup"
+        # No seat role stated at all: likewise.
+        kept4, diag4 = bc.gate_decision_records([record], project_id=PROJECT_A, role=None)
+        self.assertEqual(kept4, [])
+        self.assertEqual(diag4[0]["reason"], "unknown_role")
+
+    def test_record_without_explicit_roles_is_rejected(self):
+        # Eligibility must be explicit: a producer record with no ``roles``
+        # scoping cannot be proven eligible for any seat.
+        record = _decision_record()
+        record.pop("roles")
+        kept, diagnostics = bc.gate_decision_records(
+            [record], project_id=PROJECT_A, role="alpha"
         )
-        self.assertEqual(len(kept), 1)
+        self.assertEqual(kept, [])
+        self.assertEqual(diagnostics[0]["reason"], "missing_role_scope")
+
+    def test_gate_diagnostics_are_positional_only(self):
+        records = [
+            "not-a-dict",
+            {"card_key": CARD_KEY},                  # missing durable id
+            _decision_record(project_id=PROJECT_B),  # cross-project
+            _decision_record(scope="supervisor"),    # invalid authority scope
+            _decision_record(roles=()),              # no explicit role scoping
+            _decision_record(roles=("pup",)),        # seat not among roles
+        ]
+        kept, diagnostics = bc.gate_decision_records(
+            records, project_id=PROJECT_A, role="alpha"
+        )
+        self.assertEqual(kept, [])
+        self.assertEqual(
+            [d["reason"] for d in diagnostics],
+            [
+                "malformed_record",
+                "missing_durable_id",
+                "cross_project_record",
+                "invalid_scope",
+                "missing_role_scope",
+                "role_gated",
+            ],
+        )
+        # Never an excluded commitment id -- only position and reason.
+        for entry in diagnostics:
+            self.assertEqual(set(entry), {"index", "reason"})
+
+    def test_conflicting_duplicate_card_keys_resolve_deterministically(self):
+        # Regression: duplicate commitment ids with conflicting card keys
+        # must not select an input-order-dependent key.
+        rec_z = _decision_record(card_key="zzz:card")
+        rec_a = _decision_record(card_key="aaa:card")
+        rec_blank = _decision_record(card_key="")
+        expected = [{"commitment_id": CMT_ONE, "card_key": "aaa:card"}]
+        self.assertEqual(
+            bc.gate_decision_records([rec_z, rec_a], project_id=PROJECT_A, role="alpha")[0],
+            expected,
+        )
+        self.assertEqual(
+            bc.gate_decision_records([rec_a, rec_z], project_id=PROJECT_A, role="alpha")[0],
+            expected,
+        )
+        # A non-empty key always beats an empty one, in either order.
+        self.assertEqual(
+            bc.gate_decision_records([rec_blank, rec_a], project_id=PROJECT_A, role="alpha")[0],
+            expected,
+        )
+        self.assertEqual(
+            bc.gate_decision_records([rec_a, rec_blank], project_id=PROJECT_A, role="alpha")[0],
+            expected,
+        )
 
     def test_duplicate_and_malformed_records(self):
         records = [
@@ -354,7 +453,16 @@ class DecisionRecordConsumerTests(unittest.TestCase):
         self.assertIn("missing_durable_id", reasons)
 
     def test_durable_id_dedupe_in_manifest_input(self):
-        manifest, diagnostics = bc.build_durable_manifest(
+        # Canonical pick (smallest non-empty card key) regardless of order.
+        first, diagnostics = bc.build_durable_manifest(
+            decision_ids=[
+                {"commitment_id": CMT_ONE, "card_key": "other:card"},
+                {"commitment_id": CMT_ONE, "card_key": CARD_KEY},
+            ],
+            project_id=PROJECT_A,
+            role="alpha",
+        )
+        second, _ = bc.build_durable_manifest(
             decision_ids=[
                 {"commitment_id": CMT_ONE, "card_key": CARD_KEY},
                 {"commitment_id": CMT_ONE, "card_key": "other:card"},
@@ -362,7 +470,9 @@ class DecisionRecordConsumerTests(unittest.TestCase):
             project_id=PROJECT_A,
             role="alpha",
         )
-        self.assertEqual(len(manifest["decisions"]), 1)
+        self.assertEqual(first["decisions"], second["decisions"])
+        self.assertEqual(len(first["decisions"]), 1)
+        self.assertEqual(first["decisions"][0]["card_key"], CARD_KEY)
         self.assertIn(
             "duplicate_id", [d.get("reason") for d in diagnostics]
         )
@@ -386,14 +496,14 @@ class DecisionRecordConsumerTests(unittest.TestCase):
         payload = bc.build_bootstrap_payload(
             **_base_payload_kwargs(
                 decision_records=[
-                    _decision_record(commitment_id=CMT_TWO, scope=PROJECT_B),
+                    _decision_record(commitment_id=CMT_TWO, project_id=PROJECT_B),
                 ]
             )
         )
         self.assertEqual(payload["manifest"]["decisions"], [])
         self.assertNotIn(CMT_TWO, payload["text"])
         self.assertTrue(
-            any(d.get("reason") == "cross_project_scope" for d in payload["omissions"])
+            any(d.get("reason") == "cross_project_record" for d in payload["omissions"])
         )
 
 
@@ -459,14 +569,35 @@ class ReminderIdempotenceTests(unittest.TestCase):
 
 
 class BudgetAndOmissionTests(unittest.TestCase):
-    def test_budget_constants_mirror_existing_context_budgets(self):
+    def test_budget_constants_are_the_existing_optional_budgets(self):
         self.assertEqual(bc.SESSION_CONTEXT_MAX_CHARS, 1500)
         self.assertEqual(bc.ROTATION_SESSION_CONTEXT_MAX_CHARS, 2800)
-        self.assertEqual(bc.MIN_CONTEXT_MAX_CHARS, 120)
+        # The 120-char floor belonged to the old whole-text budget model;
+        # with the budget applying to optional context only it is
+        # unnecessary and removed.
+        self.assertFalse(hasattr(bc, "MIN_CONTEXT_MAX_CHARS"))
+
+    def test_max_chars_bounds_are_preserved(self):
+        # Invalid bounds fall back to the session budget ...
+        for bad in (None, "junk", object()):
+            payload = bc.build_bootstrap_payload(**_base_payload_kwargs(max_chars=bad))
+            self.assertEqual(payload["budget"]["max_chars"], bc.SESSION_CONTEXT_MAX_CHARS)
+        # ... zero and negative bounds mean no optional room at all, while
+        # the critical sections still render (excluded from the budget).
+        for small in (0, -5):
+            payload = bc.build_bootstrap_payload(
+                **_base_payload_kwargs(
+                    max_chars=small, optional_sections=[("S", "x" * 100)]
+                )
+            )
+            self.assertEqual(payload["budget"]["max_chars"], 0)
+            self.assertEqual(payload["optional_sections"], [])
+            self.assertIn(bc.BLOCK_MARKER, payload["text"])
 
     def test_default_budget_is_the_session_context_budget(self):
         payload = bc.build_bootstrap_payload(**_base_payload_kwargs())
         self.assertEqual(payload["budget"]["max_chars"], bc.SESSION_CONTEXT_MAX_CHARS)
+        self.assertEqual(payload["budget"]["optional_chars"], 0)
 
     def test_rotation_budget_is_accepted(self):
         payload = bc.build_bootstrap_payload(
@@ -474,22 +605,22 @@ class BudgetAndOmissionTests(unittest.TestCase):
         )
         self.assertEqual(payload["budget"]["max_chars"], 2800)
 
-    def test_critical_checklist_survives_the_tightest_bound(self):
+    def test_critical_checklist_survives_a_zero_budget(self):
         payload = bc.build_bootstrap_payload(
             **_base_payload_kwargs(
-                max_chars=bc.MIN_CONTEXT_MAX_CHARS,
+                max_chars=0,
                 optional_sections=[("Huge optional context", "x" * 5000)],
             )
         )
         text = payload["text"]
-        # Every critical line survives verbatim, even far over budget.
+        # Every critical line survives verbatim; critical sections are not
+        # counted against the budget at all.
         for line in payload["critical_checklist"]:
             self.assertIn(line, text)
         self.assertIn(bc.reminder_marker(), text)
         self.assertIn("Durable manifest:", text)
         self.assertIn(payload["manifest"]["digest"], text)
-        self.assertTrue(payload["budget"]["critical_over_budget"])
-        self.assertGreater(len(text), bc.MIN_CONTEXT_MAX_CHARS)  # critical wins
+        self.assertNotIn("critical_over_budget", payload["budget"])
         # The optional section was dropped, explicitly.
         self.assertEqual(payload["optional_sections"], [])
         self.assertTrue(
@@ -500,30 +631,11 @@ class BudgetAndOmissionTests(unittest.TestCase):
             )
         )
 
-    def _critical_chars(self, **overrides):
-        """Measure the critical-section size for the current fixture wording."""
-        payload = bc.build_bootstrap_payload(**_base_payload_kwargs(**overrides))
-        return payload["budget"]["critical_chars"]
-
-    def test_default_payload_fits_the_session_budget(self):
-        # The canonical critical sections for the widest role must leave
-        # optional-context room inside the 1500 budget (2800 at rotation).
-        payload = bc.build_bootstrap_payload(**_base_payload_kwargs())
-        self.assertLessEqual(len(payload["text"]), bc.SESSION_CONTEXT_MAX_CHARS)
-        self.assertFalse(payload["budget"]["critical_over_budget"])
-        rotation = bc.build_bootstrap_payload(
-            **_base_payload_kwargs(max_chars=bc.ROTATION_SESSION_CONTEXT_MAX_CHARS)
-        )
-        self.assertGreater(
-            rotation["budget"]["max_chars"] - rotation["budget"]["critical_chars"],
-            bc.SESSION_CONTEXT_MAX_CHARS - rotation["budget"]["critical_chars"],
-        )
-
     def test_optional_sections_fit_whole_within_budget(self):
-        room = 400
+        # The 400-char budget bounds the optional context only.
         payload = bc.build_bootstrap_payload(
             **_base_payload_kwargs(
-                max_chars=self._critical_chars() + room,
+                max_chars=400,
                 optional_sections=[
                     ("Role summary", "role.local.md says: keep it brief."),
                 ],
@@ -532,40 +644,40 @@ class BudgetAndOmissionTests(unittest.TestCase):
         included = [s for s in payload["optional_sections"] if s["status"] == "included"]
         self.assertEqual(len(included), 1)
         self.assertIn("role.local.md says: keep it brief.", payload["text"])
-        self.assertLessEqual(len(payload["text"]), payload["budget"]["max_chars"])
+        self.assertLessEqual(payload["budget"]["optional_chars"], 400)
         self.assertFalse(any(d.get("reason", "").startswith("budget") for d in payload["omissions"]))
 
     def test_priority_order_fills_room_then_drops(self):
-        room = 320
-        sections = [
-            ("First priority", "A" * 300),
-            ("Second priority", "B" * 600),
-            ("Third priority", "C" * 600),
-        ]
         payload = bc.build_bootstrap_payload(
             **_base_payload_kwargs(
-                max_chars=self._critical_chars() + room, optional_sections=sections
+                max_chars=320,
+                optional_sections=[
+                    ("First priority", "A" * 300),
+                    ("Second priority", "B" * 600),
+                    ("Third priority", "C" * 600),
+                ],
             )
         )
         statuses = {s["name"]: s["status"] for s in payload["optional_sections"]}
         # Highest priority takes the room; the rest are dropped in order.
         self.assertEqual(statuses["First priority"], "included")
+        self.assertNotIn("Second priority", statuses)
+        self.assertNotIn("Third priority", statuses)
         dropped = [d for d in payload["omissions"] if d.get("reason") == "budget_exhausted"]
         self.assertEqual({d["section"] for d in dropped}, {"Second priority", "Third priority"})
         for entry in dropped:
             self.assertEqual(entry["omitted_chars"], 600)
-        self.assertLessEqual(len(payload["text"]), payload["budget"]["max_chars"])
+        self.assertEqual(payload["budget"]["optional_chars"], 301)
 
     def test_priority_order_clips_the_partial_section(self):
-        room = 650
-        sections = [
-            ("First priority", "A" * 300),
-            ("Second priority", "B" * 300),
-            ("Third priority", "C" * 600),
-        ]
         payload = bc.build_bootstrap_payload(
             **_base_payload_kwargs(
-                max_chars=self._critical_chars() + room, optional_sections=sections
+                max_chars=650,
+                optional_sections=[
+                    ("First priority", "A" * 300),
+                    ("Second priority", "B" * 300),
+                    ("Third priority", "C" * 600),
+                ],
             )
         )
         statuses = {s["name"]: s["status"] for s in payload["optional_sections"]}
@@ -576,26 +688,24 @@ class BudgetAndOmissionTests(unittest.TestCase):
         self.assertEqual(len(clipped), 1)
         self.assertEqual(clipped[0]["section"], "Third priority")
         self.assertGreater(clipped[0]["omitted_chars"], 0)
-        self.assertLessEqual(len(payload["text"]), payload["budget"]["max_chars"])
+        self.assertEqual(payload["budget"]["optional_chars"], 650)
 
     def test_clipped_section_reports_omitted_chars(self):
-        room = 300
         payload = bc.build_bootstrap_payload(
             **_base_payload_kwargs(
-                max_chars=self._critical_chars() + room,
+                max_chars=300,
                 optional_sections=[("Long tail", "T" * 2000)],
             )
         )
         clipped = [d for d in payload["omissions"] if d.get("reason") == "budget_clipped"]
         self.assertEqual(len(clipped), 1)
         self.assertEqual(clipped[0]["section"], "Long tail")
-        self.assertEqual(clipped[0]["omitted_chars"], 2000 - (room - 1))
+        self.assertEqual(clipped[0]["omitted_chars"], 2000 - (300 - 1))
         section = payload["optional_sections"][0]
         self.assertEqual(section["status"], "clipped")
         self.assertTrue(section["text"].endswith("..."))
-        # The budget holds even when a critical section is clipped in.
-        self.assertFalse(payload["budget"]["critical_over_budget"])
-        self.assertLessEqual(len(payload["text"]), self._critical_chars() + room)
+        # The optional budget is exactly consumed by the clipped section.
+        self.assertEqual(payload["budget"]["optional_chars"], 300)
 
     def test_empty_optional_section_is_diagnosed_not_silent(self):
         payload = bc.build_bootstrap_payload(

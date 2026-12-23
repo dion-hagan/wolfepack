@@ -27,23 +27,33 @@ Payload shape (see :func:`build_bootstrap_payload`):
   marker never receives a second copy);
 * **explicit omission diagnostics** -- every dropped or clipped optional
   section, every gated decision record and every invalid id is reported with
-  a stable reason code, never silently.
+  a stable reason code, never silently. Decision-record diagnostics are
+  positional only (record index + reason): an excluded record's commitment
+  id never appears in them.
 
-Budgets initially mirror the existing optional-context budgets in
-:mod:`thread_rotation` (``SESSION_CONTEXT_MAX_CHARS`` = 1500 for fresh /
-shift contexts, ``ROTATION_SESSION_CONTEXT_MAX_CHARS`` = 2800 for rotation
-contexts); callers pass ``max_chars`` and the contract reports what it had
-to omit.
+Budgets: ``SESSION_CONTEXT_MAX_CHARS`` (1500, fresh/shift contexts) and
+``ROTATION_SESSION_CONTEXT_MAX_CHARS`` (2800, rotation contexts) --
+mirroring :mod:`thread_rotation` -- bound the **optional context only**.
+Callers pass ``max_chars`` and the contract reports what it had to omit.
+The critical sections (header, reminder, manifest, checklist) sit outside
+the budget and always render in full.
 
 Manifest handshake with wp-36c.8: the decision lifecycle and the
 ``collect_pending_decisions(session)`` producer are owned by wp-36c.8. This
 module is the **consumer**: :func:`gate_decision_records` accepts
 pre-scoped decision records with the producer fields ``commitment_id``,
-``card_key``, ``title``, ``urgency``, ``scope``, ``deadline`` and
-``reply_route``, re-checks the same-project fence and the role gate, and
-emits durable-id projections only. Cross-project records, records without a
-provable scope and role-gated records are excluded with diagnostics
-(fail-closed: zero cross-project exposure).
+``card_key``, ``title``, ``urgency``, ``project_id``, ``scope``,
+``deadline`` and ``reply_route``, plus an explicit ``roles`` scoping. In the
+producer's vocabulary ``scope`` is the decision's **authority** (routine vs
+human -- see :data:`VALID_DECISION_SCOPES`), never a project; project
+identity is the record's own ``project_id``, which must match the
+requesting project exactly (fail-closed: zero cross-project exposure). A
+record is eligible only when its scope is a valid authority scope and its
+explicit ``roles`` include the seat's role; an unknown or unstated seat
+role is rejected. Bead and commitment ids handed to
+:func:`build_durable_manifest` are **pre-scoped upstream** (the producer
+scopes them to this seat and project); the consumer validates their shape,
+deduplicates, sorts and carries them as opaque durable ids.
 
 Determinism: id lists are normalised, deduplicated and sorted; the manifest
 digest is a SHA-256 over canonical JSON (sorted keys, tight separators) of
@@ -78,16 +88,15 @@ BOOTSTRAP_CONTRACT_VERSION = 1
 BLOCK_MARKER = "[Session Bootstrap]"
 BLOCK_END_MARKER = "[/Session Bootstrap]"
 
-# --- budgets (initially the existing optional-context budgets) ------------------
+# --- budgets (the existing optional-context budgets; the critical sections are
+# excluded from them and always render in full) ----------------------------------
 
-#: Fresh-launch / shift-context budget; mirrors
+#: Fresh-launch / shift-context budget for **optional** context; mirrors
 #: ``thread_rotation.SESSION_CONTEXT_MAX_CHARS``.
 SESSION_CONTEXT_MAX_CHARS = 1500
-#: Rotation-context budget; mirrors
+#: Rotation-context budget for optional context; mirrors
 #: ``thread_rotation.ROTATION_SESSION_CONTEXT_MAX_CHARS``.
 ROTATION_SESSION_CONTEXT_MAX_CHARS = 2800
-#: Floor for ``max_chars`` (mirrors ``thread_rotation.build_session_start_context``).
-MIN_CONTEXT_MAX_CHARS = 120
 #: A clipped optional section must still have this much room to be worth
 #: keeping; below it the section is dropped with a diagnostic.
 MIN_CLIP_ROOM = 24
@@ -104,6 +113,12 @@ ROLE_ALIASES = {
     "lead": "alpha",
     "denlead": "den_lead",
 }
+
+#: Valid decision-record authority scopes (the wp-36c.8 producer's ``scope``
+#: field): a pending decision is either routine (resolvable by the seat) or
+#: human-only. ``scope`` never carries a project -- project identity is the
+#: record's separate ``project_id`` field.
+VALID_DECISION_SCOPES = frozenset({"routine", "human"})
 
 # --- durable id patterns ----------------------------------------------------------
 
@@ -136,9 +151,12 @@ CHECKLIST_OVERSIGHT = (
     "Keep the board current: claim, note and close Beads; check overlapping "
     "work before starting."
 )
+# Routing to specialists belongs to the Lead Alpha alone; the generic alpha
+# checklist must not imply every Alpha is a lead router.
 CHECKLIST_DELEGATION = (
-    "Delegate domain work to eligible specialist Alphas before building; own "
-    "durable Bead ownership; fall back to own Betas/Pups."
+    "Delegate domain work to eligible specialists before building; only the "
+    "Lead Alpha routes to specialists; own durable Bead ownership; fall back "
+    "to own Betas/Pups."
 )
 CHECKLIST_DEN_CARDS = (
     "Surface CEO-level decisions via #den with stable card/commitment IDs; "
@@ -148,9 +166,11 @@ CHECKLIST_BETA_TEAM = (
     "Manage team Beads; staff Pups within fleet limits; report as a status "
     "table."
 )
+# Pup work ends at the parent boundary: commits, PRs and merges belong to
+# the parent unless the parent explicitly assigns them to the Pup.
 CHECKLIST_PUP_SCOPE = (
-    "Build only the assigned Bead in your own worktree; open a PR; merge "
-    "only when safe and green."
+    "Build only the assigned Bead in your own worktree; defer commits, PRs "
+    "and merges to your parent unless it assigns you one; report completion."
 )
 CHECKLIST_REVIEWER_READONLY = (
     "Review read-only: report findings; never edit, commit or push."
@@ -246,21 +266,28 @@ def normalize_role(role) -> str:
 def normalize_project_id(project_id) -> str:
     """Normalise a project id for storage/comparison: stripped, as given.
 
-    Scope comparisons are case-insensitive (see :func:`_scope_matches`); the
-    normalised id is what the payload and manifest carry.
+    Decision-record project identity is compared exactly after stripping
+    (see :func:`_project_matches`); the normalised id is what the payload
+    and manifest carry.
     """
     return str(project_id if project_id is not None else "").strip()
 
 
-def _scope_matches(scope, project_id) -> bool:
-    """True when a record scope provably belongs to the requesting project.
+def _project_matches(record_project_id, project_id) -> bool:
+    """True when a record's ``project_id`` is exactly the requesting project.
 
-    Fail-closed: an empty scope or an empty requesting project id never
-    matches, so a caller that cannot state its project emits no decision ids.
+    Fail-closed: an empty id on either side never matches, so a caller that
+    cannot state its project emits no decision ids. Comparison is an exact
+    string match after stripping -- no case folding, no prefix matching.
     """
-    scope_n = normalize_project_id(scope).lower()
-    project_n = normalize_project_id(project_id).lower()
-    return bool(scope_n) and scope_n == project_n
+    record_n = normalize_project_id(record_project_id)
+    project_n = normalize_project_id(project_id)
+    return bool(record_n) and record_n == project_n
+
+
+def _normalize_scope(scope) -> str:
+    """Normalise an authority-scope token: stripped, lower-cased."""
+    return str(scope if scope is not None else "").strip().lower()
 
 
 def _clean_id(raw) -> str:
@@ -336,33 +363,58 @@ def _normalize_inbox_count(raw, diagnostics):
 # --- decision-record consumer (wp-36c.8 producer fields) ------------------------------
 
 
+def _card_key_rank(key):
+    """Sort rank for the canonical card-key choice: a non-empty key beats an
+    empty one; among non-empty keys the lexicographically smallest wins."""
+    return (0, key) if key else (1, "")
+
+
+def _canonical_card_key(left, right):
+    """Pick deterministically between two candidate card keys for one
+    commitment id, independent of input order."""
+    return left if _card_key_rank(left) <= _card_key_rank(right) else right
+
+
 def gate_decision_records(records, *, project_id, role=None):
     """Consume pre-scoped decision records; emit durable-id projections only.
 
-    ``records`` is the output of wp-36c.8's future ``collect_pending_decisions``
+    ``records`` is the output of wp-36c.8's ``collect_pending_decisions``
     producer: dicts with ``commitment_id``, ``card_key``, ``title``,
-    ``urgency``, ``scope``, ``deadline`` and ``reply_route`` (an optional
-    ``roles`` field is honoured when a producer adds one). Returns
-    ``(kept, diagnostics)`` where ``kept`` is a deterministic list of
-    ``{"commitment_id", "card_key"}`` projections -- titles, urgency,
+    ``urgency``, ``project_id``, ``scope`` (authority: routine/human),
+    ``deadline``, ``reply_route`` and an explicit ``roles`` scoping.
+    Returns ``(kept, diagnostics)`` where ``kept`` is a deterministic list
+    of ``{"commitment_id", "card_key"}`` projections -- titles, urgency,
     deadlines and reply routes are used for nothing downstream and never
     leave this function -- and ``diagnostics`` cites every exclusion with a
-    stable reason code:
+    stable reason code. Diagnostics are positional only (record ``index`` +
+    ``reason``): an excluded record's commitment id never appears in them.
 
-    * ``missing_durable_id`` -- no valid ``cmt_*`` id (positional index);
-    * ``cross_project_scope`` -- the record's scope is not the requesting
-      project (fail-closed, including an unstated project);
-    * ``role_gated`` -- the record names explicit roles and this seat is not
-      one of them (or the seat's role is unknown, so appropriateness cannot
-      be proven);
-    * ``duplicate_record`` -- the same ``commitment_id`` was already kept;
-    * ``malformed_record`` -- the record is not a dict.
+    Fail-closed checks, in order:
+
+    * ``malformed_record`` -- the record is not a dict;
+    * ``missing_durable_id`` -- no valid ``cmt_*`` id;
+    * ``cross_project_record`` -- the record's ``project_id`` is not exactly
+      the requesting project (an empty id on either side fails closed; the
+      record's ``scope`` is authority, never project identity);
+    * ``invalid_scope`` -- the record's ``scope`` is missing or not a valid
+      authority scope (:data:`VALID_DECISION_SCOPES`);
+    * ``unknown_role`` -- the seat's role is unstated or unknown, so role
+      eligibility cannot be proven;
+    * ``missing_role_scope`` -- the record carries no explicit ``roles``
+      scoping;
+    * ``role_gated`` -- the record's explicit roles do not include the
+      seat's role;
+    * ``duplicate_record`` -- the same ``commitment_id`` was already kept.
+
+    Duplicate commitment ids with conflicting card keys resolve
+    deterministically via :func:`_canonical_card_key`, never by input order.
     """
     kept = []
-    seen = set()
+    index_by_cmt = {}
     diagnostics = []
     pid = normalize_project_id(project_id)
-    norm_role = normalize_role(role) if role is not None and str(role).strip() else ""
+    norm_role = normalize_role(role)
+    seat_role_known = bool(norm_role) and norm_role in KNOWN_ROLES
     for index, record in enumerate(_id_list(records)):
         if not isinstance(record, dict):
             diagnostics.append({"index": index, "reason": "malformed_record"})
@@ -371,32 +423,40 @@ def gate_decision_records(records, *, project_id, role=None):
         if not COMMITMENT_ID_RE.match(commitment_id):
             diagnostics.append({"index": index, "reason": "missing_durable_id"})
             continue
-        if not _scope_matches(record.get("scope"), pid):
-            diagnostics.append({
-                "commitment_id": commitment_id,
-                "reason": "cross_project_scope",
-            })
+        if not _project_matches(record.get("project_id"), pid):
+            diagnostics.append({"index": index, "reason": "cross_project_record"})
+            continue
+        if _normalize_scope(record.get("scope")) not in VALID_DECISION_SCOPES:
+            diagnostics.append({"index": index, "reason": "invalid_scope"})
+            continue
+        if not seat_role_known:
+            diagnostics.append({"index": index, "reason": "unknown_role"})
             continue
         roles = record.get("roles")
-        if roles:
-            role_items = roles if isinstance(roles, (list, tuple, set)) else [roles]
-            allowed = {normalize_role(item) for item in role_items if str(item or "").strip()}
-            if not norm_role or norm_role not in allowed:
-                diagnostics.append({
-                    "commitment_id": commitment_id,
-                    "reason": "role_gated",
-                })
-                continue
-        if commitment_id in seen:
-            diagnostics.append({
-                "commitment_id": commitment_id,
-                "reason": "duplicate_record",
-            })
+        if isinstance(roles, (list, tuple, set)):
+            role_items = roles
+        elif roles is None:
+            role_items = []
+        else:
+            role_items = [roles]
+        allowed = {normalize_role(item) for item in role_items if str(item or "").strip()}
+        if not allowed:
+            diagnostics.append({"index": index, "reason": "missing_role_scope"})
             continue
-        seen.add(commitment_id)
+        if norm_role not in allowed:
+            diagnostics.append({"index": index, "reason": "role_gated"})
+            continue
         card_key = _clean_id(record.get("card_key"))
         if not CARD_KEY_RE.match(card_key):
             card_key = ""
+        if commitment_id in index_by_cmt:
+            diagnostics.append({"index": index, "reason": "duplicate_record"})
+            previous = index_by_cmt[commitment_id]
+            kept[previous]["card_key"] = _canonical_card_key(
+                kept[previous]["card_key"], card_key
+            )
+            continue
+        index_by_cmt[commitment_id] = len(kept)
         kept.append({"commitment_id": commitment_id, "card_key": card_key})
     kept.sort(key=lambda item: (item["commitment_id"], item["card_key"]))
     return kept, diagnostics
@@ -446,11 +506,17 @@ def build_durable_manifest(
     """Build the versioned durable ID-only manifest and its digest.
 
     ``bead_ids`` / ``commitment_ids`` are raw id collections (normalised,
-    validated and deduplicated here); ``decision_ids`` is the ``kept``
-    projection list from :func:`gate_decision_records` (already fenced and
-    deduped; re-sorted here for determinism); ``inbox_count`` is the unread
-    Project Inbox memo count (``None`` = unknown). Only ids and counts are
-    carried -- never titles or bodies. Returns ``(manifest, diagnostics)``.
+    validated and deduplicated here). They are **pre-scoped upstream**: the
+    producer scopes them to this seat and project, and this consumer
+    validates their shape but never re-derives their scoping.
+    ``decision_ids`` is the ``kept`` projection list from
+    :func:`gate_decision_records` (already fenced and deduped; re-sorted
+    here for determinism); duplicate projections with conflicting card keys
+    resolve canonically (:func:`_canonical_card_key`), independent of input
+    order. ``inbox_count`` is the unread Project Inbox memo count
+    (``None`` = unknown). Only ids and counts are carried -- never titles
+    or bodies; diagnostics cite positions, never raw values. Returns
+    ``(manifest, diagnostics)``.
     """
     diagnostics = []
     norm_beads = _normalize_id_field(bead_ids, BEAD_ID_RE, "bead_ids", diagnostics)
@@ -460,26 +526,38 @@ def build_durable_manifest(
     norm_inbox = _normalize_inbox_count(inbox_count, diagnostics)
 
     decisions = []
-    seen_decisions = set()
-    for item in _id_list(decision_ids):
+    index_by_cmt = {}
+    for index, item in enumerate(_id_list(decision_ids)):
         if not isinstance(item, dict):
-            diagnostics.append({"list": "decision_ids", "reason": "malformed_record"})
+            diagnostics.append({
+                "list": "decision_ids",
+                "index": index,
+                "reason": "malformed_record",
+            })
             continue
         commitment_id = _clean_id(item.get("commitment_id"))
         if not COMMITMENT_ID_RE.match(commitment_id):
-            diagnostics.append({"list": "decision_ids", "reason": "missing_durable_id"})
-            continue
-        if commitment_id in seen_decisions:
             diagnostics.append({
                 "list": "decision_ids",
-                "commitment_id": commitment_id,
-                "reason": "duplicate_id",
+                "index": index,
+                "reason": "missing_durable_id",
             })
             continue
-        seen_decisions.add(commitment_id)
         card_key = _clean_id(item.get("card_key"))
         if not CARD_KEY_RE.match(card_key):
             card_key = ""
+        if commitment_id in index_by_cmt:
+            diagnostics.append({
+                "list": "decision_ids",
+                "index": index,
+                "reason": "duplicate_id",
+            })
+            previous = index_by_cmt[commitment_id]
+            decisions[previous]["card_key"] = _canonical_card_key(
+                decisions[previous]["card_key"], card_key
+            )
+            continue
+        index_by_cmt[commitment_id] = len(decisions)
         decisions.append({"commitment_id": commitment_id, "card_key": card_key})
     decisions.sort(key=lambda item: (item["commitment_id"], item["card_key"]))
 
@@ -574,11 +652,17 @@ def _normalize_optional_sections(optional_sections):
 
 
 def _clamp_max_chars(max_chars) -> int:
+    """Normalise ``max_chars``: invalid -> the session budget; else >= 0.
+
+    The budget bounds optional context only, so a tiny or zero bound simply
+    means less (or no) optional room -- no floor is needed, and negative
+    bounds clamp to zero.
+    """
     try:
         limit = int(max_chars)
     except (TypeError, ValueError):
         return SESSION_CONTEXT_MAX_CHARS
-    return max(MIN_CONTEXT_MAX_CHARS, limit)
+    return max(0, limit)
 
 
 def build_bootstrap_payload(
@@ -605,15 +689,15 @@ def build_bootstrap_payload(
     3. the durable ID-only manifest -- critical;
     4. the critical role checklist -- critical, non-truncatable;
     5. the caller's optional sections (role summary, rules excerpt, log
-       tails, ...) -- bounded: they share whatever room the critical
-       sections leave under ``max_chars``, in the order given (first =
+       tails, ...) -- bounded: they share the ``max_chars`` budget (the
+       critical sections are excluded from it), in the order given (first =
        highest priority). A section that no longer fits whole is clipped to
        the remaining room (when at least :data:`MIN_CLIP_ROOM` chars remain)
        or dropped; every clip/drop is an explicit omission diagnostic.
 
-    If the critical sections alone exceed ``max_chars`` they are still
-    rendered in full (``budget.critical_over_budget`` is set) -- the
-    checklist and manifest never truncate.
+    The critical sections always render in full -- they are not counted
+    against ``max_chars``, so the payload text may exceed it; ``budget``
+    reports the optional-context usage and the critical-section size.
     """
     diagnostics = []
     limit = _clamp_max_chars(max_chars)
@@ -636,9 +720,9 @@ def build_bootstrap_payload(
 
     checklist = critical_checklist(role_n)
 
-    # Critical sections (never truncated): marker, header, reminder, manifest,
-    # checklist. ``critical_chars`` counts the closing marker and its newline
-    # too, so ``room`` below is exactly what the optional sections may use.
+    # Critical sections (never truncated, excluded from the budget): marker,
+    # header, reminder, manifest, checklist. ``critical_chars`` counts the
+    # closing marker and its newline too, for telemetry.
     scope_label = project_n if project_n else "(none)"
     role_label = role_n if role_n else "(unspecified)"
     header = "Bootstrap contract v%d | role: %s | project: %s" % (
@@ -657,8 +741,9 @@ def build_bootstrap_payload(
         len("\n".join(critical_lines)) + 1 + len(BLOCK_END_MARKER)
     )
 
-    # Optional sections share the remaining room, in priority order.
-    room = limit - critical_chars
+    # Optional sections share the whole budget (the critical sections are
+    # excluded from it), in priority order.
+    room = limit
     sections = _normalize_optional_sections(optional_sections)
     rendered_sections = []
     used = 0
@@ -691,13 +776,6 @@ def build_bootstrap_payload(
                 "omitted_chars": len(text),
             })
 
-    if room < 0:
-        diagnostics.append({
-            "section": "optional_context",
-            "reason": "critical_over_budget",
-            "available_chars": room,
-        })
-
     # Render the final text deterministically: critical lines, then the
     # optional sections that survived the budget, then the closing marker.
     parts = list(critical_lines)
@@ -719,7 +797,6 @@ def build_bootstrap_payload(
             "max_chars": limit,
             "critical_chars": critical_chars,
             "optional_chars": used,
-            "critical_over_budget": room < 0,
         },
         "text": text,
     }
@@ -798,10 +875,10 @@ __all__ = [
     "BLOCK_END_MARKER",
     "SESSION_CONTEXT_MAX_CHARS",
     "ROTATION_SESSION_CONTEXT_MAX_CHARS",
-    "MIN_CONTEXT_MAX_CHARS",
     "MIN_CLIP_ROOM",
     "KNOWN_ROLES",
     "ROLE_ALIASES",
+    "VALID_DECISION_SCOPES",
     "BEAD_ID_RE",
     "COMMITMENT_ID_RE",
     "CARD_KEY_RE",
