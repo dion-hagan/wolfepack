@@ -1,0 +1,297 @@
+/* WolfeDen Team Den channels UI (wp-m2a.6) — extracted from index.html by the
+ * Monolith Freeze (CLAUDE.md §22): index.html keeps the shared shell CSS, this
+ * sheet owns the Team Den channels/choreography rules. Linked immediately after
+ * the inline <style> block and before /css/themes.css so the cascade order is
+ * identical to the pre-extraction layout. Served read-only by routes_static.py
+ * (serve_css, fenced to css/).
+ *
+ * Rule order below mirrors the original inline document order:
+ *   "+ New" menu base → Team Den sidebar/hearth backgrounds → seamless hearth
+ *   row → brand-row + #sessionList containment → mobile (<= 820px) drawer rules.
+ */
+
+/* --- Unified "+ New" action menu (brand row) --- */
+.btn-new-menu-wrap {
+  position: static;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+.btn-new-caret {
+  font-size: 10px;
+  margin-left: 3px;
+  opacity: 0.85;
+}
+.new-action-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  left: auto;
+  min-width: 184px;
+  max-width: calc(100% - 8px);
+  width: max-content;
+  box-sizing: border-box;
+  z-index: 60;
+  background: var(--elevated, var(--surface));
+  border: 1px solid var(--border-strong, var(--border));
+  border-radius: 10px;
+  padding: 4px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.36);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.new-action-menu[hidden] {
+  display: none;
+}
+.new-action-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 7px 9px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit;
+  box-sizing: border-box;
+  transition: background 0.12s ease;
+}
+.new-action-menu-item:hover,
+.new-action-menu-item:focus-visible {
+  background: var(--td-hover, var(--surface));
+  outline: none;
+}
+.new-action-menu-icon {
+  width: 20px;
+  text-align: center;
+  flex: 0 0 auto;
+  font-size: 13px;
+  color: var(--muted);
+}
+.new-action-menu-copy {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.new-action-menu-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.new-action-menu-sub {
+  font-size: 10.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+:root[data-theme="light"] .new-action-menu,
+body.theme-light .new-action-menu,
+body.light .new-action-menu {
+  background: var(--surface);
+  border-color: rgba(45, 34, 24, 0.18);
+  box-shadow: 0 10px 28px rgba(45, 34, 24, 0.16);
+}
+
+/* --- Team Den sidebar background split --- */
+html[data-layout="team-den"] .sidebar-top {
+  background: var(--td-elev);
+}
+html[data-layout="team-den"] .sidebar-hearth {
+  background: transparent;
+}
+
+/* 3. Seamless single-row bottom utility row in Team Den (zero black box, zero overflow) */
+html[data-layout="team-den"] .sidebar-hearth {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  padding: 6px 10px;
+  min-height: 40px;
+  margin: 0;
+  border-radius: 0;
+  border-left: none;
+  border-right: none;
+  border-bottom: none;
+  border-top: 1px solid var(--border);
+  background: transparent;
+  box-sizing: border-box;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+}
+html[data-theme="light"][data-layout="team-den"] .sidebar-hearth,
+html[data-layout="team-den"] body.theme-light .sidebar-hearth,
+html[data-layout="team-den"] body.light .sidebar-hearth {
+  background: transparent;
+  border-top-color: var(--border);
+}
+html[data-layout="team-den"] .sidebar-hearth .hearth-thumb-wrap {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  height: auto;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: 0;
+}
+html[data-layout="team-den"] .sidebar-hearth .hearth-thumb-wrap::after {
+  display: none;
+}
+html[data-layout="team-den"] .sidebar-hearth .hearth-thumb {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  object-fit: cover;
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+}
+html[data-layout="team-den"] .sidebar-hearth .hearth-overlay-actions {
+  position: static;
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-wrap: nowrap;
+  min-width: 0;
+  overflow: hidden;
+}
+html[data-layout="team-den"] .sidebar-hearth .hearth-pill-btn {
+  padding: 4px 6px;
+  font-size: 11px;
+  min-height: 26px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: var(--muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+  text-decoration: none;
+}
+html[data-layout="team-den"] .sidebar-hearth .hearth-pill-btn:hover {
+  background: var(--td-hover);
+  color: var(--text);
+}
+html[data-layout="team-den"] .sidebar-hearth .hearth-caption {
+  display: none;
+}
+html[data-layout="team-den"] .sidebar-hearth .hearth-caption-text {
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--muted);
+}
+
+/* --- Team Den brand actions, + New menu clamping, #sessionList containment --- */
+html[data-layout="team-den"] .brand-actions .btn-new-menu-wrap {
+  margin-right: auto;
+}
+html[data-layout="team-den"] .brand-actions .btn-new {
+  margin-right: 0;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 10px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+html[data-layout="team-den"] .new-action-menu {
+  left: 0;
+  right: auto;
+  background: var(--td-elev, var(--elevated));
+}
+html[data-theme="light"][data-layout="team-den"] .new-action-menu,
+html[data-layout="team-den"] body.theme-light .new-action-menu {
+  background: var(--td-elev, var(--surface));
+  border-color: rgba(45, 34, 24, 0.2);
+}
+html[data-layout="team-den"] #sessionList {
+  padding: 6px var(--td-sb-px) 10px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: hidden;
+  box-sizing: border-box;
+}
+html[data-layout="team-den"] .sidebar-hearth {
+  padding: 6px 10px;
+  background: transparent;
+}
+
+/* --- Mobile (<= 820px): sidebar drawer, scroll lock, footer utility row --- */
+@media (max-width: 820px) {
+  .sidebar {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 40;
+    width: min(88vw, 360px);
+    max-width: 100vw;
+    height: 100vh;
+    height: 100dvh;
+    border-right: 1px solid var(--border-strong);
+    border-bottom: none;
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.65);
+    overscroll-behavior: contain;
+    overflow-x: hidden;
+    box-sizing: border-box;
+    transform: translateX(0);
+    transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
+  }
+  html[data-layout="team-den"] .sidebar {
+    width: min(86vw, 340px);
+    max-width: 100vw;
+    box-sizing: border-box;
+    overflow-x: hidden;
+  }
+  body.mobile-sidebar-open {
+    overflow: hidden;
+  }
+  .app.td-channel-active .sidebar-expand-btn {
+    display: none !important;
+  }
+  .mobile-sidebar-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    padding: 6px 10px calc(8px + env(safe-area-inset-bottom, 0px));
+    border-top: 1px solid var(--border);
+    background: var(--td-sidebar, var(--sidebar));
+    flex-shrink: 0;
+    overflow: hidden;
+    box-sizing: border-box;
+    max-width: 100%;
+    min-width: 0;
+  }
+  .mobile-sidebar-footer .hearth-pill-btn {
+    flex: 1 1 0;
+    justify-content: center;
+    min-height: 44px;
+    min-width: 0;
+    padding: 0 6px;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    text-decoration: none;
+  }
+  .mobile-sidebar-footer .hearth-pill-btn:hover {
+    background: var(--td-hover, var(--surface));
+    color: var(--text);
+  }
+}

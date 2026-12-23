@@ -13,6 +13,8 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 WOLFEDEN_DIR = ROOT / "packages" / "wolfeden"
 INDEX_HTML = WOLFEDEN_DIR / "index.html"
 GUIDE_HTML = WOLFEDEN_DIR / "guide.html"
+CHANNELS_CSS = WOLFEDEN_DIR / "css" / "team-den-channels.css"
+NEW_MENU_JS = WOLFEDEN_DIR / "js" / "team-den-new-menu.js"
 
 
 def _extract_media_blocks(css: str, query_fragment: str) -> str:
@@ -50,6 +52,11 @@ class TestWolfedenMobileUI(unittest.TestCase):
         cls.guide_bytes = GUIDE_HTML.read_bytes()
         cls.index_text = cls.index_bytes.decode("utf-8")
         cls.guide_text = cls.guide_bytes.decode("utf-8")
+        # wp-m2a.6 Monolith-Freeze extraction: the mobile drawer/footer rules live
+        # in css/team-den-channels.css and the + New menu wiring in
+        # js/team-den-new-menu.js; both are linked/loaded from index.html.
+        cls.channels_css = CHANNELS_CSS.read_text(encoding="utf-8")
+        cls.new_menu_js = NEW_MENU_JS.read_text(encoding="utf-8")
         m_idx = re.search(r"<style[^>]*>(.*?)</style>", cls.index_text, re.S)
         assert m_idx is not None, "index.html missing <style> block"
         cls.index_css = m_idx.group(1)
@@ -77,7 +84,7 @@ class TestWolfedenMobileUI(unittest.TestCase):
         self.assertIn('href="/guide"', footer_slice)
         self.assertNotIn('id="mobileOpenCouncilBtn"', footer_slice)
 
-        css_820 = _extract_media_blocks(self.index_css, "max-width: 820px")
+        css_820 = _extract_media_blocks(self.index_css + "\n" + self.channels_css, "max-width: 820px")
         self.assertIn("min(88vw, 360px)", css_820)
         self.assertIn("overscroll-behavior: contain", css_820)
         self.assertIn(".sidebar-backdrop", css_820)
@@ -87,7 +94,7 @@ class TestWolfedenMobileUI(unittest.TestCase):
 
         self.assertIn("sidebarBackdrop", self.index_text)
         self.assertRegex(self.index_text, r"sidebarBackdrop[\s\S]{0,180}setSidebarCollapsed\(true\)")
-        self.assertRegex(self.index_text, r"newMenuCouncilBtn[\s\S]{0,240}openCouncilModal\(\)")
+        self.assertRegex(self.new_menu_js, r"newMenuCouncilBtn[\s\S]{0,240}openCouncilModal\(\)")
 
     def test_mobile_thread_header_stacks_without_clipping(self) -> None:
         css_820 = _extract_media_blocks(self.index_css, "max-width: 820px")

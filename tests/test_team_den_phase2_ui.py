@@ -35,6 +35,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 WOLFEDEN_DIR = ROOT / "packages" / "wolfeden"
 INDEX_HTML = WOLFEDEN_DIR / "index.html"
 MODULE_JS = WOLFEDEN_DIR / "js" / "team-den-phase2.js"
+CHANNELS_CSS = WOLFEDEN_DIR / "css" / "team-den-channels.css"
 
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -85,6 +86,9 @@ class TestTeamDenPhase2Static(unittest.TestCase):
         cls.js_bytes = MODULE_JS.read_bytes()
         cls.html = cls.html_bytes.decode("utf-8")
         cls.js = cls.js_bytes.decode("utf-8")
+        # wp-m2a.6 Monolith Freeze extraction: the Team Den channels rules moved
+        # verbatim to css/team-den-channels.css (linked once from index.html).
+        cls.channels_css = CHANNELS_CSS.read_text(encoding="utf-8")
 
     def test_files_exist_and_use_lf_endings(self) -> None:
         self.assertTrue(MODULE_JS.is_file())
@@ -94,6 +98,9 @@ class TestTeamDenPhase2Static(unittest.TestCase):
 
     def test_css_markers_classic_isolation_and_theme_parity(self) -> None:
         block = _extract_block(self.html, _MARKER_CSS, _MARKER_CSS_END)
+        # The .sidebar-hearth Phase 2 rule moved verbatim to
+        # css/team-den-channels.css; read it alongside the inline block.
+        block += "\n" + self.channels_css
         p1_end = "/* --- End Team Den Layout Mode Phase 1 (wp-06a.14) --- */"
         self.assertIn(p1_end, self.html)
         self.assertLess(self.html.index(p1_end), self.html.index(_MARKER_CSS))
@@ -699,6 +706,9 @@ class TestTeamDenSidebarPolishStatic(unittest.TestCase):
         cls.js_bytes = MODULE_JS.read_bytes()
         cls.html = cls.html_bytes.decode("utf-8")
         cls.js = cls.js_bytes.decode("utf-8")
+        # wp-m2a.6 Monolith Freeze extraction: the Team Den channels rules moved
+        # verbatim to css/team-den-channels.css (linked once from index.html).
+        cls.channels_css = CHANNELS_CSS.read_text(encoding="utf-8")
 
     def test_lf_hygiene_and_polish_block_scoping(self) -> None:
         self.assertNotIn(b"\r\n", self.html_bytes, "index.html must use LF endings")
@@ -784,6 +794,9 @@ class TestTeamDenSidebarPolishStatic(unittest.TestCase):
 
     def test_uniform_gutter_and_theme_parity(self) -> None:
         block = _extract_block(self.html, _MARKER_CSS, _MARKER_CSS_END)
+        # The #sessionList / .sidebar-hearth gutter bands moved verbatim to
+        # css/team-den-channels.css; read it alongside the inline block.
+        block += "\n" + self.channels_css
         self.assertIn(r"--td-sb-px: 12px;", block)
         # Every band shares the same CSS variable gutter.
         for band in (

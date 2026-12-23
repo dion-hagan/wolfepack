@@ -1255,96 +1255,6 @@ select option:checked, select option:hover {
   gap: 6px;
   flex-shrink: 0;
 }
-.btn-new-menu-wrap {
-  position: static;
-  display: inline-flex;
-  align-items: center;
-  flex-shrink: 0;
-}
-.btn-new-caret {
-  font-size: 10px;
-  margin-left: 3px;
-  opacity: 0.85;
-}
-.new-action-menu {
-  position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
-  left: auto;
-  min-width: 184px;
-  max-width: calc(100% - 8px);
-  width: max-content;
-  box-sizing: border-box;
-  z-index: 60;
-  background: var(--elevated, var(--surface));
-  border: 1px solid var(--border-strong, var(--border));
-  border-radius: 10px;
-  padding: 4px;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.36);
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.new-action-menu[hidden] {
-  display: none;
-}
-.new-action-menu-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  min-width: 0;
-  padding: 7px 9px;
-  border: none;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--text);
-  text-align: left;
-  cursor: pointer;
-  font-family: inherit;
-  box-sizing: border-box;
-  transition: background 0.12s ease;
-}
-.new-action-menu-item:hover,
-.new-action-menu-item:focus-visible {
-  background: var(--td-hover, var(--surface));
-  outline: none;
-}
-.new-action-menu-icon {
-  width: 20px;
-  text-align: center;
-  flex: 0 0 auto;
-  font-size: 13px;
-  color: var(--muted);
-}
-.new-action-menu-copy {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  flex: 1 1 auto;
-}
-.new-action-menu-title {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--text);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.new-action-menu-sub {
-  font-size: 10.5px;
-  color: var(--muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-:root[data-theme="light"] .new-action-menu,
-body.theme-light .new-action-menu,
-body.light .new-action-menu {
-  background: var(--surface);
-  border-color: rgba(45, 34, 24, 0.18);
-  box-shadow: 0 10px 28px rgba(45, 34, 24, 0.16);
-}
 .btn-icon {
   width: 28px;
   height: 28px;
@@ -11885,37 +11795,6 @@ body.light .pack-plan-cost { color: #1f4f9e; }
     grid-template-columns: 1fr;
     grid-template-rows: 1fr;
   }
-  .sidebar {
-    position: fixed;
-    top: 0;
-    bottom: 0;
-    left: 0;
-    z-index: 40;
-    width: min(88vw, 360px);
-    max-width: 100vw;
-    height: 100vh;
-    height: 100dvh;
-    border-right: 1px solid var(--border-strong);
-    border-bottom: none;
-    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.65);
-    overscroll-behavior: contain;
-    overflow-x: hidden;
-    box-sizing: border-box;
-    transform: translateX(0);
-    transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
-  }
-  html[data-layout="team-den"] .sidebar {
-    width: min(86vw, 340px);
-    max-width: 100vw;
-    box-sizing: border-box;
-    overflow-x: hidden;
-  }
-  body.mobile-sidebar-open {
-    overflow: hidden;
-  }
-  .app.td-channel-active .sidebar-expand-btn {
-    display: none !important;
-  }
   .sidebar-backdrop {
     display: block;
     position: fixed;
@@ -12020,39 +11899,6 @@ body.light .pack-plan-cost { color: #1f4f9e; }
   .session-row-2 {
     flex-wrap: wrap;
     row-gap: 4px;
-  }
-  .mobile-sidebar-footer {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 4px;
-    padding: 6px 10px calc(8px + env(safe-area-inset-bottom, 0px));
-    border-top: 1px solid var(--border);
-    background: var(--td-sidebar, var(--sidebar));
-    flex-shrink: 0;
-    overflow: hidden;
-    box-sizing: border-box;
-    max-width: 100%;
-    min-width: 0;
-  }
-  .mobile-sidebar-footer .hearth-pill-btn {
-    flex: 1 1 0;
-    justify-content: center;
-    min-height: 44px;
-    min-width: 0;
-    padding: 0 6px;
-    background: transparent;
-    border: 1px solid transparent;
-    border-radius: 8px;
-    color: var(--muted);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    text-decoration: none;
-  }
-  .mobile-sidebar-footer .hearth-pill-btn:hover {
-    background: var(--td-hover, var(--surface));
-    color: var(--text);
   }
   .sidebar-expand-btn {
     top: calc(8px + env(safe-area-inset-top, 0px));
@@ -21442,12 +21288,6 @@ html[data-layout="team-den"] .sidebar,
 html[data-layout="team-den"] .session-list {
   background: var(--td-sidebar);
 }
-html[data-layout="team-den"] .sidebar-top {
-  background: var(--td-elev);
-}
-html[data-layout="team-den"] .sidebar-hearth {
-  background: transparent;
-}
 html[data-layout="team-den"] .main,
 html[data-layout="team-den"] .thread-scroll {
   background: var(--td-canvas);
@@ -21853,89 +21693,6 @@ html[data-layout="team-den"] .tree-children .td-avatar-wrap {
 }
 html[data-layout="team-den"] .tree-children .td-avatar-monogram {
   font-size: 8.5px;
-}
-
-/* 3. Seamless single-row bottom utility row in Team Den (zero black box, zero overflow) */
-html[data-layout="team-den"] .sidebar-hearth {
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  padding: 6px 10px;
-  min-height: 40px;
-  margin: 0;
-  border-radius: 0;
-  border-left: none;
-  border-right: none;
-  border-bottom: none;
-  border-top: 1px solid var(--border);
-  background: transparent;
-  box-sizing: border-box;
-  max-width: 100%;
-  min-width: 0;
-  overflow: hidden;
-}
-html[data-theme="light"][data-layout="team-den"] .sidebar-hearth,
-html[data-layout="team-den"] body.theme-light .sidebar-hearth,
-html[data-layout="team-den"] body.light .sidebar-hearth {
-  background: transparent;
-  border-top-color: var(--border);
-}
-html[data-layout="team-den"] .sidebar-hearth .hearth-thumb-wrap {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  width: 100%;
-  height: auto;
-  min-width: 0;
-  overflow: hidden;
-  border-radius: 0;
-}
-html[data-layout="team-den"] .sidebar-hearth .hearth-thumb-wrap::after {
-  display: none;
-}
-html[data-layout="team-den"] .sidebar-hearth .hearth-thumb {
-  width: 24px;
-  height: 24px;
-  border-radius: 6px;
-  object-fit: cover;
-  flex-shrink: 0;
-  border: 1px solid var(--border);
-}
-html[data-layout="team-den"] .sidebar-hearth .hearth-overlay-actions {
-  position: static;
-  margin-left: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  flex-wrap: nowrap;
-  min-width: 0;
-  overflow: hidden;
-}
-html[data-layout="team-den"] .sidebar-hearth .hearth-pill-btn {
-  padding: 4px 6px;
-  font-size: 11px;
-  min-height: 26px;
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  color: var(--muted);
-  white-space: nowrap;
-  flex-shrink: 0;
-  text-decoration: none;
-}
-html[data-layout="team-den"] .sidebar-hearth .hearth-pill-btn:hover {
-  background: var(--td-hover);
-  color: var(--text);
-}
-html[data-layout="team-den"] .sidebar-hearth .hearth-caption {
-  display: none;
-}
-html[data-layout="team-den"] .sidebar-hearth .hearth-caption-text {
-  font-size: 11px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--muted);
 }
 
 /* 4. Unified 48px channel header folding Cockpit health + Pulse into clickable popover */
@@ -22394,28 +22151,6 @@ html[data-layout="team-den"] .brand-actions {
   gap: 5px;
   flex-wrap: nowrap;
 }
-html[data-layout="team-den"] .brand-actions .btn-new-menu-wrap {
-  margin-right: auto;
-}
-html[data-layout="team-den"] .brand-actions .btn-new {
-  margin-right: 0;
-  height: 28px;
-  display: inline-flex;
-  align-items: center;
-  padding: 0 10px;
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-html[data-layout="team-den"] .new-action-menu {
-  left: 0;
-  right: auto;
-  background: var(--td-elev, var(--elevated));
-}
-html[data-theme="light"][data-layout="team-den"] .new-action-menu,
-html[data-layout="team-den"] body.theme-light .new-action-menu {
-  background: var(--td-elev, var(--surface));
-  border-color: rgba(45, 34, 24, 0.2);
-}
 html[data-layout="team-den"] .brand-actions .layout-mode-toggle-btn {
   height: 28px;
   flex-shrink: 0;
@@ -22454,23 +22189,12 @@ html[data-layout="team-den"] .td-hub-btn > span:first-child {
   white-space: nowrap;
 }
 
-html[data-layout="team-den"] #sessionList {
-  padding: 6px var(--td-sb-px) 10px;
-  min-width: 0;
-  max-width: 100%;
-  overflow-x: hidden;
-  box-sizing: border-box;
-}
 html[data-layout="team-den"] .td-sidebar-section-hdr {
   padding: 4px 2px 3px;
 }
 html[data-layout="team-den"] .session-item {
   padding-left: 8px;
   padding-right: 8px;
-}
-html[data-layout="team-den"] .sidebar-hearth {
-  padding: 6px 10px;
-  background: transparent;
 }
 
 /* 4. Zero-dead-end back-bar for the non-Threads panes */
@@ -23277,6 +23001,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
 }
 /* --- End Standard vs. Power User UI Mode Phase B (wp-06a.22) --- */
 </style>
+<link rel="stylesheet" href="/css/team-den-channels.css">
 <link rel="stylesheet" href="/css/themes.css">
 </head>
 <body>
@@ -27099,6 +26824,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
 <script src="/js/team-den-channels.js"></script>
 <script src="/js/team-den-phase2.js"></script>
 <script src="/js/team-den-phase3.js"></script>
+<script src="/js/team-den-new-menu.js"></script>
 <script src="/js/ui-mode.js"></script>
 <script src="/js/themes.js"></script>
 <script src="/js/impact-confirm.js"></script>
@@ -28386,11 +28112,6 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     replySend: document.getElementById("replySend"),
     composerStatus: document.getElementById("composerStatus"),
     newModal: document.getElementById("newModal"),
-    newActionMenuWrap: document.getElementById("newActionMenuWrap"),
-    newActionMenuBtn: document.getElementById("newActionMenuBtn"),
-    newActionMenu: document.getElementById("newActionMenu"),
-    newMenuChannelBtn: document.getElementById("newMenuChannelBtn"),
-    newMenuCouncilBtn: document.getElementById("newMenuCouncilBtn"),
     openNewModal: document.getElementById("openNewModal"),
     closeNewModal: document.getElementById("closeNewModal"),
     cancelNewModal: document.getElementById("cancelNewModal"),
@@ -56607,56 +56328,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     });
   }
 
-  function setNewActionMenuOpen(open) {
-    if (!el.newActionMenu || !el.newActionMenuBtn) return;
-    const isOpen = Boolean(open);
-    if (isOpen) el.newActionMenu.removeAttribute("hidden");
-    else el.newActionMenu.setAttribute("hidden", "");
-    el.newActionMenuBtn.setAttribute("aria-expanded", String(isOpen));
-  }
-  function isNewActionMenuOpen() {
-    return Boolean(el.newActionMenu && !el.newActionMenu.hasAttribute("hidden"));
-  }
-  if (el.newActionMenuBtn) {
-    el.newActionMenuBtn.addEventListener("click", function (ev) {
-      ev.stopPropagation();
-      setNewActionMenuOpen(!isNewActionMenuOpen());
-    });
-  }
-  document.addEventListener("click", function (ev) {
-    if (!isNewActionMenuOpen()) return;
-    if (el.newActionMenuWrap && el.newActionMenuWrap.contains(ev.target)) return;
-    setNewActionMenuOpen(false);
-  });
-  if (el.newMenuChannelBtn) {
-    el.newMenuChannelBtn.addEventListener("click", function () {
-      setNewActionMenuOpen(false);
-      if (isMobileLayout()) setSidebarCollapsed(true, false);
-      if (document.documentElement.getAttribute("data-layout") !== "team-den") {
-        if (window.WolfeDenLayout && typeof window.WolfeDenLayout.setLayoutMode === "function") {
-          try { window.WolfeDenLayout.setLayoutMode("team-den"); } catch (_) {}
-        }
-        if (window.WolfeDenTeamDenPhase2 && typeof window.WolfeDenTeamDenPhase2.handleLayoutModeChanged === "function") {
-          try { window.WolfeDenTeamDenPhase2.handleLayoutModeChanged(document, window._wolfedenTeamDenBridge, window); } catch (_) {}
-        }
-      }
-      const mount = window.__WOLFEDEN_TEAM_DEN_CHANNELS_MOUNT__ || window._wolfedenTeamDenChannelsMount;
-      if (mount && typeof mount.newChannel === "function") {
-        mount.newChannel();
-      }
-    });
-  }
-  if (el.newMenuCouncilBtn) {
-    el.newMenuCouncilBtn.addEventListener("click", function () {
-      setNewActionMenuOpen(false);
-      if (isMobileLayout()) setSidebarCollapsed(true, false);
-      openCouncilModal();
-    });
-  }
-
   el.openNewModal.addEventListener("click", function () {
-    setNewActionMenuOpen(false);
-    if (isMobileLayout()) setSidebarCollapsed(true, false);
     el.launchError.classList.remove("show");
     state.newModelManual = false;
     if (!state.newCwdEdited) {
@@ -59622,59 +59294,6 @@ html[data-layout="team-den"] .inbox-routine-toggle {
   if (el.sidebarBackdrop) {
     el.sidebarBackdrop.addEventListener("click", function () { setSidebarCollapsed(true); });
   }
-  // Slack-authentic iOS edge swipe gestures (passive-safe, ignores code/inputs).
-  (function wireMobileSidebarEdgeSwipe() {
-    let swipeStartX = 0;
-    let swipeStartY = 0;
-    let swipeLastX = 0;
-    let swipeLastY = 0;
-    let swipeActive = false;
-    let swipeWasCollapsed = true;
-    let swipeInSidebarOrBackdrop = false;
-    const IGNORE_SEL = "pre, code, .table-wrap, input, textarea, select, [contenteditable='true']";
-
-    document.addEventListener("touchstart", function (ev) {
-      swipeActive = false;
-      if (!isMobileLayout() || !ev.touches || ev.touches.length !== 1) return;
-      const target = ev.target;
-      if (target && typeof target.closest === "function" && target.closest(IGNORE_SEL)) return;
-      const t = ev.touches[0];
-      swipeStartX = t.clientX;
-      swipeStartY = t.clientY;
-      swipeLastX = t.clientX;
-      swipeLastY = t.clientY;
-      swipeWasCollapsed = Boolean(el.appRoot && el.appRoot.classList.contains("sidebar-collapsed"));
-      swipeInSidebarOrBackdrop = Boolean(
-        (el.appSidebar && el.appSidebar.contains(target))
-        || (el.sidebarBackdrop && el.sidebarBackdrop.contains(target))
-      );
-      if (swipeWasCollapsed && swipeStartX <= 32) {
-        swipeActive = true;
-      } else if (!swipeWasCollapsed && swipeInSidebarOrBackdrop) {
-        swipeActive = true;
-      }
-    }, { passive: true });
-
-    document.addEventListener("touchmove", function (ev) {
-      if (!swipeActive || !ev.touches || ev.touches.length !== 1) return;
-      swipeLastX = ev.touches[0].clientX;
-      swipeLastY = ev.touches[0].clientY;
-    }, { passive: true });
-
-    document.addEventListener("touchend", function () {
-      if (!swipeActive) return;
-      swipeActive = false;
-      if (!isMobileLayout()) return;
-      const dx = swipeLastX - swipeStartX;
-      const dy = swipeLastY - swipeStartY;
-      if (Math.abs(dx) <= Math.abs(dy) * 1.4) return;
-      if (swipeWasCollapsed && swipeStartX <= 32 && dx >= 48) {
-        setSidebarCollapsed(false, false);
-      } else if (!swipeWasCollapsed && swipeInSidebarOrBackdrop && dx <= -48) {
-        setSidebarCollapsed(true, false);
-      }
-    }, { passive: true });
-  })();
   if (el.mobileOpenCouncilBtn) {
     el.mobileOpenCouncilBtn.addEventListener("click", function () {
       if (isMobileLayout()) setSidebarCollapsed(true);
@@ -59757,7 +59376,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
       return;
     }
     if (ev.key === "Escape") {
-      if (isNewActionMenuOpen()) { setNewActionMenuOpen(false); return; }
+      if (window.WolfeDenTeamDenNewMenu && window.WolfeDenTeamDenNewMenu.isNewActionMenuOpen()) { window.WolfeDenTeamDenNewMenu.setNewActionMenuOpen(false); return; }
       if (el.imgLightboxModal && el.imgLightboxModal.classList.contains("open")) { closeImgLightbox(); return; }
       if (el.htmlReportModal && el.htmlReportModal.classList.contains("open")) { closeHtmlReportModal(); return; }
       if (el.localFileModal && el.localFileModal.classList.contains("open")) { closeLocalFileModal(); return; }

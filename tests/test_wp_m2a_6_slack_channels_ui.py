@@ -43,6 +43,8 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 INDEX_HTML = ROOT / "packages" / "wolfeden" / "index.html"
 CHANNELS_JS = ROOT / "packages" / "wolfeden" / "js" / "team-den-channels.js"
 PHASE2_JS = ROOT / "packages" / "wolfeden" / "js" / "team-den-phase2.js"
+CHANNELS_CSS = ROOT / "packages" / "wolfeden" / "css" / "team-den-channels.css"
+NEW_MENU_JS = ROOT / "packages" / "wolfeden" / "js" / "team-den-new-menu.js"
 
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -98,9 +100,13 @@ class TestSlackChannelsStaticAndCss(unittest.TestCase):
         cls.index_bytes = INDEX_HTML.read_bytes()
         cls.channels_bytes = CHANNELS_JS.read_bytes()
         cls.phase2_bytes = PHASE2_JS.read_bytes()
+        cls.channels_sheet_bytes = CHANNELS_CSS.read_bytes()
+        cls.new_menu_js_bytes = NEW_MENU_JS.read_bytes()
         cls.index_html = cls.index_bytes.decode("utf-8")
         cls.channels_js = cls.channels_bytes.decode("utf-8")
         cls.phase2_js = cls.phase2_bytes.decode("utf-8")
+        cls.channels_sheet = cls.channels_sheet_bytes.decode("utf-8")
+        cls.new_menu_js = cls.new_menu_js_bytes.decode("utf-8")
         css_out = _run_node(
             "const api = require(" + json.dumps(str(CHANNELS_JS)) + ");\n"
             + "console.log(JSON.stringify({css: api.TEAM_DEN_CHANNELS_CSS, mount: api.TEAM_DEN_CHANNELS_MOUNT_CSS}));\n"
@@ -113,6 +119,8 @@ class TestSlackChannelsStaticAndCss(unittest.TestCase):
             (INDEX_HTML, self.index_bytes),
             (CHANNELS_JS, self.channels_bytes),
             (PHASE2_JS, self.phase2_bytes),
+            (CHANNELS_CSS, self.channels_sheet_bytes),
+            (NEW_MENU_JS, self.new_menu_js_bytes),
         ):
             self.assertFalse(raw.startswith(b"\xef\xbb\xbf"), f"{path.name} has UTF-8 BOM")
             self.assertNotIn(b"\r\n", raw, f"{path.name} has CRLF endings")
@@ -144,18 +152,27 @@ class TestSlackChannelsStaticAndCss(unittest.TestCase):
         ):
             self.assertIn(hook, self.index_html, f"Missing + New dropdown hook: {hook}")
 
-        # Anti-overhang clamping rules on .new-action-menu
-        self.assertIn(".new-action-menu {", self.index_html)
-        self.assertIn("min-width: 184px;", self.index_html)
-        self.assertIn("max-width: calc(100% - 8px);", self.index_html)
-        self.assertIn("box-sizing: border-box;", self.index_html)
-        self.assertIn('html[data-layout="team-den"] .new-action-menu {', self.index_html)
+        # Anti-overhang clamping rules on .new-action-menu. The wp-m2a.6 Monolith
+        # Freeze (CLAUDE.md §22) extraction moved the Team Den channels rules to
+        # css/team-den-channels.css and the + New menu wiring to
+        # js/team-den-new-menu.js; index.html loads each exactly once.
+        self.assertIn('<link rel="stylesheet" href="/css/team-den-channels.css">', self.index_html)
+        self.assertIn('<script src="/js/team-den-new-menu.js"></script>', self.index_html)
+        self.assertIn(".new-action-menu {", self.channels_sheet)
+        self.assertIn("min-width: 184px;", self.channels_sheet)
+        self.assertIn("max-width: calc(100% - 8px);", self.channels_sheet)
+        self.assertIn("box-sizing: border-box;", self.channels_sheet)
+        self.assertIn('html[data-layout="team-den"] .new-action-menu {', self.channels_sheet)
 
         # Wiring: New Channel invokes __WOLFEDEN_TEAM_DEN_CHANNELS_MOUNT__.newChannel()
-        self.assertIn("window.__WOLFEDEN_TEAM_DEN_CHANNELS_MOUNT__", self.index_html)
-        self.assertIn("mount.newChannel()", self.index_html)
-        self.assertRegex(self.index_html, r"newMenuCouncilBtn[\s\S]{0,240}openCouncilModal\(\)")
-        self.assertIn("if (isNewActionMenuOpen()) { setNewActionMenuOpen(false); return; }", self.index_html)
+        self.assertIn("window.__WOLFEDEN_TEAM_DEN_CHANNELS_MOUNT__", self.new_menu_js)
+        self.assertIn("mount.newChannel()", self.new_menu_js)
+        self.assertRegex(self.new_menu_js, r"newMenuCouncilBtn[\s\S]{0,240}openCouncilModal\(\)")
+        # The inline Escape chain stays thin: it delegates to the extracted module.
+        self.assertIn("if (window.WolfeDenTeamDenNewMenu && window.WolfeDenTeamDenNewMenu.isNewActionMenuOpen()) { window.WolfeDenTeamDenNewMenu.setNewActionMenuOpen(false); return; }", self.index_html)
+        self.assertIn("window.WolfeDenTeamDenNewMenu = {", self.new_menu_js)
+        self.assertIn("setNewActionMenuOpen: setNewActionMenuOpen", self.new_menu_js)
+        self.assertIn("isNewActionMenuOpen: isNewActionMenuOpen", self.new_menu_js)
 
     def test_part3_seamless_desktop_hearth_and_mobile_footer(self) -> None:
         # Council button removed from both footers
@@ -173,14 +190,15 @@ class TestSlackChannelsStaticAndCss(unittest.TestCase):
         self.assertEqual(mobile_html.count('class="hearth-pill-btn'), 4)
 
         # Seamless transparent Team Den .sidebar-hearth in Dark and Light themes
-        self.assertIn('html[data-layout="team-den"] .sidebar-hearth {', self.index_html)
-        self.assertIn("background: transparent;", self.index_html)
-        self.assertIn('html[data-theme="light"][data-layout="team-den"] .sidebar-hearth,', self.index_html)
-        self.assertIn('html[data-layout="team-den"] .sidebar-hearth .hearth-caption {\n  display: none;', self.index_html)
+        # (extracted to css/team-den-channels.css by the wp-m2a.6 Monolith Freeze)
+        self.assertIn('html[data-layout="team-den"] .sidebar-hearth {', self.channels_sheet)
+        self.assertIn("background: transparent;", self.channels_sheet)
+        self.assertIn('html[data-theme="light"][data-layout="team-den"] .sidebar-hearth,', self.channels_sheet)
+        self.assertIn('html[data-layout="team-den"] .sidebar-hearth .hearth-caption {\n  display: none;', self.channels_sheet)
 
         # Mobile single-row >=44px footer
-        self.assertIn("background: var(--td-sidebar, var(--sidebar));", self.index_html)
-        self.assertIn("min-height: 44px;", self.index_html)
+        self.assertIn("background: var(--td-sidebar, var(--sidebar));", self.channels_sheet)
+        self.assertIn("min-height: 44px;", self.channels_sheet)
 
     def test_part4_slack_stage_unboxed_messages_hover_bar_and_composer(self) -> None:
         # No desktop backbar created in mount chrome
@@ -210,20 +228,23 @@ class TestSlackChannelsStaticAndCss(unittest.TestCase):
         for key in ("setSidebarCollapsed:", "isSidebarCollapsed:", "isMobileLayout:", "openCouncilModal:"):
             self.assertIn(key, bridge_slice, f"Missing bridge method: {key}")
 
-        # Scroll lock + hide floating expand button when channel view is active on mobile
+        # Scroll lock + hide floating expand button when channel view is active on
+        # mobile (mobile drawer CSS extracted to css/team-den-channels.css; the
+        # inline setSidebarCollapsed scroll-lock toggle stays in index.html)
         self.assertIn('document.body.classList.toggle("mobile-sidebar-open", isMobileLayout() && !isCollapsed);', self.index_html)
-        self.assertIn("body.mobile-sidebar-open {\n    overflow: hidden;\n  }", self.index_html)
-        self.assertIn(".app.td-channel-active .sidebar-expand-btn {\n    display: none !important;\n  }", self.index_html)
-        self.assertIn("width: min(86vw, 340px);", self.index_html)
-        self.assertIn("cubic-bezier(0.22, 1, 0.36, 1)", self.index_html)
+        self.assertIn("body.mobile-sidebar-open {\n    overflow: hidden;\n  }", self.channels_sheet)
+        self.assertIn(".app.td-channel-active .sidebar-expand-btn {\n    display: none !important;\n  }", self.channels_sheet)
+        self.assertIn("width: min(86vw, 340px);", self.channels_sheet)
+        self.assertIn("cubic-bezier(0.22, 1, 0.36, 1)", self.channels_sheet)
 
-        # Passive-safe touch edge swipe gesture + ignore list
-        self.assertIn("wireMobileSidebarEdgeSwipe", self.index_html)
-        self.assertIn("pre, code, .table-wrap, input, textarea, select", self.index_html)
-        self.assertIn("swipeStartX <= 32", self.index_html)
-        self.assertIn("dx >= 48", self.index_html)
-        self.assertIn("dx <= -48", self.index_html)
-        self.assertIn("{ passive: true }", self.index_html)
+        # Passive-safe touch edge swipe gesture + ignore list (extracted to
+        # js/team-den-new-menu.js by the wp-m2a.6 Monolith Freeze)
+        self.assertIn("wireMobileSidebarEdgeSwipe", self.new_menu_js)
+        self.assertIn("pre, code, .table-wrap, input, textarea, select", self.new_menu_js)
+        self.assertIn("swipeStartX <= 32", self.new_menu_js)
+        self.assertIn("dx >= 48", self.new_menu_js)
+        self.assertIn("dx <= -48", self.new_menu_js)
+        self.assertIn("{ passive: true }", self.new_menu_js)
 
     def test_part6_container_containment_and_narrow_mobile_breakpoints(self) -> None:
         # Channels CSS containment
