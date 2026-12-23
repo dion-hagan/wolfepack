@@ -68,11 +68,18 @@ VALID_PERMISSION_PRESETS = (
     # Opt-in only: never auto-detected (see ``_PRESET_MARKERS``).
     "app-ops",
 )
+# wp-h9q.7: Gate 0 execution modes (mirrors permissions.VALID_GATE0_MODES).
+# ``autonomous_in_fence`` is the default; ``strict_allowlist`` opts a project into
+# the legacy preset/allow-list gating. Both modes evaluate the hard Tier-3 red
+# lines and the strict project/worktree path fence first.
+VALID_GATE0_MODES = ("autonomous_in_fence", "strict_allowlist")
+DEFAULT_GATE0_MODE = "autonomous_in_fence"
 DEFAULT_PERMISSION_DELEGATION = {
     "mode": "beta_delegated",
     "presets": ["shell-inspect"],
     "delegated_betas": "all_project_betas",
     "scope_cap": "project_safe",
+    "gate0_mode": DEFAULT_GATE0_MODE,
 }
 DEFAULT_MODEL_STACK_ID = "claude"
 DEFAULT_BRIDGE_POLICY = {
@@ -642,11 +649,28 @@ def _normalize_permission_delegation(val, *, root_cwd="", auto_detect=False, str
                 raise ValueError("permission_delegation scope_cap must be 'project_safe'")
             scope_cap = "project_safe"
 
+    # wp-h9q.7: Gate 0 execution mode. Missing / None / empty falls back to the
+    # default; an invalid value fails closed to strict_allowlist (never open), or
+    # raises strictly on user input. ``mode`` above is untouched.
+    raw_gate0 = val.get("gate0_mode")
+    if raw_gate0 is None or not str(raw_gate0).strip():
+        gate0_mode = DEFAULT_GATE0_MODE
+    else:
+        gate0_mode = str(raw_gate0).strip().lower()
+        if gate0_mode not in VALID_GATE0_MODES:
+            if strict:
+                raise ValueError(
+                    f"Invalid permission_delegation gate0_mode '{raw_gate0}'; "
+                    f"expected one of {VALID_GATE0_MODES}"
+                )
+            gate0_mode = "strict_allowlist"
+
     return {
         "mode": mode,
         "presets": presets,
         "delegated_betas": delegated_betas,
         "scope_cap": scope_cap,
+        "gate0_mode": gate0_mode,
     }
 
 
@@ -2298,6 +2322,13 @@ def update_project(project_id, payload, path=None, projects_dir=None) -> tuple[d
             if key in ("id", "version", "created_at", "updated_at", "origin"):
                 continue
             merged[key] = value
+        # wp-h9q.7: a partial permission_delegation patch that omits gate0_mode must
+        # never silently relax a strict_allowlist project back to the default mode.
+        _new_delegation = payload.get("permission_delegation")
+        if isinstance(_new_delegation, dict) and not str(_new_delegation.get("gate0_mode") or "").strip():
+            _cur_g0 = str(((proj.get("permission_delegation") or {}).get("gate0_mode")) or "").strip().lower()
+            if _cur_g0 == "strict_allowlist" and isinstance(merged.get("permission_delegation"), dict):
+                merged["permission_delegation"]["gate0_mode"] = "strict_allowlist"
         # ``root_cwd`` wins over the legacy ``cwd`` alias when both are supplied.
         if "root_cwd" in payload:
             merged["root_cwd"] = payload.get("root_cwd")

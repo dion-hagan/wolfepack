@@ -66,7 +66,9 @@ def _write_project(projects_dir: pathlib.Path, project_id: str, root_cwd: pathli
         "root_cwd": str(root_cwd),
         "isolation_mode": "write_fenced",
         "extra_dirs": [],
-        "permission_delegation": {"presets": list(presets)},
+        # wp-h9q.7: the allow/deny tier expectations below are the legacy
+        # preset gating, so this fixture opts explicitly into strict_allowlist.
+        "permission_delegation": {"presets": list(presets), "gate0_mode": "strict_allowlist"},
     }
     (proj_dir / "project.json").write_text(json.dumps(proj, indent=2) + "\n", encoding="utf-8")
     return proj_dir / "project.json"
@@ -127,7 +129,8 @@ class PupAllowlistTests(unittest.TestCase):
             "root_cwd": str(self.proj_root),
             "isolation_mode": "write_fenced",
             "extra_dirs": [],
-            "permission_delegation": {"presets": list(self.PRESETS)},
+            # wp-h9q.7: legacy preset-gating expectations -> strict opt-in.
+            "permission_delegation": {"presets": list(self.PRESETS), "gate0_mode": "strict_allowlist"},
         }
         self.env = {
             "WOLFEDEN_PROJECT_ID": self.project_id,

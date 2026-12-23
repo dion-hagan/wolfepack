@@ -1,0 +1,140 @@
+/* Gate 0 execution-mode toggle (wp-h9q.7).
+ *
+ * Theme-safe styling for packages/wolfeden/js/project-permissions-gate0.js:
+ * the Project Drawer -> Permissions "Gate 0 Execution Mode" card with its
+ * two radio options (autonomous_in_fence / strict_allowlist), contextual
+ * hint and live status line.
+ *
+ * Delivery note: this file is the canonical stylesheet — the single source
+ * of truth. routes_static.py serves it (serve_css, fenced to CSS_DIR) and
+ * the host page loads it with
+ * <link rel="stylesheet" href="/css/project-permissions-gate0.css">. The JS
+ * module embeds and injects nothing.
+ *
+ * All colors come from the app CSS variables (--bg, --surface, --surface-2,
+ * --border, --text, --muted, --dim, --accent, --emerald, --warn, --danger,
+ * --font-mono), so the dark and light themes are covered with no per-theme
+ * rules and no hardcoded literals.
+ */
+
+.gate0-mode-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.gate0-mode-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.gate0-mode-pill {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 9px;
+  border-radius: 999px;
+  color: var(--emerald);
+  border: 1px solid var(--emerald);
+  font-family: var(--font-mono, ui-monospace, "Cascadia Code", Consolas, monospace);
+  white-space: nowrap;
+}
+.gate0-mode-pill--strict {
+  color: var(--warn);
+  border-color: var(--warn);
+}
+
+.gate0-mode-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.gate0-mode-opt {
+  cursor: pointer;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+.gate0-mode-opt:hover {
+  border-color: var(--muted);
+}
+.gate0-mode-opt.active {
+  border-color: var(--accent, #e89c52);
+  background: var(--surface-2, var(--surface));
+}
+.gate0-mode-opt:focus-visible {
+  outline: 2px solid var(--accent, #e89c52);
+  outline-offset: 2px;
+}
+.gate0-mode-opt--busy {
+  cursor: default;
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+.gate0-mode-opt-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.gate0-mode-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+.gate0-mode-badge {
+  font-size: 9.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  white-space: nowrap;
+}
+.gate0-mode-opt.active .gate0-mode-badge {
+  color: var(--emerald);
+  border-color: var(--emerald);
+}
+.gate0-mode-desc {
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.gate0-mode-hint {
+  font-size: 10.5px;
+  color: var(--dim);
+  line-height: 1.5;
+}
+.gate0-mode-hint code {
+  font-family: var(--font-mono, ui-monospace, "Cascadia Code", Consolas, monospace);
+  font-size: 10px;
+  color: var(--warn);
+}
+.gate0-mode-hint strong {
+  color: var(--muted);
+}
+
+.gate0-mode-status {
+  font-size: 11px;
+  color: var(--dim);
+  min-height: 14px;
+}
+.gate0-mode-status-ok {
+  color: var(--emerald);
+}
+.gate0-mode-status-error {
+  color: var(--danger);
+}
