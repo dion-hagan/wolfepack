@@ -532,6 +532,13 @@ class HermeticAndDeterminismTests(unittest.TestCase):
                 self.assertIn(field, arm)
         json.dumps(result)  # fully JSON-serializable (no Infinity/NaN)
 
+    def test_cloud_pup_reuses_served_model_horizon_factor(self) -> None:
+        self.assertIn(cc.ARM_CLOUD_PUP, cc.MODEL_HORIZON_FACTOR)
+        self.assertEqual(
+            cc.MODEL_HORIZON_FACTOR[cc.ARM_CLOUD_PUP],
+            cc.MODEL_HORIZON_FACTOR[cc.CLOUD_PUP_SERVED_MODEL],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

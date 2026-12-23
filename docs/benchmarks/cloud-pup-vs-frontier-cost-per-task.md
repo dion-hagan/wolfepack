@@ -153,8 +153,8 @@ planning numbers, not billing):
 | Arm | Basis | Accepted | Accept % | Total cost | $ / accepted task | Cash overage | Amortized | Parity |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
 | `local-basalt` | observed-dry-run | 9/16 | 56.2% | $0.0000 | **$0.000000** | — | — | NO (−37.5 pp) |
-| `cloud-pup-starter` · 40h | modeled-replay | 8/16 | 50.0% | $9.7986 | $1.224822 | $0.0000 | $9.7986 | NO (−43.8 pp) |
-| `cloud-pup-starter` · 65% util | modeled-replay | 8/16 | 50.0% | $15.0747 | $1.884342 | $0.0000 | $15.0747 | NO (−43.8 pp) |
+| `cloud-pup-starter` · 40h | modeled-replay | 13/16 | 81.2% | $8.6280 | $0.663696 | $0.0000 | $8.6280 | NO (−12.5 pp) |
+| `cloud-pup-starter` · 65% util | modeled-replay | 13/16 | 81.2% | $13.2739 | $1.021070 | $0.0000 | $13.2739 | NO (−12.5 pp) |
 | `claude-haiku-5-5` | modeled-replay | 8/16 | 50.0% | $0.4242 | **$0.053026** | — | — | NO (−43.8 pp) |
 | `claude-sonnet-5-5` | modeled-replay | 15/16 | 93.8% | $8.4842 | $0.565612 | — | — | yes (ref) |
 | `claude-sonnet-5-6` | modeled-replay | 13/16 | 81.2% | $8.4842 | $0.652630 | — | — | NO (−12.5 pp) |
