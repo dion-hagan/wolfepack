@@ -246,7 +246,10 @@ def load_session_meta_light(source, key, *, srv):
 
     _apply_status_preview(meta, canonical_id, cfg, srv=srv)
 
-    archived_ids = set(srv._clean_id_list(cfg.get("archived_ids")))
+    # wp-4y0.47: read the FULL persisted archived_ids list. ``_clean_id_list``'s
+    # default cap truncates long lists (BeatStash archived threads sat past
+    # index 500 of 1415), so those sessions reported ``archived: false`` here.
+    archived_ids = set(srv._clean_id_list(cfg.get("archived_ids"), limit=None))
     aliases = [str(a).strip() for a in (meta.get("alias_ids") or ()) if str(a).strip()]
     meta["archived"] = bool(
         meta.get("archived")

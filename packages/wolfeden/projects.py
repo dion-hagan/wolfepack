@@ -1312,6 +1312,9 @@ def _normalize_pack_record(
         "legacy_slugs": _normalize_legacy_slugs(raw.get("legacy_slugs")),
         "exhausted_window": exhausted_window_out,
         "exhausted_resets_at": _clean_str(raw.get("exhausted_resets_at") or "", 80) or None,
+        # wp-4y0.47: an explicit auto-exhaustion timestamp is recovery evidence,
+        # so it must survive normalization/reload like the window markers do.
+        "quota_exhausted_at": _clean_str(raw.get("quota_exhausted_at") or "", 80) or None,
     }
 
 
@@ -1359,6 +1362,27 @@ def _pack_has_lead(pack) -> bool:
     return bool(str(pack.get("lead_thread_id") or "").strip()) or bool(
         str(pack.get("lead_alpha_handle") or "").strip()
     )
+
+
+def _pack_auto_exhaustion_evidence(pack) -> bool:
+    """True when a Pack carries recorded *automatic* exhaustion evidence (wp-4y0.47).
+
+    Only Packs the quota lifecycle drained by themselves may auto-recover to
+    ``standby`` or be auto-promoted as a failover target: the Pack is currently
+    ``quota_exhausted``, carries an automatic window marker (``five_hour`` /
+    ``seven_day`` / ``spend_guard`` — never the ``manual`` soft-drain marker),
+    or records a ``quota_exhausted_at`` timestamp. A manually drained Pack
+    (``draining`` without markers) is a human decision and stays parked until a
+    human re-seats it.
+    """
+    if not isinstance(pack, dict):
+        return False
+    if str(pack.get("state") or "").strip().lower() == "quota_exhausted":
+        return True
+    window = str(pack.get("exhausted_window") or "").strip().lower()
+    if window in _AUTO_EXHAUSTED_WINDOWS:
+        return True
+    return bool(str(pack.get("quota_exhausted_at") or "").strip())
 
 
 def _sync_project_pack_mirrors(project: dict) -> dict:
@@ -1505,6 +1529,11 @@ def _quota_num(val):
 #: record when the failover engine drains an exhausted primary, so the recovery
 #: path can tell *which* window reset and when).
 _EXHAUSTED_WINDOWS = ("five_hour", "seven_day", "spend_guard", "manual")
+
+#: wp-4y0.47: the subset of ``_EXHAUSTED_WINDOWS`` that records an *automatic*
+#: quota exhaustion. ``"manual"`` marks a human decision and is never
+#: auto-recovery / auto-promotion evidence.
+_AUTO_EXHAUSTED_WINDOWS = ("five_hour", "seven_day", "spend_guard")
 
 
 def _parse_iso_ts(val):
@@ -2809,6 +2838,12 @@ def evaluate_project_failover(
     - ``recoverable_pack_ids`` lists the non-primary Packs whose quota has
       recovered (``recovery_eligible``), and the primary's ``exhausted_window``
       / ``exhausted_resets_at`` plus 5h/7d percentages are surfaced for the UI.
+
+    wp-4y0.47: a ``draining``/``quota_exhausted`` Pack becomes an eligible
+    standby or a ``recoverable_pack_ids`` candidate only with recorded
+    automatic exhaustion evidence (auto ``exhausted_window``, ``quota_exhausted_at``,
+    or the ``quota_exhausted`` state itself) and a seated Lead Alpha; a
+    manually drained or leadless Pack stays parked until a human re-seats it.
     """
     proj = project if isinstance(project, dict) else {}
     raw_policy = proj.get("pack_policy")
@@ -2902,10 +2937,15 @@ def evaluate_project_failover(
         def _standby_state_ok(pack):
             # wp-bl9.4: paused Packs stay parked; quota_exhausted/draining
             # Packs are eligible only once their quota has recovered.
+            # wp-4y0.47: additionally they must carry recorded *automatic*
+            # exhaustion evidence — a manually drained Pack stays parked
+            # until a human re-seats it.
             pack_state_entry = str(pack.get("state") or "").strip().lower()
             if pack_state_entry == "paused":
                 return False
             if pack_state_entry in ("quota_exhausted", "draining"):
+                if not _pack_auto_exhaustion_evidence(pack):
+                    return False
                 return bool(pack_quota_map.get(str(pack.get("id")), {}).get("recovery_eligible"))
             return True
 
@@ -3027,12 +3067,17 @@ def evaluate_project_failover(
         auto_failover_skip_reason = "cooldown_active"
 
     primary_id_str = str(primary.get("id")) if primary else None
+    # wp-4y0.47: a Pack counts as recoverable only when it has recorded
+    # automatic exhaustion evidence AND a seated Lead Alpha — the engine must
+    # not advertise a manually drained or leadless Pack as a recovery candidate.
     recoverable_pack_ids = [
         str(p.get("id"))
         for p in packs
         if isinstance(p, dict)
         and p.get("id")
         and str(p.get("id")) != primary_id_str
+        and _pack_has_lead(p)
+        and _pack_auto_exhaustion_evidence(p)
         and pack_quota_map.get(str(p.get("id")), {}).get("recovery_eligible")
     ]
 
@@ -3132,6 +3177,14 @@ def failover_project_pack(
         target_pack = get_project_pack(proj, ref)
         if target_pack is None:
             raise LookupError(f"Pack not found: {ref}")
+        if str(trigger or "manual").strip().lower() == "auto_failover" and not _pack_has_lead(target_pack):
+            # wp-4y0.47: defense in depth behind require_pack_lead in
+            # evaluate_project_failover — an automatic failover may never
+            # promote a leadless Pack. Explicit manual targets stay allowed.
+            raise ValueError(
+                f"Auto-failover target pack '{ref}' has no lead; "
+                "assign a Lead Alpha or fail over manually"
+            )
 
         from_pack_id = proj.get("primary_pack_id")
         # wp-bl9.4: cleaned exhaustion markers for the drained Pack.
@@ -3144,6 +3197,8 @@ def failover_project_pack(
                 # primary's stale exhaustion markers.
                 p.pop("exhausted_window", None)
                 p.pop("exhausted_resets_at", None)
+                # wp-4y0.47: same for the auto-exhaustion stamp.
+                p.pop("quota_exhausted_at", None)
             elif p.get("state") == "active" or p["id"] == from_pack_id:
                 if p.get("state") not in ("paused", "quota_exhausted") or p["id"] == from_pack_id:
                     p["state"] = drain_state
@@ -3259,6 +3314,13 @@ def recover_exhausted_packs(
     stale exhaustion markers are popped, and one ``pack_quota_recovered``
     audit event is appended per Pack.
 
+    wp-4y0.47 lifecycle contract: the sweep only touches Packs with recorded
+    *automatic* exhaustion evidence (:func:`_pack_auto_exhaustion_evidence`)
+    that can seat a Lead Alpha (:func:`_pack_has_lead`). A manually drained
+    Pack (``draining`` without markers), a leadless Pack, and every Pack of a
+    paused/archived project stay exactly as they are — re-seating those is a
+    human decision, never an automatic one.
+
     Returns ``(events, project, full_state)``; ``events`` is empty and nothing
     is written when no Pack is recoverable.
     """
@@ -3273,6 +3335,11 @@ def recover_exhausted_packs(
         proj = next((p for p in state["projects"] if p.get("id") == pid), None)
         if proj is None:
             raise LookupError(f"Project not found: {project_id}")
+        # wp-4y0.47: a paused/archived project's Packs are a human decision —
+        # the automatic recovery sweep never touches them.
+        proj_status = str(proj.get("status") or "").strip().lower()
+        if proj_status in ("paused", "archived"):
+            return [], copy.deepcopy(proj), copy.deepcopy(state)
         raw_policy = proj.get("pack_policy")
         pack_policy = raw_policy if isinstance(raw_policy, dict) else DEFAULT_PACK_POLICY
         threshold_pct = _coerce_int(
@@ -3292,6 +3359,16 @@ def recover_exhausted_packs(
             pack_state_entry = str(p.get("state") or "").strip().lower()
             if pack_state_entry not in ("quota_exhausted", "draining"):
                 continue
+            if not _pack_has_lead(p):
+                # wp-4y0.47: a leadless Pack cannot seat a Lead Alpha even after
+                # recovery; leaving it parked keeps the engine from re-seating a
+                # null-lead Pack through the recover -> promote chain that
+                # stranded project BeatStash on 2026-12-23.
+                continue
+            if not _pack_auto_exhaustion_evidence(p):
+                # wp-4y0.47: no recorded automatic exhaustion (a manual drain or
+                # unknown provenance) — stay parked until a human re-seats it.
+                continue
             quota = _resolve_pack_quota(
                 p,
                 pack_quotas=pack_quotas,
@@ -3307,6 +3384,9 @@ def recover_exhausted_packs(
             p["state"] = "standby"
             p.pop("exhausted_window", None)
             p.pop("exhausted_resets_at", None)
+            # wp-4y0.47: clear the stale auto-exhaustion stamp too, so a LATER
+            # manual drain of this Pack never inherits old evidence.
+            p.pop("quota_exhausted_at", None)
             events.append({
                 "id": "evt_" + uuid.uuid4().hex[:8],
                 "event": "pack_quota_recovered",
@@ -3389,6 +3469,15 @@ def maybe_auto_failover_project(
         last_failover_at=last_failover_at,
     )
     eval_res["recovered_packs"] = [e["pack_id"] for e in recovered_events]
+    # wp-4y0.47: a paused/archived project's Pack roster is a human decision —
+    # the automatic engine never promotes a Pack for them.
+    proj_status = str(proj.get("status") or "").strip().lower()
+    if proj_status in ("paused", "archived"):
+        eval_res["should_auto_failover"] = False
+        eval_res["auto_failover_skip_reason"] = (
+            eval_res.get("auto_failover_skip_reason") or f"project_{proj_status}"
+        )
+        return None, eval_res, copy.deepcopy(proj), copy.deepcopy(state)
     if not eval_res.get("should_auto_failover"):
         if eval_res.get("standby_pack_has_no_lead"):
             # wp-4y0.41: refuse (non-mutating) to strand auto-resume on a
@@ -5132,8 +5221,16 @@ def enrich_projects(
     pack_quotas=None,
     spend_guard=None,
     profiles_by_id=None,
+    archived_ids=None,
 ) -> list:
-    """Return projects enriched with live spend, thread counts, seats, quotas, failover status and bridge badges."""
+    """Return projects enriched with live spend, thread counts, seats, quotas, failover status and bridge badges.
+
+    wp-4y0.47: ``thread_count`` / ``thread_ids`` (project- and pack-level)
+    exclude archived sessions — the row ``archived`` flag OR membership of the
+    session id (or any alias) in the persisted ``archived_ids`` list the server
+    passes in. Spend, running counts and ``last_activity_at`` still reflect
+    every assigned thread, so no history is hidden from the money view.
+    """
     st = _normalize_state(state)
     tp = st["thread_projects"]
     sess_list = list(sessions or [])
@@ -5169,6 +5266,19 @@ def enrich_projects(
 
     pdir = _resolve_projects_dir(projects_dir)
 
+    # wp-4y0.47: reconcile the persisted ``archived_ids`` list with the row-level
+    # flag (same tri-check the server uses in its session list), so thread
+    # counts never inflate with archived threads.
+    aid_set = {str(a).strip() for a in (archived_ids or ()) if str(a or "").strip()}
+
+    def _is_archived_session(sess):
+        if sess.get("archived"):
+            return True
+        sid = str(sess.get("id") or "").strip()
+        if sid and sid in aid_set:
+            return True
+        return any(str(aid).strip() in aid_set for aid in (sess.get("alias_ids") or ()) if str(aid or "").strip())
+
     enriched = []
     for proj in st["projects"]:
         pid = proj["id"]
@@ -5177,6 +5287,7 @@ def enrich_projects(
             key=lambda s: str(s.get("updated_at") or s.get("started_at") or ""),
             reverse=True,
         )
+        active_assigned = [s for s in assigned if not _is_archived_session(s)]
         total_spend = 0.0
         api_spend = 0.0
         running_count = 0
@@ -5203,12 +5314,12 @@ def enrich_projects(
         item["unread_inbox_count"] = _count_unread_inbox(pdir, pid)
         item["fence_warning_count"] = _count_fence_warnings(pdir, pid)
         item["effective_overrides"] = applied
-        item["thread_count"] = len(assigned)
+        item["thread_count"] = len(active_assigned)
         item["running_count"] = running_count
         item["spend_usd"] = round(total_spend, 2)
         item["api_spend_usd"] = round(api_spend, 2)
         item["last_activity_at"] = latest_ts
-        item["thread_ids"] = [str(s.get("id") or "") for s in assigned if s.get("id")]
+        item["thread_ids"] = [str(s.get("id") or "") for s in active_assigned if s.get("id")]
 
         # v3: attribute each assigned session to its Pack via ``thread_packs``;
         # sessions whose thread is not mapped to a Pack count toward the primary.
@@ -5245,11 +5356,14 @@ def enrich_projects(
                     pack_running += 1
             pack_lead = str(pack.get("lead_alpha_handle") or "").strip().lower()
             pack["lead_alpha"] = copy.deepcopy(alpha_by_handle.get(pack_lead)) if pack_lead else None
-            pack["thread_count"] = len(pack_sessions)
+            # wp-4y0.47: thread counts exclude archived sessions (spend/running
+            # above still cover every assigned thread).
+            active_pack_sessions = [s for s in pack_sessions if not _is_archived_session(s)]
+            pack["thread_count"] = len(active_pack_sessions)
             pack["running_count"] = pack_running
             pack["spend_usd"] = round(pack_spend, 2)
             pack["api_spend_usd"] = round(pack_api_spend, 2)
-            pack["thread_ids"] = [str(s.get("id") or "") for s in pack_sessions if s.get("id")]
+            pack["thread_ids"] = [str(s.get("id") or "") for s in active_pack_sessions if s.get("id")]
             pack["worktree_prefix"] = f"{pack.get('slug') or 'pack'}-"
 
         fo_eval = evaluate_project_failover(
@@ -5257,6 +5371,10 @@ def enrich_projects(
             pack_quotas=pack_quotas,
             spend_guard=spend_guard,
             profiles_by_id=profiles_by_id,
+            # wp-4y0.47: the UI's one-click banner posts ``next_pack_id`` back
+            # as an explicit target — never offer a seatless Pack as that
+            # candidate (it can then never be auto-promoted, wp-4y0.41).
+            require_pack_lead=True,
         )
         per_pack_quotas = fo_eval.get("pack_quotas") or {}
         for pack in item.get("packs") or []:

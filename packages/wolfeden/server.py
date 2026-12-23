@@ -1131,6 +1131,14 @@ def _projects_quota_cache_key(st_proj, sessions, *, auto_eval):
     )
 
 
+def _active_archived_ids():
+    """Persisted ``archived_ids`` as an uncapped set (wp-4y0.47 count reconciliation)."""
+    try:
+        return set(_clean_archived_ids(_read_wolfeden_config().get("archived_ids")))
+    except (OSError, ValueError):
+        return set()
+
+
 def _enrich_projects_with_quotas_uncached(st_proj, sessions=None, *, auto_eval=False, spend_guard=None):
     """Enrich projects with live wp-15p quotas, failover status, and opt-in auto-failover."""
     pack_quotas, sg, profiles_by_id = _build_pack_quota_context(spend_guard=spend_guard)
@@ -1154,6 +1162,7 @@ def _enrich_projects_with_quotas_uncached(st_proj, sessions=None, *, auto_eval=F
         pack_quotas=pack_quotas,
         spend_guard=sg,
         profiles_by_id=profiles_by_id,
+        archived_ids=_active_archived_ids(),
     )
     # Attach live Ready-Queue Auto-Wake status (best-effort; never breaks /api/projects).
     if not DEMO_MODE:
@@ -28011,7 +28020,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(200, {
                     "ok": True,
                     "deleted": removed,
-                    "projects": _projects.enrich_projects(st_proj, _list_sessions()),
+                    "projects": _projects.enrich_projects(st_proj, _list_sessions(), archived_ids=_active_archived_ids()),
                     "thread_projects": st_proj["thread_projects"],
                 })
                 return
@@ -29794,7 +29803,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 return
             self._json(200, {
                 "ok": True,
-                "projects": _projects.enrich_projects(st_proj, _list_sessions()),
+                "projects": _projects.enrich_projects(st_proj, _list_sessions(), archived_ids=_active_archived_ids()),
                 "thread_projects": st_proj["thread_projects"],
             })
             return
@@ -29944,9 +29953,13 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 })
                 return
             pq_fo, sg_fo, prof_fo = _build_pack_quota_context()
+            # wp-4y0.47: require_pack_lead so the no-target fallback below can
+            # never resolve to a seatless Pack; an explicit human target_pack_id
+            # still wins and is allowed to be seatless.
             eval_fo = (
                 _projects.evaluate_project_failover(
-                    fo_proj, pack_quotas=pq_fo, spend_guard=sg_fo, profiles_by_id=prof_fo
+                    fo_proj, pack_quotas=pq_fo, spend_guard=sg_fo, profiles_by_id=prof_fo,
+                    require_pack_lead=True,
                 )
                 if fo_proj is not None
                 else {}
@@ -30048,7 +30061,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 "ok": True,
                 "project": proj,
                 "proposal": proj["pending_stack_proposal"],
-                "projects": _projects.enrich_projects(st_proj, _list_sessions()),
+                "projects": _projects.enrich_projects(st_proj, _list_sessions(), archived_ids=_active_archived_ids()),
             })
             return
         if len(parts) == 5 and parts[:2] == ["api", "projects"] and parts[3:] == ["fence-events", "ack"]:
@@ -30153,7 +30166,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 "project": proj,
                 "proposal": resolved_prop,
                 "stack_cutover": cutover_result,
-                "projects": _projects.enrich_projects(st_proj, _list_sessions()),
+                "projects": _projects.enrich_projects(st_proj, _list_sessions(), archived_ids=_active_archived_ids()),
             })
             return
         if len(parts) == 5 and parts[:2] == ["api", "projects"] and parts[3:] == ["seat", "launch"]:
