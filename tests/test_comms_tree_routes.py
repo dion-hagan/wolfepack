@@ -373,11 +373,19 @@ def h(tmp_path):
 
 class TestCommsTreeAuthAndFencing:
     def test_unauthenticated_is_rejected(self, h):
+        # wp-06a.41: a bare loopback GET now rides the strict read-only
+        # exception (tests/test_comms_tree_hud_scope.py covers it), so this
+        # fence test carries a proxy-hop header instead: a forwarded request
+        # is no longer "strictly loopback" and must fail closed with 401.
         conn = http.client.HTTPConnection(
             "127.0.0.1", h.httpd.server_address[1], timeout=15
         )
         try:
-            conn.request("GET", "/api/comms-tree?project_id=" + h.pid_a)
+            conn.request(
+                "GET",
+                "/api/comms-tree?project_id=" + h.pid_a,
+                headers={"X-Forwarded-For": "203.0.113.10"},
+            )
             resp = conn.getresponse()
             status = resp.status
             body = json.loads(resp.read().decode("utf-8"))

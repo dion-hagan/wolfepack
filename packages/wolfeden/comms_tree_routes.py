@@ -24,6 +24,25 @@ Payload shape (all three lists are always present; arrays may be empty)::
                         recently_closed}, ...]
     }
 
+Scope & access (wp-06a.41, Halo hl-aqh.3 follow-up, ref brg_60b7eb8d39)::
+
+* **Strict-loopback read exception.** A GET that presents *no* credential at
+  all (no ``Authorization`` bearer, no ``X-WolfeDen-Thread-Id``, no human
+  session token/cookie, no explicit agent-identity header) and whose effective
+  peer address is loopback (127.0.0.0/8, ::1, ::ffff:127.x) with no
+  proxy/forward hop header (``X-Forwarded-*``, ``Forwarded``,
+  ``X-WolfeDen-Client-IP``, ``X-WolfeDen-Public-*``) and a loopback ``Host``
+  is served read-only as a synthetic Human caller — the ``halo-voice hud``
+  terminal path. Everything else stays fail-closed: a non-loopback peer, any
+  forwarded/proxy header, a foreign ``Host`` (DNS-rebinding guard) or any
+  presented credential takes the normal auth path (401/403 as before).
+* **``?scope=fleet``.** Human, strict-loopback and Den Lead-tier callers may
+  ask for the whole fleet: Den Lead + every project and its live threads in
+  one ``comms_tree.v1`` payload carrying ``scope: "fleet"``, a ``projects[]``
+  summary and per-bead project attribution in ``closing_soon``. The default
+  (and ``?scope=project``) single-project payload is unchanged. Any other
+  agent caller is refused ``403 cross_project_denied``.
+
 Source data (all read-only, no writes, no LLM calls, no credentials):
 
 * **nodes** — ``srv._list_sessions_readonly()`` scoped to the caller's project
@@ -84,12 +103,14 @@ import bridge as _bridge
 import channels as _channels
 import channels_routes as _channels_routes
 import council as _council
+import lan_hub as _lan_hub
 import projects as _projects
 
 __all__ = [
     "SCHEMA_VERSION",
     "handle_get_comms_tree",
     "build_comms_tree",
+    "build_fleet_comms_tree",
 ]
 
 SCHEMA_VERSION = "comms_tree.v1"
@@ -103,6 +124,33 @@ CHANNEL_MSG_SCAN_LIMIT = 50       # newest messages read per channel
 PREVIEW_MAX_CHARS = 280
 LABEL_MAX_CHARS = 120
 SUBJECT_MAX_CHARS = 120
+
+# --- wp-06a.41: strict-loopback read exception & fleet scope -------------------
+# Headers that mark the request as carrying a credential or a proxy hop. Their
+# presence disables the loopback read exception (fail closed): a bearer/thread
+# caller keeps its normal auth + project fence, a human caller is validated by
+# the normal path, and a forwarded/proxied request is never "strictly loopback".
+_CREDENTIAL_HEADERS = (
+    "Authorization",           # agent Bearer token (or any other scheme)
+    "X-WolfeDen-Thread-Id",    # agent thread identity
+    "X-WolfeDen-Human-Token",  # owner session header (server.HUMAN_SESSION_HEADER)
+    "Cookie",                  # human-session / LAN-auth session cookie
+)
+_PROXY_HOP_HEADERS = (
+    "X-Forwarded-For",
+    "Forwarded",
+    "X-Forwarded-Proto",
+    "X-Forwarded-Host",
+    "X-WolfeDen-Client-IP",    # LAN-proxy-supplied client address
+    "X-WolfeDen-Public-Host",  # proxy-managed public host
+    "X-WolfeDen-Public-Port",  # proxy-managed public port
+)
+# Mirrors server._NON_HUMAN_AGENT_TIERS: an explicit agent-identity header is
+# treated as a presented credential too (never rides the loopback exception).
+_AGENT_IDENTITY_TIERS = frozenset({
+    "den_lead", "alpha", "beta", "pup", "reviewer", "agent", "sara",
+})
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 
 # --- status / role vocabularies ----------------------------------------------
 _TERMINAL_STATUSES = frozenset({
@@ -435,11 +483,21 @@ def _progress_pct(bead: dict, bead_id: str, all_beads: list) -> int | None:
     return int(round(100.0 * closed / len(children)))
 
 
-def _closing_soon(beads: list, eta_map: dict, project: dict | None, *, now: datetime.datetime) -> list[dict]:
+def _closing_soon(
+    beads: list,
+    eta_map: dict,
+    project: dict | None,
+    *,
+    now: datetime.datetime,
+    project_by_bead: dict | None = None,
+) -> list[dict]:
+    """Rank closing-soon rows. ``project_by_bead`` (wp-06a.41 fleet scope) maps
+    a bead id to its owning project for per-row attribution; without it every
+    row carries *the* project's name/slug (single-project behaviour, unchanged).
+    """
     now_utc = now if now.tzinfo else now.replace(tzinfo=datetime.timezone.utc)
     window_start = now_utc - datetime.timedelta(hours=CLOSED_WINDOW_HOURS)
-    project_name = _text((project or {}).get("name"), 120) or None
-    project_slug = _text((project or {}).get("slug"), 64) or None
+    proj_map = project_by_bead if isinstance(project_by_bead, dict) else {}
 
     ranked: list[tuple] = []
     for bead in beads:
@@ -468,11 +526,14 @@ def _closing_soon(beads: list, eta_map: dict, project: dict | None, *, now: date
     ranked.sort(key=lambda item: (item[0], item[1], item[2]))
     out: list[dict] = []
     for _phase_rank, _key, bead_id, bead, status, eta, recently_closed in ranked[:CLOSING_SOON_MAX]:
+        src = proj_map.get(bead_id)
+        if not isinstance(src, dict):
+            src = project
         out.append({
             "feature_name": _feature_name(bead, bead_id),
             "bead_id": bead_id,
-            "project_name": project_name,
-            "project_slug": project_slug,
+            "project_name": _text((src or {}).get("name"), 120) or None,
+            "project_slug": _text((src or {}).get("slug"), 64) or None,
             "status": status or None,
             "progress_pct": _progress_pct(bead, bead_id, beads),
             "eta_iso": (str(eta.get("estimated_landing_at") or "").strip() or None) if not recently_closed else None,
@@ -524,6 +585,87 @@ def build_comms_tree(
         "project_id": str(project_id or ""),
         "project_name": _text((project or {}).get("name"), 120) or None,
         "project_slug": _text((project or {}).get("slug"), 64) or None,
+        "nodes": nodes,
+        "edges": edges,
+        "closing_soon": closing,
+    }
+
+
+def build_fleet_comms_tree(
+    *,
+    project_groups: list | None = None,
+    den_lead: dict | None = None,
+    roster: list | None = None,
+    beads: list | None = None,
+    eta_map: dict | None = None,
+    bridge_entries: list | None = None,
+    channel_rows: list | None = None,
+    project_by_bead: dict | None = None,
+    now: datetime.datetime | None = None,
+) -> dict[str, Any]:
+    """Assemble the whole-fleet ``comms_tree.v1`` payload (wp-06a.41).
+
+    Same flat shape as :func:`build_comms_tree` (``nodes[]``, ``edges[]``,
+    ``closing_soon[]``, ``schema_version``) plus ``scope: "fleet"``, a
+    ``projects[]`` summary and per-bead project attribution inside
+    ``closing_soon``. ``project_groups`` is ``[{"project": dict|None,
+    "sessions": [...]}, ...]`` — one entry per project plus, optionally, a
+    ``None``-project entry carrying the Den Lead thread when it maps to no
+    project. Node building, edge derivation and the single-project payload of
+    :func:`build_comms_tree` are reused untouched; a group's nodes keep that
+    group's ``project_slug``.
+    """
+    now_dt = now if isinstance(now, datetime.datetime) else datetime.datetime.now(datetime.timezone.utc)
+    dl = den_lead if isinstance(den_lead, dict) else None
+    nodes: list[dict] = []
+    nodes_by_id: dict[str, dict] = {}
+    token_index: dict[str, str] = {}
+    sessions_out: list = []
+    projects_summary: list[dict] = []
+    seen_ids: set[str] = set()
+    for group in project_groups or []:
+        if not isinstance(group, dict):
+            continue
+        sessions = [s for s in (group.get("sessions") or []) if isinstance(s, dict)]
+        sessions_out.extend(sessions)
+        project = group.get("project") if isinstance(group.get("project"), dict) else None
+        g_nodes, g_by_id, g_tokens = _build_nodes(
+            sessions, project=project, den_lead=dl, roster=roster or [],
+        )
+        for node in g_nodes:
+            if node["id"] in seen_ids:
+                continue
+            seen_ids.add(node["id"])
+            nodes.append(node)
+            nodes_by_id[node["id"]] = node
+        for token, node_id in g_tokens.items():
+            token_index.setdefault(token, node_id)
+        if project is not None:
+            pid = str(project.get("id") or "").strip()
+            if pid:
+                projects_summary.append({
+                    "id": pid,
+                    "name": _text(project.get("name"), 120) or None,
+                    "slug": _text(project.get("slug"), 64) or None,
+                })
+    nodes.sort(key=lambda n: (_TIER_RANK.get(n["tier"], 9), n["label"].lower(), n["id"]))
+    edges = _build_edges(
+        sessions_out, nodes_by_id, token_index,
+        bridge_entries or [], channel_rows or [],
+    )
+    closing = _closing_soon(
+        beads or [], eta_map or {}, None, now=now_dt,
+        project_by_bead=project_by_bead,
+    )
+    return {
+        "ok": True,
+        "schema_version": SCHEMA_VERSION,
+        "scope": "fleet",
+        "generated_at": _now_iso_z(now_dt),
+        "project_id": "",
+        "project_name": None,
+        "project_slug": None,
+        "projects": projects_summary,
         "nodes": nodes,
         "edges": edges,
         "closing_soon": closing,
@@ -692,20 +834,286 @@ def _allowed_roots(project: dict | None) -> list:
     return roots
 
 
+def _fleet_projects() -> list:
+    """Every registered project (state order), for ``?scope=fleet`` (wp-06a.41)."""
+    try:
+        state = _projects.load_projects_state() or {}
+    except Exception:
+        return []
+    out: list = []
+    for project in (state.get("projects") or []):
+        if isinstance(project, dict) and str(project.get("id") or "").strip():
+            out.append(project)
+    return out
+
+
+def _collect_fleet(srv, projects_list: list, *, include_archived: bool,
+                   den_lead: dict | None, roster: list) -> dict:
+    """Merge the per-project collectors into one fleet dataset (wp-06a.41).
+
+    Sessions, beads, ETAs, bridge memos and channel rows are gathered exactly
+    as the single-project route gathers them — once per project — then merged.
+    Bead ids are de-duplicated (first project wins) so two projects sharing a
+    bd root never triple-count a row in ``closing_soon`` / ``progress_pct``.
+    The Den Lead thread rides the fleet even when it resolves to no project:
+    ``_collect_sessions(srv, "")`` returns the unmapped remainder under the
+    same archived filter.
+    """
+    project_groups: list[dict] = []
+    sessions_out: list = []
+    beads_out: list = []
+    bridge_out: list = []
+    channel_out: list = []
+    eta_map: dict = {}
+    project_by_bead: dict = {}
+    seen_bead_ids: set = set()
+    seen_session_ids: set = set()
+    for project in projects_list or []:
+        pid = str(project.get("id") or "").strip()
+        if not pid:
+            continue
+        sessions = [
+            s for s in _collect_sessions(srv, pid, include_archived=include_archived)
+            if str(s.get("id") or "").strip() not in seen_session_ids
+        ]
+        for s in sessions:
+            seen_session_ids.add(str(s.get("id") or "").strip())
+        project_groups.append({"project": project, "sessions": sessions})
+        sessions_out.extend(sessions)
+        proj_beads, active_beads = _collect_beads(project, allowed_roots=_allowed_roots(project))
+        for bead in proj_beads:
+            bid = str(bead.get("id") or "").strip()
+            if not bid or bid in seen_bead_ids:
+                continue
+            seen_bead_ids.add(bid)
+            beads_out.append(bead)
+            project_by_bead[bid] = project
+        try:
+            eta = _beads_store.compute_beads_eta(
+                active_beads, all_beads=proj_beads, sessions=sessions, project_id=pid,
+            )
+        except Exception:
+            eta = {}
+        if isinstance(eta, dict):
+            eta_map.update(eta)
+        bridge_out.extend(_collect_bridge_entries(pid, roster))
+        channel_out.extend(_collect_channel_rows(pid))
+    dl_tid = str((den_lead or {}).get("thread_id") or "").strip()
+    if dl_tid and dl_tid not in seen_session_ids:
+        for s in _collect_sessions(srv, "", include_archived=include_archived):
+            if str(s.get("id") or "").strip() == dl_tid:
+                project_groups.append({"project": None, "sessions": [s]})
+                sessions_out.append(s)
+                seen_session_ids.add(dl_tid)
+                break
+    return {
+        "project_groups": project_groups,
+        "sessions": sessions_out,
+        "beads": beads_out,
+        "eta_map": eta_map,
+        "bridge_entries": bridge_out,
+        "channel_rows": channel_out,
+        "project_by_bead": project_by_bead,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Caller resolution & the strict-loopback read exception (wp-06a.41)
+# ---------------------------------------------------------------------------
+
+
+def _header_present(headers, name: str) -> bool:
+    """True when *headers* carries a non-empty value for *name* (never raises)."""
+    try:
+        return bool(str(headers.get(name) or "").strip())
+    except Exception:
+        return False
+
+
+def _host_is_loopback(headers) -> bool:
+    """True when the ``Host`` header names a loopback host (DNS-rebinding guard).
+
+    A browser page whose DNS was re-pointed at 127.0.0.1 still connects over a
+    loopback peer, but its ``Host`` carries the attacker's origin; refusing the
+    read exception there keeps the loopback privilege tied to a local client
+    (terminal/curl on 127.0.0.1, ::1 or localhost), not to any web page.
+    """
+    try:
+        host_hdr = str(headers.get("Host") or "").strip()
+    except Exception:
+        return False
+    if not host_hdr:
+        return False
+    host = host_hdr
+    if host.startswith("["):  # [::1]:port
+        end = host.find("]")
+        host = host[1:end] if end > 0 else host[1:]
+    elif host.count(":") == 1:  # ipv4/hostname:port
+        host = host.rsplit(":", 1)[0]
+    return host.strip().strip(".").lower() in _LOOPBACK_HOSTS
+
+
+def _peer_remote_addr(handler) -> str:
+    """The effective client address: the handler's LAN-hub view, else socket peer."""
+    fn = getattr(handler, "_lan_hub_remote_addr", None)
+    if callable(fn):
+        try:
+            addr = str(fn() or "").strip()
+            if addr:
+                return addr
+        except Exception:
+            pass
+    ca = getattr(handler, "client_address", None)
+    if isinstance(ca, (tuple, list)) and len(ca) >= 1 and ca[0]:
+        return str(ca[0])
+    return ""
+
+
+def _is_bare_loopback_get(handler) -> bool:
+    """True only for a truly credential-free request from a loopback peer.
+
+    Fail closed in every direction: any presented credential (agent bearer,
+    thread id, human token/cookie, explicit agent-identity header), any
+    proxy/forward hop header, a foreign or missing ``Host``, or a non-loopback
+    peer address disables the read-only exception and the normal auth path —
+    which 401s — applies instead.
+    """
+    headers = getattr(handler, "headers", None)
+    if headers is None:
+        return False
+    if any(_header_present(headers, name) for name in _CREDENTIAL_HEADERS):
+        return False
+    if any(_header_present(headers, name) for name in _PROXY_HOP_HEADERS):
+        return False
+    try:
+        scope_hdr = str(headers.get("X-WolfeDen-Scope") or "").strip().lower()
+    except Exception:
+        scope_hdr = ""
+    if scope_hdr and scope_hdr != "human":
+        return False
+    for hdr_name in ("X-WolfeDen-Role", "X-WolfeDen-Actor"):
+        try:
+            val = str(headers.get(hdr_name) or "").strip().lower()
+        except Exception:
+            val = ""
+        if val in _AGENT_IDENTITY_TIERS:
+            return False
+    if not _host_is_loopback(headers):
+        return False
+    return _lan_hub.is_loopback_address(_peer_remote_addr(handler))
+
+
+def _loopback_readonly_caller() -> dict:
+    """Synthetic owner-equivalent caller for the strict-loopback read exception.
+
+    Mirrors the human branch of ``server._resolve_caller_from_headers`` so
+    ``_resolve_project_for_caller`` applies the same Human fence (must name a
+    project, may read any of them) and ``?scope=fleet`` is allowed.
+    """
+    return {
+        "kind": "human",
+        "authenticated": True,
+        "thread_id": "",
+        "tier": "human",
+        "project_id": "",
+        "alpha_handle": "",
+        "scope": "den",
+    }
+
+
+def _resolve_route_caller(handler):
+    """This request's caller dict, or ``None`` when a 401 was already sent.
+
+    Identical to ``handler._require_authenticated_caller(drain_body=True)``
+    except that a credential-free strict-loopback GET is served read-only as
+    the synthetic Human caller instead of a 401 (wp-06a.41, the Halo
+    ``halo-voice hud`` terminal path).
+    """
+    if _is_bare_loopback_get(handler):
+        return _loopback_readonly_caller()
+    return handler._require_authenticated_caller(drain_body=True)
+
+
+def _fleet_scope_refusal(caller):
+    """``(status, body)`` when this caller may not read the whole fleet, else ``None``.
+
+    wp-06a.41: ``?scope=fleet`` is Human / strict-loopback / Den Lead only.
+    Project-scoped agents (and every other non-Den-Lead agent tier) fail
+    closed with ``403 cross_project_denied``.
+    """
+    if not isinstance(caller, dict):
+        return (401, {"ok": False, "error": "authentication required", "code": "unauthenticated"})
+    if caller.get("kind") == "human" and caller.get("authenticated"):
+        return None
+    if (
+        caller.get("kind") == "agent"
+        and caller.get("authenticated")
+        and str(caller.get("tier") or "").strip().lower() == "den_lead"
+    ):
+        return None
+    return (
+        403,
+        {
+            "ok": False,
+            "error": "cross-project access denied: ?scope=fleet is limited to Human, loopback and Den Lead callers",
+            "code": "cross_project_denied",
+        },
+    )
+
+
 # ---------------------------------------------------------------------------
 # HTTP handler
 # ---------------------------------------------------------------------------
 
 
 def handle_get_comms_tree(handler, path: str, parts: list, query: dict, *, srv=None) -> bool:
-    """Handle ``GET /api/comms-tree``. ``False`` when the path shape does not match."""
+    """Handle ``GET /api/comms-tree``. ``False`` when the path shape does not match.
+
+    wp-06a.41: ``?scope=fleet`` (Human / strict-loopback / Den Lead only)
+    returns the whole fleet; every other request keeps the single-project
+    behaviour byte-for-byte, with the strict-loopback read exception applied
+    at caller resolution (see ``_resolve_route_caller``).
+    """
     if len(parts) < 2 or parts[0] != "api" or parts[1] != "comms-tree":
         return False
     if len(parts) > 2:
         handler._json(404, {"ok": False, "error": f"unknown route: {path}", "code": "not_found"})
         return True
-    caller = handler._require_authenticated_caller(drain_body=True)
+    caller = _resolve_route_caller(handler)
     if caller is None:
+        return True
+    if _q1(query, "scope").strip().lower() == "fleet":
+        refusal = _fleet_scope_refusal(caller)
+        if refusal:
+            handler._json(refusal[0], refusal[1])
+            return True
+        include_archived = _q1(query, "include_archived").strip().lower() in ("1", "true", "yes", "on")
+        try:
+            den_lead = _projects.load_den_lead()
+        except Exception:
+            den_lead = {}
+        if not isinstance(den_lead, dict):
+            den_lead = {}
+        try:
+            roster = _council.list_alphas()
+        except Exception:
+            roster = []
+        if not isinstance(roster, list):
+            roster = []
+        collected = _collect_fleet(
+            srv, _fleet_projects(),
+            include_archived=include_archived, den_lead=den_lead, roster=roster,
+        )
+        handler._json(200, build_fleet_comms_tree(
+            project_groups=collected["project_groups"],
+            den_lead=den_lead,
+            roster=roster,
+            beads=collected["beads"],
+            eta_map=collected["eta_map"],
+            bridge_entries=collected["bridge_entries"],
+            channel_rows=collected["channel_rows"],
+            project_by_bead=collected["project_by_bead"],
+        ))
         return True
     pid, refusal = _channels_routes._resolve_project_for_caller(
         caller, _q1(query, "project_id") or _q1(query, "pid")
