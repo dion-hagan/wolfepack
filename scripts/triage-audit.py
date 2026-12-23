@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Portfolio triage audit for a WolfePack / WolfeDen Beads backlog.
 
-Collects the git-native Beads backlog (``bd list --json`` in the current repo,
-or a saved snapshot via ``--beads-file``) plus the live session roster
+Collects the git-native Beads backlog (``bd list --all --json`` in the current
+repo, or a saved snapshot via ``--beads-file``) plus the live session roster
 (``GET http://127.0.0.1:4100/api/sessions``, or ``--sessions-file``), runs six
 read-only detectors, and emits either a compact human-readable report or a
 machine-readable ``--json`` document. The ``/triage`` skill
@@ -11,9 +11,10 @@ machine-readable ``--json`` document. The ``/triage`` skill
 Detectors
 =========
 
-(a) ``priority_inflation``   P0/P1 beads occupy more than one third of the
-    active (``open`` + ``in_progress``) backlog: when everything is urgent,
-    nothing is.
+(a) ``priority_inflation``   P0/P1 non-epic beads occupy more than one third
+    of the active (``open`` + ``in_progress``) backlog: when everything is
+    urgent, nothing is. Epics are excluded so Initiative shells never skew
+    task inflation or leak into the promote/demote move buckets.
 (b) ``zombie_in_progress``   ``in_progress`` beads with no living worker: no
     assignee, or an assignee with no live session and no live linked thread.
 (c) ``broken_dag_order``     an ``in_progress`` bead whose blocking dependency
@@ -43,6 +44,9 @@ back to the unassigned-claim rule only). ``--sessions-file`` wins over
 ``--sessions-url``. An explicitly passed ``--beads-file`` / ``--sessions-file``
 that cannot be read or parsed is a usage error (exit code 2).
 
+``bd`` resolution honours ``WOLFEPACK_BD_BIN`` (``shlex``-split; a ``.py``
+target runs under the current interpreter) before falling back to PATH ``bd``.
+
 Input contract
 ==============
 
@@ -66,9 +70,11 @@ of bead rows, or an object carrying the list under ``beads`` / ``data`` /
 Sessions (``--sessions-file``, ``--sessions-url``): a JSON list, or an object
 carrying the list under ``sessions``. A session counts as *live* when its
 ``status`` is ``running`` / ``idle`` / ``blocked``; it matches a bead when the
-bead id or assignee appears (case-insensitively) in its ``id`` / ``title`` /
-``display_title`` / ``label`` / ``name`` text. ``WOLFEDEN_THREAD_TOKEN``, when
-set, is sent as a Bearer header on the URL fetch (never printed).
+bead id or assignee appears (case-insensitively, on alphanumeric boundaries so
+``wp-1`` never matches ``wp-12``) in its ``id`` / ``title`` / ``display_title``
+/ ``label`` / ``name`` text. ``WOLFEDEN_THREAD_TOKEN``, when set, is sent as a
+Bearer header only when the URL host is loopback (``127.0.0.1`` / ``localhost``
+/ ``::1``); the token is never printed.
 """
 from __future__ import annotations
 
@@ -78,8 +84,10 @@ import json
 import os
 import pathlib
 import re
+import shlex
 import subprocess
 import sys
+import urllib.parse
 import urllib.request
 
 DEFAULT_SESSIONS_URL = "http://127.0.0.1:4100/api/sessions"
@@ -99,6 +107,9 @@ LIVE_THREAD_STATUSES = frozenset({"running", "blocked"})
 
 # P0/P1 occupying more than this fraction of active beads is inflation.
 PRIORITY_INFLATION_RATIO = 1.0 / 3.0
+
+# The WolfeDen session token is only sent to these hosts (never off-box).
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 # Token Jaccard similarity at or above this is a near-duplicate title hint.
 NEAR_DUPLICATE_JACCARD = 0.8
@@ -256,14 +267,33 @@ def _extract_session_rows(payload):
     return []
 
 
+def _bd_command():
+    """The ``bd`` argv prefix: ``$WOLFEPACK_BD_BIN`` when set, else PATH ``bd``.
+
+    Mirrors the wolfeden convention (``beads_store.resolve_bd_command``): the
+    value is split with ``shlex`` (so quoted paths work) and a ``.py`` target
+    runs under the current interpreter (``sys.executable`` prepended).
+    """
+    configured = os.environ.get("WOLFEPACK_BD_BIN", "").strip()
+    if configured:
+        cmd = shlex.split(configured)
+        if cmd and cmd[0].lower().endswith(".py"):
+            cmd = [sys.executable] + cmd
+        if cmd:
+            return cmd
+    return ["bd"]
+
+
 def load_beads(beads_file=None, cwd=None, runner=None):
     """Return ``(rows, source, warnings)`` for the bead backlog.
 
     ``--beads-file`` (an explicit snapshot) wins; an unreadable or malformed
-    file raises ``ValueError`` (a usage error). Without it, ``bd list --json``
-    runs in ``cwd`` (default: the process cwd); a missing ``bd``, a non-zero
-    exit, or unparseable output degrades gracefully to an empty backlog plus a
-    warning. ``runner`` overrides ``subprocess.run`` for tests.
+    file raises ``ValueError`` (a usage error). Without it, ``bd list --all
+    --json`` runs in ``cwd`` (default: the process cwd) - ``--all`` includes
+    closed beads so ``counts.closed`` and duplicate exclusion work on live
+    runs (``bd list`` hides them by default since bd 1.4.0). A missing ``bd``,
+    a non-zero exit, or unparseable output degrades gracefully to an empty
+    backlog plus a warning. ``runner`` overrides ``subprocess.run`` for tests.
     """
     if beads_file:
         path = pathlib.Path(beads_file)
@@ -284,7 +314,7 @@ def load_beads(beads_file=None, cwd=None, runner=None):
     if cwd:
         run_kw["cwd"] = str(cwd)
     try:
-        proc = run(["bd", "list", "--json"], **run_kw)
+        proc = run(_bd_command() + ["list", "--all", "--json"], **run_kw)
     except (OSError, subprocess.SubprocessError) as exc:
         return [], "bd:list", [f"bd unavailable ({exc}); auditing an empty backlog"]
     if getattr(proc, "returncode", 1) != 0:
@@ -303,7 +333,9 @@ def load_sessions(sessions_file=None, sessions_url=None, timeout=SESSION_TIMEOUT
     unreadable or malformed file raises ``ValueError``. The URL fetch degrades
     gracefully: any network/HTTP/JSON failure yields an empty roster with
     ``ok=False`` plus a warning, so an offline WolfeDen never crashes the
-    audit. ``WOLFEDEN_THREAD_TOKEN``, when set, is sent as a Bearer header.
+    audit. ``WOLFEDEN_THREAD_TOKEN``, when set, is sent as a Bearer header
+    **only** when the URL host is loopback (``127.0.0.1`` / ``localhost`` /
+    ``::1``) - the token never leaves the box, and is never printed.
     """
     if sessions_file:
         path = pathlib.Path(sessions_file)
@@ -320,7 +352,11 @@ def load_sessions(sessions_file=None, sessions_url=None, timeout=SESSION_TIMEOUT
     url = sessions_url or DEFAULT_SESSIONS_URL
     headers = {"Accept": "application/json"}
     token = os.environ.get("WOLFEDEN_THREAD_TOKEN")
-    if token:
+    try:
+        host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    except ValueError:
+        host = ""
+    if token and host in LOOPBACK_HOSTS:
         headers["Authorization"] = f"Bearer {token}"
     try:
         request = urllib.request.Request(url, headers=headers)
@@ -352,6 +388,19 @@ def _session_is_live(session):
     return _session_status(session) in LIVE_SESSION_STATUSES
 
 
+def _needle_in(needle, haystack):
+    """Boundary-aware membership: ``wp-1`` never matches ``wp-12``.
+
+    The match must sit on alphanumeric boundaries (string start/end or a
+    non-alphanumeric neighbour), so bead ids and assignee names of different
+    lengths cannot cross-match. Empty needles never match.
+    """
+    if not needle:
+        return False
+    return re.search(r"(?<![a-z0-9])" + re.escape(needle) + r"(?![a-z0-9])",
+                     haystack) is not None
+
+
 def bead_has_live_thread(bead):
     """True when the bead's enriched WolfeDen links show a running/blocked thread."""
     wolf = bead.get("wolfeden")
@@ -370,8 +419,13 @@ def bead_has_live_thread(bead):
 
 
 def detect_priority_inflation(beads):
-    """(a) P0/P1 share of the active backlog against ``PRIORITY_INFLATION_RATIO``."""
-    active = [b for b in beads if bead_status(b) in ACTIVE_STATUSES]
+    """(a) P0/P1 share of the active backlog against ``PRIORITY_INFLATION_RATIO``.
+
+    Epics are excluded: an Initiative shell carrying a headline priority is
+    not task inflation (matching detector (f)'s epic handling).
+    """
+    active = [b for b in beads
+              if bead_status(b) in ACTIVE_STATUSES and issue_type(b) != "epic"]
     p0 = [b for b in active if bead_priority(b) == 0]
     p1 = [b for b in active if bead_priority(b) == 1]
     high = sorted(p0 + p1, key=lambda b: (bead_priority(b) or 0, bead_id(b)))
@@ -414,7 +468,7 @@ def detect_zombie_in_progress(beads, sessions, sessions_ok):
         assignee_cf = assignee.casefold()
         if sessions_ok:
             matched = any(
-                live and ((bid_cf and bid_cf in hay) or (assignee_cf and assignee_cf in hay))
+                live and (_needle_in(bid_cf, hay) or _needle_in(assignee_cf, hay))
                 for hay, live in live_hay
             )
             if matched:
@@ -596,8 +650,9 @@ def _unresolved_blockers(bead, by_id):
 def suggest_moves(beads, findings):
     """Group the findings into the /triage report-card buckets.
 
-    - ``promote``: open beads with no unresolved dependency blockers, highest
-      priority first - ready to claim or schedule.
+    - ``promote``: open non-epic beads with no unresolved dependency blockers,
+      highest priority first - ready to claim or schedule. Epics never enter
+      the promote/demote buckets: they are containers, not work to claim.
     - ``demote_defer``: release zombie claims; when priority inflation is
       flagged, review P1 beads for demotion to P2 (P0 demotions stay a CEO
       call and are never a sweep default).
@@ -614,6 +669,8 @@ def suggest_moves(beads, findings):
     ready = []
     for bead in beads:
         if bead_status(bead) != OPEN:
+            continue
+        if issue_type(bead) == "epic":
             continue
         if _unresolved_blockers(bead, by_id):
             continue
@@ -645,6 +702,12 @@ def suggest_moves(beads, findings):
         threshold_pct = inflation.get("threshold", 0.0) * 100
         for item in inflation.get("beads") or []:
             if item.get("priority") != 1:
+                continue
+            # Defensive: epics never enter the demote bucket (the inflation
+            # detector already excludes them; this keeps the bucket honest if
+            # a hand-built findings dict ever carries an epic).
+            epic = by_id.get(item.get("id", ""))
+            if epic is not None and issue_type(epic) == "epic":
                 continue
             moves.append({
                 "bucket": BUCKET_DEMOTE,

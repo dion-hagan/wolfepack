@@ -37,7 +37,9 @@ Beads, and only two things constrain it:
 
 ### 1. Collect the audit
 
-From the project repo root (the script runs `bd list --json` in the current directory):
+From the project repo root (the script runs `bd list --all --json` in the current
+directory, so closed beads are included; if `bd` lives off PATH, set
+`WOLFEPACK_BD_BIN`):
 
 ```bash
 python <wolfepack-path>/scripts/triage-audit.py --json
@@ -69,7 +71,7 @@ python <wolfepack-path>/scripts/triage-audit.py --json --sessions-url http://127
 
 | # | Key | Flags |
 | --- | --- | --- |
-| a | `priority_inflation` | P0/P1 beads over one third of the active (`open` + `in_progress`) backlog |
+| a | `priority_inflation` | P0/P1 **non-epic** beads over one third of the active (`open` + `in_progress`) backlog (epics never skew task inflation, matching (f)) |
 | b | `zombie_in_progress` | `in_progress` with no assignee, or an assignee with no live session and no live linked thread |
 | c | `broken_dag_order` | `in_progress` bead whose blocking dependency is still `open` / `in_progress` (`parent-child` grouping edges excluded) |
 | d | `assignee_typos` | assignee starting with `-` (a `--notes` / `--json` CLI flag leaked into `bd update --assignee`); scanned on every bead |
@@ -77,9 +79,10 @@ python <wolfepack-path>/scripts/triage-audit.py --json --sessions-url http://127
 | f | `initiative_orphans` | non-epic active bead with no parent epic |
 
 `moves` groups the same findings into the three report-card buckets: `promote`
-(open, unblocked, ready to claim), `demote_defer` (release zombie claims; review inflated
-P1s for demotion to P2) and `consolidate_hygiene` (merges, typo fixes, re-parenting,
-re-sequencing).
+(open, unblocked, non-epic, ready to claim), `demote_defer` (release zombie claims; review
+inflated P1s for demotion to P2) and `consolidate_hygiene` (merges, typo fixes, re-parenting,
+re-sequencing). Epics never enter the promote/demote buckets: they are containers, not work
+to claim.
 
 ### 3. Render the HTML report card
 

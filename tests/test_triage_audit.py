@@ -11,7 +11,9 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 import pathlib
+import sys
 import tempfile
 import types
 import unittest
@@ -59,6 +61,14 @@ def _write_json(directory, name, payload):
     path = pathlib.Path(directory) / name
     path.write_text(json.dumps(payload), encoding="utf-8")
     return str(path)
+
+
+def _run_cli(argv):
+    """Run ``triage.main(argv)`` capturing stdout/stderr; return (rc, out, err)."""
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        rc = triage.main(argv)
+    return rc, out.getvalue(), err.getvalue()
 
 
 class _FakeResponse:
@@ -146,6 +156,21 @@ class TestPriorityInflation(unittest.TestCase):
         self.assertFalse(result["flagged"])
         self.assertEqual(result["ratio"], 0.0)
 
+    def test_epics_excluded_from_active_and_high_counts(self):
+        # An epic shell at P0 must not skew task inflation: with it counted the
+        # ratio would be 3/7 = 0.43 (flagged); without it, 2/6 = 1/3 (not above).
+        beads = [
+            _bead("wp-epic", priority=0, issue_type="epic"),
+            _bead("wp-1", priority=0), _bead("wp-2", priority=0),
+            _bead("wp-3", priority=2), _bead("wp-4", priority=3),
+            _bead("wp-5", priority=4), _bead("wp-6", priority=4),
+        ]
+        result = triage.detect_priority_inflation(beads)
+        self.assertEqual(result["active_count"], 6)
+        self.assertEqual(result["p0_count"], 2)
+        self.assertEqual(result["p0_p1_count"], 2)
+        self.assertFalse(result["flagged"])
+
 
 # --- (b) zombie in_progress ----------------------------------------------------------
 
@@ -211,6 +236,23 @@ class TestZombieInProgress(unittest.TestCase):
         beads = [_bead("wp-1", status="open", assignee="ghost-pup"),
                  _bead("wp-2", status="blocked", assignee="ghost-pup")]
         self.assertEqual(triage.detect_zombie_in_progress(beads, [], True), [])
+
+    def test_bead_id_match_is_boundary_aware(self):
+        # "wp-1" must not exempt via a session working "wp-12".
+        beads = [_bead("wp-1", status="in_progress", assignee="someone")]
+        sessions = [_session("s-2", title="working wp-12 now")]
+        findings = triage.detect_zombie_in_progress(beads, sessions, True)
+        self.assertEqual([f["id"] for f in findings], ["wp-1"])
+
+    def test_assignee_match_is_boundary_aware(self):
+        beads = [_bead("wp-1", status="in_progress", assignee="worker-pup-1")]
+        sessions = [_session("s-3", title="worker-pup-12")]
+        self.assertEqual(len(triage.detect_zombie_in_progress(beads, sessions, True)), 1)
+
+    def test_exact_ids_still_match_at_boundaries(self):
+        beads = [_bead("wp-1", status="in_progress", assignee="worker-pup-1")]
+        sessions = [_session("s-4", title="idle (worker-pup-1)")]
+        self.assertEqual(triage.detect_zombie_in_progress(beads, sessions, True), [])
 
 
 # --- (c) broken DAG order --------------------------------------------------------------
@@ -529,6 +571,101 @@ class TestLoadSessions(unittest.TestCase):
         self.assertEqual(len(warnings), 1)
 
 
+class TestBdCommandResolution(unittest.TestCase):
+    """SF-1/SF-2: the ``bd`` argv (`list --all --json`) and WOLFEPACK_BD_BIN."""
+
+    def _capture_cmd(self, env):
+        captured = {}
+
+        def runner(cmd, **kwargs):
+            captured["cmd"] = cmd
+            return types.SimpleNamespace(returncode=0, stdout="[]")
+
+        # Targeted env swap (never clear the whole environment: on Windows a
+        # cleared env makes child-process startup fall back to cwd-relative
+        # cache paths and litter the repo).
+        with mock.patch.dict(os.environ):
+            os.environ.pop("WOLFEPACK_BD_BIN", None)
+            os.environ.update(env)
+            triage.load_beads(runner=runner)
+        return captured["cmd"]
+
+    def test_default_argv_uses_all_flag(self):
+        self.assertEqual(self._capture_cmd({}), ["bd", "list", "--all", "--json"])
+
+    def test_env_var_binary_replaces_path_bd(self):
+        cmd = self._capture_cmd({"WOLFEPACK_BD_BIN": "C:/tools/bd.exe"})
+        self.assertEqual(cmd, ["C:/tools/bd.exe", "list", "--all", "--json"])
+
+    def test_env_var_python_script_prepends_interpreter(self):
+        cmd = self._capture_cmd({"WOLFEPACK_BD_BIN": "tools/my_bd.py --verbose"})
+        self.assertEqual(cmd, [sys.executable, "tools/my_bd.py", "--verbose",
+                               "list", "--all", "--json"])
+
+    def test_env_var_blank_falls_back_to_path(self):
+        self.assertEqual(self._capture_cmd({"WOLFEPACK_BD_BIN": "   "}),
+                         ["bd", "list", "--all", "--json"])
+
+
+class TestSessionAuthHeader(unittest.TestCase):
+    """Polish: the WolfeDen token only rides loopback URLs, and never leaks."""
+
+    TOKEN = "unit-test-token-never-log"
+
+    def _capture(self, url, token=TOKEN):
+        recorded = {}
+
+        def fake_urlopen(request, **kwargs):
+            recorded["request"] = request
+            raise urllib.error.URLError("down")
+
+        with mock.patch.dict(os.environ):
+            os.environ.pop("WOLFEDEN_THREAD_TOKEN", None)
+            if token is not None:
+                os.environ["WOLFEDEN_THREAD_TOKEN"] = token
+            with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+                rows, ok, source, warnings = triage.load_sessions(sessions_url=url)
+        return recorded, rows, ok, warnings
+
+    def test_loopback_host_gets_bearer(self):
+        recorded, rows, ok, _ = self._capture("http://127.0.0.1:4100/api/sessions")
+        self.assertFalse(ok)
+        self.assertEqual(recorded["request"].get_header("Authorization"),
+                         f"Bearer {self.TOKEN}")
+
+    def test_localhost_and_ipv6_loopback_get_bearer(self):
+        for url in ("http://localhost:4100/api/sessions",
+                    "http://[::1]:4100/api/sessions"):
+            recorded, _, _, _ = self._capture(url)
+            self.assertEqual(recorded["request"].get_header("Authorization"),
+                             f"Bearer {self.TOKEN}", url)
+
+    def test_non_loopback_host_gets_no_bearer(self):
+        recorded, _, _, _ = self._capture("https://den.example.com/api/sessions")
+        self.assertIsNone(recorded["request"].get_header("Authorization"))
+
+    def test_no_token_env_no_header_even_on_loopback(self):
+        recorded, _, _, _ = self._capture("http://127.0.0.1:4100/api/sessions", token=None)
+        self.assertIsNone(recorded["request"].get_header("Authorization"))
+
+    def test_token_never_leaks_in_cli_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            beads_path = _write_json(tmp, "beads.json", [_bead("wp-1")])
+
+            def fake_urlopen(request, **kwargs):
+                raise urllib.error.URLError("down")
+
+            with mock.patch.dict(os.environ):
+                os.environ["WOLFEDEN_THREAD_TOKEN"] = self.TOKEN
+                with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+                    rc, out, err = _run_cli(["--json", "--beads-file", beads_path,
+                                             "--sessions-url",
+                                             "https://den.example.com/api/sessions"])
+        self.assertEqual(rc, 0)
+        self.assertNotIn(self.TOKEN, out)
+        self.assertNotIn(self.TOKEN, err)
+
+
 # --- suggested moves ------------------------------------------------------------------------
 
 
@@ -611,6 +748,32 @@ class TestSuggestMoves(unittest.TestCase):
         self.assertIn("attach to a parent epic", hygiene["wp-orphan"])
         self.assertIn("re-sequence", hygiene["wp-run"])
 
+    def test_epic_never_lands_in_promote_or_demote(self):
+        beads = [_bead("wp-epic", status="open", priority=1, issue_type="epic")]
+        moves = self._moves_for(beads)
+        self.assertEqual([m for m in moves if m["bucket"] == triage.BUCKET_PROMOTE], [])
+        self.assertEqual([m for m in moves if m["bucket"] == triage.BUCKET_DEMOTE], [])
+
+    def test_demote_bucket_skips_epics_even_if_flagged(self):
+        # Defensive: a hand-built findings dict carrying an epic P1 must not
+        # leak it into the demote bucket.
+        beads = [
+            _bead("wp-epic", priority=1, issue_type="epic"),
+            _bead("wp-1", priority=1), _bead("wp-2", priority=2), _bead("wp-3", priority=3),
+        ]
+        findings = {
+            "priority_inflation": {
+                "flagged": True, "ratio": 0.5, "threshold": 0.333,
+                "beads": [{"id": "wp-epic", "title": "Bead wp-epic", "priority": 1}],
+            },
+            "zombie_in_progress": [], "broken_dag_order": [], "assignee_typos": [],
+            "duplicate_titles": {"groups": [], "near_pairs": []},
+            "initiative_orphans": [],
+        }
+        moves = triage.suggest_moves(beads, findings)
+        demote_ids = [m["bead_id"] for m in moves if m["bucket"] == triage.BUCKET_DEMOTE]
+        self.assertNotIn("wp-epic", demote_ids)
+
 
 # --- audit assembly and rendering --------------------------------------------------------------
 
@@ -652,10 +815,7 @@ class TestAuditTriage(unittest.TestCase):
 
 class TestCli(unittest.TestCase):
     def _run(self, argv):
-        out, err = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            rc = triage.main(argv)
-        return rc, out.getvalue(), err.getvalue()
+        return _run_cli(argv)
 
     def test_json_output_with_snapshot_files(self):
         with tempfile.TemporaryDirectory() as tmp:
