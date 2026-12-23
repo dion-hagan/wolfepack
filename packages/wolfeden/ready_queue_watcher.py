@@ -10,6 +10,18 @@ unchanged ready-queue signatures to prevent wake loops, and sends a compact
 
 All timestamps are strictly ISO-8601 UTC (``Z``). Zero direct ``subprocess``
 calls live here: ready Beads are read via :mod:`beads_store.BeadsClient`.
+
+wp-bl9.3 (watcher phase): the wake target is no longer hard-wired to the
+single lead mirror. The ready queue is routed across the project's registered
+domain-Alpha seats (``projects.list_pack_domain_alphas`` /
+``projects.resolve_pack_default_domain_alpha``) by label/domain affinity, with
+deterministic tie-breaks, a default-seat fallback and full legacy
+single-Alpha continuity. Seat threads are resolved against the live runtime
+session registry (Claude, Codex/harness and alias ids included) so a seat is
+only woken when it is live and replyable. The ``no_live_lead_alpha`` #den
+alert now fires only when there is actually work to route: a project without
+a ``.beads`` store, or with zero matching ready Beads, stays silent
+(CEO brg_00663fd37f).
 """
 
 from __future__ import annotations
@@ -22,6 +34,8 @@ import re
 import threading
 import time
 from typing import Any, Callable
+
+import projects as _projects
 
 DEFAULT_SWEEP_INTERVAL_SEC = 30.0
 DEFAULT_COOLDOWN_SEC = 120
@@ -246,6 +260,127 @@ def _session_belongs_to_project(
     if str(sess.get("project_id") or "").strip() == project_id:
         return True
     return False
+
+
+def _build_session_id_index(sessions: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Map every runtime session identifier variant to its session record.
+
+    wp-bl9.3: a registered Alpha seat thread names the seat the way the
+    runtime knows it — a Claude Code session id, a Codex/harness
+    ``session_id``, a prior-session id, an ``agy_conversation_id`` or an
+    alias — not necessarily the record's own ``id``. Indexing every variant
+    (plus the ``local_``-stripped form the runtime registers) is what makes
+    seat lookup authenticated against the live session registry instead of
+    trusting a stale thread id. The record's own ``id`` wins key collisions.
+    """
+    index: dict[str, dict[str, Any]] = {}
+
+    def _register(key: Any, sess: dict[str, Any]) -> None:
+        val = str(key or "").strip()
+        if not val:
+            return
+        index.setdefault(val, sess)
+        if val.startswith("local_") and len(val) > 6:
+            index.setdefault(val[6:], sess)
+
+    for sess in sessions:
+        if not isinstance(sess, dict):
+            continue
+        _register(sess.get("id"), sess)
+        for field in ("session_id", "agy_conversation_id"):
+            _register(sess.get(field), sess)
+        for prior in sess.get("prior_session_ids") or ():
+            _register(prior, sess)
+        for alias in sess.get("alias_ids") or ():
+            _register(alias, sess)
+    return index
+
+
+def _coerce_label_tokens(raw: Any) -> list[str]:
+    """Coerce a label list/comma-string value to unique lowercase tokens."""
+    if isinstance(raw, str):
+        items: Any = raw.split(",")
+    elif isinstance(raw, (list, tuple, set, frozenset)):
+        items = raw
+    else:
+        items = []
+    out: list[str] = []
+    for item in items:
+        token = str(item or "").strip().lower()
+        if token and token not in out:
+            out.append(token)
+    return out
+
+
+def _bead_label_tokens(bead: dict[str, Any]) -> set[str]:
+    """The lowercase label tokens of one ready Bead (``labels`` list/string)."""
+    return set(_coerce_label_tokens(bead.get("labels")))
+
+
+def _seat_affinity_tokens(seat: dict[str, Any]) -> set[str]:
+    """The label/domain tokens a seat claims affinity for (wp-bl9.3).
+
+    ``label_affinity`` is the canonical seat label list (``labels`` the
+    compatible alias); the seat's ``domain`` token joins them, so a Bead
+    labelled with the domain itself routes to that domain's seat.
+    """
+    raw = seat.get("label_affinity")
+    if raw is None:
+        raw = seat.get("labels")
+    out = set(_coerce_label_tokens(raw))
+    domain = str(seat.get("domain") or "").strip().lower()
+    if domain:
+        out.add(domain)
+    return out
+
+
+def _enumerate_project_alpha_seats(project: dict[str, Any]) -> list[dict[str, Any]]:
+    """Candidate Alpha seats of ``project`` in deterministic registration order.
+
+    wp-bl9.3 watcher phase: the primary Pack's effective seats via
+    :func:`projects.list_pack_domain_alphas` — a legacy Pack derives its
+    single default seat from its lead fields, so single-Alpha Packs behave
+    exactly as before — with the default seat resolved through
+    :func:`projects.resolve_pack_default_domain_alpha`. The default seat
+    without its own thread rides the Pack's lead mirror (the same rule the
+    Bridge stamps with). A project with no usable Pack seat falls back to the
+    project-level lead mirror (the pre-Packs legacy shape) as one default
+    seat. Seat copies only: registration records are never mutated.
+    """
+    primary = _select_primary_pack(project)
+    mirror_tid = str((primary or {}).get("lead_thread_id") or "").strip()
+    if not mirror_tid:
+        mirror_tid = str(project.get("lead_thread_id") or "").strip()
+    if primary is not None:
+        seats = _projects.list_pack_domain_alphas(primary)
+        if seats:
+            default_seat = _projects.resolve_pack_default_domain_alpha(primary)
+            default_handle = str((default_seat or {}).get("handle") or "")
+            for seat in seats:
+                seat.setdefault("is_default", False)
+                seat.setdefault("pack_id", primary.get("id"))
+                if (
+                    not str(seat.get("thread_id") or "").strip()
+                    and default_handle
+                    and str(seat.get("handle") or "") == default_handle
+                ):
+                    seat["thread_id"] = mirror_tid or None
+            return seats
+    handle = str(project.get("lead_alpha_handle") or "").strip()
+    if not mirror_tid and not handle:
+        return []
+    return [
+        {
+            "handle": handle,
+            "domain": "",
+            "label_affinity": [],
+            "labels": [],
+            "thread_id": mirror_tid or None,
+            "model_stack_id": str(project.get("model_stack_id") or "").strip(),
+            "role": "alpha",
+            "is_default": True,
+        }
+    ]
 
 
 def _is_delivery_ok(result: Any) -> bool:
@@ -559,39 +694,31 @@ class ReadyQueueWatcher:
     # Guardrail evaluators
     # ------------------------------------------------------------------
 
-    def _resolve_live_lead_alpha(
+    def _resolve_seat_thread_session(
         self,
-        project: dict[str, Any],
-        sessions: list[dict[str, Any]],
+        raw_tid: str,
+        index: dict[str, dict[str, Any]],
         thread_projects: dict[str, str],
+        project_id: str,
     ) -> tuple[dict[str, Any] | None, str | None]:
-        primary = _select_primary_pack(project)
-        raw_tid = str(
-            (primary or {}).get("lead_thread_id") or project.get("lead_thread_id") or ""
-        ).strip()
-        if not raw_tid:
+        """Resolve one registered seat thread to its live runtime session.
+
+        Follows shift rotations to the live leaf (bounded to prevent cycles)
+        and applies the replyability gates: not archived, not an Antigravity
+        read-only mirror, not in a dead seat status, and mapped to this
+        project when mapped at all. ``id`` variants cover Codex/harness
+        session ids via :func:`_build_session_id_index`. ``(None, None)``
+        when the thread does not resolve to a live, replyable session.
+        """
+        target_tid = str(raw_tid or "").strip()
+        if not target_tid:
             return None, None
-
-        by_id: dict[str, dict[str, Any]] = {}
-        for s in sessions:
-            if not isinstance(s, dict):
-                continue
-            sid = str(s.get("id") or "").strip()
-            if sid:
-                by_id[sid] = s
-                for aid in s.get("alias_ids") or ():
-                    aid_s = str(aid).strip()
-                    if aid_s and aid_s not in by_id:
-                        by_id[aid_s] = s
-
-        # Follow shift rotations to the live leaf (bounded to prevent cycles).
-        target_tid = raw_tid
         seen: set[str] = set()
         for _ in range(16):
             if target_tid in seen:
                 return None, None
             seen.add(target_tid)
-            cand = by_id.get(target_tid)
+            cand = index.get(target_tid)
             if cand is None:
                 return None, None
             rot = str(cand.get("rotated_to") or "").strip()
@@ -599,7 +726,7 @@ class ReadyQueueWatcher:
                 break
             target_tid = rot
 
-        sess = by_id.get(target_tid)
+        sess = index.get(target_tid)
         if sess is None or str(sess.get("rotated_to") or "").strip():
             return None, None
         sid = str(sess.get("id") or target_tid).strip()
@@ -610,9 +737,82 @@ class ReadyQueueWatcher:
         if str(sess.get("status") or "").strip().lower() in DEAD_SEAT_STATUSES:
             return None, None
         mapped_pid = thread_projects.get(sid)
-        if mapped_pid and mapped_pid != str(project.get("id") or ""):
+        if mapped_pid and mapped_pid != str(project_id):
             return None, None
         return sess, sid
+
+    def _resolve_live_lead_alpha(
+        self,
+        project: dict[str, Any],
+        sessions: list[dict[str, Any]],
+        thread_projects: dict[str, str],
+    ) -> tuple[dict[str, Any] | None, str | None]:
+        """The project's default (lead-mirror) seat, resolved against the runtime.
+
+        wp-bl9.3: kept for continuity — callers that only care about the
+        project's lead mirror get the same answer as before, now authenticated
+        against the extended session id index (Codex/harness ids included).
+        """
+        index = _build_session_id_index(sessions)
+        seats = _enumerate_project_alpha_seats(project)
+        default_seat = next((s for s in seats if s.get("is_default")), None)
+        if default_seat is None:
+            return None, None
+        return self._resolve_seat_thread_session(
+            str(default_seat.get("thread_id") or ""),
+            index,
+            thread_projects,
+            str(project.get("id") or ""),
+        )
+
+    def _route_ready_beads_to_seat(
+        self,
+        idle_seats: list[tuple[dict[str, Any], dict[str, Any], str]],
+        filtered_beads: list[dict[str, Any]],
+    ) -> tuple[dict[str, Any], dict[str, Any], str, dict[str, Any]]:
+        """Choose which live idle Alpha seat the ready queue routes to.
+
+        wp-bl9.3: deterministic affinity routing — every candidate seat is
+        scored by its label/domain affinity hits across the whole ready
+        queue; the highest score wins. Ties prefer the default seat, then
+        registration order, so the pick never depends on iteration or
+        scheduling order. With no affinity match anywhere the default seat
+        takes the queue, and a legacy single-Alpha Pack registers exactly one
+        default seat — its routing is the same seat the pre-wp-bl9.3 watcher
+        woke. Returns ``(seat, session, thread_id, routing_meta)``.
+        """
+        best: tuple[tuple[int, bool, int], dict, dict, str, int, list[str]] | None = None
+        for idx, (seat, sess, tid) in enumerate(idle_seats):
+            tokens = _seat_affinity_tokens(seat)
+            hits = 0
+            matched: set[str] = set()
+            if tokens:
+                for bead in filtered_beads:
+                    hit = tokens & _bead_label_tokens(bead)
+                    if hit:
+                        hits += len(hit)
+                        matched |= hit
+            key = (hits, bool(seat.get("is_default")), -idx)
+            if best is None or key > best[0]:
+                best = (key, seat, sess, tid, hits, sorted(matched))
+        _key, seat, sess, tid, hits, matched = best
+        if hits > 0:
+            reason = "label_affinity"
+        elif len(idle_seats) == 1:
+            reason = "single_seat"
+        else:
+            reason = "default_fallback"
+        routing = {
+            "match_reason": reason,
+            "alpha_handle": str(seat.get("handle") or ""),
+            "domain": str(seat.get("domain") or ""),
+            "pack_id": seat.get("pack_id"),
+            "is_default": bool(seat.get("is_default")),
+            "matched_labels": matched,
+            "affinity_hits": hits,
+            "candidate_count": len(idle_seats),
+        }
+        return seat, sess, tid, routing
 
     def _is_quota_unhealthy(
         self,
@@ -779,6 +979,10 @@ class ReadyQueueWatcher:
         (tracked in memory on the watcher). Never raises and never blocks the
         wake path: delivery failures are swallowed so a broken bridge can
         never stall the Ready-Queue watcher.
+
+        CEO brg_00663fd37f: the caller only reaches this when the project
+        actually has matching ready Beads — a project without a ``.beads``
+        store, or with an empty ready queue, never alerts Den Lead.
         """
         now = float(self._clock())
         with self._lock:
@@ -1059,16 +1263,66 @@ class ReadyQueueWatcher:
             rem = max(1, int(round(cooldown - (now - float(last_wake_epoch)))))
             return _skip("cooldown_active", f"Cooldown active ({rem}s remaining)")
 
-        # Guardrail 3: live Lead Alpha seat exists and is idle
+        # Guardrail 3: live, replyable Alpha seat(s) exist. wp-bl9.3 routes
+        # the ready queue across the project's registered domain seats
+        # instead of hard-wiring the single lead mirror.
         sess_list = sessions if sessions is not None else self._load_sessions()
-        lead_sess, lead_tid = self._resolve_live_lead_alpha(proj, sess_list, thread_projects)
-        if lead_sess is None or not lead_tid:
-            # wp-4y0.41: alert Den Lead (rate-limited, best-effort) so a
-            # seatless opted-in project is never silently left undrained.
+        seat_index = _build_session_id_index(sess_list)
+        live_seats: list[tuple[dict[str, Any], dict[str, Any], str]] = []
+        for seat in _enumerate_project_alpha_seats(proj):
+            seat_sess, seat_tid = self._resolve_seat_thread_session(
+                str(seat.get("thread_id") or ""), seat_index, thread_projects, pid
+            )
+            if seat_sess is not None and seat_tid:
+                live_seats.append((seat, seat_sess, seat_tid))
+        if not live_seats:
+            # CEO brg_00663fd37f: a seatless project only pings Den Lead when
+            # there is actually work to route. No .beads store, or zero
+            # matching ready Beads, means nothing is stalled — stay silent.
+            cwd = str(proj.get("root_cwd") or proj.get("cwd") or "").strip()
+            if cwd and not (pathlib.Path(cwd).expanduser() / ".beads").exists():
+                return _skip("no_beads_store", "Project workspace has no .beads store", clear_sig=True)
+            seatless_beads = self._query_ready_beads(proj)
+            if not isinstance(seatless_beads, dict) or not seatless_beads.get("ok"):
+                err_msg = str((seatless_beads or {}).get("error") or "bd ready query failed")
+                rec = self._record_state(
+                    pid,
+                    proj,
+                    now_epoch=now,
+                    outcome="error",
+                    skip_reason="beads_query_error",
+                    skip_detail=err_msg[:200],
+                    cooldown_sec=cooldown,
+                )
+                return {
+                    "woke": False,
+                    "outcome": "error",
+                    "skip_reason": "beads_query_error",
+                    "status": rec,
+                }
+            if seatless_beads.get("beads_initialized") is False:
+                return _skip("no_beads_store", "Beads store is not initialized", clear_sig=True)
+            seatless_filtered = filter_ready_beads(
+                seatless_beads.get("beads") or [], min_priority=min_prio
+            )
+            if not seatless_filtered:
+                return _skip("queue_empty", "No matching ready Beads", ready_count=0, clear_sig=True)
+            # wp-4y0.41: ready work exists but no seat can take it — alert
+            # Den Lead (rate-limited, best-effort).
             self._maybe_emit_no_lead_alert(pid, proj)
-            return _skip("no_live_lead_alpha", "No live, replyable Lead Alpha seat found")
-        if str(lead_sess.get("status") or "").strip().lower() == "running" or self._check_is_busy(lead_tid):
-            return _skip("lead_alpha_busy", "Lead Alpha seat is currently running")
+            return _skip(
+                "no_live_lead_alpha",
+                "No live, replyable Lead Alpha seat found",
+                ready_count=len(seatless_filtered),
+            )
+        idle_seats = [
+            (seat, seat_sess, seat_tid)
+            for (seat, seat_sess, seat_tid) in live_seats
+            if str(seat_sess.get("status") or "").strip().lower() != "running"
+            and not self._check_is_busy(seat_tid)
+        ]
+        if not idle_seats:
+            return _skip("lead_alpha_busy", "Every live Alpha seat is currently running")
 
         # Guardrail 4: project/pack active Betas < concurrency cap
         beta_cap = _project_beta_cap(proj)
@@ -1138,7 +1392,11 @@ class ReadyQueueWatcher:
                 ready_count=len(filtered),
             )
 
-        # All guardrails green: wake Lead Alpha seat ONLY (never spawn Betas/Pups)
+        # All guardrails green: route the ready queue across the live idle
+        # seats and wake the chosen Alpha seat ONLY (never spawn Betas/Pups).
+        _routed_seat, _routed_sess, lead_tid, routing = self._route_ready_beads_to_seat(
+            idle_seats, filtered
+        )
         top_beads = filtered[:TOP_READY_BEADS_LIMIT]
         free_slots = max(0, beta_cap - active_betas)
         message = format_autowake_message(
@@ -1160,6 +1418,7 @@ class ReadyQueueWatcher:
             "free_beta_slots": free_slots,
             "beta_cap": beta_cap,
             "lead_thread_id": lead_tid,
+            "alpha_routing": routing,
             "quota_advisory": quota_advisory,
         }
         try:
@@ -1225,6 +1484,7 @@ class ReadyQueueWatcher:
                 "project_id": pid,
                 "project_slug": str(proj.get("slug") or pid),
                 "lead_thread_id": lead_tid,
+                "alpha_routing": routing,
                 "ready_count": len(filtered),
                 "signature": list(sig),
                 "trigger": trigger,
@@ -1237,6 +1497,7 @@ class ReadyQueueWatcher:
             "outcome": "woke",
             "skip_reason": None,
             "lead_thread_id": lead_tid,
+            "alpha_routing": routing,
             "signature": list(sig),
             "ready_count": len(filtered),
             "free_beta_slots": free_slots,

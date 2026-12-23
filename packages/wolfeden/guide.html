@@ -1968,7 +1968,7 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
           <span class="tag tag-sky">Write-Fenced Business Units</span>
         </div>
         <h1>Projects as Business Units, <code>#bridge</code> &amp; Den Lead</h1>
-        <p class="sec-summary">Run multiple repositories side-by-side like independent teams&mdash;each with its own Lead Alpha Seat, folder fence, Model Stack, Beads backlog, and audited cross-project Bridge.</p>
+        <p class="sec-summary">Run multiple repositories side-by-side like independent teams&mdash;each with its own Lead Alpha Seat (plus optional registered <span class="term" tabindex="0" data-term="domain-alpha">domain-Alpha seats</span>), folder fence, Model Stack, Beads backlog, and audited cross-project Bridge.</p>
       </div>
 
       <div class="feat-block">
@@ -1981,7 +1981,7 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
           </div>
           <div class="compare-card after">
             <span class="compare-label">After (Project Packs + #bridge + Den Lead)</span>
-            <p>Each <span class="term" tabindex="0" data-term="project-pack">Project Pack</span> is write-fenced to its own repo; Alphas exchange crisp ~50-token <span class="term" tabindex="0" data-term="project-bridge">Bridge</span> memos while an optional <span class="term" tabindex="0" data-term="den-lead">Den Lead</span> keeps the portfolio aligned.</p>
+            <p>Each <span class="term" tabindex="0" data-term="project-pack">Project Pack</span> is write-fenced to its own repo; Alphas exchange crisp ~50-token <span class="term" tabindex="0" data-term="project-bridge">Bridge</span> memos while an optional <span class="term" tabindex="0" data-term="den-lead">Den Lead</span> keeps the portfolio aligned. A Pack can also register <span class="term" tabindex="0" data-term="domain-alpha">Domain Alphas</span> for specialist seats (<code>#project/@handle</code>), while bare <code>#project</code> always lands on its <span class="term" tabindex="0" data-term="default-alpha">Default Alpha</span>.</p>
           </div>
         </div>
       </div>
@@ -2015,7 +2015,7 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
             <polygon points="282,167 274,172 282,177" class="d-coral"/>
             <text x="380" y="188" text-anchor="middle" class="d-coral d-mono" font-size="10">Direct Dispatch (max 2 hops, 30s cooldown)</text>
           </svg>
-          <div class="diagram-caption">Project sovereignty rule: if a project has a live Lead Alpha Seat, even the Den Lead steers through <code>#bridge</code> rather than bypassing it (<code>403 live_lead_seat_exists</code>).</div>
+          <div class="diagram-caption">Project sovereignty rule: if a Pack has <strong>any live registered seat</strong>&mdash;Lead Alpha or <span class="term" tabindex="0" data-term="domain-alpha">domain-Alpha</span>&mdash;even the Den Lead steers through <code>#bridge</code> rather than bypassing it (<code>403 live_lead_seat_exists</code>, naming the live seat&rsquo;s <code>alpha_handle</code>).</div>
         </div>
       </div>
 
@@ -2029,11 +2029,12 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
               <tr><td>Root Directory</td><td>Projects &rarr; <code>root_cwd</code></td><td>Repo path</td><td>Absolute path</td><td>Primary repository checkout bound to the Lead Alpha Seat.</td></tr>
               <tr><td>Extra Directories</td><td>Projects &rarr; <code>extra_dirs</code></td><td><code>[]</code></td><td><code>ro</code> or <code>rw</code> entries</td><td>Grants explicit read or write access to sibling folders (e.g., worktree root).</td></tr>
               <tr><td>Incoming Inbox</td><td><code>allow_incoming_inbox</code></td><td><code>true</code></td><td><code>true | false</code></td><td>Allows async <code>#bridge</code> memos (~50 tokens, zero interruption).</td></tr>
-              <tr><td>Incoming Dispatch</td><td><code>allow_incoming_dispatch</code></td><td><code>true</code></td><td><code>true | false</code></td><td>Allows urgent wake-up dispatches to the live Lead Alpha Seat.</td></tr>
+              <tr><td>Incoming Dispatch</td><td><code>allow_incoming_dispatch</code></td><td><code>true</code></td><td><code>true | false</code></td><td>Allows urgent wake-up dispatches to the Pack&rsquo;s live <span class="term" tabindex="0" data-term="default-alpha">Default Alpha</span> seat.</td></tr>
               <tr><td>Hop Limit &amp; Cooldown</td><td><code>max_dispatch_hops</code> / <code>dispatch_cooldown_sec</code></td><td><code>2</code> / <code>30s</code></td><td>Integer circuit breakers</td><td>Prevents runaway Alpha-to-Alpha ping-pong loops (<code>429</code> on breach).</td></tr>
               <tr><td>Message Caps</td><td>Bridge Subject / Body</td><td><code>120</code> / <code>1200</code></td><td>Characters</td><td>Keeps cross-project memos tight and context-friendly.</td></tr>
               <tr><td>Beta Council Consults</td><td><code>allow_beta_council_consults</code></td><td><code>false</code></td><td><code>true | false</code></td><td>Controls whether Betas may summon cross-project read-only consults.</td></tr>
               <tr><td>Den Lead Scope</td><td><code>WOLFEDEN_SCOPE=den</code></td><td>Optional</td><td>Settings &rarr; <code>0. Den Lead</code></td><td>Enables portfolio Meta-Alpha visibility and Tier-2 approval routing.</td></tr>
+              <tr><td>Domain-Alpha Roster</td><td>Project Drawer &rarr; <strong>Packs</strong> tab (<code>domain_alphas</code> / <code>default_alpha</code>)</td><td>Lead Alpha mirror</td><td>Up to 16 seats per Pack; Human/CEO edit only</td><td>Registers specialist Alpha seats (<code>@handle</code>, domain, <span class="term" tabindex="0" data-term="label-affinity">label affinity</span>) that <code>#project/@handle</code> addresses and Ready-Queue wakes route by affinity.</td></tr>
             </tbody>
           </table>
         </div>
@@ -2049,6 +2050,7 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
         <ul>
           <li><strong>Default to Bridge Inbox over Direct Dispatch.</strong> Async memos cost ~50 tokens and never interrupt an Alpha mid-turn; save Direct Dispatch strictly for hard blockers.</li>
           <li><strong>Add your git worktree parent folder as <code>rw</code></strong> in <code>extra_dirs</code> once per project so Betas never hit Tier-3 walls creating sibling worktrees.</li>
+          <li><strong>Route to the seat that owns the domain.</strong> On a Pack with a roster, <code>#project/@handle</code> reaches the <span class="term" tabindex="0" data-term="domain-alpha">domain Alpha</span> responsible for that area; bare <code>#project</code> always lands on the <span class="term" tabindex="0" data-term="default-alpha">Default Alpha</span>. A Direct Dispatch to a non-default seat whose thread is offline returns <code>409 alpha_seat_offline</code>&mdash;check the seat is live first.</li>
         </ul>
       </div>
     </section>

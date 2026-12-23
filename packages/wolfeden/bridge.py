@@ -5,6 +5,11 @@ Only Project Alphas may bridge projects. Two modes exist:
 * ``inbox``    — an async memo dropped into the target project's ``inbox.json`` (no wake).
 * ``dispatch`` — the same record plus a live wake of the target Lead Alpha Seat.
 
+Targets address a project (``#<project>``), one of its Packs (``#<project>/<pack>``,
+payload ``target_pack_id``) or, since wp-bl9.3, one of its registered domain-Alpha
+seats directly (``#<project>/@<handle>``, payload ``target_alpha_handle``); an
+untargeted message lands on the default mailbox — the resolved Pack's default seat.
+
 Loop safety is enforced in three layers: per-project ``bridge_policy`` toggles, a
 ``max_dispatch_hops`` ceiling, and a persisted per-``(from, to)`` dispatch cooldown.
 Every write is audited to ``~/.wolfepack/bridge-log.jsonl``.
@@ -263,37 +268,165 @@ def build_den_virtual_project(*, path=None, projects_dir=None, den_lead_path=Non
     }
 
 
-def resolve_project_pack_target(target, *, pack_ref=None, path=None, projects_dir=None, den_lead_path=None):
-    """Resolve a bridge target to ``(project, pack)`` with Multi-Pack addressing.
+def _parse_handle_suffix(suffix, *, raw=""):
+    """Split a ``pack/@handle`` or bare ``@handle`` target suffix into ``(pack, handle)``.
 
-    ``target`` may be ``"#den"``, ``"#<project>"``, ``"proj_<id>"`` or an inline
-    ``"#<project>/<pack>"`` reference; ``pack_ref`` (e.g. a payload ``target_pack_id``)
-    wins over the inline suffix. Matching covers exact id, case-insensitive slug and
-    legacy slug alias (spec §4.2). The returned project is a deep copy annotated with
-    ``resolved_pack`` / ``resolved_pack_id`` / ``resolved_pack_slug`` and the resolved
-    Pack's Lead Alpha seat mirrored onto the top-level fields, so downstream callers
-    automatically target that Pack's seat. ``#den`` resolves to the virtual Den
-    project with ``pack=None``.
+    wp-bl9.3 direct domain-Alpha addressing: ``"@handle"``, or ``"<pack>/@handle"``.
+    Raises ``ValueError`` on malformed shapes — empty segments, ``@`` inside a
+    segment other than at its start, more than one handle segment, a handle that
+    is not the last segment, or an empty handle — so callers fail safely instead
+    of silently re-interpreting the target.
+    """
+    segs = [s.strip() for s in str(suffix or "").split("/")]
+    if not segs or any(not s for s in segs):
+        raise ValueError(f"Invalid bridge target '{raw}': empty segment")
+    if any("@" in s and not s.startswith("@") for s in segs):
+        raise ValueError(f"Invalid bridge target '{raw}': '@handle' must start a segment")
+    handle_idxs = [i for i, s in enumerate(segs) if s.startswith("@")]
+    hi = handle_idxs[0]
+    if len(handle_idxs) != 1 or hi != len(segs) - 1:
+        raise ValueError(
+            f"Invalid bridge target '{raw}': the alpha handle must be the single last segment"
+        )
+    handle_body = segs[hi][1:]
+    if "@" in handle_body:
+        raise ValueError(f"Invalid bridge target '{raw}': '@' inside the alpha handle")
+    handle = handle_body.strip()
+    if not handle:
+        raise ValueError(f"Invalid bridge target '{raw}': empty alpha handle")
+    return (segs[0] if hi == 1 else None), handle
 
-    Returns ``(None, None)`` when the project does not match; raises
-    :class:`BridgeError` (404 ``pack_not_found``) when an explicit Pack reference
-    names a Pack the matched project does not have.
+
+def _normalize_target_handle(value):
+    """Strictly normalize one explicitly typed Alpha handle (wp-bl9.3).
+
+    Unlike seat registration (which coerces), an explicitly addressed handle is
+    rejected when it does not look like a handle (400 ``alpha_target_invalid``):
+    coercing ``"@sara!"`` to ``"@sara"`` could silently address a different seat,
+    and an unexpected fallback is never safe. Returns "" for empty input.
+    """
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    try:
+        norm = _projects._normalize_handle(text, strict=True)
+    except ValueError:
+        norm = None
+    if not norm:
+        raise BridgeError(
+            400,
+            "alpha_target_invalid",
+            f"Invalid alpha handle '{text}'; expected lowercase letters, digits, '-' or '_' (max 24 chars)",
+        )
+    return norm
+
+
+def _merge_alpha_handle(inline_handle, payload_handle):
+    """Merge the inline ``@handle`` with the payload ``target_alpha_handle``.
+
+    Mirrors the payload-Pack-wins rule for Packs, but two *different* explicit
+    handles are ambiguous and fail safely (409 ``alpha_target_conflict``)
+    instead of silently picking one. Returns the normalized handle, or "" when
+    untargeted.
+    """
+    inline = _normalize_target_handle(inline_handle)
+    payload = _normalize_target_handle(payload_handle)
+    if inline and payload and inline != payload:
+        raise BridgeError(
+            409,
+            "alpha_target_conflict",
+            f"Bridge target names two different Alpha handles ('@{inline}' inline vs '@{payload}' payload)",
+            extra={"inline_handle": inline, "payload_handle": payload},
+        )
+    return payload or inline
+
+
+def resolve_bridge_target(
+    target,
+    *,
+    pack_ref=None,
+    alpha_handle=None,
+    path=None,
+    projects_dir=None,
+    den_lead_path=None,
+):
+    """Resolve a bridge target to ``(project, pack, seat)`` (wp-bl9.3).
+
+    Superset of :func:`resolve_project_pack_target`: the same ``"#den"``,
+    ``"#<project>"`` and ``"#<project>/<pack>"`` addressing, plus direct
+    domain-Alpha addressing ``"#<project>/@<handle>"`` / ``"#<project>/<pack>/@<handle>"``
+    and a payload ``alpha_handle`` (``target_alpha_handle``).
+
+    * Untargeted keeps the default mailbox: the resolved Pack's default
+      domain-Alpha seat (:func:`projects.resolve_pack_default_domain_alpha`),
+      which on a legacy Pack is the seat derived from its lead fields — the
+      stamped record is identical to the pre-wp-bl9.3 behavior.
+    * An explicit handle must name exactly one effective seat in scope: zero
+      matches is 404 ``alpha_target_not_found``; matches spread over several
+      Packs without a Pack scope is 409 ``ambiguous_alpha_target``. There is
+      never a silent fallback to another seat.
+    * ``#den`` keeps resolving to the virtual Den Lead project; an explicit
+      handle must name that Den Lead, else 404 ``alpha_target_not_found``.
+
+    The returned project is a deep copy annotated like
+    :func:`resolve_project_pack_target``, plus ``resolved_alpha_seat`` /
+    ``resolved_alpha_handle`` when a seat resolved; when a handle picks a seat
+    in a non-primary Pack, the Pack annotations follow that seat's Pack.
+    ``(None, None, None)`` means the project did not match; a Pack the matched
+    project does not have raises 404 ``pack_not_found`` as before.
     """
     raw = str(target or "").strip()
     while raw.startswith("#"):
         raw = raw[1:].strip()
     if not raw:
-        return None, None
-    if raw.lower() == DEN_PROJECT_SLUG:
-        return build_den_virtual_project(path=path, projects_dir=projects_dir, den_lead_path=den_lead_path), None
+        return None, None, None
+
+    proj_ref = raw
     inline_pack = None
+    inline_handle = None
+    handle_syntax = False
     if "/" in raw:
-        _proj_part, inline_pack = raw.split("/", 1)
-        inline_pack = inline_pack.strip() or None
+        proj_ref, rest = raw.split("/", 1)
+        proj_ref = proj_ref.strip()
+        if "@" in rest:
+            handle_syntax = True
+            try:
+                inline_pack, inline_handle = _parse_handle_suffix(rest, raw=raw)
+            except ValueError as exc:
+                raise BridgeError(400, "bridge_target_invalid", str(exc))
+        else:
+            inline_pack = rest.strip() or None
+    handle = _merge_alpha_handle(inline_handle, alpha_handle)
+
+    # Reserved '#den' target: the singleton Den Lead seat — no Packs, no
+    # registered domain seats. An explicit handle must name the Den Lead.
+    if proj_ref.lower() == DEN_PROJECT_SLUG and inline_pack is None:
+        den_proj = build_den_virtual_project(
+            path=path, projects_dir=projects_dir, den_lead_path=den_lead_path
+        )
+        if handle:
+            dl_handle = _projects._normalize_handle(den_proj.get("lead_alpha_handle")) or ""
+            if handle != dl_handle:
+                raise BridgeError(
+                    404,
+                    "alpha_target_not_found",
+                    f"Alpha '@{handle}' is not the Den Lead seat (@{dl_handle or 'unconfigured'})",
+                    extra={"handle": handle, "project_id": DEN_PROJECT_ID},
+                )
+        return den_proj, None, None
+
     explicit_pack = str(pack_ref or "").strip() or inline_pack or None
-    proj, pack = _projects.resolve_project_and_pack(raw, pack_ref=pack_ref, path=path, projects_dir=projects_dir)
+    if handle_syntax:
+        # '@' is never legal inside a Pack id/slug: look up the clean project
+        # part with the merged Pack scope instead of the raw string.
+        lookup_target, lookup_pack_ref = proj_ref, explicit_pack
+    else:
+        lookup_target, lookup_pack_ref = raw, pack_ref
+    proj, pack = _projects.resolve_project_and_pack(
+        lookup_target, pack_ref=lookup_pack_ref, path=path, projects_dir=projects_dir
+    )
     if proj is None:
-        return None, None
+        return None, None, None
     if explicit_pack and pack is None:
         raise BridgeError(
             404,
@@ -310,7 +443,137 @@ def resolve_project_pack_target(target, *, pack_ref=None, path=None, projects_di
         proj_copy["lead_alpha_handle"] = pack.get("lead_alpha_handle")
         proj_copy["lead_thread_id"] = pack.get("lead_thread_id")
         proj_copy["model_stack_id"] = pack.get("model_stack_id") or proj_copy.get("model_stack_id")
-    return proj_copy, copy.deepcopy(pack)
+
+    seat = None
+    if handle:
+        seats = _projects.list_project_domain_alphas(proj)
+        if explicit_pack and pack is not None:
+            seats = [s for s in seats if s.get("pack_id") == pack.get("id")]
+        matches = [s for s in seats if str(s.get("handle") or "") == handle]
+        if not matches:
+            scope = f" in Pack '{explicit_pack}'" if (explicit_pack and pack is not None) else ""
+            raise BridgeError(
+                404,
+                "alpha_target_not_found",
+                f"Alpha '@{handle}' is not a registered seat of project "
+                f"'{proj.get('slug') or proj.get('id')}'{scope}",
+                extra={"handle": handle, "project_id": proj.get("id")},
+            )
+        if len(matches) > 1:
+            raise BridgeError(
+                409,
+                "ambiguous_alpha_target",
+                f"Alpha '@{handle}' seats multiple Packs of project "
+                f"'{proj.get('slug') or proj.get('id')}'; scope the target with a Pack",
+                extra={
+                    "handle": handle,
+                    "project_id": proj.get("id"),
+                    "pack_ids": [str(s.get("pack_id") or "") for s in matches],
+                },
+            )
+        seat = matches[0]
+        seat_pack_id = str(seat.get("pack_id") or "")
+        if seat_pack_id and seat_pack_id != str(proj_copy.get("resolved_pack_id") or ""):
+            seat_pack = _projects.get_project_pack(proj, seat_pack_id)
+            if seat_pack is not None:
+                proj_copy["resolved_pack"] = copy.deepcopy(seat_pack)
+                proj_copy["resolved_pack_id"] = seat_pack["id"]
+                proj_copy["resolved_pack_slug"] = seat_pack.get("slug") or ""
+    elif pack is not None:
+        seat = _projects.resolve_pack_default_domain_alpha(pack)
+    if seat is not None:
+        seat = copy.deepcopy(seat)
+        proj_copy["resolved_alpha_seat"] = copy.deepcopy(seat)
+        proj_copy["resolved_alpha_handle"] = str(seat.get("handle") or "")
+    return proj_copy, copy.deepcopy(pack), seat
+
+
+def seat_thread_identities(project, *, pack_id=None):
+    """Ordered ``(thread_id, handle)`` pairs for a Pack's registered seats (wp-bl9.3).
+
+    The lead-mirror thread comes first (legacy continuity), then every
+    registered domain-Alpha seat thread, deduplicated; empty threads are
+    skipped. ``pack_id`` scopes to one Pack; without it the project's
+    resolved/primary Pack decides — the same rule :func:`resolve_bridge_target`
+    uses. Den Lead sovereignty asks "is ANY registered seat of this Pack
+    live?" through this enumeration, so seat ``role`` never filters the answer.
+    """
+    proj = project if isinstance(project, dict) else {}
+    if pack_id:
+        pack = _projects.get_project_pack(proj, pack_id)
+    elif isinstance(proj.get("resolved_pack"), dict):
+        pack = proj.get("resolved_pack")
+    else:
+        pack = _projects.get_primary_pack(proj)
+    out = []
+    seen = set()
+
+    def _norm_handle(value):
+        return str(value or "").strip().lstrip("@").strip().lower()
+
+    lead_tid = str(
+        (pack or {}).get("lead_thread_id") or ("" if pack_id else proj.get("lead_thread_id")) or ""
+    ).strip()
+    if lead_tid and lead_tid not in seen:
+        seen.add(lead_tid)
+        out.append((lead_tid, _norm_handle((pack or {}).get("lead_alpha_handle"))))
+    for seat in _projects.list_pack_domain_alphas(pack):
+        tid = str(seat.get("thread_id") or "").strip()
+        if tid and tid not in seen:
+            seen.add(tid)
+            out.append((tid, _norm_handle(seat.get("handle"))))
+    return out
+
+
+def resolve_seat_thread(target_proj, seat=None):
+    """The thread id a bridge record should stamp for the resolved target seat.
+
+    The seat's registered thread when it carries one; the Pack's lead mirror
+    only for the *default* seat (where both describe the same seat); empty for
+    an unbound non-default seat — never another seat's thread. With no seat at
+    all, the project's lead mirror (legacy behavior).
+    """
+    proj = target_proj if isinstance(target_proj, dict) else {}
+    if seat is None:
+        seat = proj.get("resolved_alpha_seat")
+    if not isinstance(seat, dict) or not seat:
+        return str(proj.get("lead_thread_id") or "").strip()
+    tid = str(seat.get("thread_id") or "").strip()
+    if tid:
+        return tid
+    if seat.get("is_default"):
+        pack = proj.get("resolved_pack") if isinstance(proj.get("resolved_pack"), dict) else None
+        return str((pack or {}).get("lead_thread_id") or proj.get("lead_thread_id") or "").strip()
+    return ""
+
+
+def resolve_project_pack_target(target, *, pack_ref=None, path=None, projects_dir=None, den_lead_path=None):
+    """Resolve a bridge target to ``(project, pack)`` with Multi-Pack addressing.
+
+    ``target`` may be ``"#den"``, ``"#<project>"``, ``"proj_<id>"`` or an inline
+    ``"#<project>/<pack>"`` reference; ``pack_ref`` (e.g. a payload ``target_pack_id``)
+    wins over the inline suffix. Matching covers exact id, case-insensitive slug and
+    legacy slug alias (spec §4.2). The returned project is a deep copy annotated with
+    ``resolved_pack`` / ``resolved_pack_id`` / ``resolved_pack_slug`` and the resolved
+    Pack's Lead Alpha seat mirrored onto the top-level fields, so downstream callers
+    automatically target that Pack's seat. ``#den`` resolves to the virtual Den
+    project with ``pack=None``.
+
+    Returns ``(None, None)`` when the project does not match; raises
+    :class:`BridgeError` (404 ``pack_not_found``) when an explicit Pack reference
+    names a Pack the matched project does not have.
+
+    wp-bl9.3: a thin wrapper over :func:`resolve_bridge_target` (no handle given,
+    so the seat dimension is unused); behavior is unchanged.
+    """
+    proj, pack, _seat = resolve_bridge_target(
+        target,
+        pack_ref=pack_ref,
+        path=path,
+        projects_dir=projects_dir,
+        den_lead_path=den_lead_path,
+    )
+    return proj, pack
 
 
 def resolve_project_target(target, *, pack_ref=None, path=None, projects_dir=None, den_lead_path=None):
@@ -521,6 +784,12 @@ def create_bridge_message(
     they fall back to the target project's resolved/primary Pack. ``alphas`` is an
     optional roster snapshot used to stamp ``from_alpha_name`` / ``to_alpha_name``
     (wp-4y0.36) onto the persisted record.
+
+    wp-bl9.3: when the target project carries a ``resolved_alpha_seat`` annotation
+    (from :func:`resolve_bridge_target`), the record stamps that seat's handle and
+    domain as ``to_alpha_handle`` / ``to_alpha_domain``; an explicit ``to_alpha_handle``
+    still wins. Untargeted records keep stamping the default seat, which on a legacy
+    Pack is the lead mirror — identical to the pre-wp-bl9.3 behavior.
     """
     pinned_id = str(bridge_id or "").strip()
     if pinned_id and not pinned_id.startswith("brg_"):
@@ -529,6 +798,9 @@ def create_bridge_message(
     resolved_pack = to_project.get("resolved_pack")
     if not isinstance(resolved_pack, dict):
         resolved_pack = {}
+    seat = to_project.get("resolved_alpha_seat")
+    if not isinstance(seat, dict):
+        seat = None
     resolved_pack_id = str(
         to_pack_id or to_project.get("resolved_pack_id") or to_project.get("primary_pack_id") or ""
     ).strip()
@@ -537,6 +809,8 @@ def create_bridge_message(
     ).strip()
     if to_alpha_handle is not None:
         clean_to_handle = to_alpha_handle
+    elif seat is not None and str(seat.get("handle") or "").strip():
+        clean_to_handle = str(seat.get("handle") or "").strip()
     else:
         clean_to_handle = resolved_pack.get("lead_alpha_handle") or to_project.get("lead_alpha_handle") or ""
     with _BRIDGE_LOCK:
@@ -562,6 +836,7 @@ def create_bridge_message(
             "to_pack_id": resolved_pack_id,
             "to_pack_slug": resolved_pack_slug,
             "to_alpha_handle": clean_to_handle,
+            "to_alpha_domain": str((seat or {}).get("domain") or "").strip(),
             "to_thread_id": to_thread_id,
             "kind": clean["kind"],
             "priority": clean["priority"],
@@ -722,6 +997,7 @@ def reply_bridge_message(
                     "to_project_id": rec["to_project_id"],
                     "from_alpha_handle": rec["from_alpha_handle"],
                     "to_alpha_handle": rec["to_alpha_handle"],
+                    "to_alpha_domain": rec.get("to_alpha_domain") or "",
                     "replied_by_handle": replied_by_handle,
                     "replied_by_thread_id": replied_by_thread_id,
                     "status": next_status,
@@ -825,11 +1101,25 @@ def format_dispatch_envelope(record, *, max_dispatch_hops=2) -> str:
         sender = f"{sender} (@{handle})"
     reply_endpoint = f"POST /api/projects/{record.get('to_project_id')}/bridge/{record.get('id')}/reply"
     pack_label = str(record.get("to_pack_slug") or record.get("to_pack_id") or "").strip()
+    # wp-bl9.3: name the addressed seat (handle, display name, domain) so a woken
+    # Alpha knows exactly which domain seat the dispatch belongs to.
+    to_handle = str(record.get("to_alpha_handle") or "").strip()
+    to_label = ""
+    if to_handle:
+        to_label = f"@{to_handle}"
+        to_name = str(record.get("to_alpha_name") or "").strip()
+        if to_name and to_name.lower() != to_handle.lower():
+            to_label += f" ({to_name})"
+        to_domain = str(record.get("to_alpha_domain") or "").strip()
+        if to_domain:
+            to_label += f" domain:{to_domain}"
     lines = [
         "[Cross-Project Bridge Dispatch | Alpha-to-Alpha]",
         f"id: {record.get('id')}",
         f"from: {sender}",
     ]
+    if to_label:
+        lines.append(f"to: {to_label}")
     if pack_label:
         lines.append(f"pack: {pack_label}")
     lines += [
@@ -906,7 +1196,10 @@ __all__ = [
     "record_den_direct_wake",
     "reply_bridge_message",
     "reset_cooldown_cache",
+    "resolve_bridge_target",
     "resolve_project_pack_target",
     "resolve_project_target",
+    "resolve_seat_thread",
+    "seat_thread_identities",
     "unread_inbox_count",
 ]

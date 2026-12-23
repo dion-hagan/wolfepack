@@ -45,6 +45,19 @@ VALID_EXTRA_DIR_MODES = ("ro", "rw")
 VALID_PACK_STATES = ("active", "standby", "draining", "paused", "quota_exhausted")
 VALID_PACK_MODES = ("single", "failover", "simultaneous")
 VALID_PACK_ROUTING = ("priority_or_label", "priority", "label", "round_robin")
+#: Roles a registered domain-Alpha seat may declare (wp-bl9.3). Purely
+#: registration metadata: a role never grants authority — the existing
+#: Tier-3 / model-stack authorization stays the single source of truth, and
+#: no helper in this module derives privilege from seat fields or profiles.
+VALID_DOMAIN_ALPHA_ROLES = ("alpha", "beta", "pup", "reviewer", "lead")
+#: Durable stack-cutover states a registered seat carries (wp-bl9.3 M2).
+#: ``pending``/``failed`` are retry markers the approved-cutover executor and
+#: the Pulse resume path read; ``handed_off`` means the seat completed.
+#: System-managed state — a client payload never sets it and it is inert
+#: registration metadata (like ``role``) that never grants authority.
+SEAT_CUTOVER_STATES = ("pending", "handed_off", "failed")
+#: Upper bound on registered seats per Pack (schema guard against unbounded arrays).
+MAX_DOMAIN_ALPHAS_PER_PACK = 16
 VALID_PERMISSION_DELEGATION_MODES = ("beta_delegated", "alpha_auto", "human_only")
 VALID_PERMISSION_PRESETS = (
     "git-local",
@@ -294,7 +307,15 @@ def update_den_lead(payload, *, path=None, projects_dir=None, den_lead_path=None
                     proj["lead_thread_id"] = None
                     proj_changed = True
                 for pack in proj.get("packs") or []:
-                    if isinstance(pack, dict) and str(pack.get("lead_thread_id") or "").strip() == new_tid:
+                    if not isinstance(pack, dict):
+                        continue
+                    # wp-bl9.3: unbind any registered seat whose thread was
+                    # promoted to Den Lead so no seat keeps a stale binding.
+                    for seat in _pack_seats(pack):
+                        if str(seat.get("thread_id") or "").strip() == new_tid:
+                            seat["thread_id"] = None
+                            proj_changed = True
+                    if str(pack.get("lead_thread_id") or "").strip() == new_tid:
                         pack["lead_thread_id"] = None
                         proj_changed = True
                 tp_packs = proj.get("thread_packs")
@@ -829,6 +850,321 @@ def _normalize_label_affinity(val, *, strict=False) -> list:
     return tokens
 
 
+def _normalize_domain(val, *, strict=False) -> str:
+    """Normalize a registered domain-Alpha ``domain`` token (wp-bl9.3).
+
+    Lowercase ``[a-z0-9_-]`` up to 64 chars (slug-like). Blank or unusable
+    values coerce to ``""`` (the legacy-derived seat carries no domain);
+    ``strict=True`` raises on a non-string or an unparseable token.
+    """
+    if val is None:
+        return ""
+    if not isinstance(val, str):
+        if strict:
+            raise ValueError("domain must be a string")
+        return ""
+    text = re.sub(r"[^a-z0-9]+", "-", val.strip().lower())
+    text = re.sub(r"-{2,}", "-", text).strip("-")[:64].strip("-")
+    if not text and val.strip():
+        if strict:
+            raise ValueError(f"Invalid domain '{val}'")
+        return ""
+    return text
+
+
+def _normalize_domain_alpha_role(val, *, strict=False) -> str:
+    """Normalize a seat ``role`` token against :data:`VALID_DOMAIN_ALPHA_ROLES`.
+
+    Registration metadata only — the role never grants authority. Unknown
+    tokens coerce to ``"alpha"`` on permissive reads and raise under
+    ``strict=True``.
+    """
+    token = str(val or "").strip().lower()
+    if not token:
+        return "alpha"
+    if token in VALID_DOMAIN_ALPHA_ROLES:
+        return token
+    if strict:
+        raise ValueError(
+            f"Invalid domain alpha role '{val}'; expected one of {VALID_DOMAIN_ALPHA_ROLES}"
+        )
+    return "alpha"
+
+
+def _normalize_domain_alpha_seat(raw, *, strict=False, fallback_stack_id="", seen_handles=None, seen_thread_ids=None):
+    """Coerce one raw ``domain_alphas`` entry into the canonical seat shape (wp-bl9.3).
+
+    Canonical seat: ``{handle, domain, label_affinity, labels, thread_id,
+    model_stack_id, role}``. Per the CEO clarification, ``label_affinity[]`` is
+    the canonical seat label list and ``labels`` stays a compatible alias:
+    input is read from ``label_affinity`` first (canonical wins when both are
+    supplied) and falling back to ``labels``; the normalized output exposes
+    both keys carrying the same normalized list.
+
+    Returns ``None`` when the entry is unusable on a permissive read (non-dict,
+    handleless, or a duplicate handle/thread id); ``strict=True`` raises
+    ``ValueError`` instead — duplicate normalized handles, duplicate thread ids
+    and handleless seats are rejected there. ``seen_handles`` /
+    ``seen_thread_ids`` (mutable sets) track accepted values so sibling seats
+    are deduped against them. ``fallback_stack_id`` is the Pack's own stack,
+    used when the seat does not name one.
+    """
+    if not isinstance(raw, dict):
+        if strict:
+            raise ValueError("domain_alphas entries must be JSON objects")
+        return None
+    handle = _normalize_handle(raw.get("handle"), strict=strict)
+    if not handle:
+        if strict:
+            raise ValueError("Every domain_alphas entry requires a handle")
+        return None
+    if seen_handles is not None and handle in seen_handles:
+        if strict:
+            raise ValueError(f"Duplicate domain alpha handle '{handle}'")
+        return None
+    thread_id = _clean_str(raw.get("thread_id") or "", 240) or None
+    if thread_id and seen_thread_ids is not None and thread_id in seen_thread_ids:
+        if strict:
+            raise ValueError(f"Duplicate domain alpha thread_id '{thread_id}'")
+        return None
+    domain = _normalize_domain(raw.get("domain"), strict=strict)
+    # CEO clarification: ``label_affinity`` is canonical, ``labels`` the
+    # compatible alias; canonical wins when both are supplied.
+    raw_labels = raw.get("label_affinity")
+    if raw_labels is None:
+        raw_labels = raw.get("labels")
+    labels = _normalize_label_affinity(raw_labels, strict=strict)
+    stack_id = _normalize_model_stack_id(
+        raw.get("model_stack_id") or fallback_stack_id, strict=strict
+    )
+    role = _normalize_domain_alpha_role(raw.get("role"), strict=strict)
+    seat = {
+        "handle": handle,
+        "domain": domain,
+        "label_affinity": labels,
+        "labels": list(labels),
+        "thread_id": thread_id,
+        "model_stack_id": stack_id,
+        "role": role,
+    }
+    # wp-bl9.3 (M2): the durable stack-cutover state rides on the seat record
+    # and survives normalization/reloads. A valid state keeps its fields; an
+    # absent/unknown state omits them entirely (legacy seats carry nothing).
+    cutover_state = str(raw.get("cutover_state") or "").strip().lower()
+    if cutover_state in SEAT_CUTOVER_STATES:
+        seat["cutover_state"] = cutover_state
+        cutover_stack = _clean_str(raw.get("cutover_stack_id") or "", 80)
+        if cutover_stack:
+            seat["cutover_stack_id"] = cutover_stack
+        cutover_at = _clean_str(raw.get("cutover_updated_at") or "", 48)
+        if cutover_at:
+            seat["cutover_updated_at"] = cutover_at
+    if seen_handles is not None:
+        seen_handles.add(handle)
+    if thread_id and seen_thread_ids is not None:
+        seen_thread_ids.add(thread_id)
+    return seat
+
+
+def _normalize_domain_alpha_list(raw, *, strict=False, fallback_stack_id="") -> list:
+    """Coerce a raw ``domain_alphas`` value into the canonical seat list.
+
+    Strict mode rejects non-list values, duplicate handles/thread ids,
+    handleless seats and (checked by the caller against ``default_alpha``)
+    invalid default references. Permissive mode skips unusable entries so a
+    legacy or corrupt record still loads safely.
+    """
+    if raw is None:
+        return []
+    if not isinstance(raw, (list, tuple)):
+        if strict:
+            raise ValueError("domain_alphas must be a list")
+        return []
+    seats: list = []
+    seen_handles: set = set()
+    seen_thread_ids: set = set()
+    for raw_seat in raw:
+        if len(seats) >= MAX_DOMAIN_ALPHAS_PER_PACK:
+            if strict:
+                raise ValueError(
+                    f"domain_alphas exceeds the maximum of {MAX_DOMAIN_ALPHAS_PER_PACK} seats"
+                )
+            break
+        seat = _normalize_domain_alpha_seat(
+            raw_seat,
+            strict=strict,
+            fallback_stack_id=fallback_stack_id,
+            seen_handles=seen_handles,
+            seen_thread_ids=seen_thread_ids,
+        )
+        if seat is not None:
+            seats.append(seat)
+    return seats
+
+
+def _pack_seats(pack) -> list:
+    """The registered domain-Alpha seats of a Pack (always a list; never raises).
+
+    Tolerates corrupt records: anything that is not a list of dicts reads as
+    no seats, so permissive paths never trip over bad data (wp-bl9.3).
+    """
+    seats = pack.get("domain_alphas") if isinstance(pack, dict) else None
+    if not isinstance(seats, list):
+        return []
+    return [s for s in seats if isinstance(s, dict)]
+
+
+def _resolve_pack_default_seat_handle(declared_default, lead_handle, seats) -> str:
+    """Deterministically resolve the default-seat handle for a Pack (wp-bl9.3).
+
+    Rules, in order (always deterministic; never derived from profiles or
+    any other untrusted field, and never granting authority):
+
+    1. ``declared_default`` (the Pack's ``default_alpha``) when it names a
+       registered seat handle.
+    2. ``lead_handle`` (the Pack's ``lead_alpha_handle``) when it names a
+       registered seat — legacy continuity: the lead mirror picks the default.
+    3. Otherwise the first seat in registration order.
+
+    Returns ``""`` when ``seats`` is empty (the caller keeps the legacy lead
+    fields, which stay the source of truth for a single-Alpha Pack).
+    """
+    if not seats:
+        return ""
+    declared = _normalize_handle(declared_default)
+    if declared and any(s.get("handle") == declared for s in seats):
+        return declared
+    lead = _normalize_handle(lead_handle)
+    if lead and any(s.get("handle") == lead for s in seats):
+        return lead
+    return str(seats[0].get("handle") or "")
+
+
+def _enforce_seat_stack_readonly(existing_seats, raw_seats, pack_stack):
+    """Enforce read-only nested ``model_stack_id`` on a roster (seat) edit.
+
+    wp-bl9.3 CEO clarification: model stacks are human-gated — the Den Lead
+    authorization rejects direct ``model_stack_id`` writes on project/Pack
+    patches and routes stack changes through the proposal flow — so a roster
+    edit must not be able to smuggle a stack switch through seat entries.
+    Rules:
+
+    * A seat whose handle matches a registered seat keeps its stored stack:
+      omitting ``model_stack_id`` inherits it (never the Pack fallback), and
+      supplying an equal value is a no-op echo (UI round-trips pass).
+    * A new seat inherits the Pack stack: omitting ``model_stack_id`` uses
+      the fallback, supplying an equal value is a no-op.
+    * Supplying a different value raises ``ValueError``. Write paths call
+      this before anything is mutated or persisted, so a rejection is atomic.
+
+    Returns a new list of seat entries (shallow copies — the caller's payload
+    is never mutated). Non-dict entries pass through untouched for the strict
+    normalizer to reject; shape/role/handle validation stays there too.
+    Seat stacks remain inert registration metadata — this guard closes the
+    write path, it does not create a new privilege.
+    """
+    if not isinstance(raw_seats, (list, tuple)):
+        # Shape rejection (non-list) belongs to the strict normalizer.
+        return raw_seats
+    stored_stack: dict = {}
+    stored_cutover: dict = {}
+    for seat in existing_seats:
+        handle = _normalize_handle(seat.get("handle"))
+        if handle:
+            stored_stack[handle] = _normalize_model_stack_id(
+                seat.get("model_stack_id") or pack_stack
+            )
+            # wp-bl9.3 (M2): the durable cutover state is system-managed — a
+            # roster edit carries the stored fields forward (a pending/failed
+            # cutover is never silently dropped) and the normalizer re-validates.
+            cutover_state = str(seat.get("cutover_state") or "").strip().lower()
+            if cutover_state in SEAT_CUTOVER_STATES:
+                fields = {"cutover_state": cutover_state}
+                cutover_stack = _clean_str(seat.get("cutover_stack_id") or "", 80)
+                if cutover_stack:
+                    fields["cutover_stack_id"] = cutover_stack
+                cutover_at = _clean_str(seat.get("cutover_updated_at") or "", 48)
+                if cutover_at:
+                    fields["cutover_updated_at"] = cutover_at
+                stored_cutover[handle] = fields
+    fallback = _normalize_model_stack_id(pack_stack)
+    out: list = []
+    for raw_seat in raw_seats:
+        if not isinstance(raw_seat, dict):
+            out.append(raw_seat)
+            continue
+        entry = dict(raw_seat)
+        handle = _normalize_handle(entry.get("handle"))
+        # wp-bl9.3 (M2): cutover fields are never taken from a client payload.
+        for _cutover_field in ("cutover_state", "cutover_stack_id", "cutover_updated_at"):
+            entry.pop(_cutover_field, None)
+        if handle and handle in stored_cutover:
+            entry.update(stored_cutover[handle])
+        if handle:
+            supplied = entry.get("model_stack_id")
+            if supplied is not None and str(supplied).strip():
+                supplied_norm = _normalize_model_stack_id(supplied)
+                if handle in stored_stack:
+                    if supplied_norm != stored_stack[handle]:
+                        raise ValueError(
+                            f"model_stack_id for domain alpha '{handle}' is read-only on "
+                            f"roster edits (registered stack: '{stored_stack[handle]}'); "
+                            "change model stacks through the Pack stack / stack proposal flow"
+                        )
+                elif supplied_norm != fallback:
+                    raise ValueError(
+                        f"new domain alpha seats inherit the Pack model stack on roster "
+                        f"edits; got '{supplied_norm}' (expected '{fallback}'); "
+                        "model_stack_id is read-only here"
+                    )
+            elif handle in stored_stack:
+                # Omitted: inherit the registered stack, not the Pack fallback.
+                entry["model_stack_id"] = stored_stack[handle]
+            # A new seat with no supplied stack stays absent: the normalizer
+            # applies the Pack fallback, which equals the expected value.
+        out.append(entry)
+    return out
+
+
+def _enforce_packs_rewrite_seat_stacks(proj, raw_packs):
+    """Pin nested seat stacks on a whole-``packs`` rewrite of a project (wp-bl9.3).
+
+    ``update_project`` accepts a full ``packs`` payload, which would otherwise
+    be a second surface for smuggling a stack switch through roster entries.
+    Each payload Pack that rewrites a stored Pack (matched by id, slug or
+    legacy slug via :func:`get_project_pack`) gets its seat entries passed
+    through :func:`_enforce_seat_stack_readonly` against the stored seats.
+    Payload Packs that match no stored Pack are new registrations and keep
+    the registration-path semantics of :func:`add_project_pack`.
+
+    Returns a new packs list when any stored Pack's roster edit needed
+    enforcement, else ``None`` (the caller keeps the payload list untouched).
+    Raises ``ValueError`` on a smuggled stack switch; nothing is persisted.
+    """
+    out: list | None = None
+    for i, raw_pack in enumerate(raw_packs):
+        if not isinstance(raw_pack, dict) or "domain_alphas" not in raw_pack:
+            continue
+        ref = str(raw_pack.get("id") or raw_pack.get("slug") or "").strip()
+        if not ref:
+            continue
+        target = get_project_pack(proj, ref)
+        if target is None:
+            continue  # unmatched: a new Pack registration, not a roster edit
+        pack_stack = _normalize_model_stack_id(
+            raw_pack.get("model_stack_id") or target.get("model_stack_id")
+        )
+        enforced = _enforce_seat_stack_readonly(
+            _pack_seats(target), raw_pack.get("domain_alphas"), pack_stack
+        )
+        entry = dict(raw_pack)
+        entry["domain_alphas"] = enforced
+        if out is None:
+            out = list(raw_packs)
+        out[i] = entry
+    return out
+
+
 def _normalize_legacy_slugs(val, *, exclude_slug="") -> list:
     """Coerce legacy slug aliases (list/tuple/comma string) to unique normalized slugs."""
     if val is None:
@@ -896,14 +1232,42 @@ def _normalize_pack_record(
         color = _normalize_color(raw.get("color"), fallback_color)
     else:
         color = _normalize_color(raw.get("color"))
+
+    # wp-bl9.3: registered domain-Alpha seats. A Pack that registers seats
+    # mirrors its default seat onto ``lead_alpha_handle`` / ``lead_thread_id``
+    # (exact mirrors); a legacy single-Alpha Pack (no seats) keeps its lead
+    # fields as the source of truth, so it loads with no migration.
+    seats = _normalize_domain_alpha_list(raw.get("domain_alphas"), strict=strict, fallback_stack_id=stack_id)
+    declared_default = _normalize_handle(raw.get("default_alpha"), strict=strict)
+    lead_handle = _normalize_handle(raw.get("lead_alpha_handle"), strict=strict)
+    lead_thread = _clean_str(raw.get("lead_thread_id") or "", 240) or None
+    if declared_default and not any(s.get("handle") == declared_default for s in seats):
+        if strict:
+            raise ValueError(
+                f"default_alpha '{declared_default}' does not match any registered domain alpha"
+            )
+        # Permissive read: an unreferenced default falls back deterministically
+        # (lead-handle match, then first seat) instead of poisoning the record.
+        declared_default = None
+    if seats:
+        default_handle = _resolve_pack_default_seat_handle(declared_default, lead_handle, seats)
+        default_seat = next((s for s in seats if s.get("handle") == default_handle), seats[0])
+        lead_handle = default_seat.get("handle")
+        lead_thread = default_seat.get("thread_id")
+        default_alpha_out = default_seat.get("handle")
+    else:
+        default_alpha_out = None
+
     return {
         "id": pack_id,
         "slug": slug,
         "name": name or slug,
         "color": color,
         "model_stack_id": stack_id,
-        "lead_alpha_handle": _normalize_handle(raw.get("lead_alpha_handle"), strict=strict),
-        "lead_thread_id": _clean_str(raw.get("lead_thread_id") or "", 240) or None,
+        "lead_alpha_handle": lead_handle,
+        "lead_thread_id": lead_thread,
+        "domain_alphas": [dict(s) for s in seats],
+        "default_alpha": default_alpha_out,
         "state": _normalize_pack_state(raw.get("state"), strict=strict),
         "priority": _coerce_int(raw.get("priority"), idx + 1, 1, 99),
         "concurrency_cap": _coerce_int(raw.get("concurrency_cap"), 3, 1, 50),
@@ -961,8 +1325,9 @@ def _pack_has_lead(pack) -> bool:
 def _sync_project_pack_mirrors(project: dict) -> dict:
     """Mirror the primary Pack's seat/stack onto the project's top-level fields.
 
-    Also (re)mmaps each Pack's ``lead_thread_id`` in ``thread_packs`` so live
-    sessions can be attributed to the Pack that leads them.
+    Also (re)mmaps each Pack's ``lead_thread_id`` and every registered
+    domain-Alpha seat thread (wp-bl9.3) in ``thread_packs`` so live sessions
+    can be attributed to the Pack that seats them.
     """
     packs = project.get("packs") or []
     primary = _select_primary_pack(packs, project.get("primary_pack_id"))
@@ -978,8 +1343,34 @@ def _sync_project_pack_mirrors(project: dict) -> dict:
     for pack in packs:
         if pack.get("lead_thread_id"):
             thread_packs[pack["lead_thread_id"]] = pack["id"]
+        # wp-bl9.3: every registered seat thread is attributed to its Pack
+        # (the lead-mirror line above already covers the default seat).
+        for seat in _pack_seats(pack):
+            seat_tid = str(seat.get("thread_id") or "").strip()
+            if seat_tid:
+                thread_packs[seat_tid] = pack["id"]
     project["thread_packs"] = thread_packs
     return project
+
+
+def _map_registered_seat_threads(project_id: str, packs, thread_projects: dict) -> None:
+    """Register every registered seat thread's project attribution (wp-bl9.3).
+
+    A seat thread belongs to the project that registers it: mutate
+    ``thread_projects`` in place so ``thread_id -> project_id`` never goes
+    stale for a registered seat. Pack attribution itself lives in the
+    per-project ``thread_packs`` map, kept in step by
+    :func:`_sync_project_pack_mirrors`.
+    """
+    if not isinstance(thread_projects, dict):
+        return
+    for pack in packs or []:
+        if not isinstance(pack, dict):
+            continue
+        for seat in _pack_seats(pack):
+            tid = str(seat.get("thread_id") or "").strip()
+            if tid:
+                thread_projects[tid] = project_id
 
 
 # ---------------------------------------------------------------------------
@@ -1390,6 +1781,10 @@ def _normalize_project_record(
                 "concurrency_cap": 3,
                 "label_affinity": [],
                 "legacy_slugs": [],
+                # wp-bl9.3: shape parity — a synthesized legacy Pack carries no
+                # registered seats; its lead fields stay the source of truth.
+                "domain_alphas": [],
+                "default_alpha": None,
             }
         )
 
@@ -1623,8 +2018,42 @@ def cascade_alpha_handle_rename(old_handle, new_handle, *, path=None, projects_d
             for pack in proj.get("packs") or []:
                 if not isinstance(pack, dict):
                     continue
-                if str(pack.get("lead_alpha_handle") or "").strip().lower().lstrip("@") == old_norm:
+                pack_hit = False
+                # wp-bl9.3: re-point registered domain-Alpha seats and the
+                # canonical ``default_alpha`` at the new handle. A seat rename
+                # that would collide with another seat in the same Pack keeps
+                # the old handle — registered-seat uniqueness is never broken.
+                seats = _pack_seats(pack)
+                if seats:
+                    renamed_old_seat = False
+                    for seat in seats:
+                        if str(seat.get("handle") or "").strip().lower().lstrip("@") != old_norm:
+                            continue
+                        other_handles = {
+                            str(s.get("handle") or "") for s in seats if s is not seat
+                        }
+                        if new_norm in other_handles:
+                            # Renaming this seat would collide with a sibling —
+                            # keep the old handle so seat uniqueness holds.
+                            continue
+                        seat["handle"] = new_norm
+                        renamed_old_seat = True
+                    if renamed_old_seat:
+                        pack_hit = True
+                        if (
+                            str(pack.get("default_alpha") or "").strip().lower().lstrip("@")
+                            == old_norm
+                        ):
+                            pack["default_alpha"] = new_norm
+                        if (
+                            str(pack.get("lead_alpha_handle") or "").strip().lower().lstrip("@")
+                            == old_norm
+                        ):
+                            pack["lead_alpha_handle"] = new_norm
+                elif str(pack.get("lead_alpha_handle") or "").strip().lower().lstrip("@") == old_norm:
                     pack["lead_alpha_handle"] = new_norm
+                    pack_hit = True
+                if pack_hit:
                     pack_hits.append({"project_id": proj.get("id"), "pack_id": pack.get("id")})
             if top_changed or pack_hits:
                 proj["updated_at"] = now
@@ -1687,6 +2116,8 @@ def create_project(payload, path=None, projects_dir=None) -> tuple[dict, dict]:
         state["projects"].insert(0, project)
         if project.get("lead_thread_id"):
             state["thread_projects"][project["lead_thread_id"]] = pid
+        # wp-bl9.3: attribute every registered seat thread to the new Project.
+        _map_registered_seat_threads(pid, project.get("packs") or [], state["thread_projects"])
         _persist(target, pdir, project, state)
         return copy.deepcopy(project), copy.deepcopy(state)
 
@@ -1739,10 +2170,31 @@ def update_project(project_id, payload, path=None, projects_dir=None) -> tuple[d
             if primary is not None:
                 if "model_stack_id" in payload:
                     primary["model_stack_id"] = merged.get("model_stack_id")
-                if "lead_alpha_handle" in payload:
-                    primary["lead_alpha_handle"] = merged.get("lead_alpha_handle")
-                if "lead_thread_id" in payload:
-                    primary["lead_thread_id"] = merged.get("lead_thread_id")
+                if ("lead_alpha_handle" in payload or "lead_thread_id" in payload) and _pack_seats(primary):
+                    # wp-bl9.3: the primary Pack carries registered seats, so a
+                    # legacy lead write becomes a default-seat selection — the
+                    # mirror fields are derived, never written directly here.
+                    _translate_legacy_lead_seat_write(
+                        primary,
+                        handle=payload.get("lead_alpha_handle", _UNSET),
+                        thread=payload.get("lead_thread_id", _UNSET),
+                        allow_new_seat=True,
+                    )
+                else:
+                    if "lead_alpha_handle" in payload:
+                        primary["lead_alpha_handle"] = merged.get("lead_alpha_handle")
+                    if "lead_thread_id" in payload:
+                        primary["lead_thread_id"] = merged.get("lead_thread_id")
+
+        # wp-bl9.3 CEO clarification: a whole-``packs`` rewrite is the second
+        # surface for smuggling a model-stack switch through nested seat
+        # ``model_stack_id`` values. Packs that rewrite a stored Pack keep
+        # their registered seat stacks (read-only); unmatched payload Packs
+        # are new registrations and keep the add-project-pack semantics.
+        if isinstance(payload.get("packs"), list):
+            enforced_packs = _enforce_packs_rewrite_seat_stacks(proj, payload["packs"])
+            if enforced_packs is not None:
+                merged["packs"] = enforced_packs
 
         # Slug handling: capture the old name/slug BEFORE merging payload so a
         # rename can auto-regenerate a default-derived slug while a custom slug
@@ -1797,6 +2249,8 @@ def update_project(project_id, payload, path=None, projects_dir=None) -> tuple[d
         new_thread = updated.get("lead_thread_id")
         if new_thread:
             state["thread_projects"][new_thread] = pid
+        # wp-bl9.3: keep every registered seat thread's project attribution.
+        _map_registered_seat_threads(pid, updated.get("packs") or [], state["thread_projects"])
 
         state["projects"][state["projects"].index(proj)] = updated
         _persist(target, pdir, updated, state)
@@ -1857,6 +2311,9 @@ _PACK_EDITABLE_FIELDS = (
     "model_stack_id",
     "lead_alpha_handle",
     "lead_thread_id",
+    # wp-bl9.3: canonical registered-seat edits (lead mirrors are derived).
+    "domain_alphas",
+    "default_alpha",
     "state",
     "priority",
     "concurrency_cap",
@@ -1927,6 +2384,8 @@ def add_project_pack(project_id, payload, *, path=None, projects_dir=None) -> tu
                 thread_packs = {}
             thread_packs[tid] = new_pack["id"]
             proj["thread_packs"] = thread_packs
+        # wp-bl9.3: attribute every registered seat thread of the new Pack.
+        _map_registered_seat_threads(pid, [new_pack], state["thread_projects"])
 
         _sync_project_pack_mirrors(proj)
         proj["updated_at"] = now
@@ -1967,10 +2426,31 @@ def update_project_pack(project_id, pack_id, payload, *, path=None, projects_dir
         for key in _PACK_EDITABLE_FIELDS:
             if key in payload:
                 merged[key] = payload[key]
+        if "domain_alphas" in payload:
+            # wp-bl9.3 CEO clarification: nested seat ``model_stack_id`` is
+            # read-only on roster edits — registered seats keep their stack,
+            # new seats inherit the Pack stack, and a differing payload value
+            # raises here, strictly, before anything is mutated or persisted.
+            merged["domain_alphas"] = _enforce_seat_stack_readonly(
+                _pack_seats(existing),
+                payload.get("domain_alphas"),
+                merged.get("model_stack_id"),
+            )
         # An explicit ``lead_thread_id`` of ``None``/blank clears the seat
         # binding; omitting the key preserves the old binding.
         if "lead_thread_id" in payload and not _clean_str(payload.get("lead_thread_id"), 240):
             merged["lead_thread_id"] = None
+        if ("lead_alpha_handle" in payload or "lead_thread_id" in payload) and _pack_seats(merged):
+            # wp-bl9.3: the Pack carries registered seats, so a legacy lead
+            # write is folded into the default-seat selection before
+            # normalization derives the mirrors. An invalid write raises here,
+            # strictly, before anything is persisted.
+            _translate_legacy_lead_seat_write(
+                merged,
+                handle=payload.get("lead_alpha_handle", _UNSET),
+                thread=payload.get("lead_thread_id", _UNSET),
+                allow_new_seat=True,
+            )
         # The Pack id is immutable regardless of what the payload carries.
         merged["id"] = existing["id"]
 
@@ -2006,6 +2486,8 @@ def update_project_pack(project_id, pack_id, payload, *, path=None, projects_dir
                 thread_packs = {}
             thread_packs[tid] = updated_pack["id"]
             proj["thread_packs"] = thread_packs
+        # wp-bl9.3: attribute every registered seat thread of the updated Pack.
+        _map_registered_seat_threads(pid, [updated_pack], state["thread_projects"])
 
         _sync_project_pack_mirrors(proj)
         proj["updated_at"] = now
@@ -2348,6 +2830,32 @@ def failover_project_pack(
         previous = _read_fence_events_unlocked(log_path)
         _atomic_write_jsonl(log_path, previous + [event])
         return copy.deepcopy(event), copy.deepcopy(proj), copy.deepcopy(state)
+
+
+def append_pack_event(project_id, fields, *, path=None, projects_dir=None) -> dict:
+    """Append one audit event to a project's ``pack-events.jsonl`; returns the event.
+
+    Mirrors the audit trail :func:`failover_project_pack` writes. Callers pass
+    the event payload (``event``, ``reason``, ...); ``id``, ``timestamp`` and
+    ``project_id`` are filled in. Used by the approved stack cutover
+    (wp-bl9.3) to record per-seat handoff results durably.
+    """
+    pid = _clean_project_id(project_id)
+    if not pid:
+        raise LookupError("Project not found")
+    if not isinstance(fields, dict):
+        raise ValueError("fields must be a JSON object")
+    target = _resolve_path(path)
+    pdir = _resolve_projects_dir(projects_dir, target)
+    event = {"id": "evt_" + uuid.uuid4().hex[:8], "timestamp": _now_iso(), "project_id": pid}
+    for key, val in fields.items():
+        event[key] = copy.deepcopy(val)
+    with _PROJECTS_LOCK:
+        log_path = _pack_events_path(pdir, pid)
+        # Generic JSONL reader shared with the fence-event log.
+        previous = _read_fence_events_unlocked(log_path)
+        _atomic_write_jsonl(log_path, previous + [event])
+    return copy.deepcopy(event)
 
 
 def maybe_auto_failover_project(
@@ -2705,6 +3213,10 @@ def merge_projects(
             src_packs = src.get("packs") if isinstance(src.get("packs"), list) else []
             src_thread_packs = src.get("thread_packs") if isinstance(src.get("thread_packs"), dict) else {}
             src_to_new_pack: dict = {}
+            # wp-bl9.3: registered seat thread -> folded Pack id, so seat
+            # threads keep their Pack attribution (and project attribution)
+            # across the fold even when neither legacy map tracked them.
+            seat_thread_to_new_pack: dict = {}
 
             # Fold the source's Packs into the target (primary Pack first).
             for sp in src_packs:
@@ -2741,6 +3253,10 @@ def merge_projects(
                 packs.append(new_p)
                 packs_added.append(new_p["id"])
                 src_to_new_pack[str(sp.get("id") or "")] = new_p["id"]
+                for seat in _pack_seats(new_p):
+                    seat_tid = str(seat.get("thread_id") or "").strip()
+                    if seat_tid:
+                        seat_thread_to_new_pack[seat_tid] = new_p["id"]
 
             folded_ids = list(src_to_new_pack.values())
             folded_primary_pack_id = src_to_new_pack.get(src.get("primary_pack_id")) or (
@@ -2806,10 +3322,18 @@ def merge_projects(
                 if mapped_pid == src_pid:
                     remap_tids.add(tid)
             remap_tids.update(str(tid) for tid in src_thread_packs if str(tid or "").strip())
+            # wp-bl9.3: seat threads are remapped too, even when neither
+            # legacy map tracked them, so no registered seat loses its
+            # Project attribution through the fold.
+            remap_tids.update(seat_thread_to_new_pack.keys())
             for tid in sorted(remap_tids):
                 new_tp[tid] = target_pid
                 orig_pack_id = src_thread_packs.get(tid)
-                mapped_pack_id = src_to_new_pack.get(orig_pack_id) or folded_primary_pack_id
+                mapped_pack_id = (
+                    seat_thread_to_new_pack.get(tid)
+                    or src_to_new_pack.get(orig_pack_id)
+                    or folded_primary_pack_id
+                )
                 if mapped_pack_id:
                     thread_packs[tid] = mapped_pack_id
                 threads_remapped += 1
@@ -3158,6 +3682,117 @@ def get_project_pack(project: dict, pack_ref):
     return None
 
 
+def list_pack_domain_alphas(pack) -> list:
+    """The effective domain-Alpha seats of a Pack, in registration order (wp-bl9.3).
+
+    A Pack that registered ``domain_alphas`` returns its seats (copies), each
+    carrying ``is_default``. A legacy Pack without registered seats derives
+    exactly one effective seat from its ``lead_alpha_handle`` /
+    ``lead_thread_id`` fields (``role="alpha"``, no domain, the Pack's own
+    model stack), so single-Alpha Packs work without migration. Returns ``[]`
+    when a legacy Pack carries no lead binding at all.
+
+    Purely descriptive: seat fields (including ``role``) are registration
+    metadata and never grant authority — the existing Tier-3 model-stack
+    authorization path stays the single source of truth.
+    """
+    if not isinstance(pack, dict):
+        return []
+    seats = _pack_seats(pack)
+    if seats:
+        default_handle = _resolve_pack_default_seat_handle(
+            pack.get("default_alpha"), pack.get("lead_alpha_handle"), seats
+        )
+        out = []
+        for seat in seats:
+            item = dict(seat)
+            item["is_default"] = item.get("handle") == default_handle
+            out.append(item)
+        return out
+    # Legacy single-Alpha Pack: derive the effective seat from the lead fields.
+    handle = _normalize_handle(pack.get("lead_alpha_handle")) or ""
+    thread_id = _clean_str(pack.get("lead_thread_id") or "", 240) or None
+    if not handle and not thread_id:
+        return []
+    return [
+        {
+            "handle": handle,
+            "domain": "",
+            "label_affinity": [],
+            "labels": [],
+            "thread_id": thread_id,
+            "model_stack_id": _normalize_model_stack_id(pack.get("model_stack_id")),
+            "role": "alpha",
+            "is_default": True,
+        }
+    ]
+
+
+def resolve_pack_default_domain_alpha(pack):
+    """The default domain-Alpha seat of a Pack, or ``None`` when it has none.
+
+    Deterministic (see :func:`_resolve_pack_default_seat_handle`): the declared
+    ``default_alpha`` wins, then the ``lead_alpha_handle`` mirror, then the
+    first seat in registration order. Legacy Packs derive their single seat
+    from the lead fields. Returns a copy — mutating it cannot touch the record.
+    """
+    seats = list_pack_domain_alphas(pack)
+    if not seats:
+        return None
+    return next((s for s in seats if s.get("is_default")), seats[0])
+
+
+def list_project_domain_alphas(project) -> list:
+    """Effective domain-Alpha seats across a project's Packs (wp-bl9.3).
+
+    The primary Pack comes first, then the remaining Packs in registration
+    order. Each seat is a copy of the Pack-level entry (see
+    :func:`list_pack_domain_alphas`) enriched with its Pack/Project
+    association: ``pack_id``, ``pack_slug``, ``project_id`` and
+    ``is_primary_pack``. This is the enumeration the Bridge/cutover/Pulse
+    phases route by; seat fields never grant authority.
+    """
+    if not isinstance(project, dict):
+        return []
+    pid = str(project.get("id") or "")
+    packs = [p for p in (project.get("packs") or []) if isinstance(p, dict)]
+    primary = get_primary_pack(project)
+    ordered = ([primary] if primary is not None else []) + [p for p in packs if p is not primary]
+    out = []
+    for pack in ordered:
+        for seat in list_pack_domain_alphas(pack):
+            seat["pack_id"] = pack.get("id")
+            seat["pack_slug"] = pack.get("slug") or ""
+            seat["project_id"] = pid
+            seat["is_primary_pack"] = primary is not None and pack is primary
+            out.append(seat)
+    return out
+
+
+def resolve_default_domain_alpha(project):
+    """The project's default domain-Alpha seat, or ``None`` (wp-bl9.3).
+
+    The default seat of the primary Pack (the one the project-level
+    ``lead_alpha_handle`` / ``lead_thread_id`` mirrors follow), enriched with
+    the same association fields as :func:`list_project_domain_alphas`. Never
+    falls through to another Pack: a project whose primary Pack has no seat
+    has no default, exactly like its mirrors. Deterministic, authority-free.
+    """
+    if not isinstance(project, dict):
+        return None
+    primary = get_primary_pack(project)
+    if primary is None:
+        return None
+    seat = resolve_pack_default_domain_alpha(primary)
+    if seat is None:
+        return None
+    seat["pack_id"] = primary.get("id")
+    seat["pack_slug"] = primary.get("slug") or ""
+    seat["project_id"] = str(project.get("id") or "")
+    seat["is_primary_pack"] = True
+    return seat
+
+
 def resolve_project_and_pack(target, *, pack_ref=None, path=None, projects_dir=None):
     """Resolve a ``<project>`` or ``<project>/<pack>`` reference to ``(project, pack)``.
 
@@ -3223,6 +3858,121 @@ def resolve_project_and_pack(target, *, pack_ref=None, path=None, projects_dir=N
     return proj, get_primary_pack(proj)
 
 
+def _translate_legacy_lead_seat_write(pack, *, handle=_UNSET, thread=_UNSET, allow_new_seat=False):
+    """Fold a legacy lead-seat write into a Pack's registered domain-Alpha seats.
+
+    A Pack that carries registered ``domain_alphas`` keeps ``lead_alpha_handle``
+    and ``lead_thread_id`` as exact mirrors of its default seat, so a legacy
+    writer (:func:`set_project_lead_seat`, a top-level ``update_project`` patch
+    or a Pack-level edit) must be translated instead of writing the mirror
+    fields directly — a direct mirror write would be re-derived away on the
+    next normalization and the records would drift apart.
+
+    Rules (mutates ``pack`` in place; raises ``ValueError`` on an invalid
+    write; nothing is mutated when one is raised):
+
+    * ``handle`` given and non-blank: the seat with that handle becomes the
+      default. When no seat carries the handle and ``allow_new_seat`` is set,
+      a seat ``{handle, domain: "", label_affinity: [], labels: [],
+      thread_id: None, role: "alpha"}`` is appended inheriting the Pack's own
+      ``model_stack_id``; otherwise the write is rejected — an unregistered
+      handle can never become the default mirror.
+    * ``handle`` given and blank: rejected when seats exist — a registered
+      Pack always has a default seat, so its lead identity is not clearable
+      through this path (clearing a seat's *thread* still works).
+    * ``thread`` given: bound to (or cleared from) the target seat — the seat
+      ``handle`` selected, else the Pack's current default. A non-blank
+      thread already bound to a *different* seat is rejected (no duplicate
+      assignments).
+    * On success ``default_alpha`` and both mirror fields are rewritten so the
+      record is internally consistent before it is persisted.
+
+    Seat fields are registration metadata only: this never grants authority —
+    the Tier-3 model-stack authorization path is untouched.
+
+    Returns the default seat's handle (``""`` only when the Pack has neither
+    seats nor a lead handle).
+    """
+    seats = _pack_seats(pack)
+    if not seats:
+        # Legacy Pack: the lead fields are the source of truth; write them.
+        if handle is not _UNSET:
+            pack["lead_alpha_handle"] = handle
+        if thread is not _UNSET:
+            pack["lead_thread_id"] = thread or None
+        return str(pack.get("lead_alpha_handle") or "")
+
+    # Defensive: canonicalize seat handles so matching also works when the
+    # list still holds raw entries from a same-payload canonical edit.
+    for s in seats:
+        norm_handle = _normalize_handle(s.get("handle"))
+        if norm_handle:
+            s["handle"] = norm_handle
+
+    default_handle = _resolve_pack_default_seat_handle(
+        pack.get("default_alpha"), pack.get("lead_alpha_handle"), seats
+    )
+    target_seat = next((s for s in seats if s.get("handle") == default_handle), seats[0])
+    pending_seat = None
+
+    if handle is not _UNSET:
+        clean_handle = _normalize_handle(handle, strict=True)
+        if not clean_handle:
+            raise ValueError(
+                "cannot clear the lead seat while domain alphas are registered"
+            )
+        match = next((s for s in seats if s.get("handle") == clean_handle), None)
+        if match is None:
+            if not allow_new_seat:
+                raise ValueError(
+                    f"lead_alpha_handle '{clean_handle}' is not a registered domain alpha"
+                )
+            pending_seat = {
+                "handle": clean_handle,
+                "domain": "",
+                "label_affinity": [],
+                "labels": [],
+                "thread_id": None,
+                "model_stack_id": _normalize_model_stack_id(pack.get("model_stack_id")),
+                "role": "alpha",
+            }
+            target_seat = pending_seat
+        else:
+            target_seat = match
+
+    if thread is not _UNSET:
+        clean_thread = _clean_str(thread or "", 240) or None
+        if clean_thread:
+            clash = next(
+                (
+                    s
+                    for s in seats
+                    if s is not target_seat and str(s.get("thread_id") or "") == clean_thread
+                ),
+                None,
+            )
+            if clash is not None:
+                raise ValueError(
+                    f"thread_id '{clean_thread}' is already bound to domain alpha "
+                    f"'{clash.get('handle')}'"
+                )
+        target_seat["thread_id"] = clean_thread
+
+    if pending_seat is not None:
+        seats.append(pending_seat)
+        pack["domain_alphas"] = seats
+        pack["default_alpha"] = pending_seat["handle"]
+        pack["lead_alpha_handle"] = pending_seat["handle"]
+        pack["lead_thread_id"] = pending_seat["thread_id"]
+        return pending_seat["handle"]
+
+    default_handle = str(target_seat.get("handle") or "")
+    pack["default_alpha"] = default_handle
+    pack["lead_alpha_handle"] = default_handle
+    pack["lead_thread_id"] = target_seat.get("thread_id")
+    return default_handle
+
+
 def set_project_lead_seat(
     project_id,
     *,
@@ -3261,13 +4011,28 @@ def set_project_lead_seat(
         else:
             target_pack = get_primary_pack(proj)
         if target_pack is not None:
-            if handle_given:
-                target_pack["lead_alpha_handle"] = clean_handle
-            if thread_given:
-                target_pack["lead_thread_id"] = clean_thread or None
+            if _pack_seats(target_pack):
+                # wp-bl9.3: registered domain-Alpha seats — fold the legacy
+                # lead write into the canonical default seat so the mirrors
+                # and ``default_alpha`` cannot drift apart.
+                _translate_legacy_lead_seat_write(
+                    target_pack,
+                    handle=clean_handle if handle_given else _UNSET,
+                    thread=clean_thread if thread_given else _UNSET,
+                    allow_new_seat=True,
+                )
+            else:
+                if handle_given:
+                    target_pack["lead_alpha_handle"] = clean_handle
+                if thread_given:
+                    target_pack["lead_thread_id"] = clean_thread or None
         _sync_project_pack_mirrors(proj)
         if thread_given and clean_thread:
             state["thread_projects"][clean_thread] = pid
+        # wp-bl9.3: every registered seat thread stays attributed to this
+        # Project (the per-Pack ``thread_packs`` mirrors are rebuilt by
+        # ``_sync_project_pack_mirrors`` above).
+        _map_registered_seat_threads(pid, proj.get("packs") or [], state["thread_projects"])
         proj["updated_at"] = now
         _persist(target, pdir, proj, state)
         return copy.deepcopy(proj), copy.deepcopy(state)
@@ -3346,13 +4111,190 @@ def resolve_model_stack_proposal(
             )
             proj["model_stack_id"] = approved_stack
             primary = get_primary_pack(proj)
+            cutover_seats = []
             if primary is not None:
                 primary["model_stack_id"] = approved_stack
+                # wp-bl9.3: registered seats inherit the approved Pack stack
+                # atomically inside this lock, and the resolve response carries a
+                # cutover snapshot for the thread-side handoff. Legacy Packs
+                # without registered seats keep the previous behaviour (stack
+                # metadata only — their lead picks the new stack up at launch).
+                seats = _pack_seats(primary)
+                if seats:
+                    default_handle = _resolve_pack_default_seat_handle(
+                        primary.get("default_alpha"), primary.get("lead_alpha_handle"), seats
+                    )
+                    for seat in seats:
+                        seat["model_stack_id"] = approved_stack
+                        # wp-bl9.3 (M2): the durable per-seat cutover state is
+                        # written in THIS lock, next to the stack switch. A seat
+                        # stays ``pending`` until the thread-side handoff durably
+                        # completes it, so a partial cutover, an offline seat or
+                        # a crashed executor is always retryable — never silently
+                        # forgotten. Legacy Packs without seats carry nothing.
+                        seat["cutover_state"] = "pending"
+                        seat["cutover_stack_id"] = approved_stack
+                        seat["cutover_updated_at"] = now
+                        cutover_seats.append({
+                            "handle": str(seat.get("handle") or ""),
+                            "thread_id": str(seat.get("thread_id") or "") or None,
+                            "role": str(seat.get("role") or ""),
+                            "is_default": str(seat.get("handle") or "") == default_handle,
+                            "cutover_state": "pending",
+                            "cutover_stack_id": approved_stack,
+                        })
+            if cutover_seats and primary is not None:
+                resolved["cutover"] = {
+                    "pack_id": primary.get("id"),
+                    "approved_stack_id": approved_stack,
+                    "seats": cutover_seats,
+                }
             _sync_project_pack_mirrors(proj)
         proj["pending_stack_proposal"] = None
         proj["updated_at"] = now
         _persist(target, pdir, proj, state)
         return copy.deepcopy(proj), copy.deepcopy(resolved), copy.deepcopy(state)
+
+
+def rebind_domain_alpha_seat_thread(
+    project_id, pack_id, handle, new_thread_id, *, path=None, projects_dir=None
+) -> tuple[dict, dict]:
+    """Rebind a registered domain-Alpha seat to a new thread id; returns (project, state).
+
+    Used by the approved stack cutover (wp-bl9.3): the seat keeps its handle,
+    domain and registration and moves onto its takeover thread. When the seat is
+    the Pack's default seat the ``lead_thread_id`` mirror follows, and
+    :func:`_sync_project_pack_mirrors` / :func:`_map_registered_seat_threads`
+    rebuild the project-level mirrors and the ``thread_projects`` /
+    ``thread_packs`` attribution. Idempotent: rebinding to the seat's current
+    thread is a no-op that still returns the record.
+    """
+    pid = _clean_project_id(project_id)
+    if not pid:
+        raise LookupError("Project not found")
+    ref = str(pack_id or "").strip().lstrip("#").strip()
+    if not ref:
+        raise ValueError("pack_id is required")
+    seat_handle = _normalize_handle(handle, strict=True)
+    if not seat_handle:
+        raise ValueError("handle is required")
+    clean_tid = _clean_str(new_thread_id or "", 240)
+    if not clean_tid:
+        raise ValueError("new_thread_id is required")
+
+    target = _resolve_path(path)
+    pdir = _resolve_projects_dir(projects_dir, target)
+    now = _now_iso()
+    with _PROJECTS_LOCK:
+        state = _load_unlocked(target, pdir)
+        proj = next((p for p in state["projects"] if p["id"] == pid), None)
+        if proj is None:
+            raise LookupError(f"Project not found: {pid}")
+        pack = get_project_pack(proj, ref)
+        if pack is None:
+            raise LookupError(f"Pack not found: {ref}")
+        seats = _pack_seats(pack)
+        seat = next((s for s in seats if str(s.get("handle") or "") == seat_handle), None)
+        if seat is None:
+            raise LookupError(f"Domain Alpha seat not found: {seat_handle}")
+        if str(seat.get("thread_id") or "").strip() == clean_tid:
+            return copy.deepcopy(proj), copy.deepcopy(state)
+        # wp-bl9.3 (S1): a seat is never rebound onto a thread that already
+        # belongs to another Project or another Pack — the attribution writes
+        # below would silently steal the other owner's binding. Checked before
+        # anything is mutated, so a rejection leaves the record untouched.
+        existing_pid = str((state.get("thread_projects") or {}).get(clean_tid) or "").strip()
+        if existing_pid and existing_pid != pid:
+            raise ValueError(
+                "new_thread_id '%s' is already attributed to another project" % clean_tid
+            )
+        pack_id_clean = str(pack.get("id") or "").strip()
+        for other in state.get("projects") or []:
+            if not isinstance(other, dict) or str(other.get("id") or "") == pid:
+                continue
+            other_tp = other.get("thread_packs") if isinstance(other.get("thread_packs"), dict) else {}
+            if str(other_tp.get(clean_tid) or "").strip():
+                raise ValueError(
+                    "new_thread_id '%s' is already attributed to another Pack" % clean_tid
+                )
+        local_tp = proj.get("thread_packs") if isinstance(proj.get("thread_packs"), dict) else {}
+        local_pack_owner = str(local_tp.get(clean_tid) or "").strip()
+        if local_pack_owner and pack_id_clean and local_pack_owner != pack_id_clean:
+            raise ValueError(
+                "new_thread_id '%s' is already attributed to another Pack" % clean_tid
+            )
+        seat["thread_id"] = clean_tid
+        default_handle = _resolve_pack_default_seat_handle(
+            pack.get("default_alpha"), pack.get("lead_alpha_handle"), seats
+        )
+        if seat_handle == default_handle:
+            pack["lead_thread_id"] = clean_tid
+        _sync_project_pack_mirrors(proj)
+        state["thread_projects"][clean_tid] = pid
+        # wp-bl9.3: every registered seat thread stays attributed to this
+        # Project and its Pack (the per-Pack mirrors are rebuilt above).
+        _map_registered_seat_threads(pid, proj.get("packs") or [], state["thread_projects"])
+        proj["updated_at"] = now
+        _persist(target, pdir, proj, state)
+        return copy.deepcopy(proj), copy.deepcopy(state)
+
+
+def set_seat_cutover_state(
+    project_id, pack_id, handle, cutover_state, *, stack_id=None, path=None, projects_dir=None
+) -> tuple[dict, dict]:
+    """Persist one registered seat's durable stack-cutover state (wp-bl9.3 M2).
+
+    The cutover executor calls this after every per-seat outcome so a partial
+    cutover survives a crash: ``handed_off`` once a seat is on (or already
+    running on) the approved stack, ``failed`` for a seat whose takeover could
+    not spawn — the target stack is kept so a retry re-attempts exactly that
+    seat — while a seat that was unreachable stays ``pending``. Returns
+    ``(project, state)`` copies; raises ``LookupError`` for an unknown project,
+    Pack or seat and ``ValueError`` for a bad handle or state.
+    """
+    pid = _clean_project_id(project_id)
+    if not pid:
+        raise LookupError("Project not found")
+    ref = str(pack_id or "").strip().lstrip("#").strip()
+    if not ref:
+        raise ValueError("pack_id is required")
+    seat_handle = _normalize_handle(handle, strict=True)
+    if not seat_handle:
+        raise ValueError("handle is required")
+    clean_state = str(cutover_state or "").strip().lower()
+    if clean_state not in SEAT_CUTOVER_STATES:
+        raise ValueError(
+            "cutover_state must be one of: %s" % ", ".join(SEAT_CUTOVER_STATES)
+        )
+    target = _resolve_path(path)
+    pdir = _resolve_projects_dir(projects_dir, target)
+    now = _now_iso()
+    with _PROJECTS_LOCK:
+        state = _load_unlocked(target, pdir)
+        proj = next((p for p in state["projects"] if p["id"] == pid), None)
+        if proj is None:
+            raise LookupError(f"Project not found: {pid}")
+        pack = get_project_pack(proj, ref)
+        if pack is None:
+            raise LookupError(f"Pack not found: {ref}")
+        seats = _pack_seats(pack)
+        seat = next((s for s in seats if str(s.get("handle") or "") == seat_handle), None)
+        if seat is None:
+            raise LookupError(f"Domain Alpha seat not found: {seat_handle}")
+        clean_stack = _clean_str(stack_id or "", 80)
+        if not clean_stack:
+            # Keep the stack the seat already tracks: the approved target when a
+            # retry is still owed, the seat's own stack otherwise.
+            clean_stack = _clean_str(seat.get("cutover_stack_id") or "", 80) or _clean_str(
+                seat.get("model_stack_id") or "", 80
+            )
+        seat["cutover_state"] = clean_state
+        if clean_stack:
+            seat["cutover_stack_id"] = clean_stack
+        seat["cutover_updated_at"] = now
+        proj["updated_at"] = now
+        _persist(target, pdir, proj, state)
+        return copy.deepcopy(proj), copy.deepcopy(state)
 
 
 def _count_unread_inbox(pdir: pathlib.Path, pid: str) -> int:
@@ -3891,6 +4833,7 @@ __all__ = [
     "DEFAULT_PROJECT_COLORS",
     "DEN_LEAD_PATH",
     "DEN_LEAD_SCHEMA_VERSION",
+    "MAX_DOMAIN_ALPHAS_PER_PACK",
     "PackDeleteBlockedError",
     "PROJECTS_DIR",
     "PROJECTS_PATH",
@@ -3899,6 +4842,7 @@ __all__ = [
     "RESERVED_PROJECT_SLUGS",
     "SAFE_IN_REPO_OVERRIDE_FIELDS",
     "VALID_DIRECT_WAKE_POLICIES",
+    "VALID_DOMAIN_ALPHA_ROLES",
     "VALID_EXTRA_DIR_MODES",
     "VALID_ISOLATION_MODES",
     "VALID_PACK_MODES",
@@ -3930,7 +4874,9 @@ __all__ = [
     "infer_project_id_for_cwd",
     "is_temp_or_test_cwd",
     "list_fence_events",
+    "list_pack_domain_alphas",
     "list_pack_events",
+    "list_project_domain_alphas",
     "list_projects_directory",
     "load_den_lead",
     "load_in_repo_overrides",
@@ -3940,10 +4886,13 @@ __all__ = [
     "pack_worktree_name",
     "propose_model_stack",
     "reorder_project_packs",
+    "resolve_default_domain_alpha",
     "resolve_model_stack_proposal",
+    "resolve_pack_default_domain_alpha",
     "resolve_project_and_pack",
     "select_pack_for_bead",
     "set_project_lead_seat",
+    "set_seat_cutover_state",
     "update_den_lead",
     "update_project",
     "update_project_pack",

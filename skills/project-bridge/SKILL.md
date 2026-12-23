@@ -4,14 +4,15 @@ description: >-
   Cross-project Alpha-to-Alpha communication for WolfeDen Project Packs. Use in a
   Project Lead Alpha session whenever work needs another project: dropping an async
   Inbox memo, sending an urgent Direct Async Dispatch that wakes the target project's
-  Lead Alpha Seat, looking up a project via the directory, proposing a Model Stack
-  switch, or answering Tier-2 delegated Pup permission approvals.
+  default Alpha Seat, addressing one registered domain-Alpha seat directly
+  (#project/@handle or target_alpha_handle), looking up a project via the directory,
+  proposing a Model Stack switch, or answering Tier-2 delegated Pup permission approvals.
 roles: [den_lead, alpha]
 ---
 
 # Alpha-to-Alpha Project Bridge (`project-bridge`)
 
-WolfeDen runs projects as **isolated Packs** — each Pack bundles one Lead Alpha Seat, project-local Betas & Pups, its own memory, Model Stack, and filesystem/API fence. A project runs **one or more Packs**: a primary Pack (`primary_pack_id`) plus any additional Packs. This skill is how a **Project Lead Alpha** talks to another project — or to one specific Pack inside it — without any pack leaking context.
+WolfeDen runs projects as **isolated Packs** — each Pack bundles one Lead Alpha Seat, project-local Betas & Pups, its own memory, Model Stack, and filesystem/API fence. A project runs **one or more Packs**: a primary Pack (`primary_pack_id`) plus any additional Packs. A Pack may additionally register **domain-Alpha seats** (`domain_alphas`): extra Alphas with their own `@handle`, domain and label affinity that share the Pack's fence, memory and stack. This skill is how a **Project Lead Alpha** talks to another project — or to one specific Pack or domain-Alpha seat inside it — without any pack leaking context.
 
 ## Who may use this skill (read this first)
 
@@ -27,11 +28,12 @@ Getting this wrong is the most common mistake — they are two different mechani
 | You type | What happens | Scope |
 | --- | --- | --- |
 | `@wolfe`, `@sara` (Council consult) | Stateless **read-only second opinion** running in **your current project's `cwd`** and context | **Same project only.** Never crosses projects, never interrupts another project's live Alpha seat |
-| `#wolfepack`, `#acme-app` (Bridge) | Message to that project's **primary Pack** (`primary_pack_id`) and its **Lead Alpha Seat** | **Cross-project.** Works even when the *same* Alpha persona leads both projects |
-| `#acme-app/neon` (Multi-Pack) | Message to one specific Pack's **Lead Alpha Seat**: inline `/<pack>` suffix, or payload `target_pack_id` / `pack_id` — **the payload field wins over the inline suffix** | **Cross-project, Pack-targeted.** Resolution stamps `resolved_pack_id` / `resolved_pack_slug`; an explicit Pack the project does not have is `404 pack_not_found` |
-| `#den` (Den Lead Bridge) | Escalation to the singleton **Level 4 Den Lead (Meta-Alpha)** (`den-lead.json`) | **Project Alpha -> All Projects Den Lead.** Reserved slug (cannot be used by a normal project) |
+| `#wolfepack`, `#acme-app` (Bridge) | Message to that project's **primary Pack** (`primary_pack_id`) and its **default Alpha seat** (the Pack's declared `default_alpha`, else the legacy Lead Alpha mirror) | **Cross-project.** Works even when the *same* Alpha persona leads both projects |
+| `#acme-app/neon` (Multi-Pack) | Message to one specific Pack's **default Alpha seat**: inline `/<pack>` suffix, or payload `target_pack_id` / `pack_id` — **the payload field wins over the inline suffix** | **Cross-project, Pack-targeted.** Resolution stamps `resolved_pack_id` / `resolved_pack_slug`; an explicit Pack the project does not have is `404 pack_not_found` |
+| `#acme-app/@backend`, `#acme-app/neon/@ui` (Domain-Alpha seat) | Message to one **registered seat** of a Pack: inline `/@handle` suffix (with an optional `/<pack>` scope), or payload `target_alpha_handle` — two *different* explicit handles are `409 alpha_target_conflict`, never a silent pick | **Cross-project, seat-targeted.** Resolution stamps `to_alpha_handle` / `to_alpha_domain`; malformed syntax `400 bridge_target_invalid`, a handle that does not normalize `400 alpha_target_invalid`, unknown handle `404 alpha_target_not_found`, a handle seated in several Packs without a Pack scope `409 ambiguous_alpha_target` |
+| `#den` (Den Lead Bridge) | Escalation to the singleton **Level 4 Den Lead (Meta-Alpha)** (`den-lead.json`) | **Project Alpha -> All Projects Den Lead.** Reserved slug (cannot be used by a normal project). An explicit `/@handle` must name the Den Lead, else `404 alpha_target_not_found` |
 
-Use `@handle` when you want a peer Alpha's brain *inside your own project*. Use `#project` (this skill) when another project must actually **do or know** something. Dispatch resolves `(to_project_id, to_project.lead_thread_id)` — never a bare handle — so AcmeApp-Sara cleanly reaches WolfePack-Sara's separate thread. With Multi-Pack addressing, `#acme-app/neon` (or `"target_pack_id":"pack_neon"` in the payload) resolves that Pack's seat and mirrors its Lead Alpha onto the target fields, so the memo lands in the Neon Pack's inbox even when the primary Pack runs a different stack.
+Use `@handle` when you want a peer Alpha's brain *inside your own project*. Use `#project` (this skill) when another project must actually **do or know** something. Dispatch resolves `(to_project_id, to_project.lead_thread_id)` — never a bare handle — so AcmeApp-Sara cleanly reaches WolfePack-Sara's separate thread. With Multi-Pack addressing, `#acme-app/neon` (or `"target_pack_id":"pack_neon"` in the payload) resolves that Pack's seat and mirrors its Lead Alpha onto the target fields, so the memo lands in the Neon Pack's inbox even when the primary Pack runs a different stack. Seat addressing extends the same idea one level down: `#acme-app/@backend` (or `"target_alpha_handle":"backend"` in the payload) resolves AcmeApp's registered **backend domain-Alpha seat** and stamps it on the record, while bare `#acme-app` keeps landing on the Pack's **default** seat exactly as before — on a legacy Pack the default seat *is* the lead mirror, so pre-existing callers are unaffected.
 
 ## Channel vs. DM vs. Council vs. Bridge (Zero-Wake Etiquette)
 
@@ -87,7 +89,7 @@ Notes: `--channel` accepts `#slug`, `slug` or a `ch_...` id (slugs resolve via `
 `POST /api/projects/<target>/bridge/dispatch`
 
 - **Use ONLY when:** you are blocked on an active task, you are verifying a breaking cross-repo contract, or you are handling an urgent incident.
-- **Behaviour:** resolves the target's **live Lead Alpha Seat** and delivers a bounded envelope into that live thread. If no live seat exists (never launched, stopped, or archived), it **boots a fresh seat** for `target.lead_alpha_handle` in `target.root_cwd` using `target.model_stack_id`. That costs real tokens on someone else's stack — spend it deliberately.
+- **Behaviour:** resolves the target's seat thread — the addressed `@handle` when you named one, else the resolved Pack's **default Alpha seat** — and delivers a bounded envelope into that live thread (the envelope opens with a `to: @handle (name) domain:<domain>` line). If the **default** seat has no live thread (never launched, stopped, or archived), it **boots a fresh seat** for `target.lead_alpha_handle` in `target.root_cwd` using `target.model_stack_id`. That costs real tokens on someone else's stack — spend it deliberately. A dispatch aimed at a **non-default** registered seat whose thread is not live returns **`409 alpha_seat_offline`** instead — WolfeDen never boots the Pack Lead as a fallback for somebody else's seat.
 - **Built-in safeguards (do not try to work around them):**
   - **Hop-limit loop breaker:** `hop_count <= bridge_policy.max_dispatch_hops` (default **2**). Exceeding it returns `429 bridge_hop_limit_exceeded`. This exists to stop Alpha A ↔ Alpha B ping-pong.
   - **Cooldown:** `bridge_policy.dispatch_cooldown_sec` (default **30s**). A second dispatch inside the window returns `429 bridge_cooldown_active` with `retry_after_sec`.
@@ -103,6 +105,18 @@ A project's `pack_policy` governs how its Packs are used: `mode` is `single`, `f
 - **`simultaneous`** — two or more active Packs compete: each Bead routes by priority/label affinity (`pack_id` on its link) or to an explicit `#<project>/<pack>` seat.
 
 Reading one Pack's inbox: `GET /api/projects/<id>/bridge/inbox?status=unread&pack_id=<pack>`.
+
+## Domain-Alpha seats: defaults, explicit addressing & sovereignty
+
+A Pack's roster (`domain_alphas`, max **16** seats per Pack) registers specialist Alphas beside the Lead Alpha Seat. Each seat carries a `@handle` (lowercase letters, digits, `-`/`_`, max 24 chars), a `domain` (e.g. `backend`, `ui`), a `label_affinity` label list (compat alias `labels`), an optional bound `thread_id`, and a `role` that is **registration metadata, never authority**. The Human/CEO edits the roster in the Project Drawer → **Packs** tab; every other viewer is read-only, and a seat's `model_stack_id` only ever changes through the stack-proposal flow below.
+
+- **Default mailbox.** Bare `#<project>` / `#<project>/<pack>` always resolves the Pack's **default Alpha seat**: the declared `default_alpha` wins, else the legacy lead mirror (`lead_alpha_handle` / `lead_thread_id`), else the first registered seat. A legacy Pack derives exactly one effective seat from its lead fields, so its stamped records are identical to the pre-seat behavior.
+- **Explicit seats.** `#<project>/@<handle>`, `#<project>/<pack>/@<handle>` or payload `"target_alpha_handle":"<handle>"` address one registered seat. Explicit handles are matched **strictly** — one that does not normalize is `400 alpha_target_invalid` (never coerced to a similar seat). Zero matches: `404 alpha_target_not_found`. A handle seated in several Packs without a Pack scope: `409 ambiguous_alpha_target`. Inline suffix and payload field naming two different handles: `409 alpha_target_conflict`. There is **never a silent fallback** to another seat.
+- **Stamps.** A seat-resolved message records `to_alpha_handle` / `to_alpha_domain`, and the dispatch envelope opens with `to: @handle (name) domain:<domain>`, so the recipient and the audit log both know which seat a memo was for.
+- **Offline seats.** Dispatch wakes the seat's bound thread. The **default** seat still auto-boots when offline (legacy behavior); dispatching to any **other** registered seat whose thread is not live is `409 alpha_seat_offline`. The Inbox needs no live thread — the seat reads memos on its next turn.
+- **Ready-queue routing.** The Ready-Queue watcher routes a project's ready Beads across its primary Pack's live idle seats by **label affinity** (seat `label_affinity` + domain tokens vs Bead labels; deterministic scoring — affinity hits, then default, then registration order). It still never spawns Betas or Pups.
+- **Den Lead sovereignty covers every live seat.** `403 live_lead_seat_exists` fires when **any** registered seat of the target Pack has a live thread — not just the Lead Alpha. The response carries that Pack's `pack_id` / `pack_slug` plus the live seat's `alpha_handle`, and the message names the seat kind ("Lead Alpha" vs "Alpha" seat).
+- **Hops & cooldown are unchanged:** `max_dispatch_hops` (default 2) and `dispatch_cooldown_sec` (default 30s) apply per dispatch exactly as before, whichever seat you address.
 
 ## Payload: keep it tight
 
@@ -172,6 +186,19 @@ curl -sS -X POST "${AUTH[@]}" -H "Content-Type: application/json" \
 # 404 pack_not_found when the project has no such Pack
 ```
 
+Seat-targeted: aim the memo at one registered domain Alpha with a payload `target_alpha_handle`
+(it must agree with an inline `#acme-app/@backend` suffix — two different handles are `409 alpha_target_conflict`):
+
+```bash
+curl -sS -X POST "${AUTH[@]}" -H "Content-Type: application/json" \
+  "$WOLFEDEN_URL/api/projects/acme-app/bridge/inbox" \
+  -d '{"kind":"request","subject":"Backend seat: freeze the /api/ingest contract",
+       "target_alpha_handle":"backend",
+       "body":"Confirm the v2 envelope before Friday so my migration can ship.",
+       "refs":["migrations/0042_ingest.sql"]}'
+# 404 alpha_target_not_found | 400 alpha_target_invalid | 409 ambiguous_alpha_target (add /<pack> scope)
+```
+
 ### 3. Wake the target Alpha (urgent only)
 
 ```bash
@@ -182,7 +209,11 @@ curl -sS -X POST "${AUTH[@]}" -H "Content-Type: application/json" \
        "body":"My migration assumes the v2 envelope. Confirm before I ship, or I revert.",
        "refs":["migrations/0042_ingest.sql"]}'
 # 429 bridge_hop_limit_exceeded | 429 bridge_cooldown_active (retry_after_sec)
+# 409 alpha_seat_offline when the addressed non-default seat's thread is not live
 ```
+
+To wake one seat instead of the default mailbox, add `"target_alpha_handle":"backend"` (or target
+`#acme-app/@backend`); the default seat still auto-boots when offline, a non-default seat never does.
 
 ### 4. Read what arrived for you
 
@@ -237,7 +268,7 @@ When the Den Lead replies via `POST /api/projects/den/bridge/<bridge_id>/reply`,
 
 When operating as the **Den Lead** (`tier: "den_lead"`):
 
-- **Sovereign Project Alphas (`only_when_no_live_lead`), enforced per Pack:** Coordinate with projects via `POST /api/projects/<slug>/bridge/inbox` or `/dispatch`. A direct reply (`POST /api/sessions/<id>/reply`) or Beta/Pup launch (`POST /api/runs/launch` with `project_id`) into a Pack that already has a live Lead Alpha seat returns **`403 live_lead_seat_exists`** carrying that Pack's `pack_id` / `pack_slug`. An explicit `pack_id` whose Pack has no live Lead seat — or the project's primary Pack while offline — may receive a direct wake, audited in `bridge-log.jsonl` with `mode: "den_direct_wake"` and stamped with `to_pack_id`.
+- **Sovereign Project Alphas (`only_when_no_live_lead`), enforced per Pack:** Coordinate with projects via `POST /api/projects/<slug>/bridge/inbox` or `/dispatch`. A direct reply (`POST /api/sessions/<id>/reply`) or Beta/Pup launch (`POST /api/runs/launch` with `project_id`) into a Pack that already has **any live registered seat** — its Lead Alpha or any domain-Alpha seat — returns **`403 live_lead_seat_exists`** carrying that Pack's `pack_id` / `pack_slug` plus the live seat's `alpha_handle`; the message names the seat kind ("Lead Alpha" vs "Alpha" seat). An explicit `pack_id` whose Pack has no live seat — or the project's primary Pack while offline — may receive a direct wake, audited in `bridge-log.jsonl` with `mode: "den_direct_wake"` and stamped with `to_pack_id`.
 - **Cross-project Tier-2 permission solver:** Inspect pending approvals across all projects with `GET /api/approvals`, and resolve Tier-2 prompts for Project Alphas, Betas, or Pups on non-`human_only` projects via `POST /api/sessions/<id>/approvals/<req_id>`, `POST/DELETE /api/projects/<id>/permissions/rules`, or safe `extra_dirs`/preset updates via `PATCH /api/projects/<id>`.
 - **Human CEO walls stay absolute (`403 human_approval_required`):** Den Lead can never approve Tier-3 items (secrets, safety checks, out-of-fence writes, destructive/external commands), override `human_only` projects, directly mutate `model_stack_id` (submit a stack proposal instead), resolve stack proposals, or call `PATCH /api/den-lead` / `POST /api/den-lead/launch`.
 
@@ -256,6 +287,7 @@ curl -sS -X POST "${AUTH[@]}" -H "Content-Type: application/json" \
 - One pending proposal per project; a new proposal replaces the previous pending one.
 - Only Alphas or Human may propose (`beta`/`pup` -> `403 alpha_only`); an Alpha cannot propose for another project.
 - The Human resolves it with `POST /api/projects/<id>/stack-proposal/resolve` (`{"decision":"approve"|"dismiss"}`), which updates `model_stack_id` and notifies your thread.
+- **Approval also cuts over registered seats.** Approving atomically switches the project and its **primary Pack** onto the approved stack, updates every registered seat's `model_stack_id`, then hands each **live** seat thread onto the new stack's Alpha model through the durable takeover pattern (spawn `<handle> · Stack Cutover`, mark the old thread `rotated_to`, rebind the seat) and logs one `stack_cutover` pack event with the per-seat results (`handed_off` / `already_on_stack` / `spawn_failed`). Retries are idempotent — a seat already on the stack is never re-spawned; legacy Packs without registered seats are untouched (their lead picks the new stack up at its next launch). A dismissal changes nothing and wakes nobody.
 - **Rationale is the product.** Say what the current stack is failing at, what the new one fixes, and the cost delta. "It feels faster" gets dismissed.
 
 ## Tier-2 delegated permissions (stop babysitting your Pups)
@@ -297,5 +329,6 @@ Attempting them returns `403 human_approval_required`. Do not escalate a Tier-3 
 - **Answer bridge messages with the reply endpoint**, never with another dispatch — that is the loop the hop limit exists to break.
 - **Betas escalate, Alphas bridge.** If a Beta asks you to bridge on its behalf, that is the correct flow; do it yourself.
 - **Name the project, not just the persona** (`#acme-app`, not `@sara`) whenever a project boundary is involved.
+- **Address the seat that owns the work.** On a Pack with a roster, `#project/@handle` reaches the domain Alpha responsible for that area; bare `#project` is the default mailbox. Before dispatching to a non-default seat, confirm its thread is live — `409 alpha_seat_offline` means it is not, and WolfeDen will not boot the Pack Lead instead.
 - **Never bridge secrets, credentials, or full logs.** Memos are persisted to disk and audited.
 - **Check the Inbox before you dispatch** — your answer may already be sitting there unread.

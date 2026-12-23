@@ -535,6 +535,111 @@ def collect_auto_resume_threads(
             "interrupted_self": True,
         })
 
+    # wp-bl9.3 (M4): a REGISTERED domain-Alpha seat (including non-default seats
+    # across all Packs) owes its restart a resume turn ONLY when it was
+    # INTERRUPTED — its thread ran at the checkpoint — or it still owes a
+    # durable pending/failed stack cutover; an idle live seat is not woken by
+    # every checkpoint restart. Legacy single-Alpha leads, interrupted runs and
+    # the Den Lead keep their existing shapes/semantics; ``seen_tids``
+    # guarantees no thread is ever collected twice (no double resume), and seat
+    # discovery positively validates each thread (live Alpha role + thread_
+    # projects / thread_packs attribution) via stack_cutover — the registry
+    # alone never admits a seat here. The session snapshot is refreshed PER
+    # PROJECT (M4.2) so one stale list never mis-validates the next project's
+    # seats.
+    try:
+        import stack_cutover as _stack_cutover
+    except Exception:
+        _stack_cutover = None
+    if _stack_cutover is not None:
+        for item in work_items:
+            pid = str(item.get("id") or "").strip()
+            proj = projects_by_id.get(pid) or {}
+            packs = [p for p in (proj.get("packs") or []) if isinstance(p, dict)]
+            if not pid or not proj or not packs:
+                continue
+            # wp-bl9.3 (M4.2): a fresh session snapshot for THIS project — the
+            # list cached across projects goes stale between Packs.
+            try:
+                seat_sessions = srv._list_sessions() or []
+            except Exception:
+                seat_sessions = []
+            active_rids = {str(r or "").strip() for r in (item.get("active_run_ids") or [])}
+            for pack in packs:
+                try:
+                    discs = _stack_cutover.discover_live_registered_seats(
+                        srv, proj, pack, sessions=seat_sessions
+                    )
+                except Exception:
+                    discs = []
+                discovered_handles: set[str] = set()
+                for disc in discs:
+                    handle = str(disc.get("handle") or "").strip()
+                    if handle:
+                        discovered_handles.add(handle)
+                    registered_tid = str(disc.get("registered_thread_id") or "").strip()
+                    tid = str(disc.get("thread_id") or "").strip()
+                    if not tid:
+                        continue
+                    owed_state = str(
+                        (disc.get("seat") or {}).get("cutover_state") or ""
+                    ).strip().lower()
+                    owed = owed_state in ("pending", "failed")
+                    interrupted = tid in active_rids or registered_tid in active_rids
+                    # wp-bl9.3 (M4.1): idle seats without a cutover debt are
+                    # left alone — a checkpoint restart wakes nobody who was not
+                    # interrupted and owes no handoff.
+                    if not (interrupted or owed):
+                        continue
+                    if tid in seen_tids:
+                        continue  # already collected (legacy lead / interrupted run)
+                    seen_tids.add(tid)
+                    seat_entry: dict[str, Any] = {
+                        "project_id": pid,
+                        "project_slug": str(proj.get("slug") or item.get("slug") or ""),
+                        "project_name": str(proj.get("name") or item.get("name") or pid),
+                        "lead_thread_id": tid,
+                        "lead_alpha_handle": handle,
+                        "active_run_ids": [tid] if interrupted else [],
+                        "role": "alpha",
+                    }
+                    if interrupted:
+                        seat_entry["interrupted_self"] = True
+                    if owed:
+                        seat_entry["stack_cutover_state"] = owed_state
+                    out.append(seat_entry)
+                # wp-bl9.3 (M4.1): a registered seat whose thread is NOT live
+                # (offline) still owes a resume turn when it was interrupted at
+                # the checkpoint or still owes a durable pending/failed cutover;
+                # its handoff completes on the seat-launch / boot-retry path.
+                for seat in srv._projects._pack_seats(pack):
+                    handle = str(seat.get("handle") or "").strip()
+                    if not handle or handle in discovered_handles:
+                        continue
+                    tid = str(seat.get("thread_id") or "").strip()
+                    if not tid or tid in seen_tids:
+                        continue
+                    owed_state = str(seat.get("cutover_state") or "").strip().lower()
+                    owed = owed_state in ("pending", "failed")
+                    interrupted = tid in active_rids
+                    if not (interrupted or owed):
+                        continue
+                    seen_tids.add(tid)
+                    seat_entry = {
+                        "project_id": pid,
+                        "project_slug": str(proj.get("slug") or item.get("slug") or ""),
+                        "project_name": str(proj.get("name") or item.get("name") or pid),
+                        "lead_thread_id": tid,
+                        "lead_alpha_handle": handle,
+                        "active_run_ids": [tid] if interrupted else [],
+                        "role": "alpha",
+                    }
+                    if interrupted:
+                        seat_entry["interrupted_self"] = True
+                    if owed:
+                        seat_entry["stack_cutover_state"] = owed_state
+                    out.append(seat_entry)
+
     # Also include live Den Lead seat when configured so portfolio coordination resumes.
     try:
         dl = srv._projects.load_den_lead() or {}
@@ -599,6 +704,36 @@ def run_boot_auto_resume(
             "retry_count": int((rb or {}).get("auto_resume_retry_count") or 0),
             "pulse_window": updated.get("pulse_window"),
         }
+
+    # wp-bl9.3 (M2.3): Pulse boot resume is one of the two durable retry paths
+    # for a partially completed stack cutover (the seat launch path is the
+    # other). Best effort, and BEFORE the wakes dispatch: every project named by
+    # the manifest gets its pending/failed seats retried, so a handoff the
+    # checkpoint restart interrupted completes here. A retry failure never
+    # breaks the resume.
+    try:
+        import stack_cutover as _stack_cutover
+    except Exception:
+        _stack_cutover = None
+    if _stack_cutover is not None:
+        retry_pids: list[str] = []
+        for entry in threads:
+            if not isinstance(entry, dict):
+                continue
+            e_pid = str(entry.get("project_id") or "").strip()
+            if e_pid and e_pid != "den" and e_pid not in retry_pids:
+                retry_pids.append(e_pid)
+        for e_pid in retry_pids:
+            try:
+                proj_rec = next(
+                    (p for p in (srv._projects.load_projects_state() or {}).get("projects") or []
+                     if isinstance(p, dict) and str(p.get("id") or "") == e_pid),
+                    None,
+                )
+                if proj_rec is not None:
+                    _stack_cutover.retry_pending_seat_cutovers(srv, proj_rec)
+            except Exception:
+                continue
 
     is_busy_fn = getattr(srv, "_is_session_busy", None)
     already_woken: set[str] = {

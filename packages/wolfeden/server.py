@@ -86,6 +86,7 @@ import lan_hub as _lan_hub  # noqa: E402
 import quota_calibration as _quota_cal  # noqa: E402
 import pulse as _pulse  # noqa: E402
 import scaling_telemetry as _scaling_telemetry  # noqa: E402
+import stack_cutover as _stack_cutover  # noqa: E402
 import swr_cache as _swr_cache  # noqa: E402
 import guide_content as _guide_content  # noqa: E402
 import visual_inbox as _visual_inbox  # noqa: E402
@@ -770,26 +771,20 @@ def _clean_auto_decide_timeout_sec(raw):
     return val
 
 
-def _find_live_project_lead_seat(proj, *, pack_id=None):
-    """Return the project's live, replyable Lead Alpha Seat session, or ``None``.
+def _match_live_seat_session(existing_tid, proj, *, sessions=None):
+    """Return the live, replyable session bound to ``existing_tid``, or ``None``.
 
-    The ``thread_projects`` map is consulted so two seats of the same persona in
-    different projects (e.g. ``Sara@AcmeApp`` vs ``Sara@WolfePack``) never cross.
-    Archived seats (session flag or the persisted ``archived_ids`` config list)
-    are never reused; Bridge Dispatch boots a fresh seat instead. When ``pack_id``
-    is given the seat is resolved for that Pack only (per-Pack Den Lead
-    sovereignty); without it the project's resolved/primary Pack decides.
+    Shared seat-liveness matching for the project's Lead mirror and its
+    registered domain-Alpha seats (wp-bl9.3): rotation leaf resolution,
+    archived/dead/rotated exclusions, project attribution via
+    ``thread_projects`` (so two seats of the same persona never cross), the
+    Antigravity fence, ``claude:`` ids needing a real session id, and a live
+    ``cwd``. ``sessions`` lets a caller pass a snapshot; ``None`` live-scans.
     """
-    proj = proj if isinstance(proj, dict) else {}
-    if pack_id:
-        target_pack = _projects.get_project_pack(proj, pack_id)
-    elif isinstance(proj.get("resolved_pack"), dict):
-        target_pack = proj["resolved_pack"]
-    else:
-        target_pack = _projects.get_primary_pack(proj)
-    existing_tid = str((target_pack or {}).get("lead_thread_id") or ("" if pack_id else proj.get("lead_thread_id")) or "").strip()
+    existing_tid = str(existing_tid or "").strip()
     if not existing_tid:
         return None
+    proj = proj if isinstance(proj, dict) else {}
     try:
         tp_map = (_projects.load_projects_state() or {}).get("thread_projects") or {}
     except (OSError, ValueError, LookupError):
@@ -798,7 +793,7 @@ def _find_live_project_lead_seat(proj, *, pack_id=None):
         archived_ids = set(_clean_archived_ids(_read_wolfeden_config().get("archived_ids")))
     except (OSError, ValueError):
         archived_ids = set()
-    session_list = _list_sessions()
+    session_list = _list_sessions() if sessions is None else sessions
     by_id = {str(s.get("id") or "").strip(): s for s in session_list if isinstance(s, dict) and s.get("id")}
     resolved_tid = existing_tid
     if existing_tid in by_id and str(by_id[existing_tid].get("rotated_to") or "").strip():
@@ -836,6 +831,45 @@ def _find_live_project_lead_seat(proj, *, pack_id=None):
             continue
         return s
     return None
+
+
+def _find_live_project_lead_seat(proj, *, pack_id=None):
+    """Return the project's live, replyable Lead Alpha Seat session, or ``None``.
+
+    The ``thread_projects`` map is consulted so two seats of the same persona in
+    different projects (e.g. ``Sara@AcmeApp`` vs ``Sara@WolfePack``) never cross.
+    Archived seats (session flag or the persisted ``archived_ids`` config list)
+    are never reused; Bridge Dispatch boots a fresh seat instead. When ``pack_id``
+    is given the seat is resolved for that Pack only (per-Pack Den Lead
+    sovereignty); without it the project's resolved/primary Pack decides.
+
+    wp-bl9.3: the matching loop moved verbatim to :func:`_match_live_seat_session`
+    so registered domain-Alpha seats share it; this contract is unchanged.
+    """
+    proj = proj if isinstance(proj, dict) else {}
+    if pack_id:
+        target_pack = _projects.get_project_pack(proj, pack_id)
+    elif isinstance(proj.get("resolved_pack"), dict):
+        target_pack = proj["resolved_pack"]
+    else:
+        target_pack = _projects.get_primary_pack(proj)
+    existing_tid = str((target_pack or {}).get("lead_thread_id") or ("" if pack_id else proj.get("lead_thread_id")) or "").strip()
+    return _match_live_seat_session(existing_tid, proj)
+
+
+def _find_live_registered_seat(proj, *, pack_id=None, sessions=None):
+    """Return ``(session_or_None, seat_handle)`` for the Pack's first live registered seat.
+
+    wp-bl9.3 Den Lead sovereignty: a Pack is sovereign while ANY of its
+    registered seats is live — the lead-mirror thread first (legacy continuity),
+    then every domain-Alpha seat thread. ``seat_handle`` names the live seat.
+    Seat ``role`` is registration metadata and never filters the answer.
+    """
+    for tid, handle in _bridge.seat_thread_identities(proj, pack_id=pack_id):
+        sess = _match_live_seat_session(tid, proj, sessions=sessions)
+        if sess is not None:
+            return sess, handle
+    return None, ""
 
 
 def _boot_project_lead_seat(proj, *, prompt_text="", payload=None, pack_id=None):
@@ -888,6 +922,13 @@ def _boot_project_lead_seat(proj, *, prompt_text="", payload=None, pack_id=None)
         )
     except (ValueError, LookupError) as exc:
         return 500, {"error": "could not record lead seat: %s" % exc}
+    # wp-bl9.3 (M2.3): a seat launch is the other durable retry path for a
+    # partially completed stack cutover — complete this project's pending/failed
+    # seats best-effort; a retry failure never fails the launch.
+    try:
+        _stack_cutover.retry_pending_seat_cutovers(sys.modules[__name__], updated_proj)
+    except Exception:
+        pass
     return 202, {
         **resp,
         "reused": False,
@@ -30046,11 +30087,23 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             except LookupError:
                 self._json(404, {"error": "project not found"})
                 return
+            cutover_result = None
+            if resolved_prop.get("status") == "approved":
+                try:
+                    # wp-bl9.3: approved stack cutover — registered seats move onto
+                    # the new stack through the existing durable handoff (the
+                    # Tier-3 human-only gate above stays the single mutation path).
+                    cutover_result = _stack_cutover.execute_approved_cutover(
+                        sys.modules[__name__], proj, resolved_prop
+                    )
+                except Exception as exc:
+                    cutover_result = {"ok": False, "error": str(exc)[:300]}
             self._json(200, {
                 "ok": True,
                 "decision": resolved_prop["status"],
                 "project": proj,
                 "proposal": resolved_prop,
+                "stack_cutover": cutover_result,
                 "projects": _projects.enrich_projects(st_proj, _list_sessions()),
             })
             return
@@ -33441,23 +33494,28 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     else _projects.get_primary_pack(target_proj_dw)
                 )
                 eff_pack_id = (target_pack_dw or {}).get("id")
-                live_seat = _find_live_project_lead_seat(target_proj_dw, pack_id=eff_pack_id)
+                # wp-bl9.3: sovereignty covers ANY live registered seat of the
+                # Pack (lead mirror first, then domain-Alpha seats), not only the lead.
+                live_seat, live_seat_handle = _find_live_registered_seat(target_proj_dw, pack_id=eff_pack_id)
                 if live_seat is not None:
                     lead_handle = str(
                         (target_pack_dw or {}).get("lead_alpha_handle")
                         or target_proj_dw.get("lead_alpha_handle")
                         or "alpha"
                     ).strip()
+                    seat_handle = live_seat_handle or lead_handle
+                    seat_kind = "Lead Alpha" if seat_handle == lead_handle else "Alpha"
                     self._json(403, {
                         "error": (
-                            "Project '%s' has a live Lead Alpha seat (@%s); coordinate via #%s Bridge "
+                            "Project '%s' has a live %s seat (@%s); coordinate via #%s Bridge "
                             "instead of waking its sessions directly."
-                        ) % (proj_name, lead_handle, proj_slug),
+                        ) % (proj_name, seat_kind, seat_handle, proj_slug),
                         "code": "live_lead_seat_exists",
                         "lead_thread_id": str(live_seat.get("id") or ""),
                         "project_slug": proj_slug,
                         "pack_id": eff_pack_id or "",
                         "pack_slug": (target_pack_dw or {}).get("slug") or "",
+                        "alpha_handle": seat_handle,
                     })
                     return
                 den_direct_wake_proj = target_proj_dw
@@ -34762,23 +34820,28 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                             else _projects.get_primary_pack(target_proj)
                         )
                         eff_pack_id = (target_pack_l or {}).get("id")
-                        live_seat = _find_live_project_lead_seat(target_proj, pack_id=eff_pack_id)
+                        # wp-bl9.3: sovereignty covers ANY live registered seat of
+                        # the Pack (lead mirror first, then domain-Alpha seats).
+                        live_seat, live_seat_handle = _find_live_registered_seat(target_proj, pack_id=eff_pack_id)
                         if live_seat is not None:
                             lead_handle = str(
                                 (target_pack_l or {}).get("lead_alpha_handle")
                                 or target_proj.get("lead_alpha_handle")
                                 or "alpha"
                             ).strip()
+                            seat_handle = live_seat_handle or lead_handle
+                            seat_kind = "Lead Alpha" if seat_handle == lead_handle else "Alpha"
                             self._json(403, {
                                 "error": (
-                                    "Project '%s' has a live Lead Alpha seat (@%s); coordinate via #%s Bridge "
+                                    "Project '%s' has a live %s seat (@%s); coordinate via #%s Bridge "
                                     "instead of launching %s sessions directly inside it."
-                                ) % (proj_name, lead_handle, proj_slug, req_tier),
+                                ) % (proj_name, seat_kind, seat_handle, proj_slug, req_tier),
                                 "code": "live_lead_seat_exists",
                                 "lead_thread_id": str(live_seat.get("id") or ""),
                                 "project_slug": proj_slug,
                                 "pack_id": eff_pack_id or "",
                                 "pack_slug": (target_pack_l or {}).get("slug") or "",
+                                "alpha_handle": seat_handle,
                             })
                             return
                         den_direct_wake_launch_proj = target_proj
@@ -34931,7 +34994,13 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
         pack_ref = payload.get("target_pack_id") or payload.get("pack_id") or None
         try:
-            target_proj = _bridge.resolve_project_target(urllib.parse.unquote(raw_target), pack_ref=pack_ref)
+            # wp-bl9.3: also resolves "#<project>/@<handle>" and target_alpha_handle
+            # to the addressed domain seat; untargeted keeps the default mailbox.
+            target_proj, _target_pack, target_seat = _bridge.resolve_bridge_target(
+                urllib.parse.unquote(raw_target),
+                pack_ref=pack_ref,
+                alpha_handle=payload.get("target_alpha_handle"),
+            )
         except _bridge.BridgeError as exc:
             self._json(exc.status_code, {"error": str(exc), "code": exc.code, **exc.extra})
             return
@@ -34948,7 +35017,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 from_project_name=sender["from_project_name"],
                 from_alpha_handle=sender["from_alpha_handle"],
                 from_thread_id=sender["from_thread_id"],
-                to_thread_id=str(target_proj.get("lead_thread_id") or ""),
+                to_thread_id=_bridge.resolve_seat_thread(target_proj, target_seat),
                 to_pack_id=target_proj.get("resolved_pack_id"),
                 to_pack_slug=target_proj.get("resolved_pack_slug"),
                 alphas=_council.list_alphas(),
@@ -34973,6 +35042,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         self._json(201, {
             "ok": True,
             "bridge": rec,
+            "to_alpha_handle": rec.get("to_alpha_handle"),
             "to_pack_id": target_proj.get("resolved_pack_id"),
             "unread_inbox_count": _bridge.unread_inbox_count(target_proj["id"]),
         })
@@ -34988,7 +35058,13 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
         pack_ref = payload.get("target_pack_id") or payload.get("pack_id") or None
         try:
-            target_proj = _bridge.resolve_project_target(urllib.parse.unquote(raw_target), pack_ref=pack_ref)
+            # wp-bl9.3: also resolves "#<project>/@<handle>" and target_alpha_handle
+            # to the addressed domain seat; untargeted keeps the default mailbox.
+            target_proj, _target_pack, target_seat = _bridge.resolve_bridge_target(
+                urllib.parse.unquote(raw_target),
+                pack_ref=pack_ref,
+                alpha_handle=payload.get("target_alpha_handle"),
+            )
         except _bridge.BridgeError as exc:
             self._json(exc.status_code, {"error": str(exc), "code": exc.code, **exc.extra})
             return
@@ -35024,6 +35100,24 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         is_den_target = bool(target_proj.get("is_den_virtual") or target_proj.get("id") == _bridge.DEN_PROJECT_ID)
         if is_den_target:
             live_seat, _seat_st = _find_live_den_lead_seat()
+        elif target_seat is not None and not target_seat.get("is_default"):
+            # wp-bl9.3: a non-default domain seat is woken only when its own
+            # registered thread is live — never by booting the Pack's Lead Alpha,
+            # which would be an unexpected fallback to an unrelated seat.
+            live_seat = _match_live_seat_session(str(target_seat.get("thread_id") or ""), target_proj)
+            if live_seat is None:
+                seat_handle = str(target_seat.get("handle") or "")
+                self._json(409, {
+                    "error": (
+                        "Domain Alpha '@%s' of project '%s' has no live seat; drop an inbox memo "
+                        "or launch the seat first."
+                    ) % (seat_handle, str(target_proj.get("name") or target_proj.get("id") or "")),
+                    "code": "alpha_seat_offline",
+                    "alpha_handle": seat_handle,
+                    "project_slug": str(target_proj.get("slug") or target_proj.get("id") or ""),
+                    "pack_id": target_proj.get("resolved_pack_id") or "",
+                })
+                return
         else:
             live_seat = _find_live_project_lead_seat(target_proj, pack_id=target_proj.get("resolved_pack_id"))
         bridge_id = None
@@ -35043,6 +35137,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 "to_project_id": target_proj["id"],
                 "to_pack_id": target_proj.get("resolved_pack_id"),
                 "to_pack_slug": target_proj.get("resolved_pack_slug"),
+                "to_alpha_handle": str((target_seat or {}).get("handle") or target_proj.get("lead_alpha_handle") or ""),
+                "to_alpha_domain": str((target_seat or {}).get("domain") or ""),
                 **clean,
             }
             envelope = _bridge.format_dispatch_envelope(
@@ -35110,6 +35206,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             "ok": True,
             "bridge": rec,
             "to_thread_id": target_tid,
+            "to_alpha_handle": rec.get("to_alpha_handle"),
             "to_pack_id": target_proj.get("resolved_pack_id"),
             "seat_booted": seat_booted,
             "delivered": delivered,

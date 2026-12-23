@@ -9,6 +9,7 @@
 <link rel="icon" type="image/svg+xml" href="/assets/wolf-favicon.svg">
 <link rel="apple-touch-icon" href="/assets/wolf-icon-192.png">
 <link rel="stylesheet" href="/css/impact-confirm.css">
+<link rel="stylesheet" href="/css/pack-alpha-roster.css">
 <script>
 /* Apply saved theme and layout mode before first paint so WolfeDen never flashes. */
 (function () {
@@ -26422,6 +26423,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     <button class="proj-drawer-tab" type="button" role="tab" data-pdrawer-tab="permissions">Permissions</button>
     <button class="proj-drawer-tab" type="button" role="tab" data-pdrawer-tab="fence">Fence Warnings</button>
     <button class="proj-drawer-tab" type="button" role="tab" data-pdrawer-tab="bridge">Bridge</button>
+    <button class="proj-drawer-tab" type="button" role="tab" data-pdrawer-tab="packs">Packs</button>
   </div>
   <div class="proj-drawer-body" id="projDrawerBody">
     <div class="error-banner" id="projDrawerError"></div>
@@ -26429,6 +26431,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     <div class="proj-drawer-pane" id="projDrawerPanePermissions" data-pdrawer-pane="permissions" style="display:none"></div>
     <div class="proj-drawer-pane" id="projDrawerPaneFence" data-pdrawer-pane="fence" style="display:none"></div>
     <div class="proj-drawer-pane" id="projDrawerPaneBridge" data-pdrawer-pane="bridge" style="display:none"></div>
+    <div class="proj-drawer-pane" id="projDrawerPanePacks" data-pdrawer-pane="packs" style="display:none"></div>
   </div>
 </aside>
 
@@ -26918,6 +26921,8 @@ html[data-layout="team-den"] .inbox-routine-toggle {
 <script src="/js/ui-mode.js"></script>
 <script src="/js/themes.js"></script>
 <script src="/js/impact-confirm.js"></script>
+<script src="/js/pack-alpha-roster.js"></script>
+<script src="/js/pack-alpha-roster-host.js"></script>
 <script>
 (function () {
   if (window.WolfeDenUiMode && typeof window.WolfeDenUiMode.initUiMode === "function") {
@@ -54442,6 +54447,14 @@ html[data-layout="team-den"] .inbox-routine-toggle {
       await loadProjectFencePane(pid);
     } else if (drawerState.tab === "bridge") {
       await loadProjectBridgePane(pid);
+    } else if (drawerState.tab === "packs") {
+      if (window.WolfePackAlphaRosterHost) {
+        window.WolfePackAlphaRosterHost.sync({
+          paneId: "projDrawerPanePacks",
+          projectId: pid,
+          selectedPackId: state.activePackId || null,
+        });
+      }
     }
   }
 
@@ -54469,6 +54482,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
   }
 
   function closeProjectDrawer() {
+    if (window.WolfePackAlphaRosterHost) window.WolfePackAlphaRosterHost.destroy();
     const drawer = projDrawerEl("projectDrawer");
     const backdrop = projDrawerEl("projectDrawerBackdrop");
     if (drawer) drawer.classList.remove("open");
@@ -54620,6 +54634,23 @@ html[data-layout="team-den"] .inbox-routine-toggle {
   window._closeProjectDrawer = closeProjectDrawer;
   window._isProjectDrawerOpen = isProjectDrawerOpen;
   wireProjectDrawerEvents();
+  // Host bridge for js/pack-alpha-roster-host.js (Project Drawer "Packs" tab).
+  window._wolfedenPackRosterHost = {
+    getState: function () {
+      return {
+        projects: Array.isArray(state.projects) ? state.projects : [],
+        activeProjectId: state.activeProjectId || null,
+        activePackId: state.activePackId || null,
+        sessions: Array.isArray(state.sessions) ? state.sessions : [],
+      };
+    },
+    applyProjectsPayload: applyProjectsPayload,
+    refreshSessions: function () { return fetchSessions({ force: true }); },
+    jumpToThread: function (tid) {
+      switchView("threads");
+      if (tid) selectSession(tid);
+    },
+  };
 
   async function assignThreadToProject(threadId, projectId) {
     try {
@@ -66512,6 +66543,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     });
   };
   window._onActiveProjectChanged = function () {
+    if (window.WolfePackAlphaRosterHost) window.WolfePackAlphaRosterHost.onSelectionChanged();
     cockpit.projectOverride = "";
     cockpit.epicFilter = "all";
     syncBeadsProjectSelect();

@@ -70,7 +70,7 @@
     "lan-hub": "feature/remote-updates"
   };
 
-  /* Embedded offline fallback snapshot of docs/glossary.md (all 60 canonical terms).
+  /* Embedded offline fallback snapshot of docs/glossary.md (all 69 canonical terms).
    * When served from WolfeDen, GET /api/guide/content hydrates fresh data live.
    */
   var FALLBACK_GLOSSARY = [
@@ -219,6 +219,29 @@
       see_also: ["beta", "pup", "den-lead"]
     },
     {
+      slug: "domain-alpha",
+      term: "Domain Alpha",
+      aliases: ["@handle Seat"],
+      category: "Pack Hierarchy & Roles",
+      short_def: "A registered Alpha seat inside one Pack, addressed as #project/@handle on the Bridge: it owns a domain (e.g. backend, ui), a Label Affinity list, an optional bound thread, and a role that is registration metadata — never authority.",
+      where_seen: "Project Drawer -> Packs tab roster (domain_alphas), Bridge addresses #<project>/@<handle> / #<project>/<pack>/@<handle>, and to_alpha_handle / to_alpha_domain stamps on bridge records.",
+      why_matters: "One project can run several specialist Alphas (backend, UI, data...) without spinning up a Pack each — memos, dispatches and ready-queue wakes reach the right specialist instead of always the Pack's lead. A Pack registers up to 16 beside its Lead Alpha.",
+      dont_confuse: "Alpha (Lead Alpha) — the Pack's single project lead — and Council (@handle), a read-only consult inside your current project (same @handle syntax, different mechanism).",
+      see_also: ["alpha", "council", "label-affinity", "default-alpha"]
+    },
+    {
+      slug: "default-alpha",
+      term: "Default Alpha",
+      aliases: ["default_alpha"],
+      category: "Pack Hierarchy & Roles",
+      short_def: "The one seat of a Pack that receives Bridge traffic when you address the Pack without naming a seat (#project or #project/<pack>): the declared default_alpha wins, else the legacy lead mirror, else the first registered seat.",
+      where_seen: "Project Drawer -> Packs tab (the Default badge), default_alpha on a Pack, bridge to_alpha_handle stamps, and Ready-Queue Auto-Wake's fallback routing.",
+      why_matters: "Legacy single-Alpha Packs keep working untouched — their lead mirror simply acts as one default seat — while multi-seat Packs get one predictable mailbox for \"the Pack\" traffic.",
+      rule_of_thumb: "Removing the default while other seats remain requires picking a replacement; a dispatch to the default seat still boots it when offline, but any other seat whose thread is not live returns 409 alpha_seat_offline instead.",
+      dont_confuse: "Lead Alpha — on legacy Packs the two are the same thread; on registered rosters the default seat is whatever you declared, which need not be the lead mirror.",
+      see_also: ["alpha", "domain-alpha", "label-affinity"]
+    },
+    {
       slug: "beta",
       term: "Beta",
       aliases: ["Domain Manager", "Worktree Lead"],
@@ -279,10 +302,11 @@
       term: "Project Bridge",
       aliases: ["#project", "Bridge Inbox", "Direct Dispatch"],
       category: "Multi-Agent Coordination",
-      short_def: "Audited cross-project channel Alphas use to coordinate across isolated projects. Inbox (default) drops an async ~50-token memo; Direct Dispatch wakes the target Alpha immediately with hop-limit (2) and cooldown (30s) breakers.",
-      where_seen: "/api/projects/<slug>/bridge/inbox|dispatch, unread badge on project rail, bridge-log.jsonl.",
+      short_def: "Audited cross-project channel Alphas use to coordinate across isolated projects. Inbox (default) drops an async ~50-token memo; Direct Dispatch wakes the target's Default Alpha seat immediately, with hop-limit (2) and cooldown (30s) breakers.",
+      where_seen: "/api/projects/<slug>/bridge/inbox|dispatch, unread badge on project rail, bridge-log.jsonl, to_alpha_handle / to_alpha_domain stamps.",
+      why_matters: "Seat-level addressing: #project/@handle (or #project/<pack>/@handle, or payload target_alpha_handle) aims a memo or dispatch at one registered Domain Alpha; bare #project always lands on the Pack's default seat.",
       dont_confuse: "Council (@handle), which is a read-only second opinion inside your current project.",
-      see_also: ["council", "den-lead", "project-pack"]
+      see_also: ["council", "den-lead", "project-pack", "domain-alpha", "default-alpha"]
     },
     {
       slug: "council",
@@ -354,9 +378,21 @@
       term: "Ready-Queue Auto-Wake",
       aliases: ["auto_drain_ready"],
       category: "Multi-Agent Coordination",
-      short_def: "Opt-in, zero-token server-side watcher: checks a project's ready Beads queue on changes and periodic sweeps, and nudges the idle Lead Alpha seat when unblocked work waits and guardrails are green.",
+      short_def: "Opt-in, zero-token watcher: checks a project's ready Beads queue and nudges the best-matching idle Alpha seat — by Label Affinity across the primary Pack's seats, else the Default Alpha — when unblocked work waits and guardrails are green.",
       where_seen: "Project Edit modal, Pack Bar Auto-Wake pill, GET /api/ready-queue-watcher/status.",
-      see_also: ["bead", "warm-bell", "alpha"]
+      why_matters: "A seatless project pings #den only when matching ready Beads actually exist (queue_empty, no_beads_store and lead_alpha_busy stay silent); the watcher never spawns Betas or Pups directly.",
+      see_also: ["bead", "warm-bell", "alpha", "label-affinity", "default-alpha"]
+    },
+    {
+      slug: "label-affinity",
+      term: "Label Affinity",
+      aliases: ["label_affinity"],
+      category: "Multi-Agent Coordination",
+      short_def: "The Bead labels (plus the seat's domain token) a Domain Alpha seat claims, so the Ready-Queue watcher routes each ready Bead to the matching idle seat — highest hits win, ties prefer the Default Alpha, then registration order.",
+      where_seen: "Project Drawer -> Packs tab roster chips, the label_affinity field on a seat (compat alias labels), and the alpha_routing block (match_reason: label_affinity / single_seat / default_fallback) in wakes and watcher status.",
+      why_matters: "Backend beads wake the backend seat and UI beads wake the UI seat — deterministically, zero-token, and the watcher still never spawns Betas or Pups.",
+      dont_confuse: "Pack routing (pack_policy.routing decides which Pack a Bead competes for); label affinity decides which seat inside the primary Pack wakes.",
+      see_also: ["domain-alpha", "default-alpha", "bead", "ready-queue-auto-wake"]
     },
     {
       slug: "sidebar-preview",
@@ -463,7 +499,8 @@
       aliases: ["Stack Proposal"],
       category: "Spend, Quotas & Safety",
       short_def: "A formal recommendation from an Alpha asking the Human CEO to switch a project's Model Stack (with rationale and cost impact). Alphas may propose; only the Human CEO approves spend.",
-      see_also: ["model-stack-pack-profile", "tier-1-tier-2-tier-3-permissions"]
+      why_matters: "Approving is the whole cutover: the project and its primary Pack switch stack atomically, every registered Domain Alpha seat inherits it, and each live seat's thread hands off via a durable takeover (rotated_to + rebind + one stack_cutover event). Retries are idempotent; legacy Packs are untouched; a dismissal changes nothing.",
+      see_also: ["model-stack-pack-profile", "tier-1-tier-2-tier-3-permissions", "domain-alpha"]
     },
     {
       slug: "warm-thread",
@@ -743,6 +780,14 @@
       tags: ["failover", "billing", "api"]
     },
     {
+      slug: "why-does-the-den-lead-only-get-alerted-about-ready-work",
+      category: "Spend, Quotas & Warnings",
+      question: "Why does the Den Lead only get alerted about ready work?",
+      quick_fix: "Nothing is broken — the Ready-Queue watcher stays silent by design when there is no work to route: no `.beads` store (`no_beads_store`), zero matching ready Beads (`queue_empty`), or every live seat busy (`lead_alpha_busy`). It pings `#den` only when a project has no live Alpha seat **and** matching ready Beads are actually waiting, at most once per 30 minutes per project.",
+      answer_md: "**Why this happens:** CEO decision brg_00663fd37f: a seatless project with an empty queue is not stalled, so alerting the Den Lead about it is noise. The alert exists for the one case that costs work — ready Beads sitting unrouted because no live, replyable seat can take them.\n\n**How to avoid it next time:** Read the per-project `skip_reason` from `GET /api/ready-queue-watcher/status` to see why a project stayed quiet, and boot or re-point the project's Lead Alpha seat when the `no_live_lead_alpha` alert does fire.",
+      tags: ["den-lead", "alerts", "ready-queue"]
+    },
+    {
       slug: "blocked-with-403-human-approval-required",
       category: "Permissions, Safety & Fencing",
       question: "Why did an agent get blocked with `403 human_approval_required`?",
@@ -754,9 +799,17 @@
       slug: "den-lead-got-403-live-lead-seat-exists",
       category: "Permissions, Safety & Fencing",
       question: "Why did the Den Lead get `403 live_lead_seat_exists` when trying to talk to a project's Beta?",
-      quick_fix: "Let the Den Lead route the request through that project's **Lead Alpha** via `#<project-slug>` **Bridge Inbox** (or **Direct Dispatch** if urgent).",
-      answer_md: "**Why this happens:** **Project Sovereignty** prevents two bosses from giving conflicting orders to the same project's Betas and Pups. When a project has a live Lead Alpha Seat, the Den Lead steers through that Alpha rather than reaching around them.\n\n**How to avoid it next time:** Always coordinate cross-project work through `#project` Bridge memos; reserve direct wakes for projects that currently have no live Lead Alpha.",
+      quick_fix: "Let the Den Lead route the request through that Pack's **default Alpha seat** via `#<project-slug>` **Bridge Inbox** (or **Direct Dispatch** if urgent).",
+      answer_md: "**Why this happens:** **Project Sovereignty** prevents two bosses from giving conflicting orders to the same project's Betas and Pups. When a Pack has **any live registered Alpha seat** — its Lead Alpha or a domain-Alpha seat — the Den Lead steers through that seat rather than reaching around them; the `403` response names the live seat's `alpha_handle`.\n\n**How to avoid it next time:** Always coordinate cross-project work through `#project` Bridge memos (aim at `#project/@handle` when one seat owns the domain); reserve direct wakes for Packs that currently have no live seat.",
       tags: ["den-lead", "bridge", "sovereignty"]
+    },
+    {
+      slug: "who-can-edit-a-projects-pack-domain-alpha-roster",
+      category: "Permissions, Safety & Fencing",
+      question: "Who can edit a project's Pack domain-Alpha roster?",
+      quick_fix: "Only the **Human/CEO** in an authenticated WolfeDen browser session: open the **Project Drawer → Packs** tab, edit handles, domains, label affinity, bound threads and the default seat, and save. Demo mode, agent-identity sessions, unauthenticated viewers and the Den Lead's browser path all see a read-only roster (the gate fails closed).",
+      answer_md: "**Why this happens:** The roster decides which Alpha leads which domain of a Pack and who receives its Bridge mail and ready-queue wakes, so `PATCH /api/projects/<id>/packs/<pack_id>` re-checks Human/CEO authority server-side. A seat's `model_stack_id` is deliberately not editable there — stack changes stay behind the Tier-3 **Model Stack Proposal** flow.\n\n**How to avoid it next time:** If the edit controls never appear, you are not in an authenticated browser session (the gate is the server-injected human-session token). Ask the Human/CEO for seat changes, and route stack changes through the stack-proposal flow.",
+      tags: ["roster", "permissions", "packs"]
     },
     {
       slug: "pup-stopped-early-blocked-badge",
@@ -773,6 +826,22 @@
       quick_fix: "Wait for `retry_after_sec` (default `30s`)—and if you're answering an incoming Bridge message, use the **Reply** endpoint instead of sending a new Dispatch.",
       answer_md: "**Why this happens:** Bridge Direct Dispatch has built-in circuit breakers (max `2` hops, `30s` cooldown) to stop two Alphas from triggering an expensive infinite ping-pong loop.\n\n**How to avoid it next time:** Default to **Bridge Inbox** (async, zero cooldown interruption) for FYIs, feature requests, and handoffs; use **Direct Dispatch** only when genuinely blocked right now.",
       tags: ["bridge", "rate-limit", "projects"]
+    },
+    {
+      slug: "how-do-i-route-a-bridge-message-to-one-domain-alpha-seat",
+      category: "Projects, Worktrees & Git",
+      question: "How do I route a Bridge message to one domain Alpha seat?",
+      quick_fix: "Address the seat explicitly: `#<project>/@<handle>` (add `/<pack>` before the handle when several Packs register the same one), or send `\"target_alpha_handle\": \"<handle>\"` in the payload. Bare `#<project>` / `#<project>/<pack>` always lands on the Pack's **Default Alpha** seat.",
+      answer_md: "**Why this happens:** Registered **Domain Alpha** seats give one Pack several specialists, so the Bridge must know which seat a memo or dispatch is for. Handles are matched strictly (lowercase letters, digits, `-`/`_`, max 24 chars): malformed syntax is `400 bridge_target_invalid`, a handle that does not normalize is `400 alpha_target_invalid`, inline and payload handles that differ are `409 alpha_target_conflict`, an unknown handle is `404 alpha_target_not_found`, and a handle seated in several Packs without a Pack scope is `409 ambiguous_alpha_target`. There is never a silent fallback to another seat.\n\n**How to avoid it next time:** Prefer the **Inbox** for seat mail (it needs no live thread). A **Direct Dispatch** to a non-default seat whose thread is not live returns `409 alpha_seat_offline` — only the default seat still auto-boots when offline, so check the seat is running before spending someone else's stack.",
+      tags: ["bridge", "domain-alpha", "routing"]
+    },
+    {
+      slug: "what-happens-when-i-approve-a-model-stack-proposal",
+      category: "Projects, Worktrees & Git",
+      question: "What happens when I approve a Model Stack proposal?",
+      quick_fix: "Nothing extra — the approval is the whole cutover. WolfeDen atomically switches the project and its **primary Pack** onto the approved stack, updates every registered seat of that Pack, then hands each **live** seat's thread onto the new stack's Alpha model: spawn `<handle> · Stack Cutover`, mark the old thread `rotated_to`, rebind the seat, and log one `stack_cutover` pack event with the per-seat results.",
+      answer_md: "**Why this happens:** Stack changes are spend decisions (Tier-3, Human-only), and with registered **Domain Alpha** seats the approval must move every affected live seat, not just metadata. The run is idempotent — a seat already on the target stack is never re-spawned (`already_on_stack` repairs the binding) — legacy Packs without registered seats are untouched (their lead picks the new stack up at its next launch), and a dismissal changes nothing and wakes nobody.\n\n**How to avoid it next time:** Read the resolve response's `cutover` summary (`seats[].action`: `handed_off` / `already_on_stack` / `spawn_failed`) and the Pack's event log; a retry after a partial failure re-attempts only the seats that actually failed.",
+      tags: ["stack", "cutover", "approval"]
     },
     {
       slug: "beta-archived-and-opened-new-thread",

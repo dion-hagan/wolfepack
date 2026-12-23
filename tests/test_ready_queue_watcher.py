@@ -235,7 +235,11 @@ class TestReadyQueueWatcherGuardrails(unittest.TestCase):
                 res = w.check_project("proj_demo")
                 self.assertFalse(res["woke"])
                 self.assertEqual(res["skip_reason"], "no_live_lead_alpha")
-                self.assertEqual(world.ready_calls, 0)
+                # wp-bl9.3 / CEO brg_00663fd37f: the seatless path verifies the
+                # ready queue before alerting Den Lead, so the (injected,
+                # zero-token) beads query now runs exactly once. These cases all
+                # have ready Beads, so the skip and the alert still fire.
+                self.assertEqual(world.ready_calls, 1)
 
     def test_busy_lead_alpha_skips(self) -> None:
         world = _FakeWorld(
