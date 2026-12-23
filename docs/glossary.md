@@ -230,8 +230,25 @@
 - **Why it matters:** Every recommendation reflects live burn rate, `days_to_reset`, and local 2B/2R GPU occupancy with zero synthetic off-peak discounts.
 
 ### Pack Failover (Automatic Failover)
-- **Plain English:** Automatically switching your active Model Stack down your priority list (e.g., `#1 Claude → #2 Neon → #3 Local/OpenRouter`) when a provider approaches its quota trigger (default e.g. `95%`), keeping work moving with `$0` surprise overage.
-- **Where you see it:** Settings → `3. Packs & Failover`.
+- **Plain English:** Automatically switching your active Model Stack down your priority list (e.g., `#1 Claude → #2 Neon → #3 Local/OpenRouter`) when a provider approaches its quota trigger (default e.g. `95%`), keeping work moving with `$0` surprise overage. Evaluation is **reactive**: every quota tick re-checks each project's Packs against the threshold and the 5h burst / 7d weekly windows, switches over automatically when Auto-Failover is ON, and logs every switch as an `#ops-pulse` audit event.
+- **Where you see it:** Settings → `3. Packs & Failover`, the Pack Bar on every project page, and the failover banner strip above the project view.
+- **Why it matters:** Failover only helps when a standby exists. A single-Pack project, or one left in `Single` mode, leaves Auto-Failover inert — and WolfeDen says so instead of staying silent: an amber **Pack Bar warning badge** (`⚠ Auto-Failover inert (1 pack) · + Add Pack`, or `⚠ Auto-Failover inert (Single mode) · Switch to Failover`) plus a diagnostic banner with one-click fixes. When the last pack hits its cap with no standby, the badge reads `⚠ Primary pack exhausted · + Add Pack`.
+- **Rule of thumb:** Keep at least 2 Packs in priority order with mode `Failover` and Auto-Failover ON. **Emergency standby** then promotes the highest-priority non-exhausted Pack with under `98%` headroom when the primary hits a hard 100% cap and nothing is below the threshold, and **Auto-Failover Recovery Hysteresis** automatically restores a `quota_exhausted` or `draining` Pack back to `standby` once live quota drops below `threshold - 15%` (or past its reset time) so it is eligible as a failover standby again.
+- **Don't confuse with:** **Low-Spend Mode & Quota Guard** (that one throttles and parks the fleet; Pack Failover moves work between Packs), **Auto-Failover Recovery Hysteresis** (the automatic `quota_exhausted -> standby` recovery rule), and **5h vs 7d Quota Window** (what gets measured).
+
+### Auto-Failover Recovery Hysteresis
+- **Plain English:** The automatic standby-recovery rule: after a Pack is drained to `quota_exhausted` or `draining`, it automatically transitions back to `standby` once live quota drops below `threshold - 15%` (for example threshold `90%` recovers at `75%`) — or past its recorded reset time — so a 5h-reset Pack becomes eligible as a failover standby again without flapping. Uncapped and local Packs are always recovery-eligible.
+- **Where you see it:** Computed in `_resolve_pack_quota` / `recover_exhausted_packs` (`packages/wolfeden/projects.py`); recovery events are audited as `pack_quota_recovered` in `pack-events.jsonl`.
+- **Why it matters:** Without the 15-point buffer a primary sitting near the trigger would flap between Packs on every quota tick.
+- **Rule of thumb:** If a project keeps bouncing between Packs, raise the failover threshold or let the primary's window reset — the hysteresis is deliberate and applies to every trigger (`quota_exhausted`, `spend_guard_breach`, `quota_threshold`).
+- **Don't confuse with:** **Pack Failover** (the switch itself; hysteresis is only the return rule) and **Runway** (a forecast of reset days; hysteresis measures quota percent).
+
+### 5h vs 7d Quota Window
+- **Plain English:** The two quota windows that exhaust a Pack: the **5h burst cap** (short rolling window that resets within hours) and the **7d weekly cap** (long window that resets weekly). `exhausted_window` names the one that tripped (`five_hour` or `seven_day`), and the UI pill shows the reset time in your local timezone.
+- **Where you see it:** Failover banner / Pack Bar pills (`5h burst cap`, `7d weekly cap`, `Resets` + local time), Settings → `3. Packs & Failover`, Usage tab.
+- **Why it matters:** The same `quota_exhausted` trigger means very different things per window: a 5h burst usually clears before your next sprint, while a 7d weekly cap means a standby Pack (or Low-Spend Mode) is the only way to keep working.
+- **Rule of thumb:** Check the window pill before queueing large `epic`/`initiative` work; if the 7d weekly cap is what tripped, do not wait for the reset — fail over or go `$0` local.
+- **Don't confuse with:** **Runway** (a forecast of days; the window is what actually resets) and **Pack Failover** (it moves the work; the window explains why).
 
 ### Spillover (Spillover Chain)
 - **Plain English:** Routing overflow Pup tasks to low-cost cloud APIs (`qwen4 → deepseek → glm` via OpenRouter) once your local GPU hits its safe Pup slot cap (`4`), so work scales smoothly without triggering KV thrash.

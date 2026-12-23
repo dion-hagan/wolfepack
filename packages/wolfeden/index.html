@@ -10,6 +10,7 @@
 <link rel="apple-touch-icon" href="/assets/wolf-icon-192.png">
 <link rel="stylesheet" href="/css/impact-confirm.css">
 <link rel="stylesheet" href="/css/pack-alpha-roster.css">
+<link rel="stylesheet" href="/css/pack-failover-banner.css">
 <script>
 /* Apply saved theme and layout mode before first paint so WolfeDen never flashes. */
 (function () {
@@ -26923,6 +26924,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
 <script src="/js/impact-confirm.js"></script>
 <script src="/js/pack-alpha-roster.js"></script>
 <script src="/js/pack-alpha-roster-host.js"></script>
+<script src="/js/pack-failover-banner.js"></script>
 <script>
 (function () {
   if (window.WolfeDenUiMode && typeof window.WolfeDenUiMode.initUiMode === "function") {
@@ -52535,9 +52537,13 @@ html[data-layout="team-den"] .inbox-routine-toggle {
         + '</button>'
       : "";
 
+    // wp-bl9.4: misconfig/exhaustion badge from the extracted module — shows
+    // even when policyControls is hidden (single-pack projects).
+    const foWarnBadge = (window.PackFailoverBanner && window.PackFailoverBanner.buildPackBarWarningBadge)
+      ? window.PackFailoverBanner.buildPackBarWarningBadge(activeProj, esc) : "";
     bar.innerHTML =
       '<div class="proj-pack-tabs">' + allTab + packTabs + addBtn + '</div>'
-      + '<div class="proj-policy-group">' + autoWakeBtn + policyControls + mergeBtn + '</div>';
+      + '<div class="proj-policy-group">' + foWarnBadge + autoWakeBtn + policyControls + mergeBtn + '</div>';
     bar.style.display = "flex";
     wireProjectPackBarEvents();
   }
@@ -52596,6 +52602,13 @@ html[data-layout="team-den"] .inbox-routine-toggle {
         const curPol = p.pack_policy || {};
         const nextPol = Object.assign({}, curPol, { auto_failover: !Boolean(curPol.auto_failover) });
         await patchProjectFields(p.id, { pack_policy: nextPol });
+        return;
+      }
+      // wp-bl9.4: 1-click "Switch to Failover" from the pack-bar warning badge.
+      const swModeBtn = ev.target.closest("[data-switch-failover-mode]");
+      if (swModeBtn) {
+        const p = getActiveProject();
+        if (p) await patchProjectFields(p.id, { pack_policy: Object.assign({}, p.pack_policy || {}, { mode: "failover", auto_failover: true }) });
         return;
       }
       const tabBtn = ev.target.closest("[data-select-proj-pack]");
@@ -52678,6 +52691,13 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     }
     banner.classList.remove("audit-ok");
     const fo = activeProj.failover_status;
+    // wp-bl9.4: no-standby diagnostics (single-pack exhaustion, inert
+    // auto-failover) render via the extracted module; false = host fallback.
+    if (fo && window.PackFailoverBanner && window.PackFailoverBanner.renderDiagnosticBanner
+        && window.PackFailoverBanner.renderDiagnosticBanner(banner, activeProj, state, esc)) {
+      wireProjectFailoverBannerEvents();
+      return;
+    }
     if (!fo || !fo.show_banner || !fo.next_pack_id) {
       banner.style.display = "none";
       banner.innerHTML = "";
@@ -52704,6 +52724,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
         + '<span>' + esc(fo.reason || "Primary pack hit quota threshold") + '</span>'
         + '<span class="pfb-target">Next: ' + esc(nextName) + ' · ' + esc(nextPctText) + '</span>'
         + (fo.human_only_blocked ? '<span class="pfb-target">Human approval required</span>' : "")
+        + (window.PackFailoverBanner ? window.PackFailoverBanner.buildWindowMetaHtml(fo, esc) : "")
       + '</div>'
       + '<div class="pfb-actions">' + actionsHtml + '</div>';
     banner.style.display = "flex";
@@ -52718,6 +52739,15 @@ html[data-layout="team-den"] .inbox-routine-toggle {
       if (ev.target.closest("[data-proj-failover-clear-notice]")) {
         state.failoverAuditNotice = null;
         renderProjectFailoverBanner();
+        return;
+      }
+      // wp-bl9.4: diagnostic banner CTAs (no-standby cases).
+      const diagAddPack = ev.target.closest("[data-proj-failover-add-pack]");
+      const diagSwitchMode = ev.target.closest("[data-proj-failover-switch-mode]");
+      if (diagAddPack || diagSwitchMode) {
+        const p = getActiveProject();
+        if (p && diagAddPack) openAddPackModal(p);
+        if (p && diagSwitchMode) await patchProjectFields(p.id, { pack_policy: Object.assign({}, p.pack_policy || {}, { mode: "failover", auto_failover: true }) });
         return;
       }
       const dism = ev.target.closest("[data-proj-failover-dismiss]");

@@ -2369,13 +2369,25 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
         </div>
       </div>
 
+      <div class="feat-block">
+        <h2 class="feat-block-head"><span class="part-num">4</span> Quota Windows, Recovery &amp; Failover Alerts</h2>
+        <p>Failover evaluation is <strong>reactive</strong>: every quota tick re-checks each project&rsquo;s Packs, so a project switches by itself the moment its primary crosses the threshold &mdash; and WolfeDen never lets an inert setup stay silent. The banner and Pack Bar tell you exactly which window tripped, when it resets (in your local timezone), and what one-click fix restores automatic failover.</p>
+        <ul>
+          <li><strong>5h burst vs 7d weekly cap:</strong> the <span class="term" tabindex="0" data-term="5h-vs-7d-quota-window">5h vs 7d Quota Window</span> pill names the window that tripped (<code>five_hour</code> or <code>seven_day</code>) and shows its reset time in your local timezone.</li>
+          <li><strong>Automatic standby recovery with hysteresis:</strong> after a Pack is drained to <code>quota_exhausted</code> or <code>draining</code>, <span class="term" tabindex="0" data-term="auto-failover-recovery-hysteresis">Auto-Failover Recovery Hysteresis</span> automatically transitions it back to <code>standby</code> once live quota drops below <code>threshold - 15%</code> (or past its reset time; uncapped and local Packs are always eligible), restoring standby eligibility without flapping.</li>
+          <li><strong>Emergency standby:</strong> when no Pack is below the threshold but the primary hit a hard cap, the highest-priority non-exhausted Pack with under <code>98%</code> headroom is promoted instead, and the banner shows an <em>Emergency standby</em> pill.</li>
+          <li><strong>Single-pack &amp; Single-mode alerts:</strong> an amber Pack Bar badge appears even on single-Pack projects &mdash; <code>&#9888; Auto-Failover inert (1 pack) &middot; + Add Pack</code> or <code>&#9888; Auto-Failover inert (Single mode) &middot; Switch to Failover</code> &mdash; with the same one-click fixes in the diagnostic banner (<span class="term" tabindex="0" data-term="pack-failover">Pack Failover</span>).</li>
+          <li><strong>Audited trail:</strong> every trigger, skip reason and recovery is logged to the <code>#ops-pulse</code> Ops &amp; Pulse channel, so the answer to &ldquo;why didn&rsquo;t it fail over?&rdquo; is always one click away.</li>
+        </ul>
+      </div>
+
       <div class="callout start-rec">
-        <span class="callout-title">4. Where to Start (Our Recommendation)</span>
+        <span class="callout-title">5. Where to Start (Our Recommendation)</span>
         <p>Run <strong>Scan Hardware</strong> inside Smart Pack Advisor, apply a <strong>Hybrid Stack</strong> (frontier Alpha + <code>$0</code> local Qwen4 or low-cost OpenRouter Pups), and set <strong>When Native CLI Unavailable</strong> to failover to your backup subscription pack&mdash;never silent metered API overage.</p>
       </div>
 
       <div class="callout field-note">
-        <span class="callout-title">5. What Has Personally Worked For Us</span>
+        <span class="callout-title">6. What Has Personally Worked For Us</span>
         <ul>
           <li><strong>Isolate CCR to Pups only.</strong> Never set CCR as system-default if you want your interactive terminal CLI to stay cleanly on your primary subscription.</li>
           <li><strong>Remember the vocabulary split:</strong> a <em>Project Pack</em> is a repo/business unit; a <em>Model Stack</em> is the AI brains assigned to it. Alphas submit a <span class="term" tabindex="0" data-term="model-stack-proposal">Model Stack Proposal</span>&mdash;only you approve spend changes.</li>

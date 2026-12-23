@@ -70,7 +70,7 @@
     "lan-hub": "feature/remote-updates"
   };
 
-  /* Embedded offline fallback snapshot of docs/glossary.md (all 69 canonical terms).
+  /* Embedded offline fallback snapshot of docs/glossary.md (all 71 canonical terms).
    * When served from WolfeDen, GET /api/guide/content hydrates fresh data live.
    */
   var FALLBACK_GLOSSARY = [
@@ -453,9 +453,30 @@
       term: "Pack Failover",
       aliases: ["Automatic Failover"],
       category: "Spend, Quotas & Safety",
-      short_def: "Automatically switching your active Model Stack down your priority list (e.g., #1 Claude -> #2 Neon -> #3 Local/OpenRouter) when a provider approaches its quota trigger (default 95%).",
-      where_seen: "Settings -> 3. Packs & Failover.",
-      see_also: ["model-stack-pack-profile", "spillover", "low-spend-mode-quota-guard"]
+      short_def: "Automatically switching your active Model Stack down your priority list (e.g., #1 Claude -> #2 Neon -> #3 Local/OpenRouter) when a provider approaches its quota trigger (default 95%). Evaluation is reactive: every quota tick re-checks Packs against the threshold and the 5h/7d windows, and every switch or skip reason is audited in #ops-pulse.",
+      where_seen: "Settings -> 3. Packs & Failover, the Pack Bar warning badge on project pages, and the failover banner strip.",
+      why_matters: "A single-pack project or Single-mode project leaves Auto-Failover inert, so the amber Pack Bar badge (1 pack -> + Add Pack, Single mode -> Switch to Failover) and the diagnostic banner surface the one-click fix before exhaustion instead of staying silent.",
+      see_also: ["model-stack-pack-profile", "spillover", "low-spend-mode-quota-guard", "5h-vs-7d-quota-window", "auto-failover-recovery-hysteresis"]
+    },
+    {
+      slug: "auto-failover-recovery-hysteresis",
+      term: "Auto-Failover Recovery Hysteresis",
+      aliases: [],
+      category: "Spend, Quotas & Safety",
+      short_def: "The automatic standby-recovery rule: after a Pack is drained to quota_exhausted or draining, it automatically transitions back to standby once live quota drops below threshold - 15% (or past its reset time), restoring standby eligibility without flapping.",
+      where_seen: "Computed in _resolve_pack_quota / recover_exhausted_packs (projects.py); recovery events are audited as pack_quota_recovered in pack-events.jsonl.",
+      why_matters: "Without the 15-point hysteresis buffer a Pack sitting near the trigger would flap between exhausted and standby on every quota tick, and without auto-recovery a 5h-reset Pack would stay locked in quota_exhausted.",
+      see_also: ["pack-failover", "runway"]
+    },
+    {
+      slug: "5h-vs-7d-quota-window",
+      term: "5h vs 7d Quota Window",
+      aliases: ["five_hour", "seven_day"],
+      category: "Spend, Quotas & Safety",
+      short_def: "The two quota windows that exhaust a Pack: the 5h burst cap (resets within hours) and the 7d weekly cap (resets weekly). exhausted_window names the one that tripped and the UI pill shows the reset time in your local timezone.",
+      where_seen: "Failover banner / Pack Bar pills (5h burst cap, 7d weekly cap, Resets + local time), Settings -> 3. Packs & Failover, Usage tab.",
+      why_matters: "The same quota_exhausted trigger means different things per window: a 5h burst usually clears before your next sprint, while a 7d weekly cap means a standby Pack is the only way to keep working.",
+      see_also: ["pack-failover", "runway"]
     },
     {
       slug: "spillover",
@@ -770,6 +791,14 @@
       quick_fix: "1. Open **Usage** and check your **active pack's** weekly `% used` vs. `days to reset` (don't confuse a parked standby provider's stale OAuth snapshot with your active pack).\n2. Open **Settings → 6. Quota & Low-Spend**: toggle **Low-Spend Mode** off if it stayed latched after switching packs, and adjust **Burn Alert ($/hr)** thresholds to match your sprint budget.",
       answer_md: "**Why this happens:** Two common causes: (a) **Low-Spend Mode** can remain latched after an earlier pack hit its limit even after you switch to a fresh pack with plenty of runway; (b) a standby provider (like a parked Claude subscription) may display an older OAuth snapshot until it resets.\n\n**How to avoid it next time:** Keep **Auto-enable Low-Spend Mode** set to trigger only when *both* the active pack and failover packs hit their limit, and review your **Runway** (`days to 100%` vs `days to reset`) on the Usage tab before changing thresholds.",
       tags: ["spend-guard", "quota", "warnings"]
+    },
+    {
+      slug: "why-didnt-my-project-fail-over-when-auto-failover-is-on",
+      category: "Spend, Quotas & Warnings",
+      question: "Why didn't my project fail over when auto_failover is on?",
+      quick_fix: "Open **Settings → 3. Packs & Failover** for that project and check the amber **Pack Bar warning badge**: (a) only 1 Pack — click **+ Add Pack** (failover needs a standby); (b) mode is `Single` — click **Switch to Failover**; (c) a cooldown or human-only guard is active — the diagnostic banner names the skip reason and you can still fail over manually with one click.",
+      answer_md: "**Why this happens:** Auto-Failover is reactive but conditional: with fewer than 2 Packs, in `Single` mode, during a cooldown, blocked by a human-only policy, or with no standby Pack that has a Lead Alpha, the skip reason (`single_pack_no_standby`, `policy_mode_single`, `cooldown_active`, `human_only`, `standby_pack_has_no_lead`) is recorded in `failover_status` instead of a switch. When the primary hits its cap with no standby, the banner reads **Single-Pack Exhausted · + Add Pack**, and every attempt is audited in `#ops-pulse`.\n\n**How to avoid it next time:** Keep 2+ Packs in priority order with mode `Failover` and Auto-Failover ON (threshold `90–95%`). A 5h burst cap usually recovers on its own (hysteresis: under `threshold - 15%`); a 7d weekly cap means the standby is the only way to keep working — emergency standby promotes the highest-priority Pack with under `98%` headroom when nothing is below the threshold.",
+      tags: ["failover", "quota", "standby"]
     },
     {
       slug: "paid-api-fallback-warning-plan-credits",
