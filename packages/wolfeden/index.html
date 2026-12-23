@@ -1179,18 +1179,26 @@ select option:checked, select option:hover {
   flex-direction: column;
   min-height: 0;
   min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   overflow: hidden;
 }
 .sidebar-backdrop { display: none; }
 .mobile-sidebar-footer { display: none; }
 .sidebar-top {
+  position: relative;
+  z-index: 20;
   padding: 15px 14px 10px;
   border-bottom: 1px solid var(--border);
   display: flex;
   flex-direction: column;
   gap: 9px;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 .brand-row {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1358,6 +1366,8 @@ body.light .nav-tab .count-pill.is-warm {
   flex-direction: column;
   min-height: 0;
   min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   overflow: hidden;
   background: var(--zone-list, var(--sidebar));
 }
@@ -3823,6 +3833,8 @@ body.light .readonly-guard-banner.is-unlocked .readonly-guard-role-pill {
   flex-direction: column;
   min-height: 0;
   min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   overflow: hidden;
 }
 .sidebar-expand-btn {
@@ -3871,6 +3883,9 @@ body.light .readonly-guard-banner.is-unlocked .readonly-guard-role-pill {
   flex: 1;
   display: flex;
   min-height: 0;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   overflow: hidden;
   position: relative;
 }
@@ -11780,23 +11795,6 @@ body.light .pack-plan-cost { color: #1f4f9e; }
     grid-template-columns: 1fr;
     grid-template-rows: 1fr;
   }
-  .sidebar {
-    position: fixed;
-    top: 0;
-    bottom: 0;
-    left: 0;
-    z-index: 40;
-    width: min(88vw, 360px);
-    max-width: 100vw;
-    height: 100vh;
-    height: 100dvh;
-    border-right: 1px solid var(--border-strong);
-    border-bottom: none;
-    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.65);
-    overscroll-behavior: contain;
-    transform: translateX(0);
-    transition: transform 0.2s ease, opacity 0.2s ease;
-  }
   .sidebar-backdrop {
     display: block;
     position: fixed;
@@ -11901,22 +11899,6 @@ body.light .pack-plan-cost { color: #1f4f9e; }
   .session-row-2 {
     flex-wrap: wrap;
     row-gap: 4px;
-  }
-  .mobile-sidebar-footer {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 8px 12px calc(10px + env(safe-area-inset-bottom, 0px));
-    border-top: 1px solid var(--border);
-    background: var(--sidebar);
-    flex-shrink: 0;
-  }
-  .mobile-sidebar-footer .hearth-pill-btn {
-    flex: 1;
-    justify-content: center;
-    min-height: 36px;
-    text-decoration: none;
   }
   .sidebar-expand-btn {
     top: calc(8px + env(safe-area-inset-top, 0px));
@@ -21306,10 +21288,6 @@ html[data-layout="team-den"] .sidebar,
 html[data-layout="team-den"] .session-list {
   background: var(--td-sidebar);
 }
-html[data-layout="team-den"] .sidebar-top,
-html[data-layout="team-den"] .sidebar-hearth {
-  background: var(--td-elev);
-}
 html[data-layout="team-den"] .main,
 html[data-layout="team-den"] .thread-scroll {
   background: var(--td-canvas);
@@ -21715,80 +21693,6 @@ html[data-layout="team-den"] .tree-children .td-avatar-wrap {
 }
 html[data-layout="team-den"] .tree-children .td-avatar-monogram {
   font-size: 8.5px;
-}
-
-/* 3. Compact Discord-style Hearth footer (preserves all existing controls & IDs) */
-html[data-layout="team-den"] .sidebar-hearth {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 5px;
-  padding: 7px 10px;
-  min-height: 54px;
-  margin: 0;
-  border-radius: 0;
-  border-left: none;
-  border-right: none;
-  border-bottom: none;
-  border-top: 1px solid var(--border);
-  background: var(--td-rail);
-}
-html[data-layout="team-den"] .sidebar-hearth .hearth-thumb-wrap {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  width: 100%;
-  height: auto;
-  overflow: visible;
-  border-radius: 0;
-}
-html[data-layout="team-den"] .sidebar-hearth .hearth-thumb-wrap::after {
-  display: none;
-}
-html[data-layout="team-den"] .sidebar-hearth .hearth-thumb {
-  width: 26px;
-  height: 26px;
-  border-radius: 7px;
-  object-fit: cover;
-  flex-shrink: 0;
-  border: 1px solid var(--border-strong);
-}
-html[data-layout="team-den"] .sidebar-hearth .hearth-overlay-actions {
-  position: static;
-  margin-left: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex-wrap: nowrap;
-}
-html[data-layout="team-den"] .sidebar-hearth .hearth-pill-btn {
-  padding: 3px 6px;
-  font-size: 10.5px;
-  min-height: 24px;
-  background: var(--td-elev);
-  border-color: var(--border);
-  color: var(--text);
-}
-html[data-layout="team-den"] .sidebar-hearth .hearth-pill-btn:hover {
-  background: var(--td-elev-2);
-}
-html[data-layout="team-den"] .sidebar-hearth .hearth-caption {
-  position: static;
-  flex: 1 1 auto;
-  min-width: 0;
-  padding: 0;
-  background: transparent;
-  border-top: none;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-html[data-layout="team-den"] .sidebar-hearth .hearth-caption-text {
-  font-size: 11px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--muted);
 }
 
 /* 4. Unified 48px channel header folding Cockpit health + Pulse into clickable popover */
@@ -22247,15 +22151,6 @@ html[data-layout="team-den"] .brand-actions {
   gap: 5px;
   flex-wrap: nowrap;
 }
-html[data-layout="team-den"] .brand-actions .btn-new {
-  margin-right: auto;
-  height: 28px;
-  display: inline-flex;
-  align-items: center;
-  padding: 0 10px;
-  white-space: nowrap;
-  flex-shrink: 0;
-}
 html[data-layout="team-den"] .brand-actions .layout-mode-toggle-btn {
   height: 28px;
   flex-shrink: 0;
@@ -22294,18 +22189,12 @@ html[data-layout="team-den"] .td-hub-btn > span:first-child {
   white-space: nowrap;
 }
 
-html[data-layout="team-den"] #sessionList {
-  padding: 6px var(--td-sb-px) 10px;
-}
 html[data-layout="team-den"] .td-sidebar-section-hdr {
   padding: 4px 2px 3px;
 }
 html[data-layout="team-den"] .session-item {
   padding-left: 8px;
   padding-right: 8px;
-}
-html[data-layout="team-den"] .sidebar-hearth {
-  padding: 8px var(--td-sb-px);
 }
 
 /* 4. Zero-dead-end back-bar for the non-Threads panes */
@@ -23112,6 +23001,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
 }
 /* --- End Standard vs. Power User UI Mode Phase B (wp-06a.22) --- */
 </style>
+<link rel="stylesheet" href="/css/team-den-channels.css">
 <link rel="stylesheet" href="/css/themes.css">
 </head>
 <body>
@@ -23135,7 +23025,23 @@ html[data-layout="team-den"] .inbox-routine-toggle {
           <div class="brand-sub">Warm home base for the pack</div>
         </div>
         <div class="brand-actions">
-          <button class="btn-new" id="openNewModal">+ New Agent</button>
+          <div class="btn-new-menu-wrap" id="newActionMenuWrap">
+            <button class="btn-new" id="newActionMenuBtn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="newActionMenu">+ New <span class="btn-new-caret" aria-hidden="true">&#9662;</span></button>
+            <div class="new-action-menu" id="newActionMenu" role="menu" aria-labelledby="newActionMenuBtn" hidden>
+              <button class="new-action-menu-item" id="openNewModal" type="button" role="menuitem" data-new-menu-action="agent">
+                <span class="new-action-menu-icon" aria-hidden="true">&#129302;</span>
+                <span class="new-action-menu-copy"><span class="new-action-menu-title">New Agent</span><span class="new-action-menu-sub">Launch Alpha, Beta, or Pup</span></span>
+              </button>
+              <button class="new-action-menu-item" id="newMenuChannelBtn" type="button" role="menuitem" data-new-menu-action="channel">
+                <span class="new-action-menu-icon" aria-hidden="true">#</span>
+                <span class="new-action-menu-copy"><span class="new-action-menu-title">New Channel</span><span class="new-action-menu-sub">0-token team or topic feed</span></span>
+              </button>
+              <button class="new-action-menu-item" id="newMenuCouncilBtn" type="button" role="menuitem" data-new-council="true" data-new-menu-action="council">
+                <span class="new-action-menu-icon" aria-hidden="true">&#9878;</span>
+                <span class="new-action-menu-copy"><span class="new-action-menu-title">New Council</span><span class="new-action-menu-sub">Multi-Alpha strategy session</span></span>
+              </button>
+            </div>
+          </div>
           <button class="btn-icon layout-mode-toggle-btn" id="layoutModeToggleBtn" type="button" aria-pressed="false" title="Switch to Team Den collaborative layout" aria-label="Switch to Team Den layout">
             <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <rect x="1.5" y="2.5" width="13" height="11" rx="2"/>
@@ -23460,7 +23366,6 @@ html[data-layout="team-den"] .inbox-routine-toggle {
         <div class="hearth-overlay-actions">
           <a class="hearth-pill-btn" href="/guide" target="_blank" rel="noopener" title="Interactive Visual Architecture &amp; Usage Guide">Guide</a>
           <a class="hearth-pill-btn" href="/about" target="_blank" rel="noopener" title="About WolfeDen &mdash; Vision &amp; Animated Agent Assembly Line">About</a>
-          <button class="hearth-pill-btn" id="openCouncilBtn" type="button" title="Start an Alpha-to-Alpha Council strategy session">Council</button>
           <button class="hearth-pill-btn ui-mode-quick-btn" id="sidebarUiModeToggle" data-ui-mode-quick-toggle type="button" aria-pressed="false" title="UI Mode: Standard — click for Power User mode" aria-label="UI Mode Standard, switch to Power User">UI: <span class="ui-mode-quick-label">Standard</span></button>
           <button class="hearth-pill-btn hearth-theme-btn" id="sidebarThemeToggle" data-wolfeden-theme-toggle type="button" aria-label="Switch to light theme" aria-pressed="false" title="Switch to Light theme"></button>
         </div>
@@ -23473,7 +23378,6 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     <div class="mobile-sidebar-footer" id="mobileSidebarFooter">
       <a class="hearth-pill-btn" href="/guide" target="_blank" rel="noopener">Guide</a>
       <a class="hearth-pill-btn" href="/about" target="_blank" rel="noopener">About</a>
-      <button class="hearth-pill-btn" id="mobileOpenCouncilBtn" type="button">Council</button>
       <button class="hearth-pill-btn ui-mode-quick-btn" id="mobileUiModeToggle" data-ui-mode-quick-toggle type="button" aria-pressed="false" title="UI Mode: Standard — click for Power User mode" aria-label="UI Mode Standard, switch to Power User">UI: <span class="ui-mode-quick-label">Standard</span></button>
       <button class="hearth-pill-btn" id="mobileThemeToggle" data-wolfeden-theme-toggle type="button" aria-label="Switch to light theme" aria-pressed="false" title="Switch to Light theme"></button>
     </div>
@@ -26920,6 +26824,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
 <script src="/js/team-den-channels.js"></script>
 <script src="/js/team-den-phase2.js"></script>
 <script src="/js/team-den-phase3.js"></script>
+<script src="/js/team-den-new-menu.js"></script>
 <script src="/js/ui-mode.js"></script>
 <script src="/js/themes.js"></script>
 <script src="/js/impact-confirm.js"></script>
@@ -58379,6 +58284,9 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     el.appRoot.classList.toggle("sidebar-collapsed", isCollapsed);
     el.collapseSidebarBtn.setAttribute("aria-expanded", String(!isCollapsed));
     el.expandSidebarBtn.setAttribute("aria-expanded", String(!isCollapsed));
+    if (document.body && document.body.classList) {
+      document.body.classList.toggle("mobile-sidebar-open", isMobileLayout() && !isCollapsed);
+    }
     if (persist !== false && !isMobileLayout()) {
       try {
         localStorage.setItem(SIDEBAR_PREF_KEY, isCollapsed ? "1" : "0");
@@ -59411,6 +59319,9 @@ html[data-layout="team-den"] .inbox-routine-toggle {
       el.composerWrap.classList.remove("controls-open");
       if (el.composerOptsToggle) el.composerOptsToggle.setAttribute("aria-expanded", "false");
     }
+    if (document.body && document.body.classList && el.appRoot) {
+      document.body.classList.toggle("mobile-sidebar-open", isMobileLayout() && !el.appRoot.classList.contains("sidebar-collapsed"));
+    }
   });
   if (el.replyModel) el.replyModel.addEventListener("change", updateComposerOptsSummary);
   if (el.replyPermMode) el.replyPermMode.addEventListener("change", updateComposerOptsSummary);
@@ -59465,6 +59376,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
       return;
     }
     if (ev.key === "Escape") {
+      if (window.WolfeDenTeamDenNewMenu && window.WolfeDenTeamDenNewMenu.isNewActionMenuOpen()) { window.WolfeDenTeamDenNewMenu.setNewActionMenuOpen(false); return; }
       if (el.imgLightboxModal && el.imgLightboxModal.classList.contains("open")) { closeImgLightbox(); return; }
       if (el.htmlReportModal && el.htmlReportModal.classList.contains("open")) { closeHtmlReportModal(); return; }
       if (el.localFileModal && el.localFileModal.classList.contains("open")) { closeLocalFileModal(); return; }
@@ -59502,6 +59414,10 @@ html[data-layout="team-den"] .inbox-routine-toggle {
       if (el.quickAddDirBar && el.quickAddDirBar.classList.contains("open") && !state.cmdOpen) { closeQuickAddDirBar(); return; }
       if (state.drawerOpen && !state.cmdOpen && !el.newModal.classList.contains("open")) {
         setDrawerOpen(false);
+        return;
+      }
+      if (isMobileLayout() && el.appRoot && !el.appRoot.classList.contains("sidebar-collapsed")) {
+        setSidebarCollapsed(true, false);
       }
     }
   });
@@ -71224,6 +71140,10 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     selectCouncil: function (id) { if (typeof selectCouncil === "function") return selectCouncil(id); },
     switchView: function (view, opts) { if (typeof switchView === "function") return switchView(view, opts); },
     setDrawerOpen: function (open) { if (typeof setDrawerOpen === "function") return setDrawerOpen(open); },
+    setSidebarCollapsed: function (collapsed, persist) { if (typeof setSidebarCollapsed === "function") return setSidebarCollapsed(collapsed, persist); },
+    isSidebarCollapsed: function () { return Boolean(el.appRoot && el.appRoot.classList.contains("sidebar-collapsed")); },
+    isMobileLayout: function () { return typeof isMobileLayout === "function" ? Boolean(isMobileLayout()) : false; },
+    openCouncilModal: function () { if (typeof openCouncilModal === "function") return openCouncilModal(); },
     forceSidebarRerender: function () {
       state.lastSidebarRenderSig = "";
       if (typeof renderSidebar === "function") renderSidebar();

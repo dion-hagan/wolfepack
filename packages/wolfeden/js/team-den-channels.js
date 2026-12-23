@@ -75,7 +75,7 @@
   }
 
   // Hover quick-react bar (spec §5.3): 0-token reactions, never a model turn.
-  const QUICK_REACTIONS = Object.freeze(["👀", "✅", "🔥", "🚀"]);
+  const QUICK_REACTIONS = Object.freeze(["👍", "👀", "✅", "🔥"]);
 
   // Message kinds that fold into the "Notes" filter chip / render as notes.
   const NOTE_KINDS = Object.freeze(["note", "handoff", "ack", "summary"]);
@@ -140,83 +140,106 @@
   // ---------------------------------------------------------------------------
 
   const TEAM_DEN_CHANNELS_CSS = [
-    '.tdch-sidebar { background: var(--td-sidebar, var(--surface)); color: var(--text); border: 1px solid var(--border); border-radius: 8px; }',
-    '.tdch-sidebar-head { display: flex; align-items: center; gap: 6px; padding: 6px 8px; color: var(--text); }',
-    '.tdch-sidebar-title { font-weight: 600; letter-spacing: 0.04em; color: var(--text); }',
-    '.tdch-new-btn { background: var(--td-elev, var(--surface)); color: var(--text); border: 1px solid var(--border); border-radius: 6px; cursor: pointer; font-size: 11px; padding: 0 6px; }',
-    '.tdch-new-btn:hover { background: var(--td-hover, var(--surface)); }',
-    '.tdch-group { display: flex; flex-direction: column; }',
-    '.tdch-group-label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; padding: 4px 8px 2px; }',
-    '.tdch-row { display: flex; align-items: center; gap: 6px; width: 100%; text-align: left; background: transparent; color: var(--text); border: none; border-left: 2px solid transparent; padding: 4px 8px; cursor: pointer; font-size: 12px; }',
+    '.tdch-sidebar { background: transparent; color: var(--text); border: none; border-radius: 0; padding: 2px 6px 4px; max-width: 100%; min-width: 0; box-sizing: border-box; overflow-x: hidden; }',
+    '.tdch-sidebar-head { display: flex; align-items: center; gap: 4px; padding: 2px 2px 3px; color: var(--muted); min-width: 0; max-width: 100%; box-sizing: border-box; }',
+    '.tdch-channels-toggle { display: flex; align-items: center; gap: 5px; width: 100%; min-width: 0; background: transparent; border: none; border-radius: 6px; padding: 3px 6px; color: var(--muted); font-size: 11.5px; font-weight: 600; cursor: pointer; text-align: left; box-sizing: border-box; }',
+    '.tdch-channels-toggle:hover { background: var(--td-hover, var(--surface)); color: var(--text); }',
+    '.tdch-channels-chevron { display: inline-block; width: 12px; text-align: center; flex: 0 0 auto; font-size: 10px; line-height: 1; }',
+    '.tdch-sidebar-title { font-weight: 600; letter-spacing: 0.02em; color: inherit; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
+    '.tdch-channels-count { font-size: 10.5px; color: var(--muted); opacity: 0.85; flex: 0 0 auto; }',
+    '.tdch-channels-unread { margin-left: auto; }',
+    '.tdch-channels-body { display: flex; flex-direction: column; gap: 1px; min-width: 0; max-width: 100%; box-sizing: border-box; }',
+    '.tdch-channels-body[hidden] { display: none; }',
+    '.tdch-list-sep { height: 1px; background: var(--border); margin: 4px 6px; opacity: 0.65; }',
+    '.tdch-new-btn { background: transparent; color: var(--muted); border: 1px solid transparent; border-radius: 6px; cursor: pointer; font-size: 11px; padding: 0 6px; }',
+    '.tdch-new-btn:hover { background: var(--td-hover, var(--surface)); color: var(--text); }',
+    '.tdch-group { display: flex; flex-direction: column; min-width: 0; max-width: 100%; }',
+    '.tdch-row { display: flex; align-items: center; gap: 6px; width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; text-align: left; background: transparent; color: var(--text); border: none; border-radius: 6px; padding: 5px 8px; cursor: pointer; font-size: 12.5px; }',
     '.tdch-row:hover { background: var(--td-hover, var(--surface)); }',
-    '.tdch-row.is-active { background: var(--td-elev, var(--surface)); border-left-color: var(--accent, var(--td-pill-mention-border, var(--border))); }',
+    '.tdch-row.is-active { background: var(--td-elev-2, var(--surface)); color: var(--text); font-weight: 600; }',
+    '.tdch-add-channel-row { color: var(--muted); font-size: 12px; }',
+    '.tdch-add-channel-row .tdch-row-label { color: var(--muted); }',
+    '.tdch-add-channel-row:hover, .tdch-add-channel-row:hover .tdch-row-label { color: var(--text); }',
     '.tdch-sidebar[data-ui-mode="standard"] .tdch-row[data-tdch-quiet-hidden="true"] { display: none; }',
-    '.tdch-row-hash { color: var(--muted); flex: 0 0 auto; }',
-    '.tdch-row-label { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }',
-    '.tdch-row-sublabel { color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 45%; flex: 0 1 auto; }',
+    '.tdch-row-hash { color: var(--muted); flex: 0 0 auto; width: 13px; text-align: center; }',
+    '.tdch-row-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }',
+    '.tdch-row-sublabel { color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 42%; flex: 0 1 auto; }',
     '.tdch-init-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent, var(--td-pill-mention-border, var(--border))); flex: 0 0 auto; }',
     '.tdch-unread-pill { background: var(--td-pill-mention-bg, var(--td-elev-2, var(--surface))); color: var(--td-pill-mention-fg, var(--text)); border: 1px solid var(--td-pill-mention-border, var(--border)); border-radius: 999px; font-size: 10px; padding: 0 6px; flex: 0 0 auto; }',
-    '.tdch-archived-summary { color: var(--muted); cursor: pointer; padding: 4px 8px; list-style: none; font-size: 12px; }',
-    '.tdch-header-wrap { display: flex; flex-direction: column; }',
-    '.tdch-header { height: 48px; display: flex; align-items: center; gap: 8px; padding: 0 10px; background: var(--td-elev, var(--surface)); border-bottom: 1px solid var(--border); color: var(--text); }',
-    '.tdch-header-main { display: flex; align-items: center; gap: 6px; min-width: 0; }',
-    '.tdch-header-slug { font-weight: 600; color: var(--text); white-space: nowrap; }',
-    '.tdch-header-title { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
-    '.tdch-epic-badge { background: var(--td-pill-agent-bg, var(--td-elev-2, var(--surface))); color: var(--td-pill-agent-fg, var(--text)); border: 1px solid var(--td-pill-agent-border, var(--border)); border-radius: 999px; font-size: 11px; padding: 1px 8px; cursor: pointer; white-space: nowrap; }',
-    '.tdch-zero-token-badge { background: var(--td-pill-callback-bg, var(--td-elev-2, var(--surface))); color: var(--td-pill-callback-fg, var(--text)); border: 1px solid var(--td-pill-callback-border, var(--border)); border-radius: 999px; font-size: 10px; padding: 1px 6px; white-space: nowrap; }',
-    '.tdch-header-filters { display: flex; align-items: center; gap: 4px; }',
-    '.tdch-filter-chip { background: transparent; color: var(--muted); border: 1px solid var(--border); border-radius: 999px; font-size: 11px; padding: 1px 8px; cursor: pointer; }',
+    '.tdch-archived { margin-top: 2px; min-width: 0; max-width: 100%; }',
+    '.tdch-archived-summary { color: var(--muted); cursor: pointer; padding: 4px 8px; list-style: none; font-size: 11.5px; border-radius: 6px; }',
+    '.tdch-archived-summary:hover { background: var(--td-hover, var(--surface)); color: var(--text); }',
+    '.tdch-header-wrap { display: flex; flex-direction: column; min-width: 0; max-width: 100%; box-sizing: border-box; }',
+    '.tdch-header { height: 48px; min-height: 48px; display: flex; align-items: center; gap: 8px; padding: 0 12px; background: var(--td-canvas, var(--td-elev, var(--surface))); border-bottom: 1px solid var(--border); color: var(--text); min-width: 0; max-width: 100%; overflow: hidden; box-sizing: border-box; }',
+    '.tdch-header-main { flex: 1 1 auto; display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; }',
+    '.tdch-mobile-back-btn { display: none; align-items: center; justify-content: center; width: 40px; height: 40px; flex: 0 0 auto; background: transparent; border: none; border-radius: 8px; color: var(--text); font-size: 22px; line-height: 1; cursor: pointer; padding: 0; margin-left: -6px; }',
+    '.tdch-mobile-back-btn:hover { background: var(--td-hover, var(--surface)); }',
+    '.tdch-header-slug { font-weight: 700; color: var(--text); white-space: nowrap; flex: 0 0 auto; }',
+    '.tdch-header-title { color: var(--muted); font-size: 12px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
+    '.tdch-epic-badge { background: var(--td-pill-agent-bg, var(--td-elev-2, var(--surface))); color: var(--td-pill-agent-fg, var(--text)); border: 1px solid var(--td-pill-agent-border, var(--border)); border-radius: 999px; font-size: 11px; padding: 1px 8px; cursor: pointer; white-space: nowrap; flex: 0 0 auto; }',
+    '.tdch-zero-token-badge { background: var(--td-pill-callback-bg, var(--td-elev-2, var(--surface))); color: var(--td-pill-callback-fg, var(--text)); border: 1px solid var(--td-pill-callback-border, var(--border)); border-radius: 999px; font-size: 10px; padding: 1px 6px; white-space: nowrap; flex: 0 0 auto; }',
+    '.tdch-header-filters { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; }',
+    '.tdch-filter-chip { background: transparent; color: var(--muted); border: 1px solid var(--border); border-radius: 999px; font-size: 11px; padding: 2px 8px; cursor: pointer; white-space: nowrap; }',
     '.tdch-filter-chip.is-active { color: var(--text); background: var(--td-elev-2, var(--surface)); border-color: var(--accent, var(--td-pill-mention-border, var(--border))); }',
-    '.tdch-header-actions { margin-left: auto; display: flex; align-items: center; gap: 6px; }',
-    '.tdch-archive-btn { background: transparent; border: 1px solid var(--border); color: var(--muted); border-radius: 6px; font-size: 11px; padding: 1px 8px; cursor: pointer; }',
+    '.tdch-header-actions { margin-left: auto; display: flex; align-items: center; gap: 4px; flex: 0 0 auto; }',
+    '.tdch-archive-btn { background: transparent; border: 1px solid var(--border); color: var(--muted); border-radius: 6px; font-size: 11px; padding: 2px 8px; cursor: pointer; white-space: nowrap; }',
+    '.tdch-archive-btn:hover:not(:disabled) { background: var(--td-hover, var(--surface)); color: var(--text); }',
     '.tdch-archive-btn:disabled { opacity: 0.5; cursor: default; }',
-    '.tdch-pin-banner { display: flex; align-items: center; gap: 6px; padding: 4px 10px; background: var(--td-quote-bg, var(--td-elev, var(--surface))); border-bottom: 1px solid var(--td-quote-border, var(--border)); color: var(--text); font-size: 12px; }',
+    '.tdch-pin-banner { display: flex; align-items: center; gap: 6px; padding: 5px 12px; background: var(--td-quote-bg, var(--td-elev, var(--surface))); border-bottom: 1px solid var(--td-quote-border, var(--border)); color: var(--text); font-size: 12px; min-width: 0; max-width: 100%; box-sizing: border-box; overflow: hidden; }',
     '.tdch-pin-banner[data-tdch-pin-open="false"] .tdch-pin-text { display: none; }',
     '.tdch-pin-icon { flex: 0 0 auto; }',
-    '.tdch-pin-text { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
-    '.tdch-pin-edit { background: transparent; border: 1px solid var(--border); color: var(--muted); border-radius: 6px; font-size: 11px; cursor: pointer; }',
-    '.tdch-timeline { display: flex; flex-direction: column; gap: 8px; padding: 8px; color: var(--text); }',
-    '.tdch-timeline-empty { color: var(--muted); font-size: 12px; padding: 8px; }',
-    '.tdch-msg { background: var(--td-elev, var(--surface)); border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; }',
-    '.tdch-burst { background: var(--td-elev, var(--surface)); border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; }',
-    '.tdch-msg-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }',
-    '.tdch-msg-avatar { flex: 0 0 auto; }',
-    '.tdch-msg-author { font-weight: 600; color: var(--text); }',
+    '.tdch-pin-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
+    '.tdch-pin-edit { background: transparent; border: 1px solid transparent; color: var(--muted); border-radius: 6px; font-size: 12px; padding: 2px 6px; cursor: pointer; flex: 0 0 auto; }',
+    '.tdch-pin-edit:hover { background: var(--td-hover, var(--surface)); border-color: var(--border); color: var(--text); }',
+    '.tdch-timeline { display: flex; flex-direction: column; gap: 0; padding: 12px 0; overflow-y: auto; overflow-x: hidden; flex: 1 1 auto; min-height: 0; min-width: 0; max-width: 100%; box-sizing: border-box; color: var(--text); }',
+    '.tdch-timeline-empty { color: var(--muted); font-size: 12.5px; padding: 16px 20px; }',
+    '.tdch-msg { background: transparent; border: none; border-radius: 0; padding: 6px 20px 6px 68px; position: relative; max-width: 100%; min-width: 0; box-sizing: border-box; }',
+    '.tdch-burst { background: transparent; border: none; border-radius: 0; padding: 6px 20px 6px 68px; position: relative; max-width: 100%; min-width: 0; box-sizing: border-box; }',
+    '.tdch-msg:hover, .tdch-burst:hover { background: var(--td-hover, var(--surface)); }',
+    '.tdch-msg-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }',
+    '.tdch-msg-avatar { width: 36px; height: 36px; border-radius: 8px; position: absolute; left: 20px; top: 6px; display: inline-flex; align-items: center; justify-content: center; background: var(--td-elev-2, var(--surface)); border: 1px solid var(--border); font-size: 16px; flex: 0 0 auto; box-sizing: border-box; }',
+    '.tdch-msg-author { font-weight: 700; color: var(--text); font-size: 13.5px; }',
     '.tdch-msg-ts { color: var(--muted); font-size: 11px; }',
-    '.tdch-msg-body { color: var(--text); font-size: 13px; word-break: break-word; }',
+    '.tdch-msg-body { color: var(--text); font-size: 13.5px; line-height: 1.48; word-break: break-word; overflow-wrap: anywhere; min-width: 0; max-width: 100%; }',
     '.tdch-msg-body br { content: ""; }',
     '.tdch-event-pill { background: var(--td-elev-2, var(--surface)); color: var(--muted); border: 1px solid var(--border); border-radius: 999px; font-size: 10px; padding: 0 6px; }',
     '.tdch-burst-count { color: var(--muted); font-size: 11px; }',
     '.tdch-burst-earlier { display: flex; flex-direction: column; }',
     '.tdch-burst-earlier-item { color: var(--muted); font-size: 12px; border-top: 1px dashed var(--border); padding: 3px 0; }',
-    '.tdch-burst-toggle { background: transparent; border: none; color: var(--accent, var(--td-pill-mention-fg, var(--text))); font-size: 11px; cursor: pointer; padding: 2px 0; text-align: left; }',
-    '.tdch-thread-pill { background: transparent; border: none; color: var(--accent, var(--td-pill-mention-fg, var(--text))); font-size: 11px; cursor: pointer; padding: 2px 0; text-align: left; }',
-    '.tdch-reactions { display: flex; gap: 4px; flex-wrap: wrap; padding-top: 2px; }',
-    '.tdch-reaction { background: var(--td-elev-2, var(--surface)); border: 1px solid var(--border); border-radius: 999px; font-size: 11px; padding: 0 6px; color: var(--text); }',
+    '.tdch-burst-toggle { background: transparent; border: none; color: var(--accent, var(--td-pill-mention-fg, var(--text))); font-size: 11.5px; cursor: pointer; padding: 2px 0; text-align: left; }',
+    '.tdch-thread-pill { display: inline-flex; align-items: center; gap: 4px; background: transparent; border: 1px solid transparent; border-radius: 6px; color: var(--accent, var(--td-pill-mention-fg, var(--text))); font-size: 11.5px; font-weight: 600; cursor: pointer; padding: 3px 6px; margin-left: -6px; text-align: left; max-width: 100%; }',
+    '.tdch-thread-pill:hover { background: var(--td-elev, var(--surface)); border-color: var(--border); }',
+    '.tdch-reactions { display: flex; gap: 4px; flex-wrap: wrap; padding-top: 4px; }',
+    '.tdch-reaction { background: var(--td-elev-2, var(--surface)); border: 1px solid var(--border); border-radius: 999px; font-size: 11px; padding: 1px 7px; color: var(--text); cursor: pointer; }',
     '.tdch-reaction-count { color: var(--muted); margin-left: 3px; }',
-    '.tdch-quick-react { display: flex; gap: 2px; opacity: 0; padding-top: 2px; }',
-    '.tdch-msg:hover .tdch-quick-react, .tdch-burst:hover .tdch-quick-react, .tdch-msg:focus-within .tdch-quick-react { opacity: 1; }',
-    '.tdch-react-btn { background: transparent; border: none; cursor: pointer; font-size: 12px; padding: 1px 3px; border-radius: 6px; }',
-    '.tdch-react-btn:hover { background: var(--td-hover, var(--surface)); }',
-    '.tdch-composer-wrap { display: flex; flex-direction: column; gap: 4px; }',
-    '.tdch-composer { display: flex; gap: 8px; align-items: flex-end; padding: 8px; position: relative; }',
-    '.tdch-composer-input { flex: 1 1 auto; background: var(--td-canvas, var(--surface)); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; resize: vertical; font: inherit; }',
-    '.tdch-mention-pop { position: absolute; bottom: 100%; left: 8px; right: 8px; max-height: 220px; overflow: auto; background: var(--td-elev, var(--surface)); border: 1px solid var(--border); border-radius: 8px; z-index: 40; }',
-    '.tdch-composer-side { display: flex; flex-direction: column; gap: 4px; align-items: flex-end; }',
-    '.tdch-wake-pill { border-radius: 999px; font-size: 11px; padding: 2px 8px; border: 1px solid var(--border); white-space: nowrap; }',
+    '.tdch-quick-react { position: absolute; top: -12px; right: 16px; z-index: 5; display: inline-flex; align-items: center; gap: 2px; background: var(--td-elev, var(--surface)); border: 1px solid var(--td-quote-border, var(--border)); border-radius: 8px; padding: 2px 4px; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18); opacity: 0; pointer-events: none; max-width: calc(100% - 32px); box-sizing: border-box; }',
+    '.tdch-msg:hover .tdch-quick-react, .tdch-burst:hover .tdch-quick-react, .tdch-msg:focus-within .tdch-quick-react { opacity: 1; pointer-events: auto; }',
+    '.tdch-react-btn, .tdch-thread-action-btn { background: transparent; border: none; cursor: pointer; font-size: 13px; padding: 2px 5px; border-radius: 6px; color: var(--text); display: inline-flex; align-items: center; justify-content: center; }',
+    '.tdch-react-btn:hover, .tdch-thread-action-btn:hover { background: var(--td-hover, var(--surface)); }',
+    '.tdch-composer-wrap { display: flex; flex-direction: column; gap: 4px; min-width: 0; max-width: 100%; box-sizing: border-box; }',
+    '.tdch-composer-box { border: 1px solid var(--td-quote-border, var(--border)); border-radius: 10px; background: var(--td-elev, var(--surface)); margin: 8px 16px calc(10px + env(safe-area-inset-bottom, 0px)); display: flex; flex-direction: column; position: relative; max-width: calc(100% - 32px); min-width: 0; box-sizing: border-box; }',
+    '.tdch-composer-input { width: 100%; min-height: 40px; max-height: 160px; background: transparent; color: var(--text); border: none; padding: 10px 12px 6px; box-sizing: border-box; resize: none; outline: none; font: inherit; font-size: 13.5px; line-height: 1.45; }',
+    '.tdch-composer-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px 6px 10px; border-top: 1px solid var(--border); flex-wrap: nowrap; min-width: 0; box-sizing: border-box; }',
+    '.tdch-composer-meta { display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; flex: 1 1 auto; }',
+    '.tdch-send-btn { background: var(--td-elev-2, var(--surface)); color: var(--muted); border: 1px solid var(--border); border-radius: 7px; font-size: 12px; font-weight: 600; padding: 4px 11px; cursor: pointer; white-space: nowrap; flex: 0 0 auto; }',
+    '.tdch-send-btn:disabled { opacity: 0.45; cursor: default; }',
+    '.tdch-send-btn.is-ready:not(:disabled) { background: var(--accent, var(--td-pill-mention-bg, var(--surface))); color: var(--td-canvas, var(--text)); border-color: var(--accent, var(--td-pill-mention-border, var(--border))); }',
+    '.tdch-mention-pop { position: absolute; bottom: calc(100% + 6px); left: 0; right: 0; max-width: 100%; max-height: 220px; overflow: auto; background: var(--td-elev, var(--surface)); border: 1px solid var(--border); border-radius: 8px; z-index: 50; box-sizing: border-box; }',
+    '.tdch-wake-pill { border-radius: 999px; font-size: 11px; padding: 2px 8px; border: 1px solid var(--border); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; max-width: 100%; }',
     '.tdch-wake-pill--zero, .tdch-wake-pill--suppressed { background: var(--td-pill-callback-bg, var(--td-elev-2, var(--surface))); color: var(--td-pill-callback-fg, var(--muted)); border-color: var(--td-pill-callback-border, var(--border)); }',
     '.tdch-wake-pill--wake { background: var(--td-pill-mention-bg, var(--td-elev-2, var(--surface))); color: var(--td-pill-mention-fg, var(--text)); border-color: var(--td-pill-mention-border, var(--border)); }',
-    '.tdch-suppress-toggle { background: transparent; border: 1px solid var(--border); color: var(--muted); border-radius: 999px; font-size: 11px; padding: 2px 8px; cursor: pointer; white-space: nowrap; }',
+    '.tdch-suppress-toggle { background: transparent; border: 1px solid var(--border); color: var(--muted); border-radius: 999px; font-size: 11px; padding: 2px 8px; cursor: pointer; white-space: nowrap; flex: 0 0 auto; }',
     '.tdch-suppress-toggle[aria-pressed="true"] { color: var(--text); background: var(--td-elev-2, var(--surface)); }',
-    '.tdch-broadcast-hint { color: var(--muted); font-size: 11px; padding: 0 8px 6px; }',
-    '.tdch-thread-drawer { display: flex; flex-direction: column; gap: 8px; padding: 8px; color: var(--text); }',
+    '.tdch-broadcast-hint { color: var(--muted); font-size: 11px; padding: 0 18px 6px; }',
+    '.tdch-thread-drawer { display: flex; flex-direction: column; gap: 8px; padding: 8px; color: var(--text); min-width: 0; max-width: 100%; box-sizing: border-box; }',
+    '.tdch-thread-drawer .tdch-msg-avatar { position: static; width: 24px; height: 24px; border-radius: 6px; font-size: 13px; }',
     '.tdch-thread-root { background: var(--td-elev, var(--surface)); border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; }',
     '.tdch-thread-count { color: var(--muted); font-size: 11px; padding-top: 2px; }',
     '.tdch-thread-replies { display: flex; flex-direction: column; }',
     '.tdch-thread-reply { border-top: 1px solid var(--border); padding: 6px 2px; }',
     '.tdch-thread-empty { color: var(--muted); font-size: 12px; }',
     '.tdch-thread-composer { display: flex; flex-direction: column; gap: 4px; }',
-    '.tdch-thread-reply-input { width: 100%; background: var(--td-canvas, var(--surface)); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; resize: vertical; font: inherit; }',
+    '.tdch-thread-reply-input { width: 100%; background: var(--td-canvas, var(--surface)); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; resize: vertical; font: inherit; box-sizing: border-box; }',
     '.tdch-thread-composer-side { display: flex; justify-content: flex-end; }',
     '.tdch-thread-submit { background: var(--td-pill-mention-bg, var(--td-elev-2, var(--surface))); color: var(--td-pill-mention-fg, var(--text)); border: 1px solid var(--td-pill-mention-border, var(--border)); border-radius: 8px; font-size: 12px; padding: 4px 10px; cursor: pointer; }',
     '.tdch-muted { color: var(--muted); }',
@@ -1025,12 +1048,11 @@
     return '<button ' + attrs.join(" ") + '>' + inner.join("") + '</button>';
   }
 
-  function renderSidebarGroupHtml(key, label, rows, activeId) {
+  function renderSidebarGroupHtml(key, rows, activeId) {
     const list = Array.isArray(rows) ? rows : [];
     if (list.length === 0) return "";
     const parts = [];
     parts.push('<div class="tdch-group" data-tdch-group="' + escHtml(key) + '">');
-    parts.push('<div class="tdch-group-label">' + escHtml(label) + '</div>');
     for (let i = 0; i < list.length; i += 1) {
       parts.push(channelRowHtml(list[i], activeId));
     }
@@ -1042,28 +1064,46 @@
     const g = (grouped && typeof grouped === "object") ? grouped : {};
     const options = opts || {};
     const uiMode = options.uiMode === "power" ? "power" : "standard";
+    const collapsed = options.collapsed === true;
     const activeId = String(activeChannelId === null || activeChannelId === undefined ? "" : activeChannelId);
-    const parts = [];
-    parts.push('<div class="tdch-sidebar" data-ui-mode="' + escHtml(uiMode) + '">');
-    parts.push('<div class="tdch-sidebar-head">');
-    parts.push('<span class="tdch-sidebar-title"># Channels</span>');
-    // Bearer of the spec §5.1 "[+] popover: New Channel / New Council".
-    parts.push('<button type="button" class="tdch-new-btn" data-channel-new="channel" title="New Channel" aria-label="New Channel">[+]</button>');
-    parts.push('<button type="button" class="tdch-new-btn" data-channel-new="council" title="New Council" aria-label="New Council">[+]</button>');
-    parts.push('</div>');
-    parts.push(renderSidebarGroupHtml("system", "System", g.system, activeId));
-    parts.push(renderSidebarGroupHtml("initiatives", "Initiatives", g.initiatives, activeId));
-    parts.push(renderSidebarGroupHtml("custom", "Custom", g.custom, activeId));
-    parts.push(renderSidebarGroupHtml("councils", "Councils", g.councils, activeId));
+    const sysRows = Array.isArray(g.system) ? g.system : [];
+    const initRows = Array.isArray(g.initiatives) ? g.initiatives : [];
+    const customRows = Array.isArray(g.custom) ? g.custom : [];
+    const councilRows = Array.isArray(g.councils) ? g.councils : [];
     const archived = Array.isArray(g.archived) ? g.archived : [];
+    const visibleCount = sysRows.filter(function (r) { return !(uiMode === "standard" && r && r.quietHidden); }).length
+      + initRows.length + customRows.length + councilRows.length;
+    const totalUnread = Math.max(0, toInt(g.totalUnread));
+    const parts = [];
+    parts.push('<div class="tdch-sidebar" data-ui-mode="' + escHtml(uiMode) + '" data-tdch-collapsed="' + (collapsed ? "true" : "false") + '">');
+    parts.push('<div class="tdch-sidebar-head">');
+    parts.push('<button type="button" class="tdch-channels-toggle" data-tdch-channels-toggle="true" aria-expanded="' + (collapsed ? "false" : "true") + '">');
+    parts.push('<span class="tdch-channels-chevron" aria-hidden="true">' + (collapsed ? "▸" : "▾") + '</span>');
+    parts.push('<span class="tdch-sidebar-title">Channels</span>');
+    parts.push('<span class="tdch-channels-count">' + visibleCount + '</span>');
+    if (collapsed && totalUnread > 0) {
+      parts.push('<span class="tdch-unread-pill tdch-channels-unread" data-channels-collapsed-unread="' + totalUnread + '">' + totalUnread + '</span>');
+    }
+    parts.push('</button>');
+    parts.push('</div>');
+    parts.push('<div class="tdch-channels-body" data-tdch-channels-body="true"' + (collapsed ? " hidden" : "") + '>');
+    parts.push(renderSidebarGroupHtml("system", sysRows, activeId));
+    if (sysRows.length > 0 && (initRows.length > 0 || customRows.length > 0 || councilRows.length > 0)) {
+      parts.push('<div class="tdch-list-sep" aria-hidden="true"></div>');
+    }
+    parts.push(renderSidebarGroupHtml("initiatives", initRows, activeId));
+    parts.push(renderSidebarGroupHtml("custom", customRows, activeId));
+    parts.push(renderSidebarGroupHtml("councils", councilRows, activeId));
+    parts.push('<button type="button" class="tdch-row tdch-add-channel-row" data-channel-new="channel" title="Create a new channel"><span class="tdch-row-hash" aria-hidden="true">+</span><span class="tdch-row-label">Add channel</span></button>');
     if (archived.length > 0) {
       parts.push('<details class="tdch-archived" data-tdch-archived="true">');
-      parts.push('<summary class="tdch-archived-summary">▸ Archived channels (' + archived.length + ')</summary>');
+      parts.push('<summary class="tdch-archived-summary">▸ Archived (' + archived.length + ')</summary>');
       for (let i = 0; i < archived.length; i += 1) {
         parts.push(channelRowHtml(archived[i], activeId));
       }
       parts.push('</details>');
     }
+    parts.push('</div>');
     parts.push('</div>');
     return parts.join("");
   }
@@ -1086,6 +1126,7 @@
     parts.push('<div class="tdch-header-wrap" data-channel-header-wrap-id="' + escHtml(cid) + '">');
     parts.push('<header class="tdch-header" data-channel-header-id="' + escHtml(cid) + '" data-channel-kind="' + escHtml(kind) + '" style="height:48px">');
     parts.push('<div class="tdch-header-main">');
+    parts.push('<button type="button" class="tdch-mobile-back-btn" data-tdch-open-sidebar="true" aria-label="Open Channels and Direct Messages">‹</button>');
     parts.push('<span class="tdch-header-slug">#' + escHtml(slug) + '</span>');
     if (title && title !== "#" + slug && title !== slug) {
       parts.push('<span class="tdch-header-title">' + escHtml(title) + '</span>');
@@ -1105,6 +1146,7 @@
     }
     parts.push('</div>');
     parts.push('<div class="tdch-header-actions">');
+    parts.push('<button type="button" class="tdch-pin-edit" data-channel-edit-pin="' + escHtml(cid) + '" title="Edit pinned summary" aria-label="Edit pinned summary">📌</button>');
     if (isSystem) {
       parts.push('<button type="button" class="tdch-archive-btn" data-channel-archive="' + escHtml(cid) + '" data-channel-archive-state="' + (isArchived ? "archived" : "active") + '" disabled title="System channels cannot be archived">Archive</button>');
     } else {
@@ -1113,17 +1155,14 @@
     }
     parts.push('</div>');
     parts.push('</header>');
-    // Collapsible pinned-summary banner (spec §5.3); Edit is Human/Alpha-only
-    // at mount time — the renderer always offers the hook.
-    parts.push('<div class="tdch-pin-banner" data-tdch-pin-banner="' + escHtml(cid) + '" data-tdch-pin-open="false">');
-    parts.push('<span class="tdch-pin-icon" aria-hidden="true">📌</span>');
+    // Only render the pinned-summary banner when a pinned summary actually exists.
     if (pinned) {
+      parts.push('<div class="tdch-pin-banner" data-tdch-pin-banner="' + escHtml(cid) + '" data-tdch-pin-open="false">');
+      parts.push('<span class="tdch-pin-icon" aria-hidden="true">📌</span>');
       parts.push('<span class="tdch-pin-text">' + escHtml(pinned) + '</span>');
-    } else {
-      parts.push('<span class="tdch-pin-text tdch-muted">No pinned summary yet</span>');
+      parts.push('<button type="button" class="tdch-pin-edit" data-channel-edit-pin="' + escHtml(cid) + '">Edit</button>');
+      parts.push('</div>');
     }
-    parts.push('<button type="button" class="tdch-pin-edit" data-channel-edit-pin="' + escHtml(cid) + '">Edit</button>');
-    parts.push('</div>');
     parts.push('</div>');
     return parts.join("");
   }
@@ -1151,6 +1190,7 @@
       const emoji = QUICK_REACTIONS[i];
       parts.push('<button type="button" class="tdch-react-btn" data-channel-react="' + escHtml(emoji) + '" data-msg-id="' + escHtml(msgId) + '" title="React ' + emoji + '">' + emoji + '</button>');
     }
+    parts.push('<button type="button" class="tdch-thread-action-btn" data-open-channel-thread="' + escHtml(msgId) + '" title="Reply in thread" aria-label="Reply in thread">💬</button>');
     parts.push('</div>');
     return parts.join("");
   }
@@ -1304,15 +1344,19 @@
       ? "Post a 0-token note to #" + slug + " — type @handle to wake an agent…"
       : "Post a 0-token note — type @handle to wake an agent…";
     const uiMode = options.uiMode === "power" ? "power" : "standard";
+    const canSend = draftText.trim().length > 0;
     const parts = [];
     parts.push('<div class="tdch-composer-wrap" data-channel-composer-wrap-id="' + escHtml(cid) + '">');
-    parts.push('<div class="tdch-composer" data-channel-composer-id="' + escHtml(cid) + '">');
+    parts.push('<div class="tdch-composer tdch-composer-box" data-channel-composer-id="' + escHtml(cid) + '">');
     // Keyboard-navigable @mention autocomplete popover container (spec §5.3).
     parts.push('<div class="tdch-mention-pop" data-tdch-mention-pop="true" hidden></div>');
     parts.push('<textarea class="tdch-composer-input" data-channel-composer-input="true" rows="2" aria-label="' + escHtml(placeholder) + '" placeholder="' + escHtml(placeholder) + '">' + escHtml(draftText) + '</textarea>');
-    parts.push('<div class="tdch-composer-side">');
+    parts.push('<div class="tdch-composer-bar">');
+    parts.push('<div class="tdch-composer-meta">');
     parts.push(wakePillHtml(analysis.wakePreview, uiMode));
     parts.push('<button type="button" class="tdch-suppress-toggle" data-channel-suppress-wake="true" aria-pressed="' + (suppressWake ? "true" : "false") + '">Log only (no wake)</button>');
+    parts.push('</div>');
+    parts.push('<button type="button" class="tdch-send-btn' + (canSend ? " is-ready" : "") + '" data-channel-send="true" aria-label="Send message"' + (canSend ? "" : " disabled") + '>Send &#8629;</button>');
     parts.push('</div>');
     parts.push('</div>');
     if (analysis.broadcastHint) {
@@ -1910,6 +1954,8 @@
   // ---------------------------------------------------------------------------
 
   const MOUNT_KEY = "_wolfedenTeamDenChannelsMount";
+  const MOUNT_GLOBAL_ALIAS = "__WOLFEDEN_TEAM_DEN_CHANNELS_MOUNT__";
+  const CHANNELS_COLLAPSE_LS_KEY = "wolfeden_td_channels_collapsed";
   const MOUNT_CSS_ID = "tdchMountCss";
   const SECTION_ID = "tdChannelsSection";
   const VIEW_ID = "tdChannelsView";
@@ -1933,34 +1979,45 @@
   // TEAM_DEN_CHANNELS_CSS — every colour is a --td-*/--surface/--text/--muted/
   // --border/--accent token; no hex, no external assets.
   const TEAM_DEN_CHANNELS_MOUNT_CSS = [
-    '/* --- Team Den Channels mount layout (wp-m2a.3): containers + mobile, theme tokens only --- */',
-    '#tdChannelsSection { padding: 4px 0; border-top: 1px solid var(--border); }',
-    '#tdChannelsView { display: none; flex-direction: column; height: 100%; min-height: 0; overflow: hidden; background: var(--td-sidebar, var(--surface)); color: var(--text); }',
+    '/* --- Team Den Channels mount layout (wp-m2a.6): containers + responsive + mobile, theme tokens only --- */',
+    '#tdChannelsSection { padding: 4px 0 2px; border-top: none; flex: 0 1 auto; max-height: 48%; overflow-y: auto; overflow-x: hidden; min-width: 0; max-width: 100%; box-sizing: border-box; }',
+    '#tdChannelsView { display: none; flex-direction: column; flex: 1 1 auto; width: 100%; max-width: 100%; height: 100%; min-height: 0; min-width: 0; overflow: hidden; background: var(--td-canvas, var(--td-sidebar, var(--surface))); color: var(--text); box-sizing: border-box; }',
     '#tdChannelsView[data-tdch-active="true"] { display: flex; }',
-    '.tdch-view-backbar { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--border); background: var(--td-elev, var(--surface)); flex: 0 0 auto; }',
-    '.tdch-back-btn { background: transparent; border: 1px solid var(--border); color: var(--text); border-radius: 6px; font-size: 12px; padding: 2px 10px; cursor: pointer; }',
-    '.tdch-back-btn:hover { background: var(--td-hover, var(--surface)); }',
-    '.tdch-view-header-slot { flex: 0 0 auto; }',
-    '.tdch-view-timeline { flex: 1 1 auto; min-height: 0; overflow-y: auto; }',
-    '.tdch-view-composer { flex: 0 0 auto; border-top: 1px solid var(--border); }',
-    '#tdChannelsView .tdch-composer-wrap { position: relative; }',
+    '.tdch-view-header-slot { flex: 0 0 auto; min-width: 0; max-width: 100%; box-sizing: border-box; }',
+    '.tdch-view-timeline { flex: 1 1 auto; min-height: 0; min-width: 0; max-width: 100%; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; box-sizing: border-box; }',
+    '.tdch-view-composer { flex: 0 0 auto; min-width: 0; max-width: 100%; box-sizing: border-box; }',
+    '#tdChannelsView .tdch-composer-wrap { position: relative; max-width: 100%; min-width: 0; box-sizing: border-box; }',
     '#tdChannelsView .tdch-mention-pop:not([hidden]) { display: flex; flex-direction: column; gap: 2px; margin-top: 4px; }',
     '.tdch-mention-item { background: transparent; border: none; color: var(--text); text-align: left; font-size: 12px; padding: 3px 8px; cursor: pointer; border-radius: 6px; }',
     '.tdch-mention-item:hover, .tdch-mention-item.is-active { background: var(--td-elev-2, var(--surface)); }',
+    '@media (max-width: 820px) {',
+    '  .tdch-mobile-back-btn { display: inline-flex; }',
+    '  .tdch-header { padding: 0 8px; gap: 6px; }',
+    '}',
     '@media (max-width: 760px) {',
-    '  #tdChannelsSection { padding: 4px 6px; }',
-    '  .tdch-view-backbar { padding: 6px 8px; }',
+    '  #tdChannelsSection { padding: 4px 4px 2px; }',
     '  #tdChannelsView .tdch-composer-input { font-size: 16px; }',
     '}',
+    '@media (max-width: 560px) {',
+    '  .tdch-zero-token-badge, .tdch-header-filters { display: none; }',
+    '}',
+    '@media (max-width: 520px) {',
+    '  .tdch-msg, .tdch-burst { padding: 6px 12px 6px 54px; }',
+    '  .tdch-msg-avatar { width: 32px; height: 32px; left: 12px; font-size: 14px; }',
+    '  .tdch-composer-box { margin: 6px 10px calc(8px + env(safe-area-inset-bottom, 0px)); max-width: calc(100% - 20px); }',
+    '}',
+    '@media (hover: none), (max-width: 820px) {',
+    '  .tdch-quick-react { position: static; opacity: 1; pointer-events: auto; background: transparent; border: none; box-shadow: none; padding: 4px 0 0; margin: 0; max-width: 100%; }',
+    '}',
     '/* Touch targets: every primary action stays >= 44px on tablet/iPad and',
-    '   coarse-pointer viewports (accessibility review, wp-m2a.3). The composer',
-    '   has no send button (Enter posts, spec 5.3), so the input itself keeps',
-    '   the 44px floor; icon-only buttons also get a 44px width. */',
+    '   coarse-pointer viewports (accessibility review, wp-m2a.3 / wp-m2a.6). */',
     '@media (pointer: coarse), (max-width: 1024px) {',
-    '  .tdch-new-btn, .tdch-filter-chip, .tdch-archive-btn, .tdch-back-btn, .tdch-react-btn,',
-    '  .tdch-suppress-toggle, .tdch-thread-submit, .tdch-mention-item, .tdch-pin-edit,',
-    '  .tdch-burst-toggle, .tdch-thread-pill, .tdch-drawer-thread-tab { min-height: 44px; }',
-    '  .tdch-new-btn, .tdch-react-btn, .tdch-pin-edit { min-width: 44px; }',
+    '  .tdch-new-btn, .tdch-channels-toggle, .tdch-mobile-back-btn, .tdch-send-btn,',
+    '  .tdch-filter-chip, .tdch-archive-btn, .tdch-back-btn, .tdch-react-btn,',
+    '  .tdch-thread-action-btn, .tdch-suppress-toggle, .tdch-thread-submit,',
+    '  .tdch-mention-item, .tdch-pin-edit, .tdch-burst-toggle, .tdch-thread-pill,',
+    '  .tdch-drawer-thread-tab { min-height: 44px; }',
+    '  .tdch-new-btn, .tdch-mobile-back-btn, .tdch-react-btn, .tdch-thread-action-btn, .tdch-pin-edit { min-width: 44px; }',
     '  .tdch-composer-input, .tdch-thread-reply-input { min-height: 44px; }',
     '}',
     '/* --- End Team Den Channels mount layout --- */',
@@ -2046,21 +2103,21 @@
     const style = d.createElement("style");
     style.id = MOUNT_CSS_ID;
     style.setAttribute("data-tdch-mount-css", "true");
-    style.textContent = TEAM_DEN_CHANNELS_MOUNT_CSS;
+    style.textContent = TEAM_DEN_CHANNELS_CSS + "\n" + TEAM_DEN_CHANNELS_MOUNT_CSS;
     const host = d.head || d.body || d.documentElement || null;
     if (host && typeof host.appendChild === "function") host.appendChild(style);
     return style;
   }
 
-  // Creates (or finds) every mount container around the frozen index.html
-  // anchors. Returns null when the page has neither a sidebar host nor a
-  // workspace host, so a partial DOM never half-mounts.
+  // Creates (or finds) every mount container around the index.html anchors.
+  // Returns null when the page has neither a sidebar host nor a workspace
+  // host, so a partial DOM never half-mounts.
   function buildMountChrome(d) {
     if (!d || typeof d.getElementById !== "function" || typeof d.createElement !== "function") return null;
 
-    // 1. Sidebar section: a sibling right after #sessionList inside its pane,
-    //    so Phase 2 sidebar rebuilds (which only touch #sessionList) never
-    //    wipe the channels section.
+    // 1. Sidebar section: Slack-authentic mount BEFORE #sessionList inside
+    //    #threadsSidebarPane (above Direct Messages), so Phase 2 sidebar
+    //    rebuilds (which only touch #sessionList) never wipe channels.
     let section = d.getElementById(SECTION_ID);
     if (!section) {
       const sessionList = d.getElementById("sessionList");
@@ -2073,17 +2130,13 @@
         section.className = "tdch-sidebar-section";
         section.setAttribute("data-td-channels-section", "true");
         section.setAttribute("aria-label", "Channels");
-        let ref = null;
-        if (sessionList && Array.isArray(host.children)) {
-          const idx = host.children.indexOf(sessionList);
-          if (idx !== -1 && host.children[idx + 1]) ref = host.children[idx + 1];
-        }
-        host.insertBefore(section, ref);
+        host.insertBefore(section, sessionList || null);
       }
     }
     if (!section) return null;
 
     // 2. Channel view: first child of #workspaceBody, ahead of .thread-col.
+    //    Slack-authentic: no redundant desktop backbar above the 48px header.
     let view = d.getElementById(VIEW_ID);
     if (!view) {
       const wsHost = d.getElementById("workspaceBody");
@@ -2093,15 +2146,6 @@
       view.className = "tdch-view";
       view.setAttribute("data-tdch-active", "false");
       if (view.style) view.style.display = "none";
-      const backbar = d.createElement("div");
-      backbar.className = "tdch-view-backbar";
-      const backBtn = d.createElement("button");
-      backBtn.type = "button";
-      backBtn.className = "tdch-back-btn";
-      backBtn.setAttribute("data-tdch-view-close", "true");
-      backBtn.textContent = "← Threads";
-      backbar.appendChild(backBtn);
-      view.appendChild(backbar);
       view.appendChild(makeMountSlot(d, VIEW_HEADER_SLOT_ID, "tdch-view-header-slot"));
       view.appendChild(makeMountSlot(d, VIEW_TIMELINE_SLOT_ID, "tdch-view-timeline"));
       view.appendChild(makeMountSlot(d, VIEW_COMPOSER_SLOT_ID, "tdch-view-composer"));
@@ -2139,9 +2183,27 @@
     const timelineSlot = chrome.timelineSlot;
     const composerSlot = chrome.composerSlot;
 
+    function readChannelsCollapsed() {
+      try {
+        if (w && w.localStorage && typeof w.localStorage.getItem === "function") {
+          return w.localStorage.getItem(CHANNELS_COLLAPSE_LS_KEY) === "1";
+        }
+      } catch (_) {}
+      return false;
+    }
+
+    function writeChannelsCollapsed(val) {
+      try {
+        if (w && w.localStorage && typeof w.localStorage.setItem === "function") {
+          w.localStorage.setItem(CHANNELS_COLLAPSE_LS_KEY, val ? "1" : "0");
+        }
+      } catch (_) {}
+    }
+
     let bridge = resolveMountBridge(o.bridge, w);
     const ui = {
       active: false,
+      channelsCollapsed: readChannelsCollapsed(),
       filter: "all",
       expandedBursts: [],
       threadRootId: "",
@@ -2209,7 +2271,10 @@
         activeProjectId: String(projectId || ""),
         nowMs: Date.now(),
       });
-      section.innerHTML = renderChannelsSidebarHtml(grouped, st.activeChannelId, { uiMode: uiMode });
+      section.innerHTML = renderChannelsSidebarHtml(grouped, st.activeChannelId, {
+        uiMode: uiMode,
+        collapsed: ui.channelsCollapsed === true,
+      });
     }
 
     function renderComposer() {
@@ -2295,6 +2360,22 @@
       hiddenThreadSurface = [];
     }
 
+    function syncAppChannelActiveClass(isActive) {
+      const app = mountQueryOne(d, ".app") || (typeof d.getElementById === "function" ? d.getElementById("appRoot") : null);
+      if (app && app.classList && typeof app.classList.toggle === "function") {
+        app.classList.toggle("td-channel-active", Boolean(isActive));
+      }
+    }
+
+    function collapseMobileSidebarIfNeeded() {
+      const br = mountBridgeNow();
+      if (br && typeof br.isMobileLayout === "function" && mountSafeCall(br.isMobileLayout, false)) {
+        if (typeof br.setSidebarCollapsed === "function") {
+          mountSafeCall(function () { br.setSidebarCollapsed(true, false); }, null);
+        }
+      }
+    }
+
     // --- selection ------------------------------------------------------------
 
     async function selectChannel(cid) {
@@ -2307,7 +2388,9 @@
         ui.filter = "all";
         ui.expandedBursts = [];
         hideThreadSurface();
+        syncAppChannelActiveClass(true);
         renderView();
+        collapseMobileSidebarIfNeeded();
       }
       return res;
     }
@@ -2319,6 +2402,7 @@
       ui.threadRootId = "";
       ui.mention.visible = false;
       restoreThreadSurface();
+      syncAppChannelActiveClass(false);
       deactivateDrawerTab();
       if (controller.getActiveChannelId() !== "") {
         controller.setActiveChannel(""); // emit -> renderAll hides the view + row highlight
@@ -2536,6 +2620,18 @@
       if (suppressBtn && typeof suppressBtn.setAttribute === "function") {
         suppressBtn.setAttribute("aria-pressed", draft.suppressWake === true ? "true" : "false");
       }
+      const sendBtn = mountQueryOne(composerSlot, "[data-channel-send]");
+      if (sendBtn) {
+        const ready = String(draft.text || "").trim().length > 0;
+        sendBtn.disabled = !ready;
+        if (typeof sendBtn.setAttribute === "function" && typeof sendBtn.removeAttribute === "function") {
+          if (ready) sendBtn.removeAttribute("disabled");
+          else sendBtn.setAttribute("disabled", "");
+        }
+        if (sendBtn.classList && typeof sendBtn.classList.toggle === "function") {
+          sendBtn.classList.toggle("is-ready", ready);
+        }
+      }
       let hint = mountQueryOne(composerSlot, "[data-tdch-broadcast-hint]");
       if (analysis.broadcastHint) {
         if (!hint && typeof d.createElement === "function" && typeof composerSlot.appendChild === "function") {
@@ -2712,11 +2808,19 @@
       if (ui.destroyed) return;
       const target = ev && ev.target ? ev.target : null;
       if (!target || typeof target.closest !== "function") return;
-      let hit = target.closest("[data-council-id]");
+      let hit = target.closest("[data-tdch-channels-toggle]");
+      if (hit) {
+        ui.channelsCollapsed = !ui.channelsCollapsed;
+        writeChannelsCollapsed(ui.channelsCollapsed);
+        renderSidebar();
+        return;
+      }
+      hit = target.closest("[data-council-id]");
       if (hit) {
         // Councils keep their existing selection flow; the channel view just
         // gets out of the way.
         closeChannelView();
+        collapseMobileSidebarIfNeeded();
         const br = mountBridgeNow();
         const councilId = mountGetAttr(hit, "data-council-id");
         if (br && typeof br.selectCouncil === "function" && councilId) {
@@ -2735,6 +2839,7 @@
       }
       hit = target.closest("[data-channel-new]");
       if (hit) {
+        collapseMobileSidebarIfNeeded();
         if (mountGetAttr(hit, "data-channel-new") === "council") newCouncil();
         else {
           const p = newChannel();
@@ -2747,9 +2852,23 @@
       if (ui.destroyed) return;
       const target = ev && ev.target ? ev.target : null;
       if (!target || typeof target.closest !== "function") return;
-      let hit = target.closest("[data-tdch-view-close]");
+      let hit = target.closest("[data-tdch-open-sidebar]");
+      if (hit) {
+        const br = mountBridgeNow();
+        if (br && typeof br.setSidebarCollapsed === "function") {
+          mountSafeCall(function () { br.setSidebarCollapsed(false, false); }, null);
+        }
+        return;
+      }
+      hit = target.closest("[data-tdch-view-close]");
       if (hit) {
         closeChannelView();
+        return;
+      }
+      hit = target.closest("[data-channel-send]");
+      if (hit) {
+        const p = submitDraft();
+        if (p && typeof p.catch === "function") p.catch(function () {});
         return;
       }
       hit = target.closest("[data-mention-handle]");
@@ -2900,14 +3019,14 @@
     }
 
     function newCouncil() {
-      // Council creation has no frozen UI anchor yet; the lifecycle can supply
-      // its own handler instead.
       if (typeof o.onNewCouncil === "function") {
         return mountSafeCall(function () { return o.onNewCouncil(); }, null);
       }
-      // Fallback (wp-m2a.3 review fix): the Classic council header ships a
-      // [data-new-council] button wired to openCouncilModal(); click it when
-      // no lifecycle handler is bound, instead of swallowing the tap.
+      const br = mountBridgeNow();
+      if (br && typeof br.openCouncilModal === "function") {
+        mountSafeCall(function () { br.openCouncilModal(); }, null);
+        return true;
+      }
       const btn = mountQueryOne(d, "[data-new-council]");
       if (btn && typeof btn.click === "function") {
         mountSafeCall(function () { btn.click(); }, null);
@@ -2985,6 +3104,7 @@
       ui.destroyed = true;
       ui.active = false;
       restoreThreadSurface();
+      syncAppChannelActiveClass(false);
       deactivateDrawerTab();
       closeSse();
       // Remove the document-level click guard explicitly whenever the host DOM
@@ -3011,6 +3131,7 @@
         if (flushing && typeof flushing.catch === "function") flushing.catch(function () {});
       } catch (_) {}
       if (w[MOUNT_KEY] === handle) delete w[MOUNT_KEY];
+      if (w[MOUNT_GLOBAL_ALIAS] === handle) delete w[MOUNT_GLOBAL_ALIAS];
       return true;
     }
 
@@ -3039,6 +3160,8 @@
       closeChannelView: closeChannelView,
       openThreadDrawer: openThreadDrawer,
       submitDraft: submitDraft,
+      newChannel: newChannel,
+      newCouncil: newCouncil,
       syncProject: syncProject,
       // Project switches ride the same sidebar-sync pulse as session selection
       // (index.html scheduleSidebarSync -> syncChannelsSidebar); re-point the
@@ -3053,6 +3176,7 @@
       destroy: destroy,
     };
     w[MOUNT_KEY] = handle;
+    w[MOUNT_GLOBAL_ALIAS] = handle;
     return handle;
   }
 
@@ -3100,6 +3224,8 @@
     renderThreadDrawerBodyHtml: renderThreadDrawerBodyHtml,
     createChannelController: createChannelController,
     MOUNT_KEY: MOUNT_KEY,
+    MOUNT_GLOBAL_ALIAS: MOUNT_GLOBAL_ALIAS,
+    CHANNELS_COLLAPSE_LS_KEY: CHANNELS_COLLAPSE_LS_KEY,
     SECTION_ID: SECTION_ID,
     VIEW_ID: VIEW_ID,
     DRAWER_TAB_ID: DRAWER_TAB_ID,

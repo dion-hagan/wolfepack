@@ -658,7 +658,7 @@ console.log(JSON.stringify({
         self.assertEqual(out["burst"], 600000)
         self.assertEqual(out["limit"], 80)
         self.assertEqual(out["broadcast"], ["all", "everyone", "here", "channel", "pack", "team"])
-        self.assertEqual(out["quick"], ["\U0001F440", "✅", "\U0001F525", "\U0001F680"])
+        self.assertEqual(out["quick"], ["\U0001F44D", "\U0001F440", "✅", "\U0001F525"])
         self.assertEqual(out["zero"], "0 tokens · log only")
         self.assertEqual(out["suppressed"], "0 tokens · log only (wake suppressed)")
         self.assertEqual(out["wakePrefix"], "Will wake ")
@@ -1401,10 +1401,11 @@ var html = api.renderChannelsSidebarHtml(g, "c-epic-a", { uiMode: "standard" });
 console.log(JSON.stringify({ html: html }));
 """))
         html = out["html"]
-        self.assertIn('<div class="tdch-sidebar" data-ui-mode="standard">', html)
-        self.assertIn("# Channels", html)
+        self.assertIn('<div class="tdch-sidebar" data-ui-mode="standard" data-tdch-collapsed="false">', html)
+        self.assertIn('data-tdch-channels-toggle="true"', html)
+        self.assertIn('<span class="tdch-sidebar-title">Channels</span>', html)
+        self.assertNotIn(">[+]</button>", html, "literal [+] buttons moved to unified + New menu")
         self.assertIn('data-channel-new="channel"', html)
-        self.assertIn('data-channel-new="council"', html)
         # Active row: exact attribute order (class -> id -> kind -> aria-current).
         self.assertIn(
             '<button type="button" class="tdch-row is-active" data-channel-id="c-epic-a"'
@@ -1425,7 +1426,7 @@ console.log(JSON.stringify({ html: html }));
         self.assertLess(i_init, i_custom)
         self.assertLess(i_custom, i_council)
         self.assertIn('<details class="tdch-archived" data-tdch-archived="true">', html)
-        self.assertIn("▸ Archived channels (1)", html)
+        self.assertIn("▸ Archived (1)", html)
         self.assertIn('data-unread-count="3"', html)
         self.assertIn('data-council-id="cn1"', html)
         self.assertIn("⚖", html)  # council hash glyph
@@ -1498,7 +1499,9 @@ console.log(JSON.stringify({
             ' data-channel-archive-state="archived" title="Unarchive channel">Unarchive</button>',
             out["arch"],
         )
-        self.assertIn('<span class="tdch-pin-text tdch-muted">No pinned summary yet</span>', out["arch"])
+        self.assertNotIn("tdch-pin-banner", out["arch"], "empty pinned summary must not render banner")
+        self.assertNotIn("No pinned summary yet", out["arch"])
+        self.assertIn('data-channel-edit-pin="c-arch"', out["arch"])
 
     def test_header_filter_chip_activation(self):
         out = _run_node(_script(FIXTURES_JS + r"""
@@ -1617,7 +1620,8 @@ console.log(JSON.stringify({
 """))
         zero = out["zero"]
         self.assertIn('<div class="tdch-composer-wrap" data-channel-composer-wrap-id="c-dep">', zero)
-        self.assertIn('<div class="tdch-composer" data-channel-composer-id="c-dep">', zero)
+        self.assertIn('<div class="tdch-composer tdch-composer-box" data-channel-composer-id="c-dep">', zero)
+        self.assertIn('data-channel-send="true"', zero)
         self.assertIn('<div class="tdch-mention-pop" data-tdch-mention-pop="true" hidden></div>', zero)
         self.assertIn('data-channel-composer-input="true"', zero)
         self.assertIn(
@@ -2136,8 +2140,8 @@ await tick(); await tick();
 
 var section = doc.getElementById(api.SECTION_ID);
 var view = doc.getElementById(api.VIEW_ID);
-out.sectionAfterSessionList = Boolean(section)
-  && dom.appSidebar.children.indexOf(section) === dom.appSidebar.children.indexOf(dom.sessionList) + 1;
+out.sectionBeforeSessionList = Boolean(section)
+  && dom.appSidebar.children.indexOf(section) === dom.appSidebar.children.indexOf(dom.sessionList) - 1;
 out.viewInWorkspace = Boolean(view) && dom.workspaceBody.children[0] === view;
 out.viewHiddenInitially = view.getAttribute("data-tdch-active") === "false" && view.style.display === "none";
 var cssEl = doc.getElementById("tdchMountCss");
@@ -2154,12 +2158,13 @@ out.esUrl = es ? es.url : "";
 out.esEvents = es ? Object.keys(es.listeners).sort() : [];
 
 out.sidebarHtml = section ? section.innerHTML : "";
-out.sidebarHasTitle = out.sidebarHtml.indexOf("# Channels") !== -1;
+out.sidebarHasTitle = out.sidebarHtml.indexOf("Channels") !== -1
+  && out.sidebarHtml.indexOf('data-tdch-channels-toggle="true"') !== -1;
 out.sidebarHasOpsRow = out.sidebarHtml.indexOf('data-channel-id="c-ops"') !== -1;
 out.sidebarHasCouncil = out.sidebarHtml.indexOf('data-council-id="cn1"') !== -1;
 out.sidebarHasArchived = out.sidebarHtml.indexOf("tdch-archived") !== -1;
-out.sidebarHasNewButtons = out.sidebarHtml.indexOf('data-channel-new="channel"') !== -1
-  && out.sidebarHtml.indexOf('data-channel-new="council"') !== -1;
+out.sidebarHasAddRow = out.sidebarHtml.indexOf('data-channel-new="channel"') !== -1
+  && out.sidebarHtml.indexOf(">[+]</button>") === -1;
 
 // Idempotent: a second lifecycle pass keeps the same handle, opens no second
 // EventSource and re-fetches nothing.
@@ -2176,7 +2181,7 @@ console.log(JSON.stringify(out));
         self.assertFalse(out["classicSections"])
         self.assertEqual(out["classicEventSources"], 0)
         self.assertTrue(out["mounted"])
-        self.assertTrue(out["sectionAfterSessionList"])
+        self.assertTrue(out["sectionBeforeSessionList"])
         self.assertTrue(out["viewInWorkspace"])
         self.assertTrue(out["viewHiddenInitially"])
         self.assertTrue(out["cssInjected"])
@@ -2197,7 +2202,7 @@ console.log(JSON.stringify(out));
         self.assertTrue(out["sidebarHasOpsRow"])
         self.assertTrue(out["sidebarHasCouncil"])
         self.assertTrue(out["sidebarHasArchived"])
-        self.assertTrue(out["sidebarHasNewButtons"])
+        self.assertTrue(out["sidebarHasAddRow"])
         self.assertTrue(out["remountSame"])
         self.assertEqual(out["esCountAfterRemount"], 1)
         self.assertEqual(out["loadCountAfterRemount"], 1)
@@ -2614,7 +2619,8 @@ doc.documentElement.setAttribute("data-layout", "team-den");
 phase2.handleLayoutModeChanged(doc, dom.bridge, fakeWin);
 await tick(); await tick();
 out.remounted = Boolean(fakeWin[api.MOUNT_KEY]);
-out.sectionBack = dom.appSidebar.children.indexOf(doc.getElementById(api.SECTION_ID)) === 1;
+out.sectionBack = dom.appSidebar.children.indexOf(doc.getElementById(api.SECTION_ID))
+  === dom.appSidebar.children.indexOf(dom.sessionList) - 1;
 out.newEs = FakeEventSource.instances.length === 2 && !FakeEventSource.instances[1].closed;
 out.refetched = fakeWin.fetch.calls.filter(function (c) { return c.key === "GET /api/channels"; }).length === 2;
 out.classicSidebarIntact = dom.sessionList.children.length >= 1;

@@ -157,9 +157,9 @@ class TestTeamDenLayoutStatic(unittest.TestCase):
 
     def test_html_buttons_and_script_wiring(self) -> None:
         # Layout mode toggle in .brand-actions
-        brand_match = re.search(r'<div class="brand-actions">(.*?)</div>', self.html, re.S)
-        self.assertIsNotNone(brand_match)
-        brand_html = brand_match.group(1)
+        brand_start = self.html.index('<div class="brand-actions">')
+        brand_end = self.html.index('<div class="nav-tabs"', brand_start)
+        brand_html = self.html[brand_start:brand_end]
         self.assertIn('id="layoutModeToggleBtn"', brand_html)
         self.assertIn('aria-pressed="false"', brand_html)
         self.assertIn("<svg", brand_html)
