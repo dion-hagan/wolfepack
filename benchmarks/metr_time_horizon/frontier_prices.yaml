@@ -14,9 +14,17 @@
 # token profiles already observed in receipts by these rates. Explicit CEO
 # authorization is required before any live frontier spend (see
 # docs/benchmarks/metr-time-horizon-pilot.md).
+#
+# Bead wp-oki extension (2026-12-23): this table now also feeds
+# benchmarks/metr_time_horizon/cost_comparison.py (cost per accepted task,
+# Cloud Pup vs frontier APIs). The `cloud_pup_starter:` section below holds
+# the Starter entitlement economics; docs/benchmarks/
+# cloud-pup-vs-frontier-cost-per-task.md documents the methodology.
 
 prices:
   # Anthropic Claude Sonnet 5.5 — mid frontier arm of the matched-cohort quote.
+  # Source: WolfeDen curated catalog row "anthropic/claude-sonnet-5.5"
+  # (packages/wolfeden/recommender.py), cross-checked 2026-12-23.
   claude-sonnet-5-5:
     # USD per 1M uncached input tokens.
     input_per_mtok: 2.0
@@ -24,7 +32,24 @@ prices:
     output_per_mtok: 10.0
     # USD per 1M prompt-cache-read tokens.
     cache_read_per_mtok: 0.1
-  # Anthropic Claude Haiku 5.5 — low frontier arm of the matched-cohort quote.
+  # Anthropic Claude Sonnet 5.6 — upper frontier arm of the wp-oki cost
+  # comparison (Bead wp-oki / brg_17237b9892).
+  # MODELED: the WolfeDen catalog (packages/wolfeden/recommender.py,
+  # cross-checked 2026-12-23) has no 5.6 row yet, so this arm is priced at the
+  # Sonnet 5.5 catalog tier (input 2.0 / output 10.0 / cache-read 0.1 USD per
+  # 1M). VERIFICATION DATE: 2026-12-23 — re-verify against the vendor price
+  # page before authorising any live spend on this arm.
+  claude-sonnet-5-6:
+    # USD per 1M uncached input tokens.
+    input_per_mtok: 2.0
+    # USD per 1M output tokens.
+    output_per_mtok: 10.0
+    # USD per 1M prompt-cache-read tokens.
+    cache_read_per_mtok: 0.1
+  # Anthropic Claude Haiku 5.5 — low frontier arm of the matched-cohort quote
+  # and of the wp-oki cost comparison.
+  # Source: WolfeDen curated catalog row "anthropic/claude-haiku-5.5"
+  # (packages/wolfeden/recommender.py), cross-checked 2026-12-23.
   claude-haiku-5-5:
     # USD per 1M uncached input tokens.
     input_per_mtok: 0.1
@@ -40,3 +65,27 @@ prices:
     output_per_mtok: 0.0
     # USD per 1M cache-read tokens (local inference: zero).
     cache_read_per_mtok: 0.0
+
+# Cloud Pup Starter entitlement economics (Bead wp-oki). Hand-edited config per
+# CLAUDE.md section 19: one key per value, comment above each. These parameters
+# model the $29/mo Starter plan as an hours-based entitlement, NOT token billing:
+# the plan includes N hours of cloud-pup time per month; hours beyond the
+# included entitlement accrue at the metered burst rate. The cost comparison
+# splits every figure into `amortized_entitlement_usd` (share of the already-paid
+# subscription the cohort consumed) and `cash_overage_usd` (incremental cash).
+cloud_pup_starter:
+  # Flat monthly subscription price, USD.
+  monthly_price_usd: 29.0
+  # Nominal included cloud-pup hours per month (the "40h/mo" band).
+  included_hours_per_month: 40.0
+  # Conservative utilization band: the share of nominal entitlement hours that
+  # is reliably available in practice (queue contention, scheduling). The second
+  # sensitivity band multiplies included_hours_per_month by this factor
+  # (40h x 0.65 = 26h effective); overage accrues from the effective-hours mark.
+  utilization_band: 0.65
+  # Metered burst rate, USD per hour beyond the included entitlement.
+  # MODELED PLACEHOLDER: no vendor overage schedule exists in the repo catalog;
+  # set to ~1x the plan's effective entitlement rate ($29 / 40h = $0.725/h),
+  # rounded. VERIFICATION DATE: 2026-12-23 — replace with the verified vendor
+  # overage rate before quoting real spend.
+  metered_burst_per_hour_usd: 0.75
