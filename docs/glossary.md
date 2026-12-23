@@ -103,6 +103,12 @@
 - **Rule of thumb:** Removing the default while other seats remain requires picking a replacement; a dispatch to the default seat still boots it when offline, but a dispatch to any *other* seat whose thread is not live returns `409 alpha_seat_offline` instead.
 - **Don't confuse with:** **Lead Alpha** — on legacy Packs the two are the same thread; on registered rosters the default seat is whatever you declared, which need not be the lead mirror.
 
+### Lane (Domain Lane / Lanes Filter Bar)
+- **Plain English:** A top-level filter on the Tasks board that groups Initiatives and Beads by the Domain Alpha seat responsible for them: **All Lanes**, one pill per registered seat (avatar, domain, rollup count and completion), plus an **Unassigned / Cross-Lane** bucket so no Bead ever drops. Lanes are derived from the Pack roster's `domain_alphas` seats, explicit `lane:<handle|domain>` labels, assignees and epic inheritance — never hand-filed.
+- **Where you see it:** The Lane pill bar above the Initiatives strip on the **Tasks** tab; `GET /api/beads/lanes?project_id=…`; the `lane:` label convention on Beads.
+- **Why it matters:** A project run by several specialist Alphas (ui, backend, …) reads domain by domain: clicking a pill narrows the Initiatives strip and the list/board/timeline to that Lane's work. The choice persists per browser and falls back to All Lanes when a seat leaves the roster, so the view never breaks or hides work.
+- **Don't confuse with:** **Domain Alpha** — the seat itself, versus the grouping its Lane represents — and **Saved Views**, a named filter combination you create by hand; a Lane is an always-on derived grouping. An **Initiative Channel** is a pillar of work; a Lane is *who owns it*.
+
 ### Beta (Domain Manager / Worktree Lead)
 - **Plain English:** An engineering manager who owns a feature branch or isolated git worktree, breaks work into bounded Pup tasks, answers blocked Pups, runs verification, and reports back to Alpha automatically when done (`notify_parent_on_done`).
 - **Where you see it:** Nested child threads under an Alpha; reused across worktrees via `/clear` with `cwd`.

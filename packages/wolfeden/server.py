@@ -101,6 +101,7 @@ import pup_guard as _pup_guard  # noqa: E402
 import agy_reaper as _agy_reaper  # noqa: E402
 import agy_lifecycle as _agy_lifecycle  # noqa: E402
 import saved_views as _saved_views  # noqa: E402
+import lanes as _lanes  # noqa: E402
 import perf_metrics as _perf_metrics  # noqa: E402
 import channels_routes as _channels_routes  # noqa: E402
 import beads_attachments_routes as _beads_attachments_routes  # noqa: E402
@@ -26621,6 +26622,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._handle_get_beads_batch(query)
             return
         if _saved_views.handle_get_views(self, path, parts, query, srv=sys.modules[__name__]):
+            return
+        # wp-06a.17: read-only Lane taxonomy rollups (thin delegation into lanes.py).
+        if _lanes.handle_get_lanes(self, path, parts, query, srv=sys.modules[__name__]):
             return
         if path == "/api/beads" and len(parts) == 2:
             ctx = self._resolve_beads_context(

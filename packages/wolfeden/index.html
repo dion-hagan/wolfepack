@@ -17,6 +17,7 @@
 <link rel="stylesheet" href="/css/composer-queue.css">
 <link rel="stylesheet" href="/css/initiative-detail.css">
 <link rel="stylesheet" href="/css/bridge-burst-groups.css">
+<link rel="stylesheet" href="/css/beads-lanes.css">
 <script>
 /* Apply saved theme and layout mode before first paint so WolfeDen never flashes. */
 (function () {
@@ -23899,6 +23900,9 @@ html[data-layout="team-den"] .inbox-routine-toggle {
 
       <div class="engine-preset-bar is-compact" id="cockpitEngineBar" data-engine-preset-mount="cockpit" aria-label="Local GPU Engine Preset"></div>
 
+      <!-- wp-06a.17: top-level Lane filter bar; rendered by js/beads-lanes.js into #beadsLanesBar (Monolith Freeze §22). -->
+      <div class="beads-lanes-bar" id="beadsLanesBar" role="region" aria-label="Lane filter"></div>
+
       <div class="beads-init-bar" id="beadsInitiativeBar" data-collapsed="false">
         <div class="beads-init-header" id="beadsInitHeader">
           <button
@@ -26857,6 +26861,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
 <script src="/js/bead-attachments.js"></script>
 <script src="/js/beads-timeline.js"></script>
 <script src="/js/beads-initiatives-bar.js"></script>
+<script src="/js/beads-lanes.js"></script>
 <script src="/js/beads-saved-views.js"></script>
 <script src="/js/beads-fullpage.js"></script>
 <script src="/js/task-recovery-ui.js"></script>
@@ -65229,8 +65234,14 @@ html[data-layout="team-den"] .inbox-routine-toggle {
   function renderUnifiedBeadsCockpit() {
     const items = cockpit.beadsItems || [];
     const byId = indexBeadsById(items);
-    renderInitiativeBar(items);
-    const filtered = filterCockpitBeads(items, byId);
+    // wp-06a.17: narrow the Initiatives strip + task list/board/timeline to the
+    // selected Lane (js/beads-lanes.js). No-op on All Lanes / Global Fleet;
+    // degrades to all items until the project's lanes payload arrives.
+    const laneItems = window.WolfeDenBeadsLanes
+      ? window.WolfeDenBeadsLanes.applyLaneFilter(items, resolveBeadsProjectId())
+      : items;
+    renderInitiativeBar(laneItems);
+    const filtered = filterCockpitBeads(laneItems, byId);
     syncSortControlUi();
     syncLayoutTabsUi();
     renderActiveFilterUi();
@@ -66190,6 +66201,8 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     });
     // The Active|Completed toggle (js/initiative-detail.js) re-renders on mode change (wp-06a.30).
     document.addEventListener("wolfeden:initiatives-view-mode-changed", function () { renderUnifiedBeadsCockpit(); });
+    // A Lane pill click (js/beads-lanes.js) re-renders the cockpit with the new Lane applied (wp-06a.17).
+    document.addEventListener("wolfeden:lanes-filter-changed", function () { renderUnifiedBeadsCockpit(); });
     // Collapsible initiative bar controls (wp-bl9.2)
     syncInitiativeBarCollapsedUi();
     const initCollapseBtn = $cid("beadsInitCollapseBtn");

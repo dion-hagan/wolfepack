@@ -70,7 +70,7 @@
     "lan-hub": "feature/remote-updates"
   };
 
-  /* Embedded offline fallback snapshot of docs/glossary.md (all 76 canonical terms).
+  /* Embedded offline fallback snapshot of docs/glossary.md (all 77 canonical terms).
    * When served from WolfeDen, GET /api/guide/content hydrates fresh data live.
    */
   var FALLBACK_GLOSSARY = [
@@ -791,6 +791,16 @@
       where_seen: "Every destructive action: task / overage / schedule delete, permission revoke, project & pack delete, engine preset switch, failover & hand-back, graceful and immediate restart, fleet policy apply, OpenRouter paid-credit fallback, Safe Janitor run-now, turn rollback.",
       rule_of_thumb: "If it asks you to type a name, the delete is permanent — copy the name from the dialog. If the dialog never appears, the module failed to load and the action is blocked (fail closed) — reload WolfeDen instead of hunting for a bypass.",
       see_also: ["graceful-engine-swap-swap-hold", "engine-mode-presets", "kv-thrash-risk"]
+    },
+    {
+      slug: "lane",
+      term: "Lane",
+      aliases: ["Domain Lane", "Lanes Filter Bar"],
+      category: "Pack Hierarchy & Agent Roles",
+      short_def: "A top-level Tasks-board filter grouping Initiatives and Beads by their responsible Domain Alpha seat: All Lanes, one pill per registered seat, and an Unassigned / Cross-Lane bucket that keeps every Bead visible.",
+      where_seen: "The pill bar above the Initiatives strip on the Tasks tab; GET /api/beads/lanes?project_id=…; the lane:<handle|domain> label convention on Beads.",
+      rule_of_thumb: "Lanes are derived from the Pack roster (domain_alphas), lane: labels, assignees and epic inheritance — never hand-filed; a stale selection falls back to All Lanes so nothing drops.",
+      see_also: ["domain-alpha", "default-alpha", "alpha", "saved-views", "initiative-channel"]
     }
   ];
 
