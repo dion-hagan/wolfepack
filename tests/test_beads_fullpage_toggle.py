@@ -346,8 +346,18 @@ class TestFullPageMarkup(unittest.TestCase):
         tag = '<script src="/js/beads-fullpage.js"></script>'
         tag_pos = self.html.find(tag)
         self.assertNotEqual(tag_pos, -1, "index.html must load /js/beads-fullpage.js")
-        inline_pos = self.html.find("<script>\n(function () {\n  const QUEUE_LS_KEY")
-        self.assertNotEqual(inline_pos, -1, "main inline script anchor not found")
+        # Anchor the main inline script by its QUEUE_LS_KEY constant, then walk
+        # back to the IIFE opening that contains it: comment blocks (e.g. the
+        # wp-06a.13 impact-confirm header) may sit between the opening and the
+        # key, so one exact prefix string spanning both is too brittle.
+        key = 'const QUEUE_LS_KEY = "wolfeden_msg_queues_v1"'
+        key_pos = self.html.find(key)
+        self.assertNotEqual(key_pos, -1, "main inline script anchor not found")
+        self.assertEqual(self.html.count(key), 1,
+                         "the QUEUE_LS_KEY anchor must be unique in index.html")
+        inline_pos = self.html.rfind("<script>\n(function () {", 0, key_pos)
+        self.assertNotEqual(inline_pos, -1,
+                            "QUEUE_LS_KEY must live inside the main inline <script> block")
         self.assertLess(tag_pos, inline_pos,
                         "the module must load before the inline script uses it")
 
