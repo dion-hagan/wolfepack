@@ -109,6 +109,7 @@ import avatar_routes as _avatar_routes  # noqa: E402
 import queue_triage as _queue_triage  # noqa: E402
 import queue_triage_routes as _queue_triage_routes  # noqa: E402
 import comms_tree_routes as _comms_tree_routes  # noqa: E402
+import rented_node_lifecycle as _rented_node_lifecycle  # noqa: E402
 ROOT = HERE.parent.parent
 PACKRUN_DIR = ROOT / "packages" / "packrun"
 RUNS_DIR = PACKRUN_DIR / "runs"
@@ -25493,6 +25494,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if _queue_triage_routes.handle_get_queue_triage(self, path, parts, query, srv=sys.modules[__name__]):
             return
         if _comms_tree_routes.handle_get_comms_tree(self, path, parts, query, srv=sys.modules[__name__]):
+            return
+        if _rented_node_lifecycle.handle_get_pilot_status(self, path, parts, query, srv=sys.modules[__name__]):
             return
         if DEMO_MODE:
             if path == "/api/providers" and len(parts) == 2:

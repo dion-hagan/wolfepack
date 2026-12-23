@@ -1226,15 +1226,152 @@ def aggregate_read_bloat_log(log_path):
     return summary
 
 
+# --- wp-1j5.8: rented-node (rented-basalt) coop-telemetry cohort -------------
+# ``coop-telemetry.jsonl`` is written metadata-only by
+# ``packages/wolfeden/rented_node_lifecycle.py`` (spec §5.2; seam S4/D7):
+# strictly no prompts, responses, repo paths or secrets. This script is
+# standalone (stdlib only, no wolfeden imports), so the read allowlist is
+# duplicated here on purpose: the aggregator reads ONLY these fields and
+# ignores anything else a hand-edited file might carry.
+
+COOP_TELEMETRY_FILENAME = "coop-telemetry.jsonl"
+COOP_TELEMETRY_STATE_DIR_ENV = "WOLFEPACK_PILOT_STATE_DIR"
+COOP_TELEMETRY_FIELDS = (
+    "timestamp", "node_id", "task_id",
+    "tokens_in", "tokens_out", "prefix_hit_rate", "ttft_ms", "tok_per_s",
+    "cancel_release_ms", "estimated_cost_usd", "status",
+)
+COOP_TELEMETRY_NUMERIC_FIELDS = (
+    "tokens_in", "tokens_out", "prefix_hit_rate", "ttft_ms", "tok_per_s",
+    "cancel_release_ms", "estimated_cost_usd",
+)
+COOP_TELEMETRY_SUMMARY_FIELDS = (
+    "tokens_in", "tokens_out", "prefix_hit_rate", "ttft_ms", "tok_per_s",
+    "cancel_release_ms",
+)
+
+
+def _default_coop_telemetry_path():
+    """``$WOLFEPACK_PILOT_STATE_DIR/coop-telemetry.jsonl`` or the pilot default."""
+    raw = os.environ.get(COOP_TELEMETRY_STATE_DIR_ENV, "").strip()
+    base = pathlib.Path(raw) if raw else pathlib.Path.home() / ".wolfepack" / "pilot"
+    return base / COOP_TELEMETRY_FILENAME
+
+
+def _coop_avg(values):
+    vals = [_num(v) for v in values if v is not None]
+    return round(sum(vals) / len(vals), 4) if vals else None
+
+
+def _new_coop_group():
+    group = {"records": 0, "statuses": {}}
+    for field in COOP_TELEMETRY_SUMMARY_FIELDS:
+        group[f"{field}_sum"] = 0.0
+        group[f"{field}_values"] = []
+    group["estimated_cost_usd_total"] = 0.0
+    return group
+
+
+def _finalize_coop_group(group):
+    out = {"records": group["records"], "statuses": dict(group["statuses"])}
+    for field in ("tokens_in", "tokens_out"):
+        out[field] = _int(group[f"{field}_sum"])
+    out["estimated_cost_usd_total"] = round(group["estimated_cost_usd_total"], 6)
+    for field in ("prefix_hit_rate", "ttft_ms", "tok_per_s", "cancel_release_ms"):
+        out[f"{field}_avg"] = _coop_avg(group[f"{field}_values"])
+    return out
+
+
+def aggregate_coop_telemetry(log_path=None):
+    """Roll up metadata-only ``coop-telemetry.jsonl`` rows (wp-1j5.8, B7).
+
+    Returns a summary dict grouped by ``node_id`` (the rented-node cohort),
+    or ``None`` when the file is absent or carries no records — the
+    backward-compatible no-op for cohorts that never ran on the rented node.
+    Malformed lines are skipped (``skipped_lines``); only the allowlisted
+    fields are read, so prompts/secrets can never surface in the report.
+    """
+    target = pathlib.Path(log_path) if log_path else _default_coop_telemetry_path()
+    if not target.is_file():
+        return None
+    try:
+        raw = target.read_text(encoding="utf-8", errors="replace")
+    except (OSError, ValueError):
+        return None
+    skipped = 0
+    groups = {}
+    records = 0
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            skipped += 1
+            continue
+        if not isinstance(entry, dict):
+            skipped += 1
+            continue
+        node_id = str(entry.get("node_id") or "unknown").strip() or "unknown"
+        group = groups.setdefault(node_id, _new_coop_group())
+        group["records"] += 1
+        records += 1
+        status = str(entry.get("status") or "unknown").strip() or "unknown"
+        group["statuses"][status] = group["statuses"].get(status, 0) + 1
+        for field in ("tokens_in", "tokens_out"):
+            group[f"{field}_sum"] += _num(entry.get(field))
+        group["estimated_cost_usd_total"] += _num(entry.get("estimated_cost_usd"))
+        for field in ("prefix_hit_rate", "ttft_ms", "tok_per_s", "cancel_release_ms"):
+            value = entry.get(field)
+            if value is not None and not isinstance(value, bool):
+                try:
+                    group[f"{field}_values"].append(float(value))
+                except (TypeError, ValueError):
+                    pass
+    if not records:
+        return None
+    return {
+        "schema_version": "coop_telemetry_summary.v1",
+        "path": str(target),
+        "records": records,
+        "skipped_lines": skipped,
+        "nodes": {name: _finalize_coop_group(group) for name, group in groups.items()},
+        "totals": _finalize_coop_group(
+            _merge_coop_groups(groups.values())
+        ) if groups else None,
+    }
+
+
+def _merge_coop_groups(groups):
+    merged = _new_coop_group()
+    for group in groups:
+        merged["records"] += group["records"]
+        merged["estimated_cost_usd_total"] += group["estimated_cost_usd_total"]
+        for field in ("tokens_in", "tokens_out"):
+            merged[f"{field}_sum"] += group[f"{field}_sum"]
+        for status, count in group["statuses"].items():
+            merged["statuses"][status] = merged["statuses"].get(status, 0) + count
+        for field in ("prefix_hit_rate", "ttft_ms", "tok_per_s", "cancel_release_ms"):
+            merged[f"{field}_values"].extend(group[f"{field}_values"])
+    return merged
+
+
 def audit_runs(runs_dir=None, since="24h", until=None, model=None, parent=None,
                role="pup,reviewer", now=None, read_bloat_log=None,
-               mtime_slack_sec=None):
+               mtime_slack_sec=None, coop_telemetry=None):
     """Audit every run in ``runs_dir`` inside the time window; return the report dict.
 
     Raises ``ValueError`` for unparseable ``since`` / ``until`` specs. A missing
     runs directory is not an error: the report comes back empty with a warning.
     ``read_bloat_log`` optionally names a read-bloat guardrail JSONL telemetry
     log to roll up into ``report["read_bloat_telemetry"]`` (wp-8zf.6).
+    ``coop_telemetry`` (wp-1j5.8) rolls up the metadata-only
+    ``coop-telemetry.jsonl`` rented-node cohort into
+    ``report["coop_telemetry"]``: ``None`` auto-detects
+    ``$WOLFEPACK_PILOT_STATE_DIR/coop-telemetry.jsonl`` (or
+    ``~/.wolfepack/pilot/coop-telemetry.jsonl``), ``False`` disables, and a
+    string names the file. Absent/empty records are a no-op (``None``).
 
     wp-8zf.4 mtime pre-filter: with a ``--since`` lower bound in effect, each
     run's ``.meta.json`` / ``.events.jsonl`` mtimes are compared BEFORE either
@@ -1324,6 +1461,12 @@ def audit_runs(runs_dir=None, since="24h", until=None, model=None, parent=None,
         "top_denied_prefixes": overall_summary["top_denied_prefixes"],
         "read_bloat_telemetry": (
             aggregate_read_bloat_log(read_bloat_log) if read_bloat_log else None
+        ),
+        # wp-1j5.8: rented-node (rented-basalt) cohort from coop-telemetry.jsonl;
+        # None (absent records) keeps every existing report byte-identical.
+        "coop_telemetry": (
+            None if coop_telemetry is False
+            else aggregate_coop_telemetry(coop_telemetry)
         ),
         "by_model": {
             name: summarize_runs(group)
@@ -1459,6 +1602,47 @@ def _render_read_bloat_telemetry_section(telemetry):
     return lines
 
 
+def _render_coop_telemetry_section(summary):
+    """wp-1j5.8: rented-node (rented-basalt) cohort summary from coop telemetry.
+
+    One line per ``node_id`` so the pilot produces the same receipt shape as
+    the $0 local cohorts (spec §3.8). Only allowlisted metadata appears here.
+    """
+    lines = ["## Rented-node (rented-basalt) cohort", ""]
+    if not isinstance(summary, dict) or not summary.get("records"):
+        lines.append("_No coop-telemetry records in this window._")
+        return lines
+    nodes = summary.get("nodes") or {}
+    lines.append(f"- Log: `{_md_cell(summary.get('path') or '')}`")
+    lines.append(
+        f"- Records: {summary['records']} across {len(nodes)} node(s)"
+        + (f" (skipped {summary.get('skipped_lines', 0)} malformed line(s))"
+           if summary.get("skipped_lines") else "")
+    )
+    for node_id in sorted(nodes):
+        node = nodes[node_id]
+        prefix = node.get("prefix_hit_rate_avg")
+        # ``prefix_hit_rate`` is a 0..1 rate per the RFC telemetry subset; a
+        # value > 1 is already a percentage (defensive: never multiply twice).
+        prefix_pct = None
+        if prefix is not None:
+            prefix_pct = prefix * 100.0 if prefix <= 1.0 else prefix
+        ttft = node.get("ttft_ms_avg")
+        toks = node.get("tok_per_s_avg")
+        cancel = node.get("cancel_release_ms_avg")
+        statuses = ", ".join(f"{k} {v}" for k, v in sorted(node["statuses"].items()))
+        lines.append(
+            f"- `{_md_cell(node_id)}`: {node['records']} run(s) | "
+            f"tokens in {_fmt_tok(node['tokens_in'])} / out {_fmt_tok(node['tokens_out'])} | "
+            f"prefix hit {'-' if prefix_pct is None else _fmt1(prefix_pct) + '%'} | "
+            f"TTFT {'-' if ttft is None else _fmt1(ttft) + 'ms'} | "
+            f"{'-' if toks is None else _fmt1(toks) + ' tok/s'} | "
+            f"cancel release {'-' if cancel is None else _fmt1(cancel) + 'ms'} | "
+            f"est. cost {_fmt_usd(node['estimated_cost_usd_total'])} | statuses: {statuses or '-'}"
+        )
+    return lines
+
+
 def _render_cohort_section(by_cohort):
     lines = ["## Cohort comparison", ""]
     pre = by_cohort.get("pre-source-index")
@@ -1591,6 +1775,10 @@ def render_markdown(report):
     if telemetry:
         lines.extend(_render_read_bloat_telemetry_section(telemetry))
         lines.append("")
+    coop = report.get("coop_telemetry")
+    if coop:
+        lines.extend(_render_coop_telemetry_section(coop))
+        lines.append("")
     lines.extend(_render_cohort_section(report["by_cohort"]))
     lines.append("")
     lines.append("## Per-run details")
@@ -1621,6 +1809,14 @@ def main(argv=None):
     parser.add_argument("--read-bloat-log", default=None,
                         help="optional read-bloat guardrail JSONL telemetry log to roll up "
                              "(wp-8zf.6; default: none)")
+    parser.add_argument("--coop-telemetry", default=None,
+                        help="metadata-only coop-telemetry.jsonl to roll up into the "
+                             "rented-node (rented-basalt) cohort summary (wp-1j5.8). "
+                             "Default: auto-detect $WOLFEPACK_PILOT_STATE_DIR/"
+                             "coop-telemetry.jsonl or ~/.wolfepack/pilot/coop-telemetry.jsonl; "
+                             "a no-op when no records are present")
+    parser.add_argument("--no-coop-telemetry", action="store_true",
+                        help="disable the rented-node cohort rollup entirely (wp-1j5.8)")
     parser.add_argument("--json", action="store_true", dest="as_json",
                         help="emit the machine-readable JSON report")
     parser.add_argument("--markdown", action="store_true",
@@ -1636,6 +1832,7 @@ def main(argv=None):
             parent=args.parent,
             role=args.role,
             read_bloat_log=args.read_bloat_log,
+            coop_telemetry=(False if args.no_coop_telemetry else args.coop_telemetry),
         )
     except ValueError as exc:
         print(f"retro-audit: {exc}", file=sys.stderr)
