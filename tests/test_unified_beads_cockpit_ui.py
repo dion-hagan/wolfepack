@@ -459,7 +459,11 @@ class TestBeadsPrAutoLinkingHTTP(_BeadsRoutesHarness):
                          "Auth Epic / Login form " + MID + " 0001")
         self.assertEqual(set(child["wolfeden"]),
                          {"link", "threads", "active_beta", "pr",
-                          "pack_id", "epic_rollup", "eta"})
+                          "pack_id", "epic_rollup", "eta",
+                          "attachment_count"})
+        # the list path stamps an int count only (no attachments list or
+        # story); no attachments are seeded, so every bead counts zero
+        self.assertEqual(child["wolfeden"]["attachment_count"], 0)
 
         epic = self._bead_by_id(body, "bd-0100")
         self.assertIsNone(epic["epic_id"])
