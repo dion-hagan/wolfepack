@@ -276,10 +276,16 @@ class TestFormatHandoffNote(unittest.TestCase):
     def test_base_message_parity_without_threads(self):
         proj, evt = self._proj_evt()
         note = _pf.format_failover_handoff_note(proj, evt)
-        self.assertEqual(
+        # wp-4y0.46: the base first line stays byte-compatible; the shared
+        # session-init reminder is appended below it, never mixed in.
+        self.assertTrue(
+            note.startswith(
+                "[Pack Failover] Project Failover Project failed over to pack beta. "
+                "Reason: quota 5h cap hit"
+            ),
             note,
-            "[Pack Failover] Project Failover Project failed over to pack beta. Reason: quota 5h cap hit",
         )
+        self.assertEqual(note.count("[Session Init Reminder]"), 1, note)
         self.assertEqual(_pf.format_failover_handoff_note(proj, evt, interrupted_threads=[]), note)
 
     def test_interrupted_threads_appendix(self):
@@ -790,10 +796,16 @@ class TestServerWiring(unittest.TestCase):
                 mock.patch.object(_server, "_boot_project_lead_seat", boot_mock):
             _server._wake_failover_lead_alpha(proj, evt, wake_if_offline=True)
         msg = boot_mock.call_args.kwargs["prompt_text"]
-        self.assertEqual(
+        # wp-4y0.46: the base line is unchanged; the shared session-init
+        # reminder is appended to the wake note.
+        self.assertTrue(
+            msg.startswith(
+                "[Pack Failover] Project Failover Project failed over to pack beta. "
+                "Reason: quota 7d cap hit"
+            ),
             msg,
-            "[Pack Failover] Project Failover Project failed over to pack beta. Reason: quota 7d cap hit",
         )
+        self.assertEqual(msg.count("[Session Init Reminder]"), 1, msg)
 
     def test_wake_human_only_still_skipped(self):
         proj = _project(

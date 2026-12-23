@@ -39,6 +39,26 @@ python <wolfepack-path>/scripts/source-index.py site/static/styles.css --section
 - `--max-lines N`: cap total output lines (`0` = unlimited) with a truncation notice so large HTML/JS/CSS indexes never bloat context.
 - Zero dependencies (stdlib only); output is deterministic, LF-terminated, and diffable.
 
+## Cross-project use (any project fence)
+
+The canonical invocation above works from EVERY project — WolfePack, Halo,
+BeatStash or any other worktree — not just this repo:
+
+- **Gate 0 allow-lists the installed repo's own `<wolfepack-path>/scripts/source-index.py`**
+  (that exact resolved path, rendered here at sync time) as a read-only helper
+  callable from any project fence (`packages/wolfeden/permissions.py`:
+  `_is_safe_source_index_call`). A bare relative `scripts/source-index.py` only
+  exists inside this repo — never use it outside the wolfepack checkout.
+- The indexer is read-only, but **the target argument must still resolve inside
+  the CALLER's active project/worktree fence**: index your own project's files,
+  never another project's. Out-of-fence targets, protected secrets (`.env`,
+  credential files) and any look-alike `source-index.py` path always fail closed.
+- Every provider target (Claude, Antigravity, Codex) also gets a **provisioning
+  copy bundled next to this SKILL.md** by `scripts/sync-skills.py`
+  (`<skill-dir>/source-index.py`, regenerated on every sync). Under the default
+  autonomous-in-fence Gate 0 mode the read-only shared-skills exemption covers
+  that copy too; the canonical repo path remains the primary invocation.
+
 ## Reading the output
 
 ### Python (`.py`)

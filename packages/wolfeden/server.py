@@ -70,6 +70,7 @@ import skill_curator as _curator  # noqa: E402
 import scheduler as _scheduler  # noqa: E402
 import checkpoints as _checkpoints  # noqa: E402
 import thread_rotation as _thread_rotation  # noqa: E402
+import prompt_reminders as _prompt_reminders  # noqa: E402
 import session_ops as _session_ops  # noqa: E402
 import pr_monitor as _pr_monitor  # noqa: E402
 import bg_tasks as _bg_tasks  # noqa: E402
@@ -4612,6 +4613,9 @@ def _wake_pulse_auto_resume_thread(entry, manifest):
         )
     if (entry or {}).get("interrupted_self"):
         msg += "\nYour turn was interrupted by the Pulse restart — resume cleanly."
+    # wp-4y0.46: the shared concise session-init reminder (source-index first +
+    # init rules) — one bounded wording, never a full rule dump, appended once.
+    msg = _prompt_reminders.with_session_init_reminder(msg)
     item = {
         "child_id": "pulse:resume:%s" % window,
         "parent_id": tid,
@@ -15677,6 +15681,9 @@ def _spawn_project_failover_handoff(proj, evt, *, reason, brief_text, fallback_c
         to_pack_id or "?",
         brief_text,
     )
+    # wp-4y0.46: the shared concise session-init reminder (source-index first +
+    # init rules), appended once (marker-idempotent).
+    prompt = _prompt_reminders.with_session_init_reminder(prompt)
     run_id = _spawn_failover_takeover(
         model,
         cwd,

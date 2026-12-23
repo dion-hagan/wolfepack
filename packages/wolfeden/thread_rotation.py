@@ -30,6 +30,14 @@ import re
 import tempfile
 import threading
 
+try:
+    # wp-4y0.46: the shared concise session-init reminder. Stdlib-only sibling
+    # in this package (no cycles); tolerated-missing like this module's other
+    # optional sibling imports so the context block stays fail-open.
+    import prompt_reminders as _prompt_reminders
+except ImportError:  # pragma: no cover - always ships with this package
+    _prompt_reminders = None
+
 # --- configuration ------------------------------------------------------------
 
 DEFAULT_AUTO_ROTATE_ENABLED = True
@@ -753,20 +761,25 @@ def build_session_start_context(
     max_chars=SESSION_CONTEXT_MAX_CHARS,
     enabled=True,
     memory_dir=None,
+    include_init_reminder=True,
 ) -> str:
     """Small read-only snapshot of a shift's situation, for its first prompt.
 
     A fresh shift starts from a zero-token handoff brief, so a few facts are
-    re-injected: the repo's role summary, a compact excerpt of the user-local
+    re-injected: the shared session-init reminder (wp-4y0.46: source-index
+    first + init rules, as the FIRST section so it survives the over-budget
+    trim), the repo's role summary, a compact excerpt of the user-local
     standing rules ledger (``RULES.md`` plus standing preferences from
     ``USER.md``, overridable via ``memory_dir``), how much Project Inbox mail is
     waiting, the PR bound to the retired shift, and the tail of the broadcast log
     and merge queue. Every probe is wrapped, so this is fail-open: a missing
     file, an unreadable config or a broken optional module simply drops that
-    section.
+    section. ``include_init_reminder=False`` omits the reminder (used when the
+    prompt already carries one — see :func:`inject_session_start_context`).
 
-    Returns ``""`` when injection is disabled or nothing could be gathered, and the
-    body never exceeds ``max_chars`` (clamped to at least 120).
+    Returns ``""`` when injection is disabled or nothing could be gathered
+    (with the reminder omitted, the only case left is a fully empty snapshot),
+    and the body never exceeds ``max_chars`` (clamped to at least 120).
     """
     if not enabled:
         return ""
@@ -793,6 +806,15 @@ def build_session_start_context(
         cwd_path = None
 
     sections = []
+
+    # wp-4y0.46: the shared concise session-init reminder (source-index first +
+    # init rules) rides as the FIRST section so it survives the over-budget
+    # body trim below. One bounded wording, never a full rule dump.
+    if include_init_reminder and _prompt_reminders is not None:
+        try:
+            sections.append(_prompt_reminders.session_init_reminder())
+        except Exception:
+            pass
 
     try:
         role_summary = _read_role_summary(cwd_path)
@@ -879,6 +901,12 @@ def inject_session_start_context(prompt_text, **kwargs) -> str:
     base = "" if prompt_text is None else str(prompt_text)
     if "[Session Context]" in base:
         return base
+    # wp-4y0.46: a prompt that already carries the shared init reminder (the
+    # Pack failover wake note does) must not receive a second copy inside the
+    # context block.
+    if _prompt_reminders is not None and _prompt_reminders.REMINDER_MARKER in base:
+        kwargs = dict(kwargs)
+        kwargs.setdefault("include_init_reminder", False)
     try:
         header = build_session_start_context(**kwargs)
     except Exception:

@@ -51,6 +51,7 @@ install_test_sandbox()
 import bridge as _bridge  # noqa: E402
 import council as _council  # noqa: E402
 import projects as _projects  # noqa: E402
+import prompt_reminders  # noqa: E402
 import providers as _providers  # noqa: E402
 import pulse as _pulse  # noqa: E402
 import restart_drain as _restart_drain  # noqa: E402
@@ -569,7 +570,9 @@ class TestInterruptedSeats(_RetroMixin, unittest.TestCase):
         self.assertIn("- harness:pup-0 (pup): Pup 0", msg)
         self.assertIn("- harness:pup-7 (pup): Pup 7", msg)
         self.assertNotIn("harness:pup-8", msg)
-        self.assertEqual(msg.count("\n- "), 8)
+        # wp-4y0.46: the shared session-init reminder adds 2 bullet lines.
+        self.assertEqual(msg.count("\n- "), 10)
+        self.assertIn(prompt_reminders.REMINDER_MARKER, msg)
         self.assertNotIn(WAKE_NOTE, msg)
 
         # interrupted_self seat: own-interruption note, no child bullets.

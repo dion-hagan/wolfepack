@@ -46,9 +46,11 @@ is idle. Keep ownership with each Project Alpha and preserve in-flight work.
 
 Send a compact Bridge payload with subject `Cascade source-index-first` and
 body `Before reading supported source files (.py/.html/.js/.css), use the
-source-index skill and scripts/source-index.py, especially for files over 400
-lines; read only indexed relevant ranges. On init, shift, failover, or Pulse
-resume, read applicable agent instructions, RULES.md and MEMORY.md first.
+source-index skill and <wolfepack-path>/scripts/source-index.py (the portable
+canonical path — a bare relative scripts/source-index.py does not exist
+outside the wolfepack checkout), especially for files over 400 lines; read
+only indexed relevant ranges. On init, shift, failover, or Pulse resume, read
+applicable agent instructions, RULES.md and MEMORY.md first.
 Cascade to active Betas/Pups/reviewers and reinforce in future briefs. Confirm
 receipt at a safe turn boundary.`
 
