@@ -18,9 +18,11 @@ import atexit
 import importlib
 import os
 import pathlib
+import re
 import shutil
 import sys
 import tempfile
+import unittest
 
 # --------------------------------------------------------------------------
 # Repo / package layout
@@ -271,6 +273,252 @@ def reset_server_caches() -> None:
             clear_sv()
 
 
+# --------------------------------------------------------------------------
+# Gate0-safe subprocess & browser helpers (wp-9be)
+#
+# Under a Gate0 pup sandbox, HOME/LOCALAPPDATA are redirected to temp dirs and
+# ``sys.executable`` can name an interpreter path that does not exist inside
+# the fence. Two systematic failures follow:
+#
+# 1. ``beads_store.resolve_bd_command`` runs ``.py`` fake-bd targets under
+#    ``sys.executable``, so the spawn dies (WinError 2) and ``/api/beads``
+#    answers ``503 bd_not_found``.
+# 2. Playwright resolves its managed browser cache under ``LOCALAPPDATA``, so
+#    ``BrowserType.launch()`` cannot find a Chromium binary.
+#
+# Every helper here is a no-op on a healthy machine (``sys.executable`` is a
+# real file and the Playwright cache is reachable), so suite behaviour never
+# changes there.
+# --------------------------------------------------------------------------
+
+# Windows-only extra probe roots for :func:`resolve_working_python`, as
+# (base, glob) pairs. Private: unit tests in
+# ``tests/test_isolation_sandbox_helpers.py`` patch it to simulate a machine
+# with no other Python installed.
+_WINDOWS_PYTHON_FALLBACK_GLOBS: tuple[tuple[str, str], ...] = (
+    ("C:/", "Python3*/python.exe"),
+    ("C:/", "Program Files/Python3*/python.exe"),
+)
+
+# Last-resort system Edge locations. Edge is Chromium-based, so Playwright can
+# drive it through ``executable_path``. Patchable in unit tests.
+_WINDOWS_EDGE_CANDIDATES: tuple[str, ...] = (
+    "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+    "C:/Program Files/Microsoft/Edge/Application/msedge.exe",
+)
+
+# Attribute stamped on ``beads_store`` once the fake-bd python shim is
+# installed, so repeated install calls never double-wrap.
+_FAKE_BD_SHIM_ATTR = "_wp9be_fake_bd_python_shim"
+
+
+def _is_windows_store_alias(path) -> bool:
+    """True for a Microsoft Store ``WindowsApps`` python alias.
+
+    Those aliases are 0-byte reparse points: they run only when the Store
+    Python package is installed (then they work fine -- verified on the
+    Gate0 dev box), and open the Store or fail otherwise. ``shutil.which``
+    hands them back on PATH legitimately, so they are *last-resort*
+    candidates, never first choice.
+    """
+    return "windowsapps" in str(path).lower()
+
+
+def _latest_python_match(matches: list[pathlib.Path]) -> pathlib.Path:
+    """Pick the newest ``Python3xx`` install dir out of glob matches.
+
+    Lexicographic order is wrong across versions (``Python39`` sorts after
+    ``Python312``), so compare the digit runs as integers: 312 > 39 matches
+    Python 3.12 > 3.9.
+    """
+
+    def _version_key(path: pathlib.Path) -> tuple[int, ...]:
+        return tuple(int(part) for part in re.findall(r"\d+", path.parent.name))
+
+    return max(matches, key=_version_key)
+
+
+def resolve_working_python() -> str:
+    """Return a Python interpreter path that can actually be spawned.
+
+    Prefers ``sys.executable`` when it is a real file (healthy machines and
+    CI). Otherwise falls back, in order, to: ``python`` / ``python3`` on PATH
+    (skipping the Store ``WindowsApps`` aliases), the per-user install root
+    under the *real* OS profile (Gate0 redirects ``LOCALAPPDATA``, so
+    ``Path.home()`` cannot be trusted), then the machine-wide ``C:\\Python3*``
+    and ``C:\\Program Files\\Python3*`` roots. When nothing is found, returns
+    ``sys.executable`` (or ``"python"``) so callers still get a stable value
+    to report.
+    """
+    exe = sys.executable
+    if exe and os.path.isfile(exe):
+        return exe
+
+    # Two passes: real installs first, Store ``WindowsApps`` aliases only as a
+    # last resort. An alias spawns fine while the Store package is installed
+    # (the common Gate0 dev-box case) and fails when it is not; either way it
+    # is strictly better than the dead ``sys.executable`` this replaces.
+    preferred: list[str] = []
+    aliases: list[str] = []
+    for name in ("python", "python3"):
+        try:
+            found = shutil.which(name)
+        except (ValueError, OSError):
+            found = None
+        if not found:
+            continue
+        (aliases if _is_windows_store_alias(found) else preferred).append(found)
+
+    if os.name == "nt":
+        roots: list[tuple[pathlib.Path, str]] = [
+            (REAL_OS_HOME / "AppData" / "Local" / "Programs" / "Python", "Python3*/python.exe")
+        ]
+        roots.extend(
+            (pathlib.Path(root), pattern) for root, pattern in _WINDOWS_PYTHON_FALLBACK_GLOBS
+        )
+        for base, pattern in roots:
+            try:
+                matches = sorted(base.glob(pattern))
+            except (OSError, ValueError):
+                continue
+            if matches:
+                preferred.append(str(_latest_python_match(matches)))
+
+    for candidate in (*preferred, *aliases):
+        if candidate and os.path.isfile(candidate):
+            return candidate
+    return exe or "python"
+
+
+def install_fake_bd_python_shim() -> bool:
+    """Guard ``beads_store.resolve_bd_command`` against a dead ``sys.executable``.
+
+    Under a Gate0 sandbox ``resolve_bd_command`` builds ``[sys.executable,
+    <script>]`` for ``.py`` bd targets -- both the ``WOLFEPACK_BD_BIN`` env
+    path and explicit sequence specs -- and every fake-bd spawn then dies with
+    WinError 2, so the beads routes answer ``503 bd_not_found``.
+
+    When (and only when) ``sys.executable`` is unusable, wraps
+    ``beads_store.resolve_bd_command`` so an argv entry equal to the dead
+    interpreter is swapped for :func:`resolve_working_python`. Real ``bd``
+    binary resolution (a ``shutil.which("bd")`` path) and every other argv
+    shape pass through untouched.
+
+    Idempotent: returns ``False`` without touching anything on a healthy
+    machine or when the shim is already installed; ``True`` when a wrapper
+    was newly installed. ``install_test_sandbox()`` calls it on first install.
+    """
+    exe = sys.executable
+    if exe and os.path.isfile(exe):
+        return False  # Healthy interpreter: nothing to guard.
+    working = resolve_working_python()
+    if not working or not os.path.isfile(working) or working == exe:
+        return False
+
+    mod = sys.modules.get("beads_store")
+    if mod is None:
+        try:
+            mod = importlib.import_module("beads_store")
+        except Exception:
+            return False
+    if getattr(mod, _FAKE_BD_SHIM_ATTR, False):
+        return False
+
+    orig_resolve = mod.resolve_bd_command
+
+    def _resolve_with_working_python(bd_bin=None, _orig=orig_resolve, _py=working):
+        argv, display = _orig(bd_bin)
+        if argv and argv[0] == exe:
+            argv = [_py, *argv[1:]]
+        return argv, display
+
+    mod.resolve_bd_command = _resolve_with_working_python
+    setattr(mod, _FAKE_BD_SHIM_ATTR, True)
+    return True
+
+
+def _chromium_fallback_candidates() -> list[pathlib.Path]:
+    """Installed browser executables to try when Playwright's cache is unreachable.
+
+    Search order mirrors ``tests/test_impact_confirm_ui.py::_launch_chromium``:
+    ``PLAYWRIGHT_BROWSERS_PATH`` (when set), the current ``LOCALAPPDATA``
+    (which may be a redirected Gate0 temp dir), then the ms-playwright cache
+    under the *real* OS profile -- plus system Edge on Windows as a last
+    resort. Only already-installed browsers are found; nothing is downloaded
+    and no approval is bypassed.
+    """
+    bases: list[pathlib.Path] = []
+    env_dir = os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
+    if env_dir:
+        env_path = pathlib.Path(env_dir)
+        bases.append(env_path if env_path.name == "ms-playwright" else env_path / "ms-playwright")
+    local_appdata = os.environ.get("LOCALAPPDATA")
+    if local_appdata:
+        bases.append(pathlib.Path(local_appdata) / "ms-playwright")
+    if os.name == "nt":
+        bases.append(REAL_OS_HOME / "AppData" / "Local" / "ms-playwright")
+    else:
+        bases.append(REAL_OS_HOME / ".cache" / "ms-playwright")
+
+    patterns = (
+        "chromium_headless_shell-*/chrome-headless-shell-win64/chrome-headless-shell.exe",
+        "chromium-*/chrome-win/chrome.exe",
+        "chromium_headless_shell-*/chrome-linux/headless_shell",
+        "chromium-*/chrome-linux/chrome",
+        "chromium-*/chrome-mac/Chromium.app/Contents/MacOS/Chromium",
+    )
+    candidates: list[pathlib.Path] = []
+    for base in bases:
+        for pattern in patterns:
+            try:
+                candidates.extend(sorted(base.glob(pattern)))
+            except (OSError, ValueError):
+                continue
+    if os.name == "nt":
+        candidates.extend(pathlib.Path(edge) for edge in _WINDOWS_EDGE_CANDIDATES)
+    return [exe for exe in candidates if exe.is_file()]
+
+
+def launch_chromium_hermetic(playwright_instance, **kwargs):
+    """Launch Chromium, falling back to an already-installed browser executable.
+
+    Drop-in replacement for ``playwright_instance.chromium.launch(**kwargs)``
+    for the common Gate0 failure: Playwright resolves its managed browser
+    cache under ``LOCALAPPDATA``, which the sandbox redirects to an empty
+    temp dir, so ``BrowserType.launch()`` raises "Executable doesn't exist".
+    The standard launch is tried first; on failure each installed
+    Chromium / headless-shell found by :func:`_chromium_fallback_candidates`
+    is retried with ``executable_path`` (system Edge included on Windows).
+    When the caller pinned ``executable_path`` themselves, the original error
+    is re-raised instead of falling back. When no installed browser is found,
+    raises ``unittest.SkipTest`` -- suites skip rather than fail, matching the
+    ``tests/test_impact_confirm_ui.py::_launch_chromium`` contract.
+    """
+    first_error: Exception | None = None
+    try:
+        return playwright_instance.chromium.launch(**kwargs)
+    except Exception as exc:  # noqa: BLE001 - any launch failure means "try the fallbacks"
+        if "executable_path" in kwargs:
+            raise
+        first_error = exc
+
+    seen: set[str] = set()
+    for exe in _chromium_fallback_candidates():
+        key = str(exe)
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            return playwright_instance.chromium.launch(executable_path=key, **kwargs)
+        except Exception:  # noqa: BLE001 - try the next installed browser
+            continue
+    raise unittest.SkipTest(
+        "no installed chromium found (Playwright cache, PLAYWRIGHT_BROWSERS_PATH, "
+        "LOCALAPPDATA, the real OS profile's ms-playwright dir and system Edge "
+        f"were all checked): {first_error}"
+    )
+
+
 def install_test_sandbox() -> pathlib.Path:
     """Create (once) and activate the throwaway state directory for tests."""
     global _SANDBOX_ROOT
@@ -327,6 +575,12 @@ def install_test_sandbox() -> pathlib.Path:
     if st_mod is not None and hasattr(st_mod, "_LIVE_BASALT_POLL_ENABLED"):
         setattr(st_mod, "_LIVE_BASALT_POLL_ENABLED", False)
 
+    # wp-9be Gate0 guard: the redirect loop above imports ``server``, which
+    # imports ``beads_store``; if ``sys.executable`` names a dead path (sandboxed
+    # HOME/LOCALAPPDATA), fake-bd ``.py`` spawns would die with WinError 2 and
+    # /api/beads would answer 503 bd_not_found. No-op on healthy machines.
+    install_fake_bd_python_shim()
+
     reset_server_caches()
 
     _SANDBOX_ROOT = root
@@ -347,4 +601,7 @@ __all__ = [
     "get_sandbox_root",
     "install_test_sandbox",
     "reset_server_caches",
+    "resolve_working_python",
+    "install_fake_bd_python_shim",
+    "launch_chromium_hermetic",
 ]

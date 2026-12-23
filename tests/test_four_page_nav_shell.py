@@ -40,7 +40,7 @@ if str(ROOT) not in sys.path:
 if str(WOLFEDEN_DIR) not in sys.path:
     sys.path.insert(0, str(WOLFEDEN_DIR))
 
-from tests._isolation import install_test_sandbox
+from tests._isolation import install_test_sandbox, launch_chromium_hermetic
 
 install_test_sandbox()
 
@@ -348,7 +348,7 @@ class TestFourPageNavShellPlaywright(_HermeticE2EServerMixin, unittest.TestCase)
             ("mobile-390", 390, 844, True),
         ]
         with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
+            browser = launch_chromium_hermetic(p, headless=True)
             try:
                 for theme in ("dark", "light"):
                     for vp_name, width, height, is_drawer in viewports:
@@ -401,7 +401,7 @@ class TestFourPageNavShellPlaywright(_HermeticE2EServerMixin, unittest.TestCase)
 
     def test_four_sidebars_command_subpages_settings_no_double_sidebar_and_deeplinks(self):
         with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
+            browser = launch_chromium_hermetic(p, headless=True)
             try:
                 for theme in ("dark", "light"):
                     ctx = browser.new_context(viewport={"width": 1440, "height": 900})

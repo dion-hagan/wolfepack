@@ -36,7 +36,7 @@ if str(ROOT) not in sys.path:
 if str(WOLFEDEN_DIR) not in sys.path:
     sys.path.insert(0, str(WOLFEDEN_DIR))
 
-from tests._isolation import install_test_sandbox
+from tests._isolation import install_test_sandbox, launch_chromium_hermetic
 
 install_test_sandbox()
 
@@ -728,7 +728,7 @@ class TestBeadsTimelinePlaywrightE2E(_TimelineHermeticMixin, unittest.TestCase):
         self.assertGreater(summary.get("total_pull_forward_min", 0), 0, summary)
 
         with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
+            browser = launch_chromium_hermetic(p, headless=True)
             try:
                 # 1. Desktop Dark & Light E2E verification (1280x860).
                 for theme in ("dark", "light"):

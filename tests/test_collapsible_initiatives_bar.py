@@ -41,7 +41,7 @@ if str(ROOT) not in sys.path:
 if str(WOLFEDEN_DIR) not in sys.path:
     sys.path.insert(0, str(WOLFEDEN_DIR))
 
-from tests._isolation import install_test_sandbox
+from tests._isolation import install_test_sandbox, launch_chromium_hermetic
 
 install_test_sandbox()
 
@@ -690,7 +690,7 @@ class TestCollapsibleInitiativesBarPlaywright(_InitiativesBarHermeticMixin, unit
 
     def test_desktop_defaults_expanded_toggle_and_persists_across_reload(self):
         with sync_playwright() as p:
-            browser = p.chromium.launch()
+            browser = launch_chromium_hermetic(p)
             try:
                 ctx = browser.new_context(viewport=dict(DESKTOP_VIEWPORT))
                 page = ctx.new_page()
@@ -774,7 +774,7 @@ class TestCollapsibleInitiativesBarPlaywright(_InitiativesBarHermeticMixin, unit
             ("ipad-portrait-768x1024", IPAD_PORTRAIT_VIEWPORT),
         )
         with sync_playwright() as p:
-            browser = p.chromium.launch()
+            browser = launch_chromium_hermetic(p)
             try:
                 for label, viewport in cases:
                     with self.subTest(viewport=label):
@@ -835,7 +835,7 @@ class TestCollapsibleInitiativesBarPlaywright(_InitiativesBarHermeticMixin, unit
 
     def test_viewport_resize_auto_collapses_when_no_override_and_respects_override(self):
         with sync_playwright() as p:
-            browser = p.chromium.launch()
+            browser = launch_chromium_hermetic(p)
             try:
                 ctx = browser.new_context(viewport=dict(DESKTOP_VIEWPORT))
                 page = ctx.new_page()
@@ -899,7 +899,7 @@ class TestCollapsibleInitiativesBarPlaywright(_InitiativesBarHermeticMixin, unit
 
     def test_collapsed_quick_switcher_filters_board_and_syncs_with_expanded_pills(self):
         with sync_playwright() as p:
-            browser = p.chromium.launch()
+            browser = launch_chromium_hermetic(p)
             try:
                 ctx = browser.new_context(viewport=dict(IPAD_LANDSCAPE_VIEWPORT))
                 page = ctx.new_page()
@@ -1005,7 +1005,7 @@ class TestCollapsibleInitiativesBarPlaywright(_InitiativesBarHermeticMixin, unit
         touch_ids = ["beadsInitCollapseBtn", "beadsInitQuickSelect", "openNewInitiativeBtn"]
 
         with sync_playwright() as p:
-            browser = p.chromium.launch()
+            browser = launch_chromium_hermetic(p)
             try:
                 for case_label, viewport, min_touch, expect_collapsed in cases:
                     for theme in ("dark", "light"):

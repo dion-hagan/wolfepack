@@ -46,6 +46,13 @@ from tests import _isolation  # noqa: E402
 # state paths are redirected away from live ~/.wolfepack.
 _isolation.install_test_sandbox()
 
+# wp-9be Gate0 guard: when sys.executable names a dead path (sandboxed
+# HOME/LOCALAPPDATA), fake-bd .py spawns must run under a working interpreter
+# or /api/beads answers 503 bd_not_found. Idempotent, and a no-op on healthy
+# machines; install_test_sandbox() already installs this shim on first call,
+# so the explicit call only documents this suite's Gate0 reliance.
+_isolation.install_fake_bd_python_shim()
+
 import beads_attachments as _ba  # noqa: E402
 import beads_initiatives as _bi  # noqa: E402
 import beads_store as _beads_store  # noqa: E402
