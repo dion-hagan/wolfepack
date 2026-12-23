@@ -1,0 +1,178 @@
+/* Bridge Burst Groups (wp-06a.28) — collapsible burst cards that group runs
+ * of consecutive same-sender Bridge replies / agent updates in the thread
+ * stream (#threadInner) and the project Bridge inbox (#bridgeSubPane).
+ *
+ * Theme tokens only — no hex/rgba/hsl literals anywhere, so dark/light
+ * parity holds by construction (tokens flip in themes.css / index.html :root).
+ * Loaded by the thin <link> in packages/wolfeden/index.html; all behaviour
+ * lives in packages/wolfeden/js/bridge-burst-groups.js (Monolith Freeze §22).
+ * Contract guarded by tests/test_bridge_burst_groups_ui.py.
+ */
+
+/* ---- burst card shell ---- */
+
+.bbg-burst {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.bbg-burst-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  background: transparent;
+  border: 0;
+  padding: 8px 12px;
+  cursor: pointer;
+  color: var(--text);
+  font-family: inherit;
+  font-size: inherit;
+  text-align: left;
+}
+
+.bbg-burst-header:hover {
+  background: var(--surface-2);
+}
+
+.bbg-burst-header:focus-visible {
+  outline: 2px solid var(--border-strong);
+  outline-offset: -2px;
+  border-radius: 11px;
+}
+
+/* ---- header parts ---- */
+
+.bbg-burst-avatar {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--muted);
+  user-select: none;
+}
+
+.bbg-burst-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bbg-burst-meta {
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--dim);
+  white-space: nowrap;
+}
+
+.bbg-burst-preview {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bbg-burst-chevron {
+  flex: 0 0 auto;
+  font-size: 10px;
+  color: var(--dim);
+  transition: transform 0.15s ease;
+  user-select: none;
+}
+
+.bbg-burst.is-open .bbg-burst-chevron {
+  transform: rotate(90deg);
+}
+
+/* ---- items (the original cards, moved — never rebuilt) ---- */
+
+.bbg-burst-items {
+  display: none;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px 10px;
+  border-top: 1px dashed var(--border);
+  min-width: 0;
+}
+
+.bbg-burst.is-open .bbg-burst-items {
+  display: flex;
+}
+
+/* Inner cards keep their own look; neutralise host stacking margins so the
+   burst reads as one clean thread. */
+.bbg-burst-items > .msg-agent,
+.bbg-burst-items > .bridge-msg-card {
+  margin: 0;
+  max-width: 100%;
+}
+
+/* ---- responsive: Desktop / iPad / iOS ---- */
+
+@media (max-width: 820px) {
+  /* Tablet: name + count carry the card; the preview yields space. */
+  .bbg-burst-preview {
+    display: none;
+  }
+  .bbg-burst-header {
+    gap: 7px;
+    padding: 8px 10px;
+  }
+}
+
+@media (max-width: 480px) {
+  /* Phone: tighter chrome, full-width tap target. */
+  .bbg-burst {
+    border-radius: 10px;
+  }
+  .bbg-burst-header {
+    gap: 6px;
+    padding: 8px 9px;
+  }
+  .bbg-burst-avatar {
+    width: 20px;
+    height: 20px;
+    font-size: 10px;
+  }
+  .bbg-burst-name {
+    font-size: 12px;
+  }
+  .bbg-burst-meta {
+    font-size: 10.5px;
+  }
+}
+
+@media (pointer: coarse) {
+  /* Touch devices (iPad / iOS): comfortable minimum tap height. */
+  .bbg-burst-header {
+    min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bbg-burst-chevron {
+    transition: none;
+  }
+}
