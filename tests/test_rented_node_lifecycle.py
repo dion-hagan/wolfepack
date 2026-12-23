@@ -602,6 +602,66 @@ class TestDispatchBreaker:
         with pytest.raises(rnl.PilotLedgerError):
             led.reload()
 
+    @pytest.mark.parametrize("field,bad_val", [
+        ("accrued_gpu_usd", "oops"),
+        ("accrued_gpu_usd", None),
+        ("accrued_gpu_usd", -50.0),
+        ("accrued_gpu_usd", True),
+        ("accrued_storage_usd", "bad"),
+        ("accrued_storage_usd", -1.0),
+        ("accrued_egress_usd", None),
+        ("hard_cap_usd", 0.0),
+        ("hard_cap_usd", -20.0),
+        ("hard_cap_usd", "twenty"),
+        ("dispatch_breaker_usd", 0.0),
+        ("hourly_rate_usd", -0.5),
+        ("wall_clock_ttl_sec", "never"),
+        ("idle_kill_sec", -10),
+    ])
+    def test_tampered_numeric_field_fails_closed_never_resets_spend(self, tmp_path, field, bad_val):
+        led = _active_ledger(tmp_path, f"tamper-{field}-{type(bad_val).__name__}")
+        raw = json.loads(led.path.read_text(encoding="utf-8"))
+        raw[field] = bad_val
+        led.path.write_text(json.dumps(raw), encoding="utf-8", newline="\n")
+        d = led.can_dispatch(now_ts=T0 + 1)
+        assert d["allowed"] is False
+        assert d["reasons"] == [rnl.REASON_LEDGER_UNREADABLE]
+        w = led.evaluate_watchdog(now_ts=T0 + 1)
+        assert w["unreadable"] is True and w["tripped"] is False
+        with pytest.raises(rnl.PilotLedgerError):
+            led.enforce_watchdog(now_ts=T0 + 1)
+
+    @pytest.mark.parametrize("clock_field,bad_val", [
+        ("started_at", None),
+        ("started_at", "disabled"),
+        ("started_at", True),
+        ("last_active_at", None),
+        ("last_active_at", "x"),
+    ])
+    def test_active_ledger_missing_or_corrupt_clock_fails_closed(self, tmp_path, clock_field, bad_val):
+        led = _active_ledger(tmp_path, f"clk-{clock_field}-{type(bad_val).__name__}")
+        raw = json.loads(led.path.read_text(encoding="utf-8"))
+        raw[clock_field] = bad_val
+        led.path.write_text(json.dumps(raw), encoding="utf-8", newline="\n")
+        d = led.can_dispatch(now_ts=T0 + 1)
+        assert d["allowed"] is False
+        assert d["reasons"] == [rnl.REASON_LEDGER_UNREADABLE]
+        with pytest.raises(rnl.PilotLedgerError):
+            led.enforce_watchdog(now_ts=T0 + 1)
+
+    def test_telemetry_rejects_jwt_rpa_base64_and_overlong_id(self, tmp_path):
+        jwt_tok = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+        b64_blob = "QWxhZGRpbjpvcGVuIHNlc2FtZSB0b2tlbiBwYXlsb2FkMTIzNDU2"
+        for bad_rec in [
+            {"node_id": "rented-basalt", "task_id": jwt_tok, "status": "ok"},
+            {"node_id": "rented-basalt", "task_id": "rpa_1234567890abcdef", "status": "ok"},
+            {"node_id": "rented-basalt", "task_id": b64_blob, "status": "ok"},
+            {"node_id": "rented-basalt", "task_id": "x" * 120, "status": "ok"},
+            {"node_id": "rented-basalt", "task_id": "wp-1", "status": jwt_tok},
+        ]:
+            assert rnl.record_coop_telemetry(bad_rec, state_dir=tmp_path) is None
+        assert not rnl.default_telemetry_path(tmp_path).exists()
+
 
 # ---------------------------------------------------------------------------
 # 3. Enforcement line (b): watchdog triggers + enforce (drain + teardown)

@@ -438,22 +438,47 @@ class PilotBudgetLedger:
             for key, value in self._overrides.items():
                 if key not in on_disk:
                     data[key] = value
-            # Normalise numerics so arithmetic never explodes on junk input.
+            # Validate numerics fail-closed: any persisted non-numeric, bool,
+            # negative, NaN/inf, or <=0 cap raises PilotLedgerError rather than
+            # silently resetting accrued spend to $0.00. Defaults apply ONLY
+            # when a key is absent from disk.
             for key in (
                 "hard_cap_usd", "dispatch_breaker_usd", "hourly_rate_usd",
                 "storage_gb_rate", "egress_gb_rate", "wall_clock_ttl_sec",
                 "idle_kill_sec", "accrued_gpu_usd", "accrued_storage_usd",
                 "accrued_egress_usd", "total_estimated_usd",
             ):
-                try:
-                    data[key] = _finite_number(data[key], key)
-                except ValueError:
-                    data[key] = self._default_data()[key]
+                if key in on_disk:
+                    try:
+                        data[key] = _finite_number(on_disk[key], key, lo=0.0)
+                    except ValueError as exc:
+                        raise PilotLedgerError(
+                            f"tampered/invalid persisted numeric field {key!r}: {exc}"
+                        ) from exc
+                else:
+                    try:
+                        data[key] = _finite_number(data[key], key, lo=0.0)
+                    except ValueError:
+                        data[key] = self._default_data()[key]
+            if data["hard_cap_usd"] <= 0.0:
+                raise PilotLedgerError("persisted hard_cap_usd must be > 0")
+            if data["dispatch_breaker_usd"] <= 0.0:
+                raise PilotLedgerError("persisted dispatch_breaker_usd must be > 0")
             for key in ("rows", "audit_events"):
                 if not isinstance(data[key], list):
                     data[key] = []
             if data.get("state") not in VALID_STATES:
                 data["state"] = STATE_INACTIVE
+            # When active, started_at and last_active_at MUST be valid finite
+            # timestamps so TTL and 15m idle auto-kill clocks cannot be silently
+            # disabled by editing timestamps to null or junk strings.
+            if data["state"] == STATE_ACTIVE:
+                for clk_key in ("started_at", "last_active_at"):
+                    val = data.get(clk_key)
+                    if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)):
+                        raise PilotLedgerError(
+                            f"active ledger has invalid {clk_key!r} timestamp"
+                        )
             data["total_estimated_usd"] = (
                 data["accrued_gpu_usd"] + data["accrued_storage_usd"] + data["accrued_egress_usd"]
             )
@@ -1298,15 +1323,22 @@ TELEMETRY_FORBIDDEN_KEYS = frozenset({
     "environment", "headers", "private_key", "signature",
 })
 
-#: Secret-shaped values (provider keys, bearer tokens) reject the record even
-#: inside an allowed field. Fail-closed: a suspect id is dropped, not logged.
+#: Secret-shaped values (provider keys, JWTs, bearer tokens, opaque base64 blobs)
+#: reject the record even inside an allowed field. Fail-closed: a suspect id is
+#: dropped, not logged.
 TELEMETRY_SECRET_VALUE_RE = re.compile(
     r"(?i)"
-    r"(?:\b(?:sk|pk|rk|ghp|gho|ghu|ghs|ghr|github_pat|xox[baprs]|ya29|AIza|glpat|AKIA)[-_][A-Za-z0-9_\-]{8,}\b"
+    r"(?:\b(?:sk|pk|rk|rpa|ghp|gho|ghu|ghs|ghr|github_pat|xox[baprs]|ya29|AIza|glpat|AKIA)[-_][A-Za-z0-9_\-]{8,}\b"
+    r"|\beyJ[A-Za-z0-9_\-]{6,}\.[A-Za-z0-9_\-]{6,}\.[A-Za-z0-9_\-]{6,}\b"
     r"|bearer\s+[A-Za-z0-9._~+/\-]{16,}=*"
     r"|-----BEGIN [A-Z ]*PRIVATE KEY-----"
+    r"|(?:^|[\s:=])[A-Za-z0-9+/]{40,}={0,2}(?:$|[\s,;])"
     r")"
 )
+
+_TELEMETRY_ID_MAX_LEN = 96
+_TELEMETRY_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9._:@/\-]{1,96}$")
+_TELEMETRY_SAFE_STATUS_RE = re.compile(r"^[A-Za-z0-9._:\-]{1,48}$")
 
 _PATH_VALUE_RE = re.compile(r"(?:^[A-Za-z]:[\\/]|[\\/]{2}[A-Za-z0-9_.\-]|[~/])")
 
@@ -1317,8 +1349,10 @@ def sanitize_telemetry_record(record: Any, *, now_ts: float | None = None,
 
     * not a dict -> ``None``
     * any FORBIDDEN key (case/space-insensitive) -> ``None`` (reject)
-    * any allowed string value matching the secret pattern, or any id field
-      carrying a path/drive pattern -> ``None`` (reject)
+    * any allowed string value matching the secret pattern (provider keys,
+      JWTs, bearer tokens, PEM blocks, opaque base64 blobs), or any id/status
+      field exceeding strict length/charset caps or carrying a path/drive
+      pattern -> ``None`` (reject)
     * unknown keys are stripped; numeric fields coerce (bad values -> ``None``);
       ``timestamp`` defaults to now (UTC ISO ``Z``).
     """
@@ -1352,7 +1386,12 @@ def sanitize_telemetry_record(record: Any, *, now_ts: float | None = None,
             text = str(value).strip()
             if TELEMETRY_SECRET_VALUE_RE.search(text):
                 return None
-            if field in TELEMETRY_ID_FIELDS and _PATH_VALUE_RE.search(text):
+            if field in TELEMETRY_ID_FIELDS:
+                if _PATH_VALUE_RE.search(text):
+                    return None
+                if text and (len(text) > _TELEMETRY_ID_MAX_LEN or not _TELEMETRY_SAFE_ID_RE.match(text)):
+                    return None
+            elif field == "status" and text and not _TELEMETRY_SAFE_STATUS_RE.match(text):
                 return None
             clean[field] = text
     if "timestamp" not in clean or not clean.get("timestamp"):
