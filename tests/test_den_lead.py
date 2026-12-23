@@ -13,7 +13,9 @@ Covers M1 requirements from docs/specs/den-lead-meta-alpha-spec.md:
 wp-nf3 (Deduplicate Den Lead thread: pin standard thread card in #denLeadCard
 slot) adds static/CSS invariants, a Node harness over the verbatim dedup
 helpers and a Playwright E2E for the pinned card, subtree, dedup gating and
-fallbacks.
+fallbacks. wp-06a.9 (Keep the Den Lead card pinned across all project views)
+extends the dedup gating, click/focus consistency and E2E coverage to project
+views.
 """
 
 import http.client
@@ -1221,7 +1223,11 @@ for (const arr of resB.childrenMap.values()) {
 const m = new Set(["h:den"]);
 const base = { activeProjectId: null, showArchived: false, hasFilter: false, cardDisplayed: true, matchIds: m };
 assertEq(shouldDeduplicateDenLeadInSidebar(base), true, "All Projects + live card + match ids");
-assertEq(shouldDeduplicateDenLeadInSidebar(Object.assign({}, base, { activeProjectId: "p1" })), false, "project view");
+// wp-06a.9: the card is pinned in every view, so project views dedupe too.
+assertEq(shouldDeduplicateDenLeadInSidebar(Object.assign({}, base, { activeProjectId: "p1" })), true, "project view dedupes");
+assertEq(shouldDeduplicateDenLeadInSidebar(Object.assign({}, base, { activeProjectId: "p1", showArchived: true })), false, "project + archived view");
+assertEq(shouldDeduplicateDenLeadInSidebar(Object.assign({}, base, { activeProjectId: "p1", hasFilter: true })), false, "project + search/filter active");
+assertEq(shouldDeduplicateDenLeadInSidebar(Object.assign({}, base, { activeProjectId: "p1", cardDisplayed: false })), false, "project + card not showing live thread");
 assertEq(shouldDeduplicateDenLeadInSidebar(Object.assign({}, base, { showArchived: true })), false, "archived view");
 assertEq(shouldDeduplicateDenLeadInSidebar(Object.assign({}, base, { hasFilter: true })), false, "search/filter active");
 assertEq(shouldDeduplicateDenLeadInSidebar(Object.assign({}, base, { cardDisplayed: false })), false, "card not showing live thread");
@@ -1409,6 +1415,13 @@ class TestDenLeadPlaywrightE2E(_HermeticDenLeadMixin, unittest.TestCase):
         self.other_tid = self._seed_harness(
             "e2e-other-beta", role="beta", status="done", cwd=self.repo_a, label="Other Active Thread",
         )
+        # wp-06a.9: a Den Lead child Pup that belongs to Project A. In the
+        # project view the pinned card renders it inside its subtree, so the
+        # sidebar must dedupe it out there too.
+        self.proj_den_pup_tid = self._seed_harness(
+            "e2e-den-proj-pup", role="pup", status="done", cwd=self.repo_a,
+            project_id=self.proj_a["id"], label="Den Project Pup", parent_id=self.den_tid,
+        )
         tok_alpha_a = _server._issue_thread_token(
             self.alpha_a, project_id=self.proj_a["id"], tier="alpha", alpha_handle="torin"
         )
@@ -1497,14 +1510,50 @@ class TestDenLeadPlaywrightE2E(_HermeticDenLeadMixin, unittest.TestCase):
         child_box.wait_for(state="attached", timeout=5000)
         self.assertEqual(child_box.locator(pup_sel).count(), 1)
 
-        # 5. Dedup: the Den Lead row and its Pup are gone from #sessionList while
-        #    the unrelated Beta stays visible.
+        # 5. Dedup: the Den Lead row and its Pups are gone from #sessionList
+        #    while the unrelated Beta stays visible.
         self._wait_sidebar_count(self.other_tid, 1)
         self.assertEqual(self.page.locator(self._sidebar_item_sel(self.den_tid)).count(), 0)
         self.assertEqual(self.page.locator(self._sidebar_item_sel(self.den_pup_tid)).count(), 0)
+        self.assertEqual(self.page.locator(self._sidebar_item_sel(self.proj_den_pup_tid)).count(), 0)
         self.assertEqual(self.page.locator(self._sidebar_item_sel(self.other_tid)).count(), 1)
 
-        # 6. Pinning the seat server-side must not resurrect it in the sidebar.
+        # 6. wp-06a.9: project view — the card stays pinned at the top of the
+        #    sidebar, the Den Lead subtree stays deduped out of the tree, and
+        #    clicking the card row focuses the seat without leaving the view.
+        rail_tile = self.page.locator('[data-rail-project=%s]' % json.dumps(self.proj_a["id"]))
+        rail_tile.click()
+        self.page.wait_for_function(
+            "() => { const b = document.getElementById('railAllProjectsBtn');"
+            " return b && !b.classList.contains('active'); }",
+            timeout=5000,
+        )
+        self.assertTrue(card.is_visible())
+        self.page.wait_for_function(
+            "() => { const c = document.getElementById('denLeadCard');"
+            " return c && c.classList.contains('has-live-thread'); }",
+            timeout=5000,
+        )
+        self.assertEqual(self.page.locator(self._sidebar_item_sel(self.den_tid)).count(), 0)
+        self.assertEqual(self.page.locator(self._sidebar_item_sel(self.proj_den_pup_tid)).count(), 0)
+        self._wait_sidebar_count(self.alpha_a, 1)
+        self.page.click("#denLeadCardJumpBtn")
+        self.page.wait_for_function(
+            "() => { const b = document.getElementById('denLeadCardJumpBtn');"
+            " return b && b.classList.contains('active'); }",
+            timeout=8000,
+        )
+        # The project view is still active: no jump back to All Projects.
+        self.page.wait_for_function(
+            "() => { const b = document.getElementById('railAllProjectsBtn');"
+            " return b && !b.classList.contains('active'); }",
+            timeout=5000,
+        )
+        # Return to All Projects for the remaining steps.
+        self.page.click("#railAllProjectsBtn")
+        self._wait_sidebar_count(self.other_tid, 1)
+
+        # 7. Pinning the seat server-side must not resurrect it in the sidebar.
         enc_den = self.den_tid.replace(":", "%3A")
         st, body = self._req("POST", "/api/sessions/%s/pin" % enc_den, {"pinned": True})
         self.assertEqual(st, 200, body)
@@ -1518,7 +1567,7 @@ class TestDenLeadPlaywrightE2E(_HermeticDenLeadMixin, unittest.TestCase):
         self.assertEqual(self.page.locator(self._sidebar_item_sel(self.den_tid)).count(), 0)
         self.assertEqual(self.page.locator(self._sidebar_item_sel(self.den_pup_tid)).count(), 0)
 
-        # 7. Sidebar search keeps the row visible; clearing it dedups again.
+        # 8. Sidebar search keeps the row visible; clearing it dedups again.
         search = self.page.locator("#searchInput")
         search.fill("Sara")
         self._wait_sidebar_count(self.den_tid, 1)
@@ -1526,7 +1575,7 @@ class TestDenLeadPlaywrightE2E(_HermeticDenLeadMixin, unittest.TestCase):
         self._wait_sidebar_count(self.other_tid, 1)
         self.assertEqual(self.page.locator(self._sidebar_item_sel(self.den_tid)).count(), 0)
 
-        # 8. Archiving the seat flips the card to the offline fallback, and the
+        # 9. Archiving the seat flips the card to the offline fallback, and the
         #    Archived view keeps the thread visible.
         st, body = self._req("POST", "/api/sessions/%s/archive" % enc_den, {"archived": True})
         self.assertEqual(st, 200, body)
@@ -1540,7 +1589,7 @@ class TestDenLeadPlaywrightE2E(_HermeticDenLeadMixin, unittest.TestCase):
         self.page.click("#archiveFilterBtn")
         self._wait_sidebar_count(self.den_tid, 1)
 
-        # 9. Unassigning Den Lead + clearing approvals -> the classic Unassigned card.
+        # 10. Unassigning Den Lead + clearing approvals -> the classic Unassigned card.
         _projects.update_den_lead({"alpha_handle": None, "thread_id": None})
         with _server._APPROVALS._lock:
             _server._APPROVALS._by_session.clear()
@@ -1551,7 +1600,7 @@ class TestDenLeadPlaywrightE2E(_HermeticDenLeadMixin, unittest.TestCase):
             timeout=10000,
         )
 
-        # 10. No unexpected page errors across the whole run.
+        # 11. No unexpected page errors across the whole run.
         self.assertEqual(self.console_errors, [], f"Unexpected page errors: {self.console_errors}")
 
 

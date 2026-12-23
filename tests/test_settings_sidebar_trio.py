@@ -486,7 +486,9 @@ if (dlBase !== computeDenLeadCardSignature(baseDenInput())) {
   throw new Error("DenLead signature not deterministic");
 }
 const dlMutations = [
-  ["hiddenProject", (d) => { d.activeProjectId = "p1"; }],
+  // wp-06a.9: activeProjectId no longer busts the pinned card signature (the
+  // card renders identically in every view); selection switch still does.
+  ["activeRowSwitch", (d) => { d.activeId = "harness:other"; }],
   ["offlineFallback", (d) => { d.liveSession = null; }],
   ["appCount", (d) => { d.appCount = 3; }],
   ["unreadDen", (d) => { d.denLead.unread_inbox_count = 4; d.unreadDen = 4; }],
