@@ -296,6 +296,27 @@ class TestRecoveryLifecycleContract(_DiskMixin, unittest.TestCase):
         self.assertEqual(events, [])
         self.assertEqual(self._pack_state(pid, "pack_neon")["state"], "draining")
 
+    def test_manual_redrain_clears_old_engine_stamp(self):
+        packs = [
+            _pack("pack_neon", "neon", "active", 1, lead="torin", thread="harness:lead-1"),
+            _pack("pack_claude", "claude", "standby", 2, lead="pup-c", thread="harness:lead-2"),
+        ]
+        # Persisted primary with provenance left over from an earlier engine drain.
+        packs[0]["quota_exhausted_at"] = PAST_ISO
+        pid = self._create(packs)["id"]
+        self.assertEqual(self._pack_state(pid, "pack_neon")["quota_exhausted_at"], PAST_ISO)
+        _projects.failover_project_pack(
+            pid, "pack_claude", trigger="banner_1click", drain_current_state="draining",
+            path=self.projects_path, projects_dir=self.projects_dir,
+        )
+        self.assertIsNone(self._pack_state(pid, "pack_neon")["quota_exhausted_at"])
+        events, _, _ = _projects.recover_exhausted_packs(
+            pid, pack_quotas={"pack_neon": _quota(peak=10.0), "pack_claude": _quota(peak=20.0)},
+            now=NOW_ISO, path=self.projects_path, projects_dir=self.projects_dir,
+        )
+        self.assertEqual(events, [])
+        self.assertEqual(self._pack_state(pid, "pack_neon")["state"], "draining")
+
     def test_engine_threshold_drain_stays_parked_while_still_hot(self):
         """Threshold drain that has NOT healed: the stamp is evidence, but the
         quota is still over the hysteresis floor, so the sweep leaves it alone."""
@@ -730,6 +751,31 @@ class TestServerArchivedIdsWiring(unittest.TestCase):
             )
         self.assertEqual(out, [])
         self.assertEqual(captured["kwargs"]["archived_ids"], set(archived_ids))
+
+
+from tests.test_multipack_rail_failover import _HermeticHTTPBase
+
+
+class TestFailoverTriggerBoundary(_HermeticHTTPBase):
+    def test_http_rejects_engine_trigger_but_preserves_banner_label(self):
+        caller = {"kind": "agent", "tier": "den_lead", "alpha_handle": "lead"}
+        route = "/api/projects/proj_fo/failover"
+        with mock.patch.object(_server.WolfeDenHandler, "_enforce_mutation_auth", return_value=True), \
+             mock.patch.object(_server.WolfeDenHandler, "_require_valid_caller", return_value=caller), \
+             mock.patch.object(_projects, "get_project", return_value={"id": "proj_fo"}), \
+             mock.patch.object(_server, "_build_pack_quota_context", return_value=({}, {}, {})), \
+             mock.patch.object(_projects, "evaluate_project_failover", return_value={}), \
+             mock.patch.object(_projects, "failover_project_pack", side_effect=ValueError("stop after boundary")) as failover:
+            for trigger in ("auto_failover", " AUTO_FAILOVER "):
+                with self.subTest(trigger=trigger):
+                    status, result = self._req("POST", route, {"target_pack_id": "pack_claude", "trigger": trigger})
+                    self.assertEqual(status, 400)
+                    self.assertIn("reserved for the quota engine", result["error"])
+                    failover.assert_not_called()
+            status, result = self._req("POST", route, {"target_pack_id": "pack_claude", "trigger": "banner_1click"})
+            self.assertEqual(status, 400)
+            self.assertEqual(result["error"], "stop after boundary")
+            self.assertEqual(failover.call_args.kwargs["trigger"], "banner_1click")
 
 
 if __name__ == "__main__":

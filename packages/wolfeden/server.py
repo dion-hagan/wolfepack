@@ -29974,6 +29974,10 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             if not target_pack_ref:
                 self._json(400, {"error": "target_pack_id is required (no healthy standby pack available)"})
                 return
+            trigger_fo = str(payload.get("trigger") or "manual")
+            if trigger_fo.strip().lower() == "auto_failover":
+                self._json(400, {"error": "auto_failover is reserved for the quota engine"})
+                return
             try:
                 evt, proj_fo, st_proj_fo = _projects.failover_project_pack(
                     urllib.parse.unquote(parts[2]),
@@ -29983,7 +29987,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                         payload.get("drain_current_state") or eval_fo.get("drain_recommended_state") or "draining"
                     ),
                     actor=str(caller.get("alpha_handle") or caller.get("tier") or "human"),
-                    trigger=str(payload.get("trigger") or "manual"),
+                    trigger=trigger_fo,
                     quota_pct=eval_fo.get("primary_peak_pct"),
                     threshold_pct=eval_fo.get("threshold_pct"),
                 )

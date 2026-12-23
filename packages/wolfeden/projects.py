@@ -3216,6 +3216,9 @@ def failover_project_pack(
             elif p.get("state") == "active" or p["id"] == from_pack_id:
                 if p.get("state") not in ("paused", "quota_exhausted") or p["id"] == from_pack_id:
                     p["state"] = drain_state
+                    if not engine_drain:
+                        # A human re-drain must not inherit engine provenance.
+                        p.pop("quota_exhausted_at", None)
                     if drain_state == "quota_exhausted" and p["id"] == from_pack_id:
                         # wp-bl9.4: remember WHICH window drained the Pack and
                         # when its quota resets, so a later tick can recover it.
