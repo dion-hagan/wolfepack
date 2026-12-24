@@ -2077,15 +2077,255 @@ def apply_budget_preserving_anchor(
     return clipped_body + "\n\n" + anchor
 
 
-def collect_live_anchor_for_session(
+def scope_durable_snapshot_commitments(
+    records: Any,
+    *,
+    project_id: str = "",
+    thread_id: str = "",
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Split one scoped commitment snapshot into manifest-generic and anchor lists.
+
+    Pure and read-only: it never writes the ledger and never consults the live
+    server. ``records`` is the raw open-commitment list of a durable snapshot
+    (:func:`collect_scoped_durable_snapshot`, or a caller-supplied snapshot
+    dict); ``project_id`` / ``thread_id`` are the seat's trusted identity from
+    session meta -- never from record fields.
+
+    Returns ``(generic, anchor)``:
+
+    * ``generic`` -- the records the wp-4y0.48 bootstrap manifest may carry as
+      plain commitment ids. Interactive decision records (``action_card`` /
+      ``decision_card``) never ride it: an eligible scoped decision reaches the
+      seat only through the wp-36c.8 ``collect_pending_decisions`` producer, so
+      a wrong-role or foreign decision id can never leak through the generic id
+      list -- even when it was supplied in the snapshot.
+    * ``anchor`` -- ``generic`` plus genuinely legacy *unscoped* decision
+      records: origin ``thread_id`` exactly the trusted thread, project
+      compatible (the record states the trusted project, or is projectless),
+      scope unset and no explicit roles. A scoped record -- an explicit
+      authority scope (including ``human`` or a malformed token) or explicit
+      roles -- never surfaces here: it belongs only on the gated
+      ``collect_pending_decisions`` producer path. Role-gated and foreign-
+      origin decision records never surface in the rendered anchor, and an
+      unscoped decision is never gathered project-wide.
+
+    Conflict rules (fail closed -- a record whose identity cannot be proven
+    against the trusted seat is dropped):
+
+    * with a trusted project, a record must state exactly that project, or be
+      projectless and originate from the trusted thread;
+    * without a trusted project (projectless seat), a record must be
+      projectless and thread-exact -- a nonempty pid is a foreign conflict
+      even when the thread is exact;
+    * a decision record rides the anchor only when genuinely legacy: unset
+      scope, no roles, thread-exact and project-compatible as above;
+    * with neither trusted project nor trusted thread, nothing is accepted.
+    """
+    pid = str(project_id or "").strip()
+    tid = str(thread_id or "").strip()
+    generic: list[dict[str, Any]] = []
+    anchor: list[dict[str, Any]] = []
+    if (not pid and not tid) or not isinstance(records, (list, tuple)):
+        return generic, anchor
+    for rec in records:
+        if not isinstance(rec, dict):
+            continue
+        rec_pid = str(rec.get("project_id") or "").strip()
+        rec_tid = str(rec.get("thread_id") or "").strip()
+        if _normalize_kind(rec.get("kind")) in PENDING_DECISION_CARD_KINDS:
+            # Interactive decision record: only a GENUINELY legacy record
+            # survives for the rendered anchor -- thread-exact, project-
+            # compatible (the record states the trusted project, or is
+            # projectless; a projectless seat never accepts a nonempty pid),
+            # scope unset and no explicit roles. Any scoped record (an
+            # explicit -- human or malformed -- scope, or explicit roles)
+            # belongs only on the gated producer path; the generic id list
+            # never carries a decision record either way.
+            if (
+                tid
+                and rec_tid == tid
+                and (not rec_pid or rec_pid == pid)
+                and not _normalize_scope_token(rec.get("scope"))
+                and not _normalize_roles_list(rec.get("roles"))
+            ):
+                anchor.append(rec)
+            continue
+        if pid:
+            if rec_pid and rec_pid != pid:
+                continue  # a foreign project's record
+            if not rec_pid and not (tid and rec_tid == tid):
+                continue  # a projectless record must originate from this thread
+        else:
+            if rec_pid or rec_tid != tid:
+                continue  # projectless seat: projectless + thread-exact only
+        generic.append(rec)
+        anchor.append(rec)
+    return generic, anchor
+
+
+def scope_durable_snapshot_beads(records: Any, *, project_id: str = "") -> list[dict[str, Any]]:
+    """Trusted-provenance fence for one scoped snapshot bead list.
+
+    Pure and read-only. A bead row rides the wp-4y0.48 bootstrap manifest or
+    the rendered anchor only when its stated provenance -- the row's
+    ``project_id`` -- is exactly the seat's trusted project id.
+
+    This is the enforcement half of the trusted internal snapshot contract
+    documented on :func:`collect_scoped_durable_snapshot`: the scoped gather
+    probes under a trusted project binding and stamps every row it returns
+    with that project id, so gathered rows always pass. Externally supplied
+    snapshot rows carry no provenance of their own -- one that conflicts with
+    the trusted seat, or is missing entirely, is rejected (fail closed) -- and
+    without a trusted project id no bead row is accepted at all.
+    """
+    pid = str(project_id or "").strip()
+    out: list[dict[str, Any]] = []
+    if not pid or not isinstance(records, (list, tuple)):
+        return out
+    for rec in records:
+        if not isinstance(rec, dict):
+            continue
+        rec_pid = str(rec.get("project_id") or "").strip()
+        if rec_pid != pid:
+            continue  # conflicting or missing provenance: fail closed
+        out.append(rec)
+    return out
+
+
+def _trusted_project_binding_roots(project: Any) -> list[str]:
+    """Absolute binding roots of one project record: its root plus extra_dirs.
+
+    ``root_cwd`` (or the legacy ``cwd`` alias) is the trusted project root;
+    every ``extra_dirs`` entry with an absolute ``path``/``dir`` is an allowed
+    worktree binding (the team's git-worktree parent folders). Relative or
+    unparseable entries are skipped -- provenance is never guessed.
+    """
+    proj = project if isinstance(project, dict) else {}
+    roots: list[str] = []
+    for key in ("root_cwd", "cwd"):
+        val = str(proj.get(key) or "").strip()
+        if val:
+            roots.append(val)
+    extra = proj.get("extra_dirs")
+    if isinstance(extra, (list, tuple)):
+        for entry in extra:
+            if isinstance(entry, str):
+                val = entry.strip()
+            elif isinstance(entry, dict):
+                val = str(entry.get("path") or entry.get("dir") or "").strip()
+            else:
+                continue
+            if not val:
+                continue
+            try:
+                if not pathlib.PurePath(val).is_absolute():
+                    continue
+            except (TypeError, ValueError):
+                continue
+            roots.append(val)
+    return roots
+
+
+def _cwd_within_trusted_project_binding(cwd: str, project: Any) -> bool:
+    """True when ``cwd`` resolves inside the project's trusted binding roots.
+
+    Component-wise containment on resolved, case-normalised paths (the same
+    pattern as ``projects.infer_project_id_for_cwd``): never a string prefix,
+    so a sibling directory whose name merely starts with a binding root does
+    not match. Any resolution failure returns False (fail closed).
+    """
+    cwd_raw = str(cwd or "").strip()
+    if not cwd_raw:
+        return False
+    try:
+        cwd_norm = os.path.normcase(os.path.realpath(cwd_raw))
+    except (OSError, ValueError):
+        return False
+    if not cwd_norm:
+        return False
+    for root in _trusted_project_binding_roots(project):
+        try:
+            root_norm = os.path.normcase(os.path.realpath(root))
+        except (OSError, ValueError):
+            continue
+        if not root_norm:
+            continue
+        try:
+            common = os.path.commonpath([cwd_norm, root_norm])
+        except ValueError:
+            continue  # different drives or mixed abs/rel: never a match
+        if common == root_norm:
+            return True
+    return False
+
+
+def _probe_open_beads(srv: Any, target_cwd: str) -> list[dict[str, Any]]:
+    """Fail-open open-beads probe for one cwd; shared by both snapshot gathers."""
+    open_beads: list[dict[str, Any]] = []
+    if not target_cwd:
+        return open_beads
+    try:
+        import beads_store
+
+        if beads_store.has_beads_dir(target_cwd):
+            raw_beads = None
+            fleet_fn = getattr(srv, "_list_beads_for_fleet", None) if srv is not None else None
+            if callable(fleet_fn):
+                raw_beads = fleet_fn(target_cwd)
+            else:
+                client = beads_store.BeadsClient(allowed_roots=[target_cwd], timeout=2.0)
+                res = client.list_beads(target_cwd)
+                if isinstance(res, dict) and res.get("ok"):
+                    raw_beads = res.get("beads")
+            if isinstance(raw_beads, list):
+                open_beads = [
+                    b
+                    for b in raw_beads
+                    if isinstance(b, dict)
+                    and str(b.get("status") or "").strip().lower() in ("open", "in_progress", "blocked")
+                ]
+    except Exception:
+        open_beads = []
+    return open_beads
+
+
+def _probe_unread_inbox(srv: Any, pid: str) -> list[dict[str, Any]]:
+    """Fail-open unread Project Inbox probe for one project; shared by both gathers."""
+    unread_inbox: list[dict[str, Any]] = []
+    if not pid:
+        return unread_inbox
+    try:
+        bridge_mod = getattr(srv, "_bridge", None) if srv is not None else None
+        if bridge_mod is None:
+            import bridge as bridge_mod
+        items = bridge_mod.list_inbox(pid, status="unread", limit=10)
+        if isinstance(items, list):
+            unread_inbox = [m for m in items if isinstance(m, dict)]
+    except Exception:
+        unread_inbox = []
+    return unread_inbox
+
+
+def collect_live_durable_snapshot(
     *,
     srv: Any = None,
     project_id: str = "",
     cwd: str = "",
     thread_id: str = "",
     ledger_path: Any = None,
-) -> str:
-    """Fail-open zero-token collector for the live Zero-Drop Anchor block."""
+) -> dict[str, list[dict[str, Any]]]:
+    """Read-only snapshot of the live durable state behind the Zero-Drop Anchor.
+
+    Gathers exactly what :func:`collect_live_anchor_for_session` renders -- the
+    open beads for the project cwd, the unread Project Inbox mail and the open
+    commitment records -- but returns the structured lists so a consumer (the
+    wp-4y0.48 bootstrap manifest) can reuse the same pre-scoped gathering
+    instead of parsing rendered anchor text. Commitment scoping is unchanged:
+    project-scoped plus this thread's projectless records; a projectless seat
+    (Den Lead) only ever sees its own thread's records, never another
+    project's. Never writes the ledger, never wakes a session; every probe is
+    individually fail-open, so a broken backend simply yields an empty list.
+    """
     pid = str(project_id or "").strip()
     target_cwd = str(cwd or "").strip()
     tid = str(thread_id or "").strip()
@@ -2099,42 +2339,8 @@ def collect_live_anchor_for_session(
         except Exception:
             target_cwd = ""
 
-    open_beads: list[dict[str, Any]] = []
-    if target_cwd:
-        try:
-            import beads_store
-
-            if beads_store.has_beads_dir(target_cwd):
-                raw_beads = None
-                fleet_fn = getattr(srv, "_list_beads_for_fleet", None) if srv is not None else None
-                if callable(fleet_fn):
-                    raw_beads = fleet_fn(target_cwd)
-                else:
-                    client = beads_store.BeadsClient(allowed_roots=[target_cwd], timeout=2.0)
-                    res = client.list_beads(target_cwd)
-                    if isinstance(res, dict) and res.get("ok"):
-                        raw_beads = res.get("beads")
-                if isinstance(raw_beads, list):
-                    open_beads = [
-                        b
-                        for b in raw_beads
-                        if isinstance(b, dict)
-                        and str(b.get("status") or "").strip().lower() in ("open", "in_progress", "blocked")
-                    ]
-        except Exception:
-            open_beads = []
-
-    unread_inbox: list[dict[str, Any]] = []
-    if pid:
-        try:
-            bridge_mod = getattr(srv, "_bridge", None) if srv is not None else None
-            if bridge_mod is None:
-                import bridge as bridge_mod
-            items = bridge_mod.list_inbox(pid, status="unread", limit=10)
-            if isinstance(items, list):
-                unread_inbox = [m for m in items if isinstance(m, dict)]
-        except Exception:
-            unread_inbox = []
+    open_beads = _probe_open_beads(srv, target_cwd)
+    unread_inbox = _probe_unread_inbox(srv, pid)
 
     open_commitments: list[dict[str, Any]] = []
     try:
@@ -2156,10 +2362,136 @@ def collect_live_anchor_for_session(
     except Exception:
         open_commitments = []
 
+    return {
+        "open_beads": open_beads,
+        "unread_inbox": unread_inbox,
+        "open_commitments": open_commitments,
+    }
+
+
+def collect_scoped_durable_snapshot(
+    *,
+    srv: Any = None,
+    project_id: str = "",
+    cwd: str = "",
+    thread_id: str = "",
+    ledger_path: Any = None,
+) -> dict[str, list[dict[str, Any]]]:
+    """Trusted-identity-scoped durable snapshot for the bootstrap consumer.
+
+    The wp-4y0.48 counterpart of :func:`collect_live_durable_snapshot`, for
+    consumers that must never carry state the seat cannot prove:
+
+    * **fail closed on missing trusted identity** -- with neither a project nor
+      a thread the snapshot is empty: the legacy global gathering (every open
+      record in the ledger) never reaches a bootstrap consumer;
+    * **no projectless cwd-derived ids** -- the beads and inbox probes require
+      a trusted project id, so a projectless seat (Den Lead) never carries
+      bead/inbox ids derived from its cwd;
+    * **cwd provenance is validated against the trusted binding** -- the
+      supplied cwd is probed only when it resolves inside the project's
+      trusted root or an absolute ``extra_dirs`` worktree binding
+      (component-wise containment, never a string prefix, no path guesses);
+      on an explicit conflict -- or when no binding proves it -- the gather
+      falls back to the trusted root where one exists and otherwise fails
+      closed with no cwd-derived beads;
+    * **gathered bead rows carry their provenance** -- every row is stamped
+      with the project id of the binding it was probed under. That stamp is
+      the trusted internal snapshot contract: consumers hold rows to it via
+      :func:`scope_durable_snapshot_beads`, so a supplied row that conflicts
+      with -- or states no -- trusted project id is rejected;
+    * **exact thread scoping when projectless** -- a projectless seat sees only
+      its own thread's projectless records;
+    * **no arbitrary caps** -- every ``list_commitments`` call passes
+      ``limit=None``: the manifest carries every scoped id. The legacy anchor
+      rendering keeps its own small bounds, and the legacy gathering keeps the
+      200-record default for unmigrated callers.
+
+    Never writes the ledger, never wakes a session; every probe is individually
+    fail-open, so a broken backend simply yields an empty list. The rendered
+    anchor and the manifest id lists fence the commitment and bead records
+    further via :func:`scope_durable_snapshot_commitments` and
+    :func:`scope_durable_snapshot_beads`.
+    """
+    pid = str(project_id or "").strip()
+    target_cwd = str(cwd or "").strip()
+    tid = str(thread_id or "").strip()
+
+    if not pid and not tid:
+        return {"open_beads": [], "unread_inbox": [], "open_commitments": []}
+
+    open_beads: list[dict[str, Any]] = []
+    if pid:
+        binding: dict[str, Any] = {}
+        trusted_root = ""
+        try:
+            projects_mod = getattr(srv, "_projects", None)
+            if projects_mod is not None:
+                proj = projects_mod.get_project(pid) or {}
+                if isinstance(proj, dict):
+                    binding = proj
+                    trusted_root = str(proj.get("root_cwd") or proj.get("cwd") or "").strip()
+        except Exception:
+            binding = {}
+            trusted_root = ""
+        # Probe target is always a trusted binding: the supplied cwd only when
+        # it resolves inside the project root or an allowed worktree binding,
+        # else the trusted root where one exists (fail closed without it).
+        if target_cwd and _cwd_within_trusted_project_binding(target_cwd, binding):
+            probe_cwd = target_cwd
+        else:
+            probe_cwd = trusted_root
+        open_beads = [
+            dict(bead, project_id=pid) for bead in _probe_open_beads(srv, probe_cwd)
+        ]
+
+    unread_inbox = _probe_unread_inbox(srv, pid)
+
+    open_commitments: list[dict[str, Any]] = []
+    try:
+        merged_cmts: dict[str, dict[str, Any]] = {}
+        if pid:
+            for rec in list_commitments(project_id=pid, status="open", limit=None, path=ledger_path):
+                merged_cmts[rec["id"]] = rec
+            if tid:
+                for rec in list_commitments(status="open", thread_id=tid, limit=None, path=ledger_path):
+                    if not str(rec.get("project_id") or "").strip():
+                        merged_cmts[rec["id"]] = rec
+        elif tid:
+            for rec in list_commitments(status="open", thread_id=tid, limit=None, path=ledger_path):
+                if not str(rec.get("project_id") or "").strip():
+                    merged_cmts[rec["id"]] = rec
+        open_commitments = list(merged_cmts.values())
+    except Exception:
+        open_commitments = []
+
+    return {
+        "open_beads": open_beads,
+        "unread_inbox": unread_inbox,
+        "open_commitments": open_commitments,
+    }
+
+
+def collect_live_anchor_for_session(
+    *,
+    srv: Any = None,
+    project_id: str = "",
+    cwd: str = "",
+    thread_id: str = "",
+    ledger_path: Any = None,
+) -> str:
+    """Fail-open zero-token collector for the live Zero-Drop Anchor block."""
+    snapshot = collect_live_durable_snapshot(
+        srv=srv,
+        project_id=project_id,
+        cwd=cwd,
+        thread_id=thread_id,
+        ledger_path=ledger_path,
+    )
     return build_zero_drop_anchor(
-        open_beads=open_beads,
-        unread_inbox=unread_inbox,
-        open_commitments=open_commitments,
+        open_beads=snapshot["open_beads"],
+        unread_inbox=snapshot["unread_inbox"],
+        open_commitments=snapshot["open_commitments"],
     )
 
 
@@ -2527,6 +2859,10 @@ __all__ = [
     "flatten_prior_compaction_summary",
     "build_zero_drop_anchor",
     "apply_budget_preserving_anchor",
+    "scope_durable_snapshot_commitments",
+    "scope_durable_snapshot_beads",
+    "collect_live_durable_snapshot",
+    "collect_scoped_durable_snapshot",
     "collect_live_anchor_for_session",
     "handle_get_commitments",
     "handle_post_commitments",

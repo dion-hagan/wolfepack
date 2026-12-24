@@ -813,5 +813,84 @@ class PurityAndPrivacyTests(unittest.TestCase):
             self.assertNotIn(token, text)
 
 
+# ---------------------------------------------------------------------------
+# E2. Optional-section shape diagnostics (wp-4y0.48 PR1 follow-up: a section
+#     that cannot be interpreted, or has no name, is never dropped silently).
+# ---------------------------------------------------------------------------
+
+
+class OptionalSectionShapeDiagnosticsTests(unittest.TestCase):
+    def test_malformed_optional_section_is_diagnosed_positionally(self):
+        payload = bc.build_bootstrap_payload(
+            **_base_payload_kwargs(
+                optional_sections=[
+                    ("Good", "fine."),
+                    "junk",             # not a pair/dict
+                    42,                 # not a pair/dict
+                    ("Only one item",),  # wrong length
+                ]
+            )
+        )
+        diag = [d for d in payload["omissions"] if d.get("reason") == "malformed_section"]
+        self.assertEqual([d["index"] for d in diag], [1, 2, 3])
+        for entry in diag:
+            self.assertEqual(set(entry.keys()), {"list", "index", "reason"})
+            self.assertEqual(entry["list"], "optional_sections")
+        # The raw malformed values never surface in the diagnostics or text.
+        self.assertNotIn("junk", json.dumps(payload["omissions"]))
+        self.assertNotIn("Only one item", payload["text"])
+        # The valid section still renders.
+        self.assertIn("fine.", payload["text"])
+
+    def test_unnamed_optional_section_is_diagnosed_positionally(self):
+        payload = bc.build_bootstrap_payload(
+            **_base_payload_kwargs(
+                optional_sections=[
+                    {"name": "  ", "text": "blank name"},
+                    ("", "empty name"),
+                    {"text": "missing name"},
+                ]
+            )
+        )
+        diag = [d for d in payload["omissions"] if d.get("reason") == "unnamed_section"]
+        self.assertEqual([d["index"] for d in diag], [0, 1, 2])
+        for entry in diag:
+            self.assertEqual(set(entry.keys()), {"list", "index", "reason"})
+            self.assertEqual(entry["list"], "optional_sections")
+        blob = json.dumps(payload["omissions"])
+        self.assertNotIn("blank name", blob)
+        self.assertNotIn("missing name", payload["text"])
+
+    def test_mixed_shape_diagnostics_keep_index_positions(self):
+        payload = bc.build_bootstrap_payload(
+            **_base_payload_kwargs(
+                optional_sections=[
+                    ("First", "ok"),
+                    "junk",
+                    ("Second", "ok2"),
+                    ("", "nameless"),
+                ]
+            )
+        )
+        malformed = [d["index"] for d in payload["omissions"] if d.get("reason") == "malformed_section"]
+        unnamed = [d["index"] for d in payload["omissions"] if d.get("reason") == "unnamed_section"]
+        self.assertEqual(malformed, [1])
+        self.assertEqual(unnamed, [3])
+        self.assertEqual([s["name"] for s in payload["optional_sections"]], ["First", "Second"])
+
+    def test_normalize_helper_returns_sections_and_diagnostics(self):
+        sections, diagnostics = bc._normalize_optional_sections(
+            [("Good", "ok"), "junk", ("", "x")]
+        )
+        self.assertEqual(sections, [("Good", "ok")])
+        self.assertEqual(
+            diagnostics,
+            [
+                {"list": "optional_sections", "index": 1, "reason": "malformed_section"},
+                {"list": "optional_sections", "index": 2, "reason": "unnamed_section"},
+            ],
+        )
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

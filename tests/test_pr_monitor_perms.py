@@ -45,6 +45,7 @@ from tests._isolation import install_test_sandbox  # noqa: E402
 
 install_test_sandbox()
 
+import bootstrap_contract as _bootstrap_contract  # noqa: E402
 import permissions as _permissions  # noqa: E402
 import pr_monitor as _pr_monitor  # noqa: E402
 import projects as _projects  # noqa: E402
@@ -1453,8 +1454,12 @@ class TestSessionStartContextInjection(unittest.TestCase):
 
         new_meta = json.loads((runs_dir / ("%s.meta.json" % new_run)).read_text(encoding="utf-8"))
         summary = new_meta["pending_compaction_summary"]
-        self.assertIn("[Session Context]", summary)
-        self.assertIn("[/Session Context]", summary)
+        # wp-4y0.48 PR2a: the rotation handoff now carries the canonical bootstrap
+        # contract frame instead of the legacy [Session Context] block.
+        self.assertIn(_bootstrap_contract.BLOCK_MARKER, summary)
+        self.assertIn(_bootstrap_contract.BLOCK_END_MARKER, summary)
+        self.assertIn("Bootstrap contract v1 | role: beta", summary)
+        self.assertNotIn("[Session Context]", summary)
         self.assertIn("Beta lead for Hearthworks", summary)
         self.assertIn("Bound PR:", summary)
         self.assertIn("%s#42" % REPO, summary)
@@ -1788,8 +1793,12 @@ class RotationCarryOverTests(_ServerHarnessBase):
         summary = json.loads(
             (self.runs_dir / ("%s.meta.json" % new_run)).read_text(encoding="utf-8")
         )["pending_compaction_summary"]
-        self.assertIn("[Session Context]", summary)
-        self.assertIn("[/Session Context]", summary)
+        # wp-4y0.48 PR2a: the rotation handoff now carries the canonical bootstrap
+        # contract frame instead of the legacy [Session Context] block.
+        self.assertIn(_bootstrap_contract.BLOCK_MARKER, summary)
+        self.assertIn(_bootstrap_contract.BLOCK_END_MARKER, summary)
+        self.assertIn("Bootstrap contract v1 | role: beta", summary)
+        self.assertNotIn("[Session Context]", summary)
         self.assertIn("Beta · Hearthworks", summary)
 
         # The bound PR follows the fresh shift; the retired shift keeps none.

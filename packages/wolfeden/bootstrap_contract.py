@@ -634,9 +634,17 @@ def critical_checklist(role) -> tuple:
 
 
 def _normalize_optional_sections(optional_sections):
-    """Accept ``(name, text)`` pairs or ``{"name", "text"}`` dicts, in priority order."""
+    """Accept ``(name, text)`` pairs or ``{"name", "text"}`` dicts, in priority order.
+
+    Returns ``(sections, diagnostics)``. An item that is neither a pair nor a
+    dict is reported as ``malformed_section``; a pair/dict whose name is
+    missing or blank is reported as ``unnamed_section`` -- both positional
+    only (``list`` + ``index``, never the raw value), so no optional section
+    is ever dropped silently (wp-4y0.48 PR1 follow-up).
+    """
     sections = []
-    for item in _id_list(optional_sections):
+    diagnostics = []
+    for index, item in enumerate(_id_list(optional_sections)):
         if isinstance(item, dict):
             name = _clean_id(item.get("name"))
             text = str(item.get("text") or "")
@@ -644,11 +652,21 @@ def _normalize_optional_sections(optional_sections):
             name = _clean_id(item[0])
             text = str(item[1] or "")
         else:
+            diagnostics.append({
+                "list": "optional_sections",
+                "index": index,
+                "reason": "malformed_section",
+            })
             continue
         if not name:
+            diagnostics.append({
+                "list": "optional_sections",
+                "index": index,
+                "reason": "unnamed_section",
+            })
             continue
         sections.append((name, text))
-    return sections
+    return sections, diagnostics
 
 
 def _clamp_max_chars(max_chars) -> int:
@@ -742,9 +760,11 @@ def build_bootstrap_payload(
     )
 
     # Optional sections share the whole budget (the critical sections are
-    # excluded from it), in priority order.
+    # excluded from it), in priority order. Malformed/unnamed items are
+    # diagnosed positionally, never dropped silently.
     room = limit
-    sections = _normalize_optional_sections(optional_sections)
+    sections, section_diagnostics = _normalize_optional_sections(optional_sections)
+    diagnostics.extend(section_diagnostics)
     rendered_sections = []
     used = 0
     for name, text in sections:

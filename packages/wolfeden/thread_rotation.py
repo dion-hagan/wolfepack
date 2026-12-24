@@ -38,6 +38,14 @@ try:
 except ImportError:  # pragma: no cover - always ships with this package
     _prompt_reminders = None
 
+try:
+    # wp-4y0.48 PR2a: the canonical provider-neutral bootstrap contract (PR1).
+    # Stdlib-only sibling in this package (no cycles); tolerated-missing so
+    # rotation falls back to the legacy [Session Context] frame delivery.
+    import bootstrap_contract as _bootstrap_contract
+except ImportError:  # pragma: no cover - always ships with this package
+    _bootstrap_contract = None
+
 # --- configuration ------------------------------------------------------------
 
 DEFAULT_AUTO_ROTATE_ENABLED = True
@@ -61,6 +69,10 @@ SESSION_CONTEXT_MAX_CHARS = 1500
 # Expanded context budget used specifically on fresh-shift rotation so the
 # larger standing-rules excerpt survives intact alongside role/PR facts.
 ROTATION_SESSION_CONTEXT_MAX_CHARS = 2800
+# wp-4y0.48 PR2a follow-up: the rotation bootstrap manifest carries EVERY
+# scoped id -- no arbitrary rendering cap. The gathering is scoped to the
+# seat's trusted identity and passes ``limit=None``; the legacy anchor
+# rendering keeps its own small bounds.
 
 
 def get_auto_rotate_config(cfg=None):
@@ -439,6 +451,26 @@ def build_rotation_handoff_brief(
         return body_part[: room - 3].rstrip() + "...\n\n" + anchor_part
 
 
+# Fail-closed fallback anchor for the rotation handoff (wp-4y0.48 PR2a
+# follow-up): the exact Zero-Drop heading plus one honest line. When the fresh
+# scoped anchor cannot render -- or the compaction brief's preexisting
+# role-blind tail had to be stripped -- this stands in: it never reuses ids or
+# text from the unverified tail. When even this cannot be rendered the anchor
+# is omitted and the handoff diagnostic says so.
+_SAFE_MINIMAL_ANCHOR_NOTE = (
+    "- Durable state could not be verified for this rotation; the retired "
+    "shift's beads, inbox and commitments remain in WolfeDen history (Recall)."
+)
+
+
+def _safe_minimal_rotation_anchor(anchor_heading: str) -> str:
+    """Heading-only anchor with no ids and no unverified text -- or ``""``."""
+    heading = str(anchor_heading or "").strip()
+    if not heading:
+        return ""
+    return heading + "\n" + _SAFE_MINIMAL_ANCHOR_NOTE
+
+
 # --- session-start context injection ------------------------------------------
 
 # Well-known relative locations of the per-repo context files, tried only when the
@@ -750,6 +782,41 @@ def _tail_lines(path, *, max_chars=_CONTEXT_TAIL_MAX_CHARS, lines=_CONTEXT_TAIL_
     return _clip("\n".join(tail[-count:]), max_chars)
 
 
+def _resolve_cwd_path(cwd):
+    """The ``cwd`` as a ``pathlib.Path`` when it is an existing directory.
+
+    Returns ``None`` for an empty/blank cwd, a non-existent path, or anything
+    the filesystem refuses (``OSError``/``ValueError``/``TypeError``). Pure
+    fail-open: callers treat ``None`` as "no cwd-scoped probes available".
+    """
+    try:
+        if cwd and str(cwd).strip():
+            candidate = pathlib.Path(str(cwd))
+            if candidate.is_dir():
+                return candidate
+    except (OSError, ValueError, TypeError):
+        pass
+    return None
+
+
+def _session_context_injection_disabled(srv) -> bool:
+    """True only when the server config explicitly disables context injection.
+
+    ``session_context_injection_enabled`` defaults to ``True``; anything other
+    than a literal ``False`` (a missing config, a raising probe, a non-dict)
+    leaves injection enabled.
+    """
+    if srv is None:
+        return False
+    try:
+        cfg = srv._read_wolfeden_config()
+        if isinstance(cfg, dict) and cfg.get("session_context_injection_enabled", True) is False:
+            return True
+    except Exception:
+        pass
+    return False
+
+
 def build_session_start_context(
     *,
     cwd=None,
@@ -788,22 +855,10 @@ def build_session_start_context(
     except (TypeError, ValueError):
         limit = SESSION_CONTEXT_MAX_CHARS
 
-    if srv is not None:
-        try:
-            cfg = srv._read_wolfeden_config()
-            if isinstance(cfg, dict) and cfg.get("session_context_injection_enabled", True) is False:
-                return ""
-        except Exception:
-            pass
+    if _session_context_injection_disabled(srv):
+        return ""
 
-    cwd_path = None
-    try:
-        if cwd and str(cwd).strip():
-            candidate = pathlib.Path(str(cwd))
-            if candidate.is_dir():
-                cwd_path = candidate
-    except (OSError, ValueError, TypeError):
-        cwd_path = None
+    cwd_path = _resolve_cwd_path(cwd)
 
     sections = []
 
@@ -916,6 +971,396 @@ def inject_session_start_context(prompt_text, **kwargs) -> str:
     if not base:
         return header
     return "%s\n\n%s" % (header, base)
+
+
+# --- rotation bootstrap contract integration (wp-4y0.48 PR2a) -------------------
+
+
+def _collect_rotation_live_snapshot(srv, project_id, cwd, thread_id, ledger_path=None):
+    """Fail-open read-only SCOPED durable snapshot for one rotation.
+
+    Delegates to ``task_ledger.collect_scoped_durable_snapshot`` -- the
+    trusted-identity gathering the rotation anchor and manifest share, so the
+    rotation never parses rendered anchor text and never duplicates the ledger
+    probes. Unlike the legacy gathering it fails closed on missing trusted
+    identity (no project AND no thread), never carries projectless
+    cwd-derived bead/inbox ids, and lifts the arbitrary record cap. Returns
+    ``{}`` when the ledger module is unavailable or gathering raises; callers
+    then simply render no ids (the contract stays fail-closed on empty
+    collections).
+    """
+    try:
+        import task_ledger
+        return task_ledger.collect_scoped_durable_snapshot(
+            srv=srv,
+            project_id=str(project_id or "").strip(),
+            cwd=str(cwd or "").strip(),
+            thread_id=str(thread_id or "").strip(),
+            ledger_path=ledger_path,
+        )
+    except Exception:
+        return {}
+
+
+def _rotation_decision_records(*, project_id, thread_id, role, ledger_path=None):
+    """Read-only wp-36c.8 producer call with the rotation's trusted identity.
+
+    The session dict states exactly what the rotation already knows from
+    trusted meta: the resolved project, the old canonical thread id (so the
+    fresh shift inherits this seat's pending decisions) and the seat role.
+    Nothing is ever guessed from prompt or task text. The producer itself is
+    fail-closed on incomplete identity -- a projectless Den Lead seat simply
+    yields no records -- so a malformed state here returns ``[]``.
+    """
+    try:
+        import task_ledger
+        session = {
+            "project_id": str(project_id or "").strip(),
+            "thread_id": str(thread_id or "").strip(),
+            "role": str(role or "").strip(),
+        }
+        return task_ledger.collect_pending_decisions(session, path=ledger_path)
+    except Exception:
+        return []
+
+
+def _durable_ids_from_snapshot(open_beads, open_commitments):
+    """Pure: snapshot record lists -> ``(bead_ids, commitment_ids)``, no cap.
+
+    Reads each record's ``id`` field only; non-dict entries and records
+    without an id are skipped. The gathering is already scoped to the seat's
+    trusted identity and the contract manifest validates, dedupes and sorts
+    the ids downstream, so no arbitrary cap applies here: the approved
+    manifest carries every scoped id (wp-4y0.48 PR2a follow-up -- the legacy
+    50-id rendering cap silently dropped seeded ids).
+    """
+
+    def _ids(records):
+        out = []
+        if not isinstance(records, (list, tuple)):
+            return out
+        for rec in records:
+            if not isinstance(rec, dict):
+                continue
+            rid = str(rec.get("id") or "").strip()
+            if rid:
+                out.append(rid)
+        return out
+
+    return _ids(open_beads), _ids(open_commitments)
+
+
+def _scope_snapshot_commitments(records, *, project_id, thread_id):
+    """Trusted-identity fence for one snapshot commitment list.
+
+    Delegates to ``task_ledger.scope_durable_snapshot_commitments``: the
+    manifest-generic list (no interactive decision records -- eligible scoped
+    decisions ride only the producer) and the anchor-render list (plus legacy
+    unscoped decisions from the trusted thread). Conflicting supplied records
+    are dropped. Fail closed: when the ledger module is unavailable or the
+    fence raises, no commitment id rides the manifest.
+    """
+    try:
+        import task_ledger
+        return task_ledger.scope_durable_snapshot_commitments(
+            records,
+            project_id=str(project_id or "").strip(),
+            thread_id=str(thread_id or "").strip(),
+        )
+    except Exception:
+        return [], []
+
+
+def _scope_snapshot_beads(records, *, project_id):
+    """Trusted-provenance fence for one snapshot bead list.
+
+    Delegates to ``task_ledger.scope_durable_snapshot_beads``: a bead row
+    rides the manifest or the anchor only when it states exactly the seat's
+    trusted project id. The scoped gather stamps provenance at probe time;
+    externally supplied rows that conflict with -- or state no -- trusted
+    project are rejected. Fail closed: when the ledger module is unavailable
+    or the fence raises, no bead id rides.
+    """
+    try:
+        import task_ledger
+        return task_ledger.scope_durable_snapshot_beads(
+            records,
+            project_id=str(project_id or "").strip(),
+        )
+    except Exception:
+        return []
+
+
+def _gather_rotation_context_facts(
+    *,
+    cwd=None,
+    project_id=None,
+    thread_id=None,
+    srv=None,
+    memory_dir=None,
+    pr_binding=None,
+    unread_inbox_count=None,
+):
+    """Fail-open gather of the rotation's optional-context facts.
+
+    The same probes the legacy ``[Session Context]`` frame uses (role summary,
+    standing rules, inbox count, bound PR, broadcast/merge-queue tails); each
+    probe is individually wrapped, so a broken backend simply drops that fact.
+    """
+    cwd_path = _resolve_cwd_path(cwd)
+    facts = {
+        "role_summary": "",
+        "rules_summary": "",
+        "inbox_count": None,
+        "pr_summary": "",
+        "broadcast_tail": "",
+        "merge_queue_tail": "",
+    }
+    try:
+        facts["role_summary"] = _read_role_summary(cwd_path)
+    except Exception:
+        pass
+    try:
+        facts["rules_summary"] = _read_standing_rules_summary(memory_dir=memory_dir)
+    except Exception:
+        pass
+    count = None
+    if unread_inbox_count is not None:
+        try:
+            count = int(unread_inbox_count)
+        except (TypeError, ValueError):
+            count = None
+    elif project_id:
+        count = _probe_unread_inbox_count(srv, project_id)
+    facts["inbox_count"] = count
+    binding = pr_binding
+    if binding is None:
+        binding = _probe_pr_binding(srv, thread_id)
+    if (
+        isinstance(binding, dict)
+        and binding.get("repo")
+        and binding.get("pr_number")
+        and binding.get("active", True)
+    ):
+        try:
+            facts["pr_summary"] = _format_pr_summary_safe(binding)
+        except Exception:
+            facts["pr_summary"] = ""
+    project = {}
+    if project_id:
+        project = _probe_project_dict(srv, project_id)
+    try:
+        facts["broadcast_tail"] = _tail_lines(
+            _pick_context_file(cwd_path, project, "broadcast_log_path", BROADCAST_LOG_CANDIDATES)
+        )
+    except Exception:
+        pass
+    try:
+        facts["merge_queue_tail"] = _tail_lines(
+            _pick_context_file(cwd_path, project, "merge_queue_path", MERGE_QUEUE_CANDIDATES)
+        )
+    except Exception:
+        pass
+    return facts
+
+
+def _rotation_optional_sections(facts):
+    """Pure: gathered facts -> ordered named ``(name, text)`` sections.
+
+    Priority order (first = highest): role summary, standing rules, bound PR,
+    broadcast log tail, merge-queue tail -- the same sections and wording the
+    legacy frame renders, so the 2800-char rotation budget trims the same
+    facts the same way. A blank fact produces no section; the inbox count is
+    not a section here -- it rides on the durable manifest instead.
+    """
+    sections = []
+    role_summary = facts.get("role_summary") or ""
+    if role_summary:
+        sections.append(("role_summary", "Role (role.local.md): %s" % role_summary))
+    rules_summary = facts.get("rules_summary") or ""
+    if rules_summary:
+        sections.append(("standing_rules", "Standing Rules (User-Local):\n%s" % rules_summary))
+    pr_summary = facts.get("pr_summary") or ""
+    if pr_summary:
+        sections.append(("bound_pr", "Bound PR: %s" % pr_summary))
+    broadcast_tail = facts.get("broadcast_tail") or ""
+    if broadcast_tail:
+        sections.append(("broadcast_log", "Broadcast log (tail):\n%s" % broadcast_tail))
+    merge_queue_tail = facts.get("merge_queue_tail") or ""
+    if merge_queue_tail:
+        sections.append(("merge_queue", "Merge queue (tail):\n%s" % merge_queue_tail))
+    return sections
+
+
+def build_rotation_bootstrap_payload(
+    *,
+    cwd=None,
+    project_id=None,
+    thread_id=None,
+    role=None,
+    srv=None,
+    pr_binding=None,
+    unread_inbox_count=None,
+    memory_dir=None,
+    ledger_path=None,
+    snapshot=None,
+    max_chars=ROTATION_SESSION_CONTEXT_MAX_CHARS,
+    include_reminder=True,
+    enabled=True,
+):
+    """Assemble the rotation's canonical bootstrap payload (wp-4y0.48 PR2a).
+
+    The caller states the seat's trusted identity: the role from session
+    meta, the resolved project id and the old canonical thread id. The
+    durable manifest rides on the read-only scoped gathering --
+    ``task_ledger.collect_scoped_durable_snapshot`` (beads/inbox/commitments)
+    and the wp-36c.8 ``collect_pending_decisions`` producer (decision
+    records, fenced by project + thread + role) -- and the optional named
+    sections share the rotation's 2800-char budget. The critical sections
+    (header, reminder, manifest, role checklist) always render in full.
+
+    The manifest's generic commitment id list is fenced against the seat's
+    trusted identity (:func:`_scope_snapshot_commitments`): interactive
+    decision records never ride it -- an eligible scoped decision reaches the
+    seat only through the producer -- and snapshot records whose stated
+    identity conflicts with the trusted seat are dropped. Bead rows are held
+    to the trusted internal snapshot contract
+    (:func:`_scope_snapshot_beads`): the scoped gather stamps every row it
+    returns with the project binding it probed under, and a supplied row
+    that conflicts with -- or states no -- trusted project id is rejected.
+    With neither a trusted project nor a trusted thread the consumer fails
+    closed: no snapshot id rides the manifest at all. The ids themselves are
+    uncapped.
+
+    A pre-gathered ``snapshot`` (the dict from
+    :func:`_collect_rotation_live_snapshot`) skips the snapshot gather so
+    the rotation caller and the manifest share one set of ledger probes; a
+    supplied snapshot is fenced the same way a gathered one is.
+
+    Returns ``None`` when injection is disabled (``enabled=False`` or
+    server config ``session_context_injection_enabled: false``) or the
+    contract module is unavailable -- the caller then keeps the legacy
+    ``[Session Context]`` frame.
+    """
+    if not enabled or _bootstrap_contract is None:
+        return None
+    if _session_context_injection_disabled(srv):
+        return None
+    if not isinstance(snapshot, dict):
+        snapshot = _collect_rotation_live_snapshot(srv, project_id, cwd, thread_id, ledger_path=ledger_path)
+    pid_s = str(project_id or "").strip()
+    tid_s = str(thread_id or "").strip()
+    if not pid_s and not tid_s:
+        # Fail closed on missing trusted identity: no snapshot id rides the
+        # manifest (the producer below fails closed the same way).
+        bead_ids, commitment_ids = [], []
+    else:
+        generic_commitments, _anchor_commitments = _scope_snapshot_commitments(
+            snapshot.get("open_commitments"), project_id=pid_s, thread_id=tid_s
+        )
+        # Beads ride only with trusted provenance: the scoped gather stamps
+        # every row with the project binding it probed under, and a supplied
+        # row that conflicts with -- or states no -- trusted project id is
+        # rejected. The fence also fails closed without a trusted project id,
+        # so a projectless seat never carries bead ids.
+        raw_beads = _scope_snapshot_beads(snapshot.get("open_beads"), project_id=pid_s)
+        bead_ids, commitment_ids = _durable_ids_from_snapshot(raw_beads, generic_commitments)
+    decision_records = _rotation_decision_records(
+        project_id=project_id, thread_id=thread_id, role=role, ledger_path=ledger_path
+    )
+    facts = _gather_rotation_context_facts(
+        cwd=cwd,
+        project_id=project_id,
+        thread_id=thread_id,
+        srv=srv,
+        memory_dir=memory_dir,
+        pr_binding=pr_binding,
+        unread_inbox_count=unread_inbox_count,
+    )
+    try:
+        return _bootstrap_contract.build_bootstrap_payload(
+            role=role,
+            project_id=project_id,
+            bead_ids=bead_ids,
+            commitment_ids=commitment_ids,
+            decision_records=decision_records,
+            inbox_count=facts.get("inbox_count"),
+            optional_sections=_rotation_optional_sections(facts),
+            max_chars=max_chars,
+            include_reminder=include_reminder,
+        )
+    except Exception:
+        return None
+
+
+def inject_rotation_bootstrap_context(
+    prompt_text,
+    *,
+    cwd=None,
+    project_id=None,
+    thread_id=None,
+    role=None,
+    srv=None,
+    pr_binding=None,
+    unread_inbox_count=None,
+    memory_dir=None,
+    ledger_path=None,
+    snapshot=None,
+    max_chars=ROTATION_SESSION_CONTEXT_MAX_CHARS,
+    include_reminder=True,
+    enabled=True,
+):
+    """Prefix a rotation handoff brief with the canonical bootstrap block, at most once.
+
+    wp-4y0.48 PR2a: the rotation counterpart of :func:`inject_session_start_context`.
+    Idempotence mirrors the legacy frame: a prompt that already carries the
+    contract block marker or the legacy ``[Session Context]`` frame is
+    returned unchanged; a prompt that already carries the session-init
+    reminder is built without a second copy. Disabled config, a missing
+    contract module or an unexpected failure on the contract path all fall
+    back to the legacy ``inject_session_start_context`` delivery, so the
+    fresh shift's first prompt never regresses.
+    """
+    base = "" if prompt_text is None else str(prompt_text)
+    if _bootstrap_contract is not None:
+        if _bootstrap_contract.BLOCK_MARKER in base or "[Session Context]" in base:
+            return base
+        effective_reminder = include_reminder
+        if effective_reminder and _bootstrap_contract.reminder_marker() in base:
+            effective_reminder = False
+        payload = build_rotation_bootstrap_payload(
+            cwd=cwd,
+            project_id=project_id,
+            thread_id=thread_id,
+            role=role,
+            srv=srv,
+            pr_binding=pr_binding,
+            unread_inbox_count=unread_inbox_count,
+            memory_dir=memory_dir,
+            ledger_path=ledger_path,
+            snapshot=snapshot,
+            max_chars=max_chars,
+            include_reminder=effective_reminder,
+            enabled=enabled,
+        )
+        if payload is not None:
+            try:
+                return _bootstrap_contract.embed_bootstrap(base, payload=payload)
+            except Exception:
+                pass
+    return inject_session_start_context(
+        base,
+        cwd=cwd,
+        project_id=project_id,
+        thread_id=thread_id,
+        srv=srv,
+        pr_binding=pr_binding,
+        unread_inbox_count=unread_inbox_count,
+        max_chars=max_chars,
+        enabled=enabled,
+        memory_dir=memory_dir,
+        include_init_reminder=include_reminder,
+    )
 
 
 # --- alpha roster link maintenance --------------------------------------------
@@ -1242,30 +1687,112 @@ def rotate_harness_thread(
             is_den_lead_thread = False
         project_id = "" if is_den_lead_thread else _resolve_project_id(srv, old_canonical_id, old_aliases, meta_dict)
         base_brief = srv._build_compaction_brief("harness", run_id, note=note)
-        anchor_block = ""
-        if "## Live Task & Queue State (Zero-Drop Anchor)" not in str(base_brief or ""):
-            try:
-                import task_ledger
-                anchor_block = task_ledger.collect_live_anchor_for_session(
-                    srv=srv,
-                    project_id=project_id,
-                    cwd=target_cwd,
-                    thread_id=old_canonical_id,
-                )
-            except Exception:
-                anchor_block = ""
+        # wp-4y0.48 PR2a: one fail-open read-only scoped durable snapshot feeds
+        # both the Zero-Drop Anchor and the rotation bootstrap manifest's id
+        # lists -- ids come from the gathering, never parsed out of rendered
+        # anchor text, and never gathered twice.
+        live_snapshot = _collect_rotation_live_snapshot(
+            srv, project_id, target_cwd, old_canonical_id
+        )
+        # wp-4y0.48 PR2a follow-up: the anchor is scoped to this seat's trusted
+        # identity -- role-gated or foreign-origin decision cards never ride it,
+        # legacy unscoped decisions ride only for their originating thread, and
+        # bead rows must state the trusted project (the scoped gather stamps
+        # them under the binding it probed). The compaction brief's own anchor
+        # tail is built role-blind and is UNVERIFIED: when one is present it is
+        # stripped at the exact heading boundary whether or not the fresh
+        # scoped anchor renders -- a renderer or gather failure never keeps
+        # excluded decision ids or titles alive. The non-anchor handoff text
+        # (everything before the heading) and the archived-shift Recall footer
+        # are always preserved; historical conversation lives in the events
+        # file and is never touched. On failure a safe minimal anchor (the
+        # heading plus one honest line, no ids, no unverified text) replaces
+        # the tail, and every failure or omission is diagnosed.
+        base_brief_text = str(base_brief or "")
+        anchor_heading = "## Live Task & Queue State (Zero-Drop Anchor)"
+        has_existing_anchor = anchor_heading in base_brief_text
+        handoff_diagnostics: list = []
+        if not isinstance(live_snapshot, dict) or not all(
+            isinstance(live_snapshot.get(_key), list)
+            for _key in ("open_beads", "unread_inbox", "open_commitments")
+        ):
+            # The gather itself failed (individual probe failures inside it fail
+            # open by design): the durable ids below may be incomplete -- say
+            # so instead of rendering a silently thin manifest.
+            handoff_diagnostics.append({
+                "stage": "snapshot",
+                "reason": "gather_failed_ids_may_be_incomplete",
+            })
+        fresh_anchor = ""
+        try:
+            import task_ledger
+            _generic_commitments, anchor_commitments = task_ledger.scope_durable_snapshot_commitments(
+                live_snapshot.get("open_commitments") or [],
+                project_id=project_id,
+                thread_id=old_canonical_id,
+            )
+            anchor_beads = task_ledger.scope_durable_snapshot_beads(
+                live_snapshot.get("open_beads") or [],
+                project_id=project_id,
+            )
+            fresh_anchor = task_ledger.build_zero_drop_anchor(
+                open_beads=anchor_beads,
+                unread_inbox=live_snapshot.get("unread_inbox") or [],
+                open_commitments=anchor_commitments,
+            )
+        except Exception:
+            fresh_anchor = ""
+        if has_existing_anchor:
+            # Fail closed: the unverified role-blind tail is stripped at the
+            # exact heading boundary on success AND on failure alike -- only
+            # the structured tail goes, never the handoff text before it.
+            base_brief = base_brief_text[: base_brief_text.index(anchor_heading)].rstrip()
+        else:
+            base_brief = base_brief_text
+        if not fresh_anchor:
+            # Never reuse unverified ids or text: a safe minimal anchor stands
+            # in when possible; when even that cannot render, the anchor is
+            # omitted -- and the diagnostic says so either way.
+            fresh_anchor = _safe_minimal_rotation_anchor(anchor_heading)
+            stage = "anchor_refresh" if has_existing_anchor else "anchor"
+            if fresh_anchor:
+                handoff_diagnostics.append({
+                    "stage": stage,
+                    "reason": (
+                        "refresh_failed_safe_minimal_anchor" if has_existing_anchor
+                        else "build_failed_safe_minimal_anchor"
+                    ),
+                })
+            else:
+                handoff_diagnostics.append({
+                    "stage": stage,
+                    "reason": (
+                        "refresh_failed_anchor_omitted" if has_existing_anchor
+                        else "build_failed_anchor_omitted"
+                    ),
+                })
         handoff_brief = build_rotation_handoff_brief(
             base_brief,
             old_canonical_id,
             old_shift_num,
-            anchor_block=anchor_block,
+            anchor_block=fresh_anchor,
         )
-        handoff_brief = inject_session_start_context(
+        # wp-4y0.48 PR2a: the fresh shift's first prompt carries the canonical
+        # bootstrap contract block (critical checklist + durable manifest + the
+        # legacy optional facts under the 2800-char rotation budget), built from
+        # this seat's trusted meta identity only -- never guessed from prompt or
+        # task text. Disabled config, a missing contract module or an unexpected
+        # failure fall back to the legacy [Session Context] frame inside the
+        # wrapper, so the handoff delivery never regresses.
+        trusted_role = str(meta_dict.get("role") or enriched.get("role") or "")
+        handoff_brief = inject_rotation_bootstrap_context(
             handoff_brief,
             cwd=target_cwd,
             project_id=project_id,
             thread_id=old_canonical_id,
+            role=trusted_role,
             srv=srv,
+            snapshot=live_snapshot,
             max_chars=ROTATION_SESSION_CONTEXT_MAX_CHARS,
         )
         handoff_brief = srv._strip_nul_bytes(handoff_brief)
@@ -1380,20 +1907,20 @@ def rotate_harness_thread(
             started_event["previous_cwd"] = meta_dict.get("cwd") or ""
         _append_event(new_events_path, started_event)
 
-        _append_event(
-            events_path,
-            {
-                "type": "harness_rotation",
-                "direction": "retired",
-                "timestamp": now,
-                "from_id": old_canonical_id,
-                "to_id": new_canonical_id,
-                "shift_number": new_shift_num,
-                "reason": reason_code,
-                "reason_text": final_reason_text,
-                "archived_children_count": archived_children_count,
-            },
-        )
+        retired_event = {
+            "type": "harness_rotation",
+            "direction": "retired",
+            "timestamp": now,
+            "from_id": old_canonical_id,
+            "to_id": new_canonical_id,
+            "shift_number": new_shift_num,
+            "reason": reason_code,
+            "reason_text": final_reason_text,
+            "archived_children_count": archived_children_count,
+        }
+        if handoff_diagnostics:
+            retired_event["handoff_diagnostics"] = handoff_diagnostics
+        _append_event(events_path, retired_event)
         try:
             srv._update_harness_meta_atomic(
                 meta_path,
@@ -1550,6 +2077,7 @@ def rotate_harness_thread(
             "summary": handoff_brief,
             "timestamp": now,
             "meta": new_meta_enriched,
+            "handoff_diagnostics": handoff_diagnostics,
         }
 
 
@@ -2247,6 +2775,7 @@ __all__ = [
     "NEVER_ROTATABLE_ROLES",
     "RECALL_CHILD_INDEX_LIMIT",
     "SESSION_CONTEXT_MAX_CHARS",
+    "ROTATION_SESSION_CONTEXT_MAX_CHARS",
     "get_auto_rotate_config",
     "validate_auto_rotate_config_updates",
     "is_rotatable_role",
@@ -2256,6 +2785,8 @@ __all__ = [
     "build_rotation_handoff_brief",
     "build_session_start_context",
     "inject_session_start_context",
+    "build_rotation_bootstrap_payload",
+    "inject_rotation_bootstrap_context",
     "update_alpha_roster_thread_link",
     "rotate_harness_thread",
     "resolve_live_shift_leaf",
