@@ -1363,6 +1363,139 @@ def inject_rotation_bootstrap_context(
     )
 
 
+# --- fresh launch bootstrap contract integration (wp-4y0.48 PR2b B1) -----------
+
+
+def build_launch_bootstrap_payload(
+    *,
+    cwd=None,
+    project_id=None,
+    thread_id=None,
+    role=None,
+    srv=None,
+    pr_binding=None,
+    unread_inbox_count=None,
+    memory_dir=None,
+    ledger_path=None,
+    snapshot=None,
+    max_chars=SESSION_CONTEXT_MAX_CHARS,
+    include_reminder=True,
+    enabled=True,
+):
+    """Assemble a fresh launch seat's canonical bootstrap payload (wp-4y0.48 PR2b B1).
+
+    A thin adapter over the identity-generic PR2a machinery
+    (:func:`build_rotation_bootstrap_payload`): the caller states the NEW
+    seat's trusted identity -- the validated meta role, the new canonical
+    thread id, the already-resolved project id and the launch cwd -- and the
+    same scoped snapshot fence, wp-36c.8 decision producer and named optional
+    sections run against it, on the 1500-char fresh-launch optional budget
+    (the critical sections are excluded from it and always render in full).
+
+    A brand-new seat has no predecessor thread: the producer's exact-thread
+    match never surfaces another thread's decisions, scope is never guessed
+    from the prompt or the cwd beyond the already-resolved project, and a
+    projectless seat (Den Lead / #den auditor) fails closed on every
+    cwd-derived bead or commitment id. Returns ``None`` under the same
+    conditions as :func:`build_rotation_bootstrap_payload` (injection
+    disabled, a missing contract module or an internal failure); the
+    injection wrapper then keeps the legacy ``[Session Context]`` delivery.
+    """
+    return build_rotation_bootstrap_payload(
+        cwd=cwd,
+        project_id=project_id,
+        thread_id=thread_id,
+        role=role,
+        srv=srv,
+        pr_binding=pr_binding,
+        unread_inbox_count=unread_inbox_count,
+        memory_dir=memory_dir,
+        ledger_path=ledger_path,
+        snapshot=snapshot,
+        max_chars=max_chars,
+        include_reminder=include_reminder,
+        enabled=enabled,
+    )
+
+
+def inject_launch_bootstrap_context(
+    prompt_text,
+    *,
+    cwd=None,
+    project_id=None,
+    thread_id=None,
+    role=None,
+    srv=None,
+    pr_binding=None,
+    unread_inbox_count=None,
+    memory_dir=None,
+    ledger_path=None,
+    snapshot=None,
+    max_chars=SESSION_CONTEXT_MAX_CHARS,
+    include_reminder=True,
+    enabled=True,
+):
+    """Prefix a fresh launch prompt with the canonical bootstrap block, at most once.
+
+    wp-4y0.48 PR2b B1: the fresh-launch counterpart of
+    :func:`inject_rotation_bootstrap_context`, built from the new seat's own
+    trusted identity via :func:`build_launch_bootstrap_payload` on the
+    1500-char fresh-launch budget.
+
+    Idempotence differs from the rotation wrapper on purpose: a prompt that
+    already carries the canonical ``BLOCK_MARKER`` is returned unchanged, but
+    a legacy ``[Session Context]`` marker in the base prompt never BYPASSES
+    the critical bootstrap on a trusted fresh launch -- it only suppresses
+    the reminder copy the block would otherwise add, so the final prompt
+    still carries exactly one reminder.
+
+    Disabled config, a missing contract module or an unexpected failure on
+    the contract path all fall back to the legacy :func:`inject_session_start_context`
+    delivery, so a fresh prompt never regresses; that fallback applies its own
+    reminder suppression. Old callsites of :func:`inject_session_start_context`
+    (callback delivery, post-reply continuity) keep the legacy frame untouched.
+    """
+    base = "" if prompt_text is None else str(prompt_text)
+    if _bootstrap_contract is not None:
+        if _bootstrap_contract.BLOCK_MARKER in base:
+            return base
+        effective_reminder = include_reminder
+        if effective_reminder and _bootstrap_contract.reminder_marker() in base:
+            effective_reminder = False
+        payload = build_launch_bootstrap_payload(
+            cwd=cwd,
+            project_id=project_id,
+            thread_id=thread_id,
+            role=role,
+            srv=srv,
+            pr_binding=pr_binding,
+            unread_inbox_count=unread_inbox_count,
+            memory_dir=memory_dir,
+            ledger_path=ledger_path,
+            snapshot=snapshot,
+            max_chars=max_chars,
+            include_reminder=effective_reminder,
+            enabled=enabled,
+        )
+        if payload is not None:
+            try:
+                return _bootstrap_contract.embed_bootstrap(base, payload=payload)
+            except Exception:
+                pass
+    return inject_session_start_context(
+        base,
+        cwd=cwd,
+        project_id=project_id,
+        thread_id=thread_id,
+        srv=srv,
+        pr_binding=pr_binding,
+        unread_inbox_count=unread_inbox_count,
+        max_chars=max_chars,
+        enabled=enabled,
+        memory_dir=memory_dir,
+    )
+
+
 # --- alpha roster link maintenance --------------------------------------------
 
 
@@ -2787,6 +2920,8 @@ __all__ = [
     "inject_session_start_context",
     "build_rotation_bootstrap_payload",
     "inject_rotation_bootstrap_context",
+    "build_launch_bootstrap_payload",
+    "inject_launch_bootstrap_context",
     "update_alpha_roster_thread_link",
     "rotate_harness_thread",
     "resolve_live_shift_leaf",

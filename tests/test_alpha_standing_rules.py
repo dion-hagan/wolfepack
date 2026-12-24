@@ -22,6 +22,7 @@ from tests._isolation import install_test_sandbox  # noqa: E402
 
 install_test_sandbox()
 
+import bootstrap_contract as _bootstrap_contract  # noqa: E402
 import server as _server  # noqa: E402
 
 NUL = chr(0)
@@ -161,9 +162,10 @@ class PostLaunchAlphaInjectionTests(unittest.TestCase):
                 handler._post_launch(self._payload(tmp, tier="alpha"))
             self.assertEqual(handler.responses[0][0], 202)
             kwargs = mocks["warm"].call_args.kwargs
-            # wp-4y0.46: the shared session-init reminder frame now always
-            # leads the prompt; the Alpha notice follows exactly once.
-            self.assertTrue(kwargs["prompt_text"].startswith("[Session Context]\n"),
+            # wp-4y0.48 PR2b B1: the canonical bootstrap block (carrying the
+            # shared session-init reminder exactly once) now leads the prompt;
+            # the Alpha notice follows exactly once.
+            self.assertTrue(kwargs["prompt_text"].startswith(_bootstrap_contract.BLOCK_MARKER),
                             kwargs["prompt_text"][:80])
             self.assertEqual(kwargs["prompt_text"].count(_server._ALPHA_STANDING_RULE_NOTICE), 1)
             self.assertIn("[Session Init Reminder]", kwargs["prompt_text"])
@@ -178,8 +180,9 @@ class PostLaunchAlphaInjectionTests(unittest.TestCase):
                 handler._post_launch(self._payload(tmp, tier="alpha"))
             self.assertEqual(handler.responses[0][0], 202)
             kwargs = mocks["agy"].call_args.kwargs
-            # wp-4y0.46: the reminder frame leads; the Alpha notice follows once.
-            self.assertTrue(kwargs["prompt_text"].startswith("[Session Context]\n"),
+            # wp-4y0.48 PR2b B1: the canonical bootstrap block leads; the Alpha
+            # notice follows once.
+            self.assertTrue(kwargs["prompt_text"].startswith(_bootstrap_contract.BLOCK_MARKER),
                             kwargs["prompt_text"][:80])
             self.assertEqual(kwargs["prompt_text"].count(_server._ALPHA_STANDING_RULE_NOTICE), 1)
             self.assertIn("Ship the widget", kwargs["prompt_text"])
@@ -196,8 +199,9 @@ class PostLaunchAlphaInjectionTests(unittest.TestCase):
                 body = pathlib.Path(task_file).read_text(encoding="utf-8")
             finally:
                 pathlib.Path(task_file).unlink(missing_ok=True)
-            # wp-4y0.46: the reminder frame leads; the Alpha notice follows once.
-            self.assertTrue(body.startswith("[Session Context]\n"), body[:80])
+            # wp-4y0.48 PR2b B1: the canonical bootstrap block leads; the Alpha
+            # notice follows once.
+            self.assertTrue(body.startswith(_bootstrap_contract.BLOCK_MARKER), body[:80])
             self.assertEqual(body.count(_server._ALPHA_STANDING_RULE_NOTICE), 1)
             self.assertIn("[Session Init Reminder]", body)
 
@@ -224,9 +228,10 @@ class PostLaunchAlphaInjectionTests(unittest.TestCase):
                 self.assertEqual(handler.responses[0][0], 202)
                 text = mocks["warm"].call_args.kwargs["prompt_text"]
                 self.assertNotIn(_server._ALPHA_STANDING_RULE_NOTICE, text)
-                # wp-4y0.46: beta/pup launches get no Alpha notice, but the
-                # shared session-init reminder frame always leads the prompt.
-                self.assertTrue(text.startswith("[Session Context]\n"), text[:80])
+                # wp-4y0.48 PR2b B1: beta/pup launches get no Alpha notice, but
+                # the canonical bootstrap block (carrying the shared session-init
+                # reminder) always leads the prompt.
+                self.assertTrue(text.startswith(_bootstrap_contract.BLOCK_MARKER), text[:80])
                 self.assertIn("[Session Init Reminder]", text)
                 self.assertTrue(text.endswith("Ship the widget"))
 

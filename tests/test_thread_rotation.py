@@ -2134,5 +2134,182 @@ class RotationBootstrapWrapperTests(unittest.TestCase):
             self.assertNotIn("mail-foreign", [m["id"] for m in snap["unread_inbox"]])
 
 
+class LaunchBootstrapAdapterTests(unittest.TestCase):
+    """wp-4y0.48 PR2b B1: the fresh-launch bootstrap adapter, wrapper-level.
+
+    No server and no live state: explicit snapshot/ledger inputs in a tmp dir,
+    the same fenced producer the rotation path uses, on the 1500-char
+    fresh-launch optional budget. The new seat states only its own identity --
+    a brand-new canonical thread never inherits another thread's decisions.
+    """
+
+    def _inject(self, base="brief", **kwargs):
+        kwargs.setdefault("project_id", "proj-x")
+        kwargs.setdefault("thread_id", "harness:t-new")
+        kwargs.setdefault("role", "pup")
+        kwargs.setdefault("snapshot", {})
+        kwargs.setdefault("unread_inbox_count", 0)
+        return _tr.inject_launch_bootstrap_context(base, **kwargs)
+
+    def _block_of(self, text):
+        start = text.index(_bc.BLOCK_MARKER)
+        end = text.index(_bc.BLOCK_END_MARKER) + len(_bc.BLOCK_END_MARKER)
+        return text[start:end]
+
+    def test_launch_block_leads_with_pup_context_and_one_reminder(self):
+        out = self._inject("Ship the report page")
+        self.assertTrue(out.startswith(_bc.BLOCK_MARKER), out[:80])
+        block = self._block_of(out)
+        self.assertIn(
+            "Bootstrap contract v%d | role: pup | project: proj-x" % _bc.BOOTSTRAP_CONTRACT_VERSION,
+            block,
+        )
+        self.assertIn("Critical checklist (role: pup):", block)
+        self.assertIn("Durable manifest:", block)
+        self.assertEqual(out.count(_bc.reminder_marker()), 1)
+        self.assertTrue(out.endswith("Ship the report page"))
+
+    def test_reviewer_role_gets_the_readonly_checklist_not_the_pup_one(self):
+        out = self._inject("Review the diff", role="reviewer")
+        block = self._block_of(out)
+        self.assertIn("Bootstrap contract v%d | role: reviewer | project: proj-x"
+                      % _bc.BOOTSTRAP_CONTRACT_VERSION, block)
+        self.assertIn("Review read-only", block)
+        self.assertNotIn("Build only the assigned Bead", block)
+        pup = self._block_of(self._inject("Build the thing"))
+        self.assertIn("Build only the assigned Bead", pup)
+        self.assertNotIn("Review read-only", pup)
+
+    def test_idempotent_on_canonical_block_and_single_reminder(self):
+        out = self._inject()
+        again = self._inject(out)
+        self.assertEqual(again, out)
+        self.assertEqual(out.count(_bc.reminder_marker()), 1)
+        reminder = _bc.reminder_marker()
+        base = reminder + "\ninit text\nbrief"
+        once = self._inject(base)
+        self.assertEqual(once.count(reminder), 1)
+        self.assertIn(_bc.BLOCK_MARKER, once)
+
+    def test_legacy_frame_never_bypasses_critical_bootstrap(self):
+        legacy = "[Session Context]\nx\n[/Session Context]\nbrief"
+        out = self._inject(legacy)
+        # The legacy marker suppresses only the reminder copy: the canonical
+        # block still rides, the legacy frame is kept, one reminder total.
+        self.assertIn(_bc.BLOCK_MARKER, out)
+        self.assertIn("[Session Context]", out)
+        self.assertEqual(out.count(_bc.reminder_marker()), 1)
+        self.assertTrue(out.endswith(legacy))
+
+    def test_projectless_seat_fails_closed_on_snapshot_ids(self):
+        snap = {
+            "open_beads": [{"id": "wp-secret.1", "status": "open"}],
+            "unread_inbox": [],
+            "open_commitments": [{"id": "cmt_secret01", "status": "open"}],
+        }
+        out = self._inject("den work", project_id="", thread_id="", snapshot=snap)
+        self.assertIn(_bc.BLOCK_MARKER, out)
+        self.assertNotIn("wp-secret.1", out)
+        self.assertNotIn("cmt_secret01", out)
+        self.assertIn("beads=0 commitments=0", self._block_of(out))
+
+    def test_foreign_snapshot_rows_are_fenced(self):
+        snap = {
+            "open_beads": [{"id": "wp-foreign.1", "status": "open", "project_id": "proj-Y"}],
+            "unread_inbox": [],
+            "open_commitments": [{"id": "cmt_foreign1", "status": "open",
+                                  "project_id": "proj-Y", "thread_id": "harness:t-new"}],
+        }
+        out = self._inject("work", snapshot=snap)
+        block = self._block_of(out)
+        self.assertNotIn("wp-foreign.1", block)
+        self.assertNotIn("cmt_foreign1", block)
+        self.assertIn("beads=0 commitments=0", block)
+
+    def test_other_thread_decisions_never_ride_a_fresh_seat(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            ledger_path = pathlib.Path(tmp) / "ledger.jsonl"
+            elsewhere = _task_ledger.record_commitment(
+                title="Decision for another thread",
+                kind="decision_card",
+                project_id="proj-x",
+                thread_id="harness:elsewhere",
+                scope="routine",
+                roles=["beta"],
+                card_key="ceo:elsewhere",
+                card_key_explicit=True,
+                path=str(ledger_path),
+            )
+            # Positive control: the producer's exact project+thread+role match
+            # still rides, so the fence is thread identity -- not a dead probe.
+            own = _task_ledger.record_commitment(
+                title="Decision for this seat",
+                kind="decision_card",
+                project_id="proj-x",
+                thread_id="harness:t-new",
+                scope="routine",
+                roles=["pup"],
+                card_key="ceo:own-thread",
+                card_key_explicit=True,
+                path=str(ledger_path),
+            )
+            rid = str(elsewhere.get("id") or "")
+            own_id = str(own.get("id") or "")
+            self.assertTrue(rid and own_id)
+            out = self._inject("work", ledger_path=str(ledger_path))
+            self.assertNotIn(rid, out)
+            self.assertNotIn("ceo:elsewhere", out)
+            self.assertIn(own_id, out)
+            self.assertIn("ceo:own-thread", out)
+
+    def test_default_budget_is_1500_and_critical_survives_starvation(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            cwd = pathlib.Path(tmp)
+            (cwd / "role.local.md").write_text("Role line. " * 200, encoding="utf-8", newline="\n")
+            payload = _tr.build_launch_bootstrap_payload(
+                cwd=str(cwd), project_id="proj-x", thread_id="harness:t-new", role="pup",
+                snapshot={}, unread_inbox_count=0,
+            )
+            self.assertIsNotNone(payload)
+            self.assertEqual(payload["budget"]["max_chars"], 1500)
+            self.assertEqual(payload["omissions"], [])
+            self.assertTrue(any(s["name"] == "role_summary" and s["status"] == "included"
+                                for s in payload["optional_sections"]))
+            # A starved optional budget clips with an explicit omission
+            # diagnostic; the critical sections never shrink.
+            starved = _tr.build_launch_bootstrap_payload(
+                cwd=str(cwd), project_id="proj-x", thread_id="harness:t-new", role="pup",
+                snapshot={}, unread_inbox_count=0, max_chars=0,
+            )
+            self.assertTrue(any(d.get("reason") in ("budget_exhausted", "budget_clipped")
+                                for d in starved["omissions"]), str(starved["omissions"]))
+            text = starved["text"]
+            self.assertIn("Critical checklist (role: pup):", text)
+            self.assertIn("Durable manifest:", text)
+            self.assertIn(_bc.reminder_marker(), text)
+            self.assertNotIn("Role line.", text)
+
+    def test_disabled_config_opt_out_and_missing_contract_fall_back(self):
+        out = _tr.inject_launch_bootstrap_context(
+            "brief", srv=_DisabledContextSrv(), project_id="proj-x",
+            thread_id="harness:t-new", role="pup", snapshot={},
+        )
+        self.assertEqual(out, "brief")
+        self.assertEqual(
+            _tr.inject_launch_bootstrap_context(
+                "brief", enabled=False, project_id="proj-x",
+                thread_id="harness:t-new", role="pup", snapshot={},
+            ),
+            "brief",
+        )
+        self.assertIsNone(_tr.build_launch_bootstrap_payload(role="pup", enabled=False))
+        with mock.patch.object(_tr, "_bootstrap_contract", None):
+            out = _tr.inject_launch_bootstrap_context(
+                "brief", project_id="proj-x", thread_id="harness:t-new", role="pup",
+            )
+        self.assertNotIn("[Session Bootstrap]", out)
+        self.assertIn("[Session Context]", out)
+
+
 if __name__ == "__main__":
     unittest.main()
