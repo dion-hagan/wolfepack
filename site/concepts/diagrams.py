@@ -31,9 +31,9 @@ def _render_simulator_mount(visual_id: str, visual_focus: str, concept_title: st
             "Slide local Basalt concurrency from 1 to 8 Pups to see why the 2B / 2R (4-slot) cap stays fast while slot 5+ collapses throughput.",
         ),
         "pulse-window": (
-            "Interactive Timeline · :00 / :30 Release Checkpoint",
+            "Interactive Timeline · Hourly :00 Release Checkpoint",
             "Pulse Window Scrubber",
-            "Scrub across a 30-minute Pulse cycle to watch Sprint, Wind-Down (-5m), Lock Drain (+3m grace), and 7.4s Auto-Resume.",
+            "Scrub across a 60-minute (hourly) Pulse cycle to watch Sprint, Wind-Down (-5m), Lock Drain (+3m grace), and 7.4s Auto-Resume.",
         ),
         "pack-hierarchy": (
             "Interactive Org Explorer · Click Any Tier",

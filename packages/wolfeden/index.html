@@ -25154,7 +25154,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
             <div class="pulse-settings-grid">
               <div class="pulse-settings-field mono">
                 <span class="help-label-row"><label for="pulseIntervalInput">Interval (min):</label><button type="button" class="help-tip-btn" data-help-tip="settings.pulse_interval" aria-label="Help: Pulse Interval (min)" aria-expanded="false">?</button></span>
-                <input id="pulseIntervalInput" class="pulse-settings-input" type="number" min="10" max="60" step="5" value="30">
+                <input id="pulseIntervalInput" class="pulse-settings-input" type="number" min="10" max="60" step="5" value="60">
               </div>
               <div class="pulse-settings-field mono">
                 <span class="help-label-row"><label for="pulseWindDownInput">Wind-down (min):</label><button type="button" class="help-tip-btn" data-help-tip="settings.pulse_wind_down" aria-label="Help: Pulse Wind-Down (min)" aria-expanded="false">?</button></span>
@@ -25165,7 +25165,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
                 <input id="pulseGraceInput" class="pulse-settings-input" type="number" min="30" max="600" step="30" value="180">
               </div>
             </div>
-            <div style="font-size:11.5px;color:var(--muted);padding-left:22px">Aligns release windows to the clock (e.g. :00/:30), warns agents during wind-down, drains gracefully at lock, and auto-resumes Lead Alphas on boot.</div>
+            <div style="font-size:11.5px;color:var(--muted);padding-left:22px">Aligns release windows to the clock (default: hourly at :00), warns agents during wind-down, drains gracefully at lock, and auto-resumes Lead Alphas on boot.</div>
           </div>
         </div>
 
@@ -48605,7 +48605,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     if (typeof data.pulse_enabled === "boolean") {
       state.pulseConfig = {
         pulse_enabled: Boolean(data.pulse_enabled),
-        pulse_interval_min: Number(data.pulse_interval_min || 30),
+        pulse_interval_min: Number(data.pulse_interval_min || 60),
         pulse_wind_down_min: Number(data.pulse_wind_down_min || 5),
         pulse_grace_sec: Number(data.pulse_grace_sec || 180),
         pulse_skip_if_clean: Boolean(data.pulse_skip_if_clean !== false),
@@ -58404,7 +58404,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
   }
   if (el.pulseIntervalInput) {
     el.pulseIntervalInput.addEventListener("change", function () {
-      const iv = Math.max(10, Math.min(60, parseInt(el.pulseIntervalInput.value, 10) || 30));
+      const iv = Math.max(10, Math.min(60, parseInt(el.pulseIntervalInput.value, 10) || 60));
       const curWd = Math.max(1, Math.min(15, parseInt((el.pulseWindDownInput && el.pulseWindDownInput.value) || "5", 10) || 5));
       const patch = { pulse_interval_min: iv };
       if (curWd >= iv) patch.pulse_wind_down_min = Math.max(1, iv - 1);
@@ -58413,7 +58413,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
   }
   if (el.pulseWindDownInput) {
     el.pulseWindDownInput.addEventListener("change", function () {
-      const iv = Math.max(10, Math.min(60, parseInt((el.pulseIntervalInput && el.pulseIntervalInput.value) || "30", 10) || 30));
+      const iv = Math.max(10, Math.min(60, parseInt((el.pulseIntervalInput && el.pulseIntervalInput.value) || "60", 10) || 60));
       const wd = Math.max(1, Math.min(Math.min(15, iv - 1), parseInt(el.pulseWindDownInput.value, 10) || 5));
       savePulseConfigPatch({ pulse_wind_down_min: wd });
     });
@@ -70701,7 +70701,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     "settings.pulse_interval": {
       title: "Pulse Interval (min)",
       surface: "Settings",
-      body: "Clock-aligned cadence (e.g. every 30 minutes at :00/:30) for Pulse release-window checkpoints that drain, restart if drifted, and resume Lead Alphas.",
+      body: "Clock-aligned cadence (default: every hour at :00) for Pulse release-window checkpoints that drain, restart if drifted, and resume Lead Alphas.",
       meta: "Range: 10–60 min. Enable 'Skip if clean' to avoid unnecessary restarts."
     },
     "settings.pulse_wind_down": {

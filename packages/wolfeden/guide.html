@@ -2527,7 +2527,7 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
 
             <text x="380" y="128" text-anchor="middle" class="d-sub" font-size="11">Safety while unattended: Auto-Failover &middot; Low-Spend Mode &middot; Tier-3 Walls &middot; ngrok OAuth</text>
           </svg>
-          <div class="diagram-caption">Zero-token cron triggers wake Alphas only when needed; Pulse windows (<code>:00/:30</code>) coordinate safe checkpoints and restarts.</div>
+          <div class="diagram-caption">Zero-token cron triggers wake Alphas only when needed; Pulse windows (hourly at <code>:00</code> by default) coordinate safe checkpoints and restarts.</div>
         </div>
       </div>
 
@@ -2541,7 +2541,7 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
               <tr><td>Exact Timing</td><td><code>ExactTiming</code></td><td><code>false</code></td><td><code>true | false</code></td><td>Applies gentle jitter by default to avoid burst load spikes.</td></tr>
               <tr><td>Max Iterations</td><td><code>MaxIterations</code></td><td>Unlimited</td><td>Positive integer</td><td>Automatically stops temporary polling schedules after N runs.</td></tr>
               <tr><td>Standing Daemon</td><td><code>IsDaemon</code></td><td><code>false</code></td><td><code>true | false</code></td><td>Marks standing watchers (e.g. morning report) to persist across tasks.</td></tr>
-              <tr><td>Pulse Checkpoints</td><td><code>GET /api/pulse/status</code></td><td><code>:00/:30</code></td><td>5m wind-down, +3m grace</td><td>Skips restart if clean; holds new Pup spawns during wind-down.</td></tr>
+              <tr><td>Pulse Checkpoints</td><td><code>GET /api/pulse/status</code></td><td>hourly (<code>:00</code>)</td><td>10&ndash;60m interval, 5m wind-down, +3m grace</td><td>Skips restart if clean; holds new Pup spawns during wind-down.</td></tr>
               <tr><td>Incident Watch Loop</td><td><code>/incident-watch</code> skill</td><td>10m + morning</td><td>Read-only responder</td><td>Dispatches scout first, files Bead, builds fix, reviews, summarizes.</td></tr>
               <tr><td><span class="term" tabindex="0" data-term="task-recovery-watchdog">Task Recovery Watchdog</span></td><td><code>builtin-task-recovery</code></td><td><code>*/15</code> (15m)</td><td><code>enabled</code>, <code>interval_minutes</code> <code>1&ndash;1440</code>, <code>min_drop_age_minutes</code></td><td>Built-in zero-token sweep that reconciles dropped Bridge memos, decision cards, and commitments, resurfaces orphaned cards, and auto-files idempotent <code>[Auto-Recovered]</code> Beads. Run it by hand with <code>python &lt;wolfepack-path&gt;/scripts/task-recovery-audit.py</code> (<code>--scan</code> dry, <code>--live</code> to write).</td></tr>
               <tr><td><span class="term" tabindex="0" data-term="sprint-retro-watch">Sprint Retro Watch</span></td><td><code>builtin-sprint-retro</code></td><td><code>15 */3</code> (every 3h at :15)</td><td><code>enabled</code> (default on), <code>model</code>, <code>prompt</code></td><td>Built-in generalized retro Pup: reviews what shipped and what stalled since the last retro, posts a short retro to the Den Lead thread, and files the follow-ups as beads instead of doing the work itself. Ships enabled on every install; on upgrade, legacy custom retro copies are absorbed into it (history and enabled/disabled choice carried over) so the cadence never fires twice.</td></tr>
