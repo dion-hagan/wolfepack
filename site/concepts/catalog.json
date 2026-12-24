@@ -252,13 +252,13 @@
       "title": "Pulse",
       "group_key": "observability-cadence",
       "group": "Observability & Cadence",
-      "summary": "Clock-aligned :00/:30 release checkpoints that let WolfeDen restart cleanly onto fresh code in 7.4 seconds—with a 5-minute wind-down, 3-minute grace, and automatic resume.",
+      "summary": "Clock-aligned hourly :00 release checkpoints (default) that let WolfeDen restart cleanly onto fresh code in 7.4 seconds—with a 5-minute wind-down, 3-minute grace, and automatic resume.",
       "visual_kind": "interactive",
       "visual_id": "pulse-window",
       "visual_focus": "",
       "visual_label": "Pulse Window Scrubber",
       "glance": [
-        {"label": "Cadence", "value": ":00 / :30 clock-aligned windows"},
+        {"label": "Cadence", "value": "Hourly :00 clock-aligned windows (default)"},
         {"label": "Phases", "value": "Sprint → -5m Wind-Down → +3m Grace"},
         {"label": "Zero Waste", "value": "Skip-if-clean + 7.4s auto-resume"}
       ],

@@ -1,7 +1,8 @@
 """Hermetic tests for Pulse Release-Window Checkpoints (wp-4y0.7).
 
 Covers:
-1. Clock-aligned release-window math (:00/:30, 15m, custom intervals, UTC ISO-8601 Z).
+1. Clock-aligned release-window math (hourly :00 shipped default, 30m/15m/custom
+   intervals, UTC ISO-8601 Z).
 2. Config persistence & strict validation via ``GET/PATCH /api/config`` for all 5 keys:
    ``pulse_enabled``, ``pulse_interval_min``, ``pulse_wind_down_min``,
    ``pulse_grace_sec``, ``pulse_skip_if_clean``.
@@ -139,6 +140,49 @@ class TestPulseClockAndConfigMath(unittest.TestCase):
         ):
             with self.assertRaises(ValueError, msg=f"expected ValueError for {bad!r}"):
                 _pulse.validate_pulse_config_updates(bad)
+
+    def test_hourly_shipped_default_window_math(self) -> None:
+        # wp-4y0.49: the shipped default is now 60 minutes -> hourly :00 windows.
+        self.assertEqual(_pulse.DEFAULT_PULSE_INTERVAL_MIN, 60)
+
+        prev_dt, next_dt, sec = _pulse.compute_window_bounds(_utc(2026, 12, 20, 14, 12, 0), 60)
+        self.assertEqual(_pulse.to_utc_iso(prev_dt), "2026-12-20T14:00:00Z")
+        self.assertEqual(_pulse.to_utc_iso(next_dt), "2026-12-20T15:00:00Z")
+        self.assertEqual(sec, 48 * 60)
+
+        # Exactly on a lock boundary: the window starts at :00, a full hour to lock.
+        prev_dt2, next_dt2, sec2 = _pulse.compute_window_bounds(_utc(2026, 12, 20, 14, 0, 0), 60)
+        self.assertEqual(_pulse.to_utc_iso(prev_dt2), "2026-12-20T14:00:00Z")
+        self.assertEqual(_pulse.to_utc_iso(next_dt2), "2026-12-20T15:00:00Z")
+        self.assertEqual(sec2, 60 * 60)
+
+    def test_hourly_default_and_explicit_override_precedence(self) -> None:
+        # Fresh config (no pulse_* keys) -> hourly default; wind-down/grace/skip preserved.
+        fresh = _pulse.normalize_pulse_config(None)
+        self.assertEqual(fresh["pulse_interval_min"], 60)
+        self.assertEqual(fresh["pulse_wind_down_min"], 5)
+        self.assertEqual(fresh["pulse_grace_sec"], 180)
+        self.assertTrue(fresh["pulse_skip_if_clean"])
+        self.assertTrue(fresh["pulse_enabled"])
+
+        # Existing installs keep their explicit override; it wins over the new default.
+        overridden = _pulse.normalize_pulse_config({"pulse_interval_min": 30})
+        self.assertEqual(overridden["pulse_interval_min"], 30)
+        overridden60 = _pulse.normalize_pulse_config({"pulse_interval_min": 60})
+        self.assertEqual(overridden60["pulse_interval_min"], 60)
+
+        # Invalid/missing values fall back to the 60-minute shipped default.
+        junk = _pulse.normalize_pulse_config({"pulse_interval_min": "abc", "pulse_wind_down_min": None})
+        self.assertEqual(junk["pulse_interval_min"], 60)
+
+        # 60 remains a valid explicit value at the top of the 10-60 bound.
+        valid = _pulse.validate_pulse_config_updates({"pulse_interval_min": 60, "pulse_wind_down_min": 5})
+        self.assertEqual(valid["pulse_interval_min"], 60)
+
+        # Demo mode status ships the hourly default too.
+        demo = _pulse.demo_pulse_status()
+        self.assertEqual(demo["interval_min"], 60)
+        self.assertTrue(demo["clock_aligned"])
 
     def test_format_and_inject_pulse_banner(self) -> None:
         # Clean in sprint -> empty banner (0 extra tokens).
@@ -659,6 +703,80 @@ class TestPulseStateMachineAndAPI(_PulseServerMixin, unittest.TestCase):
         self.assertTrue(_restart_drain.is_draining())
 
 
+class TestPulseHourlyDefaultsLifecycle(_PulseServerMixin, unittest.TestCase):
+    """wp-4y0.49: fresh installs ship hourly :00; existing explicit overrides win.
+
+    Hermetic only: each test rewrites its own per-test temp ``cfg_path`` (no live
+    settings, no shared fixture mutation). Config is read fresh from disk on every
+    request and pulse mutations sit behind human auth, so these checks use GET only.
+    """
+
+    def _write_config(self, pulse_keys: dict) -> None:
+        cfg = {"default_cwd": str(self.repo_dir)}
+        cfg.update(pulse_keys)
+        self.cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+
+    def test_fresh_config_ships_hourly_default(self) -> None:
+        # Fresh install: no pulse_* keys on disk at all.
+        self._write_config({})
+
+        st, cfg = self._req("GET", "/api/config")
+        self.assertEqual(st, 200)
+        self.assertTrue(cfg["pulse_enabled"])
+        self.assertEqual(cfg["pulse_interval_min"], 60)
+        self.assertEqual(cfg["pulse_wind_down_min"], 5)
+        self.assertEqual(cfg["pulse_grace_sec"], 180)
+        self.assertTrue(cfg["pulse_skip_if_clean"])
+
+        st, pulse = self._req("GET", "/api/pulse/status")
+        self.assertEqual(st, 200)
+        self.assertEqual(pulse["interval_min"], 60)
+        self.assertEqual(pulse["wind_down_min"], 5)
+        self.assertEqual(pulse["grace_sec"], 180)
+        self.assertTrue(pulse["skip_if_clean"])
+        self.assertTrue(pulse["clock_aligned"], "60-minute default must be clock aligned")
+
+        # Fixed fake clock 14:12: the hourly window locks at 15:00, mid-sprint.
+        self.assertEqual(pulse["next_lock_at"], "2026-12-20T15:00:00Z")
+        self.assertEqual(pulse["seconds_to_lock"], 48 * 60)
+        self.assertEqual(pulse["phase"], "sprint")
+
+    def test_existing_explicit_override_takes_precedence(self) -> None:
+        # Existing install with an explicit 45-minute override: it wins over the new default.
+        self._write_config({"pulse_enabled": True, "pulse_interval_min": 45})
+
+        st, cfg = self._req("GET", "/api/config")
+        self.assertEqual(st, 200)
+        self.assertEqual(cfg["pulse_interval_min"], 45)
+
+        st, pulse = self._req("GET", "/api/pulse/status")
+        self.assertEqual(st, 200)
+        self.assertEqual(pulse["interval_min"], 45)
+        self.assertFalse(pulse["clock_aligned"], "45 % 60 != 0: a 30m-style override is not hourly aligned")
+        # Untouched by this bead: wind-down, grace and skip-if-clean keep shipped defaults.
+        self.assertEqual(pulse["wind_down_min"], 5)
+        self.assertEqual(pulse["grace_sec"], 180)
+        self.assertTrue(pulse["skip_if_clean"])
+
+    def test_config_rewrite_between_requests_is_picked_up(self) -> None:
+        # Same temp config file flipped fresh -> override -> fresh; each GET sees disk state.
+        self._write_config({})
+        st, pulse = self._req("GET", "/api/pulse/status")
+        self.assertEqual(st, 200)
+        self.assertEqual(pulse["interval_min"], 60)
+
+        self._write_config({"pulse_interval_min": 30})
+        st, pulse = self._req("GET", "/api/pulse/status")
+        self.assertEqual(st, 200)
+        self.assertEqual(pulse["interval_min"], 30)
+        self.assertTrue(pulse["clock_aligned"])
+
+        self._write_config({})
+        st, pulse = self._req("GET", "/api/pulse/status")
+        self.assertEqual(st, 200)
+        self.assertEqual(pulse["interval_min"], 60)
+
+
 class TestPulseUIStaticAndPlaywright(_PulseServerMixin, unittest.TestCase):
     """Static DOM/CSS/JS hygiene checks + live Playwright Chromium dark & light test."""
 
@@ -721,6 +839,23 @@ class TestPulseUIStaticAndPlaywright(_PulseServerMixin, unittest.TestCase):
                 tmp_js.write_text(body, encoding="utf-8")
                 proc = subprocess.run([node_bin, "--check", str(tmp_js)], capture_output=True, text=True)
                 self.assertEqual(proc.returncode, 0, f"node --check failed on script #{idx}: {proc.stderr}")
+
+    def test_index_html_hourly_ui_fallbacks(self) -> None:
+        # wp-4y0.49: the settings input default and every client fallback ship 60 minutes.
+        html = INDEX_HTML.read_bytes().decode("utf-8")
+
+        m = re.search(r'<input\s+id="pulseIntervalInput"[^>]*>', html)
+        self.assertIsNotNone(m, "missing #pulseIntervalInput")
+        self.assertIn('value="60"', m.group(0), "interval input default must be 60")
+
+        # Hydrate fallback when the server payload omits the value.
+        self.assertIn("pulse_interval_min: Number(data.pulse_interval_min || 60)", html)
+        # Manual-entry fallbacks when the field is empty or unparseable.
+        self.assertIn("parseInt(el.pulseIntervalInput.value, 10) || 60", html)
+        self.assertIn('|| "60", 10) || 60', html)
+        # User-facing copy says hourly :00.
+        self.assertIn("(default: hourly at :00)", html)
+        self.assertIn("(default: every hour at :00)", html)
 
     @unittest.skipUnless(PLAYWRIGHT_AVAILABLE, "playwright not installed")
     def test_playwright_pulse_pill_popover_and_settings_dark_and_light(self) -> None:

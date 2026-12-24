@@ -5,8 +5,9 @@ Extracted stdlib-only core module for WolfeDen (wp-4y0.7) providing:
 - Validated Pulse configuration keys persisted via ``/api/config``:
   ``pulse_enabled``, ``pulse_interval_min``, ``pulse_wind_down_min``,
   ``pulse_grace_sec``, ``pulse_skip_if_clean``
-- Clock-aligned release window math (e.g. ``:00`` / ``:30`` when
-  ``60 % interval_min == 0``) with strictly UTC ISO-8601 (``Z``) timestamps
+- Clock-aligned release window math (hourly ``:00`` at the 60-minute default;
+  e.g. ``:00`` / ``:30`` when ``interval_min`` is 30 and ``60 % interval_min == 0``)
+  with strictly UTC ISO-8601 (``Z``) timestamps
 - Cached Git drift detection (``git rev-list --count <boot_sha>..HEAD``)
 - Pulse phase state machine:
   ``sprint`` -> ``wind_down`` -> ``lock_drain`` -> ``restarting`` (and ``skipped``)
@@ -38,7 +39,7 @@ from typing import Any, Callable
 import restart_drain as _restart_drain
 
 DEFAULT_PULSE_ENABLED = True
-DEFAULT_PULSE_INTERVAL_MIN = 30
+DEFAULT_PULSE_INTERVAL_MIN = 60
 MIN_PULSE_INTERVAL_MIN = 10
 MAX_PULSE_INTERVAL_MIN = 60
 

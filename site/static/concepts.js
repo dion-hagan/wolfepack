@@ -235,31 +235,31 @@
    * 2. PULSE WINDOW SCRUBBER (Pulse)
    * ========================================================================= */
   function mountPulseWindow(stage) {
-    var minute = 26;
+    var minute = 56;
     var hasDrift = true;
 
     var sliderId = "sim-pulse-minute-slider";
     var sliderLabel = el("label", { className: "sim-control-label", "for": sliderId }, [
-      "Clock offset in :00 / :30 cycle: ",
-      el("strong", { "data-pulse-min-val": "", textContent: ":26" })
+      "Clock offset in hourly :00 cycle: ",
+      el("strong", { "data-pulse-min-val": "", textContent: ":56" })
     ]);
     var slider = el("input", {
       id: sliderId,
       className: "sim-range",
       type: "range",
       min: "0",
-      max: "35",
+      max: "65",
       step: "1",
-      value: "26",
+      value: "56",
       "data-sim-slider": "pulse-minute",
       "aria-label": "Pulse window minute offset"
     });
 
     var phases = [
       { label: "Sprint (:12)", val: 12 },
-      { label: "Wind-Down (:26)", val: 26 },
-      { label: "Lock Drain (:31)", val: 31 },
-      { label: "Auto-Resume (:34)", val: 34 }
+      { label: "Wind-Down (:56)", val: 56 },
+      { label: "Lock Drain (:01)", val: 61 },
+      { label: "Auto-Resume (:04)", val: 64 }
     ];
     var phaseBtns = phases.map(function (p) {
       var b = el("button", {
@@ -310,33 +310,33 @@
           name: "Skip-If-Clean (No Drift)",
           tone: "is-safe",
           bannerText: "No banner injected — running server matches git HEAD",
-          action: "Zero restart needed. Active Alphas, Betas, and Pups continue uninterrupted through :30."
+          action: "Zero restart needed. Active Alphas, Betas, and Pups continue uninterrupted through the :00 window."
         };
       }
-      if (m < 25) {
+      if (m < 55) {
         return {
           key: "sprint",
           name: "Sprint Phase",
           tone: "is-safe",
-          bannerText: "[Pulse: " + (30 - m) + "m to lock | drift: 2 commits | phase: sprint]",
+          bannerText: "[Pulse: " + (60 - m) + "m to lock | drift: 2 commits | phase: sprint]",
           action: "Full speed ahead: spawn Betas and Pups, run tests, and merge PRs normally."
         };
       }
-      if (m < 30) {
+      if (m < 60) {
         return {
           key: "wind_down",
           name: "Wind-Down (-5m)",
           tone: "is-warn",
-          bannerText: "[Pulse: " + (30 - m) + "m to lock | drift: 2 commits | phase: wind_down]",
-          action: "Commit or checkpoint WIP and hold new Pup spawns until the :30 window finishes."
+          bannerText: "[Pulse: " + (60 - m) + "m to lock | drift: 2 commits | phase: wind_down]",
+          action: "Commit or checkpoint WIP and hold new Pup spawns until the :00 window finishes."
         };
       }
-      if (m < 33) {
+      if (m < 63) {
         return {
           key: "lock_drain",
           name: "Lock Drain (+3m Grace)",
           tone: "is-danger",
-          bannerText: "[Pulse: 0m | grace: +" + (33 - m) + "m left | phase: lock_drain]",
+          bannerText: "[Pulse: 0m | grace: +" + (63 - m) + "m left | phase: lock_drain]",
           action: "Finish the current turn cleanly. Server checkpoints Lead Alphas and executes a 7.4s zero-force restart."
         };
       }
@@ -351,7 +351,8 @@
 
     function render() {
       var p = getPhase(minute);
-      var clockStr = ":" + (minute < 10 ? "0" + minute : String(minute));
+      var shownMin = minute % 60;
+      var clockStr = ":" + (shownMin < 10 ? "0" + shownMin : String(shownMin));
       var valSpan = sliderLabel.querySelector("[data-pulse-min-val]");
       if (valSpan) valSpan.textContent = clockStr + " (" + p.name + ")";
 
@@ -377,37 +378,41 @@
       svg.appendChild(svgEl("rect", { class: "csvg-bg", x: 1, y: 1, width: 818, height: 198, rx: 14 }));
 
       var x0 = 40;
-      var totalW = 740;
+      var sprintW = 480; // minutes 0–55 span x0..520
+      var tailW = 260;   // minutes 55–65 (wind-down, lock drain, resume) span 520..780 (tail zoomed for legibility)
       function xAt(mVal) {
-        return Math.round(x0 + (mVal / 35) * totalW);
+        if (mVal <= 55) return Math.round(x0 + (mVal / 55) * sprintW);
+        return Math.round(x0 + sprintW + ((mVal - 55) / 10) * tailW);
       }
 
-      // Phase bands
-      var wSprint = xAt(25) - xAt(0);
-      var wWind = xAt(30) - xAt(25);
-      var wDrain = xAt(33) - xAt(30);
-      var wResume = xAt(35) - xAt(33);
+      // Phase bands (hourly cycle: sprint :00–:55, wind-down :55–:00, lock :00–:03, resume :03–:05)
+      var wSprint = xAt(55) - xAt(0);
+      var wWind = xAt(60) - xAt(55);
+      var wDrain = xAt(63) - xAt(60);
+      var wResume = xAt(65) - xAt(63);
 
       svg.appendChild(svgEl("rect", { class: "csvg-zone-sage", x: xAt(0), y: 52, width: wSprint - 3, height: 74, rx: 8 }));
-      svg.appendChild(svgEl("rect", { class: hasDrift ? "csvg-card-accent" : "csvg-zone-sage", x: xAt(25), y: 52, width: wWind - 3, height: 74, rx: 8 }));
-      svg.appendChild(svgEl("rect", { class: hasDrift ? "csvg-zone-rose" : "csvg-zone-sage", x: xAt(30), y: 52, width: wDrain - 3, height: 74, rx: 8 }));
-      svg.appendChild(svgEl("rect", { class: "csvg-card-teal", x: xAt(33), y: 52, width: wResume, height: 74, rx: 8 }));
+      svg.appendChild(svgEl("rect", { class: hasDrift ? "csvg-card-accent" : "csvg-zone-sage", x: xAt(55), y: 52, width: wWind - 3, height: 74, rx: 8 }));
+      svg.appendChild(svgEl("rect", { class: hasDrift ? "csvg-zone-rose" : "csvg-zone-sage", x: xAt(60), y: 52, width: wDrain - 3, height: 74, rx: 8 }));
+      svg.appendChild(svgEl("rect", { class: "csvg-card-teal", x: xAt(63), y: 52, width: wResume, height: 74, rx: 8 }));
 
-      svg.appendChild(svgEl("text", { class: "csvg-tag-sage", x: xAt(12.5), y: 84, "text-anchor": "middle", textContent: "SPRINT (:00–:25)" }));
-      svg.appendChild(svgEl("text", { class: "csvg-muted", x: xAt(12.5), y: 104, "text-anchor": "middle", textContent: "Normal spawns & merges" }));
-      svg.appendChild(svgEl("text", { class: "csvg-tag-accent", x: xAt(27.5), y: 84, "text-anchor": "middle", textContent: "WIND-DOWN" }));
-      svg.appendChild(svgEl("text", { class: "csvg-muted", x: xAt(27.5), y: 104, "text-anchor": "middle", textContent: "-5m hold" }));
-      svg.appendChild(svgEl("text", { class: "csvg-tag-rose", x: xAt(31.5), y: 84, "text-anchor": "middle", textContent: "LOCK" }));
-      svg.appendChild(svgEl("text", { class: "csvg-muted", x: xAt(31.5), y: 104, "text-anchor": "middle", textContent: "+3m" }));
-      svg.appendChild(svgEl("text", { class: "csvg-tag-teal", x: xAt(34), y: 84, "text-anchor": "middle", textContent: "GO" }));
+      svg.appendChild(svgEl("text", { class: "csvg-tag-sage", x: xAt(27.5), y: 84, "text-anchor": "middle", textContent: "SPRINT (:00–:55)" }));
+      svg.appendChild(svgEl("text", { class: "csvg-muted", x: xAt(27.5), y: 104, "text-anchor": "middle", textContent: "Normal spawns & merges" }));
+      svg.appendChild(svgEl("text", { class: "csvg-tag-accent", x: xAt(57.5), y: 84, "text-anchor": "middle", textContent: "WIND-DOWN" }));
+      svg.appendChild(svgEl("text", { class: "csvg-muted", x: xAt(57.5), y: 104, "text-anchor": "middle", textContent: "-5m hold" }));
+      svg.appendChild(svgEl("text", { class: "csvg-tag-rose", x: xAt(61.5), y: 84, "text-anchor": "middle", textContent: "LOCK" }));
+      svg.appendChild(svgEl("text", { class: "csvg-muted", x: xAt(61.5), y: 104, "text-anchor": "middle", textContent: "+3m" }));
+      svg.appendChild(svgEl("text", { class: "csvg-tag-teal", x: xAt(64), y: 84, "text-anchor": "middle", textContent: "GO" }));
 
       // Tick labels
       [
         [0, ":00"],
         [15, ":15"],
-        [25, ":25 (-5m)"],
         [30, ":30"],
-        [33, ":33 (+3m)"]
+        [45, ":45"],
+        [55, ":55 (-5m)"],
+        [60, ":00 lock"],
+        [63, ":03 (+3m)"]
       ].forEach(function (t) {
         var tx = xAt(t[0]);
         svg.appendChild(svgEl("line", { class: "csvg-line-soft", x1: tx, y1: 128, x2: tx, y2: 140 }));
@@ -431,8 +436,8 @@
       clearNode(statsRow);
       statsRow.appendChild(makeStat("Current Phase", p.name, p.tone));
       statsRow.appendChild(makeStat("Restart Speed", hasDrift ? "7.4s zero-force" : "0s (skipped)", p.tone));
-      statsRow.appendChild(makeStat("New Pup Spawns", (!hasDrift || minute < 25 || minute >= 33) ? "Allowed" : "Hold until :33", p.tone));
-      statsRow.appendChild(makeStat("Lead Alphas", minute >= 33 && hasDrift ? "Auto-resumed" : "Checkpointed cleanly", "is-safe"));
+      statsRow.appendChild(makeStat("New Pup Spawns", (!hasDrift || minute < 55 || minute >= 63) ? "Allowed" : "Hold until :03", p.tone));
+      statsRow.appendChild(makeStat("Lead Alphas", minute >= 63 && hasDrift ? "Auto-resumed" : "Checkpointed cleanly", "is-safe"));
 
       clearNode(banner);
       banner.className = "sim-callout " + p.tone;

@@ -19,7 +19,7 @@ When people first unlock parallel AI workers, they almost always swing between t
 1. **Triage the ready queue (`bd ready`).** Pick 1–3 independent, non-overlapping Beads (e.g., separate worktrees touching disjoint files) so Betas never collide.
 2. **Assign work to reusable Betas** inside isolated git worktrees and keep your Alpha turn non-blocking.
 3. **Gate every branch with real evidence:** targeted unit/integration tests, headless Chromium E2E across Dark + Light themes for UI changes, and an independent read-only Reviewer Pup verdict.
-4. **Land cleanly on `main` and drain.** Close the Bead, sync the parent Initiative, archive any temporary overflow Beta, and let [Pulse](/docs/concepts/pulse) roll the studio forward on `:00 / :30`.
+4. **Land cleanly on `main` and drain.** Close the Bead, sync the parent Initiative, archive any temporary overflow Beta, and let [Pulse](/docs/concepts/pulse) roll the studio forward on the hourly `:00` window.
 5. **Run `/retro` after a sprint cohort** to inspect Pup telemetry, classify any friction into the 5-bucket failure taxonomy, and turn recurring rough edges into harness fixes.
 
 ## Rules of Thumb

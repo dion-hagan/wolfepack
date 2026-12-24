@@ -17,7 +17,7 @@ Conflict-free customization is achieved **by construction**, not by smarter git-
 1. **Zero-Touch Core + 4-Zone Physical/Crypto Separation:** 95%+ of customizations live outside tracked core files (`Zone A`). Portable plugin code (`Zone B`), host-local state/config/binaries (`Zone C`), and OS-vault secrets (`Zone D`) are physically and cryptographically isolated.
 2. **Surface-Scoped SemVer & Static Inspectability:** Every plugin declares its full footprint in `plugin.json`. Preflight evaluates compatibility against independently versioned `core-contracts.json` surfaces **before executing a single line of plugin code**.
 3. **Subprocess-RPC Containment & 3-State Health:** All v1 backend plugins run as isolated subprocess-RPC workers inside Windows Job Objects / POSIX process groups. Missing hardware or external CLIs (e.g. Halo `hue-cli`, offline Hue Bridge) enter `standby_degraded` — never tripping crash circuit breakers and never blocking core updates.
-4. **Firmware-Grade A/B Updates & Explicit Pre-Condition Gate (`update-gate.v1`):** Updates preflight in an isolated worktree against a staged copy of Zone C, auto-migrate what is safe via Migration Pups, and either apply atomically during Pulse's `:00/:30` drain window (with a 30s Boot Watchdog + `G_n` snapshot rollback) or **keep the live system untouched** behind a plain-English Action Card: *"Update to vX.Y.Z is paused until conditions X, Y, Z are met"*, always offering a 1-click **Quarantine & Proceed** escape hatch.
+4. **Firmware-Grade A/B Updates & Explicit Pre-Condition Gate (`update-gate.v1`):** Updates preflight in an isolated worktree against a staged copy of Zone C, auto-migrate what is safe via Migration Pups, and either apply atomically during a Pulse drain window (hourly `:00` by default; with a 30s Boot Watchdog + `G_n` snapshot rollback) or **keep the live system untouched** behind a plain-English Action Card: *"Update to vX.Y.Z is paused until conditions X, Y, Z are met"*, always offering a 1-click **Quarantine & Proceed** escape hatch.
 5. **Safe Bidirectional Sync:** Exporting a local plugin upstream archives **only Zone B** through a mandatory 3-gate PII/secret scrubber; when upstream ships a feature that absorbs a user's local plugin, `GRADUATION_PENDING` migrates state cleanly and retires overlapping slots atomically.
 
 ---
@@ -220,7 +220,7 @@ stateDiagram-v2
     PREFLIGHT --> GATE_BLOCKED: any AUTO_MIGRATABLE, GRADUATION_PENDING, or BLOCKED
     GATE_BLOCKED --> PREFLIGHT: migration approved / slot bound / quarantined
     GATE_BLOCKED --> IDLE: stay pinned / cancel
-    STAGED --> DRAINING: Pulse :00/:30 window (5m wind-down + 3m grace)
+    STAGED --> DRAINING: Pulse hourly :00 window (5m wind-down + 3m grace)
     DRAINING --> SWAPPING: kill workers (JobObj) + snapshot G_n + FF Zone A + os.replace active-generation
     SWAPPING --> VERIFYING: restart WolfeDen under 30s Boot Watchdog
     VERIFYING --> COMMITTED: /api/health green + 0 critical boot faults
@@ -248,7 +248,7 @@ stateDiagram-v2
 ### Step-by-Step Guarantees
 1. **Isolated Preflight (`update.py`):** Checks out `targetRef` in a detached git worktree, clones Zone C into `staging/G_{n+1}/state-copy/`, runs static `plugin.json` vs `core-contracts.json` + `core-symbol-moves.json` checks, runs any `migrations[]` against the staging copy, and boots an ephemeral headless WolfeDen on a random loopback port with mocked hardware probes to replay each plugin's `fixtures.json`. **Live WolfeDen is untouched.**
 2. **Pulse Interlock (`pulse.py` + `restart_drain.py`):**
-   - If `update-tx.json` is `GATE_BLOCKED` or `PREFLIGHT`, the `:00/:30` Pulse window **skips swapping** and surfaces the Pre-Condition Gate Action Card.
+   - If `update-tx.json` is `GATE_BLOCKED` or `PREFLIGHT`, the hourly `:00` Pulse window **skips swapping** and surfaces the Pre-Condition Gate Action Card.
    - If `STAGED`, Pulse executes its standard 5m wind-down + 3m soft grace, terminates all plugin workers via Job Objects (clearing every Windows file/port lock), freezes snapshot `G_n` (core SHA + `plugin-registry.json` + SHA-256 archive of Zone C), fast-forwards Zone A, swaps staged Zone B/C artifacts, and atomically updates `active-generation.json` via `os.replace`.
 3. **30s Boot Watchdog & Startup Reconciler:**
    - After restart, the supervisor watches `/api/health` for 30s (and checks for >=2 crashes in 60s).
