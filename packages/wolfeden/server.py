@@ -111,6 +111,7 @@ import queue_triage as _queue_triage  # noqa: E402
 import queue_triage_routes as _queue_triage_routes  # noqa: E402
 import comms_tree_routes as _comms_tree_routes  # noqa: E402
 import rented_node_lifecycle as _rented_node_lifecycle  # noqa: E402
+import onboarding as _onboarding  # noqa: E402
 ROOT = HERE.parent.parent
 PACKRUN_DIR = ROOT / "packages" / "packrun"
 RUNS_DIR = PACKRUN_DIR / "runs"
@@ -25499,6 +25500,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
         if _rented_node_lifecycle.handle_get_pilot_status(self, path, parts, query, srv=sys.modules[__name__]):
             return
+        if _onboarding.handle_get_onboarding(self, path, parts, query, srv=sys.modules[__name__]):
+            return
         if DEMO_MODE:
             if path == "/api/providers" and len(parts) == 2:
                 self._json(200, {
@@ -27465,6 +27468,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             if not self._enforce_mutation_auth("PATCH"):
                 return
             path, parts, query = self._route()
+            if _onboarding.handle_patch_onboarding(self, path, parts, srv=sys.modules[__name__]):
+                return
             if path == "/api/config" and len(parts) == 2:
                 if DEMO_MODE:
                     self._json(403, {"error": "read-only in demo mode"})
@@ -36248,6 +36253,10 @@ def _activate_background_services(*, init_cfg=None, is_unquiesce=False, async_bo
             run_once_actions = True
     if run_once_actions:
         _council.reconcile_orphaned_councils()
+        try:
+            _onboarding.detect_and_load_onboarding(srv=sys.modules[__name__])
+        except Exception:
+            pass
         try:
             _thread_rotation.sweep_archive_rotated_shifts(srv=sys.modules[__name__], publish_sse=False)
         except Exception:
