@@ -164,6 +164,13 @@
     // Theme tokens only (--muted/--text/--border), no hex, no assets.
     '.tdch-global-hint { color: var(--muted); font-size: 11.5px; line-height: 1.45; padding: 6px 8px; margin: 2px 0; border: 1px dashed var(--border); border-radius: 6px; min-width: 0; max-width: 100%; box-sizing: border-box; }',
     '.tdch-view-empty { color: var(--muted); font-size: 12.5px; line-height: 1.45; padding: 10px 12px; min-width: 0; max-width: 100%; box-sizing: border-box; }',
+    // wp-m2a.8 (MUST FIX): in-pane open-failure panel (message + retry).
+    // Theme tokens only (same set as the rest of the pane), no hex, no assets.
+    '.tdch-view-error { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin: 10px 12px; padding: 14px 16px; border: 1px solid var(--td-callback-border, var(--border)); border-left: 3px solid var(--td-callback-border, var(--border)); border-radius: 8px; background: var(--td-callback-bg, var(--td-elev, var(--surface))); color: var(--text); font-size: 12.5px; line-height: 1.45; min-width: 0; max-width: 100%; box-sizing: border-box; }',
+    '.tdch-view-error-title { font-weight: 700; color: var(--text); }',
+    '.tdch-view-error-msg { color: var(--muted); word-break: break-word; overflow-wrap: anywhere; min-width: 0; max-width: 100%; }',
+    '.tdch-view-error-retry { background: transparent; border: 1px solid var(--border); border-radius: 6px; color: var(--text); cursor: pointer; font-size: 12px; padding: 4px 12px; }',
+    '.tdch-view-error-retry:hover { background: var(--td-hover, var(--surface)); border-color: var(--accent, var(--td-pill-mention-border, var(--border))); }',
     '.tdch-sidebar[data-ui-mode="standard"] .tdch-row[data-tdch-quiet-hidden="true"] { display: none; }',
     '.tdch-row-hash { color: var(--muted); flex: 0 0 auto; width: 13px; text-align: center; }',
     '.tdch-row-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }',
@@ -1291,6 +1298,23 @@
     return parts.join("");
   }
 
+  // wp-m2a.8 (MUST FIX): the in-pane error + retry panel for a channel open
+  // that failed (HTTP level, network, or promise rejection). Rendered into
+  // the existing timeline slot; role="alert" plus a real <button> keep it
+  // screen-reader and keyboard accessible. state.errors was written but never
+  // rendered before — this is the visible failure state.
+  function renderChannelOpenErrorHtml(cid, channel, message) {
+    const id = String(cid || "");
+    const ch = channel || {};
+    const title = String(ch.title || ch.display_name || "");
+    const name = title || (String(ch.slug || "") ? "#" + String(ch.slug) : "#" + id);
+    return '<div class="tdch-view-error" data-tdch-view-error="true" role="alert">'
+      + '<span class="tdch-view-error-title">Could not open ' + escHtml(name) + '</span>'
+      + '<span class="tdch-view-error-msg">' + escHtml(String(message || "The request failed.")) + '</span>'
+      + '<button type="button" class="tdch-view-error-retry" data-tdch-retry-channel="' + escHtml(id) + '">Try again</button>'
+      + '</div>';
+  }
+
   function renderChannelTimelineHtml(messages, opts) {
     const options = opts || {};
     const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
@@ -1496,11 +1520,21 @@
     }
 
     function resolveTimers() {
+      // wp-m2a.8 (CEO regression): native timers are receiver-sensitive. The
+      // raw win.setTimeout/win.clearTimeout references below made every
+      // `timers.schedule(...)` / `timers.clear(...)` call run the native
+      // function with `this` = the plain timers object, and Chromium then
+      // throws "TypeError: Illegal invocation". That rejection landed in
+      // scheduleRead inside openChannel's success path, so selectChannel's
+      // await rejected before its post-fetch pane activation ran and
+      // onSectionClick's empty catch swallowed it — every channel click was a
+      // silent no-op (data-tdch-active stuck "false"). Bind the receiver,
+      // exactly like team-den-layout.js already does for setTimeout/rAF.
       const schedule = (win && typeof win.setTimeout === "function")
-        ? win.setTimeout
+        ? win.setTimeout.bind(win)
         : (typeof setTimeout === "function" ? setTimeout : null);
       const clear = (win && typeof win.clearTimeout === "function")
-        ? win.clearTimeout
+        ? win.clearTimeout.bind(win)
         : (typeof clearTimeout === "function" ? clearTimeout : null);
       return { schedule: schedule, clear: clear };
     }
@@ -1730,6 +1764,10 @@
           if (Number.isFinite(lastSeq)) ch.last_seq = lastSeq;
           ch.unread_count = 0;
         }
+        // wp-m2a.8 (MUST FIX): a successful (re)open clears the pane's
+        // recorded error — retry success must visibly recover, not leave a
+        // stale error panel over a loaded timeline.
+        if (state.errors) delete state.errors["open:" + cid];
         emit();
         scheduleRead(cid);
         return res;
@@ -2353,12 +2391,20 @@
         headerSlot.innerHTML = "";
       }
       const msgs = cid ? controller.getMessages(cid) : [];
-      timelineSlot.innerHTML = renderChannelTimelineHtml(msgs, {
-        nowMs: Date.now(),
-        alphas: alphas,
-        filter: ui.filter,
-        expandedBurstIds: ui.expandedBursts,
-      });
+      // wp-m2a.8 (MUST FIX): a recorded open failure (HTTP level, network, or
+      // promise rejection) renders inside the existing timeline slot. Nothing
+      // clears the map except a successful open or a project reset, so the
+      // panel survives poll pulses; retry success removes it.
+      const errState = (typeof controller.getState === "function") ? controller.getState() : null;
+      const openErr = (cid && errState && errState.errors) ? errState.errors["open:" + cid] : "";
+      timelineSlot.innerHTML = (cid && openErr)
+        ? renderChannelOpenErrorHtml(cid, channel, openErr)
+        : renderChannelTimelineHtml(msgs, {
+            nowMs: Date.now(),
+            alphas: alphas,
+            filter: ui.filter,
+            expandedBurstIds: ui.expandedBursts,
+          });
       renderComposer();
     }
 
@@ -2423,6 +2469,23 @@
 
     // --- selection ------------------------------------------------------------
 
+    // wp-m2a.8 (MUST FIX): the one place a failed channel open gets recorded.
+    // Writes the controller's live error map (the same object renderView reads
+    // for the in-pane error + retry panel) and traces it in the console.
+    // console is an object — the old `typeof w.console === "function"` guard
+    // was never true, so that trace was dead code.
+    function recordOpenFailure(cid, err) {
+      const key = "open:" + String(cid);
+      const msg = String((err && err.message) || err || "failed");
+      try {
+        controller.getState().errors[key] = msg;
+      } catch (_) { /* never let reporting break the click path */ }
+      if (w && w.console && typeof w.console.error === "function") {
+        w.console.error("[tdch] channel open failed for " + String(cid) + ":", err);
+      }
+      return msg;
+    }
+
     async function selectChannel(cid) {
       // openChannel trims its id (controller), so trim here too: an untrimmed
       // data-channel-id could never match getActiveChannelId() after the
@@ -2433,6 +2496,14 @@
       let res;
       try {
         res = await controller.openChannel(id);
+      } catch (err) {
+        // wp-m2a.8 (MUST FIX): requestJson never throws — a rejection here is
+        // an unexpected internal failure. Record it exactly like an HTTP
+        // failure (same "open:"+cid key on the live error map) and fall
+        // through to the activation guard below, so the pane opens on the
+        // visible error + retry panel instead of dying in the caller.
+        const msg = recordOpenFailure(id, err);
+        res = { ok: false, error: msg };
       } finally {
         openInFlight -= 1;
       }
@@ -2895,7 +2966,15 @@
         const cid = mountGetAttr(hit, "data-channel-id");
         if (cid) {
           const p = selectChannel(cid);
-          if (p && typeof p.catch === "function") p.catch(function () {});
+          // wp-m2a.8: a failed open must never be silent. selectChannel now
+          // records its own rejections (recordOpenFailure) and still activates
+          // the pane so the error + retry panel renders; this backstop covers
+          // anything thrown after its activation guard. The console trace
+          // lives in recordOpenFailure (console is an object, so the old
+          // typeof === "function" guard never fired).
+          if (p && typeof p.catch === "function") p.catch(function (err) {
+            recordOpenFailure(cid, err);
+          });
         }
         return;
       }
@@ -2925,6 +3004,19 @@
       hit = target.closest("[data-tdch-view-close]");
       if (hit) {
         closeChannelView();
+        return;
+      }
+      hit = target.closest("[data-tdch-retry-channel]");
+      if (hit) {
+        // wp-m2a.8 (MUST FIX): retry the failed open from the pane's error
+        // panel; a successful retry clears the error in openChannel.
+        const cid = mountGetAttr(hit, "data-tdch-retry-channel");
+        if (cid) {
+          const p = selectChannel(cid);
+          if (p && typeof p.catch === "function") p.catch(function (err) {
+            recordOpenFailure(cid, err);
+          });
+        }
         return;
       }
       hit = target.closest("[data-channel-send]");
@@ -3013,8 +3105,31 @@
     function onDocClick(ev) {
       if (ui.destroyed || !ui.active) return;
       const target = ev && ev.target ? ev.target : null;
-      if (!target || typeof target.closest !== "function") return;
-      if (!target.closest("#sessionList")) return;
+      if (!target) return;
+      // wp-m2a.8 (CEO regression, part 2): clicking a session row re-renders
+      // #sessionList synchronously inside the row's own handler
+      // (selectSession -> renderSidebar -> replaceChildren) BEFORE this
+      // document-level listener runs, so ev.target is already detached and
+      // target.closest("#sessionList") walks a cut parent chain and returns
+      // null — the view never closed and the Threads surface stayed hidden
+      // behind the channel pane. composedPath() is captured at dispatch time
+      // and survives that replacement; keep closest() as the fallback where
+      // composedPath is unavailable (fake-DOM test doubles).
+      let inSessionList = false;
+      let path = null;
+      try {
+        path = (ev && typeof ev.composedPath === "function") ? ev.composedPath() : null;
+      } catch (_) { path = null; }
+      if (Array.isArray(path)) {
+        for (let i = 0; i < path.length; i += 1) {
+          const node = path[i];
+          if (node && node.id === "sessionList") { inSessionList = true; break; }
+        }
+      }
+      if (!inSessionList && typeof target.closest === "function") {
+        inSessionList = Boolean(target.closest("#sessionList"));
+      }
+      if (!inSessionList) return;
       // Session/council selection flows stay in charge of #sessionList rows;
       // the channel view only closes so Threads/Councils behaviour is kept.
       closeChannelView();
@@ -3282,6 +3397,7 @@
     renderChannelsSidebarHtml: renderChannelsSidebarHtml,
     renderChannelHeaderHtml: renderChannelHeaderHtml,
     renderChannelTimelineHtml: renderChannelTimelineHtml,
+    renderChannelOpenErrorHtml: renderChannelOpenErrorHtml,
     renderChannelComposerHtml: renderChannelComposerHtml,
     renderThreadDrawerBodyHtml: renderThreadDrawerBodyHtml,
     createChannelController: createChannelController,
