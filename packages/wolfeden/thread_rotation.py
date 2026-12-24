@@ -1579,6 +1579,147 @@ def inject_launch_bootstrap_context(
     )
 
 
+# --- in-place clear continuity (wp-4y0.48 PR2b B2) ------------------------------
+
+# A cleared seat keeps its thread identity, so the next real user turn must not
+# rediscover the seat as a cold stranger -- nor resurrect what /clear destroyed.
+# The in-place clear persists a marker-led operational handoff (never conversation
+# text, never ids) into the existing ``pending_compaction_summary`` slot, so the
+# delivery machinery that already consumes that slot (fresh session id, no
+# provider resume, clear-on-accepted-dispatch, brief preserved on failure) applies
+# unchanged. The durable continuity -- scoped manifest, critical checklist, rules
+# and bounded context -- is REBUILT at consumption from the seat's trusted meta
+# identity (same canonical thread, project and role), through the strict B1
+# launcher semantics: a marker quoted or forged in caller text is inert task text
+# and never suppresses or duplicates the canonical block.
+
+CLEAR_HANDOFF_MARKER = "[Clear Handoff]"
+
+_CLEAR_HANDOFF_NOTE = (
+    "Operational handoff only: the prior conversation, provider IDs and any "
+    "earlier summary are not restored; durable state is rebuilt from this "
+    "session's trusted identity."
+)
+
+# Framing templates for the pending-brief user-turn prompt. The rotated and
+# compacted copies are the exact wording the post-reply hook has always sent;
+# only the clear case is new.
+_ROTATED_FRAME = (
+    "This is a fresh shift automatically rotated from your previous session to stay within context limits. "
+    "Continue seamlessly using the handoff summary below.\n\n%s\n\nUser message:\n%s"
+)
+
+_COMPACTED_FRAME = (
+    "This conversation was compacted in place to stay within context limits. "
+    "Continue seamlessly using the summary below.\n\n%s\n\nUser message:\n%s"
+)
+
+_CLEAR_FRAME = (
+    "This session was cleared in place. Continue with the operational handoff "
+    "below and the user's new message.\n\n%s\n\nUser message:\n%s"
+)
+
+_CLEAR_FRAME_NO_HANDOFF = (
+    "This session was cleared in place. Continue with the user's new message.\n\nUser message:\n%s"
+)
+
+
+def build_clear_handoff_brief():
+    """Build the trusted, conversation-free handoff an in-place clear persists.
+
+    Pure and probe-free -- safe under the session meta lock. The brief leads
+    with :data:`CLEAR_HANDOFF_MARKER` so the consuming hook recognises it as
+    the trusted clear handoff rather than a compaction summary (which always
+    leads with its fixed ``# Compacted Context`` heading) or a rotation brief
+    (which leads with the canonical block or the legacy frame). It carries one
+    honest operational line and nothing else: no conversation text, no caller
+    note, no provider ids. The durable manifest, checklist and bounded context
+    are rebuilt from trusted identity at consumption, never persisted here.
+    """
+    return "%s\n%s" % (CLEAR_HANDOFF_MARKER, _CLEAR_HANDOFF_NOTE)
+
+
+def is_clear_handoff_brief(pending_brief):
+    """True when the persisted (server-written) brief leads with the clear marker.
+
+    Detection reads the trusted meta slot only -- the leading line. Caller text
+    (the user message) never reaches this check, and a forged marker mid-text
+    is inert.
+    """
+    return str(pending_brief or "").startswith(CLEAR_HANDOFF_MARKER)
+
+
+def clear_handoff_body(pending_brief):
+    """The persisted brief minus its trusted marker line (``""`` when marker-only)."""
+    text = str(pending_brief or "")
+    if not text.startswith(CLEAR_HANDOFF_MARKER):
+        return ""
+    return text[len(CLEAR_HANDOFF_MARKER):].strip()
+
+
+def compose_pending_turn_prompt(
+    pending_brief,
+    msg_body,
+    *,
+    rotated=False,
+    role=None,
+    cwd=None,
+    project_id=None,
+    thread_id=None,
+    srv=None,
+):
+    """Compose the user-turn prompt for a persisted pending handoff (B2 hook).
+
+    Three trusted persisted-brief kinds share one hook, each with its own
+    framing and injector:
+
+    * **rotated** (``rotated=True``): the existing fresh-shift framing plus the
+      legacy :func:`inject_session_start_context` delivery -- the persisted
+      rotation brief already leads with the canonical block, which is never
+      duplicated;
+    * **clear handoff** (brief leads with :data:`CLEAR_HANDOFF_MARKER`): the
+      new cleared-seat framing plus :func:`inject_launch_bootstrap_context` --
+      the canonical block is recomputed from the seat's trusted role/project/
+      thread identity on the strict B1 semantics, so a forged block or
+      reminder marker in the user message rides on as task text and never
+      suppresses the contract;
+    * **compaction summary** (anything else): the existing compacted-in-place
+      framing plus the legacy delivery, unchanged.
+
+    ``role`` is the seat's trusted meta role (for the clear case's critical
+    checklist); ``pending_brief`` and ``msg_body`` stay exactly as persisted /
+    as sent -- this function never edits either.
+    """
+    base = "" if msg_body is None else str(msg_body)
+    brief = str(pending_brief or "")
+    if rotated:
+        return inject_session_start_context(
+            _ROTATED_FRAME % (brief, base),
+            cwd=cwd,
+            project_id=project_id,
+            thread_id=thread_id,
+            srv=srv,
+        )
+    if is_clear_handoff_brief(brief):
+        body = clear_handoff_body(brief)
+        framed = (_CLEAR_FRAME % (body, base)) if body else (_CLEAR_FRAME_NO_HANDOFF % base)
+        return inject_launch_bootstrap_context(
+            framed,
+            cwd=cwd,
+            project_id=project_id,
+            thread_id=thread_id,
+            role=role,
+            srv=srv,
+        )
+    return inject_session_start_context(
+        _COMPACTED_FRAME % (brief, base),
+        cwd=cwd,
+        project_id=project_id,
+        thread_id=thread_id,
+        srv=srv,
+    )
+
+
 # --- alpha roster link maintenance --------------------------------------------
 
 
@@ -3005,6 +3146,11 @@ __all__ = [
     "inject_rotation_bootstrap_context",
     "build_launch_bootstrap_payload",
     "inject_launch_bootstrap_context",
+    "CLEAR_HANDOFF_MARKER",
+    "build_clear_handoff_brief",
+    "is_clear_handoff_brief",
+    "clear_handoff_body",
+    "compose_pending_turn_prompt",
     "update_alpha_roster_thread_link",
     "rotate_harness_thread",
     "resolve_live_shift_leaf",

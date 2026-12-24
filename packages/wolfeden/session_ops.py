@@ -801,12 +801,22 @@ def _clear_harness_session(
             if old and old not in prior:
                 prior.append(old)
         now = _utc_now_iso()
+        # wp-4y0.48 PR2b B2: keep a trusted, conversation-free operational
+        # handoff in the existing pending-summary slot so the next real user
+        # turn rebuilds durable continuity from this seat's trusted identity
+        # instead of rediscovering the cleared seat as a cold stranger. The
+        # builder is pure (no probes) -- safe under the meta lock -- and any
+        # failure falls back to the legacy None (plain reset).
+        try:
+            clear_brief = srv._thread_rotation.build_clear_handoff_brief()
+        except Exception:
+            clear_brief = None
         updates = {
             "prior_session_ids": prior,
             "session_id": None,
             "agy_conversation_id": None,
             "codex_thread_id": None,
-            "pending_compaction_summary": None,
+            "pending_compaction_summary": clear_brief,
             "updated_at": now,
         }
         if validated_cwd is not None:
