@@ -15470,6 +15470,8 @@ def _spawn_failover_takeover(target_model, cwd, label, prompt_body, effort="",
     """
     prompt_body = _prepend_alpha_standing_rule(prompt_body, role)
     run_id = _new_run_id()
+    # wp-4y0.48 PR2b B3: canonical takeover bootstrap block bound to the successor seat's own trusted identity; optional, never fatal.
+    prompt_body = _thread_rotation.inject_failover_takeover_context(prompt_body, cwd=cwd, project_id=project_id, thread_id="harness:%s" % run_id, role=role, srv=sys.modules[__name__])
     now = _iso(_utcnow())
     RUNS_DIR.mkdir(parents=True, exist_ok=True)
 

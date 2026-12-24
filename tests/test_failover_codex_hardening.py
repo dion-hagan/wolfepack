@@ -19,6 +19,12 @@ Covers the five hardening scenarios from the Bead:
 5. Provider defaults: the codex profile reviewer slot is ``local-basalt`` and
    ``resolve_safe_api_fallback_model`` never loops back onto an exhausted
    platform (antigravity exhausted -> qwen4).
+6. wp-4y0.48 PR2b B3: the canonical bootstrap block rides the ACTUAL final
+   transport prompt of every takeover/failover/failback route (native codex,
+   warm claude, cold worker), bound to the successor seat's own trusted
+   identity: projectless Den Lead rotation fails closed, the wp-4y0.46
+   project-handoff reminder dedupes to exactly one copy, and a foreign
+   thread's or project's decisions never ride the successor.
 
 Everything is hermetic: no real CLI is spawned, no route is resolved against
 the host, and every WolfeDen/Bridge/Council/Projects path lives in a
@@ -28,6 +34,7 @@ TemporaryDirectory. Run: python -m pytest tests/test_failover_codex_hardening.py
 import contextlib
 import itertools
 import json
+import os
 import pathlib
 import sys
 import tempfile
@@ -44,9 +51,13 @@ from tests._isolation import install_test_sandbox  # noqa: E402
 
 install_test_sandbox()
 
+import bootstrap_contract as _bootstrap_contract  # noqa: E402
+import prompt_reminders as _prompt_reminders  # noqa: E402
 import server as _server  # noqa: E402
 import providers as _providers  # noqa: E402
 import projects as _projects  # noqa: E402
+import task_ledger as _task_ledger  # noqa: E402
+import thread_rotation as _tr  # noqa: E402
 
 
 def _write_json(path, data):
@@ -184,7 +195,10 @@ class TestFailoverTakeoverNativeRouting(_FailoverTestBase):
         self.assertEqual(kw["effort"], "high")
         self.assertEqual(kw["permission_mode"], "acceptEdits")
         self.assertIn("Resume the work", kw["prompt_text"])
-        self.assertTrue(kw["prompt_text"].startswith(_server._ALPHA_STANDING_RULE_NOTICE))
+        # wp-4y0.48 PR2b B3: the canonical bootstrap block leads the final
+        # prompt; the Alpha standing rule rides exactly once beneath it.
+        self.assertTrue(kw["prompt_text"].startswith(_bootstrap_contract.BLOCK_MARKER))
+        self.assertEqual(kw["prompt_text"].count(_server._ALPHA_STANDING_RULE_NOTICE), 1)
         self.assertEqual(kw["meta_updates"].get("transport"), "codex_cli")
         self.assertEqual(kw["meta_updates"].get("billing_label"), "Codex Plan")
         # The seed meta exists and records the native transport.
@@ -219,7 +233,11 @@ class TestFailoverTakeoverNativeRouting(_FailoverTestBase):
         self.assertEqual(meta["project_id"], "proj-x")
         self.assertEqual(meta["alpha_handle"], "@den-lead")
         kw = self.spawn_codex.call_args.kwargs
-        self.assertTrue(kw["prompt_text"].startswith(_server._ALPHA_STANDING_RULE_NOTICE))
+        # wp-4y0.48 PR2b B3: the block leads with the seat's own trusted
+        # identity (den_lead role, proj-x project), standing rule once.
+        self.assertTrue(kw["prompt_text"].startswith(_bootstrap_contract.BLOCK_MARKER))
+        self.assertIn("Bootstrap contract v1 | role: den_lead | project: proj-x", kw["prompt_text"])
+        self.assertEqual(kw["prompt_text"].count(_server._ALPHA_STANDING_RULE_NOTICE), 1)
 
     def test_claude_takeover_keeps_the_warm_pool_without_route_resolution(self):
         run_id = _server._spawn_failover_takeover(
@@ -231,7 +249,10 @@ class TestFailoverTakeoverNativeRouting(_FailoverTestBase):
         self.assertEqual(kw["model"], "claude-opus")
         self.assertEqual(kw["effort"], "high")
         self.assertTrue(kw["new_session"])
-        self.assertTrue(kw["prompt_text"].startswith(_server._ALPHA_STANDING_RULE_NOTICE))
+        # wp-4y0.48 PR2b B3: the block leads; projectless header says (none).
+        self.assertTrue(kw["prompt_text"].startswith(_bootstrap_contract.BLOCK_MARKER))
+        self.assertIn("Bootstrap contract v1 | role: alpha | project: (none)", kw["prompt_text"])
+        self.assertEqual(kw["prompt_text"].count(_server._ALPHA_STANDING_RULE_NOTICE), 1)
         self.assertIn("Resume the work", kw["prompt_text"])
         # The claude carve-out must not resolve a route nor spawn anything else.
         self.route.assert_not_called()
@@ -327,7 +348,9 @@ class TestFailoverTakeoverFailsClosed(_FailoverTestBase):
         self.assertEqual(args[0], "glm")
         self.assertEqual(args[3], run_id)
         task_text = pathlib.Path(args[5]).read_text(encoding="utf-8")
-        self.assertTrue(task_text.startswith(_server._ALPHA_STANDING_RULE_NOTICE))
+        # wp-4y0.48 PR2b B3: the cold-worker task file carries the block too.
+        self.assertTrue(task_text.startswith(_bootstrap_contract.BLOCK_MARKER))
+        self.assertEqual(task_text.count(_server._ALPHA_STANDING_RULE_NOTICE), 1)
         self.assertIn("Resume the work", task_text)
         self.spawn_codex.assert_not_called()
         self.spawn_agy.assert_not_called()
@@ -664,6 +687,345 @@ class TestDenLeadRotation(_FailoverTestBase):
         self.assertIsNotNone(rec)
         dl = _projects.load_den_lead()
         self.assertEqual(dl["thread_id"], "harness:den-run-9")
+
+
+# ---------------------------------------------------------------------------
+# 4b. wp-4y0.48 PR2b B3: the canonical bootstrap block rides the ACTUAL final
+#     transport prompt of every takeover/failover/failback route.
+# ---------------------------------------------------------------------------
+
+
+class TestFailoverTakeoverBootstrap(_FailoverTestBase):
+    """wp-4y0.48 PR2b B3: the takeover/failover/failback prompt integration.
+
+    Each test drives the real ``_spawn_failover_takeover`` (or a real call
+    site above it) and captures the prompt at the provider boundary -- warm-pool
+    send, native codex spawn kwargs or the cold-worker task file -- then asserts
+    the block leads with the successor seat's OWN role/project header, carries
+    exactly one session-init reminder, keeps the handoff text verbatim
+    underneath, resolves the route exactly once (no paid fallback) and wakes no
+    other transport. Every state path stays inside the harness sandbox.
+    """
+
+    def _assert_takeover_prompt(self, prompt, *, role, project="", tail=None):
+        self.assertTrue(prompt.startswith(_bootstrap_contract.BLOCK_MARKER), prompt[:80])
+        self.assertIn(
+            "Bootstrap contract v1 | role: %s | project: %s" % (role, project or "(none)"),
+            prompt,
+        )
+        self.assertIn("Durable manifest: beads=", prompt)
+        self.assertIn("Critical checklist (role: %s):" % role, prompt)
+        self.assertEqual(prompt.count(_prompt_reminders.REMINDER_MARKER), 1)
+        self.assertEqual(prompt.count(_server._ALPHA_STANDING_RULE_NOTICE), 1)
+        self.assertNotIn("[Session Context]", prompt)
+        if tail is not None:
+            self.assertTrue(prompt.endswith(tail), prompt[-80:])
+
+    def test_codex_takeover_final_prompt_carries_the_block(self):
+        self._set_routes({"codex-gpt": {"transport": "codex_cli", "billing_source": "plan"}})
+        run_id = _server._spawn_failover_takeover(
+            "codex-gpt", str(self.cwd), "Takeover", "Resume the work", project_id="proj-x",
+        )
+        self.spawn_codex.assert_called_once()
+        self.launch_worker.assert_not_called()
+        self.warm_send.assert_not_called()
+        self.spawn_agy.assert_not_called()
+        # One route resolution only: the bootstrap never re-resolves a route
+        # or spills over to a paid fallback.
+        self.route.assert_called_once()
+        prompt = self.spawn_codex.call_args.kwargs["prompt_text"]
+        self._assert_takeover_prompt(prompt, role="alpha", project="proj-x",
+                                     tail="Resume the work")
+        # The successor seat's fresh thread id fences the durable manifest:
+        # no decision ever rides from another thread or project.
+        self.assertIn("Durable manifest: beads=0 commitments=0 decisions=0", prompt)
+        self.assertEqual(self._meta(run_id)["project_id"], "proj-x")
+
+    def test_claude_warm_takeover_final_prompt_carries_the_block(self):
+        run_id = _server._spawn_failover_takeover(
+            "claude-opus", str(self.cwd), "Takeover", "Resume the work",
+        )
+        self.warm_send.assert_called_once()
+        self.launch_worker.assert_not_called()
+        self.spawn_codex.assert_not_called()
+        self.spawn_agy.assert_not_called()
+        # The claude carve-out resolves no route at all.
+        self.route.assert_not_called()
+        self._assert_takeover_prompt(
+            self.warm_send.call_args.kwargs["prompt_text"], role="alpha",
+            tail="Resume the work",
+        )
+        self.assertEqual(self.warm_send.call_args.kwargs["session_key"], "harness:%s" % run_id)
+
+    def test_cold_worker_takeover_task_file_carries_the_block(self):
+        self._set_routes({"glm": {"transport": "openrouter_ccr"}})
+        run_id = _server._spawn_failover_takeover(
+            "glm", str(self.cwd), "Takeover", "Resume the work",
+        )
+        self.launch_worker.assert_called_once()
+        self.spawn_codex.assert_not_called()
+        self.spawn_agy.assert_not_called()
+        self.warm_send.assert_not_called()
+        args = self.launch_worker.call_args.args
+        self.assertEqual(args[0], "glm")
+        self.assertEqual(args[3], run_id)
+        task_text = pathlib.Path(args[5]).read_text(encoding="utf-8")
+        self._assert_takeover_prompt(task_text, role="alpha", tail="Resume the work")
+
+    def test_project_failover_handoff_reminder_dedupes_under_the_block(self):
+        # wp-4y0.46 appends the shared session-init reminder to the handoff
+        # prompt; the B3 block must not duplicate it -- exactly one complete
+        # reminder survives, and the handoff text rides verbatim underneath.
+        self._set_routes({"codex-gpt": {"transport": "codex_cli"}})
+        proj = {
+            "id": "proj-ho", "name": "Hearthworks", "root_cwd": str(self.cwd),
+            "lead_alpha_handle": "wolfe",
+            "packs": [{"id": "pack_claude", "name": "Claude", "slug": "claude",
+                       "lead_alpha_handle": "wolfe", "model_stack_id": "claude"}],
+        }
+        evt = {"to_pack_id": "pack_claude", "from_pack_id": "pack_neon",
+               "to_lead_alpha_handle": "wolfe"}
+        with mock.patch.object(_server._council, "find_alpha",
+                               return_value={"handle": "wolfe", "name": "Wolfe"}), \
+             mock.patch.object(_server, "_resolve_project_alpha_model", return_value="codex-gpt"):
+            sid, model = _server._spawn_project_failover_handoff(
+                proj, evt, reason="quota 7d cap", brief_text="GLOBAL BRIEF",
+                fallback_cwd=str(self.cwd),
+            )
+        self.assertEqual(model, "codex-gpt")
+        self.assertTrue(str(sid).startswith("harness:fo-run-"))
+        self.spawn_codex.assert_called_once()
+        self.launch_worker.assert_not_called()
+        prompt = self.spawn_codex.call_args.kwargs["prompt_text"]
+        self.assertTrue(prompt.startswith(_bootstrap_contract.BLOCK_MARKER), prompt[:80])
+        self.assertIn("Bootstrap contract v1 | role: alpha | project: proj-ho", prompt)
+        self.assertIn("[WolfeDen Project Failover Handoff]", prompt)
+        self.assertIn("Reason: quota 7d cap", prompt)
+        self.assertIn("GLOBAL BRIEF", prompt)
+        self.assertEqual(prompt.count(_prompt_reminders.REMINDER_MARKER), 1)
+        full = _bootstrap_contract.session_init_reminder().strip()
+        self.assertEqual(prompt.count(full), 1)
+        self.assertEqual(prompt.count(_server._ALPHA_STANDING_RULE_NOTICE), 1)
+        self.assertNotIn("[Session Context]", prompt)
+
+    def test_den_lead_rotation_prompt_is_projectless_and_fenced(self):
+        _projects.update_den_lead({
+            "alpha_handle": "@den-lead", "thread_id": "harness:den-old",
+            "model_stack_id": "pack-neon",
+        })
+        _write_json(self.runs_dir / "den-old.meta.json", {
+            "run_id": "den-old", "label": "Den Lead", "status": "running",
+            "cwd": str(self.cwd), "session_id": "harness:den-old",
+        })
+        self._set_routes({"codex-gpt": {"transport": "codex_cli"}})
+        # No drafted brief to overlay, so the rotation prompt carries the
+        # caller's brief_text verbatim underneath the bootstrap block.
+        with mock.patch.object(_server, "_draft_handoff_brief", return_value={}):
+            rec = _server._rotate_den_lead_on_failover(
+                cur_id="pack-neon", cur_platform="neon",
+                next_pack={"id": "pack-codex", "name": "Codex", "slots": {"alpha": "codex-gpt"}},
+                reason="Neon 7d at 96%", brief_text="GLOBAL BRIEF",
+            )
+        self.assertIsNotNone(rec)
+        self.spawn_codex.assert_called_once()
+        prompt = self.spawn_codex.call_args.kwargs["prompt_text"]
+        self.assertTrue(prompt.startswith(_bootstrap_contract.BLOCK_MARKER), prompt[:80])
+        # A projectless seat fails closed on every project-derived id.
+        self.assertIn("Bootstrap contract v1 | role: den_lead | project: (none)", prompt)
+        self.assertIn("Durable manifest: beads=0 commitments=0 decisions=0", prompt)
+        self.assertIn("[WolfeDen Den Lead Failover Rotation]", prompt)
+        self.assertIn("GLOBAL BRIEF", prompt)
+        self.assertEqual(prompt.count(_prompt_reminders.REMINDER_MARKER), 1)
+        self.assertEqual(prompt.count(_server._ALPHA_STANDING_RULE_NOTICE), 1)
+        # The rotation itself still completed: binding + old-thread mark.
+        dl = _projects.load_den_lead()
+        self.assertEqual(dl["model_stack_id"], "pack-codex")
+        self.assertEqual(self._meta("den-old")["rotated_to"], "harness:fo-run-1")
+
+    def test_failback_return_handoff_prompt_carries_the_block(self):
+        profiles_state = {
+            "profiles": [{"id": "pack-neon", "name": "Neon",
+                          "slots": {"alpha": "antigravity-pro"}}],
+            "active_profile_id": "pack-neon",
+            "failover_policy": {"active_failover": {
+                "handoff_session_id": "harness:fo-run-1",
+            }},
+        }
+        with mock.patch.object(_providers, "load_profiles_state", return_value=profiles_state), \
+             mock.patch.object(_providers, "first_enabled_pack",
+                               return_value={"id": "pack-claude", "name": "Claude",
+                                             "slots": {"alpha": "claude-opus"}}), \
+             mock.patch.object(_providers, "set_active_profile"), \
+             mock.patch.object(_providers, "update_failover_policy",
+                               side_effect=lambda payload: dict(payload or {})), \
+             mock.patch.object(_server, "_draft_handoff_brief",
+                               return_value={"cwd": str(self.cwd),
+                                             "draft_text": "Quota reset draft"}):
+            res = _server._return_from_failover(handoff_back=True)
+        self.assertTrue(str(res.get("handoff_session_id") or "").startswith("harness:fo-run-"))
+        self.warm_send.assert_called_once()
+        self.launch_worker.assert_not_called()
+        self.spawn_codex.assert_not_called()
+        self.spawn_agy.assert_not_called()
+        prompt = self.warm_send.call_args.kwargs["prompt_text"]
+        self._assert_takeover_prompt(prompt, role="alpha", tail="Quota reset draft")
+        self.assertIn("[WolfeDen Return Handoff]", prompt)
+
+    def test_pack_failover_next_pack_prompt_carries_the_block(self):
+        profiles_state = {
+            "profiles": [
+                {"id": "pack-neon", "name": "Neon", "slots": {"alpha": "antigravity-pro"}},
+                {"id": "pack-codex", "name": "Codex", "slots": {"alpha": "codex-gpt"}},
+            ],
+            "active_profile_id": "pack-neon",
+            "failover_policy": {},
+        }
+        sg = {"priority_chain": [{"pack_id": "pack-neon", "platform": "neon"}]}
+        self._set_routes({"codex-gpt": {"transport": "codex_cli"}})
+        with mock.patch.object(_providers, "load_profiles_state", return_value=profiles_state), \
+             mock.patch.object(_providers, "next_failover_pack",
+                               return_value={"id": "pack-codex", "name": "Codex",
+                                             "slots": {"alpha": "codex-gpt"}}), \
+             mock.patch.object(_providers, "set_active_profile"), \
+             mock.patch.object(_providers, "update_failover_policy",
+                               side_effect=lambda payload: dict(payload or {})), \
+             mock.patch.object(_server, "_build_pack_quota_context", return_value=({}, sg, {})), \
+             mock.patch.object(_server, "_find_best_source_session",
+                               return_value=(None, None, None)), \
+             mock.patch.object(_server, "_resolve_target_alpha",
+                               return_value={"name": "Codex Alpha", "handle": "codex-lead"}), \
+             mock.patch.object(_server, "_sweep_project_failovers", return_value=[]):
+            res = _server._trigger_pack_failover(reason="Neon 7d at 96%")
+        self.assertTrue(res.get("ok"), res)
+        self.spawn_codex.assert_called_once()
+        prompt = self.spawn_codex.call_args.kwargs["prompt_text"]
+        self.assertTrue(prompt.startswith(_bootstrap_contract.BLOCK_MARKER), prompt[:80])
+        self.assertIn("Bootstrap contract v1 | role: alpha | project: (none)", prompt)
+        self.assertIn("[WolfeDen Auto-Failover Takeover]", prompt)
+        self.assertIn("Durable manifest: beads=0 commitments=0 decisions=0", prompt)
+        self.assertEqual(prompt.count(_prompt_reminders.REMINDER_MARKER), 1)
+        self.assertEqual(prompt.count(_server._ALPHA_STANDING_RULE_NOTICE), 1)
+        self.route.assert_called_once()
+
+    def test_successor_never_inherits_foreign_thread_or_project_decisions(self):
+        # The producer's exact project+thread+role fence, proven at the FINAL
+        # transport prompt: the deterministic run id makes the successor's own
+        # thread "harness:fo-run-1", so its own decision rides while a
+        # sibling-thread and a foreign-project decision never do.
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            ledger_path = pathlib.Path(tmp) / "ledger.jsonl"
+            elsewhere = _task_ledger.record_commitment(
+                title="Sibling thread decision", kind="decision_card",
+                project_id="proj-x", thread_id="harness:sibling-shift",
+                scope="routine", roles=["alpha"],
+                card_key="sib:thread-decision", card_key_explicit=True,
+                path=str(ledger_path),
+            )
+            other_project = _task_ledger.record_commitment(
+                title="Other project decision", kind="decision_card",
+                project_id="proj-other", thread_id="harness:fo-run-1",
+                scope="routine", roles=["alpha"],
+                card_key="x:project-decision", card_key_explicit=True,
+                path=str(ledger_path),
+            )
+            own = _task_ledger.record_commitment(
+                title="Own thread decision", kind="decision_card",
+                project_id="proj-x", thread_id="harness:fo-run-1",
+                scope="routine", roles=["alpha"],
+                card_key="own:thread-decision", card_key_explicit=True,
+                path=str(ledger_path),
+            )
+            rid = str(elsewhere.get("id") or "")
+            oid = str(other_project.get("id") or "")
+            own_id = str(own.get("id") or "")
+            self.assertTrue(rid and oid and own_id, (rid, oid, own_id))
+            with mock.patch.dict(os.environ,
+                                 {"WOLFEPACK_TASK_LEDGER_PATH": str(ledger_path)}):
+                _server._spawn_failover_takeover(
+                    "claude-opus", str(self.cwd), "Takeover", "Resume the work",
+                    project_id="proj-x", role="alpha",
+                )
+            self.warm_send.assert_called_once()
+            prompt = self.warm_send.call_args.kwargs["prompt_text"]
+            self.assertIn(own_id, prompt)
+            self.assertIn("own:thread-decision", prompt)
+            self.assertNotIn(rid, prompt)
+            self.assertNotIn("sib:thread-decision", prompt)
+            self.assertNotIn("Sibling thread decision", prompt)
+            self.assertNotIn(oid, prompt)
+            self.assertNotIn("x:project-decision", prompt)
+            self.assertNotIn("Other project decision", prompt)
+            self.assertIn("Durable manifest: beads=0 commitments=0 decisions=1", prompt)
+
+    def test_production_hook_build_failure_keeps_delivery_and_reports_it(self):
+        # wp-4y0.48 PR2b B3 owner correction: the production hook passes no
+        # diagnostics list inside the server line budget, so an ACTUAL
+        # build/render failure must still leave a bounded, content-free,
+        # observable trace -- without ever changing the ordinary handoff.
+        _tr._failover_bootstrap_events_emitted = 0
+        with mock.patch.object(_tr, "build_launch_bootstrap_payload",
+                               side_effect=RuntimeError("boom")):
+            run_id = _server._spawn_failover_takeover(
+                "claude-opus", str(self.cwd), "Takeover", "Resume the work",
+            )
+        self.assertTrue(run_id)
+        # 1. Unchanged ordinary handoff delivery: the warm-pool prompt is
+        #    byte-for-byte the pre-B3 shape -- standing rule + task, no block.
+        self.warm_send.assert_called_once()
+        prompt = self.warm_send.call_args.kwargs["prompt_text"]
+        self.assertEqual(prompt, _server._ALPHA_STANDING_RULE_NOTICE + "\n\nResume the work")
+        self.assertNotIn(_bootstrap_contract.BLOCK_MARKER, prompt)
+        # 2. Observable failure: one bounded diagnostic event in the
+        #    successor's own run log, with no prompt or identity content.
+        events_path = self.runs_dir / ("%s.events.jsonl" % run_id)
+        self.assertTrue(events_path.exists())
+        raw = events_path.read_text(encoding="utf-8")
+        lines = [x for x in raw.splitlines() if x.strip()]
+        self.assertEqual(len(lines), 1)
+        event = json.loads(lines[0])
+        self.assertEqual(event["type"], "harness_failover_bootstrap")
+        self.assertEqual(event["direction"], "diagnostic")
+        self.assertEqual(event["reason"], "block_render_failed")
+        self.assertEqual(event["error_type"], "RuntimeError")
+        self.assertTrue(event["prompt_delivered_unchanged"])
+        self.assertNotIn("Resume the work", raw)
+        self.assertNotIn("harness:", raw)
+        # No extra transport boundaries crossed: no paid fallback, no worker.
+        self.route.assert_not_called()
+        self.launch_worker.assert_not_called()
+        self.spawn_codex.assert_not_called()
+        self.spawn_agy.assert_not_called()
+
+    def test_production_hook_reporting_failure_never_blocks_delivery(self):
+        # Even when the reporting itself fails (run log unwritable), the
+        # delivery is unchanged and nothing raises out of the hook.
+        _tr._failover_bootstrap_events_emitted = 0
+        with mock.patch.object(_tr, "build_launch_bootstrap_payload",
+                               side_effect=RuntimeError("boom")), \
+             mock.patch.object(_tr, "_append_event", side_effect=OSError("disk gone")):
+            _server._spawn_failover_takeover(
+                "claude-opus", str(self.cwd), "Takeover", "Resume the work",
+            )
+        self.warm_send.assert_called_once()
+        prompt = self.warm_send.call_args.kwargs["prompt_text"]
+        self.assertEqual(prompt, _server._ALPHA_STANDING_RULE_NOTICE + "\n\nResume the work")
+        self.assertNotIn(_bootstrap_contract.BLOCK_MARKER, prompt)
+
+    def test_config_disable_keeps_the_ordinary_handoff_prompt(self):
+        # wp-4y0.48 PR2b B3 safe opt-out: config False leaves the takeover
+        # prompt byte-for-byte the safe ordinary handoff -- no block, and no
+        # legacy [Session Context] frame either (failover prompts never
+        # carried one, so there is nothing to fall back to).
+        with mock.patch.object(_server, "_read_wolfeden_config",
+                               return_value={"session_context_injection_enabled": False}):
+            _server._spawn_failover_takeover(
+                "claude-opus", str(self.cwd), "Takeover", "Resume the work",
+            )
+        self.warm_send.assert_called_once()
+        prompt = self.warm_send.call_args.kwargs["prompt_text"]
+        self.assertEqual(prompt, _server._ALPHA_STANDING_RULE_NOTICE + "\n\nResume the work")
+        self.assertNotIn(_bootstrap_contract.BLOCK_MARKER, prompt)
+        self.assertNotIn("[Session Context]", prompt)
 
 
 # ---------------------------------------------------------------------------

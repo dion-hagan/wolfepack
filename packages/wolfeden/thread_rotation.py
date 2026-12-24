@@ -1579,6 +1579,191 @@ def inject_launch_bootstrap_context(
     )
 
 
+# --- takeover/failover/failback bootstrap integration (wp-4y0.48 PR2b B3) -------
+
+
+def _note_failover_diagnostic(diagnostics, reason, **extra):
+    """Append one B3 takeover-bootstrap diagnostic to a caller-supplied list.
+
+    The list is an optional out-parameter; entries carry the PR2a
+    handoff-diagnostics shape (``{"stage": "failover_bootstrap", "reason": ...}``).
+    The production hook omits it inside the strict server line budget, so an
+    ACTUAL build/render failure there also emits a bounded, content-free
+    diagnostic event via :func:`_report_failover_bootstrap_failure` and is
+    never silent, while ordinary opt-outs stay quiet. Never raises.
+    """
+    if not isinstance(diagnostics, list):
+        return
+    entry = {"stage": "failover_bootstrap", "reason": str(reason)}
+    entry.update(extra)
+    try:
+        diagnostics.append(entry)
+    except Exception:
+        pass
+
+
+# B3 production failure reporting: the production hook (_spawn_failover_takeover)
+# cannot pass a diagnostics list inside the strict server line budget, so an
+# ACTUAL build/render failure must still leave a bounded, observable trace. The
+# trace reuses the existing runs-directory event style -- one JSON line in the
+# successor's own ``<run_id>.events.jsonl`` via :func:`_append_event`, the same
+# sink the rotation events ride -- under a per-process cap.
+_FAILOVER_BOOTSTRAP_EVENT_CAP = 10
+_failover_bootstrap_events_emitted = 0
+_failover_bootstrap_events_lock = threading.Lock()
+
+
+def _report_failover_bootstrap_failure(reason, *, srv=None, thread_id=None, error_type=""):
+    """Emit at most one bounded, content-free diagnostic event for an actual B3 failure.
+
+    Deliberate constraints (wp-4y0.48 PR2b B3 owner review):
+
+    - Only ACTUAL build/render failures report. The ordinary config opt-out
+      (``injection_disabled``) and the ``contract_module_unavailable``
+      environment state stay silent -- no noise on healthy paths.
+    - The event payload carries no prompt, thread, project, cwd or role
+      content: only fixed reason codes, a truncated exception class name, a
+      timestamp and the delivery guarantee flag.
+    - Bounded per process (``_FAILOVER_BOOTSTRAP_EVENT_CAP``) so a failover
+      storm cannot flood the runs directory.
+    - Never raises and never blocks delivery: a missing, malformed or
+      unwritable run log still leaves the caller's base prompt untouched.
+    """
+    global _failover_bootstrap_events_emitted
+    try:
+        run_id = str(thread_id or "")
+        if not run_id.startswith("harness:"):
+            return
+        run_id = run_id[len("harness:"):]
+        if not run_id or "/" in run_id or "\\" in run_id or ".." in run_id:
+            return
+        runs_dir = getattr(srv, "RUNS_DIR", None) if srv is not None else None
+        if not runs_dir:
+            return
+        with _failover_bootstrap_events_lock:
+            if _failover_bootstrap_events_emitted >= _FAILOVER_BOOTSTRAP_EVENT_CAP:
+                return
+            _failover_bootstrap_events_emitted += 1
+        event = {
+            "type": "harness_failover_bootstrap",
+            "direction": "diagnostic",
+            "timestamp": _iso_now(),
+            "reason": str(reason or "block_render_failed")[:64],
+            "prompt_delivered_unchanged": True,
+        }
+        if error_type:
+            event["error_type"] = str(error_type)[:64]
+        _append_event(pathlib.Path(str(runs_dir)) / ("%s.events.jsonl" % run_id), event)
+    except Exception:
+        pass
+
+
+def inject_failover_takeover_context(
+    prompt_text,
+    *,
+    cwd=None,
+    project_id=None,
+    thread_id=None,
+    role=None,
+    srv=None,
+    diagnostics=None,
+    memory_dir=None,
+    ledger_path=None,
+    snapshot=None,
+    max_chars=SESSION_CONTEXT_MAX_CHARS,
+    include_reminder=True,
+    enabled=True,
+):
+    """Prefix a failover takeover prompt with the canonical bootstrap block, at most once.
+
+    wp-4y0.48 PR2b B3: the takeover/failover/failback counterpart of
+    :func:`inject_launch_bootstrap_context`. A takeover seat is a FRESH seat on
+    a brand-new thread, so the payload reuses the B1 fresh-launch adapter
+    (:func:`build_launch_bootstrap_payload`, 1500-char fresh-launch budget) and
+    the B1 marker-proof idempotence helpers verbatim. The caller binds the
+    successor's OWN trusted identity -- the new ``harness:<run_id>`` thread id
+    and the already-resolved ``project_id`` (``None`` for a projectless Den
+    Lead / global pack-failover seat); nothing is inferred from the prompt, the
+    cwd or any global project state, and the producer's exact-thread fence can
+    never surface another thread's or project's decisions.
+
+    Failure semantics differ from B1 on purpose: the failover prompts never
+    carried the legacy ``[Session Context]`` frame, so there is nothing to fall
+    back to. A disabled config, a missing contract module or an internal
+    failure returns the base BYTE-FOR-BYTE -- the safe ordinary handoff -- and
+    records a ``failover_bootstrap`` diagnostic on the optional ``diagnostics``
+    out-param list. On the internal-failure path only, a bounded,
+    content-free diagnostic event also rides the successor's own run log via
+    :func:`_report_failover_bootstrap_failure`, so the production hook -- which
+    passes no list inside the server line budget -- is never silent; ordinary
+    opt-outs emit nothing. The reminder dedupes exactly as in B1: only the
+    COMPLETE canonical reminder copy already present in the base suppresses the
+    block's own copy, so a takeover handoff that appends the shared reminder
+    (wp-4y0.46) ends with exactly one complete reminder.
+    """
+    base = "" if prompt_text is None else str(prompt_text)
+    if _bootstrap_contract is None:
+        _note_failover_diagnostic(diagnostics, "contract_module_unavailable")
+        return base
+    try:
+        payload = build_launch_bootstrap_payload(
+            cwd=cwd,
+            project_id=project_id,
+            thread_id=thread_id,
+            role=role,
+            srv=srv,
+            memory_dir=memory_dir,
+            ledger_path=ledger_path,
+            snapshot=snapshot,
+            max_chars=max_chars,
+            include_reminder=include_reminder,
+            enabled=enabled,
+        )
+        if payload is None:
+            _note_failover_diagnostic(diagnostics, "injection_disabled")
+            return base
+        block = _render_launch_block(payload, include_reminder=include_reminder)
+        if _launch_block_leads(block, base):
+            return base
+        if include_reminder and _base_carries_full_reminder(base):
+            # The base already carries the COMPLETE reminder copy (the
+            # wp-4y0.46 project-failover handoff appends it): render the block
+            # without its own copy so exactly one complete reminder survives.
+            payload = build_launch_bootstrap_payload(
+                cwd=cwd,
+                project_id=project_id,
+                thread_id=thread_id,
+                role=role,
+                srv=srv,
+                memory_dir=memory_dir,
+                ledger_path=ledger_path,
+                snapshot=snapshot,
+                max_chars=max_chars,
+                include_reminder=False,
+                enabled=enabled,
+            )
+            block = _render_launch_block(payload, include_reminder=False)
+            if _launch_block_leads(block, base):
+                return base
+        for omission in (payload or {}).get("omissions") or []:
+            _note_failover_diagnostic(diagnostics, "payload_omission", omission=omission)
+        if not block.strip():
+            raise ValueError("canonical takeover block rendered empty")
+        if not base.strip():
+            return block
+        return "%s\n\n%s" % (block, base)
+    except Exception as exc:
+        _note_failover_diagnostic(diagnostics, "block_render_failed")
+        # The production hook passes no diagnostics list inside the line
+        # budget: leave a bounded, content-free production trace so an actual
+        # failure is never silent. Reporting can never block delivery.
+        _report_failover_bootstrap_failure(
+            "block_render_failed", srv=srv, thread_id=thread_id,
+            error_type=type(exc).__name__,
+        )
+        return base
+
+
 # --- in-place clear continuity (wp-4y0.48 PR2b B2) ------------------------------
 
 # A cleared seat keeps its thread identity, so the next real user turn must not
