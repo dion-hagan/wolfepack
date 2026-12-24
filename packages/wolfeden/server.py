@@ -35624,11 +35624,13 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
     if project_id:
         prompt_body = _inject_project_memory_preamble(prompt_body, project_id)
     if payload.get("inject_session_context", True) is not False:
-        prompt_body = _thread_rotation.inject_session_start_context(
+        # wp-4y0.48 PR2b B1: the fresh seat's own identity gets the canonical bootstrap block.
+        prompt_body = _thread_rotation.inject_launch_bootstrap_context(
             prompt_body,
             cwd=cwd,
             project_id=project_id,
             thread_id=canonical_self,
+            role=meta_role,
             srv=sys.modules[__name__],
         )
     if sg_now.get("effective_low_spend") and sg_now.get("maintenance_mode") and _MAINTENANCE_NOTICE not in prompt_body:

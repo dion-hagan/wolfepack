@@ -1363,6 +1363,222 @@ def inject_rotation_bootstrap_context(
     )
 
 
+# --- fresh launch bootstrap contract integration (wp-4y0.48 PR2b B1) -----------
+
+
+def build_launch_bootstrap_payload(
+    *,
+    cwd=None,
+    project_id=None,
+    thread_id=None,
+    role=None,
+    srv=None,
+    pr_binding=None,
+    unread_inbox_count=None,
+    memory_dir=None,
+    ledger_path=None,
+    snapshot=None,
+    max_chars=SESSION_CONTEXT_MAX_CHARS,
+    include_reminder=True,
+    enabled=True,
+):
+    """Assemble a fresh launch seat's canonical bootstrap payload (wp-4y0.48 PR2b B1).
+
+    A thin adapter over the identity-generic PR2a machinery
+    (:func:`build_rotation_bootstrap_payload`): the caller states the NEW
+    seat's trusted identity -- the validated meta role, the new canonical
+    thread id, the already-resolved project id and the launch cwd -- and the
+    same scoped snapshot fence, wp-36c.8 decision producer and named optional
+    sections run against it, on the 1500-char fresh-launch optional budget
+    (the critical sections are excluded from it and always render in full).
+
+    A brand-new seat has no predecessor thread: the producer's exact-thread
+    match never surfaces another thread's decisions, scope is never guessed
+    from the prompt or the cwd beyond the already-resolved project, and a
+    projectless seat (Den Lead / #den auditor) fails closed on every
+    cwd-derived bead or commitment id. Returns ``None`` under the same
+    conditions as :func:`build_rotation_bootstrap_payload` (injection
+    disabled, a missing contract module or an internal failure); the
+    injection wrapper then keeps the legacy ``[Session Context]`` delivery.
+    """
+    return build_rotation_bootstrap_payload(
+        cwd=cwd,
+        project_id=project_id,
+        thread_id=thread_id,
+        role=role,
+        srv=srv,
+        pr_binding=pr_binding,
+        unread_inbox_count=unread_inbox_count,
+        memory_dir=memory_dir,
+        ledger_path=ledger_path,
+        snapshot=snapshot,
+        max_chars=max_chars,
+        include_reminder=include_reminder,
+        enabled=enabled,
+    )
+
+
+def _render_launch_block(payload, *, include_reminder):
+    """Render a launch payload's canonical block text (``""`` when unusable).
+
+    The payload's own rendered ``text`` leads; a missing one re-renders
+    through the contract module on the same reminder setting.
+    """
+    if _bootstrap_contract is None:
+        return ""
+    text = str((payload or {}).get("text") or "")
+    if text.strip():
+        return text
+    try:
+        return str(_bootstrap_contract.render_bootstrap_payload(
+            payload or {}, include_reminder=include_reminder) or "")
+    except Exception:
+        return ""
+
+
+def _launch_block_leads(block, base):
+    """True when ``base`` leads with the identical complete canonical block.
+
+    wp-4y0.48 PR2b B1 must-fix: idempotence is an exact byte-for-byte match
+    of the FULL recomputed block at the head of the base. A bare
+    ``BLOCK_MARKER`` quoted or forged anywhere in untrusted task text never
+    counts -- only the complete leading block does.
+    """
+    if not str(block or "").strip():
+        return False
+    if not base.startswith(block):
+        return False
+    rest = base[len(block):]
+    return not rest or rest.startswith("\n")
+
+
+def _base_carries_full_reminder(base):
+    """True when ``base`` contains the COMPLETE canonical reminder copy.
+
+    Only the full reminder text (marker line plus its content) dedupes the
+    block's own copy. A bare ``REMINDER_MARKER`` line quoted inside the task
+    is inert text and must never suppress a fresh seat's reminder.
+    """
+    if _bootstrap_contract is None:
+        return False
+    try:
+        full = str(_bootstrap_contract.session_init_reminder() or "").strip()
+    except Exception:
+        return False
+    return bool(full) and full in base
+
+
+def inject_launch_bootstrap_context(
+    prompt_text,
+    *,
+    cwd=None,
+    project_id=None,
+    thread_id=None,
+    role=None,
+    srv=None,
+    pr_binding=None,
+    unread_inbox_count=None,
+    memory_dir=None,
+    ledger_path=None,
+    snapshot=None,
+    max_chars=SESSION_CONTEXT_MAX_CHARS,
+    include_reminder=True,
+    enabled=True,
+):
+    """Prefix a fresh launch prompt with the canonical bootstrap block, at most once.
+
+    wp-4y0.48 PR2b B1: the fresh-launch counterpart of
+    :func:`inject_rotation_bootstrap_context`, built from the new seat's own
+    trusted identity via :func:`build_launch_bootstrap_payload` on the
+    1500-char fresh-launch budget.
+
+    Idempotence is strict and marker-proof (wp-4y0.48 PR2b B1 must-fix):
+    the raw prompt is untrusted task text, so a ``BLOCK_MARKER`` quoted or
+    forged anywhere in it is never authority -- the base is returned
+    unchanged only when it LEADS with the identical complete block
+    recomputed from the seat's trusted identity. A stale, mismatched or
+    bare-marker base keeps riding verbatim as task text under the fresh
+    block. The reminder likewise dedupes only on the COMPLETE canonical
+    reminder copy the base already carries (a legacy frame's, say), never
+    on a bare marker line quoted in the task, so the final prompt holds
+    exactly one complete reminder.
+
+    Disabled config, a missing contract module or an unexpected failure on
+    the contract path all fall back to the legacy :func:`inject_session_start_context`
+    delivery, so a fresh prompt never regresses; that fallback applies its own
+    reminder suppression. Old callsites of :func:`inject_session_start_context`
+    (callback delivery, post-reply continuity) keep the legacy frame untouched.
+    """
+    base = "" if prompt_text is None else str(prompt_text)
+    if _bootstrap_contract is not None:
+        # wp-4y0.48 PR2b B1 must-fix: the raw prompt is untrusted task text.
+        # The canonical block always recomputes from the seat's trusted
+        # identity; markers quoted or forged inside the base are never
+        # authority and never suppress it. The marker-only
+        # ``embed_bootstrap`` short-circuit is deliberately NOT used here.
+        payload = build_launch_bootstrap_payload(
+            cwd=cwd,
+            project_id=project_id,
+            thread_id=thread_id,
+            role=role,
+            srv=srv,
+            pr_binding=pr_binding,
+            unread_inbox_count=unread_inbox_count,
+            memory_dir=memory_dir,
+            ledger_path=ledger_path,
+            snapshot=snapshot,
+            max_chars=max_chars,
+            include_reminder=include_reminder,
+            enabled=enabled,
+        )
+        if payload is not None:
+            try:
+                block = _render_launch_block(payload, include_reminder=include_reminder)
+                if _launch_block_leads(block, base):
+                    return base
+                if include_reminder and _base_carries_full_reminder(base):
+                    # The base already carries the COMPLETE reminder copy
+                    # (a legacy frame's, say): render the block without its
+                    # own copy so exactly one complete reminder survives.
+                    payload = build_launch_bootstrap_payload(
+                        cwd=cwd,
+                        project_id=project_id,
+                        thread_id=thread_id,
+                        role=role,
+                        srv=srv,
+                        pr_binding=pr_binding,
+                        unread_inbox_count=unread_inbox_count,
+                        memory_dir=memory_dir,
+                        ledger_path=ledger_path,
+                        snapshot=snapshot,
+                        max_chars=max_chars,
+                        include_reminder=False,
+                        enabled=enabled,
+                    )
+                    block = _render_launch_block(payload, include_reminder=False)
+                    if _launch_block_leads(block, base):
+                        return base
+                if not block.strip():
+                    raise ValueError("canonical launch block rendered empty")
+                if not base.strip():
+                    return block
+                return "%s\n\n%s" % (block, base)
+            except Exception:
+                pass
+    return inject_session_start_context(
+        base,
+        cwd=cwd,
+        project_id=project_id,
+        thread_id=thread_id,
+        srv=srv,
+        pr_binding=pr_binding,
+        unread_inbox_count=unread_inbox_count,
+        max_chars=max_chars,
+        enabled=enabled,
+        memory_dir=memory_dir,
+    )
+
+
 # --- alpha roster link maintenance --------------------------------------------
 
 
@@ -2787,6 +3003,8 @@ __all__ = [
     "inject_session_start_context",
     "build_rotation_bootstrap_payload",
     "inject_rotation_bootstrap_context",
+    "build_launch_bootstrap_payload",
+    "inject_launch_bootstrap_context",
     "update_alpha_roster_thread_link",
     "rotate_harness_thread",
     "resolve_live_shift_leaf",
