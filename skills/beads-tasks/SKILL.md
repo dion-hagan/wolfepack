@@ -167,6 +167,23 @@ bd list --status open,in_progress --json
    your sidebar preview:
    `python <wolfepack-path>/scripts/set-preview.py --kind done "Done: ..."`.
 
+## P2 Anti-Starvation & Fair Drain
+
+Strict `P0 -> P1 -> P2` queues starve P2 work whenever active P1s keep spawning new P1
+follow-ups. Alphas prevent P2 purgatory with three lightweight guardrails:
+
+1. **3:1 Weighted Fair Drain (P0 always preempts):** P0s interrupt immediately. Otherwise,
+   after roughly every 3 completed P1s on a project, schedule the oldest/highest-impact
+   ready P2 — or batch 2–3 related small P2s into one `$0 local-basalt` polish sweep —
+   instead of waiting for P1 to hit zero.
+2. **48h P2 Aging + Active P1 WIP Cap (`<=8`/project):** During drain passes and `/triage`,
+   any ready unblocked P2 untouched for `>48h` gets an explicit **Up-or-Out** call
+   (promote to P1, batch into a polish sweep, or defer to P3). Keep active non-blocked P1s
+   at or below `~6–8` per project so P1 stays a real priority tier.
+3. **No Unmounted Assignees:** Never leave open/ready Beads assigned to a handle that is
+   not a mounted Lead or `domain_alphas` seat on the project's active Pack — clear
+   unmounted assignees and route by labels (`ui`, `ux`, `polish`, `docs`) instead.
+
 ## Pups & graceful degradation
 
 - **Pups stay on code.** Isolated Pups (`howl run` / `delegate-worker`) focus on

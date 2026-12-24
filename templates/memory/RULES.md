@@ -10,3 +10,4 @@
 - [2026-12-22] **Bead-First**: Track multi-step work in beads; launch children as visible sessions, never headless.
 - [2026-12-22] **Confirm Modals**: Destructive mutations need an impact-explaining confirmation modal; UI ships desktop/tablet/phone previews.
 - [2026-12-22] **Source-Index First**: Source-index before reading 400+-line files; extract new UI and routes from monoliths.
+- [2026-12-24] **P2 Fair Drain**: Drain 3:1 P1:P2 (P0 preempts), review >48h P2s, cap <=8 active P1s/project, batch related P2s, avoid unmounted assignees.

@@ -157,8 +157,11 @@ Applies to **ALL Alphas and Betas** across every provider/runtime (Claude Code, 
   any task, **always check** your unread project inbox
   (`GET /api/projects/<project-slug-or-id>/bridge/inbox?status=unread`), `bd ready --json`, **and**
   Initiative hygiene (attach any orphaned Beads and close/reopen Initiatives whose status drifted
-  from their children). Keep draining ready Beads in priority order (reusing idle named Betas via
-  `/clear` with `cwd`) until both your unread inbox and ready Beads queue are cleared.
+  from their children). Drain ready Beads using **3:1 P1:P2 fair drain** (P0 always preempts;
+  after ~3 P1s pull a ready P2 or batch related P2s onto `$0 local-basalt`), review ready P2s
+  untouched `>48h` (promote, batch, or defer to P3), keep active non-blocked P1s `<=8`/project,
+  and never leave unmounted assignees (use labels instead), reusing idle named Betas via `/clear`
+  with `cwd` until your inbox and queue are cleared.
 
 ## 10. WolfeDen Cards, Global TZ Default, Fleet Guardrails, Janitor & File Preview
 

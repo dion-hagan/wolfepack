@@ -84,6 +84,21 @@ inflated P1s for demotion to P2) and `consolidate_hygiene` (merges, typo fixes, 
 re-sequencing). Epics never enter the promote/demote buckets: they are containers, not work
 to claim.
 
+#### P2 Anti-Starvation Policy (apply on every `/triage` pass)
+
+Alongside the six automated detectors, enforce the repo-global P2 anti-starvation guardrails:
+
+- **3:1 Weighted Fair Drain (P0 preempts 100%):** When surfacing `promote` picks, weave in
+  the oldest/highest-impact ready P2 (or a batch of 2–3 related small P2s for a `$0 local-basalt`
+  polish sweep) after every ~3 P1s so small wins never starve behind endless P1 follow-ups.
+- **48h P2 Aging (Up-or-Out) + Active P1 WIP Cap (`<=8`/project):** Flag ready unblocked P2s
+  untouched `>48h` for an explicit call — **Promote to P1**, **Batch into a `$0` polish sweep**,
+  or **Defer to P3** — and trim active non-blocked P1s back toward `<=8` per project when
+  inflated.
+- **No Unmounted Assignees:** Clear open/ready Beads assigned to handles not mounted as an
+  active Lead or `domain_alphas` seat on the project's Pack, routing by labels (`ui`, `ux`,
+  `polish`, `docs`) instead.
+
 ### 3. Render the HTML report card
 
 Emit one fenced ```html``` block so WolfeDen renders it in the sandboxed iframe. Rules
