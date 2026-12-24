@@ -1069,10 +1069,51 @@ class RotationBootstrapContractTests(unittest.TestCase):
                 card_key_explicit=True,
                 path=str(ledger_path),
             )
+            cross_thread = _task_ledger.record_commitment(
+                title="Sibling shift decision",
+                kind="decision_card",
+                project_id="proj-wolfepack",
+                thread_id="harness:sibling-shift",
+                scope="routine",
+                roles=["beta"],
+                card_key="sib:shift-decision",
+                card_key_explicit=True,
+                path=str(ledger_path),
+            )
+            unscoped_thread = _task_ledger.record_commitment(
+                title="Thread-scoped legacy decision",
+                kind="decision_card",
+                project_id="proj-wolfepack",
+                thread_id=s["old_id"],
+                card_key="u:thread-unscoped",
+                card_key_explicit=True,
+                path=str(ledger_path),
+            )
+            unscoped_foreign = _task_ledger.record_commitment(
+                title="Foreign unscoped decision",
+                kind="decision_card",
+                project_id="proj-wolfepack",
+                thread_id="harness:sibling-shift",
+                card_key="u:foreign-unscoped",
+                card_key_explicit=True,
+                path=str(ledger_path),
+            )
+            other_thread_plain = _task_ledger.record_commitment(
+                title="Sibling thread plain commitment",
+                kind="commitment",
+                project_id="proj-wolfepack",
+                thread_id="harness:sibling-shift",
+                path=str(ledger_path),
+            )
             d_id = str(decision.get("id") or "")
             c_id = str(plain.get("id") or "")
             x_id = str(cross_project.get("id") or "")
-            for rid in (d_id, c_id, x_id):
+            w_id = str(wrong_role.get("id") or "")
+            xt_id = str(cross_thread.get("id") or "")
+            ut_id = str(unscoped_thread.get("id") or "")
+            uf_id = str(unscoped_foreign.get("id") or "")
+            op_id = str(other_thread_plain.get("id") or "")
+            for rid in (d_id, c_id, x_id, w_id, xt_id, ut_id, uf_id, op_id):
                 self.assertTrue(rid.startswith("cmt_"), "seeded commitment id: %r" % rid)
 
             seeded_beads = [
@@ -1106,32 +1147,79 @@ class RotationBootstrapContractTests(unittest.TestCase):
             # Exactly one init reminder in the whole handoff summary.
             self.assertEqual(summary.count(_bc.reminder_marker()), 1)
 
+            # Split the handoff into the bootstrap block and the rendered
+            # anchor tail (the block is prefixed; the anchor comes last), so
+            # each fence is asserted exactly.
+            anchor_heading = "## Live Task & Queue State (Zero-Drop Anchor)"
+            anchor_part = summary[summary.index(anchor_heading):]
+
             # Seeded durable ids ride in the manifest -- ids and card keys only.
             self.assertIn(d_id, block)
             self.assertIn(c_id, block)
+            self.assertIn(op_id, block)
             self.assertIn("wp-4y0.48", block)
             self.assertIn("wp-36c.8", block)
             self.assertIn("ceo:deploy-window", block)
             self.assertNotIn("closed-bead-1", block)
 
             # Decision privacy: the record's title, urgency and reply route
-            # never surface inside the bootstrap block.
-            self.assertNotIn(self.SENTINEL_TITLE, block)
-            self.assertNotIn(self.SENTINEL_URG, block)
-            self.assertNotIn(self.SENTINEL_ROUTE, block)
+            # never surface anywhere in the handoff. The preexisting
+            # role-blind anchor used to render every open decision's title;
+            # the fresh scoped anchor replaced that structured tail.
+            self.assertNotIn(self.SENTINEL_TITLE, summary)
+            self.assertNotIn(self.SENTINEL_URG, summary)
+            self.assertNotIn(self.SENTINEL_ROUTE, summary)
 
-            # The role fence: an alpha-only decision never becomes this seat's
-            # decision (its card key is absent; the plain commitment list stays
-            # role-blind per the existing anchor semantics).
-            self.assertNotIn("f:role-fence", block)
+            # The role fence, both ways: a wrong-role decision id rides neither
+            # the generic manifest list nor the rendered anchor -- even though
+            # the project-wide snapshot carried it and the preexisting
+            # role-blind anchor used to render it.
+            self.assertNotIn(w_id, summary)
+            self.assertNotIn("f:role-fence", summary)
+            self.assertNotIn("Alpha-only decision", summary)
+
+            # Cross-thread and foreign-origin decision records never surface,
+            # role-gated or legacy-unscoped alike. (The thread extra
+            # ``thread=harness:sibling-shift`` on the ordinary sibling
+            # commitment below is expected -- it is not a decision record.)
+            self.assertNotIn(xt_id, summary)
+            self.assertNotIn("sib:shift-decision", summary)
+            self.assertNotIn("Sibling shift decision", summary)
+            self.assertNotIn(uf_id, summary)
+            self.assertNotIn("u:foreign-unscoped", summary)
 
             # The cross-project record never surfaces anywhere in the handoff.
             self.assertNotIn(x_id, summary)
             self.assertNotIn("x:cross-project", summary)
 
+            # The eligible scoped decision rides ONLY via the producer: its id
+            # and card key are in the block's decision section, never in the
+            # generic commitment id list and never in the rendered anchor.
+            self.assertNotIn(d_id, anchor_part)
+            self.assertNotIn("ceo:deploy-window", anchor_part)
+
+            # A legacy UNscoped decision rides the rendered anchor only for
+            # its originating trusted thread -- never the manifest, never for
+            # a foreign thread.
+            self.assertIn(ut_id, anchor_part)
+            self.assertIn("u:thread-unscoped", anchor_part)
+            self.assertNotIn(ut_id, block)
+
+            # Ordinary project commitments survive the fence: same-thread and
+            # other-thread plain commitments ride both manifest and anchor.
+            self.assertIn(c_id, anchor_part)
+            self.assertIn("Plain commitment", anchor_part)
+            self.assertIn(op_id, anchor_part)
+
+            # A healthy rotation reports no handoff diagnostics.
+            self.assertEqual(res.get("handoff_diagnostics") or [], [])
+
     def test_den_lead_projectless_rotation_leaks_no_cross_project_ids(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             tmp_path = pathlib.Path(tmp)
+            # A real .beads dir in the cwd: the legacy brief gather derives
+            # cwd bead ids from it; the scoped rotation gather must not.
+            (tmp_path / ".beads").mkdir()
             ledger_path = tmp_path / "ledger.jsonl"
             s = self._scaffold(tmp_path, role="den_lead")
 
@@ -1153,14 +1241,46 @@ class RotationBootstrapContractTests(unittest.TestCase):
                 thread_id=s["old_id"],
                 path=str(ledger_path),
             )
+            unscoped_own = _task_ledger.record_commitment(
+                title="Den Lead legacy unscoped decision",
+                kind="decision_card",
+                project_id="",
+                thread_id=s["old_id"],
+                card_key="u:denlead-thread",
+                card_key_explicit=True,
+                path=str(ledger_path),
+            )
+            gated_own = _task_ledger.record_commitment(
+                title="Den Lead role-gated decision",
+                kind="decision_card",
+                project_id="",
+                thread_id=s["old_id"],
+                scope="routine",
+                roles=["beta"],
+                card_key="g:denlead-gated",
+                card_key_explicit=True,
+                path=str(ledger_path),
+            )
             e_id = str(elsewhere.get("id") or "")
             own_id = str(own.get("id") or "")
-            self.assertTrue(e_id.startswith("cmt_") and own_id.startswith("cmt_"))
+            uo_id = str(unscoped_own.get("id") or "")
+            g_id = str(gated_own.get("id") or "")
+            self.assertTrue(
+                e_id.startswith("cmt_") and own_id.startswith("cmt_")
+                and uo_id.startswith("cmt_") and g_id.startswith("cmt_")
+            )
 
             res = self._rotate(
                 s,
                 ledger_path=ledger_path,
-                extra_patches=[mock.patch.object(_projects, "load_den_lead", return_value={"thread_id": s["old_id"]})],
+                extra_patches=[
+                    mock.patch.object(_projects, "load_den_lead", return_value={"thread_id": s["old_id"]}),
+                    mock.patch.object(
+                        _server,
+                        "_list_beads_for_fleet",
+                        return_value=[{"id": "wp-denlead-1", "status": "open", "title": "Den Lead cwd bead"}],
+                    ),
+                ],
             )
 
             self.assertTrue(res["ok"], res)
@@ -1169,6 +1289,8 @@ class RotationBootstrapContractTests(unittest.TestCase):
             summary = str(new_disk.get("pending_compaction_summary") or "")
             self.assertIn(_bc.BLOCK_MARKER, summary)
             block = self._block_of(summary)
+            anchor_heading = "## Live Task & Queue State (Zero-Drop Anchor)"
+            anchor_part = summary[summary.index(anchor_heading):]
 
             # Projectless seat: no project scope in the header ...
             self.assertIn(
@@ -1184,6 +1306,105 @@ class RotationBootstrapContractTests(unittest.TestCase):
             self.assertIn("decisions=0", block)
             # The seat's own thread-scoped commitment stays visible.
             self.assertIn(own_id, block)
+            # No projectless cwd-derived bead ids: the fresh scoped anchor
+            # carries no beads, and it replaced the preexisting role-blind
+            # anchor that used to render the cwd bead.
+            self.assertNotIn("wp-denlead-1", summary)
+            self.assertIn("- Beads: none open", anchor_part)
+            # A role-gated decision never rides the anchor of any seat.
+            self.assertNotIn(g_id, summary)
+            self.assertNotIn("g:denlead-gated", summary)
+            # The seat's own legacy unscoped decision rides the rendered
+            # anchor (its originating thread) -- never the manifest.
+            self.assertIn(uo_id, anchor_part)
+            self.assertIn("u:denlead-thread", anchor_part)
+            self.assertNotIn(uo_id, block)
+            self.assertEqual(res.get("handoff_diagnostics") or [], [])
+
+    def test_rotation_anchor_refresh_failure_keeps_existing_anchor_with_diagnostic(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            tmp_path = pathlib.Path(tmp)
+            (tmp_path / ".beads").mkdir()
+            ledger_path = tmp_path / "ledger.jsonl"
+            s = self._scaffold(tmp_path)
+            plain = _task_ledger.record_commitment(
+                title="Plain commitment",
+                kind="commitment",
+                project_id="proj-wolfepack",
+                thread_id=s["old_id"],
+                path=str(ledger_path),
+            )
+            c_id = str(plain.get("id") or "")
+            self.assertTrue(c_id.startswith("cmt_"))
+            with mock.patch.object(
+                _task_ledger, "scope_durable_snapshot_commitments", side_effect=RuntimeError("fence down")
+            ):
+                res = self._rotate(
+                    s,
+                    ledger_path=ledger_path,
+                    extra_patches=[mock.patch.object(_server, "_list_beads_for_fleet", return_value=[])],
+                )
+            self.assertTrue(res["ok"], res)
+            self.assertTrue(res["rotated"])
+            new_disk = json.loads((s["runs_dir"] / ("%s.meta.json" % s["new_run"])).read_text(encoding="utf-8"))
+            summary = str(new_disk.get("pending_compaction_summary") or "")
+            # The optional refresh failed: the preexisting anchor is KEPT,
+            # never silently dropped, and its eligible commitment still shows.
+            anchor_heading = "## Live Task & Queue State (Zero-Drop Anchor)"
+            self.assertIn(anchor_heading, summary)
+            self.assertIn(c_id, summary)
+            # ... and the failure is diagnosed on the result and the retired
+            # event, not silent.
+            diags = res.get("handoff_diagnostics") or []
+            self.assertIn(
+                {"stage": "anchor_refresh", "reason": "refresh_failed_kept_existing"},
+                diags,
+            )
+            old_events_path = s["runs_dir"] / ("%s.events.jsonl" % s["old_run"])
+            retired = []
+            for line in old_events_path.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                ev = json.loads(line)
+                if ev.get("direction") == "retired":
+                    retired.append(ev)
+            self.assertTrue(retired)
+            self.assertEqual(retired[-1].get("handoff_diagnostics"), diags)
+
+    def test_rotation_snapshot_gather_failure_is_diagnosed_not_silent(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            tmp_path = pathlib.Path(tmp)
+            (tmp_path / ".beads").mkdir()
+            ledger_path = tmp_path / "ledger.jsonl"
+            s = self._scaffold(tmp_path)
+            plain = _task_ledger.record_commitment(
+                title="Plain commitment",
+                kind="commitment",
+                project_id="proj-wolfepack",
+                thread_id=s["old_id"],
+                path=str(ledger_path),
+            )
+            c_id = str(plain.get("id") or "")
+            self.assertTrue(c_id.startswith("cmt_"))
+            with mock.patch.object(_tr, "_collect_rotation_live_snapshot", return_value={}):
+                res = self._rotate(
+                    s,
+                    ledger_path=ledger_path,
+                    extra_patches=[mock.patch.object(_server, "_list_beads_for_fleet", return_value=[])],
+                )
+            self.assertTrue(res["ok"], res)
+            new_disk = json.loads((s["runs_dir"] / ("%s.meta.json" % s["new_run"])).read_text(encoding="utf-8"))
+            summary = str(new_disk.get("pending_compaction_summary") or "")
+            # The anchor section still renders (placeholders), never dropped ...
+            self.assertIn("## Live Task & Queue State (Zero-Drop Anchor)", summary)
+            # ... but the ids did not gather, the thin handoff is honest, and
+            # the diagnostic says so.
+            self.assertNotIn(c_id, summary)
+            diags = res.get("handoff_diagnostics") or []
+            self.assertIn(
+                {"stage": "snapshot", "reason": "gather_failed_ids_may_be_incomplete"},
+                diags,
+            )
 
     def test_rotation_context_disabled_config_keeps_legacy_handoff_only(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
@@ -1371,6 +1592,231 @@ class RotationBootstrapWrapperTests(unittest.TestCase):
             self.assertIn("Durable manifest:", block)
             self.assertNotIn("Role line.", block)
             self.assertTrue(out.endswith("brief"))
+
+    # --- wp-4y0.48 PR2a follow-up: identity fence, fail-closed, no cap -----
+
+    def test_snapshot_commitment_fence_splits_generic_and_anchor(self):
+        # Pure fence: role-gated decisions ride neither list; legacy unscoped
+        # decisions ride the anchor only for their originating thread; ordinary
+        # project commitments ride both; unprovable records fail closed.
+        records = [
+            {"id": "cmt_aaa001", "kind": "commitment", "project_id": "proj-x", "thread_id": "harness:t1"},
+            {"id": "cmt_bbb002", "kind": "decision_card", "project_id": "proj-x", "thread_id": "harness:t1", "roles": ["beta"]},
+            {"id": "cmt_ccc003", "kind": "decision_card", "project_id": "proj-x", "thread_id": "harness:t1", "roles": []},
+            {"id": "cmt_ddd004", "kind": "commitment", "project_id": "proj-x", "thread_id": "harness:elsewhere"},
+            {"id": "cmt_eee005", "kind": "commitment", "project_id": "proj-y", "thread_id": "harness:t1"},
+            {"id": "cmt_fff006", "kind": "commitment", "project_id": "", "thread_id": "harness:t1"},
+            {"id": "cmt_abc007", "kind": "decision_card", "project_id": "", "thread_id": "harness:t1", "roles": []},
+            "junk",
+            {"kind": "commitment"},
+        ]
+        generic, anchor = _task_ledger.scope_durable_snapshot_commitments(
+            records, project_id="proj-x", thread_id="harness:t1"
+        )
+        self.assertEqual([r["id"] for r in generic], ["cmt_aaa001", "cmt_ddd004", "cmt_fff006"])
+        self.assertEqual(
+            [r["id"] for r in anchor],
+            ["cmt_aaa001", "cmt_ccc003", "cmt_ddd004", "cmt_fff006", "cmt_abc007"],
+        )
+        # Projectless seat: projectless + thread-exact only.
+        generic_p, anchor_p = _task_ledger.scope_durable_snapshot_commitments(
+            records, thread_id="harness:t1"
+        )
+        self.assertEqual([r["id"] for r in generic_p], ["cmt_fff006"])
+        self.assertEqual([r["id"] for r in anchor_p], ["cmt_ccc003", "cmt_fff006", "cmt_abc007"])
+        # Missing trusted identity: fail closed, nothing accepted.
+        self.assertEqual(
+            _task_ledger.scope_durable_snapshot_commitments(records),
+            ([], []),
+        )
+        # Non-list input never raises.
+        self.assertEqual(
+            _task_ledger.scope_durable_snapshot_commitments(None, project_id="proj-x"),
+            ([], []),
+        )
+
+    def test_missing_identity_fails_closed_even_with_supplied_snapshot(self):
+        snapshot = {
+            "open_beads": [{"id": "wp-secret-1", "status": "open"}],
+            "unread_inbox": [],
+            "open_commitments": [
+                {"id": "cmt_aaa001", "kind": "commitment", "project_id": "proj-x", "thread_id": "harness:t1"},
+                {"id": "cmt_bbb002", "kind": "decision_card", "project_id": "proj-x", "thread_id": "harness:t1", "roles": ["beta"]},
+            ],
+        }
+        payload = _tr.build_rotation_bootstrap_payload(
+            role="beta",
+            project_id=None,
+            thread_id=None,
+            snapshot=snapshot,
+            unread_inbox_count=0,
+        )
+        self.assertIsNotNone(payload)
+        text = str(payload.get("text") or "")
+        self.assertIn("beads=0 commitments=0 decisions=0", text)
+        self.assertNotIn("cmt_aaa001", text)
+        self.assertNotIn("cmt_bbb002", text)
+        self.assertNotIn("wp-secret-1", text)
+
+    def test_supplied_snapshot_records_are_fenced_against_trusted_identity(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            ledger_path = pathlib.Path(tmp) / "ledger.jsonl"
+            snapshot = {
+                "open_beads": [{"id": "wp-9x9.1", "status": "open"}],
+                "unread_inbox": [],
+                "open_commitments": [
+                    # matches the trusted seat: rides the manifest
+                    {"id": "cmt_aaa001", "kind": "commitment", "project_id": "proj-x", "thread_id": "harness:t1"},
+                    # projectless but thread-exact: still this seat's record
+                    {"id": "cmt_fff006", "kind": "commitment", "project_id": "", "thread_id": "harness:t1"},
+                    # conflicting records: dropped even though supplied
+                    {"id": "cmt_eee005", "kind": "commitment", "project_id": "proj-y", "thread_id": "harness:t1"},
+                    {"id": "cmt_bad008", "kind": "commitment", "project_id": "", "thread_id": "harness:elsewhere"},
+                    # interactive decision records never ride the generic list
+                    {"id": "cmt_bbb002", "kind": "decision_card", "project_id": "proj-x", "thread_id": "harness:t1", "roles": ["alpha"]},
+                    {"id": "cmt_ccc003", "kind": "decision_card", "project_id": "proj-x", "thread_id": "harness:t1", "roles": []},
+                    # no identity at all: unprovable, dropped
+                    {"id": "cmt_ddd004", "kind": "commitment"},
+                ],
+            }
+            out = self._inject(ledger_path=str(ledger_path), snapshot=snapshot)
+            self.assertIn("[Session Bootstrap]", out)
+            self.assertIn("cmt_aaa001", out)
+            self.assertIn("cmt_fff006", out)
+            # beads ride only with a trusted project id
+            self.assertIn("wp-9x9.1", out)
+            for rid in ("cmt_eee005", "cmt_bad008", "cmt_bbb002", "cmt_ccc003", "cmt_ddd004"):
+                self.assertNotIn(rid, out)
+
+    def test_scoped_gather_fails_closed_and_never_derives_ids_from_cwd(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            tmp_path = pathlib.Path(tmp)
+            (tmp_path / ".beads").mkdir()
+            ledger_path = tmp_path / "ledger.jsonl"
+            own = _task_ledger.record_commitment(
+                title="Own thread record",
+                kind="commitment",
+                project_id="",
+                thread_id="harness:t1",
+                path=str(ledger_path),
+            )
+            foreign = _task_ledger.record_commitment(
+                title="Foreign project record",
+                kind="commitment",
+                project_id="proj-z",
+                thread_id="harness:t1",
+                path=str(ledger_path),
+            )
+            own_id = str(own.get("id") or "")
+            foreign_id = str(foreign.get("id") or "")
+            self.assertTrue(own_id.startswith("cmt_") and foreign_id.startswith("cmt_"))
+            self.assertNotEqual(own_id, foreign_id)
+
+            class _SrvStub:
+                def _list_beads_for_fleet(self, cwd):
+                    return [{"id": "wp-cwd-1", "status": "open", "title": "cwd bead"}]
+
+            srv = _SrvStub()
+            legacy = _task_ledger.collect_live_durable_snapshot(
+                srv=srv,
+                project_id="",
+                cwd=str(tmp_path),
+                thread_id="harness:t1",
+                ledger_path=str(ledger_path),
+            )
+            # The legacy gather keeps its semantics: cwd-derived beads and
+            # every open record of the thread (project-blind).
+            self.assertEqual([b["id"] for b in legacy["open_beads"]], ["wp-cwd-1"])
+            legacy_ids = {r["id"] for r in legacy["open_commitments"]}
+            self.assertIn(own_id, legacy_ids)
+            self.assertIn(foreign_id, legacy_ids)
+
+            # Missing trusted identity: fail closed, nothing gathered.
+            scoped_none = _task_ledger.collect_scoped_durable_snapshot(
+                srv=srv,
+                project_id="",
+                cwd=str(tmp_path),
+                thread_id="",
+                ledger_path=str(ledger_path),
+            )
+            self.assertEqual(
+                scoped_none,
+                {"open_beads": [], "unread_inbox": [], "open_commitments": []},
+            )
+
+            # Thread-only identity: no cwd-derived bead ids, and only the
+            # projectless thread-exact records ride.
+            scoped_tid = _task_ledger.collect_scoped_durable_snapshot(
+                srv=srv,
+                project_id="",
+                cwd=str(tmp_path),
+                thread_id="harness:t1",
+                ledger_path=str(ledger_path),
+            )
+            self.assertEqual(scoped_tid["open_beads"], [])
+            scoped_ids = {r["id"] for r in scoped_tid["open_commitments"]}
+            self.assertEqual(scoped_ids, {own_id})
+
+    def test_scoped_gather_and_manifest_carry_every_seeded_id_without_cap(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            ledger_path = pathlib.Path(tmp) / "ledger.jsonl"
+            ids = []
+            for i in range(205):
+                rec = _task_ledger.record_commitment(
+                    title="Seeded %03d" % i,
+                    kind="commitment",
+                    project_id="proj-x",
+                    thread_id="harness:t1",
+                    path=str(ledger_path),
+                )
+                rid = str(rec.get("id") or "")
+                self.assertTrue(rid.startswith("cmt_"), "seeded commitment id: %r" % rid)
+                ids.append(rid)
+            self.assertEqual(len(set(ids)), 205)
+
+            # The legacy call semantics are unchanged: the default cap holds.
+            legacy_items = _task_ledger.list_commitments(
+                project_id="proj-x", status="open", path=str(ledger_path)
+            )
+            self.assertEqual(len(legacy_items), 200)
+
+            # The scoped gather carries every seeded id (limit=None) ...
+            snap = _task_ledger.collect_scoped_durable_snapshot(
+                project_id="proj-x", thread_id="harness:t1", ledger_path=str(ledger_path)
+            )
+            self.assertEqual(len(snap["open_commitments"]), 205)
+
+            # ... and the manifest renders every one -- no 50-id or 200-id
+            # truncation -- deterministically.
+            out1 = self._inject(ledger_path=str(ledger_path), snapshot=snap)
+            start1 = out1.index(_bc.BLOCK_MARKER)
+            end1 = out1.index(_bc.BLOCK_END_MARKER) + len(_bc.BLOCK_END_MARKER)
+            block1 = out1[start1:end1]
+            self.assertIn("commitments=205", block1)
+            for rid in ids:
+                self.assertIn(rid, block1)
+            out2 = self._inject(ledger_path=str(ledger_path), snapshot=snap)
+            self.assertEqual(out2, out1)
+
+    def test_duplicate_snapshot_ids_dedupe_once_and_stay_deterministic(self):
+        rec = {
+            "id": "cmt_dead01",
+            "kind": "commitment",
+            "project_id": "proj-x",
+            "thread_id": "harness:t1",
+        }
+        snapshot = {
+            "open_beads": [{"id": "wp-dup.1", "status": "open"}, {"id": "wp-dup.1", "status": "open"}],
+            "unread_inbox": [],
+            "open_commitments": [dict(rec), dict(rec)],
+        }
+        out = self._inject(snapshot=snapshot)
+        start = out.index(_bc.BLOCK_MARKER)
+        end = out.index(_bc.BLOCK_END_MARKER) + len(_bc.BLOCK_END_MARKER)
+        block = out[start:end]
+        self.assertIn("beads=1 commitments=1", block)
+        self.assertEqual(block.count("cmt_dead01"), 1)
+        self.assertEqual(block.count("wp-dup.1"), 1)
 
 
 if __name__ == "__main__":

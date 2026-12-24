@@ -69,13 +69,10 @@ SESSION_CONTEXT_MAX_CHARS = 1500
 # Expanded context budget used specifically on fresh-shift rotation so the
 # larger standing-rules excerpt survives intact alongside role/PR facts.
 ROTATION_SESSION_CONTEXT_MAX_CHARS = 2800
-# wp-4y0.48 PR2a: the rotation bootstrap manifest carries bounded id
-# collections only. The snapshot gathering can return many records; cap the
-# rendered bead/commitment id lists at this count in gathering order (the
-# manifest stays a critical, budget-exempt section, so a low cap keeps the
-# handoff brief readable). Decision records are producer-scoped
-# (project + thread + role) and pass through uncapped.
-ROTATION_MANIFEST_ID_LIMIT = 50
+# wp-4y0.48 PR2a follow-up: the rotation bootstrap manifest carries EVERY
+# scoped id -- no arbitrary rendering cap. The gathering is scoped to the
+# seat's trusted identity and passes ``limit=None``; the legacy anchor
+# rendering keeps its own small bounds.
 
 
 def get_auto_rotate_config(cfg=None):
@@ -960,18 +957,21 @@ def inject_session_start_context(prompt_text, **kwargs) -> str:
 
 
 def _collect_rotation_live_snapshot(srv, project_id, cwd, thread_id, ledger_path=None):
-    """Fail-open read-only durable snapshot for one rotation (anchor + manifest).
+    """Fail-open read-only SCOPED durable snapshot for one rotation.
 
-    Delegates to ``task_ledger.collect_live_durable_snapshot`` -- the same
-    pre-scoped gathering the Zero-Drop Anchor uses, so the rotation never
-    parses rendered anchor text and never duplicates the ledger probes.
-    Returns ``{}`` when the ledger module is unavailable or gathering raises;
-    callers then simply render no ids (the contract stays fail-closed on
-    empty collections).
+    Delegates to ``task_ledger.collect_scoped_durable_snapshot`` -- the
+    trusted-identity gathering the rotation anchor and manifest share, so the
+    rotation never parses rendered anchor text and never duplicates the ledger
+    probes. Unlike the legacy gathering it fails closed on missing trusted
+    identity (no project AND no thread), never carries projectless
+    cwd-derived bead/inbox ids, and lifts the arbitrary record cap. Returns
+    ``{}`` when the ledger module is unavailable or gathering raises; callers
+    then simply render no ids (the contract stays fail-closed on empty
+    collections).
     """
     try:
         import task_ledger
-        return task_ledger.collect_live_durable_snapshot(
+        return task_ledger.collect_scoped_durable_snapshot(
             srv=srv,
             project_id=str(project_id or "").strip(),
             cwd=str(cwd or "").strip(),
@@ -1004,25 +1004,22 @@ def _rotation_decision_records(*, project_id, thread_id, role, ledger_path=None)
         return []
 
 
-def _durable_ids_from_snapshot(open_beads, open_commitments, *, limit=ROTATION_MANIFEST_ID_LIMIT):
-    """Pure: snapshot lists -> bounded ``(bead_ids, commitment_ids)``.
+def _durable_ids_from_snapshot(open_beads, open_commitments):
+    """Pure: snapshot record lists -> ``(bead_ids, commitment_ids)``, no cap.
 
     Reads each record's ``id`` field only; non-dict entries and records
-    without an id are skipped. The cap applies per list in gathering order;
-    the contract manifest validates, dedupes and sorts the ids downstream.
+    without an id are skipped. The gathering is already scoped to the seat's
+    trusted identity and the contract manifest validates, dedupes and sorts
+    the ids downstream, so no arbitrary cap applies here: the approved
+    manifest carries every scoped id (wp-4y0.48 PR2a follow-up -- the legacy
+    50-id rendering cap silently dropped seeded ids).
     """
-    try:
-        cap = max(0, int(limit))
-    except (TypeError, ValueError):
-        cap = ROTATION_MANIFEST_ID_LIMIT
 
     def _ids(records):
         out = []
-        if cap <= 0 or not isinstance(records, (list, tuple)):
+        if not isinstance(records, (list, tuple)):
             return out
         for rec in records:
-            if len(out) >= cap:
-                break
             if not isinstance(rec, dict):
                 continue
             rid = str(rec.get("id") or "").strip()
@@ -1031,6 +1028,27 @@ def _durable_ids_from_snapshot(open_beads, open_commitments, *, limit=ROTATION_M
         return out
 
     return _ids(open_beads), _ids(open_commitments)
+
+
+def _scope_snapshot_commitments(records, *, project_id, thread_id):
+    """Trusted-identity fence for one snapshot commitment list.
+
+    Delegates to ``task_ledger.scope_durable_snapshot_commitments``: the
+    manifest-generic list (no interactive decision records -- eligible scoped
+    decisions ride only the producer) and the anchor-render list (plus legacy
+    unscoped decisions from the trusted thread). Conflicting supplied records
+    are dropped. Fail closed: when the ledger module is unavailable or the
+    fence raises, no commitment id rides the manifest.
+    """
+    try:
+        import task_ledger
+        return task_ledger.scope_durable_snapshot_commitments(
+            records,
+            project_id=str(project_id or "").strip(),
+            thread_id=str(thread_id or "").strip(),
+        )
+    except Exception:
+        return [], []
 
 
 def _gather_rotation_context_facts(
@@ -1154,16 +1172,25 @@ def build_rotation_bootstrap_payload(
 
     The caller states the seat's trusted identity: the role from session
     meta, the resolved project id and the old canonical thread id. The
-    durable manifest rides on the existing read-only gathering --
-    ``task_ledger.collect_live_durable_snapshot`` (beads/inbox/commitments)
+    durable manifest rides on the read-only scoped gathering --
+    ``task_ledger.collect_scoped_durable_snapshot`` (beads/inbox/commitments)
     and the wp-36c.8 ``collect_pending_decisions`` producer (decision
     records, fenced by project + thread + role) -- and the optional named
     sections share the rotation's 2800-char budget. The critical sections
     (header, reminder, manifest, role checklist) always render in full.
 
+    The manifest's generic commitment id list is fenced against the seat's
+    trusted identity (:func:`_scope_snapshot_commitments`): interactive
+    decision records never ride it -- an eligible scoped decision reaches the
+    seat only through the producer -- and snapshot records whose stated
+    identity conflicts with the trusted seat are dropped. With neither a
+    trusted project nor a trusted thread the consumer fails closed: no
+    snapshot id rides the manifest at all. The ids themselves are uncapped.
+
     A pre-gathered ``snapshot`` (the dict from
     :func:`_collect_rotation_live_snapshot`) skips the snapshot gather so
-    the rotation caller and the manifest share one set of ledger probes.
+    the rotation caller and the manifest share one set of ledger probes; a
+    supplied snapshot is fenced the same way a gathered one is.
 
     Returns ``None`` when injection is disabled (``enabled=False`` or
     server config ``session_context_injection_enabled: false``) or the
@@ -1176,9 +1203,20 @@ def build_rotation_bootstrap_payload(
         return None
     if not isinstance(snapshot, dict):
         snapshot = _collect_rotation_live_snapshot(srv, project_id, cwd, thread_id, ledger_path=ledger_path)
-    bead_ids, commitment_ids = _durable_ids_from_snapshot(
-        snapshot.get("open_beads"), snapshot.get("open_commitments")
-    )
+    pid_s = str(project_id or "").strip()
+    tid_s = str(thread_id or "").strip()
+    if not pid_s and not tid_s:
+        # Fail closed on missing trusted identity: no snapshot id rides the
+        # manifest (the producer below fails closed the same way).
+        bead_ids, commitment_ids = [], []
+    else:
+        generic_commitments, _anchor_commitments = _scope_snapshot_commitments(
+            snapshot.get("open_commitments"), project_id=pid_s, thread_id=tid_s
+        )
+        # Beads require a trusted project id: a projectless seat never
+        # carries cwd-derived project bead ids.
+        raw_beads = snapshot.get("open_beads") if pid_s else []
+        bead_ids, commitment_ids = _durable_ids_from_snapshot(raw_beads, generic_commitments)
     decision_records = _rotation_decision_records(
         project_id=project_id, thread_id=thread_id, role=role, ledger_path=ledger_path
     )
@@ -1601,29 +1639,72 @@ def rotate_harness_thread(
             is_den_lead_thread = False
         project_id = "" if is_den_lead_thread else _resolve_project_id(srv, old_canonical_id, old_aliases, meta_dict)
         base_brief = srv._build_compaction_brief("harness", run_id, note=note)
-        # wp-4y0.48 PR2a: one fail-open read-only durable snapshot feeds both the
-        # Zero-Drop Anchor (when the compaction brief has none) and the rotation
-        # bootstrap manifest's bounded id lists -- ids come from the gathering,
-        # never parsed out of rendered anchor text, and never gathered twice.
+        # wp-4y0.48 PR2a: one fail-open read-only scoped durable snapshot feeds
+        # both the Zero-Drop Anchor and the rotation bootstrap manifest's id
+        # lists -- ids come from the gathering, never parsed out of rendered
+        # anchor text, and never gathered twice.
         live_snapshot = _collect_rotation_live_snapshot(
             srv, project_id, target_cwd, old_canonical_id
         )
-        anchor_block = ""
-        if "## Live Task & Queue State (Zero-Drop Anchor)" not in str(base_brief or ""):
-            try:
-                import task_ledger
-                anchor_block = task_ledger.build_zero_drop_anchor(
-                    open_beads=live_snapshot.get("open_beads") or [],
-                    unread_inbox=live_snapshot.get("unread_inbox") or [],
-                    open_commitments=live_snapshot.get("open_commitments") or [],
-                )
-            except Exception:
-                anchor_block = ""
+        # wp-4y0.48 PR2a follow-up: the anchor is scoped to this seat's trusted
+        # identity -- role-gated or foreign-origin decision cards never ride it,
+        # and legacy unscoped decisions ride only for their originating thread.
+        # When the compaction brief already carries an anchor (its structured
+        # tail is built role-blind), replace that tail with the fresh scoped
+        # anchor; the non-anchor handoff text is preserved. An optional anchor
+        # failure never drops an existing anchor silently: it is kept and a
+        # diagnostic is left.
+        base_brief_text = str(base_brief or "")
+        anchor_heading = "## Live Task & Queue State (Zero-Drop Anchor)"
+        has_existing_anchor = anchor_heading in base_brief_text
+        handoff_diagnostics: list = []
+        if not isinstance(live_snapshot, dict) or not all(
+            isinstance(live_snapshot.get(_key), list)
+            for _key in ("open_beads", "unread_inbox", "open_commitments")
+        ):
+            # The gather itself failed (individual probe failures inside it fail
+            # open by design): the durable ids below may be incomplete -- say
+            # so instead of rendering a silently thin manifest.
+            handoff_diagnostics.append({
+                "stage": "snapshot",
+                "reason": "gather_failed_ids_may_be_incomplete",
+            })
+        fresh_anchor = ""
+        try:
+            import task_ledger
+            _generic_commitments, anchor_commitments = task_ledger.scope_durable_snapshot_commitments(
+                live_snapshot.get("open_commitments") or [],
+                project_id=project_id,
+                thread_id=old_canonical_id,
+            )
+            fresh_anchor = task_ledger.build_zero_drop_anchor(
+                open_beads=live_snapshot.get("open_beads") or [],
+                unread_inbox=live_snapshot.get("unread_inbox") or [],
+                open_commitments=anchor_commitments,
+            )
+        except Exception:
+            fresh_anchor = ""
+        if has_existing_anchor and fresh_anchor:
+            # Replace the preexisting anchor's structured tail with the fresh
+            # scoped one; keep everything before the heading (handoff text).
+            base_brief = base_brief_text[: base_brief_text.index(anchor_heading)].rstrip()
+        else:
+            base_brief = base_brief_text
+            if has_existing_anchor:
+                handoff_diagnostics.append({
+                    "stage": "anchor_refresh",
+                    "reason": "refresh_failed_kept_existing",
+                })
+            elif not fresh_anchor:
+                handoff_diagnostics.append({
+                    "stage": "anchor",
+                    "reason": "build_failed_no_existing_anchor",
+                })
         handoff_brief = build_rotation_handoff_brief(
             base_brief,
             old_canonical_id,
             old_shift_num,
-            anchor_block=anchor_block,
+            anchor_block=fresh_anchor,
         )
         # wp-4y0.48 PR2a: the fresh shift's first prompt carries the canonical
         # bootstrap contract block (critical checklist + durable manifest + the
@@ -1755,20 +1836,20 @@ def rotate_harness_thread(
             started_event["previous_cwd"] = meta_dict.get("cwd") or ""
         _append_event(new_events_path, started_event)
 
-        _append_event(
-            events_path,
-            {
-                "type": "harness_rotation",
-                "direction": "retired",
-                "timestamp": now,
-                "from_id": old_canonical_id,
-                "to_id": new_canonical_id,
-                "shift_number": new_shift_num,
-                "reason": reason_code,
-                "reason_text": final_reason_text,
-                "archived_children_count": archived_children_count,
-            },
-        )
+        retired_event = {
+            "type": "harness_rotation",
+            "direction": "retired",
+            "timestamp": now,
+            "from_id": old_canonical_id,
+            "to_id": new_canonical_id,
+            "shift_number": new_shift_num,
+            "reason": reason_code,
+            "reason_text": final_reason_text,
+            "archived_children_count": archived_children_count,
+        }
+        if handoff_diagnostics:
+            retired_event["handoff_diagnostics"] = handoff_diagnostics
+        _append_event(events_path, retired_event)
         try:
             srv._update_harness_meta_atomic(
                 meta_path,
@@ -1925,6 +2006,7 @@ def rotate_harness_thread(
             "summary": handoff_brief,
             "timestamp": now,
             "meta": new_meta_enriched,
+            "handoff_diagnostics": handoff_diagnostics,
         }
 
 
@@ -2623,7 +2705,6 @@ __all__ = [
     "RECALL_CHILD_INDEX_LIMIT",
     "SESSION_CONTEXT_MAX_CHARS",
     "ROTATION_SESSION_CONTEXT_MAX_CHARS",
-    "ROTATION_MANIFEST_ID_LIMIT",
     "get_auto_rotate_config",
     "validate_auto_rotate_config_updates",
     "is_rotatable_role",
