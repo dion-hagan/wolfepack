@@ -38,7 +38,20 @@ that protects the egress boundary lives here and **fails closed**:
    **cooperative** — a transport already blocked in a socket read unwinds on its
    own schedule (the mock transport honours it mid-flight). The pilot's NO-GO
    trigger is a slot hang ``> 5s``, so the adapter asserts release ``<= 2.0s``
-   from cancel invocation.
+   from cancel invocation. **Stale-cancel fix (wp-1j5.10):** once a request's
+   transport call has finished its in-flight record is *terminal* — a cancel
+   answering it returns ``not_in_flight`` and fires **nothing** at the transport,
+   so a later dispatch that reuses the request id can never be cancelled by a
+   mark meant for the previous generation. The liveness recheck and the
+   transport cancel are one atomic step under the adapter lock. **Terminal-
+   cleanup window fix (wp-1j5.10 owner correction):** a transport arms its cancel
+   mark **only while a send for that id is in flight**, so a cancel landing in
+   the narrow window between ``send`` returning (mark swept) and the record
+   being marked terminal is a no-op and can never leave a stale mark to poison a
+   reused id. A cancel that lands between registration and ``send`` is still
+   honoured: the record's ``cancel_event`` is set and the dispatch unwinds as
+   cancelled at its post-send check, so a short-circuited transport call is the
+   cooperative-cancel case — never a poisoned reused id.
 6. **Trusted post-scrub credential injection (wp-1j5.10).** Authentication is
    injected at the **final dispatch gate** — after the route re-assertion, the
    scrub and the policy checks — and only from an injected, project-scoped
@@ -408,16 +421,43 @@ def adapter_enabled(*, policy: RemoteInferencePolicy | Mapping[str, Any] | None 
     other than ``off`` (``fleet_planner.RENTED_NODE_POLICIES``: off/overflow/
     parallel — anything else fails closed, should-fix #4) **and** the per-request
     policy to pass the opt-in gate.
+
+    wp-1j5.10 truth table — one conservative parser
+    (:func:`fleet_planner.normalize_rented_node_policy`) for every value:
+
+    - the fleet-policy mapping's ``rented_node_policy`` speaks when the key is
+      **present** — any value decides, *including an explicit ``None``*. A valid
+      string (any case/whitespace) or the documented boolean alias turns the
+      node on; a blank, typo'd, wrong-typed or ``None`` value reads as ``off``
+      and the gate closes (should-fix #4). This is the *same presence test* the
+      capacity surface uses (``basalt_slots._apply``): a present key is a
+      statement, so an explicit null can never be mistaken for silence and fall
+      through to the env that might re-enable it;
+    - ``WOLFEPACK_RENTED_NODE_POLICY`` is consulted only when the fleet-policy
+      key is **truly absent**; a blank or garbled env value reads as ``off``;
+    - an unset policy reads as ``off`` (default deny).
+
+    Conservative gate difference (wp-1j5.10 owner correction, documented): the
+    dispatch gate is **fleet-authoritative** — a present fleet key (``off``,
+    ``None`` or invalid) closes the gate and the env is never consulted, so an
+    explicit fleet "off" can never be bypassed by the env. The capacity surface
+    (``basalt_slots.read_rented_basalt_cap_config``) instead layers env as the
+    *highest* precedence, so a valid env value can open slots over a fleet
+    "off". They differ on purpose: the gate is the egress boundary and errs
+    closed, the capacity surface manages slot accounting under the documented
+    env-highest chain. Both behaviours are pinned by tests.
     """
-    node_policy = ""
-    if isinstance(fleet_policy, Mapping):
-        node_policy = str(fleet_policy.get("rented_node_policy") or "").strip().lower()
-    if not node_policy:
-        node_policy = os.environ.get("WOLFEPACK_RENTED_NODE_POLICY", "").strip().lower() or "off"
-    # Should-fix #4: validate against the fleet vocabulary — a typo'd or stale
-    # policy must not be read as "something other than off".
-    if node_policy not in fleet_planner.RENTED_NODE_POLICIES:
-        return False
+    node_policy: str | None = None
+    if isinstance(fleet_policy, Mapping) and "rented_node_policy" in fleet_policy:
+        # Present key -> the fleet surface is speaking. Same presence test the
+        # capacity surface uses: an explicit ``None``/garbled value is a
+        # statement the shared parser reads as "off" (fail closed), never
+        # silence that defers to the env.
+        node_policy = fleet_planner.normalize_rented_node_policy(fleet_policy["rented_node_policy"])
+    if node_policy is None:
+        # Truly absent key: the fleet surface is silent, so the env fallback
+        # decides, and an absent/blank/garbled env value normalizes to "off".
+        node_policy = fleet_planner.normalize_rented_node_policy(os.environ.get("WOLFEPACK_RENTED_NODE_POLICY"))
     if node_policy == "off":
         return False
     return bool(evaluate_remote_egress_policy(policy).get("allowed"))
@@ -854,44 +894,78 @@ class UrllibTransport(Transport):
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._cancelled: set[str] = set()
+        #: Request ids with a ``send`` currently in flight (wp-1j5.10 owner
+        #: correction): ``cancel`` arms only for these, so a cancel that lands
+        #: with no send in flight can never leave a stale mark to poison a
+        #: later dispatch that reuses the id.
+        self._active: set[str] = set()
 
     def cancel(self, request_id: str) -> bool:
+        rid = str(request_id)
         with self._lock:
-            self._cancelled.add(str(request_id))
+            # wp-1j5.10 owner correction: arm the mark **only while a send for
+            # this id is in flight**. A cancel that lands with no send in flight
+            # — the bounded terminal-cleanup window after ``send`` returned but
+            # before the adapter marks the record terminal, or before the
+            # dispatch starts — is a no-op: it must not leave a stale mark that
+            # poisons a reused request id. Cancellation is cooperative here (a
+            # socket read already under way unwinds on its own schedule); the
+            # mark only ever gates a *future* send, so arming it for a finished
+            # request would be strictly harmful.
+            if rid in self._active:
+                self._cancelled.add(rid)
         return True
 
-    def _is_cancelled(self, request_id: str) -> bool:
-        with self._lock:
-            return str(request_id) in self._cancelled
-
     def send(self, *, method: str, url: str, headers: Mapping[str, str], body: bytes, timeout: float, request_id: str) -> TransportResponse:
-        if self._is_cancelled(request_id):
+        rid = str(request_id)
+        # Terminal cleanup (wp-1j5.10): this send registers itself active so a
+        # concurrent cancel can arm a mark for it, and the finally below removes
+        # it and sweeps any mark — so no mark can outlive the request it was
+        # meant for and poison a later dispatch that reuses the same id. (The
+        # mark cannot interrupt a socket read already under way — cancellation
+        # here is cooperative, like the adapter's.)
+        with self._lock:
+            self._active.add(rid)
+            # Defensive backstop: with active-only arming a mark is always swept
+            # by the send it was armed for, so this entry check should never
+            # fire; it guarantees a reused id still starts clean if one ever did.
+            cancelled = rid in self._cancelled
+            if cancelled:
+                self._cancelled.discard(rid)
+        if cancelled:
+            with self._lock:
+                self._active.discard(rid)
             return TransportResponse(status=0, error="cancelled")
         req = urllib.request.Request(url, data=body or None, method=method, headers=dict(headers))
         # M4: an opener whose redirect handler refuses every 3xx.
         opener = urllib.request.build_opener(_RedirectRefusedHandler)
         try:
-            with opener.open(req, timeout=timeout) as resp:
-                status = getattr(resp, "status", 200)
-                # Should-fix #2: read at most cap+1 bytes so an oversized body is
-                # detected without being buffered whole.
-                raw = resp.read(MAX_RESPONSE_BYTES + 1)
-                if len(raw) > MAX_RESPONSE_BYTES:
-                    return TransportResponse(
-                        status=status,
-                        error=f"response exceeds the {MAX_RESPONSE_BYTES}-byte cap",
-                    )
-                payload = raw.decode("utf-8", errors="replace")
-                return TransportResponse(status=status, headers=dict(resp.headers or {}), body=payload)
-        except urllib.error.HTTPError as exc:  # pragma: no cover - network path
             try:
-                raw = exc.read(MAX_RESPONSE_BYTES + 1) if hasattr(exc, "read") else b""
-            except Exception:  # noqa: BLE001 - an unreadable error body must not mask the status
-                raw = b""
-            payload = raw[:MAX_RESPONSE_BYTES].decode("utf-8", errors="replace")
-            return TransportResponse(status=int(getattr(exc, "code", 0) or 0), body=payload, error=str(exc))
-        except (urllib.error.URLError, OSError, TimeoutError) as exc:  # pragma: no cover
-            return TransportResponse(status=0, error=str(exc))
+                with opener.open(req, timeout=timeout) as resp:
+                    status = getattr(resp, "status", 200)
+                    # Should-fix #2: read at most cap+1 bytes so an oversized body is
+                    # detected without being buffered whole.
+                    raw = resp.read(MAX_RESPONSE_BYTES + 1)
+                    if len(raw) > MAX_RESPONSE_BYTES:
+                        return TransportResponse(
+                            status=status,
+                            error=f"response exceeds the {MAX_RESPONSE_BYTES}-byte cap",
+                        )
+                    payload = raw.decode("utf-8", errors="replace")
+                    return TransportResponse(status=status, headers=dict(resp.headers or {}), body=payload)
+            except urllib.error.HTTPError as exc:  # pragma: no cover - network path
+                try:
+                    raw = exc.read(MAX_RESPONSE_BYTES + 1) if hasattr(exc, "read") else b""
+                except Exception:  # noqa: BLE001 - an unreadable error body must not mask the status
+                    raw = b""
+                payload = raw[:MAX_RESPONSE_BYTES].decode("utf-8", errors="replace")
+                return TransportResponse(status=int(getattr(exc, "code", 0) or 0), body=payload, error=str(exc))
+            except (urllib.error.URLError, OSError, TimeoutError) as exc:  # pragma: no cover
+                return TransportResponse(status=0, error=str(exc))
+        finally:
+            with self._lock:
+                self._active.discard(rid)
+                self._cancelled.discard(rid)
 
 
 class MockTransport(Transport):
@@ -918,31 +992,59 @@ class MockTransport(Transport):
         self._delay_s = float(delay_s)
         self._lock = threading.Lock()
         self._cancel_events: dict[str, threading.Event] = {}
+        #: Request ids with a ``send`` currently in flight (wp-1j5.10 owner
+        #: correction): ``cancel`` arms only for these.
+        self._active: set[str] = set()
 
     def cancel(self, request_id: str) -> bool:
+        rid = str(request_id)
         with self._lock:
-            self.cancelled.append(str(request_id))
-            event = self._cancel_events.get(str(request_id))
-        if event is not None:
-            event.set()
+            self.cancelled.append(rid)
+            # wp-1j5.10 owner correction: arm the event **only while a send for
+            # this id is in flight**. A cancel with no send in flight — the
+            # bounded terminal-cleanup window after send() returned, or before
+            # the dispatch starts — is a no-op, so it can never leave a stale
+            # (set) event to poison a later dispatch that reuses the id. An
+            # in-flight send is registered active before it waits, so the event
+            # it waits on always exists here.
+            if rid in self._active:
+                event = self._cancel_events.get(rid)
+                if event is not None:
+                    event.set()
         return True
 
     def send(self, *, method: str, url: str, headers: Mapping[str, str], body: bytes, timeout: float, request_id: str) -> TransportResponse:
+        rid = str(request_id)
         with self._lock:
-            event = self._cancel_events.setdefault(str(request_id), threading.Event())
+            # Register active *before* waiting so a concurrent cancel arms this
+            # send's event (wp-1j5.10 owner correction).
+            self._active.add(rid)
+            event = self._cancel_events.setdefault(rid, threading.Event())
             self.calls.append({
                 "method": method,
                 "url": url,
                 "headers": dict(headers),
                 "body": body,
                 "timeout": timeout,
-                "request_id": str(request_id),
+                "request_id": rid,
             })
-        if self._delay_s > 0 and event.wait(self._delay_s):
-            return TransportResponse(status=0, error="cancelled")
-        if self._responder is not None:
-            return self._responder(method=method, url=url, headers=dict(headers), body=body)
-        return self._response
+        try:
+            if self._delay_s > 0 and event.wait(self._delay_s):
+                return TransportResponse(status=0, error="cancelled")
+            if self._responder is not None:
+                return self._responder(method=method, url=url, headers=dict(headers), body=body)
+            return self._response
+        finally:
+            # Terminal cleanup (wp-1j5.10): once this dispatch is done, neither
+            # its cancel event nor its active registration may survive — a later
+            # dispatch that reuses the request id would otherwise inherit an
+            # event (possibly already set by a stale cancel) and be cancelled
+            # for the wrong generation. Dropping the id from ``_active`` here is
+            # what makes a cancel arriving *after* this point a no-op (owner
+            # correction), closing the terminal-cleanup poisoning window.
+            with self._lock:
+                self._active.discard(rid)
+                self._cancel_events.pop(rid, None)
 
 
 # --- in-flight tracking (G0-R5) -----------------------------------------------
@@ -972,6 +1074,13 @@ class InFlightRequest:
     released_at: float | None = None
     release_claimed: bool = False
     release_owner: str | None = None
+    #: True once the transport call has finished (returned or raised) — set
+    #: under the adapter lock, before the record leaves the in-flight dict.
+    #: A cancel that reaches a terminal record is answered ``not_in_flight``
+    #: and must **not** fire ``transport.cancel`` at the request id: a later
+    #: dispatch may already have reused that id, and a stale transport cancel
+    #: would land on the wrong request (wp-1j5.10: stale cancel vs reused id).
+    terminal: bool = False
 
     @property
     def release_latency_s(self) -> float | None:
@@ -1380,14 +1489,23 @@ class RemoteBasaltAdapter:
                         )
             self._inflight[rid] = record
         try:
-            response = self.transport.send(
-                method=method,
-                url=url,
-                headers=headers,
-                body=built["body"],
-                timeout=self.timeout_s,
-                request_id=rid,
-            )
+            try:
+                response = self.transport.send(
+                    method=method,
+                    url=url,
+                    headers=headers,
+                    body=built["body"],
+                    timeout=self.timeout_s,
+                    request_id=rid,
+                )
+            finally:
+                # Terminal cleanup marker (wp-1j5.10): the transport call is over,
+                # so a concurrent cancel must no longer fire ``transport.cancel``
+                # at this request id — a later dispatch may already have reused
+                # it. Set under the lock, so a cancel can never observe a record
+                # whose send has finished as still live.
+                with self._lock:
+                    record.terminal = True
             if record.cancel_event.is_set() or response.error == "cancelled":
                 raise RequestCancelled(f"request {rid} was cancelled", code="remote_request_cancelled")
             return response
@@ -1396,6 +1514,7 @@ class RemoteBasaltAdapter:
             raise
         finally:
             with self._lock:
+                record.terminal = True
                 self._inflight.pop(rid, None)
             if record.cancel_event.is_set():
                 owner = "cancelled"
@@ -1443,6 +1562,14 @@ class RemoteBasaltAdapter:
         no-ops. A cancel that arrives after the request finished finds no
         in-flight record and releases nothing stale.
 
+        wp-1j5.10 stale-cancel fix: a record whose transport call has already
+        finished is **terminal** even while its row is still in the in-flight
+        dict — a cancel answering it fires nothing at the transport, because a
+        later dispatch may already have reused the request id and a stale
+        ``transport.cancel`` would land on the wrong request. The liveness
+        recheck and the transport cancel are one atomic step under the adapter
+        lock, so a dispatch cannot finish and re-use the id in between.
+
         Returns ``{"cancelled": bool, "request_id": ..., "release_latency_s": ...,
         "within_budget": bool, "release_claimed": bool}``. ``within_budget`` is
         the pilot's GO/NO-GO signal: a release slower than
@@ -1454,14 +1581,29 @@ class RemoteBasaltAdapter:
         rid = str(request_id or "")
         with self._lock:
             record = self._inflight.get(rid)
-        if record is None:
-            return {"cancelled": False, "request_id": rid, "release_latency_s": None, "within_budget": True, "reason": "not_in_flight", "release_claimed": False}
-        record.cancel_event.set()
-        try:
-            self.transport.cancel(rid)
-        except Exception:  # noqa: BLE001 - a transport cancel failure must not mask the release
-            pass
-        # Release the slot immediately; the transport thread unwinds on its own.
+            # wp-1j5.10 stale-cancel fix: a record whose transport call has
+            # finished is terminal even while its row is still in the dict —
+            # answering it and firing ``transport.cancel`` at the id would land
+            # a stale cancel on whatever dispatch reuses the id next. Terminal
+            # (or absent) reads as ``not_in_flight``: nothing to release,
+            # nothing to fire at the transport.
+            if record is None or record.terminal:
+                return {"cancelled": False, "request_id": rid, "release_latency_s": None, "within_budget": True, "reason": "not_in_flight", "release_claimed": False}
+            record.cancel_event.set()
+            # The liveness recheck above and this transport cancel are one
+            # atomic step under the adapter lock: a dispatch cannot finish (and
+            # a later dispatch reuse the id) between the two. Transports here
+            # are hermetic/in-memory by contract — a blocking ``cancel``
+            # implementation would stall dispatch registration, so provider
+            # hooks stay out of this slice.
+            try:
+                self.transport.cancel(rid)
+            except Exception:  # noqa: BLE001 - a transport cancel failure must not mask the release
+                pass
+        # Release outside the lock — the lease is caller code and must not be
+        # invoked under the adapter lock. ``_release_record`` claims the release
+        # under the lock itself, so a concurrent completion/error that claimed
+        # first makes this a no-op (exactly-once ownership preserved).
         claimed = self._release_record(record, owner="cancel")
         latency = round(self._now() - cancel_started_at, 4)
         return {

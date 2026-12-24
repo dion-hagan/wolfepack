@@ -495,10 +495,47 @@ def _validate_builder_spillover_policy(value: Any) -> str:
     return text
 
 
-def _validate_rented_node_policy(value: Any) -> str:
-    """Validate ``rented_node_policy``; booleans map to overflow/off (wp-1j5.7)."""
+def normalize_rented_node_policy(value: Any) -> str:
+    """Normalize one raw ``rented_node_policy`` value — conservative, fail closed.
+
+    The one parsing rule set shared by every surface that reads the key: the
+    strict patch validator (:func:`_validate_rented_node_policy`), the config
+    layering chain (``basalt_slots.read_rented_basalt_cap_config``) and the
+    dispatch gate (``remote_basalt_adapter.adapter_enabled``). Always returns
+    one of ``RENTED_NODE_POLICIES`` (wp-1j5.10 truth table):
+
+    - ``True``/``False`` map through the legacy alias (``True`` -> ``overflow``,
+      ``False`` -> ``off``) — the alias is accepted *anywhere* the key is;
+    - a string is strip/lower-cased and must match the vocabulary verbatim;
+    - **anything else present — blank, a typo, a wrong type, ``None`` — reads
+      as ``"off"``**: a garbled policy never enables the node and never falls
+      through to another statement that would. Callers that need to treat a
+      key as *absent* (to defer to a lower-precedence layer) check presence
+      themselves (``key in mapping`` / ``var in environ``); this function only
+      ever decides the value of a value that was handed to it.
+
+    Unlike the patch validator — which raises, because patch input is for a
+    human or agent to fix — gate surfaces must never raise on garbage: they
+    fail closed.
+    """
     if isinstance(value, bool):
-        return _RENTED_ENABLED_ALIAS_TRUE if value else "off"
+        return _RENTED_ENABLED_ALIAS_TRUE if value else DEFAULT_RENTED_NODE_POLICY
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text in RENTED_NODE_POLICIES:
+            return text
+    return DEFAULT_RENTED_NODE_POLICY
+
+
+def _validate_rented_node_policy(value: Any) -> str:
+    """Validate ``rented_node_policy``; booleans map to overflow/off (wp-1j5.7).
+
+    The strict sibling of :func:`normalize_rented_node_policy`: the same
+    mapping rules, but patch input that a human or agent should fix raises
+    instead of failing closed.
+    """
+    if isinstance(value, bool):
+        return normalize_rented_node_policy(value)
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"rented_node_policy must be one of: {', '.join(RENTED_NODE_POLICIES)}")
     text = value.strip().lower()
@@ -1363,11 +1400,9 @@ def compute_worker_split_multi_node(
     """
     desired = max(0, _coerce_int(desired_pups, 0, 0))
     desired_rev = max(0, _coerce_int(desired_reviewers, 0, 0))
-    policy_mode = (
-        str(rented_policy).strip().lower()
-        if isinstance(rented_policy, str) and str(rented_policy).strip().lower() in RENTED_NODE_POLICIES
-        else DEFAULT_RENTED_NODE_POLICY
-    )
+    # wp-1j5.10: the one conservative parser — a garbled policy reads as "off",
+    # never as "something other than off".
+    policy_mode = normalize_rented_node_policy(rented_policy)
     # The rented node is eligible only when it is turned on AND healthy AND funded.
     rented_eligible = policy_mode != "off" and bool(rented_healthy) and bool(rented_budget_ok)
     rcap = max(0, min(SAFE_RENTED_BASALT_PUP_CAP, _coerce_int(rented_cap, SAFE_RENTED_BASALT_PUP_CAP, 0)))
@@ -4817,6 +4852,7 @@ __all__ = [
     "DEFAULT_BETA_BURN_PCT_PER_DAY",
     "validate_policy_patch",
     "normalize_policy",
+    "normalize_rented_node_policy",
     "get_fleet_policy",
     "update_fleet_policy",
     "compute_policy_fingerprint",
