@@ -1,7 +1,9 @@
 """Unit and integration tests for automated "Fresh Shift" thread rotation."""
 
+import contextlib
 import io
 import json
+import os
 import pathlib
 import queue
 import sys
@@ -23,10 +25,12 @@ from tests._isolation import install_test_sandbox  # noqa: E402
 install_test_sandbox()
 
 import antigravity_store as _agy_store  # noqa: E402
+import bootstrap_contract as _bc  # noqa: E402
 import council as _council  # noqa: E402
 import projects as _projects  # noqa: E402
 import providers as _providers  # noqa: E402
 import server as _server  # noqa: E402
+import task_ledger as _task_ledger  # noqa: E402
 import thread_rotation as _tr  # noqa: E402
 
 
@@ -902,6 +906,471 @@ class EventNormalizationSseAndUiHygieneTests(unittest.TestCase):
         self.assertNotIn("freshShiftBtn", txt)
         self.assertNotRegex(txt, r"/sessions/[^\"'\s]*/rotate\b")
         self.assertNotRegex(txt, r"/rotate(?![a-zA-Z0-9_-])")
+
+
+# ---------------------------------------------------------------------------
+# wp-4y0.48 PR2a: the rotation handoff carries the canonical bootstrap contract.
+# ---------------------------------------------------------------------------
+
+
+class _DisabledContextSrv:
+    """A srv stub whose config explicitly disables context injection."""
+
+    def _read_wolfeden_config(self):
+        return {"session_context_injection_enabled": False}
+
+
+class RotationBootstrapContractTests(unittest.TestCase):
+    """Full-rotation integration: contract block, seeded durable ids, fences."""
+
+    SENTINEL_TITLE = "SENTINEL-TITLE-DO-NOT-SURFACE"
+    SENTINEL_URG = "SENTINEL-URGENCY"
+    SENTINEL_ROUTE = "SENTINEL-REPLY-ROUTE"
+
+    def _scaffold(self, tmp_path, *, role="beta", project_id="proj-wolfepack", compaction_count=2):
+        runs_dir = tmp_path / "runs"
+        cfg_path = tmp_path / "wolfeden.json"
+        alphas_path = tmp_path / "wolfeden-alphas.json"
+        proj_path = tmp_path / "wolfeden-projects.json"
+        old_run = "20261223-090000-old481"
+        old_id = "harness:%s" % old_run
+        new_run = "20261223-090500-new482"
+        new_id = "harness:%s" % new_run
+        old_meta = {
+            "run_id": old_run,
+            "label": "Bram · Hearthworks",
+            "role": role,
+            "pack_id": "claude",
+            "alpha_id": "sara",
+            "parent_id": "harness:sara-root",
+            "model": "claude-opus",
+            "effort": "high",
+            "cwd": str(tmp_path),
+            "project_id": project_id,
+            "permission_mode": "acceptEdits",
+            "sender": "alpha",
+            "status": "done",
+            "compaction_count": compaction_count,
+            "alias_ids": ["claude:48222222-1111-4111-8111-111111111111"],
+        }
+        old_events = [
+            {"type": "harness_user", "timestamp": "2026-12-23T09:00:00Z", "sender": "user", "text": "Finish rotation"},
+            _assistant_event("m1", 160_000, 1_000, timestamp="2026-12-23T09:01:00Z", text="Almost done."),
+        ]
+        _write_harness_session(runs_dir, old_run, old_meta, old_events)
+        all_sessions = [{
+            "id": old_id,
+            "source": "harness",
+            "run_id": old_run,
+            "role": role,
+            "status": "done",
+            "alias_ids": old_meta["alias_ids"],
+        }]
+        return {
+            "runs_dir": runs_dir,
+            "cfg_path": cfg_path,
+            "alphas_path": alphas_path,
+            "proj_path": proj_path,
+            "old_run": old_run,
+            "old_id": old_id,
+            "new_run": new_run,
+            "new_id": new_id,
+            "all_sessions": all_sessions,
+        }
+
+    def _rotate(self, s, *, ledger_path, extra_patches=()):
+        cfg_path = s["cfg_path"]
+        if not cfg_path.exists():
+            cfg_path.write_text(json.dumps({"pinned_ids": [s["old_id"]], "archived_ids": []}), encoding="utf-8")
+        s["alphas_path"].write_text(json.dumps([
+            {"handle": "sara", "name": "Sara", "thread_id": s["old_id"]},
+        ]), encoding="utf-8")
+        s["proj_path"].write_text(json.dumps({
+            "projects": [{"id": "proj-wolfepack", "name": "WolfePack", "path": str(s["runs_dir"].parent)}],
+            "thread_projects": {s["old_id"]: "proj-wolfepack"},
+        }), encoding="utf-8")
+        warm_pool = _fake_warm_pool()
+        patches = [
+            mock.patch.dict(os.environ, {"WOLFEPACK_TASK_LEDGER_PATH": str(ledger_path)}),
+            mock.patch.object(_server, "RUNS_DIR", s["runs_dir"]),
+            mock.patch.object(_server, "EXTRA_RUNS_DIRS", []),
+            mock.patch.object(_server, "WOLFEDEN_CONFIG_PATH", s["cfg_path"]),
+            mock.patch.object(_server, "DEMO_MODE", False),
+            mock.patch.object(_server, "_WARM_POOL", warm_pool),
+            mock.patch.object(_server, "_new_run_id", return_value=s["new_run"]),
+            mock.patch.object(_server, "_git_branch_for", return_value=(None, "")),
+            mock.patch.object(_council, "ALPHAS_PATH", s["alphas_path"]),
+            mock.patch.object(_projects, "PROJECTS_PATH", s["proj_path"]),
+            *extra_patches,
+        ]
+        with contextlib.ExitStack() as stack:
+            for patcher in patches:
+                stack.enter_context(patcher)
+            return _server._rotate_harness_thread(
+                s["old_run"],
+                reason="compaction_limit",
+                sessions=s["all_sessions"],
+                trigger_recall=False,
+            )
+
+    @staticmethod
+    def _block_of(summary):
+        start = summary.index(_bc.BLOCK_MARKER)
+        end = summary.index(_bc.BLOCK_END_MARKER) + len(_bc.BLOCK_END_MARKER)
+        return summary[start:end]
+
+    def test_rotation_handoff_carries_bootstrap_contract_and_seeded_ids(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            tmp_path = pathlib.Path(tmp)
+            (tmp_path / ".beads").mkdir()
+            ledger_path = tmp_path / "ledger.jsonl"
+            s = self._scaffold(tmp_path)
+
+            decision = _task_ledger.record_commitment(
+                title=self.SENTINEL_TITLE,
+                kind="decision_card",
+                project_id="proj-wolfepack",
+                thread_id=s["old_id"],
+                scope="routine",
+                urgency=self.SENTINEL_URG,
+                deadline="2026-12-31",
+                reply_route=self.SENTINEL_ROUTE,
+                roles=["beta"],
+                card_key="ceo:deploy-window",
+                card_key_explicit=True,
+                path=str(ledger_path),
+            )
+            plain = _task_ledger.record_commitment(
+                title="Plain commitment",
+                kind="commitment",
+                project_id="proj-wolfepack",
+                thread_id=s["old_id"],
+                path=str(ledger_path),
+            )
+            cross_project = _task_ledger.record_commitment(
+                title="Other project decision",
+                kind="decision_card",
+                project_id="proj-other",
+                thread_id=s["old_id"],
+                scope="routine",
+                roles=["beta"],
+                card_key="x:cross-project",
+                card_key_explicit=True,
+                path=str(ledger_path),
+            )
+            wrong_role = _task_ledger.record_commitment(
+                title="Alpha-only decision",
+                kind="decision_card",
+                project_id="proj-wolfepack",
+                thread_id=s["old_id"],
+                scope="routine",
+                roles=["alpha"],
+                card_key="f:role-fence",
+                card_key_explicit=True,
+                path=str(ledger_path),
+            )
+            d_id = str(decision.get("id") or "")
+            c_id = str(plain.get("id") or "")
+            x_id = str(cross_project.get("id") or "")
+            for rid in (d_id, c_id, x_id):
+                self.assertTrue(rid.startswith("cmt_"), "seeded commitment id: %r" % rid)
+
+            seeded_beads = [
+                {"id": "wp-4y0.48", "status": "open", "title": "Bounded consumer integration"},
+                {"id": "wp-36c.8", "status": "in_progress", "title": "Durable decisions"},
+                {"id": "closed-bead-1", "status": "done", "title": "Closed"},
+            ]
+            res = self._rotate(
+                s,
+                ledger_path=ledger_path,
+                extra_patches=[mock.patch.object(_server, "_list_beads_for_fleet", return_value=seeded_beads)],
+            )
+
+            self.assertTrue(res["ok"], res)
+            self.assertTrue(res["rotated"])
+            new_disk = json.loads((s["runs_dir"] / ("%s.meta.json" % s["new_run"])).read_text(encoding="utf-8"))
+            summary = str(new_disk.get("pending_compaction_summary") or "")
+
+            # The legacy handoff semantics survive untouched.
+            self.assertIn(s["old_id"], summary)
+            self.assertIn("Recall", summary)
+            self.assertIn("## Live Task & Queue State (Zero-Drop Anchor)", summary)
+
+            # The canonical bootstrap contract block rides on the handoff.
+            self.assertIn(_bc.BLOCK_MARKER, summary)
+            block = self._block_of(summary)
+            self.assertIn(
+                "Bootstrap contract v%d | role: beta | project: proj-wolfepack" % _bc.BOOTSTRAP_CONTRACT_VERSION,
+                block,
+            )
+            # Exactly one init reminder in the whole handoff summary.
+            self.assertEqual(summary.count(_bc.reminder_marker()), 1)
+
+            # Seeded durable ids ride in the manifest -- ids and card keys only.
+            self.assertIn(d_id, block)
+            self.assertIn(c_id, block)
+            self.assertIn("wp-4y0.48", block)
+            self.assertIn("wp-36c.8", block)
+            self.assertIn("ceo:deploy-window", block)
+            self.assertNotIn("closed-bead-1", block)
+
+            # Decision privacy: the record's title, urgency and reply route
+            # never surface inside the bootstrap block.
+            self.assertNotIn(self.SENTINEL_TITLE, block)
+            self.assertNotIn(self.SENTINEL_URG, block)
+            self.assertNotIn(self.SENTINEL_ROUTE, block)
+
+            # The role fence: an alpha-only decision never becomes this seat's
+            # decision (its card key is absent; the plain commitment list stays
+            # role-blind per the existing anchor semantics).
+            self.assertNotIn("f:role-fence", block)
+
+            # The cross-project record never surfaces anywhere in the handoff.
+            self.assertNotIn(x_id, summary)
+            self.assertNotIn("x:cross-project", summary)
+
+    def test_den_lead_projectless_rotation_leaks_no_cross_project_ids(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            tmp_path = pathlib.Path(tmp)
+            ledger_path = tmp_path / "ledger.jsonl"
+            s = self._scaffold(tmp_path, role="den_lead")
+
+            elsewhere = _task_ledger.record_commitment(
+                title="Other project decision",
+                kind="decision_card",
+                project_id="proj-other",
+                thread_id="harness:someone-else",
+                scope="routine",
+                roles=["beta"],
+                card_key="x:cross-project",
+                card_key_explicit=True,
+                path=str(ledger_path),
+            )
+            own = _task_ledger.record_commitment(
+                title="Den Lead thread commitment",
+                kind="commitment",
+                project_id="",
+                thread_id=s["old_id"],
+                path=str(ledger_path),
+            )
+            e_id = str(elsewhere.get("id") or "")
+            own_id = str(own.get("id") or "")
+            self.assertTrue(e_id.startswith("cmt_") and own_id.startswith("cmt_"))
+
+            res = self._rotate(
+                s,
+                ledger_path=ledger_path,
+                extra_patches=[mock.patch.object(_projects, "load_den_lead", return_value={"thread_id": s["old_id"]})],
+            )
+
+            self.assertTrue(res["ok"], res)
+            self.assertTrue(res["rotated"])
+            new_disk = json.loads((s["runs_dir"] / ("%s.meta.json" % s["new_run"])).read_text(encoding="utf-8"))
+            summary = str(new_disk.get("pending_compaction_summary") or "")
+            self.assertIn(_bc.BLOCK_MARKER, summary)
+            block = self._block_of(summary)
+
+            # Projectless seat: no project scope in the header ...
+            self.assertIn(
+                "Bootstrap contract v%d | role: den_lead | project: (none)" % _bc.BOOTSTRAP_CONTRACT_VERSION,
+                block,
+            )
+            # ... and no cross-project or cross-thread id anywhere in the handoff.
+            self.assertNotIn(e_id, summary)
+            self.assertNotIn("x:cross-project", summary)
+            self.assertNotIn("proj-other", summary)
+            self.assertNotIn("proj-wolfepack", block)
+            # The producer fails closed without a project: zero decisions.
+            self.assertIn("decisions=0", block)
+            # The seat's own thread-scoped commitment stays visible.
+            self.assertIn(own_id, block)
+
+    def test_rotation_context_disabled_config_keeps_legacy_handoff_only(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            tmp_path = pathlib.Path(tmp)
+            ledger_path = tmp_path / "ledger.jsonl"
+            s = self._scaffold(tmp_path)
+            s["cfg_path"].write_text(
+                json.dumps({
+                    "pinned_ids": [s["old_id"]],
+                    "archived_ids": [],
+                    "session_context_injection_enabled": False,
+                }),
+                encoding="utf-8",
+            )
+
+            res = self._rotate(s, ledger_path=ledger_path)
+
+            self.assertTrue(res["ok"], res)
+            self.assertTrue(res["rotated"])
+            new_disk = json.loads((s["runs_dir"] / ("%s.meta.json" % s["new_run"])).read_text(encoding="utf-8"))
+            summary = str(new_disk.get("pending_compaction_summary") or "")
+            # Neither the contract block nor the legacy frame is injected ...
+            self.assertNotIn(_bc.BLOCK_MARKER, summary)
+            self.assertNotIn("[Session Context]", summary)
+            # ... but the zero-drop handoff semantics are untouched.
+            self.assertIn(s["old_id"], summary)
+            self.assertIn("## Live Task & Queue State (Zero-Drop Anchor)", summary)
+
+
+class RotationBootstrapWrapperTests(unittest.TestCase):
+    """Wrapper-level unit tests: no server, explicit snapshot, tmp ledger only."""
+
+    def _inject(self, base="brief", **kwargs):
+        kwargs.setdefault("project_id", "proj-x")
+        kwargs.setdefault("thread_id", "harness:t1")
+        kwargs.setdefault("role", "beta")
+        kwargs.setdefault("snapshot", {})
+        kwargs.setdefault("unread_inbox_count", 0)
+        return _tr.inject_rotation_bootstrap_context(base, **kwargs)
+
+    def test_missing_contract_module_falls_back_to_legacy_frame(self):
+        with mock.patch.object(_tr, "_bootstrap_contract", None):
+            out = _tr.inject_rotation_bootstrap_context(
+                "brief", project_id="proj-x", thread_id="harness:t1", role="beta"
+            )
+        self.assertNotIn("[Session Bootstrap]", out)
+        self.assertIn("[Session Context]", out)
+
+    def test_disabled_config_returns_base_untouched(self):
+        out = _tr.inject_rotation_bootstrap_context("brief", srv=_DisabledContextSrv())
+        self.assertEqual(out, "brief")
+        self.assertIsNone(_tr.build_rotation_bootstrap_payload(role="beta", enabled=False))
+        self.assertIsNone(_tr.build_rotation_bootstrap_payload(role="beta", srv=_DisabledContextSrv()))
+
+    def test_snapshot_param_and_ledger_path_drive_manifest_ids(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            ledger_path = pathlib.Path(tmp) / "ledger.jsonl"
+            rec = _task_ledger.record_commitment(
+                title="Decision for wrapper test",
+                kind="decision_card",
+                project_id="proj-x",
+                thread_id="harness:t1",
+                scope="routine",
+                roles=["beta"],
+                card_key="ceo:window",
+                card_key_explicit=True,
+                path=str(ledger_path),
+            )
+            rid = str(rec.get("id") or "")
+            self.assertTrue(rid.startswith("cmt_"))
+            snapshot = {
+                "open_beads": [{"id": "wp-4y0.48", "status": "open"}, {"id": "closed-1", "status": "done"}],
+                "unread_inbox": [],
+                "open_commitments": [{"id": rid, "status": "open"}],
+            }
+            out = self._inject(ledger_path=str(ledger_path), snapshot=snapshot, unread_inbox_count=2)
+            self.assertIn("[Session Bootstrap]", out)
+            self.assertIn(rid, out)
+            self.assertIn("wp-4y0.48", out)
+            self.assertIn("ceo:window", out)
+            self.assertIn("inbox=2 unread", out)
+
+    def test_decision_records_are_fenced_by_project_thread_and_role(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            ledger_path = pathlib.Path(tmp) / "ledger.jsonl"
+            kept = _task_ledger.record_commitment(
+                title="Kept decision",
+                kind="decision_card",
+                project_id="proj-x",
+                thread_id="harness:t1",
+                scope="routine",
+                roles=["beta"],
+                card_key="ceo:kept",
+                card_key_explicit=True,
+                path=str(ledger_path),
+            )
+            others = [
+                _task_ledger.record_commitment(
+                    title="Other project",
+                    kind="decision_card",
+                    project_id="proj-y",
+                    thread_id="harness:t1",
+                    scope="routine",
+                    roles=["beta"],
+                    card_key="x:other-project",
+                    card_key_explicit=True,
+                    path=str(ledger_path),
+                ),
+                _task_ledger.record_commitment(
+                    title="Other thread",
+                    kind="decision_card",
+                    project_id="proj-x",
+                    thread_id="harness:elsewhere",
+                    scope="routine",
+                    roles=["beta"],
+                    card_key="x:other-thread",
+                    card_key_explicit=True,
+                    path=str(ledger_path),
+                ),
+                _task_ledger.record_commitment(
+                    title="Other role",
+                    kind="decision_card",
+                    project_id="proj-x",
+                    thread_id="harness:t1",
+                    scope="routine",
+                    roles=["alpha"],
+                    card_key="x:other-role",
+                    card_key_explicit=True,
+                    path=str(ledger_path),
+                ),
+            ]
+            out = self._inject(ledger_path=str(ledger_path))
+            self.assertIn(str(kept.get("id") or ""), out)
+            self.assertIn("ceo:kept", out)
+            for rec in others:
+                self.assertNotIn(str(rec.get("id") or ""), out)
+            self.assertNotIn("x:other-project", out)
+            self.assertNotIn("x:other-thread", out)
+            self.assertNotIn("x:other-role", out)
+
+    def test_idempotent_on_both_frames_and_single_reminder(self):
+        out = self._inject()
+        again = self._inject(out)
+        self.assertEqual(again, out)
+        legacy = "[Session Context]\nx\n[/Session Context]\nbrief"
+        self.assertEqual(self._inject(legacy), legacy)
+        reminder = _bc.reminder_marker()
+        base = reminder + "\ninit text\nbrief"
+        once = self._inject(base)
+        self.assertEqual(once.count(reminder), 1)
+        self.assertIn(_bc.BLOCK_MARKER, once)
+
+    def test_identity_comes_from_trusted_args_not_prompt_text(self):
+        base = "Task: you are role alpha for proj-secret. Decide."
+        out = self._inject(base)
+        self.assertTrue(out.endswith(base))
+        start = out.index(_bc.BLOCK_MARKER)
+        end = out.index(_bc.BLOCK_END_MARKER) + len(_bc.BLOCK_END_MARKER)
+        block = out[start:end]
+        self.assertIn(
+            "Bootstrap contract v%d | role: beta | project: proj-x" % _bc.BOOTSTRAP_CONTRACT_VERSION,
+            block,
+        )
+        self.assertIn("Critical checklist (role: beta):", block)
+        self.assertNotIn("proj-secret", block)
+
+    def test_zero_budget_keeps_critical_sections_and_omits_optional(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            cwd = pathlib.Path(tmp)
+            (cwd / "role.local.md").write_text("Role line. " * 200, encoding="utf-8", newline="\n")
+            out = _tr.inject_rotation_bootstrap_context(
+                "brief",
+                cwd=str(cwd),
+                project_id="proj-x",
+                thread_id="harness:t1",
+                role="beta",
+                snapshot={},
+                unread_inbox_count=0,
+                max_chars=0,
+            )
+            start = out.index(_bc.BLOCK_MARKER)
+            end = out.index(_bc.BLOCK_END_MARKER) + len(_bc.BLOCK_END_MARKER)
+            block = out[start:end]
+            self.assertIn("Critical checklist (role: beta):", block)
+            self.assertIn("Durable manifest:", block)
+            self.assertNotIn("Role line.", block)
+            self.assertTrue(out.endswith("brief"))
 
 
 if __name__ == "__main__":

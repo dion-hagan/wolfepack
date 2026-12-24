@@ -2077,15 +2077,26 @@ def apply_budget_preserving_anchor(
     return clipped_body + "\n\n" + anchor
 
 
-def collect_live_anchor_for_session(
+def collect_live_durable_snapshot(
     *,
     srv: Any = None,
     project_id: str = "",
     cwd: str = "",
     thread_id: str = "",
     ledger_path: Any = None,
-) -> str:
-    """Fail-open zero-token collector for the live Zero-Drop Anchor block."""
+) -> dict[str, list[dict[str, Any]]]:
+    """Read-only snapshot of the live durable state behind the Zero-Drop Anchor.
+
+    Gathers exactly what :func:`collect_live_anchor_for_session` renders -- the
+    open beads for the project cwd, the unread Project Inbox mail and the open
+    commitment records -- but returns the structured lists so a consumer (the
+    wp-4y0.48 bootstrap manifest) can reuse the same pre-scoped gathering
+    instead of parsing rendered anchor text. Commitment scoping is unchanged:
+    project-scoped plus this thread's projectless records; a projectless seat
+    (Den Lead) only ever sees its own thread's records, never another
+    project's. Never writes the ledger, never wakes a session; every probe is
+    individually fail-open, so a broken backend simply yields an empty list.
+    """
     pid = str(project_id or "").strip()
     target_cwd = str(cwd or "").strip()
     tid = str(thread_id or "").strip()
@@ -2156,10 +2167,33 @@ def collect_live_anchor_for_session(
     except Exception:
         open_commitments = []
 
+    return {
+        "open_beads": open_beads,
+        "unread_inbox": unread_inbox,
+        "open_commitments": open_commitments,
+    }
+
+
+def collect_live_anchor_for_session(
+    *,
+    srv: Any = None,
+    project_id: str = "",
+    cwd: str = "",
+    thread_id: str = "",
+    ledger_path: Any = None,
+) -> str:
+    """Fail-open zero-token collector for the live Zero-Drop Anchor block."""
+    snapshot = collect_live_durable_snapshot(
+        srv=srv,
+        project_id=project_id,
+        cwd=cwd,
+        thread_id=thread_id,
+        ledger_path=ledger_path,
+    )
     return build_zero_drop_anchor(
-        open_beads=open_beads,
-        unread_inbox=unread_inbox,
-        open_commitments=open_commitments,
+        open_beads=snapshot["open_beads"],
+        unread_inbox=snapshot["unread_inbox"],
+        open_commitments=snapshot["open_commitments"],
     )
 
 
@@ -2527,6 +2561,7 @@ __all__ = [
     "flatten_prior_compaction_summary",
     "build_zero_drop_anchor",
     "apply_budget_preserving_anchor",
+    "collect_live_durable_snapshot",
     "collect_live_anchor_for_session",
     "handle_get_commitments",
     "handle_post_commitments",

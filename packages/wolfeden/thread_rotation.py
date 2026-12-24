@@ -38,6 +38,14 @@ try:
 except ImportError:  # pragma: no cover - always ships with this package
     _prompt_reminders = None
 
+try:
+    # wp-4y0.48 PR2a: the canonical provider-neutral bootstrap contract (PR1).
+    # Stdlib-only sibling in this package (no cycles); tolerated-missing so
+    # rotation falls back to the legacy [Session Context] frame delivery.
+    import bootstrap_contract as _bootstrap_contract
+except ImportError:  # pragma: no cover - always ships with this package
+    _bootstrap_contract = None
+
 # --- configuration ------------------------------------------------------------
 
 DEFAULT_AUTO_ROTATE_ENABLED = True
@@ -61,6 +69,13 @@ SESSION_CONTEXT_MAX_CHARS = 1500
 # Expanded context budget used specifically on fresh-shift rotation so the
 # larger standing-rules excerpt survives intact alongside role/PR facts.
 ROTATION_SESSION_CONTEXT_MAX_CHARS = 2800
+# wp-4y0.48 PR2a: the rotation bootstrap manifest carries bounded id
+# collections only. The snapshot gathering can return many records; cap the
+# rendered bead/commitment id lists at this count in gathering order (the
+# manifest stays a critical, budget-exempt section, so a low cap keeps the
+# handoff brief readable). Decision records are producer-scoped
+# (project + thread + role) and pass through uncapped.
+ROTATION_MANIFEST_ID_LIMIT = 50
 
 
 def get_auto_rotate_config(cfg=None):
@@ -750,6 +765,41 @@ def _tail_lines(path, *, max_chars=_CONTEXT_TAIL_MAX_CHARS, lines=_CONTEXT_TAIL_
     return _clip("\n".join(tail[-count:]), max_chars)
 
 
+def _resolve_cwd_path(cwd):
+    """The ``cwd`` as a ``pathlib.Path`` when it is an existing directory.
+
+    Returns ``None`` for an empty/blank cwd, a non-existent path, or anything
+    the filesystem refuses (``OSError``/``ValueError``/``TypeError``). Pure
+    fail-open: callers treat ``None`` as "no cwd-scoped probes available".
+    """
+    try:
+        if cwd and str(cwd).strip():
+            candidate = pathlib.Path(str(cwd))
+            if candidate.is_dir():
+                return candidate
+    except (OSError, ValueError, TypeError):
+        pass
+    return None
+
+
+def _session_context_injection_disabled(srv) -> bool:
+    """True only when the server config explicitly disables context injection.
+
+    ``session_context_injection_enabled`` defaults to ``True``; anything other
+    than a literal ``False`` (a missing config, a raising probe, a non-dict)
+    leaves injection enabled.
+    """
+    if srv is None:
+        return False
+    try:
+        cfg = srv._read_wolfeden_config()
+        if isinstance(cfg, dict) and cfg.get("session_context_injection_enabled", True) is False:
+            return True
+    except Exception:
+        pass
+    return False
+
+
 def build_session_start_context(
     *,
     cwd=None,
@@ -788,22 +838,10 @@ def build_session_start_context(
     except (TypeError, ValueError):
         limit = SESSION_CONTEXT_MAX_CHARS
 
-    if srv is not None:
-        try:
-            cfg = srv._read_wolfeden_config()
-            if isinstance(cfg, dict) and cfg.get("session_context_injection_enabled", True) is False:
-                return ""
-        except Exception:
-            pass
+    if _session_context_injection_disabled(srv):
+        return ""
 
-    cwd_path = None
-    try:
-        if cwd and str(cwd).strip():
-            candidate = pathlib.Path(str(cwd))
-            if candidate.is_dir():
-                cwd_path = candidate
-    except (OSError, ValueError, TypeError):
-        cwd_path = None
+    cwd_path = _resolve_cwd_path(cwd)
 
     sections = []
 
@@ -916,6 +954,327 @@ def inject_session_start_context(prompt_text, **kwargs) -> str:
     if not base:
         return header
     return "%s\n\n%s" % (header, base)
+
+
+# --- rotation bootstrap contract integration (wp-4y0.48 PR2a) -------------------
+
+
+def _collect_rotation_live_snapshot(srv, project_id, cwd, thread_id, ledger_path=None):
+    """Fail-open read-only durable snapshot for one rotation (anchor + manifest).
+
+    Delegates to ``task_ledger.collect_live_durable_snapshot`` -- the same
+    pre-scoped gathering the Zero-Drop Anchor uses, so the rotation never
+    parses rendered anchor text and never duplicates the ledger probes.
+    Returns ``{}`` when the ledger module is unavailable or gathering raises;
+    callers then simply render no ids (the contract stays fail-closed on
+    empty collections).
+    """
+    try:
+        import task_ledger
+        return task_ledger.collect_live_durable_snapshot(
+            srv=srv,
+            project_id=str(project_id or "").strip(),
+            cwd=str(cwd or "").strip(),
+            thread_id=str(thread_id or "").strip(),
+            ledger_path=ledger_path,
+        )
+    except Exception:
+        return {}
+
+
+def _rotation_decision_records(*, project_id, thread_id, role, ledger_path=None):
+    """Read-only wp-36c.8 producer call with the rotation's trusted identity.
+
+    The session dict states exactly what the rotation already knows from
+    trusted meta: the resolved project, the old canonical thread id (so the
+    fresh shift inherits this seat's pending decisions) and the seat role.
+    Nothing is ever guessed from prompt or task text. The producer itself is
+    fail-closed on incomplete identity -- a projectless Den Lead seat simply
+    yields no records -- so a malformed state here returns ``[]``.
+    """
+    try:
+        import task_ledger
+        session = {
+            "project_id": str(project_id or "").strip(),
+            "thread_id": str(thread_id or "").strip(),
+            "role": str(role or "").strip(),
+        }
+        return task_ledger.collect_pending_decisions(session, path=ledger_path)
+    except Exception:
+        return []
+
+
+def _durable_ids_from_snapshot(open_beads, open_commitments, *, limit=ROTATION_MANIFEST_ID_LIMIT):
+    """Pure: snapshot lists -> bounded ``(bead_ids, commitment_ids)``.
+
+    Reads each record's ``id`` field only; non-dict entries and records
+    without an id are skipped. The cap applies per list in gathering order;
+    the contract manifest validates, dedupes and sorts the ids downstream.
+    """
+    try:
+        cap = max(0, int(limit))
+    except (TypeError, ValueError):
+        cap = ROTATION_MANIFEST_ID_LIMIT
+
+    def _ids(records):
+        out = []
+        if cap <= 0 or not isinstance(records, (list, tuple)):
+            return out
+        for rec in records:
+            if len(out) >= cap:
+                break
+            if not isinstance(rec, dict):
+                continue
+            rid = str(rec.get("id") or "").strip()
+            if rid:
+                out.append(rid)
+        return out
+
+    return _ids(open_beads), _ids(open_commitments)
+
+
+def _gather_rotation_context_facts(
+    *,
+    cwd=None,
+    project_id=None,
+    thread_id=None,
+    srv=None,
+    memory_dir=None,
+    pr_binding=None,
+    unread_inbox_count=None,
+):
+    """Fail-open gather of the rotation's optional-context facts.
+
+    The same probes the legacy ``[Session Context]`` frame uses (role summary,
+    standing rules, inbox count, bound PR, broadcast/merge-queue tails); each
+    probe is individually wrapped, so a broken backend simply drops that fact.
+    """
+    cwd_path = _resolve_cwd_path(cwd)
+    facts = {
+        "role_summary": "",
+        "rules_summary": "",
+        "inbox_count": None,
+        "pr_summary": "",
+        "broadcast_tail": "",
+        "merge_queue_tail": "",
+    }
+    try:
+        facts["role_summary"] = _read_role_summary(cwd_path)
+    except Exception:
+        pass
+    try:
+        facts["rules_summary"] = _read_standing_rules_summary(memory_dir=memory_dir)
+    except Exception:
+        pass
+    count = None
+    if unread_inbox_count is not None:
+        try:
+            count = int(unread_inbox_count)
+        except (TypeError, ValueError):
+            count = None
+    elif project_id:
+        count = _probe_unread_inbox_count(srv, project_id)
+    facts["inbox_count"] = count
+    binding = pr_binding
+    if binding is None:
+        binding = _probe_pr_binding(srv, thread_id)
+    if (
+        isinstance(binding, dict)
+        and binding.get("repo")
+        and binding.get("pr_number")
+        and binding.get("active", True)
+    ):
+        try:
+            facts["pr_summary"] = _format_pr_summary_safe(binding)
+        except Exception:
+            facts["pr_summary"] = ""
+    project = {}
+    if project_id:
+        project = _probe_project_dict(srv, project_id)
+    try:
+        facts["broadcast_tail"] = _tail_lines(
+            _pick_context_file(cwd_path, project, "broadcast_log_path", BROADCAST_LOG_CANDIDATES)
+        )
+    except Exception:
+        pass
+    try:
+        facts["merge_queue_tail"] = _tail_lines(
+            _pick_context_file(cwd_path, project, "merge_queue_path", MERGE_QUEUE_CANDIDATES)
+        )
+    except Exception:
+        pass
+    return facts
+
+
+def _rotation_optional_sections(facts):
+    """Pure: gathered facts -> ordered named ``(name, text)`` sections.
+
+    Priority order (first = highest): role summary, standing rules, bound PR,
+    broadcast log tail, merge-queue tail -- the same sections and wording the
+    legacy frame renders, so the 2800-char rotation budget trims the same
+    facts the same way. A blank fact produces no section; the inbox count is
+    not a section here -- it rides on the durable manifest instead.
+    """
+    sections = []
+    role_summary = facts.get("role_summary") or ""
+    if role_summary:
+        sections.append(("role_summary", "Role (role.local.md): %s" % role_summary))
+    rules_summary = facts.get("rules_summary") or ""
+    if rules_summary:
+        sections.append(("standing_rules", "Standing Rules (User-Local):\n%s" % rules_summary))
+    pr_summary = facts.get("pr_summary") or ""
+    if pr_summary:
+        sections.append(("bound_pr", "Bound PR: %s" % pr_summary))
+    broadcast_tail = facts.get("broadcast_tail") or ""
+    if broadcast_tail:
+        sections.append(("broadcast_log", "Broadcast log (tail):\n%s" % broadcast_tail))
+    merge_queue_tail = facts.get("merge_queue_tail") or ""
+    if merge_queue_tail:
+        sections.append(("merge_queue", "Merge queue (tail):\n%s" % merge_queue_tail))
+    return sections
+
+
+def build_rotation_bootstrap_payload(
+    *,
+    cwd=None,
+    project_id=None,
+    thread_id=None,
+    role=None,
+    srv=None,
+    pr_binding=None,
+    unread_inbox_count=None,
+    memory_dir=None,
+    ledger_path=None,
+    snapshot=None,
+    max_chars=ROTATION_SESSION_CONTEXT_MAX_CHARS,
+    include_reminder=True,
+    enabled=True,
+):
+    """Assemble the rotation's canonical bootstrap payload (wp-4y0.48 PR2a).
+
+    The caller states the seat's trusted identity: the role from session
+    meta, the resolved project id and the old canonical thread id. The
+    durable manifest rides on the existing read-only gathering --
+    ``task_ledger.collect_live_durable_snapshot`` (beads/inbox/commitments)
+    and the wp-36c.8 ``collect_pending_decisions`` producer (decision
+    records, fenced by project + thread + role) -- and the optional named
+    sections share the rotation's 2800-char budget. The critical sections
+    (header, reminder, manifest, role checklist) always render in full.
+
+    A pre-gathered ``snapshot`` (the dict from
+    :func:`_collect_rotation_live_snapshot`) skips the snapshot gather so
+    the rotation caller and the manifest share one set of ledger probes.
+
+    Returns ``None`` when injection is disabled (``enabled=False`` or
+    server config ``session_context_injection_enabled: false``) or the
+    contract module is unavailable -- the caller then keeps the legacy
+    ``[Session Context]`` frame.
+    """
+    if not enabled or _bootstrap_contract is None:
+        return None
+    if _session_context_injection_disabled(srv):
+        return None
+    if not isinstance(snapshot, dict):
+        snapshot = _collect_rotation_live_snapshot(srv, project_id, cwd, thread_id, ledger_path=ledger_path)
+    bead_ids, commitment_ids = _durable_ids_from_snapshot(
+        snapshot.get("open_beads"), snapshot.get("open_commitments")
+    )
+    decision_records = _rotation_decision_records(
+        project_id=project_id, thread_id=thread_id, role=role, ledger_path=ledger_path
+    )
+    facts = _gather_rotation_context_facts(
+        cwd=cwd,
+        project_id=project_id,
+        thread_id=thread_id,
+        srv=srv,
+        memory_dir=memory_dir,
+        pr_binding=pr_binding,
+        unread_inbox_count=unread_inbox_count,
+    )
+    try:
+        return _bootstrap_contract.build_bootstrap_payload(
+            role=role,
+            project_id=project_id,
+            bead_ids=bead_ids,
+            commitment_ids=commitment_ids,
+            decision_records=decision_records,
+            inbox_count=facts.get("inbox_count"),
+            optional_sections=_rotation_optional_sections(facts),
+            max_chars=max_chars,
+            include_reminder=include_reminder,
+        )
+    except Exception:
+        return None
+
+
+def inject_rotation_bootstrap_context(
+    prompt_text,
+    *,
+    cwd=None,
+    project_id=None,
+    thread_id=None,
+    role=None,
+    srv=None,
+    pr_binding=None,
+    unread_inbox_count=None,
+    memory_dir=None,
+    ledger_path=None,
+    snapshot=None,
+    max_chars=ROTATION_SESSION_CONTEXT_MAX_CHARS,
+    include_reminder=True,
+    enabled=True,
+):
+    """Prefix a rotation handoff brief with the canonical bootstrap block, at most once.
+
+    wp-4y0.48 PR2a: the rotation counterpart of :func:`inject_session_start_context`.
+    Idempotence mirrors the legacy frame: a prompt that already carries the
+    contract block marker or the legacy ``[Session Context]`` frame is
+    returned unchanged; a prompt that already carries the session-init
+    reminder is built without a second copy. Disabled config, a missing
+    contract module or an unexpected failure on the contract path all fall
+    back to the legacy ``inject_session_start_context`` delivery, so the
+    fresh shift's first prompt never regresses.
+    """
+    base = "" if prompt_text is None else str(prompt_text)
+    if _bootstrap_contract is not None:
+        if _bootstrap_contract.BLOCK_MARKER in base or "[Session Context]" in base:
+            return base
+        effective_reminder = include_reminder
+        if effective_reminder and _bootstrap_contract.reminder_marker() in base:
+            effective_reminder = False
+        payload = build_rotation_bootstrap_payload(
+            cwd=cwd,
+            project_id=project_id,
+            thread_id=thread_id,
+            role=role,
+            srv=srv,
+            pr_binding=pr_binding,
+            unread_inbox_count=unread_inbox_count,
+            memory_dir=memory_dir,
+            ledger_path=ledger_path,
+            snapshot=snapshot,
+            max_chars=max_chars,
+            include_reminder=effective_reminder,
+            enabled=enabled,
+        )
+        if payload is not None:
+            try:
+                return _bootstrap_contract.embed_bootstrap(base, payload=payload)
+            except Exception:
+                pass
+    return inject_session_start_context(
+        base,
+        cwd=cwd,
+        project_id=project_id,
+        thread_id=thread_id,
+        srv=srv,
+        pr_binding=pr_binding,
+        unread_inbox_count=unread_inbox_count,
+        max_chars=max_chars,
+        enabled=enabled,
+        memory_dir=memory_dir,
+        include_init_reminder=include_reminder,
+    )
 
 
 # --- alpha roster link maintenance --------------------------------------------
@@ -1242,15 +1601,21 @@ def rotate_harness_thread(
             is_den_lead_thread = False
         project_id = "" if is_den_lead_thread else _resolve_project_id(srv, old_canonical_id, old_aliases, meta_dict)
         base_brief = srv._build_compaction_brief("harness", run_id, note=note)
+        # wp-4y0.48 PR2a: one fail-open read-only durable snapshot feeds both the
+        # Zero-Drop Anchor (when the compaction brief has none) and the rotation
+        # bootstrap manifest's bounded id lists -- ids come from the gathering,
+        # never parsed out of rendered anchor text, and never gathered twice.
+        live_snapshot = _collect_rotation_live_snapshot(
+            srv, project_id, target_cwd, old_canonical_id
+        )
         anchor_block = ""
         if "## Live Task & Queue State (Zero-Drop Anchor)" not in str(base_brief or ""):
             try:
                 import task_ledger
-                anchor_block = task_ledger.collect_live_anchor_for_session(
-                    srv=srv,
-                    project_id=project_id,
-                    cwd=target_cwd,
-                    thread_id=old_canonical_id,
+                anchor_block = task_ledger.build_zero_drop_anchor(
+                    open_beads=live_snapshot.get("open_beads") or [],
+                    unread_inbox=live_snapshot.get("unread_inbox") or [],
+                    open_commitments=live_snapshot.get("open_commitments") or [],
                 )
             except Exception:
                 anchor_block = ""
@@ -1260,12 +1625,22 @@ def rotate_harness_thread(
             old_shift_num,
             anchor_block=anchor_block,
         )
-        handoff_brief = inject_session_start_context(
+        # wp-4y0.48 PR2a: the fresh shift's first prompt carries the canonical
+        # bootstrap contract block (critical checklist + durable manifest + the
+        # legacy optional facts under the 2800-char rotation budget), built from
+        # this seat's trusted meta identity only -- never guessed from prompt or
+        # task text. Disabled config, a missing contract module or an unexpected
+        # failure fall back to the legacy [Session Context] frame inside the
+        # wrapper, so the handoff delivery never regresses.
+        trusted_role = str(meta_dict.get("role") or enriched.get("role") or "")
+        handoff_brief = inject_rotation_bootstrap_context(
             handoff_brief,
             cwd=target_cwd,
             project_id=project_id,
             thread_id=old_canonical_id,
+            role=trusted_role,
             srv=srv,
+            snapshot=live_snapshot,
             max_chars=ROTATION_SESSION_CONTEXT_MAX_CHARS,
         )
         handoff_brief = srv._strip_nul_bytes(handoff_brief)
@@ -2247,6 +2622,8 @@ __all__ = [
     "NEVER_ROTATABLE_ROLES",
     "RECALL_CHILD_INDEX_LIMIT",
     "SESSION_CONTEXT_MAX_CHARS",
+    "ROTATION_SESSION_CONTEXT_MAX_CHARS",
+    "ROTATION_MANIFEST_ID_LIMIT",
     "get_auto_rotate_config",
     "validate_auto_rotate_config_updates",
     "is_rotatable_role",
@@ -2256,6 +2633,8 @@ __all__ = [
     "build_rotation_handoff_brief",
     "build_session_start_context",
     "inject_session_start_context",
+    "build_rotation_bootstrap_payload",
+    "inject_rotation_bootstrap_context",
     "update_alpha_roster_thread_link",
     "rotate_harness_thread",
     "resolve_live_shift_leaf",
