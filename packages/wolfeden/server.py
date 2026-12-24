@@ -4633,9 +4633,8 @@ def _wake_pulse_auto_resume_thread(entry, manifest):
         )
     if (entry or {}).get("interrupted_self"):
         msg += "\nYour turn was interrupted by the Pulse restart — resume cleanly."
-    # wp-4y0.46: the shared concise session-init reminder (source-index first +
-    # init rules) — one bounded wording, never a full rule dump, appended once.
-    msg = _prompt_reminders.with_session_init_reminder(msg)
+    # wp-4y0.48 PR2b B4: canonical bootstrap bound to the trusted manifest entry + resolved session identity; owns the wp-4y0.46 shared reminder, exactly one on every path.
+    msg = _thread_rotation.inject_pulse_resume_bootstrap_context(msg, entry=entry, thread_id=tid, srv=sys.modules[__name__])
     item = {
         "child_id": "pulse:resume:%s" % window,
         "parent_id": tid,
