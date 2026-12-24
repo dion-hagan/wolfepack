@@ -24,7 +24,9 @@ wp-1j5.7 fail-closed adapter) that adds exactly three things and nothing else:
 2. **Structural inertness.** The hook never constructs a transport (no
    ``UrllibTransport`` default can ever reach the adapter), never reads
    ``os.environ`` for a URL or credential, refuses a non-loopback ``base_url``
-   at construction, and refuses a live (``is_live``) transport at dispatch. The
+   at construction, and refuses at dispatch any transport that does not declare
+   **exactly** ``is_live = False`` (missing/``None``/any other value fails closed
+   as live). The
    host environment can neither enable the hook nor aim it: an absent
    ``rented_node_policy`` is filled with the conservative default (``off``) in
    the hook's **own copy** of the fleet mapping, so ``WOLFEPACK_RENTED_NODE_POLICY``
@@ -215,9 +217,11 @@ class HookTransportRequired(RunPodHookError):
 
 
 class LiveTransportRefused(RunPodHookError):
-    """The injected transport is live (``is_live``): a mock-transport-only
-    milestone refuses to register a production transport (no sockets, no real
-    egress). A future live seam is a separate, security-reviewed decision."""
+    """The injected transport does not declare **exactly** ``is_live = False``:
+    it is live, or cannot be proven non-live (missing ``is_live``, ``None``,
+    ``0`` or any other value — fail closed). A mock-transport-only milestone
+    refuses to register a production transport (no sockets, no real egress).
+    A future live seam is a separate, security-reviewed decision."""
 
     code = "runpod_hook_live_transport_refused"
 
@@ -366,12 +370,13 @@ class RunPodHook:
     Construction wires the hook; it never enables it. A dispatch runs the full
     gate stack only when **every** piece is explicitly injected and passes:
 
-    - ``transport``: an explicitly **declared, injected, non-live**
-      (``is_live is False``) mock transport — a hermetic fake in this
-      milestone. There is **no live transport registration** anywhere in this
-      module and none is permitted: ``None`` refuses
-      (:class:`HookTransportRequired`); a live transport refuses
-      (:class:`LiveTransportRefused`). The hook never constructs one.
+    - ``transport``: an explicitly **declared, injected, non-live** mock
+      transport — a hermetic fake in this milestone — whose ``is_live`` is the
+      **exact** boolean ``False``. A missing attribute, ``None``, ``0`` or any
+      other value fails closed as live (:class:`LiveTransportRefused`); the
+      hook never fills in a non-live default. There is **no live transport
+      registration** anywhere in this module and none is permitted: ``None``
+      refuses (:class:`HookTransportRequired`). The hook never constructs one.
     - ``credential_resolver``: an injected trusted credential resolver (the
       adapter's :class:`remote_basalt_adapter.TrustedCredentialResolver`
       contract, or any callable/object shape it accepts). Missing refuses
@@ -505,10 +510,11 @@ class RunPodHook:
                     "the RunPod hook requires an explicitly injected transport (fail closed)",
                     code="runpod_hook_transport_required",
                 )
-            if bool(getattr(self._transport, "is_live", False)):
+            if not self._transport_is_non_live(self._transport):
                 raise LiveTransportRefused(
-                    "the RunPod hook is mock-transport-only: a live transport is refused "
-                    "(fail closed)",
+                    "the RunPod hook is mock-transport-only: the transport must declare "
+                    "is_live as exactly False; missing/None/any other value is treated "
+                    "as live and refused (fail closed)",
                     code="runpod_hook_live_transport_refused",
                 )
             if self._adapter is None:
@@ -736,7 +742,12 @@ class RunPodHook:
             "mock_transport_only": True,
             "wiring": {
                 "transport_wired": self._transport is not None,
-                "transport_live": bool(getattr(self._transport, "is_live", False)),
+                # Same strict predicate as the guard and the adapter-construction
+                # re-check: a wired transport that does not declare exactly
+                # ``is_live = False`` is *treated as live* (fail closed), so the
+                # status reports it as live rather than silently non-live.
+                "transport_live": self._transport is not None
+                and not self._transport_is_non_live(self._transport),
                 "credential_resolver_wired": self._credential_resolver is not None,
                 "base_url": self._base_url,
                 "fleet_policy_mode": fleet_planner.normalize_rented_node_policy(
@@ -757,6 +768,19 @@ class RunPodHook:
 
     # -- gate stack (all refusals: typed, fail closed, zero egress) -------------
 
+    @staticmethod
+    def _transport_is_non_live(transport: Any) -> bool:
+        """True only when the transport declares **exactly** ``is_live = False``.
+
+        Fail closed (owner correction, wp-1j5.10): a transport counts as
+        non-live only on the exact boolean ``False`` declaration. A missing
+        ``is_live``, ``None``, ``0`` or any other value — truthy or falsy — is
+        treated as live and refused. The dispatch guard, the adapter-construction
+        re-check and ``status()`` all use this one predicate, so the hook never
+        fills in a non-live default for a silent transport.
+        """
+        return getattr(transport, "is_live", None) is False
+
     def _guard_wiring(self) -> None:
         if self._transport is None:
             raise HookTransportRequired(
@@ -764,10 +788,11 @@ class RunPodHook:
                 "constructs one (fail closed, no fallback)",
                 code="runpod_hook_transport_required",
             )
-        if bool(getattr(self._transport, "is_live", False)):
+        if not self._transport_is_non_live(self._transport):
             raise LiveTransportRefused(
-                "the RunPod hook is mock-transport-only: a live transport is refused "
-                "(no sockets, no production registration)",
+                "the RunPod hook is mock-transport-only: the transport must declare "
+                "is_live as exactly False; missing/None/any other value is treated as "
+                "live and refused (fail closed, no sockets, no production registration)",
                 code="runpod_hook_live_transport_refused",
             )
 

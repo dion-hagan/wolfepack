@@ -178,6 +178,24 @@ class _ExplodingTransport(rba.Transport):
         return True
 
 
+class _NoIsLiveTransport:
+    """A duck-typed mock transport that never declares ``is_live`` — the shape
+    a sloppily written fake has. The hook must fail closed and treat it as
+    live: only the *exact* boolean ``False`` declaration is non-live."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+        self.cancelled: list[str] = []
+
+    def send(self, **kwargs: Any) -> rba.TransportResponse:
+        self.calls.append(kwargs)
+        return rba.TransportResponse(status=200, body='{"ok": true}')
+
+    def cancel(self, request_id: str) -> bool:
+        self.cancelled.append(str(request_id))
+        return True
+
+
 def _hook(**kwargs: Any) -> hook_mod.RunPodHook:
     """A fully wired hook by default; each test overrides only what it probes."""
     kwargs.setdefault("transport", rba.MockTransport())
@@ -1108,6 +1126,81 @@ class TestLedgerAndStatus(unittest.TestCase):
         server_source = (WOLFEDEN_DIR / "server.py").read_text(encoding="utf-8")
         self.assertNotIn("runpod_hook", server_source)
         self.assertNotIn("RunPodHook", server_source)
+
+
+# ---------------------------------------------------------------------------
+# Owner correction (wp-1j5.10, on 2fc7b67): strict is_live declaration
+# ---------------------------------------------------------------------------
+
+
+class TestStrictIsLiveDeclaration(unittest.TestCase):
+    """Only an **exact** boolean ``is_live = False`` declaration passes. A
+    missing attribute, ``None``, ``0`` or any other value — truthy or falsy —
+    fails closed as live: zero resolver calls, zero transport calls, the
+    adapter never constructed, and ``status()`` reports the transport as live
+    (treated as such) rather than silently non-live."""
+
+    def test_only_exact_false_declaration_is_accepted(self):
+        class _NoneLive(_NoIsLiveTransport):
+            is_live = None
+
+        class _ZeroLive(_NoIsLiveTransport):
+            is_live = 0
+
+        class _TruthyLive(_NoIsLiveTransport):
+            is_live = "yes"
+
+        class _DeclaredNonLive(_NoIsLiveTransport):
+            is_live = False
+
+        variants = (
+            ("missing", _NoIsLiveTransport()),
+            ("None", _NoneLive()),
+            ("zero", _ZeroLive()),
+            ("truthy", _TruthyLive()),
+        )
+        for label, transport in variants:
+            with self.subTest(label=label):
+                resolver = _TrustedResolver()
+                hook = _hook(transport=transport, credential_resolver=resolver)
+                with self.assertRaises(hook_mod.LiveTransportRefused) as cm:
+                    hook.dispatch_chat(
+                        messages=_MESSAGES, policy=_policy(), request_id="strict-refused"
+                    )
+                self.assertEqual(cm.exception.code, "runpod_hook_live_transport_refused")
+                # Fail closed with zero calls: the resolver was never consulted
+                # and the transport never reached the wire.
+                self.assertEqual(resolver.calls, [])
+                self.assertEqual(transport.calls, [])
+                self.assertEqual(transport.cancelled, [])
+                # The adapter was never constructed around a non-declared transport.
+                self.assertIsNone(hook._adapter)
+                st = hook.status()
+                wiring = st["wiring"]
+                self.assertTrue(wiring["transport_wired"])
+                self.assertTrue(wiring["transport_live"])  # treated as live: fail closed
+                self.assertTrue(st["default_off"])
+                self.assertTrue(st["mock_transport_only"])
+                attempt = hook.attempts()[-1]
+                self.assertEqual(attempt["state"], "refused_pre_dispatch")
+                self.assertEqual(attempt["error_code"], "runpod_hook_live_transport_refused")
+                # A cancel fires nothing at the refused transport.
+                result = hook.cancel("strict-refused")
+                self.assertFalse(result["cancelled"])
+                self.assertEqual(transport.cancelled, [])
+
+        # Positive control: the exact declaration ``is_live = False`` passes and
+        # dispatches through the same injected fake.
+        ok = _DeclaredNonLive()
+        resolver = _TrustedResolver()
+        hook = _hook(transport=ok, credential_resolver=resolver)
+        response = hook.dispatch_chat(messages=_MESSAGES, policy=_policy(), request_id="strict-ok")
+        self.assertEqual(response.status, 200)
+        self.assertEqual(len(ok.calls), 1)
+        self.assertEqual(resolver.calls, [_FAKE_PROJECT])
+        wiring = hook.status()["wiring"]
+        self.assertTrue(wiring["transport_wired"])
+        self.assertFalse(wiring["transport_live"])
 
 
 if __name__ == "__main__":
