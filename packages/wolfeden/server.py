@@ -34252,28 +34252,23 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 prompt_to_send = msg_body
                 display_to_record = None
                 if pending_brief:
-                    if raw_meta_disk.get("rotated_from"):
-                        prompt_to_send = (
-                            "This is a fresh shift automatically rotated from your previous session to stay within context limits. "
-                            "Continue seamlessly using the handoff summary below.\n\n%s\n\nUser message:\n%s"
-                            % (pending_brief, msg_body)
-                        )
-                    else:
-                        prompt_to_send = (
-                            "This conversation was compacted in place to stay within context limits. "
-                            "Continue seamlessly using the summary below.\n\n%s\n\nUser message:\n%s"
-                            % (pending_brief, msg_body)
-                        )
-                    display_to_record = msg_body
-                    use_new_sid = True
-                    session_id = str(uuid.uuid4())
-                    prompt_to_send = _thread_rotation.inject_session_start_context(
-                        prompt_to_send,
+                    # wp-4y0.48 PR2b B2: framing and bootstrap injection for the
+                    # persisted handoff live in thread_rotation (rotated -> legacy
+                    # delivery; clear handoff -> strict rebuild from trusted
+                    # identity; compaction summary -> unchanged framing).
+                    prompt_to_send = _thread_rotation.compose_pending_turn_prompt(
+                        pending_brief,
+                        msg_body,
+                        rotated=bool(raw_meta_disk.get("rotated_from")),
+                        role=raw_meta_disk.get("role") or meta.get("role"),
                         cwd=cwd,
                         project_id=target_pid or raw_meta_disk.get("project_id") or "",
                         thread_id="harness:%s" % key,
                         srv=sys.modules[__name__],
                     )
+                    display_to_record = msg_body
+                    use_new_sid = True
+                    session_id = str(uuid.uuid4())
                 elif not session_id or not _providers.is_valid_uuid(session_id):
                     use_new_sid = True
                     session_id = str(uuid.uuid4())
