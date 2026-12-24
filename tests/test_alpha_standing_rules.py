@@ -246,7 +246,10 @@ class SpawnFailoverTakeoverTests(unittest.TestCase):
                     "claude-opus", tmp, "Takeover", "Resume the interrupted work", effort="high")
             self.assertTrue(run_id)
             text = warm.call_args.kwargs["prompt_text"]
-            self.assertTrue(text.startswith(_server._ALPHA_STANDING_RULE_NOTICE))
+            # wp-4y0.48 PR2b B3: the canonical bootstrap block leads the takeover
+            # prompt; the Alpha notice follows exactly once.
+            self.assertTrue(text.startswith(_bootstrap_contract.BLOCK_MARKER), text[:80])
+            self.assertEqual(text.count(_server._ALPHA_STANDING_RULE_NOTICE), 1)
             self.assertIn("Resume the interrupted work", text)
 
     def test_non_claude_target_writes_notice_into_task_file(self):
@@ -265,7 +268,10 @@ class SpawnFailoverTakeoverTests(unittest.TestCase):
                 body = pathlib.Path(captured["task_file"]).read_text(encoding="utf-8")
             finally:
                 pathlib.Path(captured["task_file"]).unlink(missing_ok=True)
-            self.assertTrue(body.startswith(_server._ALPHA_STANDING_RULE_NOTICE))
+            # wp-4y0.48 PR2b B3: the canonical bootstrap block leads the takeover
+            # task file; the Alpha notice follows exactly once.
+            self.assertTrue(body.startswith(_bootstrap_contract.BLOCK_MARKER), body[:80])
+            self.assertEqual(body.count(_server._ALPHA_STANDING_RULE_NOTICE), 1)
             self.assertIn("Resume the interrupted work", body)
 
 

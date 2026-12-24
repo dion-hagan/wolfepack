@@ -58,7 +58,9 @@ from tests._isolation import install_test_sandbox  # noqa: E402
 
 install_test_sandbox()
 
+import bootstrap_contract as _bootstrap_contract  # noqa: E402
 import bridge as _bridge  # noqa: E402
+import prompt_reminders as _prompt_reminders  # noqa: E402
 import projects as _projects  # noqa: E402
 import providers as _providers_mod  # noqa: E402
 import pulse as _pulse  # noqa: E402
@@ -1348,6 +1350,79 @@ class TestRebindAttributionGuard(_CutoverBase):
         )
         prim = _projects.get_primary_pack(proj_out)
         self.assertEqual(_projects._pack_seats(prim)[0]["thread_id"], "harness:run-new-1")
+
+
+# ---------------------------------------------------------------------------
+# wp-4y0.48 PR2b B3: the cutover takeover rides the real _spawn_failover_takeover,
+# so the canonical bootstrap block must lead the ACTUAL final transport prompt.
+# ---------------------------------------------------------------------------
+
+
+class TestCutoverTakeoverBootstrap(_CutoverBase):
+    """wp-4y0.48 PR2b B3: stack-cutover seat handoffs carry the block.
+
+    Unlike the ``_patch_spawn`` suites above, these drive the REAL
+    ``_spawn_failover_takeover`` with only the transport boundaries mocked, and
+    capture the prompt at the warm-pool boundary: the canonical bootstrap block
+    must lead with the seat's own project identity, exactly one reminder, the
+    standing rule once, and no route resolution or paid fallback.
+    """
+
+    def _run_cutover(self):
+        proj = self._create_seated_project()
+        pid = proj["id"]
+        self.fake_sessions = [self._sess(SARA_TID), self._sess(TORIN_TID, role="alpha")]
+        self._write_run_meta("run-old-1")
+        self._write_run_meta("run-old-2")
+        warm_send = mock.Mock(return_value=None)
+        counter = {"n": 0}
+
+        def _next_run_id():
+            counter["n"] += 1
+            return "cut-run-%d" % counter["n"]
+
+        with mock.patch.object(_server._WARM_POOL, "send_message", warm_send), \
+                mock.patch.object(_server, "_new_run_id", side_effect=_next_run_id), \
+                mock.patch.object(_server, "_launch_worker") as launch_worker, \
+                mock.patch.object(_server, "_spawn_codex_run_thread") as codex_spawn, \
+                mock.patch.object(_server, "_spawn_agy_run_thread") as agy_spawn, \
+                mock.patch.object(_providers_mod, "resolve_execution_route") as route, \
+                mock.patch.object(_providers_mod, "load_profiles_state",
+                                  return_value={"profiles": [
+                                      {"id": "basalt", "slots": {"alpha": "claude-sonnet"}}]}):
+            self._propose(pid, "basalt")
+            proj_after, resolved = self._resolve(pid, "approve")[:2]
+            summary = _cutover.execute_approved_cutover(
+                _server, proj_after, resolved, sessions=self.fake_sessions)
+        return summary, warm_send, launch_worker, codex_spawn, agy_spawn, route, pid
+
+    def test_cutover_spawn_final_prompt_carries_the_block(self):
+        summary, warm_send, launch_worker, codex_spawn, agy_spawn, route, pid = self._run_cutover()
+        self.assertTrue(summary["ok"], summary)
+        self.assertEqual([s["action"] for s in summary["seats"]], ["handed_off", "handed_off"])
+        self.assertEqual(warm_send.call_count, 2)
+        launch_worker.assert_not_called()
+        codex_spawn.assert_not_called()
+        agy_spawn.assert_not_called()
+        # The claude carve-out resolves no route: no paid fallback.
+        route.assert_not_called()
+        prompts = {}
+        for c in warm_send.call_args_list:
+            label = c.kwargs["label"]
+            self.assertTrue(label.endswith(" · Stack Cutover"), label)
+            prompts[label[: -len(" · Stack Cutover")]] = c.kwargs["prompt_text"]
+        self.assertEqual(set(prompts), {"sara", "torin"})
+        for handle, prompt in prompts.items():
+            self.assertTrue(prompt.startswith(_bootstrap_contract.BLOCK_MARKER), prompt[:80])
+            self.assertIn("Bootstrap contract v1 | role: alpha | project: %s" % pid, prompt)
+            self.assertIn("[WolfeDen Stack Cutover]", prompt)
+            self.assertIn("Alpha seat '%s'" % handle, prompt)
+            self.assertEqual(prompt.count(_prompt_reminders.REMINDER_MARKER), 1)
+            self.assertEqual(prompt.count(_server._ALPHA_STANDING_RULE_NOTICE), 1)
+            self.assertNotIn("[Session Context]", prompt)
+            # Each successor seat fences its manifest on its OWN fresh thread:
+            # nothing from the superseded seat's thread rides the new one.
+            self.assertIn("Durable manifest: beads=0 commitments=0 decisions=0", prompt)
 
 
 if __name__ == "__main__":
