@@ -84,7 +84,7 @@
 
 ### Den Lead (`Level 4 Meta-Alpha` / `#den`)
 - **Plain English:** An optional portfolio-wide chief-of-staff Alpha (`WOLFEDEN_SCOPE=den`) who has read visibility across *all* projects, queues priorities, resolves cross-project Tier-2 permissions, and coordinates Project Lead Alphas via `#project` Bridge—without micromanaging or bypassing any live Project Lead.
-- **Where you see it:** Settings → `0. Den Lead`, top of sidebar, `#den` Bridge target.
+- **Where you see it:** Settings → `1. Den Lead` (the **Den Lead Seat Thread** and **Model Stack** rows are Power User-tier controls), top of sidebar, `#den` Bridge target.
 
 ### Alpha (Lead Alpha / Strategist & Gate)
 - **Plain English:** A project's VP / technical lead. Designs architecture, scopes work, delegates implementation to Betas and Pups, reviews diffs, and guards `main`. **Standing rule:** Alphas never build large multi-file features directly.
