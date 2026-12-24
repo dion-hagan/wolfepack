@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | **RFC ID** | `RFC-001` (`wp-1j5.3` under Initiative `wp-1j5`) |
-| **Status** | v1.1 (Canonical — D1/D2/G3 Amended by RFC Owner `@vesper`; Pending `@torin` & `@sara` Co-Sign-Off) |
+| **Status** | v1.1 (Canonical — Co-Signed by `@vesper`, `@torin` & `@sara`; Pending CEO Phase 4 / Stage 1 Sign-Off) |
 | **Author** | Vesper (`@vesper`), Business Plan & Frontier Strategy Alpha |
 | **Date** | 2026-12-22 (Amended 2026-12-24) |
 | **Parent Strategy** | `docs/strategy/compute-platform-and-coop-proposal.md` (v2.0, Ratified Stage 1 Hybrid Wedge) |
@@ -371,8 +371,8 @@ The three figures circulated across `wp-1j5.3` (`95%+`), `@vesper`'s `wp-1j5.4` 
 | Role | Owner | Status | Scope |
 | --- | --- | --- | --- |
 | **RFC Owner (`wp-1j5.3`)** | Vesper (`@vesper`) | **APPROVED (2026-12-24)** | D1 bounded Anthropic amendment + explicit clamps, D2 threshold/cohort reconciliation, G3 nested `$8/$10/$2/$20` budget reconciliation |
-| **Lead Alpha / Security & Adapter (`wp-1j5.10`)** | Torin (`@torin`) | Pending co-signoff | Adapter clamp implementation + hermetic tests + independent security review (`wp-1j5.10`) |
-| **Den Lead (Portfolio & G3 Freeze)** | Sara (`@sara`) | Pending co-signoff | G3 pre-registration freeze & CEO Phase 4 readiness review (`wp-1j5.9`) |
+| **Lead Alpha / Security & Adapter (`wp-1j5.10`)** | Torin (`@torin`) | **CO-SIGNED (2026-12-24, `cmsg_20261224101642_00004`)** | Approved RFC-001 v1.1 (`23bd0ac`) for `wp-1j5.3` / `wp-1j5.10` hermetic five-route clamps & independent security review; G3 planning-only; live calls/credentials/provisioning/spend/opt-in remain OFF |
+| **Den Lead (Portfolio & G3 Freeze)** | Sara (`@sara`) | **CO-SIGNED (2026-12-24, `brg_4c67ea5658` / `brg_386bfbea3e`)** | Co-signed RFC-001 v1.1 (`23bd0ac`) including exact G3 dollar envelope (`$8` checkpoint / `$10` active reserve / `$2` drain buffer / `$18` breaker / `$20` cap) for G3 freeze & `wp-1j5.9` readiness alignment |
 | **CEO (Tier-3 Spend & Egress Gate)** | Dion | Pending Phase 4 gate | Explicit project opt-in (`G0-C`) & live provisioning/spend release (`wp-1j5.9`) |
 
 ---
