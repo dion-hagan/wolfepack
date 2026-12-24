@@ -1905,6 +1905,340 @@ def compose_pending_turn_prompt(
     )
 
 
+# --- Pulse auto-resume wake bootstrap integration (wp-4y0.48 PR2b B4) ----------
+
+
+def _note_pulse_resume_diagnostic(diagnostics, reason, **extra):
+    """Append one B4 pulse-resume bootstrap diagnostic to a caller-supplied list.
+
+    The list is an optional out-parameter; entries carry the PR2a
+    handoff-diagnostics shape (``{"stage": "pulse_resume_bootstrap", "reason": ...}``).
+    The production hook omits it inside the strict server line budget, so an
+    ACTUAL omission or failure there also emits a bounded, content-free
+    diagnostic event via :func:`_report_pulse_resume_bootstrap_diagnostic` and
+    is never silent, while ordinary opt-outs stay quiet. Never raises.
+    """
+    if not isinstance(diagnostics, list):
+        return
+    entry = {"stage": "pulse_resume_bootstrap", "reason": str(reason)}
+    entry.update(extra)
+    try:
+        diagnostics.append(entry)
+    except Exception:
+        pass
+
+
+# B4 production diagnostics: the production hook (_wake_pulse_auto_resume_thread)
+# cannot pass a diagnostics list inside the strict server line budget, so a stale,
+# ambiguous or mismatched binding must still leave a bounded, observable trace.
+# The trace reuses the existing runs-directory event style -- one JSON line in the
+# woken thread's own ``<run_id>.events.jsonl`` via :func:`_append_event`, the same
+# sink the rotation and B3 failover events ride -- under a per-process cap
+# independent of B3's, so a boot storm of stale resume entries cannot flood it.
+_PULSE_RESUME_BOOTSTRAP_EVENT_CAP = 10
+_pulse_resume_bootstrap_events_emitted = 0
+_pulse_resume_bootstrap_events_lock = threading.Lock()
+
+
+def _report_pulse_resume_bootstrap_diagnostic(reason, *, srv=None, thread_id=None, error_type=""):
+    """Emit at most one bounded, content-free diagnostic event for an actual B4 omission/failure.
+
+    Deliberate constraints (mirroring the wp-4y0.48 PR2b B3 owner review):
+
+    - Only ACTUAL omissions/failures report: stale, ambiguous or mismatched
+      session bindings, a failed session probe and build/render errors. The
+      ordinary config opt-out (``injection_disabled``), the
+      ``contract_module_unavailable`` environment state and a degenerate
+      legacy entry that states no identity at all (``session_binding_unbound``
+      -- the pre-B4 manifest shape, still an ordinary wake) stay silent: no
+      noise on healthy paths.
+    - The event payload carries no prompt, thread, project, cwd or role
+      content: only fixed reason codes, a truncated exception class name, a
+      timestamp and the delivery guarantee flag.
+    - Bounded per process (``_PULSE_RESUME_BOOTSTRAP_EVENT_CAP``).
+    - Never raises and never blocks delivery: the woken thread receives the
+      ordinary reminder-carrying wake message whether or not the run log is
+      writable.
+    """
+    global _pulse_resume_bootstrap_events_emitted
+    try:
+        run_id = str(thread_id or "")
+        if not run_id.startswith("harness:"):
+            return
+        run_id = run_id[len("harness:"):]
+        if not run_id or "/" in run_id or "\\" in run_id or ".." in run_id:
+            return
+        runs_dir = getattr(srv, "RUNS_DIR", None) if srv is not None else None
+        if not runs_dir:
+            return
+        with _pulse_resume_bootstrap_events_lock:
+            if _pulse_resume_bootstrap_events_emitted >= _PULSE_RESUME_BOOTSTRAP_EVENT_CAP:
+                return
+            _pulse_resume_bootstrap_events_emitted += 1
+        event = {
+            "type": "harness_pulse_resume_bootstrap",
+            "direction": "diagnostic",
+            "timestamp": _iso_now(),
+            "reason": str(reason or "block_render_failed")[:64],
+            "prompt_delivered_unchanged": True,
+        }
+        if error_type:
+            event["error_type"] = str(error_type)[:64]
+        _append_event(pathlib.Path(str(runs_dir)) / ("%s.events.jsonl" % run_id), event)
+    except Exception:
+        pass
+
+
+def _normalize_binding_role(raw):
+    """Stable lowercase spelling of a role for binding comparison (never raises)."""
+    if _bootstrap_contract is not None:
+        try:
+            return str(_bootstrap_contract.normalize_role(raw) or "").strip()
+        except Exception:
+            pass
+    return str(raw or "").strip().lower()
+
+
+def _pulse_resume_reminder(base):
+    """Append the shared wp-4y0.46 session-init reminder exactly as the ordinary wake does.
+
+    This is the byte-for-byte pre-B4 delivery the production hook used inline:
+    the marker-idempotent ``prompt_reminders.with_session_init_reminder`` append,
+    with the contract module's own reminder copy as a last-resort fallback.
+    Every omission/failure path of the B4 injector returns through here, so the
+    wake message never regresses. Never raises.
+    """
+    base = "" if base is None else str(base)
+    try:
+        if _prompt_reminders is not None:
+            return _prompt_reminders.with_session_init_reminder(base)
+    except Exception:
+        pass
+    try:
+        if _bootstrap_contract is not None:
+            reminder = str(_bootstrap_contract.session_init_reminder() or "")
+            marker = str(_bootstrap_contract.reminder_marker() or "")
+            if reminder.strip():
+                if marker and marker in base:
+                    return base
+                if not base.strip():
+                    return reminder
+                return "%s\n\n%s" % (base.rstrip(), reminder)
+    except Exception:
+        pass
+    return base
+
+
+def _resolve_pulse_resume_binding(entry, thread_id, srv, sessions=None):
+    """Bind the wake's trusted manifest entry to the actual resolved session identity.
+
+    Returns ``(binding, None)`` on a clean bind, else ``(None, reason_code)`` --
+    the caller then safely omits the structured context and keeps the ordinary
+    message. Binding rules (wp-4y0.48 PR2b B4):
+
+    - ``thread_id`` must be the entry's own ``lead_thread_id`` (exact string;
+      no alias guessing), and the resolved session rows must hold exactly one
+      row for that canonical id. No row is a stale binding; duplicated rows are
+      ambiguous.
+    - ``role`` comes from the trusted manifest entry; when the row states one
+      too, the two must agree after normalization -- a mismatch omits rather
+      than picks a side. An entry stating no role and no project at all is a
+      degenerate pre-B4 shape: nothing to bind, omit without probing.
+    - ``project_id`` likewise: the entry's persisted project (``"den"`` being
+      the Den Lead sentinel for a projectless seat) must agree with the row's
+      / thread_projects resolution whenever either side states a real project.
+      A conflict omits; one-sided statements bind on the stated side.
+    - ``cwd`` comes strictly from the resolved row -- never guessed from the
+      message body, the entry's project name or the server's own cwd.
+
+    Never raises: a failed session probe surfaces as a ``sessions_probe_failed``
+    omission, and a project-resolution failure degrades to the one-sided binding
+    of what the manifest entry already states.
+    """
+    tid = str(thread_id or "").strip()
+    if not tid or not isinstance(entry, dict):
+        return None, "thread_binding_missing"
+    if str(entry.get("lead_thread_id") or "").strip() != tid:
+        return None, "thread_binding_mismatch"
+    entry_role = _normalize_binding_role(entry.get("role"))
+    entry_pid = str(entry.get("project_id") or "").strip()
+    if not entry_role and not entry_pid:
+        # Degenerate legacy entry: it states nothing beyond the thread id, so
+        # there is no identity to bind against. Omit without probing sessions.
+        return None, "session_binding_unbound"
+    if sessions is None:
+        try:
+            sessions = srv._list_sessions()
+        except Exception:
+            return None, "sessions_probe_failed"
+        if not isinstance(sessions, (list, tuple)):
+            return None, "sessions_probe_failed"
+    matches = [
+        row for row in (sessions or ())
+        if isinstance(row, dict) and str(row.get("id") or "").strip() == tid
+    ]
+    if not matches:
+        return None, "session_not_found"
+    if len(matches) > 1:
+        return None, "ambiguous_session_binding"
+    row = matches[0]
+    row_role = _normalize_binding_role(row.get("role"))
+    if entry_role and row_role and entry_role != row_role:
+        return None, "role_binding_mismatch"
+    role = entry_role or row_role
+    if not role:
+        # The entry states a project but no role, and the row states no role
+        # either: ambiguous seat identity -- omit rather than guess.
+        return None, "ambiguous_session_binding"
+    try:
+        resolved_pid = str(_resolve_project_id(srv, tid, [], row) or "").strip()
+    except Exception:
+        resolved_pid = ""
+    if entry_pid == "den":
+        # Den Lead sentinel: a projectless seat. A real resolved project would
+        # contradict the sentinel's own binding, so that omits.
+        if resolved_pid and resolved_pid != "den":
+            return None, "project_binding_mismatch"
+        project_id = None
+    elif entry_pid:
+        if resolved_pid and resolved_pid != entry_pid:
+            return None, "project_binding_mismatch"
+        project_id = entry_pid
+    else:
+        project_id = resolved_pid or None
+    cwd = str(row.get("cwd") or "").strip() or None
+    return {
+        "thread_id": tid,
+        "role": role,
+        "project_id": project_id,
+        "cwd": cwd,
+    }, None
+
+
+def inject_pulse_resume_bootstrap_context(
+    prompt_text,
+    *,
+    entry=None,
+    thread_id=None,
+    srv=None,
+    diagnostics=None,
+    sessions=None,
+    memory_dir=None,
+    ledger_path=None,
+    unread_inbox_count=None,
+    snapshot=None,
+    max_chars=SESSION_CONTEXT_MAX_CHARS,
+    include_reminder=True,
+    enabled=True,
+):
+    """Prefix a Pulse auto-resume wake message with the canonical bootstrap block, at most once.
+
+    wp-4y0.48 PR2b B4: the Pulse-resume counterpart of
+    :func:`inject_launch_bootstrap_context`. The woken thread is an EXISTING
+    (interrupted) seat rather than a fresh launch, so the payload is bound from
+    the trusted persisted auto-resume manifest ``entry`` cross-checked against
+    the actual resolved session identity (:func:`_resolve_pulse_resume_binding`):
+    the entry's ``lead_thread_id`` must be the wake target, its role and project
+    must agree with the resolved row, and ``cwd`` comes strictly from the row.
+    Nothing is inferred from the message body, the entry's project name or the
+    server's own cwd, and the producer's exact-thread/exact-project fences can
+    never surface another thread's or project's decisions. A stale, ambiguous or
+    mismatched binding omits the structured context entirely -- with bounded
+    diagnostics -- and keeps the ordinary wake message.
+
+    Reminder ownership (wp-4y0.46 parity): EXACTLY ONE shared session-init
+    reminder rides the returned message on every path. On the bind path the
+    canonical block carries it, with the B1 dedupe applying when the base
+    already carries the complete copy; on every omission/failure path the
+    ordinary :func:`_pulse_resume_reminder` append is preserved byte-for-byte.
+    The header, reason and interrupted-run text of the wake message stay
+    untouched -- this only ever PREPENDS the block.
+
+    Ordinary opt-outs (disabled config, missing contract module, a degenerate
+    legacy entry) stay silent, as in B3; actual omissions/failures record a
+    ``pulse_resume_bootstrap`` diagnostic on the optional ``diagnostics``
+    out-param list and -- because the production hook passes no list inside the
+    server line budget -- also emit a bounded, content-free diagnostic event via
+    :func:`_report_pulse_resume_bootstrap_diagnostic`. Never raises.
+    """
+    base = "" if prompt_text is None else str(prompt_text)
+    if _bootstrap_contract is None:
+        _note_pulse_resume_diagnostic(diagnostics, "contract_module_unavailable")
+        return _pulse_resume_reminder(base)
+    if not enabled or _session_context_injection_disabled(srv):
+        _note_pulse_resume_diagnostic(diagnostics, "injection_disabled")
+        return _pulse_resume_reminder(base)
+    binding, reason = _resolve_pulse_resume_binding(entry, thread_id, srv, sessions=sessions)
+    if binding is None:
+        _note_pulse_resume_diagnostic(diagnostics, reason)
+        if reason != "session_binding_unbound":
+            # A degenerate legacy entry is an ordinary wake, not an anomaly;
+            # everything else a binding omission deserves the bounded trace.
+            _report_pulse_resume_bootstrap_diagnostic(reason, srv=srv, thread_id=thread_id)
+        return _pulse_resume_reminder(base)
+    try:
+        payload = build_launch_bootstrap_payload(
+            cwd=binding["cwd"],
+            project_id=binding["project_id"],
+            thread_id=binding["thread_id"],
+            role=binding["role"],
+            srv=srv,
+            memory_dir=memory_dir,
+            ledger_path=ledger_path,
+            unread_inbox_count=unread_inbox_count,
+            snapshot=snapshot,
+            max_chars=max_chars,
+            include_reminder=include_reminder,
+            enabled=enabled,
+        )
+        if payload is None:
+            _note_pulse_resume_diagnostic(diagnostics, "injection_disabled")
+            return _pulse_resume_reminder(base)
+        block = _render_launch_block(payload, include_reminder=include_reminder)
+        if _launch_block_leads(block, base):
+            return base
+        if include_reminder and _base_carries_full_reminder(base):
+            # The base already carries the COMPLETE reminder copy: render the
+            # block without its own copy so exactly one complete reminder
+            # survives (B1 dedupe, verbatim).
+            payload = build_launch_bootstrap_payload(
+                cwd=binding["cwd"],
+                project_id=binding["project_id"],
+                thread_id=binding["thread_id"],
+                role=binding["role"],
+                srv=srv,
+                memory_dir=memory_dir,
+                ledger_path=ledger_path,
+                unread_inbox_count=unread_inbox_count,
+                snapshot=snapshot,
+                max_chars=max_chars,
+                include_reminder=False,
+                enabled=enabled,
+            )
+            block = _render_launch_block(payload, include_reminder=False)
+            if _launch_block_leads(block, base):
+                return base
+        for omission in (payload or {}).get("omissions") or []:
+            _note_pulse_resume_diagnostic(diagnostics, "payload_omission", omission=omission)
+        if not block.strip():
+            raise ValueError("canonical pulse-resume block rendered empty")
+        if not base.strip():
+            return block
+        return "%s\n\n%s" % (block, base)
+    except Exception as exc:
+        _note_pulse_resume_diagnostic(diagnostics, "block_render_failed")
+        # The production hook passes no diagnostics list inside the line
+        # budget: an ACTUAL build/render failure also rides the woken thread's
+        # own run log as a bounded, content-free event, never silent.
+        _report_pulse_resume_bootstrap_diagnostic(
+            "block_render_failed",
+            srv=srv,
+            thread_id=binding["thread_id"],
+            error_type=type(exc).__name__,
+        )
+        return _pulse_resume_reminder(base)
+
+
 # --- alpha roster link maintenance --------------------------------------------
 
 
