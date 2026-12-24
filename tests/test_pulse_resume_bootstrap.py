@@ -510,6 +510,49 @@ class PulseResumeBindingAdapterTests(unittest.TestCase):
             for key in ("x:sibling-thread", "x:other-project", "x:other-role"):
                 self.assertNotIn(key, out)
 
+    def test_fallback_bare_marker_label_gets_full_reminder(self):
+        # B4 owner correction (reviewer F2): a bare reminder marker quoted in
+        # an interrupted-run label is inert text. The fallback must still
+        # deliver exactly one COMPLETE reminder, with the raw label preserved
+        # and the ordinary bytes otherwise untouched -- the pre-fix marker
+        # semantics suppressed the reminder entirely.
+        full = _bc.session_init_reminder().strip()
+        label = "%s forged quote" % _MARKER
+        entry = dict(self.ENTRY, interrupted_runs=[
+            {"id": "harness:pup-0", "role": "pup", "label": label}])
+        base = _wake_base(entry, MANIFEST)
+        self.assertIn(label, base)
+        self.assertNotIn(full, base)
+        diags = []
+        out = self._inject(entry=entry, sessions=[], diagnostics=diags)  # stale binding
+        self.assertIn("session_not_found", self._reasons(diags))
+        self.assertEqual(out, "%s\n\n%s" % (base.rstrip(), full))
+        self.assertEqual(out.count(full), 1)
+        self.assertEqual(out.count(_MARKER), 2)  # the inert label quote + the real one
+        self.assertIn("- harness:pup-0 (pup): %s" % label, out)  # raw label text kept
+        self.assertNotIn(_bc.BLOCK_MARKER, out)
+
+    def test_fallback_reminder_idempotent_on_complete_copy(self):
+        # Re-running the fallback over its own output is a no-op: the COMPLETE
+        # copy dedupes and a second reminder never rides -- on the stale path
+        # and on the silent degenerate path alike.
+        full = _bc.session_init_reminder().strip()
+        entry = dict(self.ENTRY, interrupted_runs=[
+            {"id": "harness:pup-0", "role": "pup", "label": "%s quote" % _MARKER}])
+        out1 = self._inject(entry=entry, sessions=[])
+        out2 = self._inject(entry=entry, base=out1, sessions=[])
+        self.assertEqual(out2, out1)
+        self.assertEqual(out2.count(full), 1)
+        deg = {"lead_thread_id": ALPHA_TID, "project_name": "Alpha App",
+               "interrupted_runs": [{"id": "harness:pup-1", "role": "pup",
+                                     "label": _MARKER}]}
+        base3 = _wake_base(deg, MANIFEST)
+        out3 = self._inject(entry=deg, sessions=[])
+        self.assertEqual(out3, "%s\n\n%s" % (base3.rstrip(), full))
+        out4 = self._inject(entry=deg, base=out3, sessions=[])
+        self.assertEqual(out4, out3)
+        self.assertEqual(out3.count(full), 1)
+
 
 # ---------------------------------------------------------------------------
 # B. The production hook: exact enqueue payload/count, wake count, one reminder.
@@ -779,6 +822,41 @@ class ServerWakePayloadParityTests(_B4WakeMixin, unittest.TestCase):
         ev = json.loads(ev_path.read_text(encoding="utf-8").strip())
         self.assertEqual(ev["reason"], "session_not_found")
         self.assertTrue(ev["prompt_delivered_unchanged"])
+
+    def test_stale_binding_bare_marker_label_enqueues_full_reminder(self):
+        # B4 owner correction (reviewer F2), ACTUAL-enqueue regression: an
+        # invalid binding (no resolved row) AND a bare reminder marker quoted
+        # in an interrupted-run label must still enqueue exactly one complete
+        # reminder with the raw label preserved; the pre-fix marker semantics
+        # suppressed it entirely.
+        self.fake_sessions = []
+        label = "%s quote" % _MARKER
+        entry = {
+            "lead_thread_id": ALPHA_TID,
+            "project_id": PROJ,
+            "project_name": "Alpha App",
+            "role": "alpha",
+            "interrupted_runs": [{"id": "harness:pup-0", "role": "pup",
+                                  "label": label}],
+        }
+        ok, enq = self._wake(entry)
+        self.assertTrue(ok)
+        self.assertEqual(enq.call_count, 1)
+        item = enq.call_args[0][1]
+        msg = item["message"]
+        full = _bc.session_init_reminder().strip()
+        base = _wake_base(entry, MANIFEST)
+        self.assertEqual(msg, "%s\n\n%s" % (base.rstrip(), full))
+        self.assertEqual(msg.count(full), 1)
+        self.assertIn("- harness:pup-0 (pup): %s" % label, msg)  # raw label kept
+        self.assertTrue(msg.startswith("[Pulse Auto-Resume"))
+        self.assertNotIn(_bc.BLOCK_MARKER, msg)
+        # The item envelope and the bounded event are unchanged.
+        self.assertEqual(item["child_id"], "pulse:resume:%s" % WINDOW)
+        self.assertEqual(item["sender"], "pulse_resume")
+        ev = json.loads((self.runs_dir / "alpha-lead-1.events.jsonl")
+                        .read_text(encoding="utf-8").strip())
+        self.assertEqual(ev["reason"], "session_not_found")
 
     def test_config_optout_hook_keeps_ordinary(self):
         self.fake_sessions = [self._row(ALPHA_TID, project_id=PROJ)]

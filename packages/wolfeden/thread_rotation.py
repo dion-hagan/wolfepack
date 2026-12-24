@@ -2000,33 +2000,45 @@ def _normalize_binding_role(raw):
 
 
 def _pulse_resume_reminder(base):
-    """Append the shared wp-4y0.46 session-init reminder exactly as the ordinary wake does.
+    """Append the shared wp-4y0.46 reminder with COMPLETE-COPY semantics.
 
-    This is the byte-for-byte pre-B4 delivery the production hook used inline:
-    the marker-idempotent ``prompt_reminders.with_session_init_reminder`` append,
-    with the contract module's own reminder copy as a last-resort fallback.
     Every omission/failure path of the B4 injector returns through here, so the
-    wake message never regresses. Never raises.
+    wake message always delivers exactly one complete reminder (B4 owner
+    correction, reviewer F2). The pre-B4 inline delivery used
+    ``prompt_reminders.with_session_init_reminder``, whose MARKER semantics
+    treat ANY ``REMINDER_MARKER`` in the body as the reminder already present:
+    a bare marker quoted in untrusted text -- an interrupted-run label, say --
+    would suppress it entirely. The fallback now mirrors the bind path's rule
+    (the B1 hardening principle): only the COMPLETE canonical reminder copy
+    dedupes, and a bare marker is inert text -- the raw base rides verbatim
+    with the full reminder appended after it.
+
+    An ordinary base carrying no marker is byte-for-byte what the old delivery
+    produced (the base rstripped, one blank line, the reminder); a base already
+    holding the complete copy is returned unchanged. The contract module's own
+    reminder copy stays the last resort, and a missing reminder leaves the base
+    untouched. Never raises.
     """
     base = "" if base is None else str(base)
+    full = ""
     try:
         if _prompt_reminders is not None:
-            return _prompt_reminders.with_session_init_reminder(base)
+            full = str(getattr(_prompt_reminders, "SESSION_INIT_REMINDER", "") or "")
     except Exception:
-        pass
-    try:
-        if _bootstrap_contract is not None:
-            reminder = str(_bootstrap_contract.session_init_reminder() or "")
-            marker = str(_bootstrap_contract.reminder_marker() or "")
-            if reminder.strip():
-                if marker and marker in base:
-                    return base
-                if not base.strip():
-                    return reminder
-                return "%s\n\n%s" % (base.rstrip(), reminder)
-    except Exception:
-        pass
-    return base
+        full = ""
+    if not full.strip():
+        try:
+            if _bootstrap_contract is not None:
+                full = str(_bootstrap_contract.session_init_reminder() or "")
+        except Exception:
+            full = ""
+    if not full.strip():
+        return base
+    if full.strip() in base:
+        return base
+    if not base.strip():
+        return full
+    return "%s\n\n%s" % (base.rstrip(), full)
 
 
 def _resolve_pulse_resume_binding(entry, thread_id, srv, sessions=None):
@@ -2146,13 +2158,16 @@ def inject_pulse_resume_bootstrap_context(
     mismatched binding omits the structured context entirely -- with bounded
     diagnostics -- and keeps the ordinary wake message.
 
-    Reminder ownership (wp-4y0.46 parity): EXACTLY ONE shared session-init
-    reminder rides the returned message on every path. On the bind path the
-    canonical block carries it, with the B1 dedupe applying when the base
-    already carries the complete copy; on every omission/failure path the
-    ordinary :func:`_pulse_resume_reminder` append is preserved byte-for-byte.
-    The header, reason and interrupted-run text of the wake message stay
-    untouched -- this only ever PREPENDS the block.
+    Reminder ownership (wp-4y0.46 parity): EXACTLY ONE complete shared
+    session-init reminder rides the returned message on every path. On the
+    bind path the canonical block carries it, with the B1 dedupe applying when
+    the base already carries the complete copy; on every omission/failure path
+    :func:`_pulse_resume_reminder` appends the full reminder with COMPLETE-COPY
+    semantics (B4 owner correction, reviewer F2): an ordinary base carrying no
+    marker keeps the pre-B4 bytes exactly, and a bare ``REMINDER_MARKER``
+    quoted in the task text (an interrupted-run label) is inert text that never
+    suppresses the reminder. The header, reason and interrupted-run text of
+    the wake message stay untouched -- this only ever PREPENDS the block.
 
     Ordinary opt-outs (disabled config, missing contract module, a degenerate
     legacy entry) stay silent, as in B3; actual omissions/failures record a
