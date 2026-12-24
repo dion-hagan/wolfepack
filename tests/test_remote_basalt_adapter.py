@@ -15,6 +15,11 @@ Covers, per the wp-1j5.7 brief:
 7. Caller-owned cancellation lease (wp-1j5.10): the adapter borrows ``lease=``,
    releases it exactly once on cancel/completion/error with explicit race
    ownership, and measures the G0-R5 budget from the cancel invocation.
+8. Trusted post-scrub credential injection (wp-1j5.10): default-off inert
+   adapter, a project-scoped trusted resolver as the only auth source,
+   fail-closed live dispatch, caller-auth refusal, a strict extra-header
+   allowlist, fingerprint-only metadata, leak-free errors — and the merged
+   cancel-lease semantics preserved under injection.
 """
 
 from __future__ import annotations
@@ -25,6 +30,7 @@ import pathlib
 import sys
 import tempfile
 import threading
+import traceback
 import unittest
 import urllib.error
 import urllib.request
@@ -1006,6 +1012,600 @@ class TestCancellationLease(unittest.TestCase):
         )
         self.assertTrue(again["acquired"])
         again["lease"].release()
+
+
+# ---------------------------------------------------------------------------
+# 5d. Trusted post-scrub credential injection (wp-1j5.10): auth is injected at
+#     the final dispatch gate — after the route re-assertion, the scrub and the
+#     policy checks — only from an injected, project-scoped trusted resolver;
+#     live dispatch fails closed without one; caller-supplied auth headers are
+#     refused; extra headers must fit a strict allowlist; only fingerprints are
+#     ever recorded. Security pre-review 023941: no wire value may carry CR/LF
+#     or control characters — allowlisted extra-header values, resolver tokens
+#     and every outbound header at the final gate are checked for the
+#     header-injection invariant. Hermetic throughout: synthetic fake tokens,
+#     scripted resolver, fake opener — no real credentials, no sockets, no spend.
+# ---------------------------------------------------------------------------
+
+_FAKE_PROJECT = "proj-hermetic-1"
+_OTHER_FAKE_PROJECT = "proj-someone-else"
+# Synthetic stand-in for a credential — shaped like nothing real, long enough
+# that the scrubber's bearer-token pattern *would* match it, so a pre-scrub
+# injection regression fails these tests loudly.
+_FAKE_TOKEN = "fake-test-token-not-a-real-secret-0000"
+_OPTED_IN_PROJECT = {"remote_inference_opt_in": True, "project_id": _FAKE_PROJECT}
+
+
+class _ScriptedResolver(rba.TrustedCredentialResolver):
+    """Trusted-resolver stand-in: returns a synthetic credential per ``outcome``.
+
+    Records every ``resolve()`` call so tests can prove the resolver ran — and
+    only when it should. The ``raise`` outcome deliberately embeds the fake
+    token in the exception message: a leak tripwire for the adapter's
+    "never chain, log or re-raise the resolver's error" contract.
+    """
+
+    def __init__(self, *, outcome: str = "ok"):
+        self.calls: list[str] = []
+        self._outcome = outcome
+
+    def resolve(self, project_id):  # type: ignore[no-untyped-def]
+        self.calls.append(str(project_id))
+        outcome = self._outcome
+        if outcome == "raise":
+            raise RuntimeError(f"resolver exploded fetching {_FAKE_TOKEN}")
+        if outcome == "none":
+            return None
+        if outcome == "other-project":
+            return rba.TrustedCredential(project_id=_OTHER_FAKE_PROJECT, token=_FAKE_TOKEN)
+        if outcome == "unscoped":
+            return rba.TrustedCredential(project_id="", token=_FAKE_TOKEN)
+        if outcome == "empty-token":
+            return rba.TrustedCredential(project_id=project_id, token="   ")
+        if outcome == "illegal-token":
+            # CR/LF + control chars embedded: this token would split headers at
+            # the transport. _FAKE_TOKEN inside it is a leak tripwire — no error
+            # text, cause chain or traceback may ever carry it.
+            return rba.TrustedCredential(
+                project_id=project_id,
+                token=f"fake\x00token\r\nX-Injected: {_FAKE_TOKEN}",
+            )
+        if outcome == "bad-type":
+            return 12345
+        if outcome == "mapping":
+            # Tolerant read (house style), padded with whitespace on purpose.
+            return {"project_id": project_id, "token": f"  {_FAKE_TOKEN}  "}
+        return rba.TrustedCredential(project_id=project_id, token=_FAKE_TOKEN)
+
+
+class TestTrustedCredentialInjection(unittest.TestCase):
+    """wp-1j5.10: default-off inert adapter + trusted post-scrub injection."""
+
+    def test_default_adapter_is_inert_and_injects_nothing(self):
+        # Default-off: no resolver, hermetic transport -> the adapter behaves
+        # exactly as before wp-1j5.10: dispatch works, no auth header rides.
+        transport = rba.MockTransport()
+        adapter = rba.RemoteBasaltAdapter(transport=transport, fleet_policy=dict(_ENABLED_FLEET))
+        resp = adapter.chat_completions(
+            messages=[{"role": "user", "content": "hi"}], policy=dict(_OPTED_IN_PROJECT)
+        )
+        self.assertEqual(resp.status, 200)
+        sent = transport.calls[0]["headers"]
+        self.assertNotIn("Authorization", sent)
+        self.assertFalse({k.lower() for k in sent} & rba.AUTH_HEADER_DENY)
+        self.assertEqual(adapter.get_models(policy=dict(_OPTED_IN_PROJECT)).status, 200)
+        self.assertEqual(adapter.health(policy=dict(_OPTED_IN_PROJECT)).status, 200)
+        self.assertEqual(len(transport.calls), 3)
+
+    def test_resolver_injects_scoped_credential_at_final_dispatch(self):
+        transport = rba.MockTransport()
+        resolver = _ScriptedResolver()
+        adapter = rba.RemoteBasaltAdapter(
+            transport=transport, fleet_policy=dict(_ENABLED_FLEET), credential_resolver=resolver
+        )
+        resp = adapter.chat_completions(
+            messages=[{"role": "user", "content": "hi"}],
+            policy=dict(_OPTED_IN_PROJECT),
+            session_id="sess-1",
+        )
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(resolver.calls, [_FAKE_PROJECT])
+        sent = transport.calls[0]["headers"]
+        self.assertEqual(sent["Authorization"], f"Bearer {_FAKE_TOKEN}")
+        # The safe required headers are preserved alongside the credential.
+        self.assertEqual(sent["Content-Type"], "application/json")
+        self.assertEqual(sent["Accept"], "application/json")
+        self.assertEqual(sent[rba.HEADER_SESSION_KEY], rba.derive_session_key("sess-1"))
+        # The token never enters the payload/body.
+        self.assertNotIn(_FAKE_TOKEN.encode("utf-8"), transport.calls[0]["body"])
+
+    def test_build_request_never_carries_the_credential(self):
+        # Injection is a dispatch-time step (after scrub + policy): the bytes
+        # build_request returns carry no auth header even while trusted auth
+        # is active, and the resolver is not consulted by building.
+        resolver = _ScriptedResolver()
+        adapter = rba.RemoteBasaltAdapter(
+            transport=rba.MockTransport(), fleet_policy=dict(_ENABLED_FLEET),
+            credential_resolver=resolver,
+        )
+        built = adapter.build_request(
+            messages=[{"role": "user", "content": "hi"}], policy=dict(_OPTED_IN_PROJECT)
+        )
+        self.assertNotIn("Authorization", built["headers"])
+        self.assertEqual(resolver.calls, [])
+
+    def test_each_project_gets_its_own_scoped_credential(self):
+        # Per-project authorisation: the resolver is consulted once per dispatch
+        # with that dispatch's project id, and no credential crosses projects.
+        transport = rba.MockTransport()
+        seen: list[tuple[str, str]] = []
+
+        def _resolver(project_id):  # type: ignore[no-untyped-def]
+            token = f"fake-{project_id}-token-0000"
+            seen.append((project_id, token))
+            return rba.TrustedCredential(project_id=project_id, token=token)
+
+        adapter = rba.RemoteBasaltAdapter(
+            transport=transport, fleet_policy=dict(_ENABLED_FLEET), credential_resolver=_resolver
+        )
+        for project in ("proj-a-hermetic", "proj-b-hermetic"):
+            adapter.chat_completions(
+                messages=[{"role": "user", "content": "hi"}],
+                policy={"remote_inference_opt_in": True, "project_id": project},
+            )
+        self.assertEqual([p for p, _ in seen], ["proj-a-hermetic", "proj-b-hermetic"])
+        for i, (call, (project, token)) in enumerate(zip(transport.calls, seen)):
+            self.assertEqual(call["headers"]["Authorization"], f"Bearer {token}")
+            # No credential crosses projects: the *other* project's token appears
+            # in no header of this dispatch.
+            other = seen[1 - i][1]
+            for value in call["headers"].values():
+                self.assertNotIn(other, value)
+
+    def test_mapping_credential_and_plain_callable_resolver_are_accepted(self):
+        # Tolerant reads (house style): a mapping credential works — with the
+        # padded token normalised — and a bare callable works wherever a
+        # resolver instance is expected.
+        transport = rba.MockTransport()
+        adapter = rba.RemoteBasaltAdapter(
+            transport=transport, fleet_policy=dict(_ENABLED_FLEET),
+            credential_resolver=_ScriptedResolver(outcome="mapping"),
+        )
+        adapter.chat_completions(messages=[{"role": "user", "content": "hi"}], policy=dict(_OPTED_IN_PROJECT))
+        self.assertEqual(transport.calls[0]["headers"]["Authorization"], f"Bearer {_FAKE_TOKEN}")
+
+        transport2 = rba.MockTransport()
+        adapter2 = rba.RemoteBasaltAdapter(
+            transport=transport2, fleet_policy=dict(_ENABLED_FLEET),
+            credential_resolver=lambda pid: rba.TrustedCredential(project_id=pid, token=_FAKE_TOKEN),
+        )
+        adapter2.chat_completions(messages=[{"role": "user", "content": "hi"}], policy=dict(_OPTED_IN_PROJECT))
+        self.assertEqual(transport2.calls[0]["headers"]["Authorization"], f"Bearer {_FAKE_TOKEN}")
+
+    def test_missing_project_scope_fails_closed(self):
+        # Trusted auth is project-scoped: a dispatch with no project id never
+        # consults the resolver and never reaches the transport.
+        transport = rba.MockTransport()
+        resolver = _ScriptedResolver()
+        adapter = rba.RemoteBasaltAdapter(
+            transport=transport, fleet_policy=dict(_ENABLED_FLEET), credential_resolver=resolver
+        )
+        with self.assertRaises(rba.CredentialRequired) as cm:
+            adapter.chat_completions(messages=[{"role": "user", "content": "hi"}], policy=dict(_OPTED_IN))
+        self.assertEqual(cm.exception.code, "remote_credential_required")
+        with self.assertRaises(rba.CredentialRequired):
+            adapter.get_models(policy=dict(_OPTED_IN))
+        self.assertEqual(resolver.calls, [])
+        self.assertEqual(transport.calls, [])
+
+    def test_live_transport_without_resolver_fails_closed_before_any_socket(self):
+        # A live (urllib) transport can never egress unauthenticated: no
+        # resolver -> CredentialRequired on every probe. The tripwires prove
+        # the opener was never built and no socket constructed.
+        for call in ("chat", "models", "health"):
+            with self.subTest(call=call):
+                adapter = rba.RemoteBasaltAdapter(
+                    transport=rba.UrllibTransport(), fleet_policy=dict(_ENABLED_FLEET)
+                )
+                self.assertTrue(adapter.transport.is_live)
+                opener_boom = AssertionError("a live dispatch reached the opener without a credential")
+                with mock.patch.object(urllib.request, "build_opener", side_effect=opener_boom), \
+                        mock.patch("socket.socket", side_effect=AssertionError("a socket was opened")):
+                    with self.assertRaises(rba.CredentialRequired) as cm:
+                        if call == "chat":
+                            adapter.chat_completions(
+                                messages=[{"role": "user", "content": "hi"}], policy=dict(_OPTED_IN_PROJECT)
+                            )
+                        elif call == "models":
+                            adapter.get_models(policy=dict(_OPTED_IN_PROJECT))
+                        else:
+                            adapter.health(policy=dict(_OPTED_IN_PROJECT))
+                self.assertEqual(cm.exception.code, "remote_credential_required")
+
+    def test_live_transport_dispatch_carries_the_injected_credential(self):
+        # The live path end to end, hermetically: UrllibTransport (is_live) +
+        # trusted resolver inject the credential and the fake opener sees it.
+        # No socket: build_opener is faked, exactly as the redirect/cap tests do.
+        recorded: list = []
+
+        class _Opener:
+            def open(self, req, timeout=None):  # type: ignore[no-untyped-def]
+                recorded.append(req)
+                return _FakeResponse(b'{"ok": true}')
+
+        adapter = rba.RemoteBasaltAdapter(
+            transport=rba.UrllibTransport(),
+            fleet_policy=dict(_ENABLED_FLEET),
+            credential_resolver=_ScriptedResolver(),
+        )
+        with mock.patch.object(urllib.request, "build_opener", return_value=_Opener()):
+            resp = adapter.health(policy={"project_id": _FAKE_PROJECT})
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(len(recorded), 1)
+        sent = {str(k).lower(): v for k, v in recorded[0].headers.items()}
+        self.assertEqual(sent.get("authorization"), f"Bearer {_FAKE_TOKEN}")
+
+    def test_resolver_failure_paths_fail_closed_without_leaking(self):
+        # Every resolver failure fails closed, touches no transport, never
+        # borrows (or releases) the caller's lease — and the fake token appears
+        # in no exception text, no chained cause and no formatted traceback,
+        # even when the resolver's own error message carried it.
+        cases = (
+            ("none", rba.CredentialUnavailable, "remote_credential_unavailable"),
+            ("raise", rba.CredentialUnavailable, "remote_credential_unavailable"),
+            ("other-project", rba.CredentialMismatch, "remote_credential_mismatch"),
+            ("unscoped", rba.CredentialMismatch, "remote_credential_mismatch"),
+            ("empty-token", rba.CredentialUnavailable, "remote_credential_unavailable"),
+            ("bad-type", rba.CredentialUnavailable, "remote_credential_unavailable"),
+        )
+        for outcome, exc_type, code in cases:
+            with self.subTest(outcome=outcome):
+                transport = rba.MockTransport()
+                resolver = _ScriptedResolver(outcome=outcome)
+                adapter = rba.RemoteBasaltAdapter(
+                    transport=transport, fleet_policy=dict(_ENABLED_FLEET), credential_resolver=resolver
+                )
+                lease = _CountingLease()
+                with self.assertRaises(exc_type) as cm:
+                    adapter.chat_completions(
+                        messages=[{"role": "user", "content": "hi"}],
+                        policy=dict(_OPTED_IN_PROJECT),
+                        lease=lease,
+                    )
+                self.assertEqual(cm.exception.code, code)
+                self.assertEqual(transport.calls, [])
+                # The credential gate runs before the in-flight record exists:
+                # the caller's lease was never borrowed, so it is untouched.
+                self.assertEqual(lease.releases, 0)
+                self.assertEqual(adapter.inflight_request_ids(), [])
+                blob = str(cm.exception) + "".join(
+                    traceback.format_exception(type(cm.exception), cm.exception, cm.exception.__traceback__)
+                )
+                self.assertNotIn(_FAKE_TOKEN, blob)
+                self.assertIsNone(cm.exception.__cause__)
+
+    def test_caller_supplied_auth_headers_are_refused(self):
+        # No caller-supplied Authorization override: while trusted auth is
+        # active the auth-shaped names are refused at build_request, any case.
+        transport = rba.MockTransport()
+        adapter = rba.RemoteBasaltAdapter(
+            transport=transport, fleet_policy=dict(_ENABLED_FLEET), credential_resolver=_ScriptedResolver()
+        )
+        names = (
+            "Authorization", "authorization", "AUTHORIZATION",
+            "Proxy-Authorization", "Cookie", "X-Api-Key", "X-Auth-Token",
+        )
+        for name in names:
+            with self.subTest(header=name):
+                with self.assertRaises(rba.HeaderNotAllowed) as cm:
+                    adapter.chat_completions(
+                        messages=[{"role": "user", "content": "hi"}],
+                        policy=dict(_OPTED_IN_PROJECT),
+                        extra_headers={name: f"Bearer {_FAKE_TOKEN}"},
+                    )
+                self.assertEqual(cm.exception.code, "remote_header_not_allowed")
+                # The refusal carries the header *name*, never its value.
+                self.assertNotIn(_FAKE_TOKEN, str(cm.exception))
+        self.assertEqual(transport.calls, [])
+
+    def test_hand_built_auth_header_is_refused_at_dispatch_too(self):
+        # Defence in depth: even a hand-built ``built`` dict (bypassing
+        # build_request) cannot smuggle an auth header past the final gate.
+        transport = rba.MockTransport()
+        adapter = rba.RemoteBasaltAdapter(
+            transport=transport, fleet_policy=dict(_ENABLED_FLEET), credential_resolver=_ScriptedResolver()
+        )
+        with self.assertRaises(rba.HeaderNotAllowed):
+            adapter._dispatch(
+                {"method": "GET", "path": "/health", "url": "http://x/health",
+                 "headers": {"Authorization": f"Bearer {_FAKE_TOKEN}"}, "body": b""},
+                request_id="hand-auth",
+                project_id=_FAKE_PROJECT,
+            )
+        self.assertEqual(transport.calls, [])
+
+    def test_inert_mode_still_tolerates_legacy_extra_headers(self):
+        # Mode-dependence pinned: with no resolver and a hermetic transport the
+        # adapter stays inert — legacy extra_headers behave exactly as before
+        # wp-1j5.10 (the scrubber still guards them, per section 4).
+        transport = rba.MockTransport()
+        adapter = rba.RemoteBasaltAdapter(transport=transport, fleet_policy=dict(_ENABLED_FLEET))
+        adapter.chat_completions(
+            messages=[{"role": "user", "content": "hi"}],
+            policy=dict(_OPTED_IN),
+            extra_headers={"X-Custom-Trace": "abc123"},
+        )
+        self.assertEqual(transport.calls[0]["headers"]["X-Custom-Trace"], "abc123")
+
+    def test_strict_extra_header_allowlist_in_trusted_mode(self):
+        transport = rba.MockTransport()
+        adapter = rba.RemoteBasaltAdapter(
+            transport=transport, fleet_policy=dict(_ENABLED_FLEET), credential_resolver=_ScriptedResolver()
+        )
+        # Allowlisted names pass, under the canonical spelling even when the
+        # caller used another casing ...
+        adapter.chat_completions(
+            messages=[{"role": "user", "content": "hi"}],
+            policy=dict(_OPTED_IN_PROJECT),
+            extra_headers={"openai-organization": "org-1"},
+        )
+        sent = transport.calls[0]["headers"]
+        self.assertEqual(sent["OpenAI-Organization"], "org-1")
+        # ... and the injected credential rides alongside the required headers.
+        self.assertEqual(sent["Authorization"], f"Bearer {_FAKE_TOKEN}")
+        self.assertEqual(sent["Content-Type"], "application/json")
+        # Everything outside the allowlist fails closed — including the
+        # adapter-owned affinity keys and the required headers themselves,
+        # which are derived, never caller-set.
+        for name in ("X-Custom-Trace", "X-WP-Session-Key", "X-WP-Prefix-Key", "Content-Type", "Accept", "User-Agent"):
+            with self.subTest(header=name):
+                transport2 = rba.MockTransport()
+                adapter2 = rba.RemoteBasaltAdapter(
+                    transport=transport2, fleet_policy=dict(_ENABLED_FLEET),
+                    credential_resolver=_ScriptedResolver(),
+                )
+                with self.assertRaises(rba.HeaderNotAllowed):
+                    adapter2.chat_completions(
+                        messages=[{"role": "user", "content": "hi"}],
+                        policy=dict(_OPTED_IN_PROJECT),
+                        extra_headers={name: "whatever"},
+                    )
+                self.assertEqual(transport2.calls, [])
+
+    def test_scrubber_block_still_wins_over_injection(self):
+        # The scrub runs before injection: a secret in the payload blocks the
+        # dispatch and the resolver is never even consulted.
+        transport = rba.MockTransport()
+        resolver = _ScriptedResolver()
+        adapter = rba.RemoteBasaltAdapter(
+            transport=transport, fleet_policy=dict(_ENABLED_FLEET), credential_resolver=resolver
+        )
+        with self.assertRaises(rba.SecretDetected):
+            adapter.chat_completions(
+                messages=[{"role": "user", "content": "use sk-" + "a" * 30}],
+                policy=dict(_OPTED_IN_PROJECT),
+            )
+        self.assertEqual(resolver.calls, [])
+        self.assertEqual(transport.calls, [])
+
+    def test_scrubber_redact_mode_unchanged_and_credential_still_injected(self):
+        # Redact mode keeps masking the caller's secret — and the trusted
+        # credential is injected post-scrub, so it is NOT masked by the
+        # scrubber's own bearer-token pattern.
+        transport = rba.MockTransport()
+        adapter = rba.RemoteBasaltAdapter(
+            transport=transport, fleet_policy=dict(_ENABLED_FLEET),
+            scrub_mode="redact", credential_resolver=_ScriptedResolver(),
+        )
+        secret = "sk-" + "m" * 24
+        adapter.chat_completions(
+            messages=[{"role": "user", "content": f"key {secret}"}],
+            policy=dict(_OPTED_IN_PROJECT),
+        )
+        self.assertEqual(len(transport.calls), 1)
+        sent = transport.calls[0]
+        self.assertNotIn(secret.encode("utf-8"), sent["body"])
+        self.assertIn("[REDACTED-SECRET]", sent["body"].decode("utf-8"))
+        self.assertEqual(sent["headers"]["Authorization"], f"Bearer {_FAKE_TOKEN}")
+
+    def test_fingerprint_metadata_is_hash_only(self):
+        # The only credential-derived metadata is a sha256 fingerprint:
+        # deterministic, prefixed, never containing the token. The dispatch
+        # stamps it on its in-flight record; nothing raw rides the wire.
+        fp = rba.credential_fingerprint(_FAKE_TOKEN)
+        self.assertTrue(fp.startswith("sha256:"))
+        self.assertEqual(fp, rba.credential_fingerprint(_FAKE_TOKEN))
+        self.assertNotIn(_FAKE_TOKEN, fp)
+
+        holder: dict = {}
+        seen: list = []
+
+        def _responder(**kwargs):  # type: ignore[no-untyped-def]
+            # The in-flight record exists while the send runs; read the stamped
+            # fingerprint (internal inspection — hermetic, no live state).
+            record = next(iter(holder["adapter"]._inflight.values()), None)
+            seen.append(record.credential_fingerprint if record else None)
+            return rba.TransportResponse(status=200, body='{"ok": true}')
+
+        transport = rba.MockTransport(responder=_responder)
+        holder["adapter"] = rba.RemoteBasaltAdapter(
+            transport=transport, fleet_policy=dict(_ENABLED_FLEET), credential_resolver=_ScriptedResolver()
+        )
+        holder["adapter"].chat_completions(
+            messages=[{"role": "user", "content": "hi"}], policy=dict(_OPTED_IN_PROJECT)
+        )
+        self.assertEqual(seen, [fp])
+        self.assertNotIn(_FAKE_TOKEN.encode("utf-8"), transport.calls[0]["body"])
+        self.assertNotIn(fp.encode("utf-8"), transport.calls[0]["body"])
+
+    def test_cancel_with_injected_credential_releases_lease_once(self):
+        # The merged cancel-lease semantics survive injection: a dispatch that
+        # carries the resolver credential still borrows the caller's lease and
+        # releases it exactly once on cancel, within the G0-R5 budget.
+        gate = threading.Event()
+        transport = rba.MockTransport(responder=_blocking_responder(gate))
+        adapter = rba.RemoteBasaltAdapter(
+            transport=transport, fleet_policy=dict(_ENABLED_FLEET), credential_resolver=_ScriptedResolver()
+        )
+        lease = _CountingLease()
+        outcome: dict = {}
+
+        def _run():
+            try:
+                adapter.chat_completions(
+                    messages=[{"role": "user", "content": "hi"}],
+                    policy=dict(_OPTED_IN_PROJECT),
+                    request_id="req-cred-cancel",
+                    lease=lease,
+                )
+            except rba.RequestCancelled:
+                outcome["cancelled"] = True
+
+        thread = threading.Thread(target=_run, daemon=True)
+        thread.start()
+        self.assertTrue(_wait_for(lambda: transport.calls), "dispatch never reached transport")
+        # The credential was injected on the wire before the cancel landed.
+        self.assertEqual(transport.calls[0]["headers"]["Authorization"], f"Bearer {_FAKE_TOKEN}")
+        result = adapter.cancel_request("req-cred-cancel")
+        gate.set()
+        thread.join(timeout=5)
+        self.assertTrue(result["cancelled"])
+        self.assertTrue(result["release_claimed"])
+        self.assertTrue(result["within_budget"])
+        self.assertEqual(lease.releases, 1)  # exactly once, never twice
+        self.assertTrue(outcome.get("cancelled"))
+        self.assertEqual(adapter.inflight_request_ids(), [])
+
+    def test_construction_rejects_a_broken_resolver(self):
+        # Fail fast: a resolver that is neither an instance with resolve(), nor
+        # an object exposing one, nor a callable, is refused at construction.
+        for bad in (42, "resolver", {"resolve": "not-callable"}, object()):
+            with self.subTest(bad=repr(bad)):
+                with self.assertRaises(ValueError):
+                    rba.RemoteBasaltAdapter(transport=rba.MockTransport(), credential_resolver=bad)
+        # The base interface itself raises NotImplementedError when not overridden.
+        with self.assertRaises(NotImplementedError):
+            rba.TrustedCredentialResolver().resolve("proj-x")
+
+    # -- security pre-review 023941: CRLF / control-char invariant on values --
+
+    def test_invalid_extra_header_values_rejected_before_transport(self):
+        # An allowlisted header *name* must not carry a value that could split
+        # headers or smuggle a second request (CRLF injection). Refused before
+        # any transport send and before the lease is borrowed; the refusal
+        # names the header, never echoes the value or any of its characters.
+        illegal = (
+            "org\r\nX-Injected: 1",
+            "org\ninjected",
+            "org\rreturn",
+            "org\x00nul",
+            "org\x1b[0m",
+            "org\x7fdel",
+        )
+        for name in ("OpenAI-Organization", "OpenAI-Project"):
+            for bad in illegal:
+                with self.subTest(header=name, value=repr(bad)):
+                    transport = rba.MockTransport()
+                    resolver = _ScriptedResolver()
+                    adapter = rba.RemoteBasaltAdapter(
+                        transport=transport, fleet_policy=dict(_ENABLED_FLEET),
+                        credential_resolver=resolver,
+                    )
+                    lease = _CountingLease()
+                    with self.assertRaises(rba.HeaderNotAllowed) as cm:
+                        adapter.chat_completions(
+                            messages=[{"role": "user", "content": "hi"}],
+                            policy=dict(_OPTED_IN_PROJECT),
+                            lease=lease,
+                            extra_headers={name: bad},
+                        )
+                    self.assertEqual(cm.exception.code, "remote_header_not_allowed")
+                    text = str(cm.exception)
+                    self.assertIn(name, text)
+                    self.assertNotIn(bad, text)
+                    self.assertFalse(
+                        any(ch in text for ch in bad if not ch.isprintable()),
+                        "a control character from the refused value leaked into the error",
+                    )
+                    # Nothing was sent, the resolver was never consulted and
+                    # the caller's lease was never borrowed.
+                    self.assertEqual(transport.calls, [])
+                    self.assertEqual(resolver.calls, [])
+                    self.assertEqual(lease.releases, 0)
+                    self.assertEqual(adapter.inflight_request_ids(), [])
+
+    def test_hand_built_dispatch_rejects_invalid_header_values(self):
+        # Defence in depth at the final gate: a hand-built ``built`` dict
+        # cannot smuggle a CRLF-bearing value past the last check before the
+        # transport, even for headers the build-time allowlist never sees.
+        transport = rba.MockTransport()
+        resolver = _ScriptedResolver()
+        adapter = rba.RemoteBasaltAdapter(
+            transport=transport, fleet_policy=dict(_ENABLED_FLEET),
+            credential_resolver=resolver,
+        )
+        with self.assertRaises(rba.HeaderNotAllowed) as cm:
+            adapter._dispatch(
+                {"method": "GET", "path": "/health", "url": "http://x/health",
+                 "headers": {"Accept": "application/json\r\nX-Injected: 1"}, "body": b""},
+                request_id="hand-crlf",
+                project_id=_FAKE_PROJECT,
+            )
+        self.assertEqual(cm.exception.code, "remote_header_not_allowed")
+        text = str(cm.exception)
+        self.assertIn("Accept", text)
+        self.assertNotIn("X-Injected", text)
+        self.assertEqual(transport.calls, [])
+        self.assertEqual(resolver.calls, [])
+        self.assertEqual(adapter.inflight_request_ids(), [])
+
+    def test_valid_allowed_values_still_delivered(self):
+        # The complement of 023941: legal values — inner spaces and obs-text
+        # included — still ride the wire under their canonical names, next to
+        # the injected credential. No safe allowed value is over-blocked.
+        transport = rba.MockTransport()
+        adapter = rba.RemoteBasaltAdapter(
+            transport=transport, fleet_policy=dict(_ENABLED_FLEET),
+            credential_resolver=_ScriptedResolver(),
+        )
+        adapter.chat_completions(
+            messages=[{"role": "user", "content": "hi"}],
+            policy=dict(_OPTED_IN_PROJECT),
+            extra_headers={"openai-organization": "org one", "OpenAI-Project": "proj-42 ✓"},
+        )
+        self.assertEqual(len(transport.calls), 1)
+        sent = transport.calls[0]["headers"]
+        self.assertEqual(sent["OpenAI-Organization"], "org one")
+        self.assertEqual(sent["OpenAI-Project"], "proj-42 ✓")
+        self.assertEqual(sent["Authorization"], f"Bearer {_FAKE_TOKEN}")
+
+    def test_resolver_token_with_illegal_chars_fails_closed(self):
+        # The same header-injection invariant on the resolver path: a token
+        # carrying CR/LF or control characters is refused before injection —
+        # fail closed, nothing sent, lease untouched, and no fragment of the
+        # token in the exception text, its cause chain or a formatted traceback.
+        transport = rba.MockTransport()
+        adapter = rba.RemoteBasaltAdapter(
+            transport=transport, fleet_policy=dict(_ENABLED_FLEET),
+            credential_resolver=_ScriptedResolver(outcome="illegal-token"),
+        )
+        lease = _CountingLease()
+        with self.assertRaises(rba.CredentialUnavailable) as cm:
+            adapter.chat_completions(
+                messages=[{"role": "user", "content": "hi"}],
+                policy=dict(_OPTED_IN_PROJECT),
+                lease=lease,
+            )
+        self.assertEqual(cm.exception.code, "remote_credential_unavailable")
+        self.assertEqual(transport.calls, [])
+        self.assertEqual(lease.releases, 0)
+        self.assertEqual(adapter.inflight_request_ids(), [])
+        blob = str(cm.exception) + "".join(
+            traceback.format_exception(type(cm.exception), cm.exception, cm.exception.__traceback__)
+        )
+        self.assertNotIn(_FAKE_TOKEN, blob)
+        self.assertNotIn("X-Injected", blob)
+        self.assertIsNone(cm.exception.__cause__)
 
 
 # ---------------------------------------------------------------------------

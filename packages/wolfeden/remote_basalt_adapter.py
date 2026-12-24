@@ -39,11 +39,22 @@ that protects the egress boundary lives here and **fails closed**:
    own schedule (the mock transport honours it mid-flight). The pilot's NO-GO
    trigger is a slot hang ``> 5s``, so the adapter asserts release ``<= 2.0s``
    from cancel invocation.
+6. **Trusted post-scrub credential injection (wp-1j5.10).** Authentication is
+   injected at the **final dispatch gate** — after the route re-assertion, the
+   scrub and the policy checks — and only from an injected, project-scoped
+   :class:`TrustedCredentialResolver`; the adapter never reads credential
+   storage, keyrings or ``.env`` itself. A live-transport dispatch fails closed
+   without a resolver credential, a caller-supplied auth header is refused,
+   extra headers must fit the strict :data:`ALLOWED_EXTRA_HEADERS` allowlist,
+   and only a fingerprint — never the token — is ever recorded. **Default-off:**
+   with no resolver wired and a hermetic transport the adapter stays inert,
+   exactly as before.
 
 Stdlib-only. The adapter never opens a socket itself: it talks to an injected
 :class:`Transport` (the default is a stdlib ``urllib`` transport for production,
 and tests inject a hermetic mock so no live network call is ever made). The
-module never reads ``.env`` or credential files and never logs a secret.
+module never reads ``.env`` or credential files and never logs a secret — a
+credential reaches the wire only through the injected resolver (wp-1j5.10).
 """
 from __future__ import annotations
 
@@ -79,6 +90,10 @@ __all__ = [
     "ScrubberFailed",
     "RentedNodeUnavailable",
     "RequestCancelled",
+    "CredentialRequired",
+    "CredentialUnavailable",
+    "CredentialMismatch",
+    "HeaderNotAllowed",
     "RemoteInferencePolicy",
     "SecretFinding",
     "ScanResult",
@@ -97,6 +112,13 @@ __all__ = [
     "derive_session_key",
     "derive_prefix_key",
     "adapter_enabled",
+    "TrustedCredential",
+    "TrustedCredentialResolver",
+    "credential_fingerprint",
+    "CREDENTIAL_HEADER",
+    "CREDENTIAL_SCHEME",
+    "ALLOWED_EXTRA_HEADERS",
+    "AUTH_HEADER_DENY",
 ]
 
 # --- routes (G0-R1, seam S1) --------------------------------------------------
@@ -188,6 +210,50 @@ class RequestCancelled(RemoteBasaltError):
     code = "remote_request_cancelled"
 
 
+class CredentialRequired(RemoteBasaltError):
+    """A dispatch that must carry a trusted credential cannot get one (fail closed).
+
+    wp-1j5.10: a live-transport dispatch with no resolver wired, or a
+    trusted-auth dispatch with no project scope, refuses before transport.
+    """
+
+    code = "remote_credential_required"
+
+
+class CredentialUnavailable(RemoteBasaltError):
+    """The trusted resolver produced no usable credential (fail closed).
+
+    The resolver returned ``None``, an unusable value, or raised — the adapter
+    refuses the dispatch and never carries the resolver's exception text
+    forward (it may contain the secret).
+    """
+
+    code = "remote_credential_unavailable"
+
+
+class CredentialMismatch(RemoteBasaltError):
+    """The resolver's credential is scoped to a different project than the request.
+
+    Injecting project A's credential into project B's dispatch would leak
+    authorisation across projects, so an unverifiable or wrong-project
+    credential refuses fail closed.
+    """
+
+    code = "remote_credential_mismatch"
+
+
+class HeaderNotAllowed(RemoteBasaltError):
+    """A caller-supplied header violates the trusted-auth header policy.
+
+    While trusted auth governs the dispatch, auth-shaped names (the deny list)
+    are refused outright and every other extra header must fit the strict
+    :data:`ALLOWED_EXTRA_HEADERS` allowlist. The message carries the header
+    *name* only — never its value.
+    """
+
+    code = "remote_header_not_allowed"
+
+
 # --- L7 route resolution (G0-R1) ----------------------------------------------
 
 
@@ -245,6 +311,10 @@ class RemoteInferencePolicy:
     commercial: bool = False
     workload_class: str = ""
     workload_tags: tuple[str, ...] = ()
+    #: Project identity for the trusted-credential scope (wp-1j5.10). Not a gate
+    #: input: it never changes the egress verdict — it only tells the trusted
+    #: resolver which project's credential this dispatch is authorised to carry.
+    project_id: str = ""
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any] | None) -> "RemoteInferencePolicy":
@@ -283,6 +353,7 @@ class RemoteInferencePolicy:
             commercial=_flag("commercial", fail_closed=True) or _flag("is_commercial", fail_closed=True),
             workload_class=str(data.get("workload_class") or data.get("class") or "").strip().lower(),
             workload_tags=tags,
+            project_id=str(data.get("project_id") or "").strip(),
         )
 
 
@@ -505,6 +576,202 @@ def sticky_headers(*, session_id: Any = None, prefix: Any = None) -> dict[str, s
     return headers
 
 
+# --- trusted post-scrub credential injection (wp-1j5.10) -----------------------
+
+#: The one header the trusted resolver may authorise, and the fixed scheme it
+#: uses. Deliberately not configurable: a provider-specific auth scheme is a
+#: provider-catalog concern, which this milestone explicitly does not wire.
+CREDENTIAL_HEADER = "Authorization"
+CREDENTIAL_SCHEME = "Bearer"
+
+#: Strict allowlist for caller-supplied ``extra_headers`` — enforced whenever
+#: trusted auth governs the dispatch (a resolver is wired, or the transport is
+#: live). Deliberately tiny and documented: organisation/routing headers a
+#: caller may legitimately set on an OpenAI-compatible node. Everything else
+#: fails closed — including the auth-shaped names in :data:`AUTH_HEADER_DENY`
+#: and the adapter-owned ``X-WP-*`` affinity keys (those are derived from the
+#: session/prefix arguments, never caller-set). The adapter-required headers
+#: (``Content-Type``, ``Accept``, the sticky keys) and the injected credential
+#: are set by the adapter itself and are never filtered.
+ALLOWED_EXTRA_HEADERS: frozenset[str] = frozenset({
+    "OpenAI-Organization",
+    "OpenAI-Project",
+})
+
+#: Header names a caller may never supply while trusted auth governs the
+#: dispatch: auth comes only from the trusted resolver, so a caller-supplied
+#: value could only be an override. Matched case-insensitively (HTTP header
+#: names are). A refusal never echoes the header's *value*.
+AUTH_HEADER_DENY: frozenset[str] = frozenset({
+    "authorization",
+    "proxy-authorization",
+    "cookie",
+    "x-api-key",
+    "x-auth-token",
+})
+
+# Canonical spelling for allowlisted names, so two casings of the same header
+# collapse to one entry instead of duplicating on the wire.
+_EXTRA_HEADER_CANONICAL: dict[str, str] = {name.lower(): name for name in ALLOWED_EXTRA_HEADERS}
+
+
+def _has_illegal_header_chars(value: Any) -> bool:
+    """True when ``value`` carries CR, LF, NUL, DEL or any other control char.
+
+    Security pre-review 023941 (wp-1j5.10): an HTTP field value carries no
+    control characters (RFC 7230 field-content); a CR or LF inside a value
+    would let a caller split headers or smuggle a second request past every
+    upstream guard (CRLF/header injection). The same invariant is checked on
+    every path that builds a wire value: trusted-mode extra-header values,
+    every outbound header at the final dispatch gate, and resolver tokens.
+    Obs-text (0x80-0xFF) stays legal — only 0x00-0x1F and 0x7F are refused.
+    """
+    return any(ch <= "\x1f" or ch == "\x7f" for ch in str(value))
+
+
+@dataclasses.dataclass(frozen=True)
+class TrustedCredential:
+    """A project-scoped credential handed back by the trusted resolver.
+
+    ``token`` is a **secret**: the adapter injects it into the request at final
+    dispatch and records only :func:`credential_fingerprint` — never the value
+    — in in-flight metadata, errors or anything else observable.
+    """
+
+    project_id: str
+    token: str
+
+
+class TrustedCredentialResolver:
+    """The trusted, project-scoped credential lookup the adapter calls at dispatch.
+
+    Interface contract (wp-1j5.10):
+
+    - ``resolve(project_id)`` returns the credential authorised for that
+      project: a :class:`TrustedCredential`, a mapping with ``project_id`` and
+      ``token`` keys, or ``None`` — which fails the dispatch closed.
+    - The **adapter never reads credential storage, keyrings or ``.env``**
+      itself; the trusted host owns the lookup and injects this resolver. A
+      plain callable ``(project_id) -> credential`` is accepted wherever an
+      instance is.
+    - Raising is allowed: the adapter fails closed and never logs, chains or
+      re-raises the resolver's exception text — a resolver error may carry the
+      very secret it was fetching.
+    """
+
+    def resolve(self, project_id: str) -> TrustedCredential | Mapping[str, Any] | None:
+        raise NotImplementedError
+
+
+def _coerce_resolver(resolver: Any) -> Callable[[str], Any] | None:
+    """Normalise the injected resolver to a callable; ``None`` stays ``None``.
+
+    Accepts a :class:`TrustedCredentialResolver` (or subclass) instance, any
+    object with a callable ``resolve`` attribute, or a bare callable. Anything
+    else is a construction-time ``ValueError`` — the adapter fails fast rather
+    than discovering a broken resolver mid-dispatch.
+    """
+    if resolver is None:
+        return None
+    method = getattr(resolver, "resolve", None)
+    if callable(method):
+        return method
+    if callable(resolver):
+        return resolver
+    raise ValueError(
+        "credential_resolver must be a TrustedCredentialResolver instance, an object "
+        "with a resolve(project_id) method, or a plain callable"
+    )
+
+
+def credential_fingerprint(token: Any) -> str:
+    """A stable, non-reversible fingerprint of a credential token (metadata only).
+
+    ``sha256:<first 16 hex chars>``. Safe to record, log or return: it never
+    reveals the token, and the same token always fingerprints identically so a
+    retry can be correlated without exposing the secret (fingerprint-only
+    metadata, wp-1j5.10).
+    """
+    digest = hashlib.sha256(str(token or "").encode("utf-8")).hexdigest()
+    return f"sha256:{digest[:16]}"
+
+
+def _validated_credential(raw: Any, *, project_id: str) -> tuple[str, str]:
+    """Normalise a resolver result to ``(header_value, fingerprint)`` — fail closed.
+
+    Accepts a :class:`TrustedCredential` or a loose mapping (house tolerant
+    reads). The credential must declare the project it is scoped to, matching
+    the requesting project exactly (post-strip, case-sensitive): an
+    unverifiable or wrong-project credential is never injected. The token must
+    be a non-empty string free of CR/LF and control characters (the same
+    header-injection invariant as every wire value, security pre-review
+    023941); surrounding whitespace is normalised away before injection and
+    fingerprinting. No error message ever carries the token.
+    """
+    if raw is None:
+        raise CredentialUnavailable(
+            "trusted resolver returned no credential for the project (fail closed)",
+            code="remote_credential_unavailable",
+        )
+    if isinstance(raw, TrustedCredential):
+        cred_project: Any = raw.project_id
+        token: Any = raw.token
+    elif isinstance(raw, Mapping):
+        cred_project, token = raw.get("project_id"), raw.get("token")
+    else:
+        raise CredentialUnavailable(
+            "trusted resolver returned an unusable credential "
+            "(expected TrustedCredential or a mapping with project_id/token)",
+            code="remote_credential_unavailable",
+        )
+    cred_project = str(cred_project or "").strip()
+    if cred_project != project_id:
+        raise CredentialMismatch(
+            f"credential project scope {cred_project or '(none)'!r} does not match "
+            f"the request's project {project_id!r}",
+            code="remote_credential_mismatch",
+        )
+    if not isinstance(token, str) or not token.strip():
+        raise CredentialUnavailable(
+            "trusted credential carries no token value (fail closed)",
+            code="remote_credential_unavailable",
+        )
+    token = token.strip()
+    if _has_illegal_header_chars(token):
+        # Same header-injection invariant as every wire value: a token carrying
+        # CR/LF or control characters would split headers at the transport.
+        # Fail closed; the message never carries the token.
+        raise CredentialUnavailable(
+            "trusted credential carries an unusable token value (fail closed)",
+            code="remote_credential_unavailable",
+        )
+    return f"{CREDENTIAL_SCHEME} {token}", credential_fingerprint(token)
+
+
+def _resolve_trusted_credential(resolver: Callable[[str], Any], *, project_id: Any) -> tuple[str, str]:
+    """Call the trusted resolver for ``project_id`` and validate its credential.
+
+    Every failure fails closed with a message that carries no secret: a missing
+    project scope, a resolver that raises (its exception is dropped, never
+    chained, because it may contain the token), or an unusable/mismatched
+    credential.
+    """
+    project = str(project_id or "").strip()
+    if not project:
+        raise CredentialRequired(
+            "trusted credential injection is project-scoped; the dispatch carries no project id",
+            code="remote_credential_required",
+        )
+    try:
+        raw = resolver(project)
+    except Exception:  # noqa: BLE001 - the resolver's error text may carry the secret
+        raise CredentialUnavailable(
+            "trusted credential resolver failed; refusing egress (fail closed)",
+            code="remote_credential_unavailable",
+        ) from None
+    return _validated_credential(raw, project_id=project)
+
+
 # --- transport -----------------------------------------------------------------
 
 
@@ -529,6 +796,11 @@ class TransportResponse:
 
 class Transport:
     """The transport contract the adapter depends on (mockable, no sockets of its own)."""
+
+    #: True only for transports that open real sockets (production). Mock and
+    #: hermetic test transports keep the default ``False``; a live dispatch
+    #: requires a trusted credential (wp-1j5.10), an inert one does not.
+    is_live: bool = False
 
     def send(self, *, method: str, url: str, headers: Mapping[str, str], body: bytes, timeout: float, request_id: str) -> TransportResponse:
         raise NotImplementedError
@@ -574,6 +846,10 @@ class UrllibTransport(Transport):
     patch ``urllib.request.build_opener`` with a fake opener to exercise the
     redirect/size guards below.
     """
+
+    #: This transport talks to the network — a dispatch through it requires a
+    #: trusted credential (wp-1j5.10, fail closed).
+    is_live: bool = True
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -624,6 +900,9 @@ class MockTransport(Transport):
     Supports a ``responder`` callable ``(method, url, headers, body) -> TransportResponse``
     and a ``delay_s`` so a test can exercise cancellation mid-flight. **No sockets.**
     """
+
+    #: Hermetic by construction: never opens a socket, never requires a credential.
+    is_live: bool = False
 
     def __init__(
         self,
@@ -685,6 +964,9 @@ class InFlightRequest:
     request_id: str
     node_id: str
     lease: Any = None
+    #: Fingerprint (never the token) of the trusted credential injected for this
+    #: dispatch when trusted auth governed it (wp-1j5.10). Observability only.
+    credential_fingerprint: str | None = None
     cancel_event: threading.Event = dataclasses.field(default_factory=threading.Event)
     started_at: float = dataclasses.field(default_factory=time.monotonic)
     released_at: float | None = None
@@ -746,8 +1028,10 @@ class RemoteBasaltAdapter:
 
     Every public dispatch method runs the guardrail chain in order — route
     allowlist -> node enabled -> opt-in/workload gate -> scrub -> sticky headers —
-    and only then hands bytes to the transport. A refusal raises a
-    :class:`RemoteBasaltError` subclass and never touches the transport.
+    and only then, at the final dispatch gate, injects the trusted credential
+    (wp-1j5.10) before handing bytes to the transport. A refusal raises a
+    :class:`RemoteBasaltError` subclass and never touches the transport. With no
+    resolver wired and a hermetic transport the credential step stays inert.
     """
 
     def __init__(
@@ -759,6 +1043,7 @@ class RemoteBasaltAdapter:
         timeout_s: float = 30.0,
         fleet_policy: Mapping[str, Any] | None = None,
         now_fn: Callable[[], float] | None = None,
+        credential_resolver: "TrustedCredentialResolver | Callable[[str], Any] | None" = None,
     ) -> None:
         if str(scrub_mode).strip().lower() not in SCRUB_MODES:
             raise ValueError(f"scrub_mode must be one of: {', '.join(SCRUB_MODES)}")
@@ -768,6 +1053,10 @@ class RemoteBasaltAdapter:
         self.timeout_s = float(timeout_s)
         self.fleet_policy = dict(fleet_policy or {})
         self._now = now_fn or time.monotonic
+        # wp-1j5.10: default-off. ``None`` keeps the adapter inert (the
+        # pre-trusted-auth behaviour); a resolver — instance, ``resolve``-bearing
+        # object or plain callable — switches trusted auth on for this adapter.
+        self._credential_resolver = _coerce_resolver(credential_resolver)
         self._lock = threading.RLock()
         self._inflight: dict[str, InFlightRequest] = {}
         self._counter = 0
@@ -832,6 +1121,100 @@ class RemoteBasaltAdapter:
         )
         return scrubbed_headers, scrubbed_payload, scan
 
+    def _trusted_auth_active(self) -> bool:
+        """True when trusted auth governs the dispatch (wp-1j5.10).
+
+        Active means a trusted resolver is wired **or** the transport is live:
+        a live-transport dispatch can never egress without a resolver credential
+        (fail closed), and while active the strict extra-header allowlist is
+        enforced. With neither, the adapter stays inert — the pre-wp-1j5.10
+        behaviour, byte for byte.
+        """
+        return self._credential_resolver is not None or bool(getattr(self.transport, "is_live", False))
+
+    def _filter_extra_headers(self, extra: Mapping[str, str] | None) -> dict[str, str]:
+        """Apply the strict extra-header policy while trusted auth is active.
+
+        Auth-shaped names (:data:`AUTH_HEADER_DENY`) are refused outright —
+        auth comes only from the trusted resolver — and every other name must
+        fit :data:`ALLOWED_EXTRA_HEADERS`, injected under its canonical
+        spelling. An allowlisted name whose *value* carries CR/LF or other
+        control characters is refused too (security pre-review 023941: the
+        header-injection invariant on every wire value). Every refusal carries
+        the header *name* only, never its value.
+        """
+        filtered: dict[str, str] = {}
+        for key, value in (extra or {}).items():
+            name = str(key).strip()
+            if name.lower() in AUTH_HEADER_DENY:
+                raise HeaderNotAllowed(
+                    f"header {name!r} is auth-shaped; while trusted auth governs "
+                    f"the dispatch it comes only from the trusted resolver",
+                    code="remote_header_not_allowed",
+                )
+            canonical = _EXTRA_HEADER_CANONICAL.get(name.lower())
+            if canonical is None:
+                allowed = ", ".join(sorted(ALLOWED_EXTRA_HEADERS))
+                raise HeaderNotAllowed(
+                    f"header {name!r} is outside the strict extra-header allowlist ({allowed})",
+                    code="remote_header_not_allowed",
+                )
+            text = str(value)
+            if _has_illegal_header_chars(text):
+                raise HeaderNotAllowed(
+                    f"header {canonical!r} carries an illegal value (CR/LF or control "
+                    f"characters); refusing egress (fail closed)",
+                    code="remote_header_not_allowed",
+                )
+            filtered[canonical] = text
+        return filtered
+
+    def _finalize_auth_headers(
+        self, built: Mapping[str, Any], *, project_id: Any
+    ) -> tuple[dict[str, str], str | None]:
+        """Final dispatch gate: post-scrub trusted credential injection (wp-1j5.10).
+
+        Runs after the route re-assertion and the scrub/policy checks, on the
+        way to the transport:
+
+        - inert mode (no resolver, hermetic transport): the built headers pass
+          through unchanged — the pre-wp-1j5.10 behaviour.
+        - trusted mode: a caller-supplied auth-shaped header in ``built`` is
+          refused (defence in depth for hand-built dicts), and so is **any**
+          outbound value carrying CR/LF or control characters (security
+          pre-review 023941 — the header-injection invariant, enforced at the
+          last point before the transport). The credential is resolved from
+          the trusted resolver — the **only** source of ``Authorization`` —
+          and injected. Returns ``(headers, fingerprint)``; the fingerprint
+          is the only credential-derived metadata, never the token. Refusals
+          carry the header *name* only, never its value.
+        """
+        headers = dict(built.get("headers") or {})
+        if not self._trusted_auth_active():
+            return headers, None
+        for name, value in list(headers.items()):
+            if str(name).strip().lower() in AUTH_HEADER_DENY:
+                raise HeaderNotAllowed(
+                    f"header {str(name).strip()!r} is caller-supplied auth; the "
+                    f"injected credential is the only authorised source",
+                    code="remote_header_not_allowed",
+                )
+            if _has_illegal_header_chars(value):
+                raise HeaderNotAllowed(
+                    f"header {str(name).strip()!r} carries an illegal value (CR/LF or "
+                    f"control characters); refusing egress (fail closed)",
+                    code="remote_header_not_allowed",
+                )
+        resolver = self._credential_resolver
+        if resolver is None:
+            raise CredentialRequired(
+                "live transport dispatch requires a trusted credential resolver (fail closed)",
+                code="remote_credential_required",
+            )
+        value, fingerprint = _resolve_trusted_credential(resolver, project_id=project_id)
+        headers[CREDENTIAL_HEADER] = value
+        return headers, fingerprint
+
     # -- public API -----------------------------------------------------------
 
     def build_request(
@@ -850,6 +1233,12 @@ class RemoteBasaltAdapter:
         Pure and side-effect-free: the returned dict carries ``method``, ``path``,
         ``url``, ``headers``, ``body`` and the scan result. Raises a
         :class:`RemoteBasaltError` subclass on any guardrail failure.
+
+        wp-1j5.10: while trusted auth governs the dispatch (a resolver is wired
+        or the transport is live), caller-supplied ``extra_headers`` must fit the
+        strict :data:`ALLOWED_EXTRA_HEADERS` allowlist — and the credential
+        itself is injected at final dispatch, so the headers returned here never
+        carry it.
         """
         method, path = self._guard_route("POST", "/v1/chat/completions")
         self._guard_policy(policy)
@@ -861,8 +1250,12 @@ class RemoteBasaltAdapter:
             payload.setdefault(str(key), value)
         headers: dict[str, str] = {"Content-Type": "application/json", "Accept": "application/json"}
         headers.update(sticky_headers(session_id=session_id, prefix=prefix))
-        for key, value in (extra_headers or {}).items():
-            headers[str(key)] = str(value)
+        if self._trusted_auth_active():
+            # wp-1j5.10: strict extra-header policy while trusted auth is active.
+            headers.update(self._filter_extra_headers(extra_headers))
+        else:
+            for key, value in (extra_headers or {}).items():
+                headers[str(key)] = str(value)
         # M2: send the SCRUBBED copies — headers and body both. The scan verdict
         # and the bytes that egress now come from the same objects.
         scrubbed_headers, scrubbed_payload, scan = self._guard_secrets(headers, payload)
@@ -896,40 +1289,54 @@ class RemoteBasaltAdapter:
         ``basalt_slots.acquire_slot_detailed(...)``. The adapter borrows it for
         the request's duration and releases it exactly once, on cancel,
         completion or error. Callers that do not pass a lease are unaffected.
+
+        wp-1j5.10 trusted auth: ``policy``'s ``project_id`` scopes the
+        credential the trusted resolver may inject at final dispatch. With a
+        resolver wired (or a live transport), a dispatch without a project id,
+        or without a resolver credential, fails closed — and a credential
+        failure happens before the in-flight record exists, so it never
+        touches the borrowed lease.
         """
+        pol = policy if isinstance(policy, RemoteInferencePolicy) else RemoteInferencePolicy.from_mapping(policy)
         built = self.build_request(
             messages=messages,
             model=model,
-            policy=policy,
+            policy=pol,
             session_id=session_id,
             prefix=prefix,
             extra_headers=extra_headers,
             params=params,
         )
-        return self._dispatch(built, request_id=request_id, lease=lease)
+        # wp-1j5.10: the project scope rides into the final dispatch gate, where
+        # the trusted resolver injects this project's credential (fail closed).
+        return self._dispatch(built, request_id=request_id, lease=lease, project_id=pol.project_id)
 
     def get_models(self, *, policy: RemoteInferencePolicy | Mapping[str, Any] | None = None, request_id: str | None = None, lease: Any = None) -> TransportResponse:
         """``GET /v1/models`` — a read-only allowlisted probe (no message scrub needed).
 
         Accepts the same optional caller-owned ``lease=`` as
-        :meth:`chat_completions` (wp-1j5.10).
+        :meth:`chat_completions` (wp-1j5.10). ``policy``'s ``project_id`` scopes
+        the trusted credential injected at final dispatch (wp-1j5.10).
         """
         method, path = self._guard_route("GET", "/v1/models")
-        self._guard_policy(policy)
+        pol = policy if isinstance(policy, RemoteInferencePolicy) else RemoteInferencePolicy.from_mapping(policy)
+        self._guard_policy(pol)
         built = {"method": method, "path": path, "url": self._url_for(path), "headers": {"Accept": "application/json"}, "body": b""}
-        return self._dispatch(built, request_id=request_id, lease=lease)
+        return self._dispatch(built, request_id=request_id, lease=lease, project_id=pol.project_id)
 
     def health(self, *, policy: RemoteInferencePolicy | Mapping[str, Any] | None = None, request_id: str | None = None, lease: Any = None) -> TransportResponse:
         """``GET /health`` — the allowlisted health probe (no policy gate; liveness only).
 
         Accepts the same optional caller-owned ``lease=`` as
-        :meth:`chat_completions` (wp-1j5.10).
+        :meth:`chat_completions` (wp-1j5.10). ``policy`` never gates this probe;
+        it is read only for the trusted-credential project scope (wp-1j5.10).
         """
         method, path = self._guard_route("GET", "/health")
+        pol = policy if isinstance(policy, RemoteInferencePolicy) else RemoteInferencePolicy.from_mapping(policy)
         built = {"method": method, "path": path, "url": self._url_for(path), "headers": {"Accept": "application/json"}, "body": b""}
-        return self._dispatch(built, request_id=request_id, lease=lease)
+        return self._dispatch(built, request_id=request_id, lease=lease, project_id=pol.project_id)
 
-    def _dispatch(self, built: Mapping[str, Any], *, request_id: str | None, lease: Any = None) -> TransportResponse:
+    def _dispatch(self, built: Mapping[str, Any], *, request_id: str | None, lease: Any = None, project_id: Any = "") -> TransportResponse:
         # Defence in depth: re-assert the allowlist here so no code path can hand
         # a non-allowlisted route to the transport, even by constructing ``built``.
         method, path = _assert_route_allowed(built.get("method"), built.get("path"))
@@ -937,11 +1344,18 @@ class RemoteBasaltAdapter:
         # allowlisted (normalized) path and this adapter's validated ``base_url``,
         # so a hand-built dict cannot aim the dispatch at another host.
         url = self._url_for(path)
+        # wp-1j5.10 trusted auth: the final gate — post-scrub, post-policy,
+        # post-route-recheck credential injection from the trusted resolver
+        # only. It runs *before* the in-flight record is registered, so a
+        # credential failure never borrows, strands or releases the caller's
+        # lease; the merged cancel-lease semantics are untouched.
+        headers, fingerprint = self._finalize_auth_headers(built, project_id=project_id)
         rid = str(request_id or self._next_request_id())
         record = InFlightRequest(
             request_id=rid,
             node_id=basalt_slots.NODE_ID_RENTED,
             lease=lease,
+            credential_fingerprint=fingerprint,
             started_at=self._now(),
         )
         # wp-1j5.10: fail closed against two ways a dispatch could strand or
@@ -969,7 +1383,7 @@ class RemoteBasaltAdapter:
             response = self.transport.send(
                 method=method,
                 url=url,
-                headers=built["headers"],
+                headers=headers,
                 body=built["body"],
                 timeout=self.timeout_s,
                 request_id=rid,
