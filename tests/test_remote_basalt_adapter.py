@@ -12,6 +12,9 @@ Covers, per the wp-1j5.7 brief:
 4. Pre-egress secret scrubber fails closed and never logs a value (G0-R3).
 5. Mock-transport cancellation releases the slot within the G0-R5 2s budget.
 6. Per-node 2B/2R caps that never loosen the global 10-agent ceiling.
+7. Caller-owned cancellation lease (wp-1j5.10): the adapter borrows ``lease=``,
+   releases it exactly once on cancel/completion/error with explicit race
+   ownership, and measures the G0-R5 budget from the cancel invocation.
 """
 
 from __future__ import annotations
@@ -21,6 +24,7 @@ import os
 import pathlib
 import sys
 import tempfile
+import threading
 import unittest
 import urllib.error
 import urllib.request
@@ -561,6 +565,447 @@ class TestCancellation(unittest.TestCase):
         adapter = _adapter()
         adapter.chat_completions(messages=[{"role": "user", "content": "hi"}], policy=dict(_OPTED_IN))
         self.assertEqual(adapter.inflight_request_ids(), [])
+
+
+# ---------------------------------------------------------------------------
+# 5c. Caller-owned cancellation lease (wp-1j5.10): the adapter borrows the
+#     caller's slot lease via ``lease=``, releases it exactly once on
+#     cancel/completion/error with explicit race ownership, and measures the
+#     G0-R5 budget from the cancel invocation. Hermetic throughout: fake
+#     leases, a fake transport and a fake clock — no sockets, keys, auth,
+#     provider catalog, provisioning or spend. The one real-lease test uses a
+#     throwaway temp-dir slot pool, never the live one.
+# ---------------------------------------------------------------------------
+
+
+class _CountingLease:
+    """Duck-typed stand-in for :class:`basalt_slots.BasaltSlotLease`.
+
+    Counts every ``release()`` call — deliberately **not** internally
+    idempotent, so tests can prove the *adapter* never releases a borrowed
+    lease twice (a real ``BasaltSlotLease`` would absorb a double release and
+    hide the bug). ``on_release`` hooks a fake clock into the release path.
+    """
+
+    def __init__(self, *, on_release=None):
+        self.releases = 0
+        self._lock = threading.Lock()
+        self._on_release = on_release
+
+    def release(self) -> bool:
+        with self._lock:
+            self.releases += 1
+        if self._on_release is not None:
+            self._on_release()
+        return True
+
+
+class _FakeClock:
+    """Controllable monotonic clock for deterministic G0-R5 timing tests."""
+
+    def __init__(self, start: float = 100.0):
+        self.value = float(start)
+        self._lock = threading.Lock()
+
+    def __call__(self) -> float:
+        with self._lock:
+            return self.value
+
+    def advance(self, delta: float) -> None:
+        with self._lock:
+            self.value += delta
+
+
+class _RaisingTransport(rba.Transport):
+    """Transport whose ``send`` always fails — exercises the error release path."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.cancelled: list[str] = []
+
+    def send(self, *, method, url, headers, body, timeout, request_id):  # type: ignore[no-untyped-def]
+        self.calls.append(str(request_id))
+        raise RuntimeError("transport exploded")
+
+    def cancel(self, request_id) -> bool:  # type: ignore[no-untyped-def]
+        self.cancelled.append(str(request_id))
+        return True
+
+
+def _blocking_responder(gate: threading.Event, timeout: float = 5.0):
+    """A ``MockTransport`` responder that blocks until ``gate`` opens."""
+
+    def _responder(**kwargs):  # type: ignore[no-untyped-def]
+        gate.wait(timeout)
+        return rba.TransportResponse(status=200, body='{"ok": true}')
+
+    return _responder
+
+
+def _wait_for(predicate, attempts: int = 400) -> bool:
+    """Poll ``predicate`` until true (or attempts exhausted). No sleep lib needed."""
+    for _ in range(attempts):
+        if predicate():
+            return True
+        threading.Event().wait(0.005)
+    return bool(predicate())
+
+
+class TestCancellationLease(unittest.TestCase):
+    """wp-1j5.10: borrowed-lease release ownership + G0-R5 cancel timing."""
+
+    def test_cancel_releases_borrowed_lease_exactly_once(self):
+        # Cancel wins the race: it claims the release; the dispatch thread's
+        # unwinding finally block must then no-op (no double release).
+        gate = threading.Event()
+        transport = rba.MockTransport(responder=_blocking_responder(gate))
+        adapter = rba.RemoteBasaltAdapter(transport=transport, fleet_policy=dict(_ENABLED_FLEET))
+        lease = _CountingLease()
+        outcome: dict = {}
+
+        def _run():
+            try:
+                adapter.chat_completions(
+                    messages=[{"role": "user", "content": "hi"}],
+                    policy=dict(_OPTED_IN),
+                    request_id="req-cancel-race",
+                    lease=lease,
+                )
+            except rba.RequestCancelled:
+                outcome["cancelled"] = True
+
+        thread = threading.Thread(target=_run, daemon=True)
+        thread.start()
+        self.assertTrue(_wait_for(lambda: transport.calls), "dispatch never reached transport")
+        result = adapter.cancel_request("req-cancel-race")
+        gate.set()
+        thread.join(timeout=5)
+        self.assertTrue(result["cancelled"])
+        self.assertTrue(result["release_claimed"])  # this cancel performed the release
+        self.assertTrue(result["within_budget"])
+        self.assertEqual(lease.releases, 1)  # exactly once, never twice
+        self.assertTrue(outcome.get("cancelled"))
+        self.assertEqual(adapter.inflight_request_ids(), [])
+
+    def test_cancel_after_completion_releases_nothing_stale(self):
+        # Completion wins the race: the dispatch's finally released the lease;
+        # a later cancel finds no in-flight record and must not touch it.
+        transport = rba.MockTransport()
+        adapter = rba.RemoteBasaltAdapter(transport=transport, fleet_policy=dict(_ENABLED_FLEET))
+        lease = _CountingLease()
+        resp = adapter.chat_completions(
+            messages=[{"role": "user", "content": "hi"}],
+            policy=dict(_OPTED_IN),
+            request_id="req-done",
+            lease=lease,
+        )
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(lease.releases, 1)  # completion released exactly once
+        outcome = adapter.cancel_request("req-done")
+        self.assertFalse(outcome["cancelled"])
+        self.assertIsNone(outcome["release_latency_s"])
+        self.assertFalse(outcome["release_claimed"])
+        self.assertEqual(outcome.get("reason"), "not_in_flight")
+        self.assertEqual(lease.releases, 1)  # the stale cancel released nothing
+
+    def test_release_latency_is_measured_from_cancel_invocation(self):
+        # wp-1j5.10 timing fix: a request in flight 50s (fake clock) whose
+        # cancel completes in 0.5s is WITHIN budget — the old code measured
+        # from started_at and would have flagged a false NO-GO.
+        clock = _FakeClock(100.0)
+        gate = threading.Event()
+        lease = _CountingLease(on_release=lambda: clock.advance(0.5))
+        transport = rba.MockTransport(responder=_blocking_responder(gate))
+        adapter = rba.RemoteBasaltAdapter(
+            transport=transport, fleet_policy=dict(_ENABLED_FLEET), now_fn=clock
+        )
+
+        def _run():
+            try:
+                adapter.chat_completions(
+                    messages=[{"role": "user", "content": "hi"}],
+                    policy=dict(_OPTED_IN),
+                    request_id="req-timing",
+                    lease=lease,
+                )
+            except rba.RequestCancelled:
+                pass
+
+        thread = threading.Thread(target=_run, daemon=True)
+        thread.start()
+        self.assertTrue(_wait_for(lambda: transport.calls))
+        clock.advance(50.0)  # in flight far past the 2s budget ...
+        result = adapter.cancel_request("req-timing")
+        gate.set()
+        thread.join(timeout=5)
+        self.assertTrue(result["cancelled"])
+        # ... but the cancel itself took 0.5s from invocation: GO.
+        self.assertEqual(result["release_latency_s"], 0.5)
+        self.assertTrue(result["within_budget"])
+        self.assertEqual(lease.releases, 1)
+
+    def test_release_slower_than_budget_is_a_no_go_signal(self):
+        # The other direction: a cancel whose release work takes > 2s (fake
+        # clock) must be flagged NO-GO — the budget governs the cancel path.
+        clock = _FakeClock(0.0)
+        gate = threading.Event()
+        lease = _CountingLease(on_release=lambda: clock.advance(2.5))
+        transport = rba.MockTransport(responder=_blocking_responder(gate))
+        adapter = rba.RemoteBasaltAdapter(
+            transport=transport, fleet_policy=dict(_ENABLED_FLEET), now_fn=clock
+        )
+
+        def _run():
+            try:
+                adapter.chat_completions(
+                    messages=[{"role": "user", "content": "hi"}],
+                    policy=dict(_OPTED_IN),
+                    request_id="req-slow",
+                    lease=lease,
+                )
+            except rba.RequestCancelled:
+                pass
+
+        thread = threading.Thread(target=_run, daemon=True)
+        thread.start()
+        self.assertTrue(_wait_for(lambda: transport.calls))
+        result = adapter.cancel_request("req-slow")
+        gate.set()
+        thread.join(timeout=5)
+        self.assertTrue(result["cancelled"])
+        self.assertEqual(result["release_latency_s"], 2.5)
+        self.assertFalse(result["within_budget"])  # NO-GO signal preserved
+        self.assertEqual(lease.releases, 1)
+
+    def test_error_path_releases_leased_slot_exactly_once(self):
+        # A transport failure must not leak the borrowed lease: the dispatch's
+        # error path releases it once; a later stale cancel adds nothing.
+        transport = _RaisingTransport()
+        adapter = rba.RemoteBasaltAdapter(transport=transport, fleet_policy=dict(_ENABLED_FLEET))
+        lease = _CountingLease()
+        with self.assertRaises(RuntimeError):
+            adapter.chat_completions(
+                messages=[{"role": "user", "content": "hi"}],
+                policy=dict(_OPTED_IN),
+                request_id="req-err",
+                lease=lease,
+            )
+        self.assertEqual(lease.releases, 1)
+        self.assertEqual(adapter.inflight_request_ids(), [])
+        outcome = adapter.cancel_request("req-err")
+        self.assertFalse(outcome["cancelled"])
+        self.assertEqual(lease.releases, 1)
+
+    def test_retry_after_cancel_reborrows_a_fresh_lease(self):
+        # Attempt 1 is cancelled mid-flight -> its lease is released exactly
+        # once. The retry (fresh request id) borrows a NEW lease, completes,
+        # and releases it exactly once. No stale carry-over between attempts.
+        gate = threading.Event()
+        transport = rba.MockTransport(responder=_blocking_responder(gate))
+        adapter = rba.RemoteBasaltAdapter(transport=transport, fleet_policy=dict(_ENABLED_FLEET))
+        lease1 = _CountingLease()
+
+        def _run():
+            try:
+                adapter.chat_completions(
+                    messages=[{"role": "user", "content": "hi"}],
+                    policy=dict(_OPTED_IN),
+                    request_id="req-try1",
+                    lease=lease1,
+                )
+            except rba.RequestCancelled:
+                pass
+
+        thread = threading.Thread(target=_run, daemon=True)
+        thread.start()
+        self.assertTrue(_wait_for(lambda: transport.calls))
+        result = adapter.cancel_request("req-try1")
+        gate.set()
+        thread.join(timeout=5)
+        self.assertTrue(result["cancelled"])
+        self.assertEqual(lease1.releases, 1)
+
+        # Retry: the gate is open, so this dispatch completes synchronously.
+        lease2 = _CountingLease()
+        resp = adapter.chat_completions(
+            messages=[{"role": "user", "content": "hi"}],
+            policy=dict(_OPTED_IN),
+            request_id="req-try2",
+            lease=lease2,
+        )
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(lease1.releases, 1)  # the cancelled attempt stays released
+        self.assertEqual(lease2.releases, 1)  # the retry released its own borrow once
+        self.assertEqual([c["request_id"] for c in transport.calls], ["req-try1", "req-try2"])
+        self.assertEqual(adapter.inflight_request_ids(), [])
+
+    def test_a_live_lease_cannot_back_two_concurrent_dispatches(self):
+        # Fail closed against double-booking: while the lease is borrowed by an
+        # in-flight dispatch, a second dispatch with the SAME lease is refused
+        # before touching the transport. After completion the (now stale) lease
+        # object may be reused — each borrow still releases exactly once.
+        gate = threading.Event()
+        transport = rba.MockTransport(responder=_blocking_responder(gate))
+        adapter = rba.RemoteBasaltAdapter(transport=transport, fleet_policy=dict(_ENABLED_FLEET))
+        lease = _CountingLease()
+
+        def _run():
+            try:
+                adapter.chat_completions(
+                    messages=[{"role": "user", "content": "hi"}],
+                    policy=dict(_OPTED_IN),
+                    request_id="req-first",
+                    lease=lease,
+                )
+            except rba.RequestCancelled:
+                pass
+
+        thread = threading.Thread(target=_run, daemon=True)
+        thread.start()
+        self.assertTrue(_wait_for(lambda: transport.calls))
+        with self.assertRaises(rba.RemoteBasaltError) as cm:
+            adapter.chat_completions(
+                messages=[{"role": "user", "content": "hi"}],
+                policy=dict(_OPTED_IN),
+                request_id="req-second",
+                lease=lease,
+            )
+        self.assertEqual(cm.exception.code, "remote_lease_in_use")
+        self.assertEqual([c["request_id"] for c in transport.calls], ["req-first"])
+        result = adapter.cancel_request("req-first")
+        gate.set()
+        thread.join(timeout=5)
+        self.assertTrue(result["cancelled"])
+        self.assertEqual(lease.releases, 1)
+        # Stale reuse after completion is allowed; this second borrow releases
+        # once more (two borrows, two releases — not a double release).
+        resp = adapter.chat_completions(
+            messages=[{"role": "user", "content": "hi"}],
+            policy=dict(_OPTED_IN),
+            request_id="req-third",
+            lease=lease,
+        )
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(lease.releases, 2)
+
+    def test_reusing_a_live_request_id_is_refused(self):
+        # The in-flight dict is keyed by request id: overwriting a live record
+        # would orphan its lease (never released) and misdirect cancels at the
+        # wrong request. Refuse fail closed while the first dispatch is in
+        # flight; after completion the id is free again.
+        gate = threading.Event()
+        transport = rba.MockTransport(responder=_blocking_responder(gate))
+        adapter = rba.RemoteBasaltAdapter(transport=transport, fleet_policy=dict(_ENABLED_FLEET))
+        lease = _CountingLease()
+
+        def _run():
+            try:
+                adapter.chat_completions(
+                    messages=[{"role": "user", "content": "hi"}],
+                    policy=dict(_OPTED_IN),
+                    request_id="req-dup",
+                    lease=lease,
+                )
+            except rba.RequestCancelled:
+                pass
+
+        thread = threading.Thread(target=_run, daemon=True)
+        thread.start()
+        self.assertTrue(_wait_for(lambda: transport.calls))
+        with self.assertRaises(rba.RemoteBasaltError) as cm:
+            adapter.chat_completions(
+                messages=[{"role": "user", "content": "hi"}],
+                policy=dict(_OPTED_IN),
+                request_id="req-dup",
+                lease=_CountingLease(),
+            )
+        self.assertEqual(cm.exception.code, "remote_request_id_in_use")
+        self.assertEqual([c["request_id"] for c in transport.calls], ["req-dup"])
+        gate.set()
+        thread.join(timeout=5)
+        self.assertEqual(lease.releases, 1)
+        # The id is free again once the first dispatch finished.
+        resp = adapter.chat_completions(
+            messages=[{"role": "user", "content": "hi"}],
+            policy=dict(_OPTED_IN),
+            request_id="req-dup",
+        )
+        self.assertEqual(resp.status, 200)
+
+    def test_dispatch_without_a_lease_is_unchanged(self):
+        # Existing callers (no lease=) keep working exactly as before: probes
+        # dispatch, complete and clear in-flight; cancel of an unknown id is a
+        # no-op with the documented shape.
+        transport = rba.MockTransport()
+        adapter = rba.RemoteBasaltAdapter(transport=transport, fleet_policy=dict(_ENABLED_FLEET))
+        self.assertEqual(
+            adapter.chat_completions(
+                messages=[{"role": "user", "content": "hi"}], policy=dict(_OPTED_IN)
+            ).status,
+            200,
+        )
+        self.assertEqual(adapter.get_models(policy=dict(_OPTED_IN)).status, 200)
+        self.assertEqual(adapter.health().status, 200)
+        self.assertEqual(adapter.inflight_request_ids(), [])
+        outcome = adapter.cancel_request("never-existed")
+        self.assertFalse(outcome["cancelled"])
+        self.assertIsNone(outcome["release_latency_s"])
+        self.assertFalse(outcome["release_claimed"])
+
+    def test_real_rented_slot_lease_held_then_released_on_cancel(self):
+        # Integration with the real BasaltSlotLease contract (hermetic temp-dir
+        # slot pool, no sockets): the borrowed slot lock exists while the
+        # request is in flight, is gone after a within-budget cancel, releasing
+        # twice is safe, and the slot is immediately reusable.
+        tmp = pathlib.Path(tempfile.mkdtemp(prefix="wp1j510-lease-"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(str(tmp), ignore_errors=True))
+        runs = tmp / "runs"
+        runs.mkdir(parents=True, exist_ok=True)
+        caps = {"cap": 4, "builder_cap": 2, "reviewer_cap": 2}
+        acquired = bs.acquire_slot_detailed(
+            runs, "run-lease-1", "rented-basalt", role="pup",
+            pid=1, pid_checker=_fake_pid_checker({1}),
+            node_id=bs.NODE_ID_RENTED, **caps,
+        )
+        self.assertTrue(acquired["acquired"])
+        lease = acquired["lease"]
+        lock_path = lease.path
+        self.assertTrue(lock_path.exists())
+
+        gate = threading.Event()
+        transport = rba.MockTransport(responder=_blocking_responder(gate))
+        adapter = rba.RemoteBasaltAdapter(transport=transport, fleet_policy=dict(_ENABLED_FLEET))
+
+        def _run():
+            try:
+                adapter.chat_completions(
+                    messages=[{"role": "user", "content": "hi"}],
+                    policy=dict(_OPTED_IN),
+                    request_id="req-slot",
+                    lease=lease,
+                )
+            except rba.RequestCancelled:
+                pass
+
+        thread = threading.Thread(target=_run, daemon=True)
+        thread.start()
+        self.assertTrue(_wait_for(lambda: transport.calls))
+        self.assertTrue(lock_path.exists())  # the slot is held while in flight
+        result = adapter.cancel_request("req-slot")
+        gate.set()
+        thread.join(timeout=5)
+        self.assertTrue(result["cancelled"])
+        self.assertTrue(result["within_budget"])
+        self.assertFalse(lock_path.exists())  # released by the cancel, within budget
+        self.assertTrue(lease.release())  # idempotent: releasing again is safe
+        # The slot is free again: a fresh acquire on the rented node succeeds.
+        again = bs.acquire_slot_detailed(
+            runs, "run-lease-2", "rented-basalt", role="pup",
+            pid=2, pid_checker=_fake_pid_checker({2}),
+            node_id=bs.NODE_ID_RENTED, **caps,
+        )
+        self.assertTrue(again["acquired"])
+        again["lease"].release()
 
 
 # ---------------------------------------------------------------------------

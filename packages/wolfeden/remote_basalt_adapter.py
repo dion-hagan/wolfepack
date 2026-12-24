@@ -25,12 +25,20 @@ that protects the egress boundary lives here and **fails closed**:
    findings carry a kind and a count, never the matched text. If the scrubber
    itself cannot run or cannot decide (a crash, or a mode it cannot honour), the
    request fails closed with :class:`ScrubberFailed` and never reaches transport.
-5. **Cancellation (``G0-R5``, seam S5).** :meth:`RemoteBasaltAdapter.cancel_request`
-   releases an in-flight request's slot immediately and marks the request
-   cancelled; cancellation is **cooperative** — a transport already blocked in a
-   socket read unwinds on its own schedule (the mock transport honours it
-   mid-flight). The pilot's NO-GO trigger is a slot hang ``> 5s``, so the adapter
-   asserts release ``<= 2.0s``.
+5. **Cancellation & caller-owned slot lease (``G0-R5``, seam S5; wp-1j5.10).**
+   Dispatch methods take an optional caller-owned slot ``lease=`` (e.g. a
+   ``basalt_slots.acquire_slot_detailed(...)["lease"]``); the adapter **borrows**
+   it for the request's duration and releases it **exactly once** — on cancel,
+   completion or error — with explicit race ownership: the first path to claim
+   the release performs it, so there is never a double release and a stale
+   cancel (after the request finished) never touches the lease. A live lease
+   cannot back two concurrent dispatches (fail closed).
+   :meth:`RemoteBasaltAdapter.cancel_request` marks the request cancelled and
+   measures slot release from the **cancel invocation**; cancellation is
+   **cooperative** — a transport already blocked in a socket read unwinds on its
+   own schedule (the mock transport honours it mid-flight). The pilot's NO-GO
+   trigger is a slot hang ``> 5s``, so the adapter asserts release ``<= 2.0s``
+   from cancel invocation.
 
 Stdlib-only. The adapter never opens a socket itself: it talks to an injected
 :class:`Transport` (the default is a stdlib ``urllib`` transport for production,
@@ -663,7 +671,16 @@ class MockTransport(Transport):
 
 @dataclasses.dataclass
 class InFlightRequest:
-    """One dispatched request: its id, node, slot lease and a cancel event."""
+    """One dispatched request: id, node, borrowed lease, cancel event and timing.
+
+    ``lease`` is a **caller-owned** slot lease (anything with a ``release()``
+    method, e.g. ``basalt_slots.acquire_slot_detailed(...)["lease"]``) borrowed
+    via the ``lease=`` dispatch argument (wp-1j5.10). The adapter releases it
+    at most once per request through :meth:`RemoteBasaltAdapter._release_record`.
+    ``release_claimed`` / ``release_owner`` record **who owns the release** —
+    the first of ``"cancel"``, ``"completed"`` or ``"error"`` to claim it —
+    the explicit race-ownership marker.
+    """
 
     request_id: str
     node_id: str
@@ -671,9 +688,17 @@ class InFlightRequest:
     cancel_event: threading.Event = dataclasses.field(default_factory=threading.Event)
     started_at: float = dataclasses.field(default_factory=time.monotonic)
     released_at: float | None = None
+    release_claimed: bool = False
+    release_owner: str | None = None
 
     @property
     def release_latency_s(self) -> float | None:
+        """Dispatch->release lifetime (observability only).
+
+        Distinct from the G0-R5 cancel latency reported by
+        :meth:`RemoteBasaltAdapter.cancel_request`, which wp-1j5.10 measures
+        from the **cancel invocation** instead of ``started_at``.
+        """
         if self.released_at is None:
             return None
         return round(self.released_at - self.started_at, 4)
@@ -862,8 +887,16 @@ class RemoteBasaltAdapter:
         extra_headers: Mapping[str, str] | None = None,
         params: Mapping[str, Any] | None = None,
         request_id: str | None = None,
+        lease: Any = None,
     ) -> TransportResponse:
-        """Dispatch a chat completion through the full guardrail chain."""
+        """Dispatch a chat completion through the full guardrail chain.
+
+        ``lease`` (wp-1j5.10): an optional **caller-owned** slot lease —
+        anything with a ``release()`` method, e.g. the lease from
+        ``basalt_slots.acquire_slot_detailed(...)``. The adapter borrows it for
+        the request's duration and releases it exactly once, on cancel,
+        completion or error. Callers that do not pass a lease are unaffected.
+        """
         built = self.build_request(
             messages=messages,
             model=model,
@@ -873,22 +906,30 @@ class RemoteBasaltAdapter:
             extra_headers=extra_headers,
             params=params,
         )
-        return self._dispatch(built, request_id=request_id)
+        return self._dispatch(built, request_id=request_id, lease=lease)
 
-    def get_models(self, *, policy: RemoteInferencePolicy | Mapping[str, Any] | None = None, request_id: str | None = None) -> TransportResponse:
-        """``GET /v1/models`` — a read-only allowlisted probe (no message scrub needed)."""
+    def get_models(self, *, policy: RemoteInferencePolicy | Mapping[str, Any] | None = None, request_id: str | None = None, lease: Any = None) -> TransportResponse:
+        """``GET /v1/models`` — a read-only allowlisted probe (no message scrub needed).
+
+        Accepts the same optional caller-owned ``lease=`` as
+        :meth:`chat_completions` (wp-1j5.10).
+        """
         method, path = self._guard_route("GET", "/v1/models")
         self._guard_policy(policy)
         built = {"method": method, "path": path, "url": self._url_for(path), "headers": {"Accept": "application/json"}, "body": b""}
-        return self._dispatch(built, request_id=request_id)
+        return self._dispatch(built, request_id=request_id, lease=lease)
 
-    def health(self, *, policy: RemoteInferencePolicy | Mapping[str, Any] | None = None, request_id: str | None = None) -> TransportResponse:
-        """``GET /health`` — the allowlisted health probe (no policy gate; liveness only)."""
+    def health(self, *, policy: RemoteInferencePolicy | Mapping[str, Any] | None = None, request_id: str | None = None, lease: Any = None) -> TransportResponse:
+        """``GET /health`` — the allowlisted health probe (no policy gate; liveness only).
+
+        Accepts the same optional caller-owned ``lease=`` as
+        :meth:`chat_completions` (wp-1j5.10).
+        """
         method, path = self._guard_route("GET", "/health")
         built = {"method": method, "path": path, "url": self._url_for(path), "headers": {"Accept": "application/json"}, "body": b""}
-        return self._dispatch(built, request_id=request_id)
+        return self._dispatch(built, request_id=request_id, lease=lease)
 
-    def _dispatch(self, built: Mapping[str, Any], *, request_id: str | None) -> TransportResponse:
+    def _dispatch(self, built: Mapping[str, Any], *, request_id: str | None, lease: Any = None) -> TransportResponse:
         # Defence in depth: re-assert the allowlist here so no code path can hand
         # a non-allowlisted route to the transport, even by constructing ``built``.
         method, path = _assert_route_allowed(built.get("method"), built.get("path"))
@@ -897,8 +938,32 @@ class RemoteBasaltAdapter:
         # so a hand-built dict cannot aim the dispatch at another host.
         url = self._url_for(path)
         rid = str(request_id or self._next_request_id())
-        record = InFlightRequest(request_id=rid, node_id=basalt_slots.NODE_ID_RENTED)
+        record = InFlightRequest(
+            request_id=rid,
+            node_id=basalt_slots.NODE_ID_RENTED,
+            lease=lease,
+            started_at=self._now(),
+        )
+        # wp-1j5.10: fail closed against two ways a dispatch could strand or
+        # double-book a borrowed lease. The in-flight dict is keyed by request
+        # id: overwriting a live record would orphan its lease (never released)
+        # and misdirect cancels at the wrong request. And one live lease object
+        # must not back two concurrent dispatches. Both checks and the insert
+        # are one atomic step under the adapter lock.
+        owner = "completed"
         with self._lock:
+            if rid in self._inflight:
+                raise RemoteBasaltError(
+                    f"request id {rid} is already in flight",
+                    code="remote_request_id_in_use",
+                )
+            if lease is not None:
+                for other in self._inflight.values():
+                    if other.lease is lease:
+                        raise RemoteBasaltError(
+                            f"lease is already borrowed by in-flight request {other.request_id}",
+                            code="remote_lease_in_use",
+                        )
             self._inflight[rid] = record
         try:
             response = self.transport.send(
@@ -912,42 +977,85 @@ class RemoteBasaltAdapter:
             if record.cancel_event.is_set() or response.error == "cancelled":
                 raise RequestCancelled(f"request {rid} was cancelled", code="remote_request_cancelled")
             return response
+        except BaseException:
+            owner = "error"
+            raise
         finally:
             with self._lock:
                 self._inflight.pop(rid, None)
-                record.released_at = self._now()
+            if record.cancel_event.is_set():
+                owner = "cancelled"
+            # Release the borrowed lease exactly once on completion, error or
+            # cancel; a concurrent cancel that claimed the release first makes
+            # this a no-op (explicit race ownership, wp-1j5.10).
+            self._release_record(record, owner=owner)
+
+    def _release_record(self, record: InFlightRequest, *, owner: str) -> bool:
+        """Claim this record's release and perform it **exactly once** (idempotent).
+
+        Race ownership (wp-1j5.10): the cancel, completion and error paths all
+        funnel through here. The first caller to claim under :attr:`_lock`
+        performs the release and is recorded as ``release_owner``; later
+        callers find the claim and no-op, so a borrowed lease is never released
+        twice and a stale cancel (after the request finished) never touches it.
+        Returns ``True`` when this call claimed the release.
+        """
+        with self._lock:
+            if record.release_claimed:
+                return False
+            record.release_claimed = True
+            record.release_owner = owner
+            record.released_at = self._now()
+            lease = record.lease
+        if lease is not None:
+            try:
+                lease.release()
+            except Exception:  # noqa: BLE001 - a lease release failure must not mask the release path
+                pass
+        return True
 
     def cancel_request(self, request_id: str) -> dict[str, Any]:
         """Release an in-flight request's slot and mark it cancelled (cooperative;
-        G0-R5: release <= 2s).
+        G0-R5: slot release <= 2s **from the cancel invocation**).
+
+        wp-1j5.10 corrected the timing basis: ``release_latency_s`` is the
+        elapsed time from this call's entry to release completion — previously
+        it was measured from ``started_at``, which conflated the request's
+        lifetime with the release latency the pilot budget actually governs.
+
+        Release ownership is explicit: whichever path claims first — this
+        cancel, or a concurrent dispatch completion/error — releases the
+        borrowed lease exactly once (:meth:`_release_record`); the other path
+        no-ops. A cancel that arrives after the request finished finds no
+        in-flight record and releases nothing stale.
 
         Returns ``{"cancelled": bool, "request_id": ..., "release_latency_s": ...,
-        "within_budget": bool}``. ``within_budget`` is the pilot's GO/NO-GO signal:
-        a release slower than :data:`G0_R5_SLOT_RELEASE_BUDGET_S` (2s) is a NO-GO.
+        "within_budget": bool, "release_claimed": bool}``. ``within_budget`` is
+        the pilot's GO/NO-GO signal: a release slower than
+        :data:`G0_R5_SLOT_RELEASE_BUDGET_S` (2s) from cancel invocation is a
+        NO-GO. ``release_claimed`` reports whether this cancel performed the
+        release, or a concurrent completion/error had already claimed it.
         """
+        cancel_started_at = self._now()  # G0-R5 timing basis: the cancel invocation.
         rid = str(request_id or "")
         with self._lock:
             record = self._inflight.get(rid)
         if record is None:
-            return {"cancelled": False, "request_id": rid, "release_latency_s": None, "within_budget": True, "reason": "not_in_flight"}
+            return {"cancelled": False, "request_id": rid, "release_latency_s": None, "within_budget": True, "reason": "not_in_flight", "release_claimed": False}
         record.cancel_event.set()
         try:
             self.transport.cancel(rid)
         except Exception:  # noqa: BLE001 - a transport cancel failure must not mask the release
             pass
         # Release the slot immediately; the transport thread unwinds on its own.
-        if record.lease is not None:
-            try:
-                record.lease.release()
-            except Exception:  # noqa: BLE001
-                pass
-        latency = round(self._now() - record.started_at, 4)
-        record.released_at = self._now()
+        claimed = self._release_record(record, owner="cancel")
+        latency = round(self._now() - cancel_started_at, 4)
         return {
             "cancelled": True,
             "request_id": rid,
             "release_latency_s": latency,
             "within_budget": latency <= G0_R5_SLOT_RELEASE_BUDGET_S,
+            "release_claimed": claimed,
         }
 
     def inflight_request_ids(self) -> list[str]:
