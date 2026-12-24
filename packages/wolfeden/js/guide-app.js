@@ -236,7 +236,7 @@
       aliases: ["Level 4 Meta-Alpha", "#den"],
       category: "Pack Hierarchy & Roles",
       short_def: "An optional portfolio-wide chief-of-staff Alpha (WOLFEDEN_SCOPE=den) with read visibility across all projects that queues priorities and resolves cross-project Tier-2 permissions without bypassing live Project Leads.",
-      where_seen: "Settings -> 0. Den Lead, top of sidebar, #den Bridge target.",
+      where_seen: "Settings -> 1. Den Lead (Den Lead Seat Thread and Model Stack rows are Power User-tier controls), top of sidebar, #den Bridge target.",
       see_also: ["alpha", "project-bridge", "project-pack"]
     },
     {
@@ -956,6 +956,14 @@
       quick_fix: "Nothing extra — the approval is the whole cutover. WolfeDen atomically switches the project and its **primary Pack** onto the approved stack, updates every registered seat of that Pack, then hands each **live** seat's thread onto the new stack's Alpha model: spawn `<handle> · Stack Cutover`, mark the old thread `rotated_to`, rebind the seat, and log one `stack_cutover` pack event with the per-seat results.",
       answer_md: "**Why this happens:** Stack changes are spend decisions (Tier-3, Human-only), and with registered **Domain Alpha** seats the approval must move every affected live seat, not just metadata. The run is idempotent — a seat already on the target stack is never re-spawned (`already_on_stack` repairs the binding) — legacy Packs without registered seats are untouched (their lead picks the new stack up at its next launch), and a dismissal changes nothing and wakes nobody.\n\n**How to avoid it next time:** Read the resolve response's `cutover` summary (`seats[].action`: `handed_off` / `already_on_stack` / `spawn_failed`) and the Pack's event log; a retry after a partial failure re-attempts only the seats that actually failed.",
       tags: ["stack", "cutover", "approval"]
+    },
+    {
+      slug: "why-didnt-the-den-lead-switch-to-the-new-model-stack-i-saved",
+      category: "Projects, Worktrees & Git",
+      question: "Why didn't the Den Lead switch to the new Model Stack I saved?",
+      quick_fix: "1. If **Model Stack** and **Den Lead Seat Thread** are missing, set UI Mode to **Power User** (Settings → **0. Appearance & UI Mode**) — both are Power-tier rows — then open Settings → **1. Den Lead**.\n2. Choose the new **Model Stack**.\n3. Set **Den Lead Seat Thread** to **(Auto - launch on demand)** — or archive the old Den Lead thread first.\n4. Click **Save Den Lead**: it only writes the new stack into `den-lead.json` and never rotates the live seat.\n5. Click **Launch / Focus Den Lead Seat** — with the binding cleared, WolfeDen boots a fresh Den Lead seat on the new stack's Alpha model and rebinds it. (API alt: `PATCH /api/den-lead` + `POST /api/den-lead/launch` with `{\"force_new\": true}`; both are Human/CEO-only.)",
+      answer_md: "**Why this happens:** Three layers stack up. (a) The two controls sit behind `data-ui-tier=\"power\"`, so Standard mode hides them (Settings search still reveals them with a \"Power User\" pill). (b) **Save Den Lead** (`PATCH /api/den-lead`, Human-only) only updates `den-lead.json` metadata (`alpha_handle`, `thread_id`, `model_stack_id`, `direct_wake_policy`, …) — the currently live Den Lead thread keeps running on the old stack. (c) **Launch / Focus Den Lead Seat** (`POST /api/den-lead/launch`) *reuses* the live bound thread (`reused: true`) instead of spawning on the new stack — unless the seat-thread binding is cleared, the old thread is archived, or `force_new: true` is passed. Nothing is broken; the relaunch step is simply the switch.\n\n**How to avoid it next time:** This is the *manual* path only — project stacks never need it. Approving a Model Stack proposal runs the automatic `stack_cutover`, and a Global Failover that exhausts the Den Lead's own stack rotates it automatically (`_rotate_den_lead_on_failover` spawns a `den_lead`-role takeover on the promoted pack's Alpha model and rebinds `den-lead.json`). Related: Glossary **Den Lead** and **Model Stack / Pack Profile**, plus the Projects & #bridge (Feature 03) / Stacks & Failover (Feature 06) guide pages in `/guide`.",
+      tags: ["den-lead", "model-stack", "settings", "failover"]
     },
     {
       slug: "beta-archived-and-opened-new-thread",
