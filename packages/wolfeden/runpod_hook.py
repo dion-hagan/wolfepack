@@ -47,7 +47,13 @@ wp-1j5.7 fail-closed adapter) that adds exactly three things and nothing else:
      lease release, or a pre-dispatch refusal (nothing egressed). A cancelled,
      errored, cancel-requested-after-registration, or failed/unknown-release
      attempt keeps ``capacity_reusable=False`` so no surface can free or reuse
-     rented capacity while remote inference may still be running;
+     rented capacity while remote inference may still be running. In this
+     milestone ``capacity_reusable`` is **reporting only** — the hook is
+     unwired, so no live surface consumes the verdict yet. When a live
+     lifecycle (Phase 3) attaches it, ``False`` must be honoured as a hard
+     do-not-free signal while remote inference may still be running, and
+     ``True`` is an advisory known-safe outcome, never licence to skip
+     provider-side verification;
    - a lease release that returns ``False`` or raises is recorded ``failed``
      (truthfully, never swallowed silently) and also blocks capacity reuse.
 
@@ -286,15 +292,18 @@ class _RecordingLease:
 
 @dataclasses.dataclass
 class HookAttempt:
-    """One :meth:`RunPodHook.dispatch_chat` call, recorded from registration.
+    """One :meth:`RunPodHook.dispatch_chat` call, recorded from reservation
+    (the atomic rid claim under the hook lock).
 
-    ``state`` is ``None`` while the dispatch is in flight and one of the
-    ``STATE_*`` constants once terminal. ``cancel_requested`` records a
-    :meth:`RunPodHook.cancel` that landed while the attempt was outstanding —
-    including the registration-before-send window, where the adapter had no
-    record to cancel yet and the dispatch may still egress; a completed attempt
-    that egressed after a cancel request keeps ``capacity_reusable=False``
-    because the hook cannot claim the cancel stopped anything.
+    ``state`` is ``None`` while the dispatch is alive (reserved, passing the
+    gate stack, or outstanding) and one of the ``STATE_*`` constants once
+    terminal. ``cancel_requested`` records a :meth:`RunPodHook.cancel` that
+    landed while the attempt was alive — including the **gate window**
+    (reserved, not yet promoted) and the **registration-before-send window**
+    (outstanding; the adapter had no record to cancel yet). In both the
+    dispatch may still egress; a completed attempt that egressed after a
+    cancel request keeps ``capacity_reusable=False`` because the hook cannot
+    claim the cancel stopped anything.
     """
 
     request_id: str
@@ -324,6 +333,10 @@ class HookAttempt:
     #: pre-dispatch refusal). Cancelled, errored, cancel-requested or
     #: failed/unknown-release attempts stay ``False`` so no surface frees or
     #: reuses rented capacity while remote inference may still be running.
+    #: **Reporting only in this milestone** — the hook is unwired, so no live
+    #: lifecycle consumes this verdict yet; a future Phase 3 consumer must
+    #: treat ``False`` as a hard do-not-free signal and ``True`` as advisory,
+    #: never as licence to skip provider-side verification.
     capacity_reusable: bool = False
 
     def as_dict(self) -> dict[str, Any]:
@@ -353,8 +366,10 @@ class RunPodHook:
     Construction wires the hook; it never enables it. A dispatch runs the full
     gate stack only when **every** piece is explicitly injected and passes:
 
-    - ``transport``: an injected, non-live (``is_live is False``) transport —
-      a hermetic fake in this milestone. ``None`` refuses
+    - ``transport``: an explicitly **declared, injected, non-live**
+      (``is_live is False``) mock transport — a hermetic fake in this
+      milestone. There is **no live transport registration** anywhere in this
+      module and none is permitted: ``None`` refuses
       (:class:`HookTransportRequired`); a live transport refuses
       (:class:`LiveTransportRefused`). The hook never constructs one.
     - ``credential_resolver``: an injected trusted credential resolver (the
@@ -363,7 +378,9 @@ class RunPodHook:
       (:class:`remote_basalt_adapter.CredentialRequired`).
     - ``policy`` per dispatch: must pass the opt-in/workload gate **and** carry
       a non-empty ``project_id`` — the trusted authenticated project identity
-      the resolver's credential is scoped to.
+      the resolver's credential is scoped to. A ``RemoteInferencePolicy``
+      instance passes through unchanged (the adapter's declared contract); a
+      mapping is normalised via ``RemoteInferencePolicy.from_mapping``.
     - ``fleet_policy``: the hook's own default is an explicit
       ``{"rented_node_policy": "off"}`` in its **copy** of the mapping, so the
       host environment can never enable the hook and a present-but-garbled
@@ -426,8 +443,13 @@ class RunPodHook:
         #: Every attempt ever recorded (bounded by the hook's lifetime; a
         #: per-wiring instance is short-lived by design).
         self._attempts: list[HookAttempt] = []
-        #: Outstanding (non-terminal) attempts keyed by request id.
+        #: Outstanding (non-terminal, promoted) attempts keyed by request id.
         self._outstanding: dict[str, HookAttempt] = {}
+        #: Attempts whose rid is atomically claimed (reserved) while they pass
+        #: the gate stack, keyed by request id. The uniqueness check and the
+        #: reservation are ONE critical section; promotion to ``_outstanding``
+        #: happens together with the lease-borrow check — also one atomic step.
+        self._reserved: dict[str, HookAttempt] = {}
 
     # -- construction guards ---------------------------------------------------
 
@@ -520,13 +542,19 @@ class RunPodHook:
         only egress entrypoint).
 
         Gate order (every refusal is typed, fail closed, zero egress):
-        transport present -> transport not live -> opt-in/workload policy ->
-        fleet ``rented_node_policy`` -> trusted project identity -> trusted
-        credential resolver -> request-id uniqueness -> lease borrow. Only a
-        dispatch that passes all of them registers an attempt, borrows the
-        caller's ``lease`` (wrapped) and reaches the adapter — which then runs
-        its own guardrail chain again (route re-assertion, scrub, trusted
-        post-scrub credential injection) before the injected transport.
+        request-id claim (atomic reservation) -> transport present -> transport
+        not live -> opt-in/workload policy -> fleet ``rented_node_policy`` ->
+        trusted project identity -> trusted credential resolver -> lease borrow
+        (atomic with promotion). Only a dispatch that passes all of them
+        borrows the caller's ``lease`` (wrapped) and reaches the adapter —
+        which then runs its own guardrail chain again (route re-assertion,
+        scrub, trusted post-scrub credential injection) before the injected,
+        declared non-live mock transport (there is no live transport
+        registration in this module).
+
+        ``policy`` is either a ``RemoteInferencePolicy`` instance (passed
+        through unchanged, the adapter's declared contract) or a mapping
+        (normalised via ``from_mapping``).
 
         ``request_id`` is optional; when absent the hook generates one
         (``rph-NNNNNN``) and the attempt ledger is the record of it. Returns the
@@ -535,42 +563,58 @@ class RunPodHook:
         after the attempt ledger recorded it truthfully.
         """
         rid = str(request_id).strip() if request_id is not None else ""
-        generated = not rid
-        if generated:
+        if not rid:
             rid = self._next_request_id()
-        with self._lock:
-            if rid in self._outstanding:
-                # Refused before any attempt exists: a duplicate outstanding id
-                # would misdirect cancels and orphan ledger rows.
-                raise HookRequestIdInUse(
-                    f"request id {rid} is already outstanding on this hook",
-                    code="runpod_hook_request_id_in_use",
-                )
-
-        pol = remote_basalt_adapter.RemoteInferencePolicy.from_mapping(policy)
+        # Atomic rid claim (owner fix F1, wp-1j5.10): the uniqueness check and
+        # the attempt's registration are ONE critical section under the hook
+        # lock, so a duplicate rid can never slip through between check and
+        # register. The attempt is *reserved* while the gate stack runs and is
+        # promoted only together with the lease-borrow check — itself one
+        # atomic step — so exactly one concurrent dispatch can win a given rid
+        # or inner lease, and a refused duplicate never pops or releases
+        # another attempt's registration or lease (owner fix F2: every
+        # finalization removes entries by identity, never by rid alone).
         attempt = HookAttempt(
             request_id=rid,
-            project_id=pol.project_id,
+            project_id="",  # filled in right after policy normalisation
             registered_at=self._now(),
             lease_passed=lease is not None,
             inner_lease=lease,
         )
         with self._lock:
+            if rid in self._outstanding or rid in self._reserved:
+                # Refused before this dispatch touches anything: a duplicate id
+                # would misdirect cancels and orphan ledger rows.
+                raise HookRequestIdInUse(
+                    f"request id {rid} is already reserved or outstanding on this hook",
+                    code="runpod_hook_request_id_in_use",
+                )
             self._attempts.append(attempt)
-
-        # Gate stack: every refusal finalizes the attempt (zero egress) and
-        # raises. The hook never falls through to a paid or local provider.
+            self._reserved[rid] = attempt
         try:
+            # A RemoteInferencePolicy instance passes through unchanged (owner
+            # fix F2 support: the declared contract); a mapping normalises.
+            pol = (
+                policy
+                if isinstance(policy, remote_basalt_adapter.RemoteInferencePolicy)
+                else remote_basalt_adapter.RemoteInferencePolicy.from_mapping(policy)
+            )
+            attempt.project_id = pol.project_id
+            # Gate stack: every refusal finalizes the attempt (zero egress) and
+            # raises. The hook never falls through to a paid or local provider.
             self._guard_wiring()
             self._guard_policy(pol)
             self._guard_identity_and_resolver(pol)
-            self._guard_lease_borrow(lease)
+            # Lease borrow and promotion are atomic: exactly one concurrent
+            # dispatch can win a given inner lease.
+            with self._lock:
+                self._guard_lease_borrow_locked(lease)
+                if self._reserved.get(rid) is attempt:
+                    del self._reserved[rid]
+                self._outstanding[rid] = attempt
         except Exception as exc:
             self._finalize_refused(attempt, exc)
             raise
-
-        with self._lock:
-            self._outstanding[rid] = attempt
         wrapper = _RecordingLease(lease) if lease is not None else None
         try:
             adapter = self._ensure_adapter()
@@ -619,14 +663,15 @@ class RunPodHook:
         — cooperative cancellation with the caller's lease released exactly
         once — and augments the result with the hook's accounting facts:
 
-        - ``cancel_requested``: whether this cancel was recorded on the
-          outstanding attempt. In the **registration-before-send window** (the
-          attempt is registered, the adapter's in-flight record is not yet) the
-          adapter answers ``not_in_flight`` and the cancel cannot stop the
-          dispatch — the hook records the request on the attempt instead, and
-          the post-dispatch accounting keeps ``capacity_reusable=False``
-          because the request egressed after a cancel was asked for. A cancel
-          is never claimed to have stopped something it did not stop.
+        - ``cancel_requested``: whether this cancel was recorded on the live
+          attempt. Two windows matter: the **gate window** (the attempt is
+          reserved, still passing the gate stack) and the **registration-before-
+          send window** (the attempt is outstanding, the adapter's in-flight
+          record is not yet). In both the adapter answers ``not_in_flight`` and
+          the cancel cannot stop the dispatch — the hook records the request on
+          the attempt instead, and the post-dispatch accounting keeps
+          ``capacity_reusable=False`` because the request may still egress. A
+          cancel is never claimed to have stopped something it did not stop.
         - ``provider_cancel_confirmed``: **always ``False``** in this
           milestone — a mock/local cancel is not provider-side proof
           (:data:`PROVIDER_CANCEL_CONFIRMED`).
@@ -638,6 +683,11 @@ class RunPodHook:
         rid = str(request_id or "")
         with self._lock:
             attempt = self._outstanding.get(rid)
+            if attempt is None:
+                # A dispatch still passing the gate stack (reserved, not yet
+                # promoted) is cancel-visible too: the request is recorded on
+                # the attempt so no egress can follow a cancel unrecorded.
+                attempt = self._reserved.get(rid)
         adapter = self._adapter
         if adapter is not None:
             result = adapter.cancel_request(rid)
@@ -655,10 +705,13 @@ class RunPodHook:
         cancel_requested = False
         if attempt is not None:
             with self._lock:
-                if attempt is self._outstanding.get(rid):
-                    # Still outstanding: record the cancel request on the
-                    # attempt (even when the adapter had no record to act on —
-                    # the registration-before-send window).
+                alive = self._outstanding.get(rid)
+                if alive is None:
+                    alive = self._reserved.get(rid)
+                if alive is attempt:
+                    # Still alive (outstanding, or reserved and passing gates):
+                    # record the cancel request on the attempt — even when the
+                    # adapter had no record to act on.
                     attempt.cancel_requested = True
                     cancel_requested = True
         return {
@@ -746,8 +799,13 @@ class RunPodHook:
                 code="remote_credential_required",
             )
 
-    def _guard_lease_borrow(self, lease: Any) -> None:
+    def _guard_lease_borrow_locked(self, lease: Any) -> None:
         """Refuse a second concurrent borrow of the same caller lease.
+
+        The caller must hold ``self._lock``: the borrow check and the promotion
+        to outstanding are ONE atomic critical section (owner fix F1), so two
+        simultaneous dispatches can never both pass the check before one
+        registers.
 
         The adapter's own double-booking check compares lease **object
         identity**, which the hook's per-dispatch wrapper would defeat — so the
@@ -755,17 +813,18 @@ class RunPodHook:
         given inner lease object at a time (identity compared via the attempt's
         recorded ``inner_lease``). A stale lease reused *after* its attempt is
         terminal is fine: the attempt no longer holds it, and each borrow still
-        releases exactly once through its own wrapper.
+        releases exactly once through its own wrapper. A dispatch still
+        passing the gate stack (reserved) does not hold the lease — a refused
+        attempt never borrows — so only outstanding attempts count here.
         """
         if lease is None:
             return
-        with self._lock:
-            for other in self._outstanding.values():
-                if other.inner_lease is lease:
-                    raise remote_basalt_adapter.RemoteBasaltError(
-                        f"lease is already borrowed by outstanding request {other.request_id}",
-                        code="runpod_hook_lease_in_use",
-                    )
+        for other in self._outstanding.values():
+            if other.inner_lease is lease:
+                raise remote_basalt_adapter.RemoteBasaltError(
+                    f"lease is already borrowed by outstanding request {other.request_id}",
+                    code="runpod_hook_lease_in_use",
+                )
 
     # -- attempt finalization (conservative lease accounting boundary) ----------
 
@@ -783,7 +842,14 @@ class RunPodHook:
             # Nothing egressed, so capacity was never consumed; a lease the
             # hook never borrowed stays with the caller.
             attempt.capacity_reusable = True
-            self._outstanding.pop(attempt.request_id, None)
+            # Identity-checked removal (owner fix F2): this attempt drops only
+            # its OWN reservation/registration — never another attempt's row,
+            # registration or lease (a refused duplicate under a reused rid
+            # must not pop or release the attempt that legitimately holds it).
+            if self._reserved.get(attempt.request_id) is attempt:
+                del self._reserved[attempt.request_id]
+            if self._outstanding.get(attempt.request_id) is attempt:
+                del self._outstanding[attempt.request_id]
 
     def _finalize(
         self,
@@ -832,7 +898,10 @@ class RunPodHook:
                 release_outcome=release_outcome,
                 cancel_requested=cancel_requested,
             )
-            self._outstanding.pop(attempt.request_id, None)
+            # Identity-checked (owner fix F2): a stale finalization never pops
+            # another attempt's registration under a reused rid.
+            if self._outstanding.get(attempt.request_id) is attempt:
+                del self._outstanding[attempt.request_id]
 
 
 def _capacity_reusable(*, state: str, release_outcome: str, cancel_requested: bool) -> bool:
@@ -847,6 +916,11 @@ def _capacity_reusable(*, state: str, release_outcome: str, cancel_requested: bo
       confirmed (or absent) lease release.
     - ``refused_pre_dispatch``: nothing egressed; a failed/unknown release
       still blocks reuse (the slot lock may be held).
+
+    **Reporting only in this milestone** — the hook is unwired, so no live
+    surface consumes this verdict yet; a future Phase 3 lifecycle consumer
+    must treat ``False`` as a hard do-not-free signal and ``True`` as
+    advisory, never as licence to skip provider-side verification.
     """
     if state in (STATE_CANCELLED, STATE_ERROR):
         return False

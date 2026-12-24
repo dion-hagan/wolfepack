@@ -27,6 +27,11 @@ Covers, per the wp-1j5.10 brief:
    outcomes, no stranded caller lease, double-booking refused.
 5. Observability hygiene: ``status()``/``attempts()`` never carry a token, and
    the module imports no ``os``/``socket``/request plumbing at all.
+6. Atomic entry (owner fixes F1/F2 on f2cc331): simultaneous same-rid and
+   same-lease dispatches serialise under the hook lock, a refused duplicate
+   never pops or releases another attempt's registration or lease, cancels in
+   either live window are recorded, and a ``RemoteInferencePolicy`` instance
+   passes through unchanged while mappings normalise.
 
 Every thread/gate wait is bounded so a regression fails the test instead of
 hanging it. Synthetic values only.
@@ -35,6 +40,7 @@ hanging it. Synthetic values only.
 from __future__ import annotations
 
 import ast
+import collections.abc
 import inspect
 import json
 import os
@@ -786,6 +792,245 @@ class TestLeaseAccounting(unittest.TestCase):
         _join(thread_c)
         self.assertNotIn("exc", box_c)
         self.assertEqual(len(hook.attempts()), 2)
+
+
+# ---------------------------------------------------------------------------
+# Owner fixes F1/F2 (wp-1j5.10, on f2cc331): atomic rid reservation and lease
+# borrow under the hook lock, identity-safe finalization, cancel visibility in
+# both live windows, and RemoteInferencePolicy instance pass-through
+# ---------------------------------------------------------------------------
+
+
+class _BlockingPolicyMapping(collections.abc.Mapping):
+    """A policy mapping whose first ``get`` blocks on events.
+
+    Pins one dispatcher deterministically between its atomic rid reservation
+    and its promotion: the hook has claimed the id (so a duplicate must be
+    refused by the reservation) but has not reached the gate stack yet.
+    """
+
+    def __init__(self, *, entered: threading.Event, release: threading.Event, timeout: float = 5.0):
+        self._data = _policy()
+        self._entered = entered
+        self._release = release
+        self._timeout = float(timeout)
+        self._seen: set[int] = set()
+        self._lock = threading.Lock()
+
+    def get(self, key: Any, default: Any = None) -> Any:
+        tid = threading.get_ident()
+        with self._lock:
+            first = tid not in self._seen
+            self._seen.add(tid)
+        if first:
+            self._entered.set()
+            # Bounded: a stuck gate fails the test instead of hanging it.
+            self._release.wait(self._timeout)
+        return self._data.get(key, default)
+
+    def __getitem__(self, key: Any) -> Any:
+        return self._data[key]
+
+    def __len__(self) -> int:
+        return len(self._data)
+
+    def __iter__(self) -> Any:
+        return iter(self._data)
+
+
+class _BarrierPolicyMapping(collections.abc.Mapping):
+    """A policy mapping that pins EVERY dispatcher's first ``get`` on a barrier.
+
+    Holds all ``parties`` concurrent dispatches deterministically between
+    reservation and promotion, so the lease borrow + promotion race is
+    exercised exactly — not by timing luck.
+    """
+
+    def __init__(self, *, parties: int, timeout: float = 5.0):
+        self._data = _policy()
+        self._barrier = threading.Barrier(parties, timeout=timeout)
+        self._seen: set[int] = set()
+        self._lock = threading.Lock()
+
+    def get(self, key: Any, default: Any = None) -> Any:
+        tid = threading.get_ident()
+        with self._lock:
+            first = tid not in self._seen
+            self._seen.add(tid)
+        if first:
+            self._barrier.wait()
+        return self._data.get(key, default)
+
+    def __getitem__(self, key: Any) -> Any:
+        return self._data[key]
+
+    def __len__(self) -> int:
+        return len(self._data)
+
+    def __iter__(self) -> Any:
+        return iter(self._data)
+
+
+class TestAtomicRidReservation(unittest.TestCase):
+    """Owner fix F1 (same-rid): the uniqueness check and registration are one
+    atomic critical section — a simultaneous duplicate is refused by the
+    reservation, and the refusal never pops, releases or otherwise touches the
+    winner's ledger row, registration or lease."""
+
+    def test_simultaneous_same_rid_duplicate_is_refused_without_touching_the_winner(self):
+        entered = threading.Event()
+        release = threading.Event()
+        slow_policy = _BlockingPolicyMapping(entered=entered, release=release)
+        transport = rba.MockTransport()
+        hook = _hook(transport=transport)
+        lease = _InnerLease()
+        thread_a, box_a = _spawn_dispatch(
+            hook, messages=_MESSAGES, policy=slow_policy, request_id="race-rid", lease=lease
+        )
+        # A is pinned between its atomic reservation and promotion.
+        self.assertTrue(entered.wait(5.0), "winner never reached policy normalisation")
+        # A cancel landing in the GATE window is cancel-visible: recorded on
+        # the reserved attempt (the adapter has no record — nothing egressed).
+        result = hook.cancel("race-rid")
+        self.assertEqual(result["reason"], "not_in_flight")
+        self.assertTrue(result["cancel_requested"])
+        self.assertFalse(result["provider_cancel_confirmed"])
+        # B offers the SAME rid and the SAME inner lease while A holds the
+        # reservation: refused by the atomic claim — without touching A.
+        thread_b, box_b = _spawn_dispatch(
+            hook, messages=_MESSAGES, policy=_policy(), request_id="race-rid", lease=lease
+        )
+        _join(thread_b)
+        self.assertIsInstance(box_b.get("exc"), hook_mod.HookRequestIdInUse)
+        self.assertEqual(box_b["exc"].code, "runpod_hook_request_id_in_use")
+        self.assertEqual(len(hook.attempts()), 1)  # B never appended a ledger row
+        self.assertEqual(lease.releases, 0)  # B never touched the winner's lease
+        release.set()
+        _join(thread_a)
+        self.assertNotIn("exc", box_a)
+        attempt = hook.attempts()[-1]
+        self.assertEqual(attempt["request_id"], "race-rid")
+        self.assertEqual(attempt["state"], "completed")
+        # The gate-window cancel was recorded: the dispatch egressed after a
+        # cancel was asked for, so capacity stays non-reusable (conservative).
+        self.assertTrue(attempt["cancel_requested"])
+        self.assertFalse(attempt["capacity_reusable"])
+        self.assertEqual(lease.releases, 1)  # exactly once, by the winner's path
+        self.assertEqual(len(transport.calls), 1)  # the duplicate never egressed
+        self.assertEqual(hook.status()["outstanding_requests"], [])
+
+
+class TestAtomicLeaseBorrow(unittest.TestCase):
+    """Owner fix F1 (inner-lease): the borrow check and promotion are one
+    atomic critical section — of N simultaneous same-lease dispatches exactly
+    one wins, the rest are refused, and the caller's lease is released exactly
+    once."""
+
+    def test_simultaneous_same_lease_exactly_one_winner_and_one_release(self):
+        gate = threading.Event()
+        resolver = _BlockingResolver(gate)
+        transport = rba.MockTransport()
+        hook = _hook(transport=transport, credential_resolver=resolver)
+        lease = _InnerLease()
+        barrier_policy = _BarrierPolicyMapping(parties=3)
+        rids = ("lease-a", "lease-b", "lease-c")
+        threads: list[threading.Thread] = []
+        boxes: list[dict[str, Any]] = []
+        for rid in rids:
+            thread, box = _spawn_dispatch(
+                hook, messages=_MESSAGES, policy=barrier_policy, request_id=rid, lease=lease
+            )
+            threads.append(thread)
+            boxes.append(box)
+        # All three are pinned on the barrier between reservation and
+        # promotion; then they serialise on the atomic borrow+promotion step.
+        def _states() -> dict[str, Any]:
+            return {a["request_id"]: a["state"] for a in hook.attempts()}
+
+        self.assertTrue(
+            _wait_for(lambda: sum(1 for s in _states().values() if s == "refused_pre_dispatch") == 2)
+        )
+        states = _states()
+        winners = [rid for rid in rids if states[rid] is None]
+        self.assertEqual(len(winners), 1, "exactly one dispatch may win the shared lease")
+        winner = winners[0]
+        ledger = {a["request_id"]: a for a in hook.attempts()}
+        self.assertEqual(hook.status()["outstanding_requests"], [winner])
+        for rid in rids:
+            if rid == winner:
+                continue
+            self.assertEqual(ledger[rid]["error_code"], "runpod_hook_lease_in_use")
+            self.assertEqual(ledger[rid]["release_outcome"], "not_borrowed")
+            self.assertTrue(ledger[rid]["capacity_reusable"])  # nothing egressed
+        self.assertEqual(lease.releases, 0)  # no loser touched it; the winner is mid-flight
+        # Cancel visibility on the winner: registration-before-send window —
+        # the adapter's in-flight record does not exist yet (pinned in resolver).
+        result = hook.cancel(winner)
+        self.assertEqual(result["reason"], "not_in_flight")
+        self.assertTrue(result["cancel_requested"])
+        self.assertFalse(result["provider_cancel_confirmed"])
+        # A loser's terminal rid: a cancel fires nothing and records nothing.
+        loser = next(rid for rid in rids if rid != winner)
+        late = hook.cancel(loser)
+        self.assertEqual(late["reason"], "not_in_flight")
+        self.assertFalse(late["cancel_requested"])
+        gate.set()
+        for thread in threads:
+            _join(thread)
+        winner_box = boxes[rids.index(winner)]
+        self.assertNotIn("exc", winner_box)
+        self.assertEqual(winner_box["response"].status, 200)
+        attempt = next(a for a in hook.attempts() if a["request_id"] == winner)
+        self.assertEqual(attempt["state"], "completed")
+        self.assertTrue(attempt["cancel_requested"])
+        # Conservative boundary: the winner egressed after a cancel was asked
+        # for, so capacity stays non-reusable; the shared lease was released
+        # exactly once (by the winner) and no second dispatch ever egressed.
+        self.assertFalse(attempt["capacity_reusable"])
+        self.assertEqual(lease.releases, 1)
+        self.assertEqual(len(transport.calls), 1)
+        self.assertEqual(transport.cancelled, [])
+        self.assertEqual(hook.status()["outstanding_requests"], [])
+
+
+class TestPolicyInstancePassThrough(unittest.TestCase):
+    """Owner fix F2 (declared contract): a ``RemoteInferencePolicy`` instance
+    passes through unchanged; mappings still normalise. Pre-fix, every input
+    went through ``from_mapping``, which turns a non-Mapping into an empty
+    policy — the instance was refused at the gates despite the signature."""
+
+    def test_policy_instance_passes_through_unchanged_and_mapping_normalises(self):
+        transport = rba.MockTransport()
+        resolver = _TrustedResolver()
+        hook = _hook(transport=transport, credential_resolver=resolver)
+        pol = rba.RemoteInferencePolicy(remote_inference_opt_in=True, project_id=_FAKE_PROJECT)
+        response = hook.dispatch_chat(messages=_MESSAGES, policy=pol, request_id="inst-1")
+        self.assertEqual(response.status, 200)
+        attempt = hook.attempts()[-1]
+        self.assertEqual(attempt["state"], "completed")
+        self.assertEqual(attempt["project_id"], _FAKE_PROJECT)
+        self.assertEqual(resolver.calls, [_FAKE_PROJECT])
+        call = transport.calls[0]
+        self.assertEqual(call["url"], hook_mod.DEFAULT_BASE_URL + "/v1/chat/completions")
+        self.assertEqual(call["headers"]["Authorization"], f"Bearer {_FAKE_TOKEN}")
+        # The frozen instance is untouched: same fields, same identity.
+        self.assertTrue(pol.remote_inference_opt_in)
+        self.assertEqual(pol.project_id, _FAKE_PROJECT)
+        # A mapping input still normalises through from_mapping.
+        hook2 = _hook(transport=transport)
+        response2 = hook2.dispatch_chat(messages=_MESSAGES, policy=_policy(), request_id="map-1")
+        self.assertEqual(response2.status, 200)
+        self.assertEqual(len(transport.calls), 2)
+        # An instance that has not opted in still fails closed through the gates.
+        hook3 = _hook()
+        with self.assertRaises(rba.OptInRequired):
+            hook3.dispatch_chat(
+                messages=_MESSAGES, policy=rba.RemoteInferencePolicy(), request_id="inst-off"
+            )
+        refused = hook3.attempts()[-1]
+        self.assertEqual(refused["state"], "refused_pre_dispatch")
+        self.assertEqual(refused["error_code"], "opt_in_required")
+        self.assertEqual(len(hook3.attempts()), 1)
 
 
 # ---------------------------------------------------------------------------
