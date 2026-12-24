@@ -48,6 +48,8 @@ import threading
 import time
 from typing import Any, Callable, Mapping
 
+import fleet_planner
+
 __all__ = [
     "ENGINE_MODE_QUALITY",
     "ENGINE_MODE_PERFORMANCE",
@@ -1005,11 +1007,14 @@ def read_rented_basalt_cap_config(
         # ``rented_node_policy`` is the canonical fleet-policy surface (off by
         # default); ``rented_basalt_enabled`` is the boolean alias accepted in the
         # hand-edited YAML layers, where a policy string reads poorly.
+        # wp-1j5.10: the value goes through the one conservative parser
+        # (``fleet_planner.normalize_rented_node_policy``) — a present-but-garbled
+        # policy reads as "off" (fail closed) instead of being skipped and
+        # deferring to a lower layer that might say "on".
         if "rented_node_policy" in mapping:
-            policy = str(mapping["rented_node_policy"] or "").strip().lower()
-            if policy in ("off", "overflow", "parallel"):
-                cfg["enabled"] = policy != "off"
-                cfg["source"] = source
+            policy = fleet_planner.normalize_rented_node_policy(mapping["rented_node_policy"])
+            cfg["enabled"] = policy != "off"
+            cfg["source"] = source
         if "rented_basalt_enabled" in mapping:
             enabled = _coerce_bool(mapping["rented_basalt_enabled"])
             if enabled is not None:
@@ -1051,10 +1056,12 @@ def read_rented_basalt_cap_config(
 
     # 5. Environment variables (highest precedence).
     if "WOLFEPACK_RENTED_NODE_POLICY" in environ:
-        policy = str(environ.get("WOLFEPACK_RENTED_NODE_POLICY") or "").strip().lower()
-        if policy in ("off", "overflow", "parallel"):
-            cfg["enabled"] = policy != "off"
-            cfg["source"] = "env"
+        # wp-1j5.10: presence means this layer is speaking — a blank or garbled
+        # env value reads as "off" (fail closed) instead of silently deferring
+        # to a lower layer that might say "on".
+        policy = fleet_planner.normalize_rented_node_policy(environ.get("WOLFEPACK_RENTED_NODE_POLICY"))
+        cfg["enabled"] = policy != "off"
+        cfg["source"] = "env"
     if "WOLFEPACK_RENTED_BASALT_ENABLED" in environ:
         enabled = _coerce_bool(environ.get("WOLFEPACK_RENTED_BASALT_ENABLED"))
         if enabled is not None:

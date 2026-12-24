@@ -657,6 +657,32 @@ def _wait_for(predicate, attempts: int = 400) -> bool:
     return bool(predicate())
 
 
+class _WindowTransport(rba.MockTransport):
+    """MockTransport whose ``send`` runs a hook in the exact terminal-cleanup
+    window (wp-1j5.10 owner correction).
+
+    ``send`` delegates to the parent — whose ``finally`` has already swept the
+    cancel mark and dropped the id from ``_active`` — and then invokes
+    ``on_after_send(request_id)`` **before returning to the dispatch**, while
+    the adapter record is still non-terminal. That is the bounded window a
+    ``cancel_request`` landing there still sees a live record and fires
+    ``transport.cancel`` at the id, which must be a no-op (active-only arming)
+    so a later dispatch reusing the id can never inherit a stale mark.
+    """
+
+    def __init__(self, *, on_after_send=None, **kwargs):  # type: ignore[no-untyped-def]
+        super().__init__(**kwargs)
+        self._on_after_send = on_after_send
+
+    def send(self, *, method, url, headers, body, timeout, request_id):  # type: ignore[no-untyped-def]
+        result = super().send(
+            method=method, url=url, headers=headers, body=body, timeout=timeout, request_id=request_id
+        )
+        if self._on_after_send is not None:
+            self._on_after_send(str(request_id))
+        return result
+
+
 class TestCancellationLease(unittest.TestCase):
     """wp-1j5.10: borrowed-lease release ownership + G0-R5 cancel timing."""
 
@@ -2077,6 +2103,505 @@ class TestMultiNodeSplit(unittest.TestCase):
         self.assertEqual(clean["rented_node_policy"], "overflow")
         clean_off, _w = fp.validate_policy_patch({"rented_node_policy": False})
         self.assertEqual(clean_off["rented_node_policy"], "off")
+
+
+# ---------------------------------------------------------------------------
+# 9. Rented-node policy truth table (wp-1j5.10): one conservative, fail-closed
+#    parser (``fleet_planner.normalize_rented_node_policy``) at every surface
+#    that reads ``rented_node_policy`` — the dispatch gate, the slot-config
+#    layering chain and the worker split. Presence checks stay at the callers:
+#    a garbled value that is *present* reads as "off" and closes; only a truly
+#    silent surface defers to another layer. Hermetic: env patched and cleared
+#    per case, temp-dir config roots — no live state, no sockets, no spend.
+# ---------------------------------------------------------------------------
+
+#: Sentinel for "this env var is not set at all" in the precedence matrix.
+_UNSET_ENV = object()
+
+
+class TestPolicyTruthTable(unittest.TestCase):
+    """wp-1j5.10: the one parser + the env/policy precedence matrix."""
+
+    # -- the one parser ------------------------------------------------------
+
+    def test_normalize_accepts_the_vocabulary_verbatim(self):
+        for value in fp.RENTED_NODE_POLICIES:
+            with self.subTest(value=value):
+                self.assertEqual(fp.normalize_rented_node_policy(value), value)
+
+    def test_normalize_strips_case_and_whitespace(self):
+        self.assertEqual(fp.normalize_rented_node_policy("  Overflow \n"), "overflow")
+        self.assertEqual(fp.normalize_rented_node_policy("PARALLEL"), "parallel")
+        self.assertEqual(fp.normalize_rented_node_policy(" OFF "), "off")
+
+    def test_normalize_maps_the_bool_alias(self):
+        # The documented legacy alias is accepted *anywhere* the key is read.
+        self.assertEqual(fp.normalize_rented_node_policy(True), "overflow")
+        self.assertEqual(fp.normalize_rented_node_policy(False), "off")
+
+    def test_normalize_reads_anything_else_present_as_off(self):
+        # Fail closed: blank, typo, wrong type, None — never "something other
+        # than off", and a gate surface never raises on it.
+        for value in ("", "   ", "banana", "ON", "1", "true", "off-by-default",
+                      None, 1, 0, 0.5, -1, ["off"], {"x": 1}, object()):
+            with self.subTest(value=repr(value)):
+                self.assertEqual(fp.normalize_rented_node_policy(value), "off")
+
+    def test_normalize_and_validator_agree_on_legal_input(self):
+        for value in ("off", "overflow", "parallel", " Overflow ", True, False):
+            with self.subTest(value=repr(value)):
+                self.assertEqual(
+                    fp.normalize_rented_node_policy(value),
+                    fp._validate_rented_node_policy(value),
+                )
+
+    def test_validator_raises_where_normalize_fails_closed(self):
+        # The strict sibling (patch input for a human/agent to fix) raises on
+        # garbage; the shared parser must never raise — a gate surface fails
+        # closed instead of throwing at dispatch time.
+        for value in ("banana", "", "   ", None, 7, ["off"]):
+            with self.subTest(value=repr(value)):
+                with self.assertRaises(ValueError):
+                    fp._validate_rented_node_policy(value)
+                self.assertEqual(fp.normalize_rented_node_policy(value), "off")
+
+    # -- adapter_enabled: the dispatch-gate truth table -------------------------
+
+    def test_adapter_enabled_truth_table(self):
+        # The precedence rules, as one matrix. Env is patched and cleared per
+        # case so nothing leaks in or out of the process.
+        cases = [
+            # (fleet_policy, env value or _UNSET_ENV, opted_in, expected)
+            ({}, _UNSET_ENV, True, False),                     # unset everywhere -> off
+            ({"rented_node_policy": "off"}, _UNSET_ENV, True, False),
+            ({"rented_node_policy": "overflow"}, _UNSET_ENV, True, True),
+            ({"rented_node_policy": "parallel"}, _UNSET_ENV, True, True),
+            ({"rented_node_policy": " OFF "}, _UNSET_ENV, True, False),  # case/whitespace
+            ({"rented_node_policy": "banana"}, _UNSET_ENV, True, False),  # typo -> off
+            ({"rented_node_policy": ""}, _UNSET_ENV, True, False),        # blank present -> off
+            ({"rented_node_policy": True}, _UNSET_ENV, True, True),       # bool alias
+            ({"rented_node_policy": False}, _UNSET_ENV, True, False),     # bool alias off
+            # The fleet mapping speaks when the key is *present* — env is not
+            # consulted, so an explicit off/null/invalid can never be bypassed.
+            ({"rented_node_policy": "off"}, "parallel", True, False),
+            ({"rented_node_policy": "banana"}, "overflow", True, False),  # garbage closes,
+            ({"rented_node_policy": ""}, "parallel", True, False),        # blank closes,
+            ({"rented_node_policy": None}, "overflow", True, False),      # explicit null closes (owner fix)
+            ({"rented_node_policy": None}, "banana", True, False),        # null over garbage still closes
+            # A *truly absent* key (no fleet mapping, or the key missing) is
+            # silent and defers to the env...
+            (None, "overflow", True, True),
+            ({}, "parallel", True, True),
+            # ...and a garbled/blank env value reads as off (fail closed).
+            ({}, "banana", True, False),
+            ({}, "", True, False),
+            ({}, "   ", True, False),
+            # The opt-in gate is independent of the policy value.
+            ({"rented_node_policy": "overflow"}, _UNSET_ENV, False, False),
+        ]
+        for fleet, env_value, opted_in, expected in cases:
+            env = {} if env_value is _UNSET_ENV else {"WOLFEPACK_RENTED_NODE_POLICY": env_value}
+            with self.subTest(fleet=fleet, env=env_value, opted_in=opted_in):
+                with mock.patch.dict(os.environ, env, clear=True):
+                    self.assertEqual(
+                        rba.adapter_enabled(
+                            policy=dict(_OPTED_IN) if opted_in else {}, fleet_policy=fleet
+                        ),
+                        expected,
+                    )
+
+    def test_explicit_null_closes_the_gate_and_is_not_bypassed_by_env(self):
+        # Owner correction: an explicit ``rented_node_policy: None`` is a
+        # *statement*, not silence. The dispatch gate reads it through the same
+        # presence test as the capacity surface and closes — an enabling env
+        # value can never re-enable it. A *truly absent* key is still silent and
+        # defers to the env.
+        with mock.patch.dict(os.environ, {"WOLFEPACK_RENTED_NODE_POLICY": "overflow"}, clear=True):
+            self.assertFalse(
+                rba.adapter_enabled(policy=dict(_OPTED_IN), fleet_policy={"rented_node_policy": None})
+            )
+            self.assertTrue(rba.adapter_enabled(policy=dict(_OPTED_IN), fleet_policy={}))
+
+    # -- basalt_slots.read_rented_basalt_cap_config: the layering chain ----------
+
+    def _rented_cfg(self, **layers):
+        """Read the rented cap config from throwaway temp dirs (no live state)."""
+        tmp = pathlib.Path(tempfile.mkdtemp(prefix="wp1j510-policy-"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(str(tmp), ignore_errors=True))
+        home = tmp / "claude-home"
+        repo = tmp / "repo-root"
+        home.mkdir(parents=True, exist_ok=True)
+        repo.mkdir(parents=True, exist_ok=True)
+        return bs.read_rented_basalt_cap_config(
+            claude_home=home,
+            repo_root=repo,
+            wolfeden_cfg=layers.get("wolfeden_cfg", {}),
+            fleet_policy_cfg=layers.get("fleet_policy_cfg", {}),
+            env=layers.get("env", {}),
+        )
+
+    def test_layering_garbled_env_closes_over_an_enabled_fleet(self):
+        # Env is the highest layer: a garbled env value is *present*, so it
+        # speaks and fails closed — it must not defer to the fleet layer that
+        # would enable the node.
+        cfg = self._rented_cfg(
+            fleet_policy_cfg={"rented_node_policy": "overflow"},
+            env={"WOLFEPACK_RENTED_NODE_POLICY": "banana"},
+        )
+        self.assertFalse(cfg["enabled"])
+        self.assertEqual(cfg["source"], "env")
+
+    def test_layering_blank_env_closes_over_an_enabled_fleet(self):
+        cfg = self._rented_cfg(
+            fleet_policy_cfg={"rented_node_policy": "parallel"},
+            env={"WOLFEPACK_RENTED_NODE_POLICY": "   "},
+        )
+        self.assertFalse(cfg["enabled"])
+        self.assertEqual(cfg["source"], "env")
+
+    def test_layering_garbled_fleet_closes_over_an_enabled_lower_layer(self):
+        # The fleet layer outranks wolfeden.json: a garbled fleet value reads
+        # as "off" and must not fall through to a lower layer that says on.
+        cfg = self._rented_cfg(
+            wolfeden_cfg={"rented_basalt_enabled": True},
+            fleet_policy_cfg={"rented_node_policy": "banana"},
+        )
+        self.assertFalse(cfg["enabled"])
+        self.assertEqual(cfg["source"], "fleet_policy")
+
+    def test_layering_valid_env_still_outranks_a_disabled_fleet(self):
+        # The documented precedence itself is unchanged: a *valid* env value
+        # wins over the fleet policy.
+        cfg = self._rented_cfg(
+            fleet_policy_cfg={"rented_node_policy": "off"},
+            env={"WOLFEPACK_RENTED_NODE_POLICY": "parallel"},
+        )
+        self.assertTrue(cfg["enabled"])
+        self.assertEqual(cfg["source"], "env")
+
+    def test_layering_bool_alias_at_every_layer(self):
+        for layer in ("fleet_policy_cfg", "wolfeden_cfg"):
+            with self.subTest(layer=layer):
+                on = self._rented_cfg(**{layer: {"rented_node_policy": True}})
+                self.assertTrue(on["enabled"])
+                self.assertEqual(on["source"], "fleet_policy" if layer == "fleet_policy_cfg" else "wolfeden.json")
+                off = self._rented_cfg(**{layer: {"rented_node_policy": False}})
+                self.assertFalse(off["enabled"])
+
+    def test_layering_valid_policy_strings_unchanged(self):
+        for policy, expected in (
+            ("off", False), ("overflow", True), ("parallel", True), (" PARALLEL\n", True),
+        ):
+            with self.subTest(policy=policy):
+                cfg = self._rented_cfg(fleet_policy_cfg={"rented_node_policy": policy})
+                self.assertEqual(cfg["enabled"], expected)
+                self.assertEqual(cfg["source"], "fleet_policy")
+
+    def test_layering_explicit_null_fleet_policy_closes_the_fleet_layer(self):
+        # Presence semantics at the capacity surface (the same test the gate now
+        # uses): an explicit ``None`` key is a statement the shared parser reads
+        # as "off", so the fleet layer closes rather than silently deferring.
+        cfg = self._rented_cfg(fleet_policy_cfg={"rented_node_policy": None})
+        self.assertFalse(cfg["enabled"])
+        self.assertEqual(cfg["source"], "fleet_policy")
+
+    def test_conservative_gate_difference_dispatch_vs_capacity(self):
+        # The two surfaces layer env vs fleet differently *on purpose*, and the
+        # difference is the safety property the owner asked to pin down. At the
+        # dispatch gate the fleet mapping is authoritative (env is only a
+        # fallback for a truly absent key), so an explicit fleet "off"/null can
+        # never be bypassed by env. At the capacity surface env is the highest
+        # layer, so a valid env value opens *slots* over a fleet "off" — but
+        # that only affects slot accounting; the gate still refuses egress, so
+        # no traffic can leak to a node the fleet policy turned off.
+        fleet = {"rented_node_policy": "off"}
+        env = {"WOLFEPACK_RENTED_NODE_POLICY": "parallel"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            gate = rba.adapter_enabled(policy=dict(_OPTED_IN), fleet_policy=fleet)
+        cfg = self._rented_cfg(fleet_policy_cfg=fleet, env=env)
+        self.assertFalse(gate)            # gate: fleet authoritative -> egress closed
+        self.assertTrue(cfg["enabled"])   # capacity: env highest -> slots available
+        self.assertEqual(cfg["source"], "env")
+
+    # -- end to end -------------------------------------------------------------
+
+    def test_dispatch_with_bool_alias_fleet_policy(self):
+        # The alias is accepted anywhere the key is read: a bool True fleet
+        # policy dispatches exactly like "overflow"; False refuses like "off".
+        transport = rba.MockTransport()
+        adapter = rba.RemoteBasaltAdapter(transport=transport, fleet_policy={"rented_node_policy": True})
+        resp = adapter.chat_completions(messages=[{"role": "user", "content": "hi"}], policy=dict(_OPTED_IN))
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(len(transport.calls), 1)
+        refused = rba.RemoteBasaltAdapter(transport=rba.MockTransport(), fleet_policy={"rented_node_policy": False})
+        with self.assertRaises(rba.RentedNodeUnavailable):
+            refused.chat_completions(messages=[{"role": "user", "content": "hi"}], policy=dict(_OPTED_IN))
+
+    def test_worker_split_reads_a_garbled_policy_as_off(self):
+        # The planner surface shares the one parser: garbage reads as "off"
+        # (local-only split), the bool alias still turns the rented node on.
+        garbage = fp.compute_worker_split_multi_node(6, rented_policy="banana")
+        self.assertEqual(garbage["rented_pups"], 0)
+        alias = fp.compute_worker_split_multi_node(6, rented_policy=True)
+        self.assertEqual(alias["rented_pups"], 2)
+        self.assertEqual(alias["local_pups"], 4)
+
+
+# ---------------------------------------------------------------------------
+# 10. Cancel-ID lifecycle (wp-1j5.10): a request id may be reused once a
+#     dispatch finishes, so a cancel must never fire at an id whose request is
+#     over. Terminal records answer ``not_in_flight`` without touching the
+#     transport; the liveness recheck and the transport cancel are atomic under
+#     the adapter lock; both transports arm a cancel mark **only while a send
+#     for the id is in flight** (owner correction), so a cancel landing in the
+#     bounded terminal-cleanup window is a no-op and a reused id starts clean.
+#     Hermetic fake transport only — mock timing is **not** proof of a remote
+#     stop, and no provider hook is exercised.
+# ---------------------------------------------------------------------------
+
+
+class TestCancelIdLifecycle(unittest.TestCase):
+    """wp-1j5.10: stale cancel vs reused request id, terminal cleanup, races."""
+
+    def test_terminal_record_never_fires_the_transport(self):
+        # The stale-cancel fix, isolated: a record whose transport call has
+        # finished is terminal even while its row lingers in the dict. A cancel
+        # must answer not_in_flight and fire NOTHING at the transport — a later
+        # dispatch may already have reused the id.
+        transport = rba.MockTransport()
+        adapter = rba.RemoteBasaltAdapter(transport=transport, fleet_policy=dict(_ENABLED_FLEET))
+        record = rba.InFlightRequest(request_id="req-terminal", node_id=bs.NODE_ID_RENTED)
+        record.terminal = True
+        with adapter._lock:
+            adapter._inflight["req-terminal"] = record
+        outcome = adapter.cancel_request("req-terminal")
+        self.assertFalse(outcome["cancelled"])
+        self.assertEqual(outcome.get("reason"), "not_in_flight")
+        self.assertFalse(outcome["release_claimed"])
+        self.assertEqual(transport.cancelled, [])  # nothing fired at the id
+
+    def test_cancel_with_no_inflight_send_is_a_safe_noop(self):
+        # Owner correction (active-only arming): a transport cancel with no send
+        # in flight for the id arms nothing. The pre-dispatch case and the
+        # bounded terminal-cleanup window are the same transport state (the id
+        # is not in ``_active``) — arming there would leave a stale mark for
+        # whatever dispatch reuses the id, so the cancel is deliberately a
+        # no-op and the later dispatch starts clean.
+        transport = rba.MockTransport(delay_s=0.05)
+        transport.cancel("req-early")  # no send in flight for this id
+        self.assertEqual(transport._cancel_events, {})  # nothing armed
+        adapter = rba.RemoteBasaltAdapter(transport=transport, fleet_policy=dict(_ENABLED_FLEET))
+        lease = _CountingLease()
+        resp = adapter.chat_completions(
+            messages=[{"role": "user", "content": "hi"}],
+            policy=dict(_OPTED_IN),
+            request_id="req-early",
+            lease=lease,
+        )
+        self.assertEqual(resp.status, 200)  # not poisoned by the no-op cancel
+        self.assertEqual(len(transport.calls), 1)
+        self.assertEqual(lease.releases, 1)
+        self.assertEqual(transport._cancel_events, {})  # still nothing stale
+
+    def test_reused_request_id_is_not_poisoned_by_an_earlier_cancel(self):
+        # Generation A is cancelled mid-flight; generation B then reuses the id.
+        # B must NOT inherit A's cancel mark: without the terminal cleanup B's
+        # send would see the still-set event and die as "cancelled" for a
+        # request the adapter never cancelled.
+        gate = threading.Event()
+        transport = rba.MockTransport(responder=_blocking_responder(gate), delay_s=0.05)
+        adapter = rba.RemoteBasaltAdapter(transport=transport, fleet_policy=dict(_ENABLED_FLEET))
+        lease_a, lease_b = _CountingLease(), _CountingLease()
+
+        def _run_a():
+            try:
+                adapter.chat_completions(
+                    messages=[{"role": "user", "content": "hi"}],
+                    policy=dict(_OPTED_IN), request_id="req-reuse", lease=lease_a,
+                )
+            except rba.RequestCancelled:
+                pass
+
+        thread = threading.Thread(target=_run_a, daemon=True)
+        thread.start()
+        self.assertTrue(_wait_for(lambda: len(transport.calls) >= 1), "dispatch A never reached transport")
+        # Cancel A while it is still in flight (its responder is gated), then
+        # open the gate so A's thread unwinds.
+        result_a = adapter.cancel_request("req-reuse")
+        gate.set()
+        thread.join(timeout=5)
+        self.assertTrue(result_a["cancelled"])
+        self.assertTrue(result_a["release_claimed"])
+        self.assertEqual(lease_a.releases, 1)
+
+        # Generation B: the SAME id, a fresh lease, no cancel anywhere near it.
+        resp_b = adapter.chat_completions(
+            messages=[{"role": "user", "content": "hi"}],
+            policy=dict(_OPTED_IN), request_id="req-reuse", lease=lease_b,
+        )
+        self.assertEqual(resp_b.status, 200)  # not poisoned by A's cancel
+        self.assertEqual(lease_b.releases, 1)
+        self.assertEqual([c["request_id"] for c in transport.calls], ["req-reuse", "req-reuse"])
+        self.assertEqual(adapter.inflight_request_ids(), [])
+
+    def test_cancel_of_a_reused_id_targets_only_the_live_generation(self):
+        # Two generations share one id. The cancel while A is in flight targets
+        # A alone; the stale cancel after A finished fires nothing; B's own
+        # cancel still works — and both leases are released exactly once.
+        gates = {"current": None}
+
+        def _responder(**kwargs):  # type: ignore[no-untyped-def]
+            gates["current"].wait(5.0)
+            return rba.TransportResponse(status=200, body='{"ok": true}')
+
+        transport = rba.MockTransport(responder=_responder, delay_s=0.05)
+        adapter = rba.RemoteBasaltAdapter(transport=transport, fleet_policy=dict(_ENABLED_FLEET))
+        lease_a, lease_b = _CountingLease(), _CountingLease()
+        outcome_b: dict = {}
+
+        gates["current"] = threading.Event()  # generation A blocks on this gate
+        gate_a = gates["current"]
+
+        def _run_a():
+            try:
+                adapter.chat_completions(
+                    messages=[{"role": "user", "content": "hi"}],
+                    policy=dict(_OPTED_IN), request_id="req-gen", lease=lease_a,
+                )
+            except rba.RequestCancelled:
+                pass
+
+        thread_a = threading.Thread(target=_run_a, daemon=True)
+        thread_a.start()
+        self.assertTrue(_wait_for(lambda: len(transport.calls) >= 1), "generation A never reached transport")
+        result_a = adapter.cancel_request("req-gen")
+        gate_a.set()
+        thread_a.join(timeout=5)
+        self.assertTrue(result_a["cancelled"])
+        self.assertEqual(lease_a.releases, 1)
+        self.assertEqual(transport.cancelled, ["req-gen"])  # A's cancel fired once
+
+        # A stale cancel after A finished: nothing in flight, nothing fired.
+        stale = adapter.cancel_request("req-gen")
+        self.assertFalse(stale["cancelled"])
+        self.assertEqual(stale.get("reason"), "not_in_flight")
+        self.assertEqual(len(transport.cancelled), 1)  # no stale fire at the transport
+
+        # Generation B reuses the id and blocks on its own gate.
+        gate_b = threading.Event()
+        gates["current"] = gate_b
+
+        def _run_b():
+            try:
+                adapter.chat_completions(
+                    messages=[{"role": "user", "content": "hi"}],
+                    policy=dict(_OPTED_IN), request_id="req-gen", lease=lease_b,
+                )
+            except rba.RequestCancelled:
+                outcome_b["cancelled"] = True
+
+        thread_b = threading.Thread(target=_run_b, daemon=True)
+        thread_b.start()
+        self.assertTrue(_wait_for(lambda: len(transport.calls) >= 2), "generation B never reached transport")
+        result_b = adapter.cancel_request("req-gen")
+        gate_b.set()
+        thread_b.join(timeout=5)
+        self.assertTrue(result_b["cancelled"])       # the cancel found B live ...
+        self.assertTrue(outcome_b.get("cancelled"))  # ... and B unwound cancelled
+        self.assertEqual(lease_b.releases, 1)       # each generation released its own borrow
+        self.assertEqual(transport.cancelled, ["req-gen", "req-gen"])
+
+    def test_late_cancel_in_terminal_window_does_not_poison_reuse(self):
+        # Deterministic barrier test for the bounded race the owner flagged:
+        # the window between transport.send completing its terminal cleanup
+        # (mark swept, id dropped from ``_active``) and the adapter marking the
+        # record terminal. A cancel_request landing in that window still sees a
+        # live record and fires transport.cancel at the id — which must be a
+        # no-op, or a later dispatch reusing the id inherits a stale mark.
+        #
+        # The window is hit deterministically: _WindowTransport runs its hook
+        # at exactly that point, and a second thread — synchronized by a
+        # handshake, no timing luck — fires the cancel there. ``delay_s`` > 0 so
+        # generation B's send actually waits on its event: without the fix B
+        # would inherit the stale (set) event and die as cancelled.
+        window = threading.Event()   # hook signals: "I am standing in the window"
+        proceed = threading.Event()  # dispatch proceeds once the cancel has landed
+        holder: dict = {}
+
+        def _at_window(rid: str) -> None:
+            window.set()
+            proceed.wait(5.0)
+
+        transport = _WindowTransport(on_after_send=_at_window, delay_s=0.05)
+        adapter = rba.RemoteBasaltAdapter(transport=transport, fleet_policy=dict(_ENABLED_FLEET))
+        holder["adapter"] = adapter
+        lease_a, lease_b = _CountingLease(), _CountingLease()
+        outcome_a: dict = {}
+
+        def _run_a():
+            try:
+                adapter.chat_completions(
+                    messages=[{"role": "user", "content": "hi"}],
+                    policy=dict(_OPTED_IN), request_id="req-win", lease=lease_a,
+                )
+            except rba.RequestCancelled:
+                outcome_a["cancelled"] = True
+
+        def _cancel_at_window():
+            self.assertTrue(window.wait(5.0), "dispatch never reached the terminal window")
+            outcome_a["cancel_result"] = holder["adapter"].cancel_request("req-win")
+            proceed.set()
+
+        thread_a = threading.Thread(target=_run_a, daemon=True)
+        thread_c = threading.Thread(target=_cancel_at_window, daemon=True)
+        thread_a.start()
+        thread_c.start()
+        thread_a.join(timeout=5)
+        thread_c.join(timeout=5)
+        self.assertFalse(thread_a.is_alive(), "generation A never unwound")
+        self.assertFalse(thread_c.is_alive(), "the window cancel thread never finished")
+
+        # The window cancel saw A live (terminal not yet set): it claimed the
+        # release and set A's cancel_event; A unwound cancelled at its
+        # post-send check and A's finally no-ops the release.
+        cancel_result = outcome_a.get("cancel_result")
+        self.assertIsNotNone(cancel_result, "the window cancel never ran")
+        self.assertTrue(cancel_result["cancelled"])
+        self.assertTrue(cancel_result["release_claimed"])
+        self.assertTrue(outcome_a.get("cancelled"))
+        self.assertEqual(lease_a.releases, 1)
+
+        # Generation B reuses the id: the window cancel armed nothing, so B's
+        # event is fresh — it waits out delay_s and returns 200, not poisoned.
+        resp_b = adapter.chat_completions(
+            messages=[{"role": "user", "content": "hi"}],
+            policy=dict(_OPTED_IN), request_id="req-win", lease=lease_b,
+        )
+        self.assertEqual(resp_b.status, 200)
+        self.assertEqual(lease_b.releases, 1)
+        self.assertEqual(transport._cancel_events, {})  # no stale event left anywhere
+        self.assertEqual(adapter.inflight_request_ids(), [])
+
+    def test_urllib_late_cancel_does_not_poison_a_reused_id(self):
+        # The production transport has the same active-only arming as the mock
+        # (owner correction): a cancel that lands with no send in flight — the
+        # bounded terminal-cleanup window, or before the dispatch — arms
+        # nothing, so a later dispatch that reuses the id starts clean.
+        # Hermetic — fake opener, no socket.
+        transport = rba.UrllibTransport()
+        fake = _FakeOpener(_FakeResponse(b'{"ok": true}'))
+        with mock.patch.object(urllib.request, "build_opener", return_value=fake):
+            transport.cancel("r-late")  # no send in flight for this id
+            self.assertEqual(transport._cancelled, set())  # nothing armed
+            self.assertEqual(transport._active, set())
+            resp = transport.send(
+                method="GET", url="http://127.0.0.1:8085/health",
+                headers={}, body=b"", timeout=5.0, request_id="r-late",
+            )
+            self.assertEqual(resp.status, 200)  # not poisoned by the late cancel
+            self.assertEqual(len(fake.calls), 1)
+            self.assertEqual(transport._active, set())  # swept at terminal
+            self.assertEqual(transport._cancelled, set())  # no stale mark left
 
 
 if __name__ == "__main__":
