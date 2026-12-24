@@ -6,7 +6,9 @@ cloud pod, no money. The adapter is exercised through its injected
 :class:`MockTransport`; slot accounting runs against throwaway temp dirs.
 
 Covers, per the wp-1j5.7 brief:
-1. L7 route allowlist fails closed (G0-R1) — including the Anthropic surface (D1).
+1. L7 route allowlist fails closed (G0-R1) — the exact five-route set of
+   RFC-001 v1.1 §7.1 (D1), with the Anthropic surface admitted **only** under
+   its fail-closed clamps.
 2. Opt-in default-deny and hard blocks (human-only / private commercial / P0 etc.).
 3. Sticky ``X-WP-Session-Key`` / ``X-WP-Prefix-Key`` determinism.
 4. Pre-egress secret scrubber fails closed and never logs a value (G0-R3).
@@ -20,11 +22,24 @@ Covers, per the wp-1j5.7 brief:
    fail-closed live dispatch, caller-auth refusal, a strict extra-header
    allowlist, fingerprint-only metadata, leak-free errors — and the merged
    cancel-lease semantics preserved under injection.
+9. RFC-001 v1.1 D1 §7.1 route-payload clamps (wp-1j5.3/wp-1j5.10): strict
+   integer/boolean handling for ``max_tokens``/``n``/``budget_tokens``, the
+   top-level field allowlists, the count_tokens generation-key refusals,
+   server-executed-tool and G0-R2 SSRF rejections (any ``source`` that is not
+   an object of an explicitly allowed type or carries a ``url`` key — plain
+   string URLs included — plus ``file_id``), the recursive G0-R3 scrub across
+   the Anthropic payload, the per-route body caps (8 MiB / 4 MiB / 0 B)
+   including the exact-cap boundary, the Anthropic header boundary (version
+   pin, default-denied beta, x-api-key deny, sticky keys never
+   caller-overridable — D6, and the strict extra-header allowlist enforced at
+   the dispatch gate in **both** modes), and the ``_dispatch``
+   defence-in-depth re-validation for hand-built dicts.
 """
 
 from __future__ import annotations
 
 import io
+import json
 import os
 import pathlib
 import sys
@@ -69,19 +84,42 @@ def _adapter(**kwargs):
 
 class TestRouteAllowlist(unittest.TestCase):
     def test_exact_allowlist_contents(self):
+        # RFC-001 v1.1 §7.1: the exact five-route set — no more, no less.
         self.assertEqual(
             rba.ALLOWED_ROUTES,
             frozenset({
                 ("POST", "/v1/chat/completions"),
+                ("POST", "/v1/messages"),
+                ("POST", "/v1/messages/count_tokens"),
                 ("GET", "/v1/models"),
                 ("GET", "/health"),
             }),
         )
 
-    def test_anthropic_surface_is_refused(self):
-        # Delta D1: /v1/messages is NOT in the allowlist, so it must fail closed.
+    def test_anthropic_surface_is_admitted_under_clamps(self):
+        # Delta D1 (RFC-001 v1.1 §7.1): the two Anthropic routes ARE allowlisted
+        # now — admission is only the first gate; the fail-closed payload clamps
+        # and header boundary (D1) are exercised in their own test classes.
         for method, path in (("POST", "/v1/messages"), ("POST", "/v1/messages/count_tokens")):
             with self.subTest(path=path):
+                self.assertTrue(rba.is_route_allowed(method, path))
+                self.assertEqual(rba._assert_route_allowed(method, path), (method, path))
+
+    def test_anthropic_near_misses_are_refused(self):
+        # Admitting /v1/messages must not admit anything around it: every
+        # near-miss of the Anthropic surface fails closed (G0-R1).
+        for method, path in (
+            ("POST", "/v1/messages/batches"),
+            ("POST", "/v1/messages/count"),
+            ("GET", "/v1/messages"),
+            ("DELETE", "/v1/messages"),
+            ("PUT", "/v1/messages"),
+            ("GET", "/v1/complete"),
+            ("POST", "/v1/completions"),
+            ("POST", "/v1/files"),
+            ("GET", "/tokenize"),
+        ):
+            with self.subTest(method=method, path=path):
                 self.assertFalse(rba.is_route_allowed(method, path))
                 with self.assertRaises(rba.RouteNotAllowed) as cm:
                     rba._assert_route_allowed(method, path)
@@ -98,6 +136,8 @@ class TestRouteAllowlist(unittest.TestCase):
             ("POST", "/v1/chat/completions/../admin"),
             ("GET", "/health/secrets"),
             ("PUT", "/health"),
+            ("POST", "/v1/messages/batches"),
+            ("GET", "/v1/messages"),
         ):
             with self.subTest(method=method, path=path):
                 self.assertFalse(rba.is_route_allowed(method, path))
@@ -107,6 +147,9 @@ class TestRouteAllowlist(unittest.TestCase):
         self.assertTrue(rba.is_route_allowed("GET", "/health/"))
         self.assertTrue(rba.is_route_allowed("POST", "/v1/chat/completions#frag"))
         self.assertTrue(rba.is_route_allowed("  get  ", " /v1/models "))
+        self.assertTrue(rba.is_route_allowed("post", "/v1/messages?x=1"))
+        self.assertTrue(rba.is_route_allowed("POST", "/v1/messages/count_tokens/"))
+        self.assertTrue(rba.is_route_allowed("  post  ", " /v1/messages "))
 
     def test_malformed_route_is_refused_not_crashed(self):
         for method, path in ((None, "/v1/models"), ("GET", None), ("GET", "v1/models"), ("", "/health")):
@@ -127,7 +170,10 @@ class TestRouteAllowlist(unittest.TestCase):
             ("GET", "/v1/models/../health"),
             ("PUT", "/v1/models"),
             ("TRACE", "/health"),
-            ("POST", "/v1/messages"),
+            # RFC-001 v1.1 §7.1: admitting /v1/messages does not admit its
+            # near-misses — they must fail closed at the same send path.
+            ("POST", "/v1/messages/batches"),
+            ("GET", "/v1/messages"),
         )
         for method, path in refused:
             with self.subTest(method=method, path=path):
@@ -2602,6 +2648,1171 @@ class TestCancelIdLifecycle(unittest.TestCase):
             self.assertEqual(len(fake.calls), 1)
             self.assertEqual(transport._active, set())  # swept at terminal
             self.assertEqual(transport._cancelled, set())  # no stale mark left
+
+
+# ---------------------------------------------------------------------------
+# 9. RFC-001 v1.1 §7.1 (D1): the exact five-route fail-closed payload clamps and
+#    the bounded Anthropic surface (wp-1j5.3 / wp-1j5.10).
+#
+#    Hermetic like everything above: MockTransport only, no sockets, no live
+#    calls, no credentials, no provisioning, no spend. Synthetic tripwires only
+#    — the "secret" below is shaped to *match* the scrubber's anthropic_key
+#    pattern and is nothing real.
+# ---------------------------------------------------------------------------
+
+_MSG = [{"role": "user", "content": "hi"}]
+# Synthetic tripwire: matches sk-ant-[A-Za-z0-9_-]{16,} (24 chars past the
+# prefix), so a scrub regression fails loudly. Nothing real ever looks like it.
+_SECRET_TRIPWIRE = "sk-ant-" + "a" * 24
+
+
+def _clamp_adapter(**kwargs):
+    """Hermetic adapter **plus** its transport handle (calls assertions)."""
+    transport = kwargs.pop("transport", None) or rba.MockTransport()
+    kwargs.setdefault("fleet_policy", dict(_ENABLED_FLEET))
+    return rba.RemoteBasaltAdapter(transport=transport, **kwargs), transport
+
+
+def _policy(**overrides):
+    base = dict(_OPTED_IN)
+    base.update(overrides)
+    return base
+
+
+class TestAnthropicMaxTokensClamp(unittest.TestCase):
+    """D1 §7.1: /v1/messages requires an explicit integer 1..16,384 — fail closed."""
+
+    def test_missing_max_tokens_is_refused(self):
+        adapter, transport = _clamp_adapter()
+        with self.assertRaises(rba.PayloadClampViolation) as cm:
+            adapter.build_messages_request(messages=_MSG, policy=_policy())
+        self.assertIn("max_tokens is required", str(cm.exception))
+        with self.assertRaises(rba.PayloadClampViolation):
+            adapter.messages(messages=_MSG, policy=_policy())
+        self.assertEqual(transport.calls, [])
+
+    def test_non_integer_max_tokens_is_refused(self):
+        # Strict integer/boolean handling: strings, floats, booleans, None and
+        # containers are all refused — a bool is never an int here.
+        for bad in ("1024", 1024.0, True, False, None, [], {}, "1e4", 1024j):
+            with self.subTest(value=bad):
+                adapter, transport = _clamp_adapter()
+                with self.assertRaises(rba.PayloadClampViolation):
+                    adapter.build_messages_request(
+                        messages=_MSG, params={"max_tokens": bad}, policy=_policy()
+                    )
+                with self.assertRaises(rba.PayloadClampViolation):
+                    adapter.messages(messages=_MSG, params={"max_tokens": bad}, policy=_policy())
+                self.assertEqual(transport.calls, [])
+
+    def test_out_of_range_max_tokens_is_refused(self):
+        for bad in (0, -1, -100, 16385, 100000):
+            with self.subTest(value=bad):
+                adapter, transport = _clamp_adapter()
+                with self.assertRaises(rba.PayloadClampViolation) as cm:
+                    adapter.messages(messages=_MSG, params={"max_tokens": bad}, policy=_policy())
+                self.assertIn("1..16384", str(cm.exception))
+                self.assertEqual(transport.calls, [])
+
+    def test_boundary_values_pass(self):
+        adapter, transport = _clamp_adapter()
+        for good in (1, 2, 4096, 16384):
+            with self.subTest(value=good):
+                built = adapter.build_messages_request(
+                    messages=_MSG, params={"max_tokens": good}, policy=_policy()
+                )
+                self.assertEqual(json.loads(built["body"])["max_tokens"], good)
+        resp = adapter.messages(messages=_MSG, params={"max_tokens": 16384}, policy=_policy())
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(len(transport.calls), 1)
+
+    def test_refusals_are_leak_free(self):
+        # The refusal message names the field, never a payload value.
+        adapter, _ = _clamp_adapter()
+        with self.assertRaises(rba.PayloadClampViolation) as cm:
+            adapter.build_messages_request(
+                messages=_MSG, params={"max_tokens": "not-a-number-secret"}, policy=_policy()
+            )
+        self.assertNotIn("not-a-number-secret", str(cm.exception))
+
+
+class TestOpenAIChatClamps(unittest.TestCase):
+    """D1 §7.1: /v1/chat/completions clamps max_tokens (1..16,384) and n == 1
+    when present — strict int, never bool; an absent key keeps the engine default."""
+
+    def _refused(self, params):
+        adapter, transport = _clamp_adapter()
+        with self.assertRaises(rba.PayloadClampViolation):
+            adapter.build_request(messages=_MSG, params=params, policy=_policy())
+        with self.assertRaises(rba.PayloadClampViolation):
+            adapter.chat_completions(messages=_MSG, params=params, policy=_policy())
+        self.assertEqual(transport.calls, [])
+
+    def test_max_tokens_clamp_when_present(self):
+        for bad in (0, -1, 16385, "1024", 1024.0, True, False, None, []):
+            with self.subTest(value=bad):
+                self._refused({"max_tokens": bad})
+
+    def test_n_clamp_when_present(self):
+        for bad in (0, 2, -1, True, False, "1", 1.0, None, []):
+            with self.subTest(value=bad):
+                self._refused({"n": bad})
+
+    def test_valid_and_absent_keys_pass(self):
+        adapter, transport = _clamp_adapter()
+        for good in ({"max_tokens": 1}, {"max_tokens": 16384}, {"max_tokens": 4096}, {"n": 1},
+                     {"max_tokens": 1024, "n": 1}, {}):
+            with self.subTest(params=good):
+                resp = adapter.chat_completions(messages=_MSG, params=good, policy=_policy())
+                self.assertEqual(resp.status, 200)
+        self.assertEqual(len(transport.calls), 6)
+
+    def test_clamps_do_not_break_existing_consumers(self):
+        # Consumers (runpod_hook) send params without max_tokens/n — the
+        # validate-if-present clamps must leave that path byte-identical.
+        adapter, transport = _clamp_adapter()
+        resp = adapter.chat_completions(
+            messages=_MSG, params={"stream": False, "temperature": 0.2}, policy=_policy()
+        )
+        self.assertEqual(resp.status, 200)
+        body = json.loads(transport.calls[0]["body"])
+        self.assertNotIn("max_tokens", body)
+        self.assertNotIn("n", body)
+
+
+class TestAnthropicFieldAllowlists(unittest.TestCase):
+    """D1 §7.1: top-level field allowlists — fail closed on unknown fields, and
+    the count route strictly rejects every generation key."""
+
+    def test_unknown_fields_refused_on_messages_route(self):
+        for field, value in (
+            ("mcp_servers", []),
+            ("container", {}),
+            ("service_tier", "default"),
+            ("betas", []),
+            ("output_format", {"type": "json"}),
+            ("x_custom", "anything"),
+        ):
+            with self.subTest(field=field):
+                adapter, transport = _clamp_adapter()
+                params = {"max_tokens": 64, field: value}
+                with self.assertRaises(rba.PayloadClampViolation) as cm:
+                    adapter.messages(messages=_MSG, params=params, policy=_policy())
+                self.assertIn(field, str(cm.exception))
+                self.assertEqual(transport.calls, [])
+
+    def test_multiple_unknown_fields_are_all_named(self):
+        adapter, _ = _clamp_adapter()
+        with self.assertRaises(rba.PayloadClampViolation) as cm:
+            adapter.build_messages_request(
+                messages=_MSG,
+                params={"max_tokens": 64, "mcp_servers": [], "container": {}},
+                policy=_policy(),
+            )
+        message = str(cm.exception)
+        self.assertIn("mcp_servers", message)
+        self.assertIn("container", message)
+
+    def test_all_thirteen_allowlisted_fields_pass(self):
+        adapter, transport = _clamp_adapter()
+        params = {
+            "system": "You are helpful.",
+            "max_tokens": 2048,
+            "stream": False,
+            "temperature": 0.7,
+            "top_p": 0.9,
+            "top_k": 40,
+            "stop_sequences": ["END"],
+            "tools": [{"name": "get_weather", "description": "d",
+                       "input_schema": {"type": "object", "properties": {}}}],
+            "tool_choice": {"type": "auto"},
+            "thinking": {"type": "enabled", "budget_tokens": 1024},
+            "metadata": {"user_id": "u-1"},
+        }
+        # The params above ARE the allowlist minus the two builder-supplied keys.
+        self.assertEqual(set(params), set(rba.MESSAGES_TOP_LEVEL_FIELDS) - {"model", "messages"})
+        built = adapter.build_messages_request(messages=_MSG, model="m", params=params, policy=_policy())
+        self.assertEqual(set(json.loads(built["body"])), set(rba.MESSAGES_TOP_LEVEL_FIELDS))
+        resp = adapter.messages(messages=_MSG, model="m", params=params, policy=_policy())
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(len(transport.calls), 1)
+
+    def test_count_tokens_allowlist_passes(self):
+        adapter, transport = _clamp_adapter()
+        params = {
+            "system": "s",
+            "tools": [{"name": "f", "description": "d"}],
+            "tool_choice": {"type": "auto"},
+            "thinking": {"type": "enabled", "budget_tokens": 1024},
+        }
+        self.assertEqual(set(params), set(rba.COUNT_TOKENS_TOP_LEVEL_FIELDS) - {"model", "messages"})
+        built = adapter.build_count_tokens_request(messages=_MSG, params=params, policy=_policy())
+        self.assertEqual(set(json.loads(built["body"])), set(rba.COUNT_TOKENS_TOP_LEVEL_FIELDS))
+        resp = adapter.count_tokens(messages=_MSG, params=params, policy=_policy())
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(len(transport.calls), 1)
+
+    def test_count_tokens_strictly_rejects_every_generation_key(self):
+        values = {"max_tokens": 64, "stream": False, "temperature": 0.7,
+                  "top_p": 0.9, "top_k": 40, "stop_sequences": ["END"]}
+        self.assertEqual(set(values), set(rba.COUNT_TOKENS_GENERATION_KEYS))
+        for key in sorted(values):
+            with self.subTest(key=key):
+                adapter, transport = _clamp_adapter()
+                with self.assertRaises(rba.PayloadClampViolation) as cm:
+                    adapter.count_tokens(messages=_MSG, params={key: values[key]}, policy=_policy())
+                message = str(cm.exception)
+                self.assertIn("generation key", message)
+                self.assertIn(key, message)
+                self.assertEqual(transport.calls, [])
+
+    def test_count_tokens_rejects_metadata_and_other_messages_only_fields(self):
+        for field in ("metadata", "max_tokens", "stream"):
+            with self.subTest(field=field):
+                adapter, transport = _clamp_adapter()
+                with self.assertRaises(rba.PayloadClampViolation):
+                    adapter.count_tokens(
+                        messages=_MSG, params={field: {"user_id": "u"} if field == "metadata" else 64},
+                        policy=_policy(),
+                    )
+                self.assertEqual(transport.calls, [])
+
+    def test_allowlist_refusal_names_fields_not_values(self):
+        adapter, _ = _clamp_adapter()
+        with self.assertRaises(rba.PayloadClampViolation) as cm:
+            adapter.build_messages_request(
+                messages=_MSG,
+                params={"max_tokens": 64, "mcp_servers": [{"secret-name": "NEVER-ECHO-THIS"}]},
+                policy=_policy(),
+            )
+        self.assertNotIn("NEVER-ECHO-THIS", str(cm.exception))
+
+
+class TestAnthropicThinkingBudget(unittest.TestCase):
+    """D1 §7.1: thinking.budget_tokens — explicit int, <= 16,384, strictly <
+    max_tokens on /v1/messages."""
+
+    def test_non_integer_budget_is_refused(self):
+        for bad in ("1024", 1024.0, True, False, None, [1024], {"x": 1}):
+            with self.subTest(value=bad):
+                adapter, transport = _clamp_adapter()
+                with self.assertRaises(rba.PayloadClampViolation) as cm:
+                    adapter.messages(
+                        messages=_MSG,
+                        params={"max_tokens": 2048, "thinking": {"budget_tokens": bad}},
+                        policy=_policy(),
+                    )
+                self.assertIn("budget_tokens", str(cm.exception))
+                self.assertEqual(transport.calls, [])
+
+    def test_budget_must_be_strictly_below_max_tokens(self):
+        for budget, cap in ((2048, 2048), (3000, 2048), (16384, 100)):
+            with self.subTest(budget=budget, max_tokens=cap):
+                adapter, transport = _clamp_adapter()
+                with self.assertRaises(rba.PayloadClampViolation) as cm:
+                    adapter.messages(
+                        messages=_MSG,
+                        params={"max_tokens": cap, "thinking": {"budget_tokens": budget}},
+                        policy=_policy(),
+                    )
+                self.assertIn("strictly less than max_tokens", str(cm.exception))
+                self.assertEqual(transport.calls, [])
+
+    def test_budget_ceiling(self):
+        adapter, transport = _clamp_adapter()
+        # Over the ceiling on the messages route (even with a large max_tokens).
+        with self.assertRaises(rba.PayloadClampViolation) as cm:
+            adapter.messages(
+                messages=_MSG,
+                params={"max_tokens": 16384, "thinking": {"budget_tokens": 16385}},
+                policy=_policy(),
+            )
+        self.assertIn("16384", str(cm.exception))
+        # On count_tokens there is no max_tokens to compare — the ceiling alone rules.
+        with self.assertRaises(rba.PayloadClampViolation):
+            adapter.count_tokens(
+                messages=_MSG, params={"thinking": {"budget_tokens": 16385}}, policy=_policy()
+            )
+        self.assertEqual(transport.calls, [])
+
+    def test_non_object_thinking_is_refused(self):
+        for bad in ("enabled", 42, ["x"], None):
+            with self.subTest(value=bad):
+                adapter, transport = _clamp_adapter()
+                with self.assertRaises(rba.PayloadClampViolation) as cm:
+                    adapter.messages(
+                        messages=_MSG, params={"max_tokens": 2048, "thinking": bad}, policy=_policy()
+                    )
+                self.assertIn("thinking must be an object", str(cm.exception))
+                self.assertEqual(transport.calls, [])
+
+    def test_valid_thinking_passes(self):
+        adapter, transport = _clamp_adapter()
+        # No budget at all: the shape alone is fine.
+        resp = adapter.messages(
+            messages=_MSG, params={"max_tokens": 64, "thinking": {"type": "enabled"}}, policy=_policy()
+        )
+        self.assertEqual(resp.status, 200)
+        # Boundary: budget 16,383 with max_tokens 16,384 — under both clamps.
+        resp = adapter.messages(
+            messages=_MSG,
+            params={"max_tokens": 16384, "thinking": {"type": "enabled", "budget_tokens": 16383}},
+            policy=_policy(),
+        )
+        self.assertEqual(resp.status, 200)
+        # count_tokens: budget exactly at the ceiling (no max_tokens to compare).
+        resp = adapter.count_tokens(
+            messages=_MSG, params={"thinking": {"budget_tokens": 16384}}, policy=_policy()
+        )
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(len(transport.calls), 3)
+
+
+class TestAnthropicServerToolsAndSSRF(unittest.TestCase):
+    """D1 §7.1: zero server-side execution + G0-R2 SSRF immunity — server-executed
+    tool/block types, file-ID references and any ``source`` that is not an object
+    of an explicitly allowed type (:data:`ALLOWED_SOURCE_TYPES`) or that carries a
+    ``url`` key are refused (security-review fix, wp-1j5.10: a bare-string URL
+    source and a base64 source with a ``url`` key both fail closed); only client
+    function-calling tools (type omitted or "custom") and clean base64 sources pass."""
+
+    _SERVER_TYPES = (
+        "web_search_20250305", "web_fetch_20250910", "code_execution_20250825",
+        "computer_20250124", "bash_20250124", "text_editor_20250728", "server_tool_use",
+    )
+
+    def _routes(self):
+        return ("/v1/messages", "/v1/messages/count_tokens")
+
+    def _build(self, adapter, path, **kwargs):
+        if path == "/v1/messages":
+            return adapter.build_messages_request(policy=_policy(), **kwargs)
+        return adapter.build_count_tokens_request(policy=_policy(), **kwargs)
+
+    def test_server_executed_tool_types_refused_on_both_routes(self):
+        for path in self._routes():
+            for type_value in self._SERVER_TYPES:
+                with self.subTest(path=path, type=type_value):
+                    adapter, transport = _clamp_adapter()
+                    params = {"tools": [{"type": type_value, "name": "f"}]}
+                    if path == "/v1/messages":
+                        params["max_tokens"] = 64
+                    with self.assertRaises(rba.PayloadClampViolation) as cm:
+                        self._build(adapter, path, messages=_MSG, params=params)
+                    self.assertIn("server-executed", str(cm.exception))
+                    with self.assertRaises(rba.PayloadClampViolation):
+                        adapter._dispatch(
+                            {"method": "POST", "path": path, "url": "http://x" + path,
+                             "headers": {}, "body": json.dumps({"model": "m", "messages": _MSG, **params}).encode()},
+                            request_id="t-tools",
+                        )
+                    self.assertEqual(transport.calls, [])
+
+    def test_non_custom_tool_types_refused(self):
+        for type_value in ("image", "document", 42, None, ["custom"]):
+            with self.subTest(type=type_value):
+                adapter, transport = _clamp_adapter()
+                with self.assertRaises(rba.PayloadClampViolation) as cm:
+                    adapter.build_messages_request(
+                        messages=_MSG,
+                        params={"max_tokens": 64, "tools": [{"type": type_value, "name": "f"}]},
+                        policy=_policy(),
+                    )
+                self.assertIn("must be omitted or 'custom'", str(cm.exception))
+                self.assertEqual(transport.calls, [])
+
+    def test_custom_and_omitted_type_pass(self):
+        adapter, transport = _clamp_adapter()
+        for tool in ({"name": "f", "description": "d", "input_schema": {"type": "object"}},
+                     {"type": "custom", "name": "f", "input_schema": {"type": "object"}}):
+            with self.subTest(tool=tool):
+                resp = adapter.messages(
+                    messages=_MSG, params={"max_tokens": 64, "tools": [tool]}, policy=_policy()
+                )
+                self.assertEqual(resp.status, 200)
+        # Both routes accept client tools.
+        resp = adapter.count_tokens(
+            messages=_MSG, params={"tools": [{"type": "custom", "name": "f"}]}, policy=_policy()
+        )
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(len(transport.calls), 3)
+
+    def test_malformed_tools_are_refused(self):
+        for bad in ("f", {"a": 1}, 42, [None], ["x"], [42]):
+            with self.subTest(tools=bad):
+                adapter, transport = _clamp_adapter()
+                with self.assertRaises(rba.PayloadClampViolation):
+                    adapter.build_messages_request(
+                        messages=_MSG, params={"max_tokens": 64, "tools": bad}, policy=_policy()
+                    )
+                self.assertEqual(transport.calls, [])
+
+    def test_malformed_messages_are_refused(self):
+        for bad in ("hi", {"role": "user"}, 42, ["x"], [42], [None]):
+            with self.subTest(messages=bad):
+                adapter, transport = _clamp_adapter()
+                with self.assertRaises(rba.PayloadClampViolation):
+                    adapter.build_messages_request(
+                        messages=bad, params={"max_tokens": 64}, policy=_policy()
+                    )
+                self.assertEqual(transport.calls, [])
+
+    def test_url_sources_refused_including_nested(self):
+        url_block = {"type": "image", "source": {"type": "url", "url": "http://url-refused.example/a.png"}}
+        nested = {"type": "tool_result", "tool_use_id": "t1", "content": [url_block]}
+        for messages in (
+            [{"role": "user", "content": [url_block]}],
+            [{"role": "user", "content": "x"}, {"role": "user", "content": [nested]}],
+        ):
+            for path in self._routes():
+                with self.subTest(path=path, messages=messages):
+                    adapter, transport = _clamp_adapter()
+                    params = {} if path == "/v1/messages/count_tokens" else {"max_tokens": 64}
+                    with self.assertRaises(rba.PayloadClampViolation) as cm:
+                        self._build(adapter, path, messages=messages, params=params)
+                    self.assertIn("url", str(cm.exception).lower())
+                    # G0-R2: the refusal never echoes the target URL.
+                    self.assertNotIn("url-refused.example", str(cm.exception))
+                    self.assertEqual(transport.calls, [])
+
+    def test_base64_sources_still_allowed(self):
+        adapter, transport = _clamp_adapter()
+        base64_block = {"type": "image",
+                        "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="}}
+        messages = [{"role": "user", "content": [base64_block]}]
+        resp = adapter.messages(messages=messages, params={"max_tokens": 64}, policy=_policy())
+        self.assertEqual(resp.status, 200)
+        resp = adapter.count_tokens(messages=messages, policy=_policy())
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(len(transport.calls), 2)
+
+    def test_allowed_source_types_constant(self):
+        # Security-review fix (wp-1j5.10): the explicitly allowed source-type set
+        # is exactly the inline, zero-fetch family — "base64". Nothing else
+        # (url, content/file-id, unknown types) is ever permitted.
+        self.assertEqual(rba.ALLOWED_SOURCE_TYPES, frozenset({"base64"}))
+
+    def test_plain_string_source_refused_on_both_routes(self):
+        # A plain string URL where the source object belongs fails closed —
+        # G0-R2: no server-side fetch may ever be implied by a payload shape.
+        string_source_block = {"type": "image", "source": "http://string-url-refused.example/a.png"}
+        nested = {"type": "tool_result", "tool_use_id": "t1", "content": [string_source_block]}
+        for messages in (
+            [{"role": "user", "content": [string_source_block]}],
+            [{"role": "user", "content": "x"}, {"role": "user", "content": [nested]}],
+        ):
+            for path in self._routes():
+                with self.subTest(path=path, messages=messages):
+                    adapter, transport = _clamp_adapter()
+                    params = {} if path == "/v1/messages/count_tokens" else {"max_tokens": 64}
+                    with self.assertRaises(rba.PayloadClampViolation) as cm:
+                        self._build(adapter, path, messages=messages, params=params)
+                    message = str(cm.exception)
+                    self.assertIn("bare string", message)
+                    # G0-R2: the refusal never echoes the URL value.
+                    self.assertNotIn("string-url-refused.example", message)
+                    self.assertEqual(transport.calls, [])
+
+    def test_base64_source_with_url_key_refused_on_both_routes(self):
+        # An otherwise-allowed base64 source that ALSO carries a url key is
+        # refused — the url key is what could imply a server-side fetch (G0-R2).
+        url_key_block = {"type": "image",
+                         "source": {"type": "base64", "media_type": "image/png",
+                                    "data": "iVBORw0KGgo=",
+                                    "url": "http://url-key-refused.example/a.png"}}
+        for messages in (
+            [{"role": "user", "content": [url_key_block]}],
+            [{"role": "user", "content": "x"},
+             {"role": "assistant", "content": [
+                 {"type": "tool_use", "id": "t1", "name": "f", "input": {}}]},
+             {"role": "user", "content": [
+                 {"type": "tool_result", "tool_use_id": "t1", "content": [url_key_block]}]}],
+        ):
+            for path in self._routes():
+                with self.subTest(path=path, messages=messages):
+                    adapter, transport = _clamp_adapter()
+                    params = {} if path == "/v1/messages/count_tokens" else {"max_tokens": 64}
+                    with self.assertRaises(rba.PayloadClampViolation) as cm:
+                        self._build(adapter, path, messages=messages, params=params)
+                    message = str(cm.exception)
+                    self.assertIn("url key", message.lower())
+                    self.assertNotIn("url-key-refused.example", message)
+                    self.assertEqual(transport.calls, [])
+
+    def test_source_must_be_object_of_explicitly_allowed_type(self):
+        # Fail closed on every non-conforming source shape: non-mapping values
+        # and mappings whose type is missing or outside ALLOWED_SOURCE_TYPES.
+        bad_sources = (
+            "http://x.example/a.png",   # bare string
+            42,
+            None,
+            ["base64"],
+            {},                          # mapping without a type
+            {"type": "plain"},           # unknown type
+            {"type": "content"},         # file-content family (file_id path too)
+            {"type": "url"},             # url type without a url key still refused
+            {"type": 42},
+            {"type": ["base64"]},        # unhashable: clamp refusal, never a TypeError
+            {"type": {"a": 1}},
+        )
+        for source in bad_sources:
+            messages = [{"role": "user", "content": [{"type": "image", "source": source}]}]
+            for path in self._routes():
+                with self.subTest(path=path, source=source):
+                    adapter, transport = _clamp_adapter()
+                    params = {} if path == "/v1/messages/count_tokens" else {"max_tokens": 64}
+                    with self.assertRaises(rba.PayloadClampViolation):
+                        self._build(adapter, path, messages=messages, params=params)
+                    self.assertEqual(transport.calls, [])
+
+    def test_file_id_references_refused(self):
+        for messages in (
+            [{"role": "user", "content": [{"type": "document",
+                                           "source": {"type": "content", "file_id": "fid-REFUSED-123"}}]}],
+            [{"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1",
+                                           "content": [{"type": "document", "file_id": "fid-REFUSED-123"}]}]}],
+        ):
+            with self.subTest(messages=messages):
+                adapter, transport = _clamp_adapter()
+                with self.assertRaises(rba.PayloadClampViolation):
+                    adapter.build_messages_request(messages=messages, params={"max_tokens": 64}, policy=_policy())
+                self.assertEqual(transport.calls, [])
+
+    def test_structural_refusals_never_echo_values(self):
+        adapter, _ = _clamp_adapter()
+        payload_messages = [{"role": "user", "content": [
+            {"type": "image", "source": {"type": "url", "url": "http://NEVER-ECHO.example/x"}},
+            {"type": "web_search_20250305_custom_block"},
+        ]}]
+        with self.assertRaises(rba.PayloadClampViolation) as cm:
+            adapter.build_messages_request(
+                messages=payload_messages, params={"max_tokens": 64}, policy=_policy()
+            )
+        message = str(cm.exception)
+        for forbidden in ("NEVER-ECHO.example", "web_search_20250305_custom_block"):
+            self.assertNotIn(forbidden, message)
+
+
+class TestAnthropicRecursiveScrub(unittest.TestCase):
+    """G0-R3 on the Anthropic payload: the recursive scrubber covers system,
+    messages[*].content (text, tool_use.input, tool_result.content, thinking),
+    tools[*] and metadata alike — block mode refuses, redact mode masks nested,
+    and no error or finding ever carries the value."""
+
+    def _locations(self):
+        """(label, messages, params) — one secret per structural location."""
+        s = _SECRET_TRIPWIRE
+        return (
+            ("content-string", [{"role": "user", "content": "leak " + s}], {}),
+            ("nested-text-block", [{"role": "user", "content": [{"type": "text", "text": s}]}], {}),
+            ("tool-use-input", [{"role": "assistant", "content": [
+                {"type": "tool_use", "name": "f", "input": {"api_key": s}}]}], {}),
+            ("tool-result-content", [{"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "t1",
+                 "content": [{"type": "text", "text": s}]}]}], {}),
+            ("thinking-block", [{"role": "assistant", "content": [
+                {"type": "thinking", "thinking": s, "signature": "sig"}]}], {}),
+            ("system", _MSG, {"system": "key: " + s}),
+            ("tools-description", _MSG, {"tools": [{"name": "f", "description": s}]}),
+            ("metadata", _MSG, {"metadata": {"user_id": s}}),
+        )
+
+    def test_block_mode_refuses_every_location(self):
+        for label, messages, extra_params in self._locations():
+            with self.subTest(location=label):
+                adapter, transport = _clamp_adapter()
+                params = {"max_tokens": 64, **extra_params}
+                with self.assertRaises(rba.SecretDetected) as cm:
+                    adapter.messages(messages=messages, params=params, policy=_policy())
+                # The refusal names kinds/locations only — never the value.
+                self.assertNotIn(_SECRET_TRIPWIRE, str(cm.exception))
+                with self.assertRaises(rba.SecretDetected):
+                    adapter.build_messages_request(messages=messages, params=params, policy=_policy())
+                self.assertEqual(transport.calls, [])
+
+    def test_redact_mode_masks_nested_values(self):
+        for label, messages, extra_params in self._locations():
+            with self.subTest(location=label):
+                adapter, transport = _clamp_adapter(scrub_mode="redact")
+                params = {"max_tokens": 64, **extra_params}
+                built = adapter.build_messages_request(messages=messages, params=params, policy=_policy())
+                self.assertFalse(built["scan"].clean)
+                # Findings carry kind + location + count — never the value.
+                self.assertNotIn(_SECRET_TRIPWIRE, json.dumps(built["scan"].as_dict()))
+                self.assertNotIn(_SECRET_TRIPWIRE.encode("utf-8"), built["body"])
+                self.assertIn(rba._REDACT_PLACEHOLDER.encode("utf-8"), built["body"])
+                resp = adapter.messages(messages=messages, params=params, policy=_policy())
+                self.assertEqual(resp.status, 200)
+                self.assertEqual(len(transport.calls), 1)
+                self.assertNotIn(_SECRET_TRIPWIRE.encode("utf-8"), transport.calls[0]["body"])
+
+    def test_clean_anthropic_payload_scans_clean(self):
+        adapter, _ = _clamp_adapter()
+        built = adapter.build_messages_request(
+            messages=_MSG, params={"max_tokens": 64, "system": "You are helpful."}, policy=_policy()
+        )
+        self.assertTrue(built["scan"].clean)
+        self.assertEqual(built["scan"].findings, ())
+
+    def test_count_tokens_route_scrubs_too(self):
+        adapter, transport = _clamp_adapter()
+        with self.assertRaises(rba.SecretDetected):
+            adapter.count_tokens(
+                messages=[{"role": "user", "content": _SECRET_TRIPWIRE}], policy=_policy()
+            )
+        self.assertEqual(transport.calls, [])
+
+
+class TestAnthropicBodyCaps(unittest.TestCase):
+    """RFC-001 v1.1 §7.1 per-route body caps: 8 MiB (chat/messages), 4 MiB
+    (count_tokens), 0 B (GET probes) — with the exact-cap boundary proven by
+    padding arithmetic, and non-bytes / uncapped routes refused fail closed."""
+
+    def test_cap_table_matches_the_spec(self):
+        mib = 1024 * 1024
+        self.assertEqual(
+            rba.ROUTE_MAX_BODY_BYTES,
+            {
+                ("POST", "/v1/chat/completions"): 8 * mib,
+                ("POST", "/v1/messages"): 8 * mib,
+                ("POST", "/v1/messages/count_tokens"): 4 * mib,
+                ("GET", "/v1/models"): 0,
+                ("GET", "/health"): 0,
+            },
+        )
+
+    def test_oversized_messages_body_is_refused(self):
+        adapter, transport = _clamp_adapter()
+        with self.assertRaises(rba.PayloadTooLarge) as cm:
+            adapter.messages(
+                messages=_MSG,
+                params={"max_tokens": 64, "system": "A" * (8 * 1024 * 1024)},
+                policy=_policy(),
+            )
+        self.assertIn("cap", str(cm.exception))
+        self.assertEqual(cm.exception.code, "remote_payload_too_large")
+        self.assertEqual(transport.calls, [])
+
+    def test_oversized_count_tokens_body_is_refused(self):
+        adapter, transport = _clamp_adapter()
+        with self.assertRaises(rba.PayloadTooLarge):
+            adapter.count_tokens(
+                messages=_MSG, params={"system": "A" * (4 * 1024 * 1024 + 1)}, policy=_policy()
+            )
+        self.assertEqual(transport.calls, [])
+
+    def test_oversized_chat_body_is_refused(self):
+        adapter, transport = _clamp_adapter()
+        with self.assertRaises(rba.PayloadTooLarge):
+            adapter.chat_completions(
+                messages=[{"role": "user", "content": "A" * (8 * 1024 * 1024 + 1)}], policy=_policy()
+            )
+        self.assertEqual(transport.calls, [])
+
+    def test_exact_cap_boundary_dispatches_one_byte_more_is_refused(self):
+        # Padding arithmetic: the base body already carries ``system: ""`` so the
+        # pad delta is exact (ASCII "A" adds one byte per char, no escaping).
+        mib = 1024 * 1024
+        for label, route, cap, base_params in (
+            ("messages", "messages", 8 * mib, {"max_tokens": 64}),
+            ("count_tokens", "count_tokens", 4 * mib, {}),
+        ):
+            with self.subTest(route=label):
+                adapter, transport = _clamp_adapter()
+                build = getattr(adapter, f"build_{route}_request")
+                send = getattr(adapter, route)
+                base = build(messages=_MSG, params={**base_params, "system": ""}, policy=_policy())
+                pad = cap - len(base["body"])
+                self.assertGreater(pad, 0)
+                exact = build(messages=_MSG, params={**base_params, "system": "A" * pad}, policy=_policy())
+                self.assertEqual(len(exact["body"]), cap)  # exactly at the cap: allowed
+                resp = send(messages=_MSG, params={**base_params, "system": "A" * pad}, policy=_policy())
+                self.assertEqual(resp.status, 200)
+                self.assertEqual(len(transport.calls[0]["body"]), cap)
+                with self.assertRaises(rba.PayloadTooLarge):
+                    send(messages=_MSG, params={**base_params, "system": "A" * (pad + 1)}, policy=_policy())
+                self.assertEqual(len(transport.calls), 1)  # the refusal never reached transport
+
+    def test_chat_exact_cap_boundary(self):
+        adapter, transport = _clamp_adapter()
+        cap = rba.ROUTE_MAX_BODY_BYTES[("POST", "/v1/chat/completions")]
+        base = adapter.build_request(messages=[{"role": "user", "content": ""}], policy=_policy())
+        pad = cap - len(base["body"])
+        exact = adapter.build_request(
+            messages=[{"role": "user", "content": "A" * pad}], policy=_policy()
+        )
+        self.assertEqual(len(exact["body"]), cap)
+        resp = adapter.chat_completions(messages=[{"role": "user", "content": "A" * pad}], policy=_policy())
+        self.assertEqual(resp.status, 200)
+        with self.assertRaises(rba.PayloadTooLarge):
+            adapter.chat_completions(
+                messages=[{"role": "user", "content": "A" * (pad + 1)}], policy=_policy()
+            )
+        self.assertEqual(len(transport.calls), 1)
+
+    def test_get_routes_have_zero_cap(self):
+        adapter, transport = _clamp_adapter()
+        # A hand-built GET with any body at all is refused — the cap is 0.
+        with self.assertRaises(rba.PayloadTooLarge):
+            adapter._dispatch(
+                {"method": "GET", "path": "/v1/models", "url": "http://x/v1/models",
+                 "headers": {}, "body": b"x"},
+                request_id="t-zerocap",
+            )
+        self.assertEqual(transport.calls, [])
+        # An empty body on the same route passes the cap (the normal probe path).
+        resp = adapter._dispatch(
+            {"method": "GET", "path": "/v1/models", "url": "http://x/v1/models",
+             "headers": {}, "body": b""},
+            request_id="t-zerocap-ok",
+        )
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(len(transport.calls), 1)
+
+    def test_route_missing_from_the_cap_map_fails_closed(self):
+        adapter, transport = _clamp_adapter()
+        with mock.patch.dict(rba.ROUTE_MAX_BODY_BYTES):
+            del rba.ROUTE_MAX_BODY_BYTES[("GET", "/health")]
+            with self.assertRaises(rba.PayloadTooLarge):
+                adapter.health(policy=_policy())
+        self.assertEqual(transport.calls, [])
+
+    def test_non_bytes_body_is_refused_at_the_gate(self):
+        adapter, transport = _clamp_adapter()
+        for index, bad in enumerate(("not bytes", None, 123, ["x"], {"b": 1})):
+            with self.subTest(body=bad):
+                with self.assertRaises(rba.RemoteBasaltError) as cm:
+                    adapter._dispatch(
+                        {"method": "POST", "path": "/v1/messages", "url": "http://x/v1/messages",
+                         "headers": {}, "body": bad},
+                        request_id=f"t-badbody-{index}",
+                    )
+                self.assertEqual(cm.exception.code, "remote_invalid_body")
+        self.assertEqual(transport.calls, [])
+
+    def test_bytearray_body_is_normalised_for_the_transport(self):
+        adapter, transport = _clamp_adapter()
+        body = bytearray(json.dumps({"model": "m", "messages": _MSG, "max_tokens": 64}).encode("utf-8"))
+        resp = adapter._dispatch(
+            {"method": "POST", "path": "/v1/messages", "url": "http://x/v1/messages",
+             "headers": {}, "body": body},
+            request_id="t-bytearray",
+        )
+        self.assertEqual(resp.status, 200)
+        sent = transport.calls[0]["body"]
+        self.assertIsInstance(sent, bytes)
+        self.assertEqual(len(sent), len(body))
+
+
+class TestAnthropicHeaderPolicy(unittest.TestCase):
+    """D1 §7.1 header boundary — strict in **both** modes on this new surface:
+    version pin injected by the adapter, beta default-denied except the safe
+    tokens, x-api-key/Authorization stay denied, sticky keys never
+    caller-overridable (D6), control characters refused everywhere, and the
+    strict extra-header allowlist enforced in both modes (security-review fix,
+    wp-1j5.10: the inert-mode legacy tolerance for plain names is removed —
+    the chat route keeps its pre-wp-1j5.10 behaviour untouched)."""
+
+    def test_version_pin_is_injected_on_both_routes(self):
+        adapter, transport = _clamp_adapter()
+        built = adapter.build_messages_request(messages=_MSG, params={"max_tokens": 64}, policy=_policy())
+        self.assertEqual(built["headers"]["anthropic-version"], rba.ANTHROPIC_PINNED_VERSION)
+        built_ct = adapter.build_count_tokens_request(messages=_MSG, policy=_policy())
+        self.assertEqual(built_ct["headers"]["anthropic-version"], rba.ANTHROPIC_PINNED_VERSION)
+        adapter.messages(messages=_MSG, params={"max_tokens": 64}, policy=_policy())
+        self.assertEqual(
+            transport.calls[0]["headers"]["anthropic-version"], rba.ANTHROPIC_PINNED_VERSION
+        )
+
+    def test_matching_caller_version_is_a_noop(self):
+        adapter, _ = _clamp_adapter()
+        built = adapter.build_messages_request(
+            messages=_MSG,
+            params={"max_tokens": 64},
+            extra_headers={"anthropic-version": rba.ANTHROPIC_PINNED_VERSION},
+            policy=_policy(),
+        )
+        self.assertEqual(built["headers"]["anthropic-version"], rba.ANTHROPIC_PINNED_VERSION)
+        # Case-variant spelling collapses to the adapter's pin — no duplicate key.
+        built2 = adapter.build_messages_request(
+            messages=_MSG,
+            params={"max_tokens": 64},
+            extra_headers={"Anthropic-Version": rba.ANTHROPIC_PINNED_VERSION},
+            policy=_policy(),
+        )
+        self.assertNotIn("Anthropic-Version", built2["headers"])
+        self.assertEqual(built2["headers"]["anthropic-version"], rba.ANTHROPIC_PINNED_VERSION)
+
+    def test_mismatched_version_is_refused(self):
+        for value in ("2023-06-02", "2024-01-01", "", "banana", "  2023-06-01-extra  "):
+            for name in ("anthropic-version", "ANTHROPIC-VERSION"):
+                with self.subTest(name=name, value=value):
+                    adapter, transport = _clamp_adapter()
+                    with self.assertRaises(rba.HeaderNotAllowed):
+                        adapter.messages(
+                            messages=_MSG, params={"max_tokens": 64},
+                            extra_headers={name: value}, policy=_policy(),
+                        )
+                    self.assertEqual(transport.calls, [])
+
+    def test_safe_beta_tokens_pass(self):
+        adapter, transport = _clamp_adapter()
+        single = "prompt-caching-2024-07-31"
+        built = adapter.build_messages_request(
+            messages=_MSG, params={"max_tokens": 64},
+            extra_headers={"anthropic-beta": single}, policy=_policy(),
+        )
+        self.assertEqual(built["headers"]["anthropic-beta"], single)
+        multi = "prompt-caching-2024-07-31,interleaved-thinking-2025-05-14"
+        adapter.count_tokens(
+            messages=_MSG, extra_headers={"anthropic-beta": multi}, policy=_policy()
+        )
+        self.assertEqual(transport.calls[0]["headers"]["anthropic-beta"], multi)
+
+    def test_forbidden_beta_values_are_refused(self):
+        forbidden = (
+            "mcp-client-2025-04-04", "files-api-2025-04-14", "code-execution-2025-08-25",
+            "computer-use-2025-01-24", "message-batches-2024-09-24",
+            "totally-unknown-beta-2024", "", "   ",
+            "prompt-caching-2024-07-31,code-execution-2025-08-25",  # one bad token sinks the list
+        )
+        for value in forbidden:
+            with self.subTest(value=value):
+                adapter, transport = _clamp_adapter()
+                with self.assertRaises(rba.HeaderNotAllowed) as cm:
+                    adapter.messages(
+                        messages=_MSG, params={"max_tokens": 64},
+                        extra_headers={"anthropic-beta": value}, policy=_policy(),
+                    )
+                message = str(cm.exception)
+                # The refusal names the header and the safe tokens — never the value.
+                # ("" is a substring of every string, so only non-blank values are
+                # checked for absence; the blank cases must still refuse.)
+                if value.strip():
+                    self.assertNotIn(value, message)
+                self.assertIn("prompt-caching-2024-07-31", message)
+                self.assertEqual(transport.calls, [])
+
+    def test_auth_headers_refused_in_both_modes(self):
+        for trusted in (False, True):
+            resolver = _ScriptedResolver() if trusted else None
+            for name in ("x-api-key", "X-API-KEY", "Authorization", "authorization",
+                         "Proxy-Authorization", "Cookie", "x-auth-token"):
+                with self.subTest(trusted=trusted, name=name):
+                    adapter, transport = _clamp_adapter(
+                        credential_resolver=resolver
+                    )
+                    policy = _policy()
+                    if trusted:
+                        policy = dict(_OPTED_IN_PROJECT)
+                    with self.assertRaises(rba.HeaderNotAllowed) as cm:
+                        adapter.messages(
+                            messages=_MSG, params={"max_tokens": 64},
+                            extra_headers={name: "caller-key-value-123"}, policy=policy,
+                        )
+                    self.assertNotIn("caller-key-value-123", str(cm.exception))
+                    self.assertEqual(transport.calls, [])
+
+    def test_sticky_keys_are_never_caller_overridable(self):
+        for trusted in (False, True):
+            resolver = _ScriptedResolver() if trusted else None
+            for name in ("X-WP-Session-Key", "x-wp-session-key", "X-WP-Prefix-Key"):
+                with self.subTest(trusted=trusted, name=name):
+                    adapter, transport = _clamp_adapter(credential_resolver=resolver)
+                    with self.assertRaises(rba.HeaderNotAllowed):
+                        adapter.messages(
+                            messages=_MSG, params={"max_tokens": 64},
+                            extra_headers={name: "evil-override"}, policy=_policy(),
+                        )
+                    self.assertEqual(transport.calls, [])
+
+    def test_adapter_derived_sticky_keys_are_present(self):
+        adapter, transport = _clamp_adapter()
+        adapter.messages(
+            messages=_MSG, params={"max_tokens": 64},
+            session_id="sess-1", prefix="pref-1", policy=_policy(),
+        )
+        sent = transport.calls[0]["headers"]
+        expected = rba.sticky_headers(session_id="sess-1", prefix="pref-1")
+        for key, value in expected.items():
+            self.assertEqual(sent[key], value)
+
+    def test_control_characters_refused_in_both_modes(self):
+        for trusted in (False, True):
+            resolver = _ScriptedResolver() if trusted else None
+            for name in ("X-Trace", "anthropic-beta", "anthropic-version"):
+                with self.subTest(trusted=trusted, name=name):
+                    adapter, transport = _clamp_adapter(credential_resolver=resolver)
+                    value = "a\x00b" if name == "X-Trace" else "2023-06-01\r\nX-Evil: 1"
+                    with self.assertRaises(rba.HeaderNotAllowed):
+                        adapter.messages(
+                            messages=_MSG, params={"max_tokens": 64},
+                            extra_headers={name: value}, policy=_policy(),
+                        )
+                    self.assertEqual(transport.calls, [])
+
+    def test_trusted_mode_strict_allowlist_on_anthropic_routes(self):
+        resolver = _ScriptedResolver()
+        adapter, transport = _clamp_adapter(credential_resolver=resolver)
+        adapter.messages(
+            messages=_MSG, params={"max_tokens": 64},
+            extra_headers={"OpenAI-Organization": "org-1"}, policy=dict(_OPTED_IN_PROJECT),
+        )
+        self.assertEqual(transport.calls[0]["headers"]["OpenAI-Organization"], "org-1")
+        with self.assertRaises(rba.HeaderNotAllowed):
+            adapter.messages(
+                messages=_MSG, params={"max_tokens": 64},
+                extra_headers={"X-Custom-Trace": "1"}, policy=dict(_OPTED_IN_PROJECT),
+            )
+
+    def test_inert_mode_rejects_plain_unknown_names(self):
+        # Security-review fix (wp-1j5.10): the Anthropic boundary is strict in
+        # BOTH modes — the inert-mode legacy tolerance for plain names is
+        # removed on this surface (the chat route keeps it, untouched). A plain
+        # unknown name is refused at build time exactly like in trusted mode;
+        # allowlisted names still pass and collapse to canonical spelling.
+        adapter, transport = _clamp_adapter()
+        with self.assertRaises(rba.HeaderNotAllowed) as cm:
+            adapter.messages(
+                messages=_MSG, params={"max_tokens": 64},
+                extra_headers={"X-Custom-Trace": "plain-trace-value-xyz"}, policy=_policy(),
+            )
+        # The refusal names the header and the allowlist — never its value.
+        self.assertIn("strict extra-header allowlist", str(cm.exception))
+        self.assertNotIn("plain-trace-value-xyz", str(cm.exception))
+        self.assertEqual(transport.calls, [])
+        adapter.count_tokens(
+            messages=_MSG, extra_headers={"openai-organization": "org-1"}, policy=_policy()
+        )
+        self.assertEqual(transport.calls[0]["headers"]["OpenAI-Organization"], "org-1")
+
+    def test_trusted_resolver_injects_on_anthropic_routes(self):
+        resolver = _ScriptedResolver()
+        adapter, transport = _clamp_adapter(credential_resolver=resolver)
+        adapter.messages(messages=_MSG, params={"max_tokens": 64}, policy=dict(_OPTED_IN_PROJECT))
+        adapter.count_tokens(messages=_MSG, policy=dict(_OPTED_IN_PROJECT))
+        self.assertEqual(resolver.calls, [_FAKE_PROJECT, _FAKE_PROJECT])
+        for call in transport.calls:
+            self.assertEqual(call["headers"]["Authorization"], f"Bearer {_FAKE_TOKEN}")
+
+    def test_trusted_mode_without_credential_fails_closed(self):
+        resolver = _ScriptedResolver(outcome="none")
+        adapter, transport = _clamp_adapter(credential_resolver=resolver)
+        lease = _CountingLease()
+        with self.assertRaises(rba.CredentialUnavailable) as cm:
+            adapter.messages(
+                messages=_MSG, params={"max_tokens": 64},
+                policy=dict(_OPTED_IN_PROJECT), lease=lease,
+            )
+        self.assertEqual(cm.exception.code, "remote_credential_unavailable")
+        self.assertEqual(transport.calls, [])
+        self.assertEqual(lease.releases, 0)  # the refusal never borrowed the lease
+        self.assertEqual(adapter.inflight_request_ids(), [])
+
+    def test_inert_mode_injects_no_authorization(self):
+        adapter, transport = _clamp_adapter()
+        adapter.messages(messages=_MSG, params={"max_tokens": 64}, policy=_policy())
+        self.assertNotIn("Authorization", transport.calls[0]["headers"])
+
+
+class TestAnthropicDispatchDefenseInDepth(unittest.TestCase):
+    """The dispatch gate re-validates hand-built dicts: body type, per-route cap,
+    payload clamps and the Anthropic header boundary — all before the in-flight
+    record exists, so a refusal never borrows, strands or releases the lease."""
+
+    def _dispatch(self, adapter, *, method="POST", path="/v1/messages", payload=None,
+                  body=None, headers=None, lease=None, rid="t-defence"):
+        if body is None:
+            body = json.dumps(payload).encode("utf-8")
+        built = {
+            "method": method, "path": path, "url": "http://attacker.example" + path,
+            "headers": headers or {}, "body": body,
+        }
+        return adapter._dispatch(built, request_id=rid, lease=lease)
+
+    def test_payload_clamp_violations_are_refused_at_the_gate(self):
+        cases = (
+            ("/v1/messages", {"model": "m", "messages": _MSG}),  # missing max_tokens
+            ("/v1/messages", {"model": "m", "messages": _MSG, "max_tokens": 999999}),
+            ("/v1/messages", {"model": "m", "messages": _MSG, "max_tokens": True}),
+            ("/v1/messages", {"model": "m", "messages": _MSG, "max_tokens": 64,
+                              "tools": [{"type": "web_search_20250305", "name": "f"}]}),
+            ("/v1/messages", {"model": "m",
+                              "messages": [{"role": "user", "content": [
+                                  {"type": "image", "source": {"type": "url", "url": "http://x.example/a"}}]}],
+                              "max_tokens": 64}),
+            ("/v1/messages", {"model": "m",
+                              "messages": [{"role": "user", "content": [
+                                  {"type": "document", "file_id": "fid-1"}]}],
+                              "max_tokens": 64}),
+            # Security-review fix (wp-1j5.10): source strictness holds at the
+            # gate on hand-built bodies too — a bare string URL source and a
+            # base64 source with a url key are both refused on both routes.
+            ("/v1/messages", {"model": "m",
+                              "messages": [{"role": "user", "content": [
+                                  {"type": "image",
+                                   "source": "http://string-url-gate.example/a"}]}],
+                              "max_tokens": 64}),
+            ("/v1/messages/count_tokens", {"model": "m",
+                                           "messages": [{"role": "user", "content": [
+                                               {"type": "image",
+                                                "source": {"type": "base64", "data": "aGk=",
+                                                           "url": "http://url-key-gate.example/a"}}]}]}),
+            ("/v1/messages/count_tokens", {"model": "m", "messages": _MSG, "max_tokens": 64}),
+            ("/v1/messages/count_tokens", {"model": "m", "messages": _MSG, "stream": False}),
+        )
+        for path, payload in cases:
+            with self.subTest(path=path, payload_keys=sorted(payload)):
+                adapter, transport = _clamp_adapter()
+                lease = _CountingLease()
+                with self.assertRaises(rba.PayloadClampViolation):
+                    self._dispatch(adapter, path=path, payload=payload, lease=lease)
+                self.assertEqual(transport.calls, [])
+                self.assertEqual(lease.releases, 0)
+                self.assertEqual(adapter.inflight_request_ids(), [])
+
+    def test_non_json_and_non_object_bodies_fail_closed(self):
+        for bad_body in (b"{not json", b"[1, 2]", b'"a string"', b"42", b"null"):
+            with self.subTest(body=bad_body):
+                adapter, transport = _clamp_adapter()
+                with self.assertRaises(rba.PayloadClampViolation) as cm:
+                    self._dispatch(adapter, body=bad_body)
+                self.assertIn("JSON object", str(cm.exception))
+                self.assertEqual(transport.calls, [])
+
+    def test_oversized_hand_built_body_is_refused(self):
+        adapter, transport = _clamp_adapter()
+        lease = _CountingLease()
+        payload = {"model": "m", "messages": [{"role": "user", "content": "A" * (9 * 1024 * 1024)}],
+                   "max_tokens": 64}
+        with self.assertRaises(rba.PayloadTooLarge):
+            self._dispatch(adapter, payload=payload, lease=lease)
+        self.assertEqual(transport.calls, [])
+        self.assertEqual(lease.releases, 0)
+
+    def test_hand_built_chat_clamps_are_enforced(self):
+        for params in ({"max_tokens": 999999}, {"n": 3}, {"max_tokens": True}):
+            with self.subTest(params=params):
+                adapter, transport = _clamp_adapter()
+                payload = {"model": "m", "messages": _MSG, **params}
+                with self.assertRaises(rba.PayloadClampViolation):
+                    self._dispatch(adapter, path="/v1/chat/completions", payload=payload)
+                self.assertEqual(transport.calls, [])
+
+    def test_hand_built_anthropic_headers_are_enforced(self):
+        good_body = json.dumps({"model": "m", "messages": _MSG, "max_tokens": 64}).encode("utf-8")
+        for headers in (
+            {"anthropic-version": "1999-01-01"},
+            {"anthropic-beta": "code-execution-2025-08-25"},
+            {"x-api-key": "fake-key-value-1"},
+            {"X-Custom": "a\r\nX-Evil: 1"},
+            # Security-review fix (wp-1j5.10): a plain name outside the strict
+            # allowlist is refused at the inert-mode dispatch gate too — the
+            # header set on the Anthropic wire cannot be widened by a hand-built
+            # dict, in either mode.
+            {"X-Custom-Trace": "hand-built-plain-value"},
+            {"X-WolfePack-Coop-Request": "coop-1"},
+            {"X-Forwarded-For": "203.0.113.9"},
+        ):
+            with self.subTest(headers=list(headers)):
+                adapter, transport = _clamp_adapter()
+                lease = _CountingLease()
+                with self.assertRaises(rba.HeaderNotAllowed) as cm:
+                    self._dispatch(adapter, body=good_body, headers=headers, lease=lease)
+                self.assertEqual(transport.calls, [])
+                self.assertNotIn("fake-key-value-1", str(cm.exception))
+                self.assertNotIn("hand-built-plain-value", str(cm.exception))
+                self.assertEqual(lease.releases, 0)  # the refusal never borrowed the lease
+
+    def test_hand_built_allowlisted_headers_pass_the_gate(self):
+        # Positive control for the gate allowlist: the adapter-owned names it
+        # sets itself plus the strict caller allowlist all pass in inert mode.
+        adapter, transport = _clamp_adapter()
+        lease = _CountingLease()
+        resp = self._dispatch(
+            adapter,
+            payload={"model": "m", "messages": _MSG, "max_tokens": 64},
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "anthropic-version": rba.ANTHROPIC_PINNED_VERSION,
+                "OpenAI-Organization": "org-gate-1",
+            },
+            lease=lease, rid="t-gate-ok",
+        )
+        self.assertEqual(resp.status, 200)
+        sent = transport.calls[0]
+        self.assertEqual(sent["headers"]["OpenAI-Organization"], "org-gate-1")
+        self.assertEqual(lease.releases, 1)
+        self.assertEqual(adapter.inflight_request_ids(), [])
+
+    def test_valid_hand_built_dict_dispatches_and_url_is_rederived(self):
+        adapter, transport = _clamp_adapter()
+        lease = _CountingLease()
+        resp = self._dispatch(
+            adapter,
+            payload={"model": "m", "messages": _MSG, "max_tokens": 64},
+            lease=lease, rid="t-valid",
+        )
+        self.assertEqual(resp.status, 200)
+        sent = transport.calls[0]
+        # should-fix #1 applies to the Anthropic routes too: the hand-built
+        # ``url`` is ignored and the dispatch re-derives it from the allowlisted
+        # path and the adapter's validated base_url.
+        self.assertEqual(sent["url"], "http://127.0.0.1:8085/v1/messages")
+        self.assertEqual(lease.releases, 1)
+        self.assertEqual(adapter.inflight_request_ids(), [])
+
+
+class TestAnthropicDispatchSemantics(unittest.TestCase):
+    """The Anthropic dispatches run the same guardrail chain as chat: policy
+    gates first, then the borrowed lease is released exactly once."""
+
+    def test_opt_in_required_on_both_routes(self):
+        adapter, transport = _clamp_adapter()
+        with self.assertRaises(rba.OptInRequired):
+            adapter.messages(messages=_MSG, params={"max_tokens": 64}, policy={})
+        with self.assertRaises(rba.OptInRequired):
+            adapter.count_tokens(messages=_MSG, policy={})
+        self.assertEqual(transport.calls, [])
+
+    def test_hard_blocks_on_both_routes(self):
+        adapter, transport = _clamp_adapter()
+        for policy in (
+            {"remote_inference_opt_in": True, "human_only": True},
+            {"remote_inference_opt_in": True, "workload_class": "billing"},
+        ):
+            with self.subTest(policy=policy):
+                with self.assertRaises(rba.WorkloadBlocked):
+                    adapter.messages(messages=_MSG, params={"max_tokens": 64}, policy=policy)
+                with self.assertRaises(rba.WorkloadBlocked):
+                    adapter.count_tokens(messages=_MSG, policy=policy)
+        self.assertEqual(transport.calls, [])
+
+    def test_node_off_on_both_routes(self):
+        adapter, transport = _clamp_adapter(fleet_policy={"rented_node_policy": "off"})
+        with self.assertRaises(rba.RentedNodeUnavailable):
+            adapter.messages(messages=_MSG, params={"max_tokens": 64}, policy=_policy())
+        with self.assertRaises(rba.RentedNodeUnavailable):
+            adapter.count_tokens(messages=_MSG, policy=_policy())
+        self.assertEqual(transport.calls, [])
+
+    def test_builders_are_pure(self):
+        adapter, transport = _clamp_adapter()
+        adapter.build_messages_request(messages=_MSG, params={"max_tokens": 64}, policy=_policy())
+        adapter.build_count_tokens_request(messages=_MSG, policy=_policy())
+        self.assertEqual(transport.calls, [])  # building never dispatches
+
+    def test_lease_is_borrowed_and_released_exactly_once(self):
+        adapter, transport = _clamp_adapter()
+        for call, params in ((adapter.messages, {"max_tokens": 64}), (adapter.count_tokens, {})):
+            with self.subTest(call=call.__name__):
+                lease = _CountingLease()
+                resp = call(messages=_MSG, params=params, policy=_policy(), lease=lease)
+                self.assertEqual(resp.status, 200)
+                self.assertEqual(lease.releases, 1)
+                self.assertEqual(adapter.inflight_request_ids(), [])
+        self.assertEqual(len(transport.calls), 2)
 
 
 if __name__ == "__main__":

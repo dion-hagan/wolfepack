@@ -7,10 +7,15 @@ This is the **Option B** thin adapter from `docs/specs/rented-5090-inference-pil
 place a Pup's request can leave the machine for a rented GPU, so every guardrail
 that protects the egress boundary lives here and **fails closed**:
 
-1. **L7 route allowlist (``G0-R1``, seam S1).** Only ``POST /v1/chat/completions``,
-   ``GET /v1/models`` and ``GET /health`` may be dispatched. Any other method/path
-   — including the Anthropic surface (``/v1/messages``), which delta **D1** still
-   leaves unresolved — is rejected *before* any transport call.
+1. **L7 route allowlist (``G0-R1``, seam S1; RFC-001 v1.1 D1 §7.1).** Only the
+   exact five-route set may be dispatched: ``POST /v1/chat/completions``,
+   ``POST /v1/messages``, ``POST /v1/messages/count_tokens``, ``GET /v1/models``
+   and ``GET /health``. Any other method/path — ``/v1/messages/batches``,
+   ``/v1/files``, ``/v1/complete``, ``/v1/completions``, ``/v1/embeddings``,
+   ``/tokenize``, ``/admin``, ``/metrics``, path traversal, query smuggling — is
+   rejected *before* any transport call. The two Anthropic routes are admitted
+   **only** under the fail-closed clamps of item 7; a bare route match is never
+   sufficient.
 2. **Strict opt-in, default-deny (seam S6/D3).** A project must set
    ``remote_inference_opt_in=True``. Independently of that, ``human_only``
    projects, private commercial repos, and any ``P0``/``security``/``auth``/
@@ -62,6 +67,32 @@ that protects the egress boundary lives here and **fails closed**:
    and only a fingerprint — never the token — is ever recorded. **Default-off:**
    with no resolver wired and a hermetic transport the adapter stays inert,
    exactly as before.
+7. **Route payload clamps (RFC-001 v1.1 §2.2.3 / §7.1, D1).** Every admitted
+   route carries fail-closed payload clamps, re-asserted on the final body bytes
+   at the dispatch gate so a hand-built request cannot smuggle past them:
+   ``POST /v1/chat/completions`` clamps ``max_tokens`` to an explicit integer in
+   ``1..16,384`` and enforces ``n == 1`` (strict integer handling — a boolean is
+   never a count); ``POST /v1/messages`` requires an explicit integer
+   ``max_tokens`` in ``1..16,384``, bounds ``thinking.budget_tokens`` below
+   ``max_tokens``, allowlists the top-level fields (unknown control fields such
+   as ``mcp_servers``/``container``/``service_tier`` are refused), and rejects
+   server-executed tool types, every ``file_id`` reference and any ``source``
+   that is not an object of an explicitly allowed type
+   (:data:`ALLOWED_SOURCE_TYPES`) carrying no ``url`` key — a bare-string URL
+   source and a base64 source with a ``url`` key are both refused on both
+   Anthropic routes (zero server-side execution; G0-R2 SSRF immunity);
+   ``POST /v1/messages/count_tokens`` is read-only — its field allowlist
+   excludes every generation key (``max_tokens``, ``stream``, sampling) — with
+   the same structural rejections and a 4 MiB body cap (8 MiB on the other two
+   POST routes, 0 B on the GET probes). Both Anthropic routes run the
+   recursive G0-R3 scrub across ``system``, nested message content blocks,
+   ``tools[*]`` and ``metadata``, pin ``anthropic-version`` to ``2023-06-01``,
+   default-deny ``anthropic-beta`` except passive inference-safe tokens, keep
+   caller-supplied ``x-api-key`` in :data:`AUTH_HEADER_DENY`, never let a
+   caller override the adapter-derived ``X-WP-*`` sticky keys (D6), and enforce
+   the strict header allowlist at the dispatch gate in **both** modes — a
+   hand-built request cannot widen the outbound header set on the Anthropic
+   surface (the chat routes keep their pre-wp-1j5.10 inert-mode behaviour).
 
 Stdlib-only. The adapter never opens a socket itself: it talks to an injected
 :class:`Transport` (the default is a stdlib ``urllib`` transport for production,
@@ -107,6 +138,8 @@ __all__ = [
     "CredentialUnavailable",
     "CredentialMismatch",
     "HeaderNotAllowed",
+    "PayloadTooLarge",
+    "PayloadClampViolation",
     "RemoteInferencePolicy",
     "SecretFinding",
     "ScanResult",
@@ -132,18 +165,105 @@ __all__ = [
     "CREDENTIAL_SCHEME",
     "ALLOWED_EXTRA_HEADERS",
     "AUTH_HEADER_DENY",
+    "ROUTE_MAX_BODY_BYTES",
+    "MAX_TOKENS_CEILING",
+    "ANTHROPIC_VERSION_HEADER",
+    "ANTHROPIC_BETA_HEADER",
+    "ANTHROPIC_PINNED_VERSION",
+    "ANTHROPIC_SAFE_BETA_TOKENS",
+    "MESSAGES_TOP_LEVEL_FIELDS",
+    "COUNT_TOKENS_TOP_LEVEL_FIELDS",
+    "COUNT_TOKENS_GENERATION_KEYS",
+    "SERVER_EXECUTED_TOOL_PREFIXES",
+    "SERVER_EXECUTED_TOOL_TYPES",
+    "ALLOWED_SOURCE_TYPES",
 ]
 
 # --- routes (G0-R1, seam S1) --------------------------------------------------
 
-#: The only L7 routes the rented node may be asked to serve. Anything else is a
-#: fail-closed rejection. The Anthropic surface is deliberately absent: delta D1
-#: (RFC allowlist vs CCR/howl's ``/v1/messages`` dependency) is unresolved, so the
-#: adapter refuses to guess.
+#: The only L7 routes the rented node may be asked to serve — the exact
+#: five-route set of ``G0-R1`` (RFC-001 v1.1 §7.1, D1 APPROVED). Anything else
+#: is a fail-closed rejection: the near-miss Anthropic paths (``/v1/messages/
+#: batches``, ``/v1/files``, ``/v1/complete``, ``/v1/completions``),
+#: ``/v1/embeddings``, ``/tokenize``, ``/admin``, ``/metrics`` and traversal.
+#: The two Anthropic routes are admitted **only** under the fail-closed payload
+#: and header clamps enforced by :meth:`RemoteBasaltAdapter.build_messages_request`
+#: / :meth:`RemoteBasaltAdapter.build_count_tokens_request` and re-asserted on
+#: the final body bytes in :meth:`RemoteBasaltAdapter._dispatch`.
 ALLOWED_ROUTES: frozenset[tuple[str, str]] = frozenset({
     ("POST", "/v1/chat/completions"),
+    ("POST", "/v1/messages"),
+    ("POST", "/v1/messages/count_tokens"),
     ("GET", "/v1/models"),
     ("GET", "/health"),
+})
+
+#: Per-route maximum request body in bytes (RFC-001 v1.1 §7.1 canonical
+#: five-route matrix). The GET probes carry 0 bytes; an oversized body is a
+#: fail-closed :class:`PayloadTooLarge` refusal before transport. The response
+#: ceiling (``<= 8 MiB`` on the POST routes) is the global :data:`MAX_RESPONSE_BYTES`
+#: enforced by :class:`UrllibTransport`.
+ROUTE_MAX_BODY_BYTES: dict[tuple[str, str], int] = {
+    ("POST", "/v1/chat/completions"): 8 * 1024 * 1024,
+    ("POST", "/v1/messages"): 8 * 1024 * 1024,
+    ("POST", "/v1/messages/count_tokens"): 4 * 1024 * 1024,
+    ("GET", "/v1/models"): 0,
+    ("GET", "/health"): 0,
+}
+
+#: Node-policy default ``max_tokens`` ceiling (RFC-001 v1.1 §7.1): the OpenAI
+#: route clamps ``max_tokens`` to it ("default ``<= 16,384`` per turn") and the
+#: Anthropic routes require an explicit integer ``1 <= max_tokens <= 16,384``.
+#: Exceeding the cap fails closed — it is never silently lowered.
+MAX_TOKENS_CEILING = 16384
+
+#: Anthropic header boundary (D1 §7.1). ``anthropic-version`` is strictly
+#: allowlisted at the pinned version — the adapter injects the pin itself and a
+#: caller-supplied matching value is a no-op. ``anthropic-beta`` is
+#: default-denied: only the passive inference-safe tokens below may ever be
+#: sent; the ``mcp-client-*``, ``files-api-*``, ``code-execution-*``,
+#: ``computer-use-*`` and ``message-batches-*`` families are never permitted.
+#: Caller-supplied ``x-api-key`` stays in :data:`AUTH_HEADER_DENY` — auth is
+#: injected only by the trusted post-scrub resolver (wp-1j5.10).
+ANTHROPIC_VERSION_HEADER = "anthropic-version"
+ANTHROPIC_BETA_HEADER = "anthropic-beta"
+ANTHROPIC_PINNED_VERSION = "2023-06-01"
+ANTHROPIC_SAFE_BETA_TOKENS: frozenset[str] = frozenset({
+    "prompt-caching-2024-07-31",
+    "interleaved-thinking-2025-05-14",
+})
+
+#: Server-executed / built-in tool and content-block families rejected on the
+#: Anthropic routes (D1 §7.1): zero server-side execution exists in Basalt/vLLM,
+#: so only client function-calling tools (``type`` omitted or ``"custom"``) are
+#: permitted as passive text schemas.
+SERVER_EXECUTED_TOOL_PREFIXES: tuple[str, ...] = (
+    "web_search", "web_fetch", "code_execution", "computer_", "bash_", "text_editor_",
+)
+SERVER_EXECUTED_TOOL_TYPES: frozenset[str] = frozenset({"server_tool_use"})
+
+#: Media-source types explicitly allowed on the Anthropic routes
+#: (security-review fix, wp-1j5.10; G0-R2 SSRF immunity). Any ``source`` in a
+#: content block must be an object whose ``type`` is one of these and must
+#: carry **no** ``url`` key: a bare-string source (e.g. a plain URL string)
+#: fails closed, and so does an otherwise-allowed base64 source that also
+#: carries a ``url`` key. ``"base64"`` is the only inline, zero-fetch type —
+#: Basalt/vLLM has no server-side fetch, and the remote ``url`` source family
+#: (added in later API versions than the pinned one) is never permitted.
+ALLOWED_SOURCE_TYPES: frozenset[str] = frozenset({"base64"})
+
+#: Top-level field allowlists (D1 §7.1) — fail closed on unknown control fields
+#: (``mcp_servers``, ``container``, ``service_tier`` and anything else), and on
+#: every generation key for the read-only count route.
+MESSAGES_TOP_LEVEL_FIELDS: frozenset[str] = frozenset({
+    "model", "messages", "system", "max_tokens", "stream", "temperature",
+    "top_p", "top_k", "stop_sequences", "tools", "tool_choice", "thinking", "metadata",
+})
+COUNT_TOKENS_TOP_LEVEL_FIELDS: frozenset[str] = frozenset({
+    "model", "messages", "system", "tools", "tool_choice", "thinking",
+})
+COUNT_TOKENS_GENERATION_KEYS: frozenset[str] = frozenset({
+    "max_tokens", "stream", "temperature", "top_p", "top_k", "stop_sequences",
 })
 
 HEADER_SESSION_KEY = "X-WP-Session-Key"
@@ -267,6 +387,31 @@ class HeaderNotAllowed(RemoteBasaltError):
     code = "remote_header_not_allowed"
 
 
+class PayloadTooLarge(RemoteBasaltError):
+    """The request body exceeds the per-route cap (RFC-001 v1.1 §2.2.3/§7.1).
+
+    8 MiB on ``/v1/chat/completions`` and ``/v1/messages``, 4 MiB on
+    ``/v1/messages/count_tokens``, 0 B on the GET probes. Refused before
+    transport; the message carries the cap and route, never the body.
+    """
+
+    code = "remote_payload_too_large"
+
+
+class PayloadClampViolation(RemoteBasaltError):
+    """The payload violates an admitted route's fail-closed clamp (D1 §7.1).
+
+    A missing/non-integer/out-of-range ``max_tokens``, ``n != 1``, an unknown
+    top-level field, a generation key on ``count_tokens``, an out-of-range
+    ``thinking.budget_tokens``, a server-executed tool type, a remote ``url``
+    media source, a ``file_id`` reference, or a body that is not a JSON object
+    on a POST route. The message names fields and structural *locations* only —
+    never payload values, which may carry secrets.
+    """
+
+    code = "remote_payload_clamp_violation"
+
+
 # --- L7 route resolution (G0-R1) ----------------------------------------------
 
 
@@ -309,6 +454,281 @@ def _assert_route_allowed(method: Any, path: Any) -> tuple[str, str]:
             code="route_not_allowed",
         )
     return route
+
+
+# --- per-route payload clamps (RFC-001 v1.1 §2.2.3 / §7.1, D1) ----------------
+
+def _is_strict_int(value: Any) -> bool:
+    """True only for a real ``int`` — a ``bool`` is never an integer here.
+
+    Strict integer/boolean handling (house invariant, cf. ``basalt_slots``):
+    ``True``/``False`` are not ``1``/``0`` for clamp purposes, and a float such
+    as ``1024.0`` is not an *explicit* integer. A clamp that read either as a
+    count would fail open on a type the route contract forbids, so both refuse
+    fail closed.
+    """
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_server_executed_tool_type(type_value: Any) -> bool:
+    """True for the server-executed/built-in tool and block families (D1 §7.1).
+
+    Prefix match on the RFC's families (``web_search*``, ``web_fetch*``,
+    ``code_execution*``, ``computer_*``, ``bash_*``, ``text_editor_*``) plus the
+    exact ``server_tool_use`` block type. Non-string values never match — the
+    tools validator refuses those separately.
+    """
+    if not isinstance(type_value, str):
+        return False
+    if type_value in SERVER_EXECUTED_TOOL_TYPES:
+        return True
+    return any(type_value.startswith(prefix) for prefix in SERVER_EXECUTED_TOOL_PREFIXES)
+
+
+def _validate_openai_clamps(payload: Mapping[str, Any]) -> None:
+    """``POST /v1/chat/completions`` clamps (RFC-001 v1.1 §7.1 matrix).
+
+    ``max_tokens`` when present must be an explicit integer in
+    ``1..MAX_TOKENS_CEILING``; ``n`` when present must be the integer ``1``
+    (never a boolean). An absent key is left to the engine's default — the
+    matrix clamps the values a caller may send, not the engine's defaults.
+    """
+    if "max_tokens" in payload:
+        max_tokens = payload["max_tokens"]
+        if not _is_strict_int(max_tokens) or not 1 <= max_tokens <= MAX_TOKENS_CEILING:
+            raise PayloadClampViolation(
+                "chat-completions clamp: max_tokens must be an explicit integer in "
+                f"1..{MAX_TOKENS_CEILING} (fail closed)",
+                code="remote_payload_clamp_violation",
+            )
+    if "n" in payload:
+        n = payload["n"]
+        if not _is_strict_int(n) or n != 1:
+            raise PayloadClampViolation(
+                "chat-completions clamp: n must be the integer 1 (fail closed)",
+                code="remote_payload_clamp_violation",
+            )
+
+
+def _validate_anthropic_top_level(payload: Mapping[str, Any], *, path: str) -> None:
+    """Top-level field allowlist (D1 §7.1) — fail closed on unknown fields."""
+    allowed = MESSAGES_TOP_LEVEL_FIELDS if path == "/v1/messages" else COUNT_TOKENS_TOP_LEVEL_FIELDS
+    unknown = sorted(str(key) for key in payload if key not in allowed)
+    if unknown:
+        raise PayloadClampViolation(
+            f"{path} clamp: unknown top-level field(s) {', '.join(unknown)} are not "
+            f"allowlisted ({', '.join(sorted(allowed))}); fail closed",
+            code="remote_payload_clamp_violation",
+        )
+
+
+def _validate_anthropic_messages_shape(payload: Mapping[str, Any], *, path: str) -> None:
+    """``messages`` must be an array of message objects (fail closed)."""
+    messages = payload.get("messages")
+    if not isinstance(messages, (list, tuple)):
+        raise PayloadClampViolation(
+            f"{path} clamp: messages must be an array of message objects (fail closed)",
+            code="remote_payload_clamp_violation",
+        )
+    for index, message in enumerate(messages):
+        if not isinstance(message, Mapping):
+            raise PayloadClampViolation(
+                f"{path} clamp: messages[{index}] must be an object (fail closed)",
+                code="remote_payload_clamp_violation",
+            )
+
+
+def _validated_max_tokens(payload: Mapping[str, Any], *, path: str) -> int | None:
+    """Validate ``max_tokens`` where the route requires it (D1 §7.1).
+
+    ``/v1/messages`` requires an explicit integer in ``1..MAX_TOKENS_CEILING``
+    (fail closed on missing, non-integer, ``<= 0`` or over the node-policy cap)
+    and returns it for the ``thinking.budget_tokens`` comparison. Other routes
+    carry no ``max_tokens`` (``count_tokens`` rejects it as a generation key)
+    and return ``None``.
+    """
+    if path != "/v1/messages":
+        return None
+    if "max_tokens" not in payload:
+        raise PayloadClampViolation(
+            "/v1/messages clamp: max_tokens is required — an explicit integer in "
+            f"1..{MAX_TOKENS_CEILING} (fail closed on missing)",
+            code="remote_payload_clamp_violation",
+        )
+    max_tokens = payload["max_tokens"]
+    if not _is_strict_int(max_tokens) or not 1 <= max_tokens <= MAX_TOKENS_CEILING:
+        raise PayloadClampViolation(
+            "/v1/messages clamp: max_tokens must be an explicit integer in "
+            f"1..{MAX_TOKENS_CEILING} (fail closed)",
+            code="remote_payload_clamp_violation",
+        )
+    return max_tokens
+
+
+def _validate_anthropic_thinking(payload: Mapping[str, Any], *, path: str, max_tokens: int | None) -> None:
+    """``thinking`` shape + ``budget_tokens`` clamp (D1 §7.1).
+
+    ``thinking`` must be an object. A ``budget_tokens`` it carries must be an
+    explicit integer ``<= MAX_TOKENS_CEILING`` and — on ``/v1/messages``, where
+    ``max_tokens`` is validated just before — strictly less than ``max_tokens``.
+    """
+    if "thinking" not in payload:
+        return
+    thinking = payload["thinking"]
+    if not isinstance(thinking, Mapping):
+        raise PayloadClampViolation(
+            f"{path} clamp: thinking must be an object (fail closed)",
+            code="remote_payload_clamp_violation",
+        )
+    if "budget_tokens" not in thinking:
+        return
+    budget = thinking["budget_tokens"]
+    if not _is_strict_int(budget):
+        raise PayloadClampViolation(
+            "thinking clamp: budget_tokens must be an explicit integer (fail closed)",
+            code="remote_payload_clamp_violation",
+        )
+    if budget > MAX_TOKENS_CEILING:
+        raise PayloadClampViolation(
+            f"thinking clamp: budget_tokens must be <= {MAX_TOKENS_CEILING} (fail closed)",
+            code="remote_payload_clamp_violation",
+        )
+    if max_tokens is not None and budget >= max_tokens:
+        raise PayloadClampViolation(
+            "thinking clamp: budget_tokens must be strictly less than max_tokens (fail closed)",
+            code="remote_payload_clamp_violation",
+        )
+
+
+def _validate_anthropic_tools(payload: Mapping[str, Any], *, path: str) -> None:
+    """Client function-calling tools only (D1 §7.1).
+
+    A tool's ``type`` must be omitted or ``"custom"``: zero server-side
+    execution exists in Basalt/vLLM, so server-executed/built-in tool types
+    (``web_search*``, ``web_fetch*``, ``code_execution*``, ``computer_*``,
+    ``bash_*``, ``text_editor_*``, ``server_tool_use``) and any other non-custom
+    type are refused fail closed.
+    """
+    if "tools" not in payload:
+        return
+    tools = payload["tools"]
+    if not isinstance(tools, (list, tuple)):
+        raise PayloadClampViolation(
+            f"{path} clamp: tools must be an array of tool objects (fail closed)",
+            code="remote_payload_clamp_violation",
+        )
+    for index, tool in enumerate(tools):
+        if not isinstance(tool, Mapping):
+            raise PayloadClampViolation(
+                f"{path} clamp: tools[{index}] must be an object (fail closed)",
+                code="remote_payload_clamp_violation",
+            )
+        if "type" not in tool:
+            continue  # omitted type = a custom client function tool
+        type_value = tool["type"]
+        if isinstance(type_value, str) and type_value == "custom":
+            continue
+        if _is_server_executed_tool_type(type_value):
+            raise PayloadClampViolation(
+                f"{path} clamp: tools[{index}] carries a server-executed/built-in tool "
+                f"type; only client function-calling tools (type omitted or 'custom') "
+                f"are permitted (fail closed)",
+                code="remote_payload_clamp_violation",
+            )
+        raise PayloadClampViolation(
+            f"{path} clamp: tools[{index}].type must be omitted or 'custom' (fail closed)",
+            code="remote_payload_clamp_violation",
+        )
+
+
+def _collect_anthropic_structural_violations(payload: Any, *, path: str) -> list[str]:
+    """Walk the whole payload for the D1 §7.1 structural rejections.
+
+    Fail-closed on: any ``source`` that is **not** an object of an explicitly
+    allowed type (:data:`ALLOWED_SOURCE_TYPES`) or that carries a ``url`` key
+    — security-review fix (wp-1j5.10): a bare-string URL source and an
+    otherwise-allowed base64 source with a ``url`` key are both refused on
+    both Anthropic routes; file-ID references (``file_id``); and
+    server-executed/built-in tool or block types anywhere in the structure —
+    preserving G0-R2 SSRF immunity and zero server-side execution. Reported
+    locations are structural paths only; a rejected *value* is never echoed
+    (it may carry a secret).
+    """
+    violations: list[str] = []
+    allowed_types = ", ".join(sorted(ALLOWED_SOURCE_TYPES))
+
+    def _walk(node: Any, where: str) -> None:
+        if isinstance(node, Mapping):
+            if "file_id" in node:
+                violations.append(f"{where}.file_id (file-ID reference)")
+            if "source" in node:
+                source = node["source"]
+                if not isinstance(source, Mapping):
+                    violations.append(
+                        f"{where}.source (source must be an object of an explicitly "
+                        f"allowed type; a bare string/URL is refused — fail closed)"
+                    )
+                else:
+                    if "url" in source:
+                        violations.append(
+                            f"{where}.source.url (a URL key on any source is refused "
+                            f"even when the type is allowed — G0-R2 SSRF immunity; "
+                            f"fail closed)"
+                        )
+                    # isinstance guard first: an unhashable type value (list,
+                    # mapping) must fail closed as a clamp violation, never a
+                    # raw TypeError from the membership test.
+                    type_value = source.get("type")
+                    if not isinstance(type_value, str) or type_value not in ALLOWED_SOURCE_TYPES:
+                        violations.append(
+                            f"{where}.source.type (source type is not explicitly "
+                            f"allowed: {allowed_types})"
+                        )
+            if _is_server_executed_tool_type(node.get("type")):
+                violations.append(f"{where}.type (server-executed tool/block type)")
+            for key, value in node.items():
+                _walk(value, f"{where}.{key}")
+        elif isinstance(node, (list, tuple)):
+            for index, value in enumerate(node):
+                _walk(value, f"{where}[{index}]")
+
+    _walk(payload, path)
+    return violations
+
+
+def _validate_anthropic_payload(payload: Mapping[str, Any], *, path: str) -> None:
+    """Run every D1 §7.1 clamp for an Anthropic route payload — fail closed.
+
+    Order: generation keys (``count_tokens``) -> top-level allowlist -> message
+    shape -> ``max_tokens`` (``/v1/messages``) -> ``thinking.budget_tokens`` ->
+    ``tools`` -> the structural walk (non-allowed sources, source ``url`` keys,
+    ``file_id``, server-executed types). Called by the builders and re-run on
+    the final body bytes in :meth:`RemoteBasaltAdapter._dispatch` (defence in
+    depth).
+    """
+    if path == "/v1/messages/count_tokens":
+        generation = sorted(str(key) for key in payload if key in COUNT_TOKENS_GENERATION_KEYS)
+        if generation:
+            raise PayloadClampViolation(
+                "/v1/messages/count_tokens clamp: generation key(s) "
+                f"{', '.join(generation)} are strictly rejected on this read-only "
+                "route (fail closed)",
+                code="remote_payload_clamp_violation",
+            )
+    _validate_anthropic_top_level(payload, path=path)
+    _validate_anthropic_messages_shape(payload, path=path)
+    max_tokens = _validated_max_tokens(payload, path=path)
+    _validate_anthropic_thinking(payload, path=path, max_tokens=max_tokens)
+    _validate_anthropic_tools(payload, path=path)
+    violations = _collect_anthropic_structural_violations(payload, path=path)
+    if violations:
+        shown = "; ".join(violations[:5])
+        more = f" (+{len(violations) - 5} more)" if len(violations) > 5 else ""
+        raise PayloadClampViolation(
+            f"{path} clamp: rejected structural content at {shown}{more} (zero "
+            f"server-side execution / G0-R2 SSRF immunity; fail closed)",
+            code="remote_payload_clamp_violation",
+        )
 
 
 # --- opt-in / workload policy gate (seam S6/D3) -------------------------------
@@ -653,6 +1073,28 @@ AUTH_HEADER_DENY: frozenset[str] = frozenset({
 # Canonical spelling for allowlisted names, so two casings of the same header
 # collapse to one entry instead of duplicating on the wire.
 _EXTRA_HEADER_CANONICAL: dict[str, str] = {name.lower(): name for name in ALLOWED_EXTRA_HEADERS}
+
+#: The dispatch-gate header allowlist for the Anthropic routes (security-review
+#: fix, wp-1j5.10): the names the adapter itself sets on that surface (content
+#: type, accept, the pinned ``anthropic-version``, a safe ``anthropic-beta``,
+#: the adapter-derived sticky keys) plus the strict caller allowlist
+#: :data:`ALLOWED_EXTRA_HEADERS`. Enforced in :meth:`RemoteBasaltAdapter._dispatch`
+#: in **both** modes, so a hand-built ``built`` dict cannot widen the outbound
+#: header set — the inert-mode gap is closed here and in the builder's filter.
+#: (Injected :data:`CREDENTIAL_HEADER` is added by ``_finalize_auth_headers``
+#: *after* this gate runs, so it is never checked against this set. The chat
+#: routes keep their pre-wp-1j5.10 inert-mode behaviour untouched.)
+_ANTHROPIC_GATE_ALLOWED_HEADERS: frozenset[str] = frozenset(
+    {
+        "content-type",
+        "accept",
+        ANTHROPIC_VERSION_HEADER.lower(),
+        ANTHROPIC_BETA_HEADER.lower(),
+        HEADER_SESSION_KEY.lower(),
+        HEADER_PREFIX_KEY.lower(),
+    }
+    | {name.lower() for name in ALLOWED_EXTRA_HEADERS}
+)
 
 
 def _has_illegal_header_chars(value: Any) -> bool:
@@ -1133,12 +1575,17 @@ def _validate_base_url(base_url: Any) -> str:
 
 
 class RemoteBasaltAdapter:
-    """A mockable, fail-closed OpenAI-compatible adapter for the rented node.
+    """A mockable, fail-closed adapter for the rented node — OpenAI chat plus
+    bounded Anthropic Messages (RFC-001 v1.1 D1, wp-1j5.3/wp-1j5.10).
 
     Every public dispatch method runs the guardrail chain in order — route
-    allowlist -> node enabled -> opt-in/workload gate -> scrub -> sticky headers —
-    and only then, at the final dispatch gate, injects the trusted credential
-    (wp-1j5.10) before handing bytes to the transport. A refusal raises a
+    allowlist -> node enabled -> opt-in/workload gate -> per-route payload
+    clamps -> scrub -> sticky headers -> (Anthropic) header boundary — and only
+    then, at the final dispatch gate, injects the trusted credential (wp-1j5.10)
+    before handing bytes to the transport. The dispatch gate itself re-asserts
+    the route, re-derives the URL, re-checks the body bytes against the
+    per-route cap and re-validates the payload clamps (defence in depth), so no
+    hand-built dict can slip past them. A refusal raises a
     :class:`RemoteBasaltError` subclass and never touches the transport. With no
     resolver wired and a hermetic transport the credential step stays inert.
     """
@@ -1278,6 +1725,199 @@ class RemoteBasaltAdapter:
             filtered[canonical] = text
         return filtered
 
+    def _filter_anthropic_extra_headers(self, extra: Mapping[str, str] | None) -> dict[str, str]:
+        """The Anthropic header boundary (RFC-001 v1.1 D1 §7.1) — **both** modes.
+
+        Stricter than the OpenAI path by design: the Anthropic routes are new
+        surface, so they are strict from day one rather than inheriting the
+        inert-mode legacy tolerance. Every caller-supplied header is checked:
+
+        - auth-shaped names (:data:`AUTH_HEADER_DENY`, incl. ``x-api-key``) are
+          refused in inert mode too — auth comes only from the trusted resolver;
+        - the adapter-owned sticky keys (:data:`HEADER_SESSION_KEY` /
+          :data:`HEADER_PREFIX_KEY`) are never caller-overridable (D6) — they
+          are derived from the ``session_id``/``prefix`` arguments only;
+        - ``anthropic-version`` must equal :data:`ANTHROPIC_PINNED_VERSION`
+          (case-insensitive name); a matching value is a no-op because the
+          adapter injects the pin itself;
+        - ``anthropic-beta`` is default-denied except the safe tokens of
+          :data:`ANTHROPIC_SAFE_BETA_TOKENS`;
+        - any value carrying CR/LF or control characters is refused;
+        - everything else must fit the strict :data:`ALLOWED_EXTRA_HEADERS`
+          allowlist — enforced in **both** modes (security-review fix,
+          wp-1j5.10: the inert-mode legacy tolerance is removed on the
+          Anthropic surface, matching the dispatch gate), and injected under
+          its canonical spelling.
+
+        Refusals carry the header *name* only, never its value.
+        """
+        filtered: dict[str, str] = {}
+        sticky_names = {HEADER_SESSION_KEY.lower(), HEADER_PREFIX_KEY.lower()}
+        for key, value in (extra or {}).items():
+            name = str(key).strip()
+            lowered = name.lower()
+            if lowered in AUTH_HEADER_DENY:
+                raise HeaderNotAllowed(
+                    f"header {name!r} is auth-shaped; auth comes only from the "
+                    f"trusted resolver (x-api-key stays denied on the Anthropic routes)",
+                    code="remote_header_not_allowed",
+                )
+            if lowered in sticky_names:
+                raise HeaderNotAllowed(
+                    f"header {name!r} is adapter-derived (D6): it is set from the "
+                    f"session/prefix arguments and is never caller-overridable",
+                    code="remote_header_not_allowed",
+                )
+            text = str(value)
+            if _has_illegal_header_chars(text):
+                raise HeaderNotAllowed(
+                    f"header {name!r} carries an illegal value (CR/LF or control "
+                    f"characters); refusing egress (fail closed)",
+                    code="remote_header_not_allowed",
+                )
+            if lowered == ANTHROPIC_VERSION_HEADER.lower():
+                if text.strip() != ANTHROPIC_PINNED_VERSION:
+                    raise HeaderNotAllowed(
+                        f"header 'anthropic-version' is pinned to "
+                        f"{ANTHROPIC_PINNED_VERSION!r} by the adapter; the adapter "
+                        f"injects the pin itself and a caller-supplied value must match",
+                        code="remote_header_not_allowed",
+                    )
+                continue  # matching value: no-op, the adapter injects the pin
+            if lowered == ANTHROPIC_BETA_HEADER.lower():
+                accepted = self._validate_anthropic_beta_value(text, name=name)
+                if accepted is not None:
+                    filtered[ANTHROPIC_BETA_HEADER] = accepted
+                continue
+            # Security-review fix (wp-1j5.10): strict in BOTH modes — the
+            # inert-mode legacy tolerance would let a hand-built dict carry a
+            # non-allowlisted name past the builder; the gate now refuses it
+            # too, so close the gap at the source as well.
+            canonical = _EXTRA_HEADER_CANONICAL.get(lowered)
+            if canonical is None:
+                allowed = ", ".join(sorted(ALLOWED_EXTRA_HEADERS))
+                raise HeaderNotAllowed(
+                    f"header {name!r} is outside the strict extra-header allowlist "
+                    f"({allowed}); the Anthropic routes are strict in both modes",
+                    code="remote_header_not_allowed",
+                )
+            filtered[canonical] = text
+        return filtered
+
+    @staticmethod
+    def _validate_anthropic_beta_value(text: str, *, name: str) -> str | None:
+        """Default-deny ``anthropic-beta``: return the cleaned value or ``None``.
+
+        Only the passive, inference-safe tokens of
+        :data:`ANTHROPIC_SAFE_BETA_TOKENS` may ever go on the wire (comma-
+        separated list). Anything else — the ``mcp-client-*``, ``files-api-*``,
+        ``code-execution-*``, ``computer-use-*`` and ``message-batches-*``
+        families, an unknown token, an empty list — is a fail-closed refusal.
+        The refusal names the safe tokens and the forbidden families but never
+        echoes the caller's token values (they are data, not secrets, but the
+        invariant is name-not-value everywhere on this path).
+        """
+        stripped = text.strip()
+        if not stripped:
+            raise HeaderNotAllowed(
+                f"header {name!r} is default-denied: it carries no beta token; "
+                f"only {', '.join(sorted(ANTHROPIC_SAFE_BETA_TOKENS))} are permitted",
+                code="remote_header_not_allowed",
+            )
+        tokens = [part.strip() for part in stripped.split(",")]
+        for token in tokens:
+            if token not in ANTHROPIC_SAFE_BETA_TOKENS:
+                raise HeaderNotAllowed(
+                    f"header {name!r} is default-denied: only "
+                    f"{', '.join(sorted(ANTHROPIC_SAFE_BETA_TOKENS))} are permitted; "
+                    f"the mcp-client, files-api, code-execution, computer-use and "
+                    f"message-batches families are never allowed",
+                    code="remote_header_not_allowed",
+                )
+        return stripped
+
+    def _revalidate_payload_clamps(self, method: str, path: str, body: bytes) -> None:
+        """Re-run the per-route payload clamps on the **final body bytes**.
+
+        Defence in depth at the dispatch gate: a hand-built ``built`` dict (or
+        any future code path that skips the builder) cannot ship a payload the
+        builders would have refused. A POST body that is not valid JSON, or is
+        valid JSON that is not an object, fails closed; otherwise the route's
+        clamps run again on the parsed payload. Refusals name fields and
+        structural locations only, never payload values.
+        """
+        if method != "POST":
+            return  # the GET probes carry 0 bytes (the cap check already covered them)
+        try:
+            payload = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError) as exc:
+            raise PayloadClampViolation(
+                f"{method} {path} clamp: body must be a JSON object (fail closed)",
+                code="remote_payload_clamp_violation",
+            ) from None
+        if not isinstance(payload, Mapping):
+            raise PayloadClampViolation(
+                f"{method} {path} clamp: body must be a JSON object (fail closed)",
+                code="remote_payload_clamp_violation",
+            )
+        if (method, path) == ("POST", "/v1/chat/completions"):
+            _validate_openai_clamps(payload)
+        else:
+            _validate_anthropic_payload(payload, path=path)
+
+    def _revalidate_anthropic_headers(self, headers: Any) -> None:
+        """Re-check the D1 §7.1 header boundary on the **final** headers.
+
+        Defence in depth at the dispatch gate: the builders already enforce the
+        full boundary, but a hand-built ``built`` dict must not be able to ship
+        a caller-supplied auth header, an out-of-allowlist name, a CRLF value,
+        a different ``anthropic-version`` or a forbidden ``anthropic-beta``
+        token to the transport. The Anthropic surface is strict from day one,
+        so this holds in **both** modes — security-review fix (wp-1j5.10):
+        every outbound name must fit :data:`_ANTHROPIC_GATE_ALLOWED_HEADERS`
+        (the adapter-owned names it sets itself plus the strict
+        :data:`ALLOWED_EXTRA_HEADERS`), which closes the inert-mode gap where
+        a hand-built dict could otherwise widen the header set. Refusals carry
+        the header *name* only, never its value. (The sticky keys are
+        adapter-derived by the builder's sticky step and are *not* refused here:
+        D6 is enforced at the public API surface — the caller can never
+        override them via ``extra_headers`` — while the gate cannot tell an
+        adapter-derived key from a forged one.)
+        """
+        for key, value in (headers or {}).items():
+            name = str(key).strip()
+            lowered = name.lower()
+            text = str(value)
+            if lowered in AUTH_HEADER_DENY:
+                raise HeaderNotAllowed(
+                    f"header {name!r} is auth-shaped; auth comes only from the "
+                    f"trusted resolver (x-api-key stays denied on the Anthropic routes)",
+                    code="remote_header_not_allowed",
+                )
+            if lowered not in _ANTHROPIC_GATE_ALLOWED_HEADERS:
+                allowed = ", ".join(sorted(_ANTHROPIC_GATE_ALLOWED_HEADERS))
+                raise HeaderNotAllowed(
+                    f"header {name!r} is outside the strict header allowlist for the "
+                    f"Anthropic routes ({allowed}); enforced at the dispatch gate in "
+                    f"both modes; refusing egress (fail closed)",
+                    code="remote_header_not_allowed",
+                )
+            if _has_illegal_header_chars(text):
+                raise HeaderNotAllowed(
+                    f"header {name!r} carries an illegal value (CR/LF or control "
+                    f"characters); refusing egress (fail closed)",
+                    code="remote_header_not_allowed",
+                )
+            if lowered == ANTHROPIC_VERSION_HEADER.lower():
+                if text.strip() != ANTHROPIC_PINNED_VERSION:
+                    raise HeaderNotAllowed(
+                        f"header 'anthropic-version' is pinned to "
+                        f"{ANTHROPIC_PINNED_VERSION!r} by the adapter; refusing egress (fail closed)",
+                        code="remote_header_not_allowed",
+                    )
+            elif lowered == ANTHROPIC_BETA_HEADER.lower():
+                self._validate_anthropic_beta_value(text, name=name)
+
     def _finalize_auth_headers(
         self, built: Mapping[str, Any], *, project_id: Any
     ) -> tuple[dict[str, str], str | None]:
@@ -1357,6 +1997,9 @@ class RemoteBasaltAdapter:
         }
         for key, value in (params or {}).items():
             payload.setdefault(str(key), value)
+        # RFC-001 v1.1 §7.1: the OpenAI-route clamps (explicit integer
+        # max_tokens in 1..16,384 and n == 1 when present) — strict int, never bool.
+        _validate_openai_clamps(payload)
         headers: dict[str, str] = {"Content-Type": "application/json", "Accept": "application/json"}
         headers.update(sticky_headers(session_id=session_id, prefix=prefix))
         if self._trusted_auth_active():
@@ -1369,6 +2012,7 @@ class RemoteBasaltAdapter:
         # and the bytes that egress now come from the same objects.
         scrubbed_headers, scrubbed_payload, scan = self._guard_secrets(headers, payload)
         body = json.dumps(scrubbed_payload).encode("utf-8")
+        self._assert_body_cap(body, method=method, path=path)
         return {
             "method": method,
             "path": path,
@@ -1377,6 +2021,25 @@ class RemoteBasaltAdapter:
             "body": body,
             "scan": scan,
         }
+
+    def _assert_body_cap(self, body: bytes, *, method: str, path: str) -> None:
+        """Refuse a body over the route's cap (RFC-001 v1.1 §7.1) — fail closed.
+
+        The per-route cap lives in :data:`ROUTE_MAX_BODY_BYTES`; a route missing
+        from the map is refused too (fail closed), never sent uncapped.
+        """
+        cap = ROUTE_MAX_BODY_BYTES.get((method, path))
+        if cap is None:
+            raise PayloadTooLarge(
+                f"route {method} {path} has no declared body cap; refusing egress (fail closed)",
+                code="remote_payload_too_large",
+            )
+        if len(body) > cap:
+            raise PayloadTooLarge(
+                f"request body of {len(body)} bytes exceeds the {cap}-byte cap for "
+                f"{method} {path} (fail closed)",
+                code="remote_payload_too_large",
+            )
 
     def chat_completions(
         self,
@@ -1420,6 +2083,192 @@ class RemoteBasaltAdapter:
         # the trusted resolver injects this project's credential (fail closed).
         return self._dispatch(built, request_id=request_id, lease=lease, project_id=pol.project_id)
 
+    def messages(
+        self,
+        *,
+        messages: Sequence[Mapping[str, Any]],
+        model: str = "qwen4-35b-a3b",
+        policy: RemoteInferencePolicy | Mapping[str, Any] | None = None,
+        session_id: Any = None,
+        prefix: Any = None,
+        extra_headers: Mapping[str, str] | None = None,
+        params: Mapping[str, Any] | None = None,
+        request_id: str | None = None,
+        lease: Any = None,
+    ) -> TransportResponse:
+        """Dispatch ``POST /v1/messages`` (RFC-001 v1.1 D1) through the full chain.
+
+        Same guardrail chain as :meth:`chat_completions`, plus the D1 §7.1 clamps
+        for this route: explicit integer ``max_tokens`` in ``1..16,384``, the
+        ``thinking.budget_tokens`` clamp, the top-level field allowlist, the
+        server-executed-tool and G0-R2 SSRF rejections, the recursive G0-R3
+        scrub and the 8 MiB body cap. The header boundary is the strict Anthropic
+        one in **both** modes (:meth:`_filter_anthropic_extra_headers`).
+
+        ``lease``: an optional caller-owned slot lease, borrowed and released
+        exactly once (wp-1j5.10). ``policy``'s ``project_id`` scopes the trusted
+        credential injected at final dispatch (wp-1j5.10).
+        """
+        pol = policy if isinstance(policy, RemoteInferencePolicy) else RemoteInferencePolicy.from_mapping(policy)
+        built = self.build_messages_request(
+            messages=messages,
+            model=model,
+            policy=pol,
+            session_id=session_id,
+            prefix=prefix,
+            extra_headers=extra_headers,
+            params=params,
+        )
+        return self._dispatch(built, request_id=request_id, lease=lease, project_id=pol.project_id)
+
+    def count_tokens(
+        self,
+        *,
+        messages: Sequence[Mapping[str, Any]],
+        model: str = "qwen4-35b-a3b",
+        policy: RemoteInferencePolicy | Mapping[str, Any] | None = None,
+        session_id: Any = None,
+        prefix: Any = None,
+        extra_headers: Mapping[str, str] | None = None,
+        params: Mapping[str, Any] | None = None,
+        request_id: str | None = None,
+        lease: Any = None,
+    ) -> TransportResponse:
+        """Dispatch ``POST /v1/messages/count_tokens`` (RFC-001 v1.1 D1).
+
+        The read-only token-count route: same chain as :meth:`messages` minus
+        generation — every generation key (``max_tokens``, ``stream``,
+        ``temperature``, ``top_p``, ``top_k``, ``stop_sequences``) is strictly
+        refused, the top-level allowlist is the narrower count_tokens set, and
+        the body cap is 4 MiB.
+        """
+        pol = policy if isinstance(policy, RemoteInferencePolicy) else RemoteInferencePolicy.from_mapping(policy)
+        built = self.build_count_tokens_request(
+            messages=messages,
+            model=model,
+            policy=pol,
+            session_id=session_id,
+            prefix=prefix,
+            extra_headers=extra_headers,
+            params=params,
+        )
+        return self._dispatch(built, request_id=request_id, lease=lease, project_id=pol.project_id)
+
+    def _build_anthropic_request(
+        self,
+        path: str,
+        *,
+        messages: Sequence[Mapping[str, Any]],
+        model: str = "qwen4-35b-a3b",
+        policy: RemoteInferencePolicy | Mapping[str, Any] | None = None,
+        session_id: Any = None,
+        prefix: Any = None,
+        extra_headers: Mapping[str, str] | None = None,
+        params: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Validate + clamp + scrub an Anthropic-route request (D1 §7.1).
+
+        Pure and side-effect-free, mirroring :meth:`build_request`: route guard,
+        policy gate, message-shape pre-check, payload assembly, the full clamp
+        validation, the strict header boundary (both modes), the recursive
+        G0-R3 scrub and the per-route body cap. Raises a
+        :class:`RemoteBasaltError` subclass on any guardrail failure.
+        """
+        method, path = self._guard_route("POST", path)
+        self._guard_policy(policy)
+        if not isinstance(messages, (list, tuple)):
+            # Strict from day one on this new surface: a non-container ``messages``
+            # (string, mapping, int, None-as-garbage) is a clamp refusal, never a
+            # raw TypeError from the iteration below.
+            raise PayloadClampViolation(
+                f"{path} clamp: messages must be an array of message objects (fail closed)",
+                code="remote_payload_clamp_violation",
+            )
+        message_list: list[dict[str, Any]] = []
+        for index, message in enumerate(messages):
+            if not isinstance(message, Mapping):
+                raise PayloadClampViolation(
+                    f"{path} clamp: messages[{index}] must be an object (fail closed)",
+                    code="remote_payload_clamp_violation",
+                )
+            message_list.append(dict(message))
+        payload: dict[str, Any] = {
+            "model": str(model or "").strip() or "qwen4-35b-a3b",
+            "messages": message_list,
+        }
+        for key, value in (params or {}).items():
+            payload.setdefault(str(key), value)
+        _validate_anthropic_payload(payload, path=path)
+        headers: dict[str, str] = {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            # The adapter injects the pinned version itself (D1 §7.1).
+            ANTHROPIC_VERSION_HEADER: ANTHROPIC_PINNED_VERSION,
+        }
+        headers.update(sticky_headers(session_id=session_id, prefix=prefix))
+        # D1 §7.1: the strict Anthropic header boundary applies in BOTH modes —
+        # this surface is new, so it never inherits the inert-mode tolerance.
+        headers.update(self._filter_anthropic_extra_headers(extra_headers))
+        # M2/G0-R3: send the SCRUBBED copies — the recursive scrub covers system,
+        # messages[*].content, tools[*] and metadata alike.
+        scrubbed_headers, scrubbed_payload, scan = self._guard_secrets(headers, payload)
+        body = json.dumps(scrubbed_payload).encode("utf-8")
+        self._assert_body_cap(body, method=method, path=path)
+        return {
+            "method": method,
+            "path": path,
+            "url": self._url_for(path),
+            "headers": scrubbed_headers,
+            "body": body,
+            "scan": scan,
+        }
+
+    def build_messages_request(
+        self,
+        *,
+        messages: Sequence[Mapping[str, Any]],
+        model: str = "qwen4-35b-a3b",
+        policy: RemoteInferencePolicy | Mapping[str, Any] | None = None,
+        session_id: Any = None,
+        prefix: Any = None,
+        extra_headers: Mapping[str, str] | None = None,
+        params: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Pure builder for ``POST /v1/messages`` — see :meth:`_build_anthropic_request`."""
+        return self._build_anthropic_request(
+            "/v1/messages",
+            messages=messages,
+            model=model,
+            policy=policy,
+            session_id=session_id,
+            prefix=prefix,
+            extra_headers=extra_headers,
+            params=params,
+        )
+
+    def build_count_tokens_request(
+        self,
+        *,
+        messages: Sequence[Mapping[str, Any]],
+        model: str = "qwen4-35b-a3b",
+        policy: RemoteInferencePolicy | Mapping[str, Any] | None = None,
+        session_id: Any = None,
+        prefix: Any = None,
+        extra_headers: Mapping[str, str] | None = None,
+        params: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Pure builder for ``POST /v1/messages/count_tokens`` (4 MiB cap)."""
+        return self._build_anthropic_request(
+            "/v1/messages/count_tokens",
+            messages=messages,
+            model=model,
+            policy=policy,
+            session_id=session_id,
+            prefix=prefix,
+            extra_headers=extra_headers,
+            params=params,
+        )
+
     def get_models(self, *, policy: RemoteInferencePolicy | Mapping[str, Any] | None = None, request_id: str | None = None, lease: Any = None) -> TransportResponse:
         """``GET /v1/models`` — a read-only allowlisted probe (no message scrub needed).
 
@@ -1453,6 +2302,33 @@ class RemoteBasaltAdapter:
         # allowlisted (normalized) path and this adapter's validated ``base_url``,
         # so a hand-built dict cannot aim the dispatch at another host.
         url = self._url_for(path)
+        # RFC-001 v1.1 §7.1 defence in depth: the body bytes themselves are
+        # re-checked here — type, per-route cap, and the payload clamps — so a
+        # hand-built ``built`` dict cannot ship an uncapped or clamp-violating
+        # payload. All of it runs before the in-flight record exists, so a
+        # refusal never borrows, strands or releases the caller's lease.
+        body = built["body"]
+        if not isinstance(body, (bytes, bytearray)):
+            raise RemoteBasaltError(
+                f"{method} {path} body must be bytes; got {type(body).__name__} (fail closed)",
+                code="remote_invalid_body",
+            )
+        cap = ROUTE_MAX_BODY_BYTES.get((method, path))
+        if cap is None:
+            raise PayloadTooLarge(
+                f"route {method} {path} has no declared body cap; refusing egress (fail closed)",
+                code="remote_payload_too_large",
+            )
+        if len(body) > cap:
+            raise PayloadTooLarge(
+                f"request body of {len(body)} bytes exceeds the {cap}-byte cap for "
+                f"{method} {path} (fail closed)",
+                code="remote_payload_too_large",
+            )
+        body = bytes(body)  # normalize bytearray -> bytes for the transport protocol
+        self._revalidate_payload_clamps(method, path, body)
+        if path in ("/v1/messages", "/v1/messages/count_tokens"):
+            self._revalidate_anthropic_headers(built.get("headers"))
         # wp-1j5.10 trusted auth: the final gate — post-scrub, post-policy,
         # post-route-recheck credential injection from the trusted resolver
         # only. It runs *before* the in-flight record is registered, so a
@@ -1494,7 +2370,7 @@ class RemoteBasaltAdapter:
                     method=method,
                     url=url,
                     headers=headers,
-                    body=built["body"],
+                    body=body,
                     timeout=self.timeout_s,
                     request_id=rid,
                 )
