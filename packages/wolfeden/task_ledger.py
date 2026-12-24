@@ -2099,10 +2099,15 @@ def scope_durable_snapshot_commitments(
       seat only through the wp-36c.8 ``collect_pending_decisions`` producer, so
       a wrong-role or foreign decision id can never leak through the generic id
       list -- even when it was supplied in the snapshot.
-    * ``anchor`` -- ``generic`` plus the legacy *unscoped* decision records
-      whose origin ``thread_id`` is exactly the trusted thread. Role-gated
-      decision records and foreign-origin decision records never surface in the
-      rendered anchor, and an unscoped decision is never gathered project-wide.
+    * ``anchor`` -- ``generic`` plus genuinely legacy *unscoped* decision
+      records: origin ``thread_id`` exactly the trusted thread, project
+      compatible (the record states the trusted project, or is projectless),
+      scope unset and no explicit roles. A scoped record -- an explicit
+      authority scope (including ``human`` or a malformed token) or explicit
+      roles -- never surfaces here: it belongs only on the gated
+      ``collect_pending_decisions`` producer path. Role-gated and foreign-
+      origin decision records never surface in the rendered anchor, and an
+      unscoped decision is never gathered project-wide.
 
     Conflict rules (fail closed -- a record whose identity cannot be proven
     against the trusted seat is dropped):
@@ -2110,7 +2115,10 @@ def scope_durable_snapshot_commitments(
     * with a trusted project, a record must state exactly that project, or be
       projectless and originate from the trusted thread;
     * without a trusted project (projectless seat), a record must be
-      projectless and thread-exact;
+      projectless and thread-exact -- a nonempty pid is a foreign conflict
+      even when the thread is exact;
+    * a decision record rides the anchor only when genuinely legacy: unset
+      scope, no roles, thread-exact and project-compatible as above;
     * with neither trusted project nor trusted thread, nothing is accepted.
     """
     pid = str(project_id or "").strip()
@@ -2125,10 +2133,21 @@ def scope_durable_snapshot_commitments(
         rec_pid = str(rec.get("project_id") or "").strip()
         rec_tid = str(rec.get("thread_id") or "").strip()
         if _normalize_kind(rec.get("kind")) in PENDING_DECISION_CARD_KINDS:
-            # Interactive decision record: legacy-unscoped and thread-exact
-            # records survive for the rendered anchor only; the generic id list
-            # never carries a decision record.
-            if tid and rec_tid == tid and not _normalize_roles_list(rec.get("roles")):
+            # Interactive decision record: only a GENUINELY legacy record
+            # survives for the rendered anchor -- thread-exact, project-
+            # compatible (the record states the trusted project, or is
+            # projectless; a projectless seat never accepts a nonempty pid),
+            # scope unset and no explicit roles. Any scoped record (an
+            # explicit -- human or malformed -- scope, or explicit roles)
+            # belongs only on the gated producer path; the generic id list
+            # never carries a decision record either way.
+            if (
+                tid
+                and rec_tid == tid
+                and (not rec_pid or rec_pid == pid)
+                and not _normalize_scope_token(rec.get("scope"))
+                and not _normalize_roles_list(rec.get("roles"))
+            ):
                 anchor.append(rec)
             continue
         if pid:

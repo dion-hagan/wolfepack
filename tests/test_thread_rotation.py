@@ -1756,12 +1756,13 @@ class RotationBootstrapWrapperTests(unittest.TestCase):
             [r["id"] for r in anchor],
             ["cmt_aaa001", "cmt_ccc003", "cmt_ddd004", "cmt_fff006", "cmt_abc007"],
         )
-        # Projectless seat: projectless + thread-exact only.
+        # Projectless seat: projectless + thread-exact only -- cmt_ccc003's
+        # nonempty pid is a foreign conflict even though its thread is exact.
         generic_p, anchor_p = _task_ledger.scope_durable_snapshot_commitments(
             records, thread_id="harness:t1"
         )
         self.assertEqual([r["id"] for r in generic_p], ["cmt_fff006"])
-        self.assertEqual([r["id"] for r in anchor_p], ["cmt_ccc003", "cmt_fff006", "cmt_abc007"])
+        self.assertEqual([r["id"] for r in anchor_p], ["cmt_fff006", "cmt_abc007"])
         # Missing trusted identity: fail closed, nothing accepted.
         self.assertEqual(
             _task_ledger.scope_durable_snapshot_commitments(records),
@@ -1772,6 +1773,47 @@ class RotationBootstrapWrapperTests(unittest.TestCase):
             _task_ledger.scope_durable_snapshot_commitments(None, project_id="proj-x"),
             ([], []),
         )
+
+    def test_legacy_anchor_branch_requires_compatible_project_and_unset_scope(self):
+        # Focused regression (review observation 3): the interactive legacy
+        # anchor branch accepts ONLY genuinely legacy decision records --
+        # thread-exact, project-compatible, unset scope, no roles. A scoped
+        # record (explicit scope, including human or malformed, or explicit
+        # roles) belongs only on the gated producer path, and a foreign pid
+        # is a conflict even on an exact thread.
+        base = {"kind": "decision_card", "thread_id": "harness:t1"}
+        records = [
+            # same-thread FOREIGN project: dropped on the trusted seat ...
+            dict(base, id="cmt_fx0001", project_id="proj-y"),
+            # explicit human scope, roles absent: scoped, never legacy
+            dict(base, id="cmt_hu0003", project_id="proj-x", scope="human"),
+            # malformed scope, roles absent: scoped, never legacy
+            dict(base, id="cmt_ms0004", project_id="proj-x", scope="nonsense"),
+            # valid routine scope, roles absent: scoped, never legacy
+            dict(base, id="cmt_ro0005", project_id="proj-x", scope="routine"),
+            # explicit roles: never the legacy branch
+            dict(base, id="cmt_rl0006", project_id="proj-x", roles=["alpha"], scope=""),
+            # genuinely legacy compatible records ride: the trusted project's
+            # same-thread record, and the projectless thread-exact record
+            dict(base, id="cmt_ok0007", project_id="proj-x"),
+            dict(base, id="cmt_ok0008", project_id=""),
+        ]
+        # Trusted seat: the foreign-pid record conflicts despite the exact
+        # thread; the scoped records never take the legacy branch; both
+        # genuinely legacy compatible records still ride the anchor.
+        generic, anchor = _task_ledger.scope_durable_snapshot_commitments(
+            records, project_id="proj-x", thread_id="harness:t1"
+        )
+        self.assertEqual(generic, [])
+        self.assertEqual([r["id"] for r in anchor], ["cmt_ok0007", "cmt_ok0008"])
+        # Projectless seat: cmt_ok0007's nonempty pid is a foreign conflict
+        # even though its thread is exact; only the projectless legacy
+        # record rides.
+        generic_p, anchor_p = _task_ledger.scope_durable_snapshot_commitments(
+            records, thread_id="harness:t1"
+        )
+        self.assertEqual(generic_p, [])
+        self.assertEqual([r["id"] for r in anchor_p], ["cmt_ok0008"])
 
     def test_missing_identity_fails_closed_even_with_supplied_snapshot(self):
         snapshot = {
