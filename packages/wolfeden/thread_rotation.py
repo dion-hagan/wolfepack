@@ -451,6 +451,26 @@ def build_rotation_handoff_brief(
         return body_part[: room - 3].rstrip() + "...\n\n" + anchor_part
 
 
+# Fail-closed fallback anchor for the rotation handoff (wp-4y0.48 PR2a
+# follow-up): the exact Zero-Drop heading plus one honest line. When the fresh
+# scoped anchor cannot render -- or the compaction brief's preexisting
+# role-blind tail had to be stripped -- this stands in: it never reuses ids or
+# text from the unverified tail. When even this cannot be rendered the anchor
+# is omitted and the handoff diagnostic says so.
+_SAFE_MINIMAL_ANCHOR_NOTE = (
+    "- Durable state could not be verified for this rotation; the retired "
+    "shift's beads, inbox and commitments remain in WolfeDen history (Recall)."
+)
+
+
+def _safe_minimal_rotation_anchor(anchor_heading: str) -> str:
+    """Heading-only anchor with no ids and no unverified text -- or ``""``."""
+    heading = str(anchor_heading or "").strip()
+    if not heading:
+        return ""
+    return heading + "\n" + _SAFE_MINIMAL_ANCHOR_NOTE
+
+
 # --- session-start context injection ------------------------------------------
 
 # Well-known relative locations of the per-repo context files, tried only when the
@@ -1051,6 +1071,26 @@ def _scope_snapshot_commitments(records, *, project_id, thread_id):
         return [], []
 
 
+def _scope_snapshot_beads(records, *, project_id):
+    """Trusted-provenance fence for one snapshot bead list.
+
+    Delegates to ``task_ledger.scope_durable_snapshot_beads``: a bead row
+    rides the manifest or the anchor only when it states exactly the seat's
+    trusted project id. The scoped gather stamps provenance at probe time;
+    externally supplied rows that conflict with -- or state no -- trusted
+    project are rejected. Fail closed: when the ledger module is unavailable
+    or the fence raises, no bead id rides.
+    """
+    try:
+        import task_ledger
+        return task_ledger.scope_durable_snapshot_beads(
+            records,
+            project_id=str(project_id or "").strip(),
+        )
+    except Exception:
+        return []
+
+
 def _gather_rotation_context_facts(
     *,
     cwd=None,
@@ -1183,9 +1223,14 @@ def build_rotation_bootstrap_payload(
     trusted identity (:func:`_scope_snapshot_commitments`): interactive
     decision records never ride it -- an eligible scoped decision reaches the
     seat only through the producer -- and snapshot records whose stated
-    identity conflicts with the trusted seat are dropped. With neither a
-    trusted project nor a trusted thread the consumer fails closed: no
-    snapshot id rides the manifest at all. The ids themselves are uncapped.
+    identity conflicts with the trusted seat are dropped. Bead rows are held
+    to the trusted internal snapshot contract
+    (:func:`_scope_snapshot_beads`): the scoped gather stamps every row it
+    returns with the project binding it probed under, and a supplied row
+    that conflicts with -- or states no -- trusted project id is rejected.
+    With neither a trusted project nor a trusted thread the consumer fails
+    closed: no snapshot id rides the manifest at all. The ids themselves are
+    uncapped.
 
     A pre-gathered ``snapshot`` (the dict from
     :func:`_collect_rotation_live_snapshot`) skips the snapshot gather so
@@ -1213,9 +1258,12 @@ def build_rotation_bootstrap_payload(
         generic_commitments, _anchor_commitments = _scope_snapshot_commitments(
             snapshot.get("open_commitments"), project_id=pid_s, thread_id=tid_s
         )
-        # Beads require a trusted project id: a projectless seat never
-        # carries cwd-derived project bead ids.
-        raw_beads = snapshot.get("open_beads") if pid_s else []
+        # Beads ride only with trusted provenance: the scoped gather stamps
+        # every row with the project binding it probed under, and a supplied
+        # row that conflicts with -- or states no -- trusted project id is
+        # rejected. The fence also fails closed without a trusted project id,
+        # so a projectless seat never carries bead ids.
+        raw_beads = _scope_snapshot_beads(snapshot.get("open_beads"), project_id=pid_s)
         bead_ids, commitment_ids = _durable_ids_from_snapshot(raw_beads, generic_commitments)
     decision_records = _rotation_decision_records(
         project_id=project_id, thread_id=thread_id, role=role, ledger_path=ledger_path
@@ -1648,12 +1696,18 @@ def rotate_harness_thread(
         )
         # wp-4y0.48 PR2a follow-up: the anchor is scoped to this seat's trusted
         # identity -- role-gated or foreign-origin decision cards never ride it,
-        # and legacy unscoped decisions ride only for their originating thread.
-        # When the compaction brief already carries an anchor (its structured
-        # tail is built role-blind), replace that tail with the fresh scoped
-        # anchor; the non-anchor handoff text is preserved. An optional anchor
-        # failure never drops an existing anchor silently: it is kept and a
-        # diagnostic is left.
+        # legacy unscoped decisions ride only for their originating thread, and
+        # bead rows must state the trusted project (the scoped gather stamps
+        # them under the binding it probed). The compaction brief's own anchor
+        # tail is built role-blind and is UNVERIFIED: when one is present it is
+        # stripped at the exact heading boundary whether or not the fresh
+        # scoped anchor renders -- a renderer or gather failure never keeps
+        # excluded decision ids or titles alive. The non-anchor handoff text
+        # (everything before the heading) and the archived-shift Recall footer
+        # are always preserved; historical conversation lives in the events
+        # file and is never touched. On failure a safe minimal anchor (the
+        # heading plus one honest line, no ids, no unverified text) replaces
+        # the tail, and every failure or omission is diagnosed.
         base_brief_text = str(base_brief or "")
         anchor_heading = "## Live Task & Queue State (Zero-Drop Anchor)"
         has_existing_anchor = anchor_heading in base_brief_text
@@ -1677,28 +1731,45 @@ def rotate_harness_thread(
                 project_id=project_id,
                 thread_id=old_canonical_id,
             )
+            anchor_beads = task_ledger.scope_durable_snapshot_beads(
+                live_snapshot.get("open_beads") or [],
+                project_id=project_id,
+            )
             fresh_anchor = task_ledger.build_zero_drop_anchor(
-                open_beads=live_snapshot.get("open_beads") or [],
+                open_beads=anchor_beads,
                 unread_inbox=live_snapshot.get("unread_inbox") or [],
                 open_commitments=anchor_commitments,
             )
         except Exception:
             fresh_anchor = ""
-        if has_existing_anchor and fresh_anchor:
-            # Replace the preexisting anchor's structured tail with the fresh
-            # scoped one; keep everything before the heading (handoff text).
+        if has_existing_anchor:
+            # Fail closed: the unverified role-blind tail is stripped at the
+            # exact heading boundary on success AND on failure alike -- only
+            # the structured tail goes, never the handoff text before it.
             base_brief = base_brief_text[: base_brief_text.index(anchor_heading)].rstrip()
         else:
             base_brief = base_brief_text
-            if has_existing_anchor:
+        if not fresh_anchor:
+            # Never reuse unverified ids or text: a safe minimal anchor stands
+            # in when possible; when even that cannot render, the anchor is
+            # omitted -- and the diagnostic says so either way.
+            fresh_anchor = _safe_minimal_rotation_anchor(anchor_heading)
+            stage = "anchor_refresh" if has_existing_anchor else "anchor"
+            if fresh_anchor:
                 handoff_diagnostics.append({
-                    "stage": "anchor_refresh",
-                    "reason": "refresh_failed_kept_existing",
+                    "stage": stage,
+                    "reason": (
+                        "refresh_failed_safe_minimal_anchor" if has_existing_anchor
+                        else "build_failed_safe_minimal_anchor"
+                    ),
                 })
-            elif not fresh_anchor:
+            else:
                 handoff_diagnostics.append({
-                    "stage": "anchor",
-                    "reason": "build_failed_no_existing_anchor",
+                    "stage": stage,
+                    "reason": (
+                        "refresh_failed_anchor_omitted" if has_existing_anchor
+                        else "build_failed_anchor_omitted"
+                    ),
                 })
         handoff_brief = build_rotation_handoff_brief(
             base_brief,

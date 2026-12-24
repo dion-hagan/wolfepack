@@ -2144,6 +2144,102 @@ def scope_durable_snapshot_commitments(
     return generic, anchor
 
 
+def scope_durable_snapshot_beads(records: Any, *, project_id: str = "") -> list[dict[str, Any]]:
+    """Trusted-provenance fence for one scoped snapshot bead list.
+
+    Pure and read-only. A bead row rides the wp-4y0.48 bootstrap manifest or
+    the rendered anchor only when its stated provenance -- the row's
+    ``project_id`` -- is exactly the seat's trusted project id.
+
+    This is the enforcement half of the trusted internal snapshot contract
+    documented on :func:`collect_scoped_durable_snapshot`: the scoped gather
+    probes under a trusted project binding and stamps every row it returns
+    with that project id, so gathered rows always pass. Externally supplied
+    snapshot rows carry no provenance of their own -- one that conflicts with
+    the trusted seat, or is missing entirely, is rejected (fail closed) -- and
+    without a trusted project id no bead row is accepted at all.
+    """
+    pid = str(project_id or "").strip()
+    out: list[dict[str, Any]] = []
+    if not pid or not isinstance(records, (list, tuple)):
+        return out
+    for rec in records:
+        if not isinstance(rec, dict):
+            continue
+        rec_pid = str(rec.get("project_id") or "").strip()
+        if rec_pid != pid:
+            continue  # conflicting or missing provenance: fail closed
+        out.append(rec)
+    return out
+
+
+def _trusted_project_binding_roots(project: Any) -> list[str]:
+    """Absolute binding roots of one project record: its root plus extra_dirs.
+
+    ``root_cwd`` (or the legacy ``cwd`` alias) is the trusted project root;
+    every ``extra_dirs`` entry with an absolute ``path``/``dir`` is an allowed
+    worktree binding (the team's git-worktree parent folders). Relative or
+    unparseable entries are skipped -- provenance is never guessed.
+    """
+    proj = project if isinstance(project, dict) else {}
+    roots: list[str] = []
+    for key in ("root_cwd", "cwd"):
+        val = str(proj.get(key) or "").strip()
+        if val:
+            roots.append(val)
+    extra = proj.get("extra_dirs")
+    if isinstance(extra, (list, tuple)):
+        for entry in extra:
+            if isinstance(entry, str):
+                val = entry.strip()
+            elif isinstance(entry, dict):
+                val = str(entry.get("path") or entry.get("dir") or "").strip()
+            else:
+                continue
+            if not val:
+                continue
+            try:
+                if not pathlib.PurePath(val).is_absolute():
+                    continue
+            except (TypeError, ValueError):
+                continue
+            roots.append(val)
+    return roots
+
+
+def _cwd_within_trusted_project_binding(cwd: str, project: Any) -> bool:
+    """True when ``cwd`` resolves inside the project's trusted binding roots.
+
+    Component-wise containment on resolved, case-normalised paths (the same
+    pattern as ``projects.infer_project_id_for_cwd``): never a string prefix,
+    so a sibling directory whose name merely starts with a binding root does
+    not match. Any resolution failure returns False (fail closed).
+    """
+    cwd_raw = str(cwd or "").strip()
+    if not cwd_raw:
+        return False
+    try:
+        cwd_norm = os.path.normcase(os.path.realpath(cwd_raw))
+    except (OSError, ValueError):
+        return False
+    if not cwd_norm:
+        return False
+    for root in _trusted_project_binding_roots(project):
+        try:
+            root_norm = os.path.normcase(os.path.realpath(root))
+        except (OSError, ValueError):
+            continue
+        if not root_norm:
+            continue
+        try:
+            common = os.path.commonpath([cwd_norm, root_norm])
+        except ValueError:
+            continue  # different drives or mixed abs/rel: never a match
+        if common == root_norm:
+            return True
+    return False
+
+
 def _probe_open_beads(srv: Any, target_cwd: str) -> list[dict[str, Any]]:
     """Fail-open open-beads probe for one cwd; shared by both snapshot gathers."""
     open_beads: list[dict[str, Any]] = []
@@ -2273,6 +2369,18 @@ def collect_scoped_durable_snapshot(
     * **no projectless cwd-derived ids** -- the beads and inbox probes require
       a trusted project id, so a projectless seat (Den Lead) never carries
       bead/inbox ids derived from its cwd;
+    * **cwd provenance is validated against the trusted binding** -- the
+      supplied cwd is probed only when it resolves inside the project's
+      trusted root or an absolute ``extra_dirs`` worktree binding
+      (component-wise containment, never a string prefix, no path guesses);
+      on an explicit conflict -- or when no binding proves it -- the gather
+      falls back to the trusted root where one exists and otherwise fails
+      closed with no cwd-derived beads;
+    * **gathered bead rows carry their provenance** -- every row is stamped
+      with the project id of the binding it was probed under. That stamp is
+      the trusted internal snapshot contract: consumers hold rows to it via
+      :func:`scope_durable_snapshot_beads`, so a supplied row that conflicts
+      with -- or states no -- trusted project id is rejected;
     * **exact thread scoping when projectless** -- a projectless seat sees only
       its own thread's projectless records;
     * **no arbitrary caps** -- every ``list_commitments`` call passes
@@ -2282,8 +2390,9 @@ def collect_scoped_durable_snapshot(
 
     Never writes the ledger, never wakes a session; every probe is individually
     fail-open, so a broken backend simply yields an empty list. The rendered
-    anchor and the manifest id lists fence the commitment records further via
-    :func:`scope_durable_snapshot_commitments`.
+    anchor and the manifest id lists fence the commitment and bead records
+    further via :func:`scope_durable_snapshot_commitments` and
+    :func:`scope_durable_snapshot_beads`.
     """
     pid = str(project_id or "").strip()
     target_cwd = str(cwd or "").strip()
@@ -2294,15 +2403,28 @@ def collect_scoped_durable_snapshot(
 
     open_beads: list[dict[str, Any]] = []
     if pid:
-        if not target_cwd and srv is not None:
-            try:
-                projects_mod = getattr(srv, "_projects", None)
-                if projects_mod is not None:
-                    proj = projects_mod.get_project(pid) or {}
-                    target_cwd = str(proj.get("root_cwd") or "").strip()
-            except Exception:
-                target_cwd = ""
-        open_beads = _probe_open_beads(srv, target_cwd)
+        binding: dict[str, Any] = {}
+        trusted_root = ""
+        try:
+            projects_mod = getattr(srv, "_projects", None)
+            if projects_mod is not None:
+                proj = projects_mod.get_project(pid) or {}
+                if isinstance(proj, dict):
+                    binding = proj
+                    trusted_root = str(proj.get("root_cwd") or proj.get("cwd") or "").strip()
+        except Exception:
+            binding = {}
+            trusted_root = ""
+        # Probe target is always a trusted binding: the supplied cwd only when
+        # it resolves inside the project root or an allowed worktree binding,
+        # else the trusted root where one exists (fail closed without it).
+        if target_cwd and _cwd_within_trusted_project_binding(target_cwd, binding):
+            probe_cwd = target_cwd
+        else:
+            probe_cwd = trusted_root
+        open_beads = [
+            dict(bead, project_id=pid) for bead in _probe_open_beads(srv, probe_cwd)
+        ]
 
     unread_inbox = _probe_unread_inbox(srv, pid)
 
@@ -2719,6 +2841,7 @@ __all__ = [
     "build_zero_drop_anchor",
     "apply_budget_preserving_anchor",
     "scope_durable_snapshot_commitments",
+    "scope_durable_snapshot_beads",
     "collect_live_durable_snapshot",
     "collect_scoped_durable_snapshot",
     "collect_live_anchor_for_session",

@@ -1321,12 +1321,44 @@ class RotationBootstrapContractTests(unittest.TestCase):
             self.assertNotIn(uo_id, block)
             self.assertEqual(res.get("handoff_diagnostics") or [], [])
 
-    def test_rotation_anchor_refresh_failure_keeps_existing_anchor_with_diagnostic(self):
+    def test_rotation_anchor_renderer_failure_strips_unverified_tail_fail_closed(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             tmp_path = pathlib.Path(tmp)
-            (tmp_path / ".beads").mkdir()
             ledger_path = tmp_path / "ledger.jsonl"
             s = self._scaffold(tmp_path)
+            wrong_role = _task_ledger.record_commitment(
+                title=self.SENTINEL_TITLE,
+                kind="decision_card",
+                project_id="proj-wolfepack",
+                thread_id=s["old_id"],
+                scope="routine",
+                roles=["alpha"],
+                card_key="f:role-fence",
+                card_key_explicit=True,
+                path=str(ledger_path),
+            )
+            cross_thread = _task_ledger.record_commitment(
+                title="Sibling shift decision",
+                kind="decision_card",
+                project_id="proj-wolfepack",
+                thread_id="harness:sibling-shift",
+                scope="routine",
+                roles=["beta"],
+                card_key="sib:shift-decision",
+                card_key_explicit=True,
+                path=str(ledger_path),
+            )
+            cross_project = _task_ledger.record_commitment(
+                title="Other project decision",
+                kind="decision_card",
+                project_id="proj-other",
+                thread_id=s["old_id"],
+                scope="routine",
+                roles=["beta"],
+                card_key="x:cross-project",
+                card_key_explicit=True,
+                path=str(ledger_path),
+            )
             plain = _task_ledger.record_commitment(
                 title="Plain commitment",
                 kind="commitment",
@@ -1334,11 +1366,39 @@ class RotationBootstrapContractTests(unittest.TestCase):
                 thread_id=s["old_id"],
                 path=str(ledger_path),
             )
+            w_id = str(wrong_role.get("id") or "")
+            xt_id = str(cross_thread.get("id") or "")
+            x_id = str(cross_project.get("id") or "")
             c_id = str(plain.get("id") or "")
-            self.assertTrue(c_id.startswith("cmt_"))
-            with mock.patch.object(
-                _task_ledger, "scope_durable_snapshot_commitments", side_effect=RuntimeError("fence down")
-            ):
+            for rid in (w_id, xt_id, x_id, c_id):
+                self.assertTrue(rid.startswith("cmt_"), "seeded commitment id: %r" % rid)
+
+            # The compaction brief's preexisting role-blind anchor really
+            # carries the excluded decision's title and id (the legacy gather
+            # is project-blind), so the fail-closed strip has something to
+            # strip.
+            legacy_anchor = _task_ledger.collect_live_anchor_for_session(
+                project_id="proj-wolfepack",
+                cwd=str(tmp_path),
+                thread_id=s["old_id"],
+                ledger_path=str(ledger_path),
+            )
+            self.assertIn(self.SENTINEL_TITLE, legacy_anchor)
+            self.assertIn(w_id, legacy_anchor)
+
+            # Inject the renderer failure on the rotation's FRESH anchor
+            # render: the legacy brief's own anchor build runs first and must
+            # still succeed, so only the second call raises.
+            real_build = _task_ledger.build_zero_drop_anchor
+            calls = {"n": 0}
+
+            def _flaky_build(**kwargs):
+                calls["n"] += 1
+                if calls["n"] == 2:
+                    raise RuntimeError("anchor renderer down")
+                return real_build(**kwargs)
+
+            with mock.patch.object(_task_ledger, "build_zero_drop_anchor", side_effect=_flaky_build):
                 res = self._rotate(
                     s,
                     ledger_path=ledger_path,
@@ -1346,18 +1406,39 @@ class RotationBootstrapContractTests(unittest.TestCase):
                 )
             self.assertTrue(res["ok"], res)
             self.assertTrue(res["rotated"])
+            self.assertGreaterEqual(calls["n"], 2)
             new_disk = json.loads((s["runs_dir"] / ("%s.meta.json" % s["new_run"])).read_text(encoding="utf-8"))
             summary = str(new_disk.get("pending_compaction_summary") or "")
-            # The optional refresh failed: the preexisting anchor is KEPT,
-            # never silently dropped, and its eligible commitment still shows.
+
+            # Fail closed: the unverified role-blind tail is stripped even
+            # though the fresh anchor could not render -- the excluded
+            # wrong-role, cross-thread and foreign-project decision ids,
+            # titles and card keys are absent from the WHOLE handoff.
+            for banned in (
+                w_id, xt_id, x_id,
+                self.SENTINEL_TITLE, "f:role-fence",
+                "Sibling shift decision", "sib:shift-decision",
+                "Other project decision", "x:cross-project",
+            ):
+                self.assertNotIn(banned, summary)
+            # The safe minimal anchor stands in: the exact heading boundary
+            # renders, carrying no ids and no unverified text.
             anchor_heading = "## Live Task & Queue State (Zero-Drop Anchor)"
             self.assertIn(anchor_heading, summary)
+            # The ordinary handoff text and the Recall pointer survive the
+            # strip, and the manifest still carries the eligible ordinary
+            # commitment id -- its title rode only the unverified tail.
+            self.assertIn(s["old_id"], summary)
+            self.assertIn("Recall", summary)
+            self.assertIn("# Compacted Context", summary)
+            self.assertIn("Finish rotation", summary)
             self.assertIn(c_id, summary)
-            # ... and the failure is diagnosed on the result and the retired
-            # event, not silent.
+            self.assertNotIn("Plain commitment", summary)
+            # The failure is diagnosed on the result and the retired event,
+            # not silent.
             diags = res.get("handoff_diagnostics") or []
             self.assertIn(
-                {"stage": "anchor_refresh", "reason": "refresh_failed_kept_existing"},
+                {"stage": "anchor_refresh", "reason": "refresh_failed_safe_minimal_anchor"},
                 diags,
             )
             old_events_path = s["runs_dir"] / ("%s.events.jsonl" % s["old_run"])
@@ -1433,6 +1514,57 @@ class RotationBootstrapContractTests(unittest.TestCase):
             self.assertIn(s["old_id"], summary)
             self.assertIn("## Live Task & Queue State (Zero-Drop Anchor)", summary)
 
+    def test_rotation_foreign_cwd_beads_never_ride(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            tmp_path = pathlib.Path(tmp)
+            (tmp_path / ".beads").mkdir()
+            ledger_path = tmp_path / "ledger.jsonl"
+            s = self._scaffold(tmp_path)
+            # A genuinely foreign cwd OUTSIDE the scaffold root's trusted
+            # binding (a separate temp dir, so the root cannot contain it),
+            # with its own .beads dir so the legacy role-blind gather would
+            # derive bead ids from it.
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as outer:
+                foreign_cwd = pathlib.Path(outer) / "elsewhere"
+                foreign_cwd.mkdir()
+                (foreign_cwd / ".beads").mkdir()
+                meta_file = s["runs_dir"] / ("%s.meta.json" % s["old_run"])
+                meta_disk = json.loads(meta_file.read_text(encoding="utf-8"))
+                meta_disk["cwd"] = str(foreign_cwd)
+                meta_file.write_text(json.dumps(meta_disk), encoding="utf-8")
+
+                def _fleet(cwd):
+                    norm = os.path.normcase(os.path.realpath(str(cwd)))
+                    if norm == os.path.normcase(os.path.realpath(str(foreign_cwd))):
+                        return [{"id": "wp-foreign-cwd.1", "status": "open", "title": "Foreign cwd bead"}]
+                    return []
+
+                res = self._rotate(
+                    s,
+                    ledger_path=ledger_path,
+                    extra_patches=[
+                        mock.patch.object(_server, "_list_beads_for_fleet", side_effect=_fleet)
+                    ],
+                )
+                self.assertTrue(res["ok"], res)
+                self.assertTrue(res["rotated"])
+                new_disk = json.loads(
+                    (s["runs_dir"] / ("%s.meta.json" % s["new_run"])).read_text(encoding="utf-8")
+                )
+                summary = str(new_disk.get("pending_compaction_summary") or "")
+                # The foreign cwd's bead rows never ride: the scoped gather
+                # refused the unprovable cwd (falling back to the trusted root,
+                # whose probe yields nothing), and the fail-closed strip
+                # removed the legacy role-blind anchor tail that used to
+                # render them.
+                self.assertNotIn("wp-foreign-cwd.1", summary)
+                self.assertNotIn("Foreign cwd bead", summary)
+                block = self._block_of(summary)
+                self.assertIn("beads=0", block)
+                # The ordinary handoff semantics survive the foreign cwd.
+                self.assertIn(s["old_id"], summary)
+                self.assertIn("Recall", summary)
+
 
 class RotationBootstrapWrapperTests(unittest.TestCase):
     """Wrapper-level unit tests: no server, explicit snapshot, tmp ledger only."""
@@ -1476,7 +1608,13 @@ class RotationBootstrapWrapperTests(unittest.TestCase):
             rid = str(rec.get("id") or "")
             self.assertTrue(rid.startswith("cmt_"))
             snapshot = {
-                "open_beads": [{"id": "wp-4y0.48", "status": "open"}, {"id": "closed-1", "status": "done"}],
+                # Bead rows carry the trusted internal snapshot contract: the
+                # scoped gather stamps every row with the project binding it
+                # probed under, so a supplied row states it too.
+                "open_beads": [
+                    {"id": "wp-4y0.48", "status": "open", "project_id": "proj-x"},
+                    {"id": "closed-1", "status": "done", "project_id": "proj-x"},
+                ],
                 "unread_inbox": [],
                 "open_commitments": [{"id": rid, "status": "open"}],
             }
@@ -1662,7 +1800,13 @@ class RotationBootstrapWrapperTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             ledger_path = pathlib.Path(tmp) / "ledger.jsonl"
             snapshot = {
-                "open_beads": [{"id": "wp-9x9.1", "status": "open"}],
+                # Bead provenance: a row stating the trusted project rides; a
+                # conflicting row and a bare row (no provenance) are rejected.
+                "open_beads": [
+                    {"id": "wp-9x9.1", "status": "open", "project_id": "proj-x"},
+                    {"id": "wp-other.2", "status": "open", "project_id": "proj-y"},
+                    {"id": "wp-blind.3", "status": "open"},
+                ],
                 "unread_inbox": [],
                 "open_commitments": [
                     # matches the trusted seat: rides the manifest
@@ -1683,10 +1827,12 @@ class RotationBootstrapWrapperTests(unittest.TestCase):
             self.assertIn("[Session Bootstrap]", out)
             self.assertIn("cmt_aaa001", out)
             self.assertIn("cmt_fff006", out)
-            # beads ride only with a trusted project id
+            # beads ride only with provenance stating exactly the trusted
+            # project: a conflicting row and a bare row never do.
             self.assertIn("wp-9x9.1", out)
-            for rid in ("cmt_eee005", "cmt_bad008", "cmt_bbb002", "cmt_ccc003", "cmt_ddd004"):
-                self.assertNotIn(rid, out)
+            for banned in ("cmt_eee005", "cmt_bad008", "cmt_bbb002", "cmt_ccc003", "cmt_ddd004",
+                           "wp-other.2", "wp-blind.3"):
+                self.assertNotIn(banned, out)
 
     def test_scoped_gather_fails_closed_and_never_derives_ids_from_cwd(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
@@ -1806,7 +1952,10 @@ class RotationBootstrapWrapperTests(unittest.TestCase):
             "thread_id": "harness:t1",
         }
         snapshot = {
-            "open_beads": [{"id": "wp-dup.1", "status": "open"}, {"id": "wp-dup.1", "status": "open"}],
+            "open_beads": [
+                {"id": "wp-dup.1", "status": "open", "project_id": "proj-x"},
+                {"id": "wp-dup.1", "status": "open", "project_id": "proj-x"},
+            ],
             "unread_inbox": [],
             "open_commitments": [dict(rec), dict(rec)],
         }
@@ -1817,6 +1966,130 @@ class RotationBootstrapWrapperTests(unittest.TestCase):
         self.assertIn("beads=1 commitments=1", block)
         self.assertEqual(block.count("cmt_dead01"), 1)
         self.assertEqual(block.count("wp-dup.1"), 1)
+
+    # --- wp-4y0.48 PR2a follow-up: bead provenance fence, cwd binding -------
+
+    def test_bead_fence_rejects_conflicting_or_missing_provenance(self):
+        # Pure fence: a bead row rides only when it states exactly the
+        # trusted project id -- the other half of the trusted internal
+        # snapshot contract the scoped gather stamps rows under.
+        records = [
+            {"id": "wp-own.1", "status": "open", "project_id": "proj-x"},
+            {"id": "wp-other.2", "status": "open", "project_id": "proj-y"},
+            {"id": "wp-blind.3", "status": "open"},
+            {"id": "wp-empty.4", "status": "open", "project_id": "   "},
+            "junk",
+        ]
+        self.assertEqual(
+            [r["id"] for r in _task_ledger.scope_durable_snapshot_beads(records, project_id="proj-x")],
+            ["wp-own.1"],
+        )
+        # Missing trusted project: fail closed, nothing accepted.
+        self.assertEqual(_task_ledger.scope_durable_snapshot_beads(records), [])
+        # Non-list input never raises.
+        self.assertEqual(_task_ledger.scope_durable_snapshot_beads(None, project_id="proj-x"), [])
+
+    def test_scoped_gather_validates_cwd_binding_and_inbox_scope(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            tmp_path = pathlib.Path(tmp)
+            root = tmp_path / "projroot"
+            root.mkdir()
+            (root / ".beads").mkdir()
+            wt_parent = tmp_path / "wt"
+            worktree = wt_parent / "slug-shift"
+            worktree.mkdir(parents=True)
+            (worktree / ".beads").mkdir()
+            foreign = tmp_path / "foreign"
+            foreign.mkdir()
+            (foreign / ".beads").mkdir()
+            ledger_path = tmp_path / "ledger.jsonl"
+
+            asked_cwds: list[str] = []
+            asked_pids: list[str] = []
+
+            class _ProjectsStub:
+                def get_project(self, pid):
+                    if pid == "proj-x":
+                        return {"id": "proj-x", "root_cwd": str(root), "extra_dirs": [str(wt_parent)]}
+                    return None
+
+            class _BridgeStub:
+                def list_inbox(self, pid, status="unread", limit=10):
+                    asked_pids.append(str(pid))
+                    if pid == "proj-x":
+                        return [{"id": "mail-x", "subject": "Project mail", "mode": "inbox"}]
+                    return [{"id": "mail-foreign", "subject": "Foreign mail", "mode": "inbox"}]
+
+            class _SrvStub:
+                _projects = _ProjectsStub()
+                _bridge = _BridgeStub()
+
+                def _list_beads_for_fleet(self, cwd):
+                    asked_cwds.append(str(cwd))
+                    norm = os.path.normcase(os.path.realpath(str(cwd)))
+                    if norm == os.path.normcase(os.path.realpath(str(root))):
+                        return [{"id": "wp-root.1", "status": "open", "title": "Root bead"}]
+                    if norm == os.path.normcase(os.path.realpath(str(worktree))):
+                        return [{"id": "wp-wt.1", "status": "open", "title": "Worktree bead"}]
+                    if norm == os.path.normcase(os.path.realpath(str(foreign))):
+                        return [{"id": "wp-foreign.1", "status": "open", "title": "Foreign bead"}]
+                    return []
+
+            srv = _SrvStub()
+
+            # A cwd inside the trusted root probes the root; rows are stamped
+            # with the binding's project id (the snapshot contract).
+            snap = _task_ledger.collect_scoped_durable_snapshot(
+                srv=srv, project_id="proj-x", cwd=str(root),
+                thread_id="harness:t1", ledger_path=str(ledger_path),
+            )
+            self.assertEqual([b["id"] for b in snap["open_beads"]], ["wp-root.1"])
+            self.assertEqual(snap["open_beads"][0]["project_id"], "proj-x")
+
+            # A cwd inside an allowed extra_dirs worktree binding probes it.
+            snap_wt = _task_ledger.collect_scoped_durable_snapshot(
+                srv=srv, project_id="proj-x", cwd=str(worktree),
+                thread_id="harness:t1", ledger_path=str(ledger_path),
+            )
+            self.assertEqual([b["id"] for b in snap_wt["open_beads"]], ["wp-wt.1"])
+            self.assertEqual(snap_wt["open_beads"][0]["project_id"], "proj-x")
+
+            # A foreign cwd is an explicit conflict: the gather falls back to
+            # the trusted root and never probes the foreign directory.
+            asked_cwds.clear()
+            snap_fx = _task_ledger.collect_scoped_durable_snapshot(
+                srv=srv, project_id="proj-x", cwd=str(foreign),
+                thread_id="harness:t1", ledger_path=str(ledger_path),
+            )
+            self.assertEqual([b["id"] for b in snap_fx["open_beads"]], ["wp-root.1"])
+            self.assertNotIn(str(foreign), asked_cwds)
+
+            # No binding proves the project: provenance cannot be established,
+            # so the gather fails closed -- no probe, no cwd-derived beads.
+            asked_cwds.clear()
+            snap_missing = _task_ledger.collect_scoped_durable_snapshot(
+                srv=srv, project_id="proj-missing", cwd=str(root),
+                thread_id="harness:t1", ledger_path=str(ledger_path),
+            )
+            self.assertEqual(snap_missing["open_beads"], [])
+            self.assertEqual(asked_cwds, [])
+
+            # No cwd at all: the trusted root is probed.
+            asked_cwds.clear()
+            snap_nocwd = _task_ledger.collect_scoped_durable_snapshot(
+                srv=srv, project_id="proj-x", cwd="",
+                thread_id="harness:t1", ledger_path=str(ledger_path),
+            )
+            self.assertEqual([b["id"] for b in snap_nocwd["open_beads"]], ["wp-root.1"])
+            self.assertEqual([os.path.normcase(os.path.realpath(c)) for c in asked_cwds],
+                             [os.path.normcase(os.path.realpath(str(root)))])
+
+            # The inbox is asked with the seat's trusted project id only --
+            # never with a cwd-derived or foreign identity.
+            self.assertTrue(asked_pids)
+            self.assertTrue(all(p == "proj-x" or p == "proj-missing" for p in asked_pids))
+            self.assertEqual([m["id"] for m in snap["unread_inbox"]], ["mail-x"])
+            self.assertNotIn("mail-foreign", [m["id"] for m in snap["unread_inbox"]])
 
 
 if __name__ == "__main__":
