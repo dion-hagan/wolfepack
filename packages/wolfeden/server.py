@@ -35499,6 +35499,15 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
         return 400, {"error": "invalid permission_mode"}
     if effort not in ALLOWED_EFFORTS:
         return 400, {"error": "invalid effort"}
+    # wp-36c.14: bounded Codex effort parity -- Alpha / Den Lead seats on the
+    # Codex stack launch with an explicit high effort unless one was given.
+    # The tier/empty-effort guard keeps the call off every other launch path
+    # (beta/pup seats, explicit effort); resolve_seat_codex_effort remains the
+    # single source of truth for the codex-platform gate. Explicit effort
+    # always wins (xhigh/max still clamp to the codex-cli maximum inside
+    # resolve_codex_effort). No model-stack switch, no global config mutation.
+    if tier in ("alpha", "den_lead") and not effort:
+        effort = _providers.resolve_seat_codex_effort(model, tier, effort)
     try:
         explicit_max_turns = _parse_optional_max_turns(payload.get("max_turns"))
     except ValueError as exc:

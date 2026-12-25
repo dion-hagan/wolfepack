@@ -945,6 +945,27 @@ def resolve_codex_effort(effort):
     return eff if eff in ("minimal", "low", "medium", "high") else ""
 
 
+def resolve_seat_codex_effort(model, tier, effort):
+    """Bounded Codex effort parity for lead seats (wp-36c.14).
+
+    Alpha and Den Lead seats on a Codex-platform model launch with an
+    explicit "high" reasoning effort when the launch carries no effort.
+    An explicit effort always wins and passes through untouched --
+    resolve_codex_effort then normalizes it to what codex-cli 0.179.0
+    accepts (xhigh/max clamp to high at the CLI-flag boundary). Every
+    other tier (beta/pup/reviewer) and every non-codex model is
+    unchanged: no model-stack switch, no global config mutation.
+    """
+    eff = str(effort or "").strip()
+    if eff:
+        return effort
+    if str(tier or "").strip().lower() not in ("alpha", "den_lead"):
+        return effort
+    if provider_for_model(model) != "codex":
+        return effort
+    return "high"
+
+
 _CLI_PROBE_LOCK = threading.Lock()
 _CLI_PROBE_CACHE = {"at": 0.0, "data": None}
 _CLI_PROBE_TTL_S = 60.0
@@ -4099,6 +4120,7 @@ __all__ = [
     "resolve_execution_route",
     "resolve_failover_model",
     "resolve_safe_api_fallback_model",
+    "resolve_seat_codex_effort",
     "run_provider_prompt",
     "sanitize_routing_policy",
     "save_profile",
