@@ -762,6 +762,20 @@ def run_boot_auto_resume(
                     continue
             except Exception:
                 pass
+        # wp-bl9.13: an offline Den Lead seat cannot be woken through the
+        # parent-callback queue (delivery returns parent_missing and the
+        # manifest would exhaust its retries). Boot a fresh seat carrying the
+        # resume message instead; the launch path supplies the canonical
+        # bootstrap context and unread #den memos ride as a boot digest.
+        if str(entry.get("role") or "").strip() == "den_lead":
+            try:
+                import den_inbox_wake as _den_inbox_wake
+                if _den_inbox_wake.resume_den_lead_seat_if_offline(srv, entry, updated):
+                    woken.append(tid)
+                    already_woken.add(tid)
+                    continue
+            except Exception:
+                pass
         try:
             ok = bool(wake_fn(entry, updated))
             if ok:

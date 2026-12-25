@@ -112,6 +112,7 @@ import queue_triage_routes as _queue_triage_routes  # noqa: E402
 import comms_tree_routes as _comms_tree_routes  # noqa: E402
 import rented_node_lifecycle as _rented_node_lifecycle  # noqa: E402
 import onboarding as _onboarding  # noqa: E402
+import den_inbox_wake as _den_inbox_wake  # noqa: E402
 ROOT = HERE.parent.parent
 PACKRUN_DIR = ROOT / "packages" / "packrun"
 RUNS_DIR = PACKRUN_DIR / "runs"
@@ -23977,6 +23978,23 @@ def _start_parent_wake_watcher_thread():
         return None
 
 
+def _start_den_inbox_wake_thread():
+    """Start the #den inbox sweep daemon thread once (wp-bl9.13)."""
+    if DEMO_MODE:
+        return None
+    try:
+        t = threading.Thread(
+            target=_den_inbox_wake.run_sweeper_loop,
+            args=(sys.modules[__name__],),
+            name="wolfeden-den-inbox-wake",
+            daemon=True,
+        )
+        t.start()
+        return t
+    except Exception:
+        return None
+
+
 def _draft_council_context(cwd="", project_id="", session_ids=None, max_chars=8000, include_git=True, include_peers=True):
     """Build a zero-token starting context snapshot for a new Council from project, git, and threads."""
     raw_cwd = str(cwd or "").strip()
@@ -35195,6 +35213,13 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         except Exception:
             pass
         # An inbox memo is async by design: it never wakes or boots the target Alpha.
+        # wp-bl9.13: #den high/urgent memos are the documented exception — a
+        # durable wake (live-seat delivery or offline-seat boot) with ledger
+        # dedup; the module itself gates target/mode/priority and never raises.
+        try:
+            _den_inbox_wake.maybe_wake_den_inbox_memo(sys.modules[__name__], rec)
+        except Exception:
+            pass
         self._json(201, {
             "ok": True,
             "bridge": rec,
@@ -36285,6 +36310,7 @@ def _activate_background_services(*, init_cfg=None, is_unquiesce=False, async_bo
         ("wolfeden-recall-indexer", _start_recall_indexer_thread),
         ("wolfeden-parent-wake", _start_parent_wake_watcher_thread),
         ("wolfeden-agy-hung-child-watchdog", _start_agy_hung_child_watchdog_thread),
+        ("wolfeden-den-inbox-wake", _start_den_inbox_wake_thread),
     )
     for name, starter in loop_starters:
         if _has_live_background_thread(name):
