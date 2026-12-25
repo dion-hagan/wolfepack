@@ -70,7 +70,7 @@
     "lan-hub": "feature/remote-updates"
   };
 
-  /* Embedded offline fallback snapshot of docs/glossary.md (all 78 canonical terms).
+  /* Embedded offline fallback snapshot of docs/glossary.md (all 85 canonical terms).
    * When served from WolfeDen, GET /api/guide/content hydrates fresh data live.
    */
   var FALLBACK_GLOSSARY = [
@@ -811,6 +811,72 @@
       where_seen: "The pill bar above the Initiatives strip on the Tasks tab; GET /api/beads/lanes?project_id=…; the lane:<handle|domain> label convention on Beads.",
       rule_of_thumb: "Lanes are derived from the Pack roster (domain_alphas), lane: labels, assignees and epic inheritance — never hand-filed; a stale selection falls back to All Lanes so nothing drops.",
       see_also: ["domain-alpha", "default-alpha", "alpha", "saved-views", "initiative-channel"]
+    },
+    {
+      slug: "unified-responsive-breakpoints",
+      term: "Unified Responsive Breakpoints",
+      aliases: ["responsive breakpoints", "device bands"],
+      category: "Interface & Responsive Shell",
+      short_def: "The four device widths WolfeDen's single interface snaps to: Phone (≤ 767px), iPad Portrait (768–1024px), iPad Landscape (1025–1239px), and Desktop (≥ 1240px). Desktop is the deliberately untouched reference layout; every touch band is measured against it.",
+      where_seen: "The layout that changes as you resize the window or rotate a tablet — bottom bar, rail drawer, sidebar width, composer dock.",
+      why_matters: "One URL, one set of docs and one set of screenshots work on every device; there is no separate \"mobile site\" to maintain or learn.",
+      see_also: ["mobile-bottom-bar", "project-rail-drawer", "controls-bottom-sheet", "44px-touch-minimum"]
+    },
+    {
+      slug: "mobile-bottom-bar",
+      term: "Mobile Bottom Bar",
+      aliases: ["bottom bar", "Mobile Bottom Bar"],
+      category: "Interface & Responsive Shell",
+      short_def: "The safe-area-aware five-tab bar pinned to the bottom of the screen in the Phone and iPad Portrait bands: Threads, Inbox, Command, Projects and Settings. The Projects tab opens the project rail drawer.",
+      where_seen: "At the bottom of any window 1024px wide or less. It tucks away while the software keyboard is open so the composer stays flush above the keyboard.",
+      rule_of_thumb: "If navigation is missing on a tablet, look at the bottom bar first — the sidebar nav is replaced by it on narrow bands.",
+      see_also: ["project-rail-drawer", "controls-bottom-sheet"]
+    },
+    {
+      slug: "project-rail-drawer",
+      term: "Project Rail Drawer",
+      aliases: ["rail drawer", "project rail"],
+      category: "Interface & Responsive Shell",
+      short_def: "The vertical project rail slides off-canvas into a left-edge drawer with a dimmed backdrop on the touch bands; tapping the backdrop or pressing Escape closes it again.",
+      where_seen: "Widths of 1024px or less, opened from the bottom bar's Projects tab (or the rail toggle in the header).",
+      why_matters: "The rail is still the same project switcher as on desktop — it just gets out of the content's way on narrow screens.",
+      see_also: ["mobile-bottom-bar"]
+    },
+    {
+      slug: "controls-bottom-sheet",
+      term: "Controls Bottom Sheet",
+      aliases: ["controls sheet", "bottom sheet"],
+      category: "Interface & Responsive Shell",
+      short_def: "The composer's model, effort, permission, attach, auto-decide and working-directory controls stack into a sheet that floats just above the input dock on the touch bands, instead of sitting inline around the text box.",
+      where_seen: "Tap **Controls** on the composer at widths of 1024px or less; the sheet slides up from behind the dock, and the same chip closes it again.",
+      why_matters: "The dock stays a single-line input row, and the sheet never covers the button that opened it.",
+      see_also: ["mobile-bottom-bar", "44px-touch-minimum"]
+    },
+    {
+      slug: "44px-touch-minimum",
+      term: "44px Touch Minimum",
+      aliases: ["44px rule", "touch target minimum"],
+      category: "Interface & Responsive Shell",
+      short_def: "Every tappable control on a touch band — buttons, tabs, pills, selects — is at least 44×44px, including the composer's model/effort/permission pills, the favourite & archive filters, the theme switch and the cockpit expand control.",
+      where_seen: "Anywhere the window is 1239px wide or less. Desktop (≥ 1240px) keeps its compact mouse-era sizing deliberately.",
+      rule_of_thumb: "If a control looks smaller than its neighbours on a tablet, that is a bug — touch targets never shrink below the minimum.",
+      see_also: ["controls-bottom-sheet"]
+    },
+    {
+      slug: "warm-parchment-shadows",
+      term: "Warm Parchment Shadows",
+      aliases: ["parchment shadows", "warm shadows"],
+      category: "Interface & Responsive Shell",
+      short_def: "The light theme's elevation uses warm, low-alpha brown shadows instead of heavy black ones, so the bottom bar, rail drawer and controls sheet read as depth on cream surfaces rather than smudges.",
+      where_seen: "The light theme at any width; the dark theme keeps its black elevation shadows. Geometry is identical in both themes."
+    },
+    {
+      slug: "add-to-home-screen",
+      term: "Add to Home Screen",
+      aliases: ["PWA Opt-In", "home screen install", "PWA"],
+      category: "Interface & Responsive Shell",
+      short_def: "Installing WolfeDen from the browser's share menu gives an iPhone/iPad a full-screen, notch-aware app (iOS 16.4+). Install prompts, background workers and Web Push only activate on secure (HTTPS) origins and fail closed on plain LAN HTTP — WolfeDen never asks for notification permission on its own.",
+      where_seen: "Safari's **Share → Add to Home Screen**; the Guide's Mobile & Maintenance page; the FAQ entry on LAN HTTP."
     }
   ];
 

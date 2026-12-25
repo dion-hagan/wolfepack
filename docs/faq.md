@@ -222,3 +222,8 @@
 - **Quick fix:** Check **Settings → 10. Remote Access**: confirm **Start ngrok with server** is enabled, your **Allowed Email** matches the exact Google/GitHub account signed in on your phone, and restart WolfeDen cleanly if the server just upgraded.
 - **Why this happens:** WolfeDen gates public ngrok tunnels behind OAuth by default so strangers can't touch your local agents, and brief 502s can occur if your phone hits the tunnel mid-restart.
 - **How to avoid it next time:** Use a static ngrok domain with OAuth enabled and never check *Allow unauthenticated public tunnel* unless you're behind a private VPN/Tailscale mesh.
+
+### "Why don't Web Push notifications or install prompts turn on when I open WolfeDen over LAN HTTP (`http://192.168.x.x:4100`) on iPhone or iPad?"
+- **Quick fix:** On iOS 16.4+, add WolfeDen to your Home Screen (**Share → Add to Home Screen**) and open it over **HTTPS** (for example, your ngrok tunnel or Tailscale HTTPS) when you want notification or install opt-ins. Over plain HTTP LAN, WolfeDen still works normally with zero errors — those opt-ins simply stay off.
+- **Why this happens:** Browsers only allow install prompts, background workers and Web Push on **secure origins** (`https://` or `localhost`), and iPhone/iPad additionally require the app to be launched from the **Home Screen** once installed. WolfeDen checks every one of those conditions before doing anything and fails closed: it never asks for notification permission on its own, so nothing breaks or spams you over LAN HTTP.
+- **How to avoid it next time:** Bookmark WolfeDen to your Home Screen via **Share → Add to Home Screen** for the notch/home-indicator safe-area full-screen layout, and use an HTTPS origin whenever you want the notification opt-in.

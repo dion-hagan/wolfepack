@@ -45,7 +45,7 @@ GUIDE_APP_JS = WOLFEDEN_DIR / "js" / "guide-app.js"
 
 NEW_FAQ_SLUG = "why-didnt-the-den-lead-switch-to-the-new-model-stack-i-saved"
 NEW_FAQ_QUESTION = "Why didn't the Den Lead switch to the new Model Stack I saved?"
-GLOSSARY_TERM_COUNT = 77
+GLOSSARY_TERM_COUNT = 85
 
 
 def _text(path: pathlib.Path) -> str:

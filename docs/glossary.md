@@ -414,3 +414,40 @@
 - **Where you see it:** Every destructive action: task / overage / schedule delete, permission revoke, project & pack delete, engine preset switch, failover & hand-back, graceful and immediate restart, fleet policy apply, OpenRouter paid-credit fallback, Safe Janitor run-now, and turn rollback.
 - **Rule of thumb:** If it asks you to type a name, the delete is permanent — copy the name from the dialog rather than retyping it. If the confirmation never appears, the extracted module failed to load and the action is blocked (fail closed): reload WolfeDen instead of hunting for a bypass.
 - **Don't confuse with:** the Graceful Engine Swap transition badge (progress UI, not confirmation) or the fleet-apply diff panel (shows *what* changes; the impact confirmation asks *whether* to proceed).
+
+---
+
+## 6. Interface & Responsive Shell
+
+### Unified Responsive Breakpoints
+- **Plain English:** The four device widths WolfeDen's single interface snaps to: Phone (≤ 767px), iPad Portrait (768–1024px), iPad Landscape (1025–1239px), and Desktop (≥ 1240px). Desktop is the deliberately untouched reference layout; every touch band is measured against it.
+- **Where you see it:** The layout that changes as you resize the window or rotate a tablet — bottom bar, rail drawer, sidebar width, composer dock.
+- **Why it matters:** One URL, one set of docs and one set of screenshots work on every device; there is no separate "mobile site" to maintain or learn.
+
+### Mobile Bottom Bar
+- **Plain English:** The safe-area-aware five-tab bar pinned to the bottom of the screen in the Phone and iPad Portrait bands: Threads, Inbox, Command, Projects and Settings. The Projects tab opens the project rail drawer.
+- **Where you see it:** At the bottom of any window 1024px wide or less. It tucks away while the software keyboard is open so the composer stays flush above the keyboard.
+- **Rule of thumb:** If navigation is missing on a tablet, look at the bottom bar first — the sidebar nav is replaced by it on narrow bands.
+
+### Project Rail Drawer
+- **Plain English:** The vertical project rail slides off-canvas into a left-edge drawer with a dimmed backdrop on the touch bands; tapping the backdrop or pressing Escape closes it again.
+- **Where you see it:** Widths of 1024px or less, opened from the bottom bar's Projects tab (or the rail toggle in the header).
+- **Why it matters:** The rail is still the same project switcher as on desktop — it just gets out of the content's way on narrow screens.
+
+### Controls Bottom Sheet
+- **Plain English:** The composer's model, effort, permission, attach, auto-decide and working-directory controls stack into a sheet that floats just above the input dock on the touch bands, instead of sitting inline around the text box.
+- **Where you see it:** Tap **Controls** on the composer at widths of 1024px or less; the sheet slides up from behind the dock, and the same chip closes it again.
+- **Why it matters:** The dock stays a single-line input row, and the sheet never covers the button that opened it.
+
+### 44px Touch Minimum
+- **Plain English:** Every tappable control on a touch band — buttons, tabs, pills, selects — is at least 44×44px, including the composer's model/effort/permission pills, the favourite & archive filters, the theme switch and the cockpit expand control.
+- **Where you see it:** Anywhere the window is 1239px wide or less. Desktop (≥ 1240px) keeps its compact mouse-era sizing deliberately.
+- **Rule of thumb:** If a control looks smaller than its neighbours on a tablet, that is a bug — touch targets never shrink below the minimum.
+
+### Warm Parchment Shadows
+- **Plain English:** The light theme's elevation uses warm, low-alpha brown shadows instead of heavy black ones, so the bottom bar, rail drawer and controls sheet read as depth on cream surfaces rather than smudges.
+- **Where you see it:** The light theme at any width; the dark theme keeps its black elevation shadows. Geometry is identical in both themes.
+
+### Add to Home Screen (PWA Opt-In)
+- **Plain English:** Installing WolfeDen from the browser's share menu gives an iPhone/iPad a full-screen, notch-aware app (iOS 16.4+). Install prompts, background workers and Web Push only activate on secure (HTTPS) origins and fail closed on plain LAN HTTP — WolfeDen never asks for notification permission on its own.
+- **Where you see it:** Safari's **Share → Add to Home Screen**; the Guide's Mobile & Maintenance page; the FAQ entry on LAN HTTP.

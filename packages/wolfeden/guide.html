@@ -2677,7 +2677,7 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
           <span class="tag tag-sky">OAuth-Gated &middot; SemVer</span>
         </div>
         <h1>Remote Access (ngrok), Mobile &amp; Auto-Updates</h1>
-        <p class="sec-summary">Check in on your pack from your phone via OAuth-gated ngrok or private LAN/Tailscale pairing, and keep WolfeDen current across <code>stable</code>, <code>beta</code>, or <code>latest</code> channels with zero-downtime restarts.</p>
+        <p class="sec-summary">Check in on your pack from your phone via OAuth-gated ngrok or private LAN/Tailscale pairing, follow the unified phone-to-desktop shell with touch-sized controls, and keep WolfeDen current across <code>stable</code>, <code>beta</code>, or <code>latest</code> channels with zero-downtime restarts.</p>
       </div>
 
       <div class="feat-block">
@@ -2747,13 +2747,35 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
         </div>
       </div>
 
+      <div class="feat-block">
+        <h2 class="feat-block-head"><span class="part-num">4</span> The Unified Phone &amp; Tablet Shell</h2>
+        <p>The same WolfeDen URL adapts to the device you open it on&mdash;no separate mobile app. One shared shell keeps every page, panel and composer identical across breakpoints, so screenshots, docs and workflows transfer 1:1.</p>
+        <div class="table-wrap">
+          <table class="param-table">
+            <thead><tr><th>Device width</th><th>Layout</th><th>What changes</th></tr></thead>
+            <tbody>
+              <tr><td>Phone (<code>&le; 767px</code>)</td><td>Single column</td><td>The project rail becomes a slide-out drawer; a safe-area five-tab bottom bar (Threads / Inbox / Command / Projects / Settings) replaces the sidebar navigation; the composer controls move into a sheet that floats just above the input dock.</td></tr>
+              <tr><td>iPad portrait (<code>768&ndash;1024px</code>)</td><td>Two columns</td><td>Same bottom bar and controls sheet; the sidebar narrows and stays on screen instead of becoming a drawer.</td></tr>
+              <tr><td>iPad landscape (<code>1025&ndash;1239px</code>)</td><td>Full layout</td><td>Sidebar and rail return; every tappable control meets the 44&times;44px touch minimum.</td></tr>
+              <tr><td>Desktop (<code>&ge; 1240px</code>)</td><td>Three columns</td><td>Unchanged mouse-era layout&mdash;the reference the touch bands are measured against.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <ul>
+          <li><strong>Touch-first sizing:</strong> on every touch band, buttons, tabs, pills and selects are at least 44&times;44px&mdash;including the composer&rsquo;s model / effort / permission picks, the favourite &amp; archive filters, the theme switch and the cockpit expand control.</li>
+          <li><strong>Safe areas respected:</strong> the bottom bar and drawer inset around the notch and home indicator; an open keyboard tucks the bar away so the composer stays flush above it.</li>
+          <li><strong>Both themes, same geometry:</strong> dark and Warm Parchment light render identically&mdash;light uses warm low-alpha shadows instead of heavy black ones.</li>
+          <li><strong>Add to Home Screen:</strong> on iOS 16.4+ install WolfeDen for a full-screen, notch-aware layout. Notification and install opt-ins fail closed over plain HTTP LAN and never prompt on their own (see the FAQ entry on LAN HTTP).</li>
+        </ul>
+      </div>
+
       <div class="callout start-rec">
-        <span class="callout-title">4. Where to Start (Our Recommendation)</span>
+        <span class="callout-title">5. Where to Start (Our Recommendation)</span>
         <p>Keep <code>updateChannelSelect: "stable"</code>. For phone access away from home, use a <strong>static ngrok domain with OAuth enabled</strong> and your exact Google/GitHub email&mdash;never leave <code>ngrokAllowUnauthToggle</code> on publicly.</p>
       </div>
 
       <div class="callout field-note">
-        <span class="callout-title">5. What Has Personally Worked For Us</span>
+        <span class="callout-title">6. What Has Personally Worked For Us</span>
         <ul>
           <li><strong>Never cloud-sync <code>~/.wolfepack/</code> or <code>~/.claude/</code></strong> via Dropbox, OneDrive, or iCloud Drive&mdash;use the Single-Hub model instead so SQLite WAL files never collide.</li>
           <li><strong>Brief <code>502</code> right after an upgrade?</strong> That&rsquo;s normal for a few seconds during graceful <code>/api/server/restart</code>; refresh once the new server binds port <code>:4100</code>.</li>
