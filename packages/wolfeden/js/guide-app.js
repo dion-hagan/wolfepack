@@ -89,9 +89,9 @@
       term: "Anti-Standstill Watchdog",
       aliases: ["builtin-anti-standstill", "Overnight Anti-Standstill Watchdog"],
       category: "Harness & Workflow Primitives",
-      short_def: "The built-in zero-token watch (every 30 minutes) whose local pre-flight probe wakes a Pup only when no agent session transcript has been written under the project transcript roots (~/.claude/projects, claude-code-router profile trees) for at least 4 hours; server-side state never counts as activity.",
+      short_def: "The built-in zero-token watch (every 30 minutes) whose local pre-flight probe wakes a Pup only when no genuine agent activity — Claude transcripts under the project transcript roots, Codex rollout sessions, Antigravity brain transcripts (desktop and CLI), or harness run events — has been written for at least 4 hours; server-side state and provider telemetry never count as activity.",
       where_seen: "Cron tab → Anti-Standstill Watchdog built-in schedule (enabled by default); Clean (0 tokens) / Triggered · OK run rows, the pre-flight command and its staleness diagnostic in the Cron Run Log modal.",
-      why_matters: "Overnight quiet is where work standstills go unnoticed. The probe is a local transcript-mtime scan (no LLM, no network), so the watch is $0 until something looks stalled — and the Pup it wakes investigates and files beads rather than restarting anything. Counting server-written telemetry instead of agent turns masked a real 18h standstill until wp-bl9.11.",
+      why_matters: "Overnight quiet is where work standstills go unnoticed. The probe is a local activity-mtime scan (no LLM, no network), so the watch is $0 until something looks stalled — and the Pup it wakes investigates and files beads rather than restarting anything. Counting server-written telemetry instead of agent turns masked a real 18h standstill until wp-bl9.11; a Claude-only scan then false-fired on active Codex/Antigravity/harness sessions until wp-bl9.12 widened it to every provider's session artifacts (telemetry still excluded, janitor unlink races guarded).",
       see_also: ["absence-mode-cron-watchers", "task-recovery-watchdog", "zero-drop-health-kpi"]
     },
     {

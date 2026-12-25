@@ -91,28 +91,94 @@ SPRINT_RETRO_PROMPT = (
 #: stay in sync so the probe and its instructions never drift apart.
 ANTI_STANDSTILL_QUIET_SECONDS = 14_400
 
-#: Native zero-token pre-flight probe (wp-bl9.11). Fleet activity is measured
-#: from actual agent turn/session artifacts only: the ``.jsonl`` session
-#: transcripts under the project transcript roots — ``~/.claude/projects`` by
-#: default, plus the claude-code-router profile trees and any
-#: ``WOLFEDEN_PROJECTS_DIRS`` additions, mirroring the server's own transcript
-#: roots (``server._claude_projects_roots``). Server-side fleet state
-#: (``~/.wolfepack`` telemetry, task drops and ledgers) is deliberately NOT
-#: scanned: the server writes those on its own cadence, so the old broad
-#: ``~/.wolfepack/*`` mtime check read "fresh activity" forever and masked a
-#: real 18h standstill (false negative, wp-bl9.11).
+#: Native zero-token pre-flight probe (wp-bl9.12): provider-neutral activity.
+#: Fleet activity is measured from genuine per-provider session artifacts
+#: only — never from server-written state:
+#: * Claude: ``.jsonl`` transcripts under the project transcript roots —
+#:   ``.claude/projects`` by default, plus the claude-code-router profile
+#:   trees and any ``WOLFEDEN_PROJECTS_DIRS`` additions, mirroring the
+#:   server's own transcript roots (``server._claude_projects_roots``).
+#: * Codex: rollout transcripts under ``sessions`` beneath
+#:   ``${CODEX_HOME:-~/.codex}`` (date-nested ``*.jsonl``), mirroring
+#:   ``server.CODEX_SESSIONS_DIR``; Codex telemetry outside ``sessions``
+#:   (``log/``, ``history.jsonl``) never counts.
+#: * Antigravity (desktop + CLI/harness): the ``.system_generated/logs/
+#:   transcript.jsonl`` of each conversation under both ``.gemini/
+#:   antigravity/brain`` and ``.gemini/antigravity-cli/brain``, mirroring
+#:   ``antigravity_store``'s brain scan.
+#: * Howl/harness runs: ``*.events.jsonl`` in the runs dirs howl resolves —
+#:   ``WOLFE_PACK_RUNS_DIR``, ``${CLAUDE_HOME:-~/.claude}/packrun-runs`` and
+#:   the cwd-relative ``packages/packrun/runs`` / ``../packrun/runs`` (the
+#:   server's cwd is ``<repo>/packages/wolfeden`` under ``howl den``).
+#: Server-side fleet state (``.wolfepack`` telemetry, task drops and ledgers)
+#: is deliberately NOT scanned: the server writes those on its own cadence,
+#: so the pre-wp-bl9.11 broad scan read "fresh activity" forever and masked
+#: a real 18h standstill (wp-bl9.11), while the wp-bl9.11 Claude-only scan
+#: false-fired on genuinely active Codex/Antigravity/harness sessions
+#: (wp-bl9.12).
 #:
-#: Exit codes: 0 = an agent transcript was written within the quiet window
-#: (active fleet) — or no transcripts exist at all on a fresh install
+#: Every stat is race-guarded (``_safe``): the janitor's prune phases unlink
+#: old run logs/checkpoints/artifacts mid-scan, and a vanished file must
+#: degrade to "not newest" — never crash the probe, because any non-zero
+#: exit (including a traceback) wakes the watch on a healthy idle fleet.
+#:
+#: Exit codes: 0 = an agent activity write happened within the quiet window
+#: (active fleet) — or no activity files exist at all on a fresh install
 #: (fail-open quiet); the run records ``skipped_zero_token`` and costs 0
-#: tokens. 1 = the newest transcript write is older than the quiet window
+#: tokens. 1 = the newest activity write is older than the quiet window
 #: (idle/standstill): the probe prints its staleness diagnostic on stdout,
 #: the scheduler wakes a Pup, and the schedule prompt feeds that diagnostic
 #: back through ``{check_output}``. Single line so it is portable across
 #: cmd.exe and POSIX sh, and exception-free by design: ``Path.is_dir``/
-#: ``Path.is_file``/``glob`` swallow permission errors and missing roots, so
-#: a fresh install with no fleet state simply stays quiet.
+#: ``Path.is_file``/``glob``/``rglob`` swallow permission errors and missing
+#: roots, and ``_safe`` catches the stat race, so a fresh install with no
+#: fleet state simply stays quiet.
 ANTI_STANDSTILL_CHECK_CMD = (
+    "python -c \"import os,pathlib,sys,time;"
+    " exec('def _safe(f,*a,**k):\\n try: return f(*a,**k)\\n except OSError: return None');"
+    " h=pathlib.Path.home();"
+    " rs=[h/'.claude'/'projects']+[pathlib.Path(x).expanduser()"
+    " for x in os.environ.get('WOLFEDEN_PROJECTS_DIRS','').split(os.pathsep)"
+    " if x.strip()];"
+    " a=os.environ.get('APPDATA','').strip();"
+    " bs=([pathlib.Path(a)/'claude-code-router'/'profiles'] if a else [])+"
+    "[h/'AppData'/'Roaming'/'claude-code-router'/'profiles',"
+    "h/'Library'/'Application Support'/'claude-code-router'/'profiles',"
+    "h/'.config'/'claude-code-router'/'profiles',"
+    "h/'.claude-code-router'/'profiles'];"
+    " gs=[q for r in bs if r.is_dir()"
+    " for q in list(r.glob('*/projects'))+list(r.glob('*/*/projects'))];"
+    " fs=[p for r in rs+gs if r.is_dir() for p in r.glob('*/*.jsonl')"
+    " if p.is_file()];"
+    " ch=os.environ.get('CODEX_HOME','').strip();"
+    " cs=(pathlib.Path(ch).expanduser() if ch else h/'.codex')/'sessions';"
+    " fs+=[p for p in cs.rglob('*.jsonl') if p.is_file()] if cs.is_dir() else [];"
+    " fs+=[p for r in (h/'.gemini'/'antigravity'/'brain',"
+    "h/'.gemini'/'antigravity-cli'/'brain') if r.is_dir()"
+    " for p in r.glob('*/.system_generated/logs/transcript.jsonl')"
+    " if p.is_file()];"
+    " wr=os.environ.get('WOLFE_PACK_RUNS_DIR','').strip();"
+    " cc=os.environ.get('CLAUDE_HOME','').strip();"
+    " rr=([pathlib.Path(wr).expanduser()] if wr else [])+"
+    "[(pathlib.Path(cc).expanduser() if cc else h/'.claude')/'packrun-runs'];"
+    " cw=_safe(pathlib.Path.cwd);"
+    " rr+=([cw/'packages'/'packrun'/'runs',cw.parent/'packrun'/'runs'] if cw else []);"
+    " fs+=[p for r in rr if r.is_dir() for p in r.glob('*.events.jsonl')"
+    " if p.is_file()];"
+    " ms=[s.st_mtime for s in (_safe(p.stat) for p in fs) if s is not None];"
+    f" q={ANTI_STANDSTILL_QUIET_SECONDS};"
+    " age=(time.time()-max(ms))/3600 if ms else 0;"
+    " stall=1 if ms and age>q/3600 else 0;"
+    " print('standstill probe: newest agent activity write {:.1f}h ago"
+    " (quiet window {:.1f}h).'.format(age,q/3600)) if stall else None;"
+    " sys.exit(stall)\""
+)
+
+#: The wp-bl9.11 generation probe (Claude-only transcripts, unguarded stat),
+#: frozen verbatim so an install that already picked up the wp-bl9.11 fix
+#: migrates to the provider-neutral probe on its next registration
+#: (exact match only — a user-edited built-in is never touched).
+ANTI_STANDSTILL_CHECK_CMD_PREVIOUS = (
     "python -c \"import os,pathlib,sys,time;"
     " h=pathlib.Path.home();"
     " rs=[h/'.claude'/'projects']+[pathlib.Path(x).expanduser()"
@@ -137,10 +203,11 @@ ANTI_STANDSTILL_CHECK_CMD = (
     " sys.exit(stall)\""
 )
 
-#: The pre-fix probe and prompt, frozen verbatim so ``register_default_builtin_
-#: schedules`` can refresh an existing built-in record that still carries one
-#: (an exact match only — a user-edited built-in is never touched). Without
-#: this, live installs would keep running the telemetry-poisoned probe.
+#: Generation 1 (pre-wp-bl9.11) probe and prompt, frozen verbatim so
+#: ``register_default_builtin_schedules`` can refresh an existing built-in
+#: record that still carries one (an exact match only — a user-edited
+#: built-in is never touched). Without this, live installs would keep
+#: running the telemetry-poisoned probe.
 ANTI_STANDSTILL_CHECK_CMD_STALE = (
     "python -c \"import pathlib,sys,time;"
     " h=pathlib.Path.home();"
@@ -151,6 +218,20 @@ ANTI_STANDSTILL_CHECK_CMD_STALE = (
 )
 
 ANTI_STANDSTILL_PROMPT = (
+    "Anti-standstill pre-flight fired: the fleet has shown no agent "
+    "activity (Claude transcripts, Codex rollouts, Antigravity transcripts "
+    "or harness run events) for at least 4 hours. Pre-flight detail: "
+    "{check_output} Investigate whether this is a real standstill: check "
+    "for ready-but-unclaimed work, threads waiting on input or approvals, "
+    "and stuck or failed runs. If the fleet is healthy and simply idle, "
+    "post a one-line clean bill of health and stop. Otherwise wake the "
+    "right agent or file the missing beads. Do not restart anything "
+    "yourself."
+)
+
+#: The wp-bl9.11 generation prompt (Claude-transcript-only wording), frozen
+#: verbatim for the same exact-match refresh as the probe above.
+ANTI_STANDSTILL_PROMPT_PREVIOUS = (
     "Anti-standstill pre-flight fired: the fleet has written no agent "
     "transcript for at least 4 hours. Pre-flight detail: {check_output} "
     "Investigate whether this is a real standstill: check for ready-but-"
@@ -205,18 +286,22 @@ _BUILTIN_DEFAULT_PAIRS: tuple[tuple[str, dict[str, Any]], ...] = (
 )
 
 #: Built-in records whose stored fields are refreshed to the current default
-#: when they still match a known stale version **verbatim** (wp-bl9.11):
-#: ``(schedule_id, ((field, stale_value, current_value), ...))``. Only an
-#: exact match of the frozen old value refreshes — a user-edited built-in (or
-#: one already carrying the current default) is never touched. This is what
-#: lets live installs pick up the fixed anti-standstill probe on the next
-#: scheduler registration instead of keeping the telemetry-poisoned one.
+#: when they still match a known stale version **verbatim** (wp-bl9.11,
+#: wp-bl9.12): ``(schedule_id, ((field, stale_value, current_value), ...))``.
+#: Only an exact match of a frozen old value refreshes — a user-edited
+#: built-in (or one already carrying the current default) is never touched.
+#: Two generations are frozen per field: the pre-wp-bl9.11 telemetry-
+#: poisoned probe and the wp-bl9.11 Claude-only probe, so live installs pick
+#: up the provider-neutral probe on the next scheduler registration whichever
+#: generation they last received. Custom schedules are never touched.
 _BUILTIN_REFRESH_FIELDS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
     (
         ANTI_STANDSTILL_SCHEDULE_ID,
         (
             ("check_cmd", ANTI_STANDSTILL_CHECK_CMD_STALE, ANTI_STANDSTILL_CHECK_CMD),
             ("prompt", ANTI_STANDSTILL_PROMPT_STALE, ANTI_STANDSTILL_PROMPT),
+            ("check_cmd", ANTI_STANDSTILL_CHECK_CMD_PREVIOUS, ANTI_STANDSTILL_CHECK_CMD),
+            ("prompt", ANTI_STANDSTILL_PROMPT_PREVIOUS, ANTI_STANDSTILL_PROMPT),
         ),
     ),
 )
@@ -289,7 +374,7 @@ def classify_legacy_duplicate(item: Any) -> str | None:
 
 
 # ---------------------------------------------------------------------------
-# Stale-default refresh (wp-bl9.11)
+# Stale-default refresh (wp-bl9.11, wp-bl9.12)
 # ---------------------------------------------------------------------------
 
 
@@ -297,8 +382,8 @@ def _refresh_stale_builtin_defaults(sched: Any, report: dict[str, Any]) -> None:
     """Refresh built-in records whose stored fields match a stale default verbatim.
 
     ``ensure_builtin_schedule`` never touches an existing record, so a live
-    install created before the wp-bl9.11 probe fix would keep running the
-    telemetry-poisoned check forever. For every entry in
+    install created before the current probe fix would keep running an old
+    generation (telemetry-poisoned, then Claude-only) forever. For every entry in
     ``_BUILTIN_REFRESH_FIELDS`` this compares the stored value to the frozen
     old default and, on an exact match only, writes the current default via
     ``update_schedule``. Never raises: a missing record or store fault is
@@ -426,8 +511,10 @@ def register_default_builtin_schedules(sched: Any) -> dict[str, Any]:
 
 __all__ = [
     "ANTI_STANDSTILL_CHECK_CMD",
+    "ANTI_STANDSTILL_CHECK_CMD_PREVIOUS",
     "ANTI_STANDSTILL_CHECK_CMD_STALE",
     "ANTI_STANDSTILL_PROMPT",
+    "ANTI_STANDSTILL_PROMPT_PREVIOUS",
     "ANTI_STANDSTILL_PROMPT_STALE",
     "ANTI_STANDSTILL_QUIET_SECONDS",
     "ANTI_STANDSTILL_SCHEDULE_ID",
