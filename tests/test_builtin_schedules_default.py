@@ -14,9 +14,14 @@ Covers:
    re-run; unresolved known ids are reported, never guessed at.
 3. Single execution per cadence: after migration exactly one schedule per
    workflow remains and a tick fires each cadence once.
-4. Anti-standstill native zero-token probe: exits non-zero only when fleet
-   files are stale past the quiet window; fail-open on empty/missing roots;
-   single line, portable across cmd.exe/sh, exception-free.
+4. Anti-standstill native zero-token probe (wp-bl9.11): measures actual agent
+   transcript activity under the project transcript roots only — server-side
+   fleet state (``~/.wolfepack`` telemetry, task drops) never counts — and
+   exits non-zero only when the newest transcript is stale past the quiet
+   window; fail-open on empty/missing roots; single line, portable across
+   cmd.exe/sh, exception-free. Stale-default refresh: a built-in record still
+   carrying the frozen pre-fix probe/prompt verbatim is refreshed to the
+   current defaults at registration (exact match only; user edits untouched).
 5. Server wiring: ``_get_cron_scheduler`` registers the built-ins after the
    janitor/task-recovery ensures, inside its own try/except.
 6. Living Guide: glossary terms, FAQ entry, guide.html rows and the
@@ -168,13 +173,29 @@ def _by_id(sched: _sched.CronScheduler, sid: str) -> dict | None:
     return None
 
 
-def _run_probe(check_cmd: str, home: pathlib.Path) -> int:
-    """Run the probe exactly as the scheduler would (shell, inherited env)."""
+def _run_probe(
+    check_cmd: str,
+    home: pathlib.Path,
+    *,
+    appdata: str | None = None,
+    projects_dirs: str | None = None,
+) -> tuple[int, str]:
+    """Run the probe exactly as the scheduler would; return (returncode, stdout).
+
+    Hermetic by construction: ``HOME``/``USERPROFILE`` point at ``home`` and
+    ``APPDATA`` at a nonexistent path under it unless the caller overrides,
+    so the probe never sees the real machine's router transcripts, and
+    ``WOLFEDEN_PROJECTS_DIRS`` is dropped unless the caller sets it.
+    """
     env = dict(os.environ)
     env["HOME"] = str(home)
     env["USERPROFILE"] = str(home)
-    res = subprocess.run(check_cmd, shell=True, env=env, capture_output=True, timeout=60)
-    return res.returncode
+    env["APPDATA"] = appdata if appdata is not None else str(home / "_no_appdata")
+    env.pop("WOLFEDEN_PROJECTS_DIRS", None)
+    if projects_dirs is not None:
+        env["WOLFEDEN_PROJECTS_DIRS"] = projects_dirs
+    res = subprocess.run(check_cmd, shell=True, env=env, capture_output=True, text=True, timeout=60)
+    return res.returncode, (res.stdout or "").strip()
 
 
 # ---------------------------------------------------------------------------
@@ -546,9 +567,12 @@ class TestSingleExecutionPerCadence(unittest.TestCase):
             sched = self._seeded(root)
             empty_home = root / "empty-home"
             empty_home.mkdir()
-            saved = {k: os.environ.get(k) for k in ("HOME", "USERPROFILE")}
+            saved = {k: os.environ.get(k) for k in ("HOME", "USERPROFILE", "APPDATA")}
             os.environ["HOME"] = str(empty_home)
             os.environ["USERPROFILE"] = str(empty_home)
+            # The probe subprocess reads APPDATA for the router transcript tree;
+            # point it at a nonexistent path so the tick stays hermetic.
+            os.environ["APPDATA"] = str(empty_home / "_no_appdata")
             try:
                 # 03:15 — retro (15 */3) and recovery (*/15) are due; the
                 # standstill watch (10,40) and janitor (15 */6) are not.
@@ -581,45 +605,130 @@ class TestSingleExecutionPerCadence(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 
+def _touch(p: pathlib.Path, age_s: float) -> None:
+    """Create ``p`` (with parents) whose mtime is ``age_s`` seconds in the past."""
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("{}", encoding="utf-8")
+    ts = time.time() - age_s
+    os.utime(p, (ts, ts))
+
+
 class TestAntiStandstillProbe(unittest.TestCase):
-    def test_probe_exits_zero_when_fresh_and_one_when_stale(self) -> None:
+    def test_probe_ignores_fresh_server_state_when_agent_activity_is_stale(self) -> None:
+        """wp-bl9.11 regression: telemetry/task-drop writes must not mask a standstill.
+
+        The pre-fix probe took the newest mtime across ``~/.wolfepack/*`` too,
+        so the server's own telemetry and task-drop writes kept every tick at
+        ``skipped_zero_token`` through a real 18h standstill.
+        """
         if shutil.which("python") is None:
             self.skipTest("python not on PATH (the probe runs via a shell)")
         check = _bs.ANTI_STANDSTILL_CHECK_CMD
         with tempfile.TemporaryDirectory() as td:
             home = pathlib.Path(td)
-            wolfepack_dir = home / ".wolfepack"
-            transcripts = home / ".claude" / "projects" / "some-project"
-            wolfepack_dir.mkdir(parents=True)
-            transcripts.mkdir(parents=True)
-            intake = wolfepack_dir / "task-intake.jsonl"
-            session = transcripts / "session-1.jsonl"
-            intake.write_text("{}", encoding="utf-8")
-            session.write_text("{}", encoding="utf-8")
+            # Fresh server-side state — the exact files that poisoned the old probe.
+            _touch(home / ".wolfepack" / "scaling-telemetry.jsonl", 60)
+            _touch(home / ".wolfepack" / "task-intake.jsonl", 60)
+            _touch(home / ".wolfepack" / "task-drops-ledger.jsonl", 60)
+            _touch(home / ".wolfepack" / "task-drops-summary.jsonl", 60)
+            # Stale agent transcripts: newest write is past the quiet window.
+            _touch(home / ".claude" / "projects" / "proj-a" / "sess-1.jsonl",
+                   _bs.ANTI_STANDSTILL_QUIET_SECONDS + 18 * 3600)
+            _touch(home / ".claude" / "projects" / "proj-b" / "sess-2.jsonl",
+                   _bs.ANTI_STANDSTILL_QUIET_SECONDS + 3600)
+            rc, out = _run_probe(check, home)
+            self.assertEqual(rc, 1, "fresh telemetry must not mask a real standstill")
+            self.assertIn("standstill probe", out)
+            self.assertIn("5.0h ago", out, "diagnostic must report the newest transcript age")
 
-            # Fresh files (just written): quiet fleet -> exit 0.
-            self.assertEqual(_run_probe(check, home), 0)
+    def test_probe_skips_when_agent_activity_is_fresh(self) -> None:
+        """Genuine active work: a recent transcript write keeps the healthy zero-token skip."""
+        if shutil.which("python") is None:
+            self.skipTest("python not on PATH (the probe runs via a shell)")
+        check = _bs.ANTI_STANDSTILL_CHECK_CMD
+        with tempfile.TemporaryDirectory() as td:
+            home = pathlib.Path(td)
+            _touch(home / ".wolfepack" / "scaling-telemetry.jsonl", 60)
+            _touch(home / ".claude" / "projects" / "proj-a" / "sess-1.jsonl", 120)
+            rc, out = _run_probe(check, home)
+            self.assertEqual(rc, 0, "an active fleet must record the healthy zero-token skip")
+            self.assertEqual(out, "", "a clean skip stays silent")
 
-            # Stale past the quiet window: standstill -> exit 1.
+            # The newest write alone decides: everything stale -> exit 1.
             stale = time.time() - (_bs.ANTI_STANDSTILL_QUIET_SECONDS + 3600)
-            os.utime(intake, (stale, stale))
-            os.utime(session, (stale, stale))
-            self.assertEqual(_run_probe(check, home), 1)
+            sess = home / ".claude" / "projects" / "proj-a" / "sess-1.jsonl"
+            os.utime(sess, (stale, stale))
+            self.assertEqual(_run_probe(check, home)[0], 1)
 
-            # Mixed: one fresh file dominates -> exit 0 (session stays stale).
-            intake.write_text("{}", encoding="utf-8")  # rewriting refreshes its mtime
-            self.assertEqual(_run_probe(check, home), 0)
+    def test_probe_counts_router_profile_transcripts(self) -> None:
+        """Router-driven installs keep transcripts under the profile tree, not ~/.claude.
 
-            # Fail-open: no fleet roots at all -> exit 0.
+        Mirrors ``server._claude_projects_roots``: both ``profiles/<x>/projects``
+        and ``profiles/<x>/<y>/projects`` depths must count as agent activity,
+        or the fixed probe would false-fire on exactly the installs the fleet
+        runs (claude-code-router profiles).
+        """
+        if shutil.which("python") is None:
+            self.skipTest("python not on PATH (the probe runs via a shell)")
+        check = _bs.ANTI_STANDSTILL_CHECK_CMD
+        with tempfile.TemporaryDirectory() as td:
+            home = pathlib.Path(td)
+            _touch(home / ".claude" / "projects" / "proj-a" / "sess-1.jsonl",
+                   _bs.ANTI_STANDSTILL_QUIET_SECONDS + 3600)
+            # Windows-style APPDATA router tree at the deeper profiles/<x>/<y>/projects depth.
+            appdata = home / "_appdata"
+            _touch(appdata / "claude-code-router" / "profiles" / "claude-code" / "claude"
+                   / "projects" / "proj-x" / "sess-9.jsonl", 300)
+            self.assertEqual(_run_probe(check, home, appdata=str(appdata))[0], 0)
+            # Home-relative router root at the profiles/<x>/projects depth.
             with tempfile.TemporaryDirectory() as td2:
-                self.assertEqual(_run_probe(check, pathlib.Path(td2)), 0)
+                home2 = pathlib.Path(td2)
+                _touch(home2 / ".claude" / "projects" / "proj-a" / "sess-1.jsonl",
+                       _bs.ANTI_STANDSTILL_QUIET_SECONDS + 3600)
+                _touch(home2 / ".claude-code-router" / "profiles" / "p1" / "projects"
+                       / "proj-y" / "sess-8.jsonl", 600)
+                self.assertEqual(_run_probe(check, home2)[0], 0)
 
-            # Fail-open: roots exist but hold no files -> exit 0.
-            with tempfile.TemporaryDirectory() as td3:
-                empty_home = pathlib.Path(td3)
-                (empty_home / ".wolfepack").mkdir()
-                (empty_home / ".claude" / "projects").mkdir(parents=True)
-                self.assertEqual(_run_probe(check, empty_home), 0)
+    def test_probe_honors_projects_dirs_env(self) -> None:
+        if shutil.which("python") is None:
+            self.skipTest("python not on PATH (the probe runs via a shell)")
+        check = _bs.ANTI_STANDSTILL_CHECK_CMD
+        with tempfile.TemporaryDirectory() as td:
+            home = pathlib.Path(td)
+            extra = pathlib.Path(td) / "extra-roots"
+            _touch(home / ".claude" / "projects" / "proj-a" / "sess-1.jsonl",
+                   _bs.ANTI_STANDSTILL_QUIET_SECONDS + 3600)
+            _touch(extra / "proj-z" / "sess-7.jsonl", 300)
+            # Without the env var the default root is stale -> standstill.
+            self.assertEqual(_run_probe(check, home)[0], 1)
+            # With it, the added transcript root counts -> healthy skip.
+            rc, _ = _run_probe(check, home, projects_dirs=str(extra))
+            self.assertEqual(rc, 0)
+
+    def test_probe_ignores_non_transcript_files(self) -> None:
+        """Only session transcripts (``*.jsonl``) are activity; stray files are not."""
+        if shutil.which("python") is None:
+            self.skipTest("python not on PATH (the probe runs via a shell)")
+        check = _bs.ANTI_STANDSTILL_CHECK_CMD
+        with tempfile.TemporaryDirectory() as td:
+            home = pathlib.Path(td)
+            _touch(home / ".claude" / "projects" / "proj-a" / "notes.md", 60)
+            _touch(home / ".claude" / "projects" / "proj-a" / "settings.json", 60)
+            _touch(home / ".claude" / "projects" / "proj-a" / "sess-1.jsonl",
+                   _bs.ANTI_STANDSTILL_QUIET_SECONDS + 3600)
+            self.assertEqual(_run_probe(check, home)[0], 1)
+
+    def test_probe_failopen_on_missing_or_empty_roots(self) -> None:
+        """A fresh install with no fleet state stays quiet (established contract)."""
+        if shutil.which("python") is None:
+            self.skipTest("python not on PATH (the probe runs via a shell)")
+        check = _bs.ANTI_STANDSTILL_CHECK_CMD
+        with tempfile.TemporaryDirectory() as td:
+            self.assertEqual(_run_probe(check, pathlib.Path(td))[0], 0)
+        with tempfile.TemporaryDirectory() as td:
+            empty_home = pathlib.Path(td)
+            (empty_home / ".claude" / "projects").mkdir(parents=True)
+            self.assertEqual(_run_probe(check, empty_home)[0], 0)
 
     def test_probe_is_single_line_portable_and_general(self) -> None:
         check = _bs.ANTI_STANDSTILL_CHECK_CMD
@@ -629,13 +738,139 @@ class TestAntiStandstillProbe(unittest.TestCase):
         for pat in _FORBIDDEN_DEFAULT_PATTERNS:
             self.assertIsNone(pat.search(check), f"probe must not contain {pat.pattern!r}")
         # Only product-convention home-relative roots (no machine specifics).
-        self.assertIn(".wolfepack", check)
         self.assertIn(".claude", check)
+        # wp-bl9.11: the probe must not scan the poisoned broad server-state root.
+        self.assertNotIn(".wolfepack", check)
+        # The probe body must be valid Python (it is a `python -c` one-liner).
+        body = check[len('python -c "'):-1]
+        compile(body, "<probe>", "exec")
 
     def test_probe_window_matches_prompt_text(self) -> None:
         self.assertEqual(_bs.ANTI_STANDSTILL_QUIET_SECONDS, 14_400)
         self.assertIn("14400", _bs.ANTI_STANDSTILL_CHECK_CMD)
         self.assertIn("4 hours", _bs.ANTI_STANDSTILL_PROMPT)
+        # The fired Pup sees the probe's staleness diagnostic through this marker.
+        self.assertIn("{check_output}", _bs.ANTI_STANDSTILL_PROMPT)
+
+    def test_stale_constants_freeze_the_pre_fix_defaults(self) -> None:
+        """The refresh guard only ever matches the frozen old values verbatim."""
+        self.assertIn("'.wolfepack'", _bs.ANTI_STANDSTILL_CHECK_CMD_STALE)
+        self.assertIn("*/*", _bs.ANTI_STANDSTILL_CHECK_CMD_STALE)
+        self.assertNotIn("{check_output}", _bs.ANTI_STANDSTILL_PROMPT_STALE)
+        self.assertIn("no fleet file activity", _bs.ANTI_STANDSTILL_PROMPT_STALE)
+        self.assertNotIn(_bs.ANTI_STANDSTILL_CHECK_CMD, _bs.ANTI_STANDSTILL_CHECK_CMD_STALE)
+
+
+# ---------------------------------------------------------------------------
+# 4b. Stale-default refresh (wp-bl9.11 rollout)
+# ---------------------------------------------------------------------------
+
+
+class TestStaleDefaultRefresh(unittest.TestCase):
+    """Existing built-ins carrying the pre-fix probe/prompt are refreshed in place.
+
+    ``ensure_builtin_schedule`` never touches an existing record, so without
+    this reconciliation every install created before wp-bl9.11 would keep
+    running the telemetry-poisoned probe forever. The refresh matches the
+    frozen stale defaults verbatim only — user edits are never overwritten.
+    """
+
+    def _seed_builtin(self, root: pathlib.Path, *, check_cmd: str, prompt: str,
+                      enabled: bool = True) -> None:
+        rec = {
+            "id": _bs.ANTI_STANDSTILL_SCHEDULE_ID,
+            "name": _bs.ANTI_STANDSTILL_SCHEDULE_NAME,
+            "cron": "10,40 * * * *",
+            "enabled": enabled,
+            "builtin": True,
+            "cwd": "",
+            "check_cmd": check_cmd,
+            "trigger_on": "nonzero",
+            "action_type": "run_pup",
+            "model": "deepseek",
+            "prompt": prompt,
+            "action_cmd": "",
+            "target_session_id": "",
+            "timeout_sec": 45,
+            "created_at": "2026-12-01T00:00:00Z",
+            "updated_at": "2026-12-20T00:00:00Z",
+            "last_run_at": None,
+            "last_status": None,
+            "last_summary": "",
+            "last_minute_key": "",
+            "zero_token_skips": 7,
+            "triggered_runs": 0,
+            "runs": [],
+        }
+        _write_json(root / "schedules.json", [rec])
+
+    def test_stale_probe_and_prompt_are_refreshed_to_current_defaults(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            self._seed_builtin(root, check_cmd=_bs.ANTI_STANDSTILL_CHECK_CMD_STALE,
+                               prompt=_bs.ANTI_STANDSTILL_PROMPT_STALE, enabled=False)
+            sched = _new_scheduler(root)
+            report = _bs.register_default_builtin_schedules(sched)
+            self.assertEqual(report["errors"], [])
+            self.assertEqual(
+                report["refreshed"],
+                [{"id": _bs.ANTI_STANDSTILL_SCHEDULE_ID, "fields": ["check_cmd", "prompt"]}],
+            )
+            rec = _by_id(sched, _bs.ANTI_STANDSTILL_SCHEDULE_ID)
+            self.assertIsNotNone(rec)
+            self.assertEqual(rec["check_cmd"], _bs.ANTI_STANDSTILL_CHECK_CMD)
+            self.assertEqual(rec["prompt"], _bs.ANTI_STANDSTILL_PROMPT)
+            # Nothing else about the record changes: the enabled choice, the
+            # cadence and the counters all survive the refresh.
+            self.assertFalse(rec["enabled"], "a user-disabled built-in stays disabled")
+            self.assertEqual(rec["cron"], "10,40 * * * *")
+            self.assertEqual(rec["zero_token_skips"], 7)
+            self.assertTrue(rec["builtin"])
+
+            # Idempotent: re-running the registration is a no-op.
+            report2 = _bs.register_default_builtin_schedules(sched)
+            self.assertEqual(report2["refreshed"], [])
+            self.assertEqual(report2["errors"], [])
+
+    def test_user_edited_builtin_is_never_refreshed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            custom_cmd = "python -c \"import sys; sys.exit(0)\""
+            custom_prompt = "My own standstill watch prompt."
+            self._seed_builtin(root, check_cmd=custom_cmd, prompt=custom_prompt)
+            sched = _new_scheduler(root)
+            report = _bs.register_default_builtin_schedules(sched)
+            self.assertEqual(report["refreshed"], [], "a user-edited built-in is left alone")
+            rec = _by_id(sched, _bs.ANTI_STANDSTILL_SCHEDULE_ID)
+            self.assertEqual(rec["check_cmd"], custom_cmd)
+            self.assertEqual(rec["prompt"], custom_prompt)
+
+    def test_mixed_staleness_refreshes_only_the_stale_field(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            # Probe already current (manually fixed), prompt still the old one.
+            self._seed_builtin(root, check_cmd=_bs.ANTI_STANDSTILL_CHECK_CMD,
+                               prompt=_bs.ANTI_STANDSTILL_PROMPT_STALE)
+            sched = _new_scheduler(root)
+            report = _bs.register_default_builtin_schedules(sched)
+            self.assertEqual(
+                report["refreshed"],
+                [{"id": _bs.ANTI_STANDSTILL_SCHEDULE_ID, "fields": ["prompt"]}],
+            )
+            rec = _by_id(sched, _bs.ANTI_STANDSTILL_SCHEDULE_ID)
+            self.assertEqual(rec["check_cmd"], _bs.ANTI_STANDSTILL_CHECK_CMD)
+            self.assertEqual(rec["prompt"], _bs.ANTI_STANDSTILL_PROMPT)
+
+    def test_fresh_install_registers_current_defaults_without_refresh(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            sched = _new_scheduler(root)
+            report = _bs.register_default_builtin_schedules(sched)
+            self.assertEqual(report["errors"], [])
+            self.assertEqual(report["refreshed"], [])
+            rec = _by_id(sched, _bs.ANTI_STANDSTILL_SCHEDULE_ID)
+            self.assertEqual(rec["check_cmd"], _bs.ANTI_STANDSTILL_CHECK_CMD)
+            self.assertEqual(rec["prompt"], _bs.ANTI_STANDSTILL_PROMPT)
 
 
 # ---------------------------------------------------------------------------

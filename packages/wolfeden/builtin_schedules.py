@@ -7,8 +7,9 @@ every install:
   retrospective Pup that reviews what shipped and what stalled and files the
   follow-ups as beads instead of doing the work itself.
 * ``builtin-anti-standstill`` — Anti-Standstill Watchdog (``10,40 * * * *``):
-  a native zero-token pre-flight probe that only wakes a Pup when the fleet
-  shows no file activity for the quiet window (4 hours).
+  a native zero-token pre-flight probe that only wakes a Pup when no agent
+  has written a session transcript for the quiet window (4 hours). Server-side
+  fleet state (telemetry, task drops) never counts as activity (wp-bl9.11).
 
 ``builtin-janitor`` and ``builtin-task-recovery`` stay owned by ``janitor.py``
 and ``task_recovery.py``; the server registers those from their own configs
@@ -90,22 +91,76 @@ SPRINT_RETRO_PROMPT = (
 #: stay in sync so the probe and its instructions never drift apart.
 ANTI_STANDSTILL_QUIET_SECONDS = 14_400
 
-#: Native zero-token pre-flight: exits non-zero (waking a Pup) only when the
-#: fleet has written no file under ``~/.wolfepack`` or ``~/.claude/projects``
-#: for longer than the quiet window; exits 0 (the run records
-#: ``skipped_zero_token`` — clean, zero tokens) otherwise. Single line so it
-#: is portable across cmd.exe and POSIX sh, and exception-free by design:
-#: ``Path.is_dir``/``Path.is_file`` swallow permission errors and missing
-#: roots, so a fresh install with no fleet state simply stays quiet.
+#: Native zero-token pre-flight probe (wp-bl9.11). Fleet activity is measured
+#: from actual agent turn/session artifacts only: the ``.jsonl`` session
+#: transcripts under the project transcript roots — ``~/.claude/projects`` by
+#: default, plus the claude-code-router profile trees and any
+#: ``WOLFEDEN_PROJECTS_DIRS`` additions, mirroring the server's own transcript
+#: roots (``server._claude_projects_roots``). Server-side fleet state
+#: (``~/.wolfepack`` telemetry, task drops and ledgers) is deliberately NOT
+#: scanned: the server writes those on its own cadence, so the old broad
+#: ``~/.wolfepack/*`` mtime check read "fresh activity" forever and masked a
+#: real 18h standstill (false negative, wp-bl9.11).
+#:
+#: Exit codes: 0 = an agent transcript was written within the quiet window
+#: (active fleet) — or no transcripts exist at all on a fresh install
+#: (fail-open quiet); the run records ``skipped_zero_token`` and costs 0
+#: tokens. 1 = the newest transcript write is older than the quiet window
+#: (idle/standstill): the probe prints its staleness diagnostic on stdout,
+#: the scheduler wakes a Pup, and the schedule prompt feeds that diagnostic
+#: back through ``{check_output}``. Single line so it is portable across
+#: cmd.exe and POSIX sh, and exception-free by design: ``Path.is_dir``/
+#: ``Path.is_file``/``glob`` swallow permission errors and missing roots, so
+#: a fresh install with no fleet state simply stays quiet.
 ANTI_STANDSTILL_CHECK_CMD = (
+    "python -c \"import os,pathlib,sys,time;"
+    " h=pathlib.Path.home();"
+    " rs=[h/'.claude'/'projects']+[pathlib.Path(x).expanduser()"
+    " for x in os.environ.get('WOLFEDEN_PROJECTS_DIRS','').split(os.pathsep)"
+    " if x.strip()];"
+    " a=os.environ.get('APPDATA','').strip();"
+    " bs=([pathlib.Path(a)/'claude-code-router'/'profiles'] if a else [])+"
+    "[h/'AppData'/'Roaming'/'claude-code-router'/'profiles',"
+    "h/'Library'/'Application Support'/'claude-code-router'/'profiles',"
+    "h/'.config'/'claude-code-router'/'profiles',"
+    "h/'.claude-code-router'/'profiles'];"
+    " gs=[q for r in bs if r.is_dir()"
+    " for q in list(r.glob('*/projects'))+list(r.glob('*/*/projects'))];"
+    " fs=[p for r in rs+gs if r.is_dir() for p in r.glob('*/*.jsonl')"
+    " if p.is_file()];"
+    " ms=[p.stat().st_mtime for p in fs];"
+    f" q={ANTI_STANDSTILL_QUIET_SECONDS};"
+    " age=(time.time()-max(ms))/3600 if ms else 0;"
+    " stall=1 if ms and age>q/3600 else 0;"
+    " print('standstill probe: newest agent transcript write {:.1f}h ago"
+    " (quiet window {:.1f}h).'.format(age,q/3600)) if stall else None;"
+    " sys.exit(stall)\""
+)
+
+#: The pre-fix probe and prompt, frozen verbatim so ``register_default_builtin_
+#: schedules`` can refresh an existing built-in record that still carries one
+#: (an exact match only — a user-edited built-in is never touched). Without
+#: this, live installs would keep running the telemetry-poisoned probe.
+ANTI_STANDSTILL_CHECK_CMD_STALE = (
     "python -c \"import pathlib,sys,time;"
     " h=pathlib.Path.home();"
     " ms=[p.stat().st_mtime for r,g in ((h/'.wolfepack','*'),"
-    "(h/'.claude'/'projects','*/*')) if r.is_dir() for p in r.glob(g) if p.is_file()];"
+    "(h/'.claude'/'projects','*/*')) if r.is_dir() for p in r.glob(g)"
+    " if p.is_file()];"
     " sys.exit(1 if ms and time.time()-max(ms)>14400 else 0)\""
 )
 
 ANTI_STANDSTILL_PROMPT = (
+    "Anti-standstill pre-flight fired: the fleet has written no agent "
+    "transcript for at least 4 hours. Pre-flight detail: {check_output} "
+    "Investigate whether this is a real standstill: check for ready-but-"
+    "unclaimed work, threads waiting on input or approvals, and stuck or "
+    "failed runs. If the fleet is healthy and simply idle, post a one-line "
+    "clean bill of health and stop. Otherwise wake the right agent or file "
+    "the missing beads. Do not restart anything yourself."
+)
+
+ANTI_STANDSTILL_PROMPT_STALE = (
     "Anti-standstill pre-flight fired: no fleet file activity (agent "
     "transcripts, task state) for at least 4 hours. Investigate whether this "
     "is a real standstill: check for ready-but-unclaimed work, threads "
@@ -146,6 +201,23 @@ _BUILTIN_DEFAULT_PAIRS: tuple[tuple[str, dict[str, Any]], ...] = (
             "prompt": ANTI_STANDSTILL_PROMPT,
             "timeout_sec": 45,
         },
+    ),
+)
+
+#: Built-in records whose stored fields are refreshed to the current default
+#: when they still match a known stale version **verbatim** (wp-bl9.11):
+#: ``(schedule_id, ((field, stale_value, current_value), ...))``. Only an
+#: exact match of the frozen old value refreshes — a user-edited built-in (or
+#: one already carrying the current default) is never touched. This is what
+#: lets live installs pick up the fixed anti-standstill probe on the next
+#: scheduler registration instead of keeping the telemetry-poisoned one.
+_BUILTIN_REFRESH_FIELDS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
+    (
+        ANTI_STANDSTILL_SCHEDULE_ID,
+        (
+            ("check_cmd", ANTI_STANDSTILL_CHECK_CMD_STALE, ANTI_STANDSTILL_CHECK_CMD),
+            ("prompt", ANTI_STANDSTILL_PROMPT_STALE, ANTI_STANDSTILL_PROMPT),
+        ),
     ),
 )
 
@@ -217,6 +289,53 @@ def classify_legacy_duplicate(item: Any) -> str | None:
 
 
 # ---------------------------------------------------------------------------
+# Stale-default refresh (wp-bl9.11)
+# ---------------------------------------------------------------------------
+
+
+def _refresh_stale_builtin_defaults(sched: Any, report: dict[str, Any]) -> None:
+    """Refresh built-in records whose stored fields match a stale default verbatim.
+
+    ``ensure_builtin_schedule`` never touches an existing record, so a live
+    install created before the wp-bl9.11 probe fix would keep running the
+    telemetry-poisoned check forever. For every entry in
+    ``_BUILTIN_REFRESH_FIELDS`` this compares the stored value to the frozen
+    old default and, on an exact match only, writes the current default via
+    ``update_schedule``. Never raises: a missing record or store fault is
+    recorded under ``errors`` and the rest of the registration continues.
+    """
+    get = getattr(sched, "get_schedule", None)
+    update = getattr(sched, "update_schedule", None)
+    if not _BUILTIN_REFRESH_FIELDS:
+        return
+    if not callable(get) or not callable(update):
+        report["errors"].append(
+            {"stage": "refresh", "error": "scheduler has no get_schedule/update_schedule"}
+        )
+        return
+    for builtin_id, fields in _BUILTIN_REFRESH_FIELDS:
+        try:
+            rec = get(builtin_id)
+        except Exception as exc:  # noqa: BLE001 - keep refreshing the rest
+            report["errors"].append({"stage": "refresh", "id": builtin_id, "error": str(exc)})
+            continue
+        if not isinstance(rec, dict):
+            continue
+        payload: dict[str, str] = {}
+        for field, stale, current in fields:
+            if str(rec.get(field) or "").strip() == stale:
+                payload[field] = current
+        if not payload:
+            continue
+        try:
+            update(builtin_id, payload)
+        except Exception as exc:  # noqa: BLE001 - keep refreshing the rest
+            report["errors"].append({"stage": "refresh", "id": builtin_id, "error": str(exc)})
+            continue
+        report["refreshed"].append({"id": builtin_id, "fields": sorted(payload)})
+
+
+# ---------------------------------------------------------------------------
 # Registration entry point
 # ---------------------------------------------------------------------------
 
@@ -232,17 +351,27 @@ def register_default_builtin_schedules(sched: Any) -> dict[str, Any]:
 
     Returns a report dict::
 
-        {"ensured": [ids...], "migrated": [{legacy_id, target, merged_runs}],
+        {"ensured": [ids...], "refreshed": [{id, fields}],
+         "migrated": [{legacy_id, target, merged_runs}],
          "skipped": [{legacy_id, target, merged_runs}],
          "unresolved": [ids...], "errors": [{...}]}
 
-    ``migrated`` lists duplicates whose custom record was removed;
-    ``skipped`` lists ones the scheduler could not absorb (already gone —
-    idempotent re-run, or a store fault); ``unresolved`` lists known legacy
-    ids whose name and cadence identify no workflow — they are left in place
-    rather than guessed at, and the operator can classify them by hand.
+    ``refreshed`` lists built-ins whose stored probe/prompt still carried a
+    known stale default verbatim and was refreshed to the current one
+    (wp-bl9.11); ``migrated`` lists duplicates whose custom record was
+    removed; ``skipped`` lists ones the scheduler could not absorb (already
+    gone — idempotent re-run, or a store fault); ``unresolved`` lists known
+    legacy ids whose name and cadence identify no workflow — they are left in
+    place rather than guessed at, and the operator can classify them by hand.
     """
-    report: dict[str, Any] = {"ensured": [], "migrated": [], "skipped": [], "unresolved": [], "errors": []}
+    report: dict[str, Any] = {
+        "ensured": [],
+        "refreshed": [],
+        "migrated": [],
+        "skipped": [],
+        "unresolved": [],
+        "errors": [],
+    }
     if sched is None:
         return report
     ensure = getattr(sched, "ensure_builtin_schedule", None)
@@ -256,6 +385,7 @@ def register_default_builtin_schedules(sched: Any) -> dict[str, Any]:
             report["ensured"].append(builtin_id)
         except Exception as exc:  # noqa: BLE001 - registration must not brick the scheduler
             report["errors"].append({"stage": "ensure", "id": builtin_id, "error": str(exc)})
+    _refresh_stale_builtin_defaults(sched, report)
     if not callable(absorb):
         report["errors"].append({"stage": "migrate", "error": "scheduler has no absorb_legacy_schedule"})
         return report
@@ -296,7 +426,9 @@ def register_default_builtin_schedules(sched: Any) -> dict[str, Any]:
 
 __all__ = [
     "ANTI_STANDSTILL_CHECK_CMD",
+    "ANTI_STANDSTILL_CHECK_CMD_STALE",
     "ANTI_STANDSTILL_PROMPT",
+    "ANTI_STANDSTILL_PROMPT_STALE",
     "ANTI_STANDSTILL_QUIET_SECONDS",
     "ANTI_STANDSTILL_SCHEDULE_ID",
     "ANTI_STANDSTILL_SCHEDULE_NAME",
