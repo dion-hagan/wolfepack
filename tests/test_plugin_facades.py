@@ -21,9 +21,16 @@ Covers:
    blocking external origins), and live Node.js execution tests for the v1 slot
    registry + exclusive ``slot-bindings.json`` quarantine, ``ui.bridge@1``
    scoped path fencing + capability enforcement + source-iframe check + theme
-   broadcast, L0 theme override validator with WCAG contrast check, and
-   schema-driven ``settings.section`` renderer masking Tier-3 ``$secret`` vault
-   inputs without echoing secret values.
+   broadcast + 1 MiB ``api.fetch`` response cap (S3), L0 theme override
+   validator with WCAG contrast check, and schema-driven ``settings.section``
+   renderer masking Tier-3 ``$secret`` vault inputs without echoing secret
+   values.
+4. ``TestPluginSecurityHardening`` — adversarial regressions for the wp-3qi.4
+   security review: default-deny authenticated caller on routes + catalog (M1),
+   inbound credential-header stripping (M2), response-header allow-list (M3),
+   strict ``event_id`` validation (M4), tier/DELETE/cross-project RBAC (S6),
+   loud rejection of bytes/unserializable payloads (S5) and bounded
+   subscriber counts (S4).
 
 Hermeticity: zero access to ``~/.wolfepack``, ``~/.claude``, or port ``:4100``;
 temporary Node runner scripts live in ``tempfile.TemporaryDirectory()``.
@@ -50,6 +57,15 @@ if str(WOLFEDEN_DIR) not in sys.path:
     sys.path.insert(0, str(WOLFEDEN_DIR))
 
 import plugin_router as pr  # noqa: E402
+
+# Authenticated caller contexts (M1/S6): the plugin surface is default-deny,
+# so every dispatch in these tests must present one explicitly.
+AUTH_HUMAN: dict = {"authenticated": True, "kind": "human", "tier": "human"}
+AUTH_LEAD: dict = {"authenticated": True, "kind": "session", "tier": "den_lead"}
+AUTH_BETA: dict = {"authenticated": True, "kind": "agent", "tier": "beta"}
+AUTH_PUP: dict = {"authenticated": True, "kind": "agent", "tier": "pup"}
+AUTH_REVIEWER: dict = {"authenticated": True, "kind": "agent", "tier": "reviewer"}
+AUTH_WORKER: dict = {"authenticated": True, "kind": "agent", "tier": "worker"}
 
 
 class TestPluginRouterFencing(unittest.TestCase):
@@ -98,11 +114,13 @@ class TestPluginRouterFencing(unittest.TestCase):
             lambda req: {"wildcard": req.path_params["wildcard"]},
         )
 
-        r0 = self.router.dispatch("GET", "/api/plugins/local.hue-alerts")
+        r0 = self.router.dispatch("GET", "/api/plugins/local.hue-alerts", caller=AUTH_HUMAN)
         self.assertEqual(r0.status, 200)
         self.assertTrue(json.loads(r0.body_bytes())["root"])
 
-        r1 = self.router.dispatch("GET", "/api/plugins/local.hue-alerts/status?room=desk")
+        r1 = self.router.dispatch(
+            "GET", "/api/plugins/local.hue-alerts/status?room=desk", caller=AUTH_HUMAN
+        )
         self.assertEqual(r1.status, 200)
         self.assertEqual(json.loads(r1.body_bytes()), {"ok": True, "subpath": "/status", "q": "desk"})
 
@@ -110,21 +128,26 @@ class TestPluginRouterFencing(unittest.TestCase):
             "POST",
             "/api/plugins/local.hue-alerts/lights/lamp-1",
             body=json.dumps({"on": True}),
+            caller=AUTH_HUMAN,
         )
         self.assertEqual(r2.status, 201)
         self.assertEqual(json.loads(r2.body_bytes()), {"light": "lamp-1", "body": {"on": True}})
 
-        r3 = self.router.dispatch("GET", "/api/plugins/local.hue-alerts/assets/icons/bulb.svg")
+        r3 = self.router.dispatch(
+            "GET", "/api/plugins/local.hue-alerts/assets/icons/bulb.svg", caller=AUTH_HUMAN
+        )
         self.assertEqual(r3.status, 200)
         self.assertEqual(json.loads(r3.body_bytes()), {"wildcard": "icons/bulb.svg"})
 
         # Wrong method -> 405 with Allow header
-        r4 = self.router.dispatch("DELETE", "/api/plugins/local.hue-alerts/status")
+        r4 = self.router.dispatch(
+            "DELETE", "/api/plugins/local.hue-alerts/status", caller=AUTH_HUMAN
+        )
         self.assertEqual(r4.status, 405)
         self.assertIn("GET", r4.response_headers().get("Allow", ""))
 
         # Missing route -> 404
-        r5 = self.router.dispatch("GET", "/api/plugins/local.hue-alerts/nope")
+        r5 = self.router.dispatch("GET", "/api/plugins/local.hue-alerts/nope", caller=AUTH_HUMAN)
         self.assertEqual(r5.status, 404)
 
     def test_rejects_reserved_prefixes_and_cross_plugin_shadowing(self) -> None:
@@ -146,7 +169,7 @@ class TestPluginRouterFencing(unittest.TestCase):
                     self.router.register_route("local.hue-alerts", "GET", path, lambda r: {})
                 self.assertEqual(ctx.exception.status, 403)
 
-                resp = self.router.dispatch("GET", path)
+                resp = self.router.dispatch("GET", path, caller=AUTH_HUMAN)
                 if path.startswith("/api/plugins/local.other"):
                     self.assertEqual(resp.status, 404)
                 else:
@@ -171,10 +194,12 @@ class TestPluginRouterFencing(unittest.TestCase):
                     self.router.register_route("local.hue-alerts", "GET", path, lambda r: {})
                 self.assertEqual(ctx.exception.status, 403)
 
-                resp = self.router.dispatch("GET", path)
+                resp = self.router.dispatch("GET", path, caller=AUTH_HUMAN)
                 self.assertEqual(resp.status, 403)
 
-                facade_resp = pr.handle_plugin_http_request("GET", path, router=self.router)
+                facade_resp = pr.handle_plugin_http_request(
+                    "GET", path, router=self.router, caller=AUTH_HUMAN
+                )
                 self.assertIsNotNone(facade_resp)
                 assert facade_resp is not None
                 self.assertEqual(facade_resp.status, 403)
@@ -205,7 +230,9 @@ class TestPluginRouterFencing(unittest.TestCase):
                 },
             }
         )
-        cat_resp = pr.handle_plugin_http_request("GET", "/api/plugins", router=self.router)
+        cat_resp = pr.handle_plugin_http_request(
+            "GET", "/api/plugins", router=self.router, caller=AUTH_HUMAN
+        )
         self.assertIsNotNone(cat_resp)
         assert cat_resp is not None
         self.assertEqual(cat_resp.status, 200)
@@ -217,7 +244,9 @@ class TestPluginRouterFencing(unittest.TestCase):
         self.assertEqual(cat["slots"][0]["slot"], "header.status")
 
         # Catalog endpoint is read-only.
-        post_cat = pr.handle_plugin_http_request("POST", "/api/plugins", router=self.router)
+        post_cat = pr.handle_plugin_http_request(
+            "POST", "/api/plugins", router=self.router, caller=AUTH_HUMAN
+        )
         self.assertIsNotNone(post_cat)
         assert post_cat is not None
         self.assertEqual(post_cat.status, 405)
@@ -242,7 +271,9 @@ class TestPluginRouterFencing(unittest.TestCase):
             lambda req: (_ for _ in ()).throw(RuntimeError("secret stack detail")),
         )
 
-        sse_resp = self.router.dispatch("GET", "/api/plugins/local.sse-demo/events")
+        sse_resp = self.router.dispatch(
+            "GET", "/api/plugins/local.sse-demo/events", caller=AUTH_HUMAN
+        )
         self.assertEqual(sse_resp.status, 200)
         self.assertTrue(sse_resp.is_sse)
         self.assertIn("text/event-stream", sse_resp.response_headers()["Content-Type"])
@@ -250,7 +281,9 @@ class TestPluginRouterFencing(unittest.TestCase):
         self.assertIn("event: pulse.tick.v1", sse_text)
         self.assertIn('"schema":"events.schema.v1"', sse_text)
 
-        err_resp = self.router.dispatch("GET", "/api/plugins/local.sse-demo/boom")
+        err_resp = self.router.dispatch(
+            "GET", "/api/plugins/local.sse-demo/boom", caller=AUTH_HUMAN
+        )
         self.assertEqual(err_resp.status, 500)
         err_body = err_resp.body_bytes().decode("utf-8")
         self.assertNotIn("secret stack detail", err_body)
@@ -370,6 +403,377 @@ class TestPluginEventBus(unittest.TestCase):
         bad_stats = self.bus.stats(sub_bad)
         self.assertEqual(bad_stats["errors"], 1)
         self.assertIn("ValueError", bad_stats["last_error"])
+
+
+class TestPluginSecurityHardening(unittest.TestCase):
+    """Adversarial regressions for the wp-3qi.4 security review (M1-M4, S3-S6)."""
+
+    def setUp(self) -> None:
+        self.bus = pr.PluginEventBus(async_dispatch=True)
+        self.router = pr.PluginRouter(event_bus=self.bus)
+        self.router.register_route(
+            "local.hue-alerts",
+            "GET",
+            "/api/plugins/local.hue-alerts/status",
+            lambda req: {"ok": True},
+        )
+        self.router.register_route(
+            "local.hue-alerts",
+            "DELETE",
+            "/api/plugins/local.hue-alerts/status",
+            lambda req: {"deleted": True},
+        )
+
+    def tearDown(self) -> None:
+        self.bus.close()
+
+    # -- M1: default-deny authenticated caller on routes AND catalog ----------
+
+    def test_unauthenticated_caller_gets_401_on_routes_and_catalog(self) -> None:
+        route_path = "/api/plugins/local.hue-alerts/status"
+        cases: list[tuple[str, object]] = [
+            ("missing caller", None),
+            ("empty mapping", {}),
+            ("string caller", "human"),
+            ("authenticated truthy-string", {"authenticated": "yes", "kind": "human"}),
+            ("authenticated False", {"authenticated": False, "kind": "human"}),
+            ("kind unauthenticated", {"authenticated": True, "kind": "unauthenticated"}),
+            ("kind Unauthenticated mixed case", {"authenticated": True, "kind": " Unauthenticated "}),
+        ]
+        for label, caller in cases:
+            with self.subTest(label=label):
+                resp = self.router.dispatch("GET", route_path, caller=caller)
+                self.assertEqual(resp.status, 401)
+                self.assertEqual(json.loads(resp.body_bytes())["code"], "unauthenticated")
+                cat = self.router.dispatch("GET", "/api/plugins", caller=caller)
+                self.assertEqual(cat.status, 401)
+                facade = pr.handle_plugin_http_request(
+                    "GET", route_path, router=self.router, caller=caller
+                )
+                self.assertIsNotNone(facade)
+                assert facade is not None
+                self.assertEqual(facade.status, 401)
+        # Sanity: an authenticated caller gets through the same gate.
+        ok = self.router.dispatch("GET", route_path, caller=AUTH_HUMAN)
+        self.assertEqual(ok.status, 200)
+
+    def test_plugin_request_carries_only_sanitized_caller(self) -> None:
+        seen: list[pr.PluginRequest] = []
+
+        def handler(req: pr.PluginRequest) -> dict:
+            seen.append(req)
+            return {"ok": True}
+
+        self.router.register_route(
+            "local.hue-alerts", "GET", "/api/plugins/local.hue-alerts/whoami", handler
+        )
+        caller = {
+            "authenticated": True,
+            "kind": "human",
+            "tier": "human",
+            "project_id": "proj_a",
+            "api_key": "sk-should-not-leak",
+            "token": {"nested": "secret"},
+            "notes": "free text",
+        }
+        resp = self.router.dispatch("GET", "/api/plugins/local.hue-alerts/whoami", caller=caller)
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(
+            dict(seen[0].caller),
+            {"authenticated": True, "kind": "human", "tier": "human", "project_id": "proj_a"},
+        )
+        self.assertNotIn("api_key", seen[0].caller)
+        self.assertNotIn("token", seen[0].caller)
+        self.assertNotIn("notes", seen[0].caller)
+
+    # -- S6: tier RBAC, human-only DELETE, cross-project scoping --------------
+
+    def test_agent_worker_tiers_are_403_on_plugin_routes(self) -> None:
+        route_path = "/api/plugins/local.hue-alerts/status"
+        for caller in (AUTH_PUP, AUTH_REVIEWER, AUTH_WORKER):
+            with self.subTest(tier=caller["tier"]):
+                resp = self.router.dispatch("GET", route_path, caller=caller)
+                self.assertEqual(resp.status, 403)
+                self.assertEqual(json.loads(resp.body_bytes())["code"], "forbidden")
+        # The read-only catalog only requires authentication, not a tier.
+        cat = self.router.dispatch("GET", "/api/plugins", caller=AUTH_PUP)
+        self.assertEqual(cat.status, 200)
+
+    def test_delete_requires_human_caller_unless_route_opts_in(self) -> None:
+        self.router.register_route(
+            "local.hue-alerts",
+            "DELETE",
+            "/api/plugins/local.hue-alerts/opt-in",
+            lambda req: {"deleted": True},
+            allow_non_human_delete=True,
+        )
+        # Human DELETE passes the gate.
+        ok = self.router.dispatch(
+            "DELETE", "/api/plugins/local.hue-alerts/status", caller=AUTH_HUMAN
+        )
+        self.assertEqual(ok.status, 200)
+        # den_lead (non-human) is refused by default ...
+        lead = self.router.dispatch(
+            "DELETE", "/api/plugins/local.hue-alerts/status", caller=AUTH_LEAD
+        )
+        self.assertEqual(lead.status, 403)
+        self.assertEqual(json.loads(lead.body_bytes())["code"], "human_approval_required")
+        # ... unless the route explicitly opted in.
+        opted = self.router.dispatch(
+            "DELETE", "/api/plugins/local.hue-alerts/opt-in", caller=AUTH_LEAD
+        )
+        self.assertEqual(opted.status, 200)
+        # Mutating methods by worker tiers stay refused at the tier gate.
+        pup_post = self.router.dispatch(
+            "POST", "/api/plugins/local.hue-alerts/status", caller=AUTH_PUP
+        )
+        self.assertEqual(pup_post.status, 403)
+
+    def test_cross_project_scoping_enforced_for_non_privileged_tiers(self) -> None:
+        self.router.register_route(
+            "local.proj-b",
+            "GET",
+            "/api/plugins/local.proj-b/secret",
+            lambda req: {"ok": True},
+            project_id="proj_b",
+        )
+        path = "/api/plugins/local.proj-b/secret"
+        # Mismatched project -> 403.
+        caller_a = dict(AUTH_BETA, project_id="proj_a")
+        resp = self.router.dispatch("GET", path, caller=caller_a)
+        self.assertEqual(resp.status, 403)
+        self.assertEqual(json.loads(resp.body_bytes())["code"], "cross_project_denied")
+        # Matching project -> allowed.
+        caller_b = dict(AUTH_BETA, project_id="proj_b")
+        self.assertEqual(self.router.dispatch("GET", path, caller=caller_b).status, 200)
+        # Scoped route + unscoped caller -> 403.
+        self.assertEqual(self.router.dispatch("GET", path, caller=AUTH_BETA).status, 403)
+        # Unscoped route + scoped caller -> 403 (either side specifying scopes it).
+        self.assertEqual(
+            self.router.dispatch("GET", "/api/plugins/local.hue-alerts/status", caller=caller_b).status,
+            403,
+        )
+        # human/den_lead bypass project scoping entirely.
+        human_a = dict(AUTH_HUMAN, project_id="proj_a")
+        self.assertEqual(self.router.dispatch("GET", path, caller=human_a).status, 200)
+        lead_b = dict(AUTH_LEAD, project_id="proj_b")
+        self.assertEqual(self.router.dispatch("GET", path, caller=lead_b).status, 200)
+
+    # -- M2: inbound credential headers never reach handlers ------------------
+
+    def test_inbound_credential_headers_are_stripped(self) -> None:
+        seen: list[pr.PluginRequest] = []
+
+        def handler(req: pr.PluginRequest) -> dict:
+            seen.append(req)
+            return {"ok": True}
+
+        self.router.register_route(
+            "local.hue-alerts", "GET", "/api/plugins/local.hue-alerts/headers", handler
+        )
+        headers = {
+            "Authorization": "Bearer sk-secret",
+            "Proxy-Authorization": "Basic czpz",
+            "Cookie": "session=abc123",
+            "Set-Cookie": "evil=1",
+            "X-API-Key": "key-should-not-leak",
+            "X-WolfeDen-Human-Token": "host-token",
+            "X-WolfeDen-Role": "human",
+            "X-Forwarded-For": "203.0.113.9",
+            "X-Forwarded-Proto": "https",
+            "X-Custom": "keep-me",
+            "Content-Type": "application/json",
+        }
+        resp = self.router.dispatch(
+            "GET", "/api/plugins/local.hue-alerts/headers", headers=headers, caller=AUTH_HUMAN
+        )
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(len(seen), 1)
+        got = dict(seen[0].headers)
+        self.assertEqual(got, {"x-custom": "keep-me", "content-type": "application/json"})
+        blob = json.dumps(got).lower()
+        for secret in ("sk-secret", "abc123", "key-should-not-leak", "host-token", "203.0.113.9"):
+            self.assertNotIn(secret, blob)
+
+    def test_crlf_in_header_name_or_value_is_dropped(self) -> None:
+        seen: list[pr.PluginRequest] = []
+
+        def handler(req: pr.PluginRequest) -> dict:
+            seen.append(req)
+            return {"ok": True}
+
+        self.router.register_route(
+            "local.hue-alerts", "GET", "/api/plugins/local.hue-alerts/crlf", handler
+        )
+        headers = {
+            "X-Evil-Value": "safe\r\nSet-Cookie: injected=1",
+            "Bad\r\nName": "value",
+            "X-Ok": "fine",
+        }
+        resp = self.router.dispatch(
+            "GET", "/api/plugins/local.hue-alerts/crlf", headers=headers, caller=AUTH_HUMAN
+        )
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(dict(seen[0].headers), {"x-ok": "fine"})
+
+    # -- M3: response header allow-list ----------------------------------------
+
+    def test_response_headers_strict_allowlist(self) -> None:
+        hostile = {
+            "Set-Cookie": "sess=hijack",
+            "Content-Security-Policy": "default-src *",
+            "Content-Security-Policy-Report-Only": "default-src *",
+            "Access-Control-Allow-Origin": "*",
+            "Location": "https://evil.example/phish",
+            "Refresh": "0;url=https://evil.example",
+            "Strict-Transport-Security": "max-age=1",
+            "X-Frame-Options": "DENY",
+            "Transfer-Encoding": "chunked",
+            "Content-Length": "999",
+            "X-Custom": "not-allowed",
+            # Allowed set:
+            "Cache-Control": "no-store",
+            "ETag": 'W/"abc"',
+            "X-Request-Id": "req-1",
+            "X-Plugin-Trace": "trace-1",
+        }
+        self.router.register_route(
+            "local.hue-alerts",
+            "GET",
+            "/api/plugins/local.hue-alerts/resp-headers",
+            lambda req: pr.PluginHttpResponse(status=200, body={"ok": True}, headers=hostile),
+        )
+        resp = self.router.dispatch(
+            "GET", "/api/plugins/local.hue-alerts/resp-headers", caller=AUTH_HUMAN
+        )
+        hdrs = resp.response_headers()
+        lowered = {k.lower(): k for k in hdrs}
+        for dropped in (
+            "set-cookie", "content-security-policy", "content-security-policy-report-only",
+            "access-control-allow-origin", "location", "refresh", "strict-transport-security",
+            "x-frame-options", "transfer-encoding", "content-length", "x-custom",
+        ):
+            self.assertNotIn(dropped, lowered, f"{dropped} must never reach the wire")
+        for kept in ("cache-control", "etag", "x-request-id", "x-plugin-trace"):
+            self.assertIn(kept, lowered)
+        # Host-trusted headers are always present.
+        self.assertIn("content-type", lowered)
+        self.assertEqual(hdrs[lowered["x-content-type-options"]], "nosniff")
+
+    def test_crlf_in_response_header_is_dropped(self) -> None:
+        self.router.register_route(
+            "local.hue-alerts",
+            "GET",
+            "/api/plugins/local.hue-alerts/resp-crlf",
+            lambda req: pr.PluginHttpResponse(
+                status=200,
+                body={"ok": True},
+                headers={
+                    "X-Plugin-Evil": "a\r\nX-Injected: 1",
+                    "Bad\r\nHeader": "v",
+                    "X-Plugin-Ok": "fine",
+                },
+            ),
+        )
+        resp = self.router.dispatch(
+            "GET", "/api/plugins/local.hue-alerts/resp-crlf", caller=AUTH_HUMAN
+        )
+        hdrs = resp.response_headers()
+        self.assertEqual(hdrs.get("X-Plugin-Ok"), "fine")
+        blob = "\n".join(f"{k}:{v}" for k, v in hdrs.items())
+        self.assertNotIn("X-Injected", blob)
+        self.assertNotIn("Bad", blob)
+        for k in hdrs:
+            self.assertNotIn("\r", k)
+            self.assertNotIn("\n", k)
+        for v in hdrs.values():
+            self.assertNotIn("\r", v)
+            self.assertNotIn("\n", v)
+
+    # -- M4: strict event_id validation ----------------------------------------
+
+    def test_event_id_rejects_control_and_oversized_values(self) -> None:
+        base = dict(source="pulse", event="pulse.tick.v1", payload={})
+        good = pr.PluginEvent(**base, event_id="evt_0123abc-DEF.1:2")
+        self.assertEqual(good.event_id, "evt_0123abc-DEF.1:2")
+        for bad in (
+            "",
+            " ",
+            "evt\ninjected",
+            "evt\r\nid: x\ndata: y\n\n",
+            "evt injection",
+            "x" * 65,
+            "evt\ttab",
+            "evt;semi",
+        ):
+            with self.subTest(bad=repr(bad)):
+                with self.assertRaises(pr.PluginEventError):
+                    pr.PluginEvent(**base, event_id=bad)
+        # Default ids still validate and format safely into SSE frames.
+        frame = pr.format_sse_event(pr.PluginEvent(**base))
+        self.assertIn("id: evt_", frame)
+        self.assertNotIn("\r", frame)
+        # publish() and validate_event_envelope() enforce the same rule.
+        with self.assertRaises(pr.PluginEventError):
+            self.bus.publish(source="pulse", event="pulse.tick.v1", payload={}, event_id="bad\nid")
+        with self.assertRaises(pr.PluginEventError):
+            pr.validate_event_envelope({
+                "schema": pr.EVENTS_SCHEMA_VERSION,
+                "event": "pulse.tick.v1",
+                "ts_utc": "2026-01-01T00:00:00Z",
+                "source": "pulse",
+                "payload": {},
+                "event_id": "no newline\nallowed",
+            })
+
+    # -- S5: _freeze_value rejects non-JSON payloads loudly ----------------------
+
+    def test_freeze_rejects_bytes_and_unserializable_payloads(self) -> None:
+        base = dict(source="pulse", event="pulse.tick.v1")
+        with self.assertRaises(TypeError):
+            pr.PluginEvent(**base, payload={"blob": b"\x00\xff"})
+        with self.assertRaises(TypeError):
+            pr.PluginEvent(**base, payload={"buf": bytearray(b"x")})
+        with self.assertRaises(TypeError) as ctx:
+            pr.PluginEvent(**base, payload={"obj": object()})
+        # Loud TypeError — never a silent repr() leak of object internals.
+        self.assertNotIn("object at 0x", str(ctx.exception))
+        with self.assertRaises(TypeError):
+            pr.PluginEvent(**base, payload={"nested": [{"deep": {1, 2}, "obj": object()}]})
+        with self.assertRaises(TypeError):
+            self.bus.publish(source="pulse", event="pulse.tick.v1", payload={"b": b"bytes"})
+        # JSON-safe values still freeze and round-trip.
+        ev = pr.PluginEvent(**base, payload={"n": [1, 2.5, "s", True, None]})
+        self.assertEqual(json.loads(ev.to_json())["payload"], {"n": [1, 2.5, "s", True, None]})
+
+    # -- S4: bounded subscriber counts -------------------------------------------
+
+    def test_subscriber_caps_per_plugin_and_total(self) -> None:
+        bus = pr.PluginEventBus(
+            async_dispatch=False, max_subscribers_per_plugin=2, max_total_subscribers=3
+        )
+        try:
+            bus.subscribe("local.a")
+            bus.subscribe("local.a")
+            with self.assertRaises(pr.PluginEventError):
+                bus.subscribe("local.a")  # per-plugin cap
+            bus.subscribe("local.b")  # total now 3
+            with self.assertRaises(pr.PluginEventError):
+                bus.subscribe("local.b")  # total cap
+        finally:
+            bus.close()
+        # Defaults: 16 per plugin / 256 total, configurable at construction.
+        d_bus = pr.PluginEventBus(async_dispatch=False)
+        try:
+            self.assertEqual(d_bus._max_subscribers_per_plugin, 16)
+            self.assertEqual(d_bus._max_total_subscribers, 256)
+            for _i in range(16):
+                d_bus.subscribe("local.c")
+            with self.assertRaises(pr.PluginEventError):
+                d_bus.subscribe("local.c")
+        finally:
+            d_bus.close()
 
 
 class TestPluginSlotsHygieneAndRuntime(unittest.TestCase):
@@ -562,6 +966,58 @@ const ps = require(process.argv[2]);
   assert.strictEqual(blockedFetch.ok, false);
   assert.strictEqual(blockedFetch.error.code, -32002);
   assert.strictEqual(fetchedCalls.length, 1);
+
+  // S3: api.fetch response body capped at 1 MiB
+  let bodyReadCount = 0;
+  let withContentLength = true;
+  const capBridge = ps.createBridgeHost({
+    fetchImpl: async () => ({
+      status: 200,
+      ok: true,
+      headers: withContentLength
+        ? { get: (n) => (String(n).toLowerCase() === "content-length" ? "2097152" : null) }
+        : undefined,
+      text: async () => { bodyReadCount += 1; return "x".repeat(2 * 1024 * 1024); },
+    }),
+  });
+  capBridge.registerIframe(fakeIframe, "local.hue", ["api.fetch"]);
+  const tooLargeDeclared = await capBridge.handleMessage({
+    source: fakeWin,
+    data: { jsonrpc: "2.0", protocol: "ui.bridge.v1", id: "cl", method: "api.fetch", params: { path: "/api/plugins/local.hue/x" } },
+  });
+  assert.strictEqual(tooLargeDeclared.handled, true);
+  assert.strictEqual(tooLargeDeclared.ok, false);
+  assert.strictEqual(tooLargeDeclared.status, 413);
+  assert.strictEqual(tooLargeDeclared.error, "response_too_large");
+  assert.strictEqual(bodyReadCount, 0); // short-circuited before reading the body
+
+  withContentLength = false;
+  const tooLargeStreamed = await capBridge.handleMessage({
+    source: fakeWin,
+    data: { jsonrpc: "2.0", protocol: "ui.bridge.v1", id: "st", method: "api.fetch", params: { path: "/api/plugins/local.hue/x" } },
+  });
+  assert.strictEqual(tooLargeStreamed.ok, false);
+  assert.strictEqual(tooLargeStreamed.status, 413);
+  assert.strictEqual(tooLargeStreamed.error, "response_too_large");
+  assert.strictEqual(bodyReadCount, 1); // streamed body read, then rejected on byte length
+  const lastCapReply = replies[replies.length - 1];
+  assert.deepStrictEqual(lastCapReply.result, { ok: false, status: 413, error: "response_too_large" });
+
+  // Boundary: a body of exactly 1 MiB is still served.
+  const exactBridge = ps.createBridgeHost({
+    fetchImpl: async () => ({
+      status: 200,
+      ok: true,
+      text: async () => "x".repeat(1024 * 1024),
+    }),
+  });
+  exactBridge.registerIframe(fakeIframe, "local.hue", ["api.fetch"]);
+  const atCap = await exactBridge.handleMessage({
+    source: fakeWin,
+    data: { jsonrpc: "2.0", protocol: "ui.bridge.v1", id: "cap", method: "api.fetch", params: { path: "/api/plugins/local.hue/x" } },
+  });
+  assert.strictEqual(atCap.ok, true);
+  assert.strictEqual(atCap.result.body.length, 1024 * 1024);
 
   // Capability denied (toast not granted)
   const deniedToast = await bridge.handleMessage({

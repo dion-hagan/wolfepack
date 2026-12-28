@@ -15,7 +15,11 @@ Implements the v1 L3 backend plugin facades specified in
    fault-isolated dispatch so a slow or broken subscriber never stalls core.
 3. ``handle_plugin_http_request`` — single compact entry point so ``server.py``
    wiring remains a tiny 3-5 line hook, including read-only
-   ``GET /api/plugins`` manifest/slot catalog discovery.
+   ``GET /api/plugins`` manifest/slot catalog discovery. The whole plugin
+   surface is default-deny: every request must carry an authenticated caller
+   context (tier/project RBAC, human-only DELETE), inbound credential headers
+   are stripped before handlers run, and response headers pass a strict
+   allow-list.
 
 Python stdlib only. Zero side effects on import.
 """
@@ -72,10 +76,49 @@ _PLUGIN_ID_RE = re.compile(
 _PARAM_SEGMENT_RE = re.compile(r"^\{[A-Za-z_][A-Za-z0-9_]*\}$")
 _EVENT_NAME_RE = re.compile(r"^[a-z][a-z0-9_.-]{0,127}$")
 _EVENT_PATTERN_RE = re.compile(r"^(?:\*|[a-z][a-z0-9_.-]{0,126}\*?)$")
+# SSE ``id:`` field (M4): strict charset so a crafted event_id can never inject
+# CR/LF or control characters into a formatted SSE frame.
+_EVENT_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
 _MAX_PLUGIN_ID_LEN = 128
 _MAX_PATH_LEN = 512
 _MAX_UNQUOTE_PASSES = 3
 _DEFAULT_MAX_QUEUE_SIZE = 128
+_DEFAULT_MAX_SUBSCRIBERS_PER_PLUGIN = 16
+_DEFAULT_MAX_TOTAL_SUBSCRIBERS = 256
+
+# Caller authorization (M1/S6): the plugin surface is never anonymous. Agent
+# worker tiers are refused on plugin routes outright; human/den_lead are the
+# only tiers exempt from project-scoping enforcement.
+_PLUGIN_DENIED_TIERS: frozenset[str] = frozenset({"pup", "reviewer", "worker"})
+_PRIVILEGED_TIERS: frozenset[str] = frozenset({"human", "den_lead"})
+# Only these primitive caller keys are copied onto a PluginRequest (sanitized).
+_CALLER_PUBLIC_KEYS: tuple[str, ...] = ("authenticated", "kind", "tier", "project_id")
+
+# Inbound request headers stripped before any plugin handler sees them (M2):
+# host credentials, cookies, API keys, WolfeDen auth context, proxy headers.
+_STRIP_INBOUND_HEADERS: frozenset[str] = frozenset({
+    "authorization",
+    "proxy-authorization",
+    "cookie",
+    "set-cookie",
+    "x-api-key",
+})
+_STRIP_INBOUND_PREFIXES: tuple[str, ...] = ("x-wolfeden-", "x-forwarded-")
+
+# Response headers a plugin handler may set (M3): strict allow-list, default
+# deny. Everything not listed — Set-Cookie, CSP, access-control-*, Location,
+# Refresh, HSTS, X-Frame-Options, Content-Length, Transfer-Encoding — is
+# dropped. ``allow`` is included because the router itself sets it on 405s.
+_SAFE_RESPONSE_HEADERS: frozenset[str] = frozenset({
+    "content-type",
+    "cache-control",
+    "etag",
+    "last-modified",
+    "vary",
+    "x-request-id",
+    "allow",
+})
+_SAFE_RESPONSE_HEADER_PREFIXES: tuple[str, ...] = ("x-plugin-",)
 
 
 class PluginRouteError(ValueError):
@@ -298,11 +341,19 @@ def _match_route_segments(
 # ---------------------------------------------------------------------------
 
 def _freeze_value(value: Any) -> Any:
-    """Recursively copy and freeze *value* so subscribers cannot mutate state."""
-    if value is None or isinstance(value, (bool, int, float, str, bytes)):
+    """Recursively copy and freeze *value* so subscribers cannot mutate state.
+
+    Only JSON-safe values are accepted. ``bytes``/``bytearray`` and any other
+    non-JSON-serializable object raise ``TypeError`` loudly (S5): a silent
+    ``repr()`` fallback would leak object internals into event payloads and
+    could break ``to_json()`` downstream.
+    """
+    if value is None or isinstance(value, (bool, int, float, str)):
         return value
-    if isinstance(value, bytearray):
-        return bytes(value)
+    if isinstance(value, (bytes, bytearray)):
+        raise TypeError(
+            "Event payloads must be JSON-safe; bytes/bytearray values are rejected"
+        )
     if isinstance(value, Mapping):
         return types.MappingProxyType({str(k): _freeze_value(v) for k, v in value.items()})
     if isinstance(value, (list, tuple)):
@@ -310,11 +361,12 @@ def _freeze_value(value: Any) -> Any:
     if isinstance(value, (set, frozenset)):
         return frozenset(_freeze_value(v) for v in value)
     try:
-        copied = copy.deepcopy(value)
-        serialized = json.dumps(copied, default=str)
-        return _freeze_value(json.loads(serialized))
-    except Exception:
-        return repr(value)
+        serialized = json.dumps(value)
+    except Exception as exc:
+        raise TypeError(
+            f"Event payload value of type {type(value).__name__} is not JSON-serializable"
+        ) from exc
+    return _freeze_value(json.loads(serialized))
 
 
 def thaw_value(value: Any) -> Any:
@@ -356,6 +408,14 @@ class PluginEvent:
         name = str(self.event or "").strip()
         if not name or not _EVENT_NAME_RE.fullmatch(name):
             raise PluginEventError(f"Invalid event name: {name!r}")
+        # M4: validate event_id BEFORE format_sse_event() could ever put it in
+        # an SSE ``id:`` frame — rejects empty, whitespace, CR/LF, control chars.
+        eid = str(self.event_id or "")
+        if not _EVENT_ID_RE.fullmatch(eid):
+            raise PluginEventError(
+                f"Invalid event_id {eid!r}: must match ^[A-Za-z0-9._:-]{{1,64}}$ "
+                "(no whitespace, CR/LF or control characters)"
+            )
         ts = str(self.ts_utc or "").strip()
         if not ts.endswith("Z"):
             raise PluginEventError(f"Event timestamp must be ISO-8601 UTC ending in 'Z': {ts!r}")
@@ -363,6 +423,7 @@ class PluginEvent:
             raise PluginEventError("Event payload must be a mapping")
         object.__setattr__(self, "source", src)
         object.__setattr__(self, "event", name)
+        object.__setattr__(self, "event_id", eid)
         object.__setattr__(self, "ts_utc", ts)
         object.__setattr__(self, "payload", _freeze_value(dict(self.payload)))
 
@@ -571,11 +632,15 @@ class PluginEventBus:
         *,
         default_max_queue_size: int = _DEFAULT_MAX_QUEUE_SIZE,
         async_dispatch: bool = True,
+        max_subscribers_per_plugin: int = _DEFAULT_MAX_SUBSCRIBERS_PER_PLUGIN,
+        max_total_subscribers: int = _DEFAULT_MAX_TOTAL_SUBSCRIBERS,
     ) -> None:
         self._lock = threading.RLock()
         self._subscriptions: dict[str, _Subscription] = {}
         self._default_max_queue_size = max(1, int(default_max_queue_size))
         self._async_dispatch = bool(async_dispatch)
+        self._max_subscribers_per_plugin = max(1, int(max_subscribers_per_plugin))
+        self._max_total_subscribers = max(1, int(max_total_subscribers))
         self._published_count = 0
 
     def subscribe(
@@ -612,18 +677,31 @@ class PluginEventBus:
             allowed_sources = src_set
 
         sub_id = f"sub_{uuid.uuid4().hex[:12]}"
-        sub = _Subscription(
-            subscription_id=sub_id,
-            plugin_id=pid,
-            patterns=raw_patterns,
-            sources=allowed_sources,
-            callback=callback,
-            max_queue_size=(
-                self._default_max_queue_size if max_queue_size is None else max_queue_size
-            ),
-            async_dispatch=self._async_dispatch if async_dispatch is None else async_dispatch,
-        )
         with self._lock:
+            # S4: bound subscriber counts so no plugin can exhaust worker
+            # threads. Caps are checked BEFORE the _Subscription (and its
+            # worker thread) is constructed, and the check+insert are atomic.
+            plugin_count = sum(1 for s in self._subscriptions.values() if s.plugin_id == pid)
+            if plugin_count >= self._max_subscribers_per_plugin:
+                raise PluginEventError(
+                    f"Plugin {pid!r} already holds {plugin_count} subscriptions "
+                    f"(cap: {self._max_subscribers_per_plugin} per plugin)"
+                )
+            if len(self._subscriptions) >= self._max_total_subscribers:
+                raise PluginEventError(
+                    f"Event bus subscriber cap reached ({self._max_total_subscribers} total)"
+                )
+            sub = _Subscription(
+                subscription_id=sub_id,
+                plugin_id=pid,
+                patterns=raw_patterns,
+                sources=allowed_sources,
+                callback=callback,
+                max_queue_size=(
+                    self._default_max_queue_size if max_queue_size is None else max_queue_size
+                ),
+                async_dispatch=self._async_dispatch if async_dispatch is None else async_dispatch,
+            )
             self._subscriptions[sub_id] = sub
         return sub_id
 
@@ -744,6 +822,8 @@ class PluginRequest:
     query: Mapping[str, str]
     body: bytes
     path_params: Mapping[str, str] = dataclasses.field(default_factory=dict)
+    # Sanitized caller context (M1): only allow-listed primitive keys survive.
+    caller: Mapping[str, Any] = dataclasses.field(default_factory=dict)
 
     def json(self) -> Any:
         if not self.body:
@@ -777,7 +857,29 @@ class PluginHttpResponse:
         return json.dumps(self.body if self.body is not None else {}, ensure_ascii=False).encode("utf-8")
 
     def response_headers(self) -> dict[str, str]:
-        hdrs = dict(self.headers)
+        """Return wire-safe response headers (M3): strict allow-list, default deny.
+
+        Handler-set headers are filtered against ``_SAFE_RESPONSE_HEADERS``
+        (plus ``x-plugin-*``); anything else — Set-Cookie, CSP, access-control-*,
+        Location, Refresh, HSTS, X-Frame-Options, Content-Length,
+        Transfer-Encoding — is dropped, as is any name/value containing CR or
+        LF (header-injection guard). Host-set headers (Content-Type, nosniff,
+        SSE Cache-Control) are trusted and added afterwards.
+        """
+        hdrs: dict[str, str] = {}
+        for k, v in self.headers.items():
+            name = str(k or "").strip()
+            value = str(v or "")
+            if not name:
+                continue
+            if "\r" in name or "\n" in name or "\r" in value or "\n" in value:
+                continue
+            lower = name.lower()
+            if lower not in _SAFE_RESPONSE_HEADERS and not lower.startswith(
+                _SAFE_RESPONSE_HEADER_PREFIXES
+            ):
+                continue
+            hdrs[name] = value
         hdrs.setdefault("Content-Type", self.content_type)
         hdrs.setdefault("X-Content-Type-Options", "nosniff")
         if self.is_sse:
@@ -797,6 +899,8 @@ class PluginRoute:
     handler: Callable[[PluginRequest], Any]
     is_sse: bool = False
     description: str = ""
+    project_id: str = ""
+    allows_non_human_delete: bool = False
     registered_at_utc: str = dataclasses.field(default_factory=_utc_now_iso)
 
     def to_public_dict(self) -> dict[str, Any]:
@@ -817,7 +921,52 @@ def _json_error(status: int, code: str, message: str) -> PluginHttpResponse:
     )
 
 
-def _normalize_headers(headers: Mapping[str, Any] | None) -> dict[str, str]:
+def _require_authenticated_caller(caller: Any) -> PluginHttpResponse | None:
+    """Return a 401 response unless *caller* is an authenticated context (M1).
+
+    Default-deny: ``caller`` must be a mapping with ``authenticated is True``
+    (strict identity, not truthiness) and must not declare
+    ``kind == "unauthenticated"``.
+    """
+    if not isinstance(caller, Mapping):
+        return _json_error(
+            401, "unauthenticated", "Plugin API requires an authenticated caller context"
+        )
+    if caller.get("authenticated") is not True:
+        return _json_error(
+            401, "unauthenticated", "Plugin API requires an authenticated caller context"
+        )
+    if str(caller.get("kind") or "").strip().lower() == "unauthenticated":
+        return _json_error(
+            401, "unauthenticated", "Plugin API requires an authenticated caller context"
+        )
+    return None
+
+
+def _sanitize_caller(caller: Mapping[str, Any]) -> dict[str, Any]:
+    """Copy only allow-listed primitive caller keys onto a ``PluginRequest`` (M1).
+
+    Secrets, nested objects and unknown claims never reach plugin handlers.
+    """
+    out: dict[str, Any] = {}
+    for key in _CALLER_PUBLIC_KEYS:
+        if key not in caller:
+            continue
+        val = caller[key]
+        if val is None or isinstance(val, (bool, int, float, str)):
+            out[key] = val
+    return out
+
+
+def _sanitize_inbound_headers(headers: Mapping[str, Any] | None) -> dict[str, str]:
+    """Normalize inbound request headers for plugin handlers (M2).
+
+    Strips host credentials and auth-context headers (``authorization``,
+    ``proxy-authorization``, ``cookie``, ``set-cookie``, ``x-api-key``, any
+    ``x-wolfeden-*``, any ``x-forwarded-*``) so a plugin handler NEVER sees raw
+    credentials, and drops any header whose name or value contains CR/LF
+    (header-injection guard). Keys are lower-cased; values are stringified.
+    """
     if headers is None:
         return {}
     out: dict[str, str] = {}
@@ -826,7 +975,15 @@ def _normalize_headers(headers: Mapping[str, Any] | None) -> dict[str, str]:
     except (AttributeError, TypeError):
         return {}
     for k, v in items:
-        out[str(k).strip().lower()] = str(v or "")
+        name = str(k or "").strip().lower()
+        value = str(v or "")
+        if not name:
+            continue
+        if "\r" in name or "\n" in name or "\r" in value or "\n" in value:
+            continue
+        if name in _STRIP_INBOUND_HEADERS or name.startswith(_STRIP_INBOUND_PREFIXES):
+            continue
+        out[name] = value
     return out
 
 
@@ -938,8 +1095,16 @@ class PluginRouter:
         *,
         is_sse: bool = False,
         description: str = "",
+        project_id: str = "",
+        allow_non_human_delete: bool = False,
     ) -> PluginRoute:
-        """Register a route strictly under ``/api/plugins/<plugin_id>/``."""
+        """Register a route strictly under ``/api/plugins/<plugin_id>/``.
+
+        *project_id* scopes the route to one project (S6): non-privileged
+        callers must present the same ``caller['project_id']`` to dispatch it.
+        *allow_non_human_delete* opts the route out of the default human-only
+        DELETE gate.
+        """
         pid = validate_plugin_id(plugin_id)
         norm_method = str(method or "").strip().upper()
         if norm_method not in ALLOWED_HTTP_METHODS:
@@ -961,6 +1126,8 @@ class PluginRouter:
             handler=handler,
             is_sse=bool(is_sse),
             description=str(description or ""),
+            project_id=str(project_id or "").strip(),
+            allows_non_human_delete=bool(allow_non_human_delete),
         )
         with self._lock:
             # Replace duplicate (plugin_id, method, exact pattern) cleanly.
@@ -1017,8 +1184,26 @@ class PluginRouter:
         body: Any = None,
         *,
         query: Mapping[str, Any] | None = None,
+        caller: Mapping[str, Any] | None = None,
     ) -> PluginHttpResponse:
-        """Dispatch an HTTP/SSE request strictly within the plugin fence."""
+        """Dispatch an HTTP/SSE request strictly within the plugin fence.
+
+        *caller* is the authenticated caller context supplied by the host mount
+        (e.g. ``{"authenticated": True, "kind": "human", "tier": "human",
+        "project_id": ""}``). The whole plugin surface is default-deny (M1/S6):
+
+        - missing / non-mapping / ``authenticated is not True`` /
+          ``kind == "unauthenticated"`` callers get ``401`` on the catalog and
+          on every plugin route;
+        - tiers ``pup``/``reviewer``/``worker`` get ``403`` on plugin routes
+          (the read-only catalog only requires authentication);
+        - ``DELETE`` requires a ``human`` caller unless the route was registered
+          with ``allow_non_human_delete=True`` (else ``403
+          human_approval_required``);
+        - when the route or the caller declares a ``project_id`` and the caller
+          is not ``human``/``den_lead``, the two must match exactly (else
+          ``403 cross_project_denied``).
+        """
         norm_method = str(method or "").strip().upper()
         if norm_method not in ALLOWED_HTTP_METHODS:
             return _json_error(405, "method_not_allowed", f"Unsupported method: {norm_method}")
@@ -1028,16 +1213,33 @@ class PluginRouter:
         except PluginRouteError as exc:
             return _json_error(exc.status, exc.code, str(exc))
 
-        if cleaned in (PLUGIN_API_PREFIX, PLUGIN_API_PREFIX + "/"):
+        is_catalog = cleaned in (PLUGIN_API_PREFIX, PLUGIN_API_PREFIX + "/")
+        is_plugin_route = cleaned.startswith(PLUGIN_API_PREFIX + "/")
+        if is_catalog or is_plugin_route:
+            # M1: default-deny authenticated-caller gate on the whole surface.
+            auth_err = _require_authenticated_caller(caller)
+            if auth_err is not None:
+                return auth_err
+
+        if is_catalog:
             if norm_method != "GET":
                 return _json_error(405, "method_not_allowed", "Catalog endpoint is read-only (GET)")
             return PluginHttpResponse(status=200, body=self.list_plugins_catalog())
 
-        if not cleaned.startswith(PLUGIN_API_PREFIX + "/"):
+        if not is_plugin_route:
             return _json_error(
                 403,
                 "route_fenced",
                 f"Plugin router refuses non-plugin path: {cleaned}",
+            )
+
+        # S6: agent worker tiers are refused on plugin routes outright.
+        tier = str(caller.get("tier") or "").strip().lower()
+        if tier in _PLUGIN_DENIED_TIERS:
+            return _json_error(
+                403,
+                "forbidden",
+                f"Caller tier {tier!r} may not access plugin routes",
             )
 
         remainder = cleaned[len(PLUGIN_API_PREFIX) + 1:]
@@ -1086,15 +1288,37 @@ class PluginRouter:
                 return resp
             return _json_error(404, "route_not_found", f"No plugin route registered for {cleaned}")
 
+        # S6: DELETE is human-only unless the route explicitly opted in.
+        if norm_method == "DELETE" and tier != "human" and not matched_route.allows_non_human_delete:
+            return _json_error(
+                403,
+                "human_approval_required",
+                "DELETE on plugin routes requires a human caller "
+                "(or an explicit route opt-in at registration)",
+            )
+
+        # S6: project scoping — if the route or the caller declares a
+        # project_id and the caller is not human/den_lead, the two must match.
+        route_project_id = str(matched_route.project_id or "").strip()
+        caller_project_id = str(caller.get("project_id") or "").strip()
+        if tier not in _PRIVILEGED_TIERS and (route_project_id or caller_project_id):
+            if route_project_id != caller_project_id:
+                return _json_error(
+                    403,
+                    "cross_project_denied",
+                    "Caller project_id does not match the plugin route's project scope",
+                )
+
         req = PluginRequest(
             plugin_id=pid,
             method=norm_method,
             path=cleaned,
             subpath=subpath,
-            headers=_normalize_headers(headers),
+            headers=_sanitize_inbound_headers(headers),
             query=_normalize_query(raw_path, query),
             body=_coerce_body_bytes(body),
             path_params=matched_params,
+            caller=_sanitize_caller(caller),
         )
         try:
             raw_resp = matched_route.handler(req)
@@ -1132,6 +1356,7 @@ def handle_plugin_http_request(
     *,
     query: Mapping[str, Any] | None = None,
     router: PluginRouter | None = None,
+    caller: Mapping[str, Any] | None = None,
 ) -> PluginHttpResponse | None:
     """Compact mount facade for ``server.py`` (returns ``None`` for non-plugin paths).
 
@@ -1139,6 +1364,9 @@ def handle_plugin_http_request(
     - ``GET /api/plugins`` (read-only manifest/slot/route catalog)
     - ``* /api/plugins/<plugin_id>[/*]`` (fenced route/SSE dispatch)
     - ``403`` for any ``/api/plugins*`` traversal or encoding escape attempt.
+    - ``401`` when *caller* is not an authenticated caller context (M1): the
+      host mount MUST build ``caller`` from its own auth session (tier,
+      project_id, ``authenticated: True``) and pass it here.
 
     Non-plugin paths (e.g. ``/api/beads``, ``/api/sessions``) return ``None`` so
     ``server.py`` continues dispatching core routes untouched.
@@ -1159,4 +1387,4 @@ def handle_plugin_http_request(
         return None
 
     active_router = router if router is not None else _DEFAULT_ROUTER
-    return active_router.dispatch(method, raw, headers=headers, body=body, query=query)
+    return active_router.dispatch(method, raw, headers=headers, body=body, query=query, caller=caller)

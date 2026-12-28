@@ -135,6 +135,9 @@
   const MIN_IFRAME_HEIGHT = 24;
   const MAX_IFRAME_HEIGHT = 4000;
   const MAX_TOAST_LEN = 240;
+  // S3: hard cap on ui.bridge@1 api.fetch response bodies (1 MiB, in UTF-8
+  // bytes) so a hostile or runaway plugin endpoint cannot exhaust the host.
+  const MAX_FETCH_RESPONSE_BYTES = 1024 * 1024;
 
   function escapeHtml(str) {
     return String(str == null ? "" : str)
@@ -143,6 +146,14 @@
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;")
       .replace(/'/g, "&#39;");
+  }
+
+  function utf8ByteLength(str) {
+    // Byte length of a string for the 1 MiB bridge response cap (S3).
+    if (typeof TextEncoder === "function") {
+      return new TextEncoder().encode(String(str == null ? "" : str)).length;
+    }
+    return String(str == null ? "" : str).length; // legacy fallback: UTF-16 units
   }
 
   function validatePluginId(pluginId) {
@@ -591,6 +602,11 @@
       msg.result = result;
     }
     try {
+      // WHATWG HTML spec: a sandboxed iframe without allow-same-origin has an
+      // opaque origin, and postMessage rejects "null" as targetOrigin (throws
+      // SyntaxError), so "*" is the only valid target here. Isolation is
+      // enforced on the inbound side: handleMessage only replies to
+      // event.source when it matches a registered iframe.contentWindow.
       targetWindow.postMessage(msg, "*");
     } catch (_) {}
   }
@@ -750,7 +766,27 @@
         return Promise.resolve()
           .then(function () { return fetchImpl(pathCheck.path, init); })
           .then(function (resp) {
+            // S3: cap response bodies at 1 MiB BEFORE reading/posting back.
+            // A declared Content-Length over the cap short-circuits without
+            // reading the body at all; streamed bodies (no reliable
+            // Content-Length) are byte-checked after read.
+            let declared = 0;
+            try {
+              if (resp.headers && typeof resp.headers.get === "function") {
+                declared = parseInt(resp.headers.get("content-length") || "0", 10);
+              }
+            } catch (_) { declared = 0; }
+            if (Number.isFinite(declared) && declared > MAX_FETCH_RESPONSE_BYTES) {
+              const tooLarge = { ok: false, status: 413, error: "response_too_large" };
+              _bridgeReply(event.source, reqId, tooLarge, null);
+              return { handled: true, ok: false, status: 413, error: "response_too_large" };
+            }
             return resp.text().then(function (text) {
+              if (utf8ByteLength(text) > MAX_FETCH_RESPONSE_BYTES) {
+                const tooLarge = { ok: false, status: 413, error: "response_too_large" };
+                _bridgeReply(event.source, reqId, tooLarge, null);
+                return { handled: true, ok: false, status: 413, error: "response_too_large" };
+              }
               let parsed = null;
               try { parsed = text ? JSON.parse(text) : null; } catch (_) { parsed = text; }
               const res = { status: resp.status, ok: Boolean(resp.ok), body: parsed };
@@ -783,7 +819,13 @@
         const rec = mounted[i];
         const cw = rec.iframe && rec.iframe.contentWindow;
         if (cw && typeof cw.postMessage === "function") {
-          try { cw.postMessage(note, "*"); } catch (_) {}
+          try {
+            // WHATWG HTML spec: opaque-origin (sandboxed, no allow-same-origin)
+            // iframes cannot use "null" as targetOrigin — it throws
+            // SyntaxError — so "*" is required. The receiving side only trusts
+            // messages whose event.source === its own iframe.contentWindow.
+            cw.postMessage(note, "*");
+          } catch (_) {}
         }
       }
       return note;
@@ -816,6 +858,11 @@
   // -------------------------------------------------------------------------
 
   function _buildIframeBridgeClientScript() {
+    // The iframe-side client posts to window.parent with targetOrigin "*":
+    // per the WHATWG HTML spec an opaque-origin (sandboxed, no
+    // allow-same-origin) document cannot use "null" as targetOrigin — it
+    // throws SyntaxError. The host validates every inbound message by
+    // event.source === registered iframe.contentWindow.
     return (
       "(function(){var seq=0,pending={};" +
       "function applyTheme(t,tok){var r=document.documentElement;if(t)r.setAttribute('data-theme',t);" +
