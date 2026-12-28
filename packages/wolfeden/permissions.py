@@ -458,6 +458,29 @@ _PYTHON_MODULES = frozenset({"unittest", "pytest", "ruff", "mypy", "py_compile"}
 # inline ``-c`` / stdin / dangerous ``-m`` through them must not dodge the fence.
 _PYTHON_EXES = frozenset({"python", "python3", "py", "pythonw", "pythonw3"})
 _DIRECT_PYTHON_TOOLS = frozenset({"pytest", "ruff", "mypy"})
+#: wp-4y0.51 security review (glm-pro a1679d, must-fix 1): modules whose trailing
+#: arguments are tool arguments, never scripts Python executes — only for THESE
+#: may the Tier-3 admin scan skip trailing ``admin.py`` positionals (remaining
+#: tokens keep being scanned for a sneaky ``-m admin`` / ``-c ...admin...``).
+#: Every other module (``runpy``, ``pdb``, ``trace``, ``doctest``, ``code``,
+#: ``timeit``, ``cProfile``, an unknown ``foo``, ...) EXECUTES what it is handed,
+#: so its trailing args stay under the ``admin.py`` / ``admin`` scan.
+_PYTHON_SAFE_ARG_MODULES = frozenset({
+    "ruff", "mypy", "pytest", "unittest", "flake8", "black", "isort",
+    "pyright", "pylint", "coverage", "py_compile", "compileall",
+    "json.tool", "pip",
+})
+
+
+def _python_module_is_admin(mod_name: str) -> bool:
+    """True for ``admin`` itself and every ``admin.*`` submodule form (wp-4y0.51)."""
+    m = str(mod_name or "").strip().lower()
+    return (
+        m == "admin"
+        or m.endswith(".admin")
+        or m.startswith("admin.")
+        or ".admin." in m
+    )
 
 _DENO_SUBCOMMANDS = frozenset({"task", "test", "check", "lint", "fmt"})
 _DENO_EXES = frozenset({"deno"})
@@ -2511,6 +2534,180 @@ def _is_safe_gh_pr_merge_segment(tokens: list[str]) -> bool:
     return False
 
 
+#: wp-4y0.51 (brg_4e39f5c764): ``gh pr create`` flags an Alpha/Den Lead may run
+#: autonomously under ``gate0_mode = autonomous_in_fence``. Value flags take the
+#: next token (or an ``=`` value); boolean flags stand alone. Everything else
+#: (``--web``, ``--recover``, attached short-flag values, unknown flags, stray
+#: positionals) fails closed — ``gh pr merge`` keeps its own stricter gate.
+_GH_PR_CREATE_VALUE_FLAGS = frozenset({
+    "--repo", "-R", "--base", "-B", "--head", "-H", "--title", "-t",
+    "--body", "-b", "--body-file", "-F", "--label", "-l",
+    "--assignee", "-a", "--reviewer", "-r",
+})
+_GH_PR_CREATE_BOOL_FLAGS = frozenset({
+    "--draft", "-d", "--fill", "--fill-first", "--fill-verbose",
+})
+#: Shell variable expansion (``$VAR``, ``${VAR}``, ``$env:VAR``, ``$(...)``),
+#: Windows ``%VAR%`` expansion, process substitution (``<(...)``/``>(...)``),
+#: backticks and control characters are never allowed inside ANY ``gh pr
+#: create`` flag value: an unattended Tier-1 ``gh pr create --body "$SECRET"``
+#: must never be able to exfiltrate a secret into the PR. (wp-4y0.51 security
+#: review, glm-pro a1679d, must-fix 2.)
+_GH_PR_CREATE_VALUE_UNSAFE_RE = re.compile(r"`|\$|<\(|>\(|%[^%]*%|[\x00-\x1f\x7f]")
+#: Characters never allowed inside a ``--body-file`` path (a path, not free text).
+_GH_PR_CREATE_PATH_UNSAFE_CHARS = frozenset(";|&<>*?$`")
+
+
+def _gh_pr_create_repo_matches_project(val: str, *, project=None) -> bool:
+    """wp-4y0.51 security review (glm-pro a1679d, hardening 4): project-scope
+    binding for ``--repo``/``-R``.
+
+    When the project declares a non-empty ``repo_slug`` (e.g. ``owner/repo``),
+    an explicitly passed ``--repo``/``-R`` must match it case-insensitively —
+    a mismatched external repo is rejected. With no slug declared, any value
+    that passed the value-safety check stays allowed.
+    """
+    slug = ""
+    if isinstance(project, dict):
+        slug = str(project.get("repo_slug") or "").strip()
+    if not slug:
+        return True
+    return str(val or "").strip().lower() == slug.lower()
+
+
+def _gh_pr_create_value_is_safe(val: str, *, flag: str, project=None, cwd=None) -> bool:
+    """One ``gh pr create`` flag value: expansion-free, and for ``--body-file``
+    a plain in-fence file (never ``~``, a directory, or ``.git/``/``.claude/``
+    config — wp-4y0.51 security review, glm-pro a1679d, hardening 3)."""
+    val = str(val or "")
+    if not val or val.startswith("-"):
+        return False
+    if _GH_PR_CREATE_VALUE_UNSAFE_RE.search(val):
+        return False
+    if flag in ("--body-file", "-F"):
+        # The body file is uploaded to GitHub: it must be a plain path inside the
+        # project write fence or a safe scratch/temp location — never a protected
+        # secret, an out-of-fence file, or an unvalidatable target.
+        if any(ch in _GH_PR_CREATE_PATH_UNSAFE_CHARS for ch in val):
+            return False
+        # Never a home-dir path (``~`` / ``~/...``), even when the home happens
+        # to sit inside a temp dir the fence would otherwise exempt.
+        if val == "~" or val.startswith("~/") or val.startswith("~\\"):
+            return False
+        # Never sensitive config (``.git/config``, ``.git/hooks/...``,
+        # ``.claude/settings.local.json`` ...) even inside the project fence.
+        path_parts = {p.lower() for p in pathlib.PurePath(val.replace("\\", "/")).parts}
+        if ".git" in path_parts or ".claude" in path_parts:
+            return False
+        if not isinstance(project, dict):
+            return False
+        if not evaluate_project_path_fence(project, val, is_write=True, cwd=cwd)["allowed"]:
+            return False
+        # Fail closed on an existing directory target (``--body-file .``).
+        target = pathlib.Path(val)
+        if not target.is_absolute():
+            root = str(project.get("root_cwd") or project.get("cwd") or "")
+            if root:
+                target = pathlib.Path(root) / target
+        if target.exists() and target.is_dir():
+            return False
+    return True
+
+
+def _is_safe_gh_pr_create_segment(tokens: list[str], *, project=None, cwd=None) -> bool:
+    """Return True for a structurally safe ``gh pr create ...`` invocation (wp-4y0.51).
+
+    Mirror of :func:`_is_safe_gh_pr_merge_segment` for PR creation: the ``gh`` exe,
+    the ``pr create`` subcommand, and standard flags only (``--repo``/``-R``,
+    ``--base``/``-B``, ``--head``/``-H``, ``--title``/``-t``, ``--body``/``-b``,
+    ``--body-file``/``-F``, ``--label``/``-l``, ``--draft``/``-d``,
+    ``--assignee``/``-a``, ``--reviewer``/``-r``, ``--fill``, ``--fill-first``,
+    ``--fill-verbose``). ``--body-file`` must resolve inside the project write
+    fence or a safe scratch/temp location (never ``~``, a directory, or
+    ``.git/``/``.claude/`` config). When the project declares a non-empty
+    ``repo_slug``, an explicit ``--repo``/``-R`` must match it
+    case-insensitively. Unknown flags, ``=`` forms of boolean flags, missing
+    values, stray positionals, shell/Windows variable expansion (``$VAR``,
+    ``%VAR%``) and escape or control characters in any value fail closed.
+    """
+    toks = [str(t) for t in (tokens or [])]
+    if len(toks) < 3:
+        return False
+    exe_stem = _EXE_SUFFIX_RE.sub("", pathlib.PurePath(toks[0].replace("\\", "/")).name.lower())
+    if exe_stem != "gh":
+        return False
+    if toks[1].lower() != "pr" or toks[2].lower() != "create":
+        return False
+    idx = 3
+    n = len(toks)
+    while idx < n:
+        tok = toks[idx]
+        low = tok.lower()
+        if low.startswith("--") and "=" in tok:
+            flag, val = tok.split("=", 1)
+            flag_low = flag.lower()
+            if flag_low not in _GH_PR_CREATE_VALUE_FLAGS:
+                return False  # unknown flag, or a boolean flag given a value
+            if not _gh_pr_create_value_is_safe(val, flag=flag_low, project=project, cwd=cwd):
+                return False
+            if flag_low == "--repo" and not _gh_pr_create_repo_matches_project(
+                val, project=project
+            ):
+                return False  # external repo: the project declares a different slug
+            idx += 1
+            continue
+        if low in _GH_PR_CREATE_VALUE_FLAGS:
+            if idx + 1 >= n:
+                return False  # value flag missing its value
+            if not _gh_pr_create_value_is_safe(toks[idx + 1], flag=low, project=project, cwd=cwd):
+                return False
+            # gh short flags are case-sensitive (-R repo, -r reviewer) while the
+            # flag table lowercases both to "-r": compare the original token so
+            # the slug binding fires only for a literal --repo/-R.
+            if (tok == "-R" or low == "--repo") and not _gh_pr_create_repo_matches_project(
+                toks[idx + 1], project=project
+            ):
+                return False  # external repo: the project declares a different slug
+            idx += 2
+            continue
+        if low in _GH_PR_CREATE_BOOL_FLAGS:
+            idx += 1
+            continue
+        # Unknown flag (``--web``, ``--recover``, attached short forms like
+        # ``-tFix``, ``--`` ...), stray positional or escape: fail closed.
+        return False
+    return True
+
+
+def _gh_pr_create_exemption_applies(
+    eff_tokens: list[str], *, project=None, cwd=None, caller_role=None, projects_dir=None
+) -> bool:
+    """wp-4y0.51: True when this ``gh pr create`` segment may ride the Tier-3 gate
+    exemption for Alpha/Den Lead under ``autonomous_in_fence``.
+
+    Every invariant must hold: the caller role strict-matches ``alpha``/``den_lead``,
+    the project is bound (id + root), the segment passes
+    :func:`_is_safe_gh_pr_create_segment`, and the project's resolved Gate 0 mode
+    is ``autonomous_in_fence`` (the same resolution
+    :func:`evaluate_project_permission` uses). Anything else keeps the generic
+    gh Tier-3 gate exactly as before.
+    """
+    if not _is_alpha_control_plane_role(caller_role):
+        return False
+    if not isinstance(project, dict):
+        return False
+    if not str(project.get("id") or "").strip():
+        return False
+    if not str(project.get("root_cwd") or project.get("cwd") or "").strip():
+        return False
+    if not _is_safe_gh_pr_create_segment(eff_tokens, project=project, cwd=cwd):
+        return False
+    return (
+        resolve_project_gate0_mode(project, projects_dir=projects_dir)
+        == GATE0_MODE_AUTONOMOUS_IN_FENCE
+    )
+
+
 #: Git long global options that consume the following token as their value.
 _GIT_GLOBAL_LONG_VALUE_FLAGS = ("--git-dir", "--work-tree", "--namespace", "--exec-path")
 #: Git global boolean options.
@@ -4393,6 +4590,7 @@ def _eval_segment_shell_reasons(
     cwd=None,
     caller_role=None,
     self_init=False,
+    projects_dir=None,
 ) -> list[str]:
     """Evaluate one shell segment (from any chain level) for Tier-3 escalation reasons."""
     reasons: list[str] = []
@@ -4443,15 +4641,37 @@ def _eval_segment_shell_reasons(
     if exe_stem in ("admin", "admin.py"):
         reasons.append("ops/admin CLI 'admin.py' requires human approval")
     elif exe_stem in _PYTHON_EXES:
+        # wp-4y0.51 security review (glm-pro a1679d, must-fix 1): fail-closed
+        # module-exec scan.
+        # * ``-m <module>``: ``admin`` and every ``admin.*`` form hits; trailing
+        #   positional script arguments are skipped ONLY for the explicit safe
+        #   non-executing allow-list (_PYTHON_SAFE_ARG_MODULES) — every other
+        #   module (runpy, pdb, trace, doctest, code, timeit, cProfile, foo, ...)
+        #   executes what it is handed, so its trailing args stay under the
+        #   ``admin.py`` / ``admin`` scan, and remaining tokens keep being
+        #   scanned for a sneaky ``-m admin`` / ``-c ...admin...``.
+        # * ``-c <code>``: the code string is the whole program (admin regex);
+        #   later tokens are ``sys.argv`` for it, so positional script checks
+        #   turn off, but -m/-c tokens keep being scanned.
+        # * Short-option clusters (``-um``, ``-madmin``, ``-c'import admin'``,
+        #   ``-Xfaulthandler``) parse with getopt semantics: ``m``/``c``/``X``/
+        #   ``W`` take the rest of the cluster, or the next token when the
+        #   cluster ends and that token does not start with ``-``.
         admin_hit = False
         idx_py = 1
+        script_seen = False
+        mod_seen = False      # a -m module was seen
+        safe_arg_mod = False  # ...and it is in the safe non-executing allow-list
+        code_mode = False     # -c seen: later tokens are sys.argv, not scripts
         while idx_py < len(eff_tokens):
             tok = str(eff_tokens[idx_py])
             if tok == "-m" and idx_py + 1 < len(eff_tokens):
                 mod_name = str(eff_tokens[idx_py + 1]).strip().lower()
-                if mod_name == "admin" or mod_name.endswith(".admin"):
+                if _python_module_is_admin(mod_name):
                     admin_hit = True
                     break
+                mod_seen = True
+                safe_arg_mod = mod_name in _PYTHON_SAFE_ARG_MODULES
                 idx_py += 2
                 continue
             if tok == "-c" and idx_py + 1 < len(eff_tokens):
@@ -4459,15 +4679,109 @@ def _eval_segment_shell_reasons(
                 if re.search(r"\badmin(?:\.py)?\b", code_str, re.IGNORECASE):
                     admin_hit = True
                     break
+                # The code string is the program; later tokens are sys.argv for
+                # it: positional script checks turn off, -m/-c tokens keep being
+                # scanned (a sneaky second module/code still hits).
+                code_mode = True
                 idx_py += 2
+                continue
+            if (
+                tok in ("-X", "-W")
+                and idx_py + 1 < len(eff_tokens)
+                and not str(eff_tokens[idx_py + 1]).startswith("-")
+            ):
+                # ``-X <opt>`` / ``-W <arg>`` consume the next token as a flag
+                # value, so it is never a script positional (keep scanning:
+                # ``python -X faulthandler -m admin`` / ``... admin.py`` stay blocked).
+                idx_py += 2
+                continue
+            if tok.startswith("-") and not tok.startswith("--") and len(tok) > 1:
+                # Short-option cluster: find the first value-taking option
+                # (m/c/X/W). Its value is the rest of the cluster, or the next
+                # token when the cluster ends and that token does not start
+                # with ``-`` (``-um admin``, ``-madmin``, ``-c'import admin'``).
+                value_ch = None
+                cluster_val = None
+                cluster_next = False
+                idx_c = 1
+                while idx_c < len(tok):
+                    ch = tok[idx_c]
+                    if ch in ("m", "c", "X", "W"):
+                        value_ch = ch
+                        inline = tok[idx_c + 1:]
+                        if inline:
+                            cluster_val = inline
+                        elif (
+                            idx_py + 1 < len(eff_tokens)
+                            and not str(eff_tokens[idx_py + 1]).startswith("-")
+                        ):
+                            cluster_next = True
+                        break
+                    idx_c += 1
+                if value_ch in ("m", "c"):
+                    if cluster_next:
+                        payload = str(eff_tokens[idx_py + 1])
+                    elif cluster_val is not None:
+                        payload = cluster_val
+                    else:
+                        payload = None
+                    if payload is not None:
+                        if value_ch == "m":
+                            # Strip surrounding quotes: a POSIX shell joins
+                            # ``-m'admin'`` into ``-madmin`` (module admin).
+                            mod_low = payload.strip().strip("\"'").strip().lower()
+                            if _python_module_is_admin(mod_low):
+                                admin_hit = True
+                                break
+                            mod_seen = True
+                            safe_arg_mod = mod_low in _PYTHON_SAFE_ARG_MODULES
+                        else:
+                            code_mode = True
+                            # The non-POSIX Windows tokenizer can split a
+                            # clustered quoted -c value across tokens
+                            # (``-c'import` + ``admin'``): while the inline
+                            # payload carries an unclosed quote, keep joining
+                            # following tokens so the code check sees the whole
+                            # string.
+                            while (
+                                payload[:1] in ("'", '"')
+                                and (payload.count("'") % 2 or payload.count('"') % 2)
+                                and idx_py + 1 < len(eff_tokens)
+                            ):
+                                idx_py += 1
+                                payload += " " + str(eff_tokens[idx_py]).strip("\"'")
+                            if re.search(r"\badmin(?:\.py)?\b", payload, re.IGNORECASE):
+                                admin_hit = True
+                                break
+                # Advance past the cluster (and past its value token when the
+                # value came from the next token).
+                idx_py += 2 if cluster_next else 1
                 continue
             if tok.startswith("-"):
                 idx_py += 1
                 continue
             base = pathlib.PurePath(tok.replace("\\", "/")).name.lower()
-            if base == "admin.py":
-                admin_hit = True
-                break
+            if code_mode or safe_arg_mod:
+                # -c: later tokens are sys.argv for the inline code. Safe
+                # non-executing module: trailing arguments are tool arguments
+                # (brg_6831143688: ``python -m ruff check admin.py``).
+                idx_py += 1
+                continue
+            if mod_seen:
+                # A non-allow-listed module (runpy/pdb/trace/doctest/...) may
+                # execute what it is handed: every trailing positional stays a
+                # scan target (``python -m runpy admin.py``).
+                if base in ("admin.py", "admin"):
+                    admin_hit = True
+                    break
+            elif not script_seen:
+                # No module: only the first positional is the script Python
+                # executes; later positionals are arguments to it (``python
+                # run_tests.py admin.py`` passes admin.py as data, it is not run).
+                script_seen = True
+                if base == "admin.py":
+                    admin_hit = True
+                    break
             idx_py += 1
         if admin_hit:
             reasons.append("ops/admin CLI 'admin.py' requires human approval")
@@ -4485,7 +4799,9 @@ def _eval_segment_shell_reasons(
             reasons.append("ops/cloud CLI 'doctl' requires human approval")
 
     # gh: default-deny Tier 3 for every invocation except the explicit read-only allow-list
-    # (plus read-only ``gh api`` and the opt-in ``app-ops`` safe ``gh pr merge`` exemption).
+    # (plus read-only ``gh api``, the opt-in ``app-ops`` safe ``gh pr merge`` exemption, and
+    # the wp-4y0.51 safe ``gh pr create`` exemption for Alpha/Den Lead under
+    # ``gate0_mode = autonomous_in_fence``).
     if exe_stem == "gh" and len(eff_tokens) >= 3 and eff_tokens[1].lower() == "pr" and eff_tokens[2].lower() == "merge":
         lows = [str(t).strip().lower() for t in eff_tokens]
         if any(
@@ -4502,6 +4818,16 @@ def _eval_segment_shell_reasons(
             reasons.append("gh pr merge without --match-head-commit requires human approval")
         else:
             reasons.append("gh pr merge requires human approval (cloud or production mutation)")
+    elif (
+        exe_stem == "gh"
+        and len(eff_tokens) >= 3
+        and eff_tokens[1].lower() == "pr"
+        and eff_tokens[2].lower() == "create"
+        and _gh_pr_create_exemption_applies(
+            eff_tokens, project=project, cwd=cwd, caller_role=caller_role, projects_dir=projects_dir
+        )
+    ):
+        pass  # wp-4y0.51: allow-listed safe ``gh pr create`` for Alpha/Den Lead in autonomous mode
     elif exe_stem == "gh":
         lows = [str(t).strip().lower() for t in eff_tokens]
         top = lows[1] if len(lows) >= 2 else ""
@@ -4990,6 +5316,7 @@ def _tier3_shell_escalation_reasons(
     blocked_path="",
     caller_role=None,
     self_init=False,
+    projects_dir=None,
 ) -> list[str]:
     reasons = []
     cmd = str(command or "").strip()
@@ -5008,7 +5335,12 @@ def _tier3_shell_escalation_reasons(
     for segment in _all_tier3_shell_segments(cmd):
         reasons.extend(
             _eval_segment_shell_reasons(
-                segment, project=project, cwd=cwd, caller_role=caller_role, self_init=self_init
+                segment,
+                project=project,
+                cwd=cwd,
+                caller_role=caller_role,
+                self_init=self_init,
+                projects_dir=projects_dir,
             )
         )
         cleaned_seg = _BENIGN_REDIRECT_RE.sub(" ", segment).strip()
@@ -5104,6 +5436,7 @@ def is_tier3_escalation(
     protected_blocked=False,
     caller_role=None,
     self_init=False,
+    projects_dir=None,
 ) -> list[str]:
     """Return human-readable Tier 3 reasons; an empty list means the request is not Tier 3."""
     reasons = []
@@ -5189,7 +5522,12 @@ def is_tier3_escalation(
         command = _extract_shell_command(tool_input)
         reasons.extend(
             _tier3_shell_escalation_reasons(
-                command, project=project, cwd=cwd, caller_role=caller_role, self_init=self_init
+                command,
+                project=project,
+                cwd=cwd,
+                caller_role=caller_role,
+                self_init=self_init,
+                projects_dir=projects_dir,
             )
         )
 
@@ -5201,7 +5539,12 @@ def is_tier3_escalation(
             if _SHELL_WRITE_REDIRECT_RE.search(text):
                 reasons.extend(
                     _tier3_shell_escalation_reasons(
-                        text, project=project, cwd=cwd, caller_role=caller_role, self_init=self_init
+                        text,
+                        project=project,
+                        cwd=cwd,
+                        caller_role=caller_role,
+                        self_init=self_init,
+                        projects_dir=projects_dir,
                     )
                 )
                 break
@@ -6773,6 +7116,7 @@ def evaluate_project_permission(
         protected_blocked=protected_blocked,
         caller_role=caller_role,
         self_init=self_init,
+        projects_dir=projects_dir,
     )
     if tier3_reasons:
         return _result(3, "human_only", "; ".join(tier3_reasons), tier3=tier3_reasons)
