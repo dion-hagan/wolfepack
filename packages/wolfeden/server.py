@@ -121,6 +121,7 @@ import den_inbox_wake as _den_inbox_wake  # noqa: E402
 import headless_bg_guard as _headless_bg_guard  # noqa: E402
 import update_tx as _update_tx  # noqa: E402  # wp-3qi.6: A/B update-transaction state machine
 import seat_guard as _seat_guard  # noqa: E402
+import disabled_stack_guard as _disabled_stack_guard  # noqa: E402
 import callback_wiring as _callback_wiring  # noqa: E402
 ROOT = HERE.parent.parent
 PACKRUN_DIR = ROOT / "packages" / "packrun"
@@ -744,7 +745,14 @@ def _build_project_seat_preamble(proj, alpha_obj):
 
 
 def _resolve_project_alpha_model(proj, alpha_obj, requested_model=None, *, pack=None):
-    """Pick the Alpha-slot model for a project seat launch."""
+    """Pick the Alpha-slot model for a project seat launch.
+
+    wp-4y0.62: the enabled/disabled reasoning lives in ``disabled_stack_guard`` so
+    the launch path, the Den Lead path and the profiles API agree. An explicit
+    caller-requested model still wins; a stack switched off (``enabled: false``)
+    never seats a launch or a rotation, and an enabled stack resolves exactly as
+    it always did.
+    """
     requested = "" if requested_model is None else str(requested_model).strip()
     if requested and _is_valid_run_model(requested):
         return requested
@@ -753,18 +761,16 @@ def _resolve_project_alpha_model(proj, alpha_obj, requested_model=None, *, pack=
     pack = pack if isinstance(pack, dict) else {}
     stack_id = str(pack.get("model_stack_id") or proj.get("model_stack_id") or "claude").strip() or "claude"
     try:
-        profiles = _providers.load_profiles_state().get("profiles") or []
+        profiles_state = _providers.load_profiles_state()
     except Exception:
-        profiles = []
-    for profile in profiles:
-        if not isinstance(profile, dict):
-            continue
-        if str(profile.get("id") or "").strip() != stack_id:
-            continue
-        slot_model = (profile.get("slots") or {}).get("alpha")
-        if _is_valid_run_model(slot_model):
-            return str(slot_model).strip()
-        break
+        profiles_state = {}
+    slot_model, fell_back = _disabled_stack_guard.resolve_alpha_slot_model(
+        profiles_state, stack_id, is_valid_model=_is_valid_run_model
+    )
+    if slot_model:
+        if fell_back:
+            sys.stderr.write("WolfeDen: model stack '%s' is disabled; seating on an enabled stack (%s)\n" % (stack_id, slot_model))
+        return slot_model
     fallback = alpha_obj.get("model")
     if _is_valid_run_model(fallback):
         return str(fallback).strip()
@@ -26169,7 +26175,10 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(200, _get_providers_cached(refresh=refresh, allow_stale=not refresh))
             return
         if path == "/api/profiles" and len(parts) == 2:
-            self._json(200, _providers.load_profiles_state())
+            state = _providers.load_profiles_state()
+            self._json(200, _disabled_stack_guard.append_disabled_stack_warnings(
+                state, state, _projects.load_projects_state(), _projects.load_den_lead()
+            ))
             return
         if path == "/api/alphas" and len(parts) == 2:
             self._json(200, {"alphas": _council.list_alphas()})
@@ -29781,7 +29790,15 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 return
             # The pack/priority config feeds the spend-guard chain evaluation.
             _clear_spend_guard_cache()
-            self._json(200, {"ok": True, **state})
+            # wp-4y0.62: a save may ask for the affected pins to move in the same
+            # request; it may also have just disabled a stack, so the response
+            # always carries what is still pinned to a switched-off stack.
+            state["disabled_stack_cutover"] = _disabled_stack_guard.cutover_for_profile_save(
+                payload, state, projects_mod=_projects
+            )
+            self._json(200, _disabled_stack_guard.append_disabled_stack_warnings(
+                {"ok": True, **state}, state, _projects.load_projects_state(), _projects.load_den_lead()
+            ))
             return
         if path == "/api/profiles/active":
             caller = self._require_human_caller(
@@ -29831,6 +29848,10 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             _clear_spend_guard_cache()
             self._json(200, {"ok": True, **state})
             return
+        if _disabled_stack_guard.handle_post_migrate_disabled_stack(
+            self, path, parts, payload, srv=sys.modules[__name__]
+        ):
+            return
         if len(parts) == 4 and parts[:2] == ["api", "profiles"] and parts[3] == "toggle":
             caller = self._require_human_caller(
                 agent_code="human_approval_required",
@@ -29844,7 +29865,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(400, {"error": str(exc)})
                 return
             _clear_spend_guard_cache()
-            self._json(200, {"ok": True, **state})
+            self._json(200, _disabled_stack_guard.append_disabled_stack_warnings({"ok": True, **state}, state, _projects.load_projects_state(), _projects.load_den_lead()))
             return
         if path == "/api/failover/trigger":
             caller = self._require_human_caller(

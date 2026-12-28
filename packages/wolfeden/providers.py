@@ -24,6 +24,7 @@ if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 import permissions as _permissions  # noqa: E402
 import antigravity_store as _agy_store  # noqa: E402
+import disabled_stack_guard as _disabled_stack_guard  # noqa: E402
 
 PROFILES_PATH = pathlib.Path.home() / ".claude" / "wolfeden-profiles.json"
 
@@ -1793,6 +1794,22 @@ def save_profile(payload, path=None):
         else:
             profiles.append(record)
 
+        # wp-4y0.62: switching a Model Stack off must not strand the active seat
+        # or leave its provider advertised as live. Only an *explicit* ``enabled``
+        # write acts here, and only when it actually changes the stored value, so
+        # an unrelated profile edit never rewrites provider state.
+        was_enabled = bool(existing.get("enabled", True)) if existing is not None else None
+        if "enabled" in payload and (was_enabled is None or was_enabled != enabled):
+            if not enabled and state["active_profile_id"] == pid:
+                fallback = _disabled_stack_guard.resolve_enabled_fallback_stack(
+                    state, exclude_ids=(pid,)
+                )
+                if fallback is not None:
+                    state["active_profile_id"] = fallback["id"]
+            state = _disabled_stack_guard.sync_enabled_providers_for_profiles(
+                state, provider_for_model=provider_for_model
+            )
+
         _write_state_unlocked(target_path, state)
         return copy.deepcopy(state)
 
@@ -1877,11 +1894,19 @@ def set_profile_enabled(profile_id, enabled, path=None):
         match = next((p for p in state["profiles"] if p["id"] == pid), None)
         if match is None:
             raise ValueError(f"Profile not found: {pid}")
-        match["enabled"] = bool(enabled)
-        if not match["enabled"] and state["active_profile_id"] == pid:
-            fallback = next((p for p in state["profiles"] if p.get("enabled", True)), None)
-            if fallback is not None:
-                state["active_profile_id"] = fallback["id"]
+        was_enabled = bool(match.get("enabled", True))
+        new_enabled = bool(enabled)
+        match["enabled"] = new_enabled
+        if was_enabled != new_enabled:
+            if not new_enabled and state["active_profile_id"] == pid:
+                fallback = _disabled_stack_guard.resolve_enabled_fallback_stack(
+                    state, exclude_ids=(pid,)
+                )
+                if fallback is not None:
+                    state["active_profile_id"] = fallback["id"]
+            state = _disabled_stack_guard.sync_enabled_providers_for_profiles(
+                state, provider_for_model=provider_for_model
+            )
         _write_state_unlocked(target_path, state)
         return copy.deepcopy(state)
 
