@@ -3376,6 +3376,13 @@ def _is_wolfeden_non_get_http_segment(segment: str, exe_stem: str, eff_tokens: l
         return False
     if exe_stem in ("python", "python3", "py", "node", "deno"):
         return bool(_PY_HTTP_LIB_RE.search(seg) and _PY_HTTP_WRITE_RE.search(seg))
+    # wp-4y0.57: for every other executable the generic write-flag heuristic fires
+    # only when a token also carries a real loopback ':4100' endpoint, so quoted
+    # prose mentioning ':4100' (``bd comments add``, ``git commit -m``) no longer
+    # trips the guard. The HTTP-CLI and interpreter branches above keep their full
+    # coverage; a real control-plane call always passes a loopback URL token.
+    if not _cp_tokens_have_loopback_4100(toks):
+        return False
     return bool(_WOLFEDEN_HTTP_GENERIC_RE.search(seg))
 
 
@@ -3453,6 +3460,57 @@ _CP_LITERAL_4100_RE = re.compile(r":\s*4100(?:/|\b|$)")
 
 #: Any URL scheme (used to reject extra non-http targets smuggled into a segment).
 _CP_ANY_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*://")
+
+#: wp-4y0.57: a token that IS (or, after '=', carries) a real loopback ':4100'
+#: endpoint — the anchor for "this segment could actually call WolfeDen". The
+#: loopback host must sit directly against the ':4100' at token start, so quoted
+#: prose ("note :4100", "port 4100", "fixed the :4100 deadlock") never matches.
+_CP_LOOPBACK_4100_URL_RE = re.compile(
+    r"^(?:https?://)?(?:127\.0\.0\.1|localhost|\[::1\])(?::4100)(?:[/?#]|$)",
+    re.IGNORECASE,
+)
+
+
+def _cp_tokens_have_loopback_4100(toks) -> bool:
+    """True when any token is — or, after '=', carries — a real loopback ':4100'
+    endpoint (wp-4y0.57). Keeps quoted prose away from the control-plane guard:
+    only a token that actually names the WolfeDen endpoint counts."""
+    for raw in toks or []:
+        tok = str(raw or "")
+        if _CP_LOOPBACK_4100_URL_RE.match(tok):
+            return True
+        if "=" in tok:
+            tail = tok.split("=", 1)[1].strip().strip("\"'")
+            if _CP_LOOPBACK_4100_URL_RE.match(tail):
+                return True
+    return False
+
+
+def _wolfeden_cp_guard_segment(segment, exe_stem, toks) -> bool:
+    """wp-4y0.57: True when a parsed shell segment could actually issue a network
+    call to the WolfeDen ':4100' control plane.
+
+    * HTTP CLIs (``_CP_HTTP_EXES``) trip the guard on any ':4100' mention in the
+      segment — the upstream allow-list has already decided every allow-listed
+      Alpha / Den Lead call, so anything reaching here was not allow-listed.
+    * Interpreters (python / node / deno / bun) trip it when a token carries a
+      real loopback ':4100' endpoint (a URL handed to the script).
+    * Every other executable trips it only when a token carries such an endpoint
+      AND the segment carries a write-method / body flag (a URL passed to a
+      helper CLI). Quoted prose mentioning ':4100' (``bd comments add``,
+      ``git commit -m``) never trips the guard.
+    """
+    seg = str(segment or "")
+    if not _WOLFEDEN_4100_RE.search(seg):
+        return False
+    stem = str(exe_stem or "").strip().lower()
+    if stem in _CP_HTTP_EXES:
+        return True
+    if not _cp_tokens_have_loopback_4100([str(t) for t in (toks or [])]):
+        return False
+    if stem in _PYTHON_EXES or stem in ("node", "nodejs", "deno", "bun"):
+        return True
+    return bool(_WOLFEDEN_HTTP_GENERIC_RE.search(seg))
 
 
 def _is_alpha_control_plane_role(caller_role) -> bool:
@@ -3707,6 +3765,10 @@ def _cp_get_allowed(segs: list[str]) -> bool:
         return len(s) <= 2 or (len(s) == 3 and s[2] == "status")
     if head == "beads":
         return len(s) <= 2  # /api/beads, /api/beads/ID (ids, status, views, batch)
+    if head == "runs":
+        # wp-4y0.57: GET /api/runs/<id> — Alphas / Den Leads inspect their own
+        # Pup / Beta runs (the launch POST stays separately gated in _cp_post_allowed).
+        return len(s) == 2
     if head == "fleet":
         return len(s) == 2 and s[1] in _CP_FLEET_GET_SUBSEGS
     if head == "cockpit":
@@ -3986,6 +4048,8 @@ def _is_safe_channel_post_call(eff_tokens: list[str], *, raw_segment: str = "") 
 _CURL_SAFE_NOARG_LONG = ("--silent", "--show-error", "--fail", "--include")
 #: curl exact short flags denied on sight (output, dump-header, cookie jar,
 #: cookie, user, proxy user, config, redirect, remote name, form, upload).
+#: wp-4y0.57: "-o" is intercepted earlier by the null-sink handler (only
+#: /dev/null / nul may be targeted); it stays in this set as a backstop.
 _CP_CURL_DANGER_SHORT_EXACT = frozenset({
     "-o", "-O", "-D", "-c", "-b", "-u", "-K", "-L", "-J", "-F", "-T",
 })
@@ -3996,13 +4060,22 @@ _CP_CURL_DANGER_SHORT_CHARS = frozenset("dFTObcuKDJLo")
 #: curl long options taking a numeric timeout value.
 _CP_CURL_TIMEOUT_LONG = frozenset({"--max-time", "--connect-timeout"})
 #: curl denied long options (any ``=value`` attached form included).
+#: wp-4y0.57: ``--data-binary`` moved to the data-flag tuple (an ``@file`` value
+#: is fence-checked like every other data flag) and ``--output`` /
+#: ``--output-document`` moved to the null-sink-only handlers (same safety
+#: property as ``-o``: only ``/dev/null`` / ``nul`` may be targeted).
 _CP_CURL_DANGER_LONG = frozenset({
     "--config", "--config-ssl", "--location", "--location-trusted", "--form",
-    "--form-string", "--upload-file", "--data-binary", "--data-ascii",
-    "--output", "--output-document", "--remote-name", "--remote-header-name",
+    "--form-string", "--upload-file", "--data-ascii",
+    "--remote-name", "--remote-header-name",
     "--dump-header", "--cookie", "--cookie-jar", "--user", "--proxy-user",
     "--trace", "--trace-ascii", "--trace-time",
 })
+#: wp-4y0.57: the only curl output target the strict allow-list accepts — the
+#: null sink (``/dev/null``, ``nul``, case-insensitive). ``-o`` /
+#: ``--output`` / ``--output-document`` with ANY other target stays a hard
+#: Tier-3 deny.
+_CP_NULL_SINK_VALUES = frozenset({"/dev/null", "nul"})
 #: wget denied long options (file reads/writes, config, cookie jars, proxy user).
 _WGET_DANGER_LONG = frozenset({
     "--post-file", "--body-file", "--input-file", "--config", "--save-cookies",
@@ -4049,9 +4122,75 @@ def _cp_header_verdict(val) -> str:
     return "ok"
 
 
-def _cp_data_verdict(val) -> str:
-    """Classify an inline data/body value: "ok" or "deny" for an ``@file`` ref."""
+def _cp_data_verdict(val, *, proj=None, cwd=None) -> str:
+    """Classify an inline data/body value: "ok" for inline data, or for an
+    ``@file`` reference "ok" only when the file is fence-safe (wp-4y0.57:
+    ``_cp_data_file_is_fence_safe``) — otherwise "deny". An unbound caller, an
+    out-of-fence target, a protected secret, a ``.git`` / ``.claude`` /
+    ``.wolfepack`` target, ``@-`` (stdin) and an unparseable reference all stay
+    hard Tier-3 denials."""
     if str(val or "").lstrip().startswith("@"):
+        if _cp_data_file_is_fence_safe(val, proj=proj, cwd=cwd):
+            return "ok"
+        return "deny"
+    return "ok"
+
+
+#: wp-4y0.57: curl ``@file`` data references may point at a file inside the
+#: project/worktree read fence, never at version-control / agent-config / ops
+#: metadata directories.
+_CP_DATA_FILE_BLOCKED_DIR_PARTS = frozenset({".git", ".claude", ".wolfepack"})
+
+
+def _cp_data_file_is_fence_safe(val, *, proj=None, cwd=None) -> bool:
+    """True when a curl ``@file`` data reference resolves cleanly inside the fence.
+
+    Requires a bound project (``proj``) and a clean read-fence resolution
+    (``evaluate_project_path_fence(..., is_write=False)``); refuses ``@-``
+    (stdin) and empty references, protected secret targets, and any resolved
+    path sitting inside ``.git`` / ``.claude`` / ``.wolfepack``. Symlinks are
+    resolved by the fence itself, so a link escaping the fence fails closed.
+    """
+    text = str(val or "").lstrip()
+    if not text.startswith("@"):
+        return False
+    path = text[1:].strip()
+    if not path or path == "-":
+        return False
+    if proj is None:
+        return False
+    if is_protected_secret_target(path):
+        return False
+    fence = evaluate_project_path_fence(proj, path, is_write=False, cwd=cwd)
+    if not fence.get("allowed"):
+        return False
+    resolved = str(fence.get("resolved_path") or "")
+    if resolved:
+        parts = [p.lower() for p in pathlib.PurePath(resolved).parts]
+        if any(part in _CP_DATA_FILE_BLOCKED_DIR_PARTS for part in parts):
+            return False
+    return True
+
+
+def _cp_is_null_sink(val) -> bool:
+    """True for the null-sink output targets ``/dev/null`` and ``nul``
+    (case-insensitive; wp-4y0.57)."""
+    return str(val or "").strip().lower() in _CP_NULL_SINK_VALUES
+
+
+def _cp_write_out_verdict(val) -> str:
+    """Classify a ``-w``/``--write-out`` format value (wp-4y0.57): "ok" for a
+    safe inline format string, "deny" for an ``@file`` reference, a
+    control-character payload or a protected-secret-looking string,
+    "unrecognized" when empty."""
+    v = str(val or "")
+    if v.lstrip().startswith("@"):
+        return "deny"
+    if not v.strip():
+        return "unrecognized"
+    if _has_control_chars(v):
+        return "deny"
+    if is_protected_secret_target(v):
         return "deny"
     return "ok"
 
@@ -4070,12 +4209,19 @@ def _cp_inline_value_is_safe(val) -> bool:
     return not str(val or "").lstrip().startswith("@")
 
 
-def _cp_scan_curl(toks: list) -> str:
+def _cp_scan_curl(toks: list, *, proj=None, cwd=None) -> str:
     """Strict allow-list scan of one curl invocation (toks[0] is the exe stem).
 
     Returns "ok" when every flag is recognized and safe, "deny" when a denied
     vector appears (Tier 3 human-only for every role), or "unrecognized" when
     an unknown flag disqualifies the segment (it can never reach Tier 1).
+
+    wp-4y0.57: ``proj`` / ``cwd`` bound the project fence for ``@file`` data
+    references (an ``@file`` value is "ok" only when the file resolves cleanly
+    inside the fence and is not ``.git`` / ``.claude`` / ``.wolfepack`` /
+    protected-secret metadata); ``-o`` / ``--output`` / ``--output-document``
+    may only target the null sink, and ``-w`` / ``--write-out`` may only carry
+    a safe inline format string.
     """
     idx = 1
     n = len(toks)
@@ -4130,20 +4276,62 @@ def _cp_scan_curl(toks: list) -> str:
                     return "unrecognized"
                 idx += step
                 continue
-            if name in ("--data", "--data-raw", "--json", "--data-urlencode"):
-                checker = _cp_urlencode_verdict if name == "--data-urlencode" else _cp_data_verdict
+            if name in ("--data", "--data-raw", "--data-binary", "--json", "--data-urlencode"):
+                # wp-4y0.57: --data-binary joins the data flags; an ``@file``
+                # value is fence-checked through proj / cwd like every other
+                # data flag (--data-urlencode keeps denying both @file and
+                # name@file forms).
                 if sep:
-                    verdict = checker(val)
+                    if name == "--data-urlencode":
+                        verdict = _cp_urlencode_verdict(val)
+                    else:
+                        verdict = _cp_data_verdict(val, proj=proj, cwd=cwd)
                     step = 1
                 else:
                     nxt = _cp_next_token(toks, idx)
                     if nxt is None:
                         return "unrecognized"
-                    verdict = checker(nxt)
+                    if name == "--data-urlencode":
+                        verdict = _cp_urlencode_verdict(nxt)
+                    else:
+                        verdict = _cp_data_verdict(nxt, proj=proj, cwd=cwd)
                     step = 2
                 if verdict == "deny":
                     return "deny"
                 idx += step
+                continue
+            if name == "--write-out":
+                # wp-4y0.57: a safe inline format string only (no @file ref, no
+                # secret-looking string).
+                if sep:
+                    verdict = _cp_write_out_verdict(val)
+                    step = 1
+                else:
+                    nxt = _cp_next_token(toks, idx)
+                    if nxt is None:
+                        return "unrecognized"
+                    verdict = _cp_write_out_verdict(nxt)
+                    step = 2
+                if verdict == "deny":
+                    return "deny"
+                if verdict != "ok":
+                    return "unrecognized"
+                idx += step
+                continue
+            if name in ("--output", "--output-document"):
+                # wp-4y0.57: null-sink-only output targets (same safety property
+                # as -o); any other target stays a hard Tier-3 deny.
+                if sep:
+                    if not _cp_is_null_sink(val):
+                        return "deny"
+                    idx += 1
+                    continue
+                nxt = _cp_next_token(toks, idx)
+                if nxt is None:
+                    return "unrecognized"
+                if not _cp_is_null_sink(nxt):
+                    return "deny"
+                idx += 2
                 continue
             if name in _CP_CURL_DANGER_LONG:
                 return "deny"
@@ -4182,12 +4370,12 @@ def _cp_scan_curl(toks: list) -> str:
             nxt = _cp_next_token(toks, idx)
             if nxt is None:
                 return "unrecognized"
-            if _cp_data_verdict(nxt) == "deny":
+            if _cp_data_verdict(nxt, proj=proj, cwd=cwd) == "deny":
                 return "deny"
             idx += 2
             continue
         if tok.startswith("-d") and 2 < len(tok):
-            if _cp_data_verdict(tok[2:]) == "deny":
+            if _cp_data_verdict(tok[2:], proj=proj, cwd=cwd) == "deny":
                 return "deny"
             idx += 1
             continue
@@ -4199,6 +4387,41 @@ def _cp_scan_curl(toks: list) -> str:
             continue
         if tok.startswith("-m") and 2 < len(tok):
             if not _CP_NUMERIC_RE.match(tok[2:].strip()):
+                return "unrecognized"
+            idx += 1
+            continue
+        if tok == "-o":
+            # wp-4y0.57: null-sink-only output target; ANY other -o target
+            # stays a hard Tier-3 deny.
+            nxt = _cp_next_token(toks, idx)
+            if nxt is None:
+                return "unrecognized"
+            if not _cp_is_null_sink(nxt):
+                return "deny"
+            idx += 2
+            continue
+        if tok.startswith("-o") and 2 < len(tok):
+            if not _cp_is_null_sink(tok[2:]):
+                return "deny"
+            idx += 1
+            continue
+        if tok == "-w":
+            # wp-4y0.57: safe inline write-out format string only.
+            nxt = _cp_next_token(toks, idx)
+            if nxt is None:
+                return "unrecognized"
+            verdict = _cp_write_out_verdict(nxt)
+            if verdict == "deny":
+                return "deny"
+            if verdict != "ok":
+                return "unrecognized"
+            idx += 2
+            continue
+        if tok.startswith("-w") and 2 < len(tok):
+            verdict = _cp_write_out_verdict(tok[2:])
+            if verdict == "deny":
+                return "deny"
+            if verdict != "ok":
                 return "unrecognized"
             idx += 1
             continue
@@ -4434,15 +4657,16 @@ def _cp_scan_powershell(toks: list) -> str:
     return "ok"
 
 
-def _cp_strict_flag_scan(stem: str, toks: list) -> str:
+def _cp_strict_flag_scan(stem: str, toks: list, *, proj=None, cwd=None) -> str:
     """Dispatch the per-executable strict flag allow-list scan.
 
     Returns "ok" / "deny" / "unrecognized" (see ``_cp_scan_curl``). The stem is
     expected to be in ``_CP_HTTP_EXES``; anything else scans "unrecognized" and
-    disqualifies (fail closed).
+    disqualifies (fail closed). ``proj`` / ``cwd`` reach the curl scanner's
+    ``@file`` fence check (wp-4y0.57); the other scanners ignore them.
     """
     if stem == "curl":
-        return _cp_scan_curl(toks)
+        return _cp_scan_curl(toks, proj=proj, cwd=cwd)
     if stem == "wget":
         return _cp_scan_wget(toks)
     if stem in ("http", "httpie"):
@@ -4460,6 +4684,8 @@ def _classify_wolfeden_control_plane_segment(
     caller_role=None,
     has_bound_project: bool = False,
     self_init: bool = False,
+    proj=None,
+    cwd=None,
 ) -> tuple[str, str]:
     """Strict single-segment allow-list verdict for a WolfeDen control-plane call.
 
@@ -4512,8 +4738,9 @@ def _classify_wolfeden_control_plane_segment(
 
     # P0-1 (wp-4y0.23 review): strict per-executable flag allow-list. A denied
     # vector is Tier 3 for every role; an unrecognized flag disqualifies the
-    # segment so it can never reach Tier 1.
-    flag_status = _cp_strict_flag_scan(stem, toks)
+    # segment so it can never reach Tier 1. wp-4y0.57: proj / cwd reach the curl
+    # scanner's fence-checked ``@file`` data allowance.
+    flag_status = _cp_strict_flag_scan(stem, toks, proj=proj, cwd=cwd)
     if flag_status == "deny":
         return ("deny", _CP_DENY_UNSAFE_FLAG)
     if flag_status != "ok":
@@ -4562,6 +4789,8 @@ def _alpha_control_plane_command_verdict(
     caller_role,
     has_bound_project: bool,
     self_init: bool = False,
+    proj=None,
+    cwd=None,
 ) -> tuple[str, str]:
     """Whole-command verdict for one (unchained) shell command targeting :4100.
 
@@ -4589,7 +4818,7 @@ def _alpha_control_plane_command_verdict(
     return _classify_wolfeden_control_plane_segment(
         cleaned.strip(), exe_stem, eff_tokens,
         caller_role=caller_role, has_bound_project=has_bound_project,
-        self_init=self_init,
+        self_init=self_init, proj=proj, cwd=cwd,
     )
 
 
@@ -4894,7 +5123,7 @@ def _eval_segment_shell_reasons(
         _cp_verdict, _cp_reason = _classify_wolfeden_control_plane_segment(
             segment, exe_stem, eff_tokens,
             caller_role=caller_role, has_bound_project=_has_bound,
-            self_init=self_init,
+            self_init=self_init, proj=project, cwd=cwd,
         )
     if _is_wolfeden_non_get_http_segment(segment, exe_stem, eff_tokens):
         if not (_cp_is_4100 and _cp_verdict == "allow"):
@@ -6626,6 +6855,136 @@ def _git_autonomous_flag_denial(sub_args, proj, cwd):
     return None
 
 
+#: wp-4y0.57: the strict safe-flag allow-list for ``git push`` in autonomous
+#: in-fence mode. Everything else (--no-verify, --all, --prune, --tags, -d,
+#: --repo, --push-option, --signed, ...) is a Tier-2 delegate; force flags and
+#: main/master pushes are already Tier 3 in the upstream red-line scan.
+_GIT_PUSH_SAFE_FLAGS = frozenset({
+    "-u", "--set-upstream", "-q", "--quiet", "-v", "--verbose", "--porcelain",
+})
+#: wp-4y0.57: a safe git remote NAME (``origin``, ``upstream`` — never a URL,
+#: path, ``file://`` reference or traversal).
+_GIT_PUSH_REMOTE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+#: wp-4y0.57: a safe push refspec source/destination name (branch or
+#: refs/heads/* shape; the literal HEAD source is special-cased separately).
+_GIT_PUSH_REF_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,200}$")
+#: wp-4y0.57: refspec destinations that are never autonomously pushable.
+_GIT_PUSH_PROTECTED_REFS = frozenset({"main", "master"})
+
+
+def _git_push_refspec_denial(refspec):
+    """Tier-2 denial when one ``git push`` refspec is not a safe, explicit,
+    non-force, non-delete feature-branch push (wp-4y0.57), else None.
+
+    Leading ``+`` (force) and ``:`` (delete) refspecs, ``refs/tags/*`` targets,
+    a bare ``HEAD`` (implicit destination could be a protected branch) and any
+    destination normalising to ``main`` / ``master`` are all denied. A bare name
+    that happens to be a local tag would push that tag — tags are additive and
+    every tag-deleting / tag-forcing shape stays denied, so that residual risk
+    is accepted (documented in the PR's Known limits).
+    """
+    text = str(refspec or "").strip()
+    if not text:
+        return _gate0_tier2_denial(
+            "git push with an empty refspec requires delegated approval "
+            "in autonomous in-fence mode"
+        )
+    if text[0] == "+":
+        return _gate0_tier2_denial(
+            f"git push force refspec '{text}' requires delegated approval "
+            "in autonomous in-fence mode"
+        )
+    if text[0] == ":":
+        return _gate0_tier2_denial(
+            f"git push delete refspec '{text}' requires delegated approval "
+            "in autonomous in-fence mode"
+        )
+    src, sep, dst = text.partition(":")
+    if not sep:
+        if text.upper() == "HEAD":
+            return _gate0_tier2_denial(
+                "git push HEAD without an explicit destination branch requires "
+                "delegated approval in autonomous in-fence mode (the implicit "
+                "destination could be a protected branch)"
+            )
+        src, dst = text, text
+    if src.startswith("refs/tags/") or dst.startswith("refs/tags/"):
+        return _gate0_tier2_denial(
+            f"git push tag refspec '{text}' requires delegated approval "
+            "in autonomous in-fence mode"
+        )
+    if dst.upper() == "HEAD":
+        return _gate0_tier2_denial(
+            f"git push refspec '{text}' targets HEAD, which is not an explicit "
+            "destination branch; requires delegated approval in autonomous "
+            "in-fence mode"
+        )
+    src_name = src[len("refs/heads/"):] if src.startswith("refs/heads/") else src
+    if src != "HEAD" and (
+        not _GIT_PUSH_REF_NAME_RE.match(src_name) or ".." in src_name.split("/")
+    ):
+        return _gate0_tier2_denial(
+            f"git push refspec '{text}' has an unsafe source; requires delegated "
+            "approval in autonomous in-fence mode"
+        )
+    dst_name = dst[len("refs/heads/"):] if dst.startswith("refs/heads/") else dst
+    if (
+        not _GIT_PUSH_REF_NAME_RE.match(dst_name)
+        or ".." in dst_name.split("/")
+        or _normalize_ref_destination(dst) in _GIT_PUSH_PROTECTED_REFS
+    ):
+        return _gate0_tier2_denial(
+            f"git push refspec '{text}' does not target a safe feature branch "
+            "(never main/master); requires delegated approval in autonomous "
+            "in-fence mode"
+        )
+    return None
+
+
+def _git_push_autonomous_denial(sub_args):
+    """wp-4y0.57: strict safe-feature-branch allow-list for ``git push`` in
+    autonomous in-fence mode (non-Pup roles only — the caller gates Pups out).
+
+    A push rides Tier 1 only when EVERY rule holds: every flag is on the strict
+    safe allow-list (-u/--set-upstream, -q/--quiet, -v/--verbose, --porcelain);
+    an explicit remote NAME is given (no URL / path / traversal); at least one
+    explicit non-force, non-delete refspec follows it targeting a safe feature
+    branch (never main/master, never refs/tags/*, never a bare HEAD). Anything
+    else is a Tier-2 delegate. Force pushes and pushes to main/master are
+    already Tier 3 in the upstream red-line scan.
+    """
+    positional = []
+    for tok in [str(t) for t in (sub_args or [])]:
+        if tok.startswith("-") and tok != "-":
+            if tok.lower() in _GIT_PUSH_SAFE_FLAGS:
+                continue
+            return _gate0_tier2_denial(
+                f"git push flag '{tok}' is not on the safe autonomous push "
+                "allow-list (-u/--set-upstream, -q/--quiet, -v/--verbose, "
+                "--porcelain); requires delegated approval in autonomous "
+                "in-fence mode"
+            )
+        positional.append(tok)
+    if len(positional) < 2:
+        return _gate0_tier2_denial(
+            "git push without an explicit remote and refspec requires delegated "
+            "approval in autonomous in-fence mode (implicit pushes are never "
+            "allowed)"
+        )
+    remote = positional[0]
+    if not _GIT_PUSH_REMOTE_NAME_RE.match(remote):
+        return _gate0_tier2_denial(
+            f"git push remote '{remote}' is not a safe remote name (no URL, "
+            "path or traversal); requires delegated approval in autonomous "
+            "in-fence mode"
+        )
+    for refspec in positional[1:]:
+        denial = _git_push_refspec_denial(refspec)
+        if denial is not None:
+            return denial
+    return None
+
+
 def _git_autonomous_subcommand_denial(
     sub, sub_args, tokens, exe_base, exe_stem, proj, cwd, *, caller_role, shell_rules
 ):
@@ -6635,10 +6994,13 @@ def _git_autonomous_subcommand_denial(
     so an out-of-fence target fails closed as a fence violation even for Pups.
     Pup/reviewer/worker keep the strict read-only preset. Every other role gets
     read-only inspection plus safe local development writes; ``branch``/``tag``/
-    ``worktree``/``stash``/``remote`` are restricted; everything else (``config``,
-    ``push``, ``fetch``, ``pull``, ``reset``, ``rebase``, ``clean``, ``gc``,
-    ``filter-branch``, ``submodule``, ``merge``, ...) is denied unless the opt-in
-    ``app-ops`` preset or an explicit project rule allow-lists it.
+    ``worktree``/``stash``/``remote`` are restricted; ``push`` is gated by the
+    wp-4y0.57 strict safe-feature-branch allow-list (app-ops no longer grants it
+    in autonomous mode — the allow-list is stricter: it also denies ``:delete``
+    refspecs and a bare HEAD); everything else (``config``, ``fetch``, ``pull``,
+    ``reset``, ``rebase``, ``clean``, ``gc``, ``filter-branch``, ``submodule``,
+    ``merge``, ...) is denied unless the opt-in ``app-ops`` preset or an explicit
+    project rule allow-lists it.
     """
     # worktree add target fence — EVERY role, before the pup guard.
     if sub == "worktree" and sub_args and str(sub_args[0]).strip().lower() == "add":
@@ -6715,6 +7077,13 @@ def _git_autonomous_subcommand_denial(
                 "in autonomous in-fence mode"
             )
         return None
+
+    if sub == "push":
+        # wp-4y0.57: safe feature-branch pushes ride a strict allow-list for
+        # every non-Pup role (Pups never reach here — the read-only guard above
+        # gates them). Force / main-master pushes are already Tier 3 in the
+        # upstream red-line scan; every other unsafe shape is Tier 2 here.
+        return _git_push_autonomous_denial(sub_args)
 
     if not sub:
         return _gate0_tier2_denial(
@@ -6842,6 +7211,147 @@ def _inline_interpreter_eval(exe_stem: str, tokens: list) -> bool:
     return False
 
 
+#: wp-4y0.57: built-in worktree lifecycle tools recognized by Gate 0 (the hook
+#: accepts them instead of failing closed on unknown tools). The evaluator
+#: validates their inputs strictly; recognition alone never approves anything.
+_WORKTREE_TOOLS = frozenset({"enterworktree", "exitworktree"})
+#: wp-4y0.57: a safe EnterWorktree name slug — first char alphanumeric, then
+#: at most 80 chars of letters/digits/dot/underscore/hyphen. '/' and '\' are
+#: outside the class (a name is a slug, never a path); '..' is rejected
+#: separately on top of the shape check.
+_WORKTREE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$")
+#: wp-4y0.57: ExitWorktree actions the strict validation accepts.
+_WORKTREE_EXIT_ACTIONS = frozenset({"keep", "remove"})
+
+
+def _worktree_input_text_escapes_fence(text) -> bool:
+    """True when a worktree tool string tries to escape the fence (wp-4y0.57):
+    a ``..`` path segment, an absolute path, a drive prefix, a UNC prefix or a
+    protected secret name."""
+    t = str(text or "").strip()
+    if not t:
+        return False
+    if is_protected_secret_target(t):
+        return True
+    if t.startswith("/") or t.startswith("\\") or t.startswith("//"):
+        return True
+    if _GATE0_DRIVE_PREFIX_RE.match(t):
+        return True
+    if ".." in t.replace("\\", "/").split("/"):
+        return True
+    return False
+
+
+def _worktree_tool_denial(low_tool, reason, *, tier=2):
+    """Build a worktree tool denial result (wp-4y0.57). Tier 2 delegates through
+    ``_gate0_tier2_denial``; a Tier-3 fail-closed reason carries
+    ``tier3_reasons`` for the hook's audit-slug mapping (``tier3:worktree_tool``)
+    and never sets ``fence_violation`` (the input is invalid, not necessarily an
+    out-of-fence target)."""
+    if tier == 3:
+        return {
+            "tier": 3,
+            "decision": "human_only",
+            "reason": reason,
+            "matched_preset": None,
+            "matched_rule_id": None,
+            "matched_rule": None,
+            "tier3_reasons": [reason],
+            "rule_id": "fail_closed:unsafe_worktree_tool_input",
+        }
+    return _gate0_tier2_denial(reason)
+
+
+def _evaluate_worktree_tool_permission(proj, low_tool, tool_input, *, cwd=None, caller_role=None):
+    """wp-4y0.57: strict validation of the built-in EnterWorktree / ExitWorktree
+    tools under ``autonomous_in_fence`` with a bound project.
+
+    Pup/reviewer/worker roles never get these tools (Tier 2 delegate — a Pup
+    already runs inside its own worktree). For every other role the tool input
+    is fail-closed validated: ANY string value that tries to escape the fence
+    (``..`` segment, absolute path, drive prefix, UNC) or names a protected
+    secret is Tier 3; an EnterWorktree ``name`` must be a safe slug
+    (``^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$``, no ``..``, not a secret); an
+    ExitWorktree ``action`` must be keep/remove and ``discard_changes`` must be
+    a boolean (unknown non-path fields are tolerated). A clean call is Tier 1
+    (``tier1:autonomous_in_fence``). Unbound projects and ``strict_allowlist``
+    mode keep their existing fail-closed defaults.
+    """
+    if caller_role in _PUP_ROLES:
+        return _worktree_tool_denial(
+            low_tool,
+            f"worktree tool '{low_tool}' is not available to Pup/reviewer/worker "
+            "roles; requires delegated approval in autonomous in-fence mode",
+        )
+    if not isinstance(tool_input, dict):
+        return _gate0_tier2_denial(
+            f"worktree tool '{low_tool}' input must be a JSON object; requires "
+            "delegated approval in autonomous in-fence mode"
+        )
+    # Every string value in the input is fence-escape scanned: unknown fields,
+    # action values and names alike (an escape attempt is always Tier 3).
+    strings: list[str] = []
+    _collect_nested_strings(tool_input, strings)
+    for text in strings:
+        if _worktree_input_text_escapes_fence(text):
+            return _worktree_tool_denial(
+                low_tool,
+                f"worktree tool input '{text}' attempts a fence escape and "
+                "requires human approval",
+                tier=3,
+            )
+    if low_tool == "exitworktree":
+        action = tool_input.get("action")
+        if action is not None:
+            if not isinstance(action, str) or action.strip().lower() not in _WORKTREE_EXIT_ACTIONS:
+                return _worktree_tool_denial(
+                    low_tool,
+                    f"worktree tool action '{action}' requires delegated approval "
+                    "in autonomous in-fence mode",
+                )
+        discard = tool_input.get("discard_changes")
+        if discard is not None and not isinstance(discard, bool):
+            return _worktree_tool_denial(
+                low_tool,
+                "worktree tool discard_changes must be a boolean; requires "
+                "delegated approval in autonomous in-fence mode",
+            )
+    else:
+        name = tool_input.get("name")
+        if name is not None:
+            if (
+                not isinstance(name, str)
+                or not _WORKTREE_NAME_RE.match(name)
+                or ".." in name
+                or is_protected_secret_target(name)
+            ):
+                return _worktree_tool_denial(
+                    low_tool,
+                    f"worktree tool name '{name}' is not a safe slug and "
+                    "requires human approval",
+                    tier=3,
+                )
+        path = tool_input.get("path")
+        if path is not None and (not isinstance(path, str) or not path.strip()):
+            return _worktree_tool_denial(
+                low_tool,
+                "worktree tool path field must be a non-empty string; requires "
+                "human approval",
+                tier=3,
+            )
+    allow = {
+        "tier": 1,
+        "decision": "auto_approve",
+        "reason": f"autonomous in-fence {low_tool} allowed & audited",
+        "matched_preset": None,
+        "matched_rule_id": None,
+        "matched_rule": None,
+        "tier3_reasons": [],
+    }
+    allow["rule_id"] = "tier1:autonomous_in_fence"
+    return allow
+
+
 def _evaluate_autonomous_in_fence_shell(
     proj, raw_tool, command, *, cwd=None, caller_role=None, projects_dir=None
 ) -> dict:
@@ -6879,16 +7389,17 @@ def _evaluate_autonomous_in_fence_shell(
         }
 
     cmd = str(command or "")
-    # WolfeDen control-plane targets (:4100, set-preview.py, channel-post.py) are governed
-    # strictly by the control-plane allow-list before this helper; anything that was not
-    # explicitly allowed there must never ride autonomous_in_fence.
+    # wp-4y0.57: set-preview.py / channel-post.py stay whole-command governed (the
+    # helper scripts themselves target the control plane; the string check also
+    # plugs wrapper gaps such as ``uv run python scripts/set-preview.py``). The
+    # ':4100' guard moved per-segment (step 3b below): only a segment that could
+    # actually issue a network call to WolfeDen trips it, so harmless quoted prose
+    # mentioning ':4100' (``bd comments add``, ``git commit -m``) rides
+    # autonomous_in_fence like any other command. Everything allow-listed was
+    # already decided upstream (Alpha / Den Lead Tier 1 or Tier 3), so a segment
+    # reaching step 3b was not allow-listed.
     cmd_low = cmd.lower()
-    if (
-        _WOLFEDEN_4100_RE.search(cmd)
-        or _CP_LITERAL_4100_RE.search(cmd)
-        or "set-preview.py" in cmd_low
-        or "channel-post.py" in cmd_low
-    ):
+    if "set-preview.py" in cmd_low or "channel-post.py" in cmd_low:
         return _t2(
             "WolfeDen control-plane command requires allowlisted Alpha/Den Lead route "
             "or delegated approval"
@@ -6980,6 +7491,19 @@ def _evaluate_autonomous_in_fence_shell(
         # 3) Inline interpreter evaluation is Tier 3 in autonomous mode.
         if _inline_interpreter_eval(exe_stem, tokens):
             return _t3("inline interpreter eval requires human approval")
+
+        # 3b) wp-4y0.57: the ':4100' control-plane guard fires only for a segment
+        #     that could actually issue a network call to WolfeDen — an HTTP CLI
+        #     (curl/wget/httpie/iwr/...) whose arguments mention ':4100', an
+        #     interpreter handed a real loopback ':4100' URL token, or any other
+        #     executable with such a token AND a write-method / body flag. Quoted
+        #     prose mentioning ':4100' (``bd comments add``, ``git commit -m``)
+        #     does not trip it.
+        if _wolfeden_cp_guard_segment(stripped, exe_stem, tokens):
+            return _t2(
+                "WolfeDen control-plane command requires allowlisted Alpha/Den Lead route "
+                "or delegated approval"
+            )
 
         # 4) External / network / container CLIs need an explicit preset or rule.
         if exe_stem in _EXTERNAL_NETWORK_EXES:
@@ -7154,7 +7678,7 @@ def evaluate_project_permission(
             ):
                 _cp_verdict, _cp_reason = _alpha_control_plane_command_verdict(
                     _cp_command, caller_role=caller_role, has_bound_project=_cp_has_bound,
-                    self_init=self_init,
+                    self_init=self_init, proj=proj, cwd=cwd,
                 )
                 if _cp_verdict == "allow":
                     return _result(1, "auto_approve", "Alpha/Den Lead allowlisted WolfeDen control-plane call")
@@ -7190,6 +7714,14 @@ def evaluate_project_permission(
     # ``strict_allowlist``).
     gate0_mode = resolve_project_gate0_mode(proj, projects_dir=projects_dir)
     if gate0_mode == GATE0_MODE_AUTONOMOUS_IN_FENCE:
+        # wp-4y0.57: the built-in worktree lifecycle tools are recognized and
+        # strictly validated here instead of failing closed as unknown tools in
+        # the hook; Pups are delegated, escape attempts are Tier 3, clean calls
+        # are Tier 1. strict_allowlist mode keeps the legacy fail-closed flow.
+        if _low_tool in _WORKTREE_TOOLS:
+            return _evaluate_worktree_tool_permission(
+                proj, _low_tool, tool_input, cwd=cwd, caller_role=caller_role
+            )
         if raw_tool.lower() in _SHELL_TOOLS:
             return _evaluate_autonomous_in_fence_shell(
                 proj,

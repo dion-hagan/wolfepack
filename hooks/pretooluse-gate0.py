@@ -146,6 +146,14 @@ _UNTRACKED_SUBAGENT_TOOLS = frozenset(
 #: evaluate_project_permission, so recognition alone never approves anything.
 _SAFE_BUILTIN_ORCH_TOOLS = frozenset({"askuserquestion", "listagents", "sendmessage"})
 
+#: wp-4y0.57: built-in worktree lifecycle tools. Recognized (instead of failing
+#: closed as unknown tools); the strict input validation, the Pup role gate and
+#: the Tier-3 scan happen in evaluate_project_permission, so recognition alone
+#: never approves anything. An unbound session still fails closed
+#: (fail_closed:missing_policy) — worktree tools are never in the unbound
+#: fallback allow-list.
+_WORKTREE_TOOLS = frozenset({"enterworktree", "exitworktree"})
+
 DEFAULT_TIMEOUT_S = 5.0
 
 # H8 tool-call telemetry: every evaluated call appends one JSONL audit row.
@@ -185,6 +193,10 @@ def _is_recognized_tool(tool_name: str) -> bool:
     # wp-4y0.24 (Sirius /init): built-in orchestration tools are recognized;
     # role gating and the Tier-3 scan happen in evaluate_project_permission.
     if low in _SAFE_BUILTIN_ORCH_TOOLS:
+        return True
+    # wp-4y0.57: EnterWorktree / ExitWorktree are recognized built-ins; the
+    # evaluator validates their inputs strictly and gates Pup roles.
+    if low in _WORKTREE_TOOLS:
         return True
     if low.startswith("mcp__") and len(low) > len("mcp__"):
         return True
@@ -581,6 +593,8 @@ _TIER3_RULE_SLUGS: tuple[tuple[str, str], ...] = (
     (":4100", "tier3:wolfeden_non_get"),
     ("active worktree", "tier3:outside_worktree"),
     ("outside the project", "tier3:outside_worktree"),
+    # wp-4y0.57: invalid / escape-attempting EnterWorktree & ExitWorktree input.
+    ("worktree tool", "tier3:worktree_tool"),
     ("destructive", "tier3:destructive_cmd"),
     ("raw shell", "tier3:destructive_cmd"),
     ("eval/iex", "tier3:destructive_cmd"),
