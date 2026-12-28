@@ -95,6 +95,7 @@ import stack_cutover as _stack_cutover  # noqa: E402
 import swr_cache as _swr_cache  # noqa: E402
 import guide_content as _guide_content  # noqa: E402
 import visual_inbox as _visual_inbox  # noqa: E402
+import artifacts_lineage as _artifacts_lineage  # noqa: E402
 import task_ledger as _task_ledger  # noqa: E402
 import task_recovery as _task_recovery  # noqa: E402
 import builtin_schedules as _builtin_schedules  # noqa: E402
@@ -25592,6 +25593,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
         if _visual_inbox.handle_get_inbox(self, path, parts, query, srv=sys.modules[__name__]):
             return
+        if _artifacts_lineage.handle_get_artifacts_lineage(self, path, parts, query, srv=sys.modules[__name__]):
+            return
         if _task_ledger.handle_get_commitments(self, path, parts, query, srv=sys.modules[__name__]):
             return
         if _task_recovery.handle_get_task_recovery(self, path, parts, query, srv=sys.modules[__name__]):
@@ -28334,6 +28337,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 return
             if _saved_views.handle_delete_views(self, path, parts, srv=sys.modules[__name__]):
                 return
+            if _artifacts_lineage.handle_delete_artifacts_lineage(self, path, parts, query, srv=sys.modules[__name__]):
+                return
             if _queue_triage_routes.handle_delete_queue_triage(self, path, parts, query, srv=sys.modules[__name__]):
                 return
             if (
@@ -28473,6 +28478,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._post_update()
             return
         if _visual_inbox.handle_post_inbox(self, path, parts, query, srv=sys.modules[__name__]):
+            return
+        if _artifacts_lineage.handle_post_artifacts_lineage(self, path, parts, query, srv=sys.modules[__name__]):
             return
         if path == "/api/commitments" and len(parts) == 2:
             try:

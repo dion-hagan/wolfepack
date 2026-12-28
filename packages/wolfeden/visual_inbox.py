@@ -42,8 +42,17 @@ _STATE_LOCK = threading.Lock()
 _CACHE_LOCK = threading.Lock()
 _EXTRACT_CACHE: collections.OrderedDict[tuple[str, str, Any], list[dict[str, Any]]] = collections.OrderedDict()
 _DEMO_REVIEWED: set[str] = set()
+_DEMO_SAVED: dict[str, dict[str, Any]] = {}
 
 _OUTPUT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_ARTIFACT_KEY_RE = re.compile(r"^[A-Za-z0-9._:@=-]{1,160}$")
+MAX_SAVED_ARTIFACTS = 2000
+MAX_SAVED_TITLE_LEN = 160
+MAX_SAVED_PATH_LEN = 1024
+MAX_SAVED_META_BYTES = 16_384
+VALID_SAVED_TYPES: frozenset[str] = frozenset({
+    "html", "svg", "card", "code", "image", "pdf", "markdown", "doc", "other",
+})
 _FENCE_BLOCK_RE = re.compile(
     r"(?P<prefix>^|\n)[ \t]*(?P<ticks>`{3,})[ \t]*(?P<lang>[A-Za-z0-9_+-]*)[ \t]*(?P<info>[^\n]*)\n(?P<body>.*?)(?:\n[ \t]*(?P=ticks)[ \t]*(?=\n|$)|[ \t]*(?P=ticks)[ \t]*(?=\n|$))",
     re.DOTALL,
@@ -299,23 +308,68 @@ def _resolve_state_path() -> pathlib.Path:
     return pathlib.Path(DEFAULT_INBOX_STATE_PATH)
 
 
+def is_valid_artifact_key(key: Any) -> bool:
+    """True when ``key`` is a safe, bounded, URL-segment-friendly artifact key."""
+    if not isinstance(key, str):
+        return False
+    text = key.strip()
+    if not text or text != key:
+        return False
+    if ".." in text or "/" in text or "\\" in text:
+        return False
+    return bool(_ARTIFACT_KEY_RE.fullmatch(text))
+
+
+def _normalize_saved_record(artifact_key: str, raw: dict[str, Any], *, saved_at: str | None = None) -> dict[str, Any]:
+    raw_type = str(raw.get("type") or raw.get("kind") or "other").strip().lower()
+    if raw_type not in VALID_SAVED_TYPES:
+        raw_type = "other"
+    meta_raw = raw.get("meta")
+    meta: dict[str, Any] = {}
+    if isinstance(meta_raw, dict):
+        try:
+            encoded = json.dumps(meta_raw, ensure_ascii=False)
+            if len(encoded.encode("utf-8")) <= MAX_SAVED_META_BYTES:
+                meta = dict(meta_raw)
+        except (TypeError, ValueError):
+            meta = {}
+    ts = _iso_utc(saved_at if saved_at is not None else raw.get("saved_at"))
+    path_val = str(raw.get("path") or "").strip()[:MAX_SAVED_PATH_LEN]
+    return {
+        "artifact_key": artifact_key,
+        "title": _truncate_text(str(raw.get("title") or artifact_key), MAX_SAVED_TITLE_LEN),
+        "type": raw_type,
+        "session_id": str(raw.get("session_id") or "").strip()[:256],
+        "project_id": str(raw.get("project_id") or "").strip()[:128],
+        "path": path_val,
+        "meta": meta,
+        "saved_at": ts,
+    }
+
+
 def _load_state_unlocked(state_path: pathlib.Path) -> dict[str, Any]:
     if not state_path.is_file():
-        return {"version": 1, "reviewed": {}}
+        return {"version": 1, "reviewed": {}, "saved_artifacts": {}}
     try:
         raw = state_path.read_text(encoding="utf-8")
         data = json.loads(raw)
     except (OSError, ValueError):
-        return {"version": 1, "reviewed": {}}
+        return {"version": 1, "reviewed": {}, "saved_artifacts": {}}
     if not isinstance(data, dict):
-        return {"version": 1, "reviewed": {}}
+        return {"version": 1, "reviewed": {}, "saved_artifacts": {}}
     reviewed_raw = data.get("reviewed")
     reviewed: dict[str, str] = {}
     if isinstance(reviewed_raw, dict):
         for k, v in reviewed_raw.items():
             if isinstance(k, str) and _OUTPUT_ID_RE.fullmatch(k):
                 reviewed[k] = _iso_utc(v) if v else _now_iso_utc()
-    return {"version": 1, "reviewed": reviewed}
+    saved_raw = data.get("saved_artifacts")
+    saved: dict[str, dict[str, Any]] = {}
+    if isinstance(saved_raw, dict):
+        for k, v in saved_raw.items():
+            if isinstance(k, str) and is_valid_artifact_key(k) and isinstance(v, dict):
+                saved[k] = _normalize_saved_record(k, v)
+    return {"version": 1, "reviewed": reviewed, "saved_artifacts": saved}
 
 
 def _save_state_unlocked(state_path: pathlib.Path, state: dict[str, Any]) -> None:
@@ -324,6 +378,7 @@ def _save_state_unlocked(state_path: pathlib.Path, state: dict[str, Any]) -> Non
     payload = {
         "version": 1,
         "reviewed": dict(state.get("reviewed") or {}),
+        "saved_artifacts": dict(state.get("saved_artifacts") or {}),
     }
     encoded = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
     try:
@@ -346,12 +401,99 @@ def _load_reviewed_map() -> dict[str, str]:
         return dict(_load_state_unlocked(state_path)["reviewed"])
 
 
+def load_saved_artifacts_map(*, demo_mode: bool = False) -> dict[str, dict[str, Any]]:
+    """Return a copy of the unified durable saved-artifacts map keyed by artifact_key."""
+    with _STATE_LOCK:
+        if demo_mode:
+            return {k: dict(v) for k, v in _DEMO_SAVED.items()}
+        state_path = _resolve_state_path()
+        return {k: dict(v) for k, v in _load_state_unlocked(state_path)["saved_artifacts"].items()}
+
+
+def get_saved_artifact(artifact_key: str, *, demo_mode: bool = False) -> dict[str, Any] | None:
+    """Return a single saved artifact record, or ``None`` if absent."""
+    if not is_valid_artifact_key(artifact_key):
+        return None
+    with _STATE_LOCK:
+        if demo_mode:
+            found = _DEMO_SAVED.get(artifact_key)
+            return dict(found) if found is not None else None
+        state_path = _resolve_state_path()
+        found = _load_state_unlocked(state_path)["saved_artifacts"].get(artifact_key)
+        return dict(found) if found is not None else None
+
+
+def list_saved_artifacts(*, project_id: str = "", demo_mode: bool = False) -> list[dict[str, Any]]:
+    """Return saved artifacts sorted newest-first, optionally filtered by project_id."""
+    saved_map = load_saved_artifacts_map(demo_mode=demo_mode)
+    target_pid = str(project_id or "").strip()
+    items = [
+        rec for rec in saved_map.values()
+        if not target_pid or str(rec.get("project_id") or "").strip() == target_pid
+    ]
+    items.sort(key=lambda r: r.get("artifact_key", ""))
+    items.sort(key=lambda r: r.get("saved_at", ""), reverse=True)
+    return items
+
+
+def save_artifact(record: dict[str, Any], *, demo_mode: bool = False) -> tuple[dict[str, Any], bool]:
+    """Idempotently save/favorite an artifact in the shared visual-inbox state store.
+
+    Returns ``(normalized_record, created)``. Preserves original ``saved_at`` on
+    idempotent re-save of an existing ``artifact_key``.
+    """
+    if not isinstance(record, dict):
+        raise ValueError("artifact record must be an object")
+    raw_key = record.get("artifact_key")
+    if not is_valid_artifact_key(raw_key):
+        raise ValueError("invalid artifact_key")
+    key = raw_key
+    with _STATE_LOCK:
+        if demo_mode:
+            existing = _DEMO_SAVED.get(key)
+            saved_at = existing["saved_at"] if existing is not None else _now_iso_utc()
+            normalized = _normalize_saved_record(key, record, saved_at=saved_at)
+            if existing is None and len(_DEMO_SAVED) >= MAX_SAVED_ARTIFACTS:
+                raise ValueError(f"maximum of {MAX_SAVED_ARTIFACTS} saved artifacts reached")
+            _DEMO_SAVED[key] = normalized
+            return dict(normalized), existing is None
+        state_path = _resolve_state_path()
+        state = _load_state_unlocked(state_path)
+        saved_map = state["saved_artifacts"]
+        existing = saved_map.get(key)
+        if existing is None and len(saved_map) >= MAX_SAVED_ARTIFACTS:
+            raise ValueError(f"maximum of {MAX_SAVED_ARTIFACTS} saved artifacts reached")
+        saved_at = existing["saved_at"] if existing is not None else _now_iso_utc()
+        normalized = _normalize_saved_record(key, record, saved_at=saved_at)
+        saved_map[key] = normalized
+        _save_state_unlocked(state_path, state)
+        return dict(normalized), existing is None
+
+
+def delete_saved_artifact(artifact_key: str, *, demo_mode: bool = False) -> dict[str, Any] | None:
+    """Delete a saved artifact by key and return the removed record, or ``None`` if absent."""
+    if not is_valid_artifact_key(artifact_key):
+        raise ValueError("invalid artifact_key")
+    with _STATE_LOCK:
+        if demo_mode:
+            return _DEMO_SAVED.pop(artifact_key, None)
+        state_path = _resolve_state_path()
+        state = _load_state_unlocked(state_path)
+        saved_map = state["saved_artifacts"]
+        removed = saved_map.pop(artifact_key, None)
+        if removed is None:
+            return None
+        _save_state_unlocked(state_path, state)
+        return dict(removed)
+
+
 def clear_inbox_cache() -> None:
     """Drop all cached transcript extraction results."""
     with _CACHE_LOCK:
         _EXTRACT_CACHE.clear()
     with _STATE_LOCK:
         _DEMO_REVIEWED.clear()
+        _DEMO_SAVED.clear()
 
 
 def _cache_get(key: tuple[str, str, Any]) -> list[dict[str, Any]] | None:
@@ -1179,10 +1321,13 @@ def _collect_all_items(srv: Any) -> list[dict[str, Any]]:
     if getattr(srv, "DEMO_MODE", False):
         with _STATE_LOCK:
             demo_reviewed = set(_DEMO_REVIEWED)
+            demo_saved = set(_DEMO_SAVED.keys())
         items = []
         for demo in _DEMO_ITEMS:
             is_rev = demo["id"] in demo_reviewed
             rec = dict(demo)
+            rec["artifact_key"] = demo["id"]
+            rec["saved"] = demo["id"] in demo_saved
             rec["reviewed"] = is_rev
             rec["read"] = is_rev
             items.append(rec)
@@ -1191,6 +1336,7 @@ def _collect_all_items(srv: Any) -> list[dict[str, Any]]:
         return items
 
     reviewed_map = _load_reviewed_map()
+    saved_map = load_saved_artifacts_map()
 
     try:
         sessions = list(srv._list_sessions(use_cache=True) or [])
@@ -1223,6 +1369,8 @@ def _collect_all_items(srv: Any) -> list[dict[str, Any]]:
             oid = raw["id"]
             is_rev = oid in reviewed_map
             item = dict(raw)
+            item["artifact_key"] = oid
+            item["saved"] = oid in saved_map
             item["project_id"] = proj["id"]
             item["project_name"] = proj["name"]
             item["project_slug"] = proj["slug"]
