@@ -33,6 +33,41 @@ import pathlib
 import sys
 import tempfile
 
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+WOLFEDEN_DIR = REPO_ROOT / "packages" / "wolfeden"
+
+
+def _load_zone_fence():
+    """wp-3qi.5: load the sibling zone_fence helper (Zone C/D + RPC pipe fence).
+
+    Loaded by file path from THIS checkout's packages/wolfeden. Stdlib-only; a
+    failed load yields ``None`` and ``evaluate()`` then FAILS CLOSED for Pup
+    roles (MF-4, review Topaz): Pup/Reviewer/Worker zone checks exit 2 with a
+    deny message instead of falling through to the project-policy flow — the
+    same posture as pretooluse-gate0.py and permissions.py.
+    """
+    try:
+        import importlib.util
+
+        helper_path = WOLFEDEN_DIR / "zone_fence.py"
+        spec = importlib.util.spec_from_file_location("wolfeden_zone_fence_hook", helper_path)
+        if spec is None or spec.loader is None:
+            return None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception:
+        return None
+
+
+_zone_fence = _load_zone_fence()
+
+# MF-4 (review Topaz): fail-closed fallback role list for when the zone_fence
+# helper cannot be loaded — Pup roles still deny instead of falling through to
+# the project-policy flow. Mirrors zone_fence.PUP_ROLES and the ``_PUP_ROLES``
+# frozenset in hooks/pretooluse-gate0.py.
+_PUP_ROLES_FALLBACK = frozenset({"pup", "reviewer", "worker"})
+
 WRITE_TOOLS = {"edit", "write", "multiedit", "notebookedit", "write_file", "edit_file"}
 READ_TOOLS = {"read", "glob", "grep", "read_file", "list_dir", "find_by_name", "grep_search"}
 SHELL_TOOLS = {"bash", "powershell", "run_command"}
@@ -348,6 +383,41 @@ def evaluate(data: dict, *, projects_dir=None, project_id=None, thread_id=None) 
     """Pure decision function (imported by unit tests). Returns the hook exit code."""
     if not isinstance(data, dict):
         return 0
+
+    # wp-3qi.5: Gate 0 Zone C/D + plugin RPC pipe HARD DENY for Pup roles
+    # (spec §6). Independent of project policy and isolation mode: a Pup
+    # touching Zone C/D or a plugin RPC pipe always exits 2, bound or not.
+    # MF-4 (review Topaz): a missing/unloadable helper FAILS CLOSED for Pup
+    # roles (same posture as pretooluse-gate0.py and permissions.py) — it
+    # never falls through to the project-policy flow below.
+    _zf_role = str(
+        os.environ.get("WOLFEDEN_ROLE")
+        or os.environ.get("WOLFEDEN_TIER")
+        or os.environ.get("WOLFEDEN_SCOPE")
+        or os.environ.get("WOLFEPACK_AGENT_ROLE")
+        or ""
+    ).strip().lower()
+    _zf_pup_roles = _zone_fence.PUP_ROLES if _zone_fence is not None else _PUP_ROLES_FALLBACK
+    if _zf_role in _zf_pup_roles:
+        if _zone_fence is None:
+            print(
+                "Blocked by project fence: Zone fence helper unavailable; "
+                "Pup Zone C/D access fails closed",
+                file=sys.stderr,
+            )
+            return 2
+        _zf_tool = str(data.get("tool_name") or data.get("toolName") or "").strip()
+        _zf_input = data.get("tool_input") or data.get("toolInput") or {}
+        if not isinstance(_zf_input, dict):
+            _zf_input = {}
+        _zf_cwd = str(data.get("cwd") or os.getcwd() or "").strip() or None
+        _zf_denial = _zone_fence.pup_zone_denial(
+            _zf_tool, _zf_input, caller_role=_zf_role, cwd=_zf_cwd
+        )
+        if _zf_denial:
+            print("Blocked by project fence: %s" % _zf_denial, file=sys.stderr)
+            return 2
+
     project_id = str(project_id or os.environ.get("WOLFEDEN_PROJECT_ID", "") or "").strip()
     if not project_id:
         return 0

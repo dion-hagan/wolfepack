@@ -107,6 +107,30 @@ def _load_skill_nudge():
 
 _skill_nudge = _load_skill_nudge()
 
+
+def _load_zone_fence():
+    """wp-3qi.5: load the sibling zone_fence helper (Zone C/D + RPC pipe fence).
+
+    Loaded by file path from THIS checkout's packages/wolfeden so the hook always
+    uses the bundled helper. The helper is stdlib-only; a failed load makes the
+    Pup zone check fail closed (Tier 3 deny) rather than open.
+    """
+    try:
+        import importlib.util
+
+        helper_path = WOLFEDEN_DIR / "zone_fence.py"
+        spec = importlib.util.spec_from_file_location("wolfeden_zone_fence_gate0", helper_path)
+        if spec is None or spec.loader is None:
+            return None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception:
+        return None
+
+
+_zone_fence = _load_zone_fence()
+
 _READ_FILE_TOOLS = frozenset(
     {"read", "glob", "grep", "read_file", "list_dir", "find_by_name", "grep_search"}
 )
@@ -574,6 +598,8 @@ def _audit_meta(tier: Any, rule_id: Any) -> dict[str, Any]:
 
 
 _TIER3_RULE_SLUGS: tuple[tuple[str, str], ...] = (
+    # wp-3qi.5: Gate 0 Zone C/D + plugin RPC pipe HARD DENY for Pup roles (spec §6).
+    ("zone fence", "tier3:zone_fence_violation"),
     ("untracked headless", "tier3:untracked_subagent"),
     ("standing rule #8", "tier3:untracked_subagent"),
     ("protected secret", "tier3:protected_secret"),
@@ -903,6 +929,25 @@ def _evaluate_core(
         caller_role == "alpha"
         and str(env.get("WOLFEDEN_SELF_INIT") or "").strip() == "1"
     )
+
+    # wp-3qi.5: Zone C/D + plugin RPC pipe HARD DENY for Pup roles (spec §6).
+    # Evaluated BEFORE the project policy loads so even an unbound Pup session
+    # fails closed; the permissions layer re-checks for direct callers.
+    if caller_role in _PUP_ROLES:
+        if _zone_fence is None:
+            _zf_reason = "Zone fence helper unavailable; Pup Zone C/D access fails closed"
+            return _deny(_zf_reason), _audit_meta(3, "tier3:zone_fence_violation")
+        _zf_cwd = None
+        if cwd is not None and str(cwd).strip():
+            _zf_cwd = str(cwd).strip()
+        elif isinstance(payload.get("cwd"), str) and payload.get("cwd").strip():
+            _zf_cwd = payload["cwd"].strip()
+        _zf_denial = _zone_fence.pup_zone_denial(
+            raw_tool, tool_input, caller_role=caller_role, cwd=_zf_cwd, env=env
+        )
+        if _zf_denial:
+            return _deny(_zf_denial), _audit_meta(3, "tier3:zone_fence_violation")
+
     project, resolved_pdir, policy_err = _load_policy(
         env=env,
         project_id=project_id,

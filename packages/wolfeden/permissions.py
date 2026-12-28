@@ -40,6 +40,30 @@ MAX_DIR_LEN = 400
 
 _PERMISSIONS_LOCK = threading.RLock()
 
+
+def _load_zone_fence():
+    """wp-3qi.5: load the sibling zone_fence helper by file path (best effort).
+
+    Loaded by file path so this module always uses THIS checkout's helper. The
+    helper is stdlib-only and sits next to this file; a failed load degrades to
+    ``None`` and the Pup Zone C/D check fails closed (Tier 3) rather than open.
+    """
+    try:
+        import importlib.util
+
+        helper_path = pathlib.Path(__file__).resolve().parent / "zone_fence.py"
+        spec = importlib.util.spec_from_file_location("wolfeden_zone_fence", helper_path)
+        if spec is None or spec.loader is None:
+            return None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception:
+        return None
+
+
+_zone_fence = _load_zone_fence()
+
 # Matches .env, staging.env, *.env, .env.local, etc. inside paths, rules, or commands,
 # without false-positiving on normal files like environment.py or test_env_vars.py.
 _ENV_SECRET_RE = re.compile(
@@ -7638,6 +7662,21 @@ def evaluate_project_permission(
             "matched_rule": str(rule_rec.get("rule") or "") if rule_rec else None,
             "tier3_reasons": list(tier3 or []),
         }
+
+    # wp-3qi.5: Gate 0 Zone C/D + plugin RPC pipe HARD DENY for Pup roles (spec §6).
+    # Runs BEFORE every other verdict path (including the Tier-3 scan and the
+    # autonomous-in-fence auto-approvals) so a Pup can never reach Zone C/D or a
+    # plugin RPC pipe through any route. Fails closed when the helper is missing.
+    _zf_role = str(caller_role or "").strip().lower()
+    if _zf_role in ("pup", "reviewer", "worker"):
+        if _zone_fence is None:
+            _zf_reason = "Zone fence helper unavailable; Pup Zone C/D access fails closed"
+            return _result(3, "human_only", _zf_reason, tier3=[_zf_reason])
+        _zf_denial = _zone_fence.pup_zone_denial(
+            raw_tool, tool_input, caller_role=_zf_role, cwd=cwd
+        )
+        if _zf_denial:
+            return _result(3, "human_only", _zf_denial, tier3=[_zf_denial])
 
     tier3_reasons = is_tier3_escalation(
         raw_tool,

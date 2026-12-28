@@ -16,6 +16,7 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 MANIFEST_SCHEMA = "wolfeden-plugin.v1"
 CORE_CONTRACTS_SCHEMA = "core-contracts.v1"
@@ -75,8 +76,12 @@ _SEMVER_RE = re.compile(
 _COMPARATOR_RE = re.compile(r"^(?P<op>>=|<=|>|<|=|~|\^)?(?P<ver>[^\s,]+)$")
 _SECRET_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _WINDOWS_ABS_RE = re.compile(r"^[A-Za-z]:[/\\]")
+# wp-3qi.2: percent-encoded traversal characters (%2e %2f %5c %00, any hex case).
+_PERCENT_TRAVERSAL_RE = re.compile(r"%2e|%2f|%5c|%00", re.IGNORECASE)
 
-_FILE_LOCK = threading.Lock()
+# wp-3qi.2: RLock so the slot-bindings read-modify-write helpers can hold the
+# store lock across load()/save() (which also acquire it) without self-deadlock.
+_FILE_LOCK = threading.RLock()
 
 
 class ContractRegistryError(ValueError):
@@ -504,11 +509,29 @@ def _is_slot_exclusive(slot_entry: dict[str, Any], core_contracts: dict[str, Any
 
 
 def _validate_route(route: str, plugin_id: str, reserved_prefixes: list[str]) -> str | None:
-    """Return an error message if ``route`` escapes ``/api/plugins/<plugin_id>/*``, else ``None``."""
+    """Return an error message if ``route`` escapes ``/api/plugins/<plugin_id>/*``, else ``None``.
+
+    wp-3qi.2 hardening: percent-encoded traversal (``%2e`` ``%2f`` ``%5c`` ``%00``,
+    any hex case) is rejected outright, and the decoded form — up to 3 rounds, so
+    double encoding cannot slip through — is re-checked for literal traversal and
+    query/fragment characters.
+    """
     if not isinstance(route, str) or not route.strip():
         return "route must be a non-empty string"
+    if "\x00" in route:
+        return f"route {route!r} contains a NUL byte"
     if "\\" in route or ".." in route or "?" in route or "#" in route:
         return f"route {route!r} contains disallowed traversal or query/fragment characters"
+    current = route
+    for _ in range(3):
+        if _PERCENT_TRAVERSAL_RE.search(current):
+            return f"route {route!r} contains percent-encoded traversal characters"
+        decoded = unquote(current)
+        if decoded == current:
+            break
+        current = decoded
+        if "\x00" in current or ".." in current or "\\" in current or "?" in current or "#" in current:
+            return f"route {route!r} decodes to disallowed traversal or query/fragment characters"
     for reserved in reserved_prefixes:
         res_clean = reserved.rstrip("/")
         if route == res_clean or route.startswith(res_clean + "/"):
@@ -1504,28 +1527,33 @@ class SlotBindingsStore:
             raise SlotBindingsError("slot must be a non-empty string")
         if not is_valid_plugin_id(owner_plugin_id):
             raise SlotBindingsError(f"Invalid owner plugin ID: {owner_plugin_id!r}")
-        data = self.load()
-        clean_competing = sorted({c for c in (competing or []) if c != owner_plugin_id})
-        data["bindings"][slot] = {
-            "owner": owner_plugin_id,
-            "competing": clean_competing,
-            "boundBy": bound_by,
-            "updatedAt": _utc_now_iso(),
-        }
-        # Remove the newly bound winner from quarantine; keep any competing losers quarantined.
-        existing_q = data["quarantined"].get(slot, [])
-        if isinstance(existing_q, list):
-            kept = [entry for entry in existing_q if isinstance(entry, dict) and entry.get("pluginId") != owner_plugin_id]
-            if kept:
-                data["quarantined"][slot] = kept
-            else:
-                data["quarantined"].pop(slot, None)
-        return self.save(data)
+        # wp-3qi.2: hold the store lock across the whole read-modify-write so
+        # concurrent binders cannot interleave load/save (last-write-wins).
+        with _FILE_LOCK:
+            data = self.load()
+            clean_competing = sorted({c for c in (competing or []) if c != owner_plugin_id})
+            data["bindings"][slot] = {
+                "owner": owner_plugin_id,
+                "competing": clean_competing,
+                "boundBy": bound_by,
+                "updatedAt": _utc_now_iso(),
+            }
+            # Remove the newly bound winner from quarantine; keep any competing losers quarantined.
+            existing_q = data["quarantined"].get(slot, [])
+            if isinstance(existing_q, list):
+                kept = [entry for entry in existing_q if isinstance(entry, dict) and entry.get("pluginId") != owner_plugin_id]
+                if kept:
+                    data["quarantined"][slot] = kept
+                else:
+                    data["quarantined"].pop(slot, None)
+            return self.save(data)
 
     def unbind_slot(self, slot: str) -> dict[str, Any]:
-        data = self.load()
-        data["bindings"].pop(slot, None)
-        return self.save(data)
+        # wp-3qi.2: lock held across the read-modify-write (see bind_slot).
+        with _FILE_LOCK:
+            data = self.load()
+            data["bindings"].pop(slot, None)
+            return self.save(data)
 
     def resolve_exclusive_slot(
         self,
@@ -1547,7 +1575,23 @@ class SlotBindingsStore:
         for pid in unique_claimants:
             if not is_valid_plugin_id(pid):
                 raise SlotBindingsError(f"Invalid claimant plugin ID: {pid!r}")
+        # wp-3qi.2: hold the store lock across the whole read-modify-write so
+        # concurrent resolvers cannot interleave load/save and silently
+        # last-write-win an exclusive slot.
+        with _FILE_LOCK:
+            return self._resolve_exclusive_slot_locked(
+                slot, unique_claimants, tx_id=tx_id, cond_id=cond_id
+            )
 
+    def _resolve_exclusive_slot_locked(
+        self,
+        slot: str,
+        unique_claimants: list[str],
+        *,
+        tx_id: str = "tx_pending",
+        cond_id: str = "cond_1",
+    ) -> dict[str, Any]:
+        """Read-modify-write body of ``resolve_exclusive_slot``; the caller must hold ``_FILE_LOCK``."""
         data = self.load()
         rec = data["bindings"].get(slot)
         bound_owner = rec.get("owner") if isinstance(rec, dict) and isinstance(rec.get("owner"), str) else None
