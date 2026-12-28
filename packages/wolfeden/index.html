@@ -26885,6 +26885,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
 <script src="/js/reply-model-persist.js"></script>
 <script src="/js/initiative-detail.js"></script>
 <script src="/js/bridge-burst-groups.js"></script>
+<script src="/js/sidebar-artifacts-title.js"></script>
 <script>
 (function () {
   if (window.WolfeDenUiMode && typeof window.WolfeDenUiMode.initUiMode === "function") {
@@ -36684,7 +36685,12 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     return t.length > 60 ? t.slice(0, 60).trim() : t;
   }
 
-  function _panelExtractTitle(type, lang, rawContent, fallbackLabel) {
+  function _panelExtractTitle(type, lang, rawContent, fallbackLabel, textBefore) {
+    const _sat = (typeof globalThis !== "undefined") ? globalThis.WolfeDenSidebarArtifactsTitle : null;
+    if (_sat && typeof _sat.extractTitle === "function") {
+      const _satTitle = _sat.extractTitle(type, lang, rawContent, fallbackLabel, textBefore);
+      if (_satTitle) return _satTitle;
+    }
     const content = String(rawContent == null ? "" : rawContent);
     const l = String(lang == null ? "" : lang).toLowerCase();
     const t = String(type == null ? "" : type).toLowerCase();
@@ -36828,7 +36834,8 @@ html[data-layout="team-den"] .inbox-routine-toggle {
           lang: open[2] || "",
           codeLines: [],
           occIdx: occ,
-          isClosed: false
+          isClosed: false,
+          textBefore: lines.slice(Math.max(0, li - 12), li).join("\n")
         };
         occ++;
         continue;
@@ -36879,7 +36886,14 @@ html[data-layout="team-den"] .inbox-routine-toggle {
           lineCount = _panelCountLines(rawCode);
           isClosed = Boolean(block.isClosed);
           const langLc = fenceLang.toLowerCase();
-          if (langLc === "dispatch-card") {
+          const _sat = (typeof globalThis !== "undefined") ? globalThis.WolfeDenSidebarArtifactsTitle : null;
+          const _cardMeta = (_sat && typeof _sat.classifyCardLang === "function") ? _sat.classifyCardLang(langLc) : null;
+          if (_cardMeta) {
+            type = _cardMeta.type;
+            filterGroup = _cardMeta.filterGroup;
+            artLang = _cardMeta.artLang;
+            cardKey = "";
+          } else if (langLc === "dispatch-card") {
             type = "card";
             filterGroup = "cards";
             artLang = "dispatch-card";
@@ -36914,13 +36928,13 @@ html[data-layout="team-den"] .inbox-routine-toggle {
           }
           if (!isClosed && o.skipUnclosed === true) continue;
           if (type === "card") {
-            title = _panelExtractTitle(type, artLang, rawCode, "Dispatch Card");
+            title = _panelExtractTitle(type, artLang, rawCode, (_cardMeta && _cardMeta.fallbackLabel) || "Dispatch Card", block.textBefore);
           } else if (type === "html") {
-            title = _panelExtractTitle(type, artLang, rawCode, "HTML Report");
+            title = _panelExtractTitle(type, artLang, rawCode, "HTML Report", block.textBefore);
           } else if (type === "doc") {
-            title = _panelExtractTitle(type, artLang, rawCode, "Document");
+            title = _panelExtractTitle(type, artLang, rawCode, "Document", block.textBefore);
           } else {
-            title = _panelExtractTitle(type, artLang, rawCode, "");
+            title = _panelExtractTitle(type, artLang, rawCode, "", block.textBefore);
           }
           content = rawCode;
           previewSrc = "";
@@ -37015,7 +37029,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
       ext = ".mmd";
     } else if (lang === "markdown" || lang === "md" || lang === "mdx") {
       ext = ".md";
-    } else if (lang === "dispatch-card" || lang === "json") {
+    } else if (lang === "dispatch-card" || lang === "action-card" || lang === "decision-card" || lang === "bead-cards" || lang === "bead-card" || lang === "json") {
       ext = ".json";
     } else if (lang === "python") {
       ext = ".py";
