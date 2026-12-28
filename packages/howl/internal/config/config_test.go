@@ -1114,3 +1114,699 @@ func TestBuiltinRouteKeysAntigravityProNativeAgy(t *testing.T) {
 		}
 	}
 }
+
+// --- Packaged bundle root resolution (wp-kzl.2) ------------------------------
+
+// clearBundleEnv neutralises every env override the bundle resolver reads, so
+// each test controls exactly the values it sets.
+func clearBundleEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv(EnvBundleRoot, "")
+	t.Setenv(EnvPackRepoRoot, "")
+	t.Setenv(EnvRepoRoot, "")
+	t.Setenv(EnvPackRepo, "")
+	t.Setenv("WOLFE_PACK_RUNS_DIR", "")
+	t.Setenv("CLAUDE_HOME", "")
+}
+
+// makeBundle lays down a packaged WolfeDen bundle: server.py under
+// packages/wolfeden (default) or under the flat wolfeden dir, and no checkout
+// markers (CLAUDE.md).
+func makeBundle(t *testing.T, root string, flat bool) {
+	t.Helper()
+	if flat {
+		writeFile(t, filepath.Join(root, "wolfeden", "server.py"), "# fake\n")
+		return
+	}
+	writeFile(t, filepath.Join(root, "packages", "wolfeden", "server.py"), "# fake\n")
+}
+
+// hermeticBundleSources builds bundleSources rooted at a temp dir: the working
+// directory, executable directory and home candidates all point at paths that
+// carry no checkout, so discovery finds nothing unless a test lays one down.
+func hermeticBundleSources(t *testing.T) bundleSources {
+	t.Helper()
+	base := t.TempDir()
+	return bundleSources{
+		workDir:  filepath.Join(base, "cwd"),
+		exeDir:   filepath.Join(base, "install", "bin"),
+		homeDirs: []string{filepath.Join(base, "home", "code", "wolfepack")},
+	}
+}
+
+func TestResolveBundleRootRepoFlag(t *testing.T) {
+	clearBundleEnv(t)
+
+	t.Run("checkout root via --repo keeps checkout semantics", func(t *testing.T) {
+		src := hermeticBundleSources(t)
+		repo := filepath.Join(t.TempDir(), "wolfepack")
+		makeRepo(t, repo)
+
+		info, err := resolveBundleRoot(repo, src)
+		if err != nil {
+			t.Fatalf("resolveBundleRoot(--repo checkout): %v", err)
+		}
+		if info.RootDir != repo || info.Source != BundleSourceRepoFlag {
+			t.Errorf("info = %+v, want root %q source %q", info, repo, BundleSourceRepoFlag)
+		}
+		if info.IsPackagedBundle {
+			t.Error("IsPackagedBundle = true, want false for a git checkout")
+		}
+		if info.WolfedenDir != filepath.Join(repo, "packages", "wolfeden") {
+			t.Errorf("WolfedenDir = %q, want %q", info.WolfedenDir, filepath.Join(repo, "packages", "wolfeden"))
+		}
+		if want := filepath.Join(repo, "packages", "wolfeden", "server.py"); info.ServerScriptPath != want {
+			t.Errorf("ServerScriptPath = %q, want %q", info.ServerScriptPath, want)
+		}
+	})
+
+	t.Run("packaged bundle without checkout markers is bundle mode", func(t *testing.T) {
+		src := hermeticBundleSources(t)
+		bundle := filepath.Join(t.TempDir(), "app", "resources")
+		makeBundle(t, bundle, false)
+
+		info, err := resolveBundleRoot(bundle, src)
+		if err != nil {
+			t.Fatalf("resolveBundleRoot(--repo bundle): %v", err)
+		}
+		if info.RootDir != bundle || info.Source != BundleSourceRepoFlag {
+			t.Errorf("info = %+v, want root %q source %q", info, bundle, BundleSourceRepoFlag)
+		}
+		if !info.IsPackagedBundle {
+			t.Error("IsPackagedBundle = false, want true for a bundle without CLAUDE.md markers")
+		}
+		if want := filepath.Join(bundle, "packages", "wolfeden"); info.WolfedenDir != want {
+			t.Errorf("WolfedenDir = %q, want %q", info.WolfedenDir, want)
+		}
+	})
+
+	t.Run("flat bundle layout resolves wolfeden/server.py", func(t *testing.T) {
+		src := hermeticBundleSources(t)
+		bundle := filepath.Join(t.TempDir(), "app")
+		makeBundle(t, bundle, true)
+
+		info, err := resolveBundleRoot(bundle, src)
+		if err != nil {
+			t.Fatalf("resolveBundleRoot(--repo flat bundle): %v", err)
+		}
+		if !info.IsPackagedBundle || info.Source != BundleSourceRepoFlag {
+			t.Errorf("info = %+v, want packaged bundle source %q", info, BundleSourceRepoFlag)
+		}
+		if want := filepath.Join(bundle, "wolfeden"); info.WolfedenDir != want {
+			t.Errorf("WolfedenDir = %q, want %q", info.WolfedenDir, want)
+		}
+		if want := filepath.Join(bundle, "wolfeden", "server.py"); info.ServerScriptPath != want {
+			t.Errorf("ServerScriptPath = %q, want %q", info.ServerScriptPath, want)
+		}
+	})
+
+	t.Run("whitespace-only --repo falls through to discovery", func(t *testing.T) {
+		base := t.TempDir()
+		makeRepo(t, base)
+		src := bundleSources{
+			workDir:  filepath.Join(base, "cwd"),
+			exeDir:   filepath.Join(t.TempDir(), "bin"),
+			homeDirs: []string{filepath.Join(base, "nohome")},
+		}
+
+		info, err := resolveBundleRoot("   ", src)
+		if err != nil {
+			t.Fatalf("resolveBundleRoot(blank --repo): %v", err)
+		}
+		if info.RootDir != base || info.Source != BundleSourceCheckout {
+			t.Errorf("info = %+v, want checkout discovery at %q", info, base)
+		}
+	})
+}
+
+func TestResolveBundleRootInvalidRepoFailsClosed(t *testing.T) {
+	clearBundleEnv(t)
+
+	t.Run("missing --repo directory fails closed with an actionable error", func(t *testing.T) {
+		src := hermeticBundleSources(t)
+		missing := filepath.Join(t.TempDir(), "nope")
+
+		_, err := resolveBundleRoot(missing, src)
+		if err == nil {
+			t.Fatal("resolveBundleRoot(missing --repo) = nil error, want fail closed")
+		}
+		for _, want := range []string{"--repo", "packages/wolfeden/server.py", "wolfeden/server.py"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error %q must mention %q", err.Error(), want)
+			}
+		}
+	})
+
+	t.Run("directory without WolfeDen resources fails closed", func(t *testing.T) {
+		src := hermeticBundleSources(t)
+		empty := filepath.Join(t.TempDir(), "empty")
+		if err := os.MkdirAll(empty, 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+
+		_, err := resolveBundleRoot(empty, src)
+		if err == nil {
+			t.Fatal("resolveBundleRoot(resource-less --repo) = nil error, want fail closed")
+		}
+		if !strings.Contains(err.Error(), "--repo") {
+			t.Errorf("error %q must mention --repo", err.Error())
+		}
+	})
+
+	t.Run("an invalid --repo does not fall through to a discoverable checkout", func(t *testing.T) {
+		src := hermeticBundleSources(t)
+		makeRepo(t, src.workDir) // a checkout the discovery walk would find
+		missing := filepath.Join(t.TempDir(), "nope")
+
+		_, err := resolveBundleRoot(missing, src)
+		if err == nil {
+			t.Fatal("invalid --repo fell through to the discoverable checkout, want fail closed")
+		}
+	})
+}
+
+func TestResolveBundleRootEnvPrecedence(t *testing.T) {
+	clearBundleEnv(t)
+
+	newBundle := func(t *testing.T, flat bool) string {
+		t.Helper()
+		root := filepath.Join(t.TempDir(), "app")
+		makeBundle(t, root, flat)
+		return root
+	}
+
+	t.Run("WOLFEPACK_BUNDLE_ROOT beats checkout discovery", func(t *testing.T) {
+		src := hermeticBundleSources(t)
+		makeRepo(t, src.workDir) // discoverable checkout
+		bundle := newBundle(t, false)
+		t.Setenv(EnvBundleRoot, bundle)
+
+		info, err := resolveBundleRoot("", src)
+		if err != nil {
+			t.Fatalf("resolveBundleRoot(bundle env): %v", err)
+		}
+		if info.RootDir != bundle || info.Source != BundleSourceBundleEnv {
+			t.Errorf("info = %+v, want root %q source %q", info, bundle, BundleSourceBundleEnv)
+		}
+		if !info.IsPackagedBundle {
+			t.Error("IsPackagedBundle = false, want true")
+		}
+	})
+
+	t.Run("WOLFE_REPO_ROOT beats checkout discovery", func(t *testing.T) {
+		src := hermeticBundleSources(t)
+		makeRepo(t, src.workDir)
+		bundle := newBundle(t, false)
+		t.Setenv(EnvRepoRoot, bundle)
+
+		info, err := resolveBundleRoot("", src)
+		if err != nil {
+			t.Fatalf("resolveBundleRoot(repo env): %v", err)
+		}
+		if info.RootDir != bundle || info.Source != BundleSourceRepoEnv {
+			t.Errorf("info = %+v, want root %q source %q", info, bundle, BundleSourceRepoEnv)
+		}
+	})
+
+	t.Run("WOLFEPACK_REPO_ROOT beats checkout discovery", func(t *testing.T) {
+		src := hermeticBundleSources(t)
+		bundle := newBundle(t, false)
+		t.Setenv(EnvPackRepoRoot, bundle)
+
+		info, err := resolveBundleRoot("", src)
+		if err != nil {
+			t.Fatalf("resolveBundleRoot(pack repo root env): %v", err)
+		}
+		if info.RootDir != bundle || info.Source != BundleSourcePackRepoRootEnv {
+			t.Errorf("info = %+v, want root %q source %q", info, bundle, BundleSourcePackRepoRootEnv)
+		}
+	})
+
+	t.Run("override precedence is --repo > BUNDLE_ROOT > PACK_REPO_ROOT > REPO_ROOT", func(t *testing.T) {
+		src := hermeticBundleSources(t)
+		flagRoot := newBundle(t, false)
+		bundleRoot := newBundle(t, true)
+		packRoot := newBundle(t, false)
+		repoRoot := newBundle(t, true)
+		t.Setenv(EnvBundleRoot, bundleRoot)
+		t.Setenv(EnvPackRepoRoot, packRoot)
+		t.Setenv(EnvRepoRoot, repoRoot)
+
+		// --repo wins over every env override.
+		info, err := resolveBundleRoot(flagRoot, src)
+		if err != nil {
+			t.Fatalf("resolveBundleRoot(--repo vs envs): %v", err)
+		}
+		if info.RootDir != flagRoot || info.Source != BundleSourceRepoFlag {
+			t.Errorf("info = %+v, want root %q source %q", info, flagRoot, BundleSourceRepoFlag)
+		}
+
+		// Without --repo: WOLFEPACK_BUNDLE_ROOT wins.
+		info, err = resolveBundleRoot("", src)
+		if err != nil {
+			t.Fatalf("resolveBundleRoot(env chain): %v", err)
+		}
+		if info.RootDir != bundleRoot || info.Source != BundleSourceBundleEnv {
+			t.Errorf("info = %+v, want root %q source %q", info, bundleRoot, BundleSourceBundleEnv)
+		}
+
+		// Without it: WOLFEPACK_REPO_ROOT wins over WOLFE_REPO_ROOT.
+		t.Setenv(EnvBundleRoot, "")
+		info, err = resolveBundleRoot("", src)
+		if err != nil {
+			t.Fatalf("resolveBundleRoot(env chain, no bundle root): %v", err)
+		}
+		if info.RootDir != packRoot || info.Source != BundleSourcePackRepoRootEnv {
+			t.Errorf("info = %+v, want root %q source %q", info, packRoot, BundleSourcePackRepoRootEnv)
+		}
+
+		// Without it: WOLFE_REPO_ROOT wins.
+		t.Setenv(EnvPackRepoRoot, "")
+		info, err = resolveBundleRoot("", src)
+		if err != nil {
+			t.Fatalf("resolveBundleRoot(env chain, no pack repo root): %v", err)
+		}
+		if info.RootDir != repoRoot || info.Source != BundleSourceRepoEnv {
+			t.Errorf("info = %+v, want root %q source %q", info, repoRoot, BundleSourceRepoEnv)
+		}
+	})
+
+	t.Run("--repo beats the env overrides", func(t *testing.T) {
+		src := hermeticBundleSources(t)
+		bundleFlag := newBundle(t, false)
+		t.Setenv(EnvBundleRoot, newBundle(t, true))
+
+		info, err := resolveBundleRoot(bundleFlag, src)
+		if err != nil {
+			t.Fatalf("resolveBundleRoot(--repo vs env): %v", err)
+		}
+		if info.RootDir != bundleFlag || info.Source != BundleSourceRepoFlag {
+			t.Errorf("info = %+v, want root %q source %q", info, bundleFlag, BundleSourceRepoFlag)
+		}
+	})
+
+	t.Run("an invalid WOLFEPACK_BUNDLE_ROOT fails closed over a discoverable checkout", func(t *testing.T) {
+		src := hermeticBundleSources(t)
+		makeRepo(t, src.workDir)
+		t.Setenv(EnvBundleRoot, filepath.Join(t.TempDir(), "nope"))
+
+		_, err := resolveBundleRoot("", src)
+		if err == nil {
+			t.Fatal("invalid bundle env fell through to discovery, want fail closed")
+		}
+		if !strings.Contains(err.Error(), EnvBundleRoot) {
+			t.Errorf("error %q must name %s", err.Error(), EnvBundleRoot)
+		}
+	})
+
+	t.Run("an invalid WOLFEPACK_REPO_ROOT fails closed over a discoverable checkout", func(t *testing.T) {
+		src := hermeticBundleSources(t)
+		makeRepo(t, src.workDir)
+		t.Setenv(EnvPackRepoRoot, filepath.Join(t.TempDir(), "nope"))
+
+		_, err := resolveBundleRoot("", src)
+		if err == nil {
+			t.Fatal("invalid pack repo root env fell through to discovery, want fail closed")
+		}
+		if !strings.Contains(err.Error(), EnvPackRepoRoot) {
+			t.Errorf("error %q must name %s", err.Error(), EnvPackRepoRoot)
+		}
+	})
+
+	t.Run("the legacy WOLFE_PACK_REPO is honoured when usable", func(t *testing.T) {
+		src := hermeticBundleSources(t)
+		bundle := newBundle(t, false)
+		t.Setenv(EnvPackRepo, bundle)
+
+		info, err := resolveBundleRoot("", src)
+		if err != nil {
+			t.Fatalf("resolveBundleRoot(legacy env): %v", err)
+		}
+		if info.RootDir != bundle || info.Source != BundleSourcePackRepoEnv {
+			t.Errorf("info = %+v, want root %q source %q", info, bundle, BundleSourcePackRepoEnv)
+		}
+		if !info.IsPackagedBundle {
+			t.Error("IsPackagedBundle = false, want true (bundle layout is honoured)")
+		}
+	})
+
+	t.Run("an unusable legacy WOLFE_PACK_REPO falls through to discovery", func(t *testing.T) {
+		src := hermeticBundleSources(t)
+		makeRepo(t, src.workDir)
+		t.Setenv(EnvPackRepo, filepath.Join(t.TempDir(), "nope"))
+
+		info, err := resolveBundleRoot("", src)
+		if err != nil {
+			t.Fatalf("resolveBundleRoot(unusable legacy env): %v", err)
+		}
+		if info.RootDir != src.workDir || info.Source != BundleSourceCheckout {
+			t.Errorf("info = %+v, want checkout discovery at %q", info, src.workDir)
+		}
+	})
+}
+
+func TestResolveBundleRootCheckoutDiscovery(t *testing.T) {
+	clearBundleEnv(t)
+
+	t.Run("cwd walk finds a checkout above the working directory", func(t *testing.T) {
+		base := t.TempDir()
+		makeRepo(t, base)
+		src := hermeticBundleSources(t)
+		src.workDir = filepath.Join(base, "deep", "nested", "cwd")
+
+		info, err := resolveBundleRoot("", src)
+		if err != nil {
+			t.Fatalf("resolveBundleRoot(cwd discovery): %v", err)
+		}
+		if info.RootDir != base || info.Source != BundleSourceCheckout {
+			t.Errorf("info = %+v, want checkout discovery at %q", info, base)
+		}
+		if info.IsPackagedBundle {
+			t.Error("IsPackagedBundle = true, want false for a git checkout")
+		}
+	})
+
+	t.Run("exe walk finds a checkout at the executable directory", func(t *testing.T) {
+		src := hermeticBundleSources(t)
+		makeRepo(t, src.exeDir)
+
+		info, err := resolveBundleRoot("", src)
+		if err != nil {
+			t.Fatalf("resolveBundleRoot(exe discovery): %v", err)
+		}
+		if info.RootDir != src.exeDir || info.Source != BundleSourceCheckout {
+			t.Errorf("info = %+v, want checkout discovery at %q", info, src.exeDir)
+		}
+	})
+
+	t.Run("home locations lose to the working-directory walk", func(t *testing.T) {
+		base := t.TempDir()
+		makeRepo(t, base) // cwd-walk ancestor
+		homeRepo := filepath.Join(base, "home", "code", "wolfepack")
+		makeRepo(t, homeRepo)
+		src := bundleSources{
+			workDir:  filepath.Join(base, "cwd"),
+			exeDir:   filepath.Join(t.TempDir(), "bin"),
+			homeDirs: []string{homeRepo},
+		}
+
+		info, err := resolveBundleRoot("", src)
+		if err != nil {
+			t.Fatalf("resolveBundleRoot(home ordering): %v", err)
+		}
+		if info.RootDir != base {
+			t.Errorf("RootDir = %q, want %q (the cwd walk wins over home)", info.RootDir, base)
+		}
+	})
+
+	t.Run("a home checkout is found when the walks come up empty", func(t *testing.T) {
+		src := hermeticBundleSources(t)
+		makeRepo(t, src.homeDirs[0])
+
+		info, err := resolveBundleRoot("", src)
+		if err != nil {
+			t.Fatalf("resolveBundleRoot(home discovery): %v", err)
+		}
+		if info.RootDir != src.homeDirs[0] || info.Source != BundleSourceCheckout {
+			t.Errorf("info = %+v, want checkout discovery at %q", info, src.homeDirs[0])
+		}
+	})
+}
+
+func TestResolveBundleRootExeAdjacent(t *testing.T) {
+	clearBundleEnv(t)
+
+	t.Run("bundle beside the executable resolves in exe mode", func(t *testing.T) {
+		src := hermeticBundleSources(t)
+		makeBundle(t, src.exeDir, false) // <exe-dir>/packages/wolfeden/server.py
+
+		info, err := resolveBundleRoot("", src)
+		if err != nil {
+			t.Fatalf("resolveBundleRoot(exe-adjacent bundle): %v", err)
+		}
+		if info.RootDir != src.exeDir || info.Source != BundleSourceExeAdjacent {
+			t.Errorf("info = %+v, want root %q source %q", info, src.exeDir, BundleSourceExeAdjacent)
+		}
+		if !info.IsPackagedBundle {
+			t.Error("IsPackagedBundle = false, want true")
+		}
+	})
+
+	t.Run("flat bundle under <exe-dir>/resources resolves", func(t *testing.T) {
+		src := hermeticBundleSources(t)
+		resources := filepath.Join(src.exeDir, "resources")
+		makeBundle(t, resources, true) // wolfeden/server.py
+
+		info, err := resolveBundleRoot("", src)
+		if err != nil {
+			t.Fatalf("resolveBundleRoot(exe-adjacent flat bundle): %v", err)
+		}
+		if info.RootDir != resources || info.Source != BundleSourceExeAdjacent {
+			t.Errorf("info = %+v, want root %q source %q", info, resources, BundleSourceExeAdjacent)
+		}
+		if want := filepath.Join(resources, "wolfeden"); info.WolfedenDir != want {
+			t.Errorf("WolfedenDir = %q, want %q", info.WolfedenDir, want)
+		}
+		if !info.IsPackagedBundle {
+			t.Error("IsPackagedBundle = false, want true")
+		}
+	})
+
+	t.Run("a checkout at the exe dir wins over the bundle fallback", func(t *testing.T) {
+		src := hermeticBundleSources(t)
+		// Full checkout markers: the exe-adjacent probe defers checkouts to
+		// the discovery walk, whose exe segment finds exeDir first.
+		makeRepo(t, src.exeDir)
+
+		info, err := resolveBundleRoot("", src)
+		if err != nil {
+			t.Fatalf("resolveBundleRoot(exe-dir checkout): %v", err)
+		}
+		if info.RootDir != src.exeDir || info.Source != BundleSourceCheckout {
+			t.Errorf("info = %+v, want checkout discovery at %q", info, src.exeDir)
+		}
+		if info.IsPackagedBundle {
+			t.Error("IsPackagedBundle = true, want false for a git checkout")
+		}
+	})
+
+	t.Run("bundles under <exe-dir>/runtime and <exe-dir>/bundle resolve (wp-kzl.1 RFC)", func(t *testing.T) {
+		for _, sub := range []string{"runtime", "bundle"} {
+			src := hermeticBundleSources(t)
+			dir := filepath.Join(src.exeDir, sub)
+			makeBundle(t, dir, true)
+
+			info, err := resolveBundleRoot("", src)
+			if err != nil {
+				t.Fatalf("resolveBundleRoot(exe-adjacent %s bundle): %v", sub, err)
+			}
+			if info.RootDir != dir || info.Source != BundleSourceExeAdjacent || !info.IsPackagedBundle {
+				t.Errorf("info = %+v, want packaged bundle at %q source %q", info, dir, BundleSourceExeAdjacent)
+			}
+		}
+	})
+
+	t.Run("exe-adjacent bundle beats checkouts in homeDirs and cwd (Sycamore regression)", func(t *testing.T) {
+		src := hermeticBundleSources(t)
+		makeRepo(t, src.workDir)     // discoverable through the cwd walk
+		makeRepo(t, src.homeDirs[0]) // discoverable through the home locations
+		resources := filepath.Join(src.exeDir, "resources")
+		makeBundle(t, resources, false)
+
+		info, err := resolveBundleRoot("", src)
+		if err != nil {
+			t.Fatalf("resolveBundleRoot(exe-adjacent bundle vs checkout walk): %v", err)
+		}
+		if info.RootDir != resources || info.Source != BundleSourceExeAdjacent {
+			t.Errorf("info = %+v, want the exe-adjacent bundle at %q, not the checkout walk", info, resources)
+		}
+		if !info.IsPackagedBundle {
+			t.Error("IsPackagedBundle = false, want true: a packaged howl.exe must use its own bundle over a dev checkout")
+		}
+	})
+
+	t.Run("a git checkout without CLAUDE.md at the exe dir keeps checkout semantics", func(t *testing.T) {
+		src := hermeticBundleSources(t)
+		makeBundle(t, src.exeDir, false) // server.py layout, no CLAUDE.md
+		if err := os.MkdirAll(filepath.Join(src.exeDir, ".git"), 0o755); err != nil {
+			t.Fatalf("mkdir .git: %v", err)
+		}
+
+		info, err := resolveBundleRoot("", src)
+		if err != nil {
+			t.Fatalf("resolveBundleRoot(exe-dir git checkout): %v", err)
+		}
+		if info.RootDir != src.exeDir || info.IsPackagedBundle {
+			t.Errorf("info = %+v, want checkout semantics at %q", info, src.exeDir)
+		}
+		if info.Source != BundleSourceCheckout {
+			t.Errorf("Source = %q, want %q", info.Source, BundleSourceCheckout)
+		}
+	})
+
+	t.Run("nothing found fails with an actionable error", func(t *testing.T) {
+		src := hermeticBundleSources(t)
+
+		_, err := resolveBundleRoot("", src)
+		if err == nil {
+			t.Fatal("resolveBundleRoot(no root anywhere) = nil error, want actionable failure")
+		}
+		for _, want := range []string{"--repo", EnvBundleRoot, "howl"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error %q must mention %q", err.Error(), want)
+			}
+		}
+	})
+}
+
+func TestResolveDenPathsPackagedBundle(t *testing.T) {
+	clearBundleEnv(t)
+
+	t.Run("explicit --repo bundle decorates the paths", func(t *testing.T) {
+		bundle := filepath.Join(t.TempDir(), "app", "resources")
+		makeBundle(t, bundle, false)
+		claudeHome := filepath.Join(t.TempDir(), "claude")
+
+		paths, err := ResolveDenPaths(bundle, claudeHome)
+		if err != nil {
+			t.Fatalf("ResolveDenPaths(--repo bundle): %v", err)
+		}
+		if paths.RepoRoot != bundle || !paths.IsPackagedBundle {
+			t.Errorf("paths = %+v, want RepoRoot %q packaged bundle", paths, bundle)
+		}
+		if want := filepath.Join(bundle, "packages", "wolfeden"); paths.WolfedenDir != want {
+			t.Errorf("WolfedenDir = %q, want %q", paths.WolfedenDir, want)
+		}
+		if want := filepath.Join(bundle, "packages", "wolfeden", "server.py"); paths.ServerScriptPath != want {
+			t.Errorf("ServerScriptPath = %q, want %q", paths.ServerScriptPath, want)
+		}
+		if want := filepath.Join(bundle, "packages", "packrun", "runs"); paths.RunsDir != want {
+			t.Errorf("RunsDir = %q, want %q", paths.RunsDir, want)
+		}
+		if paths.ClaudeHome != claudeHome {
+			t.Errorf("ClaudeHome = %q, want %q (legacy resolution must be preserved)", paths.ClaudeHome, claudeHome)
+		}
+		if want := filepath.Join(claudeHome, "wolfeden.json"); paths.WolfedenCfg != want {
+			t.Errorf("WolfedenCfg = %q, want %q", paths.WolfedenCfg, want)
+		}
+	})
+
+	t.Run("flat bundle layout decorates the paths", func(t *testing.T) {
+		bundle := filepath.Join(t.TempDir(), "app")
+		makeBundle(t, bundle, true)
+		claudeHome := filepath.Join(t.TempDir(), "claude")
+
+		paths, err := ResolveDenPaths(bundle, claudeHome)
+		if err != nil {
+			t.Fatalf("ResolveDenPaths(--repo flat bundle): %v", err)
+		}
+		if !paths.IsPackagedBundle || paths.RepoRoot != bundle {
+			t.Errorf("paths = %+v, want packaged bundle at %q", paths, bundle)
+		}
+		if want := filepath.Join(bundle, "wolfeden", "server.py"); paths.ServerScriptPath != want {
+			t.Errorf("ServerScriptPath = %q, want %q", paths.ServerScriptPath, want)
+		}
+	})
+
+	t.Run("WOLFEPACK_BUNDLE_ROOT decorates without --repo", func(t *testing.T) {
+		bundle := filepath.Join(t.TempDir(), "app", "resources")
+		makeBundle(t, bundle, false)
+		t.Setenv(EnvBundleRoot, bundle)
+		claudeHome := filepath.Join(t.TempDir(), "claude")
+
+		paths, err := ResolveDenPaths("", claudeHome)
+		if err != nil {
+			t.Fatalf("ResolveDenPaths(bundle env): %v", err)
+		}
+		if paths.RepoRoot != bundle || !paths.IsPackagedBundle {
+			t.Errorf("paths = %+v, want RepoRoot %q packaged bundle", paths, bundle)
+		}
+		if want := filepath.Join(bundle, "packages", "packrun", "runs"); paths.RunsDir != want {
+			t.Errorf("RunsDir = %q, want %q", paths.RunsDir, want)
+		}
+	})
+
+	t.Run("checkout via --repo keeps checkout metadata", func(t *testing.T) {
+		repo := filepath.Join(t.TempDir(), "wolfepack")
+		makeRepo(t, repo)
+		claudeHome := filepath.Join(t.TempDir(), "claude")
+
+		paths, err := ResolveDenPaths(repo, claudeHome)
+		if err != nil {
+			t.Fatalf("ResolveDenPaths(--repo checkout): %v", err)
+		}
+		if paths.RepoRoot != repo || paths.IsPackagedBundle {
+			t.Errorf("paths = %+v, want checkout at %q", paths, repo)
+		}
+		if want := filepath.Join(repo, "packages", "wolfeden", "server.py"); paths.ServerScriptPath != want {
+			t.Errorf("ServerScriptPath = %q, want %q", paths.ServerScriptPath, want)
+		}
+		if want := filepath.Join(repo, "packages", "packrun", "runs"); paths.RunsDir != want {
+			t.Errorf("RunsDir = %q, want %q", paths.RunsDir, want)
+		}
+	})
+
+	t.Run("invalid --repo fails closed but keeps usable paths", func(t *testing.T) {
+		missing := filepath.Join(t.TempDir(), "nope")
+		claudeHome := filepath.Join(t.TempDir(), "claude")
+
+		paths, err := ResolveDenPaths(missing, claudeHome)
+		if err == nil {
+			t.Fatal("ResolveDenPaths(invalid --repo) = nil error, want fail closed")
+		}
+		if paths.ClaudeHome != claudeHome {
+			t.Errorf("ClaudeHome = %q, want %q (read-only callers must still report)", paths.ClaudeHome, claudeHome)
+		}
+		if paths.WolfedenCfg == "" {
+			t.Error("WolfedenCfg = empty, want the legacy-resolved config path")
+		}
+	})
+}
+
+func TestNormalizeBundleDir(t *testing.T) {
+	base := t.TempDir()
+	real := filepath.Join(base, "real")
+	makeBundle(t, real, false)
+
+	t.Run("an existing directory normalises to itself", func(t *testing.T) {
+		got, err := normalizeBundleDir(real)
+		if err != nil {
+			t.Fatalf("normalizeBundleDir(existing): %v", err)
+		}
+		if got != real {
+			t.Errorf("normalizeBundleDir(%q) = %q, want the same path", real, got)
+		}
+	})
+
+	t.Run("a missing directory falls back to abs+clean", func(t *testing.T) {
+		missing := filepath.Join(base, "missing", ".", "dir")
+		got, err := normalizeBundleDir(missing)
+		if err != nil {
+			t.Fatalf("normalizeBundleDir(missing): %v", err)
+		}
+		if want := filepath.Clean(missing); got != want {
+			t.Errorf("normalizeBundleDir(%q) = %q, want %q", missing, got, want)
+		}
+	})
+
+	t.Run("a blank directory is an error", func(t *testing.T) {
+		if _, err := normalizeBundleDir("   "); err == nil {
+			t.Error("normalizeBundleDir(blank) = nil error, want error")
+		}
+	})
+
+	t.Run("a symlink resolves to its target", func(t *testing.T) {
+		link := filepath.Join(base, "link")
+		if err := os.Symlink(real, link); err != nil {
+			t.Logf("symlink unsupported on this host (%v); junction normalisation not exercised", err)
+			return
+		}
+		got, err := normalizeBundleDir(link)
+		if err != nil {
+			t.Fatalf("normalizeBundleDir(symlink): %v", err)
+		}
+		if got != real {
+			t.Errorf("normalizeBundleDir(%q) = %q, want target %q", link, got, real)
+		}
+	})
+}

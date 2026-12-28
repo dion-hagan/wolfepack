@@ -65,6 +65,25 @@ type Status struct {
 	BootSHA       string `json:"boot_sha,omitempty"`
 	CutoverCount  int    `json:"cutover_count,omitempty"`
 	LastCutoverAt string `json:"last_cutover_at,omitempty"`
+
+	// Packaged-bundle metadata (wp-kzl.2): how WolfeDen resources resolved.
+	RepoRoot         string `json:"repo_root,omitempty"`
+	WolfedenDir      string `json:"wolfeden_dir,omitempty"`
+	ServerScriptPath string `json:"server_script_path,omitempty"`
+	IsPackagedBundle bool   `json:"is_packaged_bundle"`
+}
+
+// wolfedenServerScript returns the WolfeDen server.py path for paths: the
+// resolved bundle/checkout script when metadata is present, else the classic
+// checkout layout under RepoRoot (wp-kzl.2). Empty when neither is known.
+func wolfedenServerScript(paths config.Paths) string {
+	if s := strings.TrimSpace(paths.ServerScriptPath); s != "" {
+		return s
+	}
+	if r := strings.TrimSpace(paths.RepoRoot); r != "" {
+		return filepath.Join(r, "packages", "wolfeden", "server.py")
+	}
+	return ""
 }
 
 // StartOptions configures `howl den start`.
@@ -114,6 +133,13 @@ func GetStatus(paths config.Paths, host string, port int) Status {
 		URL:  fmt.Sprintf("http://%s:%d/", host, port),
 		Port: port,
 	}
+	// Packaged-bundle metadata (wp-kzl.2) is reported even when offline, so
+	// `howl den status` can say whether WolfeDen resolves from a checkout or a
+	// packaged desktop bundle. Paths alone are reported — never secrets.
+	st.RepoRoot = paths.RepoRoot
+	st.WolfedenDir = paths.WolfedenDir
+	st.ServerScriptPath = paths.ServerScriptPath
+	st.IsPackagedBundle = paths.IsPackagedBundle
 	raw, _ := config.LoadWolfedenRaw(paths.WolfedenCfg)
 	if v, ok := raw["ngrok_enabled"].(bool); ok {
 		st.NgrokEnabled = v
@@ -200,10 +226,13 @@ func StartWithOptions(paths config.Paths, opts StartOptions) (Status, error) {
 	if HealthCheck(listenHost, port) {
 		return GetStatus(paths, listenHost, port), nil
 	}
-	if paths.RepoRoot == "" {
-		return Status{}, fmt.Errorf("wolfepack repo root not found; pass --repo <path>")
+	// Resolve server.py from the packaged-bundle metadata when present, else
+	// the classic checkout layout (wp-kzl.2). An unresolvable root fails
+	// closed with an actionable message.
+	serverPy := wolfedenServerScript(paths)
+	if serverPy == "" {
+		return Status{}, fmt.Errorf("wolfepack repo root not found; pass --repo <path> or set %s", config.EnvBundleRoot)
 	}
-	serverPy := filepath.Join(paths.RepoRoot, "packages", "wolfeden", "server.py")
 	if _, err := os.Stat(serverPy); err != nil {
 		return Status{}, fmt.Errorf("WolfeDen server.py not found at %s", serverPy)
 	}
@@ -301,7 +330,15 @@ func startProxyDaemon(paths config.Paths, opts StartOptions, listenHost string, 
 	proxyLog, _ := openAppendLog(proxyLogPath)
 
 	cmd := exec.Command(selfBin, args...)
-	cmd.Dir = paths.RepoRoot
+	// The serve supervisor runs from the resolved root; when only bundle
+	// metadata is set (no RepoRoot), fall back to the script's directory.
+	cmdDir := paths.RepoRoot
+	if cmdDir == "" {
+		if sp := wolfedenServerScript(paths); sp != "" {
+			cmdDir = filepath.Dir(sp)
+		}
+	}
+	cmd.Dir = cmdDir
 	if proxyLog != nil {
 		cmd.Stdout = proxyLog
 		cmd.Stderr = proxyLog

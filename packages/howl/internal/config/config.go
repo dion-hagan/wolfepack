@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -975,6 +976,9 @@ type Paths struct {
 	HomeDir             string
 	ClaudeHome          string
 	RepoRoot            string
+	IsPackagedBundle    bool
+	WolfedenDir         string
+	ServerScriptPath    string
 	RunsDir             string
 	WolfedenCfg         string
 	ProfilesCfg         string
@@ -1003,15 +1007,7 @@ func ResolvePaths(repoOverride, claudeHomeOverride string) (Paths, error) {
 	}
 
 	repoRoot := FindRepoRoot(repoOverride)
-	runsDir := ""
-	if envRuns := strings.TrimSpace(os.Getenv("WOLFE_PACK_RUNS_DIR")); envRuns != "" {
-		runsDir = envRuns
-	} else if repoRoot != "" {
-		runsRoot := resolveMainRepoRoot(repoRoot)
-		runsDir = filepath.Join(runsRoot, "packages", "packrun", "runs")
-	} else {
-		runsDir = filepath.Join(claudeHome, "packrun-runs")
-	}
+	runsDir := resolveRunsDir(repoRoot, claudeHome)
 
 	fleetPolicyCfg := strings.TrimSpace(os.Getenv("WOLFEPACK_FLEET_POLICY_FILE"))
 	if fleetPolicyCfg == "" {
@@ -1056,40 +1052,101 @@ func ResolvePaths(repoOverride, claudeHomeOverride string) (Paths, error) {
 	}, nil
 }
 
-// FindRepoRoot discovers the local WolfePack checkout by checking:
-// 1. explicit override (--repo or WOLFE_PACK_REPO env)
-// 2. current working directory & parents
-// 3. relative to the running howl executable
-// 4. common ~/code/wolfepack, ~/projects/wolfepack locations
-func FindRepoRoot(override string) string {
-	var candidates []string
-	if strings.TrimSpace(override) != "" {
-		candidates = append(candidates, override)
+// resolveRunsDir applies the shared runs-dir precedence: the
+// WOLFE_PACK_RUNS_DIR env override, then <main repo>/packages/packrun/runs,
+// then a Claude-home fallback for hosts without a checkout.
+func resolveRunsDir(repoRoot, claudeHome string) string {
+	if envRuns := strings.TrimSpace(os.Getenv("WOLFE_PACK_RUNS_DIR")); envRuns != "" {
+		return envRuns
 	}
-	if envRepo := strings.TrimSpace(os.Getenv("WOLFE_PACK_REPO")); envRepo != "" {
-		candidates = append(candidates, envRepo)
+	if repoRoot != "" {
+		runsRoot := resolveMainRepoRoot(repoRoot)
+		return filepath.Join(runsRoot, "packages", "packrun", "runs")
 	}
+	return filepath.Join(claudeHome, "packrun-runs")
+}
+
+// ResolveDenPaths resolves Paths for `howl den` commands with packaged-bundle
+// support (wp-kzl.2): RepoRoot and the WolfeDen metadata fields (RepoRoot,
+// IsPackagedBundle, WolfedenDir, ServerScriptPath) come from ResolveBundleRoot's
+// precedence chain, so a packaged desktop install without a git checkout can
+// start WolfeDen from its bundled resources while a developer checkout keeps
+// its exact existing behaviour. On a resolution error the legacy-resolved
+// paths (ClaudeHome, configs) are still returned so read-only callers such as
+// `den status` can report; launch commands must fail closed on the error.
+func ResolveDenPaths(repoFlag, claudeHomeOverride string) (Paths, error) {
+	paths, err := ResolvePaths(repoFlag, claudeHomeOverride)
+	if err != nil {
+		return paths, err
+	}
+	bundle, err := ResolveBundleRoot(repoFlag)
+	if err != nil {
+		return paths, err
+	}
+	paths.RepoRoot = bundle.RootDir
+	paths.IsPackagedBundle = bundle.IsPackagedBundle
+	paths.WolfedenDir = bundle.WolfedenDir
+	paths.ServerScriptPath = bundle.ServerScriptPath
+	paths.RunsDir = resolveRunsDir(paths.RepoRoot, paths.ClaudeHome)
+	return paths, nil
+}
+
+// --- Packaged bundle root resolution (wp-kzl.2) ------------------------------
+
+// Environment keys honoured by the packaged-bundle resolver. Precedence is
+// documented on ResolveBundleRoot (wp-kzl.2).
+const (
+	// EnvBundleRoot points `howl den` at a packaged WolfeDen bundle root.
+	EnvBundleRoot = "WOLFEPACK_BUNDLE_ROOT"
+	// EnvPackRepoRoot is the RFC-named (wp-kzl.1) packaged-bundle root
+	// override, honoured alongside EnvBundleRoot.
+	EnvPackRepoRoot = "WOLFEPACK_REPO_ROOT"
+	// EnvRepoRoot is an alternate explicit WolfeDen root override.
+	EnvRepoRoot = "WOLFE_REPO_ROOT"
+	// EnvPackRepo is the legacy checkout override honoured by FindRepoRoot.
+	EnvPackRepo = "WOLFE_PACK_REPO"
+)
+
+// BundleInfo.Source labels which precedence layer resolved a WolfeDen root.
+const (
+	BundleSourceRepoFlag        = "repo_flag"
+	BundleSourceBundleEnv       = "bundle_root_env"
+	BundleSourcePackRepoRootEnv = "pack_repo_root_env"
+	BundleSourceRepoEnv         = "repo_root_env"
+	BundleSourcePackRepoEnv     = "pack_repo_env"
+	BundleSourceCheckout        = "checkout"
+	BundleSourceExeAdjacent     = "exe_adjacent"
+)
+
+// BundleInfo describes how the WolfeDen resource root was resolved (wp-kzl.2):
+// a development git checkout, or a packaged desktop bundle shipped beside (or
+// configured next to) the howl executable.
+type BundleInfo struct {
+	RootDir          string // resolved root directory (checkout or bundle)
+	WolfedenDir      string // directory holding server.py (and index.html)
+	ServerScriptPath string // full path to the WolfeDen server.py
+	IsPackagedBundle bool   // true when resolved from a packaged (non-checkout) bundle
+	Source           string // precedence layer that resolved the root (BundleSource*)
+}
+
+// bundleSources are the directory candidates for checkout & bundle discovery.
+// They are injectable so tests can run hermetically, without the real cwd,
+// executable or home directories.
+type bundleSources struct {
+	workDir  string
+	exeDir   string
+	homeDirs []string
+}
+
+// liveBundleSources collects the real working directory, executable directory
+// and common home locations used by discovery.
+func liveBundleSources() bundleSources {
+	src := bundleSources{}
 	if wd, err := os.Getwd(); err == nil {
-		cur := wd
-		for i := 0; i < 6; i++ {
-			candidates = append(candidates, cur)
-			parent := filepath.Dir(cur)
-			if parent == cur {
-				break
-			}
-			cur = parent
-		}
+		src.workDir = wd
 	}
 	if exe, err := os.Executable(); err == nil {
-		cur := filepath.Dir(exe)
-		for i := 0; i < 5; i++ {
-			candidates = append(candidates, cur)
-			parent := filepath.Dir(cur)
-			if parent == cur {
-				break
-			}
-			cur = parent
-		}
+		src.exeDir = filepath.Dir(exe)
 	}
 	if home, err := os.UserHomeDir(); err == nil {
 		for _, sub := range []string{
@@ -1099,16 +1156,259 @@ func FindRepoRoot(override string) string {
 			filepath.Join("src", "wolfepack"),
 			"wolfepack",
 		} {
-			candidates = append(candidates, filepath.Join(home, sub))
+			src.homeDirs = append(src.homeDirs, filepath.Join(home, sub))
 		}
 		if runtime.GOOS == "windows" {
-			candidates = append(candidates, `C:\code\wolfepack`)
+			src.homeDirs = append(src.homeDirs, `C:\code\wolfepack`)
+		}
+	}
+	return src
+}
+
+// dirWalkCandidates returns dir followed by up to depth-1 parents, stopping
+// early at the filesystem root. An empty dir yields no candidates.
+func dirWalkCandidates(dir string, depth int) []string {
+	if strings.TrimSpace(dir) == "" {
+		return nil
+	}
+	var out []string
+	cur := dir
+	for i := 0; i < depth; i++ {
+		out = append(out, cur)
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	return out
+}
+
+// wolfedenLayout locates the WolfeDen resource directory under root: the
+// checkout layout (packages/wolfeden) or the flat packaged-bundle layout
+// (wolfeden). It returns the directory holding server.py, or ok=false.
+func wolfedenLayout(root string) (string, bool) {
+	if _, err := os.Stat(filepath.Join(root, "packages", "wolfeden", "server.py")); err == nil {
+		return filepath.Join(root, "packages", "wolfeden"), true
+	}
+	if _, err := os.Stat(filepath.Join(root, "wolfeden", "server.py")); err == nil {
+		return filepath.Join(root, "wolfeden"), true
+	}
+	return "", false
+}
+
+// classifyBundleRoot builds the metadata for dir when it carries usable
+// WolfeDen resources. A directory with the checkout markers (CLAUDE.md +
+// packages/wolfeden/server.py — isWolfePackRoot) is a development checkout;
+// anything else carrying server.py is a packaged bundle.
+func classifyBundleRoot(dir string) (BundleInfo, bool) {
+	wolfedenDir, ok := wolfedenLayout(dir)
+	if !ok {
+		return BundleInfo{}, false
+	}
+	return BundleInfo{
+		RootDir:          dir,
+		WolfedenDir:      wolfedenDir,
+		ServerScriptPath: filepath.Join(wolfedenDir, "server.py"),
+		IsPackagedBundle: !isWolfePackRoot(dir),
+	}, true
+}
+
+// normalizeBundleDir canonicalises a candidate directory for de-duplication
+// and comparison (Sycamore review, wp-kzl.2): symlinks and Windows
+// junctions (e.g. under AppData) are resolved when the path exists, and the
+// plain absolute+clean form is used otherwise.
+func normalizeBundleDir(dir string) (string, error) {
+	if strings.TrimSpace(dir) == "" {
+		return "", fmt.Errorf("empty directory")
+	}
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		if abs, absErr := filepath.Abs(resolved); absErr == nil {
+			return abs, nil
+		}
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Clean(abs), nil
+}
+
+// exeAdjacentInfo classifies one exe-adjacent candidate directory (Sycamore
+// review, wp-kzl.2). A full development checkout (isWolfePackRoot) reports
+// ok=false so the checkout-discovery walk keeps its historic cwd-first
+// ordering for dev-built binaries; a .git-marked directory beside server.py
+// stays checkout semantics; anything else carrying a usable WolfeDen layout
+// is a packaged bundle.
+func exeAdjacentInfo(dir string) (BundleInfo, bool) {
+	info, ok := classifyBundleRoot(dir)
+	if !ok || isWolfePackRoot(dir) {
+		return BundleInfo{}, false
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+		info.IsPackagedBundle = false
+		info.Source = BundleSourceCheckout
+		return info, true
+	}
+	info.Source = BundleSourceExeAdjacent
+	return info, true
+}
+
+// overrideLabel renders a precedence source for user-facing error messages.
+func overrideLabel(source string) string {
+	switch source {
+	case BundleSourceRepoFlag:
+		return "--repo"
+	case BundleSourceBundleEnv:
+		return EnvBundleRoot
+	case BundleSourcePackRepoRootEnv:
+		return EnvPackRepoRoot
+	case BundleSourceRepoEnv:
+		return EnvRepoRoot
+	case BundleSourcePackRepoEnv:
+		return EnvPackRepo
+	default:
+		return source
+	}
+}
+
+// ResolveBundleRoot resolves the WolfeDen resource root for `howl den` and
+// packaged desktop installs (wp-kzl.2), honouring a strict precedence:
+//
+//  1. repoFlag — the explicit --repo value; an unusable path fails closed.
+//  2. WOLFEPACK_BUNDLE_ROOT — packaged bundle root; unusable value fails closed.
+//  3. WOLFEPACK_REPO_ROOT — RFC-named (wp-kzl.1) root override; unusable value
+//     fails closed.
+//  4. WOLFE_REPO_ROOT — alternate root override; unusable value fails closed.
+//  5. WOLFE_PACK_REPO — legacy checkout override; an unusable value falls
+//     through to discovery (pre-existing leniency).
+//  6. packaged bundle adjacent to the executable — <exe-dir> and its
+//     resources/, runtime/ and bundle/ subdirectories (wp-kzl.1 RFC). Probed
+//     before the discovery walk so a packaged howl.exe always uses its own
+//     bundle instead of a dev checkout reachable through cwd or home
+//     locations (Sycamore review). A full dev checkout at <exe-dir> is left
+//     to the walk, keeping the historic cwd-first ordering.
+//  7. checkout discovery — working directory, executable directory and common
+//     home locations (the unchanged FindRepoRoot walk).
+//
+// A directory qualifies as a development checkout when it carries the
+// CLAUDE.md + packages/wolfeden/server.py markers (or a .git marker beside
+// server.py when probed exe-adjacent), and as a packaged bundle when it
+// carries packages/wolfeden/server.py or the flat wolfeden/server.py layout
+// without them. Candidate paths are canonicalised through normalizeBundleDir
+// so junctions and symlinks deduplicate cleanly.
+func ResolveBundleRoot(repoFlag string) (BundleInfo, error) {
+	return resolveBundleRoot(repoFlag, liveBundleSources())
+}
+
+func resolveBundleRoot(repoFlag string, src bundleSources) (BundleInfo, error) {
+	// Layers 1-5: explicit overrides. The first four fail closed; the legacy
+	// WOLFE_PACK_REPO keeps its historic fall-through when unusable.
+	overrides := []struct {
+		value  string
+		source string
+		strict bool
+	}{
+		{repoFlag, BundleSourceRepoFlag, true},
+		{os.Getenv(EnvBundleRoot), BundleSourceBundleEnv, true},
+		{os.Getenv(EnvPackRepoRoot), BundleSourcePackRepoRootEnv, true},
+		{os.Getenv(EnvRepoRoot), BundleSourceRepoEnv, true},
+		{os.Getenv(EnvPackRepo), BundleSourcePackRepoEnv, false},
+	}
+	for _, o := range overrides {
+		value := strings.TrimSpace(o.value)
+		if value == "" {
+			continue
+		}
+		abs, err := normalizeBundleDir(value)
+		if err != nil {
+			if o.strict {
+				return BundleInfo{}, fmt.Errorf("cannot resolve %s %q: %w", overrideLabel(o.source), value, err)
+			}
+			continue
+		}
+		info, ok := classifyBundleRoot(abs)
+		if !ok {
+			if o.strict {
+				return BundleInfo{}, fmt.Errorf("%s %q has no WolfeDen resources (expected packages/wolfeden/server.py or wolfeden/server.py)", overrideLabel(o.source), abs)
+			}
+			continue
+		}
+		info.Source = o.source
+		return info, nil
+	}
+
+	// Layer 6: packaged bundle adjacent to the executable, probed BEFORE the
+	// checkout-discovery walk so a packaged howl.exe (e.g. installed under
+	// %LOCALAPPDATA%\wolfepack\bin) always uses its own bundled resources
+	// instead of silently running a dev checkout found through the cwd or
+	// home locations (Sycamore review, wp-kzl.2). Candidate subdirectories
+	// follow the wp-kzl.1 RFC.
+	if src.exeDir != "" {
+		for _, cand := range []string{
+			src.exeDir,
+			filepath.Join(src.exeDir, "resources"),
+			filepath.Join(src.exeDir, "runtime"),
+			filepath.Join(src.exeDir, "bundle"),
+		} {
+			abs, err := normalizeBundleDir(cand)
+			if err != nil {
+				continue
+			}
+			info, ok := exeAdjacentInfo(abs)
+			if !ok {
+				continue
+			}
+			return info, nil
 		}
 	}
 
+	// Layer 7: checkout discovery, walked exactly as FindRepoRoot walks it.
+	discovery := append(dirWalkCandidates(src.workDir, 6), dirWalkCandidates(src.exeDir, 5)...)
+	discovery = append(discovery, src.homeDirs...)
+	for _, dir := range discovery {
+		abs, err := normalizeBundleDir(dir)
+		if err != nil || !isWolfePackRoot(abs) {
+			continue
+		}
+		info, ok := classifyBundleRoot(abs)
+		if !ok {
+			continue
+		}
+		info.Source = BundleSourceCheckout
+		return info, nil
+	}
+
+	return BundleInfo{}, fmt.Errorf("no WolfeDen root found; pass --repo <path>, set %s, or install the WolfeDen bundle beside the howl executable", EnvBundleRoot)
+}
+
+// FindRepoRoot discovers the local WolfePack checkout by checking:
+// 1. explicit override (--repo or WOLFE_PACK_REPO env)
+// 2. current working directory & parents
+// 3. relative to the running howl executable
+// 4. common ~/code/wolfepack, ~/projects/wolfepack locations
+//
+// Packaged desktop bundles are resolved by ResolveBundleRoot (wp-kzl.2); this
+// discovery keeps its checkout-only semantics for every other caller.
+func FindRepoRoot(override string) string {
+	src := liveBundleSources()
+	var candidates []string
+	if strings.TrimSpace(override) != "" {
+		candidates = append(candidates, override)
+	}
+	if envRepo := strings.TrimSpace(os.Getenv(EnvPackRepo)); envRepo != "" {
+		candidates = append(candidates, envRepo)
+	}
+	candidates = append(candidates, dirWalkCandidates(src.workDir, 6)...)
+	candidates = append(candidates, dirWalkCandidates(src.exeDir, 5)...)
+	candidates = append(candidates, src.homeDirs...)
+
 	seen := map[string]bool{}
 	for _, c := range candidates {
-		abs, err := filepath.Abs(c)
+		// Canonicalise through symlinks/junctions (Sycamore review,
+		// wp-kzl.2) so the same directory reached by different paths
+		// deduplicates, and the returned root is comparable.
+		abs, err := normalizeBundleDir(c)
 		if err != nil || seen[abs] {
 			continue
 		}

@@ -240,9 +240,16 @@ type ProxySupervisor struct {
 // NewProxySupervisor initializes a ProxySupervisor with defaults applied.
 func NewProxySupervisor(cfg ProxyConfig) (*ProxySupervisor, error) {
 	if cfg.Paths.ClaudeHome == "" {
-		paths, err := config.ResolvePaths("", "")
+		// Bundle-aware fallback (wp-kzl.2, Sycamore review): prefer
+		// ResolveDenPaths so a supervisor built without paths still resolves
+		// packaged bundles; fall back to the legacy checkout resolution only
+		// when bundle resolution fails.
+		paths, err := config.ResolveDenPaths("", "")
 		if err != nil {
-			return nil, err
+			paths, err = config.ResolvePaths("", "")
+			if err != nil {
+				return nil, err
+			}
 		}
 		cfg.Paths = paths
 	}
@@ -1688,10 +1695,13 @@ func (h *execBackendHandle) Wait(timeout time.Duration) error {
 }
 
 func (s *ProxySupervisor) defaultSpawnBackend(req SpawnBackendRequest) (BackendHandle, error) {
-	if s.cfg.Paths.RepoRoot == "" {
-		return nil, fmt.Errorf("wolfepack repo root not found; pass --repo <path>")
+	// Bundle-aware resolution (wp-kzl.2): honours the resolved ServerScriptPath
+	// when present, else the classic checkout layout. Unresolvable roots fail
+	// closed with an actionable message.
+	serverPy := wolfedenServerScript(s.cfg.Paths)
+	if serverPy == "" {
+		return nil, fmt.Errorf("wolfepack repo root not found; pass --repo <path> or set %s", config.EnvBundleRoot)
 	}
-	serverPy := filepath.Join(s.cfg.Paths.RepoRoot, "packages", "wolfeden", "server.py")
 	if _, err := os.Stat(serverPy); err != nil {
 		return nil, fmt.Errorf("WolfeDen server.py not found at %s", serverPy)
 	}

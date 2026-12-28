@@ -35,7 +35,9 @@ func newDenCmd() *cobra.Command {
 		Use:   "start",
 		Short: "Ensure WolfeDen is running in the background (via howl proxy by default)",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			paths, err := config.ResolvePaths(flagRepo, "")
+			// ResolveDenPaths (wp-kzl.2): packaged desktop bundles resolve
+			// alongside git checkouts; unusable --repo values fail closed.
+			paths, err := config.ResolveDenPaths(flagRepo, "")
 			if err != nil {
 				return err
 			}
@@ -68,7 +70,7 @@ func newDenCmd() *cobra.Command {
 		Use:   "serve",
 		Short: "Run the long-lived howl reverse proxy supervisor in the foreground",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			paths, err := config.ResolvePaths(flagRepo, "")
+			paths, err := config.ResolveDenPaths(flagRepo, "")
 			if err != nil {
 				return err
 			}
@@ -97,7 +99,10 @@ func newDenCmd() *cobra.Command {
 		Use:   "restart",
 		Short: "Perform a zero-downtime standby-then-promote backend restart",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			paths, err := config.ResolvePaths(flagRepo, "")
+			// ResolveDenPaths (wp-kzl.2, Sycamore review): restart resolves
+			// like start/serve/open — packaged bundles alongside git
+			// checkouts, and an unusable --repo fails closed.
+			paths, err := config.ResolveDenPaths(flagRepo, "")
 			if err != nil {
 				return err
 			}
@@ -115,7 +120,7 @@ func newDenCmd() *cobra.Command {
 		Use:   "open",
 		Short: "Start WolfeDen if needed and open it in Edge/Chrome app mode or your browser",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			paths, err := config.ResolvePaths(flagRepo, "")
+			paths, err := config.ResolveDenPaths(flagRepo, "")
 			if err != nil {
 				return err
 			}
@@ -150,10 +155,10 @@ func newDenCmd() *cobra.Command {
 			if jsonOut {
 				theme.DisableColor()
 			}
-			paths, err := config.ResolvePaths(flagRepo, "")
-			if err != nil {
-				return err
-			}
+			// Status is diagnostic: a bundle-resolution failure must not block
+			// reporting the live server, so keep whatever paths resolved and
+			// surface the hint as a line instead of an error (wp-kzl.2).
+			paths, resolveErr := config.ResolveDenPaths(flagRepo, "")
 			st := den.GetStatus(paths, host, port)
 			if jsonOut {
 				enc := json.NewEncoder(os.Stdout)
@@ -176,10 +181,18 @@ func newDenCmd() *cobra.Command {
 					fmt.Sprintf("  Cutovers     : %d", st.CutoverCount),
 				)
 			}
+			resLine := fmt.Sprintf("  Resources    : %s", denResourceMode(st))
+			if st.RepoRoot != "" {
+				resLine = fmt.Sprintf("  Resources    : %s (%s)", denResourceMode(st), st.RepoRoot)
+			}
 			lines = append(lines,
 				fmt.Sprintf("  Remote ngrok : enabled=%v domain=%s", st.NgrokEnabled, st.NgrokDomain),
 				fmt.Sprintf("  Default CWD  : %s", st.DefaultCwd),
+				resLine,
 			)
+			if resolveErr != nil {
+				lines = append(lines, fmt.Sprintf("  Resolve hint : %s", resolveErr))
+			}
 			fmt.Println(t.Box("WOLFEDEN STATUS", lines, theme.ColorCyan))
 			return nil
 		},
@@ -188,4 +201,17 @@ func newDenCmd() *cobra.Command {
 
 	denCmd.AddCommand(startCmd, serveCmd, restartCmd, openCmd, stopCmd, statusCmd, newLogsCmd())
 	return denCmd
+}
+
+// denResourceMode labels how WolfeDen resources resolved for the status box
+// (wp-kzl.2): a packaged desktop bundle, a development checkout, or nothing.
+func denResourceMode(st den.Status) string {
+	switch {
+	case st.RepoRoot == "":
+		return "not found"
+	case st.IsPackagedBundle:
+		return "packaged bundle"
+	default:
+		return "git checkout"
+	}
 }
