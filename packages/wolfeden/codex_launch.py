@@ -32,22 +32,37 @@ Parity with ``_spawn_agy_run_thread`` (wp-36c.12):
   ambiguous mode must not gain write access on the codex stack.
 
 Deliberately NOT assembled here (coordination, not guessing):
-- no ``--profile``/``-c`` overrides for a "wolfeden" headless profile and no
-  nested-native-subagent kill switch: the only config key verified against
-  codex-cli 0.179.0 in this repo is ``model_reasoning_effort=``. Sibling Bead
-  wp-36c.10 owns "lean headless plugin profile / verify actual supported
-  config keys"; those flags get added there once verified, never speculatively.
+- no nested-native-subagent kill switch and no other ``-c`` config overrides:
+  the only config key verified against codex-cli 0.179.0 in this repo is
+  ``model_reasoning_effort=`` (wp-36c.9 verified the ``-p`` profile flag only).
+  Sibling Bead wp-36c.10 owns "lean headless plugin profile / verify actual
+  supported config keys"; those flags get added there once verified, never
+  speculatively.
 - Pup sandbox/home handling and the wp-4y0.32 CODEX_HOME auth rule stay in
   server.py untouched; this module only assembles argv.
+
+wp-36c.9 (verified against ``codex exec --help`` on the installed codex-cli
+0.179.0): the headless "wolfeden" profile selection IS assembled here --
+``profile_args`` (default ``()``) carries ``["-p", "wolfeden"]`` right after
+``exec`` when (and only when) the dedicated Config Profile V2 file
+``<CODEX_HOME>/wolfeden.config.toml`` is synced and valid. Providers.py
+``codex_profile_args`` decides, from the codex home the child actually reads
+(``resolve_codex_profile_home``); server.py passes the result. ``-p
+<CONFIG_PROFILE_V2>`` layers ``$CODEX_HOME/<name>.config.toml`` on top of the
+base user config, and legacy ``[profiles.wolfeden]`` inside ``config.toml`` is
+a hard error -- so launches stay on the legacy-free Profile V2 file and never
+touch ``config.toml``. The default ``()`` keeps every existing caller's argv
+byte-identical.
 
 Verified codex-cli 0.179.0 flags (wp-4y0.32 notes in server.py): ``exec``,
 ``resume <thread_id>``, ``--skip-git-repo-check``, ``--json``,
 ``-s/--sandbox read-only|workspace-write``, ``--approve-for-me``, ``-m <model>``,
-``-c key=value``, ``-`` (prompt on stdin). ``-C <dir>`` / ``--add-dir <dir>``
-are the cwd / extra-directory flags (wp-36c.12). Ordering rule on a resume:
-exec-level flags must precede ``resume`` (``codex exec resume`` rejects them),
-while ``--skip-git-repo-check``/``--json`` follow the thread id there but lead
-a fresh run.
+``-c key=value``, ``-`` (prompt on stdin), ``-p <CONFIG_PROFILE_V2>``
+(wp-36c.9). ``-C <dir>`` / ``--add-dir <dir>`` are the cwd / extra-directory
+flags (wp-36c.12). Ordering rule on a resume: exec-level flags must precede
+``resume`` (``codex exec resume`` rejects them), while
+``--skip-git-repo-check``/``--json`` follow the thread id there but lead a
+fresh run. ``profile_args`` are exec-level and lead both forms.
 
 wp-36c.15 (brg_3bf0cf5185): the installed CLI's parser treats ``--sandbox``
 and ``--approve-for-me`` as MUTUALLY EXCLUSIVE -- combining them is an instant
@@ -146,7 +161,7 @@ def validate_launch_cwd(cwd):
 
 def build_codex_exec_args(*, codex_bin, permission_mode, cwd,
                           additional_dirs=(), model="", effort="",
-                          thread_id=None):
+                          thread_id=None, profile_args=()):
     """Assemble the full ``codex exec`` argv (wp-36c.12; AGY parity, fail closed).
 
     ``thread_id`` must be pre-validated by the caller (server.py resolves it
@@ -155,8 +170,13 @@ def build_codex_exec_args(*, codex_bin, permission_mode, cwd,
     resolved values (``providers.resolve_codex_model`` /
     ``resolve_codex_effort``); empty strings omit their flags. The prompt is
     always delivered on stdin via ``-`` (never argv; Windows 32k arg limit).
-    The assembled argv is re-checked for mutually exclusive permission flags
-    before it is returned (wp-36c.15 backstop).
+    ``profile_args`` (wp-36c.9; default ``()``) are the exec-level profile
+    selection flags -- ``["-p", "wolfeden"]`` when the dedicated Profile V2
+    file is synced -- emitted right after ``exec`` (before ``resume`` on the
+    resume form, before ``--skip-git-repo-check`` on a fresh run); the default
+    keeps existing callers byte-identical. The assembled argv is re-checked
+    for mutually exclusive permission flags before it is returned (wp-36c.15
+    backstop).
     """
     sandbox_args, approval_args = resolve_permission_args(permission_mode)
     work_dir = validate_launch_cwd(cwd)
@@ -170,7 +190,9 @@ def build_codex_exec_args(*, codex_bin, permission_mode, cwd,
         extra = str(extra_dir).strip()
         if extra:
             add_dir_args += [ADD_DIR_FLAG, extra]
-    c = [str(codex_bin), "exec"]
+    # wp-36c.9: profile selection is exec-level -- it leads both forms (right
+    # after ``exec``, before ``resume`` / ``--skip-git-repo-check``).
+    c = [str(codex_bin), "exec"] + list(profile_args or ())
     tid = str(thread_id).strip() if thread_id else ""
     if tid:
         # Resume: exec-level flags BEFORE `resume` (codex exec resume rejects

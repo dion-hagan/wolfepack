@@ -15,7 +15,11 @@ rendered through ``_render_text``) fan out to **all three** providers:
 
 - Claude Code:   ``~/.claude/rules/wolfepack-standing-rules.md``
 - Antigravity:   ``~/.gemini/config/plugins/wolfepack/rules/AGENTS.md``
-- Codex CLI:     managed marker block inside ``~/.codex/AGENTS.md``
+- Codex CLI:     managed marker block inside ``~/.codex/AGENTS.md``, plus the
+                  dedicated Profile V2 file ``~/.codex/wolfeden.config.toml``
+                  (wp-36c.9: CLAUDE.md project-doc fallback + 128 KiB cap, so
+                  headless ``codex exec -p wolfeden`` launches read CLAUDE.md
+                  without ever touching ``~/.codex/config.toml``)
 
 Usage:
     python scripts/sync-skills.py                 # Sync all skills to all detected providers
@@ -50,6 +54,21 @@ AGY_RULES_TEMPLATE = REPO_DIR / "templates" / "antigravity-plugin-AGENTS.md"
 # so user notes in that file are preserved untouched (see ``memory_store.py``).
 STANDING_RULES_MARKER_START = "<!-- WOLFE_STANDING_RULES_START -->"
 STANDING_RULES_MARKER_END = "<!-- WOLFE_STANDING_RULES_END -->"
+
+# wp-36c.9: the dedicated Codex Profile V2 file for headless WolfeDen launches,
+# synced as a managed TOML comment block inside ``~/.codex/wolfeden.config.toml``.
+# ``~/.codex/config.toml`` (the user's interactive config) is never touched.
+# Headless launches select it with ``-p wolfeden`` (providers.py / server.py);
+# user-defined managed keys outside the block or invalid TOML cause the sync
+# to leave the file untouched (status ``skipped_user_defined``).
+CODEX_PROFILE_NAME = "wolfeden"
+CODEX_PROFILE_FILENAME = f"{CODEX_PROFILE_NAME}.config.toml"
+CODEX_PROFILE_MANAGED_KEYS = (
+    "project_doc_fallback_filenames",
+    "project_doc_max_bytes",
+)
+CODEX_PROFILE_MARKER_START = "# WOLFE_CODEX_PROFILE_START (managed by wolfepack sync-skills.py)"
+CODEX_PROFILE_MARKER_END = "# WOLFE_CODEX_PROFILE_END"
 
 VALID_TARGETS = ("claude", "antigravity", "codex")
 # Skills retired from the canonical repo: a full sync prunes their stale copies
@@ -629,6 +648,107 @@ def _sync_managed_block_file(
     return {"status": "installed", "path": str(dst)}
 
 
+def _build_codex_profile_body() -> str:
+    """The managed top-level Profile V2 TOML body for ``wolfeden.config.toml`` (wp-36c.9).
+
+    ``codex-cli 0.179.0`` reads ``-p wolfeden`` from
+    ``<CODEX_HOME>/wolfeden.config.toml`` (Config Profile V2) rather than legacy
+    ``[profiles.wolfeden]`` in ``config.toml``. ``project_doc_fallback_filenames``
+    makes codex fall back to ``CLAUDE.md`` when a project has no ``AGENTS.md``;
+    ``project_doc_max_bytes`` raises the project-doc read cap to 128 KiB so a
+    large CLAUDE.md is read in full.
+    """
+    return (
+        'project_doc_fallback_filenames = ["CLAUDE.md"]\n'
+        "project_doc_max_bytes = 131072\n"
+    )
+
+
+def _strip_codex_profile_block(existing: str) -> str:
+    """Return ``existing`` with any managed codex-profile block removed."""
+    norm = _normalize_text(existing)
+    start = norm.find(CODEX_PROFILE_MARKER_START)
+    if start != -1:
+        end = norm.find(CODEX_PROFILE_MARKER_END, start)
+        norm = norm[:start] + (norm[end + len(CODEX_PROFILE_MARKER_END):] if end != -1 else "")
+    return norm
+
+
+def _parse_toml_or_none(text: str) -> dict[str, Any] | None:
+    """Parse TOML via stdlib ``tomllib`` (returns ``None`` on Python < 3.11)."""
+    try:
+        import tomllib
+    except ModuleNotFoundError:  # pragma: no cover - Python < 3.11
+        return None
+    return tomllib.loads(text)
+
+
+def _codex_profile_user_defined(existing: str) -> bool:
+    """True when ``existing`` cannot be safely managed without overriding user config (wp-36c.9).
+
+    Returns ``True`` if content outside the managed block is malformed TOML or
+    already defines either managed top-level key (``project_doc_fallback_filenames``
+    or ``project_doc_max_bytes``).
+    """
+    outside = _strip_codex_profile_block(existing)
+    try:
+        parsed = _parse_toml_or_none(outside)
+    except ValueError:  # tomllib.TOMLDecodeError
+        return True
+    if parsed is not None:
+        return any(k in parsed for k in CODEX_PROFILE_MANAGED_KEYS)
+    # Fallback when tomllib is unavailable (Python < 3.11): check top-level lines
+    # before the first TOML table header.
+    top_level = re.split(r"^\s*\[", outside, maxsplit=1, flags=re.MULTILINE)[0]
+    key_pat = re.compile(
+        r"^\s*(?:" + "|".join(re.escape(k) for k in CODEX_PROFILE_MANAGED_KEYS) + r")\s*=",
+        re.MULTILINE,
+    )
+    return bool(key_pat.search(top_level))
+
+
+def _sync_codex_profile(dst: Path, *, dry_run: bool, check_only: bool) -> dict[str, Any]:
+    """Sync the dedicated Profile V2 file ``~/.codex/wolfeden.config.toml`` (wp-36c.9).
+
+    Preserves user-authored keys outside the managed comment block and never
+    modifies ``~/.codex/config.toml``. Validates both the existing file outside
+    the block and the merged candidate with ``tomllib.loads`` so a malformed or
+    conflicting user file is never corrupted (status ``skipped_user_defined``,
+    never drift).
+    """
+    desired_body = _build_codex_profile_body()
+    if dst.is_file():
+        try:
+            existing = dst.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return {"status": "skipped_user_defined", "path": str(dst)}
+        if _codex_profile_user_defined(existing):
+            return {"status": "skipped_user_defined", "path": str(dst)}
+        candidate = _upsert_managed_block(
+            existing,
+            _normalize_text(desired_body).rstrip(),
+            CODEX_PROFILE_MARKER_START,
+            CODEX_PROFILE_MARKER_END,
+        )
+        try:
+            parsed_candidate = _parse_toml_or_none(candidate)
+        except ValueError:  # tomllib.TOMLDecodeError
+            return {"status": "skipped_user_defined", "path": str(dst)}
+        if parsed_candidate is not None and (
+            parsed_candidate.get("project_doc_fallback_filenames") != ["CLAUDE.md"]
+            or parsed_candidate.get("project_doc_max_bytes") != 131072
+        ):
+            return {"status": "skipped_user_defined", "path": str(dst)}
+    return _sync_managed_block_file(
+        desired_body,
+        dst,
+        start_marker=CODEX_PROFILE_MARKER_START,
+        end_marker=CODEX_PROFILE_MARKER_END,
+        dry_run=dry_run,
+        check_only=check_only,
+    )
+
+
 def resolve_targets(
     explicit_targets: list[str] | None,
     *,
@@ -828,6 +948,16 @@ def sync_skills(
             target_report["standing_rules"] = codex_rules_res
             if codex_rules_res["status"] in ("missing", "drifted"):
                 has_drift = True
+            # wp-36c.9: dedicated Profile V2 file for headless launches;
+            # never modify config.toml (the user's interactive Codex config).
+            codex_profile_res = _sync_codex_profile(
+                resolved_codex / CODEX_PROFILE_FILENAME,
+                dry_run=dry_run,
+                check_only=check_only,
+            )
+            target_report["codex_profile"] = codex_profile_res
+            if codex_profile_res["status"] in ("missing", "drifted"):
+                has_drift = True
         else:
             continue
 
@@ -897,6 +1027,8 @@ def _print_human_report(report: dict[str, Any], *, check_only: bool, dry_run: bo
             print(f"    rules/AGENTS.md : {trep['plugin_rules']['status']} ({trep['plugin_rules']['path']})")
         if "standing_rules" in trep:
             print(f"    standing_rules  : {trep['standing_rules']['status']} ({trep['standing_rules']['path']})")
+        if "codex_profile" in trep:
+            print(f"    codex_profile   : {trep['codex_profile']['status']} ({trep['codex_profile']['path']})")
         for sname, sres in trep["skills"].items():
             extra = f" (backup: {sres['backup']})" if sres.get("backup") else ""
             print(f"    {sname:<18}: {sres['status']}{extra}")

@@ -17,8 +17,10 @@ Covers:
    and resume invocations across every permission mode, the explicit ``-C
    <cwd>``, repeated ``--add-dir`` pairs for the effective additional dirs,
    ``-m``/``-c model_reasoning_effort=`` only when resolved, the stdin ``-``
-   prompt, and the resume ordering rule (exec-level flags BEFORE ``resume``,
-   ``--skip-git-repo-check``/``--json`` after the thread id).
+   prompt, the resume ordering rule (exec-level flags BEFORE ``resume``,
+   ``--skip-git-repo-check``/``--json`` after the thread id), and the wp-36c.9
+   exec-level ``profile_args`` (``-p wolfeden``) placement in both forms with
+   the default keeping the argv byte-identical.
 4. End-to-end through ``server._spawn_codex_run_thread`` (fake Popen, real
    pump/reaper): the argv shape per mode matches the helper; Popen ``cwd``
    kwarg is the validated cwd; ``--add-dir`` propagates from
@@ -32,7 +34,9 @@ Covers:
 
 Hermetic: no real codex/agy/claude binary is ever invoked, no network, and no
 host agent state (``tests._isolation`` sandbox + temp dirs; ``pathlib.Path.home``
-patched for the CODEX_HOME probe). Scope note: the argv builder inside
+patched for the CODEX_HOME probe; ``CODEX_HOME`` pinned in the spawn base to a
+temp dir with no Profile V2 file, wp-36c.9, so the host ``~/.codex`` can never
+flip argv). Scope note: the argv builder inside
 ``providers.run_provider_prompt`` is a separate surface, untouched here, and is
 asserted in ``test_codex_cli_transport.py`` (TestProvidersCodexDispatch).
 """
@@ -41,6 +45,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import pathlib
 import sys
 import tempfile
@@ -313,6 +318,39 @@ class TestBuildCodexExecArgs(unittest.TestCase):
         self.assertNotIn(codex_launch.ADD_DIR_FLAG, argv_default)
         self.assertEqual(argv_default, argv_none)
 
+    def test_profile_args_lead_both_forms_without_disturbing_the_shape(self):
+        # wp-36c.9: the dedicated Profile V2 selection rides right after
+        # `exec` -- before --skip-git-repo-check on a fresh run, before
+        # `resume` on the resume form -- while -C/--add-dir keep their
+        # wp-36c.12 positions and the writable tier keeps --approve-for-me
+        # alone (wp-36c.15).
+        extra = self.root / "extra-profile"
+        extra.mkdir(exist_ok=True)
+        profile = ["-p", "wolfeden"]
+        fresh = self._build(profile_args=profile, additional_dirs=[str(extra)])
+        self.assertEqual(fresh, [
+            "codex", "exec", "-p", "wolfeden", "--skip-git-repo-check",
+            "--json", "--approve-for-me", "-C", str(self.work),
+            "--add-dir", str(extra), "-",
+        ])
+        resume = self._build(profile_args=profile, thread_id=THREAD,
+                             additional_dirs=[str(extra)])
+        self.assertEqual(resume, [
+            "codex", "exec", "-p", "wolfeden", "--approve-for-me",
+            "-C", str(self.work), "--add-dir", str(extra),
+            "resume", THREAD, "--skip-git-repo-check", "--json", "-",
+        ])
+
+    def test_default_profile_args_keep_the_argv_unchanged(self):
+        for tid in (None, THREAD):
+            with self.subTest(resume=tid is not None):
+                implicit = self._build(thread_id=tid)
+                explicit = self._build(thread_id=tid, profile_args=())
+                none = self._build(thread_id=tid, profile_args=None)
+                self.assertEqual(implicit, explicit)
+                self.assertEqual(implicit, none)
+                self.assertNotIn("-p", implicit)
+
     def test_empty_model_and_effort_omit_their_flags(self):
         argv = self._build()
         self.assertNotIn("-m", argv)
@@ -358,6 +396,13 @@ class _CodexLaunchParityBase(unittest.TestCase):
         stack(mock.patch.object(_server, "RUNS_DIR", self.runs_dir))
         stack(mock.patch.object(_server, "EXTRA_RUNS_DIRS", []))
         stack(mock.patch.object(_server._providers, "_find_codex_bin", return_value="codex"))
+        # wp-36c.9 hermeticity: the spawn resolves the `-p wolfeden` Profile V2
+        # flag against CODEX_HOME; the mocked _thread_env carries none, so pin
+        # os.environ at a temp dir with no wolfeden.config.toml -- the host's
+        # real ~/.codex can never flip argv (test_planted_profile_v2_file...
+        # plants the managed file there deliberately).
+        stack(mock.patch.dict(os.environ,
+                              {"CODEX_HOME": str(self.root / "codex-home")}))
         # Deterministic argv: model/effort pass through to the flags verbatim.
         stack(mock.patch.object(_server._providers, "resolve_codex_model",
                                 side_effect=lambda m: m))
@@ -497,6 +542,38 @@ class TestSpawnCodexLaunchParity(_CodexLaunchParityBase):
         # wp-36c.15: the default writable tier leads with --approve-for-me
         # alone (no --sandbox -- the installed CLI conflicts the two).
         self.assertLess(argv.index("--skip-git-repo-check"), argv.index("--approve-for-me"))
+
+    def test_planted_profile_v2_file_selects_the_dedicated_profile(self):
+        # wp-36c.9: the spawn resolves `-p wolfeden` against the codex home the
+        # child actually reads (CODEX_HOME, pinned hermetically in the base to
+        # a dir with no Profile V2 file). Without it argv is unchanged; once
+        # the managed wolfeden.config.toml exists, the flag leads right after
+        # `exec` -- on the fresh AND the resume form (exec-level placement).
+        m_popen, _ = self._spawn_and_capture("parity-noprofile")
+        self.assertNotIn("-p", list(m_popen.call_args.args[0]))
+
+        profile_home = self.root / "codex-home"
+        profile_home.mkdir()
+        (profile_home / "wolfeden.config.toml").write_text(
+            "# WOLFE_CODEX_PROFILE_START (managed by wolfepack sync-skills.py)\n"
+            'project_doc_fallback_filenames = ["CLAUDE.md"]\n'
+            "project_doc_max_bytes = 131072\n"
+            "# WOLFE_CODEX_PROFILE_END\n",
+            encoding="utf-8")
+        m_popen, _ = self._spawn_and_capture("parity-profile")
+        argv = list(m_popen.call_args.args[0])
+        self.assertEqual(argv[:4], ["codex", "exec", "-p", "wolfeden"])
+        self.assertNotIn("-p", argv[4:])
+        self.assertEqual(argv[-1], "-")
+
+        m_popen, _ = self._spawn_and_capture(
+            "parity-profile-resume",
+            stdout_lines=[_thread_started(THREAD), _turn_completed()],
+            existing_thread_id=THREAD)
+        argv = list(m_popen.call_args.args[0])
+        self.assertEqual(argv[:4], ["codex", "exec", "-p", "wolfeden"])
+        self.assertLess(argv.index("-p"), argv.index("resume"))
+        self.assertGreater(argv.index("--skip-git-repo-check"), argv.index("resume"))
 
     def test_additional_dirs_propagate_via_add_dir_from_project_settings(self):
         # AGY parity: permissions.get_effective_additional_dirs(cwd=cwd) feeds

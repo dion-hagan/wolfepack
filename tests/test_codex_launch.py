@@ -20,6 +20,12 @@ These tests pin the fixed contract of ``codex_launch``:
 3. ``danger-full-access`` and the removed ``--full-auto`` are never emitted.
 4. ``build_codex_exec_args`` refuses (ValueError) to assemble a conflicting
    argv even if a future tier edit recombines the two flag sets.
+5. wp-36c.9: the optional ``profile_args`` parameter (default ``()``) carries
+   the exec-level profile selection -- ``["-p", "wolfeden"]`` when the
+   dedicated Config Profile V2 file is synced -- right after ``exec`` in both
+   the fresh and resume forms, leaving every other argv position untouched
+   and never recombining the wp-36c.15 flag sets. The default keeps every
+   existing caller's argv byte-identical.
 
 Hermetic: pure argv assembly only -- no codex binary, no server import, no
 host state (``codex_launch`` is stdlib-only).
@@ -168,6 +174,79 @@ class TestConflictBackstop(unittest.TestCase):
         with self.assertRaises(ValueError):
             codex_launch._assert_no_permission_conflict(
                 ["codex", "exec", "-s", "read-only", "--approve-for-me", "-"])
+
+
+class TestProfileArgsPlacement(_ArgvMatrixBase):
+    """wp-36c.9: the optional ``profile_args`` parameter carries the exec-level
+    profile selection (``["-p", "wolfeden"]``) right after ``exec`` -- before
+    ``resume`` on the resume form, before ``--skip-git-repo-check`` on a fresh
+    run -- without disturbing the wp-36c.12/-15 argv shapes."""
+
+    PROFILE_ARGS = ["-p", "wolfeden"]
+
+    def _build_profile(self, mode, thread_id=None):
+        return codex_launch.build_codex_exec_args(
+            codex_bin="codex", permission_mode=mode, cwd=str(self.work),
+            model="m-1", effort="medium", thread_id=thread_id,
+            profile_args=self.PROFILE_ARGS)
+
+    def test_default_keeps_every_existing_callers_argv_byte_identical(self):
+        for mode in ("plan", "acceptEdits", None):
+            for tid in (None, "resume-thread"):  # fresh + resume forms
+                with self.subTest(mode=mode, resume=tid is not None):
+                    implicit = self._build(mode, thread_id=tid)
+                    explicit = codex_launch.build_codex_exec_args(
+                        codex_bin="codex", permission_mode=mode,
+                        cwd=str(self.work), model="m-1", effort="medium",
+                        thread_id=tid, profile_args=())
+                    none = codex_launch.build_codex_exec_args(
+                        codex_bin="codex", permission_mode=mode,
+                        cwd=str(self.work), model="m-1", effort="medium",
+                        thread_id=tid, profile_args=None)
+                    self.assertEqual(implicit, explicit)
+                    self.assertEqual(implicit, none)
+                    self.assertNotIn("-p", implicit)
+
+    def test_profile_args_lead_both_forms_right_after_exec(self):
+        fresh = self._build_profile("acceptEdits")
+        self.assertEqual(fresh[:4], ["codex", "exec", "-p", "wolfeden"])
+        # Fresh form: -p precedes --skip-git-repo-check/--json.
+        self.assertLess(fresh.index("-p"), fresh.index("--skip-git-repo-check"))
+        self.assertIn("-C", fresh)
+
+        resume = self._build_profile("acceptEdits", thread_id="resume-thread")
+        self.assertEqual(resume[:4], ["codex", "exec", "-p", "wolfeden"])
+        # Exec-level rule (wp-4y0.32): -p, the permission flags and -C precede
+        # `resume`; --skip-git-repo-check follows the thread id there.
+        self.assertLess(resume.index("-p"), resume.index("resume"))
+        self.assertLess(resume.index("--approve-for-me"), resume.index("resume"))
+        self.assertLess(resume.index("-C"), resume.index("resume"))
+        self.assertGreater(resume.index("--skip-git-repo-check"), resume.index("resume"))
+
+    def test_profile_args_do_not_disturb_the_rest_of_the_argv(self):
+        for mode in ("plan", "acceptEdits"):
+            for tid in (None, "resume-thread"):
+                with self.subTest(mode=mode, resume=tid is not None):
+                    plain = self._build(mode, thread_id=tid)
+                    profiled = self._build_profile(mode, thread_id=tid)
+                    # Identical argv except the two tokens inserted at index 2.
+                    self.assertEqual(profiled[:2], plain[:2])
+                    self.assertEqual(profiled[2:4], self.PROFILE_ARGS)
+                    self.assertEqual(profiled[4:], plain[2:])
+
+    def test_profile_args_never_trip_the_wp_36c_15_conflict_guard(self):
+        # -p is a profile selection, not a permission flag: across the whole
+        # mode matrix and both forms it must not recombine --sandbox with
+        # --approve-for-me (the builder's backstop would raise ValueError).
+        for mode in ALL_MODES:
+            for tid in (None, "resume-thread"):
+                with self.subTest(mode=mode, resume=tid is not None):
+                    argv = self._build_profile(mode, thread_id=tid)
+                    has_sandbox = any(t in codex_launch.SANDBOX_FLAGS for t in argv)
+                    has_preset = any(t in codex_launch.APPROVAL_PRESET_FLAGS for t in argv)
+                    self.assertFalse(
+                        has_sandbox and has_preset,
+                        "conflicting argv for mode %r resume=%r: %r" % (mode, tid, argv))
 
 
 if __name__ == "__main__":

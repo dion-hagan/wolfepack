@@ -27,6 +27,11 @@ Covers the acceptance criteria for the P0 billing fix:
 9. wp-4y0.30 Pup ``OPENAI_API_KEY`` gating: a credential-less codex Pup keeps
    only the OpenAI key (providers.py parity); a non-codex model never inherits
    it.
+10. wp-36c.9 dedicated profile: headless launches carry ``-p wolfeden`` only
+    when the Profile V2 ``wolfeden.config.toml`` is present and valid in the
+    codex home the child process reads AND ``config.toml`` has no legacy
+    ``wolfeden`` profile conflict; every argv test pins ``CODEX_HOME`` to a
+    planted temp dir so the real host ``~/.codex`` can never flip a result.
 
 Every test is hermetic: no real codex/agy/claude binary is ever invoked, no
 network is touched, and no user home-directory agent state (Claude, Codex or
@@ -355,6 +360,10 @@ class _CodexTransportTestBase(unittest.TestCase):
                 "WOLFEPACK_BRIDGE_LOG_PATH": str(self.bridge_log),
                 "WOLFEPACK_RUNTIME_TOKENS_PATH": str(self.tokens_path),
                 "WOLFEDEN_PROJECTS_DIRS": "",
+                # wp-36c.9 hermeticity: the codex profile flag depends only on
+                # this planted CODEX_HOME (absent unless a test plants one),
+                # never on the real host ~/.codex.
+                "CODEX_HOME": str(self.root / "codex-home"),
             },
         ))
         # Generous inline budget so a test deterministically observes the
@@ -532,6 +541,14 @@ class TestProvidersCodexDispatch(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.cwd = str(pathlib.Path(self._tmp.name))
         self.addCleanup(self._tmp.cleanup)
+        # wp-36c.9 hermeticity: the profile flag depends only on this planted
+        # CODEX_HOME (absent unless a test plants one), never on the real host
+        # ~/.codex.
+        self.codex_home = pathlib.Path(self._tmp.name) / "codex-home"
+        self._codex_env = contextlib.ExitStack()
+        self.addCleanup(self._codex_env.close)
+        self._codex_env.enter_context(mock.patch.dict(
+            os.environ, {"CODEX_HOME": str(self.codex_home)}))
 
     def test_missing_binary_refuses_to_bill_openrouter(self):
         with mock.patch.object(_providers, "_find_codex_bin", return_value=None), \
@@ -711,6 +728,192 @@ class TestProvidersCodexDispatch(unittest.TestCase):
         self.assertIn("text", kinds)
         self.assertTrue(_wait_for(lambda: proc.stdin.getvalue() == "Native e2e prompt"),
                         "prompt was never written to codex stdin")
+
+
+# ---------------------------------------------------------------------------
+# 4b. wp-36c.9 dedicated `-p wolfeden` profile flag (providers.py dispatch)
+# ---------------------------------------------------------------------------
+
+_PROFILE_CONFIG_BODY = (
+    'project_doc_fallback_filenames = ["CLAUDE.md"]\n'
+    "project_doc_max_bytes = 131072\n"
+)
+
+
+class TestCodexWolfedenProfileFlag(unittest.TestCase):
+    """The headless dispatch carries ``-p wolfeden`` only when Profile V2
+    ``wolfeden.config.toml`` is valid in the codex home the child process reads
+    and ``config.toml`` defines no legacy conflict; explicit ``-m`` / ``-c``
+    overrides are always kept."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(self._tmp.cleanup)
+        self.cwd = str(pathlib.Path(self._tmp.name))
+        self.codex_home = pathlib.Path(self._tmp.name) / "codex-home"
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        # Hermetic on two axes: CODEX_HOME is a planted temp dir (absent unless
+        # a test plants the profile there), and the tier/role vars are pinned
+        # empty so an inherited Pup-sandbox role can never scrub the env or
+        # redirect profile resolution into a sandbox home.
+        stack.enter_context(mock.patch.dict(os.environ, {
+            "CODEX_HOME": str(self.codex_home),
+            "WOLFEDEN_TIER": "",
+            "WOLFEDEN_ROLE": "",
+        }))
+
+    def plant_codex_profile(self):
+        self.codex_home.mkdir(parents=True, exist_ok=True)
+        (self.codex_home / "wolfeden.config.toml").write_text(_PROFILE_CONFIG_BODY, encoding="utf-8")
+
+    def _capture_argv(self, **kwargs):
+        captured = {}
+
+        def fake_stream(argv, cwd, env, timeout, input_text=None, on_event=None, stop_event=None):
+            captured["argv"] = list(argv)
+            return (True, "ok", None, CODEX_THREAD)
+
+        # on_event is what selects the streaming seam (`streaming = on_event is
+        # not None`), the same one the sibling dispatch tests mock.
+        with mock.patch.object(_providers, "_find_codex_bin", return_value="codex"), \
+             mock.patch.object(_providers, "_run_streaming_subprocess", side_effect=fake_stream):
+            _providers.run_provider_prompt(
+                "codex-mini", "go", self.cwd, on_event=lambda ev: None, **kwargs)
+        return captured["argv"]
+
+    def test_fresh_launch_carries_profile_flag_and_keeps_explicit_overrides(self):
+        self.plant_codex_profile()
+        argv = self._capture_argv(effort="medium")
+        self.assertEqual(argv, [
+            "codex", "exec", "-p", "wolfeden", "--skip-git-repo-check", "--json", "--approve-for-me",
+            "-m", "gpt-6-luna", "-c", "model_reasoning_effort=medium", "-",
+        ])
+
+    def test_resume_launch_carries_profile_flag_before_resume(self):
+        self.plant_codex_profile()
+        argv = self._capture_argv(session_id=CODEX_THREAD, effort="high")
+        self.assertIn("resume", argv)
+        self.assertEqual(argv[:6], [
+            "codex", "exec", "-p", "wolfeden", "--approve-for-me", "resume",
+        ])
+        self.assertEqual(argv[argv.index("resume") + 1], CODEX_THREAD)
+        # Explicit overrides survive the profile flag.
+        self.assertEqual(argv[argv.index("-m") + 1], "gpt-6-luna")
+        self.assertIn("model_reasoning_effort=high", argv)
+
+    def test_absent_profile_keeps_argv_byte_identical(self):
+        argv = self._capture_argv(effort="medium")
+        self.assertNotIn("-p", argv)
+        self.assertEqual(argv, [
+            "codex", "exec", "--skip-git-repo-check", "--json", "--approve-for-me",
+            "-m", "gpt-6-luna", "-c", "model_reasoning_effort=medium", "-",
+        ])
+
+    def test_profile_in_a_different_codex_home_is_not_used(self):
+        # CODEX_HOME wins over any other candidate location: a profile planted
+        # elsewhere must not flip the flag while the planted CODEX_HOME is bare.
+        other = pathlib.Path(self._tmp.name) / "other-home" / ".codex"
+        other.mkdir(parents=True, exist_ok=True)
+        (other / "wolfeden.config.toml").write_text(_PROFILE_CONFIG_BODY, encoding="utf-8")
+        argv = self._capture_argv()
+        self.assertNotIn("-p", argv)
+
+    def test_user_owned_profile_without_marker_or_keys_is_not_activated(self):
+        # Ash should-fix regression (wp-36c.9): a wolfeden.config.toml the
+        # wolfepack sync never wrote -- no managed marker, no managed key -- is
+        # the user's own file and must NOT flip -p wolfeden.
+        self.codex_home.mkdir(parents=True, exist_ok=True)
+        (self.codex_home / "wolfeden.config.toml").write_text(
+            'model = "o3"\n[features]\nmulti_agent = true\n', encoding="utf-8")
+        self.assertFalse(_providers.codex_wolfeden_profile_available())
+        self.assertEqual(_providers.codex_profile_args(), [])
+        self.assertNotIn("-p", self._capture_argv())
+        # A managed key WITHOUT the marker still activates: the sync leaves a
+        # user-defined managed key alone (skipped_user_defined), but the file
+        # does configure the project-doc keys the profile exists for.
+        (self.codex_home / "wolfeden.config.toml").write_text(
+            "project_doc_max_bytes = 8192\n", encoding="utf-8")
+        self.assertTrue(_providers.codex_wolfeden_profile_available())
+        self.assertEqual(_providers.codex_profile_args(), ["-p", "wolfeden"])
+
+    def test_resolve_codex_profile_home_precedence(self):
+        # Ash should-fix: one shared resolver for both call sites -- env
+        # CODEX_HOME wins, then the Pup sandbox's .codex, then None (the
+        # availability helper falls back to os.environ / ~/.codex).
+        sandbox = pathlib.Path(self._tmp.name) / "sandbox"
+        self.assertEqual(
+            _providers.resolve_codex_profile_home({"CODEX_HOME": "  /tmp/ch  "}),
+            "/tmp/ch")
+        self.assertEqual(
+            _providers.resolve_codex_profile_home({"CODEX_HOME": ""}, pup_sandbox_home=str(sandbox)),
+            str(sandbox / ".codex"))
+        self.assertEqual(
+            _providers.resolve_codex_profile_home(
+                {"CODEX_HOME": str(self.codex_home)}, pup_sandbox_home=str(sandbox)),
+            str(self.codex_home))
+        self.assertIsNone(_providers.resolve_codex_profile_home({}, pup_sandbox_home=None))
+        self.assertIsNone(_providers.resolve_codex_profile_home(None))
+
+    def test_helper_resolution_precedence_and_fail_open(self):
+        base = pathlib.Path(self._tmp.name)
+        planted = base / "planted"
+        planted.mkdir(parents=True, exist_ok=True)
+        (planted / "wolfeden.config.toml").write_text(_PROFILE_CONFIG_BODY, encoding="utf-8")
+        # Explicit codex_home argument wins.
+        self.assertTrue(_providers.codex_wolfeden_profile_available(str(planted)))
+        self.assertEqual(_providers.codex_profile_args(str(planted)), ["-p", "wolfeden"])
+
+        # Benign config.toml (other profiles / commented legacy) stays green.
+        benign = base / "benign"
+        benign.mkdir(parents=True, exist_ok=True)
+        (benign / "wolfeden.config.toml").write_text(_PROFILE_CONFIG_BODY, encoding="utf-8")
+        (benign / "config.toml").write_text(
+            '# [profiles.wolfeden]\n# profile = "wolfeden"\n[profiles.mine]\nmodel = "o3"\n',
+            encoding="utf-8",
+        )
+        self.assertTrue(_providers.codex_wolfeden_profile_available(str(benign)))
+        self.assertEqual(_providers.codex_profile_args(str(benign)), ["-p", "wolfeden"])
+
+        # Bare dir / missing dir / legacy-only config.toml all fail open to [].
+        bare = base / "bare"
+        bare.mkdir(parents=True, exist_ok=True)
+        self.assertFalse(_providers.codex_wolfeden_profile_available(str(bare)))
+        self.assertFalse(_providers.codex_wolfeden_profile_available(str(planted / "nope")))
+        self.assertEqual(_providers.codex_profile_args(str(bare)), [])
+        legacy_only = base / "legacy-only"
+        legacy_only.mkdir(parents=True, exist_ok=True)
+        (legacy_only / "config.toml").write_text(
+            '[profiles.wolfeden]\nproject_doc_max_bytes = 131072\n', encoding="utf-8")
+        self.assertFalse(_providers.codex_wolfeden_profile_available(str(legacy_only)))
+
+        # Empty, invalid TOML, or directory in place of wolfeden.config.toml fails open.
+        empty = base / "empty"
+        empty.mkdir(parents=True, exist_ok=True)
+        (empty / "wolfeden.config.toml").write_text("  \n", encoding="utf-8")
+        self.assertFalse(_providers.codex_wolfeden_profile_available(str(empty)))
+        corrupt = base / "corrupt"
+        corrupt.mkdir(parents=True, exist_ok=True)
+        (corrupt / "wolfeden.config.toml").write_text('model = ["unclosed\n', encoding="utf-8")
+        self.assertFalse(_providers.codex_wolfeden_profile_available(str(corrupt)))
+        weird = base / "weird"
+        (weird / "wolfeden.config.toml").mkdir(parents=True, exist_ok=True)
+        self.assertFalse(_providers.codex_wolfeden_profile_available(str(weird)))
+
+        # Legacy conflict in config.toml disables -p wolfeden even when wolfeden.config.toml exists.
+        for name, cfg_text in (
+            ("conflict-table", '[profiles.wolfeden]\nproject_doc_max_bytes = 8192\n'),
+            ("conflict-dotted", 'profiles.wolfeden.model = "o3"\n'),
+            ("conflict-key", 'profile = "wolfeden"\n'),
+            ("conflict-malformed", '[profiles.wolfeden]\nbroken = [1, 2\n'),
+        ):
+            with self.subTest(conflict=name):
+                d = base / name
+                d.mkdir(parents=True, exist_ok=True)
+                (d / "wolfeden.config.toml").write_text(_PROFILE_CONFIG_BODY, encoding="utf-8")
+                (d / "config.toml").write_text(cfg_text, encoding="utf-8")
+                self.assertFalse(_providers.codex_wolfeden_profile_available(str(d)))
+                self.assertEqual(_providers.codex_profile_args(str(d)), [])
 
 
 # ---------------------------------------------------------------------------
@@ -997,6 +1200,85 @@ class TestSpawnCodexRunThread(_CodexTransportTestBase):
         self.assertNotIn("harness:beta-nobin", _server._ACTIVE_PROVIDER_RUNS)
         # Nothing was launched: not even the first user event was written.
         self.assertFalse((self.runs_dir / "beta-nobin.events.jsonl").exists())
+
+
+# ---------------------------------------------------------------------------
+# wp-36c.9: `_spawn_codex_run_thread` carries `-p wolfeden` only when the
+# synced block is visible in the codex config the child process reads.
+# ---------------------------------------------------------------------------
+
+class TestSpawnCodexRunThreadProfileFlag(_CodexTransportTestBase):
+    """The base class pins ``CODEX_HOME`` at ``<tmp>/codex-home``; the flag
+    follows whatever config sits there (or nowhere)."""
+
+    def _plant(self):
+        home = self.root / "codex-home"
+        home.mkdir(parents=True, exist_ok=True)
+        (home / "wolfeden.config.toml").write_text(_PROFILE_CONFIG_BODY, encoding="utf-8")
+
+    def _spawn_and_capture_argv(self, run_id, **spawn_kwargs):
+        self._alpha("alpha-" + run_id)
+        self._beta(run_id, parent_id="harness:alpha-" + run_id, status="running")
+        proc = _FakeProc(
+            stdout_lines=[
+                _thread_started(CODEX_THREAD),
+                _agent_message("All done"),
+                _turn_completed(),
+            ],
+            rc=0, pid=24680, feed_stdin=True,
+        )
+        with mock.patch.object(_providers, "_find_codex_bin", return_value="codex"), \
+             mock.patch.object(_server.subprocess, "Popen", return_value=proc) as m_popen:
+            _server._spawn_codex_run_thread(
+                run_id=run_id,
+                model="codex-mini",
+                cwd=str(self.repo_dir),
+                prompt_text="Research the fix",
+                effort="medium",
+                sender="beta_callback",
+                **spawn_kwargs,
+            )
+            self.assertTrue(_wait_for(
+                lambda: self.warm_send.called
+                and "harness:%s" % run_id not in _server._ACTIVE_PROVIDER_RUNS),
+                "codex run never finished and notified parent")
+        return list(m_popen.call_args.args[0])
+
+    def test_planted_profile_carries_flag_and_keeps_explicit_overrides(self):
+        self._plant()
+        argv = self._spawn_and_capture_argv("beta-pf")
+        # wp-36c.12 shape (explicit -C cwd, no --add-dir in the bare sandbox)
+        # with the wp-36c.9 profile flag right after `exec`.
+        self.assertEqual(argv, [
+            "codex", "exec", "-p", "wolfeden", "--skip-git-repo-check", "--json",
+            "--approve-for-me", "-C", str(self.repo_dir),
+            "-m", "gpt-6-luna", "-c", "model_reasoning_effort=medium", "-",
+        ])
+
+    def test_absent_profile_keeps_argv_byte_identical(self):
+        argv = self._spawn_and_capture_argv("beta-nopf")
+        self.assertNotIn("-p", argv)
+        self.assertEqual(argv, [
+            "codex", "exec", "--skip-git-repo-check", "--json",
+            "--approve-for-me", "-C", str(self.repo_dir),
+            "-m", "gpt-6-luna", "-c", "model_reasoning_effort=medium", "-",
+        ])
+
+    def test_resume_carries_the_flag_before_the_resume_subcommand(self):
+        self._plant()
+        argv = self._spawn_and_capture_argv(
+            "beta-pfr", existing_thread_id=CODEX_THREAD)
+        self.assertIn("resume", argv)
+        self.assertEqual(argv[:4], ["codex", "exec", "-p", "wolfeden"])
+        # wp-4y0.32/wp-36c.15 ordering: the exec-level profile flag and the
+        # approval preset precede `resume`; -C too (wp-36c.12);
+        # --skip-git-repo-check/--json follow the thread id there.
+        self.assertLess(argv.index("-p"), argv.index("resume"))
+        self.assertLess(argv.index("--approve-for-me"), argv.index("resume"))
+        self.assertLess(argv.index("-C"), argv.index("resume"))
+        self.assertEqual(argv[argv.index("resume") + 1], CODEX_THREAD)
+        self.assertGreater(argv.index("--skip-git-repo-check"), argv.index("resume"))
+        self.assertEqual(argv[argv.index("-m") + 1], "gpt-6-luna")
 
 
 # ---------------------------------------------------------------------------

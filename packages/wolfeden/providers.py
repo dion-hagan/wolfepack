@@ -966,6 +966,163 @@ def resolve_seat_codex_effort(model, tier, effort):
     return "high"
 
 
+# wp-36c.9: the dedicated Codex Profile V2 file for headless WolfeDen launches.
+# ``codex-cli 0.179.0`` reads ``-p wolfeden`` from
+# ``<CODEX_HOME>/wolfeden.config.toml`` (Config Profile V2, verified against
+# ``codex exec --help``) and hard-errors if legacy ``profile = "wolfeden"`` or
+# ``[profiles.wolfeden]`` exists inside ``config.toml``. ``scripts/sync-skills.py``
+# syncs ``wolfeden.config.toml`` (CLAUDE.md project-doc fallback + a 128 KiB
+# project-doc cap) and leaves ``config.toml`` untouched. Interactive ``codex``
+# usage never sees this flag.
+CODEX_WOLFEDEN_PROFILE = "wolfeden"
+CODEX_WOLFEDEN_PROFILE_FILENAME = f"{CODEX_WOLFEDEN_PROFILE}.config.toml"
+# The sync marker substring (scripts/sync-skills.py writes
+# ``# WOLFE_CODEX_PROFILE_START ...``) plus the two top-level keys the managed
+# block sets. Ash should-fix: a profile file carrying NEITHER is not the
+# wolfepack profile and must never activate ``-p wolfeden`` -- a user-owned
+# ``wolfeden.config.toml`` stays the user's own file.
+_CODEX_WOLFEDEN_PROFILE_MARKER = "WOLFE_CODEX_PROFILE_START"
+_CODEX_WOLFEDEN_PROFILE_MANAGED_KEYS = (
+    "project_doc_fallback_filenames",
+    "project_doc_max_bytes",
+)
+_CODEX_WOLFEDEN_PROFILE_TABLE_RE = re.compile(
+    r"^\s*\[\s*profiles\s*\.\s*" + re.escape(CODEX_WOLFEDEN_PROFILE) + r"\s*\]",
+    re.MULTILINE | re.IGNORECASE,
+)
+_CODEX_WOLFEDEN_LEGACY_PROFILE_KEY_RE = re.compile(
+    r"""^\s*profile\s*=\s*["']""" + re.escape(CODEX_WOLFEDEN_PROFILE) + r"""["']""",
+    re.MULTILINE,
+)
+
+
+def resolve_codex_profile_home(env, pup_sandbox_home=None):
+    """The codex home the child process will actually read for profile lookup (wp-36c.9).
+
+    Precedence mirrors what the child sees: ``CODEX_HOME`` from *env* wins; a
+    Pup sandbox home is next (``scrub_pup_env`` repoints ``HOME``/``USERPROFILE``
+    at it, so the codex CLI would resolve ``~/.codex`` to ``<sandbox>/.codex``);
+    ``None`` lets :func:`codex_wolfeden_profile_available` fall back to the
+    process environment / ``~/.codex``. Shared by ``run_provider_prompt`` below
+    and server.py's ``_spawn_codex_run_thread`` (one resolution rule, two call
+    sites -- Ash should-fix).
+    """
+    home = str((env or {}).get("CODEX_HOME") or "").strip()
+    if home:
+        return home
+    if pup_sandbox_home is not None:
+        return str(pathlib.Path(pup_sandbox_home) / ".codex")
+    return None
+
+
+def _codex_config_has_legacy_profile_conflict(cfg_path):
+    """True when ``config.toml`` contains a legacy ``wolfeden`` profile conflict.
+
+    ``codex-cli 0.179.0`` rejects ``-p wolfeden`` whenever ``config.toml``
+    defines top-level ``profile = "wolfeden"`` or ``[profiles.wolfeden]``
+    (or any ``profiles.wolfeden`` key). Unreadable configs fail safe to True.
+    """
+    try:
+        if not cfg_path.exists() or not cfg_path.is_file():
+            return False
+        cfg_text = cfg_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return True
+    try:
+        import tomllib
+    except ModuleNotFoundError:  # pragma: no cover - Python < 3.11
+        return bool(
+            _CODEX_WOLFEDEN_PROFILE_TABLE_RE.search(cfg_text)
+            or _CODEX_WOLFEDEN_LEGACY_PROFILE_KEY_RE.search(cfg_text)
+        )
+    try:
+        parsed = tomllib.loads(cfg_text)
+    except ValueError:  # tomllib.TOMLDecodeError
+        return bool(
+            _CODEX_WOLFEDEN_PROFILE_TABLE_RE.search(cfg_text)
+            or _CODEX_WOLFEDEN_LEGACY_PROFILE_KEY_RE.search(cfg_text)
+        )
+    if parsed.get("profile") == CODEX_WOLFEDEN_PROFILE:
+        return True
+    profiles = parsed.get("profiles")
+    if isinstance(profiles, dict) and CODEX_WOLFEDEN_PROFILE in profiles:
+        return True
+    return False
+
+
+def _codex_profile_text_is_managed(profile_text, parsed=None):
+    """True when *profile_text* carries the sync marker or a managed top-level key.
+
+    Ash should-fix (wp-36c.9): a user-owned ``wolfeden.config.toml`` that
+    mentions neither the managed marker nor ``project_doc_fallback_filenames``
+    / ``project_doc_max_bytes`` is not the wolfepack profile and must never
+    flip ``-p wolfeden``. *parsed* is the already-validated tomllib dict when
+    available (Python 3.11+); ``None`` falls back to a top-level line scan
+    (keys before the first TOML table header).
+    """
+    if _CODEX_WOLFEDEN_PROFILE_MARKER in profile_text:
+        return True
+    if parsed is not None:
+        return any(k in parsed for k in _CODEX_WOLFEDEN_PROFILE_MANAGED_KEYS)
+    top_level = re.split(r"^\s*\[", profile_text, maxsplit=1, flags=re.MULTILINE)[0]
+    key_pat = re.compile(
+        r"^\s*(?:" + "|".join(re.escape(k) for k in _CODEX_WOLFEDEN_PROFILE_MANAGED_KEYS) + r")\s*=",
+        re.MULTILINE,
+    )
+    return bool(key_pat.search(top_level))
+
+
+def codex_wolfeden_profile_available(codex_home=None):
+    """True when the dedicated Profile V2 ``wolfeden.config.toml`` is usable (wp-36c.9).
+
+    Resolution mirrors the codex CLI: an explicit ``codex_home`` (the launch
+    environment's ``CODEX_HOME``), else ``$CODEX_HOME``, else ``~/.codex``.
+    Returns ``True`` only when ``wolfeden.config.toml`` is a readable, non-empty,
+    valid TOML file that the wolfepack sync actually manages (it carries the
+    ``WOLFE_CODEX_PROFILE_START`` marker or at least one managed key), AND
+    ``config.toml`` (if present) defines no legacy ``wolfeden`` profile conflict.
+    Any missing, unreadable, invalid, unmanaged or conflicting state fails open
+    (False) so a launch keeps its exact pre-wp-36c.9 behaviour.
+    """
+    raw_home = str(codex_home or os.environ.get("CODEX_HOME") or "").strip()
+    try:
+        home = pathlib.Path(raw_home or (pathlib.Path.home() / ".codex")).expanduser()
+        profile_path = home / CODEX_WOLFEDEN_PROFILE_FILENAME
+        if not profile_path.is_file():
+            return False
+        profile_text = profile_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+    if not profile_text.strip():
+        return False
+    parsed = None
+    try:
+        import tomllib
+    except ModuleNotFoundError:  # pragma: no cover - Python < 3.11
+        pass
+    else:
+        try:
+            parsed = tomllib.loads(profile_text)
+        except ValueError:  # tomllib.TOMLDecodeError
+            return False
+    if not _codex_profile_text_is_managed(profile_text, parsed=parsed):
+        return False
+    if _codex_config_has_legacy_profile_conflict(home / "config.toml"):
+        return False
+    return True
+
+
+def codex_profile_args(codex_home=None):
+    """``["-p", "wolfeden"]`` when the dedicated profile is synced, else ``[]`` (wp-36c.9).
+
+    Explicit per-turn overrides (``-m`` / ``-c`` flags) are unaffected: the
+    profile only adds the project-doc fallback settings.
+    """
+    if codex_wolfeden_profile_available(codex_home):
+        return ["-p", CODEX_WOLFEDEN_PROFILE]
+    return []
+
+
 _CLI_PROBE_LOCK = threading.Lock()
 _CLI_PROBE_CACHE = {"at": 0.0, "data": None}
 _CLI_PROBE_TTL_S = 60.0
@@ -3965,15 +4122,23 @@ def run_provider_prompt(
                 codex_model_args.extend(["-m", codex_model])
             if codex_effort:
                 codex_model_args.extend(["-c", f"model_reasoning_effort={codex_effort}"])
+            # wp-36c.9: the dedicated headless profile, but only when the
+            # synced block is visible in the codex config this turn's child
+            # process will actually read (CODEX_HOME; a Pup sandbox's own
+            # .codex otherwise -- resolve_codex_profile_home mirrors what the
+            # scrubbed env hands the child). Without it argv stays byte-identical.
+            codex_profile = codex_profile_args(
+                codex_home=resolve_codex_profile_home(env, pup_sandbox_home=pup_sandbox_home)
+            )
             if resume_thread:
                 codex_args = (
-                    ["exec"] + codex_approval
+                    ["exec"] + codex_profile + codex_approval
                     + ["resume", resume_thread, "--skip-git-repo-check", "--json"]
                     + codex_model_args + ["-"]
                 )
             else:
                 codex_args = (
-                    ["exec", "--skip-git-repo-check", "--json"] + codex_approval
+                    ["exec"] + codex_profile + ["--skip-git-repo-check", "--json"] + codex_approval
                     + codex_model_args + ["-"]
                 )
             cmd = _wrap_cli_cmd(codex_bin, codex_args)
@@ -4094,6 +4259,8 @@ __all__ = [
     "VALID_OPENROUTER_FAILURE_ACTIONS",
     "build_ccr_settings_override",
     "cleanup_pup_sandbox_home",
+    "codex_profile_args",
+    "codex_wolfeden_profile_available",
     "create_pup_sandbox_home",
     "delete_profile",
     "detect_providers",
@@ -4117,6 +4284,7 @@ __all__ = [
     "resolve_agy_model",
     "resolve_codex_effort",
     "resolve_codex_model",
+    "resolve_codex_profile_home",
     "resolve_execution_route",
     "resolve_failover_model",
     "resolve_safe_api_fallback_model",

@@ -20404,6 +20404,10 @@ def _spawn_codex_run_thread(
                 base_env["CODEX_HOME"] = str(host_codex_home)
         else:
             base_env.pop("CODEX_HOME", None)
+    # wp-36c.9: the dedicated Profile V2 flag, resolved against the codex home
+    # THIS child actually reads (CODEX_HOME; a Pup sandbox's .codex otherwise).
+    codex_profile = _providers.codex_profile_args(
+        codex_home=_providers.resolve_codex_profile_home(base_env, pup_sandbox_home=pup_sandbox_home))
 
     ev_payload = {
         "type": "harness_user",
@@ -20425,6 +20429,8 @@ def _spawn_codex_run_thread(
         # live in codex_launch.py (AGY parity: -C cwd, --add-dir, sandbox
         # tiers). thread_arg is a validated codex thread id or None (None ->
         # fresh run); the exec-level-flag ordering rules are documented there.
+        # wp-36c.9: profile_args carries the verified `-p wolfeden` selection
+        # (empty list -> argv byte-identical to the pre-wp-36c.9 shape).
         return _codex_launch.build_codex_exec_args(
             codex_bin=codex_bin,
             permission_mode=permission_mode,
@@ -20433,6 +20439,7 @@ def _spawn_codex_run_thread(
             model=codex_model,
             effort=codex_effort,
             thread_id=thread_arg,
+            profile_args=codex_profile,
         )
 
     def _popen(argv, stdin_text):

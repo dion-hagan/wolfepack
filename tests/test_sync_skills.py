@@ -581,6 +581,183 @@ class TestSyncSkills(unittest.TestCase):
                 )
 
 
+# ---------------------------------------------------------------------------
+# wp-36c.9: the dedicated headless-launch Profile V2 file (wolfeden.config.toml)
+# ---------------------------------------------------------------------------
+
+class TestCodexProfileSync(unittest.TestCase):
+    """``sync-skills.py`` manages top-level keys (CLAUDE.md project-doc fallback
+    + 128 KiB cap) inside ``~/.codex/wolfeden.config.toml`` (Config Profile V2):
+    appended or refreshed as a managed comment block, user content preserved,
+    ``config.toml`` never touched, and user-defined overrides or malformed TOML
+    skipped cleanly (never drift).
+    """
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = pathlib.Path(self._tmp.name)
+        self.codex_home = self.tmp / "codex"
+        self.codex_home.mkdir()
+        self.cfg = self.codex_home / "wolfeden.config.toml"
+        self.main_cfg = self.codex_home / "config.toml"
+
+    def _sync(self, **kwargs):
+        return sync_skills_mod.sync_skills(
+            repo_dir=REPO_ROOT,
+            claude_home=self.tmp / "claude",
+            gemini_config=self.tmp / "gemini",
+            codex_home=self.codex_home,
+            targets=["codex"],
+            **kwargs,
+        )
+
+    def _profile_status(self, rep):
+        return rep["results"]["codex"]["codex_profile"]["status"]
+
+    def _parse_toml(self, text):
+        try:
+            import tomllib
+        except ModuleNotFoundError:  # pragma: no cover - Python < 3.11
+            self.skipTest("tomllib (Python 3.11+) required to validate wolfeden.config.toml")
+        return tomllib.loads(text)
+
+    def test_fresh_install_lifecycle_and_toml_validity(self):
+        # Dry run creates nothing.
+        dry = self._sync(dry_run=True)
+        self.assertEqual(self._profile_status(dry), "would_install")
+        self.assertFalse(self.cfg.exists())
+        self.assertFalse(self.main_cfg.exists())
+
+        # Check reports the profile missing before install.
+        pre = self._sync(check_only=True)
+        self.assertFalse(pre["ok"])
+        self.assertEqual(self._profile_status(pre), "missing")
+        self.assertFalse(self.cfg.exists())
+        self.assertFalse(self.main_cfg.exists())
+
+        # Install: markers, top-level keys, LF bytes, no BOM, valid TOML.
+        rep = self._sync()
+        self.assertTrue(rep["ok"])
+        self.assertEqual(self._profile_status(rep), "installed")
+        self.assertFalse(self.main_cfg.exists())
+        raw = self.cfg.read_bytes()
+        self.assertFalse(raw.startswith(b"\xef\xbb\xbf"))
+        self.assertNotIn(b"\r\n", raw)
+        text = raw.decode("utf-8")
+        self.assertIn(sync_skills_mod.CODEX_PROFILE_MARKER_START, text)
+        self.assertIn(sync_skills_mod.CODEX_PROFILE_MARKER_END, text)
+        self.assertNotIn("[profiles.wolfeden]", text)
+        parsed = self._parse_toml(text)
+        self.assertEqual(parsed["project_doc_max_bytes"], 131072)
+        self.assertEqual(parsed["project_doc_fallback_filenames"], ["CLAUDE.md"])
+
+        # Re-run is a no-op; check passes right after.
+        again = self._sync()
+        self.assertEqual(self._profile_status(again), "up_to_date")
+        self.assertTrue(again["ok"])
+        self.assertTrue(self._sync(check_only=True)["ok"])
+
+    def test_user_config_is_preserved_and_main_config_untouched(self):
+        main_user = 'model = "gpt-5-codex"\n\n[profiles.mine]\nreasoning_effort = "high"\n'
+        self.main_cfg.write_text(main_user, encoding="utf-8")
+        profile_user = '# User comment: project_doc_max_bytes = 4096\nmodel = "o3"\n'
+        self.cfg.write_text(profile_user, encoding="utf-8")
+
+        rep = self._sync()
+        self.assertEqual(self._profile_status(rep), "updated")
+        self.assertTrue(rep["ok"])
+        # User's interactive config.toml is never touched.
+        self.assertEqual(self.main_cfg.read_text(encoding="utf-8"), main_user)
+
+        merged = self.cfg.read_text(encoding="utf-8")
+        self.assertIn('model = "o3"', merged)
+        self.assertIn("# User comment: project_doc_max_bytes = 4096", merged)
+        self.assertIn(sync_skills_mod.CODEX_PROFILE_MARKER_START, merged)
+        self.assertNotIn("[profiles.wolfeden]", merged)
+        parsed = self._parse_toml(merged)
+        self.assertEqual(parsed["model"], "o3")
+        self.assertEqual(parsed["project_doc_max_bytes"], 131072)
+        self.assertEqual(parsed["project_doc_fallback_filenames"], ["CLAUDE.md"])
+        self.assertTrue(self._sync(check_only=True)["ok"])
+
+    def test_drift_detected_and_repaired(self):
+        self._sync()
+        original = self.cfg.read_text(encoding="utf-8")
+        tampered = original.replace(
+            "project_doc_max_bytes = 131072", "project_doc_max_bytes = 4096")
+        self.assertNotEqual(tampered, original)
+        self.cfg.write_text(tampered, encoding="utf-8")
+
+        chk = self._sync(check_only=True)
+        self.assertFalse(chk["ok"])
+        self.assertEqual(self._profile_status(chk), "drifted")
+        # --check is strictly non-mutating.
+        self.assertEqual(self.cfg.read_text(encoding="utf-8"), tampered)
+
+        rep = self._sync()
+        self.assertEqual(self._profile_status(rep), "updated")
+        self.assertTrue(rep["ok"])
+        healed = self.cfg.read_text(encoding="utf-8")
+        self.assertIn("project_doc_max_bytes = 131072", healed)
+        self.assertNotIn("project_doc_max_bytes = 4096", healed)
+        self.assertEqual(self._parse_toml(healed)["project_doc_max_bytes"], 131072)
+        self.assertTrue(self._sync(check_only=True)["ok"])
+
+    def test_user_defined_managed_keys_win_and_file_is_never_touched(self):
+        for user in (
+            "# My own cap\nproject_doc_max_bytes = 8192\n",
+            'project_doc_fallback_filenames = ["AGENTS.md"]\n',
+        ):
+            with self.subTest(user=user.strip()):
+                self.cfg.write_text(user, encoding="utf-8")
+                rep = self._sync()
+                self.assertEqual(self._profile_status(rep), "skipped_user_defined")
+                self.assertTrue(rep["ok"])
+                self.assertEqual(self.cfg.read_text(encoding="utf-8"), user)
+                chk = self._sync(check_only=True)
+                self.assertEqual(self._profile_status(chk), "skipped_user_defined")
+                self.assertTrue(chk["ok"])
+
+    def test_malformed_or_table_only_profile_is_skipped_without_corruption(self):
+        for user in (
+            'model = ["unclosed\n',
+            '[features]\nmulti_agent = true\n',
+        ):
+            with self.subTest(user=user.strip()):
+                self.cfg.write_text(user, encoding="utf-8")
+                rep = self._sync()
+                self.assertEqual(self._profile_status(rep), "skipped_user_defined")
+                self.assertTrue(rep["ok"])
+                self.assertEqual(self.cfg.read_text(encoding="utf-8"), user)
+                chk = self._sync(check_only=True)
+                self.assertEqual(self._profile_status(chk), "skipped_user_defined")
+                self.assertTrue(chk["ok"])
+
+    def test_orphan_start_marker_is_repaired(self):
+        seeded = (
+            "# user notes\n"
+            f"{sync_skills_mod.CODEX_PROFILE_MARKER_START}\n"
+            "half-written block\n"
+        )
+        self.cfg.write_text(seeded, encoding="utf-8")
+        chk = self._sync(check_only=True)
+        self.assertFalse(chk["ok"])
+        self.assertEqual(self._profile_status(chk), "drifted")
+
+        rep = self._sync()
+        self.assertEqual(self._profile_status(rep), "updated")
+        text = self.cfg.read_text(encoding="utf-8")
+        self.assertEqual(text.count(sync_skills_mod.CODEX_PROFILE_MARKER_START), 1)
+        self.assertEqual(text.count(sync_skills_mod.CODEX_PROFILE_MARKER_END), 1)
+        self.assertNotIn("half-written block", text)
+        self.assertIn("# user notes", text)
+        parsed = self._parse_toml(text)
+        self.assertEqual(parsed["project_doc_max_bytes"], 131072)
+        self.assertEqual(parsed["project_doc_fallback_filenames"], ["CLAUDE.md"])
+        self.assertTrue(self._sync(check_only=True)["ok"])
+
+
 class TestAssistantSnippetFallback(unittest.TestCase):
     def test_extract_assistant_snippet_strips_markdown_code_ansi_and_bidi(self):
         raw = (
