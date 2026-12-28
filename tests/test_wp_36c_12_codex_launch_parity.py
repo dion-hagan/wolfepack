@@ -4,9 +4,11 @@
 Covers:
 1. ``codex_launch.resolve_permission_args()`` (pure): the tier mapping --
    plan/manual/default -> ``--sandbox read-only`` with no auto-approval;
-   acceptEdits/auto/dontAsk -> ``--sandbox workspace-write`` +
-   ``--approve-for-me``; unknown/invalid/None -> read-only FAIL CLOSED.
-   ``danger-full-access`` and the removed ``--full-auto`` are never emitted.
+   acceptEdits/auto/dontAsk -> ``--approve-for-me`` ALONE (wp-36c.15: the
+   installed CLI conflicts ``--approve-for-me`` with ``--sandbox``, so the
+   writable tiers never carry an explicit sandbox flag); unknown/invalid/None
+   -> read-only FAIL CLOSED. ``danger-full-access`` and the removed
+   ``--full-auto`` are never emitted.
 2. ``codex_launch.validate_launch_cwd()`` (pure): empty/whitespace/non-string/
    non-existent cwd -> OSError (the spawn-failure currency that every
    HTTP-facing call site turns into a 503 ``codex_cli_unavailable``); an
@@ -147,11 +149,16 @@ class TestResolvePermissionArgs(unittest.TestCase):
                 self.assertEqual(sandbox, ["--sandbox", codex_launch.SANDBOX_READ_ONLY])
                 self.assertEqual(approval, [])
 
-    def test_unattended_write_tiers_get_workspace_write_and_approval(self):
+    def test_unattended_write_tiers_get_the_approval_preset_alone(self):
+        # wp-36c.15 (brg_3bf0cf5185): the installed codex CLI rejects
+        # ``--sandbox`` together with ``--approve-for-me`` (exit_code 2), so
+        # the writable tiers carry the preset alone -- it is what grants the
+        # workspace-write sandbox plus auto-approval (wp-4y0.32's verified
+        # providers.py shape).
         for mode in ("acceptEdits", "auto", "dontAsk"):
             with self.subTest(mode=mode):
                 sandbox, approval = codex_launch.resolve_permission_args(mode)
-                self.assertEqual(sandbox, ["--sandbox", codex_launch.SANDBOX_WORKSPACE_WRITE])
+                self.assertEqual(sandbox, [])
                 self.assertEqual(approval, ["--approve-for-me"])
 
     def test_unknown_or_invalid_modes_fail_closed_to_read_only(self):
@@ -220,13 +227,16 @@ class TestBuildCodexExecArgs(unittest.TestCase):
         return codex_launch.build_codex_exec_args(**kwargs)
 
     def test_fresh_argv_shape_per_permission_mode(self):
+        # sandbox=None marks the writable tiers: wp-36c.15 -- they carry
+        # --approve-for-me ALONE (the installed CLI conflicts it with an
+        # explicit --sandbox; the preset grants workspace-write + approval).
         cases = [
             ("plan", "read-only", False),
             ("manual", "read-only", False),
             ("default", "read-only", False),
-            ("acceptEdits", "workspace-write", True),
-            ("auto", "workspace-write", True),
-            ("dontAsk", "workspace-write", True),
+            ("acceptEdits", None, True),
+            ("auto", None, True),
+            ("dontAsk", None, True),
             ("bogus", "read-only", False),  # fail closed
             ("", "read-only", False),
         ]
@@ -235,8 +245,9 @@ class TestBuildCodexExecArgs(unittest.TestCase):
                 argv = self._build(permission_mode=mode, model="m-1", effort="medium")
                 expected = [
                     "codex", "exec", "--skip-git-repo-check", "--json",
-                    "--sandbox", sandbox,
                 ]
+                if sandbox is not None:
+                    expected += ["--sandbox", sandbox]
                 if approve:
                     expected.append("--approve-for-me")
                 expected += [
@@ -248,14 +259,16 @@ class TestBuildCodexExecArgs(unittest.TestCase):
     def test_resume_argv_shape_exec_level_flags_precede_the_verb(self):
         argv = self._build(thread_id=THREAD, model="m-1", effort="high")
         self.assertEqual(argv, [
-            "codex", "exec", "--sandbox", "workspace-write", "--approve-for-me",
+            "codex", "exec", "--approve-for-me",
             "-C", str(self.work),
             "resume", THREAD, "--skip-git-repo-check", "--json",
             "-m", "m-1", "-c", "model_reasoning_effort=high", "-",
         ])
         # The wp-4y0.32 ordering rule: codex exec resume rejects the exec-level
         # flags before the verb; --skip-git-repo-check/--json follow the id.
-        self.assertLess(argv.index("--sandbox"), argv.index("resume"))
+        # wp-36c.15: the writable tier carries --approve-for-me ALONE -- no
+        # --sandbox, the installed CLI conflicts the two.
+        self.assertNotIn("--sandbox", argv)
         self.assertLess(argv.index("--approve-for-me"), argv.index("resume"))
         self.assertLess(argv.index("-C"), argv.index("resume"))
         self.assertGreater(argv.index("--skip-git-repo-check"), argv.index("resume"))
@@ -272,8 +285,9 @@ class TestBuildCodexExecArgs(unittest.TestCase):
             with self.subTest(thread_id=tid):
                 argv = self._build(thread_id=tid)
                 self.assertNotIn("resume", argv)
-                # Fresh: --skip-git-repo-check/--json lead the run.
-                self.assertLess(argv.index("--skip-git-repo-check"), argv.index("--sandbox"))
+                # Fresh: --skip-git-repo-check/--json lead the run; the default
+                # writable tier carries --approve-for-me alone (wp-36c.15).
+                self.assertLess(argv.index("--skip-git-repo-check"), argv.index("--approve-for-me"))
 
     def test_thread_id_is_stripped_in_the_resume_verb(self):
         argv = self._build(thread_id="  %s  " % THREAD)
@@ -395,13 +409,16 @@ class _CodexLaunchParityBase(unittest.TestCase):
 
 class TestSpawnCodexLaunchParity(_CodexLaunchParityBase):
     def test_permission_tiers_reach_the_spawned_argv(self):
+        # sandbox=None marks the writable tiers: wp-36c.15 -- they carry
+        # --approve-for-me ALONE (the installed CLI conflicts it with an
+        # explicit --sandbox; the preset grants workspace-write + approval).
         cases = [
             ("plan", "read-only", False),
             ("manual", "read-only", False),
             ("default", "read-only", False),
-            ("acceptEdits", "workspace-write", True),
-            ("auto", "workspace-write", True),
-            ("dontAsk", "workspace-write", True),
+            ("acceptEdits", None, True),
+            ("auto", None, True),
+            ("dontAsk", None, True),
             ("bogus-mode", "read-only", False),  # fail closed, never escalate
         ]
         for i, (mode, sandbox, approve) in enumerate(cases):
@@ -411,7 +428,10 @@ class TestSpawnCodexLaunchParity(_CodexLaunchParityBase):
                 argv = list(m_popen.call_args.args[0])
                 self.assertEqual(argv[0], "codex")
                 self.assertEqual(argv[1], "exec")
-                self.assertEqual(argv[argv.index("--sandbox") + 1], sandbox)
+                if sandbox is None:
+                    self.assertNotIn("--sandbox", argv)
+                else:
+                    self.assertEqual(argv[argv.index("--sandbox") + 1], sandbox)
                 self.assertEqual("--approve-for-me" in argv, approve)
                 # Fail-closed invariants: no full-access escalation anywhere.
                 self.assertNotIn("danger-full-access", argv)
@@ -459,7 +479,11 @@ class TestSpawnCodexLaunchParity(_CodexLaunchParityBase):
         argv = list(m_popen.call_args.args[0])
         self.assertIn("resume", argv)
         self.assertEqual(argv[argv.index("resume") + 1], THREAD)
-        self.assertLess(argv.index("--sandbox"), argv.index("resume"))
+        # wp-36c.15: the default writable tier resumes with --approve-for-me
+        # alone (no --sandbox -- the installed CLI conflicts the two), still
+        # ahead of the verb per the wp-4y0.32 ordering rule.
+        self.assertNotIn("--sandbox", argv)
+        self.assertLess(argv.index("--approve-for-me"), argv.index("resume"))
         self.assertLess(argv.index("-C"), argv.index("resume"))
         self.assertGreater(argv.index("--skip-git-repo-check"), argv.index("resume"))
         # The captured thread id lands in meta for later turns (unchanged).
@@ -470,7 +494,9 @@ class TestSpawnCodexLaunchParity(_CodexLaunchParityBase):
         m_popen, _ = self._spawn_and_capture("parity-fresh", existing_thread_id="not-a-uuid")
         argv = list(m_popen.call_args.args[0])
         self.assertNotIn("resume", argv)
-        self.assertLess(argv.index("--skip-git-repo-check"), argv.index("--sandbox"))
+        # wp-36c.15: the default writable tier leads with --approve-for-me
+        # alone (no --sandbox -- the installed CLI conflicts the two).
+        self.assertLess(argv.index("--skip-git-repo-check"), argv.index("--approve-for-me"))
 
     def test_additional_dirs_propagate_via_add_dir_from_project_settings(self):
         # AGY parity: permissions.get_effective_additional_dirs(cwd=cwd) feeds

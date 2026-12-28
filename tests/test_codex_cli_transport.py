@@ -824,11 +824,15 @@ class TestSpawnCodexRunThread(_CodexTransportTestBase):
                 "codex run never finished and notified parent")
 
         argv = list(m_popen.call_args.args[0])
-        # wp-36c.12: explicit sandbox tier + `-C <cwd>` (AGY parity); no
-        # --add-dir because the test sandbox configures no additional dirs.
+        # wp-36c.15 (brg_3bf0cf5185): the default writable tier carries
+        # ``--approve-for-me`` ALONE -- the installed codex CLI rejects
+        # ``--sandbox`` together with it (exit_code 2), and the preset is what
+        # grants workspace-write plus auto-approval. Plus `-C <cwd>` (AGY
+        # parity); no --add-dir because the test sandbox configures no
+        # additional dirs.
         self.assertEqual(argv, [
             "codex", "exec", "--skip-git-repo-check", "--json",
-            "--sandbox", "workspace-write", "--approve-for-me",
+            "--approve-for-me",
             "-C", str(self.repo_dir),
             "-m", "gpt-6-luna", "-c", "model_reasoning_effort=medium", "-",
         ])
@@ -919,11 +923,13 @@ class TestSpawnCodexRunThread(_CodexTransportTestBase):
         self.assertEqual(first_argv[first_argv.index("resume") + 1], STALE_THREAD)
         second_argv = list(m_popen.call_args_list[1].args[0])
         self.assertNotIn("resume", second_argv)
-        # wp-36c.12: the retry is a FRESH run -- sandbox tier + `-C <cwd>`,
-        # --skip-git-repo-check/--json leading, no resume verb.
+        # wp-36c.12: the retry is a FRESH run -- `-C <cwd>`,
+        # --skip-git-repo-check/--json leading, no resume verb. wp-36c.15: the
+        # default writable tier carries --approve-for-me ALONE (the installed
+        # CLI conflicts it with an explicit --sandbox).
         self.assertEqual(second_argv, [
             "codex", "exec", "--skip-git-repo-check", "--json",
-            "--sandbox", "workspace-write", "--approve-for-me",
+            "--approve-for-me",
             "-C", str(self.repo_dir),
             "-m", "gpt-6.2-sol", "-c", "model_reasoning_effort=high", "-",
         ])

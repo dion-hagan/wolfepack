@@ -16,7 +16,13 @@ Parity with ``_spawn_agy_run_thread`` (wp-36c.12):
 - permission tiers (the codex equivalent of AGY's
   ``--dangerously-skip-permissions`` for unattended tiers):
     plan / manual / default      -> ``--sandbox read-only``, no auto-approval
-    acceptEdits / auto / dontAsk -> ``--sandbox workspace-write`` + ``--approve-for-me``
+    acceptEdits / auto / dontAsk -> ``--approve-for-me`` ALONE (wp-36c.15:
+      the installed CLI rejects ``--sandbox`` together with
+      ``--approve-for-me`` -- exit_code 2, "the argument '--sandbox
+      <SANDBOX_MODE>' cannot be used with '--approve-for-me'" -- so the
+      writable tiers carry the preset alone; it is what grants the
+      workspace-write sandbox plus auto-approval, the shape wp-4y0.32
+      verified in the providers.py legacy path)
     unknown / invalid            -> ``--sandbox read-only`` (FAIL CLOSED: an
       ambiguous mode never silently escalates to write access or approval;
       ``danger-full-access`` is never emitted and ``--full-auto`` was REMOVED
@@ -42,6 +48,17 @@ are the cwd / extra-directory flags (wp-36c.12). Ordering rule on a resume:
 exec-level flags must precede ``resume`` (``codex exec resume`` rejects them),
 while ``--skip-git-repo-check``/``--json`` follow the thread id there but lead
 a fresh run.
+
+wp-36c.15 (brg_3bf0cf5185): the installed CLI's parser treats ``--sandbox``
+and ``--approve-for-me`` as MUTUALLY EXCLUSIVE -- combining them is an instant
+exit_code 2, which crashed Codex seats on Pulse auto-resume. ``--approve-for-
+me`` is a preset that already carries the workspace-write sandbox plus
+auto-approval, so an explicit ``--sandbox`` conflicts with it; writable tiers
+emit the preset alone and read-only tiers emit ``--sandbox read-only`` alone.
+The two sets are disjoint by construction and ``build_codex_exec_args``
+re-checks the assembled argv as a structural backstop. Re-verify the live
+flag surface against ``codex exec --help`` whenever a human-approved session
+can run it (unattended codex probes are Gate0-fenced).
 """
 from __future__ import annotations
 
@@ -56,24 +73,58 @@ SANDBOX_READ_ONLY = "read-only"
 SANDBOX_WORKSPACE_WRITE = "workspace-write"
 
 # Tiers that run unattended and may write the workspace: AGY gives them
-# --dangerously-skip-permissions; codex's equivalent is workspace-write plus
-# --approve-for-me. Everything else (plan, manual, default, unknown, invalid)
-# gets a strictly read-only sandbox and no auto-approval -- fail closed.
+# --dangerously-skip-permissions; codex's equivalent is the --approve-for-me
+# preset ALONE (wp-36c.15: it conflicts with an explicit --sandbox and already
+# carries workspace-write plus auto-approval). Everything else (plan, manual,
+# default, unknown, invalid -- bypassPermissions included) gets a strictly
+# read-only sandbox and no auto-approval -- fail closed.
 WRITE_PERMISSION_MODES = frozenset({"acceptEdits", "auto", "dontAsk"})
+
+# Mutually exclusive permission flags (wp-36c.15 / brg_3bf0cf5185): the
+# installed Codex CLI rejects ``--sandbox`` (or its ``-s`` short form) together
+# with ``--approve-for-me`` -- exit_code 2, "the argument '--sandbox
+# <SANDBOX_MODE>' cannot be used with '--approve-for-me'". ``--full-auto`` was
+# removed in codex-cli 0.179.0 and stays on the never-emit list regardless.
+SANDBOX_FLAGS = ("--sandbox", "-s")
+APPROVAL_PRESET_FLAGS = ("--approve-for-me", "--full-auto")
 
 
 def resolve_permission_args(permission_mode):
     """Map a permission mode onto ``(sandbox_args, approval_args)`` for codex.
 
-    Fail closed (wp-36c.12): any mode outside ``WRITE_PERMISSION_MODES`` --
-    including unknown or invalid values -- yields ``--sandbox read-only`` and
-    no ``--approve-for-me``. Never returns ``danger-full-access`` or the
-    removed ``--full-auto``.
+    The two returned lists are ALWAYS disjoint (wp-36c.15): the writable tiers
+    carry ``--approve-for-me`` alone -- the installed CLI conflicts it with an
+    explicit ``--sandbox``, and the preset is what grants workspace-write plus
+    auto-approval -- while every other tier carries ``--sandbox read-only``
+    alone. Fail closed (wp-36c.12): any mode outside ``WRITE_PERMISSION_MODES``
+    -- including unknown, invalid or wrong-typed values -- yields read-only and
+    no auto-approval. Never returns ``danger-full-access`` or the removed
+    ``--full-auto``.
     """
     mode = permission_mode.strip() if isinstance(permission_mode, str) else ""
     if mode in WRITE_PERMISSION_MODES:
-        return ["--sandbox", SANDBOX_WORKSPACE_WRITE], ["--approve-for-me"]
+        return [], ["--approve-for-me"]
     return ["--sandbox", SANDBOX_READ_ONLY], []
+
+
+def _assert_no_permission_conflict(argv):
+    """Raise ValueError if an assembled argv carries conflicting flags.
+
+    Structural backstop for wp-36c.15: ``resolve_permission_args`` keeps the
+    sandbox and approval sets disjoint by construction, but a future tier edit
+    must not be able to reintroduce the exit_code 2 crash by recombining
+    ``--sandbox`` with ``--approve-for-me``. Fail closed at argv-build time
+    with a clear error instead of handing codex a rejected argv. ValueError
+    (not OSError): this signals a broken mapping in THIS module, not an
+    unavailable environment -- the cwd OSError currency is for the latter.
+    """
+    has_sandbox = any(token in SANDBOX_FLAGS for token in argv)
+    has_preset = any(token in APPROVAL_PRESET_FLAGS for token in argv)
+    if has_sandbox and has_preset:
+        raise ValueError(
+            "codex permission flags conflict: --sandbox cannot be combined "
+            "with --approve-for-me/--full-auto (wp-36c.15, exit_code 2); "
+            "writable tiers must carry --approve-for-me alone")
 
 
 def validate_launch_cwd(cwd):
@@ -104,6 +155,8 @@ def build_codex_exec_args(*, codex_bin, permission_mode, cwd,
     resolved values (``providers.resolve_codex_model`` /
     ``resolve_codex_effort``); empty strings omit their flags. The prompt is
     always delivered on stdin via ``-`` (never argv; Windows 32k arg limit).
+    The assembled argv is re-checked for mutually exclusive permission flags
+    before it is returned (wp-36c.15 backstop).
     """
     sandbox_args, approval_args = resolve_permission_args(permission_mode)
     work_dir = validate_launch_cwd(cwd)
@@ -131,4 +184,5 @@ def build_codex_exec_args(*, codex_bin, permission_mode, cwd,
         c += [CWD_FLAG, work_dir] + add_dir_args
     c += model_args
     c.append(STDIN_PROMPT_FLAG)
+    _assert_no_permission_conflict(c)
     return c
