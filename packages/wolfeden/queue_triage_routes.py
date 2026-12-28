@@ -12,7 +12,13 @@ Routes
 ``POST   /api/sessions/<thread_id>/queue``            enqueue a composer message
 ``POST   /api/sessions/<thread_id>/queue/batch-claim`` claim a batch
 ``POST   /api/sessions/<thread_id>/queue/<item_id>/defer``  defer / undefer
-``DELETE /api/sessions/<thread_id>/queue/<item_id>``  cancel an item
+``DELETE /api/sessions/<thread_id>/queue/<item_id>``  cancel / dismiss an item
+
+wp-d62: ``GET .../queue?include_outbox=1`` additionally merges the durable
+child-completion outbox records (``ob_<12 hex>``) into the ordered listing, and
+the ``defer`` / ``DELETE`` routes accept ``ob_*`` ids -- deferring or dismissing
+them writes the user overlay in ``thread-queues.json`` and never mutates
+``callback-outbox.json`` (see ``docs/specs/queue-triage-outbox-ordering.md``).
 
 Auth/demo fencing mirrors ``memory_routes.py``: mutations refuse demo mode first
 (drain the unread body, then 403 ``demo_mode``), then require an authenticated
@@ -34,6 +40,26 @@ __all__ = [
 ]
 
 _BODY_MAX_BYTES = 200_000
+
+
+def _fetch_outbox_records() -> list:
+    """Undelivered durable outbox records for the triage view (best effort).
+
+    wp-d62: resolves the projects dir (where ``callback-outbox.json`` lives) and
+    returns ``callback_wiring.audit_view``'s ``undelivered`` list. Degrades to
+    ``[]`` on any import/read failure so the triage view still renders the
+    composer + callback classes. NEVER writes ``callback-outbox.json``.
+    """
+    try:
+        import callback_wiring as _cw
+        import projects as _projects
+
+        state_dir = _projects._resolve_projects_dir()
+        view = _cw.audit_view(state_dir=state_dir)
+        undelivered = view.get("undelivered") if isinstance(view, dict) else None
+        return undelivered if isinstance(undelivered, list) else []
+    except Exception:
+        return []
 
 
 def _q1(query, key: str, default: str = "") -> str:
@@ -98,21 +124,29 @@ def _send_store_error(handler, exc: Exception) -> None:
 
 
 def handle_get_queue_triage(handler, path: str, parts: list, query, *, srv=None) -> bool:
-    """Peek a thread's composer + callback queues (read-only, demo-safe)."""
+    """Peek a thread's composer + callback (+ optional outbox) queues.
+
+    Read-only and demo-safe. ``include_outbox=1`` merges the durable outbox
+    records (wp-d62) as ``ob_*`` triage items into the ordered listing.
+    """
     if not (_queue_prefix_ok(parts) and len(parts) == 4):
         return False
     thread_id = _thread_id(parts)
     include_deferred = _q1(query, "include_deferred", "1") != "0"
     include_claimed = _q1(query, "include_claimed", "0") == "1"
+    include_outbox = _q1(query, "include_outbox", "0") == "1"
     caller = handler._require_authenticated_caller()
     if caller is None:
         return True
+    outbox_records = _fetch_outbox_records() if include_outbox else None
     try:
         result = _queue_triage.peek_queue(
             thread_id,
             srv=srv,
             include_deferred=include_deferred,
             include_claimed=include_claimed,
+            include_outbox=include_outbox,
+            outbox_records=outbox_records,
         )
     except (ValueError, LookupError) as exc:
         _send_store_error(handler, exc)

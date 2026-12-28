@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime
+import hashlib
 import json
 import os
 import pathlib
@@ -69,6 +70,32 @@ VALID_STATUSES = frozenset({"queued", "deferred", "claimed"})
 
 _ITEM_ID_RE = re.compile(r"^q_[0-9a-f]{12}$")
 _CALLBACK_ID_RE = re.compile(r"^cb_[0-9a-f]{12}$")
+#: wp-d62: durable outbox triage records are addressed as ``ob_<12 hex>``.
+_OUTBOX_ID_RE = re.compile(r"^ob_[0-9a-f]{12}$")
+
+#: wp-d62: unified triage ordering. Lower rank sorts first within each key.
+#: ``status_rank`` -- actionable work precedes parked work; deferred last.
+STATUS_RANK = {
+    "queued": 0,
+    "pending": 0,
+    "delivering": 0,
+    "claimed": 0,
+    "held": 1,
+    "blocked": 1,
+    "deferred": 2,
+}
+#: ``record_class_rank`` bands (see docs/specs/queue-triage-outbox-ordering.md §2.1).
+_RECORD_CLASS_ATTENTION = 0   # held outbox needing a decision / high composer
+_RECORD_CLASS_ROUTINE = 1     # normal composer / active callback / deliverable outbox
+_RECORD_CLASS_AUDIT = 2       # skip / acked audit-only outbox
+
+#: wp-d62: outbox decisions that map onto triage status / priority / class band.
+_OUTBOX_DELIVER_DECISIONS = frozenset(
+    {"deliver_original", "deliver_verified_leaf", "deliver_successor"}
+)
+_OUTBOX_HOLD_DECISION = "hold"
+_OUTBOX_DEFER_DECISION = "defer"
+_OUTBOX_SKIP_DECISION = "skip"
 
 # --------------------------------------------------------------------------
 # In-memory state (guarded by _QUEUE_LOCK)
@@ -77,6 +104,11 @@ _CALLBACK_ID_RE = re.compile(r"^cb_[0-9a-f]{12}$")
 _QUEUE_LOCK = threading.RLock()
 #: thread_id -> list[composer item dict]
 _thread_queues: dict[str, list[dict]] = {}
+#: wp-d62: user overlay for durable outbox (``ob_*``) triage records --
+#: ``ob_id -> {deferred, dismissed, defer_until, defer_reason, updated_at}``.
+#: Persisted alongside composer items in ``thread-queues.json`` under the
+#: ``outbox_overlay`` key; NEVER written back to ``callback-outbox.json``.
+_outbox_overlay: dict[str, dict] = {}
 #: Once True the in-memory store is authoritative; False forces a disk reload.
 _loaded = False
 
@@ -258,7 +290,11 @@ def _make_item(
 
 def _composer_display(item: dict) -> dict:
     """Shallow copy of a composer item for API responses (no store aliasing)."""
-    return dict(item)
+    out = dict(item)
+    out.setdefault("record_class", "composer")
+    out["can_defer"] = True
+    out["can_dismiss"] = True
+    return out
 
 
 def _sanitize_item(raw: Any, thread_id: str) -> dict | None:
@@ -354,6 +390,7 @@ def _callback_display(item: dict, thread_id: str) -> dict:
         "id": qid,
         "thread_id": thread_id,
         "source": "callback",
+        "record_class": "callback",
         "sender": str(item.get("sender") or "beta_callback")[:MAX_SENDER_LEN],
         "text": str(item.get("message") or ""),
         "priority": _normalize_priority(item.get("priority")),
@@ -364,6 +401,263 @@ def _callback_display(item: dict, thread_id: str) -> dict:
         "turn_seq": item.get("turn_seq"),
         "created_at": str(item.get("finished_at") or ""),
         "metadata": {},
+        "can_defer": True,
+        "can_dismiss": True,
+    }
+
+
+# --------------------------------------------------------------------------
+# wp-d62: durable outbox (ob_*) projection + unified triage ordering
+# --------------------------------------------------------------------------
+
+
+def _outbox_item_id(dedup_id: Any) -> str:
+    """Deterministic ``ob_<12 hex>`` triage id derived from an outbox dedup id.
+
+    A pure function of the record's stable ``dedup_id``: the same dedup id always
+    maps to the same ``ob_`` id, so the user overlay stays addressable across
+    restarts and parent reroutes. Empty dedup id -> empty string.
+    """
+    did = str(dedup_id or "").strip()
+    if not did:
+        return ""
+    return "ob_" + hashlib.sha256(did.encode("utf-8")).hexdigest()[:12]
+
+
+def _record_class_of(item: Any) -> str:
+    """Derive the record class (``outbox`` / ``callback`` / ``composer``)."""
+    if not isinstance(item, dict):
+        return "composer"
+    cls = str(item.get("record_class") or "").strip().lower()
+    if cls in ("composer", "callback", "outbox"):
+        return cls
+    item_id = str(item.get("id") or "")
+    if item_id.startswith("ob_"):
+        return "outbox"
+    if item_id.startswith("cb_"):
+        return "callback"
+    return "composer"
+
+
+def _triage_status(item: dict) -> str:
+    return str(item.get("status") or "queued").strip().lower()
+
+
+def _status_rank(item: dict) -> int:
+    return STATUS_RANK.get(_triage_status(item), 0)
+
+
+def _priority_rank(item: dict) -> int:
+    return PRIORITY_RANK.get(_normalize_priority(item.get("priority")), 1)
+
+
+def _record_class_rank(item: dict) -> int:
+    """Class/actionability band used as the third ordering key (spec §2.1)."""
+    cls = _record_class_of(item)
+    if cls == "outbox":
+        decision = str(item.get("decision") or "").strip()
+        state = str(item.get("state") or "").strip()
+        if decision == _OUTBOX_HOLD_DECISION:
+            return _RECORD_CLASS_ATTENTION
+        if decision == _OUTBOX_SKIP_DECISION or state == "acked":
+            return _RECORD_CLASS_AUDIT
+        return _RECORD_CLASS_ROUTINE
+    if cls == "composer":
+        if _normalize_priority(item.get("priority")) == "high":
+            return _RECORD_CLASS_ATTENTION
+        return _RECORD_CLASS_ROUTINE
+    return _RECORD_CLASS_ROUTINE  # callback
+
+
+def _triage_sort_key(item: dict):
+    """Full deterministic sort key: status, priority, class band, created_at, id."""
+    created = str(item.get("created_at") or "")
+    # An empty/missing stamp sorts last within its band.
+    created_key = created if created else "￿"
+    return (
+        _status_rank(item),
+        _priority_rank(item),
+        _record_class_rank(item),
+        created_key,
+        str(item.get("id") or ""),
+    )
+
+
+def order_triage_items(items: Any, *, now: Any = None) -> list[dict]:
+    """Return a NEW deterministically ordered list of triage items (pure).
+
+    Never mutates ``items``. Ordering (docs/specs/queue-triage-outbox-ordering.md
+    §2): ``status_rank`` (active 0 < held/blocked 1 < deferred 2), then
+    ``priority_rank`` (high/normal/low), then ``record_class_rank`` (attention /
+    routine / audit-only), then ``created_at`` ascending, then ``id``. ``now`` is
+    accepted for symmetry with the other helpers; ordering itself is time-free.
+    """
+    if not isinstance(items, (list, tuple)):
+        return []
+    return sorted((it for it in items if isinstance(it, dict)), key=_triage_sort_key)
+
+
+def _outbox_base_priority(decision: str, state: str) -> str:
+    if decision == _OUTBOX_HOLD_DECISION:
+        return "high"
+    if decision == _OUTBOX_SKIP_DECISION or state == "acked":
+        return "low"
+    return "normal"
+
+
+def _overlay_defer_active(entry: Any, now_dt: datetime.datetime) -> bool:
+    """True when an overlay entry is deferred and its ``defer_until`` has not passed."""
+    if not isinstance(entry, dict) or not entry.get("deferred"):
+        return False
+    du = entry.get("defer_until")
+    if du is None:
+        return True  # indefinite
+    du_dt = _parse_iso_utc(du)
+    if du_dt is None:
+        return True  # unparseable -> stay deferred (safe)
+    return du_dt > now_dt
+
+
+def _outbox_display_state(rec: dict, overlay_entry: Any, now_dt: datetime.datetime):
+    """Return ``(status, priority, dismissed)`` for an outbox record + overlay."""
+    dismissed = bool(isinstance(overlay_entry, dict) and overlay_entry.get("dismissed"))
+    decision = str(rec.get("decision") or "").strip()
+    state = str(rec.get("state") or "").strip()
+    base_priority = _outbox_base_priority(decision, state)
+    if _overlay_defer_active(overlay_entry, now_dt):
+        return "deferred", base_priority, dismissed
+    if decision == _OUTBOX_HOLD_DECISION:
+        return "held", base_priority, dismissed
+    return "queued", base_priority, dismissed
+
+
+def _outbox_summary_text(rec: dict) -> str:
+    message = str(rec.get("message") or "").strip()
+    if message:
+        return message
+    decision = str(rec.get("decision") or "").strip()
+    reason = str(rec.get("reason") or "").strip()
+    child = str(rec.get("child_id") or "").strip()
+    label = " / ".join(p for p in (decision, reason) if p) or "outbox record"
+    if child:
+        label = f"{label} ({child})"
+    return label
+
+
+def project_outbox_records(
+    audit_records: Any,
+    *,
+    thread_id: Any = "",
+    now: Any = None,
+    overlay: Any = None,
+) -> list[dict]:
+    """Pure projection of durable outbox records into ``ob_*`` triage items.
+
+    READ-ONLY: never writes ``callback-outbox.json`` and never mutates the
+    immutable dedup record. Accepts ``callback_wiring.audit_view`` ``undelivered``
+    entries or full ``CallbackOutbox.pending()``/``snapshot()`` records; missing
+    fields fall back to safe defaults. Dismissed records (overlay) are filtered
+    out. ``overlay`` defaults to the module store (caller should hold
+    ``_QUEUE_LOCK``); pass an explicit dict for a side-effect-free projection.
+    """
+    now_dt = _coerce_now(now)
+    tid = str(thread_id or "")
+    src = overlay if isinstance(overlay, dict) else _outbox_overlay
+    out: list[dict] = []
+    for rec in audit_records or []:
+        if not isinstance(rec, dict):
+            continue
+        dedup_id = str(rec.get("dedup_id") or "").strip()
+        ob_id = _outbox_item_id(dedup_id)
+        if not ob_id:
+            continue
+        entry = src.get(ob_id)
+        status, priority, dismissed = _outbox_display_state(rec, entry, now_dt)
+        if dismissed:
+            continue
+        out.append({
+            "id": ob_id,
+            "thread_id": tid,
+            "source": "outbox",
+            "record_class": "outbox",
+            "sender": str(rec.get("sender") or "callback_outbox")[:MAX_SENDER_LEN],
+            "text": _outbox_summary_text(rec),
+            "priority": priority,
+            "status": status,
+            "defer_reason": str((entry or {}).get("defer_reason") or "")[:MAX_REASON_LEN]
+            if isinstance(entry, dict) else "",
+            "defer_until": entry.get("defer_until") if isinstance(entry, dict) else None,
+            "dedup_id": dedup_id,
+            "decision": str(rec.get("decision") or ""),
+            "reason": str(rec.get("reason") or ""),
+            "original_parent_id": str(rec.get("original_parent_id") or ""),
+            "state": str(rec.get("state") or ""),
+            "delivery_audit": rec.get("delivery_audit") if isinstance(rec.get("delivery_audit"), list) else [],
+            "child_id": str(rec.get("child_id") or ""),
+            "turn_seq": rec.get("turn_seq"),
+            "target_id": str(rec.get("target_id") or ""),
+            "attempts": rec.get("attempts") or 0,
+            "finished_at": str(rec.get("finished_at") or ""),
+            "created_at": str(rec.get("created_at") or ""),
+            "metadata": {},
+            "can_defer": True,
+            "can_dismiss": True,
+        })
+    return out
+
+
+def _revive_outbox_overlays(now_dt: datetime.datetime) -> bool:
+    """Clear expired overlay deferrals so the record returns to its derived status.
+
+    Callers hold ``_QUEUE_LOCK``. Returns True when the overlay was mutated.
+    """
+    revived = False
+    for ob_id, entry in list(_outbox_overlay.items()):
+        if not isinstance(entry, dict) or not entry.get("deferred"):
+            continue
+        du = entry.get("defer_until")
+        if du is None:
+            continue  # indefinite deferral stays
+        du_dt = _parse_iso_utc(du)
+        if du_dt is not None and du_dt <= now_dt:
+            entry["deferred"] = False
+            entry["defer_until"] = None
+            entry["defer_reason"] = ""
+            entry["updated_at"] = _iso_utc(now_dt)
+            revived = True
+    return revived
+
+
+def _overlay_set(ob_id: str, now_dt: datetime.datetime, **fields) -> dict:
+    """Merge ``fields`` into the overlay entry for ``ob_id`` (caller holds lock)."""
+    entry = dict(_outbox_overlay.get(ob_id) or {})
+    entry.update(fields)
+    entry["updated_at"] = _iso_utc(now_dt)
+    _outbox_overlay[ob_id] = entry
+    return entry
+
+
+def _outbox_display(ob_id: str, thread_id: str, entry: Any, *, rec: Any = None) -> dict:
+    """Minimal triage-shaped response for an ``ob_*`` defer/dismiss operation."""
+    rec = rec if isinstance(rec, dict) else {}
+    dismissed = bool(isinstance(entry, dict) and entry.get("dismissed"))
+    deferred = bool(isinstance(entry, dict) and entry.get("deferred"))
+    status = "deferred" if deferred else ("dismissed" if dismissed else "queued")
+    return {
+        "id": ob_id,
+        "thread_id": thread_id,
+        "source": "outbox",
+        "record_class": "outbox",
+        "sender": str(rec.get("sender") or "callback_outbox"),
+        "text": _outbox_summary_text(rec),
+        "priority": _outbox_base_priority(str(rec.get("decision") or ""), str(rec.get("state") or "")),
+        "status": status,
+        "defer_reason": str((entry or {}).get("defer_reason") or "") if isinstance(entry, dict) else "",
+        "defer_until": entry.get("defer_until") if isinstance(entry, dict) else None,
+        "dedup_id": str(rec.get("dedup_id") or ""),
+        "dismissed": dismissed,
+        "can_defer": True,
+        "can_dismiss": True,
     }
 
 
@@ -381,28 +675,50 @@ def _ensure_loaded_locked() -> None:
     path = resolve_queue_path()
     if not path.exists():
         _thread_queues.clear()
+        _outbox_overlay.clear()
         return
     try:
         blob = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return  # missing/unreadable/corrupt: start empty, do not clobber yet
-    threads = blob.get("threads") if isinstance(blob, dict) else None
-    if not isinstance(threads, dict):
+    if not isinstance(blob, dict):
         return
-    store: dict[str, list[dict]] = {}
-    for tid, items in threads.items():
-        if not isinstance(items, list):
-            continue
-        clean_tid = str(tid)
-        cleaned = []
-        for raw in items:
-            item = _sanitize_item(raw, clean_tid)
-            if item is not None:
-                cleaned.append(item)
-        if cleaned:
-            store[clean_tid] = cleaned
-    _thread_queues.clear()
-    _thread_queues.update(store)
+    threads = blob.get("threads")
+    if isinstance(threads, dict):
+        store: dict[str, list[dict]] = {}
+        for tid, items in threads.items():
+            if not isinstance(items, list):
+                continue
+            clean_tid = str(tid)
+            cleaned = []
+            for raw in items:
+                item = _sanitize_item(raw, clean_tid)
+                if item is not None:
+                    cleaned.append(item)
+            if cleaned:
+                store[clean_tid] = cleaned
+        _thread_queues.clear()
+        _thread_queues.update(store)
+    # wp-d62: user overlay for durable outbox records (backward compatible: a
+    # pre-wp-d62 file without the key loads as an empty overlay).
+    overlay_raw = blob.get("outbox_overlay")
+    overlay: dict[str, dict] = {}
+    if isinstance(overlay_raw, dict):
+        for ob_id, entry in overlay_raw.items():
+            if not isinstance(entry, dict):
+                continue
+            key = str(ob_id).strip()
+            if not _OUTBOX_ID_RE.match(key):
+                continue
+            overlay[key] = {
+                "deferred": bool(entry.get("deferred")),
+                "dismissed": bool(entry.get("dismissed")),
+                "defer_until": str(entry["defer_until"]) if entry.get("defer_until") else None,
+                "defer_reason": str(entry.get("defer_reason") or "")[:MAX_REASON_LEN],
+                "updated_at": str(entry.get("updated_at") or ""),
+            }
+    _outbox_overlay.clear()
+    _outbox_overlay.update(overlay)
 
 
 def _persist_locked() -> None:
@@ -412,6 +728,12 @@ def _persist_locked() -> None:
         "version": SCHEMA_VERSION,
         "threads": {tid: list(items) for tid, items in _thread_queues.items()},
     }
+    # wp-d62: persist the user overlay only when non-empty so a store with no
+    # outbox deferrals/dismissals keeps the exact pre-wp-d62 file shape.
+    if _outbox_overlay:
+        payload["outbox_overlay"] = {
+            ob_id: dict(entry) for ob_id, entry in _outbox_overlay.items()
+        }
     tmp_path: str | None = None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -523,12 +845,22 @@ def peek_queue(
     srv: Any = None,
     include_deferred: bool = True,
     include_claimed: bool = False,
+    include_outbox: bool = False,
+    outbox_records: Any = None,
     now: Any = None,
 ) -> dict:
-    """Read-only view of a thread's composer + callback queues.
+    """Read-only view of a thread's composer + callback (+ optional outbox) queues.
 
-    Auto-revives expired deferrals (persisting composer changes). Returns the
-    filtered item lists, aggregate counts and a zero-token context preamble.
+    Auto-revives expired deferrals (persisting composer and outbox-overlay
+    changes). Returns the filtered item lists, aggregate counts and a zero-token
+    context preamble.
+
+    ``include_outbox`` merges durable outbox records -- supplied via
+    ``outbox_records`` (typically ``callback_wiring.audit_view``'s ``undelivered``
+    list) -- as ``ob_*`` triage items. The unified ``items`` list is
+    deterministically ordered by :func:`order_triage_items` (see
+    ``docs/specs/queue-triage-outbox-ordering.md`` §2). Without ``include_outbox``
+    the response shape and counts are unchanged.
     """
     thread_id = _normalize_thread_id(thread_id)
     now_dt = _coerce_now(now)
@@ -569,7 +901,21 @@ def peek_queue(
                             continue
                         callbacks_out.append(_callback_display(item, thread_id))
 
-    items_out = composer_out + callbacks_out
+    outbox_out: list[dict] = []
+    if include_outbox:
+        records = outbox_records if isinstance(outbox_records, (list, tuple)) else []
+        if records:
+            with _QUEUE_LOCK:
+                _ensure_loaded_locked()
+                if _revive_outbox_overlays(now_dt):
+                    _persist_locked()
+                outbox_out = project_outbox_records(
+                    records, thread_id=thread_id, now=now_dt
+                )
+            if not include_deferred:
+                outbox_out = [it for it in outbox_out if it.get("status") != "deferred"]
+
+    items_out = order_triage_items(composer_out + callbacks_out + outbox_out)
     counts = {
         "total": len(items_out),
         "queued": sum(1 for it in items_out if str(it.get("status")) == "queued"),
@@ -577,7 +923,9 @@ def peek_queue(
         "composer": len(composer_out),
         "callbacks": len(callbacks_out),
     }
-    return {
+    if include_outbox:
+        counts["outbox"] = len(outbox_out)
+    result = {
         "ok": True,
         "thread_id": thread_id,
         "composer": composer_out,
@@ -586,6 +934,9 @@ def peek_queue(
         "counts": counts,
         "preamble": build_queue_context_preamble(items_out),
     }
+    if include_outbox:
+        result["outbox"] = outbox_out
+    return result
 
 
 # --------------------------------------------------------------------------
@@ -853,11 +1204,17 @@ def defer_item(
     srv: Any = None,
     now: Any = None,
 ) -> dict:
-    """Defer (or undefer) a composer item or an in-memory callback.
+    """Defer (or undefer) a composer item, an in-memory callback or a durable
+    outbox (``ob_*``) record.
 
     ``defer_seconds`` (relative) wins over ``defer_until`` (absolute); neither
     means an indefinite defer. Raises ``LookupError`` when the item is not found
     and ``ValueError`` on an invalid ``defer_until`` / ``defer_seconds``.
+
+    wp-d62: an ``ob_<12 hex>`` id is handled through the durable user overlay in
+    ``thread-queues.json`` -- it NEVER mutates ``callback-outbox.json``.
+    ``undefer=True`` on an ``ob_*`` id clears both the deferral and any dismissal
+    (restoring the record to the triage view).
     """
     thread_id = _normalize_thread_id(thread_id)
     item_id = str(item_id or "").strip()
@@ -869,6 +1226,30 @@ def defer_item(
     target_until = _resolve_defer_until(
         undefer=undefer, defer_seconds=defer_seconds, defer_until=defer_until, now_dt=now_dt
     )
+
+    # wp-d62: durable outbox records defer/dismiss via the user overlay only.
+    if _OUTBOX_ID_RE.match(item_id):
+        with _QUEUE_LOCK:
+            _ensure_loaded_locked()
+            if undefer:
+                entry = _overlay_set(
+                    item_id, now_dt,
+                    deferred=False, dismissed=False, defer_reason="", defer_until=None,
+                )
+            else:
+                entry = _overlay_set(
+                    item_id, now_dt,
+                    deferred=True, dismissed=False,
+                    defer_reason=reason, defer_until=target_until,
+                )
+            _persist_locked()
+            return {
+                "ok": True,
+                "thread_id": thread_id,
+                "item": _outbox_display(item_id, thread_id, entry),
+                "undefered": undefer,
+                "record_class": "outbox",
+            }
 
     with _QUEUE_LOCK:
         _ensure_loaded_locked()
@@ -922,11 +1303,34 @@ def defer_item(
 
 
 def cancel_item(thread_id: Any, item_id: Any, *, srv: Any = None) -> dict:
-    """Remove a composer item or callback from the queue. ``LookupError`` if absent."""
+    """Remove (dismiss) a composer item, callback or durable outbox record.
+
+    ``LookupError`` if a ``q_*`` / ``cb_*`` item is absent. wp-d62: an
+    ``ob_<12 hex>`` id is **dismissed** through the durable user overlay in
+    ``thread-queues.json`` -- the immutable ``callback-outbox.json`` record is
+    never mutated or deleted, so a dismissal is a view-layer hide only.
+    """
     thread_id = _normalize_thread_id(thread_id)
     item_id = str(item_id or "").strip()
     if not item_id:
         raise ValueError("item_id is required")
+
+    # wp-d62: dismissing a durable outbox record is an overlay hide, never a
+    # mutation of the dedup record.
+    if _OUTBOX_ID_RE.match(item_id):
+        now_dt = _coerce_now(None)
+        with _QUEUE_LOCK:
+            _ensure_loaded_locked()
+            _overlay_set(item_id, now_dt, dismissed=True, deferred=False)
+            _persist_locked()
+            return {
+                "ok": True,
+                "thread_id": thread_id,
+                "cancelled": item_id,
+                "source": "outbox",
+                "record_class": "outbox",
+                "dismissed": True,
+            }
 
     with _QUEUE_LOCK:
         _ensure_loaded_locked()
@@ -1037,6 +1441,7 @@ def _reset_queue_triage_state() -> None:
     global _loaded
     with _QUEUE_LOCK:
         _thread_queues.clear()
+        _outbox_overlay.clear()
         _loaded = True  # start empty; do not auto-reload stale disk state
         try:
             path = resolve_queue_path()
@@ -1051,6 +1456,7 @@ __all__ = [
     "QUEUE_PATH_ENV",
     "MAX_THREAD_QUEUE_ITEMS",
     "MAX_BATCH_CLAIM",
+    "STATUS_RANK",
     "resolve_queue_path",
     "callback_item_id",
     "select_next_ready_callback",
@@ -1060,5 +1466,8 @@ __all__ = [
     "defer_item",
     "cancel_item",
     "build_queue_context_preamble",
+    "order_triage_items",
+    "project_outbox_records",
+    "_outbox_item_id",
     "_reset_queue_triage_state",
 ]
