@@ -1,0 +1,1329 @@
+/* WolfeDen Alpha Self-Generated PFPs — Settings & Live Avatar Rendering (wp-l4a.4)
+ *
+ * Dual-runtime UMD:
+ *   - Browser: window.WolfeDenAlphaSelfPfp
+ *   - Node.js: module.exports
+ *
+ * Backed by packages/wolfeden/avatar_routes.py (wp-l4a.3):
+ *   - GET   /api/alphas/avatar-config
+ *   - PATCH /api/alphas/avatar-config         ({ alpha_auto_pfp_enabled?, style_words? })
+ *   - GET   /api/alphas/<handle>/avatar       (image/webp or 404)
+ *   - GET   /api/alphas/<handle>/avatar?meta=1 ({ ok, handle, meta })
+ *   - POST  /api/alphas/<handle>/avatar/regenerate
+ *   - POST  /api/alphas/avatars/regenerate-all ({ max_batch, force })
+ *
+ * Coexists cleanly with js/emoji-pfp-picker.js (wp-06a.23/.46):
+ *   - When alpha_auto_pfp_enabled is OFF (default), Emoji PFPs / initials stay untouched.
+ *   - When ON and a generated WebP exists, overlays a circular <img class="aspfp-img">
+ *     with onerror fallback so broken images never appear and Emoji PFPs restore cleanly.
+ *   - Accessible hover/focus tooltip shows each Alpha's self-description (prompt) via
+ *     textContent (zero XSS).
+ */
+(function (root, factory) {
+  const api = factory(root);
+  if (typeof module === "object" && module && typeof module.exports === "object") {
+    module.exports = api;
+  }
+  if (root && typeof root === "object") {
+    root.WolfeDenAlphaSelfPfp = api;
+  }
+})(typeof globalThis !== "undefined" ? globalThis : (typeof window !== "undefined" ? window : this), function (root) {
+  "use strict";
+
+  const MOUNT_ID = "sec-alpha-self-pfp";
+  const TOOLTIP_ID = "aspfpTooltip";
+  const MAX_STYLE_WORDS = 3;
+  const MAX_STYLE_WORD_CHARS = 32;
+  const HANDLE_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+  const HTML_TAG_RE = /<[^>]*>/g;
+  const STYLE_UNSAFE_RE = /[^a-z0-9 _-]+/g;
+  const WS_RE = /\s+/g;
+
+  const AVATAR_SELECTOR = [
+    ".epfp-avatar[data-epfp-handle]",
+    ".td-roster-row[data-roster-session] .td-avatar-monogram",
+    ".session-item[data-id] .td-avatar-wrap .td-avatar-monogram",
+    ".council-avatar[data-alpha-handle]",
+    ".bbg-burst-avatar[data-alpha-handle]",
+    ".council-avatar",
+    ".bbg-burst-avatar",
+  ].join(", ");
+
+  let _cfg = { doc: null, win: null, getState: null, fetchImpl: null };
+  let _config = {
+    alpha_auto_pfp_enabled: false,
+    style_words: [],
+    max_concurrent: 2,
+    min_interval_sec: 15,
+    size: 512,
+  };
+  let _configLoaded = false;
+  let _alphas = [];
+  let _metaCache = new Map();     // handle -> { status: "ready"|"missing"|"error", meta: object|null, bust: number }
+  let _metaInFlight = new Map();  // handle -> Promise
+  let _imgFailed = new Set();     // handle -> failed image load fallback guard
+  let _regenBusy = new Set();     // handle -> currently regenerating
+  let _regenAllBusy = false;
+  let _patchBusy = false;
+  let _mountEl = null;
+  let _tooltipEl = null;
+  let _tooltipTarget = null;
+  let _observer = null;
+  let _refreshQueued = false;
+  let _listenersBound = false;
+  let _booted = false;
+  let _statusMsg = "";
+  let _statusKind = "";
+  let _chipMsg = "";
+  let _chipKind = "";
+
+  // ---------------------------------------------------------------------------
+  // Environment & pure helpers
+  // ---------------------------------------------------------------------------
+
+  function docOf() {
+    if (_cfg.doc) return _cfg.doc;
+    return (typeof document !== "undefined" && document) ? document : null;
+  }
+
+  function winOf() {
+    if (_cfg.win) return _cfg.win;
+    return (typeof window !== "undefined" && window) ? window : root;
+  }
+
+  function fetchOf() {
+    if (typeof _cfg.fetchImpl === "function") return _cfg.fetchImpl;
+    const w = winOf();
+    if (w && typeof w.fetch === "function") return w.fetch.bind(w);
+    if (typeof fetch === "function") return fetch;
+    return null;
+  }
+
+  function stateOf() {
+    if (typeof _cfg.getState === "function") {
+      try { return _cfg.getState() || null; } catch (_) { return null; }
+    }
+    return null;
+  }
+
+  function esc(val) {
+    return String(val === null || val === undefined ? "" : val)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function normalizeHandle(raw) {
+    if (raw === null || raw === undefined) return "";
+    const slug = String(raw).trim().toLowerCase().replace(/^@+/, "");
+    return HANDLE_RE.test(slug) ? slug : "";
+  }
+
+  function stripControlChars(str) {
+    let out = "";
+    for (let i = 0; i < str.length; i += 1) {
+      const code = str.charCodeAt(i);
+      out += (code < 0x20 || (code >= 0x7f && code <= 0x9f)) ? " " : str.charAt(i);
+    }
+    return out;
+  }
+
+  /**
+   * Mirror avatar_pipeline.sanitize_style_words for client-side normalization.
+   */
+  function sanitizeStyleWord(raw) {
+    if (raw === null || raw === undefined) return "";
+    let text = String(raw);
+    text = text.replace(HTML_TAG_RE, " ");
+    text = stripControlChars(text);
+    text = text.toLowerCase().replace(STYLE_UNSAFE_RE, " ");
+    text = text.replace(WS_RE, " ").replace(/^[ _-]+|[ _-]+$/g, "");
+    if (!text) return "";
+    text = text.slice(0, MAX_STYLE_WORD_CHARS).replace(/^[ _-]+|[ _-]+$/g, "");
+    return text;
+  }
+
+  function sanitizeStyleWords(raw) {
+    if (raw === null || raw === undefined) return [];
+    let candidates = [];
+    if (typeof raw === "string") candidates = raw.split(",");
+    else if (Array.isArray(raw)) candidates = raw;
+    else return [];
+
+    const out = [];
+    const seen = new Set();
+    for (let i = 0; i < candidates.length; i += 1) {
+      const word = sanitizeStyleWord(candidates[i]);
+      if (!word || seen.has(word)) continue;
+      seen.add(word);
+      out.push(word);
+      if (out.length >= MAX_STYLE_WORDS) break;
+    }
+    return out;
+  }
+
+  /**
+   * Validate candidate word(s) to append against current chips, matching
+   * avatar_routes._validate_style_override (reject >3 rather than truncating).
+   */
+  function mergeStyleInput(existingWords, rawInput) {
+    const base = sanitizeStyleWords(existingWords);
+    const seen = new Set(base);
+    const parts = String(rawInput === null || rawInput === undefined ? "" : rawInput).split(",");
+    const added = [];
+    const errors = [];
+
+    for (let i = 0; i < parts.length; i += 1) {
+      const rawPart = parts[i].trim();
+      if (!rawPart) continue;
+      const word = sanitizeStyleWord(rawPart);
+      if (!word) {
+        errors.push("Use letters, numbers, spaces, or hyphens for style words.");
+        continue;
+      }
+      if (seen.has(word)) {
+        errors.push('"' + word + '" is already added.');
+        continue;
+      }
+      if (base.length + added.length >= MAX_STYLE_WORDS) {
+        errors.push("Up to " + MAX_STYLE_WORDS + " aesthetic words allowed.");
+        break;
+      }
+      seen.add(word);
+      added.push(word);
+    }
+
+    return {
+      words: base.concat(added),
+      added: added,
+      error: errors[0] || "",
+    };
+  }
+
+  function getAvatarUrl(handle, bust) {
+    const slug = normalizeHandle(handle);
+    if (!slug) return "";
+    const base = "/api/alphas/" + encodeURIComponent(slug) + "/avatar";
+    return bust ? (base + "?v=" + encodeURIComponent(String(bust))) : base;
+  }
+
+  function getConfig() {
+    return {
+      alpha_auto_pfp_enabled: Boolean(_config.alpha_auto_pfp_enabled),
+      style_words: _config.style_words.slice(),
+      max_concurrent: _config.max_concurrent,
+      min_interval_sec: _config.min_interval_sec,
+      size: _config.size,
+    };
+  }
+
+  function getAlphasList(explicitList) {
+    if (Array.isArray(explicitList) && explicitList.length) return explicitList;
+    const st = stateOf();
+    if (st && Array.isArray(st.alphas) && st.alphas.length) return st.alphas;
+    return _alphas;
+  }
+
+  function findAlphaRecord(handle) {
+    const slug = normalizeHandle(handle);
+    if (!slug) return null;
+    const list = getAlphasList();
+    for (let i = 0; i < list.length; i += 1) {
+      const rec = list[i];
+      if (rec && normalizeHandle(rec.handle) === slug) return rec;
+    }
+    return null;
+  }
+
+  function alphaDisplayName(rec, fallbackHandle) {
+    if (rec && rec.name && String(rec.name).trim()) return String(rec.name).trim();
+    const slug = normalizeHandle((rec && rec.handle) || fallbackHandle);
+    if (!slug) return "Alpha";
+    return slug.charAt(0).toUpperCase() + slug.slice(1);
+  }
+
+  function alphaFallbackText(rec, handle) {
+    if (rec) {
+      const emoji = String(rec.emoji || rec.avatar_emoji || "").trim();
+      if (emoji) return emoji;
+    }
+    const name = alphaDisplayName(rec, handle);
+    return name.charAt(0).toUpperCase() || "A";
+  }
+
+  function deriveFallbackDescription(rec) {
+    if (!rec || typeof rec !== "object") return "Self-generated Alpha portrait (no prompt cached yet).";
+    const bits = [];
+    if (rec.role || rec.tier) bits.push(String(rec.role || rec.tier).trim());
+    if (rec.pronouns || rec.gender) bits.push(String(rec.pronouns || rec.gender).trim());
+    if (rec.pack_affinity || rec.pack_id || rec.pack) bits.push("pack: " + String(rec.pack_affinity || rec.pack_id || rec.pack).trim());
+    const traits = Array.isArray(rec.traits) ? rec.traits : (typeof rec.traits === "string" && rec.traits.trim() ? [rec.traits.trim()] : []);
+    if (traits.length) bits.push("traits: " + traits.slice(0, 4).join(", "));
+    else if (typeof rec.personality === "string" && rec.personality.trim()) bits.push(rec.personality.trim());
+    return bits.length ? bits.join(" · ") : "No generated portrait yet. Click Regenerate to create one with Nano Banana.";
+  }
+
+  function getSelfDescription(handle) {
+    const slug = normalizeHandle(handle);
+    if (!slug) return "";
+    const entry = _metaCache.get(slug);
+    if (entry && entry.meta && typeof entry.meta.prompt === "string" && entry.meta.prompt.trim()) {
+      return entry.meta.prompt.trim();
+    }
+    const rec = findAlphaRecord(slug);
+    if (rec && typeof rec.avatar_prompt === "string" && rec.avatar_prompt.trim()) {
+      return rec.avatar_prompt.trim();
+    }
+    return deriveFallbackDescription(rec);
+  }
+
+  function hasAvailableAvatar(handle) {
+    const slug = normalizeHandle(handle);
+    if (!slug || _imgFailed.has(slug)) return false;
+    const entry = _metaCache.get(slug);
+    if (entry && entry.status === "ready") return true;
+    const rec = findAlphaRecord(slug);
+    if (rec && typeof rec.avatar_url === "string" && rec.avatar_url.trim()) return true;
+    return false;
+  }
+
+  function resolveAvatarSrc(handle) {
+    const slug = normalizeHandle(handle);
+    if (!slug) return "";
+    const entry = _metaCache.get(slug);
+    if (entry && entry.status === "ready") return getAvatarUrl(slug, entry.bust);
+    const rec = findAlphaRecord(slug);
+    if (rec && typeof rec.avatar_url === "string" && rec.avatar_url.trim()) {
+      return rec.avatar_url.trim();
+    }
+    return "";
+  }
+
+  function renderAvatarTooltipHtml(handle, description) {
+    const slug = normalizeHandle(handle);
+    const rec = findAlphaRecord(slug);
+    const name = alphaDisplayName(rec, slug);
+    const desc = description !== undefined ? String(description) : getSelfDescription(slug);
+    return (
+      '<div class="aspfp-tooltip-head">' + esc(name) +
+      (slug ? '<span class="aspfp-tooltip-handle">@' + esc(slug) + '</span>' : "") +
+      "</div>" +
+      '<div class="aspfp-tooltip-body">' + esc(desc) + "</div>"
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // API calls (100% aligned with packages/wolfeden/avatar_routes.py)
+  // ---------------------------------------------------------------------------
+
+  function readJsonSafe(resp) {
+    if (!resp || typeof resp.json !== "function") return Promise.resolve({});
+    return resp.json().catch(function () { return {}; });
+  }
+
+  function applyConfigObject(raw) {
+    const src = (raw && typeof raw === "object") ? raw : {};
+    if (typeof src.alpha_auto_pfp_enabled === "boolean") {
+      _config.alpha_auto_pfp_enabled = src.alpha_auto_pfp_enabled;
+    }
+    if (Array.isArray(src.style_words)) {
+      _config.style_words = sanitizeStyleWords(src.style_words);
+    } else if (typeof src.style_words === "string") {
+      _config.style_words = sanitizeStyleWords(src.style_words);
+    }
+    if (typeof src.max_concurrent === "number" && !isNaN(src.max_concurrent)) {
+      _config.max_concurrent = src.max_concurrent;
+    }
+    if (typeof src.min_interval_sec === "number" && !isNaN(src.min_interval_sec)) {
+      _config.min_interval_sec = src.min_interval_sec;
+    }
+    if (typeof src.size === "number" && !isNaN(src.size)) {
+      _config.size = src.size;
+    }
+    _configLoaded = true;
+  }
+
+  function loadConfig() {
+    const f = fetchOf();
+    if (!f) return Promise.resolve({ ok: false, error: "fetch unavailable" });
+    return Promise.resolve(f("/api/alphas/avatar-config", { method: "GET" }))
+      .then(function (resp) {
+        return readJsonSafe(resp).then(function (data) {
+          if (resp && resp.ok && data && data.ok !== false && data.config) {
+            applyConfigObject(data.config);
+            renderSettingsCard();
+            if (_config.alpha_auto_pfp_enabled) {
+              prefetchVisibleAlphaMeta();
+            }
+            applyLiveAvatars();
+            return { ok: true, config: getConfig() };
+          }
+          return { ok: false, error: (data && data.error) || "Could not load avatar config" };
+        });
+      })
+      .catch(function (err) {
+        return { ok: false, error: (err && err.message) || "Network error loading avatar config" };
+      });
+  }
+
+  function patchConfig(patch) {
+    const f = fetchOf();
+    if (!f) return Promise.resolve({ ok: false, error: "fetch unavailable" });
+    const body = {};
+    if (patch && typeof patch.alpha_auto_pfp_enabled === "boolean") {
+      body.alpha_auto_pfp_enabled = patch.alpha_auto_pfp_enabled;
+    }
+    if (patch && Object.prototype.hasOwnProperty.call(patch, "style_words")) {
+      body.style_words = sanitizeStyleWords(patch.style_words);
+    }
+    if (!Object.keys(body).length) {
+      return Promise.resolve({ ok: false, error: "Nothing to update" });
+    }
+    const prev = getConfig();
+    _patchBusy = true;
+    renderSettingsCard();
+    return Promise.resolve(f("/api/alphas/avatar-config", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }))
+      .then(function (resp) {
+        return readJsonSafe(resp).then(function (data) {
+          _patchBusy = false;
+          if (resp && resp.ok && data && data.ok !== false && data.config) {
+            applyConfigObject(data.config);
+            if (_config.alpha_auto_pfp_enabled) {
+              _imgFailed.clear();
+              prefetchVisibleAlphaMeta();
+            }
+            renderSettingsCard();
+            applyLiveAvatars();
+            return { ok: true, config: getConfig() };
+          }
+          _config.alpha_auto_pfp_enabled = prev.alpha_auto_pfp_enabled;
+          _config.style_words = prev.style_words;
+          const msg = (data && data.error) || "Failed to save avatar settings";
+          setStatus(msg, "error");
+          renderSettingsCard();
+          applyLiveAvatars();
+          return { ok: false, error: msg, code: data && data.code };
+        });
+      })
+      .catch(function (err) {
+        _patchBusy = false;
+        _config.alpha_auto_pfp_enabled = prev.alpha_auto_pfp_enabled;
+        _config.style_words = prev.style_words;
+        const msg = (err && err.message) || "Network error saving avatar settings";
+        setStatus(msg, "error");
+        renderSettingsCard();
+        applyLiveAvatars();
+        return { ok: false, error: msg };
+      });
+  }
+
+  function fetchAlphaMeta(handle, forceRefresh) {
+    const slug = normalizeHandle(handle);
+    if (!slug) return Promise.resolve(null);
+    if (!forceRefresh && _metaCache.has(slug)) {
+      return Promise.resolve(_metaCache.get(slug));
+    }
+    if (_metaInFlight.has(slug)) {
+      return _metaInFlight.get(slug);
+    }
+    const f = fetchOf();
+    if (!f) return Promise.resolve(null);
+    const url = "/api/alphas/" + encodeURIComponent(slug) + "/avatar?meta=1";
+    const promise = Promise.resolve(f(url, { method: "GET" }))
+      .then(function (resp) {
+        if (resp && resp.status === 404) {
+          const entry = { status: "missing", meta: null, bust: 0 };
+          _metaCache.set(slug, entry);
+          return entry;
+        }
+        return readJsonSafe(resp).then(function (data) {
+          if (resp && resp.ok && data && data.ok !== false && data.meta) {
+            const bust = _metaCache.has(slug) ? (_metaCache.get(slug).bust || Date.now()) : Date.now();
+            const entry = { status: "ready", meta: data.meta, bust: bust };
+            _metaCache.set(slug, entry);
+            _imgFailed.delete(slug);
+            return entry;
+          }
+          const entry = { status: "error", meta: null, bust: 0 };
+          _metaCache.set(slug, entry);
+          return entry;
+        });
+      })
+      .catch(function () {
+        const entry = { status: "error", meta: null, bust: 0 };
+        _metaCache.set(slug, entry);
+        return entry;
+      })
+      .then(function (entry) {
+        _metaInFlight.delete(slug);
+        renderSettingsCard();
+        applyLiveAvatars();
+        return entry;
+      });
+    _metaInFlight.set(slug, promise);
+    return promise;
+  }
+
+  function regenerateAlpha(handle, opts) {
+    const slug = normalizeHandle(handle);
+    if (!slug) return Promise.resolve({ ok: false, error: "Invalid Alpha handle" });
+    if (_regenBusy.has(slug)) return Promise.resolve({ ok: false, error: "Already regenerating" });
+    const f = fetchOf();
+    if (!f) return Promise.resolve({ ok: false, error: "fetch unavailable" });
+    const body = {};
+    if (opts && Array.isArray(opts.style_words)) {
+      body.style_words = sanitizeStyleWords(opts.style_words);
+    }
+    _regenBusy.add(slug);
+    setStatus("Regenerating @" + slug + " portrait via Nano Banana…", "");
+    renderSettingsCard();
+    return Promise.resolve(f("/api/alphas/" + encodeURIComponent(slug) + "/avatar/regenerate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }))
+      .then(function (resp) {
+        return readJsonSafe(resp).then(function (data) {
+          _regenBusy.delete(slug);
+          if (resp && resp.ok && data && data.ok !== false) {
+            const entry = { status: "ready", meta: data.meta || null, bust: Date.now() };
+            _metaCache.set(slug, entry);
+            _imgFailed.delete(slug);
+            setStatus("Updated @" + slug + " portrait.", "ok");
+            renderSettingsCard();
+            applyLiveAvatars();
+            return { ok: true, handle: slug, meta: data.meta || null };
+          }
+          const msg = (data && data.error) || ("Failed to regenerate @" + slug);
+          setStatus(msg, "error");
+          renderSettingsCard();
+          return { ok: false, handle: slug, error: msg, code: data && data.code };
+        });
+      })
+      .catch(function (err) {
+        _regenBusy.delete(slug);
+        const msg = (err && err.message) || ("Network error regenerating @" + slug);
+        setStatus(msg, "error");
+        renderSettingsCard();
+        return { ok: false, handle: slug, error: msg };
+      });
+  }
+
+  function regenerateAll(opts) {
+    if (_regenAllBusy) return Promise.resolve({ ok: false, error: "Already running" });
+    const f = fetchOf();
+    if (!f) return Promise.resolve({ ok: false, error: "fetch unavailable" });
+    const payload = {
+      max_batch: (opts && typeof opts.max_batch === "number") ? opts.max_batch : (_config.max_concurrent || 2),
+      force: Boolean(opts && opts.force),
+    };
+    _regenAllBusy = true;
+    setStatus("Running rate-limited avatar batch (up to " + payload.max_batch + " portraits)…", "");
+    renderSettingsCard();
+    return Promise.resolve(f("/api/alphas/avatars/regenerate-all", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }))
+      .then(function (resp) {
+        return readJsonSafe(resp).then(function (data) {
+          _regenAllBusy = false;
+          if (resp && resp.ok && data && data.ok !== false) {
+            const genList = Array.isArray(data.generated) ? data.generated : [];
+            const skipList = Array.isArray(data.skipped) ? data.skipped : [];
+            const errList = Array.isArray(data.errors) ? data.errors : [];
+            const rem = typeof data.remaining === "number" ? data.remaining : 0;
+            const now = Date.now();
+            for (let i = 0; i < genList.length; i += 1) {
+              const g = genList[i];
+              const gHandle = normalizeHandle(g && g.handle);
+              if (!gHandle) continue;
+              _metaCache.set(gHandle, { status: "ready", meta: g.meta || null, bust: now + i });
+              _imgFailed.delete(gHandle);
+            }
+            const parts = ["Generated " + genList.length];
+            if (skipList.length) parts.push("skipped " + skipList.length + " cached");
+            if (rem > 0) parts.push(rem + " remaining");
+            if (errList.length) parts.push(errList.length + " failed");
+            setStatus(parts.join(", ") + ".", errList.length ? "warn" : "ok");
+            renderSettingsCard();
+            applyLiveAvatars();
+            return { ok: true, data: data };
+          }
+          const msg = (data && data.error) || "Regenerate All failed";
+          setStatus(msg, "error");
+          renderSettingsCard();
+          return { ok: false, error: msg, code: data && data.code };
+        });
+      })
+      .catch(function (err) {
+        _regenAllBusy = false;
+        const msg = (err && err.message) || "Network error during Regenerate All";
+        setStatus(msg, "error");
+        renderSettingsCard();
+        return { ok: false, error: msg };
+      });
+  }
+
+  function setStatus(msg, kind) {
+    _statusMsg = String(msg || "");
+    _statusKind = String(kind || "");
+  }
+
+  function setChipMsg(msg, kind) {
+    _chipMsg = String(msg || "");
+    _chipKind = String(kind || "");
+  }
+
+  function prefetchVisibleAlphaMeta(forceRefresh) {
+    const list = getAlphasList();
+    for (let i = 0; i < list.length; i += 1) {
+      const slug = normalizeHandle(list[i] && list[i].handle);
+      if (slug) fetchAlphaMeta(slug, Boolean(forceRefresh));
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Settings Card DOM builder & event handling
+  // ---------------------------------------------------------------------------
+
+  function makeEl(doc, tag, className, text) {
+    const el = doc.createElement(tag);
+    if (className) el.className = className;
+    if (text !== undefined && text !== null) el.textContent = String(text);
+    return el;
+  }
+
+  function findMountEl(doc) {
+    if (!doc || typeof doc.getElementById !== "function") return null;
+    if (_mountEl && _mountEl.ownerDocument === doc) return _mountEl;
+    const existing = doc.getElementById(MOUNT_ID);
+    if (existing) {
+      _mountEl = existing;
+      return existing;
+    }
+    return null;
+  }
+
+  function renderSettingsCard() {
+    const doc = docOf();
+    const mount = findMountEl(doc);
+    if (!mount) return null;
+
+    const prevInput = doc.getElementById ? doc.getElementById("aspfpStyleInput") : null;
+    const prevDraft = prevInput ? String(prevInput.value || "") : "";
+    const hadInputFocus = Boolean(prevInput && doc.activeElement === prevInput);
+
+    mount.innerHTML = "";
+    mount.setAttribute("data-aspfp-mounted", "1");
+    if (!mount.getAttribute("data-keywords")) {
+      mount.setAttribute("data-keywords", "alpha self pfp avatar portrait nano banana aesthetic style words regenerate");
+    }
+
+    // Header
+    const head = makeEl(doc, "div", "aspfp-card-head");
+    const titleWrap = makeEl(doc, "div", "");
+    titleWrap.appendChild(makeEl(doc, "h2", "", "Alpha Self-Generated PFPs"));
+    titleWrap.appendChild(makeEl(
+      doc,
+      "p",
+      "settings-card-sub",
+      "Optional portrait avatars generated by each Alpha using Antigravity Nano Banana. Coexists with Emoji PFPs and falls back seamlessly whenever disabled or unavailable."
+    ));
+    head.appendChild(titleWrap);
+    const pill = makeEl(
+      doc,
+      "span",
+      "aspfp-status-pill" + (_config.alpha_auto_pfp_enabled ? " is-enabled" : ""),
+      _config.alpha_auto_pfp_enabled ? "Enabled" : "Off (Default)"
+    );
+    pill.setAttribute("id", "aspfpStatePill");
+    head.appendChild(pill);
+    mount.appendChild(head);
+
+    // Quota notice banner (explicit LLM + AGY image-gen plan quota warning)
+    const notice = makeEl(doc, "div", "aspfp-quota-notice");
+    notice.setAttribute("role", "note");
+    notice.setAttribute("id", "aspfpQuotaNotice");
+    notice.appendChild(makeEl(doc, "span", "aspfp-quota-notice-icon", "\u26A0\uFE0F")).setAttribute("aria-hidden", "true");
+    const noticeBody = makeEl(doc, "div", "");
+    noticeBody.appendChild(makeEl(doc, "strong", "", "Shared plan quota notice: "));
+    noticeBody.appendChild(makeEl(
+      doc,
+      "span",
+      "",
+      "Opt-in only. Portrait generation uses Antigravity LLM + Nano Banana image-gen on your shared Antigravity plan quota (never paid OpenRouter image APIs). Keep OFF to stay on zero-quota Emoji PFPs; batch runs are rate-limited to " +
+      (_config.max_concurrent || 2) + " portraits per sweep."
+    ));
+    notice.appendChild(noticeBody);
+    mount.appendChild(notice);
+
+    // Opt-in toggle row
+    const toggleRow = makeEl(doc, "div", "aspfp-row");
+    toggleRow.setAttribute("data-setting-row", "alpha-auto-pfp-enabled");
+    const toggleText = makeEl(doc, "div", "");
+    const toggleLbl = makeEl(doc, "label", "aspfp-row-label", "Enable Alpha Self-Generated PFPs");
+    toggleLbl.setAttribute("for", "aspfpToggle");
+    toggleText.appendChild(toggleLbl);
+    toggleText.appendChild(makeEl(
+      doc,
+      "div",
+      "aspfp-row-sub",
+      "When ON, generated WebP portraits appear across sidebar, chat bubbles, Council, and Bridge cards with prompt hover tooltips."
+    ));
+    toggleRow.appendChild(toggleText);
+
+    const switchLabel = makeEl(doc, "label", "aspfp-switch");
+    const toggleInput = doc.createElement("input");
+    toggleInput.type = "checkbox";
+    toggleInput.id = "aspfpToggle";
+    toggleInput.setAttribute("role", "switch");
+    toggleInput.checked = Boolean(_config.alpha_auto_pfp_enabled);
+    toggleInput.setAttribute("aria-checked", _config.alpha_auto_pfp_enabled ? "true" : "false");
+    toggleInput.setAttribute("aria-label", "Enable Alpha self-generated PFPs");
+    toggleInput.disabled = _patchBusy;
+    toggleInput.addEventListener("change", function () {
+      const nextVal = Boolean(toggleInput.checked);
+      toggleInput.setAttribute("aria-checked", nextVal ? "true" : "false");
+      setStatus(nextVal ? "Enabling Alpha self-generated PFPs…" : "Switching back to Emoji PFPs…", "");
+      patchConfig({ alpha_auto_pfp_enabled: nextVal }).then(function (res) {
+        if (res && res.ok) {
+          setStatus(nextVal ? "Enabled. Portraits will render when generated." : "Disabled. Showing Emoji PFPs.", "ok");
+          renderSettingsCard();
+        }
+      });
+    });
+    const track = makeEl(doc, "span", "aspfp-switch-track");
+    track.setAttribute("aria-hidden", "true");
+    track.appendChild(makeEl(doc, "span", "aspfp-switch-thumb"));
+    switchLabel.appendChild(toggleInput);
+    switchLabel.appendChild(track);
+    toggleRow.appendChild(switchLabel);
+    mount.appendChild(toggleRow);
+
+    // 3-word aesthetic chip input row
+    const chipRow = makeEl(doc, "div", "aspfp-row aspfp-row-stack");
+    chipRow.setAttribute("data-setting-row", "alpha-pfp-style-words");
+    const chipHead = makeEl(doc, "div", "aspfp-chip-head");
+    const chipLabel = makeEl(doc, "label", "aspfp-row-label", "Global Aesthetic Style Words");
+    chipLabel.setAttribute("for", "aspfpStyleInput");
+    chipHead.appendChild(chipLabel);
+    const countSpan = makeEl(doc, "span", "aspfp-chip-count", _config.style_words.length + " / " + MAX_STYLE_WORDS + " words");
+    countSpan.setAttribute("id", "aspfpStyleCount");
+    chipHead.appendChild(countSpan);
+    chipRow.appendChild(chipHead);
+    chipRow.appendChild(makeEl(
+      doc,
+      "div",
+      "aspfp-row-sub",
+      "Optional up to 3 concise words (e.g. minimalist, painterly, warm) appended to every Alpha portrait prompt. Press Enter to add or Backspace to remove."
+    ));
+
+    const chipBox = makeEl(doc, "div", "aspfp-chip-box");
+    chipBox.setAttribute("id", "aspfpChipBox");
+    chipBox.setAttribute("role", "list");
+    chipBox.setAttribute("aria-label", "Selected aesthetic style words");
+
+    for (let i = 0; i < _config.style_words.length; i += 1) {
+      const word = _config.style_words[i];
+      const chip = makeEl(doc, "span", "aspfp-chip");
+      chip.setAttribute("role", "listitem");
+      chip.setAttribute("data-aspfp-chip", word);
+      chip.appendChild(makeEl(doc, "span", "", word));
+      const rmBtn = makeEl(doc, "button", "aspfp-chip-remove", "\u00D7");
+      rmBtn.type = "button";
+      rmBtn.setAttribute("aria-label", "Remove style word " + word);
+      rmBtn.setAttribute("data-aspfp-remove-word", word);
+      rmBtn.disabled = _patchBusy;
+      rmBtn.addEventListener("click", function () {
+        removeStyleWord(word);
+      });
+      chip.appendChild(rmBtn);
+      chipBox.appendChild(chip);
+    }
+
+    const chipInput = doc.createElement("input");
+    chipInput.type = "text";
+    chipInput.id = "aspfpStyleInput";
+    chipInput.className = "aspfp-chip-input";
+    chipInput.placeholder = _config.style_words.length >= MAX_STYLE_WORDS ? "Max 3 words reached" : "Add style word…";
+    chipInput.maxLength = MAX_STYLE_WORD_CHARS * 2;
+    chipInput.autocomplete = "off";
+    chipInput.disabled = _patchBusy || _config.style_words.length >= MAX_STYLE_WORDS;
+    chipInput.value = _config.style_words.length >= MAX_STYLE_WORDS ? "" : prevDraft;
+
+    const addBtn = makeEl(doc, "button", "aspfp-chip-add-btn", "Add");
+    addBtn.type = "button";
+    addBtn.id = "aspfpStyleAddBtn";
+    addBtn.disabled = _patchBusy || _config.style_words.length >= MAX_STYLE_WORDS;
+
+    function commitDraft() {
+      const raw = String(chipInput.value || "").trim();
+      if (!raw) return;
+      const result = mergeStyleInput(_config.style_words, raw);
+      if (!result.added.length) {
+        setChipMsg(result.error || "Enter a valid style word.", "error");
+        renderSettingsCard();
+        return;
+      }
+      chipInput.value = "";
+      setChipMsg(result.error ? result.error : ("Saved style: " + result.words.join(", ")), result.error ? "warn" : "ok");
+      patchConfig({ style_words: result.words });
+    }
+
+    chipInput.addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter" || ev.key === ",") {
+        ev.preventDefault();
+        commitDraft();
+      } else if (ev.key === "Backspace" && !chipInput.value && _config.style_words.length) {
+        ev.preventDefault();
+        removeStyleWord(_config.style_words[_config.style_words.length - 1]);
+      }
+    });
+    addBtn.addEventListener("click", commitDraft);
+
+    chipBox.appendChild(chipInput);
+    chipBox.appendChild(addBtn);
+    chipRow.appendChild(chipBox);
+
+    const chipMsgEl = makeEl(doc, "div", "aspfp-inline-msg" + (_chipKind ? (" is-" + _chipKind) : ""), _chipMsg);
+    chipMsgEl.setAttribute("id", "aspfpChipMsg");
+    chipMsgEl.setAttribute("aria-live", "polite");
+    chipRow.appendChild(chipMsgEl);
+    mount.appendChild(chipRow);
+
+    // Actions bar
+    const actions = makeEl(doc, "div", "aspfp-actions");
+    const regenAllBtn = makeEl(
+      doc,
+      "button",
+      "aspfp-btn aspfp-btn-primary",
+      _regenAllBusy ? "Regenerating…" : "Regenerate All"
+    );
+    regenAllBtn.type = "button";
+    regenAllBtn.id = "aspfpRegenAllBtn";
+    regenAllBtn.disabled = _regenAllBusy || !_config.alpha_auto_pfp_enabled;
+    regenAllBtn.title = _config.alpha_auto_pfp_enabled
+      ? "Run a gentle rate-limited sweep (up to " + (_config.max_concurrent || 2) + " missing portraits)"
+      : "Enable Alpha Self-Generated PFPs first";
+    regenAllBtn.addEventListener("click", function () {
+      regenerateAll({ max_batch: _config.max_concurrent || 2, force: false });
+    });
+    actions.appendChild(regenAllBtn);
+
+    const refreshBtn = makeEl(doc, "button", "aspfp-btn", "Refresh");
+    refreshBtn.type = "button";
+    refreshBtn.id = "aspfpRefreshBtn";
+    refreshBtn.addEventListener("click", function () {
+      setStatus("Refreshing avatar status…", "");
+      loadConfig().then(function () {
+        prefetchVisibleAlphaMeta(true);
+        setStatus("Avatar status refreshed.", "ok");
+        renderSettingsCard();
+      });
+    });
+    actions.appendChild(refreshBtn);
+
+    const statusEl = makeEl(doc, "span", "aspfp-status-text" + (_statusKind ? (" is-" + _statusKind) : ""), _statusMsg);
+    statusEl.setAttribute("id", "aspfpStatus");
+    statusEl.setAttribute("role", "status");
+    statusEl.setAttribute("aria-live", "polite");
+    actions.appendChild(statusEl);
+    mount.appendChild(actions);
+
+    // Per-Alpha gallery
+    const galleryHead = makeEl(doc, "div", "aspfp-gallery-head");
+    const alphas = getAlphasList();
+    galleryHead.appendChild(makeEl(doc, "span", "aspfp-row-label", "Alpha Portrait Gallery (" + alphas.length + ")"));
+    galleryHead.appendChild(makeEl(doc, "span", "aspfp-row-sub", "Hover any avatar in WolfeDen to inspect its prompt."));
+    mount.appendChild(galleryHead);
+
+    const gallery = makeEl(doc, "div", "aspfp-gallery");
+    gallery.setAttribute("id", "aspfpGallery");
+
+    if (!alphas.length) {
+      gallery.appendChild(makeEl(doc, "div", "aspfp-empty", "No Alphas loaded yet. Open a project or refresh once the roster is ready."));
+    } else {
+      for (let i = 0; i < alphas.length; i += 1) {
+        const rec = alphas[i];
+        const handle = normalizeHandle(rec && rec.handle);
+        if (!handle) continue;
+        const card = makeEl(doc, "div", "aspfp-alpha-card");
+        card.setAttribute("data-aspfp-card", handle);
+
+        const top = makeEl(doc, "div", "aspfp-alpha-top");
+        const preview = makeEl(doc, "div", "aspfp-preview");
+        const fallbackSpan = makeEl(doc, "span", "", alphaFallbackText(rec, handle));
+        fallbackSpan.setAttribute("aria-hidden", "true");
+        preview.appendChild(fallbackSpan);
+
+        const ready = hasAvailableAvatar(handle);
+        if (ready) {
+          const img = doc.createElement("img");
+          img.src = resolveAvatarSrc(handle);
+          img.alt = alphaDisplayName(rec, handle) + " portrait";
+          img.loading = "lazy";
+          img.addEventListener("error", function () {
+            _imgFailed.add(handle);
+            if (img.parentNode) img.parentNode.removeChild(img);
+            applyLiveAvatars();
+          });
+          preview.appendChild(img);
+        }
+        top.appendChild(preview);
+
+        const ident = makeEl(doc, "div", "aspfp-alpha-ident");
+        ident.appendChild(makeEl(doc, "div", "aspfp-alpha-name", alphaDisplayName(rec, handle)));
+        ident.appendChild(makeEl(doc, "div", "aspfp-alpha-handle", "@" + handle));
+        top.appendChild(ident);
+
+        const badge = makeEl(
+          doc,
+          "span",
+          "aspfp-alpha-badge" + (ready ? " is-ready" : ""),
+          ready ? "Generated" : "Fallback"
+        );
+        top.appendChild(badge);
+        card.appendChild(top);
+
+        const descText = getSelfDescription(handle);
+        const descEl = makeEl(doc, "p", "aspfp-alpha-desc", descText);
+        descEl.setAttribute("title", descText);
+        card.appendChild(descEl);
+
+        const foot = makeEl(doc, "div", "aspfp-alpha-foot");
+        const metaEntry = _metaCache.get(handle);
+        const metaTxt = (metaEntry && metaEntry.meta && metaEntry.meta.generated_at)
+          ? String(metaEntry.meta.generated_at).slice(0, 10)
+          : "Nano Banana";
+        foot.appendChild(makeEl(doc, "span", "aspfp-alpha-meta", metaTxt));
+
+        const isBusy = _regenBusy.has(handle);
+        const regenBtn = makeEl(
+          doc,
+          "button",
+          "aspfp-btn aspfp-btn-sm",
+          isBusy ? "Rendering…" : "Regenerate"
+        );
+        regenBtn.type = "button";
+        regenBtn.setAttribute("data-aspfp-regen", handle);
+        regenBtn.disabled = isBusy || _regenAllBusy;
+        regenBtn.addEventListener("click", function () {
+          regenerateAlpha(handle);
+        });
+        foot.appendChild(regenBtn);
+        card.appendChild(foot);
+
+        gallery.appendChild(card);
+      }
+    }
+
+    mount.appendChild(gallery);
+
+    if (hadInputFocus && !chipInput.disabled && typeof chipInput.focus === "function") {
+      try { chipInput.focus(); } catch (_) {}
+    }
+    return mount;
+  }
+
+  function removeStyleWord(word) {
+    const target = sanitizeStyleWord(word);
+    if (!target) return Promise.resolve({ ok: false });
+    const next = _config.style_words.filter(function (w) { return w !== target; });
+    setChipMsg(next.length ? ("Saved style: " + next.join(", ")) : "Cleared style words.", "ok");
+    return patchConfig({ style_words: next });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Live Avatar Overlay & Accessible Hover/Focus Tooltip
+  // ---------------------------------------------------------------------------
+
+  function resolveHandleForNode(node) {
+    if (!node || typeof node.getAttribute !== "function") return "";
+    const direct = normalizeHandle(
+      node.getAttribute("data-epfp-handle") ||
+      node.getAttribute("data-alpha-handle") ||
+      ""
+    );
+    if (direct) return direct;
+
+    // Look up Bridge burst parent sender key ("handle:wolfe" or "wolfe").
+    if (typeof node.closest === "function") {
+      const burst = node.closest(".bbg-burst[data-bbg-sender]");
+      if (burst) {
+        const sender = String(burst.getAttribute("data-bbg-sender") || "").trim();
+        const m = sender.match(/^handle:(.+)$/i);
+        const h = normalizeHandle(m ? m[1] : sender);
+        if (h) return h;
+      }
+      // Look up Team Den roster row or sidebar session via state.sessions.
+      const st = stateOf();
+      const sessions = (st && Array.isArray(st.sessions)) ? st.sessions : [];
+      const row = node.closest(".td-roster-row[data-roster-session], .session-item[data-id]");
+      if (row && sessions.length) {
+        const sid = row.getAttribute("data-roster-session") || row.getAttribute("data-id") || "";
+        for (let i = 0; i < sessions.length; i += 1) {
+          const s = sessions[i];
+          if (s && String(s.id || "") === String(sid)) {
+            const h = normalizeHandle(s.alpha_handle || s.lead_alpha_handle || "");
+            if (h) return h;
+          }
+        }
+      }
+      // Council speaker text fallback ("Wolfe @wolfe").
+      const speaker = node.closest(".council-speaker");
+      if (speaker && speaker.textContent) {
+        const match = String(speaker.textContent).match(/@([a-z0-9][a-z0-9_-]{0,31})/i);
+        if (match) return normalizeHandle(match[1]);
+      }
+    }
+    return "";
+  }
+
+  function removeOverlayFromNode(node) {
+    if (!node) return;
+    if (node.classList) node.classList.remove("has-aspfp-img");
+    if (typeof node.querySelector === "function") {
+      const img = node.querySelector(".aspfp-img");
+      if (img && img.parentNode) img.parentNode.removeChild(img);
+    }
+    if (typeof node.getAttribute === "function" && node.getAttribute("data-aspfp-handle")) {
+      const origTitle = node.getAttribute("data-aspfp-orig-title");
+      if (origTitle !== null && origTitle !== undefined) {
+        if (origTitle) node.setAttribute("title", origTitle);
+        else node.removeAttribute("title");
+        node.removeAttribute("data-aspfp-orig-title");
+      }
+      node.removeAttribute("data-aspfp-handle");
+      node.removeAttribute("data-aspfp-desc");
+    }
+  }
+
+  function applyLiveAvatars(doc) {
+    const d = doc || docOf();
+    if (!d || typeof d.querySelectorAll !== "function") return;
+    const nodes = d.querySelectorAll(AVATAR_SELECTOR);
+    const enabled = Boolean(_config.alpha_auto_pfp_enabled);
+
+    for (let i = 0; i < nodes.length; i += 1) {
+      const node = nodes[i];
+      if (!node || (node.closest && node.closest("#" + MOUNT_ID))) continue;
+      if (!enabled) {
+        removeOverlayFromNode(node);
+        continue;
+      }
+
+      const handle = resolveHandleForNode(node);
+      if (!handle) {
+        removeOverlayFromNode(node);
+        continue;
+      }
+
+      // Lazy metadata probe (memoized so missing avatars never spam 404s).
+      if (!_metaCache.has(handle) && !_metaInFlight.has(handle)) {
+        const rec = findAlphaRecord(handle);
+        if (!(rec && typeof rec.avatar_url === "string" && rec.avatar_url.trim())) {
+          fetchAlphaMeta(handle, false);
+        }
+      }
+
+      const desc = getSelfDescription(handle);
+      if (desc) {
+        if (node.getAttribute("data-aspfp-orig-title") === null) {
+          node.setAttribute("data-aspfp-orig-title", node.getAttribute("title") || "");
+        }
+        node.setAttribute("data-aspfp-handle", handle);
+        node.setAttribute("data-aspfp-desc", desc);
+        node.setAttribute("title", alphaDisplayName(findAlphaRecord(handle), handle) + " — " + desc);
+      }
+
+      if (!hasAvailableAvatar(handle)) {
+        if (node.classList) node.classList.remove("has-aspfp-img");
+        const stale = typeof node.querySelector === "function" ? node.querySelector(".aspfp-img") : null;
+        if (stale && stale.parentNode) stale.parentNode.removeChild(stale);
+        continue;
+      }
+
+      const src = resolveAvatarSrc(handle);
+      let img = typeof node.querySelector === "function" ? node.querySelector(".aspfp-img") : null;
+      if (!img) {
+        img = d.createElement("img");
+        img.className = "aspfp-img";
+        img.alt = "";
+        img.setAttribute("aria-hidden", "true");
+        img.setAttribute("loading", "lazy");
+        img.setAttribute("data-aspfp-img-handle", handle);
+        img.addEventListener("error", function () {
+          _imgFailed.add(handle);
+          if (img.parentNode) img.parentNode.removeChild(img);
+          if (node.classList) node.classList.remove("has-aspfp-img");
+        });
+        node.appendChild(img);
+      }
+      if (img.getAttribute("src") !== src) img.setAttribute("src", src);
+      if (img.getAttribute("data-aspfp-img-handle") !== handle) {
+        img.setAttribute("data-aspfp-img-handle", handle);
+      }
+      if (node.classList) node.classList.add("has-aspfp-img");
+    }
+  }
+
+  function ensureTooltipEl(doc) {
+    if (!doc || !doc.body) return null;
+    if (_tooltipEl && _tooltipEl.ownerDocument === doc) return _tooltipEl;
+    const existing = doc.getElementById ? doc.getElementById(TOOLTIP_ID) : null;
+    if (existing) {
+      _tooltipEl = existing;
+      return existing;
+    }
+    const tip = doc.createElement("div");
+    tip.id = TOOLTIP_ID;
+    tip.className = "aspfp-tooltip";
+    tip.setAttribute("role", "tooltip");
+    tip.setAttribute("aria-hidden", "true");
+    doc.body.appendChild(tip);
+    _tooltipEl = tip;
+    return tip;
+  }
+
+  function showTooltip(target) {
+    const doc = docOf();
+    const w = winOf();
+    if (!doc || !target || typeof target.getAttribute !== "function") return;
+    const handle = normalizeHandle(target.getAttribute("data-aspfp-handle") || "");
+    const desc = target.getAttribute("data-aspfp-desc") || "";
+    if (!handle || !desc) return;
+    const tip = ensureTooltipEl(doc);
+    if (!tip) return;
+
+    tip.textContent = "";
+    const head = makeEl(doc, "div", "aspfp-tooltip-head", alphaDisplayName(findAlphaRecord(handle), handle));
+    const hSpan = makeEl(doc, "span", "aspfp-tooltip-handle", "@" + handle);
+    head.appendChild(hSpan);
+    tip.appendChild(head);
+    tip.appendChild(makeEl(doc, "div", "aspfp-tooltip-body", desc));
+
+    _tooltipTarget = target;
+    tip.setAttribute("aria-hidden", "false");
+    tip.classList.add("is-open");
+
+    if (typeof target.getBoundingClientRect === "function" && tip.style) {
+      const rect = target.getBoundingClientRect();
+      const vw = (w && w.innerWidth) || 1024;
+      const top = Math.max(8, (rect.bottom || 0) + 8);
+      const left = Math.min(Math.max(8, rect.left || 0), Math.max(8, vw - 332));
+      tip.style.top = top + "px";
+      tip.style.left = left + "px";
+    }
+  }
+
+  function hideTooltip() {
+    if (_tooltipEl) {
+      _tooltipEl.classList.remove("is-open");
+      _tooltipEl.setAttribute("aria-hidden", "true");
+    }
+    _tooltipTarget = null;
+  }
+
+  function handlePointerOver(ev) {
+    const t = ev && ev.target && typeof ev.target.closest === "function"
+      ? ev.target.closest("[data-aspfp-handle][data-aspfp-desc]")
+      : null;
+    if (t && t !== _tooltipTarget) showTooltip(t);
+  }
+
+  function handlePointerOut(ev) {
+    if (!_tooltipTarget) return;
+    const t = ev && ev.target && typeof ev.target.closest === "function"
+      ? ev.target.closest("[data-aspfp-handle][data-aspfp-desc]")
+      : null;
+    if (t === _tooltipTarget) hideTooltip();
+  }
+
+  function handleFocusIn(ev) {
+    const t = ev && ev.target && typeof ev.target.closest === "function"
+      ? ev.target.closest("[data-aspfp-handle][data-aspfp-desc]")
+      : null;
+    if (t) showTooltip(t);
+  }
+
+  function handleKeyDown(ev) {
+    if (ev && ev.key === "Escape") hideTooltip();
+  }
+
+  function scheduleRefresh() {
+    if (_refreshQueued) return;
+    _refreshQueued = true;
+    const w = winOf();
+    const run = function () {
+      _refreshQueued = false;
+      applyLiveAvatars();
+    };
+    if (w && typeof w.requestAnimationFrame === "function") w.requestAnimationFrame(run);
+    else setTimeout(run, 16);
+  }
+
+  function isOwnMutationNode(node) {
+    if (!node || node.nodeType !== 1) return false;
+    if (node.id === MOUNT_ID || node.id === TOOLTIP_ID) return true;
+    if (node.classList && node.classList.contains("aspfp-img")) return true;
+    if (typeof node.closest === "function" && node.closest("#" + MOUNT_ID)) return true;
+    return false;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Public lifecycle API
+  // ---------------------------------------------------------------------------
+
+  function refresh(alphas) {
+    if (Array.isArray(alphas)) _alphas = alphas;
+    renderSettingsCard();
+    if (_config.alpha_auto_pfp_enabled) prefetchVisibleAlphaMeta(false);
+    applyLiveAvatars();
+  }
+
+  function init(opts) {
+    if (opts && typeof opts === "object") {
+      if (opts.doc) _cfg.doc = opts.doc;
+      if (opts.win) _cfg.win = opts.win;
+      if (typeof opts.getState === "function") _cfg.getState = opts.getState;
+      if (typeof opts.fetchImpl === "function") _cfg.fetchImpl = opts.fetchImpl;
+      if (opts.config && typeof opts.config === "object") applyConfigObject(opts.config);
+      if (Array.isArray(opts.alphas)) _alphas = opts.alphas;
+    }
+    const doc = docOf();
+    if (!doc) return false;
+
+    renderSettingsCard();
+    if (!_listenersBound && typeof doc.addEventListener === "function") {
+      doc.addEventListener("mouseenter", handlePointerOver, true);
+      doc.addEventListener("mouseleave", handlePointerOut, true);
+      doc.addEventListener("focusin", handleFocusIn, true);
+      doc.addEventListener("focusout", hideTooltip, true);
+      doc.addEventListener("keydown", handleKeyDown, true);
+      _listenersBound = true;
+    }
+
+    const w = winOf();
+    if (!_observer && w && typeof w.MutationObserver === "function" && doc.body) {
+      _observer = new w.MutationObserver(function (mutations) {
+        if (!_config.alpha_auto_pfp_enabled) return;
+        for (let i = 0; i < mutations.length; i += 1) {
+          const added = mutations[i].addedNodes;
+          if (!added || !added.length) continue;
+          for (let j = 0; j < added.length; j += 1) {
+            const n = added[j];
+            if (!n || n.nodeType !== 1 || isOwnMutationNode(n)) continue;
+            if (
+              (n.matches && n.matches(AVATAR_SELECTOR)) ||
+              (typeof n.querySelector === "function" && n.querySelector(AVATAR_SELECTOR))
+            ) {
+              scheduleRefresh();
+              return;
+            }
+          }
+        }
+      });
+      try {
+        _observer.observe(doc.body, { childList: true, subtree: true });
+      } catch (_) {}
+    }
+
+    if (!_configLoaded && !(opts && opts.skipFetch)) {
+      loadConfig();
+    } else if (_config.alpha_auto_pfp_enabled) {
+      applyLiveAvatars(doc);
+    }
+
+    _booted = true;
+    return true;
+  }
+
+  function reset() {
+    hideTooltip();
+    const doc = docOf();
+    if (_listenersBound && doc && typeof doc.removeEventListener === "function") {
+      doc.removeEventListener("mouseenter", handlePointerOver, true);
+      doc.removeEventListener("mouseleave", handlePointerOut, true);
+      doc.removeEventListener("focusin", handleFocusIn, true);
+      doc.removeEventListener("focusout", hideTooltip, true);
+      doc.removeEventListener("keydown", handleKeyDown, true);
+    }
+    _listenersBound = false;
+    if (_observer && typeof _observer.disconnect === "function") {
+      try { _observer.disconnect(); } catch (_) {}
+    }
+    _observer = null;
+    if (_tooltipEl && _tooltipEl.parentNode) _tooltipEl.parentNode.removeChild(_tooltipEl);
+    _tooltipEl = null;
+    _mountEl = null;
+    _config = {
+      alpha_auto_pfp_enabled: false,
+      style_words: [],
+      max_concurrent: 2,
+      min_interval_sec: 15,
+      size: 512,
+    };
+    _configLoaded = false;
+    _alphas = [];
+    _metaCache.clear();
+    _metaInFlight.clear();
+    _imgFailed.clear();
+    _regenBusy.clear();
+    _regenAllBusy = false;
+    _patchBusy = false;
+    _statusMsg = "";
+    _statusKind = "";
+    _chipMsg = "";
+    _chipKind = "";
+    _cfg = { doc: null, win: null, getState: null, fetchImpl: null };
+    _booted = false;
+  }
+
+  // Auto-boot in browser environments.
+  if (typeof document !== "undefined" && document) {
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", function () {
+        if (!_booted) init();
+      }, { once: true });
+    } else {
+      setTimeout(function () {
+        if (!_booted) init();
+      }, 0);
+    }
+  }
+
+  return {
+    MOUNT_ID: MOUNT_ID,
+    TOOLTIP_ID: TOOLTIP_ID,
+    MAX_STYLE_WORDS: MAX_STYLE_WORDS,
+    MAX_STYLE_WORD_CHARS: MAX_STYLE_WORD_CHARS,
+    esc: esc,
+    normalizeHandle: normalizeHandle,
+    sanitizeStyleWord: sanitizeStyleWord,
+    sanitizeStyleWords: sanitizeStyleWords,
+    mergeStyleInput: mergeStyleInput,
+    getAvatarUrl: getAvatarUrl,
+    getConfig: getConfig,
+    getSelfDescription: getSelfDescription,
+    hasAvailableAvatar: hasAvailableAvatar,
+    renderAvatarTooltipHtml: renderAvatarTooltipHtml,
+    loadConfig: loadConfig,
+    patchConfig: patchConfig,
+    fetchAlphaMeta: fetchAlphaMeta,
+    regenerateAlpha: regenerateAlpha,
+    regenerateAll: regenerateAll,
+    removeStyleWord: removeStyleWord,
+    renderSettingsCard: renderSettingsCard,
+    applyLiveAvatars: applyLiveAvatars,
+    refresh: refresh,
+    init: init,
+    reset: reset,
+  };
+});

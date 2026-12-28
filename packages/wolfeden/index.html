@@ -23,6 +23,7 @@
 <link rel="stylesheet" href="/css/memory-reset.css">
 <link rel="stylesheet" href="/css/artifacts-saved-ui.css">
 <link rel="stylesheet" href="/css/emoji-pfp-picker.css">
+<link rel="stylesheet" href="/css/alpha-self-pfp.css">
 <script>
 /* Apply saved theme and layout mode before first paint so WolfeDen never flashes. */
 (function () {
@@ -23349,6 +23350,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
         <div class="settings-nav-label">Sections</div>
         <button type="button" class="settings-nav-item active" data-settings-jump="sec-appearance">0. Appearance &amp; UI Mode</button>
         <button type="button" class="settings-nav-item" data-settings-jump="sec-den-lead">1. Den Lead</button>
+        <button type="button" class="settings-nav-item" data-settings-jump="sec-alpha-self-pfp">Alpha Self-PFPs</button>
         <button type="button" class="settings-nav-item" data-settings-jump="sec-naming" data-ui-tier="power">2. Model Naming</button>
         <button type="button" class="settings-nav-item" data-settings-jump="packAdvisorCard">3. Smart Pack Advisor</button>
         <button type="button" class="settings-nav-item" data-settings-jump="packProfilesCard" data-ui-tier="power">4. Packs &amp; Failover</button>
@@ -24519,6 +24521,8 @@ html[data-layout="team-den"] .inbox-routine-toggle {
             <span id="dlStatusText" style="font-size:12px;color:var(--dim)"></span>
           </div>
         </div>
+
+        <div class="settings-card" id="sec-alpha-self-pfp" data-keywords="alpha self pfp avatar portrait nano banana aesthetic style words regenerate"></div>
 
         <div class="settings-card" id="sec-naming" data-ui-tier="power">
           <div class="settings-card-head">
@@ -26893,6 +26897,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
 <script src="/js/bridge-burst-groups.js"></script>
 <script src="/js/sidebar-artifacts-title.js"></script>
 <script src="/js/emoji-pfp-picker.js"></script>
+<script src="/js/alpha-self-pfp.js"></script>
 <script>
 (function () {
   if (window.WolfeDenUiMode && typeof window.WolfeDenUiMode.initUiMode === "function") {
@@ -42582,6 +42587,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
   const SETTINGS_SECTION_IDS = [
     "sec-appearance",
     "sec-den-lead",
+    "sec-alpha-self-pfp",
     "sec-naming",
     "packAdvisorCard",
     "packProfilesCard",
@@ -48738,6 +48744,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
       state.alphas = data.alphas;
       renderMentionChips();
       if (window.WolfeDenEmojiPfp) window.WolfeDenEmojiPfp.refreshAll();
+      if (window.WolfeDenAlphaSelfPfp && typeof window.WolfeDenAlphaSelfPfp.refresh === "function") window.WolfeDenAlphaSelfPfp.refresh(data.alphas);
     }
     if (Array.isArray(data.projects) || (data.thread_projects && typeof data.thread_projects === "object")) {
       applyProjectsPayload(data);
@@ -59461,6 +59468,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
   // wp-06a.45: hand the extracted persist module a live getter for the IIFE-scoped `state` (it attaches its own #replyModel/#replyEffort change listeners beside the host's).
   if (typeof window !== "undefined" && window.WolfeDenReplyModelPersist && typeof window.WolfeDenReplyModelPersist.init === "function") { try { window.WolfeDenReplyModelPersist.init({ getState: function () { return state; } }); } catch (_) {} }
   if (typeof window !== "undefined" && window.WolfeDenEmojiPfp && typeof window.WolfeDenEmojiPfp.init === "function") { try { window.WolfeDenEmojiPfp.init({ getState: function () { return state; } }); } catch (_) {} }
+  if (typeof window !== "undefined" && window.WolfeDenAlphaSelfPfp && typeof window.WolfeDenAlphaSelfPfp.init === "function") { try { window.WolfeDenAlphaSelfPfp.init({ getState: function () { return state; } }); } catch (_) {} }
   if (el.composerAutoDecideToggle) el.composerAutoDecideToggle.addEventListener("click", toggleAutoDecideCards);
   if (el.composerMobileAutoToggle) el.composerMobileAutoToggle.addEventListener("click", toggleAutoDecideCards);
   syncAutoDecideToggleUi();
@@ -59816,7 +59824,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
         }
         return '<div class="council-turn' + (isUser ? ' user' : '') + (isStreaming ? ' streaming' : '') + '" data-msg-index="' + turnIdx + '">'
           + '<div class="council-turn-head"><div class="council-speaker">'
-          + '<span class="council-avatar" style="background:' + esc(bg) + '">' + esc(initials) + '</span>'
+          + '<span class="council-avatar"' + (t.handle ? (' data-alpha-handle="' + esc(t.handle) + '"') : "") + ' style="background:' + esc(bg) + '">' + esc(initials) + '</span>'
           + '<span>' + esc(t.speaker || "Alpha") + handleTag + '</span>' + modTag + liveTag
           + '</div><span class="mono" style="color:var(--dim);font-size:11px">Round ' + esc(t.round) + ' · ' + esc(relTime(t.timestamp)) + '</span></div>'
           + stepsHtml + body + '</div>';

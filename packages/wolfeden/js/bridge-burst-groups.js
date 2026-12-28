@@ -344,7 +344,11 @@
     header.setAttribute("aria-controls", itemsId);
 
     const initial = Array.from(displayName)[0] ? Array.from(displayName)[0].toUpperCase() : "A";
-    header.appendChild(makeSpan("bbg-burst-avatar", initial)).setAttribute("aria-hidden", "true");
+    const avatarEl = makeSpan("bbg-burst-avatar", initial);
+    avatarEl.setAttribute("aria-hidden", "true");
+    const avatarHandle = handleOfKey(senderKey);
+    if (avatarHandle) avatarEl.setAttribute("data-alpha-handle", avatarHandle);
+    header.appendChild(avatarEl);
     header.appendChild(makeSpan("bbg-burst-name", displayName));
     header.appendChild(makeSpan("bbg-burst-meta", items.length + " updates"));
     const preview = truncatePreview(previewOfLast(kind, lastItem));
