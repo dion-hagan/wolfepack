@@ -19721,6 +19721,8 @@ def _spawn_agy_run_thread(
         tool_done = set()
         got_init = False
         got_result = False
+        res_is_err = False
+        err_parts = []
         # Thinking state is local to one attempt, so a retry starts fresh.
         think_bufs = {}       # t_key -> buffered thought text
         think_emitted = {}    # t_key -> last emitted stripped thought text (dedup)
@@ -19780,6 +19782,7 @@ def _spawn_agy_run_thread(
                         line = raw_line.strip()
                         if not line.startswith("{"):
                             if line:
+                                err_parts.append(line)
                                 _append_evt({"type": "harness_stderr", "timestamp": _iso(_utcnow()), "text": line})
                             continue
                         try:
@@ -19950,6 +19953,9 @@ def _spawn_agy_run_thread(
                             r_text = str(res_obj.get("response") or "").strip()
                             r_err = str(res_obj.get("error") or "").strip()
                             is_err = (r_status != "SUCCESS")
+                            if is_err:
+                                res_is_err = True
+                                err_parts.extend(x for x in (r_err, r_text) if x)
                             if text_buf.strip() or (r_text and not last_usage):
                                 emit_txt = text_buf.strip() or r_text
                                 if emit_txt:
@@ -20046,12 +20052,24 @@ def _spawn_agy_run_thread(
                         pipe.close()
                     except OSError:
                         pass
-        return rc, stderr_txt, got_init, got_result, conv_id
+        err_blob = "\n".join(err_parts + ([stderr_txt] if stderr_txt else []))
+        return rc, stderr_txt, got_init, got_result, conv_id, err_blob, res_is_err
 
     def _pump():
         try:
-            rc, stderr_txt, got_init, got_result, conv_id = _run_once(proc, first_conv)
-            if first_conv and not got_init and rc != 0 and "not found" in stderr_txt.lower():
+            retried_fresh = False
+            rc, stderr_txt, got_init, got_result, conv_id, err_blob, res_is_err = _run_once(proc, first_conv)
+            if _agy_lifecycle.should_retry_agy_resume_fresh(
+                attempted_conv_id=first_conv,
+                already_retried=retried_fresh,
+                error_text=err_blob,
+                rc=rc,
+                got_init=got_init,
+                got_result=got_result,
+                result_is_error=res_is_err,
+            ):
+                retried_fresh = True
+                _write_meta(_agy_lifecycle.build_stale_agy_conv_reset_meta(_iso(_utcnow())))
                 _append_evt({
                     "type": "harness_stderr",
                     "timestamp": _iso(_utcnow()),
@@ -20074,12 +20092,12 @@ def _spawn_agy_run_thread(
                     retry_proc = _popen(_build_cmd(None), retry_prompt)
                     _agy_reaper.register_agy_proc(run_id, retry_proc)
                     try:
-                        _write_meta({"pid": retry_proc.pid, "updated_at": _iso(_utcnow())})
+                        _write_meta({"pid": retry_proc.pid, "pid_identity": _agy_reaper.pid_identity_token(retry_proc.pid), "updated_at": _iso(_utcnow())})
                     except Exception:
                         _agy_reaper.unregister_agy_proc(run_id, retry_proc)
                         _agy_reaper.terminate_agy_proc(retry_proc, grace_sec=_AGY_TERMINATE_GRACE_S)
                         raise
-                    rc, stderr_txt, got_init, got_result, conv_id = _run_once(retry_proc, None)
+                    rc, stderr_txt, got_init, got_result, conv_id, _err_blob2, _res_err2 = _run_once(retry_proc, None)
                 except OSError as exc:
                     stderr_txt = str(exc)
                     rc = 1

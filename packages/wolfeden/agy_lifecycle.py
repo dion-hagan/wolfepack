@@ -34,6 +34,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import re
 import sys
 import threading
 import time
@@ -1250,6 +1251,94 @@ def start_watchdog_loop(
             break
 
 
+_AGY_CONVERSATION_MISSING_MARKERS = (
+    "no conversation found",
+    "conversation not found",
+    "no conversation with",
+    "conversation does not exist",
+    "unknown conversation",
+    "invalid conversation",
+    "no session found",
+    "session not found",
+    "session does not exist",
+)
+_AGY_CONVERSATION_MISSING_RE = re.compile(
+    r"\bno\s+(?:conversation|session)\s+found\b"
+    r"|\b(?:conversation|session)\b(?!\s+(?:token|key|cookie|secret|pool|lock)\b).{0,40}?\b(?:not found|does not exist|missing|unknown|invalid)\b"
+    r"|\b(?:not found|does not exist|missing|unknown|invalid)\b.{0,40}?\b(?:conversation|session)\b(?!\s+(?:token|key|cookie|secret|pool|lock)\b)",
+    re.IGNORECASE,
+)
+
+
+def is_missing_agy_conversation_error(text: Any) -> bool:
+    """Return True when AGY output reports a stale/missing conversation ID on resume.
+
+    Matches errors such as ``No conversation found with session ID: <uuid>``
+    without triggering on unrelated tool errors like ``file not found`` or
+    ``command not found``.
+    """
+    low = str(text or "").strip().lower()
+    if not low:
+        return False
+    if any(marker in low for marker in _AGY_CONVERSATION_MISSING_MARKERS):
+        return True
+    return bool(_AGY_CONVERSATION_MISSING_RE.search(low))
+
+
+def should_retry_agy_resume_fresh(
+    *,
+    attempted_conv_id: Any,
+    already_retried: bool,
+    error_text: Any,
+    rc: int | None = None,
+    got_init: bool = False,
+    got_result: bool = False,
+    result_is_error: bool = False,
+) -> bool:
+    """Return True iff a failed AGY resume should clear the stale ID and retry ONCE fresh.
+
+    Never retries more than once, never triggers when no conversation id was
+    resumed, and never drops a conversation that completed cleanly.
+    """
+    if already_retried:
+        return False
+    if not str(attempted_conv_id or "").strip():
+        return False
+    if not is_missing_agy_conversation_error(error_text):
+        return False
+    if got_result and not result_is_error and (rc is None or rc == 0):
+        return False
+    if got_init and not result_is_error and (rc is None or rc == 0):
+        return False
+    return True
+
+
+def build_stale_agy_conv_reset_meta(
+    updated_at: str,
+    *,
+    pid: int | None = None,
+    pid_identity: Any = None,
+    clear_session_id: bool = True,
+) -> dict[str, Any]:
+    """Meta update clearing a stale ``agy_conversation_id`` before a single fresh retry."""
+    upd: dict[str, Any] = {
+        "agy_conversation_id": None,
+        "status": "running",
+        "exit_code": None,
+        "finished_at": None,
+        "duration_s": None,
+        "turn_started_at": updated_at,
+        "updated_at": updated_at,
+    }
+    if clear_session_id:
+        upd["session_id"] = None
+    if pid is not None:
+        upd["pid"] = pid
+    if pid_identity is not None:
+        upd["pid_identity"] = pid_identity
+    return upd
+
+
 __all__ = [
     "TERMINAL_STATUSES",
     "RETIRE_AUDIT_TYPE",
@@ -1260,4 +1349,7 @@ __all__ = [
     "watchdog_config",
     "HungChildWatchdog",
     "start_watchdog_loop",
+    "is_missing_agy_conversation_error",
+    "should_retry_agy_resume_fresh",
+    "build_stale_agy_conv_reset_meta",
 ]

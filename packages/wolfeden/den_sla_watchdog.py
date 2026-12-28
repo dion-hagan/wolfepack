@@ -97,6 +97,7 @@ _NOT_WAITING_RE = re.compile(
 )
 #: CEO / Gate0 memos breach like high/urgent memos regardless of priority.
 _CEO_GATE_RE = re.compile(r"\bceo\b|\bgate[\s-]?0\b", re.IGNORECASE)
+_DEN_LEAD_LABEL_RE = re.compile(r"\bden[\s_-]*lead\b", re.IGNORECASE)
 
 #: Event types (lowercased) that open a background-task wait.
 _TASK_START_TYPES = frozenset(
@@ -194,7 +195,7 @@ def _fetch_fleet_state(
         return [], {}
     timeout_s, token = _http_settings(env)
     status, payload = http_get(
-        f"{api_base}/api/sessions", timeout=timeout_s, token=token
+        f"{api_base}/api/sessions?include_archived=0", timeout=timeout_s, token=token
     )
     if status != 200:
         return [], {}
@@ -216,8 +217,201 @@ def _is_lead_alpha(session: dict[str, Any]) -> bool:
     return str(session.get("role") or "").strip().lower() in LEAD_ALPHA_ROLES
 
 
-def _is_archived(session: dict[str, Any]) -> bool:
-    return session.get("archived") is True or session.get("is_archived") is True
+def _norm_id_forms(raw: Any) -> set[str]:
+    """Return normalized match forms for a session/run id.
+
+    Harness ids may appear as either ``harness:<rid>`` or bare ``<rid>``;
+    non-harness ids (e.g. ``claude:<uuid>``) match verbatim only.
+    """
+    val = str(raw or "").strip()
+    if not val:
+        return set()
+    if val.startswith("harness:"):
+        bare = val[len("harness:") :].strip()
+        return {val, bare} if bare else {val}
+    if ":" in val:
+        return {val}
+    return {val, f"harness:{val}"}
+
+
+def _record_id_forms(session: dict[str, Any]) -> set[str]:
+    forms: set[str] = set()
+    for key in ("id", "run_id", "_run_id"):
+        forms.update(_norm_id_forms(session.get(key)))
+    for alias in session.get("alias_ids") or ():
+        if isinstance(alias, str):
+            forms.update(_norm_id_forms(alias))
+    return forms
+
+
+def _is_archived(
+    session: dict[str, Any],
+    archived_ids: set[str] | frozenset[str] | None = None,
+) -> bool:
+    if session.get("archived") is True or session.get("is_archived") is True:
+        return True
+    if archived_ids and (_record_id_forms(session) & archived_ids):
+        return True
+    return False
+
+
+def _load_archived_ids(home: pathlib.Path, env: dict[str, str]) -> set[str]:
+    """Load archived session ids from ``wolfeden.json`` (normalized forms)."""
+    candidates: list[pathlib.Path] = []
+    cfg_override = str(env.get("WOLFEDEN_CONFIG_PATH") or "").strip()
+    if cfg_override:
+        candidates.append(pathlib.Path(cfg_override).expanduser())
+    claude_home = str(env.get("CLAUDE_HOME") or "").strip()
+    if claude_home:
+        candidates.append(pathlib.Path(claude_home).expanduser() / "wolfeden.json")
+    candidates.append(home / ".claude" / "wolfeden.json")
+    for path in candidates:
+        if not _asp._is_file_safe(path):
+            continue
+        raw = _read_text_safe(path)
+        if raw is None:
+            continue
+        try:
+            payload = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(payload, dict):
+            continue
+        out: set[str] = set()
+        for item in payload.get("archived_ids") or ():
+            if isinstance(item, str) and item.strip():
+                out.update(_norm_id_forms(item))
+        return out
+    return set()
+
+
+def _den_lead_config_path(home: pathlib.Path, env: dict[str, str]) -> pathlib.Path:
+    override = str(env.get("WOLFEPACK_DEN_LEAD_PATH") or "").strip()
+    if override:
+        return pathlib.Path(override).expanduser()
+    proj_override = str(
+        env.get("DEN_SLA_PROJECTS_DIR") or env.get("WOLFEPACK_PROJECTS_DIR") or ""
+    ).strip()
+    if proj_override:
+        return pathlib.Path(proj_override).expanduser().parent / "den-lead.json"
+    return home / ".wolfepack" / "den-lead.json"
+
+
+def _fetch_den_lead_thread_id(
+    api_base: str,
+    *,
+    env: dict[str, str],
+    http_get: Callable[..., tuple[int | None, Any]],
+) -> str:
+    """Return configured Den Lead ``thread_id`` from ``/api/den-lead``; fail open."""
+    if not api_base:
+        return ""
+    timeout_s, token = _http_settings(env)
+    status, payload = http_get(
+        f"{api_base}/api/den-lead", timeout=timeout_s, token=token
+    )
+    if status != 200 or not isinstance(payload, dict):
+        return ""
+    dl = payload.get("den_lead") if isinstance(payload.get("den_lead"), dict) else payload
+    return str(dl.get("thread_id") or "").strip()
+
+
+def _load_den_lead_thread_id(home: pathlib.Path, env: dict[str, str]) -> str:
+    """Load configured Den Lead ``thread_id`` from ``den-lead.json``; fail open."""
+    path = _den_lead_config_path(home, env)
+    if not _asp._is_file_safe(path):
+        return ""
+    raw = _read_text_safe(path)
+    if raw is None:
+        return ""
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        return ""
+    if not isinstance(payload, dict):
+        return ""
+    return str(payload.get("thread_id") or "").strip()
+
+
+def _is_den_lead_record(session: dict[str, Any]) -> bool:
+    """True when ``session`` represents a Den Lead seat (current or historical)."""
+    if str(session.get("role") or "").strip().lower() == "den_lead":
+        return True
+    if str(session.get("tier") or "").strip().lower() == "den_lead":
+        return True
+    if session.get("is_den_lead") is True:
+        return True
+    if str(session.get("scope") or "").strip().lower() == "den":
+        return True
+    for key in ("display_title", "label", "title"):
+        val = str(session.get(key) or "").strip()
+        if val and _DEN_LEAD_LABEL_RE.search(val):
+            return True
+    return False
+
+
+def _build_rotation_index(records: list[dict[str, Any]]) -> tuple[dict[str, str], set[str]]:
+    """Build ``(rotated_to_by_form, superseded_forms)`` across API + disk records.
+
+    Handles both forward (``rotated_to``) and reverse (``rotated_from``) links so
+    a rotated/superseded shift is excluded even if one side of the link is stale.
+    """
+    rotated_to_by_form: dict[str, str] = {}
+    superseded_forms: set[str] = set()
+    for rec in records:
+        if not isinstance(rec, dict):
+            continue
+        rec_forms = _record_id_forms(rec)
+        rot_to = str(rec.get("rotated_to") or "").strip()
+        if rot_to:
+            superseded_forms.update(rec_forms)
+            for form in rec_forms:
+                rotated_to_by_form.setdefault(form, rot_to)
+        rot_from = str(rec.get("rotated_from") or "").strip()
+        if rot_from:
+            from_forms = _norm_id_forms(rot_from)
+            superseded_forms.update(from_forms)
+            target = str(rec.get("id") or "").strip() or str(rec.get("_run_id") or "").strip()
+            if target:
+                for form in from_forms:
+                    rotated_to_by_form.setdefault(form, target)
+    return rotated_to_by_form, superseded_forms
+
+
+def _resolve_active_den_lead_leaf_tid(
+    root_tid: str,
+    rotated_to_by_form: dict[str, str],
+    *,
+    max_hops: int = 16,
+) -> tuple[str, set[str]]:
+    """Walk ``rotated_to`` hops from ``root_tid`` to the canonical leaf id.
+
+    Returns ``(leaf_tid, ancestor_forms)`` where ``ancestor_forms`` holds every
+    normalized id form visited strictly before the terminal leaf.
+    """
+    cur = str(root_tid or "").strip()
+    if not cur:
+        return "", set()
+    visited: set[str] = set()
+    ancestors: set[str] = set()
+    for _ in range(max_hops):
+        forms = _norm_id_forms(cur)
+        if forms & visited:
+            break
+        nxt = ""
+        for form in sorted(forms):
+            cand = rotated_to_by_form.get(form, "")
+            if cand:
+                nxt = cand
+                break
+        if not nxt:
+            break
+        visited.update(forms)
+        if _norm_id_forms(nxt) & visited:
+            break
+        ancestors.update(forms)
+        cur = nxt
+    return cur, ancestors
 
 
 def _identity_keys(session: dict[str, Any]) -> set[str]:
@@ -373,6 +567,10 @@ def _scan_events_file(path: pathlib.Path) -> tuple[str, int]:
             .strip()
             .lower()
         )
+        if ev_type == "harness_rotation":
+            if str(ev.get("direction") or "").strip().lower() == "retired":
+                return "", 0
+            continue
         if ev_type == "assistant":
             text = _extract_assistant_text(ev)
             if text:
@@ -438,31 +636,65 @@ def check_stranded_lead_alphas(
     cwd: pathlib.Path | None = None,
     sessions: list[dict[str, Any]] | None = None,
     thread_projects: dict[str, str] | None = None,
+    active_den_lead_leaf_tid: str | None = None,
+    archived_ids: set[str] | frozenset[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Return done-but-stranded Lead Alpha sessions waiting on background work.
 
     ``sessions`` is the caller's already-fetched API session pool; when it is
     empty the candidate pool falls back to ``*.meta.json`` scans of the
-    harness runs dirs. Each finding: ``{session_id, role, age_s, detail}``.
+    harness runs dirs. Rotated, archived, superseded, and non-canonical Den
+    Lead threads (``tid != active_den_lead_leaf_tid``) are always excluded.
+    Each finding: ``{session_id, role, age_s, detail}``.
     """
     resolved_env = dict(os.environ) if env is None else env
     now_ts = time.time() if now is None else float(now)
     resolved_home = home if home is not None else pathlib.Path.home()
     resolved_cwd = cwd if cwd is not None else _safe_cwd()
 
+    disk_records = _runs_meta_records(resolved_home, resolved_env, resolved_cwd)
     pool = [s for s in (sessions or []) if isinstance(s, dict)]
     if not pool:
-        pool = _runs_meta_records(resolved_home, resolved_env, resolved_cwd)
+        pool = disk_records
+        all_records = disk_records
+    else:
+        all_records = pool + disk_records
+
+    effective_archived: set[str] = set()
+    if archived_ids is not None:
+        for item in archived_ids:
+            effective_archived.update(_norm_id_forms(item))
+    else:
+        effective_archived = _load_archived_ids(resolved_home, resolved_env)
+
+    rotated_to_by_form, superseded_forms = _build_rotation_index(all_records)
+    raw_dl_tid = (
+        str(active_den_lead_leaf_tid or "").strip()
+        if active_den_lead_leaf_tid is not None
+        else _load_den_lead_thread_id(resolved_home, resolved_env)
+    )
+    leaf_tid, ancestor_forms = _resolve_active_den_lead_leaf_tid(
+        raw_dl_tid, rotated_to_by_form
+    )
+    leaf_forms = _norm_id_forms(leaf_tid) if leaf_tid else set()
 
     candidates: list[tuple[dict[str, Any], float, set[str]]] = []
     for rec in pool:
-        if _is_archived(rec) or not _is_lead_alpha(rec):
+        if _is_archived(rec, effective_archived) or not _is_lead_alpha(rec):
             continue
         if str(rec.get("status") or "").strip().lower() != "done":
             continue
-        # A rotated session is not the live leaf; its successor is the alpha.
+        # A rotated or superseded session is not the live leaf; its successor is.
         if str(rec.get("rotated_to") or "").strip():
             continue
+        rec_forms = _record_id_forms(rec)
+        if rec_forms & superseded_forms:
+            continue
+        if leaf_forms:
+            if rec_forms & ancestor_forms:
+                continue
+            if _is_den_lead_record(rec) and not (rec_forms & leaf_forms):
+                continue
         age_s = _candidate_age_seconds(rec, now_ts)
         if age_s is None:
             continue
@@ -680,6 +912,13 @@ def run_probe(
         )
     except Exception:
         sessions, thread_projects = [], {}
+    try:
+        api_dl_tid = _fetch_den_lead_thread_id(
+            api_base, env=resolved_env, http_get=http_get
+        )
+    except Exception:
+        api_dl_tid = ""
+    dl_tid = api_dl_tid or None
 
     sections: list[str] = []
 
@@ -726,6 +965,7 @@ def run_probe(
             cwd=resolved_cwd,
             sessions=sessions,
             thread_projects=thread_projects,
+            active_den_lead_leaf_tid=dl_tid,
         )
     except Exception:
         stranded = []
