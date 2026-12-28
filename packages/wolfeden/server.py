@@ -1265,12 +1265,22 @@ def _find_live_den_lead_seat(den_lead=None, *, sessions=None):
     session_list = _list_sessions_readonly() if sessions is None else sessions
     by_id = {str(s.get("id") or "").strip(): s for s in session_list if isinstance(s, dict) and s.get("id")}
     resolved_tid = existing_tid
+    leaf = None
     if existing_tid in by_id and str(by_id[existing_tid].get("rotated_to") or "").strip():
         leaf = _thread_rotation.resolve_live_shift_leaf(
             existing_tid, lookup_fn=lambda sid: by_id.get(sid), max_hops=16
         )
-        if leaf.get("is_live") and leaf.get("target_id"):
-            resolved_tid = leaf["target_id"]
+    if not (leaf and leaf.get("is_live") and leaf.get("target_id")):
+        # wp-4y0.56: also walk the on-disk chain, so a rotated ancestor missing from
+        # the session list (archived/swept) or a stale list cache cannot strand the
+        # live successor leaf as "offline" and trigger a duplicate seat boot.
+        disk_leaf = _thread_rotation.resolve_live_shift_leaf(
+            existing_tid, srv=sys.modules[__name__], max_hops=16
+        )
+        if disk_leaf.get("is_live") and disk_leaf.get("target_id"):
+            leaf = disk_leaf
+    if leaf and leaf.get("is_live") and leaf.get("target_id"):
+        resolved_tid = leaf["target_id"]
     for s in session_list:
         sid = str(s.get("id") or "").strip()
         aliases = [str(a).strip() for a in (s.get("alias_ids") or ()) if a]
@@ -2298,6 +2308,20 @@ def _sync_den_lead_tokens(old_tid, new_tid, alpha_handle=""):
     if old_clean and old_clean != new_clean:
         with _THREAD_TOKENS_LOCK:
             _load_runtime_tokens_unlocked(_runtime_tokens_path())
+            # wp-4y0.56 (S1): old_tid may be a rotated ANCESTOR (A->B->C on disk);
+            # demote every intermediate chain seat's token except new_tid.
+            try:
+                _leaf = _thread_rotation.resolve_live_shift_leaf(old_clean, srv=sys.modules[__name__], max_hops=16)
+                _skip = _thread_rotation._leaf_id_keys(new_clean) | _thread_rotation._leaf_id_keys(old_clean)
+                for _cid in (str(x).strip() for x in (_leaf.get("chain") or [])):
+                    if _thread_rotation._leaf_id_keys(_cid) & _skip:
+                        continue
+                    _rec = _THREAD_TOKENS.get(_THREAD_TO_TOKEN.get(_cid))
+                    if _rec is not None and _rec.get("tier") == "den_lead":
+                        _rec["tier"] = "alpha"
+                        _rec["updated_at"] = _iso(_utcnow())
+            except Exception:
+                pass
             existing_tok = _THREAD_TO_TOKEN.get(old_clean)
             if existing_tok and existing_tok in _THREAD_TOKENS:
                 rec = _THREAD_TOKENS[existing_tok]
@@ -2317,10 +2341,10 @@ def _sync_den_lead_tokens(old_tid, new_tid, alpha_handle=""):
                             pass
                     rec["tier"] = fallback_tier
                     rec["updated_at"] = _iso(_utcnow())
-                    try:
-                        _persist_runtime_tokens_unlocked(_runtime_tokens_path())
-                    except OSError:
-                        pass
+            try:
+                _persist_runtime_tokens_unlocked(_runtime_tokens_path())
+            except OSError:
+                pass
     if new_clean:
         try:
             return _issue_thread_token(
@@ -15901,8 +15925,12 @@ def _rotate_den_lead_on_failover(*, cur_id, cur_platform, next_pack, reason, bri
     new_thread = "harness:%s" % den_run_id
     try:
         _projects.update_den_lead({"model_stack_id": next_id, "thread_id": new_thread})
-    except Exception:
-        pass
+        # wp-4y0.56: demote the outgoing seat's token and issue the successor's
+        # den_lead token in the same step, so a failover rotation never leaves the
+        # new seat without Den Lead credentials or the old one hot.
+        _sync_den_lead_tokens(old_thread, new_thread, alpha_handle=alpha_handle)
+    except Exception as exc:  # wp-4y0.56 (S2): failover stays non-fatal; log, don't swallow.
+        sys.stderr.write("[wolfeden] den-lead failover token sync failed: %r\n" % (exc,))
     # wp-89m: move the custom title / renamed marker / pin onto the successor so
     # the seat keeps its human-facing identity across the stack failover.
     _den_lead_identity.carry_den_lead_identity(
@@ -21164,6 +21192,28 @@ def _has_explicit_agent_headers(headers) -> bool:
     return False
 
 
+def _den_lead_chain_covers(dl_tid, tid):
+    """True when ``tid`` is the live terminal leaf of the Den Lead rotated_to chain from ``dl_tid``.
+
+    wp-4y0.56: den-lead.json can still name a rotated ancestor when the successor's
+    config/token sync raced, so the live leaf's token must keep resolving as Den
+    Lead. The trust anchor is the on-disk run meta under the operator-owned RUNS_DIR
+    (the same source every rotation consumer reads via resolve_live_shift_leaf),
+    walked from the configured dl_tid: an unbound or rebound seat never matches,
+    and cycles, missing links or truncated chains fail closed.
+    """
+    if not dl_tid or not tid or dl_tid == tid:
+        return False
+    try:
+        leaf = _thread_rotation.resolve_live_shift_leaf(dl_tid, srv=sys.modules[__name__], max_hops=16)
+    except Exception:
+        return False
+    if not leaf.get("is_live") or not leaf.get("rotated"):
+        return False
+    target = str(leaf.get("target_id") or "").strip()
+    return bool(_thread_rotation._leaf_id_keys(target) & _thread_rotation._leaf_id_keys(tid))
+
+
 def _resolve_caller_from_headers(headers):
     """Resolve who is calling from Authorization / X-WolfeDen-Thread-Id headers.
 
@@ -21220,6 +21270,13 @@ def _resolve_caller_from_headers(headers):
             eff_pid = str(rec.get("project_id") or "").strip()
             eff_handle = str(rec.get("alpha_handle") or "").strip()
             if tid and dl_tid and tid == dl_tid:
+                tier = "den_lead"
+                eff_pid = ""
+                eff_handle = dl_handle or eff_handle
+            elif tid and dl_tid and tier == "den_lead" and _den_lead_chain_covers(dl_tid, tid):
+                # wp-4y0.56: the configured seat is a rotated ANCESTOR of this token's
+                # thread (the config rebind raced); the live successor leaf of the
+                # chain keeps Den Lead privileges. Unbound/rebound seats never match.
                 tier = "den_lead"
                 eff_pid = ""
                 eff_handle = dl_handle or eff_handle

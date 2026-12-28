@@ -3726,8 +3726,15 @@ def _cp_get_allowed(segs: list[str]) -> bool:
     return False
 
 
-def _cp_post_allowed(segs: list[str], has_bound: bool, *, self_init: bool = False) -> bool:
-    """True for the POST allow-list (comms/preview always; board/runs/reply only when bound)."""
+def _cp_post_allowed(segs: list[str], has_bound: bool, *, self_init: bool = False, caller_role=None) -> bool:
+    """True for the POST allow-list (comms/preview always; board/runs/reply only when bound).
+
+    wp-4y0.56: the Den Lead (Meta-Alpha) is project-unbound by design, so its Rule #6
+    cross-project Tier-2 routes (permission rules, approvals, staffing, seat ops and
+    channel sync/archive) are allow-listed for ``caller_role='den_lead'`` even when
+    no project is bound. An unbound Project Alpha stays strictly fail-closed on
+    them; beads and alphas/self-init remain bound-only for every role.
+    """
     if not segs:
         return False
     segs = [str(s).lower() for s in segs]  # P2-3: case-insensitive route matching.
@@ -3737,18 +3744,20 @@ def _cp_post_allowed(segs: list[str], has_bound: bool, *, self_init: bool = Fals
     if not s:
         return False
     head = s[0]
+    is_den_lead = str(caller_role or "").strip().lower() == "den_lead"
+    cp_writable = bool(has_bound) or is_den_lead
     if head == "projects":
         if len(s) == 4 and s[2] == "bridge" and s[3] in ("inbox", "dispatch"):
             return True  # /api/projects/SLUG/bridge/inbox|dispatch
         if len(s) == 5 and s[2] == "bridge" and s[4] == "reply":
             return True  # /api/projects/SLUG/bridge/BRIDGE_ID/reply
-        if has_bound and len(s) == 4 and s[2] == "permissions" and s[3] == "rules":
+        if cp_writable and len(s) == 4 and s[2] == "permissions" and s[3] == "rules":
             return True  # /api/projects/ID/permissions/rules
         return False
     if head == "sessions":
         if len(s) == 3 and s[2] == "preview":
             return True  # /api/sessions/ID/preview (comms: allowed bound and unbound)
-        if has_bound:
+        if cp_writable:
             if len(s) == 3 and s[2] in ("reply", "clear", "stop", "archive"):
                 return True
             if len(s) == 4 and s[2] == "approvals":
@@ -3758,11 +3767,12 @@ def _cp_post_allowed(segs: list[str], has_bound: bool, *, self_init: bool = Fals
         # Initiative & System Channels v1 (wp-m2a.5). Message posting, read
         # receipts and reactions are comms-safe: allowed bound AND unbound,
         # mirroring the bridge inbox and sessions/preview routes. Channel sync
-        # and archive touch project state and require a bound project; channel
-        # create is not allow-listed (fail closed).
+        # and archive touch project state and require a bound project -- or the
+        # unbound Den Lead (wp-4y0.56 Rule #6); channel create is not
+        # allow-listed (fail closed).
         if len(s) == 3 and s[2] in ("messages", "read", "react"):
             return True  # /api/channels/<id>/messages|read|react (msg id in body for react)
-        if has_bound:
+        if cp_writable:
             if len(s) == 2 and s[1] == "sync":
                 return True  # POST /api/channels/sync
             if len(s) == 3 and s[2] == "archive":
@@ -3777,7 +3787,7 @@ def _cp_post_allowed(segs: list[str], has_bound: bool, *, self_init: bool = Fals
             return True  # POST /api/beads/ID/close|links|claim
         return False
     if head == "runs":
-        return has_bound and len(s) == 2 and s[1] == "launch"
+        return cp_writable and len(s) == 2 and s[1] == "launch"
     if head == "alphas":
         # wp-4y0.24: only the bare /api/alphas collection POST, and only for the
         # self_init Alpha bootstrap session (the caller_role gate lives in the
@@ -4535,7 +4545,7 @@ def _classify_wolfeden_control_plane_segment(
             return ("allow", "")
         return (None, "")
     if method == "POST":
-        if _cp_post_allowed(segs, has_bound_project, self_init=eff_self_init):
+        if _cp_post_allowed(segs, has_bound_project, self_init=eff_self_init, caller_role=caller_role):
             return ("allow", "")
         return (None, "")
     if method == "PATCH":

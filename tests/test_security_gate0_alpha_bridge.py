@@ -160,6 +160,10 @@ SET_PREVIEW_COMMANDS = [
 ]
 
 #: Non-GET routes that only work when the project is bound; Tier 3 when unbound.
+#: wp-4y0.56 exception: the Den Lead (Meta-Alpha) is project-unbound by design and
+#: its Rule #6 cross-project routes are allow-listed unbound (see
+#: DEN_LEAD_RULE6_POST_COMMANDS); an unbound Project Alpha stays fail-closed on all
+#: of these.
 BOUND_ONLY_POST_COMMANDS = [
     "curl -X POST http://127.0.0.1:4100/api/runs/launch -d hello",
     "curl -X POST http://127.0.0.1:4100/api/beads -d hello",
@@ -177,6 +181,27 @@ BOUND_ALLOWED_POST_COMMANDS = BOUND_ONLY_POST_COMMANDS + [
     "curl -X POST http://127.0.0.1:4100/api/sessions/x/clear -d hello",
     "curl -X POST http://127.0.0.1:4100/api/sessions/x/stop -d hello",
     "curl -X POST http://127.0.0.1:4100/api/sessions/x/archive -d hello",
+]
+
+#: wp-4y0.56 (Rule #6): the Den Lead's cross-project Tier-2 control-plane routes are
+#: allow-listed even with no bound project (the Meta-Alpha holds no project). An
+#: unbound Project Alpha stays fail-closed on every one of these.
+DEN_LEAD_RULE6_POST_COMMANDS = [
+    "curl -X POST http://127.0.0.1:4100/api/runs/launch -d hello",
+    "curl -X POST http://127.0.0.1:4100/api/sessions/x/reply -d hello",
+    "curl -X POST http://127.0.0.1:4100/api/sessions/x/clear -d hello",
+    "curl -X POST http://127.0.0.1:4100/api/sessions/x/stop -d hello",
+    "curl -X POST http://127.0.0.1:4100/api/sessions/x/archive -d hello",
+    "curl -X POST http://127.0.0.1:4100/api/sessions/x/approvals/req_1 -d hello",
+    "curl -X POST http://127.0.0.1:4100/api/projects/proj_1/permissions/rules -d hello",
+    "curl -X POST http://127.0.0.1:4100/api/channels/sync -d hello",
+    "curl -X POST http://127.0.0.1:4100/api/channels/ch_1/archive -d hello",
+]
+
+#: Beads writes remain bound-only for every role, the Den Lead included (wp-4y0.56).
+DEN_LEAD_STILL_BOUND_ONLY_COMMANDS = [
+    "curl -X POST http://127.0.0.1:4100/api/beads -d hello",
+    "curl -X PATCH http://127.0.0.1:4100/api/beads/wp-1 -d hello",
 ]
 
 #: Tier-3 admin/config routes and DELETEs: hard-denied for every role.
@@ -443,7 +468,12 @@ class ControlPlaneAlphaUnitTests(_Gate0AlphaBridgeCase):
         for command in UNBOUND_GET_COMMANDS + UNBOUND_COMMS_COMMANDS + SET_PREVIEW_COMMANDS:
             with self.subTest(command=command):
                 self.assertEqual(self._unit(command, "den_lead", bound=False)["tier"], 1)
-        for command in BOUND_ONLY_POST_COMMANDS:
+        # wp-4y0.56: the Den Lead's Rule #6 cross-project routes pass unbound (it
+        # holds no project); beads writes stay bound-only, so it is denied there.
+        for command in DEN_LEAD_RULE6_POST_COMMANDS:
+            with self.subTest(command=command):
+                self.assertEqual(self._unit(command, "den_lead", bound=False)["tier"], 1)
+        for command in DEN_LEAD_STILL_BOUND_ONLY_COMMANDS:
             with self.subTest(command=command):
                 self.assertEqual(self._unit(command, "den_lead", bound=False)["tier"], 3)
         for command in BOUND_ALLOWED_POST_COMMANDS:
@@ -631,8 +661,18 @@ class ControlPlaneHookE2EAlphaTests(_Gate0AlphaBridgeCase):
             with self.subTest(command=command):
                 decision, _ = self._run_hook(command, env)
                 self.assertEqual(decision, "allow")
+        # wp-4y0.56: the Den Lead's Rule #6 cross-project routes pass the hook even
+        # unbound; beads writes stay bound-only for every role.
+        for command in (
+            "curl -X POST http://127.0.0.1:4100/api/runs/launch -d hello",
+            "curl -X POST http://127.0.0.1:4100/api/sessions/x/approvals/req_1 -d hello",
+            "curl -X POST http://127.0.0.1:4100/api/projects/proj_1/permissions/rules -d hello",
+        ):
+            with self.subTest(command=command):
+                decision, _ = self._run_hook(command, env)
+                self.assertEqual(decision, "allow")
         decision, _ = self._run_hook(
-            "curl -X POST http://127.0.0.1:4100/api/runs/launch -d hello", env
+            "curl -X POST http://127.0.0.1:4100/api/beads -d hello", env
         )
         self.assertEqual(decision, "deny")
 
@@ -788,16 +828,20 @@ class PowerShellColonParamTests(unittest.TestCase):
 
     def test_powershell_colon_attached_verbs_and_body_are_tier3(self):
         bound_proj = {"id": "proj_1", "root_cwd": "C:/code/wolfepack"}
+        # (command, bound, expected reason, roles). wp-4y0.56: the unbound Den Lead
+        # gets runs/launch auto-approved under Rule #6 parity, so the colon-form
+        # Tier-3 assertion for that route is alpha-only; every other case keeps both
+        # roles (admin/DELETE/unsafe-flag denials fire before the allow-list).
         cases = (
-            ("iwr -Method:DELETE http://127.0.0.1:4100/api/beads/wp-1", True, _permissions._CP_DENY_DELETE),
-            ("irm -m:DELETE http://127.0.0.1:4100/api/sessions/x", True, _permissions._CP_DENY_DELETE),
-            ("iwr -Method:POST http://127.0.0.1:4100/api/config -Body:hello", True, _permissions._CP_DENY_ADMIN),
-            ("iwr -Method:PATCH http://127.0.0.1:4100/api/fleet/policy -Body:hello", True, _permissions._CP_DENY_ADMIN),
-            ("irm -Body:hello http://127.0.0.1:4100/api/runs/launch", False, BLANKET_NON_GET_4100_REASON),
-            ("iwr -InFile:data.txt http://127.0.0.1:4100/api/health", True, DENY_UNSAFE_FLAG_REASON),
+            ("iwr -Method:DELETE http://127.0.0.1:4100/api/beads/wp-1", True, _permissions._CP_DENY_DELETE, ("alpha", "den_lead")),
+            ("irm -m:DELETE http://127.0.0.1:4100/api/sessions/x", True, _permissions._CP_DENY_DELETE, ("alpha", "den_lead")),
+            ("iwr -Method:POST http://127.0.0.1:4100/api/config -Body:hello", True, _permissions._CP_DENY_ADMIN, ("alpha", "den_lead")),
+            ("iwr -Method:PATCH http://127.0.0.1:4100/api/fleet/policy -Body:hello", True, _permissions._CP_DENY_ADMIN, ("alpha", "den_lead")),
+            ("irm -Body:hello http://127.0.0.1:4100/api/runs/launch", False, BLANKET_NON_GET_4100_REASON, ("alpha",)),
+            ("iwr -InFile:data.txt http://127.0.0.1:4100/api/health", True, DENY_UNSAFE_FLAG_REASON, ("alpha", "den_lead")),
         )
-        for command, bound, expected_reason in cases:
-            for role in ("alpha", "den_lead"):
+        for command, bound, expected_reason, roles in cases:
+            for role in roles:
                 with self.subTest(role=role, bound=bound, command=command):
                     res = _permissions.evaluate_project_permission(
                         bound_proj if bound else None,
