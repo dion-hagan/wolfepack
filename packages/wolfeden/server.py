@@ -1378,6 +1378,22 @@ def _boot_den_lead_seat(den_lead, *, prompt_text="", payload=None):
         _sync_den_lead_tokens(old_tid, resp["id"], alpha_handle=alpha_obj["handle"])
     except (ValueError, LookupError, OSError) as exc:
         return 500, {"error": "could not record Den Lead seat: %s" % exc}
+    # wp-bl9.9: a manual relaunch ("Save & Rotate Seat") is a seat successor
+    # shift too — move the outgoing seat's custom title / renamed marker / pin
+    # onto the new thread (best-effort; never breaks the launch itself).
+    new_tid = str(resp["id"] or "").strip()
+    if old_tid and new_tid and new_tid != old_tid:
+        try:
+            identity = _den_lead_identity.resolve_den_lead_successor_title(
+                sys.modules[__name__], old_tid, den_lead=dl)
+            _den_lead_identity.carry_den_lead_identity(
+                sys.modules[__name__], old_tid, new_tid,
+                title=str(identity.get("title") or "").strip(),
+                renamed=bool(identity.get("renamed")),
+                aliases=identity.get("aliases") or (),
+            )
+        except Exception:
+            pass
     return 202, {
         **resp,
         "reused": False,

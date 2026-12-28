@@ -173,6 +173,58 @@
 .wd-ic-confirm:hover:not(:disabled) { filter: brightness(1.08); }
 .wd-ic-confirm:disabled { opacity: 0.45; cursor: not-allowed; }
 
+/* Den Lead Model Stack switch modal (wp-bl9.9): the current -> target stack
+ * comparison and the secondary "Save Metadata Only" ghost button. All colors
+ * come from the same app CSS variables as the base rules above. */
+.wd-ic-stack-compare {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+.wd-ic-stack-cell {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 8px 10px;
+}
+.wd-ic-stack-cell.is-target {
+  border-color: var(--claude);
+  background: var(--surface);
+}
+.wd-ic-stack-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--dim);
+}
+.wd-ic-stack-name {
+  font-family: var(--font-mono, ui-monospace, "Cascadia Code", Consolas, monospace);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.wd-ic-stack-arrow {
+  flex: 0 0 auto;
+  align-self: center;
+  color: var(--claude);
+  font-size: 16px;
+  font-weight: 700;
+}
+.wd-ic-secondary {
+  background: transparent;
+  border: 1px solid var(--border-strong);
+  color: var(--text);
+  font-weight: 600;
+}
+.wd-ic-secondary:hover { border-color: var(--claude); color: var(--claude); }
+
 /* Tablet: keep the sheet compact and touch-friendly. */
 @media (max-width: 820px) {
   .wd-ic-backdrop { padding: 12px; }

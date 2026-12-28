@@ -26890,6 +26890,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
 <script src="/js/ui-mode.js"></script>
 <script src="/js/themes.js"></script>
 <script src="/js/impact-confirm.js"></script>
+<script src="/js/den-lead-stack-modal.js"></script>
 <script src="/js/pack-alpha-roster.js"></script>
 <script src="/js/pack-alpha-roster-host.js"></script>
 <script src="/js/pack-failover-banner.js"></script>
@@ -54237,8 +54238,22 @@ html[data-layout="team-den"] .inbox-routine-toggle {
       direct_wake_policy: getVal("dlDirectWakeSelect") || "only_when_no_live_lead",
       can_solve_alpha_permissions: solveChk ? Boolean(solveChk.checked) : true,
     };
-    if (saveBtn) saveBtn.disabled = true;
-    if (statusEl) statusEl.textContent = "Saving…";
+    // wp-bl9.9: a live-seat stack change offers Save & Rotate Seat (PATCH +
+    // force_new relaunch) or Save Metadata Only; unchanged/offline saves directly.
+    const sm = window.WolfeDenLeadStackModal;
+    const stackName = function (id) { const pr = stackProfileList().find(function (p) { return p && p.id === id; }); return (pr && pr.name) || id || "claude"; };
+    const prevStack = String((state.denLead || {}).model_stack_id || "claude");
+    const seatLive = Boolean(findLiveDenLeadSession(state.denLead || {}));
+    const stackChanged = (sm && typeof sm.needsModal === "function") ? sm.needsModal(prevStack, payload.model_stack_id, seatLive) : Boolean(seatLive && payload.model_stack_id && String(payload.model_stack_id) !== prevStack);
+    let stackChoice = "metadata";
+    if (stackChanged) {
+      if (!sm || typeof sm.askStackSwitch !== "function") { if (statusEl) statusEl.textContent = "Confirmation module unavailable — reload the page before switching stacks."; return; }
+      const spec = { currentStackName: stackName(prevStack), targetStackName: stackName(payload.model_stack_id), seatTitle: (state.denLead || {}).live_session_title || "" };
+      if (saveBtn) saveBtn.disabled = true;
+      try { stackChoice = await sm.askStackSwitch(spec); } finally { if (saveBtn) saveBtn.disabled = false; }
+      if (stackChoice === "cancel") { if (statusEl) statusEl.textContent = "Cancelled — Den Lead settings unchanged."; return; }
+    }
+    if (saveBtn) saveBtn.disabled = true; if (statusEl) statusEl.textContent = "Saving…";
     try {
       const res = await fetch("/api/den-lead", {
         method: "PATCH",
@@ -54250,11 +54265,20 @@ html[data-layout="team-den"] .inbox-routine-toggle {
         if (statusEl) statusEl.textContent = data.error || ("Save failed (HTTP " + res.status + ")");
         return;
       }
-      state.denLead = data.den_lead;
-      renderDenLeadCard();
-      renderDenLeadSettings(true);
-      renderSidebar();
+      state.denLead = data.den_lead; renderDenLeadCard(); renderDenLeadSettings(true); renderSidebar();
       await fetchProjects();
+      if (stackChoice === "rotate") {
+        // Rotate: metadata is saved; relaunch a fresh seat on the new stack (the running turn is never killed).
+        if (statusEl) statusEl.textContent = "Rotating seat…";
+        const r2 = await fetch("/api/den-lead/launch", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ force_new: true }) });
+        const d2 = await r2.json().catch(function () { return {}; });
+        if (!r2.ok) { if (statusEl) statusEl.textContent = "Stack saved, but seat rotation failed: " + (d2.error || ("HTTP " + r2.status)); return; }
+        if (d2.den_lead) state.denLead = d2.den_lead; await Promise.all([fetchSessions(), fetchDenLead()]);
+        renderDenLeadCard(); renderDenLeadSettings(true); renderSidebar();
+        const tid = d2.thread_id || d2.id;
+        if (tid) { if (state.view !== "threads") switchView("threads"); renderM4Surfaces(); await selectSession(tid); }
+        if (statusEl) statusEl.textContent = "Seat rotated to " + stackName(payload.model_stack_id) + " ✓"; return;
+      }
       if (statusEl) statusEl.textContent = "Saved ✓";
     } catch (e) {
       if (statusEl) statusEl.textContent = "Network error: " + e.message;

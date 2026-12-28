@@ -220,7 +220,7 @@ class _HarnessPolishMixin:
             mock.patch.object(
                 _providers,
                 "resolve_execution_route",
-                side_effect=lambda model, routing_policy=None: {
+                side_effect=lambda model, routing_policy=None, effort="", engine_mode=None, **kwargs: {
                     "effective_model": model,
                     "resolved_route": model,
                     "transport": "openrouter_ccr",
