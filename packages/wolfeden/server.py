@@ -72,6 +72,7 @@ import scheduler as _scheduler  # noqa: E402
 import checkpoints as _checkpoints  # noqa: E402
 import thread_rotation as _thread_rotation  # noqa: E402
 import den_lead_identity as _den_lead_identity  # noqa: E402
+import codex_bootstrap as _codex_bootstrap  # noqa: E402
 import prompt_reminders as _prompt_reminders  # noqa: E402
 import session_ops as _session_ops  # noqa: E402
 import pr_monitor as _pr_monitor  # noqa: E402
@@ -15617,6 +15618,8 @@ def _spawn_failover_takeover(target_model, cwd, label, prompt_body, effort="",
         )
 
     if transport == "codex_cli":
+        if cfg.get("session_context_injection_enabled", True) is not False:
+            prompt_body = _codex_bootstrap.embed_codex_developer_contract(prompt_body, role=role, project_id=project_id, alpha_persona={"handle": alpha_handle} if alpha_handle else None)
         extra = {"transport": "codex_cli"}
         if route.get("billing_source"):
             extra["billing_source"] = route["billing_source"]
@@ -34491,7 +34494,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     if pending_brief:
                         existing_codex_thread = None
                         send_prompt = prompt_to_send
-                        fallback_prompt = prompt_to_send
+                        if cfg.get("session_context_injection_enabled", True) is not False:
+                            send_prompt = _codex_bootstrap.embed_codex_developer_contract(send_prompt, role=raw_meta_disk.get("role") or meta.get("role"), project_id=target_pid or raw_meta_disk.get("project_id") or "", alpha_persona={"handle": raw_meta_disk.get("alpha_handle") or meta.get("alpha_handle")} if (raw_meta_disk.get("alpha_handle") or meta.get("alpha_handle")) else None)
+                        fallback_prompt = send_prompt
                     else:
                         existing_codex_thread = (
                             meta.get("codex_thread_id")
@@ -35905,6 +35910,8 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
         # wp-4y0.28: native Codex CLI launch. NEVER falls through to the warm
         # pool or `_launch_worker` (CCR/OpenRouter): a missing codex binary is a
         # hard 503, not a silent billable fallback.
+        if payload.get("inject_session_context", True) is not False and cfg.get("session_context_injection_enabled", True) is not False:
+            prompt_body = _codex_bootstrap.embed_codex_developer_contract(prompt_body, role=meta_role, project_id=project_id, alpha_persona=registered_alpha or (alpha_profile or None))
         RUNS_DIR.mkdir(parents=True, exist_ok=True)
         base_seed_meta["actual_model"] = resolved_route
         (RUNS_DIR / ("%s.meta.json" % run_id)).write_text(json.dumps(base_seed_meta, indent=2) + "\n", encoding="utf-8")
