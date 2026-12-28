@@ -97,6 +97,7 @@ import guide_content as _guide_content  # noqa: E402
 import visual_inbox as _visual_inbox  # noqa: E402
 import artifacts_lineage as _artifacts_lineage  # noqa: E402
 import task_ledger as _task_ledger  # noqa: E402
+import decision_cascade_routes as _decision_cascade_routes  # noqa: E402  # wp-36c.8 M3
 import task_recovery as _task_recovery  # noqa: E402
 import builtin_schedules as _builtin_schedules  # noqa: E402
 import ready_queue_watcher as _ready_queue_watcher  # noqa: E402
@@ -25857,6 +25858,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
         if _task_ledger.handle_get_commitments(self, path, parts, query, srv=sys.modules[__name__]):
             return
+        if _decision_cascade_routes.handle_get_decision_cascade(self, path, parts, query, srv=sys.modules[__name__]):  # wp-36c.8 M3
+            return
         if _task_recovery.handle_get_task_recovery(self, path, parts, query, srv=sys.modules[__name__]):
             return
         if _channels_routes.handle_get_channels(self, path, parts, query, srv=sys.modules[__name__]):
@@ -28771,6 +28774,16 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 return
             _task_ledger.handle_post_cancel_auto_decide(
                 self, path, parts, cancel_payload, srv=sys.modules[__name__]
+            )
+            return
+        if len(parts) >= 3 and parts[0] == "api" and parts[1] == "decisions":  # wp-36c.8 M3
+            try:
+                dec_payload = self._read_json_body()
+            except (ValueError, UnicodeDecodeError):
+                self._json(400, {"ok": False, "error": "invalid JSON body"})
+                return
+            _decision_cascade_routes.handle_post_decision_cascade(
+                self, path, parts, dec_payload, srv=sys.modules[__name__]
             )
             return
         if (path == "/api/task-recovery/scan" and len(parts) == 3) or (
