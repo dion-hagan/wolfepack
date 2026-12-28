@@ -3193,15 +3193,135 @@ def _failback_candidate_blocker(pack, quota, *, recovery_threshold, require_pack
     return _failback_quota_blocker(quota, recovery_threshold)
 
 
+def _authoritative_pack_attribution(proj, thread_id, sessions=None):
+    """Authoritative project Pack attribution for a session thread (wp-bl9.5 fix).
+
+    ALL attribution goes through the :mod:`seat_authority` resolver, which
+    weighs every explicit channel — the ``thread_packs`` mirror, domain seats,
+    lead mirrors and roster bindings (the actual running/queued Beta/Pup Pack
+    bindings) — against the thread AND its verified rotation leaf. The caller
+    must never read the mirror directly: a stale mirror entry pointing at
+    Pack A must not short-circuit the resolver's conflict arbitration when
+    the authoritative roster/seat says B.
+
+    Returns ``(state, pack_id)``:
+
+    * ``("resolved", "<pack id>")`` — the explicit channels agree on one Pack;
+    * ``("conflict", "")`` — the channels dispute: no Pack may be guessed;
+      the caller pins conservatively;
+    * ``("unknown", "")`` — the resolver raised, returned malformed evidence
+      or is unavailable (lazy import), or saw no explicit claim at all: the
+      caller falls back to conservative plausibility (the queried Pack's own
+      bindings and the same-project declaration), never exclusive
+      attribution.
+
+    The session's provider-profile ``pack_id`` is never consulted: two Packs
+    can share profile ``"codex"``, so a profile value is NOT a project Pack
+    identifier and carries no authority.
+    """
+    tid = str(thread_id or "").strip()
+    if not tid:
+        return ("unknown", "")
+    try:
+        import seat_authority
+        res = seat_authority.attribute_thread_to_pack(proj, tid, sessions=sessions)
+        if not isinstance(res, dict):
+            return ("unknown", "")
+        if res.get("conflict"):
+            return ("conflict", "")
+        attributed = str(res.get("pack_id") or "").strip()
+        return ("resolved", attributed) if attributed else ("unknown", "")
+    except Exception:  # noqa: BLE001 - corrupt/failed evidence: stay conservative
+        return ("unknown", "")
+
+
+def _thread_equals(a, b) -> bool:
+    """Prefix-alias-aware thread equality mirroring the resolver's own
+    matching (``harness:x`` == ``x``); plain equality when the resolver
+    helper is unavailable. Best-effort: never raises."""
+    a = str(a or "").strip()
+    b = str(b or "").strip()
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    try:
+        import seat_authority
+        fn = getattr(seat_authority, "_same_thread", None)
+        if callable(fn):
+            return bool(fn(a, b))
+    except Exception:  # noqa: BLE001 - aliasing is best-effort
+        pass
+    return False
+
+
+def _pack_plausibly_binds(pack_rec, tp_map, pack_thread_ids, thread_id) -> bool:
+    """True when the queried Pack's OWN explicit bindings name the thread:
+    a ``thread_packs`` mirror entry, a roster ``thread_ids`` member, the lead
+    mirror or a domain seat (alias-aware).
+
+    Conservative plausibility signal for BOTH arbitration buckets: when the
+    resolver found contested claims, or FAILED (resolver failure/malformed/
+    unavailable), the queried Pack stays conservatively pinned if it
+    plausibly binds this thread (over-pinning is the safe direction — a
+    failure must not under-pin a Pack that plausibly owns the thread). It is
+    never exclusive attribution: a plausibility binding pins the queried
+    Pack only, and the resolver remains the sole attribution channel."""
+    tid = str(thread_id or "").strip()
+    pack_rec = pack_rec if isinstance(pack_rec, dict) else {}
+    pid = str(pack_rec.get("id") or "").strip()
+    if not tid or not pid:
+        return False
+    if str(tp_map.get(tid) or "").strip() == pid:
+        return True
+    if any(_thread_equals(tid, m) for m in pack_thread_ids):
+        return True
+    if _thread_equals(tid, pack_rec.get("lead_thread_id")):
+        return True
+    seats = pack_rec.get("domain_alphas")
+    if isinstance(seats, list):
+        for seat in seats:
+            if isinstance(seat, dict) and _thread_equals(tid, seat.get("thread_id")):
+                return True
+    return False
+
+
 def _active_pack_session_threads(proj, pack_id, sessions):
     """Sessions actively running on Pack ``pack_id`` (the wp-bl9.5 busy guard).
 
-    Attribution mirrors :func:`pack_failover.find_interrupted_pack_threads`:
-    the project's ``thread_packs`` map, else the session's ``pack_id``, else
-    the Pack's recorded ``thread_ids`` / a session that declares the project
-    itself still counts. Archived and rotated-away sessions are excluded, and
-    only :data:`_ACTIVE_SESSION_STATUSES` count as busy — an ``error`` thread
-    is not an in-flight turn and must not pin the project forever.
+    Attribution (wp-bl9.5 fix + reviewer blocker):
+    :func:`_authoritative_pack_attribution` arbitrates ALL explicit channels —
+    mirror, domain seats, lead mirrors, rosters — against the thread and its
+    verified rotation leaf. The ``thread_packs`` mirror is never an
+    attribution channel here: a stale mirror entry pointing at Pack A must
+    not short-circuit arbitration when the authoritative roster/seat says B
+    (that under-pinned a contested running worker); on resolver failure it
+    remains only a conservative plausibility signal, never exclusive
+    attribution.
+
+    * ``resolved`` — the session pins ONLY the attributed Pack (a mismatch
+      skips: the precise binding beats every fallback);
+    * ``conflict`` — no Pack may be guessed; the queried Pack stays
+      conservatively pinned when it plausibly binds the thread
+      (:func:`_pack_plausibly_binds`) or the session declares this project.
+      Over-pinning is the safe direction; the busy guard and the caller's
+      lock/cooldown are preserved;
+    * ``unknown`` (resolver failure/malformed/unavailable, or no explicit
+      claim) — conservative plausibility, never exclusive attribution: the
+      queried Pack stays pinned when the thread plausibly binds it
+      (:func:`_pack_plausibly_binds` — mirror entry, roster, lead mirror or
+      domain seat, alias-aware) or the session declares this project, so a
+      resolver failure cannot under-pin a Pack that plausibly owns the
+      thread. The mirror alone never attributes a session on failure. For
+      truly unbound old fixtures with no project declaration the legacy
+      profile-value compatibility pin stands. The provider-profile
+      ``pack_id`` is NOT a project Pack identifier: it infers no authority,
+      and an explicitly FOREIGN project session can never pin through a
+      profile collision.
+
+    Archived and rotated-away sessions are excluded, and only
+    :data:`_ACTIVE_SESSION_STATUSES` count as busy — an ``error`` thread is
+    not an in-flight turn and must not pin the project forever.
     """
     proj = proj if isinstance(proj, dict) else {}
     pack_id = str(pack_id or "").strip()
@@ -3209,9 +3329,11 @@ def _active_pack_session_threads(proj, pack_id, sessions):
         return []
     pid = str(proj.get("id") or "")
     tp_map = proj.get("thread_packs") if isinstance(proj.get("thread_packs"), dict) else {}
+    pack_rec = None
     pack_thread_ids = set()
     for p in proj.get("packs") or []:
         if isinstance(p, dict) and str(p.get("id") or "") == pack_id:
+            pack_rec = p
             pack_thread_ids = {str(t) for t in (p.get("thread_ids") or []) if t}
             break
     out: list = []
@@ -3226,12 +3348,33 @@ def _active_pack_session_threads(proj, pack_id, sessions):
         status = str(s.get("status") or "").strip().lower()
         if status not in _ACTIVE_SESSION_STATUSES:
             continue
-        attributed = str(tp_map.get(tid) or s.get("pack_id") or "").strip()
-        if attributed:
+        declared = str(s.get("project_id") or "").strip()
+        state, attributed = _authoritative_pack_attribution(proj, tid, sessions)
+        if state == "resolved":
             if attributed != pack_id:
                 continue
-        elif tid not in pack_thread_ids and str(s.get("project_id") or "").strip() != pid:
-            continue
+        elif state == "conflict":
+            # Contested explicit claims: no Pack may be guessed. Conservatively
+            # pin when the queried Pack plausibly binds this thread or the
+            # session declares this project.
+            if not (declared == pid
+                    or _pack_plausibly_binds(pack_rec, tp_map, pack_thread_ids, tid)):
+                continue
+        else:
+            # unknown: resolver failure/malformed/unavailable, or no explicit
+            # claim at all. Conservative plausibility, never exclusive
+            # attribution: the queried Pack that plausibly binds this thread
+            # (mirror / roster / lead / seat) stays pinned so a resolver
+            # failure cannot under-pin it.
+            if declared == pid or _pack_plausibly_binds(pack_rec, tp_map, pack_thread_ids, tid):
+                pass  # same-project declaration / plausible binding of this Pack
+            elif declared:
+                continue  # an explicitly foreign project never pins via profile collision
+            elif str(s.get("pack_id") or "").strip() != pack_id:
+                continue  # no compatibility hook for this Pack
+            # else: truly unbound legacy fixture — the profile-value
+            # compatibility pin below. Compatibility, NOT authority: the
+            # provider-profile pack_id is not a project Pack identifier.
         out.append(s)
     return out
 

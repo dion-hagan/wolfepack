@@ -119,6 +119,8 @@ import onboarding as _onboarding  # noqa: E402
 import den_inbox_wake as _den_inbox_wake  # noqa: E402
 import headless_bg_guard as _headless_bg_guard  # noqa: E402
 import update_tx as _update_tx  # noqa: E402  # wp-3qi.6: A/B update-transaction state machine
+import seat_guard as _seat_guard  # noqa: E402
+import callback_wiring as _callback_wiring  # noqa: E402
 ROOT = HERE.parent.parent
 PACKRUN_DIR = ROOT / "packages" / "packrun"
 RUNS_DIR = PACKRUN_DIR / "runs"
@@ -23974,6 +23976,13 @@ def _drain_parent_callback_queue(parent_id):
     return out
 
 
+# wp-bl9.6 M3b: evidence-state reasons get a DURABLE hold on the RAW parent
+# ref (never a silent disarm): the outbox re-routes the record only when
+# verified successor / leaf evidence exists. Self-parent, loop-guard, role
+# and opt-out reasons keep the old disarm.
+_PARENT_EVIDENCE_HOLD_REASONS = frozenset({"parent_missing", "parent_archived", "parent_read_only"})
+
+
 def _maybe_notify_parent_on_child_done(run_id, *, observed_running=False):
     """Notify a child run's parent once per finished turn (dedup + opt-out + loop-guarded)."""
     if DEMO_MODE or not run_id:
@@ -23987,6 +23996,14 @@ def _maybe_notify_parent_on_child_done(run_id, *, observed_running=False):
     message_text = ""
     status = ""
     turn_seq = 0
+    wiring_deps = {
+        "state_dir": _projects._resolve_projects_dir(),
+        "project_provider": _projects.load_projects_state,
+        # FRESH (uncached) authority: the wiring re-checks every send target
+        # against a fresh snapshot immediately before the actual send.
+        "sessions_provider": lambda: _list_sessions(use_cache=False),
+        "is_busy": _is_session_busy,
+    }
     with _meta_lock_for(rid):
         try:
             raw_meta = json.loads(meta_path.read_text(encoding="utf-8"))
@@ -24025,32 +24042,82 @@ def _maybe_notify_parent_on_child_done(run_id, *, observed_running=False):
                 child_for_check[field] = raw_meta.get(field)
         parent_meta, parent_id = _resolve_child_parent_session(child_for_check)
         allowed, reason = _should_notify_parent(child_for_check, parent_meta, cfg=cfg)
-        if not allowed:
-            _update_harness_meta_atomic(meta_path, {"notify_armed": False}, run_id=rid)
-            return {"notified": False, "reason": reason}
         message_text = _format_beta_completed_callback(child_for_check, status_override=status, cfg=cfg)
         stamped_fin_at = fin_at or _iso(_utcnow())
-        _update_harness_meta_atomic(meta_path, {
+        raw_parent_ref = str(raw_meta.get("parent_id") or raw_meta.get("parent_session_id") or "").strip()
+        child_for_outbox = {
+            "child_id": "harness:%s" % rid,
+            "run_id": rid,
+            # RAW authoritative parent reference: rotation / successor routing
+            # belongs to the seat machinery on the record, never to a
+            # pre-resolution here (the drained root must not be lost).
+            "parent_id": raw_parent_ref,
+            # Child project from the authenticated stored metadata (the
+            # launch-seeded project_id); empty keeps the record truly bare.
+            "project_id": str(raw_meta.get("project_id") or "").strip(),
+            "turn_seq": turn_seq,
+            "finished_at": stamped_fin_at,
+            "message": message_text,
+            "status": status,
+            "sender": "beta_callback",
+        }
+        if not allowed:
+            if reason in _PARENT_EVIDENCE_HOLD_REASONS and raw_parent_ref:
+                # Evidence state, not a permanent opt-out: hold the RAW ref
+                # durably (the outbox re-routes ONLY upon verified successor /
+                # leaf evidence), never silently disarm, and never hot-send to
+                # a missing / read-only / archived target.
+                if not fin_at:
+                    _update_harness_meta_atomic(meta_path, {"finished_at": stamped_fin_at}, run_id=rid)
+                hres = _callback_wiring.enqueue_child_done(child_for_outbox, **wiring_deps)
+                if hres.get("reason") == "persist_failed":
+                    return {"notified": False, "reason": reason, "queued": 0,
+                            "detail": str(hres.get("error") or "")[:300]}
+                return {"notified": False, "reason": reason,
+                        "queued": 1 if (hres.get("queued") or hres.get("reason") == "duplicate") else 0,
+                        "decision": str(hres.get("decision") or ""),
+                        "dedup_id": str(hres.get("dedup_id") or "")}
+            _update_harness_meta_atomic(meta_path, {"notify_armed": False}, run_id=rid)
+            return {"notified": False, "reason": reason}
+        if not fin_at:
+            # Persist the child's stable completion stamp BEFORE the enqueue,
+            # as a SEPARATE update (no notify fields, no disarm): a crash
+            # between the two writes re-runs with the SAME finished_at, so the
+            # dedup id and the outbox record stay stable - never a second stamp.
+            _update_harness_meta_atomic(meta_path, {"finished_at": stamped_fin_at}, run_id=rid)
+        stamp_update = {
             "notified_turn_seq": turn_seq,
             "last_notified_finished_at": stamped_fin_at,
             "notify_armed": False,
             "last_notified_parent_id": parent_id,
-        }, run_id=rid)
-    item = {
-        "child_id": "harness:%s" % rid,
-        "parent_id": parent_id,
-        "turn_seq": turn_seq,
-        "finished_at": stamped_fin_at,
-        "message": message_text,
-        "sender": "beta_callback",
-        "status": status,
-    }
-    qres = _enqueue_parent_callback(parent_id, item, attempt_drain=True)
+        }
+        # Durable enqueue lands BEFORE the notified stamp: a crash between the
+        # two writes re-runs this path and the outbox dedup id makes the
+        # second enqueue safe (exactly one deliverable record either way).
+        eqres = _callback_wiring.enqueue_child_done(child_for_outbox, **wiring_deps)
+        if eqres.get("reason") == "persist_failed":
+            return {"notified": False, "reason": "persist_failed",
+                    "detail": str(eqres.get("error") or "")[:300]}
+        _update_harness_meta_atomic(meta_path, stamp_update, run_id=rid)
+    # Child-done callbacks are delivered from the durable outbox ONLY (no
+    # second memory-queue enqueue: no dual delivery). The hot attempt claims
+    # with fresh evidence immediately before send and acks on confirmed
+    # acceptance; anything else stays durable for the watcher replay.
+    try:
+        hres = _callback_wiring.attempt_hot_delivery(
+            child=child_for_outbox,
+            deliver_fn=_deliver_parent_callback_to_thread,
+            meta_finder=_find_harness_files,
+            meta_updater=_update_harness_meta_atomic,
+            **wiring_deps,
+        )
+    except Exception:
+        hres = {}
     return {
         "notified": True,
         "parent_id": parent_id,
-        "delivered": bool(qres.get("drained")),
-        "queued": int(qres.get("queued") or 0),
+        "delivered": bool(hres.get("delivered")),
+        "queued": int(hres.get("queued") or 0),
         "message": message_text,
     }
 
@@ -24211,6 +24278,21 @@ def _scan_child_completions_and_drain_once():
             _drain_parent_callback_queue(pid)
         except Exception:
             pass
+    # M3b: durable child-completion replay - drain the outbox (project-affinity
+    # records with fresh own evidence; ONE active drainer per path).
+    try:
+        _callback_wiring.drain_child_callbacks(
+            state_dir=_projects._resolve_projects_dir(),
+            project_provider=_projects.load_projects_state,
+            # FRESH (uncached) authority for replay routing + pre-send rechecks.
+            sessions_provider=lambda: _list_sessions(use_cache=False),
+            is_busy=_is_session_busy,
+            deliver_fn=_deliver_parent_callback_to_thread,
+            meta_finder=_find_harness_files,
+            meta_updater=_update_harness_meta_atomic,
+        )
+    except Exception:
+        pass
 
 
 def _parent_wake_watcher_loop():
@@ -30989,8 +31071,20 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     self._json(400, {"error": "force must be a boolean"})
                     return
                 force = force_raw
-            client = _beads_store.BeadsClient(allowed_roots=ctx["allowed_roots"])
             caller = ctx["caller"]
+            # wp-bl9.6 M2a: fence claims from retired former Lead seats. The
+            # verdict reads the caller's authenticated identity only; payload
+            # thread/pack overrides can never move the fence. The session
+            # snapshot is gathered fresh — never from the stale cache.
+            _sg = _seat_guard.evaluate_seat_gate(
+                caller,
+                project=ctx["project"],
+                sessions_loader=lambda: _list_sessions(use_cache=False),
+            )
+            if not _sg["allowed"]:
+                self._json(_sg["status"], _sg["body"])
+                return
+            client = _beads_store.BeadsClient(allowed_roots=ctx["allowed_roots"])
             try:
                 get_res = client.get_bead(ctx["project_cwd"], bead_id)
             except ValueError as exc:
@@ -31000,11 +31094,20 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._send_beads_result(get_res, extra={"project_id": ctx["project_id"]})
                 return
             cur_bead = get_res.get("bead") or {}
-            thread_id = payload.get("thread_id") or caller.get("thread_id") or None
+            if caller.get("kind") == "agent":
+                # wp-bl9.6 M2a: an agent's identity is its token/registry-resolved
+                # thread; a payload thread/pack override never stamps the claim.
+                # The guard's authoritative pack attribution leads.
+                thread_id = str(caller.get("thread_id") or "").strip() or None
+                pack_id = _sg.get("pack_id") or (
+                    (ctx["project"].get("thread_packs") or {}).get(thread_id) if thread_id else None
+                )
+            else:
+                thread_id = payload.get("thread_id") or caller.get("thread_id") or None
+                pack_id = payload.get("pack_id") or (
+                    (ctx["project"].get("thread_packs") or {}).get(thread_id) if thread_id else None
+                )
             assignee = payload.get("assignee") or caller.get("alpha_handle") or None
-            pack_id = payload.get("pack_id") or (
-                (ctx["project"].get("thread_packs") or {}).get(thread_id) if thread_id else None
-            )
             routing_hint = None
             if not pack_id:
                 pol_mode = str(((ctx["project"].get("pack_policy") or {}).get("mode") or "")).strip().lower()
@@ -35134,6 +35237,18 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 proj = _projects.get_project(c_pid)
                 if not str(launch_payload.get("cwd") or "").strip() and proj and proj.get("root_cwd"):
                     launch_payload["cwd"] = proj["root_cwd"]
+        # wp-bl9.6 M2a: fence new launches from retired former Lead seats. The
+        # verdict reads the caller's authenticated identity only — payload
+        # thread/pack/parent overrides can never move it. The session snapshot
+        # is gathered fresh — never from the stale cache.
+        _sg = _seat_guard.evaluate_seat_gate(
+            caller,
+            project_loader=_projects.get_project,
+            sessions_loader=lambda: _list_sessions(use_cache=False),
+        )
+        if not _sg["allowed"]:
+            self._json(_sg["status"], _sg["body"])
+            return
         den_direct_wake_launch_proj = None
         den_direct_wake_pack_id = ""
         den_readonly_review_proj = None

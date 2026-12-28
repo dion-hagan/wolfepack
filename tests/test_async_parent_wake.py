@@ -332,6 +332,29 @@ class _ParentWakeTestBase(unittest.TestCase):
         _write_json(self.config_path, cfg)
         return cfg
 
+    def _outbox_path(self):
+        """The durable callback outbox document under the patched state dir."""
+        return self.pdir / "callback-outbox.json"
+
+    def _outbox_records(self):
+        path = self._outbox_path()
+        if not path.is_file():
+            return {}
+        return _read_json(path)
+
+    def _age_outbox_claims(self, stale="2020-01-01T00:00:00.000Z"):
+        """Age every live claim past the wiring TTL so the next replay reclaims
+        it (simulates a drainer that crashed between delivery and ack)."""
+        path = self._outbox_path()
+        doc = _read_json(path)
+        changed = False
+        for rec in (doc.get("records") or {}).values():
+            if rec.get("state") == "delivering":
+                rec["claimed_at"] = stale
+                changed = True
+        if changed:
+            _write_json(path, doc)
+
 
 class TestDefaultOnWakeOnLaunchAndReply(_ParentWakeTestBase):
     """Requirement 1: default-ON wake for existing and new Alphas, on launch and reply."""
@@ -683,7 +706,7 @@ class TestDeduplication(_ParentWakeTestBase):
 class TestBusyParentQueuing(_ParentWakeTestBase):
     """Requirement 5: a busy Alpha never blocks the child; delivery is deferred."""
 
-    def test_busy_parent_queues_then_delivers_when_idle(self):
+    def test_busy_parent_holds_durable_then_watcher_delivers_when_idle(self):
         parent_id = "harness:alpha-busy"
         self._alpha("alpha-busy")
         self._beta("beta-queue", parent_id=parent_id)
@@ -692,25 +715,26 @@ class TestBusyParentQueuing(_ParentWakeTestBase):
             result = _server._maybe_notify_parent_on_child_done("beta-queue")
             self.assertTrue(result["notified"], result)
             self.assertFalse(result["delivered"], result)
+            # M3b: a busy child callback is held DURABLY in the callback
+            # outbox, not the in-memory parent-wake queue (which now serves
+            # only the non-child sources), so a restart can never lose it.
             self.assertEqual(result["queued"], 1)
-            self.assertEqual(1, len(_server._PARENT_WAKE_QUEUES[parent_id]))
+            self.assertEqual(1, len(self._outbox_records().get("records", {})))
+            self.assertEqual(0, len(_server._PARENT_WAKE_QUEUES.get(parent_id) or ()))
             self.assertEqual(self.warm_send.call_count, 0)
 
-        # Still busy: an explicit drain is a no-op that keeps the callback queued.
-        with mock.patch.object(_server._WARM_POOL, "is_busy", return_value=True):
-            blocked = _server._drain_parent_callback_queue(parent_id)
-            self.assertEqual(blocked["reason"], "parent_busy")
-            self.assertEqual(blocked["queued"], 1)
-        self.assertEqual(self.warm_send.call_count, 0)
+            # Replay while the parent is still busy: stays durable, not delivered.
+            _server._scan_child_completions_and_drain_once()
+            self.assertEqual(self.warm_send.call_count, 0)
 
-        drained = _server._drain_parent_callback_queue(parent_id)
-        self.assertEqual(drained["drained"], 1)
-        self.assertEqual(drained["queued"], 0)
-        self.assertNotIn(parent_id, _server._PARENT_WAKE_QUEUES)
-        self.assertEqual(self.warm_send.call_count, 1)
+        # Idle: the watcher replay claims with fresh evidence and delivers once.
+        _server._scan_child_completions_and_drain_once()
+        self.assertEqual(1, self.warm_send.call_count)
         self.assertIn("[Beta Completed]", self._messages()[-1])
+        recs = self._outbox_records().get("records", {})
+        self.assertEqual(next(iter(recs.values()))["state"], "acked")
 
-    def test_busy_race_requeues_at_the_front_and_delivers_next_drain(self):
+    def test_busy_race_delivery_failure_stays_durable_and_retries(self):
         parent_id = "harness:alpha-race"
         self._alpha("alpha-race")
         self._beta("beta-race", parent_id=parent_id)
@@ -721,13 +745,19 @@ class TestBusyParentQueuing(_ParentWakeTestBase):
             result = _server._maybe_notify_parent_on_child_done("beta-race")
         self.assertTrue(result["notified"], result)
         self.assertFalse(result["delivered"], result)
-        self.assertEqual(len(_server._PARENT_WAKE_QUEUES[parent_id]), 1)
+        # M3b: the hot attempt claimed the record before the transport raised
+        # (busy race). The claim is live and the record stays durable - nothing
+        # is dropped and nothing is acked without confirmed acceptance.
+        self.assertEqual(1, len(self._outbox_records().get("records", {})))
+        self.assertEqual(0, len(_server._PARENT_WAKE_QUEUES.get(parent_id) or ()))
         self.assertEqual(self.warm_send.call_count, 0)
 
+        # The at-least-once boundary: age the live claim past the wiring TTL,
+        # then the watcher replay reclaims, re-routes on fresh evidence and
+        # delivers exactly once.
+        self._age_outbox_claims()
         with mock.patch.object(_server, "_deliver_parent_callback_to_thread", side_effect=real_deliver):
-            again = _server._drain_parent_callback_queue(parent_id)
-        self.assertEqual(again["drained"], 1)
-        self.assertEqual(again["queued"], 0)
+            _server._scan_child_completions_and_drain_once()
         self.assertEqual(self.warm_send.call_count, 1)
         self.assertIn("[Beta Completed]", self._messages()[-1])
 
@@ -773,6 +803,17 @@ class TestSafetyAndAntiLoopGuards(_ParentWakeTestBase):
         self.assertFalse(result["notified"], result)
         self.assertEqual(reason, "parent_missing")
         self.assertEqual(self.warm_send.call_count, 0)
+        # M3b: evidence state, not a permanent opt-out - the RAW parent ref is
+        # durably held (never silently disarmed); the replay reroutes only
+        # upon verified successor / leaf evidence.
+        recs = self._outbox_records().get("records", {})
+        self.assertEqual(len(recs), 1)
+        rec = next(iter(recs.values()))
+        self.assertEqual(rec["original_parent_id"], "harness:alpha-deleted")
+        self.assertEqual(rec["decision"], "hold")
+        self.assertEqual(rec["state"], "pending")
+        meta = _read_json(self.runs_dir / "beta-orphan.meta.json")
+        self.assertTrue(meta.get("notify_armed"))
 
     def test_archived_parent_is_blocked(self):
         self._alpha("alpha-archived")
@@ -782,6 +823,14 @@ class TestSafetyAndAntiLoopGuards(_ParentWakeTestBase):
         self.assertFalse(result["notified"], result)
         self.assertEqual(reason, "parent_archived")
         self.assertEqual(self.warm_send.call_count, 0)
+        # M3b: the RAW archived ref is durably held - never disarmed, never
+        # hot-sent; the existing delivery gate refuses the archived target.
+        recs = self._outbox_records().get("records", {})
+        self.assertEqual(len(recs), 1)
+        self.assertEqual(next(iter(recs.values()))["original_parent_id"],
+                         "harness:alpha-archived")
+        meta = _read_json(self.runs_dir / "beta-arch.meta.json")
+        self.assertTrue(meta.get("notify_armed"))
 
     def test_non_alpha_parent_needs_an_explicit_opt_in(self):
         self._pup("pup-parent")
