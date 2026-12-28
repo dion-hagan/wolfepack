@@ -61,6 +61,8 @@ TASK_RECOVERY_ACTION_TYPE = "task_recovery"
 
 SSE_CARD_RESURFACED_EVENT = "task_recovery_card_resurfaced"
 SSE_SHIFT_ROTATED_EVENT = "task_recovery_shift_rotated"
+SSE_BRIDGE_UNREAD_STALE_EVENT = "task_recovery_bridge_unread_stale"
+SSE_STALLED_P0_EVENT = "task_recovery_stalled_p0"
 
 AUTO_FILE_TITLE_PREFIX = "[Auto-Recovered]"
 AUTO_FILE_LABELS = ("auto-recovered", "watchdog")
@@ -127,6 +129,7 @@ INTAKE_STATUS_DROPPED = "dropped"
 INTAKE_STATUS_BEADED = "beaded"
 
 CAUSE_BRIDGE_UNFILED = "bridge_unfiled"
+CAUSE_BRIDGE_UNREAD_STALE = "bridge_unread_stale"
 CAUSE_SHIFT_ROTATION = "shift_rotation"
 CAUSE_UNCLICKED_CARD = "unclicked_decision_card"
 CAUSE_UNBEADED_COMMITMENT = "unbeaded_commitment"
@@ -159,6 +162,11 @@ DEFAULT_RECOVERY_CONFIG: dict[str, Any] = {
     # archived or rotated AND that is older than this is auto-cleared as stale
     # churn instead of being resurfaced or auto-filed as a dropped-work Bead.
     "stale_decision_card_hours": 24.0,
+    # wp-4y0.54: SLA for high-priority / CEO / Gate0 unread Bridge inbox memos
+    # sitting on a sleeping Lead Alpha, and stall threshold for non-blocked
+    # in_progress P0 Beads with 0 active running sessions.
+    "high_priority_bridge_sla_minutes": 30.0,
+    "p0_stall_minutes": 30.0,
 }
 
 _BOOL_KEYS = ("enabled", "auto_file_beads", "resurface_cards", "dry_run_default")
@@ -172,11 +180,32 @@ _MIN_CARD_TTL_HOURS = 1.0
 _MAX_CARD_TTL_HOURS = 720.0
 _MIN_STALE_DECISION_CARD_HOURS = 1.0
 _MAX_STALE_DECISION_CARD_HOURS = 720.0
+_MIN_HIGH_PRIORITY_BRIDGE_SLA_MINUTES = 0.0
+_MAX_HIGH_PRIORITY_BRIDGE_SLA_MINUTES = 1440.0
+_MIN_P0_STALL_MINUTES = 0.0
+_MAX_P0_STALL_MINUTES = 1440.0
 
 _CRON_FIELD_RE = re.compile(r"^(\*|\d+)(-\d+)?(/\d+)?$")
 _SHIFT_DIGITS_RE = re.compile(r"(\d+)")
 _URGENT_PRIORITY_TOKENS = frozenset({"urgent", "high", "p0", "p1", "critical", "sev1", "sev-1"})
 _URGENT_BLOB_TOKENS = ("urgent", "asap", "blocker", "critical", "sev1", "sev-1", "p0")
+# wp-4y0.54: high-priority Bridge SLA tokens and CEO/Gate0 subject cues.
+_HIGH_PRIORITY_BRIDGE_TOKENS = frozenset({"high", "urgent", "p0", "critical"})
+_HIGH_PRIORITY_BRIDGE_CUE_RE = re.compile(
+    r"(?<![a-z0-9_-])(?:ceo\s+p[01]|p0(?=\s|[:\]]|$)|gate0(?![a-z0-9]))",
+    re.IGNORECASE,
+)
+_BRIDGE_LEAD_TURN_GRACE_MINUTES = 5.0
+_BRIDGE_RESOLVED_STATUSES = frozenset({"acknowledged", "replied", "dismissed"})
+# Mirror the canonical 9-status busy set from projects.py (_ACTIVE_SESSION_STATUSES)
+# and pack_failover.py (_ACTIVE_THREAD_STATUSES) so Task Recovery and failover agree.
+_RUNNING_SESSION_STATUSES = frozenset({
+    "running", "busy", "working", "thinking", "active",
+    "in_progress", "streaming", "waiting", "queued",
+})
+_ALPHA_ROLE_TOKENS = frozenset({"alpha", "orchestrator"})
+_CLOSED_BEAD_STATUSES = frozenset({"closed", "done", "resolved", "dismissed"})
+_BLOCKING_DEP_TYPES = frozenset({"", "blocks", "blocked-by", "blocked_by", "depends_on", "depends-on", "waits-for", "waits_for"})
 
 _RECOVERY_LOCK = threading.RLock()
 
@@ -510,6 +539,16 @@ def validate_config_updates(updates: dict[str, Any], current: dict[str, Any] | N
             updates["stale_decision_card_hours"], "stale_decision_card_hours",
             _MIN_STALE_DECISION_CARD_HOURS, _MAX_STALE_DECISION_CARD_HOURS,
         )
+    if "high_priority_bridge_sla_minutes" in updates:
+        out["high_priority_bridge_sla_minutes"] = _validate_float_range(
+            updates["high_priority_bridge_sla_minutes"], "high_priority_bridge_sla_minutes",
+            _MIN_HIGH_PRIORITY_BRIDGE_SLA_MINUTES, _MAX_HIGH_PRIORITY_BRIDGE_SLA_MINUTES,
+        )
+    if "p0_stall_minutes" in updates:
+        out["p0_stall_minutes"] = _validate_float_range(
+            updates["p0_stall_minutes"], "p0_stall_minutes",
+            _MIN_P0_STALL_MINUTES, _MAX_P0_STALL_MINUTES,
+        )
     if "cron" in updates:
         out["cron"] = _validate_cron(updates["cron"])
     if "interval_minutes" in out and "cron" not in out:
@@ -565,6 +604,22 @@ def normalize_config(raw: dict[str, Any] | None) -> dict[str, Any]:
             cfg["stale_decision_card_hours"] = _validate_float_range(
                 raw["stale_decision_card_hours"], "stale_decision_card_hours",
                 _MIN_STALE_DECISION_CARD_HOURS, _MAX_STALE_DECISION_CARD_HOURS,
+            )
+    except ValueError:
+        pass
+    try:
+        if raw.get("high_priority_bridge_sla_minutes") is not None:
+            cfg["high_priority_bridge_sla_minutes"] = _validate_float_range(
+                raw["high_priority_bridge_sla_minutes"], "high_priority_bridge_sla_minutes",
+                _MIN_HIGH_PRIORITY_BRIDGE_SLA_MINUTES, _MAX_HIGH_PRIORITY_BRIDGE_SLA_MINUTES,
+            )
+    except ValueError:
+        pass
+    try:
+        if raw.get("p0_stall_minutes") is not None:
+            cfg["p0_stall_minutes"] = _validate_float_range(
+                raw["p0_stall_minutes"], "p0_stall_minutes",
+                _MIN_P0_STALL_MINUTES, _MAX_P0_STALL_MINUTES,
             )
     except ValueError:
         pass
@@ -782,6 +837,8 @@ def _collapse_ws(text: str) -> str:
 
 
 def _is_urgent_row(row: dict[str, Any]) -> bool:
+    if str(row.get("drop_cause") or "").strip().lower() == CAUSE_BRIDGE_UNREAD_STALE:
+        return True
     priority = str(row.get("bridge_priority") or "").strip().lower()
     if priority in _URGENT_PRIORITY_TOKENS:
         return True
@@ -795,6 +852,7 @@ def compute_summary(
     now: Any = None,
     active_at_risk_extra: int = 0,
     orphaned_cards: list[dict[str, Any]] | None = None,
+    stalled_p0_beads: list[dict[str, Any]] | None = None,
     intake_count: int = 0,
 ) -> dict[str, Any]:
     """Fold drop rows into the Day-0 summary schema plus the watchdog KPIs.
@@ -863,6 +921,7 @@ def compute_summary(
         extra_at_risk = 0
 
     cards = [card for card in (orphaned_cards or []) if isinstance(card, dict)]
+    stalled_p0 = [item for item in (stalled_p0_beads or []) if isinstance(item, dict)]
     try:
         counted_intake = int(intake_count)
     except (TypeError, ValueError):
@@ -961,6 +1020,9 @@ def compute_summary(
         "project_open_drops": [copy.deepcopy(row) for row in project_open_rows],
         "project_open_drops_count": len(project_open_rows),
         "project_recovery_rate_pct": project_recovery_rate_pct,
+        # wp-4y0.54: stalled non-blocked in_progress P0 Beads with 0 active runs.
+        "stalled_p0_beads": [copy.deepcopy(item) for item in stalled_p0],
+        "stalled_p0_count": len(stalled_p0),
     }
 
 
@@ -1446,6 +1508,7 @@ class TaskRecoveryService:
         archived_ids_getter: Callable[[], set[str]] | None = None,
         beads_lister: Callable[[str], list[dict[str, Any]]] | None = None,
         bead_creator: Callable[..., dict[str, Any]] | None = None,
+        nudge_fn: Callable[[dict[str, Any]], Any] | None = None,
         now_fn: Callable[[], datetime.datetime] | None = None,
     ) -> None:
         self._srv = srv
@@ -1461,10 +1524,13 @@ class TaskRecoveryService:
         self._archived_ids_getter = archived_ids_getter
         self._beads_lister = beads_lister
         self._bead_creator = bead_creator
+        self._nudge_fn = nudge_fn
         self._now_fn = now_fn if callable(now_fn) else _utc_now
         self._scan_lock = threading.RLock()
         self._last_run: dict[str, Any] | None = None
         self._last_orphaned_cards: list[dict[str, Any]] = []
+        self._last_stalled_p0_beads: list[dict[str, Any]] = []
+        self._last_stalled_p0_nudges: dict[str, str] = {}
 
     # -- paths ---------------------------------------------------------------
 
@@ -2127,11 +2193,18 @@ class TaskRecoveryService:
             if isinstance(cached_cards, list):
                 orphaned = [item for item in cached_cards if isinstance(item, dict)]
 
+        stalled_p0 = list(self._last_stalled_p0_beads)
+        if not stalled_p0:
+            cached_stalled = cached.get("stalled_p0_beads")
+            if isinstance(cached_stalled, list):
+                stalled_p0 = [item for item in cached_stalled if isinstance(item, dict)]
+
         match_ids, match_slugs = self._resolve_project_match_sets(project_id, project_slug)
         scoped = bool(match_ids or match_slugs)
         if scoped:
             rows = [r for r in rows if self._row_in_project_scope(r, match_ids, match_slugs)]
             orphaned = [c for c in orphaned if self._row_in_project_scope(c, match_ids, match_slugs)]
+            stalled_p0 = [b for b in stalled_p0 if self._row_in_project_scope(b, match_ids, match_slugs)]
             intake_rows = [r for r in intake_rows if self._row_in_project_scope(r, match_ids, match_slugs)]
 
         intake_count = len(intake_rows)
@@ -2145,6 +2218,7 @@ class TaskRecoveryService:
             rows,
             now=self._now(),
             orphaned_cards=orphaned,
+            stalled_p0_beads=stalled_p0,
             intake_count=intake_count,
         )
 
@@ -2162,6 +2236,8 @@ class TaskRecoveryService:
             "open_drops": summary["open_drops"],
             "project_open_drops": summary["project_open_drops"],
             "orphaned_cards": summary["orphaned_cards"],
+            "stalled_p0_beads": summary["stalled_p0_beads"],
+            "stalled_p0_count": summary["stalled_p0_count"],
             "intake_count": summary["intake_count"],
             "drop_count": len(rows),
             "last_run": self.last_run,
@@ -2261,6 +2337,19 @@ class TaskRecoveryService:
         if not _is_finite(stale_card_hours) or stale_card_hours <= 0.0:
             stale_card_hours = float(DEFAULT_RECOVERY_CONFIG["stale_decision_card_hours"])
         stale_card_minutes = stale_card_hours * 60.0
+        # wp-4y0.54: high-priority Bridge unread SLA & stalled P0 Bead thresholds.
+        try:
+            high_pri_bridge_sla_min = float(cfg.get("high_priority_bridge_sla_minutes"))
+        except (TypeError, ValueError):
+            high_pri_bridge_sla_min = float(DEFAULT_RECOVERY_CONFIG["high_priority_bridge_sla_minutes"])
+        if not _is_finite(high_pri_bridge_sla_min) or high_pri_bridge_sla_min < 0.0:
+            high_pri_bridge_sla_min = float(DEFAULT_RECOVERY_CONFIG["high_priority_bridge_sla_minutes"])
+        try:
+            p0_stall_min = float(cfg.get("p0_stall_minutes"))
+        except (TypeError, ValueError):
+            p0_stall_min = float(DEFAULT_RECOVERY_CONFIG["p0_stall_minutes"])
+        if not _is_finite(p0_stall_min) or p0_stall_min < 0.0:
+            p0_stall_min = float(DEFAULT_RECOVERY_CONFIG["p0_stall_minutes"])
 
         rows = load_drops_ledger(self._drops_ledger_path)
         intake_rows = load_intake(self._intake_path)
@@ -2276,10 +2365,13 @@ class TaskRecoveryService:
         would_auto_file: list[dict[str, Any]] = []
         resurfaced_cards: list[dict[str, Any]] = []
         orphaned_cards: list[dict[str, Any]] = []
+        stalled_p0_beads: list[dict[str, Any]] = []
+        escalations: list[dict[str, Any]] = []
         auto_cleared: list[dict[str, Any]] = []
         auto_cleared_superseded = 0
         auto_cleared_stale = 0
         active_at_risk_extra = 0
+        beads_by_cwd: dict[str, list[dict[str, Any]]] = {}
 
         projects = self._list_projects()
         proj_by_id: dict[str, dict[str, Any]] = {}
@@ -2313,12 +2405,33 @@ class TaskRecoveryService:
             kind = str(rec.get("kind") or "").strip().lower()
             statuses = bucket.get("statuses") or set()
             status = str(rec.get("status") or "").strip().lower()
+            dedup_key = f"bridge:{bridge_id}"
             if status == "dismissed" or "dismissed" in statuses:
+                existing_dismissed = by_key.get(dedup_key)
+                if (
+                    existing_dismissed is not None
+                    and _row_status(existing_dismissed) in ACTIVE_DROP_STATUSES
+                    and str(existing_dismissed.get("drop_cause") or "").strip().lower() == CAUSE_BRIDGE_UNREAD_STALE
+                ):
+                    reconciled.append(
+                        _close_drop_row(
+                            existing_dismissed,
+                            now_dt=now_dt,
+                            status=DROP_STATUS_DISMISSED,
+                            reason="Bridge memo dismissed",
+                            via="bridge_dismissed",
+                        )
+                    )
                 continue
             subject = str(rec.get("subject") or "").strip()
             body_text = str(rec.get("body") or "").strip()
+            is_unread = (status == "unread") and not (statuses & _BRIDGE_RESOLVED_STATUSES)
+            is_high_pri_bridge = _is_high_priority_bridge_memo(rec)
+            # wp-4y0.54: never drop an unread high-priority/CEO/Gate0 memo just
+            # because kind == "fyi"; still suppress operational Pulse/restart noise.
             if _is_excluded_bridge_message(kind, subject, body_text):
-                continue
+                if not (is_unread and is_high_pri_bridge and not _is_noise_subject(subject, bridge_kind=kind)):
+                    continue
 
             origin_dt = (
                 _coerce_dt(bucket.get("first_ts"))
@@ -2330,7 +2443,6 @@ class TaskRecoveryService:
             if age_min > lookback_minutes:
                 continue
 
-            dedup_key = f"bridge:{bridge_id}"
             project = proj_by_id.get(pid) or {}
             project_slug = str(project.get("slug") or pid)
             to_thread = str(rec.get("to_thread_id") or "").strip()
@@ -2338,6 +2450,7 @@ class TaskRecoveryService:
             source_thread = to_thread or from_thread
             sess_brg = sessions_by_id.get(source_thread) or {}
             sess_brg_meta = sess_brg.get("meta") if isinstance(sess_brg.get("meta"), dict) else {}
+            bridge_priority = str(rec.get("priority") or "").strip().lower()
 
             reply_bead_ids = self._extract_bridge_reply_bead_ids(bucket["reply_texts"])
             origin_bead_ids = self._extract_bridge_origin_bead_ids(rec)
@@ -2367,7 +2480,58 @@ class TaskRecoveryService:
                     status=INTAKE_STATUS_BEADED,
                 )
                 continue
-            if origin_bead_ids:
+
+            # wp-4y0.54: If a previously flagged stale unread memo has now been
+            # acknowledged or replied to (even without a Bead ID), clear the
+            # unread SLA drop row.
+            if not is_unread:
+                existing_read = by_key.get(dedup_key)
+                if (
+                    existing_read is not None
+                    and _row_status(existing_read) in ACTIVE_DROP_STATUSES
+                    and str(existing_read.get("drop_cause") or "").strip().lower() == CAUSE_BRIDGE_UNREAD_STALE
+                ):
+                    reconciled.append(
+                        _close_drop_row(
+                            existing_read,
+                            now_dt=now_dt,
+                            status=DROP_STATUS_RESOLVED,
+                            reason=f"Bridge memo {status or 'read'}",
+                            via="bridge_read",
+                        )
+                    )
+
+            # wp-4y0.54: High-priority / CEO / Gate0 unread Bridge memo SLA check.
+            # Do NOT let cross-project origin_bead_ids from the sender suppress
+            # drop detection while the memo sits unread on a sleeping Lead Alpha.
+            is_stale_unread_high_pri = False
+            lead_target_tid = to_thread or str(project.get("lead_thread_id") or "").strip()
+            if is_unread and is_high_pri_bridge and age_min >= high_pri_bridge_sla_min:
+                lead_sessions = _target_lead_alpha_sessions(
+                    project, to_thread, sessions, sessions_by_id, self._srv
+                )
+                if lead_sessions:
+                    lead_target_tid = str(lead_sessions[0].get("id") or "").strip() or lead_target_tid
+                if not _lead_alpha_active_or_turned_after(
+                    lead_sessions, origin_dt, grace_minutes=_BRIDGE_LEAD_TURN_GRACE_MINUTES
+                ):
+                    is_stale_unread_high_pri = True
+
+            if origin_bead_ids and not is_stale_unread_high_pri:
+                if is_unread and is_high_pri_bridge and age_min < high_pri_bridge_sla_min:
+                    active_at_risk_extra += 1
+                    record_intake(
+                        rows=intake_rows,
+                        dedup_key=dedup_key,
+                        summary=subject,
+                        project_id=pid,
+                        project_slug=project_slug,
+                        source_thread_id=source_thread,
+                        bridge_id=bridge_id,
+                        drop_cause=CAUSE_BRIDGE_UNREAD_STALE,
+                        status=INTAKE_STATUS_TRACKED,
+                    )
+                    continue
                 # Explicitly beaded at creation (bead_ids/refs/subject): track in intake
                 # without falsely marking an unread memo as replied/reconciled.
                 record_intake(
@@ -2383,7 +2547,7 @@ class TaskRecoveryService:
                 )
                 continue
 
-            if age_min < min_age:
+            if not is_stale_unread_high_pri and age_min < min_age:
                 active_at_risk_extra += 1
                 record_intake(
                     rows=intake_rows,
@@ -2398,14 +2562,20 @@ class TaskRecoveryService:
                 )
                 continue
 
+            drop_cause = CAUSE_BRIDGE_UNREAD_STALE if is_stale_unread_high_pri else CAUSE_BRIDGE_UNFILED
+            drop_summary = subject or str(rec.get("body") or "")[:200]
+            if is_stale_unread_high_pri and not drop_summary.lower().startswith("stale unread"):
+                prio_label = bridge_priority or "ceo/gate0"
+                drop_summary = f"Stale unread ({prio_label}): {drop_summary}"
+
             existing = by_key.get(dedup_key)
             if existing is None:
                 row = _new_drop_row(
                     rows,
                     now_dt=now_dt,
                     dedup_key=dedup_key,
-                    drop_cause=CAUSE_BRIDGE_UNFILED,
-                    summary=subject or str(rec.get("body") or "")[:200],
+                    drop_cause=drop_cause,
+                    summary=drop_summary,
                     project_id=pid,
                     project_slug=project_slug,
                     source_thread_id=source_thread,
@@ -2417,11 +2587,51 @@ class TaskRecoveryService:
                     ),
                     origin_at=origin_dt,
                     bridge_id=bridge_id,
-                    bridge_priority=str(rec.get("priority") or "").strip().lower(),
+                    bridge_priority=bridge_priority,
                 )
                 rows.append(row)
                 by_key[dedup_key] = row
                 newly_detected.append(copy.deepcopy(row))
+            else:
+                row = existing
+                if (
+                    is_stale_unread_high_pri
+                    and _row_status(row) == DROP_STATUS_OPEN
+                    and str(row.get("drop_cause") or "").strip().lower() != CAUSE_BRIDGE_UNREAD_STALE
+                ):
+                    row["drop_cause"] = CAUSE_BRIDGE_UNREAD_STALE
+                    if bridge_priority and not row.get("bridge_priority"):
+                        row["bridge_priority"] = bridge_priority
+                    if drop_summary:
+                        row["summary"] = _collapse_ws(drop_summary)[:400]
+
+            if (
+                is_stale_unread_high_pri
+                and not is_dry
+                and _row_status(row) == DROP_STATUS_OPEN
+                and not row.get("nudge_sent_at")
+            ):
+                nudge_payload = {
+                    "kind": CAUSE_BRIDGE_UNREAD_STALE,
+                    "dedup_key": dedup_key,
+                    "drop_id": str(row.get("id") or ""),
+                    "bridge_id": bridge_id,
+                    "project_id": pid,
+                    "project_slug": project_slug,
+                    "target_thread_id": lead_target_tid,
+                    "priority": bridge_priority or "urgent",
+                    "age_minutes": round(age_min, 1),
+                    "summary": str(row.get("summary") or drop_summary),
+                    "sent_at": now_iso,
+                    "scan_id": scan_id,
+                }
+                row["nudge_sent_at"] = now_iso
+                row["nudge_count"] = int(row.get("nudge_count") or 0) + 1
+                if lead_target_tid:
+                    row["nudge_target_thread_id"] = lead_target_tid
+                self._emit_escalation(SSE_BRIDGE_UNREAD_STALE_EVENT, nudge_payload)
+                escalations.append(copy.deepcopy(nudge_payload))
+
             record_intake(
                 rows=intake_rows,
                 dedup_key=dedup_key,
@@ -2430,7 +2640,7 @@ class TaskRecoveryService:
                 project_slug=project_slug,
                 source_thread_id=source_thread,
                 bridge_id=bridge_id,
-                drop_cause=CAUSE_BRIDGE_UNFILED,
+                drop_cause=drop_cause,
                 status=INTAKE_STATUS_DROPPED,
             )
 
@@ -2766,6 +2976,92 @@ class TaskRecoveryService:
                 if str(card.get("dedup_key") or "") not in den_closed_keys
             ]
 
+        # -- stage 2.8 (wp-4y0.54): stalled in_progress P0 Beads -------------
+        # Surface non-blocked in_progress P0 Beads whose project has 0 active
+        # running sessions and whose last activity/updated_at is older than
+        # p0_stall_minutes. Never auto-file a duplicate [Auto-Recovered] Bead.
+        prev_stalled_nudges = dict(self._last_stalled_p0_nudges)
+        if not prev_stalled_nudges:
+            prev_summary = load_summary(self._drops_summary_path)
+            for item in (prev_summary.get("stalled_p0_beads") or []):
+                if isinstance(item, dict) and item.get("escalated_at"):
+                    pkey = f"{str(item.get('project_id') or '').strip()}:{str(item.get('bead_id') or '').strip()}"
+                    if pkey != ":":
+                        prev_stalled_nudges[pkey] = str(item.get("escalated_at"))
+        current_stalled_keys: set[str] = set()
+        for pid, proj in proj_by_id.items():
+            if want_pid and pid != want_pid:
+                continue
+            proj_cwd = str(proj.get("root_cwd") or "").strip()
+            if not proj_cwd:
+                continue
+            if _project_has_active_run(pid, proj_cwd, sessions, archived_ids):
+                continue
+            if proj_cwd not in beads_by_cwd:
+                beads_by_cwd[proj_cwd] = self._list_beads(proj_cwd)
+            proj_beads = beads_by_cwd[proj_cwd]
+            if not proj_beads:
+                continue
+            status_by_id = {
+                str(b.get("id") or "").strip(): str(b.get("status") or "").strip().lower()
+                for b in proj_beads
+                if str(b.get("id") or "").strip()
+            }
+            project_slug = str(proj.get("slug") or pid)
+            for bead in proj_beads:
+                bid = str(bead.get("id") or "").strip()
+                if not bid:
+                    continue
+                b_status = str(bead.get("status") or "").strip().lower()
+                if b_status != "in_progress":
+                    continue
+                if not _is_p0_bead(bead):
+                    continue
+                if _is_bead_blocked(bead, status_by_id):
+                    continue
+                activity_dt = _bead_last_activity_dt(bead)
+                if activity_dt is None:
+                    continue
+                stalled_age_min = max(0.0, (now_epoch - activity_dt.timestamp()) / 60.0)
+                if stalled_age_min <= p0_stall_min:
+                    continue
+                pkey = f"{pid}:{bid}"
+                current_stalled_keys.add(pkey)
+                entry: dict[str, Any] = {
+                    "bead_id": bid,
+                    "title": str(bead.get("title") or "").strip(),
+                    "project_id": pid,
+                    "project_slug": project_slug,
+                    "status": b_status,
+                    "priority": 0,
+                    "updated_at": iso_z(activity_dt),
+                    "stalled_minutes": round(stalled_age_min, 1),
+                    "threshold_minutes": p0_stall_min,
+                    "assignee": str(bead.get("assignee") or "").strip(),
+                    "active_runs": 0,
+                }
+                existing_escalated_at = prev_stalled_nudges.get(pkey, "")
+                if existing_escalated_at:
+                    entry["escalated_at"] = existing_escalated_at
+                elif not is_dry:
+                    entry["escalated_at"] = now_iso
+                    prev_stalled_nudges[pkey] = now_iso
+                    esc_payload = {
+                        "kind": "stalled_p0",
+                        "bead_id": bid,
+                        "title": entry["title"],
+                        "project_id": pid,
+                        "project_slug": project_slug,
+                        "stalled_minutes": entry["stalled_minutes"],
+                        "threshold_minutes": p0_stall_min,
+                        "target_thread_id": str(proj.get("lead_thread_id") or "").strip(),
+                        "sent_at": now_iso,
+                        "scan_id": scan_id,
+                    }
+                    self._emit_escalation(SSE_STALLED_P0_EVENT, esc_payload)
+                    escalations.append(copy.deepcopy(esc_payload))
+                stalled_p0_beads.append(entry)
+
         # -- stage 3: idempotent [Auto-Recovered] Bead filing ------------------
         if not is_dry:
             for row in rows:
@@ -2808,7 +3104,9 @@ class TaskRecoveryService:
 
             existing_id = ""
             if cwd:
-                existing_id = self._find_existing_recovery_bead(self._list_beads(cwd), marker, dedup_key)
+                if cwd not in beads_by_cwd:
+                    beads_by_cwd[cwd] = self._list_beads(cwd)
+                existing_id = self._find_existing_recovery_bead(beads_by_cwd[cwd], marker, dedup_key)
             created_id = existing_id
             mode = "linked_existing" if existing_id else ""
             if not created_id and self._can_create_bead(cwd):
@@ -2857,6 +3155,7 @@ class TaskRecoveryService:
             now=now_dt,
             active_at_risk_extra=active_at_risk_extra,
             orphaned_cards=orphaned_cards,
+            stalled_p0_beads=stalled_p0_beads,
             intake_count=len(intake_rows),
         )
         if not is_dry:
@@ -2866,6 +3165,12 @@ class TaskRecoveryService:
                 save_summary(summary, self._drops_summary_path)
             with _RECOVERY_LOCK:
                 self._last_orphaned_cards = [copy.deepcopy(card) for card in orphaned_cards]
+                self._last_stalled_p0_beads = [copy.deepcopy(item) for item in stalled_p0_beads]
+                self._last_stalled_p0_nudges = {
+                    k: v
+                    for k, v in prev_stalled_nudges.items()
+                    if k in current_stalled_keys or (want_pid and not k.startswith(f"{want_pid}:"))
+                }
                 self._last_run = {
                     "ok": True,
                     "scan_id": scan_id,
@@ -2881,6 +3186,8 @@ class TaskRecoveryService:
                     "auto_cleared_stale": auto_cleared_stale,
                     "open_drops": len(summary["open_drops"]),
                     "orphaned_cards": len(orphaned_cards),
+                    "stalled_p0_count": len(stalled_p0_beads),
+                    "escalations": len(escalations),
                     "llm_tokens_used": 0,
                 }
 
@@ -2894,7 +3201,7 @@ class TaskRecoveryService:
             "llm_tokens_used": 0,
             "clean": not (
                 newly_detected or reconciled or auto_filed or resurfaced_cards
-                or auto_cleared or open_drops
+                or auto_cleared or open_drops or stalled_p0_beads
             ),
             "summary": summary,
             "newly_detected": newly_detected,
@@ -2904,6 +3211,9 @@ class TaskRecoveryService:
             "resurfaced_cards": resurfaced_cards,
             "open_drops": open_drops,
             "orphaned_cards": [copy.deepcopy(card) for card in orphaned_cards],
+            "stalled_p0_beads": [copy.deepcopy(item) for item in stalled_p0_beads],
+            "stalled_p0_count": len(stalled_p0_beads),
+            "escalations": escalations,
             "active_at_risk_extra": active_at_risk_extra,
             # wp-4y0.38 (Retro #2 #5): superseded/stale card churn-guard counters.
             "auto_cleared": auto_cleared,
@@ -2934,6 +3244,7 @@ class TaskRecoveryService:
                 "resurfaced_cards": len(result.get("resurfaced_cards") or []),
                 "open_drops": len(result.get("open_drops") or []),
                 "orphaned_cards": len(result.get("orphaned_cards") or []),
+                "stalled_p0_count": len(result.get("stalled_p0_beads") or []),
             },
             "summary": {
                 key: value
@@ -2953,6 +3264,15 @@ class TaskRecoveryService:
         }
 
     # -- scan internals -------------------------------------------------------
+
+    def _emit_escalation(self, event_name: str, payload: dict[str, Any]) -> None:
+        """Fail-open bounded escalation via injectable nudge_fn or SSE."""
+        if self._nudge_fn is not None:
+            try:
+                self._nudge_fn(copy.deepcopy(payload))
+            except Exception:
+                pass
+        _publish_sse(self._srv, event_name, payload)
 
     def _effective_min_age(self, cfg: dict[str, Any], override: Any) -> float:
         try:
@@ -3311,6 +3631,207 @@ def _is_card_superseded(card: dict[str, Any], siblings: list[dict[str, Any]]) ->
     return False
 
 
+def _is_high_priority_bridge_memo(rec: dict[str, Any]) -> bool:
+    """True when a Bridge memo has high/urgent/p0/critical priority or CEO/Gate0 cue."""
+    priority = str(rec.get("priority") or "").strip().lower()
+    if priority in _HIGH_PRIORITY_BRIDGE_TOKENS:
+        return True
+    subject = _collapse_ws(rec.get("subject"))
+    return bool(subject and _HIGH_PRIORITY_BRIDGE_CUE_RE.search(subject))
+
+
+def _is_session_running(sess: dict[str, Any]) -> bool:
+    status = str(sess.get("status") or "").strip().lower()
+    return status in _RUNNING_SESSION_STATUSES
+
+
+def _session_last_turn_dt(sess: dict[str, Any]) -> datetime.datetime | None:
+    """Latest turn/activity timestamp for a session; prefers explicit turn fields."""
+    meta = sess.get("meta") if isinstance(sess.get("meta"), dict) else {}
+    for keys in (
+        ("last_turn_at", "last_message_at"),
+        ("last_activity_at", "last_active_at", "updated_at", "finished_at", "completed_at"),
+    ):
+        found: list[datetime.datetime] = []
+        for key in keys:
+            for src in (sess, meta):
+                dt = _coerce_dt(src.get(key))
+                if dt is not None:
+                    found.append(dt)
+        if found:
+            return max(found)
+    return None
+
+
+def _target_lead_alpha_sessions(
+    project: dict[str, Any],
+    to_thread: str,
+    sessions: list[dict[str, Any]],
+    sessions_by_id: dict[str, dict[str, Any]],
+    srv: Any,
+) -> list[dict[str, Any]]:
+    """Resolve the target project's Lead Alpha session(s) for Bridge SLA checks."""
+    found: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    pid = str(project.get("id") or "").strip()
+
+    def _add_tid(raw_tid: str) -> None:
+        tid = str(raw_tid or "").strip()
+        if not tid:
+            return
+        candidates = [tid]
+        leaf = _resolve_live_shift_leaf_id(tid, sessions_by_id, srv)
+        if leaf and leaf != tid:
+            candidates.insert(0, leaf)
+        for cand in candidates:
+            if cand in seen:
+                continue
+            sess = sessions_by_id.get(cand)
+            if isinstance(sess, dict):
+                seen.add(cand)
+                found.append(sess)
+
+    _add_tid(to_thread)
+    _add_tid(str(project.get("lead_thread_id") or "").strip())
+    if not found and pid:
+        for sess in sessions:
+            sid = str(sess.get("id") or "").strip()
+            if not sid or sid in seen:
+                continue
+            if str(sess.get("project_id") or "").strip() != pid:
+                continue
+            role = str(sess.get("role") or "").strip().lower()
+            if role in _ALPHA_ROLE_TOKENS:
+                seen.add(sid)
+                found.append(sess)
+    return found
+
+
+def _lead_alpha_active_or_turned_after(
+    lead_sessions: list[dict[str, Any]],
+    origin_dt: datetime.datetime,
+    *,
+    grace_minutes: float = _BRIDGE_LEAD_TURN_GRACE_MINUTES,
+) -> bool:
+    """True when any target Lead Alpha is running or had a turn >grace_minutes after origin_dt."""
+    cutoff = origin_dt.timestamp() + (max(0.0, grace_minutes) * 60.0)
+    for sess in lead_sessions:
+        if _is_session_running(sess):
+            return True
+        turn_dt = _session_last_turn_dt(sess)
+        if turn_dt is not None and turn_dt.timestamp() > cutoff:
+            return True
+    return False
+
+
+def _cwd_contains_path(child_text: str, root_text: str) -> bool:
+    if not child_text or not root_text:
+        return False
+    try:
+        root = pathlib.Path(root_text).expanduser().resolve(strict=False)
+        child = pathlib.Path(child_text).expanduser().resolve(strict=False)
+    except (OSError, RuntimeError, ValueError):
+        return False
+    return child == root or root in child.parents
+
+
+def _project_has_active_run(
+    pid: str,
+    project_cwd: str,
+    sessions: list[dict[str, Any]],
+    archived_ids: set[str],
+) -> bool:
+    """True when at least one non-archived session in the project is actively running."""
+    for sess in sessions:
+        sid = str(sess.get("id") or "").strip()
+        if bool(sess.get("archived")) or (sid and sid in archived_ids):
+            continue
+        if not _is_session_running(sess):
+            continue
+        sess_pid = str(sess.get("project_id") or "").strip()
+        if sess_pid:
+            if sess_pid == pid:
+                return True
+            continue
+        sess_cwd = str(sess.get("cwd") or "").strip()
+        if sess_cwd and _cwd_contains_path(sess_cwd, project_cwd):
+            return True
+    return False
+
+
+def _is_p0_bead(bead: dict[str, Any]) -> bool:
+    raw_pri = bead.get("priority")
+    if isinstance(raw_pri, bool) or raw_pri is None:
+        return False
+    if isinstance(raw_pri, (int, float)):
+        return _is_finite(float(raw_pri)) and float(raw_pri) == 0.0
+    text = str(raw_pri).strip().lower()
+    return text in ("0", "p0")
+
+
+def _is_bead_blocked(bead: dict[str, Any], status_by_id: dict[str, str]) -> bool:
+    if str(bead.get("status") or "").strip().lower() == "blocked":
+        return True
+    if bool(bead.get("blocked")) or bool(bead.get("is_blocked")):
+        return True
+    labels = bead.get("labels")
+    if isinstance(labels, (list, tuple, set)):
+        if any(str(lbl or "").strip().lower() == "blocked" for lbl in labels):
+            return True
+    blocked_by = bead.get("blocked_by")
+    if isinstance(blocked_by, (list, tuple, set)):
+        for item in blocked_by:
+            bid = str(item.get("id") if isinstance(item, dict) else item or "").strip()
+            if not bid:
+                continue
+            if status_by_id.get(bid, "") not in _CLOSED_BEAD_STATUSES:
+                return True
+    for key in ("dependencies", "depends_on", "deps"):
+        raw = bead.get(key)
+        if not isinstance(raw, list):
+            continue
+        for item in raw:
+            if isinstance(item, str):
+                dep_id = item.strip()
+                if dep_id and status_by_id.get(dep_id, "") not in _CLOSED_BEAD_STATUSES:
+                    return True
+                continue
+            if not isinstance(item, dict):
+                continue
+            dep_kind = str(item.get("type") or item.get("dependency_type") or "").strip().lower()
+            if dep_kind not in _BLOCKING_DEP_TYPES:
+                continue
+            dep_status = str(item.get("status") or "").strip().lower()
+            if dep_status in _CLOSED_BEAD_STATUSES:
+                continue
+            dep_id = ""
+            for dep_key in ("depends_on_id", "bead_id", "id", "target"):
+                val = item.get(dep_key)
+                if isinstance(val, str) and val.strip():
+                    dep_id = val.strip()
+                    break
+            if dep_id and status_by_id.get(dep_id, "") in _CLOSED_BEAD_STATUSES:
+                continue
+            if dep_id or dep_kind:
+                return True
+    return False
+
+
+def _bead_last_activity_dt(bead: dict[str, Any]) -> datetime.datetime | None:
+    found_primary: list[datetime.datetime] = []
+    for key in ("last_activity_at", "updated_at"):
+        dt = _coerce_dt(bead.get(key))
+        if dt is not None:
+            found_primary.append(dt)
+    if found_primary:
+        return max(found_primary)
+    for key in ("started_at", "created_at"):
+        dt = _coerce_dt(bead.get(key))
+        if dt is not None:
+            return dt
+    return None
+
+
 def _format_scan_summary(result: dict[str, Any]) -> str:
     """One-line human-readable digest for the scheduler run log and the UI."""
     counts = result.get("summary") or {}
@@ -3321,6 +3842,7 @@ def _format_scan_summary(result: dict[str, Any]) -> str:
         int(len(result.get("resurfaced_cards") or [])),
     )
     auto_cleared_n = int(result.get("auto_cleared_cards") or 0)
+    stalled_p0_n = int(result.get("stalled_p0_count") or len(result.get("stalled_p0_beads") or []))
     prefix = "Task recovery (dry run)" if result.get("dry_run") else "Task recovery"
     if result.get("clean"):
         return (
@@ -3329,9 +3851,10 @@ def _format_scan_summary(result: dict[str, Any]) -> str:
             f"recovery rate {counts.get('recovery_rate_pct', 100.0)}%"
         )
     cleared_part = f", {auto_cleared_n} card(s) auto-cleared" if auto_cleared_n > 0 else ""
+    stalled_part = f", {stalled_p0_n} stalled P0(s)" if stalled_p0_n > 0 else ""
     return (
         f"{prefix}: {tally[0]} new drop(s), {tally[1]} reconciled, "
-        f"{tally[2]} auto-beaded, {tally[3]} card(s) resurfaced{cleared_part} — "
+        f"{tally[2]} auto-beaded, {tally[3]} card(s) resurfaced{cleared_part}{stalled_part} — "
         f"{int(counts.get('unrecovered') or 0)} open, "
         f"{int(counts.get('active_at_risk_count') or 0)} at risk, "
         f"zero-drop streak {counts.get('zero_drop_streak_hours', 0.0)}h"
@@ -3642,7 +4165,19 @@ def get_cockpit_health_counters(
         except (TypeError, ValueError):
             intake_count = 0
 
-    summary = compute_summary(rows, orphaned_cards=[], intake_count=intake_count)
+    stalled_p0: list[dict[str, Any]] = []
+    if isinstance(cached.get("stalled_p0_beads"), list):
+        stalled_p0 = [
+            item for item in cached["stalled_p0_beads"]
+            if isinstance(item, dict)
+            and (
+                not slug
+                or str(item.get("project_slug") or "").strip().lower() == slug
+                or str(item.get("project_id") or "").strip().lower() == slug
+            )
+        ]
+
+    summary = compute_summary(rows, orphaned_cards=[], stalled_p0_beads=stalled_p0, intake_count=intake_count)
     if not rows and isinstance(cached.get("orphaned_cards"), list):
         summary["orphaned_cards_count"] = len(
             [item for item in cached["orphaned_cards"] if isinstance(item, dict)]
@@ -3685,10 +4220,13 @@ def get_cockpit_health_counters(
         "den_pending_cards_count",
         "project_open_drops_count",
         "project_recovery_rate_pct",
+        # wp-4y0.54 stalled P0 Beads KPI
+        "stalled_p0_count",
     ):
         payload[key] = summary[key]
     payload["open_drops"] = summary["open_drops"]
     payload["project_open_drops"] = summary["project_open_drops"]
+    payload["stalled_p0_beads"] = summary["stalled_p0_beads"]
     return payload
 
 
@@ -4144,4 +4682,7 @@ __all__ = [
     "DROP_STATUS_RESOLVED",
     "CLOSED_DROP_STATUSES",
     "MAX_BULK_DROP_IDS",
+    "CAUSE_BRIDGE_UNREAD_STALE",
+    "SSE_BRIDGE_UNREAD_STALE_EVENT",
+    "SSE_STALLED_P0_EVENT",
 ]
