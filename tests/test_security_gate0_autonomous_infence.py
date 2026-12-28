@@ -992,8 +992,11 @@ class TestGlmProSecurityReviewRegressions(_Gate07Fixture):
       tier 3 `tier3:human_only`. These pre-scan denials carry no rule id in
       the unit dict (the hook assigns the audit slug), so the unit asserts
       check tier + decision only.
-    - `git fetch`/`git pull` are exempt ONLY by the app-ops preset: denied on
-      a project without it (noapp-proj), allowed on demo-proj by design.
+    - `git pull` stays exempt ONLY by the app-ops preset (denied on noapp-proj,
+      allowed on demo-proj by design). Safe `git fetch` now rides its own strict
+      allow-list for non-Pup roles in autonomous mode regardless of app-ops
+      (wp-4y0.59); the full adversarial matrix lives in
+      tests/test_gate0_git_fetch.py.
     """
 
     # --- small assertion helpers ---------------------------------------------------
@@ -1130,21 +1133,30 @@ class TestGlmProSecurityReviewRegressions(_Gate07Fixture):
                                       want_rule="tier2:unapproved", audit=audit)
                 invocations += 1
 
-        # (c) fetch/pull deny WITHOUT the app-ops preset (noapp-proj) and stay
-        # exempt on demo-proj BY DESIGN (app-ops preset match).
-        for cmd in ("git fetch origin", "git pull"):
-            with self.subTest(command=cmd, project="noapp-proj"):
-                self._assert_unit_deny("Bash", cmd, role="beta", want_tier=2,
-                                       want_decision="delegate", record=noapp_rec)
-                self._assert_sub_deny("Bash", cmd, role="beta", want_tier=2,
-                                      want_rule="tier2:unapproved",
-                                      pid="noapp-proj", audit=audit)
-                invocations += 1
-        for cmd in ("git fetch origin", "git pull"):
-            with self.subTest(command=cmd, project="demo-proj app-ops exemption"):
+        # (c) wp-4y0.59: `git pull` stays app-ops-gated (denied on noapp-proj,
+        # exempt on demo-proj BY DESIGN). Safe `git fetch origin` now rides its
+        # own strict allow-list for non-Pup roles in autonomous mode regardless
+        # of app-ops (allowed on BOTH) — see tests/test_gate0_git_fetch.py for
+        # the full adversarial matrix (force/prune/URL/+refmap all stay denied).
+        with self.subTest(command="git pull", project="noapp-proj"):
+            self._assert_unit_deny("Bash", "git pull", role="beta", want_tier=2,
+                                   want_decision="delegate", record=noapp_rec)
+            self._assert_sub_deny("Bash", "git pull", role="beta", want_tier=2,
+                                  want_rule="tier2:unapproved",
+                                  pid="noapp-proj", audit=audit)
+            invocations += 1
+        for cmd in ("git pull", "git fetch origin"):
+            with self.subTest(command=cmd, project="demo-proj"):
                 self._assert_unit_allow("Bash", cmd, role="beta")
                 self._assert_sub_allow("Bash", cmd, role="beta", audit=audit)
                 invocations += 1
+        # safe fetch is allowed even WITHOUT the app-ops preset (wp-4y0.59)
+        with self.subTest(command="git fetch origin", project="noapp-proj wp-4y0.59"):
+            self._assert_unit_allow("Bash", "git fetch origin", role="beta",
+                                    record=noapp_rec)
+            self._assert_sub_allow("Bash", "git fetch origin", role="beta",
+                                   pid="noapp-proj", audit=audit)
+            invocations += 1
 
         # (d) controls: read-only git for Beta and Pup; safe local writes for Beta.
         controls = (

@@ -2835,6 +2835,17 @@ _GIT_WRITE_SUBCOMMANDS = frozenset({
     "reset", "clean", "apply", "am", "mv", "rm", "stash",
 })
 
+#: wp-4y0.59 (glm-pro security review M3): the set the AUTONOMOUS ``-C`` /
+#: ``--work-tree`` fence check fence-tests against. ``fetch`` deliberately stays
+#: OUT of ``_GIT_WRITE_SUBCOMMANDS`` (other consumers rely on that meaning: fetch
+#: does not mutate worktree files), but ``git fetch`` DOES write ``FETCH_HEAD``,
+#: ``refs/remotes/*`` and the object store into the TARGET repository — so
+#: ``git -C <dir> fetch`` pointing at an out-of-fence ``<dir>`` must fail the
+#: WRITE fence like any other writer. Checking it as a read would let a
+#: read-exempt-but-write-denied directory (e.g. the shared skills/memory paths)
+#: become a write vector into another repo's git store.
+_GIT_C_WRITE_FENCE_SUBCOMMANDS = _GIT_WRITE_SUBCOMMANDS | {"fetch"}
+
 #: WolfeDen's local ops port (any host/loopback spelling) and URL env vars in any shell segment.
 _WOLFEDEN_4100_RE = re.compile(
     r"(?::\s*4100(?:/|\b|$)|\bport\s*[:=]\s*4100\b"
@@ -7009,6 +7020,150 @@ def _git_push_autonomous_denial(sub_args):
     return None
 
 
+#: wp-4y0.59: the strict safe-flag allow-list for ``git fetch`` in autonomous
+#: in-fence mode. Everything else is a Tier-2 delegate. ``--depth`` is handled
+#: separately below because it carries a value (``--depth=<N>`` / ``--depth <N>``).
+#: Force / dangerous flags (-f/--force/--mirror), external-program flags
+#: (--upload-pack/--exec/--receive-pack) and the -o output flag are already
+#: Tier 2 in the upstream ``_git_autonomous_flag_denial`` scan; they are listed
+#: in the denial message only, never in the allow-list. The bulk-tag flags
+#: ``-t``/``--tags`` (fetch every tag) are NOT on the list and stay denied,
+#: while ``--no-tags`` / ``-n`` (do not fetch all tags) and ``--dry-run`` are
+#: safe and allowed. A bare ``git fetch`` with no positional args fetches ONLY
+#: the current branch's single configured upstream remote (default ``origin``,
+#: trusting the repo's ``remote.<name>.fetch`` refspecs just like
+#: ``git fetch origin``) — it is not a bulk fetch; ``--all`` / ``--multiple``
+#: stay denied.
+_GIT_FETCH_SAFE_FLAGS = frozenset({
+    "-q", "--quiet", "-v", "--verbose", "--no-tags", "--no-auto-gc",
+    "--no-recurse-submodules", "--dry-run", "-n", "--porcelain", "--atomic",
+})
+#: wp-4y0.59: a positive-integer ``--depth`` value (no leading zero, never 0).
+_GIT_FETCH_DEPTH_VALUE_RE = re.compile(r"^[1-9][0-9]*$")
+
+
+def _git_fetch_refspec_denial(refspec):
+    """Tier-2 denial when one ``git fetch`` refspec is not a plain, safe ref
+    name (wp-4y0.59), else None.
+
+    Unlike push, fetching is download-only: a plain branch / tag / ref name
+    (including ``main`` / ``master``) updates FETCH_HEAD and the remote-tracking
+    refs, never a local branch, so it is safe. What is denied is anything that
+    could rewrite a local ref or escape the ref namespace: a leading ``+``
+    (force), any ``:`` (a ``<src>:<dst>`` refmap could overwrite a local branch
+    such as main/master), a ``..`` revision range, or a name that is not a plain
+    ref (URLs, paths, ``~``/``^`` revision notation, traversal).
+    """
+    text = str(refspec or "").strip()
+    if not text:
+        return _gate0_tier2_denial(
+            "git fetch with an empty refspec requires delegated approval "
+            "in autonomous in-fence mode"
+        )
+    if text[0] == "+":
+        return _gate0_tier2_denial(
+            f"git fetch force refspec '{text}' requires delegated approval "
+            "in autonomous in-fence mode"
+        )
+    if ":" in text:
+        return _gate0_tier2_denial(
+            f"git fetch refspec '{text}' rewrites a local ref (a ':' refmap "
+            "could overwrite a local branch); requires delegated approval in "
+            "autonomous in-fence mode"
+        )
+    if ".." in text:
+        return _gate0_tier2_denial(
+            f"git fetch refspec '{text}' is a revision range, not a plain "
+            "ref; requires delegated approval in autonomous in-fence mode"
+        )
+    if not _GIT_PUSH_REF_NAME_RE.match(text):
+        return _gate0_tier2_denial(
+            f"git fetch refspec '{text}' is not a plain ref name; requires "
+            "delegated approval in autonomous in-fence mode"
+        )
+    return None
+
+
+def _git_fetch_autonomous_denial(sub_args):
+    """wp-4y0.59: strict safe-fetch allow-list for ``git fetch`` in autonomous
+    in-fence mode (non-Pup roles only — the caller gates Pups out).
+
+    A fetch rides Tier 1 only when EVERY rule holds: every flag is on the strict
+    safe allow-list (-q/--quiet, -v/--verbose, --no-tags, --no-auto-gc,
+    --no-recurse-submodules, --dry-run, -n, --porcelain, --atomic) or is
+    ``--depth=<N>`` / ``--depth <N>`` with a positive integer; and — after an
+    optional ``--`` separator (S2: every token past it is a positional name,
+    never a flag) — the positional args are either none, or one safe remote
+    NAME (the same ``_GIT_PUSH_REMOTE_NAME_RE`` the push gate uses — no URL /
+    path / traversal), optionally followed by plain ref names (no ``+`` force,
+    no ``:`` refmap, no ``..`` range). A bare ``git fetch`` with no positional
+    args fetches ONLY the current branch's single configured upstream remote
+    (default ``origin``) — it is not a bulk fetch; ``--all`` / ``--multiple``
+    stay denied. Anything else is a Tier-2 delegate. Force / mirror /
+    external-program fetch flags are already Tier 2 in the upstream flag scan;
+    prune, the bulk-tag flags ``-t``/``--tags`` and any unrecognized flag are
+    off this allow-list; URL / path remotes fail the remote-name check here
+    (or the path fence above).
+    """
+    positional = []
+    tokens = [str(t) for t in (sub_args or [])]
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        i += 1
+        if tok == "--":
+            # wp-4y0.59 S2: after the positional separator every remaining token
+            # is a remote / refspec NAME, never a flag again — ``git fetch --
+            # origin`` is safe, while ``git fetch -- --prune`` and ``git fetch --
+            # https://evil.com/x.git`` land on the positional checks below.
+            positional.extend(tokens[i:])
+            break
+        if tok.startswith("-") and tok != "-":
+            low = tok.lower()
+            if low.startswith("--depth="):
+                if _GIT_FETCH_DEPTH_VALUE_RE.match(low.split("=", 1)[1]):
+                    continue
+                return _gate0_tier2_denial(
+                    f"git fetch '{tok}' is not a positive-integer depth; "
+                    "requires delegated approval in autonomous in-fence mode"
+                )
+            if low == "--depth":
+                if i < len(tokens) and _GIT_FETCH_DEPTH_VALUE_RE.match(tokens[i]):
+                    i += 1  # consume the separate value token
+                    continue
+                return _gate0_tier2_denial(
+                    "git fetch '--depth' requires a positive-integer value; "
+                    "requires delegated approval in autonomous in-fence mode"
+                )
+            if low in _GIT_FETCH_SAFE_FLAGS:
+                continue
+            return _gate0_tier2_denial(
+                f"git fetch flag '{tok}' is not on the safe autonomous fetch "
+                "allow-list (-q/--quiet, -v/--verbose, --no-tags, --no-auto-gc, "
+                "--no-recurse-submodules, --depth=<N>, --dry-run, -n, "
+                "--porcelain, --atomic); requires delegated approval in "
+                "autonomous in-fence mode"
+            )
+        positional.append(tok)
+    if not positional:
+        # Bare `git fetch`: no positional args — git fetches ONLY the current
+        # branch's single configured upstream remote (default `origin`), never
+        # every remote the way the denied `--all` would.
+        return None
+    remote = positional[0]
+    if not _GIT_PUSH_REMOTE_NAME_RE.match(remote):
+        return _gate0_tier2_denial(
+            f"git fetch remote '{remote}' is not a safe remote name (no URL, "
+            "path or traversal); requires delegated approval in autonomous "
+            "in-fence mode"
+        )
+    for refspec in positional[1:]:
+        denial = _git_fetch_refspec_denial(refspec)
+        if denial is not None:
+            return denial
+    return None
+
+
 def _git_autonomous_subcommand_denial(
     sub, sub_args, tokens, exe_base, exe_stem, proj, cwd, *, caller_role, shell_rules
 ):
@@ -7019,12 +7174,14 @@ def _git_autonomous_subcommand_denial(
     Pup/reviewer/worker keep the strict read-only preset. Every other role gets
     read-only inspection plus safe local development writes; ``branch``/``tag``/
     ``worktree``/``stash``/``remote`` are restricted; ``push`` is gated by the
-    wp-4y0.57 strict safe-feature-branch allow-list (app-ops no longer grants it
-    in autonomous mode — the allow-list is stricter: it also denies ``:delete``
-    refspecs and a bare HEAD); everything else (``config``, ``fetch``, ``pull``,
-    ``reset``, ``rebase``, ``clean``, ``gc``, ``filter-branch``, ``submodule``,
-    ``merge``, ...) is denied unless the opt-in ``app-ops`` preset or an explicit
-    project rule allow-lists it.
+    wp-4y0.57 strict safe-feature-branch allow-list and ``fetch`` by the
+    wp-4y0.59 strict safe-fetch allow-list (app-ops no longer grants either in
+    autonomous mode — the allow-lists are stricter: push also denies ``:delete``
+    refspecs and a bare HEAD, fetch also denies ``--prune``/URL remotes/``:``
+    refmaps); everything else (``config``, ``pull``, ``reset``, ``rebase``,
+    ``clean``, ``gc``, ``filter-branch``, ``submodule``, ``merge``, ...) is
+    denied unless the opt-in ``app-ops`` preset or an explicit project rule
+    allow-lists it.
     """
     # worktree add target fence — EVERY role, before the pup guard.
     if sub == "worktree" and sub_args and str(sub_args[0]).strip().lower() == "add":
@@ -7108,6 +7265,16 @@ def _git_autonomous_subcommand_denial(
         # gates them). Force / main-master pushes are already Tier 3 in the
         # upstream red-line scan; every other unsafe shape is Tier 2 here.
         return _git_push_autonomous_denial(sub_args)
+
+    if sub == "fetch":
+        # wp-4y0.59: safe non-force fetches ride a strict allow-list for every
+        # non-Pup role (Pups never reach here — the read-only guard above gates
+        # them). --force/-f/--mirror/--upload-pack/-o are already Tier 2 in the
+        # upstream flag scan; prune/mirror-less unsafe flags, URL/path remotes
+        # and ':'/'+'/.. refmaps are Tier 2 here. The app-ops preset no longer
+        # grants fetch in autonomous mode — the allow-list is stricter (it also
+        # denies --prune/--tags/--filter/--refmap and URL remotes).
+        return _git_fetch_autonomous_denial(sub_args)
 
     if not sub:
         return _gate0_tier2_denial(
@@ -7566,7 +7733,11 @@ def _evaluate_autonomous_in_fence_shell(
                     "require delegated approval"
                 )
             sub, sub_args, global_dirs = _parse_git_subcommand(tokens)
-            git_is_write = sub in _GIT_WRITE_SUBCOMMANDS
+            # wp-4y0.59 M3: fetch counts as a write for the -C/--work-tree fence —
+            # it writes FETCH_HEAD / refs/remotes/* / the object store into the
+            # target repo, so an out-of-fence target fails closed here while an
+            # in-fence one (the project root / own worktree) still rides tier 1.
+            git_is_write = sub in _GIT_C_WRITE_FENCE_SUBCOMMANDS
             for gdir in global_dirs:
                 if not evaluate_project_path_fence(proj, gdir, is_write=git_is_write, cwd=eff_cwd)["allowed"]:
                     return _autonomous_fence_denial(gdir, is_write=git_is_write)
