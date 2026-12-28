@@ -168,6 +168,20 @@ class ContractIdentityTests(unittest.TestCase):
         self.assertIn(bc.CRITICAL_CHECKLIST_ITEMS["delegation"], alpha)
         self.assertNotIn(bc.CRITICAL_CHECKLIST_ITEMS["delegation"], pup)
 
+    def test_headless_seats_carry_the_no_background_rule(self):
+        # wp-4y0.53: the heads-of-state seats own their turn end, so a
+        # backgrounded task can never call back after end_turn; the line
+        # rides on alpha/den_lead/beta only (pup/reviewer/worker seats end
+        # at the parent boundary and never own a headless turn). The
+        # wording/privacy/bound tests above cover the line itself.
+        item = bc.CRITICAL_CHECKLIST_ITEMS["headless_no_bg"]
+        for role in ("alpha", "den_lead", "beta"):
+            self.assertIn(item, bc.critical_checklist(role), role)
+        for role in ("pup", "reviewer", "manager", "worker"):
+            self.assertNotIn(item, bc.critical_checklist(role), role)
+        # The Wolfe seat folds onto alpha and inherits the rule.
+        self.assertEqual(bc.critical_checklist("wolfe"), bc.critical_checklist("alpha"))
+
     def test_unknown_role_degrades_to_default_never_empty(self):
         unknown = bc.critical_checklist("some-unrecognised-spelling")
         self.assertEqual(unknown, bc.critical_checklist("worker"))

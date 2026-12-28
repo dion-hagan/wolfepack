@@ -113,6 +113,7 @@ import comms_tree_routes as _comms_tree_routes  # noqa: E402
 import rented_node_lifecycle as _rented_node_lifecycle  # noqa: E402
 import onboarding as _onboarding  # noqa: E402
 import den_inbox_wake as _den_inbox_wake  # noqa: E402
+import headless_bg_guard as _headless_bg_guard  # noqa: E402
 ROOT = HERE.parent.parent
 PACKRUN_DIR = ROOT / "packages" / "packrun"
 RUNS_DIR = PACKRUN_DIR / "runs"
@@ -22429,6 +22430,7 @@ class _WarmWorker:
                                 _schedule_post_turn_auto_rotate(self.run_id)
                             if self.source == "harness":
                                 _schedule_child_done_notification(self.run_id, observed_running=True)
+                                _schedule_headless_bg_guard_check(self.run_id, self.session_key)
                             if self.source in ("harness", "claude"):
                                 _session_ops.schedule_idle_notifications(
                                     self.session_key,
@@ -22472,6 +22474,7 @@ class _WarmWorker:
                 self._update_harness_meta({"status": "done", "updated_at": now, "finished_at": now})
                 _schedule_post_turn_auto_rotate(self.run_id)
                 _schedule_child_done_notification(self.run_id, observed_running=True)
+                _schedule_headless_bg_guard_check(self.run_id, self.session_key)
             if self.source in ("harness", "claude") and was_busy and not self._closing:
                 _session_ops.schedule_idle_notifications(
                     self.session_key,
@@ -23875,6 +23878,31 @@ def _schedule_child_done_notification(run_id, *, observed_running=False):
         pass
 
 
+def _schedule_headless_bg_guard_check(run_id, session_key):
+    """wp-4y0.53: settle-time check for stranded headless background tasks (non-blocking)."""
+    if DEMO_MODE or not run_id:
+        return
+    meta_path, events_path = _find_harness_files(run_id)
+    if not meta_path.is_file():
+        return
+    sid = str(session_key or "").strip() or ("harness:%s" % run_id)
+
+    def _run():
+        try:
+            _headless_bg_guard.maybe_flag_and_nudge_stranded_bg_run(
+                run_id, meta_path=meta_path, events_path=events_path,
+                deliver_fn=lambda text: _deliver_parent_callback_to_thread(sid, text, sender="agent"),
+                meta_lock=_meta_lock_for(run_id),
+            )
+        except Exception:
+            pass
+
+    try:
+        threading.Thread(target=_run, name="wolfeden-headless-bg-guard", daemon=True).start()
+    except Exception:
+        pass
+
+
 def _schedule_parent_queue_drain(session_key):
     """Drain a session's pending callback queue on a daemon thread."""
     if DEMO_MODE or not session_key:
@@ -23960,6 +23988,9 @@ def _scan_child_completions_and_drain_once():
                 if was_running or raw.get("notify_armed"):
                     try:
                         _maybe_notify_parent_on_child_done(run_id, observed_running=was_running)
+                        # wp-4y0.53: cold-run settle observer -- the guard's own
+                        # status/role/cap gates keep repeat scans meta-read-only.
+                        _schedule_headless_bg_guard_check(run_id, cid)
                     except Exception:
                         pass
     try:

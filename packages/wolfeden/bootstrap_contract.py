@@ -182,6 +182,13 @@ CHECKLIST_SCOPE_DISCIPLINE = (
     "Stay inside the assigned scope; report blockers to your lead instead of "
     "working around them."
 )
+# Headless seats own their turn end: ending a turn exits the process, so a
+# backgrounded task can never call back afterwards (wp-4y0.53).
+CHECKLIST_HEADLESS_NO_BG = (
+    "Never end a headless turn with a background task: a run_in_background "
+    "task never calls back after end_turn; run it in the foreground or "
+    "dispatch a tracked Pup instead."
+)
 
 CRITICAL_CHECKLIST_ITEMS = {
     "source_index": CHECKLIST_SOURCE_INDEX,
@@ -195,6 +202,7 @@ CRITICAL_CHECKLIST_ITEMS = {
     "reviewer_readonly": CHECKLIST_REVIEWER_READONLY,
     "previews": CHECKLIST_PREVIEWS,
     "scope_discipline": CHECKLIST_SCOPE_DISCIPLINE,
+    "headless_no_bg": CHECKLIST_HEADLESS_NO_BG,
 }
 
 #: Core lines every role carries.
@@ -204,9 +212,9 @@ CORE_CHECKLIST_KEYS = ("source_index", "init_rules", "bead_refs")
 #: :func:`critical_checklist`). An unknown or empty role falls back to
 #: :data:`DEFAULT_CHECKLIST_KEYS`.
 ROLE_CRITICAL_CHECKLISTS = {
-    "alpha": CORE_CHECKLIST_KEYS + ("delegation", "oversight", "den_cards", "previews"),
-    "den_lead": CORE_CHECKLIST_KEYS + ("oversight", "den_cards", "previews"),
-    "beta": CORE_CHECKLIST_KEYS + ("oversight", "beta_team", "previews"),
+    "alpha": CORE_CHECKLIST_KEYS + ("delegation", "oversight", "den_cards", "previews", "headless_no_bg"),
+    "den_lead": CORE_CHECKLIST_KEYS + ("oversight", "den_cards", "previews", "headless_no_bg"),
+    "beta": CORE_CHECKLIST_KEYS + ("oversight", "beta_team", "previews", "headless_no_bg"),
     "pup": CORE_CHECKLIST_KEYS + ("pup_scope",),
     "reviewer": CORE_CHECKLIST_KEYS + ("reviewer_readonly",),
     "manager": CORE_CHECKLIST_KEYS + ("oversight",),
