@@ -321,6 +321,16 @@ def upsert_alpha(payload, path=None, *, reject_existing=False) -> dict:
             if "self_init" in payload
             else bool(existing.get("self_init", False))
         )
+        raw_emoji = (
+            str(payload["emoji"]).strip()
+            if "emoji" in payload and payload["emoji"] is not None
+            else ""
+        )
+        if raw_emoji.lower() == "auto":
+            raw_emoji = ""
+        if raw_emoji and (len(raw_emoji) > 16 or any(ch in raw_emoji for ch in "<>\"'&")):
+            raise ValueError("Alpha emoji must be <= 16 safe characters")
+        emoji = raw_emoji or str(existing.get("emoji") or "").strip()
 
         record = copy.deepcopy(existing) if existing else {}
         record.update(
@@ -339,6 +349,8 @@ def upsert_alpha(payload, path=None, *, reject_existing=False) -> dict:
                 "updated_at": now,
             }
         )
+        if emoji:
+            record["emoji"] = emoji
 
         if existing_idx is not None:
             alphas[existing_idx] = record

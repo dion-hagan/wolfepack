@@ -100,15 +100,16 @@ class EmojiPfpStaticContractTests(unittest.TestCase):
         self.assertIn("WolfeDenEmojiPfp.init({ getState:", html)
 
     def test_monolith_freeze_strict_passes(self):
-        proc = subprocess.run(
-            [sys.executable, str(FREEZE_SCRIPT), "--strict"],
-            cwd=str(ROOT),
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        self.assertEqual(proc.returncode, 0, proc.stdout + "\n" + proc.stderr)
-        self.assertIn("0 violation(s)", proc.stdout)
+        for args in (("--strict",), ("--base", "main", "--strict")):
+            proc = subprocess.run(
+                [sys.executable, str(FREEZE_SCRIPT), *args],
+                cwd=str(ROOT),
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(proc.returncode, 0, f"{args}: {proc.stdout}\n{proc.stderr}")
+            self.assertIn("0 violation(s)", proc.stdout, f"{args}: {proc.stdout}")
 
     def test_routes_static_serves_js_and_css(self):
         sys.path.insert(0, str(WOLFEDEN_DIR))
@@ -575,6 +576,423 @@ mod.setEmojiPfp({ type: "handle", handle: "sara", threadId: "t-sara" }, "🐩").
 """
         proc = _run_node(script, str(PICKER_JS))
         self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+
+    def test_projects_and_den_lead_resolution_and_empty_alphas_preservation(self):
+        script = r"""
+const assert = require("assert");
+const mod = require(process.argv[2]);
+
+function makeEl(tag) {
+  const attrs = {};
+  const classes = new Set();
+  const el = {
+    tagName: String(tag).toUpperCase(),
+    nodeType: 1,
+    children: [],
+    parentNode: null,
+    style: {},
+    textContent: "",
+    id: "",
+    type: "",
+    classList: {
+      add(...cs) { cs.forEach(c => c && classes.add(c)); },
+      remove(...cs) { cs.forEach(c => classes.delete(c)); },
+      contains(c) { return classes.has(c); },
+      toggle(c, force) {
+        const next = force === undefined ? !classes.has(c) : Boolean(force);
+        if (next) classes.add(c); else classes.delete(c);
+        return next;
+      },
+    },
+    get className() { return Array.from(classes).join(" "); },
+    set className(v) {
+      classes.clear();
+      String(v || "").split(/\s+/).filter(Boolean).forEach(c => classes.add(c));
+    },
+    setAttribute(k, v) { attrs[k] = String(v); if (k === "id") this.id = String(v); },
+    getAttribute(k) { return Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null; },
+    removeAttribute(k) { delete attrs[k]; },
+    appendChild(c) { c.parentNode = this; this.children.push(c); return c; },
+    insertBefore(c, ref) {
+      c.parentNode = this;
+      const idx = ref ? this.children.indexOf(ref) : -1;
+      if (idx >= 0) this.children.splice(idx, 0, c);
+      else this.children.push(c);
+      return c;
+    },
+    removeChild(c) {
+      const idx = this.children.indexOf(c);
+      if (idx >= 0) this.children.splice(idx, 1);
+      c.parentNode = null;
+      return c;
+    },
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+    querySelectorAll(sel) {
+      const out = [];
+      function walk(node) {
+        for (const c of node.children || []) {
+          if (matches(c, sel)) out.push(c);
+          walk(c);
+        }
+      }
+      function matches(n, s) {
+        if (s.startsWith("#")) return n.id === s.slice(1);
+        if (s.includes(" ")) return matches(n, s.split(/\s+/).pop());
+        const m = s.match(/^([a-z]+)?((?:\.[a-z0-9_-]+)*)((?:\[[a-z0-9-]+(?:="[^"]+")?\])*)$/i);
+        if (!m) return false;
+        if (m[1] && n.tagName !== m[1].toUpperCase()) return false;
+        if (m[2]) {
+          for (const cls of m[2].split(".").filter(Boolean)) {
+            if (!n.classList.contains(cls)) return false;
+          }
+        }
+        if (m[3]) {
+          const re = /\[([a-z0-9-]+)(?:="([^"]+)")?\]/gi;
+          let am;
+          while ((am = re.exec(m[3])) !== null) {
+            const v = n.getAttribute(am[1]);
+            if (am[2] === undefined ? v === null : v !== am[2]) return false;
+          }
+        }
+        return true;
+      }
+      walk(this);
+      return out;
+    },
+  };
+  return el;
+}
+
+const memStore = {};
+const storage = {
+  getItem(k) { return Object.prototype.hasOwnProperty.call(memStore, k) ? memStore[k] : null; },
+  setItem(k, v) { memStore[k] = String(v); },
+};
+
+const body = makeEl("body");
+const header = makeEl("header");
+header.id = "threadHeader";
+const headerLeft = makeEl("div");
+headerLeft.className = "header-left";
+const hdrTitle = makeEl("div");
+hdrTitle.id = "hdrTitle";
+headerLeft.appendChild(hdrTitle);
+header.appendChild(headerLeft);
+body.appendChild(header);
+
+// Sidebar item & Pack Roster row WITHOUT session.alpha_handle
+const sideItem = makeEl("div");
+sideItem.className = "session-item";
+sideItem.setAttribute("data-id", "t-proj-lead");
+const classicSide = makeEl("span");
+classicSide.className = "epfp-avatar epfp-sidebar-avatar is-initial";
+classicSide.setAttribute("data-epfp-type", "thread");
+classicSide.setAttribute("data-epfp-key", "thread:t-proj-lead");
+classicSide.setAttribute("data-epfp-thread", "t-proj-lead");
+classicSide.setAttribute("data-epfp-name", "Torin");
+classicSide.textContent = "T";
+sideItem.appendChild(classicSide);
+body.appendChild(sideItem);
+
+const packItem = makeEl("div");
+packItem.className = "session-item";
+packItem.setAttribute("data-id", "t-pack-lead");
+const packWrap = makeEl("div");
+packWrap.className = "td-avatar-wrap";
+const packMono = makeEl("span");
+packMono.className = "td-avatar-monogram";
+packMono.textContent = "S";
+packWrap.appendChild(packMono);
+packItem.appendChild(packWrap);
+body.appendChild(packItem);
+
+const seatItem = makeEl("button");
+seatItem.className = "td-roster-row";
+seatItem.setAttribute("data-roster-session", "t-seat-1");
+const seatMono = makeEl("span");
+seatMono.className = "td-avatar-monogram";
+seatMono.textContent = "L";
+seatItem.appendChild(seatMono);
+body.appendChild(seatItem);
+
+const denItem = makeEl("button");
+denItem.className = "td-roster-row";
+denItem.setAttribute("data-roster-session", "t-den-lead");
+const denMono = makeEl("span");
+denMono.className = "td-avatar-monogram";
+denMono.textContent = "W";
+denItem.appendChild(denMono);
+body.appendChild(denItem);
+
+// Pre-rendered server-side emoji avatar (no local override, alphas not yet loaded)
+const preMsg = makeEl("span");
+preMsg.className = "epfp-avatar msg-avatar is-emoji";
+preMsg.setAttribute("data-epfp-type", "thread");
+preMsg.setAttribute("data-epfp-key", "thread:t-server-only");
+preMsg.setAttribute("data-epfp-thread", "t-server-only");
+preMsg.setAttribute("data-epfp-name", "Juniper");
+preMsg.textContent = "🐩";
+
+const doc = {
+  body,
+  createElement: makeEl,
+  getElementById(id) { return body.querySelector("#" + id); },
+  querySelector(sel) { return body.querySelector(sel); },
+  querySelectorAll(sel) { return body.querySelectorAll(sel); },
+  addEventListener() {},
+  removeEventListener() {},
+};
+
+// Notice: NO session.alpha_handle and NO alpha.thread_id!
+const fakeState = {
+  alphas: [
+    { handle: "torin", name: "Torin", emoji: "🐺" },
+    { handle: "sable", name: "Sable", emoji: "🦉" },
+    { handle: "luna", name: "Luna", emoji: "🌙" },
+    { handle: "wolfe", name: "Wolfe", emoji: "🦊" },
+  ],
+  denLead: { thread_id: "t-den-lead", alpha_handle: "wolfe" },
+  projects: [
+    {
+      id: "proj_1",
+      lead_thread_id: "t-proj-lead",
+      lead_alpha_handle: "torin",
+      packs: [{ id: "pk_1", lead_thread_id: "t-pack-lead", lead_alpha_handle: "sable" }],
+      alpha_seats: [{ thread_id: "t-seat-1", handle: "luna" }],
+    },
+  ],
+  sessions: [
+    { id: "t-proj-lead", display_title: "Lead Thread" },
+    { id: "t-pack-lead", display_title: "Pack Thread" },
+    { id: "t-seat-1", display_title: "Seat Thread" },
+    { id: "t-den-lead", display_title: "Den Thread" },
+  ],
+  activeMeta: { id: "t-proj-lead", display_title: "Lead Thread" },
+};
+
+mod.reset();
+mod.init({ doc, win: { innerWidth: 1280, innerHeight: 800, localStorage: storage }, getState: () => fakeState, storage });
+
+// All 4 thread->alpha mappings resolve via state.projects / state.denLead
+const hdrAvatar = headerLeft.querySelector(".epfp-header-avatar");
+assert.ok(hdrAvatar, "Header avatar should be mounted");
+assert.strictEqual(hdrAvatar.textContent, "🐺", "Header should resolve via proj.lead_thread_id");
+assert.strictEqual(classicSide.textContent, "🐺", "Sidebar should resolve via proj.lead_thread_id");
+assert.strictEqual(packMono.textContent, "🦉", "Pack row should resolve via proj.packs[].lead_thread_id");
+assert.strictEqual(seatMono.textContent, "🌙", "Seat row should resolve via proj.alpha_seats[].thread_id");
+assert.strictEqual(denMono.textContent, "🦊", "Den Lead row should resolve via state.denLead.thread_id");
+
+// Now simulate state.alphas temporarily empty on refreshAll() / enhanceTeamDenAvatars()
+// (including a pre-rendered server-side emoji node inserted before alphas loads)
+body.appendChild(preMsg);
+fakeState.alphas = [];
+mod.refreshAll();
+assert.strictEqual(hdrAvatar.textContent, "🐺", "Header emoji must be preserved while alphas is empty");
+assert.strictEqual(classicSide.textContent, "🐺", "Sidebar emoji must be preserved while alphas is empty");
+assert.strictEqual(packMono.textContent, "🦉", "Team Den monogram must be preserved while alphas is empty");
+assert.strictEqual(seatMono.textContent, "🌙", "Pack Roster emoji must be preserved while alphas is empty");
+assert.strictEqual(denMono.textContent, "🦊", "Den Lead emoji must be preserved while alphas is empty");
+assert.strictEqual(preMsg.textContent, "🐩", "Pre-rendered server-side emoji must be preserved while alphas is empty");
+assert.ok(preMsg.classList.contains("is-emoji"));
+
+// Explicit clear still clears even when alphas is empty
+mod.setEmojiPfp({ type: "thread", threadId: "t-server-only" }, "", { persistRemote: false }).then(() => {
+  assert.strictEqual(preMsg.textContent, "J", "Explicit clear must reset pre-rendered emoji");
+  assert.ok(preMsg.classList.contains("is-initial"));
+  console.log("OK");
+}).catch(err => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+        proc = _run_node(script, str(PICKER_JS))
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+
+    def test_builtin_roster_alphas_neon_codex_luna_display_true_names(self):
+        script = r"""
+const assert = require("assert");
+const mod = require(process.argv[2]);
+
+const alphas = [
+  { handle: "neon", name: "Neon", emoji: "⚡", builtin: true },
+  { handle: "codex", name: "Codex", emoji: "🤖", builtin: true },
+  { handle: "luna", name: "Luna", emoji: "🌙", builtin: false },
+  { handle: "sara", name: "Sara", emoji: "🦊", thread_id: "t-sara" },
+  { handle: "bad", name: "antigravity-pro", emoji: "🧪" },
+];
+
+const fakeState = {
+  alphas,
+  denLead: { thread_id: "t-neon", alpha_handle: "neon" },
+  projects: [
+    {
+      id: "proj_1",
+      lead_thread_id: "t-codex",
+      lead_alpha_handle: "codex",
+      alpha_seats: [{ thread_id: "t-luna", handle: "luna" }],
+    },
+  ],
+};
+
+mod.reset();
+mod.init({ getState: () => fakeState });
+
+// Built-in Alphas Neon & Codex + explicit roster Alpha Luna MUST display their persona names
+assert.strictEqual(
+  mod.resolveTrueSenderName({
+    item: { sender: "antigravity-pro", model: "antigravity-pro" },
+    meta: { id: "t-neon" },
+    alphas,
+  }),
+  "Neon"
+);
+assert.strictEqual(
+  mod.resolveTrueSenderName({
+    item: { sender: "codex-gpt", model: "codex-gpt" },
+    meta: { id: "t-codex" },
+    alphas,
+  }),
+  "Codex"
+);
+assert.strictEqual(
+  mod.resolveTrueSenderName({
+    item: { sender: "local-basalt", model: "local-basalt" },
+    meta: { id: "t-luna" },
+    alphas,
+  }),
+  "Luna"
+);
+assert.strictEqual(
+  mod.resolveTrueSenderName({
+    item: { sender: "Neon", model: "antigravity-pro" },
+    meta: { id: "t-neon", alpha_handle: "neon" },
+    alphas,
+  }),
+  "Neon"
+);
+
+// Sara still wins over bare item.sender="Neon" when Sara is the thread's roster Alpha
+assert.strictEqual(
+  mod.resolveTrueSenderName({
+    item: { sender: "Neon", model: "antigravity-pro" },
+    meta: { id: "t-sara", label: "Sara — Den Lead" },
+    alphas,
+  }),
+  "Sara"
+);
+
+// Roster Alpha with corrupted raw model slug name MUST still be suppressed
+assert.strictEqual(
+  mod.resolveTrueSenderName({
+    item: { sender: "antigravity-pro", model: "antigravity-pro" },
+    meta: { id: "t-bad", alpha_handle: "bad" },
+    alphas,
+  }),
+  "Bad"
+);
+
+// Raw model slugs & unknown non-roster bare tokens MUST still never leak
+for (const slug of ["antigravity-pro", "codex-gpt", "local-basalt", "claude-opus-4-7", "gpt-5", "neon", "codex", "luna"]) {
+  const resolved = mod.resolveTrueSenderName({
+    item: { sender: slug, model: slug, sender_meta: { name: slug } },
+    meta: { id: "t-unlinked", label: slug, role: "pup" },
+    alphas: [],
+  });
+  assert.strictEqual(resolved, "Pup", "Unlinked token leaked: " + slug + " -> " + resolved);
+}
+
+console.log("OK");
+"""
+        proc = _run_node(script, str(PICKER_JS))
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+
+
+class EmojiPfpServerLaunchTests(unittest.TestCase):
+    def test_upsert_alpha_and_execute_launch_pass_emoji(self):
+        from unittest import mock
+
+        from tests import _isolation
+
+        _isolation.install_test_sandbox()
+        if str(WOLFEDEN_DIR) not in sys.path:
+            sys.path.insert(0, str(WOLFEDEN_DIR))
+        import council
+        import server
+
+        with tempfile.TemporaryDirectory(prefix="wd-epfp-alpha-") as tmpdir:
+            alphas_file = pathlib.Path(tmpdir) / "wolfeden-alphas.json"
+
+            # Direct council.upsert_alpha validation
+            created = council.upsert_alpha(
+                {"handle": "juniper", "name": "Juniper", "emoji": "🐩"},
+                path=alphas_file,
+            )
+            self.assertEqual(created.get("emoji"), "🐩")
+
+            # "auto" and omitted emoji preserve existing emoji
+            updated_auto = council.upsert_alpha(
+                {"handle": "juniper", "name": "Juniper", "emoji": "auto"},
+                path=alphas_file,
+            )
+            self.assertEqual(updated_auto.get("emoji"), "🐩")
+
+            # Overlong / unsafe emoji rejected
+            with self.assertRaises(ValueError):
+                council.upsert_alpha(
+                    {"handle": "juniper", "name": "Juniper", "emoji": "x" * 20},
+                    path=alphas_file,
+                )
+            with self.assertRaises(ValueError):
+                council.upsert_alpha(
+                    {"handle": "juniper", "name": "Juniper", "emoji": "<script>"},
+                    path=alphas_file,
+                )
+
+            # _execute_launch passes alpha_profile.emoji through to _council.upsert_alpha
+            class _StopAfterUpsert(Exception):
+                pass
+
+            captured: list[dict] = []
+            real_upsert = council.upsert_alpha
+
+            def _fake_upsert(body):
+                captured.append(dict(body))
+                return real_upsert(body, path=alphas_file)
+
+            base_payload = {
+                "tier": "alpha",
+                "model": "claude-opus-4-6",
+                "permission_mode": "default",
+                "effort": "medium",
+                "cwd": tmpdir,
+                "prompt": "Hello",
+                "alpha_profile": {"name": "Pip", "handle": "pip", "emoji": "🦊"},
+            }
+            with (
+                mock.patch.object(server, "_is_valid_run_model", return_value=True),
+                mock.patch.object(server._council, "upsert_alpha", side_effect=_fake_upsert),
+                mock.patch.object(server, "_compute_spend_guard_stale", side_effect=_StopAfterUpsert),
+            ):
+                with self.assertRaises(_StopAfterUpsert):
+                    server._execute_launch(base_payload)
+
+            self.assertEqual(len(captured), 1)
+            self.assertEqual(captured[0].get("emoji"), "🦊")
+            self.assertEqual(council.find_alpha("pip", path=alphas_file).get("emoji"), "🦊")
+
+            # "auto" emoji is omitted from upsert payload so it never persists literally
+            auto_payload = dict(base_payload, alpha_profile={"name": "Pip", "handle": "pip", "emoji": "auto"})
+            with (
+                mock.patch.object(server, "_is_valid_run_model", return_value=True),
+                mock.patch.object(server._council, "upsert_alpha", side_effect=_fake_upsert),
+                mock.patch.object(server, "_compute_spend_guard_stale", side_effect=_StopAfterUpsert),
+            ):
+                with self.assertRaises(_StopAfterUpsert):
+                    server._execute_launch(auto_payload)
+
+            self.assertEqual(len(captured), 2)
+            self.assertNotIn("emoji", captured[1])
+            self.assertEqual(council.find_alpha("pip", path=alphas_file).get("emoji"), "🦊")
 
 
 if __name__ == "__main__":

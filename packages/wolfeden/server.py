@@ -35719,6 +35719,9 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
         a_traits = alpha_profile.get("traits") or []
         if isinstance(a_traits, str):
             a_traits = [x.strip() for x in a_traits.split(",") if x.strip()]
+        a_emoji = str(alpha_profile.get("emoji") or "").strip()
+        if a_emoji.lower() == "auto":
+            a_emoji = ""
         if not self_init and a_name:
             try:
                 registered_alpha = _council.upsert_alpha({
@@ -35729,6 +35732,7 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
                     "model": model,
                     "pack_id": _providers.session_pack_id({"model": model}),
                     "self_init": False,
+                    **({"emoji": a_emoji} if a_emoji else {}),
                 })
                 if not label:
                     label = registered_alpha["name"]
