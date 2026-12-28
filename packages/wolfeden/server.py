@@ -357,6 +357,11 @@ _BACKEND_ACTIVATED_ONCE = False
 _AUTO_RESUME_LOCK = threading.Lock()
 _AUTO_RESUME_DISPATCHED = False
 _BOOT_AUTO_RESUME_THREAD = None
+# wp-bl9.14: the boot stale-run reconcile must finish before Pulse auto-resume
+# evaluates session busy state. Lock + event make it at-most-once per process,
+# shared by the boot sweep thread, the async runner and the sync activation.
+_BOOT_RECONCILE_LOCK = threading.Lock()
+_BOOT_RECONCILE_DONE = threading.Event()
 _BACKGROUND_THREADS_LOCK = threading.Lock()
 _BACKGROUND_THREADS = []
 _PROXY_MANAGED = False
@@ -3915,6 +3920,28 @@ def _sweep_agy_orphans_for_janitor(*, dry_run=True, min_age_sec=None, max_reaps=
     )
 
 
+def _reconcile_boot_stale_runs_once(srv=None):
+    """wp-bl9.14: retire prior-generation stale runs exactly once per process.
+
+    Never raises. Callers that gate auto-resume on this (boot sweep thread,
+    async boot runner, sync activation) must not let a reconcile failure block
+    the resume, but the done-event is set even on failure so we retry at most
+    once per process lifetime.
+    """
+    if _BOOT_RECONCILE_DONE.is_set():
+        return None
+    bound = srv if srv is not None else sys.modules[__name__]
+    with _BOOT_RECONCILE_LOCK:
+        if _BOOT_RECONCILE_DONE.is_set():
+            return None
+        try:
+            return _agy_lifecycle.reconcile_boot_stale_runs(RUNS_DIR, srv=bound)
+        except Exception:
+            return None
+        finally:
+            _BOOT_RECONCILE_DONE.set()
+
+
 def _start_agy_boot_sweep_thread():
     """Run one non-blocking dead-parent agy orphan sweep on server boot."""
     if DEMO_MODE or _agy_reaper.is_boot_sweep_disabled_by_env():
@@ -3957,14 +3984,13 @@ def _start_agy_boot_sweep_thread():
                     })
                 except Exception:
                     pass
-            # wp-4y0.42 phase 2: reconcile stale running flags / prior-generation
-            # trees left behind by the previous server generation. srv is bound
+            # wp-4y0.42 phase 2 / wp-bl9.14: reconcile stale running flags /
+            # prior-generation trees left behind by the previous server
+            # generation, through the shared once-only helper so the Pulse
+            # auto-resume gate can wait on the same event. srv is bound
             # explicitly: server.py also runs as __main__, where agy_lifecycle's
             # sys.modules["server"] fallback would not find this module.
-            try:
-                _agy_lifecycle.reconcile_boot_stale_runs(RUNS_DIR, srv=sys.modules[__name__])
-            except Exception:
-                pass
+            _reconcile_boot_stale_runs_once(srv=sys.modules[__name__])
         except Exception:
             pass
 
@@ -36318,6 +36344,13 @@ def _trigger_boot_auto_resume_async():
 
     def _runner():
         try:
+            # wp-bl9.14: the stale-run reconcile (prior-generation agy/codex/
+            # claude runs still flagged "running") must complete before the
+            # busy check runs, or a dead lead gets skipped as "busy" and never
+            # woken. The helper is once-only and never raises; promote stays
+            # non-blocking because this runs on the resume thread, not the
+            # promote path.
+            _reconcile_boot_stale_runs_once()
             _boot_result = _pulse.run_boot_auto_resume(sys.modules[__name__])
             _channels_routes.emit_pulse_channel_event(result=_boot_result, srv=sys.modules[__name__])
         except Exception:
@@ -36387,6 +36420,10 @@ def _activate_background_services(*, init_cfg=None, is_unquiesce=False, async_bo
             if async_boot_auto_resume:
                 _trigger_boot_auto_resume_async()
             else:
+                # wp-bl9.14: finish the boot stale-run reconcile before the
+                # busy check — the sweep thread may still be mid-orphan-sweep,
+                # and a stale "running" meta would false-skip the resume.
+                _reconcile_boot_stale_runs_once()
                 should_run = False
                 with _AUTO_RESUME_LOCK:
                     if not _AUTO_RESUME_DISPATCHED:
