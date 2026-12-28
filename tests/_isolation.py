@@ -211,6 +211,9 @@ _SANDBOX_ONLY_ENV_VARS = (
     ("WOLFEPACK_GATE0_AUDIT_LOG", ".wolfepack/gate0-tool-audit.jsonl"),
     ("WOLFEPACK_AVATARS_DIR", ".wolfepack/avatars"),
     ("WOLFEPACK_AVATAR_CONFIG_PATH", ".wolfepack/avatar-config.json"),
+    # wp-3qi.6: update-tx Zone C state (update-tx.json / active-generation.json /
+    # generations/) — keeps every test's A/B state machine off the live ~/.wolfepack.
+    ("WOLFEPACK_LOCAL_DIR", ".wolfepack/local"),
 )
 
 _SANDBOX_ROOT: pathlib.Path | None = None

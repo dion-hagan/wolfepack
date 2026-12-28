@@ -18,8 +18,10 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -31,6 +33,7 @@ WOLFEDEN_CONFIG_PATH = Path.home() / ".claude" / "wolfeden.json"
 SKILL_SRC = REPO_DIR / "skills" / "delegate-worker" / "SKILL.md"
 SKILL_DST = Path.home() / ".claude" / "skills" / "delegate-worker" / "SKILL.md"
 PACKRUN_PS1 = REPO_DIR / "packages" / "packrun" / "packrun.ps1"
+WOLFEDEN_DIR = REPO_DIR / "packages" / "wolfeden"
 
 VALID_CHANNELS = ("stable", "beta", "latest")
 DEFAULT_CHANNEL = "stable"
@@ -603,6 +606,329 @@ def run_update(apply: bool = True, only_if_enabled: bool = False, channel: str |
     return _run_tag_channel(base, branch, commit, apply=apply, include_prereleases=False)
 
 
+# ---------------------------------------------------------------------------
+# A/B preflight runner (Bead wp-3qi.6, spec §7 step 1)
+# ---------------------------------------------------------------------------
+
+
+def _import_wolfeden_modules():
+    """Lazily import the Zone C transaction modules from packages/wolfeden."""
+    wolfeden = str(WOLFEDEN_DIR)
+    if wolfeden not in sys.path:
+        sys.path.insert(0, wolfeden)
+    import update_tx
+    import plugin_contracts
+
+    return update_tx, plugin_contracts
+
+
+def _run_git(args: list[str], cwd: Path | None = None, timeout: int = 30) -> tuple[int, str, str]:
+    """``_git`` with an explicit working directory (worktree ops need it)."""
+    try:
+        run_kw: dict = {
+            "capture_output": True,
+            "text": True,
+            "encoding": "utf-8",
+            "errors": "replace",
+            "timeout": timeout,
+        }
+        if os.name == "nt":
+            run_kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        proc = subprocess.run(["git", "-C", str(cwd or REPO_DIR), *args], **run_kw)
+        return proc.returncode, (proc.stdout or "").strip(), (proc.stderr or "").strip()
+    except (OSError, subprocess.SubprocessError) as exc:
+        return 1, "", str(exc)
+
+
+def _resolve_preflight_target(git_runner, channel: str, target_ref: str | None) -> tuple[str | None, str | None]:
+    """Return ``(ref, error)``: explicit ref wins, else the channel's best tag."""
+    if target_ref:
+        return target_ref.strip(), None
+    include_prereleases = channel in ("beta", "latest")
+    rc, out, err = git_runner(["tag", "-l"])
+    if rc != 0:
+        return None, f"git tag -l failed: {err}"
+    best_tag: str | None = None
+    best_sv = None
+    for raw_tag in (out or "").splitlines():
+        tag = raw_tag.strip()
+        sv = parse_semver(tag)
+        if sv is None:
+            continue
+        if not include_prereleases and sv.is_prerelease:
+            continue
+        if best_sv is None or sv > best_sv:
+            best_sv, best_tag = sv, tag
+    if best_tag is None:
+        return None, f"no {'beta/latest' if include_prereleases else 'stable'} release tags found"
+    return best_tag, None
+
+
+def _gen_bump(gen: str) -> str:
+    """``G_0007`` -> ``G_0008`` (staging copy names the generation being prepared)."""
+    match = re.match(r"^G_(\d{4})$", gen or "")
+    return f"G_{int(match.group(1)) + 1:04d}" if match else "G_0001"
+
+
+def run_preflight(
+    *,
+    target_ref: str | None = None,
+    channel: str | None = None,
+    local_dir: Path | str | None = None,
+    plugins_dir: Path | str | None = None,
+    zone_c_dir: Path | str | None = None,
+    repo_dir: Path | str | None = None,
+    sandbox_root: Path | str | None = None,
+    git_runner=None,
+    probe_runner=None,
+    now=None,
+    keep_sandbox: bool = False,
+) -> dict:
+    """Isolated A/B preflight for the update-transaction state machine.
+
+    Clones Zone A at the target ref into a detached temporary worktree,
+    copies Zone C into ``staging/G_<n+1>/state-copy/``, classifies every
+    installed Zone B plugin through ``plugin_contracts.preflight_plugin``,
+    freezes the ``G_n`` snapshot and advances ``update-tx.json`` from
+    ``PREFLIGHT`` to ``STAGED`` (no open conditions) or ``GATE_BLOCKED``.
+
+    ``git_runner(args, cwd=None) -> (rc, stdout, stderr)`` and
+    ``probe_runner(manifest, staging_dir) -> {"ok": bool, "detail": str}``
+    are injectable so tests never touch the real repo, live ``~/.wolfepack``
+    or spawn plugin processes.
+    """
+    update_tx, plugin_contracts = _import_wolfeden_modules()
+    git = git_runner or _run_git
+    repo = Path(repo_dir) if repo_dir else REPO_DIR
+    try:
+        active_channel = get_update_channel(channel)
+    except ValueError as exc:
+        return {"ok": False, "state": "error", "detail": str(exc)}
+
+    rc, prev_sha, err = git(["rev-parse", "--short", "HEAD"])
+    if rc != 0:
+        return {"ok": False, "state": "error", "detail": f"cannot read HEAD sha: {err}"}
+    prev_sha = prev_sha.strip()
+
+    ref, ref_err = _resolve_preflight_target(git, active_channel, target_ref)
+    if ref is None:
+        return {"ok": False, "state": "error", "detail": ref_err or "target unresolvable"}
+    rc, target_sha, err_sha = git(["rev-parse", "--short", ref])
+    if rc != 0 or not target_sha:
+        return {"ok": False, "state": "error", "detail": f"cannot resolve target ref {ref!r}: {err_sha}"}
+    target_sha = target_sha.strip()
+
+    # 1) Open (or reject over) the transaction, then move to PREFLIGHT.
+    try:
+        tx = update_tx.create_tx(
+            channel=active_channel,
+            target_ref=ref,
+            prev_core_sha=prev_sha,
+            target_core_sha=target_sha,
+            local_dir=local_dir,
+            now=now,
+        )
+    except update_tx.UpdateTxError as exc:
+        return {"ok": False, "state": "conflict", "detail": str(exc)}
+    try:
+        tx = update_tx.transition_tx(tx, update_tx.STAGE_PREFLIGHT, local_dir=local_dir, now=now)
+    except update_tx.UpdateTxError as exc:
+        return {"ok": False, "state": "error", "detail": str(exc)}
+
+    # 2) Isolated detached worktree + Zone C staging copy in a temp sandbox.
+    sandbox = Path(sandbox_root) if sandbox_root else Path(tempfile.mkdtemp(prefix="wolfepack-preflight-"))
+    sandbox.mkdir(parents=True, exist_ok=True)
+    worktree = sandbox / "core"
+    rc_wt, out_wt, err_wt = git(["worktree", "add", "--detach", str(worktree), ref])
+    if rc_wt != 0:
+        if not keep_sandbox:
+            shutil.rmtree(sandbox, ignore_errors=True)
+        return {"ok": False, "state": "error", "detail": f"detached worktree at {ref!r} failed: {err_wt}",
+                "txId": tx["txId"]}
+    ref_sv = parse_semver(ref)
+    if ref_sv is not None:
+        target_version = str(ref_sv)
+    else:
+        target_version = read_current_version(worktree / "VERSION")
+
+    zone_c = Path(zone_c_dir) if zone_c_dir else (
+        Path(local_dir) if local_dir else update_tx.resolve_local_dir(local_dir)
+    )
+    staging_gen = _gen_bump(tx.get("snapshotGen") or _live_generation_id(update_tx, local_dir))
+    staging_copy = sandbox / "staging" / staging_gen / "state-copy"
+    staging_copy.parent.mkdir(parents=True, exist_ok=True)
+    if zone_c.is_dir():
+        shutil.copytree(
+            zone_c,
+            staging_copy,
+            ignore=shutil.ignore_patterns("update-tx.json", "generations"),
+            dirs_exist_ok=False,
+        )
+    else:
+        staging_copy.mkdir(parents=True, exist_ok=True)
+
+    # 3) Classify every installed Zone B plugin against the target contracts.
+    try:
+        contracts = plugin_contracts.load_core_contracts()
+        moves = plugin_contracts.load_symbol_moves()
+    except plugin_contracts.ContractRegistryError as exc:
+        if not keep_sandbox:
+            shutil.rmtree(sandbox, ignore_errors=True)
+        return {"ok": False, "state": "error", "detail": f"core contract registry unreadable: {exc}",
+                "txId": tx["txId"]}
+    slot_store = plugin_contracts.SlotBindingsStore(update_tx.slot_bindings_path(local_dir=local_dir))
+    try:
+        slot_bindings = slot_store.load()
+    except plugin_contracts.SlotBindingsError as exc:
+        if not keep_sandbox:
+            shutil.rmtree(sandbox, ignore_errors=True)
+        return {"ok": False, "state": "error", "detail": f"slot-bindings.json unreadable: {exc}",
+                "txId": tx["txId"]}
+
+    zone_b = Path(plugins_dir) if plugins_dir else Path.home() / ".wolfepack" / "plugins"
+    manifests: dict[str, dict] = {}
+    if zone_b.is_dir():
+        for child in sorted(zone_b.iterdir()):
+            manifest_path = child / "plugin.json"
+            if manifest_path.is_file():
+                try:
+                    data = json.loads(manifest_path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue
+                if isinstance(data, dict):
+                    pid = str(data.get("id") or child.name)
+                    manifests[pid] = data
+
+    preflight_results: list[dict] = []
+    for pid, manifest in manifests.items():
+        result = plugin_contracts.preflight_plugin(
+            manifest,
+            core_contracts=contracts,
+            symbol_moves=moves,
+            slot_bindings=slot_bindings,
+            installed_plugins=list(manifests.values()),
+            target_core_version=target_version,
+            tx_id=tx["txId"],
+            pending_state_migration=bool(manifest.get("migrations")),
+        )
+        if probe_runner is not None:
+            try:
+                probe = probe_runner(manifest, staging_copy)
+            except Exception as exc:  # noqa: BLE001 — a probe crash blocks, never crashes preflight
+                probe = {"ok": False, "detail": f"probe raised {exc!r}"}
+            if isinstance(probe, dict) and not probe.get("ok", True):
+                detail = str(probe.get("detail") or "probe failed")
+                result["verdict"] = "BLOCKED"
+                result["blocksUpdate"] = True
+                result.setdefault("reasons", []).append(
+                    {"code": "PROBE_FAILED", "class": "BLOCKED", "message": detail}
+                )
+                result.setdefault("conditions", []).append(
+                    {
+                        "id": f"cond_probe_{pid}",
+                        "pluginId": pid,
+                        "state": "open",
+                        "class": "BLOCKED",
+                        "mode": "human_only",
+                        "reason": f"Headless probe failed: {detail}",
+                        "canAgentResolve": False,
+                        "actions": [
+                            {"label": "Quarantine & Proceed",
+                             "api": f"/api/updates/tx/{tx['txId']}/quarantine/{pid}", "tier": 3},
+                            {"label": "Stay Pinned on Current Version",
+                             "api": f"/api/updates/tx/{tx['txId']}/cancel", "tier": 2},
+                        ],
+                    }
+                )
+            else:
+                result.setdefault("probe", {"ok": True})
+        preflight_results.append(result)
+
+    gate = plugin_contracts.build_update_gate(
+        tx_id=tx["txId"],
+        target_version=target_version,
+        target_core_sha=target_sha,
+        preflight_results=preflight_results,
+    )
+
+    # 4) Freeze the G_n snapshot (core SHA + manifests + bindings + Zone C hash).
+    try:
+        snapshot = update_tx.snapshot_generation(
+            local_dir=local_dir,
+            core_sha=prev_sha,
+            plugin_manifests=manifests,
+            slot_bindings=slot_bindings,
+            zone_c_dir=zone_c,
+            now=now,
+        )
+    except update_tx.UpdateTxError as exc:
+        if not keep_sandbox:
+            shutil.rmtree(sandbox, ignore_errors=True)
+        return {"ok": False, "state": "error", "detail": f"G_n snapshot failed: {exc}", "txId": tx["txId"]}
+
+    # 5) Advance PREFLIGHT -> STAGED | GATE_BLOCKED with the gate payload.
+    final_stage = update_tx.STAGE_STAGED if gate["status"] == update_tx.STAGE_STAGED else update_tx.STAGE_GATE_BLOCKED
+    try:
+        tx = update_tx.transition_tx(
+            tx,
+            final_stage,
+            local_dir=local_dir,
+            now=now,
+            fields={
+                "gate": gate,
+                "snapshotGen": snapshot["generation"],
+                "targetVersion": target_version,
+                "targetCoreSha": target_sha,
+                "preflight": [
+                    {"pluginId": r.get("pluginId"), "verdict": r.get("verdict"),
+                     "blocksUpdate": bool(r.get("blocksUpdate"))}
+                    for r in preflight_results
+                ],
+            },
+        )
+    except update_tx.UpdateTxError as exc:
+        if not keep_sandbox:
+            shutil.rmtree(sandbox, ignore_errors=True)
+        return {"ok": False, "state": "error", "detail": f"stage transition failed: {exc}", "txId": tx["txId"]}
+
+    # 6) Clean up the isolated worktree + sandbox (best effort).
+    git(["worktree", "remove", "--force", str(worktree)])
+    if not keep_sandbox:
+        shutil.rmtree(sandbox, ignore_errors=True)
+
+    condition_count = len(gate.get("conditions") or [])
+    return {
+        "ok": True,
+        "state": final_stage,
+        "txId": tx["txId"],
+        "stage": tx["stage"],
+        "channel": active_channel,
+        "targetRef": ref,
+        "targetVersion": target_version,
+        "targetCoreSha": target_sha,
+        "prevCoreSha": prev_sha,
+        "snapshotGen": snapshot["generation"],
+        "stagingGen": staging_gen,
+        "gate": gate,
+        "conditions": condition_count,
+        "plugins": len(preflight_results),
+        "detail": (
+            f"Preflight {final_stage}: {len(preflight_results)} plugin(s) checked, "
+            f"{condition_count} gate condition(s), snapshot {snapshot['generation']} frozen."
+        ),
+    }
+
+
+def _live_generation_id(update_tx, local_dir) -> str | None:
+    """Current active generation pointer id, for naming the staging copy."""
+    try:
+        active = update_tx.read_active_generation(local_dir=local_dir)
+    except update_tx.UpdateTxError:
+        return None
+    gen = str((active or {}).get("generation") or "")
+    return gen or None
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Safe opt-in updater for WolfePack.")
     mode = parser.add_mutually_exclusive_group()
@@ -614,6 +940,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Check for updates without applying changes.",
     )
     mode.add_argument("--apply", action="store_true", help="Apply available update (default).")
+    mode.add_argument(
+        "--preflight",
+        action="store_true",
+        help="Run the isolated A/B preflight (update-tx.json state machine, Bead wp-3qi.6).",
+    )
     parser.add_argument(
         "--if-enabled",
         action="store_true",
@@ -625,8 +956,21 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Override release channel (stable, beta, or latest).",
     )
+    parser.add_argument(
+        "--target-ref",
+        default=None,
+        help="Preflight target ref (tag or branch); defaults to the channel's best tag.",
+    )
     parser.add_argument("--json", action="store_true", help="Emit structured JSON.")
     args = parser.parse_args(argv)
+
+    if args.preflight:
+        result = run_preflight(target_ref=args.target_ref, channel=args.channel)
+        if args.json:
+            print(json.dumps(result, indent=2))
+        else:
+            print(f"[wolfepack] {result.get('detail', result)}")
+        return 0 if result.get("ok") else 1
 
     result = run_update(apply=not args.status, only_if_enabled=args.if_enabled, channel=args.channel)
     if args.json:

@@ -37,6 +37,9 @@ import time
 from typing import Any, Callable
 
 import restart_drain as _restart_drain
+import update_tx as _update_tx  # wp-3qi.6: A/B update-transaction interlock
+
+DEFAULT_BOOT_WATCHDOG_S = 30.0
 
 DEFAULT_PULSE_ENABLED = True
 DEFAULT_PULSE_INTERVAL_MIN = 60
@@ -857,6 +860,14 @@ class PulseController:
         drift_cache_ttl_s: float = DEFAULT_DRIFT_CACHE_TTL_S,
         tick_interval_s: float = DEFAULT_PULSE_TICK_INTERVAL_S,
         sse_tick_interval_s: float = DEFAULT_SSE_TICK_INTERVAL_S,
+        # wp-3qi.6: A/B update-transaction interlock seams. Every hook is
+        # optional; tests inject them to stay hermetic (no live ~/.wolfepack).
+        update_tx_reader: Callable[[], dict[str, Any] | None] | None = None,
+        update_tx_local_dir: pathlib.Path | str | None = None,
+        worker_teardown_fn: Callable[..., dict[str, Any]] | None = None,
+        gate_card_sink: Callable[[dict[str, Any]], None] | None = None,
+        boot_uptime_provider: Callable[[], float] | None = None,
+        boot_watchdog_s: float = DEFAULT_BOOT_WATCHDOG_S,
     ) -> None:
         self._srv = srv
         self._repo_dir = pathlib.Path(repo_dir) if repo_dir is not None else pathlib.Path(
@@ -909,6 +920,20 @@ class PulseController:
         self._cycle_affected_projects: list[dict[str, Any]] = []
         self._last_phase: str | None = None
         self._last_sse_tick_mono: float = 0.0
+        # wp-3qi.6 update-transaction interlock state.
+        self._update_tx_reader = update_tx_reader
+        self._update_tx_local_dir = (
+            pathlib.Path(update_tx_local_dir) if update_tx_local_dir is not None else None
+        )
+        self._worker_teardown_fn = worker_teardown_fn
+        self._gate_card_sink = gate_card_sink
+        self._boot_mono = time.monotonic()
+        self._boot_uptime_provider = boot_uptime_provider or (
+            lambda: time.monotonic() - self._boot_mono
+        )
+        self._boot_watchdog_s = max(0.0, float(boot_watchdog_s))
+        self._update_tx_swap_pending = False
+        self._update_tx_id: str | None = None
 
     @property
     def boot_sha(self) -> str | None:
@@ -1324,6 +1349,10 @@ class PulseController:
             status = self._compute_status_locked(dt, cfg, drift, head_sha, active_count=len(active_run_ids))
             self._last_phase = "restarting"
 
+        # wp-3qi.6: when an update tx owns this window, the drained checkpoint
+        # becomes the swap: worker teardown + G_n confirmation + DRAINING->SWAPPING.
+        swap_record = self._prepare_update_swap(dt=dt)
+
         extra_fields = {
             "source": "pulse",
             "pulse_window": window_at,
@@ -1348,6 +1377,8 @@ class PulseController:
                 if str(r.get("id") or "").strip()
             ],
         }
+        if swap_record is not None:
+            extra_fields["update_tx"] = swap_record
 
         self._publish_sse("pulse_phase", {
             "previous_phase": prev_phase,
@@ -1389,7 +1420,10 @@ class PulseController:
                 "phase": recovered["phase"],
                 "status": recovered,
             }
-        return {
+        # wp-3qi.6: the executor accepted the restart — record VERIFYING so
+        # the new process's boot watchdog (or reconciler) owns the outcome.
+        verify_record = self._advance_update_tx_to_verify(dt=dt)
+        result = {
             "ok": True,
             "action": "restarting",
             "grace_elapsed": bool(grace_elapsed),
@@ -1398,6 +1432,9 @@ class PulseController:
             "result": res,
             "status": status,
         }
+        if verify_record is not None:
+            result["update_tx"] = verify_record
+        return result
 
     def _recover_failed_restart(
         self,
@@ -1436,6 +1473,11 @@ class PulseController:
                 **status,
             })
         self._publish_sse("pulse_tick", status)
+        # wp-3qi.6: a failed restart must not strand an interrupted update tx —
+        # restore G_n, mark ROLLED_BACK, surface the rollback Action Card.
+        rollback = self._rollback_update_tx_after_failed_restart(dt=dt, reason=reason)
+        if rollback is not None:
+            status["update_tx_rollback"] = rollback
         return status
 
     def notify_restart_failed(self, *, now: datetime.datetime | None = None) -> dict[str, Any] | None:
@@ -1447,6 +1489,314 @@ class PulseController:
         dt = now or self._now_fn()
         cfg = self._read_pulse_config()
         return self._recover_failed_restart(dt=dt, cfg=cfg, reason="restart_failed_async")
+
+    # -- wp-3qi.6: A/B update-transaction interlock -------------------------
+
+    def _read_update_tx(self) -> tuple[dict[str, Any] | None, str | None]:
+        """Current update-tx record via the injected reader or the module store.
+
+        Returns ``(tx_or_None, error)``. An unreadable transaction state is
+        an error, not a "no tx": the interlock fails closed (never swaps over
+        unknown state) instead of silently treating corruption as idle.
+        """
+        reader = self._update_tx_reader
+        if reader is None:
+            try:
+                return _update_tx.read_tx(local_dir=self._update_tx_local_dir), None
+            except Exception as exc:  # noqa: BLE001 — fail-closed on unreadable tx state
+                return None, f"update-tx read failed: {exc}"
+        try:
+            tx = reader()
+        except Exception as exc:  # noqa: BLE001
+            return None, f"update-tx reader failed: {exc}"
+        if tx is not None and not isinstance(tx, dict):
+            return None, "update-tx reader returned a non-dict record"
+        return tx, None
+
+    def _surface_gate_card(self, card: dict[str, Any] | None, *, tx_id: str, stage: str) -> None:
+        """Hand an update Action Card to the injected sink and the SSE hub."""
+        if card is None:
+            return
+        sink = self._gate_card_sink
+        if callable(sink):
+            try:
+                sink(card)
+            except Exception:  # noqa: BLE001 — a dead sink must not wedge Pulse
+                pass
+        self._publish_sse("update_gate_card", {"txId": tx_id, "stage": stage, "card": card})
+
+    def _update_tx_window_interlock(
+        self,
+        *,
+        dt: datetime.datetime,
+        cfg: dict[str, Any],
+        drift: int,
+        head_sha: str | None,
+        window_iso: str | None,
+    ) -> dict[str, Any] | None:
+        """Enforce the update-tx gate at a release-window boundary.
+
+        ``None`` means "proceed with the normal window decision". Otherwise
+        returns the tick result: ``GATE_BLOCKED``/``PREFLIGHT`` skip the swap
+        and surface the update-gate.v1 Action Card; ``SWAPPING``/``VERIFYING``
+        skip (a swap is already in flight); ``STAGED``/``DRAINING`` take over
+        the window (drain + worker teardown + swap) even when git is clean;
+        an unreadable tx state fails closed.
+        """
+        tx, err = self._read_update_tx()
+        if err is not None:
+            with self._lock:
+                prev_phase = self._last_phase
+                st = self._compute_status_locked(dt, cfg, drift, head_sha)
+                self._last_phase = "skipped"
+            self._publish_sse("pulse_phase", {
+                "previous_phase": prev_phase,
+                "phase": "skipped",
+                "reason": "update_tx_error",
+                "window_at": window_iso,
+                **st,
+            })
+            self._publish_sse("pulse_tick", st)
+            return {"ok": False, "action": "update_tx_error", "window_at": window_iso,
+                    "error": err, "status": st}
+        if tx is None:
+            return None
+        stage = str(tx.get("stage") or "")
+        tx_id = str(tx.get("txId") or "")
+
+        if stage in (_update_tx.STAGE_GATE_BLOCKED, _update_tx.STAGE_PREFLIGHT):
+            try:
+                card = _update_tx.build_gate_action_card(tx)
+            except Exception:  # noqa: BLE001 — never wedge the window on a card bug
+                card = None
+            self._surface_gate_card(card, tx_id=tx_id, stage=stage)
+            with self._lock:
+                prev_phase = self._last_phase
+                st = self._compute_status_locked(dt, cfg, drift, head_sha)
+                self._last_phase = "skipped"
+            self._publish_sse("pulse_phase", {
+                "previous_phase": prev_phase,
+                "phase": "skipped",
+                "reason": "update_gate_blocked" if stage == _update_tx.STAGE_GATE_BLOCKED else "update_preflight",
+                "window_at": window_iso,
+                **st,
+            })
+            self._publish_sse("pulse_tick", st)
+            return {"ok": True, "action": "skipped_update_gate", "window_at": window_iso,
+                    "update_tx": {"txId": tx_id, "stage": stage, "gateCard": card}, "status": st}
+
+        if stage in (_update_tx.STAGE_SWAPPING, _update_tx.STAGE_VERIFYING):
+            # A swap is already in flight (or awaiting the boot watchdog):
+            # never start a second drain for this window.
+            with self._lock:
+                prev_phase = self._last_phase
+                st = self._compute_status_locked(dt, cfg, drift, head_sha)
+                self._last_phase = "skipped"
+            self._publish_sse("pulse_phase", {
+                "previous_phase": prev_phase,
+                "phase": "skipped",
+                "reason": "update_swap_in_progress",
+                "window_at": window_iso,
+                **st,
+            })
+            self._publish_sse("pulse_tick", st)
+            return {"ok": True, "action": "skipped_update_in_progress", "window_at": window_iso,
+                    "update_tx": {"txId": tx_id, "stage": stage}, "status": st}
+
+        if stage in (_update_tx.STAGE_STAGED, _update_tx.STAGE_DRAINING):
+            if stage == _update_tx.STAGE_STAGED:
+                try:
+                    tx = _update_tx.transition_tx(
+                        tx,
+                        _update_tx.STAGE_DRAINING,
+                        local_dir=self._update_tx_local_dir,
+                        now=dt,
+                        fields={"drainWindowAt": window_iso},
+                    )
+                except _update_tx.UpdateTxError as exc:
+                    # Fail-closed: DRAINING cannot be recorded, so the swap
+                    # must not run. The next window retries.
+                    return {"ok": False, "action": "update_tx_error", "window_at": window_iso,
+                            "error": str(exc)}
+            self._update_tx_swap_pending = True
+            self._update_tx_id = tx_id
+            reason = "Pulse %s update-transaction drain (tx %s -> %s)" % (
+                window_iso or "scheduled",
+                tx_id,
+                str(tx.get("targetRef") or "?"),
+            )
+            drain_out = self._enter_lock_drain(
+                dt=dt,
+                cfg=cfg,
+                drift=drift,
+                head_sha=head_sha,
+                window_iso=window_iso,
+                reason=reason,
+                force=False,
+                requested_by="pulse_update_tx",
+            )
+            return {"ok": True, "action": "entered_lock_drain", "window_at": window_iso,
+                    "update_tx": {"txId": tx_id, "stage": _update_tx.STAGE_DRAINING,
+                                  "targetRef": tx.get("targetRef")},
+                    "status": drain_out}
+
+        # IDLE / COMMITTED / ROLLED_BACK: normal Pulse behaviour.
+        return None
+
+    def _prepare_update_swap(self, *, dt: datetime.datetime) -> dict[str, Any] | None:
+        """Worker teardown + G_n confirmation + DRAINING->SWAPPING (spec §7.2).
+
+        Runs inside the checkpoint restart when an update tx owns the window.
+        Returns the swap record for the restart manifest, or ``None`` when no
+        update tx is pending. Teardown failures are recorded, never raised: a
+        teardown hiccup must not strand the drain.
+        """
+        if not self._update_tx_swap_pending:
+            return None
+        self._update_tx_swap_pending = False
+        tx_id = self._update_tx_id
+        self._update_tx_id = None
+        safe_mode = bool(getattr(self._srv, "SAFE_MODE", False))
+        teardown_fn = self._worker_teardown_fn or _update_tx.default_worker_teardown
+        try:
+            teardown_result = teardown_fn(safe_mode=safe_mode)
+        except Exception as exc:  # noqa: BLE001
+            teardown_result = {"ok": False, "error": str(exc)}
+
+        tx, err = self._read_update_tx()
+        if err is not None or tx is None:
+            return {"txId": tx_id, "aborted": True,
+                    "reason": err or "tx_vanished", "teardown": teardown_result}
+        if str(tx.get("txId") or "") != str(tx_id or ""):
+            return {"txId": tx_id, "aborted": True, "reason": "tx_changed",
+                    "teardown": teardown_result}
+        stage = str(tx.get("stage") or "")
+        if stage == _update_tx.STAGE_DRAINING:
+            try:
+                tx = _update_tx.transition_tx(
+                    tx,
+                    _update_tx.STAGE_SWAPPING,
+                    local_dir=self._update_tx_local_dir,
+                    now=dt,
+                    fields={"swapStartedAt": to_utc_iso(dt)},
+                )
+            except _update_tx.UpdateTxError as exc:
+                return {"txId": tx_id, "aborted": True, "reason": str(exc),
+                        "teardown": teardown_result}
+        elif stage != _update_tx.STAGE_SWAPPING:
+            return {"txId": tx_id, "aborted": True, "reason": f"stage_{stage}",
+                    "teardown": teardown_result}
+
+        generation = str(tx.get("snapshotGen") or "")
+        if not generation:
+            # Preflight normally froze G_n; capture it now so the reconciler
+            # always has a restore point (fail-closed: better late than none).
+            try:
+                snap = _update_tx.snapshot_generation(
+                    local_dir=self._update_tx_local_dir,
+                    core_sha=tx.get("prevCoreSha"),
+                    now=dt,
+                )
+                generation = snap["generation"]
+                tx = _update_tx.write_tx(
+                    {**tx, "snapshotGen": generation}, local_dir=self._update_tx_local_dir
+                )
+            except _update_tx.UpdateTxError as exc:
+                return {"txId": tx_id, "aborted": True, "generation": None,
+                        "reason": f"snapshot_failed: {exc}", "teardown": teardown_result}
+        return {"txId": tx_id, "generation": generation, "stage": tx.get("stage"),
+                "aborted": False, "safeMode": safe_mode, "teardown": teardown_result}
+
+    def _advance_update_tx_to_verify(self, *, dt: datetime.datetime) -> dict[str, Any] | None:
+        """Record VERIFYING once the restart executor has accepted the swap.
+
+        The new process's Boot Watchdog commits it (or the startup
+        reconciler / failed-restart recovery rolls it back).
+        """
+        tx, err = self._read_update_tx()
+        if err is not None or tx is None:
+            return None
+        if str(tx.get("stage") or "") != _update_tx.STAGE_SWAPPING:
+            return None
+        try:
+            tx = _update_tx.transition_tx(
+                tx,
+                _update_tx.STAGE_VERIFYING,
+                local_dir=self._update_tx_local_dir,
+                now=dt,
+                fields={"verifyingAt": to_utc_iso(dt)},
+            )
+        except _update_tx.UpdateTxError as exc:
+            self._publish_sse("update_tx_error", {"txId": tx.get("txId"), "error": str(exc)})
+            return None
+        result = {"txId": tx.get("txId"), "stage": _update_tx.STAGE_VERIFYING}
+        self._publish_sse("update_tx_stage", result)
+        return result
+
+    def _maybe_commit_verifying_tx(self, *, dt: datetime.datetime) -> dict[str, Any] | None:
+        """Boot watchdog: a VERIFYING tx whose process has stayed up past the
+        watchdog window commits (COMMITTED -> IDLE). A crash before the window
+        leaves the record for the startup reconciler to roll back."""
+        tx, err = self._read_update_tx()
+        if err is not None or tx is None:
+            return None
+        if str(tx.get("stage") or "") != _update_tx.STAGE_VERIFYING:
+            return None
+        try:
+            uptime = float(self._boot_uptime_provider())
+        except Exception:  # noqa: BLE001
+            uptime = 0.0
+        if uptime < self._boot_watchdog_s:
+            return None
+        try:
+            tx = _update_tx.transition_tx(
+                tx,
+                _update_tx.STAGE_COMMITTED,
+                local_dir=self._update_tx_local_dir,
+                now=dt,
+                fields={"committedAt": to_utc_iso(dt), "bootUptimeS": round(uptime, 1)},
+            )
+            tx = _update_tx.transition_tx(
+                tx, _update_tx.STAGE_IDLE, local_dir=self._update_tx_local_dir, now=dt
+            )
+        except _update_tx.UpdateTxError as exc:
+            self._publish_sse("update_tx_error", {"txId": tx.get("txId"), "error": str(exc)})
+            return None
+        result = {"txId": tx.get("txId"), "committedAt": to_utc_iso(dt),
+                  "bootUptimeS": round(uptime, 1)}
+        self._publish_sse("update_tx_committed", result)
+        return result
+
+    def _rollback_update_tx_after_failed_restart(
+        self, *, dt: datetime.datetime, reason: str
+    ) -> dict[str, Any] | None:
+        """A pulse-initiated restart that failed never commits an update: roll
+        the tx back (restore G_n, mark ROLLED_BACK, surface the card)."""
+        tx, err = self._read_update_tx()
+        if err is not None or tx is None:
+            return None
+        stage = str(tx.get("stage") or "")
+        if stage not in _update_tx.INTERRUPTED_STAGES:
+            return None
+        restore = _update_tx.restore_generation_snapshot(
+            tx, local_dir=self._update_tx_local_dir, now=dt
+        )
+        try:
+            rolled = _update_tx.mark_rolled_back(
+                tx,
+                reason=f"failed_restart:{reason}",
+                restore=restore,
+                local_dir=self._update_tx_local_dir,
+                now=dt,
+            )
+        except _update_tx.UpdateTxError as exc:
+            return {"txId": tx.get("txId"), "fromStage": stage, "error": str(exc)}
+        card = _update_tx.build_rollback_action_card(rolled, restore)
+        self._surface_gate_card(card, tx_id=str(rolled.get("txId")), stage=stage)
+        self._publish_sse("update_tx_rolled_back", {
+            "txId": rolled.get("txId"), "fromStage": stage, "card": card,
+        })
+        return {"txId": rolled.get("txId"), "fromStage": stage, "restore": restore, "card": card}
 
     def tick(
         self,
@@ -1460,6 +1810,11 @@ class PulseController:
         """
         dt = now or self._now_fn()
         cfg = self._read_pulse_config()
+
+        # wp-3qi.6: boot watchdog — a VERIFYING update tx whose process stayed
+        # up past the watchdog window commits (side effect; never alters the
+        # tick result below).
+        self._maybe_commit_verifying_tx(dt=dt)
 
         if not allow_when_env_disabled and is_pulse_disabled_by_env():
             drift, head_sha = self.get_drift_commits(force_refresh=False)
@@ -1566,6 +1921,19 @@ class PulseController:
                 })
                 self._publish_sse("pulse_tick", st)
                 return {"ok": True, "action": "skipped_manual", "window_at": prev_iso, "status": st}
+
+            # wp-3qi.6: update-tx gate. A STAGED tx owns this window even when
+            # git is clean; GATE_BLOCKED/PREFLIGHT skip the swap and surface
+            # the update-gate.v1 Action Card; None means "normal decision".
+            interlock = self._update_tx_window_interlock(
+                dt=dt,
+                cfg=cfg,
+                drift=drift,
+                head_sha=head_sha,
+                window_iso=prev_iso,
+            )
+            if interlock is not None:
+                return interlock
 
             if cfg["pulse_skip_if_clean"] and drift == 0:
                 with self._lock:

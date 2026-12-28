@@ -117,6 +117,7 @@ import rented_node_lifecycle as _rented_node_lifecycle  # noqa: E402
 import onboarding as _onboarding  # noqa: E402
 import den_inbox_wake as _den_inbox_wake  # noqa: E402
 import headless_bg_guard as _headless_bg_guard  # noqa: E402
+import update_tx as _update_tx  # noqa: E402  # wp-3qi.6: A/B update-transaction state machine
 ROOT = HERE.parent.parent
 PACKRUN_DIR = ROOT / "packages" / "packrun"
 RUNS_DIR = PACKRUN_DIR / "runs"
@@ -130,6 +131,7 @@ CSS_DIR = HERE / "css"
 DOCS_ASSETS_DIR = ROOT / "docs" / "assets"
 DOCS_DIR = ROOT / "docs"
 DEMO_MODE = False
+SAFE_MODE = False  # wp-3qi.6: --safe-mode boots bundled plugins only (swap teardown honors it)
 PROJECTS_DIR = pathlib.Path.home() / ".claude" / "projects"
 WOLFEDEN_CONFIG_PATH = pathlib.Path.home() / ".claude" / "wolfeden.json"
 PENDING_RESTART_RESUME_PATH = _restart_drain.PENDING_RESTART_RESUME_PATH
@@ -25666,6 +25668,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
         if _onboarding.handle_get_onboarding(self, path, parts, query, srv=sys.modules[__name__]):
             return
+        if _update_tx.handle_update_tx_request(self, "GET", path, parts, query, srv=sys.modules[__name__]):  # wp-3qi.6
+            return
         if DEMO_MODE:
             if path == "/api/providers" and len(parts) == 2:
                 self._json(200, {
@@ -28533,6 +28537,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             if caller is None:
                 return
             self._post_update()
+            return
+        if _update_tx.handle_update_tx_request(self, "POST", path, parts, query, srv=sys.modules[__name__]):  # wp-3qi.6
             return
         if _visual_inbox.handle_post_inbox(self, path, parts, query, srv=sys.modules[__name__]):
             return
@@ -36653,10 +36659,15 @@ def main(argv=None):
                         help="Bind HTTP socket in standby role with no background loops until /_internal/promote")
     parser.add_argument("--ready-file", default="",
                         help="Atomically write ready JSON (port/pid/role/boot_sha) after binding")
+    parser.add_argument("--safe-mode", action="store_true",
+                        help="Boot bundled plugins only; update-swap worker teardown skips non-bundled (wp-3qi.6)")
     args = parser.parse_args(argv)
     if args.demo_data:
         global DEMO_MODE
         DEMO_MODE = True
+    if args.safe_mode:
+        global SAFE_MODE
+        SAFE_MODE = True
     if args.default_cwd.strip():
         global DEFAULT_CWD_OVERRIDE
         DEFAULT_CWD_OVERRIDE = args.default_cwd.strip()
@@ -36685,6 +36696,15 @@ def main(argv=None):
         _SERVER_PORT = int(args.port or 4100)
     _NGROK_PORT = _SERVER_PORT
     _set_backend_role("standby" if args.standby else "active")
+    # wp-3qi.6: startup reconciler — an interrupted/expired update-tx rolls back
+    # (restore G_n, mark ROLLED_BACK, emit the card) before any loop can swap.
+    if not DEMO_MODE:
+        try:
+            _recon = _update_tx.reconcile_on_startup()
+            if _recon.get("reconciled"):
+                print("update-tx reconciled: %s (tx %s)" % (_recon.get("action"), _recon.get("txId")), flush=True)
+        except Exception as _recon_exc:
+            print("update-tx startup reconcile failed: %r" % (_recon_exc,), flush=True)
     if not args.standby:
         _activate_background_services(init_cfg=init_cfg)
     if args.ready_file:

@@ -31200,6 +31200,12 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     { method: "POST", pattern: /^\/api\/projects\/[A-Za-z0-9._-]{1,128}\/failover$/, label: "Project Failover" },
     { method: "POST", pattern: /^\/api\/fleet\/apply$/, label: "Apply Fleet Policy", requireHumanConfirmFlag: true },
     { method: "POST", pattern: /^\/api\/fleet\/engine-mode$/, label: "Switch Local GPU Engine", validateEngineModeBody: true },
+    // wp-3qi.6: update-transaction gate actions (server side is Human/CEO gated + confirm:true).
+    { method: "POST", pattern: /^\/api\/updates\/tx\/[A-Za-z0-9_]{1,64}\/cancel$/, label: "Cancel Update Transaction" },
+    { method: "POST", pattern: /^\/api\/updates\/tx\/[A-Za-z0-9_]{1,64}\/migrate\/[A-Za-z0-9_.-]{1,128}$/, label: "Approve Plugin Migration" },
+    { method: "POST", pattern: /^\/api\/updates\/tx\/[A-Za-z0-9_]{1,64}\/quarantine\/[a-z0-9][a-z0-9.-]{0,127}$/, label: "Quarantine Plugin & Proceed" },
+    { method: "POST", pattern: /^\/api\/updates\/tx\/[A-Za-z0-9_]{1,64}\/graduate\/[a-z0-9][a-z0-9.-]{0,127}$/, label: "Graduate Plugin State" },
+    { method: "POST", pattern: /^\/api\/updates\/tx\/[A-Za-z0-9_]{1,64}\/bind-slot$/, label: "Bind Plugin Slot" },
   ];
 
   // Last built card per key, so actions never depend on re-parsing attributes.
