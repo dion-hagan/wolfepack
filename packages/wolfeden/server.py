@@ -112,6 +112,7 @@ import memory_routes as _memory_routes  # noqa: E402
 import avatar_routes as _avatar_routes  # noqa: E402
 import queue_triage as _queue_triage  # noqa: E402
 import queue_triage_routes as _queue_triage_routes  # noqa: E402
+import codex_turn_queue as _codex_turn_queue  # noqa: E402
 import comms_tree_routes as _comms_tree_routes  # noqa: E402
 import rented_node_lifecycle as _rented_node_lifecycle  # noqa: E402
 import onboarding as _onboarding  # noqa: E402
@@ -1577,8 +1578,8 @@ def _deliver_bridge_message_to_thread(
                 # wp-4y0.28: native Codex CLI bridge delivery — never falls
                 # through to the warm pool or `_launch_worker` (CCR/OpenRouter
                 # billing). The outer try turns a missing-binary OSError into
-                # (False, reason) instead.
-                _spawn_codex_run_thread(
+                # (False, reason) instead. wp-36c.13: serialized per thread.
+                _spawn_codex_turn_serialized(
                     run_id=key,
                     model=model,
                     cwd=cwd,
@@ -15656,8 +15657,8 @@ def _spawn_failover_takeover(target_model, cwd, label, prompt_body, effort="",
         try:
             # A missing codex binary raises OSError here: it propagates (fail
             # closed) and the just-seeded meta is removed so no ghost
-            # "running" thread is left behind.
-            _spawn_codex_run_thread(
+            # "running" thread is left behind. wp-36c.13: serialized per thread.
+            _spawn_codex_turn_serialized(
                 run_id=run_id,
                 model=target_model,
                 cwd=cwd,
@@ -20234,6 +20235,68 @@ def _codex_tool_is_error(i_type, item):
     return str(item.get("status") or "").lower() in ("failed", "error") or bool(item.get("error"))
 
 
+# wp-36c.13: FIFO turn queue — at most one codex writer per session/codex thread.
+_CODEX_TURN_QUEUE = _codex_turn_queue.CodexTurnQueue()
+
+
+def _codex_turn_keys(run_id, existing_thread_id=None):
+    """Turn keys: the session thread plus the codex thread when resuming."""
+    keys = ["harness:%s" % str(run_id or "").strip()]
+    tid = str(existing_thread_id or "").strip().lower()
+    if tid and _providers.is_valid_uuid(tid):
+        keys.append("codex:%s" % tid)
+    return tuple(dict.fromkeys(keys))
+
+
+def _codex_deferred_spawn_error(label, exc):
+    """Stamp the reason a queued codex turn failed to start onto the run (wp-36c.13)."""
+    rid = str(label or "").split(":", 1)[-1] or str(label or "")
+    try:
+        meta_path, events_path = _find_harness_files(rid)
+        if not meta_path.is_file():
+            return
+        now = _iso(_utcnow())
+        _update_harness_meta_atomic(meta_path, {
+            "status": "failed", "last_dispatch_error": str(exc)[:400],
+            "last_dispatch_error_at": now, "updated_at": now,
+        }, run_id=rid)
+        with events_path.open("a", encoding="utf-8", newline="\n") as fh:
+            fh.write(json.dumps({"type": "harness_stderr", "timestamp": now,
+                                 "text": "Queued Codex turn failed to start: %s" % str(exc)[:300]},
+                                ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
+def _spawn_codex_turn_serialized(*args, **kwargs):
+    """wp-36c.13: FIFO per-thread serialization wrapper for codex turns.
+
+    Every spawn entry point routes through here: when a turn is already in
+    flight for this session/codex thread the spawn is queued in submission
+    order instead of launching a second concurrent ``codex exec resume``
+    writer. Ownership passes to the pump ``finally`` once it starts; a
+    synchronous failure — or a spawn returning without ownership — releases here.
+    """
+    run_id = kwargs.get("run_id") or (args[0] if args else "")
+    keys = _codex_turn_keys(run_id, kwargs.get("existing_thread_id"))
+    ticket = _CODEX_TURN_QUEUE.try_acquire(keys)
+    if ticket is None:
+        return _CODEX_TURN_QUEUE.defer(
+            keys,
+            lambda tk: _spawn_codex_run_thread(*args, **kwargs, _turn_ticket=tk),
+            label="harness:%s" % run_id,
+            on_error=_codex_deferred_spawn_error,
+        )
+    try:
+        result = _spawn_codex_run_thread(*args, **kwargs, _turn_ticket=ticket)
+    except BaseException:
+        _CODEX_TURN_QUEUE.release(ticket)
+        raise
+    if not ticket.transferred:
+        _CODEX_TURN_QUEUE.release(ticket)
+    return result
+
+
 def _spawn_codex_run_thread(
     run_id,
     model,
@@ -20248,6 +20311,7 @@ def _spawn_codex_run_thread(
     sender="user",
     sender_meta=None,
     decision_meta=None,
+    _turn_ticket=None,
 ):
     """Run a native Codex CLI turn (`codex --json` / `codex resume <thread>`) and log to harness JSONL (wp-4y0.28).
 
@@ -20766,6 +20830,8 @@ def _spawn_codex_run_thread(
                 if rc == 0:
                     _schedule_post_turn_auto_rotate(run_id)
         finally:
+            # wp-36c.13: crash, cancel or timeout — the pump always wakes the next turn.
+            _CODEX_TURN_QUEUE.release(_turn_ticket)
             _providers.cleanup_pup_sandbox_home(pup_sandbox_home)
             with _PARENT_WAKE_LOCK:
                 _ACTIVE_PROVIDER_RUNS.discard(cid)
@@ -20793,6 +20859,9 @@ def _spawn_codex_run_thread(
         _agy_reaper.unregister_agy_proc(run_id, proc)
         _agy_reaper.terminate_agy_proc(proc, grace_sec=_AGY_TERMINATE_GRACE_S)
         raise
+    if _turn_ticket is not None:
+        # wp-36c.13: the pump thread now owns the ticket; its finally releases.
+        _turn_ticket.transferred = True
     return proc
 
 
@@ -23597,7 +23666,7 @@ def _deliver_parent_callback_to_thread(parent_id, message_text, *, sender="beta_
                 if _providers.is_valid_uuid(meta.get("codex_thread_id"))
                 else (meta.get("session_id") if _providers.is_valid_uuid(meta.get("session_id")) else None)
             )
-            _spawn_codex_run_thread(
+            _spawn_codex_turn_serialized(
                 key,
                 eff_model,
                 cwd,
@@ -34596,7 +34665,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     if pending_brief:
                         codex_meta_updates["pending_compaction_summary"] = None
                     try:
-                        _spawn_codex_run_thread(
+                        _spawn_codex_turn_serialized(
                             run_id=run_id,
                             model=model,
                             cwd=cwd,
@@ -35990,7 +36059,7 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
         base_seed_meta["actual_model"] = resolved_route
         (RUNS_DIR / ("%s.meta.json" % run_id)).write_text(json.dumps(base_seed_meta, indent=2) + "\n", encoding="utf-8")
         try:
-            _spawn_codex_run_thread(
+            _spawn_codex_turn_serialized(
                 run_id=run_id,
                 model=eff_model,
                 cwd=cwd,
