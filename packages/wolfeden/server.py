@@ -24065,14 +24065,23 @@ def _maybe_notify_parent_on_child_done(run_id, *, observed_running=False):
             if reason in _PARENT_EVIDENCE_HOLD_REASONS and raw_parent_ref:
                 # Evidence state, not a permanent opt-out: hold the RAW ref
                 # durably (the outbox re-routes ONLY upon verified successor /
-                # leaf evidence), never silently disarm, and never hot-send to
-                # a missing / read-only / archived target.
+                # leaf evidence); never hot-send to a missing / read-only /
+                # archived target.
                 if not fin_at:
                     _update_harness_meta_atomic(meta_path, {"finished_at": stamped_fin_at}, run_id=rid)
                 hres = _callback_wiring.enqueue_child_done(child_for_outbox, **wiring_deps)
                 if hres.get("reason") == "persist_failed":
+                    # NOT durable: stay armed so the next scan retries.
                     return {"notified": False, "reason": reason, "queued": 0,
                             "detail": str(hres.get("error") or "")[:300]}
+                if hres.get("queued") or hres.get("reason") == "duplicate":
+                    # wp-bl9.15: the outbox owns EVERY retry of this turn now -
+                    # disarm the watcher so repeated scans stop re-enqueueing
+                    # duplicates; the durable replay delivers on recovery.
+                    _update_harness_meta_atomic(meta_path, {"notified_turn_seq": turn_seq,
+                        "last_notified_finished_at": stamped_fin_at,
+                        "notify_armed": False,
+                    }, run_id=rid)
                 return {"notified": False, "reason": reason,
                         "queued": 1 if (hres.get("queued") or hres.get("reason") == "duplicate") else 0,
                         "decision": str(hres.get("decision") or ""),

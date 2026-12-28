@@ -234,12 +234,108 @@ def callback_dedup_id(child_id, turn_seq, finished_at) -> str:
     return "cb-" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:32]
 
 
-def _find_session(thread_id: str, sessions) -> Optional[dict]:
-    """Resolver session lookup, alias-aware; never raises (None on any failure)."""
+# wp-bl9.15: parent-ref resolution statuses for _find_session_with_status.
+_FIND_FOUND = "found"
+_FIND_MISSING = "missing"
+_FIND_AMBIGUOUS = "ambiguous"
+
+
+def _sid_ref_keys(ref: str) -> list:
+    """Ordered sid lookup keys for one raw ref, mirroring the server's
+    ``_resolve_child_parent_session``: the raw key, its ``local_``-stripped
+    form, and - for ``claude:`` / ``antigravity:`` refs - the tail itself
+    local-strippable."""
+    keys: list = []
+
+    def _add(val) -> None:
+        val = _clean(val)
+        if val and val not in keys:
+            keys.append(val)
+
+    def _chain(val: str) -> None:
+        _add(val)
+        if val.startswith("local_") and len(val) > 6:
+            _add(val[6:])
+
+    _chain(ref)
+    if ref.startswith("claude:") or ref.startswith("antigravity:"):
+        _chain(ref.split(":", 1)[1])
+    return keys
+
+
+def _find_session_with_status(thread_id: str, sessions):
+    """Resolve one raw parent ref to ``(status, session)``; never raises.
+
+    ``status`` is ``_FIND_FOUND`` / ``_FIND_MISSING`` / ``_FIND_AMBIGUOUS``.
+    Precedence mirrors ``server._resolve_child_parent_session``:
+
+    1. the exact ``id`` (``harness:``-prefix variants) - highest precedence;
+    2. ``alias_ids`` (the RAW ref only, as the server indexes them);
+    3. NON-subagent ``session_id`` / ``agy_conversation_id`` /
+       ``prior_session_ids`` under the server's key chain (raw,
+       ``local_``-stripped, ``claude:`` / ``antigravity:`` tail).
+
+    FAIL-CLOSED ambiguity (wp-bl9.15): when ONE fallback key answers with TWO
+    DISTINCT sessions (different canonical ``id``s) the status is
+    ``_FIND_AMBIGUOUS`` - the router holds instead of guessing which thread
+    to wake. (The server resolver picks the first match there; the durable
+    path never does.)
+    """
     try:
-        return sa._find_session(thread_id, sessions or [])
+        tid = _clean(thread_id)
+        if not tid:
+            return _FIND_MISSING, None
+        rows = [s for s in (sessions or []) if isinstance(s, dict)]
+        # Tier 1: exact id, harness:-prefix variants (seat_authority parity).
+        hit = sa._find_session(tid, rows)
+        if hit is not None:
+            return _FIND_FOUND, hit
+        # Tiers 2-3: one bucket per fallback key -> {canonical id: session}.
+        alias_map: dict = {}
+        sid_map: dict = {}
+        for s in rows:
+            cid = _clean(s.get("id"))
+            if not cid:
+                continue
+            for aid in (s.get("alias_ids") or ()):
+                akey = _clean(aid)
+                if akey:
+                    alias_map.setdefault(akey, {}).setdefault(cid, s)
+            if s.get("is_subagent"):
+                continue
+            sid_vals = [s.get("session_id"), s.get("agy_conversation_id")]
+            sid_vals.extend(s.get("prior_session_ids") or ())
+            for val in sid_vals:
+                key = _clean(val)
+                if key:
+                    sid_map.setdefault(key, {}).setdefault(cid, s)
+
+        def _match(key_map: dict, key: str):
+            bucket = key_map.get(key)
+            if not bucket:
+                return _FIND_MISSING, None
+            if len(bucket) > 1:
+                return _FIND_AMBIGUOUS, None
+            return _FIND_FOUND, next(iter(bucket.values()))
+
+        status, sess = _match(alias_map, tid)
+        if status != _FIND_MISSING:
+            return status, sess
+        for key in _sid_ref_keys(tid):
+            status, sess = _match(sid_map, key)
+            if status != _FIND_MISSING:
+                return status, sess
+        return _FIND_MISSING, None
     except Exception:  # noqa: BLE001 - corrupt evidence is a hold, never a crash
-        return None
+        return _FIND_MISSING, None
+
+
+def _find_session(thread_id: str, sessions) -> Optional[dict]:
+    """Resolver session lookup, alias-aware; never raises (None on any failure
+    OR ambiguity - callers that must tell an ambiguous ref apart use
+    :func:`_find_session_with_status`)."""
+    status, sess = _find_session_with_status(thread_id, sessions or [])
+    return sess if status == _FIND_FOUND else None
 
 
 def _target_busy(thread_id: str, sessions, is_busy: Optional[Callable[[str], bool]]) -> bool:
@@ -273,6 +369,12 @@ def route_child_callback(project, sessions, child, *,
     ``finished_at``, ``message``, ``status``, ``sender`` and the opt-out
     fields (``notify_parent_on_done`` / ``opt_out``). ``is_busy`` — optional
     injected busy check (the server's own); defaults to status facts.
+
+    Parent refs resolve alias-aware (exact ``id`` first, then ``alias_ids`` /
+    non-subagent session ids — server parity, wp-bl9.15): the RAW ref stays
+    ``original_parent_id``, delivery targets are canonical session ids, and
+    two DISTINCT sessions answering one fallback key hold
+    ``authority_ambiguous`` instead of guessing.
 
     Never raises. Returns ``{decision, reason, child_id, turn_seq,
     finished_at, dedup_id, original_parent_id, project_id,
@@ -349,9 +451,18 @@ def route_child_callback(project, sessions, child, *,
     if child_declared and proj_id and child_declared != proj_id:
         return _hold(HOLD_CHILD_PROJECT_MISMATCH)
 
-    parent_session = _find_session(parent_ref, sessions)
+    lookup_status, parent_session = _find_session_with_status(parent_ref, sessions)
+    if lookup_status == _FIND_AMBIGUOUS:
+        # wp-bl9.15: TWO distinct sessions answer the same alias/sid fallback:
+        # fail closed (durable hold), never guess which thread to wake.
+        return _hold(HOLD_AUTHORITY_AMBIGUOUS)
     if parent_session is None:
         return _hold(HOLD_PARENT_MISSING)
+    # wp-bl9.15: the RAW ref stays the provenance (original_parent_id), but
+    # every downstream seat-authority lookup and the delivery target address
+    # the session's OWN canonical id (the transport matches ids exactly; an
+    # alias / sid ref would otherwise miss it).
+    parent_canonical = _clean(parent_session.get("id")) or parent_ref
     parent_declared = _clean(parent_session.get("project_id"))
 
     # --- Project context. A declared project whose record was not injected
@@ -371,14 +482,14 @@ def route_child_callback(project, sessions, child, *,
         # no promised leaf/successor redirect (never a stale wake).
         if retired_facts:
             return _hold(HOLD_BARE_RETIRED)
-        target = parent_ref
+        target = parent_canonical
         if _target_busy(target, sessions, is_busy):
             return _result(DECISION_DEFER, DEFER_TARGET_BUSY, target)
         return _result(DECISION_DELIVER_ORIGINAL, "", target)
 
     # --- Seat machinery: the resolver arbitrates every explicit channel.
     try:
-        attribution = sa.attribute_thread_to_pack(proj, parent_ref, sessions=sessions)
+        attribution = sa.attribute_thread_to_pack(proj, parent_canonical, sessions=sessions)
     except Exception:  # noqa: BLE001 - corrupt evidence is a hold, never a crash
         return _hold(HOLD_AUTHORITY_UNAVAILABLE)
     if not isinstance(attribution, dict):
@@ -391,7 +502,7 @@ def route_child_callback(project, sessions, child, *,
         # Truly unbound parent inside a project: same session-facts rules.
         if retired_facts:
             return _hold(HOLD_BARE_RETIRED, provenance)
-        target = parent_ref
+        target = parent_canonical
         if _target_busy(target, sessions, is_busy):
             return _result(DECISION_DEFER, DEFER_TARGET_BUSY, target, provenance)
         return _result(DECISION_DELIVER_ORIGINAL, "", target, provenance)
@@ -405,7 +516,7 @@ def route_child_callback(project, sessions, child, *,
         return _hold(HOLD_AUTHORITY_UNAVAILABLE, provenance)
 
     try:
-        verdict = sa.resolve_seat_authority(proj, pack_rec, thread_id=parent_ref,
+        verdict = sa.resolve_seat_authority(proj, pack_rec, thread_id=parent_canonical,
                                             sessions=sessions)
     except Exception:  # noqa: BLE001
         return _hold(HOLD_AUTHORITY_UNAVAILABLE, provenance)
@@ -434,7 +545,7 @@ def route_child_callback(project, sessions, child, *,
         # (wp-bl9.6 F1): the parent's own session facts decide.
         if retired_facts:
             return _hold(HOLD_BARE_RETIRED, provenance)
-        target = parent_ref
+        target = parent_canonical
         if _target_busy(target, sessions, is_busy):
             return _result(DECISION_DEFER, DEFER_TARGET_BUSY, target, provenance)
         return _result(DECISION_DELIVER_ORIGINAL, "", target, provenance)
@@ -442,7 +553,7 @@ def route_child_callback(project, sessions, child, *,
     if not verdict.get("retired_authority"):
         # active_primary / configured_standby / lineage holder: legitimate —
         # unchanged, straight to the original parent.
-        target = parent_ref
+        target = parent_canonical
         if _target_busy(target, sessions, is_busy):
             return _result(DECISION_DEFER, DEFER_TARGET_BUSY, target, provenance)
         return _result(DECISION_DELIVER_ORIGINAL, "", target, provenance)
@@ -452,7 +563,7 @@ def route_child_callback(project, sessions, child, *,
     successor_ok = (bool(verdict.get("successor_verified"))
                     and successor_state == sa.SUCCESSOR_HOLDING
                     and bool(successor_id)
-                    and not sa._same_thread(successor_id, parent_ref))
+                    and not sa._same_thread(successor_id, parent_canonical))
     if successor_state == sa.SUCCESSOR_AMBIGUOUS:
         return _hold(HOLD_SUCCESSOR_AMBIGUOUS, provenance)
 

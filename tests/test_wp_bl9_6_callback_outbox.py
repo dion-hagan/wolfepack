@@ -422,6 +422,126 @@ class TestCallbackOutboxRouting(unittest.TestCase):
         self.assertEqual(res["decision"], co.DECISION_SKIP)
 
 
+class TestAliasAwareParentResolution(unittest.TestCase):
+    """wp-bl9.15: the outbox resolver is alias-aware (server parity) and
+    fail-closed ambiguous; the RAW ref stays the provenance while every
+    downstream seat-authority lookup and the delivery target use the
+    canonical session id."""
+
+    def test_alias_ids_parent_resolves_to_canonical_target(self):
+        sessions = [{"id": "harness:beta-a", "status": "idle", "archived": False,
+                     "alias_ids": ["beta-alias-1"]}]
+        res = _route(None, sessions, _child("harness:pup-a1", "beta-alias-1"))
+        self.assertEqual(res["decision"], co.DECISION_DELIVER_ORIGINAL)
+        self.assertEqual(res["target_id"], "harness:beta-a")
+        self.assertEqual(res["original_parent_id"], "beta-alias-1")
+
+    def test_exact_id_wins_over_alias_and_sid(self):
+        # Precedence: the exact id (tier 1) beats another session's alias/sid
+        # for the same string.
+        sessions = [
+            {"id": "harness:exact", "status": "idle", "archived": False},
+            {"id": "harness:other", "status": "idle", "archived": False,
+             "alias_ids": ["harness:exact"], "session_id": "harness:exact"},
+        ]
+        res = _route(None, sessions, _child("harness:pup-a2", "harness:exact"))
+        self.assertEqual(res["decision"], co.DECISION_DELIVER_ORIGINAL)
+        self.assertEqual(res["target_id"], "harness:exact")
+        self.assertEqual(res["original_parent_id"], "harness:exact")
+
+    def test_session_id_agy_and_prior_resolution(self):
+        # Non-subagent session_id / agy_conversation_id / prior_session_ids
+        # all resolve (server parity), the RAW ref kept as provenance.
+        sessions = [
+            {"id": "harness:sid-parent", "status": "idle", "archived": False,
+             "session_id": "sid-12345"},
+            {"id": "harness:agy-parent", "status": "idle", "archived": False,
+             "agy_conversation_id": "agy-conv-9"},
+            {"id": "harness:prior-parent", "status": "idle", "archived": False,
+             "prior_session_ids": ["prior-a", "prior-b"]},
+        ]
+        for ref, expected in (("sid-12345", "harness:sid-parent"),
+                              ("agy-conv-9", "harness:agy-parent"),
+                              ("prior-b", "harness:prior-parent")):
+            with self.subTest(ref=ref):
+                res = _route(None, sessions, _child("harness:pup-x", ref))
+                self.assertEqual(res["decision"], co.DECISION_DELIVER_ORIGINAL)
+                self.assertEqual(res["target_id"], expected)
+                self.assertEqual(res["original_parent_id"], ref)
+
+    def test_local_and_provider_prefix_stripping(self):
+        # local_ / claude: / antigravity: prefix forms resolve like the
+        # server's _resolve_child_parent_session key chain.
+        sessions = [{"id": "harness:local-parent", "status": "idle",
+                     "archived": False, "session_id": "abc-123"}]
+        for ref in ("local_abc-123", "claude:abc-123", "antigravity:abc-123"):
+            with self.subTest(ref=ref):
+                res = _route(None, sessions, _child("harness:pup-y", ref))
+                self.assertEqual(res["decision"], co.DECISION_DELIVER_ORIGINAL)
+                self.assertEqual(res["target_id"], "harness:local-parent")
+                self.assertEqual(res["original_parent_id"], ref)
+
+    def test_subagent_session_ids_never_resolve(self):
+        # A subagent's session id is NOT parent-resolution evidence (server
+        # parity): the ref stays missing -> durable hold.
+        sessions = [{"id": "harness:sub-host", "status": "idle", "archived": False,
+                     "is_subagent": True, "session_id": "sub-sid-1"}]
+        res = _route(None, sessions, _child("harness:pup-z", "sub-sid-1"))
+        self.assertEqual(res["decision"], co.DECISION_HOLD)
+        self.assertEqual(res["reason"], co.HOLD_PARENT_MISSING)
+
+    def test_ambiguous_alias_holds_fail_closed(self):
+        # TWO distinct sessions answer ONE alias: hold ambiguous, never
+        # guess. Duplicate snapshot entries sharing ONE canonical id are
+        # NOT ambiguous.
+        sessions = [
+            {"id": "harness:one", "status": "idle", "archived": False,
+             "alias_ids": ["shared-alias"]},
+            {"id": "harness:two", "status": "idle", "archived": False,
+             "alias_ids": ["shared-alias"]},
+        ]
+        res = _route(None, sessions, _child("harness:pup-amb", "shared-alias"))
+        self.assertEqual(res["decision"], co.DECISION_HOLD)
+        self.assertEqual(res["reason"], co.HOLD_AUTHORITY_AMBIGUOUS)
+        self.assertEqual(res["target_id"], "")
+        self.assertEqual(res["original_parent_id"], "shared-alias")
+        dup = [{"id": "harness:same", "status": "idle", "archived": False,
+                "alias_ids": ["a-alias"]},
+               {"id": "harness:same", "status": "idle", "archived": False}]
+        res = _route(None, dup, _child("harness:pup-dup", "a-alias"))
+        self.assertEqual(res["decision"], co.DECISION_DELIVER_ORIGINAL)
+        self.assertEqual(res["target_id"], "harness:same")
+
+    def test_ambiguous_sid_holds_fail_closed(self):
+        # The same fail-closed rule on the sid tier: across fields and via
+        # the local_ prefix variant.
+        sessions = [
+            {"id": "harness:one", "status": "idle", "archived": False,
+             "session_id": "dup-sid"},
+            {"id": "harness:two", "status": "idle", "archived": False,
+             "prior_session_ids": ["dup-sid"]},
+        ]
+        res = _route(None, sessions, _child("harness:pup-amb2", "local_dup-sid"))
+        self.assertEqual(res["decision"], co.DECISION_HOLD)
+        self.assertEqual(res["reason"], co.HOLD_AUTHORITY_AMBIGUOUS)
+
+    def test_alias_parent_routes_through_seat_machinery(self):
+        # An alias-referenced RETIRED parent still routes to its verified
+        # leaf: the canonical id feeds the seat authority, the RAW ref stays
+        # the provenance.
+        proj = _halo_project()
+        sessions = _halo_sessions()
+        sessions[0]["alias_ids"] = ["halo-root-old-alias"]
+        res = _route(proj, sessions,
+                     _child("harness:pup-seat", "halo-root-old-alias",
+                            project_id="proj_halo"))
+        self.assertEqual(res["decision"], co.DECISION_DELIVER_LEAF)
+        self.assertEqual(res["target_id"], "harness:halo-leaf")
+        self.assertEqual(res["original_parent_id"], "halo-root-old-alias")
+        self.assertEqual(res["provenance"].get("retirement_reason"),
+                         sa.RETIRED_ROTATED)
+
+
 # ---------------------------------------------------------------------------
 # B. Durable record lifecycle.
 # ---------------------------------------------------------------------------
@@ -471,6 +591,20 @@ class TestCallbackOutboxStore(_StoreMixin, unittest.TestCase):
         self.assertEqual(len(self._records()), 1)
         # The original routing decision survives the duplicate attempt.
         self.assertEqual(self._records()[0]["decision"], co.DECISION_DELIVER_LEAF)
+
+    def test_alias_parent_record_keeps_raw_provenance_canonical_target(self):
+        # wp-bl9.15: an alias-referenced parent persists the RAW ref as
+        # provenance and the CANONICAL session id as the delivery target.
+        sessions = [{"id": "harness:alpha-alias", "status": "idle", "archived": False,
+                     "alias_ids": ["alpha-old-alias"]}]
+        res = self.store.enqueue(_child("harness:beta-alias", "alpha-old-alias"),
+                                 sessions=sessions)
+        self.assertTrue(res["queued"], res)
+        self.assertEqual(res["decision"], co.DECISION_DELIVER_ORIGINAL)
+        self.assertEqual(res["target_id"], "harness:alpha-alias")
+        rec = self._records()[0]
+        self.assertEqual(rec["original_parent_id"], "alpha-old-alias")
+        self.assertEqual(rec["target_id"], "harness:alpha-alias")
 
     def test_restart_replay_and_ack(self):
         # Repeat delivery + restart: a claimed (delivering) record is still

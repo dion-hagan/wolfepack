@@ -804,8 +804,10 @@ class TestSafetyAndAntiLoopGuards(_ParentWakeTestBase):
         self.assertEqual(reason, "parent_missing")
         self.assertEqual(self.warm_send.call_count, 0)
         # M3b: evidence state, not a permanent opt-out - the RAW parent ref is
-        # durably held (never silently disarmed); the replay reroutes only
-        # upon verified successor / leaf evidence.
+        # durably held; the replay reroutes only upon verified successor /
+        # leaf evidence. wp-bl9.15: the persist SUCCEEDED, so the watcher is
+        # disarmed (the outbox owns every retry); a persist_failed would keep
+        # notify_armed armed for the next scan.
         recs = self._outbox_records().get("records", {})
         self.assertEqual(len(recs), 1)
         rec = next(iter(recs.values()))
@@ -813,7 +815,9 @@ class TestSafetyAndAntiLoopGuards(_ParentWakeTestBase):
         self.assertEqual(rec["decision"], "hold")
         self.assertEqual(rec["state"], "pending")
         meta = _read_json(self.runs_dir / "beta-orphan.meta.json")
-        self.assertTrue(meta.get("notify_armed"))
+        self.assertFalse(meta.get("notify_armed"))
+        self.assertEqual(meta.get("notified_turn_seq"), 1)
+        self.assertEqual(meta.get("last_notified_finished_at"), FIN_TS)
 
     def test_archived_parent_is_blocked(self):
         self._alpha("alpha-archived")
@@ -823,14 +827,18 @@ class TestSafetyAndAntiLoopGuards(_ParentWakeTestBase):
         self.assertFalse(result["notified"], result)
         self.assertEqual(reason, "parent_archived")
         self.assertEqual(self.warm_send.call_count, 0)
-        # M3b: the RAW archived ref is durably held - never disarmed, never
-        # hot-sent; the existing delivery gate refuses the archived target.
+        # M3b: the RAW archived ref is durably held - never hot-sent; the
+        # existing delivery gate refuses the archived target. wp-bl9.15: the
+        # persist SUCCEEDED, so the watcher is disarmed (the outbox owns the
+        # retry); a persist_failed would keep notify_armed armed.
         recs = self._outbox_records().get("records", {})
         self.assertEqual(len(recs), 1)
         self.assertEqual(next(iter(recs.values()))["original_parent_id"],
                          "harness:alpha-archived")
         meta = _read_json(self.runs_dir / "beta-arch.meta.json")
-        self.assertTrue(meta.get("notify_armed"))
+        self.assertFalse(meta.get("notify_armed"))
+        self.assertEqual(meta.get("notified_turn_seq"), 1)
+        self.assertEqual(meta.get("last_notified_finished_at"), FIN_TS)
 
     def test_non_alpha_parent_needs_an_explicit_opt_in(self):
         self._pup("pup-parent")

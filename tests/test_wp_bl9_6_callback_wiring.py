@@ -254,6 +254,25 @@ class TestAdapterWiring(_WiringTestBase):
         rec = list(self._records().values())[0]
         self.assertEqual(rec["state"], co.STATE_ACKED)
 
+    def test_alias_parent_ref_delivers_to_canonical_id(self):
+        # wp-bl9.15 end to end: a child whose RAW parent_id is an alias
+        # resolves to the canonical session id (enqueue -> drain -> delivered);
+        # the record keeps the RAW ref as provenance.
+        self.sessions = [{"id": "harness:alpha-alias", "status": "idle",
+                          "archived": False, "alias_ids": ["alpha-alias-old"]}]
+        child = _child("harness:beta-alias", "alpha-alias-old", fin=FIN)
+        res = cw.enqueue_child_done(child, **self._enqueue_kwargs())
+        self.assertTrue(res["queued"], res)
+        self.assertEqual(res["decision"], co.DECISION_DELIVER_ORIGINAL)
+        self.assertEqual(res["target_id"], "harness:alpha-alias")
+        self._write_child_meta("beta-alias")
+        drain = cw.drain_child_callbacks(**self._deps())
+        self.assertEqual(drain["delivered"], 1)
+        self.assertEqual([t for t, _m, _s in self.delivered], ["harness:alpha-alias"])
+        rec = list(self._records().values())[0]
+        self.assertEqual(rec["original_parent_id"], "alpha-alias-old")
+        self.assertEqual(rec["state"], co.STATE_ACKED)
+
     def test_foreign_project_evidence_never_delivers_or_stale_wakes(self):
         # Halo root (archived, rotated to a verified idle leaf): the record
         # anchors to proj_halo at enqueue.
@@ -888,8 +907,14 @@ class TestServerWiringHooks(_ParentWakeTestBase):
         rec = next(iter(recs.values()))
         self.assertEqual(rec["original_parent_id"], "harness:alpha-w11")
         self.assertEqual(rec["state"], co.STATE_PENDING)
+        # wp-bl9.15: the durable persist SUCCEEDED - the outbox owns every
+        # retry of this turn, so the watcher is disarmed (notified stamps
+        # written) and repeated scans no longer re-enqueue duplicates. A
+        # persist_failed would keep notify_armed armed for the next scan.
         meta = _read_json(self.runs_dir / "beta-w11.meta.json")
-        self.assertTrue(meta.get("notify_armed"), "the durable hold never disarms")
+        self.assertFalse(meta.get("notify_armed"))
+        self.assertEqual(meta.get("notified_turn_seq"), 1)
+        self.assertEqual(meta.get("last_notified_finished_at"), FIN_TS)
 
         # Replay: the gate refuses the archived root; the record stays
         # durable (never acked) and the block is surfaced on the parent.
@@ -906,8 +931,9 @@ class TestServerWiringHooks(_ParentWakeTestBase):
 
     def test_missing_parent_holds_durably_then_recovers_on_replay(self):
         # M3b blocker 2: a raw explicit parent that is MISSING at finish time
-        # is durably held (never disarmed); when the parent reappears the
-        # replay reroutes and delivers exactly once.
+        # is durably held; wp-bl9.15: the persist SUCCEEDED, so the watcher
+        # is disarmed (the outbox owns every retry) - when the parent
+        # reappears the replay reroutes and delivers exactly once.
         self._beta("beta-w12", parent_id="harness:alpha-w12")
         result = _server._maybe_notify_parent_on_child_done("beta-w12")
         self.assertFalse(result["notified"], result)
@@ -919,7 +945,9 @@ class TestServerWiringHooks(_ParentWakeTestBase):
         self.assertEqual(rec["original_parent_id"], "harness:alpha-w12")
         self.assertEqual(rec["state"], co.STATE_PENDING)
         meta = _read_json(self.runs_dir / "beta-w12.meta.json")
-        self.assertTrue(meta.get("notify_armed"), "the durable hold never disarms")
+        self.assertFalse(meta.get("notify_armed"))
+        self.assertEqual(meta.get("notified_turn_seq"), 1)
+        self.assertEqual(meta.get("last_notified_finished_at"), FIN_TS)
 
         # The parent appears afterwards; the replay delivers exactly once.
         self._alpha("alpha-w12")
@@ -929,6 +957,53 @@ class TestServerWiringHooks(_ParentWakeTestBase):
         rec = next(iter(self._outbox_records()["records"].values()))
         self.assertEqual(rec["state"], co.STATE_ACKED)
         self.assertEqual(rec["original_parent_id"], "harness:alpha-w12")
+
+    def test_evidence_hold_persist_failure_keeps_watcher_armed(self):
+        # wp-bl9.15: the disarm happens ONLY after a durable persist. A
+        # persist failure keeps notify_armed (and writes no notified stamps)
+        # so the next scan retries the same turn; the retry then lands
+        # durably and disarms.
+        self._beta("beta-hold-pf", parent_id="harness:alpha-gone-hold")
+        with mock.patch.object(_server._callback_wiring, "enqueue_child_done",
+                               return_value={"queued": False, "reason": "persist_failed",
+                                             "error": "simulated disk failure",
+                                             "dedup_id": ""}):
+            result = _server._maybe_notify_parent_on_child_done("beta-hold-pf")
+        self.assertFalse(result["notified"], result)
+        self.assertEqual(result["reason"], "parent_missing")
+        self.assertEqual(result["queued"], 0)
+        meta = _read_json(self.runs_dir / "beta-hold-pf.meta.json")
+        self.assertTrue(meta.get("notify_armed"),
+                        "persist_failed keeps the watcher armed for the retry")
+        self.assertNotIn("notified_turn_seq", meta)
+        self.assertNotIn("last_notified_finished_at", meta)
+        # The disk recovers: the retry lands durably and disarms.
+        result2 = _server._maybe_notify_parent_on_child_done("beta-hold-pf")
+        self.assertFalse(result2["notified"], result2)
+        self.assertEqual(result2["queued"], 1)
+        meta = _read_json(self.runs_dir / "beta-hold-pf.meta.json")
+        self.assertFalse(meta.get("notify_armed"))
+        self.assertEqual(meta.get("notified_turn_seq"), 1)
+        self.assertEqual(meta.get("last_notified_finished_at"), FIN_TS)
+
+    def test_disarmed_hold_does_not_churn_duplicate_enqueues(self):
+        # wp-bl9.15: after the durable hold disarms the watcher, repeated
+        # scans neither re-enqueue nor re-stamp the held turn - the durable
+        # outbox owns every retry - and a direct re-run dedups on the stamps.
+        self._beta("beta-hold-churn", parent_id="harness:alpha-gone-churn")
+        result = _server._maybe_notify_parent_on_child_done("beta-hold-churn")
+        self.assertEqual(result["queued"], 1)
+        with mock.patch.object(_server._callback_wiring, "enqueue_child_done",
+                               side_effect=AssertionError("scan re-enqueued a held turn")) as enq:
+            _server._scan_child_completions_and_drain_once()
+            _server._scan_child_completions_and_drain_once()
+        enq.assert_not_called()
+        recs = self._outbox_records().get("records", {})
+        self.assertEqual(len(recs), 1)
+        again = _server._maybe_notify_parent_on_child_done("beta-hold-churn")
+        self.assertFalse(again["notified"], again)
+        self.assertEqual(again["reason"], "duplicate")
+        self.assertEqual(len(self._outbox_records().get("records", {})), 1)
 
 
 class TestReceiptWiring(_WiringTestBase):
