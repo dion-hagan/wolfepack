@@ -3705,6 +3705,11 @@ def _resolve_schedule_target_session(raw_target):
 
 def _resolve_schedule_target_session_id(raw_target):
     """Resolve and validate a schedule's ``target_session_id`` into a live canonical thread ID."""
+    raw = str(raw_target or "").strip()
+    if raw.lower() in ("den", "#den"):
+        # The den sentinel is stored verbatim and resolved to the live #den
+        # leaf thread at fire time (see _run_scheduled_action, wp-4y0.55).
+        return raw
     try:
         source, key, meta, _orig = _resolve_schedule_target_session(raw_target)
     except _RotatedTargetUnavailableError as exc:
@@ -3736,6 +3741,13 @@ def _run_scheduled_action(sched, check_output):
         target_sid = str(sched.get("target_session_id") or "").strip()
         if not target_sid:
             return {"ok": False, "error": "target_session_id is required for reply_thread"}
+        if target_sid.lower() in ("den", "#den"):
+            # den sentinel: resolve to the live Den Lead seat at fire time so
+            # shift rotation never breaks the built-in SLA watchdog (wp-4y0.55).
+            seat, _seat_status = _find_live_den_lead_seat()
+            target_sid = str((seat or {}).get("id") or "").strip()
+            if not target_sid:
+                return {"ok": True, "summary": "Skipped: no live #den thread yet"}
         try:
             source, key, meta, canonical_tid = _resolve_schedule_target_session(target_sid)
             t_cwd = meta.get("cwd") or cwd

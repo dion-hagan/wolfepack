@@ -1,6 +1,6 @@
 """Default-enabled built-in schedules upstreamed from live fleet usage (wp-4y0.43).
 
-This module owns two built-in schedules that ship **enabled by default** on
+This module owns three built-in schedules that ship **enabled by default** on
 every install:
 
 * ``builtin-sprint-retro`` — Sprint Retro (``15 */3 * * *``): a generalized
@@ -13,6 +13,13 @@ every install:
   event for the quiet window (4 hours). Server-side fleet state (telemetry,
   task drops) and background sync lines (e.g. ``bridge-session``) never
   count as activity (wp-bl9.11, wp-4y0.52).
+* ``builtin-den-sla`` — Den Lead SLA Watchdog (``*/30 * * * *``): a native
+  zero-token pre-flight probe (``den_sla_watchdog.py``, wp-4y0.55) that
+  replies to the live ``#den`` thread when a P0 bead stalls with no running
+  session, a Lead Alpha finishes stranded while waiting on background work,
+  or a Bridge memo goes stale unread (``#den`` inbox at 10m, high/urgent at
+  30m). Its ``target_session_id`` is the ``den`` sentinel, resolved to the
+  live ``#den`` leaf thread at fire time so shift rotations never break it.
 
 ``builtin-janitor`` and ``builtin-task-recovery`` stay owned by ``janitor.py``
 and ``task_recovery.py``; the server registers those from their own configs
@@ -51,12 +58,22 @@ SPRINT_RETRO_SCHEDULE_NAME = "Sprint Retro"
 ANTI_STANDSTILL_SCHEDULE_ID = "builtin-anti-standstill"
 ANTI_STANDSTILL_SCHEDULE_NAME = "Anti-Standstill Watchdog"
 
+DEN_SLA_SCHEDULE_ID = "builtin-den-sla"
+DEN_SLA_SCHEDULE_NAME = "Den Lead SLA Watchdog"
+
+#: The ``#den`` target sentinel stored on the built-in SLA schedule. The
+#: server resolves it to the live ``#den`` leaf thread at fire time (see
+#: ``server._run_scheduled_action``); freezing a ``harness:...`` id here
+#: would go stale on every ``#den`` shift rotation.
+DEN_SLA_TARGET_SESSION_ID = "den"
+
 #: Every built-in this fleet ships; a stored record with any of these ids is
 #: never treated as a legacy duplicate.
 BUILTIN_SCHEDULE_IDS = frozenset(
     {
         SPRINT_RETRO_SCHEDULE_ID,
         ANTI_STANDSTILL_SCHEDULE_ID,
+        DEN_SLA_SCHEDULE_ID,
         TASK_RECOVERY_SCHEDULE_ID,
         JANITOR_SCHEDULE_ID,
     }
@@ -256,6 +273,48 @@ ANTI_STANDSTILL_PROMPT_STALE = (
     "anything yourself."
 )
 
+#: Stalled-P0 idle window for the Den Lead SLA probe, in minutes (wp-4y0.55).
+#: ``den_sla_watchdog`` reads ``DEN_SLA_P0_IDLE_MIN`` from the environment
+#: with this as its default; the prompt states the window in words and the
+#: test suite asserts the two stay in sync.
+DEN_SLA_P0_IDLE_MIN = 30
+
+#: Native zero-token pre-flight probe (wp-4y0.55): Den Lead SLA watchdog.
+#: Delegates to ``packages/wolfeden/den_sla_watchdog.py`` (stdlib-only),
+#: which reuses the ``anti_standstill_probe`` helpers for the stalled-P0
+#: class and adds stranded-Lead-Alpha and stale-Bridge-memo detection.
+#: Exits 0 while the Den SLA holds (the scheduler records a zero-token
+#: skip); exits 1 with a compact diagnostic on stdout when any class breaches.
+#:
+#: Single line, portable across cmd.exe and POSIX sh, and general (no
+#: machine- or user-specific paths). Resolves ``den_sla_watchdog`` from
+#: ``WOLFEDEN_DIR`` (if set), ``cwd``, ``<cwd>/packages/wolfeden`` or
+#: ``<cwd>/../wolfeden`` — the same channels as the anti-standstill probe.
+DEN_SLA_CHECK_CMD = (
+    "python -c \"import os,pathlib,sys;"
+    " e=os.environ.get('WOLFEDEN_DIR','').strip();"
+    " cw=pathlib.Path.cwd() if os.path.isdir('.') else None;"
+    " [sys.path.insert(0,str(p)) for p in ("
+    "[pathlib.Path(e).expanduser()] if e else [])+"
+    "([cw,cw/'packages'/'wolfeden',cw.parent/'wolfeden'] if cw else [])"
+    " if p.is_dir() and str(p) not in sys.path];"
+    " import den_sla_watchdog as d;"
+    " sys.exit(d.main([]))\""
+)
+
+DEN_SLA_PROMPT = (
+    "Den Lead SLA pre-flight fired (this watch runs every 30 minutes): the "
+    "zero-token watchdog found at least one SLA breach - a stalled P0 bead "
+    "with no running session, a Lead Alpha stranded while waiting on "
+    "background work, or a stale Bridge memo (#den inbox or a high-priority "
+    "memo) nobody has acknowledged. "
+    "Pre-flight detail: {check_output} Triage each item the detail names: "
+    "reply to or acknowledge the memo, wake the stranded agent or "
+    "re-dispatch its children, or re-queue the stalled P0 work. If an item "
+    "is stale or already handled, say so in one line and move on. Do not "
+    "restart anything yourself."
+)
+
 #: The built-in defaults this module ensures, in registration order.
 _BUILTIN_DEFAULT_PAIRS: tuple[tuple[str, dict[str, Any]], ...] = (
     (
@@ -286,6 +345,22 @@ _BUILTIN_DEFAULT_PAIRS: tuple[tuple[str, dict[str, Any]], ...] = (
             "model": "deepseek",
             "prompt": ANTI_STANDSTILL_PROMPT,
             "timeout_sec": 45,
+        },
+    ),
+    (
+        DEN_SLA_SCHEDULE_ID,
+        {
+            "name": DEN_SLA_SCHEDULE_NAME,
+            "cron": "*/30 * * * *",
+            "enabled": True,
+            "action_type": "reply_thread",
+            "trigger_on": "nonzero",
+            "check_cmd": DEN_SLA_CHECK_CMD,
+            "cwd": "",
+            "model": "deepseek",
+            "prompt": DEN_SLA_PROMPT,
+            "timeout_sec": 60,
+            "target_session_id": DEN_SLA_TARGET_SESSION_ID,
         },
     ),
 )
@@ -339,6 +414,16 @@ _LEGACY_WORKFLOWS: tuple[dict[str, Any], ...] = (
             re.IGNORECASE,
         ),
         "cadences": frozenset({"*/15 * * * *"}),
+    },
+    {
+        # Last on purpose: the anti-standstill workflow claims the */30
+        # cadence for "standstill"-named schedules first (wp-4y0.55).
+        "builtin_id": DEN_SLA_SCHEDULE_ID,
+        "name_re": re.compile(
+            r"den[\s_-]*(lead[\s_-]*)?sla|sla[\s_-]*watchdog",
+            re.IGNORECASE,
+        ),
+        "cadences": frozenset({"*/30 * * * *", "0,30 * * * *"}),
     },
 )
 
@@ -529,6 +614,12 @@ __all__ = [
     "ANTI_STANDSTILL_SCHEDULE_ID",
     "ANTI_STANDSTILL_SCHEDULE_NAME",
     "BUILTIN_SCHEDULE_IDS",
+    "DEN_SLA_CHECK_CMD",
+    "DEN_SLA_P0_IDLE_MIN",
+    "DEN_SLA_PROMPT",
+    "DEN_SLA_SCHEDULE_ID",
+    "DEN_SLA_SCHEDULE_NAME",
+    "DEN_SLA_TARGET_SESSION_ID",
     "JANITOR_SCHEDULE_ID",
     "LEGACY_DUPLICATE_IDS",
     "SPRINT_RETRO_PROMPT",

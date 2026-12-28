@@ -70,7 +70,7 @@
     "lan-hub": "feature/remote-updates"
   };
 
-  /* Embedded offline fallback snapshot of docs/glossary.md (all 77 canonical terms).
+  /* Embedded offline fallback snapshot of docs/glossary.md (all 78 canonical terms).
    * When served from WolfeDen, GET /api/guide/content hydrates fresh data live.
    */
   var FALLBACK_GLOSSARY = [
@@ -93,6 +93,16 @@
       where_seen: "Cron tab → Anti-Standstill Watchdog built-in schedule (enabled by default); Clean (0 tokens) / Triggered · OK run rows, the pre-flight command and its staleness or stalled-P0 diagnostic in the Cron Run Log modal.",
       why_matters: "Overnight quiet and cross-project activity can hide real stalls. The probe combines a content-aware local JSONL tail scan with short-timeout local WolfeDen HTTP checks (/api/beads, /api/sessions, /api/projects, failing open offline), spending $0 LLM tokens until something looks stalled. After wp-bl9.11 excluded server telemetry and wp-bl9.12 added multi-provider roots, wp-4y0.52 replaced raw st_mtime with genuine turn-event filtering (stopping bridge-session mtime spoofing) and added per-project P0 stall detection.",
       see_also: ["absence-mode-cron-watchers", "task-recovery-watchdog", "zero-drop-health-kpi"]
+    },
+    {
+      slug: "den-lead-sla-watchdog",
+      term: "Den Lead SLA Watchdog",
+      aliases: ["builtin-den-sla", "Den SLA Watchdog"],
+      category: "Harness & Workflow Primitives",
+      short_def: "The built-in zero-token watch (every 30 minutes) whose pre-flight probe (den_sla_watchdog.py) posts to the live Den Lead (#den) thread when a P0 bead stalls with 0 running sessions, a done Lead Alpha is stranded waiting on background work, or a Bridge memo goes stale unread (the #den inbox at 10+ minutes, high/urgent/CEO/Gate0 memos at 30+ minutes).",
+      where_seen: "Cron tab → Den Lead SLA Watchdog built-in schedule (enabled by default); Clean (0 tokens) / Triggered · OK run rows, and the compact den-sla diagnostic rendered into the prompt posted to the #den thread and shown in the Cron Run Log modal.",
+      why_matters: "The Den Lead thread is the one inbox that must never sit on unread work: P0 stalls, alphas frozen mid-wait and unacknowledged bridge memos all surface there within 30 minutes at zero token cost until something breaches. Its schedule targets the den sentinel instead of a frozen thread ID, so #den shift rotation and restarts never break it, and with no live #den thread yet the run skips cleanly.",
+      see_also: ["absence-mode-cron-watchers", "anti-standstill-watchdog", "task-recovery-watchdog"]
     },
     {
       slug: "gate-0-autonomous-in-fence-vs-strict-allow-list",
@@ -809,8 +819,8 @@
       slug: "why-did-my-old-custom-schedules-disappear-after-the-upgrade",
       category: "Projects, Worktrees & Git",
       question: "Why did my old custom schedules disappear after the upgrade?",
-      quick_fix: "Nothing was lost. Open the **Cron** tab: the workflows you had hand-made schedules for now appear as built-ins (`builtin-sprint-retro`, `builtin-anti-standstill`, `builtin-task-recovery`), enabled by default, with their run history and your enabled/disabled choice carried over.",
-      answer_md: "**Why this happens:** WolfeDen upstreamed the Sprint Retro, Overnight Anti-Standstill and Zero-Drop Task Recovery watches as built-in default schedules. On upgrade, the legacy custom copies (matched by their known ids, or by a workflow name + cadence signature) are absorbed into the built-ins: run history merges (deduped by run id), counters sum, sidecar run logs move, and the custom record is removed so no cadence can fire twice. The migration is idempotent.\n\n**How to avoid it next time:** A legacy custom schedule whose name and cadence the reconciler does not recognize is deliberately left in place (reported as *unresolved*) rather than merged into the wrong built-in — disable or delete it yourself, or align its name/cadence with the built-in workflow and let the next startup reconcile it.",
+      quick_fix: "Nothing was lost. Open the **Cron** tab: the workflows you had hand-made schedules for now appear as built-ins (`builtin-sprint-retro`, `builtin-anti-standstill`, `builtin-task-recovery`, `builtin-den-sla`), enabled by default, with their run history and your enabled/disabled choice carried over.",
+      answer_md: "**Why this happens:** WolfeDen upstreamed the Sprint Retro, Overnight Anti-Standstill, Zero-Drop Task Recovery, and Den Lead SLA watches as built-in default schedules. On upgrade, the legacy custom copies (matched by their known ids, or by a workflow name + cadence signature) are absorbed into the built-ins: run history merges (deduped by run id), counters sum, sidecar run logs move, and the custom record is removed so no cadence can fire twice. The migration is idempotent.\n\n**How to avoid it next time:** A legacy custom schedule whose name and cadence the reconciler does not recognize is deliberately left in place (reported as *unresolved*) rather than merged into the wrong built-in — disable or delete it yourself, or align its name/cadence with the built-in workflow and let the next startup reconcile it.",
       tags: ["cron", "schedules", "migration", "built-ins"]
     },
     {

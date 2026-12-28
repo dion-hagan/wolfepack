@@ -1,11 +1,11 @@
 """Hermetic tests for wp-4y0.43: default-on built-in schedules + legacy migration.
 
 Covers:
-1. Fresh install: ``builtin-sprint-retro`` and ``builtin-anti-standstill`` are
-   registered as built-ins, **enabled by default**, with generalized prompts
-   (no personal paths, identities or project slugs); ``builtin-task-recovery``
-   stays enabled by default; ``builtin-janitor`` keeps its existing opt-in
-   default.
+1. Fresh install: ``builtin-sprint-retro``, ``builtin-anti-standstill`` and
+   ``builtin-den-sla`` are registered as built-ins, **enabled by default**,
+   with generalized prompts (no personal paths, identities or project slugs);
+   ``builtin-task-recovery`` stays enabled by default; ``builtin-janitor``
+   keeps its existing opt-in default.
 2. Upgrade migration: legacy custom duplicates (known ids, name/cadence
    signatures, native action types) are absorbed into the matching built-in —
    run history merges and dedupes, counters sum, sidecar run logs move, an
@@ -67,6 +67,7 @@ install_test_sandbox()
 
 import scheduler as _sched  # noqa: E402
 import builtin_schedules as _bs  # noqa: E402
+import den_sla_watchdog as _dsl  # noqa: E402
 import janitor as _jan_mod  # noqa: E402
 import task_recovery as _tr_mod  # noqa: E402
 import guide_content as _gc  # noqa: E402
@@ -77,7 +78,7 @@ GUIDE_HTML = WOLFEDEN_DIR / "guide.html"
 GUIDE_APP_JS = WOLFEDEN_DIR / "js" / "guide-app.js"
 SERVER_PY = WOLFEDEN_DIR / "server.py"
 
-NEW_GLOSSARY_SLUGS = ("sprint-retro-watch", "anti-standstill-watchdog")
+NEW_GLOSSARY_SLUGS = ("sprint-retro-watch", "anti-standstill-watchdog", "den-lead-sla-watchdog")
 NEW_FAQ_SLUGS = ("why-did-my-old-custom-schedules-disappear-after-the-upgrade",)
 
 # Patterns that must never appear in a shipped default: machine-specific
@@ -227,10 +228,13 @@ def _run_probe(
         "ANTI_STANDSTILL_API_TOKEN",
         "WOLFEDEN_API_TOKEN",
         "ANTI_STANDSTILL_P0_STALL_SECONDS",
+        "DEN_SLA_API_BASE",
+        "DEN_SLA_API_TOKEN",
     ):
         env.pop(var, None)
     # Keep probes hermetic even if a live WolfeDen server is listening on :4100.
     env["ANTI_STANDSTILL_API_BASE"] = ""
+    env["DEN_SLA_API_BASE"] = ""
     env["WOLFEDEN_DIR"] = str(WOLFEDEN_DIR)
     if projects_dirs is not None:
         env["WOLFEDEN_PROJECTS_DIRS"] = projects_dirs
@@ -254,7 +258,14 @@ class TestFreshInstallDefaults(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             sched = _new_scheduler(pathlib.Path(td))
             report = _bs.register_default_builtin_schedules(sched)
-            self.assertEqual(report["ensured"], [_bs.SPRINT_RETRO_SCHEDULE_ID, _bs.ANTI_STANDSTILL_SCHEDULE_ID])
+            self.assertEqual(
+                report["ensured"],
+                [
+                    _bs.SPRINT_RETRO_SCHEDULE_ID,
+                    _bs.ANTI_STANDSTILL_SCHEDULE_ID,
+                    _bs.DEN_SLA_SCHEDULE_ID,
+                ],
+            )
             self.assertEqual(report["errors"], [])
             self.assertEqual(report["migrated"], [])
 
@@ -277,6 +288,27 @@ class TestFreshInstallDefaults(unittest.TestCase):
             self.assertEqual(standstill["trigger_on"], "nonzero")
             self.assertTrue(standstill["check_cmd"].strip())
             self.assertTrue(standstill["prompt"].strip())
+
+    def test_den_sla_registered_enabled_by_default(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            sched = _new_scheduler(pathlib.Path(td))
+            _bs.register_default_builtin_schedules(sched)
+
+            den_sla = _by_id(sched, _bs.DEN_SLA_SCHEDULE_ID)
+            self.assertIsNotNone(den_sla)
+            self.assertTrue(den_sla["builtin"])
+            self.assertTrue(den_sla["enabled"], "Den Lead SLA Watchdog must ship enabled by default")
+            self.assertEqual(den_sla["name"], "Den Lead SLA Watchdog")
+            self.assertEqual(den_sla["cron"], "*/30 * * * *")
+            self.assertEqual(den_sla["action_type"], "reply_thread")
+            self.assertEqual(den_sla["trigger_on"], "nonzero")
+            self.assertEqual(den_sla["check_cmd"], _bs.DEN_SLA_CHECK_CMD)
+            self.assertEqual(den_sla["prompt"], _bs.DEN_SLA_PROMPT)
+            self.assertIn("{check_output}", den_sla["prompt"])
+            # The #den target stays the sentinel: resolved to the live leaf
+            # thread at fire time, never frozen into a stale harness id.
+            self.assertEqual(den_sla["target_session_id"], _bs.DEN_SLA_TARGET_SESSION_ID)
+            self.assertEqual(den_sla["target_session_id"], "den")
 
     def test_task_recovery_enabled_and_janitor_still_opt_in(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -1094,6 +1126,37 @@ class TestAntiStandstillProbe(unittest.TestCase):
         self.assertNotEqual(_bs.ANTI_STANDSTILL_PROMPT, _bs.ANTI_STANDSTILL_PROMPT_V3)
 
 
+class TestDenSlaBuiltinDefaults(unittest.TestCase):
+    """wp-4y0.55: the Den Lead SLA launcher, prompt sync and hermetic smoke."""
+
+    def test_den_sla_launcher_is_single_line_portable_and_general(self) -> None:
+        check = _bs.DEN_SLA_CHECK_CMD
+        self.assertNotIn("\n", check, "multi-line probes break cmd.exe")
+        self.assertEqual(check.count('"'), 2, "exactly one quoted -c argument")
+        self.assertIn("den_sla_watchdog", check)
+        for pat in _FORBIDDEN_DEFAULT_PATTERNS:
+            self.assertIsNone(pat.search(check), f"probe must not contain {pat.pattern!r}")
+        # The launcher body must be valid Python (it is a `python -c` one-liner).
+        body = check[len('python -c "'):-1]
+        compile(body, "<den-sla-probe>", "exec")
+
+    def test_den_sla_prompt_and_windows_stay_in_sync(self) -> None:
+        self.assertEqual(_bs.DEN_SLA_P0_IDLE_MIN, _dsl.DEFAULT_P0_IDLE_MIN)
+        self.assertEqual(_bs.DEN_SLA_P0_IDLE_MIN, 30)
+        self.assertIn("30 minutes", _bs.DEN_SLA_PROMPT)
+        # The fired Den Lead sees the probe's diagnostic through this marker.
+        self.assertIn("{check_output}", _bs.DEN_SLA_PROMPT)
+        for phrase in ("P0", "Lead Alpha", "Bridge memo"):
+            self.assertIn(phrase, _bs.DEN_SLA_PROMPT)
+
+    def test_den_sla_check_cmd_smoke_is_clean_under_a_fresh_home(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            home = pathlib.Path(td)
+            rc, out = _run_probe(_bs.DEN_SLA_CHECK_CMD, home)
+            self.assertEqual(rc, 0, out)
+            self.assertEqual(out.strip(), "")
+
+
 # ---------------------------------------------------------------------------
 # 4b. Stale-default refresh (wp-bl9.11 / wp-bl9.12 rollout)
 # ---------------------------------------------------------------------------
@@ -1330,6 +1393,8 @@ class TestDefaultsAreGeneral(unittest.TestCase):
         self.assertEqual(_bs.JANITOR_SCHEDULE_ID, _jan_mod.JANITOR_SCHEDULE_ID)
         self.assertEqual(_bs.TASK_RECOVERY_SCHEDULE_ID, "builtin-task-recovery")
         self.assertEqual(_bs.JANITOR_SCHEDULE_ID, "builtin-janitor")
+        self.assertEqual(_bs.DEN_SLA_SCHEDULE_ID, "builtin-den-sla")
+        self.assertEqual(_bs.DEN_SLA_TARGET_SESSION_ID, "den")
 
 
 # ---------------------------------------------------------------------------
@@ -1354,6 +1419,20 @@ class TestServerWiring(unittest.TestCase):
             body.index("register_default_builtin_schedules"),
             body.index("ensure_janitor_schedule"),
         )
+
+    def test_den_sentinel_wiring_stays_thin(self) -> None:
+        """wp-4y0.55: the ``den`` sentinel resolves at fire time, inline only."""
+        text = SERVER_PY.read_text(encoding="utf-8")
+        start = text.index("def _run_scheduled_action(")
+        end = text.index("\ndef ", start + 1)
+        body = text[start:end]
+        self.assertIn('"den", "#den"', body)
+        self.assertIn("_find_live_den_lead_seat()", body)
+        self.assertIn("Skipped: no live #den thread yet", body)
+        # The scheduler-side validator passes the sentinel through untouched.
+        vstart = text.index("def _resolve_schedule_target_session_id(")
+        vend = text.index("\ndef ", vstart + 1)
+        self.assertIn('"den", "#den"', text[vstart:vend])
 
 
 # ---------------------------------------------------------------------------
@@ -1394,7 +1473,7 @@ class TestLivingGuideArtifacts(unittest.TestCase):
         text = raw.decode("utf-8")
         for slug in NEW_GLOSSARY_SLUGS:
             self.assertIn(f'data-term="{slug}"', text, f"guide.html needs a term span for {slug}")
-        for marker in ("builtin-sprint-retro", "builtin-anti-standstill"):
+        for marker in ("builtin-sprint-retro", "builtin-anti-standstill", "builtin-den-sla"):
             self.assertIn(marker, text, f"guide.html must mention {marker!r}")
 
     def test_guide_app_js_fallbacks_cover_new_slugs(self) -> None:
