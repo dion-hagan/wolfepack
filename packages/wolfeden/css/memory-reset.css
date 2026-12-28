@@ -1,0 +1,196 @@
+/* Memory Settings Reset & Clear UI (wp-36c.6).
+ *
+ * Theme-safe styling for the per-doc (RULES.md, USER.md, MEMORY.md) and All
+ * Reset-to-Repo-Defaults / Clear controls, the inline backup-path status
+ * banner, and the read-only RULES.md preview card rendered by
+ * packages/wolfeden/js/memory-skills.js.
+ *
+ * Theme tokens only — zero hex/rgb/rgba/hsl color literals, so dark/light
+ * and custom color themes stay in parity by construction.
+ * Loaded by a single <link> in packages/wolfeden/index.html (Monolith Freeze).
+ */
+
+.mem-reset-all-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.mem-reset-all-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.mem-reset-all-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.mem-reset-all-hint {
+  font-size: 11.5px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
+.mem-reset-all-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mem-reset-status {
+  display: none;
+  padding: 10px 12px;
+  margin-bottom: 14px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.mem-reset-status.show {
+  display: block;
+}
+
+.mem-reset-status.is-success {
+  border-color: color-mix(in srgb, var(--ok) 45%, var(--border));
+  background: color-mix(in srgb, var(--ok) 10%, var(--surface));
+  color: var(--text);
+}
+
+.mem-reset-status.is-error {
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
+  background: color-mix(in srgb, var(--danger) 10%, var(--surface));
+  color: var(--danger);
+}
+
+.mem-reset-status.is-info {
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--border));
+  background: color-mix(in srgb, var(--warn) 10%, var(--surface));
+  color: var(--text);
+}
+
+.mem-reset-backups {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.mem-reset-backups code {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--text);
+  word-break: break-all;
+}
+
+.mem-doc-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.mem-doc-actions-note {
+  margin-right: auto;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.mem-action-btn {
+  font-size: 11.5px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+  border: 1px solid var(--border);
+  background: var(--surface-2, var(--bg));
+  color: var(--text);
+  font-weight: 600;
+  line-height: 1.3;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+
+.mem-action-btn:hover:not(:disabled) {
+  border-color: var(--border-strong, var(--claude));
+  background: var(--hover, var(--surface));
+}
+
+.mem-action-btn:focus-visible {
+  outline: 2px solid var(--claude);
+  outline-offset: 2px;
+}
+
+.mem-action-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.mem-action-btn-default {
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--border));
+  background: color-mix(in srgb, var(--warn) 8%, var(--surface));
+}
+
+.mem-action-btn-default:hover:not(:disabled) {
+  border-color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 16%, var(--surface));
+}
+
+.mem-action-btn-clear {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
+  background: color-mix(in srgb, var(--danger) 8%, var(--surface));
+}
+
+.mem-action-btn-clear:hover:not(:disabled) {
+  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 16%, var(--surface));
+}
+
+.mem-editor[readonly] {
+  opacity: 0.92;
+  cursor: default;
+}
+
+@media (max-width: 820px) {
+  .mem-action-btn {
+    min-height: 36px;
+    padding: 6px 12px;
+  }
+}
+
+@media (max-width: 640px) {
+  .mem-reset-all-bar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .mem-reset-all-actions {
+    width: 100%;
+  }
+  .mem-reset-all-actions .mem-action-btn {
+    flex: 1 1 auto;
+    min-height: 44px;
+    text-align: center;
+  }
+  .mem-doc-actions .mem-action-btn {
+    min-height: 40px;
+  }
+}
