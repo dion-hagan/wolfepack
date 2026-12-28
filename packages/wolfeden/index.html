@@ -21,6 +21,7 @@
 <link rel="stylesheet" href="/css/bridge-burst-groups.css">
 <link rel="stylesheet" href="/css/beads-lanes.css">
 <link rel="stylesheet" href="/css/memory-reset.css">
+<link rel="stylesheet" href="/css/artifacts-saved-ui.css">
 <script>
 /* Apply saved theme and layout mode before first paint so WolfeDen never flashes. */
 (function () {
@@ -23188,6 +23189,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
           <button class="inbox-chip" type="button" data-inbox-type="image" aria-pressed="false">Images</button>
           <button class="inbox-chip" type="button" data-inbox-type="pdf" aria-pressed="false">PDFs</button>
           <button class="inbox-chip" type="button" data-inbox-type="markdown" aria-pressed="false">Markdown</button>
+          <button class="inbox-chip inbox-chip-saved" type="button" data-inbox-type="saved" aria-pressed="false">Saved</button>
         </div>
         <div class="inbox-filter-row">
           <div class="inbox-unread-toggle" id="inboxUnreadToggle" role="group" aria-label="Filter read state">
@@ -23707,6 +23709,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
               <button class="artifact-filter-pill" type="button" data-artifact-filter="docs" aria-pressed="false">Docs</button>
               <button class="artifact-filter-pill" type="button" data-artifact-filter="cards" aria-pressed="false">Cards</button>
               <button class="artifact-filter-pill" type="button" data-artifact-filter="images" aria-pressed="false">Images</button>
+              <button class="artifact-filter-pill artifact-filter-pill-saved" type="button" data-artifact-filter="saved" aria-pressed="false">Saved</button>
             </div>
             <div class="artifacts-stepper">
               <button class="drawer-icon-btn" id="artifactPrevBtn" type="button" title="Previous artifact" aria-label="Previous artifact" disabled>&lsaquo;</button>
@@ -26860,6 +26863,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
 <script src="/js/scaling-charts.js"></script>
 <script src="/js/four-page-shell.js"></script>
 <script src="/js/performance-activity-tree.js"></script>
+<script src="/js/artifacts-saved-ui.js"></script>
 <script src="/js/visual-inbox.js"></script>
 <script src="/js/bead-attachments.js"></script>
 <script src="/js/beads-timeline.js"></script>
@@ -43111,6 +43115,10 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     if (!targetSessionId) return [];
     state.panelHydrateSeq = (Number(state.panelHydrateSeq) || 0) + 1;
     const reqSeq = state.panelHydrateSeq;
+    const _sui = (typeof window !== "undefined") ? window.WolfeDenArtifactsSavedUI : null;
+    if (_sui && typeof _sui.hydrateLineage === "function" && typeof fetch === "function") {
+      return _sui.hydrateLineage({ targetSessionId: targetSessionId, meta: meta, state: state, reqSeq: reqSeq, refresh: refreshThreadArtifacts, cleanId: _panelCleanId, recordAliases: recordLineageAliases, getLineageKey: getActiveShiftLineageKey, getPersisted: getPersistedSidePanelRecord, restorePersisted: restorePersistedSidePanelForLineage });
+    }
     const curShiftNum = (Number(meta.shift_number) > 0) ? Math.floor(Number(meta.shift_number)) : null;
 
     const queue = collectPriorShiftIds(meta, state.sessions, _collectExtraMetaById(), DRAWER_MAX_PRIOR_SHIFTS);
@@ -43551,14 +43559,14 @@ html[data-layout="team-den"] .inbox-routine-toggle {
   }
 
   function currentArtifact() {
-    const filtered = filterThreadArtifacts(state.panelArtifacts, state.panelArtifactFilter);
+    const filtered = (typeof window !== "undefined" && window.WolfeDenArtifactsSavedUI && window.WolfeDenArtifactsSavedUI.filterArtifacts) ? window.WolfeDenArtifactsSavedUI.filterArtifacts(state.panelArtifacts, state.panelArtifactFilter) : filterThreadArtifacts(state.panelArtifacts, state.panelArtifactFilter);
     if (!filtered.length) return null;
     const idx = Math.min(Math.max(0, state.panelArtifactIdx), filtered.length - 1);
     return filtered[idx] || null;
   }
 
   function stepArtifacts(delta) {
-    const filtered = filterThreadArtifacts(state.panelArtifacts, state.panelArtifactFilter);
+    const filtered = (typeof window !== "undefined" && window.WolfeDenArtifactsSavedUI && window.WolfeDenArtifactsSavedUI.filterArtifacts) ? window.WolfeDenArtifactsSavedUI.filterArtifacts(state.panelArtifacts, state.panelArtifactFilter) : filterThreadArtifacts(state.panelArtifacts, state.panelArtifactFilter);
     if (!filtered.length) return;
     state.panelArtifactIdx = stepArtifactIndex(state.panelArtifactIdx, delta, filtered.length);
     const active = currentArtifact();
@@ -43608,7 +43616,9 @@ html[data-layout="team-den"] .inbox-routine-toggle {
       currentSessionId: curSessionId,
       currentShiftNumber: curShiftNum,
     });
-    const nextFiltered = filterThreadArtifacts(state.panelArtifacts, state.panelArtifactFilter);
+    const _suiEnr = (typeof window !== "undefined") ? window.WolfeDenArtifactsSavedUI : null;
+    if (_suiEnr && _suiEnr.enrichArtifacts) state.panelArtifacts = _suiEnr.enrichArtifacts(state.panelArtifacts, { sessionId: curSessionId, projectId: (state.activeMeta && state.activeMeta.project_id) || state.activeProjectId || "", shiftNumber: curShiftNum });
+    const nextFiltered = (_suiEnr && _suiEnr.filterArtifacts) ? _suiEnr.filterArtifacts(state.panelArtifacts, state.panelArtifactFilter) : filterThreadArtifacts(state.panelArtifacts, state.panelArtifactFilter);
     let nextIdx = 0;
     if (prevSel && nextFiltered.length) {
       let found = -1;
@@ -43729,6 +43739,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
         + "</span>";
     }
     headHtml += '<span class="artifact-stage-actions">'
+      + ((typeof window !== "undefined" && window.WolfeDenArtifactsSavedUI && window.WolfeDenArtifactsSavedUI.renderStarButtonHtml) ? window.WolfeDenArtifactsSavedUI.renderStarButtonHtml(art, { context: "sidebar", showLabel: true }) : "")
       + '<button type="button" data-artifact-action="pin" class="' + (isPinned ? "is-pinned" : "") + '" aria-pressed="' + (isPinned ? "true" : "false") + '" title="' + (isPinned ? "Unpin and clear persisted document" : "Pin document across shift rotations") + '">' + (isPinned ? "Unpin" : "Pin") + "</button>"
       + '<button type="button" data-artifact-action="copy" title="Copy artifact content">Copy</button>'
       + '<button type="button" data-artifact-action="download" title="Download artifact">Download</button>'
@@ -43744,7 +43755,8 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     const strip = el.artifactsStrip;
     const stage = el.artifactStage;
     if (!strip || !stage) return;
-    const filtered = filterThreadArtifacts(state.panelArtifacts, state.panelArtifactFilter);
+    const _suiRen = (typeof window !== "undefined") ? window.WolfeDenArtifactsSavedUI : null;
+    const filtered = (_suiRen && _suiRen.filterArtifacts) ? _suiRen.filterArtifacts(state.panelArtifacts, state.panelArtifactFilter) : filterThreadArtifacts(state.panelArtifacts, state.panelArtifactFilter);
     const total = filtered.length;
     if (total === 0) {
       state.panelArtifactIdx = 0;
@@ -43779,7 +43791,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
         + (i === idx ? " active" : "")
         + (art.fromPriorShift ? " is-prior-shift" : "")
         + (chipPinned ? " is-pinned" : "");
-      stripHtml += '<button type="button" role="option" class="' + chipClasses + '"'
+      stripHtml += '<div class="artifact-chip-row"><button type="button" role="option" class="' + chipClasses + '"'
         + ' aria-selected="' + (i === idx ? "true" : "false") + '" data-artifact-idx="' + i + '"'
         + (art.originSessionId ? ' data-origin-session="' + esc(art.originSessionId) + '"' : "")
         + (chipShiftBadge ? ' data-shift-label="' + esc(chipShiftBadge) + '"' : "")
@@ -43791,7 +43803,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
         + "</span>"
         + '<span class="artifact-chip-title">' + esc(art.title || "Artifact") + "</span>"
         + '<span class="artifact-chip-line">' + esc(artifactChipMetaText(art)) + "</span>"
-        + "</button>";
+        + "</button>" + ((_suiRen && _suiRen.renderStarButtonHtml) ? _suiRen.renderStarButtonHtml(art, { context: "sidebar-chip" }) : "") + "</div>";
     }
     strip.innerHTML = stripHtml;
     const activeChip = strip.querySelector(".artifact-chip.active");
@@ -44378,7 +44390,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
         const pill = ev.target.closest("[data-artifact-filter]");
         if (!pill) return;
         const f = pill.getAttribute("data-artifact-filter");
-        if (DRAWER_ARTIFACT_FILTERS.indexOf(f) < 0) return;
+        if (f !== "saved" && DRAWER_ARTIFACT_FILTERS.indexOf(f) < 0) return;
         state.panelArtifactFilter = f;
         state.panelArtifactIdx = 0;
         renderArtifactsPanel();
@@ -44388,6 +44400,15 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     if (el.artifactNextBtn) el.artifactNextBtn.addEventListener("click", function () { stepArtifacts(1); });
     if (el.artifactsStrip) {
       el.artifactsStrip.addEventListener("click", function (ev) {
+        const starBtn = ev.target.closest('[data-artifact-action="toggle-save"]');
+        if (starBtn && window.WolfeDenArtifactsSavedUI) {
+          ev.stopPropagation();
+          const row = starBtn.closest(".artifact-chip-row");
+          const cEl = row && row.querySelector("[data-artifact-idx]");
+          const sArt = cEl ? window.WolfeDenArtifactsSavedUI.filterArtifacts(state.panelArtifacts, state.panelArtifactFilter)[Number(cEl.getAttribute("data-artifact-idx"))] : null;
+          if (sArt) window.WolfeDenArtifactsSavedUI.toggleSaveArtifact(sArt, starBtn, { sessionId: state.activeId || "", projectId: (state.activeMeta && state.activeMeta.project_id) || state.activeProjectId || "" });
+          return;
+        }
         const chip = ev.target.closest("[data-artifact-idx]");
         if (!chip) return;
         const idx = Number(chip.getAttribute("data-artifact-idx"));
@@ -44424,7 +44445,9 @@ html[data-layout="team-den"] .inbox-routine-toggle {
         const action = actBtn.getAttribute("data-artifact-action");
         const art = currentArtifact();
         if (!art) return;
-        if (action === "pin") {
+        if (action === "toggle-save" && window.WolfeDenArtifactsSavedUI) {
+          window.WolfeDenArtifactsSavedUI.toggleSaveArtifact(art, actBtn, { sessionId: state.activeId || "", projectId: (state.activeMeta && state.activeMeta.project_id) || state.activeProjectId || "" });
+        } else if (action === "pin") {
           togglePinCurrentArtifact();
         } else if (action === "close-doc") {
           closePersistedSidePanelDoc();
@@ -70656,6 +70679,10 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     openHtmlReportModal: openHtmlReportModal,
     openLocalFileModal: openLocalFileModal,
   };
+  if (window.WolfeDenArtifactsSavedUI && window.WolfeDenArtifactsSavedUI.onSavedChange) {
+    window.WolfeDenArtifactsSavedUI.onSavedChange(renderArtifactsPanel);
+    window.WolfeDenArtifactsSavedUI.loadSavedArtifacts();
+  }
   const visualInboxController = (window.WolfeDenVisualInbox && typeof window.WolfeDenVisualInbox.init === "function")
     ? window.WolfeDenVisualInbox.init(window._wolfedenInboxHost)
     : null;

@@ -1,0 +1,258 @@
+/* Unified Saved/Favorites & Shift-Lineage Artifacts UI (wp-06a.33 Slice C).
+ *
+ * Theme tokens only — zero hardcoded hex, rgb(), rgba(), or hsl() literals,
+ * ensuring dark, light, and custom WolfeDen themes stay in parity.
+ * Responsive across Desktop, iPad (<= 820px), and iOS (<= 640px).
+ */
+
+/* --- Star / Save toggle button (shared across Right-Sidebar & Inbox) --- */
+.artifact-star-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 4px 6px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface-2, var(--surface));
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color 0.14s ease, border-color 0.14s ease, background 0.14s ease, transform 0.1s ease;
+}
+
+.artifact-star-btn:hover:not(:disabled) {
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--border));
+  background: color-mix(in srgb, var(--warn) 10%, var(--surface));
+}
+
+.artifact-star-btn:focus-visible {
+  outline: 2px solid var(--warn);
+  outline-offset: 2px;
+}
+
+.artifact-star-btn:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.artifact-star-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.artifact-star-btn.is-saved {
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 55%, var(--border));
+  background: color-mix(in srgb, var(--warn) 14%, var(--surface));
+}
+
+.artifact-star-icon {
+  width: 14px;
+  height: 14px;
+  display: block;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: fill 0.14s ease;
+}
+
+.artifact-star-btn.is-saved .artifact-star-icon {
+  fill: currentColor;
+}
+
+/* --- Saved filter pill (Right-Sidebar & Inbox) --- */
+.artifact-filter-pill-saved.active,
+.inbox-chip-saved.active {
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 52%, var(--border));
+  background: color-mix(in srgb, var(--warn) 14%, var(--surface));
+}
+
+.artifact-saved-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  margin-left: 4px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  background: color-mix(in srgb, var(--warn) 18%, transparent);
+  color: var(--warn);
+}
+
+/* --- Right-Sidebar artifact chip row & star button --- */
+.artifact-chip-row {
+  position: relative;
+  display: inline-flex;
+  align-items: stretch;
+  flex: 0 0 auto;
+}
+
+.artifact-chip-row > .artifact-chip {
+  padding-right: 28px;
+}
+
+.artifact-chip-star {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  min-width: 22px;
+  min-height: 22px;
+  padding: 2px;
+  border-radius: 6px;
+  border-color: transparent;
+  background: transparent;
+}
+
+.artifact-chip-star .artifact-star-icon {
+  width: 13px;
+  height: 13px;
+}
+
+.artifact-chip-star:hover:not(:disabled),
+.artifact-chip-star.is-saved {
+  border-color: color-mix(in srgb, var(--warn) 48%, var(--border));
+  background: color-mix(in srgb, var(--warn) 12%, var(--surface));
+}
+
+.artifact-stage-star {
+  padding: 4px 8px;
+}
+
+/* --- Inbox sidebar card row & star button --- */
+.inbox-card-row {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  width: 100%;
+  min-width: 0;
+}
+
+.inbox-card-row > .inbox-card {
+  padding-right: 40px;
+}
+
+.inbox-card-star {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  min-width: 26px;
+  min-height: 26px;
+  padding: 3px;
+  border-radius: 7px;
+  border-color: transparent;
+  background: transparent;
+}
+
+.inbox-card-star:hover:not(:disabled),
+.inbox-card-star.is-saved {
+  border-color: color-mix(in srgb, var(--warn) 48%, var(--border));
+  background: color-mix(in srgb, var(--warn) 14%, var(--surface));
+}
+
+.inbox-viewer-star {
+  min-height: 30px;
+  padding: 4px 9px;
+}
+
+.inbox-saved-origin-pill {
+  display: inline-flex;
+  align-items: center;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--warn) 40%, var(--border));
+  background: color-mix(in srgb, var(--warn) 10%, var(--surface));
+  color: var(--warn);
+}
+
+.inbox-saved-doc-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 20px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.inbox-saved-doc-path {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--muted);
+  word-break: break-all;
+}
+
+/* --- Tablet / iPad responsive touch targets --- */
+@media (max-width: 820px) {
+  .artifact-star-btn,
+  .inbox-viewer-star,
+  .artifact-stage-star {
+    min-width: 36px;
+    min-height: 36px;
+  }
+
+  .artifact-chip-row > .artifact-chip {
+    padding-right: 36px;
+  }
+
+  .artifact-chip-star {
+    min-width: 30px;
+    min-height: 30px;
+  }
+
+  .inbox-card-row > .inbox-card {
+    padding-right: 48px;
+  }
+
+  .inbox-card-star {
+    min-width: 34px;
+    min-height: 34px;
+  }
+}
+
+/* --- Mobile / iOS responsive touch targets --- */
+@media (max-width: 640px) {
+  .artifact-star-btn,
+  .inbox-viewer-star,
+  .artifact-stage-star {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .artifact-chip-row > .artifact-chip {
+    padding-right: 42px;
+  }
+
+  .artifact-chip-star {
+    top: 2px;
+    right: 2px;
+    min-width: 36px;
+    min-height: 36px;
+  }
+
+  .inbox-card-row > .inbox-card {
+    padding-right: 52px;
+  }
+
+  .inbox-card-star {
+    top: 4px;
+    right: 4px;
+    min-width: 40px;
+    min-height: 40px;
+  }
+}

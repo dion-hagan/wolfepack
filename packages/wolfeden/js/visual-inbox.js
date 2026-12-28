@@ -248,13 +248,30 @@
     const list = Array.isArray(items) ? items : [];
     const o = opts && typeof opts === "object" ? opts : {};
     const kind = String(o.kind || "all").trim().toLowerCase();
+    const savedOnly = Boolean(o.savedOnly) || kind === "saved";
+    const savedKeysSet = o.savedKeys instanceof Set
+      ? o.savedKeys
+      : (Array.isArray(o.savedKeys) ? new Set(o.savedKeys.map(function (k) { return String(k || "").trim(); })) : null);
+    const isSavedFn = typeof o.isSaved === "function" ? o.isSaved : null;
     const unreadOnly = Boolean(o.unreadOnly);
     const projectId = String(o.projectId || "").trim();
     const search = String(o.search || "").trim().toLowerCase();
 
     return list.filter(function (item) {
       if (!item || typeof item !== "object") return false;
-      if (kind && kind !== "all") {
+      if (savedOnly) {
+        let hit = false;
+        if (isSavedFn) {
+          hit = Boolean(isSavedFn(item));
+        } else if (savedKeysSet) {
+          const k1 = String(item.artifact_key || item.artifactKey || "").trim();
+          const k2 = String(item.id || "").trim();
+          hit = Boolean((k1 && savedKeysSet.has(k1)) || (k2 && savedKeysSet.has(k2)));
+        } else {
+          hit = Boolean(item.saved);
+        }
+        if (!hit) return false;
+      } else if (kind && kind !== "all") {
         const ik = String(item.kind || "").trim().toLowerCase();
         if (ik !== kind) return false;
       }
@@ -364,6 +381,108 @@
     let latestUnreadId = "";
     let selectedId = "";
     let pendingOutputId = "";
+    let savedStubItems = [];
+    let unsubSaved = null;
+    function getSavedUI() {
+      if (h.savedUI && typeof h.savedUI === "object") return h.savedUI;
+      const g = (typeof window !== "undefined" && window) ? window : (typeof globalThis !== "undefined" ? globalThis : null);
+      return (g && g.WolfeDenArtifactsSavedUI) || null;
+    }
+    function isItemSaved(item) {
+      if (!item || typeof item !== "object") return false;
+      const sui = getSavedUI();
+      if (sui && typeof sui.isArtifactSaved === "function") return Boolean(sui.isArtifactSaved(item));
+      return Boolean(item.saved);
+    }
+    function renderStarHtml(item, ctx) {
+      const sui = getSavedUI();
+      if (sui && typeof sui.renderStarButtonHtml === "function") {
+        return sui.renderStarButtonHtml(item, { context: ctx, showLabel: ctx === "inbox-viewer" });
+      }
+      const saved = isItemSaved(item);
+      const key = String((item && (item.artifact_key || item.id)) || "");
+      const title = String((item && item.title) || "artifact");
+      const cls = ctx === "inbox-viewer" ? " inbox-viewer-star" : " inbox-card-star";
+      return (
+        '<button type="button" class="artifact-star-btn' + (saved ? " is-saved" : "") + cls + '"' +
+          ' data-artifact-action="toggle-save" data-artifact-star-key="' + escapeHtml(key) + '"' +
+          ' aria-pressed="' + (saved ? "true" : "false") + '"' +
+          ' aria-label="' + escapeHtml((saved ? "Unsave " : "Save ") + title) + '"' +
+          ' title="' + escapeHtml(saved ? "Remove from Saved" : "Save to Favorites") + '">' +
+          (saved ? "&#9733;" : "&#9734;") +
+        "</button>"
+      );
+    }
+    function buildSavedStubItem(rec) {
+      if (!rec || typeof rec !== "object") return null;
+      const key = String(rec.artifact_key || "").trim();
+      if (!key) return null;
+      const metaObj = rec.meta && typeof rec.meta === "object" ? rec.meta : {};
+      const rawType = String(rec.type || "other").trim().toLowerCase();
+      const mappedKind = (rawType === "svg" || rawType === "html")
+        ? "html"
+        : (rawType === "image" ? "image" : (rawType === "pdf" ? "pdf" : "markdown"));
+      return {
+        id: key,
+        artifact_key: key,
+        kind: mappedKind,
+        saved_raw_type: rawType,
+        saved_kind_label: rawType.toUpperCase(),
+        title: String(rec.title || key),
+        thread_id: String(rec.session_id || ""),
+        session_id: String(rec.session_id || ""),
+        project_id: String(rec.project_id || ""),
+        project_name: String(metaObj.project_name || ""),
+        thread_title: String(metaObj.thread_title || ""),
+        file_path: String(rec.path || ""),
+        preview_url: String(metaObj.preview_url || ""),
+        summary: String(metaObj.summary || ""),
+        created_at: rec.saved_at || "",
+        reviewed: true,
+        curated: true,
+        saved: true,
+        savedOnlyStub: true,
+      };
+    }
+    function getVisibleItems(st) {
+      const stateObj = st && typeof st === "object" ? st : getState();
+      const kind = String(stateObj.inboxFilter || "all").trim().toLowerCase();
+      if (kind !== "saved") {
+        savedStubItems = [];
+        return items;
+      }
+      const sui = getSavedUI();
+      const matched = filterInboxItems(items, {
+        savedOnly: true,
+        unreadOnly: Boolean(stateObj.inboxUnreadOnly),
+        projectId: String(stateObj.inboxProjectId || "").trim(),
+        search: String(stateObj.inboxSearch || "").trim(),
+        isSaved: function (it) { return isItemSaved(it); },
+      });
+      const seenKeys = new Set();
+      for (let i = 0; i < matched.length; i += 1) {
+        const mk = String(matched[i].artifact_key || matched[i].id || "").trim();
+        if (mk) seenKeys.add(mk);
+      }
+      const stubs = [];
+      if (sui && typeof sui.getSavedRecords === "function" && !stateObj.inboxUnreadOnly) {
+        const recs = sui.getSavedRecords({ projectId: String(stateObj.inboxProjectId || "").trim() });
+        for (let j = 0; j < recs.length; j += 1) {
+          const stub = buildSavedStubItem(recs[j]);
+          if (!stub || seenKeys.has(stub.artifact_key)) continue;
+          seenKeys.add(stub.artifact_key);
+          stubs.push(stub);
+        }
+      }
+      savedStubItems = stubs.length
+        ? filterInboxItems(stubs, {
+          savedOnly: false,
+          projectId: String(stateObj.inboxProjectId || "").trim(),
+          search: String(stateObj.inboxSearch || "").trim(),
+        })
+        : [];
+      return matched.concat(savedStubItems);
+    }
     // Monotonic loader (wp-fat.7): a newer list fetch supersedes and aborts the
     // previous one, so a slow stale response can never clobber fresher data.
     const inboxLoader = makeLoader("visualInbox");
@@ -397,7 +516,10 @@
       const key = String(id || "");
       if (!key) return null;
       for (let i = 0; i < items.length; i += 1) {
-        if (items[i] && String(items[i].id || "") === key) return items[i];
+        if (items[i] && (String(items[i].id || "") === key || String(items[i].artifact_key || "") === key)) return items[i];
+      }
+      for (let j = 0; j < savedStubItems.length; j += 1) {
+        if (savedStubItems[j] && (String(savedStubItems[j].id || "") === key || String(savedStubItems[j].artifact_key || "") === key)) return savedStubItems[j];
       }
       return null;
     }
@@ -450,7 +572,9 @@
 
     function buildOutputsUrl(st, summaryOnly) {
       const params = [];
-      const kind = String(st.inboxFilter || "all").trim().toLowerCase() || "all";
+      const rawKind = String(st.inboxFilter || "all").trim().toLowerCase() || "all";
+      const isSavedView = rawKind === "saved";
+      const kind = isSavedView ? "all" : rawKind;
       params.push("kind=" + encodeURIComponent(kind));
       params.push("status=" + encodeURIComponent(st.inboxUnreadOnly ? "unread" : "all"));
       const pid = String(st.inboxProjectId || "").trim();
@@ -461,7 +585,7 @@
         params.push("summary_only=1");
         params.push("limit=1");
       } else {
-        if (Boolean(st.inboxIncludeAll)) {
+        if (Boolean(st.inboxIncludeAll) || isSavedView) {
           params.push("include_all=1");
         }
         params.push("limit=80");
@@ -515,17 +639,23 @@
       const listEl = els.inboxSidebarList;
       if (!listEl) return;
       const st = getState();
-      if (!items.length) {
+      const visibleItems = getVisibleItems(st);
+      if (!visibleItems.length) {
+        const isSavedView = String(st.inboxFilter || "").trim().toLowerCase() === "saved";
         const filtered = hasActiveFilters(st);
         const hasHiddenRoutine = !filtered && !includeAll && filteredOutCount > 0;
-        const title = filtered
-          ? "No matching outputs"
-          : (hasHiddenRoutine ? "Only routine status cards" : "Your output queue is calm");
-        const msg = filtered
-          ? "Adjust or clear your filters to see other deliverables in the Inbox."
-          : (hasHiddenRoutine
-            ? "Routine status cards are hidden by default (" + filteredOutCount + " hidden). Toggle Show routine status above to inspect them."
-            : "HTML report cards, image renders, PDFs, and Markdown specs from your threads will appear here for quick review.");
+        const title = isSavedView
+          ? "No saved items yet"
+          : (filtered
+            ? "No matching outputs"
+            : (hasHiddenRoutine ? "Only routine status cards" : "Your output queue is calm"));
+        const msg = isSavedView
+          ? "Star any artifact or document in Inbox or a thread's Artifacts panel to pin it here across shifts and devices."
+          : (filtered
+            ? "Adjust or clear your filters to see other deliverables in the Inbox."
+            : (hasHiddenRoutine
+              ? "Routine status cards are hidden by default (" + filteredOutCount + " hidden). Toggle Show routine status above to inspect them."
+              : "HTML report cards, image renders, PDFs, and Markdown specs from your threads will appear here for quick review."));
         listEl.innerHTML =
           '<div class="inbox-sidebar-empty">' +
             "<strong>" + escapeHtml(title) + "</strong>" +
@@ -534,9 +664,10 @@
         return;
       }
 
-      const html = items.map(function (item) {
+      const html = visibleItems.map(function (item) {
         const id = String(item.id || "");
         const meta = getKindMeta(item.kind);
+        const badgeLabel = String(item.saved_kind_label || meta.label);
         const unread = !item.reviewed;
         const active = id && id === selectedId;
         const timeStr = formatLocalTimestamp(item.created_at);
@@ -549,21 +680,25 @@
           ? attributionParts.join('<span class="inbox-card-sep" aria-hidden="true">&middot;</span>')
           : '<span class="inbox-card-thread">' + escapeHtml(meta.fullLabel) + "</span>";
         return (
-          '<button type="button" class="inbox-card' +
-            (unread ? " is-unread" : "") +
-            (active ? " is-active" : "") +
-            '" data-inbox-item-id="' + escapeHtml(id) + '" aria-current="' + (active ? "true" : "false") + '">' +
-            '<div class="inbox-card-top">' +
-              '<span class="inbox-card-badges">' +
-                '<span class="inbox-kind-badge ' + escapeHtml(meta.cls) + '">' + escapeHtml(meta.label) + "</span>" +
-                (item.curated === false ? '<span class="inbox-status-pill">Status</span>' : "") +
-                (unread ? '<span class="inbox-unread-dot" aria-label="Unread"></span>' : "") +
-              "</span>" +
-              (timeStr ? '<span class="inbox-card-time">' + escapeHtml(timeStr) + "</span>" : "") +
-            "</div>" +
-            '<div class="inbox-card-title">' + escapeHtml(item.title || meta.fullLabel) + "</div>" +
-            '<div class="inbox-card-meta">' + attribution + "</div>" +
-          "</button>"
+          '<div class="inbox-card-row">' +
+            '<button type="button" class="inbox-card' +
+              (unread ? " is-unread" : "") +
+              (active ? " is-active" : "") +
+              '" data-inbox-item-id="' + escapeHtml(id) + '" aria-current="' + (active ? "true" : "false") + '">' +
+              '<div class="inbox-card-top">' +
+                '<span class="inbox-card-badges">' +
+                  '<span class="inbox-kind-badge ' + escapeHtml(meta.cls) + '">' + escapeHtml(badgeLabel) + "</span>" +
+                  (item.savedOnlyStub ? '<span class="inbox-saved-origin-pill">Saved</span>' : "") +
+                  (item.curated === false ? '<span class="inbox-status-pill">Status</span>' : "") +
+                  (unread ? '<span class="inbox-unread-dot" aria-label="Unread"></span>' : "") +
+                "</span>" +
+                (timeStr ? '<span class="inbox-card-time">' + escapeHtml(timeStr) + "</span>" : "") +
+              "</div>" +
+              '<div class="inbox-card-title">' + escapeHtml(item.title || meta.fullLabel) + "</div>" +
+              '<div class="inbox-card-meta">' + attribution + "</div>" +
+            "</button>" +
+            renderStarHtml(item, "inbox-row") +
+          "</div>"
         );
       }).join("");
       listEl.innerHTML = html;
@@ -603,11 +738,13 @@
       const stage = els.inboxStageBody;
       if (!stage) return;
       const st = getState();
-      if (!items.length) {
+      const visibleItems = getVisibleItems(st);
+      if (!visibleItems.length) {
         stage.innerHTML = buildEmptyStageHtml(hasActiveFilters(st), includeAll ? 0 : filteredOutCount);
         return;
       }
-      const item = findItemById(selectedId) || items[0];
+      const selectedMatch = findItemById(selectedId);
+      const item = (selectedMatch && visibleItems.indexOf(selectedMatch) >= 0) ? selectedMatch : visibleItems[0];
       if (!item) {
         stage.innerHTML = buildEmptyStageHtml(hasActiveFilters(st), includeAll ? 0 : filteredOutCount);
         return;
@@ -615,6 +752,7 @@
       selectedId = String(item.id || "");
       const kind = String(item.kind || "html").trim().toLowerCase();
       const meta = getKindMeta(kind);
+      const badgeLabel = String(item.saved_kind_label || meta.label);
       const unread = !item.reviewed;
       const mode = viewModeById.get(selectedId) || "preview";
       const zoom = imageZoomById.get(selectedId) || "fit";
@@ -632,7 +770,7 @@
       if (timeStr) metaChips.push('<span class="inbox-viewer-time">' + escapeHtml(timeStr) + "</span>");
 
       let segHtml = "";
-      if (kind === "html" || kind === "markdown") {
+      if (!item.savedOnlyStub && (kind === "html" || kind === "markdown")) {
         segHtml =
           '<div class="inbox-viewer-seg" role="tablist" aria-label="View mode">' +
             '<button type="button" role="tab" class="inbox-viewer-seg-btn' + (mode === "preview" ? " active" : "") + '" aria-selected="' + (mode === "preview" ? "true" : "false") + '" data-inbox-mode="preview">Preview</button>' +
@@ -640,27 +778,36 @@
           "</div>";
       }
 
+      const starBtn = renderStarHtml(item, "inbox-viewer");
       const reviewLabel = unread ? "Mark Reviewed" : "Mark Unread";
-      const reviewBtn =
-        '<button type="button" class="inbox-viewer-btn' + (unread ? " is-primary" : "") + '" data-inbox-action="toggle-review" aria-pressed="' + (unread ? "false" : "true") + '">' +
+      const reviewBtn = item.savedOnlyStub
+        ? ""
+        : ('<button type="button" class="inbox-viewer-btn' + (unread ? " is-primary" : "") + '" data-inbox-action="toggle-review" aria-pressed="' + (unread ? "false" : "true") + '">' +
           escapeHtml(reviewLabel) +
-        "</button>";
+        "</button>");
       const jumpBtn =
         '<button type="button" class="inbox-viewer-btn" data-inbox-action="jump-thread"' + (hasThread ? "" : " disabled") + ">Jump to Thread</button>";
 
       let expandBtn = "";
-      if (kind === "html") {
+      if (!item.savedOnlyStub && kind === "html") {
         expandBtn = '<button type="button" class="inbox-viewer-btn" data-inbox-action="expand">Expand</button>';
-      } else if (kind === "image") {
+      } else if (!item.savedOnlyStub && kind === "image") {
         expandBtn = '<button type="button" class="inbox-viewer-btn" data-inbox-action="expand">Expand</button>';
       } else if (kind === "pdf") {
         expandBtn = '<button type="button" class="inbox-viewer-btn" data-inbox-action="expand">Open</button>';
-      } else if (kind === "markdown" && item.file_path) {
+      } else if (item.file_path) {
         expandBtn = '<button type="button" class="inbox-viewer-btn" data-inbox-action="expand">Open</button>';
       }
 
       let stageBodyHtml = "";
-      if (kind === "html") {
+      if (item.savedOnlyStub) {
+        stageBodyHtml =
+          '<div class="inbox-saved-doc-card">' +
+            "<div><strong>" + escapeHtml(item.title || "Saved Artifact") + "</strong></div>" +
+            (item.summary ? ("<p>" + escapeHtml(item.summary) + "</p>") : "<p>Saved from a thread's Artifacts panel. Jump to the thread or open the file to inspect the full deliverable.</p>") +
+            (item.file_path ? ('<div class="inbox-saved-doc-path">' + escapeHtml(item.file_path) + "</div>") : "") +
+          "</div>";
+      } else if (kind === "html") {
         const rawHtml = String(item.html_content || "");
         const lang = String(item.lang || "html");
         if (mode === "source") {
@@ -721,8 +868,9 @@
           '<header class="inbox-viewer-header">' +
             '<div class="inbox-viewer-heading">' +
               '<div class="inbox-viewer-title-row">' +
-                '<span class="inbox-kind-badge ' + escapeHtml(meta.cls) + '">' + escapeHtml(meta.label) + "</span>" +
+                '<span class="inbox-kind-badge ' + escapeHtml(meta.cls) + '">' + escapeHtml(badgeLabel) + "</span>" +
                 '<h2 class="inbox-viewer-title">' + escapeHtml(item.title || meta.fullLabel) + "</h2>" +
+                (item.savedOnlyStub ? '<span class="inbox-saved-origin-pill">Saved</span>' : "") +
                 (item.curated === false ? '<span class="inbox-status-pill">Routine status</span>' : "") +
                 (unread ? '<span class="inbox-viewer-unread-pill">Unread</span>' : "") +
               "</div>" +
@@ -730,6 +878,7 @@
             "</div>" +
             '<div class="inbox-viewer-actions">' +
               segHtml +
+              starBtn +
               reviewBtn +
               jumpBtn +
               expandBtn +
@@ -915,6 +1064,11 @@
       const st = getState();
       if (typeof fetch !== "function") return Promise.resolve();
       const summaryOnly = Boolean(o.silent && st.view !== "inbox");
+      const isSavedView = String(st.inboxFilter || "").trim().toLowerCase() === "saved";
+      const sui = getSavedUI();
+      if (!summaryOnly && isSavedView && sui && typeof sui.loadSavedArtifacts === "function") {
+        sui.loadSavedArtifacts({ force: true });
+      }
       const ticket = inboxLoader.next();
       const url = buildOutputsUrl(st, summaryOnly);
       return fetchJson(url, { headers: { Accept: "application/json" }, signal: ticket.signal })
@@ -1105,6 +1259,23 @@
 
     if (els.inboxSidebarList) {
       els.inboxSidebarList.addEventListener("click", function (ev) {
+        const starBtn = ev.target && ev.target.closest ? ev.target.closest('[data-artifact-action="toggle-save"]') : null;
+        if (starBtn) {
+          if (typeof ev.stopPropagation === "function") ev.stopPropagation();
+          const row = starBtn.closest ? starBtn.closest(".inbox-card-row") : null;
+          const cardEl = row && row.querySelector ? row.querySelector("[data-inbox-item-id]") : null;
+          const itemId = (cardEl && cardEl.getAttribute("data-inbox-item-id")) || starBtn.getAttribute("data-artifact-star-key") || "";
+          const targetItem = findItemById(itemId);
+          const sui = getSavedUI();
+          if (targetItem && sui && typeof sui.toggleSaveArtifact === "function") {
+            const st = getState();
+            sui.toggleSaveArtifact(targetItem, starBtn, {
+              projectId: targetItem.project_id || String(st.inboxProjectId || "").trim(),
+              sessionId: targetItem.thread_id || targetItem.session_id || "",
+            });
+          }
+          return;
+        }
         const card = ev.target && ev.target.closest ? ev.target.closest("[data-inbox-item-id]") : null;
         if (!card) return;
         const cid = card.getAttribute("data-inbox-item-id") || "";
@@ -1140,6 +1311,20 @@
           return;
         }
 
+        const starBtn = target.closest('[data-artifact-action="toggle-save"]');
+        if (starBtn) {
+          if (typeof ev.stopPropagation === "function") ev.stopPropagation();
+          const item = findItemById(selectedId);
+          const sui = getSavedUI();
+          if (item && sui && typeof sui.toggleSaveArtifact === "function") {
+            const st = getState();
+            sui.toggleSaveArtifact(item, starBtn, {
+              projectId: item.project_id || String(st.inboxProjectId || "").trim(),
+              sessionId: item.thread_id || item.session_id || "",
+            });
+          }
+          return;
+        }
         const actionEl = target.closest("[data-inbox-action]");
         if (!actionEl) return;
         const action = actionEl.getAttribute("data-inbox-action") || "";
@@ -1202,6 +1387,19 @@
     }
 
     syncCuratedUi(getState());
+    const initSavedUI = getSavedUI();
+    if (initSavedUI && typeof initSavedUI.onSavedChange === "function") {
+      unsubSaved = initSavedUI.onSavedChange(function () {
+        const st = getState();
+        if (st.view === "inbox" || (els.inboxSidebarList && els.inboxSidebarList.innerHTML)) {
+          renderSidebarList();
+          renderViewer();
+        }
+      });
+      if (typeof initSavedUI.loadSavedArtifacts === "function" && typeof initSavedUI.isLoaded === "function" && !initSavedUI.isLoaded()) {
+        initSavedUI.loadSavedArtifacts();
+      }
+    }
 
     return {
       refresh: refresh,
@@ -1212,9 +1410,11 @@
       markAllRead: markAllRead,
       clearFilters: clearFilters,
       closeLightbox: closeLightbox,
+      dispose: function () { if (unsubSaved) { unsubSaved(); unsubSaved = null; } },
       getLatestUnreadId: function () { return latestUnreadId; },
       getSelectedId: function () { return selectedId; },
       getItems: function () { return items.slice(); },
+      getVisibleItems: function () { return getVisibleItems(getState()).slice(); },
       getUnreadCount: function () { return unreadCount; },
     };
   }
