@@ -38,6 +38,13 @@ class _FakeHandler(_server.WolfeDenHandler):
     def __init__(self, path="", body_bytes=b"", headers=None):
         self.path = path
         self.headers = dict(headers or {})
+        if headers is None:
+            # headers=None models the owner's browser posting to the UI; tests that
+            # mean an agent or an anonymous caller pass headers explicitly. H9
+            # (wp-h9q.2) gates every mutating route behind the per-process Human
+            # session token, so a tokenless owner request would 401 before the
+            # handler under test runs.
+            self.headers[_server.HUMAN_SESSION_HEADER] = _server.get_human_session_token()
         if body_bytes and "Content-Length" not in self.headers:
             self.headers["Content-Length"] = str(len(body_bytes))
         self.rfile = io.BytesIO(body_bytes)

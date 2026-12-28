@@ -423,7 +423,15 @@ class _HermeticMultipackBase(unittest.TestCase):
 
     def _req(self, method: str, path: str, body=None, *, headers=None):
         url = self.base_url + path
-        req_headers = dict(headers or {})
+        if headers is None:
+            # headers=None models the owner's browser driving the UI; tests that mean
+            # an agent or an anonymous caller pass headers explicitly (e.g. the
+            # Bearer/Den Lead headers below). H9 (wp-h9q.2) gates every mutating
+            # route behind the per-process Human session token, so a tokenless owner
+            # request would 401 before reaching the handler under test.
+            req_headers = {_server.HUMAN_SESSION_HEADER: _server.get_human_session_token()}
+        else:
+            req_headers = dict(headers)
         data = None
         if body is not None:
             data = json.dumps(body).encode("utf-8")

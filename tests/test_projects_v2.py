@@ -734,7 +734,12 @@ class _ProjectHTTPCase(unittest.TestCase):
 
     def _req(self, method, path, body=None, timeout=15):
         data = json.dumps(body).encode("utf-8") if body is not None else None
-        headers = {"Content-Type": "application/json"} if data is not None else {}
+        # These fixtures model the owner's browser driving the UI. H9 (wp-h9q.2)
+        # gates every mutating route behind the per-process Human session token,
+        # so a tokenless owner request would 401 before reaching the handler.
+        headers = {_server.HUMAN_SESSION_HEADER: _server.get_human_session_token()}
+        if data is not None:
+            headers["Content-Type"] = "application/json"
         req = urllib.request.Request(self.base + path, data=data, headers=headers, method=method)
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
