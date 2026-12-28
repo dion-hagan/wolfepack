@@ -273,6 +273,12 @@ the `source-index` skill (`skills/source-index/SKILL.md`):
   (`source-index: error: ...`, exit 1) on unsupported or unreadable files rather than emitting
   partial output.
 
+## 14. Lead Alpha Specialist Delegation & Provider-Neutral Session Bootstrap
+
+- **Specialist delegation:** every Project Lead Alpha delegates domain work to registered specialist Alphas (`domain_alphas` / label affinity) before building directly, retaining durable Initiative & Bead ownership, shared fleet capacity/priority coordination and clean fallback to own Betas/Pups when no eligible specialist is registered or online. Only the Lead Alpha routes to specialists, never Betas/Pups.
+- **Bootstrap contract v1:** fresh init, shift rotation, failover/takeover or Pulse auto-resume inject a provider-neutral bootstrap manifest (durable Beads, commitments, pending decisions, unread inbox count, critical role checklist); read AGENTS.md (provider equivalent), RULES.md, MEMORY.md before acting; verify against the manifest; cite Bead IDs inline; surface CEO decisions via #den with stable commitment_id/card_key; never end a headless turn with a dangling background task.
+- **Safe handoff & roster hygiene:** preserve role/seat boundaries on handoff; verify live roster/pack seats, not an assumed provider or persona; sync standing-rule changes across all providers via `sync-skills.py --check`.
+
 ## Fast Escalation (No Wheel-Spinning)
 
 A stuck agent that keeps retrying the same failing command burns the whole team's budget and delays every

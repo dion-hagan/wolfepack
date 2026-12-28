@@ -44,6 +44,27 @@ import server  # noqa: E402
 
 RULE_ONE_SNIPPET = "Alphas Delegate"
 
+# wp-4y0.48 final closure slice: the standing-rules template's section 14
+# (universal Lead Alpha specialist delegation + provider-neutral session
+# bootstrap) must survive the fan-out into every provider's standing-rules
+# copy. Substrings are chosen to survive <wolfepack-path> rendering.
+SECTION_14_HEADING = (
+    "## 14. Lead Alpha Specialist Delegation & "
+    "Provider-Neutral Session Bootstrap"
+)
+SECTION_14_NEEDLES = (
+    SECTION_14_HEADING,
+    "delegates domain work to registered specialist Alphas",
+    "(`domain_alphas` / label affinity)",
+    "provider-neutral bootstrap manifest",
+    "durable Beads, commitments, pending decisions, unread inbox count",
+    "cite Bead IDs inline",
+    "dangling background task",
+    "preserve role/seat boundaries on handoff",
+    "sync standing-rule changes across all providers",
+    "sync-skills.py --check",
+)
+
 
 class TestSyncSkills(unittest.TestCase):
     def test_all_repo_skills_validate_cleanly(self):
@@ -234,6 +255,56 @@ class TestSyncSkills(unittest.TestCase):
                     check_only=True,
                 )["ok"]
             )
+
+    def test_section_14_fans_out_cleanly_to_claude_antigravity_and_codex(self):
+        """wp-4y0.48: the standing-rules template's section 14 rules (universal
+        Lead Alpha specialist delegation + provider-neutral session bootstrap)
+        reach all three provider targets through a hermetic sync, rendered
+        cleanly and drift-free."""
+        with tempfile.TemporaryDirectory() as td:
+            tmp = pathlib.Path(td)
+            claude_home = tmp / "claude"
+            gemini_cfg = tmp / "gemini-config"
+            codex_home = tmp / "codex"
+            codex_home.mkdir()
+
+            rep = sync_skills_mod.sync_skills(
+                repo_dir=REPO_ROOT,
+                claude_home=claude_home,
+                gemini_config=gemini_cfg,
+                codex_home=codex_home,
+            )
+            self.assertTrue(rep["ok"], rep.get("validation_errors"))
+            self.assertEqual(rep["targets"], ["claude", "antigravity", "codex"])
+
+            standing_rules = (
+                ("claude", claude_home / "rules" / "wolfepack-standing-rules.md"),
+                (
+                    "antigravity",
+                    gemini_cfg / "plugins" / "wolfepack" / "rules" / "AGENTS.md",
+                ),
+                ("codex", codex_home / "AGENTS.md"),
+            )
+            for name, path in standing_rules:
+                with self.subTest(target=name):
+                    self.assertTrue(path.is_file(), f"{name} standing rules missing")
+                    raw = path.read_bytes()
+                    self.assertFalse(raw.startswith(b"\xef\xbb\xbf"), f"{name} copy carries a BOM")
+                    self.assertNotIn(b"\r\n", raw, f"{name} copy is not LF-only")
+                    text = raw.decode("utf-8")
+                    for needle in SECTION_14_NEEDLES:
+                        self.assertIn(needle, text, f"section 14 needle missing for {name}")
+                    self.assertNotIn("<wolfepack-path>", text)
+
+            # The fresh fan-out is drift-free immediately after the sync.
+            post = sync_skills_mod.sync_skills(
+                repo_dir=REPO_ROOT,
+                claude_home=claude_home,
+                gemini_config=gemini_cfg,
+                codex_home=codex_home,
+                check_only=True,
+            )
+            self.assertTrue(post["ok"])
 
     def test_codex_standing_rules_coexists_with_user_notes_and_memory_block(self):
         with tempfile.TemporaryDirectory() as td:

@@ -34,6 +34,11 @@ F. Determinism: identical inputs produce byte-identical payloads; input
 G. Purity and privacy: the module imports nothing beyond stdlib + the
    guarded ``prompt_reminders`` sibling; no home-dir tokens, drive paths,
    emails or personal paths anywhere in the canonical checklist wording.
+H. Repo-global standing-rules template (wp-4y0.48 final closure slice):
+   section 14 of ``templates/antigravity-plugin-AGENTS.md`` carries the
+   universal Lead Alpha specialist delegation and the provider-neutral
+   bootstrap contract rules between section 13 and the unnumbered Fast
+   Escalation section, with zero private-name, persona or local-path leaks.
 """
 
 from __future__ import annotations
@@ -904,6 +909,133 @@ class OptionalSectionShapeDiagnosticsTests(unittest.TestCase):
                 {"list": "optional_sections", "index": 2, "reason": "unnamed_section"},
             ],
         )
+
+
+# ---------------------------------------------------------------------------
+# H. Repo-global standing-rules template (final closure slice).
+# ---------------------------------------------------------------------------
+
+
+class StandingRulesTemplateSection14Tests(unittest.TestCase):
+    """Section 14 of ``templates/antigravity-plugin-AGENTS.md`` is the
+    platform-wide default: the universal Lead Alpha specialist delegation
+    and the provider-neutral session bootstrap contract, stated for every
+    project, provider and future installation -- ahead of the unnumbered
+    Fast Escalation section, with zero private/persona/local-path content.
+    """
+
+    TEMPLATE = ROOT / "templates" / "antigravity-plugin-AGENTS.md"
+
+    SECTION_HEADING = (
+        "## 14. Lead Alpha Specialist Delegation & "
+        "Provider-Neutral Session Bootstrap"
+    )
+
+    # Private/persona names assembled from Unicode code points so this test
+    # file itself never carries a literal private identifier -- the pattern
+    # established by tests/test_no_private_app_leaks.py.
+    _PRIVATE_NAMES = tuple(
+        "".join(chr(code) for code in seq)
+        for seq in (
+            (116, 111, 114, 105, 110),  # project-owner persona handle
+            (115, 97, 114, 97),  # voice persona handle
+            (100, 105, 111, 110),  # manager name
+        )
+    )
+
+    @classmethod
+    def setUpClass(cls):
+        cls.raw = cls.TEMPLATE.read_bytes()
+        cls.text = cls.raw.decode("utf-8")
+
+    def _section_slice(self):
+        start = self.text.index(self.SECTION_HEADING)
+        end = self.text.index("## Fast Escalation", start)
+        return self.text[start:end]
+
+    def test_section_14_present_and_ordered_before_fast_escalation(self):
+        idx_13 = self.text.find("## 13. Source-Index First")
+        idx_14 = self.text.find(self.SECTION_HEADING)
+        idx_fast = self.text.find("## Fast Escalation")
+        self.assertGreaterEqual(idx_13, 0)
+        self.assertGreater(idx_14, idx_13, "section 14 must follow section 13")
+        self.assertGreater(idx_fast, idx_14, "section 14 must precede Fast Escalation")
+
+    def test_section_14_carries_universal_specialist_delegation(self):
+        section = self._section_slice()
+        for needle in (
+            "every Project Lead Alpha delegates domain work to registered "
+            "specialist Alphas",
+            "(`domain_alphas` / label affinity)",
+            "before building directly",
+            "retaining durable Initiative & Bead ownership",
+            "shared fleet capacity/priority coordination",
+            "clean fallback to own Betas/Pups when no eligible specialist "
+            "is registered or online",
+            "Only the Lead Alpha routes to specialists, never Betas/Pups",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, section)
+
+    def test_section_14_carries_provider_neutral_bootstrap_contract(self):
+        section = self._section_slice()
+        for needle in (
+            "Bootstrap contract v1",
+            "fresh init, shift rotation, failover/takeover or Pulse "
+            "auto-resume",
+            "provider-neutral bootstrap manifest",
+            "(durable Beads, commitments, pending decisions, unread inbox "
+            "count, critical role checklist)",
+            "read AGENTS.md (provider equivalent), RULES.md, MEMORY.md "
+            "before acting",
+            "verify against the manifest",
+            "cite Bead IDs inline",
+            "surface CEO decisions via #den with stable "
+            "commitment_id/card_key",
+            "never end a headless turn with a dangling background task",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, section)
+
+    def test_section_14_carries_safe_handoff_and_roster_hygiene(self):
+        section = self._section_slice()
+        for needle in (
+            "preserve role/seat boundaries on handoff",
+            "verify live roster/pack seats, not an assumed provider or persona",
+            "sync standing-rule changes across all providers via "
+            "`sync-skills.py --check`",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, section)
+
+    def test_section_14_has_zero_private_persona_or_local_path_leaks(self):
+        section = self._section_slice()
+        # No Windows drive-letter roots. The lookbehind rejects a preceding
+        # letter/digit so URL schemes (``http://``, ``file:///``) never match.
+        self.assertIsNone(
+            re.search(r"(?<![A-Za-z0-9])[A-Za-z]:[\\/]", section),
+            "section 14 must not hardcode a local drive path",
+        )
+        # No user-specific Unix home paths.
+        self.assertIsNone(
+            re.search(r"/(?:home|Users)/[A-Za-z0-9._-]+", section),
+            "section 14 must not hardcode a local home path",
+        )
+        # No private persona names (word-bounded, case-insensitive).
+        for name in self._PRIVATE_NAMES:
+            pattern = re.compile(r"\b" + re.escape(name) + r"\b", re.IGNORECASE)
+            self.assertIsNone(
+                pattern.search(section),
+                "section 14 must not carry a private persona name",
+            )
+
+    def test_whole_template_never_carries_private_persona_names(self):
+        for name in self._PRIVATE_NAMES:
+            pattern = re.compile(r"\b" + re.escape(name) + r"\b", re.IGNORECASE)
+            self.assertIsNone(
+                pattern.search(self.text),
+                "the standing-rules template must stay persona-neutral",
+            )
 
 
 if __name__ == "__main__":
