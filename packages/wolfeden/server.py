@@ -56,6 +56,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 import providers as _providers  # noqa: E402
+import codex_launch as _codex_launch  # noqa: E402
 import council as _council  # noqa: E402
 import projects as _projects  # noqa: E402
 import bridge as _bridge  # noqa: E402
@@ -20205,12 +20206,21 @@ def _spawn_codex_run_thread(
         fallback_prompt_text = _strip_nul_bytes(fallback_prompt_text)
     if display_text is not None:
         display_text = _strip_nul_bytes(display_text)
+    # wp-36c.12 (AGY parity, fail closed): validate the working directory BEFORE
+    # any side effect (no RUNS_DIR mkdir, no events file, no meta write, no
+    # Popen). An empty/missing/non-directory cwd raises OSError -- the currency
+    # every HTTP-facing call site of this spawn catches (503 codex_cli_unavailable).
+    cwd = _codex_launch.validate_launch_cwd(cwd)
     meta_path = RUNS_DIR / ("%s.meta.json" % run_id)
     events_path = RUNS_DIR / ("%s.events.jsonl" % run_id)
     RUNS_DIR.mkdir(parents=True, exist_ok=True)
     now = _iso(_utcnow())
     codex_model = _providers.resolve_codex_model(model)
     codex_effort = _providers.resolve_codex_effort(effort)
+    # wp-36c.12 (AGY parity): effective extra writable directories from the
+    # user/project settings, passed via --add-dir on every launch (fresh and
+    # resume), computed once per spawn like _spawn_agy_run_thread.
+    codex_add_dirs = _permissions.get_effective_additional_dirs(cwd=cwd)
 
     # Credential-less Pup sandbox: same isolated per-run temp home as agy, but the
     # OpenAI key is re-allowed ONLY for a codex-provider model (mirrors
@@ -20253,33 +20263,19 @@ def _spawn_codex_run_thread(
         handle.write(json.dumps(ev_payload, ensure_ascii=False) + "\n")
 
     def _build_args(thread_arg):
-        # codex-cli 0.179.0 (wp-4y0.32): `--full-auto` was REMOVED. Approval is
-        # `-s read-only` for plan mode and `--approve-for-me` for the interactive
-        # tiers; manual/default get neither. On a resume these exec-level flags
-        # must come BEFORE `resume` (`codex exec resume` rejects
-        # --approve-for-me/-s), while --skip-git-repo-check/--json follow the
-        # thread id there but lead a fresh run.
-        if permission_mode == "plan":
-            approval_args = ["-s", "read-only"]
-        elif permission_mode in ("manual", "default"):
-            approval_args = []
-        else:
-            approval_args = ["--approve-for-me"]
-        model_args = []
-        if codex_model:
-            model_args += ["-m", codex_model]
-        if codex_effort:
-            model_args += ["-c", "model_reasoning_effort=%s" % codex_effort]
-        c = [codex_bin, "exec"]
-        if _providers.is_valid_uuid(thread_arg):
-            c += approval_args
-            c += ["resume", str(thread_arg).strip(), "--skip-git-repo-check", "--json"]
-        else:
-            c += ["--skip-git-repo-check", "--json"]
-            c += approval_args
-        c += model_args
-        c.append("-")
-        return c
+        # wp-36c.12: argv assembly and the fail-closed permission-tier mapping
+        # live in codex_launch.py (AGY parity: -C cwd, --add-dir, sandbox
+        # tiers). thread_arg is a validated codex thread id or None (None ->
+        # fresh run); the exec-level-flag ordering rules are documented there.
+        return _codex_launch.build_codex_exec_args(
+            codex_bin=codex_bin,
+            permission_mode=permission_mode,
+            cwd=cwd,
+            additional_dirs=codex_add_dirs,
+            model=codex_model,
+            effort=codex_effort,
+            thread_id=thread_arg,
+        )
 
     def _popen(argv, stdin_text):
         kw = {
