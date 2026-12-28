@@ -274,7 +274,10 @@ class _HermeticDenLeadMixin:
             mock.patch.object(
                 _providers,
                 "resolve_execution_route",
-                side_effect=lambda model, routing_policy=None: {
+                # server.py now also passes engine_mode=... (and friends) through to
+                # the resolver; absorb extra kwargs so this fixture cannot drift
+                # behind the real signature (wp-4y0.58).
+                side_effect=lambda model, routing_policy=None, **kwargs: {
                     "effective_model": model,
                     "resolved_route": model,
                     "transport": "openrouter_ccr",
@@ -1259,10 +1262,41 @@ try:
 except Exception:
     sync_playwright = None
 
+_PW_BROWSER_MISSING = None  # cached result of _playwright_browser_missing()
+
+
+def _playwright_browser_missing() -> bool:
+    """True only when the headless chromium executable itself is not installed.
+
+    Sandboxed runs can have the playwright package but no browser download
+    (``playwright install``), so launch raises "Executable doesn't exist ...
+    chrome-headless-shell.exe". Probe once (result cached): a successful probe
+    launch is closed again immediately; ONLY the missing-executable error
+    counts as unavailable, so any other launch failure still surfaces as a
+    real test error instead of a silent skip.
+    """
+    global _PW_BROWSER_MISSING
+    if _PW_BROWSER_MISSING is None:
+        if sync_playwright is None:
+            _PW_BROWSER_MISSING = False
+        else:
+            try:
+                with sync_playwright() as pw:
+                    pw.chromium.launch(headless=True).close()
+                _PW_BROWSER_MISSING = False
+            except Exception as exc:
+                _PW_BROWSER_MISSING = "Executable doesn't exist" in str(exc)
+    return _PW_BROWSER_MISSING
+
 
 @unittest.skipIf(sync_playwright is None, "playwright not installed")
 class TestDenLeadPlaywrightE2E(_HermeticDenLeadMixin, unittest.TestCase):
     def setUp(self):
+        # Skip before anything starts: a failed launch inside setUp would leak
+        # the playwright greenlet loop into the next test (sync-API-in-asyncio
+        # error) since tearDown never runs after a setUp failure.
+        if _playwright_browser_missing():
+            self.skipTest("chromium headless shell not installed (run `playwright install`)")
         super().setUp()
         self.proj_a, _ = _projects.create_project({
             "name": "WolfePack",

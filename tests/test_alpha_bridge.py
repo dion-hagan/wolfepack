@@ -167,7 +167,14 @@ class _HermeticM3Mixin:
 
     def _req(self, method: str, path: str, body=None, *, headers=None):
         url = self.base_url + path
-        req_headers = dict(headers or {})
+        if headers is None:
+            # headers=None models a Human/CEO browser request; agents pass explicit
+            # headers. H9 gates every mutating route behind the human session token
+            # (or a Bearer agent token), and the bridge audit log refuses anonymous
+            # readers, so tokenless owner-browser calls would 401.
+            req_headers = {_server.HUMAN_SESSION_HEADER: _server.get_human_session_token()}
+        else:
+            req_headers = dict(headers)
         data = None
         if body is not None:
             data = json.dumps(body).encode("utf-8")
@@ -840,18 +847,22 @@ class TestAlphaBridgeHTTP(_HermeticM3Mixin, unittest.TestCase):
 
     def test_unauthenticated_thread_header_spoofing_and_self_or_orphan_dispatch_rejected(self):
         # Spoofing a Lead Alpha's thread ID via X-WolfeDen-Thread-Id without a Bearer token
-        # MUST be rejected with 401 bridge_auth_required across all 5 bridge endpoints.
+        # MUST be rejected with 401 across all 5 bridge endpoints. H9 note: the central
+        # mutation-auth wall now refuses POSTs first (code "human_auth_required") before
+        # the bridge handler runs, while GETs still reach the bridge handler's own auth
+        # (code "bridge_auth_required"). Every spoof is still refused with 401; only the
+        # refusing wall's code differs per verb.
         spoof_hdr = {"X-WolfeDen-Thread-Id": self.tid_sara_bs}
-        for method, path, body in (
-            ("POST", "/api/projects/wolfepack/bridge/inbox", {"subject": "s", "body": "b"}),
-            ("POST", "/api/projects/wolfepack/bridge/dispatch", {"subject": "s", "body": "b"}),
-            ("GET", "/api/projects/acme-app/bridge/inbox", None),
-            ("POST", "/api/projects/acme-app/bridge/brg_1234567890/reply", {"status": "acknowledged"}),
-            ("GET", "/api/bridge/log", None),
+        for method, path, body, expected_code in (
+            ("POST", "/api/projects/wolfepack/bridge/inbox", {"subject": "s", "body": "b"}, "human_auth_required"),
+            ("POST", "/api/projects/wolfepack/bridge/dispatch", {"subject": "s", "body": "b"}, "human_auth_required"),
+            ("GET", "/api/projects/acme-app/bridge/inbox", None, "bridge_auth_required"),
+            ("POST", "/api/projects/acme-app/bridge/brg_1234567890/reply", {"status": "acknowledged"}, "human_auth_required"),
+            ("GET", "/api/bridge/log", None, "bridge_auth_required"),
         ):
             code, res = self._req(method, path, body, headers=spoof_hdr)
             self.assertEqual(code, 401, f"Expected 401 for unauthenticated header on {method} {path}: {res}")
-            self.assertEqual(res.get("code"), "bridge_auth_required")
+            self.assertEqual(res.get("code"), expected_code)
 
         # Self-dispatch (AcmeApp -> AcmeApp) is rejected with 400.
         c_self, r_self = self._req(
@@ -961,7 +972,25 @@ class TestAlphaBridgeHTTP(_HermeticM3Mixin, unittest.TestCase):
         def _fake_warm_send(**kwargs):
             sent_prompts.append(kwargs.get("prompt_text", ""))
 
-        with mock.patch.object(_server._WARM_POOL, "send_message", side_effect=_fake_warm_send):
+        # wp-4y0.58 fixture drift: _post_reply now runs a routing preflight
+        # (resolve_execution_route) before delivering the reply, which would hit
+        # the live CCR gateway / model fallbacks. Stub it hermetically (same
+        # shape as tests/test_den_lead.py's fixture) so this test only exercises
+        # the unread-inbox hint enrichment.
+        def _fake_route(model, routing_policy=None, **kwargs):
+            return {
+                "effective_model": model,
+                "resolved_route": model,
+                "transport": "openrouter_ccr",
+                "billing_source": "test",
+                "billing_label": "test",
+                "fallback_level": 0,
+                "blocked": False,
+                "requires_confirmation": False,
+            }
+
+        with mock.patch.object(_server._WARM_POOL, "send_message", side_effect=_fake_warm_send), \
+             mock.patch.object(_providers, "resolve_execution_route", side_effect=_fake_route):
             # 1. When unread == 0 -> NO hint prepended to Lead Alpha reply.
             c0, r0 = self._req(
                 "POST",

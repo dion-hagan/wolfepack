@@ -70,6 +70,33 @@ except ImportError:  # pragma: no cover
     sync_playwright = None
     PLAYWRIGHT_AVAILABLE = False
 
+_PW_BROWSER_MISSING = None  # cached result of _playwright_browser_missing()
+
+
+def _playwright_browser_missing() -> bool:
+    """True only when the headless chromium executable itself is not installed.
+
+    Sandboxed runs can have the playwright package but no browser download
+    (``playwright install``), so launch raises "Executable doesn't exist ...
+    chrome-headless-shell.exe". Probe once (result cached): a successful probe
+    launch is closed again immediately; ONLY the missing-executable error
+    counts as unavailable, so any other launch failure still surfaces as a
+    real test error instead of a silent skip.
+    """
+    global _PW_BROWSER_MISSING
+    if _PW_BROWSER_MISSING is None:
+        if sync_playwright is None:
+            _PW_BROWSER_MISSING = False
+        else:
+            try:
+                with sync_playwright() as pw:
+                    pw.chromium.launch(headless=True).close()
+                _PW_BROWSER_MISSING = False
+            except Exception as exc:
+                _PW_BROWSER_MISSING = "Executable doesn't exist" in str(exc)
+    return _PW_BROWSER_MISSING
+
+
 INDEX_HTML = WOLFEDEN_DIR / "index.html"
 
 
@@ -371,7 +398,13 @@ class _PulseServerMixin:
 
     def _req(self, method: str, path: str, body=None, headers=None):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
-        hdrs = dict(headers or {})
+        if headers is None:
+            # headers=None models a Human/CEO browser request; agents pass explicit
+            # headers. H9 gates every mutating route behind the human session token
+            # (or a Bearer agent token), so tokenless mutations would 401.
+            hdrs = {_server.HUMAN_SESSION_HEADER: _server.get_human_session_token()}
+        else:
+            hdrs = dict(headers)
         raw = None
         if body is not None:
             raw = json.dumps(body).encode("utf-8")
@@ -859,6 +892,8 @@ class TestPulseUIStaticAndPlaywright(_PulseServerMixin, unittest.TestCase):
 
     @unittest.skipUnless(PLAYWRIGHT_AVAILABLE, "playwright not installed")
     def test_playwright_pulse_pill_popover_and_settings_dark_and_light(self) -> None:
+        if _playwright_browser_missing():
+            self.skipTest("chromium headless shell not installed (run `playwright install`)")
         self.fake_drift = 3
         self.fake_now = _utc(2026, 12, 20, 14, 12, 0)
         url = f"http://127.0.0.1:{self.port}/"

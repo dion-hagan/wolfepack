@@ -31,9 +31,26 @@ import providers as _providers  # noqa: E402
 import server as _server  # noqa: E402
 
 
+class _FakeServer:
+    """Minimal WolfeDenServer stand-in: unbounded SSE slot accounting.
+
+    ``_enter_sse_connection``/``_leave_sse_connection`` read
+    ``self.server.acquire_sse_slot`` / ``self.server.release_sse_slot``. A real
+    handler gets ``.server`` from the serving socketserver; this fake handler is
+    built without ``BaseHTTPRequestHandler.__init__``, so it provides one itself.
+    """
+
+    def acquire_sse_slot(self):
+        return True
+
+    def release_sse_slot(self):
+        pass
+
+
 class _FakeHandler(_server.WolfeDenHandler):
     def __init__(self, path="", body_bytes=b"", headers=None, include_human_token=True):
         self.path = path
+        self.server = _FakeServer()
         if headers is None:
             # Simulated owner's browser: attach the verified human session token.
             self.headers = {_server.HUMAN_SESSION_HEADER: _server.get_human_session_token()}
