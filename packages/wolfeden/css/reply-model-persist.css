@@ -1,0 +1,63 @@
+/* Reply Model Persist pill (wp-06a.45) — transient "Saved" / "Applies on
+ * send" / "Not saved" cue beside the composer model+effort selects.
+ *
+ * Linked from packages/wolfeden/index.html (Monolith Freeze §22: thin <link>
+ * tag only, no inline CSS growth there).
+ *
+ * Conventions (mirrors css/composer-queue.css):
+ *   - theme tokens only (var(--*)); ZERO hex/rgba literals
+ *   - opacity-based fade driven by .is-visible (JS toggles the class)
+ *   - pointer-events: none so the pill never intercepts a click
+ *   - compacts under 480px
+ *
+ * Class contract (js/reply-model-persist.js, guarded by
+ * tests/test_reply_model_and_agy_meta_persist.py):
+ *   .rmp-pill             base pill
+ *   .rmp-pill.is-visible  shown (opacity 1)
+ *   .rmp-pill.is-saved    success tone  ("Saved")
+ *   .rmp-pill.is-cue      neutral tone  ("Applies on send")
+ *   .rmp-pill.is-error    failure tone  ("Not saved")
+ */
+
+.rmp-pill {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 1px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.4;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 200ms ease;
+}
+
+.rmp-pill.is-visible {
+  opacity: 1;
+}
+
+.rmp-pill.is-saved {
+  color: var(--ok);
+  border-color: var(--ok);
+}
+
+.rmp-pill.is-cue {
+  color: var(--muted);
+}
+
+.rmp-pill.is-error {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+
+@media (max-width: 480px) {
+  .rmp-pill {
+    margin-left: 4px;
+    padding: 0 6px;
+    font-size: 9px;
+  }
+}

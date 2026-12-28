@@ -19608,6 +19608,16 @@ def _spawn_agy_run_thread(
         "turn_started_at": now,
         "duration_s": None,
     })
+    # wp-06a.45: persist the requested model/effort on every agy turn. A
+    # transport switch (e.g. codex-gpt -> antigravity-pro) must not leave the
+    # stale "model" behind: _update_harness_meta_atomic MERGES, and
+    # _deliver_bridge_message_to_thread re-routes Bridge dispatches from
+    # meta["model"], so an omitted key would keep the old provider forever.
+    if str(model or "").strip():
+        init_meta["model"] = model
+        init_meta["requested_model"] = model
+    if str(effort or "").strip():
+        init_meta["effort"] = effort
     _write_meta(init_meta)
 
     def _append_evt(obj):
@@ -20331,6 +20341,14 @@ def _spawn_codex_run_thread(
         "turn_started_at": now,
         "duration_s": None,
     })
+    # wp-06a.45: same model/effort persistence as _spawn_agy_run_thread — a
+    # switch back to a codex model must overwrite the stale "model" a previous
+    # agy turn left in meta.json (the bridge router reads meta["model"]).
+    if str(model or "").strip():
+        init_meta["model"] = model
+        init_meta["requested_model"] = model
+    if str(effort or "").strip():
+        init_meta["effort"] = effort
     _write_meta(init_meta)
 
     def _append_evt(obj):

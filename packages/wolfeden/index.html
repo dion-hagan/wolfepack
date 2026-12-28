@@ -16,6 +16,7 @@
 <link rel="stylesheet" href="/css/project-permissions-gate0.css">
 <link rel="stylesheet" href="/css/task-recovery-ui.css">
 <link rel="stylesheet" href="/css/composer-queue.css">
+<link rel="stylesheet" href="/css/reply-model-persist.css">
 <link rel="stylesheet" href="/css/initiative-detail.css">
 <link rel="stylesheet" href="/css/bridge-burst-groups.css">
 <link rel="stylesheet" href="/css/beads-lanes.css">
@@ -26881,6 +26882,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
 <script src="/js/project-permissions-gate0.js"></script>
 <script src="/js/comms-tree.js"></script>
 <script src="/js/composer-queue.js"></script>
+<script src="/js/reply-model-persist.js"></script>
 <script src="/js/initiative-detail.js"></script>
 <script src="/js/bridge-burst-groups.js"></script>
 <script>
@@ -59367,6 +59369,8 @@ html[data-layout="team-den"] .inbox-routine-toggle {
   if (el.replyModel) el.replyModel.addEventListener("change", updateComposerOptsSummary);
   if (el.replyPermMode) el.replyPermMode.addEventListener("change", updateComposerOptsSummary);
   if (el.replyEffort) el.replyEffort.addEventListener("change", updateComposerOptsSummary);
+  // wp-06a.45: hand the extracted persist module a live getter for the IIFE-scoped `state` (it attaches its own #replyModel/#replyEffort change listeners beside the host's).
+  if (typeof window !== "undefined" && window.WolfeDenReplyModelPersist && typeof window.WolfeDenReplyModelPersist.init === "function") { try { window.WolfeDenReplyModelPersist.init({ getState: function () { return state; } }); } catch (_) {} }
   if (el.composerAutoDecideToggle) el.composerAutoDecideToggle.addEventListener("click", toggleAutoDecideCards);
   if (el.composerMobileAutoToggle) el.composerMobileAutoToggle.addEventListener("click", toggleAutoDecideCards);
   syncAutoDecideToggleUi();
