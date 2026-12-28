@@ -23176,7 +23176,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
       <div class="inbox-sidebar-controls">
         <div class="sidebar-pane-head">
           <div>
-            <h2 class="sidebar-pane-title">Visual Output Inbox</h2>
+            <h2 class="sidebar-pane-title">Inbox</h2>
             <p class="sidebar-pane-sub">Reports, renders, PDFs &amp; docs</p>
           </div>
           <button class="inbox-mark-all-btn" id="inboxMarkAllReadBtn" type="button" disabled>Mark all read</button>
@@ -23750,11 +23750,11 @@ html[data-layout="team-den"] .inbox-routine-toggle {
       </aside>
     </div>
 
-    <section class="inbox-view" id="inboxView" aria-label="Visual Output Inbox">
+    <section class="inbox-view" id="inboxView" aria-label="Inbox">
       <div class="inbox-view-inner">
         <header class="inbox-stage-header" id="inboxStageHeader">
           <div>
-            <h1>Visual Output Inbox</h1>
+            <h1>Inbox</h1>
             <p>A calm queue for human-facing HTML report cards, image renders, PDFs, and Markdown specs produced across your threads.</p>
           </div>
           <div class="command-breadcrumb-actions">
@@ -26966,6 +26966,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     panelActiveLineageKey: "",
     panelHydrateSeq: 0,
     panelHydratedForSessionId: "",
+    panelRotationCarrySessionId: "",
     panelArtifactFilter: "all",
     panelArtifactIdx: 0,
     panelArtifactMode: "preview",
@@ -36979,6 +36980,20 @@ html[data-layout="team-den"] .inbox-routine-toggle {
         localSeq++;
       }
     }
+    // wp-06a.33: file:/// doc links (.md/.markdown/.mdx/.rst/.pdf) outside code
+    // fences become Docs artifacts via the pure UMD helper when it is loaded.
+    const _satDocs = (typeof globalThis !== "undefined") ? globalThis.WolfeDenSidebarArtifactsTitle : null;
+    if (_satDocs && typeof _satDocs.extractFileDocArtifacts === "function") {
+      let fileDocs = [];
+      try { fileDocs = _satDocs.extractFileDocArtifacts(list, { scanMessage: _panelShouldScanMessage }) || []; }
+      catch (err) { fileDocs = []; }
+      for (let d = 0; d < fileDocs.length; d++) {
+        const fa = fileDocs[d];
+        if (!fa || typeof fa !== "object") continue;
+        if (!fa.filename) fa.filename = buildArtifactDownloadName(fa, artifacts.length + d);
+        artifacts.push(fa);
+      }
+    }
     return artifacts;
   }
 
@@ -43100,6 +43115,14 @@ html[data-layout="team-den"] .inbox-routine-toggle {
 
     const queue = collectPriorShiftIds(meta, state.sessions, _collectExtraMetaById(), DRAWER_MAX_PRIOR_SHIFTS);
     if (!queue.length) {
+      // wp-06a.33: a same-lineage rotation carries priors in-memory before the
+      // new shift's rotated_from/prior_session_ids metadata arrives; keep them.
+      const carrySid = _panelCleanId(state.panelRotationCarrySessionId);
+      if (carrySid && carrySid === targetSessionId
+        && Array.isArray(state.panelPriorShiftArtifacts) && state.panelPriorShiftArtifacts.length) {
+        refreshThreadArtifacts(true);
+        return state.panelPriorShiftArtifacts.slice();
+      }
       state.panelPriorShiftArtifacts = [];
       refreshThreadArtifacts(true);
       return [];
@@ -43254,6 +43277,9 @@ html[data-layout="team-den"] .inbox-routine-toggle {
           });
         }
       }
+      // wp-06a.33: the carried priors belong to nextId until its lineage
+      // metadata arrives; hydratePriorShiftArtifacts must not wipe them.
+      state.panelRotationCarrySessionId = nextId;
       state.threadItems = [];
       refreshThreadArtifacts(true);
       return;
@@ -43264,6 +43290,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     state.panelHydrateSeq = (Number(state.panelHydrateSeq) || 0) + 1;
     state.threadItems = [];
     state.panelPriorShiftArtifacts = [];
+    state.panelRotationCarrySessionId = "";
     state.panelArtifacts = [];
     state.panelArtifactIdx = 0;
     const nextLineageKey = getActiveShiftLineageKey(nextMeta || (nextId ? { id: nextId } : null));
@@ -43621,6 +43648,18 @@ html[data-layout="team-den"] .inbox-routine-toggle {
         + ' srcdoc="' + esc(srcdoc) + '"></iframe>';
     }
     if (art.type === "doc") {
+      // wp-06a.33: file:/// doc artifact — the existing document-level
+      // delegation on .md-file-link opens the lazy read-only local preview.
+      if (art.localFilePath) {
+        const fLines = art.localFileLines ? (' data-local-file-lines="' + esc(art.localFileLines) + '"') : "";
+        return '<div class="artifact-doc-stage md">'
+          + '<a href="#" class="md-file-link" role="button" title="' + esc(art.title || art.localFilePath) + '"'
+          + ' data-local-file-path="' + esc(art.localFilePath) + '"' + fLines + ">"
+          + '<span class="md-file-link-ico" aria-hidden="true">' + _FILE_LINK_ICON_SVG + '</span>'
+          + '<span class="md-file-link-label">' + esc(art.title || "Open file") + "</span></a>"
+          + '<div class="artifact-empty" style="padding:10px">Local file — click to open the read-only preview.</div>'
+          + "</div>";
+      }
       if (art.lang === "mermaid") {
         return '<div class="artifact-doc-stage md">'
           + '<div class="code-wrap"><div class="code-head"><span class="code-head-left">'
@@ -56080,7 +56119,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
       { group: "Actions", label: "New Bead / Task", sub: "Tasks", run: function () { if (window._openNewBeadModal) window._openNewBeadModal(); } },
       { group: "Actions", label: "Find in Current Thread (Workspace Search)", sub: "Ctrl+Shift+F", run: function () { if (state.activeId || state.activeCouncilId) { switchView("threads"); openDrawerSearch(true); } else if (window._openRecallModal) { window._openRecallModal(); } } },
       { group: "Actions", label: "Cross-Session Recall Search (FTS5)", sub: "Ctrl+Shift+F (outside thread)", run: function () { if (window._openRecallModal) window._openRecallModal(); } },
-      { group: "Actions", label: "Switch to Visual Output Inbox", sub: "View", run: function () { switchView("inbox"); } },
+      { group: "Actions", label: "Switch to Inbox", sub: "View", run: function () { switchView("inbox"); } },
       { group: "Actions", label: "Switch to Tasks Kanban", sub: "View", run: function () { switchView("tasks"); } },
       { group: "Actions", label: "Switch to Performance & Live Agent Activity", sub: "View", run: function () { switchView("performance"); } },
       { group: "Actions", label: "Switch to Usage & Savings", sub: "View", run: function () { switchView("usage"); } },

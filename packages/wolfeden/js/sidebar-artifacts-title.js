@@ -19,6 +19,7 @@
  *   extractCardTitle(lang, rawContent, fallbackLabel, textBefore, opts)
  *   extractJsonOrCodeTitle(lang, rawContent, fallbackLabel, textBefore, opts)
  *   extractTitle(type, lang, rawContent, fallbackLabel, textBefore, opts)
+ *   extractFileDocArtifacts(messages, opts)  // wp-06a.33: file:/// doc links
  */
 (function (root, factory) {
   const api = factory();
@@ -528,6 +529,235 @@
     return extractJsonOrCodeTitle(l, rawContent, fallbackLabel, textBefore, opts);
   }
 
+  // --- file:/// doc link extraction (wp-06a.33) ---
+  //
+  // Pure, DOM-free mirror of visual_inbox.py's file-link extraction for the
+  // right-sidebar Artifacts panel: non-image Markdown links and bare file://
+  // URLs pointing at .md/.markdown/.mdx/.rst/.pdf files become "doc" artifacts
+  // in the "docs" filter group. localFilePath carries the full percent-encoded
+  // file:/// URI (same convention as index.html's resolveLocalFileHref) so the
+  // panel can open the existing lazy read-only /api/local-file preview modal.
+
+  const FILE_DOC_EXT_LANGS = {
+    ".md": "markdown",
+    ".markdown": "markdown",
+    ".mdx": "mdx",
+    ".rst": "rst",
+    ".pdf": "pdf"
+  };
+  // Mirrors visual_inbox.py: _MD_LINK_RE (non-image only) and _BARE_FILE_URL_RE.
+  // The image "!" prefix is matched-and-skipped here instead of using a
+  // lookbehind, for maximum browser compatibility.
+  const FILE_DOC_MD_LINK_RE = /(!?)\[([^\]\n]*)\]\(\s*(file:\/\/[^)\n]+?)\s*\)/gi;
+  const FILE_DOC_BARE_URL_RE = /file:\/\/[^\s<>()\[\]"'`]+/gi;
+  const FILE_DOC_CONTROL_RE = /[\x00-\x1f\x7f]/;
+  const FILE_DOC_BLOCKED_DIRS = [".ssh", ".aws", ".gnupg", ".kube", ".docker", ".vault-token"];
+  const FILE_DOC_SAFE_FILENAME_RE = /[^A-Za-z0-9._-]+/g;
+  const FILE_DOC_LINE_ANCHOR_RE = /^L(\d+)(?:-L?(\d+))?$/i;
+  const FILE_DOC_FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})[ \t]*([^\s`]*)/;
+  const FILE_DOC_FENCE_CLOSE_RE = /^ {0,3}(`{3,}|~{3,})\s*$/;
+
+  // Drops fenced code blocks (mirrors _panelScanTextForArtifacts' fence
+  // tracking) so example links inside code never become artifacts.
+  function _fileDocOutsideFences(text) {
+    const lines = String(text == null ? "" : text).split(/\r?\n/);
+    const kept = [];
+    let open = null;
+    for (let li = 0; li < lines.length; li++) {
+      const line = lines[li];
+      if (open) {
+        const close = FILE_DOC_FENCE_CLOSE_RE.exec(line);
+        if (close && close[1][0] === open.fenceChar && close[1].length >= open.fenceLen) open = null;
+        continue;
+      }
+      const fm = FILE_DOC_FENCE_OPEN_RE.exec(line);
+      if (fm) {
+        open = { fenceChar: fm[1][0], fenceLen: fm[1].length };
+        continue;
+      }
+      kept.push(line);
+    }
+    return kept.join("\n");
+  }
+
+  // Mirrors server.py _is_sensitive_local_file for doc-extension targets:
+  // blocked directories (.ssh/.aws/.gnupg/.kube/.docker/.vault-token), .git
+  // parents, .env* names (except .env.example/.env.sample), identity files
+  // (id_rsa*/id_dsa*/id_ecdsa*/id_ed25519*, authorized_keys, known_hosts) and
+  // secret/credential/private-key name substrings.
+  function _fileDocIsSensitivePathname(pathname) {
+    const parts = String(pathname == null ? "" : pathname).split(/[\\/]+/).filter(Boolean);
+    if (!parts.length) return true;
+    const name = parts[parts.length - 1].toLowerCase();
+    for (let i = 0; i < parts.length; i++) {
+      const seg = parts[i].toLowerCase();
+      if (FILE_DOC_BLOCKED_DIRS.indexOf(seg) >= 0) return true;
+      if (i < parts.length - 1 && seg === ".git") return true;
+    }
+    if (name === ".env.example" || name === ".env.sample") return false;
+    if (name === ".env" || name.indexOf(".env.") === 0 || (name.length > 4 && name.slice(-4) === ".env")) return true;
+    if (/^id_(rsa|dsa|ecdsa|ed25519)/.test(name)) return true;
+    if (name === "authorized_keys" || name === "known_hosts") return true;
+    if (name.indexOf("secret") >= 0 || name.indexOf("credential") >= 0
+      || name.indexOf("private_key") >= 0 || name.indexOf("privatekey") >= 0) return true;
+    return false;
+  }
+
+  function _fileDocBasename(pathname) {
+    const parts = String(pathname == null ? "" : pathname).split(/[\\/]+/).filter(Boolean);
+    return parts.length ? parts[parts.length - 1] : "";
+  }
+
+  // Mirrors index.html resolveLocalFileHref (wp-duh): file:// scheme only,
+  // empty authority / localhost / drive letter, no UNC, no NUL or control
+  // chars, no ".." segment (raw or percent-decoded), plus the doc-extension
+  // gate and the sensitive-path rejection above. Returns {path, lang, ext,
+  // linesAttr, dedupeKey} or null. path stays percent-encoded exactly as
+  // written, matching what data-local-file-path carries in chat.
+  function _resolveFileDocCandidate(rawTarget) {
+    let uri = decodeHtmlEntitiesOnce(String(rawTarget == null ? "" : rawTarget).trim());
+    uri = String(uri || "").trim();
+    if (!uri) return null;
+    if (uri.length >= 2 && uri.charAt(0) === "<" && uri.charAt(uri.length - 1) === ">") {
+      uri = uri.slice(1, -1).trim();
+    }
+    if (!uri || FILE_DOC_CONTROL_RE.test(uri) || /%00/i.test(uri)) return null;
+    if (!/^file:\/\//i.test(uri)) return null;
+    let frag = "";
+    let base = uri;
+    const hashIdx = uri.indexOf("#");
+    if (hashIdx !== -1) { frag = uri.slice(hashIdx + 1); base = uri.slice(0, hashIdx); }
+    const qIdx = base.indexOf("?");
+    if (qIdx !== -1) base = base.slice(0, qIdx);
+    const rest = base.slice(7); // "file://".length
+    const am = rest.match(/^([^/?#]*)/);
+    const authority = am ? am[1] : rest;
+    const pathPart = rest.slice(authority.length);
+    const lowAuth = authority.toLowerCase();
+    if (authority && lowAuth !== "localhost" && !/^[A-Za-z]:$/.test(authority)) return null;
+    if (!pathPart || pathPart.indexOf("//") === 0 || /^\/\\/.test(pathPart) || pathPart.indexOf("\\\\") === 0) return null;
+    const cleanPath = base;
+    if (/(^|[\\/])\.\.(?:$|[\\/])/.test(cleanPath)) return null;
+    let decodedCheck = cleanPath;
+    try { decodedCheck = decodeURIComponent(cleanPath); } catch (err) { decodedCheck = cleanPath; }
+    if (/(^|[\\/])\.\.(?:$|[\\/])/.test(decodedCheck)) return null;
+    if (/^file:\/\/[^/]*(\/\/|\/\\|\\\\)/i.test(decodedCheck)) return null;
+    // Extension gate on the raw (still percent-encoded) path segment: encoded
+    // tricks like %2Emd never yield a literal doc suffix here.
+    const lastSlash = Math.max(pathPart.lastIndexOf("/"), pathPart.lastIndexOf("\\"));
+    const fileSeg = pathPart.slice(lastSlash + 1);
+    const dotIdx = fileSeg.lastIndexOf(".");
+    const ext = dotIdx > 0 ? fileSeg.slice(dotIdx).toLowerCase() : "";
+    if (!Object.prototype.hasOwnProperty.call(FILE_DOC_EXT_LANGS, ext)) return null;
+    if (_fileDocIsSensitivePathname(pathPart) || _fileDocIsSensitivePathname(decodedCheck)) return null;
+    let linesAttr = "";
+    if (frag) {
+      const fm = FILE_DOC_LINE_ANCHOR_RE.exec(frag);
+      if (fm) {
+        const start = parseInt(fm[1], 10);
+        const end = fm[2] ? parseInt(fm[2], 10) : start;
+        if (start >= 1 && end >= start) linesAttr = end > start ? start + "-" + end : String(start);
+      }
+    }
+    return {
+      path: cleanPath,
+      lang: FILE_DOC_EXT_LANGS[ext],
+      ext: ext,
+      linesAttr: linesAttr,
+      dedupeKey: cleanPath.toLowerCase()
+    };
+  }
+
+  // Default scanner mirrors index.html _panelMessageText/_panelMessageKind/
+  // _panelShouldScanMessage; index.html passes its own via opts.scanMessage.
+  function _defaultFileDocScanMessage(msg) {
+    if (!msg || typeof msg !== "object") return null;
+    let text = null;
+    if (typeof msg.text === "string") text = msg.text;
+    else if (typeof msg.content === "string") text = msg.content;
+    if (text == null) return null;
+    const kind = msg.kind != null ? String(msg.kind).trim().toLowerCase() : "";
+    if (!kind) return { text: text, kind: "" };
+    if (kind === "tool_use" || kind === "tool_result" || kind === "thinking" || kind === "compaction") return null;
+    if (kind === "assistant" || kind === "user" || kind === "system_result" || kind === "council_turn") {
+      return { text: text, kind: kind };
+    }
+    return null;
+  }
+
+  // Extracts file:/// doc links from thread messages into panel artifacts:
+  //   { id: "filedoc-<msgIndex>-<seq>", type: "doc", filterGroup: "docs",
+  //     lang, title, content: <file URI>, localFilePath, localFileLines,
+  //     filename, msgIndex, role, sender, timestamp, ... }
+  // Dedupes by lowercased path across the whole call; Markdown link labels win
+  // as titles over the file basename. Pure and DOM-free (Monolith Freeze).
+  function extractFileDocArtifacts(messages, opts) {
+    const list = Array.isArray(messages) ? messages : [];
+    const o = opts && typeof opts === "object" ? opts : {};
+    const maxLen = maxLenFromOpts(o);
+    const scanMessage = typeof o.scanMessage === "function" ? o.scanMessage : _defaultFileDocScanMessage;
+    const artifacts = [];
+    const seenPaths = {};
+    for (let i = 0; i < list.length; i++) {
+      const msg = list[i];
+      if (!msg || typeof msg !== "object") continue;
+      const scanned = scanMessage(msg);
+      if (!scanned || typeof scanned.text !== "string" || !scanned.text) continue;
+      const kind = String(scanned.kind || "");
+      const msgIndex = (typeof msg.msgIndex === "number" && isFinite(msg.msgIndex)) ? Math.floor(msg.msgIndex) : i;
+      const role = (kind === "user" || msg.speaker_type === "user" || msg.role === "user") ? "user" : "assistant";
+      const sender = msg.sender != null ? String(msg.sender) : (msg.author != null ? String(msg.author) : "");
+      const timestamp = msg.timestamp != null ? msg.timestamp : null;
+      const text = _fileDocOutsideFences(scanned.text);
+      const candidates = [];
+      let m = null;
+      FILE_DOC_MD_LINK_RE.lastIndex = 0;
+      while ((m = FILE_DOC_MD_LINK_RE.exec(text)) !== null) {
+        if (m[1] === "!") continue; // ![alt](file://...) is image syntax, not a doc link.
+        candidates.push({ label: m[2] || "", target: m[3] || "" });
+      }
+      FILE_DOC_BARE_URL_RE.lastIndex = 0;
+      while ((m = FILE_DOC_BARE_URL_RE.exec(text)) !== null) {
+        candidates.push({ label: "", target: String(m[0] || "").replace(/[.,;:!?]+$/, "") });
+      }
+      let localSeq = 0;
+      for (let k = 0; k < candidates.length; k++) {
+        const resolved = _resolveFileDocCandidate(candidates[k].target);
+        if (!resolved || seenPaths[resolved.dedupeKey]) continue;
+        seenPaths[resolved.dedupeKey] = true;
+        let decodedPath = resolved.path;
+        try { decodedPath = decodeURIComponent(resolved.path); } catch (err) { decodedPath = resolved.path; }
+        const basename = _fileDocBasename(decodedPath);
+        const safeFilename = basename.replace(FILE_DOC_SAFE_FILENAME_RE, "_");
+        const title = cleanTitleCandidate(cleanMarkdownInline(String(candidates[k].label || "")), maxLen)
+          || cleanTitleCandidate(basename, maxLen)
+          || "Document";
+        artifacts.push({
+          id: "filedoc-" + msgIndex + "-" + localSeq,
+          type: "doc",
+          filterGroup: "docs",
+          lang: resolved.lang,
+          title: title,
+          content: resolved.path,
+          previewSrc: "",
+          alt: "",
+          lineCount: 1,
+          msgIndex: msgIndex,
+          role: role,
+          sender: sender,
+          timestamp: timestamp,
+          cardKey: "",
+          isClosed: true,
+          filename: safeFilename && isMeaningfulTitle(safeFilename) ? safeFilename : "document" + resolved.ext,
+          localFilePath: resolved.path,
+          localFileLines: resolved.linesAttr
+        });
+        localSeq++;
+      }
+    }
+    return artifacts;
+  }
+
   return {
     CARD_LANGS: CARD_LANGS,
     DEFAULT_MAX_TITLE_LEN: DEFAULT_MAX_TITLE_LEN,
@@ -539,6 +769,7 @@
     classifyCardLang: classifyCardLang,
     extractCardTitle: extractCardTitle,
     extractJsonOrCodeTitle: extractJsonOrCodeTitle,
-    extractTitle: extractTitle
+    extractTitle: extractTitle,
+    extractFileDocArtifacts: extractFileDocArtifacts
   };
 });

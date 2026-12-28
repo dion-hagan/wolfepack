@@ -188,7 +188,7 @@
 
 ### Bead Attachment
 - **Plain English:** A deliverable file (HTML/SVG report, mockup, design, screenshot, diff, diagram, doc, or any file up to 10 MB) stored in the project's git-native bead-attachments sidecar and linked to one Bead with a work-stage badge (`scoping → closed`), a kind, an author, and an origin (`upload`, `chat_card`, `visual_inbox`, `artifact`, `cli`, `auto_capture`). Identical content is deduplicated by hash.
-- **Where you see it:** The **Attach** button on chat HTML report cards, right-sidebar Artifacts, and the Visual Output Inbox viewer; drag-and-drop or **Upload** on the Bead show page; `POST /api/beads/<id>/attachments` and `scripts/bead-attach.py`; the paperclip count pill on bead cards and Preview Deck rows.
+- **Where you see it:** The **Attach** button on chat HTML report cards, right-sidebar Artifacts, and the Inbox viewer; drag-and-drop or **Upload** on the Bead show page; `POST /api/beads/<id>/attachments` and `scripts/bead-attach.py`; the paperclip count pill on bead cards and Preview Deck rows.
 - **Why it matters:** Deliverables stop living in scrollback: each one is content-hashed, deduplicated, and fence-checked (session-type restrictions surface an exact message instead of failing silently), and HTML/SVG previews render in a sandboxed iframe with no same-origin access to the app.
 
 ### Attachment Gallery
@@ -370,7 +370,7 @@
 - **Where you see it:** Cron tab → Custom Cron Schedules run rows (`Clean (0 tokens)`, `Triggered · OK`, `Failed`, `Paused (Pulse drain)`). Click any run row to open the **Cron Run Log** modal with the full pre-flight command, exit code, bounded stdout/stderr, action output/error, collapsible rendered prompt, and an **`Open Thread →`** button when a Pup or thread was launched; click **`Show all runs (N)`** to inspect up to 25 retained runs.
 - **Why it matters:** Keeps always-on monitoring (`*/10` incident checks, nightly test watches) genuinely `$0` when everything is healthy, while still preserving full diagnostic proof of what the pre-flight command actually checked.
 
-### Visual Output Inbox (Curated Feed)
+### Inbox (Curated Feed / Visual Output Inbox)
 - **Plain English:** WolfeDen's review queue for HTML report cards, SVG visuals, images, PDFs, and Markdown specs. By default, it shows a **curated** high-signal feed—deliverables, mockups, specs, audits, and action-required cards—while hiding routine Pulse, Beta, Bridge, and Bead status rollups so unread badges stay meaningful.
 - **Where you see it:** **Inbox** sidebar tab (**Curated** badge + **Show routine status** toggle), `GET /api/inbox/outputs[?include_all=1]`, and `GET /api/inbox/artifacts[?include_all=1]`.
 - **Explicit markers:** Agents can force a card in with `<!-- inbox:include -->` / `data-inbox="include"` (or fence info tags like `html inbox`, `html mockup`, `html design`, `html summary`, `html audit`, `html decision`), or force it out with `<!-- inbox:exclude -->` / `data-inbox="exclude"` (or `html status`, `html no-inbox`, `html bead`).

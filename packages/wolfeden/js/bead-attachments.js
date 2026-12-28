@@ -665,7 +665,7 @@
     return buildAttachButtonHtml(token, "Attach", "Attach this " + title + " to a Bead");
   }
 
-  // Visual Output Inbox viewer (decorated module-side via MutationObserver;
+  // Inbox viewer (decorated module-side via MutationObserver;
   // no edit to visual-inbox.js, which a sibling beta may be touching).
   function inboxAttachButtonHtml(itemId) {
     const id = String(itemId == null ? "" : itemId).trim();
@@ -1728,7 +1728,7 @@
       if (!item) return { error: "Inbox item not found (it may have been rotated out)." };
       return buildInboxPayload(item, stage, kindOverride);
     }).catch(function () {
-      return { error: "Could not reach the Visual Output Inbox." };
+      return { error: "Could not reach the Inbox." };
     });
   }
 
@@ -1736,7 +1736,7 @@
     const it = item && typeof item === "object" ? item : {};
     const kind = String(it.kind || "html").trim().toLowerCase();
     const title = truncateText(String(it.title || it.file_name || it.filename || "Inbox output").trim(), 120) || "Inbox output";
-    const summary = "Attached from the Visual Output Inbox.";
+    const summary = "Attached from the Inbox.";
     const base = basePayloadBase({
       title: kindOverride ? title : title,
       kind: kindOverride || "",
@@ -2161,7 +2161,7 @@
   }
 
   /* ------------------------------------------------------------------
-   * Visual Output Inbox decoration (module-side; visual-inbox.js untouched)
+   * Inbox decoration (module-side; visual-inbox.js untouched)
    * ------------------------------------------------------------------ */
 
   function decorateInboxViewer(node) {

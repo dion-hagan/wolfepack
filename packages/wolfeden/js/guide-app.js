@@ -695,7 +695,7 @@
       aliases: [],
       category: "Multi-Agent Coordination",
       short_def: "A deliverable file (HTML/SVG report, mockup, design, screenshot, diff, diagram, doc, or any file up to 10 MB) stored in the project's git-native bead-attachments sidecar and linked to one Bead with a work-stage badge, a kind, an author, and an origin; identical content is deduplicated by hash.",
-      where_seen: "Attach button on chat HTML report cards, right-sidebar Artifacts, and the Visual Output Inbox viewer; drag-and-drop or Upload on the Bead show page; POST /api/beads/<id>/attachments; scripts/bead-attach.py; the paperclip count pill on bead cards and Preview Deck rows.",
+      where_seen: "Attach button on chat HTML report cards, right-sidebar Artifacts, and the Inbox viewer; drag-and-drop or Upload on the Bead show page; POST /api/beads/<id>/attachments; scripts/bead-attach.py; the paperclip count pill on bead cards and Preview Deck rows.",
       why_matters: "Deliverables stop living in scrollback: each one is content-hashed, deduplicated, and fence-checked, and HTML/SVG previews render in a sandboxed iframe with no same-origin access to the app.",
       see_also: ["progression-story", "attachment-gallery", "bead"]
     },
@@ -730,9 +730,9 @@
       see_also: ["absence-mode-cron-watchers", "task-recovery-watchdog"]
     },
     {
-      slug: "visual-output-inbox",
-      term: "Visual Output Inbox",
-      aliases: ["Curated Feed"],
+      slug: "inbox",
+      term: "Inbox",
+      aliases: ["Curated Feed", "Visual Output Inbox"],
       category: "Harness & Workflow Primitives",
       short_def: "WolfeDen's review queue for HTML report cards, SVG visuals, images, PDFs, and Markdown specs. By default it shows a curated high-signal feed—deliverables, mockups, specs, audits, and action-required cards—while hiding routine Pulse, Beta, Bridge, and Bead status rollups so unread badges stay meaningful.",
       where_seen: "Inbox sidebar tab (Curated badge + Show routine status toggle), GET /api/inbox/outputs[?include_all=1], and GET /api/inbox/artifacts[?include_all=1].",

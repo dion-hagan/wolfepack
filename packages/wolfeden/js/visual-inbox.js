@@ -1,6 +1,6 @@
-/* WolfeDen Visual Output Inbox module (wp-dop.2)
+/* WolfeDen Inbox module (wp-dop.2)
  * UMD module exporting pure helpers for Node.js unit tests (module.exports)
- * and the browser Visual Output Inbox controller (window.WolfeDenVisualInbox).
+ * and the browser Inbox controller (window.WolfeDenVisualInbox).
  */
 (function (root, factory) {
   const api = factory();
