@@ -3,8 +3,11 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
+	"sort"
+	"strings"
 	"syscall"
 
 	"github.com/spf13/cobra"
@@ -23,6 +26,14 @@ func newDenCmd() *cobra.Command {
 	var noProxy bool
 	var explicitHost bool
 	var restartReason string
+	var (
+		diagJSON        bool
+		diagOutput      string
+		diagMaxLogLines int
+		diagMaxLogBytes int64
+		diagProviders   bool
+		diagForce       bool
+	)
 
 	denCmd := &cobra.Command{
 		Use:   "den",
@@ -199,8 +210,165 @@ func newDenCmd() *cobra.Command {
 	}
 	statusCmd.Flags().BoolVar(&jsonOut, "json", false, "Output JSON status")
 
-	denCmd.AddCommand(startCmd, serveCmd, restartCmd, openCmd, stopCmd, statusCmd, newLogsCmd())
+	// diagnostics (wp-kzl.2): a support bundle that is scrubbed before it
+	// leaves the machine. --repo comes from the root persistent flag.
+	diagnosticsCmd := &cobra.Command{
+		Use:   "diagnostics",
+		Short: "Collect a redacted diagnostics bundle for support",
+		Long: "Collect what is needed to debug a WolfeDen install, then scrub it\n" +
+			"before anything is printed or zipped: how the resources resolved\n" +
+			"(packaged bundle or git checkout), live proxy/server status, and\n" +
+			"bounded tails of the server, proxy and ngrok logs.\n" +
+			"\n" +
+			"Every collected value passes through the redaction engine first:\n" +
+			"bearer/API-key material, credential headers, token/secret/password\n" +
+			"key-value pairs and the OS home directory path are replaced. Credential\n" +
+			"files (.env, runtime-tokens.json, SSH keys) are never opened.\n" +
+			"\n" +
+			"A stopped WolfeDen, a missing log or an unresolved bundle is reported,\n" +
+			"not fatal.\n" +
+			"\n" +
+			"Examples:\n" +
+			"  howl den diagnostics                  print a redacted summary\n" +
+			"  howl den diagnostics --json           print the full report as JSON\n" +
+			"  howl den diagnostics --output d.zip   write a shareable .zip bundle\n" +
+			"  howl den diagnostics --providers      also probe provider CLI versions\n" +
+			"  howl den diagnostics --repo <path>    resolve a different checkout",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if diagJSON && diagOutput != "" {
+				return fmt.Errorf("choose --json or --output, not both")
+			}
+			report, err := den.CollectDiagnostics(den.DiagnosticsOptions{
+				RepoFlag:         flagRepo,
+				Host:             host,
+				Port:             port,
+				MaxLogLines:      diagMaxLogLines,
+				MaxLogBytes:      diagMaxLogBytes,
+				IncludeProviders: diagProviders,
+			})
+			if err != nil {
+				return err
+			}
+			out := cmd.OutOrStdout()
+			switch {
+			case diagJSON:
+				theme.DisableColor()
+				enc := json.NewEncoder(out)
+				enc.SetIndent("", "  ")
+				return enc.Encode(report)
+			case diagOutput != "":
+				if werr := den.WriteDiagnosticsBundleWithOptions(report, diagOutput, den.BundleOptions{Force: diagForce}); werr != nil {
+					return werr
+				}
+				t := theme.Default()
+				fmt.Fprintln(out, t.Badge("ok", fmt.Sprintf("Wrote the redacted diagnostics bundle to %s", t.Cyan.Render(diagOutput))))
+				printDiagnosticsSummary(out, report)
+				return nil
+			default:
+				printDiagnosticsSummary(out, report)
+				return nil
+			}
+		},
+	}
+	diagnosticsCmd.Flags().BoolVar(&diagJSON, "json", false, "Print the redacted report as JSON")
+	diagnosticsCmd.Flags().StringVar(&diagOutput, "output", "", "Write a .zip bundle (diagnostics.json + redacted logs/) instead of printing")
+	diagnosticsCmd.Flags().IntVar(&diagMaxLogLines, "max-log-lines", den.DefaultDiagMaxLogLines, "Trailing lines kept per log file")
+	diagnosticsCmd.Flags().Int64Var(&diagMaxLogBytes, "max-log-bytes", den.DefaultDiagMaxLogBytes, "Trailing bytes read per log file")
+	diagnosticsCmd.Flags().BoolVar(&diagProviders, "providers", false, "Also probe provider CLI availability and version strings")
+	diagnosticsCmd.Flags().BoolVar(&diagForce, "force", false, "Overwrite an existing --output bundle")
+
+	denCmd.AddCommand(startCmd, serveCmd, restartCmd, openCmd, stopCmd, statusCmd, newLogsCmd(), diagnosticsCmd)
 	return denCmd
+}
+
+// diagLabelWidth is the width of the label column in the diagnostics box, so
+// every row's value starts in the same column.
+const diagLabelWidth = 13
+
+// printDiagnosticsSummary renders the human-facing `howl den diagnostics` box.
+// It reports counts and already-redacted paths only; a log body is never
+// printed here, it goes to the bundle's logs/ entries.
+func printDiagnosticsSummary(out io.Writer, r *den.DiagnosticsReport) {
+	t := theme.Default()
+	state := t.Badge("warn", fmt.Sprintf("offline (%s)", r.Den.URL))
+	if r.Den.Running {
+		state = t.Badge("ok", fmt.Sprintf("online at %s (%d sessions)", r.Den.URL, r.Den.Sessions))
+	}
+	lines := []string{
+		"  " + t.Badge("info", "collected "+r.GeneratedAt),
+		fmt.Sprintf("  howl         : %s (%s/%s, %s)", r.Howl.Version, r.System.OS, r.System.Arch, r.System.GoVersion),
+		fmt.Sprintf("  Resources    : %s", r.Bundle.Mode),
+	}
+	if r.Bundle.RepoRoot != "" {
+		lines = append(lines, fmt.Sprintf("  Repo root    : %s", r.Bundle.RepoRoot))
+	}
+	if r.Bundle.ServerScriptPath != "" {
+		serverState := t.Rose.Render("missing")
+		if r.Bundle.ServerScriptExists {
+			serverState = t.Emerald.Render("present")
+		}
+		lines = append(lines, fmt.Sprintf("  server.py    : %s (%s)", r.Bundle.ServerScriptPath, serverState))
+	}
+	lines = append(lines, "  "+state)
+	if r.Den.ProxyMode {
+		lines = append(lines,
+			fmt.Sprintf("  Proxy PID    : %d", r.Den.ProxyPID),
+			fmt.Sprintf("  Backend PID  : %d (port %d)", r.Den.BackendPID, r.Den.BackendPort),
+			fmt.Sprintf("  Boot SHA     : %s", r.Den.BootSHA),
+			fmt.Sprintf("  Cutovers     : %d", r.Den.CutoverCount),
+		)
+	}
+	lines = append(lines, fmt.Sprintf("  Log dir      : %s", r.LogDir))
+	// Align the log column to the longest name, starting from the width of the
+	// box's label column, so a long file name does not push its own state out
+	// of line with the log rows above it.
+	nameWidth := diagLabelWidth
+	for _, log := range r.Logs {
+		if n := len(log.Name); n > nameWidth {
+			nameWidth = n
+		}
+	}
+	for _, log := range r.Logs {
+		logState := t.Rose.Render(log.Skipped)
+		if log.Exists {
+			logState = t.Emerald.Render(fmt.Sprintf("%d lines, %d bytes", log.Lines, log.BytesRead))
+			if log.Truncated {
+				logState += t.Amber.Render(" (truncated)")
+			}
+		}
+		lines = append(lines, fmt.Sprintf("  %-*s : %s", nameWidth, log.Name, logState))
+	}
+	if len(r.Providers) > 0 {
+		probes := make([]string, 0, len(r.Providers))
+		for _, pv := range r.Providers {
+			if pv.Found {
+				probes = append(probes, fmt.Sprintf("%s %s", pv.Name, pv.Version))
+				continue
+			}
+			probes = append(probes, pv.Name+" (missing)")
+		}
+		lines = append(lines, fmt.Sprintf("  Providers    : %s", strings.Join(probes, ", ")))
+	}
+	lines = append(lines, fmt.Sprintf("  Redactions   : %d %s", r.Redaction.Total, denRedactionBreakdown(r.Redaction)))
+	for _, note := range r.Notes {
+		lines = append(lines, t.Amber.Render("  ! "+note))
+	}
+	fmt.Fprintln(out, t.Box("WOLFEDEN DIAGNOSTICS", lines, theme.ColorCyan))
+}
+
+// denRedactionBreakdown renders the per-rule replacement counts in a stable
+// order, so repeated runs of the same bundle diff cleanly.
+func denRedactionBreakdown(s den.RedactionSummary) string {
+	if len(s.ByRule) == 0 {
+		return "(nothing matched)"
+	}
+	rules := make([]string, 0, len(s.ByRule))
+	for name, count := range s.ByRule {
+		rules = append(rules, fmt.Sprintf("%s=%d", name, count))
+	}
+	sort.Strings(rules)
+	return "(" + strings.Join(rules, " ") + ")"
 }
 
 // denResourceMode labels how WolfeDen resources resolved for the status box
