@@ -25,7 +25,10 @@ The three properties this module is built around:
   rate limiting — is exercised in unit tests without a subprocess, a network
   call or an image encoder. The default generator shells out to the ``agy``
   CLI (Nano Banana) and never falls back to a paid provider: when ``agy`` is
-  missing it returns a structured ``nano_banana_unavailable`` error.
+  missing — or is a build that rejects the ``image generate`` vector — it
+  returns a structured ``nano_banana_unavailable`` error (HTTP 503 at the
+  route), and a failed attempt never consumes the rate-limit slot, so one
+  unsupported CLI cannot turn into a queue of stalled 500s (wp-l4a.5).
 
 Layout on disk (overridable by env for tests and non-default installs)::
 
@@ -174,12 +177,23 @@ class AvatarProviderForbiddenError(AvatarPipelineError):
 _GEN_LOCK = threading.RLock()
 _LAST_GEN_TS: float = 0.0
 
+#: ``agy`` binary path -> ``(probed_at_monotonic, supported)`` verdict cache for
+#: the capability probe (wp-l4a.5). Cleared by :func:`reset_rate_limit_state`;
+#: the probe helpers live in the "Nano Banana CLI capability" section below.
+_AGY_IMAGE_PROBE_CACHE: dict[str, tuple[float, bool]] = {}
+
 
 def reset_rate_limit_state() -> None:
-    """Forget the last generation timestamp (tests, and a fresh server boot)."""
+    """Forget the last generation timestamp and the CLI probe cache.
+
+    Used by tests between cases and on a fresh server boot: pacing restarts
+    from "nothing rendered yet", and a stale ``image``-unsupported verdict is
+    re-probed rather than served from cache.
+    """
     global _LAST_GEN_TS
     with _GEN_LOCK:
         _LAST_GEN_TS = 0.0
+        _AGY_IMAGE_PROBE_CACHE.clear()
 
 
 # ---------------------------------------------------------------------------
@@ -609,6 +623,113 @@ def _nano_banana_args() -> list[str]:
     return list(_DEFAULT_NANO_BANANA_ARGS)
 
 
+# ---------------------------------------------------------------------------
+# Nano Banana CLI capability (wp-l4a.5)
+# ---------------------------------------------------------------------------
+
+#: Signatures of an ``agy`` build rejecting the *command line itself* — an
+#: unknown subcommand, an undefined flag, a usage dump — rather than failing
+#: while generating. Hitting one of these with the default ``image generate``
+#: vector means the machine has no Nano Banana support: that is a 503
+#: (``nano_banana_unavailable``), not a generic 500 ``generation_failed``.
+_UNSUPPORTED_AGY_CLI_MARKERS = (
+    "usage of agy",
+    "unknown command",
+    "unknown subcommand",
+    "no such subcommand",
+    "flag provided but not defined",
+    "unknown flag",
+    "unrecognized command",
+    "unrecognized flag",
+    "unrecognized argument",
+)
+
+#: The capability probe is a cheap ``image --help``: it must not outlast a
+#: healthy CLI's start-up, and a verdict stays cached only briefly so an
+#: ``agy`` upgrade is picked up without a restart.
+_AGY_PROBE_TIMEOUT_SEC = 5.0
+_AGY_PROBE_TTL_SEC = 300.0
+
+
+def _is_unsupported_agy_cli_error(detail: str) -> bool:
+    """True when *detail* is the CLI rejecting the invocation itself.
+
+    Matches the usage/unknown-subcommand/unknown-flag signatures Go and Cobra
+    CLIs print (``Usage of agy.EXE:``, ``unknown command "image"``,
+    ``flag provided but not defined: -provider``, ...). Generic runtime
+    failures ("boom", a network error, a model refusal) never match, so they
+    keep their existing ``generation_failed`` contract.
+    """
+    text = str(detail or "").lower()
+    return any(marker in text for marker in _UNSUPPORTED_AGY_CLI_MARKERS)
+
+
+def _agy_missing_result() -> dict[str, Any]:
+    """The structured failure for "no ``agy`` CLI on this machine"."""
+    return {
+        "ok": False,
+        "code": "nano_banana_unavailable",
+        "error": "Antigravity `agy` CLI not found; Nano Banana image generation is unavailable",
+        "provider": PROVIDER_NANO_BANANA,
+    }
+
+
+def _unsupported_agy_cli_result(detail: str) -> dict[str, Any]:
+    """The structured failure for an ``agy`` build without ``image generate``.
+
+    The message is actionable: it says what is missing and names the
+    ``WOLFEPACK_NANO_BANANA_ARGS`` override as the way to point the pipeline at
+    the argument vector the installed build does support.
+    """
+    snippet = " ".join(str(detail or "").split())[:200]
+    hint = f" ({snippet})" if snippet else ""
+    return {
+        "ok": False,
+        "code": "nano_banana_unavailable",
+        "error": (
+            "the installed `agy` CLI does not support the Nano Banana `image generate` "
+            f"command{hint}; upgrade Antigravity to a build with Nano Banana image "
+            "support, or set WOLFEPACK_NANO_BANANA_ARGS (a JSON array of strings) to "
+            "the argument vector your `agy` build supports"
+        ),
+        "provider": PROVIDER_NANO_BANANA,
+    }
+
+
+def _probe_agy_image_support(agy_bin: str) -> bool | None:
+    """Fast capability check: does ``agy`` have an ``image`` subcommand?
+
+    ``True`` when a probed ``image --help`` succeeds cleanly, ``False`` only on
+    definitive evidence (usage/unknown-command output), and ``None`` when the
+    probe could not run or proved nothing — callers must then fall through to
+    the real generation, whose own error output is classified. The verdict is
+    cached briefly per binary path (:data:`_AGY_IMAGE_PROBE_CACHE`);
+    :func:`reset_rate_limit_state` clears the cache for tests.
+    """
+    now = time.monotonic()
+    cached = _AGY_IMAGE_PROBE_CACHE.get(agy_bin)
+    if cached is not None and (now - cached[0]) < _AGY_PROBE_TTL_SEC:
+        return cached[1]
+    try:
+        proc = subprocess.run(
+            [agy_bin, "image", "--help"], capture_output=True,
+            timeout=_AGY_PROBE_TIMEOUT_SEC, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    output = ((proc.stderr or b"") + b"\n" + (proc.stdout or b"")).decode("utf-8", "replace")
+    if _is_unsupported_agy_cli_error(output):
+        verdict = False
+    elif proc.returncode == 0:
+        verdict = True
+    else:
+        # Non-zero without a usage signature is not definitive evidence about
+        # the subcommand (auth, network, ...): stay fail-open and uncached.
+        return None
+    _AGY_IMAGE_PROBE_CACHE[agy_bin] = (now, verdict)
+    return verdict
+
+
 def _encode_webp(raw_path: pathlib.Path, out_path: pathlib.Path, size: int) -> dict[str, Any]:
     """Turn the generator's raw image into a ``size``x``size`` WebP at *out_path*.
 
@@ -704,18 +825,27 @@ def default_generator(prompt: str, out_path: pathlib.Path, size: int = AVATAR_SI
 
     The default ``generator_fn``. Shells out to the Antigravity ``agy`` CLI —
     never to OpenRouter or any paid image provider, and there is no fallback
-    path that could do so. When ``agy`` is unavailable the failure is
-    structured (``{"ok": False, "code": "nano_banana_unavailable"}``) so the
-    route can answer with a clear message instead of a traceback.
+    path that could do so. Failures are always structured so the route answers
+    with a clear status instead of a traceback:
+
+    * ``agy`` missing, or an ``agy`` build that rejects the ``image generate``
+      vector (no ``image`` subcommand, unknown flag): ``nano_banana_unavailable``
+      — HTTP 503, because the request was fine and the machine cannot render
+      right now. A capability probe (``image --help``, briefly cached) gives the
+      verdict before the real invocation is even built; the invocation's own
+      error output is classified as a safety net.
+    * Everything else that stops a render: ``generation_failed`` /
+      ``generation_timeout``, exactly as before.
     """
     agy_bin = _find_agy_bin()
     if not agy_bin:
-        return {
-            "ok": False,
-            "code": "nano_banana_unavailable",
-            "error": "Antigravity `agy` CLI not found; Nano Banana image generation is unavailable",
-            "provider": PROVIDER_NANO_BANANA,
-        }
+        return _agy_missing_result()
+    # Fast capability check (wp-l4a.5), only for the default vector: a
+    # WOLFEPACK_NANO_BANANA_ARGS override may invoke a completely different
+    # subcommand, so probing `image --help` would say nothing about it.
+    if not str(os.environ.get("WOLFEPACK_NANO_BANANA_ARGS") or "").strip():
+        if _probe_agy_image_support(agy_bin) is False:
+            return _unsupported_agy_cli_result("")
     out_path = pathlib.Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     work_dir = pathlib.Path(tempfile.mkdtemp(prefix="nano-banana-"))
@@ -742,6 +872,10 @@ def default_generator(prompt: str, out_path: pathlib.Path, size: int = AVATAR_SI
                     "error": f"could not run `agy`: {exc}", "provider": PROVIDER_NANO_BANANA}
         if proc.returncode != 0 or not raw_path.is_file():
             detail = (proc.stderr or proc.stdout or b"").decode("utf-8", "replace").strip()
+            if _is_unsupported_agy_cli_error(detail):
+                # The CLI rejected the invocation itself (wp-l4a.5): the build
+                # has no Nano Banana support. A 503, never a generic 500.
+                return _unsupported_agy_cli_result(detail)
             return {
                 "ok": False,
                 "code": "generation_failed",
@@ -756,22 +890,44 @@ def default_generator(prompt: str, out_path: pathlib.Path, size: int = AVATAR_SI
         shutil.rmtree(work_dir, ignore_errors=True)
 
 
+#: Identity anchor for the pre-lock fast-fail in :func:`generate_alpha_avatar`:
+#: the *real* default generator. A test that patches ``default_generator`` (the
+#: HTTP harness does) is never mistaken for it, so the hermetic stubs keep
+#: running even on a machine where ``agy`` is not installed.
+_DEFAULT_GENERATOR_FN = default_generator
+
+
 # ---------------------------------------------------------------------------
 # Generation
 # ---------------------------------------------------------------------------
 
 
 def _respect_min_interval(min_interval_sec: float) -> None:
-    """Sleep until ``min_interval_sec`` has passed since the last generation.
+    """Sleep until ``min_interval_sec`` has passed since the last *successful* render.
 
     Called while holding ``_GEN_LOCK``, so two concurrent callers space out
-    instead of racing. ``time.sleep`` is used directly (tests patch it).
+    instead of racing. Only a prior success (``_LAST_GEN_TS > 0``) creates a
+    wait, and with nothing ever rendered successfully there is nothing to wait
+    for: a failed attempt never paces the next caller. ``time.sleep`` is used
+    directly (tests patch it). The timestamp itself is stamped by
+    :func:`_stamp_last_generation` once ``generate()`` returns ``ok=True``.
     """
-    global _LAST_GEN_TS
     if min_interval_sec > 0 and _LAST_GEN_TS > 0:
         remaining = float(min_interval_sec) - (time.monotonic() - _LAST_GEN_TS)
         if remaining > 0:
             time.sleep(remaining)
+
+
+def _stamp_last_generation() -> None:
+    """Record that a render just succeeded — call while holding ``_GEN_LOCK``.
+
+    wp-l4a.5: only a success consumes the rate-limit slot. Previously the
+    timestamp was stamped *before* generation, so a failed ``agy`` invocation
+    (missing or unsupported CLI) still paced every following caller: each
+    clicked regenerate slept ``min_interval_sec`` under ``_GEN_LOCK`` for work
+    that never happened — the 15-second stall behind the queue of 500s.
+    """
+    global _LAST_GEN_TS
     _LAST_GEN_TS = time.monotonic()
 
 
@@ -828,6 +984,15 @@ def generate_alpha_avatar(
     prompt = derive_alpha_pfp_prompt(alpha_rec or {}, styles)
     generate = generator_fn or default_generator
 
+    # Pre-lock fast-fail (wp-l4a.5): the real default generator cannot render
+    # at all without the `agy` CLI. A guaranteed-immediate failure must not
+    # acquire _GEN_LOCK, sleep out min_interval_sec, or touch the pacing
+    # timestamp, so repeated clicks on a machine without Nano Banana answer
+    # 503 instantly instead of stalling one another. Patched generators (the
+    # HTTP test harness) are never the real function, so this stays hermetic.
+    if generate is _DEFAULT_GENERATOR_FN and _find_agy_bin() is None:
+        return {"handle": handle, **_agy_missing_result()}
+
     with _GEN_LOCK:
         _respect_min_interval(float(config["min_interval_sec"]))
         try:
@@ -841,6 +1006,12 @@ def generate_alpha_avatar(
                 "code": "generation_failed",
                 "error": f"{type(exc).__name__}: {exc}",
             }
+        # wp-l4a.5: the pacing timestamp is stamped only after a render that
+        # actually succeeded. A failed attempt never consumes the rate-limit
+        # slot, so the next caller is not made to sleep min_interval_sec for
+        # work that never happened.
+        if isinstance(result, dict) and result.get("ok"):
+            _stamp_last_generation()
 
     if not isinstance(result, dict):
         return {

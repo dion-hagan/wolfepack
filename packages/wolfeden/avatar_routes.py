@@ -165,13 +165,19 @@ def _send_pipeline_error(handler, outcome: dict) -> None:
     a missing Nano Banana / WebP encoder or a generation timeout -> ``503``
     (the request was fine, the machine cannot render right now); anything else
     -> ``500``.
+
+    ``nano_banana_unsupported`` is an accepted alias of
+    ``nano_banana_unavailable`` (wp-l4a.5): an installed ``agy`` build that
+    rejects the ``image generate`` vector is a 503 like any other missing
+    backend, never a raw 500.
     """
     code = str(outcome.get("code") or "generation_failed")
     error = str(outcome.get("error") or "avatar generation failed")
     if code == "auto_pfp_disabled":
         handler._json(403, {"ok": False, "error": error, "code": code})
         return
-    if code in ("nano_banana_unavailable", "webp_encoder_unavailable", "generation_timeout"):
+    if code in ("nano_banana_unavailable", "nano_banana_unsupported",
+                "webp_encoder_unavailable", "generation_timeout"):
         handler._json(503, {"ok": False, "error": error, "code": code})
         return
     if code in ("openrouter_image_gen_forbidden", "invalid_handle", "too_many_style_words",
