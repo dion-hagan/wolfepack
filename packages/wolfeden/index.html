@@ -12,6 +12,7 @@
 <link rel="stylesheet" href="/css/impact-confirm.css">
 <link rel="stylesheet" href="/css/pack-alpha-roster.css">
 <link rel="stylesheet" href="/css/pack-failover-banner.css">
+<link rel="stylesheet" href="/css/spend-banner-dismiss.css">
 <link rel="stylesheet" href="/css/project-permissions-gate0.css">
 <link rel="stylesheet" href="/css/task-recovery-ui.css">
 <link rel="stylesheet" href="/css/composer-queue.css">
@@ -26876,6 +26877,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
 <script src="/js/pack-alpha-roster.js"></script>
 <script src="/js/pack-alpha-roster-host.js"></script>
 <script src="/js/pack-failover-banner.js"></script>
+<script src="/js/spend-banner-dismiss.js"></script>
 <script src="/js/project-permissions-gate0.js"></script>
 <script src="/js/comms-tree.js"></script>
 <script src="/js/composer-queue.js"></script>
@@ -48362,6 +48364,10 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     // Pack-agnostic spend banners (wp-7q0.1): titles/bodies come from the pure
     // buildSpendBannerModel() view model; every dynamic string is esc()'d.
     const bm = buildSpendBannerModel(sg);
+    if (window.SpendBannerDismiss && typeof window.SpendBannerDismiss.buildBannersHtml === "function") {
+      el.spendBanners.innerHTML = window.SpendBannerDismiss.buildBannersHtml(bm, sg, wg, state, esc);
+      return;
+    }
     const bars = [];
     if (bm.failoverBanner) {
       bars.push(
@@ -59058,6 +59064,12 @@ html[data-layout="team-den"] .inbox-routine-toggle {
       else if (act === "open-settings") switchView("settings");
       else if (act === "open-tasks") switchView("tasks");
       else if (act === "triage-alpha") triageOverloadWithAlpha();
+      else if (act === "dismiss-banner") {
+        if (window.SpendBannerDismiss && typeof window.SpendBannerDismiss.handleDismissClick === "function") {
+          window.SpendBannerDismiss.handleDismissClick(btn);
+        }
+        renderTopBanners();
+      }
       else if (act === "snooze-overload") {
         state.overloadSnoozedUntil = Date.now() + 15 * 60 * 1000;
         renderTopBanners();
