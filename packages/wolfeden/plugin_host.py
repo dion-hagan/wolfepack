@@ -143,6 +143,12 @@ DEFAULT_MAX_FETCH_BYTES = 4 * 1024 * 1024
 
 _ALLOWED_FS_SUBDIRS = frozenset({"config", "state"})
 _DEFAULT_SEMVER_RE = re.compile(r"(\d+)\.(\d+)(?:\.(\d+))?")
+# Security validation patterns (wp-3qi.3 review): all matched with fullmatch()
+# so a trailing newline can never sneak past an anchored "$".
+_SAFE_BINARY_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*")
+_SAFE_VERSION_FLAG_RE = re.compile(r"--[A-Za-z][A-Za-z0-9_-]*")
+_PLUGIN_ID_COMPONENT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
+_WIN_UNSAFE_COMPONENT_RE = re.compile(r'[<>:"|?*\x00-\x1f\\]')
 _SECRET_ENV_RE = re.compile(
     r"(SECRET|TOKEN|PASSWORD|PASSWD|API[_-]?KEY|PRIVATE[_-]?KEY|CREDENTIAL|AUTH)",
     re.IGNORECASE,
@@ -240,6 +246,98 @@ def _parse_semver(text: str) -> tuple[int, int, int] | None:
         int(match.group(2)),
         int(match.group(3) or 0),
     )
+
+
+def _validate_path_component(comp: str, *, what: str = "path") -> None:
+    """Reject path components Windows silently normalizes or forbids.
+
+    Windows strips trailing dots and spaces (``foo.`` -> ``foo``, ``foo `` ->
+    ``foo``), treats ``.`` / ``..`` specially, and forbids ``<>:"|?*\\`` plus
+    control characters in filenames. Accepting such components would let a
+    plugin smuggle a *different* target past jail / registry checks, so they
+    are denied outright (wp-3qi.3 review item 6).
+    """
+    if (
+        not comp
+        or comp.strip() == ""  # whitespace-only component
+        or comp.strip(".") == ""  # dot-only: ".", "..", "..."
+        or comp != comp.strip(" .")  # leading/trailing dots or spaces
+        or _WIN_UNSAFE_COMPONENT_RE.search(comp)
+    ):
+        raise PluginSecurityError(f"Unsafe {what} component {comp!r}")
+
+
+def _validate_plugin_id(plugin_id: str) -> None:
+    """Validate a plugin id: safe dotted tokens only, never a path."""
+    if not plugin_id or len(plugin_id) > 128 or "\x00" in plugin_id:
+        raise PluginSecurityError(f"Invalid plugin id: {plugin_id!r}")
+    if "/" in plugin_id or "\\" in plugin_id:
+        raise PluginSecurityError(f"Plugin id contains path separators: {plugin_id!r}")
+    for comp in plugin_id.split("."):
+        if not _PLUGIN_ID_COMPONENT_RE.fullmatch(comp):
+            raise PluginSecurityError(
+                f"Unsafe plugin id component {comp!r} in {plugin_id!r}"
+            )
+
+
+def _version_probe_policy_ok(req: BinaryRequirement) -> bool:
+    """Policy gate for executing a binary version probe (wp-3qi.3 review item 1).
+
+    A probe may run ONLY for ``local_trusted`` plugins and ONLY when the binary
+    name is a bare safe token (no separators, traversal, trailing dots, or
+    shell metacharacters) and every version arg is a strict ``--flag`` (no
+    value, space, or metacharacter). ``sandboxed_rpc`` plugins never reach a
+    probe at all -- presence via ``shutil.which`` is their only check.
+    """
+    name = req.name
+    if not name or not _SAFE_BINARY_NAME_RE.fullmatch(name) or name.endswith("."):
+        return False
+    args = req.version_args
+    if not args:
+        return False
+    return all(_SAFE_VERSION_FLAG_RE.fullmatch(str(a)) for a in args)
+
+
+def _build_probe_env() -> dict[str, str]:
+    """Minimal scrubbed environment for version probes (no ambient secrets)."""
+    env: dict[str, str] = {}
+    keys = _WINDOWS_SAFE_ENV_KEYS if sys.platform == "win32" else _POSIX_SAFE_ENV_KEYS
+    for key in keys:
+        val = os.environ.get(key)
+        if val is not None and not _SECRET_ENV_RE.search(key):
+            env[key] = val
+    return env
+
+
+def _force_kill_proc(proc: subprocess.Popen[bytes] | None) -> None:
+    """Kill a just-spawned process that could not be contained; close its pipes.
+
+    Used when containment creation/attach fails *after* ``Popen`` already
+    spawned the worker (wp-3qi.3 review item 2) and on probe timeouts, so no
+    orphan uncontained process can survive.
+    """
+    if proc is None:
+        return
+    try:
+        proc.kill()
+    except Exception:  # best effort: the process may have already exited
+        pass
+    if sys.platform != "win32":
+        # start_new_session=True => the child leads its own process group.
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except (OSError, ProcessLookupError):
+            pass
+    try:
+        proc.wait(timeout=2.0)
+    except subprocess.TimeoutExpired:
+        pass
+    for pipe in (proc.stdin, proc.stdout, proc.stderr):
+        try:
+            if pipe is not None:
+                pipe.close()
+        except OSError:
+            pass
 
 
 # ---------------------------------------------------------------------------
@@ -710,6 +808,9 @@ class PluginSpec:
         self.zone_c_dir = pathlib.Path(self.zone_c_dir)
         if self.trust_tier not in _VALID_TRUST_TIERS:
             raise PluginSecurityError(f"Unsupported trustTier: {self.trust_tier!r}")
+        # SECURITY (wp-3qi.3 review item 6): ids become path components and
+        # thread/log names -- reject anything Windows normalizes or forbids.
+        _validate_plugin_id(self.plugin_id)
 
     @classmethod
     def from_manifest(
@@ -742,7 +843,10 @@ class PluginSpec:
             permissions=PermissionsConfig.from_dict(manifest.get("permissions")),
             config=dict(config or {}),
             local_trusted_approved=bool(local_trusted_approved),
-            bundled=bool(bundled or origin == "bundled"),
+            # SECURITY (wp-3qi.3 review item 3): trust ONLY the caller-supplied
+            # bundled flag (authoritative host registry / directory check).
+            # A manifest's self-declared origin must NEVER bypass --safe-mode.
+            bundled=bool(bundled),
             max_log_bytes=max_log_bytes,
             log_backup_count=log_backup_count,
             raw_manifest=dict(manifest),
@@ -1159,6 +1263,10 @@ def _resolve_jailed_zone_c_path(
         raise PluginSecurityError(f"Empty path denied: {rel_path!r}")
     if any(p == ".." for p in parts):
         raise PluginSecurityError(f"Path traversal denied: {rel_path!r}")
+    # SECURITY (wp-3qi.3 review item 6): reject components Windows silently
+    # normalizes (trailing dots/spaces, dot-only names) or forbids in filenames.
+    for p in parts:
+        _validate_path_component(p, what="Zone C path")
     subdir = parts[0]
     if subdir not in _ALLOWED_FS_SUBDIRS or subdir not in allowed_subdirs:
         raise PluginSecurityError(
@@ -1325,6 +1433,9 @@ class PluginWorker:
         self._stdout_thread: threading.Thread | None = None
         self._stderr_thread: threading.Thread | None = None
         self._stopping = False
+        # Serializes start()/respawn so a second spawn can never orphan the
+        # first worker's process handle and containment (wp-3qi.3 review item 5).
+        self._lifecycle_lock = threading.Lock()
 
         self._health = PluginHealth(plugin_id=spec.plugin_id)
 
@@ -1377,32 +1488,93 @@ class PluginWorker:
                 if b.install_hint:
                     hints.append(b.install_hint)
                 continue
-            if b.min_version:
-                if not self._check_binary_version(found, b):
-                    missing.append(f"{b.name}>={b.min_version}")
-                    if b.install_hint:
-                        hints.append(b.install_hint)
+            if not b.min_version:
+                continue
+            if self.spec.trust_tier == TRUST_SANDBOXED_RPC:
+                # SECURITY (wp-3qi.3 review item 1): sandboxed_rpc workers must
+                # NEVER execute a binary version probe. Presence via
+                # shutil.which is the only check performed; a declared
+                # minVersion is treated as unverified, never executed for.
+                self._log_writer.write_line(
+                    f"[host] security: version probe skipped for {b.name!r} "
+                    "(sandboxed_rpc tier never executes binaries for probes)"
+                )
+                continue
+            if not _version_probe_policy_ok(b):
+                # SECURITY (wp-3qi.3 review item 1): hostile or unverifiable
+                # requirement (path-y name, trailing dot, non --flag args).
+                # Refuse to execute; treat as missing so the plugin lands in
+                # standby_degraded with zero circuit-breaker trips.
+                self._log_writer.write_line(
+                    f"[host] security: version probe DENIED for {b.name!r} "
+                    f"args={list(b.version_args)!r} (unsafe BinaryRequirement)"
+                )
+                missing.append(f"{b.name}>={b.min_version}")
+                if b.install_hint:
+                    hints.append(b.install_hint)
+                continue
+            if not self._probe_binary_version(found, b):
+                missing.append(f"{b.name}>={b.min_version}")
+                if b.install_hint:
+                    hints.append(b.install_hint)
         if missing:
             return (False, "missing_binaries", missing, "; ".join(hints))
         return (True, "ok", [], "")
 
-    def _check_binary_version(self, path: str, req: BinaryRequirement) -> bool:
+    def _probe_binary_version(self, path: str, req: BinaryRequirement) -> bool:
+        """Run a contained, scrubbed-env, bounded-timeout version probe.
+
+        Only ever reached for ``local_trusted`` plugins whose
+        :class:`BinaryRequirement` passed :func:`_version_probe_policy_ok`
+        (bare safe-token name, strict ``--flag`` args only). The probe runs
+        inside OS containment (Windows Job Object / POSIX process group) with
+        a minimal environment and a hard timeout; on any failure the probe
+        process is killed so nothing uncontained survives.
+        """
         min_ver = _parse_semver(req.min_version or "")
         if min_ver is None:
             return True
-        kwargs: dict[str, Any] = {
-            "capture_output": True,
-            "text": True,
-            "timeout": 2.0,
-            "check": False,
+        if not _version_probe_policy_ok(req):
+            return False
+        timeout_s = max(0.25, DEFAULT_PROBE_TIMEOUT_MS / 1000.0)
+        popen_kwargs: dict[str, Any] = {
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+            "env": _build_probe_env(),
+            "bufsize": 0,
         }
         if sys.platform == "win32":
-            kwargs["creationflags"] = CREATE_NO_WINDOW
+            popen_kwargs["creationflags"] = CREATE_NO_WINDOW
+        else:
+            popen_kwargs["start_new_session"] = True
+        proc: subprocess.Popen[bytes] | None = None
+        containment: Any = None
         try:
-            res = subprocess.run([path, *req.version_args], **kwargs)
-        except (OSError, subprocess.SubprocessError):
+            proc = subprocess.Popen([path, *req.version_args], **popen_kwargs)
+        except (OSError, ValueError, PluginHostError):
             return False
-        output = f"{res.stdout or ''}\n{res.stderr or ''}"
+        try:
+            containment = _create_containment(None)
+            containment.attach(proc)
+        except Exception:
+            # Containment unavailable: never leave the probe process running.
+            _force_kill_proc(proc)
+            return False
+        try:
+            stdout_b, stderr_b = proc.communicate(timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            return False
+        finally:
+            if containment is not None:
+                try:
+                    containment.terminate(proc, grace_s=0.25)
+                except Exception:
+                    pass
+        output = (
+            f"{(stdout_b or b'').decode('utf-8', errors='replace')}\n"
+            f"{(stderr_b or b'').decode('utf-8', errors='replace')}"
+        )
         if req.version_regex:
             try:
                 match = re.search(req.version_regex, output)
@@ -1503,7 +1675,25 @@ class PluginWorker:
         entry = self.spec.runtime.entry
         if not entry:
             raise PluginHostError(f"Plugin {self.spec.plugin_id!r} missing runtime.entry")
-        entry_path = (self.spec.plugin_dir / entry).resolve(strict=False)
+        # SECURITY (wp-3qi.3 review item 6): the entry must be a plugin_dir
+        # relative path with Windows-safe components; an absolute or traversing
+        # entry would execute code outside Zone B.
+        entry_norm = entry.replace("\\", "/")
+        if entry_norm.startswith("/") or re.match(r"^[A-Za-z]:", entry_norm):
+            raise PluginSecurityError(
+                f"Plugin entry must be relative to plugin_dir: {entry!r}"
+            )
+        for comp in entry_norm.split("/"):
+            if comp and comp != ".":
+                _validate_path_component(comp, what="plugin entry")
+        plugin_dir = self.spec.plugin_dir.resolve(strict=False)
+        entry_path = (plugin_dir / entry).resolve(strict=False)
+        try:
+            entry_path.relative_to(plugin_dir)
+        except ValueError as exc:
+            raise PluginSecurityError(
+                f"Plugin entry {entry!r} escapes plugin_dir"
+            ) from exc
         if not entry_path.is_file():
             raise PluginHostError(f"Plugin entry not found: {entry_path}")
         if entry_path.suffix.lower() == ".py":
@@ -1527,12 +1717,29 @@ class PluginWorker:
 
     def start(self) -> PluginHealth:
         """Validate requirements, enforce trust tier, spawn worker, run init + probes."""
-        with self._state_lock:
-            if self._health.state == HEALTH_QUARANTINED:
-                raise PluginQuarantinedError(
-                    f"Plugin {self.spec.plugin_id!r} is quarantined ({self._health.reason})"
-                )
+        # Hardening (wp-3qi.3 review item 5): serialize the lifecycle and refuse
+        # a second spawn while a worker is already running -- otherwise the
+        # first process handle and its containment would be orphaned.
+        with self._lifecycle_lock:
+            with self._state_lock:
+                if self._health.state == HEALTH_QUARANTINED:
+                    raise PluginQuarantinedError(
+                        f"Plugin {self.spec.plugin_id!r} is quarantined ({self._health.reason})"
+                    )
+                if self._proc is not None and self._proc.poll() is None:
+                    raise PluginHostError(
+                        f"Plugin {self.spec.plugin_id!r} worker already running "
+                        f"(pid={self._proc.pid}); stop() it before starting again"
+                    )
+                stale = self._proc is not None
+            if stale:
+                # Previous worker exited but its references were not reaped yet;
+                # clean up containment/pipes so the new spawn starts fresh.
+                self._terminate_process()
+            return self._start_locked()
 
+    def _start_locked(self) -> PluginHealth:
+        """Spawn, init and probe the worker. Caller must hold ``_lifecycle_lock``."""
         if self.spec.trust_tier == TRUST_LOCAL_TRUSTED and not self.spec.local_trusted_approved:
             raise PluginSecurityError(
                 f"Plugin {self.spec.plugin_id!r} declares trustTier='local_trusted' "
@@ -1583,10 +1790,17 @@ class PluginWorker:
                 popen_kwargs["preexec_fn"] = preexec
 
         self._stopping = False
+        proc: subprocess.Popen[bytes] | None = None
         try:
             proc = subprocess.Popen(cmd, **popen_kwargs)
             containment.attach(proc)
         except Exception as exc:
+            # SECURITY (wp-3qi.3 review item 2): if containment creation or
+            # attach() fails AFTER Popen already spawned the worker, kill it
+            # immediately (and reap/close its pipes) so no orphan uncontained
+            # process can survive the failure.
+            if proc is not None:
+                _force_kill_proc(proc)
             containment.close()
             self._record_fault("spawn_failed", str(exc))
             raise PluginHostError(f"Failed to spawn plugin {self.spec.plugin_id!r}: {exc}") from exc
@@ -1723,9 +1937,28 @@ class PluginWorker:
         """Stop the worker and its entire contained process tree cleanly."""
         self._stopping = True
         self._terminate_process(grace_s=grace_s)
+        # SECURITY (wp-3qi.3 review item 4): bounded-join the stdout/stderr
+        # reader threads BEFORE clearing the secret scrubber. Trailing stderr
+        # bytes emitted during shutdown must still be redacted; clearing first
+        # would leak raw secrets into the Zone C log.
+        join_timeout = max(0.5, float(grace_s))
+        current = threading.current_thread()
+        for thread in (self._stdout_thread, self._stderr_thread):
+            if thread is not None and thread is not current and thread.is_alive():
+                try:
+                    thread.join(timeout=join_timeout)
+                except RuntimeError:
+                    pass
+        self._stdout_thread = None
+        self._stderr_thread = None
         self._scrubber.clear()
 
-    def _terminate_process(self, grace_s: float = DEFAULT_SHUTDOWN_GRACE_S) -> None:
+    def _terminate_process(
+        self,
+        grace_s: float = DEFAULT_SHUTDOWN_GRACE_S,
+        *,
+        reject_with: BaseException | None = None,
+    ) -> None:
         with self._state_lock:
             proc = self._proc
             containment = self._containment
@@ -1733,8 +1966,11 @@ class PluginWorker:
             self._containment = None
             pending = list(self._pending.values())
             self._pending.clear()
+        reject_exc = (
+            reject_with if reject_with is not None else PluginProtocolError("Worker terminated")
+        )
         for waiter in pending:
-            waiter.reject(PluginProtocolError("Worker terminated"))
+            waiter.reject(reject_exc)
         if proc is not None and proc.stdin is not None:
             try:
                 proc.stdin.close()
@@ -1911,16 +2147,25 @@ class PluginWorker:
                     self._handle_unexpected_exit(proc)
 
     def _handle_protocol_fault(self, reason: str, detail: str) -> None:
-        self._fail_all_pending(PluginProtocolError(f"{reason}: {detail}"))
-        if not self._stopping:
-            self._record_fault(reason, detail)
-            self._terminate_process()
+        exc = PluginProtocolError(f"{reason}: {detail}")
+        if self._stopping:
+            self._fail_all_pending(exc)
+            return
+        # SECURITY/robustness (wp-3qi.3 review item 5 interplay): tear the
+        # worker down BEFORE waking pending waiters. A caller woken by the
+        # fault (e.g. to restart the plugin) must never observe a half-torn-
+        # down worker whose process handle is not yet reaped, or start()'s
+        # double-spawn guard would race the cleanup.
+        self._record_fault(reason, detail)
+        self._terminate_process(reject_with=exc)
 
     def _handle_unexpected_exit(self, proc: subprocess.Popen[bytes]) -> None:
         rc = proc.poll()
-        self._fail_all_pending(PluginProtocolError(f"Worker exited unexpectedly (rc={rc})"))
+        exc = PluginProtocolError(f"Worker exited unexpectedly (rc={rc})")
+        # Same ordering rule as _handle_protocol_fault: cleanup first, then
+        # wake waiters, so a post-crash restart cannot race the guard.
         self._record_fault("worker_crash", f"exit_code={rc}")
-        self._terminate_process()
+        self._terminate_process(reject_with=exc)
 
     def _fail_all_pending(self, exc: BaseException) -> None:
         with self._state_lock:

@@ -347,12 +347,20 @@ class TestThreeStateHealthAndStandby(unittest.TestCase):
                     self.assertEqual(hp.state, ph.HEALTH_STANDBY_DEGRADED)
                     self.assertEqual(hp.fault_count_window, 0)
 
-                # Once binary appears with sufficient version, probe() recovers to ok.
-                fake_run = mock.Mock(stdout="hue 1.2.0\n", stderr="", returncode=0)
+                # Once the binary is present, probe() recovers to ok. Per the
+                # wp-3qi.3 security fix, the sandboxed_rpc tier NEVER executes
+                # a version probe: recovery is presence-only, and subprocess.run
+                # is poisoned so any execution fails the test.
+                def _no_version_probe(*args, **kwargs):
+                    raise AssertionError(
+                        "sandboxed_rpc must never execute a binary version probe"
+                    )
+
                 with mock.patch("plugin_host.shutil.which", return_value="/usr/bin/hue"), mock.patch(
-                    "plugin_host.subprocess.run", return_value=fake_run
-                ):
+                    "plugin_host.subprocess.run", side_effect=_no_version_probe
+                ) as poisoned_run:
                     h_ok = host.probe(spec.plugin_id)
+                poisoned_run.assert_not_called()
                 self.assertEqual(h_ok.state, ph.HEALTH_OK)
                 self.assertEqual(h_ok.missing_binaries, [])
                 self.assertEqual(h_ok.fault_count_window, 0)
