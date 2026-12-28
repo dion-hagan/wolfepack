@@ -213,8 +213,25 @@ def _run_probe(
     env["HOME"] = str(home)
     env["USERPROFILE"] = str(home)
     env["APPDATA"] = appdata if appdata is not None else str(home / "_no_appdata")
-    for var in ("WOLFEDEN_PROJECTS_DIRS", "CODEX_HOME", "CLAUDE_HOME", "WOLFE_PACK_RUNS_DIR"):
+    for var in (
+        "WOLFEDEN_PROJECTS_DIRS",
+        "CODEX_HOME",
+        "CLAUDE_HOME",
+        "WOLFE_PACK_RUNS_DIR",
+        "WOLFEDEN_DIR",
+        "ANTI_STANDSTILL_API_BASE",
+        "WOLFEDEN_API_BASE",
+        "ANTI_STANDSTILL_BEADS_URL",
+        "ANTI_STANDSTILL_SESSIONS_URL",
+        "ANTI_STANDSTILL_PROJECTS_URL",
+        "ANTI_STANDSTILL_API_TOKEN",
+        "WOLFEDEN_API_TOKEN",
+        "ANTI_STANDSTILL_P0_STALL_SECONDS",
+    ):
         env.pop(var, None)
+    # Keep probes hermetic even if a live WolfeDen server is listening on :4100.
+    env["ANTI_STANDSTILL_API_BASE"] = ""
+    env["WOLFEDEN_DIR"] = str(WOLFEDEN_DIR)
     if projects_dirs is not None:
         env["WOLFEDEN_PROJECTS_DIRS"] = projects_dirs
     if extra_env:
@@ -596,12 +613,17 @@ class TestSingleExecutionPerCadence(unittest.TestCase):
             sched = self._seeded(root)
             empty_home = root / "empty-home"
             empty_home.mkdir()
-            saved = {k: os.environ.get(k) for k in ("HOME", "USERPROFILE", "APPDATA")}
+            saved = {
+                k: os.environ.get(k)
+                for k in ("HOME", "USERPROFILE", "APPDATA", "WOLFEDEN_DIR", "ANTI_STANDSTILL_API_BASE")
+            }
             os.environ["HOME"] = str(empty_home)
             os.environ["USERPROFILE"] = str(empty_home)
             # The probe subprocess reads APPDATA for the router transcript tree;
             # point it at a nonexistent path so the tick stays hermetic.
             os.environ["APPDATA"] = str(empty_home / "_no_appdata")
+            os.environ["WOLFEDEN_DIR"] = str(WOLFEDEN_DIR)
+            os.environ["ANTI_STANDSTILL_API_BASE"] = ""
             try:
                 # 03:15 — retro (15 */3) and recovery (*/15) are due; the
                 # standstill watch (10,40) and janitor (15 */6) are not.
@@ -634,10 +656,30 @@ class TestSingleExecutionPerCadence(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 
+def _iso_ago(age_s: float) -> str:
+    dt = datetime.datetime.fromtimestamp(time.time() - age_s, tz=datetime.timezone.utc)
+    return dt.isoformat().replace("+00:00", "Z")
+
+
 def _touch(p: pathlib.Path, age_s: float) -> None:
-    """Create ``p`` (with parents) whose mtime is ``age_s`` seconds in the past."""
+    """Create ``p`` (with parents) whose content and mtime reflect ``age_s`` ago.
+
+    For Claude ``.jsonl`` transcripts and howl ``*.events.jsonl`` files, writes
+    a genuine turn event carrying the matching timestamp so content-aware
+    probes (wp-4y0.52) see the intended event age.
+    """
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text("{}", encoding="utf-8")
+    ts_iso = _iso_ago(age_s)
+    name = p.name
+    if name.endswith(".events.jsonl"):
+        content = json.dumps({"type": "assistant", "timestamp": ts_iso}) + "\n"
+    elif name == "transcript.jsonl" and ".system_generated" in p.parts:
+        content = json.dumps({"type": "PLANNER_RESPONSE", "created_at": ts_iso}) + "\n"
+    elif name.endswith(".jsonl") and ".codex" not in p.parts and "custom-codex" not in p.parts:
+        content = json.dumps({"type": "assistant", "timestamp": ts_iso}) + "\n"
+    else:
+        content = "{}"
+    p.write_text(content, encoding="utf-8", newline="\n")
     ts = time.time() - age_s
     os.utime(p, (ts, ts))
 
@@ -684,9 +726,9 @@ class TestAntiStandstillProbe(unittest.TestCase):
             self.assertEqual(out, "", "a clean skip stays silent")
 
             # The newest write alone decides: everything stale -> exit 1.
-            stale = time.time() - (_bs.ANTI_STANDSTILL_QUIET_SECONDS + 3600)
+            stale_age = _bs.ANTI_STANDSTILL_QUIET_SECONDS + 3600
             sess = home / ".claude" / "projects" / "proj-a" / "sess-1.jsonl"
-            os.utime(sess, (stale, stale))
+            _touch(sess, stale_age)
             self.assertEqual(_run_probe(check, home)[0], 1)
 
     def test_probe_counts_router_profile_transcripts(self) -> None:
@@ -945,7 +987,7 @@ class TestAntiStandstillProbe(unittest.TestCase):
                     mock.patch.object(pathlib.Path, "is_file", is_file), \
                     mock.patch.object(pathlib.Path, "stat", stat), \
                     mock.patch.object(pathlib.Path, "cwd", return_value=home / "_no_cwd"), \
-                    mock.patch.dict(os.environ, {}, clear=True), \
+                    mock.patch.dict(os.environ, {"ANTI_STANDSTILL_API_BASE": ""}, clear=True), \
                     contextlib.redirect_stdout(buf):
                 try:
                     exec(code, {"__name__": "__probe__"})  # noqa: S102 - probe body under test
@@ -990,19 +1032,20 @@ class TestAntiStandstillProbe(unittest.TestCase):
         self.assertNotIn("\n", check, "multi-line probes break cmd.exe")
         self.assertEqual(check.count('"'), 2, "exactly one quoted -c argument")
         self.assertIn("14400", check)
+        self.assertIn("anti_standstill_probe", check)
         for pat in _FORBIDDEN_DEFAULT_PATTERNS:
             self.assertIsNone(pat.search(check), f"probe must not contain {pat.pattern!r}")
-        # Only product-convention home-relative roots (no machine specifics).
-        self.assertIn(".claude", check)
-        # wp-bl9.11: the probe must not scan the poisoned broad server-state root.
+        # wp-bl9.11: neither launcher nor probe module scans the poisoned server-state root.
         self.assertNotIn(".wolfepack", check)
-        # wp-bl9.12: provider-neutral coverage — Codex, Antigravity and the
-        # harness runs dirs must all be reachable from the one-liner.
-        for marker in (".codex", "CODEX_HOME", "gemini", "antigravity",
+        probe_src = (WOLFEDEN_DIR / "anti_standstill_probe.py").read_text(encoding="utf-8")
+        self.assertNotIn("'.wolfepack'", probe_src)
+        self.assertNotIn('".wolfepack"', probe_src)
+        # wp-bl9.12: provider-neutral coverage lives in anti_standstill_probe.py.
+        for marker in (".claude", ".codex", "CODEX_HOME", "gemini", "antigravity",
                        "WOLFE_PACK_RUNS_DIR", "CLAUDE_HOME", "packrun-runs",
-                       "*.events.jsonl"):
-            self.assertIn(marker, check, f"probe must cover {marker!r}")
-        # The probe body must be valid Python (it is a `python -c` one-liner).
+                       "*.events.jsonl", "bridge-session"):
+            self.assertIn(marker, probe_src, f"probe module must cover {marker!r}")
+        # The launcher body must be valid Python (it is a `python -c` one-liner).
         body = check[len('python -c "'):-1]
         compile(body, "<probe>", "exec")
 
@@ -1036,8 +1079,19 @@ class TestAntiStandstillProbe(unittest.TestCase):
         compile(prev[len('python -c "'):-1], "<probe-previous>", "exec")
         self.assertIn("no agent transcript", _bs.ANTI_STANDSTILL_PROMPT_PREVIOUS)
         self.assertNotIn(_bs.ANTI_STANDSTILL_CHECK_CMD, prev)
-        # The two generations are distinct frozen values.
+        # The three generations are distinct frozen values.
         self.assertNotEqual(_bs.ANTI_STANDSTILL_CHECK_CMD_STALE, prev)
+        v3 = _bs.ANTI_STANDSTILL_CHECK_CMD_V3
+        self.assertIn("_safe", v3)
+        self.assertIn("CODEX_HOME", v3)
+        self.assertEqual(v3.count('"'), 2)
+        self.assertNotIn("\n", v3)
+        compile(v3[len('python -c "'):-1], "<probe-v3>", "exec")
+        self.assertNotEqual(_bs.ANTI_STANDSTILL_CHECK_CMD, v3)
+        self.assertNotEqual(prev, v3)
+        self.assertNotEqual(_bs.ANTI_STANDSTILL_CHECK_CMD_STALE, v3)
+        self.assertIn("no agent activity", _bs.ANTI_STANDSTILL_PROMPT_V3)
+        self.assertNotEqual(_bs.ANTI_STANDSTILL_PROMPT, _bs.ANTI_STANDSTILL_PROMPT_V3)
 
 
 # ---------------------------------------------------------------------------
@@ -1221,6 +1275,26 @@ class TestStaleDefaultRefresh(unittest.TestCase):
                              _bs.ANTI_STANDSTILL_CHECK_CMD_PREVIOUS)
             self.assertEqual(stored["sched-custom99"]["prompt"],
                              _bs.ANTI_STANDSTILL_PROMPT_PREVIOUS)
+
+    def test_v3_generation_probe_and_prompt_are_refreshed(self) -> None:
+        """wp-4y0.52: an install running the wp-bl9.12 raw-mtime probe upgrades cleanly."""
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            self._seed_builtin(root, check_cmd=_bs.ANTI_STANDSTILL_CHECK_CMD_V3,
+                               prompt=_bs.ANTI_STANDSTILL_PROMPT_V3, enabled=False)
+            sched = _new_scheduler(root)
+            report = _bs.register_default_builtin_schedules(sched)
+            self.assertEqual(report["errors"], [])
+            self.assertEqual(
+                report["refreshed"],
+                [{"id": _bs.ANTI_STANDSTILL_SCHEDULE_ID, "fields": ["check_cmd", "prompt"]}],
+            )
+            rec = _by_id(sched, _bs.ANTI_STANDSTILL_SCHEDULE_ID)
+            self.assertEqual(rec["check_cmd"], _bs.ANTI_STANDSTILL_CHECK_CMD)
+            self.assertEqual(rec["prompt"], _bs.ANTI_STANDSTILL_PROMPT)
+            self.assertFalse(rec["enabled"], "a user-disabled built-in stays disabled")
+            self.assertEqual(rec["zero_token_skips"], 7)
+            self.assertEqual(_bs.register_default_builtin_schedules(sched)["refreshed"], [])
 
     def test_fresh_install_registers_current_defaults_without_refresh(self) -> None:
         with tempfile.TemporaryDirectory() as td:

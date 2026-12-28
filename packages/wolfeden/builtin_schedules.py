@@ -7,9 +7,12 @@ every install:
   retrospective Pup that reviews what shipped and what stalled and files the
   follow-ups as beads instead of doing the work itself.
 * ``builtin-anti-standstill`` — Anti-Standstill Watchdog (``10,40 * * * *``):
-  a native zero-token pre-flight probe that only wakes a Pup when no agent
-  has written a session transcript for the quiet window (4 hours). Server-side
-  fleet state (telemetry, task drops) never counts as activity (wp-bl9.11).
+  a native zero-token pre-flight probe (``anti_standstill_probe.py``) that
+  wakes a Pup when either a non-blocked ``in_progress`` P0 bead stalls with
+  no running session (wp-4y0.52) or no agent has recorded a genuine turn
+  event for the quiet window (4 hours). Server-side fleet state (telemetry,
+  task drops) and background sync lines (e.g. ``bridge-session``) never
+  count as activity (wp-bl9.11, wp-4y0.52).
 
 ``builtin-janitor`` and ``builtin-task-recovery`` stay owned by ``janitor.py``
 and ``task_recovery.py``; the server registers those from their own configs
@@ -91,49 +94,37 @@ SPRINT_RETRO_PROMPT = (
 #: stay in sync so the probe and its instructions never drift apart.
 ANTI_STANDSTILL_QUIET_SECONDS = 14_400
 
-#: Native zero-token pre-flight probe (wp-bl9.12): provider-neutral activity.
-#: Fleet activity is measured from genuine per-provider session artifacts
-#: only — never from server-written state:
-#: * Claude: ``.jsonl`` transcripts under the project transcript roots —
-#:   ``.claude/projects`` by default, plus the claude-code-router profile
-#:   trees and any ``WOLFEDEN_PROJECTS_DIRS`` additions, mirroring the
-#:   server's own transcript roots (``server._claude_projects_roots``).
-#: * Codex: rollout transcripts under ``sessions`` beneath
-#:   ``${CODEX_HOME:-~/.codex}`` (date-nested ``*.jsonl``), mirroring
-#:   ``server.CODEX_SESSIONS_DIR``; Codex telemetry outside ``sessions``
-#:   (``log/``, ``history.jsonl``) never counts.
-#: * Antigravity (desktop + CLI/harness): the ``.system_generated/logs/
-#:   transcript.jsonl`` of each conversation under both ``.gemini/
-#:   antigravity/brain`` and ``.gemini/antigravity-cli/brain``, mirroring
-#:   ``antigravity_store``'s brain scan.
-#: * Howl/harness runs: ``*.events.jsonl`` in the runs dirs howl resolves —
-#:   ``WOLFE_PACK_RUNS_DIR``, ``${CLAUDE_HOME:-~/.claude}/packrun-runs`` and
-#:   the cwd-relative ``packages/packrun/runs`` / ``../packrun/runs`` (the
-#:   server's cwd is ``<repo>/packages/wolfeden`` under ``howl den``).
-#: Server-side fleet state (``.wolfepack`` telemetry, task drops and ledgers)
-#: is deliberately NOT scanned: the server writes those on its own cadence,
-#: so the pre-wp-bl9.11 broad scan read "fresh activity" forever and masked
-#: a real 18h standstill (wp-bl9.11), while the wp-bl9.11 Claude-only scan
-#: false-fired on genuinely active Codex/Antigravity/harness sessions
-#: (wp-bl9.12).
+#: Native zero-token pre-flight probe (wp-4y0.52): content-aware turn
+#: detection + per-project P0 stall awareness.
+#: Delegates to ``packages/wolfeden/anti_standstill_probe.py`` (stdlib-only)
+#: so the probe can inspect JSONL tails for genuine conversational turn
+#: events instead of trusting raw ``max(st_mtime)`` (which Claude Code's
+#: background ``bridge-session`` sync poisoned across an 18h+ P0 stall),
+#: preserve Codex / Antigravity / howl ``*.events.jsonl`` coverage, and
+#: catch non-blocked ``in_progress`` P0 beads stalled on a project with zero
+#: running sessions even when another project is active.
 #:
-#: Every stat is race-guarded (``_safe``): the janitor's prune phases unlink
-#: old run logs/checkpoints/artifacts mid-scan, and a vanished file must
-#: degrade to "not newest" — never crash the probe, because any non-zero
-#: exit (including a traceback) wakes the watch on a healthy idle fleet.
-#:
-#: Exit codes: 0 = an agent activity write happened within the quiet window
-#: (active fleet) — or no activity files exist at all on a fresh install
-#: (fail-open quiet); the run records ``skipped_zero_token`` and costs 0
-#: tokens. 1 = the newest activity write is older than the quiet window
-#: (idle/standstill): the probe prints its staleness diagnostic on stdout,
-#: the scheduler wakes a Pup, and the schedule prompt feeds that diagnostic
-#: back through ``{check_output}``. Single line so it is portable across
-#: cmd.exe and POSIX sh, and exception-free by design: ``Path.is_dir``/
-#: ``Path.is_file``/``glob``/``rglob`` swallow permission errors and missing
-#: roots, and ``_safe`` catches the stat race, so a fresh install with no
-#: fleet state simply stays quiet.
+#: Single line, portable across cmd.exe and POSIX sh, and general (no
+#: machine- or user-specific paths). Resolves ``anti_standstill_probe``
+#: from ``WOLFEDEN_DIR`` (if set), ``cwd`` (``<repo>/packages/wolfeden``
+#: under ``howl den``), ``<cwd>/packages/wolfeden`` (repo root), or
+#: ``<cwd>/../wolfeden``.
 ANTI_STANDSTILL_CHECK_CMD = (
+    "python -c \"import os,pathlib,sys;"
+    " e=os.environ.get('WOLFEDEN_DIR','').strip();"
+    " cw=pathlib.Path.cwd() if os.path.isdir('.') else None;"
+    " [sys.path.insert(0,str(p)) for p in ("
+    "[pathlib.Path(e).expanduser()] if e else [])+"
+    "([cw,cw/'packages'/'wolfeden',cw.parent/'wolfeden'] if cw else [])"
+    " if p.is_dir() and str(p) not in sys.path];"
+    " import anti_standstill_probe as a;"
+    f" sys.exit(a.main(['--quiet-seconds','{ANTI_STANDSTILL_QUIET_SECONDS}']))\""
+)
+
+#: Generation 3 (wp-bl9.12) probe — provider-neutral raw ``max(st_mtime)``
+#: one-liner, frozen verbatim so live installs auto-upgrade to the
+#: content-aware, P0-aware probe (wp-4y0.52) on next registration.
+ANTI_STANDSTILL_CHECK_CMD_V3 = (
     "python -c \"import os,pathlib,sys,time;"
     " exec('def _safe(f,*a,**k):\\n try: return f(*a,**k)\\n except OSError: return None');"
     " h=pathlib.Path.home();"
@@ -218,6 +209,20 @@ ANTI_STANDSTILL_CHECK_CMD_STALE = (
 )
 
 ANTI_STANDSTILL_PROMPT = (
+    "Anti-standstill pre-flight fired: either a non-blocked in-progress P0 "
+    "bead has stalled with no running session, or the fleet has shown no "
+    "genuine agent turn activity (Claude transcripts, Codex rollouts, "
+    "Antigravity transcripts or harness run events) for at least 4 hours. "
+    "Pre-flight detail: {check_output} Investigate whether this is a real "
+    "standstill: check for ready-but-unclaimed work, stalled P0 beads, "
+    "threads waiting on input or approvals, and stuck or failed runs. If the "
+    "fleet is healthy and simply idle, post a one-line clean bill of health "
+    "and stop. Otherwise wake the right agent or file the missing beads. Do "
+    "not restart anything yourself."
+)
+
+#: Generation 3 (wp-bl9.12) prompt, frozen verbatim for exact-match refresh.
+ANTI_STANDSTILL_PROMPT_V3 = (
     "Anti-standstill pre-flight fired: the fleet has shown no agent "
     "activity (Claude transcripts, Codex rollouts, Antigravity transcripts "
     "or harness run events) for at least 4 hours. Pre-flight detail: "
@@ -302,6 +307,8 @@ _BUILTIN_REFRESH_FIELDS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...
             ("prompt", ANTI_STANDSTILL_PROMPT_STALE, ANTI_STANDSTILL_PROMPT),
             ("check_cmd", ANTI_STANDSTILL_CHECK_CMD_PREVIOUS, ANTI_STANDSTILL_CHECK_CMD),
             ("prompt", ANTI_STANDSTILL_PROMPT_PREVIOUS, ANTI_STANDSTILL_PROMPT),
+            ("check_cmd", ANTI_STANDSTILL_CHECK_CMD_V3, ANTI_STANDSTILL_CHECK_CMD),
+            ("prompt", ANTI_STANDSTILL_PROMPT_V3, ANTI_STANDSTILL_PROMPT),
         ),
     ),
 )
@@ -513,9 +520,11 @@ __all__ = [
     "ANTI_STANDSTILL_CHECK_CMD",
     "ANTI_STANDSTILL_CHECK_CMD_PREVIOUS",
     "ANTI_STANDSTILL_CHECK_CMD_STALE",
+    "ANTI_STANDSTILL_CHECK_CMD_V3",
     "ANTI_STANDSTILL_PROMPT",
     "ANTI_STANDSTILL_PROMPT_PREVIOUS",
     "ANTI_STANDSTILL_PROMPT_STALE",
+    "ANTI_STANDSTILL_PROMPT_V3",
     "ANTI_STANDSTILL_QUIET_SECONDS",
     "ANTI_STANDSTILL_SCHEDULE_ID",
     "ANTI_STANDSTILL_SCHEDULE_NAME",
