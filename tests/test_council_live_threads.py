@@ -280,7 +280,14 @@ class _CouncilLiveHarnessMixin:
     def _req(self, method, path, body=None, headers=None):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         hdrs = {"Content-Type": "application/json"}
-        if headers:
+        if headers is None:
+            # headers=None models the owner's browser driving the UI; tests that mean
+            # an agent caller pass headers explicitly (self._auth(...) below). H9
+            # (wp-h9q.2) gates every mutating route behind the per-process Human
+            # session token, so a tokenless owner request would 401 before reaching
+            # the handler under test.
+            hdrs[_server.HUMAN_SESSION_HEADER] = _server.get_human_session_token()
+        else:
             hdrs.update(headers)
         raw = json.dumps(body).encode("utf-8") if body is not None else b""
         conn.request(method, path, body=raw, headers=hdrs)

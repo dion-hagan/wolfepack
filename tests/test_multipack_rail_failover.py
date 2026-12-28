@@ -67,6 +67,32 @@ except ImportError:  # pragma: no cover - environment dependent
     sync_playwright = None
     PLAYWRIGHT_AVAILABLE = False
 
+_PW_BROWSER_MISSING = None  # cached result of _playwright_browser_missing()
+
+
+def _playwright_browser_missing() -> bool:
+    """True only when the headless chromium executable itself is not installed.
+
+    Sandboxed runs can have the playwright package but no browser download
+    (``playwright install``), so launch raises "Executable doesn't exist ...
+    chrome-headless-shell.exe". Probe once (result cached): a successful probe
+    launch is closed again immediately; ONLY the missing-executable error
+    counts as unavailable, so any other launch failure still surfaces as a
+    real test error instead of a silent skip (wp-4y0.58, wp-4y0.64).
+    """
+    global _PW_BROWSER_MISSING
+    if _PW_BROWSER_MISSING is None:
+        if sync_playwright is None:
+            _PW_BROWSER_MISSING = False
+        else:
+            try:
+                with sync_playwright() as pw:
+                    pw.chromium.launch(headless=True).close()
+                _PW_BROWSER_MISSING = False
+            except Exception as exc:
+                _PW_BROWSER_MISSING = "Executable doesn't exist" in str(exc)
+    return _PW_BROWSER_MISSING
+
 
 def _write_json(path: pathlib.Path, data) -> pathlib.Path:
     path = pathlib.Path(path)
@@ -489,7 +515,16 @@ class _HermeticHTTPBase(unittest.TestCase):
         self._tmp.cleanup()
 
     def _req(self, method: str, path: str, body=None, *, headers=None):
-        req_headers = dict(headers or {})
+        if headers is None:
+            # headers=None models the owner's browser driving the UI; tests that mean
+            # an agent or an anonymous caller pass headers explicitly (e.g. the Den
+            # Lead Bearer header in the human_only guardrail test). H9 (wp-h9q.2)
+            # gates every mutating route behind the per-process Human session token,
+            # so a tokenless owner request would 401 before reaching the handler
+            # under test.
+            req_headers = {_server.HUMAN_SESSION_HEADER: _server.get_human_session_token()}
+        else:
+            req_headers = dict(headers)
         data = None
         if body is not None:
             data = json.dumps(body).encode("utf-8")
@@ -888,6 +923,11 @@ class TestMultipackUIStaticAndPlaywright(_HermeticHTTPBase):
 
     @unittest.skipUnless(PLAYWRIGHT_AVAILABLE, "playwright not installed")
     def test_playwright_rail_pips_switcher_failover_and_merge_e2e(self):
+        # Skip before the browser is asked to launch: the sandbox may have the
+        # playwright package but no downloaded chromium, which would otherwise
+        # surface as an E2E error rather than a clean skip (wp-4y0.64).
+        if _playwright_browser_missing():
+            self.skipTest("chromium headless shell not installed (run `playwright install`)")
         xss_name = 'Acme <img src=x onerror="window.__xss=1">'
         proj_a, _ = _projects.create_project(
             {
@@ -946,12 +986,14 @@ class TestMultipackUIStaticAndPlaywright(_HermeticHTTPBase):
                     self.assertIn("Failover", bar_text)
                     self.assertIn("Simultaneous", bar_text)
 
-                    # 3) 1-click Failover Banner (inline confirm + audit feedback)
+                    # 3) 1-click Failover Banner (inline confirm + wp-06a.13 impact modal + audit feedback)
                     fo_banner = page.locator("#projectFailoverBanner")
                     fo_banner.wait_for(state="visible", timeout=5000)
                     page.locator("#projFailoverActionBtn").click()
                     page.locator("#projFailoverConfirmBtn").wait_for(state="visible", timeout=5000)
                     page.locator("#projFailoverConfirmBtn").click()
+                    page.locator(".wd-ic-modal .wd-ic-confirm").wait_for(state="visible", timeout=5000)
+                    page.locator(".wd-ic-modal .wd-ic-confirm").click()
                     page.locator("#projectFailoverBanner.audit-ok").wait_for(state="visible", timeout=8000)
                     audit_text = fo_banner.inner_text()
                     self.assertIn("Failed over to", audit_text)
