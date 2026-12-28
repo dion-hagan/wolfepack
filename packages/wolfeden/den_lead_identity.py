@@ -24,6 +24,7 @@ thin (repo ``CLAUDE.md`` section 22). It talks to the server module through
 
 from __future__ import annotations
 
+import datetime
 import json
 import pathlib
 import re
@@ -418,6 +419,128 @@ def carry_den_lead_identity(
     return result
 
 
+def _rotation_iso(srv) -> str:
+    """UTC stamp in the server's ``_iso(_utcnow())`` shape (stdlib fallback)."""
+    iso = getattr(srv, "_iso", None)
+    utcnow = getattr(srv, "_utcnow", None)
+    if callable(iso) and callable(utcnow):
+        try:
+            return str(iso(utcnow()))
+        except Exception:
+            pass
+    return (
+        datetime.datetime.now(datetime.timezone.utc)
+        .isoformat(timespec="milliseconds")
+        .replace("+00:00", "Z")
+    )
+
+
+def _harness_meta_path(srv, tid):
+    """Run-meta path for a ``harness:`` thread id, or ``None`` when not one."""
+    text = str(tid or "").strip()
+    if not text.startswith("harness:"):
+        return None
+    run_id = text.split(":", 1)[1].strip()
+    if not run_id:
+        return None
+    finder = getattr(srv, "_find_harness_files", None)
+    if not callable(finder):
+        return None
+    try:
+        found = finder(run_id)
+    except Exception:
+        return None
+    if not isinstance(found, tuple) or not found or found[0] is None:
+        return None
+    meta_path = pathlib.Path(found[0])
+    return meta_path if meta_path.is_file() else None
+
+
+def retire_superseded_den_lead_thread(srv, old_thread, new_thread, *, reason="superseded_den_lead", detail=""):
+    """Retire the outgoing Den Lead seat thread when leadership rotates (wp-4y0.61).
+
+    Rotation used to leave the superseded thread behind: still listed as a live
+    seat, still protected forever by the janitor's ``lead_alpha`` guard, and
+    carrying no lineage. This helper closes that gap, best-effort:
+
+    * the outgoing harness meta is stamped with ``rotated_to`` / ``rotated_at`` /
+      ``retired_reason`` / ``rotation_reason`` (plus ``rotation_reason_text``
+      when ``detail`` is given) and ``archived: true``;
+    * the successor harness meta gets ``rotated_from`` when it does not carry one;
+    * the superseded thread is archived in the session config
+      (``_set_thread_archived``, no cascade) so the UI and the janitor treat it
+      as history instead of a live alpha.
+
+    Never raises: retirement rides on a rotation that must not fail because of
+    it. Returns ``{"retired", "stamped_old", "stamped_new", "archived"}``.
+    """
+    result = {"retired": False, "stamped_old": False, "stamped_new": False, "archived": False}
+    try:
+        if srv is None:
+            return result
+        old_tid = str(old_thread or "").strip()
+        new_tid = str(new_thread or "").strip()
+        if not old_tid or not new_tid or old_tid == new_tid:
+            return result
+
+        updater = getattr(srv, "_update_harness_meta_atomic", None)
+        stamp = _rotation_iso(srv)
+
+        # --- 1. rotation lineage on the outgoing seat -----------------------
+        old_meta_path = _harness_meta_path(srv, old_tid)
+        if old_meta_path is not None and callable(updater):
+            updates = {
+                "rotated_to": new_tid,
+                "rotated_at": stamp,
+                "retired_reason": reason,
+                "rotation_reason": reason,
+                "archived": True,
+                "updated_at": stamp,
+            }
+            if detail:
+                updates["rotation_reason_text"] = str(detail)
+            try:
+                updater(old_meta_path, updates, run_id=old_tid.split(":", 1)[1].strip())
+                result["stamped_old"] = True
+            except Exception:
+                pass
+
+        # --- 2. lineage on the successor ------------------------------------
+        new_meta_path = _harness_meta_path(srv, new_tid)
+        if new_meta_path is not None and callable(updater):
+            if not str(_meta_field(new_meta_path, "rotated_from") or "").strip():
+                try:
+                    updater(
+                        new_meta_path,
+                        {"rotated_from": old_tid, "updated_at": stamp},
+                        run_id=new_tid.split(":", 1)[1].strip(),
+                    )
+                    result["stamped_new"] = True
+                except Exception:
+                    pass
+
+        # --- 3. archive the superseded thread (config/session state) --------
+        archiver = getattr(srv, "_set_thread_archived", None)
+        if callable(archiver):
+            try:
+                archiver(old_tid, True, cascade=False)
+                result["archived"] = True
+            except Exception:
+                pass
+
+        try:
+            invalidate = getattr(srv, "_invalidate_sessions_cache", None)
+            if callable(invalidate):
+                invalidate(keep_stale=True)
+        except Exception:
+            pass
+
+        result["retired"] = bool(result["stamped_old"] or result["archived"])
+        return result
+    except Exception:
+        return result
+
+
 def _meta_field(meta_path, field):
     """Read one field from a run meta JSON file; ``None`` when unreadable."""
     try:
@@ -471,4 +594,5 @@ __all__ = [
     "den_lead_fallback_title",
     "resolve_den_lead_successor_title",
     "carry_den_lead_identity",
+    "retire_superseded_den_lead_thread",
 ]

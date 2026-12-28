@@ -1397,6 +1397,10 @@ def _boot_den_lead_seat(den_lead, *, prompt_text="", payload=None):
             )
         except Exception:
             pass
+        # wp-4y0.61: the outgoing seat is superseded — stamp its lineage and
+        # archive it independently of identity carry so it never stays live.
+        _den_lead_identity.retire_superseded_den_lead_thread(
+            sys.modules[__name__], old_tid, new_tid)
     return 202, {
         **resp,
         "reused": False,
@@ -15963,22 +15967,13 @@ def _rotate_den_lead_on_failover(*, cur_id, cur_platform, next_pack, reason, bri
         renamed=bool(identity.get("renamed")),
         aliases=identity.get("aliases") or (),
     )
-    if old_thread.startswith("harness:"):
-        old_run_id = old_thread.split(":", 1)[1].strip()
-        if old_run_id:
-            try:
-                old_meta_path = RUNS_DIR / ("%s.meta.json" % old_run_id)
-                if old_meta_path.is_file():
-                    rot_now = _iso(_utcnow())
-                    _update_harness_meta_atomic(old_meta_path, {
-                        "rotated_to": new_thread,
-                        "rotated_at": rot_now,
-                        "rotation_reason": "den_lead_failover",
-                        "rotation_reason_text": "Den Lead rotated to pack %s on failover: %s" % (next_id, reason),
-                        "updated_at": rot_now,
-                    }, run_id=old_run_id)
-            except Exception:
-                pass
+    # wp-4y0.61: stamp the rotation lineage on both seats and archive the
+    # superseded outgoing thread (best-effort; the helper never raises).
+    _den_lead_identity.retire_superseded_den_lead_thread(
+        sys.modules[__name__], old_thread, new_thread,
+        reason="den_lead_failover",
+        detail="Den Lead rotated to pack %s on failover: %s" % (next_id, reason),
+    )
     return {
         "from_model_stack_id": cur_stack,
         "to_model_stack_id": next_id,
@@ -27941,6 +27936,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                     updated_dl.get("thread_id") or "",
                     alpha_handle=updated_dl.get("alpha_handle") or "",
                 )
+                # wp-4y0.61: a manual seat rebind supersedes the outgoing thread.
+                _den_lead_identity.retire_superseded_den_lead_thread(
+                    sys.modules[__name__], old_tid, updated_dl.get("thread_id") or "")
                 _invalidate_sessions_cache(keep_stale=True)
                 self._json(200, {"ok": True, "den_lead": _enrich_den_lead(updated_dl)})
                 return

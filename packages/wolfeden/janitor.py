@@ -640,6 +640,26 @@ def _is_adhoc_worktree_beta(sess: dict, project_root_cwds: set[str] | None = Non
     return False
 
 
+def _domain_alpha_seat_ids(item: Any) -> set[str]:
+    """Thread ids of the Domain-Alpha seats registered on a project/pack record.
+
+    ``domain_alphas`` entries are normally dicts with a ``thread_id``; a bare
+    string entry is accepted as the id itself. Used by the safety context so a
+    registered Domain Alpha counts as a live seat (wp-4y0.61).
+    """
+    ids: set[str] = set()
+    if not isinstance(item, dict):
+        return ids
+    for entry in item.get("domain_alphas") or ():
+        if isinstance(entry, dict):
+            tid = str(entry.get("thread_id") or "").strip()
+        else:
+            tid = str(entry or "").strip()
+        if tid:
+            ids.add(tid)
+    return ids
+
+
 def _session_id_forms(sess: dict) -> list[str]:
     """Every identifier form a session can be addressed by."""
     forms: list[str] = []
@@ -661,6 +681,44 @@ def _session_id_forms(sess: dict) -> list[str]:
         if val:
             add(f"antigravity:{val}")
     return forms
+
+
+def _parent_thread_is_dead(
+    sess: dict,
+    sessions_by_id: dict[str, dict],
+    archived_ids: set[str],
+    safety: SafetyContext,
+) -> bool:
+    """True when a session's parent lead seat is gone (wp-4y0.61).
+
+    Dead means: no parent recorded, the parent thread is unknown, the parent is
+    archived, the parent was superseded (rotated into a newer shift), or the
+    parent is terminal and no longer a configured live seat. A parent that is
+    merely idle, blocked, or still a live seat keeps its children protected.
+    """
+    pid = str(sess.get("parent_id") or sess.get("parent_session_id") or "").strip()
+    if not pid:
+        return True
+    candidates = [pid]
+    if ":" not in pid:
+        candidates.append("harness:%s" % pid)
+    parent = None
+    for cand in candidates:
+        if cand in sessions_by_id:
+            parent = sessions_by_id[cand]
+            break
+    if parent is None:
+        return True
+    parent_forms = _session_id_forms(parent)
+    if bool(parent.get("archived")) or any(f in archived_ids for f in parent_forms):
+        return True
+    if _is_superseded_rotated(parent):
+        return True
+    p_status = str(parent.get("status") or "").strip().lower()
+    p_live = any(f in safety.live_seat_ids for f in parent_forms)
+    if p_status in TERMINAL_THREAD_STATUSES and not p_live:
+        return True
+    return False
 
 
 def _session_last_activity(sess: dict) -> float | None:
@@ -756,6 +814,13 @@ TERMINAL_THREAD_STATUSES = frozenset({
     "canceled",
 })
 
+# wp-4y0.61: idle floors for the two "stale but not obviously dead" categories.
+# A blocked pup/reviewer/cron worker is only archived after at least this long
+# idle (escalation may still revive it), and a finished Beta whose lead seat is
+# gone is only archived after at least this long, so fresh work is never pruned.
+STALE_BLOCKED_PUP_MIN_IDLE_HOURS = 24.0
+STALE_ORPHANED_BETA_MIN_IDLE_HOURS = 48.0
+
 _REASON_PRIORITY: dict[str, int] = {
     "active_thread": 6,
     "live_process": 6,
@@ -812,6 +877,7 @@ class SafetyContext:
         self.reasons: dict[str, str] = {}
         self.active_thread_ids: set[str] = set()
         self.protected_thread_ids: set[str] = set()
+        self.live_seat_ids: set[str] = set()
         self.bound_cwds: set[str] = set()
         self.projects_with_unread_inbox: set[str] = set()
         self.beads_by_project: dict[str, dict[str, dict[str, Any]] | None] = {}
@@ -1240,7 +1306,10 @@ class JanitorService:
         }
         for prid in provider_runs:
             safety.protect(prid, "active_thread", active=True)
-        # Den lead seat: never archived, never pruned around.
+        # Den lead seat: never archived, never pruned around. wp-4y0.61: the
+        # configured seat thread joins lead_ids too, so the session loop and
+        # phase 1b agree on exactly which threads are live seats.
+        lead_ids: set[str] = set()
         den = self._safe_call(self._adapter("load_den_lead"), {})
         if isinstance(den, dict) and den:
             den_tid = str(den.get("thread_id") or den.get("id") or "").strip()
@@ -1248,11 +1317,11 @@ class JanitorService:
             if den_cwd:
                 safety.bind_cwd(den_cwd)
             if den_tid:
+                lead_ids.add(den_tid)
                 safety.protect(den_tid, "den_lead", active=True)
         # Projects: bind CWDs, protect every Lead Alpha seat, and note unread inboxes.
         projects = _extract_projects(self._safe_call(self._adapter("load_projects_state"), {}))
         unread_roots: set[str] = set()
-        lead_ids: set[str] = set()
         unread_lead_ids: set[str] = set()
         for pid, rec in projects:
             cwd = rec.get("root_cwd") or rec.get("cwd")
@@ -1266,6 +1335,8 @@ class JanitorService:
                     lead_ids.add(tid)
                     proj_leads.append(tid)
                     break
+            # wp-4y0.61: registered Domain-Alpha seats are live seats too.
+            lead_ids.update(_domain_alpha_seat_ids(rec))
             # Multi-Pack Projects v3: protect every Pack's lead seat (not just the primary mirror)
             # and bind any Pack-specific CWD/worktree.
             packs = rec.get("packs")
@@ -1283,6 +1354,7 @@ class JanitorService:
                             lead_ids.add(tid)
                             proj_leads.append(tid)
                             break
+                    lead_ids.update(_domain_alpha_seat_ids(pack))
             if not pid:
                 continue
             inbox = self._safe_call(self._adapter("unread_inbox_count"), 0, pid)
@@ -1302,6 +1374,9 @@ class JanitorService:
             safety.protect(lead_id, "lead_alpha", active=True)
         for lead_id in unread_lead_ids:
             safety.protect(lead_id, "unread_inbox_lead", active=True)
+        # wp-4y0.61: phase 1b needs the same live-seat set to tell configured
+        # seats apart from stale non-seat alphas.
+        safety.live_seat_ids = set(lead_ids)
         # Sessions: active / live / lead seats are protected; everyone binds CWD.
         pid_alive_fn = self._adapter("pid_alive")
         warm_fn = self._adapter("is_warm_busy")
@@ -1327,10 +1402,11 @@ class JanitorService:
             status = str(sess.get("status") or "").strip().lower()
             role = _session_role(sess)
             is_superseded = _is_superseded_rotated(sess)
-            is_lead = (
-                (role in ("alpha", "lead", "manager", "main") or bool(sess.get("is_lead")))
-                and not is_superseded
-            )
+            # wp-4y0.61: only a thread actually configured as a seat (Den Lead,
+            # project/pack lead, Domain Alpha) is a live seat. A role label or
+            # is_lead flag alone no longer protects a thread forever; running /
+            # warm / pending ones are still protected below as active threads.
+            is_live_seat = any(f in lead_ids for f in forms) and not is_superseded
             has_pending_approval = int(sess.get("pending_approval_count") or 0) > 0
             is_active = status in ACTIVE_THREAD_STATUSES or has_pending_approval or any(f in provider_runs for f in forms)
             if not is_active:
@@ -1345,15 +1421,15 @@ class JanitorService:
                     is_active = bool(warm_fn(sid))
                 except Exception:
                     is_active = False
-            if is_active or is_lead:
-                reason = "lead_alpha" if is_lead and not is_active else "active_thread"
+            if is_active or is_live_seat:
+                reason = "lead_alpha" if is_live_seat and not is_active else "active_thread"
                 safety.protect_session(sess, reason, active=True)
             elif is_superseded:
                 # A superseded old Alpha shift (rotated_to set) is no longer a
                 # Lead Alpha seat: it becomes archiveable in phase 1b. Active
                 # Lead Alpha seats and the Den Lead stay protected above.
                 pass
-            if cwd and unread_roots and is_lead:
+            if cwd and unread_roots and is_live_seat:
                 key = _norm_cwd_key(cwd)
                 if key and key in unread_roots:
                     safety.protect_session(sess, "unread_inbox_lead", active=True)
@@ -1865,7 +1941,8 @@ class JanitorService:
                         tick.actions.append({"phase": "threads", "action": "reconciled_zombie_harness", "thread_id": sid, "run_id": run_id, "status": reconciled_status})
                     reconciled_ids.add(sid)
 
-        # -- 1b. Archive stale terminal pup/reviewer, rotated, and ad-hoc worktree beta threads. --
+        # -- 1b. Archive stale terminal pup/reviewer, rotated, ad-hoc worktree beta,
+        #         blocked-worker, orphaned-beta and stale non-seat-alpha threads. --
         set_archived_fn = self._adapter("set_threads_archived")
         existing_archived_set = {
             str(x).strip()
@@ -1878,6 +1955,10 @@ class JanitorService:
             pkey = _norm_cwd_key(pcwd)
             if pkey:
                 project_root_cwds.add(pkey)
+        sessions_by_id: dict[str, dict] = {}
+        for _s in sessions:
+            for _f in _session_id_forms(_s):
+                sessions_by_id.setdefault(_f, _s)
         newly_archived: set[str] = set()
         fallback_new_ids: set[str] = set()
         for sess in sessions:
@@ -1886,25 +1967,61 @@ class JanitorService:
             if not sid or bool(sess.get("archived")) or any(f in existing_archived_set for f in forms):
                 continue
             role = _session_role(sess)
+            status = str(sess.get("status") or "").strip().lower()
             is_pup_reviewer = _role_is_pup_or_reviewer(role)
             is_superseded = _is_superseded_rotated(sess)
             is_adhoc_beta = _is_adhoc_worktree_beta(sess, project_root_cwds)
-            if not (is_pup_reviewer or is_superseded or is_adhoc_beta or sid in reconciled_ids):
+            # wp-4y0.61: narrower eligibility. A live seat (configured Den Lead,
+            # project/pack lead or Domain Alpha) is never stale-cleaned here; a
+            # terminal alpha that is no longer a seat is. Blocked pup/reviewer/
+            # cron workers and finished Betas whose lead seat is gone get their
+            # own longer idle floors below.
+            is_live_seat = any(f in safety.live_seat_ids for f in forms)
+            is_non_seat_alpha = role in ("alpha", "lead", "manager", "main") and not is_live_seat
+            is_blocked_worker = status == "blocked" and (is_pup_reviewer or role == "cron")
+            is_orphaned_beta = (
+                role == "beta"
+                and status in TERMINAL_THREAD_STATUSES
+                and not is_live_seat
+                and not is_superseded
+                and _parent_thread_is_dead(sess, sessions_by_id, existing_archived_set, safety)
+            )
+            if not (
+                is_pup_reviewer
+                or is_superseded
+                or is_adhoc_beta
+                or sid in reconciled_ids
+                or is_non_seat_alpha
+                or is_blocked_worker
+                or is_orphaned_beta
+            ):
                 continue
-            status = str(sess.get("status") or "").strip().lower()
-            if status not in TERMINAL_THREAD_STATUSES and sid not in reconciled_ids:
+            if status not in TERMINAL_THREAD_STATUSES and sid not in reconciled_ids and not is_blocked_worker:
                 continue
             last_ts = _session_last_activity(sess)
             if last_ts is None:
                 tick.skipped.append({"phase": "threads", "thread_id": sid, "reason": "unknown_last_activity"})
                 continue
-            if now - last_ts < min_idle_s:
+            # Per-category idle floor: blocked workers and orphaned Betas wait
+            # longer than the plain min_idle threshold before they may go.
+            idle_floor_s = min_idle_s
+            if is_blocked_worker:
+                idle_floor_s = max(idle_floor_s, STALE_BLOCKED_PUP_MIN_IDLE_HOURS * 3600.0)
+            elif is_orphaned_beta:
+                idle_floor_s = max(idle_floor_s, STALE_ORPHANED_BETA_MIN_IDLE_HOURS * 3600.0)
+            if now - last_ts < idle_floor_s:
                 tick.skipped.append({"phase": "threads", "thread_id": sid, "reason": "below_idle_threshold"})
                 continue
             guard_reason = None
             for form in forms:
                 if form in safety.protected_thread_ids:
-                    guard_reason = safety.protect_reason(form) or "protected_thread"
+                    reason = safety.protect_reason(form) or "protected_thread"
+                    if is_orphaned_beta and reason == "linked_open_bead":
+                        # wp-4y0.61: a Beta whose lead seat is gone is
+                        # archiveable even while its Bead is still open — the
+                        # open-bead guard must not hold an orphan forever.
+                        continue
+                    guard_reason = reason
                     break
             if guard_reason is not None:
                 tick.skipped.append({"phase": "threads", "thread_id": sid, "reason": guard_reason})
@@ -1918,6 +2035,12 @@ class JanitorService:
                 archive_reason = "superseded_rotated"
             elif is_adhoc_beta:
                 archive_reason = "adhoc_worktree_beta"
+            elif is_orphaned_beta:
+                archive_reason = "stale_orphaned_beta"
+            elif is_blocked_worker:
+                archive_reason = "stale_blocked_pup"
+            elif is_non_seat_alpha:
+                archive_reason = "stale_non_seat_alpha"
             else:
                 archive_reason = "stale_pup_reviewer"
             if dry_run:
