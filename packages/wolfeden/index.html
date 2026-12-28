@@ -22,6 +22,7 @@
 <link rel="stylesheet" href="/css/beads-lanes.css">
 <link rel="stylesheet" href="/css/memory-reset.css">
 <link rel="stylesheet" href="/css/artifacts-saved-ui.css">
+<link rel="stylesheet" href="/css/emoji-pfp-picker.css">
 <script>
 /* Apply saved theme and layout mode before first paint so WolfeDen never flashes. */
 (function () {
@@ -26891,6 +26892,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
 <script src="/js/initiative-detail.js"></script>
 <script src="/js/bridge-burst-groups.js"></script>
 <script src="/js/sidebar-artifacts-title.js"></script>
+<script src="/js/emoji-pfp-picker.js"></script>
 <script>
 (function () {
   if (window.WolfeDenUiMode && typeof window.WolfeDenUiMode.initUiMode === "function") {
@@ -40192,6 +40194,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
       '<div class="session-row-1">' +
         (isLoadingRow ? '<span class="wd-spinner wd-spinner-sm session-load-spin" aria-label="Loading"></span>' : '<span class="status-dot ' + esc(s.status || "idle") + '"></span>') +
         unreadHtml +
+        (window.WolfeDenEmojiPfp ? window.WolfeDenEmojiPfp.renderSidebarAvatarHtml(s, state.alphas) : "") +
         '<span class="session-label' + (s.uses_claude_credits ? ' claude-credits' : '') + (reusedAlpha ? '" data-reused-alpha="1' : '') + '" title="' + esc((s.uses_claude_credits ? '[Claude API credits] ' : '') + (s.label || title)) + '">' + esc(title) + '</span>' +
         inSideHtml +
         statusPill +
@@ -41890,6 +41893,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     renderApprovalBanner(meta);
     el.threadHeader.style.display = "flex";
     el.hdrTitle.textContent = displayTitleFor(meta);
+    if (window.WolfeDenEmojiPfp) window.WolfeDenEmojiPfp.syncHeaderAvatar(el.threadHeader, meta, state.alphas);
     el.hdrTitle.classList.toggle("claude-credits", Boolean(meta.uses_claude_credits));
     el.hdrTitle.title = (meta.uses_claude_credits ? "Currently using Claude API credits · " : "") + (meta.label || "");
 
@@ -47110,11 +47114,14 @@ html[data-layout="team-den"] .inbox-routine-toggle {
             : "";
           detailsHtml = '<div class="msg-agent-details">' + kvHtml + rawHtml + '</div>';
         }
+        const epfpAgent = window.WolfeDenEmojiPfp
+          ? window.WolfeDenEmojiPfp.renderAgentAvatarHtml(senderMeta, authorName, authorHandle, effKind, state.alphas)
+          : { name: authorName, html: '<span class="msg-avatar msg-agent-avatar kind-' + esc(effKind) + (authorEmoji ? " is-emoji" : "") + '">' + esc(avatarText) + '</span>' };
         div.innerHTML =
           '<div class="msg-role">' +
             '<span class="msg-role-left">' +
-              '<span class="msg-avatar msg-agent-avatar kind-' + esc(effKind) + (authorEmoji ? " is-emoji" : "") + '">' + esc(avatarText) + '</span>' +
-              '<span class="msg-sender-name">' + esc(authorName) + '</span>' +
+              epfpAgent.html +
+              '<span class="msg-sender-name">' + esc(epfpAgent.name) + '</span>' +
               '<span class="msg-agent-meta">' + esc(metaParts.join(" · ")) + '</span>' +
             '</span>' +
             '<span class="msg-role-right">' +
@@ -47143,7 +47150,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
       div.className = "msg-user";
       div.setAttribute("data-msg-index", String(msgIdx));
       div.innerHTML =
-        '<div class="msg-role"><span class="msg-role-left"><span class="msg-sender-name">You</span></span><span class="msg-role-right"><span class="ts">' + esc(fmtLocalMessageTime(item.timestamp)) + '</span></span></div>' +
+        '<div class="msg-role"><span class="msg-role-left">' + (window.WolfeDenEmojiPfp ? window.WolfeDenEmojiPfp.renderUserAvatarHtml() : "") + '<span class="msg-sender-name">You</span></span><span class="msg-role-right"><span class="ts">' + esc(fmtLocalMessageTime(item.timestamp)) + '</span></span></div>' +
         renderMarkdown(stripDecisionTurnPrefixes(item.text || "") || (item.text || ""));
       div.querySelector(".msg-role-right").appendChild(makeCopyBtn(stripDecisionTurnPrefixes(item.text || "") || (item.text || "")));
       el.threadInner.appendChild(div);
@@ -47161,9 +47168,10 @@ html[data-layout="team-den"] .inbox-routine-toggle {
       const rawMod = item.model || "Assistant";
       const fam = badgeFamily(rawMod);
       const famLetter = fam === "claude" ? "C" : (fam === "antigravity" ? "N" : (fam === "codex" ? "G" : (fam === "deepseek" ? "D" : (fam === "glm" ? "Z" : (fam === "qwen" ? "Q" : "A")))));
-      div.innerHTML =
-        '<div class="msg-role"><span class="msg-role-left"><span class="msg-avatar fam-' + esc(fam) + '">' + esc(famLetter) + '</span><span class="msg-sender-name" title="' + esc(modelTooltip(rawMod)) + '">' + esc(displayModelLabel(rawMod)) + '</span></span><span class="msg-role-right"><span class="ts">' + esc(fmtClock(item.timestamp)) + '</span></span></div>' +
-        renderMarkdown(item.text || "", { messageTs: parseItemTs(item.timestamp) });
+      const roleHtml = (window.WolfeDenEmojiPfp && window.WolfeDenEmojiPfp.renderAssistantRoleHtml)
+        ? window.WolfeDenEmojiPfp.renderAssistantRoleHtml(item, state.activeMeta, state.alphas, displayModelLabel(rawMod), modelTooltip(rawMod), fmtClock(item.timestamp), fam, famLetter)
+        : '<div class="msg-role"><span class="msg-role-left"><span class="msg-avatar fam-' + esc(fam) + '">' + esc(famLetter) + '</span><span class="msg-sender-name" title="' + esc(modelTooltip(rawMod)) + '">' + esc(displayModelLabel(rawMod)) + '</span></span><span class="msg-role-right"><span class="ts">' + esc(fmtClock(item.timestamp)) + '</span></span></div>';
+      div.innerHTML = roleHtml + renderMarkdown(item.text || "", { messageTs: parseItemTs(item.timestamp) });
       div.querySelector(".msg-role-right").appendChild(makeCopyBtn(item.text || ""));
       el.threadInner.appendChild(div);
       return;
@@ -48729,6 +48737,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     if (Array.isArray(data.alphas)) {
       state.alphas = data.alphas;
       renderMentionChips();
+      if (window.WolfeDenEmojiPfp) window.WolfeDenEmojiPfp.refreshAll();
     }
     if (Array.isArray(data.projects) || (data.thread_projects && typeof data.thread_projects === "object")) {
       applyProjectsPayload(data);
@@ -51866,8 +51875,10 @@ html[data-layout="team-den"] .inbox-routine-toggle {
         handle: aHandle,
         gender: (el.newAlphaGender && el.newAlphaGender.value || "neutral").trim(),
         traits: (el.newAlphaTraits && el.newAlphaTraits.value || "").trim(),
+        emoji: window.WolfeDenEmojiPfp ? window.WolfeDenEmojiPfp.getNewAgentEmoji() : "auto",
       };
     }
+    if (window.WolfeDenEmojiPfp) payload.emoji = window.WolfeDenEmojiPfp.getNewAgentEmoji();
     if (!payload.cwd || !payload.prompt) {
       el.launchError.textContent = "Working directory and task brief are required.";
       el.launchError.classList.add("show");
@@ -51900,6 +51911,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
           return;
         }
         el.newModal.classList.remove("open");
+        if (window.WolfeDenEmojiPfp) window.WolfeDenEmojiPfp.recordLaunchedAgentEmoji(data, payload);
         el.newPrompt.value = "";
         el.newLabel.value = "";
         state.newCwdEdited = false;
@@ -59448,6 +59460,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
   if (el.replyEffort) el.replyEffort.addEventListener("change", updateComposerOptsSummary);
   // wp-06a.45: hand the extracted persist module a live getter for the IIFE-scoped `state` (it attaches its own #replyModel/#replyEffort change listeners beside the host's).
   if (typeof window !== "undefined" && window.WolfeDenReplyModelPersist && typeof window.WolfeDenReplyModelPersist.init === "function") { try { window.WolfeDenReplyModelPersist.init({ getState: function () { return state; } }); } catch (_) {} }
+  if (typeof window !== "undefined" && window.WolfeDenEmojiPfp && typeof window.WolfeDenEmojiPfp.init === "function") { try { window.WolfeDenEmojiPfp.init({ getState: function () { return state; } }); } catch (_) {} }
   if (el.composerAutoDecideToggle) el.composerAutoDecideToggle.addEventListener("click", toggleAutoDecideCards);
   if (el.composerMobileAutoToggle) el.composerMobileAutoToggle.addEventListener("click", toggleAutoDecideCards);
   syncAutoDecideToggleUi();
