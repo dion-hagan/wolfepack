@@ -20,6 +20,11 @@ What happens when you drop a brand-new `95.2B` (`55.15 GiB`) challenger into a s
 
 Single-agent benchmarks test an engine on a dyno while ignoring the steering, brakes, and crew. How we built a **Three-Layer Whole-Harness Verification Suite** — pairing **Harbor `0.30.0`** multi-model A/B lift (`5/5` on Terminal-Bench 2.1 at `$0.00`, `4/5` on a FrontierHarness v1.1 slice with `93.8%` prompt caching, and **67% fewer tokens / 2.8x faster** local A/B runs) with five live multi-agent orchestration scenarios and nine zero-token red-team & skill proofs — and why watching its maiden run **fail the gate (`8/12`)** was the best catch of the week.
 
+### 16 · [From Babysitting to Autonomous Mode: Simplifying Setup and Fixing Permissions](From-Babysitting-to-Autonomous-Mode-Simplifying-Setup-and-Fixing-Permissions)
+*Security, Permissions & Onboarding · 6 min read*
+
+Every AI coding harness seems to trap you between click-fatigue allow-lists and reckless YOLO flags. How we unified out-of-the-box setup (`howl setup` across 9 tools and 9 OS package managers, `howl doctor`, and an idempotent `/api/onboarding` backend), built **Gate 0** fail-closed first (**`683` permission & fence tests across `17` suites**), flipped the middle layer to **Autonomous In-Fence** after auditing **~78% harmless denials** — plus every real post-launch friction bug we hit and the four areas we are still honestly improving.
+
 ---
 
 ## Vision & Philosophy

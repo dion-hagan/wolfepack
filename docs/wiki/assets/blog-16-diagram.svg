@@ -1,0 +1,113 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 495" role="img" aria-label="WolfePack unified setup bootstrap and Gate 0 Autonomous In-Fence permission architecture: unified howl setup and onboarding backend feeding into a three-step fail-closed Gate 0 pipeline (Tier-3 red-lines, project and worktree path fence, and ~97% autonomous in-fence flow with redacted audit), alongside direct :4100 approval return and current engineering frontiers">
+  <defs>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#e89c52"/>
+    </marker>
+    <marker id="arr-teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#64bdd6"/>
+    </marker>
+    <marker id="arr-sage" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#6bc48c"/>
+    </marker>
+    <marker id="arr-coral" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#e06c65"/>
+    </marker>
+  </defs>
+
+  <!-- Outer Editorial Dark Canvas -->
+  <rect width="900" height="495" rx="16" fill="#181512"/>
+  <text x="450" y="32" text-anchor="middle" fill="#f3ece4" font-size="18" font-weight="700" font-family="system-ui, -apple-system, sans-serif">How Unified Setup &amp; Gate 0 Unlocked Autonomous Mode</text>
+  <text x="450" y="51" text-anchor="middle" fill="#a89d90" font-size="12" font-family="system-ui, -apple-system, sans-serif">Repeatable zero-secret bootstrap + mechanical fail-closed perimeter that frees ~78% benign dev stalls</text>
+
+  <!-- TOP STRIP: PART 1 — UNIFIED SETUP FUNNEL -->
+  <rect x="26" y="68" width="848" height="72" rx="12" fill="#201c18" stroke="#64bdd6" stroke-width="1.5"/>
+  <text x="44" y="90" fill="#64bdd6" font-size="11" font-weight="700" font-family="ui-monospace, monospace">PART 1 · UNIFIED OUT-OF-BOX SETUP</text>
+  <rect x="650" y="76" width="208" height="20" rx="6" fill="#152b35" stroke="#64bdd6" stroke-width="1"/>
+  <text x="754" y="90" text-anchor="middle" fill="#9fd9ea" font-size="9.8" font-weight="700" font-family="ui-monospace, monospace">ZERO SECRETS · NON-DESTRUCTIVE</text>
+
+  <!-- 4 compact setup pills left-to-right -->
+  <rect x="44" y="102" width="186" height="26" rx="6" fill="#1a242a" stroke="#3c5664" stroke-width="1"/>
+  <text x="137" y="119" text-anchor="middle" fill="#dfd5ca" font-size="10.5" font-family="system-ui, -apple-system, sans-serif">howl setup / setup.py / install.ps1</text>
+
+  <line x1="232" y1="115" x2="252" y2="115" stroke="#64bdd6" stroke-width="1.5" marker-end="url(#arr-teal)"/>
+
+  <rect x="256" y="102" width="186" height="26" rx="6" fill="#1a242a" stroke="#3c5664" stroke-width="1"/>
+  <text x="349" y="119" text-anchor="middle" fill="#dfd5ca" font-size="10.5" font-family="system-ui, -apple-system, sans-serif">OS-Aware Deps (9 tools · 9 mgrs)</text>
+
+  <line x1="444" y1="115" x2="464" y2="115" stroke="#64bdd6" stroke-width="1.5" marker-end="url(#arr-teal)"/>
+
+  <rect x="468" y="102" width="186" height="26" rx="6" fill="#1a242a" stroke="#3c5664" stroke-width="1"/>
+  <text x="561" y="119" text-anchor="middle" fill="#dfd5ca" font-size="10.5" font-family="system-ui, -apple-system, sans-serif">howl doctor + Cross-Provider Sync</text>
+
+  <line x1="656" y1="115" x2="676" y2="115" stroke="#64bdd6" stroke-width="1.5" marker-end="url(#arr-teal)"/>
+
+  <rect x="680" y="102" width="178" height="26" rx="6" fill="#1a242a" stroke="#3c5664" stroke-width="1"/>
+  <text x="769" y="119" text-anchor="middle" fill="#9fd9ea" font-size="10.5" font-weight="600" font-family="system-ui, -apple-system, sans-serif">/api/onboarding State Machine</text>
+
+  <!-- LEFT MAIN COLUMN: PART 2 — 3-STEP GATE 0 PIPELINE -->
+  <rect x="26" y="156" width="560" height="278" rx="12" fill="#201c18" stroke="#3a332b" stroke-width="1.4"/>
+  <text x="44" y="179" fill="#f3ece4" font-size="11.5" font-weight="700" font-family="ui-monospace, monospace">PART 2 · GATE 0 AUTONOMOUS IN-FENCE PIPELINE (FAIL-CLOSED)</text>
+  <rect x="454" y="165" width="118" height="20" rx="6" fill="#2c2419" stroke="#e89c52" stroke-width="1"/>
+  <text x="513" y="179" text-anchor="middle" fill="#f3c58f" font-size="9.5" font-weight="700" font-family="ui-monospace, monospace">683 TESTS · 17 SUITES</text>
+
+  <!-- Step 1: Tier-3 Red-Lines -->
+  <rect x="42" y="194" width="528" height="68" rx="10" fill="#2a1b1b" stroke="#e06c65" stroke-width="1.5"/>
+  <text x="58" y="214" fill="#f29b95" font-size="11" font-weight="700" font-family="ui-monospace, monospace">STEP 1 · HARD TIER-3 RED-LINES (ALWAYS BLOCKED)</text>
+  <rect x="434" y="201" width="124" height="20" rx="5" fill="#3a1e1d" stroke="#e06c65" stroke-width="1"/>
+  <text x="496" y="215" text-anchor="middle" fill="#f29b95" font-size="9.5" font-weight="700" font-family="ui-monospace, monospace">403 HUMAN CEO ONLY</text>
+  <text x="58" y="234" fill="#dfd5ca" font-size="10.5" font-family="system-ui, -apple-system, sans-serif">Secrets (.env, SSH/AWS keys), rm -rf, git push --force, shell evasion (eval / nested -c)</text>
+  <text x="58" y="251" fill="#b8aea2" font-size="10.2" font-family="system-ui, -apple-system, sans-serif">Cloud/prod CLIs (doctl, aws, kubectl), H9 :4100 admin routes, Model Stack &amp; billing changes</text>
+
+  <!-- Down connector 1 -> 2 -->
+  <line x1="306" y1="262" x2="306" y2="275" stroke="#e89c52" stroke-width="1.6" marker-end="url(#arr-amber)"/>
+
+  <!-- Step 2: Path Fence -->
+  <rect x="42" y="278" width="528" height="62" rx="10" fill="#282118" stroke="#e89c52" stroke-width="1.5"/>
+  <text x="58" y="298" fill="#e89c52" font-size="11" font-weight="700" font-family="ui-monospace, monospace">STEP 2 · STRICT PROJECT &amp; GIT WORKTREE PATH FENCE</text>
+  <rect x="438" y="285" width="120" height="20" rx="5" fill="#34281a" stroke="#e89c52" stroke-width="1"/>
+  <text x="498" y="299" text-anchor="middle" fill="#f3c58f" font-size="9.5" font-weight="700" font-family="ui-monospace, monospace">FAIL-CLOSED PARSER</text>
+  <text x="58" y="317" fill="#dfd5ca" font-size="10.5" font-family="system-ui, -apple-system, sans-serif">Writes locked to active worktree &amp; approved rw extra_dirs; crash/timeout/escape denies</text>
+  <text x="58" y="332" fill="#b8aea2" font-size="10.2" font-family="system-ui, -apple-system, sans-serif">Credential-less Pup sandbox + 3 narrow /init slits for brand-new Alpha registration</text>
+
+  <!-- Down connector 2 -> 3 -->
+  <line x1="306" y1="340" x2="306" y2="353" stroke="#6bc48c" stroke-width="1.6" marker-end="url(#arr-sage)"/>
+
+  <!-- Step 3: Autonomous In-Fence -->
+  <rect x="42" y="356" width="528" height="66" rx="10" fill="#182620" stroke="#6bc48c" stroke-width="1.6"/>
+  <text x="58" y="376" fill="#6bc48c" font-size="11" font-weight="700" font-family="ui-monospace, monospace">STEP 3 · AUTONOMOUS IN-FENCE DEV WORK</text>
+  <rect x="418" y="363" width="140" height="20" rx="5" fill="#183426" stroke="#6bc48c" stroke-width="1"/>
+  <text x="488" y="377" text-anchor="middle" fill="#8ce0ab" font-size="9.5" font-weight="700" font-family="ui-monospace, monospace">~97% FLOW · AUDITED</text>
+  <text x="58" y="395" fill="#dfd5ca" font-size="10.5" font-family="system-ui, -apple-system, sans-serif">Tests, builds, safe chains &amp; scripts run unattended inside the isolated worktree</text>
+  <text x="58" y="412" fill="#8ce0ab" font-size="10.2" font-weight="600" font-family="ui-monospace, monospace">Every call logged to secret-redacted gate0-tool-audit.jsonl; reviewed before merge</text>
+
+  <!-- RIGHT COLUMN: BEFORE/AFTER + DIRECT :4100 RETURN CHAIN -->
+  <!-- Card A: The 78% Friction Shift -->
+  <rect x="602" y="156" width="272" height="132" rx="12" fill="#201c18" stroke="#e89c52" stroke-width="1.5"/>
+  <text x="618" y="179" fill="#e89c52" font-size="11" font-weight="700" font-family="ui-monospace, monospace">WHY WE FLIPPED THE MIDDLE LAYER</text>
+
+  <text x="618" y="202" fill="#f29b95" font-size="10.5" font-weight="600" font-family="system-ui, -apple-system, sans-serif">Strict Allow-List (Old Default)</text>
+  <rect x="618" y="209" width="240" height="16" rx="4" fill="#2b2420"/>
+  <rect x="618" y="209" width="187" height="16" rx="4" fill="#e06c65"/>
+  <text x="712" y="221" text-anchor="middle" fill="#181512" font-size="9.8" font-weight="700" font-family="ui-monospace, monospace">~78% HARMLESS STALLS</text>
+
+  <text x="618" y="246" fill="#8ce0ab" font-size="10.5" font-weight="600" font-family="system-ui, -apple-system, sans-serif">Autonomous In-Fence (New Default)</text>
+  <rect x="618" y="253" width="240" height="16" rx="4" fill="#2b2420"/>
+  <rect x="618" y="253" width="233" height="16" rx="4" fill="#6bc48c"/>
+  <text x="734" y="265" text-anchor="middle" fill="#181512" font-size="9.8" font-weight="700" font-family="ui-monospace, monospace">~97% UNATTENDED FLOW</text>
+
+  <!-- Card B: Direct :4100 Return Chain -->
+  <rect x="602" y="300" width="272" height="134" rx="12" fill="#201c18" stroke="#64bdd6" stroke-width="1.5"/>
+  <text x="618" y="323" fill="#64bdd6" font-size="11" font-weight="700" font-family="ui-monospace, monospace">STRICT / HUMAN-ONLY OPT-IN</text>
+  <text x="618" y="344" fill="#dfd5ca" font-size="10.5" font-family="system-ui, -apple-system, sans-serif">1. Escalates to lowest valid approver</text>
+  <text x="618" y="362" fill="#b8aea2" font-size="10.2" font-family="system-ui, -apple-system, sans-serif">   (Beta / Alpha / Den Lead / Human CEO)</text>
+  <text x="618" y="382" fill="#dfd5ca" font-size="10.5" font-family="system-ui, -apple-system, sans-serif">2. Direct :4100 return unblocks Pup</text>
+  <text x="618" y="400" fill="#89d4ea" font-size="10.2" font-weight="600" font-family="ui-monospace, monospace">   allow_once | allow_for_project</text>
+  <text x="618" y="420" fill="#b8aea2" font-size="10.2" font-family="system-ui, -apple-system, sans-serif">3. Revocable rule saved to permissions.json</text>
+
+  <!-- Horizontal connector from Step 3 to Card B -->
+  <line x1="586" y1="368" x2="600" y2="368" stroke="#64bdd6" stroke-width="1.5" marker-end="url(#arr-teal)"/>
+
+  <!-- BOTTOM HONEST-FRONTIERS STRIP -->
+  <rect x="26" y="448" width="848" height="33" rx="8" fill="#241e19" stroke="#534639" stroke-width="1.2"/>
+  <text x="450" y="469" text-anchor="middle" fill="#e89c52" font-size="10.6" font-weight="600" font-family="ui-monospace, monospace">STILL IMPROVING: In-app wizard UI &amp; macOS/Linux bundles · Cross-provider parity · Shell parser edge cases · Worktree containment</text>
+</svg>

@@ -79,4 +79,4 @@ Next up is running our real two-phase `howl` harness across the full **62-task**
 
 ---
 
-[← Previous: Benchmarked in an Afternoon](Benchmarked-in-an-Afternoon-Local-Model-Upgrades-in-WolfeDen) · [Engineering Blog Index](Blog)
+[← Previous: Benchmarked in an Afternoon](Benchmarked-in-an-Afternoon-Local-Model-Upgrades-in-WolfeDen) · [Engineering Blog Index](Blog) · [Next: From Babysitting to Autonomous Mode →](From-Babysitting-to-Autonomous-Mode-Simplifying-Setup-and-Fixing-Permissions)
