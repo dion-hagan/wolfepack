@@ -174,7 +174,6 @@ var AllToolNames = []string{
 	"node",
 	"claude",
 	"bd",
-	"ngrok",
 	"ccr",
 	"go",
 	"howl",
@@ -415,17 +414,6 @@ func ResolveToolPlan(env HostEnv, tool string) ToolCommandPlan {
 			plan.Notes = "Install Go (or Homebrew on macOS) first, then run: go install github.com/gastownhall/beads/cmd/bd@latest"
 		}
 		return plan
-
-	case "ngrok":
-		return resolveNativeTool(env, managers, "ngrok", "ngrok (Remote Mobile)", false, "ngrok version", "ngrok config add-authtoken <TOKEN>", map[string]CmdSpec{
-			"winget": wingetSpec("Ngrok.Ngrok"),
-			"scoop":  scoopSpec("ngrok"),
-			"choco":  chocoSpec("ngrok"),
-			"brew":   brewSpec("ngrok/ngrok/ngrok"),
-			"apt":    aptSpec("ngrok"),
-			"dnf":    dnfSpec("ngrok"),
-			"pacman": pacmanSpec("ngrok"),
-		}, "ngrok")
 
 	case "ccr":
 		plan := ToolCommandPlan{

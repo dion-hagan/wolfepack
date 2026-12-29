@@ -331,28 +331,6 @@ func TestResolveToolPlanAllToolsAcrossOS(t *testing.T) {
 			wantPrereq: "go",
 			wantExec:   false,
 		},
-		// ngrok
-		{
-			name:       "ngrok darwin brew",
-			env:        fakeEnv("darwin", "brew"),
-			tool:       "ngrok",
-			wantMgr:    "brew",
-			wantCmd:    "brew install ngrok/ngrok/ngrok",
-			wantSetup:  "ngrok config add-authtoken <TOKEN>",
-			wantVerify: "ngrok version",
-			wantExec:   true,
-		},
-		{
-			name:       "ngrok npm fallback when no native manager",
-			env:        fakeEnv("linux", "npm"),
-			tool:       "ngrok",
-			wantMgr:    "npm",
-			wantCmd:    "npm install -g ngrok",
-			wantSetup:  "ngrok config add-authtoken <TOKEN>",
-			wantVerify: "ngrok version",
-			wantPrereq: "node",
-			wantExec:   true,
-		},
 		// ccr
 		{
 			name:       "ccr with npm",
@@ -456,7 +434,7 @@ func TestResolveAllToolPlansCoversCanonicalTools(t *testing.T) {
 }
 
 func TestSortToolsForInstall(t *testing.T) {
-	got := SortToolsForInstall([]string{"ccr", "bd", "claude", "gh_auth", "ngrok", "go", "node", "gh", "git", "node"})
+	got := SortToolsForInstall([]string{"ccr", "bd", "claude", "gh_auth", "go", "node", "gh", "git", "node"})
 	indexOf := func(name string) int {
 		for i, v := range got {
 			if v == name {
@@ -466,8 +444,8 @@ func TestSortToolsForInstall(t *testing.T) {
 		return -1
 	}
 
-	if len(got) != 9 {
-		t.Fatalf("expected 9 deduplicated tools, got %d: %v", len(got), got)
+	if len(got) != 8 {
+		t.Fatalf("expected 8 deduplicated tools, got %d: %v", len(got), got)
 	}
 	if indexOf("node") > indexOf("claude") {
 		t.Fatalf("expected node before claude: %v", got)
@@ -481,8 +459,8 @@ func TestSortToolsForInstall(t *testing.T) {
 	if indexOf("gh") > indexOf("gh_auth") {
 		t.Fatalf("expected gh before gh_auth: %v", got)
 	}
-	if indexOf("git") > indexOf("ngrok") {
-		t.Fatalf("expected required git before optional ngrok: %v", got)
+	if indexOf("git") > indexOf("ccr") {
+		t.Fatalf("expected required git before optional ccr: %v", got)
 	}
 }
 

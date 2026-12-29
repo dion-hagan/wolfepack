@@ -154,7 +154,6 @@ func TestIsErrorLine(t *testing.T) {
 		{"Exception in thread \"main\"", true},
 		{"2026-12-18 12:00:01 lvl=eror msg=\"boom\"", true},
 		{"2026-12-18 12:00:01 lvl=crit msg=\"dead\"", true},
-		{"ERR_NGROK_99: tunnel failed", true},
 		{"GET /api/sessions 502 12ms", true},
 		{"POST /x 500", true},
 		{"upstream 500- retrying", true},
@@ -262,23 +261,21 @@ func TestResolveLogSources(t *testing.T) {
 	errP := filepath.Join(claude, "wolfeden-server.err.log")
 	outP := filepath.Join(claude, "wolfeden-server.log")
 	proxyP := filepath.Join(claude, "wolfeden-proxy.log")
-	ngP := filepath.Join(claude, "wolfeden-ngrok.log")
 	bridgeDefault := filepath.Join(home, ".wolfepack", "bridge-log.jsonl")
 
-	t.Run("all and empty default to err+out+proxy+ngrok", func(t *testing.T) {
+	t.Run("all and empty default to err+out+proxy", func(t *testing.T) {
 		for _, src := range []string{"all", "", "  ALL  "} {
 			sources, err := ResolveLogSources(paths, src)
 			if err != nil {
 				t.Fatalf("ResolveLogSources(%q): %v", src, err)
 			}
-			if len(sources) != 4 {
-				t.Fatalf("ResolveLogSources(%q) = %d sources, want 4", src, len(sources))
+			if len(sources) != 3 {
+				t.Fatalf("ResolveLogSources(%q) = %d sources, want 3", src, len(sources))
 			}
 			want := []LogSource{
 				{Key: "err", Label: "server", Path: errP},
 				{Key: "out", Label: "server", Path: outP},
 				{Key: "proxy", Label: "proxy", Path: proxyP},
-				{Key: "ngrok", Label: "ngrok", Path: ngP},
 			}
 			if !reflect.DeepEqual(sources, want) {
 				t.Errorf("ResolveLogSources(%q) = %+v, want %+v", src, sources, want)
@@ -292,7 +289,6 @@ func TestResolveLogSources(t *testing.T) {
 			"err":    {{Key: "err", Label: "server", Path: errP}},
 			"out":    {{Key: "out", Label: "server", Path: outP}},
 			"proxy":  {{Key: "proxy", Label: "proxy", Path: proxyP}},
-			"ngrok":  {{Key: "ngrok", Label: "ngrok", Path: ngP}},
 		}
 		for src, want := range cases {
 			sources, err := ResolveLogSources(paths, strings.ToUpper(src))
@@ -329,7 +325,7 @@ func TestResolveLogSources(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected an error for an unknown source")
 		}
-		for _, choice := range []string{"all", "server", "err", "out", "proxy", "ngrok", "bridge"} {
+		for _, choice := range []string{"all", "server", "err", "out", "proxy", "bridge"} {
 			if !strings.Contains(err.Error(), choice) {
 				t.Errorf("error %q should mention %q", err.Error(), choice)
 			}
@@ -346,7 +342,7 @@ func TestInspectLogPaths(t *testing.T) {
 	sources := []LogSource{
 		{Key: "err", Label: "server", Path: errP},
 		{Key: "out", Label: "server", Path: outP},
-		{Key: "ngrok", Label: "ngrok", Path: filepath.Join(dir, "missing.log")},
+		{Key: "bridge", Label: "bridge", Path: filepath.Join(dir, "missing.log")},
 	}
 	infos := InspectLogPaths(sources)
 	if len(infos) != 3 {
@@ -367,14 +363,14 @@ func TestStreamLogsInitialPass(t *testing.T) {
 	dir := t.TempDir()
 	errP := filepath.Join(dir, "wolfeden-server.err.log")
 	outP := filepath.Join(dir, "wolfeden-server.log")
-	ngP := filepath.Join(dir, "wolfeden-ngrok.log")
+	bridgeP := filepath.Join(dir, "bridge-log.jsonl")
 	writeTestFile(t, errP, "e1\ne2\ne3\n")
 	writeTestFile(t, outP, "o1\no2\n")
-	writeTestFile(t, ngP, "n1\nn2\nError: tunnel down\n")
+	writeTestFile(t, bridgeP, "b1\nb2\nError: bridge stalled\n")
 	sources := []LogSource{
 		{Key: "err", Label: "server", Path: errP},
 		{Key: "out", Label: "server", Path: outP},
-		{Key: "ngrok", Label: "ngrok", Path: ngP},
+		{Key: "bridge", Label: "bridge", Path: bridgeP},
 	}
 
 	t.Run("default prefix per label", func(t *testing.T) {
@@ -382,7 +378,7 @@ func TestStreamLogsInitialPass(t *testing.T) {
 		if err := StreamLogs(context.Background(), sources, LogOptions{Lines: 2}, &buf, nil); err != nil {
 			t.Fatal(err)
 		}
-		want := "[server] e2\n[server] e3\n[server] o1\n[server] o2\n[ngrok] n2\n[ngrok] Error: tunnel down\n"
+		want := "[server] e2\n[server] e3\n[server] o1\n[server] o2\n[bridge] b2\n[bridge] Error: bridge stalled\n"
 		if buf.String() != want {
 			t.Errorf("got %q, want %q", buf.String(), want)
 		}
@@ -395,7 +391,7 @@ func TestStreamLogsInitialPass(t *testing.T) {
 		if err := StreamLogs(context.Background(), sources, opts, &buf, prefix); err != nil {
 			t.Fatal(err)
 		}
-		if want := "e3\no2\nError: tunnel down\n"; buf.String() != want {
+		if want := "e3\no2\nError: bridge stalled\n"; buf.String() != want {
 			t.Errorf("got %q, want %q", buf.String(), want)
 		}
 	})
@@ -406,7 +402,7 @@ func TestStreamLogsInitialPass(t *testing.T) {
 		if err := StreamLogs(context.Background(), sources, opts, &buf, nil); err != nil {
 			t.Fatal(err)
 		}
-		if want := "Error: tunnel down\n"; buf.String() != want {
+		if want := "Error: bridge stalled\n"; buf.String() != want {
 			t.Errorf("got %q, want %q", buf.String(), want)
 		}
 	})
@@ -425,7 +421,7 @@ func TestStreamLogsInitialPass(t *testing.T) {
 
 	t.Run("missing sources are skipped silently", func(t *testing.T) {
 		var buf bytes.Buffer
-		missing := []LogSource{{Key: "ngrok", Label: "ngrok", Path: filepath.Join(dir, "gone.log")}}
+		missing := []LogSource{{Key: "bridge", Label: "bridge", Path: filepath.Join(dir, "gone.log")}}
 		if err := StreamLogs(context.Background(), missing, LogOptions{Lines: 5, Raw: true}, &buf, nil); err != nil {
 			t.Fatal(err)
 		}
@@ -482,8 +478,8 @@ func TestStreamLogsFollowAppends(t *testing.T) {
 
 func TestStreamLogsFollowLateCreation(t *testing.T) {
 	dir := t.TempDir()
-	p := filepath.Join(dir, "wolfeden-ngrok.log") // does not exist yet
-	sources := []LogSource{{Key: "ngrok", Label: "ngrok", Path: p}}
+	p := filepath.Join(dir, "bridge-log.jsonl") // does not exist yet
+	sources := []LogSource{{Key: "bridge", Label: "bridge", Path: p}}
 
 	out := followOutput(t, sources, LogOptions{Lines: 5}, func() {
 		writeTestFile(t, p, "late1\nlate2\n")
@@ -646,27 +642,6 @@ func TestRotateLogIfOversized(t *testing.T) {
 		rotateLogIfOversized(filepath.Join(dir, "nope.log"), 10)
 		if _, err := os.Stat(filepath.Join(dir, "nope.log.1")); !os.IsNotExist(err) {
 			t.Errorf("unexpected backup created: %v", err)
-		}
-	})
-}
-
-func TestNgrokPIDPath(t *testing.T) {
-	t.Run("honours CLAUDE_HOME", func(t *testing.T) {
-		custom := t.TempDir()
-		t.Setenv("CLAUDE_HOME", custom)
-		if want := filepath.Join(custom, "wolfeden-ngrok.pid"); ngrokPIDPath() != want {
-			t.Errorf("ngrokPIDPath = %q, want %q", ngrokPIDPath(), want)
-		}
-	})
-
-	t.Run("falls back to home .claude", func(t *testing.T) {
-		t.Setenv("CLAUDE_HOME", "   ")
-		home, err := os.UserHomeDir()
-		if err != nil {
-			t.Skip("no home dir")
-		}
-		if want := filepath.Join(home, ".claude", "wolfeden-ngrok.pid"); ngrokPIDPath() != want {
-			t.Errorf("ngrokPIDPath = %q, want %q", ngrokPIDPath(), want)
 		}
 	})
 }

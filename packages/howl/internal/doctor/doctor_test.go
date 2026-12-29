@@ -79,7 +79,6 @@ func TestEnrichToolPlansAndJSON(t *testing.T) {
 		{Name: "python", Label: "Python 3", Required: true},
 		{Name: "claude", Label: "Claude Code CLI", Required: true},
 		{Name: "node", Label: "Node.js (CCR)", Required: false},
-		{Name: "ngrok", Label: "ngrok (Remote Mobile)", Required: false},
 		{Name: "go", Label: "Go Toolchain", Required: false},
 		{Name: "bd", Label: "Beads CLI (bd)", Required: false},
 		{Name: "ccr", Label: "Claude Code Router", Required: false},
@@ -225,9 +224,6 @@ func TestEnrichToolPlansAndJSON(t *testing.T) {
 			}
 			if byName["ccr"].SetupCmd != "ccr ui" || byName["ccr"].VerifyCmd != "ccr -v" {
 				t.Errorf("unexpected ccr commands: %+v", byName["ccr"])
-			}
-			if byName["ngrok"].SetupCmd != "ngrok config add-authtoken <TOKEN>" {
-				t.Errorf("ngrok setup_cmd = %q", byName["ngrok"].SetupCmd)
 			}
 		})
 	}

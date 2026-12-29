@@ -31,10 +31,9 @@ func pidAlive(pid int) bool {
 }
 
 // Stop terminates a running WolfeDen proxy or server listening on port on
-// macOS/Linux and retires the ngrok tunnel PID the server/proxy recorded, if any.
+// macOS/Linux.
 func Stop(port int) error {
 	if tryGracefulProxyShutdown(port) {
-		stopNgrokFromPIDFile()
 		return nil
 	}
 	out, err := exec.Command("lsof", "-ti", fmt.Sprintf("tcp:%d", port)).Output()
@@ -51,31 +50,8 @@ func Stop(port int) error {
 			}
 		}
 	}
-	stopNgrokFromPIDFile()
 	if ps, perr := LoadProxyState(claudeHomeDir()); perr == nil && (port <= 0 || ps.PublicPort == port) {
 		_ = os.Remove(ProxyStatePath(claudeHomeDir()))
 	}
 	return nil
-}
-
-// stopNgrokFromPIDFile sends SIGTERM to the process recorded in
-// ~/.claude/wolfeden-ngrok.pid only when it still names an ngrok process (a
-// recycled PID is never touched), then removes the stale PID file.
-// Best-effort throughout.
-func stopNgrokFromPIDFile() {
-	pidPath := ngrokPIDPath()
-	raw, err := os.ReadFile(pidPath)
-	if err != nil {
-		return // no PID file: nothing recorded, nothing to clean
-	}
-	pid, cerr := strconv.Atoi(strings.TrimSpace(string(raw)))
-	if cerr != nil || pid <= 0 {
-		_ = os.Remove(pidPath)
-		return
-	}
-	if out, perr := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "comm=").Output(); perr == nil &&
-		strings.Contains(strings.ToLower(string(out)), "ngrok") {
-		_ = syscall.Kill(pid, syscall.SIGTERM)
-	}
-	_ = os.Remove(pidPath)
 }

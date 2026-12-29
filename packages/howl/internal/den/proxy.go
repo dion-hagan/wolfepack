@@ -69,20 +69,19 @@ type ProxyState struct {
 
 // ProxyStatus is the JSON body returned by GET /_ctl/status.
 type ProxyStatus struct {
-	ProxyPID         int         `json:"proxy_pid"`
-	PublicHost       string      `json:"public_host"`
-	PublicPort       int         `json:"public_port"`
-	CtlURL           string      `json:"ctl_url"`
-	State            string      `json:"state"`
-	Switching        bool        `json:"switching"`
-	BackendPID       int         `json:"backend_pid"`
-	BackendPort      int         `json:"backend_port"`
-	BootSHA          string      `json:"boot_sha,omitempty"`
-	StartedAt        string      `json:"started_at"`
-	CutoverCount     int         `json:"cutover_count"`
-	LastCutoverAt    string      `json:"last_cutover_at,omitempty"`
-	LastCutoverError string      `json:"last_cutover_error,omitempty"`
-	Ngrok            NgrokStatus `json:"ngrok"`
+	ProxyPID         int    `json:"proxy_pid"`
+	PublicHost       string `json:"public_host"`
+	PublicPort       int    `json:"public_port"`
+	CtlURL           string `json:"ctl_url"`
+	State            string `json:"state"`
+	Switching        bool   `json:"switching"`
+	BackendPID       int    `json:"backend_pid"`
+	BackendPort      int    `json:"backend_port"`
+	BootSHA          string `json:"boot_sha,omitempty"`
+	StartedAt        string `json:"started_at"`
+	CutoverCount     int    `json:"cutover_count"`
+	LastCutoverAt    string `json:"last_cutover_at,omitempty"`
+	LastCutoverError string `json:"last_cutover_error,omitempty"`
 }
 
 // ReloadRequest is the optional JSON payload accepted by POST /_ctl/reload.
@@ -140,7 +139,6 @@ type ProxyConfig struct {
 	StatePath      string
 	LogPath        string
 	SpawnBackend   SpawnBackendFunc
-	Ngrok          *NgrokSupervisor
 	LoadConfig     func() (map[string]interface{}, error)
 	ListenFunc     func(network, address string) (net.Listener, error)
 	BindRetryDelay time.Duration
@@ -201,14 +199,13 @@ func (b *activeBackend) baseURL() string {
 }
 
 // ProxySupervisor owns the public listener, loopback control plane, standby
-// backend cutover state machine, crash-recovery watchdog, and ngrok supervisor.
+// backend cutover state machine, and crash-recovery watchdog.
 type ProxySupervisor struct {
 	cfg        ProxyConfig
 	token      string
 	startedAt  string
 	transport  *http.Transport
 	ctlClient  *http.Client
-	ngrok      *NgrokSupervisor
 	childJob   *childLifetimeJob
 	logMu      sync.Mutex
 	reloadMu   sync.Mutex
@@ -341,17 +338,6 @@ func NewProxySupervisor(cfg ProxyConfig) (*ProxySupervisor, error) {
 	if cfg.SpawnBackend == nil {
 		s.cfg.SpawnBackend = s.defaultSpawnBackend
 	}
-	if cfg.Ngrok != nil {
-		s.ngrok = cfg.Ngrok
-	} else {
-		s.ngrok = NewNgrokSupervisor(NgrokOptions{
-			ClaudeHome:     cfg.Paths.ClaudeHome,
-			PublicPort:     cfg.Port,
-			PrepareCommand: childJob.PrepareCmd,
-			AssignChild:    childJob.Assign,
-			Logf:           s.logf,
-		})
-	}
 
 	s.publicSrv = &http.Server{
 		Handler:           http.HandlerFunc(s.servePublic),
@@ -395,7 +381,7 @@ func effectiveBindHost(cfg map[string]interface{}, cliHost string, explicit bool
 }
 
 // Start binds the control and public listeners, boots the initial standby
-// backend, promotes it, starts ngrok sync, and writes wolfeden-proxy.json.
+// backend, promotes it, and writes wolfeden-proxy.json.
 func (s *ProxySupervisor) Start() error {
 	_ = os.MkdirAll(s.cfg.Paths.ClaudeHome, 0o755)
 
@@ -426,7 +412,6 @@ func (s *ProxySupervisor) Start() error {
 		s.mu.Lock()
 		s.publicPort = tcpAddr.Port
 		s.mu.Unlock()
-		s.ngrok.UpdatePort(tcpAddr.Port)
 	}
 
 	s.servePublicListener(pubLn)
@@ -453,10 +438,6 @@ func (s *ProxySupervisor) Start() error {
 	}
 	go s.watchBackend(b)
 
-	// Reconcile proxy-owned ngrok tunnel once the backend is live.
-	if rawCfg, err := s.cfg.LoadConfig(); err == nil {
-		s.ngrok.SyncFromConfig(rawCfg)
-	}
 	return nil
 }
 
@@ -473,7 +454,6 @@ func (s *ProxySupervisor) cleanupOnStartError() {
 	if s.ctlSrv != nil {
 		_ = s.ctlSrv.Close()
 	}
-	s.ngrok.Stop()
 	_ = s.childJob.Close()
 	_ = os.Remove(s.cfg.StatePath)
 	s.markDone()
@@ -542,7 +522,6 @@ func (s *ProxySupervisor) Status() ProxyStatus {
 		st.BootSHA = s.active.bootSHA
 	}
 	s.mu.RUnlock()
-	st.Ngrok = s.ngrok.Status()
 	return st
 }
 
@@ -560,8 +539,8 @@ var (
 	errCutoverRaceRetry = errors.New("cutover_race_retry")
 )
 
-// Shutdown gracefully quiesces the active backend, stops ngrok, closes
-// listeners, removes wolfeden-proxy.json, and signals Done().
+// Shutdown gracefully quiesces the active backend, closes listeners,
+// removes wolfeden-proxy.json, and signals Done().
 func (s *ProxySupervisor) Shutdown() {
 	s.gracefulShutdown()
 	if s.ctlSrv != nil {
@@ -625,7 +604,6 @@ func (s *ProxySupervisor) gracefulShutdown() {
 	}
 
 	s.retireWG.Wait()
-	s.ngrok.Stop()
 	_ = s.childJob.Close()
 
 	s.listenerMu.Lock()
@@ -894,12 +872,6 @@ func (s *ProxySupervisor) serveCtl(w http.ResponseWriter, r *http.Request) {
 		s.handleCtlReload(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/_ctl/shutdown":
 		s.handleCtlShutdown(w, r)
-	case r.Method == http.MethodGet && r.URL.Path == "/_ctl/ngrok/status":
-		writeJSON(w, http.StatusOK, s.ngrok.Status())
-	case r.Method == http.MethodPost && r.URL.Path == "/_ctl/ngrok/sync":
-		rawCfg, _ := s.cfg.LoadConfig()
-		st := s.ngrok.SyncFromConfig(rawCfg)
-		writeJSON(w, http.StatusOK, st)
 	default:
 		writeJSON(w, http.StatusNotFound, map[string]interface{}{"ok": false, "error": "not_found"})
 	}
@@ -1677,8 +1649,8 @@ type execBackendHandle struct {
 	exitCh chan error
 }
 
-func (h *execBackendHandle) PID() int              { return h.pid }
-func (h *execBackendHandle) ExitCh() <-chan error  { return h.exitCh }
+func (h *execBackendHandle) PID() int             { return h.pid }
+func (h *execBackendHandle) ExitCh() <-chan error { return h.exitCh }
 func (h *execBackendHandle) Kill() error {
 	if h.cmd == nil || h.cmd.Process == nil {
 		return nil

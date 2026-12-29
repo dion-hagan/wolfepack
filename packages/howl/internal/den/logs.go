@@ -30,8 +30,8 @@ const (
 
 // LogSource is one resolvable log file with the label shown in output.
 type LogSource struct {
-	Key   string // err | out | proxy | ngrok | bridge
-	Label string // server | proxy | ngrok | bridge
+	Key   string // err | out | proxy | bridge
+	Label string // server | proxy | bridge
 	Path  string
 }
 
@@ -55,7 +55,7 @@ type LogOptions struct {
 	PollInterval time.Duration
 }
 
-// ResolveLogSources maps a source name (all|server|err|out|proxy|ngrok|bridge,
+// ResolveLogSources maps a source name (all|server|err|out|proxy|bridge,
 // case-insensitive; empty means all) to the log files behind it.
 func ResolveLogSources(paths config.Paths, source string) ([]LogSource, error) {
 	src := strings.ToLower(strings.TrimSpace(source))
@@ -65,7 +65,6 @@ func ResolveLogSources(paths config.Paths, source string) ([]LogSource, error) {
 	errLog := filepath.Join(paths.ClaudeHome, "wolfeden-server.err.log")
 	outLog := filepath.Join(paths.ClaudeHome, "wolfeden-server.log")
 	proxyLog := filepath.Join(paths.ClaudeHome, "wolfeden-proxy.log")
-	ngrokLog := filepath.Join(paths.ClaudeHome, "wolfeden-ngrok.log")
 	bridgeLog := strings.TrimSpace(os.Getenv("WOLFEPACK_BRIDGE_LOG_PATH"))
 	if bridgeLog == "" {
 		bridgeLog = filepath.Join(paths.HomeDir, ".wolfepack", "bridge-log.jsonl")
@@ -73,11 +72,10 @@ func ResolveLogSources(paths config.Paths, source string) ([]LogSource, error) {
 	serverErr := LogSource{Key: "err", Label: "server", Path: errLog}
 	serverOut := LogSource{Key: "out", Label: "server", Path: outLog}
 	proxy := LogSource{Key: "proxy", Label: "proxy", Path: proxyLog}
-	ngrok := LogSource{Key: "ngrok", Label: "ngrok", Path: ngrokLog}
 	bridge := LogSource{Key: "bridge", Label: "bridge", Path: bridgeLog}
 	switch src {
 	case "all":
-		return []LogSource{serverErr, serverOut, proxy, ngrok}, nil
+		return []LogSource{serverErr, serverOut, proxy}, nil
 	case "server":
 		return []LogSource{serverErr, serverOut}, nil
 	case "err":
@@ -86,12 +84,10 @@ func ResolveLogSources(paths config.Paths, source string) ([]LogSource, error) {
 		return []LogSource{serverOut}, nil
 	case "proxy":
 		return []LogSource{proxy}, nil
-	case "ngrok":
-		return []LogSource{ngrok}, nil
 	case "bridge":
 		return []LogSource{bridge}, nil
 	default:
-		return nil, fmt.Errorf("unknown log source %q; choose one of: all, server, err, out, proxy, ngrok, bridge", source)
+		return nil, fmt.Errorf("unknown log source %q; choose one of: all, server, err, out, proxy, bridge", source)
 	}
 }
 
@@ -109,10 +105,10 @@ func InspectLogPaths(sources []LogSource) []LogPathInfo {
 	return out
 }
 
-// errorTokens match anywhere in a line, exactly as written (server.py and
-// ngrok emit these with stable capitalisation).
+// errorTokens match anywhere in a line, exactly as written (server.py emits
+// these with stable capitalisation).
 var errorTokens = []string{
-	"Traceback", "Error", "Exception", "lvl=eror", "lvl=crit", "ERR_NGROK",
+	"Traceback", "Error", "Exception", "lvl=eror", "lvl=crit",
 }
 
 // statusCodes are HTTP failure codes, always matched with their leading space
@@ -121,8 +117,7 @@ var errorTokens = []string{
 var statusCodes = []string{" 500", " 502", " 503", " 504"}
 
 // IsErrorLine reports whether a log line looks like an error: a traceback, an
-// exception, an Error/lvl=eror/lvl=crit record, an ngrok failure, or an HTTP
-// 5xx status.
+// exception, an Error/lvl=eror/lvl=crit record, or an HTTP 5xx status.
 func IsErrorLine(line string) bool {
 	for _, tok := range errorTokens {
 		if strings.Contains(line, tok) {

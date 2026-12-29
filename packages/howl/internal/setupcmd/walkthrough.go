@@ -23,7 +23,6 @@ var installableDepTools = map[string]bool{
 	"node":   true,
 	"claude": true,
 	"bd":     true,
-	"ngrok":  true,
 	"ccr":    true,
 	"go":     true,
 }

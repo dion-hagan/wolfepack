@@ -311,7 +311,6 @@ func (fb *fakeBackend) serve(w http.ResponseWriter, r *http.Request) {
 
 func newTestProxy(t *testing.T, spawner SpawnBackendFunc, mutateCfg func(*ProxyConfig)) *ProxySupervisor {
 	t.Helper()
-	t.Setenv("WOLFEDEN_DISABLE_NGROK", "1")
 	claudeHome := t.TempDir()
 	cfg := ProxyConfig{
 		Paths:          config.Paths{ClaudeHome: claudeHome, WolfedenCfg: filepath.Join(claudeHome, "wolfeden.json")},

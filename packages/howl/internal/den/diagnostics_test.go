@@ -97,7 +97,6 @@ func hermeticDiagOptions(paths config.Paths, bundle config.BundleInfo, sources [
 				BackendPort:  4101,
 				BootSHA:      "8e98653",
 				CutoverCount: 2,
-				NgrokDomain:  "example.trycloudflare.com",
 				DefaultCwd:   diagTestHome + `\code\wolfepack`,
 			}
 		},
@@ -361,7 +360,7 @@ func TestRedactStringLeavesBenignLinesIntact(t *testing.T) {
 		"2026-12-28T12:00:07Z [proxy] cutover complete boot=8e98653 port=4100 sessions=3",
 		"Traceback (most recent call last):",
 		`  File "packages/wolfeden/server.py", line 4100, in handle_sessions`,
-		"ERR_NGROK_88: tunnel unreachable",
+		"ERR_PROXY_88: cutover failed",
 		"model qwen4 routed to local-basalt at http://127.0.0.1:8085",
 		"git rev-list --left-right --count origin/main...HEAD",
 	}
@@ -391,7 +390,6 @@ func TestIsForbiddenDiagnosticFile(t *testing.T) {
 		"wolfeden-server.log",
 		"wolfeden-server.err.log",
 		"wolfeden-proxy.log",
-		"wolfeden-ngrok.log",
 		"bridge-log.jsonl",
 		"server.log",
 		"howl.log.1",
@@ -644,7 +642,7 @@ func TestCollectDiagnosticsRedactsEveryCollectedValue(t *testing.T) {
 		{Key: "err", Label: "server", Path: serverPath},
 		{Key: "out", Label: "server", Path: filepath.Join(dir, "wolfeden-server.log")},
 		{Key: "proxy", Label: "proxy", Path: proxyPath},
-		{Key: "ngrok", Label: "ngrok", Path: filepath.Join(dir, "wolfeden-ngrok.log")},
+		{Key: "bridge", Label: "bridge", Path: filepath.Join(dir, "bridge-log.jsonl")},
 	}
 	paths := diagTestPaths(dir)
 	bundle := config.BundleInfo{

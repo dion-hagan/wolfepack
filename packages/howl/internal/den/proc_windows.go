@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 
@@ -96,11 +95,9 @@ func pidAlive(pid int) bool {
 	return code == stillActive
 }
 
-// Stop cleanly shuts down any local WolfeDen proxy or server listening on port
-// and retires the ngrok tunnel PID the server/proxy recorded, if any.
+// Stop cleanly shuts down any local WolfeDen proxy or server listening on port.
 func Stop(port int) error {
 	if tryGracefulProxyShutdown(port) {
-		stopNgrokFromPIDFile()
 		return nil
 	}
 	script := fmt.Sprintf(
@@ -113,34 +110,8 @@ func Stop(port int) error {
 	psCmd := exec.Command("powershell.exe", "-NoProfile", "-Command", script)
 	procutil.HideWindow(psCmd)
 	err := psCmd.Run()
-	stopNgrokFromPIDFile()
 	if ps, perr := LoadProxyState(claudeHomeDir()); perr == nil && (port <= 0 || ps.PublicPort == port) {
 		_ = os.Remove(ProxyStatePath(claudeHomeDir()))
 	}
 	return err
-}
-
-// stopNgrokFromPIDFile kills the process recorded in ~/.claude/wolfeden-ngrok.pid
-// only when it is still an ngrok image (a recycled PID is never touched), then
-// removes the stale PID file. Best-effort throughout.
-func stopNgrokFromPIDFile() {
-	pidPath := ngrokPIDPath()
-	raw, err := os.ReadFile(pidPath)
-	if err != nil {
-		return // no PID file: nothing recorded, nothing to clean
-	}
-	pid, cerr := strconv.Atoi(strings.TrimSpace(string(raw)))
-	if cerr != nil || pid <= 0 {
-		_ = os.Remove(pidPath)
-		return
-	}
-	script := fmt.Sprintf(
-		"$p = Get-CimInstance Win32_Process -Filter \"ProcessId = %d\" -ErrorAction SilentlyContinue; "+
-			"if ($p -and $p.Name -like 'ngrok*') { Stop-Process -Id %d -Force -ErrorAction SilentlyContinue }",
-		pid, pid,
-	)
-	psCmd := exec.Command("powershell.exe", "-NoProfile", "-Command", script)
-	procutil.HideWindow(psCmd)
-	_ = psCmd.Run()
-	_ = os.Remove(pidPath)
 }

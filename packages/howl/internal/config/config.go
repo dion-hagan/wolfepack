@@ -81,14 +81,14 @@ const DefaultAntigravitySpilloverMaxPct = 95.0
 
 // Engine mode presets and local-engine capacity / context constants (wp-vvg.2).
 const (
-	EngineModeQuality                = "quality"
-	EngineModePerformance            = "performance"
-	DefaultLocalVLLMMaxConcurrent    = 6
-	DefaultLocalVLLMMaxBuilders      = 5
-	DefaultLocalVLLMMaxReviewers     = 2
-	VLLMMaxNumSeqs                   = 8
-	BasaltContextWindowTokens        = 262144
-	VLLMContextWindowTokens          = 65536
+	EngineModeQuality                 = "quality"
+	EngineModePerformance             = "performance"
+	DefaultLocalVLLMMaxConcurrent     = 6
+	DefaultLocalVLLMMaxBuilders       = 5
+	DefaultLocalVLLMMaxReviewers      = 2
+	VLLMMaxNumSeqs                    = 8
+	BasaltContextWindowTokens         = 262144
+	VLLMContextWindowTokens           = 65536
 	DefaultVLLMContextGuardrailTokens = 48000
 )
 
@@ -958,17 +958,13 @@ var UpdateChannels = []string{"stable", "beta", "latest"}
 
 // WolfeDenConfig mirrors ~/.claude/wolfeden.json (camelCase/snake_case fields used by server.py).
 type WolfeDenConfig struct {
-	DefaultCwd         string                 `json:"default_cwd,omitempty"`
-	RecentCwds         []string               `json:"recent_cwds,omitempty"`
-	AutoUpdate         bool                   `json:"auto_update,omitempty"`
-	UpdateChannel      string                 `json:"update_channel,omitempty"`
-	LowSpendMode       bool                   `json:"low_spend_mode,omitempty"`
-	MaintenanceMode    bool                   `json:"maintenance_mode,omitempty"`
-	NgrokEnabled       bool                   `json:"ngrok_enabled,omitempty"`
-	NgrokDomain        string                 `json:"ngrok_domain,omitempty"`
-	NgrokOAuthProvider string                 `json:"ngrok_oauth_provider,omitempty"`
-	NgrokOAuthEmail    string                 `json:"ngrok_oauth_email,omitempty"`
-	Extra              map[string]interface{} `json:"-"`
+	DefaultCwd      string                 `json:"default_cwd,omitempty"`
+	RecentCwds      []string               `json:"recent_cwds,omitempty"`
+	AutoUpdate      bool                   `json:"auto_update,omitempty"`
+	UpdateChannel   string                 `json:"update_channel,omitempty"`
+	LowSpendMode    bool                   `json:"low_spend_mode,omitempty"`
+	MaintenanceMode bool                   `json:"maintenance_mode,omitempty"`
+	Extra           map[string]interface{} `json:"-"`
 }
 
 // Paths resolves all relevant WolfePack / Claude / CCR paths on the current OS.

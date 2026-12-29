@@ -60,7 +60,6 @@ type Report struct {
 	LowSpendMode              bool           `json:"low_spend_mode"`
 	MaintenanceMode           bool           `json:"maintenance_mode"`
 	AutoUpdate                bool           `json:"auto_update"`
-	NgrokEnabled              bool           `json:"ngrok_enabled"`
 	HowlInstalled             bool           `json:"howl_installed"`
 	BeadsInstalled            bool           `json:"beads_installed"`
 	BeadsInitialized          bool           `json:"beads_initialized"`
@@ -122,7 +121,6 @@ func Run(paths config.Paths) Report {
 	rep.LowSpendMode, rep.MaintenanceMode = config.ReadLowSpendFlags(paths.WolfedenCfg)
 	if raw, err := config.LoadWolfedenRaw(paths.WolfedenCfg); err == nil {
 		rep.AutoUpdate, _ = raw["auto_update"].(bool)
-		rep.NgrokEnabled, _ = raw["ngrok_enabled"].(bool)
 	}
 
 	// Check Antigravity IDE transcripts directory.
@@ -147,7 +145,6 @@ func Run(paths config.Paths) Report {
 		{"python", "Python 3", pyCmd, []string{"--version"}, true},
 		{"claude", "Claude Code CLI", "claude", []string{"--version"}, true},
 		{"node", "Node.js (CCR)", "node", []string{"--version"}, false},
-		{"ngrok", "ngrok (Remote Mobile)", "ngrok", []string{"version"}, false},
 		{"go", "Go Toolchain", "go", []string{"version"}, false},
 		{"bd", "Beads CLI (bd)", "bd", []string{"--version"}, false},
 	}
@@ -382,7 +379,7 @@ func Render(t *theme.Theme, rep Report) string {
 	}
 	svcLines = append(svcLines, "---")
 	svcLines = append(svcLines, fmt.Sprintf("  Spend Guard : %s", t.Bold.Render(modeStr)))
-	svcLines = append(svcLines, fmt.Sprintf("  Auto-Update : %v   Remote ngrok : %v", rep.AutoUpdate, rep.NgrokEnabled))
+	svcLines = append(svcLines, fmt.Sprintf("  Auto-Update : %v", rep.AutoUpdate))
 
 	b.WriteString(t.Box("LIVE SERVICES & GUARDRAILS", svcLines, theme.ColorAmber))
 	b.WriteString("\n")

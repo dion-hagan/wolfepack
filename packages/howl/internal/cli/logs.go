@@ -15,7 +15,7 @@ import (
 )
 
 // newLogsCmd builds `howl logs` (also mounted as `howl den logs`): tail and
-// follow the WolfeDen server, ngrok tunnel and bridge logs.
+// follow the WolfeDen server, proxy and bridge logs.
 func newLogsCmd() *cobra.Command {
 	var (
 		follow   bool
@@ -29,19 +29,19 @@ func newLogsCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "logs",
-		Short: "Tail WolfeDen server, proxy, ngrok & bridge logs",
+		Short: "Tail WolfeDen server, proxy & bridge logs",
 		Long: "Tail and follow the logs WolfeDen writes: the Python server\n" +
-			"(stdout & stderr), the howl reverse proxy, the ngrok tunnel, and\n" +
-			"the bridge JSONL log.\n" +
+			"(stdout & stderr), the howl reverse proxy, and the\n" +
+			"bridge JSONL log.\n" +
 			"\n" +
-			"Sources: all (default), server (err+out), err, out, proxy, ngrok, bridge.\n" +
-			"Use --errors for error/traceback/5xx/ngrok lines only, --grep for a\n" +
+			"Sources: all (default), server (err+out), err, out, proxy, bridge.\n" +
+			"Use --errors for error/traceback/5xx lines only, --grep for a\n" +
 			"case-insensitive regex or substring filter, and --raw for unprefixed output.\n" +
 			"\n" +
 			"Examples:\n" +
 			"  howl logs -f                 follow everything live\n" +
 			"  howl logs -s proxy           follow proxy cutover events\n" +
-			"  howl logs -e -s ngrok        ngrok error lines only\n" +
+			"  howl logs -e                 error lines only\n" +
 			"  howl logs -g \"err|502\"       filter by pattern\n" +
 			"  howl logs --path             show resolved paths, sizes & existence",
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -76,11 +76,11 @@ func newLogsCmd() *cobra.Command {
 
 	cmd.Flags().BoolVarP(&follow, "follow", "f", false, "Follow log output live (handles rotation/truncation)")
 	cmd.Flags().IntVarP(&lines, "lines", "n", den.DefaultLogLines, "Number of trailing lines per source")
-	cmd.Flags().StringVarP(&source, "source", "s", "all", "Log source (all|server|err|out|proxy|ngrok|bridge)")
-	cmd.Flags().BoolVarP(&errsOnly, "errors", "e", false, "Show only error, traceback, 5xx, and ngrok error lines")
+	cmd.Flags().StringVarP(&source, "source", "s", "all", "Log source (all|server|err|out|proxy|bridge)")
+	cmd.Flags().BoolVarP(&errsOnly, "errors", "e", false, "Show only error, traceback, and 5xx lines")
 	cmd.Flags().StringVarP(&grep, "grep", "g", "", "Case-insensitive substring/regex filter")
 	cmd.Flags().BoolVar(&showPath, "path", false, "Print resolved log file paths, existence, and sizes then exit")
-	cmd.Flags().BoolVar(&raw, "raw", false, "Omit [server]/[proxy]/[ngrok]/[bridge] prefixes and ANSI colors")
+	cmd.Flags().BoolVar(&raw, "raw", false, "Omit [server]/[proxy]/[bridge] prefixes and ANSI colors")
 	return cmd
 }
 
@@ -91,8 +91,6 @@ func sourcePrefix(src den.LogSource) string {
 	switch src.Label {
 	case "proxy":
 		return t.Emerald.Render("[proxy] ")
-	case "ngrok":
-		return t.Amber.Render("[ngrok] ")
 	case "bridge":
 		return t.Muted.Render("[bridge] ")
 	default:

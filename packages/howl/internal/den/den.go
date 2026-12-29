@@ -44,10 +44,23 @@ func claudeHomeDir() string {
 	return home
 }
 
-// ngrokPIDPath is where WolfeDen records the PID of its ngrok tunnel process
-// (~/.claude/wolfeden-ngrok.pid, honouring CLAUDE_HOME like config.ResolvePaths).
-func ngrokPIDPath() string {
-	return filepath.Join(claudeHomeDir(), "wolfeden-ngrok.pid")
+func boolFromMap(m map[string]interface{}, key string) bool {
+	if m == nil {
+		return false
+	}
+	v, ok := m[key]
+	if !ok || v == nil {
+		return false
+	}
+	switch b := v.(type) {
+	case bool:
+		return b
+	case string:
+		low := strings.ToLower(strings.TrimSpace(b))
+		return low == "1" || low == "true" || low == "yes" || low == "on"
+	default:
+		return false
+	}
 }
 
 // Status describes live WolfeDen health & config.
@@ -56,8 +69,6 @@ type Status struct {
 	URL           string `json:"url"`
 	Port          int    `json:"port"`
 	Sessions      int    `json:"sessions,omitempty"`
-	NgrokEnabled  bool   `json:"ngrok_enabled"`
-	NgrokDomain   string `json:"ngrok_domain,omitempty"`
 	DefaultCwd    string `json:"default_cwd,omitempty"`
 	ProxyMode     bool   `json:"proxy_mode,omitempty"`
 	ProxyPID      int    `json:"proxy_pid,omitempty"`
@@ -122,7 +133,7 @@ func HealthCheck(host string, port int) bool {
 	return false
 }
 
-// GetStatus inspects live WolfeDen reachability, session count, and wolfeden.json tunnel settings.
+// GetStatus inspects live WolfeDen reachability, session count, and wolfeden.json settings.
 func GetStatus(paths config.Paths, host string, port int) Status {
 	if host == "" || host == "0.0.0.0" {
 		host = "127.0.0.1"
@@ -142,12 +153,6 @@ func GetStatus(paths config.Paths, host string, port int) Status {
 	st.ServerScriptPath = paths.ServerScriptPath
 	st.IsPackagedBundle = paths.IsPackagedBundle
 	raw, _ := config.LoadWolfedenRaw(paths.WolfedenCfg)
-	if v, ok := raw["ngrok_enabled"].(bool); ok {
-		st.NgrokEnabled = v
-	}
-	if v, ok := raw["ngrok_domain"].(string); ok {
-		st.NgrokDomain = v
-	}
 	if v, ok := raw["default_cwd"].(string); ok {
 		st.DefaultCwd = v
 	}

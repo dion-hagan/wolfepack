@@ -681,15 +681,15 @@ func TestSetupInstallMissingDepsInteractiveYN(t *testing.T) {
 			{Name: "git", Label: "Git", OK: false, Required: true},
 			{Name: "gh", Label: "GitHub CLI (gh)", OK: false, Required: true},
 			{Name: "node", Label: "Node.js (CCR)", OK: false, Required: false},
-			{Name: "ngrok", Label: "ngrok (Remote Mobile)", OK: false, Required: false},
+			{Name: "go", Label: "Go Toolchain", OK: false, Required: false},
 		},
 	}
 
-	// Input lines match sorted order: git (req), gh (req), node (opt), ngrok (opt)
+	// Input lines match sorted order: git (req), gh (req), node (opt), go (opt)
 	// git: empty Enter -> default Y (installed)
 	// gh: "n" -> skipped
 	// node: empty Enter -> default N (skipped)
-	// ngrok: "y" -> installed
+	// go: "y" -> installed
 	reader := bufio.NewReader(strings.NewReader("\nn\n\ny\n"))
 	var out bytes.Buffer
 	results, anyInstalled := InstallMissingDependencies(context.Background(), th, Options{}, env, rep, reader, &out)
@@ -697,10 +697,10 @@ func TestSetupInstallMissingDepsInteractiveYN(t *testing.T) {
 		t.Fatalf("expected anyInstalled=true")
 	}
 	want := map[string]string{
-		"git":   "installed",
-		"gh":    "skipped",
-		"node":  "skipped",
-		"ngrok": "installed",
+		"git":  "installed",
+		"gh":   "skipped",
+		"node": "skipped",
+		"go":   "installed",
 	}
 	for tool, wantStatus := range want {
 		r, ok := depByTool(results, tool)

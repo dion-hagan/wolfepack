@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -28,6 +29,46 @@ func makeRepo(t *testing.T, root string) {
 	t.Helper()
 	writeFile(t, filepath.Join(root, "CLAUDE.md"), "# fake\n")
 	writeFile(t, filepath.Join(root, "packages", "wolfeden", "server.py"), "# fake\n")
+}
+
+// TestLoadWolfedenRawLegacyNgrokKeys (wp-e1k.3): wolfeden.json files written by
+// older howl builds still carry legacy ngrok_* keys. Newer howl must parse such
+// configs cleanly: LoadWolfedenRaw keeps unknown keys in the raw map (so a
+// save round-trip preserves them), and json.Unmarshal into WolfeDenConfig
+// ignores fields the struct no longer declares.
+func TestLoadWolfedenRawLegacyNgrokKeys(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "wolfeden.json")
+	writeFile(t, cfgPath, `{
+  "default_cwd": "C:/code/app",
+  "ngrok_enabled": true,
+  "ngrok_domain": "example.trycloudflare.com",
+  "ngrok_oauth_provider": "github",
+  "ngrok_oauth_email": "dev@example.com"
+}`)
+
+	raw, err := LoadWolfedenRaw(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadWolfedenRaw on legacy config: %v", err)
+	}
+	if raw["default_cwd"] != "C:/code/app" {
+		t.Errorf("default_cwd = %v, want %q", raw["default_cwd"], "C:/code/app")
+	}
+	if _, ok := raw["ngrok_domain"]; !ok {
+		t.Error("legacy ngrok_domain should be preserved in the raw map")
+	}
+
+	b, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", cfgPath, err)
+	}
+	var wc WolfeDenConfig
+	if err := json.Unmarshal(b, &wc); err != nil {
+		t.Fatalf("unmarshal of legacy ngrok keys into WolfeDenConfig: %v", err)
+	}
+	if wc.DefaultCwd != "C:/code/app" {
+		t.Errorf("DefaultCwd = %q, want %q", wc.DefaultCwd, "C:/code/app")
+	}
 }
 
 func TestResolvePaths_WorktreeUsesMainRepoRunsDir(t *testing.T) {
@@ -1093,12 +1134,12 @@ func TestReadLocalBasaltCapConfigPerformanceAndQualityModes(t *testing.T) {
 
 func TestBuiltinRouteKeysAntigravityProNativeAgy(t *testing.T) {
 	want := map[string]string{
-		"antigravity-pro":     "gemini-4-neon-high",
-		"gemini-4-neon":       "gemini-4-neon-high",
-		"gemini-4-neon-low":   "gemini-4-neon-low",
+		"antigravity-pro":      "gemini-4-neon-high",
+		"gemini-4-neon":        "gemini-4-neon-high",
+		"gemini-4-neon-low":    "gemini-4-neon-low",
 		"gemini-4-neon-medium": "gemini-4-neon-medium",
-		"gemini-4-neon-high":  "gemini-4-neon-high",
-		"gemini-4-neon-xhigh": "gemini-4-neon-xhigh",
+		"gemini-4-neon-high":   "gemini-4-neon-high",
+		"gemini-4-neon-xhigh":  "gemini-4-neon-xhigh",
 	}
 	for key, expected := range want {
 		got, ok := BuiltinRouteKeys[key]

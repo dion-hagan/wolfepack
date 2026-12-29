@@ -11,10 +11,10 @@ import (
 )
 
 var (
-	modKernel32              = syscall.NewLazyDLL("kernel32.dll")
-	procCreateJobObjectW     = modKernel32.NewProc("CreateJobObjectW")
-	procSetInfoJobObject     = modKernel32.NewProc("SetInformationJobObject")
-	procAssignProcToJobObj   = modKernel32.NewProc("AssignProcessToJobObject")
+	modKernel32            = syscall.NewLazyDLL("kernel32.dll")
+	procCreateJobObjectW   = modKernel32.NewProc("CreateJobObjectW")
+	procSetInfoJobObject   = modKernel32.NewProc("SetInformationJobObject")
+	procAssignProcToJobObj = modKernel32.NewProc("AssignProcessToJobObject")
 )
 
 const (
@@ -54,10 +54,10 @@ type jobObjectExtendedLimitInfo struct {
 	PeakJobMemoryUsed     uintptr
 }
 
-// childLifetimeJob ties spawned proxy children (Python backends and ngrok) to
+// childLifetimeJob ties spawned proxy children (Python backends) to
 // the supervisor's lifetime via a Windows Job Object with
 // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE so a hard kill of the proxy never orphans
-// backends or tunnels.
+// backends.
 type childLifetimeJob struct {
 	mu     sync.Mutex
 	handle syscall.Handle

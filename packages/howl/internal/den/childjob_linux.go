@@ -7,7 +7,7 @@ import (
 	"syscall"
 )
 
-// childLifetimeJob ties spawned proxy children (Python backends and ngrok) to
+// childLifetimeJob ties spawned proxy children (Python backends) to
 // the supervisor's lifetime on Linux via PR_SET_PDEATHSIG (SIGKILL).
 type childLifetimeJob struct{}
 

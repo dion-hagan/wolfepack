@@ -143,8 +143,6 @@ var forbiddenDiagnosticNames = map[string]bool{
 	"credentials.db":      true,
 	"tokens.json":         true,
 	"auth.json":           true,
-	"ngrok.yml":           true,
-	"ngrok.yaml":          true,
 }
 
 // forbiddenDiagnosticPrefixes mark files whose name starts with a credential
@@ -327,8 +325,6 @@ type DenDiagnostics struct {
 	BootSHA       string `json:"boot_sha,omitempty"`
 	CutoverCount  int    `json:"cutover_count,omitempty"`
 	LastCutoverAt string `json:"last_cutover_at,omitempty"`
-	NgrokEnabled  bool   `json:"ngrok_enabled"`
-	NgrokDomain   string `json:"ngrok_domain,omitempty"`
 	DefaultCwd    string `json:"default_cwd,omitempty"`
 	// HealthProbe summarises the health check: "ok" or "unreachable".
 	HealthProbe string `json:"health_probe,omitempty"`
@@ -340,9 +336,9 @@ type DenDiagnostics struct {
 type LogDiagnostics struct {
 	// Name is the sanitised bundle entry name under logs/.
 	Name string `json:"name"`
-	// Key is the log source key (err|out|proxy|ngrok|bridge).
+	// Key is the log source key (err|out|proxy|bridge).
 	Key string `json:"key,omitempty"`
-	// Label is the human source label (server|proxy|ngrok|bridge).
+	// Label is the human source label (server|proxy|bridge).
 	Label string `json:"label,omitempty"`
 	// Path is the redacted absolute path that was read.
 	Path      string `json:"path,omitempty"`
@@ -525,8 +521,6 @@ func CollectDiagnostics(opts DiagnosticsOptions) (*DiagnosticsReport, error) {
 		BootSHA:       red.String(st.BootSHA),
 		CutoverCount:  st.CutoverCount,
 		LastCutoverAt: red.String(st.LastCutoverAt),
-		NgrokEnabled:  st.NgrokEnabled,
-		NgrokDomain:   red.String(st.NgrokDomain),
 		DefaultCwd:    red.String(st.DefaultCwd),
 		HealthProbe:   "unreachable",
 	}

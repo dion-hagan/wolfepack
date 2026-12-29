@@ -161,7 +161,7 @@ func newDenCmd() *cobra.Command {
 
 	statusCmd := &cobra.Command{
 		Use:   "status",
-		Short: "Show WolfeDen server status, session count, and remote ngrok settings",
+		Short: "Show WolfeDen server status and session count",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if jsonOut {
 				theme.DisableColor()
@@ -197,7 +197,6 @@ func newDenCmd() *cobra.Command {
 				resLine = fmt.Sprintf("  Resources    : %s (%s)", denResourceMode(st), st.RepoRoot)
 			}
 			lines = append(lines,
-				fmt.Sprintf("  Remote ngrok : enabled=%v domain=%s", st.NgrokEnabled, st.NgrokDomain),
 				fmt.Sprintf("  Default CWD  : %s", st.DefaultCwd),
 				resLine,
 			)
@@ -218,7 +217,7 @@ func newDenCmd() *cobra.Command {
 		Long: "Collect what is needed to debug a WolfeDen install, then scrub it\n" +
 			"before anything is printed or zipped: how the resources resolved\n" +
 			"(packaged bundle or git checkout), live proxy/server status, and\n" +
-			"bounded tails of the server, proxy and ngrok logs.\n" +
+			"bounded tails of the server and proxy logs.\n" +
 			"\n" +
 			"Every collected value passes through the redaction engine first:\n" +
 			"bearer/API-key material, credential headers, token/secret/password\n" +
