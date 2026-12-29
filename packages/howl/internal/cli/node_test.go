@@ -84,13 +84,13 @@ func TestNodeZeroFlagDefaults(t *testing.T) {
 		{
 			name:       "serve",
 			cliArgs:    []string{"serve"},
-			wantScript: "scripts/m4-lan-server.py",
+			wantScript: "scripts/compute-server.py",
 			wantArgs:   nil,
 		},
 		{
 			name:       "start alias",
 			cliArgs:    []string{"start"},
-			wantScript: "scripts/m4-lan-server.py",
+			wantScript: "scripts/compute-server.py",
 			wantArgs:   nil,
 		},
 		{
@@ -170,6 +170,7 @@ func TestNodeFlagOverrides(t *testing.T) {
 				"--model", "qwen4-35b",
 				"--max-slots", "4",
 				"--ctx", "32768",
+				"--location", "lan",
 				"--url", "http://192.168.1.50:8088",
 				"--token-env", "LAN_TOKEN",
 				"-y",
@@ -185,6 +186,7 @@ func TestNodeFlagOverrides(t *testing.T) {
 				"--model", "qwen4-35b",
 				"--max-slots", "4",
 				"--ctx", "32768",
+				"--location", "lan",
 				"--url", "http://192.168.1.50:8088",
 				"--token-env", "LAN_TOKEN",
 				"--non-interactive",
@@ -202,13 +204,28 @@ func TestNodeFlagOverrides(t *testing.T) {
 				"--dry-run",
 				"--json",
 			},
-			wantScript: "scripts/m4-lan-server.py",
+			wantScript: "scripts/compute-server.py",
 			wantArgs: []string{
 				"--host", "0.0.0.0",
 				"--port", "9090",
 				"--caffeinate",
 				"--dry-run",
 				"--json",
+			},
+		},
+		{
+			name: "serve forwards token-env to compute-server",
+			cliArgs: []string{
+				"serve",
+				"--engine", "vllm",
+				"--token-env", "COMPUTE_NODE_TOKEN",
+				"--dry-run",
+			},
+			wantScript: "scripts/compute-server.py",
+			wantArgs: []string{
+				"--engine", "vllm",
+				"--token-env", "COMPUTE_NODE_TOKEN",
+				"--dry-run",
 			},
 		},
 		{
@@ -285,5 +302,46 @@ func TestNodeFlagOverrides(t *testing.T) {
 func TestNodeTokenSendRequiresPeer(t *testing.T) {
 	if _, err := runNodeArgs(t, "token", "send"); err == nil {
 		t.Fatal("expected error when `howl node token send` is called without <peer>")
+	}
+}
+
+// wp-pi2.3: `howl node serve` / `start` must dispatch to the hardware-neutral
+// scripts/compute-server.py launcher (scripts/m4-lan-server.py is a deprecated
+// wrapper kept only for legacy callers).
+func TestNodeServeDispatchesToComputeServer(t *testing.T) {
+	for _, name := range []string{"serve", "start"} {
+		got, err := runNodeArgs(t, name, "--dry-run", "--json")
+		if err != nil {
+			t.Fatalf("howl node %s returned error: %v", name, err)
+		}
+		if got.scriptRel != "scripts/compute-server.py" {
+			t.Errorf("%s script = %q, want %q", name, got.scriptRel, "scripts/compute-server.py")
+		}
+	}
+}
+
+// wp-pi2.3: `howl node init --location local|lan` forwards to lan-node.py;
+// when omitted it must NOT be forwarded (lan-node.py derives it from the host).
+func TestNodeInitLocationFlag(t *testing.T) {
+	got, err := runNodeArgs(t, "init", "--location", "local", "--dry-run")
+	if err != nil {
+		t.Fatalf("howl node init --location returned error: %v", err)
+	}
+	if got.scriptRel != "scripts/lan-node.py" {
+		t.Errorf("script = %q, want %q", got.scriptRel, "scripts/lan-node.py")
+	}
+	want := []string{"init", "--location", "local", "--dry-run"}
+	if !reflect.DeepEqual(got.args, want) {
+		t.Errorf("args = %v, want %v", got.args, want)
+	}
+
+	got, err = runNodeArgs(t, "init", "--dry-run")
+	if err != nil {
+		t.Fatalf("howl node init returned error: %v", err)
+	}
+	for _, a := range got.args {
+		if a == "--location" {
+			t.Errorf("--location must not be forwarded when the flag is omitted: %v", got.args)
+		}
 	}
 }

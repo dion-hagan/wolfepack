@@ -5,7 +5,7 @@ Bounded, read-only capacity planning over the priority-pack chain, the Beta/Pup
 roster and the bead backlog:
 
 - :func:`compute_worker_split` places requested Pup demand on local Basalt slots
-  first (safe cap 4 — more shares the RTX 5090 Slot 2 KV cache and thrashes),
+  first (safe cap 4 — more shares the primary local compute KV cache and thrashes),
   then on OpenRouter spillover models, queueing the rest when spillover is off.
 - :func:`compute_fleet_pace` turns the spend-guard priority chain into per-pack
   runway math (used %, burn rate, days to reset, days to 100 %) and a
@@ -90,8 +90,8 @@ def default_fleet_audit_path() -> pathlib.Path:
     return DEFAULT_FLEET_AUDIT_PATH
 
 
-# Local Basalt safe seat cap: more than 4 Pups share the RTX 5090 Slot 2 KV
-# cache and each extra Pup degrades all of them (KV thrash). Role-aware budget
+# Local Basalt safe seat cap: more than 4 Pups share the primary local compute
+# KV cache and each extra Pup degrades all of them (KV thrash). Role-aware budget
 # splits the 4 safe slots into 2 Builders + 2 Reviewers (hard combined cap <=4).
 # 5..12 is only reachable with the explicit ``allow_unsafe_basalt_cap`` gate.
 SAFE_BASALT_PUP_CAP = 4
@@ -109,7 +109,7 @@ MAX_UNSAFE_BASALT_PUP_CAP = 12
 MAX_WHAT_IF_BETAS = 12
 
 # --- rented-node (wp-1j5.7, RFC-001 seam S8) ---------------------------------
-# The rented RTX 5090 node is a *second* Basalt-class pool that adds capacity
+# The rented GPU node is a *second* Basalt-class pool that adds capacity
 # INSIDE the existing 10-agent envelope; it never raises the ceiling. It is
 # opt-in and OFF by default (``rented_node_policy: "off"``), so every existing
 # workflow and test is unchanged until someone turns it on.
@@ -563,7 +563,7 @@ def _validate_basalt_pup_cap(value: Any, allow_unsafe: bool) -> tuple[int, list[
         if not allow_unsafe:
             raise ValueError(
                 f"basalt_pup_cap={num} is above the safe {SAFE_BASALT_PUP_CAP}-slot cap: more than "
-                f"{SAFE_BASALT_PUP_CAP} local Pups share the RTX 5090 Slot 2 KV cache and thrash it. "
+                f"{SAFE_BASALT_PUP_CAP} local Pups share the primary local compute KV cache and thrash it. "
                 f"Pass allow_unsafe_basalt_cap=true to override (max {MAX_UNSAFE_BASALT_PUP_CAP})."
             )
         warnings.append({
@@ -571,7 +571,7 @@ def _validate_basalt_pup_cap(value: Any, allow_unsafe: bool) -> tuple[int, list[
             "severity": "warn",
             "message": (
                 f"basalt_pup_cap={num} is above the safe {SAFE_BASALT_PUP_CAP}-slot cap "
-                f"(RTX 5090 Slot 2 KV thrash risk); accepted because allow_unsafe_basalt_cap=true."
+                f"(primary local compute KV thrash risk); accepted because allow_unsafe_basalt_cap=true."
             ),
         })
     return num, warnings
@@ -997,7 +997,7 @@ def _normalize_proposed_patch_for_quote(raw_patch: Any) -> tuple[dict[str, Any],
                 "requires_flag": "allow_unsafe_basalt_cap",
                 "message": (
                     f"basalt_pup_cap={cap_num} is above the safe {SAFE_BASALT_PUP_CAP}-slot cap: "
-                    f"Pups past slot {SAFE_BASALT_PUP_CAP} share the RTX 5090 Slot 2 KV cache and "
+                    f"Pups past slot {SAFE_BASALT_PUP_CAP} share the primary local compute KV cache and "
                     "thrash it. Applying requires the explicit allow_unsafe_basalt_cap gate."
                 ),
             })
@@ -1315,8 +1315,8 @@ def compute_worker_split(
             "severity": "warn" if cap <= 6 else "critical",
             "message": (
                 f"Basalt slot cap {cap} is above the safe {SAFE_BASALT_PUP_CAP}: Pups past slot "
-                f"{SAFE_BASALT_PUP_CAP} share the RTX 5090 Slot 2 KV cache and each extra Pup "
-                "degrades the rest (Slot 2 KV thrash). Prefer spillover models for the overflow."
+                f"{SAFE_BASALT_PUP_CAP} share the primary local compute KV cache and each extra Pup "
+                "degrades the rest (local KV thrash). Prefer spillover models for the overflow."
             ),
         })
     if not online and desired > 0:
@@ -3427,7 +3427,7 @@ def simulate_fleet_scenario(
         "spillover_model": rec_spillover_model,
         "rationale": (
             f"Keep Basalt at {SAFE_BASALT_BUILDERS_CAP} Builders + {SAFE_BASALT_REVIEWERS_CAP} Reviewers "
-            f"(hard cap {SAFE_BASALT_PUP_CAP}, no RTX 5090 Slot 2 KV thrash) within the "
+            f"(hard cap {SAFE_BASALT_PUP_CAP}, no primary local compute KV thrash) within the "
             f"{DEFAULT_MAX_TOTAL_ACTIVE_AGENTS}-agent ceiling, queue excess Builders for $0 local-basalt "
             f"rather than spilling big edits to Flash, run {safe_beta} Beta(s) on "
             f"'{selected_pack.get('pack_name')}' ({selected_pack.get('pace_status')} pace), and route "

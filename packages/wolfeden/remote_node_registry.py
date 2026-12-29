@@ -48,6 +48,10 @@ __all__ = [
     "NODE_CLASS_LAN_COMPUTE",
     "NODE_CLASS_RENTED_GPU",
     "VALID_NODE_CLASSES",
+    "VALID_LOCATIONS",
+    "LOCATION_LOCAL",
+    "LOCATION_LAN",
+    "LOCATION_RENTED",
     "VALID_ENGINES",
     "VALID_API_SURFACES",
     "DEFAULT_LAN_MAX_SLOTS",
@@ -81,6 +85,18 @@ VALID_NODE_CLASSES: frozenset[str] = frozenset({
     NODE_CLASS_LAN_COMPUTE,
     NODE_CLASS_RENTED_GPU,
 })
+
+# wp-pi2.3: unified compute-pool location. ``location`` says *where* the compute
+# physically runs, independently of ``node_class``:
+#   "local"  - this machine; loopback base_url only (enforced, see RemoteNodeSpec).
+#   "lan"    - another machine on the LAN / Tailscale tailnet.
+#   "rented" - a billed provider pod; forced by node_class and always spend-locked.
+LOCATION_LOCAL = "local"
+LOCATION_LAN = "lan"
+LOCATION_RENTED = "rented"
+VALID_LOCATIONS: tuple[str, ...] = (LOCATION_LOCAL, LOCATION_LAN, LOCATION_RENTED)
+#: Locations a ``lan_compute`` node may declare. ``rented`` belongs to its own class.
+VALID_LAN_COMPUTE_LOCATIONS: tuple[str, ...] = (LOCATION_LOCAL, LOCATION_LAN)
 
 VALID_ENGINES: tuple[str, ...] = (
     "basalt", "mlx-lm", "llama-cpp", "ollama", "vllm",
@@ -211,6 +227,15 @@ def _is_loopback(host: str) -> bool:
         return True
     ip = _unwrap_ip(low)
     return ip is not None and ip.is_loopback
+
+
+def _url_host(base_url: Any) -> str:
+    """Lower-cased hostname of an already-validated base_url ("" when unparseable)."""
+    try:
+        host = urllib.parse.urlparse(str(base_url or "")).hostname or ""
+    except ValueError:
+        return ""
+    return str(host).strip().lower().rstrip(".")
 
 
 def _normalize_allowed_hosts(allowed_hosts: Sequence[str]) -> frozenset[str]:
@@ -385,6 +410,10 @@ class RemoteNodeSpec:
     memory_gb: int | None = None  # wp-pi2.1: optional hardware memory hint (4..2048 GB)
     priority: int = 0  # wp-pi2.2: higher wins when several nodes are least-loaded-equal
     model_id: str | None = None  # wp-pi2.2: configured served model id ("auto" = discover)
+    # wp-pi2.3: unified pool location — "local" (this machine), "lan" (another
+    # machine), or "rented" (billed pod). Empty means "not declared yet" and is
+    # normalised below; see VALID_LOCATIONS.
+    location: str = ""
 
     def __post_init__(self) -> None:
         nid = str(self.node_id or "").strip().lower()
@@ -469,6 +498,37 @@ class RemoteNodeSpec:
         )
         object.__setattr__(self, "base_url", normalized_url)
 
+        # wp-pi2.3: unified pool location, normalised against the node class.
+        #  * rented_gpu always reports "rented" — the spend lock never depends on
+        #    a caller-supplied string, and a mismatched declaration is a mistake.
+        #  * lan_compute declares "local" (this machine) or "lan" (another
+        #    machine). An undeclared location stays "lan" so registry files and
+        #    callers written before wp-pi2.3 keep loading byte-for-byte.
+        #  * "local" additionally requires a loopback base_url: a node that claims
+        #    to be this machine can never point off-host, whatever the URL says.
+        loc = str(self.location or "").strip().lower()
+        if ncls == NODE_CLASS_RENTED_GPU:
+            if loc and loc != LOCATION_RENTED:
+                raise ValueError(
+                    f"rented_gpu nodes must declare location {LOCATION_RENTED!r} "
+                    f"(got {self.location!r})"
+                )
+            object.__setattr__(self, "location", LOCATION_RENTED)
+        else:
+            if not loc:
+                loc = LOCATION_LAN
+            if loc not in VALID_LAN_COMPUTE_LOCATIONS:
+                raise ValueError(
+                    f"location for {ncls} nodes must be one of "
+                    f"{list(VALID_LAN_COMPUTE_LOCATIONS)} (got {self.location!r})"
+                )
+            if loc == LOCATION_LOCAL and not _is_loopback(_url_host(self.base_url)):
+                raise ValueError(
+                    "location 'local' requires a loopback base_url "
+                    "(127.0.0.1 / ::1 / localhost); a local node can never point off-host"
+                )
+            object.__setattr__(self, "location", loc)
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "node_id": self.node_id,
@@ -487,6 +547,7 @@ class RemoteNodeSpec:
             "memory_gb": self.memory_gb,
             "priority": self.priority,
             "model_id": self.model_id,
+            "location": self.location,
         }
 
     @classmethod
@@ -501,6 +562,14 @@ class RemoteNodeSpec:
             else raw.get("spend_locked")
         )
         # S1: never deserialize allowed_hosts from untrusted JSON registry files.
+        # wp-pi2.3: same treatment for a rented_gpu location — the spend lock must
+        # not depend on a string in a file an operator hand-edited. A pre-wp-pi2.3
+        # registry file simply has no "location" key and keeps the class default.
+        location = (
+            LOCATION_RENTED
+            if ncls == NODE_CLASS_RENTED_GPU
+            else raw.get("location", "")
+        )
         return cls(
             node_id=raw["node_id"],
             label=raw["label"],
@@ -518,6 +587,7 @@ class RemoteNodeSpec:
             memory_gb=raw.get("memory_gb"),
             priority=raw.get("priority", 0),
             model_id=raw.get("model_id"),
+            location=location,
         )
 
 

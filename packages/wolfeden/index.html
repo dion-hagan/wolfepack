@@ -24145,7 +24145,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
                 <span class="fleet-usage-title">GPU / Basalt Concurrency &amp; Epic Pacing <button type="button" class="help-tip-btn" data-help-tip="usage.gpu_basalt_concurrency" aria-label="Help: GPU / Basalt Concurrency" aria-expanded="false">?</button></span>
                 <span class="fleet-status-pill" id="usageFleetStatusPill">loading&hellip;</span>
               </div>
-              <div class="fleet-usage-sub">RTX 5090 Slot 2 local-basalt Pup slots (safe cap &le;4, Pup #5+ spills to OpenRouter qwen4) and active Epic pacing vs. quota reset windows. <span class="help-label-row" style="white-space:nowrap">KV Thrash <button type="button" class="help-tip-btn" data-help-tip="usage.kv_thrash" aria-label="Help: KV Thrash Risk" aria-expanded="false">?</button></span></div>
+              <div class="fleet-usage-sub">local-basalt Pup slots on the primary local compute node (safe cap &le;4, Pup #5+ spills to OpenRouter qwen4) and active Epic pacing vs. quota reset windows. <span class="help-label-row" style="white-space:nowrap">KV Thrash <button type="button" class="help-tip-btn" data-help-tip="usage.kv_thrash" aria-label="Help: KV Thrash Risk" aria-expanded="false">?</button></span></div>
             </div>
             <div class="fleet-usage-actions">
               <button class="fleet-whatif-btn" id="usageFleetWhatIfBtn" type="button" data-open-fleet-whatif="usage">Simulate / What-If</button>
@@ -24881,14 +24881,14 @@ html[data-layout="team-den"] .inbox-routine-toggle {
                 <td class="mono" style="color:var(--glm)">OpenRouter/z-ai/glm-5.3-flash[1m]</td>
                 <td><select class="alias-select" data-alias-key="glm"><option value="Fable">Fable</option><option value="Opus">Opus</option><option value="Sonnet">Sonnet</option><option value="Haiku">Haiku</option></select></td>
               </tr>
-              <tr data-setting-row="alias-local-vllm" data-keywords="model mapping alias local-vllm qwen4 rtx 5090 gpu">
+              <tr data-setting-row="alias-local-vllm" data-keywords="model mapping alias local-vllm qwen4 local gpu compute">
                 <td class="mono">local-vllm</td>
-                <td class="mono" style="color:var(--qwen)">vLLM/qwen4-35b-a3b (RTX 5090 64k)</td>
+                <td class="mono" style="color:var(--qwen)">vLLM/qwen4-35b-a3b (Local vLLM &middot; 64k)</td>
                 <td><select class="alias-select" data-alias-key="local-vllm"><option value="Fable">Fable</option><option value="Opus">Opus</option><option value="Sonnet">Sonnet</option><option value="Haiku">Haiku</option></select></td>
               </tr>
-              <tr data-setting-row="alias-local-basalt" data-keywords="model mapping alias local-basalt basalt qwen4 rtx 5090 gpu">
+              <tr data-setting-row="alias-local-basalt" data-keywords="model mapping alias local-basalt basalt qwen4 local gpu compute">
                 <td class="mono">local-basalt</td>
-                <td class="mono" style="color:var(--qwen)">Basalt/qwen4-35b-a3b (RTX 5090 256k)</td>
+                <td class="mono" style="color:var(--qwen)">Basalt/qwen4-35b-a3b (Local Basalt &middot; 256k)</td>
                 <td><select class="alias-select" data-alias-key="local-basalt"><option value="Fable">Fable</option><option value="Opus">Opus</option><option value="Sonnet">Sonnet</option><option value="Haiku">Haiku</option></select></td>
               </tr>
             </tbody>
@@ -25770,7 +25770,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
           <option value="glm">glm (5.3-flash)</option>
           <option value="glm-pro">glm-pro (5.4)</option>
           <option value="local-vllm">local-vllm (Qwen4 parallel)</option>
-          <option value="local-basalt">local-basalt (Basalt 5090)</option>
+          <option value="local-basalt">local-basalt (Local Basalt)</option>
         </select>
       </div>
       <div class="field" style="justify-content:flex-end">
@@ -25860,8 +25860,8 @@ html[data-layout="team-den"] .inbox-routine-toggle {
           <option value="codex-astra">codex-astra (GPT-6.2 Astra · Orchestrator)</option>
           <option value="codex-gpt">codex-gpt (GPT-6.2 Sol)</option>
           <option value="codex-mini">codex-mini (GPT-6 Luna)</option>
-          <option value="local-vllm">local-vllm (vLLM 5090)</option>
-          <option value="local-basalt">local-basalt (Basalt 5090)</option>
+          <option value="local-vllm">local-vllm (Local vLLM)</option>
+          <option value="local-basalt">local-basalt (Local Basalt)</option>
         </select>
       </div>
       <div class="field">
@@ -26203,7 +26203,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     <div class="field-grid-2">
       <div class="field">
         <label for="apNameInput">Pack Name</label>
-        <input id="apNameInput" type="text" maxlength="80" placeholder="e.g. Claude, Neon, Local 5090">
+        <input id="apNameInput" type="text" maxlength="80" placeholder="e.g. Claude, Neon, Local Compute">
       </div>
       <div class="field">
         <label for="apStackSelect">Model Stack</label>
@@ -68247,7 +68247,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
       ? '<span class="fleet-status-pill tone-green">online</span>'
       : '<span class="fleet-status-pill tone-red">offline</span>';
     const slotHead = '<div class="fleet-subcard-head">'
-      + '<span class="fleet-subcard-title">RTX 5090 Slot 2 · Local-Basalt Concurrency ' + (typeof renderHelpTipButtonHtml === "function" ? renderHelpTipButtonHtml("usage.gpu_basalt_concurrency") : "") + '</span>'
+      + '<span class="fleet-subcard-title">Primary Local Compute · Local-Basalt Concurrency ' + (typeof renderHelpTipButtonHtml === "function" ? renderHelpTipButtonHtml("usage.gpu_basalt_concurrency") : "") + '</span>'
       + '<span class="fleet-status-pill tone-' + (kvThrash ? "red" : "green") + '">'
       + esc(activeBasalt + " / " + basaltCap + " slots") + "</span>"
       + onlineBadge
@@ -68686,7 +68686,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
           + '<input type="checkbox" id="fleetApplyUnsafeAck" data-fleet-apply-unsafe-ack="1"'
           + (ui.unsafeAck === true ? " checked" : "") + ">"
           + "<span>" + esc("Raising local-basalt above the safe cap of " + FLEET_SAFE_BASALT_CAP
-            + " risks RTX 5090 Slot 2 KV thrash. I understand and accept this risk.") + "</span>"
+            + " risks primary local compute KV thrash. I understand and accept this risk.") + "</span>"
           + "</label></div>");
       }
 
@@ -69211,14 +69211,14 @@ html[data-layout="team-den"] .inbox-routine-toggle {
         return { ok: false, applied: false, error: st.applyUi.error };
       }
       if (diffInfo.requiresUnsafeBasaltAck && st.applyUi.unsafeAck !== true) {
-        st.applyUi.error = "Please acknowledge the RTX 5090 KV-thrash warning before raising local-basalt above "
+        st.applyUi.error = "Please acknowledge the primary local compute KV-thrash warning before raising local-basalt above "
           + FLEET_SAFE_BASALT_CAP + ".";
         notify();
         return { ok: false, applied: false, error: st.applyUi.error };
       }
       const impactLines = diffInfo.diffRows.map(function (r) { return r.key + ": " + String(r.before) + " → " + String(r.after); });
       st.applyUi.busy = true;
-      if (!(await _icAsk({ title: "Apply fleet policy", target: "Live fleet policy (" + diffInfo.changedKeys.length + " change" + (diffInfo.changedKeys.length === 1 ? "" : "s") + ")", severity: diffInfo.requiresUnsafeBasaltAck ? "critical" : "high", confirmLabel: "Confirm & Apply", impacts: impactLines.concat(["Changes apply to new leases immediately; in-flight runs are not interrupted.", diffInfo.requiresUnsafeBasaltAck ? "Local Basalt cap exceeds the safe " + FLEET_SAFE_BASALT_CAP + " threshold (RTX 5090 KV-thrash risk) — acknowledged." : "An audit entry records this apply."]) }))) { st.applyUi.busy = false; notify(); return { ok: false, applied: false, cancelled: true }; }
+      if (!(await _icAsk({ title: "Apply fleet policy", target: "Live fleet policy (" + diffInfo.changedKeys.length + " change" + (diffInfo.changedKeys.length === 1 ? "" : "s") + ")", severity: diffInfo.requiresUnsafeBasaltAck ? "critical" : "high", confirmLabel: "Confirm & Apply", impacts: impactLines.concat(["Changes apply to new leases immediately; in-flight runs are not interrupted.", diffInfo.requiresUnsafeBasaltAck ? "Local Basalt cap exceeds the safe " + FLEET_SAFE_BASALT_CAP + " threshold (primary local compute KV-thrash risk) — acknowledged." : "An audit entry records this apply."]) }))) { st.applyUi.busy = false; notify(); return { ok: false, applied: false, cancelled: true }; }
       st.applyUi.error = "";
       st.applyUi.errorCode = "";
       notify();
@@ -69534,6 +69534,10 @@ html[data-layout="team-den"] .inbox-routine-toggle {
       }
       if (pace) fleetPaceCache = pace;
 
+      // wp-pi2.3: zero enabled pool nodes + offline engine + zero live local Pups
+      // is the Cloud / Subscription topology, not an outage — report it calmly.
+      const poolNodes = (snap && Array.isArray(snap.lan_compute_nodes)) ? snap.lan_compute_nodes : [];
+      const cloudOnlyPool = !!snap && poolNodes.filter(n => n && n.enabled !== false).length === 0;
       const pill = document.getElementById("usageFleetStatusPill");
       if (pill) {
         const workers = (snap && snap.workers) ? snap.workers : {};
@@ -69543,11 +69547,15 @@ html[data-layout="team-den"] .inbox-routine-toggle {
         const basaltCap = Math.max(0, Math.round(fleetSafeNum(workers.basalt_slot_cap, FLEET_SAFE_BASALT_CAP)));
         const kv = workers.kv_thrash_risk === true || liveBasalt > FLEET_SAFE_BASALT_CAP || liveBasalt > basaltCap;
         const errKind = snapErr ? fleetSafeStr(snapErr.errorKind) : "";
-        pill.className = "fleet-status-pill tone-" + (kv ? "red" : (snap ? meta.tone : (errKind === "stale_server" ? "red" : (errKind === "timeout" ? "amber" : "muted"))));
-        pill.textContent = snap
-          ? (liveBasalt + "/" + basaltCap + " · " + (kv ? "KV thrash" : meta.label))
-          : (errKind === "stale_server" ? "restart required"
-            : (errKind === "timeout" ? "timed out" : "unavailable"));
+        const engineOffline = snap ? (String(workers.engine_mode || "").toLowerCase() === "performance" ? workers.vllm_online === false : workers.basalt_online === false) : false;
+        const zeroGpuCloud = cloudOnlyPool && engineOffline && liveBasalt === 0;
+        pill.className = "fleet-status-pill tone-" + (kv ? "red" : (zeroGpuCloud ? "muted" : (snap ? meta.tone : (errKind === "stale_server" ? "red" : (errKind === "timeout" ? "amber" : "muted")))));
+        pill.textContent = zeroGpuCloud
+          ? "Cloud / Subscription mode"
+          : (snap
+            ? (liveBasalt + "/" + basaltCap + " · " + (kv ? "KV thrash" : meta.label))
+            : (errKind === "stale_server" ? "restart required"
+              : (errKind === "timeout" ? "timed out" : "unavailable")));
       }
 
       const body = document.getElementById("usageFleetBody");
@@ -69562,9 +69570,10 @@ html[data-layout="team-den"] .inbox-routine-toggle {
             FLEET_SAFE_BASALT_CAP
           )));
           const engineOffline = isPerf ? (w.vllm_online === false) : (w.basalt_online === false);
+          const zeroGpuCloud = cloudOnlyPool && liveLocal === 0 && engineOffline;
           el.perfKpiGpuSlots.textContent = liveLocal + "/" + localCap;
           el.perfKpiGpuSlotsSub.textContent = (isPerf ? "Performance (vLLM)" : "Quality (Basalt)")
-            + (w.kv_thrash_risk ? " · KV thrash risk" : (engineOffline ? " · offline" : " · online"));
+            + (w.kv_thrash_risk ? " · KV thrash risk" : (zeroGpuCloud ? " · Cloud / Subscription mode" : (engineOffline ? " · offline" : " · online")));
         } else {
           el.perfKpiGpuSlots.textContent = "\u2014";
           el.perfKpiGpuSlotsSub.textContent = "Fleet telemetry unavailable";
@@ -70689,7 +70698,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     "usage.gpu_basalt_concurrency": {
       title: "GPU / Basalt Concurrency",
       surface: "Performance",
-      body: "Tracks active Pups occupying RTX 5090 Slot 2 local-basalt slots. The safe cap keeps KV cache resident in VRAM; Pup #5+ spills to OpenRouter or Helium.",
+      body: "Tracks active Pups occupying local-basalt slots on the primary local compute node. The safe cap keeps KV cache resident in VRAM; Pup #5+ spills to OpenRouter or Helium.",
       meta: "Use Simulate / What-If to preview spillover before scaling up."
     },
     "usage.kv_thrash": {
@@ -70733,7 +70742,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     "fleet.basalt_cap": {
       title: "Local-Basalt Safe Cap",
       surface: "Fleet",
-      body: "Maximum concurrent Pups assigned to RTX 5090 local-basalt slots before spilling over. Setting above 4 increases KV thrash risk and reduces effective tokens/sec.",
+      body: "Maximum concurrent Pups assigned to local-basalt slots on the primary local compute node before spilling over. Setting above 4 increases KV thrash risk and reduces effective tokens/sec.",
       meta: "Safe default: 4 slots."
     },
     "fleet.spillover_chain": {

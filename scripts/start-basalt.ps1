@@ -1,17 +1,18 @@
 <#
 .SYNOPSIS
-  Launch Basalt v0.9.0 serving Qwen4-35B-A3B-NVFP4 on the RTX 5090.
+  Launch Basalt v0.9.0 serving Qwen4-35B-A3B-NVFP4 on the local GPU.
 
 .DESCRIPTION
   Starts Basalt serving either a single model file (default:
-  E:\Basalt\models\Qwen4-35B-A3B-NVFP4.basalt) or a Basalt v2 multi-model router
-  JSON (-ConfigPath) on the local GPU (NVIDIA RTX 5090, Blackwell sm_120). Once
+  %WOLFEPACK_MODELS_DIR%\Qwen4-35B-A3B-NVFP4.basalt, falling back to
+  ~\.wolfepack\models\Qwen4-35B-A3B-NVFP4.basalt) or a Basalt v2 multi-model
+  router JSON (-ConfigPath) on the local CUDA GPU. Once
   up, the endpoint exposes BOTH OpenAI-compatible routes (/v1/chat/completions,
   /v1/models) AND native Anthropic routes (/v1/messages,
   /v1/messages/count_tokens), plus /health, on http://<Host>:<Port> - the model
   the WolfeDen UI wires up as "local-basalt".
 
-  Recommended RTX 5090 flags:
+  Recommended flags:
     --kv int8        8-bit KV cache (default here). Use -KvFormat fp8 (or -Fp8)
                      for FP8 KV cache, -KvFormat nvfp4 for NVFP4 KV cache with
                      all experts resident in VRAM (up to 1M context), or fp16.
@@ -41,7 +42,7 @@
   .\scripts\start-basalt.ps1 -DryRun          # print command, launch nothing
   .\scripts\start-basalt.ps1                  # defaults: 127.0.0.1:8085, int8 KV, 256k ctx
   .\scripts\start-basalt.ps1 -KvFormat nvfp4 -MaxContext 1048576
-  .\scripts\start-basalt.ps1 -ConfigPath E:\Basalt\models\wolfepack-router.json -Fp8 -DiagTierVram -ResidentBudgetGib 24.5
+  .\scripts\start-basalt.ps1 -ConfigPath $HOME\.wolfepack\models\wolfepack-router.json -Fp8 -DiagTierVram -ResidentBudgetGib 24.5
   .\scripts\start-basalt.ps1 -Host 0.0.0.0 -Port 8085
 
 .NOTES
@@ -59,12 +60,18 @@ param(
     # Context window in tokens (262144 default; up to 1048576 with nvfp4 KV).
     [int]$MaxContext = 262144,
 
-    [string]$ModelPath = "E:\Basalt\models\Qwen4-35B-A3B-NVFP4.basalt",
+    # Model file. Empty (default) resolves after the param block to
+    # $env:WOLFEPACK_MODELS_DIR\Qwen4-35B-A3B-NVFP4.basalt or, when that env
+    # var is unset, ~\.wolfepack\models\Qwen4-35B-A3B-NVFP4.basalt.
+    [string]$ModelPath = "",
 
     # Basalt v2 multi-model router JSON path (overrides single-model $ModelPath).
     [string]$ConfigPath = "",
 
-    [string]$BasaltBin = "E:\Basalt\basalt-v0.9.0-windows-x64\bin\basalt.exe",
+    # Basalt binary. Empty (default) resolves after the param block to
+    # $env:WOLFEPACK_BASALT_BIN, then basalt.exe on PATH, then
+    # ~\.wolfepack\bin\basalt.exe.
+    [string]$BasaltBin = "",
 
     # KV cache format: int8 (default), fp8, nvfp4 (all experts in VRAM, up to 1M ctx), or fp16.
     [Alias("KvCacheQuant", "KvQuant")]
@@ -112,6 +119,32 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+# ---------------------------------------------------------------------------
+# Resolve default paths (wp-pi2.3: environment first, then home directory -
+# no machine-specific install roots). Explicit -ModelPath / -BasaltBin win.
+# ---------------------------------------------------------------------------
+if ([string]::IsNullOrWhiteSpace($ModelPath)) {
+    $modelsDir = if (-not [string]::IsNullOrWhiteSpace($env:WOLFEPACK_MODELS_DIR)) {
+        $env:WOLFEPACK_MODELS_DIR
+    } else {
+        Join-Path $HOME ".wolfepack\models"
+    }
+    $ModelPath = Join-Path $modelsDir "Qwen4-35B-A3B-NVFP4.basalt"
+}
+
+if ([string]::IsNullOrWhiteSpace($BasaltBin)) {
+    if (-not [string]::IsNullOrWhiteSpace($env:WOLFEPACK_BASALT_BIN)) {
+        $BasaltBin = $env:WOLFEPACK_BASALT_BIN
+    } else {
+        $basaltOnPath = Get-Command "basalt.exe" -ErrorAction SilentlyContinue
+        if ($null -ne $basaltOnPath) {
+            $BasaltBin = $basaltOnPath.Source
+        } else {
+            $BasaltBin = Join-Path $HOME ".wolfepack\bin\basalt.exe"
+        }
+    }
+}
+
 function Write-Warn([string]$Message) {
     Write-Host $Message -ForegroundColor Yellow
 }
@@ -122,7 +155,7 @@ function Write-Warn([string]$Message) {
 if (-not $SkipPreflight) {
     if (-not (Test-Path -LiteralPath $BasaltBin -PathType Leaf)) {
         Write-Warn "ERROR: basalt.exe not found at: $BasaltBin"
-        Write-Host "Install Basalt v0.9.0 (windows-x64) or pass -BasaltBin <path>."
+        Write-Host "Install Basalt v0.9.0 (windows-x64) on PATH, set the WOLFEPACK_BASALT_BIN env var, or pass -BasaltBin <path>."
         exit 1
     }
 
@@ -134,7 +167,7 @@ if (-not $SkipPreflight) {
         }
     } elseif (-not (Test-Path -LiteralPath $ModelPath -PathType Leaf)) {
         Write-Warn "ERROR: model not found at: $ModelPath"
-        Write-Host "Download Qwen4-35B-A3B-NVFP4.basalt or pass -ModelPath <path>."
+        Write-Host "Download Qwen4-35B-A3B-NVFP4.basalt into the models dir (WOLFEPACK_MODELS_DIR or ~/.wolfepack/models) or pass -ModelPath <path>."
         exit 1
     }
 

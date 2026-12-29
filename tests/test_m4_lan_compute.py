@@ -15,6 +15,9 @@ from unittest import mock
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 DOC_PATH = REPO_ROOT / "docs" / "specs" / "m4-macbook-lan-compute-setup.md"
 LAUNCHER_PATH = REPO_ROOT / "scripts" / "m4-lan-server.py"
+# wp-pi2.3: launcher logic moved to the hardware-neutral compute-server.py;
+# m4-lan-server.py is kept as a thin backward-compatible wrapper.
+COMPUTE_SERVER_PATH = REPO_ROOT / "scripts" / "compute-server.py"
 PROBE_PATH = REPO_ROOT / "scripts" / "lan-node-probe.py"
 BENCH_PATH = REPO_ROOT / "scripts" / "bench-lan-vs-5090.py"
 
@@ -258,12 +261,14 @@ class TestBenchLanVs5090(unittest.TestCase):
 
 class TestM4LauncherAndDocContracts(unittest.TestCase):
     def test_launcher_static_contracts(self):
-        text = _assert_lf_no_bom(self, LAUNCHER_PATH)
+        # wp-pi2.3: the launcher logic lives in scripts/compute-server.py
+        # (hardware-neutral); scripts/m4-lan-server.py is a thin wrapper.
+        text = _assert_lf_no_bom(self, COMPUTE_SERVER_PATH)
         self.assertTrue(text.startswith("#!/usr/bin/env python3\n"))
         self.assertIn('DEFAULT_HOST = "127.0.0.1"', text)
         self.assertIn("--allow-wildcard", text)
         self.assertIn("--engine", text)
-        self.assertIn('"llama-cpp", "mlx-lm", "ollama"', text)
+        self.assertIn('"llama-cpp", "mlx-lm", "vllm", "basalt", "ollama"', text)
         self.assertIn("--max-slots", text)
         self.assertIn("--ctx", text)
         self.assertIn("--auth-token-env", text)
@@ -273,6 +278,26 @@ class TestM4LauncherAndDocContracts(unittest.TestCase):
         self.assertIn('["--api-key", "[REDACTED]"]', text)
         self.assertIn("validate_host", text)
         self.assertIn("clamp_max_slots", text)
+
+        wrapper_text = _assert_lf_no_bom(self, LAUNCHER_PATH)
+        self.assertTrue(wrapper_text.startswith("#!/usr/bin/env python3\n"))
+        self.assertIn("compute-server.py", wrapper_text)
+        self.assertIn("deprecated", wrapper_text.lower())
+        # The wrapper re-exports the legacy public surface.
+        for symbol in (
+            "resolve_launch_config",
+            "build_parser",
+            "main",
+            "DEFAULT_MAX_SLOTS",
+            "DEFAULT_CTX",
+            "DEFAULT_PORT",
+            "DEFAULT_HOST",
+            "DEFAULT_ENGINE",
+            "EXIT_OK",
+            "EXIT_ERROR",
+            "EXIT_CONFIG_ERROR",
+        ):
+            self.assertIn(symbol, wrapper_text)
 
     def test_setup_doc_contracts_and_no_personal_data(self):
         text = _assert_lf_no_bom(self, DOC_PATH)
@@ -304,11 +329,16 @@ class TestM4LauncherAndDocContracts(unittest.TestCase):
         self.assertIn("| **48 GB (Default / Primary)** |", doc_text)
         self.assertIn("| **64 GB** |", doc_text)
 
+        # wp-pi2.3: the M4 Pro 48 GB historical note survives in the wrapper
+        # docstring; the sizing defaults live in compute-server.py.
         launcher_text = _assert_lf_no_bom(self, LAUNCHER_PATH)
-        self.assertIn("Apple M4 Pro (48 GB unified memory)", launcher_text)
+        self.assertIn("Apple M4 Pro", launcher_text)
+        self.assertIn("48 GB", launcher_text)
         self.assertIn("Qwen4-35B-A3B", launcher_text)
-        self.assertIn("DEFAULT_MAX_SLOTS = 2", launcher_text)
-        self.assertIn("DEFAULT_CTX = 65536", launcher_text)
+
+        compute_text = _assert_lf_no_bom(self, COMPUTE_SERVER_PATH)
+        self.assertIn("DEFAULT_MAX_SLOTS = 2", compute_text)
+        self.assertIn("DEFAULT_CTX = 65536", compute_text)
 
 
 if __name__ == "__main__":

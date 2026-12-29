@@ -1,4 +1,4 @@
-/* LAN Compute Nodes (Apple M4 Pro · 48 GB) — wp-1j5.12.
+/* LAN Compute Nodes (Unified Local & LAN Pool) — wp-1j5.12.
  * Strictly uses theme CSS custom properties (var(--...)) for Dark & Warm Parchment Light parity.
  * Zero literal hex/rgb/rgba colors; zero external URLs.
  */
@@ -39,10 +39,22 @@
   white-space: nowrap;
 }
 
-.lan-pill-ok {
+/* wp-pi2.3: a "local" pool badge shares the healthy green, so Local ($0, this
+   machine) and LAN ($0, another machine) read differently at a glance. */
+.lan-pill-ok,
+.lan-pill-local {
   border-color: var(--ok);
   color: var(--ok);
   background: color-mix(in srgb, var(--ok) 10%, var(--surface));
+}
+
+/* wp-pi2.3: the zero-local-GPU topology. Deliberately calm — a dashed muted
+   pill says "subscriptions only", never "something is broken". */
+.lan-pill-cloud {
+  border-color: var(--border-strong);
+  border-style: dashed;
+  color: var(--muted);
+  background: var(--surface);
 }
 
 .lan-pill-warn {
