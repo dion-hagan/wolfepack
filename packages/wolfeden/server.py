@@ -354,6 +354,9 @@ _BACKEND_ACTIVATED_ONCE = False
 _AUTO_RESUME_LOCK = threading.Lock()
 _AUTO_RESUME_DISPATCHED = False
 _BOOT_AUTO_RESUME_THREAD = None
+# wp-q00: handle for the short daemon thread that runs the heavy one-shot
+# activation steps when /_internal/promote must answer the proxy sub-second.
+_BOOT_INIT_ONCE_THREAD = None
 # wp-bl9.14: the boot stale-run reconcile must finish before Pulse auto-resume
 # evaluates session busy state. Lock + event make it at-most-once per process,
 # shared by the boot sweep thread, the async runner and the sync activation.
@@ -24832,11 +24835,13 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             drain_timeout_s = max(0.0, min(120.0, drain_timeout_s))
             overall_deadline = time.monotonic() + drain_timeout_s
             _set_backend_role("quiescing")
-            # Cap background-service quiesce within the overall drain deadline
-            # (with at least 2.0s when drain_timeout_s >= 2.0) so quiesce never
-            # exceeds the proxy's request timeout budget.
-            svc_budget = min(4.0, drain_timeout_s) if drain_timeout_s > 0 else 0.0
-            loops_stopped = _quiesce_background_services(join_timeout_s=svc_budget)
+            # wp-q00: honour the caller's drain budget (4.0s floor, 5.0s cap)
+            # instead of a hardcoded join timeout, so slow loop unwind is never
+            # cut off at 2.0s. The cap keeps the worst-case total (join budget +
+            # inflight drain) inside the proxy's drain_timeout_s+6s HTTP budget.
+            svc_budget = max(4.0, min(drain_timeout_s, 5.0)) if drain_timeout_s > 0 else 0.0
+            alive_threads: list[str] = []
+            loops_stopped = _quiesce_background_services(join_timeout_s=svc_budget, alive_out=alive_threads)
             try:
                 _WARM_POOL.shutdown_all()
             except Exception:
@@ -24857,6 +24862,9 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 "ok": True,
                 "quiesced": True,
                 "loops_stopped": bool(loops_stopped),
+                # wp-q00: names of any threads still alive at the join deadline
+                # so the proxy log pinpoints the loop that blocked quiesce.
+                "alive_threads": alive_threads,
                 "inflight_remaining": remaining_inflight,
             })
             return
@@ -36037,9 +36045,44 @@ def _trigger_boot_auto_resume_async():
     return t
 
 
-def _activate_background_services(*, init_cfg=None, is_unquiesce=False, async_boot_auto_resume=False):
-    """Start all background loops and managed services symmetrically."""
-    global _BACKEND_ACTIVATED_ONCE, _AUTO_RESUME_DISPATCHED
+def _boot_init_once_background():
+    """wp-q00: heavy one-shot activation steps on a short daemon thread.
+
+    ``/_internal/promote`` must answer the proxy in sub-second time, so the
+    disk/CLI scans (orphan-council reconcile, onboarding detection,
+    archive-shift sweep) run here instead of on the promote request path.
+    Each step checks the loop-stop/shutdown events between steps so a
+    concurrent quiesce never waits on this thread -- it simply exits at the
+    next boundary. Deliberately NOT tracked in ``_BACKGROUND_THREADS`` so
+    quiesce joins cannot block on it.
+    """
+    mod = sys.modules[__name__]
+    try:
+        if not (_LOOPS_STOP_EVENT.is_set() or _SHUTDOWN_EVENT.is_set()):
+            _council.reconcile_orphaned_councils()
+    except Exception:
+        pass
+    try:
+        if not (_LOOPS_STOP_EVENT.is_set() or _SHUTDOWN_EVENT.is_set()):
+            _onboarding.detect_and_load_onboarding(srv=mod)
+    except Exception:
+        pass
+    try:
+        if not (_LOOPS_STOP_EVENT.is_set() or _SHUTDOWN_EVENT.is_set()):
+            _thread_rotation.sweep_archive_rotated_shifts(srv=mod, publish_sse=False)
+    except Exception:
+        pass
+
+
+def _activate_background_services(*, init_cfg=None, is_unquiesce=False, async_boot_auto_resume=False,
+                                  non_blocking_init=False):
+    """Start all background loops and managed services symmetrically.
+
+    ``non_blocking_init=True`` moves the heavy one-shot activation steps onto
+    the ``wolfeden-boot-init-once`` daemon thread so an HTTP caller (promote)
+    never blocks on disk/CLI scans (wp-q00).
+    """
+    global _BACKEND_ACTIVATED_ONCE, _AUTO_RESUME_DISPATCHED, _BOOT_INIT_ONCE_THREAD
     _LOOPS_STOP_EVENT.clear()
     if DEMO_MODE:
         return
@@ -36050,15 +36093,21 @@ def _activate_background_services(*, init_cfg=None, is_unquiesce=False, async_bo
             _BACKEND_ACTIVATED_ONCE = True
             run_once_actions = True
     if run_once_actions:
-        _council.reconcile_orphaned_councils()
-        try:
-            _onboarding.detect_and_load_onboarding(srv=sys.modules[__name__])
-        except Exception:
-            pass
-        try:
-            _thread_rotation.sweep_archive_rotated_shifts(srv=sys.modules[__name__], publish_sse=False)
-        except Exception:
-            pass
+        if non_blocking_init:
+            # The role-lock CAS above guarantees a single spawn per process.
+            t = threading.Thread(target=_boot_init_once_background, name="wolfeden-boot-init-once", daemon=True)
+            _BOOT_INIT_ONCE_THREAD = t
+            t.start()
+        else:
+            _council.reconcile_orphaned_councils()
+            try:
+                _onboarding.detect_and_load_onboarding(srv=sys.modules[__name__])
+            except Exception:
+                pass
+            try:
+                _thread_rotation.sweep_archive_rotated_shifts(srv=sys.modules[__name__], publish_sse=False)
+            except Exception:
+                pass
         # One-shot startup helpers run once on initial activation and are not
         # repeating loops that gate quiesce.
         for one_shot in (_start_agy_boot_sweep_thread, _start_boot_prewarm_thread):
@@ -36116,10 +36165,17 @@ def _activate_background_services(*, init_cfg=None, is_unquiesce=False, async_bo
         _get_ready_queue_watcher().start()
 
 
-def _quiesce_background_services(join_timeout_s=2.0):
-    """Stop background loops and managed services under a single shared deadline."""
+def _quiesce_background_services(join_timeout_s=2.0, alive_out=None):
+    """Stop background loops and managed services under a single shared deadline.
+
+    Returns True when every managed service and tracked loop thread stopped
+    within the budget. When ``alive_out`` is a list it receives the names of
+    threads that were still alive at the deadline, so the quiesce route can
+    report exactly which loop blocked (wp-q00).
+    """
     _LOOPS_STOP_EVENT.set()
     clean = True
+    alive_names = alive_out if isinstance(alive_out, list) else None
     deadline = time.monotonic() + max(0.0, float(join_timeout_s))
     services = [
         svc
@@ -36150,6 +36206,8 @@ def _quiesce_background_services(join_timeout_s=2.0):
         svc_th = getattr(svc, "_thread", None)
         if isinstance(svc_th, threading.Thread) and svc_th.is_alive():
             clean = False
+            if alive_names is not None:
+                alive_names.append(svc_th.name)
             sys.stderr.write("WolfeDen quiesce: service thread still alive: %s\n" % (svc_th.name,))
             sys.stderr.flush()
 
@@ -36168,6 +36226,8 @@ def _quiesce_background_services(join_timeout_s=2.0):
         if th.is_alive():
             clean = False
             alive.append(th)
+            if alive_names is not None:
+                alive_names.append(th.name)
             sys.stderr.write("WolfeDen quiesce: background thread still alive: %s\n" % (th.name,))
             sys.stderr.flush()
     with _BACKGROUND_THREADS_LOCK:
@@ -36208,6 +36268,9 @@ def _promote_backend():
         init_cfg=_read_wolfeden_config(),
         is_unquiesce=False,
         async_boot_auto_resume=True,
+        # wp-q00: heavy one-shot boot scans run on wolfeden-boot-init-once so
+        # this HTTP call answers the proxy in sub-second time.
+        non_blocking_init=True,
     )
     return 200, {
         "ok": True,

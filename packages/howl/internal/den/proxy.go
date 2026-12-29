@@ -39,7 +39,10 @@ const (
 	defaultProxyReadyPollEvery = 100 * time.Millisecond
 	defaultProxyHoldTimeout    = 5 * time.Second
 	defaultProxyQuiesceTimeout = 5 * time.Second
-	defaultProxyPromoteTimeout = 10 * time.Second
+	// wp-q00: promote now answers in sub-seconds (heavy boot init moved to a
+	// daemon thread), but keep generous headroom for cold busy hosts as
+	// belt-and-suspenders alongside the fast Python promote path.
+	defaultProxyPromoteTimeout = 30 * time.Second
 	defaultProxyRetireTimeout  = 3 * time.Second
 	defaultProxyCrashWindow    = 60 * time.Second
 	defaultProxyCrashMaxFast   = 5
@@ -599,7 +602,7 @@ func (s *ProxySupervisor) gracefulShutdown() {
 
 	if active != nil {
 		active.stopWatching()
-		_, _ = s.callQuiesce(active, 2.0, false)
+		_, _, _ = s.callQuiesce(active, 2.0, false)
 		s.retireBackendSync(active)
 	}
 
@@ -1014,9 +1017,11 @@ func (s *ProxySupervisor) performReloadLocked(req ReloadRequest) error {
 	}
 
 	// Step 4: Quiesce A synchronously.
-	loopsStopped, qErr := s.callQuiesce(old, drainTimeout, req.Force)
+	loopsStopped, aliveThreads, qErr := s.callQuiesce(old, drainTimeout, req.Force)
 	if qErr != nil || !loopsStopped {
-		errMsg := fmt.Sprintf("quiesce aborted (loops_stopped=%v): %v", loopsStopped, qErr)
+		// wp-q00: surface the still-alive thread names so ops can see exactly
+		// which loop blocked quiesce instead of a bare loops_stopped=false.
+		errMsg := fmt.Sprintf("quiesce aborted (loops_stopped=%v alive_threads=%v): %v", loopsStopped, aliveThreads, qErr)
 		s.logf("%s", errMsg)
 		s.setLastCutoverError(errMsg)
 		s.killBackend(cand)
@@ -1420,12 +1425,16 @@ func (s *ProxySupervisor) callInternalPost(b *activeBackend, endpoint string, pa
 	return nil
 }
 
-func (s *ProxySupervisor) callQuiesce(b *activeBackend, drainTimeoutS float64, force bool) (bool, error) {
+// callQuiesce POSTs /_internal/quiesce and reports whether every loop stopped,
+// the names of any threads still alive at the join deadline (wp-q00 ops
+// diagnostics), and the transport/HTTP error if the call itself failed.
+func (s *ProxySupervisor) callQuiesce(b *activeBackend, drainTimeoutS float64, force bool) (bool, []string, error) {
 	var resp struct {
-		OK                bool `json:"ok"`
-		Quiesced          bool `json:"quiesced"`
-		LoopsStopped      bool `json:"loops_stopped"`
-		InflightRemaining int  `json:"inflight_remaining"`
+		OK                bool     `json:"ok"`
+		Quiesced          bool     `json:"quiesced"`
+		LoopsStopped      bool     `json:"loops_stopped"`
+		AliveThreads      []string `json:"alive_threads"`
+		InflightRemaining int      `json:"inflight_remaining"`
 	}
 	timeout := time.Duration(drainTimeoutS*1000)*time.Millisecond + 6*time.Second
 	if timeout < 8*time.Second {
@@ -1436,9 +1445,9 @@ func (s *ProxySupervisor) callQuiesce(b *activeBackend, drainTimeoutS float64, f
 		"force":           force,
 	}, timeout, &resp)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
-	return resp.LoopsStopped, nil
+	return resp.LoopsStopped, resp.AliveThreads, nil
 }
 
 func (s *ProxySupervisor) promoteBackend(b *activeBackend) error {
