@@ -25,6 +25,21 @@ Single-agent benchmarks test an engine on a dyno while ignoring the steering, br
 
 Every AI coding harness seems to trap you between click-fatigue allow-lists and reckless YOLO flags. How we unified out-of-the-box setup (`howl setup` across 9 tools and 9 OS package managers, `howl doctor`, and an idempotent `/api/onboarding` backend), built **Gate 0** fail-closed first (**`683` permission & fence tests across `17` suites**), flipped the middle layer to **Autonomous In-Fence** after auditing **~78% harmless denials** — plus every real post-launch friction bug we hit and the four areas we are still honestly improving.
 
+### 17 · [Major Platform Features and UI/UX Redesign](Major-Platform-Features-and-UI-UX-Redesign)
+*Platform Architecture & UI/UX · Coming Soon (`v1.4.0`) · 6 min read*
+
+**Coming soon — not released yet.** An early preview of our upcoming `v1.4.0` wave: **token-safe Initiative & System Channels** (`#init-*`, `#ops-pulse`, `#deploys`, zero-wake by default with **`<= 10`-msg / `<= 2,048`-byte** `@mention` delta wakes), a **4-zone plugin system** with subprocess-RPC containment, `standby_degraded` health, and **30s A/B rollback**, plus a calmer **UI/UX redesign** across a 4-page Visual Output Inbox, Standard vs. Power User modes, iPad/iOS responsive PWA shell, and seamless shift continuity.
+
+### 18 · [How to Think About Your Local System for AI Agents](How-to-Think-About-Your-Local-System-for-AI-Agents)
+*Local Architecture & Workflow Design · Coming Soon (`v1.4.0`) · 5 min read*
+
+**Coming soon — not released yet.** Why a well-organized local agent workstation beats heavy protocol stacks: **plain CLIs + synced skills** instead of standing MCP schema bloat (`source-index` saves **`96.2%`** on `server.py` and `codeexec` returns **`~176`** tokens), native **`/api/schedules`** zero-token cron watchers (*agents think; cron watches*), and bounded concurrency (**2 local Builders + 2 Reviewers**) inside isolated git worktrees.
+
+### 19 · [The Great De-Clauding](The-Great-De-Clauding)
+*Engineering Case Studies & Benchmarks · 6 min read*
+
+What happened when we drove weekly Claude usage to **`<0.1%`** while **speeding up `2.1×–3.5×`** — with zero hidden `$0*` footnotes. An honest accounting of **Neon total usage (+ RTX 5090 + OpenRouter) vs. Claude**, backed by real landed commit velocity (**`112` commits / `58` main landings** in the rolling 24h window at **`$0.32` cash / `$2.62` cloud value per commit**, and **`73.2`/day** 5-day avg vs. Claude Peak Week's **`31.9`/day** at **`$13.17–$16.65`/commit**).
+
 ---
 
 ## Vision & Philosophy

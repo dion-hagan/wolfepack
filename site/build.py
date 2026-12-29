@@ -4,10 +4,10 @@
 Zero-dependency Python 3.13 compiler that transforms `docs/wiki/*.md` and
 `docs/wiki/assets/*` directly into `site/dist/` with:
   - High-craft Mid-Century Nocturnal Editorial landing page (`/`)
-  - Complete `/blog` index + all 16 Engineering Blog posts (`/blog/<slug>`)
+  - Complete `/blog` index + all 19 Engineering Blog posts (`/blog/<slug>`)
   - Complete `/docs` index + all 9 Wiki Architecture Docs (`/docs/<slug>`)
   - `/founder` origin story: eight years of Airbnb Production Infrastructure -> ADLC
-  - All 44 self-hosted assets copied to `/assets/<file>`
+  - All 50 self-hosted assets copied to `/assets/<file>`
   - Canonical SEO (`<link rel="canonical">`, OpenGraph, Twitter cards),
     `/sitemap.xml`, `/robots.txt`, RSS `/blog/feed.xml`, and client-side
     `/search-index.json` driven by `SITE_BASE_URL` (default `https://wolfepack.dev`)
@@ -63,6 +63,9 @@ _STORY_PUBLISH_DATES: dict[str, str] = {
     "14": "2026-12-21",
     "15": "2026-12-21",
     "16": "2026-12-28",
+    "17": "2026-12-28",
+    "18": "2026-12-28",
+    "19": "2026-12-28",
 }
 _DEFAULT_DOC_UPDATED_DATE = "2026-12-20"
 
@@ -1253,7 +1256,7 @@ def _extract_first_paragraph(md_text: str) -> str:
 def _discover_wiki_catalog(
     wiki_dir: pathlib.Path,
 ) -> tuple[list[BlogPost], list[DocPage], dict[str, str]]:
-    """Catalog all 16 Engineering Blog posts and 9 Wiki Architecture Docs from `docs/wiki/`."""
+    """Catalog all 19 Engineering Blog posts and 9 Wiki Architecture Docs from `docs/wiki/`."""
     all_md_files = {
         normalize_wiki_key(p.stem): p
         for p in sorted(wiki_dir.glob("*.md"))
@@ -3164,7 +3167,7 @@ def build_site(
         shutil.rmtree(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    # Copy all wiki assets (all 44 illustrations & SVG diagrams)
+    # Copy all wiki assets (all 50 illustrations & SVG diagrams)
     assets_src = wiki_dir / "assets"
     assets_dst = out_dir / "assets"
     assets_dst.mkdir(parents=True, exist_ok=True)

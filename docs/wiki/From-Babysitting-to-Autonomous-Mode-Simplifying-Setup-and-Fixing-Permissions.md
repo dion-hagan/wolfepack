@@ -96,4 +96,4 @@ True autonomous mode was never about deleting guardrails and hoping for good luc
 
 ---
 
-[← Previous: Measuring the Whole Machine](Measuring-the-Whole-Machine-A-Three-Layer-Verification-Suite) · [Engineering Blog Index](Blog)
+[← Previous: Measuring the Whole Machine](Measuring-the-Whole-Machine-A-Three-Layer-Verification-Suite) · [Engineering Blog Index](Blog) · [Next: Major Platform Features and UI/UX Redesign →](Major-Platform-Features-and-UI-UX-Redesign)

@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 420" role="img" aria-label="Local workstation mental model comparing heavy MCP server stacks and polling loops against plain CLIs with synced skills, zero-token /api/schedules pre-flight watchers, and bounded local GPU concurrency">
+  <defs>
+    <marker id="arr-coral" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#e06c65"/>
+    </marker>
+    <marker id="arr-sage" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#6bc48c"/>
+    </marker>
+  </defs>
+
+  <!-- Outer Editorial Dark Canvas -->
+  <rect width="900" height="420" rx="16" fill="#181512"/>
+  <text x="450" y="34" text-anchor="middle" fill="#f3ece4" font-size="18" font-weight="700" font-family="system-ui, -apple-system, sans-serif">Local System Mental Model: CLIs &amp; Cron vs. MCP &amp; Polling</text>
+  <text x="450" y="54" text-anchor="middle" fill="#a89d90" font-size="12" font-family="system-ui, -apple-system, sans-serif">Coming Soon (v1.4.0 Wave) — why zero standing schema tax and event-driven watchers beat heavy servers</text>
+
+  <!-- LEFT PANEL: HEAVY MCP + POLLING -->
+  <rect x="26" y="76" width="412" height="292" rx="12" fill="#261c1b" stroke="#e06c65" stroke-width="1.5"/>
+  <text x="46" y="102" fill="#f29b95" font-size="12" font-weight="700" font-family="ui-monospace, monospace">BEFORE · PROTOCOL &amp; POLLING TAX</text>
+
+  <rect x="46" y="118" width="372" height="58" rx="8" fill="#321e1d" stroke="#7a3e3a" stroke-width="1"/>
+  <text x="60" y="138" fill="#f3ece4" font-size="11.2" font-weight="600" font-family="system-ui, -apple-system, sans-serif">MCP Tool Schema Bloat</text>
+  <text x="60" y="154" fill="#dfd5ca" font-size="10.2" font-family="system-ui, -apple-system, sans-serif">Schemas ride in context on every turn; wired separately</text>
+  <text x="60" y="168" fill="#f29b95" font-size="9.8" font-family="ui-monospace, monospace">per provider (Claude / Antigravity / Codex)</text>
+
+  <line x1="232" y1="176" x2="232" y2="191" stroke="#e06c65" stroke-width="1.5" marker-end="url(#arr-coral)"/>
+
+  <rect x="46" y="194" width="372" height="58" rx="8" fill="#321e1d" stroke="#7a3e3a" stroke-width="1"/>
+  <text x="60" y="214" fill="#f3ece4" font-size="11.2" font-weight="600" font-family="system-ui, -apple-system, sans-serif">Agent Polling Loops (&quot;Sleep &amp; Check&quot;)</text>
+  <text x="60" y="230" fill="#dfd5ca" font-size="10.2" font-family="system-ui, -apple-system, sans-serif">Frontier models burn tokens every 5 minutes just to</text>
+  <text x="60" y="244" fill="#f29b95" font-size="9.8" font-family="ui-monospace, monospace">report &quot;still green&quot; · tied to live chat tabs</text>
+
+  <line x1="232" y1="252" x2="232" y2="267" stroke="#e06c65" stroke-width="1.5" marker-end="url(#arr-coral)"/>
+
+  <rect x="46" y="270" width="372" height="58" rx="8" fill="#321e1d" stroke="#7a3e3a" stroke-width="1"/>
+  <text x="60" y="290" fill="#f3ece4" font-size="11.2" font-weight="600" font-family="system-ui, -apple-system, sans-serif">Uncapped Local Concurrency</text>
+  <text x="60" y="306" fill="#dfd5ca" font-size="10.2" font-family="system-ui, -apple-system, sans-serif">3-4 Builders drop done% to 37.5% · 13+ active agents</text>
+  <text x="60" y="320" fill="#f29b95" font-size="9.8" font-family="ui-monospace, monospace">spike Stopped% 5.3x (7.1% -&gt; 37.9%)</text>
+
+  <text x="232" y="352" text-anchor="middle" fill="#f29b95" font-size="10.5" font-weight="700" font-family="ui-monospace, monospace">HIGH STANDING COST · HIGH THRASH</text>
+
+  <!-- RIGHT PANEL: CLI-FIRST + /api/schedules + BOUNDED WORKTREES -->
+  <rect x="462" y="76" width="412" height="292" rx="12" fill="#192522" stroke="#6bc48c" stroke-width="1.5"/>
+  <text x="482" y="102" fill="#8ce0ab" font-size="12" font-weight="700" font-family="ui-monospace, monospace">AFTER · WOLFEPACK LOCAL WORKSHOP</text>
+
+  <rect x="482" y="118" width="372" height="58" rx="8" fill="#192c23" stroke="#3c6252" stroke-width="1"/>
+  <text x="496" y="138" fill="#f3ece4" font-size="11.2" font-weight="600" font-family="system-ui, -apple-system, sans-serif">Plain CLIs + Zero-Dep Scripts + Synced Skills</text>
+  <text x="496" y="154" fill="#dfd5ca" font-size="10.2" font-family="system-ui, -apple-system, sans-serif">source-index: 96.2% saved on server.py (92.9% avg)</text>
+  <text x="496" y="168" fill="#89d4ea" font-size="9.8" font-family="ui-monospace, monospace">codeexec batch: ~176 tok returned · 0 schema bloat</text>
+
+  <line x1="668" y1="176" x2="668" y2="191" stroke="#6bc48c" stroke-width="1.5" marker-end="url(#arr-sage)"/>
+
+  <rect x="482" y="194" width="372" height="58" rx="8" fill="#192c23" stroke="#3c6252" stroke-width="1"/>
+  <text x="496" y="214" fill="#f3ece4" font-size="11.2" font-weight="600" font-family="system-ui, -apple-system, sans-serif">Native /api/schedules Cron Watchers</text>
+  <text x="496" y="230" fill="#dfd5ca" font-size="10.2" font-family="system-ui, -apple-system, sans-serif">Zero-token check_cmd pre-flight · 5-field stdlib cron</text>
+  <text x="496" y="244" fill="#8ce0ab" font-size="9.8" font-family="ui-monospace, monospace">wakes agent only on nonzero / output trigger</text>
+
+  <line x1="668" y1="252" x2="668" y2="267" stroke="#6bc48c" stroke-width="1.5" marker-end="url(#arr-sage)"/>
+
+  <rect x="482" y="270" width="372" height="58" rx="8" fill="#192c23" stroke="#3c6252" stroke-width="1"/>
+  <text x="496" y="290" fill="#f3ece4" font-size="11.2" font-weight="600" font-family="system-ui, -apple-system, sans-serif">Bounded Local Capacity + Worktree Fences</text>
+  <text x="496" y="306" fill="#dfd5ca" font-size="10.2" font-family="system-ui, -apple-system, sans-serif">Max 2 Basalt Builders + 2 Reviewers (10 total ceiling)</text>
+  <text x="496" y="320" fill="#8ce0ab" font-size="9.8" font-family="ui-monospace, monospace">69.7% done @ 298 tok/s · 1 Pup per file set</text>
+
+  <text x="668" y="352" text-anchor="middle" fill="#8ce0ab" font-size="10.5" font-weight="700" font-family="ui-monospace, monospace">AGENTS THINK · CRON WATCHES · FENCES GUARD</text>
+
+  <!-- Bottom Rule Callout -->
+  <rect x="26" y="380" width="848" height="28" rx="8" fill="#241e19" stroke="#534639" stroke-width="1.2"/>
+  <text x="450" y="398" text-anchor="middle" fill="#e89c52" font-size="10.5" font-weight="600" font-family="ui-monospace, monospace">ONE RULE: sync-skills.py fans plain scripts across Claude, Antigravity &amp; Codex — zero duplicate MCP wiring</text>
+</svg>

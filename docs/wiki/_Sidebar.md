@@ -33,3 +33,6 @@
   - [14 · Local Model Upgrades: Mistral 5 Nano vs. Qwen4](Benchmarked-in-an-Afternoon-Local-Model-Upgrades-in-WolfeDen)
   - [15 · Measuring the Whole Machine: 3-Layer Verification](Measuring-the-Whole-Machine-A-Three-Layer-Verification-Suite)
   - [16 · From Babysitting to Autonomous Mode: Setup & Permissions](From-Babysitting-to-Autonomous-Mode-Simplifying-Setup-and-Fixing-Permissions)
+  - [17 · Major Platform Features & UI/UX Redesign (Coming Soon)](Major-Platform-Features-and-UI-UX-Redesign)
+  - [18 · How to Think About Your Local System for AI Agents (Coming Soon)](How-to-Think-About-Your-Local-System-for-AI-Agents)
+  - [19 · The Great De-Clauding](The-Great-De-Clauding)

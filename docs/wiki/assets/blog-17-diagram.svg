@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 430" role="img" aria-label="Upcoming v1.4.0 platform architecture showing three pillars: Token-Safe Initiative and System Channels with zero-wake JSONL logs and bounded delta wakes, the 4-Zone Plugin System with A/B firmware-grade updates and 30-second rollback, and the calm UI/UX redesign with 4-page Visual Inbox, Standard vs Power User modes, iPad and iOS responsive shell, and seamless shift continuity">
+  <defs>
+    <marker id="arr-teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#64bdd6"/>
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#e89c52"/>
+    </marker>
+    <marker id="arr-sage" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#6bc48c"/>
+    </marker>
+  </defs>
+
+  <!-- Outer Editorial Dark Canvas -->
+  <rect width="900" height="430" rx="16" fill="#181512"/>
+  <text x="450" y="34" text-anchor="middle" fill="#f3ece4" font-size="18" font-weight="700" font-family="system-ui, -apple-system, sans-serif">Upcoming v1.4.0: Three Pillars of Calm Autonomy</text>
+  <text x="450" y="54" text-anchor="middle" fill="#a89d90" font-size="12" font-family="system-ui, -apple-system, sans-serif">Coming Soon (Not Released Yet) — zero-token channels, conflict-free 4-zone plugins &amp; responsive redesign</text>
+
+  <!-- Column 1: Token-Safe Channels -->
+  <rect x="24" y="76" width="272" height="296" rx="12" fill="#201c18" stroke="#64bdd6" stroke-width="1.5"/>
+  <text x="42" y="102" fill="#64bdd6" font-size="11.5" font-weight="700" font-family="ui-monospace, monospace">1 · TOKEN-SAFE CHANNELS</text>
+  <rect x="42" y="114" width="236" height="24" rx="6" fill="#152b35" stroke="#64bdd6" stroke-width="1"/>
+  <text x="160" y="130" text-anchor="middle" fill="#9fd9ea" font-size="10" font-weight="700" font-family="ui-monospace, monospace">ZERO-WAKE BY DEFAULT (0 TOKENS)</text>
+
+  <rect x="42" y="150" width="236" height="48" rx="8" fill="#1a242a" stroke="#3c5664" stroke-width="1"/>
+  <text x="54" y="170" fill="#f3ece4" font-size="11" font-weight="600" font-family="system-ui, -apple-system, sans-serif">#init-* Auto-Rooms</text>
+  <text x="54" y="186" fill="#b8aea2" font-size="10" font-family="system-ui, -apple-system, sans-serif">Auto-created per epic; archived on close</text>
+
+  <rect x="42" y="208" width="236" height="48" rx="8" fill="#1a242a" stroke="#3c5664" stroke-width="1"/>
+  <text x="54" y="228" fill="#f3ece4" font-size="11" font-weight="600" font-family="system-ui, -apple-system, sans-serif">#ops-pulse &amp; #deploys Feeds</text>
+  <text x="54" y="244" fill="#b8aea2" font-size="10" font-family="system-ui, -apple-system, sans-serif">Server hooks append JSONL; never wake</text>
+
+  <rect x="42" y="266" width="236" height="60" rx="8" fill="#182620" stroke="#6bc48c" stroke-width="1.2"/>
+  <text x="54" y="286" fill="#8ce0ab" font-size="10.8" font-weight="700" font-family="system-ui, -apple-system, sans-serif">@mention Bounded Delta Wake</text>
+  <text x="54" y="302" fill="#dfd5ca" font-size="10" font-family="ui-monospace, monospace">&lt;=10 msgs · &lt;=2048 B · &lt;=512 B pin</text>
+  <text x="54" y="317" fill="#b8aea2" font-size="9.8" font-family="system-ui, -apple-system, sans-serif">No @all/@here · hop&lt;=2 · 30s cooldown</text>
+
+  <text x="160" y="352" text-anchor="middle" fill="#64bdd6" font-size="10" font-weight="600" font-family="ui-monospace, monospace">~25-tok passive unread digest</text>
+
+  <!-- Connector 1 -> 2 -->
+  <line x1="296" y1="224" x2="312" y2="224" stroke="#64bdd6" stroke-width="1.6" marker-end="url(#arr-teal)"/>
+
+  <!-- Column 2: 4-Zone Plugin System -->
+  <rect x="314" y="76" width="272" height="296" rx="12" fill="#201c18" stroke="#e89c52" stroke-width="1.5"/>
+  <text x="332" y="102" fill="#e89c52" font-size="11.5" font-weight="700" font-family="ui-monospace, monospace">2 · 4-ZONE PLUGIN SYSTEM</text>
+  <rect x="332" y="114" width="236" height="24" rx="6" fill="#2c2419" stroke="#e89c52" stroke-width="1"/>
+  <text x="450" y="130" text-anchor="middle" fill="#f3c58f" font-size="10" font-weight="700" font-family="ui-monospace, monospace">NO MERGE CONFLICTS BY DESIGN</text>
+
+  <rect x="332" y="150" width="114" height="44" rx="7" fill="#26201a" stroke="#5a4938" stroke-width="1"/>
+  <text x="389" y="169" text-anchor="middle" fill="#f3ece4" font-size="10.5" font-weight="700" font-family="ui-monospace, monospace">ZONE A · CORE</text>
+  <text x="389" y="185" text-anchor="middle" fill="#b8aea2" font-size="9.5" font-family="system-ui, -apple-system, sans-serif">Zero-touch tracked</text>
+
+  <rect x="454" y="150" width="114" height="44" rx="7" fill="#182620" stroke="#6bc48c" stroke-width="1"/>
+  <text x="511" y="169" text-anchor="middle" fill="#8ce0ab" font-size="10.5" font-weight="700" font-family="ui-monospace, monospace">ZONE B · PKG</text>
+  <text x="511" y="185" text-anchor="middle" fill="#b8aea2" font-size="9.5" font-family="system-ui, -apple-system, sans-serif">Portable + 3-gate</text>
+
+  <rect x="332" y="202" width="114" height="44" rx="7" fill="#26201a" stroke="#5a4938" stroke-width="1"/>
+  <text x="389" y="221" text-anchor="middle" fill="#f3ece4" font-size="10.5" font-weight="700" font-family="ui-monospace, monospace">ZONE C · LOCAL</text>
+  <text x="389" y="237" text-anchor="middle" fill="#b8aea2" font-size="9.5" font-family="system-ui, -apple-system, sans-serif">State, G_n, cache</text>
+
+  <rect x="454" y="202" width="114" height="44" rx="7" fill="#2a1b1b" stroke="#e06c65" stroke-width="1"/>
+  <text x="511" y="221" text-anchor="middle" fill="#f29b95" font-size="10.5" font-weight="700" font-family="ui-monospace, monospace">ZONE D · VAULT</text>
+  <text x="511" y="237" text-anchor="middle" fill="#b8aea2" font-size="9.5" font-family="system-ui, -apple-system, sans-serif">OS DPAPI/Keychain</text>
+
+  <rect x="332" y="258" width="236" height="68" rx="8" fill="#282118" stroke="#e89c52" stroke-width="1.2"/>
+  <text x="344" y="278" fill="#f3c58f" font-size="10.8" font-weight="700" font-family="system-ui, -apple-system, sans-serif">Subprocess-RPC + A/B Updates</text>
+  <text x="344" y="294" fill="#dfd5ca" font-size="10" font-family="system-ui, -apple-system, sans-serif">3-state health: standby_degraded safe</text>
+  <text x="344" y="310" fill="#dfd5ca" font-size="10" font-family="system-ui, -apple-system, sans-serif">Pre-condition gate · 30s G_n rollback</text>
+
+  <text x="450" y="352" text-anchor="middle" fill="#e89c52" font-size="10" font-weight="600" font-family="ui-monospace, monospace">Atomic os.replace generation swap</text>
+
+  <!-- Connector 2 -> 3 -->
+  <line x1="586" y1="224" x2="602" y2="224" stroke="#e89c52" stroke-width="1.6" marker-end="url(#arr-amber)"/>
+
+  <!-- Column 3: UI/UX Redesign -->
+  <rect x="604" y="76" width="272" height="296" rx="12" fill="#201c18" stroke="#6bc48c" stroke-width="1.5"/>
+  <text x="622" y="102" fill="#6bc48c" font-size="11.5" font-weight="700" font-family="ui-monospace, monospace">3 · UI/UX REDESIGN</text>
+  <rect x="622" y="114" width="236" height="24" rx="6" fill="#183426" stroke="#6bc48c" stroke-width="1"/>
+  <text x="740" y="130" text-anchor="middle" fill="#8ce0ab" font-size="10" font-weight="700" font-family="ui-monospace, monospace">DESKTOP · IPAD · IOS PWA</text>
+
+  <rect x="622" y="150" width="236" height="48" rx="8" fill="#192522" stroke="#3c6252" stroke-width="1"/>
+  <text x="634" y="170" fill="#f3ece4" font-size="11" font-weight="600" font-family="system-ui, -apple-system, sans-serif">4-Page Shell + Visual Inbox</text>
+  <text x="634" y="186" fill="#b8aea2" font-size="10" font-family="system-ui, -apple-system, sans-serif">Threads · Inbox · Command · Settings</text>
+
+  <rect x="622" y="208" width="236" height="48" rx="8" fill="#192522" stroke="#3c6252" stroke-width="1"/>
+  <text x="634" y="228" fill="#f3ece4" font-size="11" font-weight="600" font-family="system-ui, -apple-system, sans-serif">Standard vs. Power User Mode</text>
+  <text x="634" y="244" fill="#b8aea2" font-size="10" font-family="system-ui, -apple-system, sans-serif">Timeline/Board default; DAG in Power</text>
+
+  <rect x="622" y="266" width="236" height="60" rx="8" fill="#192522" stroke="#3c6252" stroke-width="1"/>
+  <text x="634" y="286" fill="#8ce0ab" font-size="10.8" font-weight="700" font-family="system-ui, -apple-system, sans-serif">5 Themes + Shift Continuity</text>
+  <text x="634" y="302" fill="#dfd5ca" font-size="10" font-family="system-ui, -apple-system, sans-serif">Hides rotation/bootstrap noise in UI</text>
+  <text x="634" y="317" fill="#b8aea2" font-size="9.8" font-family="system-ui, -apple-system, sans-serif">Full text kept intact for LLM &amp; Recall</text>
+
+  <text x="740" y="352" text-anchor="middle" fill="#6bc48c" font-size="10" font-weight="600" font-family="ui-monospace, monospace">Team Den layout · clean touch shell</text>
+
+  <!-- Bottom Status Banner -->
+  <rect x="24" y="384" width="852" height="30" rx="8" fill="#241e19" stroke="#534639" stroke-width="1.2"/>
+  <text x="450" y="403" text-anchor="middle" fill="#e89c52" font-size="10.6" font-weight="600" font-family="ui-monospace, monospace">PREVIEW STATUS: COMING SOON IN v1.4.0 — NOT RELEASED YET (CAPABILITIES LANDING ON MAIN)</text>
+</svg>
