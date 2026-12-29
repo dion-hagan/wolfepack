@@ -227,6 +227,7 @@ ASSET_CONTENT_TYPES = {
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
     ".webp": "image/webp",
+    ".gif": "image/gif",
     ".svg": "image/svg+xml",
 }
 
@@ -25142,6 +25143,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             self._json(200, payload)
             return
         if _routes_static.handle_static_get(self, path, parts, srv=sys.modules[__name__]):
+            return
+        if _routes_static.handle_get_wolf_gifs_manifest(self, path, parts, srv=sys.modules[__name__]):  # wp-06a.52
             return
         if path == "/api/events" and len(parts) == 2:
             self._stream_events()

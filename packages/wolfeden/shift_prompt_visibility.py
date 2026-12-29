@@ -18,6 +18,17 @@ Design rules (Bead wp-06a.47):
   ``is_system_prompt``, ``system_prompt_kind``, ``display_text``); the raw
   ``text`` field is never mutated, so transcript storage, Recall and
   diagnostics keep the full prompt.
+
+wp-06a.52 adds two surfaces on top of the same rules:
+
+- Seat/standing-rule preamble wrappers (``[ALPHA STANDING RULE ...]``,
+  ``[WolfeDen Den Lead Seat ...]``, ``[Project Lead Alpha Seat]``) are
+  stripped before classification so a wrapped ``[Pulse Auto-Resume | ...]``
+  prompt never leaks into a chat bubble.
+- Graceful-server-restart dispatches (``Graceful Server Restart Requested``
+  subject lines, restart_drain.py) classify as ``server_restart``; the chat
+  UI swaps both ``pulse_resume`` and ``server_restart`` prompts for a Wolf
+  GIF restart card instead of the raw dump.
 """
 
 from __future__ import annotations
@@ -40,6 +51,25 @@ _INIT_REMINDER_MARKER = "[Session Init Reminder]"
 _CLEAR_HANDOFF_MARKER = "[Clear Handoff]"
 _COMPACTED_CONTEXT_HEADING = "# Compacted Context"
 _PULSE_AUTO_RESUME_PREFIX = "[Pulse Auto-Resume"
+
+# Seat/standing-rule preamble wrappers (server.py _ALPHA_STANDING_RULE_NOTICE,
+# _build_den_lead_seat_preamble, _build_project_seat_preamble). Each is a
+# contiguous run of non-blank lines followed by a blank-line separator.
+_ALPHA_STANDING_RULE_MARKER = "[ALPHA STANDING RULE"
+_DEN_LEAD_SEAT_MARKER = "[WolfeDen Den Lead Seat"
+_PROJECT_SEAT_MARKERS = ("[Project Lead Alpha Seat]", "[Project Lead Seat")
+
+# Graceful-server-restart dispatch subject (restart_drain.py
+# _format_den_lead_drain_message). Line-anchored so prose that merely
+# mentions the phrase mid-sentence is never carded. The optional ``subject:``
+# prefix and one-or-two ``**`` cover every place the subject rides: the raw
+# bridge envelope line, and the distilled body the transcript parser builds
+# ("**<subject>**\n\n<body>", server.py _parse_inter_agent_envelope).
+_SERVER_RESTART_RE = re.compile(
+    r"(?:^|\n)[ \t]*(?:subject:[ \t]*)?\*{0,2}Graceful"
+    r"[ \t]+Server[ \t]+Restart[ \t]+Requested\b",
+    re.IGNORECASE,
+)
 
 # Legitimate traffic: these leading markers ride through untouched no matter
 # what wrappers exist around them.
@@ -73,7 +103,7 @@ _PROTECTED_SENDER_TYPES = frozenset({
     "bridge_reply",
     "mention_consult",
 })
-_PROTECTED_HIDEABLE_KINDS = frozenset({"bootstrap", "pulse_resume"})
+_PROTECTED_HIDEABLE_KINDS = frozenset({"bootstrap", "pulse_resume", "server_restart"})
 
 # Sentinel: an envelope frame exists but carries no real user message.
 _ENVELOPE_NO_MESSAGE = object()
@@ -95,7 +125,12 @@ def _strip_bullet_block(text):
 
 
 def _strip_note_block(text):
-    """Drop ``[Clear Handoff]`` and its contiguous operational note lines."""
+    """Drop a leading marker line and its contiguous non-blank lines.
+
+    Generic preamble-block stripper: used for ``[Clear Handoff]`` notes and
+    (wp-06a.52) the seat/standing-rule wrappers, which are contiguous
+    non-blank runs separated from the payload by a blank line.
+    """
     lines = text.split("\n")
     idx = 1
     while idx < len(lines) and lines[idx].strip():
@@ -161,6 +196,12 @@ def _strip_leading_wrappers(text):
             current = _strip_note_block(current)
             kind = "rotation_handoff"
             continue
+        if (current.startswith(_ALPHA_STANDING_RULE_MARKER)
+                or current.startswith(_DEN_LEAD_SEAT_MARKER)
+                or any(current.startswith(m) for m in _PROJECT_SEAT_MARKERS)):
+            current = _strip_note_block(current)
+            kind = "bootstrap"
+            continue
         banner = _PULSE_BANNER_RE.match(current)
         if banner:
             current = current[banner.end():]
@@ -186,6 +227,13 @@ def classify_user_prompt_for_display(text):
     if not raw.strip():
         return {"hidden_in_ui": True, "is_system_prompt": True,
                 "system_prompt_kind": "bootstrap", "display_text": ""}
+    # wp-06a.52: graceful-restart dispatches card as Wolf GIF restart cards.
+    # Checked on the raw text before the protected-prefix short-circuit so a
+    # bridge-wrapped ``Graceful Server Restart Requested`` envelope is carded
+    # too (the raw text still rides intact for the LLM and diagnostics).
+    if _SERVER_RESTART_RE.search(raw):
+        return {"hidden_in_ui": True, "is_system_prompt": True,
+                "system_prompt_kind": "server_restart", "display_text": ""}
     if _PROTECTED_PREFIX_RE.match(raw):
         return {"hidden_in_ui": False, "is_system_prompt": False,
                 "system_prompt_kind": "", "display_text": raw}
@@ -221,6 +269,14 @@ def annotate_user_item(item):
     if not isinstance(text, str) or not text.strip():
         return item
     info = classify_user_prompt_for_display(text)
+    # wp-06a.52: a restart dispatch's subject can ride in sender_meta alone
+    # (the envelope parser stores it there next to the distilled body), so
+    # check it too — the raw text is never rewritten either way.
+    meta = item.get("sender_meta")
+    subject = str((meta or {}).get("subject") or "") if isinstance(meta, dict) else ""
+    if subject and _SERVER_RESTART_RE.search(subject):
+        info = {"hidden_in_ui": True, "is_system_prompt": True,
+                "system_prompt_kind": "server_restart", "display_text": ""}
     sender_type = str(item.get("sender_type") or "").strip().lower()
     protected = (
         sender_type in _PROTECTED_SENDER_TYPES

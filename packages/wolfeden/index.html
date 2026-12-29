@@ -46926,7 +46926,17 @@ html[data-layout="team-den"] .inbox-routine-toggle {
       const _scVis = window.WolfeDenShiftContinuity;
       if (_scVis && typeof _scVis.classifyUserItemForDisplay === "function") {
         const _clsUser = _scVis.classifyUserItemForDisplay(item);
-        if (_clsUser.hidden) return;
+        if (_clsUser.hidden) {
+          // wp-06a.52: Pulse / graceful-restart system prompts become a cozy
+          // Wolf GIF restart card (never silently hidden); raw text stays intact.
+          if ((_clsUser.reason === "pulse_resume" || _clsUser.reason === "server_restart")
+              && typeof _scVis.renderWolfRestartCard === "function") {
+            const _wolfCard = _scVis.renderWolfRestartCard(item, _clsUser.reason,
+              { fmtTime: fmtLocalMessageTime });
+            if (_wolfCard) { el.threadInner.appendChild(_wolfCard); return; }
+          }
+          return;
+        }
         if (_clsUser.text && _clsUser.text !== String(item.text || "")) {
           item = Object.assign({}, item, { text: _clsUser.text });
         }

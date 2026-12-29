@@ -1,11 +1,15 @@
 /* ==========================================================================
    shift-continuity.js — Shift divider + prior-shift continuity (wp-06a.47)
+   + Wolf GIF restart cards (wp-06a.52)
    ==========================================================================
    Companion to css/shift-continuity.css. Keeps internal session prompts
    (bootstrap contracts, Pulse checkpoints, rotation/compaction handoff
    envelopes) out of chat bubbles, renders the minimal shift-divider pill in
    place of the old bulky rotation notice, and hydrates a read-only preview
-   of the previous shift's last exchange above the divider.
+   of the previous shift's last exchange above the divider. wp-06a.52 adds
+   the Wolf GIF restart card: Pulse auto-resume and graceful-server-restart
+   prompts render as one cozy card (autoplaying GIF, caption, viewer-local
+   timestamp, collapsed Details with the raw text) instead of a raw dump.
 
    Design constraints honoured here:
    - Mirrors packages/wolfeden/shift_prompt_visibility.py rules so cached and
@@ -34,6 +38,14 @@
   var CLEAR_HANDOFF_MARKER = "[Clear Handoff]";
   var COMPACTED_CONTEXT_HEADING = "# Compacted Context";
   var PULSE_AUTO_RESUME_PREFIX = "[Pulse Auto-Resume";
+  /* wp-06a.52: seat/standing-rule preamble wrappers + restart dispatches. */
+  var ALPHA_STANDING_RULE_MARKER = "[ALPHA STANDING RULE";
+  var DEN_LEAD_SEAT_MARKER = "[WolfeDen Den Lead Seat";
+  var PROJECT_SEAT_MARKERS = ["[Project Lead Alpha Seat]", "[Project Lead Seat"];
+  /* Line-anchored so prose mentions never card. The optional "subject:" prefix
+     and one-or-two "**" cover the raw envelope line and the distilled body
+     ("**<subject>**\n\n<body>") the transcript parser builds. */
+  var SERVER_RESTART_RE = /(?:^|\n)[ \t]*(?:subject:[ \t]*)?\*{0,2}Graceful[ \t]+Server[ \t]+Restart[ \t]+Requested\b/i;
   var ENVELOPE_PREFIXES = [
     "This is a fresh shift automatically rotated",
     "This conversation was compacted in place",
@@ -50,7 +62,7 @@
     beta_callback: 1, bridge_dispatch: 1, bridge_reply: 1, mention_consult: 1
   };
   /* Protected senders are only hidden for purely-system payloads. */
-  var PROTECTED_HIDEABLE_KINDS = { bootstrap: 1, pulse_resume: 1 };
+  var PROTECTED_HIDEABLE_KINDS = { bootstrap: 1, pulse_resume: 1, server_restart: 1 };
   /* Sentinel: an envelope frame exists but carries no real user message. */
   var ENVELOPE_NO_MESSAGE = { envelopeNoMessage: true };
 
@@ -92,11 +104,20 @@
     return lines.slice(idx).join("\n");
   }
 
+  /* Generic preamble-block stripper: drops a leading marker line plus its
+     contiguous non-blank lines (wp-06a.52 reuses it for seat wrappers). */
   function _stripNoteBlock(text) {
     var lines = String(text || "").split("\n");
     var idx = 1;
     while (idx < lines.length && lines[idx].trim()) idx += 1;
     return lines.slice(idx).join("\n");
+  }
+
+  function _isProjectSeatMarker(line) {
+    for (var i = 0; i < PROJECT_SEAT_MARKERS.length; i++) {
+      if (line.indexOf(PROJECT_SEAT_MARKERS[i]) === 0) return true;
+    }
+    return false;
   }
 
   function _stripLeadingWrappers(text) {
@@ -131,6 +152,13 @@
       if (current.indexOf(CLEAR_HANDOFF_MARKER) === 0) {
         current = _stripNoteBlock(current);
         kind = "rotation_handoff";
+        continue;
+      }
+      if (current.indexOf(ALPHA_STANDING_RULE_MARKER) === 0
+          || current.indexOf(DEN_LEAD_SEAT_MARKER) === 0
+          || _isProjectSeatMarker(current)) {
+        current = _stripNoteBlock(current);
+        kind = "bootstrap";
         continue;
       }
       var pm = PULSE_BANNER_RE.exec(current);
@@ -178,6 +206,15 @@
       || Boolean(item.decision_meta && typeof item.decision_meta === "object");
     var base = (typeof item.display_text === "string" && item.display_text.trim())
       ? item.display_text : raw;
+    /* wp-06a.52: graceful-restart dispatches classify before the protected
+       prefix check so bridge-wrapped restart envelopes card too; parity with
+       shift_prompt_visibility.annotate_user_item. The restart subject can
+       ride in sender_meta alone once the envelope parser distills the body. */
+    var subjMeta = (item.sender_meta && typeof item.sender_meta === "object")
+      ? String(item.sender_meta.subject || "") : "";
+    if (SERVER_RESTART_RE.test(base) || (subjMeta && SERVER_RESTART_RE.test(subjMeta))) {
+      return { hidden: true, text: "", reason: "server_restart" };
+    }
     if (PROTECTED_TEXT_RE.test(base)) return { hidden: false, text: base, reason: "" };
     var res = _stripLeadingWrappers(base);
     if (res.hidden) {
@@ -597,12 +634,203 @@
       });
   }
 
+  /* --- Wolf GIF restart cards (wp-06a.52) ----------------------------------
+     Pulse auto-resume and graceful-restart dispatches never render as raw
+     prompt dumps: they become one compact, theme-safe card with an
+     autoplaying reaction GIF, a plain-English caption, a viewer-local
+     timestamp and a collapsed Details toggle carrying the raw text. The
+     manifest (/api/assets/wolf-gifs) is fetched once and cached; an empty
+     list or a network error degrades to the static wolf badge. */
+
+  var WOLF_GIF_CAPTIONS = {
+    server_restart: "Restarting WolfeDen",
+    pulse_resume: "Back online after Pulse restart"
+  };
+  var _wolfGifState = { urls: null, inflight: false, pending: [] };
+
+  /* djb2-style stable hash: the same seed always picks the same GIF so page
+     reloads and live polls never flicker between reaction images. */
+  function _stableHash(str) {
+    var s = String(str == null ? "" : str);
+    var h = 5381;
+    for (var i = 0; i < s.length; i++) {
+      h = (((h << 5) + h) + s.charCodeAt(i)) >>> 0;
+    }
+    return h;
+  }
+
+  function pickWolfGifUrl(urls, seed) {
+    var list = Array.isArray(urls) ? urls : [];
+    if (!list.length) return "";
+    var u = list[_stableHash(seed) % list.length];
+    return typeof u === "string" ? u : "";
+  }
+
+  function _restartSeed(item) {
+    var id = String((item && item.id) || "").trim();
+    if (id) return id;
+    var ts = String((item && item.timestamp) || "").trim();
+    var txt = String((item && item.text) || "");
+    return ts + "|" + txt.slice(0, 100);
+  }
+
+  /* Viewer-local time (Standing Rule #10): caller formatter first, then
+     Intl.DateTimeFormat in the viewer's own locale/timezone. Never PT/UTC. */
+  function _fmtRestartTs(item, o) {
+    var ts = (item && item.timestamp) || "";
+    if (o && typeof o.fmtTime === "function") {
+      try {
+        var s = o.fmtTime(ts);
+        if (s != null && String(s)) return String(s);
+      } catch (_) { /* fall through to Intl */ }
+    }
+    if (!ts) return "";
+    var d = new Date(ts);
+    if (isNaN(d.getTime())) return String(ts);
+    try {
+      return new Intl.DateTimeFormat(undefined, {
+        month: "short", day: "numeric", hour: "numeric", minute: "2-digit"
+      }).format(d);
+    } catch (_) {
+      try { return d.toLocaleString(); } catch (_2) { return String(ts); }
+    }
+  }
+
+  function _makeWolfGifEl(url, alt) {
+    var img = document.createElement("img");
+    img.className = "wolf-restart-gif";
+    img.setAttribute("src", url);
+    img.setAttribute("alt", alt);
+    img.setAttribute("loading", "lazy");
+    img.setAttribute("decoding", "async");
+    return img;
+  }
+
+  function _upgradePendingWolfCards() {
+    var urls = Array.isArray(_wolfGifState.urls) ? _wolfGifState.urls : [];
+    var pending = _wolfGifState.pending;
+    _wolfGifState.pending = [];
+    if (!urls.length) return;
+    for (var i = 0; i < pending.length; i++) {
+      var p = pending[i];
+      if (!p || !p.media || !p.seed) continue;
+      var url = pickWolfGifUrl(urls, p.seed);
+      if (!url) continue;
+      p.media.insertBefore(_makeWolfGifEl(url, p.alt || ""), p.media.firstChild || null);
+      if (p.card) p.card.setAttribute("data-has-gif", "1");
+    }
+  }
+
+  /** Fetch the reaction-GIF manifest once; later calls reuse the cache. */
+  function primeWolfGifs(fetchFn) {
+    if (_wolfGifState.urls !== null || _wolfGifState.inflight) return;
+    var doFetch = typeof fetchFn === "function" ? fetchFn
+      : (typeof fetch === "function"
+        ? function () { return fetch("/api/assets/wolf-gifs"); }
+        : null);
+    if (!doFetch) { _wolfGifState.urls = []; return; }
+    _wolfGifState.inflight = true;
+    Promise.resolve().then(doFetch).then(function (res) {
+      if (res && res.ok === false) throw new Error("wolf-gif manifest failed");
+      if (!res || typeof res.json !== "function") throw new Error("no json body");
+      return res.json();
+    }).then(function (payload) {
+      var urls = payload && Array.isArray(payload.urls) ? payload.urls : [];
+      _wolfGifState.urls = urls.filter(function (u) {
+        return typeof u === "string" && u.indexOf("/assets/wolf-gifs/") === 0;
+      });
+      _upgradePendingWolfCards();
+    }).catch(function () {
+      /* Empty list or network error: cards keep the wolf-badge fallback. */
+      _wolfGifState.urls = [];
+    });
+  }
+
+  /**
+   * Build one Wolf GIF restart card for a classified pulse_resume /
+   * server_restart item. `opts.urls` injects the manifest (tests); otherwise
+   * the cached fetch is used and a pending card upgrades in place once it
+   * lands. Raw prompt text goes into the collapsed Details toggle via
+   * textContent only — never innerHTML.
+   */
+  function renderWolfRestartCard(item, kind, opts) {
+    if (!_hasDoc()) return null;
+    var o = opts || {};
+    var k = String(kind || "").toLowerCase() === "server_restart" ? "server_restart" : "pulse_resume";
+    var raw = String((item && item.text) || "");
+    var caption = WOLF_GIF_CAPTIONS[k];
+
+    var known = Array.isArray(o.urls) ? o.urls
+      : (Array.isArray(_wolfGifState.urls) ? _wolfGifState.urls : null);
+    var seed = _restartSeed(item);
+    var url = known ? pickWolfGifUrl(known, seed) : "";
+    var hasGif = Boolean(url);
+
+    var card = document.createElement("div");
+    card.className = "wolf-restart-card";
+    card.setAttribute("data-wolf-restart-card", "1");
+    card.setAttribute("data-restart-kind", k);
+    card.setAttribute("data-has-gif", hasGif ? "1" : "0");
+
+    var media = document.createElement("div");
+    media.className = "wolf-restart-media";
+    if (hasGif) {
+      var img = _makeWolfGifEl(url, caption);
+      img.addEventListener("error", function () {
+        card.setAttribute("data-has-gif", "0");
+      });
+      media.appendChild(img);
+    }
+    var badge = document.createElement("span");
+    badge.className = "wolf-restart-static";
+    badge.textContent = "🐺";
+    badge.setAttribute("aria-hidden", "true");
+    media.appendChild(badge);
+    card.appendChild(media);
+
+    var info = document.createElement("div");
+    info.className = "wolf-restart-info";
+    var cap = document.createElement("div");
+    cap.className = "wolf-restart-caption";
+    cap.textContent = caption;
+    info.appendChild(cap);
+    var tsStr = _fmtRestartTs(item, o);
+    if (tsStr) {
+      var tsEl = document.createElement("div");
+      tsEl.className = "wolf-restart-ts";
+      tsEl.textContent = tsStr;
+      info.appendChild(tsEl);
+    }
+    var det = document.createElement("details");
+    det.className = "wolf-restart-details";
+    var sum = document.createElement("summary");
+    sum.textContent = "Details";
+    det.appendChild(sum);
+    var pre = document.createElement("pre");
+    pre.className = "wolf-restart-raw";
+    pre.textContent = raw;
+    det.appendChild(pre);
+    info.appendChild(det);
+    card.appendChild(info);
+
+    if (known === null) {
+      /* Manifest not fetched yet: cozy fallback for now, in-place upgrade
+         when /api/assets/wolf-gifs resolves. */
+      primeWolfGifs(o.fetchFn);
+      _wolfGifState.pending.push({ card: card, media: media, seed: seed, alt: caption });
+    }
+    return card;
+  }
+
   var api = {
     classifyUserItemForDisplay: classifyUserItemForDisplay,
     extractLastExchange: extractLastExchange,
     renderShiftDivider: renderShiftDivider,
     resetForSession: resetForSession,
-    hydratePriorShiftPreview: hydratePriorShiftPreview
+    hydratePriorShiftPreview: hydratePriorShiftPreview,
+    renderWolfRestartCard: renderWolfRestartCard,
+    pickWolfGifUrl: pickWolfGifUrl,
+    primeWolfGifs: primeWolfGifs
   };
   root.WolfeDenShiftContinuity = api;
   if (typeof module !== "undefined" && module && module.exports) {

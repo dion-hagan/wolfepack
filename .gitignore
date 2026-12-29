@@ -25,3 +25,8 @@ benchmarks/results/*.json
 
 # Session/worktree scratch (browser-audit screenshots, one-shot scripts) stays untracked.
 tests/_scratch/
+
+# Wolf GIF restart cards (wp-06a.52): user-dropped reaction GIFs stay local;
+# only the .gitkeep placeholder is tracked.
+packages/wolfeden/assets/wolf-gifs/*
+!packages/wolfeden/assets/wolf-gifs/.gitkeep

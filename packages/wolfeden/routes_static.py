@@ -17,6 +17,13 @@ import urllib.parse
 
 _SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
+# Wolf GIF reaction cards (wp-06a.52): browser-downloaded basenames may carry
+# spaces, parentheses, dots, hyphens and underscores ("fox-belly-rub (1).gif").
+# Anything else -- traversal, control chars, dotfiles, other extensions -- is
+# rejected before the filesystem is touched.
+_WOLF_GIF_EXTS = frozenset({".gif", ".webp", ".png"})
+_WOLF_GIF_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._()'-]*$")
+
 # Headers that mark a request as agent-originated rather than a human browser.
 _AGENT_HEADER_NAMES = ("authorization", "x-wolfeden-thread-id", "x-wolfeden-role", "x-wolfeden-actor")
 _HEAD_OPEN_RE = re.compile(r"(<head\b[^>]*>)", re.IGNORECASE)
@@ -325,6 +332,82 @@ def serve_css(handler, raw_name: str, srv) -> None:
     handler._send(200, body, "text/css; charset=utf-8", cache_control="no-cache")
 
 
+def _safe_wolf_gif_name(raw_name: str) -> str | None:
+    """Decode and strictly fence one Wolf GIF reaction filename (wp-06a.52).
+
+    Rejects path traversal (``..``, slashes), NUL/control characters,
+    dotfiles and any extension outside ``_WOLF_GIF_EXTS``; allows the
+    spaces/parens/dots/hyphens/underscores of ordinary browser downloads.
+    """
+    if not raw_name:
+        return None
+    name = urllib.parse.unquote(raw_name)
+    if not name or "/" in name or "\\" in name or ".." in name:
+        return None
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in name):
+        return None
+    if name.startswith("."):
+        return None
+    if not _WOLF_GIF_NAME_RE.fullmatch(name):
+        return None
+    if pathlib.PurePosixPath(name).suffix.lower() not in _WOLF_GIF_EXTS:
+        return None
+    return name
+
+
+def serve_wolf_gif_asset(handler, raw_name: str, srv) -> None:
+    """Serve one reaction GIF strictly from ``ASSETS_DIR/wolf-gifs`` (wp-06a.52).
+
+    ``_read_fenced_file`` resolves symlinks, so a link escaping the folder
+    fails closed with 404; bad names get 400. ``_send`` always attaches
+    ``X-Content-Type-Options: nosniff``.
+    """
+    name = _safe_wolf_gif_name(raw_name)
+    if not name:
+        handler._json(400, {"error": "invalid asset name"})
+        return
+    ext = pathlib.PurePosixPath(name).suffix.lower()
+    ctype = srv.ASSET_CONTENT_TYPES.get(ext)
+    if not ctype:
+        handler._json(400, {"error": "unsupported asset type"})
+        return
+    wolf_dir = pathlib.Path(srv.ASSETS_DIR) / "wolf-gifs"
+    body = _read_fenced_file((wolf_dir,), name)
+    if body is None:
+        handler._json(404, {"error": "not found"})
+        return
+    handler._send(200, body, ctype, cache_control="public, max-age=300")
+
+
+def handle_get_wolf_gifs_manifest(handler, path: str, parts: list[str], srv) -> bool:
+    """Serve ``GET /api/assets/wolf-gifs`` (wp-06a.52).
+
+    Returns the live sorted manifest of regular, non-symlink reaction images
+    in ``ASSETS_DIR/wolf-gifs`` as ``{ok, files, urls}``; an absent or empty
+    folder yields empty lists rather than an error.
+    """
+    if path != "/api/assets/wolf-gifs" or len(parts) != 3:
+        return False
+    wolf_dir = pathlib.Path(srv.ASSETS_DIR) / "wolf-gifs"
+    names = []
+    try:
+        if wolf_dir.is_dir():
+            for entry in wolf_dir.iterdir():
+                try:
+                    if entry.is_symlink() or not entry.is_file():
+                        continue
+                except OSError:
+                    continue
+                if _safe_wolf_gif_name(entry.name):
+                    names.append(entry.name)
+    except OSError:
+        names = []
+    names.sort(key=lambda n: n.lower())
+    urls = ["/assets/wolf-gifs/" + urllib.parse.quote(n) for n in names]
+    handler._json(200, {"ok": True, "files": names, "urls": urls})
+    return True
+
+
 def serve_theme_asset(handler, raw_name: str, srv) -> None:
     """Serve an allowlisted chat-wallpaper image strictly from ``ASSETS_DIR/themes``.
 
@@ -395,6 +478,8 @@ def handle_static_get(handler, path: str, parts: list[str], srv) -> bool:
             serve_asset(handler, parts[1], srv)
         elif len(parts) == 3 and parts[1] == "themes":
             serve_theme_asset(handler, parts[2], srv)
+        elif len(parts) == 3 and parts[1] == "wolf-gifs":
+            serve_wolf_gif_asset(handler, parts[2], srv)
         else:
             handler._json(404, {"error": "not found"})
         return True

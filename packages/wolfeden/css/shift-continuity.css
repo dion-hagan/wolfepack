@@ -1,5 +1,6 @@
 /* ==========================================================================
    shift-continuity.css — Shift divider pill + prior-shift preview (wp-06a.47)
+   + Wolf GIF restart card (wp-06a.52)
    ==========================================================================
    Theme-safe: every colour is a WolfeDen CSS variable (--bg, --surface,
    --surface-2, --border, --text, --muted, --dim, --accent). No hardcoded
@@ -120,6 +121,107 @@
   pointer-events: none;
 }
 
+/* --- Wolf GIF restart card (wp-06a.52) -----------------------------------
+   Replaces raw Pulse / graceful-restart prompt dumps with a compact card:
+   autoplaying reaction GIF, caption, viewer-local timestamp and a collapsed
+   Details toggle carrying the raw text. Theme-safe and overflow-safe. */
+
+.wolf-restart-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 10px auto;
+  padding: 10px 14px;
+  max-width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.wolf-restart-media {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+}
+
+.wolf-restart-gif {
+  display: block;
+  max-height: 160px;
+  max-width: min(220px, 100%);
+  width: auto;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+}
+
+.wolf-restart-card[data-has-gif="0"] .wolf-restart-gif {
+  display: none;
+}
+
+/* Static wolf badge: shown when no GIF is available. */
+.wolf-restart-static {
+  display: none;
+  font-size: 34px;
+  line-height: 1;
+}
+
+.wolf-restart-card[data-has-gif="0"] .wolf-restart-static {
+  display: block;
+}
+
+.wolf-restart-info {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.wolf-restart-caption {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.wolf-restart-ts {
+  color: var(--dim);
+  font-size: 11.5px;
+}
+
+.wolf-restart-details summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-size: 11.5px;
+  user-select: none;
+}
+
+.wolf-restart-raw {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  max-height: 160px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Reduced motion: calm the GIF into the static badge. Caption, timestamp
+   and Details stay intact. */
+@media (prefers-reduced-motion: reduce) {
+  .wolf-restart-gif {
+    display: none;
+  }
+  .wolf-restart-static {
+    display: block;
+  }
+}
+
 /* --- Responsive: iPad and phone ----------------------------------------- */
 
 @media (max-width: 1024px) {
@@ -157,5 +259,13 @@
   }
   .shift-prior-context .shift-prior-view-btn {
     min-height: 32px;
+  }
+  .wolf-restart-card {
+    padding: 8px 10px;
+    gap: 10px;
+  }
+  .wolf-restart-gif {
+    max-height: 140px;
+    max-width: min(180px, 100%);
   }
 }
