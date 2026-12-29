@@ -280,7 +280,10 @@ class TestProviderGuard(_PipelineBase):
                          "antigravity_nano_banana")
         self.assertEqual(_ap.assert_provider_allowed("  ANTIGRAVITY_NANO_BANANA "),
                          "antigravity_nano_banana")
-        self.assertEqual(_ap.ALLOWED_IMAGE_PROVIDERS, frozenset({"antigravity_nano_banana"}))
+        self.assertEqual(
+            _ap.ALLOWED_IMAGE_PROVIDERS,
+            frozenset({"antigravity_nano_banana", "local_comfyui"}),
+        )
 
     def test_every_other_provider_is_refused(self):
         for bad in ("openrouter", "openrouter_images", "openai", "dall-e", "flux",
@@ -838,7 +841,7 @@ class TestAvatarRegenerateRoutes(_AvatarHttpHarness):
         self.assertFalse(_ap.avatar_exists("rook"))
 
     def test_patch_config_oversized_body_drains_and_returns_400(self):
-        huge = b'{"style_words": ["' + (b"a" * 105_000) + b'"]}'
+        huge = b'{"style_words": ["' + (b"a" * 710_000) + b'"]}'
         status, body = self._req("PATCH", "/api/alphas/avatar-config", huge)
         self.assertEqual(status, 400)
         self.assertEqual(body["code"], "invalid_body")

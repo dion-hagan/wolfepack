@@ -769,6 +769,126 @@
   object-position: center 20%;
 }
 
+/* --- Provider Switcher, ComfyUI Panel & 750-char Prompt Counters (wp-l4a.11) --- */
+.aspfp-provider-panel,
+.aspfp-alpha-prompt-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  margin-bottom: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+}
+
+.aspfp-provider-row {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  background: transparent;
+}
+
+.aspfp-select,
+.aspfp-input,
+.aspfp-textarea {
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  outline: none;
+  transition: border-color 120ms ease;
+}
+
+.aspfp-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  font-family: var(--font-mono);
+  line-height: 1.45;
+}
+
+.aspfp-user-prompt-input.aspfp-textarea {
+  font-family: var(--font-sans);
+}
+
+.aspfp-select:focus,
+.aspfp-input:focus,
+.aspfp-textarea:focus {
+  border-color: var(--accent, var(--claude));
+}
+
+.aspfp-comfy-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.aspfp-comfy-vram-note {
+  font-size: 11.5px;
+  line-height: 1.45;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--muted);
+}
+
+.aspfp-comfy-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+
+.aspfp-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.aspfp-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.aspfp-field-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.aspfp-comfy-footer,
+.aspfp-alpha-prompt-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.aspfp-prompt-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1 1 260px;
+  min-width: 200px;
+}
+
+.aspfp-char-count {
+  align-self: flex-end;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--dim);
+}
+
 /* --- Responsive: Tablet & Mobile --- */
 @media (max-width: 640px) {
   .aspfp-card-head {

@@ -43,19 +43,24 @@ without re-running anything.
 
 from __future__ import annotations
 
+import copy
 import datetime
 import hashlib
+import ipaddress
 import json
 import os
 import pathlib
 import re
+import secrets
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.parse
+import urllib.request
 from typing import Any, Callable, Iterable, Sequence
 
 __all__ = [
@@ -63,18 +68,23 @@ __all__ = [
     "AVATAR_SIZE",
     "DEFAULT_AVATAR_CONFIG_PATH",
     "DEFAULT_AVATARS_DIR",
+    "DEFAULT_COMFYUI_URL",
     "DEFAULT_CONFIG",
     "HUMAN_AVATAR_HANDLE",
+    "MAX_COMFYUI_IMAGE_BYTES",
+    "MAX_COMFYUI_WORKFLOW_BYTES",
     "MAX_CONCURRENT_LIMIT",
     "MAX_STYLE_WORDS",
     "MAX_STYLE_WORD_CHARS",
     "MAX_UPLOAD_IMAGE_BYTES",
     "MAX_USER_PROMPT_CHARS",
+    "PROVIDER_LOCAL_COMFYUI",
     "PROVIDER_NANO_BANANA",
     "AvatarPipelineError",
     "AvatarProviderForbiddenError",
     "assert_provider_allowed",
     "avatar_exists",
+    "comfyui_generator",
     "delete_avatar",
     "derive_alpha_pfp_prompt",
     "derive_human_pfp_prompt",
@@ -86,14 +96,21 @@ __all__ = [
     "get_avatars_dir",
     "get_config_path",
     "get_stale_style_handles",
+    "inject_comfyui_prompt",
     "is_avatar_style_stale",
+    "is_basalt_busy",
     "load_config",
     "normalize_handle",
     "reset_rate_limit_state",
     "run_rate_limited_backfill",
+    "sanitize_alpha_custom_prompts",
+    "sanitize_comfyui_prompt_node",
     "sanitize_style_words",
     "save_config",
     "save_uploaded_avatar",
+    "validate_comfyui_url",
+    "validate_comfyui_workflow_json",
+    "validate_comfyui_workflow_path",
     "validate_uploaded_image_bytes",
 ]
 
@@ -106,10 +123,49 @@ __all__ = [
 DEFAULT_AVATARS_DIR = pathlib.Path.home() / ".wolfepack" / "avatars"
 DEFAULT_AVATAR_CONFIG_PATH = pathlib.Path.home() / ".wolfepack" / "avatar-config.json"
 
-#: The only image provider this pipeline may ever call: Antigravity Nano Banana,
-#: which costs ``$0`` of OpenRouter spend. Anything else is refused.
+#: The only image providers this pipeline may ever call: Antigravity Nano Banana
+#: ($0 OpenRouter) and Local ComfyUI (loopback / RFC1918 / Tailscale only).
+#: OpenRouter, Claude, OpenAI, and ALL paid/external APIs are strictly forbidden.
 PROVIDER_NANO_BANANA = "antigravity_nano_banana"
-ALLOWED_IMAGE_PROVIDERS = frozenset({PROVIDER_NANO_BANANA})
+PROVIDER_LOCAL_COMFYUI = "local_comfyui"
+ALLOWED_IMAGE_PROVIDERS = frozenset({PROVIDER_NANO_BANANA, PROVIDER_LOCAL_COMFYUI})
+
+#: Default local ComfyUI endpoint and safety caps (wp-l4a.11).
+DEFAULT_COMFYUI_URL = "http://127.0.0.1:8188"
+MAX_COMFYUI_WORKFLOW_BYTES = 512 * 1024
+MAX_COMFYUI_IMAGE_BYTES = 20 * 1024 * 1024
+DEFAULT_COMFYUI_TIMEOUT_SEC = 180.0
+DEFAULT_COMFYUI_POLL_INTERVAL_SEC = 0.25
+MAX_COMFYUI_PROMPT_NODE_CHARS = 64
+
+#: RFC1918 + Tailscale CGNAT ranges permitted for local_comfyui URLs.
+_COMFYUI_ALLOWED_NETWORKS: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = (
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("100.64.0.0/10"),  # Tailscale CGNAT (RFC 6598)
+)
+_LINK_LOCAL_NETWORKS: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = (
+    ipaddress.ip_network("169.254.0.0/16"),
+    ipaddress.ip_network("fe80::/10"),
+)
+_ULA_IPV6_NETWORK: ipaddress.IPv6Network = ipaddress.ip_network("fc00::/7")
+_BLOCKED_METADATA_HOSTS: frozenset[str] = frozenset({
+    "169.254.169.254",
+    "169.254.170.2",
+    "metadata.google.internal",
+    "metadata.goog",
+    "metadata",
+    "fd00:ec2::254",
+})
+_NUMERIC_LABEL_RE = re.compile(r"^(?:0[xX][0-9a-fA-F]+|[0-9]+)$")
+_CTRL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
+_PROMPT_NODE_RE = re.compile(r"^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?$")
+_POSITIVE_INPUT_KEYS: tuple[str, ...] = ("text", "prompt", "clip_l", "t5xxl", "positive")
+_NEGATIVE_TEXT_HINTS: tuple[str, ...] = (
+    "bad anatomy", "low quality", "worst quality", "blurry",
+    "deformed", "watermark", "ugly", "nsfw", "disfigured", "extra limbs",
+)
 
 #: Avatars are square ``512x512`` by design: one size, so the UI never scales.
 AVATAR_SIZE = 512
@@ -142,6 +198,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "style_words": [],
     "max_concurrent": DEFAULT_MAX_CONCURRENT,
     "min_interval_sec": DEFAULT_MIN_INTERVAL_SEC,
+    "image_provider": PROVIDER_NANO_BANANA,
+    "comfyui_url": DEFAULT_COMFYUI_URL,
+    "comfyui_workflow_json": "",
+    "comfyui_workflow_path": "",
+    "comfyui_prompt_node": "",
+    "comfyui_fallback_to_nano_banana": False,
+    "alpha_custom_prompts": {},
 }
 
 #: ``agy`` (Antigravity) CLI arguments for a headless Nano Banana ($0) image
@@ -175,8 +238,8 @@ HUMAN_AVATAR_HANDLE = "human"
 #: Strict decoded byte cap for human-uploaded profile pictures (5 MiB).
 MAX_UPLOAD_IMAGE_BYTES = 5 * 1024 * 1024
 
-#: Upper bound for optional human portrait prompt / persona text.
-MAX_USER_PROMPT_CHARS = 240
+#: Upper bound for optional human & per-Alpha portrait prompt / persona text (wp-l4a.11).
+MAX_USER_PROMPT_CHARS = 750
 
 #: Allowed MIME types for human-uploaded profile pictures.
 _ALLOWED_UPLOAD_MIMES = frozenset({"image/png", "image/jpeg", "image/jpg", "image/webp"})
@@ -343,6 +406,214 @@ def _clamp_interval(raw: Any) -> float:
     return max(0.0, min(600.0, value))
 
 
+def _unwrap_ip(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """Parse an IP literal and unwrap IPv4-mapped IPv6 addresses (matches remote_basalt_adapter)."""
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return None
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped
+    return ip
+
+
+def _is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """True for link-local, unspecified, multicast, or IPv6 ULA (``fc00::/7``) addresses."""
+    if ip.is_link_local or ip.is_unspecified or ip.is_multicast:
+        return True
+    for net in _LINK_LOCAL_NETWORKS:
+        if ip.version == net.version and ip in net:
+            return True
+    if isinstance(ip, ipaddress.IPv6Address) and ip in _ULA_IPV6_NETWORK:
+        return True
+    return False
+
+
+def _looks_like_obfuscated_ip(host: str) -> bool:
+    """True for decimal/hex/octal/shorthand numeric IPv4 obfuscations."""
+    low = str(host or "").strip().lower().rstrip(".")
+    if not low or ":" in low:
+        return False
+    labels = low.split(".")
+    if not all(_NUMERIC_LABEL_RE.match(lbl) for lbl in labels):
+        return False
+    for lbl in labels:
+        if lbl.startswith("0x"):
+            return True
+        if len(lbl) > 1 and lbl.startswith("0"):
+            return True
+    if len(labels) != 4:
+        return True
+    try:
+        ipaddress.IPv4Address(low)
+    except ValueError:
+        return True
+    return False
+
+
+def validate_comfyui_url(raw_url: Any) -> str:
+    """Strict SSRF-safe validation for local ComfyUI endpoint URLs (wp-l4a.11).
+
+    Permits ONLY ``http://`` or ``https://`` targeting:
+    - loopback (``127.0.0.0/8``, ``::1``, ``localhost``)
+    - RFC1918 private LAN (``10.0.0.0/8``, ``172.16.0.0/12``, ``192.168.0.0/16``)
+    - Tailscale CGNAT (``100.64.0.0/10``)
+
+    Rejects public IPs, cloud metadata (``169.254.169.254``), link-local, ULA,
+    unspecified (``0.0.0.0``, ``::``), multicast, obfuscated/octal/hex/decimal/
+    shorthand IPv4, embedded credentials, query/fragment, control chars,
+    non-http schemes, and arbitrary/unresolved DNS hostnames.
+    """
+    text = str(raw_url or "").strip()
+    if not text:
+        raise AvatarPipelineError("comfyui_url must be an http:// or https:// URL")
+    if _CTRL_CHARS_RE.search(text):
+        raise AvatarPipelineError("comfyui_url must not contain control characters")
+    parsed = urllib.parse.urlparse(text)
+    if parsed.scheme not in ("http", "https"):
+        raise AvatarPipelineError(
+            f"comfyui_url scheme must be http or https (got {parsed.scheme!r})"
+        )
+    if "@" in parsed.netloc:
+        raise AvatarPipelineError("comfyui_url must not contain embedded credentials")
+    if parsed.query or parsed.fragment:
+        raise AvatarPipelineError("comfyui_url must not contain query parameters or fragments")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise AvatarPipelineError(f"comfyui_url has an invalid port: {exc}") from exc
+    if port is not None and not (1 <= port <= 65535):
+        raise AvatarPipelineError("comfyui_url port must be between 1 and 65535")
+
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        raise AvatarPipelineError("comfyui_url must include a host")
+    if host in _BLOCKED_METADATA_HOSTS:
+        raise AvatarPipelineError(
+            f"comfyui_url host {host!r} is a blocked metadata endpoint (SSRF guard)"
+        )
+    if _looks_like_obfuscated_ip(host):
+        raise AvatarPipelineError(
+            f"obfuscated or non-canonical numeric IPv4 host rejected: {host!r}"
+        )
+    ip = _unwrap_ip(host)
+    if ip is not None:
+        if _is_blocked_ip(ip):
+            raise AvatarPipelineError(
+                f"comfyui_url host {host!r} is in a blocked link-local/unspecified/multicast/ULA range"
+            )
+        if ip.is_loopback:
+            return text.rstrip("/")
+        if any(ip.version == net.version and ip in net for net in _COMFYUI_ALLOWED_NETWORKS):
+            return text.rstrip("/")
+        raise AvatarPipelineError(
+            f"comfyui_url host {host!r} is not loopback, RFC1918 private LAN, or Tailscale CGNAT"
+        )
+    if host == "localhost":
+        return text.rstrip("/")
+    raise AvatarPipelineError(
+        f"comfyui_url host {host!r} is rejected (only localhost, loopback, RFC1918, or Tailscale IPs allowed)"
+    )
+
+
+def sanitize_comfyui_prompt_node(raw: Any) -> str:
+    """Validate optional explicit prompt node spec (``node_id`` or ``node_id.field``)."""
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    if len(text) > MAX_COMFYUI_PROMPT_NODE_CHARS or not _PROMPT_NODE_RE.match(text):
+        raise AvatarPipelineError(
+            "comfyui_prompt_node must be a node ID or node_id.field (alphanumeric, _ or -)"
+        )
+    return text
+
+
+def validate_comfyui_workflow_path(raw_path: Any) -> str:
+    """Validate an optional local ComfyUI workflow ``.json`` path (no traversal/symlinks)."""
+    text = str(raw_path or "").strip()
+    if not text:
+        return ""
+    if _CTRL_CHARS_RE.search(text) or "\x00" in text:
+        raise AvatarPipelineError("comfyui_workflow_path must not contain control characters")
+    if _PATH_TRAVERSAL_RE.search(text):
+        raise AvatarPipelineError("comfyui_workflow_path must not contain path traversal ('..')")
+    p = pathlib.Path(text)
+    if p.suffix.lower() != ".json":
+        raise AvatarPipelineError("comfyui_workflow_path must end with .json")
+    if p.is_symlink():
+        raise AvatarPipelineError("comfyui_workflow_path must not be a symlink")
+    # Also reject symlinked parents when the path exists on disk.
+    try:
+        if p.exists():
+            for parent in p.parents:
+                if parent.is_symlink():
+                    raise AvatarPipelineError("comfyui_workflow_path must not traverse a symlink")
+    except OSError as exc:
+        raise AvatarPipelineError(f"comfyui_workflow_path unreadable: {exc}") from exc
+    return str(p)
+
+
+def validate_comfyui_workflow_json(raw: Any) -> tuple[dict[str, Any] | None, str]:
+    """Validate API-format ComfyUI workflow JSON (max 512 KB).
+
+    Returns ``(workflow_dict_or_none, serialized_json_or_empty)``.
+    """
+    if raw is None or raw == "":
+        return None, ""
+    if isinstance(raw, dict):
+        text = json.dumps(raw, separators=(",", ":"), ensure_ascii=False)
+        if len(text.encode("utf-8")) > MAX_COMFYUI_WORKFLOW_BYTES:
+            raise AvatarPipelineError(
+                f"comfyui_workflow_json exceeds the {MAX_COMFYUI_WORKFLOW_BYTES // 1024} KB limit"
+            )
+        parsed = raw
+    elif isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return None, ""
+        if len(text.encode("utf-8")) > MAX_COMFYUI_WORKFLOW_BYTES:
+            raise AvatarPipelineError(
+                f"comfyui_workflow_json exceeds the {MAX_COMFYUI_WORKFLOW_BYTES // 1024} KB limit"
+            )
+        try:
+            parsed = json.loads(text)
+        except ValueError as exc:
+            raise AvatarPipelineError(f"comfyui_workflow_json is not valid JSON: {exc}") from exc
+    else:
+        raise AvatarPipelineError("comfyui_workflow_json must be a JSON string or object")
+
+    if not isinstance(parsed, dict) or not parsed:
+        raise AvatarPipelineError("comfyui_workflow_json must be a non-empty API-format node map")
+    for node_id, node in parsed.items():
+        if not isinstance(node_id, str) or not isinstance(node, dict):
+            raise AvatarPipelineError("comfyui_workflow_json entries must map node_id -> object")
+        if "class_type" not in node or not isinstance(node.get("class_type"), str):
+            raise AvatarPipelineError(
+                f"comfyui_workflow_json node {node_id!r} missing string class_type (use API format)"
+            )
+        if "inputs" in node and not isinstance(node.get("inputs"), dict):
+            raise AvatarPipelineError(
+                f"comfyui_workflow_json node {node_id!r} inputs must be an object"
+            )
+    return parsed, json.dumps(parsed, indent=2, ensure_ascii=False)
+
+
+def sanitize_alpha_custom_prompts(raw: Any) -> dict[str, str]:
+    """Normalize ``alpha_custom_prompts`` dict (``normalized_handle -> sanitized_prompt``)."""
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, str] = {}
+    for raw_handle, raw_prompt in raw.items():
+        try:
+            handle = normalize_handle(raw_handle)
+        except AvatarPipelineError:
+            continue
+        clean = _sanitize_user_prompt(raw_prompt)
+        if clean:
+            out[handle] = clean
+    return out
+
+
 def normalize_config(raw: Any) -> dict[str, Any]:
     """Coerce any stored/partial config into the canonical, validated shape.
 
@@ -351,11 +622,36 @@ def normalize_config(raw: Any) -> dict[str, Any]:
     usable config with the feature safely off.
     """
     src = raw if isinstance(raw, dict) else {}
+    raw_provider = str(src.get("image_provider") or PROVIDER_NANO_BANANA).strip().lower()
+    image_provider = raw_provider if raw_provider in ALLOWED_IMAGE_PROVIDERS else PROVIDER_NANO_BANANA
+    try:
+        comfyui_url = validate_comfyui_url(src.get("comfyui_url") or DEFAULT_COMFYUI_URL)
+    except AvatarPipelineError:
+        comfyui_url = DEFAULT_COMFYUI_URL
+    try:
+        _, wf_json_str = validate_comfyui_workflow_json(src.get("comfyui_workflow_json"))
+    except AvatarPipelineError:
+        wf_json_str = ""
+    try:
+        wf_path = validate_comfyui_workflow_path(src.get("comfyui_workflow_path"))
+    except AvatarPipelineError:
+        wf_path = ""
+    try:
+        prompt_node = sanitize_comfyui_prompt_node(src.get("comfyui_prompt_node"))
+    except AvatarPipelineError:
+        prompt_node = ""
     return {
         "alpha_auto_pfp_enabled": bool(src.get("alpha_auto_pfp_enabled", False)),
         "style_words": sanitize_style_words(src.get("style_words")),
         "max_concurrent": _clamp_concurrency(src.get("max_concurrent", DEFAULT_MAX_CONCURRENT)),
         "min_interval_sec": _clamp_interval(src.get("min_interval_sec", DEFAULT_MIN_INTERVAL_SEC)),
+        "image_provider": image_provider,
+        "comfyui_url": comfyui_url,
+        "comfyui_workflow_json": wf_json_str,
+        "comfyui_workflow_path": wf_path,
+        "comfyui_prompt_node": prompt_node,
+        "comfyui_fallback_to_nano_banana": bool(src.get("comfyui_fallback_to_nano_banana", False)),
+        "alpha_custom_prompts": sanitize_alpha_custom_prompts(src.get("alpha_custom_prompts")),
     }
 
 
@@ -413,28 +709,34 @@ def save_config(patch: dict[str, Any], path: pathlib.Path | str | None = None) -
 def get_avatar_config() -> dict[str, Any]:
     """The public config view: the stored config plus the resolved cache directory."""
     cfg = load_config()
-    return {**cfg, "avatars_dir": str(get_avatars_dir()), "size": AVATAR_SIZE}
+    return {
+        **cfg,
+        "avatars_dir": str(get_avatars_dir()),
+        "size": AVATAR_SIZE,
+        "max_user_prompt_chars": MAX_USER_PROMPT_CHARS,
+        "allowed_image_providers": sorted(ALLOWED_IMAGE_PROVIDERS),
+    }
 
 
 # ---------------------------------------------------------------------------
-# Provider guard ($0 only)
+# Provider guard ($0 only: Nano Banana or local ComfyUI)
 # ---------------------------------------------------------------------------
 
 
 def assert_provider_allowed(provider: Any) -> str:
-    """Return *provider* when it is Antigravity Nano Banana, else refuse.
+    """Return *provider* when it is an allowed $0 provider, else refuse.
 
     Raises :class:`AvatarProviderForbiddenError` — a ``ValueError`` — with the
-    stable ``openrouter_image_gen_forbidden`` code for every other provider,
-    including an empty/unknown one, so a paid image provider can never be
-    reached by accident or by omission.
+    stable ``openrouter_image_gen_forbidden`` code for every other provider
+    (OpenRouter, Claude, OpenAI, empty, or unknown), so a paid/external image
+    provider can never be reached by accident or by omission.
     """
     name = str(provider or "").strip().lower()
     if name in ALLOWED_IMAGE_PROVIDERS:
         return name
     raise AvatarProviderForbiddenError(
-        "openrouter_image_gen_forbidden: only Antigravity Nano Banana "
-        "($0 OpenRouter) is permitted"
+        "openrouter_image_gen_forbidden: only Antigravity Nano Banana or "
+        "local ComfyUI ($0 OpenRouter) are permitted"
     )
 
 
@@ -475,18 +777,20 @@ def _list_text(rec: dict, fields: Sequence[str]) -> list[str]:
     return out
 
 
-def derive_alpha_pfp_prompt(alpha_rec: dict, style_words: list[str] = ()) -> str:
+def derive_alpha_pfp_prompt(
+    alpha_rec: dict,
+    style_words: list[str] = (),
+    custom_prompt: str = "",
+) -> str:
     """Derive a deterministic 512x512 portrait prompt from one Alpha record.
 
     Reads the Alpha's own persona — ``name``/``handle``, ``traits`` (or
     ``personality``), ``pronouns`` (or ``gender``) and ``pack_affinity``/``role``
-    — and appends up to three sanitized aesthetic ``style_words``. The trailing
-    clause fixes the composition (square, centered, no text or watermark) so
-    every Alpha's portrait stays usable behind a circular avatar crop.
-
-    Deterministic: the same record and style words always produce the same
-    string, which is what makes the stored ``.meta.json`` prompt a faithful
-    record of what was rendered.
+    — optionally enriches it with a sanitized ``custom_prompt`` (up to 750
+    chars), and appends up to three sanitized aesthetic ``style_words``. The
+    trailing clause fixes the composition (square, centered, no text or
+    watermark) so every Alpha's portrait stays usable behind a circular avatar
+    crop.
     """
     rec = alpha_rec if isinstance(alpha_rec, dict) else {}
     handle = str(rec.get("handle") or "").strip().lower()
@@ -496,12 +800,15 @@ def derive_alpha_pfp_prompt(alpha_rec: dict, style_words: list[str] = ()) -> str
     pack = _first_text(rec, _PACK_FIELDS)
     role = _first_text(rec, _ROLE_FIELDS, default="alpha")
     styles = sanitize_style_words(style_words)
+    clean_custom = _sanitize_user_prompt(custom_prompt)
 
     subject = f"Square {AVATAR_SIZE}x{AVATAR_SIZE} profile portrait of {name}"
     if handle:
         subject += f" (@{handle})"
     parts = [subject + f", an {role} of the {pack} pack." if pack else subject + f", an {role}."]
-    if traits:
+    if clean_custom:
+        parts.append(f"Custom direction: {clean_custom}.")
+    elif traits:
         parts.append(f"Character: {', '.join(traits)}.")
     if pronouns:
         parts.append(f"Pronouns: {pronouns}.")
@@ -1170,6 +1477,519 @@ _DEFAULT_GENERATOR_FN = default_generator
 
 
 # ---------------------------------------------------------------------------
+# Local ComfyUI Provider (wp-l4a.11) — SSRF-safe, Basalt-idle VRAM guard
+# ---------------------------------------------------------------------------
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Fail-closed redirect blocker so ComfyUI HTTP calls never bounce to SSRF targets."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
+        raise urllib.error.HTTPError(
+            req.full_url,
+            code,
+            f"ComfyUI redirect blocked ({code})",
+            headers,
+            fp,
+        )
+
+
+def _is_negative_prompt_node(node: dict[str, Any], text_val: str) -> bool:
+    """Heuristic check for negative prompt CLIPTextEncode nodes."""
+    meta = node.get("_meta")
+    if isinstance(meta, dict):
+        title = str(meta.get("title") or "").lower()
+        if "negative" in title or "neg prompt" in title:
+            return True
+    low = text_val.lower()
+    if any(hint in low for hint in _NEGATIVE_TEXT_HINTS):
+        return True
+    return False
+
+
+def inject_comfyui_prompt(
+    workflow: dict[str, Any],
+    prompt: str,
+    *,
+    prompt_node: str = "",
+    seed: int | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Inject *prompt* (and fresh seed) into a deep copy of an API-format ComfyUI workflow.
+
+    Priority:
+    1. Explicit ``{{PROMPT}}`` placeholder anywhere in string inputs.
+    2. Explicit ``prompt_node`` (``node_id`` or ``node_id.field``).
+    3. Auto-detect positive ``CLIPTextEncode*`` / ``TextEncode*`` node, skipping
+       negative nodes when another candidate exists.
+    """
+    if not isinstance(workflow, dict) or not workflow:
+        raise AvatarPipelineError("ComfyUI workflow must be a non-empty dict")
+    wf = copy.deepcopy(workflow)
+    clean_prompt = str(prompt or "").strip()
+    if not clean_prompt:
+        raise AvatarPipelineError("ComfyUI prompt must not be empty")
+
+    fresh_seed = int(seed) if seed is not None else (secrets.randbelow(2**31 - 1) + 1)
+    for node in wf.values():
+        if not isinstance(node, dict):
+            continue
+        inputs = node.get("inputs")
+        if not isinstance(inputs, dict):
+            continue
+        for key in ("seed", "noise_seed"):
+            val = inputs.get(key)
+            if isinstance(val, int) and not isinstance(val, bool):
+                inputs[key] = fresh_seed
+
+    # 1. Explicit {{PROMPT}} placeholder replacement.
+    placeholder_hits: list[str] = []
+    for node_id, node in wf.items():
+        if not isinstance(node, dict):
+            continue
+        inputs = node.get("inputs")
+        if not isinstance(inputs, dict):
+            continue
+        for key, val in list(inputs.items()):
+            if isinstance(val, str) and "{{PROMPT}}" in val:
+                inputs[key] = val.replace("{{PROMPT}}", clean_prompt)
+                placeholder_hits.append(f"{node_id}.{key}")
+    if placeholder_hits:
+        return wf, {
+            "mode": "placeholder",
+            "targets": placeholder_hits,
+            "node_id": placeholder_hits[0].split(".", 1)[0],
+            "field": placeholder_hits[0].split(".", 1)[1],
+            "seed": fresh_seed,
+        }
+
+    # 2. Explicit prompt_node (e.g. "6" or "6.text").
+    spec = sanitize_comfyui_prompt_node(prompt_node)
+    if spec:
+        if "." in spec:
+            target_id, target_field = spec.split(".", 1)
+        else:
+            target_id, target_field = spec, ""
+        node = wf.get(target_id)
+        if not isinstance(node, dict):
+            raise AvatarPipelineError(f"ComfyUI prompt node {target_id!r} not found in workflow")
+        inputs = node.setdefault("inputs", {})
+        if not isinstance(inputs, dict):
+            raise AvatarPipelineError(f"ComfyUI prompt node {target_id!r} inputs must be an object")
+        if not target_field:
+            for candidate_key in _POSITIVE_INPUT_KEYS:
+                if candidate_key in inputs and isinstance(inputs[candidate_key], str):
+                    target_field = candidate_key
+                    break
+            if not target_field:
+                target_field = "text"
+        inputs[target_field] = clean_prompt
+        return wf, {
+            "mode": "explicit",
+            "node_id": target_id,
+            "field": target_field,
+            "seed": fresh_seed,
+        }
+
+    # 3. Auto-detect positive CLIPTextEncode / TextEncode* node.
+    candidates: list[tuple[bool, int, str, str]] = []
+    for node_id, node in wf.items():
+        if not isinstance(node, dict):
+            continue
+        class_type = str(node.get("class_type") or "").strip().lower()
+        is_text_encode = (
+            class_type in ("cliptextencode", "cliptextencodeflux", "cliptextencodesdxl")
+            or class_type.startswith("textencode")
+            or "textencode" in class_type
+        )
+        if not is_text_encode:
+            continue
+        inputs = node.get("inputs")
+        if not isinstance(inputs, dict):
+            continue
+        chosen_key = ""
+        chosen_text = ""
+        for idx, key in enumerate(_POSITIVE_INPUT_KEYS):
+            val = inputs.get(key)
+            if isinstance(val, str):
+                chosen_key = key
+                chosen_text = val
+                is_neg = _is_negative_prompt_node(node, chosen_text)
+                candidates.append((is_neg, idx, str(node_id), chosen_key))
+                break
+        _ = chosen_text
+
+    if not candidates:
+        raise AvatarPipelineError(
+            "Could not auto-detect a positive prompt node in ComfyUI workflow; "
+            "set comfyui_prompt_node or include {{PROMPT}}"
+        )
+    # Prefer non-negative nodes first, then preferred field order.
+    candidates.sort(key=lambda item: (1 if item[0] else 0, item[1]))
+    _, _, chosen_id, chosen_field = candidates[0]
+    wf[chosen_id]["inputs"][chosen_field] = clean_prompt
+    return wf, {
+        "mode": "auto",
+        "node_id": chosen_id,
+        "field": chosen_field,
+        "seed": fresh_seed,
+    }
+
+
+def _packrun_runs_dirs() -> list[pathlib.Path]:
+    """Candidate directories containing packrun ``*.meta.json`` sidecars."""
+    dirs: list[pathlib.Path] = []
+    env_dir = _env_path("WOLFEPACK_PACKRUN_RUNS_DIR")
+    if env_dir is not None:
+        dirs.append(env_dir)
+    repo_runs = pathlib.Path(__file__).resolve().parents[1] / "packrun" / "runs"
+    dirs.append(repo_runs)
+    home_runs = pathlib.Path.home() / ".wolfepack" / "packrun" / "runs"
+    dirs.append(home_runs)
+    return dirs
+
+
+def is_basalt_busy() -> bool:
+    """Return True if any active ``local-basalt`` run is currently in progress.
+
+    Fail-closed on running Basalt metadata so ComfyUI never competes for VRAM
+    with Qwen4-35B-A3B (~25.5GB on a 32GB RTX 5090).
+    """
+    for runs_dir in _packrun_runs_dirs():
+        try:
+            if not runs_dir.is_dir():
+                continue
+            for meta_file in runs_dir.glob("*.meta.json"):
+                try:
+                    data = json.loads(meta_file.read_text(encoding="utf-8"))
+                except (OSError, ValueError, UnicodeDecodeError):
+                    continue
+                if not isinstance(data, dict):
+                    continue
+                status = str(data.get("status") or "").strip().lower()
+                model = str(data.get("model") or "").strip().lower()
+                if status == "running" and model in ("local-basalt", "basalt"):
+                    return True
+        except OSError:
+            continue
+    return False
+
+
+def _sanitize_comfyui_image_part(value: Any, *, allow_empty: bool = False) -> str:
+    """Validate ComfyUI ``filename`` / ``subfolder`` query parts against traversal."""
+    text = str(value or "").strip()
+    if not text:
+        if allow_empty:
+            return ""
+        raise AvatarPipelineError("ComfyUI output image filename is empty")
+    if _CTRL_CHARS_RE.search(text) or "\x00" in text:
+        raise AvatarPipelineError("ComfyUI output image path contains control characters")
+    if _PATH_TRAVERSAL_RE.search(text) or "\\" in text:
+        raise AvatarPipelineError("ComfyUI output image path contains unsafe traversal")
+    if not allow_empty and "/" in text:
+        raise AvatarPipelineError("ComfyUI output image filename must not contain slashes")
+    return text
+
+
+def _free_comfyui_vram(base_url: str, opener: urllib.request.OpenerDirector, timeout: float = 10.0) -> bool:
+    """Best-effort ``POST <base_url>/free`` to unload models and release GPU VRAM."""
+    payload = json.dumps({"unload_models": True, "free_memory": True}).encode("utf-8")
+    req = urllib.request.Request(
+        f"{base_url}/free",
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            resp.read(1024)
+        return True
+    except Exception:
+        return False
+
+
+def _load_comfyui_workflow(config: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None, str | None]:
+    """Load and validate ComfyUI workflow from config JSON string or safe ``.json`` path."""
+    raw_json = config.get("comfyui_workflow_json")
+    if isinstance(raw_json, dict) and raw_json:
+        try:
+            wf, _ = validate_comfyui_workflow_json(raw_json)
+            return wf, None, None
+        except AvatarPipelineError as exc:
+            return None, "comfyui_workflow_invalid", str(exc)
+    if isinstance(raw_json, str) and raw_json.strip():
+        try:
+            wf, _ = validate_comfyui_workflow_json(raw_json)
+            return wf, None, None
+        except AvatarPipelineError as exc:
+            return None, "comfyui_workflow_invalid", str(exc)
+
+    raw_path = config.get("comfyui_workflow_path")
+    if isinstance(raw_path, str) and raw_path.strip():
+        try:
+            safe_path = validate_comfyui_workflow_path(raw_path)
+            p = pathlib.Path(safe_path)
+            data = p.read_bytes()
+            if len(data) > MAX_COMFYUI_WORKFLOW_BYTES:
+                return (
+                    None,
+                    "comfyui_workflow_invalid",
+                    f"workflow file exceeds the {MAX_COMFYUI_WORKFLOW_BYTES // 1024} KB limit",
+                )
+            wf, _ = validate_comfyui_workflow_json(data.decode("utf-8"))
+            return wf, None, None
+        except (AvatarPipelineError, OSError, UnicodeDecodeError) as exc:
+            return None, "comfyui_workflow_invalid", str(exc)
+
+    return None, "comfyui_workflow_missing", "No ComfyUI API-format workflow JSON configured"
+
+
+def comfyui_generator(
+    prompt: str,
+    out_path: pathlib.Path,
+    size: int = AVATAR_SIZE,
+    *,
+    config: dict[str, Any] | None = None,
+    is_basalt_busy_fn: Callable[[], bool] | None = None,
+    timeout_sec: float = DEFAULT_COMFYUI_TIMEOUT_SEC,
+    poll_interval_sec: float = DEFAULT_COMFYUI_POLL_INTERVAL_SEC,
+    http_opener: urllib.request.OpenerDirector | None = None,
+) -> dict[str, Any]:
+    """Render *prompt* via a local SSRF-validated ComfyUI server (wp-l4a.11).
+
+    Guards:
+    - Strict SSRF URL check (loopback, RFC1918, Tailscale CGNAT only).
+    - No-redirect HTTP opener.
+    - Basalt-idle VRAM guard (refuses with ``comfyui_basalt_busy`` unless
+      ``comfyui_fallback_to_nano_banana`` is enabled).
+    - Mandatory ``finally:`` ``POST /free`` (`unload_models=true, free_memory=true`)
+      even on timeout, HTTP error, or exception.
+    - 20 MB image download cap + filename/subfolder traversal sanitization.
+    """
+    cfg = config if isinstance(config, dict) else load_config()
+    try:
+        base_url = validate_comfyui_url(cfg.get("comfyui_url") or DEFAULT_COMFYUI_URL)
+    except AvatarPipelineError as exc:
+        return {
+            "ok": False,
+            "code": "invalid_comfyui_url",
+            "error": str(exc),
+            "provider": PROVIDER_LOCAL_COMFYUI,
+        }
+
+    busy_check = is_basalt_busy_fn or is_basalt_busy
+    try:
+        basalt_busy = bool(busy_check())
+    except Exception:
+        basalt_busy = False
+    if basalt_busy:
+        if bool(cfg.get("comfyui_fallback_to_nano_banana", False)):
+            return default_generator(prompt, out_path, size)
+        return {
+            "ok": False,
+            "code": "comfyui_basalt_busy",
+            "error": (
+                "Local GPU is busy running Basalt — wait until Basalt is idle "
+                "or enable Nano Banana fallback"
+            ),
+            "provider": PROVIDER_LOCAL_COMFYUI,
+        }
+
+    workflow, wf_err_code, wf_err_msg = _load_comfyui_workflow(cfg)
+    if workflow is None:
+        return {
+            "ok": False,
+            "code": wf_err_code or "comfyui_workflow_missing",
+            "error": wf_err_msg or "ComfyUI workflow JSON is missing",
+            "provider": PROVIDER_LOCAL_COMFYUI,
+        }
+
+    try:
+        patched_wf, _ = inject_comfyui_prompt(
+            workflow,
+            prompt,
+            prompt_node=str(cfg.get("comfyui_prompt_node") or ""),
+        )
+    except AvatarPipelineError as exc:
+        return {
+            "ok": False,
+            "code": "comfyui_prompt_node_invalid",
+            "error": str(exc),
+            "provider": PROVIDER_LOCAL_COMFYUI,
+        }
+
+    opener = http_opener or urllib.request.build_opener(_NoRedirectHandler())
+    out_path = pathlib.Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    work_dir = pathlib.Path(tempfile.mkdtemp(prefix="comfyui-avatar-"))
+    deadline = time.monotonic() + max(0.5, float(timeout_sec))
+
+    try:
+        # 1. Submit workflow prompt.
+        submit_body = json.dumps(
+            {"prompt": patched_wf, "client_id": "wolfeden-avatar"},
+            ensure_ascii=False,
+        ).encode("utf-8")
+        submit_req = urllib.request.Request(
+            f"{base_url}/prompt",
+            data=submit_body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with opener.open(submit_req, timeout=30) as resp:
+                raw_submit = resp.read(1024 * 1024)
+            submit_json = json.loads(raw_submit.decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            return {
+                "ok": False,
+                "code": "comfyui_unavailable",
+                "error": f"ComfyUI /prompt returned HTTP {exc.code}: {exc.reason}",
+                "provider": PROVIDER_LOCAL_COMFYUI,
+            }
+        except (OSError, ValueError, UnicodeDecodeError) as exc:
+            return {
+                "ok": False,
+                "code": "comfyui_unavailable",
+                "error": f"Could not submit prompt to ComfyUI: {exc}",
+                "provider": PROVIDER_LOCAL_COMFYUI,
+            }
+
+        prompt_id = str((submit_json or {}).get("prompt_id") or "").strip()
+        if not prompt_id or _CTRL_CHARS_RE.search(prompt_id) or "/" in prompt_id or ".." in prompt_id:
+            return {
+                "ok": False,
+                "code": "comfyui_error",
+                "error": "ComfyUI did not return a valid prompt_id",
+                "provider": PROVIDER_LOCAL_COMFYUI,
+            }
+
+        # 2. Poll /history/<prompt_id> until an output image appears.
+        first_image: dict[str, Any] | None = None
+        while time.monotonic() < deadline:
+            hist_req = urllib.request.Request(
+                f"{base_url}/history/{urllib.parse.quote(prompt_id, safe='')}",
+                method="GET",
+            )
+            try:
+                with opener.open(hist_req, timeout=15) as resp:
+                    raw_hist = resp.read(4 * 1024 * 1024)
+                hist_json = json.loads(raw_hist.decode("utf-8"))
+            except urllib.error.HTTPError as exc:
+                return {
+                    "ok": False,
+                    "code": "comfyui_error",
+                    "error": f"ComfyUI /history returned HTTP {exc.code}: {exc.reason}",
+                    "provider": PROVIDER_LOCAL_COMFYUI,
+                }
+            except (OSError, ValueError, UnicodeDecodeError) as exc:
+                return {
+                    "ok": False,
+                    "code": "comfyui_unavailable",
+                    "error": f"Failed polling ComfyUI history: {exc}",
+                    "provider": PROVIDER_LOCAL_COMFYUI,
+                }
+
+            entry = hist_json.get(prompt_id) if isinstance(hist_json, dict) else None
+            if isinstance(entry, dict):
+                status = entry.get("status")
+                if isinstance(status, dict) and str(status.get("status_str") or "").lower() == "error":
+                    return {
+                        "ok": False,
+                        "code": "comfyui_error",
+                        "error": "ComfyUI workflow execution failed",
+                        "provider": PROVIDER_LOCAL_COMFYUI,
+                    }
+                outputs = entry.get("outputs")
+                if isinstance(outputs, dict):
+                    for node_out in outputs.values():
+                        if not isinstance(node_out, dict):
+                            continue
+                        images = node_out.get("images")
+                        if isinstance(images, list) and images:
+                            if isinstance(images[0], dict):
+                                first_image = images[0]
+                                break
+                    if first_image is not None:
+                        break
+            time.sleep(max(0.01, float(poll_interval_sec)))
+
+        if first_image is None:
+            return {
+                "ok": False,
+                "code": "generation_timeout",
+                "error": "ComfyUI generation timed out waiting for output image",
+                "provider": PROVIDER_LOCAL_COMFYUI,
+            }
+
+        # 3. Validate image metadata and download via /view.
+        try:
+            filename = _sanitize_comfyui_image_part(first_image.get("filename"), allow_empty=False)
+            subfolder = _sanitize_comfyui_image_part(first_image.get("subfolder"), allow_empty=True)
+            img_type = str(first_image.get("type") or "output").strip().lower()
+            if img_type not in ("output", "temp", "input"):
+                img_type = "output"
+        except AvatarPipelineError as exc:
+            return {
+                "ok": False,
+                "code": "comfyui_error",
+                "error": str(exc),
+                "provider": PROVIDER_LOCAL_COMFYUI,
+            }
+
+        qs = urllib.parse.urlencode(
+            {"filename": filename, "subfolder": subfolder, "type": img_type}
+        )
+        view_req = urllib.request.Request(f"{base_url}/view?{qs}", method="GET")
+        try:
+            with opener.open(view_req, timeout=30) as resp:
+                img_bytes = resp.read(MAX_COMFYUI_IMAGE_BYTES + 1)
+        except urllib.error.HTTPError as exc:
+            return {
+                "ok": False,
+                "code": "comfyui_error",
+                "error": f"ComfyUI /view returned HTTP {exc.code}: {exc.reason}",
+                "provider": PROVIDER_LOCAL_COMFYUI,
+            }
+        except OSError as exc:
+            return {
+                "ok": False,
+                "code": "comfyui_unavailable",
+                "error": f"Failed downloading image from ComfyUI: {exc}",
+                "provider": PROVIDER_LOCAL_COMFYUI,
+            }
+
+        if not img_bytes:
+            return {
+                "ok": False,
+                "code": "comfyui_error",
+                "error": "ComfyUI returned an empty image payload",
+                "provider": PROVIDER_LOCAL_COMFYUI,
+            }
+        if len(img_bytes) > MAX_COMFYUI_IMAGE_BYTES:
+            return {
+                "ok": False,
+                "code": "comfyui_error",
+                "error": f"ComfyUI image exceeds the {MAX_COMFYUI_IMAGE_BYTES // (1024 * 1024)} MB cap",
+                "provider": PROVIDER_LOCAL_COMFYUI,
+            }
+
+        ext = pathlib.Path(filename).suffix.lower()
+        if ext not in _ALLOWED_IMAGE_EXTENSIONS:
+            ext = ".png"
+        raw_path = work_dir / f"comfyui{ext}"
+        raw_path.write_bytes(img_bytes)
+
+        encoded = _encode_webp(raw_path, out_path, size)
+        if not encoded.get("ok"):
+            return {**encoded, "provider": PROVIDER_LOCAL_COMFYUI}
+        return {"ok": True, "provider": PROVIDER_LOCAL_COMFYUI, "encoder": encoded.get("encoder")}
+    finally:
+        # CRITICAL: Always release ComfyUI VRAM so it never camps on the RTX 5090.
+        _free_comfyui_vram(base_url, opener)
+        shutil.rmtree(work_dir, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
 # Generation
 # ---------------------------------------------------------------------------
 
@@ -1210,6 +2030,8 @@ def generate_alpha_avatar(
     generator_fn: Callable[..., dict] | None = None,
     style_words: Sequence[str] | None = None,
     prompt_override: str | None = None,
+    custom_prompt: str | None = None,
+    is_basalt_busy_fn: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """Generate (or serve from cache) one Alpha's 512x512 WebP avatar.
 
@@ -1220,6 +2042,8 @@ def generate_alpha_avatar(
       ``auto_pfp_disabled``. ``force=True`` (a Human pressing regenerate, or an
       Alpha regenerating its own portrait) is the explicit single-Alpha bypass.
     * ``style_words`` overrides the configured words for this one render.
+    * ``custom_prompt`` (up to 750 chars) overrides ``alpha_custom_prompts[handle]``
+      from config and still appends global ``style_words``.
     * The generator's reported provider is checked against
       ``ALLOWED_IMAGE_PROVIDERS`` *after* it runs, so a callback that reached for
       OpenRouter is refused rather than cached.
@@ -1254,8 +2078,30 @@ def generate_alpha_avatar(
     styles = sanitize_style_words(
         style_words if style_words is not None else config["style_words"]
     )
-    prompt = str(prompt_override).strip() if prompt_override else derive_alpha_pfp_prompt(alpha_rec or {}, styles)
-    generate = generator_fn or default_generator
+    if prompt_override:
+        prompt = str(prompt_override).strip()
+    else:
+        effective_custom = (
+            custom_prompt
+            if custom_prompt is not None
+            else (config.get("alpha_custom_prompts") or {}).get(handle, "")
+        )
+        prompt = derive_alpha_pfp_prompt(alpha_rec or {}, styles, custom_prompt=str(effective_custom or ""))
+
+    use_comfyui = (
+        generator_fn is None
+        and config.get("image_provider") == PROVIDER_LOCAL_COMFYUI
+    )
+    if generator_fn is not None:
+        generate = generator_fn
+    elif use_comfyui:
+        def _run_comfy(p: str, op: pathlib.Path, sz: int) -> dict[str, Any]:
+            return comfyui_generator(
+                p, op, sz, config=config, is_basalt_busy_fn=is_basalt_busy_fn,
+            )
+        generate = _run_comfy
+    else:
+        generate = default_generator
 
     # Pre-lock fast-fail (wp-l4a.5): the real default generator cannot render
     # at all without the `agy` CLI. A guaranteed-immediate failure must not
@@ -1263,7 +2109,7 @@ def generate_alpha_avatar(
     # timestamp, so repeated clicks on a machine without Nano Banana answer
     # 503 instantly instead of stalling one another. Patched generators (the
     # HTTP test harness) are never the real function, so this stays hermetic.
-    if generate is _DEFAULT_GENERATOR_FN and _find_agy_bin() is None:
+    if not use_comfyui and generate is _DEFAULT_GENERATOR_FN and _find_agy_bin() is None:
         return {"handle": handle, **_agy_missing_result()}
 
     with _GEN_LOCK:

@@ -36,7 +36,11 @@
   const MAX_STYLE_WORDS = 3;
   const MAX_STYLE_WORD_CHARS = 32;
   const MAX_USER_UPLOAD_BYTES = 5 * 1024 * 1024;
-  const MAX_USER_PROMPT_CHARS = 240;
+  const MAX_USER_PROMPT_CHARS = 750;
+  const PROVIDER_NANO_BANANA = "antigravity_nano_banana";
+  const PROVIDER_LOCAL_COMFYUI = "local_comfyui";
+  const DEFAULT_COMFYUI_URL = "http://127.0.0.1:8188";
+  const MAX_COMFYUI_WORKFLOW_BYTES = 512 * 1024;
   const STYLE_SWEEP_DEBOUNCE_MS = 2000;
   const ALLOWED_USER_MIMES = new Set(["image/png", "image/jpeg", "image/jpg", "image/webp"]);
   const HANDLE_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
@@ -63,6 +67,13 @@
     max_concurrent: 2,
     min_interval_sec: 15,
     size: 512,
+    image_provider: PROVIDER_NANO_BANANA,
+    comfyui_url: DEFAULT_COMFYUI_URL,
+    comfyui_workflow_json: "",
+    comfyui_workflow_path: "",
+    comfyui_prompt_node: "",
+    comfyui_fallback_to_nano_banana: false,
+    alpha_custom_prompts: {},
     stale_style_handles: [],
     stale_style_count: 0,
   };
@@ -99,6 +110,15 @@
   let _userStatusMsg = "";
   let _userStatusKind = "";
   let _userPromptDraft = "";
+  let _comfyStatusMsg = "";
+  let _comfyStatusKind = "";
+  let _comfyUrlDraft = "";
+  let _comfyWorkflowDraft = "";
+  let _comfyPromptNodeDraft = "";
+  let _selectedAlphaPromptHandle = "";
+  let _alphaPromptDrafts = {};
+  let _alphaPromptStatusMsg = "";
+  let _alphaPromptStatusKind = "";
 
   // ---------------------------------------------------------------------------
   // Environment & pure helpers
@@ -239,9 +259,33 @@
       max_concurrent: _config.max_concurrent,
       min_interval_sec: _config.min_interval_sec,
       size: _config.size,
+      image_provider: _config.image_provider || PROVIDER_NANO_BANANA,
+      comfyui_url: _config.comfyui_url || DEFAULT_COMFYUI_URL,
+      comfyui_workflow_json: _config.comfyui_workflow_json || "",
+      comfyui_workflow_path: _config.comfyui_workflow_path || "",
+      comfyui_prompt_node: _config.comfyui_prompt_node || "",
+      comfyui_fallback_to_nano_banana: Boolean(_config.comfyui_fallback_to_nano_banana),
+      alpha_custom_prompts: Object.assign({}, _config.alpha_custom_prompts || {}),
       stale_style_handles: Array.isArray(_config.stale_style_handles) ? _config.stale_style_handles.slice() : [],
       stale_style_count: typeof _config.stale_style_count === "number" ? _config.stale_style_count : 0,
     };
+  }
+
+  function sanitizeUserPrompt(raw) {
+    if (raw === null || raw === undefined) return "";
+    let text = String(raw).replace(HTML_TAG_RE, " ");
+    text = stripControlChars(text).replace(WS_RE, " ").trim();
+    return text.slice(0, MAX_USER_PROMPT_CHARS).trim();
+  }
+
+  function setComfyStatus(msg, kind) {
+    _comfyStatusMsg = String(msg || "");
+    _comfyStatusKind = String(kind || "");
+  }
+
+  function setAlphaPromptStatus(msg, kind) {
+    _alphaPromptStatusMsg = String(msg || "");
+    _alphaPromptStatusKind = String(kind || "");
   }
 
   function styleWordsEqual(a, b) {
@@ -419,6 +463,36 @@
     if (typeof src.size === "number" && !isNaN(src.size)) {
       _config.size = src.size;
     }
+    if (src.image_provider === PROVIDER_NANO_BANANA || src.image_provider === PROVIDER_LOCAL_COMFYUI) {
+      _config.image_provider = src.image_provider;
+    }
+    if (typeof src.comfyui_url === "string" && src.comfyui_url.trim()) {
+      _config.comfyui_url = src.comfyui_url.trim();
+      _comfyUrlDraft = _config.comfyui_url;
+    }
+    if (typeof src.comfyui_workflow_json === "string") {
+      _config.comfyui_workflow_json = src.comfyui_workflow_json;
+      _comfyWorkflowDraft = src.comfyui_workflow_json;
+    }
+    if (typeof src.comfyui_workflow_path === "string") {
+      _config.comfyui_workflow_path = src.comfyui_workflow_path;
+    }
+    if (typeof src.comfyui_prompt_node === "string") {
+      _config.comfyui_prompt_node = src.comfyui_prompt_node;
+      _comfyPromptNodeDraft = src.comfyui_prompt_node;
+    }
+    if (typeof src.comfyui_fallback_to_nano_banana === "boolean") {
+      _config.comfyui_fallback_to_nano_banana = src.comfyui_fallback_to_nano_banana;
+    }
+    if (src.alpha_custom_prompts && typeof src.alpha_custom_prompts === "object" && !Array.isArray(src.alpha_custom_prompts)) {
+      const cleaned = {};
+      Object.keys(src.alpha_custom_prompts).forEach(function (k) {
+        const slug = normalizeHandle(k);
+        const val = sanitizeUserPrompt(src.alpha_custom_prompts[k]);
+        if (slug && val) cleaned[slug] = val;
+      });
+      _config.alpha_custom_prompts = cleaned;
+    }
     if (Array.isArray(src.stale_style_handles)) {
       _config.stale_style_handles = src.stale_style_handles
         .map(normalizeHandle)
@@ -464,6 +538,35 @@
     }
     if (patch && Object.prototype.hasOwnProperty.call(patch, "style_words")) {
       body.style_words = sanitizeStyleWords(patch.style_words);
+    }
+    if (patch && Object.prototype.hasOwnProperty.call(patch, "image_provider")) {
+      body.image_provider = String(patch.image_provider || "").trim().toLowerCase();
+    }
+    if (patch && Object.prototype.hasOwnProperty.call(patch, "comfyui_url")) {
+      body.comfyui_url = String(patch.comfyui_url || "").trim();
+    }
+    if (patch && Object.prototype.hasOwnProperty.call(patch, "comfyui_workflow_json")) {
+      body.comfyui_workflow_json = typeof patch.comfyui_workflow_json === "string"
+        ? patch.comfyui_workflow_json
+        : JSON.stringify(patch.comfyui_workflow_json || "");
+    }
+    if (patch && Object.prototype.hasOwnProperty.call(patch, "comfyui_workflow_path")) {
+      body.comfyui_workflow_path = String(patch.comfyui_workflow_path || "").trim();
+    }
+    if (patch && Object.prototype.hasOwnProperty.call(patch, "comfyui_prompt_node")) {
+      body.comfyui_prompt_node = String(patch.comfyui_prompt_node || "").trim();
+    }
+    if (patch && typeof patch.comfyui_fallback_to_nano_banana === "boolean") {
+      body.comfyui_fallback_to_nano_banana = patch.comfyui_fallback_to_nano_banana;
+    }
+    if (patch && patch.alpha_custom_prompts && typeof patch.alpha_custom_prompts === "object" && !Array.isArray(patch.alpha_custom_prompts)) {
+      const nextPrompts = {};
+      Object.keys(patch.alpha_custom_prompts).forEach(function (k) {
+        const slug = normalizeHandle(k);
+        const val = sanitizeUserPrompt(patch.alpha_custom_prompts[k]);
+        if (slug && val) nextPrompts[slug] = val;
+      });
+      body.alpha_custom_prompts = nextPrompts;
     }
     if (!Object.keys(body).length) {
       return Promise.resolve({ ok: false, error: "Nothing to update" });
@@ -1345,6 +1448,9 @@
     }
 
     // Per-Alpha gallery
+    mount.appendChild(buildProviderPanel(doc));
+    mount.appendChild(buildAlphaPromptEditor(doc));
+
     const galleryHead = makeEl(doc, "div", "aspfp-gallery-head");
     const alphas = getAlphasList();
     galleryHead.appendChild(makeEl(doc, "span", "aspfp-row-label", "Alpha Portrait Gallery (" + alphas.length + ")"));
@@ -1437,6 +1543,357 @@
       try { chipInput.focus(); } catch (_) {}
     }
     return mount;
+  }
+
+  function buildProviderPanel(doc) {
+    const wrap = makeEl(doc, "div", "aspfp-provider-panel");
+    wrap.setAttribute("id", "aspfpProviderPanel");
+    wrap.setAttribute("data-setting-row", "alpha-pfp-provider");
+
+    const row = makeEl(doc, "div", "aspfp-row aspfp-provider-row");
+    const lblWrap = makeEl(doc, "div", "");
+    const lbl = makeEl(doc, "label", "aspfp-row-label", "Image Provider ($0 Local / Plan Quota)");
+    lbl.setAttribute("for", "aspfpProviderSelect");
+    lblWrap.appendChild(lbl);
+    lblWrap.appendChild(makeEl(
+      doc,
+      "div",
+      "aspfp-row-sub",
+      "Paid external APIs (OpenRouter, OpenAI, Claude) are strictly blocked. Choose Antigravity Nano Banana or a local/LAN ComfyUI server."
+    ));
+    row.appendChild(lblWrap);
+
+    const select = doc.createElement("select");
+    select.id = "aspfpProviderSelect";
+    select.className = "aspfp-select";
+    select.disabled = _patchBusy;
+    const optNano = doc.createElement("option");
+    optNano.value = PROVIDER_NANO_BANANA;
+    optNano.textContent = "Antigravity Nano Banana ($0)";
+    const optComfy = doc.createElement("option");
+    optComfy.value = PROVIDER_LOCAL_COMFYUI;
+    optComfy.textContent = "Local ComfyUI (Krea2 / Custom Workflow)";
+    select.appendChild(optNano);
+    select.appendChild(optComfy);
+    select.value = (_config.image_provider === PROVIDER_LOCAL_COMFYUI)
+      ? PROVIDER_LOCAL_COMFYUI
+      : PROVIDER_NANO_BANANA;
+    select.addEventListener("change", function () {
+      const next = select.value === PROVIDER_LOCAL_COMFYUI ? PROVIDER_LOCAL_COMFYUI : PROVIDER_NANO_BANANA;
+      setComfyStatus(next === PROVIDER_LOCAL_COMFYUI ? "Switched to Local ComfyUI." : "Switched to Nano Banana.", "");
+      patchConfig({ image_provider: next });
+    });
+    row.appendChild(select);
+    wrap.appendChild(row);
+
+    if (_config.image_provider === PROVIDER_LOCAL_COMFYUI) {
+      const panel = makeEl(doc, "div", "aspfp-comfy-panel");
+      panel.setAttribute("id", "aspfpComfyPanel");
+
+      const note = makeEl(doc, "div", "aspfp-comfy-vram-note");
+      note.setAttribute("id", "aspfpComfyVramNote");
+      note.setAttribute("role", "note");
+      note.appendChild(makeEl(doc, "strong", "", "VRAM Guard: "));
+      note.appendChild(makeEl(
+        doc,
+        "span",
+        "",
+        "ComfyUI runs only when local Basalt is idle (RTX 5090 protection) and always calls POST /free afterward to release VRAM. Loopback, RFC1918 LAN, and Tailscale IPs only."
+      ));
+      panel.appendChild(note);
+
+      const grid = makeEl(doc, "div", "aspfp-comfy-grid");
+
+      const urlField = makeEl(doc, "div", "aspfp-field");
+      const urlLbl = makeEl(doc, "label", "aspfp-field-label", "ComfyUI URL");
+      urlLbl.setAttribute("for", "aspfpComfyUrlInput");
+      urlField.appendChild(urlLbl);
+      const urlInput = doc.createElement("input");
+      urlInput.type = "url";
+      urlInput.id = "aspfpComfyUrlInput";
+      urlInput.className = "aspfp-input";
+      urlInput.placeholder = DEFAULT_COMFYUI_URL;
+      urlInput.value = _comfyUrlDraft || _config.comfyui_url || DEFAULT_COMFYUI_URL;
+      urlInput.disabled = _patchBusy;
+      urlInput.addEventListener("input", function () {
+        _comfyUrlDraft = String(urlInput.value || "");
+      });
+      urlField.appendChild(urlInput);
+      grid.appendChild(urlField);
+
+      const nodeField = makeEl(doc, "div", "aspfp-field");
+      const nodeLbl = makeEl(doc, "label", "aspfp-field-label", "Positive Prompt Node (optional)");
+      nodeLbl.setAttribute("for", "aspfpComfyPromptNodeInput");
+      nodeField.appendChild(nodeLbl);
+      const nodeInput = doc.createElement("input");
+      nodeInput.type = "text";
+      nodeInput.id = "aspfpComfyPromptNodeInput";
+      nodeInput.className = "aspfp-input";
+      nodeInput.placeholder = "Auto-detect or {{PROMPT}} (e.g. 6 or 6.text)";
+      nodeInput.value = _comfyPromptNodeDraft !== "" ? _comfyPromptNodeDraft : (_config.comfyui_prompt_node || "");
+      nodeInput.disabled = _patchBusy;
+      nodeInput.addEventListener("input", function () {
+        _comfyPromptNodeDraft = String(nodeInput.value || "");
+      });
+      nodeField.appendChild(nodeInput);
+      grid.appendChild(nodeField);
+      panel.appendChild(grid);
+
+      const wfField = makeEl(doc, "div", "aspfp-field");
+      const wfHead = makeEl(doc, "div", "aspfp-field-head");
+      const wfLbl = makeEl(doc, "label", "aspfp-field-label", "API-Format Workflow JSON (max 512 KB)");
+      wfLbl.setAttribute("for", "aspfpComfyWorkflowInput");
+      wfHead.appendChild(wfLbl);
+
+      const fileInput = doc.createElement("input");
+      fileInput.type = "file";
+      fileInput.id = "aspfpComfyWorkflowFile";
+      fileInput.className = "aspfp-user-file-input";
+      fileInput.accept = "application/json,.json";
+      fileInput.addEventListener("change", function () {
+        const file = fileInput.files && fileInput.files[0];
+        if (!file) return;
+        if (file.size > MAX_COMFYUI_WORKFLOW_BYTES) {
+          setComfyStatus("Workflow file exceeds 512 KB limit.", "error");
+          renderSettingsCard();
+          return;
+        }
+        const w = winOf();
+        const Reader = (w && w.FileReader) || (typeof FileReader !== "undefined" ? FileReader : null);
+        if (!Reader) return;
+        const reader = new Reader();
+        reader.onload = function () {
+          const text = String(reader.result || "");
+          _comfyWorkflowDraft = text;
+          wfInput.value = text;
+          setComfyStatus("Loaded workflow JSON from " + (file.name || "file") + ". Click Save ComfyUI Settings.", "ok");
+          const msgEl = doc.getElementById ? doc.getElementById("aspfpComfyStatus") : null;
+          if (msgEl) {
+            msgEl.textContent = _comfyStatusMsg;
+            msgEl.className = "aspfp-inline-msg is-ok";
+          }
+        };
+        reader.readAsText(file);
+        fileInput.value = "";
+      });
+      wfHead.appendChild(fileInput);
+
+      const loadFileBtn = makeEl(doc, "button", "aspfp-btn aspfp-btn-sm", "Load .json");
+      loadFileBtn.type = "button";
+      loadFileBtn.id = "aspfpComfyLoadFileBtn";
+      loadFileBtn.disabled = _patchBusy;
+      loadFileBtn.addEventListener("click", function () {
+        if (typeof fileInput.click === "function") fileInput.click();
+      });
+      wfHead.appendChild(loadFileBtn);
+      wfField.appendChild(wfHead);
+
+      const wfInput = doc.createElement("textarea");
+      wfInput.id = "aspfpComfyWorkflowInput";
+      wfInput.className = "aspfp-textarea";
+      wfInput.rows = 5;
+      wfInput.placeholder = '{"6":{"class_type":"CLIPTextEncode","inputs":{"text":"{{PROMPT}}"}}}';
+      wfInput.value = _comfyWorkflowDraft !== "" ? _comfyWorkflowDraft : (_config.comfyui_workflow_json || "");
+      wfInput.disabled = _patchBusy;
+      wfInput.addEventListener("input", function () {
+        _comfyWorkflowDraft = String(wfInput.value || "");
+      });
+      wfField.appendChild(wfInput);
+      panel.appendChild(wfField);
+
+      const footer = makeEl(doc, "div", "aspfp-comfy-footer");
+      const fbLabel = makeEl(doc, "label", "aspfp-checkbox-label");
+      fbLabel.setAttribute("for", "aspfpComfyFallbackChk");
+      const fbChk = doc.createElement("input");
+      fbChk.type = "checkbox";
+      fbChk.id = "aspfpComfyFallbackChk";
+      fbChk.checked = Boolean(_config.comfyui_fallback_to_nano_banana);
+      fbChk.disabled = _patchBusy;
+      fbChk.addEventListener("change", function () {
+        patchConfig({ comfyui_fallback_to_nano_banana: Boolean(fbChk.checked) });
+      });
+      fbLabel.appendChild(fbChk);
+      fbLabel.appendChild(makeEl(doc, "span", "", "Fall back to Nano Banana if Basalt is busy"));
+      footer.appendChild(fbLabel);
+
+      const saveBtn = makeEl(doc, "button", "aspfp-btn aspfp-btn-primary aspfp-btn-sm", "Save ComfyUI Settings");
+      saveBtn.type = "button";
+      saveBtn.id = "aspfpComfySaveBtn";
+      saveBtn.disabled = _patchBusy;
+      saveBtn.addEventListener("click", function () {
+        const nextUrl = String(urlInput.value || "").trim() || DEFAULT_COMFYUI_URL;
+        const nextNode = String(nodeInput.value || "").trim();
+        const nextWf = String(wfInput.value || "").trim();
+        if (nextWf.length > MAX_COMFYUI_WORKFLOW_BYTES) {
+          setComfyStatus("Workflow JSON exceeds the 512 KB cap.", "error");
+          renderSettingsCard();
+          return;
+        }
+        patchConfig({
+          image_provider: PROVIDER_LOCAL_COMFYUI,
+          comfyui_url: nextUrl,
+          comfyui_prompt_node: nextNode,
+          comfyui_workflow_json: nextWf,
+          comfyui_fallback_to_nano_banana: Boolean(fbChk.checked),
+        }).then(function (res) {
+          if (res && res.ok) {
+            setComfyStatus("ComfyUI settings saved.", "ok");
+          } else {
+            setComfyStatus((res && res.error) || "Could not save ComfyUI settings.", "error");
+          }
+          renderSettingsCard();
+        });
+      });
+      footer.appendChild(saveBtn);
+      panel.appendChild(footer);
+
+      const statusEl = makeEl(
+        doc,
+        "div",
+        "aspfp-inline-msg" + (_comfyStatusKind ? (" is-" + _comfyStatusKind) : ""),
+        _comfyStatusMsg
+      );
+      statusEl.setAttribute("id", "aspfpComfyStatus");
+      statusEl.setAttribute("role", "status");
+      statusEl.setAttribute("aria-live", "polite");
+      panel.appendChild(statusEl);
+
+      wrap.appendChild(panel);
+    }
+
+    return wrap;
+  }
+
+  function buildAlphaPromptEditor(doc) {
+    const alphas = getAlphasList();
+    const wrap = makeEl(doc, "div", "aspfp-alpha-prompt-panel");
+    wrap.setAttribute("id", "aspfpAlphaPromptPanel");
+
+    const head = makeEl(doc, "div", "aspfp-field-head");
+    const lbl = makeEl(doc, "label", "aspfp-row-label", "Per-Alpha Custom Prompt Override (optional)");
+    lbl.setAttribute("for", "aspfpAlphaPromptInput");
+    head.appendChild(lbl);
+
+    const handleOptions = alphas.map(function (rec) {
+      return normalizeHandle(rec && rec.handle);
+    }).filter(Boolean);
+    if (!_selectedAlphaPromptHandle && handleOptions.length) {
+      _selectedAlphaPromptHandle = handleOptions[0];
+    }
+
+    const activeHandle = _selectedAlphaPromptHandle;
+    const savedPrompt = (activeHandle && _config.alpha_custom_prompts && _config.alpha_custom_prompts[activeHandle]) || "";
+    const currentDraft = (activeHandle && Object.prototype.hasOwnProperty.call(_alphaPromptDrafts, activeHandle))
+      ? _alphaPromptDrafts[activeHandle]
+      : savedPrompt;
+
+    const countEl = makeEl(
+      doc,
+      "span",
+      "aspfp-char-count",
+      String(currentDraft.length) + " / " + MAX_USER_PROMPT_CHARS
+    );
+    countEl.setAttribute("id", "aspfpAlphaPromptCount");
+    head.appendChild(countEl);
+    wrap.appendChild(head);
+
+    const controls = makeEl(doc, "div", "aspfp-alpha-prompt-controls");
+    const select = doc.createElement("select");
+    select.id = "aspfpAlphaPromptSelect";
+    select.className = "aspfp-select";
+    select.disabled = _patchBusy || !handleOptions.length;
+    if (!handleOptions.length) {
+      const emptyOpt = doc.createElement("option");
+      emptyOpt.value = "";
+      emptyOpt.textContent = "No Alphas loaded";
+      select.appendChild(emptyOpt);
+    } else {
+      handleOptions.forEach(function (h) {
+        const opt = doc.createElement("option");
+        opt.value = h;
+        opt.textContent = "@" + h;
+        select.appendChild(opt);
+      });
+      select.value = activeHandle;
+    }
+    select.addEventListener("change", function () {
+      _selectedAlphaPromptHandle = normalizeHandle(select.value);
+      setAlphaPromptStatus("", "");
+      renderSettingsCard();
+    });
+    controls.appendChild(select);
+
+    const saveBtn = makeEl(doc, "button", "aspfp-btn aspfp-btn-primary aspfp-btn-sm", "Save Override");
+    saveBtn.type = "button";
+    saveBtn.id = "aspfpAlphaPromptSaveBtn";
+    saveBtn.disabled = _patchBusy || !activeHandle;
+    const clearBtn = makeEl(doc, "button", "aspfp-btn aspfp-btn-sm", "Clear Override");
+    clearBtn.type = "button";
+    clearBtn.id = "aspfpAlphaPromptClearBtn";
+    clearBtn.disabled = _patchBusy || !activeHandle;
+    controls.appendChild(saveBtn);
+    controls.appendChild(clearBtn);
+    wrap.appendChild(controls);
+
+    const textarea = doc.createElement("textarea");
+    textarea.id = "aspfpAlphaPromptInput";
+    textarea.className = "aspfp-textarea";
+    textarea.rows = 3;
+    textarea.maxLength = MAX_USER_PROMPT_CHARS;
+    textarea.placeholder = "Optional custom portrait prompt for this Alpha (global style words still apply)…";
+    textarea.value = currentDraft;
+    textarea.disabled = _patchBusy || !activeHandle;
+    textarea.addEventListener("input", function () {
+      const val = String(textarea.value || "").slice(0, MAX_USER_PROMPT_CHARS);
+      if (activeHandle) _alphaPromptDrafts[activeHandle] = val;
+      countEl.textContent = String(val.length) + " / " + MAX_USER_PROMPT_CHARS;
+    });
+    wrap.appendChild(textarea);
+
+    saveBtn.addEventListener("click", function () {
+      if (!activeHandle) return;
+      const nextMap = Object.assign({}, _config.alpha_custom_prompts || {});
+      const cleaned = sanitizeUserPrompt(textarea.value);
+      if (cleaned) {
+        nextMap[activeHandle] = cleaned;
+      } else {
+        delete nextMap[activeHandle];
+      }
+      _alphaPromptDrafts[activeHandle] = cleaned;
+      patchConfig({ alpha_custom_prompts: nextMap }).then(function (res) {
+        if (res && res.ok) {
+          setAlphaPromptStatus(cleaned ? ("Saved custom prompt for @" + activeHandle + ".") : ("Cleared custom prompt for @" + activeHandle + "."), "ok");
+        } else {
+          setAlphaPromptStatus((res && res.error) || "Failed to save custom prompt.", "error");
+        }
+        renderSettingsCard();
+      });
+    });
+
+    clearBtn.addEventListener("click", function () {
+      if (!activeHandle) return;
+      const nextMap = Object.assign({}, _config.alpha_custom_prompts || {});
+      delete nextMap[activeHandle];
+      _alphaPromptDrafts[activeHandle] = "";
+      patchConfig({ alpha_custom_prompts: nextMap }).then(function (res) {
+        if (res && res.ok) {
+          setAlphaPromptStatus("Cleared custom prompt for @" + activeHandle + ".", "ok");
+        }
+        renderSettingsCard();
+      });
+    });
+
+    const msgEl = makeEl(
+      doc,
+      "div",
+      "aspfp-inline-msg" + (_alphaPromptStatusKind ? (" is-" + _alphaPromptStatusKind) : ""),
+      _alphaPromptStatusMsg
+    );
+    msgEl.setAttribute("id", "aspfpAlphaPromptStatus");
+    msgEl.setAttribute("aria-live", "polite");
+    wrap.appendChild(msgEl);
+
+    return wrap;
   }
 
   function buildUserPfpCard(doc) {
@@ -1538,19 +1995,31 @@
     });
     controls.appendChild(uploadBtn);
 
-    const promptInput = doc.createElement("input");
-    promptInput.type = "text";
+    const promptWrap = makeEl(doc, "div", "aspfp-prompt-field");
+    const promptInput = doc.createElement("textarea");
     promptInput.id = "aspfpUserPromptInput";
-    promptInput.className = "aspfp-user-prompt-input";
-    promptInput.placeholder = "Optional portrait cues (e.g. glasses, warm studio light)…";
+    promptInput.className = "aspfp-user-prompt-input aspfp-textarea";
+    promptInput.rows = 2;
+    promptInput.placeholder = "Optional portrait cues (e.g. glasses, warm studio light, editorial lighting)…";
     promptInput.maxLength = MAX_USER_PROMPT_CHARS;
     promptInput.autocomplete = "off";
     promptInput.disabled = _userBusy;
     promptInput.value = _userPromptDraft;
+
+    const userCount = makeEl(
+      doc,
+      "span",
+      "aspfp-char-count",
+      String(_userPromptDraft.length) + " / " + MAX_USER_PROMPT_CHARS
+    );
+    userCount.setAttribute("id", "aspfpUserPromptCount");
     promptInput.addEventListener("input", function () {
-      _userPromptDraft = String(promptInput.value || "");
+      _userPromptDraft = String(promptInput.value || "").slice(0, MAX_USER_PROMPT_CHARS);
+      userCount.textContent = String(_userPromptDraft.length) + " / " + MAX_USER_PROMPT_CHARS;
     });
-    controls.appendChild(promptInput);
+    promptWrap.appendChild(promptInput);
+    promptWrap.appendChild(userCount);
+    controls.appendChild(promptWrap);
 
     const genBtn = makeEl(
       doc,
@@ -1989,6 +2458,13 @@
       max_concurrent: 2,
       min_interval_sec: 15,
       size: 512,
+      image_provider: PROVIDER_NANO_BANANA,
+      comfyui_url: DEFAULT_COMFYUI_URL,
+      comfyui_workflow_json: "",
+      comfyui_workflow_path: "",
+      comfyui_prompt_node: "",
+      comfyui_fallback_to_nano_banana: false,
+      alpha_custom_prompts: {},
       stale_style_handles: [],
       stale_style_count: 0,
     };
@@ -2018,6 +2494,15 @@
     _userStatusMsg = "";
     _userStatusKind = "";
     _userPromptDraft = "";
+    _comfyStatusMsg = "";
+    _comfyStatusKind = "";
+    _comfyUrlDraft = "";
+    _comfyWorkflowDraft = "";
+    _comfyPromptNodeDraft = "";
+    _selectedAlphaPromptHandle = "";
+    _alphaPromptDrafts = {};
+    _alphaPromptStatusMsg = "";
+    _alphaPromptStatusKind = "";
     _cfg = { doc: null, win: null, getState: null, fetchImpl: null, styleSweepDebounceMs: STYLE_SWEEP_DEBOUNCE_MS };
     _booted = false;
   }
@@ -2042,6 +2527,9 @@
     USER_AVATAR_SELECTOR: USER_AVATAR_SELECTOR,
     MAX_STYLE_WORDS: MAX_STYLE_WORDS,
     MAX_STYLE_WORD_CHARS: MAX_STYLE_WORD_CHARS,
+    MAX_USER_PROMPT_CHARS: MAX_USER_PROMPT_CHARS,
+    PROVIDER_NANO_BANANA: PROVIDER_NANO_BANANA,
+    PROVIDER_LOCAL_COMFYUI: PROVIDER_LOCAL_COMFYUI,
     STYLE_SWEEP_DEBOUNCE_MS: STYLE_SWEEP_DEBOUNCE_MS,
     esc: esc,
     normalizeHandle: normalizeHandle,

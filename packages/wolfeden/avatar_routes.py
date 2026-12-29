@@ -60,6 +60,7 @@ _CONFIG_SEGMENT = "avatar-config"
 _REGENERATE_ALL_SEGMENT = "regenerate-all"
 _DATA_URL_RE = re.compile(r"^data:([^;,]+);base64,(.*)$", re.IGNORECASE | re.DOTALL)
 _MAX_UPLOAD_JSON_BYTES = 8_000_000
+_MAX_CONFIG_PATCH_BYTES = 700_000
 
 
 # ---------------------------------------------------------------------------
@@ -202,7 +203,11 @@ def _send_pipeline_error(handler, outcome: dict) -> None:
     if code == "auto_pfp_disabled":
         handler._json(403, {"ok": False, "error": error, "code": code})
         return
+    if code == "comfyui_basalt_busy":
+        handler._json(409, {"ok": False, "error": error, "code": code})
+        return
     if code in ("nano_banana_unavailable", "nano_banana_unsupported",
+                "comfyui_unavailable", "comfyui_error",
                 "webp_encoder_unavailable", "generation_timeout"):
         handler._json(503, {"ok": False, "error": error, "code": code})
         return
@@ -210,6 +215,8 @@ def _send_pipeline_error(handler, outcome: dict) -> None:
         handler._json(413, {"ok": False, "error": error, "code": code})
         return
     if code in ("openrouter_image_gen_forbidden", "invalid_handle", "too_many_style_words",
+                "invalid_comfyui_url", "comfyui_workflow_missing", "comfyui_workflow_invalid",
+                "comfyui_prompt_node_invalid",
                 "invalid_body", "unsupported_image_type", "invalid_image_data", "invalid_path"):
         handler._json(400, {"ok": False, "error": error, "code": code})
         return
@@ -386,11 +393,11 @@ def handle_patch_avatar(handler, path: str, parts: list, query, *, srv=None) -> 
     except (TypeError, ValueError):
         content_length = 0
     try:
-        payload = handler._read_json_body(max_bytes=100_000)
+        payload = handler._read_json_body(max_bytes=_MAX_CONFIG_PATCH_BYTES)
     except (ValueError, UnicodeDecodeError):
-        if content_length > 100_000:
+        if content_length > _MAX_CONFIG_PATCH_BYTES:
             try:
-                handler._drain_unread_body(max_bytes=100_000)
+                handler._drain_unread_body(max_bytes=_MAX_CONFIG_PATCH_BYTES)
             except Exception:
                 pass
         handler._json(400, {"ok": False, "error": "invalid JSON body", "code": "invalid_body"})
@@ -413,10 +420,92 @@ def handle_patch_avatar(handler, path: str, parts: list, query, *, srv=None) -> 
         return True
     if style_words is not None:
         patch["style_words"] = style_words
+
+    if "image_provider" in payload:
+        try:
+            patch["image_provider"] = _ap.assert_provider_allowed(payload.get("image_provider"))
+        except _ap.AvatarProviderForbiddenError as exc:
+            handler._json(400, {
+                "ok": False,
+                "error": str(exc),
+                "code": "openrouter_image_gen_forbidden",
+            })
+            return True
+
+    if "comfyui_url" in payload:
+        try:
+            patch["comfyui_url"] = _ap.validate_comfyui_url(payload.get("comfyui_url"))
+        except _ap.AvatarPipelineError as exc:
+            handler._json(400, {
+                "ok": False,
+                "error": str(exc),
+                "code": "invalid_comfyui_url",
+            })
+            return True
+
+    if "comfyui_workflow_json" in payload:
+        try:
+            _, wf_str = _ap.validate_comfyui_workflow_json(payload.get("comfyui_workflow_json"))
+            patch["comfyui_workflow_json"] = wf_str
+        except _ap.AvatarPipelineError as exc:
+            handler._json(400, {
+                "ok": False,
+                "error": str(exc),
+                "code": "comfyui_workflow_invalid",
+            })
+            return True
+
+    if "comfyui_workflow_path" in payload:
+        try:
+            patch["comfyui_workflow_path"] = _ap.validate_comfyui_workflow_path(
+                payload.get("comfyui_workflow_path")
+            )
+        except _ap.AvatarPipelineError as exc:
+            handler._json(400, {
+                "ok": False,
+                "error": str(exc),
+                "code": "comfyui_workflow_invalid",
+            })
+            return True
+
+    if "comfyui_prompt_node" in payload:
+        try:
+            patch["comfyui_prompt_node"] = _ap.sanitize_comfyui_prompt_node(
+                payload.get("comfyui_prompt_node")
+            )
+        except _ap.AvatarPipelineError as exc:
+            handler._json(400, {
+                "ok": False,
+                "error": str(exc),
+                "code": "comfyui_prompt_node_invalid",
+            })
+            return True
+
+    if "comfyui_fallback_to_nano_banana" in payload:
+        raw_fb = payload.get("comfyui_fallback_to_nano_banana")
+        if isinstance(raw_fb, str):
+            patch["comfyui_fallback_to_nano_banana"] = raw_fb.strip().lower() in ("1", "true", "yes", "on")
+        else:
+            patch["comfyui_fallback_to_nano_banana"] = bool(raw_fb)
+
+    if "alpha_custom_prompts" in payload:
+        raw_prompts = payload.get("alpha_custom_prompts")
+        if raw_prompts is None:
+            patch["alpha_custom_prompts"] = {}
+        elif not isinstance(raw_prompts, dict):
+            handler._json(400, {
+                "ok": False,
+                "error": "alpha_custom_prompts must be an object mapping handle -> prompt",
+                "code": "invalid_body",
+            })
+            return True
+        else:
+            patch["alpha_custom_prompts"] = _ap.sanitize_alpha_custom_prompts(raw_prompts)
+
     if not patch:
         handler._json(400, {
             "ok": False,
-            "error": "provide alpha_auto_pfp_enabled and/or style_words",
+            "error": "provide at least one valid avatar config field",
             "code": "invalid_body",
         })
         return True
@@ -433,6 +522,8 @@ def handle_patch_avatar(handler, path: str, parts: list, query, *, srv=None) -> 
             **config,
             "avatars_dir": str(_ap.get_avatars_dir()),
             "size": _ap.AVATAR_SIZE,
+            "max_user_prompt_chars": _ap.MAX_USER_PROMPT_CHARS,
+            "allowed_image_providers": sorted(_ap.ALLOWED_IMAGE_PROVIDERS),
             "stale_style_handles": stale_handles,
             "stale_style_count": len(stale_handles),
         },
@@ -694,11 +785,15 @@ def handle_post_avatar(handler, path: str, parts: list, query, *, srv=None) -> b
     if style_err is not None:
         handler._json(400, style_err)
         return True
+    custom_prompt = None
+    if isinstance(payload, dict) and "prompt" in payload:
+        custom_prompt = str(payload.get("prompt") or "")
     try:
         outcome = _ap.generate_alpha_avatar(
             _find_alpha(srv, handle),
             force=True,
             style_words=style_words,
+            custom_prompt=custom_prompt,
         )
     except _ap.AvatarProviderForbiddenError as exc:
         handler._json(400, {"ok": False, "error": str(exc),
