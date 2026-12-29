@@ -1025,6 +1025,12 @@ def handle_patch_remote_nodes(handler: Any, path: str, parts: list[str], *, srv:
             fallback_route=existing.fallback_route,
             allowed_hosts=(),
             memory_gb=memory_gb,
+            # wp-pi2.2: carry the routing fields through a PATCH. This handler
+            # rebuilds the spec field by field, so omitting them would silently
+            # reset an operator's priority / model_id (set in the registry file)
+            # back to the defaults on every edit.
+            priority=existing.priority,
+            model_id=existing.model_id,
         )
         saved = router.register_node(updated, persist=True)
     except (_reg.RemoteNodeUrlError, ValueError) as exc:

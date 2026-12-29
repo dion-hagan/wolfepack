@@ -18,12 +18,12 @@ import (
 // Spillover/denial reason constants recorded in <run_id>.meta.json when a
 // local-basalt slot cannot be acquired or a spillover candidate is skipped.
 const (
-	SpilloverReasonCapReached            = "local_basalt_cap_reached"
-	SpilloverReasonBuilderCapReached     = "local_basalt_builder_cap_reached"
-	SpilloverReasonReviewerCapReached    = "local_basalt_reviewer_cap_reached"
-	SpilloverReasonEngineSwapDraining    = "local_engine_swap_draining"
-	SpilloverReasonVLLMCapReached        = "local_vllm_cap_reached"
-	SpilloverReasonVLLMContextGuardrail  = "vllm_context_guardrail_64k"
+	SpilloverReasonCapReached           = "local_basalt_cap_reached"
+	SpilloverReasonBuilderCapReached    = "local_basalt_builder_cap_reached"
+	SpilloverReasonReviewerCapReached   = "local_basalt_reviewer_cap_reached"
+	SpilloverReasonEngineSwapDraining   = "local_engine_swap_draining"
+	SpilloverReasonVLLMCapReached       = "local_vllm_cap_reached"
+	SpilloverReasonVLLMContextGuardrail = "vllm_context_guardrail_64k"
 
 	swapHoldFilename = ".engine-swap-hold.json"
 	swapHoldMaxAge   = 15 * time.Minute
@@ -424,6 +424,9 @@ type legacyRunMeta struct {
 	Role          *string `json:"role"`
 	Status        string  `json:"status"`
 	PID           int     `json:"pid"`
+	// LANNodeID attributes a $0 lan_compute run to its node so multi-node
+	// least-loaded selection can count load per node (wp-pi2.2).
+	LANNodeID string `json:"lan_node_id"`
 }
 
 // countLegacyActiveRuns counts already-running local-basalt runs recorded in
