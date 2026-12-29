@@ -527,7 +527,11 @@ class WolfePackRequestHandler(BaseHTTPRequestHandler):
                 guessed, _ = mimetypes.guess_type(str(target))
                 content_type = guessed or "application/octet-stream"
 
-        if rel.startswith(("assets/", "static/")):
+        if rel.startswith(("assets/", "static/")) or rel in (
+            "favicon.svg",
+            "favicon.ico",
+            "apple-touch-icon.png",
+        ):
             cache_control = "public, max-age=86400"
         else:
             cache_control = "public, max-age=300"

@@ -1596,6 +1596,9 @@ def _render_shell(
   <meta name="twitter:description" content="{escaped_desc}">
   <meta name="twitter:image" content="{og_image_url}">
   <meta name="theme-color" content="#110f0d">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
   {_theme_boot_script()}
   <link rel="stylesheet" href="/static/styles.css">
 </head>
@@ -3180,6 +3183,12 @@ def build_site(
             if static_file.is_file():
                 shutil.copy2(static_file, static_dst / static_file.name)
 
+    # Copy root favicon suite to dist root so browser/OS root probes resolve directly
+    for icon_name in ("favicon.svg", "favicon.ico", "apple-touch-icon.png"):
+        icon_src = static_dir / icon_name
+        if icon_src.is_file():
+            shutil.copy2(icon_src, out_dir / icon_name)
+
     pages_written = 0
     valid_routes: set[str] = {
         "/",
@@ -3188,6 +3197,9 @@ def build_site(
         "/docs/concepts",
         "/founder",
         "/404",
+        "/favicon.svg",
+        "/favicon.ico",
+        "/apple-touch-icon.png",
         "/manifest.json",
         "/search-index.json",
         "/sitemap.xml",
