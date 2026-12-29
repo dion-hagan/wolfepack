@@ -21231,6 +21231,9 @@ _MUTATION_AUTH_EXEMPT_PATHS = frozenset({
     # Mobile Companion M3-A pairing endpoint (wp-kzl.6): authenticates via the
     # 256-bit single-use challenge secret + Ed25519 proof-of-possession signature.
     ("POST", "/api/mobile/pair/accept"),
+    # Mobile Companion M3-B refresh endpoint (wp-kzl.7): authenticates via the
+    # HMAC-SHA256 single-use rotating refresh token with replay detection.
+    ("POST", "/api/mobile/session/refresh"),
 })
 _HUMAN_SESSION_TOKEN = secrets.token_urlsafe(32)
 
@@ -25324,6 +25327,23 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         return path, raw_parts, query
 
     def _resolve_caller(self):
+        mobile_claims = getattr(self, "_mobile_device_claims", None)
+        if isinstance(mobile_claims, dict):
+            scopes = list(mobile_claims.get("effective_scopes") or mobile_claims.get("scopes") or ["read"])
+            is_op = "operate" in scopes
+            return {
+                "kind": "mobile_device",
+                "authenticated": True,
+                "thread_id": "",
+                "tier": "mobile_operator" if is_op else "mobile_read",
+                "project_id": "",
+                "alpha_handle": "",
+                "scope": "operate" if is_op else "read",
+                "device_id": str(mobile_claims.get("device_id") or ""),
+                "device_label": str(mobile_claims.get("label") or ""),
+                "scopes": scopes,
+                "tier3_grantable": False,
+            }
         return _resolve_caller_from_headers(getattr(self, "headers", None))
 
     def _require_valid_caller(self, *, drain_body=False):
@@ -25470,6 +25490,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         """
         path, _parts, _query = self._route()
         if (method, path) in _MUTATION_AUTH_EXEMPT_PATHS:
+            return True
+        if isinstance(getattr(self, "_mobile_device_claims", None), dict):
             return True
         caller = self._require_authenticated_caller(drain_body=True)
         return caller is not None
@@ -25629,9 +25651,13 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         return True
 
     def _enforce_lan_hub_auth(self, method):
+        self._mobile_device_claims = None
         path, _parts, _query = self._route()
         if _lan_hub.is_exempt_path(method, path):
             return True
+        mobile_decision = _lan_devices_routes.authenticate_and_authorize_mobile_request(self, method, path, _parts)
+        if mobile_decision is not None:
+            return mobile_decision
         cfg = _read_wolfeden_config()
         allowed, _via = _lan_hub.is_request_authenticated(
             remote_addr=self._lan_hub_remote_addr(),

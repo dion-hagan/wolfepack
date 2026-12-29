@@ -128,6 +128,28 @@
     state.countdownTimer = setInterval(renderCountdown, 500);
   }
 
+  function formatOperatorRemaining(dev) {
+    if (!dev || !dev.operator_expires_at) return "";
+    var expMs = Number(dev.operator_expires_at) * 1000;
+    if (!isFinite(expMs)) return "";
+    var remMs = expMs - Date.now();
+    if (remMs <= 0) return "";
+    var remHours = Math.ceil(remMs / 3600000);
+    if (remHours <= 1) {
+      var remMins = Math.max(1, Math.ceil(remMs / 60000));
+      return remMins < 60 ? (remMins + "m left") : "1h left";
+    }
+    return remHours + "h left";
+  }
+
+  function isDeviceOperator(dev) {
+    var scopes = (dev && Array.isArray(dev.effective_scopes))
+      ? dev.effective_scopes
+      : (dev && Array.isArray(dev.scopes) ? dev.scopes : ["read"]);
+    if (scopes.indexOf("operate") === -1) return false;
+    return Boolean(formatOperatorRemaining(dev));
+  }
+
   function render() {
     var d = doc();
     if (!d) return;
@@ -216,25 +238,42 @@
           var meta = el("div", "mc-device-meta");
           var titleLine = el("div", "mc-device-title-line");
           titleLine.appendChild(el("span", "mc-device-label", dev.label || dev.device_id));
-          var scopes = Array.isArray(dev.scopes) ? dev.scopes : ["read"];
-          for (var s = 0; s < scopes.length; s++) {
-            var labelText = scopes[s] === "read" ? "Read-only" : scopes[s];
-            titleLine.appendChild(el("span", "mc-pill mc-pill-ro", labelText));
-          }
+          var isOp = isDeviceOperator(dev);
+          var opRem = isOp ? formatOperatorRemaining(dev) : "";
+          titleLine.appendChild(
+            el(
+              "span",
+              "mc-pill " + (isOp ? "mc-pill-op" : "mc-pill-ro"),
+              isOp ? ("Operator \u00b7 " + opRem) : "Read-only"
+            )
+          );
           meta.appendChild(titleLine);
           meta.appendChild(
             el(
               "span",
               "mc-device-dates",
-              "Paired: " + (dev.created_at || "unknown") + " • Last seen: " + (dev.last_seen || "unknown")
+              "Paired: " + (dev.created_at || "unknown") + " \u2022 Last seen: " + (dev.last_seen || "unknown")
             )
           );
+          var rowActions = el("div", "mc-device-actions");
+          var scopeBtn = el(
+            "button",
+            "mc-btn " + (isOp ? "mc-btn-op-active" : ""),
+            isOp ? "Switch to Read-only" : "Enable 24h Operator"
+          );
+          scopeBtn.type = "button";
+          scopeBtn.disabled = state.busy;
+          scopeBtn.addEventListener("click", function () {
+            toggleDeviceScope(dev, isOp ? "read" : "operate");
+          });
           var revokeBtn = el("button", "mc-btn mc-btn-danger", "Revoke");
           revokeBtn.type = "button";
           revokeBtn.disabled = state.busy;
           revokeBtn.addEventListener("click", function () { revokeDevice(dev); });
+          rowActions.appendChild(scopeBtn);
+          rowActions.appendChild(revokeBtn);
           row.appendChild(meta);
-          row.appendChild(revokeBtn);
+          row.appendChild(rowActions);
           list.appendChild(row);
         })(state.devices[i]);
       }
@@ -321,6 +360,70 @@
       });
   }
 
+  function confirmOperatorOptIn(dev) {
+    var ask = global.WolfeDenImpactConfirm && global.WolfeDenImpactConfirm.ask;
+    if (typeof ask !== "function") {
+      setStatus("Confirmation modal unavailable — Operator opt-in blocked for safety.", true);
+      render();
+      return Promise.resolve(false);
+    }
+    return ask({
+      title: "Enable 24h Operator mode",
+      target: dev.label || dev.device_id,
+      severity: "warning",
+      confirmLabel: "Enable 24h Operator",
+      impacts: [
+        "Allows this device to invoke allowlisted Tier-2 actions (approve asks, reply to threads, create/close beads) for 24 hours.",
+        "Tier-3 admin, secret, policy, restart, and delete routes remain permanently blocked on mobile.",
+        "Automatically downgrades back to Read-only when the 24-hour window expires.",
+      ],
+    });
+  }
+
+  function toggleDeviceScope(dev, targetMode) {
+    if (!dev || !dev.device_id || state.busy || typeof fetch !== "function") return Promise.resolve();
+    var mode = targetMode === "operate" ? "operate" : "read";
+    var gate = mode === "operate" ? confirmOperatorOptIn(dev) : Promise.resolve(true);
+    return gate.then(function (confirmed) {
+      if (!confirmed) return;
+      state.busy = true;
+      render();
+      return fetch("/api/mobile/devices/" + encodeURIComponent(dev.device_id) + "/scope", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: mode,
+          ttl_hours: 24,
+          confirm: true,
+        }),
+      })
+        .then(function (res) {
+          return res.json().then(function (data) { return { ok: res.ok, data: data }; });
+        })
+        .then(function (out) {
+          state.busy = false;
+          if (!out.ok || !out.data || !out.data.ok) {
+            setStatus((out.data && (out.data.message || out.data.error)) || "Failed to update device permissions.", true);
+            render();
+            return;
+          }
+          setStatus(
+            mode === "operate"
+              ? ("Enabled 24h Operator mode for " + (dev.label || dev.device_id) + ".")
+              : ("Switched " + (dev.label || dev.device_id) + " back to Read-only."),
+            false
+          );
+          return loadDevices();
+        })
+        .catch(function () {
+          state.busy = false;
+          setStatus("Network error updating device permissions.", true);
+          render();
+        });
+    });
+  }
+
   function confirmRevoke(dev) {
     var ask = global.WolfeDenImpactConfirm && global.WolfeDenImpactConfirm.ask;
     if (typeof ask !== "function") {
@@ -386,6 +489,7 @@
     init: init,
     refresh: loadDevices,
     startPairingChallenge: startPairingChallenge,
+    toggleDeviceScope: toggleDeviceScope,
     revokeDevice: revokeDevice,
   };
 

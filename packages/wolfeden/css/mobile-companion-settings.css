@@ -41,6 +41,23 @@
   color: var(--accent);
 }
 
+.mc-pill-op {
+  border-color: var(--warn);
+  color: var(--warn);
+}
+
+.mc-device-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.mc-btn-op-active {
+  border-color: var(--warn);
+  color: var(--warn);
+}
+
 .mc-pill-mode {
   text-transform: uppercase;
   letter-spacing: 0.04em;

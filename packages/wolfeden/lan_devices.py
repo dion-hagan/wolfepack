@@ -25,8 +25,10 @@ import collections
 import hashlib
 import hmac
 import json
+import math
 import os
 import pathlib
+import re
 import secrets
 import threading
 import time
@@ -54,9 +56,62 @@ MAX_PENDING_CHALLENGES = 8
 MAX_CONSUMED_CHALLENGES = 512
 MAX_FAILED_ATTEMPTS_PER_CHALLENGE = 3
 MAX_AUDIT_CHALLENGE_ID_LEN = 80
+MAX_USED_REFRESH_JTIS = 64
+
+OPERATOR_DEFAULT_TTL_HOURS = 24
+OPERATOR_MIN_TTL_HOURS = 1
+OPERATOR_MAX_TTL_HOURS = 24
 
 CROCKFORD_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"  # 32 chars, no I/L/O/U
 ALLOWED_SCOPES = frozenset({"read", "operate"})  # Never includes tier3/admin
+
+_FORBIDDEN_TIER3_SCOPES = frozenset({
+    "tier3",
+    "tier_3",
+    "tier-3",
+    "admin",
+    "secrets",
+    "secret",
+    "root",
+    "superuser",
+    "owner",
+    "billing",
+})
+
+# Structurally ungrantable Tier-3 / admin / destructive / secret prefixes.
+# Evaluated on lowercased normalized paths; any match refuses ALL mobile device tokens.
+_MOBILE_TIER3_PREFIXES = (
+    "/api/fleet/apply",
+    "/api/fleet/policy",
+    "/api/den-lead",
+    "/api/server/restart",
+    "/api/profiles",
+    "/api/settings",
+    "/api/secrets",
+    "/api/lan-hub",
+    "/api/mobile/pair/challenge",
+    "/api/mobile/devices",
+    "/api/janitor",
+    "/api/billing",
+    "/api/config",
+    "/api/permissions",
+)
+
+_MOBILE_TIER3_PATTERNS = (
+    re.compile(r"^/api/projects/[^/]+/failover(?:/|$)"),
+)
+
+# Explicit Tier-2 allowlist for mutating verbs when 24h Operator scope is active.
+# Everything not matching is denied fail-closed (403 mobile_route_forbidden).
+_MOBILE_TIER2_ALLOWLIST: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("POST", re.compile(r"^/api/sessions/[^/]+/approvals/[^/]+$")),
+    ("POST", re.compile(r"^/api/sessions/[^/]+/reply$")),
+    ("POST", re.compile(r"^/api/beads/[^/]+/close$")),
+    ("POST", re.compile(r"^/api/beads$")),
+    ("PATCH", re.compile(r"^/api/beads/[^/]+$")),
+    ("POST", re.compile(r"^/api/projects/[^/]+/bridge/inbox$")),
+    ("POST", re.compile(r"^/api/cards/[^/]+/decide$")),
+)
 
 _SAS_DOMAIN = b"wolfeden-m3-sas-v1:"
 _PAIR_PROOF_DOMAIN = b"wolfeden-m3-pair-v1:"
@@ -141,6 +196,111 @@ def _filter_scopes(scopes: Any) -> list[str]:
     return out
 
 
+def effective_device_scopes(record: dict[str, Any] | None, now: float | None = None) -> list[str]:
+    """Compute effective scopes for *record*, auto-downgrading expired Operator grants.
+
+    Never returns scopes outside ``ALLOWED_SCOPES`` (Tier-3 is structurally ungrantable).
+    """
+    if not isinstance(record, dict):
+        return ["read"]
+    ts = time.time() if now is None else float(now)
+    base = _filter_scopes(record.get("scopes") or ["read"])
+    if "read" not in base:
+        base.insert(0, "read")
+    if "operate" in base:
+        exp_raw = record.get("operator_expires_at")
+        if (
+            isinstance(exp_raw, (int, float))
+            and not isinstance(exp_raw, bool)
+            and math.isfinite(float(exp_raw))
+            and ts < float(exp_raw)
+        ):
+            return ["read", "operate"]
+        return ["read"]
+    return ["read"]
+
+
+def _normalize_mobile_path(path: str | None) -> tuple[str, bool]:
+    """Return ``(normalized_lower_path, has_traversal_or_encoding)``."""
+    raw = str(path or "").strip()
+    if not raw.startswith("/"):
+        return raw.lower(), True
+    low = raw.lower()
+    if (
+        ".." in raw
+        or "\\" in raw
+        or "\x00" in raw
+        or "%2e" in low
+        or "%2f" in low
+        or "%5c" in low
+    ):
+        return low, True
+    if len(low) > 1:
+        low = low.rstrip("/")
+    return low, False
+
+
+def is_mobile_tier3_route(method: str | None, path: str | None) -> bool:
+    """True if *method* + *path* is structurally ungrantable to mobile companion devices."""
+    m = str(method or "").strip().upper()
+    if m == "DELETE":
+        return True
+    norm, unsafe = _normalize_mobile_path(path)
+    if unsafe:
+        return True
+    for prefix in _MOBILE_TIER3_PREFIXES:
+        if norm == prefix or norm.startswith(prefix + "/"):
+            return True
+    for pat in _MOBILE_TIER3_PATTERNS:
+        if pat.match(norm):
+            return True
+    return False
+
+
+def is_mobile_tier2_allowed(method: str | None, path: str | None) -> bool:
+    """True iff *method* + *path* is explicitly allowlisted for 24h Operator devices."""
+    if is_mobile_tier3_route(method, path):
+        return False
+    m = str(method or "").strip().upper()
+    norm, unsafe = _normalize_mobile_path(path)
+    if unsafe:
+        return False
+    for allow_method, pat in _MOBILE_TIER2_ALLOWLIST:
+        if m == allow_method and pat.match(norm):
+            return True
+    return False
+
+
+def is_mobile_device_token(token: str | None) -> bool:
+    """Structural check to route mobile device tokens to fail-closed mobile auth.
+
+    Does NOT validate signatures — always pair with ``verify_session_token``.
+    """
+    if not isinstance(token, str):
+        return False
+    tok = token.strip()
+    if not tok or "." not in tok:
+        return False
+    parts = tok.split(".")
+    if len(parts) != 2:
+        return False
+    body_b64, sig_b64 = parts
+    if not body_b64 or not sig_b64:
+        return False
+    try:
+        raw = _b64url_decode(body_b64)
+        payload = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return False
+    if not isinstance(payload, dict):
+        return False
+    kind = payload.get("kind")
+    dev_id = payload.get("device_id")
+    if kind in ("session", "refresh") and isinstance(dev_id, str) and dev_id.startswith("dev_"):
+        return True
+    return False
+
+
 def derive_sas(challenge_id: str, secret_b64: str) -> str:
     """Derive deterministic 8-char Crockford SAS (``XXXX-XXXX``)."""
     msg = (
@@ -203,15 +363,26 @@ def _append_audit_event(path: pathlib.Path, event: dict[str, Any]) -> None:
     _lan_hub._set_owner_only_permissions(path)
 
 
-def _public_device_view(device_id: str, record: dict[str, Any]) -> dict[str, Any]:
+def _public_device_view(
+    device_id: str,
+    record: dict[str, Any],
+    *,
+    now: float | None = None,
+) -> dict[str, Any]:
+    eff_scopes = effective_device_scopes(record, now)
+    op_exp = record.get("operator_expires_at") if "operate" in eff_scopes else None
     return {
         "device_id": device_id,
         "label": str(record.get("label") or ""),
         "pubkey": str(record.get("pubkey") or ""),
         "created_at": str(record.get("created_at") or ""),
         "last_seen": str(record.get("last_seen") or ""),
-        "scopes": _filter_scopes(record.get("scopes") or ["read"]),
+        "scopes": eff_scopes,
+        "effective_scopes": eff_scopes,
+        "operator_expires_at": op_exp,
+        "tier3_grantable": False,
         "epoch": int(record.get("epoch") or 1),
+        "scope_version": int(record.get("scope_version") or 1),
     }
 
 
@@ -609,11 +780,15 @@ class DevicePairingRegistry:
                 "label": clean_label,
                 "pubkey": _b64url_encode(pubkey_bytes),
                 "created_at": created_iso,
+                "paired_at_ts": ts,
                 "last_seen": created_iso,
                 "last_seen_ts": ts,
                 "scopes": ["read"],  # Always read-only on pair (D-2A)
+                "operator_expires_at": None,
+                "scope_version": 1,
                 "epoch": 1,
                 "refresh_jti": refresh_jti,
+                "used_refresh_jtis": [],
             }
             state["devices"][device_id] = record
             self._save_state_unlocked(state)
@@ -626,6 +801,7 @@ class DevicePairingRegistry:
                     "device_id": device_id,
                     "epoch": 1,
                     "scopes": ["read"],
+                    "scope_version": 1,
                     "iat": int(ts),
                     "exp": int(ts + SESSION_TOKEN_TTL_SEC),
                 },
@@ -660,6 +836,391 @@ class DevicePairingRegistry:
                     "scopes": ["read"],
                 },
                 201,
+            )
+
+    # -- refresh token rotation & replay detection (M3-B) --------------------
+
+    def refresh_session(
+        self,
+        refresh_token: Any,
+        *,
+        now: float | None = None,
+    ) -> tuple[bool, dict[str, Any], int]:
+        """Rotate a single-use refresh token (30d sliding / 90d absolute cap).
+
+        Presenting an already-spent or mismatched ``jti`` for an active device
+        immediately revokes the device's epoch (killing all session & refresh
+        tokens), logs ``refresh_replay_detected``, and returns
+        ``401 refresh_token_reused``.
+        """
+        if not isinstance(refresh_token, str) or not refresh_token.strip():
+            return (
+                False,
+                {
+                    "ok": False,
+                    "error": "invalid_refresh_token",
+                    "code": "invalid_refresh_token",
+                },
+                401,
+            )
+        ts = time.time() if now is None else float(now)
+        with self._lock:
+            state = self._load_state_unlocked()
+            try:
+                signing_key = self._signing_key_bytes(state)
+            except (ValueError, KeyError):
+                return (
+                    False,
+                    {
+                        "ok": False,
+                        "error": "refresh_token_invalid",
+                        "code": "refresh_token_invalid",
+                    },
+                    401,
+                )
+
+            payload = _verify_signed_token(signing_key, refresh_token)
+            if payload is None or payload.get("kind") != "refresh":
+                return (
+                    False,
+                    {
+                        "ok": False,
+                        "error": "refresh_token_invalid",
+                        "code": "refresh_token_invalid",
+                    },
+                    401,
+                )
+
+            device_id = str(payload.get("device_id") or "")
+            tok_epoch = payload.get("epoch")
+            tok_jti = payload.get("jti")
+            exp = payload.get("exp")
+            abs_exp = payload.get("abs_exp")
+            if (
+                not device_id
+                or not isinstance(tok_epoch, int)
+                or isinstance(tok_epoch, bool)
+                or not isinstance(tok_jti, str)
+                or not tok_jti
+                or not isinstance(exp, (int, float))
+                or isinstance(exp, bool)
+                or not isinstance(abs_exp, (int, float))
+                or isinstance(abs_exp, bool)
+            ):
+                return (
+                    False,
+                    {
+                        "ok": False,
+                        "error": "refresh_token_invalid",
+                        "code": "refresh_token_invalid",
+                    },
+                    401,
+                )
+
+            record = state["devices"].get(device_id)
+            if not isinstance(record, dict):
+                return (
+                    False,
+                    {
+                        "ok": False,
+                        "error": "refresh_token_invalid",
+                        "code": "refresh_token_invalid",
+                    },
+                    401,
+                )
+
+            cur_epoch = int(record.get("epoch") or 1)
+            if cur_epoch != tok_epoch:
+                return (
+                    False,
+                    {
+                        "ok": False,
+                        "error": "refresh_token_invalid",
+                        "code": "refresh_token_invalid",
+                    },
+                    401,
+                )
+
+            current_jti = str(record.get("refresh_jti") or "")
+            used_jtis = (
+                list(record.get("used_refresh_jtis"))
+                if isinstance(record.get("used_refresh_jtis"), list)
+                else []
+            )
+            if tok_jti in used_jtis or not current_jti or not hmac.compare_digest(tok_jti, current_jti):
+                # Replay / stolen refresh token detected -> kill device epoch immediately.
+                label = str(record.get("label") or "")
+                del state["devices"][device_id]
+                state["revoked_epochs"][device_id] = max(
+                    int(state["revoked_epochs"].get(device_id) or 0),
+                    cur_epoch + 1,
+                )
+                self._save_state_unlocked(state)
+                self._audit(
+                    "refresh_replay_detected",
+                    now=ts,
+                    device_id=device_id,
+                    label=label,
+                    epoch=cur_epoch,
+                )
+                return (
+                    False,
+                    {
+                        "ok": False,
+                        "error": "refresh_token_reused",
+                        "code": "refresh_token_reused",
+                        "message": "Refresh token reuse detected; device session has been revoked.",
+                    },
+                    401,
+                )
+
+            if ts > float(exp):
+                return (
+                    False,
+                    {
+                        "ok": False,
+                        "error": "refresh_token_expired",
+                        "code": "refresh_token_expired",
+                        "message": "Refresh token expired; re-pair this device from desktop Settings.",
+                    },
+                    401,
+                )
+
+            paired_at_ts = record.get("paired_at_ts")
+            eff_abs_exp = float(abs_exp)
+            if isinstance(paired_at_ts, (int, float)) and not isinstance(paired_at_ts, bool):
+                eff_abs_exp = min(eff_abs_exp, float(paired_at_ts) + REFRESH_TOKEN_ABSOLUTE_TTL_SEC)
+            if ts > eff_abs_exp:
+                return (
+                    False,
+                    {
+                        "ok": False,
+                        "error": "refresh_token_absolute_expired",
+                        "code": "refresh_token_absolute_expired",
+                        "message": "Maximum 90-day pairing lifetime reached; re-pair this device.",
+                    },
+                    401,
+                )
+
+            # Auto-downgrade expired Operator grant and persist if needed.
+            raw_scopes = _filter_scopes(record.get("scopes") or ["read"])
+            eff_scopes = effective_device_scopes(record, ts)
+            if "operate" in raw_scopes and "operate" not in eff_scopes:
+                record["scopes"] = ["read"]
+                record["operator_expires_at"] = None
+                self._audit(
+                    "operator_auto_downgraded",
+                    now=ts,
+                    device_id=device_id,
+                    label=str(record.get("label") or ""),
+                )
+
+            new_jti = secrets.token_hex(16)
+            used_jtis.append(tok_jti)
+            if len(used_jtis) > MAX_USED_REFRESH_JTIS:
+                used_jtis = used_jtis[-MAX_USED_REFRESH_JTIS:]
+            record["used_refresh_jtis"] = used_jtis
+            record["refresh_jti"] = new_jti
+            record["last_seen"] = _iso_utc(ts)
+            record["last_seen_ts"] = ts
+            new_refresh_exp = min(ts + REFRESH_TOKEN_SLIDING_TTL_SEC, eff_abs_exp)
+            scope_version = int(record.get("scope_version") or 1)
+            self._save_state_unlocked(state)
+
+            new_session_token = _sign_token(
+                signing_key,
+                {
+                    "kind": "session",
+                    "device_id": device_id,
+                    "epoch": cur_epoch,
+                    "scopes": eff_scopes,
+                    "scope_version": scope_version,
+                    "iat": int(ts),
+                    "exp": int(ts + SESSION_TOKEN_TTL_SEC),
+                },
+            )
+            new_refresh_token = _sign_token(
+                signing_key,
+                {
+                    "kind": "refresh",
+                    "device_id": device_id,
+                    "epoch": cur_epoch,
+                    "jti": new_jti,
+                    "iat": int(ts),
+                    "exp": int(new_refresh_exp),
+                    "abs_exp": int(eff_abs_exp),
+                },
+            )
+            self._audit(
+                "session_refreshed",
+                now=ts,
+                device_id=device_id,
+                label=str(record.get("label") or ""),
+                scopes=eff_scopes,
+            )
+            return (
+                True,
+                {
+                    "ok": True,
+                    "session_token": new_session_token,
+                    "refresh_token": new_refresh_token,
+                    "expires_in": SESSION_TOKEN_TTL_SEC,
+                    "refresh_expires_at": int(new_refresh_exp),
+                    "refresh_abs_expires_at": int(eff_abs_exp),
+                    "scopes": eff_scopes,
+                    "operator_expires_at": (
+                        record.get("operator_expires_at") if "operate" in eff_scopes else None
+                    ),
+                    "tier3_grantable": False,
+                    "device": _public_device_view(device_id, record, now=ts),
+                },
+                200,
+            )
+
+    # -- per-device 24h Operator scope opt-in (M3-B) -------------------------
+
+    def update_device_scope(
+        self,
+        device_id: str,
+        *,
+        mode: Any,
+        ttl_hours: Any = OPERATOR_DEFAULT_TTL_HOURS,
+        confirm: Any = False,
+        now: float | None = None,
+    ) -> tuple[bool, dict[str, Any], int]:
+        """Switch a paired device between ``read`` and time-boxed ``operate`` mode."""
+        ts = time.time() if now is None else float(now)
+        if not isinstance(mode, str) or not mode.strip():
+            return (
+                False,
+                {
+                    "ok": False,
+                    "error": "invalid_scope_mode",
+                    "code": "invalid_scope_mode",
+                    "message": "mode must be 'read' or 'operate'.",
+                },
+                400,
+            )
+        norm_mode = mode.strip().lower()
+        if norm_mode in _FORBIDDEN_TIER3_SCOPES:
+            self._audit(
+                "mobile_tier3_blocked",
+                now=ts,
+                device_id=str(device_id or "").strip(),
+                reason=f"forbidden_scope:{norm_mode}",
+            )
+            return (
+                False,
+                {
+                    "ok": False,
+                    "error": "mobile_tier3_forbidden",
+                    "code": "mobile_tier3_forbidden",
+                    "message": "Tier-3 and admin/secret scopes are structurally ungrantable to mobile companion devices.",
+                },
+                403,
+            )
+        if norm_mode not in ("read", "operate"):
+            return (
+                False,
+                {
+                    "ok": False,
+                    "error": "invalid_scope_mode",
+                    "code": "invalid_scope_mode",
+                    "message": "mode must be 'read' or 'operate'.",
+                },
+                400,
+            )
+
+        did = str(device_id or "").strip()
+        with self._lock:
+            state = self._load_state_unlocked()
+            rec = state["devices"].get(did)
+            if not isinstance(rec, dict):
+                return (
+                    False,
+                    {
+                        "ok": False,
+                        "error": "device_not_found",
+                        "code": "device_not_found",
+                    },
+                    404,
+                )
+            label = str(rec.get("label") or "")
+
+            if norm_mode == "operate":
+                if confirm is not True:
+                    return (
+                        False,
+                        {
+                            "ok": False,
+                            "error": "confirm_required",
+                            "code": "confirm_required",
+                            "message": "Explicit confirmation (confirm: true) is required to enable 24h Operator mode.",
+                        },
+                        400,
+                    )
+                raw_ttl = OPERATOR_DEFAULT_TTL_HOURS if ttl_hours is None else ttl_hours
+                if (
+                    isinstance(raw_ttl, bool)
+                    or not isinstance(raw_ttl, (int, float))
+                    or not math.isfinite(float(raw_ttl))
+                ):
+                    return (
+                        False,
+                        {
+                            "ok": False,
+                            "error": "invalid_ttl_hours",
+                            "code": "invalid_ttl_hours",
+                            "message": "ttl_hours must be a finite number between 1 and 24.",
+                        },
+                        400,
+                    )
+                clamped_ttl = max(
+                    float(OPERATOR_MIN_TTL_HOURS),
+                    min(float(OPERATOR_MAX_TTL_HOURS), float(raw_ttl)),
+                )
+                op_exp = ts + clamped_ttl * 3600.0
+                rec["scopes"] = ["read", "operate"]
+                rec["operator_expires_at"] = op_exp
+                rec["scope_version"] = int(rec.get("scope_version") or 1) + 1
+                self._save_state_unlocked(state)
+                self._audit(
+                    "operator_opt_in",
+                    now=ts,
+                    device_id=did,
+                    label=label,
+                    ttl_hours=clamped_ttl,
+                    operator_expires_at=_iso_utc(op_exp),
+                )
+                return (
+                    True,
+                    {
+                        "ok": True,
+                        "device": _public_device_view(did, rec, now=ts),
+                        "scopes": ["read", "operate"],
+                        "operator_expires_at": op_exp,
+                        "ttl_hours": clamped_ttl,
+                        "tier3_grantable": False,
+                    },
+                    200,
+                )
+
+            # norm_mode == "read"
+            rec["scopes"] = ["read"]
+            rec["operator_expires_at"] = None
+            rec["scope_version"] = int(rec.get("scope_version") or 1) + 1
+            self._save_state_unlocked(state)
+            self._audit("operator_downgraded", now=ts, device_id=did, label=label)
+            return (
+                True,
+                {
+                    "ok": True,
+                    "device": _public_device_view(did, rec, now=ts),
+                    "scopes": ["read"],
+                    "operator_expires_at": None,
+                    "tier3_grantable": False,
+                },
+                200,
             )
 
     # -- token verification --------------------------------------------------
@@ -703,15 +1264,32 @@ class DevicePairingRegistry:
             if int(record.get("epoch") or 1) != int(payload.get("epoch") or 0):
                 return False, None, "human_auth_required"
 
-            dev_scopes = _filter_scopes(record.get("scopes") or ["read"])
+            raw_dev_scopes = _filter_scopes(record.get("scopes") or ["read"])
+            dev_scopes = effective_device_scopes(record, ts)
+            state_dirty = False
+            if "operate" in raw_dev_scopes and "operate" not in dev_scopes:
+                record["scopes"] = ["read"]
+                record["operator_expires_at"] = None
+                state_dirty = True
+                self._audit(
+                    "operator_auto_downgraded",
+                    now=ts,
+                    device_id=device_id,
+                    label=str(record.get("label") or ""),
+                )
+
             effective_scopes = [s for s in _filter_scopes(tok_scopes_raw) if s in dev_scopes]
             if not effective_scopes:
+                if state_dirty:
+                    self._save_state_unlocked(state)
                 return False, None, "human_auth_required"
 
             last_seen_ts = float(record.get("last_seen_ts") or 0.0)
             if ts - last_seen_ts >= LAST_SEEN_WRITE_INTERVAL_SEC:
                 record["last_seen"] = _iso_utc(ts)
                 record["last_seen_ts"] = ts
+                state_dirty = True
+            if state_dirty:
                 self._save_state_unlocked(state)
 
             return (
@@ -720,6 +1298,11 @@ class DevicePairingRegistry:
                     "device_id": device_id,
                     "label": str(record.get("label") or ""),
                     "scopes": effective_scopes,
+                    "effective_scopes": effective_scopes,
+                    "operator_expires_at": (
+                        record.get("operator_expires_at") if "operate" in effective_scopes else None
+                    ),
+                    "tier3_grantable": False,
                     "epoch": int(record.get("epoch") or 1),
                 },
                 "ok",
@@ -727,24 +1310,24 @@ class DevicePairingRegistry:
 
     # -- inventory & revocation ----------------------------------------------
 
-    def list_devices(self) -> list[dict[str, Any]]:
+    def list_devices(self, *, now: float | None = None) -> list[dict[str, Any]]:
         with self._lock:
             state = self._load_state_unlocked()
             items = [
-                _public_device_view(did, rec)
+                _public_device_view(did, rec, now=now)
                 for did, rec in state["devices"].items()
                 if isinstance(rec, dict)
             ]
             items.sort(key=lambda d: d.get("created_at") or "", reverse=True)
             return items
 
-    def get_device(self, device_id: str) -> dict[str, Any] | None:
+    def get_device(self, device_id: str, *, now: float | None = None) -> dict[str, Any] | None:
         with self._lock:
             state = self._load_state_unlocked()
             rec = state["devices"].get(str(device_id or ""))
             if not isinstance(rec, dict):
                 return None
-            return _public_device_view(str(device_id), rec)
+            return _public_device_view(str(device_id), rec, now=now)
 
     def revoke_device(
         self,

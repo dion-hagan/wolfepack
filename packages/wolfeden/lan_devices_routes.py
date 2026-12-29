@@ -1,4 +1,4 @@
-"""HTTP route handlers for Mobile Companion M3-A device pairing (wp-kzl.6).
+"""HTTP route handlers for Mobile Companion M3-A / M3-B (wp-kzl.6, wp-kzl.7).
 
 Delegated from ``server.py`` (Monolith Freeze safe):
 
@@ -8,8 +8,14 @@ Delegated from ``server.py`` (Monolith Freeze safe):
   challenge_id, secret, 32-byte Ed25519 pubkey, 64-byte proof signature, and
   ``sas_confirmed: true``. Exempt from the LAN Hub gate because the phone
   presents the 256-bit single-use pairing secret + Ed25519 proof-of-possession.
+- ``POST /api/mobile/session/refresh`` — Device endpoint; rotates single-use
+  30d sliding / 90d-cap refresh tokens with replay detection. Exempt from H9 /
+  LAN Hub gate (4 KB body cap, DEMO_MODE 403).
+- ``GET  /api/mobile/me`` — Authenticated mobile device self-check.
 - ``GET  /api/mobile/devices`` — Human/CEO only; inventory + last 20 audit events.
 - ``GET  /api/mobile/devices/audit`` — Human/CEO only; filtered audit log tail.
+- ``POST /api/mobile/devices/<device_id>/scope`` — Human/CEO only; 24h Operator
+  opt-in or immediate downgrade back to Read-only.
 - ``POST /api/mobile/devices/<device_id>/revoke`` — Human/CEO only; requires
   exact case-sensitive ``confirm_label``.
 """
@@ -23,8 +29,271 @@ import lan_devices as _lan_devices
 import lan_hub as _lan_hub
 
 MAX_PAIR_ACCEPT_BODY_BYTES = 4096
+MAX_REFRESH_BODY_BYTES = 4096
+MOBILE_DEVICE_TOKEN_HEADER = "X-WolfeDen-Device-Token"
 
-__all__ = ["handle_get_mobile_devices", "handle_post_mobile_devices"]
+__all__ = [
+    "authenticate_and_authorize_mobile_request",
+    "extract_mobile_device_token",
+    "handle_get_mobile_devices",
+    "handle_post_mobile_devices",
+]
+
+
+def _header_get_ci(headers: Any, name: str) -> str:
+    want = str(name or "").strip().lower()
+    if headers is None or not want:
+        return ""
+    if isinstance(headers, dict):
+        for hk, hv in headers.items():
+            if str(hk or "").strip().lower() == want:
+                return str(hv or "")
+        return ""
+    try:
+        return str(headers.get(name) or "")
+    except (AttributeError, TypeError):
+        return ""
+
+
+def extract_mobile_device_token(headers: Any) -> tuple[bool, str | None]:
+    """Return ``(is_mobile_request, token)`` from HTTP request headers.
+
+    If ``X-WolfeDen-Device-Token`` is present (even if empty/malformed), treat
+    the request as a mobile device request so authentication fails closed.
+    Otherwise inspect ``Authorization: Bearer <tok>`` structurally.
+    """
+    dev_hdr_present = False
+    dev_hdr_val = ""
+    if headers is not None:
+        if isinstance(headers, dict):
+            for hk, hv in headers.items():
+                if str(hk or "").strip().lower() == MOBILE_DEVICE_TOKEN_HEADER.lower():
+                    dev_hdr_present = True
+                    dev_hdr_val = str(hv or "").strip()
+                    break
+        else:
+            try:
+                raw_dev = headers.get(MOBILE_DEVICE_TOKEN_HEADER)
+                if raw_dev is not None:
+                    dev_hdr_present = True
+                    dev_hdr_val = str(raw_dev).strip()
+            except (AttributeError, TypeError):
+                pass
+    if dev_hdr_present:
+        return True, (dev_hdr_val or None)
+
+    auth_raw = _header_get_ci(headers, "Authorization").strip()
+    if len(auth_raw) > 7 and auth_raw[:7].lower() == "bearer ":
+        tok = auth_raw[7:].strip()
+        if tok and _lan_devices.is_mobile_device_token(tok):
+            return True, tok
+    return False, None
+
+
+def _drain_if_mutating(handler: Any, method: str) -> None:
+    if str(method or "").upper() in ("POST", "PATCH", "PUT", "DELETE"):
+        try:
+            handler._drain_unread_body()
+        except Exception:
+            pass
+
+
+def authenticate_and_authorize_mobile_request(
+    handler: Any,
+    method: str,
+    path: str,
+    parts: list[str],
+) -> bool | None:
+    """Authenticate and authorize incoming mobile device bearer requests.
+
+    Returns:
+        ``None`` — not a mobile device request; continue normal auth pipeline.
+        ``True`` — valid, authorized mobile request (sets ``handler._mobile_device_claims``).
+        ``False`` — response already sent (401/403 denial, or 200 for ``GET /api/mobile/me``).
+    """
+    headers = getattr(handler, "headers", None)
+    is_mobile, token = extract_mobile_device_token(headers)
+    if not is_mobile:
+        return None
+
+    m = str(method or "").strip().upper()
+    reg = _lan_devices.get_registry()
+    ok, claims, reason = reg.verify_session_token(token)
+    if not ok or claims is None:
+        _drain_if_mutating(handler, m)
+        reg._audit(
+            "mobile_auth_failed",
+            method=m,
+            path=str(path or "")[:160],
+            reason=str(reason or "mobile_token_invalid"),
+        )
+        handler._json(
+            401,
+            {
+                "ok": False,
+                "code": "mobile_token_invalid",
+                "error": "mobile_token_invalid",
+                "reason": str(reason or "mobile_token_invalid"),
+                "message": "Mobile device session token is invalid, expired, or revoked.",
+            },
+            extra_headers={"WWW-Authenticate": 'Bearer realm="WolfeDen Mobile Companion"'},
+        )
+        return False
+
+    dev_id = str(claims.get("device_id") or "")
+    eff_scopes = list(claims.get("effective_scopes") or claims.get("scopes") or ["read"])
+
+    # Self-check endpoint: allowed for any valid mobile device token (read or operate).
+    if m == "GET" and path == "/api/mobile/me" and len(parts) == 3:
+        handler._json(
+            200,
+            {
+                "ok": True,
+                "device_id": dev_id,
+                "name": str(claims.get("label") or ""),
+                "label": str(claims.get("label") or ""),
+                "scopes": eff_scopes,
+                "effective_scopes": eff_scopes,
+                "operator_expires_at": claims.get("operator_expires_at"),
+                "tier3_grantable": False,
+            },
+        )
+        return False
+
+    # Structurally ungrantable Tier-3 / admin / secret / destructive routes.
+    if _lan_devices.is_mobile_tier3_route(m, path):
+        _drain_if_mutating(handler, m)
+        reg._audit(
+            "mobile_tier3_blocked",
+            device_id=dev_id,
+            method=m,
+            path=str(path or "")[:160],
+        )
+        handler._json(
+            403,
+            {
+                "ok": False,
+                "code": "mobile_tier3_forbidden",
+                "error": "Tier-3 and destructive/admin routes are structurally ungrantable to mobile companion devices",
+            },
+        )
+        return False
+
+    # Safe read-only verbs allowed on non-Tier-3 routes.
+    if m in ("GET", "HEAD"):
+        handler._mobile_device_claims = claims
+        return True
+
+    # Tier-1 read-only devices cannot invoke any mutating verb.
+    if "operate" not in eff_scopes:
+        _drain_if_mutating(handler, m)
+        reg._audit(
+            "mobile_scope_blocked",
+            device_id=dev_id,
+            method=m,
+            path=str(path or "")[:160],
+            required_scope="operate",
+        )
+        handler._json(
+            403,
+            {
+                "ok": False,
+                "code": "mobile_scope_required",
+                "required_scope": "operate",
+                "current_scopes": eff_scopes,
+                "error": "Device is in read-only mode; enable 24h Operator opt-in from desktop Settings to perform this action",
+            },
+        )
+        return False
+
+    # Tier-2 Operator allowlist (fail-closed default deny for unlisted mutating routes).
+    if not _lan_devices.is_mobile_tier2_allowed(m, path):
+        _drain_if_mutating(handler, m)
+        reg._audit(
+            "mobile_route_blocked",
+            device_id=dev_id,
+            method=m,
+            path=str(path or "")[:160],
+        )
+        handler._json(
+            403,
+            {
+                "ok": False,
+                "code": "mobile_route_forbidden",
+                "error": "This mutating route is not allowlisted for mobile companion devices",
+            },
+        )
+        return False
+
+    handler._mobile_device_claims = claims
+    return True
+
+
+def _read_bounded_json(handler: Any, max_bytes: int) -> tuple[dict[str, Any] | None, bool]:
+    """Read and parse a JSON object body capped at *max_bytes*.
+
+    Returns ``(payload, handled_error)``. When ``handled_error`` is True, an
+    HTTP 400/413 JSON response has already been sent.
+    """
+    raw_cl = None
+    hdrs = getattr(handler, "headers", None)
+    if hdrs is not None:
+        try:
+            raw_cl = hdrs.get("Content-Length")
+        except Exception:
+            raw_cl = None
+    cl_val: int | None = None
+    if raw_cl is not None and str(raw_cl).strip() != "":
+        try:
+            cl_val = int(str(raw_cl).strip())
+        except ValueError:
+            handler._json(400, {"ok": False, "error": "invalid_content_length", "code": "invalid_content_length"})
+            return None, True
+        if cl_val < 0:
+            handler._json(400, {"ok": False, "error": "invalid_content_length", "code": "invalid_content_length"})
+            return None, True
+        if cl_val > max_bytes:
+            try:
+                handler._drain_unread_body(max_bytes=65536)
+            except Exception:
+                pass
+            handler._json(
+                413,
+                {
+                    "ok": False,
+                    "error": "payload_too_large",
+                    "code": "payload_too_large",
+                    "message": f"Request body exceeds {max_bytes} bytes.",
+                },
+            )
+            return None, True
+    try:
+        rfile = getattr(handler, "rfile", None)
+        if rfile is not None and cl_val is not None:
+            if cl_val <= 0:
+                raise ValueError("empty body")
+            raw = rfile.read(min(cl_val, max_bytes + 1))
+            if len(raw) > max_bytes:
+                handler._json(
+                    413,
+                    {
+                        "ok": False,
+                        "error": "payload_too_large",
+                        "code": "payload_too_large",
+                        "message": f"Request body exceeds {max_bytes} bytes.",
+                    },
+                )
+                return None, True
+            payload = json.loads(raw.decode("utf-8"))
+        else:
+            payload = handler._read_json_body()
+    except (ValueError, UnicodeDecodeError):
+        handler._json(400, {"ok": False, "error": "invalid_json", "code": "invalid_json"})
+        return None, True
+    if not isinstance(payload, dict):
+        handler._json(400, {"ok": False, "error": "invalid_payload", "code": "invalid_payload"})
+        return None, True
+    return payload, False
 
 
 def _demo_refusal(handler: Any, srv: Any, *, drain_body: bool = False) -> bool:
@@ -181,63 +450,8 @@ def handle_post_mobile_devices(
     if path == "/api/mobile/pair/accept" and len(parts) == 4:
         if _demo_refusal(handler, srv, drain_body=True):
             return True
-        raw_cl = None
-        hdrs = getattr(handler, "headers", None)
-        if hdrs is not None:
-            try:
-                raw_cl = hdrs.get("Content-Length")
-            except Exception:
-                raw_cl = None
-        cl_val: int | None = None
-        if raw_cl is not None and str(raw_cl).strip() != "":
-            try:
-                cl_val = int(str(raw_cl).strip())
-            except ValueError:
-                handler._json(400, {"ok": False, "error": "invalid_content_length", "code": "invalid_content_length"})
-                return True
-            if cl_val < 0:
-                handler._json(400, {"ok": False, "error": "invalid_content_length", "code": "invalid_content_length"})
-                return True
-            if cl_val > MAX_PAIR_ACCEPT_BODY_BYTES:
-                try:
-                    handler._drain_unread_body(max_bytes=65536)
-                except Exception:
-                    pass
-                handler._json(
-                    413,
-                    {
-                        "ok": False,
-                        "error": "payload_too_large",
-                        "code": "payload_too_large",
-                        "message": f"Pairing request body exceeds {MAX_PAIR_ACCEPT_BODY_BYTES} bytes.",
-                    },
-                )
-                return True
-        try:
-            rfile = getattr(handler, "rfile", None)
-            if rfile is not None and cl_val is not None:
-                if cl_val <= 0:
-                    raise ValueError("empty body")
-                raw = rfile.read(min(cl_val, MAX_PAIR_ACCEPT_BODY_BYTES + 1))
-                if len(raw) > MAX_PAIR_ACCEPT_BODY_BYTES:
-                    handler._json(
-                        413,
-                        {
-                            "ok": False,
-                            "error": "payload_too_large",
-                            "code": "payload_too_large",
-                            "message": f"Pairing request body exceeds {MAX_PAIR_ACCEPT_BODY_BYTES} bytes.",
-                        },
-                    )
-                    return True
-                payload = json.loads(raw.decode("utf-8"))
-            else:
-                payload = handler._read_json_body()
-        except (ValueError, UnicodeDecodeError):
-            handler._json(400, {"ok": False, "error": "invalid_json", "code": "invalid_json"})
-            return True
-        if not isinstance(payload, dict):
-            handler._json(400, {"ok": False, "error": "invalid_payload", "code": "invalid_payload"})
+        payload, err = _read_bounded_json(handler, MAX_PAIR_ACCEPT_BODY_BYTES)
+        if err or payload is None:
             return True
         reg = _lan_devices.get_registry()
         _ok, body, status = reg.accept_pairing(
@@ -247,6 +461,51 @@ def handle_post_mobile_devices(
             proof_sig_b64=payload.get("proof_signature"),
             label=payload.get("label"),
             sas_confirmed=payload.get("sas_confirmed"),
+        )
+        handler._json(status, body)
+        return True
+
+    if path == "/api/mobile/session/refresh" and len(parts) == 4:
+        if _demo_refusal(handler, srv, drain_body=True):
+            return True
+        payload, err = _read_bounded_json(handler, MAX_REFRESH_BODY_BYTES)
+        if err or payload is None:
+            return True
+        reg = _lan_devices.get_registry()
+        _ok, body, status = reg.refresh_session(payload.get("refresh_token"))
+        handler._json(status, body)
+        return True
+
+    if (
+        len(parts) == 5
+        and parts[0] == "api"
+        and parts[1] == "mobile"
+        and parts[2] == "devices"
+        and parts[4] == "scope"
+    ):
+        if _demo_refusal(handler, srv, drain_body=True):
+            return True
+        caller = _require_human(
+            handler,
+            "Changing mobile device permissions is restricted to Human/CEO",
+            drain_body=True,
+        )
+        if caller is None:
+            return True
+        try:
+            payload = handler._read_json_body()
+        except (ValueError, UnicodeDecodeError):
+            handler._json(400, {"ok": False, "error": "invalid_json", "code": "invalid_json"})
+            return True
+        if not isinstance(payload, dict):
+            handler._json(400, {"ok": False, "error": "invalid_payload", "code": "invalid_payload"})
+            return True
+        reg = _lan_devices.get_registry()
+        _ok, body, status = reg.update_device_scope(
+            parts[3],
+            mode=payload.get("mode"),
+            ttl_hours=payload.get("ttl_hours", _lan_devices.OPERATOR_DEFAULT_TTL_HOURS),
+            confirm=payload.get("confirm", False),
         )
         handler._json(status, body)
         return True
