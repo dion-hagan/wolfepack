@@ -957,6 +957,10 @@ type Options struct {
 	CCRBinary           string
 	ClaudeBinary        string
 	AgyBinary           string
+
+	// lanTarget carries the validated $0 lan_compute target when routed to lan-m4.
+	// Kept unexported and never persisted to meta.json (BearerToken is secret).
+	lanTarget *LANSpilloverTarget
 }
 
 // Meta mirrors <RunId>.meta.json expected by WolfeDen server.py.
@@ -1156,6 +1160,8 @@ func ModelPlatform(model string) string {
 		return "local-basalt"
 	case m == "local-vllm", strings.HasPrefix(m, "vllm/"):
 		return "local-vllm"
+	case IsLANM4Model(m):
+		return "lan-m4"
 	case m == "qwen4", m == "deepseek", m == "glm", m == "glm-pro", strings.HasPrefix(m, "openrouter/"):
 		return "openrouter"
 	}
@@ -1338,7 +1344,7 @@ func Run(opts Options) (Result, error) {
 		}
 		opts.Model = "auto"
 	} else if !IsValidModel(opts.Model) {
-		return res, fmt.Errorf("invalid --model %q: expected helium|gemini-helium|antigravity-helium|qwen4|deepseek|glm|glm-pro|claude-opus|claude-sonnet|claude-haiku|local-vllm|local-basalt|antigravity-*|codex-* or OpenRouter/<org>/<model>", opts.Model)
+		return res, fmt.Errorf("invalid --model %q: expected helium|gemini-helium|antigravity-helium|qwen4|deepseek|glm|glm-pro|claude-opus|claude-sonnet|claude-haiku|local-vllm|local-basalt|lan-m4|antigravity-*|codex-* or OpenRouter/<org>/<model>", opts.Model)
 	}
 	if opts.PermissionMode == "" {
 		opts.PermissionMode = "acceptEdits"
@@ -1629,6 +1635,37 @@ func Run(opts Options) (Result, error) {
 		}
 	}
 
+	// Explicit --model lan-m4: validate $0 lan_compute node, slot cap (<=2),
+	// P0/security exclusion, and fast health probe; fall back to $0 helium if unavailable.
+	if IsLANM4Model(opts.Model) {
+		lanRes := SelectLANComputeSpillover(LANSpilloverRequest{
+			RunsDir: paths.RunsDir,
+			RunID:   opts.RunID,
+			Role:    opts.Role,
+			Label:   opts.Label,
+		})
+		if lanRes.Selected && lanRes.Target != nil {
+			opts.lanTarget = lanRes.Target
+			dec.Warnings = append(dec.Warnings,
+				fmt.Sprintf("[lan-m4] Routing $0 Pup to LAN compute node %s (%s).", lanRes.Target.NodeID, lanRes.Target.BaseURL))
+		} else {
+			gate := EvaluateHeliumSpilloverGate(paths, capCfg, lowSpendCfg)
+			if !gate.Eligible {
+				res.ExitCode = 2
+				return res, fmt.Errorf("lan-m4 unavailable (%s: %s) and $0 helium fallback is unavailable (%s)", lanRes.Reason, RedactSecretToken(lanRes.Detail, ""), gate.Reason)
+			}
+			spilledOver = true
+			spilloverFrom = opts.Model
+			spilloverReason = lanRes.Reason
+			spilloverChain = []string{"helium"}
+			opts.Model = "helium"
+			dec.Model = "helium"
+			dec.ResolvedModel = ResolveAgyCLIModel("helium", opts.Effort)
+			dec.Warnings = append(dec.Warnings,
+				fmt.Sprintf("[lan-m4] Unavailable (%s: %s); falling back to $0 helium (%s).", lanRes.Reason, RedactSecretToken(lanRes.Detail, ""), dec.ResolvedModel))
+		}
+	}
+
 	// Role-aware local GPU concurrency cap (wp-4yc.5 / wp-vvg.2): Basalt
 	// defaults to 2B+2R (cap 4); Performance/vLLM defaults to 5B+2R (cap 6/8
 	// seqs) with optional burst spillover past the cap.
@@ -1695,70 +1732,112 @@ func Run(opts Options) (Result, error) {
 				spilloverReason = SpilloverReasonVLLMCapReached
 			}
 			if strings.EqualFold(strings.TrimSpace(opts.Role), "reviewer") {
-				// Never spill routine local-basalt reviews to paid glm-pro (wp-vvg.8):
-				// spill to $0 helium (native agy). If agy/Antigravity is unavailable
-				// or exhausted, refuse with exit code 2 instead of spending OpenRouter cash.
-				gate := EvaluateHeliumSpilloverGate(paths, capCfg, lowSpendCfg)
-				if !gate.Eligible {
-					res.ExitCode = 2
-					return res, fmt.Errorf("%s concurrent cap reached (%d/%d active, reason=%s) and $0 helium reviewer spillover is unavailable (%s); pass --basalt-wait <sec> to queue for a free $0 local-basalt reviewer slot, or --model glm-pro for a deep paid review", slotKind, activeAtLaunch, basaltCap, spilloverReason, gate.Reason)
-				}
-				spilledOver = true
-				spilloverFrom = opts.Model
-				spilloverChain = []string{"helium"}
-				opts.Model = "helium"
-				reviewTier = "routine"
-				if spilloverReason == SpilloverReasonReviewerCapReached {
-					reviewRouteReason = "routine_diff_basalt_reviewer_slots_full_helium"
-				} else {
-					reviewRouteReason = "routine_diff_basalt_slots_full_helium"
-				}
-				// Re-apply helium reviewer effort/max-turns defaults after spillover.
-				if effortWasEmpty {
-					opts.Effort = ""
-				}
-				resolvedEff, effWarns := ResolveReviewerDefaults(opts.Model, opts.Role, opts.Effort, opts.ForceModel)
-				opts.Effort = resolvedEff
-				dec.Warnings = append(dec.Warnings, effWarns...)
-				if !opts.MaxTurnsExplicit && opts.MaxTurns == DefaultMaxTurnsEffortMax {
-					opts.MaxTurns = DefaultMaxTurns
-				}
-				opts.MaxTurns = ResolveRunMaxTurnsWithMode(opts.MaxTurns, opts.MaxTurnsExplicit, opts.Effort, opts.Role, opts.Model, opts.PermissionMode)
-			} else {
-				if !capCfg.AllowOpenRouterSpillover {
-					res.ExitCode = 2
-					return res, fmt.Errorf("%s concurrent cap reached (%d/%d active, reason=%s) and OpenRouter spillover is disabled in fleet policy", slotKind, activeAtLaunch, basaltCap, spilloverReason)
-				}
-				// Queue-first Builder policy (wp-4yc.5): in Quality/Basalt mode,
-				// do not silently spill excess Builders to Flash models unless fleet
-				// policy opts into builder_spillover_policy="spillover" or
-				// --force-model is passed. Performance/vLLM uses optional_burst.
-				if rawDeniedReason == SpilloverReasonBuilderCapReached &&
-					!isVLLM &&
-					capCfg.SpilloverStrategy != "optional_burst" &&
-					capCfg.BuilderSpilloverPolicy == "queue" &&
-					!opts.ForceModel {
-					res.ExitCode = 2
-					return res, fmt.Errorf("%s concurrent cap reached (%d/%d active, reason=%s): builder_spillover_policy=queue blocks Flash spillover — pass --basalt-wait <sec> to queue for a free $0 local-basalt slot, or pass --force-model / set builder_spillover_policy=spillover", slotKind, activeAtLaunch, basaltCap, spilloverReason)
-				}
-				spilledOver = true
-				spilloverFrom = opts.Model
-				rawChain := capCfg.EffectiveSpilloverChain()
-				var gate HeliumSpilloverGateResult
-				spilloverChain, spilloverSkipped, spilloverSkipReason, gate = SelectQuotaAwareSpilloverChain(rawChain, paths, capCfg, lowSpendCfg)
-				if len(spilloverSkipped) > 0 {
-					detail := spilloverSkipReason
-					if spilloverSkipReason == SpilloverSkipReasonQuotaExhausted && gate.QuotaPct != nil {
-						detail = fmt.Sprintf("Antigravity quota %.1f%% >= %.0f%% gate", *gate.QuotaPct, gate.ThresholdPct)
-					} else if spilloverSkipReason == SpilloverSkipReasonAgyUnavailable {
-						detail = "agy CLI unavailable"
-					}
+				// First try $0 lan_compute (M4 Pro 48GB, <=2 slots, non-P0/security)
+				// before falling back to $0 helium (native agy). Never spill routine
+				// local-basalt reviews to paid glm-pro (wp-vvg.8).
+				lanRes := SelectLANComputeSpillover(LANSpilloverRequest{
+					RunsDir: paths.RunsDir,
+					RunID:   opts.RunID,
+					Role:    opts.Role,
+					Label:   opts.Label,
+				})
+				if lanRes.Selected && lanRes.Target != nil {
+					opts.lanTarget = lanRes.Target
+					spilledOver = true
+					spilloverFrom = opts.Model
+					spilloverChain = []string{LANM4ModelAlias, "helium"}
+					opts.Model = LANM4ModelAlias
+					reviewTier = "routine"
+					reviewRouteReason = "routine_diff_basalt_slots_full_lan_m4"
 					dec.Warnings = append(dec.Warnings,
-						fmt.Sprintf("[%s-cap] Skipped %s spillover (%s); falling through to %s.", engineLabel, strings.Join(spilloverSkipped, ","), detail, strings.Join(spilloverChain, " -> ")))
+						fmt.Sprintf("[%s-cap] %d/%d %s slots in use; spilling over to $0 lan_compute node %s (%s).", engineLabel, activeAtLaunch, basaltCap, slotKind, lanRes.Target.NodeID, lanRes.Target.BaseURL))
+				} else {
+					gate := EvaluateHeliumSpilloverGate(paths, capCfg, lowSpendCfg)
+					if !gate.Eligible {
+						res.ExitCode = 2
+						return res, fmt.Errorf("%s concurrent cap reached (%d/%d active, reason=%s) and $0 helium reviewer spillover is unavailable (%s); pass --basalt-wait <sec> to queue for a free $0 local-basalt reviewer slot, or --model glm-pro for a deep paid review", slotKind, activeAtLaunch, basaltCap, spilloverReason, gate.Reason)
+					}
+					spilledOver = true
+					spilloverFrom = opts.Model
+					spilloverChain = []string{"helium"}
+					opts.Model = "helium"
+					reviewTier = "routine"
+					if spilloverReason == SpilloverReasonReviewerCapReached {
+						reviewRouteReason = "routine_diff_basalt_reviewer_slots_full_helium"
+					} else {
+						reviewRouteReason = "routine_diff_basalt_slots_full_helium"
+					}
+					// Re-apply helium reviewer effort/max-turns defaults after spillover.
+					if effortWasEmpty {
+						opts.Effort = ""
+					}
+					resolvedEff, effWarns := ResolveReviewerDefaults(opts.Model, opts.Role, opts.Effort, opts.ForceModel)
+					opts.Effort = resolvedEff
+					dec.Warnings = append(dec.Warnings, effWarns...)
+					if !opts.MaxTurnsExplicit && opts.MaxTurns == DefaultMaxTurnsEffortMax {
+						opts.MaxTurns = DefaultMaxTurns
+					}
+					opts.MaxTurns = ResolveRunMaxTurnsWithMode(opts.MaxTurns, opts.MaxTurnsExplicit, opts.Effort, opts.Role, opts.Model, opts.PermissionMode)
 				}
-				opts.Model = spilloverChain[0]
-				reapplyBuilderEffort()
-				opts.MaxTurns = ResolveRunMaxTurnsWithMode(opts.MaxTurns, opts.MaxTurnsExplicit, opts.Effort, opts.Role, opts.Model, opts.PermissionMode)
+			} else {
+				// Try $0 lan_compute (Apple M4 Pro 48GB, <=2 slots, non-P0/security)
+				// automatically when 5090 Basalt slots are full before touching helium/OpenRouter.
+				lanRes := SelectLANComputeSpillover(LANSpilloverRequest{
+					RunsDir: paths.RunsDir,
+					RunID:   opts.RunID,
+					Role:    opts.Role,
+					Label:   opts.Label,
+				})
+				if lanRes.Selected && lanRes.Target != nil {
+					opts.lanTarget = lanRes.Target
+					spilledOver = true
+					spilloverFrom = opts.Model
+					rawChain := capCfg.EffectiveSpilloverChain()
+					nextChain, nextSkipped, nextSkipReason, _ := SelectQuotaAwareSpilloverChain(rawChain, paths, capCfg, lowSpendCfg)
+					spilloverSkipped = nextSkipped
+					spilloverSkipReason = nextSkipReason
+					spilloverChain = append([]string{LANM4ModelAlias}, nextChain...)
+					opts.Model = LANM4ModelAlias
+					reapplyBuilderEffort()
+					opts.MaxTurns = ResolveRunMaxTurnsWithMode(opts.MaxTurns, opts.MaxTurnsExplicit, opts.Effort, opts.Role, opts.Model, opts.PermissionMode)
+					dec.Warnings = append(dec.Warnings,
+						fmt.Sprintf("[%s-cap] %d/%d %s slots in use; spilling over to $0 lan_compute node %s (%s).", engineLabel, activeAtLaunch, basaltCap, slotKind, lanRes.Target.NodeID, lanRes.Target.BaseURL))
+				} else {
+					if !capCfg.AllowOpenRouterSpillover {
+						res.ExitCode = 2
+						return res, fmt.Errorf("%s concurrent cap reached (%d/%d active, reason=%s), lan-m4 unavailable (%s), and OpenRouter spillover is disabled in fleet policy", slotKind, activeAtLaunch, basaltCap, spilloverReason, lanRes.Reason)
+					}
+					// Queue-first Builder policy (wp-4yc.5): in Quality/Basalt mode,
+					// do not silently spill excess Builders to Flash models unless fleet
+					// policy opts into builder_spillover_policy="spillover" or
+					// --force-model is passed. Performance/vLLM uses optional_burst.
+					if rawDeniedReason == SpilloverReasonBuilderCapReached &&
+						!isVLLM &&
+						capCfg.SpilloverStrategy != "optional_burst" &&
+						capCfg.BuilderSpilloverPolicy == "queue" &&
+						!opts.ForceModel {
+						res.ExitCode = 2
+						return res, fmt.Errorf("%s concurrent cap reached (%d/%d active, reason=%s): builder_spillover_policy=queue blocks Flash spillover — pass --basalt-wait <sec> to queue for a free $0 local-basalt slot, or pass --force-model / set builder_spillover_policy=spillover", slotKind, activeAtLaunch, basaltCap, spilloverReason)
+					}
+					spilledOver = true
+					spilloverFrom = opts.Model
+					rawChain := capCfg.EffectiveSpilloverChain()
+					var gate HeliumSpilloverGateResult
+					spilloverChain, spilloverSkipped, spilloverSkipReason, gate = SelectQuotaAwareSpilloverChain(rawChain, paths, capCfg, lowSpendCfg)
+					if len(spilloverSkipped) > 0 {
+						detail := spilloverSkipReason
+						if spilloverSkipReason == SpilloverSkipReasonQuotaExhausted && gate.QuotaPct != nil {
+							detail = fmt.Sprintf("Antigravity quota %.1f%% >= %.0f%% gate", *gate.QuotaPct, gate.ThresholdPct)
+						} else if spilloverSkipReason == SpilloverSkipReasonAgyUnavailable {
+							detail = "agy CLI unavailable"
+						}
+						dec.Warnings = append(dec.Warnings,
+							fmt.Sprintf("[%s-cap] Skipped %s spillover (%s); falling through to %s.", engineLabel, strings.Join(spilloverSkipped, ","), detail, strings.Join(spilloverChain, " -> ")))
+					}
+					opts.Model = spilloverChain[0]
+					reapplyBuilderEffort()
+					opts.MaxTurns = ResolveRunMaxTurnsWithMode(opts.MaxTurns, opts.MaxTurnsExplicit, opts.Effort, opts.Role, opts.Model, opts.PermissionMode)
+				}
 			}
 			dec.Model = opts.Model
 			if IsNativeAgyModel(opts.Model) {
@@ -1943,7 +2022,7 @@ func Run(opts Options) (Result, error) {
 	// failure stops OpenRouter retries, whereas a native `agy` (helium) failure
 	// always falls through to the OpenRouter chain so runs never fail hard.
 	if spilledOver && exitCode != 0 && state.turns == 0 && strings.TrimSpace(state.finalResultText) == "" {
-		prevWasAgy := IsNativeAgyModel(opts.Model)
+		prevWasAgy := IsNativeAgyModel(opts.Model) || IsLANM4Model(opts.Model)
 		if !prevWasAgy && (paths.CCRCmd == "" || isOpenRouterConfigOrAuthFailure(state.stderrSnapshot())) {
 			msg := "[local-basalt-cap] OpenRouter spillover failed due to missing OpenRouter API key or CCR configuration; not retrying fallback chain."
 			fmt.Fprintf(os.Stderr, "%s\n", t.Gold.Render(msg))
@@ -2104,6 +2183,9 @@ type streamState struct {
 	// Guarded by mu: stdout and stderr are scanned by two goroutines.
 	lastStderrLines []string
 
+	// redactToken is scrubbed from any stderr line before persisting/printing.
+	redactToken string
+
 	// metaMu serialises meta.json read-modify-writes: stdout and stderr are
 	// scanned concurrently and both call writeMeta.
 	metaMu sync.Mutex
@@ -2187,6 +2269,12 @@ func applyModelTransportMeta(meta *Meta, model string) {
 		meta.Transport = "agy_cli"
 		meta.BillingSource = "plan"
 		meta.BillingLabel = "Antigravity Plan"
+		return
+	}
+	if IsLANM4Model(model) {
+		meta.Transport = "lan_compute"
+		meta.BillingSource = "local"
+		meta.BillingLabel = "M4 LAN Compute ($0)"
 		return
 	}
 	if isDirectAnthropicMode(os.Environ()) {
@@ -2819,7 +2907,11 @@ func invokeWorkerCLI(paths config.Paths, opts Options, resolvedModel, promptBody
 	// Direct-Anthropic mode runs the same `claude` CLI against the endpoint in
 	// ANTHROPIC_BASE_URL with no local CCR in the path; a native Claude alias
 	// always wins so plan billing keeps its own transport and env.
-	directAnthropic := !nativeAgy && !nativeClaude && isDirectAnthropicMode(os.Environ())
+	lanM4 := !nativeAgy && !nativeClaude && IsLANM4Model(opts.Model) && opts.lanTarget != nil
+	if lanM4 {
+		state.redactToken = opts.lanTarget.BearerToken
+	}
+	directAnthropic := !nativeAgy && !nativeClaude && (lanM4 || isDirectAnthropicMode(os.Environ()))
 	var binPath, cliModel string
 	var fullArgs []string
 	if nativeAgy {
@@ -2937,6 +3029,11 @@ func invokeWorkerCLI(paths config.Paths, opts Options, resolvedModel, promptBody
 				AllowAnthropicAuth:     directAnthropic || nativeClaude,
 				AllowLocalCCRAuthToken: isCCR,
 			})
+		}
+		// Inject lan-m4 endpoint & Bearer token STRICTLY post-scrub so host secrets
+		// stay isolated while the validated LAN node token reaches the claude CLI.
+		if lanM4 && opts.lanTarget != nil {
+			cmd.Env = ApplyLANM4EnvPostScrub(cmd.Env, opts.lanTarget.BaseURL, opts.lanTarget.BearerToken)
 		}
 	}
 
@@ -3432,9 +3529,10 @@ func handleStreamLine(line, metaPath, eventsPath string, meta *Meta, state *stre
 		}
 	}
 
-	_ = appendStderrEvent(eventsPath, line)
-	state.recordStderrLine(line)
-	state.writeStderr(line)
+	safeLine := RedactSecretToken(line, state.redactToken)
+	_ = appendStderrEvent(eventsPath, safeLine)
+	state.recordStderrLine(safeLine)
+	state.writeStderr(safeLine)
 }
 
 // trackAssistantEvent records turns, the last tool name, and per-message usage

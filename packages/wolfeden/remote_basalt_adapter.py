@@ -282,6 +282,381 @@ HARD_BLOCK_WORKLOAD_CLASSES: frozenset[str] = frozenset({
     "p0", "security", "auth", "billing", "secret", "credentials", "payment", "migration",
 })
 
+# --- LAN compute ($0 M4 Pro) spillover & circuit-breaker (wp-1j5.13) ----------
+
+LAN_MAX_SLOTS_CAP = 2
+LAN_DEFAULT_PROBE_TIMEOUT_S = 2.0
+LAN_CIRCUIT_FAILURE_THRESHOLD = 2
+LAN_CIRCUIT_COOLDOWN_S = 60.0
+_LAN_ENV_VAR_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,127}$")
+_LAN_BLOCKED_KEYWORD_RE = re.compile(
+    r"(?i)\b(?:p0|security|oauth|auth|billing|payment|stripe|secrets?|credentials?|cve|rbac|tier[-_ ]?3|migration)\b"
+)
+_LAN_BEARER_RE = re.compile(r"(?i)(Bearer\s+)[^\s,;\"']+")
+_LAN_CIRCUIT_LOCK = threading.Lock()
+_LAN_CIRCUIT_STATE: dict[str, dict[str, Any]] = {}
+
+
+def redact_token_value(text: Any, token: str | None = None) -> str:
+    """Redact any bearer token or literal secret value from logs/error text."""
+    out = str(text or "")
+    if token:
+        tok = str(token).strip()
+        if tok:
+            out = out.replace(tok, "[REDACTED-SECRET]")
+    out = _LAN_BEARER_RE.sub(r"\1[REDACTED-SECRET]", out)
+    return out
+
+
+def is_lan_compute_workload_blocked(
+    *,
+    role: str = "",
+    label: str = "",
+    priority: str = "",
+    workload_class: str = "",
+) -> tuple[bool, str]:
+    """Return ``(blocked, reason)`` if a task is forbidden on ``lan_compute``.
+
+    Blocks P0, security, auth/oauth, billing/payment/stripe, secret/credential,
+    CVE, RBAC, migration, and tier-3 tasks.
+    """
+    wl = str(workload_class or "").strip().lower()
+    if wl and wl in HARD_BLOCK_WORKLOAD_CLASSES:
+        return True, f"workload_class={wl}"
+    prio = str(priority or "").strip().lower()
+    if prio == "p0":
+        return True, "priority=p0"
+    for field_name, raw in (
+        ("workload_class", workload_class),
+        ("priority", priority),
+        ("label", label),
+        ("role", role),
+    ):
+        text = str(raw or "").strip()
+        if not text:
+            continue
+        m = _LAN_BLOCKED_KEYWORD_RE.search(text)
+        if m:
+            return True, f"{field_name}:{m.group(0).lower()}"
+    return False, ""
+
+
+def reset_lan_circuit_breaker(node_id: str | None = None) -> None:
+    """Clear circuit-breaker state for one LAN node (or all nodes)."""
+    with _LAN_CIRCUIT_LOCK:
+        if node_id is None:
+            _LAN_CIRCUIT_STATE.clear()
+        else:
+            _LAN_CIRCUIT_STATE.pop(str(node_id).strip().lower(), None)
+
+
+def is_lan_circuit_open(
+    node_id: str,
+    *,
+    now: float | None = None,
+) -> bool:
+    """Return True if ``node_id`` is inside its failure cooldown window."""
+    nid = str(node_id or "").strip().lower()
+    ts = time.monotonic() if now is None else float(now)
+    with _LAN_CIRCUIT_LOCK:
+        entry = _LAN_CIRCUIT_STATE.get(nid)
+        if not entry:
+            return False
+        open_until = float(entry.get("open_until") or 0.0)
+        if open_until > ts:
+            return True
+        if open_until and open_until <= ts:
+            entry["open_until"] = 0.0
+            entry["failures"] = 0
+        return False
+
+
+def record_lan_node_success(node_id: str) -> None:
+    """Reset consecutive failure count after a healthy LAN probe or dispatch."""
+    nid = str(node_id or "").strip().lower()
+    with _LAN_CIRCUIT_LOCK:
+        _LAN_CIRCUIT_STATE[nid] = {"failures": 0, "open_until": 0.0}
+
+
+def record_lan_node_failure(
+    node_id: str,
+    *,
+    now: float | None = None,
+    failure_threshold: int = LAN_CIRCUIT_FAILURE_THRESHOLD,
+    cooldown_s: float = LAN_CIRCUIT_COOLDOWN_S,
+) -> bool:
+    """Record a probe/dispatch failure; returns True when the circuit opens."""
+    nid = str(node_id or "").strip().lower()
+    ts = time.monotonic() if now is None else float(now)
+    thresh = max(1, int(failure_threshold))
+    cool = max(0.0, float(cooldown_s))
+    with _LAN_CIRCUIT_LOCK:
+        entry = _LAN_CIRCUIT_STATE.setdefault(nid, {"failures": 0, "open_until": 0.0})
+        failures = int(entry.get("failures") or 0) + 1
+        entry["failures"] = failures
+        if failures >= thresh:
+            entry["open_until"] = ts + cool
+            return True
+        return False
+
+
+def probe_lan_node_health(
+    base_url: str,
+    *,
+    auth_token: str | None = None,
+    timeout_s: float = LAN_DEFAULT_PROBE_TIMEOUT_S,
+    allowed_hosts: Sequence[str] = (),
+) -> tuple[bool, str]:
+    """Fast SSRF-validated health probe (``GET /health``) for a ``lan_compute`` node."""
+    try:
+        root = _validate_base_url(
+            base_url,
+            allow_private_lan=True,
+            allowed_hosts=allowed_hosts,
+        )
+    except ValueError as exc:
+        return False, redact_token_value(exc, auth_token)
+
+    try:
+        eff_timeout = float(timeout_s)
+    except (TypeError, ValueError):
+        eff_timeout = LAN_DEFAULT_PROBE_TIMEOUT_S
+    eff_timeout = max(0.1, min(eff_timeout, LAN_DEFAULT_PROBE_TIMEOUT_S))
+
+    headers = {"Accept": "application/json"}
+    tok = str(auth_token or "").strip()
+    if tok:
+        headers["Authorization"] = f"Bearer {tok}"
+
+    opener = urllib.request.build_opener(_RedirectRefusedHandler)
+    last_err = "health probe failed"
+    for path in ("/health", "/v1/models"):
+        req = urllib.request.Request(f"{root}{path}", method="GET", headers=headers)
+        try:
+            with opener.open(req, timeout=eff_timeout) as resp:
+                status = getattr(resp, "status", 200)
+                if 200 <= status < 300:
+                    return True, ""
+                last_err = f"HTTP {status}"
+        except urllib.error.HTTPError as exc:
+            code = int(exc.code)
+            try:
+                exc.close()
+            except Exception:  # noqa: BLE001
+                pass
+            if 300 <= code < 400:
+                return False, f"http_redirect_refused ({code})"
+            last_err = f"HTTP {code}"
+            if code == 404 and path == "/health":
+                continue
+            return False, redact_token_value(last_err, tok)
+        except Exception as exc:  # noqa: BLE001
+            return False, redact_token_value(str(exc), tok)
+    return False, redact_token_value(last_err, tok)
+
+
+def _resolve_lan_registry_path(registry_path: Any = None) -> str:
+    if registry_path is not None and str(registry_path).strip():
+        return str(registry_path).strip()
+    env_path = os.environ.get("WOLFEPACK_REMOTE_NODES_PATH", "").strip()
+    if env_path:
+        return env_path
+    return os.path.join(os.path.expanduser("~"), ".wolfepack", "remote-nodes.json")
+
+
+def _load_lan_compute_entries(registry_path: Any = None) -> list[dict[str, Any]]:
+    path = _resolve_lan_registry_path(registry_path)
+    if not os.path.isfile(path):
+        return []
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except (OSError, ValueError, TypeError):
+        return []
+    entries = raw.get("nodes", []) if isinstance(raw, Mapping) else []
+    if not isinstance(entries, list):
+        return []
+    return [dict(item) for item in entries if isinstance(item, Mapping)]
+
+
+def select_lan_compute_spillover_target(
+    *,
+    role: str = "",
+    label: str = "",
+    priority: str = "",
+    workload_class: str = "",
+    active_lan_slots: int | Mapping[str, int] = 0,
+    registry_path: Any = None,
+    probe_fn: Callable[..., tuple[bool, str]] | None = None,
+    probe_timeout_s: float = LAN_DEFAULT_PROBE_TIMEOUT_S,
+    environ: Mapping[str, str] | None = None,
+    now_fn: Callable[[], float] | None = None,
+    require_health_probe: bool = True,
+    failure_threshold: int = LAN_CIRCUIT_FAILURE_THRESHOLD,
+    cooldown_s: float = LAN_CIRCUIT_COOLDOWN_S,
+    allowed_hosts: Sequence[str] = (),
+) -> dict[str, Any]:
+    """Select an eligible ``$0 lan_compute`` spillover target (never ``rented_gpu``).
+
+    Enforces:
+    - P0 / security / auth / oauth / billing / payment / stripe / secret /
+      credential / cve / rbac / migration / tier-3 exclusion.
+    - Private LAN / Tailscale / loopback SSRF guard (rejects public IPs,
+      cloud metadata, userinfo, non-http(s), obfuscated IPv4).
+    - Strict ``<= 2`` active slot cap per node.
+    - Fast health probe (<= 2s) + cooldown circuit-breaker so a sleeping Mac
+      never stalls Pups.
+    - Trusted post-scrub Bearer token loaded strictly from ``os.environ``
+      (never persisted, never logged, always redacted in errors).
+    """
+    blocked, block_detail = is_lan_compute_workload_blocked(
+        role=role,
+        label=label,
+        priority=priority,
+        workload_class=workload_class,
+    )
+    if blocked:
+        return {
+            "selected": False,
+            "target": None,
+            "reason": "workload_blocked",
+            "detail": block_detail,
+            "fallback": "helium",
+        }
+
+    entries = _load_lan_compute_entries(registry_path)
+    enabled_lan: list[dict[str, Any]] = []
+    for entry in entries:
+        ncls = str(entry.get("node_class") or "").strip().lower()
+        # Hard rule: NEVER spill onto rented_gpu from this selector.
+        if ncls != "lan_compute":
+            continue
+        if not bool(entry.get("enabled", False)):
+            continue
+        enabled_lan.append(entry)
+
+    if not enabled_lan:
+        return {
+            "selected": False,
+            "target": None,
+            "reason": "no_enabled_lan_node",
+            "detail": "No enabled lan_compute node found in remote-nodes.json",
+            "fallback": "helium",
+        }
+
+    env_src = environ if environ is not None else os.environ
+    clock = now_fn or time.monotonic
+    prober = probe_fn or probe_lan_node_health
+    last_reason = "no_enabled_lan_node"
+    last_detail = ""
+
+    for entry in sorted(enabled_lan, key=lambda e: str(e.get("node_id") or "")):
+        node_id = str(entry.get("node_id") or "").strip().lower()
+        if not node_id:
+            continue
+
+        # SSRF re-validation (never trust registry JSON blindly).
+        raw_url = str(entry.get("base_url") or "").strip()
+        try:
+            base_url = _validate_base_url(
+                raw_url,
+                allow_private_lan=True,
+                allowed_hosts=allowed_hosts,
+            )
+        except ValueError as exc:
+            last_reason = "no_enabled_lan_node"
+            last_detail = redact_token_value(f"node {node_id}: {exc}")
+            continue
+
+        raw_slots = entry.get("max_slots", LAN_MAX_SLOTS_CAP)
+        try:
+            parsed_slots = int(raw_slots) if not isinstance(raw_slots, bool) else LAN_MAX_SLOTS_CAP
+        except (TypeError, ValueError):
+            parsed_slots = LAN_MAX_SLOTS_CAP
+        if parsed_slots <= 0:
+            parsed_slots = LAN_MAX_SLOTS_CAP
+        effective_cap = min(parsed_slots, LAN_MAX_SLOTS_CAP)
+
+        if isinstance(active_lan_slots, Mapping):
+            active_count = int(active_lan_slots.get(node_id, 0) or 0)
+        else:
+            active_count = int(active_lan_slots or 0)
+
+        if active_count >= effective_cap:
+            last_reason = "lan_slots_full"
+            last_detail = f"node {node_id} at {active_count}/{effective_cap} active slots"
+            continue
+
+        now_ts = float(clock())
+        if is_lan_circuit_open(node_id, now=now_ts):
+            last_reason = "lan_circuit_open"
+            last_detail = f"circuit open for node {node_id}"
+            continue
+
+        # Read Bearer token strictly from env (never stored in JSON, never logged).
+        env_ref_raw = entry.get("credential_env_ref") or entry.get("auth_token_env") or ""
+        env_ref = str(env_ref_raw).strip()
+        if env_ref and not _LAN_ENV_VAR_RE.match(env_ref):
+            env_ref = ""
+        token = str(env_src.get(env_ref) or "").strip() if env_ref else ""
+        token_fp = (
+            f"sha256:{hashlib.sha256(token.encode('utf-8')).hexdigest()[:12]}"
+            if token
+            else None
+        )
+
+        if require_health_probe:
+            try:
+                ok, err_detail = prober(
+                    base_url,
+                    auth_token=token or None,
+                    timeout_s=min(float(probe_timeout_s), LAN_DEFAULT_PROBE_TIMEOUT_S),
+                    allowed_hosts=allowed_hosts,
+                )
+            except Exception as exc:  # noqa: BLE001
+                ok, err_detail = False, str(exc)
+            if not ok:
+                opened = record_lan_node_failure(
+                    node_id,
+                    now=now_ts,
+                    failure_threshold=failure_threshold,
+                    cooldown_s=cooldown_s,
+                )
+                last_reason = "lan_circuit_open" if opened else "lan_unreachable"
+                last_detail = redact_token_value(
+                    f"node {node_id} unreachable: {err_detail or 'probe failed'}",
+                    token,
+                )
+                continue
+            record_lan_node_success(node_id)
+
+        return {
+            "selected": True,
+            "reason": "lan_compute_selected",
+            "detail": f"selected {node_id} ({active_count}/{effective_cap} slots)",
+            "fallback": None,
+            "target": {
+                "node_id": node_id,
+                "label": str(entry.get("label") or node_id).strip(),
+                "node_class": "lan_compute",
+                "base_url": base_url,
+                "engine": str(entry.get("engine") or "llama-cpp").strip().lower(),
+                "max_slots": effective_cap,
+                "context_ceiling": int(entry.get("context_ceiling") or 65536),
+                "auth_token_env": env_ref or None,
+                "bearer_token": token or None,
+                "token_fingerprint": token_fp,
+            },
+        }
+
+    return {
+        "selected": False,
+        "target": None,
+        "reason": last_reason,
+        "detail": redact_token_value(last_detail),
+        "fallback": "helium",
+    }
+
 
 # --- errors -------------------------------------------------------------------
 
@@ -1684,6 +2059,8 @@ def _validate_base_url(
         raise ValueError("base_url must include a host")
     if "@" in parsed.netloc:
         raise ValueError("base_url must not carry userinfo (credentials)")
+    if allow_private_lan and (parsed.query or parsed.fragment):
+        raise ValueError("base_url must not contain query parameters or fragments")
     low_host = host.strip().lower().rstrip(".")
     if low_host in _BLOCKED_METADATA_HOSTS:
         raise ValueError(f"base_url host {host!r} is a blocked metadata endpoint (SSRF guard)")

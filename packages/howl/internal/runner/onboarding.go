@@ -49,6 +49,14 @@ var TransportContracts = map[string]TransportContract{
 		EnforcesPermissionMode:    true,
 		EnforcesCapAndGuardrails:  true,
 	},
+	"lan_compute": {
+		ID:                        "lan_compute",
+		StandingRulesTarget:       "~/.claude/rules/wolfepack-standing-rules.md",
+		InheritsHeadlessGuardrail: true,
+		NoFlashHideWindow:         true,
+		EnforcesPermissionMode:    true,
+		EnforcesCapAndGuardrails:  true,
+	},
 	"ccr": {
 		ID:                        "ccr",
 		StandingRulesTarget:       "~/.claude/rules/wolfepack-standing-rules.md",
@@ -69,6 +77,9 @@ func ModelTransport(model string, directAnthropic bool) string {
 	}
 	if IsNativeClaudeModel(model) || IsNativeClaudeModel(resolved) {
 		return "claude_cli"
+	}
+	if IsLANM4Model(model) || IsLANM4Model(resolved) {
+		return "lan_compute"
 	}
 	if directAnthropic {
 		return "direct_anthropic"
@@ -127,7 +138,7 @@ func ValidateModelOnboarding(model string) error {
 	// Built-in route keys must map cleanly to a known platform key.
 	if _, builtin := config.BuiltinRouteKeys[model]; builtin {
 		switch plat {
-		case "claude", "antigravity", "codex", "openrouter", "local-basalt", "local-vllm":
+		case "claude", "antigravity", "codex", "openrouter", "local-basalt", "local-vllm", "lan-m4":
 		default:
 			return fmt.Errorf("builtin model %q mapped to unknown platform %q", model, plat)
 		}

@@ -207,3 +207,40 @@ The benchmark reports:
 | Sudden drop to `<5 tok/s` at 2 slots | Unified-memory swap thrash | Lower `--max-slots 1` or halve `--ctx` (check `memory_pressure` on macOS) |
 | `/v1/messages` returns `404` | Engine is `mlx-lm` or older `llama.cpp` | Expected on `mlx-lm`; use `llama-server` for native Anthropic surface parity |
 | Connection refused from Windows | M4 bound to `127.0.0.1` or blocked by macOS Firewall | Pass explicit LAN/Tailscale `--host` and allow port `8086` in Firewall/`pf` |
+
+---
+
+## 7. WolfeDen Settings & Live Spillover (`wp-1j5.13`)
+
+Once the M4 Pro server passes `scripts/lan-node-probe.py`, register it in WolfeDen under **Settings → Compute Nodes** (stored in `~/.wolfepack/remote-nodes.json`, default-off until enabled):
+
+- **Node class:** `lan_compute` (`$0` local compute; **rented cloud GPUs remain 100% spend-locked** with `RENTED_GPU_SPEND_LOCKED = True`).
+- **Base URL:** private LAN / Tailscale URL only (`http://<M4_LAN_OR_TAILSCALE_IP>:8086`, `*.ts.net`, or `*.local`). Public IPs, cloud metadata endpoints, and non-`http(s)` schemes are rejected fail-closed.
+- **Auth token env var:** set `credential_env_ref` to `WOLFEPACK_LAN_M4_TOKEN` (never paste the literal token into `remote-nodes.json`). The token is injected as `Authorization: Bearer <token>` strictly post-scrub and redacted from all logs, stderr, and run metadata.
+- **Max slots:** hard-capped at `<= 2` active `lan-m4` Pups per node to prevent Apple Silicon unified-memory swap thrash.
+
+### Automatic Fallback Order
+
+When running via `howl run`:
+
+1. **Primary (`$0`):** Windows RTX 5090 `local-basalt` (2B + 2R = 4 slots).
+2. **Spillover (`$0`):** Enabled Apple M4 Pro `lan_compute` node (`--model lan-m4` explicit, or automatic when 5090 slots are full).
+3. **Fallback (`$0`):** Native Antigravity Gemini 4 Helium (`helium`), then local queue / configured cloud chain if explicitly opted in.
+
+### Circuit-Breaker & Offline Safety
+
+- Before dispatching to `lan-m4`, both Python (`remote_basalt_adapter.select_lan_compute_spillover_target`) and Go (`howl` `SelectLANComputeSpillover`) run a fast **2-second** health probe (`GET /health`, falling back to `GET /v1/models` on `404`).
+- After **2 consecutive failures** (sleeping MacBook, lid closed, Wi-Fi drop, timeout), the per-node circuit-breaker opens for a **60-second cooldown** so Pups fall back immediately to `$0 helium` without stalling.
+
+### Workload Exclusions (Security Boundary)
+
+Tasks tagged with or matching any of the following are **never** routed to `lan_compute` and fall back off-node:
+`P0`, `security`, `auth`, `oauth`, `billing`, `payment`, `stripe`, `secret`, `credentials`, `cve`, `rbac`, `migration`, `tier-3`.
+
+### Explicit Launch
+
+```powershell
+$env:WOLFEPACK_LAN_M4_TOKEN = "<your-generated-token>"
+howl run --model lan-m4 --role pup --label "docs-cleanup" --task "..."
+```
+

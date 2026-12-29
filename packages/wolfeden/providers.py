@@ -3795,6 +3795,42 @@ def _is_basalt_model(model):
     return low == "local-basalt" or low == "qwen4-35b-a3b-nvfp4" or low.startswith("basalt/")
 
 
+def is_lan_m4_model(model):
+    """Return True when ``model`` targets the $0 M4 Pro LAN compute node."""
+    low = str(model or "").strip().lower()
+    return low == "lan-m4" or low.startswith("lan-m4/")
+
+
+def resolve_lan_compute_spillover(
+    *,
+    role="",
+    label="",
+    priority="",
+    workload_class="",
+    active_lan_slots=0,
+    registry_path=None,
+    probe_fn=None,
+    probe_timeout_s=2.0,
+    environ=None,
+    require_health_probe=True,
+):
+    """Select an eligible $0 ``lan_compute`` node or return a Helium fallback reason."""
+    import remote_basalt_adapter
+
+    return remote_basalt_adapter.select_lan_compute_spillover_target(
+        role=role,
+        label=label,
+        priority=priority,
+        workload_class=workload_class,
+        active_lan_slots=active_lan_slots,
+        registry_path=registry_path,
+        probe_fn=probe_fn,
+        probe_timeout_s=probe_timeout_s,
+        environ=environ,
+        require_health_probe=require_health_probe,
+    )
+
+
 def _extract_basalt_alias(model):
     """Extract the model alias to send to Basalt's local endpoint."""
     raw = str(model or "").strip()

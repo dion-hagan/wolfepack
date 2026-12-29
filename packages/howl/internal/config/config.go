@@ -52,6 +52,7 @@ var BuiltinRouteKeys = map[string]string{
 	"codex-mini":             "OpenRouter/openai/gpt-6-luna",
 	"local-vllm":             "vLLM/qwen4-35b-a3b",
 	"local-basalt":           "basalt/qwen4-35b-a3b",
+	"lan-m4":                 "lan-m4/qwen4-35b-a3b",
 }
 
 // NativeClaudeCLIModels maps native Claude aliases to the --model flag value
