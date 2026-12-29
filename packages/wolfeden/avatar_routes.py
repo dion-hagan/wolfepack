@@ -290,7 +290,16 @@ def handle_get_avatar(handler, path: str, parts: list, query, *, srv=None) -> bo
     avatars on disk, so the image route answers ``404``).
     """
     if _is_config_shape(parts):
-        handler._json(200, {"ok": True, "config": _ap.get_avatar_config()})
+        cfg = _ap.get_avatar_config()
+        stale_handles = _ap.get_stale_style_handles(_resolve_alphas(srv), cfg.get("style_words"))
+        handler._json(200, {
+            "ok": True,
+            "config": {
+                **cfg,
+                "stale_style_handles": stale_handles,
+                "stale_style_count": len(stale_handles),
+            },
+        })
         return True
 
     if not _is_avatar_shape(parts):
@@ -417,8 +426,17 @@ def handle_patch_avatar(handler, path: str, parts: list, query, *, srv=None) -> 
     except (OSError, ValueError) as exc:
         handler._json(400, {"ok": False, "error": str(exc), "code": "invalid_config"})
         return True
-    handler._json(200, {"ok": True, "config": {**config, "avatars_dir": str(_ap.get_avatars_dir()),
-                                              "size": _ap.AVATAR_SIZE}})
+    stale_handles = _ap.get_stale_style_handles(_resolve_alphas(srv), config.get("style_words"))
+    handler._json(200, {
+        "ok": True,
+        "config": {
+            **config,
+            "avatars_dir": str(_ap.get_avatars_dir()),
+            "size": _ap.AVATAR_SIZE,
+            "stale_style_handles": stale_handles,
+            "stale_style_count": len(stale_handles),
+        },
+    })
     return True
 
 
@@ -624,10 +642,22 @@ def handle_post_avatar(handler, path: str, parts: list, query, *, srv=None) -> b
             max_batch = int(payload.get("max_batch", 2))
         except (TypeError, ValueError):
             max_batch = 2
+        style_words, style_err = _validate_style_override(payload)
+        if style_err is not None:
+            handler._json(400, style_err)
+            return True
+        raw_handles = payload.get("handles")
+        handles_filter = raw_handles if isinstance(raw_handles, list) else None
+        raw_skip = payload.get("skip_handles")
+        skip_handles = raw_skip if isinstance(raw_skip, list) else None
         outcome = _ap.run_rate_limited_backfill(
             _resolve_alphas(srv),
             max_batch=max_batch,
             force=bool(payload.get("force", False)),
+            only_stale_style=bool(payload.get("only_stale_style", False)),
+            handles=handles_filter,
+            skip_handles=skip_handles,
+            style_words=style_words,
         )
         if not outcome.get("ok"):
             _send_pipeline_error(handler, outcome)

@@ -85,6 +85,8 @@ __all__ = [
     "get_avatar_path",
     "get_avatars_dir",
     "get_config_path",
+    "get_stale_style_handles",
+    "is_avatar_style_stale",
     "load_config",
     "normalize_handle",
     "reset_rate_limit_state",
@@ -1542,26 +1544,82 @@ def generate_human_avatar(
 # ---------------------------------------------------------------------------
 
 
+def is_avatar_style_stale(handle: str, style_words: Sequence[str] | None = None) -> bool:
+    """True when *handle* is missing a portrait or its cached ``style_words`` differ.
+
+    Uploaded portraits (``meta.source == "upload"``) are NEVER considered stale so
+    automated style sweeps cannot overwrite a user-uploaded photo.
+    """
+    try:
+        norm_handle = normalize_handle(handle)
+    except AvatarPipelineError:
+        return False
+    if not avatar_exists(norm_handle):
+        return True
+    meta = get_avatar_meta(norm_handle)
+    if meta is None:
+        return True
+    if str(meta.get("source") or "").strip().lower() == "upload":
+        return False
+    target_styles = sanitize_style_words(
+        style_words if style_words is not None else load_config()["style_words"]
+    )
+    cached_styles = sanitize_style_words(meta.get("style_words"))
+    return cached_styles != target_styles
+
+
+def get_stale_style_handles(
+    alphas: Sequence[dict],
+    style_words: Sequence[str] | None = None,
+) -> list[str]:
+    """Return deduplicated handles from *alphas* whose cached portrait style is stale."""
+    target_styles = sanitize_style_words(
+        style_words if style_words is not None else load_config()["style_words"]
+    )
+    seen: set[str] = set()
+    stale: list[str] = []
+    for rec in (alphas or []):
+        if not isinstance(rec, dict):
+            continue
+        try:
+            handle = normalize_handle(rec.get("handle"))
+        except AvatarPipelineError:
+            continue
+        if handle in seen:
+            continue
+        seen.add(handle)
+        if is_avatar_style_stale(handle, target_styles):
+            stale.append(handle)
+    return stale
+
+
 def run_rate_limited_backfill(
     alphas: Sequence[dict],
     *,
     max_batch: int = 2,
     force: bool = False,
+    only_stale_style: bool = False,
+    handles: Sequence[str] | None = None,
+    skip_handles: Sequence[str] | None = None,
+    style_words: Sequence[str] | None = None,
     generator_fn: Callable[..., dict] | None = None,
 ) -> dict[str, Any]:
-    """Render at most ``1..2`` missing Alpha avatars in one gentle sweep.
+    """Render at most ``1..2`` Alpha avatars in one gentle sweep.
 
-    Enforces ``alpha_auto_pfp_enabled`` (the backfill never runs unasked), skips
-    every Alpha that already has a cached ``.webp`` unless ``force=True``, and
-    stops after ``max_batch`` renders — clamped into ``1..2`` and further capped
-    by the configured ``max_concurrent``. Renders happen one at a time, spaced
-    by ``min_interval_sec``, so a sweep is a trickle rather than a burst.
+    Enforces ``alpha_auto_pfp_enabled`` unless ``force=True`` (explicit user
+    Regenerate All / style sweep). Skips cached ``.webp`` files unless
+    ``force=True`` or ``only_stale_style=True``. Uploaded portraits
+    (``source == "upload"``) are never overwritten.
 
-    Returns ``{"ok", enabled, generated[], skipped[], errors[], batch, remaining}``
-    with ``ok=False`` + ``code="auto_pfp_disabled"`` when the toggle is off.
+    Optional ``handles`` restricts candidates to that allowlist; optional
+    ``skip_handles`` skips already-processed handles so the frontend can drain
+    the full roster cleanly across rate-limited requests.
+
+    Returns ``{"ok", enabled, generated[], skipped[], errors[], failed[],
+    batch, remaining, total_targets, processed_handles[]}``.
     """
     config = load_config()
-    if not config["alpha_auto_pfp_enabled"]:
+    if not force and not config["alpha_auto_pfp_enabled"]:
         return {
             "ok": False,
             "enabled": False,
@@ -1570,8 +1628,11 @@ def run_rate_limited_backfill(
             "generated": [],
             "skipped": [],
             "errors": [],
+            "failed": [],
             "batch": 0,
             "remaining": 0,
+            "total_targets": 0,
+            "processed_handles": [],
         }
 
     try:
@@ -1580,10 +1641,33 @@ def run_rate_limited_backfill(
         requested = DEFAULT_MAX_CONCURRENT
     batch = max(1, min(MAX_CONCURRENT_LIMIT, requested, int(config["max_concurrent"])))
 
+    target_styles = sanitize_style_words(
+        style_words if style_words is not None else config["style_words"]
+    )
+
+    allowed_handles: set[str] | None = None
+    if handles is not None:
+        allowed_handles = set()
+        for raw_h in handles:
+            try:
+                allowed_handles.add(normalize_handle(raw_h))
+            except AvatarPipelineError:
+                continue
+
+    skipped_set: set[str] = set()
+    if skip_handles is not None:
+        for raw_h in skip_handles:
+            try:
+                skipped_set.add(normalize_handle(raw_h))
+            except AvatarPipelineError:
+                continue
+
     records = [rec for rec in (alphas or []) if isinstance(rec, dict)]
     generated: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
+    processed_handles: list[str] = []
+    total_targets = 0
     remaining = 0
 
     for rec in records:
@@ -1593,15 +1677,41 @@ def run_rate_limited_backfill(
             errors.append({"handle": str(rec.get("handle") or ""), "code": "invalid_handle",
                            "error": str(exc)})
             continue
-        if not force and avatar_exists(handle):
+
+        if allowed_handles is not None and handle not in allowed_handles:
+            continue
+
+        meta = get_avatar_meta(handle) if avatar_exists(handle) else None
+        if isinstance(meta, dict) and str(meta.get("source") or "").strip().lower() == "upload":
+            skipped.append({"handle": handle, "reason": "upload_protected"})
+            continue
+
+        if handle in skipped_set:
+            total_targets += 1
+            skipped.append({"handle": handle, "reason": "already_processed"})
+            continue
+
+        if only_stale_style:
+            if not is_avatar_style_stale(handle, target_styles):
+                skipped.append({"handle": handle, "reason": "style_current"})
+                continue
+        elif not force and avatar_exists(handle):
             skipped.append({"handle": handle, "reason": "cached"})
             continue
-        if len(generated) >= batch:
+
+        total_targets += 1
+
+        if len(processed_handles) >= batch:
             remaining += 1
             continue
-        # force=True here: the toggle was already checked above, and the
-        # per-Alpha cache decision (skip vs render) is this loop's job.
-        outcome = generate_alpha_avatar(rec, force=True, generator_fn=generator_fn)
+
+        processed_handles.append(handle)
+        outcome = generate_alpha_avatar(
+            rec,
+            force=True,
+            generator_fn=generator_fn,
+            style_words=target_styles,
+        )
         if outcome.get("ok"):
             generated.append({
                 "handle": outcome.get("handle"),
@@ -1618,12 +1728,15 @@ def run_rate_limited_backfill(
 
     return {
         "ok": True,
-        "enabled": True,
+        "enabled": bool(config["alpha_auto_pfp_enabled"]),
         "generated": generated,
         "skipped": skipped,
         "errors": errors,
+        "failed": list(errors),
         "batch": batch,
         "remaining": remaining,
+        "total_targets": total_targets,
+        "processed_handles": processed_handles,
     }
 
 

@@ -37,6 +37,7 @@
   const MAX_STYLE_WORD_CHARS = 32;
   const MAX_USER_UPLOAD_BYTES = 5 * 1024 * 1024;
   const MAX_USER_PROMPT_CHARS = 240;
+  const STYLE_SWEEP_DEBOUNCE_MS = 2000;
   const ALLOWED_USER_MIMES = new Set(["image/png", "image/jpeg", "image/jpg", "image/webp"]);
   const HANDLE_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
   const HTML_TAG_RE = /<[^>]*>/g;
@@ -55,13 +56,15 @@
     ".bbg-burst-avatar",
   ].join(", ");
 
-  let _cfg = { doc: null, win: null, getState: null, fetchImpl: null };
+  let _cfg = { doc: null, win: null, getState: null, fetchImpl: null, styleSweepDebounceMs: STYLE_SWEEP_DEBOUNCE_MS };
   let _config = {
     alpha_auto_pfp_enabled: false,
     style_words: [],
     max_concurrent: 2,
     min_interval_sec: 15,
     size: 512,
+    stale_style_handles: [],
+    stale_style_count: 0,
   };
   let _configLoaded = false;
   let _alphas = [];
@@ -70,6 +73,13 @@
   let _imgFailed = new Set();     // handle -> failed image load fallback guard
   let _regenBusy = new Set();     // handle -> currently regenerating
   let _regenAllBusy = false;
+  let _sweepCancelled = false;
+  let _sweepDone = 0;
+  let _sweepTotal = 0;
+  let _sweepLabel = "";
+  let _styleSweepTimer = null;
+  let _styleUpdatedNeedsSweep = false;
+  let _includeHumanInSweep = false;
   let _patchBusy = false;
   let _mountEl = null;
   let _tooltipEl = null;
@@ -229,7 +239,61 @@
       max_concurrent: _config.max_concurrent,
       min_interval_sec: _config.min_interval_sec,
       size: _config.size,
+      stale_style_handles: Array.isArray(_config.stale_style_handles) ? _config.stale_style_handles.slice() : [],
+      stale_style_count: typeof _config.stale_style_count === "number" ? _config.stale_style_count : 0,
     };
+  }
+
+  function styleWordsEqual(a, b) {
+    const la = sanitizeStyleWords(a);
+    const lb = sanitizeStyleWords(b);
+    if (la.length !== lb.length) return false;
+    for (let i = 0; i < la.length; i += 1) {
+      if (la[i] !== lb[i]) return false;
+    }
+    return true;
+  }
+
+  function isHumanAvatarAiGenerated() {
+    if (!_userMeta || _userMeta.status !== "ready" || !_userMeta.meta) return false;
+    return String(_userMeta.meta.source || "").trim().toLowerCase() !== "upload";
+  }
+
+  function hasAnyReadyAlpha() {
+    let found = false;
+    _metaCache.forEach(function (entry) {
+      if (entry && entry.status === "ready") found = true;
+    });
+    return found;
+  }
+
+  function clearStyleSweepTimer() {
+    if (_styleSweepTimer !== null) {
+      clearTimeout(_styleSweepTimer);
+      _styleSweepTimer = null;
+    }
+  }
+
+  function scheduleStyleSweep(newStyleWords) {
+    clearStyleSweepTimer();
+    const delay = (typeof _cfg.styleSweepDebounceMs === "number" && _cfg.styleSweepDebounceMs >= 0)
+      ? _cfg.styleSweepDebounceMs
+      : STYLE_SWEEP_DEBOUNCE_MS;
+    const words = sanitizeStyleWords(newStyleWords);
+    setStatus("Style words saved — refreshing portraits shortly…", "");
+    renderSettingsCard();
+    _styleSweepTimer = setTimeout(function () {
+      _styleSweepTimer = null;
+      if (!_config.alpha_auto_pfp_enabled) return;
+      _styleUpdatedNeedsSweep = false;
+      regenerateAll({
+        max_batch: _config.max_concurrent || 2,
+        force: true,
+        only_stale_style: true,
+        style_words: words,
+        include_human: Boolean(_includeHumanInSweep && isHumanAvatarAiGenerated()),
+      });
+    }, delay);
   }
 
   function getAlphasList(explicitList) {
@@ -355,6 +419,16 @@
     if (typeof src.size === "number" && !isNaN(src.size)) {
       _config.size = src.size;
     }
+    if (Array.isArray(src.stale_style_handles)) {
+      _config.stale_style_handles = src.stale_style_handles
+        .map(normalizeHandle)
+        .filter(Boolean);
+    }
+    if (typeof src.stale_style_count === "number" && !isNaN(src.stale_style_count)) {
+      _config.stale_style_count = src.stale_style_count;
+    } else if (Array.isArray(src.stale_style_handles)) {
+      _config.stale_style_count = _config.stale_style_handles.length;
+    }
     _configLoaded = true;
   }
 
@@ -395,6 +469,8 @@
       return Promise.resolve({ ok: false, error: "Nothing to update" });
     }
     const prev = getConfig();
+    const styleChangedRequested = Object.prototype.hasOwnProperty.call(body, "style_words")
+      && !styleWordsEqual(prev.style_words, body.style_words);
     _patchBusy = true;
     renderSettingsCard();
     return Promise.resolve(f("/api/alphas/avatar-config", {
@@ -410,6 +486,17 @@
             if (_config.alpha_auto_pfp_enabled) {
               _imgFailed.clear();
               prefetchVisibleAlphaMeta();
+            }
+            const styleChanged = styleChangedRequested || !styleWordsEqual(prev.style_words, _config.style_words);
+            if (styleChanged) {
+              if (_config.alpha_auto_pfp_enabled) {
+                _styleUpdatedNeedsSweep = false;
+                scheduleStyleSweep(_config.style_words);
+              } else {
+                clearStyleSweepTimer();
+                _styleUpdatedNeedsSweep = true;
+                setStatus("Style words updated. Click Regenerate All in new style when ready.", "");
+              }
             }
             renderSettingsCard();
             applyLiveAvatars();
@@ -528,31 +615,131 @@
       });
   }
 
+  function cancelSweep() {
+    if (!_regenAllBusy) return false;
+    _sweepCancelled = true;
+    setStatus("Cancelling after current batch…", "");
+    renderSettingsCard();
+    return true;
+  }
+
   function regenerateAll(opts) {
     if (_regenAllBusy) return Promise.resolve({ ok: false, error: "Already running" });
     const f = fetchOf();
     if (!f) return Promise.resolve({ ok: false, error: "fetch unavailable" });
-    const payload = {
-      max_batch: (opts && typeof opts.max_batch === "number") ? opts.max_batch : (_config.max_concurrent || 2),
-      force: Boolean(opts && opts.force),
-    };
+    const maxBatch = (opts && typeof opts.max_batch === "number")
+      ? Math.max(1, Math.min(2, opts.max_batch))
+      : Math.max(1, Math.min(2, _config.max_concurrent || 2));
+    const forceFlag = (opts && Object.prototype.hasOwnProperty.call(opts, "force"))
+      ? Boolean(opts.force)
+      : true;
+    const onlyStale = Boolean(opts && opts.only_stale_style);
+    const handlesFilter = (opts && Array.isArray(opts.handles)) ? opts.handles.slice() : null;
+    const targetStyles = (opts && Array.isArray(opts.style_words))
+      ? sanitizeStyleWords(opts.style_words)
+      : _config.style_words.slice();
+    const includeHuman = Boolean(
+      (opts && Object.prototype.hasOwnProperty.call(opts, "include_human") ? opts.include_human : _includeHumanInSweep)
+      && isHumanAvatarAiGenerated()
+    );
+
+    clearStyleSweepTimer();
+    _styleUpdatedNeedsSweep = false;
     _regenAllBusy = true;
-    setStatus("Running rate-limited avatar batch (up to " + payload.max_batch + " portraits)…", "");
+    _sweepCancelled = false;
+    _sweepDone = 0;
+    const rosterCount = getAlphasList().length;
+    _sweepTotal = (handlesFilter ? handlesFilter.length : rosterCount) + (includeHuman ? 1 : 0);
+    _sweepLabel = _sweepTotal > 0 ? ("Regenerating 0/" + _sweepTotal + "…") : "Regenerating…";
+    setStatus(_sweepLabel, "");
     renderSettingsCard();
-    return Promise.resolve(f("/api/alphas/avatars/regenerate-all", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    }))
-      .then(function (resp) {
-        return readJsonSafe(resp).then(function (data) {
-          _regenAllBusy = false;
-          if (resp && resp.ok && data && data.ok !== false) {
+
+    const skipHandles = [];
+    const seenSkip = new Set();
+    let totalGenerated = 0;
+    let totalSkipped = 0;
+    let totalFailed = 0;
+    let lastData = null;
+
+    function finishSweep(extraStatus, kind) {
+      _regenAllBusy = false;
+      _sweepCancelled = false;
+      _sweepLabel = "";
+      if (extraStatus) {
+        setStatus(extraStatus, kind || "ok");
+      } else {
+        const parts = ["Generated " + totalGenerated];
+        if (totalSkipped) parts.push("skipped " + totalSkipped);
+        if (totalFailed) parts.push(totalFailed + " failed");
+        setStatus(parts.join(", ") + ".", totalFailed ? "warn" : "ok");
+      }
+      renderSettingsCard();
+      applyLiveAvatars();
+      return {
+        ok: true,
+        generated: totalGenerated,
+        skipped: totalSkipped,
+        failed: totalFailed,
+        data: lastData,
+      };
+    }
+
+    function maybeRefreshHuman() {
+      if (!includeHuman || _sweepCancelled) {
+        if (_sweepCancelled) {
+          return finishSweep("Cancelled after " + _sweepDone + "/" + (_sweepTotal || _sweepDone) + ".", "warn");
+        }
+        return finishSweep();
+      }
+      _sweepLabel = "Regenerating " + _sweepDone + "/" + Math.max(_sweepTotal, _sweepDone + 1) + " (human portrait)…";
+      setStatus(_sweepLabel, "");
+      renderSettingsCard();
+      return generateUserAvatar(_userPromptDraft, { style_words: targetStyles }).then(function (uRes) {
+        _sweepDone += 1;
+        if (uRes && uRes.ok) totalGenerated += 1;
+        else totalFailed += 1;
+        return finishSweep();
+      });
+    }
+
+    function runNextBatch() {
+      if (_sweepCancelled) {
+        return Promise.resolve(finishSweep("Cancelled after " + _sweepDone + "/" + (_sweepTotal || _sweepDone) + ".", "warn"));
+      }
+      const payload = {
+        max_batch: maxBatch,
+        force: forceFlag,
+        only_stale_style: onlyStale,
+        skip_handles: skipHandles.slice(),
+      };
+      if (handlesFilter) payload.handles = handlesFilter;
+      if (opts && Array.isArray(opts.style_words)) payload.style_words = targetStyles;
+
+      return Promise.resolve(f("/api/alphas/avatars/regenerate-all", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      }))
+        .then(function (resp) {
+          return readJsonSafe(resp).then(function (data) {
+            if (!resp || !resp.ok || !data || data.ok === false) {
+              _regenAllBusy = false;
+              _sweepCancelled = false;
+              _sweepLabel = "";
+              const msg = (data && data.error) || "Regenerate All failed";
+              setStatus(msg, "error");
+              renderSettingsCard();
+              return { ok: false, error: msg, code: data && data.code };
+            }
+            lastData = data;
             const genList = Array.isArray(data.generated) ? data.generated : [];
             const skipList = Array.isArray(data.skipped) ? data.skipped : [];
-            const errList = Array.isArray(data.errors) ? data.errors : [];
+            const errList = Array.isArray(data.failed)
+              ? data.failed
+              : (Array.isArray(data.errors) ? data.errors : []);
             const rem = typeof data.remaining === "number" ? data.remaining : 0;
             const now = Date.now();
+
             for (let i = 0; i < genList.length; i += 1) {
               const g = genList[i];
               const gHandle = normalizeHandle(g && g.handle);
@@ -560,28 +747,67 @@
               _metaCache.set(gHandle, { status: "ready", meta: g.meta || null, bust: now + i });
               _imgFailed.delete(gHandle);
             }
-            const parts = ["Generated " + genList.length];
-            if (skipList.length) parts.push("skipped " + skipList.length + " cached");
-            if (rem > 0) parts.push(rem + " remaining");
-            if (errList.length) parts.push(errList.length + " failed");
-            setStatus(parts.join(", ") + ".", errList.length ? "warn" : "ok");
+
+            const batchProcessed = Array.isArray(data.processed_handles)
+              ? data.processed_handles.map(normalizeHandle).filter(Boolean)
+              : genList.concat(errList).map(function (x) { return normalizeHandle(x && x.handle); }).filter(Boolean);
+
+            let newlyAdded = 0;
+            for (let j = 0; j < batchProcessed.length; j += 1) {
+              const h = batchProcessed[j];
+              if (h && !seenSkip.has(h)) {
+                seenSkip.add(h);
+                skipHandles.push(h);
+                newlyAdded += 1;
+              }
+            }
+
+            totalGenerated += genList.length;
+            totalFailed += errList.length;
+            if (skipList.length && skipHandles.length === 0) {
+              totalSkipped += skipList.length;
+            }
+            _sweepDone += batchProcessed.length;
+
+            if (typeof data.total_targets === "number") {
+              _sweepTotal = data.total_targets + (includeHuman ? 1 : 0);
+            } else if (_sweepDone + rem + (includeHuman ? 1 : 0) > _sweepTotal) {
+              _sweepTotal = _sweepDone + rem + (includeHuman ? 1 : 0);
+            }
+
+            if (_sweepTotal === 0 && !includeHuman) {
+              return finishSweep(
+                onlyStale ? "All portraits already match the current style." : "No portraits needed regeneration.",
+                "ok"
+              );
+            }
+
+            _sweepLabel = "Regenerating " + _sweepDone + "/" + Math.max(_sweepTotal, _sweepDone) + "…";
+            setStatus(_sweepLabel, "");
             renderSettingsCard();
             applyLiveAvatars();
-            return { ok: true, data: data };
-          }
-          const msg = (data && data.error) || "Regenerate All failed";
+
+            if (_sweepCancelled) {
+              return finishSweep("Cancelled after " + _sweepDone + "/" + Math.max(_sweepTotal, _sweepDone) + ".", "warn");
+            }
+            if (rem > 0 && newlyAdded > 0) {
+              return runNextBatch();
+            }
+            return maybeRefreshHuman();
+          });
+        })
+        .catch(function (err) {
+          _regenAllBusy = false;
+          _sweepCancelled = false;
+          _sweepLabel = "";
+          const msg = (err && err.message) || "Network error during Regenerate All";
           setStatus(msg, "error");
           renderSettingsCard();
-          return { ok: false, error: msg, code: data && data.code };
+          return { ok: false, error: msg };
         });
-      })
-      .catch(function (err) {
-        _regenAllBusy = false;
-        const msg = (err && err.message) || "Network error during Regenerate All";
-        setStatus(msg, "error");
-        renderSettingsCard();
-        return { ok: false, error: msg };
-      });
+    }
+
+    return runNextBatch();
   }
 
   function setStatus(msg, kind) {
@@ -987,6 +1213,41 @@
     chipMsgEl.setAttribute("id", "aspfpChipMsg");
     chipMsgEl.setAttribute("aria-live", "polite");
     chipRow.appendChild(chipMsgEl);
+
+    const showStyleBanner = !_config.alpha_auto_pfp_enabled && !_regenAllBusy && (
+      _styleUpdatedNeedsSweep || (_config.stale_style_count > 0 && hasAnyReadyAlpha())
+    );
+    if (showStyleBanner) {
+      const banner = makeEl(doc, "div", "aspfp-style-banner");
+      banner.setAttribute("id", "aspfpStyleBanner");
+      banner.setAttribute("role", "status");
+      banner.appendChild(makeEl(
+        doc,
+        "span",
+        "aspfp-style-banner-text",
+        "Style words updated — regenerate portraits in the new style."
+      ));
+      const bannerBtn = makeEl(
+        doc,
+        "button",
+        "aspfp-btn aspfp-btn-primary aspfp-btn-sm",
+        "Style words updated — Regenerate All in new style"
+      );
+      bannerBtn.type = "button";
+      bannerBtn.id = "aspfpStyleRegenBtn";
+      bannerBtn.addEventListener("click", function () {
+        regenerateAll({
+          max_batch: _config.max_concurrent || 2,
+          force: true,
+          only_stale_style: true,
+          style_words: _config.style_words.slice(),
+          include_human: Boolean(_includeHumanInSweep && isHumanAvatarAiGenerated()),
+        });
+      });
+      banner.appendChild(bannerBtn);
+      chipRow.appendChild(banner);
+    }
+
     mount.appendChild(chipRow);
 
     // Actions bar
@@ -995,18 +1256,34 @@
       doc,
       "button",
       "aspfp-btn aspfp-btn-primary",
-      _regenAllBusy ? "Regenerating…" : "Regenerate All"
+      _regenAllBusy ? (_sweepLabel || "Regenerating…") : "Regenerate All"
     );
     regenAllBtn.type = "button";
     regenAllBtn.id = "aspfpRegenAllBtn";
     regenAllBtn.disabled = _regenAllBusy || !_config.alpha_auto_pfp_enabled;
     regenAllBtn.title = _config.alpha_auto_pfp_enabled
-      ? "Run a gentle rate-limited sweep (up to " + (_config.max_concurrent || 2) + " missing portraits)"
+      ? "Regenerate every Alpha portrait across rate-limited batches"
       : "Enable Alpha Self-Generated PFPs first";
     regenAllBtn.addEventListener("click", function () {
-      regenerateAll({ max_batch: _config.max_concurrent || 2, force: false });
+      regenerateAll({
+        max_batch: _config.max_concurrent || 2,
+        force: true,
+        only_stale_style: false,
+        include_human: Boolean(_includeHumanInSweep && isHumanAvatarAiGenerated()),
+      });
     });
     actions.appendChild(regenAllBtn);
+
+    if (_regenAllBusy) {
+      const cancelBtn = makeEl(doc, "button", "aspfp-btn aspfp-btn-sm", _sweepCancelled ? "Cancelling…" : "Cancel");
+      cancelBtn.type = "button";
+      cancelBtn.id = "aspfpCancelSweepBtn";
+      cancelBtn.disabled = _sweepCancelled;
+      cancelBtn.addEventListener("click", function () {
+        cancelSweep();
+      });
+      actions.appendChild(cancelBtn);
+    }
 
     const refreshBtn = makeEl(doc, "button", "aspfp-btn", "Refresh");
     refreshBtn.type = "button";
@@ -1021,12 +1298,51 @@
     });
     actions.appendChild(refreshBtn);
 
+    const humanAiEligible = isHumanAvatarAiGenerated();
+    const humanChkLabel = makeEl(doc, "label", "aspfp-checkbox-label" + (humanAiEligible ? "" : " is-disabled"));
+    humanChkLabel.setAttribute("for", "aspfpIncludeHumanCheckbox");
+    if (!humanAiEligible) {
+      humanChkLabel.title = (_userMeta && _userMeta.meta && String(_userMeta.meta.source || "").toLowerCase() === "upload")
+        ? "Uploaded photos are never overwritten by style sweeps."
+        : "Generate an AI portrait first to include it in Regenerate All.";
+    }
+    const humanChk = doc.createElement("input");
+    humanChk.type = "checkbox";
+    humanChk.id = "aspfpIncludeHumanCheckbox";
+    humanChk.disabled = !humanAiEligible || _regenAllBusy;
+    humanChk.checked = Boolean(humanAiEligible && _includeHumanInSweep);
+    humanChk.addEventListener("change", function () {
+      _includeHumanInSweep = Boolean(humanChk.checked && isHumanAvatarAiGenerated());
+    });
+    humanChkLabel.appendChild(humanChk);
+    humanChkLabel.appendChild(makeEl(doc, "span", "", "Also refresh my AI-generated portrait"));
+    actions.appendChild(humanChkLabel);
+
     const statusEl = makeEl(doc, "span", "aspfp-status-text" + (_statusKind ? (" is-" + _statusKind) : ""), _statusMsg);
     statusEl.setAttribute("id", "aspfpStatus");
     statusEl.setAttribute("role", "status");
     statusEl.setAttribute("aria-live", "polite");
     actions.appendChild(statusEl);
     mount.appendChild(actions);
+
+    if (_regenAllBusy) {
+      const progressWrap = makeEl(doc, "div", "aspfp-progress-wrap");
+      progressWrap.setAttribute("id", "aspfpProgressWrap");
+      const progressTrack = makeEl(doc, "div", "aspfp-progress-track");
+      const maxVal = Math.max(1, _sweepTotal || 1);
+      const curVal = Math.max(0, Math.min(maxVal, _sweepDone));
+      progressTrack.setAttribute("role", "progressbar");
+      progressTrack.setAttribute("aria-valuemin", "0");
+      progressTrack.setAttribute("aria-valuemax", String(maxVal));
+      progressTrack.setAttribute("aria-valuenow", String(curVal));
+      const pct = Math.round((curVal / maxVal) * 100);
+      const progressFill = makeEl(doc, "div", "aspfp-progress-fill");
+      progressFill.style.width = pct + "%";
+      progressTrack.appendChild(progressFill);
+      progressWrap.appendChild(progressTrack);
+      progressWrap.appendChild(makeEl(doc, "span", "aspfp-progress-text", _sweepLabel || ("Regenerating " + curVal + "/" + maxVal + "…")));
+      mount.appendChild(progressWrap);
+    }
 
     // Per-Alpha gallery
     const galleryHead = makeEl(doc, "div", "aspfp-gallery-head");
@@ -1586,6 +1902,9 @@
       if (typeof opts.fetchImpl === "function") _cfg.fetchImpl = opts.fetchImpl;
       if (opts.config && typeof opts.config === "object") applyConfigObject(opts.config);
       if (Array.isArray(opts.alphas)) _alphas = opts.alphas;
+      if (typeof opts.styleSweepDebounceMs === "number" && opts.styleSweepDebounceMs >= 0) {
+        _cfg.styleSweepDebounceMs = opts.styleSweepDebounceMs;
+      }
     }
     const doc = docOf();
     if (!doc) return false;
@@ -1636,6 +1955,9 @@
       loadConfig();
       fetchUserAvatarMeta(false);
     } else {
+      if (!_userMeta && !(opts && opts.skipFetch)) {
+        fetchUserAvatarMeta(false);
+      }
       applyLiveAvatars(doc);
     }
 
@@ -1667,6 +1989,8 @@
       max_concurrent: 2,
       min_interval_sec: 15,
       size: 512,
+      stale_style_handles: [],
+      stale_style_count: 0,
     };
     _configLoaded = false;
     _alphas = [];
@@ -1674,7 +1998,14 @@
     _metaInFlight.clear();
     _imgFailed.clear();
     _regenBusy.clear();
+    clearStyleSweepTimer();
     _regenAllBusy = false;
+    _sweepCancelled = false;
+    _sweepDone = 0;
+    _sweepTotal = 0;
+    _sweepLabel = "";
+    _styleUpdatedNeedsSweep = false;
+    _includeHumanInSweep = false;
     _patchBusy = false;
     _statusMsg = "";
     _statusKind = "";
@@ -1687,7 +2018,7 @@
     _userStatusMsg = "";
     _userStatusKind = "";
     _userPromptDraft = "";
-    _cfg = { doc: null, win: null, getState: null, fetchImpl: null };
+    _cfg = { doc: null, win: null, getState: null, fetchImpl: null, styleSweepDebounceMs: STYLE_SWEEP_DEBOUNCE_MS };
     _booted = false;
   }
 
@@ -1711,6 +2042,7 @@
     USER_AVATAR_SELECTOR: USER_AVATAR_SELECTOR,
     MAX_STYLE_WORDS: MAX_STYLE_WORDS,
     MAX_STYLE_WORD_CHARS: MAX_STYLE_WORD_CHARS,
+    STYLE_SWEEP_DEBOUNCE_MS: STYLE_SWEEP_DEBOUNCE_MS,
     esc: esc,
     normalizeHandle: normalizeHandle,
     sanitizeStyleWord: sanitizeStyleWord,
@@ -1721,6 +2053,7 @@
     getSelfDescription: getSelfDescription,
     hasAvailableAvatar: hasAvailableAvatar,
     hasUserAvatar: hasUserAvatar,
+    isHumanAvatarAiGenerated: isHumanAvatarAiGenerated,
     renderAvatarTooltipHtml: renderAvatarTooltipHtml,
     loadConfig: loadConfig,
     patchConfig: patchConfig,
@@ -1731,6 +2064,7 @@
     resetUserAvatar: resetUserAvatar,
     regenerateAlpha: regenerateAlpha,
     regenerateAll: regenerateAll,
+    cancelSweep: cancelSweep,
     removeStyleWord: removeStyleWord,
     renderSettingsCard: renderSettingsCard,
     applyUserAvatar: applyUserAvatar,

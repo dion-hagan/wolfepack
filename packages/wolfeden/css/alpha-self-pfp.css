@@ -359,6 +359,79 @@
   color: var(--ok);
 }
 
+.aspfp-status-text.is-warn {
+  color: var(--warn);
+}
+
+.aspfp-style-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--accent, var(--claude));
+  background: var(--surface-2);
+}
+
+.aspfp-style-banner-text {
+  font-size: 12px;
+  color: var(--text);
+  font-weight: 500;
+}
+
+.aspfp-checkbox-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text);
+  cursor: pointer;
+  user-select: none;
+}
+
+.aspfp-checkbox-label.is-disabled {
+  color: var(--muted);
+  cursor: not-allowed;
+  opacity: 0.7;
+}
+
+.aspfp-checkbox-label input[type="checkbox"] {
+  accent-color: var(--accent, var(--claude));
+}
+
+.aspfp-progress-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 0 4px;
+}
+
+.aspfp-progress-track {
+  flex: 1 1 auto;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.aspfp-progress-fill {
+  height: 100%;
+  background: var(--accent, var(--claude));
+  border-radius: 999px;
+  transition: width 160ms ease;
+}
+
+.aspfp-progress-text {
+  font-size: 11.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 /* --- Per-Alpha Gallery --- */
 .aspfp-gallery-head {
   display: flex;
