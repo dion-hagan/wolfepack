@@ -261,9 +261,21 @@ def _is_excluded_dir(rel_dir: str) -> bool:
     return any(part in EXCLUDED_DIR_NAMES for part in rel_dir.split("/"))
 
 
+#: Binary file extensions skipped when walking explicit --paths directories.
+BINARY_FILE_SUFFIXES: frozenset[str] = frozenset({
+    ".exe", ".dll", ".so", ".dylib", ".bin", ".o", ".a", ".lib",
+    ".pyc", ".pyo", ".pyd", ".whl", ".zip", ".gz", ".tar", ".7z",
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".bmp",
+    ".pdf", ".woff", ".woff2", ".ttf", ".eot", ".mp3", ".mp4", ".wav",
+    ".db", ".sqlite", ".sqlite3",
+})
+
+
 def _is_excluded_file(rel_path: str) -> bool:
-    """True for test fixtures and ALLOWED_FILES entries (posix, relative)."""
+    """True for test fixtures, compiled binaries, and ALLOWED_FILES entries."""
     if rel_path in ALLOWED_FILES:
+        return True
+    if PurePosixPath(rel_path).suffix.lower() in BINARY_FILE_SUFFIXES:
         return True
     return any(rel_path.endswith(s) for s in EXCLUDED_FILE_SUFFIXES)
 
