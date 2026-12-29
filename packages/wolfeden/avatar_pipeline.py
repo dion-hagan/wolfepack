@@ -55,6 +55,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 from typing import Any, Callable, Iterable, Sequence
 
 __all__ = [
@@ -133,23 +134,27 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "min_interval_sec": DEFAULT_MIN_INTERVAL_SEC,
 }
 
-#: ``agy`` (Antigravity) CLI arguments for a Nano Banana image generation.
-#: ``{prompt_file}`` / ``{out}`` / ``{size}`` are substituted. Overridable with
-#: the ``WOLFEPACK_NANO_BANANA_ARGS`` env var (a JSON array of strings) so an
-#: ``agy`` version with different flags can be supported without a code change —
-#: the default never names a paid provider.
+#: ``agy`` (Antigravity) CLI arguments for a headless Nano Banana ($0) image
+#: generation turn. The prompt is delivered on stdin via ``--input-format text``
+#: (matching ``server._spawn_agy_run_thread`` and avoiding Windows argv length
+#: limits). Overridable with the ``WOLFEPACK_NANO_BANANA_ARGS`` env var (a JSON
+#: array of strings) so an ``agy`` version with different flags can be supported
+#: without a code change — the default never names a paid provider and never
+#: invokes the nonexistent ``agy image generate`` subcommand.
 _DEFAULT_NANO_BANANA_ARGS: tuple[str, ...] = (
-    "image",
-    "generate",
-    "--prompt-file",
-    "{prompt_file}",
-    "--out",
-    "{out}",
-    "--size",
-    "{size}",
-    "--provider",
-    PROVIDER_NANO_BANANA,
+    "--mode",
+    "accept-edits",
+    "--input-format",
+    "text",
+    "--output-format",
+    "json",
+    "--dangerously-skip-permissions",
 )
+
+#: Allowed image extensions and upper size bound when resolving the file path
+#: returned by Antigravity's built-in ``image-generator`` subagent.
+_ALLOWED_IMAGE_EXTENSIONS: frozenset[str] = frozenset({".png", ".jpg", ".jpeg", ".webp"})
+_MAX_RAW_IMAGE_BYTES: int = 25 * 1024 * 1024
 
 #: RIFF....WEBP: enough to recognise a WebP without decoding it.
 _WEBP_MAGIC = b"RIFF"
@@ -651,6 +656,208 @@ _AGY_PROBE_TIMEOUT_SEC = 5.0
 _AGY_PROBE_TTL_SEC = 300.0
 
 
+def _build_nano_banana_cli_prompt(prompt: str, size: int = AVATAR_SIZE) -> str:
+    """Build the stdin prompt instructing ``agy`` to run its Nano Banana subagent.
+
+    Strictly Antigravity ``image-generator`` ($0) only — explicitly forbids
+    calling OpenRouter or any other paid/external image API.
+    """
+    brief = str(prompt or "").strip()
+    return (
+        "Use your built-in `image-generator` subagent (Antigravity Nano Banana, $0) "
+        f"to generate a 1:1 square editorial portrait ({size}x{size} target) matching "
+        "the visual brief below. Do NOT call OpenRouter or any external or paid image API. "
+        "Wait for the subagent to finish and reply with ONLY the saved image file path.\n\n"
+        f"Visual brief:\n{brief}\n"
+    )
+
+
+_IMAGE_EXT_PATTERN = r"(?:\.png|\.jpe?g|\.webp)"
+_FILE_URI_RE = re.compile(
+    r"file://[^\s\"'`<>()\[\]]+" + _IMAGE_EXT_PATTERN,
+    re.IGNORECASE,
+)
+_ABS_WIN_PATH_RE = re.compile(
+    r"[A-Za-z]:[\\/][^\r\n\"'`<>|?*]+" + _IMAGE_EXT_PATTERN,
+    re.IGNORECASE,
+)
+_ABS_POSIX_PATH_RE = re.compile(
+    r"/(?:[^\s\"'`<>()\[\]:]+/)*[^\s\"'`<>()\[\]:/]+" + _IMAGE_EXT_PATTERN,
+    re.IGNORECASE,
+)
+_PATH_TRAVERSAL_RE = re.compile(r"(^|[\\/])\.\.([\\/]|$)")
+
+_UNAVAILABLE_AGY_AUTH_MARKERS = (
+    "not logged in",
+    "please login",
+    "agy login",
+    "unauthenticated",
+    "authentication required",
+    "no credentials",
+    "sign in required",
+)
+
+
+def _strip_candidate_wrapper(raw: str) -> str:
+    """Remove surrounding markdown/quote/bracket wrappers from a path token."""
+    return str(raw or "").strip().strip("`'\"").lstrip("([<").rstrip(")]>.,;")
+
+
+def _file_uri_to_path(uri: str) -> str:
+    """Convert a ``file:///...`` URI to a local filesystem path string."""
+    parsed = urllib.parse.urlparse(uri)
+    if parsed.scheme.lower() != "file":
+        return uri
+    decoded = urllib.parse.unquote(parsed.path or "")
+    # Windows drive letter URIs arrive as `/C:/path/to/file.png`.
+    if len(decoded) >= 3 and decoded[0] == "/" and decoded[2] == ":":
+        decoded = decoded[1:]
+    return decoded
+
+
+def _collect_strings_from_json(value: Any, out: list[str]) -> None:
+    """Recursively collect string leaves from parsed ``agy --output-format json``."""
+    if isinstance(value, str):
+        out.append(value)
+    elif isinstance(value, dict):
+        # Prefer fields most likely to hold the final answer first.
+        preferred = ("path", "file_path", "image_path", "result", "response", "text", "content", "message")
+        seen = set()
+        for key in preferred:
+            if key in value:
+                seen.add(key)
+                _collect_strings_from_json(value[key], out)
+        for key, item in value.items():
+            if key not in seen:
+                _collect_strings_from_json(item, out)
+    elif isinstance(value, list):
+        for item in value:
+            _collect_strings_from_json(item, out)
+
+
+def _extract_image_path_candidates(text: str) -> list[str]:
+    """Extract candidate image file paths from ``agy`` JSON or plain text output."""
+    raw = str(text or "").strip()
+    if not raw:
+        return []
+    chunks: list[str] = []
+    # Try JSON first (agy --output-format json), including JSON lines.
+    if raw.startswith("{") or raw.startswith("["):
+        try:
+            _collect_strings_from_json(json.loads(raw), chunks)
+        except ValueError:
+            pass
+    if not chunks:
+        for line in raw.splitlines():
+            s = line.strip()
+            if s.startswith("{") and s.endswith("}"):
+                try:
+                    _collect_strings_from_json(json.loads(s), chunks)
+                except ValueError:
+                    pass
+    chunks.append(raw)
+
+    candidates: list[str] = []
+    seen: set[str] = set()
+
+    def _add(item: str) -> None:
+        cleaned = _strip_candidate_wrapper(item)
+        if not cleaned:
+            return
+        if cleaned.lower().startswith("file://"):
+            cleaned = _file_uri_to_path(cleaned)
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            candidates.append(cleaned)
+
+    for chunk in chunks:
+        stripped = _strip_candidate_wrapper(chunk)
+        # If the whole chunk looks like a direct path/URI, try it first.
+        if stripped and "\n" not in stripped:
+            cand = _file_uri_to_path(stripped) if stripped.lower().startswith("file://") else stripped
+            if pathlib.PureWindowsPath(cand).suffix.lower() in _ALLOWED_IMAGE_EXTENSIONS or (
+                pathlib.PurePosixPath(cand).suffix.lower() in _ALLOWED_IMAGE_EXTENSIONS
+            ):
+                _add(stripped)
+        for match in _FILE_URI_RE.findall(chunk):
+            _add(match)
+        for match in _ABS_WIN_PATH_RE.findall(chunk):
+            _add(match)
+        for match in _ABS_POSIX_PATH_RE.findall(chunk):
+            _add(match)
+    return candidates
+
+
+def _validate_image_candidate(
+    raw_candidate: str,
+    work_dir: pathlib.Path | None = None,
+) -> tuple[pathlib.Path | None, str]:
+    """Validate a candidate image path returned by ``agy``.
+
+    Rejects traversal (``..``), symlinks, non-image extensions,
+    missing/non-regular files, empty files, and files larger than
+    :data:`_MAX_RAW_IMAGE_BYTES`. Relative paths are resolved against
+    *work_dir* when provided.
+    """
+    cleaned = _strip_candidate_wrapper(raw_candidate)
+    if not cleaned:
+        return None, "empty image path"
+    if _PATH_TRAVERSAL_RE.search(cleaned):
+        return None, f"rejected path traversal in image path: {cleaned!r}"
+    candidate_path = pathlib.Path(cleaned)
+    if not candidate_path.is_absolute() and work_dir is not None:
+        candidate_path = pathlib.Path(work_dir) / candidate_path
+    suffix = candidate_path.suffix.lower()
+    if suffix not in _ALLOWED_IMAGE_EXTENSIONS:
+        return None, f"unsupported image extension {suffix!r}"
+    try:
+        if candidate_path.is_symlink():
+            return None, f"rejected symlink image path: {candidate_path}"
+        resolved = candidate_path.resolve()
+    except (OSError, ValueError) as exc:
+        return None, f"invalid image path: {exc}"
+    if resolved.suffix.lower() not in _ALLOWED_IMAGE_EXTENSIONS:
+        return None, f"unsupported resolved image extension {resolved.suffix!r}"
+    try:
+        if not resolved.is_file():
+            return None, f"image file does not exist: {resolved}"
+        size = resolved.stat().st_size
+    except OSError as exc:
+        return None, f"image file unreadable: {exc}"
+    if size <= 0:
+        return None, f"image file is empty: {resolved}"
+    if size > _MAX_RAW_IMAGE_BYTES:
+        return None, f"image file exceeds size limit ({size} > {_MAX_RAW_IMAGE_BYTES} bytes)"
+    return resolved, ""
+
+
+def _resolve_generated_image_path(
+    stdout_text: str,
+    stderr_text: str,
+    fallback_path: pathlib.Path | None = None,
+    work_dir: pathlib.Path | None = None,
+) -> tuple[pathlib.Path | None, str]:
+    """Find and validate the generated image path from ``agy`` output or fallback."""
+    if fallback_path is not None:
+        try:
+            if fallback_path.is_file() or fallback_path.is_symlink():
+                valid, reason = _validate_image_candidate(str(fallback_path), work_dir=work_dir)
+                if valid is not None:
+                    return valid, ""
+                return None, reason
+        except OSError:
+            pass
+    last_reason = ""
+    for source in (stdout_text, stderr_text):
+        for candidate in _extract_image_path_candidates(source):
+            valid, reason = _validate_image_candidate(candidate, work_dir=work_dir)
+            if valid is not None:
+                return valid, ""
+            if reason:
+                last_reason = reason
+    return None, last_reason or "no valid generated image path found in `agy` output"
+
+
 def _is_unsupported_agy_cli_error(detail: str) -> bool:
     """True when *detail* is the CLI rejecting the invocation itself.
 
@@ -664,6 +871,12 @@ def _is_unsupported_agy_cli_error(detail: str) -> bool:
     return any(marker in text for marker in _UNSUPPORTED_AGY_CLI_MARKERS)
 
 
+def _is_agy_auth_error(detail: str) -> bool:
+    """True when *detail* indicates ``agy`` is unauthenticated."""
+    text = str(detail or "").lower()
+    return any(marker in text for marker in _UNAVAILABLE_AGY_AUTH_MARKERS)
+
+
 def _agy_missing_result() -> dict[str, Any]:
     """The structured failure for "no ``agy`` CLI on this machine"."""
     return {
@@ -675,7 +888,7 @@ def _agy_missing_result() -> dict[str, Any]:
 
 
 def _unsupported_agy_cli_result(detail: str) -> dict[str, Any]:
-    """The structured failure for an ``agy`` build without ``image generate``.
+    """The structured failure for an ``agy`` build without usable Nano Banana support.
 
     The message is actionable: it says what is missing and names the
     ``WOLFEPACK_NANO_BANANA_ARGS`` override as the way to point the pipeline at
@@ -687,10 +900,10 @@ def _unsupported_agy_cli_result(detail: str) -> dict[str, Any]:
         "ok": False,
         "code": "nano_banana_unavailable",
         "error": (
-            "the installed `agy` CLI does not support the Nano Banana `image generate` "
-            f"command{hint}; upgrade Antigravity to a build with Nano Banana image "
-            "support, or set WOLFEPACK_NANO_BANANA_ARGS (a JSON array of strings) to "
-            "the argument vector your `agy` build supports"
+            "the installed `agy` CLI could not run Nano Banana image generation"
+            f"{hint}; verify `agy` is updated and signed in, or set "
+            "WOLFEPACK_NANO_BANANA_ARGS (a JSON array of strings) to the "
+            "argument vector your `agy` build supports"
         ),
         "provider": PROVIDER_NANO_BANANA,
     }
@@ -759,6 +972,14 @@ def _encode_webp(raw_path: pathlib.Path, out_path: pathlib.Path, size: int) -> d
         os.replace(tmp_path, out_path)
         return {"ok": True, "encoder": encoder_name}
 
+    def _has_webp_magic(path: pathlib.Path) -> bool:
+        try:
+            with open(path, "rb") as fh:
+                header = fh.read(12)
+        except OSError:
+            return False
+        return len(header) >= 12 and header[:4] == _WEBP_MAGIC and header[8:12] == b"WEBP"
+
     try:
         if head[:4] == _WEBP_MAGIC and head[8:12] == b"WEBP":
             try:
@@ -791,7 +1012,7 @@ def _encode_webp(raw_path: pathlib.Path, out_path: pathlib.Path, size: int) -> d
                 )
             except (OSError, subprocess.SubprocessError) as exc:
                 return {"ok": False, "code": "generation_failed", "error": f"cwebp failed: {exc}"}
-            if proc.returncode == 0 and tmp_path.is_file() and tmp_path.stat().st_size > 0:
+            if proc.returncode == 0 and tmp_path.is_file() and tmp_path.stat().st_size > 0 and _has_webp_magic(tmp_path):
                 return _commit("cwebp")
 
         magick = shutil.which("magick") or shutil.which("convert")
@@ -804,13 +1025,29 @@ def _encode_webp(raw_path: pathlib.Path, out_path: pathlib.Path, size: int) -> d
                 )
             except (OSError, subprocess.SubprocessError) as exc:
                 return {"ok": False, "code": "generation_failed", "error": f"imagemagick failed: {exc}"}
-            if proc.returncode == 0 and tmp_path.is_file() and tmp_path.stat().st_size > 0:
+            if proc.returncode == 0 and tmp_path.is_file() and tmp_path.stat().st_size > 0 and _has_webp_magic(tmp_path):
                 return _commit("imagemagick")
+
+        ffmpeg = shutil.which("ffmpeg")
+        if ffmpeg:
+            try:
+                proc = subprocess.run(
+                    [
+                        ffmpeg, "-y", "-i", str(raw_path),
+                        "-vf", f"scale={size}:{size}:force_original_aspect_ratio=increase,crop={size}:{size}",
+                        "-c:v", "libwebp", "-quality", "88", "-f", "webp", str(tmp_path),
+                    ],
+                    capture_output=True, timeout=120, check=False, shell=False,
+                )
+            except (OSError, subprocess.SubprocessError) as exc:
+                return {"ok": False, "code": "generation_failed", "error": f"ffmpeg failed: {exc}"}
+            if proc.returncode == 0 and tmp_path.is_file() and tmp_path.stat().st_size > 0 and _has_webp_magic(tmp_path):
+                return _commit("ffmpeg")
 
         return {
             "ok": False,
             "code": "webp_encoder_unavailable",
-            "error": "no WebP encoder available (install Pillow, cwebp or ImageMagick)",
+            "error": "no WebP encoder available (install Pillow, cwebp, ImageMagick, or ffmpeg with libwebp)",
         }
     finally:
         try:
@@ -823,29 +1060,22 @@ def _encode_webp(raw_path: pathlib.Path, out_path: pathlib.Path, size: int) -> d
 def default_generator(prompt: str, out_path: pathlib.Path, size: int = AVATAR_SIZE) -> dict[str, Any]:
     """Render *prompt* to a ``size``x``size`` WebP at *out_path* with Nano Banana.
 
-    The default ``generator_fn``. Shells out to the Antigravity ``agy`` CLI —
-    never to OpenRouter or any paid image provider, and there is no fallback
-    path that could do so. Failures are always structured so the route answers
-    with a clear status instead of a traceback:
+    The default ``generator_fn``. Shells out to the Antigravity ``agy`` CLI in
+    headless print mode (``--input-format text --output-format json``), asking
+    ``agy`` to invoke its built-in ``image-generator`` subagent (Nano Banana,
+    ``$0``). Never calls OpenRouter or any paid image provider, and there is no
+    fallback path that could do so. Failures are always structured so the route
+    answers with a clear status instead of a traceback:
 
-    * ``agy`` missing, or an ``agy`` build that rejects the ``image generate``
-      vector (no ``image`` subcommand, unknown flag): ``nano_banana_unavailable``
-      — HTTP 503, because the request was fine and the machine cannot render
-      right now. A capability probe (``image --help``, briefly cached) gives the
-      verdict before the real invocation is even built; the invocation's own
-      error output is classified as a safety net.
+    * ``agy`` missing, unauthenticated, rejecting the CLI vector, or failing to
+      return a valid generated image path: ``nano_banana_unavailable`` — HTTP
+      503, because the request was fine and the machine cannot render right now.
     * Everything else that stops a render: ``generation_failed`` /
       ``generation_timeout``, exactly as before.
     """
     agy_bin = _find_agy_bin()
     if not agy_bin:
         return _agy_missing_result()
-    # Fast capability check (wp-l4a.5), only for the default vector: a
-    # WOLFEPACK_NANO_BANANA_ARGS override may invoke a completely different
-    # subcommand, so probing `image --help` would say nothing about it.
-    if not str(os.environ.get("WOLFEPACK_NANO_BANANA_ARGS") or "").strip():
-        if _probe_agy_image_support(agy_bin) is False:
-            return _unsupported_agy_cli_result("")
     out_path = pathlib.Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     work_dir = pathlib.Path(tempfile.mkdtemp(prefix="nano-banana-"))
@@ -853,6 +1083,7 @@ def default_generator(prompt: str, out_path: pathlib.Path, size: int = AVATAR_SI
     prompt_file = work_dir / "prompt.txt"
     try:
         prompt_file.write_text(str(prompt), encoding="utf-8", newline="\n")
+        cli_prompt = _build_nano_banana_cli_prompt(prompt, size)
         args = [
             part.replace("{prompt_file}", str(prompt_file))
                 .replace("{out}", str(raw_path))
@@ -861,8 +1092,13 @@ def default_generator(prompt: str, out_path: pathlib.Path, size: int = AVATAR_SI
         ]
         try:
             proc = subprocess.run(
-                [agy_bin, *args], capture_output=True, timeout=300, check=False,
+                [agy_bin, *args],
+                input=cli_prompt.encode("utf-8"),
+                capture_output=True,
+                timeout=300,
+                check=False,
                 cwd=str(work_dir),
+                shell=False,
             )
         except subprocess.TimeoutExpired:
             return {"ok": False, "code": "generation_timeout",
@@ -870,11 +1106,11 @@ def default_generator(prompt: str, out_path: pathlib.Path, size: int = AVATAR_SI
         except OSError as exc:
             return {"ok": False, "code": "nano_banana_unavailable",
                     "error": f"could not run `agy`: {exc}", "provider": PROVIDER_NANO_BANANA}
-        if proc.returncode != 0 or not raw_path.is_file():
-            detail = (proc.stderr or proc.stdout or b"").decode("utf-8", "replace").strip()
-            if _is_unsupported_agy_cli_error(detail):
-                # The CLI rejected the invocation itself (wp-l4a.5): the build
-                # has no Nano Banana support. A 503, never a generic 500.
+        stdout_text = (proc.stdout or b"").decode("utf-8", "replace").strip()
+        stderr_text = (proc.stderr or b"").decode("utf-8", "replace").strip()
+        detail = stderr_text or stdout_text
+        if proc.returncode != 0:
+            if _is_unsupported_agy_cli_error(detail) or _is_agy_auth_error(detail):
                 return _unsupported_agy_cli_result(detail)
             return {
                 "ok": False,
@@ -882,7 +1118,19 @@ def default_generator(prompt: str, out_path: pathlib.Path, size: int = AVATAR_SI
                 "error": f"`agy` exited {proc.returncode}: {detail[:500] or 'no output'}",
                 "provider": PROVIDER_NANO_BANANA,
             }
-        encoded = _encode_webp(raw_path, out_path, size)
+        resolved_image, reason = _resolve_generated_image_path(
+            stdout_text, stderr_text, fallback_path=raw_path, work_dir=work_dir,
+        )
+        if resolved_image is None:
+            if _is_unsupported_agy_cli_error(detail) or _is_agy_auth_error(detail):
+                return _unsupported_agy_cli_result(detail)
+            return {
+                "ok": False,
+                "code": "nano_banana_unavailable",
+                "error": f"Nano Banana did not produce a valid image ({reason})",
+                "provider": PROVIDER_NANO_BANANA,
+            }
+        encoded = _encode_webp(resolved_image, out_path, size)
         if not encoded.get("ok"):
             return {**encoded, "provider": PROVIDER_NANO_BANANA}
         return {"ok": True, "provider": PROVIDER_NANO_BANANA, "encoder": encoded.get("encoder")}

@@ -309,11 +309,19 @@ class TestProviderGuard(_PipelineBase):
         self.assertFalse((self.tmp / "out.webp").exists())
 
     def test_default_generator_never_names_a_paid_provider(self):
-        # The default argument vector must ask for Nano Banana and nothing else.
-        args = " ".join(_ap._nano_banana_args()).lower()
-        self.assertIn("antigravity_nano_banana", args)
+        # The default argument vector must use real `agy` headless flags
+        # (never the dead `image generate` subcommand) and never name a paid provider.
+        raw_args = _ap._nano_banana_args()
+        self.assertNotIn("image", raw_args)
+        self.assertNotIn("generate", raw_args)
+        self.assertIn("--input-format", raw_args)
+        self.assertIn("--output-format", raw_args)
+        args = " ".join(raw_args).lower()
         for paid in ("openrouter", "openai", "replicate", "stability"):
             self.assertNotIn(paid, args)
+        cli_prompt = _ap._build_nano_banana_cli_prompt("editorial portrait", 512)
+        self.assertIn("image-generator", cli_prompt)
+        self.assertIn("Nano Banana", cli_prompt)
 
     def test_generator_crash_is_a_structured_failure(self):
         def _boom(prompt, out_path, size=512):

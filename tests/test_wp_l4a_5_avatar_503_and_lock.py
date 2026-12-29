@@ -149,7 +149,7 @@ class TestUnsupportedCliClassification(_L4a5Base):
     def test_unknown_command_is_nano_banana_unavailable(self):
         out = self._run_default(b'Error: unknown command "image" for "agy"')
         self.assertEqual(out["code"], "nano_banana_unavailable")
-        self.assertIn("image generate", out["error"])
+        self.assertIn("WOLFEPACK_NANO_BANANA_ARGS", out["error"])
 
     def test_unknown_subcommand_and_flag_rejections_are_unavailable(self):
         for stderr in (b"unknown subcommand: image",
@@ -237,16 +237,21 @@ class TestCapabilityProbe(_L4a5Base):
         self.assertEqual(run.call_count, 1)
         self.assertEqual(run.call_args_list[0].args[0][:2], ["agy-fake", "print"])
 
-    def test_default_generator_probe_fast_fail_never_runs_generate(self):
+    def test_default_generator_uses_headless_print_mode_without_image_probe(self):
         with mock.patch.object(_ap, "_find_agy_bin", return_value="agy-fake"), \
                 mock.patch.object(_ap.subprocess, "run",
                                   return_value=_agy_proc(1, stderr=_USAGE_DUMP)) as run:
             out = _ap.default_generator("a prompt", self.tmp / "out.webp", 512)
         self.assertEqual(out["code"], "nano_banana_unavailable")
         self.assertIn("WOLFEPACK_NANO_BANANA_ARGS", out["error"])
-        # Probe only: the unsupported CLI is never invoked with the real vector.
+        # Single invocation using real headless print-mode flags (no dead `image --help`).
         self.assertEqual(run.call_count, 1)
-        self.assertEqual(run.call_args_list[0].args[0], ["agy-fake", "image", "--help"])
+        cmd = run.call_args_list[0].args[0]
+        self.assertEqual(cmd[0], "agy-fake")
+        self.assertNotIn("image", cmd)
+        self.assertIn("--input-format", cmd)
+        self.assertIn("--output-format", cmd)
+        self.assertIs(run.call_args_list[0].kwargs.get("shell"), False)
         self.assertFalse((self.tmp / "out.webp").exists())
 
 
