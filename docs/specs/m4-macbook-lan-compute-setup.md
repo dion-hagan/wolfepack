@@ -1,7 +1,8 @@
 # M4 MacBook LAN Compute Node Setup Guide
 
 - **Bead:** `wp-1j5.11` (P1, parent epic `wp-1j5`)
-- **Role:** Secondary LAN inference node (macOS Apple Silicon, 32–64 GB unified memory) paired with the primary Windows RTX 5090 host (Basalt `:8085`)
+- **Default / Primary Target Profile:** **Apple M4 Pro · 48 GB unified memory** (`Qwen4-35B-A3B` 4-bit, `65536`–`98304` context, `--max-slots 2`)
+- **Role:** Secondary LAN inference node (macOS Apple Silicon; primary target M4 Pro 48 GB, portable across 32–64 GB unified memory) paired with the primary Windows RTX 5090 host (Basalt `:8085`)
 - **Status:** Setup guide & operator tooling (zero hardcoded IPs, tokens, or personal data)
 - **Companion scripts:** `scripts/m4-lan-server.sh`, `scripts/lan-node-probe.py`, `scripts/bench-lan-vs-5090.py`
 
@@ -9,7 +10,7 @@
 
 ## 1. Purpose & Architecture
 
-An M4-series MacBook (32 GB, 48 GB, or 64 GB unified memory) can serve as a quiet, low-wattage secondary compute node on the same LAN or Tailscale tailnet as the Windows RTX 5090 workstation.
+An **Apple M4 Pro with 48 GB unified memory** is the **Default / Primary Target Profile** for this node — paired as a quiet, low-wattage secondary compute node on the same LAN or Tailscale tailnet as the Windows RTX 5090 workstation. The sizing table below keeps 32 GB and 64 GB configurations intact for portability across other M4-series MacBooks.
 
 ```text
 +-----------------------------------+          LAN / Tailscale (RFC1918 / 100.64.0.0/10)          +-----------------------------------+
@@ -33,7 +34,7 @@ Apple Silicon shares RAM between the OS (~6–8 GB reserved), model weights, and
 | Unified Memory | Typical Chip / Bandwidth | Recommended Primary Model | Lightweight Fallback | Weight Footprint (4-bit) | KV-Safe Context Ceiling | Recommended Concurrency |
 | --- | --- | --- | --- | --- | --- | --- |
 | **32 GB** | M4 (~120 GB/s) / M4 Pro (~273 GB/s) | `Qwen4-35B-A3B` (4-bit MLX / `Q4_K_M` GGUF) — ~3B active params | `Qwen3-14B` / `Qwen2.5-Coder-14B` (4-bit MLX or `Q4_K_M`) | ~20–22 GB (35B-A3B) / ~9–10 GB (14B) | **`32k–64k`** (`32768` safest for 35B-A3B; `65536` for 14B) | **`1` slot** (`--max-slots 1`) |
-| **48 GB** | M4 Pro (~273 GB/s) / M4 Max (~410 GB/s) | `Qwen4-35B-A3B` (4-bit MLX / `Q4_K_M` GGUF) or `Qwen3-32B` (4-bit) | `Qwen2.5-Coder-32B` (4-bit MLX / `Q4_K_M`) or 24B class | ~20–22 GB | **`64k–128k`** (`65536` default; `131072` with quantized KV) | **`1–2` slots** (`--max-slots 2` with `64k` total ctx) |
+| **48 GB (Default / Primary)** | **Apple M4 Pro (~273 GB/s)** / M4 Max (~410 GB/s) | `Qwen4-35B-A3B` (4-bit MLX / `Q4_K_M` GGUF) or `Qwen3-32B` (4-bit) | `Qwen2.5-Coder-32B` (4-bit MLX / `Q4_K_M`) or 24B class | ~20–22 GB | **`65536`–`98304`** (`65536` default; `98304` safe single/dual tuned; `131072` with quantized KV) | **`2` slots** (`--max-slots 2` default with `65536`–`98304` total ctx) |
 | **64 GB** | M4 Max (~410–546 GB/s) | `Qwen4-35B-A3B` (4-bit MLX / `Q4_K_M` GGUF) or `Qwen3-32B` / `Qwen2.5-Coder-32B` (4-bit) | `Qwen2.5-Coder-32B` (Q6_K) when prioritizing precision | ~20–28 GB | **`64k–128k`** (`131072` comfortable with `-fa on`) | **`1–2` slots** (`--max-slots 2` max to avoid swap thrash) |
 
 **Notes:**
@@ -82,7 +83,8 @@ brew install llama.cpp
 read -rs WOLFEPACK_LAN_M4_TOKEN
 export WOLFEPACK_LAN_M4_TOKEN
 
-# Preview exact launch command (dry run)
+# Preview exact launch command for Default / Primary Target Profile:
+# Apple M4 Pro (48 GB unified memory) — Qwen4-35B-A3B 4-bit, 65536-98304 ctx, --max-slots 2
 ./scripts/m4-lan-server.sh \
   --engine llama-cpp \
   --model "$HOME/models/Qwen4-35B-A3B-Q4_K_M.gguf" \
@@ -94,9 +96,9 @@ export WOLFEPACK_LAN_M4_TOKEN
   --dry-run
 ```
 
-Key flags applied by `scripts/m4-lan-server.sh`:
-- `-np <1|2>`: explicit parallel slot cap (clamped to `1..2`)
-- `-c <ctx>`: explicit KV-safe context ceiling (default `65536`)
+Key flags applied by `scripts/m4-lan-server.sh` (defaults tuned for **Apple M4 Pro · 48 GB unified memory**):
+- `-np <1|2>`: explicit parallel slot cap (default `2` via `DEFAULT_MAX_SLOTS=2`, clamped to `1..2`)
+- `-c <ctx>`: explicit KV-safe context ceiling (default `65536` via `DEFAULT_CTX=65536`; `65536`–`98304` recommended on M4 Pro 48 GB)
 - `-fa on`: Flash Attention enabled to reduce KV memory overhead
 - `--api-key`: reads from `$WOLFEPACK_LAN_M4_TOKEN` (redacted in `--dry-run` output)
 

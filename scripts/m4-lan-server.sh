@@ -2,15 +2,21 @@
 set -euo pipefail
 
 # m4-lan-server.sh — Fail-closed macOS Apple Silicon LAN inference launcher.
+# Default / Primary Target Profile: Apple M4 Pro (48 GB unified memory).
+#   - Recommended model: Qwen4-35B-A3B (4-bit MLX or Q4_K_M GGUF)
+#   - Defaults: DEFAULT_MAX_SLOTS=2, DEFAULT_CTX=65536 (65536-98304 safe on 48 GB)
 # Supports mlx-lm, llama.cpp (llama-server), and ollama.
 # Defaults to 127.0.0.1 so the server is never accidentally exposed to a LAN.
+
+DEFAULT_MAX_SLOTS="2"
+DEFAULT_CTX="65536"
 
 ENGINE="llama-cpp"
 MODEL=""
 HOST="127.0.0.1"
 PORT="8086"
-MAX_SLOTS="1"
-CTX="65536"
+MAX_SLOTS="$DEFAULT_MAX_SLOTS"
+CTX="$DEFAULT_CTX"
 AUTH_TOKEN_ENV="WOLFEPACK_LAN_M4_TOKEN"
 ALLOW_WILDCARD=0
 DRY_RUN=0
@@ -21,12 +27,13 @@ Usage: scripts/m4-lan-server.sh [options]
 
 Options:
   --engine <mlx|llama-cpp|ollama>   Inference backend (default: llama-cpp)
-  --model <id-or-path>              Model ID or local GGUF/MLX path (required unless ollama)
+  --model <id-or-path>              Model ID or local GGUF/MLX path (required unless ollama;
+                                    recommended for M4 Pro 48 GB: Qwen4-35B-A3B 4-bit)
   --host <ip-or-host>               Bind address: loopback, RFC1918, Tailscale 100.64/10,
                                     .ts.net, or .local (default: 127.0.0.1)
   --port <port>                     Listen port 1..65535 (default: 8086)
-  --max-slots <1|2>                 Concurrency cap, clamped to 1..2 (default: 1)
-  --ctx <tokens>                    KV-safe context ceiling (default: 65536)
+  --max-slots <1|2>                 Concurrency cap, clamped to 1..2 (default: 2; M4 Pro 48 GB)
+  --ctx <tokens>                    KV-safe context ceiling (default: 65536; 65536-98304 on 48 GB)
   --auth-token-env <ENV_NAME>       Env var holding bearer token (default: WOLFEPACK_LAN_M4_TOKEN)
   --allow-wildcard                  Permit 0.0.0.0 or :: (emits warning; unsafe on public Wi-Fi)
   --dry-run                         Print redacted launch command without starting a server

@@ -292,6 +292,25 @@ class TestM4LauncherAndDocContracts(unittest.TestCase):
                 continue
             self.assertTrue(bool(cidr), f"unexpected literal IP without CIDR in doc: {ip}")
 
+    def test_m4_pro_48gb_default_profile_and_launcher_defaults(self):
+        doc_text = _assert_lf_no_bom(self, DOC_PATH)
+        self.assertIn("Apple M4 Pro", doc_text)
+        self.assertIn("Default / Primary Target Profile", doc_text)
+        self.assertIn("**48 GB (Default / Primary)**", doc_text)
+        self.assertIn("65536", doc_text)
+        self.assertIn("98304", doc_text)
+        self.assertIn("--max-slots 2", doc_text)
+        # Preserve portability rows for 32 GB and 64 GB in the sizing table
+        self.assertIn("| **32 GB** |", doc_text)
+        self.assertIn("| **48 GB (Default / Primary)** |", doc_text)
+        self.assertIn("| **64 GB** |", doc_text)
+
+        launcher_text = _assert_lf_no_bom(self, LAUNCHER_PATH)
+        self.assertIn("Apple M4 Pro (48 GB unified memory)", launcher_text)
+        self.assertIn("Qwen4-35B-A3B", launcher_text)
+        self.assertIn('DEFAULT_MAX_SLOTS="2"', launcher_text)
+        self.assertIn('DEFAULT_CTX="65536"', launcher_text)
+
 
 if __name__ == "__main__":
     unittest.main()
