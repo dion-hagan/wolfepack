@@ -91,6 +91,65 @@
     },
   ];
 
+  const FALLBACK_PRESETS = [
+    {
+      id: "incident_watch",
+      name: "Incident Watch",
+      description: "P0 incident alert with Quiet Hours desk-only downshift.",
+      signal: "incident",
+      cycles: 4,
+      duration_sec: null,
+      if_on: false,
+      targets: ["Desk 1", "Desk 2"],
+      quiet_hours_policy: "desk_only_downshift",
+      quiet_hours_label: "Quiet Hours: Desk-only downshift (Desk 1, Desk 2)",
+      dedupe_scope: "incident_id",
+      enabled: false,
+    },
+    {
+      id: "pulse_warning_2m",
+      name: "Pulse Warning (2m)",
+      description: "Two-minute heads-up before Pulse lock window.",
+      signal: "attention",
+      cycles: 2,
+      duration_sec: null,
+      if_on: true,
+      targets: ["Desk 1", "Desk 2"],
+      quiet_hours_policy: "muted",
+      quiet_hours_label: "Muted during Quiet Hours 22:00–07:00",
+      dedupe_scope: "lock_window",
+      enabled: false,
+    },
+    {
+      id: "big_ship",
+      name: "Big Ship / Release",
+      description: "Brief celebration pulse when a release ships.",
+      signal: "celebrate",
+      cycles: 3,
+      duration_sec: null,
+      if_on: true,
+      targets: [],
+      quiet_hours_policy: "muted",
+      quiet_hours_label: "Muted during Quiet Hours 22:00–07:00",
+      dedupe_scope: "release_tag",
+      enabled: false,
+    },
+    {
+      id: "tier3_approval",
+      name: "Tier-3 Approval Needed",
+      description: "Gentle cue when a Tier-3 approval is waiting for you.",
+      signal: "attention",
+      cycles: 2,
+      duration_sec: null,
+      if_on: true,
+      targets: ["Desk 1", "Desk 2"],
+      quiet_hours_policy: "muted",
+      quiet_hours_label: "Muted during Quiet Hours 22:00–07:00",
+      dedupe_scope: "approval_id",
+      enabled: false,
+    },
+  ];
+
   const state = {
     subview: "schedules",
     loaded: false,
@@ -102,6 +161,8 @@
     minGapSec: 30,
     rooms: FALLBACK_ROOMS.slice(),
     bindings: FALLBACK_BINDINGS.slice(),
+    presets: FALLBACK_PRESETS.map(function (p) { return Object.assign({}, p, { enabled: false }); }),
+    presetBusy: {},
     selectedScenes: {},
     testSignal: "attention",
     testCycles: 2,
@@ -228,6 +289,11 @@
         if (Array.isArray(data.bindings) && data.bindings.length) {
           state.bindings = data.bindings.slice();
         }
+        if (data.presets && Array.isArray(data.presets.items) && data.presets.items.length) {
+          state.presets = data.presets.items.slice();
+        } else if (Array.isArray(data.presets) && data.presets.length) {
+          state.presets = data.presets.slice();
+        }
         state.loaded = true;
       }
     } catch (err) {
@@ -296,6 +362,59 @@
       state.previewMeta = "Run `hue pair` or install `hue-cli`";
     } finally {
       state.busy = false;
+      renderPanel();
+    }
+  }
+
+  async function fetchPresets() {
+    try {
+      const resp = await fetch("/api/hue/presets", {
+        method: "GET",
+        credentials: "same-origin",
+        headers: buildAuthHeaders(),
+      });
+      const data = await resp.json().catch(function () { return null; });
+      if (resp.ok && data && Array.isArray(data.presets) && data.presets.length) {
+        state.presets = data.presets.slice();
+        renderPanel();
+      }
+      return data;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function togglePreset(presetId, nextEnabled) {
+    if (!presetId || state.status === "disabled_demo_mode") return null;
+    state.presetBusy[presetId] = true;
+    renderPanel();
+    try {
+      const resp = await fetch("/api/hue/presets/" + encodeURIComponent(presetId) + "/toggle", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: buildAuthHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ enabled: Boolean(nextEnabled) }),
+      });
+      const data = await resp.json().catch(function () { return null; });
+      if (resp.ok && data && Array.isArray(data.presets)) {
+        state.presets = data.presets.slice();
+      } else if (resp.ok && data && data.preset) {
+        state.presets = state.presets.map(function (item) {
+          return item.id === presetId ? data.preset : item;
+        });
+      } else {
+        state.previewStatus = String((data && data.code) || "warn");
+        state.previewText = String((data && (data.error || data.detail)) || ("HTTP " + resp.status));
+        state.previewMeta = "";
+      }
+      return data;
+    } catch (err) {
+      state.previewStatus = "standby_degraded";
+      state.previewText = err && err.message ? String(err.message) : "Preset toggle failed";
+      state.previewMeta = "";
+      return null;
+    } finally {
+      delete state.presetBusy[presetId];
       renderPanel();
     }
   }
@@ -591,11 +710,90 @@
     return note;
   }
 
+  function renderPresetsSection() {
+    const frag = document.createDocumentFragment();
+    const head = el("div", "hue-section-head");
+    head.appendChild(el("h3", "", "Opt-In Alert Presets"));
+    head.appendChild(el("span", "hue-section-meta", "All OFF by default · Tier-2 Human/Alpha toggle"));
+    frag.appendChild(head);
+
+    const grid = el("div", "hue-preset-grid");
+    const isDemo = state.status === "disabled_demo_mode";
+
+    state.presets.forEach(function (preset) {
+      const presetId = String(preset.id || "");
+      const enabled = Boolean(preset.enabled);
+      const isBusy = Boolean(state.presetBusy[presetId]);
+      const targets = Array.isArray(preset.targets) ? preset.targets.map(String) : [];
+
+      const card = el("article", enabled ? "hue-preset-card is-enabled" : "hue-preset-card");
+      card.setAttribute("data-preset-id", presetId);
+
+      const top = el("div", "hue-preset-top");
+      const titleWrap = el("div");
+      titleWrap.appendChild(el("div", "hue-preset-name", String(preset.name || presetId)));
+      if (preset.description) {
+        titleWrap.appendChild(el("div", "hue-preset-meta", String(preset.description)));
+      }
+      top.appendChild(titleWrap);
+      top.appendChild(el("span", signalPillClass(preset.signal), String(preset.signal || "attention")));
+      card.appendChild(top);
+
+      const details = el("div", "hue-preset-details");
+      const boundText = preset.duration_sec
+        ? ("duration " + String(preset.duration_sec) + "s")
+        : ("cycles " + String(preset.cycles || 2));
+      details.appendChild(el("span", "hue-pill muted hue-mono", boundText));
+      details.appendChild(el("span", "hue-pill muted", "dedupe: " + String(preset.dedupe_scope || "event")));
+      card.appendChild(details);
+
+      if (preset.quiet_hours_label) {
+        card.appendChild(el("div", "hue-preset-meta", String(preset.quiet_hours_label)));
+      }
+
+      const actions = el("div", "hue-preset-actions");
+      const toggleBtn = el(
+        "button",
+        enabled ? "hue-btn hue-btn-primary hue-preset-toggle" : "hue-btn hue-preset-toggle",
+        isBusy ? "Saving..." : (enabled ? "Enabled" : "Off (Opt-In)")
+      );
+      toggleBtn.type = "button";
+      toggleBtn.setAttribute("aria-pressed", enabled ? "true" : "false");
+      toggleBtn.setAttribute("data-preset-toggle", presetId);
+      toggleBtn.disabled = isDemo || isBusy || state.busy;
+      toggleBtn.addEventListener("click", function () {
+        togglePreset(presetId, !enabled);
+      });
+
+      const dryBtn = el("button", "hue-btn", "Dry-Run Preview");
+      dryBtn.type = "button";
+      dryBtn.disabled = state.busy;
+      dryBtn.addEventListener("click", function () {
+        triggerHue({
+          signal: preset.signal,
+          targets: targets,
+          cycles: preset.cycles,
+          duration_sec: preset.duration_sec,
+          dry_run: true,
+        });
+      });
+
+      actions.appendChild(toggleBtn);
+      actions.appendChild(dryBtn);
+      card.appendChild(actions);
+      grid.appendChild(card);
+    });
+
+    frag.appendChild(grid);
+    return frag;
+  }
+
   function renderPanel() {
     if (!refs || !refs.panel) return;
     clearNode(refs.panel);
     refs.panel.appendChild(renderBanner());
     refs.panel.appendChild(renderPolicyStrip());
+    refs.panel.appendChild(renderPresetsSection());
     refs.panel.appendChild(renderRoomCards());
     refs.panel.appendChild(renderTestBar());
     refs.panel.appendChild(renderBindings());
@@ -720,6 +918,8 @@
   window.__hueLightsPanel = {
     setSubview: setSubview,
     refresh: function () { return fetchStatus(true); },
+    fetchPresets: fetchPresets,
+    togglePreset: togglePreset,
     getState: function () { return Object.assign({}, state); },
   };
 

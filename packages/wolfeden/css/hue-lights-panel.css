@@ -231,6 +231,61 @@
   color: var(--muted);
 }
 
+/* Opt-In Alert Presets Grid (Desktop/iPad 2-col / iPhone 1-col) */
+#schedulesView .hue-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+#schedulesView .hue-preset-card {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 14px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  min-width: 0;
+}
+
+#schedulesView .hue-preset-card.is-enabled {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  background: color-mix(in srgb, var(--accent) 7%, var(--surface));
+}
+
+#schedulesView .hue-preset-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+#schedulesView .hue-preset-name {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+#schedulesView .hue-preset-meta {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
+#schedulesView .hue-preset-details {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+#schedulesView .hue-preset-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: auto;
+}
+
 /* Room Scene Cards Grid (Desktop 3-col / iPad 2-col / iPhone 1-col) */
 #schedulesView .hue-room-grid {
   display: grid;
@@ -523,6 +578,7 @@
 
 /* iPhone / Narrow Phone (<= 640px, verified at 390px) */
 @media (max-width: 640px) {
+  #schedulesView .hue-preset-grid,
   #schedulesView .hue-room-grid {
     grid-template-columns: 1fr;
   }
@@ -546,11 +602,13 @@
   }
 
   #schedulesView .hue-banner-actions,
+  #schedulesView .hue-preset-actions,
   #schedulesView .hue-room-actions,
   #schedulesView .hue-test-bar {
     width: 100%;
   }
 
+  #schedulesView .hue-preset-actions .hue-btn,
   #schedulesView .hue-room-actions .hue-btn,
   #schedulesView .hue-banner-actions .hue-btn {
     flex: 1 1 auto;

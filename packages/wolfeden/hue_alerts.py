@@ -48,14 +48,18 @@ __all__ = [
     "DEFAULT_PROBE_TTL_SEC",
     "DEFAULT_ROOMS",
     "DEFAULT_BINDINGS",
+    "DEFAULT_ALERT_PRESETS",
     "TARGET_NAME_RE",
     "REMEDIATION_HINT",
     "DEFAULT_COOLDOWNS_PATH",
+    "DEFAULT_PRESETS_PATH",
     "resolve_cooldowns_path",
+    "resolve_presets_path",
     "build_hue_alert_argv",
     "is_quiet_hours",
     "evaluate_alert_policy",
     "CooldownLedger",
+    "PresetStore",
     "HueAlertsAdapter",
     "get_default_adapter",
 ]
@@ -159,6 +163,65 @@ DEFAULT_BINDINGS: tuple[dict[str, Any], ...] = (
     },
 )
 
+DEFAULT_ALERT_PRESETS: tuple[dict[str, Any], ...] = (
+    {
+        "id": "incident_watch",
+        "name": "Incident Watch",
+        "description": "P0 incident alert with Quiet Hours desk-only downshift.",
+        "signal": "incident",
+        "cycles": 4,
+        "duration_sec": None,
+        "if_on": False,
+        "targets": ("Desk 1", "Desk 2"),
+        "quiet_hours_policy": "desk_only_downshift",
+        "quiet_hours_label": "Quiet Hours: Desk-only downshift (Desk 1, Desk 2)",
+        "dedupe_scope": "incident_id",
+        "enabled": False,
+    },
+    {
+        "id": "pulse_warning_2m",
+        "name": "Pulse Warning (2m)",
+        "description": "Two-minute heads-up before Pulse lock window.",
+        "signal": "attention",
+        "cycles": 2,
+        "duration_sec": None,
+        "if_on": True,
+        "targets": ("Desk 1", "Desk 2"),
+        "quiet_hours_policy": "muted",
+        "quiet_hours_label": "Muted during Quiet Hours 22:00–07:00",
+        "dedupe_scope": "lock_window",
+        "enabled": False,
+    },
+    {
+        "id": "big_ship",
+        "name": "Big Ship / Release",
+        "description": "Brief celebration pulse when a release ships.",
+        "signal": "celebrate",
+        "cycles": 3,
+        "duration_sec": None,
+        "if_on": True,
+        "targets": (),
+        "quiet_hours_policy": "muted",
+        "quiet_hours_label": "Muted during Quiet Hours 22:00–07:00",
+        "dedupe_scope": "release_tag",
+        "enabled": False,
+    },
+    {
+        "id": "tier3_approval",
+        "name": "Tier-3 Approval Needed",
+        "description": "Gentle cue when a Tier-3 approval is waiting for you.",
+        "signal": "attention",
+        "cycles": 2,
+        "duration_sec": None,
+        "if_on": True,
+        "targets": ("Desk 1", "Desk 2"),
+        "quiet_hours_policy": "muted",
+        "quiet_hours_label": "Muted during Quiet Hours 22:00–07:00",
+        "dedupe_scope": "approval_id",
+        "enabled": False,
+    },
+)
+
 TARGET_NAME_RE = re.compile(r"^[A-Za-z0-9 _-]{1,48}$")
 _SAFE_FLAG_RE = re.compile(r"^-")
 
@@ -172,6 +235,16 @@ DEFAULT_COOLDOWNS_PATH = (
     / PLUGIN_ID
     / "state"
     / "cooldowns.json"
+)
+
+DEFAULT_PRESETS_PATH = (
+    Path.home()
+    / ".wolfepack"
+    / "local"
+    / "plugins"
+    / PLUGIN_ID
+    / "state"
+    / "presets.json"
 )
 
 _MAX_DEDUPE_KEYS = 2000
@@ -193,6 +266,19 @@ def resolve_cooldowns_path(path: Path | str | None = None) -> Path:
     if local_dir:
         return Path(local_dir) / "plugins" / PLUGIN_ID / "state" / "cooldowns.json"
     return Path(DEFAULT_COOLDOWNS_PATH)
+
+
+def resolve_presets_path(path: Path | str | None = None) -> Path:
+    """Resolve the Zone C opt-in presets path (respecting ``WOLFEPACK_LOCAL_DIR``)."""
+    if path is not None:
+        return Path(path)
+    env_override = os.environ.get("WOLFEPACK_HUE_PRESETS_PATH", "").strip()
+    if env_override:
+        return Path(env_override)
+    local_dir = os.environ.get("WOLFEPACK_LOCAL_DIR", "").strip()
+    if local_dir:
+        return Path(local_dir) / "plugins" / PLUGIN_ID / "state" / "presets.json"
+    return Path(DEFAULT_PRESETS_PATH)
 
 
 def _is_strict_int(value: Any) -> bool:
@@ -627,6 +713,153 @@ class CooldownLedger:
             }
 
 
+class PresetStore:
+    """Thread-safe, atomically persisted Zone C store for opt-in alert presets.
+
+    All 4 canonical presets in ``DEFAULT_ALERT_PRESETS`` default strictly to
+    ``enabled: False``. Corrupt or unreadable files fail safe back to
+    all-disabled defaults.
+    """
+
+    _PRESET_BY_ID: dict[str, dict[str, Any]] = {
+        preset["id"]: preset for preset in DEFAULT_ALERT_PRESETS
+    }
+
+    def __init__(self, path: Path | str | None = None) -> None:
+        self._explicit_path = Path(path) if path is not None else None
+        self._lock = threading.RLock()
+
+    @property
+    def path(self) -> Path:
+        return resolve_presets_path(self._explicit_path)
+
+    @staticmethod
+    def _default_state() -> dict[str, Any]:
+        return {
+            "schema": "hue-presets.v1",
+            "presets": {
+                preset["id"]: {"enabled": False, "updated_at": None}
+                for preset in DEFAULT_ALERT_PRESETS
+            },
+        }
+
+    def _load_locked(self) -> dict[str, Any]:
+        target = self.path
+        state = self._default_state()
+        if not target.exists():
+            return state
+        try:
+            raw = target.read_text(encoding="utf-8")
+            data = json.loads(raw)
+        except (OSError, ValueError, UnicodeDecodeError):
+            return state
+        if not isinstance(data, dict):
+            return state
+        stored = data.get("presets")
+        if not isinstance(stored, dict):
+            return state
+        for preset_id in self._PRESET_BY_ID:
+            entry = stored.get(preset_id)
+            if not isinstance(entry, dict):
+                continue
+            enabled = entry.get("enabled")
+            updated_at = entry.get("updated_at")
+            if isinstance(enabled, bool):
+                state["presets"][preset_id]["enabled"] = enabled
+            if isinstance(updated_at, (int, float)) and not isinstance(updated_at, bool):
+                state["presets"][preset_id]["updated_at"] = float(updated_at)
+        return state
+
+    def _save_atomic_locked(self, data: dict[str, Any]) -> None:
+        target = self.path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=".presets-",
+            suffix=".tmp",
+            dir=str(target.parent),
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(data, fh, indent=2, sort_keys=True)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_name, target)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+
+    @classmethod
+    def _materialize_preset(cls, preset_id: str, entry: dict[str, Any]) -> dict[str, Any]:
+        base = cls._PRESET_BY_ID[preset_id]
+        return {
+            "id": base["id"],
+            "name": base["name"],
+            "description": base["description"],
+            "signal": base["signal"],
+            "cycles": base["cycles"],
+            "duration_sec": base["duration_sec"],
+            "if_on": bool(base["if_on"]),
+            "targets": list(base["targets"]),
+            "quiet_hours_policy": base["quiet_hours_policy"],
+            "quiet_hours_label": base["quiet_hours_label"],
+            "dedupe_scope": base["dedupe_scope"],
+            "enabled": bool(entry.get("enabled", False)),
+            "updated_at": entry.get("updated_at"),
+        }
+
+    def list_presets(self) -> list[dict[str, Any]]:
+        """Return all 4 canonical opt-in presets merged with persisted state."""
+        with self._lock:
+            state = self._load_locked()
+            return [
+                self._materialize_preset(preset["id"], state["presets"][preset["id"]])
+                for preset in DEFAULT_ALERT_PRESETS
+            ]
+
+    def get_preset(self, preset_id: str) -> dict[str, Any] | None:
+        """Return one preset descriptor by ID, or ``None`` if unknown."""
+        clean_id = str(preset_id or "").strip()
+        if clean_id not in self._PRESET_BY_ID:
+            return None
+        with self._lock:
+            state = self._load_locked()
+            return self._materialize_preset(clean_id, state["presets"][clean_id])
+
+    def set_enabled(
+        self,
+        preset_id: str,
+        enabled: bool,
+        *,
+        now: float | None = None,
+    ) -> dict[str, Any]:
+        """Atomically enable or disable a canonical opt-in alert preset."""
+        clean_id = str(preset_id or "").strip()
+        if clean_id not in self._PRESET_BY_ID:
+            raise KeyError(f"Unknown preset_id: {clean_id!r}")
+        if not isinstance(enabled, bool):
+            raise ValueError("enabled must be a boolean")
+        ts = time.time() if now is None else float(now)
+        with self._lock:
+            state = self._load_locked()
+            state["presets"][clean_id] = {"enabled": enabled, "updated_at": ts}
+            self._save_atomic_locked(state)
+            return self._materialize_preset(clean_id, state["presets"][clean_id])
+
+    def summary(self) -> dict[str, Any]:
+        """Return a safe, secret-free summary of opt-in alert presets."""
+        items = self.list_presets()
+        enabled_ids = [item["id"] for item in items if item["enabled"]]
+        return {
+            "total": len(items),
+            "enabled_count": len(enabled_ids),
+            "enabled_ids": enabled_ids,
+            "items": items,
+        }
+
+
 class HueAlertsAdapter:
     """High-level adapter enforcing policy, cooldowns, and ``standby_degraded``."""
 
@@ -634,6 +867,7 @@ class HueAlertsAdapter:
         self,
         *,
         cooldown_ledger: CooldownLedger | None = None,
+        preset_store: PresetStore | None = None,
         runner: RunnerFn | None = None,
         quiet_start_hour: int = DEFAULT_QUIET_START_HOUR,
         quiet_end_hour: int = DEFAULT_QUIET_END_HOUR,
@@ -641,6 +875,7 @@ class HueAlertsAdapter:
         min_gap_sec: float = DEFAULT_MIN_GAP_SEC,
     ) -> None:
         self.cooldown_ledger = cooldown_ledger if cooldown_ledger is not None else CooldownLedger()
+        self.preset_store = preset_store if preset_store is not None else PresetStore()
         self._runner = runner
         self.quiet_start_hour = quiet_start_hour
         self.quiet_end_hour = quiet_end_hour
@@ -652,6 +887,9 @@ class HueAlertsAdapter:
         self._probe_lock = threading.RLock()
         self._probe_cache: dict[str, Any] | None = None
         self._probe_cache_ts: float = 0.0
+        self._consecutive_failures: int = 0
+        self._was_degraded: bool = False
+        self._last_recovered_at: float | None = None
 
     def _active_runner(self, runner: RunnerFn | None) -> RunnerFn:
         if runner is not None:
@@ -673,7 +911,10 @@ class HueAlertsAdapter:
 
         When ``runner`` is not overridden per call, successful and degraded
         probe results are cached for ``max_age_sec`` seconds (default 15.0s)
-        unless ``fresh=True`` is passed. Never trips a circuit breaker.
+        unless ``fresh=True`` is passed. Repeated offline failures always stay
+        in ``standby_degraded`` with ``breaker_tripped=False`` and immediately
+        transition back to ``ok`` (``recovered_from_degraded=True``) once the
+        bridge comes online.
         """
         use_cache = (
             runner is None
@@ -688,6 +929,7 @@ class HueAlertsAdapter:
                     and (now_ts - self._probe_cache_ts) < float(max_age_sec)
                 ):
                     cached = dict(self._probe_cache)
+                    cached["breaker_tripped"] = False
                     cached["cached"] = True
                     cached["cache_age_sec"] = round(max(0.0, now_ts - self._probe_cache_ts), 3)
                     return cached
@@ -718,8 +960,26 @@ class HueAlertsAdapter:
                     "returncode": 0,
                 }
 
-        if use_cache:
-            with self._probe_lock:
+        with self._probe_lock:
+            if result["status"] == "ok":
+                recovered = self._was_degraded or self._consecutive_failures > 0
+                if recovered:
+                    self._last_recovered_at = time.time()
+                self._consecutive_failures = 0
+                self._was_degraded = False
+                result["consecutive_failures"] = 0
+                result["recovered_from_degraded"] = recovered
+                result["last_recovered_at"] = self._last_recovered_at
+            else:
+                self._consecutive_failures += 1
+                self._was_degraded = True
+                result["status"] = "standby_degraded"
+                result["available"] = False
+                result["breaker_tripped"] = False
+                result["consecutive_failures"] = self._consecutive_failures
+                result["recovered_from_degraded"] = False
+                result["last_recovered_at"] = self._last_recovered_at
+            if use_cache:
                 self._probe_cache = dict(result)
                 self._probe_cache_ts = now_ts
         result["cached"] = False

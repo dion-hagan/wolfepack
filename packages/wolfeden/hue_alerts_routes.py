@@ -6,8 +6,10 @@ only; never imports ``server``.
 
 Routes
 ------
-``GET  /api/hue/status``   read-only health probe, policy, and cooldown summary (Tier-1)
-``POST /api/hue/trigger``  dry-run (Tier-1) or bounded alert trigger (Human/Alpha Tier-2)
+``GET  /api/hue/status``                         read-only health probe, policy, presets & cooldown summary (Tier-1)
+``GET  /api/hue/presets``                        list built-in opt-in alert presets (Tier-1, DEMO_MODE-safe)
+``POST /api/hue/presets/<preset_id>/toggle``     enable/disable an opt-in alert preset (Human/Alpha Tier-2)
+``POST /api/hue/trigger``                        dry-run (Tier-1) or bounded alert trigger (Human/Alpha Tier-2)
 """
 
 from __future__ import annotations
@@ -78,7 +80,19 @@ def _query_flag_true(query: dict, key: str) -> bool:
 
 
 def handle_get_hue_alerts(handler, path: str, parts: list[str], query: dict, *, srv) -> bool:
-    """Handle ``GET /api/hue/status`` (read-only Tier-1)."""
+    """Handle ``GET /api/hue/status`` and ``GET /api/hue/presets`` (read-only Tier-1)."""
+    if path == "/api/hue/presets" and len(parts) == 3:
+        caller = handler._require_authenticated_caller()
+        if caller is None:
+            return True
+        adapter = _get_adapter(srv)
+        handler._json(200, {
+            "ok": True,
+            "plugin_id": _hue_alerts.PLUGIN_ID,
+            "demo_mode": bool(getattr(srv, "DEMO_MODE", False)),
+            "presets": adapter.preset_store.list_presets(),
+        })
+        return True
     if path != "/api/hue/status" or len(parts) != 3:
         return False
     caller = handler._require_authenticated_caller()
@@ -89,6 +103,7 @@ def handle_get_hue_alerts(handler, path: str, parts: list[str], query: dict, *, 
     quiet_hours = dict(policy["quiet_hours"])
     rooms = adapter.rooms_metadata()
     bindings = adapter.bindings_metadata()
+    presets = adapter.preset_store.summary()
     if getattr(srv, "DEMO_MODE", False):
         handler._json(200, {
             "ok": True,
@@ -104,6 +119,7 @@ def handle_get_hue_alerts(handler, path: str, parts: list[str], query: dict, *, 
             "quiet_hours": quiet_hours,
             "rooms": rooms,
             "bindings": bindings,
+            "presets": presets,
             "policy": policy,
             "cooldowns": adapter.cooldown_ledger.summary(),
         })
@@ -117,14 +133,71 @@ def handle_get_hue_alerts(handler, path: str, parts: list[str], query: dict, *, 
         "quiet_hours": quiet_hours,
         "rooms": rooms,
         "bindings": bindings,
+        "presets": presets,
         "policy": policy,
         "cooldowns": adapter.cooldown_ledger.summary(),
     })
     return True
 
 
+def _handle_post_preset_toggle(handler, preset_id: str, *, srv) -> bool:
+    """Handle ``POST /api/hue/presets/<preset_id>/toggle`` (Human/Alpha Tier-2)."""
+    if getattr(srv, "DEMO_MODE", False):
+        handler._drain_unread_body()
+        handler._json(403, {
+            "ok": False,
+            "error": "Hue preset toggles are disabled in demo mode",
+            "code": "demo_mode",
+        })
+        return True
+    caller = handler._require_authenticated_caller(drain_body=True)
+    if caller is None:
+        return True
+    if not _is_tier2_authorized(caller):
+        handler._drain_unread_body()
+        handler._json(403, {
+            "ok": False,
+            "error": "Toggling Hue alert presets requires Human or Alpha Tier-2 authorization",
+            "code": "tier2_required",
+        })
+        return True
+    try:
+        body = _read_body(handler)
+    except (ValueError, UnicodeDecodeError) as exc:
+        handler._json(400, {"ok": False, "error": str(exc), "code": "invalid_json"})
+        return True
+    if "enabled" not in body or not isinstance(body["enabled"], bool):
+        handler._json(400, {
+            "ok": False,
+            "error": "enabled must be a boolean",
+            "code": "invalid_request",
+        })
+        return True
+    adapter = _get_adapter(srv)
+    try:
+        preset = adapter.preset_store.set_enabled(preset_id, body["enabled"])
+    except KeyError:
+        handler._json(404, {
+            "ok": False,
+            "error": f"Unknown preset_id: {preset_id}",
+            "code": "preset_not_found",
+        })
+        return True
+    except ValueError as exc:
+        handler._json(400, {"ok": False, "error": str(exc), "code": "invalid_request"})
+        return True
+    handler._json(200, {
+        "ok": True,
+        "preset": preset,
+        "presets": adapter.preset_store.list_presets(),
+    })
+    return True
+
+
 def handle_post_hue_alerts(handler, path: str, parts: list[str], query: dict, *, srv) -> bool:
-    """Handle ``POST /api/hue/trigger``."""
+    """Handle ``POST /api/hue/trigger`` and ``POST /api/hue/presets/<id>/toggle``."""
+    if len(parts) == 5 and parts[0] == "api" and parts[1] == "hue" and parts[2] == "presets" and parts[4] == "toggle":
+        return _handle_post_preset_toggle(handler, parts[3], srv=srv)
     if path != "/api/hue/trigger" or len(parts) != 3:
         return False
     if getattr(srv, "DEMO_MODE", False):

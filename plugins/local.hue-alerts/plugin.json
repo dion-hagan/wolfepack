@@ -2,8 +2,8 @@
   "schema": "wolfeden-plugin.v1",
   "id": "local.hue-alerts",
   "name": "Halo Hue Alerts",
-  "version": "0.1.0",
-  "description": "Allowlisted, bounded, auto-restoring Philips Hue ambient alert plugin for WolfeDen Schedules (wp-06a.48 Phase 1).",
+  "version": "0.3.0",
+  "description": "Allowlisted, bounded, auto-restoring Philips Hue ambient alert plugin for WolfeDen Schedules (wp-06a.48/49/50 Phase 3: opt-in presets & <=15s reconnect recovery).",
   "origin": "local",
   "trustTier": "local_trusted",
   "offlinePolicy": "standby_degraded",
@@ -27,6 +27,7 @@
     "fsZoneC": [
       "config.json",
       "state/cooldowns.json",
+      "state/presets.json",
       "logs/"
     ],
     "network": [],
@@ -79,7 +80,15 @@
     ],
     "routes": [
       "/api/plugins/local.hue-alerts/status",
-      "/api/plugins/local.hue-alerts/trigger"
+      "/api/plugins/local.hue-alerts/trigger",
+      "/api/plugins/local.hue-alerts/presets",
+      "/api/plugins/local.hue-alerts/presets/toggle"
+    ],
+    "coreRoutes": [
+      "/api/hue/status",
+      "/api/hue/trigger",
+      "/api/hue/presets",
+      "/api/hue/presets/<preset_id>/toggle"
     ],
     "uiSlots": [
       {
