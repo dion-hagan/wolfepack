@@ -292,7 +292,7 @@ ALLOWED_MODELS = (
 
 
 def _is_valid_run_model(val):
-    return isinstance(val, str) and (val.strip() in ALLOWED_MODELS or _providers.is_supported_model_id(val))
+    return isinstance(val, str) and (val.strip() in ALLOWED_MODELS or _providers.is_supported_model_id(val) or _providers.is_compute_model_selector(val))
 ALLOWED_PERMISSION_MODES = ("acceptEdits", "auto", "plan", "manual", "dontAsk", "default")
 ALLOWED_EFFORTS = ("", "low", "medium", "high", "xhigh", "max")
 ALLOWED_CLAUDE_MODELS = ("", "opus", "sonnet", "fable", "haiku")
@@ -20862,8 +20862,16 @@ def _parse_optional_max_turns(raw_value):
     return _clamp_run_max_turns(raw_value)
 
 
-def _launch_worker(model, cwd, permission_mode, run_id, label, task_file, resume_session_id="", effort="", role="", parent_session_id="", sender="user", sender_meta=None, max_turns=None):
+def _launch_worker(model, cwd, permission_mode, run_id, label, task_file, resume_session_id="", effort="", role="", parent_session_id="", sender="user", sender_meta=None, max_turns=None, priority="", workload_class=""):
     env = _thread_env("harness:%s" % run_id, tier=role or None)
+    # wp-pi2.2 security review (must-fix #1): forward the launch payload's
+    # priority / workload class into the cold worker env so the Go howl runner
+    # enforces the same $0 lan_compute hard blocks as /api/runs/launch
+    # (WOLFEPACK_PRIORITY / WOLFEPACK_WORKLOAD_CLASS). Non-empty only.
+    if str(priority or "").strip():
+        env["WOLFEPACK_PRIORITY"] = str(priority).strip()
+    if str(workload_class or "").strip():
+        env["WOLFEPACK_WORKLOAD_CLASS"] = str(workload_class).strip()
     cold_mode = _cold_worker_permission_mode(permission_mode)
     parent_ref = _safe_optional_parent_ref(parent_session_id) or ""
     clamped_max_turns = _clamp_run_max_turns(max_turns) if (isinstance(max_turns, int) and not isinstance(max_turns, bool) and max_turns > 0) else None
@@ -21562,8 +21570,9 @@ class _WarmWorker:
                     cli_args += ["--allowedTools", ",".join(_HARNESS_ALLOWED_TOOLS)]
 
                 if lan_m4:
-                    # wp-1j5.15: direct spawn against the M4 LAN endpoint (no CCR wrapper).
-                    cmd = [claude_exe, "--model", str(self.lan_target.get("model") or "lan-m4")] + gate0_flags + cli_args
+                    # wp-1j5.15: direct spawn against the LAN compute endpoint (no CCR
+                    # wrapper). wp-pi2.2: the discovered/configured served model wins.
+                    cmd = [claude_exe, "--model", str(self.lan_target.get("served_model") or self.lan_target.get("model") or "lan-m4")] + gate0_flags + cli_args
                 elif self.model.startswith("claude-"):
                     claude_alias_map = {"claude-fable": "fable", "claude-opus": "opus", "claude-sonnet": "sonnet"}
                     cli_model = claude_alias_map.get(self.model, "opus")
@@ -35286,6 +35295,22 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
         return 400, {"error": "cwd does not exist"}
     if not isinstance(label, str):
         label = ""
+    # wp-pi2.2: node-agnostic compute selectors ("local", "lan", "node:<id>[/model]",
+    # "lan-m4") resolve onto the highest-priority local engine or $0 lan_compute nodes.
+    # Every spillover guard still applies (workload block, SSRF, RENTED_GPU_SPEND_LOCKED,
+    # per-node slots 1..16, health probe, circuit breaker); the bearer token is
+    # injected post-scrub only and never persisted.
+    compute_sel = None
+    if isinstance(model, str) and _providers.is_compute_model_selector(model):
+        compute_sel = _lan_spillover_launch.resolve_direct_lan_launch(
+            model, runs_dir=RUNS_DIR, warm_workers=_WARM_POOL, role=meta_role,
+            label=label, priority=str(payload.get("priority") or ""),
+            workload_class=str(payload.get("workload_class") or ""),
+            registry_path=_lan_spillover_registry_path, probe_fn=_lan_spillover_probe_fn)
+        if compute_sel.get("error"):
+            return int(compute_sel.get("status") or 400), {"error": compute_sel["error"], "code": compute_sel.get("error_code") or "compute_selector_error"}
+        if compute_sel.get("local_model"):
+            model = compute_sel["local_model"]
     try:
         parent_id = _clean_optional_parent_ref(payload.get("parent_id"), "parent_id")
         parent_session_id = _clean_optional_parent_ref(payload.get("parent_session_id"), "parent_session_id")
@@ -35371,15 +35396,23 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
         if (not force_model_flag and (active_eng_mode == _basalt_slots.ENGINE_MODE_PERFORMANCE or active_eng_explicit))
         else None
     )
-    route = (
-        _providers.resolve_execution_route(
-            model, routing_policy=routing_pol, effort=effort, engine_mode=route_eng_mode
+    if compute_sel is not None and compute_sel.get("selected"):
+        # wp-pi2.2: a direct $0 lan_compute route replaces route resolution —
+        # never policy-blocked, never a paid-API confirmation.
+        route = {"transport": "lan_http", "billing_source": "local",
+                 "billing_label": "LAN Compute ($0)", "fallback_level": 1,
+                 "effective_model": compute_sel["eff_model"],
+                 "resolved_route": compute_sel["resolved_model"]}
+    else:
+        route = (
+            _providers.resolve_execution_route(
+                model, routing_policy=routing_pol, effort=effort, engine_mode=route_eng_mode
+            )
+            if effort
+            else _providers.resolve_execution_route(
+                model, routing_policy=routing_pol, engine_mode=route_eng_mode
+            )
         )
-        if effort
-        else _providers.resolve_execution_route(
-            model, routing_policy=routing_pol, engine_mode=route_eng_mode
-        )
-    )
     if route.get("blocked"):
         return 409, {
             "error": route.get("reason") or "Routing blocked by policy.",
@@ -35543,6 +35576,12 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
             _projects.assign_thread_project(canonical_self, project_id)
         except (ValueError, LookupError):
             pass
+    if compute_sel is not None and compute_sel.get("selected"):
+        # wp-pi2.2: direct $0 LAN routing — hardware-neutral billing label and node
+        # telemetry; the bearer token stays out of meta.json (post-scrub env only).
+        base_seed_meta.update(_lan_spillover_launch.build_lan_spillover_seed_meta(
+            lan_target=compute_sel["target"], model=compute_sel["eff_model"],
+            spillover_from="", reason="direct_lan_selector"))
     if route.get("transport") == "agy_cli":
         RUNS_DIR.mkdir(parents=True, exist_ok=True)
         base_seed_meta["actual_model"] = resolved_route
@@ -35593,13 +35632,15 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
         return 202, {"ok": True, "run_id": run_id, "id": "harness:%s" % run_id, "alpha": registered_alpha, "preflight": route, "model": eff_model}
 
     warm_on = bool(cfg.get("warm_sessions_enabled", DEFAULT_WARM_SESSIONS_ENABLED))
-    if warm_on and _find_claude_exe() and route.get("transport") in ("claude_cli", "openrouter_ccr", "local_http"):
+    if warm_on and _find_claude_exe() and route.get("transport") in ("claude_cli", "openrouter_ccr", "local_http", "lan_http"):
         # Local-Basalt concurrency cap (wp-4yc.1): the warm branch leases one slot for
         # the turn's lifetime and spills over to OpenRouter when the cap is reached.
         # The cold `_launch_worker` branch below is deliberately untouched: howl/packrun
         # own their own slots via their Go/PowerShell slot managers.
         basalt_lease = None
-        lan_target = None  # wp-1j5.15: sanitized $0 M4 LAN spillover choice, if selected
+        # wp-1j5.15: sanitized $0 LAN spillover choice; wp-pi2.2 also seeds it from a
+        # direct compute-selector launch (lan / node:<id> / lan-m4).
+        lan_target = compute_sel.get("target") if compute_sel is not None and compute_sel.get("selected") else None
         needs_local_slot = (
             _basalt_slots.is_basalt_model(eff_model)
             or _basalt_slots.is_basalt_model(resolved_route)
@@ -35770,6 +35811,11 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
             role=meta_role,
             parent_session_id=(parent_id or parent_session_id or ""),
             max_turns=explicit_max_turns,
+            # wp-pi2.2 security review (must-fix #1): the cold server-launched
+            # howl path carries the launch payload's priority / workload class
+            # into the worker env (parity with the lan resolver above).
+            priority=str(payload.get("priority") or ""),
+            workload_class=str(payload.get("workload_class") or ""),
         )
         RUNS_DIR.mkdir(parents=True, exist_ok=True)
         base_seed_meta["pid"] = proc.pid

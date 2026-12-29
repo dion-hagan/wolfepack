@@ -40,6 +40,7 @@ from typing import Any, Mapping
 
 import basalt_slots as _bs
 import providers as _providers
+import remote_basalt_adapter as _rba
 import remote_node_registry as _rnr
 
 __all__ = [
@@ -47,20 +48,35 @@ __all__ = [
     "LAN_M4_RESOLVED_MODEL",
     "LAN_TOKEN_FALLBACK",
     "LAN_ACTIVE_TOTAL_KEY",
+    "LAN_POOL_MODEL_ALIAS",
+    "parse_compute_model_selector",
+    "is_lan_compute_model",
+    "is_compute_model_selector",
+    "local_primary_model",
     "count_active_lan_slots",
     "try_select_lan_spillover",
+    "resolve_direct_lan_launch",
     "build_lan_m4_worker_env",
     "build_lan_spillover_seed_meta",
 ]
 
 #: Explicit ``--model`` alias for the $0 M4 Pro LAN node (Go: ``LANM4ModelAlias``).
+#: Deprecated wp-pi2.2 compat alias — it still resolves, preferring ``m4-pro-48g``.
 LAN_M4_MODEL_ALIAS = "lan-m4"
+#: Node-agnostic pool alias (Go: ``LANPoolAlias``).
+LAN_POOL_MODEL_ALIAS = "lan"
 #: Normalized model route recorded in run meta (Go: ``LANM4DefaultResolvedModel``).
 LAN_M4_RESOLVED_MODEL = "lan-m4/qwen4-35b-a3b"
 #: Local placeholder bearer when no token env var is set (never a real secret).
 LAN_TOKEN_FALLBACK = "lan-m4-local"
 #: Aggregate key for the all-nodes total in ``count_active_lan_slots`` output.
 LAN_ACTIVE_TOTAL_KEY = "__total__"
+
+#: wp-pi2.2 grammar re-export (single source of truth lives in ``providers``).
+parse_compute_model_selector = _providers.parse_compute_model_selector
+is_lan_compute_model = _providers.is_lan_compute_model
+is_compute_model_selector = _providers.is_compute_model_selector
+local_primary_model = _providers.local_primary_model
 
 _META_SUFFIX = ".meta.json"
 _META_STATUS_RUNNING = "running"
@@ -168,6 +184,32 @@ def count_active_lan_slots(runs_dir: Any = None, warm_workers: Any = None) -> di
     return counts
 
 
+def _resolve_models_fn(probe_fn: Any = None, models_fn: Any = None) -> Any:
+    """wp-pi2.2: model discovery rides with the production health probe.
+
+    An explicitly injected ``models_fn`` always wins. Otherwise discovery is
+    enabled only when ``probe_fn`` is ``None`` (the production prober): hermetic
+    tests inject probe stubs, so they never make a real ``/v1/models`` network
+    call and keep resolving to the configured/legacy model.
+    """
+    if models_fn is not None:
+        return models_fn
+    return None if probe_fn is not None else _rba.discover_lan_node_models
+
+
+def _resolved_model_route(route: str, served: Any, legacy_default: str = "") -> str:
+    """Build the meta ``resolved_model`` route string (wp-pi2.2).
+
+    ``<route>/<served>`` when a model is known (explicit ``<model>``, the
+    node's configured ``model_id``, or ``/v1/models`` discovery), else the
+    ``lan-m4`` compat default or a clean ``<route>/default``.
+    """
+    served = str(served or "").strip()
+    if served:
+        return "%s/%s" % (str(route or "").strip() or LAN_POOL_MODEL_ALIAS, served)
+    return str(legacy_default or "").strip() or "%s/default" % (str(route or "").strip() or LAN_POOL_MODEL_ALIAS)
+
+
 def _resolve_registry_path(registry_path: Any = None) -> str:
     """Resolve the remote-nodes registry the way ``remote_node_registry`` does.
 
@@ -196,16 +238,21 @@ def try_select_lan_spillover(
     probe_fn: Any = None,
     environ: Mapping[str, str] | None = None,
     require_health_probe: bool = True,
+    models_fn: Any = None,
 ) -> dict[str, Any]:
-    """Try to route a slot-denied Pup onto a $0 M4 LAN node.
+    """Try to route a slot-denied Pup onto a $0 LAN compute node.
 
     Returns a SANITIZED dict — never raw bearer token values, only:
     ``selected``, ``node_id``, ``label``, ``base_url``, ``model``,
-    ``auth_token_env``, ``max_slots``, ``active_slots``, ``reason``,
-    ``detail``, ``fallback``. Selection failures (blocked workload, no node,
-    slots full, circuit open, unreachable) are returned as ``selected: False``
-    with the adapter's reason and ``"helium"`` fallback — the caller keeps its
-    existing spill chain untouched.
+    ``served_model``, ``resolved_model``, ``auth_token_env``, ``max_slots``,
+    ``active_slots``, ``reason``, ``detail``, ``fallback``. Selection failures
+    (blocked workload, no node, slots full, circuit open, unreachable) are
+    returned as ``selected: False`` with the adapter's reason and ``"helium"``
+    fallback — the caller keeps its existing spill chain untouched.
+
+    wp-pi2.2: the pool is ordered least-loaded ``(priority, active/max,
+    active, node_id)`` and per-node ``max_slots`` is honoured (clamped 1..16,
+    no hard ``<= 2`` cap). ``models_fn`` follows :func:`_resolve_models_fn`.
     """
     active = count_active_lan_slots(runs_dir, warm_workers=warm_workers)
     try:
@@ -219,6 +266,7 @@ def try_select_lan_spillover(
             probe_fn=probe_fn,
             environ=environ,
             require_health_probe=require_health_probe,
+            models_fn=_resolve_models_fn(probe_fn, models_fn),
         )
     except Exception as exc:  # noqa: BLE001 - a spillover failure must never break a launch
         return {
@@ -227,6 +275,8 @@ def try_select_lan_spillover(
             "label": "",
             "base_url": "",
             "model": LAN_M4_MODEL_ALIAS,
+            "served_model": None,
+            "resolved_model": LAN_M4_RESOLVED_MODEL,
             "auth_token_env": None,
             "max_slots": 0,
             "active_slots": 0,
@@ -236,12 +286,15 @@ def try_select_lan_spillover(
         }
     target = res.get("target") if isinstance(res.get("target"), Mapping) else {}
     node_id = str(target.get("node_id") or "")
+    served = str(target.get("served_model") or "").strip()
     return {
         "selected": bool(res.get("selected")),
         "node_id": node_id,
         "label": str(target.get("label") or ""),
         "base_url": str(target.get("base_url") or ""),
         "model": LAN_M4_MODEL_ALIAS,
+        "served_model": served or None,
+        "resolved_model": _resolved_model_route(LAN_M4_MODEL_ALIAS, served, LAN_M4_RESOLVED_MODEL),
         # Env var NAME only; the adapter's raw bearer_token is dropped here.
         "auth_token_env": target.get("auth_token_env") or None,
         "max_slots": int(target.get("max_slots") or 0),
@@ -250,6 +303,160 @@ def try_select_lan_spillover(
         "detail": str(res.get("detail") or ""),
         "fallback": res.get("fallback") or None,
     }
+
+
+def resolve_direct_lan_launch(
+    model: Any,
+    *,
+    runs_dir: Any = None,
+    warm_workers: Any = None,
+    role: str = "",
+    label: str = "",
+    priority: str = "",
+    workload_class: str = "",
+    registry_path: Any = None,
+    probe_fn: Any = None,
+    environ: Mapping[str, str] | None = None,
+    models_fn: Any = None,
+    require_health_probe: bool = True,
+) -> dict[str, Any]:
+    """Resolve a node-agnostic compute selector for ``/api/runs/launch`` (wp-pi2.2).
+
+    ``model`` is one of ``lan`` / ``lan-pool`` / ``node:<node_id>`` /
+    ``node:<node_id>/<model>`` / ``lan-m4`` / ``lan-m4/<model>`` /
+    ``local`` / ``local-primary`` (see
+    :func:`providers.parse_compute_model_selector`).
+
+    Returns a dict with ``kind``, ``selector``, ``selected``, ``target``
+    (sanitized — never a raw bearer token), ``eff_model``, ``resolved_model``,
+    ``local_model``, ``active_slots`` and, on refusal, ``error`` /
+    ``error_code`` / ``status``:
+
+    * ``local`` → ``local_model`` names the highest-priority local engine; the
+      caller keeps its normal local route (whose own local→lan spillover still
+      applies when caps bind). Nothing is refused here.
+    * ``lan`` / ``node:`` / ``lan-m4`` → a $0 ``lan_compute`` node is selected
+      with EVERY spillover guard intact (workload block, SSRF, ``RENTED_GPU_
+      SPEND_LOCKED``, per-node slots clamped 1..16, health probe, circuit
+      breaker). A strict ``node:<id>`` pin refuses cleanly (409) when the node
+      is unknown, disabled, spend-locked or rented — it never silently spills.
+    """
+    raw = str(model or "")
+    sel = _providers.parse_compute_model_selector(raw)
+    kind = str(sel.get("kind") or "")
+    base: dict[str, Any] = {
+        "kind": kind,
+        "selector": sel,
+        "selected": False,
+        "target": None,
+        "eff_model": "",
+        "resolved_model": "",
+        "local_model": "",
+        "active_slots": 0,
+        "error": "",
+        "error_code": "",
+        "status": 0,
+    }
+    if kind == _providers.SELECTOR_KIND_INVALID:
+        base.update({
+            "error": str(sel.get("error") or "invalid compute selector"),
+            "error_code": "compute_selector_invalid",
+            "status": 400,
+        })
+        return base
+    if kind == _providers.SELECTOR_KIND_LOCAL:
+        local_model = _providers.local_primary_model()
+        base.update({
+            "eff_model": local_model,
+            "resolved_model": local_model,
+            "local_model": local_model,
+        })
+        return base
+
+    is_compat = kind == _providers.SELECTOR_KIND_LAN_M4
+    route = LAN_M4_MODEL_ALIAS if is_compat else ""  # pins/pools resolve after selection
+    pin = str(sel.get("node_id") or "") if kind == _providers.SELECTOR_KIND_NODE else ""
+    prefer = str(sel.get("node_id") or "") if is_compat else ""
+    active = count_active_lan_slots(runs_dir, warm_workers=warm_workers)
+    try:
+        res = _providers.resolve_lan_compute_spillover(
+            role=role,
+            label=label,
+            priority=priority,
+            workload_class=workload_class,
+            active_lan_slots=active,
+            registry_path=_resolve_registry_path(registry_path),
+            probe_fn=probe_fn,
+            environ=environ,
+            require_health_probe=require_health_probe,
+            pin_node_id=pin,
+            prefer_node_id=prefer,
+            explicit_model=str(sel.get("model") or ""),
+            models_fn=_resolve_models_fn(probe_fn, models_fn),
+        )
+    except Exception as exc:  # noqa: BLE001 - a selection failure must never 500 a launch
+        base.update({
+            "error": "lan compute selection failed: %s" % str(exc)[:160],
+            "error_code": "lan_selection_error",
+            "status": 409,
+        })
+        return base
+    if not res.get("selected"):
+        reason = str(res.get("reason") or "lan_unavailable")
+        detail = str(res.get("detail") or "")
+        base.update({
+            "error": detail or reason,
+            "error_code": reason,
+            "status": 409,
+            "reason": reason,
+            "detail": detail,
+        })
+        return base
+
+    target_raw = res.get("target") if isinstance(res.get("target"), Mapping) else {}
+    node_id = str(target_raw.get("node_id") or "").strip().lower()
+    # wp-pi2.2: the meta route is the SELECTOR's own route (Go parity:
+    # ``ComputeSelectorRoute``), not the node it happened to land on. A pool
+    # "lan" launch stays "lan" and the node it reached is recorded in
+    # ``lan_node_id``; a pin records "node:<id>".
+    if is_compat:
+        route = LAN_M4_MODEL_ALIAS
+    elif kind == _providers.SELECTOR_KIND_NODE and node_id:
+        route = "%s%s" % (_providers.NODE_SELECTOR_PREFIX, node_id)
+    else:
+        route = LAN_POOL_MODEL_ALIAS
+    served = str(target_raw.get("served_model") or "").strip()
+    eff_model = route
+    resolved_model = _resolved_model_route(
+        route, served, LAN_M4_RESOLVED_MODEL if is_compat else ""
+    )
+    base.update({
+        "selected": True,
+        "eff_model": eff_model,
+        "resolved_model": resolved_model,
+        "active_slots": int(active.get(node_id, 0) or 0) if node_id else 0,
+        # SANITIZED target: env var NAME only — the adapter's raw bearer_token is
+        # dropped here and re-read post-scrub by build_lan_m4_worker_env.
+        "target": {
+            "selected": True,
+            "node_id": node_id,
+            "label": str(target_raw.get("label") or ""),
+            "base_url": str(target_raw.get("base_url") or ""),
+            "engine": str(target_raw.get("engine") or ""),
+            "model": served or LAN_M4_MODEL_ALIAS,
+            "served_model": served or None,
+            "resolved_model": resolved_model,
+            "auth_token_env": target_raw.get("auth_token_env") or None,
+            "max_slots": int(target_raw.get("max_slots") or 0),
+            "context_ceiling": int(target_raw.get("context_ceiling") or 0),
+            "active_slots": int(active.get(node_id, 0) or 0) if node_id else 0,
+            "reason": str(res.get("reason") or ""),
+            "detail": str(res.get("detail") or ""),
+            "fallback": None,
+            "selector_kind": kind,
+        },
+    })
+    return base
 
 
 def build_lan_m4_worker_env(
@@ -283,7 +490,14 @@ def build_lan_m4_worker_env(
         str(target.get("base_url") or "").strip(),
         node_class="lan_compute",
     )
-    target_model = str(target.get("model") or "").strip() or LAN_M4_MODEL_ALIAS
+    # wp-pi2.2: the served model (explicit ``<model>``, the node's configured
+    # ``model_id``, or ``/v1/models`` discovery) wins; the legacy ``lan-m4``
+    # alias stays the fallback so existing callers see zero change.
+    target_model = (
+        str(target.get("served_model") or "").strip()
+        or str(target.get("model") or "").strip()
+        or LAN_M4_MODEL_ALIAS
+    )
 
     env_name = str(target.get("auth_token_env") or "").strip()
     token = ""
@@ -323,42 +537,59 @@ def build_lan_spillover_seed_meta(
     cap: int = 0,
     reason: str = "",
     chain_attempted: Any = None,
+    model: str = "",
 ) -> dict[str, Any]:
-    """Non-secret ``meta.json`` fields for a Pup routed onto $0 M4 LAN spillover.
+    """Non-secret ``meta.json`` fields for a Pup routed onto $0 LAN compute.
 
     Never contains a token value: only the node id / label / base URL, the
-    ``M4 LAN (<label>)`` billing label, ``fallback_level: 1``, the
+    hardware-neutral ``LAN Compute (<label>)`` billing label (wp-pi2.2; was
+    ``M4 LAN (<label>)``), ``fallback_level: 1``, the ``[lan-compute]`` /
     ``[lan-m4-spillover]`` notice and the standard ``spillover_*`` telemetry
     block from :func:`basalt_slots.spillover_meta_fields` (``chain_attempted``
-    defaults to the lan-m4 leg itself).
+    defaults to the lan leg itself).
+
+    wp-pi2.2: ``model`` overrides the meta model route (a direct selector
+    launch passes its ``eff_model``); ``resolved_model`` is taken from the
+    target when an explicit/configured/discovered model is known, else the
+    ``lan-m4`` compat default. An empty ``spillover_from`` marks a DIRECT
+    selector launch (its notice differs from the slot-cap spill notice).
     """
     target = lan_target if isinstance(lan_target, Mapping) else {}
     node_id = str(target.get("node_id") or "").strip()
     node_label = str(target.get("label") or node_id or "LAN node").strip()
-    model = str(target.get("model") or "").strip() or LAN_M4_MODEL_ALIAS
+    model = (
+        str(model or "").strip()
+        or str(target.get("model") or "").strip()
+        or LAN_M4_MODEL_ALIAS
+    )
     active_at_launch = int(active_at_launch or 0)
     cap = int(cap or 0)
+    spillover_from = str(spillover_from or "").strip()
+    resolved_model = str(target.get("resolved_model") or "").strip() or LAN_M4_RESOLVED_MODEL
+    if spillover_from:
+        notice = "[lan-m4-spillover] %d/%d local slots in use; spilled over %s -> %s (%s)." % (
+            active_at_launch,
+            cap,
+            spillover_from,
+            model,
+            node_label,
+        )
+    else:
+        notice = "[lan-compute] Direct $0 route to %s (%s)." % (model, node_label)
     fields: dict[str, Any] = {
         "model": model,
-        "resolved_model": LAN_M4_RESOLVED_MODEL,
+        "resolved_model": resolved_model,
         "transport": "lan_http",
         "billing_source": "local",
-        "billing_label": "M4 LAN (%s)" % node_label,
+        "billing_label": "LAN Compute (%s)" % node_label,
         "fallback_level": 1,
         "lan_node_id": node_id,
         "lan_node_label": node_label,
         "lan_node_base_url": str(target.get("base_url") or "").strip(),
-        "fallback_notice": "[lan-m4-spillover] %d/%d local slots in use; spilled over %s -> %s (%s)."
-        % (
-            active_at_launch,
-            cap,
-            str(spillover_from or "").strip() or "local",
-            model,
-            node_label,
-        ),
+        "fallback_notice": notice,
     }
     fields.update(_bs.spillover_meta_fields(
-        spillover_from=str(spillover_from or ""),
+        spillover_from=spillover_from,
         spillover_to=model,
         active_at_launch=active_at_launch,
         cap=cap,

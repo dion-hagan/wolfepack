@@ -3795,10 +3795,135 @@ def _is_basalt_model(model):
     return low == "local-basalt" or low == "qwen4-35b-a3b-nvfp4" or low.startswith("basalt/")
 
 
+# --- Node-agnostic compute selector grammar (wp-pi2.2) -------------------------
+#
+# ``--model`` selectors that route onto a local engine or a $0 ``lan_compute``
+# node, mirroring Go ``ParseComputeModelSelector`` in
+# ``packages/howl/internal/runner/lan_spillover.go``:
+#
+#   lan | lan-pool          best healthy $0 lan_compute node (least loaded)
+#   node:<node_id>          pin one registered, enabled lan_compute node
+#   node:<node_id>/<model>  pin one node + the explicit served model id
+#   local | local-primary   highest-priority local engine; its own local->lan
+#                           spillover still applies when caps bind
+#   lan-m4 | lan-m4/<model> deprecated compat alias; resolves like ``lan`` but
+#                           prefers the historical ``m4-pro-48g`` node
+#
+# The grammar is pure routing: it never bypasses the SSRF guard, the
+# P0/security/auth/billing/migration workload block, the per-node slot cap, the
+# health probe, the circuit breaker, or ``RENTED_GPU_SPEND_LOCKED``.
+
+#: Selector kinds returned by :func:`parse_compute_model_selector`.
+SELECTOR_KIND_LAN = "lan"
+SELECTOR_KIND_LOCAL = "local"
+SELECTOR_KIND_LAN_M4 = "lan_m4"
+SELECTOR_KIND_NODE = "node"
+SELECTOR_KIND_INVALID = "invalid"
+
+LAN_POOL_ALIASES = frozenset({"lan", "lan-pool"})
+LAN_LOCAL_ALIASES = frozenset({"local", "local-primary"})
+LAN_M4_COMPAT_ALIAS = "lan-m4"
+#: Deprecated ``lan-m4`` resolves here first when that node is registered+enabled.
+LAN_M4_COMPAT_NODE_ID = "m4-pro-48g"
+NODE_SELECTOR_PREFIX = "node:"
+
+_NODE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+# Strict safe model-id characters: no whitespace, no control characters, no
+# shell/URL metacharacters. A leading alnum keeps "qwen3-coder" / "llama-3.1-8b".
+_SAFE_MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,127}$")
+
+
+def _selector_error(raw, error):
+    return {"kind": SELECTOR_KIND_INVALID, "node_id": "", "model": "", "raw": raw, "error": error}
+
+
+def parse_compute_model_selector(model):
+    """Parse a node-agnostic compute model selector (wp-pi2.2). Never raises.
+
+    Returns ``{kind, node_id, model, raw, error}``:
+
+    * ``kind`` — ``lan`` / ``local`` / ``lan_m4`` / ``node`` / ``invalid``.
+    * ``node_id`` — the pinned node id (``node:``) or the compat preference
+      (``lan-m4`` -> ``m4-pro-48g``); ``""`` for pool/local selectors.
+    * ``model`` — the explicit served-model id from ``<selector>/<model>``;
+      ``""`` when absent.
+    * ``error`` — non-empty only when ``kind == "invalid"``.
+    """
+    raw = str(model or "")
+    stripped = raw.strip()
+    if not stripped:
+        return _selector_error(raw, "empty model selector")
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in stripped):
+        return _selector_error(raw, "model selector must not contain whitespace or control characters")
+    low = stripped.lower()
+    if low in LAN_LOCAL_ALIASES:
+        return {"kind": SELECTOR_KIND_LOCAL, "node_id": "", "model": "", "raw": raw, "error": ""}
+    if low in LAN_POOL_ALIASES:
+        return {"kind": SELECTOR_KIND_LAN, "node_id": "", "model": "", "raw": raw, "error": ""}
+    if low == LAN_M4_COMPAT_ALIAS or low.startswith(LAN_M4_COMPAT_ALIAS + "/"):
+        _head, sep, tail = stripped.partition("/")
+        explicit = tail.strip() if sep else ""
+        if sep and not _SAFE_MODEL_ID_RE.match(explicit):
+            return _selector_error(raw, "unsafe model id in lan-m4/<model> selector")
+        return {
+            "kind": SELECTOR_KIND_LAN_M4,
+            "node_id": LAN_M4_COMPAT_NODE_ID,
+            "model": explicit,
+            "raw": raw,
+            "error": "",
+        }
+    if low.startswith(NODE_SELECTOR_PREFIX):
+        rest = stripped[len(NODE_SELECTOR_PREFIX):]
+        node_part, sep, model_part = rest.partition("/")
+        node_id = node_part.strip().lower()
+        if not node_id or not _NODE_ID_RE.match(node_id):
+            return _selector_error(raw, "invalid node id in node:<node_id>[/model] selector")
+        explicit = model_part.strip() if sep else ""
+        if sep and not _SAFE_MODEL_ID_RE.match(explicit):
+            return _selector_error(raw, "unsafe model id in node:<node_id>/<model> selector")
+        return {"kind": SELECTOR_KIND_NODE, "node_id": node_id, "model": explicit, "raw": raw, "error": ""}
+    return _selector_error(raw, "unknown model selector")
+
+
+def is_lan_compute_model(model):
+    """True when ``model`` routes onto a $0 ``lan_compute`` node (wp-pi2.2).
+
+    Covers ``lan``, ``lan-pool``, ``node:<id>``, ``node:<id>/<model>`` and the
+    deprecated ``lan-m4`` / ``lan-m4/<model>`` compat alias. ``local`` /
+    ``local-primary`` are compute selectors too, but they may run on a local
+    engine, so they are NOT ``lan_compute`` (use :func:`is_compute_model_selector`
+    for the whole grammar).
+    """
+    kind = parse_compute_model_selector(model).get("kind")
+    return kind in (SELECTOR_KIND_LAN, SELECTOR_KIND_LAN_M4, SELECTOR_KIND_NODE)
+
+
 def is_lan_m4_model(model):
-    """Return True when ``model`` targets the $0 M4 Pro LAN compute node."""
-    low = str(model or "").strip().lower()
-    return low == "lan-m4" or low.startswith("lan-m4/")
+    """Deprecated compat alias for :func:`is_lan_compute_model` (wp-1j5.x callers)."""
+    return is_lan_compute_model(model)
+
+
+def is_compute_model_selector(model):
+    """True for ANY well-formed compute selector, ``local``/``local-primary`` included."""
+    return parse_compute_model_selector(model).get("kind") != SELECTOR_KIND_INVALID
+
+
+def local_primary_model():
+    """Highest-priority local engine for the ``local`` / ``local-primary`` selector.
+
+    Performance mode runs vLLM; otherwise Basalt is the primary local engine.
+    A local engine that is down/capped still falls back through the normal
+    local->lan spillover chain (:func:`lan_spillover_launch`).
+    """
+    try:
+        import basalt_slots
+
+        mode, _explicit = basalt_slots.read_active_engine_mode()
+        if mode == basalt_slots.ENGINE_MODE_PERFORMANCE:
+            return "local-vllm"
+    except Exception:  # noqa: BLE001 - a config read failure must not break a launch
+        pass
+    return "local-basalt"
 
 
 def resolve_lan_compute_spillover(
@@ -3813,8 +3938,18 @@ def resolve_lan_compute_spillover(
     probe_timeout_s=2.0,
     environ=None,
     require_health_probe=True,
+    pin_node_id="",
+    prefer_node_id="",
+    explicit_model="",
+    models_fn=None,
 ):
-    """Select an eligible $0 ``lan_compute`` node or return a Helium fallback reason."""
+    """Select an eligible $0 ``lan_compute`` node or return a Helium fallback reason.
+
+    wp-pi2.2 adds node-agnostic pinning (``pin_node_id`` — strict ``node:<id>``;
+    ``prefer_node_id`` — the soft ``lan-m4`` compat preference), an explicit
+    served ``model``, and ``models_fn`` for dynamic ``/v1/models`` discovery
+    (``None`` disables discovery entirely).
+    """
     import remote_basalt_adapter
 
     return remote_basalt_adapter.select_lan_compute_spillover_target(
@@ -3828,6 +3963,10 @@ def resolve_lan_compute_spillover(
         probe_timeout_s=probe_timeout_s,
         environ=environ,
         require_health_probe=require_health_probe,
+        pin_node_id=pin_node_id,
+        prefer_node_id=prefer_node_id,
+        explicit_model=explicit_model,
+        models_fn=models_fn,
     )
 
 

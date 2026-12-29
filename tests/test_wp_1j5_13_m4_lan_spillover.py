@@ -99,33 +99,67 @@ class TestM4LanSpillover(unittest.TestCase):
         target = res["target"]
         self.assertEqual(target["node_id"], "m4-pro-48g")
         self.assertEqual(target["node_class"], "lan_compute")
-        self.assertEqual(target["max_slots"], 2)  # hard-capped <= 2
+        # wp-pi2.2: the operator's cap is honoured (clamped 1..16), the old
+        # hard "<= 2" cap is gone.
+        self.assertEqual(target["max_slots"], 8)
         self.assertEqual(target["bearer_token"], secret)
         self.assertTrue(target["token_fingerprint"].startswith("sha256:"))
         self.assertNotIn(secret, res["detail"])
 
-    def test_slot_cap_enforced_at_two(self) -> None:
+    def test_slot_cap_is_the_operators_up_to_sixteen(self) -> None:
+        """wp-pi2.2: per-node ``max_slots`` clamped 1..16, no hard 2-cap."""
         reg = _write_registry(self.tmp_dir, [self._m4_node(max_slots=8)])
+        probe = lambda *a, **kw: (True, "")  # noqa: E731
+
+        # An 8-slot node at 8 active is full; at 7 it is selected and reports 8.
         res = rba.select_lan_compute_spillover_target(
-            role="pup",
-            label="ui-polish",
-            active_lan_slots=2,
-            registry_path=reg,
-            probe_fn=lambda *a, **kw: (True, ""),
+            role="pup", label="ui-polish", active_lan_slots=8,
+            registry_path=reg, probe_fn=probe,
         )
         self.assertFalse(res["selected"])
         self.assertEqual(res["reason"], "lan_slots_full")
         self.assertEqual(res["fallback"], "helium")
 
         res_map = rba.select_lan_compute_spillover_target(
-            role="pup",
-            label="ui-polish",
-            active_lan_slots={"m4-pro-48g": 2},
-            registry_path=reg,
-            probe_fn=lambda *a, **kw: (True, ""),
+            role="pup", label="ui-polish", active_lan_slots={"m4-pro-48g": 8},
+            registry_path=reg, probe_fn=probe,
         )
         self.assertFalse(res_map["selected"])
         self.assertEqual(res_map["reason"], "lan_slots_full")
+
+        room = rba.select_lan_compute_spillover_target(
+            role="pup", label="ui-polish", active_lan_slots=7,
+            registry_path=reg, probe_fn=probe,
+        )
+        self.assertTrue(room["selected"])
+        self.assertEqual(room["target"]["max_slots"], 8)
+
+        # Above the 16 ceiling the cap clamps; below it the floor holds.
+        huge_dir = os.path.join(self.tmp_dir, "huge")
+        os.makedirs(huge_dir, exist_ok=True)
+        huge = _write_registry(huge_dir, [self._m4_node(max_slots=99)])
+        over = rba.select_lan_compute_spillover_target(
+            role="pup", label="ui-polish", active_lan_slots=16,
+            registry_path=huge, probe_fn=probe,
+        )
+        self.assertFalse(over["selected"])
+        self.assertEqual(over["reason"], "lan_slots_full")
+        under = rba.select_lan_compute_spillover_target(
+            role="pup", label="ui-polish", active_lan_slots=15,
+            registry_path=huge, probe_fn=probe,
+        )
+        self.assertTrue(under["selected"])
+        self.assertEqual(under["target"]["max_slots"], rba.LAN_MAX_SLOTS_CAP)
+
+        single_dir = os.path.join(self.tmp_dir, "single")
+        os.makedirs(single_dir, exist_ok=True)
+        single = _write_registry(single_dir, [self._m4_node(max_slots=1)])
+        one = rba.select_lan_compute_spillover_target(
+            role="pup", label="ui-polish", active_lan_slots=1,
+            registry_path=single, probe_fn=probe,
+        )
+        self.assertFalse(one["selected"])
+        self.assertEqual(one["reason"], "lan_slots_full")
 
     def test_ssrf_and_public_ip_rejected(self) -> None:
         bad_urls = [

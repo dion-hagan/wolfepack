@@ -94,6 +94,8 @@ func newRunCmd() *cobra.Command {
 	cmd.Flags().StringVar(&opts.ParentSessionID, "parent", "", "Parent Alpha/Beta session ID for WolfeDen tree nesting")
 	cmd.Flags().StringVar(&opts.ProjectID, "project-id", "", "WolfeDen project ID (defaults to $WOLFEDEN_PROJECT_ID)")
 	cmd.Flags().StringVar(&opts.Role, "role", "", "Pack role: alpha, beta, pup, reviewer, wolfe, manager, worker")
+	cmd.Flags().StringVar(&opts.Priority, "priority", "", "Task priority (p0/p1/p2); p0 is hard-blocked from $0 lan_compute spillover")
+	cmd.Flags().StringVar(&opts.WorkloadClass, "workload-class", "", "Workload class (security/auth/billing/migration/...); hard-blocked classes never run on $0 lan_compute")
 	cmd.Flags().StringVar(&opts.Effort, "effort", "", "Reasoning effort: low, medium, high, xhigh, max (glm-pro reviewers default to medium; builders default to max on local-basalt and high on qwen4/deepseek/glm)")
 	cmd.Flags().StringVar(&opts.ReviewTier, "review-tier", "", "Reviewer tiering: auto (routine/P1/P2/P3 -> $0 local-basalt/helium, deep -> glm-pro strictly for P0/security/auth/billing/migrations), routine, or deep")
 	cmd.Flags().IntVar(&basaltWaitSeconds, "basalt-wait", 0, "Seconds to queue waiting for a free $0 local-basalt slot before spilling or failing")

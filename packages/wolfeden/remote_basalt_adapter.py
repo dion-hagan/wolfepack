@@ -282,13 +282,29 @@ HARD_BLOCK_WORKLOAD_CLASSES: frozenset[str] = frozenset({
     "p0", "security", "auth", "billing", "secret", "credentials", "payment", "migration",
 })
 
-# --- LAN compute ($0 M4 Pro) spillover & circuit-breaker (wp-1j5.13) ----------
+# --- LAN compute ($0) spillover & circuit-breaker (wp-1j5.13, wp-pi2.2) -------
+#
+# wp-pi2.2 removed the hard ``<= 2`` cap: each node's operator-configured
+# ``max_slots`` is honoured, clamped to 1..16 (parity with wp-pi2.1's
+# ``remote_nodes_routes.MIN_LAN_SLOTS`` / ``MAX_LAN_SLOTS_CAP``). Multi-node
+# selection is least-loaded: ``(priority desc, active/max ratio, active, id)``.
 
-LAN_MAX_SLOTS_CAP = 2
+LAN_MIN_SLOTS = 1
+LAN_MAX_SLOTS_CAP = 16
+LAN_DEFAULT_MAX_SLOTS = 2
 LAN_DEFAULT_PROBE_TIMEOUT_S = 2.0
 LAN_CIRCUIT_FAILURE_THRESHOLD = 2
 LAN_CIRCUIT_COOLDOWN_S = 60.0
+#: wp-pi2.2 dynamic model discovery: ``GET /v1/models`` ids are cached per node.
+LAN_MODELS_CACHE_TTL_S = 300.0
+_LAN_MODELS_CACHE: dict[str, tuple[float, list[str]]] = {}
+_LAN_MODELS_CACHE_LOCK = threading.Lock()
 _LAN_ENV_VAR_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,127}$")
+#: wp-pi2.2 security review: the strict safe-model charset for discovered
+#: ``/v1/models`` ids (parity with providers._SAFE_MODEL_ID_RE and the Go
+#: runner's lanSafeModelRe). Use ``fullmatch`` — Python's ``$`` also matches
+#: before a trailing newline, which a match would happily accept.
+_LAN_SAFE_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,127}$")
 _LAN_BLOCKED_KEYWORD_RE = re.compile(
     r"(?i)\b(?:p0|security|oauth|auth|billing|payment|stripe|secrets?|credentials?|cve|rbac|tier[-_ ]?3|migration)\b"
 )
@@ -455,6 +471,96 @@ def probe_lan_node_health(
     return False, redact_token_value(last_err, tok)
 
 
+def discover_lan_node_models(
+    base_url: str,
+    *,
+    auth_token: str | None = None,
+    timeout_s: float = LAN_DEFAULT_PROBE_TIMEOUT_S,
+    allowed_hosts: Sequence[str] = (),
+    node_id: str = "",
+    now_fn: Callable[[], float] | None = None,
+    cache: bool = True,
+) -> list[str]:
+    """Best-effort ``GET /v1/models`` served-model ids for a ``lan_compute`` node.
+
+    wp-pi2.2 dynamic model discovery. Never raises and never blocks a launch:
+    any failure (SSRF refusal, redirect, timeout, non-JSON body) returns ``[]``
+    and the caller falls back to the node's configured ``model_id`` / the route
+    default. Successful responses are cached per node for
+    :data:`LAN_MODELS_CACHE_TTL_S`; the bearer token is NEVER cached or logged.
+    """
+    cache_key = str(node_id or "").strip().lower() or str(base_url or "").strip().lower()
+    clock = now_fn or time.monotonic
+    if cache and cache_key:
+        with _LAN_MODELS_CACHE_LOCK:
+            hit = _LAN_MODELS_CACHE.get(cache_key)
+        if hit:
+            try:
+                if float(clock()) - float(hit[0]) < LAN_MODELS_CACHE_TTL_S:
+                    return list(hit[1])
+            except (TypeError, ValueError):
+                pass
+    try:
+        root = _validate_base_url(base_url, allow_private_lan=True, allowed_hosts=allowed_hosts)
+    except ValueError:
+        return []
+    try:
+        eff_timeout = max(0.1, min(float(timeout_s), LAN_DEFAULT_PROBE_TIMEOUT_S))
+    except (TypeError, ValueError):
+        eff_timeout = LAN_DEFAULT_PROBE_TIMEOUT_S
+    headers = {"Accept": "application/json"}
+    tok = str(auth_token or "").strip()
+    if tok:
+        headers["Authorization"] = f"Bearer {tok}"
+    payload: Any = None
+    try:
+        opener = urllib.request.build_opener(_RedirectRefusedHandler)
+        req = urllib.request.Request(f"{root}/v1/models", method="GET", headers=headers)
+        with opener.open(req, timeout=eff_timeout) as resp:
+            status = getattr(resp, "status", 200)
+            if 200 <= status < 300:
+                payload = json.loads(resp.read(1 << 20).decode("utf-8", "replace"))
+    except Exception:  # noqa: BLE001 - discovery is best-effort, never fatal
+        payload = None
+    ids: list[str] = []
+    if isinstance(payload, Mapping):
+        data = payload.get("data")
+        if isinstance(data, list):
+            for item in data:
+                if isinstance(item, Mapping):
+                    # wp-pi2.2 security review: a discovered id is untrusted
+                    # server output. Only the strict safe-model charset is
+                    # accepted (raw, unstripped, fullmatch), so whitespace,
+                    # newlines, control characters and a leading dash can
+                    # never reach the meta route, the worker env or a log.
+                    mid = str(item.get("id") or "")
+                    if mid and _LAN_SAFE_MODEL_RE.fullmatch(mid):
+                        ids.append(mid)
+    if cache and cache_key and isinstance(payload, Mapping):
+        # Cache parsed responses (even an empty list); never cache failures.
+        with _LAN_MODELS_CACHE_LOCK:
+            _LAN_MODELS_CACHE[cache_key] = (float(clock()), list(ids))
+    return ids
+
+
+def reset_lan_models_cache() -> None:
+    """Drop the ``/v1/models`` discovery cache (hermetic tests)."""
+    with _LAN_MODELS_CACHE_LOCK:
+        _LAN_MODELS_CACHE.clear()
+
+
+def _parse_node_slots(entry: Mapping[str, Any]) -> int:
+    """Operator-configured ``max_slots`` clamped to 1..16 (wp-pi2.2, no hard 2-cap)."""
+    raw = entry.get("max_slots", LAN_DEFAULT_MAX_SLOTS)
+    try:
+        slots = int(raw) if not isinstance(raw, bool) else LAN_DEFAULT_MAX_SLOTS
+    except (TypeError, ValueError):
+        slots = LAN_DEFAULT_MAX_SLOTS
+    if slots <= 0:
+        slots = LAN_DEFAULT_MAX_SLOTS
+    return max(LAN_MIN_SLOTS, min(slots, LAN_MAX_SLOTS_CAP))
+
+
 def _resolve_lan_registry_path(registry_path: Any = None) -> str:
     if registry_path is not None and str(registry_path).strip():
         return str(registry_path).strip()
@@ -495,19 +601,32 @@ def select_lan_compute_spillover_target(
     failure_threshold: int = LAN_CIRCUIT_FAILURE_THRESHOLD,
     cooldown_s: float = LAN_CIRCUIT_COOLDOWN_S,
     allowed_hosts: Sequence[str] = (),
+    pin_node_id: str = "",
+    prefer_node_id: str = "",
+    explicit_model: str = "",
+    models_fn: Callable[..., Sequence[str]] | None = None,
 ) -> dict[str, Any]:
-    """Select an eligible ``$0 lan_compute`` spillover target (never ``rented_gpu``).
+    """Select an eligible ``$0 lan_compute`` target (never ``rented_gpu``).
 
     Enforces:
     - P0 / security / auth / oauth / billing / payment / stripe / secret /
       credential / cve / rbac / migration / tier-3 exclusion.
     - Private LAN / Tailscale / loopback SSRF guard (rejects public IPs,
       cloud metadata, userinfo, non-http(s), obfuscated IPv4).
-    - Strict ``<= 2`` active slot cap per node.
+    - Per-node operator ``max_slots`` clamped to 1..16 (wp-pi2.2; the old hard
+      ``<= 2`` cap is gone), ``rented_gpu`` always spend-locked, and a
+      ``spend_locked`` node is never a candidate on the pin OR the pool path.
+    - wp-pi2.2 node-agnostic routing: ``pin_node_id`` (strict ``node:<id>`` —
+      unknown/disabled/spend-locked/rented nodes refuse cleanly), soft
+      ``prefer_node_id`` (the deprecated ``lan-m4`` compat preference), and
+      least-loaded multi-node ordering ``(prefer desc, priority desc,
+      active/max asc, active asc, node_id asc)``.
     - Fast health probe (<= 2s) + cooldown circuit-breaker so a sleeping Mac
       never stalls Pups.
     - Trusted post-scrub Bearer token loaded strictly from ``os.environ``
       (never persisted, never logged, always redacted in errors).
+    - Dynamic model resolution (``models_fn`` -> ``GET /v1/models``); ``None``
+      disables discovery so hermetic tests never make a network call.
     """
     blocked, block_detail = is_lan_compute_workload_blocked(
         role=role,
@@ -525,15 +644,69 @@ def select_lan_compute_spillover_target(
         }
 
     entries = _load_lan_compute_entries(registry_path)
+    pin = str(pin_node_id or "").strip().lower()
+    prefer = str(prefer_node_id or "").strip().lower()
     enabled_lan: list[dict[str, Any]] = []
-    for entry in entries:
-        ncls = str(entry.get("node_class") or "").strip().lower()
-        # Hard rule: NEVER spill onto rented_gpu from this selector.
+    if pin:
+        # wp-pi2.2 strict pin (``node:<id>``): refuse cleanly, never silently spill.
+        pinned: dict[str, Any] | None = None
+        for entry in entries:
+            if str(entry.get("node_id") or "").strip().lower() == pin:
+                pinned = entry
+                break
+        if pinned is None:
+            return {
+                "selected": False,
+                "target": None,
+                "reason": "node_not_found",
+                "detail": "node %s is not registered in the remote-nodes registry" % pin,
+                "fallback": None,
+            }
+        ncls = str(pinned.get("node_class") or "").strip().lower()
         if ncls != "lan_compute":
-            continue
-        if not bool(entry.get("enabled", False)):
-            continue
-        enabled_lan.append(entry)
+            # Hard rule: rented_gpu (and any other class) is spend-locked.
+            return {
+                "selected": False,
+                "target": None,
+                "reason": "node_not_lan_compute",
+                "detail": "node %s is class %s; only $0 lan_compute nodes are routable" % (pin, ncls or "unknown"),
+                "fallback": None,
+            }
+        if not bool(pinned.get("enabled", False)):
+            return {
+                "selected": False,
+                "target": None,
+                "reason": "node_disabled",
+                "detail": "node %s is registered but disabled" % pin,
+                "fallback": None,
+            }
+        if bool(pinned.get("spend_locked", False)):
+            return {
+                "selected": False,
+                "target": None,
+                "reason": "node_spend_locked",
+                "detail": "node %s is spend-locked; $0 lan_compute only" % pin,
+                "fallback": None,
+            }
+        enabled_lan.append(pinned)
+    else:
+        for entry in entries:
+            ncls = str(entry.get("node_class") or "").strip().lower()
+            # Hard rule: NEVER spill onto rented_gpu from this selector.
+            if ncls != "lan_compute":
+                continue
+            if not bool(entry.get("enabled", False)):
+                continue
+            # wp-pi2.2 security review: a spend_locked node is never a pool
+            # candidate either — not only on the explicit-pin path above
+            # (lan / lan-m4 pools included).
+            if bool(entry.get("spend_locked", False)):
+                continue
+            enabled_lan.append(entry)
+        # Deprecated ``lan-m4`` compat: the historical node is ordered first by
+        # ``_least_loaded_key`` (below), so it wins while it is healthy and the
+        # loop falls through to the least-loaded pool when it is not registered,
+        # enabled, full or unreachable.
 
     if not enabled_lan:
         return {
@@ -550,7 +723,34 @@ def select_lan_compute_spillover_target(
     last_reason = "no_enabled_lan_node"
     last_detail = ""
 
-    for entry in sorted(enabled_lan, key=lambda e: str(e.get("node_id") or "")):
+    def _active_count(entry: Mapping[str, Any]) -> int:
+        nid = str(entry.get("node_id") or "").strip().lower()
+        if isinstance(active_lan_slots, Mapping):
+            return int(active_lan_slots.get(nid, 0) or 0)
+        return int(active_lan_slots or 0)
+
+    def _least_loaded_key(entry: Mapping[str, Any]):
+        """wp-pi2.2 multi-node ordering.
+
+        Leading key: the soft-preferred node (the deprecated ``lan-m4`` compat
+        target) when it is registered and enabled. Then priority desc, load
+        ratio asc, active asc, node_id asc. Preference leads so an explicit
+        ``lan-m4`` request keeps reaching its historical node instead of being
+        reordered by load; a full, down or absent preferred node still falls
+        through to the pool because the candidate loop skips it.
+        """
+        nid = str(entry.get("node_id") or "").strip().lower()
+        try:
+            prio = int(entry.get("priority", 0) or 0)
+        except (TypeError, ValueError):
+            prio = 0
+        slots = _parse_node_slots(entry)
+        active = _active_count(entry)
+        ratio = (float(active) / float(slots)) if slots > 0 else 1.0
+        prefer_rank = 0 if (not prefer or nid != prefer) else 1
+        return (-prefer_rank, -prio, ratio, active, nid)
+
+    for entry in sorted(enabled_lan, key=_least_loaded_key):
         node_id = str(entry.get("node_id") or "").strip().lower()
         if not node_id:
             continue
@@ -568,19 +768,8 @@ def select_lan_compute_spillover_target(
             last_detail = redact_token_value(f"node {node_id}: {exc}")
             continue
 
-        raw_slots = entry.get("max_slots", LAN_MAX_SLOTS_CAP)
-        try:
-            parsed_slots = int(raw_slots) if not isinstance(raw_slots, bool) else LAN_MAX_SLOTS_CAP
-        except (TypeError, ValueError):
-            parsed_slots = LAN_MAX_SLOTS_CAP
-        if parsed_slots <= 0:
-            parsed_slots = LAN_MAX_SLOTS_CAP
-        effective_cap = min(parsed_slots, LAN_MAX_SLOTS_CAP)
-
-        if isinstance(active_lan_slots, Mapping):
-            active_count = int(active_lan_slots.get(node_id, 0) or 0)
-        else:
-            active_count = int(active_lan_slots or 0)
+        effective_cap = _parse_node_slots(entry)
+        active_count = _active_count(entry)
 
         if active_count >= effective_cap:
             last_reason = "lan_slots_full"
@@ -630,6 +819,30 @@ def select_lan_compute_spillover_target(
                 continue
             record_lan_node_success(node_id)
 
+        # wp-pi2.2 dynamic model resolution: explicit <model> > configured
+        # model_id (never "auto") > first id discovered from /v1/models.
+        model_id = str(entry.get("model_id") or "").strip()
+        if model_id.lower() == "auto":
+            model_id = ""
+        served_model = str(explicit_model or "").strip() or model_id
+        if not served_model and models_fn is not None:
+            try:
+                discovered = models_fn(
+                    base_url,
+                    auth_token=token or None,
+                    node_id=node_id,
+                    allowed_hosts=allowed_hosts,
+                )
+            except Exception:  # noqa: BLE001 - discovery failure must never block a launch
+                discovered = []
+            for mid in (discovered or []):
+                mid = str(mid or "").strip()
+                # Same strict safe-model charset as discovery (defence in depth
+                # for an injected ``models_fn``).
+                if mid and _LAN_SAFE_MODEL_RE.fullmatch(mid):
+                    served_model = mid
+                    break
+
         return {
             "selected": True,
             "reason": "lan_compute_selected",
@@ -646,6 +859,8 @@ def select_lan_compute_spillover_target(
                 "auth_token_env": env_ref or None,
                 "bearer_token": token or None,
                 "token_fingerprint": token_fp,
+                "model_id": model_id or None,
+                "served_model": served_model or None,
             },
         }
 

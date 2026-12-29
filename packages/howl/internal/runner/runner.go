@@ -923,19 +923,26 @@ func ResolveMaxTurns(maxTurns int, maxTurnsExplicit bool, effort string) int {
 
 // Options configures one `howl run` Pup execution.
 type Options struct {
-	Model             string
-	ModelExplicit     bool
-	Task              string
-	TaskFile          string
-	Cwd               string
-	PermissionMode    string
-	Label             string
-	RunID             string
-	ResumeSessionID   string
-	Sender            string
-	ParentSessionID   string
-	ProjectID         string
-	Role              string
+	Model           string
+	ModelExplicit   bool
+	Task            string
+	TaskFile        string
+	Cwd             string
+	PermissionMode  string
+	Label           string
+	RunID           string
+	ResumeSessionID string
+	Sender          string
+	ParentSessionID string
+	ProjectID       string
+	Role            string
+	// Priority is the task priority ("p0" is hard-blocked from $0 lan_compute)
+	// and WorkloadClass the task's workload class (security/auth/billing/... are
+	// hard-blocked); empty falls back to WOLFEPACK_PRIORITY /
+	// WOLFEPACK_WORKLOAD_CLASS (wp-pi2.2 security review, parity with Python
+	// /api/runs/launch).
+	Priority          string
+	WorkloadClass     string
 	Effort            string
 	ReviewTier        string
 	ForceModel        bool
@@ -965,14 +972,18 @@ type Options struct {
 
 // Meta mirrors <RunId>.meta.json expected by WolfeDen server.py.
 type Meta struct {
-	RunID             string                 `json:"run_id"`
-	Label             string                 `json:"label"`
-	Model             string                 `json:"model"`
-	ResolvedModel     string                 `json:"resolved_model"`
-	ActualModel       string                 `json:"actual_model,omitempty"`
-	Transport         string                 `json:"transport,omitempty"`
-	BillingSource     string                 `json:"billing_source,omitempty"`
-	BillingLabel      string                 `json:"billing_label,omitempty"`
+	RunID         string `json:"run_id"`
+	Label         string `json:"label"`
+	Model         string `json:"model"`
+	ResolvedModel string `json:"resolved_model"`
+	ActualModel   string `json:"actual_model,omitempty"`
+	Transport     string `json:"transport,omitempty"`
+	BillingSource string `json:"billing_source,omitempty"`
+	BillingLabel  string `json:"billing_label,omitempty"`
+	// LANNodeID attributes a $0 lan_compute run to its node so per-node slot
+	// accounting and least-loaded selection work across a multi-node fleet
+	// (wp-pi2.2). Never carries a credential.
+	LANNodeID         string                 `json:"lan_node_id,omitempty"`
 	Cwd               string                 `json:"cwd"`
 	PermissionMode    string                 `json:"permission_mode"`
 	Sender            string                 `json:"sender"`
@@ -1038,6 +1049,12 @@ type Result struct {
 // IsValidModel checks whether model is a built-in alias or valid OpenRouter/basalt/vLLM route.
 func IsValidModel(model string) bool {
 	if _, ok := config.BuiltinRouteKeys[model]; ok {
+		return true
+	}
+	// wp-pi2.2 node-agnostic compute selectors: "lan"/"lan-pool",
+	// "node:<node_id>[/<model>]", "local"/"local-primary" and the deprecated
+	// "lan-m4"[/<model>] compat alias.
+	if IsComputeModelSelector(model) {
 		return true
 	}
 	return validCustomModelRe.MatchString(model)
@@ -1160,12 +1177,23 @@ func ModelPlatform(model string) string {
 		return "local-basalt"
 	case m == "local-vllm", strings.HasPrefix(m, "vllm/"):
 		return "local-vllm"
-	case IsLANM4Model(m):
+	case IsLANComputeModel(m):
 		return "lan-m4"
 	case m == "qwen4", m == "deepseek", m == "glm", m == "glm-pro", strings.HasPrefix(m, "openrouter/"):
 		return "openrouter"
 	}
 	return ""
+}
+
+// LocalPrimaryModel returns the highest-priority local engine the
+// "local"/"local-primary" compute selector routes to (wp-pi2.2): vLLM while the
+// Performance preset is active, Basalt otherwise. A local engine that is down
+// or capped still falls through the normal local->lan spillover chain below.
+func LocalPrimaryModel(paths config.Paths) string {
+	if mode, _ := config.ReadEngineMode(paths); mode == config.EngineModePerformance {
+		return "local-vllm"
+	}
+	return "local-basalt"
 }
 
 // ApplyGuardrails enforces Low-Spend and Maintenance Mode rules cleanly without executing anything.
@@ -1635,24 +1663,83 @@ func Run(opts Options) (Result, error) {
 		}
 	}
 
-	// Explicit --model lan-m4: validate $0 lan_compute node, slot cap (<=2),
-	// P0/security exclusion, and fast health probe; fall back to $0 helium if unavailable.
-	if IsLANM4Model(opts.Model) {
+	// wp-pi2.2 security review: the priority / workload-class hard blocks apply
+	// to EVERY lan_compute spillover path below. An explicit Options value wins;
+	// the WOLFEPACK_PRIORITY / WOLFEPACK_WORKLOAD_CLASS env vars fill in when
+	// empty, mirroring Python /api/runs/launch.
+	lanPriority := strings.TrimSpace(opts.Priority)
+	if lanPriority == "" {
+		lanPriority = strings.TrimSpace(os.Getenv("WOLFEPACK_PRIORITY"))
+	}
+	lanWorkloadClass := strings.TrimSpace(opts.WorkloadClass)
+	if lanWorkloadClass == "" {
+		lanWorkloadClass = strings.TrimSpace(os.Getenv("WOLFEPACK_WORKLOAD_CLASS"))
+	}
+
+	// Node-agnostic compute selectors (wp-pi2.2): "lan"/"lan-pool", "node:<id>",
+	// "node:<id>/<model>", "local"/"local-primary" and the deprecated "lan-m4"
+	// compat alias. A $0 lan_compute selector validates the node, its per-node
+	// slot cap (1..16), the P0/security/workload-class exclusion and a fast
+	// health probe; fall back to $0 helium if unavailable.
+	computeSel := ParseComputeModelSelector(opts.Model)
+	if computeSel.Kind == SelectorKindLocal {
+		// "local" names the highest-priority local engine; the normal local->lan
+		// spillover chain below still applies when that engine's slots are full.
+		if localModel := LocalPrimaryModel(paths); !strings.EqualFold(strings.TrimSpace(opts.Model), localModel) {
+			dec.Warnings = append(dec.Warnings,
+				fmt.Sprintf("[local] Routing to the highest-priority local engine (%s).", localModel))
+			opts.Model = localModel
+			dec.Model = localModel
+			dec.ResolvedModel = ResolveModel(localModel)
+		}
+	} else if IsLANComputeModel(opts.Model) {
+		// A strict "node:<id>" pin refuses cleanly on an unknown/disabled/
+		// spend-locked/rented node; the deprecated "lan-m4" alias only prefers
+		// its historical node and still falls through to the least-loaded pool.
+		var pinID, preferID string
+		switch computeSel.Kind {
+		case SelectorKindNode:
+			pinID = computeSel.NodeID
+		case SelectorKindLANM4:
+			preferID = computeSel.NodeID
+		}
 		lanRes := SelectLANComputeSpillover(LANSpilloverRequest{
-			RunsDir: paths.RunsDir,
-			RunID:   opts.RunID,
-			Role:    opts.Role,
-			Label:   opts.Label,
+			RunsDir:       paths.RunsDir,
+			RunID:         opts.RunID,
+			Role:          opts.Role,
+			Label:         opts.Label,
+			Priority:      lanPriority,
+			WorkloadClass: lanWorkloadClass,
+			PinNodeID:     pinID,
+			PreferNodeID:  preferID,
+			ExplicitModel: computeSel.Model,
+			ModelsFn:      DiscoverLANNodeModels,
 		})
+		selName := strings.TrimSpace(opts.Model)
+		if selName == "" {
+			selName = LANPoolAlias
+		}
 		if lanRes.Selected && lanRes.Target != nil {
 			opts.lanTarget = lanRes.Target
+			lanRes.Target.ResolvedModel = LANSpilloverResolvedModel(ComputeSelectorRoute(computeSel), lanRes.Target.ServedModel)
+			dec.ResolvedModel = lanRes.Target.ResolvedModel
+			for _, w := range lanRes.Warnings {
+				dec.Warnings = append(dec.Warnings, "[lan-compute] "+w)
+			}
 			dec.Warnings = append(dec.Warnings,
-				fmt.Sprintf("[lan-m4] Routing $0 Pup to LAN compute node %s (%s).", lanRes.Target.NodeID, lanRes.Target.BaseURL))
+				fmt.Sprintf("[lan-compute] Routing $0 Pup to LAN compute node %s (%s).", lanRes.Target.NodeID, lanRes.Target.BaseURL))
+		} else if strings.TrimSpace(lanRes.Fallback) == "" {
+			// wp-pi2.2 security review (must-fix #2): a strict "node:<id>" pin
+			// refused cleanly (unknown/disabled/spend-locked/rented node) must
+			// NEVER spill onto $0 helium or any other model — the caller asked
+			// for that node, so stop with a clear error instead.
+			res.ExitCode = 2
+			return res, fmt.Errorf("%s refused (%s: %s); an explicit node:<id> pin never falls back to another model", selName, lanRes.Reason, RedactSecretToken(lanRes.Detail, ""))
 		} else {
 			gate := EvaluateHeliumSpilloverGate(paths, capCfg, lowSpendCfg)
 			if !gate.Eligible {
 				res.ExitCode = 2
-				return res, fmt.Errorf("lan-m4 unavailable (%s: %s) and $0 helium fallback is unavailable (%s)", lanRes.Reason, RedactSecretToken(lanRes.Detail, ""), gate.Reason)
+				return res, fmt.Errorf("%s unavailable (%s: %s) and $0 helium fallback is unavailable (%s)", selName, lanRes.Reason, RedactSecretToken(lanRes.Detail, ""), gate.Reason)
 			}
 			spilledOver = true
 			spilloverFrom = opts.Model
@@ -1662,7 +1749,7 @@ func Run(opts Options) (Result, error) {
 			dec.Model = "helium"
 			dec.ResolvedModel = ResolveAgyCLIModel("helium", opts.Effort)
 			dec.Warnings = append(dec.Warnings,
-				fmt.Sprintf("[lan-m4] Unavailable (%s: %s); falling back to $0 helium (%s).", lanRes.Reason, RedactSecretToken(lanRes.Detail, ""), dec.ResolvedModel))
+				fmt.Sprintf("[lan-compute] Unavailable (%s: %s); falling back to $0 helium (%s).", lanRes.Reason, RedactSecretToken(lanRes.Detail, ""), dec.ResolvedModel))
 		}
 	}
 
@@ -1736,10 +1823,12 @@ func Run(opts Options) (Result, error) {
 				// before falling back to $0 helium (native agy). Never spill routine
 				// local-basalt reviews to paid glm-pro (wp-vvg.8).
 				lanRes := SelectLANComputeSpillover(LANSpilloverRequest{
-					RunsDir: paths.RunsDir,
-					RunID:   opts.RunID,
-					Role:    opts.Role,
-					Label:   opts.Label,
+					RunsDir:       paths.RunsDir,
+					RunID:         opts.RunID,
+					Role:          opts.Role,
+					Label:         opts.Label,
+					Priority:      lanPriority,
+					WorkloadClass: lanWorkloadClass,
 				})
 				if lanRes.Selected && lanRes.Target != nil {
 					opts.lanTarget = lanRes.Target
@@ -1783,10 +1872,12 @@ func Run(opts Options) (Result, error) {
 				// Try $0 lan_compute (Apple M4 Pro 48GB, <=2 slots, non-P0/security)
 				// automatically when 5090 Basalt slots are full before touching helium/OpenRouter.
 				lanRes := SelectLANComputeSpillover(LANSpilloverRequest{
-					RunsDir: paths.RunsDir,
-					RunID:   opts.RunID,
-					Role:    opts.Role,
-					Label:   opts.Label,
+					RunsDir:       paths.RunsDir,
+					RunID:         opts.RunID,
+					Role:          opts.Role,
+					Label:         opts.Label,
+					Priority:      lanPriority,
+					WorkloadClass: lanWorkloadClass,
 				})
 				if lanRes.Selected && lanRes.Target != nil {
 					opts.lanTarget = lanRes.Target
@@ -1914,6 +2005,12 @@ func Run(opts Options) (Result, error) {
 		meta.ReviewRouteReason = reviewRouteReason
 	}
 	applyModelTransportMeta(&meta, opts.Model)
+	if opts.lanTarget != nil {
+		// wp-pi2.2: attribute the run to its node so per-node slot accounting and
+		// least-loaded selection work across a multi-node fleet. The node id is
+		// public registry data; the bearer token never reaches meta.json.
+		meta.LANNodeID = opts.lanTarget.NodeID
+	}
 	if dec.LowSpendActive {
 		two := 2
 		meta.BuilderMaxRetries = &two
@@ -2271,10 +2368,12 @@ func applyModelTransportMeta(meta *Meta, model string) {
 		meta.BillingLabel = "Antigravity Plan"
 		return
 	}
-	if IsLANM4Model(model) {
+	if IsLANComputeModel(model) {
 		meta.Transport = "lan_compute"
 		meta.BillingSource = "local"
-		meta.BillingLabel = "M4 LAN Compute ($0)"
+		// wp-pi2.2: hardware-neutral label — a $0 lan_compute node is not always
+		// an Apple M4. Billing stays "local" ($0) exactly as before.
+		meta.BillingLabel = "LAN Compute ($0)"
 		return
 	}
 	if isDirectAnthropicMode(os.Environ()) {
@@ -2907,11 +3006,14 @@ func invokeWorkerCLI(paths config.Paths, opts Options, resolvedModel, promptBody
 	// Direct-Anthropic mode runs the same `claude` CLI against the endpoint in
 	// ANTHROPIC_BASE_URL with no local CCR in the path; a native Claude alias
 	// always wins so plan billing keeps its own transport and env.
-	lanM4 := !nativeAgy && !nativeClaude && IsLANM4Model(opts.Model) && opts.lanTarget != nil
-	if lanM4 {
+	// wp-pi2.2: any node-agnostic $0 lan_compute selector ("lan", "node:<id>",
+	// the deprecated "lan-m4") runs the claude CLI straight at the node's
+	// OpenAI-compatible endpoint, never through CCR.
+	lanCompute := !nativeAgy && !nativeClaude && IsLANComputeModel(opts.Model) && opts.lanTarget != nil
+	if lanCompute {
 		state.redactToken = opts.lanTarget.BearerToken
 	}
-	directAnthropic := !nativeAgy && !nativeClaude && (lanM4 || isDirectAnthropicMode(os.Environ()))
+	directAnthropic := !nativeAgy && !nativeClaude && (lanCompute || isDirectAnthropicMode(os.Environ()))
 	var binPath, cliModel string
 	var fullArgs []string
 	if nativeAgy {
@@ -2952,6 +3054,15 @@ func invokeWorkerCLI(paths config.Paths, opts Options, resolvedModel, promptBody
 			return 2
 		}
 		cliModel = resolvedModel
+		if lanCompute {
+			// wp-pi2.2: the node's served model (explicit "<selector>/<model>", its
+			// configured model_id, or /v1/models discovery) is what the
+			// OpenAI-compatible endpoint expects — not the selector route. Falls
+			// back to the route alias when nothing is known.
+			if served := strings.TrimSpace(opts.lanTarget.ServedModel); served != "" {
+				cliModel = served
+			}
+		}
 		fullArgs = append([]string{"--model", cliModel}, cliArgs...)
 	} else {
 		binPath = paths.CCRCmd
@@ -3030,9 +3141,10 @@ func invokeWorkerCLI(paths config.Paths, opts Options, resolvedModel, promptBody
 				AllowLocalCCRAuthToken: isCCR,
 			})
 		}
-		// Inject lan-m4 endpoint & Bearer token STRICTLY post-scrub so host secrets
-		// stay isolated while the validated LAN node token reaches the claude CLI.
-		if lanM4 && opts.lanTarget != nil {
+		// Inject the lan_compute endpoint & Bearer token STRICTLY post-scrub so host
+		// secrets stay isolated while the validated LAN node token reaches the claude
+		// CLI. The token lives only in this child process env: never in meta.json.
+		if lanCompute && opts.lanTarget != nil {
 			cmd.Env = ApplyLANM4EnvPostScrub(cmd.Env, opts.lanTarget.BaseURL, opts.lanTarget.BearerToken)
 		}
 	}

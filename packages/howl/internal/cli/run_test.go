@@ -135,6 +135,46 @@ func TestRunFlagProjectIDForwarding(t *testing.T) {
 	}
 }
 
+// wp-pi2.2 security review (must-fix #1): --priority / --workload-class reach
+// runner.Options so the lan_compute hard blocks (p0 / security / billing / ...)
+// apply to CLI-dispatched Pups exactly like the Python /api/runs/launch path.
+func TestRunFlagPriorityAndWorkloadClassForward(t *testing.T) {
+	cases := []struct {
+		name      string
+		args      []string
+		wantPrio  string
+		wantClass string
+	}{
+		{"p0 billing", []string{"--task", "t", "--priority", "p0", "--workload-class", "billing"}, "p0", "billing"},
+		{"p1 feature", []string{"--task", "t", "--priority", "p1", "--workload-class", "feature"}, "p1", "feature"},
+		{"p2 migration", []string{"--task", "t", "--priority", "p2", "--workload-class", "migration"}, "p2", "migration"},
+		{"priority alone", []string{"--task", "t", "--priority", "p0"}, "p0", ""},
+		{"workload class alone", []string{"--task", "t", "--workload-class", "security"}, "", "security"},
+		{"absent stays empty", []string{"--task", "t"}, "", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			captured := captureRunOpts(t)
+			cmd := newRunCmd()
+			cmd.SetArgs(tc.args)
+			cmd.SetOut(&bytes.Buffer{})
+			cmd.SetErr(&bytes.Buffer{})
+			if err := cmd.Execute(); err != nil {
+				var exitErr *ExitError
+				if !errors.As(err, &exitErr) {
+					t.Fatalf("unexpected error: %v", err)
+				}
+			}
+			if captured.Priority != tc.wantPrio {
+				t.Errorf("Priority = %q, want %q", captured.Priority, tc.wantPrio)
+			}
+			if captured.WorkloadClass != tc.wantClass {
+				t.Errorf("WorkloadClass = %q, want %q", captured.WorkloadClass, tc.wantClass)
+			}
+		})
+	}
+}
+
 func TestRunFlagMaxTurnsEffortMaxDefaultAndOverride(t *testing.T) {
 	cases := []struct {
 		name         string
@@ -432,10 +472,10 @@ func TestRunFlagReviewerGLMProDefaultsAndTiering(t *testing.T) {
 
 func TestRunFlagStormGuardEscapeHatches(t *testing.T) {
 	cases := []struct {
-		name           string
-		args           []string
-		wantAllowDup   bool
-		wantForce      bool
+		name         string
+		args         []string
+		wantAllowDup bool
+		wantForce    bool
 	}{
 		{"default enforced", []string{"--task", "t"}, false, false},
 		{"allow-duplicate flag", []string{"--task", "t", "--allow-duplicate"}, true, false},

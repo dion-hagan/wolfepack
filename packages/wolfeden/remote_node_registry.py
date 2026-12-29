@@ -133,6 +133,8 @@ _BLOCKED_METADATA_HOSTS: frozenset[str] = frozenset({
 })
 
 _NODE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+# wp-pi2.2: configured served-model id — strict safe chars, never whitespace/control.
+_NODE_MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,127}$")
 _ENV_VAR_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,127}$")
 _CTRL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
 
@@ -381,6 +383,8 @@ class RemoteNodeSpec:
     fallback_route: str = DEFAULT_FALLBACK_ROUTE
     allowed_hosts: tuple[str, ...] = ()
     memory_gb: int | None = None  # wp-pi2.1: optional hardware memory hint (4..2048 GB)
+    priority: int = 0  # wp-pi2.2: higher wins when several nodes are least-loaded-equal
+    model_id: str | None = None  # wp-pi2.2: configured served model id ("auto" = discover)
 
     def __post_init__(self) -> None:
         nid = str(self.node_id or "").strip().lower()
@@ -443,6 +447,18 @@ class RemoteNodeSpec:
                 raise ValueError("memory_gb must be an integer between 4 and 2048 (or null)")
         object.__setattr__(self, "memory_gb", self.memory_gb)
 
+        # wp-pi2.2: node priority (higher = preferred among least-loaded peers)
+        # and the configured served-model id ("auto"/null = discover at launch).
+        if not _is_strict_int(self.priority) or self.priority < -1000 or self.priority > 1000:
+            raise ValueError("priority must be an integer between -1000 and 1000")
+        object.__setattr__(self, "priority", int(self.priority))
+        mid = str(self.model_id or "").strip()
+        if mid and not _NODE_MODEL_ID_RE.match(mid):
+            raise ValueError(
+                "model_id must be a safe model identifier (no whitespace or control characters)"
+            )
+        object.__setattr__(self, "model_id", mid or None)
+
         hosts_tuple = tuple(sorted(_normalize_allowed_hosts(self.allowed_hosts)))
         object.__setattr__(self, "allowed_hosts", hosts_tuple)
 
@@ -469,6 +485,8 @@ class RemoteNodeSpec:
             "fallback_route": self.fallback_route,
             "allowed_hosts": list(self.allowed_hosts),
             "memory_gb": self.memory_gb,
+            "priority": self.priority,
+            "model_id": self.model_id,
         }
 
     @classmethod
@@ -498,6 +516,8 @@ class RemoteNodeSpec:
             fallback_route=raw.get("fallback_route", DEFAULT_FALLBACK_ROUTE),
             allowed_hosts=(),
             memory_gb=raw.get("memory_gb"),
+            priority=raw.get("priority", 0),
+            model_id=raw.get("model_id"),
         )
 
 
