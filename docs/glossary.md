@@ -45,10 +45,25 @@
 - **Where you see it:** Always-visible color-coded header context pill (`#hdrContextInline`) next to the Running/Done status bar (including `0% ctx` and `Fresh ctx` post-compaction), Settings → Thread Rotation, and Basalt slot configs (`ctx`). Click the pill to open the telemetry popover with exact token counts and a one-click **Compact now** button.
 - **Rule of thumb:** At the `65%` default auto-compact threshold, the pill shows **Green (`<40%`)** healthy headroom, **Yellow (`40–54%`)** compact nudge, and **Red (`>=55%`)** imminent auto-compact—proportionally scaled when `auto_compact_threshold_pct` is customized (and nudged slightly earlier in Low-Spend Mode). Rotate or compact cleanly before a thread gets sluggish.
 
+### Compute Nodes (Hardware-Neutral Local & LAN Inference)
+- **Plain English:** WolfeDen Settings → **Compute Nodes** manages trusted `$0` inference servers on your local network — Apple Silicon, NVIDIA, AMD, Ollama, LM Studio, or any custom `llama.cpp`/`vLLM`/`Basalt` engine over LAN or Tailscale. Raw tokens are never stored; only the environment variable name.
+- **Where you see it:** Settings nav → **Compute Nodes** (`#lanComputeNavBtn`), card `#sec-lan-compute-nodes`, and Fleet Capacity live slot pills.
+- **Why it matters:** One card to manage every `$0` compute resource in your fleet — from a MacBook on your desk to a GPU server in the rack — without hardcoding any specific hardware model.
+
+### Hardware Presets (Starter Templates for Compute Nodes)
+- **Plain English:** One-click starter templates that pre-fill engine, port, slots, context length, and memory for common hardware: **Apple Silicon 48 GB / 128 GB+**, **NVIDIA 24 GB / 32 GB+**, **AMD Unified 64–128 GB**, **Connect Existing: Ollama** (port 11434), **Connect Existing: LM Studio** (port 1234), and **Custom / Auto-Detect**. Pick a preset in the Add Compute Node form to auto-fill all fields.
+- **Where you see it:** Settings → Compute Nodes → Add/Edit form → **Starter Preset** dropdown (`#lcnPresetSelect`).
+- **Why it matters:** Saves time and prevents misconfiguration — each preset encodes sensible defaults for its hardware class (e.g., 4 slots at 128K context for 128 GB Apple Silicon, 2 slots at 64K for 24 GB NVIDIA).
+
+### Memory Advisory (Dynamic KV-Cache Headroom Check)
+- **Plain English:** A live badge in the Compute Node form that estimates KV-cache memory usage based on engine type, slot count, context length, and declared `memory_gb`. Status: **Healthy** (KV fits comfortably), **Tight** (using most available memory), **Swap Risk** (may exceed available memory), or **Unknown** (memory not configured). Slot-splitting engines (`llama.cpp`, `Ollama`, `LM Studio`) share context across slots; paged-KV engines (`vLLM`, `Basalt`) give each slot its own pool.
+- **Where you see it:** Settings → Compute Nodes → Add/Edit form → **Memory (GB)** field → advisory badge below.
+- **Why it matters:** Prevents SSD swap thrash and OOM crashes by warning you before you configure a node that will run out of memory. Scales dynamically with actual hardware — never hardcodes a specific machine's RAM.
+
 ### LAN Compute Context Presets (`llama.cpp` Total vs. Per-Slot)
-- **Plain English:** On Apple M4 Pro · 48 GB LAN nodes running `llama-server`, the `-c` context length is **shared across all parallel slots** (`-np`). A 64K total context at 2 slots means each slot gets 32K; a 128K total at 2 slots gives 64K per slot. WolfeDen Settings → LAN Compute Nodes offers preset selectors (32K, 64K, 96K, 128K, 192K, 256K) with live per-slot readouts and a custom numeric input for non-standard values.
-- **Where you see it:** Settings → LAN Compute Nodes → Add/Edit form (preset dropdown + per-slot readout), saved node rows (inline quick-switcher), and probe results (live `n_ctx` drift hint with copyable restart command).
-- **Why it matters:** Higher context (128K–256K) fits bigger files and longer multi-turn sessions but uses much more unified RAM for KV cache, slows prefill, and risks SSD swap thrash on 48 GB at 2 concurrent slots. Lower context (32K–64K) is faster, cooler, and safest for 2-slot configs but compacts long sessions earlier. Changes to the saved setting update config immediately; an already-running `llama-server` picks it up on next restart.
+- **Plain English:** On LAN nodes running `llama-server`, the `-c` context length is **shared across all parallel slots** (`-np`). A 64K total context at 2 slots means each slot gets 32K; a 128K total at 2 slots gives 64K per slot. WolfeDen Settings → Compute Nodes offers preset selectors (32K, 64K, 96K, 128K, 192K, 256K) with live per-slot readouts and a custom numeric input for non-standard values.
+- **Where you see it:** Settings → Compute Nodes → Add/Edit form (preset dropdown + per-slot readout), saved node rows (inline quick-switcher), and probe results (live `n_ctx` drift hint with copyable restart command).
+- **Why it matters:** Higher context fits bigger files and longer multi-turn sessions but uses much more RAM/VRAM for KV cache, slows prefill, and risks SSD swap thrash at high slot counts. Lower context is faster, cooler, and safest for multi-slot configs but compacts long sessions earlier. Changes to the saved setting update config immediately; an already-running `llama-server` picks it up on next restart.
 
 ### Quantization (`NVFP4`, `FP8`, `GGUF`, `Q4_K_M`)
 - **Plain English:** Compressing a model's weights from 16-bit numbers into smaller 4-bit or 8-bit formats so a large model fits in local GPU VRAM and runs much faster with minimal quality loss.

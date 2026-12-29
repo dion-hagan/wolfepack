@@ -1,11 +1,10 @@
-/* LAN Compute Nodes UI (Apple M4 Pro · 48 GB) — wp-1j5.12.
+/* Compute Nodes UI — hardware-neutral (LAN, local, Ollama, LM Studio, etc.) — wp-pi2.1.
  *
  * Mounts:
  *   1. Settings card (#sec-lan-compute-nodes) right before #sec-lan-hub
  *      (or inside #settingsView .settings-inner).
- *   2. Compact live LAN slot status pills alongside RTX 5090 local-basalt
- *      in Fleet Capacity (#usageFleetPanel and #beadsFleetStrip) when
- *      lan_compute nodes are configured.
+ *   2. Compact live slot status pills in Fleet Capacity
+ *      (#usageFleetPanel and #beadsFleetStrip) when compute nodes are configured.
  *
  * Security invariants:
  *   - Strictly $0 lan_compute only; rented GPU remains spend-locked.
@@ -27,14 +26,17 @@
     max_slots: 2,
     context_length: 65536,
     auth_token_env: "WOLFEPACK_LAN_M4_TOKEN",
-    hardware_profile: "Apple M4 Pro · 48 GB",
+    hardware_profile: "Custom / Auto-Detect",
     cost_tier: "$0 LAN",
   };
+
+  var ALL_ENGINES = ["llama-cpp", "mlx-lm", "basalt", "vllm", "ollama", "lmstudio", "openai-compat"];
 
   var state = {
     nodes: [],
     defaultProfile: Object.assign({}, DEFAULT_PROFILE),
     contextPresets: [],  // wp-1j5.16: canonical context presets from API
+    hardwarePresets: [], // wp-pi2.1: starter preset catalog from API
     rentedSpendLocked: true,
     demoMode: false,
     editingNodeId: null,
@@ -105,7 +107,7 @@
 
     var card = el("div", "settings-card lan-nodes-card");
     card.id = CARD_ID;
-    card.setAttribute("data-keywords", "lan compute apple m4 pro 48gb llama-cpp tailscale remote node slots token probe");
+    card.setAttribute("data-keywords", "compute nodes lan local ollama lmstudio llama-cpp vllm basalt apple silicon nvidia amd tailscale remote node slots token probe memory preset");
 
     if (anchor && anchor.parentNode === parent) {
       parent.insertBefore(card, anchor);
@@ -115,7 +117,7 @@
 
     var nav = doc.getElementById("settingsNav");
     if (nav && !doc.getElementById(NAV_ID)) {
-      var navBtn = el("button", "settings-nav-item", "LAN Compute (M4)");
+      var navBtn = el("button", "settings-nav-item", "Compute Nodes");
       navBtn.id = NAV_ID;
       navBtn.type = "button";
       navBtn.setAttribute("data-settings-jump", CARD_ID);
@@ -189,23 +191,25 @@
     if (editingNode) {
       return {
         node_id: editingNode.node_id || "",
-        label: editingNode.label || prof.hardware_profile,
+        label: editingNode.label || "",
         base_url: editingNode.base_url || "",
         engine: editingNode.engine || prof.engine,
         max_slots: String(editingNode.max_slots || prof.max_slots),
         context_length: String(editingNode.context_length || editingNode.context_ceiling || prof.context_length),
-        auth_token_env: editingNode.auth_token_env || editingNode.credential_env_ref || prof.auth_token_env,
+        auth_token_env: editingNode.auth_token_env || editingNode.credential_env_ref || "",
+        memory_gb: editingNode.memory_gb != null ? String(editingNode.memory_gb) : "",
         enabled: Boolean(editingNode.enabled),
       };
     }
     return {
       node_id: "",
-      label: prof.hardware_profile || "Apple M4 Pro · 48 GB",
+      label: "My Compute Node",
       base_url: "",
       engine: prof.engine || "llama-cpp",
       max_slots: String(prof.max_slots || 2),
       context_length: String(prof.context_length || 65536),
-      auth_token_env: prof.auth_token_env || "WOLFEPACK_LAN_M4_TOKEN",
+      auth_token_env: "",
+      memory_gb: "",
       enabled: false,
     };
   }
@@ -217,6 +221,9 @@
     var maxSlots = parseInt(form.querySelector('[name="max_slots"]').value, 10);
     var ctxLen = parseInt(form.querySelector('[name="context_length"]').value, 10);
     var envName = (form.querySelector('[name="auth_token_env"]').value || "").trim();
+    var memRaw = form.querySelector('[name="memory_gb"]');
+    var memVal = memRaw ? (memRaw.value || "").trim() : "";
+    var memGb = memVal ? parseInt(memVal, 10) : null;
     var payload = {
       node_kind: "lan_compute",
       label: label,
@@ -226,6 +233,12 @@
       context_length: isNaN(ctxLen) ? 65536 : ctxLen,
       auth_token_env: envName || null,
     };
+    // wp-pi2.1: include memory_gb when set; send explicit null when cleared on edit.
+    if (memGb != null && !isNaN(memGb) && memGb >= 4 && memGb <= 2048) {
+      payload.memory_gb = memGb;
+    } else if (state.editingNodeId) {
+      payload.memory_gb = null;
+    }
     if (state.editingNodeId) {
       payload.node_id = state.editingNodeId;
     }
@@ -296,12 +309,12 @@
 
     var head = el("div", "lan-nodes-head");
     var titleWrap = el("div");
-    titleWrap.appendChild(el("h2", "", "LAN Compute Nodes (Apple M4 Pro · 48 GB)"));
+    titleWrap.appendChild(el("h2", "", "Local & LAN Compute Nodes"));
     titleWrap.appendChild(
       el(
         "p",
         "settings-card-sub",
-        "Configure trusted $0 local Apple Silicon nodes over LAN or Tailscale (100.64.0.0/10, .ts.net, .local). Raw tokens are never stored—only the environment variable name."
+        "Configure trusted $0 compute nodes — Apple Silicon, NVIDIA, AMD, Ollama, LM Studio, or custom engines over LAN or Tailscale (100.64.0.0/10, .ts.net, .local). Raw tokens are never stored—only the environment variable name."
       )
     );
     head.appendChild(titleWrap);
@@ -328,7 +341,7 @@
         el(
           "div",
           "lan-nodes-empty",
-          "No LAN compute nodes configured yet. Use the Apple M4 Pro · 48 GB form below to add your node (default llama-cpp on port 8086)."
+          "No compute nodes configured yet. Use the form below to add a node, or pick a Starter Preset for a one-click setup (Ollama, LM Studio, Apple Silicon, NVIDIA, AMD, or Custom)."
         )
       );
     } else {
@@ -501,7 +514,7 @@
     });
 
     var titleRow = el("div", "lan-form-title");
-    titleRow.appendChild(el("span", "", editingNode ? "Edit LAN Node: " + editingNode.node_id : "Add Apple M4 Pro · 48 GB Node"));
+    titleRow.appendChild(el("span", "", editingNode ? "Edit Compute Node" : "Add Compute Node"));
     if (editingNode) {
       var cancelBtn = el("button", "lan-btn", "Cancel Edit");
       cancelBtn.type = "button";
@@ -513,6 +526,24 @@
       titleRow.appendChild(cancelBtn);
     }
     form.appendChild(titleRow);
+
+    // wp-pi2.1: Starter Preset dropdown for one-click hardware setup.
+    var presetsWrap = el("div", "lan-field");
+    presetsWrap.appendChild(el("label", "", "Starter Preset"));
+    var presetSelect = el("select");
+    presetSelect.id = "lcnPresetSelect";
+    presetSelect.setAttribute("data-testid", "lcn-preset-select");
+    var defaultOpt = el("option", "", "— Pick a preset —");
+    defaultOpt.value = "";
+    presetSelect.appendChild(defaultOpt);
+    var hwPresets = state.hardwarePresets || [];
+    hwPresets.forEach(function (p) {
+      var opt = el("option", "", p.label);
+      opt.value = p.id;
+      presetSelect.appendChild(opt);
+    });
+    presetsWrap.appendChild(presetSelect);
+    form.appendChild(presetsWrap);
 
     var grid = el("div", "lan-form-grid");
 
@@ -527,7 +558,7 @@
     labelInput.name = "label";
     labelInput.type = "text";
     labelInput.value = vals.label;
-    labelInput.placeholder = "Apple M4 Pro · 48 GB";
+    labelInput.placeholder = "My Compute Node";
     labelInput.required = true;
     addField("Display Label", labelInput);
 
@@ -535,13 +566,13 @@
     urlInput.name = "base_url";
     urlInput.type = "url";
     urlInput.value = vals.base_url;
-    urlInput.placeholder = "http://100.x.y.z:8086 or http://m4.local:8086";
+    urlInput.placeholder = "http://100.x.y.z:8086 or http://node.local:8086";
     urlInput.required = true;
     addField("Base URL (LAN / Tailscale)", urlInput);
 
     var engineSel = el("select");
     engineSel.name = "engine";
-    ["llama-cpp", "mlx-lm", "basalt", "ollama", "vllm"].forEach(function (eng) {
+    ALL_ENGINES.forEach(function (eng) {
       var opt = el("option", "", eng);
       opt.value = eng;
       if (eng === vals.engine) opt.selected = true;
@@ -553,9 +584,29 @@
     slotsInput.name = "max_slots";
     slotsInput.type = "number";
     slotsInput.min = "1";
-    slotsInput.max = "2";
+    slotsInput.max = "16";
     slotsInput.value = vals.max_slots;
-    addField("Max Slots (1–2)", slotsInput);
+    addField("Max Slots (1–16)", slotsInput);
+
+    // wp-pi2.1: optional Memory (GB) input for dynamic advisory.
+    var memoryInput = el("input");
+    memoryInput.name = "memory_gb";
+    memoryInput.type = "number";
+    memoryInput.min = "4";
+    memoryInput.max = "2048";
+    memoryInput.value = vals.memory_gb || "";
+    memoryInput.placeholder = "optional";
+    memoryInput.id = "lcnMemoryInput";
+    addField("Memory (GB)", memoryInput);
+
+    // wp-pi2.1: dynamic memory advisory badge.
+    var advisoryBadge = el("div", "lan-memory-advisory");
+    advisoryBadge.id = "lcnMemoryAdvisory";
+    advisoryBadge.style.display = "none";
+    var memoryFieldWrap = grid.querySelector('[name="memory_gb"]');
+    if (memoryFieldWrap) {
+      memoryFieldWrap.parentNode.appendChild(advisoryBadge);
+    }
 
     // wp-1j5.16: context preset selector with custom option + per-slot readout + tooltip.
     var ctxField = el("div", "lan-field");
@@ -607,12 +658,12 @@
     perSlotReadout.id = "lanCtxPerSlotReadout";
     ctxField.appendChild(perSlotReadout);
 
-    // Tooltip popover
+    // Tooltip popover — hardware-neutral copy (wp-pi2.1).
     var tooltip = el("div", "lan-ctx-tooltip");
     tooltip.id = "lan-ctx-tooltip-popover";
     tooltip.setAttribute("role", "tooltip");
     tooltip.setAttribute("aria-hidden", "true");
-    tooltip.textContent = "Higher context (128K–256K) fits bigger files but uses more RAM for KV cache and slows prefill. Lower context (32K–64K) is faster and cooler. In llama.cpp, -c is shared across slots: 64K at 2 slots = 32K/slot. Changes require restarting llama-server.";
+    tooltip.textContent = "Higher context fits bigger files but uses more RAM/VRAM for KV cache and slows prefill. Lower context is faster and cooler. Slot-splitting engines (llama.cpp, Ollama) share context across slots: 64K at 2 slots = 32K/slot. Paged-KV engines (vLLM, Basalt) give each slot its own pool. Changes require restarting the inference server.";
     ctxField.appendChild(tooltip);
 
     // Escape closes the open tooltip. The trigger click leaves focus inside the
@@ -660,7 +711,7 @@
       var effectiveCtx = parseInt(ctxCustomInput.value, 10) || parseInt(presetVal, 10) || 65536;
       var perSlot = Math.floor(effectiveCtx / slots);
       perSlotReadout.textContent = Math.round(effectiveCtx / 1024) + "K total · " + Math.round(perSlot / 1024) + "K/slot (" + slots + " slots)";
-      // Warning cue for heavy KV at 2 slots
+      // Warning cue for heavy KV at 2+ slots
       if (effectiveCtx >= 131072 && slots >= 2) {
         perSlotReadout.className = "lan-ctx-per-slot lan-ctx-warn";
       } else {
@@ -673,11 +724,61 @@
     // Initial update
     setTimeout(updateCtxUI, 0);
 
+    // wp-pi2.1: dynamic memory advisory updater.
+    function updateMemoryAdvisory() {
+      var eng = engineSel.value;
+      var slots = parseInt(slotsInput.value, 10) || 2;
+      var ctx = parseInt(ctxCustomInput.value, 10) || parseInt(ctxPresetSel.value, 10) || 65536;
+      var mem = parseInt(memoryInput.value, 10);
+      if (isNaN(mem) || mem < 4) {
+        advisoryBadge.style.display = "none";
+        return;
+      }
+      // Compute advisory locally (mirrors backend logic).
+      var slotSplitting = ["llama-cpp", "mlx-lm", "ollama", "lmstudio"].indexOf(eng) !== -1;
+      var effectiveCtx = slotSplitting ? ctx : ctx * slots;
+      var estKvGb = effectiveCtx / 1024 * 0.1;
+      var availGb = mem * 0.4;
+      var status, msg;
+      if (estKvGb > availGb) {
+        status = "Swap Risk";
+        msg = "KV cache (~" + estKvGb.toFixed(1) + " GB) may exceed available memory (~" + availGb.toFixed(1) + " GB).";
+      } else if (estKvGb > availGb * 0.5) {
+        status = "Tight";
+        msg = "KV cache (~" + estKvGb.toFixed(1) + " GB) uses most available memory (~" + availGb.toFixed(1) + " GB).";
+      } else {
+        status = "Healthy";
+        msg = "KV cache (~" + estKvGb.toFixed(1) + " GB) fits comfortably (~" + availGb.toFixed(1) + " GB available).";
+      }
+      var cls = "lan-pill lan-memory-advisory-pill ";
+      if (status === "Swap Risk") cls += "lan-pill-danger";
+      else if (status === "Tight") cls += "lan-pill-warn";
+      else cls += "lan-pill-ok";
+      clearNode(advisoryBadge);
+      advisoryBadge.appendChild(el("span", cls, status));
+      advisoryBadge.appendChild(el("span", "lan-memory-advisory-msg", msg));
+      advisoryBadge.style.display = "";
+    }
+    memoryInput.addEventListener("input", updateMemoryAdvisory);
+    memoryInput.addEventListener("change", updateMemoryAdvisory);
+    engineSel.addEventListener("change", updateMemoryAdvisory);
+    slotsInput.addEventListener("change", updateMemoryAdvisory);
+    slotsInput.addEventListener("input", updateMemoryAdvisory);
+    // Initial advisory update
+    setTimeout(updateMemoryAdvisory, 0);
+
+    // wp-pi2.1: generic token env var suggestion based on node ID/label.
     var envInput = el("input");
     envInput.name = "auth_token_env";
     envInput.type = "text";
     envInput.value = vals.auth_token_env;
-    envInput.placeholder = "WOLFEPACK_LAN_M4_TOKEN";
+    // Suggest WOLFEPACK_NODE_<UPPER_ID>_TOKEN for new nodes; preserve existing for edits.
+    if (editingNode) {
+      envInput.placeholder = vals.auth_token_env || "WOLFEPACK_NODE_TOKEN";
+    } else {
+      var suggestedEnv = "WOLFEPACK_NODE_" + (labelInput.value || "MY_NODE").replace(/[^a-zA-Z0-9]+/g, "_").toUpperCase() + "_TOKEN";
+      envInput.placeholder = suggestedEnv;
+    }
     addField("Token Env Var Name (not secret)", envInput);
 
     form.appendChild(grid);
@@ -687,7 +788,7 @@
       el(
         "span",
         "lan-form-hint",
-        "Default port 8086 · loopback, RFC1918, Tailscale CGNAT, .ts.net & .local only."
+        "Loopback, RFC1918, Tailscale CGNAT, .ts.net & .local only."
       )
     );
     var btns = el("div", "lan-form-actions");
@@ -700,7 +801,7 @@
     });
     btns.appendChild(testDraftBtn);
 
-    var saveBtn = el("button", "lan-btn lan-btn-primary", editingNode ? "Save Changes" : "Add LAN Node");
+    var saveBtn = el("button", "lan-btn lan-btn-primary", editingNode ? "Save Changes" : "Add Compute Node");
     saveBtn.id = "lanNodeSaveBtn";
     saveBtn.type = "submit";
     saveBtn.disabled = state.demoMode || state.busy;
@@ -708,6 +809,60 @@
 
     foot.appendChild(btns);
     form.appendChild(foot);
+
+    // wp-pi2.1: wire up preset dropdown to pre-fill form fields.
+    presetSelect.addEventListener("change", function () {
+      var presetId = presetSelect.value;
+      if (!presetId) return;
+      var preset = null;
+      for (var i = 0; i < hwPresets.length; i++) {
+        if (hwPresets[i].id === presetId) { preset = hwPresets[i]; break; }
+      }
+      if (!preset) return;
+      // Pre-fill engine
+      if (preset.engine) {
+        for (var j = 0; j < engineSel.options.length; j++) {
+          if (engineSel.options[j].value === preset.engine) {
+            engineSel.options[j].selected = true;
+            break;
+          }
+        }
+      }
+      // Pre-fill slots
+      if (preset.max_slots) {
+        slotsInput.value = String(preset.max_slots);
+      }
+      // Pre-fill context length
+      if (preset.context_length) {
+        ctxCustomInput.value = String(preset.context_length);
+        // Try to select the matching context preset
+        for (var k = 0; k < ctxPresetSel.options.length; k++) {
+          if (ctxPresetSel.options[k].value === String(preset.context_length)) {
+            ctxPresetSel.options[k].selected = true;
+            ctxCustomInput.style.display = "none";
+            break;
+          }
+        }
+        // If no matching preset, switch to custom
+        if (ctxPresetSel.value !== String(preset.context_length)) {
+          ctxPresetSel.value = "custom";
+          ctxCustomInput.style.display = "";
+        }
+      }
+      // Pre-fill memory_gb
+      if (preset.memory_gb) {
+        memoryInput.value = String(preset.memory_gb);
+      } else {
+        memoryInput.value = "";
+      }
+      // Pre-fill label if empty or default
+      if (!labelInput.value || labelInput.value === vals.label) {
+        labelInput.value = preset.label || preset.hardware_profile || "";
+      }
+      // Update UI
+      updateCtxUI();
+      updateMemoryAdvisory();
+    });
 
     var draftProbeBox = renderProbeBox(state.draftProbe);
     if (draftProbeBox) form.appendChild(draftProbeBox);
@@ -731,6 +886,8 @@
         }
         // wp-1j5.16: store context presets from API for UI selector
         state.contextPresets = Array.isArray(res.data.context_presets) ? res.data.context_presets : [];
+        // wp-pi2.1: store hardware presets from API for starter preset dropdown
+        state.hardwarePresets = Array.isArray(res.data.hardware_presets) ? res.data.hardware_presets : [];
         state.rentedSpendLocked = res.data.rented_gpu_spend_locked !== false;
         state.demoMode = Boolean(res.data.demo_mode);
         state.loaded = true;

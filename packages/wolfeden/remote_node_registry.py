@@ -82,7 +82,10 @@ VALID_NODE_CLASSES: frozenset[str] = frozenset({
     NODE_CLASS_RENTED_GPU,
 })
 
-VALID_ENGINES: tuple[str, ...] = ("basalt", "mlx-lm", "llama-cpp", "ollama", "vllm")
+VALID_ENGINES: tuple[str, ...] = (
+    "basalt", "mlx-lm", "llama-cpp", "ollama", "vllm",
+    "lmstudio", "openai-compat",
+)
 VALID_API_SURFACES: tuple[str, ...] = ("openai", "anthropic")
 
 DEFAULT_LAN_MAX_SLOTS = 2
@@ -377,6 +380,7 @@ class RemoteNodeSpec:
     spend_locked: bool | None = None
     fallback_route: str = DEFAULT_FALLBACK_ROUTE
     allowed_hosts: tuple[str, ...] = ()
+    memory_gb: int | None = None  # wp-pi2.1: optional hardware memory hint (4..2048 GB)
 
     def __post_init__(self) -> None:
         nid = str(self.node_id or "").strip().lower()
@@ -433,6 +437,12 @@ class RemoteNodeSpec:
         fb = str(self.fallback_route or "").strip() or DEFAULT_FALLBACK_ROUTE
         object.__setattr__(self, "fallback_route", fb)
 
+        # wp-pi2.1: optional memory_gb (int 4..2048 or None)
+        if self.memory_gb is not None:
+            if not _is_strict_int(self.memory_gb) or self.memory_gb < 4 or self.memory_gb > 2048:
+                raise ValueError("memory_gb must be an integer between 4 and 2048 (or null)")
+        object.__setattr__(self, "memory_gb", self.memory_gb)
+
         hosts_tuple = tuple(sorted(_normalize_allowed_hosts(self.allowed_hosts)))
         object.__setattr__(self, "allowed_hosts", hosts_tuple)
 
@@ -458,6 +468,7 @@ class RemoteNodeSpec:
             "spend_locked": bool(self.spend_locked),
             "fallback_route": self.fallback_route,
             "allowed_hosts": list(self.allowed_hosts),
+            "memory_gb": self.memory_gb,
         }
 
     @classmethod
@@ -486,6 +497,7 @@ class RemoteNodeSpec:
             spend_locked=spend_locked,
             fallback_route=raw.get("fallback_route", DEFAULT_FALLBACK_ROUTE),
             allowed_hosts=(),
+            memory_gb=raw.get("memory_gb"),
         )
 
 

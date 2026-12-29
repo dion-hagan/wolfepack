@@ -448,3 +448,41 @@
   padding: 4px 10px;
   font-size: 10.5px;
 }
+
+/* wp-pi2.1: hardware-neutral preset selector, memory advisory */
+
+.lan-memory-advisory {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+  font-size: 11px;
+}
+
+.lan-memory-advisory-pill {
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.lan-memory-advisory-msg {
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+
+#lcnPresetSelect {
+  width: 100%;
+  box-sizing: border-box;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  padding: 6px 9px;
+  font-size: 12.5px;
+}
+
+#lcnPresetSelect:focus {
+  outline: none;
+  border-color: var(--accent);
+}

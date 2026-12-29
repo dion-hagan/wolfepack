@@ -1,4 +1,4 @@
-"""HTTP routes for LAN Compute Nodes (Apple M4 Pro · 48 GB) — wp-1j5.12.
+"""HTTP routes for Compute Nodes (hardware-neutral: LAN, local, Ollama, LM Studio, etc.) — wp-pi2.1.
 
 Thin delegation targets for ``server.py`` (Monolith Freeze safe): every handler
 returns ``True`` when it produced a response and ``False`` otherwise. Pure stdlib
@@ -48,10 +48,14 @@ import remote_node_registry as _reg
 __all__ = [
     "CONTEXT_PRESETS",
     "DEFAULT_M4_PROFILE",
+    "DEFAULT_PROFILE",
     "DEFAULT_PROBE_TIMEOUT_S",
+    "HARDWARE_PRESETS",
     "MAX_BODY_BYTES",
     "MAX_LAN_SLOTS_CAP",
+    "SLOT_SPLIT_ENGINES",
     "build_fleet_lan_summary",
+    "compute_memory_advisory",
     "handle_delete_remote_nodes",
     "handle_get_remote_nodes",
     "handle_patch_remote_nodes",
@@ -62,7 +66,7 @@ __all__ = [
 MAX_BODY_BYTES = 16_384
 DEFAULT_PROBE_TIMEOUT_S = 3.0
 MIN_LAN_SLOTS = 1
-MAX_LAN_SLOTS_CAP = 2
+MAX_LAN_SLOTS_CAP = 16
 MIN_CONTEXT_LENGTH = 2048
 MAX_CONTEXT_LENGTH = 262_144
 
@@ -106,6 +110,164 @@ DEFAULT_M4_PROFILE: dict[str, Any] = {
     "api_surfaces": ["openai"],
     "cost_tier": "$0 LAN",
 }
+
+# wp-pi2.1: backward-compatible alias — DEFAULT_M4_PROFILE is still exported.
+DEFAULT_PROFILE = DEFAULT_M4_PROFILE
+
+# wp-pi2.1: engines that split a shared context across slots (llama.cpp -np, etc.).
+# Paged-KV engines (basalt, vllm) give each slot its own independent KV pool.
+SLOT_SPLIT_ENGINES: frozenset[str] = frozenset({
+    "llama-cpp", "mlx-lm", "ollama", "lmstudio",
+})
+
+# wp-pi2.1: hardware-neutral starter preset catalog for Compute Nodes UI.
+HARDWARE_PRESETS: list[dict[str, Any]] = [
+    {
+        "id": "custom",
+        "label": "Custom / Auto-Detect",
+        "engine": "llama-cpp",
+        "port": 8086,
+        "max_slots": 2,
+        "context_length": 65536,
+        "memory_gb": None,
+        "hardware_profile": "Custom",
+    },
+    {
+        "id": "apple-silicon-48g",
+        "label": "Apple Silicon · 48 GB",
+        "engine": "llama-cpp",
+        "port": 8086,
+        "max_slots": 2,
+        "context_length": 98304,
+        "memory_gb": 48,
+        "unified_memory": True,
+        "hardware_profile": "Apple Silicon · 48 GB",
+    },
+    {
+        "id": "apple-silicon-128g",
+        "label": "Mac Studio · 128 GB+",
+        "engine": "llama-cpp",
+        "port": 8086,
+        "max_slots": 4,
+        "context_length": 131072,
+        "memory_gb": 128,
+        "unified_memory": True,
+        "hardware_profile": "Mac Studio · 128 GB+",
+    },
+    {
+        "id": "nvidia-24g",
+        "label": "NVIDIA GPU · 24 GB",
+        "engine": "vllm",
+        "port": 8000,
+        "max_slots": 2,
+        "context_length": 65536,
+        "memory_gb": 24,
+        "hardware_profile": "NVIDIA GPU · 24 GB",
+    },
+    {
+        "id": "nvidia-32g",
+        "label": "NVIDIA GPU · 32 GB+",
+        "engine": "basalt",
+        "port": 8085,
+        "max_slots": 4,
+        "context_length": 131072,
+        "memory_gb": 32,
+        "hardware_profile": "NVIDIA GPU · 32 GB+",
+    },
+    {
+        "id": "amd-unified-64g",
+        "label": "AMD Unified · 64–128 GB",
+        "engine": "llama-cpp",
+        "port": 8086,
+        "max_slots": 3,
+        "context_length": 98304,
+        "memory_gb": 64,
+        "unified_memory": True,
+        "hardware_profile": "AMD Unified · 64–128 GB",
+    },
+    {
+        "id": "ollama",
+        "label": "Connect Existing: Ollama",
+        "engine": "ollama",
+        "port": 11434,
+        "max_slots": 2,
+        "context_length": 65536,
+        "api_surfaces": ["openai"],
+        "hardware_profile": "Ollama",
+    },
+    {
+        "id": "lmstudio",
+        "label": "Connect Existing: LM Studio",
+        "engine": "lmstudio",
+        "port": 1234,
+        "max_slots": 2,
+        "context_length": 65536,
+        "api_surfaces": ["openai"],
+        "hardware_profile": "LM Studio",
+    },
+]
+
+
+def compute_memory_advisory(
+    engine: str,
+    max_slots: int,
+    context_length: int,
+    memory_gb: int | None,
+) -> dict[str, Any]:
+    """Compute a dynamic memory-aware advisory for a compute node.
+
+    Returns a dict with keys: status, message, per_slot_ctx, slot_splitting.
+    ``status`` is one of ``healthy``, ``tight``, ``swap_risk``, ``unknown``.
+    """
+    slot_splitting = engine in SLOT_SPLIT_ENGINES
+    per_slot_ctx = context_length // max(max_slots, 1)
+
+    if memory_gb is None or memory_gb <= 0:
+        return {
+            "status": "unknown",
+            "message": "Memory size not configured — set Memory (GB) for a tailored advisory.",
+            "per_slot_ctx": per_slot_ctx,
+            "slot_splitting": slot_splitting,
+        }
+
+    # Effective context that must fit in KV cache.
+    # Slot-splitting engines share context across slots; paged-KV engines
+    # give each slot its own independent KV pool.
+    effective_ctx = context_length if slot_splitting else context_length * max_slots
+
+    # Rough KV-cache estimate: ~0.1 GB per 1K tokens (scales with model size).
+    estimated_kv_gb = effective_ctx / 1024 * 0.1
+
+    # Assume ~60% of declared memory goes to model weights; 40% is available
+    # for KV cache + OS overhead.
+    available_gb = memory_gb * 0.4
+
+    if estimated_kv_gb > available_gb:
+        status = "swap_risk"
+        message = (
+            f"KV cache (~{estimated_kv_gb:.1f} GB) may exceed available memory "
+            f"(~{available_gb:.1f} GB). Reduce context length or slots to avoid swap."
+        )
+    elif estimated_kv_gb > available_gb * 0.5:
+        status = "tight"
+        message = (
+            f"KV cache (~{estimated_kv_gb:.1f} GB) uses most of available memory "
+            f"(~{available_gb:.1f} GB). Monitor for swap pressure."
+        )
+    else:
+        status = "healthy"
+        message = (
+            f"KV cache (~{estimated_kv_gb:.1f} GB) fits comfortably "
+            f"in available memory (~{available_gb:.1f} GB)."
+        )
+
+    return {
+        "status": status,
+        "message": message,
+        "per_slot_ctx": per_slot_ctx,
+        "slot_splitting": slot_splitting,
+    }
+
 
 TransportResponse = tuple[int, dict[str, str], bytes]
 TransportFn = Callable[[str, str, dict[str, str], bytes | None, float], TransportResponse]
@@ -249,6 +411,19 @@ def _sanitize_node(spec: _reg.RemoteNodeSpec, environ: Mapping[str, str]) -> dic
     env_name = spec.credential_env_ref
     token_present = bool(env_name and str(environ.get(env_name) or "").strip())
     is_rented = spec.node_class == _reg.NODE_CLASS_RENTED_GPU
+    # wp-pi2.1: hardware_profile uses the spec's own label when available,
+    # falling back to the legacy DEFAULT_M4_PROFILE for backward compat.
+    hw_profile = (
+        spec.label
+        if spec.node_class == _reg.NODE_CLASS_LAN_COMPUTE
+        else "Rented Cloud GPU"
+    )
+    # wp-pi2.1: dynamic memory advisory (only for lan_compute nodes).
+    advisory = None
+    if not is_rented:
+        advisory = compute_memory_advisory(
+            spec.engine, spec.max_slots, spec.context_ceiling, spec.memory_gb,
+        )
     return {
         "node_id": spec.node_id,
         "label": spec.label,
@@ -267,11 +442,9 @@ def _sanitize_node(spec: _reg.RemoteNodeSpec, environ: Mapping[str, str]) -> dic
         "spend_locked": True if is_rented else bool(spec.spend_locked),
         "fallback_route": spec.fallback_route,
         "cost_tier": "rented (locked)" if is_rented else "$0 LAN",
-        "hardware_profile": (
-            DEFAULT_M4_PROFILE["hardware_profile"]
-            if spec.node_class == _reg.NODE_CLASS_LAN_COMPUTE
-            else "Rented Cloud GPU"
-        ),
+        "hardware_profile": hw_profile,
+        "memory_gb": spec.memory_gb,
+        "memory_advisory": advisory,
     }
 
 
@@ -573,6 +746,7 @@ def handle_get_remote_nodes(handler: Any, path: str, parts: list[str], query: di
         "rented_gpu_spend_lock_reason": _reg.RENTED_SPEND_LOCK_REASON,
         "default_profile": dict(DEFAULT_M4_PROFILE),
         "context_presets": CONTEXT_PRESETS,  # wp-1j5.16: canonical context presets for UI
+        "hardware_presets": list(HARDWARE_PRESETS),  # wp-pi2.1: starter template catalog
         "nodes": nodes,
         "summary": {
             "total": len(nodes),
@@ -725,6 +899,11 @@ def handle_post_remote_nodes(handler: Any, path: str, parts: list[str], query: d
             MAX_CONTEXT_LENGTH,
         )
         env_name = _validate_token_env_name(body.get("auth_token_env", body.get("credential_env_ref")))
+        # wp-pi2.1: optional memory_gb (int 4..2048 or null)
+        raw_mem = body.get("memory_gb")
+        memory_gb: int | None = None
+        if raw_mem is not None:
+            memory_gb = _strict_int(raw_mem, "memory_gb", 4, 2048)
         spec = _reg.RemoteNodeSpec(
             node_id=node_id,
             label=label,
@@ -738,6 +917,7 @@ def handle_post_remote_nodes(handler: Any, path: str, parts: list[str], query: d
             enabled=enabled_raw,
             spend_locked=False,
             allowed_hosts=(),
+            memory_gb=memory_gb,
         )
         saved = router.register_node(spec, persist=True)
     except (_reg.RemoteNodeUrlError, ValueError) as exc:
@@ -821,6 +1001,14 @@ def handle_patch_remote_nodes(handler: Any, path: str, parts: list[str], *, srv:
             enabled = body["enabled"]
         else:
             enabled = existing.enabled
+        # wp-pi2.1: optional memory_gb (int 4..2048 or null)
+        if "memory_gb" in body:
+            raw_mem = body["memory_gb"]
+            memory_gb: int | None = None
+            if raw_mem is not None:
+                memory_gb = _strict_int(raw_mem, "memory_gb", 4, 2048)
+        else:
+            memory_gb = existing.memory_gb
 
         updated = _reg.RemoteNodeSpec(
             node_id=existing.node_id,
@@ -836,6 +1024,7 @@ def handle_patch_remote_nodes(handler: Any, path: str, parts: list[str], *, srv:
             spend_locked=False,
             fallback_route=existing.fallback_route,
             allowed_hosts=(),
+            memory_gb=memory_gb,
         )
         saved = router.register_node(updated, persist=True)
     except (_reg.RemoteNodeUrlError, ValueError) as exc:

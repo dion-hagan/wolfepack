@@ -149,11 +149,11 @@ class TestRemoteNodesRoutes(unittest.TestCase):
         self.assertTrue(self.registry_path.is_file())
         self.assertNotIn("super-secret-lan-token-12345", self.registry_path.read_text(encoding="utf-8"))
 
-        # Reject max_slots > 2
+        # Reject max_slots > 16 (wp-pi2.1: cap raised from 2 to 16)
         _, h_slots = self._call_post("/api/remote-nodes", {
             "label": "Bad Slots",
             "base_url": "http://192.168.1.50:8086",
-            "max_slots": 3,
+            "max_slots": 17,
         })
         self.assertEqual(h_slots.status, 400)
 
@@ -499,7 +499,7 @@ class TestLanComputeStaticAndUI(unittest.TestCase):
                     page.on("pageerror", lambda e: errors.append(str(e)))
                     page.goto(url, wait_until="networkidle")
                     page.wait_for_selector("#sec-lan-compute-nodes")
-                    self.assertIn("LAN Compute Nodes", page.text_content("#sec-lan-compute-nodes"))
+                    self.assertIn("Local & LAN Compute Nodes", page.text_content("#sec-lan-compute-nodes"))
                     self.assertIn("Rented GPU Spend-Locked", page.text_content("#sec-lan-compute-nodes"))
 
                     # Fill form & add node
