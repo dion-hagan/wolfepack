@@ -112,6 +112,7 @@ import beads_attachments_routes as _beads_attachments_routes  # noqa: E402
 import memory_routes as _memory_routes  # noqa: E402
 import avatar_routes as _avatar_routes  # noqa: E402
 import queue_triage as _queue_triage  # noqa: E402
+import shift_prompt_visibility as _shift_prompt_vis  # noqa: E402
 import queue_triage_routes as _queue_triage_routes  # noqa: E402
 import codex_turn_queue as _codex_turn_queue  # noqa: E402
 import comms_tree_routes as _comms_tree_routes  # noqa: E402
@@ -18303,7 +18304,7 @@ def _normalize_harness_event(obj):
                     "explicit_human": True, "text": raw_text, "timestamp": ts}
             if clean_dm:
                 item["decision_meta"] = clean_dm
-            items.append(item)
+            items.append(_shift_prompt_vis.annotate_user_item(item))
         elif sender_raw == "beta_callback":
             eff_meta = _merge_sender_meta(stored_meta, parsed_meta) or _sanitize_sender_meta({"name": "Beta Callback", "kind": "beta_callback"})
             eff_meta["kind"] = "beta_callback"
@@ -18322,7 +18323,7 @@ def _normalize_harness_event(obj):
                 item["refs"] = list(parsed_refs)
             if clean_dm:
                 item["decision_meta"] = clean_dm
-            items.append(item)
+            items.append(_shift_prompt_vis.annotate_user_item(item))
         elif sender_raw == "user" and (is_inter or stored_meta):
             eff_meta = _merge_sender_meta(stored_meta, parsed_meta)
             eff_type = (
@@ -18351,7 +18352,7 @@ def _normalize_harness_event(obj):
                 item["refs"] = list(parsed_refs)
             if clean_dm:
                 item["decision_meta"] = clean_dm
-            items.append(item)
+            items.append(_shift_prompt_vis.annotate_user_item(item))
         else:
             is_generic = sender_raw.lower() in ("", "orchestrator", "alpha")
             base_kind = sender_raw.lower() if sender_raw.lower() in _ALLOWED_INTER_AGENT_KINDS else "agent"
@@ -18386,7 +18387,7 @@ def _normalize_harness_event(obj):
                 item["refs"] = list(parsed_refs)
             if clean_dm:
                 item["decision_meta"] = clean_dm
-            items.append(item)
+            items.append(_shift_prompt_vis.annotate_user_item(item))
     elif kind == "harness_stderr":
         items.append({"kind": "stderr", "text": _coerce_text(obj.get("text")), "timestamp": ts})
     elif kind == "harness_compaction":
@@ -18518,9 +18519,10 @@ def _normalize_claude_line(obj):
                     item_u["raw_envelope"] = parsed_info["raw_envelope"]
                 if (parsed_info or {}).get("refs"):
                     item_u["refs"] = list(parsed_info["refs"])
-                items.append(item_u)
+                items.append(_shift_prompt_vis.annotate_user_item(item_u))
             else:
-                items.append({"kind": "user", "sender": "You", "sender_type": "user", "text": text, "timestamp": ts})
+                _item_u = {"kind": "user", "sender": "You", "sender_type": "user", "text": text, "timestamp": ts}
+                items.append(_shift_prompt_vis.annotate_user_item(_item_u))
         if isinstance(content, list):
             for block in content:
                 if isinstance(block, dict) and block.get("type") == "tool_result":
@@ -18984,6 +18986,7 @@ def _load_recent_chat_turns_tail(source, key, max_turns=8, max_bytes=131072):
                                 recent.append({"kind": "assistant", "text": txt})
         except (OSError, ValueError, LookupError):
             recent = []
+    recent = _shift_prompt_vis.filter_tail_items(recent)
     recent = recent[-max_turns:]
     return [
         it for it in recent

@@ -8638,51 +8638,6 @@ details.work-step > summary:hover {
   color: var(--muted);
 }
 
-/* Fresh-shift rotation notice (auto rotation, no manual control) */
-.rotation-notice {
-  margin: 12px auto;
-  max-width: 760px;
-  padding: 11px 14px;
-  border-radius: 10px;
-  background: var(--surface);
-  border: 1px solid var(--border-strong);
-  border-left: 3px solid var(--accent, var(--claude));
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  font-size: 12.5px;
-  color: var(--text);
-}
-.rotation-notice.retired {
-  opacity: 0.9;
-}
-.rotation-notice-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-.rotation-notice-title {
-  font-weight: 600;
-  font-size: 12.5px;
-  color: var(--text);
-}
-.rotation-notice-clock {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--dim);
-}
-.rotation-notice-body {
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 1.45;
-}
-.rotation-notice-actions {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-}
 .rotation-link-btn {
   background: none;
   border: 1px solid var(--border);
@@ -8694,16 +8649,6 @@ details.work-step > summary:hover {
 }
 .rotation-link-btn:hover {
   border-color: var(--accent, var(--claude));
-}
-.rotation-handoff-details {
-  font-size: 12px;
-  color: var(--muted);
-}
-.rotation-handoff-details > summary {
-  cursor: pointer;
-  color: var(--accent, var(--claude));
-  font-size: 11.5px;
-  user-select: none;
 }
 .rotation-toast-host {
   position: fixed;
@@ -23020,6 +22965,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
 <link rel="stylesheet" href="/css/team-den-channels.css">
 <link rel="stylesheet" href="/css/themes.css">
 <link rel="stylesheet" href="/css/responsive-shell.css">
+<link rel="stylesheet" href="/css/shift-continuity.css">
 </head>
 <body>
 <div class="app" id="appRoot">
@@ -26905,6 +26851,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
 <script src="/js/emoji-pfp-picker.js"></script>
 <script src="/js/alpha-self-pfp.js"></script>
 <script src="/js/responsive-shell.js"></script>
+<script src="/js/shift-continuity.js"></script>
 <script>
 (function () {
   if (window.WolfeDenUiMode && typeof window.WolfeDenUiMode.initUiMode === "function") {
@@ -47034,6 +46981,17 @@ html[data-layout="team-den"] .inbox-routine-toggle {
 
     if (item.kind === "user") {
       closeActiveWorkGroup(item.timestamp);
+      // wp-06a.47: hide internal session prompts (bootstrap contracts, Pulse
+      // checkpoints, rotation/compaction handoff envelopes) from chat bubbles;
+      // the stored item text stays intact for Recall and diagnostics.
+      const _scVis = window.WolfeDenShiftContinuity;
+      if (_scVis && typeof _scVis.classifyUserItemForDisplay === "function") {
+        const _clsUser = _scVis.classifyUserItemForDisplay(item);
+        if (_clsUser.hidden) return;
+        if (_clsUser.text && _clsUser.text !== String(item.text || "")) {
+          item = Object.assign({}, item, { text: _clsUser.text });
+        }
+      }
       if (state.liveSteps.length > 0) {
         anchorLiveStepsInline(true);
       }
@@ -47396,89 +47354,15 @@ html[data-layout="team-den"] .inbox-routine-toggle {
 
     if (item.kind === "rotation") {
       closeActiveWorkGroup(item.timestamp);
-      const direction = String(item.direction || "started").toLowerCase();
-      const shiftNum = Number(item.shift_number || 2);
-      const reasonText = toText(item.reason_text || item.reason).trim();
-      const archivedCount = Number(item.archived_children_count || 0);
-      const fromId = toText(item.from_id).trim();
-      const toId = toText(item.to_id).trim();
-      const handoffText = toText(item.summary).trim();
-      const kidsBit = archivedCount > 0
-        ? (archivedCount + " child thread" + (archivedCount === 1 ? "" : "s") + " archived to Recall")
-        : "";
-
-      const notice = document.createElement("div");
-      notice.className = "rotation-notice" + (direction === "retired" ? " retired" : "");
-
-      const head = document.createElement("div");
-      head.className = "rotation-notice-head";
-      const title = document.createElement("span");
-      title.className = "rotation-notice-title";
-      const clock = document.createElement("span");
-      clock.className = "rotation-notice-clock";
-      const clockStr = fmtClock(item.timestamp);
-      if (clockStr) clock.textContent = clockStr;
-      head.appendChild(title);
-      head.appendChild(clock);
-      notice.appendChild(head);
-
-      const bodyEl = document.createElement("div");
-      bodyEl.className = "rotation-notice-body";
-
-      if (direction === "retired") {
-        title.textContent = "Shift archived — automatically rotated to fresh shift #" + shiftNum;
-        const bits = [];
-        if (reasonText) bits.push(reasonText);
-        if (kidsBit) bits.push(kidsBit);
-        if (bits.length) bodyEl.textContent = bits.join(" · ");
-        notice.appendChild(bodyEl);
-        if (toId) {
-          const actions = document.createElement("div");
-          actions.className = "rotation-notice-actions";
-          const openBtn = document.createElement("button");
-          openBtn.type = "button";
-          openBtn.className = "rotation-link-btn";
-          openBtn.textContent = "Open active shift →";
-          openBtn.addEventListener("click", function () { selectSession(toId); });
-          actions.appendChild(openBtn);
-          notice.appendChild(actions);
-        }
-      } else {
-        title.textContent = "Fresh shift #" + shiftNum + " started — automatically rotated from previous session";
-        const bits = [];
-        if (reasonText) bits.push(reasonText);
-        if (kidsBit) bits.push(kidsBit);
-        bits.push("Same persona, fresh 0% context.");
-        bodyEl.textContent = bits.join(" · ");
-        notice.appendChild(bodyEl);
-        if (fromId || handoffText) {
-          const actions = document.createElement("div");
-          actions.className = "rotation-notice-actions";
-          if (fromId) {
-            const viewBtn = document.createElement("button");
-            viewBtn.type = "button";
-            viewBtn.className = "rotation-link-btn";
-            viewBtn.textContent = "View archived shift →";
-            viewBtn.addEventListener("click", function () { selectSession(fromId); });
-            actions.appendChild(viewBtn);
-          }
-          if (actions.children.length) notice.appendChild(actions);
-        }
-        if (handoffText) {
-          const detEl = document.createElement("details");
-          detEl.className = "rotation-handoff-details";
-          const sum = document.createElement("summary");
-          sum.textContent = "View carried-over handoff brief";
-          detEl.appendChild(sum);
-          const pre = document.createElement("pre");
-          pre.className = "compaction-summary";
-          pre.textContent = handoffText;
-          detEl.appendChild(pre);
-          notice.appendChild(detEl);
-        }
+      // wp-06a.47: the bulky rotation notice + carried-over handoff brief
+      // dump is replaced by the minimal shift-divider pill
+      // (js/shift-continuity.js); hydratePriorShiftPreview() renders the
+      // previous shift's last messages read-only above it.
+      const _scDiv = window.WolfeDenShiftContinuity;
+      if (_scDiv && typeof _scDiv.renderShiftDivider === "function") {
+        const _divEl = _scDiv.renderShiftDivider(item, { onOpenShift: selectSession, fmtClock: fmtClock });
+        if (_divEl) el.threadInner.appendChild(_divEl);
       }
-
-      el.threadInner.appendChild(notice);
       return;
     }
 
@@ -50894,6 +50778,34 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     if (mayHaveChangedFiles && state.drawerOpen && state.drawerTab === "changes") {
       fetchSessionDiff();
     }
+    // wp-06a.47: hydrate a read-only preview of the previous shift's last
+    // exchange above the shift divider (idempotent; no-op after first success).
+    if (window.WolfeDenShiftContinuity && state.activeId && state.activeMeta) {
+      try {
+        const _scHydrate = window.WolfeDenShiftContinuity;
+        const _priorIds = collectPriorShiftIds(state.activeMeta, state.sessions, _collectExtraMetaById(), 1);
+        if (_priorIds.length) {
+          const _aidGuard = state.activeId;
+          const _priorMeta = (state.sessions || []).find(function (s) { return s && s.id === _priorIds[0]; });
+          _scHydrate.hydratePriorShiftPreview({
+            activeId: _aidGuard,
+            activeMeta: state.activeMeta,
+            priorId: _priorIds[0],
+            priorShiftNum: _priorMeta && Number(_priorMeta.shift_number) > 0 ? Number(_priorMeta.shift_number) : null,
+            currentShiftNum: Number(state.activeMeta.shift_number) > 0 ? Number(state.activeMeta.shift_number) : null,
+            threadInner: el.threadInner,
+            threadScroll: el.threadScroll,
+            renderMarkdown: renderMarkdown,
+            fmtClock: fmtClock,
+            fmtLocalMessageTime: fmtLocalMessageTime,
+            esc: esc,
+            onOpenShift: selectSession,
+            reconcileCards: function (_container, priorItems) { reconcileRenderedActionCardsWithThread(priorItems); },
+            isStillActive: function () { return state.activeId === _aidGuard; },
+          });
+        }
+      } catch (_) {}
+    }
     // Mirror updates to Side View when viewing the same thread as Main (zero duplicate SSE!)
     if (state.drawerOpen && normalizeDrawerTab(state.drawerTab) === "side" && state.sideThreadId && state.sideThreadId === state.activeId) {
       if (typeof renderSideCompanionPanel === "function") renderSideCompanionPanel();
@@ -50968,6 +50880,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     state.activeCouncil = null;
     state.userClearedActive = false;
     state.activeId = id;
+    if (window.WolfeDenShiftContinuity) { try { window.WolfeDenShiftContinuity.resetForSession(id); } catch (_) {} }
     if (typeof window !== "undefined" && window.WolfeDenComposerQueue) { try { window.WolfeDenComposerQueue.onThreadSwitch(id); } catch (_) {} }
     state.activeMeta = matched || null;
     state.totalItems = 0;

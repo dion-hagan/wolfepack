@@ -1,0 +1,161 @@
+/* ==========================================================================
+   shift-continuity.css — Shift divider pill + prior-shift preview (wp-06a.47)
+   ==========================================================================
+   Theme-safe: every colour is a WolfeDen CSS variable (--bg, --surface,
+   --surface-2, --border, --text, --muted, --dim, --accent). No hardcoded
+   colours, no fixed pixel widths — the divider and preview never cause
+   horizontal overflow at phone widths.
+   ========================================================================== */
+
+.shift-divider {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 14px auto;
+  padding: 2px 8px;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.shift-divider-pill {
+  display: inline-block;
+  padding: 3px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.shift-divider-clock {
+  color: var(--dim);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.shift-divider-btn {
+  background: none;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 11.5px;
+  color: var(--accent);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.shift-divider-btn:hover,
+.shift-divider-btn:focus-visible {
+  border-color: var(--accent);
+}
+
+/* --- Prior-shift preview (read-only, lightly differentiated) ------------ */
+
+.shift-prior-context {
+  margin: 10px auto;
+  max-width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  opacity: 0.88;
+  transition: opacity 0.15s ease;
+  overflow: hidden;
+}
+
+.shift-prior-context:hover {
+  opacity: 1;
+}
+
+.shift-prior-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 12px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--dim);
+}
+
+.shift-prior-head-text {
+  min-width: 0;
+}
+
+.shift-prior-msgs {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 12px;
+}
+
+.shift-prior-msgs .msg-prior-item {
+  margin: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.shift-prior-msgs .msg-prior-item .msg-role {
+  margin-bottom: 2px;
+}
+
+.shift-prior-msgs .msg-prior-item .msg-prior-body {
+  overflow-wrap: anywhere;
+}
+
+/* Read-only: no interactive controls inside prior bubbles. The header's
+   "View full previous shift" jump button is the one exception and lives
+   outside .msg-prior-item. */
+.shift-prior-context .msg-prior-item button,
+.shift-prior-context .msg-prior-item .action-card {
+  pointer-events: none;
+}
+
+/* --- Responsive: iPad and phone ----------------------------------------- */
+
+@media (max-width: 1024px) {
+  .shift-divider {
+    margin: 12px auto;
+  }
+  .shift-divider-btn {
+    min-height: 32px;
+    padding: 6px 14px;
+    font-size: 12px;
+  }
+  .shift-divider-pill {
+    white-space: normal;
+    text-align: center;
+  }
+  .shift-prior-head {
+    padding: 8px 10px;
+  }
+}
+
+@media (max-width: 640px) {
+  .shift-divider {
+    gap: 6px;
+    padding: 2px 4px;
+  }
+  .shift-divider-pill {
+    font-size: 11px;
+  }
+  .shift-prior-head {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .shift-prior-msgs {
+    padding: 6px 8px;
+  }
+  .shift-prior-context .shift-prior-view-btn {
+    min-height: 32px;
+  }
+}

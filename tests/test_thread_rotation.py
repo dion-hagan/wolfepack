@@ -902,17 +902,23 @@ class EventNormalizationSseAndUiHygieneTests(unittest.TestCase):
     def test_index_html_communicates_rotation_with_zero_manual_button(self):
         html_path = WOLFEDEN_DIR / "index.html"
         txt = html_path.read_text(encoding="utf-8")
+        # wp-06a.47: the rotation rendering moved to the shift divider in
+        # js/shift-continuity.js; check the combined UI bundle.
+        sc_path = WOLFEDEN_DIR / "js" / "shift-continuity.js"
+        self.assertTrue(sc_path.exists(), "shift-continuity.js must ship with the divider")
+        bundle = txt + "\n" + sc_path.read_text(encoding="utf-8")
         self.assertIn('item.kind === "rotation"', txt)
         self.assertIn('addEventListener("thread_rotated"', txt)
         self.assertIn("data.rotated_to", txt)
-        self.assertIn("View archived shift", txt)
-        self.assertIn("Open active shift", txt)
+        self.assertIn("View archived shift", bundle)
+        self.assertIn("Open active shift", bundle)
         # Zero manual rotate / fresh-shift button or session-rotate endpoint anywhere in UI
         # (without false-positiving on unrelated routes such as /api/lan-hub/rotate-token)
-        self.assertNotIn("rotateThread", txt)
-        self.assertNotIn("freshShiftBtn", txt)
-        self.assertNotRegex(txt, r"/sessions/[^\"'\s]*/rotate\b")
-        self.assertNotRegex(txt, r"/rotate(?![a-zA-Z0-9_-])")
+        for surface in (txt, bundle):
+            self.assertNotIn("rotateThread", surface)
+            self.assertNotIn("freshShiftBtn", surface)
+            self.assertNotRegex(surface, r"/sessions/[^\"'\s]*/rotate\b")
+            self.assertNotRegex(surface, r"/rotate(?![a-zA-Z0-9_-])")
 
 
 # ---------------------------------------------------------------------------
