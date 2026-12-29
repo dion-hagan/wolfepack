@@ -606,24 +606,30 @@
   pointer-events: none;
 }
 
-/* --- Accessible Hover / Focus Self-Description Tooltip --- */
+/* --- Accessible Hover / Focus Role Popover (wp-l4a.12) ---
+ * Side-by-side card: enlarged 104px portrait + role/persona description.
+ * Theme tokens only (Dark + Warm Parchment parity, zero hardcoded colors). */
 .aspfp-tooltip {
   position: fixed;
   z-index: 9500;
-  max-width: min(320px, calc(100vw - 24px));
-  padding: 8px 10px;
-  border-radius: 9px;
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  width: max-content;
+  max-width: min(380px, calc(100vw - 24px));
+  padding: 12px;
+  border-radius: 14px;
   border: 1px solid var(--border-strong);
   background: var(--elevated);
   color: var(--text);
   font-family: var(--font-sans);
-  font-size: 11.5px;
-  line-height: 1.4;
+  font-size: 12px;
+  line-height: 1.45;
   pointer-events: none;
   opacity: 0;
   transform: translateY(3px);
   transition: opacity 110ms ease, transform 110ms ease;
-  word-break: break-word;
+  box-shadow: 0 14px 36px color-mix(in srgb, var(--text) 16%, transparent);
 }
 
 .aspfp-tooltip.is-open {
@@ -631,10 +637,64 @@
   transform: translateY(0);
 }
 
+.aspfp-tooltip-media {
+  flex: 0 0 104px;
+  width: 104px;
+  height: 104px;
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.aspfp-tooltip-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 20%;
+  display: block;
+}
+
+.aspfp-tooltip-fallback {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  font-size: 44px;
+  line-height: 1;
+  color: var(--muted);
+  background: var(--surface-2);
+  user-select: none;
+}
+
+.aspfp-tooltip-content {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
 .aspfp-tooltip-head {
   font-weight: 600;
   color: var(--text);
   margin-bottom: 3px;
+  overflow-wrap: anywhere;
+}
+
+.aspfp-tooltip-badge {
+  display: inline-block;
+  margin-bottom: 6px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--dim);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
 }
 
 .aspfp-tooltip-handle {
@@ -647,6 +707,30 @@
 
 .aspfp-tooltip-body {
   color: var(--muted);
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 6;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+@media (max-width: 520px) {
+  .aspfp-tooltip {
+    gap: 10px;
+    padding: 10px;
+    max-width: calc(100vw - 20px);
+  }
+
+  .aspfp-tooltip-media {
+    flex: 0 0 84px;
+    width: 84px;
+    height: 84px;
+    border-radius: 12px;
+  }
+
+  .aspfp-tooltip-fallback {
+    font-size: 36px;
+  }
 }
 
 /* --- Human / CEO Profile Picture Card (wp-l4a.9) --- */

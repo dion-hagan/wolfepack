@@ -16,8 +16,9 @@
  *   - When alpha_auto_pfp_enabled is OFF (default), Emoji PFPs / initials stay untouched.
  *   - When ON and a generated WebP exists, overlays a circular <img class="aspfp-img">
  *     with onerror fallback so broken images never appear and Emoji PFPs restore cleanly.
- *   - Accessible hover/focus tooltip shows each Alpha's self-description (prompt) via
- *     textContent (zero XSS).
+ *   - Accessible hover/focus popover shows an enlarged portrait beside each Alpha's
+ *     role/persona description (never the image-generation prompt) via textContent
+ *     (zero XSS), clamped inside the viewport on desktop, tablet, and phone (wp-l4a.12).
  */
 (function (root, factory) {
   const api = factory(root);
@@ -37,6 +38,9 @@
   const MAX_STYLE_WORD_CHARS = 32;
   const MAX_USER_UPLOAD_BYTES = 5 * 1024 * 1024;
   const MAX_USER_PROMPT_CHARS = 750;
+  const ROLE_DESC_MAX_CHARS = 240;
+  const TOOLTIP_IMG_PX = 104;
+  const TOOLTIP_VIEWPORT_PAD = 8;
   const PROVIDER_NANO_BANANA = "antigravity_nano_banana";
   const PROVIDER_LOCAL_COMFYUI = "local_comfyui";
   const DEFAULT_COMFYUI_URL = "http://127.0.0.1:8188";
@@ -374,8 +378,28 @@
     return name.charAt(0).toUpperCase() || "A";
   }
 
+  /**
+   * Collapse a role/persona string into a crisp popover summary: strip markdown
+   * heading markers and wrapping quotes, collapse whitespace, and cap at the last
+   * word boundary with an ellipsis. Image-generation prompts (meta.prompt /
+   * avatar_prompt) must NEVER be passed here — see getSelfDescription (wp-l4a.12).
+   */
+  function summarizeRoleText(raw, maxChars) {
+    if (typeof raw !== "string") return "";
+    const limit = (typeof maxChars === "number" && maxChars > 0) ? maxChars : ROLE_DESC_MAX_CHARS;
+    let text = raw.replace(/^[ \t]*#{1,6}[ \t]*/gm, "");
+    text = text.replace(WS_RE, " ").trim();
+    text = text.replace(/^["'“”‘’]+|["'“”‘’]+$/g, "").trim();
+    if (!text) return "";
+    if (text.length <= limit) return text;
+    let cut = text.slice(0, limit);
+    const sp = cut.lastIndexOf(" ");
+    if (sp > Math.floor(limit * 0.6)) cut = cut.slice(0, sp);
+    return cut.replace(/[\s,;:.!]+$/, "") + "…";
+  }
+
   function deriveFallbackDescription(rec) {
-    if (!rec || typeof rec !== "object") return "Self-generated Alpha portrait (no prompt cached yet).";
+    if (!rec || typeof rec !== "object") return "";
     const bits = [];
     if (rec.role || rec.tier) bits.push(String(rec.role || rec.tier).trim());
     if (rec.pronouns || rec.gender) bits.push(String(rec.pronouns || rec.gender).trim());
@@ -383,21 +407,26 @@
     const traits = Array.isArray(rec.traits) ? rec.traits : (typeof rec.traits === "string" && rec.traits.trim() ? [rec.traits.trim()] : []);
     if (traits.length) bits.push("traits: " + traits.slice(0, 4).join(", "));
     else if (typeof rec.personality === "string" && rec.personality.trim()) bits.push(rec.personality.trim());
-    return bits.length ? bits.join(" · ") : "No generated portrait yet. Click Regenerate to create one with Nano Banana.";
+    return bits.filter(Boolean).join(" · ");
   }
 
+  /**
+   * Description shown beside each Alpha's portrait (popover, title, gallery): the
+   * agent's ROLE / PERSONA text — never the image-generation prompt
+   * (meta.prompt / avatar_prompt), which belongs to the portrait pipeline only
+   * (wp-l4a.12).
+   */
   function getSelfDescription(handle) {
     const slug = normalizeHandle(handle);
     if (!slug) return "";
-    const entry = _metaCache.get(slug);
-    if (entry && entry.meta && typeof entry.meta.prompt === "string" && entry.meta.prompt.trim()) {
-      return entry.meta.prompt.trim();
-    }
     const rec = findAlphaRecord(slug);
-    if (rec && typeof rec.avatar_prompt === "string" && rec.avatar_prompt.trim()) {
-      return rec.avatar_prompt.trim();
-    }
-    return deriveFallbackDescription(rec);
+    const persona = summarizeRoleText(rec && rec.persona_prompt);
+    if (persona) return persona;
+    const rich = summarizeRoleText(rec && (rec.role_description || rec.description || rec.bio || rec.role));
+    if (rich) return rich;
+    const derived = deriveFallbackDescription(rec);
+    if (derived) return derived;
+    return "WolfePack Alpha";
   }
 
   function hasAvailableAvatar(handle) {
@@ -422,16 +451,66 @@
     return "";
   }
 
+  /** Popover-safe image srcs only: http(s) or root-relative. Never javascript:, data:, blob:. */
+  function isSafeAvatarSrc(raw) {
+    const s = String(raw === null || raw === undefined ? "" : raw).trim();
+    if (!s) return false;
+    if (/^https?:\/\//i.test(s)) return true;
+    return s.charAt(0) === "/" && s.charAt(1) !== "/";
+  }
+
+  function tooltipFallbackGlyph(rec, handle) {
+    if (rec) {
+      const emoji = String(rec.emoji || rec.avatar_emoji || "").trim();
+      if (emoji) return emoji;
+    }
+    const name = alphaDisplayName(rec, handle);
+    const words = String(name).trim().split(/\s+/).filter(Boolean);
+    if (words.length >= 2) return (words[0].charAt(0) + words[1].charAt(0)).toUpperCase();
+    return name.charAt(0).toUpperCase() || "A";
+  }
+
+  function resolveTooltipImageSrc(target, handle) {
+    let src = "";
+    if (handle && hasAvailableAvatar(handle)) src = resolveAvatarSrc(handle);
+    if (!src && target && typeof target.querySelector === "function") {
+      const img = target.querySelector("img");
+      if (img && typeof img.getAttribute === "function") src = img.getAttribute("src") || "";
+    }
+    return isSafeAvatarSrc(src) ? String(src).trim() : "";
+  }
+
+  function tooltipBadgeText(rec, desc) {
+    if (!rec) return "";
+    const badge = String(rec.role || rec.tier || "").trim();
+    if (!badge) return "";
+    if (desc && String(desc).toLowerCase().indexOf(badge.toLowerCase()) !== -1) return "";
+    return badge;
+  }
+
   function renderAvatarTooltipHtml(handle, description) {
     const slug = normalizeHandle(handle);
     const rec = findAlphaRecord(slug);
     const name = alphaDisplayName(rec, slug);
     const desc = description !== undefined ? String(description) : getSelfDescription(slug);
+    const imgSrc = resolveTooltipImageSrc(null, slug);
+    const glyph = tooltipFallbackGlyph(rec, slug);
+    const media = imgSrc
+      ? '<img class="aspfp-tooltip-img" src="' + esc(imgSrc) + '" alt="' + esc(name + " portrait") + '"' +
+        ' width="' + TOOLTIP_IMG_PX + '" height="' + TOOLTIP_IMG_PX + '" loading="eager" decoding="async"' +
+        ' onerror="this.style.display=\'none\';if(this.nextElementSibling)this.nextElementSibling.style.display=\'flex\';">' +
+        '<span class="aspfp-tooltip-fallback" style="display:none">' + esc(glyph) + "</span>"
+      : '<span class="aspfp-tooltip-fallback">' + esc(glyph) + "</span>";
+    const badge = tooltipBadgeText(rec, desc);
     return (
+      '<div class="aspfp-tooltip-media">' + media + "</div>" +
+      '<div class="aspfp-tooltip-content">' +
       '<div class="aspfp-tooltip-head">' + esc(name) +
-      (slug ? '<span class="aspfp-tooltip-handle">@' + esc(slug) + '</span>' : "") +
+      (slug ? '<span class="aspfp-tooltip-handle">@' + esc(slug) + "</span>" : "") +
       "</div>" +
-      '<div class="aspfp-tooltip-body">' + esc(desc) + "</div>"
+      (badge ? '<div class="aspfp-tooltip-badge">' + esc(badge) + "</div>" : "") +
+      '<div class="aspfp-tooltip-body">' + esc(desc) + "</div>" +
+      "</div>"
     );
   }
 
@@ -1195,7 +1274,7 @@
       doc,
       "div",
       "aspfp-row-sub",
-      "When ON, generated WebP portraits appear across sidebar, chat bubbles, Council, and Bridge cards with prompt hover tooltips."
+      "When ON, generated WebP portraits appear across sidebar, chat bubbles, Council, and Bridge cards with role-description hover popovers."
     ));
     toggleRow.appendChild(toggleText);
 
@@ -2267,35 +2346,108 @@
     return tip;
   }
 
+  function measureTooltipSize(tip) {
+    let w = 0;
+    let h = 0;
+    if (typeof tip.offsetWidth === "number" && tip.offsetWidth > 0) w = tip.offsetWidth;
+    if (typeof tip.offsetHeight === "number" && tip.offsetHeight > 0) h = tip.offsetHeight;
+    if ((!w || !h) && typeof tip.getBoundingClientRect === "function") {
+      try {
+        const r = tip.getBoundingClientRect();
+        if (r) {
+          if (!w && typeof r.width === "number" && r.width > 0) w = r.width;
+          if (!h && typeof r.height === "number" && r.height > 0) h = r.height;
+        }
+      } catch (_) {}
+    }
+    // Headless/mock DOMs report zero layout metrics: fall back to the popover's
+    // typical rendered size so clamping still keeps it on screen (wp-l4a.12).
+    if (!w) w = 340;
+    if (!h) h = 132;
+    return { w: w, h: h };
+  }
+
+  function positionTooltip(target, tip, w) {
+    if (!tip || !tip.style) return;
+    const pad = TOOLTIP_VIEWPORT_PAD;
+    const vw = (w && typeof w.innerWidth === "number" && w.innerWidth > 0) ? w.innerWidth : 1024;
+    const vh = (w && typeof w.innerHeight === "number" && w.innerHeight > 0) ? w.innerHeight : 768;
+    const dims = measureTooltipSize(tip);
+    let rect = null;
+    if (typeof target.getBoundingClientRect === "function") {
+      try { rect = target.getBoundingClientRect(); } catch (_) { rect = null; }
+    }
+    const tLeft = (rect && typeof rect.left === "number") ? rect.left : pad;
+    const tTop = (rect && typeof rect.top === "number") ? rect.top : pad;
+    const tBottom = (rect && typeof rect.bottom === "number") ? rect.bottom : tTop;
+
+    // Horizontal: align with the target's left edge, clamped to [pad, vw - tipW - pad].
+    let left = tLeft;
+    left = Math.min(Math.max(pad, left), Math.max(pad, vw - pad - dims.w));
+    // Vertical: prefer below the target, flip above when it would clip, then clamp
+    // to [pad, max(pad, vh - tipH - pad)] so the ~380px popover never leaves the screen.
+    let top = tBottom + pad;
+    if (top + dims.h > vh - pad) top = tTop - pad - dims.h;
+    top = Math.min(Math.max(pad, top), Math.max(pad, vh - pad - dims.h));
+    tip.style.top = Math.round(top) + "px";
+    tip.style.left = Math.round(left) + "px";
+  }
+
   function showTooltip(target) {
     const doc = docOf();
     const w = winOf();
     if (!doc || !target || typeof target.getAttribute !== "function") return;
     const handle = normalizeHandle(target.getAttribute("data-aspfp-handle") || "");
-    const desc = target.getAttribute("data-aspfp-desc") || "";
-    if (!handle || !desc) return;
+    if (!handle) return;
+    // Role/persona description only (wp-l4a.12): never the image-generation
+    // prompt, even if a stale data-aspfp-desc attribute still holds one.
+    const desc = getSelfDescription(handle);
+    if (!desc) return;
     const tip = ensureTooltipEl(doc);
     if (!tip) return;
 
+    const rec = findAlphaRecord(handle);
+    const name = alphaDisplayName(rec, handle);
     tip.textContent = "";
-    const head = makeEl(doc, "div", "aspfp-tooltip-head", alphaDisplayName(findAlphaRecord(handle), handle));
-    const hSpan = makeEl(doc, "span", "aspfp-tooltip-handle", "@" + handle);
-    head.appendChild(hSpan);
-    tip.appendChild(head);
-    tip.appendChild(makeEl(doc, "div", "aspfp-tooltip-body", desc));
+
+    // Left column: enlarged portrait (104px) with emoji/monogram fallback.
+    const media = makeEl(doc, "div", "aspfp-tooltip-media");
+    const imgSrc = resolveTooltipImageSrc(target, handle);
+    if (imgSrc) {
+      const img = doc.createElement("img");
+      img.className = "aspfp-tooltip-img";
+      img.setAttribute("alt", name + " portrait");
+      img.setAttribute("width", String(TOOLTIP_IMG_PX));
+      img.setAttribute("height", String(TOOLTIP_IMG_PX));
+      img.setAttribute("loading", "eager");
+      img.setAttribute("decoding", "async");
+      img.addEventListener("error", function () {
+        if (img.parentNode) img.parentNode.removeChild(img);
+        if (typeof media.querySelector === "function" && !media.querySelector(".aspfp-tooltip-fallback")) {
+          media.appendChild(makeEl(doc, "span", "aspfp-tooltip-fallback", tooltipFallbackGlyph(rec, handle)));
+        }
+      });
+      img.setAttribute("src", imgSrc);
+      media.appendChild(img);
+    } else {
+      media.appendChild(makeEl(doc, "span", "aspfp-tooltip-fallback", tooltipFallbackGlyph(rec, handle)));
+    }
+    tip.appendChild(media);
+
+    // Right column: name, @handle, optional non-redundant role badge, description.
+    const content = makeEl(doc, "div", "aspfp-tooltip-content");
+    const head = makeEl(doc, "div", "aspfp-tooltip-head", name);
+    head.appendChild(makeEl(doc, "span", "aspfp-tooltip-handle", "@" + handle));
+    content.appendChild(head);
+    const badge = tooltipBadgeText(rec, desc);
+    if (badge) content.appendChild(makeEl(doc, "div", "aspfp-tooltip-badge", badge));
+    content.appendChild(makeEl(doc, "div", "aspfp-tooltip-body", desc));
+    tip.appendChild(content);
 
     _tooltipTarget = target;
     tip.setAttribute("aria-hidden", "false");
     tip.classList.add("is-open");
-
-    if (typeof target.getBoundingClientRect === "function" && tip.style) {
-      const rect = target.getBoundingClientRect();
-      const vw = (w && w.innerWidth) || 1024;
-      const top = Math.max(8, (rect.bottom || 0) + 8);
-      const left = Math.min(Math.max(8, rect.left || 0), Math.max(8, vw - 332));
-      tip.style.top = top + "px";
-      tip.style.left = left + "px";
-    }
+    positionTooltip(target, tip, w);
   }
 
   function hideTooltip() {

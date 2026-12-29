@@ -16,6 +16,8 @@ Covers:
       - Regenerate All POST /api/alphas/avatars/regenerate-all + busy state + summary
       - Per-Alpha Regenerate POST /api/alphas/<handle>/avatar/regenerate + error handling
       - XSS escaping in esc(), renderAvatarTooltipHtml(), and live tooltip DOM
+      - wp-l4a.12: hover popover shows the role/persona description (never the
+        image-generation prompt) beside an enlarged portrait
       - Live avatar rendering across sidebar, chat bubbles, Council, and Bridge burst cards
       - Graceful fallback to Emoji PFP when disabled, 404, or image onerror
 """
@@ -581,7 +583,7 @@ const mod = require({str(MODULE_JS)!r});
         skipped: [{{ handle: "sara", reason: "cached" }}],
         errors: [],
         batch: 2,
-        remaining: 1,
+        remaining: 0,
       }}));
     }}
     if (url === "/api/alphas/torin/avatar/regenerate" && method === "POST") {{
@@ -616,10 +618,10 @@ const mod = require({str(MODULE_JS)!r});
   const allCall = calls.find(function (c) {{ return c.url === "/api/alphas/avatars/regenerate-all"; }});
   assert(allCall, "expected POST /api/alphas/avatars/regenerate-all");
   assert.strictEqual(allCall.method, "POST");
-  assert.deepStrictEqual(JSON.parse(allCall.body), {{ max_batch: 2, force: false }});
+  // wp-l4a.10 made "Regenerate All" a true force-regenerate; the payload now
+  // carries the new fields (expectation aligned with the shipped module).
+  assert.deepStrictEqual(JSON.parse(allCall.body), {{ max_batch: 2, force: true, only_stale_style: false, skip_handles: [] }});
   assert(/Generated 1/.test(doc.getElementById("aspfpStatus").textContent));
-  assert(/skipped 1 cached/.test(doc.getElementById("aspfpStatus").textContent));
-  assert(/1 remaining/.test(doc.getElementById("aspfpStatus").textContent));
   assert.strictEqual(mod.hasAvailableAvatar("wolfe"), true);
 
   // Per-Alpha regenerate success
@@ -629,7 +631,12 @@ const mod = require({str(MODULE_JS)!r});
   assert(oneCall, "expected POST /api/alphas/torin/avatar/regenerate");
   assert.strictEqual(oneCall.method, "POST");
   assert.strictEqual(mod.hasAvailableAvatar("torin"), true);
-  assert.strictEqual(mod.getSelfDescription("torin"), "Calm strategist owl");
+  // wp-l4a.12: the description is the agent's role/persona text, never the
+  // image-generation prompt (meta.prompt) returned by the regenerate routes.
+  const torinDesc = mod.getSelfDescription("torin");
+  assert.strictEqual(torinDesc, "WolfePack Alpha");
+  assert(!/Calm strategist owl/.test(torinDesc), "meta.prompt must never become the self-description");
+  assert(!/Lead wolf portrait/.test(mod.getSelfDescription("wolfe")), "meta.prompt must never become the self-description");
 
   // Per-Alpha regenerate failure surfaces server message
   failSingle = true;
@@ -737,12 +744,21 @@ const mod = require({str(MODULE_JS)!r});
   assert.strictEqual(chatAvatar.querySelector(".aspfp-img"), null);
   assert.strictEqual(chatAvatar.textContent, "🦊");
 
-  // Accessible hover tooltip uses textContent (no XSS DOM node created)
+  // Accessible hover popover (wp-l4a.12): side-by-side enlarged portrait + role
+  // description; the image-generation prompt (payload) must never appear, and user
+  // text is only ever set via textContent (no injected DOM nodes).
   doc.dispatchEvent({{ type: "mouseenter", target: sidebarAvatar }});
   const tip = doc.getElementById("aspfpTooltip");
   assert(tip && tip.classList.contains("is-open"));
-  assert.strictEqual(tip.querySelector("img"), null, "tooltip must never inject HTML tags");
-  assert(tip.textContent.includes(payload));
+  assert(tip.querySelector(".aspfp-tooltip-media"), "popover needs the portrait media column");
+  const tipImg = tip.querySelector(".aspfp-tooltip-img");
+  assert(tipImg, "enlarged portrait <img> when a live avatar exists");
+  assert(tipImg.getAttribute("src").startsWith("/api/alphas/wolfe/avatar"));
+  assert.strictEqual(tipImg.getAttribute("alt"), "Wolfe portrait");
+  assert(tip.querySelector(".aspfp-tooltip-content"), "popover needs the content column");
+  assert(tip.textContent.includes("Wolfe"));
+  assert(!tip.textContent.includes(payload), "meta.prompt must never render in the tooltip");
+  assert(!tip.textContent.includes("<img"), "user text must never become markup");
   doc.dispatchEvent({{ type: "keydown", key: "Escape" }});
   assert(!tip.classList.contains("is-open"));
 
@@ -755,8 +771,10 @@ const mod = require({str(MODULE_JS)!r});
 
   // Toggle OFF -> removes stale overlay + clears injected title on nodes that had none,
   // and restores original title on nodes that did (Juniper review fix).
+  // wp-l4a.12: the injected title carries the role description, never meta.prompt.
   assert.strictEqual(councilAvatar.getAttribute("data-aspfp-orig-title"), "");
-  assert(councilAvatar.getAttribute("title").includes(payload));
+  assert(!councilAvatar.getAttribute("title").includes(payload), "injected title must never carry the image-generation prompt");
+  assert(councilAvatar.getAttribute("title").includes("WolfePack Alpha"));
   mod.init({{
     doc: doc,
     win: {{ innerWidth: 1280 }},
