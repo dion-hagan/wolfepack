@@ -46,7 +46,7 @@
     { route: "feature/permissions", group: "Core Features", num: "07", shortTitle: "Permissions Fence", title: "Permissions & Tier 1 / 2 / 3 Safety Fence" },
     { route: "feature/cron-absence", group: "Core Features", num: "08", shortTitle: "Cron & Absence", title: "Cron Watchers & Absence Mode" },
     { route: "feature/memory-skills", group: "Core Features", num: "09", shortTitle: "Memory & Skills", title: "Memory, Recall (FTS5), Checkpoints & Skills" },
-    { route: "feature/remote-updates", group: "Core Features", num: "10", shortTitle: "Remote & Updates", title: "Remote Access (ngrok), Mobile & Auto-Updates" },
+    { route: "feature/remote-updates", group: "Core Features", num: "10", shortTitle: "Remote & Updates", title: "Remote Access (LAN / Tailscale), Mobile & Auto-Updates" },
     { route: "glossary", group: "Living Reference", num: "AZ", shortTitle: "Glossary", title: "Glossary (CEO ↔ Den Vocabulary)" },
     { route: "faq", group: "Living Reference", num: "QA", shortTitle: "FAQ", title: "FAQ (Common Moments of Friction)" }
   ];
@@ -648,7 +648,7 @@
       term: "Absence Mode & Cron Watchers",
       aliases: ["Absence Mode", "Cron Watchers"],
       category: "Harness & Workflow Primitives",
-      short_def: "Zero-token scheduled watchers (Cron tab) and unattended safety guardrails (auto-failover, Low-Spend protection, Tier-3 walls, ngrok remote access) that let your Den keep shipping safely while you're away.",
+      short_def: "Zero-token scheduled watchers (Cron tab) and unattended safety guardrails (auto-failover, Low-Spend protection, Tier-3 walls, LAN/Tailscale pairing) that let your Den keep shipping safely while you're away.",
       see_also: ["low-spend-mode-quota-guard", "tier-1-tier-2-tier-3-permissions"]
     },
     {
@@ -1072,14 +1072,6 @@
       quick_fix: "Run:\n```bash\npython C:/code/wolfepack/scripts/sync-skills.py\npython C:/code/wolfepack/scripts/sync-skills.py --check\n```\nThen start a fresh session (already-open sessions load their skill index at startup).",
       answer_md: "**Why this happens:** Each runtime reads skills from a different global directory (`~/.claude/skills/`, `~/.gemini/config/plugins/wolfepack/skills/`, `~/.codex/skills/`). Writing to only one directory leaves the other runtimes blind.\n\n**How to avoid it next time:** Always author skills in `C:/code/wolfepack/skills/<name>/SKILL.md` and run `sync-skills.py` (see `/create-skill`).",
       tags: ["skills", "sync", "providers"]
-    },
-    {
-      slug: "ngrok-502-or-auth-errors-on-phone",
-      category: "Skills, Providers & Remote Access",
-      question: "Why am I seeing `502` or auth errors when opening WolfeDen from my phone via ngrok?",
-      quick_fix: "Check **Settings → 10. Remote Access**: confirm **Start ngrok with server** is enabled, your **Allowed Email** matches the exact Google/GitHub account signed in on your phone, and restart WolfeDen cleanly if the server just upgraded.",
-      answer_md: "**Why this happens:** WolfeDen gates public ngrok tunnels behind OAuth by default so strangers can't touch your local agents, and brief 502s can occur if your phone hits the tunnel mid-restart.\n\n**How to avoid it next time:** Use a static ngrok domain with OAuth enabled and never check *Allow unauthenticated public tunnel* unless you're behind a private VPN/Tailscale mesh.",
-      tags: ["ngrok", "mobile", "oauth"]
     },
     {
       slug: "why-does-deleting-a-project-make-me-type-its-exact-name",
@@ -2029,7 +2021,7 @@
     state.searchSelectedIdx = 0;
 
     if (!state.searchResults.length) {
-      resultsEl.innerHTML = '<div class="search-empty">No results for "' + escHtml(query) + '". Try "kv thrash", "failover", "tier 3", or "ngrok".</div>';
+      resultsEl.innerHTML = '<div class="search-empty">No results for "' + escHtml(query) + '". Try "kv thrash", "failover", "tier 3", or "tailscale".</div>';
       return;
     }
 

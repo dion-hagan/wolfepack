@@ -23292,7 +23292,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
             type="search"
             id="settingsSearchInput"
             class="settings-search-input"
-            placeholder="Search settings (e.g. quota, antigravity, pulse, warm, ngrok, fallback)..."
+            placeholder="Search settings (e.g. quota, antigravity, pulse, warm, tailscale, fallback)..."
             autocomplete="off"
             spellcheck="false"
             aria-label="Search settings"
@@ -23317,8 +23317,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
         <button type="button" class="settings-nav-item" data-settings-jump="sec-permissions" data-ui-tier="power">9. Permissions &amp; Folders</button>
         <button type="button" class="settings-nav-item" data-settings-jump="ccrManagerCard" data-ui-tier="power">10. CCR &amp; Providers</button>
         <button type="button" class="settings-nav-item" data-settings-jump="sec-lan-hub" data-ui-tier="power">11. LAN Hub Access</button>
-        <button type="button" class="settings-nav-item" data-settings-jump="sec-ngrok" data-ui-tier="power">12. Remote Access</button>
-        <button type="button" class="settings-nav-item" data-settings-jump="sec-updates">13. Auto-Updates</button>
+        <button type="button" class="settings-nav-item" data-settings-jump="sec-updates">12. Auto-Updates</button>
       </nav>
       <div class="command-quick-links">
         <button class="command-quick-btn" id="settingsQuickCommandBtn" type="button" data-quick-view="command">
@@ -25328,54 +25327,6 @@ html[data-layout="team-den"] .inbox-routine-toggle {
               <span class="mono" style="font-size:11px;color:var(--dim)">Scan to pair phone / tablet</span>
             </div>
           </div>
-        </div>
-
-        <div class="settings-card" id="sec-ngrok" data-ui-tier="power">
-          <div class="settings-card-head" style="margin-bottom:4px">
-            <div>
-              <h2>Remote Access (ngrok &mdash; Phone / Static Address)</h2>
-              <p class="settings-card-sub">Expose your local WolfeDen server to your phone or laptop over a static ngrok URL gated by OAuth.</p>
-              <div class="mono" id="ngrokStatusText" style="color:var(--dim);margin-top:4px">Off</div>
-            </div>
-            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-              <a id="ngrokUrlLink" href="#" target="_blank" rel="noopener" class="mono" style="display:none;color:var(--emerald)"></a>
-              <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12.5px;color:var(--text)">
-                <input type="checkbox" id="ngrokEnabledToggle" style="accent-color:var(--claude);cursor:pointer">
-                <span>Start ngrok with server</span>
-              </label>
-            </div>
-          </div>
-          <div style="display:grid;grid-template-columns:1fr 160px 1fr;gap:8px;margin-bottom:10px" data-setting-row="ngrok-domain-oauth" data-keywords="ngrok remote access static domain oauth gate allowed email tunnel">
-            <div class="field">
-              <span class="help-label-row"><label for="ngrokDomainInput">Static Domain (optional)</label><button type="button" class="help-tip-btn" data-help-tip="settings.ngrok_static_domain" aria-label="Help: ngrok Static Domain" aria-expanded="false">?</button></span>
-              <input id="ngrokDomainInput" type="text" placeholder="your-name.ngrok-free.app">
-            </div>
-            <div class="field">
-              <span class="help-label-row"><label for="ngrokOAuthProvider">OAuth Gate</label><button type="button" class="help-tip-btn" data-help-tip="settings.ngrok_oauth_gate" aria-label="Help: ngrok OAuth Gate" aria-expanded="false">?</button></span>
-              <select id="ngrokOAuthProvider">
-                <option value="google">Google OAuth</option>
-                <option value="github">GitHub OAuth</option>
-                <option value="microsoft">Microsoft OAuth</option>
-                <option value="gitlab">GitLab OAuth</option>
-                <option value="">None (unsafe)</option>
-              </select>
-            </div>
-            <div class="field">
-              <label for="ngrokOAuthEmailInput">Allowed Email (required with OAuth)</label>
-              <input id="ngrokOAuthEmailInput" type="email" placeholder="you@example.com">
-            </div>
-          </div>
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap" data-setting-row="ngrok-unauth" data-keywords="ngrok unauthenticated public tunnel unsafe">
-            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:11.5px;color:var(--muted)">
-              <input type="checkbox" id="ngrokAllowUnauthToggle" style="accent-color:var(--danger);cursor:pointer">
-              <span>Allow unauthenticated public tunnel (unsafe — only if using private access controls)</span>
-            </label>
-            <div style="display:flex;align-items:center;gap:8px">
-              <span class="mono" id="ngrokSaveMsg" style="color:var(--dim)"></span>
-              <button class="btn-ghost" id="saveNgrokBtn" type="button" style="font-size:12px;padding:4px 10px">Save Tunnel Settings</button>
-            </div>
-          </div>
-          <div class="mono" style="color:var(--dim);margin-top:8px">Requires <span style="color:var(--muted)">ngrok config add-authtoken &lt;TOKEN&gt;</span> once in your terminal; reserve your free static domain at dashboard.ngrok.com.</div>
         </div>
 
         <div class="settings-card" id="sec-updates" data-keywords="auto update channel stable beta latest howl version">
@@ -27965,15 +27916,6 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     updateStatusText: document.getElementById("updateStatusText"),
     autoUpdateToggle: document.getElementById("autoUpdateToggle"),
     checkUpdateBtn: document.getElementById("checkUpdateBtn"),
-    ngrokStatusText: document.getElementById("ngrokStatusText"),
-    ngrokUrlLink: document.getElementById("ngrokUrlLink"),
-    ngrokEnabledToggle: document.getElementById("ngrokEnabledToggle"),
-    ngrokDomainInput: document.getElementById("ngrokDomainInput"),
-    ngrokOAuthProvider: document.getElementById("ngrokOAuthProvider"),
-    ngrokOAuthEmailInput: document.getElementById("ngrokOAuthEmailInput"),
-    ngrokAllowUnauthToggle: document.getElementById("ngrokAllowUnauthToggle"),
-    ngrokSaveMsg: document.getElementById("ngrokSaveMsg"),
-    saveNgrokBtn: document.getElementById("saveNgrokBtn"),
     lanHubStatusPill: document.getElementById("lanHubStatusPill"),
     lanHubBindText: document.getElementById("lanHubBindText"),
     lanHubEnabledToggle: document.getElementById("lanHubEnabledToggle"),
@@ -42343,21 +42285,6 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     if (el.settingsDefaultCwd && document.activeElement !== el.settingsDefaultCwd) {
       el.settingsDefaultCwd.value = state.defaultCwd || "";
     }
-    if (el.ngrokDomainInput && document.activeElement !== el.ngrokDomainInput) {
-      el.ngrokDomainInput.value = state.ngrokDomain || "";
-    }
-    if (el.ngrokOAuthProvider && document.activeElement !== el.ngrokOAuthProvider) {
-      el.ngrokOAuthProvider.value = state.ngrokOAuthProvider != null ? state.ngrokOAuthProvider : "google";
-    }
-    if (el.ngrokOAuthEmailInput && document.activeElement !== el.ngrokOAuthEmailInput) {
-      el.ngrokOAuthEmailInput.value = state.ngrokOAuthEmail || "";
-    }
-    if (el.ngrokEnabledToggle) {
-      el.ngrokEnabledToggle.checked = Boolean(state.ngrokEnabled);
-    }
-    if (el.ngrokAllowUnauthToggle) {
-      el.ngrokAllowUnauthToggle.checked = Boolean(state.ngrokAllowUnauthenticated);
-    }
     if (el.lanHubEnabledToggle) {
       el.lanHubEnabledToggle.checked = Boolean(state.lanHubEnabled);
     }
@@ -42569,7 +42496,6 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     "sec-permissions",
     "ccrManagerCard",
     "sec-lan-hub",
-    "sec-ngrok",
     "sec-updates",
   ];
 
@@ -47718,33 +47644,6 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     el.updateStatusText.style.color = st.state === "error" ? "var(--danger)" : (st.updated ? "var(--ok)" : "var(--dim)");
   }
 
-  function renderNgrokStatus(st) {
-    if (!el.ngrokStatusText) return;
-    if (!st || typeof st !== "object") {
-      el.ngrokStatusText.textContent = "Off";
-      el.ngrokStatusText.style.color = "var(--dim)";
-      if (el.ngrokUrlLink) el.ngrokUrlLink.style.display = "none";
-      return;
-    }
-    const installedBit = st.installed === false ? " · ngrok CLI missing" : "";
-    el.ngrokStatusText.textContent = (st.detail || st.state || "Off") + installedBit;
-    el.ngrokStatusText.style.color = st.state === "error"
-      ? "var(--danger)"
-      : (st.state === "running" ? "var(--emerald)" : (st.state === "starting" ? "var(--amber)" : "var(--dim)"));
-    if (el.ngrokUrlLink) {
-      if (st.url) {
-        el.ngrokUrlLink.href = st.url;
-        el.ngrokUrlLink.textContent = st.url.replace(/^https?:\/\//, "");
-        el.ngrokUrlLink.style.display = "inline";
-      } else {
-        el.ngrokUrlLink.style.display = "none";
-      }
-    }
-    if (st.state === "starting") {
-      setTimeout(function () { fetchConfig(); }, 1800);
-    }
-  }
-
   function fmtQuotaReset(isoStr) {
     if (!isoStr) return "";
     try {
@@ -48629,12 +48528,6 @@ html[data-layout="team-den"] .inbox-routine-toggle {
         el.pulseGraceInput.value = String(state.pulseConfig.pulse_grace_sec);
       }
     }
-    state.ngrokEnabled = Boolean(data.ngrok_enabled);
-    state.ngrokDomain = data.ngrok_domain || "";
-    state.ngrokOAuthProvider = data.ngrok_oauth_provider != null ? data.ngrok_oauth_provider : "google";
-    state.ngrokOAuthEmail = data.ngrok_oauth_email || "";
-    state.ngrokAllowUnauthenticated = Boolean(data.ngrok_allow_unauthenticated);
-    renderNgrokStatus(data.ngrok_status);
     if (typeof data.lan_hub_enabled === "boolean") {
       state.lanHubEnabled = data.lan_hub_enabled;
     }
@@ -56989,63 +56882,6 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     });
   }
 
-  async function saveNgrokConfig(enabledOverride) {
-    const enabled = enabledOverride !== undefined ? enabledOverride : el.ngrokEnabledToggle.checked;
-    const payload = {
-      ngrok_enabled: Boolean(enabled),
-      ngrok_domain: (el.ngrokDomainInput.value || "").trim(),
-      ngrok_oauth_provider: el.ngrokOAuthProvider.value || "",
-      ngrok_oauth_email: (el.ngrokOAuthEmailInput.value || "").trim(),
-      ngrok_allow_unauthenticated: Boolean(el.ngrokAllowUnauthToggle.checked),
-    };
-    el.saveNgrokBtn.disabled = true;
-    el.ngrokEnabledToggle.disabled = true;
-    if (el.ngrokSaveMsg) {
-      el.ngrokSaveMsg.textContent = "Saving...";
-      el.ngrokSaveMsg.style.color = "var(--dim)";
-    }
-    try {
-      const res = await fetch("/api/config", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      const data = await res.json().catch(function () { return {}; });
-      if (!res.ok) {
-        if (el.ngrokSaveMsg) {
-          el.ngrokSaveMsg.textContent = data.error || ("Error HTTP " + res.status);
-          el.ngrokSaveMsg.style.color = "var(--danger)";
-        }
-        el.ngrokEnabledToggle.checked = Boolean(state.ngrokEnabled);
-        return;
-      }
-      applyConfigPayload(data);
-      if (el.ngrokSaveMsg) {
-        el.ngrokSaveMsg.textContent = "Saved!";
-        el.ngrokSaveMsg.style.color = "var(--ok)";
-        setTimeout(function () {
-          if (el.ngrokSaveMsg && el.ngrokSaveMsg.textContent === "Saved!") el.ngrokSaveMsg.textContent = "";
-        }, 1600);
-      }
-    } catch (err) {
-      if (el.ngrokSaveMsg) {
-        el.ngrokSaveMsg.textContent = "Request failed: " + err.message;
-        el.ngrokSaveMsg.style.color = "var(--danger)";
-      }
-    } finally {
-      el.saveNgrokBtn.disabled = false;
-      el.ngrokEnabledToggle.disabled = false;
-    }
-  }
-
-  el.ngrokEnabledToggle.addEventListener("change", function () {
-    saveNgrokConfig(el.ngrokEnabledToggle.checked);
-  });
-
-  el.saveNgrokBtn.addEventListener("click", function () {
-    saveNgrokConfig();
-  });
-
   function renderLanHubStatus(st) {
     if (!st || typeof st !== "object") return;
     state.lanHubStatus = Object.assign({}, state.lanHubStatus || {}, st);
@@ -63035,9 +62871,8 @@ html[data-layout="team-den"] .inbox-routine-toggle {
 
     // Light background badge refresh on startup, staggered behind the critical
     // boot fetches so the first paint does not fan out extra connections.
-    // This block's exact shape is pinned by the staggered-boot contract regex in
-    // tests/test_wolfeden_502_ngrok.py, so the cockpit strip refresh gets its
-    // own one-shot timer below instead of a line appended inside here.
+    // The cockpit strip refresh gets its own one-shot timer below instead of
+    // appending inside this block.
     setTimeout(function () {
       fetchSchedules();
       fetchMemoryAndSkills();
@@ -70817,18 +70652,6 @@ html[data-layout="team-den"] .inbox-routine-toggle {
       body: "Network interface WolfeDen binds to in LAN Hub Mode. Use 0.0.0.0 to accept LAN/Tailscale connections on all interfaces, or enter a specific private IP to restrict exposure.",
       meta: "Requires a server restart to take effect. Loopback stays frictionless."
     },
-    "settings.ngrok_static_domain": {
-      title: "ngrok Static Domain",
-      surface: "Settings",
-      body: "Optional reserved ngrok hostname (for example your-name.ngrok-free.app) so your remote phone or laptop bookmark stays stable across restarts.",
-      meta: "Leave blank to receive a random ephemeral ngrok URL."
-    },
-    "settings.ngrok_oauth_gate": {
-      title: "ngrok OAuth Gate",
-      surface: "Settings",
-      body: "Identity provider enforced at the ngrok edge before traffic reaches WolfeDen. Pair with Allowed Email so only your account can open the remote tunnel.",
-      meta: "Selecting 'None (unsafe)' exposes the server without edge login."
-    },
 
     // Surface 2: Usage / Performance
     "usage.prompt_cache_hit": {
@@ -71303,8 +71126,8 @@ html[data-layout="team-den"] .inbox-routine-toggle {
   updateNotifyButton();
   connectSidebarEvents();
   // Staggered non-critical boot fetches: firing everything at once opens ~13
-  // simultaneous connections against a cold server, which surfaced as
-  // intermittent 502 ERR_NGROK_8012 through the tunnel.
+  // simultaneous connections against a cold server, which can cause
+  // intermittent 502 errors during startup.
   setTimeout(function () {
     fetchProviders();
     fetchRoutingStatus(false);

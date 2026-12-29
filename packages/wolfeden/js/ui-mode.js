@@ -42,7 +42,6 @@
     "sec-permissions",
     "ccrManagerCard",
     "sec-lan-hub",
-    "sec-ngrok",
   ]);
 
   // Everyday cards that stay visible in Standard mode.

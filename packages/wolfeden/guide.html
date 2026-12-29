@@ -2529,7 +2529,7 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
             <text x="652" y="59" text-anchor="middle" class="d-violet d-mono" font-size="10.5" font-weight="700">LOCK DRAIN (+3m)</text>
             <text x="652" y="77" text-anchor="middle" class="d-sub" font-size="10">Checkpoint &amp; resume</text>
 
-            <text x="380" y="128" text-anchor="middle" class="d-sub" font-size="11">Safety while unattended: Auto-Failover &middot; Low-Spend Mode &middot; Tier-3 Walls &middot; ngrok OAuth</text>
+            <text x="380" y="128" text-anchor="middle" class="d-sub" font-size="11">Safety while unattended: Auto-Failover &middot; Low-Spend Mode &middot; Tier-3 Walls &middot; LAN / Tailscale Pairing</text>
           </svg>
           <div class="diagram-caption">Zero-token cron triggers wake Alphas only when needed; Pulse windows (hourly at <code>:00</code> by default) coordinate safe checkpoints and restarts.</div>
         </div>
@@ -2674,23 +2674,23 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
       <div class="page-head">
         <div class="page-head-row">
           <span class="eyebrow">Feature 10 &middot; Mobile &amp; Maintenance</span>
-          <span class="tag tag-sky">OAuth-Gated &middot; SemVer</span>
+          <span class="tag tag-sky">LAN / Tailscale &middot; SemVer</span>
         </div>
-        <h1>Remote Access (ngrok), Mobile &amp; Auto-Updates</h1>
-        <p class="sec-summary">Check in on your pack from your phone via OAuth-gated ngrok or private LAN/Tailscale pairing, follow the unified phone-to-desktop shell with touch-sized controls, and keep WolfeDen current across <code>stable</code>, <code>beta</code>, or <code>latest</code> channels with zero-downtime restarts.</p>
+        <h1>Remote Access (LAN / Tailscale), Mobile &amp; Auto-Updates</h1>
+        <p class="sec-summary">Check in on your pack from your phone via private LAN/Tailscale pairing or Mobile Companion QR codes, follow the unified phone-to-desktop shell with touch-sized controls, and keep WolfeDen current across <code>stable</code>, <code>beta</code>, or <code>latest</code> channels with zero-downtime restarts.</p>
       </div>
 
-      <div class="feat-block">
+      <div class="feat-block" id="lan-hub">
         <h2 class="feat-block-head"><span class="part-num">1</span> What It Empowers You To Do</h2>
-        <p>Approve a Tier-3 banner from the coffee shop, scan a QR code on your tablet over home Wi-Fi, and upgrade WolfePack cleanly without ever clobbering uncommitted branches or personal settings.</p>
+        <p>Approve a Tier-3 banner from the couch, scan a QR code on your tablet over home Wi-Fi or Tailscale, and upgrade WolfePack cleanly without ever clobbering uncommitted branches or personal settings.</p>
         <div class="compare-grid">
           <div class="compare-card before">
             <span class="compare-label">Before (Desk-Bound &amp; Fragile Sync)</span>
             <p>You can&rsquo;t check blocked agents away from your desk, or syncing <code>~/.wolfepack/</code> via Dropbox corrupts SQLite WAL files and drops events.</p>
           </div>
           <div class="compare-card after">
-            <span class="compare-label">After (Single-Hub + OAuth ngrok + Safe Updates)</span>
-            <p>One workstation hosts WolfeDen; your phone pairs over HTTPS OAuth or a rotatable LAN token; updates fast-forward cleanly via graceful restart.</p>
+            <span class="compare-label">After (Single-Hub + LAN / Tailscale + Safe Updates)</span>
+            <p>One workstation hosts WolfeDen; your phone pairs over private Wi-Fi/Tailscale with a rotatable LAN token or Mobile Companion QR key; updates fast-forward cleanly via graceful restart.</p>
           </div>
         </div>
       </div>
@@ -2698,10 +2698,10 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
       <div class="feat-block">
         <h2 class="feat-block-head"><span class="part-num">2</span> How It Works</h2>
         <div class="diagram-box">
-          <svg viewBox="0 0 760 165" role="img" aria-label="Phone and tablet connecting through ngrok OAuth or LAN Hub token to single WolfeDen workstation">
+          <svg viewBox="0 0 760 165" role="img" aria-label="Phone and tablet connecting through Mobile Companion QR or LAN Hub token over Wi-Fi or Tailscale to single WolfeDen workstation">
             <rect x="20" y="24" width="166" height="52" rx="10" class="d-node-sky"/>
-            <text x="103" y="47" text-anchor="middle" class="d-sky d-mono" font-size="10.5" font-weight="700">PHONE (AWAY)</text>
-            <text x="103" y="64" text-anchor="middle" class="d-sub" font-size="10">Static ngrok + OAuth</text>
+            <text x="103" y="47" text-anchor="middle" class="d-sky d-mono" font-size="10.5" font-weight="700">PHONE (MOBILE)</text>
+            <text x="103" y="64" text-anchor="middle" class="d-sub" font-size="10">QR Companion / Tailscale</text>
 
             <rect x="20" y="92" width="166" height="52" rx="10" class="d-node-emerald"/>
             <text x="103" y="115" text-anchor="middle" class="d-emerald d-mono" font-size="10.5" font-weight="700">TABLET (HOME / VPN)</text>
@@ -2735,10 +2735,6 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
           <table class="param-table">
             <thead><tr><th>Parameter</th><th>Where in UI / Key</th><th>Default</th><th>Options / Range</th><th>What It Controls</th></tr></thead>
             <tbody>
-              <tr><td>Start ngrok with Server</td><td><code>ngrokEnabledToggle</code></td><td><code>false</code></td><td><code>true | false</code></td><td>Automatically manages the HTTPS tunnel alongside WolfeDen.</td></tr>
-              <tr><td>Static ngrok Domain</td><td><code>ngrokDomainInput</code></td><td>Empty</td><td><code>*.ngrok-free.app</code></td><td>Keeps your phone bookmark stable across server restarts.</td></tr>
-              <tr><td>OAuth Provider &amp; Email</td><td><code>ngrokOAuthProvider</code> / <code>ngrokOAuthEmailInput</code></td><td>Google/GitHub</td><td>Exact email match</td><td>Blocks strangers from reaching your local agents on a public URL.</td></tr>
-              <tr><td>Allow Unauthenticated</td><td><code>ngrokAllowUnauthToggle</code></td><td><code>false</code></td><td>Leave OFF publicly</td><td>Bypasses OAuth; safe only behind a private VPN/Tailscale mesh.</td></tr>
               <tr><td>LAN Hub Bind &amp; Token</td><td><code>lan_hub_host</code> / Rotate Token</td><td><code>127.0.0.1</code></td><td><code>0.0.0.0</code> | <code>100.x.y.z</code></td><td>Enables QR-paired Wi-Fi or Tailscale access; revoke anytime.</td></tr>
               <tr><td>Update Channel</td><td><code>updateChannelSelect</code></td><td><code>stable</code></td><td><code>stable | beta | latest</code></td><td>Tracks <code>vX.Y.Z</code> tags, <code>-beta.N</code> prereleases, or clean <code>main</code>.</td></tr>
               <tr><td>Auto-Update &amp; Janitor</td><td><code>autoUpdateToggle</code> / <code>janitorCronInput</code></td><td>Opt-in</td><td>Toggle + cron</td><td>Applies clean fast-forwards and schedules workspace hygiene runs.</td></tr>
@@ -2771,7 +2767,7 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
 
       <div class="callout start-rec">
         <span class="callout-title">5. Where to Start (Our Recommendation)</span>
-        <p>Keep <code>updateChannelSelect: "stable"</code>. For phone access away from home, use a <strong>static ngrok domain with OAuth enabled</strong> and your exact Google/GitHub email&mdash;never leave <code>ngrokAllowUnauthToggle</code> on publicly.</p>
+        <p>Keep <code>updateChannelSelect: "stable"</code>. For phone or tablet access, pair via <strong>LAN Hub Mode over Wi-Fi or Tailscale</strong> (with a rotatable pairing token) or <strong>Mobile Companion</strong> device pairing&mdash;never expose WolfeDen unauthenticated on a public network.</p>
       </div>
 
       <div class="callout field-note">
