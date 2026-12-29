@@ -28654,6 +28654,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 return
             if _queue_triage_routes.handle_delete_queue_triage(self, path, parts, query, srv=sys.modules[__name__]):
                 return
+            if _avatar_routes.handle_delete_avatar(self, path, parts, query, srv=sys.modules[__name__]):
+                return
             if (
                 len(parts) >= 4
                 and parts[:2] == ["api", "beads"]

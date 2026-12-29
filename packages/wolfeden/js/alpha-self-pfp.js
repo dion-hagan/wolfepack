@@ -32,12 +32,18 @@
 
   const MOUNT_ID = "sec-alpha-self-pfp";
   const TOOLTIP_ID = "aspfpTooltip";
+  const USER_HANDLE = "human";
   const MAX_STYLE_WORDS = 3;
   const MAX_STYLE_WORD_CHARS = 32;
+  const MAX_USER_UPLOAD_BYTES = 5 * 1024 * 1024;
+  const MAX_USER_PROMPT_CHARS = 240;
+  const ALLOWED_USER_MIMES = new Set(["image/png", "image/jpeg", "image/jpg", "image/webp"]);
   const HANDLE_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
   const HTML_TAG_RE = /<[^>]*>/g;
   const STYLE_UNSAFE_RE = /[^a-z0-9 _-]+/g;
   const WS_RE = /\s+/g;
+
+  const USER_AVATAR_SELECTOR = ".epfp-user-avatar, .td-user-avatar";
 
   const AVATAR_SELECTOR = [
     ".epfp-avatar[data-epfp-handle]",
@@ -76,6 +82,13 @@
   let _statusKind = "";
   let _chipMsg = "";
   let _chipKind = "";
+  let _userMeta = null;           // { status: "ready"|"missing"|"error", meta: object|null, bust: number }
+  let _userMetaInFlight = null;   // Promise | null
+  let _userImgFailed = false;
+  let _userBusy = false;
+  let _userStatusMsg = "";
+  let _userStatusKind = "";
+  let _userPromptDraft = "";
 
   // ---------------------------------------------------------------------------
   // Environment & pure helpers
@@ -581,6 +594,181 @@
     _chipKind = String(kind || "");
   }
 
+  function setUserStatus(msg, kind) {
+    _userStatusMsg = String(msg || "");
+    _userStatusKind = String(kind || "");
+  }
+
+  function hasUserAvatar() {
+    return Boolean(_userMeta && _userMeta.status === "ready" && !_userImgFailed);
+  }
+
+  function resolveUserAvatarSrc() {
+    if (!hasUserAvatar()) return "";
+    return getAvatarUrl(USER_HANDLE, _userMeta.bust);
+  }
+
+  function fetchUserAvatarMeta(forceRefresh) {
+    if (!forceRefresh && _userMeta && _userMeta.status !== "error") {
+      return Promise.resolve(_userMeta);
+    }
+    if (_userMetaInFlight) return _userMetaInFlight;
+    const f = fetchOf();
+    if (!f) return Promise.resolve(null);
+    const url = "/api/alphas/" + encodeURIComponent(USER_HANDLE) + "/avatar?meta=1";
+    const promise = Promise.resolve(f(url, { method: "GET" }))
+      .then(function (resp) {
+        if (resp && resp.status === 404) {
+          _userMeta = { status: "missing", meta: null, bust: 0 };
+          _userImgFailed = false;
+          return _userMeta;
+        }
+        return readJsonSafe(resp).then(function (data) {
+          if (resp && resp.ok && data && data.ok !== false && data.meta) {
+            const bust = (_userMeta && _userMeta.bust) ? _userMeta.bust : Date.now();
+            _userMeta = { status: "ready", meta: data.meta, bust: bust };
+            _userImgFailed = false;
+            return _userMeta;
+          }
+          _userMeta = { status: "error", meta: null, bust: 0 };
+          return _userMeta;
+        });
+      })
+      .catch(function () {
+        _userMeta = { status: "error", meta: null, bust: 0 };
+        return _userMeta;
+      })
+      .then(function (entry) {
+        _userMetaInFlight = null;
+        renderSettingsCard();
+        applyUserAvatar();
+        return entry;
+      });
+    _userMetaInFlight = promise;
+    return promise;
+  }
+
+  function uploadUserAvatar(dataUrlOrPayload) {
+    if (_userBusy) return Promise.resolve({ ok: false, error: "Already updating profile picture" });
+    const f = fetchOf();
+    if (!f) return Promise.resolve({ ok: false, error: "fetch unavailable" });
+    const body = (typeof dataUrlOrPayload === "string")
+      ? { data_url: dataUrlOrPayload }
+      : (dataUrlOrPayload && typeof dataUrlOrPayload === "object" ? dataUrlOrPayload : {});
+    _userBusy = true;
+    setUserStatus("Uploading and optimizing profile picture…", "");
+    renderSettingsCard();
+    return Promise.resolve(f("/api/alphas/human/avatar/upload", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }))
+      .then(function (resp) {
+        return readJsonSafe(resp).then(function (data) {
+          _userBusy = false;
+          if (resp && resp.ok && data && data.ok !== false) {
+            _userMeta = { status: "ready", meta: data.meta || null, bust: Date.now() };
+            _userImgFailed = false;
+            setUserStatus("Profile picture updated.", "ok");
+            renderSettingsCard();
+            applyUserAvatar();
+            return { ok: true, meta: data.meta || null };
+          }
+          const msg = (data && data.error) || "Failed to upload profile picture.";
+          setUserStatus(msg, "error");
+          renderSettingsCard();
+          return { ok: false, error: msg, code: data && data.code };
+        });
+      })
+      .catch(function (err) {
+        _userBusy = false;
+        const msg = (err && err.message) || "Network error uploading profile picture.";
+        setUserStatus(msg, "error");
+        renderSettingsCard();
+        return { ok: false, error: msg };
+      });
+  }
+
+  function generateUserAvatar(promptText, opts) {
+    if (_userBusy) return Promise.resolve({ ok: false, error: "Already updating profile picture" });
+    const f = fetchOf();
+    if (!f) return Promise.resolve({ ok: false, error: "fetch unavailable" });
+    const body = {
+      prompt: String(promptText !== undefined ? promptText : _userPromptDraft || "").slice(0, MAX_USER_PROMPT_CHARS),
+    };
+    if (opts && Array.isArray(opts.style_words)) {
+      body.style_words = sanitizeStyleWords(opts.style_words);
+    } else if (_config.style_words.length) {
+      body.style_words = _config.style_words.slice();
+    }
+    _userBusy = true;
+    setUserStatus("Generating custom portrait via $0 Nano Banana…", "");
+    renderSettingsCard();
+    return Promise.resolve(f("/api/alphas/human/avatar/regenerate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }))
+      .then(function (resp) {
+        return readJsonSafe(resp).then(function (data) {
+          _userBusy = false;
+          if (resp && resp.ok && data && data.ok !== false) {
+            _userMeta = { status: "ready", meta: data.meta || null, bust: Date.now() };
+            _userImgFailed = false;
+            setUserStatus("Custom portrait generated.", "ok");
+            renderSettingsCard();
+            applyUserAvatar();
+            return { ok: true, meta: data.meta || null };
+          }
+          const msg = (data && data.error) || "Failed to generate custom portrait.";
+          setUserStatus(msg, "error");
+          renderSettingsCard();
+          return { ok: false, error: msg, code: data && data.code };
+        });
+      })
+      .catch(function (err) {
+        _userBusy = false;
+        const msg = (err && err.message) || "Network error generating custom portrait.";
+        setUserStatus(msg, "error");
+        renderSettingsCard();
+        return { ok: false, error: msg };
+      });
+  }
+
+  function resetUserAvatar() {
+    if (_userBusy) return Promise.resolve({ ok: false, error: "Already updating profile picture" });
+    const f = fetchOf();
+    if (!f) return Promise.resolve({ ok: false, error: "fetch unavailable" });
+    _userBusy = true;
+    setUserStatus("Resetting to default avatar…", "");
+    renderSettingsCard();
+    return Promise.resolve(f("/api/alphas/human/avatar", { method: "DELETE" }))
+      .then(function (resp) {
+        return readJsonSafe(resp).then(function (data) {
+          _userBusy = false;
+          if (resp && resp.ok && data && data.ok !== false) {
+            _userMeta = { status: "missing", meta: null, bust: 0 };
+            _userImgFailed = false;
+            setUserStatus("Reverted to default emoji / initials avatar.", "ok");
+            renderSettingsCard();
+            applyUserAvatar();
+            return { ok: true, deleted: Boolean(data.deleted) };
+          }
+          const msg = (data && data.error) || "Failed to reset profile picture.";
+          setUserStatus(msg, "error");
+          renderSettingsCard();
+          return { ok: false, error: msg, code: data && data.code };
+        });
+      })
+      .catch(function (err) {
+        _userBusy = false;
+        const msg = (err && err.message) || "Network error resetting profile picture.";
+        setUserStatus(msg, "error");
+        renderSettingsCard();
+        return { ok: false, error: msg };
+      });
+  }
+
   function prefetchVisibleAlphaMeta(forceRefresh) {
     const list = getAlphasList();
     for (let i = 0; i < list.length; i += 1) {
@@ -646,6 +834,9 @@
     pill.setAttribute("id", "aspfpStatePill");
     head.appendChild(pill);
     mount.appendChild(head);
+
+    // Human / CEO Profile Picture card (wp-l4a.9)
+    mount.appendChild(buildUserPfpCard(doc));
 
     // Quota notice banner (explicit LLM + AGY image-gen plan quota warning)
     const notice = makeEl(doc, "div", "aspfp-quota-notice");
@@ -932,6 +1123,158 @@
     return mount;
   }
 
+  function buildUserPfpCard(doc) {
+    const card = makeEl(doc, "div", "aspfp-user-card");
+    card.setAttribute("id", "aspfpUserCard");
+    card.setAttribute("data-setting-row", "human-profile-picture");
+
+    const top = makeEl(doc, "div", "aspfp-user-head");
+    const preview = makeEl(doc, "div", "aspfp-user-preview");
+    preview.setAttribute("id", "aspfpUserPreview");
+    const fallback = makeEl(doc, "span", "", "Y");
+    fallback.setAttribute("aria-hidden", "true");
+    preview.appendChild(fallback);
+
+    const ready = hasUserAvatar();
+    if (ready) {
+      const img = doc.createElement("img");
+      img.src = resolveUserAvatarSrc();
+      img.alt = "Your custom profile picture";
+      img.loading = "lazy";
+      img.decoding = "async";
+      img.addEventListener("error", function () {
+        _userImgFailed = true;
+        if (img.parentNode) img.parentNode.removeChild(img);
+        applyUserAvatar();
+      });
+      preview.appendChild(img);
+    }
+    top.appendChild(preview);
+
+    const meta = makeEl(doc, "div", "aspfp-user-meta");
+    meta.appendChild(makeEl(doc, "h3", "aspfp-user-title", "Your Profile Picture (Human / CEO)"));
+    meta.appendChild(makeEl(
+      doc,
+      "p",
+      "aspfp-user-sub",
+      "Upload a PNG, JPEG, or WebP (max 5 MB, cropped to 512\u00D7512 WebP) or generate a custom portrait using $0 Antigravity Nano Banana."
+    ));
+    top.appendChild(meta);
+
+    const badge = makeEl(
+      doc,
+      "span",
+      "aspfp-alpha-badge" + (ready ? " is-ready" : ""),
+      ready ? "Custom" : "Default"
+    );
+    badge.setAttribute("id", "aspfpUserBadge");
+    top.appendChild(badge);
+    card.appendChild(top);
+
+    const controls = makeEl(doc, "div", "aspfp-user-controls");
+
+    const fileInput = doc.createElement("input");
+    fileInput.type = "file";
+    fileInput.id = "aspfpUserFileInput";
+    fileInput.className = "aspfp-user-file-input";
+    fileInput.accept = "image/png,image/jpeg,image/webp";
+    fileInput.disabled = _userBusy;
+    fileInput.addEventListener("change", function () {
+      const file = fileInput.files && fileInput.files[0];
+      if (!file) return;
+      const mime = String(file.type || "").toLowerCase();
+      if (mime && !ALLOWED_USER_MIMES.has(mime)) {
+        setUserStatus("Only PNG, JPEG, and WebP images are supported (no SVG/HTML).", "error");
+        renderSettingsCard();
+        return;
+      }
+      if (file.size > MAX_USER_UPLOAD_BYTES) {
+        setUserStatus("Image exceeds the 5 MB limit.", "error");
+        renderSettingsCard();
+        return;
+      }
+      const w = winOf();
+      const Reader = (w && w.FileReader) || (typeof FileReader !== "undefined" ? FileReader : null);
+      if (!Reader) {
+        setUserStatus("File reading is unavailable in this browser.", "error");
+        renderSettingsCard();
+        return;
+      }
+      const reader = new Reader();
+      reader.onload = function () {
+        uploadUserAvatar({ data_url: String(reader.result || ""), filename: file.name || "" });
+      };
+      reader.onerror = function () {
+        setUserStatus("Could not read selected file.", "error");
+        renderSettingsCard();
+      };
+      reader.readAsDataURL(file);
+      fileInput.value = "";
+    });
+    controls.appendChild(fileInput);
+
+    const uploadBtn = makeEl(doc, "button", "aspfp-btn aspfp-btn-sm", "Upload Image");
+    uploadBtn.type = "button";
+    uploadBtn.id = "aspfpUserUploadBtn";
+    uploadBtn.disabled = _userBusy;
+    uploadBtn.addEventListener("click", function () {
+      if (typeof fileInput.click === "function") fileInput.click();
+    });
+    controls.appendChild(uploadBtn);
+
+    const promptInput = doc.createElement("input");
+    promptInput.type = "text";
+    promptInput.id = "aspfpUserPromptInput";
+    promptInput.className = "aspfp-user-prompt-input";
+    promptInput.placeholder = "Optional portrait cues (e.g. glasses, warm studio light)…";
+    promptInput.maxLength = MAX_USER_PROMPT_CHARS;
+    promptInput.autocomplete = "off";
+    promptInput.disabled = _userBusy;
+    promptInput.value = _userPromptDraft;
+    promptInput.addEventListener("input", function () {
+      _userPromptDraft = String(promptInput.value || "");
+    });
+    controls.appendChild(promptInput);
+
+    const genBtn = makeEl(
+      doc,
+      "button",
+      "aspfp-btn aspfp-btn-primary aspfp-btn-sm",
+      _userBusy ? "Working…" : "Generate Portrait"
+    );
+    genBtn.type = "button";
+    genBtn.id = "aspfpUserGenBtn";
+    genBtn.disabled = _userBusy;
+    genBtn.addEventListener("click", function () {
+      generateUserAvatar(promptInput.value);
+    });
+    controls.appendChild(genBtn);
+
+    const resetBtn = makeEl(doc, "button", "aspfp-btn aspfp-btn-sm", "Reset to Default");
+    resetBtn.type = "button";
+    resetBtn.id = "aspfpUserResetBtn";
+    resetBtn.disabled = _userBusy || !ready;
+    resetBtn.addEventListener("click", function () {
+      resetUserAvatar();
+    });
+    controls.appendChild(resetBtn);
+
+    card.appendChild(controls);
+
+    const statusEl = makeEl(
+      doc,
+      "div",
+      "aspfp-inline-msg" + (_userStatusKind ? (" is-" + _userStatusKind) : ""),
+      _userStatusMsg
+    );
+    statusEl.setAttribute("id", "aspfpUserStatus");
+    statusEl.setAttribute("role", "status");
+    statusEl.setAttribute("aria-live", "polite");
+    card.appendChild(statusEl);
+
+    return card;
+  }
+
   function removeStyleWord(word) {
     const target = sanitizeStyleWord(word);
     if (!target) return Promise.resolve({ ok: false });
@@ -1005,9 +1348,55 @@
     }
   }
 
+  function applyUserAvatar(doc) {
+    const d = doc || docOf();
+    if (!d || typeof d.querySelectorAll !== "function") return;
+    const nodes = d.querySelectorAll(USER_AVATAR_SELECTOR);
+    const ready = hasUserAvatar();
+    const src = ready ? resolveUserAvatarSrc() : "";
+
+    for (let i = 0; i < nodes.length; i += 1) {
+      const node = nodes[i];
+      if (!node || (node.closest && node.closest("#" + MOUNT_ID))) continue;
+      if (!ready || !src) {
+        if (node.classList) {
+          node.classList.remove("has-aspfp-img");
+          node.classList.remove("has-aspfp-user-img");
+        }
+        const stale = typeof node.querySelector === "function" ? node.querySelector(".aspfp-user-img") : null;
+        if (stale && stale.parentNode) stale.parentNode.removeChild(stale);
+        continue;
+      }
+      let img = typeof node.querySelector === "function" ? node.querySelector(".aspfp-user-img") : null;
+      if (!img) {
+        img = d.createElement("img");
+        img.className = "aspfp-img aspfp-user-img";
+        img.alt = "Your profile picture";
+        img.setAttribute("loading", "lazy");
+        img.setAttribute("decoding", "async");
+        img.setAttribute("data-aspfp-user-img", "1");
+        img.addEventListener("error", function () {
+          _userImgFailed = true;
+          if (img.parentNode) img.parentNode.removeChild(img);
+          if (node.classList) {
+            node.classList.remove("has-aspfp-img");
+            node.classList.remove("has-aspfp-user-img");
+          }
+        });
+        node.appendChild(img);
+      }
+      if (img.getAttribute("src") !== src) img.setAttribute("src", src);
+      if (node.classList) {
+        node.classList.add("has-aspfp-img");
+        node.classList.add("has-aspfp-user-img");
+      }
+    }
+  }
+
   function applyLiveAvatars(doc) {
     const d = doc || docOf();
     if (!d || typeof d.querySelectorAll !== "function") return;
+    applyUserAvatar(d);
     const nodes = d.querySelectorAll(AVATAR_SELECTOR);
     const enabled = Boolean(_config.alpha_auto_pfp_enabled);
 
@@ -1214,17 +1603,24 @@
     const w = winOf();
     if (!_observer && w && typeof w.MutationObserver === "function" && doc.body) {
       _observer = new w.MutationObserver(function (mutations) {
-        if (!_config.alpha_auto_pfp_enabled) return;
+        const checkAlpha = Boolean(_config.alpha_auto_pfp_enabled);
+        const checkUser = hasUserAvatar();
+        if (!checkAlpha && !checkUser) return;
         for (let i = 0; i < mutations.length; i += 1) {
           const added = mutations[i].addedNodes;
           if (!added || !added.length) continue;
           for (let j = 0; j < added.length; j += 1) {
             const n = added[j];
             if (!n || n.nodeType !== 1 || isOwnMutationNode(n)) continue;
-            if (
+            const userMatch = checkUser && (
+              (n.matches && n.matches(USER_AVATAR_SELECTOR)) ||
+              (typeof n.querySelector === "function" && n.querySelector(USER_AVATAR_SELECTOR))
+            );
+            const alphaMatch = checkAlpha && (
               (n.matches && n.matches(AVATAR_SELECTOR)) ||
               (typeof n.querySelector === "function" && n.querySelector(AVATAR_SELECTOR))
-            ) {
+            );
+            if (userMatch || alphaMatch) {
               scheduleRefresh();
               return;
             }
@@ -1238,7 +1634,8 @@
 
     if (!_configLoaded && !(opts && opts.skipFetch)) {
       loadConfig();
-    } else if (_config.alpha_auto_pfp_enabled) {
+      fetchUserAvatarMeta(false);
+    } else {
       applyLiveAvatars(doc);
     }
 
@@ -1283,6 +1680,13 @@
     _statusKind = "";
     _chipMsg = "";
     _chipKind = "";
+    _userMeta = null;
+    _userMetaInFlight = null;
+    _userImgFailed = false;
+    _userBusy = false;
+    _userStatusMsg = "";
+    _userStatusKind = "";
+    _userPromptDraft = "";
     _cfg = { doc: null, win: null, getState: null, fetchImpl: null };
     _booted = false;
   }
@@ -1303,6 +1707,8 @@
   return {
     MOUNT_ID: MOUNT_ID,
     TOOLTIP_ID: TOOLTIP_ID,
+    USER_HANDLE: USER_HANDLE,
+    USER_AVATAR_SELECTOR: USER_AVATAR_SELECTOR,
     MAX_STYLE_WORDS: MAX_STYLE_WORDS,
     MAX_STYLE_WORD_CHARS: MAX_STYLE_WORD_CHARS,
     esc: esc,
@@ -1314,14 +1720,20 @@
     getConfig: getConfig,
     getSelfDescription: getSelfDescription,
     hasAvailableAvatar: hasAvailableAvatar,
+    hasUserAvatar: hasUserAvatar,
     renderAvatarTooltipHtml: renderAvatarTooltipHtml,
     loadConfig: loadConfig,
     patchConfig: patchConfig,
     fetchAlphaMeta: fetchAlphaMeta,
+    fetchUserAvatarMeta: fetchUserAvatarMeta,
+    uploadUserAvatar: uploadUserAvatar,
+    generateUserAvatar: generateUserAvatar,
+    resetUserAvatar: resetUserAvatar,
     regenerateAlpha: regenerateAlpha,
     regenerateAll: regenerateAll,
     removeStyleWord: removeStyleWord,
     renderSettingsCard: renderSettingsCard,
+    applyUserAvatar: applyUserAvatar,
     applyLiveAvatars: applyLiveAvatars,
     refresh: refresh,
     init: init,

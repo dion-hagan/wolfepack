@@ -64,16 +64,22 @@ __all__ = [
     "DEFAULT_AVATAR_CONFIG_PATH",
     "DEFAULT_AVATARS_DIR",
     "DEFAULT_CONFIG",
+    "HUMAN_AVATAR_HANDLE",
     "MAX_CONCURRENT_LIMIT",
     "MAX_STYLE_WORDS",
     "MAX_STYLE_WORD_CHARS",
+    "MAX_UPLOAD_IMAGE_BYTES",
+    "MAX_USER_PROMPT_CHARS",
     "PROVIDER_NANO_BANANA",
     "AvatarPipelineError",
     "AvatarProviderForbiddenError",
     "assert_provider_allowed",
     "avatar_exists",
+    "delete_avatar",
     "derive_alpha_pfp_prompt",
+    "derive_human_pfp_prompt",
     "generate_alpha_avatar",
+    "generate_human_avatar",
     "get_avatar_config",
     "get_avatar_meta",
     "get_avatar_path",
@@ -85,6 +91,8 @@ __all__ = [
     "run_rate_limited_backfill",
     "sanitize_style_words",
     "save_config",
+    "save_uploaded_avatar",
+    "validate_uploaded_image_bytes",
 ]
 
 
@@ -158,6 +166,20 @@ _MAX_RAW_IMAGE_BYTES: int = 25 * 1024 * 1024
 
 #: RIFF....WEBP: enough to recognise a WebP without decoding it.
 _WEBP_MAGIC = b"RIFF"
+
+#: Reserved handle for the Human / CEO custom profile picture (wp-l4a.9).
+HUMAN_AVATAR_HANDLE = "human"
+
+#: Strict decoded byte cap for human-uploaded profile pictures (5 MiB).
+MAX_UPLOAD_IMAGE_BYTES = 5 * 1024 * 1024
+
+#: Upper bound for optional human portrait prompt / persona text.
+MAX_USER_PROMPT_CHARS = 240
+
+#: Allowed MIME types for human-uploaded profile pictures.
+_ALLOWED_UPLOAD_MIMES = frozenset({"image/png", "image/jpeg", "image/jpg", "image/webp"})
+_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+_JPEG_MAGIC = b"\xff\xd8\xff"
 
 
 class AvatarPipelineError(ValueError):
@@ -1185,6 +1207,7 @@ def generate_alpha_avatar(
     force: bool = False,
     generator_fn: Callable[..., dict] | None = None,
     style_words: Sequence[str] | None = None,
+    prompt_override: str | None = None,
 ) -> dict[str, Any]:
     """Generate (or serve from cache) one Alpha's 512x512 WebP avatar.
 
@@ -1229,7 +1252,7 @@ def generate_alpha_avatar(
     styles = sanitize_style_words(
         style_words if style_words is not None else config["style_words"]
     )
-    prompt = derive_alpha_pfp_prompt(alpha_rec or {}, styles)
+    prompt = str(prompt_override).strip() if prompt_override else derive_alpha_pfp_prompt(alpha_rec or {}, styles)
     generate = generator_fn or default_generator
 
     # Pre-lock fast-fail (wp-l4a.5): the real default generator cannot render
@@ -1326,6 +1349,192 @@ def generate_alpha_avatar(
         "meta": meta,
         "cached": False,
     }
+
+
+# ---------------------------------------------------------------------------
+# Human / CEO profile picture helpers (wp-l4a.9)
+# ---------------------------------------------------------------------------
+
+
+def _ensure_safe_avatar_target(handle: str) -> tuple[pathlib.Path, pathlib.Path, str | None]:
+    """Return ``(avatar_path, meta_path, error)`` rejecting symlinks or escapes."""
+    avatars_dir = get_avatars_dir()
+    if avatars_dir.is_symlink():
+        return avatars_dir, avatars_dir, "avatars directory must not be a symlink"
+    out_path = get_avatar_path(handle)
+    meta_path = get_avatar_meta_path(handle)
+    if out_path.is_symlink() or meta_path.is_symlink():
+        return out_path, meta_path, "avatar path must not be a symlink"
+    try:
+        base_resolved = avatars_dir.resolve()
+        out_resolved = out_path.resolve()
+        meta_resolved = meta_path.resolve()
+        if out_resolved.parent != base_resolved or meta_resolved.parent != base_resolved:
+            return out_path, meta_path, "avatar path escapes avatars directory"
+    except OSError:
+        return out_path, meta_path, "could not resolve avatar path"
+    return out_path, meta_path, None
+
+
+def validate_uploaded_image_bytes(
+    data: bytes,
+    *,
+    source_mime: str | None = None,
+) -> tuple[str | None, str | None, str | None]:
+    """Validate uploaded image bytes strictly by size + magic header.
+
+    Returns ``(ext, err_code, err_msg)`` where *ext* is one of ``.png``,
+    ``.jpg``, ``.webp`` on success. Never trusts filename or MIME alone;
+    rejects SVG, HTML, scripts, corrupted headers, and payloads > 5 MiB.
+    """
+    if source_mime is not None and str(source_mime).strip():
+        norm_mime = str(source_mime).strip().lower().split(";", 1)[0].strip()
+        if norm_mime not in _ALLOWED_UPLOAD_MIMES:
+            return (
+                None,
+                "unsupported_image_type",
+                "Only PNG, JPEG, and WebP images are allowed (SVG/HTML/other types are rejected).",
+            )
+    if not isinstance(data, (bytes, bytearray)) or len(data) == 0:
+        return None, "invalid_image_data", "Uploaded image is empty."
+    if len(data) > MAX_UPLOAD_IMAGE_BYTES:
+        return (
+            None,
+            "image_too_large",
+            f"Uploaded image exceeds the {MAX_UPLOAD_IMAGE_BYTES // (1024 * 1024)} MB limit.",
+        )
+    head = bytes(data[:16])
+    if head.startswith(_PNG_MAGIC):
+        return ".png", None, None
+    if head.startswith(_JPEG_MAGIC):
+        return ".jpg", None, None
+    if len(head) >= 12 and head[:4] == _WEBP_MAGIC and head[8:12] == b"WEBP":
+        return ".webp", None, None
+    return (
+        None,
+        "unsupported_image_type",
+        "Unsupported or corrupted image file. Only valid PNG, JPEG, and WebP files are accepted.",
+    )
+
+
+def save_uploaded_avatar(
+    handle: str,
+    data: bytes,
+    *,
+    source_mime: str | None = None,
+) -> dict[str, Any]:
+    """Validate, normalize to 512x512 WebP, and atomically persist an uploaded avatar."""
+    norm_handle = normalize_handle(handle)
+    ext, err_code, err_msg = validate_uploaded_image_bytes(data, source_mime=source_mime)
+    if ext is None:
+        return {"ok": False, "handle": norm_handle, "code": err_code or "invalid_image_data", "error": err_msg or "invalid image"}
+
+    out_path, meta_path, path_err = _ensure_safe_avatar_target(norm_handle)
+    if path_err is not None:
+        return {"ok": False, "handle": norm_handle, "code": "invalid_path", "error": path_err}
+
+    stage_dir = pathlib.Path(tempfile.mkdtemp(prefix="avatar-upload-"))
+    raw_path = stage_dir / f"upload{ext}"
+    try:
+        raw_path.write_bytes(bytes(data))
+        encoded = _encode_webp(raw_path, out_path, AVATAR_SIZE)
+        if not encoded.get("ok"):
+            return {
+                "ok": False,
+                "handle": norm_handle,
+                "code": str(encoded.get("code") or "generation_failed"),
+                "error": str(encoded.get("error") or "could not encode uploaded image to WebP"),
+            }
+    finally:
+        shutil.rmtree(stage_dir, ignore_errors=True)
+
+    try:
+        stat = out_path.stat()
+    except OSError as exc:
+        return {"ok": False, "handle": norm_handle, "code": "generation_failed", "error": f"saved avatar missing: {exc}"}
+
+    meta = {
+        "handle": norm_handle,
+        "source": "upload",
+        "provider": "human_upload",
+        "prompt": "Custom uploaded profile picture",
+        "style_words": [],
+        "size": AVATAR_SIZE,
+        "encoder": encoded.get("encoder"),
+        "generated_at": _utc_now_iso(),
+        "sha256": _sha256_file(out_path),
+        "bytes": stat.st_size,
+        "path": str(out_path),
+    }
+    _write_meta(norm_handle, meta)
+    return {
+        "ok": True,
+        "handle": norm_handle,
+        "path": str(out_path),
+        "meta_path": str(meta_path),
+        "meta": meta,
+    }
+
+
+def delete_avatar(handle: str) -> dict[str, Any]:
+    """Safely delete a cached avatar and its metadata sidecar."""
+    norm_handle = normalize_handle(handle)
+    out_path, meta_path, path_err = _ensure_safe_avatar_target(norm_handle)
+    if path_err is not None:
+        return {"ok": False, "handle": norm_handle, "code": "invalid_path", "error": path_err}
+    deleted = False
+    for target in (out_path, meta_path):
+        try:
+            if target.exists():
+                target.unlink()
+                deleted = True
+        except OSError as exc:
+            return {"ok": False, "handle": norm_handle, "code": "delete_failed", "error": f"could not remove avatar: {exc}"}
+    return {"ok": True, "handle": norm_handle, "deleted": deleted}
+
+
+def _sanitize_user_prompt(raw: Any) -> str:
+    if raw is None:
+        return ""
+    text = _HTML_TAG_RE.sub(" ", str(raw))
+    text = "".join(" " if (ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F) else ch for ch in text)
+    text = _WS_RE.sub(" ", text).strip()
+    return text[:MAX_USER_PROMPT_CHARS].strip()
+
+
+def derive_human_pfp_prompt(user_prompt: str = "", style_words: Sequence[str] = ()) -> str:
+    """Build a Nano Banana portrait prompt for the Human / CEO profile picture."""
+    clean_prompt = _sanitize_user_prompt(user_prompt)
+    styles = sanitize_style_words(style_words)
+    parts = ["Square editorial portrait avatar for the human CEO / creative director."]
+    if clean_prompt:
+        parts.append(f"Persona & visual cues: {clean_prompt}.")
+    if styles:
+        parts.append("Aesthetic style: " + ", ".join(styles) + ".")
+    parts.append("Clean centered head-and-shoulders framing, expressive lighting, no text, no watermark.")
+    return " ".join(parts)
+
+
+def generate_human_avatar(
+    user_prompt: str = "",
+    *,
+    style_words: Sequence[str] | None = None,
+    generator_fn: Callable[..., dict] | None = None,
+) -> dict[str, Any]:
+    """Generate the Human / CEO avatar via the $0 Antigravity Nano Banana pipeline."""
+    _, _, path_err = _ensure_safe_avatar_target(HUMAN_AVATAR_HANDLE)
+    if path_err is not None:
+        return {"ok": False, "handle": HUMAN_AVATAR_HANDLE, "code": "invalid_path", "error": path_err}
+    config = load_config()
+    styles = sanitize_style_words(style_words if style_words is not None else config["style_words"])
+    prompt = derive_human_pfp_prompt(user_prompt, styles)
+    return generate_alpha_avatar(
+        {"handle": HUMAN_AVATAR_HANDLE, "name": "Human", "role": "CEO"},
+        force=True,
+        generator_fn=generator_fn,
+        style_words=styles,
+        prompt_override=prompt,
+    )
 
 
 # ---------------------------------------------------------------------------

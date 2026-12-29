@@ -576,12 +576,145 @@
   color: var(--muted);
 }
 
+/* --- Human / CEO Profile Picture Card (wp-l4a.9) --- */
+.aspfp-user-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  margin-bottom: 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+}
+
+.aspfp-user-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.aspfp-user-preview {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 56px;
+  height: 56px;
+  min-width: 56px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 20px;
+  font-weight: 700;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.aspfp-user-preview img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 20%;
+  border-radius: 999px;
+  display: block;
+}
+
+.aspfp-user-meta {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.aspfp-user-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.aspfp-user-sub {
+  margin: 2px 0 0;
+  font-size: 11.5px;
+  color: var(--dim);
+  line-height: 1.4;
+}
+
+.aspfp-user-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.aspfp-user-prompt-input {
+  flex: 1 1 200px;
+  min-width: 160px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  outline: none;
+  transition: border-color 120ms ease;
+}
+
+.aspfp-user-prompt-input:focus {
+  border-color: var(--accent, var(--claude));
+}
+
+.aspfp-user-prompt-input::placeholder {
+  color: var(--dim);
+}
+
+.aspfp-user-prompt-input:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.aspfp-user-file-input {
+  display: none;
+}
+
+.epfp-user-avatar.has-aspfp-user-img,
+.td-user-avatar.has-aspfp-user-img {
+  position: relative !important;
+  overflow: hidden !important;
+  border-radius: 999px !important;
+  color: transparent !important;
+  font-size: 0 !important;
+}
+
+.aspfp-user-img {
+  object-fit: cover;
+  object-position: center 20%;
+}
+
 /* --- Responsive: Tablet & Mobile --- */
 @media (max-width: 640px) {
   .aspfp-card-head {
     flex-direction: column;
     align-items: flex-start;
     gap: 8px;
+  }
+
+  .aspfp-user-head {
+    flex-wrap: wrap;
+  }
+
+  .aspfp-user-controls {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .aspfp-user-controls .aspfp-btn {
+    width: 100%;
   }
 
   .aspfp-row {

@@ -38,11 +38,14 @@ than Antigravity Nano Banana, and the message is passed through verbatim.
 
 from __future__ import annotations
 
+import base64
+import re
 import urllib.parse
 
 import avatar_pipeline as _ap
 
 __all__ = [
+    "handle_delete_avatar",
     "handle_get_avatar",
     "handle_patch_avatar",
     "handle_post_avatar",
@@ -55,6 +58,8 @@ _AVATAR_CACHE_CONTROL = "public, max-age=3600"
 
 _CONFIG_SEGMENT = "avatar-config"
 _REGENERATE_ALL_SEGMENT = "regenerate-all"
+_DATA_URL_RE = re.compile(r"^data:([^;,]+);base64,(.*)$", re.IGNORECASE | re.DOTALL)
+_MAX_UPLOAD_JSON_BYTES = 8_000_000
 
 
 # ---------------------------------------------------------------------------
@@ -121,6 +126,27 @@ def _is_regenerate_all_shape(parts) -> bool:
     )
 
 
+def _is_human_action_shape(parts, action: str) -> bool:
+    """True for ``api/alphas/human/avatar/<action>`` (len 5)."""
+    return (
+        len(parts) == 5
+        and [str(p) for p in parts[:2]] == ["api", "alphas"]
+        and _seg(parts, 2).strip().lower() == _ap.HUMAN_AVATAR_HANDLE
+        and str(parts[3]) == "avatar"
+        and str(parts[4]) == action
+    )
+
+
+def _is_human_avatar_shape(parts) -> bool:
+    """True for ``api/alphas/human/avatar`` (len 4)."""
+    return (
+        len(parts) == 4
+        and [str(p) for p in parts[:2]] == ["api", "alphas"]
+        and _seg(parts, 2).strip().lower() == _ap.HUMAN_AVATAR_HANDLE
+        and str(parts[3]) == "avatar"
+    )
+
+
 def _demo_mode(srv) -> bool:
     """The server's demo-mode flag (``srv`` is the lazily-passed ``server`` module)."""
     return bool(getattr(srv, "DEMO_MODE", False))
@@ -180,8 +206,11 @@ def _send_pipeline_error(handler, outcome: dict) -> None:
                 "webp_encoder_unavailable", "generation_timeout"):
         handler._json(503, {"ok": False, "error": error, "code": code})
         return
+    if code in ("image_too_large",):
+        handler._json(413, {"ok": False, "error": error, "code": code})
+        return
     if code in ("openrouter_image_gen_forbidden", "invalid_handle", "too_many_style_words",
-                "invalid_body"):
+                "invalid_body", "unsupported_image_type", "invalid_image_data", "invalid_path"):
         handler._json(400, {"ok": False, "error": error, "code": code})
         return
     handler._json(500, {"ok": False, "error": error, "code": code})
@@ -398,14 +427,180 @@ def handle_patch_avatar(handler, path: str, parts: list, query, *, srv=None) -> 
 # ---------------------------------------------------------------------------
 
 
-def handle_post_avatar(handler, path: str, parts: list, query, *, srv=None) -> bool:
-    """Regenerate one Alpha's avatar, or sweep a gentle batch of missing ones.
+def _decode_upload_payload(payload: dict) -> tuple[bytes | None, str | None, int, dict | None]:
+    """Decode base64 image payload from ``data_url`` or ``data`` + ``mime``."""
+    data_url = payload.get("data_url")
+    raw_b64 = ""
+    mime = None
+    if isinstance(data_url, str) and data_url.strip():
+        match = _DATA_URL_RE.match(data_url.strip())
+        if not match:
+            return None, None, 400, {
+                "ok": False,
+                "code": "unsupported_image_type",
+                "error": "data_url must be a valid base64 data URL for PNG, JPEG, or WebP.",
+            }
+        mime = match.group(1).strip().lower()
+        raw_b64 = match.group(2)
+    elif isinstance(payload.get("data"), str) and payload.get("data").strip():
+        raw_b64 = payload.get("data").strip()
+        raw_mime = payload.get("mime") or payload.get("content_type")
+        mime = str(raw_mime).strip().lower() if isinstance(raw_mime, str) and raw_mime.strip() else None
+    else:
+        return None, None, 400, {
+            "ok": False,
+            "code": "invalid_image_data",
+            "error": "provide data_url or base64 data for the uploaded image",
+        }
 
-    ``server.py`` calls this *before* its generic body read (both routes are
-    meaningful with an empty body), so this handler reads the optional JSON
-    itself. ``do_POST`` has already run ``_enforce_mutation_auth``, which
-    requires an authenticated Human or agent caller before either branch runs.
+    compact = "".join(raw_b64.split())
+    # Fast reject before base64 decoding if obviously over 5 MiB decoded.
+    if (len(compact) * 3) // 4 > _ap.MAX_UPLOAD_IMAGE_BYTES + 4:
+        return None, None, 413, {
+            "ok": False,
+            "code": "image_too_large",
+            "error": f"Uploaded image exceeds the {_ap.MAX_UPLOAD_IMAGE_BYTES // (1024 * 1024)} MB limit.",
+        }
+    try:
+        decoded = base64.b64decode(compact, validate=True)
+    except (ValueError, base64.binascii.Error):
+        return None, None, 400, {
+            "ok": False,
+            "code": "invalid_image_data",
+            "error": "Malformed base64 image payload.",
+        }
+    if len(decoded) > _ap.MAX_UPLOAD_IMAGE_BYTES:
+        return None, None, 413, {
+            "ok": False,
+            "code": "image_too_large",
+            "error": f"Uploaded image exceeds the {_ap.MAX_UPLOAD_IMAGE_BYTES // (1024 * 1024)} MB limit.",
+        }
+    return decoded, mime, 200, None
+
+
+def _handle_human_upload(handler, srv) -> None:
+    if _demo_mode(srv):
+        handler._drain_unread_body(max_bytes=_MAX_UPLOAD_JSON_BYTES)
+        handler._json(403, {"ok": False, "error": "Avatar upload is disabled in demo mode"})
+        return
+    caller = handler._require_human_caller(
+        agent_code="human_approval_required",
+        agent_msg="Uploading the human profile picture is restricted to Human/CEO",
+        drain_body=True,
+    )
+    if caller is None:
+        return
+    try:
+        content_length = int(handler.headers.get("Content-Length") or 0)
+    except (TypeError, ValueError):
+        content_length = 0
+    if content_length > _MAX_UPLOAD_JSON_BYTES:
+        try:
+            handler._drain_unread_body(max_bytes=_MAX_UPLOAD_JSON_BYTES)
+        except Exception:
+            pass
+        handler._json(413, {
+            "ok": False,
+            "code": "image_too_large",
+            "error": f"Uploaded image exceeds the {_ap.MAX_UPLOAD_IMAGE_BYTES // (1024 * 1024)} MB limit.",
+        })
+        return
+    try:
+        payload = handler._read_json_body(max_bytes=_MAX_UPLOAD_JSON_BYTES)
+    except (ValueError, UnicodeDecodeError):
+        handler._json(400, {"ok": False, "error": "invalid JSON body", "code": "invalid_body"})
+        return
+    if not isinstance(payload, dict):
+        handler._json(400, {"ok": False, "error": "body must be a JSON object", "code": "invalid_body"})
+        return
+    raw_bytes, mime, status, err_body = _decode_upload_payload(payload)
+    if err_body is not None or raw_bytes is None:
+        handler._json(status, err_body or {"ok": False, "code": "invalid_image_data", "error": "invalid image"})
+        return
+    outcome = _ap.save_uploaded_avatar(_ap.HUMAN_AVATAR_HANDLE, raw_bytes, source_mime=mime)
+    if not outcome.get("ok"):
+        _send_pipeline_error(handler, outcome)
+        return
+    handler._json(200, {"ok": True, **outcome})
+
+
+def _handle_human_regenerate(handler, srv) -> None:
+    if _demo_mode(srv):
+        handler._drain_unread_body()
+        handler._json(403, {"ok": False, "error": "Avatar generation is disabled in demo mode"})
+        return
+    caller = handler._require_human_caller(
+        agent_code="human_approval_required",
+        agent_msg="Generating the human profile picture is restricted to Human/CEO",
+        drain_body=True,
+    )
+    if caller is None:
+        return
+    payload = _read_optional_body(handler)
+    if not isinstance(payload, dict):
+        payload = {}
+    style_words, style_err = _validate_style_override(payload)
+    if style_err is not None:
+        handler._json(400, style_err)
+        return
+    prompt = str(payload.get("prompt") or "")
+    try:
+        outcome = _ap.generate_human_avatar(prompt, style_words=style_words)
+    except _ap.AvatarProviderForbiddenError as exc:
+        handler._json(400, {"ok": False, "error": str(exc),
+                            "code": "openrouter_image_gen_forbidden"})
+        return
+    if not outcome.get("ok"):
+        _send_pipeline_error(handler, outcome)
+        return
+    handler._json(200, {"ok": True, **outcome})
+
+
+def _handle_human_reset(handler, srv) -> None:
+    if _demo_mode(srv):
+        handler._drain_unread_body()
+        handler._json(403, {"ok": False, "error": "Resetting the human profile picture is disabled in demo mode"})
+        return
+    caller = handler._require_human_caller(
+        agent_code="human_approval_required",
+        agent_msg="Resetting the human profile picture is restricted to Human/CEO",
+        drain_body=True,
+    )
+    if caller is None:
+        return
+    outcome = _ap.delete_avatar(_ap.HUMAN_AVATAR_HANDLE)
+    if not outcome.get("ok"):
+        _send_pipeline_error(handler, outcome)
+        return
+    handler._json(200, {"ok": True, **outcome})
+
+
+def handle_delete_avatar(handler, path: str, parts: list, query, *, srv=None) -> bool:
+    """Handle ``DELETE /api/alphas/human/avatar`` (Human-only)."""
+    if not _is_human_avatar_shape(parts):
+        return False
+    _handle_human_reset(handler, srv)
+    return True
+
+
+def handle_post_avatar(handler, path: str, parts: list, query, *, srv=None) -> bool:
+    """Regenerate one Alpha's avatar, sweep a batch, or manage the human avatar.
+
+    ``server.py`` calls this *before* its generic body read (most routes are
+    meaningful with an empty body), so this handler reads the JSON itself.
+    ``do_POST`` has already run ``_enforce_mutation_auth``, which requires an
+    authenticated Human or agent caller before any branch runs.
     """
+    if _is_human_action_shape(parts, "upload"):
+        _handle_human_upload(handler, srv)
+        return True
+    if _is_human_action_shape(parts, "regenerate"):
+        _handle_human_regenerate(handler, srv)
+        return True
+    if _is_human_action_shape(parts, "reset"):
+        _handle_human_reset(handler, srv)
+        return True
+
     is_one = _is_regenerate_shape(parts)
     is_all = _is_regenerate_all_shape(parts)
     if not is_one and not is_all:
