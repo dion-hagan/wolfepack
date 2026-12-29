@@ -1,0 +1,203 @@
+/* Chat & Thread-Header PFP Polish (wp-l4a.8, Bridge brg_982dcaf74f part 1).
+ *
+ * At 100% browser zoom the generated PFPs in chat message rows and the thread
+ * header were too small to read facial detail. This sheet scales them
+ * generously while keeping every face framed cleanly:
+ *   - message avatars (.msg-avatar / .epfp-avatar / .epfp-user-avatar):
+ *     22px -> 38px, crisp 10px rounded square for emoji/initial fallbacks,
+ *     circular 999px when a generated portrait (.has-aspfp-img) fills them,
+ *     portrait crop object-position: center 20% so faces stay framed;
+ *   - thread-header avatar (.epfp-header-avatar): 28px -> 38px (36px at
+ *     <= 640px), margin-right 10px, balanced against the flex gap to the
+ *     thread title;
+ *   - avatar-to-name spacing (.msg-role-left gap): 8px -> 10px with crisp
+ *     vertical centering, and .msg-role margin-bottom balanced to 10px;
+ *   - sender name (.msg-sender-name): 12px -> 14px (weight 650, line-height
+ *     1.25) so the model badge and header title sit harmoniously beside the
+ *     larger avatars.
+ *
+ * Theme-safe stylesheet: geometry and typography only. Colors stay whatever
+ * the base rules already set from app CSS variables (--surface-2,
+ * --border-strong, --text, ...), so this sheet declares ZERO literal hex /
+ * rgb() / rgba() values and ZERO external URLs, and Dark plus Warm Parchment
+ * Light keep full parity by construction.
+ *
+ * Scope guards:
+ *   - Sidebar avatar polish belongs to wp-l4a.7 (sidebar-impeccable-polish.css,
+ *     emoji-pfp-picker.css, alpha-self-pfp.css are NOT edited here); this sheet
+ *     never targets .epfp-sidebar-avatar, roster or monogram avatars.
+ *   - Both Classic (html:not([data-layout="team-den"])) and Team Den
+ *     (html[data-layout="team-den"], the default layout) get upgraded chat
+ *     avatars, sender names, and spacing while keeping Slack-style grouping
+ *     ([data-team-grouped="1"]) intact.
+ *
+ * Linked from packages/wolfeden/index.html via a single <link> tag directly
+ * after alpha-self-pfp.css (Monolith Freeze §22, +1 line only).
+ */
+
+/* --- Chat message avatars: 22px -> 38px, crisp 10px rounded square --- */
+html:not([data-layout="team-den"]) .msg-role-left .msg-avatar,
+html:not([data-layout="team-den"]) .msg-role-left .epfp-avatar,
+html:not([data-layout="team-den"]) .msg-role-left .epfp-user-avatar {
+  box-sizing: border-box;
+  width: 38px;
+  height: 38px;
+  min-width: 38px;
+  border-radius: 10px;
+  font-size: 14px; /* initial-letter fallback; emoji override below */
+}
+
+/* Emoji fallbacks render larger inside the 38px slot. Generated portraits
+ * carry .has-aspfp-img, whose base rule zeroes the text so only the image
+ * shows; the circular shape is re-asserted below. */
+html:not([data-layout="team-den"]) .msg-role-left .msg-avatar.is-emoji {
+  font-size: 20px;
+}
+
+/* Generated portrait avatars stay perfectly circular at the larger size.
+ * alpha-self-pfp.css already forces 999px with !important; re-asserting here
+ * pins the spec for chat and header avatars alike. */
+html:not([data-layout="team-den"]) .msg-role-left .msg-avatar.has-aspfp-img,
+.header-left .epfp-header-avatar.has-aspfp-img {
+  border-radius: 999px;
+}
+
+/* Face framing: cover-crop from center-top (20%) so eyes and nose are never
+ * cut by the circular mask. Scoped to chat rows and the thread header only —
+ * sidebar portraits stay under wp-l4a.7's ownership. */
+html:not([data-layout="team-den"]) .msg-role-left .aspfp-img,
+.header-left .aspfp-img {
+  object-fit: cover;
+  object-position: center 20%;
+}
+
+/* --- Avatar-to-name spacing & crisp vertical centering --- */
+html:not([data-layout="team-den"]) .msg-role {
+  align-items: center;
+  margin-bottom: 10px;
+}
+
+html:not([data-layout="team-den"]) .msg-role-left {
+  align-items: center;
+  gap: 10px;
+}
+
+/* --- Sender name (Classic & Team Den): 12px -> 14px, one crisp line --- */
+.msg-sender-name {
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 1.25;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* --- Team Den layout (default): 34px -> 40px gutter avatar, 14px gap ---
+ * Prefixed with #threadInner to outrank the inline Team Den <style> block
+ * in index.html (which parses after this <link> tag) without !important. */
+html[data-layout="team-den"] #threadInner .msg-user:not(.msg-decision),
+html[data-layout="team-den"] #threadInner .msg-assistant,
+html[data-layout="team-den"] #threadInner .msg-agent {
+  padding-left: 68px;
+}
+
+html[data-layout="team-den"] #threadInner .msg-user:not(.msg-decision) .msg-avatar,
+html[data-layout="team-den"] #threadInner .msg-assistant .msg-avatar,
+html[data-layout="team-den"] #threadInner .msg-agent .msg-avatar {
+  left: 14px;
+  top: 7px;
+  width: 40px;
+  height: 40px;
+  min-width: 40px;
+  border-radius: 12px;
+  font-size: 15px;
+}
+
+html[data-layout="team-den"] #threadInner .msg-user:not(.msg-decision) .msg-avatar.is-emoji,
+html[data-layout="team-den"] #threadInner .msg-assistant .msg-avatar.is-emoji,
+html[data-layout="team-den"] #threadInner .msg-agent .msg-avatar.is-emoji {
+  font-size: 21px;
+}
+
+html[data-layout="team-den"] #threadInner .msg-user:not(.msg-decision) .msg-avatar.has-aspfp-img,
+html[data-layout="team-den"] #threadInner .msg-assistant .msg-avatar.has-aspfp-img,
+html[data-layout="team-den"] #threadInner .msg-agent .msg-avatar.has-aspfp-img {
+  border-radius: 999px;
+}
+
+html[data-layout="team-den"] #threadInner .msg-user:not(.msg-decision) .aspfp-img,
+html[data-layout="team-den"] #threadInner .msg-assistant .aspfp-img,
+html[data-layout="team-den"] #threadInner .msg-agent .aspfp-img {
+  object-fit: cover;
+  object-position: center 20%;
+}
+
+html[data-layout="team-den"] #threadInner .msg-role {
+  margin-bottom: 5px;
+}
+
+html[data-layout="team-den"] #threadInner .msg-role-left {
+  gap: 10px;
+  align-items: center;
+}
+
+/* Team Den compact density: 22px -> 30px avatar, 12px gap */
+html[data-layout="team-den"][data-density="compact"] #threadInner .msg-user:not(.msg-decision),
+html[data-layout="team-den"][data-density="compact"] #threadInner .msg-assistant,
+html[data-layout="team-den"][data-density="compact"] #threadInner .msg-agent {
+  padding-left: 54px;
+}
+
+html[data-layout="team-den"][data-density="compact"] #threadInner .msg-user:not(.msg-decision) .msg-avatar,
+html[data-layout="team-den"][data-density="compact"] #threadInner .msg-assistant .msg-avatar,
+html[data-layout="team-den"][data-density="compact"] #threadInner .msg-agent .msg-avatar {
+  left: 12px;
+  top: 4px;
+  width: 30px;
+  height: 30px;
+  min-width: 30px;
+}
+
+/* Team Den mobile (<= 720px): 30px -> 36px avatar, 12px gap */
+@media (max-width: 720px) {
+  html[data-layout="team-den"] #threadInner .msg-user:not(.msg-decision),
+  html[data-layout="team-den"] #threadInner .msg-assistant,
+  html[data-layout="team-den"] #threadInner .msg-agent {
+    padding-left: 58px;
+  }
+
+  html[data-layout="team-den"] #threadInner .msg-user:not(.msg-decision) .msg-avatar,
+  html[data-layout="team-den"] #threadInner .msg-assistant .msg-avatar,
+  html[data-layout="team-den"] #threadInner .msg-agent .msg-avatar {
+    left: 10px;
+    width: 36px;
+    height: 36px;
+    min-width: 36px;
+  }
+}
+
+/* --- Thread-header avatar: 28px -> 38px, balanced to the title --- */
+.header-left .epfp-header-avatar {
+  box-sizing: border-box;
+  width: 38px;
+  height: 38px;
+  min-width: 38px;
+  border-radius: 10px;
+  margin-right: 10px;
+  font-size: 14px; /* initial-letter fallback; emoji override below */
+}
+
+.header-left .epfp-header-avatar.is-emoji {
+  font-size: 20px;
+}
+
+/* Compact mobile (<= 640px): step the header avatar down slightly; the title
+ * row wraps there anyway, and chat avatars keep the full 38px. */
+@media (max-width: 640px) {
+  .header-left .epfp-header-avatar {
+    width: 36px;
+    height: 36px;
+    min-width: 36px;
+  }
+}
