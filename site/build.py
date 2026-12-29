@@ -4,7 +4,7 @@
 Zero-dependency Python 3.13 compiler that transforms `docs/wiki/*.md` and
 `docs/wiki/assets/*` directly into `site/dist/` with:
   - High-craft Mid-Century Nocturnal Editorial landing page (`/`)
-  - Complete `/blog` index + all 19 Engineering Blog posts (`/blog/<slug>`)
+  - Complete `/blog` index + all Engineering Blog posts (`/blog/<slug>`)
   - Complete `/docs` index + all 9 Wiki Architecture Docs (`/docs/<slug>`)
   - `/founder` origin story: eight years of Airbnb Production Infrastructure -> ADLC
   - All 50 self-hosted assets copied to `/assets/<file>`
@@ -67,6 +67,8 @@ _STORY_PUBLISH_DATES: dict[str, str] = {
     "18": "2026-12-28",
     "19": "2026-12-28",
     "20": "2026-12-28",
+    "21": "2026-12-29",
+    "22": "2026-12-29",
 }
 _DEFAULT_DOC_UPDATED_DATE = "2026-12-20"
 
@@ -1257,7 +1259,7 @@ def _extract_first_paragraph(md_text: str) -> str:
 def _discover_wiki_catalog(
     wiki_dir: pathlib.Path,
 ) -> tuple[list[BlogPost], list[DocPage], dict[str, str]]:
-    """Catalog all 19 Engineering Blog posts and 9 Wiki Architecture Docs from `docs/wiki/`."""
+    """Catalog all Engineering Blog posts and Wiki Architecture Docs from `docs/wiki/`."""
     all_md_files = {
         normalize_wiki_key(p.stem): p
         for p in sorted(wiki_dir.glob("*.md"))

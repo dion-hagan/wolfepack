@@ -67,4 +67,4 @@ When every Lead in your studio silently routes around a layer — and ships **19
 
 ---
 
-[← Previous: The Great De-Clauding](The-Great-De-Clauding) · [Engineering Blog Index](Blog)
+[← Previous: The Great De-Clauding](The-Great-De-Clauding) · [Engineering Blog Index](Blog) · [Next: PackGrid: Pooling Every Idle Machine →](PackGrid-Pooling-Every-Idle-Machine-Into-One-Local-AI-Studio)

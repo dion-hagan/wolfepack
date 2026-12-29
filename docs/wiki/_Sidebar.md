@@ -37,3 +37,5 @@
   - [18 · How to Think About Your Local System for AI Agents (Coming Soon)](How-to-Think-About-Your-Local-System-for-AI-Agents)
   - [19 · The Great De-Clauding](The-Great-De-Clauding)
   - [20 · The Pack That Optimized Itself: Hybrid Delegation](The-Pack-That-Optimized-Itself-Hybrid-Delegation)
+  - [21 · PackGrid: Pooling Every Idle Machine](PackGrid-Pooling-Every-Idle-Machine-Into-One-Local-AI-Studio)
+  - [22 · The WolfeDen Plugin System (Coming Soon)](The-WolfeDen-Plugin-System-Coming-Soon)

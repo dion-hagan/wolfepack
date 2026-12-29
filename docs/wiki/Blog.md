@@ -45,6 +45,16 @@ What happened when we drove weekly Claude usage to **`<0.1%`** while **speeding 
 
 Nobody told our Alphas to flatten the org chart — they did it on their own, and Dion didn't even notice until he spotted it live in the activity stream. Six days of telemetry revealed **`190` Pups and Reviewers and `0` Betas** over 48 hours across all three Lead Alphas (with Neon 7d quota at **`2.3%`** and Claude at **`1.0%`**), pushing us to formalize **Hybrid Delegation**: a `$0` 2-tier express lane for bounded work and a 3-tier Beta lane reserved for multi-PR epics.
 
+### 21 · [PackGrid: Pooling Every Idle Machine Into One Local AI Studio](PackGrid-Pooling-Every-Idle-Machine-Into-One-Local-AI-Studio)
+*Vision & Philosophy · 7 min read*
+
+Before renting another cloud token, why not pool the sleeping silicon already sitting on your desk? Live matched `Qwen4-35B-A3B` receipts (`3/3 OK`) pairing a Windows RTX 5090 (**`358.7` / `528.7 tok/s`**, **`1.203x`**) over private Tailscale with an Apple M4 Pro 48 GB (**`40.1` / `64.5 tok/s`**, **`1.210x`**, zero swap thrash, lifting solo capacity from **`4 → 6` `$0` local slots** via zero-flag `howl node` commands) — plus an honest blueprint for the multi-device **PackGrid** home and community compute co-op ahead.
+
+### 22 · [The WolfeDen Plugin System (Coming Soon)](The-WolfeDen-Plugin-System-Coming-Soon)
+*Platform Architecture & Extensibility · Coming Soon (`v1.4.0`) · 7 min read*
+
+**Coming soon — not released yet.** A candid preview of WolfeDen's upcoming `v1.4.0` plugin architecture: **4-Zone physical separation**, the **5-layer extension ladder (`L0 → L4`)**, subprocess-RPC containment with **`standby_degraded`** hardware grace and **30s firmware-style A/B rollback**, a one-sitting first-plugin walkthrough, six concrete plugin ideas, an equal-weight ledger of real v1 trade-offs, and how local studio tweaks graduate upstream through a **3-gate secret scrubber**.
+
 ---
 
 ## Vision & Philosophy

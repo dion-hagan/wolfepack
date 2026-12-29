@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 470" role="img" aria-label="Dark editorial diagram of the upcoming v1.4.0 WolfeDen plugin system. Left: four isolation zones — Zone A core repo, never edited by plugins; Zone B portable plugin package, the only exportable unit; Zone C host-local state, never exported; Zone D OS secret vault, reached only over a private stdio init RPC. Right: the five-layer extension ladder from declarative themes at L0 to escape-hatch overlays at L4, with subprocess-RPC containment, three-state plugin health (ok, standby_degraded, quarantined), and thirty-second A/B generation rollback.">
+  <!-- Outer Editorial Dark Canvas -->
+  <rect width="900" height="470" rx="16" fill="#181512"/>
+  <text x="450" y="32" text-anchor="middle" fill="#f3ece4" font-size="18" font-weight="700" font-family="system-ui, -apple-system, sans-serif">The WolfeDen Plugin System — v1 Architecture</text>
+  <text x="450" y="52" text-anchor="middle" fill="#a89d90" font-size="11.5" font-family="system-ui, -apple-system, sans-serif">Coming Soon (v1.4.0) · 4 isolated zones · 5 extension layers · firmware-style A/B rollback</text>
+
+  <!-- ============ LEFT PANEL: 4-ZONE ISOLATION ============ -->
+  <rect x="24" y="64" width="414" height="356" rx="12" fill="#201c18" stroke="#3a332b" stroke-width="1.2"/>
+  <text x="40" y="88" fill="#e89c52" font-size="11.5" font-weight="700" font-family="ui-monospace, monospace">4-ZONE ISOLATION</text>
+
+  <!-- Zone A -->
+  <rect x="40" y="98" width="382" height="66" rx="8" fill="#26201a" stroke="#3a332b" stroke-width="1"/>
+  <text x="54" y="118" fill="#f3ece4" font-size="10.5" font-weight="700" font-family="ui-monospace, monospace">ZONE A · CORE REPO</text>
+  <text x="54" y="135" fill="#dfd5ca" font-size="10" font-family="system-ui, -apple-system, sans-serif">Tracked core + contract registries</text>
+  <text x="54" y="151" fill="#a89d90" font-size="9.8" font-family="system-ui, -apple-system, sans-serif">Never edited by plugins — zero-touch</text>
+
+  <!-- Zone B -->
+  <rect x="40" y="172" width="382" height="66" rx="8" fill="#282118" stroke="#e89c52" stroke-width="1.2"/>
+  <text x="54" y="192" fill="#f3ece4" font-size="10.5" font-weight="700" font-family="ui-monospace, monospace">ZONE B · PORTABLE PLUGIN PACKAGE</text>
+  <text x="54" y="209" fill="#dfd5ca" font-size="10" font-family="system-ui, -apple-system, sans-serif">~/.wolfepack/plugins/&lt;id&gt;/ — the ONLY exportable unit</text>
+  <text x="54" y="225" fill="#f3c58f" font-size="9.5" font-weight="700" font-family="ui-monospace, monospace">3-GATE SCRUBBED BEFORE ANY EXPORT</text>
+
+  <!-- Zone C -->
+  <rect x="40" y="246" width="382" height="66" rx="8" fill="#221e19" stroke="#3a332b" stroke-width="1"/>
+  <text x="54" y="266" fill="#f3ece4" font-size="10.5" font-weight="700" font-family="ui-monospace, monospace">ZONE C · HOST-LOCAL STATE</text>
+  <text x="54" y="283" fill="#dfd5ca" font-size="10" font-family="system-ui, -apple-system, sans-serif">~/.wolfepack/local/ — config, state, logs, snapshots</text>
+  <text x="54" y="299" fill="#a89d90" font-size="9.8" font-family="system-ui, -apple-system, sans-serif">Never exported · denied to migration Pups</text>
+
+  <!-- Zone D -->
+  <rect x="40" y="320" width="382" height="66" rx="8" fill="#2a1b1b" stroke="#e06c65" stroke-width="1.2"/>
+  <text x="54" y="340" fill="#f29b95" font-size="10.5" font-weight="700" font-family="ui-monospace, monospace">ZONE D · OS SECRET VAULT</text>
+  <text x="54" y="357" fill="#dfd5ca" font-size="10" font-family="system-ui, -apple-system, sans-serif">Windows DPAPI / macOS Keychain / Linux Secret Service</text>
+  <text x="54" y="373" fill="#b8aea2" font-size="9.8" font-family="system-ui, -apple-system, sans-serif">Secrets sent once over private stdio init RPC</text>
+
+  <text x="231" y="404" text-anchor="middle" fill="#a89d90" font-size="9.8" font-family="system-ui, -apple-system, sans-serif">Only Zone B leaves the machine — through the 3-gate scrubber</text>
+
+  <!-- ============ RIGHT PANEL: LADDER + CONTAINMENT ============ -->
+  <rect x="452" y="64" width="424" height="356" rx="12" fill="#201c18" stroke="#3a332b" stroke-width="1.2"/>
+  <text x="468" y="88" fill="#64bdd6" font-size="11.5" font-weight="700" font-family="ui-monospace, monospace">5-LAYER EXTENSION LADDER · L0 -&gt; L4</text>
+
+  <!-- L0 -->
+  <rect x="468" y="98" width="392" height="28" rx="7" fill="#182620" stroke="#6bc48c" stroke-width="1"/>
+  <rect x="476" y="102" width="26" height="20" rx="5" fill="#233a2c" stroke="#6bc48c" stroke-width="1"/>
+  <text x="489" y="116" text-anchor="middle" fill="#8ce0ab" font-size="10" font-weight="700" font-family="ui-monospace, monospace">L0</text>
+  <text x="512" y="116" fill="#dfd5ca" font-size="10" font-family="system-ui, -apple-system, sans-serif">Declarative — CSS variable themes, saved views, keymaps</text>
+
+  <!-- L1 -->
+  <rect x="468" y="131" width="392" height="28" rx="7" fill="#182620" stroke="#6bc48c" stroke-width="1"/>
+  <rect x="476" y="135" width="26" height="20" rx="5" fill="#233a2c" stroke="#6bc48c" stroke-width="1"/>
+  <text x="489" y="149" text-anchor="middle" fill="#8ce0ab" font-size="10" font-weight="700" font-family="ui-monospace, monospace">L1</text>
+  <text x="512" y="149" fill="#dfd5ca" font-size="10" font-family="system-ui, -apple-system, sans-serif">Agent ecosystem — namespaced skills, schedules, hooks</text>
+
+  <!-- L2 -->
+  <rect x="468" y="164" width="392" height="28" rx="7" fill="#152b35" stroke="#64bdd6" stroke-width="1"/>
+  <rect x="476" y="168" width="26" height="20" rx="5" fill="#1a3542" stroke="#64bdd6" stroke-width="1"/>
+  <text x="489" y="182" text-anchor="middle" fill="#9fd9ea" font-size="10" font-weight="700" font-family="ui-monospace, monospace">L2</text>
+  <text x="512" y="182" fill="#dfd5ca" font-size="10" font-family="system-ui, -apple-system, sans-serif">Named UI slots — 5 sandboxed iframes + JSON-RPC bridge</text>
+
+  <!-- L3 -->
+  <rect x="468" y="197" width="392" height="28" rx="7" fill="#152b35" stroke="#64bdd6" stroke-width="1"/>
+  <rect x="476" y="201" width="26" height="20" rx="5" fill="#1a3542" stroke="#64bdd6" stroke-width="1"/>
+  <text x="489" y="215" text-anchor="middle" fill="#9fd9ea" font-size="10" font-weight="700" font-family="ui-monospace, monospace">L3</text>
+  <text x="512" y="215" fill="#dfd5ca" font-size="10" font-family="system-ui, -apple-system, sans-serif">Backend &amp; Events — /api/plugins/&lt;id&gt;/* + read-only bus</text>
+
+  <!-- L4 -->
+  <rect x="468" y="230" width="392" height="28" rx="7" fill="#2c2419" stroke="#e89c52" stroke-width="1"/>
+  <rect x="476" y="234" width="26" height="20" rx="5" fill="#3a2d1c" stroke="#e89c52" stroke-width="1"/>
+  <text x="489" y="248" text-anchor="middle" fill="#f3c58f" font-size="10" font-weight="700" font-family="ui-monospace, monospace">L4</text>
+  <text x="512" y="248" fill="#dfd5ca" font-size="10" font-family="system-ui, -apple-system, sans-serif">Escape hatches — semantic patches, 3-release TTL</text>
+
+  <!-- Containment & rollback box -->
+  <rect x="468" y="270" width="392" height="100" rx="8" fill="#241e19" stroke="#534639" stroke-width="1.2"/>
+  <text x="482" y="290" fill="#e89c52" font-size="10.5" font-weight="700" font-family="ui-monospace, monospace">SUBPROCESS-RPC CONTAINMENT · 30s A/B ROLLBACK</text>
+
+  <rect x="482" y="300" width="118" height="24" rx="12" fill="#182620" stroke="#6bc48c" stroke-width="1"/>
+  <text x="541" y="316" text-anchor="middle" fill="#8ce0ab" font-size="9.5" font-weight="700" font-family="ui-monospace, monospace">ok</text>
+  <rect x="609" y="300" width="118" height="24" rx="12" fill="#2c2419" stroke="#e89c52" stroke-width="1"/>
+  <text x="668" y="316" text-anchor="middle" fill="#f3c58f" font-size="9.5" font-weight="700" font-family="ui-monospace, monospace">standby_degraded</text>
+  <rect x="736" y="300" width="118" height="24" rx="12" fill="#2a1b1b" stroke="#e06c65" stroke-width="1"/>
+  <text x="795" y="316" text-anchor="middle" fill="#f29b95" font-size="9.5" font-weight="700" font-family="ui-monospace, monospace">quarantined</text>
+
+  <text x="482" y="342" fill="#dfd5ca" font-size="10" font-family="system-ui, -apple-system, sans-serif">Hardware offline -&gt; standby_degraded · never trips breaker</text>
+  <text x="482" y="358" fill="#dfd5ca" font-size="10" font-family="system-ui, -apple-system, sans-serif">3 faults in 60s -&gt; quarantined · 30s watchdog restores G_n</text>
+
+  <text x="664" y="390" text-anchor="middle" fill="#a89d90" font-size="9.8" font-family="ui-monospace, monospace">Job Objects / process groups · &lt;=2s teardown · 0 orphans</text>
+  <text x="664" y="406" text-anchor="middle" fill="#a89d90" font-size="9.8" font-family="ui-monospace, monospace">Pulse drain swap · atomic os.replace · G_n snapshot restore</text>
+
+  <!-- Bottom Status Banner -->
+  <rect x="24" y="436" width="852" height="24" rx="8" fill="#241e19" stroke="#534639" stroke-width="1.2"/>
+  <text x="450" y="452" text-anchor="middle" fill="#e89c52" font-size="10" font-weight="700" font-family="ui-monospace, monospace">PREVIEW: v1 ENGINE LIVE ON BRANCH — COMING SOON IN v1.4.0 · NOT RELEASED YET</text>
+</svg>
