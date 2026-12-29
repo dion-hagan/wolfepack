@@ -118,6 +118,7 @@ import shift_prompt_visibility as _shift_prompt_vis  # noqa: E402
 import queue_triage_routes as _queue_triage_routes  # noqa: E402
 import hue_alerts_routes as _hue_alerts_routes  # noqa: E402  # wp-06a.48
 import remote_nodes_routes as _remote_nodes_routes  # noqa: E402  # wp-1j5.12
+import lan_spillover_launch as _lan_spillover_launch  # noqa: E402  # wp-1j5.15
 import codex_turn_queue as _codex_turn_queue  # noqa: E402
 import comms_tree_routes as _comms_tree_routes  # noqa: E402
 import rented_node_lifecycle as _rented_node_lifecycle  # noqa: E402
@@ -128,6 +129,8 @@ import update_tx as _update_tx  # noqa: E402  # wp-3qi.6: A/B update-transaction
 import seat_guard as _seat_guard  # noqa: E402
 import disabled_stack_guard as _disabled_stack_guard  # noqa: E402
 import callback_wiring as _callback_wiring  # noqa: E402
+_lan_spillover_probe_fn = None  # wp-1j5.15: injectable LAN health probe seam for hermetic tests (None = production)
+_lan_spillover_registry_path = None  # wp-1j5.15: injectable remote-nodes registry path seam for hermetic tests (None = production default)
 ROOT = HERE.parent.parent
 PACKRUN_DIR = ROOT / "packages" / "packrun"
 RUNS_DIR = PACKRUN_DIR / "runs"
@@ -21317,13 +21320,15 @@ class _WarmWorker:
     def __init__(self, session_key, source, session_id, cwd, model="", effort="",
                  permission_mode="acceptEdits", run_id="", label="", new_session=False,
                  auto_close_after_turn=False, on_evict=None, add_dirs=None,
-                 permissions_fingerprint=None):
+                 permissions_fingerprint=None, lan_target=None):
         self.session_key = session_key
         self.worker_id = uuid.uuid4().hex
         self.source = source
         self.session_id = session_id
         self.cwd = cwd
         self.model = model or ""
+        self.lan_target = lan_target if isinstance(lan_target, dict) else None  # wp-1j5.15
+        self.lan_node_id = str((self.lan_target or {}).get("node_id") or "")
         self.effort = effort or ""
         self.permission_mode = permission_mode or "acceptEdits"
         self.add_dirs = (
@@ -21479,10 +21484,11 @@ class _WarmWorker:
                 else []
             )
 
+            lan_m4 = bool(self.lan_target) and _providers.is_lan_m4_model(self.model)
             ccr_env_map = None
             resolved = None
             wrapper = None
-            if self.source != "claude" and not self.model.startswith("claude-"):
+            if self.source != "claude" and not self.model.startswith("claude-") and not lan_m4:
                 wrapper = _find_ccr_wrapper()
                 if wrapper is None:
                     raise OSError("CCR wrapper not found")
@@ -21499,6 +21505,10 @@ class _WarmWorker:
                 }
                 env.update(ccr_env_map)
 
+            lan_settings_env = None  # wp-1j5.15: $0 M4 LAN bypasses CCR; env is built post-scrub below.
+            if lan_m4:
+                env, lan_settings_env = _lan_spillover_launch.build_lan_m4_worker_env(env, self.lan_target, host_environ=os.environ)
+
             gate0_policy_path = None
             override_path = None
             try:
@@ -21506,7 +21516,7 @@ class _WarmWorker:
                     gate0_policy_path = _permissions.write_gate0_fallback_policy(self.cwd)
                 ccr_api_key_helper = _providers._resolve_ccr_api_key_helper(wrapper) if wrapper else None
                 override_path = _permissions.write_isolated_gate0_settings(
-                    base_env=ccr_env_map,
+                    base_env=(lan_settings_env if lan_m4 else ccr_env_map),  # wp-1j5.15: settings-safe env only, zero secrets on disk
                     cwd=self.cwd,
                     policy_path=gate0_policy_path,
                     api_key_helper=ccr_api_key_helper,
@@ -21547,7 +21557,10 @@ class _WarmWorker:
                 if cli_mode != "plan":
                     cli_args += ["--allowedTools", ",".join(_HARNESS_ALLOWED_TOOLS)]
 
-                if self.model.startswith("claude-"):
+                if lan_m4:
+                    # wp-1j5.15: direct spawn against the M4 LAN endpoint (no CCR wrapper).
+                    cmd = [claude_exe, "--model", str(self.lan_target.get("model") or "lan-m4")] + gate0_flags + cli_args
+                elif self.model.startswith("claude-"):
                     claude_alias_map = {"claude-fable": "fable", "claude-opus": "opus", "claude-sonnet": "sonnet"}
                     cli_model = claude_alias_map.get(self.model, "opus")
                     cmd = [claude_exe, "--model", cli_model] + gate0_flags + cli_args
@@ -22140,7 +22153,7 @@ class _WarmSessionPool:
                      model="", effort="", permission_mode="acceptEdits",
                      run_id="", label="", new_session=False, display_text=None,
                      auto_close_after_turn=False, clear_pending_compaction=False, sender="user",
-                     sender_meta=None, basalt_slot_lease=None, decision_meta=None):
+                     sender_meta=None, basalt_slot_lease=None, decision_meta=None, lan_target=None):
         self._ensure_reaper()
         eff_add_dirs = tuple(_permissions.get_effective_additional_dirs(cwd=cwd))
         eff_fp = _permissions.get_permissions_fingerprint(cwd=cwd)
@@ -22185,6 +22198,7 @@ class _WarmSessionPool:
                     on_evict=lambda w: self._evict_worker(session_key, w),
                     add_dirs=eff_add_dirs,
                     permissions_fingerprint=eff_fp,
+                    lan_target=lan_target,  # wp-1j5.15
                 )
                 if basalt_slot_lease is not None:
                     worker.set_basalt_slot_lease(basalt_slot_lease)
@@ -35550,6 +35564,7 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
         # The cold `_launch_worker` branch below is deliberately untouched: howl/packrun
         # own their own slots via their Go/PowerShell slot managers.
         basalt_lease = None
+        lan_target = None  # wp-1j5.15: sanitized $0 M4 LAN spillover choice, if selected
         needs_local_slot = (
             _basalt_slots.is_basalt_model(eff_model)
             or _basalt_slots.is_basalt_model(resolved_route)
@@ -35584,7 +35599,25 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
                 denied_reason = _basalt_slots.SPILLOVER_REASON_VLLM_CAP_REACHED
             if not acquired:
                 local_label = "local-vllm" if _basalt_slots.is_vllm_model(eff_model) else "local-basalt"
-                if not cap_cfg.get("allow_openrouter_spillover", True):
+                allow_spill = bool(cap_cfg.get("allow_openrouter_spillover", True))
+                # wp-1j5.15: $0 M4 LAN spillover before OpenRouter (drain+disabled keeps the 409 below).
+                if not (denied_reason == _basalt_slots.SPILLOVER_REASON_ENGINE_SWAP_DRAINING and not allow_spill):
+                    lan_target = _lan_spillover_launch.try_select_lan_spillover(  # wp-1j5.15
+                        runs_dir=RUNS_DIR, warm_workers=_WARM_POOL, role=meta_role,
+                        label=label or one_line, priority=str(payload.get("priority") or ""),
+                        workload_class=str(payload.get("workload_class") or ""),
+                        registry_path=_lan_spillover_registry_path, probe_fn=_lan_spillover_probe_fn)
+                if lan_target and lan_target.get("selected"):
+                    spillover_from = eff_model
+                    eff_model = "lan-m4"
+                    resolved_route = _lan_spillover_launch.LAN_M4_RESOLVED_MODEL
+                    route = dict(route, transport="lan_http", effective_model=eff_model,
+                                 resolved_route=resolved_route, billing_source="local", fallback_level=1)
+                    base_seed_meta.update(_lan_spillover_launch.build_lan_spillover_seed_meta(
+                        lan_target=lan_target, spillover_from=spillover_from,
+                        active_at_launch=active_at_launch, cap=cap_cfg["max_concurrent"],
+                        reason=denied_reason))
+                elif not allow_spill:
                     if denied_reason == _basalt_slots.SPILLOVER_REASON_ENGINE_SWAP_DRAINING:
                         return 409, {
                             "error": "local GPU engine swap is draining/swapping; new %s leases are temporarily held." % local_label,
@@ -35599,53 +35632,54 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
                         "local_basalt_active_at_launch": active_at_launch,
                         "local_basalt_cap": cap_cfg["max_concurrent"],
                     }
-                spillover_from = eff_model
-                spill_target = cap_cfg.get("spillover_model") or _basalt_slots.DEFAULT_SPILLOVER_MODEL
-                spill_route = _providers.resolve_execution_route(spill_target, routing_policy=routing_pol)
-                if spill_route.get("blocked"):
-                    return 409, {
-                        "error": spill_route.get("reason") or "%s cap reached and OpenRouter spillover is unavailable." % local_label,
-                        "code": "local_basalt_spillover_unavailable",
-                        "spillover_from": spillover_from,
-                        "spillover_reason": denied_reason,
-                        "local_basalt_active_at_launch": active_at_launch,
-                        "local_basalt_cap": cap_cfg["max_concurrent"],
-                        "preflight": spill_route,
-                    }
-                route = spill_route
-                eff_model = spill_route.get("effective_model") or spill_target
-                resolved_route = spill_route.get("resolved_route") or _HARNESS_MODEL_MAP.get(eff_model, eff_model)
-                if denied_reason == _basalt_slots.SPILLOVER_REASON_ENGINE_SWAP_DRAINING:
-                    spill_notice = "[local-engine-swap] local GPU engine swap draining; spilled over %s -> %s." % (
-                        spillover_from, eff_model)
                 else:
-                    spill_notice = "[local-basalt-cap] %d/%d local-basalt slots in use; spilled over %s -> %s." % (
-                        active_at_launch, cap_cfg["max_concurrent"], spillover_from, eff_model)
-                spill_warning = str(spill_route.get("warning") or "").strip()
-                if spill_warning:
-                    spill_notice = spill_notice + " " + spill_warning
-                base_seed_meta["model"] = eff_model
-                base_seed_meta["resolved_model"] = resolved_route
-                base_seed_meta["max_turns"] = _resolve_run_max_turns(
-                    explicit_max_turns,
-                    effort=effort,
-                    role=meta_role,
-                    model=eff_model,
-                    permission_mode=mode,
-                )
-                base_seed_meta["transport"] = route.get("transport")
-                base_seed_meta["billing_source"] = route.get("billing_source")
-                base_seed_meta["billing_label"] = route.get("billing_label")
-                base_seed_meta["fallback_level"] = route.get("fallback_level", 0)
-                base_seed_meta["fallback_notice"] = spill_notice
-                base_seed_meta.update(_basalt_slots.spillover_meta_fields(
-                    spillover_from=spillover_from,
-                    spillover_to=eff_model,
-                    active_at_launch=active_at_launch,
-                    cap=cap_cfg["max_concurrent"],
-                    reason=denied_reason,
-                    chain_attempted=_basalt_slots.effective_spillover_chain(cap_cfg),
-                ))
+                    spillover_from = eff_model
+                    spill_target = cap_cfg.get("spillover_model") or _basalt_slots.DEFAULT_SPILLOVER_MODEL
+                    spill_route = _providers.resolve_execution_route(spill_target, routing_policy=routing_pol)
+                    if spill_route.get("blocked"):
+                        return 409, {
+                            "error": spill_route.get("reason") or "%s cap reached and OpenRouter spillover is unavailable." % local_label,
+                            "code": "local_basalt_spillover_unavailable",
+                            "spillover_from": spillover_from,
+                            "spillover_reason": denied_reason,
+                            "local_basalt_active_at_launch": active_at_launch,
+                            "local_basalt_cap": cap_cfg["max_concurrent"],
+                            "preflight": spill_route,
+                        }
+                    route = spill_route
+                    eff_model = spill_route.get("effective_model") or spill_target
+                    resolved_route = spill_route.get("resolved_route") or _HARNESS_MODEL_MAP.get(eff_model, eff_model)
+                    if denied_reason == _basalt_slots.SPILLOVER_REASON_ENGINE_SWAP_DRAINING:
+                        spill_notice = "[local-engine-swap] local GPU engine swap draining; spilled over %s -> %s." % (
+                            spillover_from, eff_model)
+                    else:
+                        spill_notice = "[local-basalt-cap] %d/%d local-basalt slots in use; spilled over %s -> %s." % (
+                            active_at_launch, cap_cfg["max_concurrent"], spillover_from, eff_model)
+                    spill_warning = str(spill_route.get("warning") or "").strip()
+                    if spill_warning:
+                        spill_notice = spill_notice + " " + spill_warning
+                    base_seed_meta["model"] = eff_model
+                    base_seed_meta["resolved_model"] = resolved_route
+                    base_seed_meta["max_turns"] = _resolve_run_max_turns(
+                        explicit_max_turns,
+                        effort=effort,
+                        role=meta_role,
+                        model=eff_model,
+                        permission_mode=mode,
+                    )
+                    base_seed_meta["transport"] = route.get("transport")
+                    base_seed_meta["billing_source"] = route.get("billing_source")
+                    base_seed_meta["billing_label"] = route.get("billing_label")
+                    base_seed_meta["fallback_level"] = route.get("fallback_level", 0)
+                    base_seed_meta["fallback_notice"] = spill_notice
+                    base_seed_meta.update(_basalt_slots.spillover_meta_fields(
+                        spillover_from=spillover_from,
+                        spillover_to=eff_model,
+                        active_at_launch=active_at_launch,
+                        cap=cap_cfg["max_concurrent"],
+                        reason=denied_reason,
+                        chain_attempted=_basalt_slots.effective_spillover_chain(cap_cfg),
+                    ))
         RUNS_DIR.mkdir(parents=True, exist_ok=True)
         real_sid = str(uuid.uuid4())
         base_seed_meta["session_id"] = real_sid
@@ -35664,6 +35698,7 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
                 label=label or one_line,
                 new_session=True,
                 basalt_slot_lease=basalt_lease,
+                lan_target=(lan_target if lan_target and lan_target.get("selected") else None),  # wp-1j5.15
             )
         except Exception:
             if basalt_lease is not None:

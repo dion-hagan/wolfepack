@@ -42,6 +42,7 @@ import urllib.error
 import urllib.request
 from typing import Any, Callable, Mapping
 
+import lan_spillover_launch as _lsl  # wp-1j5.15: live lan-m4 slot counts for fleet telemetry
 import remote_node_registry as _reg
 
 __all__ = [
@@ -387,6 +388,24 @@ def _persist_router_without(router: _reg.RemoteNodeRouter, node_id: str) -> bool
         return True
 
 
+def _lan_active_slot_counts(srv: Any = None) -> dict[str, int]:
+    """Live lan-m4 slot counts keyed by ``node_id`` (wp-1j5.15 fleet telemetry).
+
+    Graceful empty dict when no server handle is available (unit tests, CLI
+    previews) or counting fails: callers then report 0 active slots and full
+    availability, exactly like the pre-wp-1j5.15 payloads.
+    """
+    if srv is None:
+        return {}
+    try:
+        return _lsl.count_active_lan_slots(
+            getattr(srv, "RUNS_DIR", None),
+            warm_workers=getattr(srv, "_WARM_POOL", None),
+        )
+    except Exception:  # noqa: BLE001 - telemetry must never break a snapshot
+        return {}
+
+
 def build_fleet_lan_summary(srv: Any = None) -> list[dict[str, Any]]:
     """Compact sanitized ``lan_compute`` node list for ``/api/fleet/snapshot``."""
     try:
@@ -395,9 +414,12 @@ def build_fleet_lan_summary(srv: Any = None) -> list[dict[str, Any]]:
         specs = router.list_nodes(node_class=_reg.NODE_CLASS_LAN_COMPUTE)
     except Exception:
         return []
+    active_counts = _lan_active_slot_counts(srv)
     out: list[dict[str, Any]] = []
     for spec in specs:
         s = _sanitize_node(spec, environ)
+        node_key = str(s["node_id"] or "").strip().lower()
+        active_slots = int(active_counts.get(node_key, 0) or 0)
         out.append({
             "node_id": s["node_id"],
             "label": s["label"],
@@ -410,6 +432,8 @@ def build_fleet_lan_summary(srv: Any = None) -> list[dict[str, Any]]:
             "token_env_present": s["token_env_present"],
             "hardware_profile": s["hardware_profile"],
             "cost_tier": s["cost_tier"],
+            "active_slots": active_slots,
+            "available_slots": max(0, int(s["max_slots"] or 0) - active_slots),
         })
     return out
 
@@ -446,6 +470,11 @@ def handle_get_remote_nodes(handler: Any, path: str, parts: list[str], query: di
         return True
     lan_nodes = [n for n in nodes if n["node_class"] == _reg.NODE_CLASS_LAN_COMPUTE]
     lan_enabled = [n for n in lan_nodes if n["enabled"]]
+    # wp-1j5.15: live active/available slot counts on each lan_compute node.
+    active_counts = _lan_active_slot_counts(srv)
+    for n in lan_nodes:
+        n["active_slots"] = int(active_counts.get(str(n["node_id"] or "").strip().lower(), 0) or 0)
+        n["available_slots"] = max(0, int(n["max_slots"] or 0) - n["active_slots"])
     handler._json(200, {
         "ok": True,
         "demo_mode": demo,

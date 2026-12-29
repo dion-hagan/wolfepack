@@ -217,21 +217,34 @@
       lanNodes.forEach(function (n) {
         var probe = state.probes[n.node_id];
         var cls = "lan-pill ";
+        // wp-1j5.15: live active-slot counts when the API supplies them.
+        var hasLive = n.active_slots != null && n.enabled;
+        var liveAct = hasLive ? Number(n.active_slots) || 0 : 0;
+        var slotTxt = n.max_slots + " slots";
         var stateTxt;
         if (!n.enabled) {
           cls += "lan-pill-muted";
           stateTxt = "off";
-        } else if (probe && probe.ok) {
-          cls += "lan-pill-ok";
-          stateTxt = "online";
         } else if (probe && !probe.ok) {
           cls += "lan-pill-danger";
           stateTxt = "unreachable";
+        } else if (hasLive) {
+          slotTxt = liveAct + "/" + n.max_slots + " slots";
+          if (liveAct > 0) {
+            cls += "lan-pill-ok";
+            stateTxt = "active · LAN";
+          } else {
+            cls += "lan-pill-accent";
+            stateTxt = "idle · LAN";
+          }
+        } else if (probe && probe.ok) {
+          cls += "lan-pill-ok";
+          stateTxt = "online";
         } else {
           cls += "lan-pill-accent";
           stateTxt = "ready";
         }
-        var label = (n.label || n.node_id) + " · " + n.max_slots + " slots · " + stateTxt;
+        var label = (n.label || n.node_id) + " · " + slotTxt + " · " + stateTxt;
         wrap.appendChild(el("span", cls, label));
       });
       container.appendChild(wrap);
@@ -334,7 +347,17 @@
 
     var meta = el("div", "lan-node-meta");
     meta.appendChild(el("span", "lan-node-url", node.base_url || ""));
-    meta.appendChild(el("span", "", (node.max_slots || 0) + " slot" + (node.max_slots === 1 ? "" : "s")));
+    // wp-1j5.15: live active-slot count when the API supplies it.
+    if (!isRented && node.enabled !== false && node.active_slots != null) {
+      var liveAct = Number(node.active_slots) || 0;
+      meta.appendChild(el(
+        "span",
+        "lan-pill " + (liveAct > 0 ? "lan-pill-ok" : "lan-pill-accent"),
+        liveAct + "/" + (node.max_slots || 0) + " slots · " + (liveAct > 0 ? "active" : "idle") + " · LAN"
+      ));
+    } else {
+      meta.appendChild(el("span", "", (node.max_slots || 0) + " slot" + (node.max_slots === 1 ? "" : "s")));
+    }
     meta.appendChild(el("span", "", Math.round((node.context_length || node.context_ceiling || 65536) / 1024) + "k ctx"));
     idWrap.appendChild(meta);
     top.appendChild(idWrap);
