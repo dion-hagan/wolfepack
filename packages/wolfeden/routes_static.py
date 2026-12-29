@@ -198,10 +198,105 @@ def _is_browser_navigation_request(headers) -> bool:
     return site in ("none", "same-origin")
 
 
+def _fetch_metadata_allows_plain_http_lan(headers) -> bool:
+    """True when Fetch Metadata (if sent) does not conflict with a top-level
+    navigation, or when no ``Sec-Fetch-*`` headers are present at all.
+
+    Browsers never send ``Sec-Fetch-*`` on plain-HTTP non-loopback origins
+    (``http://100.x.y.z:4100``, ``http://192.168.x.x:4100``), so absence is
+    the expected browser signal there (wp-d1n). Any *present* header must
+    still be navigation-compatible: ``Sec-Fetch-Mode: navigate``,
+    ``Sec-Fetch-Dest: document``, ``Sec-Fetch-Site: none|same-origin``, and
+    ``Sec-Fetch-User`` (when present) must be the user-activation marker
+    ``?1``. Conflicting values (``cors`` mode, ``iframe``/``empty`` dest,
+    ``cross-site`` site, a non-``?1`` user marker) reject.
+    """
+    # wp-d1n security review: check Sec-Fetch-User before the absent-metadata
+    # early return so a lone (or extra) non-?1 marker still rejects.
+    fetch_user = _header_lookup(headers, "Sec-Fetch-User")
+    if fetch_user and fetch_user != "?1":
+        return False
+    mode = _header_lookup(headers, "Sec-Fetch-Mode").lower()
+    dest = _header_lookup(headers, "Sec-Fetch-Dest").lower()
+    site = _header_lookup(headers, "Sec-Fetch-Site").lower()
+    if not (mode or dest or site):
+        return True
+    if mode and mode != "navigate":
+        return False
+    if dest and dest != "document":
+        return False
+    if site and site not in ("none", "same-origin"):
+        return False
+    return True
+
+
+# wp-d1n: strict DNS label for *.ts.net hostnames (tailscale serve / MagicDNS).
+_TS_HOST_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$")
+
+
+def _is_tailscale_serve_host(host_header: str) -> bool:
+    """True for a strict ``*.ts.net`` hostname (tailscale serve / MagicDNS).
+
+    ``tailscale serve`` terminates TLS on-box and proxies to loopback with
+    ``X-Forwarded-Proto: https`` and the machine's ``*.ts.net`` Host. Only
+    strict DNS labels pass: no spaces, slashes, control chars, empty labels,
+    leading/trailing hyphens, or labels over 63 chars.
+    """
+    raw = str(host_header or "")
+    if not raw or any(ord(ch) < 0x21 or ch in "/\\@?#*" for ch in raw):
+        return False
+    host_only = _extract_host_without_port(raw)
+    if not host_only or not host_only.endswith(".ts.net"):
+        return False
+    stem = host_only[: -len(".ts.net")]
+    if not stem:
+        return False
+    for label in stem.split("."):
+        if len(label) > 63 or not _TS_HOST_LABEL_RE.match(label):
+            return False
+    return True
+
+
 def _strict_human_pairing_enabled() -> bool:
     """Opt-in flag disabling automatic HTML token minting in favor of /pair."""
     val = str(os.environ.get("WOLFEDEN_STRICT_HUMAN_PAIRING") or "").strip().lower()
     return val in ("1", "true", "yes")
+
+
+def _can_mint_human_cookie_on_pair(headers, *, is_post: bool = False) -> bool:
+    """True when a *verified* /pair request may also mint the human-session cookie.
+
+    wp-d1n security review: the pairing token authenticates the LAN session,
+    but the human-session cookie is owner-level -- mint it only for genuine
+    browser callers, never for agents or non-browser token-replay clients:
+
+    - ``WOLFEDEN_STRICT_HUMAN_PAIRING=1`` disables automatic minting entirely.
+    - Any agent-identity header (``_request_has_agent_headers``) rejects.
+    - ``GET /pair`` (``is_post=False``): requires ``Accept: text/html`` AND
+      navigation-compatible Fetch Metadata. A plain-HTTP LAN browser sends no
+      ``Sec-Fetch-*`` at all; an HTTPS/loopback browser sends
+      ``Sec-Fetch-Mode: navigate`` / ``Sec-Fetch-Dest: document`` /
+      ``Sec-Fetch-Site: none|same-origin``. Bare curl (no HTML Accept) and
+      cors/iframe/cross-site requests are rejected.
+    - ``POST /api/lan-hub/pair`` (``is_post=True``): pairing ``fetch()``
+      clients send no ``Sec-Fetch-*`` on plain-HTTP LAN origins, so absence
+      is allowed; any present header must be same-origin-ish -- site
+      ``none``/``same-origin`` (reject ``cross-site``/``same-site``) and mode
+      ``same-origin``/``cors``/``navigate`` (reject ``no-cors``).
+    """
+    if _strict_human_pairing_enabled():
+        return False
+    if _request_has_agent_headers(headers):
+        return False
+    if is_post:
+        site = _header_lookup(headers, "Sec-Fetch-Site").lower()
+        if site and site not in ("none", "same-origin"):
+            return False
+        mode = _header_lookup(headers, "Sec-Fetch-Mode").lower()
+        if mode and mode not in ("same-origin", "cors", "navigate"):
+            return False
+        return True
+    return _accepts_html(headers) and _fetch_metadata_allows_plain_http_lan(headers)
 
 
 _HUMAN_TOKEN_META_RE = re.compile(r'<meta\s+[^>]*name=["\']wolfeden-human-token["\']', re.IGNORECASE)
@@ -228,17 +323,32 @@ def _serve_html_with_human_token(handler, raw_bytes: bytes, srv) -> None:
     - Requests carrying any agent identity header
     - Non-browser / cross-site requests lacking Fetch Metadata navigation headers
     - Untrusted ``Host`` headers on loopback binds (DNS-rebinding defense)
+
+    wp-d1n exception (plain-HTTP LAN/Tailscale pairing): browsers never send
+    ``Sec-Fetch-*`` on plain-HTTP non-loopback origins, so the strict
+    navigation check alone locked out the owner's browser after ``/pair``.
+    A request from a non-loopback client on a LAN bind that already passed
+    ``_enforce_lan_hub_auth`` via a verified ``wolfeden_lan_auth`` cookie is
+    treated as a browser navigation when it accepts HTML, carries no agent
+    headers, and sends no conflicting Fetch Metadata. ``tailscale serve``
+    (loopback remote + ``X-Forwarded-Proto: https`` + strict ``*.ts.net``
+    Host) passes Host validation and gets ``Secure`` cookies; the strict
+    navigation check still applies to it.
     """
     headers = getattr(handler, "headers", None)
     host_hdr = _header_lookup(headers, "Host")
     is_https = _header_lookup(headers, "X-Forwarded-Proto").lower() == "https"
     host_ok = False
+    lan_cookie_verified = False
+    is_lan_bind = False
     try:
         bound_host = handler._lan_hub_bound_host() if hasattr(handler, "_lan_hub_bound_host") else "127.0.0.1"
         lan_mod = getattr(srv, "_lan_hub", None)
         is_lan_bind = bool(lan_mod and lan_mod.is_non_loopback_bind_host(bound_host))
         if not is_lan_bind:
-            host_ok = _is_trusted_loopback_host(host_hdr)
+            host_ok = _is_trusted_loopback_host(host_hdr) or (
+                is_https and lan_mod is not None and _is_tailscale_serve_host(host_hdr)
+            )
         else:
             remote_addr = handler._lan_hub_remote_addr() if hasattr(handler, "_lan_hub_remote_addr") else ""
             is_loopback_remote = (
@@ -248,16 +358,52 @@ def _serve_html_with_human_token(handler, raw_bytes: bytes, srv) -> None:
             if is_loopback_remote:
                 # Loopback connections bypass the LAN pairing gate, so keep
                 # strict Host validation (blocks local DNS rebinding on 0.0.0.0 binds).
+                # tailscale serve proxies via loopback with X-Forwarded-Proto:
+                # https and a strict *.ts.net Host.
                 host_ok = (
                     _is_trusted_loopback_host(host_hdr)
                     or _is_trusted_lan_host(host_hdr, bound_host, lan_mod)
+                    or (is_https and lan_mod is not None and _is_tailscale_serve_host(host_hdr))
                 )
             else:
                 # Non-loopback clients have already passed _enforce_lan_hub_auth
                 # (256-bit LAN pairing token/cookie); allow LAN IP / MagicDNS / mDNS.
                 host_ok = True
+                # wp-d1n: re-verify the gate outcome so the plain-HTTP browser
+                # path below only fires for requests authenticated via a genuine
+                # wolfeden_lan_auth cookie (never bearer/agent callers).
+                if lan_mod is not None and _accepts_html(headers):
+                    try:
+                        read_cfg = getattr(srv, "_read_wolfeden_config", None)
+                        cfg = read_cfg() if callable(read_cfg) else None
+                        allowed, via = lan_mod.is_request_authenticated(
+                            remote_addr=remote_addr,
+                            headers=headers,
+                            cfg=cfg,
+                            bound_host=bound_host,
+                        )
+                        lan_cookie_verified = bool(allowed and via == "cookie")
+                    except Exception:
+                        lan_cookie_verified = False
     except Exception:
         host_ok = False
+        lan_cookie_verified = False
+
+    if host_ok and _is_browser_navigation_request(headers):
+        navigation_ok = True
+    elif (
+        host_ok
+        and is_lan_bind  # wp-d1n security review: the relaxed path is LAN-bind-only
+        and lan_cookie_verified
+        and _accepts_html(headers)
+        and _fetch_metadata_allows_plain_http_lan(headers)
+    ):
+        # Plain-HTTP LAN/Tailscale browser navigation: the browser sends no
+        # Sec-Fetch-* on http://<lan-ip>:<port> origins, and the LAN pairing
+        # cookie already proved owner-level authentication.
+        navigation_ok = True
+    else:
+        navigation_ok = False
 
     attach_token = (
         not getattr(srv, "DEMO_MODE", False)
@@ -265,8 +411,7 @@ def _serve_html_with_human_token(handler, raw_bytes: bytes, srv) -> None:
         and hasattr(srv, "get_human_session_token")
         and hasattr(srv, "build_human_session_cookie_header")
         and not _request_has_agent_headers(headers)
-        and host_ok
-        and _is_browser_navigation_request(headers)
+        and navigation_ok
     )
     if attach_token:
         token = srv.get_human_session_token()

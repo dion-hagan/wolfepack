@@ -267,6 +267,23 @@ class TestLanHubHttpGate(unittest.TestCase):
         finally:
             conn.close()
 
+    def _raw_req_hdr_list(self, method: str, path: str, body=None, headers: dict[str, str] | None = None):
+        """wp-d1n: like ``_raw_req`` but returns the full ``(name, value)`` header
+        list, so duplicate ``Set-Cookie`` lines survive (``dict()`` collapses them)."""
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+        try:
+            req_headers = dict(headers or {})
+            payload = None
+            if body is not None:
+                payload = json.dumps(body).encode("utf-8")
+                req_headers.setdefault("Content-Type", "application/json")
+            conn.request(method, path, body=payload, headers=req_headers)
+            resp = conn.getresponse()
+            raw = resp.read().decode("utf-8", errors="replace")
+            return resp.status, list(resp.getheaders()), raw
+        finally:
+            conn.close()
+
     def test_loopback_trusted_and_config_never_leaks_secret(self) -> None:
         st, _hdrs, raw = self._raw_req("GET", "/api/config")
         self.assertEqual(st, 200)
@@ -340,26 +357,42 @@ class TestLanHubHttpGate(unittest.TestCase):
             self.assertEqual(st_b_bad, 401)
 
             # GET /pair?token=<valid> sets HttpOnly; SameSite=Lax cookie and redirects to /.
-            st_ok, hdrs_ok, _ = self._raw_req("GET", f"/pair?token={urllib.parse.quote(token, safe='')}")
+            # wp-d1n: also mints the human session cookie as a SECOND Set-Cookie line.
+            # Security review: the human cookie requires a browser Accept: text/html
+            # (bare-curl /pair callers get the LAN cookie only).
+            st_ok, hdrs_ok_list, _ = self._raw_req_hdr_list(
+                "GET", f"/pair?token={urllib.parse.quote(token, safe='')}",
+                headers={"Accept": "text/html"},
+            )
             self.assertEqual(st_ok, 302)
-            self.assertEqual(hdrs_ok.get("Location"), "/")
-            set_cookie = hdrs_ok.get("Set-Cookie", "")
-            self.assertIn("wolfeden_lan_auth=", set_cookie)
+            hdrs_ok = {k.lower(): v for k, v in hdrs_ok_list}
+            self.assertEqual(hdrs_ok.get("location"), "/")
+            set_cookies = [v for k, v in hdrs_ok_list if k.lower() == "set-cookie"]
+            self.assertTrue(any("wolfeden_lan_auth=" in c for c in set_cookies), set_cookies)
+            set_cookie = next(c for c in set_cookies if "wolfeden_lan_auth=" in c)
             self.assertIn("HttpOnly", set_cookie)
             self.assertIn("SameSite=Lax", set_cookie)
             self.assertIn("Path=/", set_cookie)
             cookie_pair = set_cookie.split(";", 1)[0]
+            # The pairing redirect must also carry the human session cookie so the
+            # post-redirect / load can call human-gated APIs over plain-HTTP LAN.
+            self.assertTrue(any("wolfeden_human_session=" in c for c in set_cookies), set_cookies)
 
             # Cookie authenticates subsequent non-loopback requests.
             st_c, _, raw_c = self._raw_req("GET", "/api/lan-hub/status", headers={"Cookie": cookie_pair})
             self.assertEqual(st_c, 200)
             self.assertTrue(json.loads(raw_c)["ok"])
 
-            # POST /api/lan-hub/pair also sets cookie and returns 200 JSON.
-            st_pp, hdrs_pp, raw_pp = self._raw_req("POST", "/api/lan-hub/pair", body={"token": token})
+            # POST /api/lan-hub/pair also sets cookie(s) and returns 200 JSON.
+            st_pp, hdrs_pp_list, raw_pp = self._raw_req_hdr_list(
+                "POST", "/api/lan-hub/pair", body={"token": token}
+            )
             self.assertEqual(st_pp, 200)
             self.assertTrue(json.loads(raw_pp)["authenticated"])
-            self.assertIn("HttpOnly", hdrs_pp.get("Set-Cookie", ""))
+            set_cookies_pp = [v for k, v in hdrs_pp_list if k.lower() == "set-cookie"]
+            self.assertTrue(any("wolfeden_lan_auth=" in c for c in set_cookies_pp), set_cookies_pp)
+            self.assertTrue(any("HttpOnly" in c for c in set_cookies_pp), set_cookies_pp)
+            self.assertTrue(any("wolfeden_human_session=" in c for c in set_cookies_pp), set_cookies_pp)
 
         # Rotate token from loopback (with Human Session Token) -> immediately revokes old non-loopback cookie!
         human_hdr = {_server.HUMAN_SESSION_HEADER: _server.get_human_session_token()}

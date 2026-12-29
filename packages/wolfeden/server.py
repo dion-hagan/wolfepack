@@ -24553,7 +24553,14 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", cache_control)
         self.send_header("X-Content-Type-Options", "nosniff")
         for hdr_key, hdr_val in (extra_headers or {}).items():
-            self.send_header(str(hdr_key), str(hdr_val))
+            # wp-d1n: list/tuple values emit one header line per element (e.g.
+            # multiple Set-Cookie). Never comma-join -- Set-Cookie is not a
+            # comma-separable list header.
+            if isinstance(hdr_val, (list, tuple)):
+                for hdr_item in hdr_val:
+                    self.send_header(str(hdr_key), str(hdr_item))
+            else:
+                self.send_header(str(hdr_key), str(hdr_val))
         self._maybe_send_server_timing_header(extra_headers)
         self.end_headers()
         try:
@@ -25044,14 +25051,22 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             active_tok, _ = _lan_hub.ensure_lan_token(cfg=cfg_cur)
             if _lan_hub.verify_pairing_token(token_param, active_tok):
                 is_https = str(self.headers.get("X-Forwarded-Proto") or "").strip().lower() == "https"
-                cookie_hdr = _lan_hub.build_auth_cookie_header(active_tok, secure=is_https)
+                # wp-d1n: the pairing redirect must also mint the human session
+                # cookie, or the redirect to / lands on a page that can never
+                # call human-gated APIs (401 human_auth_required) over plain
+                # HTTP LAN/Tailscale origins where browsers send no Sec-Fetch-*.
+                # Security review: browser-only gate lives in routes_static
+                # (HTML Accept + navigation Fetch Metadata, no agent headers).
+                set_cookie_hdrs = [_lan_hub.build_auth_cookie_header(active_tok, secure=is_https)]
+                if not DEMO_MODE and _routes_static._can_mint_human_cookie_on_pair(self.headers):
+                    set_cookie_hdrs.append(build_human_session_cookie_header(secure=is_https))
                 self._send(
                     302,
                     b"",
                     content_type="text/plain; charset=utf-8",
                     extra_headers={
                         "Location": "/",
-                        "Set-Cookie": cookie_hdr,
+                        "Set-Cookie": set_cookie_hdrs,
                         "Referrer-Policy": "no-referrer",
                     },
                 )
@@ -28021,11 +28036,20 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(401, {"ok": False, "error": "invalid_lan_token"})
                 return
             is_https = str(self.headers.get("X-Forwarded-Proto") or "").strip().lower() == "https"
-            cookie_hdr = _lan_hub.build_auth_cookie_header(active_tok, secure=is_https)
+            # wp-d1n: pair via POST (mobile/JS clients) mints the human session
+            # cookie alongside the LAN auth cookie, same as GET /pair. Security
+            # review: browser-only gate in routes_static (Fetch Metadata
+            # site/mode checks, no agent headers); no-referrer matches GET /pair.
+            set_cookie_hdrs = [_lan_hub.build_auth_cookie_header(active_tok, secure=is_https)]
+            if not DEMO_MODE and _routes_static._can_mint_human_cookie_on_pair(self.headers, is_post=True):
+                set_cookie_hdrs.append(build_human_session_cookie_header(secure=is_https))
             self._json(
                 200,
                 {"ok": True, "authenticated": True},
-                extra_headers={"Set-Cookie": cookie_hdr},
+                extra_headers={
+                    "Set-Cookie": set_cookie_hdrs,
+                    "Referrer-Policy": "no-referrer",
+                },
             )
             return
         if path == "/api/lan-hub/rotate-token" and len(parts) == 3:
