@@ -1,9 +1,9 @@
-"""$0 Apple M4 Pro LAN Compute spillover launch helpers (wp-1j5.15).
+"""$0 LAN Compute spillover launch helpers (wp-1j5.15).
 
 Single extraction point ``server.py`` delegates to for the M4 LAN spillover
 leg of ``/api/runs/launch``::
 
-    local-basalt (RTX 5090, capped) -> lan-m4 (M4 Pro 48 GB, <= 2 slots/node)
+    local-basalt (local GPU, capped) -> lan-m4 (LAN Compute node, <= 2 slots/node)
         -> helium -> OpenRouter
 
 Design invariants (mirroring ``packages/howl/internal/runner/lan_spillover.go``):
@@ -60,7 +60,7 @@ __all__ = [
     "build_lan_spillover_seed_meta",
 ]
 
-#: Explicit ``--model`` alias for the $0 M4 Pro LAN node (Go: ``LANM4ModelAlias``).
+#: Explicit ``--model`` alias for the $0 LAN Compute node (Go: ``LANM4ModelAlias``).
 #: Deprecated wp-pi2.2 compat alias — it still resolves, preferring ``m4-pro-48g``.
 LAN_M4_MODEL_ALIAS = "lan-m4"
 #: Node-agnostic pool alias (Go: ``LANPoolAlias``).

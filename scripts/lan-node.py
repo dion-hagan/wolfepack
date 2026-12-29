@@ -56,7 +56,7 @@ DEFAULT_MAX_SLOTS = 2
 MAX_SLOTS_CEILING = 16
 DEFAULT_CTX = 65536
 DEFAULT_AUTH_TOKEN_ENV = "WOLFEPACK_LAN_M4_TOKEN"
-DEFAULT_HARDWARE_PROFILE = "Apple M4 Pro · 48 GB"
+DEFAULT_HARDWARE_PROFILE = "Apple M4 Pro · 48 GB"  # copy-hygiene:allow (reference LAN hardware default; existing configs pin it)
 DEFAULT_NODE_ID = "m4-pro-48g"
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 VALID_LOCATIONS = ("local", "lan")
@@ -520,7 +520,7 @@ NODE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 def _derive_node_id(hardware_profile: str, location: str) -> str:
     """Hardware-neutral node id slug from the detected profile label.
 
-    'NVIDIA RTX 5090 · 32 GB' -> 'nvidia-rtx-5090-32-gb'; a missing or
+    'NVIDIA GPU · 32 GB' -> 'nvidia-gpu-32-gb'; a missing or
     symbol-only label falls back to the pool location ('local-node'/'lan-node').
     Never hardcodes a machine model: the legacy 'm4-pro-48g' id only survives
     in configs that already carry it.

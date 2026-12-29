@@ -3,7 +3,7 @@
 
 Pure Python stdlib (zero external dependencies). Probes an OpenAI-compatible
 endpoint (and optional Anthropic /v1/messages surface) for an M4 MacBook LAN
-compute node or local RTX 5090 Basalt node without ever printing raw tokens.
+compute node or local GPU Basalt node without ever printing raw tokens.
 
 Usage:
     python scripts/lan-node-probe.py --url http://<ip>:8086 --dry-run

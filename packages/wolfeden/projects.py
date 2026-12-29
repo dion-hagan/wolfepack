@@ -3878,7 +3878,7 @@ def recover_exhausted_packs(
                 # wp-4y0.47: a leadless Pack cannot seat a Lead Alpha even after
                 # recovery; leaving it parked keeps the engine from re-seating a
                 # null-lead Pack through the recover -> promote chain that
-                # stranded project BeatStash on 2026-12-23.
+                # stranded project my-app on 2026-12-23.
                 continue
             if not _pack_auto_exhaustion_evidence(p):
                 # wp-4y0.47: no recorded automatic exhaustion (a manual drain or

@@ -29,7 +29,7 @@ Where the cap is exceeded, callers spill the Pup over to an OpenRouter model
 (default ``qwen4``, then the ``qwen4 -> deepseek -> glm`` chain) and record the
 spillover in ``meta.json`` with :func:`spillover_meta_fields`.
 
-Why 4: more than four local Pups share the RTX 5090 Slot 2 KV cache and each
+Why 4: more than four local Pups share the local GPU's Slot 2 KV cache and each
 extra one degrades all of them (KV thrash).
 
 Stdlib-only; never reads ``.env`` or credential files, never spawns a
@@ -138,7 +138,7 @@ __all__ = [
 ENGINE_MODE_QUALITY = "quality"
 ENGINE_MODE_PERFORMANCE = "performance"
 
-#: Concurrent local-Basalt Pups allowed by default (the RTX 5090 Slot 2 safe cap).
+#: Concurrent local-Basalt Pups allowed by default (the local GPU Slot 2 safe cap).
 DEFAULT_LOCAL_BASALT_MAX_CONCURRENT = 4
 #: Default per-role cap for local-Basalt Builder Pups (pup/worker).
 DEFAULT_LOCAL_BASALT_MAX_BUILDERS = 2
@@ -194,7 +194,7 @@ SPILLOVER_REASON_VLLM_CONTEXT_GUARDRAIL = "vllm_context_guardrail_64k"
 
 # --- per-node slot namespaces (wp-1j5.7, RFC-001 seam S8) ---------------------
 # A Basalt-class *node* owns its own 4-slot pool (2 Builders + 2 Reviewers). The
-# default node is the local RTX 5090 (``local-basalt``); ``rented-basalt`` is the
+# default node is the local GPU (``local-basalt``); ``rented-basalt`` is the
 # opt-in second node from the $20 pilot and is **disabled by default**, so every
 # existing workflow keeps exactly today's single-node behaviour.
 NODE_ID_LOCAL = "local-basalt"
@@ -316,7 +316,7 @@ def is_rented_basalt_model(model: Any) -> bool:
 
     The rented node (wp-1j5.7) is a Basalt-class endpoint reached over the WAN;
     it is never a *local* GPU model, so it must not match :func:`is_basalt_model`
-    (that would let it consume local RTX 5090 slots).
+    (that would let it consume local GPU slots).
     """
     if not isinstance(model, str):
         return False
@@ -327,7 +327,7 @@ def is_rented_basalt_model(model: Any) -> bool:
 
 
 def is_basalt_class_model(model: Any) -> bool:
-    """True for either Basalt node (local RTX 5090 or the opt-in rented node)."""
+    """True for either Basalt node (local GPU or the opt-in rented node)."""
     return is_basalt_model(model) or is_rented_basalt_model(model)
 
 
@@ -979,7 +979,7 @@ def read_rented_basalt_cap_config(
     """Resolve the opt-in rented-node slot caps (wp-1j5.7, RFC-001 seam S8).
 
     The rented node is a **second, isolated** 4-slot Basalt-class pool beside the
-    local RTX 5090. It is disabled by default: ``enabled`` is ``False`` unless the
+    local GPU. It is disabled by default: ``enabled`` is ``False`` unless the
     fleet policy (or ``WOLFEPACK_RENTED_BASALT_ENABLED``) explicitly turns it on,
     so every existing workflow keeps exactly today's single-node behaviour. The
     *global* ``max_total_active_agents`` ceiling is a separate fleet-planner
@@ -1503,7 +1503,7 @@ def _count_external_running_basalt_by_role(
     both Basalt and vLLM metas in the shared single-GPU slot pool.
 
     ``node_id`` scopes the matcher to one node's metas so a rented-node meta is
-    never charged against the local RTX 5090 pool (or vice versa).
+    never charged against the local GPU pool (or vice versa).
     """
     if include_vllm is None:
         eff_mode, _ = read_active_engine_mode()
@@ -2018,7 +2018,7 @@ def acquire_slot_detailed(
     """Role-aware slot acquisition with optional queueing and structured denial telemetry.
 
     ``node_id`` selects the node namespace: ``local-basalt`` (default) keeps the
-    RTX 5090 pool exactly as before; ``rented-basalt`` uses its own slot directory
+    local GPU pool exactly as before; ``rented-basalt`` uses its own slot directory
     and the opt-in rented caps. When omitted it is inferred from ``model``.
     """
     checker = pid_checker or is_pid_alive

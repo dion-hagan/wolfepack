@@ -1,0 +1,32 @@
+# Copy Hygiene gate (wp-pi2.4, v1.5.0 Phase 4): user-facing copy must name
+# hardware classes ("local GPU", "LAN Compute node"), never one owner's
+# machine, a personal drive layout or a private app name. Both guards are
+# stdlib-only Python scripts run straight from the repo.
+name: Copy Hygiene Gate
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  copy-hygiene:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Copy hygiene (generic hardware / app copy)
+        run: python scripts/check-generic-copy.py --strict
+      # Scans the working-tree diff (git diff HEAD). On a clean CI checkout
+      # that diff is empty, so this step guards local/pre-merge runs; per-PR
+      # diff checking would need --base origin/<base_ref> (see the script's
+      # --base / --staged / --diff-file flags).
+      - name: Monolith freeze (index.html / server.py growth)
+        run: python scripts/check-monolith-freeze.py --strict

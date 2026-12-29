@@ -1652,7 +1652,7 @@ def is_basalt_busy() -> bool:
     """Return True if any active ``local-basalt`` run is currently in progress.
 
     Fail-closed on running Basalt metadata so ComfyUI never competes for VRAM
-    with Qwen4-35B-A3B (~25.5GB on a 32GB RTX 5090).
+    with Qwen4-35B-A3B (~25.5GB on a 32GB local GPU).
     """
     for runs_dir in _packrun_runs_dirs():
         try:
@@ -1984,7 +1984,7 @@ def comfyui_generator(
             return {**encoded, "provider": PROVIDER_LOCAL_COMFYUI}
         return {"ok": True, "provider": PROVIDER_LOCAL_COMFYUI, "encoder": encoded.get("encoder")}
     finally:
-        # CRITICAL: Always release ComfyUI VRAM so it never camps on the RTX 5090.
+        # CRITICAL: Always release ComfyUI VRAM so it never camps on the local GPU.
         _free_comfyui_vram(base_url, opener)
         shutil.rmtree(work_dir, ignore_errors=True)
 
