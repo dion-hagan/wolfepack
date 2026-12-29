@@ -48,6 +48,9 @@ type fakeBackend struct {
 	role       string
 	sseMu      sync.Mutex
 	sseCancels []context.CancelFunc
+	// quiesceAlive names the threads a modeQuiesceLoopsStillRunning response
+	// reports in "alive_threads" (wp-q00 ops diagnostics).
+	quiesceAlive []string
 
 	reloadFailedCount atomic.Int32
 	quiesceCount      atomic.Int32
@@ -213,6 +216,7 @@ func (fb *fakeBackend) serve(w http.ResponseWriter, r *http.Request) {
 					"ok":            true,
 					"quiesced":      false,
 					"loops_stopped": false,
+					"alive_threads": fb.quiesceAlive,
 				})
 				return
 			}
@@ -683,6 +687,69 @@ func TestProxyAbortsWhenQuiesceLoopsNotStopped(t *testing.T) {
 	}
 	if fbA.unquiesceCount.Load() != 1 {
 		t.Fatalf("expected A unquiesce count=1, got %d", fbA.unquiesceCount.Load())
+	}
+}
+
+// TestProxyPromoteTimeoutDefaultsTo30Seconds pins the wp-q00 default: promote
+// now answers in sub-seconds (heavy boot init moved to a daemon thread), but
+// the supervisor keeps >=30s of headroom as belt-and-suspenders for cold busy
+// hosts.
+func TestProxyPromoteTimeoutDefaultsTo30Seconds(t *testing.T) {
+	claudeHome := t.TempDir()
+	sup, err := NewProxySupervisor(ProxyConfig{
+		Paths: config.Paths{ClaudeHome: claudeHome, WolfedenCfg: filepath.Join(claudeHome, "wolfeden.json")},
+		Host:  "127.0.0.1",
+		Port:  0,
+	})
+	if err != nil {
+		t.Fatalf("NewProxySupervisor: %v", err)
+	}
+	if defaultProxyPromoteTimeout < 30*time.Second {
+		t.Fatalf("defaultProxyPromoteTimeout = %v, want >= 30s (wp-q00)", defaultProxyPromoteTimeout)
+	}
+	if sup.cfg.PromoteTimeout < 30*time.Second {
+		t.Fatalf("cfg.PromoteTimeout = %v, want >= 30s (wp-q00)", sup.cfg.PromoteTimeout)
+	}
+}
+
+// TestProxyQuiesceAbortSurfacesAliveThreads verifies that when a backend
+// reports loops_stopped=false together with alive_threads, the proxy's abort
+// error names the still-running threads so ops can see exactly which loop
+// blocked the cutover (wp-q00 diagnostics).
+func TestProxyQuiesceAbortSurfacesAliveThreads(t *testing.T) {
+	var mu sync.Mutex
+	var backends []*fakeBackend
+	attempt := 0
+
+	sup := newTestProxy(t, func(req SpawnBackendRequest) (BackendHandle, error) {
+		mu.Lock()
+		attempt++
+		cur := attempt
+		mu.Unlock()
+		mode := modeNormal
+		if cur == 1 {
+			mode = modeQuiesceLoopsStillRunning
+		}
+		fb := newFakeBackend(t, 4600+cur, "sha", mode, req)
+		if cur == 1 {
+			fb.quiesceAlive = []string{"wolfeden-recall-indexer"}
+		}
+		mu.Lock()
+		backends = append(backends, fb)
+		mu.Unlock()
+		return fb, nil
+	}, nil)
+
+	code, body := ctlPost(t, sup, "/_ctl/reload", ReloadRequest{Sync: true})
+	if code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 when quiesce reports loops_stopped=false, got %d", code)
+	}
+	errMsg, _ := body["error"].(string)
+	if !strings.Contains(errMsg, "alive_threads=[wolfeden-recall-indexer]") {
+		t.Fatalf("abort error must name the still-alive threads, got: %q", errMsg)
+	}
+	if !strings.Contains(errMsg, "loops_stopped=false") {
+		t.Fatalf("abort error must report loops_stopped=false, got: %q", errMsg)
 	}
 }
 
