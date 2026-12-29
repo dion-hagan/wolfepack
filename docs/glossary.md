@@ -45,6 +45,11 @@
 - **Where you see it:** Always-visible color-coded header context pill (`#hdrContextInline`) next to the Running/Done status bar (including `0% ctx` and `Fresh ctx` post-compaction), Settings → Thread Rotation, and Basalt slot configs (`ctx`). Click the pill to open the telemetry popover with exact token counts and a one-click **Compact now** button.
 - **Rule of thumb:** At the `65%` default auto-compact threshold, the pill shows **Green (`<40%`)** healthy headroom, **Yellow (`40–54%`)** compact nudge, and **Red (`>=55%`)** imminent auto-compact—proportionally scaled when `auto_compact_threshold_pct` is customized (and nudged slightly earlier in Low-Spend Mode). Rotate or compact cleanly before a thread gets sluggish.
 
+### LAN Compute Context Presets (`llama.cpp` Total vs. Per-Slot)
+- **Plain English:** On Apple M4 Pro · 48 GB LAN nodes running `llama-server`, the `-c` context length is **shared across all parallel slots** (`-np`). A 64K total context at 2 slots means each slot gets 32K; a 128K total at 2 slots gives 64K per slot. WolfeDen Settings → LAN Compute Nodes offers preset selectors (32K, 64K, 96K, 128K, 192K, 256K) with live per-slot readouts and a custom numeric input for non-standard values.
+- **Where you see it:** Settings → LAN Compute Nodes → Add/Edit form (preset dropdown + per-slot readout), saved node rows (inline quick-switcher), and probe results (live `n_ctx` drift hint with copyable restart command).
+- **Why it matters:** Higher context (128K–256K) fits bigger files and longer multi-turn sessions but uses much more unified RAM for KV cache, slows prefill, and risks SSD swap thrash on 48 GB at 2 concurrent slots. Lower context (32K–64K) is faster, cooler, and safest for 2-slot configs but compacts long sessions earlier. Changes to the saved setting update config immediately; an already-running `llama-server` picks it up on next restart.
+
 ### Quantization (`NVFP4`, `FP8`, `GGUF`, `Q4_K_M`)
 - **Plain English:** Compressing a model's weights from 16-bit numbers into smaller 4-bit or 8-bit formats so a large model fits in local GPU VRAM and runs much faster with minimal quality loss.
 - **Where you see it:** Local Basalt/vLLM model names (e.g., `qwen4-35b-a3b-nvfp4`).

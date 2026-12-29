@@ -46,6 +46,7 @@ import lan_spillover_launch as _lsl  # wp-1j5.15: live lan-m4 slot counts for fl
 import remote_node_registry as _reg
 
 __all__ = [
+    "CONTEXT_PRESETS",
     "DEFAULT_M4_PROFILE",
     "DEFAULT_PROBE_TIMEOUT_S",
     "MAX_BODY_BYTES",
@@ -64,6 +65,17 @@ MIN_LAN_SLOTS = 1
 MAX_LAN_SLOTS_CAP = 2
 MIN_CONTEXT_LENGTH = 2048
 MAX_CONTEXT_LENGTH = 262_144
+
+# wp-1j5.16: canonical context-size presets for LAN Compute (Apple M4 Pro · 48 GB).
+# Each preset includes per-slot math (total // 2 for llama.cpp 2-slot config).
+CONTEXT_PRESETS: list[dict[str, Any]] = [
+    {"value": 32_768, "label": "32K", "short_label": "32K", "per_slot_2": 16_384, "hint": "Fast & cool"},
+    {"value": 65_536, "label": "64K · Recommended", "short_label": "64K", "per_slot_2": 32_768, "hint": "Balanced default for M4 Pro 48GB"},
+    {"value": 98_304, "label": "96K", "short_label": "96K", "per_slot_2": 49_152, "hint": "Roomier context"},
+    {"value": 131_072, "label": "128K", "short_label": "128K", "per_slot_2": 65_536, "hint": "Heavy KV — watch RAM at 2 slots"},
+    {"value": 196_608, "label": "192K", "short_label": "192K", "per_slot_2": 98_304, "hint": "1-slot recommended on 48GB"},
+    {"value": 262_144, "label": "256K", "short_label": "256K", "per_slot_2": 131_072, "hint": "Max KV — 1 slot only on 48GB"},
+]
 
 _STRICT_TOKEN_ENV_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,63}$")
 _NODE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
@@ -306,6 +318,66 @@ def _extract_slots(raw_bytes: bytes, fallback_slots: int | None = None) -> int |
     return fallback_slots
 
 
+def _extract_props(raw_bytes: bytes, node_max_slots: int | None = None) -> tuple[int | None, int | None, int | None]:
+    """Extract live context length, total slots, and per-slot context from /props response.
+
+    Returns (live_context_length, live_total_slots, live_per_slot_ctx).
+
+    Real llama.cpp /props contract (probed against the Apple M4 Pro llama-server
+    launched with ``-c 65536 -np 2``): ``default_generation_settings.n_ctx`` is
+    ALREADY the per-slot context (n_ctx_total / total_slots), and ``total_slots``
+    carries the slot count. That server reports
+    ``{"default_generation_settings": {"n_ctx": 32768}, "total_slots": 2}``
+    -> live total 65536, per-slot 32768, so a saved context_length of 65536
+    produces no false-positive drift banner.
+
+    Cases:
+    1. ``default_generation_settings.n_ctx`` + ``total_slots`` (>= 1):
+       per_slot = n_ctx; live_context_length = n_ctx * total_slots.
+    2. ``default_generation_settings.n_ctx`` without a slot count in the payload:
+       per_slot = n_ctx; live_context_length = n_ctx * max(1, node_max_slots).
+    3. Top-level ``n_ctx`` only (no ``default_generation_settings``): older
+       servers report the ``-c`` total here, so it is treated as the TOTAL
+       context length; per-slot divides it by the payload slot count, falling
+       back to node_max_slots (or 1).
+    """
+    if not raw_bytes:
+        return (None, None, None)
+    try:
+        parsed = json.loads(raw_bytes.decode("utf-8", errors="replace"))
+    except (ValueError, UnicodeDecodeError):
+        return (None, None, None)
+    if not isinstance(parsed, dict):
+        return (None, None, None)
+
+    def _pos_int(value: Any) -> int | None:
+        return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+    # Slot count from the payload (total_slots preferred; n_parallel is llama.cpp's -np).
+    live_slots: int | None = None
+    for key in ("total_slots", "n_parallel"):
+        live_slots = _pos_int(parsed.get(key))
+        if live_slots is not None:
+            break
+
+    # Cases 1 & 2: nested default_generation_settings.n_ctx is already per-slot.
+    dgs = parsed.get("default_generation_settings")
+    if isinstance(dgs, dict):
+        nested_ctx = _pos_int(dgs.get("n_ctx"))
+        if nested_ctx is not None:
+            if live_slots is not None:
+                return (nested_ctx * live_slots, live_slots, nested_ctx)
+            fallback_slots = _pos_int(node_max_slots) or 1
+            return (nested_ctx * fallback_slots, None, nested_ctx)
+
+    # Case 3: top-level n_ctx is the TOTAL context (older servers report -c here).
+    top_ctx = _pos_int(parsed.get("n_ctx"))
+    if top_ctx is None:
+        return (None, None, None)
+    slots_for_div = live_slots if live_slots is not None else (_pos_int(node_max_slots) or 1)
+    return (top_ctx, live_slots, top_ctx // slots_for_div)
+
+
 def probe_lan_endpoint(
     base_url: str,
     *,
@@ -358,6 +430,22 @@ def probe_lan_endpoint(
     except Exception as exc:
         errors.append(_redact(f"/v1/models: {type(exc).__name__}: {exc}", raw_token))
 
+    # wp-1j5.16: non-fatal /props probe for live llama.cpp context length & slots.
+    # Never fails the probe if /props returns 404/405/timeout (e.g. mlx-lm or ollama).
+    live_context_length: int | None = None
+    live_total_slots: int | None = None
+    live_per_slot_ctx: int | None = None
+    if models_ok:
+        try:
+            props_status, _, props_body = fn("GET", f"{validated_url}/props", headers, None, timeout_s)
+            if 200 <= props_status < 300:
+                live_context_length, live_total_slots, live_per_slot_ctx = _extract_props(
+                    props_body, node_max_slots=max_slots
+                )
+        except Exception:
+            # Non-fatal: /props may not exist or may timeout
+            pass
+
     latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
     reachable = health_status is not None or models_status is not None
     ok = models_ok or (health_ok and models_status is None)
@@ -374,6 +462,9 @@ def probe_lan_endpoint(
         "models_status": models_status,
         "token_env_name": env_name,
         "token_env_present": token_present,
+        "live_context_length": live_context_length,
+        "live_total_slots": live_total_slots,
+        "live_per_slot_ctx": live_per_slot_ctx,
         "error": _redact("; ".join(errors), raw_token) if errors and not ok else None,
     }
 
@@ -481,6 +572,7 @@ def handle_get_remote_nodes(handler: Any, path: str, parts: list[str], query: di
         "rented_gpu_spend_locked": bool(_reg.RENTED_GPU_SPEND_LOCKED),
         "rented_gpu_spend_lock_reason": _reg.RENTED_SPEND_LOCK_REASON,
         "default_profile": dict(DEFAULT_M4_PROFILE),
+        "context_presets": CONTEXT_PRESETS,  # wp-1j5.16: canonical context presets for UI
         "nodes": nodes,
         "summary": {
             "total": len(nodes),

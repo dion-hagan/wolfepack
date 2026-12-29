@@ -34,6 +34,7 @@
   var state = {
     nodes: [],
     defaultProfile: Object.assign({}, DEFAULT_PROFILE),
+    contextPresets: [],  // wp-1j5.16: canonical context presets from API
     rentedSpendLocked: true,
     demoMode: false,
     editingNodeId: null,
@@ -132,7 +133,7 @@
     return card;
   }
 
-  function renderProbeBox(result) {
+  function renderProbeBox(result, savedContextLength) {
     if (!result) return null;
     var isOk = Boolean(result.ok);
     var box = el("div", "lan-probe-result " + (isOk ? "is-ok" : "is-err"));
@@ -150,6 +151,36 @@
       parts.push(result.token_env_present ? result.token_env_name + ": present" : result.token_env_name + ": missing");
     }
     box.textContent = parts.join(" · ");
+
+    // wp-1j5.16: live n_ctx drift hint when running llama-server context differs from saved.
+    if (result.live_context_length != null && savedContextLength != null && result.live_context_length !== savedContextLength) {
+      var driftBanner = el("div", "lan-ctx-drift-banner");
+      var driftMsg = "Running llama-server at " + Math.round(result.live_context_length / 1024) + "K vs saved " + Math.round(savedContextLength / 1024) + "K — restart to apply";
+      driftBanner.appendChild(el("span", "lan-ctx-drift-msg", driftMsg));
+
+      // Copyable restart command
+      var cmdWrap = el("div", "lan-ctx-drift-cmd");
+      var cmdText = "howl node serve --ctx " + savedContextLength + " / python scripts/m4-lan-server.py --ctx " + savedContextLength;
+      var cmdEl = el("code", "lan-ctx-drift-cmd-text", cmdText);
+      cmdWrap.appendChild(cmdEl);
+
+      var copyBtn = el("button", "lan-btn lan-ctx-copy-btn", "Copy");
+      copyBtn.type = "button";
+      copyBtn.addEventListener("click", function () {
+        navigator.clipboard.writeText(cmdText).then(function () {
+          copyBtn.textContent = "Copied!";
+          setTimeout(function () { copyBtn.textContent = "Copy"; }, 2000);
+        }).catch(function () {
+          copyBtn.textContent = "Failed";
+          setTimeout(function () { copyBtn.textContent = "Copy"; }, 2000);
+        });
+      });
+      cmdWrap.appendChild(copyBtn);
+      driftBanner.appendChild(cmdWrap);
+
+      box.appendChild(driftBanner);
+    }
+
     return box;
   }
 
@@ -358,7 +389,41 @@
     } else {
       meta.appendChild(el("span", "", (node.max_slots || 0) + " slot" + (node.max_slots === 1 ? "" : "s")));
     }
-    meta.appendChild(el("span", "", Math.round((node.context_length || node.context_ceiling || 65536) / 1024) + "k ctx"));
+    var ctxLen = node.context_length || node.context_ceiling || 65536;
+    meta.appendChild(el("span", "", Math.round(ctxLen / 1024) + "k ctx"));
+
+    // wp-1j5.16: inline context preset quick-switcher on saved node rows.
+    if (!isRented) {
+      var quickSwitcher = el("select", "lan-ctx-quick-switcher");
+      quickSwitcher.setAttribute("aria-label", "Context preset for " + (node.label || node.node_id));
+      var ctxPresets = state.contextPresets || [];
+      var isPresetVal = false;
+      ctxPresets.forEach(function (p) {
+        var opt = el("option", "", p.short_label || p.label);
+        opt.value = String(p.value);
+        if (p.value === ctxLen) {
+          opt.selected = true;
+          isPresetVal = true;
+        }
+        quickSwitcher.appendChild(opt);
+      });
+      // Custom option if current value is not a preset
+      if (!isPresetVal) {
+        var customQuick = el("option", "", "Custom (" + Math.round(ctxLen / 1024) + "K)");
+        customQuick.value = String(ctxLen);
+        customQuick.selected = true;
+        quickSwitcher.appendChild(customQuick);
+      }
+      quickSwitcher.disabled = state.demoMode || state.busy;
+      quickSwitcher.addEventListener("change", function () {
+        var newCtx = parseInt(quickSwitcher.value, 10);
+        if (!isNaN(newCtx) && newCtx !== ctxLen) {
+          patchNodeContext(node.node_id, newCtx);
+        }
+      });
+      meta.appendChild(quickSwitcher);
+    }
+
     idWrap.appendChild(meta);
     top.appendChild(idWrap);
 
@@ -409,7 +474,8 @@
     top.appendChild(actions);
     row.appendChild(top);
 
-    var probeBox = renderProbeBox(state.probes[node.node_id]);
+    // wp-1j5.16: pass saved context_length for drift detection.
+    var probeBox = renderProbeBox(state.probes[node.node_id], node.context_length || node.context_ceiling);
     if (probeBox) row.appendChild(probeBox);
 
     return row;
@@ -491,14 +557,121 @@
     slotsInput.value = vals.max_slots;
     addField("Max Slots (1–2)", slotsInput);
 
-    var ctxInput = el("input");
-    ctxInput.name = "context_length";
-    ctxInput.type = "number";
-    ctxInput.min = "2048";
-    ctxInput.max = "262144";
-    ctxInput.step = "1024";
-    ctxInput.value = vals.context_length;
-    addField("Context Length", ctxInput);
+    // wp-1j5.16: context preset selector with custom option + per-slot readout + tooltip.
+    var ctxField = el("div", "lan-field");
+    var ctxLabelRow = el("div", "lan-ctx-label-row");
+    ctxLabelRow.appendChild(el("label", "", "Context Length"));
+    // Accessible tradeoff tooltip trigger
+    var tooltipBtn = el("button", "lan-ctx-tooltip-btn", "?");
+    tooltipBtn.type = "button";
+    tooltipBtn.setAttribute("aria-label", "Context length tradeoffs");
+    tooltipBtn.setAttribute("aria-expanded", "false");
+    tooltipBtn.setAttribute("aria-describedby", "lan-ctx-tooltip-popover");
+    tooltipBtn.addEventListener("click", function () {
+      var popover = ctxField.querySelector(".lan-ctx-tooltip");
+      if (popover) {
+        var isHidden = popover.getAttribute("aria-hidden") === "true";
+        popover.setAttribute("aria-hidden", isHidden ? "false" : "true");
+        tooltipBtn.setAttribute("aria-expanded", isHidden ? "true" : "false");
+      }
+    });
+    ctxLabelRow.appendChild(tooltipBtn);
+    ctxField.appendChild(ctxLabelRow);
+
+    // Preset select
+    var ctxPresetSel = el("select");
+    ctxPresetSel.name = "context_preset";
+    ctxPresetSel.id = "lanCtxPresetSel";
+    var ctxPresets = state.contextPresets || [];
+    var currentCtx = parseInt(vals.context_length, 10);
+    var isPreset = false;
+    ctxPresets.forEach(function (p) {
+      var opt = el("option", "", p.label);
+      opt.value = String(p.value);
+      if (p.value === currentCtx) {
+        opt.selected = true;
+        isPreset = true;
+      }
+      ctxPresetSel.appendChild(opt);
+    });
+    // Custom option
+    var customOpt = el("option", "", "Custom...");
+    customOpt.value = "custom";
+    if (!isPreset) {
+      customOpt.selected = true;
+    }
+    ctxPresetSel.appendChild(customOpt);
+
+    // Per-slot readout
+    var perSlotReadout = el("span", "lan-ctx-per-slot", "");
+    perSlotReadout.id = "lanCtxPerSlotReadout";
+    ctxField.appendChild(perSlotReadout);
+
+    // Tooltip popover
+    var tooltip = el("div", "lan-ctx-tooltip");
+    tooltip.id = "lan-ctx-tooltip-popover";
+    tooltip.setAttribute("role", "tooltip");
+    tooltip.setAttribute("aria-hidden", "true");
+    tooltip.textContent = "Higher context (128K–256K) fits bigger files but uses more RAM for KV cache and slows prefill. Lower context (32K–64K) is faster and cooler. In llama.cpp, -c is shared across slots: 64K at 2 slots = 32K/slot. Changes require restarting llama-server.";
+    ctxField.appendChild(tooltip);
+
+    // Escape closes the open tooltip. The trigger click leaves focus inside the
+    // form, so a form-level keydown catches it; the listener dies with the form
+    // on re-render (no document-level listener to leak across renders).
+    form.addEventListener("keydown", function (ev) {
+      if (ev.key !== "Escape") return;
+      var openTip = ctxField.querySelector(".lan-ctx-tooltip[aria-hidden='false']");
+      if (openTip) {
+        openTip.setAttribute("aria-hidden", "true");
+        tooltipBtn.setAttribute("aria-expanded", "false");
+      }
+    });
+
+    ctxField.appendChild(ctxPresetSel);
+
+    // Custom numeric input (hidden by default)
+    var ctxCustomInput = el("input");
+    ctxCustomInput.name = "context_length";
+    ctxCustomInput.type = "number";
+    ctxCustomInput.min = "2048";
+    ctxCustomInput.max = "262144";
+    ctxCustomInput.step = "1024";
+    ctxCustomInput.value = vals.context_length;
+    ctxCustomInput.id = "lanCtxCustomInput";
+    ctxCustomInput.className = "lan-ctx-custom-input";
+    if (isPreset) {
+      ctxCustomInput.style.display = "none";
+    }
+    ctxField.appendChild(ctxCustomInput);
+
+    grid.appendChild(ctxField);
+
+    // Wire up preset change to show/hide custom input and update per-slot readout
+    function updateCtxUI() {
+      var presetVal = ctxPresetSel.value;
+      var slots = parseInt(slotsInput.value, 10) || 2;
+      if (presetVal === "custom") {
+        ctxCustomInput.style.display = "";
+      } else {
+        ctxCustomInput.style.display = "none";
+        ctxCustomInput.value = presetVal;
+      }
+      // Update per-slot readout
+      var effectiveCtx = parseInt(ctxCustomInput.value, 10) || parseInt(presetVal, 10) || 65536;
+      var perSlot = Math.floor(effectiveCtx / slots);
+      perSlotReadout.textContent = Math.round(effectiveCtx / 1024) + "K total · " + Math.round(perSlot / 1024) + "K/slot (" + slots + " slots)";
+      // Warning cue for heavy KV at 2 slots
+      if (effectiveCtx >= 131072 && slots >= 2) {
+        perSlotReadout.className = "lan-ctx-per-slot lan-ctx-warn";
+      } else {
+        perSlotReadout.className = "lan-ctx-per-slot";
+      }
+    }
+    ctxPresetSel.addEventListener("change", updateCtxUI);
+    slotsInput.addEventListener("change", updateCtxUI);
+    slotsInput.addEventListener("input", updateCtxUI);
+    // Initial update
+    setTimeout(updateCtxUI, 0);
 
     var envInput = el("input");
     envInput.name = "auth_token_env";
@@ -556,6 +729,8 @@
         if (res.data.default_profile) {
           state.defaultProfile = Object.assign({}, DEFAULT_PROFILE, res.data.default_profile);
         }
+        // wp-1j5.16: store context presets from API for UI selector
+        state.contextPresets = Array.isArray(res.data.context_presets) ? res.data.context_presets : [];
         state.rentedSpendLocked = res.data.rented_gpu_spend_locked !== false;
         state.demoMode = Boolean(res.data.demo_mode);
         state.loaded = true;
@@ -610,6 +785,29 @@
       }
       setStatus(nodeId + (enabled ? " enabled." : " disabled."), "ok");
       return loadNodes();
+    });
+  }
+
+  // wp-1j5.16: inline context preset quick-switcher PATCH handler.
+  function patchNodeContext(nodeId, contextLength) {
+    state.busy = true;
+    setStatus("Updating context for " + nodeId + "…", "");
+    return apiFetch("/api/remote-nodes/" + encodeURIComponent(nodeId), {
+      method: "PATCH",
+      body: JSON.stringify({ context_length: contextLength }),
+    }).then(function (res) {
+      state.busy = false;
+      if (!res.ok || !res.data || !res.data.ok) {
+        setStatus((res.data && res.data.error) || "Failed to update context.", "err");
+        renderCard();
+        return;
+      }
+      setStatus("Context updated for " + nodeId + ".", "ok");
+      return loadNodes();
+    }).catch(function () {
+      state.busy = false;
+      setStatus("Network error updating context.", "err");
+      renderCard();
     });
   }
 
