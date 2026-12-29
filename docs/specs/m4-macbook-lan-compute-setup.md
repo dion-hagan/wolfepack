@@ -4,7 +4,7 @@
 - **Default / Primary Target Profile:** **Apple M4 Pro · 48 GB unified memory** (`Qwen4-35B-A3B` 4-bit, `65536`–`98304` context, `--max-slots 2`)
 - **Role:** Secondary LAN inference node (macOS Apple Silicon; primary target M4 Pro 48 GB, portable across 32–64 GB unified memory) paired with the primary Windows RTX 5090 host (Basalt `:8085`)
 - **Status:** Setup guide & operator tooling (zero hardcoded IPs, tokens, or personal data)
-- **Companion scripts:** `scripts/m4-lan-server.sh`, `scripts/lan-node-probe.py`, `scripts/bench-lan-vs-5090.py`
+- **Companion scripts:** `scripts/lan-node.py`, `scripts/m4-lan-server.py`, `scripts/lan-node-probe.py`, `scripts/bench-lan-vs-5090.py`
 
 ---
 
@@ -21,9 +21,33 @@ An **Apple M4 Pro with 48 GB unified memory** is the **Default / Primary Target 
 ```
 
 **Design rules:**
-- **Fail-closed networking:** bind strictly to a Tailscale IP (`100.64.0.0/10`) or private RFC1918 LAN IP (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`). `scripts/m4-lan-server.sh` defaults to `127.0.0.1` and refuses `0.0.0.0` unless explicitly overridden.
+- **Fail-closed networking:** bind strictly to a Tailscale IP (`100.64.0.0/10`) or private RFC1918 LAN IP (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`). `scripts/m4-lan-server.py` defaults to `127.0.0.1` and refuses `0.0.0.0` unless explicitly overridden.
 - **No swap thrash:** Apple Silicon unified memory is shared between macOS, WindowServer, model weights, and KV cache. Respect the concurrency caps below (`1` slot on 32 GB, `1–2` slots on 48–64 GB).
-- **Bearer auth from env only:** store the shared token in `WOLFEPACK_LAN_M4_TOKEN`. Never commit it, echo it, or pass it in URLs.
+- **Bearer auth from OS secret store or env only:** store the shared token in macOS Keychain, Windows User Environment, or `WOLFEPACK_LAN_M4_TOKEN`. Never commit it, echo it, write it to `lan-node.json`, or pass it in URLs.
+
+### Zero-Flag `howl node` Workflow (`wp-1j5.14`)
+
+After one-time setup, every command reads non-secret defaults from `~/.wolfepack/lan-node.json` (falling back to enabled `lan_compute` entries in `~/.wolfepack/remote-nodes.json`):
+
+```bash
+# 1. Auto-detect Tailscale IPv4 & ~/models/*.gguf and save non-secret defaults
+howl node init
+
+# 2. Generate token into macOS Keychain / Windows HKCU env (prints sha256 fingerprint only)
+howl node token generate
+howl node token send <tailscale-peer>   # optional: Taildrop 0600 envelope, auto-wiped
+howl node token import                  # on the receiving machine
+
+# 3. Start the M4 Pro server with zero flags (optional --caffeinate on macOS)
+howl node serve --caffeinate
+
+# 4. Probe, benchmark, and check status with zero flags
+howl node probe
+howl node bench
+howl node status
+```
+
+Direct stdlib Python equivalents: `python scripts/lan-node.py`, `python scripts/m4-lan-server.py`, `python scripts/lan-node-probe.py`, and `python scripts/bench-lan-vs-5090.py`.
 
 ---
 
@@ -61,8 +85,8 @@ source ~/.venvs/mlx-lm/bin/activate
 pip install --upgrade pip mlx-lm
 
 # Preview exact launch command (dry run, zero network/bind)
-./scripts/m4-lan-server.sh \
-  --engine mlx \
+python3 scripts/m4-lan-server.py \
+  --engine mlx-lm \
   --model mlx-community/Qwen4-35B-A3B-4bit \
   --host "<M4_LAN_OR_TAILSCALE_IP>" \
   --port 8086 \
@@ -85,7 +109,7 @@ export WOLFEPACK_LAN_M4_TOKEN
 
 # Preview exact launch command for Default / Primary Target Profile:
 # Apple M4 Pro (48 GB unified memory) — Qwen4-35B-A3B 4-bit, 65536-98304 ctx, --max-slots 2
-./scripts/m4-lan-server.sh \
+python3 scripts/m4-lan-server.py \
   --engine llama-cpp \
   --model "$HOME/models/Qwen4-35B-A3B-Q4_K_M.gguf" \
   --host "<M4_LAN_OR_TAILSCALE_IP>" \
@@ -96,7 +120,7 @@ export WOLFEPACK_LAN_M4_TOKEN
   --dry-run
 ```
 
-Key flags applied by `scripts/m4-lan-server.sh` (defaults tuned for **Apple M4 Pro · 48 GB unified memory**):
+Key flags applied by `scripts/m4-lan-server.py` (defaults tuned for **Apple M4 Pro · 48 GB unified memory**):
 - `-np <1|2>`: explicit parallel slot cap (default `2` via `DEFAULT_MAX_SLOTS=2`, clamped to `1..2`)
 - `-c <ctx>`: explicit KV-safe context ceiling (default `65536` via `DEFAULT_CTX=65536`; `65536`–`98304` recommended on M4 Pro 48 GB)
 - `-fa on`: Flash Attention enabled to reduce KV memory overhead
@@ -108,7 +132,7 @@ Key flags applied by `scripts/m4-lan-server.sh` (defaults tuned for **Apple M4 P
 brew install ollama
 ollama pull qwen3:14b   # or another 4-bit model sized per Section 2
 
-./scripts/m4-lan-server.sh \
+python3 scripts/m4-lan-server.py \
   --engine ollama \
   --model qwen3:14b \
   --host "<M4_LAN_OR_TAILSCALE_IP>" \
@@ -141,7 +165,7 @@ Environment variables configured:
    - `scripts/lan-node-probe.py` redacts `Authorization` headers and prints only a SHA-256 fingerprint prefix (`sha256:<12-hex>`).
 4. **Power & thermal steadiness (optional):**
    - Keep the MacBook on AC power during benchmarks to avoid battery throttling.
-   - Use `caffeinate -dimsu ./scripts/m4-lan-server.sh ...` during unattended runs so idle sleep does not interrupt long requests.
+   - Use `python3 scripts/m4-lan-server.py --caffeinate` (wraps launch with `caffeinate -i -s` on macOS) during unattended runs so idle sleep does not interrupt long requests.
 
 ---
 

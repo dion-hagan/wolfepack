@@ -424,14 +424,18 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_LOCAL_URL,
         help=f"Local RTX 5090 endpoint (default: {DEFAULT_LOCAL_URL})",
     )
-    parser.add_argument("--lan-url", required=True, help="M4 MacBook LAN endpoint URL")
+    parser.add_argument(
+        "--lan-url",
+        default=None,
+        help="M4 MacBook LAN endpoint URL (optional; defaults to saved ~/.wolfepack/lan-node.json or remote-nodes.json)",
+    )
     parser.add_argument("--local-model", default=None, help="Explicit model ID for local endpoint")
     parser.add_argument("--lan-model", default=None, help="Explicit model ID for LAN endpoint")
     parser.add_argument("--local-auth-token-env", default="", help="Optional auth env var for local")
     parser.add_argument(
         "--lan-auth-token-env",
-        default=DEFAULT_LAN_AUTH_ENV,
-        help=f"Auth env var for LAN endpoint (default: {DEFAULT_LAN_AUTH_ENV})",
+        default=None,
+        help=f"Auth env var for LAN endpoint (default: saved config or {DEFAULT_LAN_AUTH_ENV})",
     )
     parser.add_argument(
         "--slots",
@@ -454,15 +458,35 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Optional[List[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    lan_url = args.lan_url
+    lan_auth_env = args.lan_auth_token_env
+    if not lan_url or not lan_auth_env:
+        saved = _probe.resolve_default_probe_target()
+        if not lan_url:
+            if saved and saved.get("url"):
+                lan_url = str(saved["url"])
+            else:
+                msg = "no LAN node configured. Run `howl node init` or pass --lan-url"
+                if args.json:
+                    print(json.dumps({"ok": False, "error": msg}, indent=2))
+                else:
+                    print(f"[bench-lan-vs-5090] CONFIG ERROR: {msg}", file=sys.stderr)
+                return EXIT_CONFIG_ERROR
+        if not lan_auth_env:
+            lan_auth_env = (
+                str(saved["auth_token_env"])
+                if saved and saved.get("auth_token_env")
+                else DEFAULT_LAN_AUTH_ENV
+            )
     try:
         slot_list = parse_slots(args.slots)
         report = run_benchmark(
             args.local_url,
-            args.lan_url,
+            lan_url,
             local_model=args.local_model,
             lan_model=args.lan_model,
             local_auth_token_env=args.local_auth_token_env,
-            lan_auth_token_env=args.lan_auth_token_env,
+            lan_auth_token_env=lan_auth_env,
             slots=slot_list,
             timeout=args.timeout,
             allow_public=args.allow_public,

@@ -14,7 +14,7 @@ from unittest import mock
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 DOC_PATH = REPO_ROOT / "docs" / "specs" / "m4-macbook-lan-compute-setup.md"
-LAUNCHER_PATH = REPO_ROOT / "scripts" / "m4-lan-server.sh"
+LAUNCHER_PATH = REPO_ROOT / "scripts" / "m4-lan-server.py"
 PROBE_PATH = REPO_ROOT / "scripts" / "lan-node-probe.py"
 BENCH_PATH = REPO_ROOT / "scripts" / "bench-lan-vs-5090.py"
 
@@ -259,30 +259,29 @@ class TestBenchLanVs5090(unittest.TestCase):
 class TestM4LauncherAndDocContracts(unittest.TestCase):
     def test_launcher_static_contracts(self):
         text = _assert_lf_no_bom(self, LAUNCHER_PATH)
-        self.assertTrue(text.startswith("#!/usr/bin/env bash\n"))
-        self.assertIn("set -euo pipefail", text)
-        self.assertIn('HOST="127.0.0.1"', text)
+        self.assertTrue(text.startswith("#!/usr/bin/env python3\n"))
+        self.assertIn('DEFAULT_HOST = "127.0.0.1"', text)
         self.assertIn("--allow-wildcard", text)
         self.assertIn("--engine", text)
-        self.assertIn("mlx|llama-cpp|ollama", text)
+        self.assertIn('"llama-cpp", "mlx-lm", "ollama"', text)
         self.assertIn("--max-slots", text)
         self.assertIn("--ctx", text)
         self.assertIn("--auth-token-env", text)
+        self.assertIn("--caffeinate", text)
         self.assertIn("--dry-run", text)
-        # Slot clamping to 1..2
-        self.assertIn("MAX_SLOTS=1", text)
-        self.assertIn("MAX_SLOTS=2", text)
-        # Never echoes raw token variable directly
-        self.assertNotRegex(text, r'echo[^\n]*\$TOKEN_VALUE')
-        self.assertNotRegex(text, r'printf[^\n]*\$TOKEN_VALUE')
+        # Redacts --api-key in display command
+        self.assertIn('["--api-key", "[REDACTED]"]', text)
+        self.assertIn("validate_host", text)
+        self.assertIn("clamp_max_slots", text)
 
     def test_setup_doc_contracts_and_no_personal_data(self):
         text = _assert_lf_no_bom(self, DOC_PATH)
         for token in ("32 GB", "48 GB", "64 GB", "mlx-lm", "llama.cpp", "ollama", "WOLFEPACK_LAN_M4_TOKEN"):
             self.assertIn(token, text)
+        self.assertIn("scripts/lan-node.py", text)
         self.assertIn("scripts/lan-node-probe.py", text)
         self.assertIn("scripts/bench-lan-vs-5090.py", text)
-        self.assertIn("scripts/m4-lan-server.sh", text)
+        self.assertIn("scripts/m4-lan-server.py", text)
         # Zero personal emails
         self.assertIsNone(re.search(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", text))
         # Zero concrete private LAN host IPs (only CIDR /0..32 allowed plus 127.0.0.1 loopback)
@@ -308,8 +307,8 @@ class TestM4LauncherAndDocContracts(unittest.TestCase):
         launcher_text = _assert_lf_no_bom(self, LAUNCHER_PATH)
         self.assertIn("Apple M4 Pro (48 GB unified memory)", launcher_text)
         self.assertIn("Qwen4-35B-A3B", launcher_text)
-        self.assertIn('DEFAULT_MAX_SLOTS="2"', launcher_text)
-        self.assertIn('DEFAULT_CTX="65536"', launcher_text)
+        self.assertIn("DEFAULT_MAX_SLOTS = 2", launcher_text)
+        self.assertIn("DEFAULT_CTX = 65536", launcher_text)
 
 
 if __name__ == "__main__":

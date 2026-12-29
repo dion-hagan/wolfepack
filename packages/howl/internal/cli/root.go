@@ -49,6 +49,7 @@ func NewRootCmd() *cobra.Command {
 				fmt.Sprintf("  %s %s", t.Amber.Render(fmt.Sprintf("%-14s", "howl logs")), "Tail WolfeDen server, proxy & bridge logs (`-f`, `--errors`)"),
 				fmt.Sprintf("  %s %s", t.Amber.Render(fmt.Sprintf("%-14s", "howl doctor")), "System, GPU, port & config health check (`--json`)"),
 				fmt.Sprintf("  %s %s", t.Amber.Render(fmt.Sprintf("%-14s", "howl run")), "Dispatch a Pup (DeepSeek / GLM-5.4 / Qwen4 / Codex)"),
+				fmt.Sprintf("  %s %s", t.Amber.Render(fmt.Sprintf("%-14s", "howl node")), "Initialize, serve, probe & benchmark a LAN node"),
 				fmt.Sprintf("  %s %s", t.Amber.Render(fmt.Sprintf("%-14s", "howl recall")), "Cross-session FTS5 search across Claude, Neon & Codex"),
 				fmt.Sprintf("  %s %s", t.Amber.Render(fmt.Sprintf("%-14s", "howl memory")), "Inspect token budgets & sync USER.md + MEMORY.md"),
 				fmt.Sprintf("  %s %s", t.Amber.Render(fmt.Sprintf("%-14s", "howl schedule")), "Manage built-in cron jobs & zero-token watchers"),
@@ -67,6 +68,7 @@ func NewRootCmd() *cobra.Command {
 
 	root.AddCommand(
 		newRunCmd(),
+		newNodeCmd(),
 		newSetupCmd(),
 		newInstallCmd(),
 		newDenCmd(),

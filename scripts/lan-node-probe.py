@@ -14,9 +14,12 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import ipaddress
 import json
 import os
+import pathlib
+import re
 import sys
 import time
 import urllib.error
@@ -24,12 +27,44 @@ import urllib.parse
 import urllib.request
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
+STRICT_IPV4_RE = re.compile(
+    r"^(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$"
+)
+NUMERIC_OR_HEX_HOST_RE = re.compile(
+    r"^(?:0[xX][0-9a-fA-F]+|\d+)(?:\.(?:0[xX][0-9a-fA-F]+|\d+))*$"
+)
+
+
+def _load_lan_node_helper():
+    path = SCRIPT_DIR / "lan-node.py"
+    if not path.exists():
+        return None
+    spec = importlib.util.spec_from_file_location("lan_node_probe_cfg_helper", str(path))
+    if spec is None or spec.loader is None:
+        return None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def resolve_default_probe_target() -> Optional[Dict[str, Any]]:
+    """Auto-load saved endpoint from ~/.wolfepack/lan-node.json or remote-nodes.json."""
+    helper = _load_lan_node_helper()
+    if helper is None:
+        return None
+    try:
+        return helper.resolve_saved_endpoint()
+    except Exception:
+        return None
+
 TransportResponse = Tuple[int, Dict[str, str], bytes]
 TransportFn = Callable[[str, str, Dict[str, str], Optional[bytes], float], TransportResponse]
 
 TAILSCALE_CGNAT = ipaddress.ip_network("100.64.0.0/10")
 LINK_LOCAL_V4 = ipaddress.ip_network("169.254.0.0/16")
 LINK_LOCAL_V6 = ipaddress.ip_network("fe80::/10")
+ULA_V6 = ipaddress.ip_network("fc00::/7")
 RFC1918_NETWORKS = (
     ipaddress.ip_network("10.0.0.0/8"),
     ipaddress.ip_network("172.16.0.0/12"),
@@ -102,6 +137,13 @@ def validate_endpoint_url(url: str, allow_public: bool = False) -> str:
     if host in ("0.0.0.0", "::"):
         raise ProbeConfigError(f"wildcard address '{host}' is blocked")
 
+    # Reject octal, leading-zero, hex, decimal, or shorthand IPv4 representations.
+    if NUMERIC_OR_HEX_HOST_RE.match(host) and not STRICT_IPV4_RE.match(host):
+        raise ProbeConfigError(
+            f"ambiguous/non-canonical numeric IP '{host}' is blocked "
+            "(octal, hex, decimal, and shorthand IPv4 are rejected)"
+        )
+
     ip_obj: Optional[ipaddress.IPv4Address | ipaddress.IPv6Address] = None
     try:
         ip_obj = ipaddress.ip_address(host)
@@ -117,6 +159,8 @@ def validate_endpoint_url(url: str, allow_public: bool = False) -> str:
             ip_obj in LINK_LOCAL_V6 or ip_obj.is_link_local
         ):
             raise ProbeConfigError(f"link-local IPv6 '{host}' is blocked")
+        if not allow_public and isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj in ULA_V6:
+            raise ProbeConfigError(f"ULA IPv6 '{host}' is blocked")
         # Handle IPv4-mapped IPv6 addresses (e.g. ::ffff:169.254.169.254).
         if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
             mapped = ip_obj.ipv4_mapped
@@ -454,11 +498,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="SSRF-safe LAN/Tailscale inference node probe CLI (stdlib only)."
     )
-    parser.add_argument("--url", required=True, help="Target base URL (e.g. http://100.x.y.z:8086)")
+    parser.add_argument(
+        "--url",
+        default=None,
+        help="Target base URL (optional; defaults to saved ~/.wolfepack/lan-node.json or remote-nodes.json)",
+    )
     parser.add_argument(
         "--auth-token-env",
-        default=DEFAULT_AUTH_TOKEN_ENV,
-        help=f"Env var holding bearer token (default: {DEFAULT_AUTH_TOKEN_ENV})",
+        default=None,
+        help=f"Env var holding bearer token (default: saved config or {DEFAULT_AUTH_TOKEN_ENV})",
     )
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT, help="Request timeout (s)")
     parser.add_argument("--model", default=None, help="Explicit model ID for smoke ping")
@@ -482,10 +530,30 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Optional[List[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    target_url = args.url
+    auth_env = args.auth_token_env
+    if not target_url or not auth_env:
+        saved = resolve_default_probe_target()
+        if not target_url:
+            if saved and saved.get("url"):
+                target_url = str(saved["url"])
+            else:
+                msg = "no LAN node configured. Run `howl node init` or pass --url"
+                if args.json:
+                    print(json.dumps({"ok": False, "error": msg}, indent=2))
+                else:
+                    print(f"[lan-node-probe] CONFIG ERROR: {msg}", file=sys.stderr)
+                return EXIT_CONFIG_ERROR
+        if not auth_env:
+            auth_env = (
+                str(saved["auth_token_env"])
+                if saved and saved.get("auth_token_env")
+                else DEFAULT_AUTH_TOKEN_ENV
+            )
     try:
         result = probe_node(
-            args.url,
-            auth_token_env=args.auth_token_env,
+            target_url,
+            auth_token_env=auth_env,
             timeout=args.timeout,
             model=args.model,
             skip_chat=args.skip_chat,
