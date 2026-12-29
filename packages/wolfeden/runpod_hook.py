@@ -98,10 +98,13 @@ from typing import Any, Callable, Mapping, Sequence
 
 import fleet_planner
 import remote_basalt_adapter
+import remote_node_registry
 
 __all__ = [
     "PROVIDER",
     "HOOK_NAME",
+    "NODE_CLASS",
+    "SPEND_LOCKED",
     "DEFAULT_BASE_URL",
     "PROVIDER_CANCEL_CONFIRMED",
     "LIVE_GATES_PENDING",
@@ -131,6 +134,10 @@ PROVIDER = "runpod"
 
 HOOK_NAME = "runpod_hook"
 
+#: Explicit remote-node class & hard spend-lock posture (wp-1j5.10).
+NODE_CLASS = remote_node_registry.NODE_CLASS_RENTED_GPU
+SPEND_LOCKED = True
+
 #: The inert local endpoint the hook may point at. The adapter's own default —
 #: a loopback Basalt-shaped URL, never a real provider endpoint. The hook
 #: refuses anything else at construction (no real URLs).
@@ -144,17 +151,7 @@ PROVIDER_CANCEL_CONFIRMED = False
 
 #: The gates that must land before any live dispatch wiring (bead wp-1j5.10
 #: notes; spec §2.5). Reported verbatim by :meth:`RunPodHook.status`.
-LIVE_GATES_PENDING: tuple[str, ...] = (
-    "D1: /v1/messages allowlist amendment pending RFC-owner (Vesper) sign-off and a canonical RFC commit",
-    "G0-A: live provider rates, storage/egress pricing and billing-granularity semantics unverified",
-    "G0-B: pod engine parity (Basalt-Linux vs vLLM ladder) and the SSE/cancel canary unmeasured",
-    "G0-C: provider data policy and the per-project egress opt-in decision (CEO) pending",
-    "G0-D: provider console/key scope unclear (wp-9jw)",
-    "provider-side cancel/completion acknowledgment unverified — mock cancel latency is not proof of remote stop; conservative capacity accounting holds until verified",
-    "Phase 3 lifecycle coordination (ledger/breaker/telemetry wiring) not started",
-    "Phase 4 CEO spend approval (wp-1j5.9) — no paid dispatch or provisioning until then",
-    "live transport wiring: the hook refuses live transports by design; a future live seam needs its own security review and RFC-001 reconciliation",
-)
+LIVE_GATES_PENDING: tuple[str, ...] = remote_node_registry.REMOTE_LIVE_GATES_PENDING
 
 # --- attempt states (the ledger's terminal vocabulary) ------------------------
 
@@ -738,6 +735,9 @@ class RunPodHook:
         return {
             "provider": PROVIDER,
             "hook": HOOK_NAME,
+            "node_class": NODE_CLASS,
+            "spend_locked": SPEND_LOCKED,
+            "spend_lock_reason": remote_node_registry.RENTED_SPEND_LOCK_REASON,
             "default_off": True,
             "mock_transport_only": True,
             "wiring": {

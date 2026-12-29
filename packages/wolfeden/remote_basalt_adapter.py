@@ -1540,23 +1540,138 @@ class InFlightRequest:
 # --- the adapter ---------------------------------------------------------------
 
 
-def _is_loopback_host(host: str) -> bool:
-    """True for ``localhost`` and any IP in the loopback range (127.0.0.0/8, ::1)."""
-    if host.lower() == "localhost":
+_LAN_PRIVATE_NETWORKS: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = (
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("100.64.0.0/10"),  # Tailscale CGNAT (RFC 6598)
+)
+
+_BLOCKED_METADATA_HOSTS: frozenset[str] = frozenset({
+    "169.254.169.254",
+    "169.254.170.2",
+    "metadata.google.internal",
+    "metadata.goog",
+    "metadata",
+    "fd00:ec2::254",
+})
+
+
+_LINK_LOCAL_NETWORKS: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = (
+    ipaddress.ip_network("169.254.0.0/16"),
+    ipaddress.ip_network("fe80::/10"),
+)
+
+_ULA_IPV6_NETWORK: ipaddress.IPv6Network = ipaddress.ip_network("fc00::/7")
+
+_NUMERIC_LABEL_RE = re.compile(r"^(?:0[xX][0-9a-fA-F]+|[0-9]+)$")
+
+
+def _unwrap_ip(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """Parse an IP literal and unwrap IPv4-mapped IPv6 addresses (e.g. ``::ffff:169.254.169.254``)."""
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return None
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped
+    return ip
+
+
+def _is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """True for link-local, unspecified, multicast, or IPv6 ULA (``fc00::/7``) addresses."""
+    if ip.is_link_local or ip.is_unspecified or ip.is_multicast:
+        return True
+    for net in _LINK_LOCAL_NETWORKS:
+        if ip.version == net.version and ip in net:
+            return True
+    if isinstance(ip, ipaddress.IPv6Address) and ip in _ULA_IPV6_NETWORK:
+        return True
+    return False
+
+
+def _looks_like_obfuscated_ip(host: str) -> bool:
+    """True for decimal/hex/octal/shorthand numeric IPv4 obfuscations.
+
+    Rejects hosts where every dot-separated label is numeric/hex/octal
+    (``^(?:0[xX][0-9a-fA-F]+|[0-9]+)$``) unless it is a strict canonical
+    dotted-quad IPv4 with no leading zeros (e.g. rejects ``2852039166``,
+    ``0xa9fea9fe``, ``0177.0.0.1``, ``127.1``, ``169.254.43518``).
+    """
+    low = str(host or "").strip().lower().rstrip(".")
+    if not low or ":" in low:
+        return False
+    labels = low.split(".")
+    if not all(_NUMERIC_LABEL_RE.match(lbl) for lbl in labels):
+        return False
+    for lbl in labels:
+        if lbl.startswith("0x"):
+            return True
+        if len(lbl) > 1 and lbl.startswith("0"):
+            return True
+    if len(labels) != 4:
         return True
     try:
-        return ipaddress.ip_address(host).is_loopback
+        ipaddress.IPv4Address(low)
     except ValueError:
+        return True
+    return False
+
+
+def _is_loopback_host(host: str) -> bool:
+    """True for ``localhost`` and any IP in the loopback range (127.0.0.0/8, ::1)."""
+    low = host.lower().rstrip(".")
+    if low == "localhost":
+        return True
+    ip = _unwrap_ip(low)
+    return ip is not None and ip.is_loopback
+
+
+def _is_allowed_private_lan_host(host: str, *, allowed_hosts: Sequence[str] = ()) -> bool:
+    """True for loopback, RFC1918, Tailscale CGNAT/``.ts.net``, ``.local``, or allowlisted LAN hosts.
+
+    Always rejects obfuscated numeric IPv4 forms, link-local metadata endpoints
+    (``169.254.0.0/16``, ``fe80::/10``), IPv6 ULA (``fc00::/7``),
+    unspecified/multicast addresses, and public internet IPs.
+    """
+    low = str(host or "").strip().lower().rstrip(".")
+    if not low or low in _BLOCKED_METADATA_HOSTS or _looks_like_obfuscated_ip(low):
         return False
+    ip = _unwrap_ip(low)
+    if ip is not None:
+        if _is_blocked_ip(ip):
+            return False
+        if ip.is_loopback:
+            return True
+        return any(ip.version == net.version and ip in net for net in _LAN_PRIVATE_NETWORKS)
+    if low == "localhost":
+        return True
+    if low.endswith(".ts.net") and len(low) > len(".ts.net"):
+        return True
+    if low.endswith(".local") and len(low) > len(".local"):
+        return True
+    allow = {
+        str(h).strip().lower().rstrip(".")
+        for h in (allowed_hosts or ())
+        if isinstance(h, str) and h.strip() and "*" not in h and h.strip().lower().rstrip(".") not in _BLOCKED_METADATA_HOSTS
+    }
+    return low in allow
 
 
-def _validate_base_url(base_url: Any) -> str:
+def _validate_base_url(
+    base_url: Any,
+    *,
+    allow_private_lan: bool = False,
+    allowed_hosts: Sequence[str] = (),
+) -> str:
     """Should-fix #3: the adapter may only ever talk to an http(s) endpoint.
 
     Requires an absolute http(s) URL with a host and no userinfo — credentials
     embedded in a URL leak into logs, proxies and redirect targets. Plain
-    ``http`` is allowed for loopback only; anything off-machine must be
-    ``https``. Returns the normalized URL (trailing slashes stripped).
+    ``http`` is allowed for loopback only unless ``allow_private_lan=True``
+    (strictly reserved for ``node_class='lan_compute'``); link-local/metadata
+    endpoints, IPv6 ULA, and obfuscated numeric IPv4 hosts are always refused.
+    Returns the normalized URL (trailing slashes stripped).
     """
     text = str(base_url or "").strip()
     if not text:
@@ -1569,7 +1684,25 @@ def _validate_base_url(base_url: Any) -> str:
         raise ValueError("base_url must include a host")
     if "@" in parsed.netloc:
         raise ValueError("base_url must not carry userinfo (credentials)")
-    if parsed.scheme == "http" and not _is_loopback_host(host):
+    low_host = host.strip().lower().rstrip(".")
+    if low_host in _BLOCKED_METADATA_HOSTS:
+        raise ValueError(f"base_url host {host!r} is a blocked metadata endpoint (SSRF guard)")
+    if _looks_like_obfuscated_ip(low_host):
+        raise ValueError(
+            f"obfuscated or non-canonical numeric IPv4 host rejected: {host!r}"
+        )
+    ip = _unwrap_ip(low_host)
+    if ip is not None and _is_blocked_ip(ip):
+        raise ValueError(
+            f"base_url host {host!r} is in a blocked link-local/unspecified/multicast/ULA range (SSRF guard)"
+        )
+    if allow_private_lan:
+        if not _is_allowed_private_lan_host(low_host, allowed_hosts=allowed_hosts):
+            raise ValueError(
+                f"lan_compute base_url host {host!r} is not an allowed loopback, RFC1918, "
+                "Tailscale, .local, or explicitly allowlisted LAN host"
+            )
+    elif parsed.scheme == "http" and not _is_loopback_host(host):
         raise ValueError("base_url must be https for non-loopback hosts (plain http is loopback-only)")
     return text.rstrip("/")
 
@@ -1600,10 +1733,26 @@ class RemoteBasaltAdapter:
         fleet_policy: Mapping[str, Any] | None = None,
         now_fn: Callable[[], float] | None = None,
         credential_resolver: "TrustedCredentialResolver | Callable[[str], Any] | None" = None,
+        node_class: str = "rented_gpu",
+        allow_private_lan: bool = False,
+        node_id: str | None = None,
+        allowed_hosts: Sequence[str] = (),
     ) -> None:
         if str(scrub_mode).strip().lower() not in SCRUB_MODES:
             raise ValueError(f"scrub_mode must be one of: {', '.join(SCRUB_MODES)}")
-        self.base_url = _validate_base_url(base_url)
+        norm_class = str(node_class or "").strip().lower()
+        if norm_class not in ("rented_gpu", "lan_compute"):
+            raise ValueError(f"node_class must be 'rented_gpu' or 'lan_compute' (got {node_class!r})")
+        if allow_private_lan and norm_class != "lan_compute":
+            raise ValueError("allow_private_lan=True is only permitted for node_class='lan_compute'")
+        self.node_class = norm_class
+        self.allow_private_lan = bool(allow_private_lan)
+        self.node_id = str(node_id).strip() if node_id else basalt_slots.NODE_ID_RENTED
+        self.base_url = _validate_base_url(
+            base_url,
+            allow_private_lan=self.allow_private_lan,
+            allowed_hosts=allowed_hosts,
+        )
         self.transport: Transport = transport if transport is not None else UrllibTransport()
         self.scrub_mode = str(scrub_mode).strip().lower()
         self.timeout_s = float(timeout_s)
@@ -2338,7 +2487,7 @@ class RemoteBasaltAdapter:
         rid = str(request_id or self._next_request_id())
         record = InFlightRequest(
             request_id=rid,
-            node_id=basalt_slots.NODE_ID_RENTED,
+            node_id=self.node_id,
             lease=lease,
             credential_fingerprint=fingerprint,
             started_at=self._now(),

@@ -102,6 +102,7 @@ PROVIDER_ORDER = (
     "openrouter",
     "local-basalt",
     "local-vllm",
+    "lan-m4",
 )
 
 PROVIDER_LABELS = {
@@ -111,6 +112,7 @@ PROVIDER_LABELS = {
     "openrouter": "OpenRouter (CCR)",
     "local-basalt": "Local Basalt",
     "local-vllm": "Local vLLM",
+    "lan-m4": "M4 MacBook LAN Compute",
 }
 
 PROVIDER_MODELS = {
@@ -297,6 +299,21 @@ PROVIDER_MODELS = {
         "context_window": 65_536,
         "is_local": True,
         "is_subscription": False,
+    },
+    "lan-m4": {
+        "id": "lan-m4",
+        "label": "M4 MacBook LAN Compute (default-off)",
+        "provider_id": "lan-m4",
+        "family": "qwen",
+        "openrouter_model": None,
+        "context_window": 65_536,
+        "is_local": True,
+        "is_subscription": False,
+        "billing_source": "local",
+        "billing_label": "M4 LAN Compute ($0)",
+        "default_off": True,
+        "node_class": "lan_compute",
+        "supports_anthropic_api": True,
     },
 }
 
@@ -529,6 +546,8 @@ def expected_transports_for_model(model_id):
         return tuple(transports)
     if raw.startswith("claude-"):
         return ("native",)
+    if raw == "lan-m4":
+        return ("local_basalt_http",)
     if _is_basalt_model(raw):
         return ("local_basalt", "local_basalt_http")
     if raw in ("qwen4", "deepseek", "glm", "glm-pro", "local-vllm") or raw.startswith(("OpenRouter/", "vLLM/")):
@@ -2074,6 +2093,8 @@ def provider_for_model(model, resolved_model=None):
             return "local-basalt"
         if tok.startswith("vllm/") or tok == "local-vllm":
             return "local-vllm"
+        if tok == "lan-m4" or tok.startswith("lan-m4/"):
+            return "lan-m4"
         if tok.startswith("qwen") and "/" not in tok:
             return "local-vllm"
         if tok.startswith("antigravity") or tok == "helium" or any(w in tok for w in ("gemini", "neon", "carbon", "helium", "argon", "hydrogen")):

@@ -1841,6 +1841,13 @@ class TestBaseUrlValidation(unittest.TestCase):
             "gpu.example.com",
             "http://gpu.example.com",              # plain http off loopback
             "https://user:pass@gpu.example.com",   # userinfo / credentials
+            "https://169.254.0.1",                 # link-local (M1)
+            "https://[fe80::1]",                   # IPv6 link-local (M1)
+            "https://[fd00::1]",                   # IPv6 ULA (M1)
+            "https://2852039166",                  # decimal IPv4 (M2)
+            "https://0xa9fea9fe",                  # hex IPv4 (M2)
+            "https://0177.0.0.1",                  # octal IPv4 (M2)
+            "https://127.1",                       # shorthand IPv4 (M2)
             "",
             None,
         ):

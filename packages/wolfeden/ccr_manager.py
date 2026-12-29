@@ -112,6 +112,16 @@ PROVIDER_PRESETS: dict[str, dict] = {
         "type": "openai_chat_completions",
         "supports_anthropic_messages": True,
     },
+    # Default-off LAN compute node (e.g., Apple Silicon M4 MacBook over LAN/Tailscale).
+    # Placeholder loopback URL only; configure actual LAN/Tailscale host via registry.
+    "lan-m4": {
+        "name": "M4 LAN Compute",
+        "api_base_url": "http://127.0.0.1:8086/v1",
+        "default_models": ["qwen4-35b-a3b"],
+        "requires_key": False,
+        "type": "openai_chat_completions",
+        "supports_anthropic_messages": True,
+    },
     "custom": {
         "name": "Custom",
         "api_base_url": "",
@@ -134,6 +144,7 @@ _SHORTHAND_ROUTES: dict[str, tuple[str, str]] = {
     "glm-pro": ("OpenRouter", "z-ai/glm-5.4"),
     "local-basalt": ("Basalt", "qwen4-35b-a3b"),
     "local-vllm": ("vLLM", "qwen4-35b-a3b"),
+    "lan-m4": ("M4 LAN Compute", "qwen4-35b-a3b"),
     "qwen4-35b-a3b-nvfp4": ("Basalt", "Qwen4-35B-A3B-NVFP4"),
 }
 
