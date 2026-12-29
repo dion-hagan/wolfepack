@@ -223,12 +223,12 @@
 - **Why this happens:** Each runtime reads skills from a different global directory (`~/.claude/skills/`, `~/.gemini/config/plugins/wolfepack/skills/`, `~/.codex/skills/`). Writing to only one directory leaves the other runtimes blind.
 - **How to avoid it next time:** Always author skills in `C:/code/wolfepack/skills/<name>/SKILL.md` and run `sync-skills.py` (see `/create-skill`).
 
-### "Why am I seeing `502` or auth errors when opening WolfeDen from my phone via ngrok?"
-- **Quick fix:** Check **Settings → 10. Remote Access**: confirm **Start ngrok with server** is enabled, your **Allowed Email** matches the exact Google/GitHub account signed in on your phone, and restart WolfeDen cleanly if the server just upgraded.
-- **Why this happens:** WolfeDen gates public ngrok tunnels behind OAuth by default so strangers can't touch your local agents, and brief 502s can occur if your phone hits the tunnel mid-restart.
-- **How to avoid it next time:** Use a static ngrok domain with OAuth enabled and never check *Allow unauthenticated public tunnel* unless you're behind a private VPN/Tailscale mesh.
+### "How do I open WolfeDen from my phone or tablet away from my desk?"
+- **Quick fix:** Open **Settings → 10. LAN Hub Access**, enable **LAN Hub Mode** (optionally pinning `lan_hub_host` to your Tailscale `100.64.0.0/10` IP), restart WolfeDen, and scan the **Pairing QR Code** from your phone or Mobile Companion.
+- **Why this happens:** WolfeDen keeps access fail-closed on a Single-Hub workstation model. Every non-loopback device pairs with a constant-time session token over local Wi-Fi or your private Tailscale tailnet — no public tunnel required.
+- **How to avoid it next time:** Use **Tailscale** for away-from-home access and rotate the pairing token anytime (`POST /api/lan-hub/rotate-token`) if a device is lost.
 
 ### "Why don't Web Push notifications or install prompts turn on when I open WolfeDen over LAN HTTP (`http://192.168.x.x:4100`) on iPhone or iPad?"
-- **Quick fix:** On iOS 16.4+, add WolfeDen to your Home Screen (**Share → Add to Home Screen**) and open it over **HTTPS** (for example, your ngrok tunnel or Tailscale HTTPS) when you want notification or install opt-ins. Over plain HTTP LAN, WolfeDen still works normally with zero errors — those opt-ins simply stay off.
+- **Quick fix:** On iOS 16.4+, add WolfeDen to your Home Screen (**Share → Add to Home Screen**) and open it over **HTTPS** (for example, Tailscale HTTPS) when you want notification or install opt-ins. Over plain HTTP LAN, WolfeDen still works normally with zero errors — those opt-ins simply stay off.
 - **Why this happens:** Browsers only allow install prompts, background workers and Web Push on **secure origins** (`https://` or `localhost`), and iPhone/iPad additionally require the app to be launched from the **Home Screen** once installed. WolfeDen checks every one of those conditions before doing anything and fails closed: it never asks for notification permission on its own, so nothing breaks or spams you over LAN HTTP.
 - **How to avoid it next time:** Bookmark WolfeDen to your Home Screen via **Share → Add to Home Screen** for the notch/home-indicator safe-area full-screen layout, and use an HTTPS origin whenever you want the notification opt-in.

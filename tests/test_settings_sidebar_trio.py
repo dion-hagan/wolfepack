@@ -528,11 +528,11 @@ const sections = [
     ],
   },
   {
-    id: "sec-ngrok",
-    headerText: "sec-ngrok Remote Access ngrok Phone Static Address OAuth",
+    id: "sec-lan-hub",
+    headerText: "sec-lan-hub LAN Hub Tailscale Remote Access Phone Private Network",
     rows: [
-      { id: "ngrok-domain-oauth", text: "Static Domain optional OAuth Gate Allowed Email" },
-      { id: "ngrok-unauth", text: "Allow unauthenticated public tunnel unsafe" },
+      { id: "lan-bind-host", text: "LAN bind host tailscale address interface" },
+      { id: "lan-hub-port", text: "LAN hub port private network phone" },
     ],
   },
 ];
@@ -554,14 +554,14 @@ if (!rMirror.sectionResults["sec-workspace"].visible || rMirror.sectionResults["
 if (rMirror.sectionResults["sec-workspace"].matchedRowIds[0] !== "mirror-antigravity-desktop") {
   throw new Error("Wrong matched row id");
 }
-if (rMirror.sectionResults["sec-ngrok"].visible) {
-  throw new Error("ngrok should be hidden");
+if (rMirror.sectionResults["sec-lan-hub"].visible) {
+  throw new Error("sec-lan-hub should be hidden");
 }
 
 // 3. Section-header query -> whole section & all its rows visible
-const rNgrok = matchSettingsSearch("ngrok", sections);
-if (rNgrok.matchedSections !== 1 || rNgrok.matchedRows !== 2 || !rNgrok.sectionResults["sec-ngrok"].showAllRows) {
-  throw new Error("Header query mismatch: " + JSON.stringify(rNgrok));
+const rTailscale = matchSettingsSearch("tailscale", sections);
+if (rTailscale.matchedSections !== 1 || rTailscale.matchedRows !== 2 || !rTailscale.sectionResults["sec-lan-hub"].showAllRows) {
+  throw new Error("Header query mismatch: " + JSON.stringify(rTailscale));
 }
 
 // 4. Cross-token query spanning section header + row text
@@ -754,8 +754,8 @@ class TestSettingsSearchAndSidebarSignaturePlaywright(_HermeticE2EServerMixin, u
                 self.assertEqual(page.locator("#settingsSearchCount").inner_text().strip(), initial_count)
 
                 # --- wp-3vx: Clear (x) button resets instantly ---
-                search_input.fill("ngrok")
-                self.assertTrue(page.locator("#sec-ngrok").is_visible())
+                search_input.fill("tailscale")
+                self.assertTrue(page.locator("#sec-lan-hub").is_visible())
                 self.assertFalse(page.locator("#sec-updates").is_visible())
                 page.click("#settingsSearchClearBtn")
                 self.assertEqual(search_input.input_value(), "")

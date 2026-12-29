@@ -443,7 +443,6 @@ class TestSpawnAgyPostResultTermination(unittest.TestCase):
              mock.patch.object(_server, "_PR_MONITOR", None), \
              mock.patch.object(_server, "_WARM_POOL", mock.Mock()), \
              mock.patch.object(_server, "_SIDEBAR_SSE_HUB", mock.Mock()), \
-             mock.patch.object(_server, "_stop_ngrok"), \
              mock.patch.object(_server, "_open_restart_log_handles", return_value=(None, None, [])), \
              mock.patch.object(_server, "_spawn_restart_replacement", return_value=fake_repl), \
              mock.patch.object(_server, "_RESTART_SPAWN_VERIFY_S", 0.0), \
@@ -465,7 +464,6 @@ class TestSpawnAgyPostResultTermination(unittest.TestCase):
              mock.patch.object(_server, "_PR_MONITOR", None), \
              mock.patch.object(_server, "_WARM_POOL", mock.Mock()), \
              mock.patch.object(_server, "_SIDEBAR_SSE_HUB", mock.Mock()), \
-             mock.patch.object(_server, "_stop_ngrok"), \
              mock.patch.object(_server, "_open_restart_log_handles", return_value=(None, None, [])), \
              mock.patch.object(_server, "_spawn_restart_replacement", side_effect=OSError("spawn failed")), \
              mock.patch.object(_server._restart_drain, "rollback_failed_restart", return_value=True):

@@ -10,7 +10,7 @@
 > - **WolfePack (root)** — The operating playbook, role briefs, Kanban/Beads workflows, cost discipline, token-frugal tools (`source-index` + `codeexec`), `/retro` harness flywheel, pre-release benchmarks, and safe-to-merge checklists across **Den Lead**, **Alpha**, **Beta**, and **Pup** tiers.
 > - **[`howl`](packages/howl/)** — The cross-platform Go CLI (`howl setup`, `howl run`, `howl den`, `howl logs -f`, `howl doctor`, `howl update`, `howl glossary`) — one pre-compiled binary for **Linux, macOS, and Windows** with SemVer release channels (`stable`, `beta`, `latest`).
 > - **[`packrun`](packages/packrun/)** — The multi-provider execution layer routing tasks across **Claude**, **Antigravity (Neon / Gemini)**, **Codex**, budget cloud models (**DeepSeek**, **GLM-5.4** via OpenRouter/CCR), and your local GPU (**Qwen4-35B-A3B** via **Basalt** `:8085` and **vLLM** `:8100`), cutting flagship API overages by ~70–90% (or to **$0/wk** locally).
-> - **[`WolfeDen`](packages/wolfeden/)** — Your local web command center (`http://127.0.0.1:4100`) to run every **Project Pack** like a stand-alone team, watch **Alpha**, **Beta**, and **Pup** threads live, stream background tasks in the **Shared Terminal**, and jump straight into any conversation (with optional remote `ngrok` access).
+> - **[`WolfeDen`](packages/wolfeden/)** — Your local web command center (`http://127.0.0.1:4100`) to run every **Project Pack** like a stand-alone team, watch **Alpha**, **Beta**, and **Pup** threads live, stream background tasks in the **Shared Terminal**, and jump straight into any conversation (with optional **LAN Hub / Tailscale** mobile companion access).
 > - **[WolfePack Wiki & Engineering Blog](https://github.com/dion-hagan/wolfepack/wiki)** — Plain-English field guide, deep-dive **Harness Architecture**, and engineering blog posts with real before/after benchmarks (authored in `docs/wiki/` and synced via `scripts/publish-wiki.py`).
 >
 > **Built to run like a company**
@@ -36,7 +36,7 @@ Download the pre-compiled binary from [GitHub Releases](https://github.com/dion-
 howl setup       # Interactive cozy 7-act walkthrough + hardware advisor
 howl doctor      # Check tools, GPU/VRAM, live ports (:4100/:3456/:8085/:8100)
 howl den open    # Launch WolfeDen at http://127.0.0.1:4100
-howl logs -f     # Stream live WolfeDen server & ngrok logs
+howl logs -f     # Stream live WolfeDen server logs
 howl glossary    # Plain-English Jargon Decoder cards
 ```
 

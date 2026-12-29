@@ -12,8 +12,8 @@ Warm, cozy local desktop UI (`http://127.0.0.1:4100`) for watching **Alpha (`Wol
 ### Pack Usage, Claude Cloud API Savings & Quota Offload
 ![WolfeDen Usage tab showing weekly spend, Claude Cloud API savings comparison, Ultra quota offload, and per-model breakdown](assets/screenshot-usage.png)
 
-### Settings, CCR Model Mapping & Remote Access (`ngrok`)
-![WolfeDen Settings tab showing Claude/CCR alias mapping, auto-archive finished Pups, workspace config, and ngrok remote access](assets/screenshot-settings.png)
+### Settings, CCR Model Mapping & Remote Access (LAN Hub / Tailscale)
+![WolfeDen Settings tab showing Claude/CCR alias mapping, auto-archive finished Pups, workspace config, and remote access](assets/screenshot-settings.png)
 
 ## Features
 
@@ -22,7 +22,7 @@ Warm, cozy local desktop UI (`http://127.0.0.1:4100`) for watching **Alpha (`Wol
 - **Zero-Token Session Ops, Warm `notify_when_idle` & SQLite FTS5 Recall**: Check any session's status for `$0` tokens (`GET /api/sessions/<id>/status`), coordinate fire-and-forget with `notify_when_idle`, search project transcripts in milliseconds via FTS5 (`GET /api/sessions/search`), and rotate long threads cleanly with `/clear`.
 - **Live-Thread Councils & `@handle` Mentions**: Read-only second opinions via `@<handle>` (routed to the Alpha's existing live thread when available, with a bounded read-only fallback) and structured multi-Alpha Councils (`council.py`) without ghost-clone token burn or interrupting active turns (`409` busy gates).
 - **Shared Terminal & Background Command Manager (`/api/tasks/*`)**: Run oneshot builds/tests or long-lived daemons with live SSE streaming, regex-debounced match alerts, completion wake-ups, and an interactive **Terminal** drawer (`bg_tasks.py`).
-- **Graceful Self-Restart (`POST /api/server/restart`) & Ngrok Resilience**: Drain active runs safely (or force-restart) with automatic UI reconnect via `/api/health`, `ThreadingHTTPServer` backlog hardening (`request_queue_size=128`), non-deadlocking pipe watchdogs, and live `howl logs -f` streaming.
+- **Graceful Self-Restart (`POST /api/server/restart`) & Hardening**: Drain active runs safely (or force-restart) with automatic UI reconnect via `/api/health`, `ThreadingHTTPServer` backlog hardening (`request_queue_size=128`), non-deadlocking pipe watchdogs, and live `howl logs -f` streaming.
 - **CLI Live Focus Bar & Readable Tool Summaries**: Antigravity Desktop-parity live status bar translating raw tool calls across Claude, Antigravity (`agy`), and `howl` Pups into crisp human-readable actions.
 - **PR & CI Status Pills + PR Monitor (`pr_monitor.py`)**: Automatically detects each thread's git branch / worktree, attaches clickable PR badges (`#42 ✓`, `#43 ●`, `#40 Merged`), and supports automated CI watching with `auto_fix`.
 - **Beads (`bd`) Task Engine (`beads_store.py`)**: Git-native task DAG adapter, thread-to-bead linkage store, and Health Cockpit snapshot engine (Track 2 Phase 1 backend).
@@ -33,15 +33,15 @@ Warm, cozy local desktop UI (`http://127.0.0.1:4100`) for watching **Alpha (`Wol
 - **Clipboard Image Paste & Drag-Drop**: Paste screenshots directly (`Ctrl+V`), drag-and-drop into the composer, or click **`+ Image`** (`POST /api/uploads`) to attach validated PNG/JPEG/WebP/GIF images directly to agent replies.
 - **SSE Live Streaming**: Streams incremental transcript events over `EventSource` (`GET /api/sessions/<id>/stream?after=n`) with automatic polling fallback.
 - **Direct Reply & Dispatch**: Message any Alpha, Beta, or Pup session straight from the composer (`--resume`), switch model/effort inline, stop running processes, or click **`+ Send a Pup`** to launch a new `packrun` Pup.
-- **Opt-In Remote Phone Access (`ngrok`)**: Toggle **Start ngrok with server** in **Settings** (or via `python setup.py`) to expose WolfeDen over a bookmarkable static HTTPS domain locked behind a Google/GitHub OAuth email allow-list (default: OFF).
+- **Opt-In Remote Phone Access (LAN Hub + Tailscale + Mobile Companion)**: Enable **LAN Hub Mode** in **Settings** to pair your phone or tablet over local Wi-Fi or your private Tailscale tailnet using a QR code / one-tap pairing token (default: OFF).
 
-## Remote Access (`ngrok`)
+## Remote Access (LAN Hub & Tailscale)
 
-To check on running Alpha/Beta/Pup threads from your phone:
+To check on running Alpha/Beta/Pup threads from your phone or tablet:
 
-1. Authenticate the `ngrok` CLI once: `ngrok config add-authtoken <TOKEN>`
-2. Optionally claim a free static domain at `dashboard.ngrok.com`.
-3. Enable **Start ngrok with server** under **WolfeDen → Settings → Remote Access (ngrok)**, enter your allowed Google/GitHub email for the OAuth gate, and click **Save Tunnel Settings**. The tunnel starts and stops cleanly alongside `server.py`.
+1. Open **WolfeDen → Settings → 10. LAN Hub Access**.
+2. Toggle **Enable LAN Hub Mode** (default bind host `0.0.0.0`, or pin `lan_hub_host` to your Tailscale `100.64.0.0/10` IP for tailnet-only access) and restart WolfeDen.
+3. Scan the inline **Pairing QR Code** from your phone/tablet (or open the one-tap `/pair?token=...` link). See [`docs/lan-hub.md`](../../docs/lan-hub.md) for security details.
 
 ## Usage
 

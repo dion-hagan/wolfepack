@@ -1,6 +1,6 @@
 # Same-Network LAN / Tailscale Hub Mode & Multi-Device Quotas
 
-WolfeDen is designed around a **Single-Hub** architecture: run one WolfeDen server on your primary workstation and access it safely from your laptop, phone, or tablet over your local Wi-Fi, Tailscale tailnet, or an OAuth-gated ngrok tunnel.
+WolfeDen is designed around a **Single-Hub** architecture: run one WolfeDen server on your primary workstation and access it safely from your laptop, phone, or tablet over your local Wi-Fi, Tailscale tailnet, or the **Mobile Companion**.
 
 ---
 
@@ -31,7 +31,7 @@ Never run two independent WolfeDen servers whose `~/.wolfepack/` or `~/.claude/`
 - **JSON lost updates & conflict copies:** Config, projects, session metadata, and bridge logs (`bridge-log.jsonl`) rely on atomic same-host renames. Sync daemons create `conflicted copy` files and silently overwrite concurrent writes.
 - **Split-brain schedulers & runners:** Two active cron schedulers or PR monitors will double-trigger jobs, race on git worktrees, and spawn duplicate agent runs.
 
-Always run **one authoritative Hub** on your workstation and connect secondary devices to it via **LAN Hub Mode**, **Tailscale**, or **OAuth-gated ngrok**.
+Always run **one authoritative Hub** on your workstation and connect secondary devices to it via **LAN Hub Mode**, **Tailscale**, or the **Mobile Companion**.
 
 ---
 

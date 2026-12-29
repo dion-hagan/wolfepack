@@ -110,8 +110,6 @@ SANDBOXED_ATTRS = (
     ("server", "CODEX_AUTH_PATH", ".codex/auth.json"),
     ("server", "CODEX_SESSIONS_DIR", ".codex/sessions"),
     ("server", "_LAST_HANDOFF_PATH", ".claude/wolfeden-last-handoff.md"),
-    ("server", "WOLFEDEN_NGROK_LOG_PATH", ".claude/wolfeden-ngrok.log"),
-    ("server", "WOLFEDEN_NGROK_PID_PATH", ".claude/wolfeden-ngrok.pid"),
     ("server", "PENDING_RESTART_RESUME_PATH", ".claude/pending-restart-resume.json"),
     ("restart_drain", "PENDING_RESTART_RESUME_PATH", ".claude/pending-restart-resume.json"),
     ("restart_drain", "_DEFAULT_PENDING_RESUME_PATH", ".claude/pending-restart-resume.json"),
@@ -559,11 +557,8 @@ def install_test_sandbox() -> pathlib.Path:
     for key, rel in _SANDBOX_ONLY_ENV_VARS:
         os.environ[key] = str(root / rel)
 
-    # Disable background Pulse auto-restart ticker, live :8085 scaling poller,
-    # and real ngrok tunnel management in hermetic tests so test servers never
-    # self-restart, stall on local GPU, or hijack/kill the live ngrok tunnel.
-    os.environ.pop("WOLFEDEN_ALLOW_NGROK_IN_TEST", None)
-    os.environ.setdefault("WOLFEDEN_DISABLE_NGROK", "1")
+    # Disable background Pulse auto-restart ticker and live :8085 scaling poller
+    # in hermetic tests so test servers never self-restart or stall on local GPU.
     os.environ.setdefault("WOLFEDEN_DISABLE_PULSE", "1")
     os.environ.setdefault("WOLFEDEN_DISABLE_SCALING_POLL", "1")
     os.environ.setdefault("WOLFEDEN_DISABLE_AGY_BOOT_SWEEP", "1")

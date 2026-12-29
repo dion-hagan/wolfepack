@@ -570,8 +570,8 @@ class TestFourPageNavShellPlaywright(_HermeticE2EServerMixin, unittest.TestCase)
                         self.assertEqual(settings_dom["searchPos"], "sticky", f"[{theme}] {settings_dom}")
 
                         # Verify Settings search + nav jump work from the promoted sidebar.
-                        page.fill("#settingsSearchInput", "ngrok")
-                        self.assertTrue(page.locator("#sec-ngrok").is_visible())
+                        page.fill("#settingsSearchInput", "tailscale")
+                        self.assertTrue(page.locator("#sec-lan-hub").is_visible())
                         self.assertFalse(page.locator("#sec-updates").is_visible())
                         page.click("#settingsSearchClearBtn")
                         self.assertTrue(page.locator("#sec-updates").is_visible())

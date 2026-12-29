@@ -95,8 +95,6 @@ REQUIRED_SETTINGS_KEYS = (
     "settings.pulse_wind_down",
     "settings.pulse_soft_grace",
     "settings.lan_bind_host",
-    "settings.ngrok_static_domain",
-    "settings.ngrok_oauth_gate",
 )
 
 REQUIRED_USAGE_KEYS = (

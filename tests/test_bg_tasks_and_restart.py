@@ -1476,12 +1476,12 @@ sys.exit(server.main(["--host", "127.0.0.1", "--port", %(port_str)r]))
         )
 
     def _make_fake_home(self):
-        """Temp ``USERPROFILE`` with a ngrok-free config, so no tunnel starts."""
+        """Temp ``USERPROFILE`` with a minimal WolfeDen config."""
         fake_home = pathlib.Path(tempfile.mkdtemp(prefix="wolfeden-restart-home-"))
         (fake_home / ".claude").mkdir(parents=True, exist_ok=True)
         (fake_home / ".wolfepack").mkdir(parents=True, exist_ok=True)
         (fake_home / ".claude" / "wolfeden.json").write_text(
-            json.dumps({"ngrok_enabled": False}) + "\n", encoding="utf-8", newline="\n"
+            "{}\n", encoding="utf-8", newline="\n"
         )
         return fake_home
 
@@ -1491,8 +1491,6 @@ sys.exit(server.main(["--host", "127.0.0.1", "--port", %(port_str)r]))
         env = dict(os.environ)
         env["USERPROFILE"] = str(fake_home)
         env["HOME"] = str(fake_home)
-        env["WOLFEDEN_DISABLE_NGROK"] = "1"
-        env.pop("WOLFEDEN_ALLOW_NGROK_IN_TEST", None)
         env["PYTHONPATH"] = os.pathsep.join(
             p for p in (str(WOLFEDEN_DIR), env.get("PYTHONPATH") or "") if p
         )

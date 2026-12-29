@@ -663,31 +663,6 @@ def save_auto_update_config(enabled: bool, dry_run: bool = False) -> tuple[bool,
     return True, f"saved auto_update={str(target).lower()} -> {WOLFEDEN_CONFIG_PATH}"
 
 
-def save_ngrok_config(
-    enabled: bool,
-    domain: str = "",
-    oauth_provider: str = "google",
-    oauth_email: str = "",
-    dry_run: bool = False,
-) -> tuple[bool, str]:
-    data = load_wolfeden_config()
-    clean_domain = re.sub(r"^https?://", "", (domain or "").strip(), flags=re.I).split("/", 1)[0].strip().lower()
-    clean_email = (oauth_email or "").strip()
-    clean_prov = (oauth_provider or "google").strip().lower()
-    target = bool(enabled)
-    if dry_run:
-        return True, f"would save ngrok_enabled={str(target).lower()} -> {WOLFEDEN_CONFIG_PATH}"
-    data["ngrok_enabled"] = target
-    if clean_domain or "ngrok_domain" in data:
-        data["ngrok_domain"] = clean_domain
-    data["ngrok_oauth_provider"] = clean_prov
-    if clean_email or "ngrok_oauth_email" in data:
-        data["ngrok_oauth_email"] = clean_email
-    WOLFEDEN_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-    WOLFEDEN_CONFIG_PATH.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
-    return True, f"saved ngrok_enabled={str(target).lower()} -> {WOLFEDEN_CONFIG_PATH}"
-
-
 def detect_environment() -> dict[str, object]:
     system = platform.system()
     is_win = system == "Windows"
@@ -729,7 +704,6 @@ def detect_environment() -> dict[str, object]:
         "active_provider": active_prov,
         "enabled_providers": enabled_provs,
         "auto_update": bool(load_wolfeden_config().get("auto_update", False)),
-        "ngrok_enabled": bool(load_wolfeden_config().get("ngrok_enabled", False)),
         "beads_initialized": False,
         "project_fence_hook_installed": False,
         "den_lead_config_exists": False,
@@ -742,7 +716,6 @@ def detect_environment() -> dict[str, object]:
         "claude": ["claude", "--version"],
         "node": ["node", "--version"],
         "docker": ["docker", "--version"],
-        "ngrok": ["ngrok", "version"],
     }
     tools: dict[str, tuple[bool, str]] = {}
     for name, cmd in checks.items():
@@ -832,7 +805,6 @@ def print_preflight(t: Theme, env: dict[str, object]) -> None:
         ("claude", "Claude Code CLI"),
         ("node", "Node.js (for CCR)"),
         ("docker", "Docker (for vLLM)"),
-        ("ngrok", "ngrok (optional mobile)"),
         ("howl", "howl CLI"),
         ("bd", "Beads CLI (bd)"),
     ]:
@@ -885,10 +857,6 @@ def print_preflight(t: Theme, env: dict[str, object]) -> None:
     au_on = bool(env["auto_update"])
     au_badge = t.emerald("[ON]      ") if au_on else t.dim("[OFF]     ")
     rows.append(f"  {au_badge} {'Auto-updates':<20} {t.dim('enabled (fast-forward main)' if au_on else 'opt-in via setup.py')}")
-
-    ng_on = bool(env["ngrok_enabled"])
-    ng_badge = t.emerald("[ON]      ") if ng_on else t.dim("[OFF]     ")
-    rows.append(f"  {ng_badge} {'Remote ngrok':<20} {t.dim('enabled (starts with WolfeDen)' if ng_on else 'off by default (opt-in)')}")
 
     print(box(t, "LIVE PREFLIGHT CHECK", rows, color_fn=t.cyan))
 
@@ -2086,7 +2054,6 @@ def run_act7_launchpad(
     demo: bool,
     projects_dir: str | None = None,
     auto_update: bool | None = None,
-    ngrok_enabled: bool | None = None,
     app_shortcut: bool | None = None,
     active_provider: str | None = None,
 ) -> None:
@@ -2105,18 +2072,17 @@ def run_act7_launchpad(
     print(f"  {t.bold('Active provider pack:')} {t.cyan(resolved_provider)} {t.dim('(enabled: ' + ', '.join(enabled_list) + ')')}")
     print(t.dim(f"  Add more anytime: python {REPO_DIR / 'setup.py'} --add-provider neon|codex|hybrid\n"))
     suggested = projects_dir or detect_default_projects_dir()
-    print(box(t, "WHY ENABLE NGROK REMOTE ACCESS? (OPTIONAL)", [
-        f"{t.bold('Check in on your Pack from your phone:')} WolfeDen can launch `ngrok`",
-        "alongside the local server and expose your static HTTPS URL anywhere.",
-        "  • Review long-running Alpha/Beta threads & approve or send follow-ups on the go",
-        "  • Bookmark ONE static domain from your free ngrok dashboard instead of random URLs",
-        f"  • Locked down by {t.emerald('OAuth email allow-list')} (defaults to OFF for local privacy)",
+    print(box(t, "REMOTE ACCESS: LAN HUB & TAILSCALE (OPTIONAL)", [
+        f"{t.bold('Check in on your Pack from your phone or tablet:')} Enable {t.emerald('LAN Hub Mode')}",
+        "inside WolfeDen Settings to pair devices over local Wi-Fi or your private Tailscale tailnet.",
+        "  • Scan the inline Pairing QR Code with your phone or Mobile Companion",
+        "  • Pin `lan_hub_host` to your Tailscale `100.64.0.0/10` IP for tailnet-only access",
+        "  • Off by default for loopback-only privacy (rotate token anytime in Settings)",
     ], color_fn=t.violet))
     print()
     if demo:
         print(t.dim(f"  [demo] Would save WolfeDen default projects directory (default: {suggested}) -> {WOLFEDEN_CONFIG_PATH}"))
-        print(t.dim(f"  [demo] Would ask whether to opt into safe fast-forward auto-updates (default: No) -> {WOLFEDEN_CONFIG_PATH}"))
-        print(t.dim(f"  [demo] Would offer opt-in ngrok static tunnel + Google/GitHub OAuth allow-list (default: No) -> {WOLFEDEN_CONFIG_PATH}\n"))
+        print(t.dim(f"  [demo] Would ask whether to opt into safe fast-forward auto-updates (default: No) -> {WOLFEDEN_CONFIG_PATH}\n"))
     else:
         if projects_dir:
             ok_cfg, msg_cfg = save_wolfeden_config(projects_dir, dry_run=False)
@@ -2139,50 +2105,6 @@ def run_act7_launchpad(
             )
             ok_au, msg_au = save_auto_update_config(opt_in, dry_run=False)
             print((t.emerald(f"  [OK] {msg_au}\n") if ok_au else t.rose(f"  {msg_au}\n")))
-
-        cfg_now = load_wolfeden_config()
-        if ngrok_enabled is not None:
-            ok_ng, msg_ng = save_ngrok_config(
-                ngrok_enabled,
-                domain=str(cfg_now.get("ngrok_domain") or ""),
-                oauth_provider=str(cfg_now.get("ngrok_oauth_provider") or "google"),
-                oauth_email=str(cfg_now.get("ngrok_oauth_email") or ""),
-                dry_run=False,
-            )
-            print((t.emerald(f"  [OK] {msg_ng}\n") if ok_ng else t.rose(f"  {msg_ng}\n")))
-        else:
-            cur_ng = bool(cfg_now.get("ngrok_enabled", False))
-            want_ng = ask_yes_no(
-                t,
-                "Enable ngrok remote access when WolfeDen starts? (access on your phone via static domain)",
-                default=cur_ng,
-                demo=demo,
-            )
-            if want_ng:
-                ng_domain = ask(
-                    t,
-                    "Static ngrok domain from dashboard.ngrok.com (blank for ephemeral URL)",
-                    default=str(cfg_now.get("ngrok_domain") or ""),
-                    demo=demo,
-                )
-                ng_email = ask(
-                    t,
-                    "Google email to allow through OAuth gate (strongly recommended)",
-                    default=str(cfg_now.get("ngrok_oauth_email") or ""),
-                    demo=demo,
-                )
-                ok_ng, msg_ng = save_ngrok_config(True, domain=ng_domain, oauth_provider="google", oauth_email=ng_email, dry_run=False)
-                print((t.emerald(f"  [OK] {msg_ng}") if ok_ng else t.rose(f"  {msg_ng}")))
-                print(t.gold("  [TIP] Run `ngrok config add-authtoken <TOKEN>` once before starting WolfeDen.\n"))
-            else:
-                ok_ng, msg_ng = save_ngrok_config(
-                    False,
-                    domain=str(cfg_now.get("ngrok_domain") or ""),
-                    oauth_provider=str(cfg_now.get("ngrok_oauth_provider") or "google"),
-                    oauth_email=str(cfg_now.get("ngrok_oauth_email") or ""),
-                    dry_run=False,
-                )
-                print((t.emerald(f"  [OK] {msg_ng}\n") if ok_ng else t.rose(f"  {msg_ng}\n")))
 
         want_sc = app_shortcut
         if want_sc is None:
@@ -2235,7 +2157,6 @@ def run_agent_mode(
     skip_install: bool,
     projects_dir: str | None = None,
     auto_update: bool | None = None,
-    ngrok_enabled: bool | None = None,
     app_shortcut: bool | None = None,
     default_provider: str | None = None,
     add_provider: str | None = None,
@@ -2301,16 +2222,6 @@ def run_agent_mode(
     if auto_update is not None:
         ok_au, msg_au = save_auto_update_config(auto_update, dry_run=dry_run)
         actions_taken.append({"step": "configure_auto_update", "ok": ok_au, "detail": msg_au})
-    if ngrok_enabled is not None:
-        cur_ng_cfg = load_wolfeden_config()
-        ok_ng, msg_ng = save_ngrok_config(
-            ngrok_enabled,
-            domain=str(cur_ng_cfg.get("ngrok_domain") or ""),
-            oauth_provider=str(cur_ng_cfg.get("ngrok_oauth_provider") or "google"),
-            oauth_email=str(cur_ng_cfg.get("ngrok_oauth_email") or ""),
-            dry_run=dry_run,
-        )
-        actions_taken.append({"step": "configure_ngrok", "ok": ok_ng, "detail": msg_ng})
     if not skip_install:
         ok_wp, msg_wp = install_wolfepack_base(dry_run=dry_run)
         actions_taken.append({"step": "install_wolfepack_base", "ok": ok_wp, "detail": msg_wp})
@@ -2444,7 +2355,6 @@ def run_agent_mode(
         "repo_dir": str(REPO_DIR),
         "default_cwd": target_dir,
         "auto_update": bool(auto_update if auto_update is not None else load_wolfeden_config().get("auto_update", False)),
-        "ngrok_enabled": bool(ngrok_enabled if ngrok_enabled is not None else load_wolfeden_config().get("ngrok_enabled", False)),
         "wolfeden_config_path": str(WOLFEDEN_CONFIG_PATH),
         "profiles_config_path": str(PROFILES_CONFIG_PATH),
         "active_provider": active_provider,
@@ -2538,11 +2448,6 @@ def main() -> int:
                           help="Opt into automatic safe fast-forward pulls from origin/main.")
     au_group.add_argument("--no-auto-update", dest="auto_update", action="store_false",
                           help="Disable automatic pulls from origin/main.")
-    ng_group = parser.add_mutually_exclusive_group()
-    ng_group.add_argument("--ngrok", dest="ngrok_enabled", action="store_true", default=None,
-                          help="Enable automatic ngrok static tunnel when WolfeDen starts.")
-    ng_group.add_argument("--no-ngrok", dest="ngrok_enabled", action="store_false",
-                          help="Keep ngrok remote tunnel disabled (default).")
     sc_group = parser.add_mutually_exclusive_group()
     sc_group.add_argument("--app-shortcut", dest="app_shortcut", action="store_true", default=None,
                           help="Create Start Menu / Desktop standalone Edge/Chrome app shortcuts for WolfeDen.")
@@ -2592,7 +2497,6 @@ def main() -> int:
             skip_install=args.skip_install,
             projects_dir=args.projects_dir,
             auto_update=args.auto_update,
-            ngrok_enabled=args.ngrok_enabled,
             app_shortcut=args.app_shortcut,
             default_provider=args.default_provider,
             add_provider=args.add_provider,
@@ -2683,7 +2587,6 @@ def main() -> int:
         demo=args.demo,
         projects_dir=args.projects_dir,
         auto_update=args.auto_update,
-        ngrok_enabled=args.ngrok_enabled,
         app_shortcut=args.app_shortcut,
         active_provider=chosen_provider,
     )

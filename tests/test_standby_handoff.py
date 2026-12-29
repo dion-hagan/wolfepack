@@ -82,14 +82,6 @@ class _MockProxyCtlHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.server.calls.append(("GET", self.path, dict(self.headers), {}))
-        if self.path == "/_ctl/ngrok/status":
-            self.server.ngrok_status_hits += 1
-            self._respond(200, {
-                "state": "running",
-                "url": "https://test-proxy.ngrok.io",
-                "detail": "proxy-owned",
-            })
-            return
         self._respond(404, {"ok": False})
 
     def do_POST(self):
@@ -99,9 +91,6 @@ class _MockProxyCtlHandler(BaseHTTPRequestHandler):
             status = int(self.server.reload_status)
             self._respond(status, {"ok": status < 300, "accepted": status < 300})
             return
-        if self.path == "/_ctl/ngrok/sync":
-            self._respond(200, {"ok": True, "synced": True})
-            return
         self._respond(404, {"ok": False})
 
 
@@ -110,7 +99,6 @@ class _MockProxyCtlServer(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), _MockProxyCtlHandler)
         self.calls: list[tuple[str, str, dict, dict]] = []
         self.reload_status = 202
-        self.ngrok_status_hits = 0
 
 
 class StandbyHandoffTests(unittest.TestCase):
@@ -130,7 +118,6 @@ class StandbyHandoffTests(unittest.TestCase):
             "_SERVER_PORT": server._SERVER_PORT,
             "_ACTIVE_SERVER": server._ACTIVE_SERVER,
             "_RESTART_IN_PROGRESS": server._RESTART_IN_PROGRESS,
-            "_PROXY_NGROK_STATUS_CACHE": server._PROXY_NGROK_STATUS_CACHE,
         }
         self._servers: list[ThreadingHTTPServer] = []
         server._SHUTDOWN_EVENT.clear()
@@ -138,7 +125,6 @@ class StandbyHandoffTests(unittest.TestCase):
         server._RESTART_IN_PROGRESS = False
         server._BACKEND_ACTIVATED_ONCE = False
         server._AUTO_RESUME_DISPATCHED = False
-        server._PROXY_NGROK_STATUS_CACHE = (0.0, None)
         if server._RESTART_LOCK.locked():
             try:
                 server._RESTART_LOCK.release()
@@ -151,7 +137,7 @@ class StandbyHandoffTests(unittest.TestCase):
         self.cfg_path = server.WOLFEDEN_CONFIG_PATH
         self._orig_cfg_text = self.cfg_path.read_text(encoding="utf-8") if self.cfg_path.exists() else None
         self.cfg_path.parent.mkdir(parents=True, exist_ok=True)
-        self.cfg_path.write_text(json.dumps({"lan_hub_enabled": False, "ngrok_enabled": False}), encoding="utf-8")
+        self.cfg_path.write_text(json.dumps({"lan_hub_enabled": False}), encoding="utf-8")
         self.proxy_token = "a" * 64
 
     def tearDown(self):
@@ -263,7 +249,6 @@ class StandbyHandoffTests(unittest.TestCase):
         env = dict(os.environ)
         env["HOME"] = str(fake_home)
         env["USERPROFILE"] = str(fake_home)
-        env["WOLFEDEN_DISABLE_NGROK"] = "1"
         env["WOLFEDEN_DISABLE_SCALING_POLL"] = "1"
         env["WOLFEDEN_DISABLE_AGY_BOOT_SWEEP"] = "1"
         env["WOLFEDEN_DISABLE_BOOT_PREWARM"] = "1"
@@ -654,7 +639,7 @@ class StandbyHandoffTests(unittest.TestCase):
         )
         self.assertEqual(st_ok, 200)
 
-    def test_proxy_delegated_restart_ngrok_sync_and_pulse_status(self):
+    def test_proxy_delegated_restart_and_pulse_status(self):
         ctl = _MockProxyCtlServer()
         self._servers.append(ctl)
         ctl_port = int(ctl.server_address[1])
@@ -712,28 +697,6 @@ class StandbyHandoffTests(unittest.TestCase):
         self.assertFalse(server._RESTART_IN_PROGRESS, "500 from /_ctl/reload must roll back")
         self.assertFalse(server._RESTART_LOCK.locked(), "500 from /_ctl/reload must release lock")
 
-        # PATCH /api/config with ngrok_enabled delegates to POST /_ctl/ngrok/sync.
-        ctl.calls.clear()
-        st_cfg, _hc, _rc = _http_req(
-            port,
-            "PATCH",
-            "/api/config",
-            headers=hdrs,
-            body={"ngrok_enabled": True},
-        )
-        self.assertEqual(st_cfg, 200)
-        sync_calls = [c for c in ctl.calls if c[1] == "/_ctl/ngrok/sync"]
-        self.assertEqual(len(sync_calls), 1)
-
-        # _get_ngrok_status uses proxy ctl with 2s TTL cache when allowed in test.
-        with mock.patch.dict(os.environ, {"WOLFEDEN_ALLOW_NGROK_IN_TEST": "1"}, clear=False):
-            st1 = server._get_ngrok_status()
-            st2 = server._get_ngrok_status()
-            self.assertEqual(st1["state"], "running")
-            self.assertEqual(st1["url"], "https://test-proxy.ngrok.io")
-            self.assertEqual(st2["url"], "https://test-proxy.ngrok.io")
-            self.assertEqual(ctl.ngrok_status_hits, 1, "expected 2s TTL cache hit")
-
     def test_e2e_howl_proxy_real_server_zero_drop_cutover(self):
         """Real Go howl proxy + two real Python server.py processes zero-drop cutover."""
         go_bin = shutil.which("go")
@@ -769,7 +732,6 @@ class StandbyHandoffTests(unittest.TestCase):
             "CLAUDE_HOME": str(claude_home),
             "WOLFEPACK_HOME": str(wolfepack_home),
             "WOLFEPACK_RECALL_DB": str(claude_home / "wolfeden-recall.sqlite"),
-            "WOLFEDEN_DISABLE_NGROK": "1",
             "WOLFEDEN_DISABLE_AGY_BOOT_SWEEP": "1",
             "WOLFEDEN_DISABLE_BOOT_PREWARM": "1",
             "WOLFEDEN_CONFIG_PATH": str(claude_home / "wolfeden.json"),

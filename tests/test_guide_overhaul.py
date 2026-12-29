@@ -512,11 +512,11 @@ class TestGuideOverhaulPlaywright(_HermeticE2EServerMixin, unittest.TestCase):
                     # Verify Ctrl+K global search modal across pages, Glossary, and FAQ.
                     page.keyboard.press("Control+k")
                     page.wait_for_selector("#guideSearchModal.is-open", state="visible", timeout=5000)
-                    page.fill("#guideSearchInput", "502")
+                    page.fill("#guideSearchInput", "away from my desk")
                     page.wait_for_selector("#guideSearchResults .search-result", state="visible", timeout=5000)
                     res_text = page.locator("#guideSearchResults").text_content() or ""
                     self.assertIn("FAQ", res_text)
-                    self.assertIn("ngrok", res_text.lower())
+                    self.assertIn("lan hub", res_text.lower())
 
                     page.keyboard.press("Enter")
                     page.wait_for_function(

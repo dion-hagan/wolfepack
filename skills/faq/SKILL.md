@@ -24,7 +24,7 @@ Every moment of friction a user hits is gold: it tells us either **where the pro
    - Annoying or persistent warning banners (e.g., Low-Spend Mode stuck on, Over-Leverage / Burn Alert firing on a safe pace, stale OAuth quota snapshots).
    - Local GPU slowdowns or stalls (e.g., Slot 2 KV thrash above 4 Pups, Basalt vs vLLM port/slot contention).
    - Unexpected HTTP/policy blocks (`403 human_approval_required`, `403 live_lead_seat_exists`, `409` busy thread, `429` bridge cooldown/hop limit).
-   - Multi-provider snags (a skill visible in Claude Code but missing in Antigravity/Codex, CCR profile fallback surprises, remote ngrok 502s or OAuth gate confusion).
+   - Multi-provider snags (a skill visible in Claude Code but missing in Antigravity/Codex, CCR profile fallback surprises, LAN Hub pairing or Tailscale remote access confusion).
    - Git worktree or thread-state confusion (why a Beta got rotated/rebound, why a Pup stopped with `STATUS: BLOCKED`, why a thread won't reply while busy).
 2. **After an incident or `/retro`:** Turn every repeated user-facing sharp edge from a retro into a crisp FAQ entry.
 3. **When shipping a UX fix that removes a friction point:** Update or retire the obsolete FAQ entry in the same PR so the Guide never documents dead workarounds.

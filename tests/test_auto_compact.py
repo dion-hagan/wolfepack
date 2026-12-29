@@ -84,7 +84,6 @@ class ConfigAutoCompactTests(unittest.TestCase):
                  mock.patch.object(_server, "_list_sessions", return_value=[]), \
                  mock.patch.object(_server, "_compute_spend_guard", return_value={"daily_limit_usd": 40.0, "weekly_limit_usd": 200.0, "effective_low_spend": False}), \
                  mock.patch.object(_server, "_compute_workload_guard", return_value={}), \
-                 mock.patch.object(_server, "_get_ngrok_status", return_value={"state": "stopped"}), \
                  mock.patch.object(_projects, "load_projects_state", return_value={"projects": [], "thread_projects": {}}), \
                  mock.patch.object(_projects, "enrich_projects", return_value=[]), \
                  mock.patch.object(_providers, "load_profiles_state", return_value={"profiles": []}):
@@ -139,7 +138,6 @@ class ConfigAutoCompactTests(unittest.TestCase):
                  mock.patch.object(_server, "_list_sessions_readonly", return_value=[]), \
                  mock.patch.object(_server, "_get_ui_config_spend_guard", return_value={"daily_limit_usd": 40.0, "weekly_limit_usd": 200.0, "effective_low_spend": True}), \
                  mock.patch.object(_server, "_compute_workload_guard", return_value={}), \
-                 mock.patch.object(_server, "_get_ngrok_status", return_value={"state": "stopped"}), \
                  mock.patch.object(_projects, "load_projects_state", return_value={"projects": [], "thread_projects": {}}), \
                  mock.patch.object(_projects, "enrich_projects", return_value=[]), \
                  mock.patch.object(_providers, "load_profiles_state", return_value={"profiles": []}), \

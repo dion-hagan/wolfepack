@@ -51,7 +51,7 @@ _MARKER_CSS = "/* --- Standard vs. Power User UI Mode (wp-06a.21) --- */"
 _MARKER_CSS_END = "/* --- End Standard vs. Power User UI Mode (wp-06a.21) --- */"
 _PHASE3_END = "/* --- End Team Den Layout Mode Phase 3 (wp-06a.16) --- */"
 
-# The 8 agent-managed infrastructure sections hidden in Standard mode.
+# The 7 agent-managed infrastructure sections hidden in Standard mode.
 POWER_SECTION_IDS = (
     "sec-naming",
     "packProfilesCard",
@@ -60,7 +60,6 @@ POWER_SECTION_IDS = (
     "sec-permissions",
     "ccrManagerCard",
     "sec-lan-hub",
-    "sec-ngrok",
 )
 
 # Every #sec-* / card ID that existed before wp-06a.21 must stay mounted.
@@ -77,7 +76,6 @@ PRESERVED_CARD_IDS = (
     "sec-permissions",
     "ccrManagerCard",
     "sec-lan-hub",
-    "sec-ngrok",
     "sec-updates",
 )
 
@@ -419,10 +417,10 @@ class TestUiModePhaseAStatic(unittest.TestCase):
                 f"everyday row {row_id} must stay visible in Standard mode",
             )
 
-        # Exactly the 8 declared power cards -- no accidental extras.
+        # Exactly the 7 declared power cards -- no accidental extras.
         tagged_cards = re.findall(r'<div class="settings-card" id="([^"]+)" data-ui-tier="power">', self.html)
         self.assertEqual(sorted(tagged_cards), sorted(POWER_SECTION_IDS))
-        self.assertEqual(len(POWER_SECTION_IDS), 8)
+        self.assertEqual(len(POWER_SECTION_IDS), 7)
 
         # The module's registry must agree with the markup.
         for section_id in POWER_SECTION_IDS:

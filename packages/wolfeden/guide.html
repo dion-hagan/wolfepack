@@ -2773,7 +2773,7 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
       <div class="callout field-note">
         <span class="callout-title">6. What Has Personally Worked For Us</span>
         <ul>
-          <li><strong>Never cloud-sync <code>~/.wolfepack/</code> or <code>~/.claude/</code></strong> via Dropbox, OneDrive, or iCloud Drive&mdash;use the Single-Hub model instead so SQLite WAL files never collide.</li>
+          <li><strong>Never cloud-sync <code>~/.wolfepack/</code> or <code>~/.claude/</code></strong> via Dropbox, OneDrive, iCloud Drive, or Syncthing&mdash;use the Single-Hub model instead so SQLite WAL files never collide.</li>
           <li><strong>Brief <code>502</code> right after an upgrade?</strong> That&rsquo;s normal for a few seconds during graceful <code>/api/server/restart</code>; refresh once the new server binds port <code>:4100</code>.</li>
         </ul>
       </div>
