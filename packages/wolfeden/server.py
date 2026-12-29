@@ -5245,6 +5245,7 @@ def _execute_server_restart(*, drain_timeout_s=15.0, active_run_ids=None, force=
     """
     global _RESTART_IN_PROGRESS
     argv = list(_SERVER_ARGV) if _SERVER_ARGV is not None else list(sys.argv[1:])
+    argv = _lan_hub.strip_inherited_loopback_host_args(argv, _read_wolfeden_config())
     script = str(pathlib.Path(__file__).resolve())
     cmd = [_resolve_restart_python_executable(), script, *argv]
     sys.stderr.write(
@@ -36959,6 +36960,8 @@ def main(argv=None):
     _SERVER_STARTED_AT = _iso(_utcnow())
     parser = argparse.ArgumentParser(description="WolfeDen local UI server")
     parser.add_argument("--host", default=None)
+    parser.add_argument("--explicit-host", action="store_true",
+                        help="Treat --host as an explicit override even when lan_hub_enabled is true")
     parser.add_argument("--port", type=int, default=4100)
     parser.add_argument("--extra-runs-dir", action="append", default=[],
                         help="Optional additional packrun runs/ folder to include")

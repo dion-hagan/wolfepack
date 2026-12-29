@@ -136,6 +136,63 @@ def effective_bind_host(cfg: dict[str, Any] | None, cli_host: str | None = None)
     return "127.0.0.1"
 
 
+def _is_loopback_host_arg(value: str | None) -> bool:
+    norm = _normalize_ip_str(value).lower()
+    if not norm:
+        return False
+    return norm == "localhost" or is_loopback_address(norm)
+
+
+def strip_inherited_loopback_host_args(
+    argv: list[str] | tuple[str, ...],
+    cfg: dict[str, Any] | None,
+) -> list[str]:
+    """Drop stale loopback ``--host`` flags on restart when LAN Hub is enabled.
+
+    When ``lan_hub_enabled`` is True and ``--explicit-host`` is absent, any
+    inherited ``--host <loopback>`` or ``--host=<loopback>`` option (e.g. from
+    an initial launcher invocation before LAN Hub was toggled on) is removed so
+    ``effective_bind_host`` resolves ``lan_hub_host`` (default ``0.0.0.0``).
+    Non-loopback ``--host`` values and ``--explicit-host`` overrides are kept.
+    """
+    args = list(argv)
+    cfg_d = cfg if isinstance(cfg, dict) else {}
+    if not bool(cfg_d.get("lan_hub_enabled", False)):
+        return args
+    if any(tok == "--explicit-host" for tok in args):
+        return args
+    out: list[str] = []
+    i = 0
+    stop_parsing = False
+    while i < len(args):
+        tok = args[i]
+        if stop_parsing:
+            out.append(tok)
+            i += 1
+            continue
+        if tok == "--":
+            stop_parsing = True
+            out.append(tok)
+            i += 1
+            continue
+        if tok == "--host" and i + 1 < len(args):
+            if _is_loopback_host_arg(args[i + 1]):
+                i += 2
+                continue
+            out.append(tok)
+            out.append(args[i + 1])
+            i += 2
+            continue
+        if tok.startswith("--host="):
+            val = tok.split("=", 1)[1]
+            if _is_loopback_host_arg(val):
+                i += 1
+                continue
+        out.append(tok)
+        i += 1
+    return out
+
+
 def is_gate_active(cfg: dict[str, Any] | None = None, bound_host: str | None = None) -> bool:
     """True whenever LAN Hub Mode is enabled OR the server bound a non-loopback host."""
     cfg_d = cfg if isinstance(cfg, dict) else {}

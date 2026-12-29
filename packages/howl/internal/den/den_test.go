@@ -269,3 +269,61 @@ func TestGetStatusReportsBundleMode(t *testing.T) {
 		}
 	})
 }
+
+func TestIsLoopbackHost(t *testing.T) {
+	for _, h := range []string{"", "127.0.0.1", "127.0.1.1", "localhost", "LOCALHOST", "::1", "[::1]", "::ffff:127.0.0.1"} {
+		if !isLoopbackHost(h) {
+			t.Errorf("isLoopbackHost(%q) = false, want true", h)
+		}
+	}
+	for _, h := range []string{"0.0.0.0", "::", "100.96.57.25", "192.168.1.5"} {
+		if isLoopbackHost(h) {
+			t.Errorf("isLoopbackHost(%q) = true, want false", h)
+		}
+	}
+}
+
+func TestBuildServerAndProxyArgsOmitDefaultLoopbackHost(t *testing.T) {
+	t.Run("direct omits loopback host when not explicit", func(t *testing.T) {
+		args := buildDirectServerArgs("server.py", []string{"-3"}, "127.0.0.1", 4100, StartOptions{})
+		joined := strings.Join(args, " ")
+		if strings.Contains(joined, "--host") || strings.Contains(joined, "--explicit-host") {
+			t.Errorf("unexpected host flag in %v", args)
+		}
+	})
+
+	t.Run("direct passes host and explicit-host when explicit", func(t *testing.T) {
+		args := buildDirectServerArgs("server.py", nil, "127.0.0.1", 4100, StartOptions{ExplicitHost: true})
+		joined := strings.Join(args, " ")
+		if !strings.Contains(joined, "--host 127.0.0.1 --explicit-host") {
+			t.Errorf("expected --host 127.0.0.1 --explicit-host in %v", args)
+		}
+	})
+
+	t.Run("direct passes non-loopback host even when not explicit", func(t *testing.T) {
+		args := buildDirectServerArgs("server.py", nil, "100.96.57.25", 4100, StartOptions{})
+		joined := strings.Join(args, " ")
+		if !strings.Contains(joined, "--host 100.96.57.25") {
+			t.Errorf("expected --host 100.96.57.25 in %v", args)
+		}
+		if strings.Contains(joined, "--explicit-host") {
+			t.Errorf("did not expect --explicit-host in %v", args)
+		}
+	})
+
+	t.Run("proxy daemon omits default loopback host when not explicit", func(t *testing.T) {
+		args := buildProxyDaemonArgs(config.Paths{RepoRoot: "/repo"}, StartOptions{}, "127.0.0.1", 4100)
+		joined := strings.Join(args, " ")
+		if strings.Contains(joined, "--host") || strings.Contains(joined, "--explicit-host") {
+			t.Errorf("unexpected host flag in %v", args)
+		}
+	})
+
+	t.Run("proxy daemon forwards explicit loopback host", func(t *testing.T) {
+		args := buildProxyDaemonArgs(config.Paths{RepoRoot: "/repo"}, StartOptions{ExplicitHost: true}, "127.0.0.1", 4100)
+		joined := strings.Join(args, " ")
+		if !strings.Contains(joined, "--host 127.0.0.1 --explicit-host") {
+			t.Errorf("expected --host 127.0.0.1 --explicit-host in %v", args)
+		}
+	})
+}

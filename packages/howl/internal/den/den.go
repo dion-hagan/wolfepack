@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -211,6 +212,65 @@ func Start(paths config.Paths, listenHost string, port int, defaultCwd string, e
 	})
 }
 
+// isLoopbackHost reports whether host is empty, localhost, or a loopback IP.
+func isLoopbackHost(host string) bool {
+	h := strings.TrimSpace(strings.ToLower(host))
+	if h == "" || h == "localhost" {
+		return true
+	}
+	h = strings.TrimPrefix(strings.TrimSuffix(h, "]"), "[")
+	if i := strings.IndexByte(h, '%'); i >= 0 {
+		h = h[:i]
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
+func buildDirectServerArgs(serverPy string, pyPrefix []string, listenHost string, port int, opts StartOptions) []string {
+	args := append([]string{}, pyPrefix...)
+	args = append(args, serverPy, "--port", fmt.Sprintf("%d", port))
+	if opts.ExplicitHost || !isLoopbackHost(listenHost) {
+		args = append(args, "--host", listenHost)
+		if opts.ExplicitHost {
+			args = append(args, "--explicit-host")
+		}
+	}
+	if opts.DefaultCwd != "" {
+		args = append(args, "--default-cwd", opts.DefaultCwd)
+	}
+	for _, d := range opts.ExtraRunsDirs {
+		if d != "" {
+			args = append(args, "--extra-runs-dir", d)
+		}
+	}
+	return args
+}
+
+func buildProxyDaemonArgs(paths config.Paths, opts StartOptions, listenHost string, port int) []string {
+	args := []string{
+		"den", "serve",
+		"--port", fmt.Sprintf("%d", port),
+	}
+	if opts.ExplicitHost || !isLoopbackHost(listenHost) {
+		args = append(args, "--host", listenHost)
+	}
+	if opts.ExplicitHost {
+		args = append(args, "--explicit-host")
+	}
+	if paths.RepoRoot != "" {
+		args = append(args, "--repo", paths.RepoRoot)
+	}
+	if opts.DefaultCwd != "" {
+		args = append(args, "--default-cwd", opts.DefaultCwd)
+	}
+	for _, d := range opts.ExtraRunsDirs {
+		if d != "" {
+			args = append(args, "--extra-runs-dir", d)
+		}
+	}
+	return args
+}
+
 // StartWithOptions ensures WolfeDen is running, launching either the detached
 // `howl den serve` proxy supervisor (default) or legacy direct `python server.py`
 // when opts.NoProxy is true.
@@ -246,16 +306,7 @@ func StartWithOptions(paths config.Paths, opts StartOptions) (Status, error) {
 	if pyBin == "" {
 		return Status{}, fmt.Errorf("python 3 not found on PATH")
 	}
-	args := append([]string{}, pyPrefix...)
-	args = append(args, serverPy, "--host", listenHost, "--port", fmt.Sprintf("%d", port))
-	if opts.DefaultCwd != "" {
-		args = append(args, "--default-cwd", opts.DefaultCwd)
-	}
-	for _, d := range opts.ExtraRunsDirs {
-		if d != "" {
-			args = append(args, "--extra-runs-dir", d)
-		}
-	}
+	args := buildDirectServerArgs(serverPy, pyPrefix, listenHost, port, opts)
 
 	stdoutPath := filepath.Join(paths.ClaudeHome, "wolfeden-server.log")
 	stderrPath := filepath.Join(paths.ClaudeHome, "wolfeden-server.err.log")
@@ -305,25 +356,7 @@ func startProxyDaemon(paths config.Paths, opts StartOptions, listenHost string, 
 	if err != nil {
 		return Status{}, fmt.Errorf("resolve howl executable: %w", err)
 	}
-	args := []string{
-		"den", "serve",
-		"--host", listenHost,
-		"--port", fmt.Sprintf("%d", port),
-	}
-	if opts.ExplicitHost {
-		args = append(args, "--explicit-host")
-	}
-	if paths.RepoRoot != "" {
-		args = append(args, "--repo", paths.RepoRoot)
-	}
-	if opts.DefaultCwd != "" {
-		args = append(args, "--default-cwd", opts.DefaultCwd)
-	}
-	for _, d := range opts.ExtraRunsDirs {
-		if d != "" {
-			args = append(args, "--extra-runs-dir", d)
-		}
-	}
+	args := buildProxyDaemonArgs(paths, opts, listenHost, port)
 
 	proxyLogPath := filepath.Join(paths.ClaudeHome, "wolfeden-proxy.log")
 	rotateLogIfOversized(proxyLogPath, maxServerLogBytes)

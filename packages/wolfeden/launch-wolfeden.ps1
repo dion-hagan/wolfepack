@@ -5,7 +5,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$ListenHost = "127.0.0.1",
+    [string]$ListenHost = "",
     [int]$Port = 4100,
     [string[]]$ExtraRunsDir = @(),
     [string]$DefaultCwd = "",
@@ -144,7 +144,10 @@ if (-not (Test-WolfeDenUpWithRetry -Url $healthUrl -FallbackUrl $fallbackHealthU
     $startedViaHowl = $false
     if ($howlExe) {
         $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-        $howlArgs = @("den", "start", "--host", $ListenHost, "--port", $Port.ToString(), "--repo", $repoRoot)
+        $howlArgs = @("den", "start", "--port", $Port.ToString(), "--repo", $repoRoot)
+        if ($ListenHost) {
+            $howlArgs += @("--host", $ListenHost)
+        }
         if ($DefaultCwd) {
             $howlArgs += @("--default-cwd", $DefaultCwd)
         }
@@ -185,7 +188,10 @@ if (-not (Test-WolfeDenUpWithRetry -Url $healthUrl -FallbackUrl $fallbackHealthU
         if ($py.Name -eq "py.exe") {
             $rawArgs += "-3"
         }
-        $rawArgs += @($serverScript, "--host", $ListenHost, "--port", $Port.ToString())
+        $rawArgs += @($serverScript, "--port", $Port.ToString())
+        if ($ListenHost) {
+            $rawArgs += @("--host", $ListenHost, "--explicit-host")
+        }
         foreach ($d in $ExtraRunsDir) {
             if ($d) { $rawArgs += @("--extra-runs-dir", $d) }
         }
