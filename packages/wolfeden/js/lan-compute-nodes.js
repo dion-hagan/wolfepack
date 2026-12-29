@@ -37,6 +37,9 @@
     defaultProfile: Object.assign({}, DEFAULT_PROFILE),
     contextPresets: [],  // wp-1j5.16: canonical context presets from API
     hardwarePresets: [], // wp-pi2.1: starter preset catalog from API
+    // wp-pi2.3: unified pool topology reported by /api/remote-nodes.
+    computeMode: "",             // hybrid | local_only | lan_only | cloud_only
+    localRuntimeAvailable: null, // true | false | null (unknown)
     rentedSpendLocked: true,
     demoMode: false,
     editingNodeId: null,
@@ -48,6 +51,93 @@
     busy: false,
     loaded: false,
   };
+
+  // wp-pi2.3: unified local + LAN compute pool. A node's `location` says where
+  // its compute physically runs; the pool *mode* is the shape of the whole fleet
+  // and drives the zero-GPU ("Cloud / Subscription") copy below.
+  var POOL_MODE_LABELS = {
+    hybrid: "Hybrid Local + LAN",
+    local_only: "Local Only",
+    lan_only: "LAN Only",
+    cloud_only: "Cloud / Subscription Only — zero local GPU required",
+  };
+
+  // Compact header-badge forms of the same four topologies.
+  var POOL_MODE_BADGES = {
+    hybrid: "Hybrid Local + LAN",
+    local_only: "Local Only",
+    lan_only: "LAN Only",
+    cloud_only: "Cloud / Subscription Only",
+  };
+
+  var LOCATION_URL_PLACEHOLDERS = {
+    local: "http://127.0.0.1:8085",
+    lan: "http://100.x.y.z:8086 or http://node.local:8086",
+  };
+
+  function nodeLocation(node) {
+    if (!node) return "lan";
+    if ((node.node_kind || node.node_class) === "rented_gpu") return "rented";
+    var loc = String(node.location || "").trim().toLowerCase();
+    return loc === "local" ? "local" : "lan";
+  }
+
+  function locationBadgeText(node) {
+    var loc = nodeLocation(node);
+    if (loc === "rented") return "rented_gpu · locked";
+    return (loc === "local" ? "$0 Local · " : "$0 LAN · ") + (node.engine || "llama-cpp");
+  }
+
+  function locationPillClass(loc) {
+    if (loc === "local") return "lan-pill-local";
+    if (loc === "rented") return "lan-pill-warn";
+    return "lan-pill-accent";
+  }
+
+  // Counts derived from the nodes already in hand, so the card stays correct
+  // against an older API that does not report the pool fields yet.
+  function poolCounts() {
+    var local = 0;
+    var lan = 0;
+    (state.nodes || []).forEach(function (n) {
+      if (!n || n.enabled === false) return;
+      if ((n.node_kind || n.node_class) === "rented_gpu") return;
+      if (nodeLocation(n) === "local") local += 1;
+      else lan += 1;
+    });
+    return { local: local, lan: lan };
+  }
+
+  function poolMode() {
+    if (state.computeMode) return state.computeMode;
+    var counts = poolCounts();
+    if (counts.local > 0 && counts.lan > 0) return "hybrid";
+    if (counts.local > 0) return "local_only";
+    if (counts.lan > 0) return "lan_only";
+    return "cloud_only";
+  }
+
+  function poolModeLabel(mode) {
+    return POOL_MODE_LABELS[mode] || POOL_MODE_LABELS.cloud_only;
+  }
+
+  // Zero enabled local/LAN nodes: the fleet runs on subscriptions or rented
+  // capacity alone. That is a legitimate topology, not an outage — the copy and
+  // styling stay calm on purpose (no red "local GPU offline" alarm).
+  function isCloudOnlyPool() {
+    return poolMode() === "cloud_only";
+  }
+
+  var CLOUD_MODE_PILL_TEXT = "Cloud / Subscription Mode";
+
+  function shouldShowCloudModePill() {
+    if (!state.loaded) return false;
+    if (!isCloudOnlyPool()) return false;
+    // A local runtime that is positively available means the fleet is not
+    // subscription-only; stay quiet rather than mislabel it.
+    if (state.localRuntimeAvailable === true) return false;
+    return true;
+  }
 
   function d() {
     return typeof document !== "undefined" ? document : null;
@@ -160,9 +250,10 @@
       var driftMsg = "Running llama-server at " + Math.round(result.live_context_length / 1024) + "K vs saved " + Math.round(savedContextLength / 1024) + "K — restart to apply";
       driftBanner.appendChild(el("span", "lan-ctx-drift-msg", driftMsg));
 
-      // Copyable restart command
+      // Copyable restart command — hardware-neutral entrypoints (wp-pi2.3).
       var cmdWrap = el("div", "lan-ctx-drift-cmd");
-      var cmdText = "howl node serve --ctx " + savedContextLength + " / python scripts/m4-lan-server.py --ctx " + savedContextLength;
+      var cmdText = "howl node serve --ctx " + savedContextLength
+        + " / python scripts/compute-server.py --ctx " + savedContextLength;
       var cmdEl = el("code", "lan-ctx-drift-cmd-text", cmdText);
       cmdWrap.appendChild(cmdEl);
 
@@ -193,6 +284,7 @@
         node_id: editingNode.node_id || "",
         label: editingNode.label || "",
         base_url: editingNode.base_url || "",
+        location: nodeLocation(editingNode),
         engine: editingNode.engine || prof.engine,
         max_slots: String(editingNode.max_slots || prof.max_slots),
         context_length: String(editingNode.context_length || editingNode.context_ceiling || prof.context_length),
@@ -205,6 +297,9 @@
       node_id: "",
       label: "My Compute Node",
       base_url: "",
+      // wp-pi2.3: a new node defaults to the LAN pool; "Local (This Machine)"
+      // is an explicit choice, matching the registry's own default.
+      location: "lan",
       engine: prof.engine || "llama-cpp",
       max_slots: String(prof.max_slots || 2),
       context_length: String(prof.context_length || 65536),
@@ -224,10 +319,14 @@
     var memRaw = form.querySelector('[name="memory_gb"]');
     var memVal = memRaw ? (memRaw.value || "").trim() : "";
     var memGb = memVal ? parseInt(memVal, 10) : null;
+    var locRaw = form.querySelector('[name="location"]');
+    var location = locRaw ? String(locRaw.value || "").trim().toLowerCase() : "lan";
+    if (location !== "local") location = "lan";
     var payload = {
       node_kind: "lan_compute",
       label: label,
       base_url: baseUrl,
+      location: location,
       engine: engine,
       max_slots: isNaN(maxSlots) ? 2 : maxSlots,
       context_length: isNaN(ctxLen) ? 65536 : ctxLen,
@@ -255,12 +354,26 @@
     function mountPills(container, pillsId) {
       var prev = doc.getElementById(pillsId);
       if (prev && prev.parentNode) prev.parentNode.removeChild(prev);
-      if (!container || lanNodes.length === 0) return;
+      if (!container) return;
+      if (lanNodes.length === 0) {
+        // Zero enabled local/LAN nodes is a topology, not an outage: one calm
+        // muted pill beats leaving the strip to a red "local GPU offline" alarm.
+        if (!shouldShowCloudModePill()) return;
+        var cloud = el("span", "lan-fleet-pills");
+        cloud.id = pillsId;
+        cloud.appendChild(el("span", "lan-pill lan-pill-cloud", CLOUD_MODE_PILL_TEXT));
+        container.appendChild(cloud);
+        return;
+      }
       var wrap = el("span", "lan-fleet-pills");
       wrap.id = pillsId;
       lanNodes.forEach(function (n) {
         var probe = state.probes[n.node_id];
         var cls = "lan-pill ";
+        // wp-pi2.3: the live-count pills carry the pool location, so a Local
+        // node reads "· Local" and a LAN node "· LAN" instead of both reading
+        // "· LAN". The transient online/ready/off states stay un-suffixed.
+        var locSuffix = nodeLocation(n) === "local" ? "Local" : "LAN";
         // wp-1j5.15: live active-slot counts when the API supplies them.
         var hasLive = n.active_slots != null && n.enabled;
         var liveAct = hasLive ? Number(n.active_slots) || 0 : 0;
@@ -276,10 +389,10 @@
           slotTxt = liveAct + "/" + n.max_slots + " slots";
           if (liveAct > 0) {
             cls += "lan-pill-ok";
-            stateTxt = "active · LAN";
+            stateTxt = "active · " + locSuffix;
           } else {
             cls += "lan-pill-accent";
-            stateTxt = "idle · LAN";
+            stateTxt = "idle · " + locSuffix;
           }
         } else if (probe && probe.ok) {
           cls += "lan-pill-ok";
@@ -314,13 +427,35 @@
       el(
         "p",
         "settings-card-sub",
-        "Configure trusted $0 compute nodes — Apple Silicon, NVIDIA, AMD, Ollama, LM Studio, or custom engines over LAN or Tailscale (100.64.0.0/10, .ts.net, .local). Raw tokens are never stored—only the environment variable name."
+        "Configure trusted $0 compute nodes — Apple Silicon, NVIDIA, AMD, Ollama, LM Studio, or custom engines, on this machine or over LAN / Tailscale (100.64.0.0/10, .ts.net, .local). Raw tokens are never stored—only the environment variable name."
       )
     );
     head.appendChild(titleWrap);
 
     var badges = el("div", "lan-nodes-badges");
-    badges.appendChild(el("span", "lan-pill lan-pill-ok", "$0 LAN Compute"));
+    // wp-pi2.3: one badge for the shape of the whole pool. A zero-GPU fleet
+    // reads as "Cloud / Subscription Only", never as a broken local engine.
+    var mode = poolMode();
+    var modeBadge = el(
+      "span",
+      "lan-pill " + (mode === "cloud_only" ? "lan-pill-cloud" : "lan-pill-local"),
+      POOL_MODE_BADGES[mode] || POOL_MODE_BADGES.cloud_only
+    );
+    modeBadge.id = "lcnPoolModeBadge";
+    modeBadge.setAttribute("data-pool-mode", mode);
+    modeBadge.title = poolModeLabel(mode);
+    badges.appendChild(modeBadge);
+    if (mode !== "cloud_only") {
+      var counts = poolCounts();
+      var countsBadge = el(
+        "span",
+        "lan-pill lan-pill-muted",
+        counts.local + " Local · " + counts.lan + " LAN"
+      );
+      countsBadge.id = "lcnPoolCounts";
+      badges.appendChild(countsBadge);
+    }
+    badges.appendChild(el("span", "lan-pill lan-pill-ok", "$0 Compute Pool"));
     if (state.rentedSpendLocked) {
       badges.appendChild(el("span", "lan-pill lan-pill-warn", "Rented GPU Spend-Locked"));
     }
@@ -337,11 +472,15 @@
     var list = el("div", "lan-nodes-list");
     list.id = "lanNodesList";
     if (!state.nodes || state.nodes.length === 0) {
+      // wp-pi2.3: with no local/LAN node the pool is subscription-backed — say
+      // so plainly instead of implying something is missing or broken.
       list.appendChild(
         el(
           "div",
           "lan-nodes-empty",
-          "No compute nodes configured yet. Use the form below to add a node, or pick a Starter Preset for a one-click setup (Ollama, LM Studio, Apple Silicon, NVIDIA, AMD, or Custom)."
+          shouldShowCloudModePill()
+            ? "No local or LAN compute nodes — this fleet runs in Cloud / Subscription mode. Add a node below to bring local or LAN compute into the pool, or keep using subscriptions."
+            : "No compute nodes configured yet. Use the form below to add a node, or pick a Starter Preset for a one-click setup (Ollama, LM Studio, Apple Silicon, NVIDIA, AMD, or Custom)."
         )
       );
     } else {
@@ -370,13 +509,12 @@
     var idWrap = el("div", "lan-node-identity");
     var titleLine = el("div", "lan-node-title");
     titleLine.appendChild(el("span", "", node.label || node.node_id));
-    titleLine.appendChild(
-      el(
-        "span",
-        "lan-pill " + (isRented ? "lan-pill-warn" : "lan-pill-accent"),
-        isRented ? "rented_gpu · locked" : "$0 LAN · " + (node.engine || "llama-cpp")
-      )
-    );
+    // wp-pi2.3: crisp location badge — "$0 Local · <engine>", "$0 LAN · <engine>"
+    // or the spend-locked rented pill.
+    var loc = nodeLocation(node);
+    var locBadge = el("span", "lan-pill " + locationPillClass(loc), locationBadgeText(node));
+    locBadge.setAttribute("data-node-location", loc);
+    titleLine.appendChild(locBadge);
     var envName = node.auth_token_env || node.credential_env_ref;
     if (envName) {
       titleLine.appendChild(
@@ -397,7 +535,8 @@
       meta.appendChild(el(
         "span",
         "lan-pill " + (liveAct > 0 ? "lan-pill-ok" : "lan-pill-accent"),
-        liveAct + "/" + (node.max_slots || 0) + " slots · " + (liveAct > 0 ? "active" : "idle") + " · LAN"
+        liveAct + "/" + (node.max_slots || 0) + " slots · " + (liveAct > 0 ? "active" : "idle")
+          + " · " + (loc === "local" ? "Local" : "LAN")
       ));
     } else {
       meta.appendChild(el("span", "", (node.max_slots || 0) + " slot" + (node.max_slots === 1 ? "" : "s")));
@@ -549,9 +688,11 @@
 
     function addField(labelText, inputEl) {
       var wrap = el("div", "lan-field");
-      wrap.appendChild(el("label", "", labelText));
+      var labelEl = el("label", "", labelText);
+      wrap.appendChild(labelEl);
       wrap.appendChild(inputEl);
       grid.appendChild(wrap);
+      return { wrap: wrap, label: labelEl };
     }
 
     var labelInput = el("input");
@@ -562,13 +703,39 @@
     labelInput.required = true;
     addField("Display Label", labelInput);
 
+    // wp-pi2.3: Location — where the compute physically runs. The Base URL
+    // placeholder and label follow the choice, so a "Local" node is never
+    // pointed at a tailnet address by accident (the registry refuses a
+    // non-loopback base_url for location=local).
+    var locationSel = el("select");
+    locationSel.name = "location";
+    locationSel.id = "lcnLocationSelect";
+    locationSel.setAttribute("data-testid", "lcn-location-select");
+    [
+      { value: "lan", label: "LAN / Tailscale" },
+      { value: "local", label: "Local (This Machine)" },
+    ].forEach(function (optDef) {
+      var opt = el("option", "", optDef.label);
+      opt.value = optDef.value;
+      if (optDef.value === vals.location) opt.selected = true;
+      locationSel.appendChild(opt);
+    });
+    addField("Location", locationSel);
+
     var urlInput = el("input");
     urlInput.name = "base_url";
     urlInput.type = "url";
     urlInput.value = vals.base_url;
-    urlInput.placeholder = "http://100.x.y.z:8086 or http://node.local:8086";
     urlInput.required = true;
-    addField("Base URL (LAN / Tailscale)", urlInput);
+    var urlField = addField("Base URL (LAN / Tailscale)", urlInput);
+
+    function syncUrlField() {
+      var isLocal = locationSel.value === "local";
+      urlInput.placeholder = LOCATION_URL_PLACEHOLDERS[isLocal ? "local" : "lan"];
+      urlField.label.textContent = isLocal ? "Base URL (Local)" : "Base URL (LAN / Tailscale)";
+    }
+    locationSel.addEventListener("change", syncUrlField);
+    syncUrlField();
 
     var engineSel = el("select");
     engineSel.name = "engine";
@@ -890,6 +1057,12 @@
         state.hardwarePresets = Array.isArray(res.data.hardware_presets) ? res.data.hardware_presets : [];
         state.rentedSpendLocked = res.data.rented_gpu_spend_locked !== false;
         state.demoMode = Boolean(res.data.demo_mode);
+        // wp-pi2.3: unified pool topology. An older server that does not report
+        // these leaves computeMode empty and poolMode() derives it from nodes.
+        state.computeMode = typeof res.data.compute_mode === "string" ? res.data.compute_mode : "";
+        state.localRuntimeAvailable = res.data.local_runtime_available == null
+          ? null
+          : Boolean(res.data.local_runtime_available);
         state.loaded = true;
         renderCard();
       })
@@ -1071,5 +1244,17 @@
     refresh: loadNodes,
     render: renderCard,
     renderFleetPills: renderFleetPills,
+    // wp-pi2.3: current pool topology for other WolfeDen panels (the Fleet KPI
+    // zero-GPU copy reads this instead of guessing from a red GPU alarm).
+    poolSummary: function () {
+      var counts = poolCounts();
+      return {
+        compute_mode: poolMode(),
+        local_nodes: counts.local,
+        lan_nodes: counts.lan,
+        local_runtime_available: state.localRuntimeAvailable,
+        cloud_only: isCloudOnlyPool(),
+      };
+    },
   };
 })(typeof window !== "undefined" ? window : globalThis);

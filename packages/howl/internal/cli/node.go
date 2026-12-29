@@ -14,7 +14,7 @@ var runNodePythonScript = runRepoPythonScript
 func newNodeCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "node",
-		Short: "Initialize, serve, probe, and benchmark a LAN LLM node (e.g. Mac M4)",
+		Short: "Initialize, serve, probe, and benchmark a local or LAN compute node",
 	}
 	cmd.AddCommand(
 		newNodeInitCmd(),
@@ -28,13 +28,13 @@ func newNodeCmd() *cobra.Command {
 }
 
 func newNodeInitCmd() *cobra.Command {
-	var host, engine, model, urlStr, tokenEnv string
+	var host, engine, model, urlStr, tokenEnv, location string
 	var port, maxSlots, ctx int
 	var yes, dryRun, jsonOut bool
 
 	cmd := &cobra.Command{
 		Use:   "init",
-		Short: "Initialize LAN node configuration (~/.wolfepack/lan-node.json)",
+		Short: "Initialize compute node configuration (~/.wolfepack/lan-node.json) with hardware auto-detection",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			pyArgs := []string{"init"}
 			if strings.TrimSpace(host) != "" {
@@ -55,6 +55,9 @@ func newNodeInitCmd() *cobra.Command {
 			if cmd.Flags().Changed("ctx") {
 				pyArgs = append(pyArgs, "--ctx", strconv.Itoa(ctx))
 			}
+			if strings.TrimSpace(location) != "" {
+				pyArgs = append(pyArgs, "--location", location)
+			}
 			if strings.TrimSpace(urlStr) != "" {
 				pyArgs = append(pyArgs, "--url", urlStr)
 			}
@@ -74,13 +77,14 @@ func newNodeInitCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVar(&host, "host", "", "LAN node bind host or IP")
-	cmd.Flags().IntVar(&port, "port", 0, "LAN node server port")
-	cmd.Flags().StringVar(&engine, "engine", "", "Inference engine backend")
+	cmd.Flags().StringVar(&host, "host", "", "Compute node bind host or IP")
+	cmd.Flags().IntVar(&port, "port", 0, "Compute node server port")
+	cmd.Flags().StringVar(&engine, "engine", "", "Inference engine backend (auto-detected when omitted)")
 	cmd.Flags().StringVar(&model, "model", "", "Default model identifier")
-	cmd.Flags().IntVar(&maxSlots, "max-slots", 0, "Maximum concurrent inference slots")
-	cmd.Flags().IntVar(&ctx, "ctx", 0, "Context window size")
-	cmd.Flags().StringVar(&urlStr, "url", "", "Advertised LAN node base URL")
+	cmd.Flags().IntVar(&maxSlots, "max-slots", 0, "Maximum concurrent inference slots (auto-detected when omitted)")
+	cmd.Flags().IntVar(&ctx, "ctx", 0, "Context window size (auto-detected when omitted)")
+	cmd.Flags().StringVar(&location, "location", "", "Pool location: 'local' (this machine) or 'lan' (another machine); auto-derived from host when omitted")
+	cmd.Flags().StringVar(&urlStr, "url", "", "Advertised compute node base URL")
 	cmd.Flags().StringVar(&tokenEnv, "token-env", "", "Environment variable name holding the bearer token")
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "Run non-interactively")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Preview actions without writing config")
@@ -96,7 +100,7 @@ func newNodeServeCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "serve",
 		Aliases: []string{"start"},
-		Short:   "Start the LAN node server using saved ~/.wolfepack/lan-node.json",
+		Short:   "Start the compute node server (hardware-neutral launcher) using saved ~/.wolfepack/lan-node.json",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			pyArgs := []string{}
 			if strings.TrimSpace(host) != "" {
@@ -129,15 +133,15 @@ func newNodeServeCmd() *cobra.Command {
 			if jsonOut {
 				pyArgs = append(pyArgs, "--json")
 			}
-			return runNodePythonScript("scripts/m4-lan-server.py", pyArgs)
+			return runNodePythonScript("scripts/compute-server.py", pyArgs)
 		},
 	}
 
 	cmd.Flags().StringVar(&host, "host", "", "Override bind host or IP")
 	cmd.Flags().IntVar(&port, "port", 0, "Override server port")
-	cmd.Flags().StringVar(&engine, "engine", "", "Override inference engine backend")
+	cmd.Flags().StringVar(&engine, "engine", "", "Override inference engine backend (llama-cpp, mlx-lm, vllm, basalt, ollama)")
 	cmd.Flags().StringVar(&model, "model", "", "Override default model identifier")
-	cmd.Flags().IntVar(&maxSlots, "max-slots", 0, "Override maximum concurrent slots")
+	cmd.Flags().IntVar(&maxSlots, "max-slots", 0, "Override maximum concurrent slots (clamped 1..16)")
 	cmd.Flags().IntVar(&ctx, "ctx", 0, "Override context window size")
 	cmd.Flags().StringVar(&tokenEnv, "token-env", "", "Override bearer token environment variable name")
 	cmd.Flags().BoolVar(&caffeinate, "caffeinate", false, "Prevent macOS from sleeping while serving")
@@ -268,7 +272,7 @@ func newNodeBenchCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "bench",
-		Short: "Benchmark LAN node performance against the local RTX 5090",
+		Short: "Benchmark LAN compute node performance against the local primary compute node",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			pyArgs := []string{"--slots", slots}
 			if strings.TrimSpace(lanURL) != "" {

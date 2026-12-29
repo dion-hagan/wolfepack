@@ -888,7 +888,7 @@ const assert = require("assert");
 // --- Usage tab fleet panel -----------------------------------------------------
 let html = renderUsageFleetPanelHtml(RICH_SNAPSHOT, RICH_PACE, {});
 // slot meter: 4/4 filled with a cap of 4 -> no overflow segment
-assert.ok(html.includes("RTX 5090 Slot 2"), html);
+assert.ok(html.includes("Primary Local Compute"), html);
 assert.ok(html.includes("4 / 4 slots"), html);
 assert.ok(html.includes("online"), html);
 assert.ok(!html.includes("is-overflow"), "4/4 must not overflow");
@@ -1906,7 +1906,7 @@ let out = renderBeadsFleetStripHtml(snap, pace, {});
 assert.ok(out.includes('id="beadsFleetWhatIfBtn"'), "strip opener");
 assert.ok(out.includes("Quota Runway"), "strip quota chip");
 out = renderUsageFleetPanelHtml(snap, pace, {});
-assert.ok(out.includes("RTX 5090 Slot 2"), "usage subcard");
+assert.ok(out.includes("Primary Local Compute"), "usage subcard");
 out = renderWhatIfPass1Html(sim, null, {});
 assert.ok(out.includes("Projected ETA"), "pass1 KPI grid");
 out = renderWhatIfPass2Html(quote, policy, sim);

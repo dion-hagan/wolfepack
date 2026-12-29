@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
-"""lan-node.py — Zero-flag LAN / Tailscale M4 MacBook node setup, token, and status CLI.
+"""lan-node.py — Zero-flag local / LAN compute node setup, token, and status CLI.
 
-Pure Python stdlib (zero external dependencies). Saves non-secret node defaults
-in ~/.wolfepack/lan-node.json (respects WOLFEPACK_HOME) and stores bearer tokens
-ONLY in OS secret stores (macOS Keychain, Windows HKCU Environment, or 0600
-~/.wolfepack/.secrets/<ENV>.token on Linux). Raw token values are NEVER written
-to JSON config files and NEVER printed to stdout or stderr.
+Pure Python stdlib (zero external dependencies). Auto-detects local hardware
+(Apple Silicon via sysctl, NVIDIA via nvidia-smi, AMD via rocm-smi/vulkaninfo,
+with a neutral CPU fallback) and suggests engine, slot, context, memory and
+location defaults for `init` (explicit CLI flags always win). Saves non-secret
+node defaults in ~/.wolfepack/lan-node.json (respects WOLFEPACK_HOME) and
+stores bearer tokens ONLY in OS secret stores (macOS Keychain, Windows HKCU
+Environment, or 0600 ~/.wolfepack/.secrets/<ENV>.token on Linux). Raw token
+values are NEVER written to JSON config files and NEVER printed to stdout or
+stderr.
 
 Usage:
     python scripts/lan-node.py init [--non-interactive] [--dry-run] [--json]
@@ -25,6 +29,7 @@ import ipaddress
 import json
 import os
 import pathlib
+import platform
 import re
 import secrets
 import shutil
@@ -38,12 +43,23 @@ SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 
 DEFAULT_PORT = 8086
 DEFAULT_ENGINE = "llama-cpp"
-VALID_ENGINES = ("llama-cpp", "mlx-lm")
+VALID_ENGINES = (
+    "llama-cpp",
+    "mlx-lm",
+    "vllm",
+    "basalt",
+    "ollama",
+    "lmstudio",
+    "openai-compat",
+)
 DEFAULT_MAX_SLOTS = 2
+MAX_SLOTS_CEILING = 16
 DEFAULT_CTX = 65536
 DEFAULT_AUTH_TOKEN_ENV = "WOLFEPACK_LAN_M4_TOKEN"
 DEFAULT_HARDWARE_PROFILE = "Apple M4 Pro · 48 GB"
 DEFAULT_NODE_ID = "m4-pro-48g"
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+VALID_LOCATIONS = ("local", "lan")
 KEYCHAIN_SERVICE = "wolfepack-lan-m4"
 CONFIG_VERSION = 1
 ALLOWED_CONFIG_KEYS = (
@@ -57,6 +73,9 @@ ALLOWED_CONFIG_KEYS = (
     "ctx",
     "auth_token_env",
     "hardware_profile",
+    "node_id",
+    "location",
+    "memory_gb",
 )
 
 ENV_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,63}$")
@@ -164,14 +183,27 @@ def validate_port(port: int) -> int:
 
 
 def clamp_max_slots(slots: int) -> Tuple[int, Optional[str]]:
+    """Clamp concurrency slots to the hard 1..16 ceiling (v1.5.0 unified pool).
+
+    Pre-v1.5 clamped to 1..2 for a single 48 GB M4 MacBook. The unified pool
+    spans Apple Silicon, NVIDIA, AMD and CPU nodes, so the hard ceiling is now
+    1..16; per-node memory-safe suggestions come from detect_local_hardware()
+    and scripts/compute-server.py emits a KV-cache memory advisory when the
+    saved memory_gb makes the estimate tight.
+    """
     try:
         n = int(slots)
     except (TypeError, ValueError) as exc:
-        raise LanNodeError(f"invalid max_slots '{slots}' (expected integer 1..2)") from exc
+        raise LanNodeError(
+            f"invalid max_slots '{slots}' (expected integer 1..{MAX_SLOTS_CEILING})"
+        ) from exc
     if n < 1:
         return 1, f"clamping max_slots from {n} to 1"
-    if n > 2:
-        return 2, f"clamping max_slots from {n} to 2 to prevent unified-memory swap thrash"
+    if n > MAX_SLOTS_CEILING:
+        return MAX_SLOTS_CEILING, (
+            f"clamping max_slots from {n} to {MAX_SLOTS_CEILING} "
+            "(hard ceiling; extra slots risk memory swap thrash)"
+        )
     return n, None
 
 
@@ -466,6 +498,42 @@ def resolve_saved_endpoint(
     return load_remote_node_fallback(remote_nodes_path)
 
 
+def _is_loopback_host(host: str) -> bool:
+    """True when ``host`` is a loopback address (127.0.0.0/8, ::1, localhost)."""
+    raw = str(host or "").strip().lower().rstrip(".")
+    if raw in LOOPBACK_HOSTS:
+        return True
+    candidate = raw[1:-1] if raw.startswith("[") and raw.endswith("]") else raw
+    try:
+        ip_obj = ipaddress.ip_address(candidate)
+    except ValueError:
+        return False
+    mapped = getattr(ip_obj, "ipv4_mapped", None)
+    if mapped is not None:
+        return mapped.is_loopback
+    return ip_obj.is_loopback
+
+
+NODE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+
+
+def _derive_node_id(hardware_profile: str, location: str) -> str:
+    """Hardware-neutral node id slug from the detected profile label.
+
+    'NVIDIA RTX 5090 · 32 GB' -> 'nvidia-rtx-5090-32-gb'; a missing or
+    symbol-only label falls back to the pool location ('local-node'/'lan-node').
+    Never hardcodes a machine model: the legacy 'm4-pro-48g' id only survives
+    in configs that already carry it.
+    """
+    slug = re.sub(r"[^a-z0-9]+", "-", str(hardware_profile or "").strip().lower())
+    slug = slug.strip("-")[:48].strip("-")
+    if not slug:
+        slug = "local-node" if location == "local" else "lan-node"
+    if not NODE_ID_RE.match(slug):
+        slug = ("lan-" + slug)[:64]
+    return slug[:64]
+
+
 def sync_remote_nodes_registry(
     cfg: Dict[str, Any],
     reg_path: Optional[pathlib.Path] = None,
@@ -481,8 +549,15 @@ def sync_remote_nodes_registry(
         except (OSError, ValueError):
             pass
 
+    # wp-pi2.3 review MF-1: the registry entry carries its pool location and
+    # memory hint, so the fleet UI never has to guess which pool a node is in.
+    url_host = urllib.parse.urlsplit(str(cfg.get("url") or "")).hostname or ""
+    location = str(cfg.get("location") or "").strip().lower()
+    if location not in VALID_LOCATIONS:
+        location = "local" if _is_loopback_host(url_host) else "lan"
+
     node_entry = {
-        "node_id": DEFAULT_NODE_ID,
+        "node_id": str(cfg.get("node_id") or DEFAULT_NODE_ID),
         "label": cfg.get("hardware_profile", DEFAULT_HARDWARE_PROFILE),
         "node_class": "lan_compute",
         "base_url": cfg["url"],
@@ -490,8 +565,12 @@ def sync_remote_nodes_registry(
         "max_slots": cfg["max_slots"],
         "context_ceiling": cfg["ctx"],
         "credential_env_ref": cfg["auth_token_env"],
+        "location": location,
         "enabled": True,
     }
+    mem_raw = cfg.get("memory_gb")
+    if isinstance(mem_raw, (int, float)) and not isinstance(mem_raw, bool) and mem_raw > 0:
+        node_entry["memory_gb"] = int(round(float(mem_raw)))
 
     nodes = [n for n in data.get("nodes", []) if isinstance(n, dict)]
     replaced = False
@@ -537,6 +616,282 @@ def detect_tailscale_ipv4() -> Optional[str]:
         except LanNodeError:
             continue
     return None
+
+
+MEMORY_GB_MIN = 4
+MEMORY_GB_MAX = 2048
+
+
+def normalize_memory_gb(value: Any) -> Optional[int]:
+    """Coerce a memory hint to the registry contract: int 4..2048 GB, or None.
+
+    Matches remote_node_registry.RemoteNodeSpec.memory_gb (wp-pi2.1). Anything
+    unparseable or out of range degrades to None (the hint is optional).
+    """
+    if value is None:
+        return None
+    try:
+        gb = int(round(float(value)))
+    except (TypeError, ValueError):
+        return None
+    if gb < MEMORY_GB_MIN or gb > MEMORY_GB_MAX:
+        return None
+    return gb
+
+
+def _run_probe_cmd(argv: List[str], timeout: float = 3.0) -> Optional[str]:
+    """Run a hardware-detection probe (shell=False, hard timeout); never raises.
+
+    Returns stdout on success, None when the tool is missing, fails, times
+    out, or produces nothing usable. Detection must never break `init`.
+    """
+    try:
+        proc = subprocess.run(
+            argv,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            shell=False,
+            check=False,
+        )
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    out = (proc.stdout or "").strip()
+    return out or None
+
+
+def _detect_apple_silicon() -> Optional[Dict[str, Any]]:
+    """Apple Silicon profile via sysctl (memory size + CPU brand). None off macOS."""
+    mem_raw = _run_probe_cmd(["sysctl", "-n", "hw.memsize"])
+    if not mem_raw:
+        return None
+    try:
+        mem_bytes = int(mem_raw.strip())
+    except ValueError:
+        return None
+    if mem_bytes <= 0:
+        return None
+    memory_gb = normalize_memory_gb(mem_bytes / float(2**30))
+    if memory_gb is None:
+        return None
+
+    brand = (_run_probe_cmd(["sysctl", "-n", "machdep.cpu.brand_string"]) or "").strip()
+    if not brand:
+        machine = (platform.machine() or "").lower()
+        brand = "Apple Silicon" if "arm" in machine else "Apple Mac"
+
+    # Memory-safe sizing: <=24 GB -> 1 slot, <96 GB -> 2, >=96 GB -> 4.
+    if memory_gb <= 24:
+        max_slots = 1
+    elif memory_gb < 96:
+        max_slots = 2
+    else:
+        max_slots = 4
+    # KV-safe context: <=24 GB -> 32768, <64 GB -> 65536, <128 GB -> 98304, else 131072.
+    if memory_gb <= 24:
+        ctx = 32768
+    elif memory_gb < 64:
+        ctx = 65536
+    elif memory_gb < 128:
+        ctx = 98304
+    else:
+        ctx = 131072
+
+    return {
+        "detected": True,
+        "label": f"{brand} · {memory_gb} GB",
+        "vendor": "apple",
+        "unified_memory": True,
+        "memory_gb": memory_gb,
+        "engine": "llama-cpp",
+        "max_slots": max_slots,
+        "ctx": ctx,
+    }
+
+
+def _detect_nvidia_gpu() -> Optional[Dict[str, Any]]:
+    """NVIDIA profile via nvidia-smi (first GPU defines label and sizing)."""
+    out = _run_probe_cmd(
+        ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"]
+    )
+    if not out:
+        return None
+    name = ""
+    memory_gb: Optional[int] = None
+    for line in out.splitlines():
+        line = line.strip()
+        if not line or "," not in line:
+            continue
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) < 2:
+            continue
+        try:
+            mib = int(float(parts[1]))
+        except ValueError:
+            continue
+        name = parts[0]
+        memory_gb = normalize_memory_gb(mib / 1024.0)
+        break
+    if not name or memory_gb is None:
+        return None
+    if name.lower().startswith("nvidia geforce "):
+        name = "NVIDIA " + name[len("nvidia geforce "):]
+
+    # >=28 GB VRAM -> basalt with 4 slots and 131072 ctx; smaller -> vllm, 2 slots.
+    if memory_gb >= 28:
+        engine = "basalt"
+        max_slots = 4
+        ctx = 131072
+    else:
+        engine = "vllm"
+        max_slots = 2
+        ctx = 65536
+
+    return {
+        "detected": True,
+        "label": f"{name} · {memory_gb} GB",
+        "vendor": "nvidia",
+        "unified_memory": False,
+        "memory_gb": memory_gb,
+        "engine": engine,
+        "max_slots": max_slots,
+        "ctx": ctx,
+    }
+
+
+_AMD_GPU_NAME_RE = re.compile(
+    r"amd|radeon|radv|ryzen|instinct|firepro|strix", re.IGNORECASE
+)
+
+
+def _vulkan_amd_device_block(
+    vking_output: str,
+) -> Optional[Tuple[str, Optional[int]]]:
+    """First vulkaninfo device whose name clearly identifies AMD hardware.
+
+    vulkaninfo enumerates every GPU on the machine (Intel iGPUs, NVIDIA dGPUs,
+    SwiftShader/llvmpipe software rasterizers) and the first deviceName is not
+    necessarily the AMD one, so a non-AMD listing must never classify as
+    vendor="amd" (Rowan SF-2). Returns (device_name, memory_gb) read from that
+    device's own block, or None when no AMD device is listed.
+    """
+    matches = list(re.finditer(r"deviceName\s*[:=]\s*(.+)", vking_output, re.IGNORECASE))
+    for idx, m in enumerate(matches):
+        device_name = m.group(1).strip()
+        if not _AMD_GPU_NAME_RE.search(device_name):
+            continue
+        block_end = matches[idx + 1].start() if idx + 1 < len(matches) else len(vking_output)
+        block = vking_output[m.end():block_end]
+        memory_gb: Optional[int] = None
+        mem_m = re.search(r"dedicatedVideoMemory\s*[:=]\s*(\d+)", block, re.IGNORECASE)
+        if mem_m:
+            try:
+                memory_gb = normalize_memory_gb(int(mem_m.group(1)) / float(2**30))
+            except ValueError:
+                memory_gb = None
+        return device_name, memory_gb
+    return None
+
+
+def _detect_amd_gpu() -> Optional[Dict[str, Any]]:
+    """AMD ROCm/Vulkan profile via rocm-smi, falling back to vulkaninfo --summary."""
+    name = ""
+    memory_gb: Optional[int] = None
+
+    out = _run_probe_cmd(["rocm-smi", "--showproductname", "--showmeminfo", "vram"])
+    if out:
+        for line in out.splitlines():
+            low = line.lower()
+            if not name and "amd" in low and "vendor" not in low:
+                tail = line.rsplit(":", 1)[-1].strip() if ":" in line else line.strip()
+                if tail:
+                    name = tail
+            if memory_gb is None and "vram total memory" in low:
+                m = re.search(r"(\d{4,})", line)
+                if m:
+                    try:
+                        memory_gb = normalize_memory_gb(int(m.group(1)) / float(2**30))
+                    except ValueError:
+                        memory_gb = None
+
+    if not out or not name or memory_gb is None:
+        vking = _run_probe_cmd(["vulkaninfo", "--summary"])
+        if vking:
+            amd_device = _vulkan_amd_device_block(vking)
+            if amd_device is not None:
+                vulkan_name, vulkan_memory = amd_device
+                if not name:
+                    name = vulkan_name
+                if memory_gb is None:
+                    memory_gb = vulkan_memory
+
+    if not name and memory_gb is None:
+        return None
+    if not name:
+        name = "AMD GPU"
+    if memory_gb is None:
+        label = name
+    else:
+        label = f"{name} · {memory_gb} GB"
+
+    # Memory-safe sizing (spec leaves AMD buckets open; mirror the NVIDIA
+    # discrete-GPU tiers so a 24 GB card stays in the conservative slot tier
+    # instead of tripping the launcher's KV-cache advisory).
+    if memory_gb is None:
+        max_slots, ctx = DEFAULT_MAX_SLOTS, DEFAULT_CTX
+    elif memory_gb >= 28:
+        max_slots, ctx = 4, 131072
+    elif memory_gb >= 12:
+        max_slots, ctx = 2, 65536
+    else:
+        max_slots, ctx = 1, 32768
+
+    return {
+        "detected": True,
+        "label": label,
+        "vendor": "amd",
+        "unified_memory": False,
+        "memory_gb": memory_gb,
+        "engine": "llama-cpp",
+        "max_slots": max_slots,
+        "ctx": ctx,
+    }
+
+
+def detect_local_hardware() -> Dict[str, Any]:
+    """Best-effort OS hardware auto-detection for `init` suggestions.
+
+    Probes, in order: Apple Silicon (sysctl), NVIDIA (nvidia-smi), AMD
+    (rocm-smi / vulkaninfo). Every probe uses shell=False with a 3 s timeout
+    and fails safe when its tool is missing. Never raises: on unknown or
+    tool-less hardware it returns the neutral "Custom Compute Node" profile
+    with hardware-neutral defaults (llama-cpp, 2 slots, 65536 ctx).
+    """
+    try:
+        platform_name = (platform.system() or "").lower()
+    except Exception:  # pragma: no cover - platform.system() is not expected to raise
+        platform_name = ""
+    if platform_name == "darwin" or sys.platform == "darwin":
+        apple = _detect_apple_silicon()
+        if apple is not None:
+            return apple
+    nvidia = _detect_nvidia_gpu()
+    if nvidia is not None:
+        return nvidia
+    amd = _detect_amd_gpu()
+    if amd is not None:
+        return amd
+    return {
+        "detected": False,
+        "label": "Custom Compute Node",
+        "vendor": "unknown",
+        "memory_gb": None,
+        "engine": "llama-cpp",
+        "max_slots": DEFAULT_MAX_SLOTS,
+        "ctx": DEFAULT_CTX,
+    }
 
 
 def detect_default_gguf_model(models_dir: Optional[pathlib.Path] = None) -> str:
@@ -678,15 +1033,26 @@ def _emit(payload: Dict[str, Any], as_json: bool, lines: List[str]) -> None:
 
 def cmd_init(args: argparse.Namespace) -> int:
     warnings: List[str] = []
+    hw = detect_local_hardware()
+    if not hw.get("detected"):
+        warnings.append(
+            "no local hardware detected; using neutral 'Custom Compute Node' defaults "
+            "(pass --engine/--max-slots/--ctx/--location to override)"
+        )
+
     auth_env = validate_env_name(args.token_env or DEFAULT_AUTH_TOKEN_ENV)
-    engine = normalize_engine(args.engine or DEFAULT_ENGINE)
+    # Auto-detected hardware suggestions; explicit CLI flags always override.
+    engine = normalize_engine(args.engine or hw.get("engine") or DEFAULT_ENGINE)
     port = validate_port(args.port if args.port is not None else DEFAULT_PORT)
-    max_slots, clamp_warn = clamp_max_slots(
-        args.max_slots if args.max_slots is not None else DEFAULT_MAX_SLOTS
+    slots_raw = (
+        args.max_slots if args.max_slots is not None else hw.get("max_slots", DEFAULT_MAX_SLOTS)
     )
+    max_slots, clamp_warn = clamp_max_slots(int(slots_raw))
     if clamp_warn:
         warnings.append(clamp_warn)
-    ctx = validate_ctx(args.ctx if args.ctx is not None else DEFAULT_CTX)
+    ctx_raw = args.ctx if args.ctx is not None else hw.get("ctx", DEFAULT_CTX)
+    ctx = validate_ctx(int(ctx_raw))
+    memory_gb = normalize_memory_gb(hw.get("memory_gb"))
 
     if args.url:
         url = validate_url(args.url)
@@ -706,6 +1072,37 @@ def cmd_init(args: argparse.Namespace) -> int:
         host = validate_host(raw_host)
         url = format_url(host, port)
 
+    if args.location:
+        location = str(args.location).strip().lower()
+        if location not in VALID_LOCATIONS:
+            raise LanNodeError(
+                f"invalid --location '{args.location}' "
+                f"(expected {' or '.join(VALID_LOCATIONS)})"
+            )
+    else:
+        location = "local" if _is_loopback_host(host) else "lan"
+
+    # Garnet SF-2: a node that claims to be *this* machine can never point
+    # off-host, whatever the flag says — fail closed before anything is written.
+    if location == "local" and not _is_loopback_host(host):
+        raise LanNodeError(
+            f"location='local' requires a loopback host (got '{host}'); "
+            "use --location lan for LAN/Tailscale hosts"
+        )
+
+    hardware_profile = str(hw.get("label") or DEFAULT_HARDWARE_PROFILE)
+    # MF-2: hardware-derived, hardware-neutral node id — never the legacy
+    # hardcoded 'm4-pro-48g' unless the config already carries it.
+    if args.node_id:
+        node_id = str(args.node_id).strip()
+        if not NODE_ID_RE.match(node_id):
+            raise LanNodeError(
+                f"invalid --node-id '{args.node_id}' "
+                "(expected ^[a-z0-9][a-z0-9._-]{0,63}$)"
+            )
+    else:
+        node_id = _derive_node_id(hardware_profile, location)
+
     model_path = args.model if args.model is not None else detect_default_gguf_model()
     if model_path:
         model_path = str(model_path).strip()
@@ -720,8 +1117,16 @@ def cmd_init(args: argparse.Namespace) -> int:
         "max_slots": max_slots,
         "ctx": ctx,
         "auth_token_env": auth_env,
-        "hardware_profile": DEFAULT_HARDWARE_PROFILE,
+        "hardware_profile": hardware_profile,
+        "node_id": node_id,
+        "memory_gb": memory_gb,
+        "location": location,
     }
+
+    memory_text = str(memory_gb) if memory_gb is not None else "<none>"
+    hw_line = (
+        f"  hardware_profile={hardware_profile} memory_gb={memory_text} location={location}"
+    )
 
     cfg_path = get_config_path()
     should_register = bool(args.register or args.url or args.host)
@@ -732,6 +1137,8 @@ def cmd_init(args: argparse.Namespace) -> int:
             "mode": "dry-run",
             "config_path": str(cfg_path),
             "register_remote_nodes": should_register,
+            "hardware_detected": bool(hw.get("detected")),
+            "hardware_vendor": hw.get("vendor"),
             "config": cfg,
             "warnings": warnings,
         }
@@ -739,7 +1146,7 @@ def cmd_init(args: argparse.Namespace) -> int:
             f"[lan-node] init dry-run config_path={cfg_path}",
             f"  url={url} host={host} port={port} engine={engine} max_slots={max_slots} ctx={ctx}",
             f"  model_path={model_path or '<none>'} auth_token_env={auth_env}",
-            f"  hardware_profile={DEFAULT_HARDWARE_PROFILE}",
+            hw_line,
             f"  register_remote_nodes={should_register}",
         ]
         for w in warnings:
@@ -757,6 +1164,8 @@ def cmd_init(args: argparse.Namespace) -> int:
         "mode": "saved",
         "config_path": str(cfg_path),
         "remote_nodes_path": registered_path,
+        "hardware_detected": bool(hw.get("detected")),
+        "hardware_vendor": hw.get("vendor"),
         "config": cfg,
         "warnings": warnings,
     }
@@ -764,6 +1173,7 @@ def cmd_init(args: argparse.Namespace) -> int:
         f"[lan-node] saved config to {cfg_path}",
         f"  url={url} engine={engine} max_slots={max_slots} ctx={ctx} auth_token_env={auth_env}",
         f"  model_path={model_path or '<none>'}",
+        hw_line,
     ]
     if registered_path:
         lines.append(f"  synced lan_compute entry in {registered_path}")
@@ -1116,18 +1526,23 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Zero-flag M4 MacBook LAN compute node setup, token, and status CLI."
+        description="Zero-flag local / LAN compute node setup, token, and status CLI "
+        "(hardware auto-detection; pure stdlib)."
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_init = sub.add_parser("init", help="Auto-detect and save non-secret LAN node defaults")
+    p_init = sub.add_parser(
+        "init", help="Auto-detect local hardware and save non-secret compute node defaults"
+    )
     p_init.add_argument("--host", default=None, help="Bind/connect host (loopback/RFC1918/100.64/10/.ts.net/.local)")
     p_init.add_argument("--url", default=None, help="Explicit base URL (overrides --host/--port)")
     p_init.add_argument("--port", type=int, default=None, help=f"Listen port (default: {DEFAULT_PORT})")
-    p_init.add_argument("--engine", default=None, help=f"Engine ({', '.join(VALID_ENGINES)}; default: {DEFAULT_ENGINE})")
+    p_init.add_argument("--engine", default=None, help=f"Engine ({', '.join(VALID_ENGINES)}; auto-detected, default: {DEFAULT_ENGINE})")
     p_init.add_argument("--model", default=None, help="Model ID or local GGUF/MLX path")
-    p_init.add_argument("--max-slots", type=int, default=None, help="Concurrency cap clamped 1..2 (default: 2)")
-    p_init.add_argument("--ctx", type=int, default=None, help=f"KV-safe context ceiling (default: {DEFAULT_CTX})")
+    p_init.add_argument("--max-slots", type=int, default=None, help=f"Concurrency cap clamped 1..{MAX_SLOTS_CEILING} (auto-detected, default: {DEFAULT_MAX_SLOTS})")
+    p_init.add_argument("--ctx", type=int, default=None, help=f"KV-safe context ceiling (auto-detected, default: {DEFAULT_CTX})")
+    p_init.add_argument("--location", default=None, help="Pool location: 'local' (this machine) or 'lan' (another machine); auto-derived from host when omitted")
+    p_init.add_argument("--node-id", default=None, help="Registry node id (default: hardware-derived slug like 'nvidia-rtx-5090-32-gb'; pattern ^[a-z0-9][a-z0-9._-]{0,63}$)")
     p_init.add_argument("--token-env", default=None, help=f"Env var name for bearer token (default: {DEFAULT_AUTH_TOKEN_ENV})")
     p_init.add_argument("--register", action="store_true", help="Also upsert lan_compute entry into remote-nodes.json")
     p_init.add_argument("--non-interactive", action="store_true", help="Do not prompt for input")

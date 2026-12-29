@@ -112,10 +112,21 @@ class TestLanNodeCli(unittest.TestCase):
         gguf.write_bytes(b"fake-gguf")
 
         buf = io.StringIO()
-        with mock.patch.object(lan_node, "detect_tailscale_ipv4", return_value="100.88.1.2"):
-            with mock.patch.object(lan_node, "detect_default_gguf_model", return_value=str(gguf)):
-                with redirect_stdout(buf):
-                    rc = lan_node.main(["init", "--non-interactive", "--register", "--json"])
+        fake_hw = {
+            "detected": False,
+            "label": "Custom Compute Node",
+            "vendor": "unknown",
+            "memory_gb": None,
+            "unified_memory": False,
+            "engine": "llama-cpp",
+            "max_slots": 2,
+            "ctx": 65536,
+        }
+        with mock.patch.object(lan_node, "detect_local_hardware", return_value=fake_hw):
+            with mock.patch.object(lan_node, "detect_tailscale_ipv4", return_value="100.88.1.2"):
+                with mock.patch.object(lan_node, "detect_default_gguf_model", return_value=str(gguf)):
+                    with redirect_stdout(buf):
+                        rc = lan_node.main(["init", "--non-interactive", "--register", "--json"])
 
         self.assertEqual(rc, 0)
         payload = json.loads(buf.getvalue())
@@ -131,7 +142,7 @@ class TestLanNodeCli(unittest.TestCase):
         self.assertEqual(saved["ctx"], 65536)
         self.assertEqual(saved["model_path"], str(gguf))
         self.assertEqual(saved["auth_token_env"], "WOLFEPACK_LAN_M4_TOKEN")
-        self.assertEqual(saved["hardware_profile"], "Apple M4 Pro · 48 GB")
+        self.assertEqual(saved["hardware_profile"], "Custom Compute Node")
         for secret_key in ("token", "api_key", "bearer_token", "secret", "password"):
             self.assertNotIn(secret_key, saved)
 
@@ -336,7 +347,7 @@ class TestM4LanServerPy(unittest.TestCase):
                     "port": 8086,
                     "engine": "llama-cpp",
                     "model_path": "/models/Qwen4-35B-A3B-Q4_K_M.gguf",
-                    "max_slots": 9,
+                    "max_slots": 25,
                     "ctx": 65536,
                     "auth_token_env": "WOLFEPACK_LAN_M4_TOKEN",
                 }
@@ -355,7 +366,7 @@ class TestM4LanServerPy(unittest.TestCase):
         combined = out_buf.getvalue() + err_buf.getvalue()
         self.assertNotIn(secret, combined)
         data = json.loads(out_buf.getvalue())
-        self.assertEqual(data["max_slots"], 2)  # clamped
+        self.assertEqual(data["max_slots"], 16)  # clamped to v1.5.0 1..16 ceiling
         self.assertTrue(data["auth_set"])
         self.assertTrue(data["auth_fingerprint"].startswith("sha256:"))
         self.assertTrue(data["caffeinate"])

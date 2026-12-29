@@ -40,7 +40,7 @@ import re
 import time
 import urllib.error
 import urllib.request
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, Sequence
 
 import lan_spillover_launch as _lsl  # wp-1j5.15: live lan-m4 slot counts for fleet telemetry
 import remote_node_registry as _reg
@@ -54,8 +54,14 @@ __all__ = [
     "MAX_BODY_BYTES",
     "MAX_LAN_SLOTS_CAP",
     "SLOT_SPLIT_ENGINES",
+    "COMPUTE_MODE_HYBRID",
+    "COMPUTE_MODE_LOCAL_ONLY",
+    "COMPUTE_MODE_LAN_ONLY",
+    "COMPUTE_MODE_CLOUD_ONLY",
+    "build_compute_pool_summary",
     "build_fleet_lan_summary",
     "compute_memory_advisory",
+    "compute_pool_mode",
     "handle_delete_remote_nodes",
     "handle_get_remote_nodes",
     "handle_patch_remote_nodes",
@@ -69,6 +75,22 @@ MIN_LAN_SLOTS = 1
 MAX_LAN_SLOTS_CAP = 16
 MIN_CONTEXT_LENGTH = 2048
 MAX_CONTEXT_LENGTH = 262_144
+
+# wp-pi2.3: unified compute-pool topologies, derived from the enabled nodes'
+# ``location`` (see remote_node_registry.VALID_LOCATIONS). ``cloud_only`` is the
+# zero-local-GPU state: nothing local or LAN is enabled, so the fleet runs on
+# subscriptions / rented capacity alone.
+COMPUTE_MODE_HYBRID = "hybrid"
+COMPUTE_MODE_LOCAL_ONLY = "local_only"
+COMPUTE_MODE_LAN_ONLY = "lan_only"
+COMPUTE_MODE_CLOUD_ONLY = "cloud_only"
+
+#: Locations a client may ask for on a lan_compute node. ``rented`` is never a
+#: client choice — it maps to the spend-lock refusal.
+_CLIENT_LOCATIONS: frozenset[str] = frozenset({
+    _reg.LOCATION_LOCAL,
+    _reg.LOCATION_LAN,
+})
 
 # wp-1j5.16: canonical context-size presets for LAN Compute (Apple M4 Pro · 48 GB).
 # Each preset includes per-slot math (total // 2 for llama.cpp 2-slot config).
@@ -378,7 +400,35 @@ def _strict_int(value: Any, name: str, lo: int, hi: int) -> int:
     return value
 
 
+def _normalize_client_location(raw: Any) -> str:
+    """Normalise a client-supplied pool location for a ``lan_compute`` node.
+
+    Returns ``""`` when the client did not declare one (the registry then applies
+    its own backward-compatible default), otherwise the validated location.
+    Raises ``ValueError`` for a non-string or an unknown value. ``"rented"`` is
+    filtered out earlier by :func:`_is_spend_lock_violation`, so it can never
+    reach a node here.
+    """
+    if raw is None:
+        return ""
+    if not isinstance(raw, str):
+        raise ValueError("location must be a string")
+    loc = raw.strip().lower()
+    if not loc:
+        return ""
+    if loc not in _CLIENT_LOCATIONS:
+        raise ValueError(
+            f"location must be one of {sorted(_CLIENT_LOCATIONS)} (got {raw!r})"
+        )
+    return loc
+
+
 def _is_spend_lock_violation(body: Mapping[str, Any], *, existing: _reg.RemoteNodeSpec | None = None) -> bool:
+    # wp-pi2.3: asking for a billed location is asking for rented compute — the
+    # spend lock answers it, whatever else the body says.
+    raw_loc = body.get("location")
+    if raw_loc is not None and str(raw_loc or "").strip().lower() == _reg.LOCATION_RENTED:
+        return True
     if existing is not None and existing.node_class == _reg.NODE_CLASS_RENTED_GPU:
         if body.get("enabled") is True:
             return True
@@ -441,7 +491,13 @@ def _sanitize_node(spec: _reg.RemoteNodeSpec, environ: Mapping[str, str]) -> dic
         "enabled": False if is_rented else bool(spec.enabled),
         "spend_locked": True if is_rented else bool(spec.spend_locked),
         "fallback_route": spec.fallback_route,
-        "cost_tier": "rented (locked)" if is_rented else "$0 LAN",
+        # wp-pi2.3: where the compute runs, and what it costs to use it.
+        "location": spec.location,
+        "cost_tier": (
+            "rented (locked)" if is_rented
+            else "$0 Local" if spec.location == _reg.LOCATION_LOCAL
+            else "$0 LAN"
+        ),
         "hardware_profile": hw_profile,
         "memory_gb": spec.memory_gb,
         "memory_advisory": advisory,
@@ -670,8 +726,100 @@ def _lan_active_slot_counts(srv: Any = None) -> dict[str, int]:
         return {}
 
 
+def compute_pool_mode(local_nodes: int, lan_nodes: int) -> str:
+    """Unified compute-pool topology from its enabled node counts (wp-pi2.3)."""
+    local = max(0, int(local_nodes or 0))
+    lan = max(0, int(lan_nodes or 0))
+    if local > 0 and lan > 0:
+        return COMPUTE_MODE_HYBRID
+    if local > 0:
+        return COMPUTE_MODE_LOCAL_ONLY
+    if lan > 0:
+        return COMPUTE_MODE_LAN_ONLY
+    return COMPUTE_MODE_CLOUD_ONLY
+
+
+def _local_runtime_available(srv: Any = None) -> bool | None:
+    """Whether this machine has a local runtime, read without any network I/O.
+
+    Evidence order (Rowan SF-1 — never a live HTTP probe on ``GET
+    /api/remote-nodes``):
+
+    1. an injected hook/flag on the server handle (``LOCAL_RUNTIME_AVAILABLE``
+       and friends) — tests, demos and embedders set this;
+    2. the server's cached Basalt liveness (``_BASALT_ONLINE_CACHE``), which
+       only the fleet poller's own fast probe populates — a plain dict read;
+    3. a slot-lock scan of ``RUNS_DIR`` via ``basalt_slots.inspect_active_slots``
+       — local file I/O only; active slots are positive proof the runtime is up.
+
+    ``None`` means unknown (unit tests, CLI previews, cold caches): an idle
+    engine is not evidence of absence, and callers must treat it as "not a
+    reason to alarm the operator".
+    """
+    if srv is None:
+        return None
+    for attr in ("LOCAL_RUNTIME_AVAILABLE", "local_runtime_available", "_local_runtime_available"):
+        val = getattr(srv, attr, None)
+        if val is not None:
+            return bool(val)
+    cache = getattr(srv, "_BASALT_ONLINE_CACHE", None)
+    if isinstance(cache, dict):
+        online = cache.get("online")
+        if online is not None:
+            return bool(online)
+    runs_dir = getattr(srv, "RUNS_DIR", None)
+    if runs_dir is not None:
+        try:
+            import basalt_slots as _bs
+
+            state = _bs.inspect_active_slots(runs_dir, node_id=_bs.NODE_ID_LOCAL)
+            if int(state.get("total_active", 0) or 0) > 0:
+                return True
+        except Exception:  # noqa: BLE001 - telemetry must never break a snapshot
+            pass
+    return None
+
+
+def build_compute_pool_summary(
+    srv: Any = None,
+    *,
+    specs: Sequence[_reg.RemoteNodeSpec] | None = None,
+) -> dict[str, Any]:
+    """Topology of the unified local + LAN compute pool (wp-pi2.3).
+
+    ``compute_mode`` counts *enabled* nodes only: a disabled node contributes no
+    capacity, so the fleet never reports a topology it cannot dispatch to.
+    ``local_runtime_available`` rides along (and is never required) so a
+    zero-node fleet can tell "no nodes configured" apart from "no nodes and no
+    local engine either".
+
+    ``specs`` lets a caller that already holds the registry snapshot (the GET
+    handler) pass it in instead of triggering a second router read.
+    """
+    if specs is None:
+        try:
+            router = _get_router(srv) if srv is not None else _reg.RemoteNodeRouter(load_from_disk=True)
+            specs = router.list_nodes(node_class=_reg.NODE_CLASS_LAN_COMPUTE, enabled_only=True)
+        except Exception:
+            specs = []
+    local_nodes = sum(1 for s in specs if s.location == _reg.LOCATION_LOCAL)
+    lan_nodes = sum(1 for s in specs if s.location == _reg.LOCATION_LAN)
+    return {
+        "compute_mode": compute_pool_mode(local_nodes, lan_nodes),
+        "local_nodes": local_nodes,
+        "lan_nodes": lan_nodes,
+        "local_runtime_available": _local_runtime_available(srv),
+    }
+
+
 def build_fleet_lan_summary(srv: Any = None) -> list[dict[str, Any]]:
-    """Compact sanitized ``lan_compute`` node list for ``/api/fleet/snapshot``."""
+    """Compact sanitized ``lan_compute`` node list for ``/api/fleet/snapshot``.
+
+    Each entry carries its pool ``location`` so the Fleet UI can label a node
+    ``$0 Local`` or ``$0 LAN`` without a second request. The pool topology
+    itself (``compute_mode`` / ``local_nodes`` / ``lan_nodes``) lives in
+    :func:`build_compute_pool_summary`, which keeps this payload a plain list.
+    """
     try:
         router = _get_router(srv) if srv is not None else _reg.RemoteNodeRouter(load_from_disk=True)
         environ = _get_environ(srv) if srv is not None else os.environ
@@ -690,6 +838,7 @@ def build_fleet_lan_summary(srv: Any = None) -> list[dict[str, Any]]:
             "node_kind": s["node_kind"],
             "engine": s["engine"],
             "base_url": s["base_url"],
+            "location": s["location"],
             "max_slots": s["max_slots"],
             "context_length": s["context_length"],
             "enabled": s["enabled"],
@@ -728,7 +877,8 @@ def handle_get_remote_nodes(handler: Any, path: str, parts: list[str], query: di
     environ = _get_environ(srv)
     try:
         router = _get_router(srv)
-        nodes = [_sanitize_node(spec, environ) for spec in router.list_nodes()]
+        specs = router.list_nodes()
+        nodes = [_sanitize_node(spec, environ) for spec in specs]
     except Exception as exc:
         handler._json(500, {"ok": False, "error": f"Failed to load remote node registry: {exc}"})
         return True
@@ -739,6 +889,15 @@ def handle_get_remote_nodes(handler: Any, path: str, parts: list[str], query: di
     for n in lan_nodes:
         n["active_slots"] = int(active_counts.get(str(n["node_id"] or "").strip().lower(), 0) or 0)
         n["available_slots"] = max(0, int(n["max_slots"] or 0) - n["active_slots"])
+    # wp-pi2.3: unified pool topology from the specs already in hand (no second
+    # router read), so the UI learns the fleet shape in the same response.
+    pool = build_compute_pool_summary(
+        srv,
+        specs=[
+            s for s in specs
+            if s.node_class == _reg.NODE_CLASS_LAN_COMPUTE and s.enabled
+        ],
+    )
     handler._json(200, {
         "ok": True,
         "demo_mode": demo,
@@ -747,6 +906,11 @@ def handle_get_remote_nodes(handler: Any, path: str, parts: list[str], query: di
         "default_profile": dict(DEFAULT_M4_PROFILE),
         "context_presets": CONTEXT_PRESETS,  # wp-1j5.16: canonical context presets for UI
         "hardware_presets": list(HARDWARE_PRESETS),  # wp-pi2.1: starter template catalog
+        # wp-pi2.3: compute_mode is hybrid | local_only | lan_only | cloud_only.
+        "compute_mode": pool["compute_mode"],
+        "local_nodes_count": pool["local_nodes"],
+        "lan_nodes_count": pool["lan_nodes"],
+        "local_runtime_available": pool["local_runtime_available"],
         "nodes": nodes,
         "summary": {
             "total": len(nodes),
@@ -865,6 +1029,15 @@ def handle_post_remote_nodes(handler: Any, path: str, parts: list[str], query: d
         handler._json(400, {"ok": False, "error": "Invalid node_id format", "code": "invalid_node_id"})
         return True
 
+    # wp-pi2.3: pool location ("local" = this machine, "lan" = another machine).
+    # An undeclared location keeps the registry's backward-compatible default;
+    # "rented" was already answered by the spend-lock guard above.
+    try:
+        location = _normalize_client_location(body.get("location"))
+    except ValueError as exc:
+        handler._json(400, {"ok": False, "error": str(exc), "code": "invalid_location"})
+        return True
+
     raw_url = str(body.get("base_url") or body.get("url") or "").strip()
     engine = str(body.get("engine") or DEFAULT_M4_PROFILE["engine"]).strip().lower()
     raw_surfaces = body.get("api_surfaces") or DEFAULT_M4_PROFILE["api_surfaces"]
@@ -918,6 +1091,7 @@ def handle_post_remote_nodes(handler: Any, path: str, parts: list[str], query: d
             spend_locked=False,
             allowed_hosts=(),
             memory_gb=memory_gb,
+            location=location,
         )
         saved = router.register_node(spec, persist=True)
     except (_reg.RemoteNodeUrlError, ValueError) as exc:
@@ -969,6 +1143,16 @@ def handle_patch_remote_nodes(handler: Any, path: str, parts: list[str], *, srv:
     if existing.node_class == _reg.NODE_CLASS_RENTED_GPU:
         _send_spend_locked(handler)
         return True
+
+    # wp-pi2.3: pool location, validated up front so an unknown value gets the
+    # same 400 code as POST. An undeclared location keeps the node's current one.
+    try:
+        location = _normalize_client_location(body.get("location"))
+    except ValueError as exc:
+        handler._json(400, {"ok": False, "error": str(exc), "code": "invalid_location"})
+        return True
+    if not location:
+        location = existing.location
 
     try:
         label = str(body["label"]).strip() if "label" in body else existing.label
@@ -1031,6 +1215,9 @@ def handle_patch_remote_nodes(handler: Any, path: str, parts: list[str], *, srv:
             # back to the defaults on every edit.
             priority=existing.priority,
             model_id=existing.model_id,
+            # wp-pi2.3: same for the pool location — an edit that does not mention
+            # it must not silently move the node between Local and LAN.
+            location=location,
         )
         saved = router.register_node(updated, persist=True)
     except (_reg.RemoteNodeUrlError, ValueError) as exc:

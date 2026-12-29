@@ -1472,7 +1472,7 @@ const assert = require("assert");
     st.applyUi, st.quote, st.policy, st.form);
   assert.ok(html.includes("fleet-apply-unsafe-box"),
     "amber unsafe box rendered");
-  assert.ok(html.includes("RTX 5090 Slot 2 KV thrash"),
+  assert.ok(html.includes("primary local compute KV thrash"),
     "KV thrash warning text missing");
   assert.ok(html.includes('id="fleetApplyUnsafeAck"'));
   assert.ok(/id="fleetApplyConfirmBtn"[^>]*disabled/.test(html),
