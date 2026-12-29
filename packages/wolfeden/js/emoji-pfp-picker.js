@@ -30,6 +30,9 @@
   const AUTO_PICK_VALUE = "auto";
   const POPOVER_ID = "epfpPopover";
   const NEW_AGENT_PICKER_ID = "epfpNewAgentField";
+  // wp-3s5: the Agent Profile page's handle for the Human owner (matches
+  // avatar_pipeline.HUMAN_AVATAR_HANDLE and WolfeDenAgentProfile.HUMAN_HANDLE).
+  const HUMAN_PROFILE_HANDLE = "human";
 
   const CATEGORIES = Object.freeze([
     { id: "animals", label: "Animals", icon: "🐺" },
@@ -780,7 +783,14 @@
     const classes = ["epfp-avatar", em ? "is-emoji" : "is-initial"];
     if (o.className) classes.push(String(o.className).trim());
     if (o.editable) classes.push("is-editable");
-    const titleText = String(o.title || (o.editable ? ("Change emoji avatar for " + labelName) : labelName));
+    // wp-3s5: an editable PFP opens the Agent Profile page on click, so its
+    // default title says "View profile". The one exception is a thread-scoped
+    // PFP with no roster handle, which keeps the legacy inline emoji popover.
+    const opensProfile = o.editable && !(o.targetType === "thread" && !o.targetHandle);
+    const defaultTitle = opensProfile
+      ? ("View profile for " + labelName)
+      : ("Change emoji avatar for " + labelName);
+    const titleText = String(o.title || (o.editable ? defaultTitle : labelName));
     const ariaLabel = String(o.ariaLabel || titleText);
 
     const attrs = [
@@ -852,7 +862,7 @@
       targetKey: target.key,
       targetHandle: target.handle,
       targetThreadId: target.threadId,
-      title: target.key ? ("Change emoji avatar for " + senderName) : senderName,
+      title: target.key ? undefined : senderName,
     });
     const cleanModel = String(modelDisplay || "").trim();
     const modelChip = cleanModel
@@ -920,7 +930,9 @@
       editable: true,
       targetType: "user",
       targetKey: "user",
-      title: "Change your emoji avatar",
+      // wp-3s5: the user's own PFP opens the Human profile (#agent=human),
+      // which hosts Upload / Regenerate portrait and the emoji picker.
+      title: "View your profile",
     });
   }
 
@@ -1097,8 +1109,8 @@
     btn.setAttribute("data-epfp-handle", target.handle);
     btn.setAttribute("data-epfp-thread", target.threadId);
     btn.setAttribute("data-epfp-name", senderName);
-    btn.setAttribute("title", "Change emoji avatar for " + senderName);
-    btn.setAttribute("aria-label", "Change emoji avatar for " + senderName);
+    btn.setAttribute("title", "View profile for " + senderName);
+    btn.setAttribute("aria-label", "View profile for " + senderName);
     if (!keepOverlay) {
       // Safe only when no live <img class="aspfp-img"> occupies the slot: this
       // assignment destroys every child node, portrait included.
@@ -1598,11 +1610,21 @@
     else setTimeout(run, 16);
   }
 
+  function profileApi() {
+    const w = winOf();
+    if (!w) return null;
+    return w.WolfeDenAgentProfile || null;
+  }
+
   function handleDelegatedClick(ev) {
     const btn = ev && ev.target && typeof ev.target.closest === "function"
       ? ev.target.closest('[data-epfp-edit="1"]')
       : null;
     if (!btn) return;
+    // Inside the Agent Profile page (wp-3s5) the profile module owns every
+    // emoji control: its "Change Emoji Avatar" button calls openPicker()
+    // directly, so delegation must not double-handle those clicks.
+    if (typeof btn.closest === "function" && btn.closest("#wpapRoot")) return;
     ev.stopPropagation();
     ev.preventDefault();
     const type = btn.getAttribute("data-epfp-type") || "thread";
@@ -1610,6 +1632,18 @@
     const handle = btn.getAttribute("data-epfp-handle") || "";
     const threadId = btn.getAttribute("data-epfp-thread") || "";
     const name = btn.getAttribute("data-epfp-name") || (type === "user" ? "You" : "Agent");
+    // wp-3s5: clicking any agent PFP opens the Agent Profile page (#agent=...).
+    // The user's own PFP opens the "human" profile, keeping one mental model:
+    // PFP -> profile. The profile's "Change Emoji Avatar" button still opens
+    // this picker, so emoji editing is one click deeper, never lost. A
+    // thread-scoped PFP with no roster handle keeps the legacy inline popover:
+    // there is no persistent agent identity for the profile page to resolve.
+    const api = profileApi();
+    const target = type === "user" ? HUMAN_PROFILE_HANDLE : handle;
+    if (api && typeof api.open === "function" && target) {
+      api.open(target, { name: name, threadId: threadId, type: type });
+      return;
+    }
     const current = resolveEmojiPfp({
       kind: type === "user" ? "user" : "",
       handle: handle,
