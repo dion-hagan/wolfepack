@@ -2457,6 +2457,8 @@ func newBasaltRunEnv(t *testing.T) (string, string, string) {
 	tmp, runsDir, cfgPath := newNativeClaudeRunEnv(t)
 	// Isolate engine-mode state from any live ~/.wolfepack/engine-mode-state.json.
 	t.Setenv("WOLFEPACK_ENGINE_MODE_STATE_FILE", filepath.Join(tmp, "engine-mode-state.json"))
+	// Isolate LAN compute registry from any live ~/.wolfepack/remote-nodes.json.
+	t.Setenv("WOLFEPACK_REMOTE_NODES_PATH", filepath.Join(tmp, "remote-nodes.json"))
 	return tmp, runsDir, cfgPath
 }
 

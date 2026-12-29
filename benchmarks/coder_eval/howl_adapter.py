@@ -43,6 +43,7 @@ from typing import Any
 
 __version__ = "0.1.0"
 
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
 DEFAULT_MODEL = "local-basalt"
 DEFAULT_EFFORT = "max"
 DEFAULT_PERMISSION_MODE = "acceptEdits"
@@ -87,6 +88,9 @@ def build_isolated_env(
     env["WOLFEPACK_RUNS_DIR"] = str(runs_dir)
     env["WOLFEPACK_PROJECTS_DIR"] = str(wolfepack_dir / "projects")
     env["WOLFEPACK_MEMORY_DIR"] = str(wolfepack_dir / "memory")
+    env["WOLFEDEN_GATE0_AUDIT_LOG"] = str(wolfepack_dir / "gate0-tool-audit.jsonl")
+    env["WOLFEPACK_READ_BLOAT_LOG"] = str(wolfepack_dir / "read-bloat-telemetry.jsonl")
+    env["WOLFEPACK_REMOTE_NODES_PATH"] = str(wolfepack_dir / "remote-nodes.json")
     env["WOLFEPACK_BENCHMARK_MODE"] = "1"
     # Never update live WolfeDen sidebar previews, wake parents, or hit live APIs.
     for _key in ("WOLFEDEN_THREAD_ID", "WOLFEDEN_THREAD_TOKEN", "WOLFEDEN_PROJECT_ID", "WOLFEDEN_URL"):
@@ -102,7 +106,13 @@ def build_isolated_env(
 
 
 def _write_repo_markers(root: pathlib.Path) -> None:
-    """Create the stub files howl's ``isWolfePackRoot`` check looks for."""
+    """Create the stub files howl's ``isWolfePackRoot`` check looks for.
+
+    Also mirrors the Gate 0 PreToolUse hook and its stdlib policy helpers into
+    the throwaway sandbox so ``howl run`` (which resolves
+    ``<WOLFE_PACK_REPO>/hooks/pretooluse-gate0.py``) evaluates real Gate 0
+    rules without reading or writing live host state.
+    """
     claude_md = root / "CLAUDE.md"
     if not claude_md.exists():
         claude_md.write_text(
@@ -121,6 +131,20 @@ def _write_repo_markers(root: pathlib.Path) -> None:
             encoding="utf-8",
             newline="\n",
         )
+    hooks_dir = root / "hooks"
+    hooks_dir.mkdir(parents=True, exist_ok=True)
+    for rel in (
+        pathlib.Path("hooks") / "pretooluse-gate0.py",
+        pathlib.Path("hooks") / "read_bloat_guard.py",
+        pathlib.Path("hooks") / "skill_nudge.py",
+        pathlib.Path("packages") / "wolfeden" / "permissions.py",
+        pathlib.Path("packages") / "wolfeden" / "zone_fence.py",
+    ):
+        src = REPO_ROOT / rel
+        dst = root / rel
+        if src.is_file() and not dst.exists():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
 
 
 # ---------------------------------------------------------------------------
