@@ -1,0 +1,559 @@
+/* Halo Hue Schedule Phase 2 — Lights & Signals Sub-View (wp-06a.49)
+ * Theme-safe CSS using ONLY WolfeDen var(--...) tokens (zero hardcoded colors,
+ * zero external URLs). Zero DOM loss on existing #schedulesView sections.
+ */
+
+#schedulesView[data-hue-subview="lights"] .sched-section {
+  display: none !important;
+}
+
+#schedulesView .hue-subview-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 0 0 16px;
+}
+
+#schedulesView .hue-subview-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--surface-2, var(--surface));
+  border: 1px solid var(--border);
+}
+
+#schedulesView .hue-subview-tab {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 7px 14px;
+  min-height: 36px;
+  border-radius: 7px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+#schedulesView .hue-subview-tab:hover {
+  color: var(--text);
+}
+
+#schedulesView .hue-subview-tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+#schedulesView .hue-subview-tab.active {
+  background: var(--surface);
+  color: var(--text);
+  border-color: var(--border-strong, var(--border));
+}
+
+#schedulesView .hue-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  display: inline-block;
+  background: var(--dim, var(--muted));
+  flex-shrink: 0;
+}
+
+#schedulesView .hue-status-dot.ok {
+  background: var(--ok);
+}
+
+#schedulesView .hue-status-dot.warn {
+  background: var(--warn);
+}
+
+#schedulesView .hue-status-dot.info {
+  background: var(--accent);
+}
+
+#schedulesView .hue-lights-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  overflow-x: clip;
+  padding-bottom: 12px;
+}
+
+#schedulesView .hue-lights-panel[hidden] {
+  display: none !important;
+}
+
+/* Status / Degraded Banner */
+#schedulesView .hue-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 13px 16px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--ok);
+  color: var(--text);
+}
+
+#schedulesView .hue-banner.is-degraded {
+  border-left-color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 10%, var(--surface));
+}
+
+#schedulesView .hue-banner.is-demo {
+  border-left-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 9%, var(--surface));
+}
+
+#schedulesView .hue-banner-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 260px;
+}
+
+#schedulesView .hue-banner-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+#schedulesView .hue-banner-sub {
+  font-size: 12.5px;
+  color: var(--muted);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+#schedulesView .hue-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* Pills & Badges */
+#schedulesView .hue-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  background: var(--surface-2, var(--surface));
+  color: var(--text);
+  white-space: nowrap;
+}
+
+#schedulesView .hue-pill.ok {
+  color: var(--ok);
+  border-color: color-mix(in srgb, var(--ok) 40%, var(--border));
+  background: color-mix(in srgb, var(--ok) 12%, var(--surface));
+}
+
+#schedulesView .hue-pill.warn {
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 42%, var(--border));
+  background: color-mix(in srgb, var(--warn) 12%, var(--surface));
+}
+
+#schedulesView .hue-pill.danger {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 42%, var(--border));
+  background: color-mix(in srgb, var(--danger) 12%, var(--surface));
+}
+
+#schedulesView .hue-pill.accent {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+}
+
+#schedulesView .hue-pill.muted {
+  color: var(--muted);
+}
+
+/* Policy Strip */
+#schedulesView .hue-policy-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 11px 14px;
+  border-radius: 10px;
+  background: var(--surface-2, var(--surface));
+  border: 1px solid var(--border);
+}
+
+#schedulesView .hue-policy-chips {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* Section Headers */
+#schedulesView .hue-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+#schedulesView .hue-section-head h3 {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+#schedulesView .hue-section-meta {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* Room Scene Cards Grid (Desktop 3-col / iPad 2-col / iPhone 1-col) */
+#schedulesView .hue-room-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+#schedulesView .hue-room-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  min-width: 0;
+}
+
+#schedulesView .hue-room-card.is-degraded {
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--warn) 40%, var(--border));
+}
+
+#schedulesView .hue-room-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+#schedulesView .hue-room-name {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+#schedulesView .hue-room-targets {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+#schedulesView .hue-scene-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+#schedulesView .hue-scene-chip {
+  appearance: none;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2, var(--surface));
+  color: var(--muted);
+  cursor: pointer;
+}
+
+#schedulesView .hue-scene-chip:hover {
+  color: var(--text);
+  border-color: var(--border-strong, var(--border));
+}
+
+#schedulesView .hue-scene-chip.active {
+  color: var(--text);
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+}
+
+#schedulesView .hue-room-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: auto;
+}
+
+/* Controls & Buttons */
+#schedulesView .hue-btn {
+  appearance: none;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 6px 11px;
+  min-height: 36px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong, var(--border));
+  background: var(--surface-2, var(--surface));
+  color: var(--text);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+#schedulesView .hue-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+#schedulesView .hue-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+#schedulesView .hue-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+#schedulesView .hue-btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--bg);
+}
+
+/* Bounded Test Signal Bar */
+#schedulesView .hue-test-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 11px 14px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+#schedulesView .hue-test-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+#schedulesView .hue-select,
+#schedulesView .hue-input-num {
+  font: inherit;
+  font-size: 12.5px;
+  padding: 6px 9px;
+  min-height: 36px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong, var(--border));
+  background: var(--surface-2, var(--surface));
+  color: var(--text);
+}
+
+#schedulesView .hue-input-num {
+  width: 68px;
+}
+
+/* Event-to-Signal Table (Desktop/iPad) */
+#schedulesView .hue-table-wrap {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  overflow: hidden;
+}
+
+#schedulesView .hue-signal-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+#schedulesView .hue-signal-table th {
+  text-align: left;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  padding: 10px 12px;
+  background: var(--surface-2, var(--surface));
+  border-bottom: 1px solid var(--border);
+}
+
+#schedulesView .hue-signal-table td {
+  padding: 10px 12px;
+  color: var(--text);
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+}
+
+#schedulesView .hue-signal-table tr:last-child td {
+  border-bottom: none;
+}
+
+#schedulesView .hue-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+}
+
+/* Mobile Stacked Signal Cards */
+#schedulesView .hue-signal-cards {
+  display: none;
+  flex-direction: column;
+  gap: 10px;
+}
+
+#schedulesView .hue-signal-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 13px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+#schedulesView .hue-signal-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+#schedulesView .hue-signal-card-meta {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* Dry-Run Preview Output Panel */
+#schedulesView .hue-preview-box {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  padding: 13px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+#schedulesView .hue-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+#schedulesView .hue-preview-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+#schedulesView .hue-preview-argv {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--surface-2, var(--surface));
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+#schedulesView .hue-guard-note {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 18px;
+  padding: 10px 13px;
+  border-radius: 10px;
+  background: var(--surface-2, var(--surface));
+  border: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* iPad Portrait / Compact Landscape (<= 1024px) */
+@media (max-width: 1024px) {
+  #schedulesView .hue-room-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  #schedulesView .hue-subview-tab,
+  #schedulesView .hue-btn,
+  #schedulesView .hue-scene-chip,
+  #schedulesView .hue-select,
+  #schedulesView .hue-input-num {
+    min-height: 44px;
+  }
+}
+
+/* iPhone / Narrow Phone (<= 640px, verified at 390px) */
+@media (max-width: 640px) {
+  #schedulesView .hue-room-grid {
+    grid-template-columns: 1fr;
+  }
+
+  #schedulesView .hue-table-wrap {
+    display: none;
+  }
+
+  #schedulesView .hue-signal-cards {
+    display: flex;
+  }
+
+  #schedulesView .hue-subview-tabs {
+    width: 100%;
+  }
+
+  #schedulesView .hue-subview-tab {
+    flex: 1 1 50%;
+    justify-content: center;
+    min-height: 44px;
+  }
+
+  #schedulesView .hue-banner-actions,
+  #schedulesView .hue-room-actions,
+  #schedulesView .hue-test-bar {
+    width: 100%;
+  }
+
+  #schedulesView .hue-room-actions .hue-btn,
+  #schedulesView .hue-banner-actions .hue-btn {
+    flex: 1 1 auto;
+    min-height: 44px;
+  }
+}

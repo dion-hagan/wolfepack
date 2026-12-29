@@ -83,6 +83,11 @@
 - **Why this happens:** Zero-token watchers execute your local `check_cmd` first and skip waking an LLM whenever the check reports clean (`skipped_zero_token`), so you spend **0 tokens** while still verifying your repo or service on schedule.
 - **How to avoid it next time:** Nothing is broken—`Clean (0 tokens)` means your watcher checked and found no issues. If you want to verify a watcher's trigger path, click **Run Now** and inspect the Run Log modal to confirm `check_cmd` and `trigger_on` (`nonzero`, `output`, or `always`) match what your script emits.
 
+### "Why does Lights & Signals inside Cron show `standby_degraded`, and why are non-P0 Hue pulses muted at night?"
+- **Quick fix:** Nothing in **Schedules** is broken. Click **Refresh Status** (queries `GET /api/hue/status?fresh=1`) after pairing your bridge (`hue pair`) or installing `hue-cli`. Use **Dry-Run Preview** to inspect the exact safe `argv` without touching physical lights.
+- **Why this happens:** When `hue-cli` is missing or the Bridge is unreachable, `local.hue-alerts` degrades cleanly to `standby_degraded` (`0` circuit-breaker trips). During **Quiet Hours (`22:00–07:00` local)**, non-incident signals (`attention`, `celebrate`, `calm`) are muted and always enforce `--if-on`, while P0 `incident` alerts downshift to `Desk 1, Desk 2` unless an explicit target is given.
+- **How to avoid it next time:** Open **Command → Cron → Lights & Signals** (`#command/cron/lights`) to verify the Quiet Hours badge and run dry-run previews; Bridge credentials stay strictly in the OS Vault and are never read by WolfeDen UI or Pups.
+
 ### "Why does the Den Lead only get alerted about ready work?"
 - **Quick fix:** Nothing is broken — the Ready-Queue watcher stays silent by design when there is no work to route: no `.beads` store (`no_beads_store`), zero matching ready Beads (`queue_empty`), or every live seat busy (`lead_alpha_busy`). It pings `#den` only when a project has no live Alpha seat **and** matching ready Beads are actually waiting, at most once per 30 minutes per project.
 - **Why this happens:** CEO decision brg_00663fd37f: a seatless project with an empty queue is not stalled, so alerting the Den Lead about it is noise. The alert exists for the one case that costs work — ready Beads sitting unrouted because no live, replyable seat can take them.

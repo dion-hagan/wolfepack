@@ -45,6 +45,9 @@ __all__ = [
     "DEFAULT_QUIET_START_HOUR",
     "DEFAULT_QUIET_END_HOUR",
     "DEFAULT_DESK_TARGETS",
+    "DEFAULT_PROBE_TTL_SEC",
+    "DEFAULT_ROOMS",
+    "DEFAULT_BINDINGS",
     "TARGET_NAME_RE",
     "REMEDIATION_HINT",
     "DEFAULT_COOLDOWNS_PATH",
@@ -75,6 +78,86 @@ DEFAULT_MIN_GAP_SEC = 30.0
 DEFAULT_QUIET_START_HOUR = 22
 DEFAULT_QUIET_END_HOUR = 7
 DEFAULT_DESK_TARGETS: tuple[str, ...] = ("Desk 1", "Desk 2")
+DEFAULT_PROBE_TTL_SEC = 15.0
+
+DEFAULT_ROOMS: tuple[dict[str, Any], ...] = (
+    {
+        "id": "office-desk",
+        "name": "Office / Desk",
+        "targets": ("Desk 1", "Desk 2"),
+        "default_scene": "Focus",
+        "scenes": ("Focus", "Warm", "Calm", "Off"),
+    },
+    {
+        "id": "living-room",
+        "name": "Living Room",
+        "targets": ("Floor Lamp", "Shelf"),
+        "default_scene": "Evening",
+        "scenes": ("Evening", "Bright", "Calm", "Off"),
+    },
+    {
+        "id": "studio",
+        "name": "Studio",
+        "targets": ("Key Bar", "Bias LED"),
+        "default_scene": "Off",
+        "scenes": ("Focus", "Studio", "Calm", "Off"),
+    },
+)
+
+DEFAULT_BINDINGS: tuple[dict[str, Any], ...] = (
+    {
+        "id": "incident-watch",
+        "event": "Incident Watch (P0)",
+        "signal": "incident",
+        "cap": "--cycles 4 (max 6)",
+        "cycles": 4,
+        "duration_sec": None,
+        "if_on": False,
+        "if_on_label": "Override (desk in quiet hrs)",
+        "target": "Desk 1,Desk 2",
+        "target_label": "All / Desk",
+        "cooldown": "1 / incident ID",
+    },
+    {
+        "id": "pulse-warning",
+        "event": "Pulse Restart Warning (2m)",
+        "signal": "attention",
+        "cap": "--duration 10 (max 60s)",
+        "cycles": None,
+        "duration_sec": 10,
+        "if_on": True,
+        "if_on_label": "--if-on enforced",
+        "target": "Desk 1,Desk 2",
+        "target_label": "Desk 1, Desk 2",
+        "cooldown": "1 / lock window",
+    },
+    {
+        "id": "big-ship",
+        "event": "Big Ship / Release",
+        "signal": "celebrate",
+        "cap": "--cycles 2 (max 4)",
+        "cycles": 2,
+        "duration_sec": None,
+        "if_on": True,
+        "if_on_label": "--if-on enforced",
+        "target": "",
+        "target_label": "House",
+        "cooldown": "Muted in quiet hrs",
+    },
+    {
+        "id": "tier3-approval",
+        "event": "Tier-3 Approval Needed",
+        "signal": "attention",
+        "cap": "--cycles 3 (max 6)",
+        "cycles": 3,
+        "duration_sec": None,
+        "if_on": True,
+        "if_on_label": "--if-on enforced",
+        "target": "Desk 1,Desk 2",
+        "target_label": "Desk 1, Desk 2",
+        "cooldown": "30s min gap",
+    },
+)
 
 TARGET_NAME_RE = re.compile(r"^[A-Za-z0-9 _-]{1,48}$")
 _SAFE_FLAG_RE = re.compile(r"^-")
@@ -566,6 +649,9 @@ class HueAlertsAdapter:
         self._trigger_lock = threading.RLock()
         self._in_flight_keys: set[str] = set()
         self._in_flight_live: bool = False
+        self._probe_lock = threading.RLock()
+        self._probe_cache: dict[str, Any] | None = None
+        self._probe_cache_ts: float = 0.0
 
     def _active_runner(self, runner: RunnerFn | None) -> RunnerFn:
         if runner is not None:
@@ -579,30 +665,66 @@ class HueAlertsAdapter:
         *,
         runner: RunnerFn | None = None,
         timeout: float = _PROBE_TIMEOUT_DEFAULT,
+        max_age_sec: float | None = DEFAULT_PROBE_TTL_SEC,
+        fresh: bool = False,
+        now_monotonic: float | None = None,
     ) -> dict[str, Any]:
-        """Run read-only ``["hue", "list"]`` probe; never trips a circuit breaker."""
+        """Run read-only ``["hue", "list"]`` probe with optional TTL caching.
+
+        When ``runner`` is not overridden per call, successful and degraded
+        probe results are cached for ``max_age_sec`` seconds (default 15.0s)
+        unless ``fresh=True`` is passed. Never trips a circuit breaker.
+        """
+        use_cache = (
+            runner is None
+            and max_age_sec is not None
+            and float(max_age_sec) > 0.0
+        )
+        now_ts = time.monotonic() if now_monotonic is None else float(now_monotonic)
+        if use_cache and not fresh:
+            with self._probe_lock:
+                if (
+                    self._probe_cache is not None
+                    and (now_ts - self._probe_cache_ts) < float(max_age_sec)
+                ):
+                    cached = dict(self._probe_cache)
+                    cached["cached"] = True
+                    cached["cache_age_sec"] = round(max(0.0, now_ts - self._probe_cache_ts), 3)
+                    return cached
+
         argv = ["hue", "list"]
         fn = self._active_runner(runner)
+        result: dict[str, Any]
         try:
             res = fn(argv, float(timeout))
             rc, _stdout, stderr = _unpack_runner_result(res)
         except FileNotFoundError as exc:
-            return _standby_degraded_response(f"hue binary not found: {exc}")
+            result = _standby_degraded_response(f"hue binary not found: {exc}")
         except subprocess.TimeoutExpired:
-            return _standby_degraded_response(f"hue probe timed out after {timeout}s")
+            result = _standby_degraded_response(f"hue probe timed out after {timeout}s")
         except OSError as exc:
-            return _standby_degraded_response(f"hue probe OS error: {exc}")
-        if rc != 0:
-            detail = stderr.strip() or f"hue list exited with code {rc}"
-            return _standby_degraded_response(detail, returncode=rc)
-        return {
-            "ok": True,
-            "status": "ok",
-            "available": True,
-            "breaker_tripped": False,
-            "remediation": "",
-            "returncode": 0,
-        }
+            result = _standby_degraded_response(f"hue probe OS error: {exc}")
+        else:
+            if rc != 0:
+                detail = stderr.strip() or f"hue list exited with code {rc}"
+                result = _standby_degraded_response(detail, returncode=rc)
+            else:
+                result = {
+                    "ok": True,
+                    "status": "ok",
+                    "available": True,
+                    "breaker_tripped": False,
+                    "remediation": "",
+                    "returncode": 0,
+                }
+
+        if use_cache:
+            with self._probe_lock:
+                self._probe_cache = dict(result)
+                self._probe_cache_ts = now_ts
+        result["cached"] = False
+        result["cache_age_sec"] = 0.0
+        return result
 
     def trigger_alert(
         self,
@@ -754,6 +876,23 @@ class HueAlertsAdapter:
         if cooldown_record_degraded:
             result["cooldown_record_degraded"] = True
         return result
+
+    def rooms_metadata(self) -> list[dict[str, Any]]:
+        """Return safe read-only room & scene descriptors for UI rendering."""
+        return [
+            {
+                "id": room["id"],
+                "name": room["name"],
+                "targets": list(room["targets"]),
+                "default_scene": room["default_scene"],
+                "scenes": list(room["scenes"]),
+            }
+            for room in DEFAULT_ROOMS
+        ]
+
+    def bindings_metadata(self) -> list[dict[str, Any]]:
+        """Return default bounded event-to-signal binding descriptors."""
+        return [dict(binding) for binding in DEFAULT_BINDINGS]
 
     def policy_summary(self, *, now_local: datetime | dt_time | None = None) -> dict[str, Any]:
         """Return safe read-only policy metadata for ``GET /api/hue/status``."""

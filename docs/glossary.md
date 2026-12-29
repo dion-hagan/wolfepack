@@ -451,3 +451,9 @@
 ### Add to Home Screen (PWA Opt-In)
 - **Plain English:** Installing WolfeDen from the browser's share menu gives an iPhone/iPad a full-screen, notch-aware app (iOS 16.4+). Install prompts, background workers and Web Push only activate on secure (HTTPS) origins and fail closed on plain LAN HTTP — WolfeDen never asks for notification permission on its own.
 - **Where you see it:** Safari's **Share → Add to Home Screen**; the Guide's Mobile & Maintenance page; the FAQ entry on LAN HTTP.
+
+### Lights & Signals (`standby_degraded` / Hue Quiet Hours)
+- **Plain English:** The optional ambient Philips Hue sub-view nested inside **Command → Cron** (`#command/cron/lights`). It maps 4 bounded, auto-restoring signals (`incident`, `attention`, `celebrate`, `calm`; `cycles` `1..6` or `duration` `1..60s`) to room lights without adding a top-level nav tab.
+- **`standby_degraded`:** When `hue-cli` is absent, times out, or the local Hue Bridge is unreachable, `local.hue-alerts` falls back cleanly to `standby_degraded` with `0` circuit-breaker trips and shows a remediation hint (`Run hue pair` or install `hue-cli`) without blocking Schedules or waking an agent.
+- **Quiet Hours (`22:00–07:00` local):** Non-incident signals (`attention`, `celebrate`, `calm`) are muted and always enforce `--if-on` (never turning on dark-room lights); P0 `incident` alerts downshift to targeted desk lights (`Desk 1, Desk 2`) when no explicit target is supplied.
+- **Where you see it:** **Command → Cron → Lights & Signals** (`GET /api/hue/status`, 15s cached probe TTL with `?fresh=1` manual refresh, and `POST /api/hue/trigger` dry-run previews).

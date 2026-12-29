@@ -165,7 +165,7 @@
       if (sub === "performance" || sub === "perf") {
         return { view: "performance", page: "command", beadId: "", outputId: "" };
       }
-      if (sub === "cron" || sub === "schedule" || sub === "schedules") {
+      if (sub === "cron" || sub === "schedule" || sub === "schedules" || sub === "cron/lights" || sub === "schedule/lights" || sub === "schedules/lights") {
         return { view: "schedules", page: "command", beadId: "", outputId: "" };
       }
       if (sub === "beads" || sub === "tasks") {

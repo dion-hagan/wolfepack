@@ -68,6 +68,15 @@ def _is_tier2_authorized(caller: dict) -> bool:
     return False
 
 
+def _query_flag_true(query: dict, key: str) -> bool:
+    if not isinstance(query, dict):
+        return False
+    raw = query.get(key)
+    if isinstance(raw, (list, tuple)):
+        raw = raw[0] if raw else ""
+    return str(raw or "").strip().lower() in {"1", "true", "yes"}
+
+
 def handle_get_hue_alerts(handler, path: str, parts: list[str], query: dict, *, srv) -> bool:
     """Handle ``GET /api/hue/status`` (read-only Tier-1)."""
     if path != "/api/hue/status" or len(parts) != 3:
@@ -76,6 +85,10 @@ def handle_get_hue_alerts(handler, path: str, parts: list[str], query: dict, *, 
     if caller is None:
         return True
     adapter = _get_adapter(srv)
+    policy = adapter.policy_summary()
+    quiet_hours = dict(policy["quiet_hours"])
+    rooms = adapter.rooms_metadata()
+    bindings = adapter.bindings_metadata()
     if getattr(srv, "DEMO_MODE", False):
         handler._json(200, {
             "ok": True,
@@ -88,16 +101,23 @@ def handle_get_hue_alerts(handler, path: str, parts: list[str], query: dict, *, 
                 "breaker_tripped": False,
                 "remediation": "Disabled in demo mode",
             },
-            "policy": adapter.policy_summary(),
+            "quiet_hours": quiet_hours,
+            "rooms": rooms,
+            "bindings": bindings,
+            "policy": policy,
             "cooldowns": adapter.cooldown_ledger.summary(),
         })
         return True
-    health = adapter.probe_health()
+    fresh = _query_flag_true(query, "fresh")
+    health = adapter.probe_health(fresh=fresh)
     handler._json(200, {
         "ok": True,
         "plugin_id": _hue_alerts.PLUGIN_ID,
         "health": health,
-        "policy": adapter.policy_summary(),
+        "quiet_hours": quiet_hours,
+        "rooms": rooms,
+        "bindings": bindings,
+        "policy": policy,
         "cooldowns": adapter.cooldown_ledger.summary(),
     })
     return True
