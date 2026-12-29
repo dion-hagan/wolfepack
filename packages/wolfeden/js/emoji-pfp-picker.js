@@ -984,6 +984,79 @@
     return Promise.resolve({ ok: true, emoji: nextEmoji, key: key, remote: false });
   }
 
+  // wp-9sh: generated-portrait overlay bookkeeping.
+  //
+  // alpha-self-pfp.js (wp-l4a) injects `<img class="aspfp-img">` into an avatar
+  // host and marks it `has-aspfp-img`. Two writers own every avatar button in
+  // this module — `syncHeaderAvatar()` for `.epfp-header-avatar` and the
+  // `refreshAll()` sweep for everything the picker renders — and both re-run on
+  // every header re-sync / session poll. A blanket `className` / `textContent`
+  // assignment destroys the injected <img> and strips the marker class that
+  // hides the glyph behind it, leaving an empty (or broken) slot.
+  const OVERLAY_IMG_SELECTOR = ".aspfp-img, .aspfp-user-img";
+
+  /** True when *node* currently renders a live generated portrait. */
+  function isNodeShowingPortrait(node) {
+    if (!node || !node.classList || !node.classList.contains("has-aspfp-img")) return false;
+    return Boolean(node.querySelector && node.querySelector(OVERLAY_IMG_SELECTOR));
+  }
+
+  /**
+   * True when *node* already renders the portrait belonging to *target*. Any
+   * identity change (key / handle / thread) means the overlay is stale and must
+   * be rebuilt rather than preserved.
+   */
+  function nodeKeepsOverlay(node, target) {
+    if (!isNodeShowingPortrait(node)) return false;
+    if (!target || !target.key) return true;
+    if (node.getAttribute("data-epfp-key") !== target.key) return false;
+    if (node.getAttribute("data-epfp-handle") !== (target.handle || "")) return false;
+    if (node.getAttribute("data-epfp-thread") !== (target.threadId || "")) return false;
+    return true;
+  }
+
+  /**
+   * Drop a stale generated-portrait overlay (marker class first, so the emoji /
+   * initial text written next is visible immediately), then let
+   * alpha-self-pfp.js rebuild it for the new target.
+   */
+  function clearNodeOverlay(node, doc) {
+    if (!node) return;
+    if (node.classList) {
+      node.classList.remove("has-aspfp-img");
+      node.classList.remove("has-aspfp-user-img");
+    }
+    const imgs = (node.querySelectorAll && doc && typeof doc.createElement === "function")
+      ? node.querySelectorAll(OVERLAY_IMG_SELECTOR)
+      : null;
+    if (imgs) {
+      for (let i = 0; i < imgs.length; i += 1) {
+        const img = imgs[i];
+        if (img && img.parentNode) img.parentNode.removeChild(img);
+      }
+    }
+    if (typeof node.removeAttribute === "function") node.removeAttribute("data-aspfp-fallback");
+  }
+
+  /**
+   * Hand the freshly-written avatar host to alpha-self-pfp.js so the new Alpha's
+   * WebP lands in the same frame instead of waiting for an unrelated re-sync.
+   *
+   * `applyLiveAvatars()` is preferred over `refresh()`: the latter re-renders
+   * the settings card first (and is aborted if that throws), while the former is
+   * exactly the avatar sweep this needs. Both are exported (wp-l4a.4).
+   */
+  function notifyLiveAvatars() {
+    const w = winOf();
+    const api = w && w.WolfeDenAlphaSelfPfp;
+    if (!api) return;
+    const run = (typeof api.applyLiveAvatars === "function") ? api.applyLiveAvatars : api.refresh;
+    if (typeof run !== "function") return;
+    try {
+      run();
+    } catch (_) {}
+  }
+
   function syncHeaderAvatar(threadHeaderEl, meta, alphas, opts) {
     const doc = docOf();
     if (!threadHeaderEl || !doc || typeof threadHeaderEl.querySelector !== "function") return;
@@ -1007,9 +1080,17 @@
     ) {
       return;
     }
+    const keepOverlay = nodeKeepsOverlay(existing, target);
     const btn = existing || doc.createElement("button");
     btn.type = "button";
-    btn.className = "epfp-avatar epfp-header-avatar is-editable " + (emoji ? "is-emoji" : "is-initial");
+    if (!keepOverlay) {
+      // Same target identity is not preserved, so any overlay on the button is
+      // stale: drop it before the class/text rewrite below cannibalises it.
+      clearNodeOverlay(btn, doc);
+    }
+    btn.className = "epfp-avatar epfp-header-avatar is-editable "
+      + (emoji ? "is-emoji" : "is-initial")
+      + (keepOverlay ? " has-aspfp-img" : "");
     btn.setAttribute("data-epfp-edit", "1");
     btn.setAttribute("data-epfp-type", target.type);
     btn.setAttribute("data-epfp-key", target.key);
@@ -1018,9 +1099,18 @@
     btn.setAttribute("data-epfp-name", senderName);
     btn.setAttribute("title", "Change emoji avatar for " + senderName);
     btn.setAttribute("aria-label", "Change emoji avatar for " + senderName);
-    btn.textContent = emoji || initialLetter(senderName, "A");
+    if (!keepOverlay) {
+      // Safe only when no live <img class="aspfp-img"> occupies the slot: this
+      // assignment destroys every child node, portrait included.
+      btn.textContent = emoji || initialLetter(senderName, "A");
+    }
     if (!existing && typeof left.insertBefore === "function") {
       left.insertBefore(btn, titleEl);
+    }
+    if (!keepOverlay) {
+      // New button or a different Alpha: render its portrait now rather than at
+      // the next header re-sync, so the header never shows a blank slot.
+      notifyLiveAvatars();
     }
   }
 
@@ -1120,6 +1210,10 @@
         if (!emoji && !allowClear && type !== "user" && !alphas.length && node.classList && node.classList.contains("is-emoji") && sanitizeEmoji(node.textContent)) {
           continue;
         }
+        // A generated portrait owns this slot: rewriting the text would destroy
+        // the overlay <img> and strip the marker class that hides the glyph
+        // (wp-9sh). alpha-self-pfp.js refreshes it when the target changes.
+        if (isNodeShowingPortrait(node)) continue;
         const content = emoji || initialLetter(name, type === "user" ? "Y" : "A");
         if (node.textContent !== content) node.textContent = content;
         node.classList.toggle("is-emoji", Boolean(emoji));

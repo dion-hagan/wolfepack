@@ -2196,10 +2196,17 @@
   function removeOverlayFromNode(node) {
     if (!node) return;
     if (node.classList) node.classList.remove("has-aspfp-img");
-    if (typeof node.querySelector === "function") {
+    if (typeof node.querySelectorAll === "function") {
+      const imgs = node.querySelectorAll(".aspfp-img");
+      for (let i = 0; i < imgs.length; i += 1) {
+        const img = imgs[i];
+        if (img && img.parentNode) img.parentNode.removeChild(img);
+      }
+    } else if (typeof node.querySelector === "function") {
       const img = node.querySelector(".aspfp-img");
       if (img && img.parentNode) img.parentNode.removeChild(img);
     }
+    restoreOverlayFallback(node);
     if (typeof node.getAttribute === "function" && node.getAttribute("data-aspfp-handle")) {
       const origTitle = node.getAttribute("data-aspfp-orig-title");
       if (origTitle !== null && origTitle !== undefined) {
@@ -2210,6 +2217,101 @@
       node.removeAttribute("data-aspfp-handle");
       node.removeAttribute("data-aspfp-desc");
     }
+    if (typeof node.removeAttribute === "function") node.removeAttribute("data-aspfp-fallback");
+  }
+
+  // ---------------------------------------------------------------------------
+  // wp-9sh: overlay fallback bookkeeping
+  //
+  // A host carrying `has-aspfp-img` has its font-size/color zeroed by CSS so only
+  // the portrait shows. When the <img> is dropped — 404, network failure, or a
+  // host that swapped Alpha identity — the marker class and the <img> must both
+  // go and the emoji/initial glyph must be visible again, otherwise the slot
+  // renders as an empty circle (or a broken-image icon).
+  // ---------------------------------------------------------------------------
+
+  /** Stash the glyph the overlay is about to hide, once, before it is added. */
+  function stashOverlayFallback(node) {
+    if (!node || typeof node.getAttribute !== "function") return;
+    if (node.getAttribute("data-aspfp-fallback") !== null) return;
+    const glyph = String(node.textContent || "").trim();
+    if (glyph) node.setAttribute("data-aspfp-fallback", glyph);
+  }
+
+  /** Re-show the stashed glyph, but never over text some other module just wrote. */
+  function restoreOverlayFallback(node) {
+    if (!node || typeof node.getAttribute !== "function") return;
+    const glyph = node.getAttribute("data-aspfp-fallback");
+    if (!glyph) return;
+    if (!String(node.textContent || "").trim()) node.textContent = glyph;
+  }
+
+  /** Drop a host's portrait overlay (class first so the glyph shows at once). */
+  function stripOverlay(node, doc) {
+    if (!node) return;
+    if (node.classList) node.classList.remove("has-aspfp-img");
+    const imgs = (node.querySelectorAll && doc && typeof doc.createElement === "function")
+      ? node.querySelectorAll(".aspfp-img")
+      : null;
+    if (imgs) {
+      for (let i = 0; i < imgs.length; i += 1) {
+        const img = imgs[i];
+        if (img && img.parentNode) img.parentNode.removeChild(img);
+      }
+    }
+    restoreOverlayFallback(node);
+  }
+
+  /** True for a node this module is allowed to decorate (an avatar host). */
+  function isAvatarHost(node) {
+    return Boolean(node && typeof node.matches === "function" && node.matches(AVATAR_SELECTOR));
+  }
+
+  /**
+   * Split a ``class`` attribute value into a deduped token list.
+   *
+   * The overlay marker is what the observer actually cares about, and the host
+   * is rewritten on every app frame (the thread header in particular), so
+   * comparing tokens rather than raw strings keeps a reordered — but equivalent
+   * — ``className`` write from looking like a real change.
+   *
+   * ``classList.add()`` / ``setAttribute()`` emit a MutationRecord even when
+   * they change nothing, which is why the observer compares values instead of
+   * trusting the record (see the callback in init()).
+   */
+  function classTokens(value) {
+    const seen = {};
+    const parts = String(value === null || value === undefined ? "" : value).split(/\s+/);
+    const out = [];
+    for (let i = 0; i < parts.length; i += 1) {
+      const token = parts[i];
+      if (!token || seen[token]) continue;
+      seen[token] = true;
+      out.push(token);
+    }
+    out.sort();
+    return out.join(" ");
+  }
+
+  /**
+   * True when a host still shows a portrait rendered for a *different* Alpha
+   * than the one its ``data-epfp-*`` wiring now names — the stale-overlay case
+   * that leaves thread A's face on thread B's header (wp-9sh).
+   */
+  function overlayHandleMismatch(node) {
+    if (!node || typeof node.querySelector !== "function" || typeof node.getAttribute !== "function") {
+      return false;
+    }
+    const img = node.querySelector(".aspfp-img");
+    if (!img || typeof img.getAttribute !== "function") return false;
+    const shown = normalizeHandle(img.getAttribute("data-aspfp-img-handle") || "");
+    if (!shown) return false;
+    const wanted = normalizeHandle(
+      node.getAttribute("data-epfp-handle") ||
+      node.getAttribute("data-alpha-handle") ||
+      ""
+    );
+    return shown !== wanted;
   }
 
   function applyUserAvatar(doc) {
@@ -2229,9 +2331,13 @@
         }
         const stale = typeof node.querySelector === "function" ? node.querySelector(".aspfp-user-img") : null;
         if (stale && stale.parentNode) stale.parentNode.removeChild(stale);
+        // Same as the Alpha path: the overlay zeroes the glyph, so dropping it
+        // without restoring the text leaves a blank circle (wp-9sh).
+        restoreOverlayFallback(node);
         continue;
       }
       let img = typeof node.querySelector === "function" ? node.querySelector(".aspfp-user-img") : null;
+      stashOverlayFallback(node);
       if (!img) {
         img = d.createElement("img");
         img.className = "aspfp-img aspfp-user-img";
@@ -2246,6 +2352,9 @@
             node.classList.remove("has-aspfp-img");
             node.classList.remove("has-aspfp-user-img");
           }
+          // No portrait means the zeroed font-size must go too, or the slot
+          // renders as a blank circle instead of the emoji / initial (wp-9sh).
+          restoreOverlayFallback(node);
         });
         node.appendChild(img);
       }
@@ -2271,6 +2380,11 @@
         removeOverlayFromNode(node);
         continue;
       }
+      // wp-9sh: a host whose wiring now names a different Alpha than the
+      // portrait it still shows is carrying a stale overlay. Tear it down and
+      // fall back, so the wrong face never survives a header re-sync even if
+      // that target has no portrait of its own.
+      if (overlayHandleMismatch(node)) stripOverlay(node, d);
 
       const handle = resolveHandleForNode(node);
       if (!handle) {
@@ -2300,11 +2414,22 @@
         if (node.classList) node.classList.remove("has-aspfp-img");
         const stale = typeof node.querySelector === "function" ? node.querySelector(".aspfp-img") : null;
         if (stale && stale.parentNode) stale.parentNode.removeChild(stale);
+        restoreOverlayFallback(node);
         continue;
       }
 
       const src = resolveAvatarSrc(handle);
       let img = typeof node.querySelector === "function" ? node.querySelector(".aspfp-img") : null;
+      const imgHandle = img && typeof img.getAttribute === "function"
+        ? normalizeHandle(img.getAttribute("data-aspfp-img-handle") || "")
+        : "";
+      if (img && imgHandle && imgHandle !== normalizeHandle(handle)) {
+        // Portrait belongs to a different Alpha: drop it so the new face is
+        // rendered rather than the previous thread's (wp-9sh).
+        if (img.parentNode) img.parentNode.removeChild(img);
+        img = null;
+      }
+      stashOverlayFallback(node);
       if (!img) {
         img = d.createElement("img");
         img.className = "aspfp-img";
@@ -2317,6 +2442,10 @@
           _imgFailed.add(handle);
           if (img.parentNode) img.parentNode.removeChild(img);
           if (node.classList) node.classList.remove("has-aspfp-img");
+          // The CSS zeroes the glyph behind the overlay; restore it so a 404
+          // or dropped connection shows the emoji / initial, never a
+          // broken-image icon or an empty circle (wp-9sh).
+          restoreOverlayFallback(node);
         });
         node.appendChild(img);
       }
@@ -2542,12 +2671,56 @@
 
     const w = winOf();
     if (!_observer && w && typeof w.MutationObserver === "function" && doc.body) {
+      // wp-9sh: the observer used to watch `childList` only, so a re-sync that
+      // rewrote `class`/`text` on an *existing* avatar host — or retargeted it
+      // to another Alpha — never re-triggered a refresh and the old portrait
+      // stayed (or was wiped) until some unrelated mutation. Watch the
+      // attributes that decide which portrait belongs on which host too.
       _observer = new w.MutationObserver(function (mutations) {
         const checkAlpha = Boolean(_config.alpha_auto_pfp_enabled);
         const checkUser = hasUserAvatar();
         if (!checkAlpha && !checkUser) return;
         for (let i = 0; i < mutations.length; i += 1) {
-          const added = mutations[i].addedNodes;
+          const mutation = mutations[i];
+
+          // Removals: a surviving host whose portrait was just torn out (e.g.
+          // the emoji picker rewriting the header button) needs the fallback
+          // restored. Deferred through scheduleRefresh so a mutation we caused
+          // ourselves settles first — that keeps this from feeding back.
+          const removed = mutation.removedNodes;
+          if (removed && removed.length) {
+            for (let j = 0; j < removed.length; j += 1) {
+              const gone = removed[j];
+              if (!gone || gone.nodeType !== 1 || !gone.classList) continue;
+              if (gone.classList.contains("aspfp-img") && isAvatarHost(mutation.target)) {
+                scheduleRefresh();
+                break;
+              }
+            }
+          }
+
+          // Attribute writes on an avatar host: `class` (has-aspfp-img added or
+          // stripped) or the `data-epfp-*` wiring naming the target Alpha.
+          // A record fires even for a no-op classList/setAttribute write, so the
+          // old value is compared before believing it — otherwise the header's
+          // per-frame class rewrite would re-arm this observer forever.
+          if (mutation.type === "attributes") {
+            const node = mutation.target;
+            if (!node || !isAvatarHost(node)) continue;
+            const name = mutation.attributeName;
+            if (name === "class") {
+              if (!checkAlpha && !checkUser) continue;
+              if (classTokens(mutation.oldValue) === classTokens(node.className)) continue;
+            } else if (name === "data-epfp-handle" || name === "data-epfp-key" || name === "data-epfp-thread") {
+              if (!checkAlpha) continue;
+              if (mutation.oldValue === node.getAttribute(name)) continue;
+            } else {
+              continue;
+            }
+            scheduleRefresh();
+          }
+
+          const added = mutation.addedNodes;
           if (!added || !added.length) continue;
           for (let j = 0; j < added.length; j += 1) {
             const n = added[j];
@@ -2562,13 +2735,19 @@
             );
             if (userMatch || alphaMatch) {
               scheduleRefresh();
-              return;
+              break;
             }
           }
         }
       });
       try {
-        _observer.observe(doc.body, { childList: true, subtree: true });
+        _observer.observe(doc.body, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeOldValue: true,
+          attributeFilter: ["class", "data-epfp-handle", "data-epfp-key", "data-epfp-thread"],
+        });
       } catch (_) {}
     }
 
