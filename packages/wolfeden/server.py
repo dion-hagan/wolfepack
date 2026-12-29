@@ -8498,6 +8498,15 @@ def _infer_terminal_status(meta_dict, last_result_ev):
     return "stopped"
 
 
+# wp-4y0.67: how long a freshly launched warm run keeps its "running" label when
+# there is zero terminal evidence. The warm branch of /api/runs/launch writes the
+# seed meta (status running, pid None, empty events) BEFORE the CLI process even
+# finishes spawning (0.8-2.1s on a loaded host), and the parent-wake watcher polls
+# every 2s: it must not read that startup window as a finished turn. Once the grace
+# expires the existing dead-pid / idle-warm healing passes apply unchanged.
+_WARM_STARTUP_GRACE_S = 15.0
+
+
 def _reconcile_harness_status(meta_dict, events_path=None, *, canonical_id=None, warm_info=None, now_ts=None):
     """True status for a run whose meta may lag reality (the ghost-running fix).
 
@@ -8518,6 +8527,24 @@ def _reconcile_harness_status(meta_dict, events_path=None, *, canonical_id=None,
     last_result_ev, has_open_turn, ev_mtime = _harness_last_turn_result(events_path)
     has_exit = _harness_has_exit_code(meta)
     has_term_usage = _harness_has_terminal_usage(meta)
+    # wp-4y0.67: warm-startup grace. A freshly launched warm run spends its
+    # first 1-2s booting the CLI process while meta already reads "running"
+    # with pid None and an empty events file: the seed meta hits disk BEFORE
+    # the warm worker registers (and send_turn flips busy True). Both passes
+    # below mis-read that window -- the idle-warm branch returns a bare "done"
+    # (no evidence yet) and the dead-pid check fails on the not-yet-spawned
+    # pid -- so the parent-wake watcher heals the boot to a terminal status,
+    # fires a bogus "[Beta Completed]" and burns notified_turn_seq; the REAL
+    # completion then dedups away and never wakes the parent. While the
+    # dispatch stamp is young and no terminal evidence exists, a warm-context
+    # run (registered worker or meta warm flag) stays "running".
+    if (warm_info or meta.get("warm")) and last_result_ev is None and not has_exit and not has_term_usage:
+        grace_ref = time.time() if now_ts is None else float(now_ts)
+        dispatch_dt = _parse_ts(
+            meta.get("turn_started_at") or meta.get("started_at") or meta.get("updated_at")
+        )
+        if dispatch_dt is not None and (grace_ref - dispatch_dt.timestamp()) < _WARM_STARTUP_GRACE_S:
+            return "running"
     if warm_info and not warm_info.get("busy"):
         # Warm worker idle: the turn it ran is finished whatever the label says.
         if last_result_ev is not None or has_exit or has_term_usage:
@@ -23320,6 +23347,18 @@ def _maybe_notify_parent_on_child_done(run_id, *, observed_running=False):
         status = str(raw_meta.get("status") or "").strip().lower()
         if status not in _CHILD_NOTIFY_TERMINAL_STATUSES:
             return {"notified": False, "reason": "not_terminal"}
+        # wp-4y0.67: defense in depth -- a warm worker that is busy RIGHT NOW is
+        # mid-turn whatever a stale meta line claims. Never fire the callback or
+        # burn notified_turn_seq for a running turn; the worker's own result
+        # handler (or the next watcher scan once it idles) fires the real one.
+        # info() (not is_busy()) so non-warm/cold runs -- which never register a
+        # pool worker -- are unaffected.
+        try:
+            _warming = _WARM_POOL.info("harness:%s" % rid)
+        except Exception:
+            _warming = None
+        if _warming is not None and _warming.get("busy"):
+            return {"notified": False, "reason": "warm_worker_busy"}
         turn_seq = int(raw_meta.get("turn_seq") or 0)
         fin_at = str(raw_meta.get("finished_at") or "").strip()
         if turn_seq > 0 and raw_meta.get("notified_turn_seq") == turn_seq:
@@ -35759,6 +35798,16 @@ def _execute_launch(payload, *, skip_alpha_upsert=False):
         RUNS_DIR.mkdir(parents=True, exist_ok=True)
         real_sid = str(uuid.uuid4())
         base_seed_meta["session_id"] = real_sid
+        # wp-4y0.67: warm-startup markers BEFORE the seed meta hits disk. The
+        # parent-wake watcher scans every *.meta.json every 2s; between this
+        # write and the warm worker registering (send_turn then flips busy=True,
+        # process spawn alone can take 0.8-2.1s) the run must read as a young
+        # warm launch -- never as a finished turn -- or the watcher burns
+        # notified_turn_seq with a bogus "[Beta Completed]" and the real
+        # completion never wakes the parent (startup grace in
+        # _reconcile_harness_status keys off `warm` + `turn_started_at`).
+        base_seed_meta["warm"] = True
+        base_seed_meta["turn_started_at"] = now
         (RUNS_DIR / ("%s.meta.json" % run_id)).write_text(json.dumps(base_seed_meta, indent=2) + "\n", encoding="utf-8")
         try:
             _WARM_POOL.send_message(
