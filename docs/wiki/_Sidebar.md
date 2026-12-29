@@ -36,3 +36,4 @@
   - [17 · Major Platform Features & UI/UX Redesign (Coming Soon)](Major-Platform-Features-and-UI-UX-Redesign)
   - [18 · How to Think About Your Local System for AI Agents (Coming Soon)](How-to-Think-About-Your-Local-System-for-AI-Agents)
   - [19 · The Great De-Clauding](The-Great-De-Clauding)
+  - [20 · The Pack That Optimized Itself: Hybrid Delegation](The-Pack-That-Optimized-Itself-Hybrid-Delegation)

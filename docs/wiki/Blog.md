@@ -40,6 +40,11 @@ Every AI coding harness seems to trap you between click-fatigue allow-lists and 
 
 What happened when we drove weekly Claude usage to **`<0.1%`** while **speeding up `2.1×–3.5×`** — with zero hidden `$0*` footnotes. An honest accounting of **Neon total usage (+ RTX 5090 + OpenRouter) vs. Claude**, backed by real landed commit velocity (**`112` commits / `58` main landings** in the rolling 24h window at **`$0.32` cash / `$2.62` cloud value per commit**, and **`73.2`/day** 5-day avg vs. Claude Peak Week's **`31.9`/day** at **`$13.17–$16.65`/commit**).
 
+### 20 · [The Pack That Optimized Itself: Hybrid Delegation](The-Pack-That-Optimized-Itself-Hybrid-Delegation)
+*Multi-Agent Ops & Harness Engineering · 5 min read*
+
+Nobody told our Alphas to flatten the org chart — they did it on their own, and Dion didn't even notice until he spotted it live in the activity stream. Six days of telemetry revealed **`190` Pups and Reviewers and `0` Betas** over 48 hours across all three Lead Alphas (with Neon 7d quota at **`2.3%`** and Claude at **`1.0%`**), pushing us to formalize **Hybrid Delegation**: a `$0` 2-tier express lane for bounded work and a 3-tier Beta lane reserved for multi-PR epics.
+
 ---
 
 ## Vision & Philosophy

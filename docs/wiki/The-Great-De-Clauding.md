@@ -58,4 +58,4 @@ The real win of **The Great De-Clauding** isn't ideological — it's leverage. W
 
 ---
 
-[← Previous: How to Think About Your Local System for AI Agents](How-to-Think-About-Your-Local-System-for-AI-Agents) · [Engineering Blog Index](Blog)
+[← Previous: How to Think About Your Local System for AI Agents](How-to-Think-About-Your-Local-System-for-AI-Agents) · [Engineering Blog Index](Blog) · [Next: The Pack That Optimized Itself: Hybrid Delegation →](The-Pack-That-Optimized-Itself-Hybrid-Delegation)
