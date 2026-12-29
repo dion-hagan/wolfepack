@@ -63847,6 +63847,18 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     if (sel.value !== targetVal) sel.value = targetVal;
   }
 
+  // wp-4y0.65: pure banner formatter for the Beads CLI detection state. "Not
+  // found on PATH" keeps the install hint; any other error (timeout, permission,
+  // non-zero exit) renders the honest message instead. Always esc()'d: zero XSS.
+  const formatCockpitBdBannerHtml = function (cli) {
+    const errText = String((cli && cli.error) || "").trim();
+    const hintText = String((cli && cli.install_hint) || "go install github.com/gastownhall/beads/cmd/bd@latest").trim();
+    if (!errText || /not found on path/i.test(errText)) {
+      return 'Beads (<code>bd</code>) CLI not detected on PATH. Install with <code>' + esc(hintText) + '</code> — live pack, PR/CI &amp; approval telemetry remain active.';
+    }
+    return 'Beads (<code>bd</code>) CLI unavailable: <code>' + esc(errText) + '</code> — live pack, PR/CI &amp; approval telemetry remain active.';
+  };
+
   function renderCockpitStrip(snap) {
     const health = (snap && snap.health) || {};
     const known = ["healthy", "attention", "degraded", "critical"];
@@ -63936,7 +63948,12 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     const banner = $cid("cockpitBdBanner");
     const cli = (snap && snap.beads_cli) || {};
     if (banner) {
-      banner.style.display = (cli.available === false && !cockpit.bdBannerDismissed) ? "flex" : "none";
+      const showBanner = cli.available === false && !cockpit.bdBannerDismissed;
+      banner.style.display = showBanner ? "flex" : "none";
+      if (showBanner) {
+        const bannerText = $cid("cockpitBdBannerText");
+        if (bannerText) bannerText.innerHTML = formatCockpitBdBannerHtml(cli);
+      }
     }
     const stripState = classifyCockpitStripState(snap);
     const strip = $cid("cockpitHealthStrip");

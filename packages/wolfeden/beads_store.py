@@ -36,7 +36,11 @@ MAX_BD_TIMEOUT_SEC = 120.0
 # list (<= COCKPIT_BD_TIMEOUT_SEC) must stay under the 12s route bound.
 COCKPIT_BD_TIMEOUT_SEC = 8.0
 DETECT_BD_TIMEOUT_SEC = 5.0
-DETECT_BD_CACHE_TTL_SEC = 300.0
+# 30 min: a `bd` on PATH does not vanish every 5 minutes. A probe that times out
+# degrades to the last-known-good result for DETECT_BD_TIMEOUT_BACKOFF_SEC
+# instead of flapping the cockpit banner (wp-4y0.65).
+DETECT_BD_CACHE_TTL_SEC = 1800.0
+DETECT_BD_TIMEOUT_BACKOFF_SEC = 60.0
 BEAD_READ_CACHE_TTL_SEC = 15.0
 BEAD_READ_CACHE_STALE_SEC = 120.0
 BEAD_READ_CACHE_MAX_ENTRIES = 512
@@ -382,12 +386,22 @@ def _detect_unavailable(path: str | None, error: str) -> dict[str, Any]:
 
 
 def detect_beads_cli(bd_bin: Any = None, *, timeout: float = DETECT_BD_TIMEOUT_SEC, runner: Any = None) -> dict[str, Any]:
-    """Probe ``bd --version`` (fallback ``bd version``) with 300s caching. Never raises."""
+    """Probe ``bd --version`` (fallback ``bd version``) with 30-minute caching. Never raises.
+
+    A probe that times out degrades to the last-known-good result (flagged
+    ``stale: True``) and re-stamps the cache with a bounded
+    ``DETECT_BD_TIMEOUT_BACKOFF_SEC`` retry window, so a momentarily stalled
+    ``bd`` does not flap the cockpit banner. Hard errors (binary missing on
+    PATH, OS errors, non-zero exits, empty output) still invalidate the cache
+    entry and report unavailable honestly.
+    """
     runner = runner or _default_runner
     try:
         timeout = validate_timeout(timeout, default=DETECT_BD_TIMEOUT_SEC)
     except ValueError:
         timeout = DETECT_BD_TIMEOUT_SEC
+    # Resolve BEFORE any cache hit: a binary deleted/uninstalled since the last
+    # probe must report unavailable immediately, never from a stale cache entry.
     try:
         argv, display = resolve_bd_command(bd_bin)
     except ValueError as exc:
@@ -397,6 +411,7 @@ def detect_beads_cli(bd_bin: Any = None, *, timeout: float = DETECT_BD_TIMEOUT_S
     runner_key: Any = "default" if runner is _default_runner else ("runner", id(runner))
     cli_key = (tuple(argv), runner_key)
     cache_ttl = float(DETECT_BD_CACHE_TTL_SEC)
+    stale_good: dict[str, Any] | None = None
     if cache_ttl > 0:
         now = time.monotonic()
         with _CACHE_LOCK:
@@ -407,16 +422,39 @@ def detect_beads_cli(bd_bin: Any = None, *, timeout: float = DETECT_BD_TIMEOUT_S
                     hit = copy.deepcopy(payload)
                     hit["path"] = display
                     return hit
-                _CLI_DETECT_CACHE.pop(cli_key, None)
+                # Expired: keep a last-known-good copy for timeout degradation
+                # but leave the entry in place; a successful probe overwrites
+                # it and hard errors pop it explicitly below.
+                if payload.get("available") is True:
+                    stale_good = copy.deepcopy(payload)
     last_error = "bd executable did not report a version"
     for probe in (["--version"], ["version"]):
         try:
             rc, out, err = runner([*argv, *probe], None, timeout)
         except FileNotFoundError:
+            if cache_ttl > 0:
+                with _CACHE_LOCK:
+                    _CLI_DETECT_CACHE.pop(cli_key, None)
             return _detect_unavailable(display, "bd executable not found on PATH")
         except subprocess.TimeoutExpired:
+            if stale_good is not None:
+                # Keep the last-known-good detection; re-stamp with the bounded
+                # retry backoff so the next probe happens only after it elapses.
+                backoff = min(float(DETECT_BD_TIMEOUT_BACKOFF_SEC), cache_ttl)
+                hit = copy.deepcopy(stale_good)
+                hit["path"] = display
+                hit["available"] = True
+                hit["stale"] = True
+                hit["error"] = None
+                stored_at = time.monotonic() - cache_ttl + backoff
+                with _CACHE_LOCK:
+                    _CLI_DETECT_CACHE[cli_key] = (stored_at, copy.deepcopy(hit))
+                return hit
             return _detect_unavailable(display, f"bd {' '.join(probe)} timed out after {timeout:g}s")
         except OSError as exc:
+            if cache_ttl > 0:
+                with _CACHE_LOCK:
+                    _CLI_DETECT_CACHE.pop(cli_key, None)
             return _detect_unavailable(display, f"bd executable could not be run: {exc}")
         rc = int(rc)
         if rc == 0:
@@ -437,6 +475,11 @@ def detect_beads_cli(bd_bin: Any = None, *, timeout: float = DETECT_BD_TIMEOUT_S
         else:
             snippet = (str(err or "").strip() or str(out or "").strip())[:200]
             last_error = f"bd {' '.join(probe)} exited {rc}" + (f": {snippet}" if snippet else "")
+    # Every probe failed (non-zero exit or empty output): the cached entry is
+    # no longer trustworthy, so drop it and report the honest error.
+    if cache_ttl > 0:
+        with _CACHE_LOCK:
+            _CLI_DETECT_CACHE.pop(cli_key, None)
     return _detect_unavailable(display, last_error)
 
 
@@ -5558,6 +5601,7 @@ __all__ = [
     "COCKPIT_BD_TIMEOUT_SEC",
     "DETECT_BD_TIMEOUT_SEC",
     "DETECT_BD_CACHE_TTL_SEC",
+    "DETECT_BD_TIMEOUT_BACKOFF_SEC",
     "BEADS_INSTALL_HINT",
     "LINKS_SCHEMA_VERSION",
     "LINKS_FILENAME",
