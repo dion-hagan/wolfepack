@@ -1,0 +1,274 @@
+/* Mobile Companion M3-A Device Pairing Settings Card (wp-kzl.6).
+ * Strictly uses theme CSS custom properties (var(--...)) for dark/light safety.
+ */
+
+.mc-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.mc-bind-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0 14px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg2);
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.mc-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--fg);
+}
+
+.mc-pill-ro {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.mc-pill-mode {
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.mc-btn {
+  appearance: none;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 7px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  background: var(--bg2);
+  color: var(--fg);
+  transition: opacity 0.15s ease, border-color 0.15s ease;
+}
+
+.mc-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.mc-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.mc-btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--bg);
+}
+
+.mc-btn-danger {
+  border-color: var(--err);
+  color: var(--err);
+  background: transparent;
+}
+
+.mc-btn-danger:hover:not(:disabled) {
+  background: var(--bg2);
+}
+
+.mc-status-msg {
+  font-size: 12px;
+  color: var(--dim);
+  margin: 8px 0;
+  min-height: 18px;
+}
+
+.mc-status-msg.is-error {
+  color: var(--err);
+}
+
+.mc-challenge-box {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 16px;
+  align-items: center;
+  margin: 14px 0;
+  padding: 16px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--bg2);
+}
+
+.mc-challenge-box.is-expired .mc-qr-wrap {
+  opacity: 0.25;
+  filter: grayscale(1);
+}
+
+.mc-qr-wrap {
+  width: 176px;
+  height: 176px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--card);
+}
+
+.mc-qr-wrap svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.mc-sas-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mc-sas-label {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--dim);
+}
+
+.mc-sas-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: var(--fg);
+}
+
+.mc-countdown {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.mc-countdown.is-expired {
+  color: var(--err);
+}
+
+.mc-challenge-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.mc-device-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.mc-device-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg2);
+}
+
+.mc-device-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.mc-device-title-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.mc-device-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg);
+  word-break: break-word;
+}
+
+.mc-device-dates {
+  font-size: 11px;
+  color: var(--dim);
+}
+
+.mc-empty {
+  font-size: 12px;
+  color: var(--dim);
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px dashed var(--border);
+}
+
+.mc-audit {
+  margin-top: 14px;
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+
+.mc-audit summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--dim);
+  user-select: none;
+}
+
+.mc-audit-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.mc-audit-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--bg2);
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  color: var(--dim);
+}
+
+@media (max-width: 640px) {
+  .mc-challenge-box {
+    grid-template-columns: 1fr;
+    justify-items: center;
+    text-align: center;
+  }
+
+  .mc-challenge-actions {
+    justify-content: center;
+  }
+
+  .mc-sas-code {
+    font-size: 24px;
+  }
+}

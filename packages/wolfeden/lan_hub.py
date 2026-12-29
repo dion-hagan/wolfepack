@@ -49,6 +49,7 @@ _EXEMPT_GET_PATHS = frozenset({
 })
 _EXEMPT_POST_PATHS = frozenset({
     "/api/lan-hub/pair",
+    "/api/mobile/pair/accept",
 })
 
 

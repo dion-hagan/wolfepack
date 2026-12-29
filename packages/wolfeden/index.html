@@ -28,6 +28,7 @@
 <link rel="stylesheet" href="/css/artifacts-saved-ui.css">
 <link rel="stylesheet" href="/css/emoji-pfp-picker.css">
 <link rel="stylesheet" href="/css/alpha-self-pfp.css">
+<link rel="stylesheet" href="/css/mobile-companion-settings.css">
 <script>
 /* Apply saved theme and layout mode before first paint so WolfeDen never flashes. */
 (function () {
@@ -23302,6 +23303,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
         <button type="button" class="settings-nav-item active" data-settings-jump="sec-appearance">0. Appearance &amp; UI Mode</button>
         <button type="button" class="settings-nav-item" data-settings-jump="sec-den-lead">1. Den Lead</button>
         <button type="button" class="settings-nav-item" data-settings-jump="sec-alpha-self-pfp">Alpha Self-PFPs</button>
+        <button type="button" class="settings-nav-item" data-settings-jump="sec-mobile-companion">Mobile Companion</button>
         <button type="button" class="settings-nav-item" data-settings-jump="sec-naming" data-ui-tier="power">2. Model Naming</button>
         <button type="button" class="settings-nav-item" data-settings-jump="packAdvisorCard">3. Smart Pack Advisor</button>
         <button type="button" class="settings-nav-item" data-settings-jump="packProfilesCard" data-ui-tier="power">4. Packs &amp; Failover</button>
@@ -24474,6 +24476,8 @@ html[data-layout="team-den"] .inbox-routine-toggle {
         </div>
 
         <div class="settings-card" id="sec-alpha-self-pfp" data-keywords="alpha self pfp avatar portrait nano banana aesthetic style words regenerate"></div>
+
+        <div class="settings-card" id="sec-mobile-companion" data-keywords="mobile companion phone pair qr sas ed25519 revoke device"></div>
 
         <div class="settings-card" id="sec-naming" data-ui-tier="power">
           <div class="settings-card-head">
@@ -26850,6 +26854,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
 <script src="/js/sidebar-artifacts-title.js"></script>
 <script src="/js/emoji-pfp-picker.js"></script>
 <script src="/js/alpha-self-pfp.js"></script>
+<script src="/js/mobile-companion-settings.js"></script>
 <script src="/js/responsive-shell.js"></script>
 <script src="/js/shift-continuity.js"></script>
 <script>
@@ -42548,6 +42553,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     "sec-appearance",
     "sec-den-lead",
     "sec-alpha-self-pfp",
+    "sec-mobile-companion",
     "sec-naming",
     "packAdvisorCard",
     "packProfilesCard",

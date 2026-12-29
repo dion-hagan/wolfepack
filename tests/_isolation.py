@@ -117,6 +117,8 @@ SANDBOXED_ATTRS = (
     ("restart_drain", "_DEFAULT_PENDING_RESUME_PATH", ".claude/pending-restart-resume.json"),
     ("bg_tasks", "DEFAULT_TASKS_LOG_DIR", ".claude/wolfeden-tasks"),
     ("lan_hub", "DEFAULT_LAN_TOKEN_PATH", ".wolfepack/lan-hub-token.json"),
+    ("lan_devices", "DEFAULT_DEVICES_PATH", ".wolfepack/lan-devices.json"),
+    ("lan_devices", "DEFAULT_DEVICES_AUDIT_PATH", ".wolfepack/lan-devices-audit.jsonl"),
     ("quota_calibration", "DEFAULT_QUOTA_HISTORY_PATH", ".claude/wolfeden-quota-history.json"),
     ("projects", "PROJECTS_PATH", ".claude/wolfeden-projects.json"),
     ("projects", "PROJECTS_DIR", ".wolfepack/projects"),

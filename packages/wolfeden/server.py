@@ -98,6 +98,8 @@ import visual_inbox as _visual_inbox  # noqa: E402
 import artifacts_lineage as _artifacts_lineage  # noqa: E402
 import task_ledger as _task_ledger  # noqa: E402
 import decision_cascade_routes as _decision_cascade_routes  # noqa: E402  # wp-36c.8 M3
+import lan_devices as _lan_devices  # noqa: E402  # wp-kzl.6 M3-A
+import lan_devices_routes as _lan_devices_routes  # noqa: E402  # wp-kzl.6 M3-A
 import task_recovery as _task_recovery  # noqa: E402
 import builtin_schedules as _builtin_schedules  # noqa: E402
 import ready_queue_watcher as _ready_queue_watcher  # noqa: E402
@@ -21225,6 +21227,9 @@ _MUTATION_AUTH_EXEMPT_PATHS = frozenset({
     # token inside its JSON body (_lan_hub.verify_pairing_token) before setting
     # the LAN auth cookie.
     ("POST", "/api/lan-hub/pair"),
+    # Mobile Companion M3-A pairing endpoint (wp-kzl.6): authenticates via the
+    # 256-bit single-use challenge secret + Ed25519 proof-of-possession signature.
+    ("POST", "/api/mobile/pair/accept"),
 })
 _HUMAN_SESSION_TOKEN = secrets.token_urlsafe(32)
 
@@ -25864,6 +25869,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
         if _decision_cascade_routes.handle_get_decision_cascade(self, path, parts, query, srv=sys.modules[__name__]):  # wp-36c.8 M3
             return
+        if _lan_devices_routes.handle_get_mobile_devices(self, path, parts, query, srv=sys.modules[__name__]):  # wp-kzl.6 M3-A
+            return
         if _task_recovery.handle_get_task_recovery(self, path, parts, query, srv=sys.modules[__name__]):
             return
         if _channels_routes.handle_get_channels(self, path, parts, query, srv=sys.modules[__name__]):
@@ -28733,6 +28740,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(401, {"ok": False, "error": "lan_auth_required"})
                 return
             _lan_hub.rotate_lan_token()
+            _lan_devices.get_registry().revoke_all_devices(reason="hub_token_rotated")
             st = _lan_hub.build_lan_hub_status(
                 cfg=cfg_cur,
                 bound_host=bound_host,
@@ -28795,6 +28803,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             _decision_cascade_routes.handle_post_decision_cascade(
                 self, path, parts, dec_payload, srv=sys.modules[__name__]
             )
+            return
+        if _lan_devices_routes.handle_post_mobile_devices(self, path, parts, srv=sys.modules[__name__]):  # wp-kzl.6 M3-A
             return
         if (path == "/api/task-recovery/scan" and len(parts) == 3) or (
             path == "/api/tasks/drops/scan" and len(parts) == 4
