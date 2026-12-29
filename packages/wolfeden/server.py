@@ -117,6 +117,7 @@ import queue_triage as _queue_triage  # noqa: E402
 import shift_prompt_visibility as _shift_prompt_vis  # noqa: E402
 import queue_triage_routes as _queue_triage_routes  # noqa: E402
 import hue_alerts_routes as _hue_alerts_routes  # noqa: E402  # wp-06a.48
+import remote_nodes_routes as _remote_nodes_routes  # noqa: E402  # wp-1j5.12
 import codex_turn_queue as _codex_turn_queue  # noqa: E402
 import comms_tree_routes as _comms_tree_routes  # noqa: E402
 import rented_node_lifecycle as _rented_node_lifecycle  # noqa: E402
@@ -25169,6 +25170,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
         if _hue_alerts_routes.handle_get_hue_alerts(self, path, parts, query, srv=sys.modules[__name__]):
             return
+        if _remote_nodes_routes.handle_get_remote_nodes(self, path, parts, query, srv=sys.modules[__name__]):  # wp-1j5.12
+            return
         if _comms_tree_routes.handle_get_comms_tree(self, path, parts, query, srv=sys.modules[__name__]):
             return
         if _rented_node_lifecycle.handle_get_pilot_status(self, path, parts, query, srv=sys.modules[__name__]):
@@ -26116,14 +26119,14 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             # Pure read-only: works in demo mode, no disk writes.
             project_id = query.get("project_id", [""])[0].strip() or None
             wants_force = str(query.get("force", ["0"])[0] or "").strip().lower() in ("1", "true", "yes", "on")
-            self._json(
-                200,
-                _get_fleet_planner().get_snapshot(
-                    project_id=project_id,
-                    demo_mode=DEMO_MODE,
-                    force=wants_force,
-                ),
+            snap = _get_fleet_planner().get_snapshot(
+                project_id=project_id,
+                demo_mode=DEMO_MODE,
+                force=wants_force,
             )
+            if isinstance(snap, dict):
+                snap["lan_compute_nodes"] = _remote_nodes_routes.build_fleet_lan_summary(sys.modules[__name__])
+            self._json(200, snap)
             return
         if path == "/api/fleet/pace" and len(parts) == 3:
             # Pure read-only: works in demo mode, no disk writes.
@@ -27142,6 +27145,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             path, parts, query = self._route()
             if _onboarding.handle_patch_onboarding(self, path, parts, srv=sys.modules[__name__]):
                 return
+            if _remote_nodes_routes.handle_patch_remote_nodes(self, path, parts, srv=sys.modules[__name__]):  # wp-1j5.12
+                return
             if path == "/api/config" and len(parts) == 2:
                 if DEMO_MODE:
                     self._json(403, {"error": "read-only in demo mode"})
@@ -27649,6 +27654,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             if not self._enforce_mutation_auth("DELETE"):
                 return
             path, parts, query = self._route()
+            if _remote_nodes_routes.handle_delete_remote_nodes(self, path, parts, srv=sys.modules[__name__]):  # wp-1j5.12
+                return
             if path == "/api/permissions/allow" and len(parts) == 3:
                 caller = self._require_human_caller(
                     agent_code="human_approval_required",
@@ -28174,6 +28181,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if _queue_triage_routes.handle_post_queue_triage(self, path, parts, query, srv=sys.modules[__name__]):
             return
         if _hue_alerts_routes.handle_post_hue_alerts(self, path, parts, query, srv=sys.modules[__name__]):
+            return
+        if _remote_nodes_routes.handle_post_remote_nodes(self, path, parts, query, srv=sys.modules[__name__]):  # wp-1j5.12
             return
         if path == "/api/memory/sync" and len(parts) == 3:
             if DEMO_MODE:

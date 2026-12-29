@@ -1,0 +1,749 @@
+"""HTTP routes for LAN Compute Nodes (Apple M4 Pro · 48 GB) — wp-1j5.12.
+
+Thin delegation targets for ``server.py`` (Monolith Freeze safe): every handler
+returns ``True`` when it produced a response and ``False`` otherwise. Pure stdlib
+plus ``remote_node_registry``; never imports ``server``.
+
+Security invariants
+-------------------
+1. **Strictly ``$0 lan_compute`` ONLY** — ``RENTED_GPU_SPEND_LOCKED`` is never
+   weakened. Any attempt to create, enable, unlock, or probe a ``rented_gpu``
+   node returns HTTP 403 ``rented_gpu_spend_locked``.
+2. **SSRF fail-closed** — delegates URL validation to
+   ``remote_node_registry.validate_remote_node_url(..., node_class="lan_compute")``.
+   Public IPs, arbitrary hostnames, cloud metadata endpoints, link-local, ULA,
+   obfuscated IPv4, userinfo credentials, query/fragment strings, and HTTP
+   redirects (``_NoRedirectHandler``) are all rejected.
+3. **Env-var-name-only secrets** — raw secret fields (``token``, ``api_key``,
+   ``auth_token``, ``bearer_token``, ``secret``, ``password``) are rejected
+   with HTTP 400. Only uppercase env var names matching
+   ``^[A-Z][A-Z0-9_]{1,63}$`` are accepted and persisted. Responses only ever
+   expose ``token_env_present: bool`` and redact any accidental token echo.
+4. **Human-only mutations & probes** — all POST/PATCH/DELETE and ``/probe``
+   routes reject ``DEMO_MODE`` (403) and non-human callers (403).
+
+Routes
+------
+``GET    /api/remote-nodes``                  list sanitized nodes + spend-lock flag + M4 Pro template
+``POST   /api/remote-nodes``                  add/upsert a ``lan_compute`` node
+``POST   /api/remote-nodes/probe``            SSRF-safe probe for an unsaved draft URL
+``PATCH  /api/remote-nodes/<node_id>``        edit or toggle ``enabled`` on a ``lan_compute`` node
+``DELETE /api/remote-nodes/<node_id>``        remove a ``lan_compute`` node
+``POST   /api/remote-nodes/<node_id>/probe``  SSRF-safe probe for a saved ``lan_compute`` node
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import time
+import urllib.error
+import urllib.request
+from typing import Any, Callable, Mapping
+
+import remote_node_registry as _reg
+
+__all__ = [
+    "DEFAULT_M4_PROFILE",
+    "DEFAULT_PROBE_TIMEOUT_S",
+    "MAX_BODY_BYTES",
+    "MAX_LAN_SLOTS_CAP",
+    "build_fleet_lan_summary",
+    "handle_delete_remote_nodes",
+    "handle_get_remote_nodes",
+    "handle_patch_remote_nodes",
+    "handle_post_remote_nodes",
+    "probe_lan_endpoint",
+]
+
+MAX_BODY_BYTES = 16_384
+DEFAULT_PROBE_TIMEOUT_S = 3.0
+MIN_LAN_SLOTS = 1
+MAX_LAN_SLOTS_CAP = 2
+MIN_CONTEXT_LENGTH = 2048
+MAX_CONTEXT_LENGTH = 262_144
+
+_STRICT_TOKEN_ENV_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,63}$")
+_NODE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+
+_FORBIDDEN_SECRET_KEYS = frozenset({
+    "token",
+    "api_key",
+    "apikey",
+    "auth_token",
+    "bearer_token",
+    "secret",
+    "password",
+    "credential",
+    "raw_token",
+    "access_token",
+})
+
+DEFAULT_M4_PROFILE: dict[str, Any] = {
+    "node_kind": _reg.NODE_CLASS_LAN_COMPUTE,
+    "node_class": _reg.NODE_CLASS_LAN_COMPUTE,
+    "engine": "llama-cpp",
+    "port": 8086,
+    "max_slots": 2,
+    "context_length": 65536,
+    "context_ceiling": 65536,
+    "auth_token_env": "WOLFEPACK_LAN_M4_TOKEN",
+    "hardware_profile": "Apple M4 Pro · 48 GB",
+    "api_surfaces": ["openai"],
+    "cost_tier": "$0 LAN",
+}
+
+TransportResponse = tuple[int, dict[str, str], bytes]
+TransportFn = Callable[[str, str, dict[str, str], bytes | None, float], TransportResponse]
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Block HTTP redirects so SSRF validation cannot be bypassed via 30x."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(
+            req.full_url, code, f"redirect blocked ({msg})", headers, fp
+        )
+
+
+def _default_probe_transport(
+    method: str,
+    url: str,
+    headers: dict[str, str],
+    body: bytes | None,
+    timeout: float,
+) -> TransportResponse:
+    opener = urllib.request.build_opener(_NoRedirectHandler)
+    req = urllib.request.Request(url=url, data=body, headers=headers, method=method)
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            resp_headers = {k.lower(): v for k, v in resp.headers.items()}
+            return int(resp.status), resp_headers, resp.read(65_536)
+    except urllib.error.HTTPError as exc:
+        resp_headers = {k.lower(): v for k, v in (exc.headers or {}).items()}
+        payload = exc.read(16_384) if exc.fp is not None else b""
+        return int(exc.code), resp_headers, payload
+
+
+def _redact(text: str, secret: str) -> str:
+    if not text or not secret:
+        return text
+    return text.replace(secret, "[REDACTED]")
+
+
+def _get_router(srv: Any) -> _reg.RemoteNodeRouter:
+    injected = getattr(srv, "_remote_nodes_router", None)
+    if isinstance(injected, _reg.RemoteNodeRouter):
+        return injected
+    return _reg.RemoteNodeRouter(load_from_disk=True)
+
+
+def _get_environ(srv: Any) -> Mapping[str, str]:
+    injected = getattr(srv, "_remote_nodes_environ", None)
+    if isinstance(injected, Mapping):
+        return injected
+    return os.environ
+
+
+def _get_transport(srv: Any) -> TransportFn:
+    injected = getattr(srv, "_remote_node_probe_transport", None)
+    if callable(injected):
+        return injected
+    return _default_probe_transport
+
+
+def _read_json_object(handler: Any) -> dict[str, Any]:
+    try:
+        length = int(handler.headers.get("Content-Length") or 0)
+    except (TypeError, ValueError):
+        length = 0
+    if length <= 0:
+        return {}
+    if length > MAX_BODY_BYTES:
+        handler._drain_unread_body()
+        raise ValueError("request body too large")
+    body = handler._read_json_body(max_bytes=MAX_BODY_BYTES)
+    if not isinstance(body, dict):
+        raise ValueError("JSON body must be an object")
+    return body
+
+
+def _reject_raw_secret_fields(body: Mapping[str, Any]) -> str | None:
+    for key in body:
+        low = str(key or "").strip().lower()
+        if low in _FORBIDDEN_SECRET_KEYS:
+            return (
+                f"raw secret field '{key}' is forbidden; "
+                "pass an env var name in 'auth_token_env' instead"
+            )
+    return None
+
+
+def _validate_token_env_name(value: Any) -> str | None:
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str):
+        raise ValueError("auth_token_env must be a string env var name or null")
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if not _STRICT_TOKEN_ENV_RE.match(cleaned):
+        raise ValueError(
+            "auth_token_env must match ^[A-Z][A-Z0-9_]{1,63}$ (env var name only, never a raw token)"
+        )
+    return cleaned
+
+
+def _strict_int(value: Any, name: str, lo: int, hi: int) -> int:
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise ValueError(f"{name} must be an integer between {lo} and {hi}")
+    if value < lo or value > hi:
+        raise ValueError(f"{name} must be between {lo} and {hi} (got {value})")
+    return value
+
+
+def _is_spend_lock_violation(body: Mapping[str, Any], *, existing: _reg.RemoteNodeSpec | None = None) -> bool:
+    if existing is not None and existing.node_class == _reg.NODE_CLASS_RENTED_GPU:
+        if body.get("enabled") is True:
+            return True
+        if body.get("spend_locked") is False:
+            return True
+    raw_kind = body.get("node_kind", body.get("node_class"))
+    if raw_kind is not None:
+        kind = str(raw_kind or "").strip().lower()
+        if kind == _reg.NODE_CLASS_RENTED_GPU:
+            return True
+    if body.get("spend_locked") is False:
+        if existing is not None and existing.node_class == _reg.NODE_CLASS_RENTED_GPU:
+            return True
+        if raw_kind is not None and str(raw_kind).strip().lower() == _reg.NODE_CLASS_RENTED_GPU:
+            return True
+        return True
+    return False
+
+
+def _send_spend_locked(handler: Any) -> None:
+    handler._json(403, {
+        "ok": False,
+        "error": _reg.RENTED_SPEND_LOCK_REASON,
+        "code": "rented_gpu_spend_locked",
+        "rented_gpu_spend_locked": True,
+    })
+
+
+def _sanitize_node(spec: _reg.RemoteNodeSpec, environ: Mapping[str, str]) -> dict[str, Any]:
+    env_name = spec.credential_env_ref
+    token_present = bool(env_name and str(environ.get(env_name) or "").strip())
+    is_rented = spec.node_class == _reg.NODE_CLASS_RENTED_GPU
+    return {
+        "node_id": spec.node_id,
+        "label": spec.label,
+        "node_class": spec.node_class,
+        "node_kind": spec.node_class,
+        "base_url": spec.base_url,
+        "engine": spec.engine,
+        "api_surfaces": list(spec.api_surfaces),
+        "max_slots": spec.max_slots,
+        "context_ceiling": spec.context_ceiling,
+        "context_length": spec.context_ceiling,
+        "credential_env_ref": env_name,
+        "auth_token_env": env_name,
+        "token_env_present": token_present,
+        "enabled": False if is_rented else bool(spec.enabled),
+        "spend_locked": True if is_rented else bool(spec.spend_locked),
+        "fallback_route": spec.fallback_route,
+        "cost_tier": "rented (locked)" if is_rented else "$0 LAN",
+        "hardware_profile": (
+            DEFAULT_M4_PROFILE["hardware_profile"]
+            if spec.node_class == _reg.NODE_CLASS_LAN_COMPUTE
+            else "Rented Cloud GPU"
+        ),
+    }
+
+
+def _slugify_node_id(label: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", str(label or "").strip().lower()).strip("-")
+    slug = slug[:48].strip("-") or "lan-node"
+    if not _NODE_ID_RE.match(slug):
+        slug = "lan-" + slug
+    return slug[:64]
+
+
+def _extract_models(raw_bytes: bytes) -> list[str]:
+    if not raw_bytes:
+        return []
+    try:
+        parsed = json.loads(raw_bytes.decode("utf-8", errors="replace"))
+    except (ValueError, UnicodeDecodeError):
+        return []
+    items = parsed.get("data") if isinstance(parsed, dict) else None
+    if not isinstance(items, list):
+        return []
+    models: list[str] = []
+    for entry in items:
+        if isinstance(entry, dict) and isinstance(entry.get("id"), str):
+            mid = entry["id"].strip()
+            if mid:
+                models.append(mid[:128])
+    return models[:32]
+
+
+def _extract_slots(raw_bytes: bytes, fallback_slots: int | None = None) -> int | None:
+    if raw_bytes:
+        try:
+            parsed = json.loads(raw_bytes.decode("utf-8", errors="replace"))
+        except (ValueError, UnicodeDecodeError):
+            parsed = None
+        if isinstance(parsed, dict):
+            for key in ("slots_idle", "slots_total", "total_slots", "max_slots", "slots"):
+                val = parsed.get(key)
+                if isinstance(val, int) and not isinstance(val, bool) and val >= 0:
+                    return val
+                if isinstance(val, list):
+                    return len(val)
+    return fallback_slots
+
+
+def probe_lan_endpoint(
+    base_url: str,
+    *,
+    auth_token_env: str | None = None,
+    max_slots: int | None = None,
+    timeout_s: float = DEFAULT_PROBE_TIMEOUT_S,
+    environ: Mapping[str, str] | None = None,
+    transport: TransportFn | None = None,
+) -> dict[str, Any]:
+    """Run an SSRF-safe GET /health + GET /v1/models probe against a LAN compute URL."""
+    validated_url = _reg.validate_remote_node_url(
+        base_url,
+        node_class=_reg.NODE_CLASS_LAN_COMPUTE,
+        allowed_hosts=(),
+    )
+    env_name = _validate_token_env_name(auth_token_env)
+    env_map = environ if environ is not None else os.environ
+    raw_token = str(env_map.get(env_name) or "").strip() if env_name else ""
+    token_present = bool(raw_token)
+
+    headers: dict[str, str] = {"Accept": "application/json"}
+    if raw_token:
+        headers["Authorization"] = f"Bearer {raw_token}"
+
+    fn = transport or _default_probe_transport
+    health_ok = False
+    health_status: int | None = None
+    health_body = b""
+    models_ok = False
+    models_status: int | None = None
+    models: list[str] = []
+    errors: list[str] = []
+
+    t0 = time.perf_counter()
+    try:
+        health_status, _, health_body = fn("GET", f"{validated_url}/health", headers, None, timeout_s)
+        health_ok = 200 <= health_status < 300
+        if not health_ok:
+            errors.append(f"/health returned HTTP {health_status}")
+    except Exception as exc:
+        errors.append(_redact(f"/health: {type(exc).__name__}: {exc}", raw_token))
+
+    try:
+        models_status, _, models_body = fn("GET", f"{validated_url}/v1/models", headers, None, timeout_s)
+        models_ok = 200 <= models_status < 300
+        if models_ok:
+            models = [_redact(m, raw_token) for m in _extract_models(models_body)]
+        else:
+            errors.append(f"/v1/models returned HTTP {models_status}")
+    except Exception as exc:
+        errors.append(_redact(f"/v1/models: {type(exc).__name__}: {exc}", raw_token))
+
+    latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+    reachable = health_status is not None or models_status is not None
+    ok = models_ok or (health_ok and models_status is None)
+    slots = _extract_slots(health_body, fallback_slots=max_slots)
+
+    return {
+        "ok": bool(ok),
+        "reachable": bool(reachable),
+        "url": validated_url,
+        "latency_ms": latency_ms,
+        "models": models,
+        "slots": slots,
+        "health_status": health_status,
+        "models_status": models_status,
+        "token_env_name": env_name,
+        "token_env_present": token_present,
+        "error": _redact("; ".join(errors), raw_token) if errors and not ok else None,
+    }
+
+
+def _persist_router_without(router: _reg.RemoteNodeRouter, node_id: str) -> bool:
+    nid = str(node_id or "").strip().lower()
+    with router._lock:
+        if nid not in router._nodes:
+            return False
+        del router._nodes[nid]
+        router._save_locked()
+        return True
+
+
+def build_fleet_lan_summary(srv: Any = None) -> list[dict[str, Any]]:
+    """Compact sanitized ``lan_compute`` node list for ``/api/fleet/snapshot``."""
+    try:
+        router = _get_router(srv) if srv is not None else _reg.RemoteNodeRouter(load_from_disk=True)
+        environ = _get_environ(srv) if srv is not None else os.environ
+        specs = router.list_nodes(node_class=_reg.NODE_CLASS_LAN_COMPUTE)
+    except Exception:
+        return []
+    out: list[dict[str, Any]] = []
+    for spec in specs:
+        s = _sanitize_node(spec, environ)
+        out.append({
+            "node_id": s["node_id"],
+            "label": s["label"],
+            "node_kind": s["node_kind"],
+            "engine": s["engine"],
+            "base_url": s["base_url"],
+            "max_slots": s["max_slots"],
+            "context_length": s["context_length"],
+            "enabled": s["enabled"],
+            "token_env_present": s["token_env_present"],
+            "hardware_profile": s["hardware_profile"],
+            "cost_tier": s["cost_tier"],
+        })
+    return out
+
+
+def _require_human_non_demo(handler: Any, srv: Any, *, action_msg: str) -> dict[str, Any] | None:
+    if getattr(srv, "DEMO_MODE", False):
+        handler._drain_unread_body()
+        handler._json(403, {
+            "ok": False,
+            "error": "Remote compute node mutations and probes are disabled in demo mode",
+            "code": "demo_mode_readonly",
+        })
+        return None
+    return handler._require_human_caller(
+        agent_code="human_approval_required",
+        agent_msg=action_msg,
+        drain_body=True,
+    )
+
+
+def handle_get_remote_nodes(handler: Any, path: str, parts: list[str], query: dict, *, srv: Any) -> bool:
+    if path != "/api/remote-nodes" or len(parts) != 2:
+        return False
+    caller = handler._require_authenticated_caller()
+    if caller is None:
+        return True
+    demo = bool(getattr(srv, "DEMO_MODE", False))
+    environ = _get_environ(srv)
+    try:
+        router = _get_router(srv)
+        nodes = [_sanitize_node(spec, environ) for spec in router.list_nodes()]
+    except Exception as exc:
+        handler._json(500, {"ok": False, "error": f"Failed to load remote node registry: {exc}"})
+        return True
+    lan_nodes = [n for n in nodes if n["node_class"] == _reg.NODE_CLASS_LAN_COMPUTE]
+    lan_enabled = [n for n in lan_nodes if n["enabled"]]
+    handler._json(200, {
+        "ok": True,
+        "demo_mode": demo,
+        "rented_gpu_spend_locked": bool(_reg.RENTED_GPU_SPEND_LOCKED),
+        "rented_gpu_spend_lock_reason": _reg.RENTED_SPEND_LOCK_REASON,
+        "default_profile": dict(DEFAULT_M4_PROFILE),
+        "nodes": nodes,
+        "summary": {
+            "total": len(nodes),
+            "lan_total": len(lan_nodes),
+            "lan_enabled": len(lan_enabled),
+            "lan_slots_total": sum(int(n["max_slots"]) for n in lan_enabled),
+        },
+    })
+    return True
+
+
+def handle_post_remote_nodes(handler: Any, path: str, parts: list[str], query: dict, *, srv: Any) -> bool:
+    is_root = path == "/api/remote-nodes" and len(parts) == 2
+    is_draft_probe = path == "/api/remote-nodes/probe" and len(parts) == 3
+    is_node_probe = (
+        len(parts) == 4
+        and parts[:2] == ["api", "remote-nodes"]
+        and parts[3] == "probe"
+    )
+    if not (is_root or is_draft_probe or is_node_probe):
+        return False
+
+    caller = _require_human_non_demo(
+        handler,
+        srv,
+        action_msg="Managing or probing remote compute nodes is restricted to Human/CEO",
+    )
+    if caller is None:
+        return True
+
+    try:
+        body = _read_json_object(handler)
+    except (ValueError, UnicodeDecodeError) as exc:
+        handler._json(400, {"ok": False, "error": str(exc), "code": "invalid_json"})
+        return True
+
+    secret_err = _reject_raw_secret_fields(body)
+    if secret_err:
+        handler._json(400, {"ok": False, "error": secret_err, "code": "raw_token_forbidden"})
+        return True
+
+    router = _get_router(srv)
+    environ = _get_environ(srv)
+
+    if is_draft_probe:
+        if _is_spend_lock_violation(body):
+            _send_spend_locked(handler)
+            return True
+        raw_url = str(body.get("base_url") or body.get("url") or "").strip()
+        try:
+            env_name = _validate_token_env_name(body.get("auth_token_env", body.get("credential_env_ref")))
+            max_slots = _strict_int(
+                body.get("max_slots", DEFAULT_M4_PROFILE["max_slots"]),
+                "max_slots",
+                MIN_LAN_SLOTS,
+                MAX_LAN_SLOTS_CAP,
+            )
+            result = probe_lan_endpoint(
+                raw_url,
+                auth_token_env=env_name,
+                max_slots=max_slots,
+                timeout_s=DEFAULT_PROBE_TIMEOUT_S,
+                environ=environ,
+                transport=_get_transport(srv),
+            )
+        except (_reg.RemoteNodeUrlError, ValueError) as exc:
+            handler._json(400, {"ok": False, "error": str(exc), "code": "invalid_probe_target"})
+            return True
+        handler._json(200, result)
+        return True
+
+    if is_node_probe:
+        node_id = str(parts[2] or "").strip().lower()
+        try:
+            spec = router.get_node(node_id)
+        except _reg.RemoteNodeNotFoundError:
+            handler._json(404, {"ok": False, "error": f"Remote node '{node_id}' not found", "code": "not_found"})
+            return True
+        if spec.node_class == _reg.NODE_CLASS_RENTED_GPU:
+            _send_spend_locked(handler)
+            return True
+        try:
+            result = probe_lan_endpoint(
+                spec.base_url,
+                auth_token_env=spec.credential_env_ref,
+                max_slots=spec.max_slots,
+                timeout_s=DEFAULT_PROBE_TIMEOUT_S,
+                environ=environ,
+                transport=_get_transport(srv),
+            )
+        except (_reg.RemoteNodeUrlError, ValueError) as exc:
+            handler._json(400, {"ok": False, "error": str(exc), "code": "invalid_probe_target"})
+            return True
+        result["node_id"] = spec.node_id
+        handler._json(200, result)
+        return True
+
+    # POST /api/remote-nodes — add/upsert a lan_compute node
+    if _is_spend_lock_violation(body):
+        _send_spend_locked(handler)
+        return True
+
+    raw_kind = body.get("node_kind", body.get("node_class", _reg.NODE_CLASS_LAN_COMPUTE))
+    node_class = str(raw_kind or "").strip().lower()
+    if node_class != _reg.NODE_CLASS_LAN_COMPUTE:
+        handler._json(400, {
+            "ok": False,
+            "error": f"Only '{_reg.NODE_CLASS_LAN_COMPUTE}' nodes can be registered via this endpoint",
+            "code": "invalid_node_kind",
+        })
+        return True
+
+    label = str(body.get("label") or DEFAULT_M4_PROFILE["hardware_profile"]).strip()
+    node_id = str(body.get("node_id") or "").strip().lower() or _slugify_node_id(label)
+    if not _NODE_ID_RE.match(node_id):
+        handler._json(400, {"ok": False, "error": "Invalid node_id format", "code": "invalid_node_id"})
+        return True
+
+    raw_url = str(body.get("base_url") or body.get("url") or "").strip()
+    engine = str(body.get("engine") or DEFAULT_M4_PROFILE["engine"]).strip().lower()
+    raw_surfaces = body.get("api_surfaces") or DEFAULT_M4_PROFILE["api_surfaces"]
+    if not isinstance(raw_surfaces, (list, tuple)):
+        handler._json(400, {"ok": False, "error": "api_surfaces must be an array", "code": "invalid_api_surfaces"})
+        return True
+    enabled_raw = body.get("enabled", False)
+    if not isinstance(enabled_raw, bool):
+        handler._json(400, {"ok": False, "error": "enabled must be a boolean", "code": "invalid_enabled"})
+        return True
+
+    try:
+        # Preserve rented_gpu lock if an existing node_id collides with a rented_gpu entry.
+        try:
+            existing = router.get_node(node_id)
+            if existing.node_class == _reg.NODE_CLASS_RENTED_GPU:
+                _send_spend_locked(handler)
+                return True
+        except _reg.RemoteNodeNotFoundError:
+            pass
+
+        max_slots = _strict_int(
+            body.get("max_slots", DEFAULT_M4_PROFILE["max_slots"]),
+            "max_slots",
+            MIN_LAN_SLOTS,
+            MAX_LAN_SLOTS_CAP,
+        )
+        ctx_len = _strict_int(
+            body.get("context_length", body.get("context_ceiling", DEFAULT_M4_PROFILE["context_length"])),
+            "context_length",
+            MIN_CONTEXT_LENGTH,
+            MAX_CONTEXT_LENGTH,
+        )
+        env_name = _validate_token_env_name(body.get("auth_token_env", body.get("credential_env_ref")))
+        spec = _reg.RemoteNodeSpec(
+            node_id=node_id,
+            label=label,
+            node_class=_reg.NODE_CLASS_LAN_COMPUTE,
+            base_url=raw_url,
+            engine=engine,
+            api_surfaces=tuple(str(s).strip().lower() for s in raw_surfaces),
+            max_slots=max_slots,
+            context_ceiling=ctx_len,
+            credential_env_ref=env_name,
+            enabled=enabled_raw,
+            spend_locked=False,
+            allowed_hosts=(),
+        )
+        saved = router.register_node(spec, persist=True)
+    except (_reg.RemoteNodeUrlError, ValueError) as exc:
+        handler._json(400, {"ok": False, "error": str(exc), "code": "invalid_node_config"})
+        return True
+
+    handler._json(200, {
+        "ok": True,
+        "node": _sanitize_node(saved, environ),
+        "rented_gpu_spend_locked": bool(_reg.RENTED_GPU_SPEND_LOCKED),
+    })
+    return True
+
+
+def handle_patch_remote_nodes(handler: Any, path: str, parts: list[str], *, srv: Any) -> bool:
+    if len(parts) != 3 or parts[:2] != ["api", "remote-nodes"]:
+        return False
+    caller = _require_human_non_demo(
+        handler,
+        srv,
+        action_msg="Updating remote compute nodes is restricted to Human/CEO",
+    )
+    if caller is None:
+        return True
+
+    try:
+        body = _read_json_object(handler)
+    except (ValueError, UnicodeDecodeError) as exc:
+        handler._json(400, {"ok": False, "error": str(exc), "code": "invalid_json"})
+        return True
+
+    secret_err = _reject_raw_secret_fields(body)
+    if secret_err:
+        handler._json(400, {"ok": False, "error": secret_err, "code": "raw_token_forbidden"})
+        return True
+
+    router = _get_router(srv)
+    environ = _get_environ(srv)
+    node_id = str(parts[2] or "").strip().lower()
+    try:
+        existing = router.get_node(node_id)
+    except _reg.RemoteNodeNotFoundError:
+        handler._json(404, {"ok": False, "error": f"Remote node '{node_id}' not found", "code": "not_found"})
+        return True
+
+    if _is_spend_lock_violation(body, existing=existing):
+        _send_spend_locked(handler)
+        return True
+    if existing.node_class == _reg.NODE_CLASS_RENTED_GPU:
+        _send_spend_locked(handler)
+        return True
+
+    try:
+        label = str(body["label"]).strip() if "label" in body else existing.label
+        base_url = str(body.get("base_url", body.get("url", existing.base_url))).strip()
+        engine = str(body["engine"]).strip().lower() if "engine" in body else existing.engine
+        if "api_surfaces" in body:
+            if not isinstance(body["api_surfaces"], (list, tuple)):
+                raise ValueError("api_surfaces must be an array")
+            api_surfaces = tuple(str(s).strip().lower() for s in body["api_surfaces"])
+        else:
+            api_surfaces = existing.api_surfaces
+        max_slots = (
+            _strict_int(body["max_slots"], "max_slots", MIN_LAN_SLOTS, MAX_LAN_SLOTS_CAP)
+            if "max_slots" in body
+            else existing.max_slots
+        )
+        if "context_length" in body or "context_ceiling" in body:
+            raw_ctx = body.get("context_length", body.get("context_ceiling"))
+            ctx_len = _strict_int(raw_ctx, "context_length", MIN_CONTEXT_LENGTH, MAX_CONTEXT_LENGTH)
+        else:
+            ctx_len = existing.context_ceiling
+        if "auth_token_env" in body or "credential_env_ref" in body:
+            raw_env = body.get("auth_token_env", body.get("credential_env_ref"))
+            env_name = _validate_token_env_name(raw_env)
+        else:
+            env_name = existing.credential_env_ref
+        if "enabled" in body:
+            if not isinstance(body["enabled"], bool):
+                raise ValueError("enabled must be a boolean")
+            enabled = body["enabled"]
+        else:
+            enabled = existing.enabled
+
+        updated = _reg.RemoteNodeSpec(
+            node_id=existing.node_id,
+            label=label,
+            node_class=_reg.NODE_CLASS_LAN_COMPUTE,
+            base_url=base_url,
+            engine=engine,
+            api_surfaces=api_surfaces,
+            max_slots=max_slots,
+            context_ceiling=ctx_len,
+            credential_env_ref=env_name,
+            enabled=enabled,
+            spend_locked=False,
+            fallback_route=existing.fallback_route,
+            allowed_hosts=(),
+        )
+        saved = router.register_node(updated, persist=True)
+    except (_reg.RemoteNodeUrlError, ValueError) as exc:
+        handler._json(400, {"ok": False, "error": str(exc), "code": "invalid_node_config"})
+        return True
+
+    handler._json(200, {
+        "ok": True,
+        "node": _sanitize_node(saved, environ),
+        "rented_gpu_spend_locked": bool(_reg.RENTED_GPU_SPEND_LOCKED),
+    })
+    return True
+
+
+def handle_delete_remote_nodes(handler: Any, path: str, parts: list[str], *, srv: Any) -> bool:
+    if len(parts) != 3 or parts[:2] != ["api", "remote-nodes"]:
+        return False
+    caller = _require_human_non_demo(
+        handler,
+        srv,
+        action_msg="Removing remote compute nodes is restricted to Human/CEO",
+    )
+    if caller is None:
+        return True
+
+    router = _get_router(srv)
+    node_id = str(parts[2] or "").strip().lower()
+    if not _persist_router_without(router, node_id):
+        handler._json(404, {"ok": False, "error": f"Remote node '{node_id}' not found", "code": "not_found"})
+        return True
+    handler._json(200, {"ok": True, "deleted": node_id})
+    return True
