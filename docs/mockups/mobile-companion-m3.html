@@ -1,0 +1,1579 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WolfeDen Mobile Companion M3 — UX Mockup Deck (wp-kzl.4)</title>
+<!--
+  WolfeDen Mobile Companion — M3 Phase-1 UX Mockup Deck
+  Bead: wp-kzl.4 · Epic: wp-kzl · Milestone 3 of brg_ce041f3d55
+  Spec: docs/specs/mobile-companion-m3-ux-and-relay.md
+
+  SELF-CONTAINED BY CONTRACT: zero external requests — no CDN, no remote fonts,
+  no remote scripts, no remote images. System font stack only.
+  THEME CONTRACT: <html data-theme="dark|light">, driven entirely by the
+  var(--...) token names WolfeDen already uses (index.html :147-209 dark,
+  :212-273 light). No hardcoded hex outside the token blocks.
+
+  This is a MOCKUP, not a prototype: static, inert, no network, no storage.
+-->
+<style>
+/* ==========================================================================
+   Token blocks — names copied verbatim from packages/wolfeden/index.html so
+   the mockup and the real app stay theme-correct by construction.
+   ========================================================================== */
+:root {
+  color-scheme: dark;
+  --bg: #161311;
+  --sidebar: #1c1815;
+  --surface: #231e1a;
+  --surface-2: #2c2520;
+  --elevated: #2c2520;
+  --hover: #322a24;
+  --border: #383029;
+  --border-strong: #4a3f35;
+  --text: #f3ece2;
+  --muted: #b5a99b;
+  --dim: #9d9183;
+  --claude: #e89c52;
+  --accent: #e89c52;
+  --deepseek: #64bdd6;
+  --glm: #6bc48c;
+  --codex: #74d1be;
+  --antigravity: #95baf7;
+  --danger: #e47470;
+  --ok: #6bc48c;
+  --warn: #e8b85c;
+
+  --scrim: rgba(12, 9, 7, 0.74);
+  --shadow-card: 0 20px 54px rgba(0, 0, 0, 0.55);
+  --shadow-soft: 0 2px 10px rgba(0, 0, 0, 0.32);
+  --tier1-fg: var(--ok);
+  --tier1-bg: rgba(107, 196, 140, 0.14);
+  --tier2-fg: var(--claude);
+  --tier2-bg: rgba(232, 156, 82, 0.14);
+  --tier3-fg: var(--danger);
+  --tier3-bg: rgba(228, 116, 112, 0.16);
+
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "Cascadia Code", Consolas, "SF Mono", Menlo, monospace;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f4eee3;
+  --sidebar: #ece3d4;
+  --surface: #fdfaf3;
+  --surface-2: #efe6d6;
+  --elevated: #fffdf9;
+  --hover: #e7dcc9;
+  --border: #d6c8b4;
+  --border-strong: #bca88e;
+  --text: #241b15;
+  --muted: #57493a;
+  --dim: #665747;
+  --claude: #9a4b0b;
+  --accent: #9a4b0b;
+  --deepseek: #0f647c;
+  --glm: #16653a;
+  --codex: #116656;
+  --antigravity: #1f4f9e;
+  --danger: #ad2d28;
+  --ok: #16653a;
+  --warn: #855606;
+
+  --scrim: rgba(60, 42, 24, 0.36);
+  --shadow-card: 0 16px 40px rgba(93, 64, 33, 0.18);
+  --shadow-soft: 0 2px 8px rgba(93, 64, 33, 0.12);
+  --tier1-fg: #145c34;
+  --tier1-bg: rgba(22, 101, 58, 0.11);
+  --tier2-fg: #7a4c03;
+  --tier2-bg: rgba(133, 86, 6, 0.12);
+  --tier3-fg: #9c231e;
+  --tier3-bg: rgba(173, 45, 40, 0.11);
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.55;
+  -webkit-text-size-adjust: 100%;
+}
+
+/* ==========================================================================
+   Deck chrome
+   ========================================================================== */
+.deck-head {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 20px calc(14px + env(safe-area-inset-top, 0px));
+  background: var(--sidebar);
+  border-bottom: 1px solid var(--border);
+}
+.deck-title { margin: 0; font-size: 15px; font-weight: 700; letter-spacing: 0.01em; }
+.deck-sub { margin: 2px 0 0; font-size: 11.5px; color: var(--muted); }
+.deck-sub code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 1px 5px;
+}
+.deck-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+
+.seg {
+  display: inline-flex;
+  gap: 3px;
+  padding: 3px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.seg-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  min-height: 36px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.seg-btn:hover { color: var(--text); }
+.seg-btn[aria-pressed="true"] {
+  background: var(--elevated);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.screen-nav { display: flex; flex-wrap: wrap; gap: 6px; }
+.screen-nav a {
+  display: inline-block;
+  min-height: 36px;
+  padding: 7px 11px;
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: none;
+  color: var(--muted);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+}
+.screen-nav a:hover { color: var(--text); border-color: var(--border-strong); }
+
+.deck-body { padding: 22px 20px calc(60px + env(safe-area-inset-bottom, 0px)); }
+
+.screen { margin: 0 0 42px; }
+.screen-head { display: flex; flex-wrap: wrap; gap: 10px; align-items: baseline; margin-bottom: 4px; }
+.screen-letter {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  background: var(--tier2-bg);
+  border: 1px solid var(--tier2-fg);
+  color: var(--tier2-fg);
+  font-size: 12px;
+  font-weight: 700;
+}
+.screen-title { margin: 0; font-size: 17px; font-weight: 700; }
+.screen-note {
+  margin: 0 0 16px;
+  font-size: 12.5px;
+  color: var(--muted);
+  max-width: 78ch;
+}
+
+.frame-row { display: flex; flex-wrap: wrap; gap: 22px; align-items: flex-start; }
+
+/* ==========================================================================
+   Device frames
+   ========================================================================== */
+.frame { flex: 0 0 auto; }
+.frame-label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--dim);
+  margin-bottom: 7px;
+}
+.frame-label span { font-family: var(--font-mono); text-transform: none; letter-spacing: 0; }
+
+.phone {
+  width: 390px;
+  max-width: 100%;
+  height: 780px;
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  border-radius: 34px;
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+}
+.phone-notch {
+  flex: 0 0 auto;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.phone-notch i {
+  display: block;
+  width: 96px;
+  height: 9px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.statusbar {
+  flex: 0 0 auto;
+  display: flex;
+  justify-content: space-between;
+  padding: 2px 20px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.tablet {
+  width: 1024px;
+  max-width: 100%;
+  height: 700px;
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  border-radius: 20px;
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.drawer {
+  width: 100%;
+  max-width: 720px;
+  background: var(--sidebar);
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
+}
+
+/* ==========================================================================
+   In-frame app chrome
+   ========================================================================== */
+.appbar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  background: var(--sidebar);
+  border-bottom: 1px solid var(--border);
+}
+.appbar h4 { margin: 0; font-size: 13.5px; font-weight: 700; }
+.appbar .spacer { margin-left: auto; }
+.app-scroll { flex: 1 1 auto; overflow: hidden; padding: 12px 14px; }
+
+.bottombar {
+  flex: 0 0 auto;
+  display: flex;
+  gap: 2px;
+  align-items: stretch;
+  height: calc(58px + env(safe-area-inset-bottom, 0px));
+  padding: 5px 6px calc(5px + env(safe-area-inset-bottom, 0px));
+  background: var(--sidebar);
+  border-top: 1px solid var(--border);
+}
+.btab {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 44px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 4px 2px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+.btab b { font-size: 15px; font-weight: 400; line-height: 1; }
+.btab[data-active="true"] {
+  background: var(--elevated);
+  border-color: var(--border);
+  color: var(--text);
+}
+.btab .dot {
+  position: absolute;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--claude);
+}
+.btab { position: relative; }
+
+/* ==========================================================================
+   Primitives
+   ========================================================================== */
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px 13px;
+  margin-bottom: 10px;
+}
+.card.tight { padding: 10px 11px; }
+.card-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.card-head h5 { margin: 0; font-size: 12.5px; font-weight: 700; }
+.card-head .spacer { margin-left: auto; }
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.pill.t1 { color: var(--tier1-fg); background: var(--tier1-bg); border-color: var(--tier1-fg); }
+.pill.t2 { color: var(--tier2-fg); background: var(--tier2-bg); border-color: var(--tier2-fg); }
+.pill.t3 { color: var(--tier3-fg); background: var(--tier3-bg); border-color: var(--tier3-fg); }
+.pill.ok { color: var(--ok); border-color: var(--ok); }
+.pill.warn { color: var(--warn); border-color: var(--warn); }
+.pill.danger { color: var(--danger); border-color: var(--danger); }
+
+.btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--elevated);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.btn.sm { min-height: 36px; padding: 7px 11px; font-size: 12px; }
+.btn.primary { background: var(--claude); border-color: var(--claude); color: var(--bg); }
+.btn.danger { background: var(--danger); border-color: var(--danger); color: var(--bg); }
+.btn.ghost { background: transparent; }
+.btn[disabled], .btn.is-disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.btn-row { display: flex; flex-wrap: wrap; gap: 8px; }
+
+.kv { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; padding: 4px 0; }
+.kv dt { color: var(--muted); margin: 0; }
+.kv dd { margin: 0; font-weight: 600; text-align: right; }
+dl.kvlist { margin: 0; }
+
+.mono { font-family: var(--font-mono); }
+.muted { color: var(--muted); }
+.dim { color: var(--dim); }
+.tiny { font-size: 11px; }
+.small { font-size: 12px; }
+.hr { height: 1px; background: var(--border); border: 0; margin: 10px 0; }
+
+.bar {
+  height: 7px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+.bar > i { display: block; height: 100%; background: var(--ok); }
+.bar.warn > i { background: var(--warn); }
+.bar.danger > i { background: var(--danger); }
+
+.metrics { display: flex; flex-wrap: wrap; gap: 8px; }
+.metric {
+  flex: 1 1 84px;
+  min-width: 84px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 9px 10px;
+}
+.metric b { display: block; font-size: 18px; font-weight: 700; line-height: 1.2; }
+.metric span { font-size: 10.5px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+
+/* --- Pairing: QR + SAS ---------------------------------------------------- */
+.pair-grid { display: flex; flex-wrap: wrap; gap: 18px; align-items: flex-start; }
+
+.qr {
+  width: 168px;
+  height: 168px;
+  flex: 0 0 auto;
+  background: var(--elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  padding: 9px;
+}
+.qr-grid { display: grid; grid-template-columns: repeat(21, 1fr); gap: 1px; width: 100%; height: 100%; }
+.qr-grid i { background: transparent; }
+.qr-grid i.on { background: var(--text); }
+.qr-finder {
+  position: relative;
+}
+.qr-caption { font-size: 11px; color: var(--muted); margin-top: 7px; max-width: 168px; }
+
+.sas {
+  font-family: var(--font-mono);
+  font-size: 27px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px dashed var(--border-strong);
+  border-radius: 12px;
+  padding: 12px 16px;
+  display: inline-block;
+}
+.sas-arrow { font-size: 12px; color: var(--muted); margin: 8px 0 6px; }
+
+.countdown { display: flex; align-items: center; gap: 8px; }
+.countdown .ring {
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  border: 3px solid var(--border-strong);
+  border-top-color: var(--claude);
+  flex: 0 0 auto;
+}
+.countdown b { font-family: var(--font-mono); font-size: 13px; }
+
+/* --- Device inventory rows ------------------------------------------------ */
+.devrow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 11px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: var(--surface);
+  margin-bottom: 8px;
+}
+.devrow.is-this { border-color: var(--claude); }
+.dev-icon {
+  width: 34px;
+  height: 34px;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-size: 16px;
+}
+.dev-meta { flex: 1 1 auto; min-width: 0; }
+.dev-meta b { display: block; font-size: 12.5px; }
+.dev-meta span { font-size: 11px; color: var(--muted); }
+.dev-scopes { display: flex; gap: 5px; flex-wrap: wrap; }
+
+/* --- Type-to-confirm (impact-confirm.css contract) ------------------------ */
+.typebox {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+.typebox label { font-size: 11.5px; color: var(--muted); }
+.typebox .target { font-family: var(--font-mono); font-weight: 700; color: var(--text); }
+.typebox .fake-input {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  padding: 9px 10px;
+  min-height: 40px;
+}
+.impacts { margin: 0; padding-left: 18px; font-size: 12px; color: var(--muted); display: flex; flex-direction: column; gap: 5px; }
+.impacts li::marker { color: var(--danger); }
+
+/* --- Thread / chat -------------------------------------------------------- */
+.msg { display: flex; flex-direction: column; gap: 4px; margin-bottom: 11px; }
+.msg .who { font-size: 11px; font-weight: 700; color: var(--muted); }
+.msg .who em { font-style: normal; color: var(--dim); font-weight: 500; }
+.bubble {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  padding: 9px 11px;
+  font-size: 12.5px;
+}
+.bubble.mine { background: var(--tier2-bg); border-color: var(--tier2-fg); }
+
+/* --- Action card ---------------------------------------------------------- */
+.acard {
+  border: 1px solid var(--ok);
+  border-left: 4px solid var(--ok);
+  border-radius: 12px;
+  background: var(--surface);
+  padding: 12px 13px;
+  margin-bottom: 10px;
+}
+.acard h6 { margin: 0 0 4px; font-size: 12.5px; font-weight: 700; }
+.acard .opts { display: flex; flex-direction: column; gap: 6px; margin: 9px 0 0; }
+.opt {
+  display: flex;
+  gap: 9px;
+  align-items: flex-start;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 8px 10px;
+  background: var(--bg);
+}
+.opt.recommended { border-color: var(--ok); background: var(--tier1-bg); }
+.opt .radio {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 auto;
+  margin-top: 1px;
+  border-radius: 999px;
+  border: 2px solid var(--border-strong);
+}
+.opt.recommended .radio { border-color: var(--ok); }
+.opt.recommended .radio::after {
+  content: "";
+  display: block;
+  width: 7px;
+  height: 7px;
+  margin: 2px;
+  border-radius: 999px;
+  background: var(--ok);
+}
+.opt b { font-size: 12px; }
+.opt p { margin: 2px 0 0; font-size: 11.5px; color: var(--muted); }
+
+/* --- Banners -------------------------------------------------------------- */
+.banner {
+  display: flex;
+  gap: 9px;
+  align-items: flex-start;
+  border-radius: 11px;
+  padding: 10px 12px;
+  font-size: 12px;
+  margin-bottom: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+}
+.banner .ic { font-size: 14px; line-height: 1.3; flex: 0 0 auto; }
+.banner b { display: block; font-size: 12.5px; margin-bottom: 2px; }
+.banner.stale { border-color: var(--warn); background: var(--tier2-bg); color: var(--text); }
+.banner.stale .ic { color: var(--warn); }
+.banner.offline { border-color: var(--danger); background: var(--tier3-bg); }
+.banner.offline .ic { color: var(--danger); }
+.banner.locked { border-color: var(--danger); background: var(--tier3-bg); }
+.banner.info { border-color: var(--accent); background: var(--tier2-bg); }
+
+/* --- Locked (Tier-3) row -------------------------------------------------- */
+.locked-row {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  padding: 10px 11px;
+  border: 1px dashed var(--danger);
+  border-radius: 11px;
+  background: var(--tier3-bg);
+  margin-bottom: 8px;
+}
+.locked-row .lock { font-size: 15px; color: var(--danger); flex: 0 0 auto; }
+.locked-row .txt { flex: 1 1 auto; min-width: 0; }
+.locked-row .txt b { display: block; font-size: 12.5px; }
+.locked-row .txt span { font-size: 11px; color: var(--muted); }
+
+/* --- iPad split-view ------------------------------------------------------ */
+.split { display: grid; grid-template-columns: 300px 1fr 288px; height: 100%; }
+.split-rail, .split-cards {
+  background: var(--sidebar);
+  border-right: 1px solid var(--border);
+  overflow: hidden;
+  padding: 10px;
+}
+.split-cards { border-right: 0; border-left: 1px solid var(--border); }
+.split-main { overflow: hidden; padding: 12px; display: flex; flex-direction: column; }
+.rail-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  font-size: 12px;
+  color: var(--muted);
+}
+.rail-item[data-active="true"] {
+  background: var(--elevated);
+  border-color: var(--border);
+  color: var(--text);
+  font-weight: 600;
+}
+.rail-item .spacer { margin-left: auto; }
+.rail-group {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--dim);
+  padding: 10px 10px 5px;
+}
+
+.kbbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 10px;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+}
+.kbd {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 3px 7px;
+  background: var(--bg);
+}
+.kbd kbd {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+/* --- Offline queue rows --------------------------------------------------- */
+.qrow {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  margin-bottom: 7px;
+  font-size: 12px;
+}
+.qrow .n {
+  width: 20px;
+  height: 20px;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+/* --- Legend / callouts ---------------------------------------------------- */
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding: 12px 13px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  margin-bottom: 22px;
+}
+.legend div { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--muted); }
+.deck-foot {
+  border-top: 1px solid var(--border);
+  padding: 16px 20px calc(24px + env(safe-area-inset-bottom, 0px));
+  font-size: 11.5px;
+  color: var(--dim);
+}
+
+:focus-visible { outline: 2px solid var(--claude); outline-offset: 2px; }
+
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; animation: none !important; }
+}
+
+@media (max-width: 1080px) {
+  .split { grid-template-columns: 240px 1fr; }
+  .split-cards { display: none; }
+}
+@media (max-width: 760px) {
+  .phone { height: 720px; }
+  .split { grid-template-columns: 1fr; }
+  .split-rail { display: none; }
+}
+</style>
+</head>
+<body>
+
+<header class="deck-head">
+  <div>
+    <h1 class="deck-title">WolfeDen Mobile Companion — M3 UX Mockup Deck</h1>
+    <p class="deck-sub">
+      Bead <code>wp-kzl.4</code> · Epic <code>wp-kzl</code> · Milestone 3 of <code>brg_ce041f3d55</code> ·
+      spec <code>docs/specs/mobile-companion-m3-ux-and-relay.md</code> · sample data throughout
+    </p>
+  </div>
+  <div class="deck-controls">
+    <div class="seg" role="group" aria-label="Color scheme">
+      <button class="seg-btn" type="button" id="btnDark" aria-pressed="true">Dark</button>
+      <button class="seg-btn" type="button" id="btnLight" aria-pressed="false">Light</button>
+    </div>
+    <nav class="screen-nav" aria-label="Mockup screens">
+      <a href="#screen-a">A · Pairing</a>
+      <a href="#screen-b">B · iPhone</a>
+      <a href="#screen-c">C · iPad</a>
+      <a href="#screen-d">D · Offline</a>
+    </nav>
+  </div>
+</header>
+
+<main class="deck-body">
+
+  <div class="legend">
+    <div><span class="pill t1">Tier 1</span> read-only · granted automatically on first pair</div>
+    <div><span class="pill t2">Tier 2</span> operator · explicit per-device opt-in</div>
+    <div><span class="pill t3">Tier 3</span> human-at-console · never delegable to a device</div>
+  </div>
+
+  <!-- ====================================================================
+       SCREEN A — Pairing handshake (desktop drawer + phone confirm)
+       ==================================================================== -->
+  <section class="screen" id="screen-a">
+    <div class="screen-head">
+      <span class="screen-letter">A</span>
+      <h2 class="screen-title">Pairing handshake — 60s QR, 8-character SAS, scope selector, device inventory</h2>
+    </div>
+    <p class="screen-note">
+      The desktop mints a single-use challenge that expires in <strong>60 seconds</strong> and renders both a QR and an
+      8-character short authentication string (SAS). The phone derives the same SAS independently; the user compares the
+      two and taps to confirm. That comparison is the control that defeats a malicious QR pointing at an attacker's
+      server. Read-only scope is pre-selected and is the only scope granted at pair time.
+    </p>
+
+    <div class="frame-row">
+
+      <!-- Desktop pairing drawer -->
+      <div class="frame">
+        <div class="frame-label">Desktop pairing drawer <span>Settings → Mobile Companion</span></div>
+        <div class="drawer">
+          <div class="appbar">
+            <h4>Settings · Mobile Companion</h4>
+            <span class="spacer"></span>
+            <span class="pill ok">gate active</span>
+          </div>
+
+          <div style="padding:14px">
+
+            <div class="banner info">
+              <span class="ic">◈</span>
+              <div>
+                <b>Remote access is opt-in</b>
+                Enabling LAN Hub binds the API to your network and exposes it to that network. Tailscale keeps the Den on
+                loopback and opens no inbound port — that is the recommended path.
+              </div>
+            </div>
+
+            <dl class="kvlist" style="margin-bottom:14px">
+              <div class="kv"><dt>Bind mode</dt><dd class="mono">127.0.0.1 (loopback)</dd></div>
+              <div class="kv"><dt>Pairing path</dt><dd>Tailscale tailnet <span class="dim">(recommended)</span></dd></div>
+              <div class="kv"><dt>Inbound ports opened</dt><dd>none</dd></div>
+            </dl>
+
+            <hr class="hr">
+
+            <div class="pair-grid">
+              <div>
+                <div class="qr" aria-hidden="true">
+                  <div class="qr-grid" id="qrGrid"></div>
+                </div>
+                <p class="qr-caption">Scan with the companion app. Single use — a replayed code is rejected.</p>
+              </div>
+
+              <div style="flex:1 1 220px; min-width:220px">
+                <div class="countdown" style="margin-bottom:9px">
+                  <span class="ring" aria-hidden="true"></span>
+                  <b>00:47</b>
+                  <span class="tiny muted">until this code expires</span>
+                </div>
+
+                <p class="small muted" style="margin:0 0 5px">Compare this on both screens:</p>
+                <div class="sas">7K2M&#8209;9QDX</div>
+
+                <div class="btn-row" style="margin-top:12px">
+                  <button class="btn sm ghost" type="button">Regenerate</button>
+                  <button class="btn sm ghost" type="button">Cancel</button>
+                </div>
+              </div>
+            </div>
+
+            <hr class="hr">
+
+            <div class="card-head">
+              <h5>Device scope for this pairing</h5>
+            </div>
+            <div class="opt recommended" style="margin-bottom:6px">
+              <span class="radio" aria-hidden="true"></span>
+              <div>
+                <b>Read-only <span class="pill t1" style="margin-left:4px">Tier 1</span></b>
+                <p>Pack health, Beads board, live thread viewer, Visual Output Inbox, Pulse countdown, usage.</p>
+              </div>
+            </div>
+            <div class="opt" style="margin-bottom:6px">
+              <span class="radio" aria-hidden="true"></span>
+              <div>
+                <b>Scoped Operator <span class="pill t2" style="margin-left:4px">Tier 2</span></b>
+                <p>Approve gate requests, reply to Lead Alphas, decide action cards. Auto-expires after 24h unless kept.</p>
+              </div>
+            </div>
+            <div class="opt is-disabled" style="opacity:0.55">
+              <span class="radio" aria-hidden="true"></span>
+              <div>
+                <b>Secrets · deletes · engine swap · fleet policy · billing <span class="pill t3" style="margin-left:4px">Tier 3</span></b>
+                <p>Never delegable to a device. These stay on the desktop, with a human at the keyboard.</p>
+              </div>
+            </div>
+
+            <hr class="hr">
+
+            <div class="card-head"><h5>Paired devices</h5><span class="spacer"></span><span class="pill">2</span></div>
+
+            <div class="devrow">
+              <span class="dev-icon" aria-hidden="true">▤</span>
+              <div class="dev-meta">
+                <b>Dion's iPad Pro 11"</b>
+                <span>paired 2026-12-21 · last seen 4 min ago</span>
+              </div>
+              <div class="dev-scopes">
+                <span class="pill t1">read</span>
+                <span class="pill t2">operate</span>
+              </div>
+              <button class="btn sm ghost" type="button">Revoke</button>
+            </div>
+
+            <div class="devrow is-this">
+              <span class="dev-icon" aria-hidden="true">▯</span>
+              <div class="dev-meta">
+                <b>Dion's iPhone 16 Pro</b>
+                <span>paired 2026-12-27 · last seen just now · pairing in progress</span>
+              </div>
+              <div class="dev-scopes"><span class="pill t1">read</span></div>
+              <button class="btn sm ghost" type="button">Revoke</button>
+            </div>
+
+            <div class="typebox" style="margin-top:12px">
+              <label>Revoking is immediate and destructive. Type the device name to confirm:</label>
+              <div class="target">Dion's iPhone 16 Pro</div>
+              <div class="fake-input" aria-hidden="true">Dion's iPhone 16 Pro</div>
+              <ul class="impacts">
+                <li>This device loses access on its very next request.</li>
+                <li>Other paired devices are unaffected.</li>
+                <li>Its queued Tier-2 actions are discarded, not replayed.</li>
+              </ul>
+              <div class="btn-row">
+                <button class="btn sm ghost" type="button">Cancel</button>
+                <button class="btn sm danger" type="button">Revoke device</button>
+              </div>
+            </div>
+
+          </div>
+        </div>
+      </div>
+
+      <!-- Phone: SAS confirm -->
+      <div class="frame">
+        <div class="frame-label">iPhone confirmation <span>390 × 844</span></div>
+        <div class="phone">
+          <div class="phone-notch" aria-hidden="true"><i></i></div>
+          <div class="statusbar"><span>9:41</span><span>◉ ◉ ▮</span></div>
+          <div class="appbar">
+            <h4>Pair with WolfeDen</h4>
+          </div>
+          <div class="app-scroll">
+            <div class="card">
+              <div class="card-head"><h5>Step 1 of 2 — code matches</h5></div>
+              <p class="small muted" style="margin:0 0 9px">
+                Your desktop is showing this code. If it does not match, tap Cancel and do not pair.
+              </p>
+              <div class="sas" style="font-size:23px">7K2M&#8209;9QDX</div>
+              <div class="sas-arrow">▲ compare with the code on your desktop</div>
+
+              <div class="opt recommended" style="margin-top:6px">
+                <span class="radio" aria-hidden="true"></span>
+                <div>
+                  <b>These codes match</b>
+                  <p>I have compared both screens myself.</p>
+                </div>
+              </div>
+
+              <div class="btn-row" style="margin-top:11px">
+                <button class="btn sm ghost" type="button">Cancel</button>
+                <button class="btn sm primary" type="button" disabled style="opacity:.45">Continue</button>
+              </div>
+              <p class="tiny dim" style="margin:9px 0 0">
+                Continue stays disabled until the checkbox is ticked — the comparison is the security control, not decoration.
+              </p>
+            </div>
+
+            <div class="card">
+              <div class="card-head"><h5>Step 2 of 2 — what this device may do</h5></div>
+              <div class="opt recommended">
+                <span class="radio" aria-hidden="true"></span>
+                <div><b>Read-only <span class="pill t1">Tier 1</span></b>
+                  <p>Health, Beads, live threads, Inbox, Pulse. No writes.</p>
+                </div>
+              </div>
+              <div class="locked-row" style="margin-top:9px">
+                <span class="lock" aria-hidden="true">🔒</span>
+                <div class="txt">
+                  <b>Tier 3 is not offered here</b>
+                  <span>Secrets, deletes, engine swap, fleet policy and billing can never be granted to a phone.</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="banner stale">
+              <span class="ic">◔</span>
+              <div>
+                <b>Codes expire in 47 seconds</b>
+                If the countdown reaches zero, ask your desktop for a fresh code — an expired challenge cannot be reused.
+              </div>
+            </div>
+          </div>
+          <div class="bottombar" aria-hidden="true">
+            <div class="btab"><b>◈</b>Health</div>
+            <div class="btab"><b>◉</b>Approvals</div>
+            <div class="btab"><b>▤</b>Threads</div>
+            <div class="btab"><b>▥</b>Inbox</div>
+            <div class="btab"><b>⚙</b>Settings</div>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </section>
+
+  <!-- ====================================================================
+       SCREEN B — iPhone scoped approvals & pack health cockpit
+       ==================================================================== -->
+  <section class="screen" id="screen-b">
+    <div class="screen-head">
+      <span class="screen-letter">B</span>
+      <h2 class="screen-title">iPhone — scoped approvals &amp; pack health cockpit</h2>
+    </div>
+    <p class="screen-note">
+      Every interactive target clears <strong>44 × 44px</strong>. Tier-2 approvals are one-tap with the target and impact stated inline.
+      Tier-3 capabilities render as locked rows with a reason and a "do this on your desktop" hint — the refusal is a feature, not a dead end.
+      The bottom bar reuses the existing five-tab safe-area pattern from <code>css/responsive-shell.css</code>.
+    </p>
+
+    <div class="frame-row">
+
+      <!-- Phone: health cockpit -->
+      <div class="frame">
+        <div class="frame-label">iPhone — pack health <span>390 × 844</span></div>
+        <div class="phone">
+          <div class="phone-notch" aria-hidden="true"><i></i></div>
+          <div class="statusbar"><span>9:41</span><span>◉ ◉ ▮</span></div>
+          <div class="appbar">
+            <h4>Pack Health</h4>
+            <span class="spacer"></span>
+            <span class="pill t1">read-only</span>
+          </div>
+          <div class="app-scroll">
+
+            <div class="metrics" style="margin-bottom:11px">
+              <div class="metric"><b>7</b><span>active</span></div>
+              <div class="metric"><b>2</b><span>blocked</span></div>
+              <div class="metric"><b>14</b><span>ready</span></div>
+              <div class="metric"><b>3</b><span>reviewing</span></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <h5>Cockpit health</h5>
+                <span class="spacer"></span>
+                <span class="pill ok">healthy</span>
+              </div>
+              <div class="kv"><dt>Workload guard</dt><dd>2 / 3 betas · ok</dd></div>
+              <div class="kv"><dt>PR / CI status</dt><dd>4 green · 1 running</dd></div>
+              <div class="kv"><dt>Pending approvals</dt><dd>2</dd></div>
+              <div class="kv"><dt>Last sync</dt><dd>just now</dd></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head"><h5>Pulse — next reload window</h5></div>
+              <div class="countdown">
+                <span class="ring" aria-hidden="true"></span>
+                <b>06:12</b>
+                <span class="tiny muted">wind-down at :00 · 2 runs draining</span>
+              </div>
+              <div class="bar" style="margin-top:9px"><i style="width:62%"></i></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head"><h5>Context windows</h5></div>
+              <div class="small muted" style="margin-bottom:4px">Lead Alpha · torin — 41%</div>
+              <div class="bar"><i style="width:41%"></i></div>
+              <div class="small muted" style="margin:9px 0 4px">Beta · sable — 78%</div>
+              <div class="bar warn"><i style="width:78%"></i></div>
+            </div>
+
+            <div class="locked-row">
+              <span class="lock" aria-hidden="true">🔒</span>
+              <div class="txt">
+                <b>Engine restart &amp; fleet policy</b>
+                <span>Tier 3 — do this on your desktop. Restarting affects every connected surface.</span>
+              </div>
+            </div>
+
+          </div>
+          <div class="bottombar">
+            <div class="btab" data-active="true"><b>◈</b>Health</div>
+            <div class="btab"><b>◉</b>Approvals</div>
+            <div class="btab"><b>▤</b>Threads</div>
+            <div class="btab"><b>▥</b>Inbox</div>
+            <div class="btab"><b>⚙</b>Settings</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Phone: approvals -->
+      <div class="frame">
+        <div class="frame-label">iPhone — Tier-2 approvals <span>390 × 844</span></div>
+        <div class="phone">
+          <div class="phone-notch" aria-hidden="true"><i></i></div>
+          <div class="statusbar"><span>9:41</span><span>◉ ◉ ▮</span></div>
+          <div class="appbar">
+            <h4>Approvals</h4>
+            <span class="spacer"></span>
+            <span class="pill t2">operator · 24h</span>
+          </div>
+          <div class="app-scroll">
+
+            <div class="acard">
+              <div class="card-head">
+                <h6>Gate request — Beta wants to run a migration</h6>
+                <span class="spacer"></span>
+                <span class="pill t2">tier 2</span>
+              </div>
+              <div class="kv"><dt>Thread</dt><dd class="mono">torin-wp-kzl-3</dd></div>
+              <div class="kv"><dt>Command</dt><dd class="mono">python scripts/migrate.py --dry-run</dd></div>
+              <div class="kv"><dt>In fence</dt><dd>yes · project dir only</dd></div>
+              <div class="btn-row" style="margin-top:11px">
+                <button class="btn sm ghost" type="button">Deny</button>
+                <button class="btn sm ghost" type="button">Allow once</button>
+                <button class="btn sm primary" type="button">Approve</button>
+              </div>
+              <p class="tiny dim" style="margin:9px 0 0">
+                Approving here is recorded against this device id and appears in the desktop audit trail.
+              </p>
+            </div>
+
+            <div class="acard" style="border-color:var(--claude); border-left-color:var(--claude)">
+              <div class="card-head">
+                <h6>Action card — which remote-access path ships first?</h6>
+                <span class="spacer"></span>
+                <span class="pill">decision</span>
+              </div>
+              <div class="opts">
+                <div class="opt recommended">
+                  <span class="radio" aria-hidden="true"></span>
+                  <div><b>A · Tailscale + Direct LAN <span class="pill t1">recommended</span></b>
+                    <p>$0 · opens no inbound port · already documented</p>
+                  </div>
+                </div>
+                <div class="opt">
+                  <span class="radio" aria-hidden="true"></span>
+                  <div><b>B · Outbound relay</b><p>Relay hosting TBD · needs end-to-end framing</p></div>
+                </div>
+                <div class="opt">
+                  <span class="radio" aria-hidden="true"></span>
+                  <div><b>C · Direct LAN only</b><p>$0 · same network only · broadens local attack surface</p></div>
+                </div>
+              </div>
+              <div class="btn-row" style="margin-top:11px">
+                <button class="btn sm ghost" type="button">Add note</button>
+                <button class="btn sm primary" type="button">Decide</button>
+              </div>
+            </div>
+
+            <div class="banner info">
+              <span class="ic">◈</span>
+              <div>
+                <b>Operator mode expires in 23h 12m</b>
+                This device drops back to read-only automatically unless you keep it. A phone left on a table is read-only by morning.
+              </div>
+            </div>
+
+            <div class="locked-row">
+              <span class="lock" aria-hidden="true">🔒</span>
+              <div class="txt">
+                <b>Delete project “wolfepack-wt/torin-wp-kzl-4”</b>
+                <span>Tier 3 — destructive. Requires a desktop, a keyboard and type-to-confirm.</span>
+              </div>
+            </div>
+
+            <div class="locked-row">
+              <span class="lock" aria-hidden="true">🔒</span>
+              <div class="txt">
+                <b>Model stack switch → glm-pro</b>
+                <span>Tier 3 — policy mutation. Human at console only.</span>
+              </div>
+            </div>
+
+          </div>
+          <div class="bottombar">
+            <div class="btab"><b>◈</b>Health</div>
+            <div class="btab" data-active="true"><b>◉</b>Approvals</div>
+            <div class="btab"><b>▤</b>Threads</div>
+            <div class="btab"><b>▥</b>Inbox</div>
+            <div class="btab"><b>⚙</b>Settings</div>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </section>
+
+  <!-- ====================================================================
+       SCREEN C — iPad split-view
+       ==================================================================== -->
+  <section class="screen" id="screen-c">
+    <div class="screen-head">
+      <span class="screen-letter">C</span>
+      <h2 class="screen-title">iPad split-view — project rail, live chat and action cards side by side</h2>
+    </div>
+    <p class="screen-note">
+      Both orientations (`1024 × 768` and `768 × 1024`). The action-card pane docks <em>beside</em> the thread rather than over it, so a decision
+      and its context are visible at the same time — that is the reason someone reaches for an iPad. Hardware keyboards get shortcuts via the
+      bar pinned under the pane.
+    </p>
+
+    <div class="frame">
+      <div class="frame-label">iPad split-view <span>1024 × 768</span></div>
+      <div class="tablet">
+        <div class="appbar">
+          <h4>WolfeDen Companion</h4>
+          <span class="spacer"></span>
+          <span class="pill t2">operator · sable-lab</span>
+          <span class="pill ok">live</span>
+        </div>
+        <div class="split" style="flex:1 1 auto; min-height:0">
+
+          <!-- Rail -->
+          <div class="split-rail">
+            <div class="rail-group">Projects</div>
+            <div class="rail-item" data-active="true">wolfepack-wt <span class="spacer"></span><span class="pill">3</span></div>
+            <div class="rail-item">handoff <span class="spacer"></span><span class="pill">1</span></div>
+            <div class="rail-item">basalt-lab <span class="spacer"></span></div>
+            <div class="rail-group">Threads</div>
+            <div class="rail-item" data-active="true">▤ torin-wp-kzl-4 <span class="spacer"></span><span class="pill t2">2</span></div>
+            <div class="rail-item">▤ sable-m3-mockups <span class="spacer"></span></div>
+            <div class="rail-item">▤ vesper-gtm <span class="spacer"></span><span class="pill ok">idle</span></div>
+            <div class="rail-item">▤ howl-packaging <span class="spacer"></span></div>
+          </div>
+
+          <!-- Main chat -->
+          <div class="split-main">
+            <div class="card-head" style="margin-bottom:11px">
+              <h5>torin-wp-kzl-4 · Mobile Companion M3</h5>
+              <span class="spacer"></span>
+              <span class="pill t1">read + operate</span>
+            </div>
+
+            <div class="msg">
+              <div class="who">torin <em>· Lead Alpha · 09:38</em></div>
+              <div class="bubble">M3 spec is up. Pairing is 60s QR + 8-char SAS, and Tier 3 is structurally non-delegable — there is no mobile grant path for secrets, deletes or engine restarts.</div>
+            </div>
+
+            <div class="msg">
+              <div class="who">sable <em>· Beta · 09:41</em></div>
+              <div class="bubble">Mockup deck is on the bead. Zero CDN, dark/light via <span class="mono">data-theme</span>, 44px targets, both iPad orientations.</div>
+            </div>
+
+            <div class="msg">
+              <div class="who">you <em>· iPhone 16 Pro · 09:43</em></div>
+              <div class="bubble mine">Approving the migration gate from here — went through in one tap, target and fence were both stated inline.</div>
+            </div>
+
+            <div class="banner stale" style="margin-top:auto">
+              <span class="ic">◔</span>
+              <div>
+                <b>Showing data from 4 minutes ago</b>
+                The live stream is reconnecting. Queued replies will send when it returns.
+              </div>
+            </div>
+          </div>
+
+          <!-- Action cards docked -->
+          <div class="split-cards">
+            <div class="rail-group" style="padding-left:0">Action cards</div>
+
+            <div class="acard tight">
+              <h6>D-1 · Remote-access path</h6>
+              <p class="tiny muted" style="margin:4px 0 0">Recommended: Tailscale + Direct LAN — $0, no inbound port.</p>
+              <div class="btn-row" style="margin-top:9px">
+                <button class="btn sm primary" type="button">Decide</button>
+              </div>
+            </div>
+
+            <div class="acard tight" style="border-color:var(--claude); border-left-color:var(--claude)">
+              <h6>D-2 · Phone authority</h6>
+              <p class="tiny muted" style="margin:4px 0 0">Recommended: read-only first, Operator opt-in per device.</p>
+              <div class="btn-row" style="margin-top:9px">
+                <button class="btn sm primary" type="button">Decide</button>
+              </div>
+            </div>
+
+            <div class="acard tight" style="border-color:var(--claude); border-left-color:var(--claude)">
+              <h6>D-3 · Free or paid?</h6>
+              <p class="tiny muted" style="margin:4px 0 0">Recommended: companion free, monetization web-side.</p>
+              <div class="btn-row" style="margin-top:9px">
+                <button class="btn sm primary" type="button">Decide</button>
+              </div>
+            </div>
+
+            <div class="locked-row">
+              <span class="lock" aria-hidden="true">🔒</span>
+              <div class="txt">
+                <b>Secrets &amp; billing</b>
+                <span>Tier 3 — desktop only.</span>
+              </div>
+            </div>
+          </div>
+
+        </div>
+
+        <div class="kbbar" aria-label="Keyboard shortcuts">
+          <span class="kbd"><kbd>⌘K</kbd> palette</span>
+          <span class="kbd"><kbd>⌘⏎</kbd> send</span>
+          <span class="kbd"><kbd>⌘R</kbd> refresh</span>
+          <span class="kbd"><kbd>⌘F</kbd> find thread</span>
+          <span class="kbd"><kbd>⌘1</kbd>–<kbd>⌘5</kbd> tabs</span>
+          <span class="kbd"><kbd>Esc</kbd> dismiss</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Portrait orientation note -->
+    <div class="frame" style="margin-top:18px">
+      <div class="frame-label">iPad portrait <span>768 × 1024 — two-pane fallback</span></div>
+      <div class="tablet" style="width:768px; height:420px">
+        <div class="appbar"><h4>WolfeDen Companion</h4><span class="spacer"></span><span class="pill ok">live</span></div>
+        <div class="split" style="grid-template-columns:240px 1fr; flex:1 1 auto; min-height:0">
+          <div class="split-rail">
+            <div class="rail-group">Threads</div>
+            <div class="rail-item" data-active="true">▤ torin-wp-kzl-4 <span class="spacer"></span><span class="pill t2">2</span></div>
+            <div class="rail-item">▤ sable-m3-mockups <span class="spacer"></span></div>
+            <div class="rail-item">▤ howl-packaging <span class="spacer"></span></div>
+          </div>
+          <div class="split-main">
+            <p class="small muted" style="margin:0 0 10px">
+              Portrait drops the action-card pane into a slide-over sheet so the thread keeps the full width. Cards are one tap away
+              via the badge on the toolbar — never hidden, just one layer down.
+            </p>
+            <div class="acard tight">
+              <h6>D-1 · Remote-access path <span class="pill t2" style="margin-left:5px">slide-over</span></h6>
+              <p class="tiny muted" style="margin:4px 0 0">Recommended: Tailscale + Direct LAN.</p>
+            </div>
+            <div class="banner info">
+              <span class="ic">◈</span>
+              <div><b>Pointer &amp; hover supported</b>Hover states exist on rails and cards, and every one has a tap equivalent.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ====================================================================
+       SCREEN D — Offline reconnect & stale state
+       ==================================================================== -->
+  <section class="screen" id="screen-d">
+    <div class="screen-head">
+      <span class="screen-letter">D</span>
+      <h2 class="screen-title">Offline reconnect &amp; stale state — graceful queue, honest banners</h2>
+    </div>
+    <p class="screen-note">
+      The client stores the last event id and resumes with <code>Last-Event-ID</code>; a batch that has aged out of the server buffer triggers an
+      explicit resync rather than a silent gap. Tier-2 writes queue and replay in order; Tier-3 actions are <strong>never</strong> queued.
+      The stale banner is persistent and names the age — showing cached data as if it were current is the failure mode this screen exists to prevent.
+    </p>
+
+    <div class="frame-row">
+
+      <!-- Phone: offline -->
+      <div class="frame">
+        <div class="frame-label">iPhone — reconnecting <span>390 × 844</span></div>
+        <div class="phone">
+          <div class="phone-notch" aria-hidden="true"><i></i></div>
+          <div class="statusbar"><span>9:41</span><span>✕ ◉ ▮</span></div>
+          <div class="appbar">
+            <h4>Threads</h4>
+            <span class="spacer"></span>
+            <span class="pill danger">offline</span>
+          </div>
+          <div class="app-scroll">
+
+            <div class="banner offline">
+              <span class="ic">✕</span>
+              <div>
+                <b>No connection to your Den</b>
+                Retrying in 8s — then 15s, then 30s. Retries pause while the app is in the background so this does not drain your battery.
+              </div>
+            </div>
+
+            <div class="banner stale">
+              <span class="ic">◔</span>
+              <div>
+                <b>Showing cached data from 12 minutes ago</b>
+                Read-only. Nothing below reflects anything that happened after 09:29.
+              </div>
+            </div>
+
+            <div class="btn-row" style="margin-bottom:11px">
+              <button class="btn sm" type="button">Retry now</button>
+              <button class="btn sm ghost" type="button">Reload thread</button>
+            </div>
+
+            <div class="card">
+              <div class="card-head"><h5>Queued actions <span class="pill t2" style="margin-left:5px">3</span></h5></div>
+              <div class="qrow"><span class="n">1</span><span style="flex:1 1 auto">Reply to torin — “shipping M3-A next”</span><span class="pill">queued</span></div>
+              <div class="qrow"><span class="n">2</span><span style="flex:1 1 auto">Approve gate — migrate.py --dry-run</span><span class="pill">queued</span></div>
+              <div class="qrow"><span class="n">3</span><span style="flex:1 1 auto">Note on wp-kzl.4 — pairing verified</span><span class="pill">queued</span></div>
+              <p class="tiny dim" style="margin:8px 0 0">
+                Replayed in order on reconnect, each with its original idempotency key so a double-send is deduped server-side.
+              </p>
+            </div>
+
+            <div class="locked-row">
+              <span class="lock" aria-hidden="true">🔒</span>
+              <div class="txt">
+                <b>Tier-3 action dropped, not queued</b>
+                <span>A restart was requested while offline. It was discarded immediately and never stored.</span>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head"><h5>Cached read-only surfaces</h5></div>
+              <div class="kv"><dt>Pack health</dt><dd>09:29</dd></div>
+              <div class="kv"><dt>Beads board</dt><dd>09:31</dd></div>
+              <div class="kv"><dt>Pulse countdown</dt><dd>09:31</dd></div>
+              <div class="kv"><dt>Inbox items</dt><dd>09:28</dd></div>
+              <p class="tiny dim" style="margin:8px 0 0">Secrets and Tier-3-gated content are never cached.</p>
+            </div>
+
+          </div>
+          <div class="bottombar">
+            <div class="btab"><b>◈</b>Health</div>
+            <div class="btab"><b>◉</b>Approvals</div>
+            <div class="btab" data-active="true"><b>▤</b>Threads</div>
+            <div class="btab"><b>▥</b>Inbox</div>
+            <div class="btab"><b>⚙</b>Settings</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Phone: recovered -->
+      <div class="frame">
+        <div class="frame-label">iPhone — recovered <span>390 × 844</span></div>
+        <div class="phone">
+          <div class="phone-notch" aria-hidden="true"><i></i></div>
+          <div class="statusbar"><span>9:42</span><span>◉ ◉ ▮</span></div>
+          <div class="appbar">
+            <h4>Threads</h4>
+            <span class="spacer"></span>
+            <span class="pill ok">live</span>
+          </div>
+          <div class="app-scroll">
+
+            <div class="banner info">
+              <span class="ic">✔</span>
+              <div>
+                <b>Back online — 3 queued actions sent</b>
+                Replayed in order. One was stale and failed loudly: “this approval was already decided.” Nothing was silently dropped.
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head"><h5>Queue resolved</h5></div>
+              <div class="qrow"><span class="n">1</span><span style="flex:1 1 auto">Reply to torin</span><span class="pill ok">sent</span></div>
+              <div class="qrow"><span class="n">2</span><span style="flex:1 1 auto">Approve gate — migrate.py</span><span class="pill danger">already decided</span></div>
+              <div class="qrow"><span class="n">3</span><span style="flex:1 1 auto">Note on wp-kzl.4</span><span class="pill ok">sent</span></div>
+            </div>
+
+            <div class="msg">
+              <div class="who">torin <em>· Lead Alpha · 09:42</em></div>
+              <div class="bubble">Reconnect merged cleanly — no duplicate messages. The resync marker fired because the buffer had aged out, so the thread was refetched rather than patched.</div>
+            </div>
+
+            <div class="banner stale">
+              <span class="ic">◔</span>
+              <div>
+                <b>Badge reconciled, not incremented</b>
+                Unread count was reconciled against the server rather than counted locally, so nothing is double-counted after a reconnect.
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head"><h5>Notification preferences</h5></div>
+              <div class="kv"><dt>Tier-2 approval waiting</dt><dd>on</dd></div>
+              <div class="kv"><dt>CEO action card</dt><dd>on</dd></div>
+              <div class="kv"><dt>Blocked thread you own</dt><dd>on</dd></div>
+              <div class="kv"><dt>Routine agent chatter</dt><dd class="muted">off</dd></div>
+              <p class="tiny dim" style="margin:8px 0 0">
+                Opt-in and off by default. Payloads say “an approval is waiting” — never token material, prompts or repo content.
+              </p>
+            </div>
+
+          </div>
+          <div class="bottombar">
+            <div class="btab"><b>◈</b>Health</div>
+            <div class="btab" data-active="true"><b>◉</b>Approvals</div>
+            <div class="btab"><b>▤</b>Threads</div>
+            <div class="btab"><b>▥</b>Inbox</div>
+            <div class="btab"><b>⚙</b>Settings</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Behaviour table -->
+      <div class="frame" style="flex:1 1 320px; min-width:300px">
+        <div class="frame-label">Reconnect behaviour <span>what happens on a drop</span></div>
+        <div class="card">
+          <div class="kv"><dt class="mono">1s · 2s · 4s · 8s · 15s · 30s</dt><dd>backoff + jitter</dd></div>
+          <div class="kv"><dt>Background</dt><dd>retries paused</dd></div>
+          <div class="kv"><dt>Resume</dt><dd class="mono">Last-Event-ID</dd></div>
+          <div class="kv"><dt>Buffer aged out</dt><dd>explicit resync</dd></div>
+          <div class="kv"><dt>Tier-2 write</dt><dd>queued, ordered</dd></div>
+          <div class="kv"><dt>Tier-3 action</dt><dd>dropped, never queued</dd></div>
+          <div class="kv"><dt>Stale data</dt><dd>persistent banner</dd></div>
+          <div class="kv"><dt>Badges</dt><dd>reconciled, not added</dd></div>
+        </div>
+      </div>
+
+    </div>
+  </section>
+
+</main>
+
+<footer class="deck-foot">
+  <p style="margin:0 0 6px">
+    <strong>Sample data.</strong> Every name, id, count and timestamp in this deck is illustrative. No live WolfeDen state was read or written
+    while producing it.
+  </p>
+  <p style="margin:0">
+    Phase 1 deliverable for <code>wp-kzl.4</code> — mockup + architecture RFC + CEO action-card prep.
+    No production UI or backend code exists yet; implementation waits on the action-card (<code>docs/specs/mobile-companion-m3-ux-and-relay.md</code> §6).
+  </p>
+</footer>
+
+<script>
+/* Theme toggle — the only behaviour in this file. No network, no storage. */
+(function () {
+  "use strict";
+  var root = document.documentElement;
+  var btnDark = document.getElementById("btnDark");
+  var btnLight = document.getElementById("btnLight");
+
+  function apply(theme) {
+    root.setAttribute("data-theme", theme);
+    btnDark.setAttribute("aria-pressed", String(theme === "dark"));
+    btnLight.setAttribute("aria-pressed", String(theme === "light"));
+  }
+
+  btnDark.addEventListener("click", function () { apply("dark"); });
+  btnLight.addEventListener("click", function () { apply("light"); });
+
+  /* Decorative QR: a deterministic pseudo-pattern so the deck needs no image
+     asset and no external request. Not a scannable code — it is a mockup. */
+  var grid = document.getElementById("qrGrid");
+  if (grid) {
+    var N = 21;
+    var finders = [
+      [0, 0], [0, N - 7], [N - 7, 0]
+    ];
+    function inFinder(r, c) {
+      for (var i = 0; i < finders.length; i++) {
+        var fr = finders[i][0], fc = finders[i][1];
+        if (r >= fr && r < fr + 7 && c >= fc && c < fc + 7) return true;
+      }
+      return false;
+    }
+    /* Deterministic hash -> stable pattern across reloads and screenshots. */
+    function on(r, c) {
+      var h = (r * 73856093) ^ (c * 19349663) ^ ((r + 3) * (c + 7) * 83492791);
+      h = h >>> 0;
+      return (h % 100) < 46;
+    }
+    var frag = document.createDocumentFragment();
+    for (var r = 0; r < N; r++) {
+      for (var c = 0; c < N; c++) {
+        var cell = document.createElement("i");
+        if (inFinder(r, c)) {
+          var lr = r % 7, lc = c % 7;
+          var edge = lr === 0 || lr === 6 || lc === 0 || lc === 6;
+          var core = lr >= 2 && lr <= 4 && lc >= 2 && lc <= 4;
+          if (edge || core) cell.className = "on";
+        } else if (on(r, c)) {
+          cell.className = "on";
+        }
+        frag.appendChild(cell);
+      }
+    }
+    grid.appendChild(frag);
+  }
+})();
+</script>
+</body>
+</html>
