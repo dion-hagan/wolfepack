@@ -111,6 +111,7 @@ _MOBILE_TIER2_ALLOWLIST: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("PATCH", re.compile(r"^/api/beads/[^/]+$")),
     ("POST", re.compile(r"^/api/projects/[^/]+/bridge/inbox$")),
     ("POST", re.compile(r"^/api/cards/[^/]+/decide$")),
+    ("POST", re.compile(r"^/api/mobile/notifications/prefs$")),
 )
 
 _SAS_DOMAIN = b"wolfeden-m3-sas-v1:"

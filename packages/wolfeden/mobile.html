@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>WolfeDen Mobile Companion</title>
+<meta name="description" content="Responsive iPhone and iPad companion shell for WolfeDen.">
+<meta name="theme-color" content="#161311">
+<link rel="icon" type="image/svg+xml" href="/assets/wolf-favicon.svg">
+<link rel="apple-touch-icon" href="/assets/wolf-icon-192.png">
+<link rel="manifest" href="/manifest.json">
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #161311;
+  --sidebar: #1c1815;
+  --surface: #231e1a;
+  --surface-2: #2c2520;
+  --elevated: #2c2520;
+  --hover: #322a24;
+  --border: #383029;
+  --border-strong: #4a3f35;
+  --text: #f3ece2;
+  --muted: #b5a99b;
+  --dim: #9d9183;
+  --accent: #e89c52;
+  --claude: #e89c52;
+  --ok: #6bc48c;
+  --warn: #e8b85c;
+  --danger: #e47470;
+  --ctx-ok-fg: #6bc48c;
+  --ctx-ok-bg: rgba(107, 196, 140, 0.14);
+  --ctx-ok-border: rgba(107, 196, 140, 0.40);
+  --ctx-warn-fg: #e8b85c;
+  --ctx-warn-bg: rgba(232, 184, 92, 0.14);
+  --ctx-warn-border: rgba(232, 184, 92, 0.45);
+  --ctx-danger-fg: #f5b9b6;
+  --ctx-danger-bg: rgba(228, 116, 112, 0.18);
+  --ctx-danger-border: rgba(228, 116, 112, 0.54);
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "Cascadia Code", Consolas, "SF Mono", Menlo, monospace;
+}
+
+:root[data-theme="light"],
+body.theme-light,
+body.light {
+  color-scheme: light;
+  --bg: #f4eee3;
+  --sidebar: #ece3d4;
+  --surface: #fdfaf3;
+  --surface-2: #efe6d6;
+  --elevated: #fffdf9;
+  --hover: #e7dcc9;
+  --border: #d6c8b4;
+  --border-strong: #bca88e;
+  --text: #241b15;
+  --muted: #57493a;
+  --dim: #665747;
+  --accent: #9a4b0b;
+  --claude: #9a4b0b;
+  --ok: #16653a;
+  --warn: #855606;
+  --danger: #ad2d28;
+  --ctx-ok-fg: #145c34;
+  --ctx-ok-bg: rgba(22, 101, 58, 0.11);
+  --ctx-ok-border: rgba(22, 101, 58, 0.38);
+  --ctx-warn-fg: #7a4c03;
+  --ctx-warn-bg: rgba(133, 86, 6, 0.12);
+  --ctx-warn-border: rgba(133, 86, 6, 0.42);
+  --ctx-danger-fg: #9c231e;
+  --ctx-danger-bg: rgba(173, 45, 40, 0.11);
+  --ctx-danger-border: rgba(173, 45, 40, 0.42);
+}
+</style>
+<link rel="stylesheet" href="/css/mobile-companion-shell.css">
+<script>
+(function () {
+  try {
+    var stored = localStorage.getItem("wolfeden_theme");
+    var theme = (stored === "light" || stored === "dark") ? stored : "dark";
+    document.documentElement.setAttribute("data-theme", theme);
+    if (theme === "light") document.documentElement.classList.add("theme-light");
+  } catch (e) { /* private mode */ }
+})();
+</script>
+</head>
+<body>
+  <div id="mcApp" class="mc-shell" data-active-tab="threads">
+    <header class="mc-topbar" role="banner">
+      <div class="mc-brand">
+        <span class="mc-brand-mark" aria-hidden="true">W</span>
+        <div class="mc-brand-text">
+          <h1 class="mc-title">WolfeDen Companion</h1>
+          <span id="mcConnStatus" class="mc-conn-pill" role="status" aria-live="polite">Connecting…</span>
+        </div>
+      </div>
+      <div class="mc-topbar-actions">
+        <input id="mcSearchInput" class="mc-search" type="search" placeholder="Search (/)" aria-label="Search items">
+        <button id="mcRefreshBtn" class="mc-icon-btn" type="button" aria-label="Refresh" title="Refresh (r)">↻</button>
+        <button id="mcThemeToggle" class="mc-icon-btn" type="button" aria-label="Toggle dark or light theme" title="Toggle theme">◐</button>
+      </div>
+    </header>
+
+    <div id="mcContractBanner" class="mc-banner mc-banner-danger" role="alert" hidden>
+      <span id="mcContractBannerText">Companion client update required.</span>
+    </div>
+
+    <div id="mcStaleBanner" class="mc-banner mc-banner-warn" role="status" aria-live="polite" hidden>
+      <span id="mcStaleBannerText">Offline · Showing cached data · Read-only</span>
+    </div>
+
+    <main id="mcMain" class="mc-workspace" role="main">
+      <section id="mcListPane" class="mc-pane mc-list-pane" aria-label="Item list"></section>
+      <section id="mcDetailPane" class="mc-pane mc-detail-pane" aria-label="Detail view"></section>
+    </main>
+
+    <nav id="mcBottomBar" class="mc-bottom-bar" aria-label="Primary navigation">
+      <button type="button" class="mc-tab-btn is-active" data-tab="threads" aria-selected="true">
+        <span class="mc-tab-label">Threads</span>
+      </button>
+      <button type="button" class="mc-tab-btn" data-tab="inbox" aria-selected="false">
+        <span class="mc-tab-label">Inbox</span>
+      </button>
+      <button type="button" class="mc-tab-btn" data-tab="approvals" aria-selected="false">
+        <span class="mc-tab-label">Approvals</span>
+      </button>
+      <button type="button" class="mc-tab-btn" data-tab="tasks" aria-selected="false">
+        <span class="mc-tab-label">Tasks</span>
+      </button>
+      <button type="button" class="mc-tab-btn" data-tab="settings" aria-selected="false">
+        <span class="mc-tab-label">Settings</span>
+      </button>
+    </nav>
+
+    <div id="mcModalBackdrop" class="mc-modal-backdrop" role="dialog" aria-modal="true" hidden>
+      <div class="mc-modal-card">
+        <div class="mc-modal-head">
+          <h2 id="mcModalTitle" class="mc-modal-title">Notice</h2>
+          <button id="mcModalClose" class="mc-icon-btn" type="button" aria-label="Close modal">✕</button>
+        </div>
+        <p id="mcModalBody" class="mc-modal-body"></p>
+      </div>
+    </div>
+  </div>
+  <script src="/js/mobile-companion-shell.js"></script>
+</body>
+</html>

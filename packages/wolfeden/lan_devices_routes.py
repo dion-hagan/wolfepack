@@ -27,6 +27,7 @@ from typing import Any
 
 import lan_devices as _lan_devices
 import lan_hub as _lan_hub
+import mobile_companion as _mobile_companion
 
 MAX_PAIR_ACCEPT_BODY_BYTES = 4096
 MAX_REFRESH_BODY_BYTES = 4096
@@ -366,6 +367,48 @@ def handle_get_mobile_devices(
     *,
     srv: Any = None,
 ) -> bool:
+    if path == "/api/mobile/contract" and len(parts) == 3:
+        handler._json(200, _mobile_companion.contract_payload())
+        return True
+
+    if path == "/api/mobile/events/replay" and len(parts) == 4:
+        raw_last = _query_first(query, "last_event_id")
+        if not raw_last:
+            raw_last = _header_get_ci(getattr(handler, "headers", None), "Last-Event-ID").strip()
+        ring = _mobile_companion.get_event_ring()
+        events, resync_required = ring.since(raw_last if raw_last else None)
+        handler._json(
+            200,
+            {
+                "ok": True,
+                "latest_event_id": ring.latest_event_id,
+                "resync_required": resync_required,
+                "events": events,
+            },
+        )
+        return True
+
+    if path == "/api/mobile/notifications/prefs" and len(parts) == 4:
+        claims = getattr(handler, "_mobile_device_claims", None)
+        if isinstance(claims, dict) and claims.get("device_id"):
+            device_id = str(claims["device_id"])
+            req_device_id = _query_first(query, "device_id").strip()
+            if req_device_id and req_device_id != device_id:
+                handler._json(
+                    403,
+                    {
+                        "ok": False,
+                        "code": "mobile_device_mismatch",
+                        "error": "Mobile devices may only view their own notification preferences.",
+                    },
+                )
+                return True
+        else:
+            device_id = _query_first(query, "device_id") or "human_desktop"
+        prefs = _mobile_companion.get_notification_prefs_store().get(device_id)
+        handler._json(200, {"ok": True, "device_id": device_id, "prefs": prefs})
+        return True
+
     if path == "/api/mobile/devices" and len(parts) == 3:
         caller = _require_human(
             handler,
@@ -415,6 +458,58 @@ def handle_post_mobile_devices(
     *,
     srv: Any = None,
 ) -> bool:
+    if path == "/api/mobile/notifications/prefs" and len(parts) == 4:
+        if _demo_refusal(handler, srv, drain_body=True):
+            return True
+        claims = getattr(handler, "_mobile_device_claims", None)
+        if isinstance(claims, dict) and claims.get("device_id"):
+            eff_scopes = list(claims.get("effective_scopes") or claims.get("scopes") or ["read"])
+            if "operate" not in eff_scopes:
+                _drain_if_mutating(handler, "POST")
+                handler._json(
+                    403,
+                    {
+                        "ok": False,
+                        "code": "mobile_scope_required",
+                        "required_scope": "operate",
+                        "error": "Device is in read-only mode; Operator scope required to change notification preferences.",
+                    },
+                )
+                return True
+            device_id = str(claims["device_id"])
+        else:
+            caller = _require_human(
+                handler,
+                "Updating mobile notification preferences is restricted to Operator devices or Human/CEO",
+                drain_body=True,
+            )
+            if caller is None:
+                return True
+            device_id = "human_desktop"
+        payload, err = _read_bounded_json(handler, MAX_REFRESH_BODY_BYTES)
+        if err or payload is None:
+            return True
+        if isinstance(claims, dict) and claims.get("device_id"):
+            if "device_id" in payload:
+                raw_dev = payload.get("device_id")
+                if not isinstance(raw_dev, str) or raw_dev.strip() != device_id:
+                    handler._json(
+                        403,
+                        {
+                            "ok": False,
+                            "code": "mobile_device_mismatch",
+                            "error": "Mobile devices may only modify their own notification preferences.",
+                        },
+                    )
+                    return True
+                payload.pop("device_id", None)
+        elif isinstance(payload.get("device_id"), str) and payload["device_id"].strip():
+            device_id = payload.pop("device_id").strip()
+        updates = payload.get("prefs") if isinstance(payload.get("prefs"), dict) else payload
+        _ok, body, status = _mobile_companion.get_notification_prefs_store().update(device_id, updates)
+        handler._json(status, body)
+        return True
+
     if path == "/api/mobile/pair/challenge" and len(parts) == 4:
         if _demo_refusal(handler, srv, drain_body=True):
             return True

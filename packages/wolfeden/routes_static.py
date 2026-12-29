@@ -497,6 +497,15 @@ def handle_static_get(handler, path: str, parts: list[str], srv) -> bool:
         _serve_html_with_human_token(handler, body, srv)
         return True
 
+    if path in ("/mobile", "/mobile.html"):
+        try:
+            body = srv.MOBILE_HTML.read_bytes()
+        except OSError:
+            handler._json(404, {"error": "WolfeDen mobile companion not found"})
+            return True
+        _serve_html_with_human_token(handler, body, srv)
+        return True
+
     if parts and parts[0] == "assets":
         if len(parts) == 2:
             serve_asset(handler, parts[1], srv)
