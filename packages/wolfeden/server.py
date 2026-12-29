@@ -116,6 +116,7 @@ import avatar_routes as _avatar_routes  # noqa: E402
 import queue_triage as _queue_triage  # noqa: E402
 import shift_prompt_visibility as _shift_prompt_vis  # noqa: E402
 import queue_triage_routes as _queue_triage_routes  # noqa: E402
+import hue_alerts_routes as _hue_alerts_routes  # noqa: E402  # wp-06a.48
 import codex_turn_queue as _codex_turn_queue  # noqa: E402
 import comms_tree_routes as _comms_tree_routes  # noqa: E402
 import rented_node_lifecycle as _rented_node_lifecycle  # noqa: E402
@@ -25877,6 +25878,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             return
         if _queue_triage_routes.handle_get_queue_triage(self, path, parts, query, srv=sys.modules[__name__]):
             return
+        if _hue_alerts_routes.handle_get_hue_alerts(self, path, parts, query, srv=sys.modules[__name__]):
+            return
         if _comms_tree_routes.handle_get_comms_tree(self, path, parts, query, srv=sys.modules[__name__]):
             return
         if _rented_node_lifecycle.handle_get_pilot_status(self, path, parts, query, srv=sys.modules[__name__]):
@@ -28884,6 +28887,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
         if _memory_routes.handle_memory_post(self, path, parts, srv=sys.modules[__name__]):
             return
         if _queue_triage_routes.handle_post_queue_triage(self, path, parts, query, srv=sys.modules[__name__]):
+            return
+        if _hue_alerts_routes.handle_post_hue_alerts(self, path, parts, query, srv=sys.modules[__name__]):
             return
         if path == "/api/memory/sync" and len(parts) == 3:
             if DEMO_MODE:

@@ -1,0 +1,99 @@
+{
+  "schema": "wolfeden-plugin.v1",
+  "id": "local.hue-alerts",
+  "name": "Halo Hue Alerts",
+  "version": "0.1.0",
+  "description": "Allowlisted, bounded, auto-restoring Philips Hue ambient alert plugin for WolfeDen Schedules (wp-06a.48 Phase 1).",
+  "origin": "local",
+  "trustTier": "local_trusted",
+  "offlinePolicy": "standby_degraded",
+  "contracts": {
+    "ui.slots": "^1.0.0",
+    "ui.bridge": "^1.0.0",
+    "http.plugin_router": "^1.0.0",
+    "events.schema": "^1.1.0",
+    "skills.manifest": "^1.0.0",
+    "backend.sdk": "^1.0.0"
+  },
+  "runtime": {
+    "kind": "subprocess_rpc",
+    "entry": "backend/worker.py",
+    "startupTimeoutMs": 5000,
+    "timeoutMs": 65000,
+    "maxRssMb": 64,
+    "maxInFlight": 2
+  },
+  "permissions": {
+    "fsZoneC": [
+      "config.json",
+      "state/cooldowns.json",
+      "logs/"
+    ],
+    "network": [],
+    "secrets": [
+      "hue_bridge_key"
+    ],
+    "coreReadScopes": [
+      "schedules.read",
+      "incidents.read"
+    ],
+    "coreWriteScopes": []
+  },
+  "policy": {
+    "decisions": {
+      "D-1": "A",
+      "D-2": "A",
+      "D-3": "A"
+    },
+    "allowedSignals": [
+      "incident",
+      "attention",
+      "celebrate",
+      "calm"
+    ],
+    "minCycles": 1,
+    "maxCycles": 6,
+    "minDurationSec": 1,
+    "maxDurationSec": 60,
+    "minGapSec": 30,
+    "quietHours": {
+      "startHour": 22,
+      "endHour": 7,
+      "incidentDeskOnly": true
+    },
+    "ifOnEnforcedFor": [
+      "attention",
+      "celebrate",
+      "calm"
+    ],
+    "autoRestoreRequired": true,
+    "remediationHint": "Run `hue pair` or install `hue-cli`"
+  },
+  "contributes": {
+    "skills": [
+      "local.hue-alerts:set-lights"
+    ],
+    "commands": [
+      "local.hue-alerts:probe-health",
+      "local.hue-alerts:trigger-alert"
+    ],
+    "routes": [
+      "/api/plugins/local.hue-alerts/status",
+      "/api/plugins/local.hue-alerts/trigger"
+    ],
+    "uiSlots": [
+      {
+        "id": "lights-status",
+        "slot": "header.status",
+        "mode": "sandboxed-iframe",
+        "entry": "ui/lights-panel.html"
+      }
+    ]
+  },
+  "graduation": {
+    "capabilityTags": [
+      "hardware.lights.hue"
+    ],
+    "partialAbsorb": false
+  }
+}

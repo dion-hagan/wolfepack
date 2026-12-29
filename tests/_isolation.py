@@ -162,6 +162,7 @@ SANDBOXED_ATTRS = (
     # they are sandboxed by attribute *and* by the env vars below.
     ("avatar_pipeline", "DEFAULT_AVATARS_DIR", ".wolfepack/avatars"),
     ("avatar_pipeline", "DEFAULT_AVATAR_CONFIG_PATH", ".wolfepack/avatar-config.json"),
+    ("hue_alerts", "DEFAULT_COOLDOWNS_PATH", ".wolfepack/local/plugins/local.hue-alerts/state/cooldowns.json"),
 )
 
 # Env vars that, when they point at live home state, must be dropped rather than
@@ -200,6 +201,7 @@ _LIVE_HOME_ENV_VARS = (
     "WOLFEPACK_TASK_DROPS_LEDGER_PATH",
     "WOLFEPACK_TASK_DROPS_SUMMARY_PATH",
     "WOLFEPACK_TASK_RECOVERY_CONFIG_PATH",
+    "WOLFEPACK_HUE_COOLDOWNS_PATH",
     "WOLFEDEN_DATA_DIR",
     "PACKRUN_RUNS_DIR",
     "WOLFEPACK_RUNS_DIR",
