@@ -109,26 +109,6 @@ if (-not (Test-WolfeDenUpWithRetry -Url $healthUrl -FallbackUrl $fallbackHealthU
         }
     } catch { }
 
-    # An ngrok tunnel orphaned by the wedged server would keep holding the
-    # public URL. Stop it via the PID file WolfeDen wrote, but only when the
-    # PID is still an ngrok process, so a recycled PID is never harmed.
-    try {
-        $ngrokPidFile = Join-Path $env:USERPROFILE ".claude\wolfeden-ngrok.pid"
-        if (Test-Path -LiteralPath $ngrokPidFile) {
-            $ngrokPidRaw = Get-Content -LiteralPath $ngrokPidFile -ErrorAction SilentlyContinue | Select-Object -First 1
-            $ngrokPid = 0
-            if ($ngrokPidRaw -and [int]::TryParse($ngrokPidRaw.Trim(), [ref]$ngrokPid) -and $ngrokPid -gt 0) {
-                $ngrokProc = Get-CimInstance Win32_Process -Filter "ProcessId = $ngrokPid" -ErrorAction SilentlyContinue
-                if ($ngrokProc -and $ngrokProc.Name -like "ngrok*") {
-                    Stop-Process -Id $ngrokPid -Force -ErrorAction SilentlyContinue
-                }
-                if (-not $ngrokProc -or $ngrokProc.Name -like "ngrok*") {
-                    Remove-Item -LiteralPath $ngrokPidFile -Force -ErrorAction SilentlyContinue
-                }
-            }
-        }
-    } catch { }
-
     # Prefer `howl den start` (long-lived Go reverse proxy supervisor) when installed.
     $howlExe = $null
     $howlCmd = Get-Command howl -ErrorAction SilentlyContinue
