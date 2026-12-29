@@ -1,0 +1,786 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Halo Hue · Schedule Lights &amp; Signals — Mockup (wp-06a.26)</title>
+<!--
+  WolfeDen Schedule Page — Halo hue-cli Lights & Signals Mockup
+  Bead: wp-06a.26 · Initiative: wp-06a
+  Spec: docs/specs/halo-hue-schedule-integration-strategy.md
+
+  SELF-CONTAINED BY CONTRACT: zero external requests — no CDN, no remote fonts,
+  no remote scripts, no remote images. System font stack only.
+  THEME CONTRACT: <html data-theme="dark|light">, driven entirely by WolfeDen's
+  var(--...) custom property tokens.
+  DESIGN ONLY: Inert local preview with zero network calls and zero access to
+  ~/.halo/hue-bridge.json or any live credentials.
+-->
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #161311;
+  --sidebar: #1c1815;
+  --surface: #231e1a;
+  --surface-2: #2c2520;
+  --elevated: #2c2520;
+  --hover: #322a24;
+  --border: #383029;
+  --border-strong: #4a3f35;
+  --text: #f3ece2;
+  --muted: #b5a99b;
+  --dim: #9d9183;
+  --accent: #e89c52;
+  --accent-soft: rgba(232, 156, 82, 0.14);
+  --ok: #6bc48c;
+  --ok-soft: rgba(107, 196, 140, 0.14);
+  --warn: #e8b85c;
+  --warn-soft: rgba(232, 184, 92, 0.14);
+  --danger: #e47470;
+  --danger-soft: rgba(228, 116, 112, 0.16);
+  --calm: #95baf7;
+  --calm-soft: rgba(149, 186, 247, 0.14);
+  --celebrate: #74d1be;
+  --celebrate-soft: rgba(116, 209, 190, 0.14);
+  --shadow-soft: 0 4px 18px rgba(0, 0, 0, 0.32);
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "Cascadia Code", Consolas, "SF Mono", Menlo, monospace;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f4eee3;
+  --sidebar: #ece3d4;
+  --surface: #fdfaf3;
+  --surface-2: #efe6d6;
+  --elevated: #fffdf9;
+  --hover: #e7dcc9;
+  --border: #d6c8b4;
+  --border-strong: #bca88e;
+  --text: #241b15;
+  --muted: #57493a;
+  --dim: #665747;
+  --accent: #9a4b0b;
+  --accent-soft: rgba(154, 75, 11, 0.12);
+  --ok: #16653a;
+  --ok-soft: rgba(22, 101, 58, 0.12);
+  --warn: #8a5a00;
+  --warn-soft: rgba(138, 90, 0, 0.12);
+  --danger: #a42622;
+  --danger-soft: rgba(164, 38, 34, 0.12);
+  --calm: #1f4f9e;
+  --calm-soft: rgba(31, 79, 158, 0.12);
+  --celebrate: #116656;
+  --celebrate-soft: rgba(17, 102, 86, 0.12);
+  --shadow-soft: 0 4px 14px rgba(36, 27, 21, 0.10);
+}
+
+* { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.45;
+  overflow-x: clip;
+}
+
+.deck-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 18px;
+  background: var(--sidebar);
+  border-bottom: 1px solid var(--border);
+}
+
+.deck-title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.deck-title strong { font-size: 15px; letter-spacing: -0.01em; }
+.deck-title span { font-size: 12px; color: var(--muted); }
+
+.toolbar-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.btn {
+  appearance: none;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
+  padding: 6px 11px;
+  border-radius: 8px;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+.btn:hover { background: var(--hover); }
+.btn.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--bg);
+}
+.btn-primary:hover { opacity: 0.92; background: var(--accent); }
+
+.mono { font-family: var(--font-mono); font-size: 12px; }
+
+.stage-wrap {
+  max-width: 1420px;
+  margin: 0 auto;
+  padding: 20px 18px 40px;
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+}
+
+.viewport-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.viewport-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+.viewport-frame {
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  box-shadow: var(--shadow-soft);
+  overflow: hidden;
+  width: 100%;
+}
+.viewport-desktop { max-width: 1360px; }
+.viewport-ipad { max-width: 1024px; }
+.viewport-iphone { max-width: 390px; }
+
+/* Simulated 4-page shell chrome */
+.shell {
+  display: grid;
+  grid-template-columns: 220px 1fr;
+  min-height: 440px;
+}
+.viewport-ipad .shell {
+  grid-template-columns: 184px 1fr;
+}
+.viewport-iphone .shell {
+  grid-template-columns: 1fr;
+}
+.shell-sidebar {
+  background: var(--sidebar);
+  border-right: 1px solid var(--border);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.viewport-iphone .shell-sidebar {
+  border-right: none;
+  border-bottom: 1px solid var(--border);
+  padding: 10px 12px;
+}
+.top-seg {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1.1fr 32px;
+  gap: 4px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 3px;
+}
+.top-seg span {
+  text-align: center;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 5px 2px;
+  border-radius: 6px;
+  color: var(--muted);
+}
+.top-seg span.active {
+  background: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+}
+.cmd-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.viewport-iphone .cmd-nav {
+  flex-direction: row;
+  overflow-x: auto;
+}
+.cmd-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 9px;
+  border-radius: 7px;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.cmd-item.active {
+  background: var(--accent-soft);
+  color: var(--text);
+  border-left: 3px solid var(--accent);
+  font-weight: 600;
+}
+.viewport-iphone .cmd-item.active {
+  border-left: none;
+  border-bottom: 2px solid var(--accent);
+}
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+.pill-ok { background: var(--ok-soft); color: var(--ok); border-color: var(--ok); }
+.pill-warn { background: var(--warn-soft); color: var(--warn); border-color: var(--warn); }
+.pill-danger { background: var(--danger-soft); color: var(--danger); border-color: var(--danger); }
+.pill-calm { background: var(--calm-soft); color: var(--calm); border-color: var(--calm); }
+.pill-celebrate { background: var(--celebrate-soft); color: var(--celebrate); border-color: var(--celebrate); }
+.pill-muted { background: var(--surface-2); color: var(--muted); border-color: var(--border); }
+
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: inline-block;
+  background: currentColor;
+}
+
+.main-stage {
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.viewport-iphone .main-stage { padding: 12px; }
+
+.subview-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 10px;
+}
+.subview-tabs {
+  display: inline-flex;
+  gap: 4px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 3px;
+}
+.subview-tab {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 11px;
+  border-radius: 6px;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.subview-tab.active {
+  background: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+}
+
+.status-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 13px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.status-banner.degraded {
+  background: var(--warn-soft);
+  border-color: var(--warn);
+}
+.status-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.status-copy strong { font-size: 13px; }
+.status-copy span { font-size: 12px; color: var(--muted); }
+.status-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+
+.section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.section-head h3 {
+  margin: 0;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+}
+
+.room-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.viewport-ipad .room-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.viewport-iphone .room-grid {
+  grid-template-columns: 1fr;
+}
+.room-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.room-card.degraded { opacity: 0.72; border-style: dashed; }
+.room-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.room-name { font-weight: 700; font-size: 13px; }
+.room-meta { font-size: 11px; color: var(--muted); }
+.scene-row { display: flex; flex-wrap: wrap; gap: 5px; }
+.scene-chip {
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  cursor: pointer;
+}
+.scene-chip.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.signal-table {
+  width: 100%;
+  border-collapse: collapse;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.signal-table th, .signal-table td {
+  text-align: left;
+  padding: 9px 11px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  vertical-align: middle;
+}
+.signal-table th {
+  font-size: 11px;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  background: var(--surface-2);
+}
+.signal-table tr:last-child td { border-bottom: none; }
+
+.signal-cards {
+  display: none;
+  flex-direction: column;
+  gap: 8px;
+}
+.signal-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.signal-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.viewport-iphone .signal-table { display: none; }
+.viewport-iphone .signal-cards { display: flex; }
+
+.toggle-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.toggle-chip.on {
+  border-color: var(--ok);
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.guard-note {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 11px;
+  color: var(--muted);
+  padding: 8px 11px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.toast {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  background: var(--elevated);
+  border: 1px solid var(--accent);
+  color: var(--text);
+  padding: 10px 14px;
+  border-radius: 10px;
+  box-shadow: var(--shadow-soft);
+  font-size: 12px;
+  max-width: 360px;
+  opacity: 0;
+  transform: translateY(10px);
+  pointer-events: none;
+  transition: opacity 0.16s ease, transform 0.16s ease;
+  z-index: 50;
+}
+.toast.show { opacity: 1; transform: translateY(0); }
+</style>
+</head>
+<body>
+
+<header class="deck-toolbar">
+  <div class="deck-title">
+    <strong>WolfeDen Schedule · Halo <span class="mono">hue-cli</span> Lights &amp; Signals Mockup</strong>
+    <span>Bead <span class="mono">wp-06a.26</span> · Design only (no live Bridge calls, no secrets, zero external CDNs)</span>
+  </div>
+  <div class="toolbar-controls">
+    <button type="button" class="btn active" id="btnTheme">Theme: Dark</button>
+    <button type="button" class="btn" id="btnBridgeState">Bridge: Online (ok)</button>
+    <button type="button" class="btn active" id="btnQuietHours">Quiet Hours: 22:00–07:00</button>
+    <button type="button" class="btn active" id="btnIfOn">--if-on Guard: ON</button>
+  </div>
+</header>
+
+<main class="stage-wrap">
+
+  <!-- ===================== DESKTOP 1360px ===================== -->
+  <section class="viewport-section" aria-label="Desktop 1360px preview">
+    <div class="viewport-label">
+      <span>Desktop Viewport — 1360px</span>
+      <span class="mono">#command/cron/lights</span>
+    </div>
+    <div class="viewport-frame viewport-desktop" data-panel="desktop"></div>
+  </section>
+
+  <!-- ===================== IPAD 1024px ===================== -->
+  <section class="viewport-section" aria-label="iPad 1024px preview">
+    <div class="viewport-label">
+      <span>iPad Viewport — 1024px</span>
+      <span class="mono">#command/cron/lights</span>
+    </div>
+    <div class="viewport-frame viewport-ipad" data-panel="ipad"></div>
+  </section>
+
+  <!-- ===================== IPHONE 390px ===================== -->
+  <section class="viewport-section" aria-label="iPhone 390px preview">
+    <div class="viewport-label">
+      <span>iPhone Viewport — 390px</span>
+      <span class="mono">#command/cron/lights</span>
+    </div>
+    <div class="viewport-frame viewport-iphone" data-panel="iphone"></div>
+  </section>
+
+</main>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+(function () {
+  "use strict";
+
+  const state = {
+    theme: "dark",
+    bridgeOnline: true,
+    quietHours: true,
+    ifOnGuard: true,
+  };
+
+  const ROOMS = [
+    { name: "Office / Desk", targets: "Desk 1, Desk 2", on: true, scene: "Focus", scenes: ["Focus", "Warm", "Calm", "Off"] },
+    { name: "Living Room", targets: "Floor Lamp, Shelf", on: true, scene: "Evening", scenes: ["Evening", "Bright", "Calm", "Off"] },
+    { name: "Studio", targets: "Key Bar, Bias LED", on: false, scene: "Off", scenes: ["Focus", "Studio", "Calm", "Off"] },
+  ];
+
+  const BINDINGS = [
+    {
+      event: "Incident Watch (P0)",
+      signal: "incident",
+      pill: "pill-danger",
+      cap: "--cycles 4 (max 6)",
+      ifOn: "Override (desk in quiet hrs)",
+      target: "All / Desk",
+      cooldown: "1 / incident ID",
+      cmd: "hue alert incident --cycles 4 --dry-run",
+    },
+    {
+      event: "Pulse Restart Warning (2m)",
+      signal: "attention",
+      pill: "pill-warn",
+      cap: "--duration 10 (max 60s)",
+      ifOn: "--if-on enforced",
+      target: "Desk 1, Desk 2",
+      cooldown: "1 / lock window",
+      cmd: "hue alert attention --target \"Desk 1,Desk 2\" --duration 10 --if-on --dry-run",
+    },
+    {
+      event: "Big Ship / Release",
+      signal: "celebrate",
+      pill: "pill-celebrate",
+      cap: "--cycles 2 (max 4)",
+      ifOn: "--if-on enforced",
+      target: "House",
+      cooldown: "Muted in quiet hrs",
+      cmd: "hue alert celebrate --cycles 2 --if-on --dry-run",
+    },
+    {
+      event: "Tier-3 Approval Needed",
+      signal: "attention",
+      pill: "pill-calm",
+      cap: "--cycles 3 (max 6)",
+      ifOn: "--if-on enforced",
+      target: "Desk 1, Desk 2",
+      cooldown: "30s min gap",
+      cmd: "hue alert attention --cycles 3 --if-on --dry-run",
+    },
+  ];
+
+  const toastEl = document.getElementById("toast");
+  let toastTimer = null;
+  function showToast(msg) {
+    toastEl.textContent = msg;
+    toastEl.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toastEl.classList.remove("show"), 3200);
+  }
+
+  function renderPanel(panel) {
+    const degraded = !state.bridgeOnline;
+    const statusPill = degraded
+      ? `<span class="pill pill-warn"><span class="dot"></span>standby_degraded</span>`
+      : `<span class="pill pill-ok"><span class="dot"></span>ok · Bridge online</span>`;
+
+    const bannerCopy = degraded
+      ? `<strong>Hue Bridge unreachable (standby_degraded)</strong><span>0 circuit-breaker trips · Updates still stage · Auto-recovers &le;15s. Hint: <span class="mono">cargo install hue-cli</span> or <span class="mono">hue pair</span></span>`
+      : `<strong>Halo Hue Bridge connected (local.hue-alerts)</strong><span>Bounded auto-restore signals active · Secrets stay in Zone D OS Vault (never exposed to UI or Pups)</span>`;
+
+    const roomCards = ROOMS.map((r) => {
+      const stateText = degraded ? "cached" : (r.on ? "ON" : "OFF");
+      const stateClass = degraded ? "pill-muted" : (r.on ? "pill-ok" : "pill-muted");
+      const chips = r.scenes.map((sc) => {
+        const active = sc === r.scene ? " active" : "";
+        return `<button type="button" class="scene-chip${active}" data-dry-scene="${r.name}: ${sc}">${sc}</button>`;
+      }).join("");
+      return `
+        <article class="room-card${degraded ? " degraded" : ""}">
+          <div class="room-top">
+            <div>
+              <div class="room-name">${r.name}</div>
+              <div class="room-meta">${r.targets}</div>
+            </div>
+            <span class="pill ${stateClass}">${stateText}</span>
+          </div>
+          <div class="scene-row">${chips}</div>
+        </article>`;
+    }).join("");
+
+    const tableRows = BINDINGS.map((b) => `
+      <tr>
+        <td><strong>${b.event}</strong></td>
+        <td><span class="pill ${b.pill}">${b.signal}</span></td>
+        <td class="mono">${b.cap}</td>
+        <td>${b.ifOn}</td>
+        <td>${b.cooldown}</td>
+        <td><button type="button" class="btn" data-dry-cmd="${b.cmd.replace(/"/g, "&quot;")}">Dry-Run</button></td>
+      </tr>`).join("");
+
+    const mobileCards = BINDINGS.map((b) => `
+      <div class="signal-card">
+        <div class="signal-card-top">
+          <strong>${b.event}</strong>
+          <span class="pill ${b.pill}">${b.signal}</span>
+        </div>
+        <div class="room-meta mono">${b.cap} · ${b.ifOn}</div>
+        <div class="room-meta">${b.target} · ${b.cooldown}</div>
+        <div><button type="button" class="btn" data-dry-cmd="${b.cmd.replace(/"/g, "&quot;")}">Dry-Run Preview</button></div>
+      </div>`).join("");
+
+    panel.innerHTML = `
+      <div class="shell">
+        <aside class="shell-sidebar">
+          <div class="top-seg">
+            <span>Threads</span>
+            <span>Inbox</span>
+            <span class="active">Command</span>
+            <span>&#9881;</span>
+          </div>
+          <nav class="cmd-nav" aria-label="Command subpages">
+            <div class="cmd-item"><span>Tasks</span><span class="pill pill-muted">12</span></div>
+            <div class="cmd-item active"><span>Cron</span><span class="pill ${degraded ? "pill-warn" : "pill-ok"}">${degraded ? "degraded" : "4"}</span></div>
+            <div class="cmd-item"><span>Memory</span></div>
+            <div class="cmd-item"><span>Usage</span></div>
+          </nav>
+        </aside>
+        <div class="main-stage">
+          <div class="subview-bar">
+            <div class="subview-tabs" role="tablist">
+              <span class="subview-tab" role="tab">Schedules</span>
+              <span class="subview-tab active" role="tab">Lights &amp; Signals <span class="dot" style="color: var(${degraded ? "--warn" : "--ok"})"></span></span>
+            </div>
+            ${statusPill}
+          </div>
+
+          <div class="status-banner${degraded ? " degraded" : ""}">
+            <div class="status-copy">${bannerCopy}</div>
+            <div class="status-actions">
+              <span class="toggle-chip${state.quietHours ? " on" : ""}">Quiet Hrs ${state.quietHours ? "ON" : "OFF"}</span>
+              <span class="toggle-chip${state.ifOnGuard ? " on" : ""}">--if-on ${state.ifOnGuard ? "ON" : "OFF"}</span>
+              <button type="button" class="btn btn-primary" data-dry-cmd="hue alert attention --cycles 2 --if-on --dry-run">Preview Dry-Run</button>
+            </div>
+          </div>
+
+          <div class="section-head">
+            <h3>Room Scenes (read-only <span class="mono">hue home --static</span>)</h3>
+            <span class="room-meta">Auto-restore ON · zero shell injection</span>
+          </div>
+          <div class="room-grid">${roomCards}</div>
+
+          <div class="section-head">
+            <h3>Event-to-Signal Bindings (Tier-2 Allowlist)</h3>
+            <span class="room-meta">Cooldown enforced per incident ID</span>
+          </div>
+          <table class="signal-table">
+            <thead>
+              <tr>
+                <th>Event</th>
+                <th>Signal</th>
+                <th>Bound Cap</th>
+                <th>Dark-Room Policy</th>
+                <th>Anti-Spam</th>
+                <th>Test</th>
+              </tr>
+            </thead>
+            <tbody>${tableRows}</tbody>
+          </table>
+          <div class="signal-cards">${mobileCards}</div>
+
+          <div class="guard-note">
+            <span><strong>Tier-1:</strong> <span class="mono">hue list</span> / <span class="mono">hue home --static</span></span>
+            <span><strong>Tier-2:</strong> bounded <span class="mono">incident|attention|celebrate|calm</span></span>
+            <span><strong>Tier-3:</strong> <span class="mono">hue pair</span> &amp; Bridge Vault credential (Human CEO only)</span>
+          </div>
+        </div>
+      </div>`;
+  }
+
+  function renderAll() {
+    document.querySelectorAll("[data-panel]").forEach(renderPanel);
+    document.getElementById("btnTheme").textContent = "Theme: " + (state.theme === "dark" ? "Dark" : "Light");
+    document.getElementById("btnBridgeState").textContent = state.bridgeOnline ? "Bridge: Online (ok)" : "Bridge: standby_degraded";
+    document.getElementById("btnBridgeState").classList.toggle("active", !state.bridgeOnline);
+    document.getElementById("btnQuietHours").textContent = "Quiet Hours: " + (state.quietHours ? "22:00–07:00" : "OFF");
+    document.getElementById("btnQuietHours").classList.toggle("active", state.quietHours);
+    document.getElementById("btnIfOn").textContent = "--if-on Guard: " + (state.ifOnGuard ? "ON" : "OFF");
+    document.getElementById("btnIfOn").classList.toggle("active", state.ifOnGuard);
+  }
+
+  document.getElementById("btnTheme").addEventListener("click", () => {
+    state.theme = state.theme === "dark" ? "light" : "dark";
+    document.documentElement.setAttribute("data-theme", state.theme);
+    renderAll();
+  });
+  document.getElementById("btnBridgeState").addEventListener("click", () => {
+    state.bridgeOnline = !state.bridgeOnline;
+    renderAll();
+    showToast(state.bridgeOnline ? "Bridge reconnected -> ok" : "Bridge offline -> standby_degraded (0 breaker trips)");
+  });
+  document.getElementById("btnQuietHours").addEventListener("click", () => {
+    state.quietHours = !state.quietHours;
+    renderAll();
+  });
+  document.getElementById("btnIfOn").addEventListener("click", () => {
+    state.ifOnGuard = !state.ifOnGuard;
+    renderAll();
+  });
+  document.addEventListener("click", (ev) => {
+    const cmdBtn = ev.target.closest("[data-dry-cmd]");
+    if (cmdBtn) {
+      showToast("Dry-run only: " + cmdBtn.getAttribute("data-dry-cmd"));
+      return;
+    }
+    const scBtn = ev.target.closest("[data-dry-scene]");
+    if (scBtn) {
+      showToast("Dry-run scene preview: " + scBtn.getAttribute("data-dry-scene"));
+    }
+  });
+
+  renderAll();
+})();
+</script>
+</body>
+</html>
