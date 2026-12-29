@@ -5,6 +5,29 @@ All notable changes to WolfePack are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0] - 2026-12-29
+
+### Changed
+
+- **Hardware-Agnostic Compute & Generalizable WolfePack (`wp-pi2`, Phases 1–4):**
+  - **Phase 1 — Presets, Unclamped Slots & Memory Advisories:** Generalized Compute Nodes UI and API (`remote_nodes_routes.py`, `js/lan-compute-nodes.js`, `docs/glossary.md`, `docs/faq.md`), added 8 starter hardware presets including one-click **Connect Existing Server** templates for **Ollama** and **LM Studio** alongside `llama.cpp`, `mlx-lm`, `vLLM`, `Basalt`, and `openai-compat`, unclamped `max_slots` from `2` to `1..16`, and added dynamic memory-aware KV cache advisories (`healthy` / `tight` / `swap_risk`, distinguishing slot-splitting vs paged-KV engines).
+  - **Phase 2 — Node-Agnostic Routing & Dynamic Discovery:** Added node-agnostic model selectors (`local`, `lan`, `node:<id>`, `node:<id>/<model>`, preserving `lan-m4` as a backward-compatible alias) across Python (`providers.py`, `lan_spillover_launch.py`, `remote_basalt_adapter.py`) and Go (`packages/howl/internal/runner/lan_spillover.go`, `runner.go`, `cli/run.go`), direct `/api/runs/launch` pinning without silent spillover (fail-closed exit code 2), least-loaded multi-node pool selection, dynamic `/v1/models` discovery with strict ID validation, and end-to-end `--priority` / `--workload-class` Go workload hard-block parity.
+  - **Phase 3 — Unified Local + LAN Compute Pool, Zero-GPU Fleet UI & Hardware Auto-Detect:** Unified `location` (`local` | `lan` | `rented`) in `remote_node_registry.py` and `remote_nodes_routes.py` (enforcing loopback-only hosts for `location="local"` while keeping `RENTED_GPU_SPEND_LOCKED = True` intact), shipped the Unified Compute Nodes Settings card and zero-GPU **Cloud / Subscription Mode** Fleet UI, added OS hardware auto-detection (`macOS sysctl`, NVIDIA `nvidia-smi`, AMD `rocm-smi`/`vulkaninfo` with vendor filtering, derived hardware-neutral `node_id` slugs, and fail-closed `--location local` host checks) to `howl node init` / `scripts/lan-node.py`, introduced hardware-neutral `scripts/compute-server.py` (`llama-cpp`, `mlx-lm`, `vllm`, `basalt`, `ollama`) with `scripts/m4-lan-server.py` preserved as a thin wrapper, generalized `howl node` CLI copy, and replaced hardcoded paths in `scripts/start-basalt.ps1` with env/home fallbacks.
+  - **Phase 4 — CI Copy-Hygiene Gate & Bring Your Own Compute Guide:** Added pure-stdlib `scripts/check-generic-copy.py` (`--strict`, `--json`, `--paths`) and `.github/workflows/copy-hygiene.yml` enforcing zero unapproved single-hardware names, personal drive paths, or private app names across user-facing code/UI/templates (0 violations across 255 scanned files), cleaned residual runtime copy, refactored `packages/wolfeden/guide.html` around *Bring Your Own Compute* with delimited *Reference Hardware Examples*, and added canonical `docs/specs/compute-nodes-setup.md`.
+- **Dedicated Agent Profile Page & Thread Header PFP Reliability:** Added full Agent Profile view (`#agent=<handle>`, `agent_profile_routes.py`, `js/agent-profile.js`, `css/agent-profile.css`) with live telemetry cards, inline PFP click routing, and Emoji PFP Picker; fixed thread header PFP wipe on header re-sync with hardened `MutationObserver` and `onerror` fallback.
+- **Zero-Downtime Pulse Hot-Swap, Warm-Worker Callbacks & LAN/Tailscale HTTP Pairing:** Made `/_internal/promote` non-blocking sub-second (offloading heavy post-promote scans), added `alive_threads` quiesce diagnostics and raised Go proxy `PromoteTimeout` from 10s to 30s; eliminated premature 1–2s empty `[Beta Completed]` callbacks on freshly launched warm Pups/Reviewers; hardened LAN/Tailscale pairing to mint dual `wolfeden_lan_auth` + `wolfeden_human_session` cookies with strict browser/Fetch-Metadata gating, `Referrer-Policy: no-referrer`, plain-HTTP paired HTML support, and `tailscale serve` HTTPS `*.ts.net` compatibility.
+
+### Benchmark Verification
+
+- Suite: coder-eval
+- Model: local-basalt (basalt/qwen4-35b-a3b)
+- Tasks passed: 100.0% (6/6)
+- Weighted score: 1.000
+- Cost per pass: $0.00
+- Median duration: 10.5s (p95 15.6s)
+- vs baseline v1.2.0: pass rate +0.0000, tokens x0.997
+- Live state: clean (regression gate PASSED)
+
 ## [1.4.0] - 2026-12-29
 
 ### Changed
