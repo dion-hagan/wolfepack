@@ -129,6 +129,7 @@ import update_tx as _update_tx  # noqa: E402  # wp-3qi.6: A/B update-transaction
 import seat_guard as _seat_guard  # noqa: E402
 import disabled_stack_guard as _disabled_stack_guard  # noqa: E402
 import callback_wiring as _callback_wiring  # noqa: E402
+import agent_profile_routes as _agent_profile_routes  # noqa: E402  # wp-3s5: GET /api/agents/<handle>/profile
 _lan_spillover_probe_fn = None  # wp-1j5.15: injectable LAN health probe seam for hermetic tests (None = production)
 _lan_spillover_registry_path = None  # wp-1j5.15: injectable remote-nodes registry path seam for hermetic tests (None = production default)
 ROOT = HERE.parent.parent
@@ -25508,6 +25509,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 self._json(200, {"meta": meta, "items": items, "total": total})
                 return
         if _avatar_routes.handle_get_avatar(self, path, parts, query, srv=sys.modules[__name__]):
+            return
+        if _agent_profile_routes.handle_get_agent_profile(self, path, parts, query, srv=sys.modules[__name__]):
             return
         if path == "/api/providers" and len(parts) == 2:
             refresh = query.get("refresh", [""])[0].strip().lower() in ("1", "true", "yes")
