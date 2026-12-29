@@ -127,11 +127,11 @@
     {
       slug: "kv-thrash-risk",
       term: "KV Thrash Risk",
-      aliases: ["Slot 2 KV Thrash", "basalt_kv_thrash"],
+      aliases: ["Slot 2 KV Thrash", "basalt_kv_thrash"], // copy-hygiene:allow (glossary search alias)
       category: "Inference & GPU Metrics",
       short_def: "When too many parallel local workers fight over the same GPU VRAM KV-cache pool, evicting each other's context and causing constant prompt re-reads across every running worker.",
       where_seen: "Performance -> Fleet Scaling & KV Thrash Telemetry charts (click Expand (⤢) or any chart frame for the full-screen Chart Lightbox with tooltips & 0-N agent scale), What-If Fleet Playground, and Basalt local Pup cap warnings.",
-      rule_of_thumb: "On a 32 GB RTX 5090 running Qwen4 via Basalt, the safe cap is 4 concurrent local Pups (SAFE_BASALT_PUP_CAP = 4). Spill overflow to OpenRouter instead. Unavailable KV Hit % / tok/s display — while active agent counts stay plotted.",
+      rule_of_thumb: "On a 32 GB local GPU running Qwen4 via Basalt, the safe cap is 4 concurrent local Pups (SAFE_BASALT_PUP_CAP = 4). Spill overflow to OpenRouter instead. Unavailable KV Hit % / tok/s display — while active agent counts stay plotted.",
       see_also: ["kv-cache", "slot-cap", "spillover"]
     },
     {
@@ -191,7 +191,7 @@
       category: "Inference & GPU Metrics",
       short_def: "Compressing model weights from 16-bit numbers into smaller 4-bit or 8-bit formats so a large model fits in local GPU VRAM and runs much faster with minimal quality loss.",
       where_seen: "Local Basalt/vLLM model names (e.g., qwen4-35b-a3b-nvfp4).",
-      why_matters: "NVFP4 on Blackwell GPUs (RTX 5090) lets a 35B model run fast with room left over for 4 parallel KV-cache slots.",
+      why_matters: "NVFP4 on Blackwell GPUs lets a 35B model run fast with room left over for 4 parallel KV-cache slots.",
       see_also: ["moe-active-parameters", "vram-oom", "basalt-vllm"]
     },
     {
@@ -208,7 +208,7 @@
       term: "VRAM & OOM",
       aliases: ["VRAM", "OOM", "Out of Memory"],
       category: "Inference & GPU Metrics",
-      short_def: "VRAM is your GPU's dedicated memory (e.g., 32 GB on an RTX 5090) holding model weights + KV cache. OOM means it ran out of VRAM, causing a crash or forced CPU offload that tanks tok/s.",
+      short_def: "VRAM is your GPU's dedicated memory (e.g., 32 GB on a local GPU) holding model weights + KV cache. OOM means it ran out of VRAM, causing a crash or forced CPU offload that tanks tok/s.",
       where_seen: "Hardware Scan in Smart Pack Advisor, local Basalt/vLLM logs.",
       see_also: ["kv-cache", "slot-cap", "quantization"]
     },
@@ -771,7 +771,7 @@
       term: "Engine Mode Presets",
       aliases: ["Quality Basalt", "Performance vLLM"],
       category: "Harness & Workflow Primitives",
-      short_def: "Two mutually exclusive local RTX 5090 GPU presets: Quality (Basalt on :8085, 256k context, 2B+1R / safe <=4 slots) for deep context and Performance (vLLM on :8100, 64k context, continuous batching, 5–6 concurrent Pups / 5B+2R within --max-num-seqs 8) for high-throughput parallel batches.",
+      short_def: "Two mutually exclusive local GPU presets: Quality (Basalt on :8085, 256k context, 2B+1R / safe <=4 slots) for deep context and Performance (vLLM on :8100, 64k context, continuous batching, 5–6 concurrent Pups / 5B+2R within --max-num-seqs 8) for high-throughput parallel batches.",
       where_seen: "Tasks & Beads Cockpit, Performance -> GPU / Basalt Concurrency panel segmented toggle, GET/POST /api/fleet/engine-mode.",
       see_also: ["basalt-vllm", "graceful-engine-swap-swap-hold", "64k-context-guardrail"]
     },
@@ -780,7 +780,7 @@
       term: "Graceful Engine Swap & Swap Hold",
       aliases: ["/api/fleet/engine-mode"],
       category: "Harness & Workflow Primitives",
-      short_def: "The VRAM-safe state machine that drains in-flight local Pups, holds an exclusive swap_hold lock so Basalt and vLLM never double-load 32 GB VRAM, verifies free VRAM (>=26-28 GiB), starts and probes the target engine, and rolls back automatically on failure.",
+      short_def: "The VRAM-safe state machine that drains in-flight local Pups, holds an exclusive swap_hold lock so Basalt and vLLM never double-load the full VRAM pool, verifies free VRAM (>=26-28 GiB), starts and probes the target engine, and rolls back automatically on failure.",
       where_seen: "Cockpit & Performance live transition badge (Draining / Swapping), POST /api/fleet/engine-mode (allowlisted for action-cards).",
       see_also: ["engine-mode-presets", "low-spend-auto-vllm-coupling", "vram-oom"]
     },
@@ -908,9 +908,9 @@
     {
       slug: "local-rtx-5090-pups-crawled-to-a-halt",
       category: "Speed, Local GPU & Performance",
-      question: "Why did my local RTX 5090 Pups suddenly crawl to a halt?",
+      question: "Why did my local GPU Pups suddenly crawl to a halt?",
       quick_fix: "Check how many local Basalt Pups are running simultaneously and drop your **Local Pup Cap** back to **4** in **Command → Performance → GPU / Basalt Concurrency & What-If Playground**. Let overflow tasks spill to OpenRouter (`qwen4` / `deepseek` / `glm`).",
-      answer_md: "**Why this happens:** **Slot 2 KV Thrash** (see [Glossary: KV Thrash Risk](glossary.md#kv-thrash-risk)). More than 4 concurrent Pups on a 32 GB GPU fight over the same KV-cache VRAM pool, evicting each other's context and forcing constant prompt re-reads across *all* workers.\n\n**How to avoid it next time:** Keep `allow_unsafe_basalt_cap` **off** and configure a low-cost OpenRouter spillover chain (`qwen4 → deepseek → glm`, ~$0.03/task) for bursts above 4 parallel workers.",
+      answer_md: "**Why this happens:** **KV thrash risk** (see [Glossary: KV Thrash Risk](glossary.md#kv-thrash-risk)). More than 4 concurrent Pups on a 32 GB GPU fight over the same KV-cache VRAM pool, evicting each other's context and forcing constant prompt re-reads across *all* workers.\n\n**How to avoid it next time:** Keep `allow_unsafe_basalt_cap` **off** and configure a low-cost OpenRouter spillover chain (`qwen4 → deepseek → glm`, ~$0.03/task) for bursts above 4 parallel workers.",
       tags: ["gpu", "basalt", "kv-thrash"]
     },
     {

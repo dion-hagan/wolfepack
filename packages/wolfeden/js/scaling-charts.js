@@ -731,7 +731,7 @@
     const isFleet = axisMode === "total_fleet";
     const ceilingNote = isFleet
       ? "<strong>10-agent cap</strong> marks the workstation-wide concurrency ceiling across local + cloud agents."
-      : "<strong>2B/2R Basalt ceiling (4 slots)</strong> marks the safe RTX 5090 local concurrency cap (2 Builders + 2 Reviewers) before KV thrash spikes.";
+      : "<strong>2B/2R Basalt ceiling (4 slots)</strong> marks the safe local GPU concurrency cap (2 Builders + 2 Reviewers) before KV thrash spikes.";
     return "<ul>"
       + "<li><strong>Buckets &amp; sample size (n=...):</strong> Each X-axis bucket groups completed runs by peak overlapping concurrency (switch between <strong>Basalt Slots</strong> and <strong>Total Fleet Agents</strong> live).</li>"
       + "<li><strong>Done % (green) vs. Failed + Stopped % (red):</strong> Healthy concurrency keeps Done % high and Failed + Stopped % well below the dashed <strong>25% redline</strong>.</li>"

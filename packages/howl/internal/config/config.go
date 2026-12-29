@@ -95,7 +95,7 @@ const (
 
 // DefaultLocalBasaltMaxConcurrent is how many local-basalt Pups may run at once
 // before `howl run` queues or spills new runs over to OpenRouter. Four fits the
-// RTX 5090's Slot 2 KV cache without thrashing it (2 Builders + 2 Reviewers).
+// local GPU's Slot 2 KV cache without thrashing it (2 Builders + 2 Reviewers).
 const DefaultLocalBasaltMaxConcurrent = 4
 
 // DefaultLocalBasaltMaxBuilders caps concurrent local-basalt Builder Pups (role

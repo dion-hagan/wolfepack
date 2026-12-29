@@ -24,7 +24,7 @@ Security invariants
 
 Routes
 ------
-``GET    /api/remote-nodes``                  list sanitized nodes + spend-lock flag + M4 Pro template
+``GET    /api/remote-nodes``                  list sanitized nodes + spend-lock flag + default LAN template
 ``POST   /api/remote-nodes``                  add/upsert a ``lan_compute`` node
 ``POST   /api/remote-nodes/probe``            SSRF-safe probe for an unsaved draft URL
 ``PATCH  /api/remote-nodes/<node_id>``        edit or toggle ``enabled`` on a ``lan_compute`` node
@@ -92,11 +92,11 @@ _CLIENT_LOCATIONS: frozenset[str] = frozenset({
     _reg.LOCATION_LAN,
 })
 
-# wp-1j5.16: canonical context-size presets for LAN Compute (Apple M4 Pro · 48 GB).
+# wp-1j5.16: canonical context-size presets for LAN Compute (48 GB class nodes).
 # Each preset includes per-slot math (total // 2 for llama.cpp 2-slot config).
 CONTEXT_PRESETS: list[dict[str, Any]] = [
     {"value": 32_768, "label": "32K", "short_label": "32K", "per_slot_2": 16_384, "hint": "Fast & cool"},
-    {"value": 65_536, "label": "64K · Recommended", "short_label": "64K", "per_slot_2": 32_768, "hint": "Balanced default for M4 Pro 48GB"},
+    {"value": 65_536, "label": "64K · Recommended", "short_label": "64K", "per_slot_2": 32_768, "hint": "Balanced default for 48GB nodes"},
     {"value": 98_304, "label": "96K", "short_label": "96K", "per_slot_2": 49_152, "hint": "Roomier context"},
     {"value": 131_072, "label": "128K", "short_label": "128K", "per_slot_2": 65_536, "hint": "Heavy KV — watch RAM at 2 slots"},
     {"value": 196_608, "label": "192K", "short_label": "192K", "per_slot_2": 98_304, "hint": "1-slot recommended on 48GB"},
@@ -119,6 +119,9 @@ _FORBIDDEN_SECRET_KEYS = frozenset({
     "access_token",
 })
 
+# copy-hygiene:allow-start (reference LAN hardware default; the exact profile
+# text is pinned by tests/test_wp_pi2_1_hardware_agnostic_presets.py and
+# tests/test_wp_1j5_12_lan_compute_ui_api.py — wp-pi2.4 copy-hygiene gate)
 DEFAULT_M4_PROFILE: dict[str, Any] = {
     "node_kind": _reg.NODE_CLASS_LAN_COMPUTE,
     "node_class": _reg.NODE_CLASS_LAN_COMPUTE,
@@ -132,6 +135,7 @@ DEFAULT_M4_PROFILE: dict[str, Any] = {
     "api_surfaces": ["openai"],
     "cost_tier": "$0 LAN",
 }
+# copy-hygiene:allow-end
 
 # wp-pi2.1: backward-compatible alias — DEFAULT_M4_PROFILE is still exported.
 DEFAULT_PROFILE = DEFAULT_M4_PROFILE
@@ -143,6 +147,7 @@ SLOT_SPLIT_ENGINES: frozenset[str] = frozenset({
 })
 
 # wp-pi2.1: hardware-neutral starter preset catalog for Compute Nodes UI.
+# copy-hygiene:allow-start (starter preset catalog: reference hardware examples)
 HARDWARE_PRESETS: list[dict[str, Any]] = [
     {
         "id": "custom",
@@ -228,6 +233,7 @@ HARDWARE_PRESETS: list[dict[str, Any]] = [
         "hardware_profile": "LM Studio",
     },
 ]
+# copy-hygiene:allow-end
 
 
 def compute_memory_advisory(
@@ -552,7 +558,7 @@ def _extract_props(raw_bytes: bytes, node_max_slots: int | None = None) -> tuple
 
     Returns (live_context_length, live_total_slots, live_per_slot_ctx).
 
-    Real llama.cpp /props contract (probed against the Apple M4 Pro llama-server
+    Real llama.cpp /props contract (probed against the reference LAN llama-server
     launched with ``-c 65536 -np 2``): ``default_generation_settings.n_ctx`` is
     ALREADY the per-slot context (n_ctx_total / total_slots), and ``total_slots``
     carries the slot count. That server reports

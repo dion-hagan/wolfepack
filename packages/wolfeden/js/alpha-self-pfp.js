@@ -1677,7 +1677,7 @@
         doc,
         "span",
         "",
-        "ComfyUI runs only when local Basalt is idle (RTX 5090 protection) and always calls POST /free afterward to release VRAM. Loopback, RFC1918 LAN, and Tailscale IPs only."
+        "ComfyUI runs only when local Basalt is idle (local GPU protection) and always calls POST /free afterward to release VRAM. Loopback, RFC1918 LAN, and Tailscale IPs only."
       ));
       panel.appendChild(note);
 

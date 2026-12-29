@@ -1,5 +1,7 @@
 # M4 MacBook LAN Compute Node Setup Guide
 
+> **Canonical guide note (v1.5.0, `wp-pi2.4`):** the hardware-neutral **Bring Your Own Compute (Local & LAN) Setup Guide** now lives at [`docs/specs/compute-nodes-setup.md`](compute-nodes-setup.md). This document is preserved as the **Apple M4 Pro · 48 GB Reference Hardware Example** for that unified pool — all historical M4 details below remain accurate for this profile. Launcher note: `scripts/compute-server.py` (hardware-neutral) replaces `scripts/m4-lan-server.py`, which is kept only as a thin backward-compatible wrapper.
+
 - **Bead:** `wp-1j5.11` (P1, parent epic `wp-1j5`)
 - **Default / Primary Target Profile:** **Apple M4 Pro · 48 GB unified memory** (`Qwen4-35B-A3B` 4-bit, `65536`–`98304` context, `--max-slots 2`)
 - **Role:** Secondary LAN inference node (macOS Apple Silicon; primary target M4 Pro 48 GB, portable across 32–64 GB unified memory) paired with the primary Windows RTX 5090 host (Basalt `:8085`)

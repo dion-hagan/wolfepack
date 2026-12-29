@@ -6,7 +6,7 @@ import (
 )
 
 // Turn-budget defaults & hard safety ceiling for Builder Pups (wp-vvg.5,
-// wp-8zf.3). Local RTX 5090 Basalt runs cost $0 and carry a 256k context
+// wp-8zf.3). Local GPU Basalt runs cost $0 and carry a 256k context
 // window, so Builder Pups get 80 turns by default (eliminating the 30/45/50
 // partial cutoff cliff on 1-3 file briefs). OpenRouter Cloud Flash Builders
 // (qwen4/deepseek/glm, 128k-262k context) get 70, so a Basalt builder that

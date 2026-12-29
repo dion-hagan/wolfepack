@@ -2727,7 +2727,7 @@ def build_fleet_snapshot(
             "severity": "critical",
             "message": (
                 f"{active_basalt_count} live Basalt Pups exceed the configured slot cap {cap}; "
-                "Slot 2 KV thrash is happening now."
+                "KV cache thrash is happening now."
             ),
         })
     if active_basalt_builders > max_basalt_builders:
@@ -3369,7 +3369,7 @@ def simulate_fleet_scenario(
             "code": "kv_thrash",
             "message": (
                 f"Basalt cap {basalt_cap} with {split['basalt_pups']} local Pup(s) past slot "
-                f"{SAFE_BASALT_PUP_CAP}: throughput multiplied by {kv_factor} (Slot 2 KV thrash)."
+                f"{SAFE_BASALT_PUP_CAP}: throughput multiplied by {kv_factor} (KV cache thrash)."
             ),
         })
     if will_exhaust_before_reset:

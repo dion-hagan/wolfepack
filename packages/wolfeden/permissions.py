@@ -6057,7 +6057,7 @@ def _is_safe_source_index_call(tokens, *, proj=None, cwd=None) -> bool:
     """True for ``python [-B] <canonical source-index.py> [safe flags] <target>``.
 
     The portable cross-project invocation (wp-4y0.46 / brg_441cbfedb4): a Pup
-    or Alpha working inside a Halo / BeatStash / any non-WolfePack fence can
+    or Alpha working inside a Halo / my-app / any non-WolfePack fence can
     run the installed wolfepack repo's own read-only indexer on files INSIDE
     its own fence. The script token must resolve exactly to
     :func:`_canonical_source_index_script`; flags are limited to
@@ -6138,7 +6138,7 @@ def _preset_match_python_dev(parsed_segments, *, project=None, cwd=None) -> bool
             continue
         # wp-4y0.46: the canonical absolute path of the installed repo's own
         # source-index.py — the portable cross-project invocation (a Pup in a
-        # Halo / BeatStash worktree has no relative scripts/source-index.py).
+        # Halo / my-app worktree has no relative scripts/source-index.py).
         # Validated exactly like the relative form: safe flags only, every
         # target in-fence, no secrets; look-alikes fail closed.
         if _source_index_script_token_is_canonical(script):

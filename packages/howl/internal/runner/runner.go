@@ -1819,7 +1819,7 @@ func Run(opts Options) (Result, error) {
 				spilloverReason = SpilloverReasonVLLMCapReached
 			}
 			if strings.EqualFold(strings.TrimSpace(opts.Role), "reviewer") {
-				// First try $0 lan_compute (M4 Pro 48GB, <=2 slots, non-P0/security)
+				// First try $0 lan_compute (LAN node, <=2 slots, non-P0/security)
 				// before falling back to $0 helium (native agy). Never spill routine
 				// local-basalt reviews to paid glm-pro (wp-vvg.8).
 				lanRes := SelectLANComputeSpillover(LANSpilloverRequest{
@@ -1869,8 +1869,8 @@ func Run(opts Options) (Result, error) {
 					opts.MaxTurns = ResolveRunMaxTurnsWithMode(opts.MaxTurns, opts.MaxTurnsExplicit, opts.Effort, opts.Role, opts.Model, opts.PermissionMode)
 				}
 			} else {
-				// Try $0 lan_compute (Apple M4 Pro 48GB, <=2 slots, non-P0/security)
-				// automatically when 5090 Basalt slots are full before touching helium/OpenRouter.
+				// Try $0 lan_compute (LAN Compute node, <=2 slots, non-P0/security)
+				// automatically when local Basalt slots are full before touching helium/OpenRouter.
 				lanRes := SelectLANComputeSpillover(LANSpilloverRequest{
 					RunsDir:       paths.RunsDir,
 					RunID:         opts.RunID,
@@ -2372,7 +2372,7 @@ func applyModelTransportMeta(meta *Meta, model string) {
 		meta.Transport = "lan_compute"
 		meta.BillingSource = "local"
 		// wp-pi2.2: hardware-neutral label — a $0 lan_compute node is not always
-		// an Apple M4. Billing stays "local" ($0) exactly as before.
+		// one specific machine model. Billing stays "local" ($0) exactly as before.
 		meta.BillingLabel = "LAN Compute ($0)"
 		return
 	}
