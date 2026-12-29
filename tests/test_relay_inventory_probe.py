@@ -24,10 +24,10 @@ SCRIPT = ROOT / "scripts" / "relay-inventory-probe.py"
 ARTIFACT = ROOT / "docs" / "specs" / "inventory" / "runpod-rtx5090.yaml"
 MEMO = ROOT / "docs" / "specs" / "inventory" / "wp-1j5-6-seam-reconciliation.md"
 
-# The wp-1j5.6 artifact's locked counts (120 = 52+30+19+10+9 §7.2 records).
-# Phase 2 legitimately changes these — update the test in that PR, not silently.
+# Updated 2026-12-29 by the $0 G0-A/B RunPod public docs verification pass (wp-9jw).
+# 120 = 52+30+19+10+9 §7.2 records; observed stays strictly 0 until G2 live pod checks.
 EXPECTED_TOTAL = 120
-EXPECTED_COUNTS = {"documented": 18, "observed": 0, "inferred": 47, "unverified": 55}
+EXPECTED_COUNTS = {"documented": 38, "observed": 0, "inferred": 28, "unverified": 54}
 EXPECTED_BLOCKERS = 12  # G0-A×5, G0-B×4, G0-C×3 — all pending until live checks run
 
 

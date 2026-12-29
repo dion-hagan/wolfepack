@@ -1,22 +1,24 @@
 # docs/specs/inventory/runpod-rtx5090.yaml
 # Reproducible tenant-visible interface inventory (spec §7, brg_cc9ad2298e) — RunPod RTX 5090.
 # Built with scripts/relay-inventory-probe.py --init, filled in the wp-1j5.6 Phase 1 documented pass (beads B1/B2/B9).
-# Agent: Claude (Torin wp-1j5.6 Pup). Pass date: 2026-12-22.
+# Updated 2026-12-29 by Cedar (Torin wp-1j5 G0-A/B Pup) with $0 verified public docs (G0-A rates/storage/egress, G0-B Linux engine parity ladder, wp-9jw API key tiers).
+# Agent: Cedar (Torin wp-1j5 G0-A/B Pup). Pass date: 2026-12-29.
 #
-# PASS DESCRIPTION (honesty — wp-1j5.6 dispatch + spec §7.1):
-#   * Zero fields marked `observed`: Phase 1 is hermetic — no pod creation, no live provider API calls, no web reads, no fabricated command output. Every live check remains pending in g0_verification_plan with its exact sanitized command (G0-A rates/storage/egress/alarm, G0-B engine parity, G0-C data policy).
-#   * documented = pinned by an accepted contract/spec decision (evidence cites it).
-#   * inferred   = spec §4.1/§7.3 hypothesis bands (training-era knowledge; the spec marks them verify-at-G0-A). Pending live confirmation.
+# PASS DESCRIPTION (honesty — wp-1j5.6 dispatch + spec §7.1 + G0-A/B $0 pass):
+#   * Zero fields marked `observed`: ZERO spend, ZERO pods created, ZERO live RunPod API calls, ZERO secrets. Every live/pod-boot check remains pending in g0_verification_plan (G0-A live query, G0-B/G2 pod boot & canary, G0-C data policy).
+#   * documented = pinned by an accepted contract/spec decision OR verified official public RunPod/Basalt Linux docs (evidence cites source + 2026-12-29 pass).
+#   * inferred   = spec §4.1/§7.3 hypothesis bands pending live confirmation.
 #   * unverified = nothing citable this pass.
 #   * Redaction: the fail-closed scan (probe --validate) rejects API keys, bearer tokens, emails, private/loopback IPs+hostnames and UUIDs. Secrets appear only as env-var references (e.g. RUNPOD_API_KEY), never literals. Zero tenant identifiers.
-# Related: docs/specs/inventory/wp-1j5-6-seam-reconciliation.md (B9 seam memo),
+# Related: docs/specs/inventory/g0-ab-runpod-verification.md (G0-A/B & wp-9jw report),
+#          docs/specs/inventory/wp-1j5-6-seam-reconciliation.md (B9 seam memo),
 #          docs/specs/rented-5090-inference-pilot-spec.md (wp-1j5.4).
 
 provider: 'runpod'
 gpu: 'RTX 5090 32GB (Blackwell sm_120)'
 pilot_context: 'wp-1j5.4 -> wp-1j5.3 Mode-1 relay stepping stone'
-verified_by: 'Claude (Torin wp-1j5.6 Pup)'
-verified_at: '2026-12-22'
+verified_by: 'Cedar (Torin wp-1j5 G0-A/B Pup)'
+verified_at: '2026-12-29'
 
 # §7.2 control_plane
 control_plane:
@@ -24,18 +26,18 @@ control_plane:
   auth:
     # auth mechanism(s) the provider exposes (data + control plane)
     mechanism:
-      value: 'Pilot contract: per-project bearer API key over TLS 1.2+ for the data plane; separate account-level control-plane credential held only by humans (never dispatched to Pups). Provider-side key mechanics pending G0-D.'
+      value: 'Pilot contract: per-project bearer API key over TLS 1.2+ for the data plane; separate account-level control-plane credential held only by humans (never dispatched to Pups). RunPod Console (Settings -> API Keys) exposes 3 master tiers: All, Read Only, Restricted. CLI auth uses runpodctl doctor (writes ~/.runpod/config.toml) or RUNPOD_API_KEY env var (takes precedence). Live key creation pending G0-D.'
       status: 'documented'
-      evidence: 'docs/specs/rented-5090-inference-pilot-spec.md §2.4/§3.4 (accepted wp-1j5.4 spec).'
-      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
-      verified_at: '2026-12-22'
+      evidence: 'docs/specs/rented-5090-inference-pilot-spec.md §2.4/§3.4; docs.runpod.io/get-started/credentials (verified 2026-12-29, $0 public docs pass).'
+      verified_by: 'Cedar (Torin wp-1j5 G0-A/B Pup) — $0 public docs pass'
+      verified_at: '2026-12-29'
     # key scopes/split between data plane and control plane
     key_scopes:
-      value: 'Per-project data-plane key scopes; relay_opt_in default-deny per project; control-plane credential account-level and human-only.'
+      value: 'wp-9jw official API key tiers: All (full read/write), Read Only (blocks ALL mutations at gateway; sufficient for runpodctl pod list, gpu list, billing & inventory polling), Restricted (granular per-API None/Restricted/Read-Write/Read Only and per-Serverless endpoint scoping). Critical finding: public docs do NOT split pod:create from pod:stop/terminate (Pod mutations share Read/Write scope) -> Two-Key Human-Held Split: Key 1 Read Only (inventory/ledger polling, $0 spend capability); Key 2 Restricted Pods Read/Write (held exclusively by Dion until G2/Phase 4 wp-1j5.9 CEO sign-off).'
       status: 'documented'
-      evidence: 'Spec §2.4/§3.3 (zero cross-project leakage); wp-1j5.3 bead acceptance (.wolfepack/coop.yaml strict opt-in contract).'
-      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
-      verified_at: '2026-12-22'
+      evidence: 'docs.runpod.io/get-started/credentials (verified 2026-12-29, $0 public docs pass); docs/specs/inventory/g0-ab-runpod-verification.md; Spec §2.4/§3.3.'
+      verified_by: 'Cedar (Torin wp-1j5 G0-A/B Pup) — $0 public docs pass'
+      verified_at: '2026-12-29'
     # how keys are rotated (incl. teardown rotation)
     rotation_procedure:
       value: 'Rotate/invalidate the data-plane key at teardown; close the ledger with final accrual; audit lines carry a key fingerprint, never the key. Provider-side rotation procedure pending G0-D.'
@@ -105,32 +107,32 @@ control_plane:
   stop_terminate:
     # what stop does to billing, disk, volume
     stop_semantics:
-      value: 'Hypothesis: stop halts GPU billing and keeps the volume (warm-volume burst reuse); live confirmation pending.'
-      status: 'inferred'
-      evidence: 'Spec §7.3 CP-STOP; G0-A-5.'
-      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
-      verified_at: '2026-12-22'
+      value: 'Documented: stop halts GPU billing (on-demand per-second); pod container & volume disks double from $0.10/GB-month (running) to $0.20/GB-month (stopped). Persistent Network Volumes remain $0.07-$0.09/GB-month whether attached/running or stopped. Live stop timing pending G2.'
+      status: 'documented'
+      evidence: 'Official RunPod pricing docs (verified 2026-12-29, $0 public docs pass); docs/specs/inventory/g0-ab-runpod-verification.md.'
+      verified_by: 'Cedar (Torin wp-1j5 G0-A/B Pup) — $0 public docs pass'
+      verified_at: '2026-12-29'
     # what terminate releases
     terminate_semantics:
-      value: 'Hypothesis: terminate releases everything (GPU billing + storage).'
-      status: 'inferred'
-      evidence: 'Spec §7.3 CP-STOP; G0-A-5.'
-      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
-      verified_at: '2026-12-22'
+      value: 'Documented: terminate releases GPU billing and pod container/volume disk storage billing (unlike stop, which doubles disk rate to $0.20/GB-month). Persistent Network Volumes continue billing at $0.07-$0.09/GB-month until explicitly deleted.'
+      status: 'documented'
+      evidence: 'Official RunPod pricing docs (verified 2026-12-29, $0 public docs pass); docs/specs/inventory/g0-ab-runpod-verification.md.'
+      verified_by: 'Cedar (Torin wp-1j5 G0-A/B Pup) — $0 public docs pass'
+      verified_at: '2026-12-29'
     # the exact point GPU billing halts
     billing_stop_point:
-      value: 'Assumed: GPU billing halts at stop; storage may continue — provider-specific confirmation needed; drives the stop-vs-terminate policy (open question Q2).'
-      status: 'inferred'
-      evidence: 'Spec §4.1 billing-granularity row; §3.6; §7.3 CP-STOP.'
-      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
-      verified_at: '2026-12-22'
+      value: 'Documented: on-demand pods billed per second; GPU billing halts on stop, while pod container/volume disk rate doubles to $0.20/GB-month (vs $0.10/GB-month running). Terminate releases pod disk billing. Drives idle-stop vs terminate policy (Q2); live stop timing proof pending G2.'
+      status: 'documented'
+      evidence: 'Official RunPod pricing docs (verified 2026-12-29, $0 public docs pass); Spec §4.1/§3.6.'
+      verified_by: 'Cedar (Torin wp-1j5 G0-A/B Pup) — $0 public docs pass'
+      verified_at: '2026-12-29'
     # data kept after stop; deletion policy
     data_retention_after_stop:
-      value: 'Assumed: volume data persists across stop (warm-volume reuse); deletion policy pending docs.'
-      status: 'inferred'
-      evidence: 'Spec §7.3 CP-VOLUME persistence_across_stop; G0-A-5.'
-      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
-      verified_at: '2026-12-22'
+      value: 'Documented: pod volume disk persists across stop at $0.20/GB-month (released on terminate); persistent Network Volumes (NFS) persist independently at $0.07-$0.09/GB-month ($0.05/GB-month above 1 TB) whether attached or stopped.'
+      status: 'documented'
+      evidence: 'Official RunPod pricing docs (verified 2026-12-29, $0 public docs pass); Spec §7.3 CP-VOLUME.'
+      verified_by: 'Cedar (Torin wp-1j5 G0-A/B Pup) — $0 public docs pass'
+      verified_at: '2026-12-29'
     # warm-start behaviour after stop
     restart_warmth:
       value: null
@@ -172,11 +174,11 @@ control_plane:
   volume_storage:
     # volume storage $/GB-month
     pricing_per_gb_month:
-      value: 'Assumed ~$0.10/GB-month; live confirmation pending G0-A-2.'
-      status: 'inferred'
-      evidence: 'Spec §4.1 storage row; §7.3 CP-VOLUME (~50GB volume ≈ $5/mo ≈ $0.50 per 3-day pilot).'
-      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
-      verified_at: '2026-12-22'
+      value: 'Network Volumes (persistent NFS): $0.07-$0.09/GB-month billed hourly whether attached/running or stopped (volume discount down to $0.05/GB-month above 1 TB). Pod Container & Volume Disks: $0.10/GB-month running, $0.20/GB-month stopped.'
+      status: 'documented'
+      evidence: 'Official RunPod pricing docs (verified 2026-12-29, $0 public docs pass); docs/specs/inventory/g0-ab-runpod-verification.md.'
+      verified_by: 'Cedar (Torin wp-1j5 G0-A/B Pup) — $0 public docs pass'
+      verified_at: '2026-12-29'
     # mount path inside the pod
     mount_path:
       value: null
@@ -193,11 +195,11 @@ control_plane:
       verified_at: ''
     # volume persistence across stop/terminate
     persistence_across_stop:
-      value: 'Hypothesis: volumes persist across stop (same CP-STOP/CP-VOLUME basis); pending confirmation.'
-      status: 'inferred'
-      evidence: 'Spec §7.3 CP-VOLUME; G0-A-5.'
-      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
-      verified_at: '2026-12-22'
+      value: 'Documented: Network Volumes (NFS) persist across stop and terminate at $0.07-$0.09/GB-month until deleted; pod volume disks persist across stop at $0.20/GB-month and are released on terminate.'
+      status: 'documented'
+      evidence: 'Official RunPod pricing docs (verified 2026-12-29, $0 public docs pass); Spec §7.3 CP-VOLUME.'
+      verified_by: 'Cedar (Torin wp-1j5 G0-A/B Pup) — $0 public docs pass'
+      verified_at: '2026-12-29'
     # snapshot/backup support
     snapshot_support:
       value: null
@@ -281,11 +283,11 @@ control_plane:
       verified_at: ''
     # API-key roles/scopes granularity
     api_key_roles:
-      value: 'Pilot needs per-project scoped data-plane keys plus a separate account-level control credential; provider granularity pending G0-D.'
-      status: 'inferred'
-      evidence: 'Spec §2.4 control/data-plane split; §3.4.'
-      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
-      verified_at: '2026-12-22'
+      value: 'RunPod Console (Settings -> API Keys) offers 3 master tiers: All, Read Only (blocks all mutations at gateway), Restricted (per-API None/Restricted/Read-Write/Read Only and per-Serverless endpoint scoping). Public docs do NOT separate pod:create from pod:stop/terminate — Pod mutations share Read/Write scope -> Two-Key Human-Held Split (wp-9jw).'
+      status: 'documented'
+      evidence: 'docs.runpod.io/get-started/credentials (verified 2026-12-29, $0 public docs pass); docs/specs/inventory/g0-ab-runpod-verification.md.'
+      verified_by: 'Cedar (Torin wp-1j5 G0-A/B Pup) — $0 public docs pass'
+      verified_at: '2026-12-29'
     # audit log availability for the tenant
     audit_log_availability:
       value: null
@@ -341,25 +343,25 @@ control_plane:
   pricing_usage:
     # community-cloud hourly rate for the GPU
     hourly_rate_community:
-      value: 'Assumed band $0.59–0.99/hr, plan on $0.69–0.89 (community); live confirmation pending G0-A-1 — the spec marks all rates training-era and verify-at-G0-A.'
-      status: 'inferred'
-      evidence: 'Spec §4.1 rate table (WebSearch was unavailable at spec time); §7.3 CP-PRICING; R2 staleness risk.'
-      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
-      verified_at: '2026-12-22'
+      value: 'Starts around $0.69/GPU-hr (vetted independent hosts), billed per second on on-demand pods (matches rented_node_lifecycle.DEFAULT_HOURLY_RATE_USD = 0.69). Live gpuTypes region stock/price query pending G0-A-1/G2.'
+      status: 'documented'
+      evidence: 'Official RunPod pricing docs (verified 2026-12-29, $0 public docs pass); docs/specs/inventory/g0-ab-runpod-verification.md.'
+      verified_by: 'Cedar (Torin wp-1j5 G0-A/B Pup) — $0 public docs pass'
+      verified_at: '2026-12-29'
     # secure-cloud/attested hourly rate
     hourly_rate_secure:
-      value: 'Assumed band $0.89–1.29/hr (secure/attested); pending G0-A-1 (secureCloud flag).'
-      status: 'inferred'
-      evidence: 'Spec §4.1 rate table; §7.3 CP-PRICING.'
-      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
-      verified_at: '2026-12-22'
+      value: 'Around $1.39/GPU-hr (partner data centers), billed per second (~2.01x Community Cloud). Live gpuTypes region stock/price query pending G0-A-1/G2.'
+      status: 'documented'
+      evidence: 'Official RunPod pricing docs (verified 2026-12-29, $0 public docs pass); docs/specs/inventory/g0-ab-runpod-verification.md.'
+      verified_by: 'Cedar (Torin wp-1j5 G0-A/B Pup) — $0 public docs pass'
+      verified_at: '2026-12-29'
     # per-second vs per-minute billing
     billing_granularity:
-      value: 'Assumed per-second billing while running; provider-specific confirmation pending.'
-      status: 'inferred'
-      evidence: 'Spec §4.1 billing-granularity row; G0-A-5.'
-      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
-      verified_at: '2026-12-22'
+      value: 'On-demand pods billed per second; Network Volumes billed hourly ($0.07-$0.09/GB-month).'
+      status: 'documented'
+      evidence: 'Official RunPod pricing docs (verified 2026-12-29, $0 public docs pass); docs/specs/inventory/g0-ab-runpod-verification.md.'
+      verified_by: 'Cedar (Torin wp-1j5 G0-A/B Pup) — $0 public docs pass'
+      verified_at: '2026-12-29'
     # usage/cost API existence and shape
     usage_api:
       value: 'Hypothesis: a usage/cost API exists (§7.3 CP-PRICING); shape pending; feeds ledger accrual (60s polling while running, §3.6).'
@@ -383,18 +385,18 @@ control_plane:
       verified_at: ''
     # storage $/GB-month (duplicate of volume, keep both)
     storage_pricing:
-      value: '~$0.10/GB-month assumed; pending G0-A-2.'
-      status: 'inferred'
-      evidence: 'Spec §4.1 storage row; §7.3 CP-VOLUME.'
-      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
-      verified_at: '2026-12-22'
+      value: 'Network Volumes (persistent NFS): $0.07-$0.09/GB-month ($0.05/GB-month above 1 TB), billed hourly attached or stopped. Pod Container & Volume Disks: $0.10/GB-month running, $0.20/GB-month stopped.'
+      status: 'documented'
+      evidence: 'Official RunPod pricing docs (verified 2026-12-29, $0 public docs pass); docs/specs/inventory/g0-ab-runpod-verification.md.'
+      verified_by: 'Cedar (Torin wp-1j5 G0-A/B Pup) — $0 public docs pass'
+      verified_at: '2026-12-29'
     # egress $/GB
     egress_pricing:
-      value: 'Assumed band $0–0.10/GB; pilot payload is tiny (token streams + diffs, ≪1GB/task) so egress is noise (<$1/pilot).'
-      status: 'inferred'
-      evidence: 'Spec §4.1 egress row; §4.4 sensitivity; G0-A-3.'
-      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
-      verified_at: '2026-12-22'
+      value: '$0.00/GB data ingress and egress on standard Pod connections (no per-GB bandwidth penalty for pulling .basalt/HF model weights or returning completions).'
+      status: 'documented'
+      evidence: 'Official RunPod pricing docs (verified 2026-12-29, $0 public docs pass); docs/specs/inventory/g0-ab-runpod-verification.md.'
+      verified_by: 'Cedar (Torin wp-1j5 G0-A/B Pup) — $0 public docs pass'
+      verified_at: '2026-12-29'
     # spot/interruptible pricing and risk
     spot_or_interruptible_options:
       value: null
@@ -453,11 +455,11 @@ data_plane:
       verified_at: '2026-12-22'
     # parity with the local Basalt Anthropic surface
     parity_with_local_basalt:
-      value: null
-      status: 'unverified'
-      evidence: 'G0-B pending (Basalt-Linux vs vLLM fallback ladder §3.5); measured with the §5.2 canary suite (G0-B-4).'
-      verified_by: ''
-      verified_at: ''
+      value: 'Documented Tier 1 Native Basalt Linux (jesdga95/basalt) exposes BOTH native OpenAI (/v1/chat/completions, /v1/models) AND native Anthropic (/v1/messages, /v1/messages/count_tokens) APIs plus bin/basalt doctor & bin/basalt serve --config basalt_config.json. Tier 2 vLLM Linux (v0.12/v0.13+) exposes OpenAI /v1/chat/completions. Live §5.2 canary suite parity check pending G2.'
+      status: 'documented'
+      evidence: 'Basalt Linux release docs (jesdga95/basalt, verified 2026-12-29, $0 public docs pass); docs/specs/inventory/g0-ab-runpod-verification.md.'
+      verified_by: 'Cedar (Torin wp-1j5 G0-A/B Pup) — $0 public docs pass'
+      verified_at: '2026-12-29'
   # streaming: {sse_support, cancellation_semantics, client_disconnect_aborts}
   streaming:
     # SSE streaming support
@@ -626,11 +628,11 @@ data_plane:
         verified_at: '2026-12-22'
     # measured deltas if the fallback engine is used
     fallback_engine_deltas:
-      value: 'Expected deltas if the vLLM fallback is taken: no dflash2 drafter / no ple prompt lookup, vLLM default KV format, Anthropic surface via the compat router; lower tok/s and different cache behavior — measure, never assume (§3.5).'
-      status: 'inferred'
-      evidence: 'spec §3.5 ladder row 2; §5.2/§5.3 thresholds.'
-      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
-      verified_at: '2026-12-22'
+      value: 'Documented G0-B Linux Engine Parity Ladder (RTX 5090 sm_120): Tier 1 Native Basalt Linux (jesdga95/basalt; prebuilt x86-64 releases + CMake/Ninja; glibc 2.38+, GCC 13+ if building, Driver R580+, CUDA 13 cuBLAS; unified .basalt NVFP4+MXFP4/MXFP8+MoE tiering; native OpenAI + Anthropic APIs). Tier 2 vLLM Linux (v0.12/v0.13+; CUDA 12.8+ sm_120 CUTLASS + FlashInfer; --quantization modelopt_fp4, --kv-cache-dtype fp8_e4m3, --enable-chunked-prefill; OpenAI /v1/chat/completions). Tier 3 SGLang Linux (requires sgl-kernel compiled for sm_120). Live parity deltas pending G2.'
+      status: 'documented'
+      evidence: 'Basalt Linux release docs (jesdga95/basalt) & vLLM/SGLang sm_120 docs (verified 2026-12-29, $0 public docs pass); docs/specs/inventory/g0-ab-runpod-verification.md.'
+      verified_by: 'Cedar (Torin wp-1j5 G0-A/B Pup) — $0 public docs pass'
+      verified_at: '2026-12-29'
 
 # §7.2 request_path_topology
 request_path_topology:
@@ -695,18 +697,18 @@ request_path_topology:
   runtime:
     # CUDA version in the pod image
     cuda_version:
-      value: 'CUDA 13-generation image required (matches the local cuBLAS 13 requirement); exact version pending G0-B-2 on the pod.'
-      status: 'inferred'
-      evidence: 'spec §4.1 CUDA/runtime row; scripts/start-basalt.ps1:174-197.'
-      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
-      verified_at: '2026-12-22'
+      value: 'Tier 1 Native Basalt Linux requires CUDA 13 (cuBLAS runtime) + NVIDIA Driver R580+. G2 host risk: if a RunPod host exposes CUDA 12.8 only, automatically drop to Tier 2 vLLM Linux (v0.12/v0.13+, CUDA 12.8+ sm_120 CUTLASS + FlashInfer). Exact pod version pending G2 nvidia-smi.'
+      status: 'documented'
+      evidence: 'Basalt Linux release docs (jesdga95/basalt) & vLLM sm_120 docs (verified 2026-12-29, $0 public docs pass); docs/specs/inventory/g0-ab-runpod-verification.md.'
+      verified_by: 'Cedar (Torin wp-1j5 G0-A/B Pup) — $0 public docs pass'
+      verified_at: '2026-12-29'
     # cuBLAS version
     cublas_version:
-      value: 'cuBLAS 13 required beside the binary or on PATH; pod version pending G0-B-2.'
-      status: 'inferred'
-      evidence: 'scripts/start-basalt.ps1:174-197; spec §4.1.'
-      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
-      verified_at: '2026-12-22'
+      value: 'Tier 1 Native Basalt Linux requires CUDA 13 cuBLAS runtime + NVIDIA Driver R580+; fallback Tier 2 vLLM runs on CUDA 12.8+. Exact pod version pending G2.'
+      status: 'documented'
+      evidence: 'Basalt Linux release docs (jesdga95/basalt, verified 2026-12-29, $0 public docs pass); scripts/start-basalt.ps1:174-197.'
+      verified_by: 'Cedar (Torin wp-1j5 G0-A/B Pup) — $0 public docs pass'
+      verified_at: '2026-12-29'
     # GPU driver version
     driver:
       value: null
@@ -716,11 +718,11 @@ request_path_topology:
       verified_at: ''
     # OS image (Linux assumed for cloud pods)
     os_image:
-      value: 'Linux assumed (cloud GPU pods are effectively always Linux — spec §3.5 R1); exact image pending G0-B-2.'
-      status: 'inferred'
-      evidence: 'spec §3.5; G0-B-2.'
-      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
-      verified_at: '2026-12-22'
+      value: 'Linux x86-64: Tier 1 Native Basalt Linux provides prebuilt Linux x86-64 releases (GitHub Releases) and native CMake+Ninja build; requires glibc 2.38+ (GCC 13+ if building). Exact RunPod image tag pending G2.'
+      status: 'documented'
+      evidence: 'Basalt Linux release docs (jesdga95/basalt, verified 2026-12-29, $0 public docs pass); docs/specs/inventory/g0-ab-runpod-verification.md.'
+      verified_by: 'Cedar (Torin wp-1j5 G0-A/B Pup) — $0 public docs pass'
+      verified_at: '2026-12-29'
   # gpu: {model, vram_gb, sm_arch, measured_utilization_source}
   gpu:
     # GPU model
@@ -867,25 +869,25 @@ billing_attribution:
   cost_fields:
     # GPU-hours cost field
     gpu_hours:
-      value: 'GPU-hours cost at verified rates (community assumed $0.69–0.89/hr); feeds the §4.2 hours-affordable math (~$20 budget ≈ 22-29h at the assumed band).'
-      status: 'inferred'
-      evidence: 'spec §4.1/§4.2; G0-A-1.'
-      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
-      verified_at: '2026-12-22'
+      value: 'Community Cloud $0.69/GPU-hr ($18.00 breaker = 90% of $20 cap -> ~26.0 GPU-hrs, or ~25.5 hrs after 50 GB Network Volume/disk cushion). Secure Cloud $1.39/GPU-hr (~2.01x; $18.00 breaker -> ~12.9 GPU-hrs; 2-4 hr pilot = $2.78-$5.56 compute + <$0.10 storage, leaving $12+ reserve headroom). Spend remains strictly locked until wp-9jw + Phase 4 wp-1j5.9.'
+      status: 'documented'
+      evidence: 'Official RunPod pricing docs (verified 2026-12-29, $0 public docs pass); docs/specs/inventory/g0-ab-runpod-verification.md.'
+      verified_by: 'Cedar (Torin wp-1j5 G0-A/B Pup) — $0 public docs pass'
+      verified_at: '2026-12-29'
     # storage cost field
     storage:
-      value: 'Volume storage assumed ~$0.10/GB-month (~50GB ≈ $0.50 per 3-day pilot).'
-      status: 'inferred'
-      evidence: 'spec §4.2 storage row; §7.3 CP-VOLUME; G0-A-2.'
-      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
-      verified_at: '2026-12-22'
+      value: 'Network Volumes (persistent NFS): $0.07-$0.09/GB-month ($0.05/GB-month above 1 TB), billed hourly attached or stopped. Pod Container & Volume Disks: $0.10/GB-month running, $0.20/GB-month stopped.'
+      status: 'documented'
+      evidence: 'Official RunPod pricing docs (verified 2026-12-29, $0 public docs pass); docs/specs/inventory/g0-ab-runpod-verification.md.'
+      verified_by: 'Cedar (Torin wp-1j5 G0-A/B Pup) — $0 public docs pass'
+      verified_at: '2026-12-29'
     # egress cost field
     egress:
-      value: 'Egress assumed $0–0.10/GB; payload ≪1GB/task → noise (<$1/pilot).'
-      status: 'inferred'
-      evidence: 'spec §4.1 egress row; §4.4 sensitivity; G0-A-3.'
-      verified_by: 'Claude (Torin wp-1j5.6 Pup) — documented pass'
-      verified_at: '2026-12-22'
+      value: '$0.00/GB ingress and egress on standard Pod connections (no per-GB bandwidth penalty for pulling weights or returning completions).'
+      status: 'documented'
+      evidence: 'Official RunPod pricing docs (verified 2026-12-29, $0 public docs pass); docs/specs/inventory/g0-ab-runpod-verification.md.'
+      verified_by: 'Cedar (Torin wp-1j5 G0-A/B Pup) — $0 public docs pass'
+      verified_at: '2026-12-29'
     # snapshot cost field
     snapshot:
       value: null
