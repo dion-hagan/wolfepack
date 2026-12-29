@@ -21,6 +21,7 @@ Zero-dependency Python 3.13 compiler that transforms `docs/wiki/*.md` and
 from __future__ import annotations
 
 import argparse
+import hashlib
 import html
 import importlib.util
 import json
@@ -1515,8 +1516,36 @@ def _discover_concepts_catalog(
     return groups, concepts
 
 
+# wp-643.26: content-hash cache busting for `/static` CSS/JS assets. `site/server.py`
+# serves them with `Cache-Control: public, max-age=86400`, so every rendered page
+# appends `?v=<sha256 prefix>` computed from the asset bytes at build time: browsers
+# and CDNs pick up updates immediately while unchanged assets stay cached.
+# `build_site()` populates the module-level cache from the static dir before any
+# page renders; `_static_asset_url()` degrades to the bare path when unknown.
+_STATIC_ASSET_HASH_LEN = 12
+_STATIC_ASSET_HASHES: dict[str, str] = {}
+
+
+def _compute_static_asset_hashes(static_dir: pathlib.Path) -> dict[str, str]:
+    """Map each static `*.css` / `*.js` filename to a short SHA-256 content hash."""
+    hashes: dict[str, str] = {}
+    if static_dir.is_dir():
+        for asset_file in sorted(static_dir.iterdir()):
+            if asset_file.is_file() and asset_file.suffix.lower() in (".css", ".js"):
+                digest = hashlib.sha256(asset_file.read_bytes()).hexdigest()
+                hashes[asset_file.name] = digest[:_STATIC_ASSET_HASH_LEN]
+    return hashes
+
+
+def _static_asset_url(name: str) -> str:
+    """`/static/<name>` with a `?v=<content hash>` suffix when the hash is known."""
+    base = f"/static/{name}"
+    digest = _STATIC_ASSET_HASHES.get(name)
+    return f"{base}?v={digest}" if digest else base
+
+
 def _theme_boot_script() -> str:
-    return '<script src="/static/theme-init.js"></script>'
+    return f'<script src="{_static_asset_url("theme-init.js")}"></script>'
 
 
 def _render_shell(
@@ -1535,11 +1564,14 @@ def _render_shell(
     robots_meta: str = "",
     extra_scripts: tuple[str, ...] = (),
 ) -> str:
+    # wp-643.26: top-nav labels stay short so the desktop header sits on ONE crisp
+    # single line down to the 1180px hamburger breakpoint. The full "Engineering
+    # Blog" label lives on in the footer nav, breadcrumbs and page titles.
     nav_items = [
         ("home", "Overview", "/"),
         ("benchmarks", "Benchmarks", "/#benchmarks"),
         ("architecture", "Architecture", "/#architecture"),
-        ("blog", "Engineering Blog", "/blog"),
+        ("blog", "Blog", "/blog"),
         ("docs", "Docs", "/docs"),
         ("concepts", "Concepts", "/docs/concepts"),
         ("founder", "Founder", "/founder"),
@@ -1583,6 +1615,10 @@ def _render_shell(
         for src in extra_scripts
     )
 
+    # wp-643.26: cache-busted static asset URLs (?v=<sha256 content prefix>).
+    styles_href = _static_asset_url("styles.css")
+    app_src = _static_asset_url("app.js")
+
     return f"""<!doctype html>
 <html lang="en" data-theme="dark">
 <head>
@@ -1606,7 +1642,7 @@ def _render_shell(
   <link rel="icon" href="/favicon.ico" sizes="any">
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
   {_theme_boot_script()}
-  <link rel="stylesheet" href="/static/styles.css">
+  <link rel="stylesheet" href="{styles_href}">
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to content</a>
@@ -1660,7 +1696,7 @@ def _render_shell(
       </nav>
     </div>
   </footer>
-  <script src="/static/app.js" defer></script>{extra_scripts_html}
+  <script src="{app_src}" defer></script>{extra_scripts_html}
 </body>
 </html>
 """
@@ -2919,7 +2955,7 @@ def _render_concept_page(
     """
 
     scripts: tuple[str, ...] = (
-        ("/static/concepts.js",) if concept.visual_kind == "interactive" else ()
+        (_static_asset_url("concepts.js"),) if concept.visual_kind == "interactive" else ()
     )
     page_html = _render_shell(
         title=f"{concept.title} — WolfePack Concepts",
@@ -3112,7 +3148,10 @@ def _verify_output(
         if path.suffix.lower() == ".html":
             for attr_url in re.findall(r'(?:src|href)="([^"]+)"', content):
                 if attr_url.startswith(("/assets/", "/static/")):
-                    disk_target = out_dir / attr_url.lstrip("/")
+                    # wp-643.26: cache-busting query strings (?v=<hash>) are part of
+                    # the URL, not the path — check the file the path resolves to.
+                    asset_path = attr_url.split("?", 1)[0].lstrip("/")
+                    disk_target = out_dir / asset_path
                     if not disk_target.is_file():
                         missing_assets.append(f"{rel} -> {attr_url}")
                 elif attr_url.startswith("/") and not attr_url.startswith("//"):
@@ -3157,6 +3196,11 @@ def build_site(
 
     if not wiki_dir.is_dir():
         raise FileNotFoundError(f"Wiki directory not found: {wiki_dir}")
+
+    # wp-643.26: hash the static assets BEFORE any page renders so every emitted
+    # /static/*.css|*.js reference carries its ?v=<sha256 prefix> cache buster.
+    global _STATIC_ASSET_HASHES
+    _STATIC_ASSET_HASHES = _compute_static_asset_hashes(static_dir)
 
     posts, docs, route_map = _discover_wiki_catalog(wiki_dir)
     concept_groups, concepts = _discover_concepts_catalog(concepts_dir)

@@ -178,11 +178,13 @@ a:hover {
   border-bottom: 1px solid var(--border);
 }
 
+/* wp-643.26: every header child is nowrap + shrink-proof so the desktop header
+ * always sits on ONE crisp single line down to the 1180px hamburger breakpoint. */
 .header-inner {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: 12px;
   min-height: 68px;
 }
 
@@ -195,6 +197,7 @@ a:hover {
   font-weight: 700;
   letter-spacing: -0.015em;
   flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .brand:hover {
@@ -220,6 +223,7 @@ a:hover {
   display: flex;
   flex-direction: column;
   line-height: 1.1;
+  white-space: nowrap;
 }
 
 .brand-name {
@@ -238,7 +242,7 @@ a:hover {
 .nav-links {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   list-style: none;
   margin: 0;
   padding: 0;
@@ -249,8 +253,9 @@ a:hover {
   text-decoration: none;
   font-size: 0.92rem;
   font-weight: 500;
-  padding: 8px 12px;
+  padding: 8px 10px;
   border-radius: var(--radius-sm);
+  white-space: nowrap;
   transition: background-color 140ms ease, color 140ms ease;
 }
 
@@ -264,6 +269,12 @@ a:hover {
   display: flex;
   align-items: center;
   gap: 10px;
+  flex-shrink: 0;
+}
+
+.header-cta {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .theme-toggle {
@@ -279,6 +290,8 @@ a:hover {
   font-size: 0.78rem;
   cursor: pointer;
   min-height: 38px;
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
 }
 
@@ -299,6 +312,7 @@ a:hover {
   background: var(--surface);
   color: var(--text);
   cursor: pointer;
+  flex-shrink: 0;
 }
 
 /* Buttons */
@@ -2123,6 +2137,37 @@ details[open] > .toc-summary .toc-chevron {
   color: var(--sage);
 }
 
+/* wp-643.26: hamburger breakpoint raised 1024px -> 1180px. The 7-link desktop
+ * nav + brand + theme toggle + CTA need the full 1180px container to stay on one
+ * crisp line; below that the nav collapses into the drawer exactly as before.
+ * Only these nav rules moved — the 1024px page-grid rules below are untouched. */
+@media (max-width: 1180px) {
+  .nav-toggle {
+    display: inline-flex;
+  }
+  .site-nav {
+    display: none;
+    position: absolute;
+    top: 68px;
+    left: 0;
+    right: 0;
+    background: var(--bg-elevated);
+    border-bottom: 1px solid var(--border);
+    padding: 14px 24px;
+    box-shadow: var(--shadow-md);
+  }
+  .site-nav.is-open {
+    display: block;
+  }
+  .nav-links {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .nav-links a {
+    padding: 9px 12px;
+  }
+}
+
 /* Responsive Breakpoints: iPad & Mobile */
 @media (max-width: 1140px) {
   .doc-layout {
@@ -2170,30 +2215,6 @@ details[open] > .toc-summary .toc-chevron {
   }
   .search-results-panel {
     grid-template-columns: 1fr;
-  }
-  .nav-toggle {
-    display: inline-flex;
-  }
-  .site-nav {
-    display: none;
-    position: absolute;
-    top: 68px;
-    left: 0;
-    right: 0;
-    background: var(--bg-elevated);
-    border-bottom: 1px solid var(--border);
-    padding: 14px 24px;
-    box-shadow: var(--shadow-md);
-  }
-  .site-nav.is-open {
-    display: block;
-  }
-  .nav-links {
-    flex-direction: column;
-    align-items: stretch;
-  }
-  .nav-links a {
-    padding: 11px 12px;
   }
   .founder-hero {
     padding: 40px 0 48px;
