@@ -1058,6 +1058,7 @@
         img.alt = "";
         img.setAttribute("aria-hidden", "true");
         img.setAttribute("loading", "lazy");
+        img.setAttribute("decoding", "async");
         img.setAttribute("data-aspfp-img-handle", handle);
         img.addEventListener("error", function () {
           _imgFailed.add(handle);

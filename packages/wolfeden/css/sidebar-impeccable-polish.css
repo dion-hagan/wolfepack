@@ -1,0 +1,419 @@
+/* ============================================================================
+ * WolfeDen Sidebar Impeccable Polish (wp-l4a.7 / CEO request brg_c66424e02a)
+ *
+ * Modular, 100% theme-safe polish layer covering:
+ *   - Larger, generously readable left-sidebar PFPs (36px top-level, 26px child)
+ *   - Unclipped presence rings on portrait avatars (.has-aspfp-img)
+ *   - Accessibility (WCAG AA focus-visible, contrast, reduced-motion)
+ *   - Performance (compositor-only working pulse, layout/style containment)
+ *   - Theming parity (semantic var tokens + color-mix only; Dark & Light)
+ *   - Responsive targets (24px+ desktop WCAG 2.5.8, 44px+ mobile touch)
+ *
+ * Strict token policy: ZERO literal color values and ZERO external URLs.
+ * ========================================================================= */
+
+/* ---------------------------------------------------------------------------
+ * 1. Larger Sidebar Portraits & Clean Row Rhythm
+ * ------------------------------------------------------------------------- */
+html[data-layout="team-den"] .td-avatar-wrap,
+html[data-layout="team-den"] .epfp-sidebar-avatar {
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+  border-radius: 10px;
+  margin-right: 10px;
+  flex-shrink: 0;
+  border: 1px solid var(--border-strong);
+  background: var(--td-elev-2, var(--surface-2));
+  box-sizing: border-box;
+}
+
+html[data-layout="team-den"] .td-avatar-monogram {
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1;
+}
+
+html[data-layout="team-den"] .td-avatar-monogram.is-epfp-emoji,
+html[data-layout="team-den"] .epfp-sidebar-avatar.is-emoji,
+html[data-layout="team-den"] .epfp-roster-emoji {
+  font-size: 19px;
+  line-height: 1;
+}
+
+html[data-layout="team-den"] .session-item {
+  min-height: 46px;
+  padding-top: 7px;
+  padding-bottom: 7px;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+/* Child Beta / Pup rows */
+html[data-layout="team-den"] .tree-children .td-avatar-wrap,
+html[data-layout="team-den"] .tree-children .epfp-sidebar-avatar {
+  width: 26px;
+  height: 26px;
+  min-width: 26px;
+  border-radius: 8px;
+  margin-right: 8px;
+}
+
+html[data-layout="team-den"] .tree-children .td-avatar-monogram {
+  font-size: 10.5px;
+  line-height: 1;
+}
+
+html[data-layout="team-den"] .tree-children .td-avatar-monogram.is-epfp-emoji,
+html[data-layout="team-den"] .tree-children .epfp-sidebar-avatar.is-emoji {
+  font-size: 15px;
+  line-height: 1;
+}
+
+html[data-layout="team-den"] .tree-children .session-item {
+  min-height: 36px;
+  padding-top: 5px;
+  padding-bottom: 5px;
+}
+
+/* Classic-mode slight uplift for readable sidebar emoji/initial avatars */
+html:not([data-layout="team-den"]) .epfp-sidebar-avatar {
+  width: 26px;
+  height: 26px;
+  min-width: 26px;
+  border-radius: 8px;
+  margin-right: 8px;
+  font-size: 11px;
+}
+
+html:not([data-layout="team-den"]) .epfp-sidebar-avatar.is-emoji {
+  font-size: 15px;
+}
+
+/* ---------------------------------------------------------------------------
+ * 2. Unclipped Presence Rings on Portrait Avatars
+ * ------------------------------------------------------------------------- */
+.td-avatar-wrap.has-aspfp-img {
+  overflow: visible !important;
+  border-radius: 999px !important;
+  border-color: transparent !important;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--border-strong) 80%, transparent);
+}
+
+.td-avatar-wrap.has-aspfp-img > .aspfp-img,
+.epfp-sidebar-avatar.has-aspfp-img > .aspfp-img,
+.has-aspfp-img > .aspfp-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 20%;
+  border-radius: 999px;
+  display: block;
+  pointer-events: none;
+}
+
+html[data-layout="team-den"] .td-presence-ring {
+  position: absolute;
+  z-index: 2;
+  right: -2px;
+  bottom: -2px;
+  width: 11px;
+  height: 11px;
+  border-radius: 999px;
+  border: 2px solid var(--td-sidebar, var(--surface));
+  background: var(--muted);
+  box-sizing: border-box;
+  pointer-events: none;
+}
+
+html[data-layout="team-den"] .tree-children .td-presence-ring {
+  width: 9px;
+  height: 9px;
+  right: -2px;
+  bottom: -2px;
+  border-width: 1.5px;
+}
+
+/* ---------------------------------------------------------------------------
+ * 3. Performance: Compositor-Friendly Working Pulse (no box-shadow loop)
+ * ------------------------------------------------------------------------- */
+html[data-layout="team-den"] .td-presence-ring.state-online {
+  background: var(--ok);
+}
+
+html[data-layout="team-den"] .td-presence-ring.state-working {
+  background: var(--claude, var(--accent));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--claude, var(--accent)) 32%, transparent);
+  animation: none;
+}
+
+html[data-layout="team-den"] .td-presence-ring.state-working::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border-radius: 999px;
+  border: 1.5px solid color-mix(in srgb, var(--claude, var(--accent)) 72%, transparent);
+  opacity: 0;
+  transform: scale(0.85);
+  pointer-events: none;
+  animation: tdPresenceRingCompositor 1.8s ease-out infinite;
+}
+
+html[data-layout="team-den"] .td-presence-ring.state-blocked {
+  background: var(--danger);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--danger) 30%, transparent);
+}
+
+html[data-layout="team-den"] .td-presence-ring.state-idle {
+  background: var(--dim);
+  opacity: 0.78;
+}
+
+@keyframes tdPresenceRingCompositor {
+  0% {
+    opacity: 0.75;
+    transform: scale(0.85);
+  }
+  70% {
+    opacity: 0;
+    transform: scale(1.65);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.65);
+  }
+}
+
+/* Containment and smooth touch scrolling for sidebar lists */
+#appSidebar .session-list,
+#appSidebar .inbox-sidebar-list,
+#projectRail .project-rail-list {
+  contain: layout style;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+
+/* Subtle themed scrollbars */
+#appSidebar .session-list::-webkit-scrollbar,
+#appSidebar .inbox-sidebar-list::-webkit-scrollbar,
+#projectRail .project-rail-list::-webkit-scrollbar {
+  width: 6px;
+}
+
+#appSidebar .session-list::-webkit-scrollbar-thumb,
+#appSidebar .inbox-sidebar-list::-webkit-scrollbar-thumb,
+#projectRail .project-rail-list::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--border-strong) 75%, transparent);
+  border-radius: 999px;
+}
+
+#appSidebar .session-list::-webkit-scrollbar-track,
+#appSidebar .inbox-sidebar-list::-webkit-scrollbar-track,
+#projectRail .project-rail-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* ---------------------------------------------------------------------------
+ * 4. Theming Parity Overrides (Dark & Warm Parchment Light, semantic tokens)
+ * ------------------------------------------------------------------------- */
+html[data-layout="team-den"] .td-hub-shortcuts {
+  border-bottom-color: color-mix(in srgb, var(--border) 90%, transparent);
+}
+
+html[data-layout="team-den"] .td-hub-badge,
+html[data-layout="team-den"] .td-filters-active-badge {
+  background: var(--claude, var(--accent));
+  color: var(--bg);
+}
+
+html[data-theme="light"][data-layout="team-den"] .td-hub-badge,
+html[data-layout="team-den"] body.theme-light .td-hub-badge,
+html[data-theme="light"][data-layout="team-den"] .td-filters-active-badge,
+html[data-layout="team-den"] body.theme-light .td-filters-active-badge {
+  background: var(--accent, var(--claude));
+  color: var(--surface-2, var(--bg));
+}
+
+html[data-layout="team-den"] #cockpitHealthStrip.td-cockpit-popover-open {
+  box-shadow: 0 14px 36px color-mix(in srgb, var(--text) 16%, transparent);
+}
+
+html[data-layout="team-den"] .msg-agent.kind-beta_callback > .md {
+  border-left-color: color-mix(in srgb, var(--ok) 58%, transparent);
+}
+
+html[data-layout="team-den"] .msg-agent.kind-mention_consult > .md {
+  border-left-color: color-mix(in srgb, var(--accent-2, var(--accent)) 58%, transparent);
+}
+
+html[data-theme="light"][data-layout="team-den"] #tdFiltersToggleBtn,
+html[data-layout="team-den"] body.theme-light #tdFiltersToggleBtn,
+html[data-theme="light"][data-layout="team-den"] .td-pane-back-btn,
+html[data-layout="team-den"] body.theme-light .td-pane-back-btn,
+html[data-theme="light"][data-layout="team-den"] .td-hub-btn,
+html[data-layout="team-den"] body.theme-light .td-hub-btn {
+  color: var(--text);
+  border-color: var(--border-strong);
+  background: var(--td-elev, var(--surface));
+}
+
+html[data-theme="light"][data-layout="team-den"] #tdFiltersToggleBtn:hover,
+html[data-theme="light"][data-layout="team-den"] #tdFiltersToggleBtn[aria-expanded="true"],
+html[data-layout="team-den"] body.theme-light #tdFiltersToggleBtn:hover,
+html[data-layout="team-den"] body.theme-light #tdFiltersToggleBtn[aria-expanded="true"],
+html[data-theme="light"][data-layout="team-den"] .td-pane-back-btn:hover,
+html[data-layout="team-den"] body.theme-light .td-pane-back-btn:hover,
+html[data-theme="light"][data-layout="team-den"] .td-pane-jump-pill:hover,
+html[data-layout="team-den"] body.theme-light .td-pane-jump-pill:hover {
+  background: var(--td-elev-2, var(--hover));
+  border-color: color-mix(in srgb, var(--text) 34%, transparent);
+}
+
+html[data-theme="light"][data-layout="team-den"] #tdFiltersResetBtn,
+html[data-layout="team-den"] body.theme-light #tdFiltersResetBtn,
+html[data-theme="light"][data-layout="team-den"] .td-pane-jump-pill,
+html[data-layout="team-den"] body.theme-light .td-pane-jump-pill {
+  color: var(--muted);
+  border-color: var(--border-strong);
+}
+
+html[data-theme="light"][data-layout="team-den"] .td-pane-back-bar,
+html[data-layout="team-den"] body.theme-light .td-pane-back-bar {
+  border-bottom-color: var(--border);
+}
+
+/* ---------------------------------------------------------------------------
+ * 5. Accessibility: Focus-Visible, Contrast & Reduced Motion
+ * ------------------------------------------------------------------------- */
+#projectRail :is(button, a, [tabindex]):focus-visible,
+#appSidebar :is(button, a, input, select, [tabindex]):focus-visible,
+.td-sidebar-section-toggle:focus-visible {
+  outline: 2px solid var(--accent, var(--claude));
+  outline-offset: 2px;
+}
+
+/* Strengthen low-contrast tiny metadata text toward WCAG AA >= 4.5:1 */
+html[data-layout="team-den"] .td-section-count,
+html[data-layout="team-den"] .td-filters-hint,
+html[data-layout="team-den"] .td-roster-empty,
+html[data-layout="team-den"] .td-roster-footer,
+html[data-theme="light"][data-layout="team-den"] .td-filters-hint,
+html[data-layout="team-den"] body.theme-light .td-filters-hint {
+  color: var(--muted);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-layout="team-den"] .td-presence-ring.state-working::after {
+    animation: none;
+    opacity: 0.55;
+    transform: scale(1);
+  }
+
+  html[data-layout="team-den"] .td-hub-btn,
+  html[data-layout="team-den"] #tdFiltersToggleBtn,
+  html[data-layout="team-den"] #tdFiltersResetBtn,
+  html[data-layout="team-den"] .td-filters-chevron,
+  html[data-layout="team-den"] .td-pane-back-btn,
+  html[data-layout="team-den"] .td-pane-jump-pill,
+  #appSidebar .epfp-avatar.is-editable {
+    transition: none;
+    transform: none;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+ * 6. Responsive Targets & Zero Horizontal Overflow
+ * ------------------------------------------------------------------------- */
+#projectRail,
+#appSidebar,
+#appSidebar .threads-sidebar-controls,
+#appSidebar .session-list,
+#appSidebar .inbox-sidebar-list {
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: hidden;
+  box-sizing: border-box;
+}
+
+#appSidebar .session-item .session-main,
+#appSidebar .session-item .session-title-row,
+#appSidebar .session-item .session-title,
+#appSidebar .session-item .session-preview,
+#appSidebar .session-item .session-meta {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* WCAG 2.5.8 minimum >= 24x24px on Desktop */
+#sidebarThemeToggle,
+#mobileThemeToggle {
+  min-height: 28px;
+  min-width: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+#appSidebar .td-sidebar-section-toggle,
+#appSidebar .td-pane-jump-pill,
+#appSidebar .hearth-pill-btn,
+#appSidebar .cmd-trigger,
+#appSidebar .filter-toggle-btn,
+#appSidebar .pack-mode-btn,
+#appSidebar .btn-icon,
+#appSidebar .nav-tab,
+#projectRail .rail-tile {
+  min-height: 24px;
+  min-width: 24px;
+  box-sizing: border-box;
+}
+
+#appSidebar .td-hub-btn,
+#appSidebar #tdFiltersToggleBtn,
+#appSidebar #tdFiltersResetBtn,
+#appSidebar .td-pane-back-btn,
+#appSidebar .search-input,
+#appSidebar .filter-select,
+#appSidebar .pack-select {
+  min-height: 28px;
+  box-sizing: border-box;
+}
+
+/* Comfortable >= 44px touch targets on mobile & coarse pointers */
+@media (max-width: 768px), (pointer: coarse) {
+  #sidebarThemeToggle,
+  #mobileThemeToggle,
+  #appSidebar .hearth-pill-btn,
+  #appSidebar .td-hub-btn,
+  #appSidebar #tdFiltersToggleBtn,
+  #appSidebar #tdFiltersResetBtn,
+  #appSidebar .td-pane-back-btn,
+  #appSidebar .td-pane-jump-pill,
+  #appSidebar .td-sidebar-section-toggle,
+  #appSidebar .search-input,
+  #appSidebar .filter-select,
+  #appSidebar .pack-select,
+  #appSidebar .cmd-trigger,
+  #appSidebar .filter-toggle-btn,
+  #appSidebar .pack-mode-btn,
+  #appSidebar .btn-icon,
+  #appSidebar .btn-new,
+  #appSidebar .nav-tab,
+  #projectRail .rail-tile {
+    min-height: 44px;
+    min-width: 44px;
+  }
+
+  html[data-layout="team-den"] .session-item {
+    min-height: 48px;
+  }
+
+  html[data-layout="team-den"] .tree-children .session-item {
+    min-height: 44px;
+  }
+}

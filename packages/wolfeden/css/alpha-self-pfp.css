@@ -516,12 +516,18 @@
   font-size: 0 !important;
 }
 
+/* Preserve unclipped presence rings on sidebar portrait avatars (wp-l4a.7). */
+.td-avatar-wrap.has-aspfp-img {
+  overflow: visible !important;
+}
+
 .aspfp-img {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;
+  object-position: center 20%;
   border-radius: 999px;
   display: block;
   pointer-events: none;
