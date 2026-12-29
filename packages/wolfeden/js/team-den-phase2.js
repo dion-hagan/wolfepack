@@ -882,6 +882,16 @@
       const wantCls = "td-presence-ring state-" + presence;
       if (ringEl && ringEl.className !== wantCls) ringEl.className = wantCls;
     }
+
+    // wp-l4a.13 (Bridge brg_bc03dad65b): the injected wrap is the card's
+    // canonical PFP — alpha-self-pfp.js stamps the generated portrait and the
+    // data-aspfp-handle hover hook onto its monogram. Mark the row so
+    // sidebar-impeccable-polish.css can hide the duplicate .epfp-sidebar-avatar
+    // rendered by buildSessionButton and lay the wrap out inline (Den Lead
+    // card geometry) instead of stacking it above .session-row-1.
+    if (avatarWrap && itemBtn.classList && typeof itemBtn.classList.add === "function") {
+      itemBtn.classList.add("td-has-canonical-avatar");
+    }
   }
 
   function createCollapsibleSection(doc, key, title, count, collapsedMap, storage, extraBtn) {

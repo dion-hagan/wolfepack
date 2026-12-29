@@ -93,6 +93,83 @@ html:not([data-layout="team-den"]) .epfp-sidebar-avatar.is-emoji {
 }
 
 /* ---------------------------------------------------------------------------
+ * 1b. One PFP per session card (wp-l4a.13 / Bridge brg_bc03dad65b)
+ *
+ * decorateRowPresence (team-den-phase2.js) injects .td-avatar-wrap into every
+ * #sessionList row while index.html buildSessionButton already renders
+ * .epfp-sidebar-avatar inside .session-row-1 — two PFPs per card in Team Den.
+ * The wrap is the canonical avatar: alpha-self-pfp.js stamps the generated
+ * portrait and the data-aspfp-handle hover hook onto its monogram, so the
+ * duplicate .epfp-sidebar-avatar (emoji / initials only) hides instead. Zero
+ * DOM loss — the node stays in the document — and the hide is Team-Den
+ * scoped, so Classic keeps its single .epfp-sidebar-avatar untouched. The
+ * .td-has-canonical-avatar class stamped beside the wrap works without :has()
+ * support; the :has() fallback covers any decorated row the class has not
+ * reached yet.
+ * ------------------------------------------------------------------------- */
+
+/* Hide the duplicate sidebar PFP; the decorated wrap is the single avatar.
+ * Kept as two separate rules so browsers without :has() never discard the
+ * class-stamped selector. */
+html[data-layout="team-den"] .session-item.td-has-canonical-avatar .epfp-sidebar-avatar {
+  display: none;
+}
+
+html[data-layout="team-den"] .session-item:has(.td-avatar-wrap) .epfp-sidebar-avatar {
+  display: none;
+}
+
+/* Lay the wrap out inline beside the title row (Den Lead card geometry)
+ * instead of stacking it above .session-row-1 in the column layout: the wrap
+ * (36px / 26px child rows, 10px / 8px right margin) and .session-row-1 share
+ * the first centered line; preview and row-2 keep their own full-width
+ * indented lines. */
+html[data-layout="team-den"] .session-item.td-has-canonical-avatar {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 0;
+}
+
+html[data-layout="team-den"] .session-item.td-has-canonical-avatar > .session-row-1 {
+  /* 0% basis keeps .session-row-1 on the avatar's flex line even for long
+   * titles: an auto basis would use the max-content width for flex-line
+   * breaking and drop the title row below the PFP. */
+  flex: 1 1 0%;
+}
+
+html[data-layout="team-den"] .session-item.td-has-canonical-avatar > .session-preview,
+html[data-layout="team-den"] .session-item.td-has-canonical-avatar > .session-row-2 {
+  flex: 1 1 100%;
+}
+
+/* The portrait overlay lands on .td-avatar-monogram (alpha-self-pfp.js
+ * AVATAR_SELECTOR), which collapses to zero size under .has-aspfp-img
+ * (font-size: 0). Give the monogram the wrap's full box so the .aspfp-img
+ * overlay fills it, keep emoji / initials centered for the no-portrait case,
+ * and let the monogram's own overflow: hidden + 999px radius clip the
+ * portrait circularly while the sibling .td-presence-ring (positioned
+ * against the wrap, z-index: 2) stays crisp and unclipped. */
+html[data-layout="team-den"] .session-item .td-avatar-wrap > .td-avatar-monogram {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* The real DOM puts .has-aspfp-img on the monogram, not on the wrap, so the
+ * section-2 wrap treatment never fires there; mirror it through :has()
+ * (circular hairline halo, no border or fill behind the portrait). Theme
+ * tokens only — zero literal colors. */
+html[data-layout="team-den"] .session-item .td-avatar-wrap:has(> .td-avatar-monogram.has-aspfp-img) {
+  border-radius: 999px;
+  border-color: transparent;
+  background: transparent;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--border-strong) 80%, transparent);
+}
+
+/* ---------------------------------------------------------------------------
  * 2. Unclipped Presence Rings on Portrait Avatars
  * ------------------------------------------------------------------------- */
 .td-avatar-wrap.has-aspfp-img {

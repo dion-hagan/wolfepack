@@ -201,3 +201,29 @@ html[data-layout="team-den"][data-density="compact"] #threadInner .msg-agent .ms
     min-width: 36px;
   }
 }
+
+/* --- wp-l4a.13 (Bridge brg_bc03dad65b): keep Team Den gutter PFPs clear of
+ * the sender name. alpha-self-pfp.css forces position: relative !important on
+ * every .has-aspfp-img node so the portrait overlay gets a containing block;
+ * that blanket override beat the Team Den gutter's position: absolute and
+ * dropped generated-portrait avatars back into .msg-role-left flow, where the
+ * leftover left / top relative offsets shifted them onto .msg-sender-name.
+ * Re-assert absolute positioning for the gutter avatar slots only — same
+ * !important weight, far higher specificity through #threadInner — while
+ * overflow: hidden and border-radius: 999px from alpha-self-pfp.css keep
+ * clipping the portrait circle. The gutter geometry above is not
+ * media-scoped for position, so this single unconditional rule covers the
+ * desktop, compact-density and <= 720px mobile bands alike. Classic layout
+ * (html:not([data-layout="team-den"])) keeps its in-flow relative avatars
+ * and is deliberately not matched here. */
+html[data-layout="team-den"] #threadInner .msg-user:not(.msg-decision) .msg-avatar.has-aspfp-img,
+html[data-layout="team-den"] #threadInner .msg-assistant .msg-avatar.has-aspfp-img,
+html[data-layout="team-den"] #threadInner .msg-agent .msg-avatar.has-aspfp-img,
+html[data-layout="team-den"] #threadInner .msg-user:not(.msg-decision) .epfp-user-avatar.has-aspfp-img,
+html[data-layout="team-den"] #threadInner .msg-assistant .epfp-user-avatar.has-aspfp-img,
+html[data-layout="team-den"] #threadInner .msg-agent .epfp-user-avatar.has-aspfp-img,
+html[data-layout="team-den"] #threadInner .msg-user:not(.msg-decision) .td-user-avatar.has-aspfp-img,
+html[data-layout="team-den"] #threadInner .msg-assistant .td-user-avatar.has-aspfp-img,
+html[data-layout="team-den"] #threadInner .msg-agent .td-user-avatar.has-aspfp-img {
+  position: absolute !important;
+}
