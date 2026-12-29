@@ -5,6 +5,27 @@ All notable changes to WolfePack are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] - 2026-12-29
+
+### Changed
+
+- **Mobile Companion M3 (M3-A / M3-B / M3-C):** Shipped LAN device pairing and revocation registry (`lan_devices.py`, `/api/lan-hub/devices`), SSE `Last-Event-ID` bounded event replay (`sse_replay.py`), offline cache and Tier-2 outbox queue, and the responsive iPhone/iPad companion shell.
+- **LAN Compute Nodes, M4 Pro Spillover & Context Presets:** Added `remote_node_registry.py`, `remote_nodes_routes.py`, `lan_spillover_launch.py`, Python-only `scripts/m4-lan-server.py` + `scripts/lan-node.py`, and zero-flag `howl node` Go CLI commands (`init`, `serve`, `token`, `probe`, `bench`, `status`); wired live `5090 -> M4 Pro (<=2 slots, excluding P0/security/auth/billing/migration) -> Helium` spillover into `/api/runs/launch` and `howl run` with Fleet UI active-slot telemetry; shipped 32K-256K+Custom context presets, live per-slot math readout, accessible tradeoff tooltip, and real `llama.cpp` `/props` per-slot `n_ctx` drift detection (rented cloud GPUs remain spend-locked).
+- **Alpha & CEO PFP Studio + Sidebar & Chat Polish:** Added real `$0` Antigravity Nano Banana and selectable Local ComfyUI (`Krea2`) portrait generation with Basalt-idle VRAM guard and 750-char prompts, true Regenerate All with progress and style-word auto-sweep, CEO custom PFP upload/generation/reset, 36px/26px sidebar PFPs and 40px/38px chat/header PFPs, `pbakaus/impeccable` 20/20 UI craft audit fixes, side-by-side enlarged hover role popover (hiding image prompts), Team Den gutter overlap fix, and unified single-PFP Alpha sidebar cards.
+- **Legacy `ngrok` Removal & Tailscale/LAN Hub Hardening:** Removed ~3,600+ lines of legacy `ngrok` plumbing across WolfeDen backend, UI, Settings, Guide, Go `howl` CLI, installer, docs, and tests in favor of zero-dependency LAN Hub + Tailscale; fixed Pulse/server restart loopback `--host 127.0.0.1` override when LAN Hub is enabled.
+- **Zero-Drop Task Recovery, Initiative Channels, Plugin System v1 & Chat UX:** Shipped the zero-token 15m Task Recovery watchdog and Drop Recovery Audit Drawer, token-safe `#init-*` / `#sys-*` Initiative Channels with `scripts/channel-post.py`, autoplaying Wolf GIF restart & Pulse auto-resume cards, Halo Hue Schedule Phases 1-3, Plugin System v1 isolated 4-Zone engine with Halo Hue canary verification, and provider-neutral Bootstrap Contract v1 + Lead Alpha specialist delegation.
+- **Gate 0 Security, Harness Velocity & Engineering Blog (Posts 14-22):** Hardened fail-closed Gate 0 PreToolUse enforcement with read-bloat guardrails and deterministic skill nudges, isolated Gate 0 hooks in the `coder-eval` benchmark sandbox, shipped Engineering Blog Posts 14-22 (including PackGrid vision with live 5090/M4 benchmark receipts and Plugin System v1.4.0 preview), and polished `wolfepack.dev` with single-line responsive navbar and SHA-256 `?v=` cache-busting.
+
+### Benchmark Verification
+
+- Suite: coder-eval
+- Model: local-basalt (basalt/qwen4-35b-a3b)
+- Tasks passed: 100.0% (6/6)
+- Weighted score: 1.000
+- Cost per pass: $0.00
+- Median duration: 19.8s
+- vs baseline v1.2.0: pass rate +0.0000, tokens x1.016
+
 ## [1.3.0] - 2026-12-20
 
 ### Changed
