@@ -76,15 +76,15 @@
       "title": "Beta",
       "group_key": "pack-hierarchy",
       "group": "Pack Hierarchy",
-      "summary": "A domain engineering manager who owns an isolated git worktree, orchestrates Pups, runs verification, and rings Alpha automatically when done.",
+      "summary": "A scoped epic coordinator who owns a multi-PR branch in an isolated git worktree (capped at ≤2 per pack), orchestrates Pups, and archives cleanly on merge.",
       "visual_kind": "interactive",
       "visual_id": "pack-hierarchy",
       "visual_focus": "beta",
       "visual_label": "Pack Hierarchy Explorer",
       "glance": [
-        {"label": "Role", "value": "Worktree & Feature Manager"},
+        {"label": "Role", "value": "Scoped Epic Coordinator (≤2/pack)"},
         {"label": "Isolation", "value": "Dedicated git worktree branch"},
-        {"label": "Reuse", "value": "Rebound cleanly via /clear + cwd"}
+        {"label": "Lifecycle", "value": "Archives on merge · parks in Low-Spend"}
       ],
       "related_concepts": ["alpha", "pup", "threads", "pack-sprint"],
       "related_reading": [

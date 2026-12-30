@@ -63,11 +63,16 @@ EXPECTED_POST_COUNT = len(
 EXPECTED_ASSET_COUNT = sum(1 for p in (WIKI_DIR / "assets").iterdir() if p.is_file())
 assert EXPECTED_POST_COUNT >= 15
 assert EXPECTED_ASSET_COUNT >= 42
-# The ONLY external <a href> permitted anywhere on the compiled site, and only on /founder.
+# The ONLY external <a href> permitted on /founder.
 FORBES_FOUNDER_ARTICLE_URL = (
     "https://www.forbes.com/councils/forbestechcouncil/2026/12/10/"
     "the-agent-development-lifecycle-is-the-new-cicd/"
 )
+# External citation links permitted on the v2 editorial landing page (/).
+LANDING_CITATION_URLS = {
+    "https://morleymedia.dev",
+    "https://grahammorley.dev",
+}
 
 FORBIDDEN_GITHUB_RE = re.compile(
     r"github\.com/dion-hagan|raw\.githubusercontent\.com",
@@ -361,11 +366,20 @@ def test_all_pages_assets_seo_links_and_zero_404s(
                 if href.startswith(("#", "mailto:")):
                     continue
                 if href.startswith(("http://", "https://")):
-                    # The Forbes Tech Council essay is the single permitted external link,
-                    # and only from the /founder page.
-                    assert route == FOUNDER_ROUTE and href == FORBES_FOUNDER_ARTICLE_URL, (
-                        f"Unexpected external <a href> on {route}: {href}"
-                    )
+                    # Allow only explicitly vetted citations: Forbes on /founder,
+                    # and Graham Morley's two editorial citation domains on /.
+                    if route == FOUNDER_ROUTE:
+                        assert href == FORBES_FOUNDER_ARTICLE_URL, (
+                            f"Unexpected external <a href> on {route}: {href}"
+                        )
+                    elif route == "/":
+                        assert href in LANDING_CITATION_URLS, (
+                            f"Unexpected external <a href> on {route}: {href}"
+                        )
+                    else:
+                        raise AssertionError(
+                            f"Unexpected external <a href> on {route}: {href}"
+                        )
                     continue
                 clean_path = href.split("#", 1)[0].split("?", 1)[0] or "/"
                 if clean_path not in checked_targets:
@@ -382,8 +396,8 @@ def test_all_pages_assets_seo_links_and_zero_404s(
                     checked_targets[src] = _http_get(f"{base}{src}", method="HEAD")[0]
                 assert checked_targets[src] == 200, f"Broken image on {route}: {src}"
 
-            # Landing page: Founder link in header nav, footer nav, and the teaser band,
-            # with the teaser band ordered BEFORE the #early-access section
+            # Landing page: Founder link in header nav, footer nav, and v2 Reading Index,
+            # plus verified safe rel="noopener noreferrer" on allowed external citations.
             if route == "/":
                 header_html = page_text[
                     page_text.index('<header class="site-header"') : page_text.index("</header>")
@@ -394,15 +408,29 @@ def test_all_pages_assets_seo_links_and_zero_404s(
                 assert 'href="/founder"' in header_html, "Missing /founder link in header nav"
                 assert 'href="/founder"' in footer_html, "Missing /founder link in footer nav"
 
-                teaser_at = page_text.index("founder-teaser-section")
-                teaser_html = page_text[teaser_at : page_text.index("</section>", teaser_at)]
-                assert 'href="/founder"' in teaser_html, (
-                    "Founder teaser band must link to /founder"
-                )
                 early_access_at = page_text.index('id="early-access"')
-                assert teaser_at < early_access_at, (
-                    "Founder teaser band must precede the #early-access section"
+                early_access_html = page_text[
+                    early_access_at : page_text.index("</section>", early_access_at)
+                ]
+                assert 'class="reading-index"' in early_access_html, (
+                    "Landing #early-access must include the v2 .reading-index"
                 )
+                assert 'class="reading-row" href="/founder"' in early_access_html, (
+                    "Reading Index must link to /founder"
+                )
+
+                for citation_url in LANDING_CITATION_URLS:
+                    citation_anchors = [
+                        a for a in parser.anchor_attrs if a["href"] == citation_url
+                    ]
+                    assert citation_anchors, f"Missing citation link on /: {citation_url}"
+                    for citation in citation_anchors:
+                        assert citation["target"] == "_blank", (
+                            f"Citation link must open in a new tab: {citation}"
+                        )
+                        assert set(citation["rel"].split()) == {"noopener", "noreferrer"}, (
+                            f'Citation link must carry rel="noopener noreferrer": {citation}'
+                        )
 
             # /founder: safe external Forbes link + Post 13 & Early Access further-reading links
             if route == FOUNDER_ROUTE:
@@ -624,8 +652,8 @@ def _assert_founder_page_contract(page: Any, label: str) -> None:
         code_color = page.locator(".creed-card code").first.evaluate(
             "el => window.getComputedStyle(el).color"
         )
-        assert code_color == "rgb(147, 70, 10)", (
-            f"{label}: light-theme .creed-card code must use --accent-strong (AA 5.23:1), got {code_color!r}"
+        assert code_color == "rgb(23, 19, 16)", (
+            f"{label}: light-theme .creed-card code must use v2 --text (#171310, 16.97:1), got {code_color!r}"
         )
 
 
@@ -879,26 +907,18 @@ def test_playwright_blog_docs_e2e_full_matrix(
                             timeout=5000,
                         )
 
-                        # Founder teaser band precedes #early-access and links through to /founder
-                        teaser_before_early = page.evaluate(
-                            """() => {
-                                const teaser = document.querySelector('section.founder-teaser-section');
-                                const early = document.getElementById('early-access');
-                                if (!teaser || !early) return null;
-                                return (teaser.compareDocumentPosition(early)
-                                    & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
-                            }"""
+                        # Reading Index inside #early-access links cleanly through to /founder
+                        founder_cta = page.locator(
+                            "#early-access .reading-index a.reading-row[href='/founder']"
                         )
-                        assert teaser_before_early is True, (
-                            "Founder teaser band must sit above the #early-access section"
+                        assert founder_cta.count() == 1, (
+                            "Landing page must expose one Founder CTA in the Reading Index"
                         )
-                        teaser_cta = page.locator("section.founder-teaser-section a[href='/founder']")
-                        assert teaser_cta.count() == 1, "Landing page must expose one Founder CTA"
-                        teaser_cta.scroll_into_view_if_needed()
-                        teaser_cta.click()
+                        founder_cta.scroll_into_view_if_needed()
+                        founder_cta.click()
                         page.wait_for_load_state("networkidle")
                         assert page.url.rstrip("/").endswith("/founder"), page.url
-                        _assert_founder_page_contract(page, "desktop-founder-via-teaser")
+                        _assert_founder_page_contract(page, "desktop-founder-via-reading-index")
 
                     assert console_errors == [], f"{vp_name}: console errors: {console_errors}"
                     assert page_errors == [], f"{vp_name}: page errors: {page_errors}"

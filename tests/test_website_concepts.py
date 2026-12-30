@@ -313,6 +313,29 @@ def test_ia_spec_and_all_16_concepts_exact_titles_and_structure(
                 f"Missing storytelling arc heading #{expected_sec} on {slug}"
             )
 
+        if slug == "beta":
+            # wp-643.30 Hybrid Delegation refresh: Betas are scoped multi-PR epic
+            # coordinators (<=2/pack) that archive on merge and park in Low-Spend Mode.
+            for phrase in (
+                "Hybrid Delegation",
+                "1–3 file Beads",
+                "Fast Path (1–3 files)",
+                "Epic Path (multi-PR / parallel worktrees)",
+                "≤ 2",
+                "≤2/pack",
+                "multi-PR",
+                "archive automatically on merge",
+                "Archive automatically on merge",
+                "Low-Spend Mode",
+                "$0",
+            ):
+                assert phrase in html_text, (
+                    f"Hybrid Delegation copy phrase missing on /docs/concepts/beta: {phrase!r}"
+                )
+            assert "2–3 concurrent Betas is the sweet spot" not in html_text, (
+                "Stale Beta cap guidance leaked into the built /docs/concepts/beta page"
+            )
+
         if slug == "permissions-guardrails":
             # wp-643.20 v2 refresh: the approved Gate 0 hierarchy copy replaced the
             # old 3-tier router narrative; key phrases must survive the build.
@@ -722,8 +745,8 @@ def test_playwright_concepts_hub_simulators_and_diagrams_dark_light_desktop_mobi
                             kicker_color = page.locator(".concept-sim-kicker").evaluate(
                                 "el => window.getComputedStyle(el).color"
                             )
-                            assert kicker_color == "rgb(147, 70, 10)", (
-                                f"{tag}: light-theme .concept-sim-kicker must use --accent-strong (AA), got {kicker_color!r}"
+                            assert kicker_color == "rgb(153, 60, 9)", (
+                                f"{tag}: light-theme .concept-sim-kicker must use v2 --accent-strong (#993c09, AA), got {kicker_color!r}"
                             )
                         assert "192 tok/s" in page.locator(".concept-sim").inner_text()
                         _set_range_value(page, '[data-sim-slider="kv-slots"]', 7)

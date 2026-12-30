@@ -1569,9 +1569,9 @@ def _render_shell(
     # single line down to the 1180px hamburger breakpoint. The full "Engineering
     # Blog" label lives on in the footer nav, breadcrumbs and page titles.
     nav_items = [
-        ("home", "Overview", "/"),
+        ("home", "Manifesto", "/"),
         ("benchmarks", "Benchmarks", "/#benchmarks"),
-        ("architecture", "Architecture", "/#architecture"),
+        ("architecture", "Agent OS", "/#architecture"),
         ("blog", "Blog", "/blog"),
         ("docs", "Docs", "/docs"),
         ("concepts", "Concepts", "/docs/concepts"),
@@ -1638,7 +1638,7 @@ def _render_shell(
   <meta name="twitter:title" content="{escaped_title}">
   <meta name="twitter:description" content="{escaped_desc}">
   <meta name="twitter:image" content="{og_image_url}">
-  <meta name="theme-color" content="#110f0d">
+  <meta name="theme-color" content="#0b0a09">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="icon" href="/favicon.ico" sizes="any">
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
@@ -1653,7 +1653,7 @@ def _render_shell(
         <span class="brand-mark" aria-hidden="true">W</span>
         <span class="brand-text">
           <span class="brand-name">WolfePack</span>
-          <span class="brand-tag">Command Post · Early Access</span>
+          <span class="brand-tag">Sovereign Agent OS · Early Access</span>
         </span>
       </a>
       <nav id="primary-nav" class="site-nav" aria-label="Primary navigation">
@@ -1666,7 +1666,7 @@ def _render_shell(
           <span data-theme-icon aria-hidden="true">&#9728;</span>
           <span data-theme-label>Light</span>
         </button>
-        <a class="btn btn-primary btn-sm header-cta" href="/#early-access">Join Early Access</a>
+        <a class="btn btn-primary btn-sm header-cta" href="/#early-access">Join the Pack &rarr;</a>
         <button type="button" class="nav-toggle" data-nav-toggle aria-controls="primary-nav" aria-expanded="false" aria-label="Toggle navigation menu">
           &#9776;
         </button>
@@ -1681,14 +1681,14 @@ def _render_shell(
   <footer class="site-footer">
     <div class="container footer-inner">
       <div class="footer-copy">
-        WolfePack &amp; WolfeDen · Multi-Provider AI Engineering Command Post · Private Early Access
+        WolfePack &amp; WolfeDen &middot; Sovereign Agent OS &middot; Private Early Access
       </div>
       <nav class="footer-links" aria-label="Footer navigation">
-        <a href="/">Overview</a>
+        <a href="/">Manifesto</a>
         <a href="/#benchmarks">Benchmarks</a>
-        <a href="/#architecture">Architecture</a>
-        <a href="/blog">Engineering Blog</a>
-        <a href="/docs">Architecture Docs</a>
+        <a href="/#architecture">Agent OS</a>
+        <a href="/blog">Blog</a>
+        <a href="/docs">Docs</a>
         <a href="/docs/concepts">Concepts</a>
         <a href="/founder">Founder</a>
         <a href="/blog/feed.xml">RSS Feed</a>
@@ -1774,11 +1774,6 @@ _DEFAULT_HERO_POST_ROUTE = (
 def _render_landing_page(
     posts: list[BlogPost], docs: list[DocPage], *, base_url: str = DEFAULT_SITE_BASE_URL
 ) -> str:
-    # The hero card always features Post 10; resolve it from the catalog when present.
-    hero_post = next((p for p in posts if str(p.number) == "10"), None)
-    hero_post_title = hero_post.title if hero_post is not None else _DEFAULT_HERO_POST_TITLE
-    hero_post_route = hero_post.route if hero_post is not None else _DEFAULT_HERO_POST_ROUTE
-
     # Curate 6 signature stories covering local sovereignty, vision, local GPU, speed, and context savings
     featured_numbers = ("13", "10", "12", "06", "02", "01")
     post_by_num = {p.number: p for p in posts}
@@ -1790,315 +1785,428 @@ def _render_landing_page(
             if len(featured_posts) >= 6:
                 break
 
-    story_cards_html = "\n".join(
-        f"""<article class="story-card">
-          <a class="story-thumb" href="{html.escape(p.route, quote=True)}" tabindex="-1" aria-hidden="true">
-            <img src="{html.escape(p.hero_image or '/assets/blog-index-hero.jpg', quote=True)}" alt="{html.escape(p.title, quote=True)}" loading="lazy" decoding="async">
-          </a>
-          <div class="story-body">
-            <div class="story-meta">
-              <span class="story-cat">{html.escape(p.number)} · {html.escape(p.category)}</span>
-              <span>{html.escape(p.reading_time)}</span>
-            </div>
-            <h3><a href="{html.escape(p.route, quote=True)}">{html.escape(p.title)}</a></h3>
-            <p class="story-summary">{html.escape(p.summary)}</p>
-            <a class="story-cta" href="{html.escape(p.route, quote=True)}">Read story &rarr;</a>
-          </div>
-        </article>"""
+    story_ledger_html = "\n".join(
+        f"""<a class="archive-row" href="{html.escape(p.route, quote=True)}">
+          <span>
+            <span class="archive-row-meta">{html.escape(p.number)} &middot; {html.escape(p.category)} &middot; {html.escape(p.reading_time)}</span>
+            <span class="archive-row-title">{html.escape(p.title)}</span>
+          </span>
+          <span class="reading-arrow" aria-hidden="true">Read &rarr;</span>
+        </a>"""
         for p in featured_posts
     )
 
     featured_docs = docs[:6]
-    doc_cards_html = "\n".join(
-        f"""<a class="doc-card" href="{html.escape(d.route, quote=True)}">
-          <span class="doc-group">{html.escape(d.group)}</span>
-          <h3>{html.escape(d.title)}</h3>
-          <p>{html.escape(d.summary)}</p>
+    doc_ledger_html = "\n".join(
+        f"""<a class="archive-row" href="{html.escape(d.route, quote=True)}">
+          <span>
+            <span class="archive-row-meta">{html.escape(d.group)} &middot; {html.escape(d.reading_time)}</span>
+            <span class="archive-row-title">{html.escape(d.title)}</span>
+          </span>
+          <span class="reading-arrow" aria-hidden="true">Explore &rarr;</span>
         </a>"""
         for d in featured_docs
     )
 
     body = f"""
-    <section class="hero">
-      <div class="container hero-grid">
-        <div>
-          <span class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>Early Access · Invite Waves Open</span>
-          <h1>Multi-Provider AI Engineering <em>Command Post</em> + Hybrid Local-GPU Token Arbitrage</h1>
-          <p class="hero-copy">
-            Command Claude Code, Gemini&nbsp;/&nbsp;Antigravity, Codex, and OpenRouter alongside
-            <strong>$0 RTX&nbsp;5090 &amp; Mac Studio</strong> local workers from one calm,
-            write-fenced cockpit &mdash; keeping frontier models to ~10&ndash;15% of tokens and
-            cutting frontier burn up to <strong>80%</strong> without surrendering human control.
+    <section class="ed-hero">
+      <div class="container">
+        <div class="masthead-dateline">
+          <span class="masthead-rule" aria-hidden="true"></span>
+          <span>Field Manifesto &middot; Open-Weight Sovereignty &middot; Early Access</span>
+        </div>
+        <h1>AI Is Power. <em>Own the Runtime.</em> Build on Your Own Iron.</h1>
+        <p class="ed-hero-deck">
+          Frontier cloud labs want you renting intelligence by the token inside walled browser boxes &mdash; and lobbying to lock local open-weight models out of everyday hands. Independent builders are going the other way: running sovereign, provider-agnostic agent systems on hardware nobody can revoke.
+        </p>
+
+        <div class="meta-ledger">
+          <div class="meta-row">
+            <span class="meta-key">Editorial</span>
+            <span><strong>WolfePack Editorial</strong> <span class="meta-sep">&middot;</span> Synthesizing Graham Morley&rsquo;s local-AI essays &amp; taking them all the way to an Agent OS <span class="meta-sep">&middot;</span> 6 min read</span>
+          </div>
+          <div class="meta-row">
+            <span class="meta-key">Runs On</span>
+            <span class="meta-local"><span class="dot-sage" aria-hidden="true"></span>$0 Local RTX 5090 / Mac Studio</span>
+            <span class="meta-sep">|</span>
+            <span class="meta-providers">Claude Code <span class="meta-sep">&middot;</span> Gemini / Antigravity <span class="meta-sep">&middot;</span> Codex CLI <span class="meta-sep">&middot;</span> OpenRouter</span>
+          </div>
+        </div>
+
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="#early-access">Join Early Access Community &rarr;</a>
+          <a class="btn-link-rule" href="#essay-start">Read the Manifesto &darr;</a>
+        </div>
+      </div>
+    </section>
+
+    <div class="ed-essay-section" id="essay-start">
+      <div class="container essay-grid">
+        <aside class="toc-rail" aria-label="In this manifesto">
+          <p class="toc-title">In This Manifesto</p>
+          <ul class="toc-list essay-toc-list manifesto-toc-list">
+            <li><a href="#s1" class="active"><span class="toc-num">01</span>Who Graham Morley Is</a></li>
+            <li><a href="#s2"><span class="toc-num">02</span>The Four Truths He Nails</a></li>
+            <li><a href="#s3"><span class="toc-num">03</span>Why Sovereignty Is Political</a></li>
+            <li><a href="#architecture"><span class="toc-num">04</span>Beyond a Harness: An Agent OS</a></li>
+            <li><a href="#s5"><span class="toc-num">05</span>Hybrid Pack &amp; Beta Nuances</a></li>
+            <li><a href="#benchmarks"><span class="toc-num">06</span>Live Production Proof</a></li>
+            <li><a href="#early-access"><span class="toc-num">07</span>Build With Us</a></li>
+          </ul>
+        </aside>
+
+        <article class="essay measure">
+          <p class="sec-kicker" id="s1">01 // Standing on Clear Thinking</p>
+          <h2>Start With One of the Clearest Independent Voices Writing About AI Today</h2>
+          <p>
+            Most writing about AI comes from two extremes: frontier-lab marketing telling you to surrender your entire workflow to a single hosted API, or breathless hype threads treating a chat box like magic. Neither helps an actual builder who wants speed, rigor, and control.
           </p>
-          <div class="hero-providers" aria-label="Supported AI providers and local silicon">
-            <span class="provider-pill">Claude Code</span>
-            <span class="provider-pill">Gemini / Antigravity</span>
-            <span class="provider-pill">Codex CLI</span>
-            <span class="provider-pill">OpenRouter</span>
-            <span class="provider-pill local">$0 RTX 5090 / Mac Studio</span>
-          </div>
-          <div class="hero-actions">
-            <a class="btn btn-primary" href="#early-access">Join Early Access &rarr;</a>
-            <a class="btn btn-secondary" href="/blog">Read Engineering Blog ({len(posts)} Stories)</a>
-          </div>
-          <p class="hero-note">Early Access only &middot; Local-first studio &middot; Tier-3 secrets &amp; deploys strictly Human CEO</p>
-        </div>
-        <a class="hero-frame-link" href="{html.escape(hero_post_route, quote=True)}">
-          <figure class="hero-frame">
-            <div class="hero-frame-media">
-              <img src="/assets/blog-index-hero.jpg" alt="Mid-century editorial illustration of Sara the Den Lead drafting multi-agent architectural blueprints in a nocturnal studio" width="1280" height="720" fetchpriority="high">
+
+          <div class="dossier-note">
+            <div class="dossier-head">
+              <span class="dossier-name">Graham Morley <span class="dossier-role">&middot; Independent Engineer &amp; Founder of Morley Media</span></span>
+              <span class="dossier-domain"><a href="https://morleymedia.dev" target="_blank" rel="noopener noreferrer">morleymedia.dev</a> &middot; <a href="https://grahammorley.dev" target="_blank" rel="noopener noreferrer">grahammorley.dev</a></span>
             </div>
-            <figcaption class="hero-frame-caption hero-frame-caption--story">
-              <span class="hero-frame-title">{html.escape(hero_post_title)}</span>
-              <span class="hero-frame-meta">
-                <span class="hero-frame-eyebrow">Featured Essay</span>
-                <span class="hero-frame-cta">Read essay &rarr;</span>
-              </span>
-            </figcaption>
-          </figure>
-        </a>
-      </div>
-    </section>
+            <p>
+              Based in Vancouver, Graham writes plain-English, battle-tested essays on production AI engineering, deterministic software boundaries, local open-source agents, and honest frontier-vs-local trade-offs. No cloud-vendor spin &mdash; just real systems built to survive contact with reality.
+            </p>
+          </div>
 
-    <section id="benchmarks" class="benchmarks-section" aria-labelledby="benchmarks-heading">
-      <div class="container">
-        <div class="benchmarks-header">
-          <h2 id="benchmarks-heading">Verified Production Benchmarks</h2>
-          <span class="benchmarks-sub">Measured on live engineering sprints &middot; zero synthetic cherry-picking</span>
-        </div>
-        <div class="benchmarks-grid">
-          <article class="metric-card">
-            <span class="metric-value">96.2%</span>
-            <span class="metric-label">Context Savings</span>
-            <span class="metric-detail">175k &rarr; 6.7k tok via zero-dep source-index + codeexec</span>
-          </article>
-          <article class="metric-card sage">
-            <span class="metric-value">99.75%</span>
-            <span class="metric-label">Local GPU Edit Accuracy</span>
-            <span class="metric-detail">$231.53 saved in 48h at $0.00 across 63 RTX 5090 runs</span>
-          </article>
-          <article class="metric-card teal">
-            <span class="metric-value">70ms</span>
-            <span class="metric-label">Remote Cockpit</span>
-            <span class="metric-detail">13.09s &rarr; 0.13s session scans (100&times; faster on mobile)</span>
-          </article>
-          <article class="metric-card rose">
-            <span class="metric-value">0s</span>
-            <span class="metric-label">Alpha Blocking</span>
-            <span class="metric-detail">Non-blocking async delegation with warm idle bells</span>
-          </article>
-          <article class="metric-card">
-            <span class="metric-value">7.4s</span>
-            <span class="metric-label">Zero-Force Pulse Restart</span>
-            <span class="metric-detail">Clock-aligned self-restart without dropping active runs</span>
-          </article>
-        </div>
-      </div>
-    </section>
+          <p>
+            Across a remarkable run of essays &mdash; <em>Frontier Models vs Local Inference</em>, <em>You&rsquo;re Not Getting the Most Out of LLMs</em>, <em>A Governance Layer for AI Agents</em>, <em>How I Build Local, Open Source Agent Software</em>, <em>How I Program Deterministically Around a Non-Deterministic LLM</em>, and <em>What AI Coding Agents Actually Speed Up</em> &mdash; Graham lays out the exact intellectual foundation independent developers need right now.
+          </p>
 
-    <section id="architecture" class="section" aria-labelledby="arch-heading">
+          <hr>
+          <p class="sec-kicker" id="s2">02 // The Synthesis</p>
+          <h2>Four Principles That Cut Through the Frontier-Cloud Spell</h2>
+
+          <div class="index-ledger">
+            <div class="index-row">
+              <div class="index-gutter">
+                <span class="index-num">01</span>
+                <span class="index-src"><a href="https://morleymedia.dev" target="_blank" rel="noopener noreferrer">morleymedia.dev</a><br>Getting the Most Out of LLMs</span>
+              </div>
+              <div class="index-body">
+                <h4>Escape the Sandbox &mdash; Let It Work on Your Computer</h4>
+                <p>
+                  <em>&ldquo;A chat window talks, an agent acts, and a harness is what lets it act in your environment instead of a sandbox.&rdquo;</em> Real leverage starts when agents share files on disk, run deterministic scripts for exact work, and load persistent skills instead of making you re-explain your standards every session. <strong>The setup is the point.</strong>
+                </p>
+              </div>
+            </div>
+
+            <div class="index-row">
+              <div class="index-gutter">
+                <span class="index-num">02</span>
+                <span class="index-src"><a href="https://morleymedia.dev" target="_blank" rel="noopener noreferrer">morleymedia.dev</a><br>Frontier vs Local Inference</span>
+              </div>
+              <div class="index-body">
+                <h4>Local Inference Wins Whenever Control Matters</h4>
+                <p>
+                  Frontier APIs trade your data, your unit economics, and your autonomy for convenience. Local open-weight models win on <strong>sovereignty, near-zero marginal cost at volume, and offline independence</strong> &mdash; and you don&rsquo;t have to pick one. Smart architectures route every task to the cheapest model capable of doing it cleanly.
+                </p>
+              </div>
+            </div>
+
+            <div class="index-row">
+              <div class="index-gutter">
+                <span class="index-num">03</span>
+                <span class="index-src"><a href="https://grahammorley.dev" target="_blank" rel="noopener noreferrer">grahammorley.dev</a><br>Governance &amp; Local Agents</span>
+              </div>
+              <div class="index-body">
+                <h4>Own the Runtime, Rent the Model</h4>
+                <p>
+                  Models are interchangeable commodities. What you must own is the deterministic harness around them: file-layer contracts, local credentials that never leave your box, explicit human approval gates, and immutable audit trails so non-deterministic models never act unchecked.
+                </p>
+              </div>
+            </div>
+
+            <div class="index-row">
+              <div class="index-gutter">
+                <span class="index-num">04</span>
+                <span class="index-src"><a href="https://grahammorley.dev" target="_blank" rel="noopener noreferrer">grahammorley.dev</a><br>What Coding Agents Speed Up</span>
+              </div>
+              <div class="index-body">
+                <h4>Typing Gets Free &mdash; Architecture &amp; Verification Win</h4>
+                <p>
+                  <em>&ldquo;AI writes code quickly; knowing what to write takes experience.&rdquo;</em> When scaffolding, migrations, and codebase tracing collapse from hours to minutes, the real game becomes context discipline, sharp diffs, and independent review &mdash; not blindly spraying unverified code.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <hr>
+          <p class="sec-kicker" id="s3">03 // Why This Moment Is Bigger Than Productivity</p>
+          <h2>AI Is a Weapon as Much as a Tool &mdash; Don&rsquo;t Hand the Keys to Three Cloud Companies</h2>
+          <p>
+            Let&rsquo;s say out loud what polite industry blogs tiptoe around: <strong>frontier AI isn&rsquo;t just software. It is asymmetric economic and political power.</strong> In the hands of a solo developer or a five-person studio, it levels the playing field against billion-dollar incumbents overnight.
+          </p>
+          <p>
+            And the frontier cloud companies know it. That is why the same labs collecting per-token rent suddenly lobby for compute thresholds, licensing moats, and <strong>restrictions or outright bans on local open-weight models</strong> in the US and abroad. Wrap it in safety theater all you want &mdash; the effect is identical: concentrate intelligence inside three corporate data centers, meter every thought, reserve the right to throttle your quota, change the rules overnight, or cut off access altogether.
+          </p>
+
+          <blockquote class="pullquote">
+            <p class="pullquote-line">
+              &ldquo;If your ability to build depends on an API key someone else can rate-limit, reprice, or outlaw, you don&rsquo;t have a studio &mdash; you have a lease.&rdquo;
+            </p>
+            <p class="pullquote-sub">
+              Running open-weight models on your own GPU isn&rsquo;t a hobbyist quirk. Keeping your skills, memory, task graphs, and execution loops provider-agnostic isn&rsquo;t premature optimization. <strong>It is how independent builders defend their sovereignty.</strong> Rent frontier models like electricity when you need heavy reasoning &mdash; never let them own your factory floor.
+            </p>
+          </blockquote>
+
+          <p>
+            You are not fighting this alone. Across garages, home labs, and small indie studios, a growing community of builders is proving that <strong>local silicon + deterministic harnesses + shared open workflows</strong> can out-ship bloated teams while keeping 80%+ of token volume off metered frontier clouds.
+          </p>
+
+          <hr>
+          <section id="architecture" class="essay-anchor" aria-labelledby="s4-heading">
+            <p class="sec-kicker" id="s4">04 // Taking Graham&rsquo;s Blueprint Five Layers Deeper</p>
+            <h2 id="s4-heading">A Single Harness Is Step One. Running a Real Operation Takes an <em>Agent OS</em>.</h2>
+            <p>
+              Graham&rsquo;s essays nail why you need a local harness instead of a browser chat box. Once you live inside that workflow across multiple repos, models, and overnight sprints, a deeper problem hits: <em>one agent in one terminal doesn&rsquo;t scale when you&rsquo;re shipping real products.</em> You hit context bloat, silent dropped tasks on compaction, GPU contention, quota burnouts, and cross-repo chaos.
+            </p>
+            <p>
+              That is why we built <strong>WolfePack &amp; WolfeDen</strong> &mdash; not another chat wrapper, and not a cloud vendor trap, but a local-first, multi-provider <strong>Agent OS</strong> engineered from 8 years of Airbnb production infrastructure lessons (<em>&ldquo;we provide the Lego blocks, you build the castle&rdquo;</em>).
+            </p>
+
+            <div class="ledger-table-wrap">
+              <table class="ledger-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Layer</th>
+                    <th scope="col">Browser Chat Box</th>
+                    <th scope="col">Single Local Harness</th>
+                    <th scope="col" class="col-os-head">WolfePack (Agent OS)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td class="col-layer">Where work runs</td>
+                    <td class="col-dim">Cloud sandbox, isolated from your files</td>
+                    <td class="col-dim">One local repo, one terminal</td>
+                    <td class="col-os">Write-fenced multi-repo Project Packs on your machine</td>
+                  </tr>
+                  <tr>
+                    <td class="col-layer">Model sovereignty</td>
+                    <td class="col-dim">Locked to 1 cloud vendor</td>
+                    <td class="col-dim">Usually 1 CLI / provider</td>
+                    <td class="col-os">$0 Local GPU first + automatic failover across Claude, Gemini, Codex &amp; OpenRouter</td>
+                  </tr>
+                  <tr>
+                    <td class="col-layer">Deterministic rails</td>
+                    <td class="col-dim">Prompt-and-pray</td>
+                    <td class="col-dim">Ad-hoc scripts &amp; markdown</td>
+                    <td class="col-os">Stdlib <code>source-index</code> (96.2% token cut), git-native Beads graphs, Zero-Drop Recovery</td>
+                  </tr>
+                  <tr>
+                    <td class="col-layer">Human governance</td>
+                    <td class="col-dim">Copy/paste manually</td>
+                    <td class="col-dim">Per-command terminal prompts</td>
+                    <td class="col-os">3-Tier permissions: Tier-3 secrets, deploys &amp; spend hard-locked to Human CEO</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <hr>
+          <p class="sec-kicker" id="s5">05 // Updated Architecture &amp; Beta Nuances</p>
+          <h2>Hybrid Delegation: Right-Sized Command Without Middle-Management Bloat</h2>
+          <p>
+            Early multi-agent setups made a classic mistake: forcing every tiny 2-line fix through layers of manager agents that burned frontier tokens talking to each other. Our production workflow evolved into <strong>Hybrid Delegation</strong> &mdash; keeping frontier brains on strategy and review while routing execution straight to <strong>$0 local silicon</strong>:
+          </p>
+
+          <div class="command-spine">
+            <div class="spine-row is-ember">
+              <div class="spine-node-col"><span class="spine-node" aria-hidden="true"></span></div>
+              <div>
+                <div class="spine-role">Human CEO</div>
+                <div class="spine-sub">Tier-3 Sovereign</div>
+              </div>
+              <div class="spine-desc">
+                Holds absolute server-side veto over secrets, production deploys, billing, and model-stack switches. Reviews clean HTML decision cards and live telemetry from desktop, iPad, or phone (70ms loads).
+              </div>
+            </div>
+
+            <div class="spine-row">
+              <div class="spine-node-col"><span class="spine-node" aria-hidden="true"></span></div>
+              <div>
+                <div class="spine-role">Den Lead (L4)</div>
+                <div class="spine-sub">Portfolio Meta-Alpha</div>
+              </div>
+              <div class="spine-desc">
+                Portfolio-wide read visibility across all repos, cross-project <code>#bridge</code> coordination, and Tier-2 unblocking &mdash; while respecting every Project Pack&rsquo;s sovereignty.
+              </div>
+            </div>
+
+            <div class="spine-row">
+              <div class="spine-node-col"><span class="spine-node" aria-hidden="true"></span></div>
+              <div>
+                <div class="spine-role">Project Alphas</div>
+                <div class="spine-sub">Lead + Specialist Seats</div>
+              </div>
+              <div class="spine-desc">
+                Own architecture, git-native Beads graphs, and final sign-off. <strong>For focused 1&ndash;3 file tasks, Alphas delegate directly to $0 local Pups</strong> &mdash; zero extra coordinator hop, zero wasted context.
+              </div>
+            </div>
+
+            <div class="spine-row is-highlight">
+              <div class="spine-node-col"><span class="spine-node" aria-hidden="true"></span></div>
+              <div>
+                <div class="spine-role"><a href="/docs/concepts/beta">Betas</a></div>
+                <div class="spine-sub">Scoped Epic Coordinators &middot; Updated</div>
+              </div>
+              <div class="spine-desc">
+                <strong>Not a mandatory middle layer on every ticket.</strong> Betas step in specifically for <strong>multi-PR epics and parallel git-worktree streams</strong> (strictly capped at <code>&le; 2</code> Betas per pack so they never burn quota or crowd local GPU slots). They absorb noisy test/build loops, unblock Pups in place without losing context, run independent reviews, archive automatically on merge, and park cleanly in Low-Spend Mode.
+              </div>
+            </div>
+
+            <div class="spine-row is-sage">
+              <div class="spine-node-col"><span class="spine-node" aria-hidden="true"></span></div>
+              <div>
+                <div class="spine-role">Pups &amp; Reviewers</div>
+                <div class="spine-sub">$0 Local-First &middot; 2B / 2R</div>
+              </div>
+              <div class="spine-desc">
+                Bounded single-worktree builders and read-only reviewers running <strong>local Qwen4-35B-A3B</strong> on your RTX 5090 or Mac Studio at <strong>$0.00/token</strong> (split into 2 Builders + 2 Reviewers with zero KV thrash). Cloud spillover triggers only when local slots are full or a P0 security/migration diff calls for deep frontier review.
+              </div>
+            </div>
+          </div>
+
+          <div class="route-split">
+            <div class="route-track">
+              <div class="route-track-lbl">Fast Path &middot; 1&ndash;3 Files</div>
+              <div class="route-track-path">Alpha &rarr; $0 Local Pup &rarr; Merge</div>
+              <div class="route-track-note">Direct dispatch with zero middle-management hop or frontier token overhead.</div>
+            </div>
+            <div class="route-track epic">
+              <div class="route-track-lbl">Epic Path &middot; Multi-PR / Parallel Worktrees</div>
+              <div class="route-track-path">Alpha &rarr; Beta (&le;2) &rarr; Pups &amp; Reviewers</div>
+              <div class="route-track-note">Absorbs build/test loops in isolated branches, then auto-archives on merge.</div>
+            </div>
+          </div>
+        </article>
+      </div>
+    </div>
+
+    <section id="benchmarks" class="telemetry-band" aria-labelledby="benchmarks-heading">
       <div class="container">
-        <div class="section-header">
+        <div class="band-head">
           <div>
-            <p class="section-kicker">Architecture Highlights</p>
-            <h2 id="arch-heading" class="section-title">Run AI Swarms Like an Organized Software Company</h2>
-            <p class="section-lead">
-              Frontier models steer architecture and review. Isolated worktree workers and $0 local GPUs
-              execute in parallel behind mechanical safety locks.
-            </p>
+            <p class="sec-kicker">06 // Proof Over Hype</p>
+            <h2 id="benchmarks-heading">Verified Production Benchmarks</h2>
           </div>
-          <a class="btn btn-secondary btn-sm" href="/docs/harness-architecture">Read Harness Architecture &rarr;</a>
+          <p>Measured on real shipping sprints &mdash; proving deterministic tools + local silicon beat blind cloud burn.</p>
         </div>
 
-        <div class="arch-grid">
-          <article class="arch-card wide">
-            <div>
-              <span class="arch-num">01 &middot; Chain of Command</span>
-              <h3>Pack Hierarchy: Den Lead &rarr; Alphas &rarr; Betas &rarr; Pups</h3>
-              <p>
-                Every repository operates as an isolated business unit with a clear division of labor.
-                Expensive frontier models spend tokens on strategy, design, and final review &mdash;
-                never burning quota grinding boilerplate edits.
-              </p>
-              <ul class="arch-points">
-                <li><strong>Den Lead (Level 4):</strong> Portfolio-wide read visibility, cross-project inbox, and Tier-2 unblocking.</li>
-                <li><strong>Alphas &amp; Betas:</strong> Plan work, manage git worktrees, review diffs, and keep prompt caches warm.</li>
-                <li><strong>Pups:</strong> Bounded single-branch workers on OpenRouter Flash or $0 local RTX&nbsp;5090 / Mac Studio.</li>
-              </ul>
-            </div>
-            <div class="arch-plate">
-              <img src="/assets/pack-org-chart.svg" alt="WolfePack 4-tier company organization chart: Human CEO, Den Lead, Project Packs with Alpha VPs, Beta Managers, and Local/Cloud Pups" loading="lazy" decoding="async">
-            </div>
-          </article>
-
-          <article class="arch-card">
-            <div>
-              <span class="arch-num">02 &middot; 3-Tier Governance &amp; #bridge</span>
-              <h3>Tier 3 Strictly Human CEO</h3>
-              <p>
-                Write-fenced Project Packs keep every repo isolated on disk. Cross-project coordination flows
-                through audited <code>#bridge</code> memos, while secrets, billing, production writes, and model-stack
-                changes stay hard-locked server-side to the Human CEO.
-              </p>
-            </div>
-            <div class="arch-plate">
-              <img src="/assets/business-units-bridge.svg" alt="Isolated Project Packs communicating via audited #bridge memos under 3-tier governance" loading="lazy" decoding="async">
-            </div>
-          </article>
-
-          <article class="arch-card">
-            <div>
-              <span class="arch-num">03 &middot; Hybrid Token Arbitrage</span>
-              <h3>$0 Local GPU + Automatic Multi-Provider Failover</h3>
-              <p>
-                Route routine builds and diff reviews to local <code>Qwen4-35B-A3B</code> on RTX&nbsp;5090 or Mac Studio
-                at $0.00/token, while watching cloud quotas and failing over cleanly across Claude, Gemini, Codex,
-                and Low-Spend packs before hitting a wall.
-              </p>
-            </div>
-            <div class="arch-plate">
-              <img src="/assets/uptime-cost-engine.svg" alt="WolfePack hybrid token arbitrage and automatic multi-provider failover diagram" loading="lazy" decoding="async">
-            </div>
-          </article>
-
-          <article class="arch-card">
-            <div>
-              <span class="arch-num">04 &middot; Git-Native Memory &amp; Strategy</span>
-              <h3>Beads Task Graphs &amp; Read-Only Councils</h3>
-              <p>
-                Track multi-step initiatives and real dependencies right beside your repository with git-native
-                <strong>Beads</strong>. Convene multi-Alpha <strong>Read-Only Councils</strong> via live
-                <code>@mention</code> routing without spawning cold ghost-clone sessions.
-              </p>
-            </div>
-            <div class="arch-plate">
-              <img src="/assets/blog-08-diagram.svg" alt="Git-native Beads task dependency graph and WolfeDen Health Cockpit architecture" loading="lazy" decoding="async">
-            </div>
-          </article>
-
-          <article class="arch-card">
-            <div>
-              <span class="arch-num">05 &middot; Mobile &amp; iPad Operations</span>
-              <h3>70ms Remote Cockpit &amp; Live Focus</h3>
-              <p>
-                Inspect active workers, approve Tier-2/Tier-3 requests, review structured HTML report cards,
-                and steer Alphas from your phone or iPad with 70ms remote loads, calm Live Focus telemetry,
-                and 7.4s zero-force Pulse self-restarts.
-              </p>
-            </div>
-            <div class="arch-plate">
-              <img src="/assets/harness-architecture.svg" alt="WolfeDen harness architecture showing HTTP cockpit, Go runner, CCR router, and local GPU engine" loading="lazy" decoding="async">
-            </div>
-          </article>
+        <div class="telemetry-strip">
+          <div class="stat-cell">
+            <span class="stat-val">96.2%</span>
+            <span class="stat-lbl">Context Savings</span>
+            <span class="stat-det">175k &rarr; 6.7k tok via deterministic source-index + codeexec</span>
+          </div>
+          <div class="stat-cell sage">
+            <span class="stat-val">99.75%</span>
+            <span class="stat-lbl">Local GPU Accuracy</span>
+            <span class="stat-det">$231.53 saved in 48h at $0.00 across 63 RTX 5090 runs</span>
+          </div>
+          <div class="stat-cell teal">
+            <span class="stat-val">70ms</span>
+            <span class="stat-lbl">Remote Cockpit</span>
+            <span class="stat-det">100&times; faster session scans on phone &amp; iPad</span>
+          </div>
+          <div class="stat-cell">
+            <span class="stat-val">0s</span>
+            <span class="stat-lbl">Alpha Blocking</span>
+            <span class="stat-det">Fire-and-forget async delegation with warm idle bells</span>
+          </div>
+          <div class="stat-cell sage">
+            <span class="stat-val">7.4s</span>
+            <span class="stat-lbl">Zero-Force Pulse</span>
+            <span class="stat-det">Clock-aligned self-restart with zero dropped runs</span>
+          </div>
         </div>
       </div>
     </section>
 
-    <section class="section" aria-labelledby="blog-heading">
-      <div class="container">
-        <div class="section-header">
-          <div>
-            <p class="section-kicker">Engineering Blog</p>
-            <h2 id="blog-heading" class="section-title">Real Stories From Building an Autonomous Studio</h2>
-            <p class="section-lead">
-              Verified numbers, honest failure audits, and bespoke diagrams from our engineering sprints &mdash;
-              written to be clear for founders and rigorous for staff engineers.
-            </p>
+    <section id="early-access" class="community-band" aria-labelledby="waitlist-heading">
+      <div class="container waitlist-grid">
+        <div>
+          <p class="sec-kicker">07 // Join the Sovereign Builder Community</p>
+          <h2 id="waitlist-heading" class="community-title">Keep the Keys. Share the Playbook. Build Without Permission.</h2>
+          <p class="community-copy">
+            We&rsquo;re onboarding ex-industry builders, indie hackers, and local pioneers in small, high-touch Early Access waves. Whether you&rsquo;re running a single RTX 5090, a Mac Studio, or juggling multi-provider quotas across Claude, Gemini, and Codex &mdash; come help shape an open, sovereign Agent OS.
+          </p>
+
+          <div class="reading-index">
+            <a class="reading-row" href="/blog">
+              <span><span class="reading-title">Engineering Blog</span><span class="reading-meta">{len(posts)} real sprint stories &amp; retros</span></span>
+              <span class="reading-arrow">Read &rarr;</span>
+            </a>
+            <a class="reading-row" href="/docs">
+              <span><span class="reading-title">Field Guide &amp; Concepts</span><span class="reading-meta">{len(docs)} guides &middot; Architecture, Hybrid Pack &amp; permissions</span></span>
+              <span class="reading-arrow">Explore &rarr;</span>
+            </a>
+            <a class="reading-row" href="/founder">
+              <span><span class="reading-title">Founder Story</span><span class="reading-meta">Airbnb CI/CD &rarr; WolfeDen ADLC</span></span>
+              <span class="reading-arrow">Read &rarr;</span>
+            </a>
           </div>
-          <a class="btn btn-secondary btn-sm" href="/blog">Explore all {len(posts)} stories &rarr;</a>
         </div>
-        <div class="cards-grid">
-          {story_cards_html}
-        </div>
+
+        <form id="waitlist-form" class="wl-form" action="/api/waitlist" method="post" novalidate>
+          <div class="wl-kicker">Private Early Access &middot; Invite Waves</div>
+          <div class="field">
+            <label for="wl-email">Email address <span aria-hidden="true">*</span></label>
+            <input id="wl-email" name="email" type="email" required maxlength="254" autocomplete="email" placeholder="you@independent.dev">
+          </div>
+          <div class="field">
+            <label for="wl-role">What are you building? <span class="field-opt">(optional)</span></label>
+            <input id="wl-role" name="role" type="text" maxlength="120" autocomplete="organization-title" placeholder="Indie hacker, ex-industry eng, local-AI studio...">
+          </div>
+          <div class="field">
+            <label for="wl-stack">Providers &amp; local silicon <span class="field-opt">(optional)</span></label>
+            <input id="wl-stack" name="stack" type="text" maxlength="240" placeholder="Claude Code + Codex + RTX 5090 / Mac Studio">
+          </div>
+          <div class="hp-field" aria-hidden="true">
+            <label for="wl-website">Website</label>
+            <input id="wl-website" name="website" type="text" tabindex="-1" autocomplete="off">
+          </div>
+          <button type="submit" class="btn btn-primary btn-block">Join the Pack &mdash; Request Invite</button>
+          <div id="waitlist-status" class="form-status" role="status" aria-live="polite"></div>
+          <div class="wl-foot">Zero spam &middot; Local-first architecture &middot; Tier-3 strictly human</div>
+        </form>
       </div>
     </section>
 
-    <section class="section" aria-labelledby="docs-heading">
-      <div class="container">
-        <div class="section-header">
-          <div>
-            <p class="section-kicker">Field Guide &amp; Architecture Docs</p>
-            <h2 id="docs-heading" class="section-title">Every Concept in Plain English &mdash; Plus Full Internals</h2>
-            <p class="section-lead">
-              Start with the jargon-free Field Guide or jump straight into the multi-provider harness architecture.
-            </p>
+    <section class="ed-archive-band" aria-label="Featured stories and documentation">
+      <div class="container ed-archive-grid">
+        <div>
+          <div class="ed-archive-head">
+            <h3>Featured Engineering Stories</h3>
+            <a class="ed-archive-more" href="/blog">All {len(posts)} stories &rarr;</a>
           </div>
-          <a class="btn btn-secondary btn-sm" href="/docs">Browse all {len(docs)} docs &rarr;</a>
-        </div>
-        <div class="docs-grid">
-          {doc_cards_html}
-        </div>
-      </div>
-    </section>
-
-    <section class="founder-teaser-section" aria-labelledby="founder-teaser-heading">
-      <div class="container">
-        <div class="founder-teaser-panel">
-          <div class="founder-teaser-copy">
-            <p class="section-kicker">Founder Story &middot; CI/CD &rarr; ADLC</p>
-            <h2 id="founder-teaser-heading" class="section-title">Built From 8 Years of Airbnb Production Infrastructure</h2>
-            <p class="section-lead">
-              From migrating thousands of Airbnb microservices onto Spinnaker pipelines with built-in
-              validation guardrails &mdash; <em>less babysitting, more confidence</em> &mdash; to
-              WolfeDen's composable ADLC platform: <em>&ldquo;we provide the Lego blocks, you build the
-              castle.&rdquo;</em> The mission carries over intact &mdash; take power away from cloud AI
-              compute providers and back to solo developers.
-            </p>
+          <div class="archive-ledger">
+            {story_ledger_html}
           </div>
-          <a class="btn btn-secondary" href="/founder">Read the Founder Story &rarr;</a>
         </div>
-      </div>
-    </section>
-
-    <section id="early-access" class="waitlist-section" aria-labelledby="waitlist-heading">
-      <div class="container">
-        <div class="waitlist-panel">
-          <div>
-            <span class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>Private Early Access</span>
-            <h2 id="waitlist-heading" class="section-title mt-sm">Request Your Command Post Invite</h2>
-            <p class="section-lead">
-              We are onboarding engineering leaders, solo builders, and GPU-equipped teams in small,
-              high-touch Early Access waves. No public pricing tiers yet &mdash; tell us what you run
-              and we will reach out when your wave opens.
-            </p>
-            <ul class="waitlist-list">
-              <li><span class="waitlist-check" aria-hidden="true">&#10003;</span><span>Works with your existing Claude Code, Gemini/Antigravity, Codex, and OpenRouter accounts.</span></li>
-              <li><span class="waitlist-check" aria-hidden="true">&#10003;</span><span>Optional $0 local GPU worker setup for RTX&nbsp;5090 / 4090 or Apple Silicon Mac Studio.</span></li>
-              <li><span class="waitlist-check" aria-hidden="true">&#10003;</span><span>Zero spam &mdash; your email is used exclusively for Early Access invitations.</span></li>
-            </ul>
+        <div>
+          <div class="ed-archive-head">
+            <h3>Field Guide &amp; Architecture Docs</h3>
+            <a class="ed-archive-more" href="/docs/concepts">16 Concepts &rarr;</a>
           </div>
-
-          <form id="waitlist-form" class="waitlist-form" action="/api/waitlist" method="post" novalidate>
-            <div class="field">
-              <label for="wl-email">Email address <span aria-hidden="true">*</span></label>
-              <input id="wl-email" name="email" type="email" required maxlength="254" autocomplete="email" placeholder="you@company.dev">
-            </div>
-            <div class="field">
-              <label for="wl-role">Role <span class="field-opt">(optional)</span></label>
-              <input id="wl-role" name="role" type="text" maxlength="120" autocomplete="organization-title" placeholder="Founder, Staff Engineer, Tech Lead...">
-            </div>
-            <div class="field">
-              <label for="wl-stack">Primary AI stack &amp; hardware <span class="field-opt">(optional)</span></label>
-              <input id="wl-stack" name="stack" type="text" maxlength="240" placeholder="Claude Code + Codex + RTX 5090 / Mac Studio">
-            </div>
-            <div class="hp-field" aria-hidden="true">
-              <label for="wl-website">Website</label>
-              <input id="wl-website" name="website" type="text" tabindex="-1" autocomplete="off">
-            </div>
-            <button type="submit" class="btn btn-primary">Join Early Access</button>
-            <div id="waitlist-status" class="form-status" role="status" aria-live="polite"></div>
-            <p class="form-footnote">Private invitation waves &middot; Local-first architecture &middot; Unsubscribe anytime.</p>
-          </form>
+          <div class="archive-ledger">
+            {doc_ledger_html}
+          </div>
         </div>
       </div>
     </section>
     """
 
     return _render_shell(
-        title="WolfePack — Multi-Provider AI Engineering Command Post (Early Access)",
+        title="WolfePack — Sovereign Agent OS & Multi-Provider Command Post (Early Access)",
         description=(
-            "Command Claude Code, Gemini/Antigravity, Codex, OpenRouter, and $0 local RTX 5090 / "
-            "Mac Studio workers from one write-fenced AI engineering studio. Join Early Access."
+            "Own the runtime and build on your own iron. Command Claude Code, Gemini/Antigravity, "
+            "Codex, OpenRouter, and $0 local RTX 5090 / Mac Studio workers from one sovereign Agent OS."
         ),
         body_html=body,
         active_nav="home",
