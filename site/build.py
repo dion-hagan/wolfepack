@@ -35,7 +35,7 @@ import urllib.parse
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from email.utils import format_datetime
-from typing import Any
+from typing import Any, Sequence
 
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -2300,19 +2300,38 @@ def _render_founder_page(
     )
 
 
+def _blog_post_newest_first_key(post: BlogPost) -> tuple[str, int, str]:
+    num_str = str(post.number or "").strip()
+    num_val = int(num_str) if num_str.isdigit() else -1
+    return (post.published_date or "0000-00-00", num_val, num_str)
+
+
+def _sort_blog_posts_newest_first(posts: Sequence[BlogPost]) -> list[BlogPost]:
+    return sorted(posts, key=_blog_post_newest_first_key, reverse=True)
+
+
 def _render_blog_index(
     posts: list[BlogPost], *, base_url: str = DEFAULT_SITE_BASE_URL
 ) -> str:
-    sections: dict[str, list[BlogPost]] = {}
+    grouped_sections: dict[str, list[BlogPost]] = {}
     for post in posts:
-        sections.setdefault(post.section, []).append(post)
+        grouped_sections.setdefault(post.section, []).append(post)
+
+    ordered_sections: list[tuple[str, list[BlogPost]]] = sorted(
+        (
+            (sec_name, _sort_blog_posts_newest_first(sec_posts))
+            for sec_name, sec_posts in grouped_sections.items()
+        ),
+        key=lambda item: max(_blog_post_newest_first_key(p) for p in item[1]),
+        reverse=True,
+    )
 
     filter_groups: list[tuple[str, str, int]] = [("all", "All Stories", len(posts))]
-    for sec_name, sec_posts in sections.items():
+    for sec_name, sec_posts in ordered_sections:
         filter_groups.append((slugify(sec_name), sec_name, len(sec_posts)))
 
     section_blocks: list[str] = []
-    for sec_name, sec_posts in sections.items():
+    for sec_name, sec_posts in ordered_sections:
         sec_key = slugify(sec_name)
         cards = "\n".join(
             f"""<article class="story-card" data-filter-item="{html.escape(sec_key, quote=True)}">
@@ -3083,11 +3102,7 @@ def _render_robots_txt(*, base_url: str) -> str:
 def _render_rss_feed_xml(posts: list[BlogPost], *, base_url: str) -> str:
     blog_url = absolute_url(base_url, "/blog")
     feed_url = absolute_url(base_url, "/blog/feed.xml")
-    ordered_posts = sorted(
-        posts,
-        key=lambda p: (p.published_date or "2026-12-01", p.number),
-        reverse=True,
-    )
+    ordered_posts = _sort_blog_posts_newest_first(posts)
     last_build = _format_rfc2822_date(
         ordered_posts[0].published_date if ordered_posts else _DEFAULT_DOC_UPDATED_DATE
     )
