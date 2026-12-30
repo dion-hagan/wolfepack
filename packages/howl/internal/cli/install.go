@@ -282,3 +282,93 @@ func newUninstallCmd() *cobra.Command {
 
 	return cmd
 }
+
+func newMigrateCmd() *cobra.Command {
+	var dryRun bool
+	var jsonOut bool
+	var source string
+	var claudeHome string
+	var geminiConfig string
+	var codexHome string
+
+	cmd := &cobra.Command{
+		Use:   "migrate",
+		Short: "Safely detect, back up, and migrate existing WolfePack/provider installs",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if jsonOut {
+				theme.DisableColor()
+			}
+			t := theme.Default()
+			repoOverride := source
+			if repoOverride == "" {
+				repoOverride = flagRepo
+			}
+			paths, err := config.ResolvePaths(repoOverride, claudeHome)
+			if err != nil {
+				return err
+			}
+			srcRepo := repoOverride
+			if srcRepo == "" {
+				srcRepo = paths.RepoRoot
+			}
+			rep, err := installer.Migrate(installer.MigrateOptions{
+				HomeDir:      paths.HomeDir,
+				SrcRepo:      srcRepo,
+				ClaudeHome:   paths.ClaudeHome,
+				GeminiConfig: geminiConfig,
+				CodexHome:    codexHome,
+				DryRun:       dryRun,
+			})
+			if err != nil {
+				return err
+			}
+			out := cmd.OutOrStdout()
+			if jsonOut {
+				enc := json.NewEncoder(out)
+				enc.SetIndent("", "  ")
+				return enc.Encode(rep)
+			}
+			fmt.Fprintln(out, t.MiniHeader("howl migrate", paths.HomeDir))
+			if dryRun {
+				fmt.Fprintln(out, t.Gold.Render("  [dry-run] No files written or backed up"))
+			}
+			if len(rep.Detected) == 0 {
+				fmt.Fprintln(out, t.Muted.Render("  No legacy or drifted artifacts detected."))
+			} else {
+				fmt.Fprintf(out, "  Backup dir: %s\n", rep.BackupDir)
+				for _, d := range rep.Detected {
+					fmt.Fprintf(out, "  %s %-12s %-10s %s (%s)\n", t.Badge("pending", ""), d.Provider, d.Kind, d.Path, d.Reason)
+				}
+			}
+			for _, a := range rep.Actions {
+				kind := "ok"
+				switch a.Status {
+				case "would_backup", "would_install", "would_update":
+					kind = "pending"
+				case "preserved":
+					kind = "kept"
+				case "warning", "skipped":
+					kind = "warn"
+				}
+				line := fmt.Sprintf("%-26s %s", a.Target, t.Muted.Render(a.Detail))
+				if a.Backup != "" {
+					line += t.Muted.Render(" (backup: " + a.Backup + ")")
+				}
+				fmt.Fprintln(out, "  "+t.Badge(kind, line))
+			}
+			if len(rep.Preserved) > 0 {
+				fmt.Fprintln(out, t.Muted.Render(fmt.Sprintf("  Strictly preserved %d protected path(s) (RULES.md, memory, projects, .env, settings.json).", len(rep.Preserved))))
+			}
+			return nil
+		},
+	}
+
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Preview detected legacy artifacts and planned backup/migration steps without mutating disk")
+	cmd.Flags().BoolVar(&jsonOut, "json", false, "Output structured JSON report")
+	cmd.Flags().StringVar(&source, "source", "", "Path to WolfePack source repo (defaults to --repo or auto-detected checkout)")
+	cmd.Flags().StringVar(&claudeHome, "claude-home", "", "Override Claude home directory (defaults to ~/.claude or $CLAUDE_HOME)")
+	cmd.Flags().StringVar(&geminiConfig, "gemini-config", "", "Override Antigravity config directory (defaults to ~/.gemini/config)")
+	cmd.Flags().StringVar(&codexHome, "codex-home", "", "Override Codex home directory (defaults to ~/.codex when present)")
+
+	return cmd
+}
