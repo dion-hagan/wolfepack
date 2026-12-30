@@ -454,6 +454,7 @@ def _send_invite_via_taildrop(
     safe_peer = _ln.validate_peer_name(peer)
     safe_node_id = validate_node_id(node_id)
     safe_token = validate_invite_token(invite_token)
+    ts_bin = _ln.find_tailscale_bin()
     envelope = json.dumps(
         build_invite_envelope(safe_node_id, endpoint, safe_token), indent=2
     ).encode("utf-8") + b"\n"
@@ -470,11 +471,18 @@ def _send_invite_via_taildrop(
         with os.fdopen(fd, "wb") as fh:
             fh.write(envelope)
             fh.flush()
-        _run_checked(
-            ["tailscale", "file", "cp", str(tmp_path), f"{safe_peer}:"],
-            timeout=SUBPROCESS_TIMEOUT_SEC,
-            label="tailscale file cp",
-        )
+        try:
+            _run_checked(
+                [ts_bin, "file", "cp", str(tmp_path), f"{safe_peer}:"],
+                timeout=SUBPROCESS_TIMEOUT_SEC,
+                label="tailscale file cp",
+            )
+        except _ln.LanNodeError as exc:
+            if isinstance(exc.__cause__, FileNotFoundError):
+                raise _ln.LanNodeError(
+                    _ln.tailscale_not_found_message(ts_bin)
+                ) from exc.__cause__
+            raise
     finally:
         _ln.secure_unlink(tmp_path)
         shutil.rmtree(str(tmp_dir), ignore_errors=True)
@@ -500,6 +508,7 @@ def _resolve_incoming_invite(invite_arg: Optional[str]) -> Tuple[str, str]:
             raise _ln.LanNodeError(f"failed to read invite file '{path}': {exc}") from exc
         return extract_invite_from_text(text), f"file:{path}"
 
+    ts_bin = _ln.find_tailscale_bin()
     transient_dir = pathlib.Path(tempfile.mkdtemp(prefix="packwire-taildrop-in-"))
     try:
         if os.name != "nt":
@@ -507,11 +516,18 @@ def _resolve_incoming_invite(invite_arg: Optional[str]) -> Tuple[str, str]:
                 os.chmod(transient_dir, 0o700)
             except OSError:
                 pass
-        _run_checked(
-            ["tailscale", "file", "get", str(transient_dir)],
-            timeout=SUBPROCESS_TIMEOUT_SEC,
-            label="tailscale file get",
-        )
+        try:
+            _run_checked(
+                [ts_bin, "file", "get", str(transient_dir)],
+                timeout=SUBPROCESS_TIMEOUT_SEC,
+                label="tailscale file get",
+            )
+        except _ln.LanNodeError as exc:
+            if isinstance(exc.__cause__, FileNotFoundError):
+                raise _ln.LanNodeError(
+                    _ln.tailscale_not_found_message(ts_bin)
+                ) from exc.__cause__
+            raise
         candidates = [
             p
             for p in transient_dir.iterdir()
@@ -837,7 +853,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
                 "step": "taildrop_send_invite",
                 "peer": pair_peer,
                 "command": [
-                    "tailscale",
+                    _ln.find_tailscale_bin(),
                     "file",
                     "cp",
                     f"<temp-0600>/packwire-invite-{node_id}.json",
@@ -988,7 +1004,7 @@ def cmd_pair(args: argparse.Namespace) -> int:
                     "step": "send_back_invite",
                     "peer": peer,
                     "command": [
-                        "tailscale",
+                        _ln.find_tailscale_bin(),
                         "file",
                         "cp",
                         f"<temp-0600>/packwire-invite-{node_id}.json",

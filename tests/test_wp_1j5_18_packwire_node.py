@@ -141,6 +141,7 @@ class PackWireNodeTestCase(unittest.TestCase):
             return _CapturedRun()
 
         with mock.patch.object(pw._ln, "detect_tailscale_ipv4", return_value="100.64.10.20"), \
+             mock.patch.object(pw._ln, "find_tailscale_bin", return_value="tailscale"), \
              mock.patch.object(pw, "find_packwire_bin", side_effect=[None, self.fake_bin]), \
              mock.patch.object(pw, "find_cargo_bin", side_effect=[None, "/fake/cargo"]), \
              mock.patch.object(pw, "_install_rust_unix") as mock_rustup, \
@@ -273,6 +274,7 @@ class PackWireNodeTestCase(unittest.TestCase):
 
         with mock.patch.object(pw, "find_packwire_bin", return_value=fake_bin), \
              mock.patch.object(pw._ln, "detect_tailscale_ipv4", return_value="100.64.2.3"), \
+             mock.patch.object(pw._ln, "find_tailscale_bin", return_value="tailscale"), \
              mock.patch.object(pw.subprocess, "run", side_effect=fake_run):
             code, out, _ = self._run_main([
                 "pair", "peer-box",
@@ -372,6 +374,7 @@ class PackWireNodeTestCase(unittest.TestCase):
             return _CapturedRun()
 
         with mock.patch.object(pw, "find_packwire_bin", return_value=fake_bin), \
+             mock.patch.object(pw._ln, "find_tailscale_bin", return_value="tailscale"), \
              mock.patch.object(pw.subprocess, "run", side_effect=fake_run):
             code, _, _ = self._run_main([
                 "pair", "peer-box",

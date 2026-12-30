@@ -192,10 +192,11 @@ class TestLanNodeCli(unittest.TestCase):
             return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
         out_buf = io.StringIO()
-        with mock.patch.object(lan_node, "read_token", return_value=(secret, "env:WOLFEPACK_LAN_M4_TOKEN")):
-            with mock.patch.object(lan_node.subprocess, "run", side_effect=fake_run):
-                with redirect_stdout(out_buf):
-                    rc = lan_node.main(["token", "send", "macbook-m4", "--json"])
+        with mock.patch.object(lan_node, "find_tailscale_bin", return_value="tailscale"):
+            with mock.patch.object(lan_node, "read_token", return_value=(secret, "env:WOLFEPACK_LAN_M4_TOKEN")):
+                with mock.patch.object(lan_node.subprocess, "run", side_effect=fake_run):
+                    with redirect_stdout(out_buf):
+                        rc = lan_node.main(["token", "send", "macbook-m4", "--json"])
 
         self.assertEqual(rc, 0)
         self.assertNotIn(secret, out_buf.getvalue())
