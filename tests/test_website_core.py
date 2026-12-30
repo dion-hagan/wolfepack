@@ -606,6 +606,82 @@ def test_v2_editorial_landing_copy_anchors_and_depilled_contract(
             assert match["target"] == "_blank", f"Citation link should open in new tab: {match}"
 
 
+def test_wolfeden_product_screenshots_embedded_and_theme_aware(
+    built_dist: pathlib.Path,
+) -> None:
+    """Verify wp-643.29 Dark/Light WolfeDen screenshots across /, /docs, /concepts, /founder."""
+    stems = ("chat", "tasks", "fleet", "ipad", "mobile")
+    expected_files = [
+        f"wolfeden-{stem}-{theme}.jpg" for stem in stems for theme in ("dark", "light")
+    ]
+    for fname in expected_files:
+        asset_path = built_dist / "static" / fname
+        assert asset_path.is_file() and asset_path.stat().st_size > 0, (
+            f"Missing built screenshot asset: {fname}"
+        )
+
+    # Pure CSS theme-switching rules must be compiled into dist/static/styles.css
+    styles_css = (built_dist / "static" / "styles.css").read_text(encoding="utf-8")
+    for selector in (
+        ".shot-img-dark",
+        ".shot-img-light",
+        '[data-theme="light"] .shot-img-dark',
+        '[data-theme="light"] .shot-img-light',
+    ):
+        assert selector in styles_css, f"Missing screenshot theme rule in styles.css: {selector}"
+
+    page_expectations = {
+        "index.html": ("chat", "tasks", "fleet", "ipad", "mobile"),
+        "docs/index.html": ("fleet",),
+        "docs/concepts/index.html": ("tasks",),
+        "founder/index.html": ("chat",),
+    }
+    leak_re = re.compile(r"C:\\Users\\Dion|C:/Users/Dion|dion-hagan", re.IGNORECASE)
+
+    for rel_path, expected_stems in page_expectations.items():
+        page_html = (built_dist / rel_path).read_text(encoding="utf-8")
+        assert not FORBIDDEN_GITHUB_RE.search(page_html), f"Forbidden GitHub URL in {rel_path}"
+        assert not leak_re.search(page_html), f"Personal path/handle leak in {rel_path}"
+        assert not EXTERNAL_CDN_RE.search(page_html), f"External CDN URL in {rel_path}"
+        assert re.search(r"\bstyle\s*=", page_html, re.IGNORECASE) is None, (
+            f"Inline style= attribute found in {rel_path}"
+        )
+        assert page_html.count('class="product-shot-figure') == len(expected_stems), (
+            f"{rel_path}: expected {len(expected_stems)} product-shot figures"
+        )
+
+        # Every expected stem must appear as a Dark+Light pair with ?v= hash, alt text, lazy loading
+        img_tags = re.findall(r"<img\b[^>]*>", page_html, re.IGNORECASE)
+        for stem in expected_stems:
+            for theme in ("dark", "light"):
+                fname = f"wolfeden-{stem}-{theme}.jpg"
+                matches = [tag for tag in img_tags if f"/static/{fname}?v=" in tag]
+                assert len(matches) == 1, (
+                    f"{rel_path}: expected exactly one hashed img tag for {fname}, got {matches}"
+                )
+                tag = matches[0]
+                assert re.search(
+                    rf'src="/static/{re.escape(fname)}\?v=[0-9a-f]{{12}}"', tag
+                ), f"{rel_path}: {fname} missing 12-hex ?v= content hash: {tag}"
+                assert f"shot-img-{theme}" in tag, f"{rel_path}: {fname} missing shot-img-{theme}"
+                assert 'loading="lazy"' in tag, f"{rel_path}: {fname} missing loading=\"lazy\""
+                alt_match = re.search(r'alt="([^"]*)"', tag)
+                assert alt_match and len(alt_match.group(1).strip()) >= 20, (
+                    f"{rel_path}: {fname} missing descriptive alt text: {tag}"
+                )
+
+    # Landing page carries all 4 editorial monospace figure labels
+    landing_html = (built_dist / "index.html").read_text(encoding="utf-8")
+    assert 'id="product-preview"' in landing_html
+    for label in (
+        "FIG 01 // COMMAND &amp; NESTED PUPS",
+        "FIG 02 // TASKS &amp; BEADS COCKPIT",
+        "FIG 03 // LIVE QUOTAS &amp; $0 SAVINGS",
+        "FIG 04 // IPAD &amp; IPHONE",
+    ):
+        assert label in landing_html, f"Missing figure label on /: {label!r}"
+
+
 def test_blog_index_rss_and_wiki_ordered_newest_first(built_dist: pathlib.Path) -> None:
     def _mk_post(num: str, published_date: str, section: str = "Case Studies") -> Any:
         return site_build.BlogPost(
