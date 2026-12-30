@@ -508,6 +508,8 @@ class PackWireNodeTestCase(unittest.TestCase):
             return p
 
         with mock.patch.object(pw, "find_packwire_bin", return_value=fake_bin), \
+             mock.patch.object(pw._ln, "detect_tailscale_ipv4", return_value=None), \
+             mock.patch.object(pw._preflight, "check_ports_preflight", return_value=[]), \
              mock.patch.object(pw.subprocess, "Popen", side_effect=make_proc), \
              mock.patch.object(pw.time, "sleep", side_effect=KeyboardInterrupt):
             code, _, _ = self._run_main(["serve"])
@@ -759,6 +761,8 @@ class PackWireNodeTestCase(unittest.TestCase):
 
         with mock.patch.object(pw, "find_packwire_bin", return_value=fake_bin), \
              mock.patch.object(pw, "default_repo_dir", return_value=self.fake_repo), \
+             mock.patch.object(pw._ln, "detect_tailscale_ipv4", return_value=None), \
+             mock.patch.object(pw._preflight, "check_ports_preflight", return_value=[]), \
              mock.patch.object(pw.os, "name", "posix"), \
              mock.patch.object(pw.subprocess, "Popen", side_effect=make_posix):
             code, _, _ = self._run_main(["serve", "--bench-only"])
@@ -769,6 +773,8 @@ class PackWireNodeTestCase(unittest.TestCase):
 
         with mock.patch.object(pw, "find_packwire_bin", return_value=fake_bin), \
              mock.patch.object(pw, "default_repo_dir", return_value=self.fake_repo), \
+             mock.patch.object(pw._ln, "detect_tailscale_ipv4", return_value=None), \
+             mock.patch.object(pw._preflight, "check_ports_preflight", return_value=[]), \
              mock.patch.object(pw.os, "name", "nt"), \
              mock.patch.object(pw.subprocess, "CREATE_NEW_PROCESS_GROUP", 512, create=True), \
              mock.patch.object(pw.subprocess, "Popen", side_effect=make_win):

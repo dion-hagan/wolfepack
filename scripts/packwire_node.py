@@ -48,7 +48,19 @@ def _load_lan_node_module():
     return module
 
 
+def _load_preflight_module():
+    path = SCRIPT_DIR / "node_port_preflight.py"
+    spec = importlib.util.spec_from_file_location("node_port_preflight_shared_pw", str(path))
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
 _ln = _load_lan_node_module()
+_preflight = _load_preflight_module()
 
 EXIT_OK = _ln.EXIT_OK
 EXIT_ERROR = _ln.EXIT_ERROR
@@ -1194,13 +1206,17 @@ def cmd_serve(args: argparse.Namespace) -> int:
     upstream_host = validate_loopback_host(args.upstream_host, context="upstream-host")
     upstream_port = _ln.validate_port(args.upstream_port)
     quic_bind: Optional[str] = None
+    quic_host = "0.0.0.0"
+    quic_port = DEFAULT_QUIC_PORT
     if args.quic_bind:
         qb_host, qb_port = parse_host_port(
             args.quic_bind, require_loopback=False, context="quic-bind"
         )
+        quic_host, quic_port = qb_host, qb_port
         quic_bind = format_host_port(qb_host, qb_port)
     engine = _ln.normalize_engine(args.engine) if args.engine is not None else None
     model = validate_model_arg(args.model) if args.model is not None else None
+    replace_existing = bool(getattr(args, "replace_existing", False))
 
     use_caffeinate = bool(args.caffeinate or sys.platform == "darwin") and not bool(
         args.no_caffeinate
@@ -1212,6 +1228,15 @@ def cmd_serve(args: argparse.Namespace) -> int:
             "packwire binary not found. Run `howl node packwire setup` first."
         )
     bin_str = str(packwire_bin) if packwire_bin else "packwire"
+
+    ts_ip = _ln.detect_tailscale_ipv4()
+    tcp_ports: List[int] = [] if args.bench_only else [upstream_port]
+    udp_ports: List[Tuple[str, int]] = [(quic_host, quic_port)]
+    conflicts = _preflight.check_ports_preflight(
+        tcp_ports=tcp_ports,
+        udp_ports=udp_ports,
+        tailscale_ip=ts_ip,
+    )
 
     compute_cmd: Optional[List[str]] = None
     if args.bench_only:
@@ -1251,6 +1276,13 @@ def cmd_serve(args: argparse.Namespace) -> int:
         commands = [compute_cmd, packwire_cmd]
 
     if args.dry_run:
+        warnings: List[str] = []
+        if conflicts:
+            warnings.append(_preflight.format_conflict_error(conflicts, transport="packwire"))
+            if replace_existing:
+                warnings.append(
+                    "--replace-existing requested: dry-run will not stop existing listener(s)."
+                )
         payload = {
             "ok": True,
             "mode": "dry-run",
@@ -1258,19 +1290,42 @@ def cmd_serve(args: argparse.Namespace) -> int:
             "upstream": upstream_str,
             "quic_bind": quic_bind,
             "caffeinate": use_caffeinate if not args.bench_only else False,
+            "replace_existing": replace_existing,
+            "preflight_conflicts": [c.to_dict() for c in conflicts],
+            "warnings": warnings,
             "compute_command": compute_cmd,
             "packwire_command": packwire_cmd,
             "commands": commands,
         }
         lines = [
             f"[packwire-node] serve dry-run bench_only={int(bool(args.bench_only))} "
-            f"upstream={upstream_str}",
+            f"upstream={upstream_str} replace_existing={int(replace_existing)}",
         ]
         if compute_cmd:
             lines.append(f"  - compute:  {_format_cmd(compute_cmd)}")
         lines.append(f"  - packwire: {_format_cmd(packwire_cmd)}")
+        for warn in warnings:
+            lines.append(f"  - warning: {warn}")
         _emit(payload, args.json, lines)
         return EXIT_OK
+
+    if conflicts:
+        if not replace_existing:
+            raise _ln.LanNodeError(
+                _preflight.format_conflict_error(conflicts, transport="packwire")
+            )
+        try:
+            stopped = _preflight.replace_existing_listeners(conflicts)
+        except _preflight.PortPreflightError as exc:
+            raise _ln.LanNodeError(str(exc)) from exc
+        if stopped and not getattr(args, "json", False):
+            for entry in stopped:
+                ports_txt = ", ".join(entry.get("ports") or [])
+                print(
+                    f"[packwire-node] stopped existing {entry.get('process_name') or 'server'} "
+                    f"(PID {entry['pid']}) holding {ports_txt}",
+                    file=sys.stderr,
+                )
 
     stop_requested = False
     prev_sigterm = None
@@ -1566,6 +1621,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_serve.add_argument("--ctx", type=int, default=None, help="Context ceiling passed to compute-server.py")
     p_serve.add_argument("--caffeinate", action="store_true", help="Enable caffeinate on compute-server.py")
     p_serve.add_argument("--no-caffeinate", action="store_true", help="Disable automatic macOS caffeinate")
+    p_serve.add_argument(
+        "--replace-existing",
+        action="store_true",
+        help="Safely stop your own existing known inference/PackWire server(s) holding required ports",
+    )
     p_serve.add_argument("--dry-run", action="store_true", help="Print planned commands without launching")
     p_serve.add_argument("--json", action="store_true", help="Emit JSON output")
     p_serve.set_defaults(handler=cmd_serve)

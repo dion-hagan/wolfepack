@@ -612,6 +612,24 @@ func TestNodeServeTransport(t *testing.T) {
 			wantArgs:   []string{"--host", "127.0.0.1", "--dry-run"},
 		},
 		{
+			name:       "http forwards replace-existing",
+			cliArgs:    []string{"serve", "--replace-existing", "--dry-run"},
+			wantScript: "scripts/compute-server.py",
+			wantArgs:   []string{"--replace-existing", "--dry-run"},
+		},
+		{
+			name:       "packwire forwards replace-existing",
+			cliArgs:    []string{"serve", "--transport", "packwire", "--replace-existing", "--dry-run"},
+			wantScript: "scripts/packwire_node.py",
+			wantArgs:   []string{"serve", "--replace-existing", "--dry-run"},
+		},
+		{
+			name:       "packwire subcommand forwards replace-existing",
+			cliArgs:    []string{"packwire", "serve", "--replace-existing", "--dry-run"},
+			wantScript: "scripts/packwire_node.py",
+			wantArgs:   []string{"serve", "--replace-existing", "--dry-run"},
+		},
+		{
 			name:    "bench-only without transport packwire errors",
 			cliArgs: []string{"serve", "--bench-only"},
 			wantErr: true,
