@@ -1,0 +1,691 @@
+/* ==========================================================================
+   ui-polish-wave2.css — WolfeDen UI/UX Polish Sprint Wave 2 (wp-06a.79)
+   ==========================================================================
+   Viewport relief & information architecture:
+   1. Hard 2-bar chrome ceiling (<=40px slim status strip + expandable alerts
+      popover, view-scoped project/pack bars, quiet inline Legacy Tasks link,
+      no GPU PRESET / empty LANES inside Tasks).
+   2. Single visible <h1> per active view (zero DOM deletion).
+   3. Unified Classic & Team Den primary navigation (#navTabs everywhere).
+   4. Canonical controls & plain-English progressive disclosure (Recovery
+      pill, UI Mode only in Power mode, consolidated Theme toggle, unified
+      Search scope affordance, collapsible Technical details).
+   5. Clean empty-state project/thread pickers & Changes loading/capped badge.
+
+   North star: editorial warm-obsidian / warm-ivory hairline planes matching
+   wolfepack-editorial-landing-v2-final.html. Zero DOM deletion — every legacy
+   node remains mounted and hides cleanly via `.wp-w2-collapsed`.
+   ========================================================================== */
+
+/* --------------------------------------------------------------------------
+   0. Shared Wave 2 Tokens & Collapse Utility
+   -------------------------------------------------------------------------- */
+:root {
+  --w2-plane: var(--surface, #12100e);
+  --w2-elev: var(--elevated, #191613);
+  --w2-rule: var(--border, rgba(245, 239, 230, 0.10));
+  --w2-rule-strong: var(--border-strong, rgba(245, 239, 230, 0.20));
+  --w2-ink: var(--text, #f4eee5);
+  --w2-muted: var(--muted, #b5a99b);
+  --w2-dim: var(--dim, #8c8276);
+  --w2-ember: var(--claude, #e8863e);
+  --w2-sage: #58c285;
+  --w2-warn: #e8b85c;
+  --w2-danger: #e47470;
+  --w2-hover: rgba(245, 239, 230, 0.045);
+}
+
+html[data-theme="light"],
+body.theme-light,
+body.light {
+  --w2-plane: var(--surface, #f0ebe2);
+  --w2-elev: var(--elevated, #fdfbf7);
+  --w2-rule: var(--border, rgba(24, 20, 16, 0.11));
+  --w2-rule-strong: var(--border-strong, rgba(24, 20, 16, 0.24));
+  --w2-ink: var(--text, #171310);
+  --w2-muted: var(--muted, #57493a);
+  --w2-dim: var(--dim, #675c51);
+  --w2-ember: var(--claude, #bf4f12);
+  --w2-sage: #177240;
+  --w2-warn: #9a6400;
+  --w2-danger: #ad2d28;
+  --w2-hover: rgba(24, 20, 16, 0.04);
+}
+
+/* Idempotent zero-DOM-loss collapse utility applied by ui-polish-wave2.js */
+.wp-w2-collapsed {
+  display: none !important;
+}
+
+/* Keep non-active view headings hidden from outline/SR without deleting DOM */
+.wp-w2-inactive-h1 {
+  /* Sections are already display:none when closed; aria-hidden enforces outline */
+  speak: none;
+}
+
+/* --------------------------------------------------------------------------
+   1. Hard 2-Bar Chrome Ceiling (Audit §1.1 & §5 Wave 2)
+      Slim <=40px global status strip combining Health, Zero-Drop Recovery,
+      Pulse, and absorbed critical alerts behind an expandable popover.
+   -------------------------------------------------------------------------- */
+#cockpitHealthStrip {
+  min-height: 36px;
+  max-height: 40px;
+  height: 38px;
+  padding: 0 12px;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: nowrap;
+  overflow: hidden;
+  background: var(--w2-plane);
+  border-bottom: 1px solid var(--w2-rule);
+  box-shadow: none;
+  position: relative;
+  z-index: 30;
+}
+
+#cockpitHealthStrip > * {
+  flex-shrink: 0;
+}
+
+#cockpitHealthStrip .cockpit-counters {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex-shrink: 1;
+}
+
+/* Absorbed full-width critical banners collapse cleanly when represented
+   in the slim status strip's expandable Alerts popover. */
+#spendBanners.wp-w2-collapsed,
+#projectFailoverBanner.wp-w2-collapsed,
+#stackProposalBanner.wp-w2-collapsed,
+#cockpitBdBanner.wp-w2-collapsed {
+  display: none !important;
+}
+
+/* Compact expandable Alerts pill inside the slim global status strip */
+.wp-w2-alerts-pill {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--w2-rule-strong);
+  background: transparent;
+  color: var(--w2-ink);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+
+.wp-w2-alerts-pill:hover {
+  background: var(--w2-hover);
+}
+
+.wp-w2-alerts-pill.is-critical {
+  color: var(--w2-danger);
+  border-color: rgba(228, 116, 112, 0.42);
+  background: rgba(228, 116, 112, 0.09);
+}
+
+.wp-w2-alerts-pill.is-warn {
+  color: var(--w2-warn);
+  border-color: rgba(232, 184, 92, 0.42);
+  background: rgba(232, 184, 92, 0.09);
+}
+
+html[data-theme="light"] .wp-w2-alerts-pill.is-critical,
+body.theme-light .wp-w2-alerts-pill.is-critical {
+  border-color: rgba(173, 45, 40, 0.36);
+  background: rgba(173, 45, 40, 0.07);
+}
+
+html[data-theme="light"] .wp-w2-alerts-pill.is-warn,
+body.theme-light .wp-w2-alerts-pill.is-warn {
+  border-color: rgba(154, 100, 0, 0.36);
+  background: rgba(154, 100, 0, 0.07);
+}
+
+.wp-w2-alerts-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+.wp-w2-alerts-popover {
+  position: fixed;
+  z-index: 9400;
+  min-width: 280px;
+  max-width: min(460px, calc(100vw - 24px));
+  max-height: min(420px, calc(100vh - 64px));
+  overflow-y: auto;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--w2-rule-strong);
+  background: var(--w2-elev);
+  color: var(--w2-ink);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.34);
+  display: none;
+  flex-direction: column;
+  gap: 8px;
+}
+
+html[data-theme="light"] .wp-w2-alerts-popover,
+body.theme-light .wp-w2-alerts-popover {
+  box-shadow: 0 14px 32px rgba(24, 20, 16, 0.14);
+}
+
+.wp-w2-alerts-popover.is-open {
+  display: flex;
+}
+
+.wp-w2-alerts-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--w2-rule);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--w2-muted);
+}
+
+.wp-w2-alerts-item {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--w2-rule);
+  background: var(--w2-plane);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.wp-w2-alerts-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wp-w2-alerts-item-kind {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--w2-warn);
+}
+
+.wp-w2-alerts-item.is-critical .wp-w2-alerts-item-kind {
+  color: var(--w2-danger);
+}
+
+.wp-w2-alerts-item-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.wp-w2-alerts-item-btn {
+  appearance: none;
+  padding: 3px 9px;
+  border-radius: 5px;
+  border: 1px solid var(--w2-rule-strong);
+  background: transparent;
+  color: var(--w2-ink);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.wp-w2-alerts-item-btn:hover {
+  background: var(--w2-hover);
+}
+
+/* Strictly scope Active Project Context & Pack Switcher away from Command,
+   Inbox, and Settings views (pure CSS defense-in-depth paired with JS). */
+html[data-w2-view="tasks"] #projectContextHeader,
+html[data-w2-view="tasks"] #projectPackBar,
+html[data-w2-view="bead-show"] #projectContextHeader,
+html[data-w2-view="bead-show"] #projectPackBar,
+html[data-w2-view="usage"] #projectContextHeader,
+html[data-w2-view="usage"] #projectPackBar,
+html[data-w2-view="schedules"] #projectContextHeader,
+html[data-w2-view="schedules"] #projectPackBar,
+html[data-w2-view="memory"] #projectContextHeader,
+html[data-w2-view="memory"] #projectPackBar,
+html[data-w2-view="performance"] #projectContextHeader,
+html[data-w2-view="performance"] #projectPackBar,
+html[data-w2-view="projects"] #projectContextHeader,
+html[data-w2-view="projects"] #projectPackBar,
+html[data-w2-view="inbox"] #projectContextHeader,
+html[data-w2-view="inbox"] #projectPackBar,
+html[data-w2-view="settings"] #projectContextHeader,
+html[data-w2-view="settings"] #projectPackBar {
+  display: none !important;
+}
+
+/* Hide GPU PRESET inside Command -> Tasks (belongs in Performance). */
+#tasksView #cockpitEngineBar {
+  display: none !important;
+}
+
+/* Hide duplicate Tasks Zero-Drop strip & permanent Standard-mode banner. */
+#tasksView #tasksZeroDropPill,
+#tasksView #tasksUiModeToggle {
+  display: none !important;
+}
+
+/* Keep empty Lanes bar out of vertical budget (JS toggles .wp-w2-collapsed). */
+#tasksView #beadsLanesBar.wp-w2-collapsed {
+  display: none !important;
+}
+
+/* Compact Tasks header to preserve above-the-fold Kanban height. */
+#tasksView .tasks-head {
+  padding-top: 8px;
+  padding-bottom: 8px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--w2-rule);
+}
+
+#tasksView .tasks-head h1 {
+  font-size: 19px;
+  line-height: 1.25;
+  margin: 0;
+}
+
+#tasksView .tasks-head p {
+  font-size: 12px;
+  margin: 2px 0 0;
+  color: var(--w2-dim);
+}
+
+/* Move Legacy Tasks out of sticky bottom bar into quiet inline toolbar link
+   plus dismissible expanded notice directly under the toolbar. */
+#legacyTasksBanner.wp-w2-legacy-inline {
+  position: static !important;
+  bottom: auto !important;
+  margin: 8px 0 0;
+  padding: 8px 12px;
+  border-radius: 7px;
+  border: 1px solid var(--w2-rule);
+  background: var(--w2-plane);
+  box-shadow: none;
+  z-index: auto;
+}
+
+#legacyTasksBanner.wp-w2-legacy-inline:not(.wp-w2-expanded) {
+  display: none !important;
+}
+
+.wp-w2-legacy-link {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--w2-rule);
+  background: transparent;
+  color: var(--w2-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 140ms ease, background 140ms ease, border-color 140ms ease;
+}
+
+.wp-w2-legacy-link:hover,
+.wp-w2-legacy-link[aria-expanded="true"] {
+  color: var(--w2-ink);
+  border-color: var(--w2-rule-strong);
+  background: var(--w2-hover);
+}
+
+.wp-w2-legacy-dismiss {
+  appearance: none;
+  margin-left: auto;
+  padding: 2px 7px;
+  border-radius: 4px;
+  border: 1px solid var(--w2-rule);
+  background: transparent;
+  color: var(--w2-dim);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.wp-w2-legacy-dismiss:hover {
+  color: var(--w2-ink);
+  background: var(--w2-hover);
+}
+
+/* --------------------------------------------------------------------------
+   2. Unified Classic & Team Den Navigation (Audit §1.4 & §5 Wave 2)
+      Keep #navTabs identical in both Classic and Team Den layouts; hide the
+      duplicate Team Den workspace shortcuts block & back-bars.
+   -------------------------------------------------------------------------- */
+html[data-layout="team-den"] #navTabs {
+  display: flex !important;
+  flex-wrap: nowrap;
+}
+
+html[data-layout="team-den"] #tdHubShortcuts,
+html[data-layout="team-den"] .td-hub-shortcuts,
+html[data-layout="team-den"] .td-pane-back-bar {
+  display: none !important;
+}
+
+/* --------------------------------------------------------------------------
+   3. Canonical Controls (Audit §2.1 & §3)
+   -------------------------------------------------------------------------- */
+
+/* 3a. Simplified Zero-Drop / Recovery pill in global bar */
+#cockpitZeroDropPill.wp-w2-recovery-pill {
+  height: 24px;
+  padding: 0 9px;
+  font-size: 11.5px;
+  font-weight: 600;
+  border-radius: 6px;
+  white-space: nowrap;
+}
+
+/* 3b. UI Mode consolidation: hide footer UI: Standard button; show quiet
+       indicator ONLY when Power User mode is active. */
+html:not([data-ui-mode="power"]) #sidebarUiModeToggle,
+html:not([data-ui-mode="power"]) #mobileUiModeToggle {
+  display: none !important;
+}
+
+html[data-ui-mode="power"] #sidebarUiModeToggle,
+html[data-ui-mode="power"] #mobileUiModeToggle {
+  opacity: 0.85;
+  font-size: 10.5px;
+}
+
+/* 3c. Theme toggle consolidation: keep single footer #sidebarColorThemeBtn
+       and Settings -> Appearance picker (#appearanceThemeToggle). Hide
+       duplicate Sun icon pair & Settings header Light Mode button. */
+#sidebarThemeToggle,
+#mobileThemeToggle,
+#settingsThemeToggle {
+  display: none !important;
+}
+
+/* 3d. Unified Search scope affordance (Threads / Past Recall / Commands) */
+#openRecallBtn.wp-w2-collapsed,
+#openCmdPalette.wp-w2-collapsed {
+  display: none !important;
+}
+
+.wp-w2-search-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  width: 100%;
+  min-width: 0;
+}
+
+.wp-w2-search-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+}
+
+.wp-w2-search-input-wrap .search-input {
+  width: 100%;
+  padding-right: 52px;
+}
+
+.wp-w2-search-kbd {
+  position: absolute;
+  right: 7px;
+  top: 50%;
+  transform: translateY(-50%);
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--w2-rule);
+  background: var(--w2-elev);
+  color: var(--w2-dim);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 10px;
+  line-height: 1.4;
+  pointer-events: none;
+}
+
+.wp-w2-search-scopes {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 6px;
+  border: 1px solid var(--w2-rule);
+  background: var(--w2-plane);
+  width: 100%;
+}
+
+.wp-w2-scope-btn {
+  appearance: none;
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 3px 6px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--w2-muted);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.wp-w2-scope-btn:hover {
+  color: var(--w2-ink);
+  background: var(--w2-hover);
+}
+
+.wp-w2-scope-btn.is-active {
+  background: var(--w2-elev);
+  color: var(--w2-ink);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
+}
+
+/* 3e. Plain-English Technical Details Disclosure */
+.wp-w2-tech-details {
+  display: inline-block;
+  margin-left: 6px;
+  font-size: 11px;
+  color: var(--w2-dim);
+  vertical-align: middle;
+}
+
+.wp-w2-tech-details > summary {
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--w2-rule);
+  color: var(--w2-dim);
+  font-size: 10.5px;
+  font-weight: 500;
+  list-style: none;
+  user-select: none;
+}
+
+.wp-w2-tech-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.wp-w2-tech-details > summary:hover {
+  color: var(--w2-ink);
+  border-color: var(--w2-rule-strong);
+}
+
+.wp-w2-tech-details > code {
+  display: inline-block;
+  margin-top: 3px;
+  margin-left: 4px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--w2-rule);
+  background: var(--w2-plane);
+  color: var(--w2-muted);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 10.5px;
+}
+
+/* --------------------------------------------------------------------------
+   4. Project Scoping & Empty-State Pickers (Audit §1.3)
+   -------------------------------------------------------------------------- */
+.wp-w2-empty-picker-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--w2-muted);
+}
+
+.wp-w2-empty-picker-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--w2-muted);
+}
+
+.wp-w2-empty-picker {
+  appearance: auto;
+  min-width: 170px;
+  max-width: 280px;
+  height: 28px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--w2-rule-strong);
+  background: var(--w2-elev);
+  color: var(--w2-ink);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.wp-w2-empty-picker:focus-visible {
+  outline: 2px solid var(--w2-ember);
+  outline-offset: 1px;
+}
+
+.wp-w2-drawer-proj-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 14px;
+  border-bottom: 1px solid var(--w2-rule);
+  background: var(--w2-plane);
+}
+
+.wp-w2-drawer-proj-bar.wp-w2-collapsed {
+  display: none !important;
+}
+
+.wp-w2-changes-loading {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--w2-muted);
+  font-size: 12px;
+  padding: 6px 0;
+}
+
+.wp-w2-changes-spinner {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px solid var(--w2-rule-strong);
+  border-top-color: var(--w2-ember);
+  animation: wpW2Spin 0.8s linear infinite;
+  flex-shrink: 0;
+}
+
+@keyframes wpW2Spin {
+  to { transform: rotate(360deg); }
+}
+
+/* --------------------------------------------------------------------------
+   5. Responsive Safety (Desktop 1440x900, iPad 1024x768, iOS 390x844)
+   -------------------------------------------------------------------------- */
+@media (max-width: 1024px) {
+  #cockpitHealthStrip {
+    padding: 0 8px;
+    gap: 5px;
+  }
+  #cockpitHealthStrip .cockpit-counters {
+    display: none;
+  }
+}
+
+@media (max-width: 768px) {
+  #cockpitHealthStrip {
+    min-height: 34px;
+    height: 36px;
+    max-height: 40px;
+    padding: 0 6px;
+    gap: 4px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+  }
+  .wp-w2-alerts-pill,
+  #cockpitZeroDropPill.wp-w2-recovery-pill {
+    font-size: 11px;
+    padding: 0 7px;
+  }
+  .wp-w2-alerts-popover {
+    left: 8px !important;
+    right: 8px !important;
+    max-width: calc(100vw - 16px);
+  }
+  .wp-w2-empty-picker {
+    width: 100%;
+    max-width: 100%;
+  }
+  .wp-w2-drawer-proj-bar {
+    flex-wrap: wrap;
+    padding: 7px 10px;
+  }
+  .wp-w2-search-kbd {
+    display: none;
+  }
+  .wp-w2-search-input-wrap .search-input {
+    padding-right: 10px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wp-w2-alerts-pill,
+  .wp-w2-legacy-link,
+  .wp-w2-scope-btn {
+    transition: none;
+  }
+  .wp-w2-changes-spinner {
+    animation: none;
+  }
+}
