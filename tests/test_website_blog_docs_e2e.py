@@ -306,6 +306,9 @@ def test_all_pages_assets_seo_links_and_zero_404s(
         founder_entries = [e for e in search_idx["entries"] if e["route"] == FOUNDER_ROUTE]
         assert len(founder_entries) == 1
         assert founder_entries[0]["type"] == "page"
+        founder_blob = json.dumps(founder_entries[0], ensure_ascii=False)
+        for term in ("Dion Hagan", "Hugo", "spinnaker-mcp", "Airbnb", "WolfePack"):
+            assert term in founder_blob, f"Missing {term!r} in search-index.json /founder entry"
         assert not FORBIDDEN_GITHUB_RE.search(body.decode("utf-8"))
         assert not _FORBIDDEN_PRIVATE_RE.search(body.decode("utf-8"))
 
@@ -367,7 +370,7 @@ def test_all_pages_assets_seo_links_and_zero_404s(
                     continue
                 if href.startswith(("http://", "https://")):
                     # Allow only explicitly vetted citations: Forbes on /founder,
-                    # and Graham Morley's two editorial citation domains on /.
+                    # and the two kindred reading domains on /.
                     if route == FOUNDER_ROUTE:
                         assert href == FORBES_FOUNDER_ARTICLE_URL, (
                             f"Unexpected external <a href> on {route}: {href}"
@@ -391,6 +394,17 @@ def test_all_pages_assets_seo_links_and_zero_404s(
             # Verify EVERY <img src> on the page
             for src in parser.img_srcs:
                 assert not FORBIDDEN_GITHUB_RE.search(src), f"Forbidden img src on {route}: {src}"
+                if route == FOUNDER_ROUTE and src.startswith("/static/founder-dion.jpg?v="):
+                    assert re.match(r"^/static/founder-dion\.jpg\?v=[0-9a-f]{12}$", src), (
+                        f"Malformed cache-busted portrait src on {route}: {src}"
+                    )
+                    img_path = src.split("?", 1)[0]
+                    if img_path not in checked_targets:
+                        st_img, img_hdrs, _ = _http_get(f"{base}{img_path}", method="HEAD")
+                        checked_targets[img_path] = st_img
+                        assert img_hdrs.get("content-type", "").startswith("image/jpeg")
+                    assert checked_targets[img_path] == 200, f"Broken image on {route}: {src}"
+                    continue
                 assert src.startswith("/assets/"), f"Non-bundled img src on {route}: {src}"
                 if src not in checked_targets:
                     checked_targets[src] = _http_get(f"{base}{src}", method="HEAD")[0]
@@ -454,6 +468,13 @@ def test_all_pages_assets_seo_links_and_zero_404s(
                 )
                 assert POST_13_ROUTE in parser.hrefs, "Missing Post 13 link on /founder"
                 assert "/#early-access" in parser.hrefs, "Missing /#early-access CTA on /founder"
+                assert "Dion Hagan" in page_text
+                assert "The Inflection Point: Early AI Tooling at Scale" in page_text
+                assert "spinnaker-mcp" in page_text
+                assert "avatars.githubusercontent.com" not in page_text
+                assert re.search(r"\bstyle\s*=", page_text, re.IGNORECASE) is None, (
+                    "/founder must contain zero inline style= attributes"
+                )
 
             # Story, Doc & Concept detail pages must have TOC and prev/next navigation
             if route.startswith("/blog/") or (
@@ -626,7 +647,57 @@ def _assert_no_broken_images_or_overflow(page: Any, label: str) -> None:
 
 
 def _assert_founder_page_contract(page: Any, label: str) -> None:
-    """Compare table, 3-pillar creed, and safe further-reading links on `/founder`."""
+    """Compare table, portrait + Hugo tooltip, inflection section, 3-pillar creed, and links on `/founder`."""
+    body_text = page.locator("main").inner_text()
+    assert "Dion Hagan" in body_text, f"{label}: missing Dion Hagan"
+    assert "The Inflection Point: Early AI Tooling at Scale" in body_text, (
+        f"{label}: missing inflection point heading"
+    )
+    assert "spinnaker-mcp" in body_text, f"{label}: missing spinnaker-mcp"
+
+    # Portrait card uses locally vendored founder-dion.jpg?v=...
+    portrait = page.locator(".founder-portrait-media img")
+    assert portrait.count() == 1, f"{label}: expected 1 founder portrait image"
+    portrait_src = portrait.get_attribute("src") or ""
+    assert re.match(r"^/static/founder-dion\.jpg\?v=[0-9a-f]{12}$", portrait_src), (
+        f"{label}: unexpected portrait src {portrait_src!r}"
+    )
+
+    # Hugo paw-print badge button & accessible tooltip interaction (tap/click + Escape + outside click)
+    paw_btn = page.locator(".founder-paw-btn")
+    tooltip = page.locator("#hugo-tooltip")
+    assert paw_btn.count() == 1 and tooltip.count() == 1, f"{label}: missing Hugo paw tooltip"
+    assert paw_btn.get_attribute("aria-expanded") == "false"
+    btn_box = paw_btn.bounding_box()
+    assert btn_box is not None and btn_box["width"] >= 44 and btn_box["height"] >= 44, (
+        f"{label}: paw button touch target too small: {btn_box}"
+    )
+    paw_btn.click()
+    assert paw_btn.get_attribute("aria-expanded") == "true"
+    page.wait_for_function(
+        "() => window.getComputedStyle(document.getElementById('hugo-tooltip')).visibility === 'visible'",
+        timeout=3000,
+    )
+    assert "Meet Hugo — my dog and the muse behind WolfePack." in tooltip.inner_text()
+    tip_box = tooltip.bounding_box()
+    vp = page.viewport_size
+    assert tip_box is not None and vp is not None
+    assert tip_box["x"] >= -1 and (tip_box["x"] + tip_box["width"]) <= vp["width"] + 1, (
+        f"{label}: Hugo tooltip overflows viewport: {tip_box} vs {vp}"
+    )
+    # Escape closes tooltip cleanly
+    page.keyboard.press("Escape")
+    assert paw_btn.get_attribute("aria-expanded") == "false"
+    page.wait_for_function(
+        "() => window.getComputedStyle(document.getElementById('hugo-tooltip')).visibility === 'hidden'",
+        timeout=3000,
+    )
+    # Click to reopen, then click outside heading to close
+    paw_btn.click()
+    assert paw_btn.get_attribute("aria-expanded") == "true"
+    page.locator("h1").first.click()
+    assert paw_btn.get_attribute("aria-expanded") == "false"
+
     rows = page.locator("table.founder-comparison-table tbody tr")
     assert rows.count() == 5, f"{label}: expected 5 comparison-table rows, got {rows.count()}"
     creed = page.locator(".creed-card")

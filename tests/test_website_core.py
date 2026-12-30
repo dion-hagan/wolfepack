@@ -276,13 +276,18 @@ def test_build_pipeline_catalog_assets_and_zero_leaks(built_dist: pathlib.Path) 
         "Reading Index inside #early-access must link to /founder"
     )
 
-    # /founder origin-story page content
+    # /founder origin-story page content & locally vendored Hugo portrait
+    assert (built_dist / "static" / "founder-dion.jpg").is_file()
     founder_html = (built_dist / "founder" / "index.html").read_text(encoding="utf-8")
     for required in (
+        "Dion Hagan",
         "Airbnb Production Infrastructure",
         "Spinnaker",
         "CI/CD",
         "ADLC",
+        "The Inflection Point: Early AI Tooling at Scale",
+        "spinnaker-mcp",
+        "Meet Hugo &mdash; my dog and the muse behind WolfePack.",
         "Confidence Over Babysitting",
         "Lego blocks",
         "solo developers",
@@ -290,9 +295,25 @@ def test_build_pipeline_catalog_assets_and_zero_leaks(built_dist: pathlib.Path) 
         'href="/#early-access"',
     ):
         assert required in founder_html, f"Missing expected /founder content: {required!r}"
+    assert re.search(
+        r'<img[^>]+src="/static/founder-dion\.jpg\?v=[0-9a-f]{12}"',
+        founder_html,
+    ), "/founder must render locally vendored /static/founder-dion.jpg?v=<12-hex>"
+    assert "avatars.githubusercontent.com" not in founder_html
+    assert "github.com/dion-hagan" not in founder_html
+    assert re.search(r"\bstyle\s*=", founder_html, re.IGNORECASE) is None, (
+        "/founder must contain zero inline style= attributes"
+    )
     assert 'class="founder-comparison-table"' in founder_html
     assert founder_html.count('class="creed-card"') == 3
     assert 'class="further-reading-card"' in founder_html
+
+    # search-index.json /founder entry enriched with Dion Hagan, Hugo, spinnaker-mcp
+    search_index = json.loads((built_dist / "search-index.json").read_text(encoding="utf-8"))
+    founder_idx = next(e for e in search_index["entries"] if e["route"] == FOUNDER_ROUTE)
+    founder_idx_blob = json.dumps(founder_idx, ensure_ascii=False)
+    for term in ("Dion Hagan", "Hugo", "spinnaker-mcp", "Airbnb", "WolfePack"):
+        assert term in founder_idx_blob, f"Missing {term!r} in search-index.json /founder entry"
 
     # The single external Forbes link opens safely in a new tab
     forbes_at = founder_html.index(FORBES_FOUNDER_ARTICLE_URL)
@@ -482,6 +503,32 @@ def test_v2_editorial_landing_copy_anchors_and_depilled_contract(
         "app.js must include a 12-char hex ?v= content hash"
     )
 
+    # wp-643.31: WolfePack-owned voice on /, toned-down Morley framing
+    for required_copy in (
+        "The Local-First Thesis",
+        "Four Principles We Build By",
+        "01 // The Local-First Thesis",
+        "Kindred Reading",
+        "02 // Four Principles We Build By",
+        "04 // From Local Harness to Agent OS",
+    ):
+        assert required_copy in landing_html, f"Missing expected / copy: {required_copy!r}"
+    for old_framing in (
+        "Synthesizing Graham",
+        "Who Graham Morley Is",
+        "The Four Truths He Nails",
+        "Taking Graham",
+        "Graham&rsquo;s essays nail",
+    ):
+        assert old_framing not in landing_html, f"Old Graham framing remained on /: {old_framing!r}"
+    gutters = re.findall(r'<div class="index-gutter">.*?</div>', landing_html, flags=re.S)
+    assert len(gutters) == 4
+    gutter_labels = [
+        re.search(r'<span class="index-src">(.*?)</span>', g, flags=re.S).group(1).strip()
+        for g in gutters
+    ]
+    assert gutter_labels == ["Environment", "Economics", "Governance", "Craft"]
+
     # External citations morleymedia.dev & grahammorley.dev present with rel="noopener noreferrer"
     anchors = _extract_anchors(landing_html)
     for citation_url in LANDING_CITATION_URLS:
@@ -667,7 +714,15 @@ def test_server_healthz_static_gzip_headers_and_all_routes(
         founder_csp = headers.get("content-security-policy", "")
         assert "default-src 'self'" in founder_csp
         assert "'unsafe-inline'" not in founder_csp
-        assert "Airbnb Production Infrastructure" in body.decode("utf-8")
+        founder_body = body.decode("utf-8")
+        assert "Dion Hagan" in founder_body
+        assert "Airbnb Production Infrastructure" in founder_body
+
+        # Locally vendored founder portrait serves 200 image/jpeg
+        status, headers, img_bytes = _http_request(f"{base}/static/founder-dion.jpg")
+        assert status == 200
+        assert headers.get("content-type", "").startswith("image/jpeg")
+        assert len(img_bytes) > 10000
 
         # All blog, doc, founder, and asset routes return 200
         manifest = json.loads((built_dist / "manifest.json").read_text(encoding="utf-8"))

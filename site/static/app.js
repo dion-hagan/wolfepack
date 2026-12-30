@@ -556,6 +556,71 @@
     }
   }
 
+  function initFounderPawTooltip() {
+    var wraps = document.querySelectorAll(".founder-paw-wrap");
+    if (!wraps.length) return;
+
+    function closeAll(exceptWrap, dismiss) {
+      wraps.forEach(function (w) {
+        if (w === exceptWrap) return;
+        w.classList.remove("is-open");
+        if (dismiss) w.classList.add("is-dismissed");
+        var b = w.querySelector(".founder-paw-btn");
+        if (b) b.setAttribute("aria-expanded", "false");
+      });
+    }
+
+    wraps.forEach(function (wrap) {
+      var btn = wrap.querySelector(".founder-paw-btn");
+      if (!btn) return;
+
+      wrap.addEventListener("pointerenter", function () {
+        wrap.classList.remove("is-dismissed");
+      });
+      wrap.addEventListener("pointerleave", function () {
+        wrap.classList.remove("is-dismissed");
+      });
+      btn.addEventListener("blur", function () {
+        wrap.classList.remove("is-dismissed");
+      });
+
+      btn.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        var nextOpen = !wrap.classList.contains("is-open");
+        closeAll(nextOpen ? wrap : null, false);
+        wrap.classList.toggle("is-open", nextOpen);
+        wrap.classList.toggle("is-dismissed", !nextOpen);
+        btn.setAttribute("aria-expanded", nextOpen ? "true" : "false");
+      });
+    });
+
+    document.addEventListener("click", function (ev) {
+      wraps.forEach(function (wrap) {
+        if (!wrap.contains(ev.target)) {
+          wrap.classList.remove("is-open", "is-dismissed");
+          var b = wrap.querySelector(".founder-paw-btn");
+          if (b) b.setAttribute("aria-expanded", "false");
+        }
+      });
+    });
+
+    document.addEventListener("keydown", function (ev) {
+      if (ev.key !== "Escape") return;
+      wraps.forEach(function (wrap) {
+        var b = wrap.querySelector(".founder-paw-btn");
+        var isActive = wrap.classList.contains("is-open") || (b && document.activeElement === b);
+        if (isActive) {
+          wrap.classList.remove("is-open");
+          wrap.classList.add("is-dismissed");
+          if (b) {
+            b.setAttribute("aria-expanded", "false");
+            b.focus();
+          }
+        }
+      });
+    });
+  }
+
   document.addEventListener("DOMContentLoaded", function () {
     initTheme();
     initMobileNav();
@@ -564,5 +629,6 @@
     initResponsiveToc();
     initManifestoToc();
     initSiteSearch();
+    initFounderPawTooltip();
   });
 })();
