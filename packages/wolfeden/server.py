@@ -4476,6 +4476,14 @@ def _get_engine_swap_orchestrator():
         return _ENGINE_SWAP_ORCHESTRATOR
 
 
+def _start_local_engine_autostart_thread(init_cfg=None):
+    cfg = init_cfg if isinstance(init_cfg, dict) else _read_wolfeden_config()
+    return _get_engine_swap_orchestrator().start_boot_autostart_async(
+        auto_start_enabled=_engine_swap.is_auto_start_local_engine_enabled(cfg),
+        demo_mode=DEMO_MODE,
+    )
+
+
 def _run_scheduled_janitor(sched):
     """Cron hook: one janitor tick, a human-readable summary and an SSE event."""
     if _restart_drain.is_draining():
@@ -31977,6 +31985,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             was_on = bool(_read_wolfeden_config().get("auto_update", False))
             updates["auto_update"] = payload["auto_update"]
             turned_on = payload["auto_update"] and not was_on
+        if "auto_start_local_engine" in payload:
+            if not isinstance(payload["auto_start_local_engine"], bool):
+                self._json(400, {"error": "auto_start_local_engine must be a boolean"})
+                return
+            updates["auto_start_local_engine"] = payload["auto_start_local_engine"]
         if "update_channel" in payload:
             ch = str(payload["update_channel"] or "").strip().lower()
             if ch not in ALLOWED_UPDATE_CHANNELS:
@@ -36261,6 +36274,10 @@ def _activate_background_services(*, init_cfg=None, is_unquiesce=False, async_bo
                 one_shot()
             except Exception:
                 pass
+        try:
+            _start_local_engine_autostart_thread(init_cfg=cfg)
+        except Exception:
+            pass
 
     loop_starters = (
         ("wolfeden-rotated-shift-sweep", _start_rotated_shift_sweep_thread),
