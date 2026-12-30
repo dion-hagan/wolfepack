@@ -74,10 +74,12 @@ def _write_json(path: pathlib.Path, data) -> None:
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
 
 
-def _write_jsonl(path: pathlib.Path, records: list[dict]) -> None:
+def _write_jsonl(path: pathlib.Path, records: list[dict], *, mtime: float | None = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     text = "".join(json.dumps(r) + "\n" for r in records)
     path.write_text(text, encoding="utf-8", newline="\n")
+    if mtime is not None:
+        os.utime(path, (mtime, mtime))
 
 
 def _write_inbox(home: pathlib.Path, project_id: str, messages: list[dict]) -> None:
@@ -218,7 +220,10 @@ class _ProbeTestCase(unittest.TestCase):
             "cwd": str(self.cwd),
             "status": status,
             "started_at": _iso(self.now - age_s),
-            "updated_at": _iso(self.now - min(age_s, 60.0)),
+            # wp-4y0.69: idle age is measured from the MOST RECENT activity, so
+            # ``updated_at`` must reflect the full idle age (not a fresh value)
+            # for a genuinely-stranded thread to be flagged.
+            "updated_at": _iso(self.now - age_s),
             "session_id": session_id,
         }
         if rotated_to:
@@ -227,7 +232,9 @@ class _ProbeTestCase(unittest.TestCase):
             meta["archived"] = True
         _write_json(self.runs_dir / f"{run_id}.meta.json", meta)
         if events is not None:
-            _write_jsonl(self.runs_dir / f"{run_id}.events.jsonl", events)
+            # Pin the events-file mtime to the simulated idle age so the
+            # freshest-activity refinement does not read a just-written file.
+            _write_jsonl(self.runs_dir / f"{run_id}.events.jsonl", events, mtime=self.now - age_s)
 
     @staticmethod
     def api_handler(*, sessions=None, beads=None, projects=None):
