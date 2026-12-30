@@ -3801,19 +3801,58 @@ def _run_scheduled_action(sched, check_output):
                 mp, _ = _find_harness_files(key)
                 if mp.is_file():
                     _update_harness_meta_atomic(mp, {"updated_at": _iso(_utcnow())}, run_id=key)
-            _WARM_POOL.send_message(
-                session_key=meta["id"],
-                source=source,
-                session_id=meta.get("session_id") or "",
-                cwd=t_cwd,
-                prompt_text=prompt,
-                model=meta.get("model") or model,
-                effort="",
-                permission_mode=meta.get("permission_mode") or "acceptEdits",
-                run_id=key if source == "harness" else "",
-                label=meta.get("label") or name,
-                sender="scheduler",
-            )
+            # wp-4y0.69: a scheduled reply must reach the thread's ACTUAL transport.
+            # Routing every target through the warm pool sent #den Neon (agy_cli) and
+            # Codex threads a Claude session_id, so the CLI answered "No conversation
+            # found with session ID". agy/codex threads are identified by their own
+            # conversation/thread id or model family first (the route can report
+            # blocked/fallback while the native CLI is busy); everything else resolves
+            # through the routing state machine and keeps the warm pool.
+            effective_mode = meta.get("permission_mode") if meta.get("permission_mode") in ALLOWED_PERMISSION_MODES else "acceptEdits"
+            eff_model_req = str(meta.get("model") or model or "deepseek").strip()
+            if not _is_valid_run_model(eff_model_req):
+                eff_model_req = "deepseek"
+            transport = ""
+            if source == "harness":
+                if meta.get("agy_conversation_id") or _providers._is_antigravity_model(eff_model_req):
+                    transport = "agy_cli"
+                elif meta.get("codex_thread_id") or eff_model_req.startswith("codex-"):
+                    transport = "codex_cli"
+                else:
+                    routing_pol = _providers.sanitize_routing_policy(_read_wolfeden_config().get("routing_policy"))
+                    route = _providers.resolve_execution_route(eff_model_req, routing_policy=routing_pol)
+                    transport = str(route.get("transport") or "").strip().lower()
+            if transport == "agy_cli":
+                _spawn_agy_run_thread(
+                    run_id=key, model=eff_model_req, cwd=t_cwd, prompt_text=prompt,
+                    effort="", permission_mode=effective_mode,
+                    existing_conversation_id=meta.get("agy_conversation_id"), sender="scheduler",
+                )
+            elif transport == "codex_cli":
+                _spawn_codex_turn_serialized(
+                    run_id=key, model=eff_model_req, cwd=t_cwd, prompt_text=prompt,
+                    effort="", permission_mode=effective_mode,
+                    existing_thread_id=meta.get("codex_thread_id") or meta.get("session_id"), sender="scheduler",
+                )
+            else:
+                session_id = meta.get("session_id")
+                use_new_sid = not (session_id and _providers.is_valid_uuid(session_id))
+                if use_new_sid:
+                    session_id = str(uuid.uuid4())
+                if transport == "claude_cli" and not _WARM_POOL.is_warm(meta["id"]):
+                    auth_res = _session_ops.check_claude_cli_auth(srv=sys.modules[__name__])
+                    if not auth_res.get("ok"):
+                        return {
+                            "ok": False,
+                            "code": "auth_required",
+                            "error": "auth_required: %s" % (auth_res.get("error") or "Claude CLI is not authenticated"),
+                        }
+                _WARM_POOL.send_message(
+                    session_key=meta["id"], source=source, session_id=session_id,
+                    cwd=t_cwd, prompt_text=prompt, model=eff_model_req, effort="",
+                    permission_mode=effective_mode, run_id=key if source == "harness" else "",
+                    label=meta.get("label") or name, new_session=use_new_sid, sender="scheduler",
+                )
             ret = {"ok": True, "session_id": meta["id"], "summary": "Posted scheduled update to thread"}
             if meta["id"] != canonical_tid:
                 ret["resolved_from"] = canonical_tid

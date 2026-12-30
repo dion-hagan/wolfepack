@@ -78,18 +78,31 @@ LEAD_ALPHA_ROLES = frozenset({"alpha", "wolfe", "orchestrator", "den_lead"})
 #: Bridge memo priorities that breach at the high/urgent threshold.
 HIGH_MEMO_PRIORITIES = frozenset({"high", "urgent"})
 
-#: Matches a last-assistant-text that says the alpha is waiting on
-#: something that has not landed yet ("waiting on the review", "I'll report
-#: back when the agent finishes", "the task is pending completion").
-_WAITING_RE = re.compile(
-    r"\b(wait\w*|pending|on[- ]hold|holding|standing by|stand by)\b"
-    r"[^.\n]{0,120}?"
-    r"\b(on|for|until|when|once|background|task|agent|pup|beta|review|"
-    r"result|complet\w*|finish\w*|land\w*|deliver\w*)\b",
+#: wp-4y0.69: a stranded-wait signal needs BOTH a waiting verb AND a reference
+#: to agent/background work in the SAME clause. The old single regex matched a
+#: generic preposition (``on|for|until|when``) and false-flagged active alphas
+#: that were simply waiting on a human ("waiting on Dion", "awaiting CEO",
+#: "standing by for your call"). Human/CEO phrasing is never a stranded signal.
+_WAIT_VERB_RE = re.compile(
+    r"\b(?:wait\w*|await\w*|pending|on[- ]hold|holding|stand\w*\s+by)\b",
     re.IGNORECASE,
 )
+_AGENT_WORK_RE = re.compile(
+    r"\b(?:background|task|agent|pup|beta|reviewer|subagent|worker|run|"
+    r"build|test|benchmark|callback|completion)\b",
+    re.IGNORECASE,
+)
+#: Human targets: when one appears BEFORE the first agent-work keyword in a
+#: clause, the clause is about waiting on a human, not on background work.
+_HUMAN_TARGET_RE = re.compile(
+    r"\b(?:ceo|dion|user|human|manager|owner|operator|directive|your|you|"
+    r"approval|approve|sign\w*[- ]?off|gate[\s-]?0)\b",
+    re.IGNORECASE,
+)
+#: Only the CLOSING text counts as a wait signal (the last ~400 chars).
+_WAITING_TAIL_CHARS = 400
 #: Negations that are NOT a wait signal ("won't wait", "not pending");
-#: stripped from the text before ``_WAITING_RE`` runs.
+#: stripped from the text before the wait-clause scan runs.
 _NOT_WAITING_RE = re.compile(
     r"\b(won't|will not|wouldn't|shouldn't|didn't|doesn't|don't|not|never|"
     r"no longer)\s+(wait\w*|pending|hold\w*|block\w*|stall\w*)",
@@ -441,11 +454,46 @@ def _candidate_run_ids(session: dict[str, Any]) -> set[str]:
 
 
 def _candidate_age_seconds(rec: dict[str, Any], now_ts: float) -> float | None:
-    for key in ("started_at", "created_at", "updated_at", "last_activity_at"):
+    """Idle age = seconds since the MOST RECENT activity timestamp.
+
+    wp-4y0.69: the old ordered scan let ``started_at`` always win, so a thread
+    that started 45m ago but posted 2m ago looked stranded. Idle age now comes
+    from the newest of ``updated_at`` / ``last_activity_at`` / ``finished_at`` /
+    ``completed_at``; ``started_at`` / ``created_at`` are only a fallback when
+    no activity timestamp exists at all.
+    """
+    latest: float | None = None
+    for key in ("updated_at", "last_activity_at", "finished_at", "completed_at"):
         ts = _asp.parse_timestamp(rec.get(key))
-        if ts is not None:
-            return max(0.0, now_ts - ts)
-    return None
+        if ts is not None and (latest is None or ts > latest):
+            latest = ts
+    if latest is None:
+        for key in ("started_at", "created_at"):
+            ts = _asp.parse_timestamp(rec.get(key))
+            if ts is not None and (latest is None or ts > latest):
+                latest = ts
+    if latest is None:
+        return None
+    return max(0.0, now_ts - latest)
+
+
+def _latest_events_age(
+    runs_dirs: list[pathlib.Path], run_ids: set[str], now_ts: float
+) -> float | None:
+    """Age (seconds) of the freshest ``<rid>.events.jsonl`` mtime, if any.
+
+    wp-4y0.69: the events file is written on every event, so its mtime is the
+    freshest activity signal — newer than a lagging metadata ``updated_at``.
+    """
+    latest: float | None = None
+    for d in runs_dirs:
+        for rid in run_ids:
+            mt = _asp._stat_mtime(d / f"{rid}.events.jsonl")
+            if mt is not None and (latest is None or mt > latest):
+                latest = mt
+    if latest is None:
+        return None
+    return max(0.0, now_ts - latest)
 
 
 def _runs_meta_records(
@@ -600,15 +648,39 @@ def _close_pending(pending: list[str | None], task_id: str | None) -> None:
 
 
 def _text_indicates_waiting(text: str) -> bool:
+    """wp-4y0.69: only the CLOSING text counts, and only a clause naming BOTH a
+    waiting verb and agent/background work. Human phrasing ("waiting on Dion",
+    "awaiting CEO", "standing by for your call") never counts as a stranded
+    signal, so an active alpha is not false-flagged right after a turn."""
     cleaned = _NOT_WAITING_RE.sub(" ", text or "")
-    return bool(_WAITING_RE.search(cleaned))
+    tail = cleaned[-_WAITING_TAIL_CHARS:]
+    for clause in re.split(r"[.!?\n]+", tail):
+        clause = clause.strip()
+        if not clause or not _WAIT_VERB_RE.search(clause):
+            continue
+        work = _AGENT_WORK_RE.search(clause)
+        if work is None:
+            continue
+        human = _HUMAN_TARGET_RE.search(clause)
+        if human is not None and human.start() < work.start():
+            continue
+        return True
+    return False
 
 
 def _probe_events_for_wait(
     runs_dirs: list[pathlib.Path],
     run_ids: set[str],
+    *,
+    allow_text: bool = True,
 ) -> tuple[bool, str]:
-    """Look for the wait signal in a run's events file(s); fail open."""
+    """Look for the wait signal in a run's events file(s); fail open.
+
+    wp-4y0.69: an unmatched ``is_backgrounded`` task event always signals, but
+    the text-based wait scan is gated by ``allow_text`` — a thread whose
+    ``status_preview_kind`` is ``"action"`` (explicitly waiting on a human) is
+    not text-scanned, so "waiting on Dion" style closings never false-fire.
+    """
     if not run_ids:
         return False, ""
     for d in runs_dirs:
@@ -622,7 +694,7 @@ def _probe_events_for_wait(
                     True,
                     f"{unmatched} backgrounded task(s) never reported completion",
                 )
-            if _text_indicates_waiting(last_text):
+            if allow_text and _text_indicates_waiting(last_text):
                 snippet = _clip_one_line(last_text, 140)
                 return True, f'last assistant text waits on background work: "{snippet}"'
     return False, ""
@@ -710,6 +782,15 @@ def check_stranded_lead_alphas(
     findings: list[dict[str, Any]] = []
     runs_dirs = _asp._harness_runs_dirs(resolved_home, resolved_env, resolved_cwd)
     for rec, age_s, keys in candidates:
+        run_ids = _candidate_run_ids(rec)
+        # wp-4y0.69: the events-file mtime is the freshest activity signal — a
+        # thread that wrote an event seconds ago is not idle-stranded even when
+        # its metadata ``updated_at`` lags. Refine the idle age and re-gate.
+        ev_age = _latest_events_age(runs_dirs, run_ids, now_ts)
+        if ev_age is not None:
+            age_s = min(age_s, ev_age)
+            if age_s < STRANDED_MIN_AGE_SECONDS or age_s > STRANDED_MAX_AGE_SECONDS:
+                continue
         child_running = 0
         for other in pool:
             if not isinstance(other, dict):
@@ -719,7 +800,11 @@ def check_stranded_lead_alphas(
                 child_running += 1
         if child_running > 0:
             continue
-        signal, detail = _probe_events_for_wait(runs_dirs, _candidate_run_ids(rec))
+        # wp-4y0.69: skip the text-based wait scan when the session preview says
+        # it is explicitly waiting on a human (``status_preview_kind == "action"``);
+        # an unmatched backgrounded task event still signals.
+        allow_text = str(rec.get("status_preview_kind") or "").strip().lower() != "action"
+        signal, detail = _probe_events_for_wait(runs_dirs, run_ids, allow_text=allow_text)
         if not signal:
             continue
         findings.append(
