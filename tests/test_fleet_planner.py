@@ -783,11 +783,17 @@ class TestLiveFleetSnapshot(_FleetTestBase):
 
 class TestTwoPassWhatIfSimulation(unittest.TestCase):
     def test_standard_multi_beta_scenario(self):
-        res = fp.simulate_fleet_scenario(
-            {"beta_count": 3, "pups_per_beta": 2, "bead_count": 12, "basalt_cap": 4},
-            policy=None,
-            now_epoch=NOW,
-        )
+        # wp-4y0.70: the platform fallback is now dynamically resolved
+        # (config/env/detection) instead of a hardcoded "claude". Pin the
+        # documented env override so this quota-runway scenario stays
+        # deterministic on every machine; dynamic resolution itself is
+        # covered by test_wp_4y0_70_provider_agnostic_defaults.
+        with mock.patch.dict(os.environ, {"WOLFEPACK_DEFAULT_PROVIDER": "claude"}):
+            res = fp.simulate_fleet_scenario(
+                {"beta_count": 3, "pups_per_beta": 2, "bead_count": 12, "basalt_cap": 4},
+                policy=None,
+                now_epoch=NOW,
+            )
         self.assertTrue(res["ok"])
         self.assertIs(res["read_only"], True)
         p1 = res["pass1_capacity"]

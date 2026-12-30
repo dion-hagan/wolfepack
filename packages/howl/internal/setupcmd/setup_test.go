@@ -246,7 +246,7 @@ func TestSetupUnifiedBootstrapInstallsHooksPresetsAndIsIdempotent(t *testing.T) 
 	// Den Lead starter schema.
 	denPath := filepath.Join(home, ".wolfepack", "den-lead.json")
 	den := readJSONFile(t, denPath)
-	if den["model_stack_id"] != "claude" ||
+	if den["model_stack_id"] != "auto" ||
 		den["direct_wake_policy"] != "only_when_no_live_lead" ||
 		den["can_solve_alpha_permissions"] != true {
 		t.Fatalf("unexpected den-lead schema: %+v", den)

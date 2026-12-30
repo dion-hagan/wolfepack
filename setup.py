@@ -62,11 +62,13 @@ SUPPORTED_PROVIDERS = ("claude", "neon", "codex", "hybrid")
 
 # Starter Den Lead config seeded at <wolfepack_dir>/den-lead.json. The real
 # record is normalized/validated by projects.py on first use.
+# model_stack_id mirrors projects.DEFAULT_MODEL_STACK_ID: the neutral "auto"
+# (wp-4y0.70); the server resolves the actual provider stack at first use.
 DEFAULT_DEN_LEAD_CONFIG: dict[str, object] = {
     "version": 1,
     "alpha_handle": None,
     "thread_id": None,
-    "model_stack_id": "claude",
+    "model_stack_id": "auto",
     "scope": "den",
     "direct_wake_policy": "only_when_no_live_lead",
     "can_solve_alpha_permissions": True,

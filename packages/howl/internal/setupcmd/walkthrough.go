@@ -29,7 +29,7 @@ var installableDepTools = map[string]bool{
 
 // WalkthroughStepResult records the outcome of one guided interactive setup step.
 type WalkthroughStepResult struct {
-	Name      string `json:"name"` // gh_auth, claude_auth, bd_init, ccr_setup
+	Name      string `json:"name"` // gh_auth, claude_auth, provider_auth, bd_init, ccr_setup
 	Label     string `json:"label"`
 	Command   string `json:"command,omitempty"`
 	VerifyCmd string `json:"verify_cmd,omitempty"`
@@ -234,8 +234,23 @@ func RunInteractiveWalkthrough(
 		}))
 	}
 
-	// 2. claude_auth — Claude Code sign-in
-	if !toolOK(rep, "claude") {
+	// 2. claude_auth — Claude Code sign-in. Optional unless Claude is the
+	// selected/configured primary provider (wp-4y0.70): a Neon/Codex machine
+	// gets its own provider status instead, and setup stays complete.
+	selected := selectedPrimaryProvider(paths, opts)
+	if !claudeIsPrimaryProvider(selected) {
+		res := WalkthroughStepResult{
+			Name:      "claude_auth",
+			Label:     "Claude Code Sign-In",
+			Command:   "claude auth login",
+			VerifyCmd: "claude auth status",
+			Status:    "skipped",
+			Detail:    fmt.Sprintf("optional: primary provider is '%s'; sign in with Claude only if you also use Claude Code", selected),
+		}
+		fmt.Fprintln(out, "  "+t.Badge("optional", fmt.Sprintf("%-28s %s", res.Label, t.Muted.Render(res.Detail))))
+		results = append(results, res)
+		results = append(results, providerStatusStep(t, out, rep, selected))
+	} else if !toolOK(rep, "claude") {
 		res := WalkthroughStepResult{
 			Name:      "claude_auth",
 			Label:     "Claude Code Sign-In",
@@ -386,6 +401,30 @@ func RunInteractiveWalkthrough(
 	}
 
 	return results
+}
+
+// providerStatusStep surfaces the selected non-Claude provider's install and
+// sign-in evidence as an informational step (wp-4y0.70). It never prompts and
+// never marks setup incomplete: a missing provider CLI is a hint, not a failure.
+func providerStatusStep(t *theme.Theme, out io.Writer, rep doctor.Report, selected string) WalkthroughStepResult {
+	res := WalkthroughStepResult{
+		Name:  "provider_auth",
+		Label: "Provider Sign-In Status",
+	}
+	source, hint := providerSignInEvidence(selected, rep)
+	if source != "" {
+		res.Status = "ok"
+		res.Detail = fmt.Sprintf("%s detected for '%s'; %s", source, selected, hint)
+	} else {
+		res.Status = "skipped"
+		res.Detail = fmt.Sprintf("no '%s' provider evidence yet; install it and sign in before launching packs on %s (Claude stays optional until then)", selected, selected)
+	}
+	badge := "optional"
+	if res.Status == "ok" {
+		badge = "ok"
+	}
+	fmt.Fprintln(out, "  "+t.Badge(badge, fmt.Sprintf("%-28s %s", res.Label, t.Muted.Render(res.Detail))))
+	return res
 }
 
 func runGuidedStep(

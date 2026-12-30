@@ -56,6 +56,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 import providers as _providers  # noqa: E402
+import provider_defaults as _provider_defaults  # noqa: E402
 import codex_launch as _codex_launch  # noqa: E402
 import council as _council  # noqa: E402
 import projects as _projects  # noqa: E402
@@ -296,7 +297,7 @@ def _is_valid_run_model(val):
 ALLOWED_PERMISSION_MODES = ("acceptEdits", "auto", "plan", "manual", "dontAsk", "default")
 ALLOWED_EFFORTS = ("", "low", "medium", "high", "xhigh", "max")
 ALLOWED_CLAUDE_MODELS = ("", "opus", "sonnet", "fable", "haiku")
-DEFAULT_MODEL_DISPLAY_MODE = "claude"
+DEFAULT_MODEL_DISPLAY_MODE = "actual"  # wp-4y0.70: hardware-agnostic default; explicit modes still win
 ALLOWED_MODEL_DISPLAY_MODES = ("claude", "codex", "gemini", "actual")
 ALLOWED_CLAUDE_TIERS = ("Fable", "Opus", "Sonnet", "Haiku")
 DEFAULT_MODEL_ALIASES = {
@@ -701,7 +702,7 @@ def _build_project_seat_preamble(proj, alpha_obj):
     ))
     lines.append("Project root cwd: %s" % str(proj.get("root_cwd") or proj.get("cwd") or ""))
     lines.append("Isolation mode: %s" % str(proj.get("isolation_mode") or "write_fenced"))
-    lines.append("Model stack id: %s" % str(proj.get("model_stack_id") or "claude"))
+    lines.append("Model stack id: %s" % _provider_defaults.resolve_effective_model_stack_id(proj.get("model_stack_id")))
     repo_slug = str(proj.get("repo_slug") or "").strip()
     if repo_slug:
         lines.append("Repo slug: %s" % repo_slug)
@@ -730,11 +731,16 @@ def _resolve_project_alpha_model(proj, alpha_obj, requested_model=None, *, pack=
     proj = proj if isinstance(proj, dict) else {}
     alpha_obj = alpha_obj if isinstance(alpha_obj, dict) else {}
     pack = pack if isinstance(pack, dict) else {}
-    stack_id = str(pack.get("model_stack_id") or proj.get("model_stack_id") or "claude").strip() or "claude"
     try:
         profiles_state = _providers.load_profiles_state()
     except Exception:
         profiles_state = {}
+    # wp-4y0.70 Must-Fix #1: a seeded "auto" is truthy, so the old `or` chain kept
+    # the literal placeholder, find_profile("auto") missed and the launch fell
+    # through to a blind claude-opus. Resolve through the neutral-aware helper.
+    stack_id = _provider_defaults.resolve_effective_model_stack_id(
+        pack.get("model_stack_id"), proj.get("model_stack_id"), profiles_state=profiles_state
+    )
     slot_model, fell_back = _disabled_stack_guard.resolve_alpha_slot_model(
         profiles_state, stack_id, is_valid_model=_is_valid_run_model
     )
@@ -745,7 +751,9 @@ def _resolve_project_alpha_model(proj, alpha_obj, requested_model=None, *, pack=
     fallback = alpha_obj.get("model")
     if _is_valid_run_model(fallback):
         return str(fallback).strip()
-    return "claude-opus"
+    # Last resort: resolve from the effective stack / detected provider, never a
+    # blind claude-opus on a Neon or Codex machine (wp-4y0.70 Must-Fix #1).
+    return _provider_defaults.resolve_default_alpha_model(stack_id, profiles_state=profiles_state)
 
 
 _DEAD_SEAT_STATUSES = ("stopped", "failed", "error", "killed", "cancelled", "canceled")
@@ -1221,7 +1229,7 @@ def _build_den_lead_seat_preamble(den_lead, alpha_obj):
         % (name, ("(at)" + handle) if handle else "den_lead"),
         "Model stack: %s | Direct-wake policy: %s | Alpha Tier-2 solver: %s"
         % (
-            dl.get("model_stack_id") or "claude",
+            _provider_defaults.resolve_effective_model_stack_id(dl.get("model_stack_id"), den_lead=dl),
             dl.get("direct_wake_policy") or "only_when_no_live_lead",
             "enabled" if dl.get("can_solve_alpha_permissions", True) else "disabled",
         ),
@@ -1324,7 +1332,7 @@ def _boot_den_lead_seat(den_lead, *, prompt_text="", payload=None):
     if not cwd or not pathlib.Path(cwd).is_dir():
         return 400, {"error": "working directory does not exist"}
     model = _resolve_project_alpha_model(
-        {"model_stack_id": payload.get("model_stack_id") or dl.get("model_stack_id") or "claude"},
+        {"model_stack_id": _provider_defaults.resolve_effective_model_stack_id(payload.get("model_stack_id"), dl.get("model_stack_id"))},
         alpha_obj,
         requested_model=payload.get("model"),
     )
@@ -9680,7 +9688,7 @@ def _weekly_limit_for_platform(platform, sg=None, cfg=None):
     """Return (weekly_limit_usd, is_calibrated) for claude, antigravity, or codex subscriptions."""
     sg_d = sg if isinstance(sg, dict) else {}
     cfg_d = cfg if isinstance(cfg, dict) else {}
-    plat = str(platform or "claude").strip().lower()
+    plat = str(platform or "").strip().lower() or _provider_defaults.resolve_default_platform(cfg=cfg_d)
     if plat == "claude":
         try:
             sd_pct = float(sg_d.get("seven_day_pct")) if sg_d.get("seven_day_pct") is not None else None
@@ -12228,7 +12236,7 @@ def _compute_usage_report(window="7d", harness_sessions=None, *, provider_quotas
             bucket["output_tokens"] += out
             bucket["total_tokens"] += ttok
             if b_src == "plan":
-                bucket["plan_provider"] = bucket.get("plan_provider") or "claude"
+                bucket["plan_provider"] = bucket.get("plan_provider") or _provider_defaults.infer_provider_from_meta(entry)
                 bucket["plan_equiv_usd"] += cost
             else:
                 bucket["est_cost_usd"] += cost
@@ -13011,7 +13019,7 @@ def _compute_pack_usage_analytics(
                     if pack_rec is not None:
                         break
                 if pack_rec is None:
-                    inferred = str(_providers.session_pack_id(s, state=profiles_state) or "claude").strip().lower()
+                    inferred = _provider_defaults.resolve_effective_model_stack_id(_providers.session_pack_id(s, state=profiles_state), profiles_state=profiles_state).strip().lower()
                     for ref in candidates:
                         ref_l = str(ref).strip().lower()
                         for p in proj_packs:
@@ -13036,7 +13044,7 @@ def _compute_pack_usage_analytics(
                     proj.get("name") or proj["id"],
                     pack_id,
                     pack_rec.get("name") or pack_id,
-                    str(pack_rec.get("model_stack_id") or "claude").strip().lower(),
+                    _provider_defaults.resolve_effective_model_stack_id(pack_rec.get("model_stack_id")).strip().lower(),
                     pack_rec.get("color") or proj.get("color") or "",
                 )
 
@@ -13052,7 +13060,7 @@ def _compute_pack_usage_analytics(
                     stack_raw = proj.get("model_stack_id")
                 else:
                     stack_raw = _providers.session_pack_id(s, state=profiles_state)
-            model_stack_id = str(stack_raw or "claude").strip().lower()
+            model_stack_id = _provider_defaults.resolve_effective_model_stack_id(stack_raw, profiles_state=profiles_state).strip().lower()
             raw_pk = s.get("pack_id")
             if isinstance(raw_pk, str) and raw_pk.strip().startswith("pack_"):
                 pack_id = raw_pk.strip()
@@ -13226,10 +13234,10 @@ def _compute_pack_usage_analytics(
             if isinstance(pack_rec, dict) and pack_rec.get("id"):
                 pack_id_b = str(pack_rec["id"]).strip()
                 pack_name_b = pack_rec.get("name") or pack_id_b
-                stack_b = str(pack_rec.get("model_stack_id") or "claude").strip().lower()
+                stack_b = _provider_defaults.resolve_effective_model_stack_id(pack_rec.get("model_stack_id")).strip().lower()
                 color_b = pack_rec.get("color") or proj.get("color") or ""
             else:
-                stack_b = str(proj.get("model_stack_id") or "claude").strip().lower()
+                stack_b = _provider_defaults.resolve_effective_model_stack_id(proj.get("model_stack_id")).strip().lower()
                 pack_id_b = f"pack_{stack_b}"
                 for ref in candidates:
                     ref_s = str(ref).strip()
@@ -15618,7 +15626,7 @@ def _evaluate_platform_quota_status(
     claude, antigravity and codex carry subscription quota caps; openrouter and the
     local runtimes are uncapped (pay-as-you-go / $0) and always healthy.
     """
-    plat = str(platform or "claude").strip().lower()
+    plat = str(platform or "").strip().lower() or _provider_defaults.resolve_default_platform()
     cq = claude_state if isinstance(claude_state, dict) else {}
     pq_map = provider_quotas if isinstance(provider_quotas, dict) else {}
     cu_map = cloud_usage if isinstance(cloud_usage, dict) else {}
@@ -29605,7 +29613,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 return
             if caller["tier"] == "den_lead":
                 req_stack = str(payload.get("model_stack_id") or "").strip()
-                if req_stack and req_stack != _projects.DEFAULT_MODEL_STACK_ID:
+                default_stacks = (_projects.DEFAULT_MODEL_STACK_ID, _projects.get_default_model_stack_id())
+                if req_stack and req_stack not in default_stacks:
                     self._json(403, {
                         "error": "Den Lead cannot assign a non-default model_stack_id directly; submit a stack proposal instead",
                         "code": "human_approval_required",
@@ -33052,7 +33061,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             res = _permissions.add_permission(
                 scope=payload.get("scope", "user"),
                 cwd=payload.get("cwd"),
-                target=payload.get("target", "claude"),
+                target=payload.get("target"),
                 rule=payload.get("rule"),
                 directory=payload.get("directory"),
             )
@@ -33081,7 +33090,7 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
             res = _permissions.remove_permission(
                 scope=payload.get("scope", "user"),
                 cwd=payload.get("cwd"),
-                target=payload.get("target", "claude"),
+                target=payload.get("target"),
                 rule=payload.get("rule"),
                 directory=payload.get("directory"),
             )

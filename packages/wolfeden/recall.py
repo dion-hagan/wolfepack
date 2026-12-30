@@ -109,6 +109,22 @@ def _session_fingerprint(meta: dict[str, Any]) -> str:
     )
 
 
+def _infer_provider_id(meta: dict[str, Any], source: str) -> str:
+    """Provider label for a session record (wp-4y0.70).
+
+    Explicit provider labels (``provider_id`` / ``provider`` / ``source``) pass
+    through verbatim — they are already provider identities such as
+    ``openrouter-fast`` — and a ``model`` string maps onto a known platform;
+    a session with no provider evidence is labelled ``"unknown"`` instead of a
+    blind ``"claude"``.
+    """
+    try:
+        import provider_defaults as _provider_defaults  # local import: sibling module, optional in isolation
+        return _provider_defaults.infer_provider_from_meta(meta)
+    except Exception:
+        return str(meta.get("provider_id") or source or "").strip() or "unknown"
+
+
 class RecallIndex:
     """Thread-safe SQLite FTS5 cross-session transcript search index."""
 
@@ -193,7 +209,7 @@ class RecallIndex:
         fp = _session_fingerprint(meta)
         title = str(meta.get("display_title") or meta.get("label") or sid).strip()
         source = str(meta.get("source") or "").strip()
-        provider_id = str(meta.get("provider_id") or source or "claude").strip()
+        provider_id = _infer_provider_id(meta, source)
         cwd = str(meta.get("cwd") or "").strip()
         project = str(meta.get("project_name") or meta.get("project") or (pathlib.Path(cwd).name if cwd else "")).strip()
         model = str(meta.get("model") or "").strip()

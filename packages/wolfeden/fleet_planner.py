@@ -1521,13 +1521,28 @@ def _cost_per_pup_task(model: Any) -> float:
 # --- pace & runway engine -----------------------------------------------------------
 
 
+def _resolve_default_platform_fallback() -> str:
+    """Provider-agnostic platform fallback (wp-4y0.70).
+
+    Resolves from config/env/detected provider CLIs via the sibling resolver;
+    returns the neutral ``"auto"`` when there is no evidence — never a blind
+    ``"claude"``. Quota/usage maps simply do not match ``"auto"``, so such an
+    entry reads as uncapped instead of charging Claude's quota.
+    """
+    try:
+        import provider_defaults as _pd  # local import: sibling module, optional in isolation
+        return _pd.resolve_default_platform() or "auto"
+    except Exception:
+        return "auto"
+
+
 def _default_chain_entry(spend_guard: dict) -> dict:
-    """Single priority-chain entry built from ``active_pack`` / 'claude'."""
+    """Single priority-chain entry built from ``active_pack`` or the resolved default platform."""
     active = spend_guard.get("active_pack")
     active = active if isinstance(active, dict) else {}
     platform = str(
-        active.get("platform") or spend_guard.get("active_platform") or "claude"
-    ).strip().lower() or "claude"
+        active.get("platform") or spend_guard.get("active_platform") or ""
+    ).strip().lower() or _resolve_default_platform_fallback()
     pack_id = str(active.get("id") or "").strip() or platform
     entry = {
         "pack_id": pack_id,
@@ -1571,7 +1586,11 @@ def _evaluate_pack(
     current_betas_override: int | None,
 ) -> dict[str, Any]:
     """Quota metrics + recommended Beta caps for one priority-chain entry."""
-    platform = str(entry.get("platform") or "claude").strip().lower() or "claude"
+    platform = (
+        str(entry.get("platform") or "").strip().lower()
+        or str(spend_guard.get("active_platform") or "").strip().lower()
+        or _resolve_default_platform_fallback()
+    )
     cu_map = spend_guard.get("cloud_usage")
     cu = cu_map.get(platform) if isinstance(cu_map, dict) else None
     cu = cu if isinstance(cu, dict) else {}
@@ -3218,7 +3237,7 @@ def simulate_fleet_scenario(
     }
 
     # --- Pass 2: quota runway --------------------------------------------------------
-    platform = str(selected_pack.get("platform") or "claude")
+    platform = str(selected_pack.get("platform") or "").strip().lower() or _resolve_default_platform_fallback()
     has_cap = bool(selected_pack.get("has_quota_cap"))
     used_pct = max(0.0, _coerce_float(selected_pack.get("used_pct"), 0.0))
     days_to_reset_raw = selected_pack.get("days_to_reset")

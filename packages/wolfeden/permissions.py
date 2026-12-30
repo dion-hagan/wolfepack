@@ -863,17 +863,37 @@ def _parse_optional_field(val, field_name: str):
     return cleaned if cleaned else None
 
 
+def _resolve_permission_target(target) -> str:
+    """Provider-agnostic permission-target resolution (wp-4y0.70).
+
+    An explicit ``"claude"`` / ``"agy"`` (any case) passes through unchanged.
+    When the caller passed no target, the sibling resolver decides from
+    config / detected provider CLIs (Antigravity/Neon active -> ``"agy"``;
+    Claude only when configured or detected). ``""`` when there is no
+    evidence at all — callers surface that as the invalid-target error rather
+    than silently writing another vendor's settings file.
+    """
+    target_clean = str(target if target is not None else "").strip().lower()
+    if target_clean:
+        return target_clean
+    try:
+        import provider_defaults as _provider_defaults  # local import: sibling module, optional in isolation
+        return _provider_defaults.resolve_default_permission_target()
+    except Exception:
+        return ""
+
+
 def add_permission(
     scope="user",
     cwd=None,
-    target="claude",
+    target=None,
     rule=None,
     directory=None,
     user_path=None,
     agy_path=None,
 ) -> dict:
     """Atomically add a rule and/or additional directory while preserving all unrelated keys."""
-    target_clean = str(target if target is not None else "claude").strip().lower() or "claude"
+    target_clean = _resolve_permission_target(target)
     if target_clean not in VALID_TARGETS:
         raise ValueError("invalid target; expected 'claude' or 'agy'")
 
@@ -943,7 +963,7 @@ def add_permission(
 def remove_permission(
     scope="user",
     cwd=None,
-    target="claude",
+    target=None,
     rule=None,
     directory=None,
     user_path=None,
@@ -953,7 +973,7 @@ def remove_permission(
 
     NEVER modifies permissions.deny.
     """
-    target_clean = str(target if target is not None else "claude").strip().lower() or "claude"
+    target_clean = _resolve_permission_target(target)
     if target_clean not in VALID_TARGETS:
         raise ValueError("invalid target; expected 'claude' or 'agy'")
 

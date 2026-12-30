@@ -311,7 +311,7 @@ func Run(opts Options, howlVer string) (AgentOutput, int, error) {
 				out.StepsApplied = append(out.StepsApplied, msg)
 			}
 		} else if !rep.ProfilesCfgExists {
-			if msg, err := configureProvider(paths, "claude", false, opts.DryRun); err == nil {
+			if msg, err := configureProvider(paths, detectDefaultProvider(paths, env), false, opts.DryRun); err == nil {
 				out.StepsApplied = append(out.StepsApplied, msg)
 			}
 		}
@@ -327,6 +327,8 @@ func Run(opts Options, howlVer string) (AgentOutput, int, error) {
 			out.Doctor = rep
 			out.PackageManagers = rep.PackageManagers
 		}
+		demoteClaudeRequirementIfOtherProvider(&rep, selectedPrimaryProvider(paths, opts)) // wp-4y0.70: Claude stays required only while it is the primary provider
+		out.Doctor = rep
 		out.UserActionsRequired = computeUserActions(paths, rep)
 		out.Ready = len(out.UserActionsRequired) == 0 && rep.MissingRequiredCount == 0
 		if out.Ready {
@@ -417,14 +419,21 @@ func runCozyWalkthrough(t *theme.Theme, paths config.Paths, env bootstrapEnv, op
 		prov = opts.AddProvider
 		addOnly = true
 	} else if prov == "" && !opts.Demo {
-		fmt.Fprintf(out, "%s Primary pack ecosystem (claude / neon / codex / hybrid) [claude]: ", t.Amber.Render("?"))
+		// Provider-agnostic default (wp-4y0.70): offer the detected provider,
+		// never a blind "claude". Enter with no evidence leaves the choice open.
+		detected := detectDefaultProvider(paths, env)
+		defaultLabel := "none yet"
+		if detected != "" {
+			defaultLabel = detected
+		}
+		fmt.Fprintf(out, "%s Primary pack ecosystem (claude / neon / codex / hybrid) [%s]: ", t.Amber.Render("?"), defaultLabel)
 		if line, err := reader.ReadString('\n'); err == nil && strings.TrimSpace(line) != "" {
 			prov = strings.TrimSpace(line)
 		} else {
-			prov = "claude"
+			prov = detected
 		}
 	} else if prov == "" {
-		prov = "claude"
+		prov = detectDefaultProvider(paths, env)
 	}
 	if msg, err := configureProvider(paths, prov, addOnly, opts.DryRun); err == nil {
 		steps = append(steps, msg)
@@ -487,6 +496,9 @@ func runCozyWalkthrough(t *theme.Theme, paths config.Paths, env bootstrapEnv, op
 	}
 
 	// Act 6: Finish & Offer WolfeDen
+	// Provider-agnostic readiness (wp-4y0.70): Claude stays required only while
+	// it is the selected primary provider.
+	demoteClaudeRequirementIfOtherProvider(&rep, prov)
 	actions := computeUserActions(paths, rep)
 	fmt.Fprintln(out)
 	summaryLines := []string{
@@ -613,6 +625,138 @@ func configureProvider(paths config.Paths, provider string, addOnly, dryRun bool
 		return "", err
 	}
 	return fmt.Sprintf("configured provider '%s' -> %s", prov, paths.ProfilesCfg), nil
+}
+
+// detectDefaultProvider guesses the machine's primary pack provider without
+// prompting (wp-4y0.70). It never assumes Claude: priority is agy -> codex ->
+// claude, and Claude wins only as the sole evidence. Evidence is an installed
+// CLI (PATH / standard dirs) or a provider config dir, with Claude requiring
+// Claude-specific artifacts under its home. Returns "" when nothing is
+// detected so callers stay neutral instead of writing a blind "claude".
+func detectDefaultProvider(paths config.Paths, env bootstrapEnv) string {
+	home, _ := os.UserHomeDir()
+	geminiDir := env.geminiConfig
+	if geminiDir != "" {
+		geminiDir = filepath.Dir(geminiDir)
+	} else if home != "" {
+		geminiDir = filepath.Join(home, ".gemini")
+	}
+	codexDir := env.codexHome
+	if codexDir == "" && !env.isolated && home != "" {
+		codexDir = filepath.Join(home, ".codex")
+	}
+	if config.FindAgyBinary() != "" || (geminiDir != "" && isDir(geminiDir)) {
+		return "neon"
+	}
+	if config.LookPathSimple("codex") != "" || (codexDir != "" && isDir(codexDir)) {
+		return "codex"
+	}
+	if config.FindClaudeBinary() != "" || hasClaudeConfigEvidence(paths.ClaudeHome) {
+		return "claude"
+	}
+	return ""
+}
+
+// hasClaudeConfigEvidence reports Claude-specific artifacts under the Claude
+// home (credentials, settings.json, or a projects/ dir).
+func hasClaudeConfigEvidence(claudeHome string) bool {
+	if claudeHome == "" {
+		return false
+	}
+	if fileExists(filepath.Join(claudeHome, ".credentials.json")) || fileExists(filepath.Join(claudeHome, "settings.json")) {
+		return true
+	}
+	return isDir(filepath.Join(claudeHome, "projects"))
+}
+
+// selectedPrimaryProvider resolves which primary provider this machine
+// settled on (wp-4y0.70), in priority order: an explicit --default-provider;
+// --add-provider claude (adding Claude explicitly keeps its sign-in step);
+// the profiles config's active_profile_id; then any other --add-provider.
+// "" means nothing selected — Claude stays the implicit default.
+func selectedPrimaryProvider(paths config.Paths, opts Options) string {
+	if s := strings.ToLower(strings.TrimSpace(opts.DefaultProvider)); s != "" {
+		return s
+	}
+	if s := strings.ToLower(strings.TrimSpace(opts.AddProvider)); s == "claude" {
+		return s
+	}
+	if b, err := os.ReadFile(paths.ProfilesCfg); err == nil {
+		raw := map[string]interface{}{}
+		if json.Unmarshal(b, &raw) == nil {
+			if s, ok := raw["active_profile_id"].(string); ok {
+				if s = strings.ToLower(strings.TrimSpace(s)); s != "" {
+					return s
+				}
+			}
+		}
+	}
+	if s := strings.ToLower(strings.TrimSpace(opts.AddProvider)); s != "" {
+		return s
+	}
+	return ""
+}
+
+// claudeIsPrimaryProvider reports whether the selection keeps Claude as a
+// primary provider. An empty selection (nothing configured or detected),
+// "claude", "hybrid" and Claude aliases keep Claude required; a neon/codex/
+// openrouter selection makes it optional (wp-4y0.70).
+func claudeIsPrimaryProvider(selected string) bool {
+	switch strings.ToLower(strings.TrimSpace(selected)) {
+	case "", "claude", "hybrid", "anthropic":
+		return true
+	default:
+		return false
+	}
+}
+
+// demoteClaudeRequirementIfOtherProvider marks the doctor's Claude CLI check
+// optional when the selected primary provider is not Claude, so a Neon/Codex
+// machine reports setup as ready instead of incomplete (wp-4y0.70). Claude
+// remains fully supported: selecting it (or nothing) keeps it required.
+func demoteClaudeRequirementIfOtherProvider(rep *doctor.Report, selected string) {
+	if rep == nil || claudeIsPrimaryProvider(selected) {
+		return
+	}
+	for i := range rep.Tools {
+		tc := &rep.Tools[i]
+		if tc.Name != "claude" || !tc.Required {
+			continue
+		}
+		tc.Required = false
+		if !tc.OK {
+			if rep.MissingRequiredCount > 0 {
+				rep.MissingRequiredCount--
+			}
+			tc.Detail = fmt.Sprintf("%s (optional: primary provider is '%s')", tc.Detail, selected)
+		}
+	}
+}
+
+// providerSignInEvidence reports install/sign-in evidence for the selected
+// non-Claude provider (wp-4y0.70): a short source label and the sign-in hint,
+// or ("", "") when the machine shows no evidence for it.
+func providerSignInEvidence(selected string, rep doctor.Report) (string, string) {
+	home, _ := os.UserHomeDir()
+	switch selected {
+	case "neon":
+		switch {
+		case config.FindAgyBinary() != "":
+			return "agy CLI", "run `agy` once to sign in before the first Neon pack launch"
+		case rep.AntigravityDetected:
+			return "Antigravity", "run `agy` once to sign in before the first Neon pack launch"
+		case home != "" && isDir(filepath.Join(home, ".gemini")):
+			return "~/.gemini", "run `agy` once to sign in before the first Neon pack launch"
+		}
+	case "codex":
+		switch {
+		case config.LookPathSimple("codex") != "":
+			return "codex CLI", "run `codex login` before launching Codex packs"
+		case home != "" && isDir(filepath.Join(home, ".codex")):
+			return "~/.codex", "run `codex login` before launching Codex packs"
+		}
+	}
+	return "", ""
 }
 
 var placeholderRe = regexp.MustCompile(`<[A-Z0-9_]+>`)
@@ -1095,7 +1239,7 @@ func stepStarterDefaults(paths config.Paths, env bootstrapEnv, opts Options) Boo
 				"version":                     1,
 				"alpha_handle":                nil,
 				"thread_id":                   nil,
-				"model_stack_id":              "claude",
+				"model_stack_id":              "auto", // neutral default (wp-4y0.70); the server resolves the actual provider stack at first use
 				"scope":                       "den",
 				"direct_wake_policy":          "only_when_no_live_lead",
 				"can_solve_alpha_permissions": true,

@@ -81,7 +81,10 @@ DEFAULT_PERMISSION_DELEGATION = {
     "scope_cap": "project_safe",
     "gate0_mode": DEFAULT_GATE0_MODE,
 }
-DEFAULT_MODEL_STACK_ID = "claude"
+# Neutral default model-stack id (wp-4y0.70): never a blind "claude". Use
+# get_default_model_stack_id() to resolve the environment-aware default
+# (config -> profiles -> Den Lead -> env -> detection) for new records.
+DEFAULT_MODEL_STACK_ID = "auto"
 DEFAULT_BRIDGE_POLICY = {
     "allow_incoming_inbox": True,
     "allow_incoming_dispatch": True,
@@ -492,17 +495,35 @@ def _normalize_handle(val, *, strict=False):
     return None
 
 
+def get_default_model_stack_id() -> str:
+    """Resolve the default model-stack id for new/unnamed records (wp-4y0.70).
+
+    Provider-agnostic: the sibling resolver walks explicit config, active
+    profiles, Den Lead, ``WOLFEPACK_DEFAULT_PROVIDER`` and detected provider
+    CLIs; a machine with no evidence at all gets the neutral ``"auto"`` —
+    never a blind ``"claude"``. Claude stays fully supported: whenever it is
+    configured or is the only detected CLI this still resolves to ``"claude"``.
+    Falls back to :data:`DEFAULT_MODEL_STACK_ID` if the sibling module cannot
+    be imported (isolation tests).
+    """
+    try:
+        import provider_defaults as _provider_defaults  # local import: sibling module, optional in isolation
+        return _provider_defaults.resolve_default_model_stack_id() or DEFAULT_MODEL_STACK_ID
+    except Exception:
+        return DEFAULT_MODEL_STACK_ID
+
+
 def _normalize_model_stack_id(val, *, strict=False) -> str:
     text = str(val or "").strip()
     if not text:
-        return DEFAULT_MODEL_STACK_ID
+        return get_default_model_stack_id()
     if _STACK_ID_RE.match(text):
         return text
     if strict:
         raise ValueError(
             f"Invalid model_stack_id '{val}'; expected letters, digits, '-' or '_' (max 64 chars)"
         )
-    return DEFAULT_MODEL_STACK_ID
+    return get_default_model_stack_id()
 
 
 def _normalize_bridge_policy(val, *, strict=False) -> dict:
@@ -1400,7 +1421,9 @@ def _sync_project_pack_mirrors(project: dict) -> dict:
     if primary is None:
         return project
     project["primary_pack_id"] = primary.get("id")
-    project["model_stack_id"] = primary.get("model_stack_id") or DEFAULT_MODEL_STACK_ID
+    # Mirror the Pack's stack verbatim (a Pack may legitimately be "auto"); only
+    # the defensive empty fallback resolves through the provider-agnostic helper.
+    project["model_stack_id"] = primary.get("model_stack_id") or get_default_model_stack_id()
     project["lead_alpha_handle"] = primary.get("lead_alpha_handle")
     project["lead_thread_id"] = primary.get("lead_thread_id")
     thread_packs = project.get("thread_packs")
@@ -1474,12 +1497,28 @@ def _platform_from_hint(text) -> str:
     return ""
 
 
+def _default_platform_fallback() -> str:
+    """Platform to assume when no hint matches a Pack's stack id (wp-4y0.70).
+
+    Resolves from config/env/detected provider CLIs via the sibling resolver;
+    returns the neutral ``"auto"`` when there is no evidence — never a blind
+    ``"claude"``. Quota maps match on platform, so ``"auto"`` simply matches
+    no cap instead of silently charging Claude's quota.
+    """
+    try:
+        import provider_defaults as _provider_defaults  # local import: sibling module, optional in isolation
+        return _provider_defaults.resolve_default_platform() or "auto"
+    except Exception:
+        return "auto"
+
+
 def infer_pack_platform(model_stack_id, *, profiles_by_id=None) -> str:
     """Resolve the canonical platform id for a Pack's ``model_stack_id``.
 
     When ``profiles_by_id`` carries the stack id, its ``slots.alpha`` (or
     ``provider`` / ``platform``) wins; otherwise a heuristic on the stack id
-    itself is used. Always returns one of :data:`VALID_PACK_PLATFORMS`.
+    itself is used. Returns one of :data:`VALID_PACK_PLATFORMS`, or the
+    neutral ``"auto"`` when no hint and no provider evidence matches.
     """
     stack_id = str(model_stack_id or "").strip()
     profiles = profiles_by_id if isinstance(profiles_by_id, dict) else {}
@@ -1488,8 +1527,8 @@ def infer_pack_platform(model_stack_id, *, profiles_by_id=None) -> str:
         if isinstance(profile, dict):
             slots = profile.get("slots") if isinstance(profile.get("slots"), dict) else {}
             probe = str(slots.get("alpha") or profile.get("provider") or profile.get("platform") or "").strip()
-            return _platform_from_hint(probe) or "claude"
-    return _platform_from_hint(stack_id) or "claude"
+            return _platform_from_hint(probe) or _default_platform_fallback()
+    return _platform_from_hint(stack_id) or _default_platform_fallback()
 
 
 def _kebab_segment(val, limit=64) -> str:
@@ -5667,7 +5706,7 @@ def list_projects_directory(state=None, *, path=None, projects_dir=None) -> list
                 "name": proj.get("name") or "",
                 "status": proj.get("status") or "active",
                 "lead_alpha_handle": proj.get("lead_alpha_handle"),
-                "model_stack_id": proj.get("model_stack_id") or DEFAULT_MODEL_STACK_ID,
+                "model_stack_id": proj.get("model_stack_id") or get_default_model_stack_id(),
                 "description": effective.get("description") or "",
             }
         )
@@ -5894,7 +5933,7 @@ def enrich_projects(
         item = copy.deepcopy(effective)
         handle = str(proj.get("lead_alpha_handle") or "").strip().lower()
         item["lead_alpha"] = copy.deepcopy(alpha_by_handle.get(handle)) if handle else None
-        item["model_stack_id"] = proj.get("model_stack_id") or DEFAULT_MODEL_STACK_ID
+        item["model_stack_id"] = proj.get("model_stack_id") or get_default_model_stack_id()
         item["isolation_mode"] = proj.get("isolation_mode") or "write_fenced"
         item["pending_stack_proposal"] = copy.deepcopy(proj.get("pending_stack_proposal"))
         item["unread_inbox_count"] = _count_unread_inbox(pdir, pid)
@@ -6077,6 +6116,7 @@ __all__ = [
     "evaluate_project_failback",
     "evaluate_project_failover",
     "failover_project_pack",
+    "get_default_model_stack_id",
     "get_primary_pack",
     "get_project",
     "get_project_pack",
