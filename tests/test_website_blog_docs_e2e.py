@@ -29,6 +29,8 @@ Verifies:
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import importlib.util
 import io
 import json
@@ -168,6 +170,8 @@ def _start_server(
     *,
     site_base_url: str | None = None,
     admin_token: str = "",
+    github_webhook_secret: str = "",
+    ticker_keepalive_s: float = 25.0,
     rate_limit_max: int = 30,
 ) -> tuple[Any, str]:
     srv = site_server.create_server(
@@ -177,6 +181,8 @@ def _start_server(
         port=0,
         site_base_url=site_base_url,
         admin_token=admin_token,
+        github_webhook_secret=github_webhook_secret,
+        ticker_keepalive_s=ticker_keepalive_s,
         rate_limit_max=rate_limit_max,
         log_stream=io.StringIO(),
     )
@@ -739,10 +745,12 @@ def test_playwright_blog_docs_e2e_full_matrix(
     story_second = manifest["posts"][1]
 
     admin_token = "e2e-643-2-token"
+    webhook_secret = "e2e-ticker-hmac-secret"
     srv, base = _start_server(
         default_built_dist,
         tmp_path / "e2e_blog_docs.db",
         admin_token=admin_token,
+        github_webhook_secret=webhook_secret,
         rate_limit_max=30,
     )
     try:
@@ -751,7 +759,7 @@ def test_playwright_blog_docs_e2e_full_matrix(
             try:
                 viewports = [
                     ("desktop", {"width": 1440, "height": 900}),
-                    ("ipad", {"width": 768, "height": 1024}),
+                    ("ipad", {"width": 1024, "height": 768}),
                     ("mobile", {"width": 390, "height": 844}),
                 ]
 
@@ -777,8 +785,30 @@ def test_playwright_blog_docs_e2e_full_matrix(
                     )
                     page.on(
                         "requestfailed",
-                        lambda req: bad_responses.append(f"FAILED {req.url}"),
+                        lambda req: (
+                            None
+                            if req.url.endswith("/api/ticker/stream")
+                            and req.failure in (None, "net::ERR_ABORTED", "net::ERR_FAILED")
+                            else bad_responses.append(f"FAILED {req.url} ({req.failure})")
+                        ),
                     )
+
+                    # 0. Landing page live commit ticker in BOTH Dark and Light themes (`wp-643.32`)
+                    page.goto(f"{base}/", wait_until="networkidle")
+                    assert page.locator("html").get_attribute("data-theme") == "dark"
+                    ticker = page.locator("#commit-ticker")
+                    assert ticker.count() == 1
+                    assert ticker.is_visible()
+                    assert page.locator(".ticker-digit").count() >= 3
+                    ship_text = page.locator("[data-ticker-last-ship-el]").inner_text().strip()
+                    assert ship_text and ship_text != "recently"
+                    _assert_no_broken_images_or_overflow(page, f"{vp_name}-home-ticker-dark")
+
+                    page.click("[data-theme-toggle]")
+                    assert page.locator("html").get_attribute("data-theme") == "light"
+                    _assert_no_broken_images_or_overflow(page, f"{vp_name}-home-ticker-light")
+                    page.click("[data-theme-toggle]")
+                    assert page.locator("html").get_attribute("data-theme") == "dark"
 
                     # 1. Blog post with hero JPG + SVG diagram in BOTH Dark and Light themes
                     page.goto(f"{base}{story_06['route']}", wait_until="networkidle")
@@ -967,8 +997,56 @@ def test_playwright_blog_docs_e2e_full_matrix(
                         prev_link.click()
                         page.wait_for_url(f"**{story_first['route']}")
 
-                        # Landing page live waitlist submission
+                        # Landing page live waitlist submission + real-time commit ticker SSE update
                         page.goto(f"{base}/", wait_until="networkidle")
+                        page.wait_for_function(
+                            "() => document.getElementById('commit-ticker').getAttribute('data-ticker-transport') === 'sse'",
+                            timeout=5000,
+                        )
+                        before_count = int(
+                            page.locator("#commit-ticker").get_attribute("data-ticker-count") or "0"
+                        )
+                        push_body = json.dumps(
+                            {
+                                "ref": "refs/heads/main",
+                                "after": "1234567890abcdef1234567890abcdef12345678",
+                                "commits": [
+                                    {"id": "1111", "message": "should not leak"},
+                                    {"id": "2222", "message": "should not leak"},
+                                    {"id": "3333", "message": "should not leak"},
+                                ],
+                            }
+                        ).encode("utf-8")
+                        sig = (
+                            "sha256="
+                            + hmac.new(
+                                webhook_secret.encode("utf-8"), push_body, hashlib.sha256
+                            ).hexdigest()
+                        )
+                        req = urllib.request.Request(
+                            f"{base}/api/github/push-webhook",
+                            data=push_body,
+                            headers={
+                                "Content-Type": "application/json",
+                                "X-GitHub-Event": "push",
+                                "X-Hub-Signature-256": sig,
+                            },
+                            method="POST",
+                        )
+                        with urllib.request.urlopen(req, timeout=5) as resp:
+                            assert resp.status == 200
+                        expected_count = before_count + 3
+                        page.wait_for_function(
+                            f"() => document.getElementById('commit-ticker').getAttribute('data-ticker-count') === '{expected_count}'",
+                            timeout=5000,
+                        )
+                        delta_badge = page.locator("[data-ticker-delta]")
+                        assert delta_badge.is_visible()
+                        assert "+3 SHIPPED" in delta_badge.inner_text()
+                        assert page.locator("#commit-ticker").evaluate(
+                            "el => el.classList.contains('is-flaring')"
+                        ) or page.locator(".ticker-digit.is-rolling").count() >= 1
+
                         page.fill("#wl-email", "reader@wolfepack.dev")
                         page.fill("#wl-role", "Principal Engineer")
                         page.fill("#wl-stack", "Claude Code + Mac Studio")

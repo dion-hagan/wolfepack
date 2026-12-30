@@ -25,6 +25,9 @@ from __future__ import annotations
 
 import csv
 import gzip
+import hashlib
+import hmac
+import http.client
 import importlib.util
 import io
 import json
@@ -32,7 +35,9 @@ import pathlib
 import re
 import sys
 import threading
+import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
@@ -121,6 +126,9 @@ def _start_server(
     *,
     admin_token: str = "",
     webhook_url: str = "",
+    github_webhook_secret: str = "",
+    ticker_max_sse_clients: int = 64,
+    ticker_keepalive_s: float = 25.0,
     rate_limit_max: int = 5,
     rate_limit_window_s: float = 60.0,
     trust_proxy_headers: bool = True,
@@ -133,6 +141,9 @@ def _start_server(
         port=0,
         admin_token=admin_token,
         webhook_url=webhook_url,
+        github_webhook_secret=github_webhook_secret,
+        ticker_max_sse_clients=ticker_max_sse_clients,
+        ticker_keepalive_s=ticker_keepalive_s,
         rate_limit_max=rate_limit_max,
         rate_limit_window_s=rate_limit_window_s,
         trust_proxy_headers=trust_proxy_headers,
@@ -142,6 +153,23 @@ def _start_server(
     thread.start()
     port = srv.server_address[1]
     return srv, f"http://127.0.0.1:{port}", log_buf
+
+
+def _sign_github_payload(secret: str, raw_body: bytes) -> str:
+    return "sha256=" + hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+
+
+def _read_sse_chunk_until(resp: http.client.HTTPResponse, marker: bytes, *, timeout_s: float = 3.0) -> bytes:
+    deadline = time.monotonic() + timeout_s
+    buf = bytearray()
+    while time.monotonic() < deadline:
+        line = resp.readline()
+        if not line:
+            break
+        buf.extend(line)
+        if marker in buf:
+            break
+    return bytes(buf)
 
 
 def _http_request(
@@ -1025,15 +1053,379 @@ def test_do_app_yaml_and_dockerfile_sanity() -> None:
     assert envs["WAITLIST_ADMIN_TOKEN"]["value"] == ""
     assert envs["WAITLIST_WEBHOOK_URL"]["type"] == "SECRET"
     assert envs["WAITLIST_WEBHOOK_URL"]["value"] == ""
+    assert envs["GITHUB_WEBHOOK_SECRET"]["type"] == "SECRET"
+    assert envs["GITHUB_WEBHOOK_SECRET"]["value"] == ""
     assert envs["WAITLIST_DB_PATH"]["value"] == "/app/data/waitlist.db"
 
     df_raw = dockerfile_path.read_text(encoding="utf-8")
     assert "FROM python:3.13-slim" in df_raw
     assert "site/build.py" in df_raw
+    assert "site/ticker-baseline.json" in df_raw
+    assert "COPY .git" not in df_raw
     assert "EXPOSE 8080" in df_raw
     assert "USER wolfepack" in df_raw
     assert "/healthz" in df_raw
     assert "site/server.py" in df_raw
+
+
+# ---------------------------------------------------------------------------
+# 3b. Live Hacker Commit Ticker (`wp-643.32`): Seed, Webhook, Dedupe, SSE
+# ---------------------------------------------------------------------------
+
+
+def test_commit_ticker_build_seed_and_markup(built_dist: pathlib.Path) -> None:
+    baseline_path = SITE_DIR / "ticker-baseline.json"
+    assert baseline_path.is_file()
+    baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+    assert baseline["count"] >= 786
+    assert baseline["since_iso"] == "2026-12-17T04:17:32Z"
+
+    seed_path = built_dist / "ticker-seed.json"
+    assert seed_path.is_file()
+    seed = json.loads(seed_path.read_text(encoding="utf-8"))
+    assert seed["count"] >= 785
+    assert seed["count"] >= baseline["count"]
+    assert seed["since_iso"] == "2026-12-17T04:17:32Z"
+    assert seed["last_ship_at"].endswith("Z")
+
+    landing_html = (built_dist / "index.html").read_text(encoding="utf-8")
+    assert 'id="commit-ticker"' in landing_html
+    assert f'data-ticker-count="{seed["count"]}"' in landing_html
+    assert 'data-ticker-since="2026-12-17T04:17:32Z"' in landing_html
+    assert f'data-ticker-last-ship="{seed["last_ship_at"]}"' in landing_html
+    assert "LIVE &middot; MAIN" in landing_html
+    assert "ticker-odometer" in landing_html
+    assert "ticker-delta-badge" in landing_html
+    assert "ticker-flare" in landing_html
+    # Strict zero-inline-style CSP guarantee
+    assert re.search(r"\bstyle\s*=", landing_html, re.IGNORECASE) is None
+
+
+def test_commit_ticker_webhook_auth_dedupe_privacy_and_monotonic_seed(
+    built_dist: pathlib.Path, tmp_path: pathlib.Path
+) -> None:
+    db_path = tmp_path / "ticker.db"
+    seed = json.loads((built_dist / "ticker-seed.json").read_text(encoding="utf-8"))
+    base_count = int(seed["count"])
+
+    # 1. Unconfigured webhook secret returns 503
+    srv_off, base_off, _ = _start_server(built_dist, db_path)
+    try:
+        st, _, raw = _http_request(
+            f"{base_off}/api/github/push-webhook",
+            method="POST",
+            headers={"Content-Type": "application/json"},
+            body=b'{"ref":"refs/heads/main","after":"abc123"}',
+        )
+        assert st == 503
+        assert json.loads(raw.decode("utf-8"))["error"] == "webhook_unconfigured"
+
+        # GET /api/ticker works even before webhook is armed
+        st_t, hdrs_t, raw_t = _http_request(f"{base_off}/api/ticker")
+        assert st_t == 200
+        assert hdrs_t["cache-control"] == "no-store"
+        t_data = json.loads(raw_t.decode("utf-8"))
+        assert t_data["ok"] is True
+        assert t_data["count"] == base_count
+        assert t_data["since_iso"] == "2026-12-17T04:17:32Z"
+        assert t_data["commits_per_day"] > 0
+        assert t_data["last_ship_at"].endswith("Z")
+        assert t_data["live"] is True
+        assert t_data["webhook_armed"] is False
+
+        # HEAD /api/ticker
+        st_h, hdrs_h, body_h = _http_request(f"{base_off}/api/ticker", method="HEAD")
+        assert st_h == 200
+        assert hdrs_h["cache-control"] == "no-store"
+        assert body_h == b""
+    finally:
+        srv_off.shutdown()
+        srv_off.server_close()
+
+    # 2. Armed webhook checks signature, ping, branch filter, payload cap, privacy, dedupe
+    secret = "super-secret-ticker-hmac-key"
+    srv, base, log_buf = _start_server(
+        built_dist,
+        db_path,
+        github_webhook_secret=secret,
+    )
+    try:
+        # Missing signature -> 401
+        bad_body = json.dumps({"ref": "refs/heads/main", "after": "a" * 40}).encode("utf-8")
+        st, _, _ = _http_request(
+            f"{base}/api/github/push-webhook",
+            method="POST",
+            headers={"Content-Type": "application/json"},
+            body=bad_body,
+        )
+        assert st == 401
+
+        # Invalid signature -> 401
+        st, _, _ = _http_request(
+            f"{base}/api/github/push-webhook",
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "X-Hub-Signature-256": "sha256=" + ("0" * 64),
+            },
+            body=bad_body,
+        )
+        assert st == 401
+
+        # Oversized body -> 413
+        big_body = b"x" * (site_server.MAX_WEBHOOK_BODY_BYTES + 16)
+        st, _, _ = _http_request(
+            f"{base}/api/github/push-webhook",
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "X-Hub-Signature-256": _sign_github_payload(secret, big_body),
+            },
+            body=big_body,
+        )
+        assert st == 413
+
+        # Ping event -> 200
+        ping_body = json.dumps({"zen": "Keep it simple."}).encode("utf-8")
+        st, _, raw = _http_request(
+            f"{base}/api/github/push-webhook",
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "X-GitHub-Event": "ping",
+                "X-Hub-Signature-256": _sign_github_payload(secret, ping_body),
+            },
+            body=ping_body,
+        )
+        assert st == 200
+        assert json.loads(raw.decode("utf-8")) == {"ok": True, "event": "ping"}
+
+        # Non-main branch -> ignored (200)
+        feat_body = json.dumps(
+            {
+                "ref": "refs/heads/feature/secret-branch",
+                "after": "b" * 40,
+                "commits": [{"id": "1", "message": "should ignore"}],
+            }
+        ).encode("utf-8")
+        st, _, raw = _http_request(
+            f"{base}/api/github/push-webhook",
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "X-GitHub-Event": "push",
+                "X-Hub-Signature-256": _sign_github_payload(secret, feat_body),
+            },
+            body=feat_body,
+        )
+        assert st == 200
+        assert json.loads(raw.decode("utf-8"))["ignored"] is True
+
+        # Main push with sensitive fields -> increments by len(commits), leaks NOTHING
+        sensitive_msg = "SECRET_COMMIT_MESSAGE_NEVER_LEAK"
+        sensitive_author = "secret-author@example.internal"
+        sensitive_path = "private/secrets/vault.py"
+        sensitive_repo = "https://github.com/dion-hagan/private-repo"
+        sha_main = "c" * 40
+        push_body = json.dumps(
+            {
+                "ref": "refs/heads/main",
+                "after": sha_main,
+                "repository": {"html_url": sensitive_repo, "full_name": "private/repo"},
+                "commits": [
+                    {
+                        "id": "1" * 40,
+                        "message": sensitive_msg,
+                        "author": {"email": sensitive_author, "name": "Secret Person"},
+                        "modified": [sensitive_path],
+                    },
+                    {
+                        "id": "2" * 40,
+                        "message": sensitive_msg + "_2",
+                        "author": {"email": sensitive_author, "name": "Secret Person"},
+                        "added": [sensitive_path],
+                    },
+                ],
+            }
+        ).encode("utf-8")
+        st, _, raw = _http_request(
+            f"{base}/api/github/push-webhook",
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "X-GitHub-Event": "push",
+                "X-Hub-Signature-256": _sign_github_payload(secret, push_body),
+            },
+            body=push_body,
+        )
+        assert st == 200
+        raw_text = raw.decode("utf-8")
+        push_resp = json.loads(raw_text)
+        assert push_resp["ok"] is True
+        assert push_resp["count"] == base_count + 2
+        assert push_resp["delta"] == 2
+        assert push_resp["webhook_armed"] is True
+        for forbidden in (sensitive_msg, sensitive_author, sensitive_path, sensitive_repo, sha_main):
+            assert forbidden not in raw_text
+            assert forbidden not in log_buf.getvalue()
+
+        # SHA dedupe: replaying same after SHA does NOT double-increment
+        st_dup, _, raw_dup = _http_request(
+            f"{base}/api/github/push-webhook",
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "X-GitHub-Event": "push",
+                "X-Hub-Signature-256": _sign_github_payload(secret, push_body),
+            },
+            body=push_body,
+        )
+        assert st_dup == 200
+        dup_resp = json.loads(raw_dup.decode("utf-8"))
+        assert dup_resp["duplicate"] is True
+        assert dup_resp["count"] == base_count + 2
+
+        # Fallback delta=1 when commits list is empty and after is non-zero non-deleted
+        sha_main_2 = "d" * 40
+        push_body_2 = json.dumps({"ref": "refs/heads/main", "after": sha_main_2, "commits": []}).encode("utf-8")
+        st2, _, raw2 = _http_request(
+            f"{base}/api/github/push-webhook",
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "X-Hub-Signature-256": _sign_github_payload(secret, push_body_2),
+            },
+            body=push_body_2,
+        )
+        assert st2 == 200
+        assert json.loads(raw2.decode("utf-8"))["count"] == base_count + 3
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+    # 3. Monotonic seed protection across restarts
+    lower_dist = tmp_path / "lower_dist"
+    lower_dist.mkdir()
+    (lower_dist / "index.html").write_text("<html></html>", encoding="utf-8")
+    (lower_dist / "ticker-seed.json").write_text(
+        json.dumps({"count": base_count - 100, "since_iso": "2026-12-17T04:17:32Z", "last_ship_at": "2026-12-20T00:00:00Z"}),
+        encoding="utf-8",
+    )
+    srv_low, base_low, _ = _start_server(lower_dist, db_path)
+    try:
+        st, _, raw = _http_request(f"{base_low}/api/ticker")
+        assert st == 200
+        assert json.loads(raw.decode("utf-8"))["count"] == base_count + 3
+    finally:
+        srv_low.shutdown()
+        srv_low.server_close()
+
+    higher_dist = tmp_path / "higher_dist"
+    higher_dist.mkdir()
+    (higher_dist / "index.html").write_text("<html></html>", encoding="utf-8")
+    (higher_dist / "ticker-seed.json").write_text(
+        json.dumps({"count": base_count + 50, "since_iso": "2026-12-17T04:17:32Z", "last_ship_at": "2026-12-31T00:00:00Z"}),
+        encoding="utf-8",
+    )
+    srv_high, base_high, _ = _start_server(higher_dist, db_path)
+    try:
+        st, _, raw = _http_request(f"{base_high}/api/ticker")
+        assert st == 200
+        data_high = json.loads(raw.decode("utf-8"))
+        assert data_high["count"] == base_count + 50
+        assert data_high["last_ship_at"] == "2026-12-31T00:00:00Z"
+    finally:
+        srv_high.shutdown()
+        srv_high.server_close()
+
+
+def test_commit_ticker_sse_snapshot_broadcast_keepalive_cap_and_cleanup(
+    built_dist: pathlib.Path, tmp_path: pathlib.Path
+) -> None:
+    secret = "sse-secret-key"
+    srv, base, _ = _start_server(
+        built_dist,
+        tmp_path / "ticker_sse.db",
+        github_webhook_secret=secret,
+        ticker_max_sse_clients=1,
+        ticker_keepalive_s=0.12,
+    )
+    parsed = urllib.parse.urlsplit(base)
+    conn = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=3.0)
+    try:
+        conn.request("GET", "/api/ticker/stream")
+        resp = conn.getresponse()
+        assert resp.status == 200
+        hdrs = {k.lower(): v for k, v in resp.getheaders()}
+        assert hdrs["content-type"].startswith("text/event-stream")
+        assert "no-store" in hdrs["cache-control"]
+        assert hdrs["x-accel-buffering"] == "no"
+        assert hdrs["x-content-type-options"] == "nosniff"
+
+        # Initial snapshot frame
+        snap_raw = _read_sse_chunk_until(resp, b"\n\n", timeout_s=2.0).decode("utf-8")
+        assert "event: snapshot\n" in snap_raw
+        snap_data_line = next(ln for ln in snap_raw.splitlines() if ln.startswith("data: "))
+        snap_payload = json.loads(snap_data_line[6:])
+        initial_count = snap_payload["count"]
+        assert snap_payload["live"] is True
+        assert srv.ticker_hub.subscriber_count() == 1
+
+        # Bounded subscriber cap (max=1) rejects 2nd SSE client with 503 + Retry-After
+        st_cap, hdrs_cap, raw_cap = _http_request(f"{base}/api/ticker/stream")
+        assert st_cap == 503
+        assert hdrs_cap["retry-after"] == "30"
+        assert json.loads(raw_cap.decode("utf-8"))["error"] == "stream_capacity_reached"
+
+        # Keepalive frame arrives quickly
+        ka_raw = _read_sse_chunk_until(resp, b"\n\n", timeout_s=1.5).decode("utf-8")
+        assert ": keepalive" in ka_raw
+
+        # Webhook push broadcasts privacy-safe `event: commit` frame
+        push_body = json.dumps(
+            {
+                "ref": "refs/heads/main",
+                "after": "e" * 40,
+                "commits": [{"id": "f" * 40, "message": "PRIVATE_SSE_LEAK_CHECK"}],
+            }
+        ).encode("utf-8")
+        st_push, _, _ = _http_request(
+            f"{base}/api/github/push-webhook",
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "X-GitHub-Event": "push",
+                "X-Hub-Signature-256": _sign_github_payload(secret, push_body),
+            },
+            body=push_body,
+        )
+        assert st_push == 200
+
+        commit_raw = _read_sse_chunk_until(resp, b"event: commit", timeout_s=2.0)
+        commit_raw += _read_sse_chunk_until(resp, b"\n\n", timeout_s=2.0)
+        commit_text = commit_raw.decode("utf-8")
+        assert "event: commit\n" in commit_text
+        assert "PRIVATE_SSE_LEAK_CHECK" not in commit_text
+        commit_data_line = next(
+            ln for ln in commit_text.splitlines() if ln.startswith("data: ")
+        )
+        commit_payload = json.loads(commit_data_line[6:])
+        assert commit_payload["count"] == initial_count + 1
+        assert commit_payload["delta"] == 1
+
+        # Disconnect releases slot cleanly (`resp.close()` releases the refcounted socket)
+        resp.close()
+        conn.close()
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and srv.ticker_hub.subscriber_count() != 0:
+            time.sleep(0.05)
+        assert srv.ticker_hub.subscriber_count() == 0
+    finally:
+        if "resp" in locals():
+            resp.close()
+        conn.close()
+        srv.shutdown()
+        srv.server_close()
 
 
 # ---------------------------------------------------------------------------
@@ -1082,7 +1474,12 @@ def test_playwright_e2e_themes_viewports_and_waitlist(
                     )
                     page.on(
                         "requestfailed",
-                        lambda req: failed_requests.append(f"FAILED {req.url}"),
+                        lambda req: (
+                            None
+                            if req.url.endswith("/api/ticker/stream")
+                            and req.failure in (None, "net::ERR_ABORTED", "net::ERR_FAILED")
+                            else failed_requests.append(f"FAILED {req.url} ({req.failure})")
+                        ),
                     )
 
                     page.goto(f"{base}/", wait_until="networkidle")

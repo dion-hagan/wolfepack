@@ -15,6 +15,7 @@ WORKDIR /src
 
 COPY docs/wiki /src/docs/wiki
 COPY site/build.py /src/site/build.py
+COPY site/ticker-baseline.json /src/site/ticker-baseline.json
 COPY site/concepts /src/site/concepts
 COPY site/static /src/site/static
 COPY site/server.py /src/site/server.py
