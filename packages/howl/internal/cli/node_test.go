@@ -49,9 +49,16 @@ func TestNodeCommandsRegistered(t *testing.T) {
 		t.Fatal("`howl node` is not registered on the root command")
 	}
 
-	for _, name := range []string{"init", "serve", "token", "probe", "bench", "status"} {
+	for _, name := range []string{"init", "serve", "token", "probe", "bench", "status", "packwire"} {
 		if findSubcommand(nodeCmd, name) == nil {
 			t.Errorf("`howl node %s` is not registered", name)
+		}
+	}
+
+	packwireCmd := findSubcommand(nodeCmd, "packwire")
+	for _, name := range []string{"setup", "pair", "serve", "connect", "bench"} {
+		if findSubcommand(packwireCmd, name) == nil {
+			t.Errorf("`howl node packwire %s` is not registered", name)
 		}
 	}
 
@@ -343,5 +350,376 @@ func TestNodeInitLocationFlag(t *testing.T) {
 		if a == "--location" {
 			t.Errorf("--location must not be forwarded when the flag is omitted: %v", got.args)
 		}
+	}
+}
+
+func TestNodePackwireZeroFlagDefaults(t *testing.T) {
+	tests := []struct {
+		name     string
+		cliArgs  []string
+		wantArgs []string
+	}{
+		{
+			name:     "setup",
+			cliArgs:  []string{"packwire", "setup"},
+			wantArgs: []string{"setup"},
+		},
+		{
+			name:     "serve",
+			cliArgs:  []string{"packwire", "serve"},
+			wantArgs: []string{"serve"},
+		},
+		{
+			name:     "connect",
+			cliArgs:  []string{"packwire", "connect"},
+			wantArgs: []string{"connect"},
+		},
+		{
+			name:     "bench",
+			cliArgs:  []string{"packwire", "bench"},
+			wantArgs: []string{"bench", "--slots", "1,2"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := runNodeArgs(t, tc.cliArgs...)
+			if err != nil {
+				t.Fatalf("howl node %v returned error: %v", tc.cliArgs, err)
+			}
+			if got.scriptRel != "scripts/packwire_node.py" {
+				t.Errorf("script = %q, want %q", got.scriptRel, "scripts/packwire_node.py")
+			}
+			if !reflect.DeepEqual(got.args, tc.wantArgs) {
+				t.Errorf("args = %v, want %v", got.args, tc.wantArgs)
+			}
+		})
+	}
+}
+
+func TestNodePackwireFlagOverrides(t *testing.T) {
+	tests := []struct {
+		name     string
+		cliArgs  []string
+		wantArgs []string
+	}{
+		{
+			name: "setup overrides",
+			cliArgs: []string{
+				"packwire", "setup",
+				"--pair", "peer-alpha",
+				"--node-id", "node-local-1",
+				"--repo-dir", "/work/wolfepack",
+				"--port", "4433",
+				"--upstream", "127.0.0.1:8085",
+				"--skip-build",
+				"--dry-run",
+				"--json",
+			},
+			wantArgs: []string{
+				"setup",
+				"--pair", "peer-alpha",
+				"--node-id", "node-local-1",
+				"--repo-dir", "/work/wolfepack",
+				"--port", "4433",
+				"--upstream", "127.0.0.1:8085",
+				"--skip-build",
+				"--dry-run",
+				"--json",
+			},
+		},
+		{
+			name: "pair overrides",
+			cliArgs: []string{
+				"packwire", "pair", "peer-alpha",
+				"--invite", "pw1_sampleinvite",
+				"--tier", "t0",
+				"--no-send-back",
+				"--no-register",
+				"--shim-port", "18080",
+				"--node-id", "node-local-1",
+				"--dry-run",
+				"--json",
+			},
+			wantArgs: []string{
+				"pair", "peer-alpha",
+				"--invite", "pw1_sampleinvite",
+				"--tier", "t0",
+				"--no-send-back",
+				"--no-register",
+				"--shim-port", "18080",
+				"--node-id", "node-local-1",
+				"--dry-run",
+				"--json",
+			},
+		},
+		{
+			name: "serve overrides",
+			cliArgs: []string{
+				"packwire", "serve",
+				"--bench-only",
+				"--upstream-host", "127.0.0.1",
+				"--upstream-port", "8085",
+				"--quic-bind", "100.64.1.2:9443",
+				"--engine", "mlx-lm",
+				"--model", "sample-model",
+				"--max-slots", "4",
+				"--ctx", "32768",
+				"--caffeinate",
+				"--no-caffeinate",
+				"--dry-run",
+				"--json",
+			},
+			wantArgs: []string{
+				"serve",
+				"--bench-only",
+				"--upstream-host", "127.0.0.1",
+				"--upstream-port", "8085",
+				"--quic-bind", "100.64.1.2:9443",
+				"--engine", "mlx-lm",
+				"--model", "sample-model",
+				"--max-slots", "4",
+				"--ctx", "32768",
+				"--caffeinate",
+				"--no-caffeinate",
+				"--dry-run",
+				"--json",
+			},
+		},
+		{
+			name: "connect overrides",
+			cliArgs: []string{
+				"packwire", "connect",
+				"--peer", "peer-alpha",
+				"--peer-node-id", "node-peer-1",
+				"--http-shim", "127.0.0.1:18080",
+				"--model", "sample-model",
+				"--dry-run",
+				"--json",
+			},
+			wantArgs: []string{
+				"connect",
+				"--peer", "peer-alpha",
+				"--peer-node-id", "node-peer-1",
+				"--http-shim", "127.0.0.1:18080",
+				"--model", "sample-model",
+				"--dry-run",
+				"--json",
+			},
+		},
+		{
+			name: "bench overrides",
+			cliArgs: []string{
+				"packwire", "bench",
+				"--peer", "peer-alpha",
+				"--peer-node-id", "node-peer-1",
+				"--shim-url", "http://127.0.0.1:18080",
+				"--local-url", "http://127.0.0.1:8085",
+				"--slots", "1,2,4",
+				"--out", "packwire-bench.json",
+				"--skip-wire-bench",
+				"--skip-llm-bench",
+				"--dry-run",
+				"--json",
+			},
+			wantArgs: []string{
+				"bench",
+				"--slots", "1,2,4",
+				"--peer", "peer-alpha",
+				"--peer-node-id", "node-peer-1",
+				"--shim-url", "http://127.0.0.1:18080",
+				"--local-url", "http://127.0.0.1:8085",
+				"--out", "packwire-bench.json",
+				"--skip-wire-bench",
+				"--skip-llm-bench",
+				"--dry-run",
+				"--json",
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := runNodeArgs(t, tc.cliArgs...)
+			if err != nil {
+				t.Fatalf("howl node %v returned error: %v", tc.cliArgs, err)
+			}
+			if got.scriptRel != "scripts/packwire_node.py" {
+				t.Errorf("script = %q, want %q", got.scriptRel, "scripts/packwire_node.py")
+			}
+			if !reflect.DeepEqual(got.args, tc.wantArgs) {
+				t.Errorf("args = %v, want %v", got.args, tc.wantArgs)
+			}
+		})
+	}
+}
+
+func TestNodePackwirePairRequiresPeer(t *testing.T) {
+	if _, err := runNodeArgs(t, "packwire", "pair"); err == nil {
+		t.Fatal("expected error when `howl node packwire pair` is called without <peer>")
+	}
+}
+
+func TestNodeServeTransport(t *testing.T) {
+	tests := []struct {
+		name       string
+		cliArgs    []string
+		wantScript string
+		wantArgs   []string
+		wantErr    bool
+	}{
+		{
+			name:       "packwire default",
+			cliArgs:    []string{"serve", "--transport", "packwire"},
+			wantScript: "scripts/packwire_node.py",
+			wantArgs:   []string{"serve"},
+		},
+		{
+			name: "packwire case-insensitive with bench-only and overrides",
+			cliArgs: []string{
+				"serve",
+				"--transport", "PackWire",
+				"--bench-only",
+				"--host", "127.0.0.1",
+				"--port", "8085",
+				"--engine", "vllm",
+				"--model", "sample-model",
+				"--max-slots", "2",
+				"--ctx", "16384",
+				"--caffeinate",
+				"--dry-run",
+				"--json",
+			},
+			wantScript: "scripts/packwire_node.py",
+			wantArgs: []string{
+				"serve",
+				"--bench-only",
+				"--upstream-host", "127.0.0.1",
+				"--upstream-port", "8085",
+				"--engine", "vllm",
+				"--model", "sample-model",
+				"--max-slots", "2",
+				"--ctx", "16384",
+				"--caffeinate",
+				"--dry-run",
+				"--json",
+			},
+		},
+		{
+			name:       "http preserves compute-server",
+			cliArgs:    []string{"serve", "--transport", "http", "--host", "127.0.0.1", "--dry-run"},
+			wantScript: "scripts/compute-server.py",
+			wantArgs:   []string{"--host", "127.0.0.1", "--dry-run"},
+		},
+		{
+			name:    "bench-only without transport packwire errors",
+			cliArgs: []string{"serve", "--bench-only"},
+			wantErr: true,
+		},
+		{
+			name:    "bench-only with transport http errors",
+			cliArgs: []string{"serve", "--transport", "http", "--bench-only"},
+			wantErr: true,
+		},
+		{
+			name:    "invalid transport errors",
+			cliArgs: []string{"serve", "--transport", "foo"},
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := runNodeArgs(t, tc.cliArgs...)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("howl node %v succeeded, want error", tc.cliArgs)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("howl node %v returned error: %v", tc.cliArgs, err)
+			}
+			if got.scriptRel != tc.wantScript {
+				t.Errorf("script = %q, want %q", got.scriptRel, tc.wantScript)
+			}
+			if !reflect.DeepEqual(got.args, tc.wantArgs) {
+				t.Errorf("args = %v, want %v", got.args, tc.wantArgs)
+			}
+		})
+	}
+}
+
+func TestNodeBenchTransport(t *testing.T) {
+	tests := []struct {
+		name       string
+		cliArgs    []string
+		wantScript string
+		wantArgs   []string
+		wantErr    bool
+	}{
+		{
+			name:       "packwire default",
+			cliArgs:    []string{"bench", "--transport", "packwire"},
+			wantScript: "scripts/packwire_node.py",
+			wantArgs:   []string{"bench", "--slots", "1,2"},
+		},
+		{
+			name: "packwire case-insensitive with overrides",
+			cliArgs: []string{
+				"bench",
+				"--transport", "PACKWIRE",
+				"--peer", "peer-alpha",
+				"--lan-url", "http://127.0.0.1:18080",
+				"--local-url", "http://127.0.0.1:8085",
+				"--slots", "1,4",
+				"--out", "report.json",
+				"--json",
+				"--dry-run",
+			},
+			wantScript: "scripts/packwire_node.py",
+			wantArgs: []string{
+				"bench",
+				"--slots", "1,4",
+				"--peer", "peer-alpha",
+				"--shim-url", "http://127.0.0.1:18080",
+				"--local-url", "http://127.0.0.1:8085",
+				"--out", "report.json",
+				"--json",
+				"--dry-run",
+			},
+		},
+		{
+			name:       "http preserves bench script",
+			cliArgs:    []string{"bench", "--transport", "http", "--slots", "2", "--dry-run"},
+			wantScript: "scripts/bench-lan-vs-5090.py",
+			wantArgs:   []string{"--slots", "2", "--dry-run"},
+		},
+		{
+			name:    "invalid transport errors",
+			cliArgs: []string{"bench", "--transport", "quic"},
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := runNodeArgs(t, tc.cliArgs...)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("howl node %v succeeded, want error", tc.cliArgs)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("howl node %v returned error: %v", tc.cliArgs, err)
+			}
+			if got.scriptRel != tc.wantScript {
+				t.Errorf("script = %q, want %q", got.scriptRel, tc.wantScript)
+			}
+			if !reflect.DeepEqual(got.args, tc.wantArgs) {
+				t.Errorf("args = %v, want %v", got.args, tc.wantArgs)
+			}
+		})
 	}
 }
