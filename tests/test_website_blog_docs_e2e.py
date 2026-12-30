@@ -411,6 +411,20 @@ def test_all_pages_assets_seo_links_and_zero_404s(
                         assert img_hdrs.get("content-type", "").startswith("image/jpeg")
                     assert checked_targets[img_path] == 200, f"Broken image on {route}: {src}"
                     continue
+                if route in {"/", "/docs", "/docs/concepts", FOUNDER_ROUTE} and src.startswith(
+                    "/static/wolfeden-"
+                ):
+                    assert re.match(
+                        r"^/static/wolfeden-(?:chat|tasks|fleet|ipad|mobile)-(?:dark|light)\.jpg\?v=[0-9a-f]{12}$",
+                        src,
+                    ), f"Malformed cache-busted screenshot src on {route}: {src}"
+                    img_path = src.split("?", 1)[0]
+                    if img_path not in checked_targets:
+                        st_img, img_hdrs, _ = _http_get(f"{base}{img_path}", method="HEAD")
+                        checked_targets[img_path] = st_img
+                        assert img_hdrs.get("content-type", "").startswith("image/jpeg")
+                    assert checked_targets[img_path] == 200, f"Broken image on {route}: {src}"
+                    continue
                 assert src.startswith("/assets/"), f"Non-bundled img src on {route}: {src}"
                 if src not in checked_targets:
                     checked_targets[src] = _http_get(f"{base}{src}", method="HEAD")[0]

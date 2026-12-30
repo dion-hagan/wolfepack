@@ -1950,6 +1950,35 @@ def _render_commit_ticker(ticker_seed: dict[str, Any]) -> str:
     )
 
 
+def _render_product_shot_figure(
+    *,
+    stem: str,
+    figure_label: str,
+    title: str,
+    caption: str,
+    alt_dark: str,
+    alt_light: str,
+    width: int,
+    height: int,
+    extra_class: str = "",
+) -> str:
+    """Render a theme-aware Dark/Light WolfeDen screenshot figure with pure CSS switching."""
+    dark_url = html.escape(_static_asset_url(f"wolfeden-{stem}-dark.jpg"), quote=True)
+    light_url = html.escape(_static_asset_url(f"wolfeden-{stem}-light.jpg"), quote=True)
+    fig_cls = f"product-shot-figure {extra_class}".strip()
+    return f"""<figure class="{html.escape(fig_cls, quote=True)}">
+          <div class="product-shot-frame">
+            <img class="shot-img shot-img-dark" src="{dark_url}" alt="{html.escape(alt_dark, quote=True)}" width="{width}" height="{height}" loading="lazy" decoding="async">
+            <img class="shot-img shot-img-light" src="{light_url}" alt="{html.escape(alt_light, quote=True)}" width="{width}" height="{height}" loading="lazy" decoding="async">
+          </div>
+          <figcaption class="product-shot-caption">
+            <span class="product-shot-label">{html.escape(figure_label)}</span>
+            <span class="product-shot-title">{html.escape(title)}</span>
+            <span class="product-shot-desc">{html.escape(caption)}</span>
+          </figcaption>
+        </figure>"""
+
+
 def _render_landing_page(
     posts: list[BlogPost],
     docs: list[DocPage],
@@ -1991,6 +2020,59 @@ def _render_landing_page(
           <span class="reading-arrow" aria-hidden="true">Explore &rarr;</span>
         </a>"""
         for d in featured_docs
+    )
+
+    chat_hero_fig = _render_product_shot_figure(
+        stem="chat",
+        figure_label="FIG 01 // COMMAND & NESTED PUPS",
+        title="WolfeDen Command Post",
+        caption="De-pilled 2-line sidebar, nested Alpha to Beta to Pup thread tree, unobstructed hearth, and Send Now or Send Later composer.",
+        alt_dark="WolfeDen Command Post interface in dark theme showing the 2-line sidebar, nested Alpha, Beta, and Pup agent threads, and message composer",
+        alt_light="WolfeDen Command Post interface in light theme showing the 2-line sidebar, nested Alpha, Beta, and Pup agent threads, and message composer",
+        width=2160,
+        height=1350,
+        extra_class="product-shot-figure--hero",
+    )
+    tasks_fig = _render_product_shot_figure(
+        stem="tasks",
+        figure_label="FIG 02 // TASKS & BEADS COCKPIT",
+        title="Tasks & Beads Cockpit",
+        caption="Kanban task flow, active Initiatives, and git-native Beads dependencies tracked across parallel agent worktrees.",
+        alt_dark="WolfeDen Tasks and Beads Cockpit in dark theme displaying the Kanban board and active Initiatives",
+        alt_light="WolfeDen Tasks and Beads Cockpit in light theme displaying the Kanban board and active Initiatives",
+        width=2160,
+        height=1350,
+    )
+    fleet_fig = _render_product_shot_figure(
+        stem="fleet",
+        figure_label="FIG 03 // LIVE QUOTAS & $0 SAVINGS",
+        title="Pack Usage & Local GPU Savings",
+        caption="Live multi-provider quota pacing alongside $0 local GPU run savings so cloud capacity is reserved for hard reasoning.",
+        alt_dark="WolfeDen Pack Usage dashboard in dark theme showing live multi-provider quotas and $0 local GPU savings",
+        alt_light="WolfeDen Pack Usage dashboard in light theme showing live multi-provider quotas and $0 local GPU savings",
+        width=2160,
+        height=1350,
+    )
+    ipad_fig = _render_product_shot_figure(
+        stem="ipad",
+        figure_label="IPADOS",
+        title="iPad Command Layout",
+        caption="Split-pane oversight for reviewing active threads, task state, and approvals from the couch.",
+        alt_dark="WolfeDen running on iPad in dark theme with responsive split-pane navigation",
+        alt_light="WolfeDen running on iPad in light theme with responsive split-pane navigation",
+        width=1536,
+        height=1152,
+    )
+    mobile_fig = _render_product_shot_figure(
+        stem="mobile",
+        figure_label="IOS",
+        title="iPhone Cockpit",
+        caption="Compact mobile triage for status scans and approvals away from the desk.",
+        alt_dark="WolfeDen running on iPhone in dark theme with compact mobile navigation",
+        alt_light="WolfeDen running on iPhone in light theme with compact mobile navigation",
+        width=780,
+        height=1688,
+        extra_class="product-shot-figure--mobile",
     )
 
     body = f"""
@@ -2274,6 +2356,33 @@ def _render_landing_page(
       </div>
     </div>
 
+    <section id="product-preview" class="product-shot-band" aria-labelledby="product-preview-heading">
+      <div class="container">
+        <div class="band-head">
+          <div>
+            <p class="sec-kicker">Inside WolfeDen // Live Interface</p>
+            <h2 id="product-preview-heading">One Sovereign Command Post Across Desktop, iPad, and iPhone</h2>
+          </div>
+          <p>Captured directly from WolfeDen demo mode. Toggle Dark or Light theme in the header to inspect both editorial palettes live.</p>
+        </div>
+
+        <div class="product-shot-showcase">
+          {chat_hero_fig}
+          <div class="product-shot-grid">
+            {tasks_fig}
+            {fleet_fig}
+          </div>
+          <div class="product-shot-device-group">
+            <p class="product-shot-label">FIG 04 // IPAD &amp; IPHONE</p>
+            <div class="product-shot-device-grid">
+              {ipad_fig}
+              {mobile_fig}
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <section id="benchmarks" class="telemetry-band" aria-labelledby="benchmarks-heading">
       <div class="container">
         <div class="band-head">
@@ -2420,6 +2529,16 @@ def _render_founder_page(
     escaped_post_13_route = html.escape(post_13_route, quote=True)
     escaped_post_13_title = html.escape(post_13_title)
     founder_photo_url = html.escape(_static_asset_url("founder-dion.jpg"), quote=True)
+    founder_cmd_fig = _render_product_shot_figure(
+        stem="chat",
+        figure_label="FIG 01 // COMMAND & NESTED PUPS",
+        title="WolfeDen Command Post",
+        caption="The ADLC command post in practice: de-pilled sidebar, nested Alpha to Beta to Pup threads, unobstructed hearth, and Send Now or Send Later composer.",
+        alt_dark="WolfeDen Command Post in dark theme showing nested Alpha, Beta, and Pup agent threads and composer",
+        alt_light="WolfeDen Command Post in light theme showing nested Alpha, Beta, and Pup agent threads and composer",
+        width=2160,
+        height=1350,
+    )
 
     body = f"""
     <section class="founder-hero">
@@ -2561,6 +2680,9 @@ def _render_founder_page(
               </tr>
             </tbody>
           </table>
+        </div>
+        <div class="product-shot-founder-wrap">
+          {founder_cmd_fig}
         </div>
       </div>
     </section>
@@ -2874,6 +2996,17 @@ def _render_docs_index(
         placeholder="Search concepts, architecture docs & blog stories (e.g. KV Thrash, Pulse, #bridge, Council)...",
         filter_groups=filter_groups,
     )
+    docs_fleet_fig = _render_product_shot_figure(
+        stem="fleet",
+        figure_label="FIG 03 // LIVE QUOTAS & $0 SAVINGS",
+        title="Pack Usage, Live Quotas & $0 Local GPU Savings",
+        caption="The operational command post documented below: live multi-provider quota pacing paired with $0 local GPU run savings.",
+        alt_dark="WolfeDen Pack Usage view in dark theme showing live multi-provider quotas and $0 local GPU savings",
+        alt_light="WolfeDen Pack Usage view in light theme showing live multi-provider quotas and $0 local GPU savings",
+        width=2160,
+        height=1350,
+        extra_class="product-shot-figure--compact",
+    )
 
     body = f"""
     <section class="page-banner">
@@ -2886,6 +3019,11 @@ def _render_docs_index(
           3-Tier governance, and full harness internals.
         </p>
         {search_widget}
+      </div>
+    </section>
+    <section class="product-shot-inline-band" aria-label="WolfeDen Pack Usage preview">
+      <div class="container">
+        {docs_fleet_fig}
       </div>
     </section>
     <div data-catalog-container>
@@ -3079,6 +3217,17 @@ def _render_concepts_index(
         placeholder=f"Search all {len(concepts)} concepts, docs & stories (e.g. KV Thrash, Pulse, Den Lead, Bead DAG, Tier 3)...",
         filter_groups=filter_groups,
     )
+    concepts_tasks_fig = _render_product_shot_figure(
+        stem="tasks",
+        figure_label="FIG 02 // TASKS & BEADS COCKPIT",
+        title="Initiatives, Beads DAGs & Multi-Agent Worktrees in Action",
+        caption="Live view of the Tasks and Beads Cockpit coordinating active Initiatives, dependencies, and parallel worktrees.",
+        alt_dark="WolfeDen Tasks and Beads Cockpit in dark theme illustrating Initiatives, Beads DAGs, and multi-agent worktrees",
+        alt_light="WolfeDen Tasks and Beads Cockpit in light theme illustrating Initiatives, Beads DAGs, and multi-agent worktrees",
+        width=2160,
+        height=1350,
+        extra_class="product-shot-figure--compact",
+    )
 
     body = f"""
     <section class="page-banner">
@@ -3102,6 +3251,11 @@ def _render_concepts_index(
           <a class="orientation-chip" href="/docs/concepts/permissions-guardrails">Try 3-Tier Permission Router &rarr;</a>
         </div>
         {search_widget}
+      </div>
+    </section>
+    <section class="product-shot-inline-band" aria-label="WolfeDen Tasks and Beads Cockpit preview">
+      <div class="container">
+        {concepts_tasks_fig}
       </div>
     </section>
     <div data-catalog-container>
