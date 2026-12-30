@@ -1,0 +1,494 @@
+/* ===========================================================================
+   WolfeDen UI Polish — Wave 3 (wp-06a.80)
+   Editorial v2 visual craft: three tonal planes, de-pilled sidebar thread
+   rows, decluttered project rail, un-overlayed hearth footer, memory/inbox/
+   inspector craft, and a Rule-of-4 Tasks toolbar.
+
+   Layers after ui-polish-wave1.css and ui-polish-wave2.css (linked at the
+   bottom of <head>). The inline <style> block in index.html comes AFTER the
+   external sheets in document order, so every override here either carries
+   an id-scoped selector or a higher specificity than the base rule it beats.
+
+   Zero DOM loss: everything in this file hides, collapses or restyles nodes
+   that stay mounted. JS-added hooks use the wd-w3-* prefix; pure wave3
+   styling uses the wp-w3-* prefix. Tonal tokens bind to the existing
+   semantic/zone custom properties so Dark, Light and custom palettes all
+   flow through untouched.
+   =========================================================================== */
+
+/* --- 1. Semantic tonal tokens (Dark defaults, Light triad overrides) ------ */
+:root {
+  --w3-rail: var(--zone-rail, #100d0b);
+  --w3-controls: var(--zone-controls, #211c18);
+  --w3-list: var(--zone-list, #191512);
+  --w3-canvas: var(--zone-canvas, #14110f);
+  --w3-rule: var(--border, rgba(245, 239, 230, 0.10));
+  --w3-rule-soft: var(--border-soft, rgba(245, 239, 230, 0.06));
+  --w3-ink: var(--text, #f4eee5);
+  --w3-muted: var(--muted, #b5a99b);
+  --w3-dim: var(--dim, #8c8276);
+  --w3-ember: var(--claude, #e8863e);
+  --w3-hover: rgba(245, 239, 230, 0.045);
+}
+
+html[data-theme="light"],
+body.theme-light,
+body.light {
+  --w3-rail: var(--zone-rail, #eae3d9);
+  --w3-controls: var(--zone-controls, #f9f6f1);
+  --w3-list: var(--zone-list, #f2ece3);
+  --w3-canvas: var(--zone-canvas, #fcfaf7);
+  --w3-rule: var(--border, rgba(24, 20, 16, 0.11));
+  --w3-rule-soft: rgba(24, 20, 16, 0.06);
+  --w3-ink: var(--text, #171310);
+  --w3-muted: var(--muted, #5c5347);
+  --w3-dim: var(--dim, #8a7f70);
+  --w3-ember: var(--claude, #bf4f12);
+  --w3-hover: rgba(24, 20, 16, 0.04);
+}
+
+/* --- 2. Three tonal planes: quiet hairline seams, no extra layout pixels --
+   The zone tokens (rail #100d0b / list #191512 / canvas #14110f) already
+   step the three planes. Wave 3 only sharpens the seams between them with
+   inset hairlines (zero width impact, so no horizontal overflow risk). */
+#appSidebar {
+  box-shadow: inset -1px 0 0 var(--w3-rule-soft);
+}
+
+#projectRail {
+  border-right-color: var(--w3-rule);
+}
+
+/* --- 3. De-pilled sidebar thread rows (2-line editorial typography) -------
+   Line 1: status dot + semibold title + right-aligned timestamp (the JS
+   moves .session-time into .session-row-1). Line 2: the muted preview.
+   Row metadata chips (model, billing, PR, cost, role...) lose every border
+   and pill background and are revealed only on hover / focus-within. */
+#sessionList .session-item:not(.den-lead-session-item) {
+  background: transparent;
+  border-color: transparent;
+  border-radius: 8px;
+  padding: 6px 9px;
+  gap: 3px;
+}
+
+#sessionList .session-item:not(.den-lead-session-item):hover {
+  background: var(--w3-hover);
+}
+
+#sessionList .session-item:not(.den-lead-session-item).active {
+  background: var(--w3-hover);
+  border-color: transparent;
+  box-shadow: inset 2px 0 0 var(--w3-ember);
+}
+
+#sessionList .session-item:not(.den-lead-session-item) .session-label {
+  font-weight: 600;
+}
+
+#sessionList .session-item:not(.den-lead-session-item) .session-time {
+  margin-left: auto;
+  color: var(--w3-dim);
+  font-size: 10.5px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* Row-1 signals: de-pilled, quiet text (still mounted, still readable). */
+#sessionList .session-item:not(.den-lead-session-item) .kid-count,
+#sessionList .session-item:not(.den-lead-session-item) .queue-badge {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  box-shadow: none;
+}
+
+#sessionList .session-item:not(.den-lead-session-item) .kid-count {
+  color: var(--w3-dim);
+}
+
+#sessionList .session-item:not(.den-lead-session-item) .queue-badge {
+  color: var(--w3-ember);
+}
+
+#sessionList .session-item:not(.den-lead-session-item) .status-badge-blocked,
+#sessionList .session-item:not(.den-lead-session-item) .status-badge-partial {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font-weight: 650;
+}
+
+#sessionList .session-item:not(.den-lead-session-item) .approval-badge {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--w3-ember);
+  font-weight: 600;
+}
+
+/* Row-2 metadata: hidden by default, quiet text on hover — zero pills. */
+#sessionList .session-item:not(.den-lead-session-item) .session-row-2 {
+  display: none;
+  gap: 6px;
+  padding-left: 15px;
+  flex-wrap: wrap;
+}
+
+#sessionList .session-item:not(.den-lead-session-item):hover .session-row-2,
+#sessionList .session-item:not(.den-lead-session-item):focus-within .session-row-2 {
+  display: flex;
+}
+
+/* One id-scoped rule de-pills every metadata chip at once: the (1,1,0)
+   selector beats every single-class base rule (.role-tag, .badge, .pr-pill,
+   .billing-pill, .mismatch-pill, .session-cost-mini, .badge-archived-parent,
+   .ctx-pill-badge) including the light-theme variants. */
+#sessionList .session-item:not(.den-lead-session-item) .session-row-2 > * {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  padding-left: 0;
+  padding-right: 0;
+}
+
+#sessionList .session-item:not(.den-lead-session-item) .session-row-2 a.pr-pill {
+  text-decoration: none;
+  font-weight: 600;
+}
+
+#sessionList .session-item:not(.den-lead-session-item) .session-row-2 a.pr-pill:hover {
+  text-decoration: underline;
+}
+
+/* --- 4. Project rail: max 2 signals per 40x40 tile ------------------------
+   The active left bar is signal one (CSS ::before, untouched). JS keeps at
+   most ONE DOM signal per tile: inbox badge wins (already top-right), then
+   alert dot, then running dot — the latter two get repositioned top-right.
+   Pack pips always hide; the hover tooltip already carries pack details. */
+#projectRail .rail-tile .rail-pack-pips {
+  display: none;
+}
+
+#projectRail .wd-w3-sig-hidden {
+  display: none;
+}
+
+#projectRail .wd-w3-sig-right.rail-alert-dot {
+  left: auto;
+  right: -2px;
+  top: -2px;
+}
+
+#projectRail .wd-w3-sig-right.rail-running-dot {
+  right: -2px;
+  bottom: auto;
+  top: -2px;
+}
+
+/* --- 5. Hearth: artwork unobstructed, quiet bottom utility bar ------------
+   JS moves .hearth-overlay-actions out of .hearth-thumb-wrap to the bottom
+   of #hearthCard. Wave 2 already hides the UI-mode and theme toggles, so
+   the bar carries Guide / About / Theme as quiet text buttons. */
+#hearthCard .hearth-overlay-actions {
+  position: static;
+  left: auto;
+  bottom: auto;
+  z-index: auto;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 6px 10px;
+  gap: 6px;
+  border-top: 1px solid var(--w3-rule-soft);
+  background: transparent;
+}
+
+#hearthCard .hearth-pill-btn {
+  backdrop-filter: none;
+  background: transparent;
+  border-color: transparent;
+  color: var(--w3-muted);
+  padding: 3px 8px;
+}
+
+#hearthCard .hearth-pill-btn:hover {
+  background: var(--w3-hover);
+  border-color: transparent;
+  color: var(--w3-ink);
+}
+
+#hearthCard .hearth-caption {
+  padding: 7px 11px 6px;
+}
+
+/* --- 6. Projects: metrics flatten into one footer strip -------------------
+   "$0.00 spend · 14 threads · 2m ago" instead of three nested boxes. The
+   DOM order (span label, strong value) is preserved; CSS reorders value
+   first, lowercases labels, and separates metrics with middots. */
+#projectsView .project-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0;
+  padding: 8px 2px 0;
+  margin-top: 10px;
+  background: transparent;
+  border: 0;
+  border-top: 1px solid var(--w3-rule-soft);
+  border-radius: 0;
+}
+
+#projectsView .project-metric {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: baseline;
+  gap: 4px;
+}
+
+#projectsView .project-metric strong {
+  order: -1;
+  font-size: 11.5px;
+}
+
+#projectsView .project-metric span {
+  font-size: 11px;
+  text-transform: lowercase;
+}
+
+#projectsView .project-metric:not(:last-child)::after {
+  content: "·";
+  color: var(--w3-dim);
+  margin-left: 4px;
+}
+
+/* The static status pill duplicates the "Active v" dropdown on every card:
+   hide it only while the dropdown is present (zero DOM loss — it stays
+   mounted for cards that have no dropdown). */
+#projectsView .project-card:has(.project-card-actions select[data-proj-status]) .project-status-pill {
+  display: none;
+}
+
+/* --- 7. Tasks toolbar: Rule of 4 + quiet overflow cluster -----------------
+   Visible primaries: layout tabs, sort, filter popover, + New Bead (plus
+   the search field and project filter). Sync PRs / Refresh move into a
+   quiet ⋯ overflow (JS); Full Page becomes icon-only (label hidden here,
+   title + aria-label intact). */
+#beadsToolbar {
+  gap: 6px;
+}
+
+#beadsToolbar #beadsFullPageLabel {
+  display: none;
+}
+
+#beadsToolbar .beads-fullpage-btn {
+  padding: 4px 7px;
+}
+
+#beadsToolbar .wd-w3-toolbar-more {
+  position: relative;
+  display: inline-flex;
+}
+
+#beadsToolbar .wd-w3-toolbar-more-btn {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--w3-muted);
+  border-radius: 8px;
+  padding: 4px 8px;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+#beadsToolbar .wd-w3-toolbar-more-btn:hover {
+  color: var(--w3-ink);
+  background: var(--w3-hover);
+}
+
+#beadsToolbar .wd-w3-toolbar-more-panel {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 40;
+  display: none;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 150px;
+  padding: 4px;
+  background: var(--w3-controls);
+  border: 1px solid var(--w3-rule);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+
+#beadsToolbar .wd-w3-toolbar-more.wd-w3-open .wd-w3-toolbar-more-panel {
+  display: flex;
+}
+
+#beadsToolbar .wd-w3-toolbar-more-panel > * {
+  width: 100%;
+  text-align: left;
+}
+
+/* --- 8. Memory: Save & Sync is the sole primary; destructives tuck into ⋯ - */
+#memoryView .mem-doc-actions {
+  justify-content: flex-end;
+  align-items: center;
+}
+
+#memoryView .mem-doc-actions .mem-doc-actions-note {
+  margin-right: auto;
+}
+
+#memoryView .wd-w3-mem-toggle,
+#memoryResetAllBar .wd-w3-danger-toggle {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--w3-dim);
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-size: 11.5px;
+  line-height: 1;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+#memoryView .wd-w3-mem-toggle:hover,
+#memoryResetAllBar .wd-w3-danger-toggle:hover {
+  color: var(--w3-ink);
+  background: var(--w3-hover);
+}
+
+/* Destructive Reset/Clear stay mounted and wired; they are simply tucked
+   away until the quiet ⋯ toggle opens the row. */
+#memoryView .mem-doc-actions .mem-action-btn-default,
+#memoryView .mem-doc-actions .mem-action-btn-clear {
+  display: none;
+}
+
+#memoryView .mem-doc-actions.wd-w3-open .mem-action-btn-default,
+#memoryView .mem-doc-actions.wd-w3-open .mem-action-btn-clear {
+  display: inline-block;
+}
+
+#memoryResetAllBar #resetAllMemBtn,
+#memoryResetAllBar #clearAllMemBtn {
+  display: none;
+}
+
+#memoryResetAllBar.wd-w3-open #resetAllMemBtn,
+#memoryResetAllBar.wd-w3-open #clearAllMemBtn {
+  display: inline-block;
+}
+
+#memoryResetAllBar .wd-w3-danger-toggle {
+  margin-left: auto;
+}
+
+/* RULES.md gets the same Save & Sync primary CTA the other memory files
+   have; JS delegates its click to #syncMemoryBtn (one real handler). */
+#rulesMemCard .wd-w3-rules-save {
+  flex-shrink: 0;
+}
+
+/* --- 9. Inspector: compact header so all five tabs never clip ------------- */
+#sideDrawer .drawer-head {
+  padding: 6px 8px;
+  gap: 4px;
+}
+
+#sideDrawer .drawer-tabs {
+  gap: 1px;
+  padding: 2px;
+}
+
+#sideDrawer .drawer-tab {
+  padding: 3px 6px;
+  font-size: 11px;
+  gap: 3px;
+}
+
+#sideDrawer .drawer-tab .count-pill {
+  font-size: 9.5px;
+  padding: 0 4px;
+}
+
+#sideDrawer .drawer-head-actions {
+  gap: 2px;
+}
+
+#sideDrawer .drawer-icon-btn {
+  height: 24px;
+  min-width: 24px;
+  padding: 0 5px;
+  font-size: 11px;
+}
+
+/* --- 10. Inline <code> chips: soft, borderless, wave1-consistent ----------
+   Wave 1 already softened chat/inbox code chips; wave3 extends the same
+   quiet treatment to the Inspector, memory cards and hermes surfaces. */
+.side-drawer code,
+.drawer-body code,
+#memoryView code,
+.hermes-card code {
+  background: var(--w3-hover);
+  border: 0;
+  border-radius: 4px;
+  padding: 1px 4px;
+  font-size: 0.92em;
+}
+
+/* --- 11. Flattened strips: whitespace + hairlines instead of nested boxes - */
+#tasksView .fleet-beads-strip {
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--w3-rule-soft);
+  border-radius: 0;
+  padding: 6px 2px 10px;
+  margin: 0 0 12px;
+  color: var(--w3-ink);
+}
+
+#tasksView .fleet-strip-muted {
+  color: var(--w3-muted);
+}
+
+#tasksView .fleet-chip {
+  background: transparent;
+  border-color: var(--w3-rule);
+}
+
+#tasksView .beads-saved-views-bar {
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--w3-rule-soft);
+  border-radius: 0;
+}
+
+/* --- 12. Responsive, touch & reduced-motion safety ------------------------ */
+@media (max-width: 768px) {
+  /* Touch devices: metadata rows stay visible (hover never fires), and the
+     hearth utility bar keeps its full-width tap targets. */
+  #sessionList .session-item:not(.den-lead-session-item) .session-row-2 {
+    display: flex;
+  }
+
+  #hearthCard .hearth-overlay-actions {
+    flex-wrap: wrap;
+  }
+}
+
+@media (hover: none) {
+  #sessionList .session-item:not(.den-lead-session-item) .session-row-2 {
+    display: flex;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #sessionList .session-item:not(.den-lead-session-item),
+  #hearthCard .hearth-pill-btn {
+    transition: none;
+  }
+}
