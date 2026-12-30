@@ -330,10 +330,15 @@
     const fk = "mirror:" + tid + ":" + entry.localId;
     if (inFlight[fk]) return null;
     inFlight[fk] = true;
+    const sendModeApi = (typeof window !== "undefined" && window.WolfeDenSendMode) ? window.WolfeDenSendMode : null;
+    const selectedMode = (sendModeApi && typeof sendModeApi.getSelectedMode === "function")
+      ? sendModeApi.getSelectedMode()
+      : "send_now";
     const body = {
       text: entry.text,
       sender: "human",
       priority: "normal",
+      delivery_mode: selectedMode === "send_later" ? "send_later" : "send_now",
       metadata: { local_id: entry.localId, source: entry.source || "composer" }
     };
     return doFetch(queueUrl(tid), { method: "POST", body: JSON.stringify(body) })
