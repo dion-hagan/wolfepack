@@ -71,6 +71,8 @@ func NewRootCmd() *cobra.Command {
 		newNodeCmd(),
 		newSetupCmd(),
 		newInstallCmd(),
+		newRepairCmd(),
+		newUninstallCmd(),
 		newDenCmd(),
 		newLogsCmd(),
 		newDoctorCmd(),
