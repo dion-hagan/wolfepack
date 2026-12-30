@@ -924,16 +924,155 @@ def detect_local_hardware() -> Dict[str, Any]:
     }
 
 
-def detect_default_gguf_model(models_dir: Optional[pathlib.Path] = None) -> str:
-    """Scan ~/models/*.gguf for a default GGUF model path."""
-    target_dir = models_dir if models_dir is not None else (pathlib.Path.home() / "models")
-    if not target_dir.is_dir():
-        return ""
+_SPLIT_GGUF_RE = re.compile(r"-(\d+)-of-(\d+)\.gguf$", re.IGNORECASE)
+_MAX_GGUF_SCAN_DEPTH = 6
+
+
+def _classify_gguf_candidate(
+    path: pathlib.Path,
+    *,
+    base_dir: Optional[pathlib.Path] = None,
+    prefer_snapshots: bool = False,
+) -> Optional[Tuple[int, int, int, str]]:
+    """Classify and rank a GGUF candidate, returning None if it should be skipped.
+
+    Skips non-files, hidden paths (relative to base_dir), non-.gguf extensions,
+    multimodal projector files (``*mmproj*``), and secondary split shards
+    (``-<part>-of-<total>.gguf`` where ``int(part) != 1`` or ``int(total) < 1``).
+    Returns a deterministic sort key ``(bucket, depth, is_split, rel_norm)``.
+    """
     try:
-        matches = sorted(p for p in target_dir.glob("*.gguf") if p.is_file())
+        if not path.is_file():
+            return None
+    except OSError:
+        return None
+
+    if base_dir is not None:
+        try:
+            rel = path.relative_to(base_dir)
+        except ValueError:
+            return None
+        if any(part.startswith(".") for part in rel.parts):
+            return None
+        depth = max(len(rel.parts) - 1, 0)
+        parent_parts = [part.lower() for part in rel.parts[:-1]]
+        rel_norm = rel.as_posix().lower()
+    else:
+        if path.name.startswith("."):
+            return None
+        depth = 0
+        parent_parts = [part.lower() for part in path.parts[:-1]]
+        rel_norm = path.as_posix().lower()
+
+    if path.suffix.lower() != ".gguf":
+        return None
+
+    lower_name = path.name.lower()
+    if "mmproj" in lower_name:
+        return None
+
+    split_match = _SPLIT_GGUF_RE.search(lower_name)
+    if split_match is not None:
+        part_num = int(split_match.group(1))
+        total_num = int(split_match.group(2))
+        if total_num < 1 or part_num != 1:
+            return None
+        is_split = 1
+    else:
+        is_split = 0
+
+    if prefer_snapshots:
+        bucket = 0 if "snapshots" in parent_parts else 1
+    else:
+        bucket = 0
+
+    return (bucket, depth, is_split, rel_norm)
+
+
+def _scan_gguf_dir(
+    root: pathlib.Path,
+    *,
+    prefer_snapshots: bool = False,
+    check_symlink_bounds: bool = False,
+    max_depth: int = _MAX_GGUF_SCAN_DEPTH,
+) -> str:
+    """Recursively scan ``root`` for the best GGUF candidate without following dir symlinks."""
+    try:
+        if not root.is_dir():
+            return ""
+        root_resolved = root.resolve(strict=True)
     except OSError:
         return ""
-    return str(matches[0]) if matches else ""
+
+    ranked: List[Tuple[Tuple[int, int, int, str], str]] = []
+    try:
+        for dirpath, dirnames, filenames in os.walk(
+            root, followlinks=False, onerror=lambda _err: None
+        ):
+            cur_dir = pathlib.Path(dirpath)
+            try:
+                rel_dir = cur_dir.relative_to(root)
+            except ValueError:
+                dirnames[:] = []
+                continue
+
+            depth = len(rel_dir.parts)
+            if depth >= max_depth:
+                dirnames[:] = []
+            else:
+                dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+
+            for fname in sorted(filenames):
+                if fname.startswith("."):
+                    continue
+                candidate = cur_dir / fname
+                if check_symlink_bounds and candidate.is_symlink():
+                    try:
+                        resolved = candidate.resolve(strict=True)
+                        resolved.relative_to(root_resolved)
+                    except (OSError, ValueError, RuntimeError):
+                        continue
+                key = _classify_gguf_candidate(
+                    candidate, base_dir=root, prefer_snapshots=prefer_snapshots
+                )
+                if key is not None:
+                    ranked.append((key, str(candidate)))
+    except OSError:
+        return ""
+
+    if not ranked:
+        return ""
+    ranked.sort(key=lambda item: item[0])
+    return ranked[0][1]
+
+
+def detect_default_gguf_model(
+    models_dir: Optional[pathlib.Path] = None,
+    *,
+    hf_cache_dir: Optional[pathlib.Path] = None,
+) -> str:
+    """Recursively scan ~/models (and HF hub cache on default discovery) for a GGUF model."""
+    if models_dir is not None:
+        return _scan_gguf_dir(
+            models_dir, prefer_snapshots=False, check_symlink_bounds=False
+        )
+
+    found = _scan_gguf_dir(
+        pathlib.Path.home() / "models",
+        prefer_snapshots=False,
+        check_symlink_bounds=False,
+    )
+    if found:
+        return found
+
+    cache_dir = (
+        hf_cache_dir
+        if hf_cache_dir is not None
+        else (pathlib.Path.home() / ".cache" / "huggingface" / "hub")
+    )
+    return _scan_gguf_dir(
+        cache_dir, prefer_snapshots=True, check_symlink_bounds=True
+    )
 
 
 def store_token(token: str, env_name: str) -> str:

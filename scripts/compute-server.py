@@ -169,9 +169,11 @@ def resolve_launch_config(
 
     model = args.model if args.model is not None else str(saved.get("model_path") or "")
     model = model.strip()
+    if not model and engine == "llama-cpp":
+        model = str(_ln.detect_default_gguf_model() or "").strip()
     if engine != "ollama" and not model:
         raise _ln.LanNodeError(
-            f"--model is required for engine '{engine}' (or save model_path via `lan-node.py init`)"
+            f"--model is required for engine '{engine}' (or save model_path via `howl node init`)"
         )
 
     token_value, token_source = reader(auth_env)
