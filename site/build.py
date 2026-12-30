@@ -2426,22 +2426,23 @@ def _render_founder_page(
       <div class="container">
         <div class="founder-hero-grid">
           <div class="founder-hero-copy">
-            <span class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>Founder Story &middot; Dion Hagan &middot; Airbnb CI/CD to ADLC</span>
-            <h1>Dion Hagan on Eight Years of Airbnb Infrastructure &mdash; and Building the <em>Agent Development Lifecycle</em></h1>
+            <span class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>My Story &middot; Dion Hagan &middot; Airbnb CI/CD to ADLC</span>
+            <h1>Eight Years of Airbnb Infrastructure &mdash; and Why I Built the <em>Agent Development Lifecycle</em></h1>
             <p class="founder-lead">
-              Eight years in <strong>Airbnb Production Infrastructure</strong> across CI/CD &amp; DLC
-              taught <strong>Dion Hagan</strong> one durable lesson: the platform, not the heroics,
-              is what ships. Spearheading the migration of thousands of Airbnb microservices onto
-              <strong>Spinnaker</strong> pipelines &mdash; and later prototyping early AI tooling
-              like <code>spinnaker-mcp</code> and an in-house CLI workflow &mdash; meant baking
+              Hi, I&rsquo;m <strong>Dion Hagan</strong>. Eight years in
+              <strong>Airbnb Production Infrastructure</strong> across CI/CD &amp; DLC taught me one
+              durable lesson: the platform, not the heroics, is what ships. When I spearheaded the
+              migration of thousands of Airbnb microservices onto <strong>Spinnaker</strong>
+              pipelines &mdash; and later prototyped early AI tooling like
+              <code>spinnaker-mcp</code> and an in-house CLI workflow &mdash; I learned to bake
               validation guardrails into every release for <em>less babysitting, more confidence</em>.
-              WolfeDen carries that same instinct from Spinnaker into the
+              I built WolfeDen to carry that same instinct from Spinnaker into the
               <strong>Agent Development Lifecycle</strong>.
             </p>
           </div>
           <figure class="founder-portrait-card">
             <div class="founder-portrait-media">
-              <img src="{founder_photo_url}" alt="Hugo — Dion Hagan's dog and the muse behind WolfePack, sitting on a lantern-lit cobblestone street at night" width="460" height="460" loading="eager" decoding="async" fetchpriority="high">
+              <img src="{founder_photo_url}" alt="Hugo — my dog and the muse behind WolfePack, sitting on a lantern-lit cobblestone street at night" width="460" height="460" loading="eager" decoding="async" fetchpriority="high">
               <div class="founder-paw-wrap">
                 <button type="button" class="founder-paw-btn" aria-label="About Hugo" aria-describedby="hugo-tooltip" aria-expanded="false">
                   <svg class="founder-paw-icon" viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
@@ -2463,14 +2464,14 @@ def _render_founder_page(
             </figcaption>
           </figure>
         </div>
-        <div class="founder-stats" aria-label="Founder career at a glance">
+        <div class="founder-stats" aria-label="My career at a glance">
           <article class="founder-stat">
             <span class="founder-stat-value">8 Years</span>
             <span class="founder-stat-label">Airbnb Production Infrastructure &middot; CI/CD &amp; DLC</span>
           </article>
           <article class="founder-stat">
             <span class="founder-stat-value">1,000s</span>
-            <span class="founder-stat-label">Microservices migrated onto Spinnaker pipelines</span>
+            <span class="founder-stat-label">Microservices I migrated onto Spinnaker pipelines</span>
           </article>
           <article class="founder-stat">
             <span class="founder-stat-value">CI/CD &rarr; ADLC</span>
@@ -2518,7 +2519,7 @@ def _render_founder_page(
             <h2 id="founder-comparison-heading" class="section-title">From Spinnaker Pipelines to the ADLC Command Post</h2>
             <p class="section-lead">
               The same engineering instincts, a decade apart &mdash; what running production
-              infrastructure at Airbnb taught about guardrails, composable platforms, and operator
+              infrastructure at Airbnb taught me about guardrails, composable platforms, and operator
               calm, mapped one-to-one onto WolfeDen.
             </p>
           </div>
@@ -2569,7 +2570,7 @@ def _render_founder_page(
         <div class="section-header">
           <div>
             <p class="section-kicker">Platform Creed</p>
-            <h2 id="creed-heading" class="section-title">Three Pillars Carried Over From Production Infrastructure</h2>
+            <h2 id="creed-heading" class="section-title">Three Pillars I Carried Over From Production Infrastructure</h2>
           </div>
         </div>
         <div class="creed-grid">
@@ -3657,36 +3658,37 @@ def build_site(
             "reading_time": "5 min read",
             "date": _format_iso_date_label(_DEFAULT_DOC_UPDATED_DATE),
             "summary": (
-                "How Dion Hagan's eight years in Airbnb Production Infrastructure — CI/CD, Spinnaker "
-                "pipelines, and early AI tooling like spinnaker-mcp — led to WolfePack and WolfeDen, "
-                "a fast, guardrail-first local agent studio inspired by Hugo."
+                "Hi, I'm Dion Hagan. How my eight years in Airbnb Production Infrastructure — CI/CD, "
+                "Spinnaker pipelines, and early AI tooling like spinnaker-mcp — led me to build "
+                "WolfePack and WolfeDen, a fast, guardrail-first local agent studio inspired by Hugo."
             ),
             "headings": [
-                "Dion Hagan on Eight Years of Airbnb Infrastructure — and Building the Agent Development Lifecycle",
+                "Eight Years of Airbnb Infrastructure — and Why I Built the Agent Development Lifecycle",
                 "The Inflection Point: Early AI Tooling at Scale",
                 "From Spinnaker Pipelines to the ADLC Command Post",
-                "Three Pillars Carried Over From Production Infrastructure",
+                "Three Pillars I Carried Over From Production Infrastructure",
                 "Further Reading & Next Steps",
             ],
             "body": (
-                "Dion Hagan founder story (WolfePack, WolfeDen, Hugo — my dog and the muse behind "
-                "WolfePack): eight years in Airbnb Production Infrastructure across CI/CD and DLC, "
-                "spearheading the migration of thousands of Airbnb microservices onto Spinnaker "
-                "pipelines with built-in validation guardrails - less babysitting, more confidence. "
-                "Early AI tooling at Airbnb: prototyping spinnaker-mcp and an in-house CLI workflow "
-                "right around when Claude first launched. The Inflection Point: Early AI Tooling at "
-                "Scale — leaving Airbnb grateful for eight years of extraordinary peers and "
-                "infrastructure craft to build a fast, guardrail-first local agent studio co-evolved "
-                "daily with the WolfePack agents themselves. How that shaped WolfeDen and the Agent "
-                "Development Lifecycle (ADLC): isolated git worktrees, git-native Beads task graphs, "
-                "hermetic unit and E2E test tracks, read-only Reviewer Pups, 2-strike stop-early "
-                "escalation, Tier-3 human locks, and the Pack Stride operating rhythm. Platform "
-                "philosophy: we provide the Lego blocks, you build the castle. Power taken away from "
-                "cloud AI compute providers and returned to solo developers - hybrid $0 local GPU on "
-                "RTX 5090 or Mac Studio plus interchangeable cloud providers, never chained to one "
-                "vendor. Further reading: the Forbes Tech Council essay The Agent Development "
-                "Lifecycle Is The New CI/CD and Engineering Blog Story 13 on local AI, cloud freedom, "
-                "and Pack Stride."
+                "Dion Hagan — my founder story (WolfePack, WolfeDen, Hugo — my dog and the muse "
+                "behind WolfePack): I spent eight years in Airbnb Production Infrastructure across "
+                "CI/CD and DLC, spearheading the migration of thousands of Airbnb microservices "
+                "onto Spinnaker pipelines with built-in validation guardrails - less babysitting, "
+                "more confidence. Early AI tooling at Airbnb: I prototyped spinnaker-mcp and an "
+                "in-house CLI workflow right around when Claude first launched. The Inflection "
+                "Point: Early AI Tooling at Scale — I left Airbnb grateful for eight years of "
+                "extraordinary peers and infrastructure craft to build the fast, guardrail-first "
+                "local agent studio I wished existed from day one, co-evolved daily with the "
+                "WolfePack agents themselves. How that shaped WolfeDen and the Agent Development "
+                "Lifecycle (ADLC): isolated git worktrees, git-native Beads task graphs, hermetic "
+                "unit and E2E test tracks, read-only Reviewer Pups, 2-strike stop-early escalation, "
+                "Tier-3 human locks, and the Pack Stride operating rhythm. Platform philosophy: we "
+                "provide the Lego blocks, you build the castle. Power taken away from cloud AI "
+                "compute providers and returned to solo developers - hybrid $0 local GPU on RTX "
+                "5090 or Mac Studio plus interchangeable cloud providers, never chained to one "
+                "vendor. Further reading: my Forbes Tech Council essay The Agent Development "
+                "Lifecycle Is The New CI/CD and Engineering Blog Story 13 on local AI, cloud "
+                "freedom, and Pack Stride."
             ),
         }
     )

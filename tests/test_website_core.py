@@ -309,6 +309,12 @@ def test_build_pipeline_catalog_assets_and_zero_leaks(built_dist: pathlib.Path) 
     founder_html = (built_dist / "founder" / "index.html").read_text(encoding="utf-8")
     for required in (
         "Dion Hagan",
+        "Hi, I&rsquo;m <strong>Dion Hagan</strong>",
+        "Why I Built the <em>Agent Development Lifecycle</em>",
+        "taught me one",
+        "When I spearheaded the",
+        "Microservices I migrated onto Spinnaker pipelines",
+        "Three Pillars I Carried Over From Production Infrastructure",
         "Airbnb Production Infrastructure",
         "Spinnaker",
         "CI/CD",
@@ -323,6 +329,27 @@ def test_build_pipeline_catalog_assets_and_zero_leaks(built_dist: pathlib.Path) 
         'href="/#early-access"',
     ):
         assert required in founder_html, f"Missing expected /founder content: {required!r}"
+    # First-person voice audit: zero third-person bio phrasing inside <main>
+    main_match = re.search(r"<main[^>]*>(.*?)</main>", founder_html, re.DOTALL | re.IGNORECASE)
+    assert main_match is not None, "/founder must wrap content in <main>"
+    main_html = main_match.group(1)
+    for forbidden_bio in (
+        "Dion Hagan's",
+        "Dion Hagan&rsquo;s",
+        "Dion's",
+        "Dion&rsquo;s",
+        "Dion Hagan on",
+        "taught <strong>Dion Hagan</strong>",
+        "the founder",
+    ):
+        assert forbidden_bio.lower() not in main_html.lower(), (
+            f"Unexpected third-person /founder phrase: {forbidden_bio!r}"
+        )
+    main_text = re.sub(r"<[^>]+>", " ", main_html)
+    third_person_pronouns = re.findall(r"\b(?:he|his|him)\b", main_text, re.IGNORECASE)
+    assert not third_person_pronouns, (
+        f"Unexpected third-person pronouns in /founder <main>: {third_person_pronouns}"
+    )
     assert re.search(
         r'<img[^>]+src="/static/founder-dion\.jpg\?v=[0-9a-f]{12}"',
         founder_html,
@@ -342,6 +369,10 @@ def test_build_pipeline_catalog_assets_and_zero_leaks(built_dist: pathlib.Path) 
     founder_idx_blob = json.dumps(founder_idx, ensure_ascii=False)
     for term in ("Dion Hagan", "Hugo", "spinnaker-mcp", "Airbnb", "WolfePack"):
         assert term in founder_idx_blob, f"Missing {term!r} in search-index.json /founder entry"
+    assert "Dion Hagan's" not in founder_idx_blob
+    assert "Hi, I'm Dion Hagan" in founder_idx["summary"]
+    assert "my eight years" in founder_idx["summary"]
+    assert "I spent eight years" in founder_idx["body"]
 
     # The single external Forbes link opens safely in a new tab
     forbes_at = founder_html.index(FORBES_FOUNDER_ARTICLE_URL)
@@ -1105,6 +1136,18 @@ def test_commit_ticker_build_seed_and_markup(built_dist: pathlib.Path) -> None:
     assert "ticker-flare" in landing_html
     # Strict zero-inline-style CSP guarantee
     assert re.search(r"\bstyle\s*=", landing_html, re.IGNORECASE) is None
+
+    # WolfePack Amber ticker styling (no matrix-green / sage tokens in ticker CSS)
+    styles_css = (built_dist / "static" / "styles.css").read_text(encoding="utf-8")
+    ticker_css_start = styles_css.index("Live WolfePack Amber Commit Velocity Strip")
+    ticker_css = styles_css[ticker_css_start:]
+    for amber_token in ("#f59e0b", "#fbbf24", "#b45309", "#d97706", "ticker-scanline"):
+        assert amber_token in ticker_css, f"Missing WolfePack Amber token {amber_token!r} in ticker CSS"
+    assert '[data-theme="light"] .ticker-live' in ticker_css
+    assert "prefers-reduced-motion: reduce" in ticker_css
+    assert "var(--sage)" not in ticker_css
+    assert "88, 194, 133" not in ticker_css
+    assert "23, 114, 64" not in ticker_css
 
 
 def test_commit_ticker_webhook_auth_dedupe_privacy_and_monotonic_seed(
