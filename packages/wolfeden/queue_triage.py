@@ -43,11 +43,15 @@ from typing import Any
 #: the test sandbox (``tests/_isolation.py``) and by ``WOLFEPACK_THREAD_QUEUES_PATH``.
 DEFAULT_QUEUE_PATH = pathlib.Path.home() / ".wolfepack" / "thread-queues.json"
 QUEUE_PATH_ENV = "WOLFEPACK_THREAD_QUEUES_PATH"
+BOOT_ID_ENV = "WOLFEPACK_SERVER_BOOT_ID"
+CLAIM_GRACE_SEC_ENV = "WOLFEPACK_CLAIM_GRACE_SEC"
+DEFAULT_CLAIM_GRACE_SEC = 120.0
+_PROCESS_BOOT_ID = f"{os.getpid()}:{secrets.token_hex(4)}"
 
 SCHEMA_VERSION = 1
 
-#: Hard cap on stored items per thread (composer). Enqueue prunes claimed items
-#: first, then refuses with ``ValueError`` when still full.
+#: Hard cap on stored items per thread (composer). Enqueue prunes delivered /
+#: claimed items first, then refuses with ``ValueError`` when still full.
 MAX_THREAD_QUEUE_ITEMS = 100
 #: ``batch_claim`` window: clamp ``max_items`` into ``[1, MAX_BATCH_CLAIM]``.
 MAX_BATCH_CLAIM = 20
@@ -66,7 +70,7 @@ PREVIEW_TEXT_LEN = 80
 VALID_PRIORITIES = frozenset({"high", "normal", "low"})
 #: Lower rank == claimed first.
 PRIORITY_RANK = {"high": 0, "normal": 1, "low": 2}
-VALID_STATUSES = frozenset({"queued", "deferred", "claimed"})
+VALID_STATUSES = frozenset({"queued", "deferred", "claimed", "delivered"})
 
 _ITEM_ID_RE = re.compile(r"^q_[0-9a-f]{12}$")
 _CALLBACK_ID_RE = re.compile(r"^cb_[0-9a-f]{12}$")
@@ -177,6 +181,25 @@ def resolve_queue_path(path: Any = None) -> pathlib.Path:
     return DEFAULT_QUEUE_PATH
 
 
+def get_boot_id() -> str:
+    """Return the current server boot identifier (env-overridable for tests)."""
+    env_val = os.environ.get(BOOT_ID_ENV, "").strip()
+    return env_val if env_val else _PROCESS_BOOT_ID
+
+
+def get_claim_grace_sec(default: float = DEFAULT_CLAIM_GRACE_SEC) -> float:
+    """Return the grace window (seconds) before an unconfirmed idle claim re-queues."""
+    raw = os.environ.get(CLAIM_GRACE_SEC_ENV, "").strip()
+    if raw:
+        try:
+            val = float(raw)
+            if val >= 0:
+                return val
+        except ValueError:
+            pass
+    return max(0.0, float(default))
+
+
 # --------------------------------------------------------------------------
 # id + field normalisation helpers
 # --------------------------------------------------------------------------
@@ -285,6 +308,13 @@ def _make_item(
         "metadata": metadata,
         "created_at": stamp,
         "updated_at": stamp,
+        "claimed_at": None,
+        "claimed_boot_id": None,
+        "claimed_pid": None,
+        "delivered_at": None,
+        "dispatched_turn_seq": None,
+        "requeue_count": 0,
+        "last_requeue_reason": "",
     }
 
 
@@ -315,6 +345,17 @@ def _sanitize_item(raw: Any, thread_id: str) -> dict | None:
     metadata = dict(metadata) if isinstance(metadata, dict) else {}
     defer_until = raw.get("defer_until")
     defer_until = str(defer_until) if defer_until else None
+    claimed_at = str(raw.get("claimed_at") or "").strip() or None
+    claimed_boot_id = str(raw.get("claimed_boot_id") or "").strip() or None
+    raw_cpid = raw.get("claimed_pid")
+    claimed_pid = raw_cpid if isinstance(raw_cpid, int) and not isinstance(raw_cpid, bool) else None
+    delivered_at = str(raw.get("delivered_at") or "").strip() or None
+    raw_tseq = raw.get("dispatched_turn_seq")
+    dispatched_turn_seq = raw_tseq if isinstance(raw_tseq, int) and not isinstance(raw_tseq, bool) else None
+    try:
+        requeue_count = max(0, int(raw.get("requeue_count") or 0))
+    except (TypeError, ValueError):
+        requeue_count = 0
     return {
         "id": item_id,
         "thread_id": thread_id,
@@ -328,6 +369,13 @@ def _sanitize_item(raw: Any, thread_id: str) -> dict | None:
         "metadata": metadata,
         "created_at": str(raw.get("created_at") or "") or _iso_utc(_utc_now()),
         "updated_at": str(raw.get("updated_at") or "") or _iso_utc(_utc_now()),
+        "claimed_at": claimed_at,
+        "claimed_boot_id": claimed_boot_id,
+        "claimed_pid": claimed_pid,
+        "delivered_at": delivered_at,
+        "dispatched_turn_seq": dispatched_turn_seq,
+        "requeue_count": requeue_count,
+        "last_requeue_reason": str(raw.get("last_requeue_reason") or "")[:MAX_REASON_LEN],
     }
 
 
@@ -666,6 +714,178 @@ def _outbox_display(ob_id: str, thread_id: str, entry: Any, *, rec: Any = None) 
 # --------------------------------------------------------------------------
 
 
+def _mark_item_claimed(item: dict, now_dt: datetime.datetime) -> None:
+    """Transition an item to ``claimed`` with explicit boot & timestamp metadata."""
+    stamp = _iso_utc(now_dt)
+    item["status"] = "claimed"
+    item["claimed_at"] = stamp
+    item["claimed_boot_id"] = get_boot_id()
+    item["claimed_pid"] = os.getpid()
+    item["updated_at"] = stamp
+
+
+def _item_delivery_confirmed(item: dict) -> bool:
+    """True when prompt delivery has been durably confirmed on the item."""
+    if str(item.get("status") or "") == "delivered":
+        return True
+    if str(item.get("delivered_at") or "").strip():
+        return True
+    tseq = item.get("dispatched_turn_seq")
+    return isinstance(tseq, int) and not isinstance(tseq, bool) and tseq > 0
+
+
+def _requeue_stale_claimed_item_locked(
+    item: dict,
+    thread_id: str,
+    now_dt: datetime.datetime,
+    *,
+    boot_id: str,
+    grace_sec: float,
+    is_boot_recovery: bool,
+    srv: Any,
+) -> str:
+    """Re-queue an unconfirmed ``claimed`` item if stranded by restart/idle timeout.
+
+    Returns the non-empty recovery reason string when re-queued, else ``""``.
+    Caller holds ``_QUEUE_LOCK``.
+    """
+    if str(item.get("status") or "") != "claimed":
+        return ""
+    if _item_delivery_confirmed(item):
+        return ""
+
+    reason = ""
+    item_boot = str(item.get("claimed_boot_id") or "").strip()
+    if item_boot and item_boot != boot_id:
+        reason = "server_restart"
+    elif is_boot_recovery and not item_boot:
+        reason = "legacy_claimed_on_boot"
+    else:
+        claimed_dt = (
+            _parse_iso_utc(item.get("claimed_at"))
+            or _parse_iso_utc(item.get("updated_at"))
+            or _parse_iso_utc(item.get("created_at"))
+        )
+        if claimed_dt is not None:
+            age_sec = max(0.0, (now_dt - claimed_dt).total_seconds())
+            if age_sec >= grace_sec:
+                thread_busy = False
+                if srv is not None:
+                    busy_fn = getattr(srv, "_is_session_busy", None)
+                    if callable(busy_fn):
+                        try:
+                            thread_busy = bool(busy_fn(thread_id))
+                        except Exception:
+                            thread_busy = False
+                if not thread_busy:
+                    reason = "stale_claim_unconfirmed"
+
+    if not reason:
+        return ""
+    item["status"] = "queued"
+    item["claimed_at"] = None
+    item["claimed_boot_id"] = None
+    item["claimed_pid"] = None
+    item["requeue_count"] = max(0, int(item.get("requeue_count") or 0)) + 1
+    item["last_requeue_reason"] = reason
+    item["updated_at"] = _iso_utc(now_dt)
+    return reason
+
+
+def recover_stale_claims(
+    thread_id: Any = None,
+    *,
+    srv: Any = None,
+    now: Any = None,
+    grace_sec: float | None = None,
+    is_boot_recovery: bool = False,
+) -> dict:
+    """Re-queue unconfirmed ``claimed`` items stranded by restart or preemption.
+
+    Safe to call on server boot, on ``GET /api/sessions/<id>/queue``, and
+    before ``batch_claim``. Preserves original ``created_at`` and queue order
+    and increments ``requeue_count``. Never drops an item.
+    """
+    now_dt = _coerce_now(now)
+    eff_grace = get_claim_grace_sec() if grace_sec is None else max(0.0, float(grace_sec))
+    boot_id = get_boot_id()
+    target_tid = _normalize_thread_id(thread_id) if thread_id is not None and str(thread_id).strip() else None
+    recovered: list[dict] = []
+
+    with _QUEUE_LOCK:
+        _ensure_loaded_locked()
+        tids = [target_tid] if target_tid is not None else list(_thread_queues.keys())
+        mutated = False
+        for tid in tids:
+            items = _thread_queues.get(tid) or []
+            for item in items:
+                reason = _requeue_stale_claimed_item_locked(
+                    item,
+                    tid,
+                    now_dt,
+                    boot_id=boot_id,
+                    grace_sec=eff_grace,
+                    is_boot_recovery=bool(is_boot_recovery),
+                    srv=srv,
+                )
+                if reason:
+                    mutated = True
+                    recovered.append({
+                        "id": str(item.get("id") or ""),
+                        "thread_id": tid,
+                        "reason": reason,
+                        "requeue_count": item["requeue_count"],
+                    })
+        if mutated:
+            _persist_locked()
+
+    return {
+        "ok": True,
+        "recovered_count": len(recovered),
+        "recovered": recovered,
+        "boot_id": boot_id,
+    }
+
+
+def confirm_delivered(
+    thread_id: Any,
+    item_id: Any,
+    *,
+    turn_seq: int | None = None,
+    now: Any = None,
+) -> dict:
+    """Durably confirm that a claimed/queued composer item was delivered to a turn.
+
+    Only items confirmed via this transition are exempt from restart recovery.
+    Matches by server ``id`` or ``metadata.local_id`` / ``metadata.client_msg_id``.
+    """
+    thread_id = _normalize_thread_id(thread_id)
+    target = str(item_id or "").strip()
+    if not target:
+        raise ValueError("item_id is required")
+    now_dt = _coerce_now(now)
+    stamp = _iso_utc(now_dt)
+
+    with _QUEUE_LOCK:
+        _ensure_loaded_locked()
+        items = _thread_queues.get(thread_id, [])
+        for item in items:
+            meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+            if (
+                str(item.get("id") or "") == target
+                or str(meta.get("local_id") or "") == target
+                or str(meta.get("client_msg_id") or "") == target
+            ):
+                item["status"] = "delivered"
+                item["delivered_at"] = stamp
+                if isinstance(turn_seq, int) and not isinstance(turn_seq, bool) and turn_seq > 0:
+                    item["dispatched_turn_seq"] = turn_seq
+                item["updated_at"] = stamp
+                _persist_locked()
+                return {"ok": True, "thread_id": thread_id, "item": _composer_display(item)}
+    raise LookupError(f"queue item {target!r} not found")
+
+
 def _ensure_loaded_locked() -> None:
     """Lazy-load the store from disk once per process (or after a reset)."""
     global _loaded
@@ -684,7 +904,11 @@ def _ensure_loaded_locked() -> None:
     if not isinstance(blob, dict):
         return
     threads = blob.get("threads")
+    recovered_on_load = False
     if isinstance(threads, dict):
+        now_dt = _utc_now()
+        boot_id = get_boot_id()
+        grace_sec = get_claim_grace_sec()
         store: dict[str, list[dict]] = {}
         for tid, items in threads.items():
             if not isinstance(items, list):
@@ -694,6 +918,16 @@ def _ensure_loaded_locked() -> None:
             for raw in items:
                 item = _sanitize_item(raw, clean_tid)
                 if item is not None:
+                    if _requeue_stale_claimed_item_locked(
+                        item,
+                        clean_tid,
+                        now_dt,
+                        boot_id=boot_id,
+                        grace_sec=grace_sec,
+                        is_boot_recovery=True,
+                        srv=None,
+                    ):
+                        recovered_on_load = True
                     cleaned.append(item)
             if cleaned:
                 store[clean_tid] = cleaned
@@ -719,6 +953,8 @@ def _ensure_loaded_locked() -> None:
             }
     _outbox_overlay.clear()
     _outbox_overlay.update(overlay)
+    if recovered_on_load:
+        _persist_locked()
 
 
 def _persist_locked() -> None:
@@ -866,6 +1102,8 @@ def peek_queue(
     now_dt = _coerce_now(now)
 
     composer_out: list[dict] = []
+    boot_id = get_boot_id()
+    grace_sec = get_claim_grace_sec()
     with _QUEUE_LOCK:
         _ensure_loaded_locked()
         items = _thread_queues.get(thread_id, [])
@@ -873,10 +1111,22 @@ def peek_queue(
         for item in items:
             if _revive_composer_item(item, now_dt):
                 revived = True
+            if _requeue_stale_claimed_item_locked(
+                item,
+                thread_id,
+                now_dt,
+                boot_id=boot_id,
+                grace_sec=grace_sec,
+                is_boot_recovery=False,
+                srv=srv,
+            ):
+                revived = True
         if revived:
             _persist_locked()
         for item in items:
             status = str(item.get("status") or "queued")
+            if status == "delivered":
+                continue
             if status == "claimed" and not include_claimed:
                 continue
             if status == "deferred" and not include_deferred:
@@ -969,7 +1219,9 @@ def enqueue_message(
         _ensure_loaded_locked()
         items = _thread_queues.setdefault(thread_id, [])
         if len(items) >= MAX_THREAD_QUEUE_ITEMS:
-            pruned = [it for it in items if str(it.get("status")) != "claimed"]
+            pruned = [it for it in items if str(it.get("status")) != "delivered"]
+            if len(pruned) >= MAX_THREAD_QUEUE_ITEMS:
+                pruned = [it for it in items if str(it.get("status")) not in ("delivered", "claimed")]
             if len(pruned) >= MAX_THREAD_QUEUE_ITEMS:
                 raise ValueError(
                     f"thread queue is full ({MAX_THREAD_QUEUE_ITEMS} items)"
@@ -1001,15 +1253,14 @@ def _claim_next_composer(items: list[dict], limit: int, now_dt: datetime.datetim
     candidates: list[tuple[int, str, int, dict]] = []
     for idx, item in enumerate(items):
         status = str(item.get("status") or "queued")
-        if status == "claimed" or status == "deferred":
+        if status in ("claimed", "deferred", "delivered"):
             continue
         rank = PRIORITY_RANK.get(str(item.get("priority")) or "normal", 1)
         candidates.append((rank, str(item.get("created_at") or ""), idx, item))
     candidates.sort(key=lambda t: (t[0], t[1], t[2]))
     claimed: list[dict] = []
     for _rank, _created, idx, item in candidates[:limit]:
-        item["status"] = "claimed"
-        item["updated_at"] = _iso_utc(now_dt)
+        _mark_item_claimed(item, now_dt)
         claimed.append(_composer_display(item))
     return claimed
 
@@ -1033,10 +1284,9 @@ def _claim_composer_by_ids(
         if idx is None:
             continue
         item = items[idx]
-        if str(item.get("status") or "") == "claimed":
+        if str(item.get("status") or "") in ("claimed", "delivered"):
             continue
-        item["status"] = "claimed"
-        item["updated_at"] = _iso_utc(now_dt)
+        _mark_item_claimed(item, now_dt)
         claimed.append(_composer_display(item))
     return claimed
 
@@ -1114,12 +1364,24 @@ def batch_claim(
     composer_claimed: list[dict] = []
     callback_raw: list[dict] = []
     cb_remaining = 0
+    boot_id = get_boot_id()
+    grace_sec = get_claim_grace_sec()
     with _QUEUE_LOCK:
         _ensure_loaded_locked()
         items = _thread_queues.setdefault(thread_id, [])
         revived = False
         for item in items:
             if _revive_composer_item(item, now_dt):
+                revived = True
+            if _requeue_stale_claimed_item_locked(
+                item,
+                thread_id,
+                now_dt,
+                boot_id=boot_id,
+                grace_sec=grace_sec,
+                is_boot_recovery=False,
+                srv=srv,
+            ):
                 revived = True
         if wanted is not None:
             composer_claimed = _claim_composer_by_ids(items, wanted, limit, now_dt)
@@ -1397,7 +1659,7 @@ def build_queue_context_preamble(items: Any, *, max_preview_items: int = MAX_PRE
     for it in items:
         if not isinstance(it, dict):
             continue
-        if str(it.get("status") or "") == "claimed":
+        if str(it.get("status") or "") in ("claimed", "delivered"):
             continue
         actionable.append(it)
     queued = [
@@ -1458,11 +1720,15 @@ __all__ = [
     "MAX_BATCH_CLAIM",
     "STATUS_RANK",
     "resolve_queue_path",
+    "get_boot_id",
+    "get_claim_grace_sec",
     "callback_item_id",
     "select_next_ready_callback",
     "peek_queue",
     "enqueue_message",
     "batch_claim",
+    "confirm_delivered",
+    "recover_stale_claims",
     "defer_item",
     "cancel_item",
     "build_queue_context_preamble",

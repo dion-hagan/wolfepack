@@ -1,0 +1,168 @@
+/* ==========================================================================
+   reply-indicators.css — Editorial reply-to / nesting indicators (wp-06a.81)
+   ==========================================================================
+   Companion to js/reply-indicators.js. Subtle curved reply arrow, truncated
+   quoted prompt preview, and clickable jump-to highlight pulse across Dark &
+   Light themes and Desktop (1440px), iPad (1024px), and iOS (390px).
+   ========================================================================== */
+
+.wd-reply-indicator {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: min(680px, 100%);
+  margin: 0 0 6px;
+  padding: 3px 9px 3px 7px;
+  border: 1px solid var(--border);
+  border-left: 2px solid var(--claude, #d97757);
+  border-radius: 6px 9px 9px 6px;
+  background: rgba(255, 245, 234, 0.035);
+  color: var(--muted);
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 1.3;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+}
+
+.wd-reply-indicator:hover,
+.wd-reply-indicator:focus-visible {
+  background: rgba(255, 245, 234, 0.075);
+  border-color: var(--border-strong, rgba(255, 245, 234, 0.24));
+  border-left-color: var(--claude, #d97757);
+  color: var(--text);
+  outline: none;
+}
+
+.wd-reply-indicator:focus-visible {
+  box-shadow: 0 0 0 2px rgba(232, 156, 82, 0.35);
+}
+
+.wd-reply-indicator.is-queued {
+  border-left-color: var(--warn, #e8b85c);
+}
+
+.wd-reply-arrow {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+  color: var(--claude, #d97757);
+  opacity: 0.85;
+}
+
+.wd-reply-indicator.is-queued .wd-reply-arrow {
+  color: var(--warn, #e8b85c);
+}
+
+.wd-reply-sender {
+  font-weight: 600;
+  color: var(--text);
+  opacity: 0.82;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.wd-reply-preview {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dim, var(--muted));
+}
+
+.wd-reply-indicator:hover .wd-reply-preview {
+  color: var(--muted);
+}
+
+.wd-reply-jump-highlight {
+  animation: wd-reply-pulse 1.8s cubic-bezier(0.22, 1, 0.36, 1) 1;
+}
+
+@keyframes wd-reply-pulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(232, 156, 82, 0.45);
+    outline: 2px solid rgba(232, 156, 82, 0.55);
+    outline-offset: 2px;
+  }
+  70% {
+    box-shadow: 0 0 0 6px rgba(232, 156, 82, 0);
+    outline: 2px solid rgba(232, 156, 82, 0.28);
+    outline-offset: 3px;
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(232, 156, 82, 0);
+    outline: 2px solid rgba(232, 156, 82, 0);
+    outline-offset: 3px;
+  }
+}
+
+/* Warm-parchment light theme contrast overrides */
+:root[data-theme="light"] .wd-reply-indicator,
+body.theme-light .wd-reply-indicator,
+body.light .wd-reply-indicator {
+  background: rgba(36, 27, 21, 0.04);
+  border-color: rgba(36, 27, 21, 0.14);
+  border-left-color: var(--claude, #b85d3b);
+  color: var(--muted);
+}
+
+:root[data-theme="light"] .wd-reply-indicator:hover,
+:root[data-theme="light"] .wd-reply-indicator:focus-visible,
+body.theme-light .wd-reply-indicator:hover,
+body.light .wd-reply-indicator:hover {
+  background: rgba(36, 27, 21, 0.075);
+  border-color: rgba(36, 27, 21, 0.26);
+  border-left-color: var(--claude, #b85d3b);
+  color: var(--text);
+}
+
+:root[data-theme="light"] .wd-reply-indicator.is-queued,
+body.theme-light .wd-reply-indicator.is-queued,
+body.light .wd-reply-indicator.is-queued {
+  border-left-color: #9e6b16;
+}
+
+:root[data-theme="light"] .wd-reply-arrow,
+body.theme-light .wd-reply-arrow,
+body.light .wd-reply-arrow {
+  color: var(--claude, #b85d3b);
+}
+
+/* Responsive: iPad (<=1024px) & iOS (<=600px) */
+@media (max-width: 1024px) {
+  .wd-reply-indicator {
+    max-width: 100%;
+    font-size: 11.25px;
+    padding: 3px 8px 3px 6px;
+  }
+}
+
+@media (max-width: 600px) {
+  .wd-reply-indicator {
+    display: flex;
+    width: 100%;
+    font-size: 11px;
+    gap: 5px;
+    padding: 4px 8px 4px 6px;
+    margin-bottom: 5px;
+  }
+  .wd-reply-sender {
+    max-width: 96px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wd-reply-indicator {
+    transition: none;
+  }
+  .wd-reply-jump-highlight {
+    animation: none;
+    outline: 2px solid rgba(232, 156, 82, 0.55);
+    outline-offset: 2px;
+  }
+}

@@ -130,6 +130,7 @@ import update_tx as _update_tx  # noqa: E402  # wp-3qi.6: A/B update-transaction
 import seat_guard as _seat_guard  # noqa: E402
 import disabled_stack_guard as _disabled_stack_guard  # noqa: E402
 import callback_wiring as _callback_wiring  # noqa: E402
+import callback_batching as _callback_batching  # noqa: E402  # wp-06a.81: coalesce rapid agent callbacks
 import agent_profile_routes as _agent_profile_routes  # noqa: E402  # wp-3s5: GET /api/agents/<handle>/profile
 _lan_spillover_probe_fn = None  # wp-1j5.15: injectable LAN health probe seam for hermetic tests (None = production)
 _lan_spillover_registry_path = None  # wp-1j5.15: injectable remote-nodes registry path seam for hermetic tests (None = production default)
@@ -4022,6 +4023,10 @@ def _reconcile_boot_stale_runs_once(srv=None):
         if _BOOT_RECONCILE_DONE.is_set():
             return None
         try:
+            try:
+                _queue_triage.recover_stale_claims(srv=bound, is_boot_recovery=True)
+            except Exception:
+                pass
             return _agy_lifecycle.reconcile_boot_stale_runs(RUNS_DIR, srv=bound)
         except Exception:
             return None
@@ -22714,6 +22719,8 @@ _PARENT_WAKE_LOCK = threading.RLock()
 _PARENT_WAKE_QUEUES = {}
 _PARENT_WAKE_QUEUED_KEYS = set()
 _PARENT_WAKE_DRAINING = set()
+_PARENT_WAKE_LAST_DRAIN_AT = {}
+_PARENT_WAKE_DELAYED_SCHEDULED = set()
 _OBSERVED_RUNNING_CHILDREN = set()
 _ACTIVE_PROVIDER_RUNS = set()
 
@@ -22724,6 +22731,8 @@ def _reset_parent_wake_state():
         _PARENT_WAKE_QUEUES.clear()
         _PARENT_WAKE_QUEUED_KEYS.clear()
         _PARENT_WAKE_DRAINING.clear()
+        _PARENT_WAKE_LAST_DRAIN_AT.clear()
+        _PARENT_WAKE_DELAYED_SCHEDULED.clear()
         _OBSERVED_RUNNING_CHILDREN.clear()
         _ACTIVE_PROVIDER_RUNS.clear()
 
@@ -23267,12 +23276,19 @@ def _enqueue_parent_callback(parent_id, item, *, attempt_drain=True):
             )
         queued = len(q)
     if attempt_drain:
+        with _PARENT_WAKE_LOCK:
+            delay = _callback_batching.remaining_burst_delay_sec(
+                _PARENT_WAKE_LAST_DRAIN_AT.get(pid), queued_count=queued
+            )
+        if delay > 0.0:
+            _schedule_parent_queue_drain(pid, delay_sec=delay)
+            return {"queued": queued, "drained": 0, "reason": "coalescing"}
         return _drain_parent_callback_queue(pid)
     return {"queued": queued, "drained": 0, "reason": "queued"}
 
 
 def _drain_parent_callback_queue(parent_id):
-    """Deliver the next queued callback to its parent, re-queueing if the parent turns out busy."""
+    """Deliver ready queued callbacks (coalescing 2+ into one batched envelope)."""
     pid = str(parent_id or "").strip()
     if not pid:
         return {"drained": 0, "queued": 0}
@@ -23284,12 +23300,13 @@ def _drain_parent_callback_queue(parent_id):
             return {"drained": 0, "queued": len(q), "reason": "already_draining"}
         if _is_session_busy(pid):
             return {"drained": 0, "queued": len(q), "reason": "parent_busy"}
-        item = _queue_triage.select_next_ready_callback(q)
-        if item is None:
+        raw_batch = _callback_batching.pop_ready_callback_batch(q, _queue_triage.select_next_ready_callback)
+        if not raw_batch:
             return {"drained": 0, "queued": len(q), "reason": "all_deferred"}
-        dedup_key = (pid, item.get("child_id"), item.get("turn_seq"), item.get("finished_at"))
-        _PARENT_WAKE_QUEUED_KEYS.discard(dedup_key)
+        for raw_it in raw_batch:
+            _PARENT_WAKE_QUEUED_KEYS.discard(_callback_batching.dedup_key_for_item(pid, raw_it))
         _PARENT_WAKE_DRAINING.add(pid)
+    item = _callback_batching.coalesce_callback_batch(raw_batch)
     requeue = False
     delivered_ok = False
     delivery_err = ""
@@ -23300,17 +23317,16 @@ def _drain_parent_callback_queue(parent_id):
         delivered_ok = bool(res_ok)
         delivery_err = str(res_err or "").strip()
         if delivered_ok:
-            waiter_tid = str(item.get("register_idle_waiter_for") or "").strip()
-            if waiter_tid and waiter_tid != pid:
-                try:
-                    _session_ops.register_idle_waiter(
-                        pid,
-                        waiter_tid,
-                        caller_thread_id=str(item.get("caller_thread_id") or "").strip(),
-                        turn_seq=0,
-                    )
-                except Exception:
-                    pass
+            waiters = item.get("register_idle_waiter_list")
+            if not waiters:
+                wt_single = str(item.get("register_idle_waiter_for") or "").strip()
+                waiters = [(wt_single, str(item.get("caller_thread_id") or "").strip())] if wt_single else []
+            for waiter_tid, caller_tid in waiters:
+                if waiter_tid and waiter_tid != pid:
+                    try:
+                        _session_ops.register_idle_waiter(pid, waiter_tid, caller_thread_id=caller_tid, turn_seq=0)
+                    except Exception:
+                        pass
         elif delivery_err and pid.startswith("harness:"):
             # wp-4y0.30 (glm-pro review): never drop a policy-blocked or failed
             # callback silently — surface the rejection reason on the parent
@@ -23358,8 +23374,11 @@ def _drain_parent_callback_queue(parent_id):
                 if q is None:
                     q = collections.deque()
                     _PARENT_WAKE_QUEUES[pid] = q
-                q.appendleft(item)
-                _PARENT_WAKE_QUEUED_KEYS.add(dedup_key)
+                for raw_it in reversed(raw_batch):
+                    q.appendleft(raw_it)
+                    _PARENT_WAKE_QUEUED_KEYS.add(_callback_batching.dedup_key_for_item(pid, raw_it))
+            elif delivered_ok:
+                _PARENT_WAKE_LAST_DRAIN_AT[pid] = time.monotonic()
             _PARENT_WAKE_DRAINING.discard(pid)
             cur = _PARENT_WAKE_QUEUES.get(pid)
             if cur is not None and not cur:
@@ -23368,6 +23387,8 @@ def _drain_parent_callback_queue(parent_id):
     if requeue:
         return {"drained": 0, "queued": queued, "reason": "parent_busy"}
     out = {"drained": 1 if delivered_ok else 0, "queued": queued}
+    if delivered_ok and len(raw_batch) >= 2:
+        out["batched"] = len(raw_batch)
     if not delivered_ok and delivery_err:
         out["blocked_reason"] = delivery_err
     return out
@@ -23595,24 +23616,38 @@ def _schedule_headless_bg_guard_check(run_id, session_key):
         pass
 
 
-def _schedule_parent_queue_drain(session_key):
+def _schedule_parent_queue_drain(session_key, *, delay_sec=0.0):
     """Drain a session's pending callback queue on a daemon thread."""
     if DEMO_MODE or not session_key:
         return
+    pid = str(session_key).strip()
+    wait_s = max(0.0, float(delay_sec or 0.0))
     with _PARENT_WAKE_LOCK:
-        if not _PARENT_WAKE_QUEUES.get(str(session_key).strip()):
+        if not _PARENT_WAKE_QUEUES.get(pid):
             return
+        if wait_s > 0.0:
+            if pid in _PARENT_WAKE_DELAYED_SCHEDULED:
+                return
+            _PARENT_WAKE_DELAYED_SCHEDULED.add(pid)
 
     def _run():
         try:
-            _drain_parent_callback_queue(session_key)
+            if wait_s > 0.0:
+                _LOOPS_STOP_EVENT.wait(wait_s)
+            _drain_parent_callback_queue(pid)
         except Exception:
             pass
+        finally:
+            if wait_s > 0.0:
+                with _PARENT_WAKE_LOCK:
+                    _PARENT_WAKE_DELAYED_SCHEDULED.discard(pid)
 
     try:
         threading.Thread(target=_run, name="wolfeden-parent-drain", daemon=True).start()
     except Exception:
-        pass
+        if wait_s > 0.0:
+            with _PARENT_WAKE_LOCK:
+                _PARENT_WAKE_DELAYED_SCHEDULED.discard(pid)
 
 
 def _scan_child_completions_and_drain_once():
@@ -33843,6 +33878,11 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 _dispatch_box["status"] = status
                 _dispatch_box["body"] = body
                 if status == 202:
+                    if client_msg_id:
+                        try:
+                            _queue_triage.confirm_delivered(_dispatch_sid, client_msg_id)
+                        except (LookupError, ValueError):
+                            pass
                     _emit_reply_stage_event(_dispatch_sid, "dispatched")
             except BaseException as exc:
                 _dispatch_box["exc"] = exc
