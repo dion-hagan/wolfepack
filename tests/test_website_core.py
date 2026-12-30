@@ -325,10 +325,12 @@ def test_build_pipeline_catalog_assets_and_zero_leaks(built_dist: pathlib.Path) 
         "Confidence Over Babysitting",
         "Lego blocks",
         "solo developers",
+        "Hybrid <strong>$0 local compute</strong> (any VRAM or unified RAM you have)",
         POST_13_ROUTE,
         'href="/#early-access"',
     ):
         assert required in founder_html, f"Missing expected /founder content: {required!r}"
+    assert "(RTX 5090 / Mac Studio)" not in founder_html
     # First-person voice audit: zero third-person bio phrasing inside <main>
     main_match = re.search(r"<main[^>]*>(.*?)</main>", founder_html, re.DOTALL | re.IGNORECASE)
     assert main_match is not None, "/founder must wrap content in <main>"

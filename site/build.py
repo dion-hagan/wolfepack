@@ -2676,7 +2676,7 @@ def _render_founder_page(
               <tr>
                 <th scope="row">Compute &amp; Ownership</th>
                 <td data-label="CI/CD &amp; Spinnaker at Airbnb">Reliable infrastructure freed from ad-hoc brittle scripts</td>
-                <td data-label="ADLC &amp; WolfeDen">Hybrid <strong>$0 local GPU</strong> (RTX 5090 / Mac Studio) + interchangeable cloud providers &mdash; never chained to one vendor</td>
+                <td data-label="ADLC &amp; WolfeDen">Hybrid <strong>$0 local compute</strong> (any VRAM or unified RAM you have) + interchangeable cloud providers &mdash; never chained to one vendor</td>
               </tr>
             </tbody>
           </table>
@@ -3838,9 +3838,9 @@ def build_site(
                 "unit and E2E test tracks, read-only Reviewer Pups, 2-strike stop-early escalation, "
                 "Tier-3 human locks, and the Pack Stride operating rhythm. Platform philosophy: we "
                 "provide the Lego blocks, you build the castle. Power taken away from cloud AI "
-                "compute providers and returned to solo developers - hybrid $0 local GPU on RTX "
-                "5090 or Mac Studio plus interchangeable cloud providers, never chained to one "
-                "vendor. Further reading: my Forbes Tech Council essay The Agent Development "
+                "compute providers and returned to solo developers - hybrid $0 local compute "
+                "(any VRAM or unified RAM you have) plus interchangeable cloud providers, never "
+                "chained to one vendor. Further reading: my Forbes Tech Council essay The Agent Development "
                 "Lifecycle Is The New CI/CD and Engineering Blog Story 13 on local AI, cloud "
                 "freedom, and Pack Stride."
             ),
