@@ -351,9 +351,12 @@ class TestComputeServerFailClosed(_HermeticCase):
                 self.assertFalse(json.loads(out)["ok"])
 
     def test_model_required_except_ollama(self):
-        rc, out, err = self.run_launcher_json(["--engine", "llama-cpp", "--dry-run", "--json"])
+        with mock.patch.object(compute_server._ln, "detect_default_gguf_model", return_value=""):
+            rc, out, err = self.run_launcher_json(["--engine", "llama-cpp", "--dry-run", "--json"])
         self.assertEqual(rc, 2)
-        self.assertIn("--model is required", json.loads(out)["error"])
+        err_msg = json.loads(out)["error"]
+        self.assertIn("--model is required", err_msg)
+        self.assertIn("howl node init", err_msg)
 
         rc, out, err = self.run_launcher_json(["--engine", "ollama", "--dry-run", "--json"])
         self.assertEqual(rc, 0, err)
