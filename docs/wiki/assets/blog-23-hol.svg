@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 390" role="img" aria-label="Comparison of TCP Head-of-Line blocking freezing urgent preemption signals versus PackWire independent QUIC lanes">
+  <rect width="900" height="390" rx="16" fill="#181512"/>
+
+  <!-- Header -->
+  <text x="32" y="42" fill="#f3ece4" font-family="system-ui, -apple-system, sans-serif" font-size="18" font-weight="700">What Happens When 1 Wi-Fi Packet Drops Mid-Transfer</text>
+  <text x="32" y="64" fill="#a89d90" font-family="system-ui, -apple-system, sans-serif" font-size="12">Single-stream TCP traps urgent GPU-yield signals behind bulk data; PackWire over QUIC isolates every plane</text>
+  <line x1="32" y1="80" x2="868" y2="80" stroke="#2d2721" stroke-width="1"/>
+
+  <!-- Top Section: HTTP / TCP -->
+  <text x="32" y="106" fill="#f29b95" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="700">BEFORE: HTTP / TCP — One Shared Ordered Lane</text>
+  <rect x="32" y="118" width="836" height="62" rx="10" fill="#261c1b" stroke="#e06c65" stroke-width="1.2"/>
+  <rect x="44" y="130" width="112" height="38" rx="6" fill="#321e1d" stroke="#e06c65" stroke-width="1"/>
+  <text x="100" y="153" text-anchor="middle" fill="#f29b95" font-family="ui-monospace, monospace" font-size="11.5" font-weight="700">Single TCP</text>
+
+  <!-- Blocked packets in TCP -->
+  <rect x="172" y="134" width="116" height="30" rx="6" fill="#e89c52"/>
+  <text x="230" y="153" text-anchor="middle" fill="#181512" font-family="ui-monospace, monospace" font-size="11" font-weight="700">PREEMPT! (Stuck)</text>
+
+  <rect x="302" y="134" width="108" height="30" rx="6" fill="#3a332b"/>
+  <text x="356" y="153" text-anchor="middle" fill="#dfd5ca" font-family="ui-monospace, monospace" font-size="11">Tokens (Stuck)</text>
+
+  <rect x="424" y="134" width="112" height="30" rx="6" fill="#3a332b"/>
+  <text x="480" y="153" text-anchor="middle" fill="#dfd5ca" font-family="ui-monospace, monospace" font-size="11">KV Chunk #5</text>
+
+  <!-- Red X dropped packet -->
+  <rect x="550" y="134" width="142" height="30" rx="6" fill="#e06c65"/>
+  <text x="621" y="153" text-anchor="middle" fill="#181512" font-family="ui-monospace, monospace" font-size="11" font-weight="700">DROPPED (#4) ✕</text>
+
+  <text x="708" y="147" fill="#f29b95" font-family="system-ui, -apple-system, sans-serif" font-size="11" font-weight="700">ENTIRE LANE FROZEN</text>
+  <text x="708" y="162" fill="#d2c8bc" font-family="system-ui, -apple-system, sans-serif" font-size="10.5">50&#8211;250 ms Head-of-Line stall</text>
+
+  <!-- Bottom Section: PackWire / QUIC -->
+  <text x="32" y="210" fill="#8ce0ab" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="700">AFTER: PackWire over QUIC — Three Independent Lanes</text>
+
+  <!-- Lane 1: Stream 0 -->
+  <rect x="32" y="222" width="836" height="44" rx="8" fill="#192522" stroke="#6bc48c" stroke-width="1"/>
+  <rect x="44" y="229" width="112" height="30" rx="6" fill="#192c23" stroke="#6bc48c" stroke-width="1"/>
+  <text x="100" y="248" text-anchor="middle" fill="#8ce0ab" font-family="ui-monospace, monospace" font-size="11" font-weight="700">Stream 0</text>
+  <rect x="596" y="230" width="116" height="28" rx="6" fill="#e89c52"/>
+  <text x="654" y="248" text-anchor="middle" fill="#181512" font-family="ui-monospace, monospace" font-size="11" font-weight="700">PREEMPT -&gt;</text>
+  <text x="172" y="248" fill="#d2c8bc" font-family="system-ui, -apple-system, sans-serif" font-size="11">Urgent control &amp; owner GPU yield flies past bulk traffic</text>
+  <text x="854" y="248" text-anchor="end" fill="#8ce0ab" font-family="ui-monospace, monospace" font-size="11" font-weight="700">&lt; 50 ms</text>
+
+  <!-- Lane 2: UDP Datagrams -->
+  <rect x="32" y="274" width="836" height="44" rx="8" fill="#192522" stroke="#64bdd6" stroke-width="1"/>
+  <rect x="44" y="281" width="112" height="30" rx="6" fill="#181512" stroke="#64bdd6" stroke-width="1"/>
+  <text x="100" y="300" text-anchor="middle" fill="#89d4ea" font-family="ui-monospace, monospace" font-size="11" font-weight="700">Datagrams</text>
+  <rect x="430" y="282" width="76" height="28" rx="6" fill="#64bdd6"/>
+  <text x="468" y="300" text-anchor="middle" fill="#181512" font-family="ui-monospace, monospace" font-size="10.5" font-weight="700">Pulse</text>
+  <rect x="540" y="282" width="76" height="28" rx="6" fill="#64bdd6"/>
+  <text x="578" y="300" text-anchor="middle" fill="#181512" font-family="ui-monospace, monospace" font-size="10.5" font-weight="700">Cuckoo</text>
+  <text x="172" y="300" fill="#d2c8bc" font-family="system-ui, -apple-system, sans-serif" font-size="11">250 ms RAM/swap/temp &amp; KV gossip</text>
+  <text x="854" y="300" text-anchor="end" fill="#89d4ea" font-family="ui-monospace, monospace" font-size="11" font-weight="700">0 ms stall</text>
+
+  <!-- Lane 3: Bulk KV Stream -->
+  <rect x="32" y="326" width="836" height="44" rx="8" fill="#201c18" stroke="#3a332b" stroke-width="1"/>
+  <rect x="44" y="333" width="112" height="30" rx="6" fill="#181512" stroke="#3a332b" stroke-width="1"/>
+  <text x="100" y="352" text-anchor="middle" fill="#dfd5ca" font-family="ui-monospace, monospace" font-size="11" font-weight="700">Stream 4</text>
+  <rect x="430" y="334" width="142" height="28" rx="6" fill="#2e2318" stroke="#e89c52" stroke-width="1"/>
+  <text x="501" y="352" text-anchor="middle" fill="#e89c52" font-family="ui-monospace, monospace" font-size="10.5" font-weight="700">Retrying Slab #4</text>
+  <text x="172" y="352" fill="#a89d90" font-family="system-ui, -apple-system, sans-serif" font-size="11">Bulk 64B-aligned KV slab transfer</text>
+  <text x="854" y="352" text-anchor="end" fill="#e89c52" font-family="ui-monospace, monospace" font-size="11">Isolated retry</text>
+</svg>

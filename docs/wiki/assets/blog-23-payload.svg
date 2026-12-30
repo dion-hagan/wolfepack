@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 420" role="img" aria-label="Wire payload comparison between HTTP O(N squared) multi-turn bloat and PackWire Merkle delta turns, plus the three multi-device offload modes">
+  <rect width="900" height="420" rx="16" fill="#181512"/>
+
+  <!-- Header -->
+  <text x="32" y="42" fill="#f3ece4" font-family="system-ui, -apple-system, sans-serif" font-size="18" font-weight="700">From Stateless JSON Bloat to Three-Mode Resource Pooling</text>
+  <text x="32" y="64" fill="#a89d90" font-family="system-ui, -apple-system, sans-serif" font-size="12">50-turn agent loop wire traffic (top) and the three heterogeneous pooling modes PackWire unlocks (bottom)</text>
+  <line x1="32" y1="80" x2="868" y2="80" stroke="#2d2721" stroke-width="1"/>
+
+  <!-- Top Panel: 50-Turn Wire Comparison -->
+  <rect x="32" y="96" width="836" height="148" rx="12" fill="#201c18" stroke="#3a332b" stroke-width="1"/>
+  <text x="50" y="122" fill="#f3ece4" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="700">50-Turn Agent Loop (64k Working Context): Cumulative Wire Traffic</text>
+
+  <!-- HTTP Bar -->
+  <text x="50" y="152" fill="#f29b95" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="700">HTTP/1.1 + JSON</text>
+  <text x="50" y="168" fill="#a89d90" font-family="system-ui, -apple-system, sans-serif" font-size="10.5">Re-sends &amp; re-scrubs full history every turn</text>
+  <rect x="300" y="138" width="420" height="28" rx="6" fill="#e06c65"/>
+  <text x="510" y="156" text-anchor="middle" fill="#181512" font-family="ui-monospace, monospace" font-size="11.5" font-weight="700">12 &#8211; 25 MiB / run  +  2,000 ms /health poll</text>
+  <rect x="734" y="138" width="116" height="28" rx="6" fill="#321e1d" stroke="#e06c65" stroke-width="1"/>
+  <text x="792" y="156" text-anchor="middle" fill="#f29b95" font-family="ui-monospace, monospace" font-size="11" font-weight="700">O(N&#178;) Bloat</text>
+
+  <!-- PackWire Bar -->
+  <text x="50" y="206" fill="#8ce0ab" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="700">PackWire Merkle &#916;</text>
+  <text x="50" y="222" fill="#a89d90" font-family="system-ui, -apple-system, sans-serif" font-size="10.5">32B prefix hash + new tool delta only</text>
+  <rect x="300" y="192" width="32" height="28" rx="6" fill="#6bc48c"/>
+  <text x="344" y="210" fill="#dfd5ca" font-family="ui-monospace, monospace" font-size="11.5" font-weight="700">~1&#8211;6 KiB / turn  ·  0 ms Cuckoo KV lookup</text>
+  <rect x="734" y="192" width="116" height="28" rx="6" fill="#192c23" stroke="#6bc48c" stroke-width="1"/>
+  <text x="792" y="210" text-anchor="middle" fill="#8ce0ab" font-family="ui-monospace, monospace" font-size="11" font-weight="700">92&#8211;98% Less</text>
+
+  <!-- Bottom Panel: 3 Pooling Modes -->
+  <!-- Mode 1 -->
+  <rect x="32" y="262" width="268" height="138" rx="12" fill="#201c18" stroke="#64bdd6" stroke-width="1.2"/>
+  <rect x="48" y="276" width="64" height="22" rx="6" fill="#181512" stroke="#64bdd6" stroke-width="1"/>
+  <text x="80" y="291" text-anchor="middle" fill="#89d4ea" font-family="ui-monospace, monospace" font-size="10.5" font-weight="700">MODE 1</text>
+  <text x="122" y="291" fill="#f3ece4" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="700">Delta-Token Relay</text>
+  <text x="48" y="318" fill="#d2c8bc" font-family="system-ui, -apple-system, sans-serif" font-size="11">Whole model on remote node; repo</text>
+  <text x="48" y="334" fill="#d2c8bc" font-family="system-ui, -apple-system, sans-serif" font-size="11">and tools stay strictly local.</text>
+  <text x="48" y="362" fill="#89d4ea" font-family="ui-monospace, monospace" font-size="11" font-weight="700">Phase 1 · T0 / T1 / T2 / T3*</text>
+  <text x="48" y="380" fill="#a89d90" font-family="system-ui, -apple-system, sans-serif" font-size="10.5">Survives Wi-Fi roam · &lt;50 ms preempt</text>
+
+  <!-- Mode 2 -->
+  <rect x="316" y="262" width="268" height="138" rx="12" fill="#192522" stroke="#6bc48c" stroke-width="1.4"/>
+  <rect x="332" y="276" width="70" height="22" rx="6" fill="#192c23" stroke="#6bc48c" stroke-width="1"/>
+  <text x="367" y="291" text-anchor="middle" fill="#8ce0ab" font-family="ui-monospace, monospace" font-size="10.5" font-weight="700">MODE 2B</text>
+  <text x="412" y="291" fill="#f3ece4" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="700">Draft / Verify Split</text>
+  <text x="332" y="318" fill="#d2c8bc" font-family="system-ui, -apple-system, sans-serif" font-size="11">32 GB GPU drafts 8 tokens (&lt;512 B);</text>
+  <text x="332" y="334" fill="#d2c8bc" font-family="system-ui, -apple-system, sans-serif" font-size="11">48&#8211;128 GB Mac verifies 70B+ in 1 pass.</text>
+  <text x="332" y="362" fill="#8ce0ab" font-family="ui-monospace, monospace" font-size="11" font-weight="700">25 tok/s -&gt; 100+ tok/s (Target)</text>
+  <text x="332" y="380" fill="#a89d90" font-family="system-ui, -apple-system, sans-serif" font-size="10.5">Phase 2 · Works across diff engines</text>
+
+  <!-- Mode 3 -->
+  <rect x="600" y="262" width="268" height="138" rx="12" fill="#201c18" stroke="#e89c52" stroke-width="1.4"/>
+  <rect x="616" y="276" width="70" height="22" rx="6" fill="#2e2318" stroke="#e89c52" stroke-width="1"/>
+  <text x="651" y="291" text-anchor="middle" fill="#e89c52" font-family="ui-monospace, monospace" font-size="10.5" font-weight="700">MODE 3A</text>
+  <text x="696" y="291" fill="#f3ece4" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="700">Pooled-RAM Pipeline</text>
+  <text x="616" y="318" fill="#d2c8bc" font-family="system-ui, -apple-system, sans-serif" font-size="11">Pools 32 GB + 48 GB = 80 GB+ to</text>
+  <text x="616" y="334" fill="#d2c8bc" font-family="system-ui, -apple-system, sans-serif" font-size="11">run 100B&#8211;235B models at $0.</text>
+  <text x="616" y="362" fill="#e89c52" font-family="ui-monospace, monospace" font-size="11" font-weight="700">16 KiB/tok · 55&#8211;64 tok/s Target</text>
+  <text x="616" y="380" fill="#a89d90" font-family="system-ui, -apple-system, sans-serif" font-size="10.5">Phase 3 · Strictly T0 Owner Fabric</text>
+</svg>

@@ -131,4 +131,4 @@ The bet: a den as customizable as its owner is imaginative, updates as boring as
 
 ---
 
-[← Previous: PackGrid: Pooling Every Idle Machine](PackGrid-Pooling-Every-Idle-Machine-Into-One-Local-AI-Studio) · [Engineering Blog Index](Blog)
+[← Previous: PackGrid: Pooling Every Idle Machine](PackGrid-Pooling-Every-Idle-Machine-Into-One-Local-AI-Studio) · [Engineering Blog Index](Blog) · [Next: PackWire: One AI Fabric (In Progress) →](PackWire-The-Protocol-That-Turns-Idle-Machines-Into-One-AI-Fabric)

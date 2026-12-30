@@ -55,6 +55,11 @@ Before renting another cloud token, why not pool the sleeping silicon already si
 
 **Coming soon — not released yet.** A candid preview of WolfeDen's upcoming `v1.4.0` plugin architecture: **4-Zone physical separation**, the **5-layer extension ladder (`L0 → L4`)**, subprocess-RPC containment with **`standby_degraded`** hardware grace and **30s firmware-style A/B rollback**, a one-sitting first-plugin walkthrough, six concrete plugin ideas, an equal-weight ledger of real v1 trade-offs, and how local studio tweaks graduate upstream through a **3-gate secret scrubber**.
 
+### 23 · [PackWire: The Protocol That Turns Idle Machines Into One AI Fabric (In Progress)](PackWire-The-Protocol-That-Turns-Idle-Machines-Into-One-AI-Fabric)
+*Distributed Compute & Networking · In Progress (`RFC-002`) · 9 min read*
+
+**In progress — ratified architecture (`RFC-002`), not shipped yet.** Why HTTP/1.1, JSON, and single-lane TCP hit a concrete ceiling when pooling a `32 GB` discrete GPU (`409.5–572.7 tok/s`) with a `48 GB` unified-memory laptop (`41.0–65.0 tok/s`) — how our upcoming standalone Rust Layer-7 protocol over **QUIC** cuts multi-turn wire traffic by **`92–98%`**, unlocks **`100+ tok/s`** cross-node speculative decoding and **`80 GB+`** pooled-RAM `100B+` models, and puts compute sovereignty back in the hands of the people who own the silicon — complete with a plain-English Protocol Glossary.
+
 ---
 
 ## Vision & Philosophy

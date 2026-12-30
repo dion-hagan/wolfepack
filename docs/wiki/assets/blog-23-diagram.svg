@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 430" role="img" aria-label="Protocol stack comparison: HTTP over TCP, Raw UDP, and PackWire over QUIC">
+  <rect width="900" height="430" rx="16" fill="#181512"/>
+
+  <!-- Header -->
+  <text x="32" y="42" fill="#f3ece4" font-family="system-ui, -apple-system, sans-serif" font-size="18" font-weight="700">Where PackWire Lives: Reuse L4 QUIC, Own L7 AI Semantics</text>
+  <text x="32" y="64" fill="#a89d90" font-family="system-ui, -apple-system, sans-serif" font-size="12">Comparing today&#39;s stateless HTTP/TCP stack, DIY raw UDP, and PackWire&#39;s AI-native Layer-7 binary protocol over QUIC</text>
+  <line x1="32" y1="80" x2="868" y2="80" stroke="#2d2721" stroke-width="1"/>
+
+  <!-- Column 1: HTTP/TCP -->
+  <rect x="32" y="96" width="264" height="270" rx="12" fill="#201c18" stroke="#3a332b" stroke-width="1"/>
+  <text x="48" y="122" fill="#f3ece4" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="700">1. Today: HTTP / TCP</text>
+  <rect x="214" y="106" width="68" height="22" rx="6" fill="#2e2318" stroke="#e89c52" stroke-width="1"/>
+  <text x="248" y="121" text-anchor="middle" fill="#e89c52" font-family="ui-monospace, monospace" font-size="10.5" font-weight="600">Stateless</text>
+
+  <rect x="48" y="138" width="232" height="58" rx="8" fill="#261c1b" stroke="#e06c65" stroke-width="1"/>
+  <text x="60" y="158" fill="#f29b95" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="700">HTTP/1.1 + JSON / SSE</text>
+  <text x="268" y="158" text-anchor="end" fill="#a89d90" font-family="ui-monospace, monospace" font-size="10.5">L7</text>
+  <text x="60" y="175" fill="#d2c8bc" font-family="system-ui, -apple-system, sans-serif" font-size="10.5">Resends full chat every turn; 1-way</text>
+  <text x="60" y="189" fill="#d2c8bc" font-family="system-ui, -apple-system, sans-serif" font-size="10.5">stream; 2,000 ms /health poll tax</text>
+
+  <rect x="48" y="206" width="232" height="44" rx="8" fill="#181512" stroke="#3a332b" stroke-width="1"/>
+  <text x="60" y="225" fill="#f3ece4" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="600">TLS 1.3</text>
+  <text x="268" y="225" text-anchor="end" fill="#a89d90" font-family="ui-monospace, monospace" font-size="10.5">Crypto</text>
+  <text x="60" y="241" fill="#a89d90" font-family="system-ui, -apple-system, sans-serif" font-size="10.5">Separate handshake atop TCP</text>
+
+  <rect x="48" y="260" width="232" height="58" rx="8" fill="#321e1d" stroke="#e06c65" stroke-width="1.2"/>
+  <text x="60" y="280" fill="#f29b95" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="700">TCP (1 Strict Lane)</text>
+  <text x="268" y="280" text-anchor="end" fill="#f29b95" font-family="ui-monospace, monospace" font-size="10.5">L4</text>
+  <text x="60" y="297" fill="#d2c8bc" font-family="system-ui, -apple-system, sans-serif" font-size="10.5">1 dropped packet freezes all streams;</text>
+  <text x="60" y="311" fill="#d2c8bc" font-family="system-ui, -apple-system, sans-serif" font-size="10.5">session dies when Wi-Fi IP changes</text>
+
+  <rect x="48" y="328" width="232" height="24" rx="6" fill="#181512" stroke="#2d2721" stroke-width="1"/>
+  <text x="164" y="344" text-anchor="middle" fill="#a89d90" font-family="ui-monospace, monospace" font-size="10.5">IP Network (LAN / Wi-Fi / Tailscale)</text>
+
+  <!-- Column 2: Raw UDP -->
+  <rect x="312" y="96" width="264" height="270" rx="12" fill="#201c18" stroke="#3a332b" stroke-width="1"/>
+  <text x="328" y="122" fill="#f3ece4" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="700">2. Raw UDP Scratch</text>
+  <rect x="494" y="106" width="68" height="22" rx="6" fill="#321e1d" stroke="#e06c65" stroke-width="1"/>
+  <text x="528" y="121" text-anchor="middle" fill="#f29b95" font-family="ui-monospace, monospace" font-size="10.5" font-weight="600">Too Raw</text>
+
+  <rect x="328" y="138" width="232" height="58" rx="8" fill="#181512" stroke="#3a332b" stroke-dasharray="4 4" stroke-width="1"/>
+  <text x="340" y="158" fill="#a89d90" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="700">DIY Congestion &amp; Retries</text>
+  <text x="548" y="158" text-anchor="end" fill="#a89d90" font-family="ui-monospace, monospace" font-size="10.5">L7+L4</text>
+  <text x="340" y="175" fill="#a89d90" font-family="system-ui, -apple-system, sans-serif" font-size="10.5">12&#8211;24 months rebuilding BBR, SACK,</text>
+  <text x="340" y="189" fill="#a89d90" font-family="system-ui, -apple-system, sans-serif" font-size="10.5">MTU discovery, and NAT hole-punch</text>
+
+  <rect x="328" y="206" width="232" height="44" rx="8" fill="#261c1b" stroke="#e06c65" stroke-dasharray="4 4" stroke-width="1"/>
+  <text x="340" y="225" fill="#f29b95" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="600">No Built-in Encryption</text>
+  <text x="548" y="225" text-anchor="end" fill="#f29b95" font-family="ui-monospace, monospace" font-size="10.5">None</text>
+  <text x="340" y="241" fill="#a89d90" font-family="system-ui, -apple-system, sans-serif" font-size="10.5">High CVE risk; blocked on corp Wi-Fi</text>
+
+  <rect x="328" y="260" width="232" height="58" rx="8" fill="#181512" stroke="#3a332b" stroke-width="1"/>
+  <text x="340" y="280" fill="#f3ece4" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="600">UDP (Fire &amp; Forget)</text>
+  <text x="548" y="280" text-anchor="end" fill="#a89d90" font-family="ui-monospace, monospace" font-size="10.5">L4</text>
+  <text x="340" y="297" fill="#a89d90" font-family="system-ui, -apple-system, sans-serif" font-size="10.5">Zero head-of-line blocking, but</text>
+  <text x="340" y="311" fill="#a89d90" font-family="system-ui, -apple-system, sans-serif" font-size="10.5">packets drop or reorder silently</text>
+
+  <rect x="328" y="328" width="232" height="24" rx="6" fill="#181512" stroke="#2d2721" stroke-width="1"/>
+  <text x="444" y="344" text-anchor="middle" fill="#a89d90" font-family="ui-monospace, monospace" font-size="10.5">IP Network (LAN / Wi-Fi / Tailscale)</text>
+
+  <!-- Column 3: PackWire -->
+  <rect x="592" y="96" width="276" height="270" rx="12" fill="#192522" stroke="#6bc48c" stroke-width="1.8"/>
+  <text x="608" y="122" fill="#f3ece4" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="700">3. PackWire (In Progress)</text>
+  <rect x="782" y="106" width="72" height="22" rx="6" fill="#192c23" stroke="#6bc48c" stroke-width="1"/>
+  <text x="818" y="121" text-anchor="middle" fill="#8ce0ab" font-family="ui-monospace, monospace" font-size="10.5" font-weight="700">AI-Native</text>
+
+  <rect x="608" y="138" width="244" height="58" rx="8" fill="#181512" stroke="#64bdd6" stroke-width="1.3"/>
+  <text x="620" y="158" fill="#89d4ea" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="700">PackWire L7 (Rust Daemon)</text>
+  <text x="840" y="158" text-anchor="end" fill="#89d4ea" font-family="ui-monospace, monospace" font-size="10.5">L7</text>
+  <text x="620" y="175" fill="#dfd5ca" font-family="system-ui, -apple-system, sans-serif" font-size="10.5">Merkle delta turns, 64B tensor slabs,</text>
+  <text x="620" y="189" fill="#dfd5ca" font-family="system-ui, -apple-system, sans-serif" font-size="10.5">&lt;50 ms preempt + 127.0.0.1 HTTP shim</text>
+
+  <rect x="608" y="206" width="244" height="44" rx="8" fill="#192c23" stroke="#6bc48c" stroke-width="1.2"/>
+  <text x="620" y="225" fill="#8ce0ab" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="700">QUIC (TLS 1.3 + Ed25519 mTLS)</text>
+  <text x="840" y="225" text-anchor="end" fill="#8ce0ab" font-family="ui-monospace, monospace" font-size="10.5">L4+Sec</text>
+  <text x="620" y="241" fill="#dfd5ca" font-family="system-ui, -apple-system, sans-serif" font-size="10.5">Multi-lane streams + UDP datagrams + roam</text>
+
+  <rect x="608" y="260" width="244" height="58" rx="8" fill="#181512" stroke="#3a332b" stroke-width="1"/>
+  <text x="620" y="280" fill="#f3ece4" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="600">Pluggable TransportBackend</text>
+  <text x="840" y="280" text-anchor="end" fill="#a89d90" font-family="ui-monospace, monospace" font-size="10.5">L4</text>
+  <text x="620" y="297" fill="#d2c8bc" font-family="system-ui, -apple-system, sans-serif" font-size="10.5">UDP/QUIC over LAN &amp; Wi-Fi, local mmap,</text>
+  <text x="620" y="311" fill="#d2c8bc" font-family="system-ui, -apple-system, sans-serif" font-size="10.5">Thunderbolt, or TCP/443 firewall fallback</text>
+
+  <rect x="608" y="328" width="244" height="24" rx="6" fill="#181512" stroke="#2d2721" stroke-width="1"/>
+  <text x="730" y="344" text-anchor="middle" fill="#89d4ea" font-family="ui-monospace, monospace" font-size="10.5">Wi-Fi / Ethernet / Thunderbolt / SHM</text>
+
+  <!-- Bottom Callout Banner -->
+  <rect x="32" y="380" width="836" height="34" rx="8" fill="#2e2318" stroke="#e89c52" stroke-width="1"/>
+  <text x="48" y="401" fill="#e89c52" font-family="system-ui, -apple-system, sans-serif" font-size="11.5" font-weight="700">ZERO-REWRITE SEAM:</text>
+  <text x="190" y="401" fill="#f3ece4" font-family="system-ui, -apple-system, sans-serif" font-size="11.5">packwired exposes a local 127.0.0.1 OpenAI/Anthropic HTTP shim so howl, Claude Code, and WolfeDen gain PackWire automatically.</text>
+</svg>

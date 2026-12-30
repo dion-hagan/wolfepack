@@ -39,3 +39,4 @@
   - [20 · The Pack That Optimized Itself: Hybrid Delegation](The-Pack-That-Optimized-Itself-Hybrid-Delegation)
   - [21 · PackGrid: Pooling Every Idle Machine](PackGrid-Pooling-Every-Idle-Machine-Into-One-Local-AI-Studio)
   - [22 · The WolfeDen Plugin System (Coming Soon)](The-WolfeDen-Plugin-System-Coming-Soon)
+  - [23 · PackWire: One AI Fabric (In Progress)](PackWire-The-Protocol-That-Turns-Idle-Machines-Into-One-AI-Fabric)
