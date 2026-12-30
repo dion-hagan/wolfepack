@@ -515,32 +515,92 @@
     return "";
   }
 
+  function _seatListHandle(seats, idSet) {
+    if (!Array.isArray(seats)) return "";
+    for (let j = 0; j < seats.length; j += 1) {
+      const seat = seats[j];
+      if (!seat || typeof seat !== "object") continue;
+      const sTid = seat.thread_id ? String(seat.thread_id).trim() : "";
+      if (sTid && idSet.has(sTid)) {
+        const sh = normalizeHandle(seat.handle || seat.alpha_handle || "");
+        if (sh) return sh;
+      }
+    }
+    return "";
+  }
+
   function resolveHandleFromState(threadId, aliasIds, stateObj) {
     const st = (stateObj && typeof stateObj === "object") ? stateObj : stateOf();
     if (!st) return "";
     const idSet = new Set();
-    const tid = String(threadId || "").trim();
-    if (tid) idSet.add(tid);
+    const visited = new Set();
+    const queue = [];
+
+    function enqueueId(raw) {
+      const s = String(raw || "").trim();
+      if (!s) return;
+      idSet.add(s);
+      if (!visited.has(s)) queue.push(s);
+      if (s.indexOf("harness:") === 0) {
+        const bare = s.slice("harness:".length).trim();
+        if (bare) {
+          idSet.add(bare);
+          if (!visited.has(bare)) queue.push(bare);
+        }
+      } else if (s.indexOf(":") === -1) {
+        const prefixed = "harness:" + s;
+        idSet.add(prefixed);
+        if (!visited.has(prefixed)) queue.push(prefixed);
+      }
+    }
+
+    enqueueId(threadId);
     if (Array.isArray(aliasIds)) {
       for (let i = 0; i < aliasIds.length; i += 1) {
-        if (aliasIds[i]) idSet.add(String(aliasIds[i]).trim());
+        if (aliasIds[i]) enqueueId(aliasIds[i]);
       }
     }
     if (!idSet.size) return "";
 
-    if (Array.isArray(st.sessions)) {
+    if (Array.isArray(st.sessions) && st.sessions.length) {
+      const byId = new Map();
       for (let i = 0; i < st.sessions.length; i += 1) {
         const s = st.sessions[i];
         if (!s || typeof s !== "object") continue;
         const sid = s.id ? String(s.id).trim() : "";
-        if (!sid || !idSet.has(sid)) continue;
+        if (sid && !byId.has(sid)) byId.set(sid, s);
+        const rid = s.run_id ? String(s.run_id).trim() : "";
+        if (rid) {
+          if (!byId.has(rid)) byId.set(rid, s);
+          const pref = "harness:" + rid;
+          if (!byId.has(pref)) byId.set(pref, s);
+        }
         if (Array.isArray(s.alias_ids)) {
           for (let j = 0; j < s.alias_ids.length; j += 1) {
-            if (s.alias_ids[j]) idSet.add(String(s.alias_ids[j]).trim());
+            const aid = s.alias_ids[j] ? String(s.alias_ids[j]).trim() : "";
+            if (aid && !byId.has(aid)) byId.set(aid, s);
+          }
+        }
+      }
+
+      let hops = 0;
+      const MAX_HOPS = 64;
+      while (queue.length && hops < MAX_HOPS) {
+        const cur = queue.shift();
+        if (!cur || visited.has(cur)) continue;
+        visited.add(cur);
+        hops += 1;
+        const s = byId.get(cur);
+        if (!s) continue;
+        if (s.id) enqueueId(s.id);
+        if (Array.isArray(s.alias_ids)) {
+          for (let j = 0; j < s.alias_ids.length; j += 1) {
+            if (s.alias_ids[j]) enqueueId(s.alias_ids[j]);
           }
         }
         const sh = normalizeHandle(s.alpha_handle || s.lead_alpha_handle || "");
         if (sh) return sh;
+        if (s.rotated_from) enqueueId(s.rotated_from);
       }
     }
 
@@ -562,6 +622,8 @@
           const ph = normalizeHandle(proj.lead_alpha_handle || "");
           if (ph) return ph;
         }
+        const pSeatHit = _seatListHandle(proj.alpha_seats, idSet) || _seatListHandle(proj.domain_alphas, idSet);
+        if (pSeatHit) return pSeatHit;
         if (Array.isArray(proj.packs)) {
           for (let j = 0; j < proj.packs.length; j += 1) {
             const pk = proj.packs[j];
@@ -571,18 +633,24 @@
               const pkh = normalizeHandle(pk.lead_alpha_handle || "");
               if (pkh) return pkh;
             }
+            const pkSeatHit = _seatListHandle(pk.domain_alphas, idSet) || _seatListHandle(pk.alpha_seats, idSet);
+            if (pkSeatHit) return pkSeatHit;
           }
         }
-        if (Array.isArray(proj.alpha_seats)) {
-          for (let j = 0; j < proj.alpha_seats.length; j += 1) {
-            const seat = proj.alpha_seats[j];
-            if (!seat || typeof seat !== "object") continue;
-            const sTid = seat.thread_id ? String(seat.thread_id).trim() : "";
-            if (sTid && idSet.has(sTid)) {
-              const sh = normalizeHandle(seat.handle || seat.alpha_handle || "");
-              if (sh) return sh;
-            }
-          }
+      }
+    }
+
+    const alphaList = alphasOf(st.alphas);
+    if (alphaList.length) {
+      for (let i = 0; i < alphaList.length; i += 1) {
+        const alpha = alphaList[i];
+        if (!alpha || typeof alpha !== "object") continue;
+        const ah = normalizeHandle(alpha.handle || "");
+        if (!ah) continue;
+        const tids = [alpha.thread_id, alpha.active_thread_id, alpha.session_id];
+        for (let k = 0; k < tids.length; k += 1) {
+          const atid = tids[k] ? String(tids[k]).trim() : "";
+          if (atid && idSet.has(atid)) return ah;
         }
       }
     }
@@ -813,7 +881,12 @@
     return "<span " + attrs.join(" ") + ">" + esc(content) + "</span>";
   }
 
-  function resolveTargetForMeta(meta, alphas, senderMeta) {
+  function isNonAlphaWorkerRole(rawRole) {
+    const role = String(rawRole || "").trim().toLowerCase();
+    return role === "pup" || role === "beta" || role === "reviewer" || role === "worker";
+  }
+
+  function resolveTargetForMeta(meta, alphas, senderMeta, senderName) {
     const m = (meta && typeof meta === "object") ? meta : {};
     const sm = (senderMeta && typeof senderMeta === "object") ? senderMeta : {};
     const tid = String(sm.thread_id || m.id || "").trim();
@@ -821,7 +894,28 @@
       sm.handle || m.alpha_handle || m.lead_alpha_handle ||
       resolveHandleFromState(tid, m.alias_ids, stateOf()) || ""
     );
-    const alpha = findAlpha(alphas, { handle: handle, threadId: tid, aliasIds: m.alias_ids });
+    const allowNameFallback = !handle && !isNonAlphaWorkerRole(sm.role || m.role || m.tier || "");
+    const candidateName = allowNameFallback
+      ? String(
+          senderName ||
+          sm.name ||
+          m.alpha_name ||
+          m.persona_name ||
+          m.sender_name ||
+          m.lead_name ||
+          (m.lead_alpha && m.lead_alpha.name) ||
+          parsePrefixName(m.display_title) ||
+          parsePrefixName(m.title) ||
+          parsePrefixName(m.label) ||
+          ""
+        ).trim()
+      : "";
+    const alpha = findAlpha(alphas, {
+      handle: handle,
+      name: candidateName,
+      threadId: tid,
+      aliasIds: m.alias_ids,
+    });
     if (alpha && alpha.handle) {
       return {
         type: "handle",
@@ -842,7 +936,7 @@
     const m = (meta && typeof meta === "object") ? meta : {};
     const alphaList = alphasOf(alphas);
     const senderName = resolveTrueSenderName({ item: it, meta: m, alphas: alphaList });
-    const target = resolveTargetForMeta(m, alphaList, it.sender_meta);
+    const target = resolveTargetForMeta(m, alphaList, it.sender_meta, senderName);
     const emoji = resolveEmojiPfp({
       meta: m,
       senderMeta: it.sender_meta,
@@ -1146,7 +1240,11 @@
       const sess = byId.get(sid) || { id: sid };
       const mono = row.querySelector(".td-avatar-monogram");
       if (!mono) continue;
-      const emoji = resolveEmojiPfp({ session: sess, meta: sess, alphas: alphas, threadId: sid });
+      const target = resolveTargetForMeta(sess, alphas);
+      if (target.handle && typeof mono.setAttribute === "function") {
+        mono.setAttribute("data-epfp-handle", target.handle);
+      }
+      const emoji = resolveEmojiPfp({ session: sess, meta: sess, alphas: alphas, handle: target.handle, threadId: sid });
       if (emoji) {
         if (!mono.getAttribute("data-epfp-orig")) mono.setAttribute("data-epfp-orig", mono.textContent || "");
         if (mono.textContent !== emoji) mono.textContent = emoji;
@@ -1169,9 +1267,13 @@
       const item = sideItems[i];
       const sid = item.getAttribute("data-id") || "";
       const sess = byId.get(sid) || { id: sid };
-      const emoji = resolveEmojiPfp({ session: sess, meta: sess, alphas: alphas, threadId: sid });
+      const target = resolveTargetForMeta(sess, alphas);
+      const emoji = resolveEmojiPfp({ session: sess, meta: sess, alphas: alphas, handle: target.handle, threadId: sid });
       const mono = item.querySelector(".td-avatar-wrap .td-avatar-monogram");
       if (mono) {
+        if (target.handle && typeof mono.setAttribute === "function") {
+          mono.setAttribute("data-epfp-handle", target.handle);
+        }
         if (emoji) {
           if (mono.textContent !== emoji) mono.textContent = emoji;
           mono.classList.add("is-epfp-emoji");
@@ -1183,6 +1285,9 @@
       }
       const classicAvatar = item.querySelector(".epfp-sidebar-avatar");
       if (classicAvatar) {
+        if (target.handle && typeof classicAvatar.setAttribute === "function") {
+          classicAvatar.setAttribute("data-epfp-handle", target.handle);
+        }
         if (!emoji && !allowClear && !alphas.length && classicAvatar.classList && classicAvatar.classList.contains("is-emoji") && sanitizeEmoji(classicAvatar.textContent)) {
           continue;
         }
@@ -1760,6 +1865,8 @@
     extractLeadingEmoji: extractLeadingEmoji,
     pickRandomAnimalEmoji: pickRandomAnimalEmoji,
     esc: esc,
+    resolveHandleFromState: resolveHandleFromState,
+    resolveTargetForMeta: resolveTargetForMeta,
     resolveTrueSenderName: resolveTrueSenderName,
     resolveEmojiPfp: resolveEmojiPfp,
     setEmojiPfp: setEmojiPfp,

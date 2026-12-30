@@ -2151,6 +2151,220 @@
   // Live Avatar Overlay & Accessible Hover/Focus Tooltip
   // ---------------------------------------------------------------------------
 
+  function isNonAlphaWorkerRole(rawRole) {
+    const role = String(rawRole || "").trim().toLowerCase();
+    return role === "pup" || role === "beta" || role === "reviewer" || role === "worker";
+  }
+
+  function seatListHandleFallback(seats, idSet) {
+    if (!Array.isArray(seats)) return "";
+    for (let i = 0; i < seats.length; i += 1) {
+      const seat = seats[i];
+      if (!seat || typeof seat !== "object") continue;
+      const sTid = seat.thread_id ? String(seat.thread_id).trim() : "";
+      if (sTid && idSet.has(sTid)) {
+        const sh = normalizeHandle(seat.handle || seat.alpha_handle || "");
+        if (sh) return sh;
+      }
+    }
+    return "";
+  }
+
+  function parsePrefixNameFallback(rawTitle) {
+    let text = String(rawTitle === null || rawTitle === undefined ? "" : rawTitle).trim();
+    if (!text) return "";
+    text = text.replace(/^[^A-Za-z0-9\[(@]+/, "").trim();
+    text = text.replace(/^[\[\(]\s*[^\]\)]{1,20}\s*[\]\)]\s*/g, "").trim();
+    if (!text) return "";
+    const parts = text.split(/\s*(?:·|—|–|\||:|\s-\s)\s*/);
+    let head = String(parts[0] || "").trim().replace(/^@+/, "");
+    head = head.split(/\s+\(/)[0].trim();
+    if (!head) return "";
+    const words = head.split(/\s+/).filter(Boolean);
+    if (words.length > 2 || (words.length === 2 && parts.length < 2)) return "";
+    if (!/^[A-Za-z][A-Za-z0-9'’-]{1,22}(?:\s+[A-Za-z][A-Za-z0-9'’-]{1,20})?$/.test(head)) return "";
+    return head;
+  }
+
+  function resolveHandleFromStateFallback(threadId, sessionHint, st) {
+    const idSet = new Set();
+    const visited = new Set();
+    const queue = [];
+
+    function enqueueId(raw) {
+      const s = String(raw || "").trim();
+      if (!s) return;
+      idSet.add(s);
+      if (!visited.has(s)) queue.push(s);
+      if (s.indexOf("harness:") === 0) {
+        const bare = s.slice("harness:".length).trim();
+        if (bare) {
+          idSet.add(bare);
+          if (!visited.has(bare)) queue.push(bare);
+        }
+      } else if (s.indexOf(":") === -1) {
+        const prefixed = "harness:" + s;
+        idSet.add(prefixed);
+        if (!visited.has(prefixed)) queue.push(prefixed);
+      }
+    }
+
+    if (sessionHint && typeof sessionHint === "object") {
+      const directH = normalizeHandle(sessionHint.alpha_handle || sessionHint.lead_alpha_handle || "");
+      if (directH) return directH;
+      if (sessionHint.id) enqueueId(sessionHint.id);
+      if (Array.isArray(sessionHint.alias_ids)) {
+        for (let i = 0; i < sessionHint.alias_ids.length; i += 1) {
+          if (sessionHint.alias_ids[i]) enqueueId(sessionHint.alias_ids[i]);
+        }
+      }
+      if (sessionHint.rotated_from) enqueueId(sessionHint.rotated_from);
+    }
+    enqueueId(threadId);
+    if (!idSet.size) return "";
+
+    if (st && Array.isArray(st.sessions) && st.sessions.length) {
+      const byId = new Map();
+      for (let i = 0; i < st.sessions.length; i += 1) {
+        const s = st.sessions[i];
+        if (!s || typeof s !== "object") continue;
+        const sid = s.id ? String(s.id).trim() : "";
+        if (sid && !byId.has(sid)) byId.set(sid, s);
+        const rid = s.run_id ? String(s.run_id).trim() : "";
+        if (rid) {
+          if (!byId.has(rid)) byId.set(rid, s);
+          const pref = "harness:" + rid;
+          if (!byId.has(pref)) byId.set(pref, s);
+        }
+        if (Array.isArray(s.alias_ids)) {
+          for (let j = 0; j < s.alias_ids.length; j += 1) {
+            const aid = s.alias_ids[j] ? String(s.alias_ids[j]).trim() : "";
+            if (aid && !byId.has(aid)) byId.set(aid, s);
+          }
+        }
+      }
+      let hops = 0;
+      const MAX_HOPS = 64;
+      while (queue.length && hops < MAX_HOPS) {
+        const cur = queue.shift();
+        if (!cur || visited.has(cur)) continue;
+        visited.add(cur);
+        hops += 1;
+        const s = byId.get(cur);
+        if (!s) continue;
+        if (s.id) enqueueId(s.id);
+        if (Array.isArray(s.alias_ids)) {
+          for (let j = 0; j < s.alias_ids.length; j += 1) {
+            if (s.alias_ids[j]) enqueueId(s.alias_ids[j]);
+          }
+        }
+        const sh = normalizeHandle(s.alpha_handle || s.lead_alpha_handle || "");
+        if (sh) return sh;
+        if (s.rotated_from) enqueueId(s.rotated_from);
+      }
+    }
+
+    if (st && st.denLead && typeof st.denLead === "object") {
+      const dl = st.denLead;
+      const dlTid = dl.thread_id ? String(dl.thread_id).trim() : "";
+      if (dlTid && idSet.has(dlTid)) {
+        const dh = normalizeHandle(dl.alpha_handle || (dl.alpha && dl.alpha.handle) || "");
+        if (dh) return dh;
+      }
+    }
+
+    if (st && Array.isArray(st.projects)) {
+      for (let i = 0; i < st.projects.length; i += 1) {
+        const proj = st.projects[i];
+        if (!proj || typeof proj !== "object") continue;
+        const pTid = proj.lead_thread_id ? String(proj.lead_thread_id).trim() : "";
+        if (pTid && idSet.has(pTid)) {
+          const ph = normalizeHandle(proj.lead_alpha_handle || "");
+          if (ph) return ph;
+        }
+        const pSeat = seatListHandleFallback(proj.alpha_seats, idSet) || seatListHandleFallback(proj.domain_alphas, idSet);
+        if (pSeat) return pSeat;
+        if (Array.isArray(proj.packs)) {
+          for (let j = 0; j < proj.packs.length; j += 1) {
+            const pk = proj.packs[j];
+            if (!pk || typeof pk !== "object") continue;
+            const pkTid = pk.lead_thread_id ? String(pk.lead_thread_id).trim() : "";
+            if (pkTid && idSet.has(pkTid)) {
+              const pkh = normalizeHandle(pk.lead_alpha_handle || "");
+              if (pkh) return pkh;
+            }
+            const pkSeat = seatListHandleFallback(pk.domain_alphas, idSet) || seatListHandleFallback(pk.alpha_seats, idSet);
+            if (pkSeat) return pkSeat;
+          }
+        }
+      }
+    }
+
+    const alphaList = getAlphasList();
+    for (let i = 0; i < alphaList.length; i += 1) {
+      const a = alphaList[i];
+      if (!a || typeof a !== "object") continue;
+      const ah = normalizeHandle(a.handle || "");
+      if (!ah) continue;
+      const tids = [a.thread_id, a.active_thread_id, a.session_id];
+      for (let k = 0; k < tids.length; k += 1) {
+        const atid = tids[k] ? String(tids[k]).trim() : "";
+        if (atid && idSet.has(atid)) return ah;
+      }
+    }
+
+    if (sessionHint && typeof sessionHint === "object" && !isNonAlphaWorkerRole(sessionHint.role || sessionHint.tier || "")) {
+      const titles = [sessionHint.display_title, sessionHint.title, sessionHint.label];
+      for (let t = 0; t < titles.length; t += 1) {
+        const prefix = parsePrefixNameFallback(titles[t]).toLowerCase();
+        if (!prefix) continue;
+        for (let i = 0; i < alphaList.length; i += 1) {
+          const a = alphaList[i];
+          if (!a || typeof a !== "object") continue;
+          const ah = normalizeHandle(a.handle || "");
+          if (!ah) continue;
+          if (String(a.name || "").trim().toLowerCase() === prefix) return ah;
+        }
+      }
+    }
+    return "";
+  }
+
+  function resolveHandleForSessionId(sid, st) {
+    const cleanId = String(sid || "").trim();
+    if (!cleanId) return "";
+    const sessions = (st && Array.isArray(st.sessions)) ? st.sessions : [];
+    let sess = null;
+    for (let i = 0; i < sessions.length; i += 1) {
+      const s = sessions[i];
+      if (!s || typeof s !== "object") continue;
+      if (String(s.id || "") === cleanId) {
+        sess = s;
+        break;
+      }
+      if (Array.isArray(s.alias_ids) && s.alias_ids.indexOf(cleanId) !== -1) {
+        sess = s;
+        break;
+      }
+    }
+    const meta = sess || { id: cleanId };
+    const picker = (root && root.WolfeDenEmojiPfpPicker) ? root.WolfeDenEmojiPfpPicker : null;
+    const alphaList = getAlphasList();
+    if (picker && typeof picker.resolveTargetForMeta === "function") {
+      try {
+        const target = picker.resolveTargetForMeta(meta, alphaList);
+        if (target && target.handle) return normalizeHandle(target.handle);
+      } catch (_) {}
+    }
+    if (picker && typeof picker.resolveHandleFromState === "function") {
+      try {
+        const h = normalizeHandle(picker.resolveHandleFromState(cleanId, meta.alias_ids, st));
+        if (h) return h;
+      } catch (_) {}
+    }
+    return resolveHandleFromStateFallback(cleanId, meta, st);
+  }
+
   function resolveHandleForNode(node) {
     if (!node || typeof node.getAttribute !== "function") return "";
     const direct = normalizeHandle(
@@ -2159,6 +2373,9 @@
       ""
     );
     if (direct) return direct;
+
+    const st = stateOf();
+    const nodeThread = String(node.getAttribute("data-epfp-thread") || "").trim();
 
     // Look up Bridge burst parent sender key ("handle:wolfe" or "wolfe").
     if (typeof node.closest === "function") {
@@ -2169,19 +2386,12 @@
         const h = normalizeHandle(m ? m[1] : sender);
         if (h) return h;
       }
-      // Look up Team Den roster row or sidebar session via state.sessions.
-      const st = stateOf();
-      const sessions = (st && Array.isArray(st.sessions)) ? st.sessions : [];
+      // Look up Team Den roster row or sidebar session via shared resolver.
       const row = node.closest(".td-roster-row[data-roster-session], .session-item[data-id]");
-      if (row && sessions.length) {
+      if (row) {
         const sid = row.getAttribute("data-roster-session") || row.getAttribute("data-id") || "";
-        for (let i = 0; i < sessions.length; i += 1) {
-          const s = sessions[i];
-          if (s && String(s.id || "") === String(sid)) {
-            const h = normalizeHandle(s.alpha_handle || s.lead_alpha_handle || "");
-            if (h) return h;
-          }
-        }
+        const h = resolveHandleForSessionId(sid, st);
+        if (h) return h;
       }
       // Council speaker text fallback ("Wolfe @wolfe").
       const speaker = node.closest(".council-speaker");
@@ -2189,6 +2399,10 @@
         const match = String(speaker.textContent).match(/@([a-z0-9][a-z0-9_-]{0,31})/i);
         if (match) return normalizeHandle(match[1]);
       }
+    }
+    if (nodeThread) {
+      const h = resolveHandleForSessionId(nodeThread, st);
+      if (h) return h;
     }
     return "";
   }
@@ -2888,6 +3102,7 @@
     renderSettingsCard: renderSettingsCard,
     applyUserAvatar: applyUserAvatar,
     applyLiveAvatars: applyLiveAvatars,
+    resolveHandleForNode: resolveHandleForNode,
     refresh: refresh,
     init: init,
     reset: reset,
