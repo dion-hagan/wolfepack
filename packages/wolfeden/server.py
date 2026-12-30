@@ -8845,6 +8845,10 @@ def _enrich_harness_entry(meta, key, events_path=None):
         "rotated_at": meta_dict.get("rotated_at") or None,
         "rotation_reason": meta_dict.get("rotation_reason") or None,
         "alpha_id": meta_dict.get("alpha_id") or None,
+        "alpha_handle": _thread_rotation.resolve_session_alpha_handle(
+            {**meta_dict, "id": canonical_id, "run_id": run_id, "role": role, "display_title": display_title, "label": label},
+            srv=sys.modules[__name__],
+        ) or None,
         "project_id": meta_dict.get("project_id") or None,
         "last_assistant_snippet": snippet,
         "blocker_summary": blocker_summary,
@@ -18284,7 +18288,10 @@ def _load_session_meta_light(source, key, *, need_context_pct=False):
         "rotation_reason_text": raw.get("rotation_reason_text") or None,
         "has_pending_compaction": has_pending_compaction,
         "compaction_count": compaction_count,
-        "alpha_handle": raw.get("alpha_handle") or None,
+        "alpha_handle": _thread_rotation.resolve_session_alpha_handle(
+            {**raw, "id": canonical_id, "run_id": run_id, "display_title": custom_title or label, "label": label},
+            srv=sys.modules[__name__],
+        ) or None,
         "transport": str(raw.get("transport") or ""),
         "stats": stats,
         "pid": raw.get("pid"),

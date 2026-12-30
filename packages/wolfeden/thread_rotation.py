@@ -2254,7 +2254,463 @@ def inject_pulse_resume_bootstrap_context(
         return _pulse_resume_reminder(base)
 
 
-# --- alpha roster link maintenance --------------------------------------------
+# --- alpha roster & lead-link maintenance -------------------------------------
+
+_ALPHA_NON_INHERIT_ROLES = ("pup", "beta", "reviewer", "worker")
+_ALPHA_NAME_FALLBACK_ROLES = ("alpha", "den_lead", "meta_alpha", "wolfe", "manager")
+_ALPHA_HANDLE_SAFE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+_ALPHA_PREFIX_SPLIT_RE = re.compile(r"\s*(?:·|—|–|\||:|\s-\s)\s*")
+_ALPHA_PREFIX_VALID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9'\u2019-]{1,22}(?:\s+[A-Za-z][A-Za-z0-9'\u2019-]{1,20})?$")
+_ALPHA_TICKET_PREFIX_RE = re.compile(r"^(?:wp|pr|brg|cmt|run|msg|feat|fix|bug)[-_]", re.I)
+_ALPHA_GENERIC_TITLE_WORDS = frozenset({
+    "agent", "alpha", "beta", "pup", "reviewer", "worker", "den", "lead", "meta",
+    "new", "session", "chat", "thread", "task", "untitled", "draft", "run",
+    "claude", "gemini", "codex", "neon", "opus", "sonnet", "haiku", "fable",
+    "basalt", "local", "gpt", "qwen", "deepseek", "glm", "antigravity",
+    "fix", "feat", "bug", "test", "tests", "build", "check", "update", "add",
+    "remove", "refactor", "audit", "review", "debug", "ship", "merge", "clean",
+    "investigate", "explore", "implement", "wire", "sync", "plan", "verify",
+})
+
+
+def _normalize_alpha_handle(raw):
+    text = str(raw or "").strip().lstrip("@").lower()
+    return text if text and _ALPHA_HANDLE_SAFE_RE.match(text) else ""
+
+
+def _extract_alpha_prefix_name(raw_title):
+    text = str(raw_title or "").strip()
+    if not text:
+        return ""
+    # Strip leading emoji / symbol characters and whitespace.
+    text = re.sub(r"^[^A-Za-z0-9\[(@]+", "", text).strip()
+    # Strip a leading bracketed/parenthesized tag like "[Alpha] Torin · ...".
+    text = re.sub(r"^[\[\(]\s*[^\]\)]{1,20}\s*[\]\)]\s*", "", text).strip()
+    if not text:
+        return ""
+    parts = _ALPHA_PREFIX_SPLIT_RE.split(text)
+    head = str(parts[0] or "").strip().lstrip("@")
+    head = re.split(r"\s+\(", head, maxsplit=1)[0].strip()
+    if not head:
+        return ""
+    words = head.split()
+    if len(words) > 2 or (len(words) == 2 and len(parts) < 2):
+        return ""
+    if not _ALPHA_PREFIX_VALID_RE.match(head):
+        return ""
+    if words[0].lower() in _ALPHA_GENERIC_TITLE_WORDS:
+        return ""
+    if _ALPHA_TICKET_PREFIX_RE.match(head):
+        return ""
+    return head
+
+
+def _read_prior_shift_meta(prior_id, *, srv=None, runs_dir=None, sessions_by_id=None):
+    raw_id = str(prior_id or "").strip()
+    if not raw_id:
+        return None
+    if isinstance(sessions_by_id, dict):
+        hit = sessions_by_id.get(raw_id)
+        if isinstance(hit, dict):
+            return hit
+    source, key = _split_canonical_id(raw_id)
+    if source and source != "harness":
+        return None
+    prior_run_id = key if source == "harness" else raw_id
+    if isinstance(sessions_by_id, dict):
+        for cand in (prior_run_id, "harness:%s" % prior_run_id):
+            hit = sessions_by_id.get(cand)
+            if isinstance(hit, dict):
+                return hit
+    meta_path = None
+    if srv is not None:
+        finder = getattr(srv, "_find_harness_files", None)
+        if callable(finder):
+            try:
+                found = finder(prior_run_id)
+                if isinstance(found, (tuple, list)) and found:
+                    meta_path = pathlib.Path(found[0])
+            except Exception:
+                meta_path = None
+    if meta_path is None:
+        base_dir = runs_dir if runs_dir is not None else (getattr(srv, "RUNS_DIR", None) if srv is not None else None)
+        if base_dir:
+            meta_path = pathlib.Path(base_dir) / ("%s.meta.json" % prior_run_id)
+    if meta_path is None:
+        return None
+    try:
+        if not meta_path.is_file():
+            return None
+    except OSError:
+        return None
+    data = _read_meta_json(meta_path)
+    return data if data else None
+
+
+def _collect_rotated_from_chain_ids(
+    meta,
+    *,
+    run_id="",
+    alias_ids=None,
+    srv=None,
+    runs_dir=None,
+    sessions_by_id=None,
+    max_hops=32,
+):
+    """Return ``(chain_ids, ancestor_handle)`` following ``rotated_from`` links with cycle guard."""
+    m = meta if isinstance(meta, dict) else {}
+    chain_ids = set()
+    visited_hops = set()
+    ancestor_handle = ""
+
+    def _add_id(val):
+        s = str(val or "").strip()
+        if not s:
+            return
+        chain_ids.add(s)
+        src, key = _split_canonical_id(s)
+        if src == "harness" and key:
+            chain_ids.add(key)
+        elif not src:
+            chain_ids.add("harness:%s" % s)
+
+    _add_id(m.get("id"))
+    _add_id(run_id or m.get("run_id"))
+    for aid in _valid_ids(alias_ids):
+        _add_id(aid)
+    for aid in _valid_ids(m.get("alias_ids")):
+        _add_id(aid)
+
+    queue = []
+    first_prior = str(m.get("rotated_from") or "").strip()
+    if first_prior:
+        queue.append(first_prior)
+
+    hops = 0
+    while queue and hops < max_hops:
+        prior = queue.pop(0)
+        if not prior or prior in visited_hops:
+            continue
+        visited_hops.add(prior)
+        _add_id(prior)
+        hops += 1
+        prior_meta = _read_prior_shift_meta(
+            prior, srv=srv, runs_dir=runs_dir, sessions_by_id=sessions_by_id
+        )
+        if not isinstance(prior_meta, dict):
+            continue
+        _add_id(prior_meta.get("id"))
+        _add_id(prior_meta.get("run_id"))
+        for aid in _valid_ids(prior_meta.get("alias_ids")):
+            _add_id(aid)
+        if not ancestor_handle:
+            ancestor_handle = _normalize_alpha_handle(
+                prior_meta.get("alpha_handle") or prior_meta.get("lead_alpha_handle") or ""
+            )
+        next_prior = str(prior_meta.get("rotated_from") or "").strip()
+        if next_prior and next_prior not in visited_hops:
+            queue.append(next_prior)
+
+    return chain_ids, ancestor_handle
+
+
+def _match_alpha_handle_in_projects(chain_ids, *, projects_state=None, den_lead=None):
+    if not chain_ids:
+        return ""
+    if isinstance(den_lead, dict):
+        dl_tid = str(den_lead.get("thread_id") or "").strip()
+        if dl_tid and dl_tid in chain_ids:
+            dl_handle = _normalize_alpha_handle(
+                den_lead.get("alpha_handle")
+                or ((den_lead.get("alpha") or {}).get("handle") if isinstance(den_lead.get("alpha"), dict) else "")
+            )
+            if dl_handle:
+                return dl_handle
+    projects = (projects_state or {}).get("projects") if isinstance(projects_state, dict) else None
+    if not isinstance(projects, list):
+        return ""
+    for proj in projects:
+        if not isinstance(proj, dict):
+            continue
+        p_tid = str(proj.get("lead_thread_id") or "").strip()
+        if p_tid and p_tid in chain_ids:
+            p_handle = _normalize_alpha_handle(proj.get("lead_alpha_handle") or "")
+            if p_handle:
+                return p_handle
+        for seat_list_key in ("alpha_seats", "domain_alphas"):
+            seats = proj.get(seat_list_key)
+            if isinstance(seats, list):
+                for seat in seats:
+                    if not isinstance(seat, dict):
+                        continue
+                    s_tid = str(seat.get("thread_id") or "").strip()
+                    if s_tid and s_tid in chain_ids:
+                        sh = _normalize_alpha_handle(seat.get("handle") or seat.get("alpha_handle") or "")
+                        if sh:
+                            return sh
+        packs = proj.get("packs")
+        if isinstance(packs, list):
+            for pack in packs:
+                if not isinstance(pack, dict):
+                    continue
+                pk_tid = str(pack.get("lead_thread_id") or "").strip()
+                if pk_tid and pk_tid in chain_ids:
+                    pk_handle = _normalize_alpha_handle(pack.get("lead_alpha_handle") or "")
+                    if pk_handle:
+                        return pk_handle
+                for seat_list_key in ("domain_alphas", "alpha_seats"):
+                    seats = pack.get(seat_list_key)
+                    if isinstance(seats, list):
+                        for seat in seats:
+                            if not isinstance(seat, dict):
+                                continue
+                            s_tid = str(seat.get("thread_id") or "").strip()
+                            if s_tid and s_tid in chain_ids:
+                                sh = _normalize_alpha_handle(seat.get("handle") or seat.get("alpha_handle") or "")
+                                if sh:
+                                    return sh
+    return ""
+
+
+def _match_alpha_handle_in_roster(chain_ids, alphas, *, title_candidates=(), allow_name_fallback=False):
+    if not isinstance(alphas, (list, tuple)) or not alphas:
+        return ""
+    if chain_ids:
+        for alpha in alphas:
+            if not isinstance(alpha, dict):
+                continue
+            ah = _normalize_alpha_handle(alpha.get("handle") or "")
+            if not ah:
+                continue
+            for key in ("thread_id", "active_thread_id", "session_id"):
+                val = str(alpha.get(key) or "").strip()
+                if val and val in chain_ids:
+                    return ah
+    if allow_name_fallback and title_candidates:
+        for raw_title in title_candidates:
+            prefix = _extract_alpha_prefix_name(raw_title)
+            if not prefix:
+                continue
+            prefix_low = prefix.lower()
+            for alpha in alphas:
+                if not isinstance(alpha, dict):
+                    continue
+                ah = _normalize_alpha_handle(alpha.get("handle") or "")
+                if not ah:
+                    continue
+                name_low = str(alpha.get("name") or "").strip().lower()
+                alias_lows = [
+                    _normalize_alpha_handle(al)
+                    for al in (alpha.get("aliases") or ())
+                    if al
+                ]
+                if prefix_low == name_low or prefix_low == ah or prefix_low in alias_lows:
+                    return ah
+    return ""
+
+
+def resolve_session_alpha_handle(
+    meta,
+    *,
+    srv=None,
+    run_id="",
+    den_lead=None,
+    projects_state=None,
+    alphas=None,
+    sessions_by_id=None,
+    runs_dir=None,
+):
+    """Resolve an Alpha handle for a serialized session entry (fail-open, read-only).
+
+    Resolution order:
+    1. Explicit ``meta.alpha_handle`` or ``meta.lead_alpha_handle``.
+    2. Direct or ``rotated_from``-chain match against Den Lead ``thread_id``,
+       Project ``lead_thread_id``, Pack ``lead_thread_id``, registered
+       ``domain_alphas[]`` / ``alpha_seats[]`` ``thread_id``, Alpha roster
+       thread links, or an ancestor shift's explicit handle (never for
+       Pup/Beta/Reviewer/Worker roles).
+    3. Exact Alpha roster prefix match from ``display_title`` / ``label`` ONLY
+       for Alpha / Den Lead roles (never Pups, Betas, Reviewers, or Workers).
+    """
+    m = meta if isinstance(meta, dict) else {}
+    direct = _normalize_alpha_handle(m.get("alpha_handle") or m.get("lead_alpha_handle") or "")
+    if direct:
+        return direct
+    role = str(m.get("role") or m.get("tier") or "").strip().lower()
+    if role in _ALPHA_NON_INHERIT_ROLES:
+        return ""
+
+    chain_ids, ancestor_handle = _collect_rotated_from_chain_ids(
+        m,
+        run_id=run_id,
+        srv=srv,
+        runs_dir=runs_dir,
+        sessions_by_id=sessions_by_id,
+    )
+
+    projects_mod = getattr(srv, "_projects", None) if srv is not None else None
+    if den_lead is None and projects_mod is not None and callable(getattr(projects_mod, "load_den_lead", None)):
+        try:
+            den_lead = projects_mod.load_den_lead() or {}
+        except Exception:
+            den_lead = {}
+    if projects_state is None and projects_mod is not None and callable(getattr(projects_mod, "load_projects_state", None)):
+        try:
+            projects_state = projects_mod.load_projects_state() or {}
+        except Exception:
+            projects_state = {}
+
+    proj_handle = _match_alpha_handle_in_projects(
+        chain_ids, projects_state=projects_state, den_lead=den_lead
+    )
+    if proj_handle:
+        return proj_handle
+
+    council_mod = getattr(srv, "_council", None) if srv is not None else None
+    if alphas is None and council_mod is not None and callable(getattr(council_mod, "list_alphas", None)):
+        try:
+            alphas = council_mod.list_alphas() or []
+        except Exception:
+            alphas = []
+
+    roster_tid_handle = _match_alpha_handle_in_roster(
+        chain_ids, alphas, allow_name_fallback=False
+    )
+    if roster_tid_handle:
+        return roster_tid_handle
+
+    if ancestor_handle:
+        return ancestor_handle
+
+    if role in _ALPHA_NAME_FALLBACK_ROLES:
+        return _match_alpha_handle_in_roster(
+            set(),
+            alphas,
+            title_candidates=(m.get("display_title"), m.get("title"), m.get("label")),
+            allow_name_fallback=True,
+        )
+    return ""
+
+
+def carry_over_project_lead_links(srv, old_ids, new_id, *, project_id=""):
+    """Repoint matching Project/Pack/domain_alphas/alpha_seats thread links to ``new_id``.
+
+    Returns a summary dict ``{"projects_updated": [...], "packs_updated": [...],
+    "lead_alpha_handle": "..."}``. Safe no-op when ``srv._projects`` lacks
+    mutators or no links match.
+    """
+    summary = {"projects_updated": [], "packs_updated": [], "lead_alpha_handle": ""}
+    projects_mod = getattr(srv, "_projects", None) if srv is not None else None
+    new_canonical = str(new_id or "").strip()
+    old_set = _valid_ids(old_ids)
+    if projects_mod is None or not new_canonical or not old_set:
+        return summary
+    loader = getattr(projects_mod, "load_projects_state", None)
+    if not callable(loader):
+        return summary
+    try:
+        state = loader() or {}
+    except Exception:
+        return summary
+    projects = state.get("projects") or []
+    if not isinstance(projects, list) or not projects:
+        return summary
+
+    # Check target project first if known, then any remaining project holding a stale link.
+    ordered = []
+    if project_id:
+        for p in projects:
+            if isinstance(p, dict) and str(p.get("id") or "") == str(project_id):
+                ordered.append(p)
+    for p in projects:
+        if isinstance(p, dict) and p not in ordered:
+            ordered.append(p)
+
+    upd_pack_fn = getattr(projects_mod, "update_project_pack", None)
+    upd_proj_fn = getattr(projects_mod, "update_project", None)
+
+    for proj in ordered:
+        pid = str(proj.get("id") or "").strip()
+        if not pid:
+            continue
+        proj_lead_hit = str(proj.get("lead_thread_id") or "").strip() in old_set
+        if proj_lead_hit and not summary["lead_alpha_handle"]:
+            summary["lead_alpha_handle"] = _normalize_alpha_handle(proj.get("lead_alpha_handle") or "")
+
+        packs = proj.get("packs") if isinstance(proj.get("packs"), list) else []
+        primary_pack_id = str(proj.get("primary_pack_id") or "").strip()
+        primary_pack_lead_updated = False
+
+        for pack in packs:
+            if not isinstance(pack, dict):
+                continue
+            pack_id = str(pack.get("id") or "").strip()
+            if not pack_id:
+                continue
+            pack_lead_hit = str(pack.get("lead_thread_id") or "").strip() in old_set
+            pack_patch = {}
+            if pack_lead_hit:
+                pack_patch["lead_thread_id"] = new_canonical
+                if not summary["lead_alpha_handle"]:
+                    summary["lead_alpha_handle"] = _normalize_alpha_handle(pack.get("lead_alpha_handle") or "")
+            for seat_key in ("domain_alphas", "alpha_seats"):
+                raw_seats = pack.get(seat_key)
+                if not isinstance(raw_seats, list):
+                    continue
+                updated_seats = []
+                seat_hit = False
+                for seat in raw_seats:
+                    if not isinstance(seat, dict):
+                        updated_seats.append(seat)
+                        continue
+                    s_copy = dict(seat)
+                    if str(s_copy.get("thread_id") or "").strip() in old_set:
+                        s_copy["thread_id"] = new_canonical
+                        seat_hit = True
+                        if not summary["lead_alpha_handle"]:
+                            summary["lead_alpha_handle"] = _normalize_alpha_handle(
+                                s_copy.get("handle") or s_copy.get("alpha_handle") or ""
+                            )
+                    updated_seats.append(s_copy)
+                if seat_hit:
+                    pack_patch[seat_key] = updated_seats
+            if pack_patch and callable(upd_pack_fn):
+                try:
+                    upd_pack_fn(pid, pack_id, pack_patch)
+                    summary["packs_updated"].append((pid, pack_id))
+                    if pack_id == primary_pack_id and pack_lead_hit:
+                        primary_pack_lead_updated = True
+                except (ValueError, LookupError, OSError):
+                    pass
+
+        proj_patch = {}
+        if proj_lead_hit and not primary_pack_lead_updated:
+            proj_patch["lead_thread_id"] = new_canonical
+        if isinstance(proj.get("alpha_seats"), list):
+            updated_proj_seats = []
+            proj_seat_hit = False
+            for seat in proj["alpha_seats"]:
+                if not isinstance(seat, dict):
+                    updated_proj_seats.append(seat)
+                    continue
+                s_copy = dict(seat)
+                if str(s_copy.get("thread_id") or "").strip() in old_set:
+                    s_copy["thread_id"] = new_canonical
+                    proj_seat_hit = True
+                    if not summary["lead_alpha_handle"]:
+                        summary["lead_alpha_handle"] = _normalize_alpha_handle(
+                            s_copy.get("handle") or s_copy.get("alpha_handle") or ""
+                        )
+                updated_proj_seats.append(s_copy)
+            if proj_seat_hit:
+                proj_patch["alpha_seats"] = updated_proj_seats
+        if proj_patch and callable(upd_proj_fn):
+            try:
+                upd_proj_fn(pid, proj_patch)
+                summary["projects_updated"].append(pid)
+            except (ValueError, LookupError, OSError):
+                pass
+    return summary
 
 
 def update_alpha_roster_thread_link(old_ids, new_id, *, council_module=None, alphas_path=None):
@@ -2741,6 +3197,47 @@ def rotate_harness_thread(
                 new_meta[key] = value
         new_meta["role"] = meta_dict.get("role") or enriched.get("role")
         new_meta["sender"] = meta_dict.get("sender") or "orchestrator"
+        rotation_chain_ids, _ancestor_handle = _collect_rotated_from_chain_ids(
+            meta_dict, run_id=run_id, alias_ids=old_aliases, srv=srv
+        )
+        rotation_chain_ids |= {old_canonical_id, run_id} | _valid_ids(old_aliases)
+        inherited_role = str(new_meta.get("role") or "").strip().lower()
+        if inherited_role not in _ALPHA_NON_INHERIT_ROLES:
+            inherited_alpha_handle = ""
+            if is_den_lead_thread:
+                inherited_alpha_handle = _normalize_alpha_handle(
+                    den_lead_cfg.get("alpha_handle")
+                    or meta_dict.get("alpha_handle")
+                    or meta_dict.get("lead_alpha_handle")
+                    or ""
+                )
+            else:
+                inherited_alpha_handle = resolve_session_alpha_handle(
+                    {
+                        **meta_dict,
+                        "id": old_canonical_id,
+                        "run_id": run_id,
+                        "alias_ids": list(old_aliases),
+                        "role": new_meta.get("role") or "",
+                        "display_title": (
+                            entry_source.get("display_title")
+                            or enriched.get("display_title")
+                            or meta_dict.get("display_title")
+                            or ""
+                        ),
+                        "label": override_label or meta_dict.get("label") or "",
+                    },
+                    srv=srv,
+                    run_id=run_id,
+                    den_lead=den_lead_cfg,
+                )
+            if inherited_alpha_handle:
+                new_meta["alpha_handle"] = inherited_alpha_handle
+            explicit_lead_handle = _normalize_alpha_handle(meta_dict.get("lead_alpha_handle") or "")
+            if explicit_lead_handle:
+                new_meta["lead_alpha_handle"] = explicit_lead_handle
+            elif inherited_alpha_handle and inherited_role in ("alpha", "den_lead", "meta_alpha"):
+                new_meta["lead_alpha_handle"] = inherited_alpha_handle
         for key in ("display_title", "auto_title", "is_renamed"):
             if meta_dict.get(key) is not None:
                 new_meta[key] = meta_dict.get(key)
@@ -2841,11 +3338,22 @@ def rotate_harness_thread(
                     )
             except (ValueError, LookupError, OSError):
                 pass
-        elif project_id:
-            try:
-                srv._projects.assign_thread_project(new_canonical_id, project_id)
-            except (ValueError, LookupError, OSError):
-                pass
+        else:
+            if inherited_role not in _ALPHA_NON_INHERIT_ROLES:
+                try:
+                    carry_over_project_lead_links(
+                        srv,
+                        rotation_chain_ids,
+                        new_canonical_id,
+                        project_id=project_id,
+                    )
+                except (ValueError, LookupError, OSError):
+                    pass
+            if project_id:
+                try:
+                    srv._projects.assign_thread_project(new_canonical_id, project_id)
+                except (ValueError, LookupError, OSError):
+                    pass
 
         # --- bound-PR carry-over ---------------------------------------------
         # Without this the monitor would keep polling for a retired thread and the
@@ -3686,6 +4194,8 @@ __all__ = [
     "clear_handoff_body",
     "compose_pending_turn_prompt",
     "update_alpha_roster_thread_link",
+    "resolve_session_alpha_handle",
+    "carry_over_project_lead_links",
     "rotate_harness_thread",
     "resolve_live_shift_leaf",
     "resolve_active_shift_target",
