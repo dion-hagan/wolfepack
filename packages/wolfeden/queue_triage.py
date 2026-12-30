@@ -70,7 +70,20 @@ PREVIEW_TEXT_LEN = 80
 VALID_PRIORITIES = frozenset({"high", "normal", "low"})
 #: Lower rank == claimed first.
 PRIORITY_RANK = {"high": 0, "normal": 1, "low": 2}
-VALID_STATUSES = frozenset({"queued", "deferred", "claimed", "delivered"})
+VALID_STATUSES = frozenset({"queued", "deferred", "claimed", "delivered", "cancelled"})
+VALID_DELIVERY_MODES = frozenset({"send_now", "send_later"})
+DEFAULT_DELIVERY_MODE = "send_now"
+DELIVERY_STATE_LABELS = {
+    "queued_next_turn": "Sending on next turn",
+    "held_send_later": "Held (Send Later)",
+    "delivering": "Sending now...",
+    "delivered": "Delivered",
+    "cancelled": "Cancelled",
+}
+
+
+class QueueConflictError(RuntimeError):
+    """Raised when editing a queue item that is already claimed, delivered, or cancelled."""
 
 _ITEM_ID_RE = re.compile(r"^q_[0-9a-f]{12}$")
 _CALLBACK_ID_RE = re.compile(r"^cb_[0-9a-f]{12}$")
@@ -239,6 +252,38 @@ def _normalize_priority(raw: Any) -> str:
     return p if p in VALID_PRIORITIES else "normal"
 
 
+def _normalize_delivery_mode(raw: Any, *, strict: bool = False) -> str:
+    if raw is None:
+        return DEFAULT_DELIVERY_MODE
+    if not isinstance(raw, str):
+        if strict:
+            raise ValueError("delivery_mode must be 'send_now' or 'send_later'")
+        return DEFAULT_DELIVERY_MODE
+    mode = raw.strip().lower()
+    if mode in VALID_DELIVERY_MODES:
+        return mode
+    if strict:
+        raise ValueError("delivery_mode must be 'send_now' or 'send_later'")
+    return DEFAULT_DELIVERY_MODE
+
+
+def _compute_delivery_state(item: dict) -> tuple[str, str]:
+    """Return ``(delivery_state, delivery_label)`` for a composer queue item."""
+    status = str(item.get("status") or "queued").strip().lower()
+    mode = _normalize_delivery_mode(item.get("delivery_mode"), strict=False)
+    if status == "cancelled":
+        state = "cancelled"
+    elif status == "delivered":
+        state = "delivered"
+    elif status == "claimed":
+        state = "delivering"
+    elif status == "deferred" or mode == "send_later":
+        state = "held_send_later"
+    else:
+        state = "queued_next_turn"
+    return state, DELIVERY_STATE_LABELS[state]
+
+
 def _normalize_text(raw: Any) -> str:
     text = str(raw or "")
     if not text.strip():
@@ -293,8 +338,11 @@ def _make_item(
     priority: str,
     metadata: dict,
     now_dt: datetime.datetime,
+    delivery_mode: str = DEFAULT_DELIVERY_MODE,
 ) -> dict:
     stamp = _iso_utc(now_dt)
+    mode = _normalize_delivery_mode(delivery_mode, strict=False)
+    status = "deferred" if mode == "send_later" else "queued"
     return {
         "id": _new_item_id(),
         "thread_id": thread_id,
@@ -302,7 +350,8 @@ def _make_item(
         "sender": sender,
         "text": text,
         "priority": priority,
-        "status": "queued",
+        "status": status,
+        "delivery_mode": mode,
         "defer_reason": "",
         "defer_until": None,
         "metadata": metadata,
@@ -322,6 +371,13 @@ def _composer_display(item: dict) -> dict:
     """Shallow copy of a composer item for API responses (no store aliasing)."""
     out = dict(item)
     out.setdefault("record_class", "composer")
+    mode = _normalize_delivery_mode(out.get("delivery_mode"), strict=False)
+    if str(out.get("status") or "") == "deferred" and "delivery_mode" not in item:
+        mode = "send_later"
+    out["delivery_mode"] = mode
+    delivery_state, delivery_label = _compute_delivery_state(out)
+    out["delivery_state"] = delivery_state
+    out["delivery_label"] = delivery_label
     out["can_defer"] = True
     out["can_dismiss"] = True
     return out
@@ -341,6 +397,13 @@ def _sanitize_item(raw: Any, thread_id: str) -> dict | None:
     status = str(raw.get("status") or "queued")
     if status not in VALID_STATUSES:
         status = "queued"
+    raw_mode = raw.get("delivery_mode")
+    if raw_mode is not None:
+        delivery_mode = _normalize_delivery_mode(raw_mode, strict=False)
+    else:
+        delivery_mode = "send_later" if status == "deferred" else DEFAULT_DELIVERY_MODE
+    if delivery_mode == "send_later" and status == "queued":
+        status = "deferred"
     metadata = raw.get("metadata")
     metadata = dict(metadata) if isinstance(metadata, dict) else {}
     defer_until = raw.get("defer_until")
@@ -364,6 +427,7 @@ def _sanitize_item(raw: Any, thread_id: str) -> dict | None:
         "text": text,
         "priority": _normalize_priority(raw.get("priority")),
         "status": status,
+        "delivery_mode": delivery_mode,
         "defer_reason": str(raw.get("defer_reason") or "")[:MAX_REASON_LEN],
         "defer_until": defer_until,
         "metadata": metadata,
@@ -399,6 +463,7 @@ def _revive_composer_item(item: dict, now_dt: datetime.datetime) -> bool:
     if not _composer_expired(item, now_dt):
         return False
     item["status"] = "queued"
+    item["delivery_mode"] = "send_now"
     item["defer_until"] = None
     item["defer_reason"] = ""
     item["updated_at"] = _iso_utc(now_dt)
@@ -783,6 +848,7 @@ def _requeue_stale_claimed_item_locked(
     if not reason:
         return ""
     item["status"] = "queued"
+    item["delivery_mode"] = "send_now"
     item["claimed_at"] = None
     item["claimed_boot_id"] = None
     item["claimed_pid"] = None
@@ -1125,7 +1191,7 @@ def peek_queue(
             _persist_locked()
         for item in items:
             status = str(item.get("status") or "queued")
-            if status == "delivered":
+            if status in ("delivered", "cancelled"):
                 continue
             if status == "claimed" and not include_claimed:
                 continue
@@ -1201,12 +1267,16 @@ def enqueue_message(
     sender: Any = "human",
     priority: Any = "normal",
     metadata: Any = None,
+    delivery_mode: Any = None,
     now: Any = None,
 ) -> dict:
     """Append a composer message to the thread queue and persist it.
 
-    Raises ``ValueError`` for empty/oversized text, bad priority/metadata, or a
-    full per-thread queue (after pruning already-claimed items).
+    When ``delivery_mode="send_later"`` the item is stored held
+    (``status="deferred"``) so auto-claim skips it until promoted via
+    :func:`update_item` or :func:`defer_item`. Raises ``ValueError`` for
+    empty/oversized text, bad priority/delivery_mode/metadata, or a full
+    per-thread queue (after pruning already-claimed items).
     """
     thread_id = _normalize_thread_id(thread_id)
     now_dt = _coerce_now(now)
@@ -1214,14 +1284,15 @@ def enqueue_message(
     sender = _normalize_sender(sender)
     priority = _normalize_priority(priority)
     metadata = _normalize_metadata(metadata)
+    mode = DEFAULT_DELIVERY_MODE if delivery_mode is None else _normalize_delivery_mode(delivery_mode, strict=True)
 
     with _QUEUE_LOCK:
         _ensure_loaded_locked()
         items = _thread_queues.setdefault(thread_id, [])
         if len(items) >= MAX_THREAD_QUEUE_ITEMS:
-            pruned = [it for it in items if str(it.get("status")) != "delivered"]
+            pruned = [it for it in items if str(it.get("status")) not in ("delivered", "cancelled")]
             if len(pruned) >= MAX_THREAD_QUEUE_ITEMS:
-                pruned = [it for it in items if str(it.get("status")) not in ("delivered", "claimed")]
+                pruned = [it for it in items if str(it.get("status")) not in ("delivered", "cancelled", "claimed")]
             if len(pruned) >= MAX_THREAD_QUEUE_ITEMS:
                 raise ValueError(
                     f"thread queue is full ({MAX_THREAD_QUEUE_ITEMS} items)"
@@ -1235,6 +1306,7 @@ def enqueue_message(
             priority=priority,
             metadata=metadata,
             now_dt=now_dt,
+            delivery_mode=mode,
         )
         items.append(item)
         _persist_locked()
@@ -1253,7 +1325,8 @@ def _claim_next_composer(items: list[dict], limit: int, now_dt: datetime.datetim
     candidates: list[tuple[int, str, int, dict]] = []
     for idx, item in enumerate(items):
         status = str(item.get("status") or "queued")
-        if status in ("claimed", "deferred", "delivered"):
+        mode = _normalize_delivery_mode(item.get("delivery_mode"), strict=False)
+        if status in ("claimed", "deferred", "delivered", "cancelled") or mode == "send_later":
             continue
         rank = PRIORITY_RANK.get(str(item.get("priority")) or "normal", 1)
         candidates.append((rank, str(item.get("created_at") or ""), idx, item))
@@ -1284,7 +1357,7 @@ def _claim_composer_by_ids(
         if idx is None:
             continue
         item = items[idx]
-        if str(item.get("status") or "") in ("claimed", "delivered"):
+        if str(item.get("status") or "") in ("claimed", "delivered", "cancelled"):
             continue
         _mark_item_claimed(item, now_dt)
         claimed.append(_composer_display(item))
@@ -1520,10 +1593,12 @@ def defer_item(
             if str(item.get("id") or "") == item_id:
                 if undefer:
                     item["status"] = "queued"
+                    item["delivery_mode"] = "send_now"
                     item["defer_reason"] = ""
                     item["defer_until"] = None
                 else:
                     item["status"] = "deferred"
+                    item["delivery_mode"] = "send_later"
                     item["defer_reason"] = reason
                     item["defer_until"] = target_until
                 item["updated_at"] = _iso_utc(now_dt)
@@ -1560,6 +1635,90 @@ def defer_item(
                                 "item": _callback_display(item, thread_id),
                                 "undefered": undefer,
                             }
+
+    raise LookupError(f"queue item {item_id!r} not found")
+
+
+def update_item(
+    thread_id: Any,
+    item_id: Any,
+    *,
+    prompt: Any = None,
+    delivery_mode: Any = None,
+    defer_seconds: Any = None,
+    now: Any = None,
+) -> dict:
+    """Edit a queued composer item's prompt text and/or Send Now / Send Later mode.
+
+    * ``prompt`` edits the item text (must be a non-empty string).
+    * ``delivery_mode="send_now"`` clears any hold/deferral so the item dispatches
+      on the next safe turn.
+    * ``delivery_mode="send_later"`` holds the item (``status="deferred"``) so
+      auto-claim skips it until promoted; optional ``defer_seconds`` sets a timed hold.
+    * Raises ``ValueError`` for invalid inputs, ``LookupError`` when missing, and
+      ``QueueConflictError`` when the item is already ``claimed``, ``delivered``,
+      or ``cancelled``.
+    """
+    thread_id = _normalize_thread_id(thread_id)
+    item_id = str(item_id or "").strip()
+    if not item_id:
+        raise ValueError("item_id is required")
+    now_dt = _coerce_now(now)
+
+    if prompt is None and delivery_mode is None and defer_seconds is None:
+        raise ValueError("at least one of prompt, delivery_mode, or defer_seconds is required")
+
+    normalized_prompt: str | None = None
+    if prompt is not None:
+        if not isinstance(prompt, str):
+            raise ValueError("prompt must be a non-empty string")
+        normalized_prompt = _normalize_text(prompt)
+
+    normalized_mode: str | None = None
+    if delivery_mode is not None:
+        normalized_mode = _normalize_delivery_mode(delivery_mode, strict=True)
+
+    target_defer_until: str | None = None
+    if defer_seconds is not None:
+        if normalized_mode == "send_now":
+            raise ValueError("defer_seconds cannot be combined with delivery_mode='send_now'")
+        target_defer_until = _resolve_defer_until(
+            undefer=False, defer_seconds=defer_seconds, defer_until=None, now_dt=now_dt
+        )
+
+    with _QUEUE_LOCK:
+        _ensure_loaded_locked()
+        items = _thread_queues.get(thread_id, [])
+        for item in items:
+            if str(item.get("id") or "") != item_id:
+                continue
+            status = str(item.get("status") or "queued").strip().lower()
+            if status in ("claimed", "delivered", "cancelled"):
+                raise QueueConflictError(
+                    f"cannot update queue item {item_id!r} in status {status!r}"
+                )
+            if normalized_prompt is not None:
+                item["text"] = normalized_prompt
+            if normalized_mode == "send_now":
+                item["delivery_mode"] = "send_now"
+                item["status"] = "queued"
+                item["defer_until"] = None
+                item["defer_reason"] = ""
+            elif normalized_mode == "send_later":
+                item["delivery_mode"] = "send_later"
+                item["status"] = "deferred"
+                item["defer_until"] = target_defer_until
+            elif defer_seconds is not None:
+                item["delivery_mode"] = "send_later"
+                item["status"] = "deferred"
+                item["defer_until"] = target_defer_until
+            item["updated_at"] = _iso_utc(now_dt)
+            _persist_locked()
+            return {
+                "ok": True,
+                "thread_id": thread_id,
+                "item": _composer_display(item),
+            }
 
     raise LookupError(f"queue item {item_id!r} not found")
 
@@ -1659,7 +1818,7 @@ def build_queue_context_preamble(items: Any, *, max_preview_items: int = MAX_PRE
     for it in items:
         if not isinstance(it, dict):
             continue
-        if str(it.get("status") or "") in ("claimed", "delivered"):
+        if str(it.get("status") or "") in ("claimed", "delivered", "cancelled"):
             continue
         actionable.append(it)
     queued = [
@@ -1719,6 +1878,10 @@ __all__ = [
     "MAX_THREAD_QUEUE_ITEMS",
     "MAX_BATCH_CLAIM",
     "STATUS_RANK",
+    "VALID_DELIVERY_MODES",
+    "DEFAULT_DELIVERY_MODE",
+    "DELIVERY_STATE_LABELS",
+    "QueueConflictError",
     "resolve_queue_path",
     "get_boot_id",
     "get_claim_grace_sec",
@@ -1726,6 +1889,7 @@ __all__ = [
     "select_next_ready_callback",
     "peek_queue",
     "enqueue_message",
+    "update_item",
     "batch_claim",
     "confirm_delivered",
     "recover_stale_claims",

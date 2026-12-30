@@ -10,6 +10,7 @@ Routes
 ------
 ``GET    /api/sessions/<thread_id>/queue``            peek the queue
 ``POST   /api/sessions/<thread_id>/queue``            enqueue a composer message
+``PATCH  /api/sessions/<thread_id>/queue/<item_id>``  edit prompt / toggle delivery_mode
 ``POST   /api/sessions/<thread_id>/queue/batch-claim`` claim a batch
 ``POST   /api/sessions/<thread_id>/queue/<item_id>/defer``  defer / undefer
 ``DELETE /api/sessions/<thread_id>/queue/<item_id>``  cancel / dismiss an item
@@ -24,7 +25,8 @@ Auth/demo fencing mirrors ``memory_routes.py``: mutations refuse demo mode first
 (drain the unread body, then 403 ``demo_mode``), then require an authenticated
 caller (401 ``human_auth_required``). Reads (GET) are allowed in demo mode but
 still require an authenticated caller. Store errors map through: ``LookupError``
--> 404 ``not_found``, ``ValueError`` -> 400 ``invalid_request``.
+-> 404 ``not_found``, ``QueueConflictError`` -> 409 ``conflict``,
+``ValueError`` -> 400 ``invalid_request``.
 """
 
 from __future__ import annotations
@@ -36,6 +38,7 @@ import queue_triage as _queue_triage
 __all__ = [
     "handle_get_queue_triage",
     "handle_post_queue_triage",
+    "handle_patch_queue_triage",
     "handle_delete_queue_triage",
 ]
 
@@ -112,7 +115,9 @@ def _demo_refusal(handler, srv) -> bool:
 
 
 def _send_store_error(handler, exc: Exception) -> None:
-    if isinstance(exc, LookupError):
+    if isinstance(exc, _queue_triage.QueueConflictError):
+        handler._json(409, {"ok": False, "error": str(exc), "code": "conflict"})
+    elif isinstance(exc, LookupError):
         handler._json(404, {"ok": False, "error": str(exc), "code": "not_found"})
     else:
         handler._json(400, {"ok": False, "error": str(exc), "code": "invalid_request"})
@@ -212,6 +217,7 @@ def handle_post_queue_triage(handler, path: str, parts: list, query, *, srv=None
                 sender=body.get("sender", "human"),
                 priority=body.get("priority", "normal"),
                 metadata=body.get("metadata"),
+                delivery_mode=body.get("delivery_mode"),
             )
             payload = {"ok": True, "thread_id": thread_id, "item": item}
         elif action == "batch-claim":
@@ -234,6 +240,59 @@ def handle_post_queue_triage(handler, path: str, parts: list, query, *, srv=None
                 srv=srv,
             )
     except (LookupError, ValueError) as exc:
+        _send_store_error(handler, exc)
+        return True
+
+    handler._json(200, payload)
+    return True
+
+
+# --------------------------------------------------------------------------
+# PATCH /api/sessions/<thread_id>/queue/<item_id>
+# --------------------------------------------------------------------------
+
+
+def handle_patch_queue_triage(handler, path: str, parts: list, query, *, srv=None) -> bool:
+    """Edit a queued composer item's prompt text and/or Send Now / Send Later mode."""
+    if not (_queue_prefix_ok(parts) and len(parts) == 5):
+        return False
+
+    if _demo_refusal(handler, srv):
+        return True
+    caller = handler._require_authenticated_caller(drain_body=True)
+    if caller is None:
+        return True
+
+    try:
+        content_length = int(handler.headers.get("Content-Length") or 0)
+    except (TypeError, ValueError):
+        content_length = 0
+    try:
+        body = _read_body(handler)
+    except (ValueError, UnicodeDecodeError):
+        if content_length > _BODY_MAX_BYTES:
+            try:
+                handler._drain_unread_body(max_bytes=_BODY_MAX_BYTES)
+            except Exception:
+                pass
+        handler._json(400, {"ok": False, "error": "invalid JSON body", "code": "invalid_body"})
+        return True
+    if not isinstance(body, dict):
+        handler._json(400, {"ok": False, "error": "body must be a JSON object", "code": "invalid_body"})
+        return True
+
+    thread_id = _thread_id(parts)
+    item_id = urllib.parse.unquote(str(parts[4]))
+    prompt = body.get("prompt") if body.get("prompt") is not None else body.get("text")
+    try:
+        payload = _queue_triage.update_item(
+            thread_id,
+            item_id,
+            prompt=prompt,
+            delivery_mode=body.get("delivery_mode"),
+            defer_seconds=body.get("defer_seconds"),
+        )
+    except (LookupError, ValueError, _queue_triage.QueueConflictError) as exc:
         _send_store_error(handler, exc)
         return True
 
