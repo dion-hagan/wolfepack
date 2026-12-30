@@ -27344,6 +27344,8 @@ class WolfeDenHandler(BaseHTTPRequestHandler):
                 return
             if _remote_nodes_routes.handle_patch_remote_nodes(self, path, parts, srv=sys.modules[__name__]):  # wp-1j5.12
                 return
+            if _queue_triage_routes.handle_patch_queue_triage(self, path, parts, query, srv=sys.modules[__name__]):  # wp-06a.43
+                return
             if path == "/api/config" and len(parts) == 2:
                 if DEMO_MODE:
                     self._json(403, {"error": "read-only in demo mode"})

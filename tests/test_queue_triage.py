@@ -1114,6 +1114,287 @@ class TestDrainSkipsDeferredCallbacks(unittest.TestCase):
             self.assertNotIn((pid, "harness:beta-a", 1, FIN_TS), _server._PARENT_WAKE_QUEUED_KEYS)
 
 
+# ---------------------------------------------------------------------------
+# Unit: Send Now / Send Later delivery modes & live update_item (wp-06a.43)
+# ---------------------------------------------------------------------------
+
+
+class TestSendNowSendLater(_QueueTriageTestCase):
+    def test_enqueue_defaults_to_send_now(self):
+        tid = "harness:qt-sn-default"
+        item = queue_triage.enqueue_message(tid, "default mode")
+        self.assertEqual(item["delivery_mode"], "send_now")
+        self.assertEqual(item["delivery_state"], "queued_next_turn")
+        self.assertEqual(item["delivery_label"], "Sending on next turn")
+        self.assertEqual(item["status"], "queued")
+
+    def test_enqueue_send_later_holds_and_skips_auto_claim(self):
+        tid = "harness:qt-sl-hold"
+        held = queue_triage.enqueue_message(tid, "hold this", delivery_mode="send_later")
+        ready = queue_triage.enqueue_message(tid, "send this", delivery_mode="send_now")
+        self.assertEqual(held["delivery_mode"], "send_later")
+        self.assertEqual(held["status"], "deferred")
+        self.assertEqual(held["delivery_state"], "held_send_later")
+        self.assertEqual(held["delivery_label"], "Held (Send Later)")
+        self.assertIsNone(held["defer_until"])
+
+        claimed = queue_triage.batch_claim(tid, max_items=5)
+        self.assertEqual([it["id"] for it in claimed["claimed"]], [ready["id"]])
+        self.assertEqual(claimed["claimed"][0]["delivery_state"], "delivering")
+        self.assertEqual(claimed["claimed"][0]["delivery_label"], "Sending now...")
+
+        # Held item remains untouched and deferred.
+        peeked = queue_triage.peek_queue(tid)
+        self.assertEqual(peeked["counts"]["deferred"], 1)
+        self.assertEqual(peeked["composer"][0]["id"], held["id"])
+        self.assertEqual(peeked["composer"][0]["delivery_state"], "held_send_later")
+
+    def test_enqueue_rejects_invalid_delivery_mode(self):
+        with self.assertRaises(ValueError):
+            queue_triage.enqueue_message("harness:qt-sl-bad", "hi", delivery_mode="whenever")
+        with self.assertRaises(ValueError):
+            queue_triage.enqueue_message("harness:qt-sl-bad", "hi", delivery_mode="")
+
+    def test_update_item_edit_prompt_and_toggle_modes(self):
+        tid = "harness:qt-update-toggle"
+        item = queue_triage.enqueue_message(tid, "initial prompt", delivery_mode="send_now")
+
+        # Switch to send_later with timed hold.
+        res = queue_triage.update_item(tid, item["id"], delivery_mode="send_later", defer_seconds=600)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["item"]["delivery_mode"], "send_later")
+        self.assertEqual(res["item"]["status"], "deferred")
+        self.assertEqual(res["item"]["delivery_state"], "held_send_later")
+        self.assertEqual(res["item"]["delivery_label"], "Held (Send Later)")
+        self.assertIsNotNone(res["item"]["defer_until"])
+        saved_defer_until = res["item"]["defer_until"]
+
+        # Edit prompt only: preserves hold and defer_until.
+        res = queue_triage.update_item(tid, item["id"], prompt="edited while held")
+        self.assertEqual(res["item"]["text"], "edited while held")
+        self.assertEqual(res["item"]["delivery_mode"], "send_later")
+        self.assertEqual(res["item"]["status"], "deferred")
+        self.assertEqual(res["item"]["defer_until"], saved_defer_until)
+
+        # Toggle back to send_now: clears hold and deferral, ready for next turn.
+        res = queue_triage.update_item(tid, item["id"], delivery_mode="send_now")
+        self.assertEqual(res["item"]["text"], "edited while held")
+        self.assertEqual(res["item"]["delivery_mode"], "send_now")
+        self.assertEqual(res["item"]["status"], "queued")
+        self.assertIsNone(res["item"]["defer_until"])
+        self.assertEqual(res["item"]["defer_reason"], "")
+        self.assertEqual(res["item"]["delivery_state"], "queued_next_turn")
+        self.assertEqual(res["item"]["delivery_label"], "Sending on next turn")
+
+        claimed = queue_triage.batch_claim(tid, max_items=1)
+        self.assertEqual([it["text"] for it in claimed["claimed"]], ["edited while held"])
+
+    def test_update_item_survives_disk_reload(self):
+        tid = "harness:qt-update-reload"
+        item = queue_triage.enqueue_message(tid, "before edit")
+        queue_triage.update_item(
+            tid, item["id"], prompt="after edit", delivery_mode="send_later"
+        )
+        with queue_triage._QUEUE_LOCK:
+            queue_triage._thread_queues.clear()
+            queue_triage._loaded = False
+
+        peeked = queue_triage.peek_queue(tid)
+        self.assertEqual(peeked["counts"]["deferred"], 1)
+        reloaded = peeked["composer"][0]
+        self.assertEqual(reloaded["text"], "after edit")
+        self.assertEqual(reloaded["delivery_mode"], "send_later")
+        self.assertEqual(reloaded["delivery_state"], "held_send_later")
+        self.assertEqual(reloaded["delivery_label"], "Held (Send Later)")
+
+    def test_update_item_validation_and_conflicts(self):
+        tid = "harness:qt-update-err"
+        item = queue_triage.enqueue_message(tid, "valid")
+
+        with self.assertRaises(ValueError):
+            queue_triage.update_item(tid, item["id"])
+        with self.assertRaises(ValueError):
+            queue_triage.update_item(tid, item["id"], prompt="")
+        with self.assertRaises(ValueError):
+            queue_triage.update_item(tid, item["id"], prompt="   ")
+        with self.assertRaises(ValueError):
+            queue_triage.update_item(tid, item["id"], prompt=123)
+        with self.assertRaises(ValueError):
+            queue_triage.update_item(tid, item["id"], delivery_mode="someday")
+        with self.assertRaises(ValueError):
+            queue_triage.update_item(tid, item["id"], delivery_mode="send_now", defer_seconds=30)
+        with self.assertRaises(ValueError):
+            queue_triage.update_item(tid, item["id"], defer_seconds=-10)
+        with self.assertRaises(LookupError):
+            queue_triage.update_item(tid, "q_000000000000", prompt="nope")
+
+        # Claimed -> QueueConflictError.
+        queue_triage.batch_claim(tid, item_ids=[item["id"]])
+        with self.assertRaises(queue_triage.QueueConflictError):
+            queue_triage.update_item(tid, item["id"], prompt="too late")
+
+        # Delivered -> QueueConflictError + delivered delivery_state.
+        delivered = queue_triage.confirm_delivered(tid, item["id"])
+        self.assertEqual(delivered["item"]["delivery_state"], "delivered")
+        self.assertEqual(delivered["item"]["delivery_label"], "Delivered")
+        with self.assertRaises(queue_triage.QueueConflictError):
+            queue_triage.update_item(tid, item["id"], delivery_mode="send_later")
+
+        # Cancelled -> QueueConflictError.
+        cancelled_item = queue_triage.enqueue_message(tid, "was cancelled")
+        with queue_triage._QUEUE_LOCK:
+            for it in queue_triage._thread_queues[tid]:
+                if it["id"] == cancelled_item["id"]:
+                    it["status"] = "cancelled"
+        with self.assertRaises(queue_triage.QueueConflictError):
+            queue_triage.update_item(tid, cancelled_item["id"], prompt="cannot edit")
+
+    def test_legacy_deferred_item_maps_to_held_send_later(self):
+        tid = "harness:qt-legacy-deferred"
+        path = queue_triage.resolve_queue_path()
+        path.write_text(
+            json.dumps({
+                "version": 1,
+                "threads": {
+                    tid: [{
+                        "id": "q_111111111111",
+                        "thread_id": tid,
+                        "source": "composer",
+                        "sender": "human",
+                        "text": "legacy held",
+                        "priority": "normal",
+                        "status": "deferred",
+                        "defer_reason": "later",
+                        "defer_until": None,
+                        "metadata": {},
+                    }]
+                },
+            }),
+            encoding="utf-8",
+        )
+        with queue_triage._QUEUE_LOCK:
+            queue_triage._thread_queues.clear()
+            queue_triage._loaded = False
+        peeked = queue_triage.peek_queue(tid)
+        self.assertEqual(peeked["counts"]["deferred"], 1)
+        item = peeked["composer"][0]
+        self.assertEqual(item["delivery_mode"], "send_later")
+        self.assertEqual(item["delivery_state"], "held_send_later")
+        self.assertEqual(item["delivery_label"], "Held (Send Later)")
+
+
+class TestQueueSendNowLaterHttp(_QueueHttpHarness):
+    def test_post_send_later_and_patch_toggle_roundtrip(self):
+        tid = "harness:qt-http-sl"
+        status, body = self._req(
+            "POST",
+            self._queue_path(tid),
+            {"text": "draft later", "delivery_mode": "send_later"},
+            headers=self._human(),
+        )
+        self.assertEqual(status, 200, body)
+        item_id = body["item"]["id"]
+        self.assertEqual(body["item"]["delivery_mode"], "send_later")
+        self.assertEqual(body["item"]["delivery_state"], "held_send_later")
+        self.assertEqual(body["item"]["delivery_label"], "Held (Send Later)")
+
+        # Auto batch-claim skips held item.
+        status, claimed = self._req(
+            "POST", self._queue_path(tid) + "/batch-claim", {"max_items": 5}, headers=self._human()
+        )
+        self.assertEqual(status, 200, claimed)
+        self.assertEqual(claimed["claimed_count"], 0)
+
+        # PATCH edits prompt via `prompt` and preserves send_later hold.
+        patch_path = f"{self._queue_path(tid)}/{item_id}"
+        status, body = self._req(
+            "PATCH", patch_path, {"prompt": "revised draft"}, headers=self._human()
+        )
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["item"]["text"], "revised draft")
+        self.assertEqual(body["item"]["delivery_mode"], "send_later")
+
+        # PATCH promotes send_later -> send_now.
+        status, body = self._req(
+            "PATCH", patch_path, {"delivery_mode": "send_now"}, headers=self._human()
+        )
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["item"]["delivery_mode"], "send_now")
+        self.assertEqual(body["item"]["status"], "queued")
+        self.assertEqual(body["item"]["delivery_state"], "queued_next_turn")
+        self.assertEqual(body["item"]["delivery_label"], "Sending on next turn")
+
+        # PATCH supports `text` alias as well.
+        status, body = self._req(
+            "PATCH", patch_path, {"text": "final text"}, headers=self._human()
+        )
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["item"]["text"], "final text")
+
+        # Claim now picks it up; subsequent PATCH returns 409 conflict.
+        status, claimed = self._req(
+            "POST", self._queue_path(tid) + "/batch-claim", {"max_items": 1}, headers=self._human()
+        )
+        self.assertEqual(status, 200, claimed)
+        self.assertEqual(claimed["claimed_count"], 1)
+        self.assertEqual(claimed["claimed"][0]["text"], "final text")
+        self.assertEqual(claimed["claimed"][0]["delivery_state"], "delivering")
+
+        status, err = self._req(
+            "PATCH", patch_path, {"prompt": "too late"}, headers=self._human()
+        )
+        self.assertEqual(status, 409, err)
+        self.assertEqual(err.get("code"), "conflict")
+
+        # Delivered item also returns 409 conflict.
+        queue_triage.confirm_delivered(tid, item_id)
+        status, err = self._req(
+            "PATCH", patch_path, {"delivery_mode": "send_later"}, headers=self._human()
+        )
+        self.assertEqual(status, 409, err)
+        self.assertEqual(err.get("code"), "conflict")
+
+    def test_patch_errors_auth_and_demo_mode(self):
+        tid = "harness:qt-http-patch-err"
+        item = self._enqueue(tid, "editable")
+        patch_path = f"{self._queue_path(tid)}/{item['id']}"
+
+        # Unauthenticated -> 401
+        status, body = self._req("PATCH", patch_path, {"prompt": "x"}, headers={})
+        self.assertEqual(status, 401, body)
+        self.assertEqual(body.get("code"), "human_auth_required")
+
+        # Demo mode -> 403
+        with mock.patch.object(_server, "DEMO_MODE", new=True):
+            status, body = self._req("PATCH", patch_path, {"prompt": "x"}, headers=self._human())
+            self.assertEqual(status, 403, body)
+            self.assertEqual(body.get("code"), "demo_mode")
+
+        # Unknown item -> 404
+        status, body = self._req(
+            "PATCH", f"{self._queue_path(tid)}/q_000000000000", {"prompt": "x"}, headers=self._human()
+        )
+        self.assertEqual(status, 404, body)
+        self.assertEqual(body.get("code"), "not_found")
+
+        # Bad input -> 400
+        status, body = self._req("PATCH", patch_path, {}, headers=self._human())
+        self.assertEqual(status, 400, body)
+        self.assertEqual(body.get("code"), "invalid_request")
+        status, body = self._req("PATCH", patch_path, {"prompt": "   "}, headers=self._human())
+        self.assertEqual(status, 400, body)
+        self.assertEqual(body.get("code"), "invalid_request")
+        status, body = self._req("PATCH", patch_path, {"delivery_mode": "invalid"}, headers=self._human())
+        self.assertEqual(status, 400, body)
+        self.assertEqual(body.get("code"), "invalid_request")
+        status, body = self._req("PATCH", patch_path, b"{bad json", headers=self._human())
+        self.assertEqual(status, 400, body)
+        self.assertEqual(body.get("code"), "invalid_body")
+        status, body = self._req("POST", self._queue_path(tid), {"text": "x", "delivery_mode": "bad"}, headers=self._human())
+        self.assertEqual(status, 400, body)
+        self.assertEqual(body.get("code"), "invalid_request")
+
+
 if __name__ == "__main__":  # pragma: no cover
     os.environ.setdefault("PYTHONIOENCODING", "utf-8")
     unittest.main(verbosity=2)
