@@ -531,6 +531,12 @@ def test_v2_editorial_landing_copy_anchors_and_depilled_contract(
         "app.js must include a 12-char hex ?v= content hash"
     )
 
+    # wp-643.33: hardware-inclusive Runs On strip & homepage copy while keeping factual benchmark
+    assert "Whaddya got? ($0 local &middot; any VRAM, any RAM)" in landing_html
+    assert "$0 Local RTX 5090 / Mac Studio" not in landing_html
+    assert "63 RTX 5090 runs" in landing_html
+    assert "ex-industry builders, indie hackers, and local pioneers" in landing_html
+
     # wp-643.31: WolfePack-owned voice on /, toned-down Morley framing
     for required_copy in (
         "The Local-First Thesis",

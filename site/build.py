@@ -2012,7 +2012,7 @@ def _render_landing_page(
           </div>
           <div class="meta-row">
             <span class="meta-key">Runs On</span>
-            <span class="meta-local"><span class="dot-sage" aria-hidden="true"></span>$0 Local RTX 5090 / Mac Studio</span>
+            <span class="meta-local"><span class="dot-sage" aria-hidden="true"></span>Whaddya got? ($0 local &middot; any VRAM, any RAM)</span>
             <span class="meta-sep">|</span>
             <span class="meta-providers">Claude Code <span class="meta-sep">&middot;</span> Gemini / Antigravity <span class="meta-sep">&middot;</span> Codex CLI <span class="meta-sep">&middot;</span> OpenRouter</span>
           </div>
@@ -2253,7 +2253,7 @@ def _render_landing_page(
                 <div class="spine-sub">$0 Local-First &middot; 2B / 2R</div>
               </div>
               <div class="spine-desc">
-                Bounded single-worktree builders and read-only reviewers running <strong>local Qwen4-35B-A3B</strong> on your RTX 5090 or Mac Studio at <strong>$0.00/token</strong> (split into 2 Builders + 2 Reviewers with zero KV thrash). Cloud spillover triggers only when local slots are full or a P0 security/migration diff calls for deep frontier review.
+                Bounded single-worktree builders and read-only reviewers running <strong>local open-weight models</strong> (like Qwen4-35B-A3B) on any VRAM or unified RAM you have &mdash; from a laptop to an RTX 5090 or Mac Studio &mdash; at <strong>$0.00/token</strong>, plus low-cost Flash clouds when you want extra lanes. On larger rigs, slots split into 2 Builders + 2 Reviewers with zero KV thrash; cloud spillover triggers only when local slots are full or a P0 security/migration diff calls for deep frontier review.
               </div>
             </div>
           </div>
@@ -2320,7 +2320,7 @@ def _render_landing_page(
           <p class="sec-kicker">07 // Join the Sovereign Builder Community</p>
           <h2 id="waitlist-heading" class="community-title">Keep the Keys. Share the Playbook. Build Without Permission.</h2>
           <p class="community-copy">
-            We&rsquo;re onboarding ex-industry builders, indie hackers, and local pioneers in small, high-touch Early Access waves. Whether you&rsquo;re running a single RTX 5090, a Mac Studio, or juggling multi-provider quotas across Claude, Gemini, and Codex &mdash; come help shape an open, sovereign Agent OS.
+            We&rsquo;re onboarding ex-industry builders, indie hackers, and local pioneers in small, high-touch Early Access waves. Whether you&rsquo;re running a laptop GPU, a Mac Studio, an RTX 5090, or juggling multi-provider quotas across Claude, Gemini, and Codex &mdash; come help shape an open, sovereign Agent OS.
           </p>
 
           <div class="reading-index">
@@ -2351,7 +2351,7 @@ def _render_landing_page(
           </div>
           <div class="field">
             <label for="wl-stack">Providers &amp; local silicon <span class="field-opt">(optional)</span></label>
-            <input id="wl-stack" name="stack" type="text" maxlength="240" placeholder="Claude Code + Codex + RTX 5090 / Mac Studio">
+            <input id="wl-stack" name="stack" type="text" maxlength="240" placeholder="Claude Code + Codex + laptop GPU / Mac / RTX 5090">
           </div>
           <div class="hp-field" aria-hidden="true">
             <label for="wl-website">Website</label>
@@ -2392,7 +2392,7 @@ def _render_landing_page(
         title="WolfePack — Sovereign Agent OS & Multi-Provider Command Post (Early Access)",
         description=(
             "Own the runtime and build on your own iron. Command Claude Code, Gemini/Antigravity, "
-            "Codex, OpenRouter, and $0 local RTX 5090 / Mac Studio workers from one sovereign Agent OS."
+            "Codex, OpenRouter, and $0 local models on whatever RAM or VRAM you have from one sovereign Agent OS."
         ),
         body_html=body,
         active_nav="home",
