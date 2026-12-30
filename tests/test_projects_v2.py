@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import pathlib
 import sys
 import tempfile
@@ -105,7 +106,12 @@ class TestProjectsV2Store(unittest.TestCase):
         manifest_path = self.pdir / "proj_legacy1" / "project.json"
         self.assertFalse(manifest_path.is_file(), "no manifest should exist before load")
 
-        state = self._load()
+        # wp-4y0.70: the default model stack is now dynamically resolved instead
+        # of a hardcoded "claude". Pin the documented env override so the
+        # migrated manifest stays deterministic across machines; dynamic
+        # resolution itself is covered by test_wp_4y0_70_provider_agnostic_defaults.
+        with mock.patch.dict(os.environ, {"WOLFEPACK_DEFAULT_PROVIDER": "claude"}):
+            state = self._load()
 
         # Lazily seeded v2 manifest.
         self.assertTrue(manifest_path.is_file(), "legacy record should be migrated on load")

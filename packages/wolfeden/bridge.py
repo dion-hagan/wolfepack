@@ -33,6 +33,7 @@ import uuid
 
 import council as _council
 import projects as _projects
+import provider_defaults as _provider_defaults
 
 BRIDGE_LOG_PATH = pathlib.Path.home() / ".wolfepack" / "bridge-log.jsonl"
 _DEFAULT_BRIDGE_LOG_PATH = BRIDGE_LOG_PATH
@@ -263,7 +264,13 @@ def build_den_virtual_project(*, path=None, projects_dir=None, den_lead_path=Non
         "status": "active",
         "lead_alpha_handle": dl.get("alpha_handle"),
         "lead_thread_id": dl.get("thread_id"),
-        "model_stack_id": dl.get("model_stack_id") or _projects.DEFAULT_MODEL_STACK_ID,
+        # wp-4y0.70 Must-Fix #1: a neutral/absent stack must resolve through the
+        # provider-agnostic chain (den lead -> cfg -> env -> detection) so a
+        # configured Neon/Codex machine hydrates with its real stack instead of
+        # being stuck on the literal "auto" placeholder.
+        "model_stack_id": _provider_defaults.resolve_effective_model_stack_id(
+            dl.get("model_stack_id"), den_lead=dl
+        ),
         "bridge_policy": dict(_projects.DEFAULT_BRIDGE_POLICY),
     }
 

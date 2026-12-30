@@ -15,7 +15,26 @@ import sys
 CFG_PATH = pathlib.Path.home() / ".claude" / "wolfeden.json"
 
 
-def build_notice(cfg, platform="claude"):
+def _resolve_hook_platform(platform=None) -> str:
+    """Provider-agnostic platform resolution for this hook (wp-4y0.70).
+
+    Order: an explicit ``platform`` argument (direct callers/tests) ->
+    ``WOLFEDEN_HOOK_PLATFORM`` (exported by a launcher/harness that runs this
+    hook somewhere other than Claude Code) -> ``"claude"``. The final value is
+    structural, not a blind guess: setup.py and ``howl setup`` install and
+    register this hook ONLY as a Claude Code ``UserPromptSubmit`` hook
+    (~/.claude/settings.json), so a running host process IS a Claude session.
+    """
+    explicit = str(platform or "").strip().lower()
+    if explicit:
+        return explicit
+    env_plat = str(os.environ.get("WOLFEDEN_HOOK_PLATFORM") or "").strip().lower()
+    if env_plat:
+        return env_plat
+    return "claude"
+
+
+def build_notice(cfg, platform=None):
     if not isinstance(cfg, dict):
         return ""
     low_spend = bool(cfg.get("low_spend_mode", False))
@@ -24,16 +43,23 @@ def build_notice(cfg, platform="claude"):
     exhausted = [str(p).strip().lower() for p in exhausted_raw if str(p).strip()] if isinstance(exhausted_raw, list) else []
     active_platform = str(cfg.get("low_spend_active_platform") or "").strip().lower()
     maint_flag = bool(cfg.get("maintenance_mode", False))
-    plat = str(platform or "claude").strip().lower()
+    plat = _resolve_hook_platform(platform)
     global_low_spend = bool(low_spend and scope in ("", "global"))
     is_plat_exhausted = bool(plat and (plat in exhausted or scope == ("platform:%s" % plat)))
     if global_low_spend:
+        # wp-4y0.70 Should-Fix #3: dropped two unreachable branches. The old
+        # `elif active_platform:` could never fire (a truthy non-claude active
+        # platform is caught above; a claude one by the branch after), and the
+        # `else` was dead because _resolve_hook_platform always returns a
+        # non-empty platform, so `elif plat:` is the true catch-all.
         if exhausted:
             quota_line = "Exhausted platforms: " + ", ".join(exhausted) + "."
         elif active_platform and active_platform != "claude":
             quota_line = "%s quota reached." % active_platform
-        else:
+        elif active_platform == "claude" or plat == "claude":
             quota_line = "Claude quota reached."
+        elif plat:
+            quota_line = "%s quota reached." % plat
         parts = [
             "[WolfeDen Low-Spend Mode ACTIVE — Alpha-Gated] " + quota_line + " "
             "Keep Alpha (Opus) as the sole planner, git operator, final diff reviewer, and merge gate (1 Opus session); "
@@ -77,7 +103,7 @@ def main():
             cfg = {}
     except Exception:
         cfg = {}
-    plat = os.environ.get("WOLFEDEN_HOOK_PLATFORM", "claude")
+    plat = _resolve_hook_platform()
     msg = build_notice(cfg, platform=plat)
     if msg:
         out = {
