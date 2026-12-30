@@ -1528,11 +1528,18 @@ _STATIC_ASSET_HASHES: dict[str, str] = {}
 
 
 def _compute_static_asset_hashes(static_dir: pathlib.Path) -> dict[str, str]:
-    """Map each static `*.css` / `*.js` filename to a short SHA-256 content hash."""
+    """Map each static asset filename (CSS, JS, images) to a short SHA-256 content hash."""
     hashes: dict[str, str] = {}
     if static_dir.is_dir():
         for asset_file in sorted(static_dir.iterdir()):
-            if asset_file.is_file() and asset_file.suffix.lower() in (".css", ".js"):
+            if asset_file.is_file() and asset_file.suffix.lower() in (
+                ".css",
+                ".js",
+                ".jpg",
+                ".jpeg",
+                ".png",
+                ".webp",
+            ):
                 digest = hashlib.sha256(asset_file.read_bytes()).hexdigest()
                 hashes[asset_file.name] = digest[:_STATIC_ASSET_HASH_LEN]
     return hashes
@@ -1823,7 +1830,7 @@ def _render_landing_page(
         <div class="meta-ledger">
           <div class="meta-row">
             <span class="meta-key">Editorial</span>
-            <span><strong>WolfePack Editorial</strong> <span class="meta-sep">&middot;</span> Synthesizing Graham Morley&rsquo;s local-AI essays &amp; taking them all the way to an Agent OS <span class="meta-sep">&middot;</span> 6 min read</span>
+            <span><strong>WolfePack Editorial</strong> <span class="meta-sep">&middot;</span> Built from daily multi-agent engineering &mdash; local open-weight models, deterministic harnesses, and an Agent OS <span class="meta-sep">&middot;</span> 6 min read</span>
           </div>
           <div class="meta-row">
             <span class="meta-key">Runs On</span>
@@ -1845,8 +1852,8 @@ def _render_landing_page(
         <aside class="toc-rail" aria-label="In this manifesto">
           <p class="toc-title">In This Manifesto</p>
           <ul class="toc-list essay-toc-list manifesto-toc-list">
-            <li><a href="#s1" class="active"><span class="toc-num">01</span>Who Graham Morley Is</a></li>
-            <li><a href="#s2"><span class="toc-num">02</span>The Four Truths He Nails</a></li>
+            <li><a href="#s1" class="active"><span class="toc-num">01</span>The Local-First Thesis</a></li>
+            <li><a href="#s2"><span class="toc-num">02</span>Four Principles We Build By</a></li>
             <li><a href="#s3"><span class="toc-num">03</span>Why Sovereignty Is Political</a></li>
             <li><a href="#architecture"><span class="toc-num">04</span>Beyond a Harness: An Agent OS</a></li>
             <li><a href="#s5"><span class="toc-num">05</span>Hybrid Pack &amp; Beta Nuances</a></li>
@@ -1856,40 +1863,39 @@ def _render_landing_page(
         </aside>
 
         <article class="essay measure">
-          <p class="sec-kicker" id="s1">01 // Standing on Clear Thinking</p>
-          <h2>Start With One of the Clearest Independent Voices Writing About AI Today</h2>
+          <p class="sec-kicker" id="s1">01 // The Local-First Thesis</p>
+          <h2>Local Silicon, Deterministic Rails, and Software You Actually Own</h2>
           <p>
             Most writing about AI comes from two extremes: frontier-lab marketing telling you to surrender your entire workflow to a single hosted API, or breathless hype threads treating a chat box like magic. Neither helps an actual builder who wants speed, rigor, and control.
           </p>
+          <p>
+            WolfePack grew out of running real shipping sprints on our own hardware &mdash; pairing local open-weight models with explicit file contracts, git-native task graphs, and human-owned governance gates. Cloud APIs earn their keep when a hard problem genuinely calls for frontier reasoning; they should never own your factory floor.
+          </p>
 
-          <div class="dossier-note">
+          <aside class="dossier-note kindred-note" aria-label="Kindred reading">
             <div class="dossier-head">
-              <span class="dossier-name">Graham Morley <span class="dossier-role">&middot; Independent Engineer &amp; Founder of Morley Media</span></span>
+              <span class="dossier-name">Kindred Reading <span class="dossier-role">&middot; Parallel independent thinking</span></span>
               <span class="dossier-domain"><a href="https://morleymedia.dev" target="_blank" rel="noopener noreferrer">morleymedia.dev</a> &middot; <a href="https://grahammorley.dev" target="_blank" rel="noopener noreferrer">grahammorley.dev</a></span>
             </div>
             <p>
-              Based in Vancouver, Graham writes plain-English, battle-tested essays on production AI engineering, deterministic software boundaries, local open-source agents, and honest frontier-vs-local trade-offs. No cloud-vendor spin &mdash; just real systems built to survive contact with reality.
+              Other independent engineers have arrived at remarkably similar conclusions from their own production trenches. Graham Morley writes plain-English essays on local open-source agents, deterministic boundaries, and honest frontier-vs-local trade-offs &mdash; worth reading alongside this manifesto.
             </p>
-          </div>
-
-          <p>
-            Across a remarkable run of essays &mdash; <em>Frontier Models vs Local Inference</em>, <em>You&rsquo;re Not Getting the Most Out of LLMs</em>, <em>A Governance Layer for AI Agents</em>, <em>How I Build Local, Open Source Agent Software</em>, <em>How I Program Deterministically Around a Non-Deterministic LLM</em>, and <em>What AI Coding Agents Actually Speed Up</em> &mdash; Graham lays out the exact intellectual foundation independent developers need right now.
-          </p>
+          </aside>
 
           <hr>
-          <p class="sec-kicker" id="s2">02 // The Synthesis</p>
+          <p class="sec-kicker" id="s2">02 // Four Principles We Build By</p>
           <h2>Four Principles That Cut Through the Frontier-Cloud Spell</h2>
 
           <div class="index-ledger">
             <div class="index-row">
               <div class="index-gutter">
                 <span class="index-num">01</span>
-                <span class="index-src"><a href="https://morleymedia.dev" target="_blank" rel="noopener noreferrer">morleymedia.dev</a><br>Getting the Most Out of LLMs</span>
+                <span class="index-src">Environment</span>
               </div>
               <div class="index-body">
                 <h4>Escape the Sandbox &mdash; Let It Work on Your Computer</h4>
                 <p>
-                  <em>&ldquo;A chat window talks, an agent acts, and a harness is what lets it act in your environment instead of a sandbox.&rdquo;</em> Real leverage starts when agents share files on disk, run deterministic scripts for exact work, and load persistent skills instead of making you re-explain your standards every session. <strong>The setup is the point.</strong>
+                  <em>&ldquo;A chat window talks, an agent acts, and a harness is what lets it act in your environment instead of a sandbox.&rdquo;</em> (<a href="https://morleymedia.dev" target="_blank" rel="noopener noreferrer">morleymedia.dev</a>) Real leverage starts when agents share files on disk, run deterministic scripts for exact work, and load persistent skills instead of making you re-explain your standards every session. <strong>The setup is the point.</strong>
                 </p>
               </div>
             </div>
@@ -1897,7 +1903,7 @@ def _render_landing_page(
             <div class="index-row">
               <div class="index-gutter">
                 <span class="index-num">02</span>
-                <span class="index-src"><a href="https://morleymedia.dev" target="_blank" rel="noopener noreferrer">morleymedia.dev</a><br>Frontier vs Local Inference</span>
+                <span class="index-src">Economics</span>
               </div>
               <div class="index-body">
                 <h4>Local Inference Wins Whenever Control Matters</h4>
@@ -1910,7 +1916,7 @@ def _render_landing_page(
             <div class="index-row">
               <div class="index-gutter">
                 <span class="index-num">03</span>
-                <span class="index-src"><a href="https://grahammorley.dev" target="_blank" rel="noopener noreferrer">grahammorley.dev</a><br>Governance &amp; Local Agents</span>
+                <span class="index-src">Governance</span>
               </div>
               <div class="index-body">
                 <h4>Own the Runtime, Rent the Model</h4>
@@ -1923,12 +1929,12 @@ def _render_landing_page(
             <div class="index-row">
               <div class="index-gutter">
                 <span class="index-num">04</span>
-                <span class="index-src"><a href="https://grahammorley.dev" target="_blank" rel="noopener noreferrer">grahammorley.dev</a><br>What Coding Agents Speed Up</span>
+                <span class="index-src">Craft</span>
               </div>
               <div class="index-body">
                 <h4>Typing Gets Free &mdash; Architecture &amp; Verification Win</h4>
                 <p>
-                  <em>&ldquo;AI writes code quickly; knowing what to write takes experience.&rdquo;</em> When scaffolding, migrations, and codebase tracing collapse from hours to minutes, the real game becomes context discipline, sharp diffs, and independent review &mdash; not blindly spraying unverified code.
+                  <em>&ldquo;AI writes code quickly; knowing what to write takes experience.&rdquo;</em> (<a href="https://grahammorley.dev" target="_blank" rel="noopener noreferrer">grahammorley.dev</a>) When scaffolding, migrations, and codebase tracing collapse from hours to minutes, the real game becomes context discipline, sharp diffs, and independent review &mdash; not blindly spraying unverified code.
                 </p>
               </div>
             </div>
@@ -1959,10 +1965,10 @@ def _render_landing_page(
 
           <hr>
           <section id="architecture" class="essay-anchor" aria-labelledby="s4-heading">
-            <p class="sec-kicker" id="s4">04 // Taking Graham&rsquo;s Blueprint Five Layers Deeper</p>
+            <p class="sec-kicker" id="s4">04 // From Local Harness to Agent OS</p>
             <h2 id="s4-heading">A Single Harness Is Step One. Running a Real Operation Takes an <em>Agent OS</em>.</h2>
             <p>
-              Graham&rsquo;s essays nail why you need a local harness instead of a browser chat box. Once you live inside that workflow across multiple repos, models, and overnight sprints, a deeper problem hits: <em>one agent in one terminal doesn&rsquo;t scale when you&rsquo;re shipping real products.</em> You hit context bloat, silent dropped tasks on compaction, GPU contention, quota burnouts, and cross-repo chaos.
+              Moving from a browser chat box to a local harness is the first big leap. Once you live inside that workflow across multiple repos, models, and overnight sprints, a deeper problem hits: <em>one agent in one terminal doesn&rsquo;t scale when you&rsquo;re shipping real products.</em> You hit context bloat, silent dropped tasks on compaction, GPU contention, quota burnouts, and cross-repo chaos.
             </p>
             <p>
               That is why we built <strong>WolfePack &amp; WolfeDen</strong> &mdash; not another chat wrapper, and not a cloud vendor trap, but a local-first, multi-provider <strong>Agent OS</strong> engineered from 8 years of Airbnb production infrastructure lessons (<em>&ldquo;we provide the Lego blocks, you build the castle&rdquo;</em>).
@@ -2233,30 +2239,47 @@ def _render_founder_page(
     )
     escaped_post_13_route = html.escape(post_13_route, quote=True)
     escaped_post_13_title = html.escape(post_13_title)
+    founder_photo_url = html.escape(_static_asset_url("founder-dion.jpg"), quote=True)
 
     body = f"""
     <section class="founder-hero">
       <div class="container">
         <div class="founder-hero-grid">
           <div class="founder-hero-copy">
-            <span class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>Founder Story &middot; From Airbnb CI/CD to ADLC</span>
-            <h1>Eight Years of Airbnb Production Infrastructure, Reimagined for the <em>Agent Development Lifecycle</em></h1>
+            <span class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>Founder Story &middot; Dion Hagan &middot; Airbnb CI/CD to ADLC</span>
+            <h1>Dion Hagan on Eight Years of Airbnb Infrastructure &mdash; and Building the <em>Agent Development Lifecycle</em></h1>
             <p class="founder-lead">
               Eight years in <strong>Airbnb Production Infrastructure</strong> across CI/CD &amp; DLC
-              taught one durable lesson: the platform, not the heroics, is what ships. Spearheading the
-              migration of thousands of Airbnb microservices onto <strong>Spinnaker</strong> pipelines
-              meant baking validation guardrails into every release &mdash; delivering
-              <em>less babysitting, more confidence</em>. WolfeDen carries that same instinct from
-              Spinnaker into the <strong>Agent Development Lifecycle</strong>.
+              taught <strong>Dion Hagan</strong> one durable lesson: the platform, not the heroics,
+              is what ships. Spearheading the migration of thousands of Airbnb microservices onto
+              <strong>Spinnaker</strong> pipelines &mdash; and later prototyping early AI tooling
+              like <code>spinnaker-mcp</code> and an in-house CLI workflow &mdash; meant baking
+              validation guardrails into every release for <em>less babysitting, more confidence</em>.
+              WolfeDen carries that same instinct from Spinnaker into the
+              <strong>Agent Development Lifecycle</strong>.
             </p>
           </div>
-          <figure class="hero-frame founder-hero-frame">
-            <div class="hero-frame-media">
-              <img src="/assets/blog-13-hero.jpg" alt="Editorial illustration of a bespectacled fox engineer plugging an amber cord into a glowing local engine, set free from a padlocked stormy cloud tower" width="1280" height="720" fetchpriority="high" decoding="async">
+          <figure class="founder-portrait-card">
+            <div class="founder-portrait-media">
+              <img src="{founder_photo_url}" alt="Hugo — Dion Hagan's dog and the muse behind WolfePack, sitting on a lantern-lit cobblestone street at night" width="460" height="460" loading="eager" decoding="async" fetchpriority="high">
+              <div class="founder-paw-wrap">
+                <button type="button" class="founder-paw-btn" aria-label="About Hugo" aria-describedby="hugo-tooltip" aria-expanded="false">
+                  <svg class="founder-paw-icon" viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
+                    <ellipse cx="7" cy="9" rx="2" ry="2.6" transform="rotate(-14 7 9)"/>
+                    <ellipse cx="11" cy="6.2" rx="1.9" ry="2.5" transform="rotate(-4 11 6.2)"/>
+                    <ellipse cx="15.2" cy="6.9" rx="1.9" ry="2.5" transform="rotate(10 15.2 6.9)"/>
+                    <ellipse cx="18.3" cy="10.4" rx="1.8" ry="2.4" transform="rotate(24 18.3 10.4)"/>
+                    <path d="M12.4 11.4c-2.6 0-5.4 2.1-5.4 4.7 0 1.8 1.5 2.9 3.1 2.9.9 0 1.6-.4 2.3-.4s1.4.4 2.3.4c1.6 0 3.1-1.1 3.1-2.9 0-2.6-2.8-4.7-5.4-4.7z"/>
+                  </svg>
+                </button>
+                <div id="hugo-tooltip" class="founder-paw-tooltip" role="tooltip">
+                  Meet Hugo &mdash; my dog and the muse behind WolfePack.
+                </div>
+              </div>
             </div>
-            <figcaption class="hero-frame-caption">
-              <span>Founder Story &middot; CI/CD &rarr; ADLC</span>
-              <span class="caption-badge">Airbnb Production Infrastructure &middot; 8 Years</span>
+            <figcaption class="founder-portrait-caption">
+              <span class="founder-portrait-name">Dion Hagan</span>
+              <span class="founder-portrait-meta">Founder, WolfePack &middot; Ex-Airbnb CI/CD &amp; DLC</span>
             </figcaption>
           </figure>
         </div>
@@ -2273,6 +2296,36 @@ def _render_founder_page(
             <span class="founder-stat-value">CI/CD &rarr; ADLC</span>
             <span class="founder-stat-label">Built-in validation guardrails over babysitting</span>
           </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section founder-inflection-section" aria-labelledby="inflection-heading">
+      <div class="container">
+        <div class="founder-inflection measure">
+          <p class="section-kicker">Origin Story</p>
+          <h2 id="inflection-heading" class="section-title">The Inflection Point: Early AI Tooling at Scale</h2>
+          <p>
+            My interest in building alongside AI started right around when Claude first launched.
+            Seeing how much time engineers still spent translating intent across deployment systems,
+            I began prototyping <code>spinnaker-mcp</code> and followed it shortly after with an
+            in-house CLI workflow &mdash; back when agent-driven command-line tooling was still an
+            early bet.
+          </p>
+          <p>
+            Working inside a mature public company taught me something equally important: enterprises
+            exist to protect reliability, security, and platform cohesion at massive scale.
+            Deliberate guardrails, strict read-only boundaries, and multi-quarter consolidation
+            roadmaps are the right default when thousands of engineers depend on shared
+            infrastructure &mdash; even when they naturally slow down early, experimental tooling.
+          </p>
+          <p>
+            Eventually, the gap between the pace I wanted to explore and the deliberate cadence of
+            enterprise platform work made the choice clear. I left Airbnb grateful for eight years
+            of extraordinary peers and infrastructure craft, and set out to build the fast,
+            guardrail-first local agent studio I wished existed from day one &mdash; co-evolved
+            daily with the WolfePack agents themselves.
+          </p>
         </div>
       </div>
     </section>
@@ -2394,11 +2447,11 @@ def _render_founder_page(
     """
 
     return _render_shell(
-        title="Founder Story — From Airbnb CI/CD & Spinnaker to ADLC & WolfeDen · WolfePack",
+        title="Dion Hagan — Founder Story: From Airbnb CI/CD & Spinnaker to ADLC & WolfeDen · WolfePack",
         description=(
-            "Eight years in Airbnb Production Infrastructure (CI/CD & Spinnaker across thousands of "
-            "microservices) shaped WolfeDen's ADLC command post: confidence over babysitting, "
-            "composable Lego blocks, and putting AI compute power back in solo developers' hands."
+            "Dion Hagan spent eight years in Airbnb Production Infrastructure (CI/CD, Spinnaker, "
+            "and early AI tooling like spinnaker-mcp) before building WolfePack and WolfeDen — a "
+            "fast, guardrail-first local agent studio inspired by Hugo."
         ),
         body_html=body,
         active_nav="founder",
@@ -3398,38 +3451,45 @@ def build_site(
     search_entries.append(
         {
             "type": "page",
-            "title": "Founder Story — From Airbnb CI/CD & Spinnaker to ADLC & WolfeDen",
+            "title": "Dion Hagan — Founder Story: From Airbnb CI/CD & Spinnaker to ADLC & WolfeDen",
             "route": "/founder",
             "slug": "founder",
             "badge": "Founder",
             "category": "Origin & Philosophy",
             "section": "Founder",
-            "reading_time": "4 min read",
+            "reading_time": "5 min read",
             "date": _format_iso_date_label(_DEFAULT_DOC_UPDATED_DATE),
             "summary": (
-                "How eight years in Airbnb Production Infrastructure — CI/CD, Spinnaker pipelines, "
-                "and release guardrails — shaped WolfeDen's Agent Development Lifecycle command post: "
-                "confidence over babysitting, composable Lego blocks, and power back to solo developers."
+                "How Dion Hagan's eight years in Airbnb Production Infrastructure — CI/CD, Spinnaker "
+                "pipelines, and early AI tooling like spinnaker-mcp — led to WolfePack and WolfeDen, "
+                "a fast, guardrail-first local agent studio inspired by Hugo."
             ),
             "headings": [
-                "Eight Years of Airbnb Production Infrastructure, Reimagined for the Agent Development Lifecycle",
+                "Dion Hagan on Eight Years of Airbnb Infrastructure — and Building the Agent Development Lifecycle",
+                "The Inflection Point: Early AI Tooling at Scale",
                 "From Spinnaker Pipelines to the ADLC Command Post",
                 "Three Pillars Carried Over From Production Infrastructure",
                 "Further Reading & Next Steps",
             ],
             "body": (
-                "Founder story: eight years in Airbnb Production Infrastructure across CI/CD and DLC, "
+                "Dion Hagan founder story (WolfePack, WolfeDen, Hugo — my dog and the muse behind "
+                "WolfePack): eight years in Airbnb Production Infrastructure across CI/CD and DLC, "
                 "spearheading the migration of thousands of Airbnb microservices onto Spinnaker "
                 "pipelines with built-in validation guardrails - less babysitting, more confidence. "
-                "How that shaped WolfeDen and the Agent Development Lifecycle (ADLC): isolated git "
-                "worktrees, git-native Beads task graphs, hermetic unit and E2E test tracks, "
-                "read-only Reviewer Pups, 2-strike stop-early escalation, Tier-3 human locks, and the "
-                "Pack Stride operating rhythm. Platform philosophy: we provide the Lego blocks, you "
-                "build the castle. Power taken away from cloud AI compute providers and returned to "
-                "solo developers - hybrid $0 local GPU on RTX 5090 or Mac Studio plus interchangeable "
-                "cloud providers, never chained to one vendor. Further reading: the Forbes Tech "
-                "Council essay The Agent Development Lifecycle Is The New CI/CD and Engineering Blog "
-                "Story 13 on local AI, cloud freedom, and Pack Stride."
+                "Early AI tooling at Airbnb: prototyping spinnaker-mcp and an in-house CLI workflow "
+                "right around when Claude first launched. The Inflection Point: Early AI Tooling at "
+                "Scale — leaving Airbnb grateful for eight years of extraordinary peers and "
+                "infrastructure craft to build a fast, guardrail-first local agent studio co-evolved "
+                "daily with the WolfePack agents themselves. How that shaped WolfeDen and the Agent "
+                "Development Lifecycle (ADLC): isolated git worktrees, git-native Beads task graphs, "
+                "hermetic unit and E2E test tracks, read-only Reviewer Pups, 2-strike stop-early "
+                "escalation, Tier-3 human locks, and the Pack Stride operating rhythm. Platform "
+                "philosophy: we provide the Lego blocks, you build the castle. Power taken away from "
+                "cloud AI compute providers and returned to solo developers - hybrid $0 local GPU on "
+                "RTX 5090 or Mac Studio plus interchangeable cloud providers, never chained to one "
+                "vendor. Further reading: the Forbes Tech Council essay The Agent Development "
+                "Lifecycle Is The New CI/CD and Engineering Blog Story 13 on local AI, cloud freedom, "
+                "and Pack Stride."
             ),
         }
     )
