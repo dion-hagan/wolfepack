@@ -1,0 +1,358 @@
+/* ==========================================================================
+   composer-send-mode.css — Send Now / Send Later composer delivery UI (wp-06a.43 Slice 2)
+   ==========================================================================
+   Companion to js/composer-send-mode.js. Styles the nodes that module injects:
+     .wd-sm-seg / .wd-sm-seg-btn / .wd-sm-cue
+         compact split affordance beside #replySend inside .composer-action-morph
+     .wd-sm-tray ...
+         queued-message tray card inserted above .composer-box: plain-English
+         delivery badges, inline edit row, quick Send Now / Hold toggle and
+         Remove per queued item.
+   Theme parity: every color resolves through a CSS custom property defined on
+   :root (dark) and redefined for light (index.html token block) — this file
+   must contain ZERO color literals so both themes stay in parity by
+   construction. Subtle tints use color-mix() over the token with a plain
+   token/transparent fallback declared first for older engines.
+   Responsive: desktop default, <=1024px (iPad) row wrap, <=600px (phone)
+   compaction with 44px touch targets.
+   tests/test_wp_06a_43_send_now_later_ui.py guards the contract.
+   ========================================================================== */
+
+/* ---- split-mode segmented control (beside the Send button) ---- */
+.wd-sm-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-2);
+  flex-shrink: 0;
+  box-sizing: border-box;
+}
+
+.wd-sm-cue {
+  max-width: 170px;
+  padding: 0 7px 0 5px;
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wd-sm-cue.is-next {
+  color: var(--ok);
+}
+
+.wd-sm-cue.is-held {
+  color: var(--warn);
+}
+
+.wd-sm-seg-btn {
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 650;
+  line-height: 1.5;
+  padding: 2px 10px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  white-space: nowrap;
+  box-sizing: border-box;
+}
+
+.wd-sm-seg-btn:hover {
+  color: var(--text);
+}
+
+.wd-sm-seg-btn:focus-visible {
+  outline: 2px solid var(--claude);
+  outline-offset: 1px;
+}
+
+.wd-sm-seg-btn.is-active {
+  background: var(--surface);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.wd-sm-seg-btn.is-active[data-wd-sm-mode="send_now"] {
+  color: var(--ok);
+}
+
+.wd-sm-seg-btn.is-active[data-wd-sm-mode="send_later"] {
+  color: var(--warn);
+}
+
+/* ---- queued-message tray (above .composer-box) ---- */
+.wd-sm-tray {
+  display: none;
+  flex-direction: column;
+  gap: 5px;
+  margin: 0 0 6px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  font-size: 11.5px;
+  color: var(--muted);
+  box-sizing: border-box;
+}
+
+.wd-sm-tray.is-visible {
+  display: flex;
+}
+
+.wd-sm-tray-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.wd-sm-tray-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 650;
+  color: var(--text);
+}
+
+.wd-sm-tray-counts {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.wd-sm-tray-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.wd-sm-tray-status {
+  font-size: 10.5px;
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+
+.wd-sm-tray-status:empty {
+  display: none;
+}
+
+.wd-sm-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.wd-sm-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg);
+  box-sizing: border-box;
+}
+
+.wd-sm-row.is-editing {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+}
+
+/* ---- plain-English delivery badge ---- */
+.wd-sm-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 650;
+  white-space: nowrap;
+  flex-shrink: 0;
+  box-sizing: border-box;
+}
+
+.wd-sm-badge.is-next {
+  color: var(--ok);
+  background: transparent;
+  background: color-mix(in srgb, var(--ok) 12%, transparent);
+  border-color: var(--border);
+  border-color: color-mix(in srgb, var(--ok) 40%, transparent);
+}
+
+.wd-sm-badge.is-held {
+  color: var(--warn);
+  background: transparent;
+  background: color-mix(in srgb, var(--warn) 12%, transparent);
+  border-color: var(--border);
+  border-color: color-mix(in srgb, var(--warn) 40%, transparent);
+}
+
+.wd-sm-badge.is-busy {
+  color: var(--claude);
+  background: transparent;
+  background: color-mix(in srgb, var(--claude) 12%, transparent);
+  border-color: var(--border);
+  border-color: color-mix(in srgb, var(--claude) 40%, transparent);
+}
+
+.wd-sm-badge.is-muted {
+  color: var(--dim);
+}
+
+.wd-sm-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+
+.wd-sm-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+/* ---- row action pills (Edit / Hold / Send Now / Remove / Refresh) ---- */
+.wd-sm-btn {
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  padding: 1px 7px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  box-sizing: border-box;
+}
+
+.wd-sm-btn:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--claude);
+}
+
+.wd-sm-btn:focus-visible {
+  outline: 2px solid var(--claude);
+  outline-offset: 1px;
+}
+
+.wd-sm-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.wd-sm-btn-toggle.is-hold {
+  color: var(--warn);
+}
+
+.wd-sm-btn-toggle.is-sendnow {
+  color: var(--ok);
+}
+
+.wd-sm-btn-save {
+  color: var(--ok);
+}
+
+.wd-sm-btn-remove {
+  color: var(--danger);
+}
+
+/* ---- inline edit row ---- */
+.wd-sm-edit-input {
+  width: 100%;
+  min-height: 52px;
+  padding: 5px 7px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 11.5px;
+  line-height: 1.5;
+  resize: vertical;
+  box-sizing: border-box;
+}
+
+.wd-sm-edit-input:focus-visible {
+  outline: 2px solid var(--claude);
+  outline-offset: 1px;
+}
+
+.wd-sm-edit-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.wd-sm-edit-error {
+  font-size: 10.5px;
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+
+/* ---- iPad and below: let rows wrap under the action pills ---- */
+@media (max-width: 1024px) {
+  .wd-sm-row {
+    flex-wrap: wrap;
+  }
+  .wd-sm-row .wd-sm-text {
+    flex-basis: 100%;
+    order: 3;
+  }
+  .wd-sm-tray-head {
+    align-items: flex-start;
+  }
+  .wd-sm-cue {
+    max-width: 110px;
+  }
+}
+
+/* ---- phone: compact pills + 44px touch targets ---- */
+@media (max-width: 600px) {
+  .wd-sm-cue {
+    display: none;
+  }
+  .wd-sm-seg-btn {
+    min-height: 44px;
+    padding: 2px 12px;
+    font-size: 11px;
+  }
+  .wd-sm-btn {
+    min-height: 44px;
+    padding: 2px 10px;
+    font-size: 11px;
+    display: inline-flex;
+    align-items: center;
+  }
+  .wd-sm-badge {
+    font-size: 9.5px;
+    padding: 0 5px;
+  }
+  .wd-sm-tray {
+    padding: 6px 8px;
+  }
+}
