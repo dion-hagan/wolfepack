@@ -11,6 +11,8 @@ Zero-dependency Python 3.13 stdlib server (`ThreadingHTTPServer` + `sqlite3`):
     `WAITLIST_WEBHOOK_URL` forwarder
   - `GET /api/waitlist/export` gated by constant-time `WAITLIST_ADMIN_TOKEN` Bearer auth
     (503 when unset, 401 when missing/wrong; JSON or `?format=csv`)
+  - Live commit velocity ticker: `GET /api/ticker`, bounded SSE `GET /api/ticker/stream`,
+    and HMAC-verified `POST /api/github/push-webhook` (privacy-safe: counts & timestamps only)
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ import json
 import mimetypes
 import os
 import pathlib
+import queue
 import re
 import signal
 import sqlite3
@@ -47,10 +50,16 @@ DEFAULT_DB_PATH = pathlib.Path("./data/waitlist.db")
 DEFAULT_SITE_BASE_URL = "https://wolfepack.dev"
 
 MAX_WAITLIST_BODY_BYTES = 8 * 1024
+MAX_WEBHOOK_BODY_BYTES = 512 * 1024
 MAX_EMAIL_LEN = 254
 MAX_ROLE_LEN = 120
 MAX_STACK_LEN = 240
 MAX_RATE_LIMIT_BUCKETS = 4096
+MAX_TICKER_SSE_CLIENTS = 64
+MAX_TICKER_SSE_QUEUE = 16
+MAX_TICKER_DEDUPE_SHAS = 2000
+DEFAULT_TICKER_KEEPALIVE_S = 25.0
+DEFAULT_TICKER_SINCE_ISO = "2026-12-17T04:17:32Z"
 
 # Strict practical email validation (no whitespace, control chars, or consecutive dots)
 _EMAIL_RE = re.compile(
@@ -110,6 +119,56 @@ SECURITY_HEADERS = (
 
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _parse_iso_utc(raw: str | None) -> datetime | None:
+    if not raw or not isinstance(raw, str):
+        return None
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    if cleaned.endswith("Z"):
+        cleaned = cleaned[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(cleaned)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _format_iso_utc(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _normalize_iso_utc(raw: str | None) -> str:
+    dt = _parse_iso_utc(raw)
+    return _format_iso_utc(dt) if dt is not None else ""
+
+
+def _newer_iso_utc(a: str, b: str) -> str:
+    dt_a = _parse_iso_utc(a)
+    dt_b = _parse_iso_utc(b)
+    if dt_a and dt_b:
+        return _format_iso_utc(dt_a if dt_a >= dt_b else dt_b)
+    if dt_a:
+        return _format_iso_utc(dt_a)
+    if dt_b:
+        return _format_iso_utc(dt_b)
+    return utc_now_iso()
+
+
+def compute_commits_per_day(
+    count: int,
+    since_iso: str,
+    now_dt: datetime | None = None,
+) -> float:
+    since_dt = _parse_iso_utc(since_iso) or _parse_iso_utc(DEFAULT_TICKER_SINCE_ISO)
+    assert since_dt is not None
+    ref_dt = now_dt.astimezone(timezone.utc) if now_dt is not None else datetime.now(timezone.utc)
+    elapsed_days = max(1.0, (ref_dt - since_dt).total_seconds() / 86400.0)
+    return round(max(0, int(count)) / elapsed_days, 1)
 
 
 def validate_and_normalize_email(raw: Any) -> str | None:
@@ -273,6 +332,260 @@ class WaitlistStore:
         ]
 
 
+class CommitTickerStore:
+    """Atomic SQLite store for monotonic commit velocity ticker state & SHA dedupe."""
+
+    def __init__(self, db_path: pathlib.Path) -> None:
+        self.db_path = pathlib.Path(db_path)
+        self._lock = threading.Lock()
+        self._init_db()
+
+    def _connect(self) -> sqlite3.Connection:
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(self.db_path), timeout=5.0)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA busy_timeout=5000;")
+        conn.execute("PRAGMA synchronous=NORMAL;")
+        return conn
+
+    def _init_db(self) -> None:
+        with self._lock:
+            with self._connect() as conn:
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS commit_ticker (
+                        id INTEGER PRIMARY KEY CHECK (id = 1),
+                        count INTEGER NOT NULL,
+                        since_iso TEXT NOT NULL,
+                        last_ship_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS commit_ticker_shas (
+                        after_sha TEXT PRIMARY KEY,
+                        seen_at TEXT NOT NULL
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE INDEX IF NOT EXISTS idx_commit_ticker_shas_seen_at
+                        ON commit_ticker_shas (seen_at)
+                    """
+                )
+                conn.commit()
+
+    def _row_to_snapshot(self, row: sqlite3.Row | None) -> dict[str, Any]:
+        if row is None:
+            since_iso = DEFAULT_TICKER_SINCE_ISO
+            return {
+                "count": 0,
+                "since_iso": since_iso,
+                "commits_per_day": compute_commits_per_day(0, since_iso),
+                "last_ship_at": since_iso,
+            }
+        count = max(0, int(row["count"]))
+        since_iso = _normalize_iso_utc(str(row["since_iso"])) or DEFAULT_TICKER_SINCE_ISO
+        last_ship_at = _normalize_iso_utc(str(row["last_ship_at"])) or since_iso
+        ship_dt = _parse_iso_utc(last_ship_at)
+        now_dt = datetime.now(timezone.utc)
+        ref_dt = ship_dt if (ship_dt is not None and ship_dt > now_dt) else now_dt
+        return {
+            "count": count,
+            "since_iso": since_iso,
+            "commits_per_day": compute_commits_per_day(count, since_iso, now_dt=ref_dt),
+            "last_ship_at": last_ship_at,
+        }
+
+    def apply_seed(self, seed: dict[str, Any]) -> dict[str, Any]:
+        """Apply a build-time seed monotonically so redeploys never regress the count."""
+        seed_count = max(0, int(seed.get("count", 0)))
+        seed_since = _normalize_iso_utc(seed.get("since_iso")) or DEFAULT_TICKER_SINCE_ISO
+        seed_last_ship = _normalize_iso_utc(seed.get("last_ship_at")) or seed_since
+        now_iso = utc_now_iso()
+
+        with self._lock:
+            with self._connect() as conn:
+                existing = conn.execute(
+                    "SELECT count, since_iso, last_ship_at FROM commit_ticker WHERE id = 1"
+                ).fetchone()
+                if existing is None:
+                    conn.execute(
+                        "INSERT INTO commit_ticker (id, count, since_iso, last_ship_at, updated_at) "
+                        "VALUES (1, ?, ?, ?, ?)",
+                        (seed_count, seed_since, seed_last_ship, now_iso),
+                    )
+                else:
+                    merged_count = max(int(existing["count"]), seed_count)
+                    merged_since = _normalize_iso_utc(str(existing["since_iso"])) or seed_since
+                    merged_last_ship = _newer_iso_utc(str(existing["last_ship_at"]), seed_last_ship)
+                    conn.execute(
+                        "UPDATE commit_ticker "
+                        "SET count = ?, since_iso = ?, last_ship_at = ?, updated_at = ? "
+                        "WHERE id = 1",
+                        (merged_count, merged_since, merged_last_ship, now_iso),
+                    )
+                conn.commit()
+                row = conn.execute(
+                    "SELECT count, since_iso, last_ship_at FROM commit_ticker WHERE id = 1"
+                ).fetchone()
+        return self._row_to_snapshot(row)
+
+    def get_snapshot(self) -> dict[str, Any]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT count, since_iso, last_ship_at FROM commit_ticker WHERE id = 1"
+            ).fetchone()
+        return self._row_to_snapshot(row)
+
+    def record_push(
+        self,
+        *,
+        after_sha: str,
+        delta: int,
+        shipped_at: str,
+    ) -> tuple[bool, bool, dict[str, Any]]:
+        """Atomically dedupe `after_sha` and increment commit count on main pushes.
+
+        Returns `(incremented, duplicate, snapshot)`.
+        """
+        norm_sha = (after_sha or "").strip().lower()
+        norm_ts = _normalize_iso_utc(shipped_at) or utc_now_iso()
+        safe_delta = max(0, int(delta))
+
+        with self._lock:
+            with self._connect() as conn:
+                existing = conn.execute(
+                    "SELECT count, since_iso, last_ship_at FROM commit_ticker WHERE id = 1"
+                ).fetchone()
+                if existing is None:
+                    conn.execute(
+                        "INSERT INTO commit_ticker (id, count, since_iso, last_ship_at, updated_at) "
+                        "VALUES (1, 0, ?, ?, ?)",
+                        (DEFAULT_TICKER_SINCE_ISO, DEFAULT_TICKER_SINCE_ISO, norm_ts),
+                    )
+                    existing = conn.execute(
+                        "SELECT count, since_iso, last_ship_at FROM commit_ticker WHERE id = 1"
+                    ).fetchone()
+
+                if norm_sha and safe_delta > 0:
+                    seen = conn.execute(
+                        "SELECT 1 FROM commit_ticker_shas WHERE after_sha = ?",
+                        (norm_sha,),
+                    ).fetchone()
+                    if seen is not None:
+                        return False, True, self._row_to_snapshot(existing)
+                    conn.execute(
+                        "INSERT INTO commit_ticker_shas (after_sha, seen_at) VALUES (?, ?)",
+                        (norm_sha, norm_ts),
+                    )
+                    total_shas = int(
+                        conn.execute("SELECT COUNT(*) FROM commit_ticker_shas").fetchone()[0]
+                    )
+                    if total_shas > MAX_TICKER_DEDUPE_SHAS:
+                        excess = total_shas - MAX_TICKER_DEDUPE_SHAS
+                        conn.execute(
+                            "DELETE FROM commit_ticker_shas WHERE after_sha IN ("
+                            "SELECT after_sha FROM commit_ticker_shas ORDER BY seen_at ASC LIMIT ?"
+                            ")",
+                            (excess,),
+                        )
+
+                incremented = False
+                if safe_delta > 0:
+                    new_count = max(0, int(existing["count"])) + safe_delta
+                    new_last_ship = _newer_iso_utc(str(existing["last_ship_at"]), norm_ts)
+                    conn.execute(
+                        "UPDATE commit_ticker SET count = ?, last_ship_at = ?, updated_at = ? "
+                        "WHERE id = 1",
+                        (new_count, new_last_ship, norm_ts),
+                    )
+                    incremented = True
+
+                conn.commit()
+                updated = conn.execute(
+                    "SELECT count, since_iso, last_ship_at FROM commit_ticker WHERE id = 1"
+                ).fetchone()
+        return incremented, False, self._row_to_snapshot(updated)
+
+
+class TickerSSEHub:
+    """Bounded thread-safe SSE fan-out hub for live commit ticker updates."""
+
+    def __init__(
+        self,
+        *,
+        max_clients: int = MAX_TICKER_SSE_CLIENTS,
+        queue_size: int = MAX_TICKER_SSE_QUEUE,
+    ) -> None:
+        self.max_clients = max(1, int(max_clients))
+        self.queue_size = max(1, int(queue_size))
+        self._lock = threading.Lock()
+        self._subscribers: set[queue.Queue[str | None]] = set()
+        self._closed = threading.Event()
+
+    def is_closed(self) -> bool:
+        return self._closed.is_set()
+
+    def subscriber_count(self) -> int:
+        with self._lock:
+            return len(self._subscribers)
+
+    def subscribe(self) -> queue.Queue[str | None] | None:
+        with self._lock:
+            if self._closed.is_set() or len(self._subscribers) >= self.max_clients:
+                return None
+            q: queue.Queue[str | None] = queue.Queue(maxsize=self.queue_size)
+            self._subscribers.add(q)
+            return q
+
+    def unsubscribe(self, q: queue.Queue[str | None]) -> None:
+        with self._lock:
+            self._subscribers.discard(q)
+
+    def broadcast(self, event_name: str, payload: dict[str, Any]) -> int:
+        frame = f"event: {event_name}\ndata: {json.dumps(payload, separators=(',', ':'), ensure_ascii=False)}\n\n"
+        delivered = 0
+        with self._lock:
+            subs = list(self._subscribers)
+        for q in subs:
+            try:
+                q.put_nowait(frame)
+                delivered += 1
+            except queue.Full:
+                try:
+                    q.get_nowait()
+                except queue.Empty:
+                    pass
+                try:
+                    q.put_nowait(frame)
+                    delivered += 1
+                except queue.Full:
+                    pass
+        return delivered
+
+    def close_all(self) -> None:
+        self._closed.set()
+        with self._lock:
+            subs = list(self._subscribers)
+        for q in subs:
+            try:
+                q.put_nowait(None)
+            except queue.Full:
+                try:
+                    q.get_nowait()
+                except queue.Empty:
+                    pass
+                try:
+                    q.put_nowait(None)
+                except queue.Full:
+                    pass
+
+
 def forward_waitlist_webhook(
     webhook_url: str,
     payload: dict[str, Any],
@@ -313,6 +626,9 @@ class SiteConfig:
     site_base_url: str = ""
     admin_token: str = ""
     webhook_url: str = ""
+    github_webhook_secret: str = ""
+    ticker_max_sse_clients: int = MAX_TICKER_SSE_CLIENTS
+    ticker_keepalive_s: float = DEFAULT_TICKER_KEEPALIVE_S
     rate_limit_max: int = 5
     rate_limit_window_s: float = 60.0
     export_rate_limit_max: int = 30
@@ -329,6 +645,9 @@ class WolfePackHTTPServer(ThreadingHTTPServer):
         self.config = config
         self.dist_root = config.dist_dir.resolve()
         self.store = WaitlistStore(config.db_path)
+        self.ticker_store = CommitTickerStore(config.db_path)
+        self._apply_ticker_seed()
+        self.ticker_hub = TickerSSEHub(max_clients=config.ticker_max_sse_clients)
         self.rate_limiter = SlidingWindowRateLimiter(
             max_requests=config.rate_limit_max,
             window_seconds=config.rate_limit_window_s,
@@ -349,6 +668,43 @@ class WolfePackHTTPServer(ThreadingHTTPServer):
         self._effective_base_bytes = self.effective_base_url.encode("utf-8")
         self._log_lock = threading.Lock()
         super().__init__(server_address, WolfePackRequestHandler)
+
+    def _apply_ticker_seed(self) -> None:
+        seed_file = self.dist_root / "ticker-seed.json"
+        if not seed_file.is_file():
+            self.ticker_store.apply_seed({"count": 0, "since_iso": DEFAULT_TICKER_SINCE_ISO})
+            return
+        try:
+            seed_data = json.loads(seed_file.read_text(encoding="utf-8"))
+            if isinstance(seed_data, dict):
+                self.ticker_store.apply_seed(seed_data)
+                return
+        except (OSError, ValueError, TypeError):
+            pass
+        self.ticker_store.apply_seed({"count": 0, "since_iso": DEFAULT_TICKER_SINCE_ISO})
+
+    def ticker_payload(self, *, delta: int | None = None) -> dict[str, Any]:
+        snap = self.ticker_store.get_snapshot()
+        payload: dict[str, Any] = {
+            "ok": True,
+            "count": snap["count"],
+            "since_iso": snap["since_iso"],
+            "commits_per_day": snap["commits_per_day"],
+            "last_ship_at": snap["last_ship_at"],
+            "live": True,
+            "webhook_armed": bool(self.config.github_webhook_secret.strip()),
+        }
+        if delta is not None:
+            payload["delta"] = int(delta)
+        return payload
+
+    def shutdown(self) -> None:
+        self.ticker_hub.close_all()
+        super().shutdown()
+
+    def server_close(self) -> None:
+        self.ticker_hub.close_all()
+        super().server_close()
 
     def _load_manifest_meta(self) -> tuple[dict[str, int], str]:
         manifest_file = self.dist_root / "manifest.json"
@@ -758,6 +1114,198 @@ class WolfePackRequestHandler(BaseHTTPRequestHandler):
             },
         )
 
+    def _handle_ticker_get(self, *, head_only: bool = False) -> None:
+        self._send_json(
+            HTTPStatus.OK,
+            self.server.ticker_payload(),
+            head_only=head_only,
+        )
+
+    def _handle_ticker_stream(self, *, head_only: bool = False) -> None:
+        if head_only:
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache, no-store")
+            self.send_header("X-Accel-Buffering", "no")
+            for h_name, h_val in SECURITY_HEADERS:
+                self.send_header(h_name, h_val)
+            self.end_headers()
+            return
+
+        sub_q = self.server.ticker_hub.subscribe()
+        if sub_q is None:
+            self._send_json(
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                {"ok": False, "error": "stream_capacity_reached"},
+                extra_headers={"Retry-After": "30"},
+            )
+            return
+
+        self.close_connection = True
+        try:
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache, no-store")
+            self.send_header("X-Accel-Buffering", "no")
+            self.send_header("Connection", "keep-alive")
+            for h_name, h_val in SECURITY_HEADERS:
+                self.send_header(h_name, h_val)
+            self.end_headers()
+
+            initial_payload = self.server.ticker_payload()
+            snapshot_frame = (
+                "event: snapshot\ndata: "
+                + json.dumps(initial_payload, separators=(",", ":"), ensure_ascii=False)
+                + "\n\n"
+            )
+            self.wfile.write(snapshot_frame.encode("utf-8"))
+            self.wfile.flush()
+
+            keepalive_s = max(0.05, float(self.server.config.ticker_keepalive_s))
+            while not self.server.ticker_hub.is_closed():
+                try:
+                    frame = sub_q.get(timeout=keepalive_s)
+                except queue.Empty:
+                    frame = ": keepalive\n\n"
+                if frame is None:
+                    break
+                self.wfile.write(frame.encode("utf-8"))
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            pass
+        finally:
+            self.server.ticker_hub.unsubscribe(sub_q)
+
+    def _handle_github_push_webhook(self) -> None:
+        secret = self.server.config.github_webhook_secret.strip()
+        if not secret:
+            self._send_json(
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                {"ok": False, "error": "webhook_unconfigured"},
+            )
+            return
+
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"ok": False, "error": "invalid_content_length"},
+            )
+            return
+
+        if length < 0:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"ok": False, "error": "invalid_content_length"},
+            )
+            return
+        if length > MAX_WEBHOOK_BODY_BYTES:
+            self._send_json(
+                HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                {"ok": False, "error": "payload_too_large"},
+            )
+            return
+
+        raw_body = self.rfile.read(length)
+        sig_header = (self.headers.get("X-Hub-Signature-256") or "").strip()
+        expected_sig = (
+            "sha256="
+            + hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+        )
+        if not sig_header.startswith("sha256=") or not hmac.compare_digest(
+            sig_header, expected_sig
+        ):
+            self._send_json(
+                HTTPStatus.UNAUTHORIZED,
+                {"ok": False, "error": "invalid_signature"},
+            )
+            return
+
+        try:
+            payload = json.loads(raw_body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"ok": False, "error": "invalid_json"},
+            )
+            return
+
+        if not isinstance(payload, dict):
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"ok": False, "error": "invalid_payload"},
+            )
+            return
+
+        event_name = (self.headers.get("X-GitHub-Event") or "push").strip().lower()
+        if event_name == "ping":
+            self._send_json(HTTPStatus.OK, {"ok": True, "event": "ping"})
+            return
+        if event_name != "push":
+            self._send_json(
+                HTTPStatus.OK,
+                {"ok": True, "ignored": True, "reason": "unsupported_event"},
+            )
+            return
+
+        ref = payload.get("ref")
+        if ref != "refs/heads/main":
+            self._send_json(
+                HTTPStatus.OK,
+                {"ok": True, "ignored": True, "reason": "non_main_branch"},
+            )
+            return
+
+        deleted = bool(payload.get("deleted"))
+        raw_after = payload.get("after")
+        after_sha = raw_after.strip().lower() if isinstance(raw_after, str) else ""
+        if after_sha and (len(after_sha) > 64 or not re.fullmatch(r"[0-9a-f]+", after_sha)):
+            after_sha = ""
+
+        commits = payload.get("commits")
+        if deleted:
+            delta = 0
+        elif isinstance(commits, list) and len(commits) > 0:
+            delta = len(commits)
+        elif after_sha and after_sha != ("0" * 40):
+            delta = 1
+        else:
+            delta = 0
+
+        ts = utc_now_iso()
+        incremented, duplicate, _ = self.server.ticker_store.record_push(
+            after_sha=after_sha,
+            delta=delta,
+            shipped_at=ts,
+        )
+        if duplicate:
+            resp = self.server.ticker_payload()
+            resp["duplicate"] = True
+            self._send_json(HTTPStatus.OK, resp)
+            return
+
+        if incremented:
+            event_payload = self.server.ticker_payload(delta=delta)
+            self.server.ticker_hub.broadcast("commit", event_payload)
+            # Privacy-safe structured log: counts & timestamps only, never commit metadata.
+            self.server.emit_structured_log(
+                {
+                    "event": "COMMIT_TICKER_PUSH",
+                    "count": event_payload["count"],
+                    "delta": delta,
+                    "last_ship_at": event_payload["last_ship_at"],
+                    "ts": ts,
+                }
+            )
+            self._send_json(HTTPStatus.OK, event_payload)
+            return
+
+        resp = self.server.ticker_payload()
+        resp["ignored"] = True
+        resp["reason"] = "no_commits"
+        self._send_json(HTTPStatus.OK, resp)
+
     def do_GET(self) -> None:  # noqa: N802
         self._dispatch_read(head_only=False)
 
@@ -770,14 +1318,24 @@ class WolfePackRequestHandler(BaseHTTPRequestHandler):
         if path == "/healthz":
             self._handle_healthz(head_only=head_only)
             return
+        if path == "/api/ticker":
+            self._handle_ticker_get(head_only=head_only)
+            return
+        if path == "/api/ticker/stream":
+            self._handle_ticker_stream(head_only=head_only)
+            return
         if path == "/api/waitlist/export":
             query = urllib.parse.parse_qs(parsed.query)
             self._handle_waitlist_export(query, head_only=head_only)
             return
         if path.startswith("/api/"):
+            method_only_paths = {"/api/waitlist", "/api/github/push-webhook"}
             self._send_json(
-                HTTPStatus.METHOD_NOT_ALLOWED if path == "/api/waitlist" else HTTPStatus.NOT_FOUND,
-                {"ok": False, "error": "method_not_allowed" if path == "/api/waitlist" else "not_found"},
+                HTTPStatus.METHOD_NOT_ALLOWED if path in method_only_paths else HTTPStatus.NOT_FOUND,
+                {
+                    "ok": False,
+                    "error": "method_not_allowed" if path in method_only_paths else "not_found",
+                },
                 head_only=head_only,
             )
             return
@@ -787,6 +1345,9 @@ class WolfePackRequestHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlsplit(self.path)
         if parsed.path == "/api/waitlist":
             self._handle_waitlist_post()
+            return
+        if parsed.path == "/api/github/push-webhook":
+            self._handle_github_push_webhook()
             return
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "not_found"})
 
@@ -807,6 +1368,9 @@ def create_server(
     site_base_url: str | None = None,
     admin_token: str | None = None,
     webhook_url: str | None = None,
+    github_webhook_secret: str | None = None,
+    ticker_max_sse_clients: int | None = None,
+    ticker_keepalive_s: float | None = None,
     rate_limit_max: int | None = None,
     rate_limit_window_s: float | None = None,
     trust_proxy_headers: bool | None = None,
@@ -829,6 +1393,21 @@ def create_server(
     )
     resolved_webhook = (
         webhook_url if webhook_url is not None else os.environ.get("WAITLIST_WEBHOOK_URL", "")
+    )
+    resolved_gh_secret = (
+        github_webhook_secret
+        if github_webhook_secret is not None
+        else os.environ.get("GITHUB_WEBHOOK_SECRET", "")
+    )
+    resolved_sse_cap = (
+        ticker_max_sse_clients
+        if ticker_max_sse_clients is not None
+        else max(1, int(os.environ.get("TICKER_MAX_SSE_CLIENTS", str(MAX_TICKER_SSE_CLIENTS))))
+    )
+    resolved_keepalive_s = (
+        ticker_keepalive_s
+        if ticker_keepalive_s is not None
+        else max(0.05, float(os.environ.get("TICKER_KEEPALIVE_S", str(DEFAULT_TICKER_KEEPALIVE_S))))
     )
     resolved_rl_max = (
         rate_limit_max
@@ -859,6 +1438,9 @@ def create_server(
         site_base_url=resolved_base_url,
         admin_token=resolved_token,
         webhook_url=resolved_webhook,
+        github_webhook_secret=resolved_gh_secret,
+        ticker_max_sse_clients=resolved_sse_cap,
+        ticker_keepalive_s=resolved_keepalive_s,
         rate_limit_max=resolved_rl_max,
         rate_limit_window_s=resolved_rl_win,
         trust_proxy_headers=resolved_trust_proxy,

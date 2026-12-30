@@ -621,6 +621,256 @@
     });
   }
 
+  function initCommitTicker() {
+    var root = document.getElementById("commit-ticker");
+    if (!root) return;
+
+    var odometerEl = root.querySelector("[data-ticker-odometer]");
+    var deltaEl = root.querySelector("[data-ticker-delta]");
+    var cadenceEl = root.querySelector("[data-ticker-cadence]");
+    var lastShipEl = root.querySelector("[data-ticker-last-ship-el]");
+
+    var currentCount = parseInt(root.getAttribute("data-ticker-count") || "0", 10);
+    if (!Number.isFinite(currentCount) || currentCount < 0) currentCount = 0;
+
+    var deltaTimer = null;
+    var flareTimer = null;
+    var pollTimer = null;
+    var reconnectTimer = null;
+    var connectDelayTimer = null;
+    var reconnectDelayMs = 5000;
+    var es = null;
+    var pageClosed = false;
+
+    function formatLocalShipTime(isoStr) {
+      if (!isoStr) return "";
+      var dt = new Date(isoStr);
+      if (Number.isNaN(dt.getTime())) return "";
+      try {
+        return new Intl.DateTimeFormat(undefined, {
+          month: "short",
+          day: "numeric",
+          hour: "numeric",
+          minute: "2-digit",
+          timeZoneName: "short",
+        }).format(dt);
+      } catch (_err) {
+        return dt.toLocaleString();
+      }
+    }
+
+    function updateShipTime(isoStr) {
+      if (!isoStr || !lastShipEl) return;
+      var formatted = formatLocalShipTime(isoStr);
+      if (formatted) {
+        lastShipEl.textContent = formatted;
+        lastShipEl.setAttribute("datetime", isoStr);
+        root.setAttribute("data-ticker-last-ship", isoStr);
+      }
+    }
+
+    function renderDigits(nextCount, animateChanged) {
+      if (!odometerEl) return;
+      var prevStr = String(currentCount);
+      var nextStr = String(nextCount);
+      var maxLen = Math.max(prevStr.length, nextStr.length);
+      var prevPadded = prevStr.padStart(maxLen, " ");
+      var nextPadded = nextStr.padStart(maxLen, " ");
+
+      var frag = document.createDocumentFragment();
+      for (var i = 0; i < nextPadded.length; i += 1) {
+        var ch = nextPadded.charAt(i);
+        if (ch === " ") continue;
+        var span = document.createElement("span");
+        span.className = "ticker-digit";
+        span.setAttribute("data-digit", ch);
+        span.textContent = ch;
+        if (animateChanged && prevPadded.charAt(i) !== ch) {
+          span.classList.add("is-rolling");
+        }
+        frag.appendChild(span);
+      }
+      odometerEl.textContent = "";
+      odometerEl.appendChild(frag);
+    }
+
+    function triggerFlareAndBadge(delta) {
+      root.classList.remove("is-flaring");
+      void root.offsetWidth;
+      root.classList.add("is-flaring");
+      if (flareTimer) window.clearTimeout(flareTimer);
+      flareTimer = window.setTimeout(function () {
+        root.classList.remove("is-flaring");
+      }, 1100);
+
+      if (deltaEl && delta > 0) {
+        deltaEl.textContent = "+" + String(delta) + " SHIPPED";
+        deltaEl.hidden = false;
+        deltaEl.classList.remove("is-visible");
+        void deltaEl.offsetWidth;
+        deltaEl.classList.add("is-visible");
+        if (deltaTimer) window.clearTimeout(deltaTimer);
+        deltaTimer = window.setTimeout(function () {
+          deltaEl.classList.remove("is-visible");
+          deltaEl.hidden = true;
+        }, 4200);
+      }
+    }
+
+    function applyTickerData(payload, isLiveCommit) {
+      if (!payload || typeof payload.count !== "number" || !Number.isFinite(payload.count)) {
+        return;
+      }
+      var nextCount = Math.floor(payload.count);
+      if (nextCount < currentCount) return;
+
+      var diff = nextCount - currentCount;
+      var delta = typeof payload.delta === "number" && payload.delta > 0
+        ? Math.floor(payload.delta)
+        : diff;
+
+      if (diff > 0) {
+        renderDigits(nextCount, true);
+        currentCount = nextCount;
+        root.setAttribute("data-ticker-count", String(currentCount));
+        if (isLiveCommit && delta > 0) {
+          triggerFlareAndBadge(delta);
+        }
+      } else if (isLiveCommit && delta > 0) {
+        triggerFlareAndBadge(delta);
+      }
+
+      if (typeof payload.commits_per_day === "number" && Number.isFinite(payload.commits_per_day)) {
+        var cadStr = payload.commits_per_day.toFixed(1);
+        root.setAttribute("data-ticker-cadence", cadStr);
+        if (cadenceEl) cadenceEl.textContent = "~" + cadStr + "/day";
+      }
+      if (typeof payload.last_ship_at === "string" && payload.last_ship_at) {
+        updateShipTime(payload.last_ship_at);
+      }
+    }
+
+    function pollTicker() {
+      if (pageClosed || typeof window.fetch !== "function") return;
+      window.fetch("/api/ticker", {
+        cache: "no-store",
+        headers: { Accept: "application/json" },
+      })
+        .then(function (resp) {
+          if (!resp.ok) return null;
+          return resp.json();
+        })
+        .then(function (data) {
+          if (data && data.ok) {
+            applyTickerData(data, false);
+          }
+        })
+        .catch(function () {});
+    }
+
+    function startPolling() {
+      root.classList.add("is-polling");
+      root.setAttribute("data-ticker-transport", "poll");
+      if (pollTimer) return;
+      pollTimer = window.setInterval(pollTicker, 60000);
+    }
+
+    function stopPolling() {
+      root.classList.remove("is-polling");
+      if (pollTimer) {
+        window.clearInterval(pollTimer);
+        pollTimer = null;
+      }
+    }
+
+    function scheduleReconnect() {
+      if (pageClosed || reconnectTimer) return;
+      var delay = reconnectDelayMs;
+      reconnectDelayMs = Math.min(60000, reconnectDelayMs * 2);
+      reconnectTimer = window.setTimeout(function () {
+        reconnectTimer = null;
+        connectStream();
+      }, delay);
+    }
+
+    function connectStream() {
+      if (pageClosed || typeof window.EventSource !== "function") {
+        startPolling();
+        return;
+      }
+      if (es) {
+        es.close();
+        es = null;
+      }
+      try {
+        es = new window.EventSource("/api/ticker/stream");
+      } catch (_err) {
+        startPolling();
+        scheduleReconnect();
+        return;
+      }
+
+      es.addEventListener("snapshot", function (ev) {
+        stopPolling();
+        reconnectDelayMs = 5000;
+        root.setAttribute("data-ticker-transport", "sse");
+        try {
+          applyTickerData(JSON.parse(ev.data), false);
+        } catch (_err) {}
+      });
+
+      es.addEventListener("commit", function (ev) {
+        stopPolling();
+        reconnectDelayMs = 5000;
+        root.setAttribute("data-ticker-transport", "sse");
+        try {
+          applyTickerData(JSON.parse(ev.data), true);
+        } catch (_err) {}
+      });
+
+      es.onerror = function () {
+        if (es) {
+          es.close();
+          es = null;
+        }
+        startPolling();
+        scheduleReconnect();
+      };
+    }
+
+    // Immediately upgrade the initial baked-in UTC fallback to viewer local timezone.
+    updateShipTime(root.getAttribute("data-ticker-last-ship") || "");
+    root.setAttribute("data-ticker-transport", "init");
+
+    // Defer SSE open slightly past window load so initial paint and idle checks stay snappy.
+    function armStream() {
+      if (pageClosed) return;
+      connectDelayTimer = window.setTimeout(function () {
+        connectDelayTimer = null;
+        connectStream();
+      }, 650);
+    }
+
+    if (document.readyState === "complete") {
+      armStream();
+    } else {
+      window.addEventListener("load", armStream, { once: true });
+    }
+
+    window.addEventListener("pagehide", function () {
+      pageClosed = true;
+      if (connectDelayTimer) window.clearTimeout(connectDelayTimer);
+      if (reconnectTimer) window.clearTimeout(reconnectTimer);
+      if (pollTimer) window.clearInterval(pollTimer);
+      if (deltaTimer) window.clearTimeout(deltaTimer);
+      if (flareTimer) window.clearTimeout(flareTimer);
+      if (es) {
+        es.close();
+        es = null;
+      }
+    });
+  }
+
   document.addEventListener("DOMContentLoaded", function () {
     initTheme();
     initMobileNav();
@@ -630,5 +880,6 @@
     initManifestoToc();
     initSiteSearch();
     initFounderPawTooltip();
+    initCommitTicker();
   });
 })();

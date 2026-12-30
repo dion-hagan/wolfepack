@@ -61,3 +61,7 @@ services:
         scope: RUN_TIME
         type: SECRET
         value: ""
+      - key: GITHUB_WEBHOOK_SECRET
+        scope: RUN_TIME
+        type: SECRET
+        value: ""

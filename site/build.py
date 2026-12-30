@@ -29,6 +29,7 @@ import os
 import pathlib
 import re
 import shutil
+import subprocess
 import sys
 import unicodedata
 import urllib.parse
@@ -44,6 +45,8 @@ DEFAULT_STATIC_DIR = pathlib.Path(__file__).resolve().parent / "static"
 DEFAULT_CONCEPTS_DIR = pathlib.Path(__file__).resolve().parent / "concepts"
 DEFAULT_OUT_DIR = pathlib.Path(__file__).resolve().parent / "dist"
 DEFAULT_SITE_BASE_URL = "https://wolfepack.dev"
+DEFAULT_TICKER_BASELINE_PATH = pathlib.Path(__file__).resolve().parent / "ticker-baseline.json"
+DEFAULT_TICKER_SINCE_ISO = "2026-12-17T04:17:32Z"
 
 # Deterministic publication dates (ISO YYYY-MM-DD) so builds inside Docker without .git
 # remain reproducible for SEO metadata, sitemap <lastmod>, and RSS <pubDate>.
@@ -1778,9 +1781,184 @@ _DEFAULT_HERO_POST_ROUTE = (
 )
 
 
+def _normalize_iso_utc(raw: str | None) -> str:
+    """Parse an ISO-8601 timestamp (including offsets) and format as UTC `YYYY-MM-DDTHH:MM:SSZ`."""
+    if not raw or not isinstance(raw, str):
+        return ""
+    cleaned = raw.strip()
+    if not cleaned:
+        return ""
+    if cleaned.endswith("Z"):
+        cleaned = cleaned[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(cleaned)
+    except ValueError:
+        return ""
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    else:
+        dt = dt.astimezone(timezone.utc)
+    return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _parse_iso_utc_dt(raw: str | None) -> datetime | None:
+    norm = _normalize_iso_utc(raw)
+    if not norm:
+        return None
+    return datetime.fromisoformat(norm[:-1] + "+00:00")
+
+
+def _compute_commits_per_day(count: int, since_iso: str, last_ship_at: str = "") -> float:
+    since_dt = _parse_iso_utc_dt(since_iso) or _parse_iso_utc_dt(DEFAULT_TICKER_SINCE_ISO)
+    now_dt = datetime.now(timezone.utc)
+    ship_dt = _parse_iso_utc_dt(last_ship_at)
+    ref_dt = ship_dt if (ship_dt is not None and ship_dt > now_dt) else now_dt
+    assert since_dt is not None
+    elapsed_days = max(1.0, (ref_dt - since_dt).total_seconds() / 86400.0)
+    return round(max(0, int(count)) / elapsed_days, 1)
+
+
+def _format_utc_ship_fallback(iso_utc: str) -> str:
+    dt = _parse_iso_utc_dt(iso_utc)
+    if dt is None:
+        return "recently"
+    return f"{dt.strftime('%b')} {dt.day}, {dt.strftime('%H:%M')} UTC"
+
+
+def _newer_iso_utc(a: str, b: str) -> str:
+    dt_a = _parse_iso_utc_dt(a)
+    dt_b = _parse_iso_utc_dt(b)
+    if dt_a and dt_b:
+        return dt_a.strftime("%Y-%m-%dT%H:%M:%SZ") if dt_a >= dt_b else dt_b.strftime("%Y-%m-%dT%H:%M:%SZ")
+    if dt_a:
+        return dt_a.strftime("%Y-%m-%dT%H:%M:%SZ")
+    if dt_b:
+        return dt_b.strftime("%Y-%m-%dT%H:%M:%SZ")
+    return ""
+
+
+def _compute_ticker_seed(
+    *,
+    baseline_path: pathlib.Path | None = DEFAULT_TICKER_BASELINE_PATH,
+    base_count_override: int | None = None,
+) -> dict[str, Any]:
+    """Compute monotonic commit ticker seed from git metadata, checked-in baseline, and env override."""
+    baseline_count = 0
+    since_iso = DEFAULT_TICKER_SINCE_ISO
+    baseline_last_ship = ""
+
+    if baseline_path is not None and pathlib.Path(baseline_path).is_file():
+        try:
+            raw_data = json.loads(pathlib.Path(baseline_path).read_text(encoding="utf-8"))
+            if isinstance(raw_data, dict):
+                baseline_count = max(0, int(raw_data.get("count", 0)))
+                cand_since = _normalize_iso_utc(raw_data.get("since_iso"))
+                if cand_since:
+                    since_iso = cand_since
+                baseline_last_ship = _normalize_iso_utc(raw_data.get("last_ship_at"))
+        except (OSError, ValueError, TypeError):
+            pass
+
+    git_count = 0
+    git_last_ship = ""
+    try:
+        cnt_proc = subprocess.run(
+            ["git", "rev-list", "--count", "HEAD"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if cnt_proc.returncode == 0 and cnt_proc.stdout.strip().isdigit():
+            git_count = int(cnt_proc.stdout.strip())
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+
+    try:
+        ts_proc = subprocess.run(
+            ["git", "log", "-1", "--format=%cI", "HEAD"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if ts_proc.returncode == 0:
+            git_last_ship = _normalize_iso_utc(ts_proc.stdout.strip())
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+    override_count = 0
+    if base_count_override is not None:
+        override_count = max(0, int(base_count_override))
+    else:
+        env_raw = os.environ.get("TICKER_BASE_COUNT", "").strip()
+        if env_raw:
+            try:
+                override_count = max(0, int(env_raw))
+            except ValueError:
+                pass
+
+    count = max(git_count, baseline_count, override_count)
+    last_ship_at = _newer_iso_utc(git_last_ship, baseline_last_ship) or since_iso
+    return {
+        "count": count,
+        "since_iso": since_iso,
+        "last_ship_at": last_ship_at,
+    }
+
+
+def _render_commit_ticker(ticker_seed: dict[str, Any]) -> str:
+    count = max(0, int(ticker_seed.get("count", 0)))
+    since_iso = _normalize_iso_utc(ticker_seed.get("since_iso")) or DEFAULT_TICKER_SINCE_ISO
+    last_ship_at = _normalize_iso_utc(ticker_seed.get("last_ship_at")) or since_iso
+    commits_per_day = _compute_commits_per_day(count, since_iso, last_ship_at)
+    digits_html = "".join(
+        f'<span class="ticker-digit" data-digit="{html.escape(ch, quote=True)}">{html.escape(ch)}</span>'
+        for ch in str(count)
+    )
+    fallback_ship = _format_utc_ship_fallback(last_ship_at)
+    return (
+        f'<div class="commit-ticker" id="commit-ticker" '
+        f'role="region" aria-label="Live repository commit velocity" '
+        f'data-ticker-count="{count}" '
+        f'data-ticker-since="{html.escape(since_iso, quote=True)}" '
+        f'data-ticker-last-ship="{html.escape(last_ship_at, quote=True)}" '
+        f'data-ticker-cadence="{commits_per_day:.1f}">'
+        f'<span class="ticker-flare" aria-hidden="true"></span>'
+        f'<div class="ticker-primary">'
+        f'<span class="ticker-live" title="Streaming main branch pushes">'
+        f'<span class="ticker-dot" aria-hidden="true"></span>'
+        f'<span>LIVE &middot; MAIN</span>'
+        f'</span>'
+        f'<span class="ticker-count-group">'
+        f'<span class="ticker-odometer" data-ticker-odometer aria-live="polite" aria-atomic="true">{digits_html}</span>'
+        f'<span class="ticker-unit">commits</span>'
+        f'</span>'
+        f'<span class="ticker-delta-badge" data-ticker-delta aria-live="polite" hidden></span>'
+        f'</div>'
+        f'<div class="ticker-metrics">'
+        f'<span class="ticker-metric"><span class="ticker-metric-key">vel</span> '
+        f'<span class="ticker-cadence" data-ticker-cadence>~{commits_per_day:.1f}/day</span></span>'
+        f'<span class="ticker-sep" aria-hidden="true">|</span>'
+        f'<span class="ticker-metric"><span class="ticker-metric-key">ship</span> '
+        f'<time class="ticker-last-ship" data-ticker-last-ship-el datetime="{html.escape(last_ship_at, quote=True)}">'
+        f'{html.escape(fallback_ship)}</time></span>'
+        f'</div>'
+        f'</div>'
+    )
+
+
 def _render_landing_page(
-    posts: list[BlogPost], docs: list[DocPage], *, base_url: str = DEFAULT_SITE_BASE_URL
+    posts: list[BlogPost],
+    docs: list[DocPage],
+    *,
+    base_url: str = DEFAULT_SITE_BASE_URL,
+    ticker_seed: dict[str, Any] | None = None,
 ) -> str:
+    resolved_ticker = ticker_seed if ticker_seed is not None else _compute_ticker_seed()
+    ticker_html = _render_commit_ticker(resolved_ticker)
     # Curate 6 signature stories covering local sovereignty, vision, local GPU, speed, and context savings
     featured_numbers = ("13", "10", "12", "06", "02", "01")
     post_by_num = {p.number: p for p in posts}
@@ -1839,6 +2017,8 @@ def _render_landing_page(
             <span class="meta-providers">Claude Code <span class="meta-sep">&middot;</span> Gemini / Antigravity <span class="meta-sep">&middot;</span> Codex CLI <span class="meta-sep">&middot;</span> OpenRouter</span>
           </div>
         </div>
+
+        {ticker_html}
 
         <div class="hero-actions">
           <a class="btn btn-primary" href="#early-access">Join Early Access Community &rarr;</a>
@@ -3363,6 +3543,8 @@ def build_site(
     concepts_dir: pathlib.Path = DEFAULT_CONCEPTS_DIR,
     out_dir: pathlib.Path = DEFAULT_OUT_DIR,
     base_url: str | None = None,
+    ticker_baseline_path: pathlib.Path | None = DEFAULT_TICKER_BASELINE_PATH,
+    ticker_base_count: int | None = None,
 ) -> BuildResult:
     """Compile `docs/wiki/` + `site/concepts/` + `site/static/` into a self-contained static `out_dir`."""
     wiki_dir = pathlib.Path(wiki_dir)
@@ -3428,6 +3610,7 @@ def build_site(
         "/favicon.ico",
         "/apple-touch-icon.png",
         "/manifest.json",
+        "/ticker-seed.json",
         "/search-index.json",
         "/sitemap.xml",
         "/robots.txt",
@@ -3435,10 +3618,24 @@ def build_site(
     }
     search_entries: list[dict[str, Any]] = []
 
+    ticker_seed = _compute_ticker_seed(
+        baseline_path=ticker_baseline_path,
+        base_count_override=ticker_base_count,
+    )
+    _write_text(
+        out_dir / "ticker-seed.json",
+        json.dumps(ticker_seed, indent=2) + "\n",
+    )
+
     # Landing page
     _write_text(
         out_dir / "index.html",
-        _render_landing_page(posts, docs, base_url=resolved_base_url),
+        _render_landing_page(
+            posts,
+            docs,
+            base_url=resolved_base_url,
+            ticker_seed=ticker_seed,
+        ),
     )
     pages_written += 1
 
@@ -3708,6 +3905,18 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Canonical site base URL (defaults to SITE_BASE_URL env var or https://wolfepack.dev)",
     )
+    parser.add_argument(
+        "--ticker-baseline",
+        type=pathlib.Path,
+        default=DEFAULT_TICKER_BASELINE_PATH,
+        help="Path to checked-in ticker baseline JSON file",
+    )
+    parser.add_argument(
+        "--ticker-base-count",
+        type=int,
+        default=None,
+        help="Optional minimum commit ticker count override (also reads TICKER_BASE_COUNT env)",
+    )
     args = parser.parse_args(argv)
 
     result = build_site(
@@ -3716,12 +3925,21 @@ def main(argv: list[str] | None = None) -> int:
         concepts_dir=args.concepts_dir,
         out_dir=args.out_dir,
         base_url=args.base_url,
+        ticker_baseline_path=args.ticker_baseline,
+        ticker_base_count=args.ticker_base_count,
     )
+    ticker_count = 0
+    try:
+        ticker_count = int(
+            json.loads((result.out_dir / "ticker-seed.json").read_text(encoding="utf-8")).get("count", 0)
+        )
+    except (OSError, ValueError, TypeError):
+        pass
     print(
         f"Built WolfePack site -> {result.out_dir} "
         f"({len(result.posts)} posts, {len(result.docs)} docs, "
         f"{len(result.concepts)} concepts, {len(result.assets)} assets, "
-        f"{result.pages_written} HTML pages, base_url={result.base_url})"
+        f"{result.pages_written} HTML pages, ticker={ticker_count}, base_url={result.base_url})"
     )
     return 0
 
