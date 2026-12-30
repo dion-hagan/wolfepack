@@ -592,11 +592,41 @@ def sync_remote_nodes_registry(
     return target
 
 
+MACOS_TAILSCALE_CANDIDATES: tuple[str, ...] = (
+    "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+    "/opt/homebrew/bin/tailscale",
+    "/usr/local/bin/tailscale",
+)
+
+
+def tailscale_not_found_message(ts_bin: str) -> str:
+    """Build an actionable LanNodeError message when the Tailscale CLI is missing."""
+    return (
+        f"tailscale CLI not found ('{ts_bin}'). Ensure Tailscale is installed and on PATH "
+        f"(on macOS, {MACOS_TAILSCALE_CANDIDATES[0]} is also checked)."
+    )
+
+
+def find_tailscale_bin(*, platform: Optional[str] = None) -> str:
+    """Resolve the tailscale CLI via PATH, falling back to standard macOS locations."""
+    on_path = shutil.which("tailscale")
+    if on_path:
+        return on_path
+    if (platform or sys.platform) == "darwin":
+        for cand in MACOS_TAILSCALE_CANDIDATES:
+            try:
+                if os.path.isfile(cand) and os.access(cand, os.X_OK):
+                    return cand
+            except OSError:
+                continue
+    return "tailscale"
+
+
 def detect_tailscale_ipv4() -> Optional[str]:
     """Best-effort Tailscale IPv4 detection via `tailscale ip -4` (shell=False)."""
     try:
         proc = subprocess.run(
-            ["tailscale", "ip", "-4"],
+            [find_tailscale_bin(), "ip", "-4"],
             capture_output=True,
             text=True,
             timeout=3,
@@ -1240,6 +1270,7 @@ def cmd_token_send(args: argparse.Namespace) -> int:
             f"no token found for {auth_env}. Run `lan-node.py token generate` first."
         )
     fp = token_fingerprint(token)
+    ts_bin = find_tailscale_bin()
     if args.dry_run:
         payload = {
             "ok": True,
@@ -1248,7 +1279,7 @@ def cmd_token_send(args: argparse.Namespace) -> int:
             "env_name": auth_env,
             "source": source,
             "fingerprint": fp,
-            "command": ["tailscale", "file", "cp", "<temp-0600-payload>", f"{peer}:"],
+            "command": [ts_bin, "file", "cp", "<temp-0600-payload>", f"{peer}:"],
         }
         _emit(
             payload,
@@ -1284,14 +1315,17 @@ def cmd_token_send(args: argparse.Namespace) -> int:
                 os.fsync(fh.fileno())
             except OSError:
                 pass
-        proc = subprocess.run(
-            ["tailscale", "file", "cp", str(tmp_path), f"{peer}:"],
-            capture_output=True,
-            text=True,
-            timeout=20,
-            shell=False,
-            check=False,
-        )
+        try:
+            proc = subprocess.run(
+                [ts_bin, "file", "cp", str(tmp_path), f"{peer}:"],
+                capture_output=True,
+                text=True,
+                timeout=20,
+                shell=False,
+                check=False,
+            )
+        except FileNotFoundError as exc:
+            raise LanNodeError(tailscale_not_found_message(ts_bin)) from exc
         if proc.returncode != 0:
             err = redact_secrets((proc.stderr or proc.stdout or "").strip(), token)
             raise LanNodeError(
@@ -1369,20 +1403,24 @@ def cmd_token_import(args: argparse.Namespace) -> int:
                     [f"[lan-node] token import dry-run source=tailscale-file-get env={auth_env}"],
                 )
                 return EXIT_OK
+            ts_bin = find_tailscale_bin()
             transient_dir = pathlib.Path(tempfile.mkdtemp(prefix="wolfepack-taildrop-in-"))
             if os.name != "nt":
                 try:
                     os.chmod(transient_dir, 0o700)
                 except OSError:
                     pass
-            proc = subprocess.run(
-                ["tailscale", "file", "get", str(transient_dir)],
-                capture_output=True,
-                text=True,
-                timeout=20,
-                shell=False,
-                check=False,
-            )
+            try:
+                proc = subprocess.run(
+                    [ts_bin, "file", "get", str(transient_dir)],
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                    shell=False,
+                    check=False,
+                )
+            except FileNotFoundError as exc:
+                raise LanNodeError(tailscale_not_found_message(ts_bin)) from exc
             if proc.returncode != 0:
                 err = (proc.stderr or proc.stdout or "").strip()
                 raise LanNodeError(
