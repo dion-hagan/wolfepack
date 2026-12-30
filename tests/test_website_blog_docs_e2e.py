@@ -765,6 +765,36 @@ def test_playwright_blog_docs_e2e_full_matrix(
                         assert page.locator(".story-card").count() == EXPECTED_POST_COUNT
                         _assert_no_broken_images_or_overflow(page, "desktop-blog-index")
 
+                        # /blog renders Story 23 first and sorts cards newest-first per section
+                        first_cat = page.locator(".story-card .story-cat").first.inner_text()
+                        assert first_cat.startswith("23 ·"), (
+                            f"Expected Story 23 as the first /blog card, got {first_cat!r}"
+                        )
+                        section_cards = page.evaluate(
+                            """() => Array.from(document.querySelectorAll('[data-filter-section]')).map(sec => ({
+                                key: sec.getAttribute('data-filter-section'),
+                                cards: Array.from(sec.querySelectorAll('.story-card')).map(card => ({
+                                    cat: (card.querySelector('.story-cat') || {}).textContent || '',
+                                    date: (card.querySelector('.story-date') || {}).getAttribute('datetime') || '',
+                                })),
+                            }))"""
+                        )
+                        assert len(section_cards) == 3
+                        section_top_keys: list[tuple[str, int, str]] = []
+                        for sec in section_cards:
+                            card_keys: list[tuple[str, int, str]] = []
+                            for c in sec["cards"]:
+                                m = re.match(r"^(\d+)\s*·", c["cat"].strip())
+                                assert m, f"Unexpected story-cat text in {sec['key']}: {c['cat']!r}"
+                                card_keys.append((c["date"], int(m.group(1)), m.group(1)))
+                            assert card_keys == sorted(card_keys, reverse=True), (
+                                f"Section {sec['key']!r} not sorted newest-first: {card_keys}"
+                            )
+                            section_top_keys.append(card_keys[0])
+                        assert section_top_keys == sorted(section_top_keys, reverse=True), (
+                            f"Blog sections not sorted newest-first: {section_top_keys}"
+                        )
+
                         # Instant search across blog & docs
                         search_input = page.locator("[data-site-search]")
                         search_input.fill("RTX 5090")

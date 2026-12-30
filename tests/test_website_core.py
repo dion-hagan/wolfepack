@@ -34,6 +34,7 @@ import sys
 import threading
 import urllib.error
 import urllib.request
+import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any
@@ -410,6 +411,135 @@ def test_landing_featured_stories_leads_with_post_13(built_dist: pathlib.Path) -
     assert POST_13_ROUTE in cards[0], "Post 13 must lead the Featured Stories grid"
     assert "Owning Your Own Engine" in cards[0]
     assert "13 ·" in cards[0]
+
+
+def test_blog_index_rss_and_wiki_ordered_newest_first(built_dist: pathlib.Path) -> None:
+    def _mk_post(num: str, published_date: str, section: str = "Case Studies") -> Any:
+        return site_build.BlogPost(
+            number=num,
+            slug=f"story-{num}",
+            route=f"/blog/story-{num}",
+            title=f"Story {num}",
+            section=section,
+            category="Engineering",
+            reading_time="5 min read",
+            summary=f"Summary {num}",
+            hero_image="/assets/blog-index-hero.jpg",
+            diagram_image="",
+            source_file=f"Story-{num}.md",
+            published_date=published_date,
+        )
+
+    # 1. Helper sorts dates descending, numeric tie-breaks past 99, and missing dates last
+    sample_posts = [
+        _mk_post("09", "2026-12-29"),
+        _mk_post("100", "2026-12-29"),
+        _mk_post("23", "2026-12-29"),
+        _mk_post("99", "2026-12-29"),
+        _mk_post("14", "2026-12-21"),
+        _mk_post("01", ""),
+        _mk_post("bonus", "2026-12-29"),
+    ]
+    sorted_nums = [p.number for p in site_build._sort_blog_posts_newest_first(sample_posts)]
+    assert sorted_nums == ["100", "99", "23", "09", "bonus", "14", "01"]
+
+    # 2. /blog/index.html renders Story 23 first, sections newest-first, filter pills aligned
+    blog_html = (built_dist / "blog" / "index.html").read_text(encoding="utf-8")
+    sections = re.findall(
+        r'<section class="section" data-filter-section="([^"]+)">(.*?)</section>',
+        blog_html,
+        flags=re.S,
+    )
+    assert len(sections) == 3, f"expected 3 blog sections, got {len(sections)}"
+
+    pill_keys = [
+        k for k in re.findall(r'data-filter-pill="([^"]+)"', blog_html) if k != "all"
+    ]
+    assert pill_keys == [sec_key for sec_key, _ in sections]
+
+    section_keys: list[tuple[str, int, str]] = []
+    first_card_seen: str | None = None
+    for sec_key, sec_html in sections:
+        cards = re.findall(r'<article class="story-card".*?</article>', sec_html, flags=re.S)
+        assert cards, f"section {sec_key!r} rendered no story cards"
+        card_keys: list[tuple[str, int, str]] = []
+        for card in cards:
+            num_m = re.search(r'<span class="story-cat">(\d+)\s*·', card)
+            dt_m = re.search(r'<time class="story-date" datetime="([^"]*)"', card)
+            assert num_m and dt_m, f"missing number/date metadata in card: {card[:200]}"
+            if first_card_seen is None:
+                first_card_seen = num_m.group(1)
+            card_keys.append((dt_m.group(1), int(num_m.group(1)), num_m.group(1)))
+        assert card_keys == sorted(card_keys, reverse=True), (
+            f"section {sec_key!r} not sorted newest-first: {card_keys}"
+        )
+        section_keys.append(card_keys[0])
+
+    assert first_card_seen == "23", f"Story 23 must render first on /blog, got {first_card_seen}"
+    assert section_keys == sorted(section_keys, reverse=True), (
+        f"blog sections not sorted newest-first: {section_keys}"
+    )
+
+    # 3. Built RSS feed /blog/feed.xml orders Story 23 first & uses numeric tie-breaks
+    manifest = json.loads((built_dist / "manifest.json").read_text(encoding="utf-8"))
+    route_to_num = {
+        f"https://wolfepack.dev{p['route']}": (p["published_date"], int(p["number"]))
+        for p in manifest["posts"]
+    }
+    feed_root = ET.fromstring((built_dist / "blog" / "feed.xml").read_text(encoding="utf-8"))
+    feed_links = [item.findtext("link") or "" for item in feed_root.findall("./channel/item")]
+    assert len(feed_links) == EXPECTED_POST_COUNT
+    feed_order = [route_to_num[link] for link in feed_links]
+    assert feed_order[0][1] == 23, f"RSS feed must lead with Story 23, got {feed_order[0]}"
+    assert feed_order == sorted(feed_order, reverse=True), (
+        f"RSS feed not sorted newest-first: {feed_order}"
+    )
+
+    # Synthetic RSS test verifying numeric ordering past 99
+    synth_rss = site_build._render_rss_feed_xml(
+        [
+            _mk_post("09", "2026-12-29"),
+            _mk_post("23", "2026-12-29"),
+            _mk_post("99", "2026-12-29"),
+            _mk_post("100", "2026-12-29"),
+        ],
+        base_url="https://wolfepack.dev",
+    )
+    synth_titles = [
+        item.findtext("title") for item in ET.fromstring(synth_rss).findall("./channel/item")
+    ]
+    assert synth_titles == ["Story 100", "Story 99", "Story 23", "Story 09"]
+
+    # 4. docs/wiki/Blog.md lists stories newest-first within each section
+    blog_md = (WIKI_DIR / "Blog.md").read_text(encoding="utf-8")
+    wiki_sections: dict[str, list[int]] = {}
+    current_sec: str | None = None
+    for line in blog_md.splitlines():
+        sec_m = re.match(r"^##\s+(.+)$", line.strip())
+        if sec_m:
+            current_sec = sec_m.group(1).strip()
+            wiki_sections[current_sec] = []
+            continue
+        post_m = re.match(r"^###\s+(\d+)\s+·\s+\[", line.strip())
+        if post_m and current_sec is not None:
+            wiki_sections[current_sec].append(int(post_m.group(1)))
+
+    assert wiki_sections["Engineering Case Studies & Benchmarks"] == list(range(23, 13, -1))
+    assert wiki_sections["Vision & Philosophy"] == list(range(13, 9, -1))
+    assert wiki_sections["Stories From Our `v1.2.0` Engineering Sprint"] == list(range(9, 0, -1))
+
+    # 5. docs/wiki/_Sidebar.md lists Engineering Blog bullets 23 -> 01
+    sidebar_md = (WIKI_DIR / "_Sidebar.md").read_text(encoding="utf-8")
+    sidebar_lines = sidebar_md.splitlines()
+    idx = sidebar_lines.index("- [Blog Index](Blog)") + 1
+    sidebar_nums: list[int] = []
+    while idx < len(sidebar_lines):
+        m = re.match(r"^\s*-\s+\[(\d+)\s+·\s+", sidebar_lines[idx])
+        if not m:
+            break
+        sidebar_nums.append(int(m.group(1)))
+        idx += 1
+    assert sidebar_nums == list(range(23, 0, -1))
 
 
 # ---------------------------------------------------------------------------
