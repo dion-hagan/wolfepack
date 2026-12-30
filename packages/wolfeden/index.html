@@ -34,6 +34,7 @@
 <link rel="stylesheet" href="/css/hue-lights-panel.css">
 <link rel="stylesheet" href="/css/lan-compute-nodes.css">
 <link rel="stylesheet" href="/css/live-checklists.css">
+<link rel="stylesheet" href="/css/reply-indicators.css">
 <script>
 /* Apply saved theme and layout mode before first paint so WolfeDen never flashes. */
 (function () {
@@ -26816,6 +26817,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
 <script src="/js/responsive-shell.js"></script>
 <script src="/js/shift-continuity.js"></script>
 <script src="/js/live-checklists.js"></script>
+<script src="/js/reply-indicators.js"></script>
 <script src="/js/hue-lights-panel.js"></script>
 <script src="/js/lan-compute-nodes.js"></script>
 <script defer src="/js/sidebar-impeccable-polish.js"></script>
@@ -46630,14 +46632,12 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     const steps = Array.isArray(state.liveSteps) ? state.liveSteps : [];
     if (!steps.length || !el.threadInner) return;
     const _lc = (typeof window !== "undefined" && window.WolfeDenLiveChecklists) ? window.WolfeDenLiveChecklists : null;
-    const _allDone = _lc && typeof _lc.summarizeStepCounts === "function" && _lc.summarizeStepCounts(steps, Boolean(finalizeInProgress)).allDone;
-    const card = document.createElement("div");
-    card.className = "live-steps-card anchored" + (_allDone ? " is-complete" : "");
-    card.innerHTML = buildStepsCardInnerHtml(steps, Boolean(finalizeInProgress));
-    const anchor = state.liveStepsAnchorEl;
-    if (anchor && anchor.parentNode === el.threadInner) {
-      anchor.insertAdjacentElement("afterend", card);
+    if (_lc && typeof _lc.anchorStepsCard === "function") {
+      _lc.anchorStepsCard({ doc: document, threadInner: el.threadInner, threadItems: state.threadItems, steps: steps, finalizeInProgress: Boolean(finalizeInProgress), escFn: esc });
     } else {
+      const card = document.createElement("div");
+      card.className = "live-steps-card anchored";
+      card.innerHTML = buildStepsCardInnerHtml(steps, Boolean(finalizeInProgress));
       el.threadInner.appendChild(card);
     }
     state.liveSteps = [];
@@ -47104,6 +47104,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
             toggleBtn.textContent = isOpen ? "Hide" : "Details";
           });
         }
+        if (window.WolfeDenReplyIndicators) { window.WolfeDenReplyIndicators.attachReplyIndicator(div, item, msgIdx, state.threadItems, el.threadInner, document); }
         el.threadInner.appendChild(div);
         return;
       }
@@ -47111,6 +47112,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
       const div = document.createElement("div");
       div.className = "msg-user";
       div.setAttribute("data-msg-index", String(msgIdx));
+      if (window.WolfeDenReplyIndicators) { window.WolfeDenReplyIndicators.stampMsgId(div, item); }
       div.innerHTML =
         '<div class="msg-role"><span class="msg-role-left">' + (window.WolfeDenEmojiPfp ? window.WolfeDenEmojiPfp.renderUserAvatarHtml() : "") + '<span class="msg-sender-name">You</span></span><span class="msg-role-right"><span class="ts">' + esc(fmtLocalMessageTime(item.timestamp)) + '</span></span></div>' +
         renderMarkdown(stripDecisionTurnPrefixes(item.text || "") || (item.text || ""));
@@ -47135,6 +47137,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
         : '<div class="msg-role"><span class="msg-role-left"><span class="msg-avatar fam-' + esc(fam) + '">' + esc(famLetter) + '</span><span class="msg-sender-name" title="' + esc(modelTooltip(rawMod)) + '">' + esc(displayModelLabel(rawMod)) + '</span></span><span class="msg-role-right"><span class="ts">' + esc(fmtClock(item.timestamp)) + '</span></span></div>';
       div.innerHTML = roleHtml + renderMarkdown(item.text || "", { messageTs: parseItemTs(item.timestamp) });
       div.querySelector(".msg-role-right").appendChild(makeCopyBtn(item.text || ""));
+      if (window.WolfeDenReplyIndicators) { window.WolfeDenReplyIndicators.attachReplyIndicator(div, item, msgIdx, state.threadItems, el.threadInner, document); }
       el.threadInner.appendChild(div);
       return;
     }

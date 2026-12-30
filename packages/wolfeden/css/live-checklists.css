@@ -8,6 +8,7 @@
    ========================================================================== */
 
 .live-steps-card {
+  box-sizing: border-box;
   position: relative;
   border: 1px solid var(--border);
   border-radius: 12px;
@@ -19,11 +20,53 @@
   gap: 8px;
 }
 
+.thread-progress-dock {
+  box-sizing: border-box;
+  position: sticky;
+  bottom: 8px;
+  z-index: 6;
+  max-width: 920px;
+  width: 100%;
+  margin: 12px auto 4px;
+}
+
+.thread-progress-dock .live-steps-card {
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
 .live-steps-card.anchored {
   max-width: 920px;
-  margin: 8px 0 10px;
+  width: 100%;
+  margin: 10px 0 8px;
   background: rgba(255, 255, 255, 0.02);
   box-shadow: none;
+}
+
+@media (max-width: 1024px) {
+  .thread-progress-dock {
+    bottom: 6px;
+    margin: 10px auto 4px;
+  }
+  .live-steps-card {
+    padding: 9px 12px 10px;
+  }
+}
+
+@media (max-width: 600px) {
+  .thread-progress-dock {
+    bottom: 4px;
+    margin: 8px auto 2px;
+  }
+  .live-steps-card {
+    padding: 8px 10px 9px;
+    border-radius: 10px;
+    gap: 6px;
+  }
+  .live-step-row {
+    font-size: 12.5px;
+    gap: 7px;
+  }
 }
 
 .live-steps-card.is-complete {
