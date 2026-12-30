@@ -33,6 +33,7 @@
 <link rel="stylesheet" href="/css/mobile-companion-settings.css">
 <link rel="stylesheet" href="/css/hue-lights-panel.css">
 <link rel="stylesheet" href="/css/lan-compute-nodes.css">
+<link rel="stylesheet" href="/css/live-checklists.css">
 <script>
 /* Apply saved theme and layout mode before first paint so WolfeDen never flashes. */
 (function () {
@@ -26814,6 +26815,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
 <script src="/js/mobile-companion-settings.js"></script>
 <script src="/js/responsive-shell.js"></script>
 <script src="/js/shift-continuity.js"></script>
+<script src="/js/live-checklists.js"></script>
 <script src="/js/hue-lights-panel.js"></script>
 <script src="/js/lan-compute-nodes.js"></script>
 <script defer src="/js/sidebar-impeccable-polish.js"></script>
@@ -46415,29 +46417,29 @@ html[data-layout="team-den"] .inbox-routine-toggle {
       durMs = group.overrideDurationMs;
     }
     const durTxt = formatWorkDuration(durMs);
+    const _lcWg = (typeof window !== "undefined" && window.WolfeDenLiveChecklists) ? window.WolfeDenLiveChecklists : null;
     if (group.pendingTools > 0 && !group.settledStopped) {
       group.pulseEl.style.display = "inline-block";
-      group.labelEl.textContent = durTxt ? ("Working for " + durTxt + "…") : "Working…";
     } else {
       group.pulseEl.style.display = "none";
-      if (group.toolCount === 0 && group.skillCount === 0 && group.thoughtCount > 0) {
-        group.labelEl.textContent = durTxt
-          ? ("Thought for " + durTxt)
-          : ("Thought" + (group.thoughtCount > 1 ? " (" + group.thoughtCount + ")" : ""));
+    }
+    if (_lcWg && typeof _lcWg.formatWorkGroupDetailsLabel === "function") {
+      const fmt = _lcWg.formatWorkGroupDetailsLabel(group, durTxt);
+      group.labelEl.textContent = fmt.label;
+      group.metaEl.textContent = fmt.meta;
+      if (group.rootEl && group.rootEl.classList) group.rootEl.classList.toggle("is-muted-disclosure", Boolean(fmt.isMuted));
+    } else {
+      if (group.pendingTools > 0 && !group.settledStopped) {
+        group.labelEl.textContent = durTxt ? ("Working for " + durTxt + "…") : "Working…";
       } else {
-        group.labelEl.textContent = durTxt ? ("Worked for " + durTxt) : "Worked";
+        const totalSt = (group.toolCount || 0) + (group.skillCount || 0) + (group.thoughtCount || 0);
+        group.labelEl.textContent = totalSt > 0 ? ("Details · " + totalSt + (totalSt === 1 ? " step" : " steps")) : "Details";
       }
+      const parts = [];
+      if (durTxt && !(group.pendingTools > 0 && !group.settledStopped)) parts.push(durTxt);
+      if (group.errorCount > 0) parts.push(group.errorCount + (group.errorCount === 1 ? " error" : " errors"));
+      group.metaEl.textContent = parts.length ? ("· " + parts.join(" · ")) : "";
     }
-    const parts = [];
-    if (group.toolCount > 0) parts.push(group.toolCount + (group.toolCount === 1 ? " tool" : " tools"));
-    if (group.skillCount > 0) parts.push(group.skillCount + (group.skillCount === 1 ? " skill" : " skills"));
-    if (group.thoughtCount > 0 && (group.toolCount > 0 || group.skillCount > 0)) {
-      parts.push(group.thoughtCount + (group.thoughtCount === 1 ? " thought" : " thoughts"));
-    }
-    if (group.errorCount > 0) {
-      parts.push(group.errorCount + (group.errorCount === 1 ? " error" : " errors"));
-    }
-    group.metaEl.textContent = parts.length ? ("· " + parts.join(" · ")) : "";
     group.metaEl.className = "work-group-meta" + (group.errorCount > 0 ? " err" : "");
     renderWorkGroupSkills(group);
   }
@@ -46609,6 +46611,10 @@ html[data-layout="team-den"] .inbox-routine-toggle {
   }
 
   function buildStepsCardInnerHtml(steps, finalizeInProgress) {
+    const _lc = (typeof window !== "undefined" && window.WolfeDenLiveChecklists) ? window.WolfeDenLiveChecklists : null;
+    if (_lc && typeof _lc.buildStepsCardHtml === "function") {
+      return _lc.buildStepsCardHtml(steps, finalizeInProgress, esc);
+    }
     let html = "";
     for (const st of steps) {
       const effSt = (finalizeInProgress && st.status === "in_progress") ? "done" : st.status;
@@ -46623,8 +46629,10 @@ html[data-layout="team-den"] .inbox-routine-toggle {
   function anchorLiveStepsInline(finalizeInProgress) {
     const steps = Array.isArray(state.liveSteps) ? state.liveSteps : [];
     if (!steps.length || !el.threadInner) return;
+    const _lc = (typeof window !== "undefined" && window.WolfeDenLiveChecklists) ? window.WolfeDenLiveChecklists : null;
+    const _allDone = _lc && typeof _lc.summarizeStepCounts === "function" && _lc.summarizeStepCounts(steps, Boolean(finalizeInProgress)).allDone;
     const card = document.createElement("div");
-    card.className = "live-steps-card anchored";
+    card.className = "live-steps-card anchored" + (_allDone ? " is-complete" : "");
     card.innerHTML = buildStepsCardInnerHtml(steps, Boolean(finalizeInProgress));
     const anchor = state.liveStepsAnchorEl;
     if (anchor && anchor.parentNode === el.threadInner) {
@@ -46639,6 +46647,8 @@ html[data-layout="team-den"] .inbox-routine-toggle {
   }
 
   function stepStatusIconHtml(status) {
+    const _lc = (typeof window !== "undefined" && window.WolfeDenLiveChecklists) ? window.WolfeDenLiveChecklists : null;
+    if (_lc && typeof _lc.stepStatusIconHtml === "function") return _lc.stepStatusIconHtml(status);
     if (status === "in_progress") {
       return '<span class="live-step-ico" title="In progress"><span class="step-ico-active"><span></span><span></span><span></span><span></span></span></span>';
     }
@@ -46689,7 +46699,9 @@ html[data-layout="team-den"] .inbox-routine-toggle {
 
     let html = "";
     if (hasSteps) {
-      html += '<div class="live-steps-card">' + buildStepsCardInnerHtml(steps, false) + '</div>';
+      const _lcDock = (typeof window !== "undefined" && window.WolfeDenLiveChecklists) ? window.WolfeDenLiveChecklists : null;
+      const _dockDone = _lcDock && typeof _lcDock.summarizeStepCounts === "function" && _lcDock.summarizeStepCounts(steps, false).allDone;
+      html += '<div class="live-steps-card' + (_dockDone ? " is-complete" : "") + '">' + buildStepsCardInnerHtml(steps, false) + '</div>';
     }
     if (showFocus) {
       const label = focusTxt || (steps.find(function (x) { return x.status === "in_progress"; }) || {}).activeForm || (steps.find(function (x) { return x.status === "in_progress"; }) || {}).title || "Working...";
@@ -46783,6 +46795,27 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     }
     if (toolNorm === "update_focus" && inp.focus) {
       setLiveFocus(inp.focus, tsMs, true, "explicit");
+      return;
+    }
+    if (toolNorm === "update_plan") {
+      const _lcPlan = (typeof window !== "undefined" && window.WolfeDenLiveChecklists) ? window.WolfeDenLiveChecklists : null;
+      const parsedPlan = (_lcPlan && typeof _lcPlan.parseUpdatePlanSteps === "function") ? _lcPlan.parseUpdatePlanSteps(inp) : null;
+      if (Array.isArray(parsedPlan)) {
+        state.liveSteps = parsedPlan;
+        if (workGroupRootEl) state.liveStepsAnchorEl = workGroupRootEl;
+        const active = state.liveSteps.find(function (x) { return x.status === "in_progress"; });
+        if (active && (active.activeForm || active.title).trim()) {
+          setLiveFocus(active.activeForm || active.title, tsMs, true, "step");
+        } else {
+          state.liveFocusExplicit = false;
+          if (state.liveFocusSource === "step") {
+            state.liveFocus = "";
+            state.liveFocusSource = "";
+            state.liveFocusSince = null;
+            state.liveFocusTs = Math.max(state.liveFocusTs || 0, tsMs);
+          }
+        }
+      }
       return;
     }
     if (toolNorm === "todowrite") {
@@ -46882,6 +46915,7 @@ html[data-layout="team-den"] .inbox-routine-toggle {
         if (state.drawerOpen && state.drawerTab === "terminal") renderDrawerTerminal();
       }
       const card = item.tool_use_id ? state.toolCards.get(item.tool_use_id) : null;
+      if (card && card.suppressed) return;
       if (card) {
         card.stateEl.className = "tool-state " + (item.is_error ? "err" : "ok");
         card.stateEl.textContent = item.is_error ? "Error" : "Done";
@@ -47135,6 +47169,18 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     }
 
     if (item.kind === "tool_use") {
+      const _lcMeta = (typeof window !== "undefined" && window.WolfeDenLiveChecklists) ? window.WolfeDenLiveChecklists : null;
+      const _toolNormMeta = String(item.name || "").replace(/^default_api:/i, "").trim().toLowerCase();
+      const _isProgressMeta = _lcMeta && typeof _lcMeta.isProgressMetaTool === "function"
+        ? _lcMeta.isProgressMetaTool(item.name)
+        : (_toolNormMeta === "update_steps" || _toolNormMeta === "update_focus" || _toolNormMeta === "todowrite" || _toolNormMeta === "taskcreate" || _toolNormMeta === "taskupdate" || _toolNormMeta === "update_plan");
+      if (_isProgressMeta) {
+        const _metaAnchor = state.activeWorkGroup ? state.activeWorkGroup.rootEl : (el.threadInner ? el.threadInner.lastElementChild : null);
+        ingestProgressToolItem(item, _metaAnchor);
+        if (item.tool_use_id) state.toolCards.set(item.tool_use_id, { suppressed: true });
+        renderThreadProgressDock();
+        return;
+      }
       const group = ensureWorkGroup(parseItemTs(item.timestamp));
       ingestProgressToolItem(item, group.rootEl);
       const skillName = (typeof item.skill_name === "string" && item.skill_name.trim()) ? item.skill_name.trim() : "";

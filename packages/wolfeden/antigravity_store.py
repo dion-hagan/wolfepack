@@ -248,6 +248,215 @@ def _basename(path_val):
     return norm.rsplit("/", 1)[-1] or path_val
 
 
+_BEAD_ID_TOKEN_RE = re.compile(r"\b([a-z][a-z0-9]{1,8}-[a-z0-9]+(?:\.[a-z0-9]+)*)\b", re.IGNORECASE)
+_PS_UTF8_PREFIX_RE = re.compile(
+    r"^\s*(?:"
+    r"try\s*\{[^}]*(?:OutputEncoding|PYTHONUTF8|PYTHONIOENCODING|chcp)[^}]*\}\s*catch\s*\{[^}]*\}\s*;?\s*"
+    r"|\[Console\]::OutputEncoding\s*=\s*[^;\r\n]+;?\s*"
+    r"|\$OutputEncoding\s*=\s*[^;\r\n]+;?\s*"
+    r"|\$env:(?:PYTHONUTF8|PYTHONIOENCODING)\s*=\s*[^;\r\n]+;?\s*"
+    r"|chcp\s+\d+(?:\s*(?:>|\|)\s*(?:\$null|Out-Null|nul|/dev/null))?\s*;?\s*"
+    r")",
+    re.IGNORECASE,
+)
+_SHELL_WRAPPER_RE = re.compile(
+    r"^\s*(?:pwsh|powershell|bash|sh|cmd)(?:\.exe)?\s+(?:-[A-Za-z]+\s+)*(?:-(?:Command|c|lc)|/c)\s+([\"'])(.+)\1\s*$",
+    re.IGNORECASE | re.DOTALL,
+)
+_CD_PREFIX_RE = re.compile(
+    r"^\s*(?:Set-Location|cd|pushd)\s+(?:-LiteralPath\s+|-Path\s+)?(?:\"[^\"]+\"|'[^']+'|[^;&\r\n]+?)\s*(?:&&|;)\s*",
+    re.IGNORECASE,
+)
+_BD_CMD_RE = re.compile(
+    r"^\s*(?:&\s+)?[\"']?(?:.*[/\\])?bd(?:\.exe)?[\"']?\s+(show|update|create|close|ready|list|dep|stats|sync)\b(.*)$",
+    re.IGNORECASE,
+)
+_GIT_CMD_RE = re.compile(
+    r"^\s*(?:&\s+)?[\"']?(?:.*[/\\])?git(?:\.exe)?[\"']?(?:\s+-C\s+(?:\"[^\"]+\"|'[^']+'|\S+))?\s+"
+    r"(status|diff|log|fetch|worktree|checkout|switch|branch|commit|push|pull|merge|rebase|stash|add|show|rev-parse)\b(.*)$",
+    re.IGNORECASE,
+)
+_PY_SCRIPT_RE = re.compile(
+    r"^\s*(?:&\s+)?[\"']?(?:.*[/\\])?(?:python(?:\d+(?:\.\d+)?)?|py)(?:\.exe)?[\"']?"
+    r"(?:\s+(?:-[A-Za-z0-9]+))*?\s+([\"']?[^\s\"']+\.py[\"']?)(.*)$",
+    re.IGNORECASE,
+)
+_PY_MODULE_TEST_RE = re.compile(
+    r"^\s*(?:&\s+)?(?:[\"']?(?:.*[/\\])?(?:python(?:\d+(?:\.\d+)?)?|py)(?:\.exe)?[\"']?\s+(?:-\d\s+)?-m\s+)?(pytest|unittest)\b(.*)$",
+    re.IGNORECASE,
+)
+_PS_PIPE_NOISE_RE = re.compile(
+    r"\s*(?:\|\s*(?:Select-Object|Format-Table|Format-List|Out-String|Out-Null|Measure-Object|head|tail)\b.*|2>&1)\s*$",
+    re.IGNORECASE,
+)
+_KNOWN_PY_SCRIPTS = {
+    "set-preview.py": "Updating thread status",
+    "sync-memory.py": "Syncing standing rules",
+    "sync-skills.py": "Syncing WolfePack skills",
+    "check-monolith-freeze.py": "Checking monolith freeze",
+    "bead-attach.py": "Attaching file to Bead",
+    "retro-audit.py": "Running retro audit",
+    "triage-audit.py": "Running triage audit",
+    "velocity-watchdog.py": "Checking velocity watchdog",
+}
+_PROGRESS_TOOL_LABELS = {
+    "update_steps": "Updating checklist",
+    "update_plan": "Updating checklist",
+    "todowrite": "Updating checklist",
+    "taskcreate": "Creating task",
+    "taskupdate": "Updating task",
+}
+
+
+def _strip_shell_boilerplate(cmd):
+    """Strip Windows PowerShell UTF-8 setup wrappers and outer shell flags."""
+    text = str(cmd or "").strip()
+    m_wrap = _SHELL_WRAPPER_RE.match(text)
+    if m_wrap:
+        text = m_wrap.group(2).strip()
+    for _ in range(8):
+        next_text = _PS_UTF8_PREFIX_RE.sub("", text, count=1)
+        if next_text == text:
+            next_text = _CD_PREFIX_RE.sub("", text, count=1)
+        if next_text == text:
+            break
+        text = next_text.lstrip(" ;\t\r\n")
+    return " ".join(text.split())
+
+
+def _first_positional_arg(rest):
+    tokens = str(rest or "").split()
+    skip_next = False
+    for tok in tokens:
+        if skip_next:
+            skip_next = False
+            continue
+        clean = tok.strip("\"'")
+        if clean in ("--section", "--filter", "--max-lines", "-k", "-m", "-s", "-p", "--base", "--diff-file"):
+            skip_next = True
+            continue
+        if clean.startswith("-"):
+            continue
+        return clean
+    return ""
+
+
+def _humanize_shell_command(cmd, max_len=90):
+    """Convert raw PowerShell/bash commands into concise plain-English labels."""
+    clean = _strip_shell_boilerplate(cmd)
+    if not clean:
+        return "Running command"
+    low = clean.lower()
+
+    # Bridge & WolfeDen API calls.
+    if "/bridge/dispatch" in low:
+        return "Sending Bridge update"
+    if "/bridge/" in low and "/reply" in low:
+        return "Replying on Bridge"
+    if "/bridge/inbox" in low:
+        return "Checking Bridge inbox"
+    if "/api/runs/launch" in low:
+        return "Launching child agent"
+    if "/api/sessions" in low:
+        return "Checking WolfeDen sessions"
+    if "/api/beads" in low:
+        return "Updating Beads" if re.search(r"\b(post|patch|put|delete)\b", low) else "Checking Beads"
+    if "/api/preview" in low:
+        return "Updating thread status"
+    if "/api/fleet" in low:
+        return "Checking fleet capacity"
+    if "/api/cockpit/health" in low:
+        return "Checking pack health"
+
+    # Beads CLI (`bd`).
+    m_bd = _BD_CMD_RE.match(clean)
+    if m_bd:
+        sub = m_bd.group(1).lower()
+        rest = m_bd.group(2)
+        m_id = _BEAD_ID_TOKEN_RE.search(rest)
+        bid = m_id.group(1) if m_id else ""
+        bd_map = {
+            "show": f"Inspecting Bead {bid}" if bid else "Inspecting Bead",
+            "update": f"Updating Bead {bid}" if bid else "Updating Bead",
+            "create": "Creating Bead",
+            "close": f"Closing Bead {bid}" if bid else "Closing Bead",
+            "ready": "Checking Beads queue",
+            "list": "Listing Beads",
+            "dep": "Updating Bead dependencies",
+            "stats": "Checking Beads stats",
+            "sync": "Syncing Beads",
+        }
+        return _clip_one_line(bd_map[sub], max_len)
+
+    # Git CLI.
+    m_git = _GIT_CMD_RE.match(clean)
+    if m_git:
+        sub = m_git.group(1).lower()
+        git_map = {
+            "status": "Checking git status",
+            "diff": "Inspecting git diff",
+            "log": "Checking git history",
+            "fetch": "Fetching git origin",
+            "worktree": "Managing git worktrees",
+            "checkout": "Switching git branch",
+            "switch": "Switching git branch",
+            "branch": "Checking git branches",
+            "commit": "Committing git changes",
+            "push": "Pushing git branch",
+            "pull": "Pulling git changes",
+            "merge": "Merging git branch",
+            "rebase": "Rebasing git branch",
+            "stash": "Stashing git changes",
+            "add": "Staging git changes",
+            "show": "Inspecting git commit",
+            "rev-parse": "Checking git state",
+        }
+        return git_map[sub]
+
+    # Test runners & quality checks.
+    m_test = _PY_MODULE_TEST_RE.match(clean)
+    if m_test:
+        target = _first_positional_arg(m_test.group(2))
+        if target and target.lower() not in ("discover", "tests"):
+            return _clip_one_line(f"Running tests ({_basename(target)})", max_len)
+        return "Running tests"
+    if re.search(r"\bdeno\s+task\s+check\b", low):
+        return "Running Deno checks"
+    if re.search(r"\bdeno\s+test\b", low):
+        return "Running Deno tests"
+    if re.search(r"\bgo\s+test\b", low):
+        return "Running Go tests"
+    if re.search(r"\bgo\s+build\b", low):
+        return "Building Go binary"
+    if re.search(r"^(?:&\s+)?(?:python(?:\d+)?\s+-m\s+)?ruff\b", low):
+        return "Running linter"
+    if re.search(r"^(?:&\s+)?(?:python(?:\d+)?\s+-m\s+)?mypy\b", low):
+        return "Running type checks"
+    if re.search(r"\b(?:npm|pnpm|yarn)\s+test\b", low):
+        return "Running tests"
+    m_nchk = re.match(r"^\s*node\s+--check\s+([\"']?[^\s\"']+[\"']?)", clean, re.IGNORECASE)
+    if m_nchk:
+        return _clip_one_line(f"Checking JS syntax ({_basename(m_nchk.group(1).strip(chr(34) + chr(39)))})", max_len)
+
+    # Python scripts.
+    m_py = _PY_SCRIPT_RE.match(clean)
+    if m_py:
+        script_name = _basename(m_py.group(1).strip("\"'"))
+        script_low = script_name.lower()
+        if script_low == "source-index.py":
+            target = _first_positional_arg(m_py.group(2))
+            return _clip_one_line(f"Indexing {_basename(target)}" if target else "Indexing source file", max_len)
+        if script_low in _KNOWN_PY_SCRIPTS:
+            return _KNOWN_PY_SCRIPTS[script_low]
+        return _clip_one_line(f"Running {script_name}", max_len)
+
+    # Fallback: strip trailing PowerShell pipe formatting noise and keep concise.
+    compact = _PS_PIPE_NOISE_RE.sub("", clean).strip()
+    if compact.startswith("& "):
+        compact = compact[2:].strip()
+    return "Running %s" % _clip_one_line(compact or clean, max(20, max_len - 8))
+
+
 def format_tool_summary(name, tool_input, max_len=90):
     """Concise human-readable one-line description of a tool call.
 
@@ -265,6 +474,9 @@ def format_tool_summary(name, tool_input, max_len=90):
 
     tool_norm = re.sub(r"^default_api:", "", raw_name, flags=re.IGNORECASE).strip().lower()
 
+    if tool_norm in _PROGRESS_TOOL_LABELS:
+        return _PROGRESS_TOOL_LABELS[tool_norm]
+
     def pick(*keys):
         for key in keys:
             val = tool_input.get(key)
@@ -279,7 +491,7 @@ def format_tool_summary(name, tool_input, max_len=90):
             return _clip_one_line(desc, max_len)
         cmd = pick("command", "cmd", "CommandLine")
         if cmd is not None:
-            return "Running %s" % _clip_one_line(cmd, max(20, max_len - 8))
+            return _humanize_shell_command(cmd, max_len=max_len)
         return "Running command"
 
     # Explicit toolSummary on any other tool takes priority.

@@ -19251,6 +19251,15 @@ def _spawn_agy_run_thread(
                                         params = su.get("args") if isinstance(su.get("args"), dict) else {}
                                     params = {k: (_clip(v, _AGY_TOOL_INPUT_CAP) + "… (truncated)" if isinstance(v, str) and len(v) > _AGY_TOOL_INPUT_CAP else v)
                                               for k, v in params.items()}
+                                    if not any(isinstance(params.get(_k), str) and params[_k].strip() for _k in ("toolSummary", "tool_summary")):
+                                        for _sk_src, _sk_keys in (
+                                            (su, ("summary", "title", "toolSummary", "tool_summary")),
+                                            (info, ("toolSummary", "tool_summary", "summary", "description", "title")),
+                                        ):
+                                            _sv = next((_sk_src.get(_k) for _k in _sk_keys if isinstance(_sk_src.get(_k), str) and _sk_src.get(_k).strip()), "")
+                                            if _sv:
+                                                params["toolSummary"] = _clip(_sv.strip(), 160)
+                                                break
                                     agy_tool_name = str(su.get("tool_name") or info.get("name") or su.get("name") or "tool")
                                     _append_evt({
                                         "type": "assistant",
