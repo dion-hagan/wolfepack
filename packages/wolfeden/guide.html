@@ -1521,7 +1521,7 @@ p code, li code, td code, .callout code, .faq-body code, .g-detail-v code, .glos
         <span class="hearth-dot" aria-hidden="true"></span>
         <span>WolfeDen Guide</span>
       </div>
-      <span class="ver-pill">v1.3</span>
+      <span class="ver-pill">v1.5.0</span>
     </div>
 
     <div class="rail-actions">
@@ -1566,7 +1566,7 @@ p code, li code, td code, .callout code, .faq-body code, .g-detail-v code, .glos
       <div class="toc-group">
         <p class="toc-label">Living Reference</p>
         <ul class="toc-list">
-          <li><a class="toc-link" href="#glossary" data-route="glossary"><span class="toc-link-main"><span class="toc-num">AZ</span><span>Glossary</span></span><span class="toc-count" id="glossaryCountBadge">43</span></a></li>
+          <li><a class="toc-link" href="#glossary" data-route="glossary"><span class="toc-link-main"><span class="toc-num">AZ</span><span>Glossary</span></span><span class="toc-count" id="glossaryCountBadge">90</span></a></li>
           <li><a class="toc-link" href="#faq" data-route="faq"><span class="toc-link-main"><span class="toc-num">QA</span><span>FAQ</span></span><span class="toc-count" id="faqCountBadge">13</span></a></li>
         </ul>
       </div>
@@ -1689,8 +1689,8 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
         </div>
         <div class="callout start-rec">
           <span class="callout-title">First 3 clicks after opening WolfeDen</span>
-          <p>1. Open <strong>Settings &rarr; 2. Smart Pack Advisor</strong>, click <strong>Scan Hardware</strong>, and apply the starter pack.<br>
-             2. Open <strong>Projects</strong>, point one project at your repo folder (e.g., <code>acme-api</code>).<br>
+          <p>1. Open <strong>Settings &rarr; Smart Pack Advisor</strong>, click <strong>Scan Hardware</strong>, and apply the starter pack.<br>
+             2. Open <strong>Command &rarr; Projects</strong>, point one project at your repo folder (e.g., <code>acme-api</code>).<br>
              3. Chat with its <strong>Lead Alpha</strong>&mdash;let it delegate your first feature to a Beta and Pups.</p>
         </div>
       </div>
@@ -1700,7 +1700,7 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
         <a class="quick-link-card" href="#feature/usage-fleet"><strong>05 &middot; Performance &amp; Usage</strong><span>Activity tree, KV cap, spillover &amp; runway</span></a>
         <a class="quick-link-card" href="#feature/permissions"><strong>07 &middot; Permissions Fence</strong><span>Tier 1 / 2 / 3 trust boundaries</span></a>
         <a class="quick-link-card" href="#feature/packs-failover"><strong>06 &middot; Stacks &amp; Failover</strong><span>Smart Advisor, CCR &amp; fallback rules</span></a>
-        <a class="quick-link-card" href="#glossary"><strong>AZ &middot; Glossary</strong><span>43 plain-English CEO &harr; Den terms</span></a>
+        <a class="quick-link-card" href="#glossary"><strong>AZ &middot; Glossary</strong><span>90 plain-English CEO &harr; Den terms</span></a>
         <a class="quick-link-card" href="#faq"><strong>QA &middot; FAQ</strong><span>Fast fixes for real friction moments</span></a>
       </div>
     </section>
@@ -2386,14 +2386,14 @@ howl den open    # launches local WolfeDen on http://127.0.0.1:4100</code></pre>
           <table class="param-table">
             <thead><tr><th>Parameter</th><th>Where in UI / Key</th><th>Default</th><th>Options / Range</th><th>What It Controls</th></tr></thead>
             <tbody>
-              <tr><td>Expected Workload</td><td>Settings &rarr; <code>2. Smart Pack Advisor</code></td><td><code>medium</code></td><td><code>light | medium | heavy | swarm</code></td><td>Weights recommended Alpha/Pup picks toward your coding volume.</td></tr>
+              <tr><td>Expected Workload</td><td>Settings &rarr; <code>Smart Pack Advisor</code></td><td><code>medium</code></td><td><code>light | medium | heavy | swarm</code></td><td>Weights recommended Alpha/Pup picks toward your coding volume.</td></tr>
               <tr><td>Budget $ &amp; Period</td><td>Smart Pack Advisor</td><td>User entry</td><td>USD / week or month</td><td>Caps recommendations inside your target spend ceiling.</td></tr>
               <tr><td>Preferred Cloud / Local</td><td>Smart Pack Advisor</td><td>Auto</td><td>Auto / Local-first / Cloud</td><td>Biases Pup slots toward local <span class="term" tabindex="0" data-term="moe-active-parameters">MoE</span> models or cloud APIs.</td></tr>
               <tr><td>Sync to CCR</td><td>Advisor &rarr; <code>Sync to CCR</code></td><td>Opt-in</td><td>Toggle</td><td>Writes isolated CCR provider routing on port <code>:3456</code>.</td></tr>
-              <tr><td>Role Slots</td><td>Settings &rarr; <code>3. Packs &amp; Failover</code></td><td>5 slots</td><td>Alpha, Beta, Pup, Reviewer, Scout</td><td>Assigns independent models per role inside one reusable stack.</td></tr>
-              <tr><td>When Last Pack Hits Limit</td><td>Settings &rarr; <code>4. Routing &amp; Fallback</code></td><td>Pause / warn</td><td>Pause | Low-Spend | API</td><td>Prevents surprise metered API spend when all plan credits hit 100%.</td></tr>
-              <tr><td>Native CLI Unavailable</td><td>Settings &rarr; <code>4. Routing &amp; Fallback</code></td><td>Failover</td><td>Failover | Warn | API</td><td>Chooses behavior if primary CLI hits rate limit or expired auth.</td></tr>
-              <tr><td>Exact OpenRouter Model Fails</td><td>Settings &rarr; <code>4. Routing &amp; Fallback</code></td><td>Next fallback</td><td>Fallback chain | Error</td><td>Moves smoothly to backup model slug if an upstream endpoint 5xx&rsquo;s.</td></tr>
+              <tr><td>Role Slots</td><td>Settings &rarr; <code>Packs &amp; Failover</code></td><td>5 slots</td><td>Alpha, Beta, Pup, Reviewer, Scout</td><td>Assigns independent models per role inside one reusable stack.</td></tr>
+              <tr><td>When Last Pack Hits Limit</td><td>Settings &rarr; <code>Routing &amp; Fallback</code></td><td>Pause / warn</td><td>Pause | Low-Spend | API</td><td>Prevents surprise metered API spend when all plan credits hit 100%.</td></tr>
+              <tr><td>Native CLI Unavailable</td><td>Settings &rarr; <code>Routing &amp; Fallback</code></td><td>Failover</td><td>Failover | Warn | API</td><td>Chooses behavior if primary CLI hits rate limit or expired auth.</td></tr>
+              <tr><td>Exact OpenRouter Model Fails</td><td>Settings &rarr; <code>Routing &amp; Fallback</code></td><td>Next fallback</td><td>Fallback chain | Error</td><td>Moves smoothly to backup model slug if an upstream endpoint 5xx&rsquo;s.</td></tr>
               <tr><td>Isolate Pack Threads</td><td>Sidebar toggle</td><td><code>off</code></td><td>Active pack | All packs</td><td>Filters sidebar threads to only the currently active Model Stack.</td></tr>
             </tbody>
           </table>

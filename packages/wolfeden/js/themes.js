@@ -432,7 +432,7 @@
     const label = makeEl("label", null, "Color Theme & Wallpaper");
     label.setAttribute("style", "font-size:12.5px;color:var(--text);font-weight:600");
     head.appendChild(label);
-    const sub = makeEl("div", null, "Five custom palettes with chat wallpapers. Green Home offers Day & Rainy Night.");
+    const sub = makeEl("div", null, "Six palettes with chat wallpapers (classic + five custom). Green Home offers Day & Rainy Night.");
     sub.setAttribute("style", "font-size:11.5px;color:var(--dim)");
     head.appendChild(sub);
     row.appendChild(head);
@@ -504,15 +504,32 @@
   function positionPopover(pop, btn) {
     pop.classList.remove("wd-pop-mobile");
     try {
-      if (typeof window !== "undefined" && window.innerWidth <= 768) {
+      const vw = (typeof window !== "undefined" && window.innerWidth) ? window.innerWidth : 1024;
+      const vh = (typeof window !== "undefined" && window.innerHeight) ? window.innerHeight : 768;
+      if (vw <= 768) {
         pop.classList.add("wd-pop-mobile");
+        pop.style.left = "";
+        pop.style.top = "";
+        pop.style.bottom = "";
         return;
       }
       const rect = btn.getBoundingClientRect();
-      const width = 292;
-      const left = Math.max(8, Math.min(rect.left, (typeof window !== "undefined" ? window.innerWidth : 1024) - width - 8));
-      pop.style.left = left + "px";
-      pop.style.top = (rect.bottom + 8) + "px";
+      const popRect = pop.getBoundingClientRect();
+      const width = popRect.width || 292;
+      const height = popRect.height || 360;
+      const margin = 8;
+      const left = Math.max(margin, Math.min(rect.left, vw - width - margin));
+      const spaceAbove = rect.top - margin;
+      const spaceBelow = vh - rect.bottom - margin;
+      const openUpward = spaceAbove >= Math.min(height, 220) || spaceAbove >= spaceBelow;
+      let top = openUpward
+        ? (rect.top - height - margin)
+        : (rect.bottom + margin);
+      top = Math.max(margin, Math.min(top, Math.max(margin, vh - height - margin)));
+      pop.style.left = Math.round(left) + "px";
+      pop.style.top = Math.round(top) + "px";
+      pop.style.bottom = "auto";
+      pop.setAttribute("data-placement", openUpward ? "top" : "bottom");
     } catch (_) {}
   }
 

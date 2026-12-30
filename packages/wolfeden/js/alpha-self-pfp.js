@@ -577,6 +577,13 @@
         .map(normalizeHandle)
         .filter(Boolean);
     }
+    if (Array.isArray(src.available_handles)) {
+      _config.available_handles = src.available_handles
+        .map(normalizeHandle)
+        .filter(Boolean);
+    } else if (Object.prototype.hasOwnProperty.call(src, "available_handles")) {
+      _config.available_handles = [];
+    }
     if (typeof src.stale_style_count === "number" && !isNaN(src.stale_style_count)) {
       _config.stale_style_count = src.stale_style_count;
     } else if (Array.isArray(src.stale_style_handles)) {
@@ -713,6 +720,11 @@
     }
     if (_metaInFlight.has(slug)) {
       return _metaInFlight.get(slug);
+    }
+    if (!forceRefresh && Array.isArray(_config.available_handles) && _config.available_handles.indexOf(slug) === -1) {
+      const entry = { status: "missing", meta: null, bust: 0 };
+      _metaCache.set(slug, entry);
+      return Promise.resolve(entry);
     }
     const f = fetchOf();
     if (!f) return Promise.resolve(null);
@@ -1021,6 +1033,11 @@
       return Promise.resolve(_userMeta);
     }
     if (_userMetaInFlight) return _userMetaInFlight;
+    if (!forceRefresh && Array.isArray(_config.available_handles) && _config.available_handles.indexOf(USER_HANDLE) === -1) {
+      _userMeta = { status: "missing", meta: null, bust: 0 };
+      _userImgFailed = false;
+      return Promise.resolve(_userMeta);
+    }
     const f = fetchOf();
     if (!f) return Promise.resolve(null);
     const url = "/api/alphas/" + encodeURIComponent(USER_HANDLE) + "/avatar?meta=1";
@@ -2752,8 +2769,9 @@
     }
 
     if (!_configLoaded && !(opts && opts.skipFetch)) {
-      loadConfig();
-      fetchUserAvatarMeta(false);
+      loadConfig().then(function () {
+        if (!_userMeta) fetchUserAvatarMeta(false);
+      });
     } else {
       if (!_userMeta && !(opts && opts.skipFetch)) {
         fetchUserAvatarMeta(false);
