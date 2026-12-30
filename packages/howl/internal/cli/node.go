@@ -107,7 +107,7 @@ func newNodeInitCmd() *cobra.Command {
 func newNodeServeCmd() *cobra.Command {
 	var host, engine, model, tokenEnv, transport string
 	var port, maxSlots, ctx int
-	var benchOnly, caffeinate, dryRun, jsonOut bool
+	var benchOnly, caffeinate, replaceExisting, dryRun, jsonOut bool
 
 	cmd := &cobra.Command{
 		Use:     "serve",
@@ -147,6 +147,9 @@ func newNodeServeCmd() *cobra.Command {
 				if caffeinate {
 					pyArgs = append(pyArgs, "--caffeinate")
 				}
+				if replaceExisting {
+					pyArgs = append(pyArgs, "--replace-existing")
+				}
 				if dryRun {
 					pyArgs = append(pyArgs, "--dry-run")
 				}
@@ -181,6 +184,9 @@ func newNodeServeCmd() *cobra.Command {
 			if caffeinate {
 				pyArgs = append(pyArgs, "--caffeinate")
 			}
+			if replaceExisting {
+				pyArgs = append(pyArgs, "--replace-existing")
+			}
 			if dryRun {
 				pyArgs = append(pyArgs, "--dry-run")
 			}
@@ -201,6 +207,7 @@ func newNodeServeCmd() *cobra.Command {
 	cmd.Flags().StringVar(&transport, "transport", "", "Node transport mode: http (default) or packwire")
 	cmd.Flags().BoolVar(&benchOnly, "bench-only", false, "Serve PackWire bench endpoint only (requires --transport packwire)")
 	cmd.Flags().BoolVar(&caffeinate, "caffeinate", false, "Prevent macOS from sleeping while serving")
+	cmd.Flags().BoolVar(&replaceExisting, "replace-existing", false, "Safely stop existing known inference/PackWire server(s) owned by the current user")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Preview server launch command without starting")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "Output JSON")
 	return cmd
@@ -509,7 +516,7 @@ func newNodePackwirePairCmd() *cobra.Command {
 func newNodePackwireServeCmd() *cobra.Command {
 	var upstreamHost, quicBind, engine, model string
 	var upstreamPort, maxSlots, ctx int
-	var benchOnly, caffeinate, noCaffeinate, dryRun, jsonOut bool
+	var benchOnly, caffeinate, noCaffeinate, replaceExisting, dryRun, jsonOut bool
 
 	cmd := &cobra.Command{
 		Use:   "serve",
@@ -546,6 +553,9 @@ func newNodePackwireServeCmd() *cobra.Command {
 			if noCaffeinate {
 				pyArgs = append(pyArgs, "--no-caffeinate")
 			}
+			if replaceExisting {
+				pyArgs = append(pyArgs, "--replace-existing")
+			}
 			if dryRun {
 				pyArgs = append(pyArgs, "--dry-run")
 			}
@@ -566,6 +576,7 @@ func newNodePackwireServeCmd() *cobra.Command {
 	cmd.Flags().IntVar(&ctx, "ctx", 0, "Context window size")
 	cmd.Flags().BoolVar(&caffeinate, "caffeinate", false, "Prevent macOS from sleeping while serving")
 	cmd.Flags().BoolVar(&noCaffeinate, "no-caffeinate", false, "Disable caffeinate even on macOS")
+	cmd.Flags().BoolVar(&replaceExisting, "replace-existing", false, "Safely stop existing known inference/PackWire server(s) owned by the current user")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Preview serve command without starting")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "Output JSON")
 	return cmd

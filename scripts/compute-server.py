@@ -49,7 +49,19 @@ def _load_lan_node_module():
     return module
 
 
+def _load_preflight_module():
+    path = SCRIPT_DIR / "node_port_preflight.py"
+    spec = importlib.util.spec_from_file_location("node_port_preflight_shared_cs", str(path))
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
 _ln = _load_lan_node_module()
+_preflight = _load_preflight_module()
 
 DEFAULT_MAX_SLOTS = 2
 DEFAULT_CTX = 65536
@@ -365,6 +377,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Wrap launch with `caffeinate -i -s` on macOS to prevent sleep",
     )
     parser.add_argument(
+        "--replace-existing",
+        action="store_true",
+        help="Safely stop your own existing known inference/PackWire server(s) holding the target port",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Print redacted launch command without starting a server",
@@ -450,6 +467,31 @@ def main(
             file=sys.stderr,
         )
         return EXIT_CONFIG_ERROR
+
+    ts_ip = _ln.detect_tailscale_ipv4()
+    conflicts = _preflight.check_ports_preflight(
+        tcp_ports=[cfg["port"]],
+        tailscale_ip=ts_ip,
+    )
+    if conflicts:
+        if not getattr(args, "replace_existing", False):
+            print(
+                f"{tag} ERROR: {_preflight.format_conflict_error(conflicts, transport='http')}",
+                file=sys.stderr,
+            )
+            return EXIT_ERROR
+        try:
+            stopped = _preflight.replace_existing_listeners(conflicts)
+        except _preflight.PortPreflightError as exc:
+            print(f"{tag} ERROR: {exc}", file=sys.stderr)
+            return EXIT_ERROR
+        for entry in stopped:
+            ports_txt = ", ".join(entry.get("ports") or [])
+            print(
+                f"{tag} stopped existing {entry.get('process_name') or 'server'} "
+                f"(PID {entry['pid']}) holding {ports_txt}",
+                file=sys.stderr,
+            )
 
     env = os.environ.copy()
     env.update(cfg["env_overrides"])
