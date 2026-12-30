@@ -2538,6 +2538,26 @@ def build_fleet_snapshot(
             if isinstance(engine_status, dict)
             else False
         ),
+        "autostart_status": (
+            (engine_status or {}).get("autostart_status")
+            if isinstance(engine_status, dict)
+            else None
+        ),
+        "autostart_error": (
+            (engine_status or {}).get("autostart_error")
+            if isinstance(engine_status, dict)
+            else None
+        ),
+        "autostart_error_code": (
+            (engine_status or {}).get("autostart_error_code")
+            if isinstance(engine_status, dict)
+            else None
+        ),
+        "autostart_checked_at": (
+            (engine_status or {}).get("autostart_checked_at")
+            if isinstance(engine_status, dict)
+            else None
+        ),
     }
 
     # --- projects & backlog ---------------------------------------------------------
@@ -4757,7 +4777,12 @@ class FleetPlannerService:
             return self._compute_snapshot(project_id=project_id, demo_mode=demo_mode)
         sessions_sig = self._safe_call(self._adapter("sessions_sig"), None)
         demo_sig = id(self._demo_state.get("policy")) if demo_mode else 0
-        eng_mode_sig = str(self._engine_status().get("mode") or "quality")
+        eng_st = self._engine_status()
+        eng_mode_sig = (
+            str(eng_st.get("mode") or "quality"),
+            str(eng_st.get("autostart_status") or ""),
+            str(eng_st.get("autostart_error_code") or ""),
+        )
         cache_key = (
             str(project_id or "").strip().lower(),
             bool(demo_mode),

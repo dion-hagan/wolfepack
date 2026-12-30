@@ -33,6 +33,7 @@ import datetime
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import threading
@@ -74,6 +75,7 @@ __all__ = [
     "EngineSwapError",
     "EngineSwapOrchestrator",
     "default_engine_mode_state_path",
+    "is_auto_start_local_engine_enabled",
     "normalize_engine_mode",
 ]
 
@@ -163,6 +165,32 @@ def default_engine_mode_state_path() -> pathlib.Path:
     if raw:
         return pathlib.Path(raw)
     return DEFAULT_ENGINE_MODE_STATE_PATH
+
+
+def _parse_bool_flag(value: Any) -> bool | None:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        norm = value.strip().lower()
+        if norm in ("1", "true", "yes", "on"):
+            return True
+        if norm in ("0", "false", "no", "off"):
+            return False
+    return None
+
+
+def is_auto_start_local_engine_enabled(cfg: Mapping[str, Any] | None = None) -> bool:
+    """Return whether WolfeDen should auto-start configured local Basalt on boot."""
+    env_raw = str(os.environ.get("WOLFEPACK_AUTO_START_LOCAL_ENGINE", "") or "").strip()
+    if env_raw:
+        parsed_env = _parse_bool_flag(env_raw)
+        if parsed_env is not None:
+            return parsed_env
+    if isinstance(cfg, Mapping) and cfg.get("auto_start_local_engine") is not None:
+        parsed_cfg = _parse_bool_flag(cfg.get("auto_start_local_engine"))
+        if parsed_cfg is not None:
+            return parsed_cfg
+    return True
 
 
 def normalize_engine_mode(value: Any) -> str:
@@ -321,6 +349,71 @@ def _default_check_basalt_preflight(
     if not script_path.is_file():
         return False, f"Basalt start script not found: {script_path}", details
     return True, "Basalt start script preflight OK", details
+
+
+def _default_check_basalt_autostart_preflight(
+    script_path: pathlib.Path,
+    *,
+    query_vram: Callable[[], tuple[float | None, float | None, str]] | None = None,
+    min_free_vram_gib: float = DEFAULT_MIN_FREE_VRAM_GIB,
+) -> tuple[bool, str, str, dict[str, Any]]:
+    """Verify start script, binary, config/model file, and free VRAM before auto-start."""
+    details: dict[str, Any] = {
+        "script_path": str(script_path),
+        "min_free_vram_gib": float(min_free_vram_gib),
+    }
+    if not script_path.is_file():
+        return False, "start_script_missing", f"Basalt start script not found: {script_path}", details
+
+    bin_name = "basalt.exe" if os.name == "nt" else "basalt"
+    bin_env = str(os.environ.get("WOLFEPACK_BASALT_BIN", "") or "").strip()
+    if bin_env:
+        bin_path = pathlib.Path(bin_env).expanduser()
+    else:
+        which_bin = shutil.which(bin_name)
+        bin_path = pathlib.Path(which_bin) if which_bin else (pathlib.Path.home() / ".wolfepack" / "bin" / bin_name)
+    details["binary_path"] = str(bin_path)
+    if not bin_path.is_file():
+        return False, "binary_missing", f"Basalt binary not found: {bin_path}", details
+
+    cfg_env = str(os.environ.get("WOLFEPACK_BASALT_CONFIG", "") or "").strip()
+    if cfg_env:
+        cfg_path = pathlib.Path(cfg_env).expanduser()
+        details["config_path"] = str(cfg_path)
+        if not cfg_path.is_file():
+            return False, "config_missing", f"Basalt router config not found: {cfg_path}", details
+    else:
+        models_env = str(os.environ.get("WOLFEPACK_MODELS_DIR", "") or "").strip()
+        models_dir = (
+            pathlib.Path(models_env).expanduser()
+            if models_env
+            else (pathlib.Path.home() / ".wolfepack" / "models")
+        )
+        model_path = models_dir / "Qwen4-35B-A3B-NVFP4.basalt"
+        details["model_path"] = str(model_path)
+        if not model_path.is_file():
+            return False, "model_missing", f"Basalt model not found: {model_path}", details
+
+    vram_fn = query_vram if callable(query_vram) else _default_query_free_vram_gib
+    vram_free, vram_total, vram_detail = vram_fn()
+    details["vram_free_gib"] = vram_free
+    details["vram_total_gib"] = vram_total
+    details["vram_detail"] = str(vram_detail or "")
+    if vram_free is None:
+        return (
+            False,
+            "vram_unavailable",
+            f"Unable to verify GPU VRAM for Basalt auto-start ({vram_detail})",
+            details,
+        )
+    if float(vram_free) < float(min_free_vram_gib):
+        return (
+            False,
+            "insufficient_vram",
+            f"Insufficient free VRAM for Basalt ({float(vram_free):.1f} GiB free, {float(min_free_vram_gib):.1f} GiB required)",
+            details,
+        )
+    return True, "ok", "Basalt auto-start preflight OK", details
 
 
 def _default_probe_models_url(
@@ -501,6 +594,13 @@ class EngineSwapOrchestrator:
         self._poll_interval_s = float(poll_interval_s)
         self._lock = threading.RLock()
         self._worker_thread: threading.Thread | None = None
+        self._autostart_lock = threading.Lock()
+        self._autostart_thread: threading.Thread | None = None
+        self._autostart_status: str = "idle"
+        self._autostart_error: str | None = None
+        self._autostart_error_code: str | None = None
+        self._autostart_checked_at: str | None = None
+        self._autostart_details: dict[str, Any] = {}
         self._state: dict[str, Any] = self._load_initial_state()
 
     # --- path / adapter helpers -----------------------------------------------
@@ -588,6 +688,150 @@ class EngineSwapOrchestrator:
                 return bool(res[0]), str(res[1] or ""), {}
             return bool(res[0]), str(res[1] or ""), dict(res[2] or {})
         return _default_check_basalt_preflight(self._basalt_script_path())
+
+    def _check_basalt_autostart_preflight(self) -> tuple[bool, str, str, dict[str, Any]]:
+        fn = self._adapters.get("check_basalt_autostart_preflight")
+        if callable(fn):
+            ok, code, msg, details = fn(self._basalt_script_path())
+            return bool(ok), str(code or ""), str(msg or ""), dict(details or {})
+        return _default_check_basalt_autostart_preflight(
+            self._basalt_script_path(),
+            query_vram=self._query_free_vram_gib,
+            min_free_vram_gib=self._min_free_vram_gib,
+        )
+
+    def _record_autostart_locked(
+        self,
+        status: str,
+        *,
+        error: str | None = None,
+        error_code: str | None = None,
+        details: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        self._autostart_status = str(status)
+        self._autostart_error = str(error) if error else None
+        self._autostart_error_code = str(error_code) if error_code else None
+        self._autostart_checked_at = _utc_now_iso(self._now())
+        self._autostart_details = dict(details) if isinstance(details, dict) else {}
+        return {
+            "autostart_status": self._autostart_status,
+            "autostart_error": self._autostart_error,
+            "autostart_error_code": self._autostart_error_code,
+            "autostart_checked_at": self._autostart_checked_at,
+            "autostart_details": dict(self._autostart_details),
+        }
+
+    def ensure_local_basalt_started_on_boot(
+        self,
+        *,
+        auto_start_enabled: bool = True,
+        demo_mode: bool = False,
+        respect_sandbox_gate: bool = True,
+    ) -> dict[str, Any]:
+        """Verify and detached-launch local Basalt once on WolfeDen boot."""
+        if demo_mode:
+            with self._lock:
+                return self._record_autostart_locked("disabled")
+        if respect_sandbox_gate and _live_engine_subprocess_disabled():
+            with self._lock:
+                return self._record_autostart_locked("skipped_sandbox")
+        if not auto_start_enabled:
+            with self._lock:
+                return self._record_autostart_locked("disabled")
+        with self._lock:
+            mode = self._state.get("mode") or MODE_QUALITY
+        try:
+            norm_mode = normalize_engine_mode(mode)
+        except ValueError:
+            norm_mode = MODE_QUALITY
+        if norm_mode != MODE_QUALITY:
+            with self._lock:
+                return self._record_autostart_locked("skipped_mode", details={"mode": norm_mode})
+
+        with self._lock:
+            self._record_autostart_locked("checking")
+        b_ok, b_status, b_detail = self._probe_models_url(MODE_QUALITY)
+        if b_ok:
+            with self._lock:
+                snap = self._record_autostart_locked(
+                    "already_online",
+                    details={"http_status": b_status, "detail": b_detail},
+                )
+            sys.stderr.write("WolfeDen Basalt auto-start: already online\n")
+            sys.stderr.flush()
+            return snap
+
+        pf_ok, pf_code, pf_msg, pf_details = self._check_basalt_autostart_preflight()
+        if not pf_ok:
+            with self._lock:
+                snap = self._record_autostart_locked(
+                    "preflight_failed",
+                    error=pf_msg,
+                    error_code=pf_code,
+                    details=pf_details,
+                )
+            self._notify_mode_changed(MODE_QUALITY)
+            sys.stderr.write(f"WolfeDen Basalt auto-start skipped ({pf_code}): {pf_msg}\n")
+            sys.stderr.flush()
+            return snap
+
+        with self._lock:
+            self._record_autostart_locked("starting", details=pf_details)
+        start_ok, start_detail = self._start_engine(MODE_QUALITY)
+        if not start_ok:
+            with self._lock:
+                snap = self._record_autostart_locked(
+                    "start_failed",
+                    error=start_detail,
+                    error_code="launch_failed",
+                    details=pf_details,
+                )
+            self._notify_mode_changed(MODE_QUALITY)
+            sys.stderr.write(f"WolfeDen Basalt auto-start launch failed: {start_detail}\n")
+            sys.stderr.flush()
+            return snap
+
+        with self._lock:
+            snap = self._record_autostart_locked(
+                "started",
+                details={**pf_details, "launch_detail": start_detail},
+            )
+        self._notify_mode_changed(MODE_QUALITY)
+        sys.stderr.write(f"WolfeDen Basalt auto-start: {start_detail}\n")
+        sys.stderr.flush()
+        return snap
+
+    def start_boot_autostart_async(
+        self,
+        *,
+        auto_start_enabled: bool = True,
+        demo_mode: bool = False,
+        respect_sandbox_gate: bool = True,
+    ) -> threading.Thread | None:
+        """Spawn a single daemon thread to auto-verify/auto-start local Basalt on boot."""
+        if demo_mode or (respect_sandbox_gate and _live_engine_subprocess_disabled()):
+            self.ensure_local_basalt_started_on_boot(
+                auto_start_enabled=auto_start_enabled,
+                demo_mode=demo_mode,
+                respect_sandbox_gate=respect_sandbox_gate,
+            )
+            return None
+        with self._autostart_lock:
+            if self._autostart_thread is not None and self._autostart_thread.is_alive():
+                return self._autostart_thread
+            t = threading.Thread(
+                target=self.ensure_local_basalt_started_on_boot,
+                kwargs={
+                    "auto_start_enabled": auto_start_enabled,
+                    "demo_mode": demo_mode,
+                    "respect_sandbox_gate": respect_sandbox_gate,
+                },
+                name="wolfeden-local-engine-autostart",
+                daemon=True,
+            )
+            self._autostart_thread = t
+            t.start()
+            return t
 
     def _probe_models_url(self, mode: str) -> tuple[bool, int, str]:
         url = self._models_url_for(mode)
@@ -829,6 +1073,13 @@ class EngineSwapOrchestrator:
         with self._lock:
             snap = dict(self._state)
             snap["phase_log"] = list(self._state.get("phase_log") or [])
+            autostart_snap = {
+                "autostart_status": self._autostart_status,
+                "autostart_error": self._autostart_error,
+                "autostart_error_code": self._autostart_error_code,
+                "autostart_checked_at": self._autostart_checked_at,
+                "autostart_details": dict(self._autostart_details),
+            }
         slot_view = self._inspect_active_local_pups()
         swap_hold = _basalt_slots.read_swap_hold(
             self._runs_dir, pid_checker=self._pid_checker(), reap_stale=False
@@ -897,6 +1148,11 @@ class EngineSwapOrchestrator:
                 snap.get("low_spend_docker_offline_fallback", False)
             ),
             "low_spend_notice": snap.get("low_spend_notice"),
+            "autostart_status": "disabled" if demo_mode else autostart_snap["autostart_status"],
+            "autostart_error": None if demo_mode else autostart_snap["autostart_error"],
+            "autostart_error_code": None if demo_mode else autostart_snap["autostart_error_code"],
+            "autostart_checked_at": None if demo_mode else autostart_snap["autostart_checked_at"],
+            "autostart_details": {} if demo_mode else autostart_snap["autostart_details"],
             "active_preset": ENGINE_PRESETS.get(snap["mode"], ENGINE_PRESETS[MODE_QUALITY]),
             "phase_log": snap["phase_log"],
             "allow_den_lead_engine_switch": (

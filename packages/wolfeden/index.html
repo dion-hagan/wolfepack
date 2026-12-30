@@ -69898,6 +69898,9 @@ html[data-layout="team-den"] .inbox-routine-toggle {
     } else if (st && st.low_spend_notice) {
       noticeText = String(st.low_spend_notice);
       noticeKind = "warn";
+    } else if (st && st.autostart_error && (st.autostart_status === "preflight_failed" || st.autostart_status === "start_failed")) {
+      noticeText = "Basalt auto-start skipped: " + String(st.autostart_error);
+      noticeKind = "warn";
     }
 
     const canReleaseHold = Boolean(swapHoldActive && !inTransition && !demoMode);

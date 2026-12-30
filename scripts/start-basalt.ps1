@@ -6,7 +6,7 @@
   Starts Basalt serving either a single model file (default:
   %WOLFEPACK_MODELS_DIR%\Qwen4-35B-A3B-NVFP4.basalt, falling back to
   ~\.wolfepack\models\Qwen4-35B-A3B-NVFP4.basalt) or a Basalt v2 multi-model
-  router JSON (-ConfigPath) on the local CUDA GPU. Once
+  router JSON (-ConfigPath or WOLFEPACK_BASALT_CONFIG) on the local CUDA GPU. Once
   up, the endpoint exposes BOTH OpenAI-compatible routes (/v1/chat/completions,
   /v1/models) AND native Anthropic routes (/v1/messages,
   /v1/messages/count_tokens), plus /health, on http://<Host>:<Port> - the model
@@ -66,6 +66,8 @@ param(
     [string]$ModelPath = "",
 
     # Basalt v2 multi-model router JSON path (overrides single-model $ModelPath).
+    # Empty (default) resolves after the param block to $env:WOLFEPACK_BASALT_CONFIG
+    # when set; otherwise falls back to single-model $ModelPath.
     [string]$ConfigPath = "",
 
     # Basalt binary. Empty (default) resolves after the param block to
@@ -121,8 +123,13 @@ $ErrorActionPreference = "Stop"
 
 # ---------------------------------------------------------------------------
 # Resolve default paths (wp-pi2.3: environment first, then home directory -
-# no machine-specific install roots). Explicit -ModelPath / -BasaltBin win.
+# no machine-specific install roots). Explicit -ModelPath / -ConfigPath /
+# -BasaltBin win.
 # ---------------------------------------------------------------------------
+if ([string]::IsNullOrWhiteSpace($ConfigPath) -and -not [string]::IsNullOrWhiteSpace($env:WOLFEPACK_BASALT_CONFIG)) {
+    $ConfigPath = $env:WOLFEPACK_BASALT_CONFIG.Trim()
+}
+
 if ([string]::IsNullOrWhiteSpace($ModelPath)) {
     $modelsDir = if (-not [string]::IsNullOrWhiteSpace($env:WOLFEPACK_MODELS_DIR)) {
         $env:WOLFEPACK_MODELS_DIR
@@ -162,7 +169,7 @@ if (-not $SkipPreflight) {
     if (-not [string]::IsNullOrWhiteSpace($ConfigPath)) {
         if (-not (Test-Path -LiteralPath $ConfigPath -PathType Leaf)) {
             Write-Warn "ERROR: router config not found at: $ConfigPath"
-            Write-Host "Provide a valid Basalt v2 router JSON via -ConfigPath <path>."
+            Write-Host "Provide a valid Basalt v2 router JSON via -ConfigPath <path> or the WOLFEPACK_BASALT_CONFIG env var."
             exit 1
         }
     } elseif (-not (Test-Path -LiteralPath $ModelPath -PathType Leaf)) {
