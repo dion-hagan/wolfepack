@@ -88,10 +88,15 @@ EXPECTED_POST_COUNT = len(
 EXPECTED_ASSET_COUNT = sum(1 for p in (WIKI_DIR / "assets").iterdir() if p.is_file())
 assert EXPECTED_POST_COUNT >= 15
 assert EXPECTED_ASSET_COUNT >= 42
-# The only external <a href> allowed anywhere on the compiled site (and only on /founder).
+# The only external <a href> allowed on /founder.
 FORBES_FOUNDER_ARTICLE_URL = (
     "https://www.forbes.com/councils/forbestechcouncil/2026/12/10/"
     "the-agent-development-lifecycle-is-the-new-cicd/"
+)
+# External citation links permitted on the v2 editorial landing page (/).
+LANDING_CITATION_URLS = (
+    "https://morleymedia.dev",
+    "https://grahammorley.dev",
 )
 
 
@@ -246,13 +251,13 @@ def test_build_pipeline_catalog_assets_and_zero_leaks(built_dist: pathlib.Path) 
         "99.75%",
         "$231.53",
         "70ms",
-        "13.09s",
+        "100&times; faster",
         "0s",
         "7.4s",
         "RTX",
         "5090",
         "Mac Studio",
-        "Tier 3",
+        "Tier-3",
         "Den Lead",
         "Beads",
         "/api/waitlist",
@@ -261,13 +266,14 @@ def test_build_pipeline_catalog_assets_and_zero_leaks(built_dist: pathlib.Path) 
     assert "$/mo" not in index_html
     assert "Pricing Tiers" not in index_html
 
-    # Landing page Founder teaser band, ordered BEFORE the Early Access section
-    assert "founder-teaser-section" in index_html
+    # Landing page v2 Reading Index includes the /founder link inside #early-access
+    assert 'class="reading-index"' in index_html
     assert 'href="/founder"' in index_html
-    teaser_at = index_html.index("founder-teaser-section")
-    early_access_at = index_html.index('id="early-access"')
-    assert teaser_at < early_access_at, (
-        "Founder teaser band must precede the #early-access section on the landing page"
+    early_access_start = index_html.index('id="early-access"')
+    early_access_end = index_html.index("</section>", early_access_start)
+    early_access_section = index_html[early_access_start:early_access_end]
+    assert 'class="reading-row" href="/founder"' in early_access_section, (
+        "Reading Index inside #early-access must link to /founder"
     )
 
     # /founder origin-story page content
@@ -299,67 +305,74 @@ def test_build_pipeline_catalog_assets_and_zero_leaks(built_dist: pathlib.Path) 
     )
 
 
-class _HeroFrameLinkParser(HTMLParser):
-    """Capture the landing hero card link (`a.hero-frame-link`) from rendered HTML.
-
-    Records the link href, whether it wraps `figure.hero-frame`, its visible text,
-    and any nested `<a>`/`<button>` elements (which must stay at zero so the whole
-    card is a single accessible link).
-    """
+class _AnchorListParser(HTMLParser):
+    """Capture anchor tags (href, class, target, rel, text) from rendered HTML."""
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
-        self.found = False
-        self.href: str | None = None
-        self.wraps_hero_figure = False
-        self.text = ""
-        self.nested_interactive: list[str] = []
-        self._open = False
+        self.anchors: list[dict[str, str]] = []
+        self._current: dict[str, str] | None = None
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        attrs_map = dict(attrs)
-        classes = (attrs_map.get("class") or "").split()
-        if not self._open:
-            if tag == "a" and "hero-frame-link" in classes:
-                self._open = True
-                self.found = True
-                self.href = attrs_map.get("href")
-            return
-        if tag in ("a", "button"):
-            self.nested_interactive.append(tag)
-        elif tag == "figure" and "hero-frame" in classes:
-            self.wraps_hero_figure = True
+        if tag == "a":
+            attrs_map = dict(attrs)
+            self._current = {
+                "href": attrs_map.get("href") or "",
+                "class": attrs_map.get("class") or "",
+                "target": attrs_map.get("target") or "",
+                "rel": attrs_map.get("rel") or "",
+                "text": "",
+            }
 
     def handle_endtag(self, tag: str) -> None:
-        if self._open and tag == "a":
-            self._open = False
+        if tag == "a" and self._current is not None:
+            self.anchors.append(self._current)
+            self._current = None
 
     def handle_data(self, data: str) -> None:
-        if self._open:
-            self.text += data
+        if self._current is not None:
+            self._current["text"] += data
 
 
-def _parse_hero_link(html_text: str) -> _HeroFrameLinkParser:
-    parser = _HeroFrameLinkParser()
+def _extract_anchors(html_text: str) -> list[dict[str, str]]:
+    parser = _AnchorListParser()
     parser.feed(html_text)
     parser.close()
-    return parser
+    return parser.anchors
+
+
+def _extract_archive_band(html_text: str) -> str:
+    start = html_text.index('aria-label="Featured stories and documentation"')
+    end = html_text.index("</section>", start)
+    return html_text[start:end]
+
+
+def _extract_featured_stories_ledger(html_text: str) -> list[dict[str, str]]:
+    band = _extract_archive_band(html_text)
+    stories_start = band.index("Featured Engineering Stories")
+    docs_start = band.index("Field Guide &amp; Architecture Docs")
+    return [
+        a
+        for a in _extract_anchors(band[stories_start:docs_start])
+        if "archive-row" in a["class"].split()
+    ]
 
 
 def test_landing_hero_card_links_to_post_10_and_fallback(built_dist: pathlib.Path) -> None:
-    # 1. Built landing page: the hero card is one link to the real Post 10 route,
-    #    carries the Post 10 title, and has no nested interactive elements.
+    # 1. Built landing page: v2 de-pilled Reading Index links to /blog, /docs, /founder,
+    #    and Featured Engineering Stories includes Post 10 carrying its title.
     landing_html = (built_dist / "index.html").read_text(encoding="utf-8")
-    parser = _parse_hero_link(landing_html)
-    assert parser.found, "landing page must expose exactly one a.hero-frame-link"
-    assert parser.href == POST_10_ROUTE
-    assert parser.wraps_hero_figure, "hero link must wrap figure.hero-frame"
-    assert parser.nested_interactive == [], (
-        f"hero card must not nest interactive elements, found: {parser.nested_interactive}"
-    )
-    assert POST_10_TITLE in parser.text
-    assert "WolfeDen Command Post · Multi-Pack Studio" not in parser.text
-    assert "63 local runs · $0.00 spent" not in parser.text
+    assert "hero-frame-link" not in landing_html, "Legacy SaaS hero-frame-link must be removed in v2"
+
+    reading_rows = [
+        a for a in _extract_anchors(landing_html) if "reading-row" in a["class"].split()
+    ]
+    assert [a["href"] for a in reading_rows] == ["/blog", "/docs", "/founder"]
+
+    story_rows = _extract_featured_stories_ledger(landing_html)
+    p10_rows = [a for a in story_rows if a["href"] == POST_10_ROUTE]
+    assert len(p10_rows) == 1, f"Expected Post 10 in v2 Featured Engineering Stories, got {story_rows}"
+    assert POST_10_TITLE in p10_rows[0]["text"]
 
     # 2. Dynamic resolution: a catalog Post 10 with a distinct title/route wins.
     custom_p10 = site_build.BlogPost(
@@ -375,12 +388,14 @@ def test_landing_hero_card_links_to_post_10_and_fallback(built_dist: pathlib.Pat
         diagram_image="",
         source_file="Custom-Hero-Ten.md",
     )
-    custom_parser = _parse_hero_link(site_build._render_landing_page([custom_p10], []))
-    assert custom_parser.found
-    assert custom_parser.href == "/blog/custom-hero-ten"
-    assert "Custom Hero Ten Title" in custom_parser.text
+    custom_rows = _extract_featured_stories_ledger(
+        site_build._render_landing_page([custom_p10], [])
+    )
+    assert len(custom_rows) == 1
+    assert custom_rows[0]["href"] == "/blog/custom-hero-ten"
+    assert "Custom Hero Ten Title" in custom_rows[0]["text"]
 
-    # 3. Fallback: no Post 10 in the catalog -> canonical Post 10 title + route.
+    # 3. Fallback: missing Post 10 still renders cleanly with Reading Index intact.
     non_10_post = site_build.BlogPost(
         number="13",
         slug="some-other-post",
@@ -394,23 +409,89 @@ def test_landing_hero_card_links_to_post_10_and_fallback(built_dist: pathlib.Pat
         diagram_image="",
         source_file="Some-Other-Post.md",
     )
-    for posts in ([], [non_10_post]):
-        fallback = _parse_hero_link(site_build._render_landing_page(posts, []))
-        assert fallback.found
-        assert fallback.href == POST_10_ROUTE
-        assert POST_10_TITLE in fallback.text
+    empty_html = site_build._render_landing_page([], [])
+    assert _extract_featured_stories_ledger(empty_html) == []
+    assert [
+        a["href"] for a in _extract_anchors(empty_html) if "reading-row" in a["class"].split()
+    ] == ["/blog", "/docs", "/founder"]
+
+    non_10_html = site_build._render_landing_page([non_10_post], [])
+    non_10_rows = _extract_featured_stories_ledger(non_10_html)
+    assert len(non_10_rows) == 1
+    assert non_10_rows[0]["href"] == "/blog/some-other-post"
+    assert "Some Other Post" in non_10_rows[0]["text"]
 
 
 def test_landing_featured_stories_leads_with_post_13(built_dist: pathlib.Path) -> None:
     landing_html = (built_dist / "index.html").read_text(encoding="utf-8")
-    stories_start = landing_html.index('aria-labelledby="blog-heading"')
-    stories_end = landing_html.index("</section>", stories_start)
-    stories_section = landing_html[stories_start:stories_end]
-    cards = re.findall(r'<article class="story-card">.*?</article>', stories_section, flags=re.S)
-    assert len(cards) == 6, f"expected 6 Featured Stories cards, got {len(cards)}"
-    assert POST_13_ROUTE in cards[0], "Post 13 must lead the Featured Stories grid"
-    assert "Owning Your Own Engine" in cards[0]
-    assert "13 ·" in cards[0]
+    band = _extract_archive_band(landing_html)
+    assert 'class="ed-archive-band"' in landing_html
+    assert 'Featured Engineering Stories' in band
+    rows = _extract_featured_stories_ledger(landing_html)
+    assert len(rows) == 6, f"expected 6 Featured Engineering Stories rows, got {len(rows)}"
+    assert rows[0]["href"] == POST_13_ROUTE, "Post 13 must lead the Featured Engineering Stories ledger"
+    assert "Owning Your Own Engine" in rows[0]["text"]
+    assert "13 ·" in rows[0]["text"]
+
+
+def test_v2_editorial_landing_copy_anchors_and_depilled_contract(
+    built_dist: pathlib.Path,
+) -> None:
+    landing_html = (built_dist / "index.html").read_text(encoding="utf-8")
+
+    # CEO-locked Section 7 phrasing & hero/pullquote integrity
+    assert "ex-industry builders, indie hackers, and local pioneers" in landing_html
+    for forbidden in ("staff engineers", "local-GPU builders", "solo founders"):
+        assert re.search(re.escape(forbidden), landing_html, re.IGNORECASE) is None, (
+            f"Forbidden legacy phrase found on /: {forbidden!r}"
+        )
+    assert "independent builders" in landing_html
+    assert "Sovereign Agent OS" in landing_html
+
+    # Strict de-pilled / CSP contract: zero inline style= attributes, zero external CDNs
+    assert re.search(r"\bstyle\s*=", landing_html, re.IGNORECASE) is None, (
+        "Landing page must contain zero inline style= attributes"
+    )
+    assert not EXTERNAL_CDN_RE.search(landing_html)
+    for m in re.finditer(r"<(?:link|script)\b[^>]+>", landing_html, re.IGNORECASE):
+        tag = m.group(0)
+        if re.search(r'\b(?:href|src)="https?://', tag, re.IGNORECASE):
+            assert "https://wolfepack.dev" in tag, f"External <link>/<script> tag on /: {tag}"
+
+    # Required DOM anchors & interactive hooks
+    for hook in (
+        'id="benchmarks"',
+        'id="architecture"',
+        'id="early-access"',
+        'id="waitlist-form"',
+        'id="wl-email"',
+        'id="wl-role"',
+        'id="wl-stack"',
+        'id="wl-website"',
+        'id="waitlist-status"',
+        "data-theme-toggle",
+        "data-nav-toggle",
+    ):
+        assert hook in landing_html, f"Missing required v2 landing hook/anchor: {hook}"
+
+    # Content-hash cache-busting (?v=<12-char hex>) on styles.css and app.js
+    assert re.search(r'href="/static/styles\.css\?v=[0-9a-f]{12}"', landing_html), (
+        "styles.css must include a 12-char hex ?v= content hash"
+    )
+    assert re.search(r'src="/static/app\.js\?v=[0-9a-f]{12}"', landing_html), (
+        "app.js must include a 12-char hex ?v= content hash"
+    )
+
+    # External citations morleymedia.dev & grahammorley.dev present with rel="noopener noreferrer"
+    anchors = _extract_anchors(landing_html)
+    for citation_url in LANDING_CITATION_URLS:
+        matches = [a for a in anchors if a["href"] == citation_url]
+        assert matches, f"Missing required citation link on /: {citation_url}"
+        for match in matches:
+            assert set(match["rel"].split()) == {"noopener", "noreferrer"}, (
+                f'Citation link missing rel="noopener noreferrer": {match}'
+            )
+            assert match["target"] == "_blank", f"Citation link should open in new tab: {match}"
 
 
 def test_blog_index_rss_and_wiki_ordered_newest_first(built_dist: pathlib.Path) -> None:
@@ -987,14 +1068,20 @@ def test_playwright_e2e_themes_viewports_and_waitlist(
                     )
                     assert overflow <= 1, f"{vp_name}: horizontal overflow {overflow}px"
 
-                    # Hero card is one visible link to Post 10 carrying its title (wp-643.4)
-                    hero_link = page.locator("a.hero-frame-link")
-                    assert hero_link.count() == 1, f"{vp_name}: expected exactly one hero-frame-link"
-                    assert hero_link.is_visible(), f"{vp_name}: hero-frame-link must be visible"
-                    assert hero_link.get_attribute("href") == POST_10_ROUTE
-                    assert hero_link.locator("figure.hero-frame").count() == 1
-                    assert POST_10_TITLE in hero_link.inner_text(), (
-                        f"{vp_name}: hero card must show the Post 10 title"
+                    # v2 editorial Reading Index + Featured Engineering Stories links (wp-643.30)
+                    reading_rows = page.locator(".reading-index a.reading-row")
+                    assert reading_rows.count() == 3, (
+                        f"{vp_name}: expected 3 Reading Index rows"
+                    )
+                    story_link = page.locator(
+                        f"section.ed-archive-band a.archive-row[href='{POST_10_ROUTE}']"
+                    )
+                    assert story_link.count() == 1, (
+                        f"{vp_name}: expected Post 10 row in Featured Engineering Stories"
+                    )
+                    assert story_link.is_visible(), f"{vp_name}: Post 10 row must be visible"
+                    assert POST_10_TITLE in story_link.inner_text(), (
+                        f"{vp_name}: Post 10 row must show the Post 10 title"
                     )
 
                     # Toggle to Light theme & verify persistence across reload
@@ -1033,22 +1120,28 @@ def test_playwright_e2e_themes_viewports_and_waitlist(
                         page.goto(f"{base}/docs", wait_until="networkidle")
                         assert page.locator(".doc-card").count() == 9
 
-                        # Landing Founder teaser CTA navigates to /founder
+                        # Reading Index Founder CTA inside #early-access navigates to /founder
                         page.goto(f"{base}/", wait_until="networkidle")
-                        teaser = page.locator("section.founder-teaser-section a[href='/founder']")
-                        assert teaser.count() == 1, "Landing page must expose one Founder teaser CTA"
-                        teaser.scroll_into_view_if_needed()
-                        teaser.click()
+                        founder_cta = page.locator(
+                            "#early-access .reading-index a.reading-row[href='/founder']"
+                        )
+                        assert founder_cta.count() == 1, (
+                            "Landing page must expose one Founder CTA in the Reading Index"
+                        )
+                        founder_cta.scroll_into_view_if_needed()
+                        founder_cta.click()
                         page.wait_for_url("**/founder", timeout=5000)
                         assert page.locator("table.founder-comparison-table tbody tr").count() == 5
                         assert page.locator(".creed-card").count() == 3
                         assert page.locator("a[href='/#early-access']").count() >= 1
 
-                        # Hero card click navigates to the Post 10 article (wp-643.4)
+                        # Featured Engineering Stories Post 10 row navigates to the article
                         page.goto(f"{base}/", wait_until="networkidle")
-                        hero_link = page.locator("a.hero-frame-link")
-                        hero_link.scroll_into_view_if_needed()
-                        hero_link.click()
+                        story_link = page.locator(
+                            f"section.ed-archive-band a.archive-row[href='{POST_10_ROUTE}']"
+                        )
+                        story_link.scroll_into_view_if_needed()
+                        story_link.click()
                         page.wait_for_url(f"**{POST_10_ROUTE}", timeout=5000)
                         assert POST_10_TITLE in page.locator("h1").first.inner_text()
 

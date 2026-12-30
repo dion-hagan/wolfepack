@@ -6,7 +6,7 @@ An **Alpha** is a project's technical VP and architectural gatekeeper. Each [Pro
 
 In a normal AI chat window, one expensive frontier model does *everything*: grepping fifty files, writing boilerplate tests, fixing a typo, waiting on a test suite, and re-reading the same files ten minutes later. By turn twenty, its working memory is bloated and your weekly subscription quota is half gone.
 
-WolfePack splits thinking from grinding. Your Alpha runs on your sharpest frontier model (Claude, Gemini / Antigravity, or Codex), but spends only **~10–15% of total project tokens**. Think of the Alpha as a Staff Engineer or VP of Engineering: when you ask for a new feature, the Alpha clarifies requirements, files a Bead, assigns an isolated git worktree to a [Beta](/docs/concepts/beta), and immediately ends its turn—zero blocking, zero polling loops. You can keep talking to your Alpha about the next idea while the Beta builds in parallel. The instant the Beta finishes or hits a blocker, WolfeDen rings the Alpha automatically with a zero-token `[Beta Completed]` warm bell.
+WolfePack splits thinking from grinding. Your Alpha runs on your sharpest frontier model (Claude, Gemini / Antigravity, or Codex), but spends only **~10–15% of total project tokens**. Under **Hybrid Delegation**, when you ask for a focused 1–3 file Bead, the Alpha dispatches directly to a `$0` local or Helium [Pup](/docs/concepts/pup); for a multi-PR epic or parallel worktree stream, it assigns an isolated git worktree to a [Beta](/docs/concepts/beta) (`≤ 2` Betas per pack) and immediately ends its turn—zero blocking, zero polling loops. You can keep talking to your Alpha about the next idea while the Pup or Beta builds in parallel. The instant work finishes or hits a blocker, WolfeDen rings the Alpha automatically with a zero-token warm bell.
 
 ## Interactive Visual
 
@@ -22,7 +22,7 @@ WolfePack splits thinking from grinding. Your Alpha runs on your sharpest fronti
 ## Rules of Thumb
 
 - **Alphas delegate—never build multi-file features directly.** Direct Alpha edits are reserved for 1–2 line fixes, tiny doc tweaks, or an emergency unblock after a worker fails twice.
-- **Reuse idle named Betas first.** Instead of spawning throwaway threads per branch, Alpha rebinds an idle named Beta into a fresh git worktree via `/clear` with `cwd`—keeping the sidebar tidy.
+- **Right-size delegation (`Hybrid Delegation`).** Send 1–3 file Beads straight to `$0` local or Helium Pups; reserve Betas (`≤ 2` per pack) for multi-PR epics, and archive them automatically on merge.
 - **Drain before going idle.** Before marking a sprint `Done`, an Alpha audits unread `#bridge` memos, `bd ready` tasks, and Initiative status hygiene so nothing silently drops.
 - **Respect pack concurrency ceilings.** When active agents hit your configured cap, Alpha queues new tasks in Beads and drains them as slots open up.
 

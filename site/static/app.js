@@ -247,7 +247,9 @@
       mq.addEventListener("change", syncDetailsState);
     }
 
-    var tocLinks = Array.prototype.slice.call(document.querySelectorAll(".toc-list a"));
+    var tocLinks = Array.prototype.slice.call(
+      document.querySelectorAll(".toc-list a, .manifesto-toc-list a")
+    );
     if (!tocLinks.length) return;
 
     tocLinks.forEach(function (link) {
@@ -294,6 +296,34 @@
     headingMap.forEach(function (_link, heading) {
       observer.observe(heading);
     });
+  }
+
+  function initManifestoToc() {
+    if (document.querySelector("[data-toc], [data-doc-chapters]")) return;
+    var links = Array.prototype.slice.call(document.querySelectorAll(".manifesto-toc-list a"));
+    if (!links.length || typeof window.IntersectionObserver !== "function") return;
+    var map = new Map();
+    links.forEach(function (link) {
+      var href = link.getAttribute("href") || "";
+      if (href.charAt(0) === "#") {
+        var target = document.getElementById(href.slice(1));
+        if (target) map.set(target, link);
+      }
+    });
+    if (!map.size) return;
+    var obs = new IntersectionObserver(
+      function (entries) {
+        entries.forEach(function (entry) {
+          if (entry.isIntersecting) {
+            links.forEach(function (a) { a.classList.remove("active"); });
+            var active = map.get(entry.target);
+            if (active) active.classList.add("active");
+          }
+        });
+      },
+      { rootMargin: "-84px 0px -68% 0px", threshold: 0 }
+    );
+    map.forEach(function (_link, el) { obs.observe(el); });
   }
 
   function initSiteSearch() {
@@ -532,6 +562,7 @@
     initWaitlistForm();
     initCopyCodeButtons();
     initResponsiveToc();
+    initManifestoToc();
     initSiteSearch();
   });
 })();
