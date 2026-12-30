@@ -451,10 +451,25 @@
       banner.classList.add("is-degraded");
       pill.className = "hue-pill warn";
       pill.textContent = "standby_degraded";
+      const rawDetail = String(state.detail || "").trim();
+      const wave1 = (typeof window !== "undefined" && window.WolfeDenUiPolishWave1) || null;
+      const humanized = (wave1 && typeof wave1.humanizeTechnicalError === "function")
+        ? wave1.humanizeTechnicalError(rawDetail)
+        : (/hue binary not found|\[WinError 2\]/i.test(rawDetail)
+          ? { isHumanized: true, summary: "Hue lights are unavailable because the local Hue CLI tool isn't installed on this machine.", details: rawDetail }
+          : { isHumanized: false, summary: rawDetail, details: "" });
       copy.appendChild(el("div", "hue-banner-title", "Hue Bridge unavailable (standby_degraded)"));
       const subParts = ["0 circuit-breaker trips", "Schedules unaffected", state.remediation];
-      if (state.detail) subParts.push(state.detail);
-      copy.appendChild(el("div", "hue-banner-sub", subParts.join(" · ")));
+      if (humanized.isHumanized && humanized.summary) {
+        subParts.push(humanized.summary);
+      }
+      copy.appendChild(el("div", "hue-banner-sub", subParts.filter(Boolean).join(" · ")));
+      if (rawDetail) {
+        const det = el("details", "wd-error-disclosure");
+        det.appendChild(el("summary", "", "Details"));
+        det.appendChild(el("pre", "wd-error-disclosure-pre", rawDetail));
+        copy.appendChild(det);
+      }
     }
 
     const actions = el("div", "hue-banner-actions");

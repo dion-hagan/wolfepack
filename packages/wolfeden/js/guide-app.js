@@ -893,7 +893,7 @@
       slug: "where-do-i-start-in-wolfeden",
       category: "Getting Started",
       question: "I've used ChatGPT and Claude before—where do I even start in WolfeDen?",
-      quick_fix: "Open **Settings → 2. Smart Pack Advisor**, click **Scan Hardware**, enter your monthly budget, and apply the recommended starter Pack. Then open **Projects**, point one project at a repo folder, and chat with its **Lead Alpha** instead of launching raw workers yourself.",
+      quick_fix: "Open **Settings → Smart Pack Advisor**, click **Scan Hardware**, enter your monthly budget, and apply the recommended starter Pack. Then open **Command → Projects**, point one project at a repo folder, and chat with its **Lead Alpha** instead of launching raw workers yourself.",
       answer_md: "**Why this happens:** WolfeDen has powerful knobs (failover, local GPU slots, cron, Beads), which can look overwhelming if you try to configure everything on day one. The Smart Pack Advisor picks safe defaults for your exact machine and budget.\n\n**How to avoid it next time:** Start with **1 Project + 1 Lead Alpha + 1 reusable Beta**. Add local GPU Pups, Cron watchers, and a Den Lead only after your first feature ships cleanly.",
       tags: ["onboarding", "quickstart", "advisor"]
     },

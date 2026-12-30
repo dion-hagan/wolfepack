@@ -299,12 +299,22 @@ def handle_get_avatar(handler, path: str, parts: list, query, *, srv=None) -> bo
     if _is_config_shape(parts):
         cfg = _ap.get_avatar_config()
         stale_handles = _ap.get_stale_style_handles(_resolve_alphas(srv), cfg.get("style_words"))
+        try:
+            avatars_dir = _ap.get_avatars_dir()
+            available_handles = sorted(
+                p.stem.lower()
+                for p in avatars_dir.glob("*.webp")
+                if p.is_file()
+            ) if avatars_dir.is_dir() else []
+        except Exception:
+            available_handles = []
         handler._json(200, {
             "ok": True,
             "config": {
                 **cfg,
                 "stale_style_handles": stale_handles,
                 "stale_style_count": len(stale_handles),
+                "available_handles": available_handles,
             },
         })
         return True
